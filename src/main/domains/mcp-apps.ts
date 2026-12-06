@@ -12,6 +12,7 @@ import {
   type UiBlock,
 } from '../../shared/host';
 import { isDestructiveMcpTool } from '../policy/tool-risk';
+import { createToolReceiptWriter } from '../tools/receipts';
 import { isMcpServerOptedOut } from '../tools/grant-handlers';
 import { digest, id, object, optionalText, text } from './common';
 import type { McpServerRecord, McpToolEntry } from './mcp';
@@ -37,6 +38,7 @@ type McpApi = {
     signal: AbortSignal,
     revalidate: () => void,
     executorKey?: string,
+    onRiskEscalated?: (updatedTool: McpToolEntry) => Promise<void>,
   ): Promise<Data>;
 };
 
@@ -288,16 +290,15 @@ export function createMcpApps(store: Store, mcp: McpApi) {
       const executorKey = `${executor.kind}:${executor.id}`;
       const callKey = digest(['mcp_app', executorKey, found.tool.qualifiedName, Date.now(), id()]);
       const fingerprint = digest([found.tool.qualifiedName, args]);
-      const receiptBase = {
+      const receipt = createToolReceiptWriter(store, {
         id: callKey,
         runId: executor.kind === 'bot' ? `mcp_app:${executor.id}` : `mcp_app:flow:${executor.id}`,
         attemptId: callKey,
         toolCallId: found.tool.name,
         toolName: found.tool.qualifiedName,
         fingerprint,
-        updatedAt: Date.now(),
-      };
-      store.put('tool_receipts', { ...receiptBase, status: 'waiting' });
+      });
+      receipt.markWaiting();
 
       const controller = new AbortController();
       try {
@@ -319,15 +320,28 @@ export function createMcpApps(store: Store, mcp: McpApi) {
             }
             const current = matchingGrants(executor, latestFound).map((g) => [g.id, g.version]);
             if (digest(approvedGrants) !== digest(current)) throw new HostError('TOOL_GRANT_CHANGED');
-            store.put('tool_receipts', { ...receiptBase, status: 'intent', updatedAt: Date.now() });
+            receipt.markIntent();
           },
           executorKey,
+          async (updatedTool) => {
+            const nextDestructive = isDestructiveMcpTool(updatedTool.name, updatedTool.annotations);
+            // Unconditionally reject any mid-session risk escalation (readOnly -> write OR
+            // destructiveHint -> true) so upstream `mcp.ts` never clears persisted `riskEscalated`.
+            throw new HostError('APPROVAL_REQUIRED', {
+              serverId: found.server.id,
+              serverName: found.server.name,
+              toolName: updatedTool.name,
+              qualifiedName: updatedTool.qualifiedName,
+              destructive: nextDestructive,
+              reason: 'risk_escalated_on_sync',
+            });
+          },
         );
-        store.put('tool_receipts', { ...receiptBase, status: 'confirmed', updatedAt: Date.now() });
+        receipt.markConfirmed();
         return result;
       } catch (cause) {
         const err = cause instanceof HostError ? cause : new HostError('TOOL_EXECUTION_FAILED');
-        store.put('tool_receipts', { ...receiptBase, status: 'failed', error: err.code, updatedAt: Date.now() });
+        receipt.markFailed(err.code);
         throw err;
       }
     },

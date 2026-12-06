@@ -770,6 +770,7 @@ export function createDomains(
       botTasks.settleRun(run);
     },
     callTool: tools.callTool,
+    approveNativeTool: tools.approveNativeTool,
     controlActions,
     executeDagFlow: (execution, executeModelStep) => executeDagFlow({ store, runs, execution, executeModelStep }),
   };

@@ -9,6 +9,7 @@ import {
   type ModelSelection,
   type PromptMessage,
   type Store,
+  type SystemSegments,
 } from '../../shared/host';
 import { evaluateCapabilities } from '../capabilities/registry';
 import { assembleBotSystemContext } from '../context/assemblers';
@@ -80,13 +81,37 @@ export type ContextMessage = {
   attachments?: Array<{ name: string; bytes: number; kind: string }>;
 };
 
+export interface WarmCompactionPrefix {
+  readonly systemSegments: SystemSegments;
+  readonly messages: PromptMessage[];
+  readonly promptCacheKey: string;
+}
+
 export type CompactionSummarizer = (params: {
   botId: string;
   botName: string;
+  sessionId?: string;
   selection?: ModelSelection;
   messages: ContextMessage[];
   instructions?: string;
+  preExpiry?: boolean;
+  warmPrefix?: WarmCompactionPrefix;
 }) => Promise<string | undefined>;
+
+/**
+ * Builds the trailing user instruction appended onto a warm session prefix during
+ * pre-expiry compaction so providers with prompt caching can reuse the cached prefix
+ * at 0.1x read cost while generating a structured handoff summary.
+ */
+export function buildWarmCompactionInstruction(instructions?: string): string {
+  const focus = instructions?.trim() ? `\nAdditional focus requested by user: ${instructions.trim()}` : '';
+  return [
+    '[System Compaction Request — do not call tools, do not answer previous questions directly]',
+    'Produce a concise, structured handoff summary of our conversation so far so we can continue seamlessly in a compacted context window.',
+    'Include: (1) User goals & constraints, (2) Confirmed decisions & preferences, (3) Workspace files modified/inspected & key outputs, (4) Open tasks or next steps.',
+    'Keep the summary factual, under 1,200 words, and never include secrets or tokens.' + focus,
+  ].join('\n');
+}
 
 /**
  * Reads AGENTS.md or CLAUDE.md from an explicitly bound BOT workspace directory, bounded to 32 KB.

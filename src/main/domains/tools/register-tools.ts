@@ -19,7 +19,7 @@ import {
 } from '../../integrations/browser';
 import { COMPUTER_USE_GRANT_NAME, isComputerToolName, type createComputerUse } from '../../integrations/computer-use';
 import { isDestructiveMcpTool } from '../../policy/tool-risk';
-import { canAccessBotMemory, type PrincipalAclPolicy } from '../../remote/acl';
+import type { PrincipalAclPolicy } from '../../remote/acl';
 import {
   buildFlowToolDefinition,
   FLOW_NO_UPDATE_SPEC,
@@ -104,6 +104,7 @@ import {
   READ_SKILL_SPEC,
   UPDATE_SKILL_SPEC,
 } from '../skill-lifecycle-tools';
+import { INSTALL_SKILL_SPEC, SEARCH_SKILL_REGISTRY_SPEC } from '../skill-remote-tools';
 import { buildDiscoveryTools, TOOL_CALL_NAME, toToolDefinition, type BuiltinToolSpec } from '../tool-registry';
 import { READ_TOOL_RESULT_SPEC } from '../tool-result-cache';
 import {
@@ -196,6 +197,8 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
     planMode,
     runOutputDir,
     runDirectoryPaths: runDirs,
+    hasExplicitReadGrant: !nonOwner && used.has(READ_FILE_SPEC.name),
+    runReadFilePaths,
     probes: {
       browser,
       computer,
@@ -294,6 +297,10 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
         if (extras?.skills && !nonOwner) {
           registerSpec(CREATE_SKILL_SPEC);
           registerSpec(UPDATE_SKILL_SPEC);
+          if (interactiveOwner) {
+            registerSpec(SEARCH_SKILL_REGISTRY_SPEC);
+            registerSpec(INSTALL_SKILL_SPEC);
+          }
           if (!extras.skills.hasActiveSkillsFor(run.request.executor)) {
             registerSpec(READ_SKILL_SPEC);
             registerSpec(READ_SKILL_FILE_SPEC);
@@ -355,8 +362,7 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
       if (run.request.trigger === 'schedule') {
         registerSpec(SCHEDULE_NO_UPDATE_SPEC);
       }
-      const memoryAllowed = !policy || canAccessBotMemory(policy, run.request.executor.id);
-      if (extras?.memory && memoryAllowed) {
+      if (extras?.memory && capSnapshot.byId.memory.ready) {
         registerSpec(MEMORY_SEARCH_SPEC);
         registerSpec(MEMORY_LIST_SPEC);
         if (interactiveBotMessage) {
@@ -449,7 +455,7 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
           registerSpec(spec);
         }
       }
-      if (computer?.isReady() && !isReadOnlyHeartbeat) {
+      if (computer && capSnapshot.byId.computer_use.ready) {
         const hasWildcard = used.has(COMPUTER_USE_GRANT_NAME);
         const botDefaultComputerUse =
           run.request.executor.kind === 'bot' && !isComputerUseOptedOut(run.request.executor);
@@ -647,16 +653,7 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
     mcpServerStamps[serverId] = mcpServerSecurityStamp(run, serverId, trackedToolsByServer.get(serverId) ?? []);
   }
   const deferredToolNames = deferredSpecs.map((spec) => spec.name);
-  const isReadOnlyProactive = run.request.trigger === 'proactive' && run.request.origin?.readOnlyOnly === true;
-  const runtimeComputerReady =
-    allowHostMcpAndCua &&
-    !isReadOnlyProactive &&
-    Boolean(
-      computer?.isReady() &&
-        (run.request.executor.kind === 'bot'
-          ? !isComputerUseOptedOut(run.request.executor)
-          : used.has(COMPUTER_USE_GRANT_NAME)),
-    );
+  const runtimeComputerReady = capSnapshot.byId.computer_use.ready;
   const computerUseEnabledForRun =
     typeof prepared.metadata?.computerUseEnabled === 'boolean'
       ? prepared.metadata.computerUseEnabled && runtimeComputerReady

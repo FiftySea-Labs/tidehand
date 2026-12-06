@@ -32,6 +32,8 @@ export interface NativeToolDecision {
   reason?: string;
   riskLevel?: 'low' | 'medium' | 'high';
   argumentSummary?: string;
+  sessionScopeKey?: string;
+  sessionScopeLabel?: string;
 }
 
 /**
@@ -458,11 +460,15 @@ export function evaluateNativeToolDecision(params: {
       if (profile.failClosedOnApproval) {
         return { action: 'deny', reason: 'Shell execution requires interactive approval under ask policy.' };
       }
+      const shellScopeKey = assessment.prefixKey ? `native:shell:${assessment.prefixKey}` : undefined;
       return {
         action: 'ask',
         riskLevel: 'medium',
         reason: 'BOT permission policy requires approval before running shell commands.',
         argumentSummary: summary,
+        ...(shellScopeKey
+          ? { sessionScopeKey: shellScopeKey, sessionScopeLabel: `Shell (${assessment.prefixKey})` }
+          : {}),
       };
     }
 
@@ -476,11 +482,15 @@ export function evaluateNativeToolDecision(params: {
           reason: `Non-readonly shell command blocked in unattended workspace_auto mode: ${assessment.reasons.join('; ') || summary}`,
         };
       }
+      const shellScopeKey = assessment.prefixKey ? `native:shell:${assessment.prefixKey}` : undefined;
       return {
         action: 'ask',
         riskLevel: 'medium',
         reason: assessment.reasons.join('; ') || 'Non-readonly shell command requires owner approval.',
         argumentSummary: summary,
+        ...(shellScopeKey
+          ? { sessionScopeKey: shellScopeKey, sessionScopeLabel: `Shell (${assessment.prefixKey})` }
+          : {}),
       };
     }
 
@@ -571,6 +581,8 @@ export function evaluateNativeToolDecision(params: {
       riskLevel: 'medium',
       reason: 'BOT permission policy requires approval before modifying workspace files.',
       argumentSummary: summary,
+      sessionScopeKey: 'workspace:edit',
+      sessionScopeLabel: 'Edit workspace files',
     };
   }
 

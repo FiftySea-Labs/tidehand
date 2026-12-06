@@ -2,12 +2,13 @@ import { OPENCODE_EAGER_TOOL_CAP } from '../../shared/opencode-models';
 import type { Kind } from './types';
 
 export type HarnessToolBridgeMode = 'direct_api' | 'stdio_mcp_bridge' | 'streamable_http_or_stdio_mcp';
+export type HarnessCompactionOwnership = 'host_warm_session' | 'native_cli' | 'host_cold_summary';
 
 /**
  * Declarative capability metadata for each supported AI runtime/harness kind.
  * Centralizes native CLI tool alignment, MCP bridge transport capabilities,
- * and eager tool budget defaults so execution-profile and bridge code never
- * scatter hardcoded kind checks.
+ * compaction ownership, and eager tool budget defaults so execution-profile and
+ * bridge code never scatter hardcoded kind checks.
  */
 export interface HarnessDescriptor {
   readonly kind: Kind;
@@ -15,6 +16,8 @@ export interface HarnessDescriptor {
   readonly supportsNativeCliTools: boolean;
   /** How TideHand-controlled tools are bridged into this runtime. */
   readonly toolBridgeMode: HarnessToolBridgeMode;
+  /** How context compaction is owned for this harness (warm prefix reuse, native CLI, or cold host summary). */
+  readonly compactionOwnership: HarnessCompactionOwnership;
   /** Whether this runtime natively supports Streamable HTTP MCP servers. */
   readonly supportsStreamableHttpMcp: boolean;
   /** Whether this runtime supports `tool.terminalHint` turn-termination hooks. */
@@ -30,6 +33,7 @@ export const HARNESS_DESCRIPTORS: Readonly<Record<Kind, HarnessDescriptor>> = {
     kind: 'pi',
     supportsNativeCliTools: false,
     toolBridgeMode: 'direct_api',
+    compactionOwnership: 'host_warm_session',
     supportsStreamableHttpMcp: false,
     supportsTerminalToolHint: false,
   },
@@ -37,6 +41,7 @@ export const HARNESS_DESCRIPTORS: Readonly<Record<Kind, HarnessDescriptor>> = {
     kind: 'codex',
     supportsNativeCliTools: true,
     toolBridgeMode: 'streamable_http_or_stdio_mcp',
+    compactionOwnership: 'native_cli',
     supportsStreamableHttpMcp: true,
     supportsTerminalToolHint: false,
   },
@@ -44,6 +49,7 @@ export const HARNESS_DESCRIPTORS: Readonly<Record<Kind, HarnessDescriptor>> = {
     kind: 'claude',
     supportsNativeCliTools: true,
     toolBridgeMode: 'stdio_mcp_bridge',
+    compactionOwnership: 'native_cli',
     supportsStreamableHttpMcp: false,
     supportsTerminalToolHint: true,
   },
@@ -51,6 +57,7 @@ export const HARNESS_DESCRIPTORS: Readonly<Record<Kind, HarnessDescriptor>> = {
     kind: 'opencode',
     supportsNativeCliTools: false,
     toolBridgeMode: 'streamable_http_or_stdio_mcp',
+    compactionOwnership: 'host_cold_summary',
     supportsStreamableHttpMcp: true,
     supportsTerminalToolHint: false,
     defaultMaxEagerTools: OPENCODE_EAGER_TOOL_CAP,
@@ -59,6 +66,7 @@ export const HARNESS_DESCRIPTORS: Readonly<Record<Kind, HarnessDescriptor>> = {
     kind: 'antigravity',
     supportsNativeCliTools: false,
     toolBridgeMode: 'streamable_http_or_stdio_mcp',
+    compactionOwnership: 'host_cold_summary',
     supportsStreamableHttpMcp: true,
     supportsTerminalToolHint: false,
     defaultMaxEagerBytes: 12_000,
@@ -67,6 +75,7 @@ export const HARNESS_DESCRIPTORS: Readonly<Record<Kind, HarnessDescriptor>> = {
     kind: 'acp-plugin',
     supportsNativeCliTools: false,
     toolBridgeMode: 'streamable_http_or_stdio_mcp',
+    compactionOwnership: 'host_cold_summary',
     supportsStreamableHttpMcp: true,
     supportsTerminalToolHint: false,
   },

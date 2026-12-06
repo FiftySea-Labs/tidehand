@@ -40,6 +40,7 @@ import {
 } from '../tools/grant-handlers';
 import { executeMcpTool } from '../tools/mcp-runner';
 import { MAX_HTML_PREVIEW_BYTES, RENDER_HTML_PREVIEW_SPEC } from '../tools/presentation-tools';
+import { createToolReceiptWriter } from '../tools/receipts';
 import { buildRedactedInputPreview, buildRedactedOutputPreview, redactSummary } from '../tools/redaction';
 import { createSecurityStampValidator } from '../tools/security-stamps';
 import { formatToolStepLabel } from '../tools/step-labels';
@@ -725,18 +726,14 @@ export function createTools(
       }
       throw new HostError(previous.error ?? 'TOOL_RESULT_UNAVAILABLE');
     }
-    const row: Receipt = {
+    const receipt = createToolReceiptWriter(store, {
       id: key,
       runId: execution.run.id,
       attemptId,
       toolCallId: callId,
       toolName: name,
       fingerprint,
-      status: 'waiting',
-      updatedAt: Date.now(),
-    };
-    const write = (status: Receipt['status'], error?: string) =>
-      store.put<Receipt>(ledger, { ...row, status, error, updatedAt: Date.now() });
+    });
     const foundMeta = mcp.find(effectiveName);
     const startedAt = Date.now();
     const inputPreview = buildRedactedInputPreview(input);
@@ -749,11 +746,11 @@ export function createTools(
       summary: redactSummary(input),
       ...(inputPreview ? { inputPreview } : {}),
     };
-    write('waiting');
+    receipt.markWaiting();
     execution.recordStep?.({ ...baseStep, status: 'running' });
     const work = (async (): Promise<Outcome> => {
       try {
-        const rawResult = await perform(execution, key, name, input, () => write('intent'));
+        const rawResult = await perform(execution, key, name, input, () => receipt.markIntent());
         if (name !== INVOKE_FLOW_TOOL_DEF.name) {
           reconcileDirectFlowToolSuccess(execution, effectiveName, availableNames);
         }
@@ -764,14 +761,14 @@ export function createTools(
           effectiveSpec?.spillEligible,
         );
         const outputMeta = buildRedactedOutputPreview(rawResult, result !== rawResult);
-        write('confirmed');
+        receipt.markConfirmed();
         execution.recordStep?.({ ...baseStep, ...outputMeta, status: 'confirmed', endedAt: Date.now() });
         return remember(key, { ok: true, result });
       } catch (cause) {
         const error = cause instanceof HostError ? cause : new HostError('TOOL_EXECUTION_FAILED');
         const errorDetail = formatToolStepErrorDetail(error);
         if (error.details?.needsVerification === true) {
-          write('unknown', error.code);
+          receipt.markUnknown(error.code);
           execution.phase(attemptId, 'unknown', { toolCallId: callId, needsVerification: true });
           execution.recordStep?.({
             ...baseStep,
@@ -781,7 +778,7 @@ export function createTools(
             ...(errorDetail ? { errorDetail } : {}),
           });
         } else {
-          write('failed', error.code);
+          receipt.markFailed(error.code);
           execution.recordStep?.({
             ...baseStep,
             status: 'failed',
@@ -823,5 +820,12 @@ export function createTools(
     store.remove('schedule_open_item_stage', run.id);
   }
 
-  return { handlers, decorate, validatePrepared, callTool, settle };
+  return {
+    handlers,
+    decorate,
+    validatePrepared,
+    callTool,
+    approveNativeTool: approvalService.approveNativeTool,
+    settle,
+  };
 }

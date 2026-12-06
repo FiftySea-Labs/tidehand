@@ -611,3 +611,87 @@ export function queryActiveRunsByTrigger(store: Store, trigger: string, executor
         (!executorId || run.request.executor.id === executorId),
     );
 }
+
+/** Queries the most recent turn change sets for a session ordered descending by `createdAt`. */
+export function queryRecentTurnChangesBySession(
+  store: Store,
+  sessionId: string,
+  limit = 6,
+): Array<TurnChangeSetSummary & { sessionId?: string; createdAt?: number }> {
+  const capped = Math.max(1, Math.min(50, limit));
+  const db = getDb(store);
+  if (db) {
+    const rows = db
+      .prepare(
+        `SELECT body FROM records
+         WHERE scope = 'turn_change_sets'
+           AND json_extract(body, '$.sessionId') = ?
+         ORDER BY json_extract(body, '$.createdAt') DESC
+         LIMIT ?`,
+      )
+      .all(sessionId, capped) as Array<{ body: string }>;
+    return rows.map((row) => JSON.parse(row.body) as TurnChangeSetSummary & { sessionId?: string; createdAt?: number });
+  }
+  return store
+    .list<TurnChangeSetSummary & { sessionId?: string; createdAt?: number }>('turn_change_sets')
+    .filter((row) => row.sessionId === sessionId)
+    .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
+    .slice(0, capped);
+}
+
+/** Queries the most recent runs for a session using `idx_records_runs_session_created`. */
+export function queryRecentRunsBySession(store: Store, sessionId: string, limit = 8): Run[] {
+  const capped = Math.max(1, Math.min(50, limit));
+  const db = getDb(store);
+  if (db) {
+    const rows = db
+      .prepare(
+        `SELECT body FROM records
+         WHERE scope = 'runs'
+           AND json_extract(body, '$.request.target.sessionId') = ?
+         ORDER BY json_extract(body, '$.createdAt') DESC
+         LIMIT ?`,
+      )
+      .all(sessionId, capped) as Array<{ body: string }>;
+    return rows.map((row) => JSON.parse(row.body) as Run);
+  }
+  return store
+    .list<Run>('runs')
+    .filter((run) => run.request?.target?.sessionId === sessionId)
+    .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
+    .slice(0, capped);
+}
+
+/** Queries recent terminal tool receipts (`confirmed` | `failed`) belonging to a bounded set of run IDs. */
+export function queryRecentToolReceiptsByRunIds<
+  T extends Item & { runId?: string; toolName?: string; status?: string; error?: string; updatedAt?: number },
+>(store: Store, runIds: readonly string[], limit = 16): T[] {
+  if (runIds.length === 0) return [];
+  const capped = Math.max(1, Math.min(100, limit));
+  const db = getDb(store);
+  if (db) {
+    const placeholders = runIds.map(() => '?').join(',');
+    const rows = db
+      .prepare(
+        `SELECT body FROM records
+         WHERE scope = 'tool_receipts'
+           AND json_extract(body, '$.runId') IN (${placeholders})
+           AND json_extract(body, '$.status') IN ('confirmed', 'failed')
+         ORDER BY json_extract(body, '$.updatedAt') DESC
+         LIMIT ?`,
+      )
+      .all(...runIds, capped) as Array<{ body: string }>;
+    return rows.map((row) => JSON.parse(row.body) as T);
+  }
+  const runIdSet = new Set(runIds);
+  return store
+    .list<T>('tool_receipts')
+    .filter(
+      (row) =>
+        typeof row.runId === 'string' &&
+        runIdSet.has(row.runId) &&
+        (row.status === 'confirmed' || row.status === 'failed'),
+    )
+    .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
+    .slice(0, capped);
+}

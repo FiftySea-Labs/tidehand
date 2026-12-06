@@ -1,6 +1,24 @@
-import { HostError, type Data, type Item, type ModelSelection, type Run, type Store } from '../../../shared/host';
+import {
+  HostError,
+  type Data,
+  type ExecutorPermissionPolicy,
+  type Item,
+  type ModelSelection,
+  type PromptMessage,
+  type Run,
+  type Store,
+} from '../../../shared/host';
+import { evaluateCapabilities } from '../../capabilities/registry';
+import { assembleBotSystemContext } from '../../context/assemblers';
 import type { MemorySnapshot } from '../../context/memory-helpers';
-import { removeSessionWorkspaceDocSnapshots } from '../../context/workspace-instructions-snapshot';
+import { appendSystemBlocks, promptBlock } from '../../context/segments';
+import {
+  removeSessionWorkspaceDocSnapshots,
+  WORKSPACE_DOC_SNAPSHOTS_TABLE,
+  type WorkspaceDocSnapshotRecord,
+} from '../../context/workspace-instructions-snapshot';
+import { HARNESS_DESCRIPTORS, type HarnessCompactionOwnership } from '../../models/harness-descriptors';
+import type { Kind } from '../../models/types';
 import { CacheExpiryCompactionScheduler } from '../cache-expiry-compaction';
 import { terminal } from '../common';
 import {
@@ -14,9 +32,13 @@ import {
   inspectSessionContext,
   latestCompaction,
   persistCompaction,
+  readWorkspaceInstructions,
   selectEligibleCompactionMessages,
   type CompactionSummarizer,
+  type WarmCompactionPrefix,
 } from '../context';
+import { memorySnapshotId } from '../memory-prompt';
+import type { MemorySessionSnapshot } from '../memory-model';
 import type { Bot, Message, Session } from './types';
 
 export interface BotAutoCompactionDeps {
@@ -27,6 +49,31 @@ export interface BotAutoCompactionDeps {
   writeMessage: (session: Session, role: Message['role'], body: string, fields?: Partial<Message>) => Message;
   onPreCompaction?: (botId: string) => void;
   getCompactionSummarizer?: () => CompactionSummarizer | undefined;
+}
+
+function resolveSessionCompactionOwnership(
+  store: Store,
+  sessionId: string,
+  selection?: ModelSelection,
+): HarnessCompactionOwnership | undefined {
+  const resolveKindByConnectionId = (connectionId: string | undefined): Kind | undefined => {
+    if (!connectionId) return undefined;
+    const conn = store.get<Item & { kind?: Kind }>('model_connections', connectionId);
+    return conn?.kind;
+  };
+  const owned = store.get<Item & { connectionId?: string }>('harness_sessions', sessionId);
+  let kind = resolveKindByConnectionId(owned?.connectionId);
+  if (!kind && selection?.kind === 'direct') {
+    kind = resolveKindByConnectionId(selection.connectionId);
+  } else if (!kind && selection?.kind === 'modelRoute') {
+    const route = store.get<Item & { candidates?: Array<{ connectionId?: string; enabled?: boolean }> }>(
+      'model_routes',
+      selection.routeId,
+    );
+    const first = route?.candidates?.find((c) => c.enabled !== false);
+    kind = resolveKindByConnectionId(first?.connectionId);
+  }
+  return kind ? HARNESS_DESCRIPTORS[kind]?.compactionOwnership : undefined;
 }
 
 export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
@@ -186,6 +233,100 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
         const targetMaxSeq = eligible[eligible.length - 1]!.seq;
         const eligibleIds = eligible.map((m) => m.id);
 
+        let warmPrefix: WarmCompactionPrefix | undefined;
+        const isSharedSession = session.visibility === 'shared';
+        const compactionOwnership = resolveSessionCompactionOwnership(deps.store, session.id, selectionUsed);
+        // Never inject owner `m1p1` memory/profile into `shared` sessions, and only build a
+        // host warm-prefix payload when the active harness supports `host_warm_session` (or is
+        // unresolved in minimal test harnesses).
+        if (
+          options?.preExpiry &&
+          !isSharedSession &&
+          (!compactionOwnership || compactionOwnership === 'host_warm_session')
+        ) {
+          const policy: ExecutorPermissionPolicy = bot.permissionPolicy ?? 'workspace_auto';
+          const workspaceBound = Boolean(bot.workspacePath);
+          const compactionKey = latest?.id ?? 'root';
+          const frozenSnapshot = deps.store.get<MemorySessionSnapshot>(
+            'memory_session_snapshots',
+            memorySnapshotId('bot_chat', bot.id, session.id, compactionKey, 'm1p1'),
+          );
+          const frozenWsDocRow = bot.workspacePath
+            ? deps.store
+                .list<WorkspaceDocSnapshotRecord>(WORKSPACE_DOC_SNAPSHOTS_TABLE)
+                .find(
+                  (row) =>
+                    row.scopeKind === 'bot_chat' &&
+                    row.botId === bot.id &&
+                    row.sessionId === session.id &&
+                    row.compactionKey === compactionKey &&
+                    row.workspacePath === bot.workspacePath,
+                )
+            : undefined;
+          const workspaceDoc = frozenWsDocRow
+            ? frozenWsDocRow.present && frozenWsDocRow.fileName && frozenWsDocRow.content
+              ? { fileName: frozenWsDocRow.fileName, content: frozenWsDocRow.content }
+              : undefined
+            : readWorkspaceInstructions(bot.workspacePath);
+          const capSnap = evaluateCapabilities({
+            executorKind: 'bot',
+            executorId: bot.id,
+            trigger: 'bot_message',
+            permissionPolicy: policy,
+            trustedEffective: policy === 'trusted',
+            planMode: session.planMode === true,
+            nonOwner: false,
+            isGroupChannel: false,
+            isNativeGroupChat: false,
+            isReadOnlyHeartbeat: false,
+            workspaceBound,
+            hasWorkspaceRead: workspaceBound,
+            hasWorkspaceWrite: workspaceBound,
+            hasRunOutputDir: false,
+            allowShell: bot.allowShell === true,
+            memoryAllowed: true,
+            allowHostMcpAndCua: true,
+            browserEnabled: true,
+            browserProfileAvailable: bot.browserProfile?.mode !== 'disabled',
+          });
+          let segments = assembleBotSystemContext({
+            botName: bot.name,
+            botRole: bot.role,
+            trigger: 'bot_message',
+            planMode: session.planMode === true,
+            snapshot: capSnap,
+            workspacePath: bot.workspacePath,
+            workspaceDoc,
+            runtimeEnvLines: [],
+            userProfileText: frozenSnapshot?.renderedProfile,
+            frozenMemoryBlock: frozenSnapshot?.renderedBlock,
+            memoryAllowed: true,
+            searchableMemoryCount: remembered.searchableCount ?? 0,
+          }).segments;
+          if (latest?.summary) {
+            segments = appendSystemBlocks(segments, 'context', [
+              promptBlock('bot:compaction_summary', 'compaction_summary', latest.summary),
+            ]);
+          }
+          const warmMessages: PromptMessage[] = [];
+          for (const m of eligible) {
+            if (m.role !== 'user' && m.role !== 'assistant') continue;
+            const prev = warmMessages[warmMessages.length - 1];
+            if (prev && prev.role === m.role) {
+              prev.content = `${prev.content}\n\n${m.text}`;
+            } else {
+              warmMessages.push({ role: m.role, content: m.text });
+            }
+          }
+          if (warmMessages.length > 0) {
+            warmPrefix = {
+              systemSegments: segments,
+              messages: warmMessages,
+              promptCacheKey: `th_${session.id.slice(0, 32)}`,
+            };
+          }
+        }
+
         let summaryOverride: string | undefined;
         const summarizer = deps.getCompactionSummarizer?.();
         if (summarizer) {
@@ -193,8 +334,11 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
             summaryOverride = await summarizer({
               botId: bot.id,
               botName: bot.name,
+              sessionId: session.id,
               selection: selectionUsed,
               messages: eligible,
+              preExpiry: options?.preExpiry,
+              warmPrefix,
             });
           } catch {
             summaryOverride = undefined;

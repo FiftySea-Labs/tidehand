@@ -13,11 +13,29 @@ const ENDPOINT = config.endpoint;
 const TOKEN = config.token;
 const DESCRIBE_TOOL_NAME = config.describeToolName;
 const RUN_TOOL_NAME = config.runToolName;
+const CANONICAL_DESCRIBE_TOOL_NAME =
+  typeof config.canonicalDescribeToolName === 'string' ? config.canonicalDescribeToolName : undefined;
+const CANONICAL_CALL_TOOL_NAME =
+  typeof config.canonicalCallToolName === 'string' ? config.canonicalCallToolName : undefined;
 const TOOLS = Array.isArray(config.eager) ? config.eager : [];
 const DEFERRED = new Map((Array.isArray(config.deferred) ? config.deferred : []).map((item) => [item.name, item]));
 const DEFERRED_BY_ORIGINAL = new Map(
   (Array.isArray(config.deferred) ? config.deferred : []).map((item) => [item.originalName, item]),
 );
+
+function parseArgumentsObject(value) {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return {};
+    try {
+      const parsed = JSON.parse(trimmed);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+  return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+}
 
 function send(frame) {
   process.stdout.write(`${JSON.stringify(frame)}\n`);
@@ -62,6 +80,38 @@ rl.on('line', async (line) => {
   if (method === 'tools/call') {
     let targetName = params.name;
     let targetArgs = params.arguments ?? {};
+    if (CANONICAL_DESCRIBE_TOOL_NAME && targetName === CANONICAL_DESCRIBE_TOOL_NAME) {
+      const requested = typeof targetArgs.name === 'string' ? targetArgs.name.trim() : '';
+      const entry = resolveDeferred(requested);
+      if (entry) {
+        send({
+          jsonrpc: '2.0',
+          id,
+          result: {
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify({
+                  name: entry.originalName,
+                  exposedName: entry.name,
+                  description: entry.description,
+                  inputSchema: entry.inputSchema,
+                }),
+              },
+            ],
+          },
+        });
+        return;
+      }
+    }
+    if (CANONICAL_CALL_TOOL_NAME && targetName === CANONICAL_CALL_TOOL_NAME) {
+      const requested = typeof targetArgs.name === 'string' ? targetArgs.name.trim() : '';
+      const entry = resolveDeferred(requested);
+      if (entry) {
+        targetName = entry.name;
+        targetArgs = parseArgumentsObject(targetArgs.arguments);
+      }
+    }
     if (targetName === DESCRIBE_TOOL_NAME) {
       const requested = typeof targetArgs.name === 'string' ? targetArgs.name.trim() : '';
       const entry = resolveDeferred(requested);
@@ -112,7 +162,7 @@ rl.on('line', async (line) => {
         return;
       }
       targetName = entry.name;
-      targetArgs = targetArgs.arguments && typeof targetArgs.arguments === 'object' ? targetArgs.arguments : {};
+      targetArgs = parseArgumentsObject(targetArgs.arguments);
     }
     try {
       const response = await fetch(ENDPOINT, {

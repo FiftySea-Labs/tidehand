@@ -571,6 +571,7 @@ export interface Execution {
   stageGeneratedImage?(params: { name: string; mimeType?: string; bytes: Buffer }): AttachmentMeta;
   callTool(attemptId: string, callId: string, name: string, input: Data): Promise<unknown>;
   ask(kind: 'input' | 'approval', details: Data): Promise<Data>;
+  approveNativeTool?(details: Data): Promise<Data>;
 }
 export type ExecutionResult = {
   text?: string;
@@ -590,6 +591,7 @@ export interface Domains {
   validatePrepared?(run: Run, prepared: PreparedRun, context?: ValidatePreparedContext): void;
   settle(run: Run, prepared: PreparedRun | undefined): void;
   callTool(execution: Execution, attemptId: string, callId: string, name: string, input: Data): Promise<unknown>;
+  approveNativeTool?(execution: Execution, details: Data): Promise<Data>;
   executeDagFlow?(
     execution: Execution,
     executeModelStep: (execution: Execution) => Promise<ExecutionResult>,

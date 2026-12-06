@@ -29,7 +29,7 @@ import { classifyAttachment } from '../domains/attachments';
 import { createDictation } from '../domains/dictation';
 import { createUnifiedInbox } from '../domains/inbox';
 import type { UnifiedInboxDomain } from '../domains/inbox-types';
-import { buildCompactionPrompt, type CompactionSummarizer } from '../domains/context';
+import type { CompactionSummarizer } from '../domains/context';
 import { createOnboardingDomain } from '../domains/onboarding';
 import { createSideQuestion } from '../domains/side-question';
 import { openWorkspace } from '../storage/sqlite';
@@ -68,6 +68,7 @@ import type { EngineeringCapabilities } from '../domains/engineering-tools';
 import type { LoginItemService } from '../desktop/login-item';
 import { evaluateRunNotification, isProactiveRun, type FlowNotifyPolicy } from '../desktop/notification-policy';
 import { createUpdateService, type UpdateBackend } from '../desktop/updater';
+import { createHostCompactionSummarizer } from './host/compaction-summarizer';
 import { createHostInboxAdapters } from './host/inbox-adapters';
 import { createHostLocalHandlers } from './host/local-handlers';
 import { createHostModelAndAuthWrappers } from './host/model-auth-wrappers';
@@ -936,50 +937,7 @@ export function createCoreHost(
   }, models.handlers['models.saveConnection']);
 
   const scheduler = createScheduler(store, runtime, domains);
-  domains.setCompactionSummarizer?.(async ({ botId, selection, messages, instructions }) => {
-    const promptMessages = buildCompactionPrompt(messages, instructions);
-    const ephemeralId = `compact:${botId}:${Date.now()}`;
-    const signal = AbortSignal.timeout(45_000);
-    let streamed = '';
-    const result = await models.execute({
-      run: {
-        id: ephemeralId,
-        request: {
-          requestId: ephemeralId,
-          trigger: 'memory_review',
-          executor: { kind: 'bot', id: botId },
-          target: {},
-          input: {},
-        },
-        status: 'running',
-        lastSeq: 0,
-        text: '',
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
-      },
-      prepared: {
-        selection,
-        messages: promptMessages,
-        tools: [],
-        sessionMode: 'new_ephemeral',
-        metadata: { semanticCompaction: true },
-      },
-      signal,
-      attempt: () => `attempt:${ephemeralId}`,
-      delta: (chunk) => {
-        streamed += chunk;
-      },
-      phase: () => {},
-      callTool: async () => {
-        throw new HostError('COMPACTION_TOOLS_DISABLED');
-      },
-      ask: async () => {
-        throw new HostError('COMPACTION_INTERACTION_DISABLED');
-      },
-    });
-    const text = (result.text ?? streamed).trim();
-    return text || undefined;
-  });
+  domains.setCompactionSummarizer?.(createHostCompactionSummarizer(models));
   domains.setScheduleChangeHook?.((scheduleId, exemptRunId) => scheduler.onExternalChange(scheduleId, exemptRunId));
   domains.setScheduleRunNowHook?.(
     (scheduleId, requestId) =>

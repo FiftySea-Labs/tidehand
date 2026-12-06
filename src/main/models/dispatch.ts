@@ -17,6 +17,7 @@ import { isUnattendedFailClosedRun } from '../domains/trusted-policy';
 import { refreshRoutingQuota } from './account-quota';
 import { createCacheCompatPort, readPromptCachePreferences } from './cache-compat';
 import type { ChatGptSiwcService } from './chatgpt-siwc';
+import { buildHandoffWorkingStateLedger } from './handoff-ledger';
 import type { OAuthService } from './oauth';
 import { clearCandidateFailure, recordCandidateFailure, reserveRoutePick, reserve } from './strategy';
 import { roleRoute } from './role-routing';
@@ -194,6 +195,13 @@ export function resolvePromptCacheKey(
   prepared: PreparedRun,
   sessionId: string | undefined,
 ): string | undefined {
+  if (
+    prepared.metadata?.warmCacheReuse === true &&
+    typeof prepared.metadata?.promptCacheKeyOverride === 'string' &&
+    prepared.metadata.promptCacheKeyOverride.trim()
+  ) {
+    return prepared.metadata.promptCacheKeyOverride.trim().slice(0, 64);
+  }
   if (sessionId) return `th_${sessionId.slice(0, 32)}`;
   if (run.request.executor.kind === 'flow') {
     const flowId = typeof prepared.metadata?.flowId === 'string' ? prepared.metadata.flowId : run.request.executor.id;
@@ -421,8 +429,16 @@ export async function dispatch(
     const system = base.filter((item) => item.role === 'system');
     const latestInput = base.findLast((item) => item.role === 'user');
     const prior = prepared.messages.filter((item) => item.role !== 'system').slice(0, -1);
-    if (!prior.length) return base;
+    const isNonOwner = nonOwnerOrigin || prepared.metadata?.nonOwner === true;
     let remaining = computeHandoffCharBudget(targetContextWindow, latestInput?.content.length ?? 0);
+    const ledgerBudget = !isNonOwner && remaining > 512 ? Math.min(2_000, Math.floor(remaining * 0.25)) : 0;
+    const ledger = ledgerBudget >= 120 ? buildHandoffWorkingStateLedger(store, sessionId, ledgerBudget) : undefined;
+    if (!prior.length && !ledger) return base;
+    const rawTurns: PromptMessage[] = [];
+    if (ledger) {
+      rawTurns.push({ role: 'user', content: ledger });
+      remaining -= ledger.length;
+    }
     const kept: PromptMessage[] = [];
     for (let i = prior.length - 1; i >= 0; i -= 1) {
       const msg = prior[i]!;
@@ -433,7 +449,33 @@ export async function dispatch(
       remaining -= clipped.length;
       if (remaining <= 256) break;
     }
-    return latestInput ? [...system, ...kept, latestInput] : [...system, ...kept];
+    rawTurns.push(...kept);
+    if (latestInput) rawTurns.push(latestInput);
+    // Coalesce consecutive same-role messages so strict alternating providers (Anthropic)
+    // never reject adjacent `role: 'user'` turns (e.g. `<working_state_ledger>` + user input).
+    const coalesced: PromptMessage[] = [];
+    for (const msg of rawTurns) {
+      const prev = coalesced[coalesced.length - 1];
+      if (prev && prev.role === msg.role) {
+        const mergedContent =
+          prev.content && msg.content ? `${prev.content}\n\n${msg.content}` : prev.content || msg.content;
+        const mergedParts =
+          prev.parts?.length || msg.parts?.length
+            ? [
+                ...(prev.parts ?? (prev.content ? [{ type: 'text' as const, text: prev.content }] : [])),
+                ...(msg.parts ?? (msg.content ? [{ type: 'text' as const, text: msg.content }] : [])),
+              ]
+            : undefined;
+        coalesced[coalesced.length - 1] = {
+          role: prev.role,
+          content: mergedContent,
+          ...(mergedParts ? { parts: mergedParts } : {}),
+        };
+      } else {
+        coalesced.push(msg);
+      }
+    }
+    return [...system, ...coalesced];
   }
   function sequenceOf(id: unknown): number | undefined {
     if (!isOwned || typeof id !== 'string') return;
@@ -886,6 +928,12 @@ export async function dispatch(
           return execution.ask('input', details);
         },
         askApproval(details) {
+          if (execution.approveNativeTool) {
+            return execution.approveNativeTool({
+              ...details,
+              ...(executionProfile.failClosedOnApproval ? { failClosedOnApproval: true } : {}),
+            });
+          }
           if (executionProfile.failClosedOnApproval) {
             return Promise.resolve({ decision: 'deny', unattended: true });
           }
