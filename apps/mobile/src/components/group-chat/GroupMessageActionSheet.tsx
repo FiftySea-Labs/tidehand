@@ -1,0 +1,71 @@
+import * as Clipboard from 'expo-clipboard';
+import { Pressable, ScrollView, StyleSheet, Text } from 'react-native';
+import { renderMobileMentionText, type MobileGroupMessage } from '../../features/groups/groupChatStore';
+import { tMobile, type MobileLanguage } from '../../i18n';
+import { useMobileTheme } from '../../theme/ThemeProvider';
+import { KeyboardAwareBottomSheet } from '../KeyboardAwareBottomSheet';
+import { groupChatScreenStyles as styles } from './groupChatScreenStyles';
+
+export interface GroupMessageActionSheetProps {
+  visible: boolean;
+  message: MobileGroupMessage | null;
+  language: MobileLanguage;
+  writable: boolean;
+  onClose: () => void;
+  onDismiss: () => void;
+  onCopied: () => void;
+  onQuoteReply: (message: MobileGroupMessage) => void;
+  onRetryBotReply: (runId: string) => void;
+}
+
+export function GroupMessageActionSheet(props: GroupMessageActionSheetProps) {
+  const { theme } = useMobileTheme();
+  const { visible, message, language, writable, onClose, onDismiss, onCopied, onQuoteReply, onRetryBotReply } = props;
+
+  return (
+    <KeyboardAwareBottomSheet
+      visible={visible}
+      onClose={onClose}
+      onDismiss={onDismiss}
+      maxWidth={460}
+      maxHeightRatio={0.65}
+    >
+      <ScrollView style={{ flexShrink: 1 }} nestedScrollEnabled>
+        <Pressable
+          onPress={async () => {
+            if (message?.text) {
+              await Clipboard.setStringAsync(renderMobileMentionText(message.text)).catch(() => {});
+              onCopied();
+            }
+            onClose();
+          }}
+          style={styles.sheetRow}
+        >
+          <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
+            {tMobile(language, 'mobile.bots.copyText')}
+          </Text>
+        </Pressable>
+        {writable && message ? (
+          <Pressable
+            onPress={() => onQuoteReply(message)}
+            style={[styles.sheetRow, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border }]}
+          >
+            <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
+              {tMobile(language, 'mobile.bots.quoteReply')}
+            </Text>
+          </Pressable>
+        ) : null}
+        {writable && message?.sender.kind === 'bot' && message.runId ? (
+          <Pressable
+            onPress={() => onRetryBotReply(message.runId!)}
+            style={[styles.sheetRow, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border }]}
+          >
+            <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
+              {tMobile(language, 'mobile.bots.retryThisBotReply')}
+            </Text>
+          </Pressable>
+        ) : null}
+      </ScrollView>
+    </KeyboardAwareBottomSheet>
+  );
+}
