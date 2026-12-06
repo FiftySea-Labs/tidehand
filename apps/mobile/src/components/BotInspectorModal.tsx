@@ -418,7 +418,6 @@ export function BotInspectorModal(props: {
       {bot && tab === 'overview' ? (
         <BotInspectorOverviewTab
           language={props.language}
-          botId={bot.id}
           sessionId={props.sessionId}
           resolvedModel={props.resolvedModel}
           contextSnap={contextSnap}

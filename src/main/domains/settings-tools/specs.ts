@@ -1,7 +1,16 @@
 import { z } from 'zod';
 import type { AppearanceSnapshot } from '../../../shared/appearance';
 import type { BrowserSettingsState } from '../../../shared/browser';
-import type { Data, ExecutorPermissionPolicy, Item, ModelSelection } from '../../../shared/host';
+import type {
+  ControlActionKind,
+  ControlActionRecord,
+  Data,
+  Execution,
+  ExecutorPermissionPolicy,
+  Item,
+  ModelSelection,
+  Store,
+} from '../../../shared/host';
 import {
   EXECUTOR_INSPECTOR_SECTIONS,
   SETTINGS_PLACE_IDS,
@@ -12,6 +21,9 @@ import {
   type SettingsPlaceId,
   type ShortcutOverrides,
 } from '../../../shared/settings-places';
+import type { CapabilitySnapshot } from '../../capabilities/registry';
+import type { Bots } from '../bots';
+import type { CapabilityControlDeps } from '../capability-settings-tools';
 import { defineBuiltinTool, type BuiltinToolSpec } from '../tool-registry';
 
 export const SETTINGS_WRITE_BUDGET = 10;
@@ -97,6 +109,51 @@ export interface SettingsBridge {
   listModelsRedacted?(): RedactedModelSummary;
   getBrowserSettings?(): BrowserSettingsState;
   getComputerUseSettings?(): Data;
+}
+
+export interface ExecuteSettingsToolDeps {
+  store: Store;
+  execution: Execution;
+  name: string;
+  input: Data;
+  intent: () => void;
+  nonOwnerRun: boolean;
+  directApplyAllowed: boolean;
+  trustedAutoApprove?: boolean;
+  saveUserProfile?: (input: { displayName?: string; text?: string; expectedVersion?: number }) => {
+    version: number;
+    displayName?: string;
+    text: string;
+    bytes: number;
+    maxBytes: number;
+  };
+  countConfirmedSettingsWrites: () => number;
+  approve: (
+    toolName: string,
+    previewPayload: Data,
+    options?: {
+      destinationOverride?: string;
+      riskLevel?: 'low' | 'medium' | 'high';
+      approvalType?: string;
+    },
+  ) => Promise<void>;
+  bridge?: SettingsBridge;
+  bots?: () => Bots;
+  capabilities?: CapabilityControlDeps;
+  capabilitySnapshot?: CapabilitySnapshot;
+  recordControlAction?: (entry: {
+    runId: string;
+    botId: string;
+    sessionId?: string;
+    kind: ControlActionKind;
+    targetId: string;
+    targetName: string;
+    summary: string;
+    settingsPath?: string;
+    beforeSnapshot?: Data;
+    afterSnapshot?: Data;
+    afterVersion: number;
+  }) => ControlActionRecord;
 }
 
 export type StoredBotForSettings = Item & {

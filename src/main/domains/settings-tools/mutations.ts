@@ -10,7 +10,6 @@ import { executeMcpSettingsUpdate, executeSkillSettingsUpdate } from '../capabil
 import { containsSecretCredential } from '../memory-model';
 import { parseToolArguments } from '../tool-registry';
 import { normalizeOwnerProfileDisplayName, syncOwnerPrincipalDisplayName } from '../user-profile';
-import type { ExecuteSettingsToolDeps } from './execute';
 import { assertNoSecretFields, assertOwnerSettingsWrite, stripAppearanceVersion, summarizePatchKeys } from './guards';
 import {
   APP_SETTINGS_RESET_SPEC,
@@ -20,6 +19,7 @@ import {
   TIER0_OWNER_UI_SECTIONS,
   TIER0_OWNER_UI_TARGETS,
   updateSchema,
+  type ExecuteSettingsToolDeps,
   type SettingsEffectiveTiming,
   type WritableSettingsSection,
 } from './specs';

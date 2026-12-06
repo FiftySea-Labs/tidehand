@@ -5,7 +5,7 @@
  * cohesive domain modules under `src/main/domains/settings-tools/`.
  */
 
-export { executeSettingsTool, type ExecuteSettingsToolDeps } from './settings-tools/execute';
+export { executeSettingsTool } from './settings-tools/execute';
 export { assertNoSecretFields, assertOwnerSettingsWrite, isBotMemoryTainted } from './settings-tools/guards';
 export {
   APP_CAPABILITIES_SPEC,
@@ -17,6 +17,7 @@ export {
   SETTINGS_WRITE_BUDGET,
   type DesktopSettingsSnapshotForTools,
   type DiscoverSection,
+  type ExecuteSettingsToolDeps,
   type RedactedModelSummary,
   type ResettableSettingsSection,
   type SettingsBridge,

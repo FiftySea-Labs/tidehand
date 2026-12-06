@@ -19,7 +19,6 @@ export interface BotInspectorActionRow {
 
 export function BotInspectorOverviewTab(props: {
   language: MobileLanguage;
-  botId: string;
   sessionId?: string;
   resolvedModel?: ResolvedMobileModelSelection;
   contextSnap: MobileSessionContextSnapshot | null;

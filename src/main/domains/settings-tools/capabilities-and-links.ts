@@ -24,12 +24,12 @@ import {
 import { toSuggestedCapabilityLink } from '../../capabilities/registry';
 import { parseToolArguments } from '../tool-registry';
 import { buildSectionDiscovery } from './discovery';
-import type { ExecuteSettingsToolDeps } from './execute';
 import {
   APP_CAPABILITIES_SPEC,
   appCapabilitiesSchema,
   OPEN_SETTINGS_LINK_SPEC,
   openSettingsLinkSchema,
+  type ExecuteSettingsToolDeps,
   type StoredBotForSettings,
 } from './specs';
 
