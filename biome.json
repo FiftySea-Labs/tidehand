@@ -172,6 +172,39 @@
           }
         }
       }
+    },
+    {
+      "includes": ["src/main/models/**/*.ts", "!src/main/models/**/*.test.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "../desktop/*",
+                      "../desktop",
+                      "../core/*",
+                      "../core",
+                      "../domains/tools",
+                      "../domains/mcp",
+                      "../domains/skills",
+                      "../domains/bots",
+                      "../domains/flows",
+                      "../domains/group-chats",
+                      "../tools/*",
+                      "../tools"
+                    ],
+                    "message": "Model/harness adapters (src/main/models/) must not depend on domain executors, tool runtime, desktop shell, or core composition roots."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
     }
   ],
   "assist": {

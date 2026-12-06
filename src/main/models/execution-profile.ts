@@ -6,6 +6,7 @@ import { assessShellCommand } from '../domains/shell-guard';
 import { isWorkspaceSkillConfigPath } from '../domains/skill-files';
 import { isUnattendedFailClosedRun } from '../domains/trusted-policy';
 import { isSafeSshConfigOrPublicKeyPath, SENSITIVE_CREDENTIAL_DIR_SEGMENTS } from '../policy/sensitive-paths';
+import { listNativeCliAlignedKinds } from './harness-descriptors';
 import type { Kind } from './types';
 
 export type ToolExecutionMode = 'native_owner' | 'native_confined_workspace' | 'host_controlled_strict';
@@ -45,7 +46,7 @@ export function isNonOwnerChannelOrigin(origin: Data | undefined): boolean {
  * Engines whose native CLI file/shell tools align cleanly with TideHand's
  * host-enforced permission & sandbox boundaries.
  */
-export const NATIVE_CLI_ALIGNED_KINDS = new Set<Kind>(['claude', 'codex']);
+export const NATIVE_CLI_ALIGNED_KINDS = new Set<Kind>(listNativeCliAlignedKinds());
 
 /**
  * Builtin TideHand MCP bridge file tools superseded when a native CLI runtime

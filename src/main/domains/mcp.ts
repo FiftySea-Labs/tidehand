@@ -24,7 +24,7 @@ import {
   type McpImportSource,
   type ParsedMcpImportEntry,
 } from './mcp-import';
-import { McpOAuthManager, McpOAuthProxy } from './mcp-oauth';
+import { createAuthorizedMcpFetch, McpOAuthManager, type AuthorizedMcpTarget } from './mcp-oauth';
 import { buildTrustedRuntimePath, probeLocalRuntimes, resolveExecutableBinary } from './mcp-runtime';
 import { normalizeToolDescription, normalizeToolInputSchema, validateToolArguments } from './mcp-schema';
 import { getRegisteredRuntimeFetch } from '../platform/runtime-fetch';
@@ -324,7 +324,7 @@ async function listServerTools(
         const rawMeta = row._meta && typeof row._meta === 'object' ? (row._meta as Data) : undefined;
         const rawUi = rawMeta?.ui && typeof rawMeta.ui === 'object' ? (rawMeta.ui as Data) : undefined;
         const rawUri = typeof rawUi?.resourceUri === 'string' ? rawUi.resourceUri.trim() : undefined;
-        const uiResourceUri = rawUri && rawUri.startsWith('ui://') && rawUri.length <= 2000 ? rawUri : undefined;
+        const uiResourceUri = rawUri?.startsWith('ui://') && rawUri.length <= 2000 ? rawUri : undefined;
         tools.set(name, {
           name,
           description,
@@ -490,37 +490,35 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
     options?.oauthCallbackPort,
   );
 
-  const proxy: McpOAuthProxy = new McpOAuthProxy(
-    async (routeKey) => {
-      const candidate = store
-        .list<McpServerRecord>(table)
-        .map(normalizeServerRow)
-        .find(
-          (row) =>
-            row.status !== 'removed' &&
-            (row.enabled || testingServerIds.has(row.id)) &&
-            row.transport === 'http' &&
-            row.accountKey &&
-            proxy.routeKeyFor(row.id, row.accountKey) === routeKey,
-        );
-      if (!candidate || !candidate.url) return undefined;
-      let secretHeaders: Record<string, string> = {};
-      if (candidate.secretRef) {
-        const raw = await secrets?.get(candidate.secretRef);
-        if (!raw) throw new HostError('MCP_SECRET_UNAVAILABLE');
-        secretHeaders = parseHeaders(JSON.parse(raw), true);
-      }
-      return {
-        serverId: candidate.id,
-        upstreamUrl: candidate.url,
-        authKind: candidate.authKind ?? 'none',
-        headers: { ...(candidate.headers ?? {}), ...secretHeaders },
-        oauthRef: candidate.oauthRef,
-      };
-    },
-    oauth,
-    fetchImpl,
-  );
+  async function resolveAuthorizedHttpTarget(
+    serverId: string,
+    allowDisabled: boolean,
+  ): Promise<AuthorizedMcpTarget | undefined> {
+    const rawRow = store.get<McpServerRecord>(table, serverId);
+    if (!rawRow) return undefined;
+    const candidate = normalizeServerRow(rawRow);
+    if (
+      candidate.status === 'removed' ||
+      (!allowDisabled && !candidate.enabled && !testingServerIds.has(candidate.id)) ||
+      candidate.transport !== 'http' ||
+      !candidate.url
+    ) {
+      return undefined;
+    }
+    let secretHeaders: Record<string, string> = {};
+    if (candidate.secretRef) {
+      const raw = await secrets?.get(candidate.secretRef);
+      if (!raw) throw new HostError('MCP_SECRET_UNAVAILABLE');
+      secretHeaders = parseHeaders(JSON.parse(raw), true);
+    }
+    return {
+      serverId: candidate.id,
+      upstreamUrl: candidate.url,
+      authKind: candidate.authKind ?? 'none',
+      headers: { ...(candidate.headers ?? {}), ...secretHeaders },
+      oauthRef: candidate.oauthRef,
+    };
+  }
 
   function requireCurrent(server: McpServerRecord, allowDisabled = false) {
     const latest = get(server.id);
@@ -677,7 +675,7 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
   async function connect<T>(
     server: McpServerRecord,
     signal: AbortSignal | undefined,
-    executorKey: string,
+    _executorKey: string,
     work: (connection: McpTransport) => Promise<T>,
     allowDisabled = false,
   ) {
@@ -686,10 +684,14 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
       requireCurrent(server, allowDisabled);
       if (!server.url || !server.accountKey) throw new HostError('MCP_URL_INVALID');
       if (server.authKind === 'oauth' || server.authKind === 'headers' || server.secretRef) {
-        // Route authenticated HTTP MCP servers through the local OAuth/header proxy so
-        // upstream credentials never leave the host process and 401 refresh is unified.
-        const endpoint = await proxy.endpointFor(server.id, server.accountKey, executorKey);
-        connection = new HttpMcpConnection(endpoint.url, { Authorization: `Bearer ${endpoint.bearer}` }, signal, fetch);
+        // Inject secret headers and OAuth bearer tokens directly in-process with
+        // single-retry 401 refresh so upstream credentials never leave the host process.
+        const authorizedFetch = createAuthorizedMcpFetch(
+          () => resolveAuthorizedHttpTarget(server.id, allowDisabled),
+          oauth,
+          fetchImpl,
+        );
+        connection = new HttpMcpConnection(server.url, {}, signal, authorizedFetch);
       } else {
         connection = new HttpMcpConnection(server.url, server.headers ?? {}, signal, fetchImpl);
       }
@@ -1510,6 +1512,29 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
     }
   }
 
+  async function withPooledStdio<T>(
+    server: McpServerRecord,
+    signal: AbortSignal | undefined,
+    work: (session: PooledStdioSession) => Promise<T>,
+  ): Promise<T> {
+    const session = await acquirePooledStdio(server);
+    let abortedDuringCall = signal?.aborted === true;
+    const onAbort = () => {
+      abortedDuringCall = true;
+      if (session.inFlight <= 1) {
+        evictPooledStdio(server.id, 'RUN_CANCELLED');
+      }
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    try {
+      if (signal?.aborted) throw new HostError('RUN_CANCELLED');
+      return await work(session);
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
+      releasePooledStdio(session, abortedDuringCall);
+    }
+  }
+
   async function invoke(
     found: NonNullable<ReturnType<typeof find>>,
     data: Data,
@@ -1522,17 +1547,7 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
     if (signal.aborted) throw new HostError('RUN_CANCELLED');
     try {
       if (server.transport === 'stdio') {
-        const session = await acquirePooledStdio(server);
-        let abortedDuringCall: boolean = signal.aborted;
-        const onAbort = () => {
-          abortedDuringCall = true;
-          if (session.inFlight <= 1) {
-            evictPooledStdio(server.id, 'RUN_CANCELLED');
-          }
-        };
-        signal.addEventListener('abort', onAbort, { once: true });
-        try {
-          if (signal.aborted) throw new HostError('RUN_CANCELLED');
+        return await withPooledStdio(server, signal, async (session) => {
           if (
             session.directoryVersion !== session.connection.directoryVersion ||
             isArgumentsInvalidForCachedMatch(session.tools, tool.name, data)
@@ -1552,10 +1567,7 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
           );
           if (signal.aborted) throw new HostError('RUN_CANCELLED');
           return await session.connection.request('tools/call', { name: tool.name, arguments: data }, 60_000);
-        } finally {
-          signal.removeEventListener('abort', onAbort);
-          releasePooledStdio(session, abortedDuringCall);
-        }
+        });
       }
 
       return await connect(server, signal, executorKey, async (connection) => {
@@ -1610,6 +1622,20 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
     }
   }
 
+  function parseUiResourceResponse(uri: string, res: Data): { uri: string; mimeType: string; html: string } {
+    const contents = Array.isArray(res.contents) ? res.contents : [];
+    const first = contents.find(
+      (item) => item && typeof item === 'object' && typeof (item as Data).text === 'string',
+    ) as Data | undefined;
+    if (!first || typeof first.text !== 'string') throw new HostError('MCP_RESOURCE_UNAVAILABLE');
+    const mimeType =
+      typeof first.mimeType === 'string' && first.mimeType.trim() ? first.mimeType.trim() : 'text/html;profile=mcp-app';
+    const baseMime = mimeType.toLowerCase().split(';')[0]?.trim();
+    if (baseMime !== 'text/html') throw new HostError('MCP_RESOURCE_UNSUPPORTED_MIME');
+    if (Buffer.byteLength(first.text, 'utf8') > 512_000) throw new HostError('MCP_RESOURCE_TOO_LARGE');
+    return { uri, mimeType, html: first.text };
+  }
+
   async function readResource(
     serverId: string,
     uri: string,
@@ -1619,22 +1645,16 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
     if (!uri.startsWith('ui://') || uri.length > 2000) throw new HostError('MCP_RESOURCE_URI_INVALID');
     const server = get(serverId);
     requireCurrent(server);
+    if (server.transport === 'stdio') {
+      return withPooledStdio(server, signal, async (session) => {
+        const res = await session.connection.request('resources/read', { uri }, 15_000);
+        return parseUiResourceResponse(uri, res);
+      });
+    }
     return connect(server, signal, executorKey, async (connection) => {
       await initializeConnection(connection);
       const res = await connection.request('resources/read', { uri }, 15_000);
-      const contents = Array.isArray(res.contents) ? res.contents : [];
-      const first = contents.find(
-        (item) => item && typeof item === 'object' && typeof (item as Data).text === 'string',
-      ) as Data | undefined;
-      if (!first || typeof first.text !== 'string') throw new HostError('MCP_RESOURCE_UNAVAILABLE');
-      const mimeType =
-        typeof first.mimeType === 'string' && first.mimeType.trim()
-          ? first.mimeType.trim()
-          : 'text/html;profile=mcp-app';
-      const baseMime = mimeType.toLowerCase().split(';')[0]?.trim();
-      if (baseMime !== 'text/html') throw new HostError('MCP_RESOURCE_UNSUPPORTED_MIME');
-      if (Buffer.byteLength(first.text, 'utf8') > 512_000) throw new HostError('MCP_RESOURCE_TOO_LARGE');
-      return { uri, mimeType, html: first.text };
+      return parseUiResourceResponse(uri, res);
     });
   }
 
@@ -1642,7 +1662,6 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
     for (const key of [...stdioPool.keys()]) evictPooledStdio(key, 'MCP_SERVER_CHANGED');
     for (const key of [...connections.keys()]) stop(key);
     oauth.close();
-    proxy.close();
   }
 
   return { handlers, listTools, find, getServer, invoke, readResource, close };

@@ -3,9 +3,10 @@ import { redactOutboundText } from '../diagnostics/redact';
 import { digest } from '../domains/common';
 import type { createMcp } from '../domains/mcp';
 import { extractToolUiBlocks } from '../domains/mcp-apps';
+import { destructiveToolPattern, isDestructiveMcpTool } from '../policy/tool-risk';
 import type { ApproveToolFn, ToolExecutionContext } from './types';
 
-export const destructiveToolPattern = /(?:delete|remove|unlink|rmdir|trash|erase|drop|destroy|purge)/i;
+export { destructiveToolPattern };
 
 export function extractMcpErrorText(result: Data): string {
   const parts: string[] = [];
@@ -62,10 +63,7 @@ export async function executeMcpTool(params: ExecuteMcpToolParams): Promise<Data
     throw new HostError('TOOL_PERMISSION_REQUIRED');
   }
   const approvedMcpStamp = mcpToolSecurityStamp(execution.run, found);
-  const destructive =
-    found.tool.annotations?.destructiveHint === true ||
-    destructiveToolPattern.test(found.tool.name) ||
-    destructiveToolPattern.test(name);
+  const destructive = isDestructiveMcpTool(found.tool.name, found.tool.annotations, name);
   const isReadOnlyMcp = found.tool.annotations?.readOnlyHint === true && !destructive;
   const trustedReadOnlyMcp =
     ctx.permissionPolicy !== 'ask' &&
@@ -103,10 +101,7 @@ export async function executeMcpTool(params: ExecuteMcpToolParams): Promise<Data
     },
     executorKey,
     async (updatedTool) => {
-      const nextDestructive =
-        updatedTool.annotations?.destructiveHint === true ||
-        destructiveToolPattern.test(updatedTool.name) ||
-        destructiveToolPattern.test(name);
+      const nextDestructive = isDestructiveMcpTool(updatedTool.name, updatedTool.annotations, name);
       const nextReadOnly = updatedTool.annotations?.readOnlyHint === true && !nextDestructive;
       if (ctx.isReadOnlyHeartbeat && !nextReadOnly) {
         throw new HostError('PROACTIVE_READ_ONLY_BLOCKED', {

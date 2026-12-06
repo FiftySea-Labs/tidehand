@@ -1,0 +1,82 @@
+import type { Kind } from './types';
+
+export type HarnessToolBridgeMode = 'direct_api' | 'stdio_mcp_bridge' | 'streamable_http_or_stdio_mcp';
+
+/**
+ * Declarative capability metadata for each supported AI runtime/harness kind.
+ * Centralizes native CLI tool alignment, MCP bridge transport capabilities,
+ * and eager tool budget defaults so execution-profile and bridge code never
+ * scatter hardcoded kind checks.
+ */
+export interface HarnessDescriptor {
+  readonly kind: Kind;
+  /** Whether native CLI file/shell tools align with TideHand's host-enforced boundaries. */
+  readonly supportsNativeCliTools: boolean;
+  /** How TideHand-controlled tools are bridged into this runtime. */
+  readonly toolBridgeMode: HarnessToolBridgeMode;
+  /** Whether this runtime natively supports Streamable HTTP MCP servers. */
+  readonly supportsStreamableHttpMcp: boolean;
+  /** Whether this runtime supports `tool.terminalHint` turn-termination hooks. */
+  readonly supportsTerminalToolHint: boolean;
+  /** Optional default eager tool declaration byte cap for bridged MCP catalogs. */
+  readonly defaultMaxEagerBytes?: number;
+  /** Optional default eager tool count cap for bridged MCP catalogs. */
+  readonly defaultMaxEagerTools?: number;
+}
+
+export const HARNESS_DESCRIPTORS: Readonly<Record<Kind, HarnessDescriptor>> = {
+  pi: {
+    kind: 'pi',
+    supportsNativeCliTools: false,
+    toolBridgeMode: 'direct_api',
+    supportsStreamableHttpMcp: false,
+    supportsTerminalToolHint: false,
+  },
+  codex: {
+    kind: 'codex',
+    supportsNativeCliTools: true,
+    toolBridgeMode: 'streamable_http_or_stdio_mcp',
+    supportsStreamableHttpMcp: true,
+    supportsTerminalToolHint: false,
+  },
+  claude: {
+    kind: 'claude',
+    supportsNativeCliTools: true,
+    toolBridgeMode: 'stdio_mcp_bridge',
+    supportsStreamableHttpMcp: false,
+    supportsTerminalToolHint: true,
+  },
+  opencode: {
+    kind: 'opencode',
+    supportsNativeCliTools: false,
+    toolBridgeMode: 'streamable_http_or_stdio_mcp',
+    supportsStreamableHttpMcp: true,
+    supportsTerminalToolHint: false,
+    defaultMaxEagerTools: 96,
+  },
+  antigravity: {
+    kind: 'antigravity',
+    supportsNativeCliTools: false,
+    toolBridgeMode: 'streamable_http_or_stdio_mcp',
+    supportsStreamableHttpMcp: true,
+    supportsTerminalToolHint: false,
+    defaultMaxEagerBytes: 12_288,
+  },
+  'acp-plugin': {
+    kind: 'acp-plugin',
+    supportsNativeCliTools: false,
+    toolBridgeMode: 'streamable_http_or_stdio_mcp',
+    supportsStreamableHttpMcp: true,
+    supportsTerminalToolHint: false,
+  },
+};
+
+export function getHarnessDescriptor(kind: Kind): HarnessDescriptor {
+  return HARNESS_DESCRIPTORS[kind];
+}
+
+export function listNativeCliAlignedKinds(): Kind[] {
+  return (Object.values(HARNESS_DESCRIPTORS) as HarnessDescriptor[])
+    .filter((d) => d.supportsNativeCliTools)
+    .map((d) => d.kind);
+}

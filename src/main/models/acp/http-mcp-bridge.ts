@@ -6,6 +6,7 @@ import { HostError, type Data, type ToolDefinition } from '../../../shared/host'
 import { formatToolErrorPayload } from '../../../shared/tool-errors';
 import { withoutLogContext } from '../../diagnostics/logger';
 import { executablePath, mergePathEnv } from '../process';
+import { loadModelShim } from '../shims/loader';
 import { record, str, type RuntimeInput } from '../types';
 
 export type AcpMcpBridgeOptions = {
@@ -236,144 +237,8 @@ function projectToolsWithinBudget(
   return { eager, deferred };
 }
 
-function buildStdioBridgeScript(
-  endpoint: string,
-  token: string,
-  eager: ExposedToolSpec[],
-  deferred: DeferredToolSpec[],
-): string {
-  return `import { createInterface } from 'node:readline';
-
-const ENDPOINT = ${JSON.stringify(endpoint)};
-const TOKEN = ${JSON.stringify(token)};
-const TOOLS = ${JSON.stringify(eager)};
-const DEFERRED = new Map(${JSON.stringify(deferred.map((item) => [item.name, item]))});
-const DEFERRED_BY_ORIGINAL = new Map(${JSON.stringify(deferred.map((item) => [item.originalName, item]))});
-
-function send(frame) {
-  process.stdout.write(JSON.stringify(frame) + '\\n');
-}
-
-function resolveDeferred(name) {
-  return DEFERRED.get(name) || DEFERRED_BY_ORIGINAL.get(name);
-}
-
-const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
-rl.on('line', async (line) => {
-  const trimmed = line.trim();
-  if (!trimmed) return;
-  let frame;
-  try {
-    frame = JSON.parse(trimmed);
-  } catch {
-    return;
-  }
-  const { id, method, params = {} } = frame;
-  if (method === 'initialize') {
-    send({
-      jsonrpc: '2.0',
-      id,
-      result: {
-        protocolVersion: '2024-11-05',
-        capabilities: { tools: {} },
-        serverInfo: { name: 'tidehand-bridge', version: '0.1.0' },
-      },
-    });
-    return;
-  }
-  if (method === 'notifications/initialized') return;
-  if (method === 'ping') {
-    send({ jsonrpc: '2.0', id, result: {} });
-    return;
-  }
-  if (method === 'tools/list') {
-    send({ jsonrpc: '2.0', id, result: { tools: TOOLS } });
-    return;
-  }
-  if (method === 'tools/call') {
-    let targetName = params.name;
-    let targetArgs = params.arguments ?? {};
-    if (targetName === ${JSON.stringify(DESCRIBE_TOOL_NAME)}) {
-      const requested = typeof targetArgs.name === 'string' ? targetArgs.name.trim() : '';
-      const entry = resolveDeferred(requested);
-      if (!entry) {
-        send({
-          jsonrpc: '2.0',
-          id,
-          result: {
-            isError: true,
-            content: [{ type: 'text', text: JSON.stringify({ error: 'DEFERRED_TOOL_NOT_FOUND', available: [...DEFERRED.keys()] }) }],
-          },
-        });
-        return;
-      }
-      send({
-        jsonrpc: '2.0',
-        id,
-        result: {
-          content: [{ type: 'text', text: JSON.stringify({ name: entry.name, originalName: entry.originalName, description: entry.description, inputSchema: entry.inputSchema }) }],
-        },
-      });
-      return;
-    }
-    if (targetName === ${JSON.stringify(RUN_TOOL_NAME)}) {
-      const requested = typeof targetArgs.name === 'string' ? targetArgs.name.trim() : '';
-      const entry = resolveDeferred(requested);
-      if (!entry) {
-        send({
-          jsonrpc: '2.0',
-          id,
-          result: { isError: true, content: [{ type: 'text', text: 'Deferred tool not found: ' + requested }] },
-        });
-        return;
-      }
-      targetName = entry.name;
-      targetArgs = targetArgs.arguments && typeof targetArgs.arguments === 'object' ? targetArgs.arguments : {};
-    }
-    try {
-      const response = await fetch(ENDPOINT, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', authorization: 'Bearer ' + TOKEN },
-        body: JSON.stringify({
-          callId: String(id ?? Date.now()),
-          name: targetName,
-          input: targetArgs,
-        }),
-      });
-      const body = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        const hasDetails = body && typeof body === 'object' && (body.message || body.field || body.reason || body.stepId);
-        const errorText = hasDetails ? JSON.stringify(body) : String(body.error || 'Tool call denied by TideHand');
-        send({
-          jsonrpc: '2.0',
-          id,
-          result: { isError: true, content: [{ type: 'text', text: errorText }] },
-        });
-        return;
-      }
-      send({
-        jsonrpc: '2.0',
-        id,
-        result: { content: [{ type: 'text', text: JSON.stringify(body.result ?? null) }] },
-      });
-    } catch (error) {
-      send({
-        jsonrpc: '2.0',
-        id,
-        result: { isError: true, content: [{ type: 'text', text: error instanceof Error ? error.message : 'Tool bridge failed' }] },
-      });
-    }
-    return;
-  }
-  if (id !== undefined) {
-    send({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Method not found' } });
-  }
-});
-`;
-}
-
 function bearerAuthorized(header: string | undefined, expectedToken: string): boolean {
-  if (!header || !header.startsWith('Bearer ')) return false;
+  if (!header?.startsWith('Bearer ')) return false;
   const provided = Buffer.from(header.slice(7), 'utf8');
   const expected = Buffer.from(expectedToken, 'utf8');
   if (provided.length !== expected.length) return false;
@@ -707,8 +572,20 @@ export async function createAcpToolBridge(
 
   async function ensureStdioScript(dir: string): Promise<string> {
     if (cachedScriptPath) return cachedScriptPath;
+    const configPath = join(dir, 'tidehand-mcp-bridge-config.json');
     const scriptPath = join(dir, 'tidehand-mcp-bridge.mjs');
-    await writeFile(scriptPath, buildStdioBridgeScript(toolUrl, token, eager, deferred), { mode: 0o600 });
+    const bridgeConfig = {
+      endpoint: toolUrl,
+      token,
+      describeToolName: DESCRIBE_TOOL_NAME,
+      runToolName: RUN_TOOL_NAME,
+      eager,
+      deferred,
+    };
+    await Promise.all([
+      writeFile(configPath, JSON.stringify(bridgeConfig), { mode: 0o600 }),
+      writeFile(scriptPath, loadModelShim('stdio-mcp-bridge.mjs'), { mode: 0o600 }),
+    ]);
     cachedScriptPath = scriptPath;
     return scriptPath;
   }

@@ -8,7 +8,7 @@ import { HostError, type Data, type Item, type Store } from '../../shared/host';
 import { createMcp, type DomainSecrets, type McpServerRecord } from './mcp';
 import { fetchSameOriginSafe } from './mcp-http';
 import type { McpImportPreviewItem } from './mcp-import';
-import { McpOAuthManager, McpOAuthProxy } from './mcp-oauth';
+import { createAuthorizedMcpFetch, McpOAuthManager } from './mcp-oauth';
 import { searchMcpRegistry } from './registry';
 
 function createMemoryStore(): Store {
@@ -269,11 +269,15 @@ describe('Apps & Tools Phase 2 — Registry Hints, Same-Origin Redirects & Proxy
     assert.equal(httpEntry.headers?.[0]?.secret, true);
   });
 
-  it('follows same-origin 301/302/303 redirects while blocking cross-origin redirects, and forwards GET/DELETE in McpOAuthProxy', async () => {
-    const seenRequests: Array<{ method: string; path: string }> = [];
+  it('follows same-origin 301/302/303 redirects while blocking cross-origin redirects, and forwards GET/DELETE in createAuthorizedMcpFetch', async () => {
+    const seenRequests: Array<{ method: string; path: string; secret?: string }> = [];
     const upstream = createServer((req, res) => {
       const path = req.url ?? '/';
-      seenRequests.push({ method: req.method ?? 'GET', path });
+      seenRequests.push({
+        method: req.method ?? 'GET',
+        path,
+        secret: typeof req.headers['x-upstream-secret'] === 'string' ? req.headers['x-upstream-secret'] : undefined,
+      });
       if (path === '/old-mcp') {
         res.writeHead(301, { location: '/mcp/' }).end();
         return;
@@ -299,7 +303,7 @@ describe('Apps & Tools Phase 2 — Registry Hints, Same-Origin Redirects & Proxy
     const base = `http://127.0.0.1:${addr.port}`;
 
     const oauth = new McpOAuthManager(undefined);
-    const proxy = new McpOAuthProxy(
+    const authorizedFetch = createAuthorizedMcpFetch(
       async () => ({
         serverId: 'srv-1',
         upstreamUrl: `${base}/mcp/`,
@@ -319,24 +323,19 @@ describe('Apps & Tools Phase 2 — Registry Hints, Same-Origin Redirects & Proxy
         code: 'MCP_CONNECTION_FAILED',
       });
 
-      // 3. McpOAuthProxy forwards GET and DELETE cleanly.
-      const endpoint = await proxy.endpointFor('srv-1', `${base}/mcp/`, 'exec-1');
-      const getRes = await fetch(endpoint.url, {
+      // 3. Zero-hop createAuthorizedMcpFetch injects secret headers and forwards GET/DELETE cleanly.
+      const getRes = await authorizedFetch(`${base}/mcp/`, {
         method: 'GET',
-        headers: { Authorization: `Bearer ${endpoint.bearer}`, accept: 'text/event-stream' },
+        headers: { accept: 'text/event-stream' },
       });
       assert.equal(getRes.status, 200);
       assert.match(await getRes.text(), /notifications\/ping/);
 
-      const delRes = await fetch(endpoint.url, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${endpoint.bearer}` },
-      });
+      const delRes = await authorizedFetch(`${base}/mcp/`, { method: 'DELETE' });
       assert.equal(delRes.status, 204);
-      assert.ok(seenRequests.some((r) => r.method === 'GET' && r.path === '/mcp/'));
-      assert.ok(seenRequests.some((r) => r.method === 'DELETE' && r.path === '/mcp/'));
+      assert.ok(seenRequests.some((r) => r.method === 'GET' && r.path === '/mcp/' && r.secret === 'hidden'));
+      assert.ok(seenRequests.some((r) => r.method === 'DELETE' && r.path === '/mcp/' && r.secret === 'hidden'));
     } finally {
-      proxy.close();
       oauth.close();
       upstream.closeAllConnections?.();
       upstream.close();

@@ -149,41 +149,49 @@ export function createDomains(
     typeof optionsOrRoot === 'string' ? { root: optionsOrRoot } : (optionsOrRoot ?? {});
   const root = options.root ?? options.browserProfileRoot;
   const aclStore = options.aclStore ?? createRemoteAclStore(store);
+  const bridges: {
+    getGlobalQuietHours?: () => QuietHoursConfig;
+    onBriefingDelivered?: (params: {
+      botId: string;
+      botName: string;
+      sessionId: string;
+      count: number;
+      title: string;
+      summary: string;
+      botNotificationLevel?: 'all' | 'needs_me' | 'muted';
+    }) => void;
+    webhookRelay?: {
+      getHostId: () => Promise<string | undefined>;
+      getPublicRelayStatus: () => WebhookPublicRelayStatus;
+      onPublicEndpointsChanged: () => void;
+      onPublicEndpointDeleted: (endpointId: string) => void;
+    };
+    scheduleChange?: (scheduleId: string, exemptRunId?: string) => void;
+    scheduleRunNow?: (scheduleId: string, requestId: string) => { id?: string; runId?: string };
+    codexSearchDelegate?: CodexSearchDelegate;
+    settings?: SettingsBridge;
+    channel?: ChannelBridge;
+    compactionSummarizer?: CompactionSummarizer;
+    engineeringCapabilities: EngineeringCapabilities;
+  } = {
+    channel: options.channelBridge,
+    engineeringCapabilities: {
+      ssh: options.engineeringCapabilities?.ssh === true,
+      android: options.engineeringCapabilities?.android === true,
+    },
+  };
   let bots: Bots;
   let flows: Flows;
   let proactive!: ProactiveDomain;
-  let getGlobalQuietHours: (() => QuietHoursConfig) | undefined;
-  let onBriefingDeliveredHook:
-    | ((params: {
-        botId: string;
-        botName: string;
-        sessionId: string;
-        count: number;
-        title: string;
-        summary: string;
-        botNotificationLevel?: 'all' | 'needs_me' | 'muted';
-      }) => void)
-    | undefined;
   let watchersRef: ReturnType<typeof createWatchersDomain> | undefined;
   let webhooksRef: ReturnType<typeof createInboundWebhooks> | undefined;
-  let webhookRelayBridge:
-    | {
-        getHostId: () => Promise<string | undefined>;
-        getPublicRelayStatus: () => WebhookPublicRelayStatus;
-        onPublicEndpointsChanged: () => void;
-        onPublicEndpointDeleted: (endpointId: string) => void;
-      }
-    | undefined;
-  let scheduleChangeHook: ((scheduleId: string, exemptRunId?: string) => void) | undefined;
-  let scheduleRunNowHook: ((scheduleId: string, requestId: string) => { id?: string; runId?: string }) | undefined;
-  let codexSearchDelegate: CodexSearchDelegate | undefined;
-  let settingsBridge: SettingsBridge | undefined;
-  let channelBridge: ChannelBridge | undefined = options.channelBridge;
-  let compactionSummarizer: CompactionSummarizer | undefined;
-  let engineeringCapabilities: EngineeringCapabilities = {
-    ssh: options.engineeringCapabilities?.ssh === true,
-    android: options.engineeringCapabilities?.android === true,
-  };
+  let flowRetrospectiveRef: FlowRetrospective | undefined;
+  const getCapabilityProbes = () => ({
+    browser,
+    computer,
+    getEngineeringCapabilities: () => bridges.engineeringCapabilities,
+    dataRoot: root,
+  });
   const memory = createMemory(store, () => bots, { ...(options.now ? { now: options.now } : {}) });
   const attachments = createAttachments(store, root, (owner) => {
     if (owner.kind === 'bot') bots.active(owner.id);
@@ -215,8 +223,8 @@ export function createDomains(
       turnChanges,
       dataRoot: root,
       aclStore,
-      onScheduleChanged: (scheduleId) => scheduleChangeHook?.(scheduleId),
-      getCompactionSummarizer: () => compactionSummarizer,
+      onScheduleChanged: (scheduleId) => bridges.scheduleChange?.(scheduleId),
+      getCompactionSummarizer: () => bridges.compactionSummarizer,
       getUserProfile: () => memory.getUserProfile(),
       onTurnSettled: (botId) => {
         reviews.maybeTriggerEventReview(botId, 'turn_milestone');
@@ -232,12 +240,7 @@ export function createDomains(
         watchersRef?.stopForBot(botId);
         void webhooksRef?.deleteForBot(botId);
       },
-      getCapabilityProbes: () => ({
-        browser,
-        computer,
-        getEngineeringCapabilities: () => engineeringCapabilities,
-        dataRoot: root,
-      }),
+      getCapabilityProbes,
     },
   );
   const botGroups = createBotGroups(store, {
@@ -249,14 +252,8 @@ export function createDomains(
   const groupChats = createGroupChats(store, runs, memory.snapshot, attachments, {
     aclStore,
     onGroupChanged: options.onGroupChatChanged,
-    getCapabilityProbes: () => ({
-      browser,
-      computer,
-      getEngineeringCapabilities: () => engineeringCapabilities,
-      dataRoot: root,
-    }),
+    getCapabilityProbes,
   });
-  let flowRetrospectiveRef: FlowRetrospective | undefined;
   flows = createFlows(
     store,
     runs,
@@ -271,13 +268,8 @@ export function createDomains(
       onVersionChanged: (flowId, newVersion, opts) => {
         flowRetrospectiveRef?.onFlowVersionChanged(flowId, newVersion, opts);
       },
-      getCapabilityProbes: () => ({
-        browser,
-        computer,
-        getEngineeringCapabilities: () => engineeringCapabilities,
-        dataRoot: root,
-      }),
-      hasChannelBridge: () => Boolean(channelBridge),
+      getCapabilityProbes,
+      hasChannelBridge: () => Boolean(bridges.channel),
     },
   );
   const followUps = createFollowUps(store, runs, bots);
@@ -296,12 +288,12 @@ export function createDomains(
   });
   proactive = createProactiveDomain(store, runs, bots, {
     getGlobalQuietHours: () =>
-      getGlobalQuietHours?.() ?? { enabled: false, start: '22:30', end: '08:00', allowUrgent: true },
-    onBriefingDelivered: (params) => onBriefingDeliveredHook?.(params),
+      bridges.getGlobalQuietHours?.() ?? { enabled: false, start: '22:30', end: '08:00', allowUrgent: true },
+    onBriefingDelivered: (params) => bridges.onBriefingDelivered?.(params),
     onWatcherToggled: (watcherId, enabled) => {
       watchersRef?.handlers['watchers.setEnabled']({ id: watcherId, enabled });
     },
-    onScheduleChanged: (scheduleId) => scheduleChangeHook?.(scheduleId),
+    onScheduleChanged: (scheduleId) => bridges.scheduleChange?.(scheduleId),
     ...(options.now ? { now: options.now } : {}),
   });
   const waits = createWaitsDomain(store, runs, bots, options.now);
@@ -310,15 +302,15 @@ export function createDomains(
   const webhooks = createInboundWebhooks(store, secrets, {
     dataRoot: root,
     ...(options.now ? { now: options.now } : {}),
-    getHostId: () => webhookRelayBridge?.getHostId() ?? Promise.resolve(undefined),
+    getHostId: () => bridges.webhookRelay?.getHostId() ?? Promise.resolve(undefined),
     getPublicRelayStatus: () =>
-      webhookRelayBridge?.getPublicRelayStatus() ?? {
+      bridges.webhookRelay?.getPublicRelayStatus() ?? {
         relayConnected: false,
         relayMode: 'disabled',
         relaySupportsWebhooks: false,
       },
-    onPublicEndpointsChanged: () => webhookRelayBridge?.onPublicEndpointsChanged(),
-    onPublicEndpointDeleted: (endpointId) => webhookRelayBridge?.onPublicEndpointDeleted(endpointId),
+    onPublicEndpointsChanged: () => bridges.webhookRelay?.onPublicEndpointsChanged(),
+    onPublicEndpointDeleted: (endpointId) => bridges.webhookRelay?.onPublicEndpointDeleted(endpointId),
     onWakeWait: ({ waitId, summary, payload, sourceLabel, expectedBotId, expectedSourceKind, expectedSourceId }) =>
       waits.wakeWait({ waitId, summary, payload, sourceLabel, expectedBotId, expectedSourceKind, expectedSourceId }),
     onWebhookTriggered: ({
@@ -389,7 +381,7 @@ export function createDomains(
   const calls = createCalls(store, runs, bots, flows, aclStore);
   const webSearch = createWebSearch(store, secrets, {
     codexSearchDelegate: (query, signal) =>
-      codexSearchDelegate ? codexSearchDelegate(query, signal) : Promise.resolve(null),
+      bridges.codexSearchDelegate ? bridges.codexSearchDelegate(query, signal) : Promise.resolve(null),
   });
   const approvalRules = createApprovalRules(store);
   const controlActions = createControlActions(
@@ -403,10 +395,10 @@ export function createDomains(
       flows,
       skills,
       mcp,
-      getSettingsBridge: () => settingsBridge,
+      getSettingsBridge: () => bridges.settings,
       bindMcpServer: (bindInput) => tools.handlers['tools.bindServer'](bindInput) as Data,
       unbindMcpServer: (unbindInput) => tools.handlers['tools.unbindServer'](unbindInput) as Data,
-      onScheduleChanged: (scheduleId, exemptRunId) => scheduleChangeHook?.(scheduleId, exemptRunId),
+      onScheduleChanged: (scheduleId, exemptRunId) => bridges.scheduleChange?.(scheduleId, exemptRunId),
     }),
   );
   const vault = createVault(store, secrets);
@@ -425,8 +417,8 @@ export function createDomains(
     controlActions,
     skills,
     vault,
-    getChannelBridge: () => channelBridge,
-    getEngineeringCapabilities: () => engineeringCapabilities,
+    getChannelBridge: () => bridges.channel,
+    getEngineeringCapabilities: () => bridges.engineeringCapabilities,
     engineeringCommandRunner: options.engineeringCommandRunner,
     sshConfigDiscover: options.sshConfigDiscover,
     onSessionBoundary: (botId) => {
@@ -441,15 +433,15 @@ export function createDomains(
         ...(params.origin ? { origin: params.origin } : {}),
       }),
     getSettingsBridge: () => ({
-      ...(settingsBridge ?? {}),
+      ...(bridges.settings ?? {}),
       getBrowserSettings: () => browser.settingsView(),
       getComputerUseSettings: () => computer.handlers['computer.settings']({}) as Data,
     }),
     scheduleHooks: {
-      onScheduleChanged: (scheduleId, exemptRunId) => scheduleChangeHook?.(scheduleId, exemptRunId),
+      onScheduleChanged: (scheduleId, exemptRunId) => bridges.scheduleChange?.(scheduleId, exemptRunId),
       onRunNow: (scheduleId, requestId) => {
-        if (!scheduleRunNowHook) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: 'schedule_run_now' });
-        return scheduleRunNowHook(scheduleId, requestId);
+        if (!bridges.scheduleRunNow) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: 'schedule_run_now' });
+        return bridges.scheduleRunNow(scheduleId, requestId);
       },
     },
     proactive,
@@ -528,46 +520,46 @@ export function createDomains(
       'ssh.listHosts': async () => {
         const summary = await listCombinedSshHosts(store, options.sshConfigDiscover);
         return {
-          enabled: engineeringCapabilities.ssh === true,
+          enabled: bridges.engineeringCapabilities.ssh === true,
           ...summary,
         };
       },
     },
     setScheduleChangeHook(fn) {
-      scheduleChangeHook = fn;
+      bridges.scheduleChange = fn;
     },
     setScheduleRunNowHook(fn) {
-      scheduleRunNowHook = fn;
+      bridges.scheduleRunNow = fn;
     },
     setCodexSearchDelegate(fn) {
-      codexSearchDelegate = fn;
+      bridges.codexSearchDelegate = fn;
     },
     setSettingsBridge(bridge) {
-      settingsBridge = bridge;
+      bridges.settings = bridge;
     },
     setChannelBridge(bridge) {
-      channelBridge = bridge;
+      bridges.channel = bridge;
     },
     setEngineeringCapabilities(caps) {
-      engineeringCapabilities = {
+      bridges.engineeringCapabilities = {
         ssh: caps.ssh === true,
         android: caps.android === true,
       };
     },
     setCompactionSummarizer(fn) {
-      compactionSummarizer = fn;
+      bridges.compactionSummarizer = fn;
     },
     setGetGlobalQuietHours(fn) {
-      getGlobalQuietHours = fn;
+      bridges.getGlobalQuietHours = fn;
     },
     setOnBriefingDelivered(fn) {
-      onBriefingDeliveredHook = fn;
+      bridges.onBriefingDelivered = fn;
     },
     startWatchers() {
       watchers.startAll();
     },
     setWebhookRelayBridge(bridge) {
-      webhookRelayBridge = bridge;
+      bridges.webhookRelay = bridge;
     },
     listPublicWebhookEndpoints() {
       return webhooks.listPublicEndpointSyncEntries();
