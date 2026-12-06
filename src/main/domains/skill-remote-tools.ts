@@ -1,10 +1,15 @@
+import { existsSync, realpathSync } from 'node:fs';
+import { join } from 'node:path';
 import { z } from 'zod';
-import { HostError, type Data, type Execution, type Item } from '../../shared/host';
+import { HostError, type Data, type Execution, type Item, type Store } from '../../shared/host';
+import { resolveRuntimeFetch } from '../platform/runtime-fetch';
 import { evaluateToolApprovalPolicy } from '../tools/approval-middleware';
 import type { ToolApprovalOptions } from '../tools/types';
+import { digest } from './common';
 import type { ControlActions } from './control-actions';
-import { fetchRemoteSkillPreview, searchSkillRegistry } from './skill-registry';
-import type { createSkills } from './skills';
+import { isBotMemoryTainted } from './settings-tools/guards';
+import { fetchGitHubSkillCompanionFiles, fetchRemoteSkillPreview, searchSkillRegistry } from './skill-registry';
+import { parseGitHubSkillSource, type createSkills } from './skills';
 import {
   defineBuiltinTool,
   MAX_LIFECYCLE_INPUT_CHARS,
@@ -13,10 +18,12 @@ import {
 } from './tool-registry';
 import { isExternalGroupChannel, isInteractiveBotMessage } from './trusted-policy';
 
+const MAX_REMOTE_GITHUB_SKILL_BYTES = 128 * 1024;
+
 const searchSkillRegistrySchema = z
   .object({
     query: z.string().trim().min(1).max(120),
-    source: z.enum(['all', 'skills.sh', 'clawhub']).optional(),
+    source: z.enum(['all', 'skills.sh', 'clawhub', 'curated']).optional(),
     limit: z.number().int().min(1).max(20).optional(),
   })
   .strict();
@@ -65,6 +72,8 @@ export const SKILL_REMOTE_TOOL_SPECS: readonly BuiltinToolSpec[] = [SEARCH_SKILL
 export const SKILL_REMOTE_TOOL_NAMES = new Set(SKILL_REMOTE_TOOL_SPECS.map((spec) => spec.name));
 
 export interface ExecuteSkillRemoteToolDeps {
+  store?: Store;
+  dataRoot?: string;
   execution: Execution;
   name: string;
   input: Data;
@@ -92,6 +101,67 @@ function assertInteractiveOwnerBot(execution: Execution, nonOwnerRun: boolean, t
     throw new HostError('TOOL_NOT_AVAILABLE', { toolName });
   }
   return execution.run.request.executor.id;
+}
+
+async function fetchGitHubSkillPreview(
+  source: string,
+  fetchImpl?: typeof fetch,
+): Promise<{ content: string; resolvedUrl: string; slug: string }> {
+  const runtimeFetch = await resolveRuntimeFetch(fetchImpl);
+  const parsed = parseGitHubSkillSource(source);
+  const tryFetch = async (url: string): Promise<string | null> => {
+    const res = await runtimeFetch(url, { headers: { Accept: 'text/plain' } });
+    if (res.status === 404) return null;
+    if (!res.ok) throw new HostError('SKILL_DOWNLOAD_FAILED', { status: res.status });
+    const body = await res.text();
+    if (Buffer.byteLength(body, 'utf8') > MAX_REMOTE_GITHUB_SKILL_BYTES) {
+      throw new HostError('RESOURCE_TOO_LARGE', { maxBytes: MAX_REMOTE_GITHUB_SKILL_BYTES });
+    }
+    return body;
+  };
+  let content = await tryFetch(parsed.rawUrl);
+  let resolvedUrl = parsed.rawUrl;
+  if (content === null && parsed.fallbackRawUrl) {
+    content = await tryFetch(parsed.fallbackRawUrl);
+    if (content !== null) resolvedUrl = parsed.fallbackRawUrl;
+  }
+  if (content === null) {
+    try {
+      const repoSource = parsed.displaySource.split('@')[0]!;
+      const fallback = await fetchRemoteSkillPreview({
+        sourceKind: 'skills.sh',
+        source: repoSource,
+        fetchImpl: runtimeFetch,
+      });
+      content = fallback.content;
+      resolvedUrl = fallback.resolvedUrl;
+    } catch {
+      // Keep original missing-manifest error below.
+    }
+  }
+  if (!content?.trim()) {
+    throw new HostError('SKILL_MANIFEST_REQUIRED');
+  }
+  return { content, resolvedUrl, slug: parsed.slug };
+}
+
+function findExistingManagedSkill(
+  store: Store | undefined,
+  dataRoot: string | undefined,
+  slug: string,
+): (Item & { name?: string; path?: string; status?: string }) | undefined {
+  if (!store || !slug) return undefined;
+  const rows = store
+    .list<Item & { name?: string; path?: string; status?: string }>('skills')
+    .filter((row) => row.status !== 'removed');
+  if (dataRoot) {
+    const expectedManifest = join(dataRoot, 'skills', slug, 'SKILL.md');
+    const resolvedTarget = existsSync(expectedManifest) ? realpathSync(expectedManifest) : expectedManifest;
+    const hit = rows.find((row) => row.path === resolvedTarget || row.path === expectedManifest);
+    if (hit) return hit;
+  }
+  const suffix = `/skills/${slug}/SKILL.md`;
+  return rows.find((row) => typeof row.path === 'string' && row.path.replace(/\\/g, '/').endsWith(suffix));
 }
 
 export async function executeSkillRemoteTool(deps: ExecuteSkillRemoteToolDeps): Promise<Data> {
@@ -127,23 +197,48 @@ export async function executeSkillRemoteTool(deps: ExecuteSkillRemoteToolDeps): 
 
   if (name === INSTALL_SKILL_SPEC.name) {
     const parsed = parseToolArguments(name, installSkillSchema, input, INSTALL_SKILL_SPEC.inputSchema);
-    let previewName = parsed.name ?? parsed.slug ?? parsed.skillId ?? parsed.source;
-    let previewUrl: string | undefined;
-    let previewExcerpt = '';
-
-    // Pre-flight remote preview when available so the owner inspects the actual manifest before approval.
-    if (parsed.sourceKind !== 'github') {
-      const preview = await fetchRemoteSkillPreview({
-        sourceKind: parsed.sourceKind,
-        source: parsed.source,
-        ...(parsed.skillId ? { skillId: parsed.skillId } : {}),
-        ...(parsed.slug ? { slug: parsed.slug } : {}),
-        fetchImpl: deps.fetchImpl,
+    if (deps.store && isBotMemoryTainted(deps.store, callerBotId)) {
+      throw new HostError('SETTINGS_MEMORY_TAINTED', {
+        toolName: name,
+        botId: callerBotId,
+        reason:
+          'Remote Skill installation is paused for this BOT until unreviewed non-owner memory items are reviewed by the owner.',
       });
-      if (preview?.slug && !parsed.name) previewName = preview.slug;
-      previewUrl = preview?.resolvedUrl;
-      previewExcerpt = typeof preview?.content === 'string' ? preview.content.slice(0, 600) : '';
     }
+
+    // Pre-flight remote manifest AND companion files for ALL sources (including GitHub)
+    // before prompting the owner, pinning the exact reviewed content digest to eliminate TOCTOU.
+    const preview =
+      parsed.sourceKind === 'github'
+        ? await fetchGitHubSkillPreview(parsed.source, deps.fetchImpl)
+        : await fetchRemoteSkillPreview({
+            sourceKind: parsed.sourceKind,
+            source: parsed.source,
+            ...(parsed.skillId ? { skillId: parsed.skillId } : {}),
+            ...(parsed.slug ? { slug: parsed.slug } : {}),
+            fetchImpl: deps.fetchImpl,
+          });
+    const targetSlug = preview.slug;
+    const existing = findExistingManagedSkill(deps.store, deps.dataRoot, targetSlug);
+    if (existing) {
+      throw new HostError('SKILL_ALREADY_EXISTS', {
+        slug: targetSlug,
+        skillId: existing.id,
+        name: existing.name ?? targetSlug,
+        hint: `Skill "${existing.name ?? targetSlug}" already exists at slug "${targetSlug}". Use update_skill({ skillId: "${existing.id}", ... }) instead of overwriting via install_skill.`,
+      });
+    }
+
+    const companions = await fetchGitHubSkillCompanionFiles({
+      resolvedManifestUrl: preview.resolvedUrl,
+      fetchImpl: deps.fetchImpl,
+    });
+    const contentDigest = digest(preview.content);
+    const previewName = parsed.name ?? targetSlug ?? parsed.slug ?? parsed.skillId ?? parsed.source;
+    const previewUrl = preview.resolvedUrl;
+    const previewExcerpt = preview.content.slice(0, 600);
+    const companionFilePaths = companions.map((item) => item.relPath);
+    const bindToCurrentBot = parsed.bindToCurrentBot !== false;
 
     // All external remote Skill installs belong to the narrow safety floor and ALWAYS require
     // explicit owner confirmation, even under `trusted` mode.
@@ -163,10 +258,13 @@ export async function executeSkillRemoteTool(deps: ExecuteSkillRemoteToolDeps): 
         {
           sourceKind: parsed.sourceKind,
           source: parsed.source,
-          ...(previewUrl ? { resolvedUrl: previewUrl } : {}),
+          resolvedUrl: previewUrl,
+          slug: targetSlug,
           name: previewName,
+          contentDigest,
           ...(previewExcerpt ? { previewExcerpt } : {}),
-          bindToCurrentBot: parsed.bindToCurrentBot !== false,
+          ...(companionFilePaths.length > 0 ? { companionFiles: companionFilePaths } : {}),
+          bindToCurrentBot,
         },
         {
           destinationOverride: `Install Remote Skill · ${previewName}`,
@@ -179,11 +277,19 @@ export async function executeSkillRemoteTool(deps: ExecuteSkillRemoteToolDeps): 
     }
 
     intent();
+    const verifiedPreview = {
+      content: preview.content,
+      resolvedUrl: previewUrl,
+      slug: targetSlug,
+      companions,
+    };
     const installed = (
       parsed.sourceKind === 'github'
         ? await skills.handlers['skills.installFromGitHub']!({
             source: parsed.source,
             ...(parsed.name ? { name: parsed.name } : {}),
+            expectedContentDigest: contentDigest,
+            verifiedPreview,
           })
         : await skills.handlers['skills.installFromRegistry']!({
             sourceKind: parsed.sourceKind,
@@ -191,38 +297,57 @@ export async function executeSkillRemoteTool(deps: ExecuteSkillRemoteToolDeps): 
             ...(parsed.skillId ? { skillId: parsed.skillId } : {}),
             ...(parsed.slug ? { slug: parsed.slug } : {}),
             ...(parsed.name ? { name: parsed.name } : {}),
+            expectedContentDigest: contentDigest,
+            verifiedPreview,
           })
     ) as Item & { name: string; version: number; sourceUrl?: string };
 
-    if (parsed.bindToCurrentBot !== false) {
+    if (bindToCurrentBot) {
       skills.handlers['skills.bind']?.({
+        skillId: installed.id,
+        executor: { kind: 'bot', id: callerBotId },
+      });
+    } else {
+      // Skills use opt-out semantics (newly installed skills default to globally enabled),
+      // so `bindToCurrentBot: false` explicitly opts out the caller BOT.
+      skills.handlers['skills.unbind']?.({
         skillId: installed.id,
         executor: { kind: 'bot', id: callerBotId },
       });
     }
 
-    const controlAction = deps.recordControlAction?.({
-      runId: execution.run.id,
-      botId: callerBotId,
-      sessionId:
-        typeof execution.run.request.target.sessionId === 'string' ? execution.run.request.target.sessionId : undefined,
-      kind: 'skill_create',
-      targetId: installed.id,
-      targetName: installed.name,
-      summary: `Installed remote Skill "${installed.name}" (${parsed.sourceKind})`,
-      settingsPath: 'settings/skills',
-      targetRoute: 'settings/skills',
-      beforeSnapshot: { existed: false },
-      afterSnapshot: { existed: true, skillId: installed.id, version: installed.version },
-      afterVersion: installed.version,
-    });
+    // Only record `skill_create` Undo when a brand-new Skill (version 1) was created so
+    // Undo can never delete a pre-existing managed Skill.
+    const controlAction =
+      installed.version === 1
+        ? deps.recordControlAction?.({
+            runId: execution.run.id,
+            botId: callerBotId,
+            sessionId:
+              typeof execution.run.request.target.sessionId === 'string'
+                ? execution.run.request.target.sessionId
+                : undefined,
+            kind: 'skill_create',
+            targetId: installed.id,
+            targetName: installed.name,
+            summary: `Installed remote Skill "${installed.name}" (${parsed.sourceKind})`,
+            settingsPath: 'settings/skills',
+            targetRoute: 'settings/skills',
+            beforeSnapshot: { existed: false },
+            afterSnapshot: { existed: true, skillId: installed.id, version: installed.version },
+            afterVersion: installed.version,
+          })
+        : undefined;
 
     return {
       installed: true,
-      updatedSelf: true,
+      updatedSelf: bindToCurrentBot,
       skillId: installed.id,
       name: installed.name,
+      slug: targetSlug,
       sourceKind: parsed.sourceKind,
+      contentDigest,
+      ...(companionFilePaths.length > 0 ? { companionFiles: companionFilePaths } : {}),
       ...(installed.sourceUrl ? { sourceUrl: installed.sourceUrl } : {}),
       ...(controlAction ? { controlActionId: controlAction.id } : {}),
     };

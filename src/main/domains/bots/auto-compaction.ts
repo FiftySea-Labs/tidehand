@@ -12,7 +12,13 @@ import { evaluateCapabilities } from '../../capabilities/registry';
 import { assembleBotSystemContext } from '../../context/assemblers';
 import type { MemorySnapshot } from '../../context/memory-helpers';
 import { appendSystemBlocks, promptBlock } from '../../context/segments';
-import { removeSessionWorkspaceDocSnapshots } from '../../context/workspace-instructions-snapshot';
+import {
+  removeSessionWorkspaceDocSnapshots,
+  WORKSPACE_DOC_SNAPSHOTS_TABLE,
+  type WorkspaceDocSnapshotRecord,
+} from '../../context/workspace-instructions-snapshot';
+import { HARNESS_DESCRIPTORS, type HarnessCompactionOwnership } from '../../models/harness-descriptors';
+import type { Kind } from '../../models/types';
 import { CacheExpiryCompactionScheduler } from '../cache-expiry-compaction';
 import { terminal } from '../common';
 import {
@@ -43,6 +49,31 @@ export interface BotAutoCompactionDeps {
   writeMessage: (session: Session, role: Message['role'], body: string, fields?: Partial<Message>) => Message;
   onPreCompaction?: (botId: string) => void;
   getCompactionSummarizer?: () => CompactionSummarizer | undefined;
+}
+
+function resolveSessionCompactionOwnership(
+  store: Store,
+  sessionId: string,
+  selection?: ModelSelection,
+): HarnessCompactionOwnership | undefined {
+  const resolveKindByConnectionId = (connectionId: string | undefined): Kind | undefined => {
+    if (!connectionId) return undefined;
+    const conn = store.get<Item & { kind?: Kind }>('model_connections', connectionId);
+    return conn?.kind;
+  };
+  const owned = store.get<Item & { connectionId?: string }>('harness_sessions', sessionId);
+  let kind = resolveKindByConnectionId(owned?.connectionId);
+  if (!kind && selection?.kind === 'direct') {
+    kind = resolveKindByConnectionId(selection.connectionId);
+  } else if (!kind && selection?.kind === 'modelRoute') {
+    const route = store.get<Item & { candidates?: Array<{ connectionId?: string; enabled?: boolean }> }>(
+      'model_routes',
+      selection.routeId,
+    );
+    const first = route?.candidates?.find((c) => c.enabled !== false);
+    kind = resolveKindByConnectionId(first?.connectionId);
+  }
+  return kind ? HARNESS_DESCRIPTORS[kind]?.compactionOwnership : undefined;
 }
 
 export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
@@ -203,7 +234,16 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
         const eligibleIds = eligible.map((m) => m.id);
 
         let warmPrefix: WarmCompactionPrefix | undefined;
-        if (options?.preExpiry) {
+        const isSharedSession = session.visibility === 'shared';
+        const compactionOwnership = resolveSessionCompactionOwnership(deps.store, session.id, selectionUsed);
+        // Never inject owner `m1p1` memory/profile into `shared` sessions, and only build a
+        // host warm-prefix payload when the active harness supports `host_warm_session` (or is
+        // unresolved in minimal test harnesses).
+        if (
+          options?.preExpiry &&
+          !isSharedSession &&
+          (!compactionOwnership || compactionOwnership === 'host_warm_session')
+        ) {
           const policy: ExecutorPermissionPolicy = bot.permissionPolicy ?? 'workspace_auto';
           const workspaceBound = Boolean(bot.workspacePath);
           const compactionKey = latest?.id ?? 'root';
@@ -211,6 +251,23 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
             'memory_session_snapshots',
             memorySnapshotId('bot_chat', bot.id, session.id, compactionKey, 'm1p1'),
           );
+          const frozenWsDocRow = bot.workspacePath
+            ? deps.store
+                .list<WorkspaceDocSnapshotRecord>(WORKSPACE_DOC_SNAPSHOTS_TABLE)
+                .find(
+                  (row) =>
+                    row.scopeKind === 'bot_chat' &&
+                    row.botId === bot.id &&
+                    row.sessionId === session.id &&
+                    row.compactionKey === compactionKey &&
+                    row.workspacePath === bot.workspacePath,
+                )
+            : undefined;
+          const workspaceDoc = frozenWsDocRow
+            ? frozenWsDocRow.present && frozenWsDocRow.fileName && frozenWsDocRow.content
+              ? { fileName: frozenWsDocRow.fileName, content: frozenWsDocRow.content }
+              : undefined
+            : readWorkspaceInstructions(bot.workspacePath);
           const capSnap = evaluateCapabilities({
             executorKind: 'bot',
             executorId: bot.id,
@@ -239,24 +296,28 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
             planMode: session.planMode === true,
             snapshot: capSnap,
             workspacePath: bot.workspacePath,
-            workspaceDoc: readWorkspaceInstructions(bot.workspacePath),
+            workspaceDoc,
             runtimeEnvLines: [],
+            userProfileText: frozenSnapshot?.renderedProfile,
             frozenMemoryBlock: frozenSnapshot?.renderedBlock,
             memoryAllowed: true,
             searchableMemoryCount: remembered.searchableCount ?? 0,
           }).segments;
           if (latest?.summary) {
             segments = appendSystemBlocks(segments, 'context', [
-              promptBlock(
-                'bot:compaction_summary',
-                'compaction_summary',
-                `Compacted summary of earlier conversation in this session:\n${latest.summary}`,
-              ),
+              promptBlock('bot:compaction_summary', 'compaction_summary', latest.summary),
             ]);
           }
-          const warmMessages: PromptMessage[] = eligible
-            .filter((m) => m.role === 'user' || m.role === 'assistant')
-            .map((m) => ({ role: m.role, content: m.text }));
+          const warmMessages: PromptMessage[] = [];
+          for (const m of eligible) {
+            if (m.role !== 'user' && m.role !== 'assistant') continue;
+            const prev = warmMessages[warmMessages.length - 1];
+            if (prev && prev.role === m.role) {
+              prev.content = `${prev.content}\n\n${m.text}`;
+            } else {
+              warmMessages.push({ role: m.role, content: m.text });
+            }
+          }
           if (warmMessages.length > 0) {
             warmPrefix = {
               systemSegments: segments,

@@ -42,6 +42,7 @@ import {
   type SkillOrigin,
   type WorkspaceSkillEntry,
 } from './skill-files';
+import { parseGitHubSkillSource, type ParsedGitHubSkillSource } from './skill-github-source';
 import {
   inspectSkillPackage,
   isZipMagic,
@@ -95,135 +96,7 @@ type SkillSettingsRow = Item & { sharedHomeSync: boolean; updatedAt: number };
 const bindingKey = (skillId: string, executor: ObjectRef) => skillId + ':' + executor.kind + ':' + executor.id;
 const skillOptOutKey = (executor: ObjectRef, skillId: string) => `${executor.kind}:${executor.id}:${skillId}`;
 
-export interface ParsedGitHubSkillSource {
-  rawUrl: string;
-  fallbackRawUrl?: string;
-  slug: string;
-  displaySource: string;
-}
-
-const SAFE_SEGMENT_RE = /^[A-Za-z0-9._-]+$/;
-
-/**
- * Parses a GitHub shorthand (`owner/repo`, `owner/repo/path/to/skill@ref`) or
- * `github.com` / `raw.githubusercontent.com` URL into safe raw `SKILL.md` fetch URLs.
- */
-export function parseGitHubSkillSource(rawInput: string): ParsedGitHubSkillSource {
-  const trimmed = rawInput.trim();
-  if (!trimmed || trimmed.length > 500 || /[\s\0]/.test(trimmed)) {
-    throw new HostError('SKILL_SOURCE_INVALID');
-  }
-
-  // Case 1: Direct raw.githubusercontent.com URL
-  if (/^https:\/\/raw\.githubusercontent\.com\//i.test(trimmed)) {
-    let parsed: URL;
-    try {
-      parsed = new URL(trimmed);
-    } catch {
-      throw new HostError('SKILL_SOURCE_INVALID');
-    }
-    if (parsed.hostname.toLowerCase() !== 'raw.githubusercontent.com') {
-      throw new HostError('SKILL_SOURCE_INVALID');
-    }
-    const parts = parsed.pathname.split('/').filter(Boolean);
-    if (parts.length < 4 || parts.some((p) => p === '.' || p === '..' || !SAFE_SEGMENT_RE.test(p))) {
-      throw new HostError('SKILL_SOURCE_INVALID');
-    }
-    const fileName = parts[parts.length - 1]!;
-    const rawUrl = fileName === 'SKILL.md' ? parsed.href : `${parsed.href.replace(/\/+$/, '')}/SKILL.md`;
-    const slugBase =
-      parts[parts.length - 1] === 'SKILL.md' ? (parts[parts.length - 2] ?? parts[1]!) : parts[parts.length - 1]!;
-    return {
-      rawUrl,
-      slug: `${parts[0]}-${slugBase}`
-        .toLowerCase()
-        .replace(/[^a-z0-9_-]+/g, '-')
-        .slice(0, 64),
-      displaySource: `${parts[0]}/${parts[1]}`,
-    };
-  }
-
-  // Case 2: https://github.com/owner/repo[/tree|blob/ref/subpath]
-  if (/^https?:\/\//i.test(trimmed)) {
-    let parsed: URL;
-    try {
-      parsed = new URL(trimmed);
-    } catch {
-      throw new HostError('SKILL_SOURCE_INVALID');
-    }
-    if (parsed.protocol !== 'https:' || parsed.hostname.toLowerCase() !== 'github.com') {
-      throw new HostError('SKILL_SOURCE_INVALID');
-    }
-    const parts = parsed.pathname
-      .replace(/\.git$/i, '')
-      .split('/')
-      .filter(Boolean);
-    if (parts.length < 2 || parts.some((p) => p === '.' || p === '..' || !SAFE_SEGMENT_RE.test(p))) {
-      throw new HostError('SKILL_SOURCE_INVALID');
-    }
-    const [owner, repo, mode, ref, ...rest] = parts;
-    let branch: string | undefined;
-    let subParts: string[] = [];
-    if ((mode === 'tree' || mode === 'blob') && ref) {
-      branch = ref;
-      subParts = rest;
-    } else if (mode) {
-      subParts = [mode, ...(ref ? [ref] : []), ...rest];
-    }
-    if (subParts[subParts.length - 1] === 'SKILL.md') subParts = subParts.slice(0, -1);
-    const subPrefix = subParts.length ? `${subParts.join('/')}/` : '';
-    const slugTail = subParts[subParts.length - 1] ?? repo!;
-    const slug = `${owner}-${slugTail}`
-      .toLowerCase()
-      .replace(/[^a-z0-9_-]+/g, '-')
-      .slice(0, 64);
-    if (branch) {
-      return {
-        rawUrl: `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${subPrefix}SKILL.md`,
-        slug,
-        displaySource: `${owner}/${repo}`,
-      };
-    }
-    return {
-      rawUrl: `https://raw.githubusercontent.com/${owner}/${repo}/main/${subPrefix}SKILL.md`,
-      fallbackRawUrl: `https://raw.githubusercontent.com/${owner}/${repo}/master/${subPrefix}SKILL.md`,
-      slug,
-      displaySource: `${owner}/${repo}`,
-    };
-  }
-
-  // Case 3: Shorthand `owner/repo[/sub/path][@ref]`
-  const [pathPart, refPart] = trimmed.split('@');
-  if (trimmed.split('@').length > 2) throw new HostError('SKILL_SOURCE_INVALID');
-  const segments = (pathPart ?? '').split('/').filter(Boolean);
-  if (segments.length < 2 || segments.some((p) => p === '.' || p === '..' || !SAFE_SEGMENT_RE.test(p))) {
-    throw new HostError('SKILL_SOURCE_INVALID');
-  }
-  if (refPart !== undefined && (!refPart || !SAFE_SEGMENT_RE.test(refPart))) {
-    throw new HostError('SKILL_SOURCE_INVALID');
-  }
-  const [owner, repo, ...rawSub] = segments;
-  const subParts = rawSub[rawSub.length - 1] === 'SKILL.md' ? rawSub.slice(0, -1) : rawSub;
-  const subPrefix = subParts.length ? `${subParts.join('/')}/` : '';
-  const slugTail = subParts[subParts.length - 1] ?? repo!;
-  const slug = `${owner}-${slugTail}`
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, '-')
-    .slice(0, 64);
-  if (refPart) {
-    return {
-      rawUrl: `https://raw.githubusercontent.com/${owner}/${repo}/${refPart}/${subPrefix}SKILL.md`,
-      slug,
-      displaySource: `${owner}/${repo}@${refPart}`,
-    };
-  }
-  return {
-    rawUrl: `https://raw.githubusercontent.com/${owner}/${repo}/main/${subPrefix}SKILL.md`,
-    fallbackRawUrl: `https://raw.githubusercontent.com/${owner}/${repo}/master/${subPrefix}SKILL.md`,
-    slug,
-    displaySource: `${owner}/${repo}`,
-  };
-}
+export { parseGitHubSkillSource, type ParsedGitHubSkillSource };
 
 function selectedFile(value: unknown) {
   const requested = text(value, 'path', 4096);
@@ -1257,6 +1130,15 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
       if (!options?.dataRoot) throw new HostError('STORAGE_UNAVAILABLE');
       const runtimeFetch = await resolveRuntimeFetch(options?.fetchImpl);
       const parsed = parseGitHubSkillSource(text(input.source, 'source', 500));
+      const expectedDigest = optionalText(input.expectedContentDigest, 'expectedContentDigest', 128);
+      const verified =
+        input.verifiedPreview && typeof input.verifiedPreview === 'object' && !Array.isArray(input.verifiedPreview)
+          ? (input.verifiedPreview as {
+              content?: unknown;
+              resolvedUrl?: unknown;
+              companions?: unknown;
+            })
+          : undefined;
       const tryFetch = async (url: string): Promise<string | null> => {
         const res = await runtimeFetch(url, { headers: { Accept: 'text/plain' } });
         if (res.status === 404) return null;
@@ -1268,28 +1150,39 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
         return body;
       };
 
-      let content = await tryFetch(parsed.rawUrl);
-      let resolvedSourceUrl = parsed.rawUrl;
-      if (content === null && parsed.fallbackRawUrl) {
-        content = await tryFetch(parsed.fallbackRawUrl);
-        if (content !== null) resolvedSourceUrl = parsed.fallbackRawUrl;
-      }
+      let content: string | null =
+        typeof verified?.content === 'string' && verified.content.trim() ? verified.content : null;
+      let resolvedSourceUrl =
+        typeof verified?.resolvedUrl === 'string' && verified.resolvedUrl.trim() ? verified.resolvedUrl : parsed.rawUrl;
       if (content === null) {
-        try {
-          const repoSource = parsed.displaySource.split('@')[0]!;
-          const preview = await fetchRemoteSkillPreview({
-            sourceKind: 'skills.sh',
-            source: repoSource,
-            fetchImpl: runtimeFetch,
-          });
-          content = preview.content;
-          resolvedSourceUrl = preview.resolvedUrl;
-        } catch {
-          // Keep original missing-manifest error below when multi-path discovery also misses.
+        content = await tryFetch(parsed.rawUrl);
+        resolvedSourceUrl = parsed.rawUrl;
+        if (content === null && parsed.fallbackRawUrl) {
+          content = await tryFetch(parsed.fallbackRawUrl);
+          if (content !== null) resolvedSourceUrl = parsed.fallbackRawUrl;
+        }
+        if (content === null) {
+          try {
+            const repoSource = parsed.displaySource.split('@')[0]!;
+            const preview = await fetchRemoteSkillPreview({
+              sourceKind: 'skills.sh',
+              source: repoSource,
+              fetchImpl: runtimeFetch,
+            });
+            content = preview.content;
+            resolvedSourceUrl = preview.resolvedUrl;
+          } catch {
+            // Keep original missing-manifest error below when multi-path discovery also misses.
+          }
         }
       }
       if (!content?.trim()) {
         throw new HostError('SKILL_MANIFEST_REQUIRED');
+      }
+      if (expectedDigest && digest(content) !== expectedDigest) {
+        throw new HostError('SKILL_CONTENT_CHANGED', {
+          reason: 'Remote SKILL.md changed between preview and install; review the updated manifest before installing.',
+        });
       }
 
       const skillsBase = join(options.dataRoot, 'skills');
@@ -1297,10 +1190,14 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
       mkdirSync(targetDir, { recursive: true, mode: 0o700 });
       const manifestPath = join(targetDir, 'SKILL.md');
       writeFileSync(manifestPath, content, 'utf8');
-      const companions = await fetchGitHubSkillCompanionFiles({
-        resolvedManifestUrl: resolvedSourceUrl,
-        fetchImpl: runtimeFetch,
-      });
+      const companions = Array.isArray(verified?.companions)
+        ? (verified.companions as Array<{ relPath: string; content: string }>).filter(
+            (item) => typeof item?.relPath === 'string' && typeof item?.content === 'string',
+          )
+        : await fetchGitHubSkillCompanionFiles({
+            resolvedManifestUrl: resolvedSourceUrl,
+            fetchImpl: runtimeFetch,
+          });
       if (companions.length > 0) {
         writeCompanionFiles(targetDir, companions);
       }
@@ -1355,13 +1252,40 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
       const source = text(input.source, 'source', 300);
       const skillId = optionalText(input.skillId, 'skillId', 120);
       const slug = optionalText(input.slug, 'slug', 120);
-      const preview = await fetchRemoteSkillPreview({
-        sourceKind,
-        source,
-        skillId,
-        slug,
-        fetchImpl: options?.fetchImpl,
-      });
+      const expectedDigest = optionalText(input.expectedContentDigest, 'expectedContentDigest', 128);
+      const verified =
+        input.verifiedPreview && typeof input.verifiedPreview === 'object' && !Array.isArray(input.verifiedPreview)
+          ? (input.verifiedPreview as {
+              content?: unknown;
+              resolvedUrl?: unknown;
+              slug?: unknown;
+              companions?: unknown;
+            })
+          : undefined;
+      const preview =
+        typeof verified?.content === 'string' &&
+        verified.content.trim() &&
+        typeof verified?.resolvedUrl === 'string' &&
+        verified.resolvedUrl.trim() &&
+        typeof verified?.slug === 'string' &&
+        verified.slug.trim()
+          ? {
+              content: verified.content,
+              resolvedUrl: verified.resolvedUrl,
+              slug: verified.slug,
+            }
+          : await fetchRemoteSkillPreview({
+              sourceKind,
+              source,
+              skillId,
+              slug,
+              fetchImpl: options?.fetchImpl,
+            });
+      if (expectedDigest && digest(preview.content) !== expectedDigest) {
+        throw new HostError('SKILL_CONTENT_CHANGED', {
+          reason: 'Remote SKILL.md changed between preview and install; review the updated manifest before installing.',
+        });
+      }
 
       const skillsBase = join(options.dataRoot, 'skills');
       const targetDir = join(skillsBase, preview.slug);
@@ -1369,10 +1293,14 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
       const manifestPath = join(targetDir, 'SKILL.md');
       writeFileSync(manifestPath, preview.content, 'utf8');
       const runtimeFetch = await resolveRuntimeFetch(options?.fetchImpl);
-      const companions = await fetchGitHubSkillCompanionFiles({
-        resolvedManifestUrl: preview.resolvedUrl,
-        fetchImpl: runtimeFetch,
-      });
+      const companions = Array.isArray(verified?.companions)
+        ? (verified.companions as Array<{ relPath: string; content: string }>).filter(
+            (item) => typeof item?.relPath === 'string' && typeof item?.content === 'string',
+          )
+        : await fetchGitHubSkillCompanionFiles({
+            resolvedManifestUrl: preview.resolvedUrl,
+            fetchImpl: runtimeFetch,
+          });
       if (companions.length > 0) {
         writeCompanionFiles(targetDir, companions);
       }

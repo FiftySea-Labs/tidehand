@@ -6,6 +6,10 @@ import test from 'node:test';
 import type { Execution, Models, PreparedRun, Run } from '../../shared/host';
 import { createSystemSegments, promptBlock } from '../context/segments';
 import { createHostCompactionSummarizer } from '../core/host/compaction-summarizer';
+import { createBotAutoCompactor } from '../domains/bots/auto-compaction';
+import type { Bot, Message, Session } from '../domains/bots/types';
+import type { CompactionSummarizer } from '../domains/context';
+import { memorySnapshotId } from '../domains/memory-prompt';
 import { openWorkspace } from '../storage/sqlite';
 import { resolvePromptCacheKey } from './dispatch';
 import { buildHandoffWorkingStateLedger } from './handoff-ledger';
@@ -88,6 +92,27 @@ test('S2.4b: pre-expiry compaction reuses warm SystemSegments + promptCacheKeyOv
   };
   assert.equal(resolvePromptCacheKey(syntheticRun, seenCalls[0]!, undefined), 'th_sess_warm_12345');
 
+  // 1b. Trailing `user` message in warmPrefix is coalesced with compaction instruction (zero consecutive user roles).
+  const consecutiveUserSummary = await summarizer({
+    botId: 'bot-1',
+    botName: 'Architect Bot',
+    sessionId: 'sess_warm_12345',
+    messages: [{ id: 'm1', seq: 1, role: 'user', text: 'Part 1', createdAt: 1 }],
+    preExpiry: true,
+    warmPrefix: {
+      systemSegments: warmSegments,
+      messages: [
+        { role: 'user', content: 'Part 1' },
+        { role: 'user', content: 'Part 2' },
+      ],
+      promptCacheKey: 'th_sess_warm_12345',
+    },
+  });
+  assert.match(consecutiveUserSummary ?? '', /Warm compaction summary/);
+  const lastPrepared = seenCalls[seenCalls.length - 1]!;
+  const nonSystemRoles = lastPrepared.messages.filter((m) => m.role !== 'system').map((m) => m.role);
+  assert.deepEqual(nonSystemRoles, ['user'], 'warm compaction must never emit consecutive role=user messages');
+
   // 2. When warm call fails, summarizer transparently falls back to cold summary.
   failWarm = true;
   const fallbackSummary = await summarizer({
@@ -102,15 +127,15 @@ test('S2.4b: pre-expiry compaction reuses warm SystemSegments + promptCacheKeyOv
     warmPrefix,
   });
   assert.match(fallbackSummary ?? '', /Cold fallback compaction summary/);
-  assert.equal(seenCalls.length, 3);
-  assert.equal(seenCalls[2]!.metadata?.warmCacheReuse, undefined);
+  assert.equal(seenCalls.length, 4);
+  assert.equal(seenCalls[3]!.metadata?.warmCacheReuse, undefined);
 });
 
-test('S2.4c: buildHandoffWorkingStateLedger summarizes modified files and recent tools while redacting inline secrets', () => {
+test('S2.4c: buildHandoffWorkingStateLedger queries turn_change_sets via indexed helpers, redacts secrets, and keeps closing tag under tight maxChars', () => {
   const dir = mkdtempSync(join(tmpdir(), 'th-s2-handoff-ledger-'));
   const store = openWorkspace(join(dir, 'state.sqlite'));
   try {
-    store.put('turn_changes', {
+    store.put('turn_change_sets', {
       id: 'tc-1',
       botId: 'bot-1',
       sessionId: 'sess-ledger',
@@ -166,6 +191,142 @@ test('S2.4c: buildHandoffWorkingStateLedger summarizes modified files and recent
     assert.match(ledger, /edit_file \(confirmed\)/);
     assert.match(ledger, /run_shell \(failed:/);
     assert.equal(ledger.includes('sk-1234567890abcdef1234567890'), false, 'must redact inline secrets');
+
+    // Tight maxChars budget MUST preserve the closing </working_state_ledger> tag without exceeding budget.
+    const clipped = buildHandoffWorkingStateLedger(store, 'sess-ledger', 160);
+    assert.ok(clipped);
+    assert.ok(clipped.length <= 160);
+    assert.ok(clipped.endsWith('</working_state_ledger>'));
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('S2.4d: pre-expiry auto-compaction isolates shared sessions from owner m1p1 memory and respects compactionOwnership', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'th-s2-shared-compact-'));
+  const store = openWorkspace(join(dir, 'state.sqlite'));
+  try {
+    const bot: Bot = {
+      id: 'bot-priv',
+      name: 'Shared Guard Bot',
+      role: 'Assistant',
+      version: 1,
+      historyEpoch: 1,
+      archived: false,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    store.put('bots', bot);
+    store.put('model_connections', { id: 'conn-pi', kind: 'pi', name: 'Pi', enabled: true, version: 1 });
+    store.put('model_connections', { id: 'conn-claude', kind: 'claude', name: 'Claude', enabled: true, version: 1 });
+
+    const sharedSession: Session = {
+      id: 'sess-shared',
+      version: 1,
+      botId: bot.id,
+      title: 'Shared',
+      visibility: 'shared',
+      purpose: 'chat',
+      nextSeq: 7,
+      completedSeq: 6,
+      archived: false,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    const nativeCliSession: Session = {
+      id: 'sess-claude',
+      version: 1,
+      botId: bot.id,
+      title: 'Claude Private',
+      visibility: 'private',
+      purpose: 'chat',
+      nextSeq: 7,
+      completedSeq: 6,
+      archived: false,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    const piSession: Session = {
+      id: 'sess-pi',
+      version: 1,
+      botId: bot.id,
+      title: 'Pi Private',
+      visibility: 'private',
+      purpose: 'chat',
+      nextSeq: 7,
+      completedSeq: 6,
+      archived: false,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    store.put('bot_sessions', sharedSession);
+    store.put('bot_sessions', nativeCliSession);
+    store.put('bot_sessions', piSession);
+    store.put('harness_sessions', { id: sharedSession.id, connectionId: 'conn-pi', modelId: 'm1', handle: 'h1' });
+    store.put('harness_sessions', {
+      id: nativeCliSession.id,
+      connectionId: 'conn-claude',
+      modelId: 'c1',
+      handle: 'h2',
+    });
+    store.put('harness_sessions', { id: piSession.id, connectionId: 'conn-pi', modelId: 'm1', handle: 'h3' });
+
+    // Seed an owner m1p1 snapshot containing a private secret under the shared session key.
+    store.put('memory_session_snapshots', {
+      id: memorySnapshotId('bot_chat', bot.id, sharedSession.id, 'root', 'm1p1'),
+      renderedBlock: 'OWNER_PRIVATE_SECRET_999',
+      renderedProfile: 'Owner Private Bio',
+    });
+
+    const makeMessages = (sessionId: string): Message[] =>
+      Array.from({ length: 6 }, (_, i) => ({
+        id: `${sessionId}-m${i + 1}`,
+        botId: bot.id,
+        sessionId,
+        seq: i + 1,
+        role: i === 1 ? 'user' : i % 2 === 0 ? 'user' : 'assistant',
+        text: `Turn message ${i + 1} with enough content to exceed compaction minimum threshold cleanly.`,
+        createdAt: i + 1,
+      }));
+
+    const captured: Array<Parameters<CompactionSummarizer>[0]> = [];
+    const compactor = createBotAutoCompactor({
+      store,
+      memory: () => ({ items: [], essentialItems: [], epoch: 1, searchableCount: 0 }),
+      sessionMessages: (_botId, sid) => makeMessages(sid),
+      latestSessionReportedTokens: () => 50_000,
+      writeMessage: (session, role, body) => ({
+        id: `sys-${session.id}`,
+        botId: bot.id,
+        sessionId: session.id,
+        seq: 99,
+        role,
+        text: body,
+        createdAt: 99,
+      }),
+      getCompactionSummarizer: () => async (params) => {
+        captured.push(params);
+        return 'Compacted summary of the shared conversation without leaking private data.';
+      },
+    });
+
+    await compactor.runAutoCompactAsync(bot.id, sharedSession.id, { preExpiry: true });
+    assert.equal(captured.length, 1);
+    assert.equal(captured[0]!.warmPrefix, undefined, 'shared session MUST NOT receive owner m1p1 warmPrefix');
+
+    await compactor.runAutoCompactAsync(bot.id, nativeCliSession.id, { preExpiry: true });
+    assert.equal(captured.length, 2);
+    assert.equal(captured[1]!.warmPrefix, undefined, 'native_cli harness must not build host_warm_session warmPrefix');
+
+    await compactor.runAutoCompactAsync(bot.id, piSession.id, { preExpiry: true });
+    assert.equal(captured.length, 3);
+    assert.ok(captured[2]!.warmPrefix, 'host_warm_session (pi) private session should receive warmPrefix');
+    const roles = captured[2]!.warmPrefix!.messages.map((m) => m.role);
+    for (let i = 1; i < roles.length; i += 1) {
+      assert.notEqual(roles[i], roles[i - 1], 'warmPrefix messages must coalesce consecutive same-role turns');
+    }
+    compactor.dispose();
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });

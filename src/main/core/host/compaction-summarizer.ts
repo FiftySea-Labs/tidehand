@@ -58,14 +58,27 @@ export function createHostCompactionSummarizer(models: Models): CompactionSummar
   return async ({ botId, selection, messages, instructions, preExpiry, warmPrefix }) => {
     if (preExpiry && warmPrefix && warmPrefix.messages.length > 0) {
       try {
+        const coalescedWarm: Array<{ role: 'user' | 'assistant'; content: string }> = [];
+        for (const msg of warmPrefix.messages) {
+          if (msg.role !== 'user' && msg.role !== 'assistant') continue;
+          const prev = coalescedWarm[coalescedWarm.length - 1];
+          if (prev && prev.role === msg.role) {
+            prev.content = `${prev.content}\n\n${msg.content}`;
+          } else {
+            coalescedWarm.push({ role: msg.role, content: msg.content });
+          }
+        }
+        const instruction = buildWarmCompactionInstruction(instructions);
+        const lastWarm = coalescedWarm[coalescedWarm.length - 1];
+        if (lastWarm && lastWarm.role === 'user') {
+          lastWarm.content = `${lastWarm.content}\n\n${instruction}`;
+        } else {
+          coalescedWarm.push({ role: 'user', content: instruction });
+        }
         const warmPrepared: PreparedRun = {
           selection,
           systemSegments: warmPrefix.systemSegments,
-          messages: [
-            { role: 'system', content: renderSystemSegments(warmPrefix.systemSegments) },
-            ...warmPrefix.messages,
-            { role: 'user', content: buildWarmCompactionInstruction(instructions) },
-          ],
+          messages: [{ role: 'system', content: renderSystemSegments(warmPrefix.systemSegments) }, ...coalescedWarm],
           tools: [],
           sessionMode: 'new_ephemeral',
           metadata: {

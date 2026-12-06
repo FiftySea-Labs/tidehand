@@ -6,7 +6,7 @@ import { optionalText, text } from './common';
 import { isUnsafeSkillArchivePath } from './skill-package';
 
 export type SkillRegistrySource = 'skills.sh' | 'clawhub' | 'curated';
-export type SkillSearchSourceFilter = 'all' | 'skills.sh' | 'clawhub';
+export type SkillSearchSourceFilter = 'all' | 'skills.sh' | 'clawhub' | 'curated';
 
 export interface RegistrySkillEntry {
   id: string;
@@ -220,8 +220,22 @@ export async function searchSkillRegistry(options: SearchSkillRegistryOptions = 
 }> {
   const query = (options.query ?? '').trim();
   const sourceFilter: SkillSearchSourceFilter =
-    options.source === 'skills.sh' || options.source === 'clawhub' ? options.source : 'all';
+    options.source === 'skills.sh' || options.source === 'clawhub' || options.source === 'curated'
+      ? options.source
+      : 'all';
   const limit = Math.max(1, Math.min(40, Math.floor(options.limit ?? 20)));
+  if (sourceFilter === 'curated') {
+    const term = query.toLowerCase();
+    const curated = CURATED_FALLBACK_SKILLS.filter(
+      (item) =>
+        !term ||
+        item.name.toLowerCase().includes(term) ||
+        item.description.toLowerCase().includes(term) ||
+        item.source.toLowerCase().includes(term) ||
+        (item.category?.toLowerCase().includes(term) ?? false),
+    ).slice(0, limit);
+    return { source: 'fallback', entries: curated };
+  }
   const fetchImpl = await resolveRuntimeFetch(options.fetchImpl);
   const timeoutMs = options.timeoutMs ?? 6_000;
 
@@ -659,7 +673,12 @@ export function createSkillRegistryHandlers(fetchImpl?: typeof fetch): Handlers 
       const query = optionalText(input.query, 'query', 120);
       const limit = typeof input.limit === 'number' ? input.limit : undefined;
       const source =
-        input.source === 'skills.sh' || input.source === 'clawhub' || input.source === 'all' ? input.source : 'all';
+        input.source === 'skills.sh' ||
+        input.source === 'clawhub' ||
+        input.source === 'curated' ||
+        input.source === 'all'
+          ? input.source
+          : 'all';
       return searchSkillRegistry({ query, source, limit, fetchImpl });
     },
     'registry.previewSkill': async (input) => {

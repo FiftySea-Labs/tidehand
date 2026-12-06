@@ -278,8 +278,11 @@ export function createClaude(processes: ChildProcesses, root?: string, localHome
                     type: 'tool_approval',
                     toolName,
                     toolLabel: toolName,
+                    input: toolInput,
                     riskLevel: decision.riskLevel ?? 'medium',
                     argumentSummary: decision.argumentSummary ?? toolName,
+                    ...(decision.sessionScopeKey ? { sessionScopeKey: decision.sessionScopeKey } : {}),
+                    ...(decision.sessionScopeLabel ? { sessionScopeLabel: decision.sessionScopeLabel } : {}),
                     ...(decision.reason ? { reason: decision.reason } : {}),
                   });
                   const allowed = answer.decision === 'allow' || answer.approved === true;

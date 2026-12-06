@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
+import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import type { Data, ToolDefinition } from '../../shared/host';
@@ -150,7 +152,7 @@ test('S2.2b: ACP bridge deduplicates tidehand_describe/run_tool when canonical t
     const descJson = (await descRes.json()) as { result: { content: Array<{ text: string }> } };
     assert.match(descJson.result.content[0]!.text, /beta_tool/);
 
-    // 3. Calling canonical tool_call invokes bridge-overflow beta_tool seamlessly.
+    // 3. Calling canonical tool_call invokes bridge-overflow beta_tool seamlessly (both object and JSON-string args).
     const callRes = await fetch(bridge.mcpUrl, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${bridge.token}` },
@@ -158,12 +160,52 @@ test('S2.2b: ACP bridge deduplicates tidehand_describe/run_tool when canonical t
         jsonrpc: '2.0',
         id: 3,
         method: 'tools/call',
-        params: { name: callExposed, arguments: { name: 'beta_tool', arguments: { y: 42 } } },
+        params: { name: callExposed, arguments: { name: 'beta_tool', arguments: '{"y":42}' } },
       }),
     });
     const callJson = (await callRes.json()) as { result: { content: Array<{ text: string }> } };
     assert.match(callJson.result.content[0]!.text, /"y":42/);
     assert.deepEqual(invoked, [{ name: 'beta_tool', input: { y: 42 } }]);
+
+    // 4. Stdio fallback bridge also intercepts canonical tool_describe / tool_call for bridge-overflow tools.
+    const stdioDir = mkdtempSync(join(tmpdir(), 'th-s2-stdio-dedup-'));
+    try {
+      const scriptPath = await bridge.ensureStdioScript(stdioDir);
+      const child = spawn(process.execPath, [scriptPath], { stdio: ['pipe', 'pipe', 'pipe'] });
+      const rl = createInterface({ input: child.stdout });
+      const pending = new Map<number, (frame: Record<string, unknown>) => void>();
+      rl.on('line', (line) => {
+        const frame = JSON.parse(line) as { id?: number };
+        if (typeof frame.id === 'number') {
+          pending.get(frame.id)?.(frame);
+          pending.delete(frame.id);
+        }
+      });
+      const rpc = (id: number, method: string, params: Record<string, unknown> = {}) =>
+        new Promise<Record<string, unknown>>((resolve) => {
+          pending.set(id, resolve);
+          child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+        });
+      try {
+        const stdioDesc = (await rpc(10, 'tools/call', {
+          name: describeExposed,
+          arguments: { name: 'beta_tool' },
+        })) as { result: { content: Array<{ text: string }> } };
+        assert.match(stdioDesc.result.content[0]!.text, /beta_tool/);
+
+        const stdioCall = (await rpc(11, 'tools/call', {
+          name: callExposed,
+          arguments: { name: 'beta_tool', arguments: '{"y":99}' },
+        })) as { result: { content: Array<{ text: string }> } };
+        assert.match(stdioCall.result.content[0]!.text, /"y":99/);
+        assert.deepEqual(invoked[1], { name: 'beta_tool', input: { y: 99 } });
+      } finally {
+        rl.close();
+        child.kill();
+      }
+    } finally {
+      rmSync(stdioDir, { recursive: true, force: true });
+    }
   } finally {
     bridge.close();
   }

@@ -485,8 +485,11 @@ export function createCodex(
                   type: 'tool_approval',
                   toolName: isShell ? 'run_shell' : 'edit_file',
                   toolLabel: isShell ? 'Codex Shell Command' : 'Codex File Change',
+                  input: params,
                   riskLevel: decision.riskLevel ?? 'medium',
                   argumentSummary: decision.argumentSummary ?? command ?? method,
+                  ...(decision.sessionScopeKey ? { sessionScopeKey: decision.sessionScopeKey } : {}),
+                  ...(decision.sessionScopeLabel ? { sessionScopeLabel: decision.sessionScopeLabel } : {}),
                   ...(decision.reason ? { reason: decision.reason } : {}),
                 });
                 const allowed = answer.decision === 'allow' || answer.approved === true;

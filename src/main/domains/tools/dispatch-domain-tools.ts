@@ -340,6 +340,8 @@ export async function dispatchDomainBuiltinTool(deps: DomainToolDispatchDeps): P
   // Controlled remote Skill registry search & install tools
   if (SKILL_REMOTE_TOOL_NAMES.has(name)) {
     const result = await executeSkillRemoteTool({
+      store,
+      dataRoot: extras?.dataRoot,
       execution,
       name,
       input,
@@ -353,7 +355,7 @@ export async function dispatchDomainBuiltinTool(deps: DomainToolDispatchDeps): P
       },
       recordControlAction: extras?.controlActions ? (entry) => extras.controlActions!.record(entry) : undefined,
     });
-    if (result.updatedSelf === true && extras?.skills) {
+    if (extras?.skills) {
       const executor = execution.run.request.executor;
       execution.prepared.metadata = {
         ...execution.prepared.metadata,

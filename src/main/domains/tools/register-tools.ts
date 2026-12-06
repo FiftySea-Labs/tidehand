@@ -197,6 +197,8 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
     planMode,
     runOutputDir,
     runDirectoryPaths: runDirs,
+    hasExplicitReadGrant: !nonOwner && used.has(READ_FILE_SPEC.name),
+    runReadFilePaths,
     probes: {
       browser,
       computer,
@@ -416,7 +418,7 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
     } else if (runOutputDir || hasRunBrowserAccess) {
       registerSpec(READ_IMAGE_SPEC);
     }
-    if (capSnapshot.byId.workspace.ready && ws.allowWorkspaceWrite && !isReadOnlyHeartbeat) {
+    if (ws.allowWorkspaceWrite && !isReadOnlyHeartbeat) {
       for (const spec of WORKSPACE_WRITE_SPECS) registerSpec(spec);
       registerSpec(DOCS_MAKE_XLSX_SPEC);
       registerSpec(DOCS_MAKE_DOCX_SPEC);
@@ -651,16 +653,7 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
     mcpServerStamps[serverId] = mcpServerSecurityStamp(run, serverId, trackedToolsByServer.get(serverId) ?? []);
   }
   const deferredToolNames = deferredSpecs.map((spec) => spec.name);
-  const isReadOnlyProactive = run.request.trigger === 'proactive' && run.request.origin?.readOnlyOnly === true;
-  const runtimeComputerReady =
-    allowHostMcpAndCua &&
-    !isReadOnlyProactive &&
-    Boolean(
-      computer?.isReady() &&
-        (run.request.executor.kind === 'bot'
-          ? !isComputerUseOptedOut(run.request.executor)
-          : used.has(COMPUTER_USE_GRANT_NAME)),
-    );
+  const runtimeComputerReady = capSnapshot.byId.computer_use.ready;
   const computerUseEnabledForRun =
     typeof prepared.metadata?.computerUseEnabled === 'boolean'
       ? prepared.metadata.computerUseEnabled && runtimeComputerReady

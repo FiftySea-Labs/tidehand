@@ -429,14 +429,15 @@ export async function dispatch(
     const system = base.filter((item) => item.role === 'system');
     const latestInput = base.findLast((item) => item.role === 'user');
     const prior = prepared.messages.filter((item) => item.role !== 'system').slice(0, -1);
-    const ledger = buildHandoffWorkingStateLedger(store, sessionId);
-    if (!prior.length && !ledger) return base;
+    const isNonOwner = nonOwnerOrigin || prepared.metadata?.nonOwner === true;
     let remaining = computeHandoffCharBudget(targetContextWindow, latestInput?.content.length ?? 0);
-    const ledgerMessages: PromptMessage[] = [];
-    if (ledger && remaining > 512) {
-      const clippedLedger = ledger.slice(0, Math.min(2_000, Math.floor(remaining * 0.25)));
-      ledgerMessages.push({ role: 'user', content: clippedLedger });
-      remaining -= clippedLedger.length;
+    const ledgerBudget = !isNonOwner && remaining > 512 ? Math.min(2_000, Math.floor(remaining * 0.25)) : 0;
+    const ledger = ledgerBudget >= 120 ? buildHandoffWorkingStateLedger(store, sessionId, ledgerBudget) : undefined;
+    if (!prior.length && !ledger) return base;
+    const rawTurns: PromptMessage[] = [];
+    if (ledger) {
+      rawTurns.push({ role: 'user', content: ledger });
+      remaining -= ledger.length;
     }
     const kept: PromptMessage[] = [];
     for (let i = prior.length - 1; i >= 0; i -= 1) {
@@ -448,7 +449,33 @@ export async function dispatch(
       remaining -= clipped.length;
       if (remaining <= 256) break;
     }
-    return latestInput ? [...system, ...ledgerMessages, ...kept, latestInput] : [...system, ...ledgerMessages, ...kept];
+    rawTurns.push(...kept);
+    if (latestInput) rawTurns.push(latestInput);
+    // Coalesce consecutive same-role messages so strict alternating providers (Anthropic)
+    // never reject adjacent `role: 'user'` turns (e.g. `<working_state_ledger>` + user input).
+    const coalesced: PromptMessage[] = [];
+    for (const msg of rawTurns) {
+      const prev = coalesced[coalesced.length - 1];
+      if (prev && prev.role === msg.role) {
+        const mergedContent =
+          prev.content && msg.content ? `${prev.content}\n\n${msg.content}` : prev.content || msg.content;
+        const mergedParts =
+          prev.parts?.length || msg.parts?.length
+            ? [
+                ...(prev.parts ?? (prev.content ? [{ type: 'text' as const, text: prev.content }] : [])),
+                ...(msg.parts ?? (msg.content ? [{ type: 'text' as const, text: msg.content }] : [])),
+              ]
+            : undefined;
+        coalesced[coalesced.length - 1] = {
+          role: prev.role,
+          content: mergedContent,
+          ...(mergedParts ? { parts: mergedParts } : {}),
+        };
+      } else {
+        coalesced.push(msg);
+      }
+    }
+    return [...system, ...coalesced];
   }
   function sequenceOf(id: unknown): number | undefined {
     if (!isOwned || typeof id !== 'string') return;
@@ -902,7 +929,10 @@ export async function dispatch(
         },
         askApproval(details) {
           if (execution.approveNativeTool) {
-            return execution.approveNativeTool(details);
+            return execution.approveNativeTool({
+              ...details,
+              ...(executionProfile.failClosedOnApproval ? { failClosedOnApproval: true } : {}),
+            });
           }
           if (executionProfile.failClosedOnApproval) {
             return Promise.resolve({ decision: 'deny', unattended: true });

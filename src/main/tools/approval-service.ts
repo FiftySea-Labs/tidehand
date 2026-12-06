@@ -315,37 +315,14 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
       execution.run.request.origin?.kind === 'remote' || execution.run.request.origin?.kind === 'remote_mobile';
     const runPolicy = resolveRunPolicy(execution.run);
     const nonOwner = isNonOwnerRun(execution.run, runPolicy);
-    const bucketKey = sessionBucketKey(execution.run);
-    const scopeKey =
-      typeof details.sessionScopeKey === 'string' && details.sessionScopeKey.trim()
-        ? details.sessionScopeKey.trim()
-        : `native:${rawToolName}`;
-    const scopeLabel =
-      typeof details.sessionScopeLabel === 'string' && details.sessionScopeLabel.trim()
-        ? details.sessionScopeLabel.trim()
-        : `Native tool: ${rawToolName}`;
-    const sessionApprovalEligible = Boolean(!isDestructive && !nonOwner && !isGroupChannel);
-
-    if (sessionApprovalEligible) {
-      if (sessionApprovals.get(bucketKey)?.has(scopeKey)) {
-        enforceLive(execution);
-        return { decision: 'allow', fromSessionApproval: true };
-      }
-      if (approvalRules?.matches(execution.run.request.executor, scopeKey)) {
-        enforceLive(execution);
-        return { decision: 'allow', fromApprovalRule: true };
-      }
-    }
-
     const riskLevel: 'low' | 'medium' | 'high' =
       details.riskLevel === 'low' || details.riskLevel === 'medium' || details.riskLevel === 'high'
         ? details.riskLevel
         : isDestructive || isGroupChannel
           ? 'high'
           : 'medium';
-    const ruleEligible = Boolean(sessionApprovalEligible && riskLevel !== 'high' && !isRemoteOrigin);
-
-    if (isUnattendedFailClosedRun(execution.run)) {
+    const failClosed = details.failClosedOnApproval === true || isUnattendedFailClosedRun(execution.run);
+    if (failClosed) {
       const effectiveReason = rawReason ?? (isGroupChannel ? 'GROUP_CHAT_MUTATION_APPROVAL' : 'TOOL_APPROVAL_REQUIRED');
       recordRunUnattendedBlock(store, execution.run.id, {
         toolName: rawToolName,
@@ -356,6 +333,35 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
       return { decision: 'deny', unattended: true, reason: effectiveReason };
     }
 
+    const bucketKey = sessionBucketKey(execution.run);
+    const scopeKey =
+      typeof details.sessionScopeKey === 'string' && details.sessionScopeKey.trim()
+        ? details.sessionScopeKey.trim()
+        : undefined;
+    const scopeLabel =
+      typeof details.sessionScopeLabel === 'string' && details.sessionScopeLabel.trim()
+        ? details.sessionScopeLabel.trim()
+        : `Native tool: ${rawToolName}`;
+    // Only allow session memory and persistent rules when the caller supplies an explicit
+    // fine-grained `sessionScopeKey` (e.g. `native:shell:<prefixKey>` or `workspace:edit`).
+    // Never fall back to coarse `native:<toolName>` keys such as `native:Bash` or `native:Read`.
+    const sessionApprovalEligible = Boolean(scopeKey && !isDestructive && !nonOwner && !isGroupChannel);
+
+    if (sessionApprovalEligible && scopeKey) {
+      if (sessionApprovals.get(bucketKey)?.has(scopeKey)) {
+        enforceLive(execution);
+        return { decision: 'allow', fromSessionApproval: true };
+      }
+      if (approvalRules?.matches(execution.run.request.executor, scopeKey)) {
+        enforceLive(execution);
+        return { decision: 'allow', fromApprovalRule: true };
+      }
+    }
+
+    const ruleEligible = Boolean(sessionApprovalEligible && riskLevel !== 'high' && !isRemoteOrigin);
+
+    const isNativeGroupChat =
+      execution.run.request.trigger === 'group_message' || execution.run.request.origin?.isGroupChat === true;
     const executorBot =
       execution.run.request.executor.kind === 'bot'
         ? store.get<Item & { name?: string }>('bots', execution.run.request.executor.id)
@@ -373,6 +379,15 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
         : typeof executorFlow?.name === 'string'
           ? executorFlow.name
           : undefined;
+    const targetSessionId =
+      typeof execution.run.request.target.sessionId === 'string' ? execution.run.request.target.sessionId : undefined;
+    const groupChatId = execution.run.request.target.groupChatId;
+    const groupChatName =
+      typeof execution.run.request.origin?.groupChatName === 'string'
+        ? execution.run.request.origin.groupChatName
+        : groupChatId
+          ? store.get<Item & { name?: string }>('group_chats', groupChatId)?.name
+          : undefined;
     const rawInput =
       details.input && typeof details.input === 'object' && !Array.isArray(details.input)
         ? (details.input as Data)
@@ -382,12 +397,16 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
       type: typeof details.type === 'string' ? details.type : 'native_tool',
       toolName: rawToolName,
       toolLabel: typeof details.toolLabel === 'string' ? details.toolLabel : rawToolName,
+      argumentDigest: digest(rawInput),
       executor: execution.run.request.executor,
       ...(executorBot?.name ? { botId: executorBot.id, botName: executorBot.name } : {}),
       ...(executorFlow ? { flowId: executorFlow.id, ...(flowName ? { flowName } : {}) } : {}),
+      ...(targetSessionId ? { sessionId: targetSessionId } : {}),
+      ...(isNativeGroupChat && groupChatId ? { groupChatId, ...(groupChatName ? { groupChatName } : {}) } : {}),
+      ...(execution.run.request.origin?.scheduleId ? { scheduleId: execution.run.request.origin.scheduleId } : {}),
       riskLevel,
       ...(isGroupChannel ? { approvalRoute: 'owner_dm_only' } : {}),
-      ...(sessionApprovalEligible
+      ...(sessionApprovalEligible && scopeKey
         ? {
             sessionApprovalEligible: true,
             sessionScopeKey: scopeKey,
@@ -411,7 +430,7 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
         ? { __fullRawArguments: presented.fullRawArguments }
         : {}),
     });
-    if (response.decision === 'allow' && sessionApprovalEligible) {
+    if (response.decision === 'allow' && sessionApprovalEligible && scopeKey) {
       if (response.rememberForSession === true) {
         rememberSessionApproval(bucketKey, scopeKey, scopeLabel);
       }

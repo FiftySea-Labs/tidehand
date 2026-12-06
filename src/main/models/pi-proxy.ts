@@ -459,8 +459,33 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
           }
         }
       }
-      if (!response.headersSent) response.writeHead(502, { 'Content-Type': 'application/json' });
-      if (!response.writableEnded) response.end('{"error":{"message":"TideHand model gateway rejected the request"}}');
+      if (!response.headersSent) {
+        const isHostErr = error instanceof HostError;
+        const status =
+          isHostErr && error.code === 'MODEL_TOOL_DENIED'
+            ? 403
+            : isHostErr && error.code === 'INVALID_TOOL_INPUT'
+              ? 413
+              : 502;
+        response.writeHead(status, { 'Content-Type': 'application/json' });
+        if (!response.writableEnded) {
+          const payload = isHostErr
+            ? {
+                error: {
+                  code: error.code,
+                  message:
+                    typeof error.details?.message === 'string'
+                      ? error.details.message
+                      : `TideHand rejected the request (${error.code})`,
+                  ...(typeof error.details?.reason === 'string' ? { reason: error.details.reason } : {}),
+                },
+              }
+            : { error: { message: 'TideHand model gateway rejected the request' } };
+          response.end(JSON.stringify(payload));
+        }
+      } else if (!response.writableEnded) {
+        response.end('{"error":{"message":"TideHand model gateway rejected the request"}}');
+      }
     });
   });
   // Disable Node's default 300s HTTP request/headers timeout on the loopback tool bridge

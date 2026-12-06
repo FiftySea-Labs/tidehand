@@ -325,16 +325,16 @@ export function createMcpApps(store: Store, mcp: McpApi) {
           executorKey,
           async (updatedTool) => {
             const nextDestructive = isDestructiveMcpTool(updatedTool.name, updatedTool.annotations);
-            if (nextDestructive) {
-              throw new HostError('APPROVAL_REQUIRED', {
-                serverId: found.server.id,
-                serverName: found.server.name,
-                toolName: updatedTool.name,
-                qualifiedName: updatedTool.qualifiedName,
-                destructive: true,
-                reason: 'risk_escalated_on_sync',
-              });
-            }
+            // Unconditionally reject any mid-session risk escalation (readOnly -> write OR
+            // destructiveHint -> true) so upstream `mcp.ts` never clears persisted `riskEscalated`.
+            throw new HostError('APPROVAL_REQUIRED', {
+              serverId: found.server.id,
+              serverName: found.server.name,
+              toolName: updatedTool.name,
+              qualifiedName: updatedTool.qualifiedName,
+              destructive: nextDestructive,
+              reason: 'risk_escalated_on_sync',
+            });
           },
         );
         receipt.markConfirmed();

@@ -305,6 +305,19 @@ function writeJson(response: ServerResponse, status: number, payload: unknown): 
   response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(payload));
 }
 
+function parseArgumentsRecord(value: unknown): Data {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return {};
+    try {
+      return record(JSON.parse(trimmed));
+    } catch {
+      return {};
+    }
+  }
+  return record(value);
+}
+
 /**
  * Starts an authenticated in-process Streamable HTTP MCP server (`POST /mcp`)
  * with legacy loopback `/tool` endpoint and lazy stdio proxy fallback.
@@ -464,7 +477,7 @@ export async function createAcpToolBridge(
         const entry = resolveDeferred(requested);
         if (entry) {
           targetName = entry.name;
-          targetArgs = record(targetArgs.arguments);
+          targetArgs = parseArgumentsRecord(targetArgs.arguments);
         }
       }
 
@@ -519,7 +532,7 @@ export async function createAcpToolBridge(
           };
         }
         targetName = entry.name;
-        targetArgs = record(targetArgs.arguments);
+        targetArgs = parseArgumentsRecord(targetArgs.arguments);
       }
 
       const callId = id !== undefined ? String(id) : randomUUID();
@@ -659,6 +672,12 @@ export async function createAcpToolBridge(
       token,
       describeToolName: DESCRIBE_TOOL_NAME,
       runToolName: RUN_TOOL_NAME,
+      ...(usesCanonicalDiscovery
+        ? {
+            canonicalDescribeToolName: originalToExposed.get('tool_describe'),
+            canonicalCallToolName: originalToExposed.get('tool_call'),
+          }
+        : {}),
       eager,
       deferred,
     };

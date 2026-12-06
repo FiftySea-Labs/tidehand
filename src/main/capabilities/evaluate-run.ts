@@ -3,7 +3,7 @@ import { resolveRunBrowserProfile } from '../browser/profiles';
 import { isShellAllowed } from '../domains/shell-tool';
 import { isExternalGroupChannel, isNonOwnerRun, isTrustedOwnerBypass } from '../domains/trusted-policy';
 import { hasWorkspaceReadAccess, resolveExecutorWorkspace } from '../domains/workspace-tools';
-import { COMPUTER_USE_GRANT_NAME } from '../integrations/computer-use';
+import { COMPUTER_USE_GRANT_NAME, isComputerToolName } from '../integrations/computer-use';
 import { canAccessBotMemory, type PrincipalAclPolicy } from '../remote/acl';
 import { evaluateCapabilities, type CapabilitySnapshot, type ComputerUseRuntimeProbe } from './registry';
 
@@ -30,6 +30,8 @@ export interface EvaluateRunCapabilitiesParams {
   planMode?: boolean;
   runOutputDir?: string;
   runDirectoryPaths?: readonly string[];
+  hasExplicitReadGrant?: boolean;
+  runReadFilePaths?: readonly string[];
   probes?: RunCapabilityProbes;
 }
 
@@ -45,7 +47,8 @@ function hasExplicitComputerGrant(store: Store, executor: ObjectRef): boolean {
         !grant.revoked &&
         grant.executor?.kind === executor.kind &&
         grant.executor?.id === executor.id &&
-        grant.toolName === COMPUTER_USE_GRANT_NAME,
+        (grant.toolName === COMPUTER_USE_GRANT_NAME ||
+          (typeof grant.toolName === 'string' && isComputerToolName(grant.toolName))),
     );
 }
 
@@ -154,7 +157,14 @@ export function evaluateRunCapabilities(params: EvaluateRunCapabilitiesParams): 
     isNativeGroupChat,
     isReadOnlyHeartbeat,
     workspaceBound: Boolean(ws.workspacePath),
-    hasWorkspaceRead: hasWorkspaceReadAccess(run, ws, false, params.runDirectoryPaths ?? [], [], principalPolicy),
+    hasWorkspaceRead: hasWorkspaceReadAccess(
+      run,
+      ws,
+      params.hasExplicitReadGrant === true,
+      params.runDirectoryPaths ?? [],
+      params.runReadFilePaths ?? [],
+      principalPolicy,
+    ),
     hasWorkspaceWrite: ws.allowWorkspaceWrite && !isReadOnlyHeartbeat,
     hasRunOutputDir: Boolean(params.runOutputDir),
     allowShell,
