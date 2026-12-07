@@ -474,6 +474,7 @@ export function createCodex(
           const itemBuffers = new Map<string, string>();
           let currentSegmentOrder: string[] = [];
           const committedSegments: string[] = [];
+          const committedItemLengths = new Map<string, number>();
           let retrySeenSinceLastAnswer = false;
           let fallbackItemSeq = 0;
           let activeFallbackItemId: string | undefined;
@@ -611,18 +612,24 @@ export function createCodex(
             }
             throw new HostError('MODEL_TOOL_DENIED');
           };
+          const isRetryFrame = (frame: Data): boolean => {
+            const frameParams = record(frame.params);
+            return (
+              (frame.method === 'error' &&
+                (frameParams.willRetry === true || record(frameParams.error).willRetry === true)) ||
+              frame.method === 'turn/retry' ||
+              frame.method === 'turn/retrying'
+            );
+          };
           function observe(frame: Data) {
             const params = record(frame.params);
             if (frame.method === 'account/rateLimits/updated') {
               const snapshot = record(params.rateLimits);
               if (!snapshot.limitId || snapshot.limitId === 'codex') input.onQuota?.(codexQuota(snapshot));
             }
-            if (params.threadId !== threadId) return;
+            const isRetryEvent = isRetryFrame(frame);
+            if (params.threadId !== threadId && !(isRetryEvent && !params.threadId)) return;
             const eventTurn = str(params.turnId) ?? str(record(params.turn).id);
-            const isRetryEvent =
-              (frame.method === 'error' && (params.willRetry === true || record(params.error).willRetry === true)) ||
-              frame.method === 'turn/retry' ||
-              frame.method === 'turn/retrying';
             if (!turnId || (eventTurn !== turnId && !(isRetryEvent && !eventTurn))) return;
             complete.touch();
             if (isRetryEvent) {
@@ -655,9 +662,25 @@ export function createCodex(
                   const completedText = str(rawItem.text);
                   if (completedText !== undefined) {
                     input.accepted({ threadId, turnId });
-                    const bucketId = ensureAnswerBucket(rawItemId);
-                    if (!(itemBuffers.get(bucketId) ?? '').length) {
-                      itemBuffers.set(bucketId, completedText);
+                    const committedLen = rawItemId ? committedItemLengths.get(rawItemId) : undefined;
+                    if (committedLen !== undefined) {
+                      const alreadyCaptured = committedLen + (itemBuffers.get(rawItemId!)?.length ?? 0);
+                      if (completedText.length > alreadyCaptured) {
+                        const bucketId = ensureAnswerBucket(rawItemId);
+                        itemBuffers.set(
+                          bucketId,
+                          (itemBuffers.get(bucketId) ?? '') + completedText.slice(alreadyCaptured),
+                        );
+                      }
+                    } else {
+                      const bucketId = ensureAnswerBucket(rawItemId);
+                      const existing = itemBuffers.get(bucketId) ?? '';
+                      if (
+                        !existing.length ||
+                        (completedText.length > existing.length && completedText.startsWith(existing))
+                      ) {
+                        itemBuffers.set(bucketId, completedText);
+                      }
                     }
                   }
                   activeFallbackItemId = undefined;
@@ -818,9 +841,11 @@ export function createCodex(
             }
           }
           client.notify = (frame) => {
+            const frameParams = record(frame.params);
+            const matchesThread = frameParams.threadId === threadId || (isRetryFrame(frame) && !frameParams.threadId);
             if (
               !turnId &&
-              record(frame.params).threadId === threadId &&
+              matchesThread &&
               [
                 'item/agentMessage/delta',
                 'item/started',
@@ -877,7 +902,10 @@ export function createCodex(
                 if (currentSegmentOrder.length > 0) {
                   for (const bucketId of currentSegmentOrder) {
                     const chunk = itemBuffers.get(bucketId) ?? '';
-                    if (chunk) committedSegments.push(chunk);
+                    if (chunk) {
+                      committedSegments.push(chunk);
+                      committedItemLengths.set(bucketId, (committedItemLengths.get(bucketId) ?? 0) + chunk.length);
+                    }
                     itemBuffers.delete(bucketId);
                   }
                   currentSegmentOrder = [];

@@ -149,10 +149,29 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     if (run.request.trigger === 'bot_message' && historyScope !== 'none') {
       const preMessages = sessionMessages(bot.id, session.id);
       const preOwn = preMessages.find((message) => message.id === input.messageId);
-      const incomingTokens = estimateTokens(current);
+      const preSameRunPriorUsers = preOwn
+        ? preMessages.filter(
+            (message) =>
+              message.role === 'user' &&
+              message.runId === run.id &&
+              message.id !== preOwn.id &&
+              message.seq < preOwn.seq,
+          )
+        : [];
+      const excludeFromSeq = preOwn
+        ? Math.min(preOwn.seq, ...preSameRunPriorUsers.map((message) => message.seq))
+        : undefined;
+      const incomingText =
+        preSameRunPriorUsers.length > 0
+          ? [
+              ...preSameRunPriorUsers.map((message) => renderMentionDisplayText(message.text)).filter(Boolean),
+              current,
+            ].join('\n\n')
+          : current;
+      const incomingTokens = estimateTokens(incomingText);
       await autoCompactor.runAutoCompactAsync(bot.id, session.id, {
         incomingInputTokens: incomingTokens,
-        excludeFromSeq: preOwn?.seq,
+        excludeFromSeq,
         selectionOverride: run.request.modelOverride,
       });
       bot = getActiveBot(run.request.executor.id);
@@ -550,8 +569,36 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     const resolvedAttachments = attachments
       ? attachments.resolveForPrompt(bot.id, attachmentIds)
       : { parts: [] as PromptPart[], hasImages: false, textSummary: '' };
+    const collectCompanionImageIds = (companionMessages: Message[], seen: Set<string>): string[] => {
+      const ids: string[] = [];
+      for (const msg of companionMessages) {
+        if (!msg.attachments?.length) continue;
+        for (const att of msg.attachments) {
+          if (att?.id && (att.kind === 'image' || att.mimeType?.startsWith('image/')) && !seen.has(att.id)) {
+            seen.add(att.id);
+            ids.push(att.id);
+          }
+        }
+      }
+      return ids;
+    };
+    const seenCurrentAttIds = new Set(attachmentIds);
+    const priorRunImageIds = collectCompanionImageIds(sameRunPriorUsers, seenCurrentAttIds);
+    const trailingSteerImageIds = collectCompanionImageIds(sameRunTrailingSteers, seenCurrentAttIds);
+    const resolvedPriorRunImages =
+      attachments && priorRunImageIds.length > 0
+        ? attachments
+            .resolveForPrompt(bot.id, priorRunImageIds)
+            .parts.filter((part: PromptPart) => part.type === 'image')
+        : [];
+    const resolvedTrailingSteerImages =
+      attachments && trailingSteerImageIds.length > 0
+        ? attachments
+            .resolveForPrompt(bot.id, trailingSteerImageIds)
+            .parts.filter((part: PromptPart) => part.type === 'image')
+        : [];
     const runReadFilePaths = attachments ? attachments.resolveFilePaths(bot.id, sessionAttachmentIds) : [];
-    const currentAttachmentIdSet = new Set(attachmentIds);
+    const currentAttachmentIdSet = new Set([...attachmentIds, ...priorRunImageIds, ...trailingSteerImageIds]);
     const priorSessionAttachmentIds = sessionAttachmentIds.filter((attId) => !currentAttachmentIdSet.has(attId));
     const priorSessionViews =
       attachments && priorSessionAttachmentIds.length
@@ -569,8 +616,13 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     if (resolvedAttachments.textSummary) {
       current = `${current}\n\n${resolvedAttachments.textSummary}`;
     }
-    const currentParts: PromptPart[] | undefined = resolvedAttachments.parts.length
-      ? [{ type: 'text', text: current }, ...resolvedAttachments.parts]
+    const mergedCurrentParts: PromptPart[] = [
+      ...resolvedPriorRunImages,
+      ...resolvedAttachments.parts,
+      ...resolvedTrailingSteerImages,
+    ];
+    const currentParts: PromptPart[] | undefined = mergedCurrentParts.length
+      ? [{ type: 'text', text: current }, ...mergedCurrentParts]
       : undefined;
 
     const fixedTokens = estimateTokens(renderSystemSegments(systemSegments)) + estimateTokens(current);
@@ -631,7 +683,11 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         coalescedHistoryMaxSeqs.push(message.seq);
       }
     }
-    const hasImages = resolvedAttachments.hasImages || historyHasImages;
+    const hasImages =
+      resolvedAttachments.hasImages ||
+      resolvedPriorRunImages.length > 0 ||
+      resolvedTrailingSteerImages.length > 0 ||
+      historyHasImages;
 
     const syncSnapshot: SessionSyncWatermark = {
       memoryEpoch: memoryAllowed ? remembered.epoch : watermark?.memoryEpoch,
@@ -860,6 +916,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
                 modelId?: string;
                 routeId?: string;
                 routeVersion?: number;
+                routeModelKey?: string;
                 promptCacheKey?: string;
                 systemSegments?: SystemSegments;
                 tools?: ToolDefinition[];
@@ -938,6 +995,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
               ...(dispatchedWarm.modelId ? { modelId: dispatchedWarm.modelId } : {}),
               ...(dispatchedWarm.routeId ? { routeId: dispatchedWarm.routeId } : {}),
               ...(dispatchedWarm.routeVersion !== undefined ? { routeVersion: dispatchedWarm.routeVersion } : {}),
+              ...(dispatchedWarm.routeModelKey ? { routeModelKey: dispatchedWarm.routeModelKey } : {}),
               ...(dispatchedWarm.promptCacheKey ? { promptCacheKey: dispatchedWarm.promptCacheKey } : {}),
               ...(midRunSteered.length > 0 ? { steerMutatedPrefix: true } : {}),
               systemSegments: dispatchedWarm.systemSegments,

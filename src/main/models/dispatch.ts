@@ -864,7 +864,13 @@ export async function dispatch(
           __dispatchedWarmSnapshot: {
             connectionId: connection.id,
             modelId: model.modelId,
-            ...(snapshot.route ? { routeId: snapshot.route.id, routeVersion: snapshot.route.version } : {}),
+            ...(snapshot.route
+              ? {
+                  routeId: snapshot.route.id,
+                  routeVersion: snapshot.route.version,
+                  ...(selection.kind === 'providerRoute' ? { routeModelKey: selection.modelKey } : {}),
+                }
+              : {}),
             ...(promptCacheKey ? { promptCacheKey } : {}),
             systemSegments: runtimeSystemSegments,
             tools,
@@ -950,7 +956,6 @@ export async function dispatch(
           rotatedStaleSession = true;
           forceFreshSession = true;
           store.remove(TABLE.session, sessionId);
-          emergencyOverrideMessages = handoffMessages();
           execution.phase(attemptId, 'rejected_unexecuted', {
             code: 'MODEL_CONTEXT_OVERFLOW',
             sent,

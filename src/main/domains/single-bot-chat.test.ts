@@ -712,8 +712,126 @@ test('Settle includes mid-run steered message in warmPrefix and bots.save model 
   await invoke('conversations.compact', { botId: bot.id, sessionId: t2.sessionId });
   equal(capturedCompactions.length, 2);
   equal(
-    capturedCompactions[1]!.warmPrefix?.connectionId,
+    capturedCompactions[1]!.warmPrefix,
     undefined,
-    'bots.save selection change must invalidate previously captured warm prefix',
+    'bots.save selection change must invalidate warm prefix and route compaction to bounded cold summary',
   );
+});
+
+test('editAndResend on steered message excludes initial prompt from pre-turn compaction and merges prior image attachments', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'tidehand-edit-steer-img-'));
+  try {
+    const { store, invoke, complete, domains, runs } = createHarness(dataDir);
+    const compactedSeqs: number[][] = [];
+    domains.bindRuntimePorts({
+      compactionSummarizer: async (params) => {
+        compactedSeqs.push(params.messages.map((m) => m.seq));
+        return 'Compacted earlier history before the steered turn cleanly.';
+      },
+    });
+    store.put('model_connections', { id: 'conn-small', kind: 'pi', name: 'Small', enabled: true, version: 1 });
+    store.put('models', {
+      id: 'mdl-small',
+      connectionId: 'conn-small',
+      modelId: 'small-ctx',
+      modelKey: 'small-ctx',
+      contextWindow: 4_096,
+    });
+    const bot = await invoke<Item>('bots.save', {
+      name: 'VisionSteerBot',
+      role: 'Inspect screenshots carefully.',
+      selection: { kind: 'direct', connectionId: 'conn-small', modelId: 'small-ctx' },
+    });
+
+    // Seed two earlier completed turns below the 80% post-turn threshold (3,276 tokens for 4,096 window)
+    // so post-turn compaction stays idle and pre-turn compaction triggers specifically on editAndResend.
+    const filler = 'Detailed architecture context line. '.repeat(60);
+    const turnA = await invoke<{ sessionId: string; runId: string }>('conversations.send', {
+      botId: bot.id,
+      requestId: 'steer-img-prev-1',
+      text: `Earlier turn 1: ${filler}`,
+    });
+    await complete(runs.get(turnA.runId)!, `Earlier reply 1: ${filler}`, { inputTokens: 1_200 });
+
+    const turnB = await invoke<{ sessionId: string; runId: string }>('conversations.send', {
+      botId: bot.id,
+      sessionId: turnA.sessionId,
+      requestId: 'steer-img-prev-2',
+      text: `Earlier turn 2: ${filler}`,
+    });
+    await complete(runs.get(turnB.runId)!, `Earlier reply 2: ${filler}`, { inputTokens: 2_600 });
+
+    // Stage two 1x1 PNG images: img1 on the initial prompt, img2 on the edited steer message.
+    const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+    const img1 = await invoke<AttachmentMeta>('attachments.stageFromData', {
+      botId: bot.id,
+      name: 'initial-ui.png',
+      mimeType: 'image/png',
+      base64: pngBase64,
+    });
+    const img2 = await invoke<AttachmentMeta>('attachments.stageFromData', {
+      botId: bot.id,
+      name: 'steer-closeup.png',
+      mimeType: 'image/png',
+      base64: pngBase64,
+    });
+
+    const tMain = await invoke<{ sessionId: string; messageId: string; runId: string }>('conversations.send', {
+      botId: bot.id,
+      sessionId: turnA.sessionId,
+      requestId: 'steer-img-main',
+      text: 'Inspect the initial UI screenshot',
+      attachmentIds: [img1.id],
+    });
+    const sessAfterMain = store.get<{ id: string; nextSeq: number }>('bot_sessions', turnA.sessionId)!;
+    const initialMsgSeq = store.get<{ id: string; seq: number }>('messages', tMain.messageId)!.seq;
+    store.put('messages', {
+      id: 'msg-steer-img',
+      botId: bot.id,
+      sessionId: turnA.sessionId,
+      seq: sessAfterMain.nextSeq,
+      role: 'user',
+      text: 'Check header alignment',
+      runId: tMain.runId,
+      steered: true,
+      createdAt: Date.now(),
+    });
+    store.put('bot_sessions', { ...sessAfterMain, nextSeq: sessAfterMain.nextSeq + 1 });
+    await complete(runs.get(tMain.runId)!, 'Initial header review.', { inputTokens: 3_000 });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    equal(compactedSeqs.length, 0, 'post-turn compaction should stay idle below 80% threshold');
+
+    // Edit & resend the steered message with img2 attached and enough incoming text to cross 80% pre-turn threshold.
+    const edited = await invoke<{ runId: string }>('conversations.editAndResend', {
+      botId: bot.id,
+      sessionId: turnA.sessionId,
+      messageId: 'msg-steer-img',
+      text: `Check sidebar spacing instead. ${'Extra review criteria details. '.repeat(120)}`,
+      attachmentIds: [img2.id],
+      requestId: 'steer-img-edit',
+    });
+
+    const prepared = await domains.prepare(runs.get(edited.runId)!);
+
+    // 1. Pre-turn compaction must have excluded the initial user prompt (`initialMsgSeq`) so it is never compacted AND duplicated.
+    equal(compactedSeqs.length, 1, 'pre-turn compaction should trigger during editAndResend prepare');
+    ok(
+      compactedSeqs[0]!.every((seq) => seq < initialMsgSeq),
+      `pre-turn compaction must exclude initial user seq ${initialMsgSeq}, got ${JSON.stringify(compactedSeqs[0])}`,
+    );
+
+    // 2. Both text prompts and both image parts (prior img1 prepended before edited img2) must be present with hasImages=true.
+    const userTurn = prepared.messages.at(-1)!;
+    match(userTurn.content, /Inspect the initial UI screenshot/);
+    match(userTurn.content, /Check sidebar spacing instead/);
+    const imageParts = (userTurn.parts ?? []).filter(
+      (part): part is Extract<NonNullable<typeof userTurn.parts>[number], { type: 'image' }> => part.type === 'image',
+    );
+    equal(imageParts.length, 2, 'merged user turn must include both prior initial image and edited steer image');
+    equal(imageParts[0]!.attachmentId, img1.id);
+    equal(imageParts[1]!.attachmentId, img2.id);
+    equal(prepared.metadata?.hasImages, true);
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+  }
 });

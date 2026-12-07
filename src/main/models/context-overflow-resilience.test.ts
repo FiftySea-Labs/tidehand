@@ -1287,8 +1287,8 @@ test('T4-DISP-04: trust_configured_routes cross-provider failover skips approval
   }
 });
 
-test('dispatch rotates stale owned native session on MODEL_CONTEXT_OVERFLOW even when DB history is tiny (<600 tokens) without looping', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'tidehand-n07-rotate-'));
+test('dispatch rotates stale owned native session on MODEL_CONTEXT_OVERFLOW even when DB history is tiny (<600 tokens) without looping and preserves full prompt', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-overflow-rotate-'));
   const store = openWorkspace(join(dir, 'state.sqlite'));
   try {
     assert.equal(isContextOverflowErrorMessage('contextWindowExceeded'), true);
@@ -1304,34 +1304,36 @@ test('dispatch rotates stale owned native session on MODEL_CONTEXT_OVERFLOW even
     );
     assert.equal(isRefusedSessionMessage('tool_use id was found without tool_result'), true);
 
-    const conn = makeConnection({ id: 'conn-codex-n07', kind: 'codex', name: 'Codex' });
+    const conn = makeConnection({ id: 'conn-codex-overflow', kind: 'codex', name: 'Codex' });
     const mdl = makeModel({
-      id: 'mdl-codex-n07',
+      id: 'mdl-codex-overflow',
       connectionId: conn.id,
       modelId: 'gpt-5-codex',
       contextWindow: 128_000,
     });
     store.put(TABLE.connection, conn);
     store.put(TABLE.model, mdl);
-    const sessionKey = computeHarnessSessionKey('bot-n07', 'sess-n07');
+    const sessionKey = computeHarnessSessionKey('bot-overflow-rotate', 'sess-overflow-rotate');
     store.put<OwnedSession>(TABLE.session, {
       id: sessionKey,
       connectionId: conn.id,
       identityEpoch: conn.identityEpoch,
       modelId: mdl.modelId,
-      fingerprint: 'fp-n07',
+      fingerprint: 'fp-overflow-rotate',
       handle: 'old-overflowed-thread',
       restrictHistory: false,
     });
 
     const seenHandles: Array<string | undefined> = [];
     const seenModes: string[] = [];
+    const seenMessages: PromptMessage[][] = [];
     let failEveryAttempt = false;
     const codexStub: Runtime = {
       tools: true,
       async run(input) {
         seenHandles.push(input.handle);
         seenModes.push(input.sessionMode);
+        seenMessages.push(input.messages);
         input.sent();
         if (input.handle === 'old-overflowed-thread' || failEveryAttempt) {
           throw new RunError('MODEL_CONTEXT_OVERFLOW', 'unexecuted', true, {
@@ -1347,14 +1349,20 @@ test('dispatch rotates stale owned native session on MODEL_CONTEXT_OVERFLOW even
     };
     const runtimes = { ...makeStubRuntimes(codexStub), codex: codexStub };
 
+    const tinyMessages: PromptMessage[] = [
+      { role: 'system', content: 'Full BOT system prompt: enforce zero-downtime migration rules.' },
+      { role: 'user', content: 'We are migrating payments_v1 to payments_v2.' },
+      { role: 'assistant', content: 'Noted: zero-downtime dual-write plan prepared.' },
+      { role: 'user', content: 'Continue' },
+    ];
     const makeExec = (runId: string): Execution => ({
       run: {
         id: runId,
         request: {
           requestId: runId,
           trigger: 'bot_message',
-          executor: { kind: 'bot', id: 'bot-n07' },
-          target: { sessionId: 'sess-n07' },
+          executor: { kind: 'bot', id: 'bot-overflow-rotate' },
+          target: { sessionId: 'sess-overflow-rotate' },
           input: { text: 'Continue' },
         },
         status: 'running',
@@ -1366,15 +1374,12 @@ test('dispatch rotates stale owned native session on MODEL_CONTEXT_OVERFLOW even
       prepared: {
         selection: { kind: 'direct', connectionId: conn.id, modelId: mdl.modelId },
         // Tiny DB text (<600 tokens) so buildEmergencyOverflowMessages returns undefined.
-        messages: [
-          { role: 'system', content: 'Be brief.' },
-          { role: 'user', content: 'Continue' },
-        ],
+        messages: tinyMessages,
         tools: [],
         sessionMode: 'resume_owned',
-        sessionRef: 'sess-n07',
-        contextFingerprint: 'fp-n07',
-        metadata: { handoffSystem: 'Be brief.' },
+        sessionRef: 'sess-overflow-rotate',
+        contextFingerprint: 'fp-overflow-rotate',
+        metadata: { handoffSystem: 'Minimal handoff system.' },
       },
       signal: new AbortController().signal,
       attempt: () => `att-${runId}`,
@@ -1384,18 +1389,27 @@ test('dispatch rotates stale owned native session on MODEL_CONTEXT_OVERFLOW even
       ask: async () => ({ decision: 'deny' }),
     });
 
-    // 1. Stale thread overflows -> rotated once to fresh thread and succeeds.
-    const res = await dispatch(store, dummySecrets, runtimes, makeExec('run-n07-1'));
+    // 1. Stale thread overflows -> rotated once to fresh thread, preserves full system prompt + short prior dialogue.
+    const res = await dispatch(store, dummySecrets, runtimes, makeExec('run-overflow-rotate-1'));
     assert.equal(res.text, 'Recovered on fresh thread');
     assert.deepEqual(seenHandles, ['old-overflowed-thread', undefined]);
     assert.deepEqual(seenModes, ['resume_owned', 'new_owned']);
+    assert.equal(
+      seenMessages[1]?.length,
+      tinyMessages.length,
+      'rotated fresh thread must keep full BOT system prompt and short prior dialogue',
+    );
+    assert.equal(seenMessages[1]?.[0]?.content, tinyMessages[0]!.content);
+    assert.equal(seenMessages[1]?.[1]?.content, tinyMessages[1]!.content);
+    assert.equal(seenMessages[1]?.[2]?.content, tinyMessages[2]!.content);
+    assert.equal(seenMessages[1]?.[3]?.content, tinyMessages[3]!.content);
     assert.equal(store.get<OwnedSession>(TABLE.session, sessionKey)?.handle, 'fresh-thread-2');
 
     // 2. If fresh thread also overflows, rotation happens at most once (no infinite loop).
     seenHandles.length = 0;
     failEveryAttempt = true;
     await assert.rejects(
-      () => dispatch(store, dummySecrets, runtimes, makeExec('run-n07-2')),
+      () => dispatch(store, dummySecrets, runtimes, makeExec('run-overflow-rotate-2')),
       (err: unknown) => err instanceof HostError && err.code === 'MODEL_CONTEXT_OVERFLOW',
     );
     assert.deepEqual(seenHandles, ['fresh-thread-2', undefined]);
@@ -1405,8 +1419,8 @@ test('dispatch rotates stale owned native session on MODEL_CONTEXT_OVERFLOW even
   }
 });
 
-test('Codex parses codexErrorInfo=contextWindowExceeded, deduplicates retried agentMessage, and preserves steered multi-segment replies', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'tidehand-codex-n07-n14-'));
+test('Codex parses codexErrorInfo=contextWindowExceeded, deduplicates retried agentMessage, and preserves steered multi-segment replies without post-steer duplication', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-codex-overflow-steer-'));
   const processes = new ChildProcesses();
   try {
     const scenarioPath = join(dir, 'scenario.txt');
@@ -1461,7 +1475,8 @@ rl.on('line', (line) => {
       send({ method: 'item/started', params: { threadId: 'thr-1', turnId, item: { id: 'msg-1', type: 'agentMessage' } } });
       send({ method: 'item/agentMessage/delta', params: { threadId: 'thr-1', turnId, itemId: 'msg-1', delta: 'First partial report.' } });
       send({ method: 'item/completed', params: { threadId: 'thr-1', turnId, item: { id: 'msg-1', type: 'agentMessage', text: 'First partial report.' } } });
-      send({ method: 'error', params: { threadId: 'thr-1', turnId, willRetry: true, error: { message: 'stream disconnected' } } });
+      // Omit threadId/turnId on retry error to confirm retry reset still triggers cleanly.
+      send({ method: 'error', params: { willRetry: true, error: { message: 'stream disconnected' } } });
       send({ method: 'item/started', params: { threadId: 'thr-1', turnId, item: { id: 'msg-2', type: 'agentMessage' } } });
       send({ method: 'item/agentMessage/delta', params: { threadId: 'thr-1', turnId, itemId: 'msg-2', delta: 'Clean final report.' } });
       send({ method: 'item/completed', params: { threadId: 'thr-1', turnId, item: { id: 'msg-2', type: 'agentMessage', text: 'Clean final report.' } } });
@@ -1469,12 +1484,31 @@ rl.on('line', (line) => {
     } else if (scenario === 'steer_segments') {
       send({ method: 'item/agentMessage/delta', params: { threadId: 'thr-1', turnId, itemId: 'msg-a', delta: 'Segment 1. ' } });
       send({ method: 'item/completed', params: { threadId: 'thr-1', turnId, item: { id: 'msg-a', type: 'agentMessage', text: 'Segment 1. ' } } });
+    } else if (scenario === 'steer_mid_item_completed') {
+      // Stream delta for msg-a and hold item/completed until AFTER turn/steer resolves.
+      send({ method: 'item/agentMessage/delta', params: { threadId: 'thr-1', turnId, itemId: 'msg-a', delta: 'Segment 1. ' } });
+    } else if (scenario === 'steer_mid_item_completed_with_tail') {
+      send({ method: 'item/agentMessage/delta', params: { threadId: 'thr-1', turnId, itemId: 'msg-a', delta: 'Segment 1' } });
     }
   } else if (msg.method === 'turn/steer') {
     send({ id: msg.id, result: {} });
-    send({ method: 'item/agentMessage/delta', params: { threadId: 'thr-1', turnId: 'turn-1', itemId: 'msg-b', delta: 'Segment 2 after steer.' } });
-    send({ method: 'item/completed', params: { threadId: 'thr-1', turnId: 'turn-1', item: { id: 'msg-b', type: 'agentMessage', text: 'Segment 2 after steer.' } } });
-    send({ method: 'turn/completed', params: { threadId: 'thr-1', turnId: 'turn-1', turn: { id: 'turn-1', status: 'completed' } } });
+    const emitPostSteer = () => {
+      if (scenario === 'steer_mid_item_completed') {
+        // Emit full item/completed for msg-a AFTER turn/steer resolves and commits its streamed delta.
+        send({ method: 'item/completed', params: { threadId: 'thr-1', turnId: 'turn-1', item: { id: 'msg-a', type: 'agentMessage', text: 'Segment 1. ' } } });
+      } else if (scenario === 'steer_mid_item_completed_with_tail') {
+        // Emit item/completed for msg-a with an unstreamed trailing suffix AFTER turn/steer resolves.
+        send({ method: 'item/completed', params: { threadId: 'thr-1', turnId: 'turn-1', item: { id: 'msg-a', type: 'agentMessage', text: 'Segment 1 (tail). ' } } });
+      }
+      send({ method: 'item/agentMessage/delta', params: { threadId: 'thr-1', turnId: 'turn-1', itemId: 'msg-b', delta: 'Segment 2 after steer.' } });
+      send({ method: 'item/completed', params: { threadId: 'thr-1', turnId: 'turn-1', item: { id: 'msg-b', type: 'agentMessage', text: 'Segment 2 after steer.' } } });
+      send({ method: 'turn/completed', params: { threadId: 'thr-1', turnId: 'turn-1', turn: { id: 'turn-1', status: 'completed' } } });
+    };
+    if (scenario === 'steer_mid_item_completed' || scenario === 'steer_mid_item_completed_with_tail') {
+      setTimeout(emitPostSteer, 15);
+    } else {
+      emitPostSteer();
+    }
   }
 });
 `,
@@ -1483,7 +1517,7 @@ rl.on('line', (line) => {
 
     const codex = createCodex(processes, join(dir, 'codex-profiles'), undefined, async () => fakeCodex);
     const conn: Connection = {
-      id: 'c-codex-n07',
+      id: 'c-codex-overflow-steer',
       version: 1,
       name: 'Fake Codex',
       kind: 'codex',
@@ -1536,13 +1570,21 @@ rl.on('line', (line) => {
         err.details?.codexErrorInfo === 'contextWindowExceeded',
     );
 
-    // 2. Retry after willRetry=true deduplicates stale partial report and keeps only final report.
+    // 2. Retry after willRetry=true (even when threadId/turnId are omitted) deduplicates stale partial report.
     const deduped = await runScenario('retry_dedupe');
     assert.equal(deduped.text, 'Clean final report.');
 
     // 3. Normal multi-segment reply separated by turn/steer preserves both segments.
     const steered = await runScenario('steer_segments', true);
     assert.equal(steered.text, 'Segment 1. Segment 2 after steer.');
+
+    // 4. Mid-stream steer followed by item/completed (full text) for msg-a must never duplicate msg-a.
+    const midSteered = await runScenario('steer_mid_item_completed', true);
+    assert.equal(midSteered.text, 'Segment 1. Segment 2 after steer.');
+
+    // 5. Mid-stream steer followed by item/completed with an unstreamed suffix appends only the missing tail.
+    const midSteeredTail = await runScenario('steer_mid_item_completed_with_tail', true);
+    assert.equal(midSteeredTail.text, 'Segment 1 (tail). Segment 2 after steer.');
   } finally {
     processes.close();
     rmSync(dir, { recursive: true, force: true });
@@ -1550,10 +1592,10 @@ rl.on('line', (line) => {
 });
 
 test('Claude subscription non-owner strict run reuses owner configDir while keeping persistSession=false and strict isolation', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'tidehand-claude-dec2-'));
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-claude-shared-sub-'));
   const ws = join(dir, 'ws');
   mkdirSync(ws, { recursive: true });
-  const logPath = join(dir, 'claude-dec2.json');
+  const logPath = join(dir, 'claude-shared-sub.json');
   const fakeSdk = join(dir, 'fake-claude-sdk.mjs');
   const processes = new ChildProcesses();
   try {
@@ -1580,12 +1622,12 @@ export async function* query({ options }) {
     const claude = createClaude(processes, profilesRoot);
     const nonOwnerProfile = resolveExecutionProfile({
       run: {
-        id: 'run-dec2',
+        id: 'run-shared-claude-sub',
         request: {
-          requestId: 'req-dec2',
+          requestId: 'req-shared-claude-sub',
           trigger: 'bot_message',
-          executor: { kind: 'bot', id: 'bot-dec2' },
-          target: { sessionId: 'sess-dec2' },
+          executor: { kind: 'bot', id: 'bot-shared-claude-sub' },
+          target: { sessionId: 'sess-shared-claude-sub' },
           input: {},
         },
         status: 'running',
