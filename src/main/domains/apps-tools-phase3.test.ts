@@ -94,7 +94,7 @@ describe('Apps & Tools Phase 3: Web Search live test, CUA safety & cancel, Local
     assert.ok(res.latencyMs >= 1);
   });
 
-  it('CuaSafetyGuard fails closed on locked screen and macOS Secure Input for mutating actions only', async () => {
+  it('CuaSafetyGuard fails closed on locked screen and macOS Secure Input for both read-only and mutating actions', async () => {
     let locked = true;
     let secureInput = false;
     const guard = createCuaSafetyGuard({
@@ -102,7 +102,10 @@ describe('Apps & Tools Phase 3: Web Search live test, CUA safety & cancel, Local
       isSecureInputEnabled: () => secureInput,
     });
 
-    assert.equal(await guard.runGuarded(false, async () => 'ok-readonly'), 'ok-readonly');
+    await assert.rejects(
+      () => guard.runGuarded(false, async () => 'should-block-readonly'),
+      (err: unknown) => err instanceof HostError && err.code === 'CUA_SCREEN_LOCKED',
+    );
 
     await assert.rejects(
       () => guard.runGuarded(true, async () => 'should-block'),
@@ -112,11 +115,16 @@ describe('Apps & Tools Phase 3: Web Search live test, CUA safety & cancel, Local
     locked = false;
     secureInput = true;
     await assert.rejects(
+      () => guard.runGuarded(false, async () => 'should-block-readonly'),
+      (err: unknown) => err instanceof HostError && err.code === 'CUA_SECURE_INPUT_ACTIVE',
+    );
+    await assert.rejects(
       () => guard.runGuarded(true, async () => 'should-block'),
       (err: unknown) => err instanceof HostError && err.code === 'CUA_SECURE_INPUT_ACTIVE',
     );
 
     secureInput = false;
+    assert.equal(await guard.runGuarded(false, async () => 'ok-readonly'), 'ok-readonly');
     assert.equal(await guard.runGuarded(true, async () => 'ok-mutating'), 'ok-mutating');
   });
 

@@ -92,9 +92,6 @@ export function createCuaSafetyGuard(options: CuaSafetyGuardOptions = {}) {
     action: () => Promise<T>,
     guardOptions?: { allowSensitiveOnce?: boolean },
   ): Promise<T> {
-    if (!mutating) {
-      return action();
-    }
     if (options.isScreenLocked?.()) {
       throw new HostError('CUA_SCREEN_LOCKED');
     }
@@ -110,6 +107,9 @@ export function createCuaSafetyGuard(options: CuaSafetyGuardOptions = {}) {
             frontmostCheck.reason ?? 'Frontmost desktop application switched to a sensitive app before execution.',
         });
       }
+    }
+    if (!mutating) {
+      return action();
     }
     assertNoUserInterference();
     acquire();

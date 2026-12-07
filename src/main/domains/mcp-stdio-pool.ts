@@ -28,6 +28,8 @@ interface PendingStdioBoot {
   waiters: number;
   pendingClaims: number;
   orphaned: boolean;
+  completed: boolean;
+  orphanReason?: string;
   cancelIfOrphaned: () => void;
 }
 
@@ -81,6 +83,7 @@ export function createStdioPool(deps: CreateStdioPoolDeps) {
     const boot = pending.get(serverId);
     if (!boot) return;
     boot.orphaned = true;
+    boot.orphanReason = reason;
     boot.connection?.stop(reason);
     pending.delete(serverId);
   }
@@ -222,9 +225,11 @@ export function createStdioPool(deps: CreateStdioPoolDeps) {
         waiters: 1,
         pendingClaims: 1,
         orphaned: false,
+        completed: false,
         cancelIfOrphaned: () => {
-          if (boot.orphaned) return;
+          if (boot.orphaned || boot.completed) return;
           boot.orphaned = true;
+          boot.orphanReason = 'RUN_CANCELLED';
           boot.connection?.stop('RUN_CANCELLED');
           if (pending.get(server.id) === boot) {
             pending.delete(server.id);
@@ -234,18 +239,20 @@ export function createStdioPool(deps: CreateStdioPoolDeps) {
 
       boot.promise = (async () => {
         const env = await buildStdioEnv(server);
-        if (boot.orphaned) throw new HostError('RUN_CANCELLED');
+        if (boot.orphaned) throw new HostError(boot.orphanReason ?? 'RUN_CANCELLED');
         const connection = new StdioConnection(server.command, server.args, server.cwd, env, undefined, track);
         boot.connection = connection;
         if (boot.orphaned) {
-          connection.stop('RUN_CANCELLED');
-          throw new HostError('RUN_CANCELLED');
+          const reason = boot.orphanReason ?? 'RUN_CANCELLED';
+          connection.stop(reason);
+          throw new HostError(reason);
         }
         try {
           const discovered = await discover(connection, server.id);
           if (boot.orphaned) {
-            connection.stop('RUN_CANCELLED');
-            throw new HostError('RUN_CANCELLED');
+            const reason = boot.orphanReason ?? 'RUN_CANCELLED';
+            connection.stop(reason);
+            throw new HostError(reason);
           }
           requireCurrent(server);
           const session: PooledStdioSession = {
@@ -264,11 +271,12 @@ export function createStdioPool(deps: CreateStdioPoolDeps) {
           if (previous && previous !== session) {
             retireOrStop(previous, 'MCP_SERVER_CHANGED');
           }
+          boot.completed = true;
           pool.set(server.id, session);
           scheduleIdleEviction(session);
           return session;
         } catch (error) {
-          connection.stop(boot.orphaned ? 'RUN_CANCELLED' : undefined);
+          connection.stop(boot.orphaned ? (boot.orphanReason ?? 'RUN_CANCELLED') : undefined);
           throw error;
         } finally {
           if (pending.get(server.id) === boot) {

@@ -653,10 +653,12 @@ export async function createAcpToolBridge(
                     description: single.description,
                     inputSchema: single.inputSchema,
                   };
+              const singleText = JSON.stringify(payload);
+              recordBackfill('tool_describe', singleText, false);
               return {
                 jsonrpc: '2.0',
                 id,
-                result: { content: [{ type: 'text', text: JSON.stringify(payload) }] },
+                result: { content: [{ type: 'text', text: singleText }] },
               };
             }
 
@@ -694,6 +696,11 @@ export async function createAcpToolBridge(
                 mergedTools.push(hostEntry);
               }
             }
+            const mergedText = JSON.stringify({
+              tools: mergedTools,
+              ...(notFound.length > 0 ? { notFound } : {}),
+            });
+            recordBackfill('tool_describe', mergedText, false);
             return {
               jsonrpc: '2.0',
               id,
@@ -701,10 +708,7 @@ export async function createAcpToolBridge(
                 content: [
                   {
                     type: 'text',
-                    text: JSON.stringify({
-                      tools: mergedTools,
-                      ...(notFound.length > 0 ? { notFound } : {}),
-                    }),
+                    text: mergedText,
                   },
                 ],
               },
@@ -749,6 +753,13 @@ export async function createAcpToolBridge(
               },
             };
           }
+          const singleDescText = JSON.stringify({
+            name: entry.name,
+            originalName: entry.originalName,
+            description: entry.description,
+            inputSchema: entry.inputSchema,
+          });
+          recordBackfill('tool_describe', singleDescText, false);
           return {
             jsonrpc: '2.0',
             id,
@@ -756,12 +767,7 @@ export async function createAcpToolBridge(
               content: [
                 {
                   type: 'text',
-                  text: JSON.stringify({
-                    name: entry.name,
-                    originalName: entry.originalName,
-                    description: entry.description,
-                    inputSchema: entry.inputSchema,
-                  }),
+                  text: singleDescText,
                 },
               ],
             },
@@ -805,6 +811,8 @@ export async function createAcpToolBridge(
             },
           };
         }
+        const pluralDescText = JSON.stringify({ tools: toolsOut, ...(notFound.length > 0 ? { notFound } : {}) });
+        recordBackfill('tool_describe', pluralDescText, false);
         return {
           jsonrpc: '2.0',
           id,
@@ -812,7 +820,7 @@ export async function createAcpToolBridge(
             content: [
               {
                 type: 'text',
-                text: JSON.stringify({ tools: toolsOut, ...(notFound.length > 0 ? { notFound } : {}) }),
+                text: pluralDescText,
               },
             ],
           },

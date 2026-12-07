@@ -15,6 +15,7 @@ import {
 } from '@tidehand/remote-protocol';
 import { nodeCryptoProvider } from '@tidehand/remote-protocol/node';
 import { HostError, type Data, type Item, type Run, type Store } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
 import { redactOutboundText } from '../channels/redact';
 import {
   canApproveAttention,
@@ -330,6 +331,70 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
     cancelPendingAttention(attentionId);
   }
 
+  async function onMcpAuthRequired(params: {
+    serverId: string;
+    serverName: string;
+    code: 'MCP_AUTH_REQUIRED' | 'MCP_AUTH_EXPIRED';
+    runId?: string;
+    botId?: string;
+    sessionId?: string;
+    flowId?: string;
+    groupChatId?: string;
+    groupSessionId?: string;
+    quietHours?: QuietHoursConfig;
+  }): Promise<number> {
+    if (currentPushLevel() === 'off') return 0;
+    if (params.quietHours?.enabled && isInQuietHours(now(), params.quietHours) && !params.quietHours.allowUrgent) {
+      return 0;
+    }
+    if (options.isDesktopFocusedAndActive?.()) return 0;
+
+    const host = await options.getHostIdentity();
+    const storedSettings = options.store.get<Item & { language?: string }>(STORE_TABLES.settings, 'desktop');
+    const t = translateForMain(resolveLocale(storedSettings?.language));
+    const translateAny = (key: string, args?: Record<string, string | number>) =>
+      (t as (k: string, p?: Record<string, string | number>) => string)(key, args);
+    const title = translateAny('attention.push.mcpAuthTitle', { server: params.serverName });
+    const body = translateAny('attention.push.mcpAuthBody', { server: params.serverName });
+
+    const deepLink = (() => {
+      const encodedHost = encodeURIComponent(host.hostId);
+      if (params.groupChatId) {
+        const encodedGroup = encodeURIComponent(params.groupChatId);
+        if (params.groupSessionId) {
+          return `tidehand://host/${encodedHost}/groups/${encodedGroup}/${encodeURIComponent(params.groupSessionId)}`;
+        }
+        return `tidehand://host/${encodedHost}/groups/${encodedGroup}`;
+      }
+      if (params.botId) {
+        const encodedBot = encodeURIComponent(params.botId);
+        if (params.sessionId) {
+          return `tidehand://host/${encodedHost}/bots/${encodedBot}/sessions/${encodeURIComponent(params.sessionId)}`;
+        }
+        return `tidehand://host/${encodedHost}/bots/${encodedBot}`;
+      }
+      if (params.flowId) {
+        const encodedFlow = encodeURIComponent(params.flowId);
+        if (params.runId) {
+          return `tidehand://host/${encodedHost}/flows/${encodedFlow}?runId=${encodeURIComponent(params.runId)}`;
+        }
+        return `tidehand://host/${encodedHost}/flows/${encodedFlow}`;
+      }
+      return `tidehand://host/${encodedHost}/settings/capabilities`;
+    })();
+
+    return sendSealedToEligible((_reg, policy) => isOwnerPolicy(policy), {
+      kind: 'attention.input',
+      title,
+      body,
+      deepLink,
+      collapseId: `th:${host.hostId}:mcp-auth:${params.serverId}`,
+      ...(params.runId ? { runId: params.runId } : {}),
+      requiresUnlock: true,
+      quickActions: [],
+    });
+  }
+
   async function onRunSettled(params: {
     runId: string;
     sessionId?: string;
@@ -344,7 +409,44 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
     botNotificationLevel?: BotNotificationLevel;
     urgent?: boolean;
     quietHours?: QuietHoursConfig;
+    mcpAuthRequired?: {
+      serverId: string;
+      serverName: string;
+      code: 'MCP_AUTH_REQUIRED' | 'MCP_AUTH_EXPIRED';
+      detectedAt?: number;
+    };
   }): Promise<number> {
+    const run = options.store.get<Run>(STORE_TABLES.runs, params.runId);
+    const rawMcpAuth =
+      params.mcpAuthRequired ??
+      (run?.result?.mcpAuthRequired && typeof run.result.mcpAuthRequired === 'object'
+        ? (run.result.mcpAuthRequired as {
+            serverId?: unknown;
+            serverName?: unknown;
+            code?: unknown;
+          })
+        : undefined);
+    if (
+      rawMcpAuth &&
+      typeof rawMcpAuth.serverId === 'string' &&
+      rawMcpAuth.serverId &&
+      typeof rawMcpAuth.serverName === 'string' &&
+      rawMcpAuth.serverName &&
+      (rawMcpAuth.code === 'MCP_AUTH_REQUIRED' || rawMcpAuth.code === 'MCP_AUTH_EXPIRED')
+    ) {
+      return onMcpAuthRequired({
+        serverId: rawMcpAuth.serverId,
+        serverName: rawMcpAuth.serverName,
+        code: rawMcpAuth.code,
+        runId: params.runId,
+        botId: run?.request.executor.kind === 'bot' ? run.request.executor.id : undefined,
+        sessionId: params.sessionId ?? run?.request.target.sessionId,
+        flowId: run?.request.executor.kind === 'flow' ? run.request.executor.id : undefined,
+        groupChatId: params.groupChatId ?? run?.request.target.groupChatId,
+        groupSessionId: params.groupSessionId ?? run?.request.target.groupSessionId,
+        quietHours: params.quietHours,
+      });
+    }
     if (params.noUpdate) return 0; // AC-M14-1: silent skip when noUpdate === true.
     const level = currentPushLevel();
     if (level === 'off') return 0;
@@ -360,7 +462,6 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
     if (options.isDesktopFocusedAndActive?.()) return 0;
 
     const host = await options.getHostIdentity();
-    const run = options.store.get<Run>('runs', params.runId);
     const groupChatId = params.groupChatId ?? run?.request?.target?.groupChatId;
     const groupSessionId = params.groupSessionId ?? run?.request?.target?.groupSessionId;
     const groupRoundId = params.groupRoundId ?? run?.request?.target?.groupRoundId;
@@ -545,6 +646,7 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
     unregister,
     onAttentionCreated,
     onAttentionSettled,
+    onMcpAuthRequired,
     onRunSettled,
     sendTestPush,
     close,

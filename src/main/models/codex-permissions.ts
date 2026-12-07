@@ -1,4 +1,7 @@
+import { accessSync, constants } from 'node:fs';
+import { isAbsolute } from 'node:path';
 import { HostError, type Data } from '../../shared/host';
+import { isSensitivePath } from '../policy/sensitive-paths';
 import type { ToolExecutionProfile } from './execution-profile';
 import { record, str } from './types';
 
@@ -17,7 +20,47 @@ function isTrustedFullAccessProfile(executionProfile?: ToolExecutionProfile): bo
   );
 }
 
-export function codexThreadPermissions(cwd: string, executionProfile?: ToolExecutionProfile) {
+export interface CodexPermissionPlatformOptions {
+  platform?: NodeJS.Platform;
+  isWritableDir?: (dir: string) => boolean;
+}
+
+function defaultIsWritableDir(dir: string): boolean {
+  try {
+    accessSync(dir, constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Filters candidate writable roots for the Codex sandbox. On Linux, directories
+ * failing `W_OK` pre-check are omitted so Landlock / read-only bind mounts do
+ * not cause Codex thread startup to fail.
+ */
+export function filterCodexWritableRoots(roots: readonly string[], options?: CodexPermissionPlatformOptions): string[] {
+  const platform = options?.platform ?? process.platform;
+  const checkWritable = options?.isWritableDir ?? defaultIsWritableDir;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of roots) {
+    const dir = raw.trim();
+    if (!dir || seen.has(dir)) continue;
+    seen.add(dir);
+    if (platform === 'linux' && !checkWritable(dir)) {
+      continue;
+    }
+    out.push(dir);
+  }
+  return out;
+}
+
+export function codexThreadPermissions(
+  cwd: string,
+  executionProfile?: ToolExecutionProfile,
+  platformOptions?: CodexPermissionPlatformOptions,
+) {
   if (
     !executionProfile ||
     executionProfile.mode === 'host_controlled_strict' ||
@@ -52,21 +95,55 @@ export function codexThreadPermissions(cwd: string, executionProfile?: ToolExecu
 
   const readOnly = executionProfile.planMode === true;
   const profileId = readOnly ? PLAN_READONLY_PROFILE : WORKSPACE_PROFILE;
+  const filesystem: Record<string, 'deny' | 'read' | 'write'> = { ':root': 'deny' };
+
+  for (const rawDir of executionProfile.readOnlyDirs ?? []) {
+    const dir = rawDir.trim();
+    if (!dir || !isAbsolute(dir) || isSensitivePath(dir)) continue;
+    filesystem[dir] = 'read';
+  }
+
+  if (readOnly) {
+    filesystem[cwd] = 'read';
+    return {
+      approvalPolicy: 'on-request',
+      sandbox: 'read-only',
+      sandboxPolicy: { type: 'readOnly' },
+      permissions: profileId,
+      config: {
+        default_permissions: profileId,
+        ['permissions.' + profileId]: {
+          filesystem,
+          network: { enabled: false },
+        },
+      },
+    };
+  }
+
+  const extraWritable = (executionProfile.writableDirs ?? []).filter(
+    (dir) => Boolean(dir.trim()) && isAbsolute(dir.trim()) && !isSensitivePath(dir.trim()),
+  );
+  const writableRoots = filterCodexWritableRoots([cwd, ...extraWritable], platformOptions);
+  if (!writableRoots.includes(cwd)) {
+    filesystem[cwd] = 'read';
+  }
+  for (const dir of writableRoots) {
+    filesystem[dir] = 'write';
+  }
+
   return {
     approvalPolicy: 'on-request',
-    sandbox: readOnly ? 'read-only' : 'workspace-write',
-    sandboxPolicy: readOnly
-      ? { type: 'readOnly' }
-      : {
-          type: 'workspaceWrite',
-          writableRoots: [cwd],
-          networkAccess: false,
-        },
+    sandbox: 'workspace-write',
+    sandboxPolicy: {
+      type: 'workspaceWrite',
+      writableRoots,
+      networkAccess: false,
+    },
     permissions: profileId,
     config: {
       default_permissions: profileId,
       ['permissions.' + profileId]: {
-        filesystem: { ':root': 'deny', [cwd]: readOnly ? 'read' : 'write' },
+        filesystem,
         network: { enabled: false },
       },
     },

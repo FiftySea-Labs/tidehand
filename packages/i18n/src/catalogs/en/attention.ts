@@ -218,4 +218,6 @@ export const enAttention = {
   'attention.push.delegatedTitle': '[{requester}] {intent}',
   'attention.push.inputTitle': '{actor} needs your input',
   'attention.push.inputTitleNoActor': 'Input needed',
+  'attention.push.mcpAuthTitle': '{server} needs re-authorization',
+  'attention.push.mcpAuthBody': '{server} needs re-authorization to continue running',
 } as const;

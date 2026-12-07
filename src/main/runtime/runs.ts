@@ -23,6 +23,7 @@ import { buildErrorRef, extractErrorDiagnostic } from '../diagnostics/error-ref'
 import { createLogger, withLogContext } from '../diagnostics/logger';
 import { redactText } from '../diagnostics/redact';
 import { formatToolStepErrorDetail } from '../../shared/tool-errors';
+import { consumeRunMcpAuthRequired } from '../policy/run-guardrails';
 import { createAttention } from './attention';
 import { PlanContinuationTracker } from './plan-continuation';
 import {
@@ -260,7 +261,14 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
     try {
       store.transaction(() => {
         const previous = get(id);
-        const finalizedPatch = previous ? finalizePendingUiBlocks(previous, status, patch) : patch;
+        const mcpAuthRequired = consumeRunMcpAuthRequired(store, id);
+        const patchWithMcpAuth =
+          mcpAuthRequired && !patch.result?.mcpAuthRequired
+            ? { ...patch, result: { ...(previous?.result ?? {}), ...(patch.result ?? {}), mcpAuthRequired } }
+            : patch;
+        const finalizedPatch = previous
+          ? finalizePendingUiBlocks(previous, status, patchWithMcpAuth)
+          : patchWithMcpAuth;
         const next = update(
           id,
           'settled',

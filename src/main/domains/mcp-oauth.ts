@@ -18,6 +18,8 @@ export interface OAuthSecrets {
   remove(id: string): Promise<void>;
 }
 
+export type OAuthTokenEndpointAuthMethod = 'none' | 'client_secret_post' | 'client_secret_basic';
+
 export interface StoredOAuthGrant {
   accessToken: string;
   refreshToken?: string;
@@ -25,9 +27,19 @@ export interface StoredOAuthGrant {
   tokenEndpoint: string;
   clientId: string;
   clientSecret?: string;
+  tokenEndpointAuthMethod?: OAuthTokenEndpointAuthMethod;
   issuer: string;
   scope?: string;
   allowLoopback?: boolean;
+}
+
+export interface StoredOAuthDcrClient {
+  clientId: string;
+  clientSecret?: string;
+  tokenEndpointAuthMethod: OAuthTokenEndpointAuthMethod;
+  requestedAuthMethod?: OAuthTokenEndpointAuthMethod;
+  issuer: string;
+  redirectUri: string;
 }
 
 export type OAuthFlowState = {
@@ -47,6 +59,7 @@ interface ActiveFlow {
   tokenEndpoint: string;
   clientId: string;
   clientSecret?: string;
+  tokenEndpointAuthMethod: OAuthTokenEndpointAuthMethod;
   issuer: string;
   resourceUrl: string;
   allowLoopback: boolean;
@@ -60,6 +73,59 @@ const DEFAULT_CALLBACK_PORT = 28417;
 const FLOW_TTL_MS = 10 * 60_000;
 const TOKEN_SKEW_MS = 60_000;
 const MAX_OAUTH_BODY = 256 * 1024;
+const dcrClientSecretKey = (serverId: string) => `mcp-oauth-client:${serverId}`;
+
+/**
+ * Negotiates the OAuth token endpoint authentication method from Authorization
+ * Server metadata: prefers public PKCE (`none`) when supported or unspecified,
+ * otherwise selects `client_secret_post` before `client_secret_basic`.
+ */
+export function selectTokenEndpointAuthMethod(supported?: readonly string[]): OAuthTokenEndpointAuthMethod {
+  if (!supported || supported.length === 0 || supported.includes('none')) return 'none';
+  if (supported.includes('client_secret_post')) return 'client_secret_post';
+  if (supported.includes('client_secret_basic')) return 'client_secret_basic';
+  return 'none';
+}
+
+/**
+ * Encodes an OAuth Basic credential component strictly per RFC 6749 §2.3.1
+ * (`application/x-www-form-urlencoded`: spaces as `+`, `!()*'` percent-encoded).
+ */
+function encodeOAuthFormComponent(value: string): string {
+  return encodeURIComponent(value)
+    .replace(/%20/g, '+')
+    .replace(/[!'()*]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`);
+}
+
+/**
+ * Builds headers and x-www-form-urlencoded body for OAuth token exchange/refresh
+ * supporting `client_secret_basic`, `client_secret_post`, and public `none` clients.
+ */
+export function buildTokenRequest(
+  method: OAuthTokenEndpointAuthMethod | undefined,
+  params: {
+    clientId: string;
+    clientSecret?: string;
+    formFields: Record<string, string>;
+  },
+): { headers: Record<string, string>; body: string } {
+  const form = new URLSearchParams(params.formFields);
+  const headers: Record<string, string> = {
+    'content-type': 'application/x-www-form-urlencoded',
+    accept: 'application/json',
+  };
+  if (method === 'client_secret_basic' && params.clientSecret) {
+    const encodedId = encodeOAuthFormComponent(params.clientId);
+    const encodedSecret = encodeOAuthFormComponent(params.clientSecret);
+    headers.Authorization = `Basic ${Buffer.from(`${encodedId}:${encodedSecret}`, 'utf8').toString('base64')}`;
+  } else {
+    form.set('client_id', params.clientId);
+    if (params.clientSecret) {
+      form.set('client_secret', params.clientSecret);
+    }
+  }
+  return { headers, body: form.toString() };
+}
 
 function base64url(bytes: Buffer): string {
   return bytes.toString('base64url');
@@ -178,6 +244,7 @@ export interface OAuthDiscoveryResult {
   tokenEndpoint: string;
   registrationEndpoint?: string;
   scopesSupported?: string[];
+  tokenEndpointAuthMethodsSupported?: string[];
 }
 
 export async function discoverMcpOAuth(
@@ -287,7 +354,17 @@ export async function discoverMcpOAuth(
         (Array.isArray(res.data.scopes_supported)
           ? res.data.scopes_supported.filter((s): s is string => typeof s === 'string')
           : undefined);
-      return { issuer, authorizationEndpoint, tokenEndpoint, registrationEndpoint, scopesSupported };
+      const tokenEndpointAuthMethodsSupported = Array.isArray(res.data.token_endpoint_auth_methods_supported)
+        ? res.data.token_endpoint_auth_methods_supported.filter((m): m is string => typeof m === 'string')
+        : undefined;
+      return {
+        issuer,
+        authorizationEndpoint,
+        tokenEndpoint,
+        registrationEndpoint,
+        scopesSupported,
+        ...(tokenEndpointAuthMethodsSupported ? { tokenEndpointAuthMethodsSupported } : {}),
+      };
     } catch (error) {
       if (error instanceof HostError && error.code === 'MCP_OAUTH_PKCE_UNSUPPORTED') throw error;
     }
@@ -364,6 +441,56 @@ export class McpOAuthManager {
     try {
       let clientId = params.clientId?.trim();
       let clientSecret = params.clientSecret?.trim() || undefined;
+      const negotiatedAuthMethod = selectTokenEndpointAuthMethod(discovered.tokenEndpointAuthMethodsSupported);
+      let tokenEndpointAuthMethod: OAuthTokenEndpointAuthMethod = negotiatedAuthMethod;
+
+      if (clientId) {
+        if (clientSecret && tokenEndpointAuthMethod === 'none') {
+          const supported = discovered.tokenEndpointAuthMethodsSupported;
+          tokenEndpointAuthMethod =
+            supported?.includes('client_secret_basic') && !supported.includes('client_secret_post')
+              ? 'client_secret_basic'
+              : 'client_secret_post';
+        }
+      } else {
+        const cachedRaw = await this.secrets.get(dcrClientSecretKey(params.serverId)).catch(() => undefined);
+        if (cachedRaw) {
+          try {
+            const cached = JSON.parse(cachedRaw) as Partial<StoredOAuthDcrClient>;
+            const cachedMethod = cached.tokenEndpointAuthMethod;
+            const validCachedMethod =
+              cachedMethod === 'none' ||
+              cachedMethod === 'client_secret_post' ||
+              cachedMethod === 'client_secret_basic';
+            const cachedSecret =
+              typeof cached.clientSecret === 'string' && cached.clientSecret ? cached.clientSecret : undefined;
+            const supportedMethods = discovered.tokenEndpointAuthMethodsSupported;
+            const methodAllowedByAs =
+              !supportedMethods ||
+              supportedMethods.length === 0 ||
+              (validCachedMethod && supportedMethods.includes(cachedMethod));
+            const hasRequiredSecret = cachedMethod === 'none' || Boolean(cachedSecret);
+            const methodReusable =
+              validCachedMethod &&
+              hasRequiredSecret &&
+              (cachedMethod === negotiatedAuthMethod ||
+                (cached.requestedAuthMethod === negotiatedAuthMethod && methodAllowedByAs));
+            if (
+              typeof cached.clientId === 'string' &&
+              cached.clientId &&
+              cached.issuer === discovered.issuer &&
+              cached.redirectUri === redirectUri &&
+              methodReusable
+            ) {
+              clientId = cached.clientId;
+              clientSecret = cachedSecret;
+              tokenEndpointAuthMethod = cachedMethod;
+            }
+          } catch {
+            // Ignore malformed cached DCR client metadata and re-register cleanly.
+          }
+        }
+      }
 
       if (!clientId) {
         if (!discovered.registrationEndpoint) {
@@ -379,7 +506,7 @@ export class McpOAuthManager {
               redirect_uris: [redirectUri],
               grant_types: ['authorization_code', 'refresh_token'],
               response_types: ['code'],
-              token_endpoint_auth_method: 'none',
+              token_endpoint_auth_method: negotiatedAuthMethod,
             }),
           },
           this.fetchImpl,
@@ -392,6 +519,22 @@ export class McpOAuthManager {
         if (typeof registered.data.client_secret === 'string' && registered.data.client_secret) {
           clientSecret = registered.data.client_secret;
         }
+        const returnedMethod = registered.data.token_endpoint_auth_method;
+        tokenEndpointAuthMethod =
+          returnedMethod === 'none' ||
+          returnedMethod === 'client_secret_post' ||
+          returnedMethod === 'client_secret_basic'
+            ? returnedMethod
+            : negotiatedAuthMethod;
+        const dcrRecord: StoredOAuthDcrClient = {
+          clientId,
+          ...(clientSecret ? { clientSecret } : {}),
+          tokenEndpointAuthMethod,
+          requestedAuthMethod: negotiatedAuthMethod,
+          issuer: discovered.issuer,
+          redirectUri,
+        };
+        await this.secrets.set(dcrClientSecretKey(params.serverId), JSON.stringify(dcrRecord));
       }
 
       const authorize = new URL(discovered.authorizationEndpoint);
@@ -433,6 +576,7 @@ export class McpOAuthManager {
         tokenEndpoint: discovered.tokenEndpoint,
         clientId,
         clientSecret,
+        tokenEndpointAuthMethod,
         issuer: discovered.issuer,
         resourceUrl: upstreamUrl,
         allowLoopback,
@@ -492,7 +636,7 @@ export class McpOAuthManager {
       flow.state.error = 'MCP_OAUTH_DENIED';
       this.onStateChange?.(flow.state.serverId, { oauthStatus: 'error', oauthLastError: 'MCP_OAUTH_DENIED' });
       res
-        .writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+        .writeHead(200, { 'content-type': 'text/html; charset=utf-8', connection: 'close' })
         .end(renderResultHtml(false, 'Authorization was cancelled or denied.'));
       this.flows.delete(flow.state.serverId);
       resolveDone();
@@ -500,21 +644,23 @@ export class McpOAuthManager {
     }
 
     try {
-      const form = new URLSearchParams({
-        grant_type: 'authorization_code',
-        code,
-        redirect_uri: flow.state.redirectUri,
-        client_id: flow.clientId,
-        code_verifier: flow.verifier,
-        resource: flow.resourceUrl,
+      const tokenReq = buildTokenRequest(flow.tokenEndpointAuthMethod, {
+        clientId: flow.clientId,
+        clientSecret: flow.clientSecret,
+        formFields: {
+          grant_type: 'authorization_code',
+          code,
+          redirect_uri: flow.state.redirectUri,
+          code_verifier: flow.verifier,
+          resource: flow.resourceUrl,
+        },
       });
-      if (flow.clientSecret) form.set('client_secret', flow.clientSecret);
       const tokenRes = await fetchJson(
         flow.tokenEndpoint,
         {
           method: 'POST',
-          headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
-          body: form.toString(),
+          headers: tokenReq.headers,
+          body: tokenReq.body,
         },
         this.fetchImpl,
         {
@@ -523,6 +669,11 @@ export class McpOAuthManager {
         },
       );
       if (!tokenRes.ok || typeof tokenRes.data?.access_token !== 'string') {
+        if (tokenRes.data?.error === 'invalid_client') {
+          await this.secrets!.remove(dcrClientSecretKey(flow.state.serverId)).catch(() => {
+            // Best-effort eviction of stale dynamically registered client.
+          });
+        }
         throw new HostError('MCP_OAUTH_TOKEN_FAILED');
       }
       const expiresIn =
@@ -536,6 +687,7 @@ export class McpOAuthManager {
         tokenEndpoint: flow.tokenEndpoint,
         clientId: flow.clientId,
         clientSecret: flow.clientSecret,
+        tokenEndpointAuthMethod: flow.tokenEndpointAuthMethod,
         issuer: flow.issuer,
         scope: typeof tokenRes.data.scope === 'string' ? tokenRes.data.scope : undefined,
         allowLoopback: flow.allowLoopback,
@@ -549,14 +701,14 @@ export class McpOAuthManager {
         oauthRef: flow.oauthRef,
       });
       res
-        .writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+        .writeHead(200, { 'content-type': 'text/html; charset=utf-8', connection: 'close' })
         .end(renderResultHtml(true, 'Authorization succeeded. You can return to TideHand.'));
     } catch {
       flow.state.status = 'error';
       flow.state.error = 'MCP_OAUTH_TOKEN_FAILED';
       this.onStateChange?.(flow.state.serverId, { oauthStatus: 'error', oauthLastError: 'MCP_OAUTH_TOKEN_FAILED' });
       res
-        .writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+        .writeHead(200, { 'content-type': 'text/html; charset=utf-8', connection: 'close' })
         .end(renderResultHtml(false, 'Could not complete token exchange. Please retry from TideHand.'));
     } finally {
       this.flows.delete(flow.state.serverId);
@@ -597,18 +749,20 @@ export class McpOAuthManager {
     if (inflight) return inflight;
 
     const refreshWork = (async () => {
-      const form = new URLSearchParams({
-        grant_type: 'refresh_token',
-        refresh_token: grant.refreshToken!,
-        client_id: grant.clientId,
+      const tokenReq = buildTokenRequest(grant.tokenEndpointAuthMethod, {
+        clientId: grant.clientId,
+        clientSecret: grant.clientSecret,
+        formFields: {
+          grant_type: 'refresh_token',
+          refresh_token: grant.refreshToken!,
+        },
       });
-      if (grant.clientSecret) form.set('client_secret', grant.clientSecret);
       const res = await fetchJson(
         grant.tokenEndpoint,
         {
           method: 'POST',
-          headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
-          body: form.toString(),
+          headers: tokenReq.headers,
+          body: tokenReq.body,
         },
         this.fetchImpl,
         {
@@ -618,8 +772,15 @@ export class McpOAuthManager {
       );
       if (!res.ok || typeof res.data?.access_token !== 'string') {
         const errCode = typeof res.data?.error === 'string' ? res.data.error : '';
-        if (errCode === 'invalid_grant' || res.status === 400 || res.status === 401) {
-          await this.secrets!.remove(oauthRef).catch(() => {});
+        if (errCode === 'invalid_client') {
+          await this.secrets!.remove(dcrClientSecretKey(serverId)).catch(() => {
+            // Best-effort eviction of stale dynamically registered client.
+          });
+        }
+        if (errCode === 'invalid_grant' || errCode === 'invalid_client' || res.status === 400 || res.status === 401) {
+          await this.secrets!.remove(oauthRef).catch(() => {
+            // Best-effort cleanup of expired OAuth grant.
+          });
           this.onStateChange?.(serverId, {
             oauthStatus: 'expired',
             oauthExpiresAt: undefined,
@@ -654,6 +815,13 @@ export class McpOAuthManager {
     } finally {
       this.refreshes.delete(serverId);
     }
+  }
+
+  async clearDcrClient(serverId: string): Promise<void> {
+    if (!this.secrets) return;
+    await this.secrets.remove(dcrClientSecretKey(serverId)).catch(() => {
+      // Best-effort cleanup of cached DCR client on server removal.
+    });
   }
 
   async signOut(serverId: string, oauthRef: string | undefined): Promise<void> {

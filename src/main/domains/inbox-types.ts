@@ -53,6 +53,7 @@ export const INBOX_WATCHED_SCOPES: ReadonlySet<string> = new Set([
   'flows',
   'group_chats',
   'model_connections',
+  'mcp_servers',
   'channels',
   'schedule_occurrences',
   'workspace_watchers',

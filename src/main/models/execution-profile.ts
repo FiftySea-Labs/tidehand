@@ -29,6 +29,8 @@ export interface ToolExecutionProfile {
   failClosedOnApproval: boolean;
   computerUseEnabled?: boolean;
   allowedReadFiles?: readonly string[];
+  readOnlyDirs?: readonly string[];
+  writableDirs?: readonly string[];
 }
 
 export interface NativeToolDecision {
@@ -239,6 +241,8 @@ export function resolveExecutionProfile(params: {
   run: Run;
   prepared: PreparedRun;
   nonOwner: boolean;
+  readOnlyDirs?: readonly string[];
+  writableDirs?: readonly string[];
 }): ToolExecutionProfile {
   const { run, prepared, nonOwner } = params;
   const meta = prepared.metadata ?? {};
@@ -302,6 +306,18 @@ export function resolveExecutionProfile(params: {
   const allowedReadFiles = Array.isArray(prepared.metadata?.runReadFilePaths)
     ? (prepared.metadata.runReadFilePaths as string[]).filter((p): p is string => typeof p === 'string')
     : undefined;
+  const metaReadOnlyDirs = Array.isArray(prepared.metadata?.readOnlyDirs)
+    ? (prepared.metadata.readOnlyDirs as string[]).filter(
+        (p): p is string => typeof p === 'string' && p.trim().length > 0,
+      )
+    : [];
+  const metaWritableDirs = Array.isArray(prepared.metadata?.writableDirs)
+    ? (prepared.metadata.writableDirs as string[]).filter(
+        (p): p is string => typeof p === 'string' && p.trim().length > 0,
+      )
+    : [];
+  const readOnlyDirs = [...new Set([...(params.readOnlyDirs ?? []), ...metaReadOnlyDirs])];
+  const writableDirs = [...new Set([...(params.writableDirs ?? []), ...metaWritableDirs])];
 
   if (isHeadlessOrBackground) {
     return {
@@ -318,6 +334,8 @@ export function resolveExecutionProfile(params: {
       failClosedOnApproval: true,
       computerUseEnabled,
       ...(allowedReadFiles?.length ? { allowedReadFiles } : {}),
+      ...(readOnlyDirs.length ? { readOnlyDirs } : {}),
+      ...(writableDirs.length ? { writableDirs } : {}),
     };
   }
 
@@ -336,6 +354,8 @@ export function resolveExecutionProfile(params: {
       failClosedOnApproval: false,
       computerUseEnabled,
       ...(allowedReadFiles?.length ? { allowedReadFiles } : {}),
+      ...(readOnlyDirs.length ? { readOnlyDirs } : {}),
+      ...(writableDirs.length ? { writableDirs } : {}),
     };
   }
 
@@ -353,6 +373,8 @@ export function resolveExecutionProfile(params: {
     failClosedOnApproval: false,
     computerUseEnabled,
     ...(allowedReadFiles?.length ? { allowedReadFiles } : {}),
+    ...(readOnlyDirs.length ? { readOnlyDirs } : {}),
+    ...(writableDirs.length ? { writableDirs } : {}),
   };
 }
 

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { statSync } from 'node:fs';
 import {
   HostError,
   type Data,
@@ -13,6 +14,7 @@ import {
   type SystemSegments,
 } from '../../shared/host';
 import { routeStrategy } from '../../shared/model-routing';
+import { STORE_TABLES } from '../../shared/store-tables';
 import { isUnattendedFailClosedRun } from '../policy/run-origin';
 import { refreshRoutingQuota } from './account-quota';
 import { createCacheCompatPort, readPromptCachePreferences } from './cache-compat';
@@ -518,10 +520,47 @@ export async function dispatch(
       overflowCandidateWindow = model.contextWindow;
     }
     const allowWebSearch = execution.prepared.metadata?.allowWebSearch === true;
+    const nowGrantMs = Date.now();
+    const grantedReadOnlyDirs: string[] = [];
+    const grantedWritableDirs: string[] = [];
+    for (const grant of store.list<
+      Item & {
+        executor?: { kind?: string; id?: string };
+        toolName?: string;
+        resourcePath?: string;
+        access?: string;
+        ruleId?: string;
+        purpose?: string;
+        revoked?: boolean;
+        expiresAt?: number;
+      }
+    >(STORE_TABLES.grants)) {
+      if (grant.revoked === true) continue;
+      if (typeof grant.expiresAt === 'number' && grant.expiresAt <= nowGrantMs) continue;
+      if (grant.ruleId || grant.purpose) continue;
+      if (grant.executor?.kind !== run.request.executor.kind || grant.executor?.id !== run.request.executor.id) {
+        continue;
+      }
+      const dir = typeof grant.resourcePath === 'string' ? grant.resourcePath.trim() : '';
+      if (!dir) continue;
+      try {
+        if (!statSync(dir).isDirectory()) continue;
+      } catch {
+        // Skip inaccessible or non-directory grant targets when projecting Codex dir permissions.
+        continue;
+      }
+      if (grant.toolName === 'write_file' && grant.access === 'write') {
+        grantedWritableDirs.push(dir);
+      } else if (grant.toolName === 'read_file' || grant.access === 'read') {
+        grantedReadOnlyDirs.push(dir);
+      }
+    }
     const executionProfile = resolveExecutionProfile({
       run,
       prepared,
       nonOwner: nonOwnerOrigin || prepared.metadata?.nonOwner === true,
+      ...(grantedReadOnlyDirs.length ? { readOnlyDirs: grantedReadOnlyDirs } : {}),
+      ...(grantedWritableDirs.length ? { writableDirs: grantedWritableDirs } : {}),
     });
     const dataRoot =
       typeof prepared.metadata?.dataRoot === 'string' && prepared.metadata.dataRoot.trim()

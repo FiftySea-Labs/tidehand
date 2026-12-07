@@ -108,7 +108,11 @@ function stripUrlQuery(rawUrl: unknown): string | undefined {
   }
 }
 
-function projectMcpServer(raw: unknown): unknown {
+export interface ProjectRemoteResultOptions {
+  grantedToolNames?: ReadonlySet<string>;
+}
+
+function projectMcpServer(raw: unknown, grantedToolNames?: ReadonlySet<string>): unknown {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
   const item = raw as Record<string, unknown>;
   const disabledSet = new Set(Array.isArray(item.disabledTools) ? item.disabledTools.map(String) : []);
@@ -119,25 +123,78 @@ function projectMcpServer(raw: unknown): unknown {
       (Array.isArray(item.secretHeaderNames) && item.secretHeaderNames.length > 0) ||
       item.oauthStatus === 'signed_in',
   );
-  const tools = Array.isArray(item.tools)
-    ? item.tools.slice(0, 80).map((entry) => {
-        if (!entry || typeof entry !== 'object') return entry;
-        const t = entry as Record<string, unknown>;
-        const name = typeof t.name === 'string' ? t.name : '';
-        const qualifiedName = typeof t.qualifiedName === 'string' ? t.qualifiedName : name;
-        return {
-          name: sanitizeFreeText(name),
-          qualifiedName: sanitizeFreeText(qualifiedName),
-          ...(typeof t.schemaDigest === 'string' ? { schemaDigest: sanitizeFreeText(t.schemaDigest) } : {}),
-          ...(t.riskEscalated === true ? { riskEscalated: true } : {}),
-          ...(typeof t.reviewedSchemaDigest === 'string'
-            ? { reviewedSchemaDigest: sanitizeFreeText(t.reviewedSchemaDigest) }
-            : {}),
-          description: typeof t.description === 'string' ? sanitizeFreeText(t.description.slice(0, 200)) : undefined,
-          disabled: disabledSet.has(name) || disabledSet.has(qualifiedName),
-        };
-      })
-    : [];
+  const allTools = Array.isArray(item.tools) ? item.tools : [];
+  const totalToolsCount = allTools.length;
+  const selectedTools: unknown[] = [];
+  const seenKeys = new Set<string>();
+  const toolKeyOf = (entry: unknown, idx: number): string => {
+    if (!entry || typeof entry !== 'object') return `idx:${idx}`;
+    const t = entry as Record<string, unknown>;
+    const qualifiedName = typeof t.qualifiedName === 'string' ? t.qualifiedName : '';
+    const name = typeof t.name === 'string' ? t.name : '';
+    return qualifiedName || name || `idx:${idx}`;
+  };
+  const isToolGranted = (entry: unknown): boolean => {
+    if (!grantedToolNames || grantedToolNames.size === 0 || !entry || typeof entry !== 'object') return false;
+    const t = entry as Record<string, unknown>;
+    const qualifiedName = typeof t.qualifiedName === 'string' ? t.qualifiedName : '';
+    const name = typeof t.name === 'string' ? t.name : '';
+    return (qualifiedName !== '' && grantedToolNames.has(qualifiedName)) || (name !== '' && grantedToolNames.has(name));
+  };
+  const isToolDisabled = (entry: unknown): boolean => {
+    if (!entry || typeof entry !== 'object') return false;
+    const t = entry as Record<string, unknown>;
+    const qualifiedName = typeof t.qualifiedName === 'string' ? t.qualifiedName : '';
+    const name = typeof t.name === 'string' ? t.name : '';
+    return disabledSet.has(name) || disabledSet.has(qualifiedName);
+  };
+
+  // Preserve all currently granted tools first so large MCP servers (>80 tools) never show granted tools as missing remotely.
+  for (let i = 0; i < allTools.length; i++) {
+    const entry = allTools[i];
+    if (!isToolGranted(entry)) continue;
+    const key = toolKeyOf(entry, i);
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    selectedTools.push(entry);
+  }
+  // Then include up to the first 80 enabled (available) tools.
+  let availableCount = 0;
+  for (let i = 0; i < allTools.length && availableCount < 80; i++) {
+    const entry = allTools[i];
+    if (isToolDisabled(entry)) continue;
+    availableCount++;
+    const key = toolKeyOf(entry, i);
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    selectedTools.push(entry);
+  }
+  // Preserve disabled tool entries within the 80-tool budget when the server has fewer than 80 selected entries.
+  for (let i = 0; i < allTools.length && selectedTools.length < 80; i++) {
+    const entry = allTools[i];
+    const key = toolKeyOf(entry, i);
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    selectedTools.push(entry);
+  }
+
+  const tools = selectedTools.map((entry) => {
+    if (!entry || typeof entry !== 'object') return entry;
+    const t = entry as Record<string, unknown>;
+    const name = typeof t.name === 'string' ? t.name : '';
+    const qualifiedName = typeof t.qualifiedName === 'string' ? t.qualifiedName : name;
+    return {
+      name: sanitizeFreeText(name),
+      qualifiedName: sanitizeFreeText(qualifiedName),
+      ...(typeof t.schemaDigest === 'string' ? { schemaDigest: sanitizeFreeText(t.schemaDigest) } : {}),
+      ...(t.riskEscalated === true ? { riskEscalated: true } : {}),
+      ...(typeof t.reviewedSchemaDigest === 'string'
+        ? { reviewedSchemaDigest: sanitizeFreeText(t.reviewedSchemaDigest) }
+        : {}),
+      description: typeof t.description === 'string' ? sanitizeFreeText(t.description.slice(0, 200)) : undefined,
+      disabled: disabledSet.has(name) || disabledSet.has(qualifiedName),
+    };
+  });
   const safeUrl = stripUrlQuery(item.url);
   const serverIdentity =
     typeof item.serverIdentity === 'string'
@@ -152,12 +209,14 @@ function projectMcpServer(raw: unknown): unknown {
     transport: item.transport,
     ...(safeUrl ? { url: safeUrl } : {}),
     ...(serverIdentity ? { serverIdentity: sanitizeFreeText(serverIdentity) } : {}),
+    ...(typeof item.oauthStatus === 'string' ? { oauthStatus: item.oauthStatus } : {}),
     enabled: item.enabled === true,
     status: typeof item.status === 'string' ? sanitizeFreeText(item.status) : item.status,
     holdsSecrets,
     progressiveDiscovery: item.progressiveDiscovery ?? 'auto',
     trustReadOnlyHint: item.trustReadOnlyHint === true,
     disabledTools: [...disabledSet],
+    totalToolsCount,
     tools,
     updatedAt: item.updatedAt,
   };
@@ -339,6 +398,15 @@ function projectRunResultForList(result: unknown, isActive: boolean): unknown {
       ...(typeof auth.profileKey === 'string' ? { profileKey: auth.profileKey } : {}),
       ...(typeof auth.profileName === 'string' ? { profileName: truncateSanitizedText(auth.profileName, 80) } : {}),
       ...(typeof auth.domain === 'string' ? { domain: truncateSanitizedText(auth.domain, 120) } : {}),
+      ...(typeof auth.detectedAt === 'number' ? { detectedAt: auth.detectedAt } : {}),
+    };
+  }
+  if (raw.mcpAuthRequired && typeof raw.mcpAuthRequired === 'object' && !Array.isArray(raw.mcpAuthRequired)) {
+    const auth = raw.mcpAuthRequired as Record<string, unknown>;
+    compact.mcpAuthRequired = {
+      ...(typeof auth.serverId === 'string' ? { serverId: auth.serverId } : {}),
+      ...(typeof auth.serverName === 'string' ? { serverName: truncateSanitizedText(auth.serverName, 80) } : {}),
+      ...(auth.code === 'MCP_AUTH_REQUIRED' || auth.code === 'MCP_AUTH_EXPIRED' ? { code: auth.code } : {}),
       ...(typeof auth.detectedAt === 'number' ? { detectedAt: auth.detectedAt } : {}),
     };
   }
@@ -545,7 +613,7 @@ export function projectRunDetail(raw: unknown): unknown {
   return projected;
 }
 
-export function projectRemoteResult(action: string, value: unknown): unknown {
+export function projectRemoteResult(action: string, value: unknown, options?: ProjectRemoteResultOptions): unknown {
   if (value === null || value === undefined) return value;
 
   // Binary chunk transfer and content-addressed avatar image payloads must not be modified by text redaction.
@@ -723,10 +791,10 @@ export function projectRemoteResult(action: string, value: unknown): unknown {
   }
 
   if (action === 'tools.list' && Array.isArray(value)) {
-    return value.map(projectMcpServer);
+    return value.map((item) => projectMcpServer(item, options?.grantedToolNames));
   }
   if (action === 'tools.setEnabled' && value && typeof value === 'object' && !Array.isArray(value)) {
-    return projectMcpServer(value);
+    return projectMcpServer(value, options?.grantedToolNames);
   }
   if ((action === 'skills.list' || action === 'skills.listSystem') && Array.isArray(value)) {
     return value.map(projectSkill);
@@ -829,7 +897,7 @@ export function projectRemoteResult(action: string, value: unknown): unknown {
   if (action === 'groupChats.sessions.list' && Array.isArray(value)) {
     return value.map((entry) => {
       if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return sanitizeGenericValue(entry);
-      const { botCursors: _omit, ...rest } = entry as Record<string, unknown>;
+      const { botCursors: _omit, botCompactions: _omitCompactions, ...rest } = entry as Record<string, unknown>;
       return sanitizeGenericValue(rest);
     });
   }
@@ -839,9 +907,9 @@ export function projectRemoteResult(action: string, value: unknown): unknown {
     value &&
     typeof value === 'object' &&
     !Array.isArray(value) &&
-    'botCursors' in (value as Record<string, unknown>)
+    ('botCursors' in (value as Record<string, unknown>) || 'botCompactions' in (value as Record<string, unknown>))
   ) {
-    const { botCursors: _omit, ...rest } = value as Record<string, unknown>;
+    const { botCursors: _omit, botCompactions: _omitCompactions, ...rest } = value as Record<string, unknown>;
     return sanitizeGenericValue(rest);
   }
 

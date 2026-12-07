@@ -74,7 +74,14 @@ function useCapabilitiesModel(props: InspectorCapabilitiesProps) {
   const channels = createHostQuery<ChannelItem[]>('channels.list', localOnly, true);
 
   const readyServers = createMemo(() =>
-    (servers.data() ?? []).filter((server) => server.enabled && server.status === 'ready' && server.tools.length > 0),
+    (servers.data() ?? []).filter((server) => {
+      if (!server.enabled || server.status !== 'ready') return false;
+      const disabledSet = new Set(server.disabledTools ?? []);
+      const enabledTools = (server.tools ?? []).filter(
+        (tool) => !tool.disabled && !disabledSet.has(tool.name) && !disabledSet.has(tool.qualifiedName),
+      );
+      return enabledTools.length > 0;
+    }),
   );
   const enabledSkills = createMemo(() =>
     (skills.data() ?? []).filter((skill) => skill.enabled && skill.status === 'ready'),
@@ -126,7 +133,10 @@ function useCapabilitiesModel(props: InspectorCapabilitiesProps) {
     );
     if (optedOut) return false;
     if (isBot()) return true;
-    const tools = server.tools ?? [];
+    const disabledSet = new Set(server.disabledTools ?? []);
+    const tools = (server.tools ?? []).filter(
+      (tool) => !tool.disabled && !disabledSet.has(tool.name) && !disabledSet.has(tool.qualifiedName),
+    );
     if (tools.length === 0) return false;
     const toolByQualifiedName = new Map(tools.map((tool) => [tool.qualifiedName, tool]));
     const now = Date.now();

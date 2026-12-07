@@ -102,11 +102,13 @@ export interface McpServer {
   optedOutCount?: number;
   serverIdentity?: string;
   disabledTools?: string[];
+  totalToolsCount?: number;
   progressiveDiscovery?: 'auto' | 'always' | 'never';
   trustReadOnlyHint?: boolean;
   tools: {
     name: string;
     qualifiedName: string;
+    disabled?: boolean;
     schemaDigest?: string;
     riskEscalated?: boolean;
     reviewedSchemaDigest?: string;

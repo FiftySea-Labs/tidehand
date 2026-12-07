@@ -513,12 +513,18 @@ export class HttpMcpConnection implements McpTransport {
     }
   }
 
-  async request(method: string, params?: Data, timeout = DEFAULT_HTTP_REQUEST_TIMEOUT_MS): Promise<Data> {
-    if (this.controller.signal.aborted) throw new HostError('RUN_CANCELLED');
+  async request(
+    method: string,
+    params?: Data,
+    timeout = DEFAULT_HTTP_REQUEST_TIMEOUT_MS,
+    signal?: AbortSignal,
+  ): Promise<Data> {
+    if (this.controller.signal.aborted || signal?.aborted) throw new HostError('RUN_CANCELLED');
     const id = this.nextId++;
     const timeoutController = new AbortController();
     const onParentAbort = () => timeoutController.abort();
     this.controller.signal.addEventListener('abort', onParentAbort, { once: true });
+    const requestSignal = signal ? AbortSignal.any([timeoutController.signal, signal]) : timeoutController.signal;
     const timer = setTimeout(() => timeoutController.abort(), timeout);
     try {
       const response = await fetchSameOriginSafe(
@@ -527,7 +533,7 @@ export class HttpMcpConnection implements McpTransport {
           method: 'POST',
           headers: this.buildHeaders(),
           body: JSON.stringify({ jsonrpc: '2.0', id, method, ...(params !== undefined ? { params } : {}) }),
-          signal: timeoutController.signal,
+          signal: requestSignal,
         },
         this.fetchImpl,
         this.lookupImpl ? { lookupImpl: this.lookupImpl } : undefined,
@@ -547,7 +553,7 @@ export class HttpMcpConnection implements McpTransport {
         const errorPreview =
           method === 'tools/call' && (response.status === 400 || response.status === 422 || response.status === 429)
             ? sanitizeRpcMessage(
-                await readBoundedText(response, MAX_MCP_HTTP_RESPONSE_BYTES, timeoutController.signal).catch(() => ''),
+                await readBoundedText(response, MAX_MCP_HTTP_RESPONSE_BYTES, requestSignal).catch(() => ''),
               )
             : undefined;
         if (errorPreview === undefined) {
@@ -582,10 +588,10 @@ export class HttpMcpConnection implements McpTransport {
           id,
           (frame) => this.handleNotification(frame),
           MAX_MCP_HTTP_RESPONSE_BYTES,
-          timeoutController.signal,
+          requestSignal,
         );
       } else {
-        const bodyText = await readBoundedText(response, MAX_MCP_HTTP_RESPONSE_BYTES, timeoutController.signal);
+        const bodyText = await readBoundedText(response, MAX_MCP_HTTP_RESPONSE_BYTES, requestSignal);
         let parsed: unknown;
         try {
           parsed = JSON.parse(bodyText);
@@ -637,7 +643,7 @@ export class HttpMcpConnection implements McpTransport {
       return matched.result as Data;
     } catch (error) {
       if (error instanceof HostError) throw error;
-      if (this.controller.signal.aborted) throw new HostError('RUN_CANCELLED');
+      if (this.controller.signal.aborted || signal?.aborted) throw new HostError('RUN_CANCELLED');
       if (timeoutController.signal.aborted) {
         throw new HostError(
           method === 'tools/call' ? 'MCP_RESULT_UNKNOWN' : 'MCP_TIMEOUT',

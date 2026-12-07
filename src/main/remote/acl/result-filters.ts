@@ -102,7 +102,8 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
         if (!isEntityVisible(item.entity)) continue;
         if (
           !owner &&
-          (item.kind === 'memory_candidate' ||
+          (item.kind === 'mcp_auth_required' ||
+            item.kind === 'memory_candidate' ||
             item.kind === 'flow_optimization' ||
             item.kind === 'skill_learning_suggestion' ||
             item.kind === 'proactive_feedback' ||
@@ -305,7 +306,7 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
           return canAccessGroupSession(policy, groupMode, sess);
         })
         .map((item) => {
-          const { botCursors: _omit, ...rest } = item as Record<string, unknown>;
+          const { botCursors: _omit, botCompactions: _omitCompactions, ...rest } = item as Record<string, unknown>;
           return rest;
         });
     },

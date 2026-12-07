@@ -210,4 +210,6 @@ export const zhCNAttention = {
   'attention.push.delegatedTitle': '[{requester}] {intent}',
   'attention.push.inputTitle': '{actor}需要你输入信息',
   'attention.push.inputTitleNoActor': '需要你输入信息',
+  'attention.push.mcpAuthTitle': '{server} 需要重新授权',
+  'attention.push.mcpAuthBody': '{server} 需要重新授权以继续运行',
 } as const;

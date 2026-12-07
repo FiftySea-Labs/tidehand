@@ -1,14 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import {
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  unlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
   makeInboxItemId,
@@ -30,7 +21,7 @@ import {
 } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { createLogger } from '../diagnostics/logger';
-import { within } from '../platform/safe-fs';
+import { readBoundedFile, within } from '../platform/safe-fs';
 import { OWNER_PRINCIPAL_ID } from '../remote/acl';
 import { MAX_SKILL_MANIFEST_BYTES as MAX_SKILL_MD_BYTES } from '../skills/limits';
 import { clipInboxText, type InboxSourceContext, type InboxSourceProvider } from './inbox-types';
@@ -546,7 +537,7 @@ export function createSkillLearningSuggestions(store: Store, deps: CreateSkillLe
       if (!existing || existing.status === 'removed') {
         return { enqueued: false, reason: 'skill_not_found' };
       }
-      if (!isManagedSkillPath(existing.path, dataRoot)) {
+      if (!dataRoot || !isManagedSkillPath(existing.path, dataRoot)) {
         return { enqueued: false, reason: 'skill_external_readonly' };
       }
       if (draft.baseRevision === undefined || draft.baseRevision !== existing.version) {
@@ -559,7 +550,18 @@ export function createSkillLearningSuggestions(store: Store, deps: CreateSkillLe
         });
         return { enqueued: false, reason: 'stale_base_revision' };
       }
-      previousContent = existsSync(existing.path) ? readFileSync(existing.path, 'utf8') : '';
+      if (existsSync(existing.path)) {
+        try {
+          previousContent = readBoundedFile(existing.path, join(dataRoot, 'skills'), MAX_SKILL_MD_BYTES);
+        } catch (err) {
+          if (err instanceof HostError && err.code === 'RESOURCE_TOO_LARGE') {
+            return { enqueued: false, reason: 'resource_too_large' };
+          }
+          throw err;
+        }
+      } else {
+        previousContent = '';
+      }
       expectedRevision = draft.baseRevision;
       targetSkillId = existing.id;
       targetSkillName = existing.name;
@@ -779,7 +781,7 @@ export function createSkillLearningSuggestions(store: Store, deps: CreateSkillLe
           reason: 'This Skill was updated since the suggestion was generated. Refresh before applying.',
         });
       }
-      if (!isManagedSkillPath(skill.path, dataRoot)) {
+      if (!dataRoot || !isManagedSkillPath(skill.path, dataRoot)) {
         throw new HostError('SKILL_EXTERNAL_READONLY', {
           skillId: skill.id,
           reason: 'Only TideHand-managed skills under <dataRoot>/skills/ can be updated.',
@@ -795,7 +797,9 @@ export function createSkillLearningSuggestions(store: Store, deps: CreateSkillLe
         throw new HostError('SKILL_EXTERNAL_READONLY', { skillId: skill.id });
       }
 
-      const previousContent = existsSync(realTargetPath) ? readFileSync(realTargetPath, 'utf8') : '';
+      const previousContent = existsSync(realTargetPath)
+        ? readBoundedFile(realTargetPath, join(dataRoot, 'skills'), MAX_SKILL_MD_BYTES)
+        : '';
       const quality = validateSkillRevisionQuality(previousContent, suggestion.draftContent, {
         forceReplace: input.forceReplace === true,
         strictLearning: true,
