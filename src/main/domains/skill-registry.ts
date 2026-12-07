@@ -650,7 +650,8 @@ export async function fetchGitHubSkillCompanionFiles(params: {
       },
     );
     if (!res.ok) return [];
-    const data = (await res.json()) as { tree?: Array<{ path?: string; type?: string; size?: number }> };
+    const rawJson = await readBoundedSkillResponseText(res, MAX_SKILL_METADATA_JSON_BYTES);
+    const data = JSON.parse(rawJson) as { tree?: Array<{ path?: string; type?: string; size?: number }> };
     treeEntries = Array.isArray(data.tree) ? data.tree : [];
   } catch {
     return [];

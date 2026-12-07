@@ -2,8 +2,17 @@ import { createRequire } from 'node:module';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { HostError, type Data, type NativeCompactionResult } from '../../shared/host';
+import { createLogger } from '../diagnostics/logger';
 import { redactText } from '../diagnostics/redact';
-import { evaluateCapabilityRoutingPolicy, type CapabilityConflictDomain } from '../policy/capability-routing';
+
+const log = createLogger('models:claude');
+import {
+  CLAUDE_CONNECTOR_CANDIDATE_MCPS,
+  collectSuppressedExternalMcpPatterns,
+  evaluateCapabilityRoutingPolicy,
+  isExternalMcpToolSuppressed,
+  type CapabilityConflictDomain,
+} from '../policy/capability-routing';
 import { normalizeAnthropicUsage } from '../usage/normalize';
 import { createControlledToolBridge, wrapPromptEnvelope } from './acp-bridge';
 import { encodeToolWireName } from './tool-wire-names';
@@ -203,6 +212,26 @@ export function createClaude(processes: ChildProcesses, root?: string, localHome
           'pi',
         );
         try {
+          const hostOwnedDomains = new Set<CapabilityConflictDomain>(['user_deliverables', 'browser', 'computer_use']);
+          const routingDecision = evaluateCapabilityRoutingPolicy({
+            harness: 'claude',
+            hostOwnedDomains,
+            candidateExternalMcps: CLAUDE_CONNECTOR_CANDIDATE_MCPS,
+          });
+          const disallowedNativeLower = new Set(
+            [...CLAUDE_ALWAYS_DISALLOWED, ...routingDecision.disallowedNativeTools].map((name) =>
+              name.trim().toLowerCase(),
+            ),
+          );
+          const suppressedExternalMcpPatterns = collectSuppressedExternalMcpPatterns({
+            harness: 'claude',
+            hostOwnedDomains,
+          });
+          log.debug('Claude capability routing evaluated', {
+            suppressedExternalMcps: routingDecision.suppressedExternalMcps,
+            disallowedNativeTools: routingDecision.disallowedNativeTools,
+            appliedRuleIds: routingDecision.appliedRuleIds,
+          });
           await client.call('ready');
           let text = '';
           let handle: string | undefined;
@@ -234,7 +263,14 @@ export function createClaude(processes: ChildProcesses, root?: string, localHome
                   });
                   return;
                 }
-                if (CLAUDE_ALWAYS_DISALLOWED.includes(toolName)) {
+                if (
+                  disallowedNativeLower.has(toolName.trim().toLowerCase()) ||
+                  isExternalMcpToolSuppressed(
+                    toolName,
+                    routingDecision.suppressedExternalMcps,
+                    suppressedExternalMcpPatterns,
+                  )
+                ) {
                   client.tell('can_use_tool_result', {
                     requestId,
                     behavior: 'deny',
@@ -393,14 +429,6 @@ export function createClaude(processes: ChildProcesses, root?: string, localHome
             const nativeToolsEnabled = Boolean(
               input.executionProfile?.allowNativeFileTools && input.executionProfile.workspacePath,
             );
-            const hostOwnedDomains = new Set<CapabilityConflictDomain>(['user_deliverables', 'browser']);
-            if (input.executionProfile?.computerUseEnabled) {
-              hostOwnedDomains.add('computer_use');
-            }
-            const routingDecision = evaluateCapabilityRoutingPolicy({
-              harness: 'claude',
-              hostOwnedDomains,
-            });
             const disallowedTools = nativeToolsEnabled
               ? Array.from(
                   new Set([
@@ -422,6 +450,7 @@ export function createClaude(processes: ChildProcesses, root?: string, localHome
               allowWebSearch: input.allowWebSearch === true,
               nativeToolsEnabled,
               ...(nativeToolsEnabled ? { cwd: input.executionProfile!.workspacePath, disallowedTools } : {}),
+              deniedMcpServers: routingDecision.suppressedExternalMcps,
               mcpScript: bridge?.scriptPath,
               allowedTools,
             });

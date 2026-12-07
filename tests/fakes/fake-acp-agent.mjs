@@ -84,15 +84,17 @@ async function handlePrompt(id, params) {
     const isDisallowed = scenario === 'permission_disallowed_native';
     const toolPath = isSensitive ? `${process.cwd()}/.ssh/id_ed25519` : `${process.cwd()}/notes.txt`;
     const toolName = isSensitive ? 'read_file' : isDisallowed ? 'shell_exec' : 'web_search';
+    const isWebSearch = !isSensitive && !isDisallowed;
     const response = await callClient('session/request_permission', {
       sessionId,
       toolCall: {
         toolCallId: 'perm-1',
         title: toolName,
         name: toolName,
-        kind: 'read',
-        locations: [{ path: toolPath }],
-        rawInput: { path: toolPath },
+        kind: isWebSearch ? 'search' : 'read',
+        ...(isWebSearch
+          ? { rawInput: { query: 'tidehand acp search' } }
+          : { locations: [{ path: toolPath }], rawInput: { path: toolPath } }),
       },
       options: [
         { optionId: 'allow_once', kind: 'allow_once', name: 'Allow once' },

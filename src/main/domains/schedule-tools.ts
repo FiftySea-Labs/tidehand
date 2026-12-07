@@ -698,14 +698,13 @@ export async function executeScheduleTool(
         : { flowId: targetId, input: validatedInput }),
     };
 
-    if (
-      shouldRequireToolApproval({
-        approvalTier: SCHEDULE_CREATE_SPEC.approvalTier,
-        trustedAutoApprove,
-        directApplyAllowed: directApply,
-        allowDirectApplyWithUndo: true,
-      })
-    ) {
+    const requiresCreateApproval = shouldRequireToolApproval({
+      approvalTier: SCHEDULE_CREATE_SPEC.approvalTier,
+      trustedAutoApprove,
+      directApplyAllowed: directApply,
+      allowDirectApplyWithUndo: true,
+    });
+    if (requiresCreateApproval) {
       await approveAction(name, approvalPreview, {
         destinationOverride: `Schedule (${input.name} · ${targetLabel})`,
         sensitiveReason: 'SCHEDULE_CREATE_APPROVAL',
@@ -742,19 +741,18 @@ export async function executeScheduleTool(
       nextAt: point?.at,
     };
     const saved = store.put<ScheduleRuleRecord>('schedules', rule);
-    const controlAction =
-      directApply || trustedAutoApprove
-        ? hooks?.recordControlAction?.({
-            runId: run.id,
-            botId,
-            sessionId: typeof run.request.target.sessionId === 'string' ? run.request.target.sessionId : undefined,
-            kind: 'schedule_create',
-            targetId: saved.id,
-            targetName: saved.name,
-            summary: `Created schedule "${saved.name}" (${saved.frequency}${saved.time ? ` ${saved.time}` : ''})`,
-            afterVersion: saved.version,
-          })
-        : undefined;
+    const controlAction = !requiresCreateApproval
+      ? hooks?.recordControlAction?.({
+          runId: run.id,
+          botId,
+          sessionId: typeof run.request.target.sessionId === 'string' ? run.request.target.sessionId : undefined,
+          kind: 'schedule_create',
+          targetId: saved.id,
+          targetName: saved.name,
+          summary: `Created schedule "${saved.name}" (${saved.frequency}${saved.time ? ` ${saved.time}` : ''})`,
+          afterVersion: saved.version,
+        })
+      : undefined;
     hooks?.onScheduleChanged?.(saved.id);
     return {
       created: true,
@@ -826,14 +824,13 @@ export async function executeScheduleTool(
     }
     const nextRuns = existing.enabled ? previewNextRuns(mergedTiming, 3, now) : [];
 
-    if (
-      shouldRequireToolApproval({
-        approvalTier: SCHEDULE_UPDATE_SPEC.approvalTier,
-        trustedAutoApprove,
-        directApplyAllowed: directApply,
-        allowDirectApplyWithUndo: true,
-      })
-    ) {
+    const requiresUpdateApproval = shouldRequireToolApproval({
+      approvalTier: SCHEDULE_UPDATE_SPEC.approvalTier,
+      trustedAutoApprove,
+      directApplyAllowed: directApply,
+      allowDirectApplyWithUndo: true,
+    });
+    if (requiresUpdateApproval) {
       await approveAction(
         name,
         {
@@ -883,20 +880,19 @@ export async function executeScheduleTool(
       nextAt: point?.at,
     };
     const saved = store.put<ScheduleRuleRecord>('schedules', updated);
-    const controlAction =
-      directApply || trustedAutoApprove
-        ? hooks?.recordControlAction?.({
-            runId: run.id,
-            botId: run.request.executor.id,
-            sessionId: typeof run.request.target.sessionId === 'string' ? run.request.target.sessionId : undefined,
-            kind: 'schedule_update',
-            targetId: saved.id,
-            targetName: saved.name,
-            summary: `Updated schedule "${saved.name}" (${saved.frequency}${saved.time ? ` ${saved.time}` : ''})`,
-            beforeSnapshot: latest as unknown as Data,
-            afterVersion: saved.version,
-          })
-        : undefined;
+    const controlAction = !requiresUpdateApproval
+      ? hooks?.recordControlAction?.({
+          runId: run.id,
+          botId: run.request.executor.id,
+          sessionId: typeof run.request.target.sessionId === 'string' ? run.request.target.sessionId : undefined,
+          kind: 'schedule_update',
+          targetId: saved.id,
+          targetName: saved.name,
+          summary: `Updated schedule "${saved.name}" (${saved.frequency}${saved.time ? ` ${saved.time}` : ''})`,
+          beforeSnapshot: latest as unknown as Data,
+          afterVersion: saved.version,
+        })
+      : undefined;
     hooks?.onScheduleChanged?.(saved.id);
     return {
       updated: true,
@@ -947,15 +943,15 @@ export async function executeScheduleTool(
       run.request.origin?.scheduleId === existing.id &&
       input.enabled === false;
 
-    if (
+    const requiresToggleApproval =
       !isSelfPauseOwnSchedule &&
       shouldRequireToolApproval({
         approvalTier: SCHEDULE_SET_ENABLED_SPEC.approvalTier,
         trustedAutoApprove,
         directApplyAllowed: directApply,
         allowDirectApplyWithUndo: true,
-      })
-    ) {
+      });
+    if (requiresToggleApproval) {
       await approveAction(
         name,
         {
@@ -988,20 +984,19 @@ export async function executeScheduleTool(
       point,
       nextAt: point?.at,
     });
-    const controlAction =
-      directApply || trustedAutoApprove || isSelfPauseOwnSchedule
-        ? hooks?.recordControlAction?.({
-            runId: run.id,
-            botId: run.request.executor.id,
-            sessionId: typeof run.request.target.sessionId === 'string' ? run.request.target.sessionId : undefined,
-            kind: 'schedule_set_enabled',
-            targetId: saved.id,
-            targetName: saved.name,
-            summary: `${saved.enabled ? 'Resumed' : 'Paused'} schedule "${saved.name}"`,
-            beforeSnapshot: { enabled: latest.enabled },
-            afterVersion: saved.version,
-          })
-        : undefined;
+    const controlAction = !requiresToggleApproval
+      ? hooks?.recordControlAction?.({
+          runId: run.id,
+          botId: run.request.executor.id,
+          sessionId: typeof run.request.target.sessionId === 'string' ? run.request.target.sessionId : undefined,
+          kind: 'schedule_set_enabled',
+          targetId: saved.id,
+          targetName: saved.name,
+          summary: `${saved.enabled ? 'Resumed' : 'Paused'} schedule "${saved.name}"`,
+          beforeSnapshot: { enabled: latest.enabled },
+          afterVersion: saved.version,
+        })
+      : undefined;
     hooks?.onScheduleChanged?.(saved.id, exemptRunId);
     return {
       scheduleId: saved.id,

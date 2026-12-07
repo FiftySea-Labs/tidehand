@@ -1,6 +1,8 @@
 import { HostError, type Data } from '../../../shared/host';
+import { isExternalMcpToolSuppressed } from '../../policy/capability-routing';
 import { isControlledBridgeTool } from '../acp-bridge';
 import { AcpDirectoryGuard, isSensitiveCredentialPath } from '../acp-sandbox';
+import { evaluateNativeToolDecision, type ToolExecutionProfile } from '../execution-profile';
 import { record, str } from '../types';
 import type { AcpToolBridge } from './http-mcp-bridge';
 import { extractAcpToolName, extractAcpToolPaths } from './protocol';
@@ -14,6 +16,13 @@ export type AcpPermissionGateOptions = {
   allowedNativeTools?: RegExp[];
   /** Native harness tool names explicitly disallowed by `CapabilityRoutingPolicy`. */
   disallowedNativeTools?: readonly string[];
+  /** External MCP server names/patterns explicitly suppressed by `CapabilityRoutingPolicy`. */
+  suppressedExternalMcps?: readonly string[];
+  suppressedExternalMcpPatterns?: readonly RegExp[];
+  /** Optional execution profile & approval callback for interactive workspace-scoped native tools. */
+  executionProfile?: ToolExecutionProfile;
+  dataRoot?: string;
+  askApproval?: (details: Data) => Promise<Data>;
   /** Optional read-only extra directory grants for AcpDirectoryGuard. */
   readOnlyDirs?: string[];
   /** Optional writable extra directory grants for AcpDirectoryGuard. */
@@ -106,7 +115,15 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
             return selectAllowOption(params);
           }
 
-          if (typeof requestedTool === 'string' && disallowedNativeSet.has(requestedTool.trim().toLowerCase())) {
+          if (
+            typeof requestedTool === 'string' &&
+            (disallowedNativeSet.has(requestedTool.trim().toLowerCase()) ||
+              isExternalMcpToolSuppressed(
+                requestedTool,
+                options.suppressedExternalMcps ?? [],
+                options.suppressedExternalMcpPatterns ?? [],
+              ))
+          ) {
             return selectRejectOption(params);
           }
 
@@ -114,6 +131,129 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
             typeof requestedTool === 'string' &&
             Boolean(options.allowedNativeTools?.some((pattern) => pattern.test(requestedTool.trim())));
           if (isAllowedNative && pathsAllowed(params)) {
+            if (options.executionProfile) {
+              const toolCall = record(params.toolCall);
+              const rawInput = record(toolCall.rawInput);
+              const kind = str(toolCall.kind)?.toLowerCase();
+              const extractedPaths = extractAcpToolPaths(params);
+              const isExplicitReadOnlyKind =
+                kind === 'read' || kind === 'search' || kind === 'fetch' || kind === 'think';
+              const isShell =
+                kind === 'execute' ||
+                kind === 'shell' ||
+                kind === 'command' ||
+                typeof rawInput.command === 'string' ||
+                typeof rawInput.cmd === 'string';
+              const WEB_SEARCH_NAME_RE = /^web[_-]?search$/iu;
+              const nameCandidates = [
+                requestedTool,
+                str(toolCall.name),
+                str(toolCall.title),
+                str(params.toolName),
+                str(params.name),
+              ].filter((v): v is string => Boolean(v?.trim()));
+              const allNamesWebSearch =
+                nameCandidates.length > 0 && nameCandidates.every((n) => WEB_SEARCH_NAME_RE.test(n.trim()));
+              const hasMutatingFields =
+                rawInput.content !== undefined || rawInput.edits !== undefined || rawInput.patch !== undefined;
+              const hasWriteOrLocalFields =
+                extractedPaths.length > 0 ||
+                rawInput.paths !== undefined ||
+                rawInput.changes !== undefined ||
+                hasMutatingFields;
+              const isPureAllowedWebSearch =
+                options.executionProfile.allowNativeWeb === true &&
+                !isShell &&
+                allNamesWebSearch &&
+                (kind === 'search' || kind === 'fetch') &&
+                !hasWriteOrLocalFields;
+              if (isPureAllowedWebSearch) {
+                return selectAllowOption(params);
+              }
+              if (allNamesWebSearch) {
+                return selectRejectOption(params);
+              }
+              // Fail closed on missing or ambiguous `kind` (e.g., `undefined` or `'other'`).
+              const isWrite =
+                !isShell &&
+                (kind === 'edit' ||
+                  kind === 'delete' ||
+                  kind === 'move' ||
+                  kind === 'write' ||
+                  hasMutatingFields ||
+                  !isExplicitReadOnlyKind);
+
+              if ((isWrite || isShell) && !options.executionProfile.allowNativeFileTools) {
+                return selectRejectOption(params);
+              }
+
+              const commandText =
+                str(rawInput.command) ?? str(rawInput.cmd) ?? (isShell ? str(toolCall.title) : undefined);
+              const rawInputPaths = Array.isArray(rawInput.paths)
+                ? rawInput.paths.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+                : [];
+              const mergedPaths = [...new Set([...rawInputPaths, ...extractedPaths])];
+              const unpackedInput: Data = {
+                ...rawInput,
+                ...(mergedPaths.length > 0 ? { paths: mergedPaths, path: str(rawInput.path) ?? mergedPaths[0] } : {}),
+                ...(commandText ? { command: commandText } : {}),
+              };
+
+              const decision = evaluateNativeToolDecision({
+                profile: options.executionProfile,
+                toolName: requestedTool,
+                isWrite,
+                isShell,
+                input: unpackedInput,
+                dataRoot: options.dataRoot,
+              });
+              if (decision.action === 'allow') return selectAllowOption(params);
+              if (decision.action === 'deny') return selectRejectOption(params);
+              if (!options.askApproval || options.executionProfile.failClosedOnApproval) {
+                return selectRejectOption(params);
+              }
+              const releaseIdle = options.holdIdle();
+              let onAbort: (() => void) | undefined;
+              try {
+                const cancelledToken = Symbol('cancelled');
+                const abortPromise = new Promise<typeof cancelledToken>((resolveAbort) => {
+                  onAbort = () => resolveAbort(cancelledToken);
+                  if (localAbort.signal.aborted || options.signal.aborted) {
+                    resolveAbort(cancelledToken);
+                    return;
+                  }
+                  localAbort.signal.addEventListener('abort', onAbort, { once: true });
+                  options.signal.addEventListener('abort', onAbort, { once: true });
+                });
+                const answer = await Promise.race([
+                  options.askApproval({
+                    type: 'tool_approval',
+                    toolName: requestedTool,
+                    toolLabel: `ACP ${requestedTool}`,
+                    input: unpackedInput,
+                    riskLevel: decision.riskLevel ?? 'medium',
+                    argumentSummary: decision.argumentSummary ?? requestedTool,
+                    ...(decision.sessionScopeKey ? { sessionScopeKey: decision.sessionScopeKey } : {}),
+                    ...(decision.sessionScopeLabel ? { sessionScopeLabel: decision.sessionScopeLabel } : {}),
+                    ...(decision.reason ? { reason: decision.reason } : {}),
+                  }),
+                  abortPromise,
+                ]);
+                if (answer === cancelledToken || localAbort.signal.aborted || options.signal.aborted) {
+                  return { outcome: { outcome: 'cancelled' } };
+                }
+                const allowed = answer.decision === 'allow' || answer.approved === true;
+                return allowed ? selectAllowOption(params) : selectRejectOption(params);
+              } catch {
+                return selectRejectOption(params);
+              } finally {
+                if (onAbort) {
+                  localAbort.signal.removeEventListener('abort', onAbort);
+                  options.signal.removeEventListener('abort', onAbort);
+                }
+                releaseIdle();
+              }
+            }
             return selectAllowOption(params);
           }
 
