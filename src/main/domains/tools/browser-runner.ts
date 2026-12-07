@@ -84,7 +84,8 @@ export async function executeControlledBrowserTool(params: ExecuteControlledBrow
     deferredSpecs,
   } = params;
 
-  if (!ctx.allowHostMcpAndCua) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
+  const allowBrowser = !ctx.nonOwnerRun || ctx.principalPolicy?.capabilities.allowHostMcpAndCua === true;
+  if (!allowBrowser) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
   if (!browser?.isEnabled()) {
     throw new HostError('BROWSER_DISABLED', {
       currentState: { browserEnabled: false },

@@ -732,7 +732,13 @@ export interface Domains {
     localPath?: string;
   };
   invalidateLibraryWorkspaceCache?(botId?: string): void;
-  ensureSession(botId: string, purpose: 'schedule' | 'call', purposeRef: string, title?: string): string;
+  ensureSession(
+    botId: string,
+    purpose: 'schedule' | 'call',
+    purposeRef: string,
+    title?: string,
+    ownership?: { ownerPrincipalId?: string; visibility?: 'private' | 'shared' },
+  ): string;
   appendSteeredMessage?(botId: string, sessionId: string, runId: string, text: string, attachmentIds?: string[]): Item;
   tick?(now: number): void;
   close?(): void | Promise<void>;

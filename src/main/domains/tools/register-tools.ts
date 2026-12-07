@@ -19,7 +19,7 @@ import {
 } from '../../integrations/browser';
 import { COMPUTER_USE_GRANT_NAME, isComputerToolName, type createComputerUse } from '../../integrations/computer-use';
 import { isDestructiveMcpTool } from '../../policy/tool-risk';
-import type { PrincipalAclPolicy } from '../../remote/acl';
+import { isRunSessionHistoryAllowed, type PrincipalAclPolicy } from '../../remote/acl';
 import {
   buildFlowToolDefinition,
   FLOW_NO_UPDATE_SPEC,
@@ -106,6 +106,8 @@ import {
   isExternalGroupChannel,
   isInteractiveBotMessage,
   isInteractiveOwnerTurn,
+  isNativeGroupChatRun,
+  isNonOwnerChannelOrigin,
   isNonOwnerRun,
   isUnattendedFailClosedRun,
 } from '../trusted-policy';
@@ -164,7 +166,10 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
 
   const policy = resolveRunPolicy(run);
   const nonOwner = isNonOwnerRun(run, policy);
-  const allowHostMcpAndCua = !nonOwner || policy?.capabilities.allowHostMcpAndCua === true;
+  const isGroupChannel = isExternalGroupChannel(run);
+  const isExternalNonOwner = isNonOwnerChannelOrigin(run.request.origin);
+  const allowBrowser = !nonOwner || policy?.capabilities.allowHostMcpAndCua === true;
+  const allowHostMcpAndCua = !isGroupChannel && allowBrowser;
   const available = grants(run);
   const used = new Set(available.map((row) => row.toolName));
   const tools: ToolDefinition[] = [];
@@ -190,7 +195,7 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
     planMode,
     runOutputDir,
     runDirectoryPaths: runDirs,
-    hasExplicitReadGrant: !nonOwner && used.has(READ_FILE_SPEC.name),
+    hasExplicitReadGrant: !nonOwner && !isGroupChannel && used.has(READ_FILE_SPEC.name),
     runReadFilePaths,
     probes: {
       browser,
@@ -227,14 +232,14 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
     const interactiveBotMessage = isInteractiveBotMessage(run);
     const interactiveOwner = isInteractiveOwnerTurn(run, policy);
     if (run.request.executor.kind === 'bot') {
-      if (interactiveBotMessage && !nonOwner) {
+      if (interactiveBotMessage && !nonOwner && !isGroupChannel) {
         registerSpec(CREATE_FLOW_SPEC);
         if (extras?.flows) {
           registerSpec(UPDATE_FLOW_SPEC);
           registerSpec(DELETE_FLOW_SPEC);
         }
       }
-      if (!isReadOnlyHeartbeat) {
+      if (!isReadOnlyHeartbeat && !isGroupChannel && !isExternalNonOwner) {
         registerSpec(INVOKE_FLOW_SPEC);
       }
       if (
@@ -245,9 +250,13 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
           run.request.trigger === 'schedule_trial' ||
           run.request.trigger === 'object_call')
       ) {
-        for (const spec of OBJECT_DISCOVERY_SPECS) registerSpec(spec);
-        registerSpec(LIST_FLOW_RUNS_SPEC);
-        registerSpec(GET_FLOW_RUN_SPEC);
+        if (!isGroupChannel && !isExternalNonOwner) {
+          for (const spec of OBJECT_DISCOVERY_SPECS) registerSpec(spec);
+          registerSpec(LIST_FLOW_RUNS_SPEC);
+          registerSpec(GET_FLOW_RUN_SPEC);
+        } else {
+          registerSpec(LIST_BOTS_SPEC);
+        }
       }
       if (supportsInteractiveCard(run)) {
         registerSpec(RENDER_INTERACTIVE_CARD_SPEC);
@@ -283,7 +292,7 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
             registerSpec(START_SIDE_TASK_SPEC);
             for (const spec of SESSION_LIFECYCLE_TOOL_SPECS) registerSpec(spec);
           }
-          if (!nonOwner) {
+          if (!nonOwner && !isGroupChannel) {
             registerSpec(CREATE_BOT_SPEC);
             registerSpec(UPDATE_BOT_SPEC);
             registerSpec(ARCHIVE_BOT_SPEC);
@@ -305,7 +314,7 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
           }
           registerSpec(BIND_SKILL_SPEC);
         }
-        if (!nonOwner && extras?.getChannelBridge?.()) {
+        if (!nonOwner && !isGroupChannel && extras?.getChannelBridge?.()) {
           registerSpec(CHANNEL_LIST_TARGETS_SPEC);
           registerSpec(CHANNEL_SEND_MESSAGE_SPEC);
         }
@@ -320,11 +329,17 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
           }
         }
       }
-      if (extras?.bots && capSnapshot.byId.bot_collab.ready && !isReadOnlyHeartbeat) {
+      if (extras?.bots && capSnapshot.byId.bot_collab.ready && !isReadOnlyHeartbeat && !isExternalNonOwner) {
         registerSpec(GET_BOT_SPEC);
         registerSpec(DELEGATE_TO_BOT_SPEC);
       }
-      if (extras?.bots && !isReadOnlyHeartbeat && run.request.trigger === 'bot_message') {
+      if (
+        extras?.bots &&
+        !isReadOnlyHeartbeat &&
+        !isGroupChannel &&
+        !isExternalNonOwner &&
+        run.request.trigger === 'bot_message'
+      ) {
         registerSpec(START_BOT_TASK_SPEC);
         registerSpec(GET_BOT_TASK_SPEC);
         registerSpec(CANCEL_BOT_TASK_SPEC);
@@ -350,7 +365,7 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
           registerSpec(FORGET_MEMORY_SPEC);
         }
       }
-      if (extras?.bots && run.request.trigger !== 'object_call') {
+      if (extras?.bots && isRunSessionHistoryAllowed(run, policy)) {
         registerSpec(SESSION_HISTORY_SEARCH_SPEC);
         registerSpec(SESSION_HISTORY_READ_SPEC);
       }
@@ -420,22 +435,21 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
     if (run.request.executor.kind === 'flow') {
       registerSpec(FLOW_NO_UPDATE_SPEC);
     }
-    if (allowHostMcpAndCua) {
-      if (capSnapshot.byId.browser.ready) {
-        const isGroupChannel = run.request.origin?.kind === 'channel' && run.request.origin?.chatType === 'group';
-        const isNativeGroupChat = run.request.trigger === 'group_message' || run.request.origin?.isGroupChat === true;
-        const unattended =
-          run.request.executor.kind === 'flow' ||
-          isUnattendedFailClosedRun(run) ||
-          isGroupChannel ||
-          isNativeGroupChat ||
-          nonOwner;
-        for (const spec of BUILTIN_BROWSER_SPECS) {
-          if (unattended && spec.name === BROWSER_HANDOFF_SPEC.name) continue;
-          if (isReadOnlyHeartbeat && spec.annotations.readOnlyHint !== true) continue;
-          registerSpec(spec);
-        }
+    if (allowBrowser && capSnapshot.byId.browser.ready) {
+      const isNativeGroupChat = isNativeGroupChatRun(run);
+      const unattended =
+        run.request.executor.kind === 'flow' ||
+        isUnattendedFailClosedRun(run) ||
+        isGroupChannel ||
+        isNativeGroupChat ||
+        nonOwner;
+      for (const spec of BUILTIN_BROWSER_SPECS) {
+        if (unattended && spec.name === BROWSER_HANDOFF_SPEC.name) continue;
+        if (isReadOnlyHeartbeat && spec.annotations.readOnlyHint !== true) continue;
+        registerSpec(spec);
       }
+    }
+    if (allowHostMcpAndCua) {
       if (computer && capSnapshot.byId.computer_use.ready) {
         const hasWildcard = used.has(COMPUTER_USE_GRANT_NAME);
         const botDefaultComputerUse =

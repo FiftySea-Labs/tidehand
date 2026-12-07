@@ -16,7 +16,7 @@ import { redactOutboundText } from '../channels/redact';
 import type { PrincipalAclPolicy } from '../remote/acl';
 import { shouldRequireToolApproval } from '../tools/approval-middleware';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
-import { isNonOwnerRun } from './trusted-policy';
+import { isExternalGroupChannel, isNonOwnerRun } from './trusted-policy';
 
 export interface ChannelOutboundTarget {
   channelId: string;
@@ -124,10 +124,10 @@ export async function executeChannelOutboundTool(deps: ExecuteChannelOutboundDep
     });
   }
   const nonOwner = isNonOwnerRun(execution.run, principalPolicy);
-  if (nonOwner) {
+  if (nonOwner || isExternalGroupChannel(execution.run)) {
     throw new HostError('TOOL_NOT_AVAILABLE', {
       toolName: name,
-      reason: 'Only the host owner may use external IM channel delivery.',
+      reason: 'Only direct 1:1 host owner runs may use external IM channel delivery.',
     });
   }
 

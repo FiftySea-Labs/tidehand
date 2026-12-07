@@ -17,25 +17,40 @@ export function isExternalGroupChannel(run: Run): boolean {
 }
 
 /**
- * Returns true when a run originated from a non-owner external IM direct message.
+ * Returns true when a run originated from an external IM channel and the sender
+ * is NOT the bound channel owner (covers BOTH non-owner DMs and non-owner group turns).
  */
-export function isNonOwnerChannelDm(run: Run): boolean {
+export function isNonOwnerChannelOrigin(origin: Data | undefined): boolean {
+  return origin?.kind === 'channel' && origin?.isOwner !== true;
+}
+
+/**
+ * Returns true when a run belongs to a native multi-BOT group chat.
+ */
+export function isNativeGroupChatRun(run: Run): boolean {
   return (
-    run.request.origin?.kind === 'channel' &&
-    run.request.origin?.chatType !== 'group' &&
-    run.request.origin?.isOwner !== true
+    run.request.trigger === 'group_message' ||
+    run.request.origin?.isGroupChat === true ||
+    Boolean(run.request.target.groupChatId)
   );
 }
 
 /**
+ * Returns true when a run originated from a non-owner external IM direct message.
+ */
+export function isNonOwnerChannelDm(run: Run): boolean {
+  return isNonOwnerChannelOrigin(run.request.origin) && run.request.origin?.chatType !== 'group';
+}
+
+/**
  * Unified SEC-03 non-owner determination covering both remote ACL principals
- * and non-owner external IM channel direct messages.
+ * and all non-owner external IM channel turns (both DM and group).
  */
 export function isNonOwnerRun(run: Run, principalPolicy?: PolicyPrincipalLike): boolean {
   const isNonOwnerPrincipal = Boolean(
     principalPolicy && (principalPolicy.id !== 'owner' || principalPolicy.preset !== 'owner'),
   );
-  return isNonOwnerPrincipal || isNonOwnerChannelDm(run);
+  return isNonOwnerPrincipal || isNonOwnerChannelOrigin(run.request.origin);
 }
 
 /**
@@ -52,6 +67,7 @@ export const PRESERVED_PARENT_ORIGIN_FIELDS = [
   'aclVersion',
   'kind',
   'channelId',
+  'bindingEpoch',
   'chatId',
   'chatType',
   'threadId',
@@ -150,11 +166,12 @@ export function requiresConfirmationUnderTrusted(category: TrustedSafetyFloorCat
 
 /**
  * Single source of truth for whether a run qualifies for `trusted` default-allow
- * auto-approval. External group chats and non-owner runs are strictly excluded.
+ * auto-approval. External IM groups, native multi-BOT groups, and non-owner runs
+ * are strictly excluded.
  */
 export function isTrustedOwnerBypass(
   policy: ExecutorPermissionPolicy,
-  context: { isGroupChannel: boolean; nonOwnerRun: boolean },
+  context: { isGroupChannel: boolean; nonOwnerRun: boolean; isNativeGroupChat?: boolean },
 ): boolean {
-  return policy === 'trusted' && !context.nonOwnerRun && !context.isGroupChannel;
+  return policy === 'trusted' && !context.nonOwnerRun && !context.isGroupChannel && context.isNativeGroupChat !== true;
 }

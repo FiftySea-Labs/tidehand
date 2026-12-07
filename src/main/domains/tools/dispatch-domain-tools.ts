@@ -68,6 +68,7 @@ import {
 } from '../skill-lifecycle-tools';
 import { executeSkillRemoteTool, SKILL_REMOTE_TOOL_NAMES } from '../skill-remote-tools';
 import { isSystemSkillId } from '../system-skills';
+import { isNonOwnerChannelOrigin } from '../trusted-policy';
 import type { PreparedToolIndex, ToolsExtras } from './types';
 
 export interface DomainToolDispatchDeps {
@@ -562,9 +563,17 @@ export async function dispatchDomainBuiltinTool(deps: DomainToolDispatchDeps): P
     if (name === LIST_BOTS_SPEC.name) {
       intent();
       const selfBotId = execution.run.request.executor.kind === 'bot' ? execution.run.request.executor.id : undefined;
-      return { handled: true, result: executeListBots(store, input, runPolicy, selfBotId, nonOwnerRun) };
+      return {
+        handled: true,
+        result: executeListBots(store, input, runPolicy, selfBotId, nonOwnerRun || ctx.isGroupChannel),
+      };
     }
-    if (execution.run.request.executor.kind !== 'bot' || !extras?.flows) {
+    if (
+      execution.run.request.executor.kind !== 'bot' ||
+      !extras?.flows ||
+      ctx.isGroupChannel ||
+      isNonOwnerChannelOrigin(execution.run.request.origin)
+    ) {
       throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
     }
     intent();

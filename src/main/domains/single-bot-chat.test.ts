@@ -354,7 +354,7 @@ test('Trusted BOT policy skips approval for enabled MCP tools in owner 1:1 while
     );
     equal(approvalsRequested, 1);
 
-    // External group channels NEVER inherit trusted auto-approval (SEC-03).
+    // External group channels block Host MCP outright (B-31 / SEC-03).
     const groupExec: Execution = {
       ...execution,
       run: {
@@ -367,9 +367,9 @@ test('Trusted BOT policy skips approval for enabled MCP tools in owner 1:1 while
     };
     await rejects(
       domains.callTool(groupExec, 'att-tr-grp', 'call-del-grp', dangerousTool, {}),
-      isHostError('TOOL_APPROVAL_DENIED'),
+      isHostError('TOOL_NOT_AVAILABLE'),
     );
-    equal(approvalsRequested, 2);
+    equal(approvalsRequested, 1);
 
     // Under workspace_auto, destructive MCP tools still require approval.
     await invoke('bots.save', {
@@ -383,7 +383,7 @@ test('Trusted BOT policy skips approval for enabled MCP tools in owner 1:1 while
       domains.callTool(execution, 'att-tr-wa', 'call-del-wa', dangerousTool, {}),
       isHostError('TOOL_APPROVAL_DENIED'),
     );
-    equal(approvalsRequested, 3);
+    equal(approvalsRequested, 2);
     domains.close?.();
   } finally {
     rmSync(dir, { recursive: true, force: true });

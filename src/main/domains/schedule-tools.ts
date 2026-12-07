@@ -24,7 +24,12 @@ import {
 } from '../remote/acl';
 import type { Flows } from './flows';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
-import { isExternalGroupChannel, isInteractiveBotMessage, isNonOwnerChannelDm, isNonOwnerRun } from './trusted-policy';
+import {
+  isExternalGroupChannel,
+  isInteractiveBotMessage,
+  isNonOwnerChannelOrigin,
+  isNonOwnerRun,
+} from './trusted-policy';
 
 const FREQUENCIES = ['once', 'hourly', 'daily', 'weekdays', 'weekly', 'monthly', 'interval', 'cron'] as const;
 const INSTRUCTION_LIST_PREVIEW_CHARS = 1_000;
@@ -355,8 +360,8 @@ export function scheduleSpecsForRun(run: Run, principalPolicy?: PrincipalAclPoli
   ) {
     return [];
   }
-  // SEC-03: External IM non-owner DMs have no remote ACL grants and must not read or mutate schedules.
-  if (isNonOwnerChannelDm(run)) return [];
+  // SEC-03: External IM non-owner guests and external IM group chats must not read or mutate schedules.
+  if (isNonOwnerChannelOrigin(run.request.origin) || isExternalGroupChannel(run)) return [];
   if (principalPolicy && !isOwnerPolicy(principalPolicy)) {
     // SEC-01: Non-owner runs never get schedule_create / schedule_update / schedule_delete.
     const specs: BuiltinToolSpec[] = [SCHEDULE_LIST_SPEC, SCHEDULE_GET_SPEC];
@@ -515,11 +520,11 @@ export async function executeScheduleTool(
   trustedAutoApprove = false,
 ): Promise<Data> {
   const { run } = execution;
-  const nonOwnerChannelDm = isNonOwnerChannelDm(run);
+  const blockedExternalScheduleOrigin = isNonOwnerChannelOrigin(run.request.origin) || isExternalGroupChannel(run);
   const nonOwner = isNonOwnerRun(run, principalPolicy);
 
-  // SEC-03: External IM non-owner guests have no remote ACL grants and must never inspect or mutate schedules.
-  if (nonOwnerChannelDm) {
+  // SEC-03: External IM non-owner guests and external IM group chats must never inspect or mutate schedules.
+  if (blockedExternalScheduleOrigin) {
     throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
   }
 

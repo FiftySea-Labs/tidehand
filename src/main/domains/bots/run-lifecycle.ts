@@ -28,7 +28,8 @@ import {
   type TurnContextSessionStore,
 } from '../../context/turn-context';
 import { resolveFrozenWorkspaceInstructions } from '../../context/workspace-instructions-snapshot';
-import { canAccessBotMemory, isOwnerPolicy, resolveRunPrincipalId, type RemoteAclStore } from '../../remote/acl';
+import { isOwnerPolicy, isRunMemoryAllowed, resolveEffectiveRunPolicy, type RemoteAclStore } from '../../remote/acl';
+import { isExternalGroupChannel, isNativeGroupChatRun, isNonOwnerRun } from '../trusted-policy';
 import { consumeRunDeliverableAttachments } from '../attach-file-tool';
 import type { Attachments } from '../attachments';
 import { ensureDefaultBotWorkspace, isDefaultBotWorkspace } from '../bot-workspace';
@@ -195,12 +196,11 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     }
 
     const liveWorkspaceDoc = readWorkspaceInstructions(bot.workspacePath);
-    const callerPolicy = aclStore?.resolvePolicy(resolveRunPrincipalId(run));
-    const memoryAllowed = !callerPolicy || canAccessBotMemory(callerPolicy, bot.id);
-    const isNonOwnerChannel = run.request.origin?.kind === 'channel' && run.request.origin?.isOwner !== true;
-    const nonOwnerRun = Boolean((callerPolicy && !isOwnerPolicy(callerPolicy)) || isNonOwnerChannel);
-    const isGroupChannel = run.request.origin?.kind === 'channel' && run.request.origin?.chatType === 'group';
-    const isNativeGroupChat = run.request.origin?.isGroupChat === true || Boolean(run.request.target.groupChatId);
+    const callerPolicy = resolveEffectiveRunPolicy(aclStore, run);
+    const memoryAllowed = isRunMemoryAllowed(run, callerPolicy);
+    const nonOwnerRun = isNonOwnerRun(run, callerPolicy);
+    const isGroupChannel = isExternalGroupChannel(run);
+    const isNativeGroupChat = isNativeGroupChatRun(run);
     const isOwnerInteractive1on1 = !nonOwnerRun && !isGroupChannel && !isNativeGroupChat;
     const profileAllowed = isOwnerInteractive1on1 && run.request.trigger !== 'follow_up';
     const userProfile = profileAllowed ? getUserProfile?.() : undefined;
@@ -294,28 +294,29 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         : (ephemeralFit?.selected.map((item) => item.id) ?? []);
 
     const handoffSystem = ['You are ' + bot.name + '.', bot.role].join('\n');
-    const readGrants = nonOwnerRun
-      ? []
-      : store
-          .list<
-            Item & {
-              executor?: { kind?: string; id?: string };
-              toolName?: string;
-              resourcePath?: string;
-              revoked?: boolean;
-              expiresAt?: number;
-            }
-          >('grants')
-          .filter(
-            (grant) =>
-              !grant.revoked &&
-              (!grant.expiresAt || grant.expiresAt > attemptTime) &&
-              grant.executor?.kind === 'bot' &&
-              grant.executor?.id === bot.id &&
-              grant.toolName === 'read_file' &&
-              typeof grant.resourcePath === 'string' &&
-              grant.resourcePath.length > 0,
-          );
+    const readGrants =
+      nonOwnerRun || isGroupChannel
+        ? []
+        : store
+            .list<
+              Item & {
+                executor?: { kind?: string; id?: string };
+                toolName?: string;
+                resourcePath?: string;
+                revoked?: boolean;
+                expiresAt?: number;
+              }
+            >('grants')
+            .filter(
+              (grant) =>
+                !grant.revoked &&
+                (!grant.expiresAt || grant.expiresAt > attemptTime) &&
+                grant.executor?.kind === 'bot' &&
+                grant.executor?.id === bot.id &&
+                grant.toolName === 'read_file' &&
+                typeof grant.resourcePath === 'string' &&
+                grant.resourcePath.length > 0,
+            );
     const uniqueReadGrantDirs =
       readGrants.length > 0 ? [...new Set(readGrants.map((grant) => grant.resourcePath!))] : [];
 
@@ -335,7 +336,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         : [];
     const workspaceRoster =
       run.request.trigger !== 'follow_up'
-        ? formatWorkspaceRosterPrompt(store, bot.id, callerPolicy)
+        ? formatWorkspaceRosterPrompt(store, bot.id, callerPolicy, undefined, nonOwnerRun || isGroupChannel)
         : { fingerprint: 'follow_up' };
     const handoffNotes = messages.filter((message) => message.kind === 'handoff' && message.text.trim()).slice(-2);
     const watermark = session.syncWatermark;

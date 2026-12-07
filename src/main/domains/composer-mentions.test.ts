@@ -427,9 +427,10 @@ test('remote gateway enforces M18 ACL on composer.mentionCatalog, skill binding,
       viewerItems.some((i) => i.kind === 'skill' && i.id === unboundOwnerSkill.id),
       false,
     );
+    // SEC-03 (B-27): non-owner principals must NEVER see any host/workspace skills in mentionCatalog (even bound ones).
     assert.equal(
-      viewerItems.some((i) => i.kind === 'skill' && i.id === boundSkill.id),
-      true,
+      viewerItems.some((i) => i.kind === 'skill'),
+      false,
     );
 
     // 2. Non-owner cannot inject unbound host SKILL.md content via @mention or contextRefs.
@@ -597,6 +598,153 @@ test('remote gateway enforces M18 ACL on composer.mentionCatalog, skill binding,
       confirmedHighRisk: true,
     });
     assert.equal(okConvDelete.ok, true);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('B-47b & B-27 SEC-03: @bot never falls back to private bot.role and non-owner/external-group @skill is fully blocked', async () => {
+  const h = makeHarness();
+  try {
+    const targetBot = (await h.domains.handlers['bots.save']({
+      name: 'Main Bot',
+      role: 'MAIN_ROLE',
+      workspacePath: h.workspaceDir,
+    })) as { id: string };
+    const secretPeerBot = (await h.domains.handlers['bots.save']({
+      name: 'Secret Ops Bot',
+      summary: '',
+      role: 'TOP_SECRET_SYSTEM_PROMPT_NEVER_EXPOSE',
+    })) as { id: string };
+    const publicPeerBot = (await h.domains.handlers['bots.save']({
+      name: 'Public Helper Bot',
+      summary: 'Public helper summary\nwith newline',
+      role: 'HIDDEN_INTERNAL_ROLE_BODY',
+    })) as { id: string };
+
+    const boundSkill = (await h.domains.handlers['skills.add']({
+      name: 'deploy-checklist',
+      path: join(h.skillDir, 'SKILL.md'),
+    })) as { id: string };
+    await h.domains.handlers['skills.bind']({
+      executor: { kind: 'bot', id: targetBot.id },
+      skillId: boundSkill.id,
+    });
+
+    // 1. B-47b: composer.mentionCatalog must never expose bot.role as subtitle when summary is empty.
+    const ownerCatalog = (await h.domains.handlers['composer.mentionCatalog']({
+      botId: targetBot.id,
+    })) as { items: MentionCandidate[] };
+    const secretCandidate = ownerCatalog.items.find((i) => i.kind === 'bot' && i.id === secretPeerBot.id);
+    assert.ok(secretCandidate);
+    assert.equal(secretCandidate!.subtitle, '');
+    const publicCandidate = ownerCatalog.items.find((i) => i.kind === 'bot' && i.id === publicPeerBot.id);
+    assert.ok(publicCandidate);
+    assert.equal(publicCandidate!.subtitle, 'Public helper summary with newline');
+    assert.equal(JSON.stringify(ownerCatalog.items).includes('TOP_SECRET_SYSTEM_PROMPT_NEVER_EXPOSE'), false);
+    assert.equal(JSON.stringify(ownerCatalog.items).includes('HIDDEN_INTERNAL_ROLE_BODY'), false);
+
+    // 2. B-47b: resolveContextMentions for @[Bot](bot:id) must never fall back to bot.role.
+    const ownerSess = (await h.domains.handlers['conversations.create']({
+      botId: targetBot.id,
+      title: 'Shared Chat',
+      visibility: 'shared',
+    })) as { id: string };
+    const mentionBotSend = (await h.domains.handlers['conversations.send']({
+      botId: targetBot.id,
+      sessionId: ownerSess.id,
+      requestId: 'req-b47b-1',
+      text: `Ask ${formatMentionToken('bot', secretPeerBot.id, 'Secret Ops Bot')} and ${formatMentionToken('bot', publicPeerBot.id, 'Public Helper Bot')}`,
+    })) as { runId: string };
+    const preparedBotMention = await h.domains.prepare(h.store.get<Run>('runs', mentionBotSend.runId)!);
+    const botMentionPrompt = [...preparedBotMention.messages].reverse().find((m) => m.role === 'user')?.content ?? '';
+    assert.equal(botMentionPrompt.includes('TOP_SECRET_SYSTEM_PROMPT_NEVER_EXPOSE'), false);
+    assert.equal(botMentionPrompt.includes('HIDDEN_INTERNAL_ROLE_BODY'), false);
+    assert.ok(botMentionPrompt.includes('Public helper summary with newline'));
+    h.store.put<Run>('runs', { ...h.store.get<Run>('runs', mentionBotSend.runId)!, status: 'succeeded' });
+
+    // 3. B-27 SEC-03: Non-owner with chat_shared + bound Skill sees 0 skills in mentionCatalog and cannot inline @skill.
+    const member = h.aclStore.savePrincipal({
+      displayName: 'Remote Colleague',
+      preset: 'family',
+      bots: { grants: { [targetBot.id]: 'chat_shared', [secretPeerBot.id]: 'chat_shared' } },
+      capabilities: { workspaceBrowseAndDiff: true },
+    });
+    const memberDevice = {
+      deviceId: 'dev-member-sec03',
+      deviceName: 'Member Phone',
+      platform: 'ios',
+      principalId: member.id,
+      capabilities: new Set(['composer-ux-v1']),
+    };
+    const memberCatalogRes = await h.gateway.dispatchInvoke(memberDevice, 'composer.mentionCatalog', {
+      botId: targetBot.id,
+    });
+    assert.equal(memberCatalogRes.ok, true);
+    const memberItems = (memberCatalogRes as { ok: true; value: { items: MentionCandidate[] } }).value.items;
+    assert.equal(memberItems.filter((i) => i.kind === 'skill').length, 0);
+
+    const memberSkillSend = (await h.domains.handlers['conversations.send']({
+      botId: targetBot.id,
+      sessionId: ownerSess.id,
+      requestId: 'req-b27-member-skill',
+      text: `Run ${formatMentionToken('skill', boundSkill.id, 'deploy-checklist')} and ${formatMentionToken('skill', 'ws:local-ws', 'local-ws')}`,
+      contextRefs: [
+        { kind: 'skill', id: boundSkill.id, label: 'deploy-checklist' },
+        { kind: 'skill', id: 'ws:local-ws', label: 'local-ws' },
+      ],
+      origin: { kind: 'remote', principalId: member.id },
+    })) as { runId: string };
+    const preparedMemberSkill = await h.domains.prepare(h.store.get<Run>('runs', memberSkillSend.runId)!);
+    const memberSkillPrompt = [...preparedMemberSkill.messages].reverse().find((m) => m.role === 'user')?.content ?? '';
+    assert.equal(memberSkillPrompt.includes('<mentioned-skill'), false);
+    assert.equal(memberSkillPrompt.includes('read_skill'), false);
+    assert.equal(memberSkillPrompt.includes('deploy-checklist'), true); // raw display text only, no inline body
+    h.store.put<Run>('runs', { ...h.store.get<Run>('runs', memberSkillSend.runId)!, status: 'succeeded' });
+
+    // 4. External IM group (even owner!) must never inline @skill, @bot, @flow, or @file/@dir (including external readGrants).
+    const externalGrantDir = join(h.dir, 'external_grant');
+    mkdirSync(externalGrantDir, { recursive: true });
+    writeFileSync(join(externalGrantDir, 'q4-board-deck.md'), 'CONFIDENTIAL_BOARD_NUMBERS_2026_Q4', 'utf8');
+    h.store.put('grants', {
+      id: 'grant-ext-read-1',
+      executor: { kind: 'bot', id: targetBot.id },
+      toolName: 'read_file',
+      target: externalGrantDir,
+      label: 'external_grant',
+      createdAt: Date.now(),
+    });
+    const imGroupSend = (await h.domains.handlers['conversations.send']({
+      botId: targetBot.id,
+      sessionId: ownerSess.id,
+      requestId: 'req-b27-im-group',
+      text: [
+        `Check ${formatMentionToken('skill', boundSkill.id, 'deploy-checklist')}`,
+        `and ${formatMentionToken('bot', publicPeerBot.id, 'Public Helper Bot')}`,
+        `[Quoted message] ${formatMentionToken('file', 'external_grant/q4-board-deck.md', 'doc')}`,
+        formatMentionToken('dir', 'external_grant', 'dir'),
+      ].join(' '),
+      origin: { kind: 'channel', platform: 'feishu', chatType: 'group', chatId: 'oc_grp_1', isOwner: true },
+    })) as { runId: string };
+    const preparedImGroup = await h.domains.prepare(h.store.get<Run>('runs', imGroupSend.runId)!);
+    const imGroupPrompt = [...preparedImGroup.messages].reverse().find((m) => m.role === 'user')?.content ?? '';
+    assert.equal(imGroupPrompt.includes('<mentioned-skill'), false);
+    assert.equal(imGroupPrompt.includes('<mentioned-bots'), false);
+    assert.equal(imGroupPrompt.includes('<mentioned-file'), false);
+    assert.equal(imGroupPrompt.includes('<mentioned-dir'), false);
+    assert.equal(imGroupPrompt.includes('CONFIDENTIAL_BOARD_NUMBERS_2026_Q4'), false);
+    h.store.put<Run>('runs', { ...h.store.get<Run>('runs', imGroupSend.runId)!, status: 'succeeded' });
+
+    // 5. Owner 1:1 @skill continues to inline normally.
+    const ownerSkillSend = (await h.domains.handlers['conversations.send']({
+      botId: targetBot.id,
+      sessionId: ownerSess.id,
+      requestId: 'req-b27-owner-ok',
+      text: `Apply ${formatMentionToken('skill', boundSkill.id, 'deploy-checklist')}`,
+    })) as { runId: string };
+    const preparedOwnerSkill = await h.domains.prepare(h.store.get<Run>('runs', ownerSkillSend.runId)!);
+    const ownerSkillPrompt = [...preparedOwnerSkill.messages].reverse().find((m) => m.role === 'user')?.content ?? '';
+    assert.ok(ownerSkillPrompt.includes('<mentioned-skill'));
   } finally {
     await h.cleanup();
   }

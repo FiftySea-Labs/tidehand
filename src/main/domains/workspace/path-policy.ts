@@ -12,7 +12,13 @@ import {
 import type { PrincipalAclPolicy } from '../../remote/acl';
 import { DEFAULT_FS_READ_TIMEOUT_MS, withFsTimeout } from '../fs-async-guard';
 import { within } from '../skills';
-import { isExternalGroupChannel, isNonOwnerRun, isTrustedOwnerBypass } from '../trusted-policy';
+import {
+  isExternalGroupChannel,
+  isNativeGroupChatRun,
+  isNonOwnerChannelOrigin,
+  isNonOwnerRun,
+  isTrustedOwnerBypass,
+} from '../trusted-policy';
 export { hasWorkspaceReadAccess, resolveExecutorWorkspace, type WorkspacePolicyInfo };
 import { isSafeSshConfigOrPublicKeyPath, isSensitiveWorkspacePath } from '../turn-changes';
 
@@ -304,7 +310,8 @@ export async function resolveTrustedExternalReadTarget(
   if (!isAbsolute(requested)) return undefined;
   const nonOwner = isNonOwnerRun(run, principalPolicy);
   const isGroupChannel = isExternalGroupChannel(run);
-  if (!isTrustedOwnerBypass(ws.policy, { isGroupChannel, nonOwnerRun: nonOwner })) return undefined;
+  const isNativeGroupChat = isNativeGroupChatRun(run);
+  if (!isTrustedOwnerBypass(ws.policy, { isGroupChannel, nonOwnerRun: nonOwner, isNativeGroupChat })) return undefined;
   let realPath: string;
   try {
     realPath = await withFsTimeout(() => realpath(resolve(requested)), {
@@ -396,6 +403,9 @@ export async function resolveAuthorizedReadRoots(
     }
   };
 
+  if (isNonOwnerChannelOrigin(run.request.origin)) {
+    return [];
+  }
   if (ws.workspacePath && (run.request.executor.kind === 'bot' || ws.policy !== 'ask')) {
     await pushRoot(ws.workspacePath, undefined, 'workspace');
   }

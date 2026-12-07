@@ -758,8 +758,9 @@ test('AC-1..AC-6 (e2e Playwright): visible vs hidden login forms, bidirectional 
     );
     assert.equal(childApprovals.length, 0, 'Unattended non-trusted child BOT must fail closed with 0 approval prompts');
 
-    // 9. Non-owner external IM DM using an ephemeral browser profile on a `trusted` BOT must NOT stage
-    //    `browserAuthRequired` AND must NOT inherit `trusted` auto-approval (SEC-03).
+    // 9. Non-owner external IM DM is blocked from host browser (B-30), while an external IM
+    //    owner group turn uses an ephemeral guest profile, must NOT stage `browserAuthRequired`,
+    //    and must NOT inherit `trusted` auto-approval (B-31 / SEC-03).
     const guestConv = domains.handlers['conversations.create']!({
       botId: trustedSpecialistBot.id,
       title: 'Guest IM',
@@ -773,23 +774,42 @@ test('AC-1..AC-6 (e2e Playwright): visible vs hidden login forms, bidirectional 
       origin: { kind: 'channel', channelId: 'ch1', chatType: 'direct', isOwner: false, senderId: 'guest-1' },
     });
     const guestPrepared = await domains.prepare(guestDmRun);
-    const guestApprovals: Data[] = [];
-    const guestExec = makeExecution(guestDmRun, guestPrepared, async (_kind, details) => {
-      guestApprovals.push(details);
+    const guestExec = makeExecution(guestDmRun, guestPrepared, async () => ({ decision: 'allow' }));
+    await assert.rejects(
+      domains.callTool(guestExec, 'att-4', 'g-1', 'browser_open', { url: `${baseUrl}/visible-pw` }),
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_NOT_AVAILABLE',
+    );
+
+    const ownerGroupRun = runtime.runs.start({
+      requestId: 'req-owner-grp-login',
+      trigger: 'bot_message',
+      executor: { kind: 'bot', id: trustedSpecialistBot.id },
+      target: { sessionId: guestConv.id },
+      input: { text: 'Open login in group' },
+      origin: { kind: 'channel', channelId: 'ch1', chatType: 'group', chatId: 'grp-1', isOwner: true },
+    });
+    const ownerGroupPrepared = await domains.prepare(ownerGroupRun);
+    const ownerGroupApprovals: Data[] = [];
+    const ownerGroupExec = makeExecution(ownerGroupRun, ownerGroupPrepared, async (_kind, details) => {
+      ownerGroupApprovals.push(details);
       return { decision: 'allow' };
     });
-    await domains.callTool(guestExec, 'att-4', 'g-1', 'browser_open', { url: `${baseUrl}/visible-pw` });
+    await domains.callTool(ownerGroupExec, 'att-5', 'og-1', 'browser_open', { url: `${baseUrl}/visible-pw` });
     assert.equal(
-      store.get('run_guardrail_stage', guestDmRun.id),
+      store.get('run_guardrail_stage', ownerGroupRun.id),
       undefined,
-      'Non-owner ephemeral profile must not stage browserAuthRequired',
+      'Ephemeral external-group profile must not stage browserAuthRequired',
     );
-    await domains.callTool(guestExec, 'att-4', 'g-2', TOOL_CALL_NAME, {
+    await domains.callTool(ownerGroupExec, 'att-5', 'og-2', TOOL_CALL_NAME, {
       name: 'browser_evaluate',
       arguments: { expression: 'document.cookie' },
     });
-    assert.equal(guestApprovals.length, 1, 'Non-owner DM on trusted BOT must still require browser approval');
-    assert.equal(guestApprovals[0]?.reason, 'BROWSER_EVAL_PASSWORD_ACCESS');
+    assert.equal(
+      ownerGroupApprovals.length,
+      1,
+      'External group owner turn on trusted BOT must still require browser approval',
+    );
+    assert.equal(ownerGroupApprovals[0]?.reason, 'BROWSER_EVAL_PASSWORD_ACCESS');
   } finally {
     await domains.close?.();
     await runtime.shutdown();

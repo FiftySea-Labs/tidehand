@@ -64,8 +64,8 @@ import type { QuietHoursConfig } from '@tidehand/remote-protocol';
 import { createPortability } from './portability';
 import { createWorkspaceFiles } from './workspace-files';
 import { createComposerMentions } from './composer-mentions';
-import { createRemoteAclStore, resolveRunPrincipalId, type RemoteAclStore } from '../remote/acl';
-import { isNonOwnerChannelDm, isNonOwnerRun } from './trusted-policy';
+import { createRemoteAclStore, resolveEffectiveRunPolicy, type RemoteAclStore } from '../remote/acl';
+import { isExternalGroupChannel, isNonOwnerChannelDm, isNonOwnerRun } from './trusted-policy';
 
 export interface CreateDomainsOptions {
   root?: string;
@@ -653,7 +653,7 @@ export function createDomains(
         const alreadyBoundSkillIds = resolveInlineSkillIdsForRun(store, run, aclStore);
         const principalId =
           typeof run.request.origin?.principalId === 'string' ? run.request.origin.principalId : undefined;
-        const principalPolicy = aclStore.resolvePolicy(resolveRunPrincipalId(run));
+        const principalPolicy = resolveEffectiveRunPolicy(aclStore, run);
         const nonOwnerRun = isNonOwnerRun(run, principalPolicy);
         const nonOwnerChannelDm = isNonOwnerChannelDm(run);
         referencedContextBlock = await composerMentions.resolveContextMentions({
@@ -665,6 +665,7 @@ export function createDomains(
           principalId,
           nonOwnerRun,
           nonOwnerChannelDm,
+          isExternalGroupChannel: isExternalGroupChannel(run),
           alreadyBoundSkillIds,
         });
       }

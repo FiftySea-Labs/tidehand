@@ -18,13 +18,13 @@ import {
   type UiBlock,
 } from '../../shared/host';
 import {
-  canAccessBotMemory,
   filterAuthorizedGroupMembers,
   getGroupGrantMode,
   isGroupWritable,
   isOwnerPolicy,
+  isRunMemoryAllowed,
   OWNER_PRINCIPAL_ID,
-  resolveRunPrincipalId,
+  resolveEffectiveRunPolicy,
   type PrincipalAclPolicy,
   type RemoteAclStore,
 } from '../remote/acl';
@@ -474,8 +474,7 @@ export function createGroupChats(
       throw new HostError('BOT_NOT_IN_GROUP');
     }
 
-    const principalId = resolveRunPrincipalId(run);
-    const callerPolicy = resolveCallerPolicy(principalId);
+    const callerPolicy = resolveEffectiveRunPolicy(extras?.aclStore, run);
     const nonOwnerRun = Boolean(callerPolicy && !isOwnerPolicy(callerPolicy));
     if (callerPolicy && !isOwnerPolicy(callerPolicy)) {
       const allowedMembers = filterAuthorizedGroupMembers(callerPolicy, groupChat.memberBotIds, true);
@@ -540,7 +539,7 @@ export function createGroupChats(
     const activeSelection = run.request.modelOverride ?? bot.selection;
     const windowTokens = resolveContextWindow(store, activeSelection);
     const remembered = memory(bot.id);
-    const memoryAllowed = !nonOwnerRun && (!callerPolicy || canAccessBotMemory(callerPolicy, bot.id));
+    const memoryAllowed = isRunMemoryAllowed(run, callerPolicy);
     const essentialPool = memoryAllowed
       ? toPromptMemories(
           bot.id,

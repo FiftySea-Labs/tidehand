@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { HostError, type Data, type Execution, type Item, type Store } from '../../../shared/host';
-import { canAccessBotMemory } from '../../remote/acl';
+import { isRunMemoryAllowed, isRunSessionHistoryAllowed } from '../../remote/acl';
 import type { Bots } from '../bots';
 import type { ControlActions } from '../control-actions';
 import type { Memories } from '../memory';
@@ -164,7 +164,7 @@ export async function executeMemoryOrHistoryTool(params: ExecuteMemoryToolParams
   const runPolicy = ctx.principalPolicy;
 
   if (name === MEMORY_SEARCH_SPEC.name) {
-    if (!memory || (runPolicy && !canAccessBotMemory(runPolicy, botId))) {
+    if (!memory || !isRunMemoryAllowed(execution.run, runPolicy)) {
       throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
     }
     const parsed = parseToolArguments(name, memorySearchSchema, input, MEMORY_SEARCH_SPEC.inputSchema);
@@ -173,7 +173,7 @@ export async function executeMemoryOrHistoryTool(params: ExecuteMemoryToolParams
   }
 
   if (name === MEMORY_LIST_SPEC.name) {
-    if (!memory || (runPolicy && !canAccessBotMemory(runPolicy, botId))) {
+    if (!memory || !isRunMemoryAllowed(execution.run, runPolicy)) {
       throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
     }
     const parsed = parseToolArguments(name, memoryListSchema, input, MEMORY_LIST_SPEC.inputSchema);
@@ -182,11 +182,7 @@ export async function executeMemoryOrHistoryTool(params: ExecuteMemoryToolParams
   }
 
   if (name === PROPOSE_MEMORY_SPEC.name) {
-    if (
-      !memory ||
-      execution.run.request.trigger !== 'bot_message' ||
-      (runPolicy && !canAccessBotMemory(runPolicy, botId))
-    ) {
+    if (!memory || execution.run.request.trigger !== 'bot_message' || !isRunMemoryAllowed(execution.run, runPolicy)) {
       throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
     }
     const parsed = parseToolArguments(name, proposeMemorySchema, input, PROPOSE_MEMORY_SPEC.inputSchema);
@@ -261,11 +257,7 @@ export async function executeMemoryOrHistoryTool(params: ExecuteMemoryToolParams
   }
 
   if (name === FORGET_MEMORY_SPEC.name) {
-    if (
-      !memory ||
-      execution.run.request.trigger !== 'bot_message' ||
-      (runPolicy && !canAccessBotMemory(runPolicy, botId))
-    ) {
+    if (!memory || execution.run.request.trigger !== 'bot_message' || !isRunMemoryAllowed(execution.run, runPolicy)) {
       throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
     }
     const parsed = parseToolArguments(name, forgetMemorySchema, input, FORGET_MEMORY_SPEC.inputSchema);
@@ -320,7 +312,9 @@ export async function executeMemoryOrHistoryTool(params: ExecuteMemoryToolParams
   }
 
   if (name === SESSION_HISTORY_READ_SPEC.name) {
-    if (!bots) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
+    if (!bots || !isRunSessionHistoryAllowed(execution.run, runPolicy)) {
+      throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
+    }
     const parsed = parseToolArguments(name, sessionHistoryReadSchema, input, SESSION_HISTORY_READ_SPEC.inputSchema);
     intent();
     return bots().readSessionHistory(botId, parsed.sessionId, {
@@ -331,7 +325,9 @@ export async function executeMemoryOrHistoryTool(params: ExecuteMemoryToolParams
     });
   }
 
-  if (!bots) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
+  if (!bots || !isRunSessionHistoryAllowed(execution.run, runPolicy)) {
+    throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
+  }
   const parsed = parseToolArguments(name, sessionHistorySearchSchema, input, SESSION_HISTORY_SEARCH_SPEC.inputSchema);
   const excludeSessionId = parsed.excludeCurrentSession === true ? execution.run.request.target.sessionId : undefined;
   intent();

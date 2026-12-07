@@ -30,7 +30,7 @@ import {
   parseToolArguments,
   type BuiltinToolSpec,
 } from './tool-registry';
-import { resolveNonOwnerAclPolicy } from './trusted-policy';
+import { isExternalGroupChannel, isNonOwnerChannelOrigin, resolveNonOwnerAclPolicy } from './trusted-policy';
 
 const FLOW_POLICY_RANK: Record<ExecutorPermissionPolicy, number> = {
   ask: 0,
@@ -327,6 +327,9 @@ export async function executeFlowLifecycleTool(deps: ExecuteFlowLifecycleDeps): 
   } = deps;
   const run = execution.run;
   if (run.request.executor.kind !== 'bot') {
+    throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
+  }
+  if (isExternalGroupChannel(run) || isNonOwnerChannelOrigin(run.request.origin)) {
     throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
   }
 

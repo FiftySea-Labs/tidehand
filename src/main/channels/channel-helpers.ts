@@ -1,0 +1,147 @@
+import { HostError, type Data, type Item } from '../../shared/host';
+import { object } from '../domains/common';
+import {
+  DingTalkChannelDriver,
+  DiscordChannelDriver,
+  SlackChannelDriver,
+  WeComChannelDriver,
+} from './extended-drivers';
+import { FeishuChannelDriver } from './feishu';
+import { TelegramChannelDriver } from './telegram';
+import type { ChannelDriver, ChannelPlatform, ChannelRecord, InboundChannelMessage } from './types';
+import { type IlinkFetchLike, WeixinChannelDriver, type WeixinMediaCache, type WeixinRuntimeStore } from './weixin';
+
+export type ChannelDriverFactory = (channel: ChannelRecord) => ChannelDriver;
+
+export interface ChannelAttachmentRef {
+  id: string;
+  name: string;
+  mimeType: string;
+  kind: string;
+  bytes: number;
+}
+
+export interface ChannelRuntimeHooks {
+  submitBotMessage(params: {
+    botId: string;
+    sessionKey: string;
+    sessionTitle: string;
+    requestId: string;
+    text: string;
+    attachmentIds?: string[];
+    origin: Data;
+  }): { runId: string; sessionId: string; messageId: string; deduped?: boolean };
+  respondAttention(input: Data): unknown;
+  getAttention(
+    attentionId: string,
+  ):
+    | (Item & { version: number; runId: string; kind: string; status: string; details: Data; expiresAt?: number })
+    | undefined;
+  stageAttachmentBuffer?(params: {
+    botId: string;
+    name: string;
+    bytes: Buffer;
+    mimeType?: string;
+  }): ChannelAttachmentRef;
+  listRunAttachments?(runId: string): ChannelAttachmentRef[];
+  readAttachmentBytes?(attachmentId: string, botId: string): { name: string; mimeType: string; bytes: Buffer };
+}
+
+export interface ApprovalCardBinding extends Item {
+  attentionId: string;
+  channelId: string;
+  chatId: string;
+  messageId?: string;
+  runId: string;
+  groupOrigin: boolean;
+  ownerOnly?: boolean;
+}
+
+export interface ChannelDriverFactoryOptions {
+  mediaCacheRoot?: string;
+  weixinFetchImpl?: IlinkFetchLike;
+  weixinQrPollTimeoutMs?: number;
+  weixinPollTimeoutMs?: number;
+  weixinMediaTimeoutMs?: number;
+  weixinChunkPaceMs?: number;
+  weixinIdlePollDelayMs?: number;
+  weixinRenderQrDataUrl?: (url: string) => Promise<string>;
+}
+
+export const SUPPORTED_CHANNEL_PLATFORMS = new Set<ChannelPlatform>([
+  'feishu',
+  'telegram',
+  'slack',
+  'discord',
+  'dingtalk',
+  'wecom',
+  'weixin',
+]);
+
+const MAX_QUOTE_PROMPT_CHARS = 500;
+
+export function parseChannelStringList(value: unknown, field: string): string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > 100) throw new HostError('INVALID_FIELD', { field });
+  const out: string[] = [];
+  for (const item of value) {
+    if (typeof item !== 'string') throw new HostError('INVALID_FIELD', { field });
+    const trimmed = item.trim();
+    if (trimmed && trimmed.length <= 160 && !out.includes(trimmed)) out.push(trimmed);
+  }
+  return out;
+}
+
+export function parseChannelGroupOverrides(value: unknown): Record<string, string> {
+  if (value === undefined) return {};
+  const raw = object(value, 'groupBotOverrides');
+  const out: Record<string, string> = {};
+  for (const [chatId, botId] of Object.entries(raw)) {
+    if (typeof botId !== 'string' || !chatId.trim() || !botId.trim()) continue;
+    out[chatId.trim()] = botId.trim();
+  }
+  return out;
+}
+
+export function formatQuotedChannelPrompt(message: InboundChannelMessage): string {
+  if (!message.quote) return message.text;
+  const quotedBody = message.quote.text?.trim();
+  const clipped = quotedBody ? Array.from(quotedBody).slice(0, MAX_QUOTE_PROMPT_CHARS).join('') : '';
+  const header = message.quote.title ? `[Quoted message · ${message.quote.title}]` : '[Quoted message]';
+  const body = clipped || '(Earlier message content unavailable)';
+  return `${header}\n${body}\n[/Quoted message]\n\n${message.text}`;
+}
+
+export function buildDefaultChannelDriver(
+  channel: ChannelRecord,
+  weixinRuntimeStore: WeixinRuntimeStore,
+  weixinMediaCache: WeixinMediaCache,
+  options: ChannelDriverFactoryOptions | undefined,
+  onWeixinDeliveryError: (channelId: string, errorCode?: string) => void,
+): ChannelDriver {
+  switch (channel.platform) {
+    case 'feishu':
+      return new FeishuChannelDriver(channel.id);
+    case 'telegram':
+      return new TelegramChannelDriver(channel.id);
+    case 'slack':
+      return new SlackChannelDriver(channel.id);
+    case 'discord':
+      return new DiscordChannelDriver(channel.id);
+    case 'dingtalk':
+      return new DingTalkChannelDriver(channel.id);
+    case 'wecom':
+      return new WeComChannelDriver(channel.id);
+    case 'weixin':
+      return new WeixinChannelDriver(channel.id, {
+        runtimeStore: weixinRuntimeStore,
+        mediaCache: weixinMediaCache,
+        fetchImpl: options?.weixinFetchImpl,
+        pollTimeoutMs: options?.weixinPollTimeoutMs,
+        mediaTransferTimeoutMs: options?.weixinMediaTimeoutMs,
+        chunkPaceMs: options?.weixinChunkPaceMs,
+        idlePollDelayMs: options?.weixinIdlePollDelayMs,
+        onDeliveryError: (errorCode) => onWeixinDeliveryError(channel.id, errorCode),
+      });
+  }
+}

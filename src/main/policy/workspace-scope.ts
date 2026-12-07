@@ -1,7 +1,13 @@
 import { realpathSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { HostError, type Item, type Run, type Store } from '../../shared/host';
-import { isExternalGroupChannel, isNonOwnerRun, isTrustedOwnerBypass } from './trusted-policy';
+import {
+  isExternalGroupChannel,
+  isNativeGroupChatRun,
+  isNonOwnerChannelOrigin,
+  isNonOwnerRun,
+  isTrustedOwnerBypass,
+} from './trusted-policy';
 
 export interface WorkspacePrincipalPolicy {
   readonly id?: string;
@@ -86,6 +92,12 @@ export function resolveExecutorWorkspace(
     typeof entity?.workspacePath === 'string' && entity.workspacePath.trim() ? entity.workspacePath : undefined;
   const isNonOwner = isNonOwnerRun(run, principalPolicy);
 
+  // Fail-closed: non-owner external IM turns (DM guests and group members) never inherit
+  // the bound host workspace for zero-approval reads or writes.
+  if (isNonOwnerChannelOrigin(run.request.origin)) {
+    return { workspacePath: undefined, policy: 'ask', allowWorkspaceWrite: false };
+  }
+
   if (isNonOwner) {
     const botGrantMode = principalPolicy?.bots?.grants?.[run.request.executor.id] ?? principalPolicy?.bots?.defaultMode;
     const dedicatedDefaultSandbox =
@@ -120,11 +132,13 @@ export function hasWorkspaceReadAccess(
   runReadFilePaths: readonly string[] = [],
   principalPolicy?: WorkspacePrincipalPolicy,
 ): boolean {
+  if (isNonOwnerChannelOrigin(run.request.origin)) return false;
   if (hasReadGrant || runDirs.length > 0 || runReadFilePaths.length > 0) return true;
   if (
     isTrustedOwnerBypass(ws.policy, {
       isGroupChannel: isExternalGroupChannel(run),
       nonOwnerRun: isNonOwnerRun(run, principalPolicy),
+      isNativeGroupChat: isNativeGroupChatRun(run),
     })
   ) {
     return true;

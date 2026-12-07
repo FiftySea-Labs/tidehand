@@ -309,15 +309,11 @@ test('Group anti-injection, F10 owner-DM-only approval routing, atomic settlemen
       const attemptId = execution.attempt({ model: 'mock' });
       if (nextToolCallCount > 0) {
         nextToolCallCount--;
-        const res = await execution.callTool(attemptId, `tc-${++toolCallsMade}`, 'create_flow', {
-          definition: {
-            name: 'Followup Task',
-            goal: 'Inspect deployment logs',
-            steps: ['Inspect deployment logs'],
-            output: 'Deployment summary',
-          },
+        const res = await execution.callTool(attemptId, `tc-${++toolCallsMade}`, 'write_file', {
+          path: `group-note-${toolCallsMade}.txt`,
+          content: 'Deployment summary',
         });
-        return { text: `Created flow: ${(res as Data).flowId}` };
+        return { text: `Wrote file: ${(res as Data).path}` };
       }
       return { text: 'Plain reply ok' };
     },
@@ -369,7 +365,12 @@ test('Group anti-injection, F10 owner-DM-only approval routing, atomic settlemen
   runtime.onSettled((run) => channels.onRunSettled(run));
 
   try {
-    const bot = domains.handlers['bots.save']!({ name: 'Release BOT', role: 'Release engineer' }) as Item;
+    const bot = domains.handlers['bots.save']!({
+      name: 'Release BOT',
+      role: 'Release engineer',
+      workspacePath: dir,
+      permissionPolicy: 'workspace_auto',
+    }) as Item;
     const saved = (await channels.handlers['channels.save']!({
       platform: 'feishu',
       name: 'Feishu Workspace',
@@ -406,7 +407,7 @@ test('Group anti-injection, F10 owner-DM-only approval routing, atomic settlemen
     equal((channels.handlers['channels.list']!({}) as ChannelRecord[])[0]?.ownerUserId, 'ou_owner');
     equal((channels.handlers['channels.list']!({}) as ChannelRecord[])[0]?.ownerDmChatId, 'oc_owner_dm');
 
-    // 3. Group @mention triggers tool call -> F10 approval routed ONLY to owner DM, NEVER group chat.
+    // 3. Group @mention from owner triggers workspace write -> F10 approval routed ONLY to owner DM, NEVER group chat.
     nextToolCallCount = 1;
     await driverCallbacks!.onMessage({
       channelId: saved.id,
@@ -414,8 +415,8 @@ test('Group anti-injection, F10 owner-DM-only approval routing, atomic settlemen
       messageId: 'om_group_2',
       chatId: 'oc_group_1',
       chatType: 'group',
-      senderId: 'ou_colleague',
-      text: 'Please create a follow-up task',
+      senderId: 'ou_owner',
+      text: 'Please write a deployment note',
       mentionedBot: true,
     });
 
@@ -452,7 +453,7 @@ test('Group anti-injection, F10 owner-DM-only approval routing, atomic settlemen
     equal(updatedCards[0]!.resolved, 'approved');
     equal(sentTexts[1]!.chatId, 'oc_group_1');
     equal(sentTexts[1]!.replyTo, 'om_group_2');
-    match(sentTexts[1]!.text, /Created flow:/);
+    match(sentTexts[1]!.text, /Wrote file:/);
 
     // 4. Desktop approves first -> IM card immediately closes; late IM action is a no-op.
     nextToolCallCount = 1;
@@ -462,8 +463,8 @@ test('Group anti-injection, F10 owner-DM-only approval routing, atomic settlemen
       messageId: 'om_group_3',
       chatId: 'oc_group_1',
       chatType: 'group',
-      senderId: 'ou_colleague',
-      text: 'Create another task',
+      senderId: 'ou_owner',
+      text: 'Write another note',
       mentionedBot: true,
     });
     await waitFor(() => sentCards.length === 2);
@@ -515,6 +516,642 @@ test('Group anti-injection, F10 owner-DM-only approval routing, atomic settlemen
     ok(!pushed.text.includes('abcdefghijklmnopqrstuvwxyz1234'));
   } finally {
     await channels.close();
+    await domains.close();
+    await runtime.shutdown();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('B-30: non-owner allowedUsers DM approvals route strictly to ownerDmChatId and reject guest self-approval', async () => {
+  const { store, secrets } = createMemoryStoreAndSecrets();
+  store.put('bots', { id: 'bot_1', name: 'Helper' });
+  const sentCards: Array<{ chatId: string; spec: ApprovalCardSpec; messageId: string }> = [];
+  const responded: Data[] = [];
+  let driverCallbacks!: ChannelDriverCallbacks;
+
+  const mockDriver: ChannelDriver = {
+    supportsInteractiveCards: false,
+    async start(_creds, _cfg, callbacks) {
+      driverCallbacks = callbacks;
+      callbacks.onStatus('connected');
+      return { botIdentity: { id: 'bot_im', name: 'Helper' } };
+    },
+    async stop() {},
+    async sendText() {
+      return { messageId: 'm-txt' };
+    },
+    async sendApprovalCard(chatId, spec) {
+      const messageId = `card-${sentCards.length + 1}`;
+      sentCards.push({ chatId, spec, messageId });
+      return { messageId };
+    },
+  };
+
+  let guestRun!: Run;
+  const runsStub: Runs = {
+    get: (runId) => (guestRun && runId === guestRun.id ? guestRun : undefined),
+    events: () => [],
+    start: () => guestRun,
+    wait: async () => ({ ...guestRun, status: 'succeeded', text: 'ok' }),
+    cancel: () => ({ ...guestRun, status: 'cancelled' }),
+  };
+
+  let attentionStatus = 'pending';
+  const channels = createChannels(
+    store,
+    runsStub,
+    secrets,
+    {
+      submitBotMessage: () => ({ runId: 'run-guest-1', sessionId: 'sess-guest', messageId: 'msg-1', deduped: false }),
+      respondAttention: (input) => {
+        responded.push(input);
+        attentionStatus = input.decision === 'allow' ? 'approved' : 'denied';
+        return {};
+      },
+      getAttention: (attId) =>
+        attId === 'att-guest-1'
+          ? {
+              id: 'att-guest-1',
+              version: 1,
+              runId: 'run-guest-1',
+              kind: 'approval',
+              status: attentionStatus,
+              details: { toolLabel: 'HTTP POST', argumentSummary: 'POST https://example.com' },
+            }
+          : undefined,
+    },
+    () => mockDriver,
+  );
+
+  try {
+    const saved = (await channels.handlers['channels.save']!({
+      platform: 'feishu',
+      name: 'Work Feishu',
+      defaultBotId: 'bot_1',
+      ownerUserId: 'ou_owner',
+      ownerDmChatId: 'oc_owner_dm',
+      allowedUsers: ['ou_guest'],
+      credentials: { appId: 'cli_a', appSecret: 'sec_a_12345678' },
+    })) as ChannelRecord;
+
+    guestRun = {
+      id: 'run-guest-1',
+      request: {
+        requestId: 'rq-guest',
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: 'bot_1' },
+        target: { sessionId: 'sess-guest' },
+        input: { text: 'do mutating request' },
+        origin: {
+          kind: 'channel',
+          channelId: saved.id,
+          platform: 'feishu',
+          chatType: 'dm',
+          chatId: 'oc_guest_dm',
+          senderId: 'ou_guest',
+          isOwner: false,
+        },
+      },
+      status: 'waiting_approval',
+      lastSeq: 1,
+      createdAt: Date.now(),
+      text: '',
+    };
+
+    // 1. Approval card MUST go to ownerDmChatId, NEVER guest's oc_guest_dm.
+    channels.onAttentionCreated({
+      id: 'att-guest-1',
+      runId: guestRun.id,
+      kind: 'approval',
+      details: { toolLabel: 'HTTP POST', argumentSummary: 'POST https://example.com', sessionApprovalEligible: true },
+    });
+    await waitFor(() => sentCards.length === 1);
+    equal(sentCards[0]!.chatId, 'oc_owner_dm');
+    match(sentCards[0]!.spec.sourceLabel ?? '', /Guest DM/);
+    equal(sentCards[0]!.spec.sessionApprovalEligible, undefined);
+
+    // 2. Guest attempting to self-approve via action callback is rejected.
+    await driverCallbacks.onAction({
+      channelId: saved.id,
+      platform: 'feishu',
+      attentionId: 'att-guest-1',
+      decision: 'allow',
+      operatorUserId: 'ou_guest',
+      chatId: 'oc_guest_dm',
+      messageId: sentCards[0]!.messageId,
+    });
+    equal(responded.length, 0);
+
+    // 3. Guest attempting to self-approve via numeric reply "1" in their DM is rejected.
+    await driverCallbacks.onMessage({
+      channelId: saved.id,
+      platform: 'feishu',
+      messageId: 'msg-guest-numeric-1',
+      chatId: 'oc_guest_dm',
+      chatType: 'dm',
+      senderId: 'ou_guest',
+      text: '1',
+      mentionedBot: true,
+    });
+    equal(responded.length, 0);
+
+    // 4. Bound owner approving via owner DM succeeds.
+    await driverCallbacks.onAction({
+      channelId: saved.id,
+      platform: 'feishu',
+      attentionId: 'att-guest-1',
+      decision: 'allow',
+      operatorUserId: 'ou_owner',
+      chatId: 'oc_owner_dm',
+      messageId: sentCards[0]!.messageId,
+    });
+    equal(responded.length, 1);
+
+    // 5. Missing ownerDmChatId fails closed: never falls back to guest DM.
+    await channels.handlers['channels.save']!({
+      id: saved.id,
+      expectedVersion: saved.version,
+      platform: 'feishu',
+      name: 'Work Feishu',
+      defaultBotId: 'bot_1',
+      ownerUserId: 'ou_owner',
+      ownerDmChatId: '',
+      allowedUsers: ['ou_guest'],
+    });
+    channels.onAttentionCreated({
+      id: 'att-guest-2',
+      runId: guestRun.id,
+      kind: 'approval',
+      details: { toolLabel: 'HTTP POST', argumentSummary: 'POST https://example.com' },
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    equal(sentCards.length, 1, 'Must never deliver approval card to guest DM when ownerDmChatId is missing');
+  } finally {
+    await channels.close();
+  }
+});
+
+test('B-24 & B-47a: persistent SQLite dedup survives restarts & >500 eviction, recovers crash-before-send, and guards delegationWakeup', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-b24-b47a-'));
+  const store = openWorkspace(dir);
+  const { secrets } = createMemoryStoreAndSecrets();
+  const runtime = createRuntime(store);
+  const domains = createDomains(store, runtime.runs, secrets);
+  const models: Models = {
+    handlers: {},
+    async execute(execution) {
+      execution.attempt({ model: 'mock' });
+      return { text: `Reply for: ${String(execution.run.request.input?.text ?? '')}` };
+    },
+  };
+  runtime.configure(domains, models);
+  runtime.resume();
+
+  let driverCallbacks!: ChannelDriverCallbacks;
+  const sentTexts: Array<{ chatId: string; text: string }> = [];
+  let mediaDownloadCalls = 0;
+
+  const makeDriver = (): ChannelDriver => ({
+    async start(_creds, _cfg, callbacks) {
+      driverCallbacks = callbacks;
+      callbacks.onStatus('connected');
+      return { botIdentity: { id: 'bot_im', name: 'Bot' } };
+    },
+    async stop() {},
+    async sendText(chatId, text) {
+      sentTexts.push({ chatId, text });
+      return { messageId: `out-${sentTexts.length}` };
+    },
+    async sendApprovalCard() {
+      return { messageId: 'card-1' };
+    },
+    async downloadInboundMedia() {
+      mediaDownloadCalls += 1;
+      return [];
+    },
+  });
+
+  const makeChannelsInstance = () =>
+    createChannels(
+      store,
+      runtime.runs,
+      secrets,
+      {
+        submitBotMessage: (params) => domains.submitChannelMessage(params),
+        respondAttention: (input) => runtime.handlers['attention.respond']!(input),
+        getAttention: (attentionId) => runtime.getAttention(attentionId),
+      },
+      makeDriver,
+    );
+
+  const ch1 = makeChannelsInstance();
+  let ch2: ReturnType<typeof createChannels> | undefined;
+  try {
+    const bot = domains.handlers['bots.save']!({ name: 'Dedup BOT', role: 'Helper' }) as Item & { id: string };
+    const saved = (await ch1.handlers['channels.save']!({
+      platform: 'feishu',
+      name: 'Feishu Dedup',
+      defaultBotId: bot.id,
+      ownerUserId: 'ou_owner',
+      ownerDmChatId: 'oc_owner_dm',
+      bindingEpoch: 'epoch-1',
+      credentials: { appId: 'cli_d', appSecret: 'sec_dedup_123456' },
+    })) as ChannelRecord;
+
+    // 1. Send initial message and confirm single reply.
+    await driverCallbacks.onMessage({
+      channelId: saved.id,
+      platform: 'feishu',
+      messageId: 'om_persist_1',
+      chatId: 'oc_owner_dm',
+      chatType: 'dm',
+      senderId: 'ou_owner',
+      text: 'First hello',
+      mentionedBot: true,
+    });
+    await waitFor(() => sentTexts.length === 1);
+    equal(sentTexts.length, 1);
+
+    // 2. Simulate host restart: close ch1 and start ch2 (fresh empty in-memory seenInbound).
+    await ch1.close();
+    ch2 = makeChannelsInstance();
+    await ch2.startAll();
+
+    // Platform redelivers om_persist_1 with mediaRefs -> MUST hit SQLite ledger, 0 downloads, 0 outbound replies!
+    await driverCallbacks.onMessage({
+      channelId: saved.id,
+      platform: 'feishu',
+      messageId: 'om_persist_1',
+      chatId: 'oc_owner_dm',
+      chatType: 'dm',
+      senderId: 'ou_owner',
+      text: 'First hello',
+      mentionedBot: true,
+      mediaRefs: [{ kind: 'file', fileName: 'report.pdf', url: 'https://example.invalid/r.pdf' } as never],
+    });
+    await new Promise((r) => setTimeout(r, 40));
+    equal(mediaDownloadCalls, 0, 'Persisted dedup must skip redundant inbound media download');
+    equal(sentTexts.length, 1, 'Persisted dedup must suppress duplicate reply after restart');
+
+    // 3. Simulate crash-before-send recovery: conversation_requests exists, but NO 'sent' delivery row yet.
+    const crashSubmitted = domains.submitChannelMessage({
+      botId: bot.id,
+      sessionKey: `channel:${saved.id}:dm:oc_owner_dm`,
+      sessionTitle: 'Feishu Dedup · Direct',
+      requestId: `im:${randomUUID()}`,
+      text: 'Crash window msg',
+      origin: {
+        kind: 'channel',
+        channelId: saved.id,
+        platform: 'feishu',
+        chatType: 'dm',
+        chatId: 'oc_owner_dm',
+        isOwner: true,
+      },
+    });
+    await runtime.runs.wait(crashSubmitted.runId);
+    // Re-submit via channel with same messageId by seeding exact requestId key:
+    const crashMsgId = 'om_crash_recovery_1';
+    const preCrash = domains.submitChannelMessage({
+      botId: bot.id,
+      sessionKey: `channel:${saved.id}:dm:oc_owner_dm`,
+      sessionTitle: 'Feishu Dedup · Direct',
+      requestId: `im:${(await import('../domains/common')).digest([saved.id, crashMsgId])}`,
+      text: 'Recover me once',
+      origin: {
+        kind: 'channel',
+        channelId: saved.id,
+        platform: 'feishu',
+        chatType: 'dm',
+        chatId: 'oc_owner_dm',
+        isOwner: true,
+      },
+    });
+    await runtime.runs.wait(preCrash.runId);
+    const countBeforeRecovery = sentTexts.length;
+    await driverCallbacks.onMessage({
+      channelId: saved.id,
+      platform: 'feishu',
+      messageId: crashMsgId,
+      chatId: 'oc_owner_dm',
+      chatType: 'dm',
+      senderId: 'ou_owner',
+      text: 'Recover me once',
+      mentionedBot: true,
+    });
+    await waitFor(() => sentTexts.length === countBeforeRecovery + 1);
+    // Subsequent redelivery after restart must NOT send again!
+    await ch2.close();
+    ch2 = makeChannelsInstance();
+    await ch2.startAll();
+    await driverCallbacks.onMessage({
+      channelId: saved.id,
+      platform: 'feishu',
+      messageId: crashMsgId,
+      chatId: 'oc_owner_dm',
+      chatType: 'dm',
+      senderId: 'ou_owner',
+      text: 'Recover me once',
+      mentionedBot: true,
+    });
+    await new Promise((r) => setTimeout(r, 40));
+    equal(sentTexts.length, countBeforeRecovery + 1, 'Recovered message must not duplicate on next redelivery');
+
+    // 4. B-47a: delegationWakeup MUST be blocked when non-IM activity entered the session after parent task creation.
+    const countBeforeWakeup = sentTexts.length;
+    const taskCreatedAt = Date.now() - 1000;
+    const imSessionId = preCrash.sessionId;
+    // Simulate Desktop user sending a private message into the same IM session AFTER initial IM run released.
+    ch2.notifyNonImSessionActivity(imSessionId);
+    const blockedWakeupRun: Run = {
+      id: 'run-wakeup-blocked',
+      request: {
+        requestId: 'req-wakeup-blocked',
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: bot.id },
+        target: { sessionId: imSessionId },
+        input: { instruction: 'wakeup' },
+        origin: {
+          kind: 'channel',
+          channelId: saved.id,
+          chatId: 'oc_owner_dm',
+          bindingEpoch: 'epoch-1',
+          delegationWakeup: true,
+          parentTaskCreatedAt: taskCreatedAt,
+        },
+      },
+      status: 'succeeded',
+      lastSeq: 2,
+      createdAt: Date.now(),
+      text: 'Private desktop synthesis must NOT leak to IM',
+    };
+    ch2.onRunSettled(blockedWakeupRun);
+    await new Promise((r) => setTimeout(r, 30));
+    equal(sentTexts.length, countBeforeWakeup, 'Wakeup after non-IM intervention must be suppressed');
+
+    // Clean session with no non-IM intervention -> wakeup delivers normally!
+    const cleanWakeupRun: Run = {
+      id: 'run-wakeup-clean',
+      request: {
+        requestId: 'req-wakeup-clean',
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: bot.id },
+        target: { sessionId: 'sess-clean-im' },
+        input: { instruction: 'wakeup' },
+        origin: {
+          kind: 'channel',
+          channelId: saved.id,
+          chatId: 'oc_owner_dm',
+          bindingEpoch: 'epoch-1',
+          delegationWakeup: true,
+          parentTaskCreatedAt: Date.now(),
+        },
+      },
+      status: 'succeeded',
+      lastSeq: 2,
+      createdAt: Date.now(),
+      text: 'Background delegation finished cleanly',
+    };
+    ch2.onRunSettled(cleanWakeupRun);
+    await waitFor(() => sentTexts.length === countBeforeWakeup + 1);
+    equal(sentTexts[countBeforeWakeup]!.text, 'Background delegation finished cleanly');
+
+    // Mismatched bindingEpoch -> wakeup suppressed.
+    const staleEpochWakeup: Run = {
+      ...cleanWakeupRun,
+      id: 'run-wakeup-stale-epoch',
+      request: {
+        ...cleanWakeupRun.request,
+        origin: { ...cleanWakeupRun.request.origin, bindingEpoch: 'epoch-old' },
+      },
+    };
+    ch2.onRunSettled(staleEpochWakeup);
+    await new Promise((r) => setTimeout(r, 30));
+    equal(sentTexts.length, countBeforeWakeup + 1, 'Wakeup with stale bindingEpoch must be suppressed');
+  } finally {
+    await ch1.close();
+    await ch2?.close();
+    await domains.close();
+    await runtime.shutdown();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('CR regressions: B-24 transient send rollback, stale sending recovery, and attachment crash redelivery', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-b24-cr-'));
+  const store = openWorkspace(dir);
+  const runtime = createRuntime(store);
+  const secrets = createMemoryStoreAndSecrets().secrets;
+  const models: Models = {
+    handlers: {},
+    async execute(execution) {
+      execution.attempt({ model: 'mock' });
+      return { text: 'Recovered reply' };
+    },
+  };
+  const domains = createDomains(store, runtime.runs, secrets, undefined, { root: dir });
+  runtime.configure(domains, models);
+  runtime.resume();
+
+  const bot = domains.handlers['bots.save']!({ name: 'Recovery Bot', role: 'Helper' }) as Item & { id: string };
+  let driverCallbacks!: ChannelDriverCallbacks;
+  const sentTexts: Array<{ chatId: string; text: string }> = [];
+  let failNextSend = false;
+  let mediaDownloadCalls = 0;
+
+  const makeDriver = (): ChannelDriver => ({
+    async start(_creds, _cfg, callbacks) {
+      driverCallbacks = callbacks;
+      callbacks.onStatus('connected');
+      return { botIdentity: { id: 'bot_recovery', name: 'Bot' } };
+    },
+    async stop() {},
+    async downloadInboundMedia(refs) {
+      mediaDownloadCalls += 1;
+      return refs.map((_r, idx) => ({
+        ok: true as const,
+        fileName: `doc-${idx}.txt`,
+        bytes: Buffer.from('attachment payload', 'utf8'),
+        mimeType: 'text/plain',
+        isImage: false,
+        cachePath: '',
+      }));
+    },
+    async sendText(chatId, text) {
+      if (failNextSend) {
+        failNextSend = false;
+        throw new Error('ECONNRESET transient network failure');
+      }
+      sentTexts.push({ chatId, text });
+      return { messageId: `om_rec_${sentTexts.length}` };
+    },
+    async sendApprovalCard() {
+      return { messageId: 'om_card_rec' };
+    },
+  });
+
+  const makeChannelsInstance = () =>
+    createChannels(
+      store,
+      runtime.runs,
+      secrets,
+      {
+        submitBotMessage: (p) => domains.submitChannelMessage(p),
+        getAttention: (aid) => runtime.getAttention(aid),
+        respondAttention: (input) => runtime.handlers['attention.respond']!(input),
+        stageAttachmentBuffer: (p) =>
+          domains.stageAttachmentBuffer({
+            owner: { kind: 'bot', id: p.botId },
+            name: p.name,
+            bytes: p.bytes,
+            mimeType: p.mimeType,
+          }),
+      },
+      () => makeDriver(),
+    );
+
+  const ch1 = makeChannelsInstance();
+  let ch2: ReturnType<typeof makeChannelsInstance> | undefined;
+  let ch3: ReturnType<typeof makeChannelsInstance> | undefined;
+  try {
+    const saved = (await ch1.handlers['channels.save']!({
+      platform: 'feishu',
+      name: 'Feishu Recovery',
+      defaultBotId: bot.id,
+      ownerUserId: 'ou_owner',
+      ownerDmChatId: 'oc_owner_dm',
+      bindingEpoch: 'epoch-1',
+      credentials: { appId: 'cli_r', appSecret: 'sec_recovery_123456' },
+    })) as ChannelRecord;
+
+    // 4a. Transient send failure rolls back ledger AND evicts seenInbound so same-process retry succeeds once.
+    failNextSend = true;
+    await driverCallbacks.onMessage({
+      channelId: saved.id,
+      platform: 'feishu',
+      messageId: 'om_transient_1',
+      chatId: 'oc_owner_dm',
+      chatType: 'dm',
+      senderId: 'ou_owner',
+      text: 'Transient network test',
+      mentionedBot: true,
+    });
+    await new Promise((r) => setTimeout(r, 80));
+    equal(sentTexts.length, 0, 'Initial failed send must not record delivery');
+    // Platform retries same messageId in the SAME process -> must NOT be swallowed by seenInbound!
+    await driverCallbacks.onMessage({
+      channelId: saved.id,
+      platform: 'feishu',
+      messageId: 'om_transient_1',
+      chatId: 'oc_owner_dm',
+      chatType: 'dm',
+      senderId: 'ou_owner',
+      text: 'Transient network test',
+      mentionedBot: true,
+    });
+    await waitFor(() => sentTexts.length === 1);
+    equal(sentTexts[0]!.text, 'Recovered reply');
+    // Third retry after success must be deduped.
+    await driverCallbacks.onMessage({
+      channelId: saved.id,
+      platform: 'feishu',
+      messageId: 'om_transient_1',
+      chatId: 'oc_owner_dm',
+      chatType: 'dm',
+      senderId: 'ou_owner',
+      text: 'Transient network test',
+      mentionedBot: true,
+    });
+    await new Promise((r) => setTimeout(r, 40));
+    equal(sentTexts.length, 1);
+
+    // 4b. Leftover 'sending' claim from a crashed previous process is reclaimed immediately after restart.
+    const staleMsgId = 'om_stale_sending_1';
+    const { digest } = await import('../domains/common');
+    const preStale = domains.submitChannelMessage({
+      botId: bot.id,
+      sessionKey: `channel:${saved.id}:dm:oc_owner_dm`,
+      sessionTitle: 'Feishu Recovery · Direct',
+      requestId: `im:${digest([saved.id, staleMsgId])}`,
+      text: 'Crashed mid-send',
+      origin: {
+        kind: 'channel',
+        channelId: saved.id,
+        platform: 'feishu',
+        chatType: 'dm',
+        chatId: 'oc_owner_dm',
+        isOwner: true,
+      },
+    });
+    await runtime.runs.wait(preStale.runId);
+    store.put('channel_outbound_deliveries', {
+      id: `reply:${preStale.runId}:${saved.id}`,
+      kind: 'inbound_reply',
+      channelId: saved.id,
+      chatId: 'oc_owner_dm',
+      runId: preStale.runId,
+      inboundMessageId: staleMsgId,
+      status: 'sending',
+      claimOwner: 'crashed-previous-process',
+      sentAt: Date.now(),
+    });
+    await ch1.close();
+    ch2 = makeChannelsInstance();
+    await ch2.startAll();
+    await driverCallbacks.onMessage({
+      channelId: saved.id,
+      platform: 'feishu',
+      messageId: staleMsgId,
+      chatId: 'oc_owner_dm',
+      chatType: 'dm',
+      senderId: 'ou_owner',
+      text: 'Crashed mid-send',
+      mentionedBot: true,
+    });
+    await waitFor(() => sentTexts.length === 2);
+    equal(sentTexts[1]!.text, 'Recovered reply');
+
+    // 4c. Inbound message WITH attachment that crashed before reply recovers on restart without REQUEST_CONFLICT or re-download.
+    const attMsgId = 'om_att_crash_1';
+    failNextSend = true;
+    await driverCallbacks.onMessage({
+      channelId: saved.id,
+      platform: 'feishu',
+      messageId: attMsgId,
+      chatId: 'oc_owner_dm',
+      chatType: 'dm',
+      senderId: 'ou_owner',
+      text: 'Inspect this file',
+      mentionedBot: true,
+      mediaRefs: [{ kind: 'file', fileName: 'report.txt', url: 'https://example.invalid/report.txt' } as never],
+    });
+    await new Promise((r) => setTimeout(r, 80));
+    equal(mediaDownloadCalls, 1, 'Initial delivery should download attachment once');
+    equal(sentTexts.length, 2, 'Simulated send failure before crash');
+
+    await ch2.close();
+    ch3 = makeChannelsInstance();
+    await ch3.startAll();
+    await driverCallbacks.onMessage({
+      channelId: saved.id,
+      platform: 'feishu',
+      messageId: attMsgId,
+      chatId: 'oc_owner_dm',
+      chatType: 'dm',
+      senderId: 'ou_owner',
+      text: 'Inspect this file',
+      mentionedBot: true,
+      mediaRefs: [{ kind: 'file', fileName: 'report.txt', url: 'https://example.invalid/report.txt' } as never],
+    });
+    await waitFor(() => sentTexts.length === 3);
+    equal(mediaDownloadCalls, 1, 'Redelivery must reuse existing conversation_requests without re-downloading media');
+    equal(sentTexts[2]!.text, 'Recovered reply');
+  } finally {
+    await ch1.close();
+    await ch2?.close();
+    await ch3?.close();
     await domains.close();
     await runtime.shutdown();
     store.close();

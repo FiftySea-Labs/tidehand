@@ -13,6 +13,8 @@ import {
 } from '../../shared/host';
 import { terminal, type Runtime } from '../runtime/runs';
 import { evaluatePreRunGuard, normalizePreRunGuard, type FlowPreRunGuard } from '../domains/flow-guard';
+import { extractPreservedParentOrigin } from '../policy/trusted-policy';
+import { OWNER_PRINCIPAL_ID } from '../remote/acl';
 import { nextPoint, readTiming, type TimePoint, type Timing } from './calendar';
 
 type Rule = Item &
@@ -164,15 +166,24 @@ export function createScheduler(store: Store, runtime: Runtime, domains: Domains
     occurrence?: Occurrence,
     readOnlyCatchUp = false,
     preRunGuardFingerprint?: string,
+    callerOrigin?: Data,
   ): RunRequest {
     const targetRef: ObjectRef = { kind: rule.mode, id: rule.targetId };
     requireObject(targetRef);
     const trigger = occurrence ? 'schedule' : 'schedule_trial';
+    const preservedCallerOrigin = extractPreservedParentOrigin(callerOrigin);
+    const callerPrincipalId =
+      typeof preservedCallerOrigin.principalId === 'string' && preservedCallerOrigin.principalId.trim()
+        ? preservedCallerOrigin.principalId.trim()
+        : undefined;
+    const isNonOwnerCaller = Boolean(callerPrincipalId && callerPrincipalId !== OWNER_PRINCIPAL_ID);
     const base = {
       requestId,
       trigger,
       executor: targetRef,
       origin: {
+        ...preservedCallerOrigin,
+        // Authoritative schedule fields always take precedence over callerOrigin.
         scheduleId: rule.id,
         scheduleVersion: rule.version,
         occurrenceId: occurrence?.id,
@@ -186,13 +197,18 @@ export function createScheduler(store: Store, runtime: Runtime, domains: Domains
     } satisfies Omit<RunRequest, 'target'>;
     if (rule.mode === 'flow') return { ...base, target: { flowId: rule.targetId }, input: rule.input };
     const trimmedName = rule.name.trim();
+    const schedulePurposeRef = isNonOwnerCaller ? `${rule.id}:p:${callerPrincipalId}` : rule.id;
+    const scheduleOwnership = isNonOwnerCaller
+      ? { ownerPrincipalId: callerPrincipalId, visibility: 'private' as const }
+      : undefined;
     const sessionId =
       rule.sessionId ??
       domains.ensureSession(
         rule.targetId,
         'schedule',
-        rule.id,
+        schedulePurposeRef,
         trimmedName ? `Schedule · ${trimmedName}` : 'Schedule run',
+        scheduleOwnership,
       );
     requireSession(rule.targetId, sessionId);
     return {
@@ -392,7 +408,10 @@ export function createScheduler(store: Store, runtime: Runtime, domains: Domains
     },
     'schedules.runNow': (input) => {
       const rule = current(input);
-      return store.transaction(() => runtime.runs.start(request(rule, identifier(input.requestId))));
+      const callerOrigin = object(input.origin);
+      return store.transaction(() =>
+        runtime.runs.start(request(rule, identifier(input.requestId), undefined, false, undefined, callerOrigin)),
+      );
     },
   };
   return {

@@ -324,13 +324,13 @@ test('cua-driver serve + mcp bridge end-to-end: dynamic tools, permissions, F10 
     ok(!String(approvals[0]!.argumentSummary).includes('vault-secret-123'));
     match(String(approvals[0]!.argumentSummary), /\[REDACTED\]/);
 
-    // 5. Group IM channel forces F10 owner_dm_only approval even on read-only cua_screenshot.
+    // 5. External IM group blocks Computer Use outright (B-31 / SEC-03).
     approvals.length = 0;
     nextDecision = 'deny';
     runAction = async (callTool) => {
       await rejects(
         () => callTool('t5', 'cua_screenshot', {}),
-        (err) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
+        (err) => err instanceof HostError && err.code === 'TOOL_NOT_AVAILABLE',
       );
       return 'group blocked';
     };
@@ -343,8 +343,7 @@ test('cua-driver serve + mcp bridge end-to-end: dynamic tools, permissions, F10 
       origin: { kind: 'channel', channelId: 'c1', chatType: 'group', chatId: 'g1', senderId: 'u2', isOwner: false },
     });
     await runtime.runs.wait(r3.runId);
-    equal(approvals.length, 1);
-    equal(approvals[0]!.approvalRoute, 'owner_dm_only');
+    equal(approvals.length, 0);
 
     // 6. Disabling stops daemon and removes Unix socket cleanly.
     const { socketPath } = resolveCuaSocketPath(dir);

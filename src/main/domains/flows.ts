@@ -26,7 +26,7 @@ import {
   getGroupGrantMode,
   isOwnerPolicy,
   OWNER_PRINCIPAL_ID,
-  resolveRunPrincipalId,
+  resolveEffectiveRunPolicy,
   type RemoteAclStore,
 } from '../remote/acl';
 import { queryFlowHistory } from '../storage/indexed-queries';
@@ -1194,7 +1194,7 @@ export function createFlows(
       : undefined;
 
     const stepLines = formatFlowStepLines(activeSteps);
-    const callerPolicy = extras?.aclStore?.resolvePolicy(resolveRunPrincipalId(run));
+    const callerPolicy = resolveEffectiveRunPolicy(extras?.aclStore, run);
     const flowCapabilitySnapshot = evaluateRunCapabilities({
       store,
       run,

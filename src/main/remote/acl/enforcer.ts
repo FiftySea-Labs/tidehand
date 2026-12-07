@@ -100,7 +100,17 @@ export function createRemoteAclEnforcer(params: {
     if (!policy.flows.canToggleSchedules) return false;
     if (!isScheduleReadable(policy, rule)) return false;
     const targetId = typeof rule.targetId === 'string' ? rule.targetId : '';
-    if (rule.mode === 'bot') return isBotWritable(getBotGrantMode(policy, targetId));
+    if (rule.mode === 'bot') {
+      const botMode = getBotGrantMode(policy, targetId);
+      if (!isBotWritable(botMode)) return false;
+      if (typeof rule.sessionId === 'string' && rule.sessionId.trim()) {
+        const session = params.store.get<
+          Item & { botId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
+        >(STORE_TABLES.bot_sessions, rule.sessionId.trim());
+        if (!session || session.botId !== targetId || !canWriteSession(policy, botMode, session)) return false;
+      }
+      return true;
+    }
     if (rule.mode === 'flow') return getFlowGrantMode(policy, targetId) === 'run';
     return false;
   }

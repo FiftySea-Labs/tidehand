@@ -685,7 +685,8 @@ test('Security fixes: group workspace write forces owner_dm_only approval and ri
         platform: 'feishu',
         chatId: 'oc_group_1',
         chatType: 'group',
-        senderId: 'ou_guest',
+        senderId: 'ou_owner',
+        isOwner: true,
       },
     }) as { runId: string };
     const settledGroup = await harness.runtime.runs.wait(groupSend.runId);

@@ -7,7 +7,7 @@ import type { PrincipalAclPolicy } from '../../remote/acl';
 import { DEFAULT_FS_READ_TIMEOUT_MS, readBoundedFileAsync, withFsTimeout } from '../fs-async-guard';
 import { extractPdfText } from '../pdf-extract';
 import { parseToolArguments } from '../tool-registry';
-import { isExternalGroupChannel, isNonOwnerRun, isTrustedOwnerBypass } from '../trusted-policy';
+import { isExternalGroupChannel, isNativeGroupChatRun, isNonOwnerRun, isTrustedOwnerBypass } from '../trusted-policy';
 import { isSafeSshConfigOrPublicKeyPath, isSensitiveWorkspacePath } from '../turn-changes';
 import {
   getRunReadFilePaths,
@@ -212,9 +212,11 @@ export async function executeReadFile(
   let target: { realPath: string; matchedRoot: { root: string; label: string } };
   let isAttachmentRead = false;
   let isCodexSystemSkillRead = false;
+  const isGroupChannel = isExternalGroupChannel(execution.run);
   const trustedOwnerBypass = isTrustedOwnerBypass(ws.policy, {
-    isGroupChannel: isExternalGroupChannel(execution.run),
+    isGroupChannel,
     nonOwnerRun: nonOwner,
+    isNativeGroupChat: isNativeGroupChatRun(execution.run),
   });
   try {
     target = await resolveScopedTarget(input.path, ws, roots, execution.signal);
@@ -238,7 +240,11 @@ export async function executeReadFile(
         if (trustedTarget) {
           target = trustedTarget;
         } else {
-          const codexSkillTarget = await resolveCodexSystemSkillTarget(input.path, dataRoot, execution.signal);
+          // SEC-03: Non-owner runs and external IM group channels must never read host system skill files.
+          const codexSkillTarget =
+            !nonOwner && !isGroupChannel
+              ? await resolveCodexSystemSkillTarget(input.path, dataRoot, execution.signal)
+              : undefined;
           if (!codexSkillTarget) throw error;
           target = codexSkillTarget;
           isCodexSystemSkillRead = true;

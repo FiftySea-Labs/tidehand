@@ -20,7 +20,7 @@ import {
 import { COMPUTER_USE_GRANT_NAME, isComputerToolName, type createComputerUse } from '../integrations/computer-use';
 import { clearSessionHandoffApprovals } from '../models/dispatch';
 import { isDestructiveMcpTool } from '../policy/tool-risk';
-import { resolveRunPrincipalId, type PrincipalAclPolicy } from '../remote/acl';
+import { resolveEffectiveRunPolicy, type PrincipalAclPolicy } from '../remote/acl';
 import { canDirectApplyControlAction, createApprovalService } from '../tools/approval-service';
 import { executeControlledBrowserTool } from './tools/browser-runner';
 import { executeComputerUseTool } from './tools/computer-runner';
@@ -70,7 +70,7 @@ import {
   toolCallSchema,
 } from './tool-registry';
 import { createToolResultCache, READ_TOOL_RESULT_SPEC } from './tool-result-cache';
-import { isExternalGroupChannel, isNonOwnerRun, isTrustedOwnerBypass } from './trusted-policy';
+import { isExternalGroupChannel, isNativeGroupChatRun, isNonOwnerRun, isTrustedOwnerBypass } from './trusted-policy';
 import { executeWebFetch, WEB_FETCH_SPEC } from './web-fetch';
 import { WEB_SEARCH_SPEC } from './web-search';
 import {
@@ -132,8 +132,7 @@ export function createTools(
   }
 
   function resolveRunPolicy(run: Run): PrincipalAclPolicy | undefined {
-    if (!extras?.aclStore) return undefined;
-    return extras.aclStore.resolvePolicy(resolveRunPrincipalId(run));
+    return resolveEffectiveRunPolicy(extras?.aclStore, run);
   }
 
   function remember(key: string, outcome: Outcome) {
@@ -189,12 +188,17 @@ export function createTools(
     const principalPolicy = resolveRunPolicy(run);
     const nonOwnerRun = isNonOwnerRun(run, principalPolicy);
     const isGroupChannel = isExternalGroupChannel(run);
-    const isNativeGroupChat = run.request.trigger === 'group_message' || run.request.origin?.isGroupChat === true;
+    const isNativeGroupChat = isNativeGroupChatRun(run);
     const isReadOnlyHeartbeat = run.request.trigger === 'proactive' && run.request.origin?.readOnlyOnly === true;
-    const allowHostMcpAndCua = !nonOwnerRun || principalPolicy?.capabilities.allowHostMcpAndCua === true;
+    const allowBrowser = !nonOwnerRun || principalPolicy?.capabilities.allowHostMcpAndCua === true;
+    const allowHostMcpAndCua = !isGroupChannel && allowBrowser;
     const workspace = resolveExecutorWorkspace(store, run, principalPolicy, extras?.dataRoot);
     const permissionPolicy = workspace.policy;
-    const trustedAutoApprove = isTrustedOwnerBypass(permissionPolicy, { isGroupChannel, nonOwnerRun });
+    const trustedAutoApprove = isTrustedOwnerBypass(permissionPolicy, {
+      isGroupChannel,
+      nonOwnerRun,
+      isNativeGroupChat,
+    });
     const directApplyAllowed = canDirectApplyControlAction(run, permissionPolicy, nonOwnerRun);
     return {
       run,
@@ -363,7 +367,7 @@ export function createTools(
     // Resolve execution context ONCE per tool invocation.
     const ctx = buildExecutionContext(execution);
     const { principalPolicy: runPolicy, nonOwnerRun, allowHostMcpAndCua } = ctx;
-    const effectiveReadGrants = nonOwnerRun ? [] : grants(execution.run);
+    const effectiveReadGrants = nonOwnerRun || ctx.isGroupChannel ? [] : grants(execution.run);
 
     // Foundational read-only web access tools
     if (name === WEB_SEARCH_SPEC.name) {
@@ -446,9 +450,9 @@ export function createTools(
     }
     if (name === READ_IMAGE_SPEC.name) {
       intent();
+      const allowBrowser = !nonOwnerRun || runPolicy?.capabilities.allowHostMcpAndCua === true;
       const runHasBrowserAccess =
-        allowHostMcpAndCua &&
-        Boolean(browser?.isEnabled() && resolveRunBrowserProfile(store, execution.run, nonOwnerRun));
+        allowBrowser && Boolean(browser?.isEnabled() && resolveRunBrowserProfile(store, execution.run, nonOwnerRun));
       const allowedScreenshotPaths =
         runHasBrowserAccess && Array.isArray(execution.prepared.metadata?.browserScreenshotPaths)
           ? (execution.prepared.metadata.browserScreenshotPaths as string[])

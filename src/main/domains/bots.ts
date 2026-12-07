@@ -6,6 +6,7 @@ import { STORE_TABLES } from '../../shared/store-tables';
 import {
   HostError,
   type Data,
+  type Domains,
   type Handlers,
   type Item,
   type PreparedRun,
@@ -211,29 +212,28 @@ export function createBots(
 
   const LEGACY_SYSTEM_SESSION_TITLES = new Set(['Scheduled conversation', 'Flow conversation']);
 
-  function ensureSession(botId: string, purpose: 'schedule' | 'call', purposeRef: string, customTitle?: string) {
-    return store.transaction(() => {
+  const ensureSession: Domains['ensureSession'] = (botId, purpose, purposeRef, customTitle, ownership) =>
+    store.transaction(() => {
       active(botId);
-      const preferredTitle = customTitle?.trim().slice(0, 120);
-      const fallbackTitle = purpose === 'schedule' ? 'Schedule run' : 'Delegation';
+      const title = customTitle?.trim().slice(0, 120);
       const existing = store
         .list<Session>('bot_sessions')
-        .find((row) => row.botId === botId && row.purpose === purpose && row.purposeRef === purposeRef);
-      if (existing) {
-        const loaded = getSession(botId, existing.id, true);
-        if (preferredTitle && LEGACY_SYSTEM_SESSION_TITLES.has(loaded.title) && loaded.title !== preferredTitle) {
-          store.put<Session>('bot_sessions', {
-            ...loaded,
-            title: preferredTitle,
-            version: loaded.version + 1,
-            updatedAt: Date.now(),
-          });
-        }
-        return loaded.id;
+        .find((r) => r.botId === botId && r.purpose === purpose && r.purposeRef === purposeRef);
+      if (!existing) {
+        return createSession(
+          botId,
+          title || (purpose === 'schedule' ? 'Schedule run' : 'Delegation'),
+          purpose,
+          purposeRef,
+          ownership,
+        ).id;
       }
-      return createSession(botId, preferredTitle || fallbackTitle, purpose, purposeRef).id;
+      const loaded = getSession(botId, existing.id, true);
+      if (title && LEGACY_SYSTEM_SESSION_TITLES.has(loaded.title) && loaded.title !== title) {
+        store.put<Session>('bot_sessions', { ...loaded, title, version: loaded.version + 1, updatedAt: Date.now() });
+      }
+      return loaded.id;
     });
-  }
 
   function writeMessage(session: Session, role: Message['role'], body: string, fields: Partial<Message> = {}) {
     const completedSeq = fields.completedSeq ?? session.completedSeq;
@@ -449,7 +449,7 @@ export function createBots(
       const previous = store.get<ConversationRequest>('conversation_requests', key);
       if (previous) {
         if (previous.fingerprint !== fingerprint) throw new HostError('REQUEST_CONFLICT');
-        return { sessionId: previous.sessionId, messageId: previous.messageId, runId: previous.runId };
+        return { sessionId: previous.sessionId, messageId: previous.messageId, runId: previous.runId, deduped: true };
       }
       const boundAttachments =
         rawAttachments.length && attachments ? attachments.bindToSession(params.botId, session.id, rawAttachments) : [];
@@ -482,7 +482,7 @@ export function createBots(
       });
       const result = { sessionId: session.id, messageId, runId: run.id };
       store.put<ConversationRequest>('conversation_requests', { id: key, fingerprint, ...result });
-      return result;
+      return { ...result, deduped: false };
     });
   }
 
