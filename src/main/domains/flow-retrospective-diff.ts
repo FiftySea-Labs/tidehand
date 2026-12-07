@@ -256,8 +256,9 @@ export function validateAndBuildProposedPatch(params: {
     definitionPatch?: Data;
     ops?: FlowGraphOp[];
   };
+  dataRoot?: string;
 }): ValidatedFlowPatchResult {
-  const { store, flow, rawPatch } = params;
+  const { store, flow, rawPatch, dataRoot } = params;
   const rejectedReasons: string[] = [];
 
   // 1. Secret & credential scan on the entire raw proposal.
@@ -354,7 +355,7 @@ export function validateAndBuildProposedPatch(params: {
 
   let validated: ReturnType<typeof validateFlowDefinition>;
   try {
-    validated = validateFlowDefinition(candidate, { strictKeys: true, previous: flow });
+    validated = validateFlowDefinition(candidate, { strictKeys: true, previous: flow, dataRoot });
   } catch (err) {
     rejectedReasons.push(`VALIDATION_FAILED:${err instanceof Error ? err.message : 'unknown'}`);
     return { rejectedReasons };

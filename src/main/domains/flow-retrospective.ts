@@ -91,6 +91,7 @@ export interface FlowRetrospectiveDeps {
   store: Store;
   runs: Runs;
   flows: () => Flows;
+  dataRoot?: string;
   listMcpTools?: () => McpToolLookupItem[];
   submitToBot?: (input: Data) => { sessionId: string; messageId: string; runId: string };
   getLanguage?: () => SupportedLocale;
@@ -152,7 +153,7 @@ function clipSection(payload: unknown, budgetChars: number): { value: unknown; t
 }
 
 export function createFlowRetrospective(deps: FlowRetrospectiveDeps) {
-  const { store, runs, flows, listMcpTools, submitToBot } = deps;
+  const { store, runs, flows, dataRoot, listMcpTools, submitToBot } = deps;
   const clock = () => deps.now?.() ?? Date.now();
   const resolveLanguage = (): SupportedLocale => {
     if (deps.getLanguage) return normalizeLocale(deps.getLanguage());
@@ -958,6 +959,7 @@ export function createFlowRetrospective(deps: FlowRetrospectiveDeps) {
         store,
         flow,
         rawPatch: parsed.proposedPatch,
+        dataRoot,
       });
       validatedPatch = checked.proposedPatch;
       if (checked.rejectedReasons.length > 0) {
@@ -1048,6 +1050,7 @@ export function createFlowRetrospective(deps: FlowRetrospectiveDeps) {
           definitionPatch: suggestion.proposedPatch.definitionPatch,
           ops: suggestion.proposedPatch.ops,
         },
+        dataRoot,
       });
       if (!checked.proposedPatch || !checked.candidateDefinition) {
         throw new HostError('FLOW_SUGGESTION_PATCH_INVALID', {

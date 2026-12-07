@@ -455,6 +455,7 @@ test('Group anti-injection, F10 owner-DM-only approval routing, atomic settlemen
     const pendingAttention = runtime.getAttention(attentionId);
     equal(pendingAttention?.details.approvalRoute, 'owner_dm_only');
     equal(pendingAttention?.details.reason, 'EXTERNAL_GROUP_WORKSPACE_READ');
+    equal(pendingAttention?.details.nonBypassableOnTrustedUpgrade, true);
     equal(Boolean(pendingAttention?.details.sessionApprovalEligible), false);
 
     // Non-owner clicking Allow is rejected; attention remains pending.

@@ -493,6 +493,7 @@ export function createDomains(
     store,
     runs,
     flows: () => flows,
+    dataRoot: root,
     listMcpTools: () => mcp.listTools(),
     submitToBot: (input) => bots.submit(input),
     ...(options.now ? { now: options.now } : {}),

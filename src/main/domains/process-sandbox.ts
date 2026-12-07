@@ -38,7 +38,14 @@ const SENSITIVE_HOME_DIRS = ['.ssh', '.aws', '.gnupg', '.kube', '.claude', '.cod
 
 const SENSITIVE_HOME_FILES = ['.npmrc', '.pypirc', '.netrc', '.git-credentials', '.docker/config.json'] as const;
 
-const PROTECTED_WORKSPACE_REL_PATHS = ['.git/hooks', '.git/config', '.env'] as const;
+const PROTECTED_WORKSPACE_GIT_REL_PATHS = ['.git/hooks', '.git/config'] as const;
+
+const PROTECTED_WORKSPACE_ALWAYS_REL_PATHS = ['.env', '.npmrc'] as const;
+
+const PROTECTED_WORKSPACE_REL_PATHS = [
+  ...PROTECTED_WORKSPACE_GIT_REL_PATHS,
+  ...PROTECTED_WORKSPACE_ALWAYS_REL_PATHS,
+] as const;
 
 function unique(values: readonly string[]): string[] {
   return [...new Set(values)];
@@ -158,6 +165,14 @@ function sbplString(value: string): string {
   return JSON.stringify(value);
 }
 
+function escapeSbplRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function sbplRegex(pattern: string): string {
+  return `#"${pattern.replace(/"/g, '\\"')}"`;
+}
+
 /**
  * Generates a macOS Seatbelt (SBPL) process-confinement profile
  * hardened with credential-read denial and
@@ -180,20 +195,31 @@ export function buildMacosSeatbeltProfile(options: ProcessSandboxOptions): strin
   const writableReal = unique(writableCandidates.flatMap(expandPathVariants));
   const allowedWriteSubpaths = writableReal.map((p) => `(subpath ${sbplString(p)})`).join(' ');
 
+  const workspaceVariants = expandPathVariants(options.workspacePath);
+  // Protect `.env`, `.env.*`, and `.npmrc` unconditionally, while only protecting `.git/hooks`
+  // and `.git/config` once `.git` already exists so fresh workspaces can run `git init` cleanly.
   const protectedWorkspacePaths = unique(
-    expandPathVariants(options.workspacePath).flatMap((root) =>
-      PROTECTED_WORKSPACE_REL_PATHS.map((rel) => join(root, rel)),
-    ),
+    workspaceVariants.flatMap((root) => {
+      const always = PROTECTED_WORKSPACE_ALWAYS_REL_PATHS.map((rel) => join(root, rel));
+      const gitProtected = existsSync(join(root, '.git'))
+        ? PROTECTED_WORKSPACE_GIT_REL_PATHS.map((rel) => join(root, rel))
+        : [];
+      return [...always, ...gitProtected];
+    }),
   );
-  const deniedWriteExprs = protectedWorkspacePaths
-    .map((p) => `(literal ${sbplString(p)}) (subpath ${sbplString(p)})`)
-    .join(' ');
+  const protectedEnvDotRegexExprs = workspaceVariants.map(
+    (root) => `(regex ${sbplRegex(`^${escapeSbplRegex(root)}/\\.env\\.`)})`,
+  );
+  const deniedWriteExprs = [
+    ...protectedWorkspacePaths.map((p) => `(literal ${sbplString(p)}) (subpath ${sbplString(p)})`),
+    ...protectedEnvDotRegexExprs,
+  ].join(' ');
 
   // Prevent parent-directory rename/unlink bypass of protected subpaths (e.g. `mv .git .git_bak && mkdir .git`).
   // Only deny creation/unlink on holder folders that already exist on disk so fresh workspaces
   // without `.git` can still initialize repositories (`git init`).
   const holderFolderPaths = unique(
-    expandPathVariants(options.workspacePath).flatMap((root) =>
+    workspaceVariants.flatMap((root) =>
       PROTECTED_WORKSPACE_REL_PATHS.flatMap((rel) => holderFoldersBetween(root, join(root, rel))),
     ),
   ).filter((holder) => existsSync(holder));

@@ -444,6 +444,7 @@ export function createTools(
         destinationOverride: `Workspace Read (${req.target})`,
         riskLevel: 'high',
         sensitiveReason: 'EXTERNAL_GROUP_WORKSPACE_READ',
+        nonBypassableOnTrustedUpgrade: true,
         sessionScopeKey: undefined,
       });
     };

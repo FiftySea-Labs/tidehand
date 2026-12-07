@@ -261,13 +261,14 @@ export function createComputerUse(store: Store, profileRoot: string, options?: C
     if (base.sensitive) return base;
     const frontmost = await resolveFrontmostApp(false);
     if (!frontmost || (!frontmost.appName && !frontmost.bundleId && !frontmost.windowTitle)) {
-      // Fail closed: never trust caller-supplied `input.app` to bypass frontmost verification,
-      // and mark read-only CUA tools unverified so screenshots/AX tree require explicit approval.
+      // Fail closed: never trust caller-supplied `input.app` to bypass frontmost verification
+      // or populate `targetApp`, and mark read-only CUA tools unverified so screenshots/AX tree
+      // require explicit high-risk approval.
       return {
         readOnly: base.readOnly,
         sensitive: false,
         reason: 'FRONTMOST_APP_UNVERIFIED',
-        targetApp: base.targetApp,
+        targetApp: undefined,
         frontmostUnverified: true,
       };
     }

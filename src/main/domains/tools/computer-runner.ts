@@ -55,34 +55,35 @@ export async function executeComputerUseTool(params: {
     typeof computer.inspectToolCallAsync === 'function'
       ? await computer.inspectToolCallAsync(name, input)
       : computer.inspectToolCall(name, input);
+  const highRiskCua = inspection.sensitive || inspection.frontmostUnverified === true;
   const cuaDecision = evaluateToolApprovalPolicy({
-    approvalTier: inspection.sensitive
-      ? 'L3_destructive'
-      : inspection.frontmostUnverified
-        ? 'L2_confirm'
-        : inspection.readOnly
-          ? 'L1_policy'
-          : 'L2_confirm',
+    approvalTier: highRiskCua ? 'L3_destructive' : inspection.readOnly ? 'L1_policy' : 'L2_confirm',
     ctx,
-    destructive: inspection.sensitive,
+    destructive: highRiskCua,
     policyAllowsAuto: inspection.readOnly && !inspection.frontmostUnverified && ctx.permissionPolicy !== 'ask',
-    ...(inspection.sensitive ? { safetyFloorCategory: 'sensitive_desktop_app' as const } : {}),
+    ...(highRiskCua ? { safetyFloorCategory: 'sensitive_desktop_app' as const } : {}),
   });
   const requiresApproval = cuaDecision.requiresApproval || inspection.frontmostUnverified === true;
   if (requiresApproval) {
     const canRememberCuaApp =
-      !inspection.sensitive &&
-      !inspection.frontmostUnverified &&
-      typeof inspection.targetApp === 'string' &&
-      inspection.targetApp.trim().length > 0;
+      !highRiskCua && typeof inspection.targetApp === 'string' && inspection.targetApp.trim().length > 0;
     const cuaScopeKey = canRememberCuaApp ? `cua:app:${inspection.targetApp!.trim().toLowerCase()}` : undefined;
     await approve(execution, name, input, undefined, {
       sensitiveReason: inspection.reason ?? (inspection.frontmostUnverified ? 'FRONTMOST_APP_UNVERIFIED' : undefined),
-      redactText: inspection.sensitive,
-      destructive: inspection.sensitive,
-      riskLevel: inspection.sensitive ? 'high' : 'medium',
-      ...(inspection.sensitive ? { safetyFloorCategory: 'sensitive_desktop_app' as const } : {}),
-      destinationOverride: inspection.targetApp ? `cua-driver (${inspection.targetApp})` : 'cua-driver (macOS Desktop)',
+      redactText: highRiskCua,
+      destructive: highRiskCua,
+      riskLevel: highRiskCua ? 'high' : 'medium',
+      ...(highRiskCua
+        ? {
+            safetyFloorCategory: 'sensitive_desktop_app' as const,
+            nonBypassableOnTrustedUpgrade: true,
+          }
+        : {}),
+      destinationOverride: inspection.frontmostUnverified
+        ? 'cua-driver (Unverified frontmost app)'
+        : inspection.targetApp
+          ? `cua-driver (${inspection.targetApp})`
+          : 'cua-driver (macOS Desktop)',
       sessionScopeKey: cuaScopeKey,
       sessionScopeLabel: canRememberCuaApp ? `Desktop control (${inspection.targetApp})` : undefined,
     });

@@ -1,6 +1,6 @@
 import { equal, match, ok, rejects } from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -450,6 +450,7 @@ test('CUA frontmost probe fails closed on read-only tools, forged input.app, and
       const inspForged = await directCua.inspectToolCallAsync('cua_click', { app: 'Safari', x: 1, y: 1 });
       equal(inspForged.frontmostUnverified, true);
       equal(inspForged.reason, 'FRONTMOST_APP_UNVERIFIED');
+      equal(inspForged.targetApp, undefined);
 
       await rejects(
         () => directCua.executeTool('cua_click', { app: 'Safari', x: 1, y: 1 }),
@@ -461,6 +462,114 @@ test('CUA frontmost probe fails closed on read-only tools, forged input.app, and
     } finally {
       await directCua.close();
     }
+  } finally {
+    await runtime.shutdown();
+    await domains.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('CUA frontmostUnverified enforces high-risk safety floor, redacts text, hides spoofed app, and resists trusted upgrade auto-settle', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-cua-unverified-floor-'));
+  const dataDir = join(dir, 'data');
+  const fakeBin = join(dir, 'cua-driver');
+  mkdirSync(dataDir, { recursive: true });
+  writeFileSync(fakeBin, buildFakeCuaDriverScript(process.execPath), { mode: 0o755 });
+  chmodSync(fakeBin, 0o755);
+
+  const store = openWorkspace(dataDir);
+  const secrets = createMemorySecrets();
+  const runtime = createRuntime(store);
+  const domains = createDomains(store, runtime.runs, secrets, undefined, {
+    root: dataDir,
+    browserProfileRoot: dataDir,
+    computerOptions: {
+      overrideBinaryPath: fakeBin,
+      getFrontmostApp: async () => undefined,
+    },
+  });
+
+  let createdResolve: ((record: { id: string; version: number; details: Data }) => void) | undefined;
+  const createdPromise = new Promise<{ id: string; version: number; details: Data }>((resolve) => {
+    createdResolve = resolve;
+  });
+  runtime.onAttention({
+    onCreated(record) {
+      createdResolve?.({ id: record.id, version: record.version, details: record.details });
+    },
+  });
+
+  const models: Models = {
+    handlers: {},
+    async execute(execution) {
+      const attemptId = execution.attempt({ model: 'mock' });
+      await rejects(
+        () => execution.callTool(attemptId, 'spoof-1', 'cua_type_text', { app: 'Safari', text: 'secret' }),
+        (err) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
+      );
+      return { text: 'denied' };
+    },
+  };
+  runtime.configure(domains, models);
+  runtime.resume();
+
+  try {
+    await domains.handlers['computer.saveSettings']!({ enabled: true });
+    const askBot = domains.handlers['bots.save']!({
+      name: 'Ask CUA Bot',
+      role: 'Desktop agent',
+      permissionPolicy: 'ask',
+    }) as Item & { version: number };
+    domains.handlers['computer.bindExecutor']!({ executor: { kind: 'bot', id: askBot.id } });
+    const conv = domains.handlers['conversations.create']!({ botId: askBot.id, title: 'Unverified Floor' }) as Item;
+
+    const sent = domains.handlers['conversations.send']!({
+      botId: askBot.id,
+      sessionId: conv.id,
+      requestId: 'cua-floor-1',
+      text: 'type secret into spoofed app',
+    }) as { runId: string };
+
+    const pendingRecord = await createdPromise;
+    const d = pendingRecord.details;
+
+    // 1. Safety floor metadata, high risk, non-bypassable flag, and unverified destination (never spoofed 'Safari').
+    equal(d.reason, 'FRONTMOST_APP_UNVERIFIED');
+    equal(d.riskLevel, 'high');
+    equal(d.destructive, true);
+    equal(d.safetyFloorCategory, 'sensitive_desktop_app');
+    equal(d.nonBypassableOnTrustedUpgrade, true);
+    equal(d.destination, 'cua-driver (Unverified frontmost app)');
+    equal(Boolean(d.sessionApprovalEligible), false);
+
+    // 2. Typed secret text must be redacted in both argumentSummary and presentation.
+    ok(!String(d.argumentSummary ?? '').includes('secret'));
+    match(String(d.argumentSummary ?? ''), /\[REDACTED\]/);
+    ok(!JSON.stringify(d.presentation ?? {}).includes('secret'));
+
+    // 3. Upgrading the BOT to `trusted` and calling `settleBotApprovalsOnTrustedUpgrade` MUST NOT auto-approve it.
+    domains.handlers['bots.save']!({
+      id: askBot.id,
+      expectedVersion: askBot.version,
+      name: 'Ask CUA Bot',
+      role: 'Desktop agent',
+      permissionPolicy: 'trusted',
+    });
+    const settledCount = runtime.runs.settleBotApprovalsOnTrustedUpgrade?.(askBot.id) ?? 0;
+    equal(settledCount, 0);
+    const stillPending = runtime.getAttention(pendingRecord.id);
+    equal(stillPending?.status, 'pending');
+
+    // 4. Explicit deny terminates cleanly.
+    runtime.handlers['attention.respond']!({
+      attentionId: stillPending!.id,
+      expectedVersion: stillPending!.version,
+      requestId: `deny-${stillPending!.id}`,
+      decision: 'deny',
+    });
+    const settledRun = await runtime.runs.wait(sent.runId);
+    equal(settledRun.status, 'succeeded');
   } finally {
     await runtime.shutdown();
     await domains.close();
