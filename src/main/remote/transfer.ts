@@ -10,6 +10,8 @@ import {
   type ObjectRef,
   type Store,
 } from '../../shared/host';
+import { resolveAttachmentUploaderPrincipalId } from './acl/grants';
+import { OWNER_PRINCIPAL_ID } from './acl/types';
 
 export const MAX_REMOTE_UPLOAD_BYTES = 20 * 1024 * 1024;
 export const DEFAULT_REMOTE_CHUNK_SIZE = 256 * 1024;
@@ -130,7 +132,7 @@ export function createRemoteTransferManager(options: RemoteTransferManagerOption
     return count;
   }
 
-  function initTransfer(deviceId: string, input: Data): Record<string, unknown> {
+  function initTransfer(deviceId: string, input: Data, context?: { principalId?: string }): Record<string, unknown> {
     pruneExpired();
 
     // Download direction (M12 + Phase 1 attachment-download-v1): chunked encrypted pull for artifacts & attachments.
@@ -252,13 +254,20 @@ export function createRemoteTransferManager(options: RemoteTransferManagerOption
     const mimeType =
       typeof input.mimeType === 'string' ? input.mimeType.trim().slice(0, 120) : 'application/octet-stream';
 
-    // Instant deduplication if this owner already has an identical attachment blob.
+    // Instant deduplication only within the same uploading principal and unbound staged blobs
+    // so non-owners can neither probe nor steal another principal's attachments by SHA-256.
+    const callerPrincipalId =
+      typeof context?.principalId === 'string' && context.principalId.trim()
+        ? context.principalId.trim()
+        : OWNER_PRINCIPAL_ID;
     const existingAttachment = options.store
       .list<AttachmentMeta>('attachments')
       .find(
         (meta) =>
           meta.sha256 === sha256 &&
           meta.bytes === bytes &&
+          !meta.sessionId &&
+          resolveAttachmentUploaderPrincipalId(meta) === callerPrincipalId &&
           ((meta.owner && meta.owner.kind === owner.kind && meta.owner.id === owner.id) ||
             (owner.kind === 'bot' && meta.botId === owner.id)),
       );

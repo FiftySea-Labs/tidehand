@@ -1,9 +1,10 @@
-import type {
-  ApprovalAuthority,
-  BotGrantMode,
-  FlowGrantMode,
-  GroupGrantMode,
-  PrincipalRolePreset,
+import {
+  ACTIVE_RUN_STATUSES,
+  type ApprovalAuthority,
+  type BotGrantMode,
+  type FlowGrantMode,
+  type GroupGrantMode,
+  type PrincipalRolePreset,
 } from '@tidehand/remote-protocol';
 import type { Data, Item } from '../../../shared/host';
 
@@ -110,15 +111,7 @@ export const VALID_APPROVAL_AUTHORITIES = new Set<ApprovalAuthority>([
 ]);
 export const VALID_MEMORY_ACCESS = new Set(['full', 'dedicated_only', 'none'] as const);
 
-export const ACTIVE_RUN_STATUSES = new Set([
-  'queued',
-  'preparing',
-  'dispatching',
-  'running',
-  'waiting_input',
-  'waiting_approval',
-  'cancelling',
-]);
+export { ACTIVE_RUN_STATUSES };
 
 export function localDayKey(ts: number): string {
   const date = new Date(ts);

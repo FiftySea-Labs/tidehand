@@ -59,6 +59,53 @@ export type GroupGrantMode = 'none' | 'read_only' | 'chat_isolated' | 'chat_shar
 export type FlowGrantMode = 'none' | 'view_results' | 'run';
 export type ApprovalAuthority = 'owner_full' | 'delegate_to_owner' | 'low_risk_self_only' | 'none';
 
+/** Canonical non-terminal run lifecycle statuses shared across Host, Desktop, and Mobile. */
+export const ACTIVE_RUN_STATUS_LIST = [
+  'queued',
+  'preparing',
+  'dispatching',
+  'running',
+  'waiting_input',
+  'waiting_approval',
+  'cancelling',
+] as const;
+
+export type ActiveRunStatus = (typeof ACTIVE_RUN_STATUS_LIST)[number];
+
+/** Canonical terminal run lifecycle statuses shared across Host, Desktop, and Mobile. */
+export const TERMINAL_RUN_STATUS_LIST = ['succeeded', 'partial', 'failed', 'cancelled', 'interrupted'] as const;
+
+export type TerminalRunStatus = (typeof TERMINAL_RUN_STATUS_LIST)[number];
+
+export const ACTIVE_RUN_STATUSES: ReadonlySet<string> = new Set(ACTIVE_RUN_STATUS_LIST);
+
+export const TERMINAL_RUN_STATUSES: ReadonlySet<string> = new Set(TERMINAL_RUN_STATUS_LIST);
+
+export const ALL_RUN_STATUS_SET: ReadonlySet<string> = new Set([
+  ...ACTIVE_RUN_STATUS_LIST,
+  ...TERMINAL_RUN_STATUS_LIST,
+]);
+
+export function isActiveRunStatus(status: unknown): status is ActiveRunStatus {
+  return typeof status === 'string' && ACTIVE_RUN_STATUSES.has(status);
+}
+
+export function isTerminalRunStatus(status: unknown): status is TerminalRunStatus {
+  return typeof status === 'string' && TERMINAL_RUN_STATUSES.has(status);
+}
+
+export function isValidRunStatus(status: unknown): status is ActiveRunStatus | TerminalRunStatus {
+  return typeof status === 'string' && ALL_RUN_STATUS_SET.has(status);
+}
+
+export type SteerMode = 'native' | 'reported' | 'queue-only';
+
+export type SteerFallbackReason =
+  | 'NO_ACTIVE_TURN'
+  | 'STEER_UNSUPPORTED'
+  | 'INPUT_BOUNDARY_BUSY'
+  | 'CROSS_PRINCIPAL_ACTIVE_TURN';
+
 /**
  * Client-facing projection of the authenticated device's effective Host ACL (M18 §3.1).
  * Never contains unauthorized BOT/Flow/Group IDs; host main process remains the sole enforcer.

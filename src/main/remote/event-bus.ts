@@ -1,4 +1,5 @@
 import {
+  isValidRunStatus,
   MAX_TOPICS_PER_DEVICE,
   RemoteProtocolError,
   type EffectiveAclView,
@@ -265,23 +266,43 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
   function emitRunEvent(runId: string, seq: number, rawType: string, payload: Record<string, unknown>): void {
     const topic = `run:${runId}` as RemoteTopic;
     const isTextDelta = rawType === 'delta' || rawType === 'reasoning_delta';
-    const mappedType: string =
+    const mappedType: string | null =
       rawType === 'delta'
         ? 'run.delta'
         : rawType === 'reasoning_delta'
           ? 'run.reasoning'
-          : rawType === 'step'
+          : rawType === 'step' || rawType === 'tool_start' || rawType === 'tool_end'
             ? 'run.step'
             : rawType === 'dag_steps'
               ? 'run.dagSteps'
               : rawType === 'ui_block'
                 ? 'run.uiBlock'
-                : rawType === 'settled'
-                  ? 'run.settled'
-                  : 'run.status';
+                : rawType === 'steer_injected'
+                  ? 'run.steer'
+                  : rawType === 'settled'
+                    ? 'run.settled'
+                    : rawType === 'preparing' ||
+                        rawType === 'started' ||
+                        rawType === 'waiting' ||
+                        rawType === 'resumed' ||
+                        rawType === 'cancelling'
+                      ? 'run.status'
+                      : rawType === 'attempt_phase' && typeof payload.runStatus === 'string'
+                        ? 'run.status'
+                        : null;
+    if (!mappedType) return;
 
     const sanitizedPayload = projectRemoteResult('runs.events', payload) as Record<string, unknown>;
     const runRecord = options?.store ? options.store.get<Run>('runs', runId) : undefined;
+    let outboundPayload: Record<string, unknown> = { runId, rawType, ...sanitizedPayload };
+    if (mappedType === 'run.status') {
+      const candidateStatus =
+        (isValidRunStatus(sanitizedPayload.runStatus) ? sanitizedPayload.runStatus : undefined) ??
+        (isValidRunStatus(sanitizedPayload.status) ? sanitizedPayload.status : undefined) ??
+        (isValidRunStatus(runRecord?.status) ? runRecord?.status : undefined);
+      if (!candidateStatus) return;
+      outboundPayload = { ...outboundPayload, status: candidateStatus };
+    }
 
     for (const [deviceId, state] of devices.entries()) {
       if (!state.topics.has(topic)) continue;
@@ -325,7 +346,7 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
         topic,
         seq,
         type: mappedType,
-        payload: { runId, rawType, ...sanitizedPayload },
+        payload: outboundPayload,
       });
       // Reclaim terminal `run:<id>` topic slot immediately after delivering `run.settled`
       // so long-lived mobile sessions never exhaust `MAX_TOPICS_PER_DEVICE`.

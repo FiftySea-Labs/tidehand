@@ -5,9 +5,12 @@ import {
   type UnreadConversationItem,
 } from '@tidehand/remote-protocol';
 import type { Data, Item, Run, Store } from '../../../shared/host';
+import { STORE_TABLES } from '../../../shared/store-tables';
 import {
+  canAccessBotMemory,
   canAccessGroupSession,
   canAccessSession,
+  canCallerMutateBotMemory,
   filterAuthorizedGroupMembers,
   getBotGrantMode,
   getFlowGrantMode,
@@ -15,6 +18,7 @@ import {
   isBotReadable,
   isGroupReadable,
   isOwnerPolicy,
+  resolveAttachmentUploaderPrincipalId,
   resolveRunAccess,
 } from './grants';
 import type { PrincipalAclPolicy } from './types';
@@ -100,7 +104,8 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
           !owner &&
           (item.kind === 'memory_candidate' ||
             item.kind === 'flow_optimization' ||
-            item.kind === 'skill_learning_suggestion')
+            item.kind === 'skill_learning_suggestion' ||
+            (item.kind === 'switch_offer' && !policy.capabilities.canSelectBotModel))
         ) {
           continue;
         }
@@ -491,16 +496,93 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
       const mode = botId ? getBotGrantMode(policy, botId) : 'none';
       return value.filter((item) => {
         if (!item || typeof item !== 'object') return false;
-        const meta = item as { sessionId?: string; uploadedByPrincipalId?: string };
+        const meta = item as {
+          groupChatId?: string;
+          owner?: { kind?: string; id?: string };
+          sessionId?: string;
+          uploadedByPrincipalId?: string;
+        };
+        if (meta.owner?.kind === 'flow') {
+          return Boolean(meta.owner.id && getFlowGrantMode(policy, meta.owner.id) !== 'none');
+        }
+        if (meta.groupChatId || meta.owner?.kind === 'group') {
+          const groupChatId = meta.groupChatId || meta.owner?.id || '';
+          if (!groupChatId) return false;
+          const gMode = getGroupGrantMode(policy, groupChatId);
+          if (!isGroupReadable(gMode)) return false;
+          if (meta.sessionId) {
+            const gSess = ctx.store.get<
+              Item & { groupChatId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
+            >(STORE_TABLES.group_sessions, meta.sessionId);
+            return Boolean(gSess && gSess.groupChatId === groupChatId && canAccessGroupSession(policy, gMode, gSess));
+          }
+          return resolveAttachmentUploaderPrincipalId(meta) === policy.id;
+        }
         if (meta.sessionId) {
           const sess = ctx.store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
-            'bot_sessions',
+            STORE_TABLES.bot_sessions,
             meta.sessionId,
           );
           return Boolean(sess && canAccessSession(policy, mode, sess));
         }
-        return !meta.uploadedByPrincipalId || meta.uploadedByPrincipalId === policy.id;
+        return resolveAttachmentUploaderPrincipalId(meta) === policy.id;
       });
+    },
+  },
+
+  'turnChanges.list': {
+    filter: (_ctx, policy, _input, value) => {
+      if (!policy.capabilities.workspaceBrowseAndDiff) return [];
+      return Array.isArray(value) ? value : [];
+    },
+  },
+
+  'conversations.context': {
+    filter: (ctx, policy, input, value) => {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+      const botId = ctx.readBotId(input);
+      const memoryAllowed = botId ? canAccessBotMemory(policy, botId) : false;
+      const workspaceAllowed = policy.capabilities.workspaceBrowseAndDiff === true;
+      if (memoryAllowed && workspaceAllowed) return value;
+      const raw = value as Record<string, unknown>;
+      const rawCategories =
+        raw.categories && typeof raw.categories === 'object' && !Array.isArray(raw.categories)
+          ? (raw.categories as Record<string, unknown>)
+          : undefined;
+      const prevMemory = typeof rawCategories?.memory === 'number' ? rawCategories.memory : 0;
+      const nextCategories = rawCategories && !memoryAllowed ? { ...rawCategories, memory: 0 } : rawCategories;
+      const prevUsed = typeof raw.usedTokens === 'number' ? raw.usedTokens : undefined;
+      return {
+        ...raw,
+        ...(!memoryAllowed && prevUsed !== undefined && raw.estimated === true
+          ? { usedTokens: Math.max(0, prevUsed - prevMemory) }
+          : {}),
+        ...(nextCategories ? { categories: nextCategories } : {}),
+        ...(!workspaceAllowed ? { workspacePath: undefined } : {}),
+      };
+    },
+  },
+
+  'conversations.deletePreview': {
+    filter: (ctx, policy, input, value) => {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+      const botId = ctx.readBotId(input);
+      const raw = value as Record<string, unknown>;
+      const memoryIds =
+        botId && canCallerMutateBotMemory(policy, botId) && Array.isArray(raw.memoryIds) ? raw.memoryIds : [];
+      const scheduleIds =
+        policy.flows.canToggleSchedules && Array.isArray(raw.scheduleIds)
+          ? raw.scheduleIds.filter((sid) => {
+              if (typeof sid !== 'string' || !sid.trim()) return false;
+              const rule = ctx.store.get<Item & Data>(STORE_TABLES.schedules, sid.trim());
+              return Boolean(rule && !rule.deleted && ctx.isScheduleReadable(policy, rule));
+            })
+          : [];
+      return {
+        ...raw,
+        memoryIds,
+        scheduleIds,
+      };
     },
   },
 

@@ -310,8 +310,14 @@ export function inspectSessionContext(
     lastReportedContextTokens?: number;
     planMode?: boolean;
     searchableMemoryCount?: number;
+    nonOwner?: boolean;
+    memoryAllowed?: boolean;
+    allowHostMcpAndCua?: boolean;
   },
 ): ContextBreakdown {
+  const nonOwner = params.nonOwner === true;
+  const memoryAllowed = params.memoryAllowed !== false;
+  const allowHostMcpAndCua = params.allowHostMcpAndCua !== false;
   const windowTokens = resolveContextWindow(store, params.selection);
   const workspaceDoc = readWorkspaceInstructions(params.workspacePath);
   const storedBot = store.get<
@@ -329,20 +335,20 @@ export function inspectSessionContext(
   const browserProfileAvailable = browserEnabled && browserBinding?.mode !== 'disabled';
   const workspaceBound = Boolean(params.workspacePath);
   const nowMs = Date.now();
-  const fittedMemories = fitMemoriesToWindow(
-    toPromptMemories(params.botId, params.memories, nowMs),
-    windowTokens,
-    localDateString(nowMs),
-  );
-  const frozenMemoryBlock = renderFrozenMemoryBlock(fittedMemories.selected, 0, fittedMemories.omittedCount);
+  const fittedMemories = memoryAllowed
+    ? fitMemoriesToWindow(toPromptMemories(params.botId, params.memories, nowMs), windowTokens, localDateString(nowMs))
+    : { selected: [], omittedCount: 0 };
+  const frozenMemoryBlock = memoryAllowed
+    ? renderFrozenMemoryBlock(fittedMemories.selected, 0, fittedMemories.omittedCount)
+    : '';
   const snapshot = evaluateCapabilities({
     executorKind: 'bot',
     executorId: params.botId,
     trigger: 'bot_message',
     permissionPolicy,
-    trustedEffective: permissionPolicy === 'trusted',
+    trustedEffective: !nonOwner && permissionPolicy === 'trusted',
     planMode: params.planMode === true,
-    nonOwner: false,
+    nonOwner,
     isGroupChannel: false,
     isNativeGroupChat: false,
     isReadOnlyHeartbeat: false,
@@ -351,8 +357,8 @@ export function inspectSessionContext(
     hasWorkspaceWrite: workspaceBound,
     hasRunOutputDir: false,
     allowShell,
-    memoryAllowed: true,
-    allowHostMcpAndCua: true,
+    memoryAllowed,
+    allowHostMcpAndCua,
     browserEnabled,
     browserProfileAvailable,
   });
@@ -366,8 +372,8 @@ export function inspectSessionContext(
     workspaceDoc,
     runtimeEnvLines: [],
     frozenMemoryBlock,
-    memoryAllowed: true,
-    searchableMemoryCount: params.searchableMemoryCount ?? 0,
+    memoryAllowed,
+    searchableMemoryCount: memoryAllowed ? (params.searchableMemoryCount ?? 0) : 0,
   });
   const segmentTokens = computeSegmentTokenBreakdown(assembled.segments, estimateTokens);
   const systemTokens = segmentTokens.system;
@@ -438,11 +444,13 @@ export function inspectSessionContext(
       )
       .map((row) => row.serverId!),
   );
-  const activeMcpServers = store
-    .list<Item & { enabled?: boolean; status?: string; tools?: unknown[]; progressiveDiscovery?: string }>(
-      STORE_TABLES.mcp_servers,
-    )
-    .filter((srv) => srv.enabled !== false && srv.status !== 'removed' && !optedOutMcpIds.has(srv.id));
+  const activeMcpServers = allowHostMcpAndCua
+    ? store
+        .list<Item & { enabled?: boolean; status?: string; tools?: unknown[]; progressiveDiscovery?: string }>(
+          STORE_TABLES.mcp_servers,
+        )
+        .filter((srv) => srv.enabled !== false && srv.status !== 'removed' && !optedOutMcpIds.has(srv.id))
+    : [];
   const totalMcpToolCount = activeMcpServers.reduce(
     (sum, srv) => sum + (Array.isArray(srv.tools) ? srv.tools.length : 0),
     0,

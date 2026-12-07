@@ -24,6 +24,7 @@ import type { ComposerAttachmentItem } from './botChatScreenStyles';
 export function useBotChatSlashAndSend(params: {
   botId: string;
   bot: MobileBotSummary | undefined;
+  draft?: string;
   resolvedSessionId: string | undefined;
   activeConversation: MobileConversationItem | undefined;
   messages: readonly MobileChatMessage[];
@@ -66,6 +67,7 @@ export function useBotChatSlashAndSend(params: {
   const {
     botId,
     bot,
+    draft,
     resolvedSessionId,
     activeConversation,
     messages,
@@ -105,6 +107,9 @@ export function useBotChatSlashAndSend(params: {
     sendBotMessage,
     retryBotMessage,
   } = params;
+
+  const draftRef = useRef(draft ?? '');
+  draftRef.current = draft ?? '';
 
   async function executeSlashCommand(cmdId: SlashCommandSpec['id'], arg = '') {
     if (!botId) return;
@@ -226,7 +231,17 @@ export function useBotChatSlashAndSend(params: {
         }));
       const editTargetId = editingMessageId;
       const locationToSend = attachedLocation ?? undefined;
+      const rollbackSnapshot = {
+        draft: draft ?? rawText,
+        trackedMentions: [...composerKit.trackedMentions],
+        trayContextRefs: [...composerKit.trayContextRefs],
+        attachments: [...attachments],
+        location: attachedLocation,
+        quote: quotedMessage,
+        editingId: editTargetId,
+      };
       setDraft('');
+      draftRef.current = '';
       composerKit.clearComposerState();
       setAttachments([]);
       setAttachedLocation(null);
@@ -234,27 +249,42 @@ export function useBotChatSlashAndSend(params: {
       setEditingMessageId(null);
       nearBottomRef.current = true;
 
-      if (editTargetId && rawText.trim()) {
-        await editAndResendBotMessage(botId, targetSessionId, editTargetId, rawText.trim());
-        flashNotice(tMobile(language, 'mobile.bots.editedAndResent'));
-        return;
-      }
+      try {
+        if (editTargetId && rawText.trim()) {
+          await editAndResendBotMessage(botId, targetSessionId, editTargetId, rawText.trim());
+          flashNotice(tMobile(language, 'mobile.bots.editedAndResent'));
+          return;
+        }
 
-      if (isStreaming && attachmentIds.length === 0 && !locationToSend && contextRefs.length === 0 && text.trim()) {
-        const res = await steerOrQueueBotMessage(botId, targetSessionId, activeStreamRunId, text);
-        flashNotice(translateMobile(language, res.delivery === 'steered' ? 'chatSteeredHint' : 'chatQueuedHint'));
-        return;
-      }
+        if (isStreaming && attachmentIds.length === 0 && !locationToSend && contextRefs.length === 0 && text.trim()) {
+          const res = await steerOrQueueBotMessage(botId, targetSessionId, activeStreamRunId, text);
+          flashNotice(translateMobile(language, res.delivery === 'steered' ? 'chatSteeredHint' : 'chatQueuedHint'));
+          return;
+        }
 
-      await sendBotMessage(
-        botId,
-        targetSessionId,
-        text,
-        attachmentIds.length ? attachmentIds : undefined,
-        attachmentPreviews.length ? attachmentPreviews : undefined,
-        locationToSend,
-        contextRefs.length ? contextRefs : undefined,
-      );
+        await sendBotMessage(
+          botId,
+          targetSessionId,
+          text,
+          attachmentIds.length ? attachmentIds : undefined,
+          attachmentPreviews.length ? attachmentPreviews : undefined,
+          locationToSend,
+          contextRefs.length ? contextRefs : undefined,
+        );
+      } catch (sendErr) {
+        if (!draftRef.current.trim()) {
+          composerKit.restoreComposerState(
+            rollbackSnapshot.draft,
+            rollbackSnapshot.trackedMentions,
+            rollbackSnapshot.trayContextRefs,
+          );
+          setAttachments(rollbackSnapshot.attachments);
+          setAttachedLocation(rollbackSnapshot.location);
+          setQuotedMessage(rollbackSnapshot.quote);
+          setEditingMessageId(rollbackSnapshot.editingId);
+        }
+        throw sendErr;
+      }
     } catch (err) {
       flashNotice(formatRemoteErrorMessage(err, language));
     }
@@ -287,12 +317,15 @@ export function useBotChatSlashAndSend(params: {
     for (let i = messages.length - 1; i >= 0; i--) {
       const item = messages[i];
       if (item && item.role === 'user' && item.text.trim()) {
+        setEditingMessageId(item.id);
+        composerKit.clearComposerState();
         setDraft(item.text);
+        composerKit.onChangeText(item.text);
         setTimeout(() => inputRef.current?.focus(), 60);
         return;
       }
     }
-  }, [inputRef, messages, setDraft]);
+  }, [composerKit, inputRef, messages, setDraft, setEditingMessageId]);
 
   const handleInspectFailedRun = useCallback(
     (runId: string) => {

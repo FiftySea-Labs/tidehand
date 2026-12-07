@@ -27,6 +27,7 @@ const STREAMING_RUN_EVENT_TYPES: ReadonlySet<string> = new Set([
   'run.step',
   'run.dagSteps',
   'run.uiBlock',
+  'run.steer',
   'run.status',
 ]);
 
@@ -54,7 +55,16 @@ export function mapRemoteTopicEventToRendererDispatch(
 
   if (event.type === 'run.settled') {
     return {
-      scopes: ['runs', 'messages', 'bot_sessions', 'turn_change_sets', 'control_actions'],
+      scopes: [
+        'runs',
+        'messages',
+        'bot_sessions',
+        'group_sessions',
+        'group_messages',
+        'group_rounds',
+        'turn_change_sets',
+        'control_actions',
+      ],
       runtime: {
         kind: 'remote_run_event',
         hostId,

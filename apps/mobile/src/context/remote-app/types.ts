@@ -256,7 +256,7 @@ export interface RemoteAppContextValue {
     text: string,
   ) => Promise<{ delivery: 'steered' | 'queued'; runId?: string }>;
   updateQueuedMessage: (sessionId: string, runId: string, text: string) => Promise<void>;
-  reorderQueuedMessages: (sessionId: string, runIds: string[]) => Promise<void>;
+  reorderQueuedMessages: (botId: string, sessionId: string, runIds: string[]) => Promise<void>;
   promoteQueuedToSteer: (sessionId: string, runId: string) => Promise<void>;
   cancelRun: (runId: string) => Promise<void>;
   toggleSidebarPin: (kind: 'bot' | 'group' | 'flow', id: string) => Promise<void>;

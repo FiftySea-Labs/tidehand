@@ -913,6 +913,7 @@ export default function BotChatScreen() {
   } = useBotChatSlashAndSend({
     botId: botId ?? '',
     bot,
+    draft,
     resolvedSessionId,
     activeConversation,
     messages,
@@ -936,9 +937,7 @@ export default function BotChatScreen() {
       const seq = guard.beginManualSwitch();
       const created = await createBotConversation(botId);
       const nextSid = created?.id;
-      if (nextSid && guard.isCurrent(seq)) {
-        setSessionId(nextSid);
-      }
+      if (nextSid && guard.isCurrent(seq)) setSessionId(nextSid);
       return nextSid;
     },
     handleOpenModelPicker,
@@ -1078,7 +1077,7 @@ export default function BotChatScreen() {
             }}
             onUpdateQueuedMessage={updateQueuedMessage}
             onPromoteQueuedToSteer={promoteQueuedToSteer}
-            onReorderQueuedMessages={reorderQueuedMessages}
+            onReorderQueuedMessages={(sid, runIds) => reorderQueuedMessages(botId ?? '', sid, runIds)}
             onCancelRun={cancelRun}
             retryingFailedRunId={retryingFailedRunId}
             onRetryFailedRun={canChat ? handleRetryFailedRun : undefined}

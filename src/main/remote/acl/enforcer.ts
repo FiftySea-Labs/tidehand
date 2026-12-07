@@ -1,5 +1,6 @@
 import type { RemoteTopic } from '@tidehand/remote-protocol';
-import type { Data, Item, Run, Store } from '../../../shared/host';
+import type { AttachmentMeta, Data, Item, Run, Store } from '../../../shared/host';
+import { STORE_TABLES } from '../../../shared/store-tables';
 import {
   canAccessGroupSession,
   canAccessSession,
@@ -15,7 +16,9 @@ import {
   isGroupReadable,
   isGroupWritable,
   isOwnerPolicy,
+  resolveAttachmentUploaderPrincipalId,
   resolveRunAccess,
+  resolveRunPrincipalId,
 } from './grants';
 import { applyRpcResultFilter } from './result-filters';
 import { evaluateRpcAclPolicy, type RpcAclContext } from './rpc-policies';
@@ -160,7 +163,59 @@ export function createRemoteAclEnforcer(params: {
         if (!session || !canAccessSession(policy, botMode, session)) {
           return { allowed: false, code: 'ATTACHMENT_NOT_FOUND' };
         }
-      } else if (meta.uploadedByPrincipalId && meta.uploadedByPrincipalId !== policy.id) {
+      } else if (resolveAttachmentUploaderPrincipalId(meta) !== policy.id) {
+        return { allowed: false, code: 'ATTACHMENT_NOT_FOUND' };
+      }
+    }
+    return { allowed: true };
+  }
+
+  function checkGroupAttachmentsOwnership(
+    policy: PrincipalAclPolicy,
+    groupChatId: string,
+    groupSessionId: string | undefined,
+    authorizedWritableMemberBotIds: readonly string[],
+    rawIds: unknown,
+  ): AclDecision {
+    if (!Array.isArray(rawIds) || rawIds.length === 0) return { allowed: true };
+    const groupMode = getGroupGrantMode(policy, groupChatId);
+    const memberSet = new Set(authorizedWritableMemberBotIds);
+    for (const rawId of rawIds) {
+      if (typeof rawId !== 'string' || !rawId.trim()) continue;
+      const meta = params.store.get<AttachmentMeta>(STORE_TABLES.attachments, rawId.trim());
+      if (!meta) return { allowed: false, code: 'ATTACHMENT_NOT_FOUND' };
+      const uploader = resolveAttachmentUploaderPrincipalId(meta);
+
+      // Format 1: explicitly scoped to a group chat (supports both groupChatId and owner.kind === 'group').
+      const metaOwner = meta.owner as { kind?: string; id?: string } | undefined;
+      if (meta.groupChatId || metaOwner?.kind === 'group') {
+        const metaGroupId = meta.groupChatId || metaOwner?.id;
+        if (metaGroupId !== groupChatId) return { allowed: false, code: 'ATTACHMENT_NOT_FOUND' };
+        if (meta.sessionId) {
+          if (groupSessionId && meta.sessionId !== groupSessionId) {
+            return { allowed: false, code: 'ATTACHMENT_NOT_FOUND' };
+          }
+          const gSess = params.store.get<
+            Item & { groupChatId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
+          >(STORE_TABLES.group_sessions, meta.sessionId);
+          if (!gSess || gSess.groupChatId !== groupChatId || !canAccessGroupSession(policy, groupMode, gSess)) {
+            return { allowed: false, code: 'ATTACHMENT_NOT_FOUND' };
+          }
+        } else if (uploader !== policy.id) {
+          return { allowed: false, code: 'ATTACHMENT_NOT_FOUND' };
+        }
+        continue;
+      }
+
+      // Format 2: transitional unbound member-BOT upload (never allow smuggling 1:1 session-bound attachments).
+      if (meta.sessionId) {
+        return { allowed: false, code: 'ATTACHMENT_NOT_FOUND' };
+      }
+      const targetBotId = meta.owner?.kind === 'bot' && meta.owner.id ? meta.owner.id : meta.botId;
+      if (!targetBotId || !memberSet.has(targetBotId)) {
+        return { allowed: false, code: 'ATTACHMENT_NOT_FOUND' };
+      }
+      if (uploader !== policy.id) {
         return { allowed: false, code: 'ATTACHMENT_NOT_FOUND' };
       }
     }
@@ -234,6 +289,7 @@ export function createRemoteAclEnforcer(params: {
     readGroupChatId,
     checkSessionAccess,
     checkAttachmentsOwnership,
+    checkGroupAttachmentsOwnership,
     checkGroupChatReadable,
     checkGroupSessionAccess,
   };
@@ -254,7 +310,7 @@ export function createRemoteAclEnforcer(params: {
     const access = resolveRunAccess(params.store, policy, run);
     if (!access.readable) return undefined;
 
-    const requesterId = access.ownerPrincipalId;
+    const requesterId = resolveRunPrincipalId(run);
     // Privacy-bound device capability requests (e.g. location) are strictly visible only to the initiating principal.
     if (record.details && typeof record.details === 'object' && (record.details as Data).requesterOnly === true) {
       if (policy.id !== requesterId) return undefined;

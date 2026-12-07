@@ -9,12 +9,19 @@ import {
   type Runs,
   type Store,
 } from '../../../shared/host';
-import { OWNER_PRINCIPAL_ID, type RemoteAclStore } from '../../remote/acl';
-import { heading, id, optionalText, terminal, text } from '../common';
+import {
+  canCallerMutateBotMemory,
+  isOwnerPolicy,
+  OWNER_PRINCIPAL_ID,
+  type PrincipalAclPolicy,
+  type RemoteAclStore,
+} from '../../remote/acl';
+import type { Attachments } from '../attachments';
+import { digest, heading, id, optionalText, requestId, terminal, text } from '../common';
 import { invalidateCompactions, latestCompaction } from '../context';
 import type { TurnChanges } from '../turn-changes';
 import { isGenericOwnerPlaceholder, sanitizeMemberPromptDisplayName } from '../user-profile';
-import type { Bot, Message, Session } from './types';
+import type { Bot, ConversationRequest, Message, Session } from './types';
 
 export interface ConversationOpsDeps {
   store: Store;
@@ -26,10 +33,27 @@ export interface ConversationOpsDeps {
   ensureNoActiveRunForSession: (sessionId: string) => void;
   invalidateSources: (botId: string, sourceIds: string[]) => void;
   previewMemoryRemoval?: (botId: string, sourceIds: string[]) => { memoryIds: string[]; candidateIds: string[] };
+  attachments?: Attachments;
   turnChanges?: TurnChanges;
   aclStore?: RemoteAclStore;
   getUserProfile?: () => { version: number; displayName?: string; text: string };
   onSessionReset?: (sessionId: string) => void;
+}
+
+export function resolveCallerOriginAndPolicy(
+  input: Data,
+  aclStore?: RemoteAclStore,
+): { origin?: Data; principalId: string; policy?: PrincipalAclPolicy } {
+  const origin =
+    input.origin && typeof input.origin === 'object' && !Array.isArray(input.origin)
+      ? (input.origin as Data)
+      : undefined;
+  const principalId =
+    typeof origin?.principalId === 'string' && origin.principalId.trim()
+      ? origin.principalId.trim()
+      : OWNER_PRINCIPAL_ID;
+  const policy = principalId !== OWNER_PRINCIPAL_ID ? aclStore?.resolvePolicy(principalId) : undefined;
+  return { origin, principalId, policy };
 }
 
 export function bumpSessionHistoryEpoch(store: Store, session: Session): Session {
@@ -166,14 +190,7 @@ export function forkBotConversation(deps: ConversationOpsDeps, input: Data): Ses
       }
     }
 
-    const forkOrigin =
-      input.origin && typeof input.origin === 'object' && !Array.isArray(input.origin)
-        ? (input.origin as Data)
-        : undefined;
-    const forkOwner =
-      typeof forkOrigin?.principalId === 'string' && forkOrigin.principalId.trim()
-        ? forkOrigin.principalId.trim()
-        : OWNER_PRINCIPAL_ID;
+    const { principalId: forkOwner } = resolveCallerOriginAndPolicy(input);
     return store.put<Session>(STORE_TABLES.bot_sessions, {
       id: forkedId,
       version: 1,
@@ -340,11 +357,16 @@ export function commitBotConversationRewind(deps: ConversationOpsDeps, input: Da
     const currentRemove = currentMessages.filter((msg) => msg.seq >= target.seq);
     const currentIds = currentRemove.map((msg) => msg.id);
     const currentSet = new Set(currentIds);
-    const memPreview = previewMemoryRemoval
-      ? previewMemoryRemoval(botId, currentIds)
-      : { memoryIds: [], candidateIds: [] };
+    const { policy: rewindPolicy } = resolveCallerOriginAndPolicy(input, deps.aclStore);
+    const canMutateMemory = canCallerMutateBotMemory(rewindPolicy, botId);
+    const memPreview =
+      canMutateMemory && previewMemoryRemoval
+        ? previewMemoryRemoval(botId, currentIds)
+        : { memoryIds: [], candidateIds: [] };
 
-    invalidateSources(botId, currentIds);
+    if (canMutateMemory) {
+      invalidateSources(botId, currentIds);
+    }
     invalidateCompactions(store, botId, currentIds);
     turnChanges?.removeForMessages(botId, sessionId, currentSet);
     for (const msg of currentRemove) store.remove(STORE_TABLES.messages, msg.id);
@@ -375,18 +397,28 @@ export function commitBotConversationRewind(deps: ConversationOpsDeps, input: Da
 }
 
 export function previewBotConversationDeletion(
-  deps: Pick<ConversationOpsDeps, 'store' | 'getSession' | 'sessionMessages'>,
+  deps: Pick<ConversationOpsDeps, 'store' | 'getSession' | 'sessionMessages' | 'aclStore'>,
   input: Data,
 ) {
   const row = deps.getSession(text(input.botId, 'botId', 200), text(input.sessionId, 'sessionId', 200));
   const sources = new Set([row.id, ...deps.sessionMessages(row.botId, row.id).map((message) => message.id)]);
-  const memories = deps.store
-    .list(STORE_TABLES.memories)
-    .filter(
-      (item) =>
-        item.botId === row.botId && Array.isArray(item.sourceRefs) && item.sourceRefs.some((ref) => sources.has(ref)),
-    );
-  const schedules = deps.store.list(STORE_TABLES.schedules).filter((item) => item.sessionId === row.id);
+  const { policy: callerPolicy } = resolveCallerOriginAndPolicy(input, deps.aclStore);
+  const isNonOwner = Boolean(callerPolicy && !isOwnerPolicy(callerPolicy));
+  const includeMemories = !isNonOwner || canCallerMutateBotMemory(callerPolicy, row.botId);
+  const includeSchedules = !isNonOwner || callerPolicy?.flows.canToggleSchedules === true;
+  const memories = includeMemories
+    ? deps.store
+        .list(STORE_TABLES.memories)
+        .filter(
+          (item) =>
+            item.botId === row.botId &&
+            Array.isArray(item.sourceRefs) &&
+            item.sourceRefs.some((ref) => sources.has(ref)),
+        )
+    : [];
+  const schedules = includeSchedules
+    ? deps.store.list(STORE_TABLES.schedules).filter((item) => item.sessionId === row.id)
+    : [];
   return {
     sessionId: row.id,
     version: row.version,
@@ -394,4 +426,99 @@ export function previewBotConversationDeletion(
     memoryIds: memories.map((item) => item.id),
     scheduleIds: schedules.map((item) => item.id),
   };
+}
+
+export function editAndResendBotConversation(deps: ConversationOpsDeps, input: Data) {
+  const { store, runs, getActiveBot, getSession, sessionMessages, ensureNoActiveRunForSession, invalidateSources } =
+    deps;
+  return store.transaction(() => {
+    const botId = text(input.botId, 'botId', 200);
+    const sessionId = text(input.sessionId, 'sessionId', 200);
+    const messageId = text(input.messageId, 'messageId', 200);
+    const nextText = text(input.text, 'text');
+    const key = requestId(input);
+    const receiptId = `edit:${botId}:${key}`;
+    const normalizedAttachmentIds = Array.isArray(input.attachmentIds)
+      ? input.attachmentIds.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+      : undefined;
+    const fingerprint = digest({
+      sessionId,
+      messageId,
+      nextText,
+      attachmentIds: normalizedAttachmentIds ?? null,
+    });
+    const previous = store.get<ConversationRequest & { truncatedCount?: number }>(
+      STORE_TABLES.conversation_requests,
+      receiptId,
+    );
+    if (previous) {
+      if (previous.fingerprint !== fingerprint) throw new HostError('REQUEST_CONFLICT');
+      return {
+        sessionId: previous.sessionId,
+        messageId: previous.messageId,
+        runId: previous.runId,
+        truncatedCount: previous.truncatedCount ?? 0,
+      };
+    }
+
+    getActiveBot(botId);
+    const session = getSession(botId, sessionId, true);
+    ensureNoActiveRunForSession(sessionId);
+    const messages = sessionMessages(botId, sessionId);
+    const targetUser = messages.find((msg) => msg.id === messageId && msg.role === 'user');
+    if (!targetUser) throw new HostError('MESSAGE_NOT_FOUND');
+
+    const { origin: editOrigin, policy: editPolicy } = resolveCallerOriginAndPolicy(input, deps.aclStore);
+    const toRemove = messages.filter((msg) => msg.seq > targetUser.seq);
+    const invalidated = [messageId, ...toRemove.map((msg) => msg.id)];
+    if (canCallerMutateBotMemory(editPolicy, botId)) {
+      invalidateSources(botId, invalidated);
+    }
+    invalidateCompactions(store, botId, invalidated);
+    for (const msg of toRemove) store.remove(STORE_TABLES.messages, msg.id);
+
+    const attachmentIds = normalizedAttachmentIds ?? targetUser.attachments?.map((a) => a.id) ?? [];
+    const boundAttachments =
+      attachmentIds.length && deps.attachments
+        ? deps.attachments.bindToSession(botId, sessionId, attachmentIds)
+        : normalizedAttachmentIds !== undefined
+          ? []
+          : (targetUser.attachments ?? []);
+
+    const run = runs.start({
+      requestId: 'conversation:edit:' + botId + ':' + key,
+      trigger: 'bot_message',
+      executor: { kind: 'bot', id: botId },
+      target: { sessionId },
+      input: {
+        text: nextText,
+        messageId,
+        ...(targetUser.replyToMessageId
+          ? { replyToMessageId: targetUser.replyToMessageId, replyPreview: targetUser.replyPreview }
+          : {}),
+      },
+      ...(boundAttachments.length ? { inputRefs: boundAttachments.map((item) => item.id) } : {}),
+      origin: { ...(editOrigin ?? {}), editedMessageId: messageId },
+    });
+    const nextTargetUser: Message = {
+      ...targetUser,
+      text: nextText,
+      runId: run.id,
+    };
+    if (boundAttachments.length) {
+      nextTargetUser.attachments = boundAttachments;
+    } else {
+      delete nextTargetUser.attachments;
+    }
+    store.put<Message>(STORE_TABLES.messages, nextTargetUser);
+    bumpSessionHistoryEpoch(store, session);
+    deps.onSessionReset?.(sessionId);
+    const output = { sessionId, messageId, runId: run.id, truncatedCount: toRemove.length };
+    store.put<ConversationRequest & { truncatedCount: number }>(STORE_TABLES.conversation_requests, {
+      id: receiptId,
+      fingerprint,
+      ...output,
+    });
+    return output;
+  });
 }

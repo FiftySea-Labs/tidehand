@@ -17,7 +17,6 @@ import {
   type Runs,
   type RunStatus,
   type AttemptPhase,
-  type SteerDeliveryResult,
 } from '../../shared/host';
 import type { WorkspaceStore } from '../storage/sqlite';
 import { queryQueuedRuns } from '../storage/indexed-queries';
@@ -27,6 +26,7 @@ import { redactText } from '../diagnostics/redact';
 import { formatToolStepErrorDetail } from '../../shared/tool-errors';
 import { createAttention } from './attention';
 import { PlanContinuationTracker } from './plan-continuation';
+import { createRunSteerAndQueueHandlers } from './run-steer-handlers';
 
 const runLog = createLogger('runtime:runs');
 
@@ -109,6 +109,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
     (event: { runId: string; seq: number; type: string; payload: Data }, run: Run) => void
   >();
   const exemptScheduleRuns = new Map<string, string>();
+  const promotingRuns = new Map<string, { token: string; activeRunId: string }>();
   const attempts = (id: string) => store.list<Attempt>('run_attempts').filter((attempt) => attempt.runId === id);
   const thisRunInDoubt = (id: string) =>
     attempts(id).some((a) => a.unknown || (a.sent && !a.rejected && !a.stopped && a.phase !== 'terminal'));
@@ -195,21 +196,26 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       store.put('runs', next);
       store.append(event);
     });
-    if (terminal(next.status)) {
-      liveRuns.delete(id);
-    } else if (liveRuns.has(id)) {
-      liveRuns.get(id)!.run = next;
-    }
-    for (const listener of eventListeners) {
-      try {
-        listener(event, next);
-      } catch (err) {
-        runLog.warn('Run update event listener failed', {
-          runId: id,
-          eventType: type,
-          error: err instanceof Error ? err.message : String(err),
-        });
+    // `flushLiveRunToStore` has already drained pending deltas, so dropping the live cache entry
+    // keeps `get(id)` aligned with SQLite transaction visibility (including rollback recovery).
+    liveRuns.delete(id);
+    const dispatchEvents = () => {
+      for (const listener of eventListeners) {
+        try {
+          listener(event, next);
+        } catch (err) {
+          runLog.warn('Run update event listener failed', {
+            runId: id,
+            eventType: type,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
       }
+    };
+    if (typeof store.afterCommit === 'function') {
+      store.afterCommit(dispatchEvents);
+    } else {
+      dispatchEvents();
     }
     return next;
   }
@@ -241,6 +247,14 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
   }
 
   function finish(id: string, prepared: PreparedRun | undefined, status: RunStatus, patch: Partial<Run> = {}) {
+    // Flush already-broadcast streaming deltas in their own transaction before entering the
+    // terminal settlement transaction so a `domains.settle()` rollback never drops buffered
+    // reasoning/text or regresses `lastSeq` below what live clients have already received.
+    try {
+      flushLiveRunToStore(id);
+    } catch {
+      // Best-effort pre-flush; `update()` below will retry inside the settlement path.
+    }
     try {
       store.transaction(() => {
         const previous = get(id);
@@ -417,8 +431,8 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         const priority = runPriority(run);
         if (!canAcquireSlot(priority)) continue;
         const key = targetKey(run.request);
-        if (isEditLocked(run)) {
-          // Hold this target's FIFO queue while the head item is being edited so it cannot race out.
+        if (isEditLocked(run) || promotingRuns.has(run.id)) {
+          // Hold this target's FIFO queue while the head item is being edited or promoted so it cannot race out.
           lockedTargets.add(key);
           continue;
         }
@@ -537,7 +551,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
 
       const waitingStatus = activeApprovalCount > 0 ? 'waiting_approval' : 'waiting_input';
       if (get(run.id)?.status !== waitingStatus) {
-        update(run.id, 'waiting', { status: waitingStatus }, { kind });
+        update(run.id, 'waiting', { status: waitingStatus }, { kind, status: waitingStatus, runStatus: waitingStatus });
       }
       item.parked = true;
       publish();
@@ -559,7 +573,11 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
               run.id,
               'waiting',
               { status: remainingStatus },
-              { kind: activeApprovalCount > 0 ? 'approval' : 'input' },
+              {
+                kind: activeApprovalCount > 0 ? 'approval' : 'input',
+                status: remainingStatus,
+                runStatus: remainingStatus,
+              },
             );
           }
           item.parked = true;
@@ -572,14 +590,14 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
             afterUnpark &&
             (afterUnpark.status === 'waiting_approval' || afterUnpark.status === 'waiting_input')
           ) {
-            update(run.id, 'resumed', { status: preAskStage });
+            update(run.id, 'resumed', { status: preAskStage }, { status: preAskStage, runStatus: preAskStage });
           }
         }
       }
     }
 
     try {
-      update(run.id, 'preparing', { status: 'preparing' });
+      update(run.id, 'preparing', { status: 'preparing' }, { status: 'preparing', runStatus: 'preparing' });
       prepared = await domains.prepare(get(run.id)!);
       if (prepared.metadata?.preRunSkip) {
         const startedAt = now();
@@ -678,16 +696,26 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
           };
           store.transaction(() => {
             store.put('run_attempts', next);
-            const status = get(run.id)!.status;
+            const currentRun = get(run.id)!;
+            const status = currentRun.status;
+            const wasUnstarted = currentRun.startedAt === undefined;
+            const startedAt = wasUnstarted && phase === 'accepted' ? now() : currentRun.startedAt;
             const transition =
               status === 'cancelling'
                 ? {}
                 : phase === 'send_intent'
                   ? { status: 'dispatching' as const }
                   : phase === 'accepted'
-                    ? { status: 'running' as const, startedAt: get(run.id)?.startedAt ?? now() }
+                    ? { status: 'running' as const, startedAt }
                     : {};
-            update(run.id, 'attempt_phase', transition, { attemptId: id, phase });
+            update(run.id, 'attempt_phase', transition, {
+              attemptId: id,
+              phase,
+              ...(transition.status ? { runStatus: transition.status } : {}),
+            });
+            if (status !== 'cancelling' && phase === 'accepted' && wasUnstarted) {
+              update(run.id, 'started', {}, { status: 'running', runStatus: 'running', startedAt });
+            }
           });
           publish();
         },
@@ -716,9 +744,16 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
             { steps },
             {
               stepId: step.id,
+              id: step.id,
+              kind: step.kind,
+              name: step.name,
               label: step.label,
+              title: step.label,
               status: step.status,
-              ...(step.error ? { error: step.error } : {}),
+              startedAt: step.startedAt,
+              ...(step.endedAt !== undefined ? { endedAt: step.endedAt } : {}),
+              ...(step.error ? { error: step.error, summary: step.error } : {}),
+              ...(step.errorDetail ? { errorDetail: step.errorDetail } : {}),
             },
           );
           if (step.status === 'failed' || step.status === 'unknown') {
@@ -827,6 +862,19 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         run.request.executor.kind === 'flow' &&
         prepared.metadata?.executionMode === 'dag' &&
         typeof domains.executeDagFlow === 'function';
+      if (useDagRunner) {
+        const currentBeforeDag = get(run.id);
+        if (currentBeforeDag && !terminal(currentBeforeDag.status) && currentBeforeDag.startedAt === undefined) {
+          const startedAt = now();
+          update(
+            run.id,
+            'started',
+            { status: 'running', startedAt },
+            { status: 'running', runStatus: 'running', startedAt },
+          );
+          publish();
+        }
+      }
       let result = useDagRunner
         ? await domains.executeDagFlow!(execution, (subExecution) => models.execute(subExecution))
         : await models.execute(execution);
@@ -848,14 +896,12 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
           break;
         }
         turnToolCalls = 0;
-        execution.prepared = {
-          ...execution.prepared,
-          messages: [
-            ...execution.prepared.messages,
-            { role: 'assistant', content: answerText },
-            { role: 'user', content: decision.prompt },
-          ],
-        };
+        // Mutate messages in place so `execution.prepared` keeps its object identity for tool-index lookups.
+        execution.prepared.messages = [
+          ...execution.prepared.messages,
+          { role: 'assistant', content: answerText },
+          { role: 'user', content: decision.prompt },
+        ];
         result = await models.execute(execution);
       }
       if (continuationLimitReached) {
@@ -870,9 +916,9 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       }
       flush();
       if (thisRunInDoubt(run.id)) {
-        finish(run.id, prepared, 'interrupted', { error: 'EXECUTION_UNKNOWN', needsVerification: true });
+        finish(run.id, execution.prepared, 'interrupted', { error: 'EXECUTION_UNKNOWN', needsVerification: true });
       } else {
-        const outcome = prepared.metadata?.stepOutcome as Data | undefined;
+        const outcome = execution.prepared.metadata?.stepOutcome as Data | undefined;
         const outcomeStatus = outcome?.status;
         const finalStatus = signal.aborted
           ? 'cancelled'
@@ -884,7 +930,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
           usageRaw && typeof usageRaw === 'object' && !Array.isArray(usageRaw) ? (usageRaw as Run['usage']) : undefined;
         const currentRun = get(run.id)!;
         const endedAt = now();
-        finish(run.id, prepared, finalStatus, {
+        finish(run.id, execution.prepared, finalStatus, {
           text: result.text ?? currentRun.text,
           result: result.data,
           endedAt,
@@ -1052,15 +1098,22 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         store.put('run_requests', { id: request.requestId, fingerprint, runId: run.id });
         store.append(queuedEvent);
       });
-      for (const listener of eventListeners) {
-        try {
-          listener(queuedEvent, run);
-        } catch (err) {
-          runLog.warn('Run queued event listener failed', {
-            runId: run.id,
-            error: err instanceof Error ? err.message : String(err),
-          });
+      const dispatchQueued = () => {
+        for (const listener of eventListeners) {
+          try {
+            listener(queuedEvent, run);
+          } catch (err) {
+            runLog.warn('Run queued event listener failed', {
+              runId: run.id,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }
         }
+      };
+      if (typeof store.afterCommit === 'function') {
+        store.afterCommit(dispatchQueued);
+      } else {
+        dispatchQueued();
       }
       pump();
       return run;
@@ -1093,7 +1146,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         .list<Run>('runs')
         .filter((row) => row.request.parentRunId === runId && !isDetachedFromParent(row) && !terminal(row.status));
       if (current) {
-        update(runId, 'cancelling', { status: 'cancelling' });
+        update(runId, 'cancelling', { status: 'cancelling' }, { status: 'cancelling', runStatus: 'cancelling' });
         current.controller.abort();
       } else {
         finish(runId, undefined, 'cancelled');
@@ -1111,8 +1164,9 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
   };
 
   function runId(input: Data) {
-    if (typeof input.runId !== 'string' || !get(input.runId)) throw new HostError('NOT_FOUND');
-    return input.runId;
+    const raw = typeof input.runId === 'string' ? input.runId : typeof input.id === 'string' ? input.id : '';
+    if (!raw || !get(raw)) throw new HostError('NOT_FOUND');
+    return raw;
   }
 
   function publicRun(run: Run) {
@@ -1129,6 +1183,12 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       const flowId = typeof input?.flowId === 'string' && input.flowId.trim() ? input.flowId.trim() : undefined;
       const sessionId =
         typeof input?.sessionId === 'string' && input.sessionId.trim() ? input.sessionId.trim() : undefined;
+      const groupChatId =
+        typeof input?.groupChatId === 'string' && input.groupChatId.trim() ? input.groupChatId.trim() : undefined;
+      const groupSessionId =
+        typeof input?.groupSessionId === 'string' && input.groupSessionId.trim()
+          ? input.groupSessionId.trim()
+          : undefined;
       const status = typeof input?.status === 'string' && input.status.trim() ? input.status.trim() : undefined;
       const requestedLimit =
         typeof input?.limit === 'number' && Number.isFinite(input.limit)
@@ -1152,6 +1212,15 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
           conds.push("json_extract(body, '$.request.target.sessionId') = ?");
           params.push(sessionId);
         }
+        if (groupChatId) {
+          conds.push("json_extract(body, '$.request.trigger') = 'group_message'");
+          conds.push("json_extract(body, '$.request.target.groupChatId') = ?");
+          params.push(groupChatId);
+        }
+        if (groupSessionId) {
+          conds.push("json_extract(body, '$.request.target.groupSessionId') = ?");
+          params.push(groupSessionId);
+        }
         if (status) {
           conds.push("json_extract(body, '$.status') = ?");
           params.push(status);
@@ -1174,6 +1243,12 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
           if (botId && (run.request.executor.kind !== 'bot' || run.request.executor.id !== botId)) return false;
           if (flowId && (run.request.executor.kind !== 'flow' || run.request.executor.id !== flowId)) return false;
           if (sessionId && run.request.target.sessionId !== sessionId) return false;
+          if (
+            groupChatId &&
+            (run.request.trigger !== 'group_message' || run.request.target.groupChatId !== groupChatId)
+          )
+            return false;
+          if (groupSessionId && run.request.target.groupSessionId !== groupSessionId) return false;
           if (status && run.status !== status) return false;
           return true;
         })
@@ -1191,230 +1266,22 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       return runs.events(runId(input), after, limit);
     },
     'runs.cancel': (input) => runs.cancel(runId(input)),
-    'runs.updateQueued': (input) => {
-      const id = runId(input);
-      const nextText = typeof input.text === 'string' ? input.text.trim() : '';
-      if (!nextText || nextText.length > 100_000) throw new HostError('INVALID_INPUT');
-      return store.transaction(() => {
-        const current = get(id);
-        if (!current || current.status !== 'queued' || active.has(id)) throw new HostError('RUN_NOT_QUEUED');
-        const updated: Run = {
-          ...current,
-          editLockedAt: undefined,
-          request: {
-            ...current.request,
-            input: { ...(current.request.input ?? {}), text: nextText },
-          },
-        };
-        store.put('runs', updated);
-        const messageId = current.request.input?.messageId;
-        if (typeof messageId === 'string') {
-          const msg = store.get('messages', messageId);
-          if (msg && msg.role === 'user') store.put('messages', { ...msg, text: nextText });
-        }
-        publish();
-        return updated;
-      });
-    },
-    'runs.lockQueuedEdit': (input) => {
-      const id = runId(input);
-      const locked = input.locked === true;
-      return store.transaction(() => {
-        const current = get(id);
-        if (!current || current.status !== 'queued' || active.has(id)) throw new HostError('RUN_NOT_QUEUED');
-        const updated: Run = { ...current, editLockedAt: locked ? now() : undefined };
-        store.put('runs', updated);
-        if (!locked) publish();
-        return { runId: id, locked };
-      });
-    },
-    'runs.reorderQueued': (input) => {
-      const botId = typeof input.botId === 'string' ? input.botId.trim() : '';
-      const sessionId = typeof input.sessionId === 'string' ? input.sessionId.trim() : '';
-      const orderedIds = Array.isArray(input.runIds)
-        ? input.runIds.filter((value): value is string => typeof value === 'string' && value.length > 0)
-        : [];
-      if (!botId || !sessionId || orderedIds.length === 0) throw new HostError('INVALID_INPUT');
-      const scopeKey = `bot:${botId}:${sessionId}`;
-      return store.transaction(() => {
-        const queuedForSession = store
-          .list<Run>('runs')
-          .filter((r) => r.status === 'queued' && !active.has(r.id) && targetKey(r.request) === scopeKey)
-          .sort((a, b) => queueOrderOf(a) - queueOrderOf(b) || a.createdAt - b.createdAt);
-        const byId = new Map(queuedForSession.map((r) => [r.id, r]));
-        const seen = new Set<string>();
-        const merged: Run[] = [];
-        for (const id of orderedIds) {
-          if (seen.has(id)) continue;
-          const row = byId.get(id);
-          if (!row) continue;
-          if (isEditLocked(row)) throw new HostError('QUEUED_RUN_EDIT_LOCKED', { runId: id });
-          seen.add(id);
-          merged.push(row);
-        }
-        for (const row of queuedForSession) {
-          if (!seen.has(row.id)) merged.push(row);
-        }
-        const base = Math.min(...merged.map((r) => queueOrderOf(r)), now());
-        const resultIds: string[] = [];
-        merged.forEach((row, index) => {
-          store.put<Run>('runs', { ...row, queueOrder: base + index });
-          resultIds.push(row.id);
-        });
-        publish();
-        return { runIds: resultIds };
-      });
-    },
-    'runs.steerCapability': (input) => {
-      const botId = typeof input.botId === 'string' ? input.botId.trim() : '';
-      const bot = botId ? store.get<Item & { selection?: ModelSelection }>('bots', botId) : undefined;
-      const mode = models?.steerCapability?.(bot?.selection, 'bot') ?? 'queue-only';
-      return { mode };
-    },
-    'runs.steerActive': async (input) => {
-      const botId = typeof input.botId === 'string' ? input.botId.trim() : '';
-      const sessionId = typeof input.sessionId === 'string' ? input.sessionId.trim() : '';
-      const steerText = typeof input.text === 'string' ? input.text.trim() : '';
-      const attachmentIds = Array.isArray(input.attachmentIds)
-        ? input.attachmentIds.filter((v): v is string => typeof v === 'string' && v.length > 0)
-        : [];
-      if (!botId || !sessionId || !steerText || steerText.length > 100_000) throw new HostError('INVALID_INPUT');
-      const scopeKey = `bot:${botId}:${sessionId}`;
-      const activeEntry = Array.from(active.entries()).find(([, entry]) => entry.key === scopeKey);
-      let fallbackReason: 'NO_ACTIVE_TURN' | 'STEER_UNSUPPORTED' | 'INPUT_BOUNDARY_BUSY' = 'NO_ACTIVE_TURN';
-
-      if (activeEntry) {
-        const [activeRunId] = activeEntry;
-        const currentRun = get(activeRunId);
-        if (currentRun && (currentRun.status === 'running' || currentRun.status === 'dispatching')) {
-          const outcome = models?.steer
-            ? await models.steer(activeRunId, { role: 'user', content: steerText })
-            : 'unsupported';
-          if (outcome === 'steered') {
-            const msg = domains?.appendSteeredMessage?.(botId, sessionId, activeRunId, steerText, attachmentIds);
-            const refreshed = get(activeRunId);
-            if (refreshed && !terminal(refreshed.status)) {
-              const nextSteered = [
-                ...(refreshed.steeredInputs ?? []),
-                { id: msg?.id ?? randomUUID(), text: steerText, createdAt: now() },
-              ];
-              update(
-                activeRunId,
-                'steer_injected',
-                { steeredInputs: nextSteered },
-                {
-                  messageId: msg?.id,
-                  text: steerText.slice(0, 400),
-                },
-              );
-              publish();
-            }
-            return {
-              delivery: 'steered',
-              runId: activeRunId,
-              ...(msg?.id ? { messageId: msg.id } : {}),
-            } satisfies SteerDeliveryResult;
-          }
-          fallbackReason = outcome === 'no_active_turn' ? 'NO_ACTIVE_TURN' : 'STEER_UNSUPPORTED';
-        } else {
-          fallbackReason = 'INPUT_BOUNDARY_BUSY';
-        }
-      }
-
-      // Graceful priority queue fallback: never drop user input.
-      const sendHandler = domains?.handlers['conversations.send'];
-      if (!sendHandler) throw new HostError('ACTION_UNAVAILABLE');
-      const submitted = (await sendHandler({
-        botId,
-        sessionId,
-        requestId: `steer-fallback:${randomUUID()}`,
-        text: steerText,
-        ...(attachmentIds.length ? { attachmentIds } : {}),
-      })) as { sessionId: string; messageId: string; runId: string };
-      // Move newly queued run to priority head of the session queue.
-      const queuedOthers = store
-        .list<Run>('runs')
-        .filter((r) => r.status === 'queued' && r.id !== submitted.runId && targetKey(r.request) === scopeKey);
-      const minOrder = queuedOthers.length ? Math.min(...queuedOthers.map(queueOrderOf)) : now();
-      const created = get(submitted.runId);
-      if (created && created.status === 'queued') {
-        store.put<Run>('runs', { ...created, queueOrder: minOrder - 1 });
-        publish();
-      }
-      return {
-        delivery: 'queued',
-        runId: submitted.runId,
-        messageId: submitted.messageId,
-        reason: fallbackReason,
-      } satisfies SteerDeliveryResult;
-    },
-    'runs.promoteQueuedToSteer': async (input) => {
-      const id = runId(input);
-      const queuedRun = get(id);
-      if (!queuedRun || queuedRun.status !== 'queued' || active.has(id)) throw new HostError('RUN_NOT_QUEUED');
-      if (isEditLocked(queuedRun)) throw new HostError('QUEUED_RUN_EDIT_LOCKED', { runId: id });
-      const scopeKey = targetKey(queuedRun.request);
-      const queuedText = typeof queuedRun.request.input?.text === 'string' ? queuedRun.request.input.text.trim() : '';
-      if (!queuedText) throw new HostError('INVALID_INPUT');
-
-      const activeEntry = Array.from(active.entries()).find(([, entry]) => entry.key === scopeKey);
-      let fallbackReason: 'NO_ACTIVE_TURN' | 'STEER_UNSUPPORTED' | 'INPUT_BOUNDARY_BUSY' = 'NO_ACTIVE_TURN';
-
-      if (activeEntry) {
-        const [activeRunId] = activeEntry;
-        const currentRun = get(activeRunId);
-        if (currentRun && (currentRun.status === 'running' || currentRun.status === 'dispatching')) {
-          const outcome = models?.steer
-            ? await models.steer(activeRunId, { role: 'user', content: queuedText })
-            : 'unsupported';
-          if (outcome === 'steered') {
-            store.transaction(() => {
-              const latestQueued = get(id);
-              if (latestQueued && latestQueued.status === 'queued') {
-                update(
-                  id,
-                  'settled',
-                  { status: 'cancelled', endedAt: now(), error: 'STEERED_INTO_ACTIVE' },
-                  { status: 'cancelled' },
-                );
-                const msgId = latestQueued.request.input?.messageId;
-                if (typeof msgId === 'string') {
-                  const existingMsg = store.get('messages', msgId);
-                  if (existingMsg) store.put('messages', { ...existingMsg, runId: activeRunId, steered: true });
-                }
-              }
-              const refreshed = get(activeRunId);
-              if (refreshed && !terminal(refreshed.status)) {
-                const nextSteered = [
-                  ...(refreshed.steeredInputs ?? []),
-                  {
-                    id: typeof queuedRun.request.input?.messageId === 'string' ? queuedRun.request.input.messageId : id,
-                    text: queuedText,
-                    createdAt: now(),
-                  },
-                ];
-                update(activeRunId, 'steer_injected', { steeredInputs: nextSteered }, { promotedRunId: id });
-              }
-            });
-            publish();
-            return { delivery: 'steered', runId: activeRunId } satisfies SteerDeliveryResult;
-          }
-          fallbackReason = outcome === 'no_active_turn' ? 'NO_ACTIVE_TURN' : 'STEER_UNSUPPORTED';
-        } else {
-          fallbackReason = 'INPUT_BOUNDARY_BUSY';
-        }
-      }
-
-      // Promote to priority head of the waiting queue on fallback.
-      const queuedOthers = queryQueuedRuns(store).filter((r) => r.id !== id && targetKey(r.request) === scopeKey);
-      const minOrder = queuedOthers.length ? Math.min(...queuedOthers.map(queueOrderOf)) : now();
-      const stillQueued = get(id);
-      if (stillQueued && stillQueued.status === 'queued') {
-        store.put<Run>('runs', { ...stillQueued, queueOrder: minOrder - 1 });
-        publish();
-      }
-      return { delivery: 'queued', runId: id, reason: fallbackReason } satisfies SteerDeliveryResult;
-    },
+    ...createRunSteerAndQueueHandlers({
+      store,
+      now,
+      active,
+      promotingRuns,
+      get,
+      runId,
+      targetKey,
+      terminal,
+      isEditLocked,
+      queueOrderOf,
+      update,
+      publish,
+      getDomains: () => domains,
+      getModels: () => models,
+    }),
   };
 
   return {

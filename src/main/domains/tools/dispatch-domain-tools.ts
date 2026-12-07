@@ -80,6 +80,7 @@ export interface DomainToolDispatchDeps {
   extras?: ToolsExtras;
   handlers: Handlers;
   preparedIndices: WeakMap<PreparedRun, PreparedToolIndex>;
+  preparedIndicesByRunId?: Map<string, PreparedToolIndex>;
   approve: ReturnType<typeof createApprovalService>['approve'];
   buildAuthorizationMetadata: ReturnType<typeof createSecurityStampValidator>['buildAuthorizationMetadata'];
   execution: Execution;
@@ -298,15 +299,21 @@ export async function dispatchDomainBuiltinTool(deps: DomainToolDispatchDeps): P
         if (Array.isArray(execution.prepared.tools)) {
           execution.prepared.tools = execution.prepared.tools.filter((tool) => tool.name !== RUN_SHELL_SPEC.name);
         }
-        const currentIndex = preparedIndices.get(execution.prepared);
+        const currentIndex =
+          preparedIndices.get(execution.prepared) ??
+          (execution.run?.id ? deps.preparedIndicesByRunId?.get(execution.run.id) : undefined);
         if (currentIndex?.byName.has(RUN_SHELL_SPEC.name)) {
           const nextByName = new Map(currentIndex.byName);
           nextByName.delete(RUN_SHELL_SPEC.name);
-          preparedIndices.set(execution.prepared, {
+          const nextIndex: PreparedToolIndex = {
             deferred: currentIndex.deferred.filter((spec) => spec.name !== RUN_SHELL_SPEC.name),
             all: currentIndex.all.filter((spec) => spec.name !== RUN_SHELL_SPEC.name),
             byName: nextByName,
-          });
+          };
+          preparedIndices.set(execution.prepared, nextIndex);
+          if (execution.run?.id) {
+            deps.preparedIndicesByRunId?.set(execution.run.id, nextIndex);
+          }
         }
       }
       execution.prepared.metadata = {

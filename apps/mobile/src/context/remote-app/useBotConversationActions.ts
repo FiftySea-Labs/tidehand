@@ -13,7 +13,7 @@ import type {
   MobileModelCatalog,
 } from '../../features/bots/botChatStore';
 import { buildMobileClientContext } from '../../features/location/locationClient';
-import { useFlowStore, useRosterStore, useRunStreamStore } from '../../stores/remoteStores';
+import { isRunStatusActive, useFlowStore, useRosterStore, useRunStreamStore } from '../../stores/remoteStores';
 import type { QueuedSessionRun, RunTarget } from './types';
 
 export interface BotConversationActionDeps {
@@ -419,21 +419,36 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
         locale: localeInfo?.languageTag ?? undefined,
         location: location ?? undefined,
       });
-      const res = await ctrl.sendMessage({
-        botId,
-        sessionId,
-        text: trimmed,
-        attachmentIds,
-        ...(clientContext ? { clientContext } : {}),
-        contextRefs,
-      });
+      let res: { sessionId?: string; messageId?: string; runId?: string; requestId?: string };
+      try {
+        res = await ctrl.sendMessage({
+          botId,
+          sessionId,
+          text: trimmed,
+          attachmentIds,
+          ...(clientContext ? { clientContext } : {}),
+          contextRefs,
+        });
+      } catch (err) {
+        // Remove the optimistic pending bubble on send failure so the composer rollback can let the user retry cleanly.
+        setMessagesBySession((prev) => ({
+          ...prev,
+          [sessionId]: (prev[sessionId] ?? []).filter((m) => m.id !== optimistic.id),
+        }));
+        throw err;
+      }
       if (res.runId) {
+        const existingActive = useRunStreamStore.getState().activeRunsBySession[sessionId];
+        const hasOtherActiveRun = Boolean(
+          existingActive && existingActive.runId !== res.runId && isRunStatusActive(existingActive.status),
+        );
+        const optimisticStatus = hasOtherActiveRun ? 'queued' : 'preparing';
         registerRunTarget(res.runId, { kind: 'bot', botId, sessionId });
         useRunStreamStore.getState().updateActiveRuns((prev) => ({
           ...prev,
           [res.runId!]: prev[res.runId!] ?? {
             runId: res.runId!,
-            status: 'running',
+            status: optimisticStatus,
             text: '',
             reasoningText: '',
             steps: [],
@@ -528,10 +543,10 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
   );
 
   const reorderQueuedMessages = useCallback(
-    async (sessionId: string, runIds: string[]) => {
+    async (botId: string, sessionId: string, runIds: string[]) => {
       const ctrl = chatCtrlRef.current;
-      if (!ctrl || runIds.length < 2) return;
-      await ctrl.reorderQueued(runIds);
+      if (!ctrl || !botId || !sessionId || runIds.length < 2) return;
+      await ctrl.reorderQueued(botId, sessionId, runIds);
       setQueuedBySession((prev) => {
         const current = prev[sessionId] ?? [];
         const byId = new Map(current.map((item) => [item.runId, item]));

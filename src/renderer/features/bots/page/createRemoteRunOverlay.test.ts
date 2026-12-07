@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Run } from '../../../../shared/host';
+import { mapRemoteTopicEventToRendererDispatch } from '../../../../main/desktop/remote-event-router';
 import { mergeRemoteRunOverlay } from './createRemoteRunOverlay';
 
 function makeRun(overrides: Partial<Run> = {}): Run {
@@ -36,4 +37,59 @@ test('mergeRemoteRunOverlay handles cumulative, contained, overlapping, and disj
   assert.equal(merged.text, 'Answer');
   assert.equal(merged.reasoning, 'Step 1 -> Step 2');
   assert.equal(merged.status, 'waiting_approval');
+});
+
+test('mergeRemoteRunOverlay merges steps, dag stepResults, steeredInputs, and ignores invalid tool statuses', () => {
+  const base = makeRun({
+    status: 'running',
+    steps: [{ id: 'st-1', kind: 'tool', name: 'read_file', label: 'Read a.ts', status: 'running', startedAt: 10 }],
+  });
+
+  // Invalid status such as tool step 'confirmed' MUST NOT clobber active Run status!
+  const withBogusStatus = mergeRemoteRunOverlay(base, {
+    status: 'confirmed' as unknown as Run['status'],
+    steps: [
+      {
+        id: 'st-1',
+        kind: 'tool',
+        name: 'read_file',
+        label: 'Read a.ts',
+        status: 'confirmed',
+        startedAt: 10,
+        endedAt: 20,
+      },
+      { id: 'st-2', kind: 'tool', name: 'search', label: 'Search repo', status: 'running', startedAt: 21 },
+    ],
+    stepResults: {
+      node1: { status: 'succeeded', required: true, startedAt: 10, endedAt: 20 },
+    },
+    steeredInputs: [{ id: 'm-steer', text: 'Keep it brief', createdAt: 25 }],
+  });
+
+  assert.equal(withBogusStatus.status, 'running');
+  assert.equal(withBogusStatus.steps?.length, 2);
+  assert.equal(withBogusStatus.steps?.[0]?.status, 'confirmed');
+  assert.equal(withBogusStatus.steps?.[1]?.id, 'st-2');
+  assert.equal((withBogusStatus.result?.stepResults as Record<string, { status: string }>)?.node1?.status, 'succeeded');
+  assert.equal(withBogusStatus.steeredInputs?.[0]?.text, 'Keep it brief');
+
+  // Remote event router routes run.steer to runtime and includes group scopes on run.settled.
+  const steerDispatch = mapRemoteTopicEventToRendererDispatch('host-1', {
+    topic: 'run:r1',
+    seq: 5,
+    type: 'run.steer',
+    payload: { runId: 'r1', text: 'Pivot' },
+  });
+  assert.equal(steerDispatch.runtime?.type, 'run.steer');
+  assert.equal(steerDispatch.scopes, undefined);
+
+  const settledDispatch = mapRemoteTopicEventToRendererDispatch('host-1', {
+    topic: 'run:r1',
+    seq: 6,
+    type: 'run.settled',
+    payload: { runId: 'r1' },
+  });
+  assert.ok(settledDispatch.scopes?.includes('group_sessions'));
+  assert.ok(settledDispatch.scopes?.includes('group_messages'));
+  assert.ok(settledDispatch.scopes?.includes('group_rounds'));
 });

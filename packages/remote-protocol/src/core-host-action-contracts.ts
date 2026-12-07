@@ -627,7 +627,15 @@ export interface CoreHostActionSchemaMap {
 
   // Runs
   'runs.list': {
-    input: { botId?: string; flowId?: string; sessionId?: string; status?: string; limit?: number };
+    input: {
+      botId?: string;
+      flowId?: string;
+      sessionId?: string;
+      groupChatId?: string;
+      groupSessionId?: string;
+      status?: string;
+      limit?: number;
+    };
     output: RunSummaryDto[];
   };
   'runs.get': { input: { id?: string; runId?: string }; output: RunSummaryDto };
@@ -650,7 +658,10 @@ export interface CoreHostActionSchemaMap {
       [key: string]: unknown;
     }>;
   };
-  'runs.steerCapability': { input: { botId: string }; output: { mode: string } };
+  'runs.steerCapability': {
+    input: { botId: string; sessionId?: string };
+    output: { mode: 'native' | 'reported' | 'queue-only' | string; supported: boolean };
+  };
   'runs.cancel': { input: { id?: string; runId?: string }; output: RunSummaryDto };
   'runs.updateQueued': { input: { id?: string; runId?: string; text: string }; output: RunSummaryDto };
   'runs.lockQueuedEdit': {
@@ -659,7 +670,7 @@ export interface CoreHostActionSchemaMap {
   };
   'runs.reorderQueued': { input: { botId: string; sessionId: string; runIds: string[] }; output: { runIds: string[] } };
   'runs.steerActive': {
-    input: { botId: string; sessionId: string; text: string; attachmentIds?: string[] };
+    input: { botId: string; sessionId: string; text: string; requestId?: string; attachmentIds?: string[] };
     output: { delivery: string; runId?: string; messageId?: string; reason?: string };
   };
   'runs.promoteQueuedToSteer': {

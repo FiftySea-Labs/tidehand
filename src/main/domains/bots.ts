@@ -16,7 +16,15 @@ import {
 import type { Attachments } from './attachments';
 import { ensureDefaultBotWorkspace, isDefaultBotWorkspace, rollbackCreatedBotWorkspace } from './bot-workspace';
 import { setEphemeralRunClientContext } from './device-location-tool';
-import { OWNER_PRINCIPAL_ID, type PrincipalAclPolicy, type RemoteAclStore } from '../remote/acl';
+import {
+  canAccessBotMemory,
+  canCallerMutateBotMemory,
+  getBotGrantMode,
+  isOwnerPolicy,
+  OWNER_PRINCIPAL_ID,
+  type PrincipalAclPolicy,
+  type RemoteAclStore,
+} from '../remote/acl';
 import type { TurnChanges } from './turn-changes';
 import {
   queryAllSessionMessages,
@@ -62,11 +70,13 @@ import {
   assertPreparedBotSessionValid,
   bumpSessionHistoryEpoch,
   commitBotConversationRewind,
+  editAndResendBotConversation,
   ensureNoActiveRunForBotSession,
   exportBotConversationMarkdown,
   forkBotConversation,
   previewBotConversationDeletion,
   previewBotConversationRewind,
+  resolveCallerOriginAndPolicy,
 } from './bots/conversation-ops';
 import { createBotRunLifecycle } from './bots/run-lifecycle';
 import { createScheduleDigestStore } from './bots/schedule-digests';
@@ -298,15 +308,15 @@ export function createBots(
       ? optionalText(retry.request.input?.replyToMessageId, 'replyToMessageId', 200)
       : optionalText(input.replyToMessageId, 'replyToMessageId', 200);
     const modelOverride = Object.hasOwn(input, 'modelOverride') ? selection(input.modelOverride) : undefined;
-    const explicitOrigin =
-      input.origin && typeof input.origin === 'object' && !Array.isArray(input.origin)
-        ? (input.origin as Data)
-        : undefined;
-    const callerPrincipalId =
-      typeof explicitOrigin?.principalId === 'string' && explicitOrigin.principalId.trim()
-        ? explicitOrigin.principalId.trim()
-        : OWNER_PRINCIPAL_ID;
-    const requestedVisibility: 'private' | 'shared' = input.visibility === 'shared' ? 'shared' : 'private';
+    const {
+      origin: explicitOrigin,
+      principalId: callerPrincipalId,
+      policy: callerPolicy,
+    } = resolveCallerOriginAndPolicy(input, extras?.aclStore);
+    const canCreateSharedSession =
+      !callerPolicy || isOwnerPolicy(callerPolicy) || getBotGrantMode(callerPolicy, botId) === 'chat_shared';
+    const requestedVisibility: 'private' | 'shared' =
+      input.visibility === 'shared' && canCreateSharedSession ? 'shared' : 'private';
     const fingerprint = digest({
       requestedSession,
       messageText,
@@ -536,6 +546,7 @@ export function createBots(
     ensureNoActiveRunForSession,
     invalidateSources,
     previewMemoryRemoval: extras?.previewMemoryRemoval,
+    attachments,
     turnChanges: extras?.turnChanges,
     aclStore: extras?.aclStore,
     getUserProfile: extras?.getUserProfile,
@@ -828,22 +839,18 @@ export function createBots(
       return querySessionMessagesPage<Message>(store, botId, sessionId, beforeSeq, limit);
     },
     'conversations.create': (input) => {
-      const origin =
-        input.origin && typeof input.origin === 'object' && !Array.isArray(input.origin)
-          ? (input.origin as Data)
-          : undefined;
-      const ownerPrincipalId =
-        typeof origin?.principalId === 'string' && origin.principalId.trim()
-          ? origin.principalId.trim()
-          : OWNER_PRINCIPAL_ID;
-      const visibility: 'private' | 'shared' = input.visibility === 'shared' ? 'shared' : 'private';
-      return createSession(
-        text(input.botId, 'botId', 200),
-        optionalText(input.title, 'title', 120) ?? 'New conversation',
-        'chat',
-        undefined,
-        { ownerPrincipalId, visibility },
+      const botId = text(input.botId, 'botId', 200);
+      const { principalId: ownerPrincipalId, policy: callerPolicy } = resolveCallerOriginAndPolicy(
+        input,
+        extras?.aclStore,
       );
+      const canCreateShared =
+        !callerPolicy || isOwnerPolicy(callerPolicy) || getBotGrantMode(callerPolicy, botId) === 'chat_shared';
+      const visibility: 'private' | 'shared' = input.visibility === 'shared' && canCreateShared ? 'shared' : 'private';
+      return createSession(botId, optionalText(input.title, 'title', 120) ?? 'New conversation', 'chat', undefined, {
+        ownerPrincipalId,
+        visibility,
+      });
     },
     'conversations.rename': (input) => changeSession(input, () => ({ title: text(input.title, 'title', 120) })),
     'conversations.setPinned': (input) =>
@@ -924,7 +931,10 @@ export function createBots(
         const relatedRuns = store.list<Run>('runs').filter((run) => run.request.target.sessionId === row.id);
         if (relatedRuns.some((run) => !terminal.has(run.status))) throw new HostError('CONVERSATION_BUSY');
         const ids = sourceIds(botId, row.id);
-        invalidateSources(botId, ids);
+        const { policy: delPolicy } = resolveCallerOriginAndPolicy(input, extras?.aclStore);
+        if (canCallerMutateBotMemory(delPolicy, botId)) {
+          invalidateSources(botId, ids);
+        }
         invalidateCompactions(store, botId, ids);
         attachments?.removeSessionAttachments(botId, row.id);
         extras?.turnChanges?.removeForSession(botId, row.id);
@@ -977,91 +987,44 @@ export function createBots(
         const target = store.get<Message>('messages', messageId);
         if (!target || target.botId !== botId || target.sessionId !== sessionId)
           throw new HostError('MESSAGE_NOT_FOUND');
-        invalidateSources(botId, [messageId]);
+        const { policy: delMsgPolicy } = resolveCallerOriginAndPolicy(input, extras?.aclStore);
+        if (canCallerMutateBotMemory(delMsgPolicy, botId)) {
+          invalidateSources(botId, [messageId]);
+        }
         invalidateCompactions(store, botId, [messageId]);
         store.remove('messages', messageId);
         bumpSessionHistoryEpoch(store, session);
         turnContextSessions.reset(sessionId);
         return { messageId };
       }),
-    'conversations.editAndResend': (input) =>
-      store.transaction(() => {
-        const botId = text(input.botId, 'botId', 200);
-        const sessionId = text(input.sessionId, 'sessionId', 200);
-        const messageId = text(input.messageId, 'messageId', 200);
-        const nextText = text(input.text, 'text');
-        const key = requestId(input);
-        active(botId);
-        const session = getSession(botId, sessionId, true);
-        ensureNoActiveRunForSession(sessionId);
-        const messages = sessionMessages(botId, sessionId);
-        const targetUser = messages.find((msg) => msg.id === messageId && msg.role === 'user');
-        if (!targetUser) throw new HostError('MESSAGE_NOT_FOUND');
-
-        // Remove all messages generated after this user message (supports editing both the latest
-        // and earlier historical user turns cleanly, truncating downstream turns & invalidating memories).
-        const toRemove = messages.filter((msg) => msg.seq > targetUser.seq);
-        const invalidated = [messageId, ...toRemove.map((msg) => msg.id)];
-        invalidateSources(botId, invalidated);
-        invalidateCompactions(store, botId, invalidated);
-        for (const msg of toRemove) store.remove('messages', msg.id);
-
-        const attachmentIds = Array.isArray(input.attachmentIds)
-          ? input.attachmentIds.filter((item): item is string => typeof item === 'string')
-          : (targetUser.attachments?.map((a) => a.id) ?? []);
-        const boundAttachments =
-          attachmentIds.length && attachments
-            ? attachments.bindToSession(botId, sessionId, attachmentIds)
-            : (targetUser.attachments ?? []);
-
-        const editOrigin =
-          input.origin && typeof input.origin === 'object' && !Array.isArray(input.origin)
-            ? (input.origin as Data)
-            : undefined;
-        const run = runs.start({
-          requestId: 'conversation:edit:' + botId + ':' + key,
-          trigger: 'bot_message',
-          executor: { kind: 'bot', id: botId },
-          target: { sessionId },
-          input: {
-            text: nextText,
-            messageId,
-            ...(targetUser.replyToMessageId
-              ? { replyToMessageId: targetUser.replyToMessageId, replyPreview: targetUser.replyPreview }
-              : {}),
-          },
-          ...(boundAttachments.length ? { inputRefs: boundAttachments.map((item) => item.id) } : {}),
-          origin: { ...(editOrigin ?? {}), editedMessageId: messageId },
-        });
-        store.put<Message>('messages', {
-          ...targetUser,
-          text: nextText,
-          runId: run.id,
-          ...(boundAttachments.length ? { attachments: boundAttachments } : {}),
-        });
-        bumpSessionHistoryEpoch(store, session);
-        turnContextSessions.reset(sessionId);
-        return { sessionId, messageId, runId: run.id, truncatedCount: toRemove.length };
-      }),
+    'conversations.editAndResend': (input) => editAndResendBotConversation(conversationOpsDeps, input),
     'conversations.context': (input) => {
       const botId = text(input.botId, 'botId', 200);
       const bot = get(botId);
       const sessionId = optionalText(input.sessionId, 'sessionId', 200);
       const session = sessionId ? getSession(botId, sessionId) : undefined;
       const messages = sessionId ? sessionMessages(botId, sessionId) : [];
-      const remembered = memory(botId);
+      const { policy: callerPolicy } = resolveCallerOriginAndPolicy(input, extras?.aclStore);
+      const nonOwner = Boolean(callerPolicy && !isOwnerPolicy(callerPolicy));
+      const memoryAllowed = !nonOwner || (callerPolicy ? canAccessBotMemory(callerPolicy, botId) : false);
+      const workspaceAllowed = !nonOwner || callerPolicy?.capabilities.workspaceBrowseAndDiff === true;
+      const allowHostMcpAndCua = !nonOwner || callerPolicy?.capabilities.allowHostMcpAndCua === true;
+      const remembered = memoryAllowed ? memory(botId) : { items: [], essentialItems: [], searchableCount: 0 };
       return inspectSessionContext(store, {
         botId,
         sessionId,
         botName: bot.name,
         botRole: bot.role,
-        workspacePath: bot.workspacePath,
+        workspacePath: workspaceAllowed ? bot.workspacePath : undefined,
         selection: bot.selection,
-        memories: remembered.essentialItems ?? remembered.items,
+        memories: memoryAllowed ? (remembered.essentialItems ?? remembered.items) : [],
         messages,
         lastReportedContextTokens: sessionId ? latestSessionReportedTokens(botId, sessionId) : undefined,
         planMode: session?.planMode === true,
-        searchableMemoryCount: remembered.searchableCount ?? 0,
+        searchableMemoryCount: memoryAllowed ? (remembered.searchableCount ?? 0) : 0,
+        nonOwner,
+        memoryAllowed,
+        allowHostMcpAndCua,
       });
     },
     'conversations.compact': async (input) => {

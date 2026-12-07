@@ -1,0 +1,386 @@
+import { randomUUID } from 'node:crypto';
+import type { SteerFallbackReason } from '@tidehand/remote-protocol';
+import {
+  HostError,
+  type Data,
+  type Domains,
+  type Handlers,
+  type Item,
+  type Models,
+  type ModelSelection,
+  type Run,
+  type RunRequest,
+  type SteerDeliveryResult,
+} from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
+import { createLogger } from '../diagnostics/logger';
+import { resolveRunPrincipalId } from '../remote/acl/grants';
+import { OWNER_PRINCIPAL_ID } from '../remote/acl/types';
+import { queryQueuedRuns } from '../storage/indexed-queries';
+import type { WorkspaceStore } from '../storage/sqlite';
+
+const steerLog = createLogger('runtime:steer');
+
+export interface RunSteerHandlerDeps {
+  store: WorkspaceStore;
+  now: () => number;
+  active: Map<string, { key: string }>;
+  promotingRuns: Map<string, { token: string; activeRunId: string }>;
+  get: (id: string) => Run | undefined;
+  runId: (input: Data) => string;
+  targetKey: (request: RunRequest) => string;
+  terminal: (status: Run['status']) => boolean;
+  isEditLocked: (run: Run) => boolean;
+  queueOrderOf: (run: Run) => number;
+  update: (id: string, type: string, patch: Partial<Run>, payload?: Data) => Run;
+  publish: () => void;
+  getDomains: () => Domains | undefined;
+  getModels: () => Models | undefined;
+}
+
+export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handlers {
+  const {
+    store,
+    now,
+    active,
+    promotingRuns,
+    get,
+    runId,
+    targetKey,
+    terminal,
+    isEditLocked,
+    queueOrderOf,
+    update,
+    publish,
+    getDomains,
+    getModels,
+  } = deps;
+
+  return {
+    'runs.updateQueued': (input) => {
+      const id = runId(input);
+      const nextText = typeof input.text === 'string' ? input.text.trim() : '';
+      if (!nextText || nextText.length > 100_000) throw new HostError('INVALID_INPUT');
+      return store.transaction(() => {
+        const current = get(id);
+        if (!current || current.status !== 'queued' || active.has(id)) throw new HostError('RUN_NOT_QUEUED');
+        if (promotingRuns.has(id)) throw new HostError('QUEUED_RUN_EDIT_LOCKED', { runId: id });
+        const updated: Run = {
+          ...current,
+          editLockedAt: undefined,
+          request: {
+            ...current.request,
+            input: { ...(current.request.input ?? {}), text: nextText },
+          },
+        };
+        store.put(STORE_TABLES.runs, updated);
+        const messageId = current.request.input?.messageId;
+        if (typeof messageId === 'string') {
+          const msg = store.get(STORE_TABLES.messages, messageId);
+          if (msg && msg.role === 'user') store.put(STORE_TABLES.messages, { ...msg, text: nextText });
+        }
+        publish();
+        return updated;
+      });
+    },
+
+    'runs.lockQueuedEdit': (input) => {
+      const id = runId(input);
+      const locked =
+        typeof input.locked === 'boolean' ? input.locked : typeof input.lock === 'boolean' ? input.lock : false;
+      if (typeof input.locked !== 'boolean' && typeof input.lock === 'boolean') {
+        steerLog.debug('Deprecated `lock` field received on runs.lockQueuedEdit; prefer `locked`', { runId: id });
+      }
+      return store.transaction(() => {
+        const current = get(id);
+        if (!current || current.status !== 'queued' || active.has(id)) throw new HostError('RUN_NOT_QUEUED');
+        if (promotingRuns.has(id)) throw new HostError('QUEUED_RUN_EDIT_LOCKED', { runId: id });
+        const updated: Run = { ...current, editLockedAt: locked ? now() : undefined };
+        store.put(STORE_TABLES.runs, updated);
+        if (!locked) publish();
+        return { runId: id, locked };
+      });
+    },
+
+    'runs.reorderQueued': (input) => {
+      const botId = typeof input.botId === 'string' ? input.botId.trim() : '';
+      const sessionId = typeof input.sessionId === 'string' ? input.sessionId.trim() : '';
+      const orderedIds = Array.isArray(input.runIds)
+        ? input.runIds.filter((value): value is string => typeof value === 'string' && value.length > 0)
+        : [];
+      if (!botId || !sessionId || orderedIds.length === 0) throw new HostError('INVALID_INPUT');
+      const scopeKey = `bot:${botId}:${sessionId}`;
+      return store.transaction(() => {
+        const queuedForSession = store
+          .list<Run>(STORE_TABLES.runs)
+          .filter((r) => r.status === 'queued' && !active.has(r.id) && targetKey(r.request) === scopeKey)
+          .sort((a, b) => queueOrderOf(a) - queueOrderOf(b) || a.createdAt - b.createdAt);
+        const byId = new Map(queuedForSession.map((r) => [r.id, r]));
+        const seen = new Set<string>();
+        const merged: Run[] = [];
+        for (const id of orderedIds) {
+          if (seen.has(id)) continue;
+          const row = byId.get(id);
+          if (!row) continue;
+          if (isEditLocked(row) || promotingRuns.has(row.id)) {
+            throw new HostError('QUEUED_RUN_EDIT_LOCKED', { runId: id });
+          }
+          seen.add(id);
+          merged.push(row);
+        }
+        for (const row of queuedForSession) {
+          if (!seen.has(row.id)) merged.push(row);
+        }
+        const base = Math.min(...merged.map((r) => queueOrderOf(r)), now());
+        const resultIds: string[] = [];
+        merged.forEach((row, index) => {
+          store.put<Run>(STORE_TABLES.runs, { ...row, queueOrder: base + index });
+          resultIds.push(row.id);
+        });
+        publish();
+        return { runIds: resultIds };
+      });
+    },
+
+    'runs.steerCapability': (input) => {
+      const botId = typeof input.botId === 'string' ? input.botId.trim() : '';
+      const bot = botId ? store.get<Item & { selection?: ModelSelection }>(STORE_TABLES.bots, botId) : undefined;
+      const mode = getModels()?.steerCapability?.(bot?.selection, 'bot') ?? 'queue-only';
+      return { mode, supported: mode === 'native' || mode === 'reported' };
+    },
+
+    'runs.steerActive': async (input) => {
+      const botId = typeof input.botId === 'string' ? input.botId.trim() : '';
+      const sessionId = typeof input.sessionId === 'string' ? input.sessionId.trim() : '';
+      const steerText = typeof input.text === 'string' ? input.text.trim() : '';
+      const attachmentIds = Array.isArray(input.attachmentIds)
+        ? input.attachmentIds.filter((v): v is string => typeof v === 'string' && v.length > 0)
+        : [];
+      if (!botId || !sessionId || !steerText || steerText.length > 100_000) throw new HostError('INVALID_INPUT');
+      const explicitOrigin =
+        input.origin && typeof input.origin === 'object' && !Array.isArray(input.origin)
+          ? (input.origin as Data)
+          : undefined;
+      const callerPrincipalId =
+        typeof explicitOrigin?.principalId === 'string' && explicitOrigin.principalId.trim()
+          ? explicitOrigin.principalId.trim()
+          : OWNER_PRINCIPAL_ID;
+      const scopeKey = `bot:${botId}:${sessionId}`;
+      const activeEntry = Array.from(active.entries()).find(([, entry]) => entry.key === scopeKey);
+      let fallbackReason: SteerFallbackReason = 'NO_ACTIVE_TURN';
+      const models = getModels();
+      const domains = getDomains();
+
+      if (activeEntry) {
+        const [activeRunId] = activeEntry;
+        const currentRun = get(activeRunId);
+        if (currentRun && (currentRun.status === 'running' || currentRun.status === 'dispatching')) {
+          const activePrincipalId = resolveRunPrincipalId(currentRun);
+          if (activePrincipalId !== callerPrincipalId) {
+            fallbackReason = 'CROSS_PRINCIPAL_ACTIVE_TURN';
+          } else if (attachmentIds.length > 0) {
+            fallbackReason = 'STEER_UNSUPPORTED';
+          } else {
+            const outcome = models?.steer
+              ? await models.steer(activeRunId, { role: 'user', content: steerText })
+              : 'unsupported';
+            if (outcome === 'steered') {
+              const msg = domains?.appendSteeredMessage?.(botId, sessionId, activeRunId, steerText, attachmentIds);
+              const refreshed = get(activeRunId);
+              if (refreshed && !terminal(refreshed.status)) {
+                const nextSteered = [
+                  ...(refreshed.steeredInputs ?? []),
+                  { id: msg?.id ?? randomUUID(), text: steerText, createdAt: now() },
+                ];
+                update(
+                  activeRunId,
+                  'steer_injected',
+                  { steeredInputs: nextSteered },
+                  { messageId: msg?.id, text: steerText.slice(0, 400) },
+                );
+                publish();
+              }
+              return {
+                delivery: 'steered',
+                runId: activeRunId,
+                ...(msg?.id ? { messageId: msg.id } : {}),
+              } satisfies SteerDeliveryResult;
+            }
+            fallbackReason = outcome === 'no_active_turn' ? 'NO_ACTIVE_TURN' : 'STEER_UNSUPPORTED';
+          }
+        } else {
+          fallbackReason = 'INPUT_BOUNDARY_BUSY';
+        }
+      }
+
+      const sendHandler = domains?.handlers['conversations.send'];
+      if (!sendHandler) throw new HostError('ACTION_UNAVAILABLE');
+      const clientReqId =
+        typeof input.requestId === 'string' && input.requestId.trim()
+          ? input.requestId.trim().slice(0, 120)
+          : randomUUID();
+      const submitted = (await sendHandler({
+        botId,
+        sessionId,
+        requestId: `steer-fallback:${clientReqId}`,
+        text: steerText,
+        ...(attachmentIds.length ? { attachmentIds } : {}),
+        ...(explicitOrigin ? { origin: explicitOrigin } : {}),
+      })) as { sessionId: string; messageId: string; runId: string };
+      const queuedOthers = store
+        .list<Run>(STORE_TABLES.runs)
+        .filter((r) => r.status === 'queued' && r.id !== submitted.runId && targetKey(r.request) === scopeKey);
+      const minOrder = queuedOthers.length ? Math.min(...queuedOthers.map(queueOrderOf)) : now();
+      const created = get(submitted.runId);
+      if (created && created.status === 'queued') {
+        store.put<Run>(STORE_TABLES.runs, { ...created, queueOrder: minOrder - 1 });
+        publish();
+      }
+      return {
+        delivery: 'queued',
+        runId: submitted.runId,
+        messageId: submitted.messageId,
+        reason: fallbackReason,
+      } satisfies SteerDeliveryResult;
+    },
+
+    'runs.promoteQueuedToSteer': async (input) => {
+      const id = runId(input);
+      const explicitOrigin =
+        input.origin && typeof input.origin === 'object' && !Array.isArray(input.origin)
+          ? (input.origin as Data)
+          : undefined;
+      const callerPrincipalId =
+        typeof explicitOrigin?.principalId === 'string' && explicitOrigin.principalId.trim()
+          ? explicitOrigin.principalId.trim()
+          : OWNER_PRINCIPAL_ID;
+      const models = getModels();
+
+      let lockToken: string | undefined;
+      let targetActiveRunId: string | undefined;
+      let queuedText = '';
+      let scopeKey = '';
+      let fallbackReason: SteerFallbackReason = 'NO_ACTIVE_TURN';
+
+      store.transaction(() => {
+        const queuedRun = get(id);
+        if (!queuedRun || queuedRun.status !== 'queued' || active.has(id)) {
+          throw new HostError('RUN_NOT_QUEUED');
+        }
+        if (isEditLocked(queuedRun) || promotingRuns.has(id)) {
+          throw new HostError('QUEUED_RUN_EDIT_LOCKED', { runId: id });
+        }
+        scopeKey = targetKey(queuedRun.request);
+        queuedText = typeof queuedRun.request.input?.text === 'string' ? queuedRun.request.input.text.trim() : '';
+        if (!queuedText) throw new HostError('INVALID_INPUT');
+
+        const activeEntry = Array.from(active.entries()).find(([, entry]) => entry.key === scopeKey);
+        if (!activeEntry) {
+          fallbackReason = 'NO_ACTIVE_TURN';
+          return;
+        }
+        const [activeRunId] = activeEntry;
+        const currentRun = get(activeRunId);
+        if (!currentRun || (currentRun.status !== 'running' && currentRun.status !== 'dispatching')) {
+          fallbackReason = 'INPUT_BOUNDARY_BUSY';
+          return;
+        }
+        const queuedPrincipal = resolveRunPrincipalId(queuedRun);
+        const activePrincipal = resolveRunPrincipalId(currentRun);
+        if (callerPrincipalId !== activePrincipal || queuedPrincipal !== activePrincipal) {
+          fallbackReason = 'CROSS_PRINCIPAL_ACTIVE_TURN';
+          return;
+        }
+        if ((queuedRun.request.inputRefs?.length ?? 0) > 0) {
+          fallbackReason = 'STEER_UNSUPPORTED';
+          return;
+        }
+        lockToken = randomUUID();
+        targetActiveRunId = activeRunId;
+        store.put<Run>(STORE_TABLES.runs, { ...queuedRun, editLockedAt: now() });
+      });
+
+      if (lockToken && targetActiveRunId) {
+        promotingRuns.set(id, { token: lockToken, activeRunId: targetActiveRunId });
+        let steerThrew = false;
+        try {
+          const outcome = models?.steer
+            ? await models.steer(targetActiveRunId, { role: 'user', content: queuedText })
+            : 'unsupported';
+          if (outcome === 'steered') {
+            store.transaction(() => {
+              const latestQueued = get(id);
+              if (latestQueued && latestQueued.status === 'queued') {
+                update(
+                  id,
+                  'settled',
+                  { status: 'cancelled', endedAt: now(), editLockedAt: undefined, error: 'STEERED_INTO_ACTIVE' },
+                  { status: 'cancelled' },
+                );
+                const msgId = latestQueued.request.input?.messageId;
+                if (typeof msgId === 'string') {
+                  const existingMsg = store.get(STORE_TABLES.messages, msgId);
+                  if (existingMsg) {
+                    store.put(STORE_TABLES.messages, { ...existingMsg, runId: targetActiveRunId, steered: true });
+                  }
+                }
+              }
+              const refreshed = get(targetActiveRunId!);
+              if (refreshed && !terminal(refreshed.status)) {
+                const steeredMessageId =
+                  typeof latestQueued?.request.input?.messageId === 'string'
+                    ? latestQueued.request.input.messageId
+                    : id;
+                const nextSteered = [
+                  ...(refreshed.steeredInputs ?? []),
+                  {
+                    id: steeredMessageId,
+                    text: queuedText,
+                    createdAt: now(),
+                  },
+                ];
+                update(
+                  targetActiveRunId!,
+                  'steer_injected',
+                  { steeredInputs: nextSteered },
+                  { promotedRunId: id, messageId: steeredMessageId, text: queuedText.slice(0, 400) },
+                );
+              }
+            });
+            promotingRuns.delete(id);
+            publish();
+            return { delivery: 'steered', runId: targetActiveRunId } satisfies SteerDeliveryResult;
+          }
+          fallbackReason = outcome === 'no_active_turn' ? 'NO_ACTIVE_TURN' : 'STEER_UNSUPPORTED';
+        } catch (err) {
+          steerThrew = true;
+          throw err;
+        } finally {
+          if (promotingRuns.get(id)?.token === lockToken) {
+            promotingRuns.delete(id);
+            if (steerThrew) {
+              store.transaction(() => {
+                const stillQueued = get(id);
+                if (stillQueued && stillQueued.status === 'queued' && stillQueued.editLockedAt !== undefined) {
+                  store.put<Run>(STORE_TABLES.runs, { ...stillQueued, editLockedAt: undefined });
+                }
+              });
+              publish();
+            }
+          }
+        }
+      }
+
+      store.transaction(() => {
+        const queuedOthers = queryQueuedRuns(store).filter((r) => r.id !== id && targetKey(r.request) === scopeKey);
+        const minOrder = queuedOthers.length ? Math.min(...queuedOthers.map(queueOrderOf)) : now();
+        const stillQueued = get(id);
+        if (stillQueued && stillQueued.status === 'queued') {
+          store.put<Run>(STORE_TABLES.runs, { ...stillQueued, editLockedAt: undefined, queueOrder: minOrder - 1 });
+        }
+      });
+      publish();
+      return { delivery: 'queued', runId: id, reason: fallbackReason } satisfies SteerDeliveryResult;
+    },
+  };
+}

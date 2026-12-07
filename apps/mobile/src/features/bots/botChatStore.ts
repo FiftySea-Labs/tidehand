@@ -5,12 +5,16 @@ import {
   type StructuredContextRef,
 } from '@tidehand/composer-kit';
 import {
+  ACTIVE_RUN_STATUSES,
+  isTerminalRunStatus,
   MOBILE_CONTEXT_CAPABILITY,
   type FlowStepExecutionState,
   type MobileClientContext,
   type RemoteRpcClient,
+  type SteerFallbackReason,
 } from '@tidehand/remote-protocol';
 import { resolveMobileSettingsTarget } from './controlAndInsightsStore';
+import { applyRunEventToStream as reduceRunEventToStream } from './run-event-reducer';
 
 export interface MobileBotSummary {
   id: string;
@@ -203,7 +207,7 @@ export interface MobileHydratedActiveRun extends MobileActiveRunStream {
   sessionId?: string;
 }
 
-const ACTIVE_BOT_RUN_STATUSES = new Set(['queued', 'running', 'preparing', 'waiting_approval', 'waiting_input']);
+const ACTIVE_BOT_RUN_STATUSES: ReadonlySet<string> = ACTIVE_RUN_STATUSES;
 
 /**
  * Normalizes active runs returned by `conversations.openBot` into mobile live stream
@@ -737,6 +741,8 @@ export function createBotChatController(
       requestId: string;
     }
   >();
+  const editOutbox = new Map<string, string>();
+  const steerOutbox = new Map<string, string>();
   const activeRuns = new Map<string, MobileActiveRunStream>();
   const inFlightCatchUps = new Map<string, Promise<MobileActiveRunStream | undefined>>();
   const listeners = new Set<(caughtUpRunId?: string) => void>();
@@ -759,68 +765,11 @@ export function createBotChatController(
     type: string,
     payload: Record<string, unknown>,
   ): void {
-    current.lastSeq = Math.max(current.lastSeq, seq);
-
-    if (type === 'delta' || type === 'run.delta') {
-      const chunk =
-        typeof payload.text === 'string' ? payload.text : typeof payload.delta === 'string' ? payload.delta : '';
-      if (chunk) current.text += chunk;
-      const reasoning = typeof payload.reasoning === 'string' ? payload.reasoning : '';
-      if (reasoning) current.reasoningText += reasoning;
-    } else if (type === 'reasoning_delta' || type === 'run.reasoning') {
-      const reasoning = typeof payload.text === 'string' ? payload.text : '';
-      if (reasoning) current.reasoningText += reasoning;
-    } else if (type === 'step' || type === 'run.step') {
-      const stepId = typeof payload.id === 'string' ? payload.id : `step-${seq}`;
-      const title = typeof payload.title === 'string' ? payload.title : 'Step';
-      const status = typeof payload.status === 'string' ? payload.status : 'running';
-      const summary = typeof payload.summary === 'string' ? payload.summary : undefined;
-      const idx = current.steps.findIndex((s) => s.id === stepId);
-      if (idx >= 0) current.steps[idx] = { id: stepId, title, status, summary };
-      else current.steps.push({ id: stepId, title, status, summary });
-    } else if (type === 'dag_steps' || type === 'run.dagSteps') {
-      const nextStepResults = payload.stepResults;
-      if (nextStepResults && typeof nextStepResults === 'object' && !Array.isArray(nextStepResults)) {
-        current.stepResults = nextStepResults as Record<string, FlowStepExecutionState>;
-      }
-    } else if (type === 'ui_block' || type === 'run.uiBlock') {
-      const candidate = payload.block ?? payload;
-      if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
-        const block = candidate as Record<string, unknown>;
-        const blockId = typeof block.id === 'string' && block.id.length > 0 ? block.id : undefined;
-        if (blockId) {
-          const existingBlocks = current.uiBlocks ?? [];
-          const idx = existingBlocks.findIndex((item) => item && typeof item === 'object' && item.id === blockId);
-          current.uiBlocks =
-            idx >= 0 ? existingBlocks.map((item, i) => (i === idx ? block : item)) : [...existingBlocks, block];
-        }
-      }
-    } else if (type === 'settled' || type === 'run.settled') {
-      current.status = typeof payload.status === 'string' ? payload.status : 'succeeded';
-      if (typeof payload.text === 'string' && payload.text.length > current.text.length) {
-        current.text = payload.text;
-      }
-      if (typeof payload.error === 'string' && payload.error.trim()) {
-        current.error = payload.error.trim();
-      }
-      const detail = asErrorDetail(payload.errorDetail);
-      if (detail) {
-        current.errorDetail = detail;
-      }
-      current.endedAt = Date.now();
-    } else if (type === 'started') {
-      current.status = 'running';
-    }
+    reduceRunEventToStream(current, seq, type, payload, asErrorDetail);
   }
 
   function isTerminalStatus(status: string | undefined): boolean {
-    return (
-      status === 'succeeded' ||
-      status === 'partial' ||
-      status === 'failed' ||
-      status === 'cancelled' ||
-      status === 'interrupted'
-    );
+    return isTerminalRunStatus(status);
   }
 
   function applyAuthoritativeRunSnapshot(
@@ -1268,16 +1217,16 @@ export function createBotChatController(
       return client.invoke('runs.cancel', { runId });
     },
 
-    async lockQueuedEdit(runId: string, lock: boolean): Promise<unknown> {
-      return client.invoke('runs.lockQueuedEdit', { runId, lock });
+    async lockQueuedEdit(runId: string, locked: boolean): Promise<unknown> {
+      return client.invoke('runs.lockQueuedEdit', { runId, locked });
     },
 
     async updateQueued(runId: string, text: string): Promise<unknown> {
       return client.invoke('runs.updateQueued', { runId, text });
     },
 
-    async reorderQueued(runIds: string[]): Promise<unknown> {
-      return client.invoke('runs.reorderQueued', { runIds });
+    async reorderQueued(botId: string, sessionId: string, runIds: string[]): Promise<unknown> {
+      return client.invoke('runs.reorderQueued', { botId, sessionId, runIds });
     },
 
     async promoteQueuedToSteer(runId: string): Promise<unknown> {
@@ -1413,13 +1362,20 @@ export function createBotChatController(
       messageId: string,
       text: string,
     ): Promise<{ runId?: string }> {
+      const outboxKey = `${botId}:${sessionId}:${messageId}:${text}`;
+      let reqId = editOutbox.get(outboxKey);
+      if (!reqId) {
+        reqId = makeId();
+        editOutbox.set(outboxKey, reqId);
+      }
       const res = await client.invoke<{ runId?: string }>('conversations.editAndResend', {
         botId,
         sessionId,
         messageId,
         text,
-        requestId: makeId(),
+        requestId: reqId,
       });
+      editOutbox.delete(outboxKey);
       if (res?.runId && !client.hasNegotiatedCapability('delta-sync-v1')) {
         void client.subscribe([`run:${res.runId}`]).catch(() => {});
       }
@@ -1431,23 +1387,39 @@ export function createBotChatController(
       sessionId: string;
       runId?: string;
       text: string;
-    }): Promise<{ delivery: 'steered' | 'queued'; runId?: string }> {
+    }): Promise<{ delivery: 'steered' | 'queued'; runId?: string; reason?: SteerFallbackReason | string }> {
       const cap = await client
-        .invoke<{ supported?: boolean }>('runs.steerCapability', {
+        .invoke<{ mode?: string; supported?: boolean }>('runs.steerCapability', {
           botId: params.botId,
           sessionId: params.sessionId,
         })
-        .catch(() => ({ supported: false }));
+        .catch(() => ({ mode: 'queue-only', supported: false }));
 
-      if (cap?.supported) {
-        const res = await client.invoke<{ delivery?: 'steered' | 'queued'; runId?: string }>('runs.steerActive', {
+      const canSteer = cap?.mode === 'native' || cap?.mode === 'reported' || cap?.supported === true;
+      if (canSteer) {
+        const steerKey = `${params.botId}:${params.sessionId}:${params.text}`;
+        let reqId = steerOutbox.get(steerKey);
+        if (!reqId) {
+          reqId = makeId();
+          steerOutbox.set(steerKey, reqId);
+        }
+        const res = await client.invoke<{
+          delivery?: 'steered' | 'queued';
+          runId?: string;
+          reason?: SteerFallbackReason | string;
+        }>('runs.steerActive', {
           botId: params.botId,
           sessionId: params.sessionId,
           ...(params.runId ? { runId: params.runId } : {}),
           text: params.text,
-          requestId: makeId(),
+          requestId: reqId,
         });
-        return { delivery: res?.delivery === 'steered' ? 'steered' : 'queued', runId: res?.runId };
+        steerOutbox.delete(steerKey);
+        return {
+          delivery: res?.delivery === 'steered' ? 'steered' : 'queued',
+          runId: res?.runId,
+          ...(res?.reason ? { reason: res.reason } : {}),
+        };
       }
 
       const sent = await this.sendMessage({

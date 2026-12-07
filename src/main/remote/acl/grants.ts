@@ -144,6 +144,28 @@ export function resolveRunPrincipalId(run: Run): string {
   return OWNER_PRINCIPAL_ID;
 }
 
+/**
+ * Resolves the uploading principal of an attachment in fail-closed mode:
+ * legacy desktop-local records without `uploadedByPrincipalId` belong to `'owner'`.
+ */
+export function resolveAttachmentUploaderPrincipalId(meta: { uploadedByPrincipalId?: string }): string {
+  return typeof meta.uploadedByPrincipalId === 'string' && meta.uploadedByPrincipalId.trim()
+    ? meta.uploadedByPrincipalId.trim()
+    : OWNER_PRINCIPAL_ID;
+}
+
+/**
+ * Returns whether the caller policy is allowed to mutate/invalidate long-term memories for `botId`.
+ */
+export function canCallerMutateBotMemory(policy: PrincipalAclPolicy | undefined, botId: string): boolean {
+  if (!policy || isOwnerPolicy(policy)) return true;
+  if (policy.capabilities.memoryAccess === 'full') return true;
+  if (policy.capabilities.memoryAccess === 'dedicated_only') {
+    return getBotGrantMode(policy, botId) === 'dedicated';
+  }
+  return false;
+}
+
 export function resolveRunAccess(
   store: Store,
   policy: PrincipalAclPolicy,

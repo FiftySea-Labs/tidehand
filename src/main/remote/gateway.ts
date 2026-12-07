@@ -353,6 +353,8 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
           kind === 'write' ||
           action === 'sidebarPrefs.get' ||
           action === 'conversations.list' ||
+          action === 'conversations.context' ||
+          action === 'conversations.deletePreview' ||
           action === 'conversations.exportMarkdown' ||
           action === 'groupChats.sessions.list'
             ? {

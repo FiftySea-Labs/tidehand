@@ -2,7 +2,6 @@ import { SKILL_OWNER_RPC_ACTIONS } from '@tidehand/remote-protocol';
 import type { Data, Item, Run, Store } from '../../../shared/host';
 import {
   canAccessBotMemory,
-  canAccessSession,
   canApproveAttention,
   canWriteGroupSession,
   filterAuthorizedGroupMembers,
@@ -15,7 +14,17 @@ import {
   isGroupWritable,
   isOwnerPolicy,
   resolveRunAccess,
+  resolveRunPrincipalId,
 } from './grants';
+import {
+  evalConversationCreatePolicy,
+  evalConversationDeletePolicy,
+  evalGroupSendPolicy,
+  evalGroupSessionCreatePolicy,
+  evalSteerActivePolicy,
+  evalSwitchOfferRespondPolicy,
+  evalTransferInitPolicy,
+} from './rpc-policy-evaluators';
 import type { AclDecision, PrincipalAclPolicy } from './types';
 
 export interface RpcAclContext {
@@ -33,6 +42,13 @@ export interface RpcAclContext {
     requireWrite: boolean,
   ) => AclDecision;
   checkAttachmentsOwnership: (policy: PrincipalAclPolicy, botId: string, rawIds: unknown) => AclDecision;
+  checkGroupAttachmentsOwnership: (
+    policy: PrincipalAclPolicy,
+    groupChatId: string,
+    groupSessionId: string | undefined,
+    authorizedWritableMemberBotIds: readonly string[],
+    rawIds: unknown,
+  ) => AclDecision;
   checkGroupChatReadable: (policy: PrincipalAclPolicy, groupChatId: string) => AclDecision;
   checkGroupSessionAccess: (
     policy: PrincipalAclPolicy,
@@ -100,8 +116,8 @@ function checkAttentionRequesterOnly(ctx: RpcAclContext, policy: PrincipalAclPol
   if (record?.details?.requesterOnly === true && record.runId) {
     const run = ctx.store.get<Run>('runs', record.runId);
     if (run) {
-      const runAccess = resolveRunAccess(ctx.store, policy, run);
-      if (policy.id !== runAccess.ownerPrincipalId) {
+      const requesterPrincipalId = resolveRunPrincipalId(run);
+      if (policy.id !== requesterPrincipalId) {
         return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'REQUESTER_ONLY' } };
       }
     }
@@ -249,87 +265,7 @@ const evalFlowHandoffToBot: RpcAclEvaluator = (ctx, policy, input) => {
   return ctx.checkQuota(policy);
 };
 
-const evalTransferInit: RpcAclEvaluator = (ctx, policy, input) => {
-  if (input.direction === 'download') {
-    if (!policy.capabilities.artifactDownload) {
-      return { allowed: false, code: 'ACL_FORBIDDEN', details: { capability: 'artifactDownload' } };
-    }
-    if (input.kind === 'attachment') {
-      const attachmentId = typeof input.attachmentId === 'string' ? input.attachmentId.trim() : '';
-      const meta = attachmentId
-        ? ctx.store.get<
-            Item & {
-              botId?: string;
-              sessionId?: string;
-              runId?: string;
-              owner?: { kind?: string; id?: string };
-              uploadedByPrincipalId?: string;
-            }
-          >('attachments', attachmentId)
-        : undefined;
-      if (!meta) return { allowed: false, code: 'ATTACHMENT_NOT_FOUND' };
-      if (meta.runId) {
-        const run = ctx.store.get<Run>('runs', meta.runId);
-        if (!run || !resolveRunAccess(ctx.store, policy, run).readable) {
-          return { allowed: false, code: 'ATTACHMENT_NOT_FOUND' };
-        }
-        return { allowed: true };
-      }
-      if (meta.owner?.kind === 'flow' && meta.owner.id) {
-        if (getFlowGrantMode(policy, meta.owner.id) === 'none') {
-          return { allowed: false, code: 'ATTACHMENT_NOT_FOUND' };
-        }
-        return { allowed: true };
-      }
-      const botId = meta.owner?.kind === 'bot' && meta.owner.id ? meta.owner.id : (meta.botId ?? '');
-      const botMode = getBotGrantMode(policy, botId);
-      if (!botId || !isBotReadable(botMode)) {
-        return { allowed: false, code: 'ATTACHMENT_NOT_FOUND' };
-      }
-      if (meta.sessionId) {
-        const session = ctx.store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
-          'bot_sessions',
-          meta.sessionId,
-        );
-        if (!session || !canAccessSession(policy, botMode, session)) {
-          return { allowed: false, code: 'ATTACHMENT_NOT_FOUND' };
-        }
-        return { allowed: true };
-      }
-      if (meta.uploadedByPrincipalId && meta.uploadedByPrincipalId !== policy.id) {
-        return { allowed: false, code: 'ATTACHMENT_NOT_FOUND' };
-      }
-      return { allowed: true };
-    }
-    const runId = typeof input.runId === 'string' ? input.runId.trim() : '';
-    const run = runId ? ctx.store.get<Run>('runs', runId) : undefined;
-    if (!run || !resolveRunAccess(ctx.store, policy, run).readable) {
-      return { allowed: false, code: 'RUN_NOT_FOUND' };
-    }
-    return { allowed: true };
-  }
-  // Upload or resume
-  if (!policy.capabilities.attachmentUpload) {
-    return { allowed: false, code: 'ACL_FORBIDDEN', details: { capability: 'attachmentUpload' } };
-  }
-  if (typeof input.transferId === 'string' && input.transferId.trim()) {
-    return { allowed: true };
-  }
-  const owner = input.owner as { kind?: string; id?: string } | undefined;
-  if (owner?.kind === 'bot' && typeof owner.id === 'string') {
-    const mode = getBotGrantMode(policy, owner.id.trim());
-    if (!isBotReadable(mode)) return { allowed: false, code: 'BOT_NOT_FOUND' };
-    if (!isBotWritable(mode)) return { allowed: false, code: 'ACL_FORBIDDEN' };
-    return { allowed: true };
-  }
-  if (owner?.kind === 'flow' && typeof owner.id === 'string') {
-    const mode = getFlowGrantMode(policy, owner.id.trim());
-    if (mode === 'none') return { allowed: false, code: 'FLOW_NOT_FOUND' };
-    if (mode !== 'run') return { allowed: false, code: 'ACL_FORBIDDEN' };
-    return { allowed: true };
-  }
-  return { allowed: false, code: 'INVALID_INPUT' };
-};
+const evalTransferInit = evalTransferInitPolicy;
 
 const evalRecordA2uiAction: RpcAclEvaluator = (ctx, policy, input) => {
   const runId = typeof input.runId === 'string' ? input.runId.trim() : '';
@@ -711,7 +647,7 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
     'conversations.openBot': { kind: 'bot_read', optionalSession: true },
     'conversations.context': { kind: 'bot_read', optionalSession: true },
     'botTasks.list': { kind: 'bot_read', optionalSession: true },
-    'conversations.create': { kind: 'bot_write' },
+    'conversations.create': { kind: 'custom', evaluate: evalConversationCreatePolicy },
     'workspace.listFiles': { kind: 'workspace_bot_read' },
     'remote.workspaceReadFile': { kind: 'workspace_bot_read' },
     'workspace.tree': { kind: 'workspace_bot_read' },
@@ -719,9 +655,9 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
     // BOT session read / write
     'conversations.page': { kind: 'session', requireWrite: false, requireNonEmptyIds: true },
     'conversations.exportMarkdown': { kind: 'session', requireWrite: false, requireNonEmptyIds: true },
-    'conversations.deletePreview': { kind: 'session', requireWrite: false, requireNonEmptyIds: true },
+    'conversations.deletePreview': { kind: 'session', requireWrite: true, requireNonEmptyIds: true },
     'conversations.markRead': { kind: 'session', requireWrite: false },
-    'conversations.delete': { kind: 'session', requireWrite: true },
+    'conversations.delete': { kind: 'custom', evaluate: evalConversationDeletePolicy },
     'conversations.deleteMessage': { kind: 'session', requireWrite: true },
     'conversations.setPinned': { kind: 'session', requireWrite: true },
     'conversations.rename': { kind: 'session', requireWrite: true, allowIdAlias: true },
@@ -757,7 +693,7 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
     'runs.updateQueued': { kind: 'run_write' },
     'runs.lockQueuedEdit': { kind: 'run_write' },
     'runs.promoteQueuedToSteer': { kind: 'run_write' },
-    'remote.switchOfferRespond': { kind: 'run_write' },
+    'remote.switchOfferRespond': { kind: 'custom', evaluate: evalSwitchOfferRespondPolicy },
   },
   // Memory read / write
   ruleEntries(
@@ -790,7 +726,7 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
     // Complex domain-specific rules
     'inbox.batchAction': {
       kind: 'custom',
-      evaluate: (_ctx, _policy, input) => {
+      evaluate: (ctx, policy, input) => {
         const batchAction = typeof input.action === 'string' ? input.action : '';
         if (batchAction === 'apply_memory' || batchAction === 'reject_memory') {
           return {
@@ -798,6 +734,9 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
             code: 'ACL_FORBIDDEN',
             details: { reason: 'Memory candidate triage requires owner privileges' },
           };
+        }
+        if (batchAction === 'retry_run') {
+          return ctx.checkQuota(policy);
         }
         return { allowed: true };
       },
@@ -899,6 +838,8 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
         if (typeof input.sessionId === 'string' && input.sessionId.trim()) {
           const check = ctx.checkSessionAccess(policy, botId, input.sessionId.trim(), true);
           if (!check.allowed) return check;
+        } else if (input.visibility === 'shared' && mode !== 'chat_shared') {
+          return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'SHARED_SESSION_NOT_ALLOWED' } };
         }
         const attachCheck = ctx.checkAttachmentsOwnership(policy, botId, input.attachmentIds);
         if (!attachCheck.allowed) return attachCheck;
@@ -1004,35 +945,8 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
         return ctx.checkGroupSessionAccess(policy, round.groupChatId, round.groupSessionId, false);
       },
     },
-    'groupChats.sessions.create': {
-      kind: 'custom',
-      evaluate: (ctx, policy, input) => {
-        const groupChatId = ctx.readGroupChatId(input);
-        const base = ctx.checkGroupChatReadable(policy, groupChatId);
-        if (!base.allowed) return base;
-        if (!isGroupWritable(getGroupGrantMode(policy, groupChatId))) return { allowed: false, code: 'ACL_FORBIDDEN' };
-        return { allowed: true };
-      },
-    },
-    'groupChats.send': {
-      kind: 'custom',
-      evaluate: (ctx, policy, input) => {
-        const groupChatId = ctx.readGroupChatId(input);
-        const base = ctx.checkGroupChatReadable(policy, groupChatId);
-        if (!base.allowed) return base;
-        if (!isGroupWritable(getGroupGrantMode(policy, groupChatId))) return { allowed: false, code: 'ACL_FORBIDDEN' };
-        const groupChat = ctx.store.get<Item & { memberBotIds?: string[] }>('group_chats', groupChatId);
-        if (!groupChat || filterAuthorizedGroupMembers(policy, groupChat.memberBotIds ?? [], true).length === 0) {
-          return { allowed: false, code: 'ACL_FORBIDDEN' };
-        }
-        const groupSessionId = readGroupSessionId(input);
-        if (groupSessionId) {
-          const sessCheck = ctx.checkGroupSessionAccess(policy, groupChatId, groupSessionId, true);
-          if (!sessCheck.allowed) return sessCheck;
-        }
-        return ctx.checkQuota(policy);
-      },
-    },
+    'groupChats.sessions.create': { kind: 'custom', evaluate: evalGroupSessionCreatePolicy },
+    'groupChats.send': { kind: 'custom', evaluate: evalGroupSendPolicy },
     'groupChats.cancelRound': {
       kind: 'custom',
       evaluate: (ctx, policy, input) => {
@@ -1050,6 +964,13 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
     'flows.rerun': {
       kind: 'custom',
       evaluate: (ctx, policy, input) => {
+        if (
+          Object.hasOwn(input, 'modelOverride') &&
+          input.modelOverride !== undefined &&
+          !policy.capabilities.canSelectBotModel
+        ) {
+          return { allowed: false, code: 'ACL_FORBIDDEN', details: { capability: 'canSelectBotModel' } };
+        }
         const runId = typeof input.runId === 'string' ? input.runId.trim() : '';
         const run = runId ? ctx.store.get<Run>('runs', runId) : undefined;
         const flowId = run?.request.executor.kind === 'flow' ? run.request.executor.id : ctx.readFlowId(input);
@@ -1091,23 +1012,10 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
         return { allowed: true };
       },
     },
-    'runs.steerActive': {
-      kind: 'custom',
-      evaluate: (ctx, policy, input) => {
-        const botId = ctx.readBotId(input);
-        const sessionId = typeof input.sessionId === 'string' ? input.sessionId.trim() : '';
-        if (!botId || !sessionId) return { allowed: false, code: 'CONVERSATION_NOT_FOUND' };
-        const session = ctx.store.get<
-          Item & { botId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
-        >('bot_sessions', sessionId);
-        if (!session || session.botId !== botId) return { allowed: false, code: 'CONVERSATION_NOT_FOUND' };
-        const sessionAccess = ctx.checkSessionAccess(policy, botId, sessionId, true);
-        if (!sessionAccess.allowed) return sessionAccess;
-        return ctx.checkQuota(policy);
-      },
-    },
+    'runs.steerActive': { kind: 'custom', evaluate: evalSteerActivePolicy },
     'attention.getFullPayload': {
       kind: 'custom',
+      preOwner: checkAttentionRequesterOnly,
       evaluate: (ctx, policy, input) => {
         const attentionId =
           typeof input.attentionId === 'string' && input.attentionId.trim() ? input.attentionId.trim() : '';
@@ -1288,6 +1196,13 @@ export function evaluateRpcAclPolicy(
     }
 
     case 'flow_run': {
+      if (
+        Object.hasOwn(input, 'modelOverride') &&
+        input.modelOverride !== undefined &&
+        !policy.capabilities.canSelectBotModel
+      ) {
+        return { allowed: false, code: 'ACL_FORBIDDEN', details: { capability: 'canSelectBotModel' } };
+      }
       const flowId = ctx.readFlowId(input);
       const mode = getFlowGrantMode(policy, flowId);
       if (!flowId || mode === 'none') return { allowed: false, code: 'FLOW_NOT_FOUND' };
