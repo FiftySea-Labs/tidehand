@@ -9,7 +9,16 @@ import {
   type MobileFlowSummary,
   type MobileScheduleSummary,
 } from './features/flows/flowStore';
-import type { MobileBotSummary, MobileConversationItem } from './features/bots/botChatStore';
+import {
+  createBotConversationsLoader,
+  type BotConversationsListController,
+  type InFlightBotConversationLoad,
+} from './context/remote-app/botConversationListLoader';
+import {
+  createBotChatController,
+  type MobileBotSummary,
+  type MobileConversationItem,
+} from './features/bots/botChatStore';
 import {
   resolveMasterSelectNavigationMode,
   resolveTabletDomainNavigationPlan,
@@ -584,13 +593,17 @@ test('Schedules result delivery (regression): editor always shows delivery secti
   assert.match(editorSrc, /testID="scheduleEditor\.sessionsErrorRow"/);
   assert.match(editorSrc, /loadedBotsRef/);
   assert.match(editorSrc, /sessionLoadSeqRef/);
+  assert.match(editorSrc, /readyInitKey/);
+  assert.match(editorSrc, /creatableBots/);
 
-  // ScheduleDetailView hydrates bound BOT sessions on demand and renders Result delivery row
+  // ScheduleDetailView hydrates bound BOT sessions on demand once online and renders Result delivery row
   assert.match(detailViewSrc, /onLoadBotSessions/);
+  assert.match(detailViewSrc, /!isOnline\s*\|\|/);
   assert.match(detailViewSrc, /testID="scheduleDetail\.resultDeliveryRow"/);
 
   // useBotConversationActions exposes lightweight listBotConversations with in-flight deduplication and seq guard
   assert.match(botConvActionsSrc, /const listBotConversations = useCallback/);
+  assert.match(botConvActionsSrc, /createBotConversationsLoader/);
   assert.match(botConvActionsSrc, /inFlightBotConvListRef/);
 
   // Every ScheduleEditorModal mount point must wire both sessions and onLoadBotSessions
@@ -610,7 +623,126 @@ test('Schedules result delivery (regression): editor always shows delivery secti
     );
   }
 
-  // ScheduleDetailScreen wires onLoadBotSessions to ScheduleDetailView as well
+  // ScheduleDetailScreen wires both onLoadBotSessions and isOnline to ScheduleDetailView
   const detailScreenSrc = readMobileSource('app/schedules/[scheduleId].tsx');
-  assert.match(detailScreenSrc, /<ScheduleDetailView[\s\S]*?onLoadBotSessions=\{listBotConversations\}/);
+  assert.match(
+    detailScreenSrc,
+    /<ScheduleDetailView[\s\S]*?onLoadBotSessions=\{listBotConversations\}[\s\S]*?isOnline=\{isOnline\}/,
+  );
+});
+
+test('Schedules result delivery (CR regression): listBotConversations uses read-only RPC without subscribe, rejects offline, guards reconnect/host-switch, and clears empty offline cache', async () => {
+  // 1. Verify botChatStore.listConversations({ subscribe: false }) never calls client.subscribe (avoids 32-topic cap)
+  const subscribedTopics: string[][] = [];
+  const invokedCalls: Array<{ action: string; input: Record<string, unknown> }> = [];
+  const chatCtrl = createBotChatController({
+    onTopicEvent: () => () => {},
+    subscribe: async (topics: string[]) => {
+      subscribedTopics.push(topics);
+    },
+    invoke: async <T>(action: string, input: Record<string, unknown>) => {
+      invokedCalls.push({ action, input });
+      return [{ id: `sess-${String(input.botId)}`, botId: String(input.botId), title: 'Daily' }] as T;
+    },
+  } as never);
+
+  for (let i = 1; i <= 40; i++) {
+    const list = await chatCtrl.listConversations(`bot-${i}`, { subscribe: false });
+    assert.equal(list.length, 1);
+  }
+  assert.equal(subscribedTopics.length, 0, 'read-only listConversations must not leak topic subscriptions');
+  assert.equal(invokedCalls.length, 40);
+
+  // 2. Verify createBotConversationsLoader offline rejection, in-flight dedupe, reconnect guard, and empty cache clear
+  let activeCtrl: BotConversationsListController | null = null;
+  let activeHostId = 'host-1';
+  const convListSeqByBot = new Map<string, number>();
+  const inFlightByKey = new Map<string, InFlightBotConversationLoad>();
+  const projectedCommits: Array<{ botId: string; convs: MobileConversationItem[] }> = [];
+  const cacheWrites: Array<{ hostId: string; patch: Record<string, unknown[]> }> = [];
+
+  const load = createBotConversationsLoader({
+    getChatCtrl: () => activeCtrl,
+    getActiveHostId: () => activeHostId,
+    convListSeqByBot,
+    inFlightByKey,
+    setProjectedBotConversations: (botId, convs) => {
+      projectedCommits.push({ botId, convs });
+    },
+    runPageCacheWrite: (_hostId, task) => {
+      void task();
+    },
+    saveBotConversationsCache: async (hostId, patch) => {
+      cacheWrites.push({ hostId, patch });
+    },
+  });
+
+  // Offline must reject with HOST_OFFLINE rather than silently resolving stale/empty cache
+  await assert.rejects(
+    () => load('bot-1'),
+    (err: unknown) => {
+      return Boolean(
+        err && typeof err === 'object' && 'code' in err && (err as { code?: string }).code === 'HOST_OFFLINE',
+      );
+    },
+  );
+
+  // Reconnect + concurrent deduplication: old ctrl hanging promise must NOT be reused by new ctrl or commit stale data
+  let resolveOld!: (items: MobileConversationItem[]) => void;
+  let oldCalls = 0;
+  const oldSubscribeFlags: Array<boolean | undefined> = [];
+  const oldCtrl: BotConversationsListController = {
+    listConversations: (_botId, options) => {
+      oldCalls += 1;
+      oldSubscribeFlags.push(options?.subscribe);
+      return new Promise((resolve) => {
+        resolveOld = resolve;
+      });
+    },
+  };
+  activeCtrl = oldCtrl;
+
+  const pOld1 = load('bot-1');
+  const pOld2 = load('bot-1');
+  assert.equal(oldCalls, 1, 'concurrent calls on same ctrl must deduplicate');
+  assert.deepEqual(oldSubscribeFlags, [false]);
+
+  // Simulate reconnect on same host with a fresh ctrl returning empty [] (all conversations deleted on host)
+  let newCalls = 0;
+  const newCtrl: BotConversationsListController = {
+    listConversations: async (_botId, options) => {
+      newCalls += 1;
+      assert.equal(options?.subscribe, false);
+      return [];
+    },
+  };
+  activeCtrl = newCtrl;
+
+  const freshResult = await load('bot-1');
+  assert.equal(newCalls, 1, 'reconnected ctrl must not reuse hanging promise from previous ctrl');
+  assert.deepEqual(freshResult, []);
+  assert.equal(projectedCommits.length, 1);
+  assert.deepEqual(projectedCommits[0], { botId: 'bot-1', convs: [] });
+  assert.equal(cacheWrites.length, 1, 'empty conversation list must still clear offline cache');
+  assert.deepEqual(cacheWrites[0], { hostId: 'host-1', patch: { 'bot-1': [] } });
+
+  // Late resolution from old ctrl must be ignored (must not overwrite fresh state or cache)
+  resolveOld([{ id: 'stale-sess', botId: 'bot-1', title: 'Stale' }]);
+  await Promise.all([pOld1, pOld2]);
+  assert.equal(projectedCommits.length, 1, 'stale pre-reconnect response must not overwrite state');
+  assert.equal(cacheWrites.length, 1, 'stale pre-reconnect response must not overwrite cache');
+
+  // Host switch guard: response resolving after host switch must not commit to the new host
+  let resolveSwitched!: (items: MobileConversationItem[]) => void;
+  activeCtrl = {
+    listConversations: () =>
+      new Promise((resolve) => {
+        resolveSwitched = resolve;
+      }),
+  };
+  const pSwitch = load('bot-2');
+  activeHostId = 'host-2';
+  resolveSwitched([{ id: 'host1-sess', botId: 'bot-2', title: 'Host 1' }]);
+  await pSwitch;
+  assert.equal(projectedCommits.length, 1, 'response after host switch must not commit');
 });

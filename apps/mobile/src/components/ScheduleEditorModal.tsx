@@ -85,26 +85,36 @@ export function ScheduleEditorModal(props: {
   const [loadingSessionsBotId, setLoadingSessionsBotId] = useState<string | null>(null);
   const [sessionsErrorByBot, setSessionsErrorByBot] = useState<Record<string, string>>({});
   const [sessionRetryNonce, setSessionRetryNonce] = useState(0);
+  const [readyInitKey, setReadyInitKey] = useState<string | null>(null);
   const initializedKeyRef = useRef<string | null>(null);
   const loadedBotsRef = useRef<Set<string>>(new Set());
   const sessionLoadSeqRef = useRef(0);
   const { onLoadBotSessions } = props;
 
+  const creatableBots = useMemo(() => props.bots.filter((b) => !b.archived), [props.bots]);
+  const creatableFlows = useMemo(() => props.flows.filter((f) => !f.archived), [props.flows]);
+
+  const expectedInitKey = props.visible
+    ? props.rule
+      ? `edit:${props.rule.id}`
+      : `new:${props.defaultTarget?.mode ?? ''}:${props.defaultTarget?.targetId ?? ''}:${props.defaultSessionId ?? ''}`
+    : null;
+
   useEffect(() => {
-    if (!props.visible) {
+    if (!expectedInitKey) {
       initializedKeyRef.current = null;
       loadedBotsRef.current.clear();
       sessionLoadSeqRef.current += 1;
+      setReadyInitKey(null);
+      setTargetId('');
+      setSessionId('');
       setFetchedSessionsByBot({});
       setLoadingSessionsBotId(null);
       setSessionsErrorByBot({});
       return;
     }
-    const initKey = props.rule
-      ? `edit:${props.rule.id}`
-      : `new:${props.defaultTarget?.mode ?? ''}:${props.defaultTarget?.targetId ?? ''}:${props.defaultSessionId ?? ''}`;
-    if (initializedKeyRef.current === initKey) return;
-    initializedKeyRef.current = initKey;
+    if (initializedKeyRef.current === expectedInitKey) return;
+    initializedKeyRef.current = expectedInitKey;
     setErrorText(null);
     setConfirmDelete(false);
     setPreviewTimes([]);
@@ -127,9 +137,18 @@ export function ScheduleEditorModal(props: {
       setCronExpr(props.rule.cronExpr ?? '0 9 * * 1-5');
       setTimeZone(props.rule.timeZone ?? tz);
     } else {
-      const defMode = props.defaultTarget?.mode ?? (props.flows.length > 0 ? 'flow' : 'bot');
-      const defTarget =
-        props.defaultTarget?.targetId ?? (defMode === 'flow' ? (props.flows[0]?.id ?? '') : (props.bots[0]?.id ?? ''));
+      const defMode = props.defaultTarget?.mode ?? (creatableFlows.length > 0 ? 'flow' : 'bot');
+      const requestedTarget = props.defaultTarget?.targetId;
+      const requestedValid =
+        requestedTarget &&
+        (defMode === 'flow'
+          ? creatableFlows.some((f) => f.id === requestedTarget)
+          : creatableBots.some((b) => b.id === requestedTarget));
+      const defTarget = requestedValid
+        ? requestedTarget
+        : defMode === 'flow'
+          ? (creatableFlows[0]?.id ?? '')
+          : (creatableBots[0]?.id ?? '');
       const defSess = defMode === 'bot' ? (props.defaultSessionId ?? '') : '';
       setName('');
       setMode(defMode);
@@ -147,7 +166,8 @@ export function ScheduleEditorModal(props: {
       setCronExpr('0 9 * * 1-5');
       setTimeZone(tz);
     }
-  }, [props.visible, props.rule, props.defaultTarget, props.defaultSessionId, props.bots, props.flows]);
+    setReadyInitKey(expectedInitKey);
+  }, [expectedInitKey, props.rule, props.defaultTarget, props.defaultSessionId, creatableBots, creatableFlows]);
 
   const timingPayload = useMemo(() => {
     const out: Record<string, unknown> = { frequency, timeZone };
@@ -225,8 +245,10 @@ export function ScheduleEditorModal(props: {
   const isLoadingTargetSessions = loadingSessionsBotId === targetId;
   const targetSessionsError = targetId ? sessionsErrorByBot[targetId] : undefined;
 
+  const isFormReady = Boolean(expectedInitKey) && readyInitKey === expectedInitKey;
+
   useEffect(() => {
-    if (!props.visible || mode !== 'bot' || !targetId || !onLoadBotSessions) {
+    if (!isFormReady || mode !== 'bot' || !targetId || !onLoadBotSessions) {
       setLoadingSessionsBotId(null);
       return;
     }
@@ -268,16 +290,16 @@ export function ScheduleEditorModal(props: {
     return () => {
       cancelled = true;
     };
-  }, [mode, onLoadBotSessions, props.language, props.visible, sessionRetryNonce, targetId]);
+  }, [isFormReady, mode, onLoadBotSessions, props.language, sessionRetryNonce, targetId]);
 
   useEffect(() => {
-    if (!props.visible || mode !== 'bot' || deliveryMode !== 'conversation') return;
+    if (!isFormReady || mode !== 'bot' || deliveryMode !== 'conversation') return;
     if (sessionId.trim()) return;
     const autoSelected = resolveAutoSelectedSessionId(activeChatSessions, sessionId, props.defaultSessionId);
     if (autoSelected) {
       setSessionId(autoSelected);
     }
-  }, [activeChatSessions, deliveryMode, mode, props.defaultSessionId, props.visible, sessionId]);
+  }, [activeChatSessions, deliveryMode, isFormReady, mode, props.defaultSessionId, sessionId]);
 
   const visibleDeliveryOptions = useMemo(
     () =>
@@ -364,7 +386,7 @@ export function ScheduleEditorModal(props: {
     }
   }
 
-  const targets = mode === 'flow' ? props.flows : props.bots;
+  const targets = mode === 'flow' ? creatableFlows : creatableBots;
 
   function selectModeAndTarget(nextMode: 'bot' | 'flow', nextTargetId: string) {
     setMode(nextMode);
@@ -501,7 +523,10 @@ export function ScheduleEditorModal(props: {
                   <Pressable
                     key={m}
                     onPress={() => {
-                      selectModeAndTarget(m, m === 'flow' ? (props.flows[0]?.id ?? '') : (props.bots[0]?.id ?? ''));
+                      selectModeAndTarget(
+                        m,
+                        m === 'flow' ? (creatableFlows[0]?.id ?? '') : (creatableBots[0]?.id ?? ''),
+                      );
                     }}
                     style={[styles.segBtn, { backgroundColor: active ? theme.colors.surface : 'transparent' }]}
                   >
@@ -631,11 +656,37 @@ export function ScheduleEditorModal(props: {
                       <View style={styles.chipRow}>
                         {visibleDeliveryOptions.map((opt) => {
                           const active = sessionId === opt.id;
+                          const isWarningChip = opt.kind === 'unavailable' || opt.kind === 'archived_or_other';
                           const chipLabel =
-                            opt.title ||
-                            (opt.kind === 'pending'
-                              ? tMobile(props.language, 'mobile.flows.currentBoundConversation')
-                              : tMobile(props.language, 'mobile.flows.unavailableConversation'));
+                            opt.kind === 'archived_or_other'
+                              ? opt.title
+                                ? `${opt.title} · ${tMobile(props.language, 'mobile.flows.unavailableConversation')}`
+                                : tMobile(props.language, 'mobile.flows.unavailableConversation')
+                              : opt.title ||
+                                (opt.kind === 'pending'
+                                  ? tMobile(props.language, 'mobile.flows.currentBoundConversation')
+                                  : tMobile(props.language, 'mobile.flows.unavailableConversation'));
+                          const chipBg = isWarningChip
+                            ? active
+                              ? theme.colors.warningBg
+                              : theme.colors.quiet
+                            : active
+                              ? theme.colors.selected
+                              : theme.colors.quiet;
+                          const chipBorder = isWarningChip
+                            ? active
+                              ? theme.colors.warning
+                              : theme.colors.border
+                            : active
+                              ? theme.colors.accent
+                              : 'transparent';
+                          const chipTextColor = isWarningChip
+                            ? active
+                              ? theme.colors.warningFg
+                              : theme.colors.muted
+                            : active
+                              ? theme.colors.accent
+                              : theme.colors.text;
                           return (
                             <Pressable
                               key={opt.id}
@@ -643,18 +694,14 @@ export function ScheduleEditorModal(props: {
                               style={[
                                 styles.chip,
                                 {
-                                  backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
-                                  borderColor: active ? theme.colors.accent : 'transparent',
+                                  backgroundColor: chipBg,
+                                  borderColor: chipBorder,
                                 },
                               ]}
                             >
                               <Text
                                 style={{
-                                  color: active
-                                    ? theme.colors.accent
-                                    : opt.kind === 'unavailable'
-                                      ? theme.colors.muted
-                                      : theme.colors.text,
+                                  color: chipTextColor,
                                   fontSize: 12,
                                 }}
                                 numberOfLines={1}

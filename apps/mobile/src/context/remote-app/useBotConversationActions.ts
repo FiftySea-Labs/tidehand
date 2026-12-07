@@ -3,13 +3,7 @@ import { useCallback, useMemo, useRef } from 'react';
 import { Platform } from 'react-native';
 import * as Localization from 'expo-localization';
 import type { MentionCandidate, StructuredContextRef } from '@tidehand/composer-kit';
-import {
-  RemoteProtocolError,
-  type MobileLocationSnapshot,
-  type RemoteRpcClient,
-  type WorkspaceFrameCache,
-} from '@tidehand/remote-protocol';
-import { toCacheableConversations } from '../../features/cache/workspaceCacheBridge';
+import type { MobileLocationSnapshot, RemoteRpcClient, WorkspaceFrameCache } from '@tidehand/remote-protocol';
 import type {
   createBotChatController,
   MobileBotSummary,
@@ -21,6 +15,7 @@ import type {
 import { buildMobileClientContext } from '../../features/location/locationClient';
 import { isRunStatusActive, useFlowStore, useRosterStore, useRunStreamStore } from '../../stores/remoteStores';
 import type { PairedHostCredential } from '../../transport/secureStore';
+import { createBotConversationsLoader, type InFlightBotConversationLoad } from './botConversationListLoader';
 import type { QueuedSessionRun, RunTarget } from './types';
 
 export interface BotConversationActionDeps {
@@ -65,64 +60,22 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
     setHasMoreBySession,
     setQueuedBySession,
   } = deps;
-  const inFlightBotConvListRef = useRef<Map<string, Promise<MobileConversationItem[]>>>(new Map());
+  const inFlightBotConvListRef = useRef<Map<string, InFlightBotConversationLoad>>(new Map());
 
   const listBotConversations = useCallback(
-    async (botId: string): Promise<MobileConversationItem[]> => {
-      const trimmedBotId = botId.trim();
-      if (!trimmedBotId) return [];
-      const ctrl = chatCtrlRef.current;
-      const requestHostId = activeHostRef.current?.hostId ?? '';
-      if (!ctrl) {
-        const cached = conversationsByBotRef.current[trimmedBotId];
-        if (cached) return cached;
-        throw new RemoteProtocolError('HOST_OFFLINE');
-      }
-
-      const inFlightKey = `${requestHostId}:${trimmedBotId}`;
-      const existingInFlight = inFlightBotConvListRef.current.get(inFlightKey);
-      if (existingInFlight) return existingInFlight;
-
-      const listSeq = (convListSeqByBotRef.current.get(trimmedBotId) ?? 0) + 1;
-      convListSeqByBotRef.current.set(trimmedBotId, listSeq);
-
-      const promise = ctrl
-        .listConversations(trimmedBotId)
-        .then((raw) => {
-          const convs = Array.isArray(raw) ? raw : [];
-          if (
-            activeHostRef.current?.hostId === requestHostId &&
-            convListSeqByBotRef.current.get(trimmedBotId) === listSeq
-          ) {
-            setProjectedBotConversations(trimmedBotId, convs);
-            if (requestHostId && convs.length > 0) {
-              runPageCacheWrite(requestHostId, () =>
-                workspaceCache.saveBotConversations(requestHostId, {
-                  [trimmedBotId]: toCacheableConversations(trimmedBotId, convs),
-                }),
-              );
-            }
-          }
-          return convs;
-        })
-        .finally(() => {
-          if (inFlightBotConvListRef.current.get(inFlightKey) === promise) {
-            inFlightBotConvListRef.current.delete(inFlightKey);
-          }
-        });
-
-      inFlightBotConvListRef.current.set(inFlightKey, promise);
-      return promise;
+    (botId: string): Promise<MobileConversationItem[]> => {
+      const loader = createBotConversationsLoader({
+        getChatCtrl: () => chatCtrlRef.current,
+        getActiveHostId: () => activeHostRef.current?.hostId ?? '',
+        convListSeqByBot: convListSeqByBotRef.current,
+        inFlightByKey: inFlightBotConvListRef.current,
+        setProjectedBotConversations,
+        runPageCacheWrite,
+        saveBotConversationsCache: (hostId, patch) => workspaceCache.saveBotConversations(hostId, patch),
+      });
+      return loader(botId);
     },
-    [
-      activeHostRef,
-      chatCtrlRef,
-      convListSeqByBotRef,
-      conversationsByBotRef,
-      runPageCacheWrite,
-      setProjectedBotConversations,
-      workspaceCache,
-    ],
+    [activeHostRef, chatCtrlRef, convListSeqByBotRef, runPageCacheWrite, setProjectedBotConversations, workspaceCache],
   );
 
   const createBotConversation = useCallback(

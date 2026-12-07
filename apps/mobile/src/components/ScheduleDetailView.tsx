@@ -60,6 +60,7 @@ export const ScheduleDetailView = React.memo(function ScheduleDetailView(props: 
   allowEdit: boolean;
   onLoadOccurrences: (scheduleId: string, limit?: number) => Promise<MobileScheduleOccurrence[]>;
   onLoadBotSessions?: (botId: string) => Promise<unknown>;
+  isOnline?: boolean;
   onToggle: (rule: MobileScheduleSummary) => Promise<void>;
   onTrialRun: (rule: MobileScheduleSummary) => Promise<{ runId?: string; sessionId?: string } | undefined>;
   onEdit: (rule: MobileScheduleSummary) => void;
@@ -77,6 +78,7 @@ export const ScheduleDetailView = React.memo(function ScheduleDetailView(props: 
     allowEdit,
     onLoadOccurrences,
     onLoadBotSessions,
+    isOnline = true,
     onToggle,
     onTrialRun,
     onEdit,
@@ -121,12 +123,12 @@ export const ScheduleDetailView = React.memo(function ScheduleDetailView(props: 
     };
   }, [loadHistory, rule.id]);
 
-  // Hydrate the bound BOT's sessions on demand so conversation titles and dedicated
-  // background sessions resolve accurately even on cold launch before visiting chat.
+  // Hydrate the bound BOT's sessions on demand once online so conversation titles and
+  // dedicated background sessions resolve accurately even on cold launch before visiting chat.
   useEffect(() => {
-    if (target.mode !== 'bot' || !target.targetId || target.missing || !onLoadBotSessions) return;
+    if (!isOnline || target.mode !== 'bot' || !target.targetId || target.missing || !onLoadBotSessions) return;
     void onLoadBotSessions(target.targetId).catch(() => {});
-  }, [onLoadBotSessions, rule.id, target.missing, target.mode, target.targetId]);
+  }, [isOnline, onLoadBotSessions, rule.id, target.missing, target.mode, target.targetId]);
 
   const handleRefresh = useCallback(async () => {
     setRefreshing(true);
