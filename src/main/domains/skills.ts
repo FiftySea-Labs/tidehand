@@ -32,14 +32,22 @@ import { readBoundedFile, within } from '../platform/safe-fs';
 import { resolveEffectiveRunPolicy, type RemoteAclStore } from '../remote/acl';
 import { isExternalGroupChannel, isNonOwnerRun } from '../policy/trusted-policy';
 import { parseSkillFrontmatter } from '../skills/frontmatter';
+import {
+  assertSkillManifestSize,
+  MAX_REQUIRED_SKILL_INLINE_CHARS as MAX_REQUIRED_SKILL_CHARS,
+  MAX_SKILL_CATALOG_CHARS,
+  MAX_SKILL_MANIFEST_BYTES as MAX_SKILL_BYTES,
+} from '../skills/limits';
 import { bool, digest, id, object, optionalText, sortByCodeUnit, stampFingerprint, text, version } from './common';
 import type { Flows, FlowSkill } from './flows';
 import {
   defaultSharedHomeSkillsDir,
+  discoverLocalSkills,
   discoverWorkspaceSkills,
   exportSkillDirectoryToSharedHome,
   isWorkspaceSkillId,
   listSkillCompanionFiles,
+  prepareManagedSkillDir,
   type SkillOrigin,
   type WorkspaceSkillEntry,
 } from './skill-files';
@@ -66,10 +74,6 @@ import {
 } from './system-skills';
 
 export { readBoundedFile, within };
-
-const MAX_SKILL_BYTES = 24_000;
-const MAX_REQUIRED_SKILL_CHARS = 16_000;
-const MAX_SKILL_CATALOG_CHARS = 8_000;
 
 export function executorRef(value: unknown): ObjectRef {
   const input = object(value, 'executor');
@@ -128,66 +132,6 @@ function title(content: string, root: string) {
 
 function description(content: string) {
   return parseSkillFrontmatter(content, { maxDescriptionChars: 160 }).description;
-}
-
-function discoverLocalSkills(extraDirs: string[], existingPaths: Set<string>, dataRoot?: string, homeDir = homedir()) {
-  const home = homeDir;
-  const sources: Array<{ source: string; dir: string }> = [
-    { source: '~/.agents/skills', dir: join(home, '.agents', 'skills') },
-    { source: '~/.claude/skills', dir: join(home, '.claude', 'skills') },
-    { source: '~/.codex/skills', dir: join(home, '.codex', 'skills') },
-    { source: '~/.cursor/skills', dir: join(home, '.cursor', 'skills') },
-    { source: '~/.config/opencode/skills', dir: join(home, '.config', 'opencode', 'skills') },
-    { source: '~/.gemini/skills', dir: join(home, '.gemini', 'skills') },
-    { source: '~/.dsh/skills', dir: join(home, '.dsh', 'skills') },
-    ...(dataRoot ? [{ source: 'TideHand installed', dir: join(dataRoot, 'skills') }] : []),
-    ...extraDirs.map((dir) => ({ source: dir, dir })),
-  ];
-  const seenRoots = new Set<string>();
-  const discovered: Array<{ name: string; description?: string; path: string; source: string; alreadyAdded: boolean }> =
-    [];
-  for (const entry of sources) {
-    if (!isAbsolute(entry.dir)) continue;
-    let base: string;
-    try {
-      base = realpathSync(entry.dir);
-      if (!statSync(base).isDirectory()) continue;
-    } catch {
-      continue;
-    }
-    if (seenRoots.has(base)) continue;
-    seenRoots.add(base);
-    let children;
-    try {
-      children = readdirSync(base, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const child of children) {
-      if (discovered.length >= 120) break;
-      if (child.name.startsWith('.')) continue;
-      if (!child.isDirectory() && !child.isSymbolicLink()) continue;
-      const folder = join(base, child.name);
-      try {
-        const realFolder = realpathSync(folder);
-        if (!statSync(realFolder).isDirectory()) continue;
-        const manifestPath = join(realFolder, 'SKILL.md');
-        const content = readBoundedFile(manifestPath, realFolder, MAX_SKILL_BYTES);
-        if (!content.trim()) continue;
-        const realManifest = realpathSync(manifestPath);
-        discovered.push({
-          name: title(content, realFolder),
-          description: description(content),
-          path: realManifest,
-          source: entry.source,
-          alreadyAdded: existingPaths.has(realManifest),
-        });
-      } catch {
-        // Ignore folders without a readable SKILL.md manifest.
-      }
-    }
-  }
-  return discovered;
 }
 
 export interface CreateSkillsOptions {
@@ -488,7 +432,7 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
       .list<Skill>(skills)
       .filter((row) => row.enabled && row.status === 'ready' && !isOptedOut(executor, row.id));
   }
-  function refresh(skill: Skill) {
+  function refresh(skill: Skill, excludeSuggestionId?: string) {
     try {
       const content = readBoundedFile(skill.path, skill.root, MAX_SKILL_BYTES);
       if (!content.trim()) throw new HostError('SKILL_MANIFEST_REQUIRED');
@@ -505,12 +449,25 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
         if (nextDescription !== undefined) nextSkill.description = nextDescription;
         else delete nextSkill.description;
         skill = store.put<Skill>(skills, nextSkill);
+        markSkillLearningSuggestionsStaleForSkill(
+          store,
+          skill.id,
+          nextSkill.updatedAt,
+          excludeSuggestionId ? { excludeSuggestionId } : undefined,
+        );
       }
       return { skill, content };
     } catch (error) {
       const status = error instanceof HostError ? error.code : 'RESOURCE_UNREADABLE';
-      if (status !== skill.status)
+      if (status !== skill.status) {
         skill = store.put<Skill>(skills, { ...skill, status, version: skill.version + 1, updatedAt: Date.now() });
+        markSkillLearningSuggestionsStaleForSkill(
+          store,
+          skill.id,
+          skill.updatedAt,
+          excludeSuggestionId ? { excludeSuggestionId } : undefined,
+        );
+      }
       return { skill, content: undefined };
     }
   }
@@ -1050,6 +1007,7 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
           if (desc !== undefined) nextRow.description = desc;
           else delete nextRow.description;
           const updated = store.put<Skill>(skills, nextRow);
+          markSkillLearningSuggestionsStaleForSkill(store, known.id, nextRow.updatedAt);
           unwatchSkill(known.id);
           watchSkill(updated);
           return { ...updated, fileCount: inspected.fileNames.length };
@@ -1178,15 +1136,14 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
       if (!content?.trim()) {
         throw new HostError('SKILL_MANIFEST_REQUIRED');
       }
+      assertSkillManifestSize(content);
       if (expectedDigest && digest(content) !== expectedDigest) {
         throw new HostError('SKILL_CONTENT_CHANGED', {
           reason: 'Remote SKILL.md changed between preview and install; review the updated manifest before installing.',
         });
       }
 
-      const skillsBase = join(options.dataRoot, 'skills');
-      const targetDir = join(skillsBase, parsed.slug);
-      mkdirSync(targetDir, { recursive: true, mode: 0o700 });
+      const targetDir = prepareManagedSkillDir(options.dataRoot, parsed.slug);
       const manifestPath = join(targetDir, 'SKILL.md');
       writeFileSync(manifestPath, content, 'utf8');
       const companions = Array.isArray(verified?.companions)
@@ -1220,6 +1177,7 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
           if (desc !== undefined) nextRow.description = desc;
           else delete nextRow.description;
           const updated = store.put<Skill>(skills, nextRow);
+          markSkillLearningSuggestionsStaleForSkill(store, known.id, nextRow.updatedAt);
           unwatchSkill(known.id);
           watchSkill(updated);
           return updated;
@@ -1280,15 +1238,14 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
               slug,
               fetchImpl: options?.fetchImpl,
             });
+      assertSkillManifestSize(preview.content);
       if (expectedDigest && digest(preview.content) !== expectedDigest) {
         throw new HostError('SKILL_CONTENT_CHANGED', {
           reason: 'Remote SKILL.md changed between preview and install; review the updated manifest before installing.',
         });
       }
 
-      const skillsBase = join(options.dataRoot, 'skills');
-      const targetDir = join(skillsBase, preview.slug);
-      mkdirSync(targetDir, { recursive: true, mode: 0o700 });
+      const targetDir = prepareManagedSkillDir(options.dataRoot, preview.slug);
       const manifestPath = join(targetDir, 'SKILL.md');
       writeFileSync(manifestPath, preview.content, 'utf8');
       const runtimeFetch = await resolveRuntimeFetch(options?.fetchImpl);
@@ -1323,6 +1280,7 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
           if (desc !== undefined) nextRow.description = desc;
           else delete nextRow.description;
           const updated = store.put<Skill>(skills, nextRow);
+          markSkillLearningSuggestionsStaleForSkill(store, known.id, nextRow.updatedAt);
           unwatchSkill(known.id);
           watchSkill(updated);
           return updated;
@@ -1345,13 +1303,18 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
         return saved;
       });
     },
-    'skills.refresh': (input) => store.transaction(() => refresh(changeMutable(input)).skill),
+    'skills.refresh': (input) =>
+      store.transaction(() => {
+        const excludeId = optionalText(input.excludeSuggestionId, 'excludeSuggestionId', 200);
+        return refresh(changeMutable(input), excludeId).skill;
+      }),
     'skills.setEnabled': (input) =>
       store.transaction(() => {
         const row = changeMutable(input);
         if (row.status === 'removed') throw new HostError('SKILL_NOT_FOUND');
         const enabled = bool(input.enabled, 'enabled');
         const saved = store.put<Skill>(skills, { ...row, enabled, version: row.version + 1, updatedAt: Date.now() });
+        markSkillLearningSuggestionsStaleForSkill(store, row.id, saved.updatedAt);
         watchSkill(saved);
         return saved;
       }),

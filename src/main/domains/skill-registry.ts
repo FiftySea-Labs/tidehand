@@ -2,6 +2,7 @@ import { HostError, type Handlers } from '../../shared/host';
 import { resolveRuntimeFetch } from '../platform/runtime-fetch';
 import { isSensitiveWorkspacePath } from '../policy/sensitive-paths';
 import { ALLOWED_SKILL_COMPANION_EXTENSIONS, parseSkillFrontmatter } from '../skills/frontmatter';
+import { MAX_SKILL_MANIFEST_BYTES as MAX_SKILL_PREVIEW_BYTES } from '../skills/limits';
 import { optionalText, text } from './common';
 import { readBodyLimited } from './net-guard';
 import { isUnsafeSkillArchivePath } from './skill-package';
@@ -37,7 +38,6 @@ export interface RemoteSkillPreview {
 export const SKILLS_SH_SEARCH_URL = 'https://skills.sh/api/search';
 export const CLAWHUB_SEARCH_URL = 'https://clawhub.ai/api/v1/search';
 export const CLAWHUB_LIST_URL = 'https://clawhub.ai/api/v1/skills';
-const MAX_SKILL_PREVIEW_BYTES = 24_000;
 const MAX_SKILL_METADATA_JSON_BYTES = 2 * 1024 * 1024;
 const SAFE_PATH_SEGMENT = /^[A-Za-z0-9._-]+$/;
 

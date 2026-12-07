@@ -82,6 +82,7 @@ export interface CreateDomainsOptions {
   onBrowserChanged?: () => void;
   onBotGroupsChanged?: () => void;
   onGroupChatChanged?: (groupChatId: string, groupSessionId?: string) => void;
+  onSkillsHotReload?: (skillId: string) => void;
   now?: () => number;
 }
 
@@ -380,7 +381,13 @@ export function createDomains(
     },
   });
   webhooksRef = webhooks;
-  const skills = createSkills(store, flows, { dataRoot: root, aclStore });
+  const skills = createSkills(store, flows, {
+    dataRoot: root,
+    aclStore,
+    onHotReload: (skillId) => {
+      options?.onSkillsHotReload?.(skillId);
+    },
+  });
   const mcp = createMcp(store, secrets, track, options?.mcpOptions);
   const browser =
     options?.browser ??

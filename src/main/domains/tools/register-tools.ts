@@ -18,8 +18,9 @@ import {
   type createControlledBrowser,
 } from '../../integrations/browser';
 import { COMPUTER_USE_GRANT_NAME, isComputerToolName, type createComputerUse } from '../../integrations/computer-use';
-import { isDestructiveMcpTool } from '../../policy/tool-risk';
+import { isDestructiveMcpTool, isReadOnlySafeMcpTool } from '../../policy/tool-risk';
 import { isRunSessionHistoryAllowed, type PrincipalAclPolicy } from '../../remote/acl';
+import { hasExplicitMcpGrant } from './grant-handlers';
 import {
   buildFlowToolDefinition,
   FLOW_NO_UPDATE_SPEC,
@@ -458,14 +459,14 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
           if (botDefaultComputerUse || hasWildcard || used.has(item.name)) tools.push(item);
         }
       }
+      const isFlowExecutor = run.request.executor.kind === 'flow';
       const authorizedMcp = mcp
         .listTools()
         .filter(
           (item) =>
             !isMcpServerOptedOut(run.request.executor, item.server.id) &&
-            (!isReadOnlyHeartbeat ||
-              (item.tool.annotations?.readOnlyHint === true &&
-                !isDestructiveMcpTool(item.tool.name, item.tool.annotations))),
+            (!isFlowExecutor || hasExplicitMcpGrant(store, run, item)) &&
+            (!isReadOnlyHeartbeat || isReadOnlySafeMcpTool(item.tool.name, item.tool.annotations)),
         );
       const autoDeferMcp = authorizedMcp.length > MCP_PROGRESSIVE_DISCOVERY_THRESHOLD;
       for (const item of authorizedMcp) {
@@ -559,8 +560,17 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
           if (ownerServer) {
             const matchedTool = ownerServer.tools.find((tool) => tool.qualifiedName === missing.toolName);
             const label = matchedTool ? `"${matchedTool.name}" from "${ownerServer.name}"` : `"${ownerServer.name}"`;
+            const needsExplicitFlowGrant =
+              run.request.executor.kind === 'flow' &&
+              ownerServer.enabled &&
+              ownerServer.status === 'ready' &&
+              !isMcpServerOptedOut(run.request.executor, ownerServer.id) &&
+              Boolean(matchedTool) &&
+              !ownerServer.disabledTools?.includes(matchedTool!.name) &&
+              !hasExplicitMcpGrant(store, run, { server: ownerServer, tool: matchedTool! });
             details = {
               ...details,
+              serverId: ownerServer.id,
               serverName: ownerServer.name,
               serverStatus: ownerServer.enabled ? ownerServer.status : 'paused',
               ...(matchedTool ? { toolDisplayName: matchedTool.name } : {}),
@@ -570,7 +580,14 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
                   ? `Tool ${label} is unavailable because MCP app "${ownerServer.name}" is turned off for this Flow.`
                   : matchedTool && ownerServer.disabledTools?.includes(matchedTool.name)
                     ? `Tool ${label} is disabled in Settings.`
-                    : `Tool ${label} is unavailable because MCP app "${ownerServer.name}" is not ready (status: ${ownerServer.status}).`,
+                    : needsExplicitFlowGrant
+                      ? 'FLOW_EXPLICIT_GRANT_REQUIRED'
+                      : `Tool ${label} is unavailable because MCP app "${ownerServer.name}" is not ready (status: ${ownerServer.status}).`,
+              ...(needsExplicitFlowGrant
+                ? {
+                    hint: `Tool ${label} requires explicit permission for this Flow. Enable "${ownerServer.name}" in Flow Inspector → Apps & skills.`,
+                  }
+                : {}),
             };
           } else {
             const unreadyServers = store

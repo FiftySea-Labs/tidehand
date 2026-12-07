@@ -15,3 +15,11 @@ function normalizeIdentifierWords(name: string): string {
 export function isDestructiveMcpTool(toolName: string, annotations?: ToolAnnotations): boolean {
   return annotations?.destructiveHint === true || destructiveToolPattern.test(normalizeIdentifierWords(toolName));
 }
+
+/**
+ * Returns true only when an MCP tool explicitly declares `readOnlyHint: true`
+ * and is NOT flagged as destructive by either annotations or name heuristics.
+ */
+export function isReadOnlySafeMcpTool(toolName: string, annotations?: ToolAnnotations): boolean {
+  return annotations?.readOnlyHint === true && !isDestructiveMcpTool(toolName, annotations);
+}

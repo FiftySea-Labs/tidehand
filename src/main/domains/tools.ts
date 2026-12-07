@@ -19,7 +19,7 @@ import {
 } from '../integrations/browser';
 import { COMPUTER_USE_GRANT_NAME, isComputerToolName, type createComputerUse } from '../integrations/computer-use';
 import { clearSessionHandoffApprovals } from '../models/dispatch';
-import { isDestructiveMcpTool } from '../policy/tool-risk';
+import { isReadOnlySafeMcpTool } from '../policy/tool-risk';
 import { resolveEffectiveRunPolicy, type PrincipalAclPolicy } from '../remote/acl';
 import { canDirectApplyControlAction, createApprovalService } from '../tools/approval-service';
 import { executeControlledBrowserTool } from './tools/browser-runner';
@@ -32,6 +32,8 @@ import {
 } from './tools/flow-runtime-tools';
 import {
   createGrantAndOptOutHandlers,
+  ensureFlowExplicitMcpGrantsMigrated,
+  hasExplicitMcpGrant as hasExplicitMcpGrantInStore,
   isComputerUseOptedOut as isComputerUseOptedOutInStore,
   isMcpServerOptedOut as isMcpServerOptedOutInStore,
   LEDGER_TABLE,
@@ -120,6 +122,7 @@ export function createTools(
   const preparedIndicesByRunId = new Map<string, PreparedToolIndex>();
   const toolResultCache = createToolResultCache();
   const primedBrowserRuns = new Set<string>();
+  ensureFlowExplicitMcpGrantsMigrated(store, mcp);
 
   function getPreparedToolIndex(execution: {
     run?: { id?: string };
@@ -147,6 +150,8 @@ export function createTools(
   const grants = (run: Run) => listRunGrants(store, run);
   const isMcpServerOptedOut = (executor: Parameters<typeof isMcpServerOptedOutInStore>[1], serverId: string) =>
     isMcpServerOptedOutInStore(store, executor, serverId);
+  const hasExplicitMcpGrant = (run: Run, item: NonNullable<ReturnType<typeof mcp.find>>) =>
+    hasExplicitMcpGrantInStore(store, run, item);
   const isComputerUseOptedOut = (executor: Parameters<typeof isComputerUseOptedOutInStore>[1]) =>
     isComputerUseOptedOutInStore(store, executor);
 
@@ -297,19 +302,24 @@ export function createTools(
       return perform(execution, key, normalizedTarget, targetArgs, intent);
     }
 
-    // Session-level Plan Mode hard read-only guard
+    // Session-level Plan Mode hard read-only guard (consistent across eager and deferred MCP tools)
     if (execution.prepared.metadata?.planMode === true) {
       const spec = getPreparedToolIndex(execution)?.byName.get(name);
+      const mcpFound = name.startsWith('mcp_') ? mcp.find(name) : undefined;
       const isReadOnlyManageAction =
         (name === SESSION_MANAGE_SPEC.name || name === MANAGE_GROUP_CHAT_SPEC.name) && input.action === 'list';
       const isReadOnlyBrowserAct =
         name === BROWSER_ACT_SPEC.name &&
         (input.action === 'scroll' || input.action === 'wait' || input.action === 'hover');
+      const isReadOnlyBuiltin = spec !== undefined && spec.domain !== 'mcp' && spec.annotations.readOnlyHint === true;
+      const isReadOnlyMcp =
+        mcpFound !== undefined && isReadOnlySafeMcpTool(mcpFound.tool.name, mcpFound.tool.annotations);
       const allowedInPlanMode =
         DISCOVERY_TOOL_NAMES.has(name) ||
         isReadOnlyManageAction ||
         isReadOnlyBrowserAct ||
-        (spec !== undefined && spec.annotations.readOnlyHint === true);
+        isReadOnlyBuiltin ||
+        isReadOnlyMcp;
       if (!allowedInPlanMode) {
         throw new HostError('PLAN_MODE_READ_ONLY', {
           toolName: name,
@@ -326,10 +336,9 @@ export function createTools(
         DISCOVERY_TOOL_NAMES.has(name) ||
         name === PROACTIVE_EMIT_FEEDBACK_SPEC.name ||
         name === PROACTIVE_STAY_SILENT_SPEC.name ||
-        (mcpFound !== undefined &&
-          mcpFound.tool.annotations?.readOnlyHint === true &&
-          !isDestructiveMcpTool(mcpFound.tool.name, mcpFound.tool.annotations)) ||
+        (mcpFound !== undefined && isReadOnlySafeMcpTool(mcpFound.tool.name, mcpFound.tool.annotations)) ||
         (spec !== undefined &&
+          spec.domain !== 'mcp' &&
           spec.annotations.readOnlyHint === true &&
           name !== INVOKE_FLOW_SPEC.name &&
           name !== INVOKE_BOT_SPEC.name &&
@@ -704,6 +713,7 @@ export function createTools(
       enforceLive,
       validateMcpTargetPrepared,
       isMcpServerOptedOut,
+      hasExplicitMcpGrant,
       mcpToolSecurityStamp,
     });
   }

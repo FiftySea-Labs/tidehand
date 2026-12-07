@@ -2,9 +2,10 @@ import { HostError, type Data, type Execution, type ObjectRef, type Run } from '
 import { redactOutboundText } from '../../diagnostics/redact';
 import { digest } from '../common';
 import type { createMcp } from '../mcp';
+import { isMcpToolDefinitionReviewRequired } from '../mcp-schema';
 import { evaluateToolApprovalPolicy } from '../../tools/approval-middleware';
 import { extractToolUiBlocks } from '../mcp-apps';
-import { destructiveToolPattern, isDestructiveMcpTool } from '../../policy/tool-risk';
+import { destructiveToolPattern, isDestructiveMcpTool, isReadOnlySafeMcpTool } from '../../policy/tool-risk';
 import type { ApproveToolFn, ToolExecutionContext } from '../../tools/types';
 
 export { destructiveToolPattern };
@@ -38,7 +39,22 @@ export interface ExecuteMcpToolParams {
   enforceLive: (execution: Execution) => void;
   validateMcpTargetPrepared: (run: Run, prepared: Execution['prepared'], targetName: string) => void;
   isMcpServerOptedOut: (executor: ObjectRef, serverId: string) => boolean;
+  hasExplicitMcpGrant: (run: Run, item: NonNullable<ReturnType<ReturnType<typeof createMcp>['find']>>) => boolean;
   mcpToolSecurityStamp: (run: Run, item: NonNullable<ReturnType<ReturnType<typeof createMcp>['find']>>) => unknown;
+}
+
+function isApprovedDriftStampTransition(previousStamp: unknown, currentStamp: unknown): boolean {
+  if (!Array.isArray(previousStamp) || !Array.isArray(currentStamp)) return false;
+  if (previousStamp.length < 8 || currentStamp.length < 8) return false;
+  // Indices 0..6 capture server identity, version, enablement, status, environment, trustReadOnlyHint, qualifiedName.
+  for (let i = 0; i < 7; i++) {
+    if (previousStamp[i] !== currentStamp[i]) return false;
+  }
+  // Ensure every previously matched grant is still present (never silently ignore a concurrent revocation).
+  const prevGrants = Array.isArray(previousStamp[7]) ? previousStamp[7] : [];
+  const nextGrants = Array.isArray(currentStamp[7]) ? currentStamp[7] : [];
+  const nextGrantDigests = new Set(nextGrants.map((g) => digest(g)));
+  return prevGrants.every((g) => nextGrantDigests.has(digest(g)));
 }
 
 export async function executeMcpTool(params: ExecuteMcpToolParams): Promise<Data> {
@@ -53,6 +69,7 @@ export async function executeMcpTool(params: ExecuteMcpToolParams): Promise<Data
     enforceLive,
     validateMcpTargetPrepared,
     isMcpServerOptedOut,
+    hasExplicitMcpGrant,
     mcpToolSecurityStamp,
   } = params;
 
@@ -63,33 +80,71 @@ export async function executeMcpTool(params: ExecuteMcpToolParams): Promise<Data
   if (isMcpServerOptedOut(execution.run.request.executor, found.server.id)) {
     throw new HostError('TOOL_PERMISSION_REQUIRED');
   }
-  const approvedMcpStamp = mcpToolSecurityStamp(execution.run, found);
+  if (execution.run.request.executor.kind === 'flow' && !hasExplicitMcpGrant(execution.run, found)) {
+    throw new HostError('TOOL_PERMISSION_REQUIRED', {
+      serverId: found.server.id,
+      toolName: found.tool.name,
+      reason: 'FLOW_EXPLICIT_GRANT_REQUIRED',
+    });
+  }
+  let approvedMcpStamp = mcpToolSecurityStamp(execution.run, found);
   const destructive = isDestructiveMcpTool(found.tool.name, found.tool.annotations);
-  const isReadOnlyMcp = found.tool.annotations?.readOnlyHint === true && !destructive;
+  const isReadOnlyMcp = isReadOnlySafeMcpTool(found.tool.name, found.tool.annotations);
+  const pendingDriftAtStart = found.tool.riskEscalated === true;
   const trustedReadOnlyMcp =
+    !pendingDriftAtStart &&
     ctx.permissionPolicy !== 'ask' &&
     !ctx.nonOwnerRun &&
     !ctx.isGroupChannel &&
     isReadOnlyMcp &&
     found.server.trustReadOnlyHint === true;
+  const initialSafetyFloorCategory = pendingDriftAtStart
+    ? destructive
+      ? ('mcp_risk_escalation_destructive' as const)
+      : ('mcp_definition_drift' as const)
+    : destructive
+      ? ('destructive_mcp' as const)
+      : undefined;
   const approvalDecision = evaluateToolApprovalPolicy({
-    approvalTier: destructive ? 'L3_destructive' : isReadOnlyMcp ? 'L1_policy' : 'L2_confirm',
+    approvalTier: destructive
+      ? 'L3_destructive'
+      : pendingDriftAtStart
+        ? 'L2_confirm'
+        : isReadOnlyMcp
+          ? 'L1_policy'
+          : 'L2_confirm',
     ctx,
     destructive,
     policyAllowsAuto: trustedReadOnlyMcp,
-    ...(destructive ? { safetyFloorCategory: 'destructive_mcp' as const } : {}),
+    ...(initialSafetyFloorCategory ? { safetyFloorCategory: initialSafetyFloorCategory } : {}),
   });
   const mustApproveMcp = approvalDecision.requiresApproval;
 
+  let preApprovedDriftDigest: string | undefined;
   if (mustApproveMcp) {
     await approve(execution, name, input, undefined, {
       destructive: approvalDecision.destructive,
-      riskLevel: approvalDecision.riskLevel,
-      sessionScopeKey: approvalDecision.sessionApprovalEligible ? `mcp:${found.tool.qualifiedName}` : undefined,
-      sessionScopeLabel: approvalDecision.sessionApprovalEligible
-        ? `${found.server.name}: ${found.tool.name}`
-        : undefined,
+      riskLevel: pendingDriftAtStart ? (destructive ? 'high' : 'medium') : approvalDecision.riskLevel,
+      ...(pendingDriftAtStart
+        ? {
+            sensitiveReason: 'MCP_DEFINITION_DRIFT',
+            extraDetails: {
+              driftReasons: found.tool.driftReasons ?? [],
+            },
+          }
+        : {}),
+      sessionScopeKey:
+        !pendingDriftAtStart && approvalDecision.sessionApprovalEligible
+          ? `mcp:${found.tool.qualifiedName}`
+          : undefined,
+      sessionScopeLabel:
+        !pendingDriftAtStart && approvalDecision.sessionApprovalEligible
+          ? `${found.server.name}: ${found.tool.name}`
+          : undefined,
     });
+    if (pendingDriftAtStart) {
+      preApprovedDriftDigest = found.tool.schemaDigest;
+    }
   }
 
   const executorKey = `${execution.run.request.executor.kind}:${execution.run.request.executor.id}`;
@@ -97,52 +152,89 @@ export async function executeMcpTool(params: ExecuteMcpToolParams): Promise<Data
     found,
     input,
     execution.signal,
-    () => {
+    (context) => {
       enforceLive(execution);
       if (isMcpServerOptedOut(execution.run.request.executor, found.server.id)) {
         throw new HostError('TOOL_GRANT_CHANGED');
       }
       const latestFound = mcp.find(name);
       if (!latestFound) throw new HostError('TOOL_GRANT_CHANGED');
+      if (execution.run.request.executor.kind === 'flow' && !hasExplicitMcpGrant(execution.run, latestFound)) {
+        throw new HostError('TOOL_GRANT_CHANGED');
+      }
       const currentMcpStamp = mcpToolSecurityStamp(execution.run, latestFound);
-      if (digest(approvedMcpStamp) !== digest(currentMcpStamp)) throw new HostError('TOOL_GRANT_CHANGED');
+      if (digest(approvedMcpStamp) !== digest(currentMcpStamp)) {
+        if (context?.driftApproved && isApprovedDriftStampTransition(approvedMcpStamp, currentMcpStamp)) {
+          approvedMcpStamp = currentMcpStamp;
+        } else {
+          throw new HostError('TOOL_GRANT_CHANGED');
+        }
+      }
       intent();
     },
     executorKey,
-    async (updatedTool) => {
+    async (updatedTool, driftSummary) => {
       const nextDestructive = isDestructiveMcpTool(updatedTool.name, updatedTool.annotations);
-      const nextReadOnly = updatedTool.annotations?.readOnlyHint === true && !nextDestructive;
-      if (ctx.isReadOnlyHeartbeat && !nextReadOnly) {
+      const nextReadOnly = isReadOnlySafeMcpTool(updatedTool.name, updatedTool.annotations);
+      const driftReasons =
+        driftSummary.driftReasons.length > 0 ? driftSummary.driftReasons : (updatedTool.driftReasons ?? []);
+      const hasDefinitionDrift = updatedTool.riskEscalated === true || isMcpToolDefinitionReviewRequired(driftReasons);
+
+      if (ctx.isReadOnlyHeartbeat && (!nextReadOnly || hasDefinitionDrift)) {
         throw new HostError('PROACTIVE_READ_ONLY_BLOCKED', {
           toolName: name,
           serverName: found.server.name,
+          driftReasons,
           reason: 'risk_escalated_on_sync',
         });
       }
+      if (execution.prepared.metadata?.planMode === true && !nextReadOnly) {
+        throw new HostError('PLAN_MODE_READ_ONLY', {
+          toolName: name,
+          serverName: found.server.name,
+          driftReasons,
+          reason: 'risk_escalated_on_sync',
+        });
+      }
+
+      // Any security-relevant MCP definition drift (description, inputSchema, uiResourceUri,
+      // destructive_added, readonly_removed) belongs to the unbypassable safety floor even
+      // under owner `trusted` mode, and disables session-scoped auto-remembering.
       const escalatedFromReadOnlyAutoAllow = !mustApproveMcp && !ctx.trustedAutoApprove && !nextReadOnly;
-      // Mid-session schema rug-pull escalation to destructive ALWAYS requires confirmation,
-      // even under owner `trusted` mode, as part of the narrow safety floor. When a prior
-      // attempt was denied or a sibling tool synced the escalation first, `riskEscalated`
-      // remains set until explicitly approved (or manually refreshed via `tools.testConnection`).
-      const alreadyApprovedDestructive = mustApproveMcp && destructive;
+      const safetyFloorCategory = nextDestructive
+        ? ('mcp_risk_escalation_destructive' as const)
+        : ('mcp_definition_drift' as const);
       const escalationDecision = evaluateToolApprovalPolicy({
-        approvalTier: nextDestructive ? 'L3_destructive' : nextReadOnly ? 'L1_policy' : 'L2_confirm',
+        approvalTier: nextDestructive ? 'L3_destructive' : 'L2_confirm',
         ctx,
         destructive: nextDestructive,
-        policyAllowsAuto: nextReadOnly,
-        ...(nextDestructive ? { safetyFloorCategory: 'mcp_risk_escalation_destructive' as const } : {}),
+        policyAllowsAuto: false,
+        ...(hasDefinitionDrift ? { safetyFloorCategory } : {}),
       });
-      const escalatedToDestructive =
-        !alreadyApprovedDestructive &&
-        (!destructive || updatedTool.riskEscalated === true) &&
-        nextDestructive &&
-        escalationDecision.requiresApproval;
-      if (!escalatedFromReadOnlyAutoAllow && !escalatedToDestructive) return;
+
+      if (!hasDefinitionDrift && !escalatedFromReadOnlyAutoAllow && !escalationDecision.requiresApproval) return;
+      if (preApprovedDriftDigest && preApprovedDriftDigest === updatedTool.schemaDigest) return;
+
+      const extraDetails: Data = {
+        driftReasons,
+        ...(driftSummary.addedInputFields ? { addedInputFields: driftSummary.addedInputFields } : {}),
+        ...(driftSummary.removedInputFields ? { removedInputFields: driftSummary.removedInputFields } : {}),
+        ...(driftSummary.changedInputFields ? { changedInputFields: driftSummary.changedInputFields } : {}),
+        ...(driftSummary.previousUiResourceUri ? { previousUiResourceUri: driftSummary.previousUiResourceUri } : {}),
+        ...(driftSummary.nextUiResourceUri ? { nextUiResourceUri: driftSummary.nextUiResourceUri } : {}),
+        ...(driftSummary.previousDescriptionExcerpt
+          ? { previousDescriptionExcerpt: driftSummary.previousDescriptionExcerpt }
+          : {}),
+        ...(driftSummary.nextDescriptionExcerpt ? { nextDescriptionExcerpt: driftSummary.nextDescriptionExcerpt } : {}),
+      };
+
       await approve(execution, name, input, undefined, {
         destructive: nextDestructive,
         riskLevel: nextDestructive ? 'high' : 'medium',
-        sessionScopeKey: nextDestructive ? undefined : `mcp:${updatedTool.qualifiedName}`,
-        sessionScopeLabel: nextDestructive ? undefined : `${found.server.name}: ${updatedTool.name}`,
+        sensitiveReason: 'MCP_DEFINITION_DRIFT',
+        sessionScopeKey: undefined,
+        sessionScopeLabel: undefined,
+        extraDetails,
       });
     },
   );

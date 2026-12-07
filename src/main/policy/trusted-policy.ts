@@ -111,6 +111,7 @@ export const TRUSTED_SAFETY_FLOOR_CATEGORIES = [
   'executable_skill',
   'destructive_mcp',
   'mcp_risk_escalation_destructive',
+  'mcp_definition_drift',
 ] as const;
 
 export type TrustedSafetyFloorCategory = (typeof TRUSTED_SAFETY_FLOOR_CATEGORIES)[number];

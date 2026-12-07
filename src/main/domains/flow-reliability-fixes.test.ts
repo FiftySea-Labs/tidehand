@@ -196,6 +196,11 @@ test('AC-3 & AC-4: HTTP MCP per-tool safe refresh, breaking isolation, TTL cache
       output: 'Report.',
       completion: 'Done.',
     }) as { id: string };
+    domains.handlers['tools.bindServer']!({
+      serverId: saved.id,
+      executor: { kind: 'flow', id: flow.id },
+      access: 'write',
+    });
 
     const { runId } = domains.handlers['flows.start']!({
       flowId: flow.id,
@@ -406,6 +411,11 @@ test('AC-3b: HTTP MCP discover TTL cache avoids redundant tools/list RPCs within
       output: 'Done.',
       completion: 'Done.',
     }) as { id: string };
+    domains.handlers['tools.bindServer']!({
+      serverId: saved.id,
+      executor: { kind: 'flow', id: flow.id },
+      access: 'write',
+    });
     const { runId } = domains.handlers['flows.start']!({ flowId: flow.id, requestId: 'req-cache-1', input: {} }) as {
       runId: string;
     };
@@ -476,6 +486,12 @@ test('AC-5, AC-6, AC-7: Flow early-exit, non-locking validation retry, stepId en
       output: 'Report.',
       completion: 'Done.',
     }) as { id: string };
+
+    domains.handlers['tools.bindServer']!({
+      serverId: savedMcp.id,
+      executor: { kind: 'flow', id: flow.id },
+      access: 'write',
+    });
 
     // Run 1: Verify host clock injection, stepId enum, domain-prefixed tool names, ephemeral read_image, and legal early exit
     const { runId: runId1 } = domains.handlers['flows.start']!({
@@ -660,6 +676,12 @@ test('CR PoC-1 & Suggestion #3: parallel same-tool safe refresh, concurrent cros
       output: 'Done.',
       completion: 'Done.',
     }) as { id: string };
+
+    domains.handlers['tools.bindServer']!({
+      serverId: saved.id,
+      executor: { kind: 'flow', id: flow.id },
+      access: 'write',
+    });
 
     // Prepare Run A and Run B concurrently BEFORE any upstream schema drift.
     const { runId: runIdA } = domains.handlers['flows.start']!({ flowId: flow.id, requestId: 'req-a', input: {} }) as {
@@ -856,6 +878,12 @@ test('CR PoC-2 & PoC-3: approval denial cannot be whitewashed by flow_report_no_
       output: 'Done.',
       completion: 'Done.',
     }) as { id: string };
+
+    domains.handlers['tools.bindServer']!({
+      serverId: saved.id,
+      executor: { kind: 'flow', id: flow.id },
+      access: 'write',
+    });
 
     // PoC-2: Denied approval on required step s_req must keep lock, record failure, and resist flow_report_no_update.
     const { runId: runId1 } = domains.handlers['flows.start']!({
@@ -1095,6 +1123,11 @@ test('MCP auto-sync: legacy MCP_DIRECTORY_CHANGED self-heals on startup, risk es
       output: 'Done.',
       completion: 'Done.',
     }) as { id: string };
+    domains2.handlers['tools.bindServer']!({
+      serverId: saved.id,
+      executor: { kind: 'flow', id: flow.id },
+      access: 'write',
+    });
     const { runId } = domains2.handlers['flows.start']!({
       flowId: flow.id,
       requestId: 'req-escalate',
@@ -1437,6 +1470,11 @@ test('tool_call and invoke_flow_tool normalize flattened arguments, input alias,
       output: 'Done.',
       completion: 'Done.',
     }) as { id: string };
+    domains.handlers['tools.bindServer']!({
+      serverId: saved.id,
+      executor: { kind: 'flow', id: flow.id },
+      access: 'write',
+    });
     const { runId } = domains.handlers['flows.start']!({
       flowId: flow.id,
       requestId: 'req-norm-1',
@@ -1525,6 +1563,12 @@ test('invoke_flow_tool unlocks deterministic remote MCP validation errors and di
       output: 'Done.',
       completion: 'Done.',
     }) as { id: string };
+
+    domains.handlers['tools.bindServer']!({
+      serverId: saved.id,
+      executor: { kind: 'flow', id: flow1.id },
+      access: 'write',
+    });
 
     // Case 1a: Remote MCP validation_error releases single-use lock so retry via invoke_flow_tool succeeds & clears stepOutcome.
     const { runId: runId1 } = domains.handlers['flows.start']!({
@@ -1630,6 +1674,11 @@ test('invoke_flow_tool unlocks deterministic remote MCP validation errors and di
       output: 'Done.',
       completion: 'Done.',
     }) as { id: string };
+    domains.handlers['tools.bindServer']!({
+      serverId: saved.id,
+      executor: { kind: 'flow', id: askFlow.id },
+      access: 'write',
+    });
     const { runId: runId3 } = domains.handlers['flows.start']!({
       flowId: askFlow.id,
       requestId: 'req-deny-reconcile',
@@ -1669,6 +1718,11 @@ test('invoke_flow_tool unlocks deterministic remote MCP validation errors and di
       output: 'Done.',
       completion: 'Done.',
     }) as { id: string };
+    domains.handlers['tools.bindServer']!({
+      serverId: saved.id,
+      executor: { kind: 'flow', id: dupFlow.id },
+      access: 'write',
+    });
     const { runId: runId4 } = domains.handlers['flows.start']!({
       flowId: dupFlow.id,
       requestId: 'req-dup-tool',

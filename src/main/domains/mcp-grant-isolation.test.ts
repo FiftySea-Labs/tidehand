@@ -244,6 +244,7 @@ test('mid-run no-op tools.testConnection keeps MCP version stable and does not d
         },
       ],
     });
+    await harness.invoke('tools.bindServer', { serverId, executor: { kind: 'flow', id: flow.id }, access: 'write' });
 
     const started = await harness.invoke<{ runId: string }>('flows.start', {
       flowId: flow.id,
@@ -461,6 +462,16 @@ test('MCP schema drift, failure, disable, single-tool disable, and opt-out block
       permissionPolicy: 'trusted',
     });
     flowId = flow.id;
+    await harness.invoke('tools.bindServer', {
+      serverId: serverAId,
+      executor: { kind: 'flow', id: flowId },
+      access: 'write',
+    });
+    await harness.invoke('tools.bindServer', {
+      serverId: readyB.id,
+      executor: { kind: 'flow', id: flowId },
+      access: 'write',
+    });
 
     // 1. Schema drift on Server A
     scenario = 'schema_drift';

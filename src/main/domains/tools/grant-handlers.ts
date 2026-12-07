@@ -8,6 +8,7 @@ import {
   type Runs,
   type Store,
 } from '../../../shared/host';
+import { STORE_TABLES } from '../../../shared/store-tables';
 import { BUILTIN_BROWSER_SPECS, isAnyBrowserToolName } from '../../integrations/browser';
 import { COMPUTER_USE_GRANT_NAME, isComputerToolName } from '../../integrations/computer-use';
 import { id, integer, optionalText, text, version } from '../common';
@@ -90,6 +91,129 @@ export function isMcpServerOptedOut(store: Store, executor: ObjectRef, serverId:
 
 export function isComputerUseOptedOut(store: Store, executor: ObjectRef): boolean {
   return Boolean(store.get<ComputerUseOptOut>(COMPUTER_OPTOUTS_TABLE, computerOptOutKey(executor)));
+}
+
+export interface ExplicitMcpGrantTarget {
+  server: { id: string; environmentIdentity: string };
+  tool: {
+    qualifiedName: string;
+    schemaDigest: string;
+    riskEscalated?: boolean;
+    reviewedSchemaDigest?: string;
+  };
+}
+
+/**
+ * Single source of truth for whether a run holds an active, unrevoked explicit
+ * grant matching the given MCP tool and server environment identity. When a tool
+ * is pending mid-session drift re-review (`riskEscalated === true`), a grant
+ * pinned to its `reviewedSchemaDigest` remains valid so execution reaches the
+ * mandatory drift approval gate rather than failing with a missing-grant error.
+ */
+export function hasExplicitMcpGrant(store: Store, run: Run, item: ExplicitMcpGrantTarget): boolean {
+  return listRunGrants(store, run).some(
+    (grant) =>
+      grant.toolName === item.tool.qualifiedName &&
+      grant.serverIdentity === item.server.environmentIdentity &&
+      (!grant.schemaDigest ||
+        grant.schemaDigest === item.tool.schemaDigest ||
+        (item.tool.riskEscalated === true &&
+          Boolean(item.tool.reviewedSchemaDigest) &&
+          grant.schemaDigest === item.tool.reviewedSchemaDigest)),
+  );
+}
+
+const FLOW_EXPLICIT_MCP_GRANT_MIGRATION_ID = 'flow_explicit_mcp_grants_v1';
+
+/**
+ * Idempotently backfills explicit MCP server grants for existing non-archived
+ * Flows whose `steps` already reference an `mcp_*` tool, provided the target
+ * server is ready and not opted out for that Flow.
+ */
+export function migrateFlowExplicitMcpGrants(store: Store, mcp: ReturnType<typeof createMcp>): number {
+  const readyTools = mcp.listTools();
+  if (readyTools.length === 0) return 0;
+
+  const serverIdByQualifiedName = new Map<string, string>();
+  const toolsByServerId = new Map<string, typeof readyTools>();
+  for (const item of readyTools) {
+    serverIdByQualifiedName.set(item.tool.qualifiedName, item.server.id);
+    const list = toolsByServerId.get(item.server.id) ?? [];
+    list.push(item);
+    toolsByServerId.set(item.server.id, list);
+  }
+
+  let created = 0;
+  store.transaction(() => {
+    const flows = store.list<Item & { archived?: boolean; steps?: Array<{ kind?: string; toolName?: string }> }>(
+      STORE_TABLES.flows,
+    );
+    const allGrants = store.list<Grant>(STORE_TABLES.grants);
+    const now = Date.now();
+    for (const flow of flows) {
+      if (flow.archived || !Array.isArray(flow.steps)) continue;
+      const neededServerIds = new Set<string>();
+      for (const step of flow.steps) {
+        if (step?.kind === 'tool' && typeof step.toolName === 'string' && step.toolName.startsWith('mcp_')) {
+          const sid = serverIdByQualifiedName.get(step.toolName);
+          if (sid) neededServerIds.add(sid);
+        }
+      }
+      if (neededServerIds.size === 0) continue;
+      const executor: ObjectRef = { kind: 'flow', id: flow.id };
+      for (const serverId of neededServerIds) {
+        if (isMcpServerOptedOut(store, executor, serverId)) continue;
+        const serverTools = toolsByServerId.get(serverId) ?? [];
+        for (const item of serverTools) {
+          const existing = allGrants.find(
+            (g) =>
+              !g.revoked &&
+              g.executor.kind === 'flow' &&
+              g.executor.id === flow.id &&
+              !g.ruleId &&
+              !g.purpose &&
+              g.toolName === item.tool.qualifiedName &&
+              g.serverIdentity === item.server.environmentIdentity &&
+              g.schemaDigest === item.tool.schemaDigest,
+          );
+          if (existing) continue;
+          const saved = store.put<Grant>(STORE_TABLES.grants, {
+            id: id(),
+            version: 1,
+            executor,
+            toolName: item.tool.qualifiedName,
+            access: 'write',
+            schemaDigest: item.tool.schemaDigest,
+            serverIdentity: item.server.environmentIdentity,
+            revoked: false,
+            updatedAt: now,
+          });
+          allGrants.push(saved);
+          created++;
+        }
+      }
+    }
+  });
+  return created;
+}
+
+/**
+ * Runs `migrateFlowExplicitMcpGrants` once per SQLite database, recording a
+ * completion marker in `host_migrations` so later user revocations are never
+ * overwritten on restart.
+ */
+export function ensureFlowExplicitMcpGrantsMigrated(store: Store, mcp: ReturnType<typeof createMcp>): number {
+  const existing = store.get<Item & { appliedAt?: number }>(
+    STORE_TABLES.host_migrations,
+    FLOW_EXPLICIT_MCP_GRANT_MIGRATION_ID,
+  );
+  if (existing) return 0;
+  const created = migrateFlowExplicitMcpGrants(store, mcp);
+  store.put(STORE_TABLES.host_migrations, {
+    id: FLOW_EXPLICIT_MCP_GRANT_MIGRATION_ID,
+    appliedAt: Date.now(),
+  });
+  return created;
 }
 
 export function createGrantAndOptOutHandlers(deps: {

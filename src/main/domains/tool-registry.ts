@@ -7,6 +7,9 @@ import {
   type ToolDefinition,
   type ToolExposureTier,
 } from '../../shared/host';
+import { normalizeToolCallInput } from '../../shared/tool-call-args';
+
+export { normalizeToolCallInput };
 
 export const MAX_LIFECYCLE_INPUT_CHARS = 256_000;
 
@@ -478,29 +481,6 @@ export const toolCallSchema = z.strictObject({
   name: z.string().trim().min(1).max(160),
   arguments: z.record(z.string(), z.unknown()).optional(),
 });
-
-/**
- * Normalizes `tool_call` inputs when a model flattens target parameters at the top level
- * (e.g. `{ name: "mcp_...", pages: [...] }`) or uses the `input` alias instead of `arguments`,
- * so host-side dispatch succeeds cleanly instead of failing strict outer schema validation.
- */
-export function normalizeToolCallInput(rawArgs: unknown): unknown {
-  if (!isPlainRecord(rawArgs)) return rawArgs;
-  if (rawArgs.arguments !== undefined) return rawArgs;
-  const { name, input, ...rest } = rawArgs;
-  if (typeof name !== 'string' || !name.trim()) return rawArgs;
-  const restKeys = Object.keys(rest);
-  if (restKeys.length === 0) {
-    if (isPlainRecord(input)) {
-      return { name, arguments: input };
-    }
-    return rawArgs;
-  }
-  if (input === undefined) {
-    return { name, arguments: rest };
-  }
-  return { name, arguments: { input, ...rest } };
-}
 
 function splitWords(value: string): string[] {
   return value

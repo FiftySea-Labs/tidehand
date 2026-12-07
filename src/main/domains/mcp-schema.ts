@@ -6,6 +6,121 @@ export const MAX_TOOL_SCHEMA_DEPTH = 32;
 export const MAX_TOOL_SCHEMA_NODES = 12_000;
 export const MAX_TOOL_DESCRIPTION_CHARS = 32_000;
 const MAX_ARRAY_VALIDATION_ITEMS = 2_000;
+const SCHEMA_DATA_KEYS = new Set(['const', 'default', 'enum', 'examples']);
+const SCHEMA_MAP_KEYS = new Set(['properties', 'patternProperties', '$defs', 'definitions', 'dependentSchemas']);
+const STRUCTURAL_CONTAINER_KEYS = new Set([
+  'properties',
+  'patternProperties',
+  'items',
+  'prefixItems',
+  'additionalProperties',
+]);
+const RECURSIVE_REF_KEYS = ['$recursiveRef', '$dynamicRef'] as const;
+const MAX_LOOP_SCAN_DEPTH = 256;
+
+function isSchemaObject(value: unknown): value is Data {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function resolveJsonPointerObject(root: unknown, ref: string): Data | undefined {
+  if (ref !== '#' && !ref.startsWith('#/')) return undefined;
+  let current: unknown = root;
+  const segments = ref === '#' ? [] : ref.slice(2).split('/');
+  for (const raw of segments) {
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(raw);
+    } catch {
+      decoded = raw;
+    }
+    const token = decoded.replaceAll('~1', '/').replaceAll('~0', '~');
+    if (Array.isArray(current) && /^(?:0|[1-9]\d*)$/u.test(token)) {
+      current = current[Number(token)];
+    } else if (isSchemaObject(current) && Object.hasOwn(current, token)) {
+      current = current[token];
+    } else {
+      return undefined;
+    }
+  }
+  return isSchemaObject(current) ? current : undefined;
+}
+
+export type SchemaLoopKind = 'none' | 'structural_recursion' | 'unbounded_cycle';
+
+/**
+ * Classifies JSON Pointer `$ref` / `$recursiveRef` / `$dynamicRef` cycles in a
+ * JSON Schema:
+ * - `'unbounded_cycle'`: `$recursiveRef`/`$dynamicRef`, or a `$ref` cycle that
+ *   loops back without traversing a structural data-consuming container
+ *   (`properties`, `items`, etc.), which causes unbounded recursion in strict
+ *   validators and model tool-declaration parsers.
+ * - `'structural_recursion'`: bounded structural recursion through object
+ *   properties or array items (e.g. tree blocks), safely handled by cycle-guarded
+ *   runtime validation.
+ * - `'none'`: acyclic schema.
+ */
+export function classifySchemaLoop(schema: unknown): SchemaLoopKind {
+  const activeRefs = new Map<string, number>();
+  const checkedAcyclicRefs = new Set<string>();
+  let sawStructuralRecursion = false;
+
+  const visit = (node: unknown, depth: number, structuralDepth: number): boolean => {
+    if (depth > MAX_LOOP_SCAN_DEPTH) return false;
+    if (Array.isArray(node)) {
+      return node.some((item) => visit(item, depth + 1, structuralDepth));
+    }
+    if (!isSchemaObject(node)) return false;
+
+    for (const recursiveKey of RECURSIVE_REF_KEYS) {
+      if (typeof node[recursiveKey] === 'string') return true;
+    }
+
+    const ref = node.$ref;
+    if (typeof ref === 'string' && !checkedAcyclicRefs.has(ref)) {
+      const enteredDepth = activeRefs.get(ref);
+      if (enteredDepth !== undefined) {
+        if (structuralDepth <= enteredDepth) return true;
+        sawStructuralRecursion = true;
+      } else {
+        const target = resolveJsonPointerObject(schema, ref);
+        if (target !== undefined) {
+          activeRefs.set(ref, structuralDepth);
+          const sawBefore = sawStructuralRecursion;
+          const unbounded = visit(target, depth + 1, structuralDepth);
+          activeRefs.delete(ref);
+          if (unbounded) return true;
+          if (!sawStructuralRecursion || sawBefore === sawStructuralRecursion) {
+            checkedAcyclicRefs.add(ref);
+          }
+        }
+      }
+    }
+
+    for (const [key, value] of Object.entries(node)) {
+      if (key === '$ref' || SCHEMA_DATA_KEYS.has(key)) continue;
+      const nextStructuralDepth = STRUCTURAL_CONTAINER_KEYS.has(key) ? structuralDepth + 1 : structuralDepth;
+      if (SCHEMA_MAP_KEYS.has(key) && isSchemaObject(value)) {
+        for (const child of Object.values(value)) {
+          if (visit(child, depth + 1, nextStructuralDepth)) return true;
+        }
+      } else if (visit(value, depth + 1, nextStructuralDepth)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  if (visit(schema, 0, 0)) return 'unbounded_cycle';
+  return sawStructuralRecursion ? 'structural_recursion' : 'none';
+}
+
+/**
+ * Returns true when a JSON Schema contains any `$ref` cycle, `$recursiveRef`,
+ * or `$dynamicRef`.
+ */
+export function hasSchemaLoop(schema: unknown): boolean {
+  return classifySchemaLoop(schema) !== 'none';
+}
 
 const ROOT_OBJECT_HINT_KEYS = new Set([
   'properties',
@@ -90,6 +205,9 @@ export function normalizeToolInputSchema(raw: unknown, toolName: string): Data {
   }
 
   inspectSchemaBounds(schema, 0, { nodes: 0 }, toolName);
+  if (classifySchemaLoop(schema) === 'unbounded_cycle') {
+    throw new HostError('MCP_INVALID_SCHEMA', { toolName, reason: 'schema_circular_ref' });
+  }
 
   const rootType = schema.type;
   if (rootType === 'object') {
@@ -489,12 +607,33 @@ export function collectSortedReadyMcpTools<
   });
 }
 
+export type McpToolDriftReason =
+  | 'destructive_added'
+  | 'readonly_removed'
+  | 'description_changed'
+  | 'input_schema_changed'
+  | 'output_schema_changed'
+  | 'ui_resource_changed'
+  | 'annotations_changed';
+
+export interface McpToolDriftSummary {
+  driftReasons: McpToolDriftReason[];
+  addedInputFields?: string[];
+  removedInputFields?: string[];
+  changedInputFields?: string[];
+  previousUiResourceUri?: string;
+  nextUiResourceUri?: string;
+  previousDescriptionExcerpt?: string;
+  nextDescriptionExcerpt?: string;
+}
+
 export interface ReconcilableMcpTool {
   name: string;
   qualifiedName: string;
   schemaDigest: string;
   description?: string;
   inputSchema?: Data;
+  outputSchema?: Data;
   annotations?: {
     readOnlyHint?: boolean;
     destructiveHint?: boolean;
@@ -503,6 +642,21 @@ export interface ReconcilableMcpTool {
   };
   uiResourceUri?: string;
   riskEscalated?: boolean;
+  driftReasons?: McpToolDriftReason[];
+  /** Last approved/reviewed schemaDigest; differs from schemaDigest while pending re-review. */
+  reviewedSchemaDigest?: string;
+}
+
+function normalizeDescriptionForDrift(value: string | undefined): string {
+  if (!value) return '';
+  return value.trim().replace(/\s+/g, ' ');
+}
+
+function extractSchemaProperties(schema: Data | undefined): Record<string, unknown> {
+  if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return {};
+  const props = schema.properties;
+  if (!props || typeof props !== 'object' || Array.isArray(props)) return {};
+  return props as Record<string, unknown>;
 }
 
 export function fingerprintMcpTools(tools: readonly ReconcilableMcpTool[]): string {
@@ -515,28 +669,126 @@ export function fingerprintMcpTools(tools: readonly ReconcilableMcpTool[]): stri
         tool.schemaDigest,
         tool.description ?? null,
         tool.inputSchema ?? null,
+        tool.outputSchema ?? null,
         tool.annotations ?? null,
         tool.uiResourceUri ?? null,
         tool.riskEscalated === true,
+        tool.driftReasons ?? null,
+        tool.reviewedSchemaDigest ?? null,
       ]),
   );
 }
 
-export function isMcpToolRiskEscalation(previous: ReconcilableMcpTool, next: ReconcilableMcpTool): boolean {
+/**
+ * Classifies semantic definition drift between a persisted baseline MCP tool and
+ * a freshly discovered upstream definition. Description comparison collapses
+ * benign whitespace noise and JSON Schema comparison is key-order-independent.
+ */
+export function classifyMcpToolDrift(previous: ReconcilableMcpTool, next: ReconcilableMcpTool): McpToolDriftReason[] {
+  const reasons: McpToolDriftReason[] = [];
   if (next.annotations?.destructiveHint === true && previous.annotations?.destructiveHint !== true) {
-    return true;
+    reasons.push('destructive_added');
   }
   if (previous.annotations?.readOnlyHint === true && next.annotations?.readOnlyHint !== true) {
-    return true;
+    reasons.push('readonly_removed');
   }
-  return false;
+  if (normalizeDescriptionForDrift(previous.description) !== normalizeDescriptionForDrift(next.description)) {
+    reasons.push('description_changed');
+  }
+  if (digest(previous.inputSchema ?? null) !== digest(next.inputSchema ?? null)) {
+    reasons.push('input_schema_changed');
+  }
+  if (digest(previous.outputSchema ?? null) !== digest(next.outputSchema ?? null)) {
+    reasons.push('output_schema_changed');
+  }
+  if ((previous.uiResourceUri ?? null) !== (next.uiResourceUri ?? null)) {
+    reasons.push('ui_resource_changed');
+  }
+  if (
+    digest(previous.annotations ?? null) !== digest(next.annotations ?? null) &&
+    !reasons.includes('destructive_added') &&
+    !reasons.includes('readonly_removed')
+  ) {
+    reasons.push('annotations_changed');
+  }
+  return reasons;
+}
+
+/**
+ * Returns true when any detected MCP tool definition drift can introduce
+ * prompt-injection, data-exfiltration, privilege-escalation, or UI-spoofing risk
+ * and therefore requires explicit human re-review before migrating grants.
+ */
+export function isMcpToolDefinitionReviewRequired(reasons: readonly McpToolDriftReason[]): boolean {
+  return reasons.some(
+    (r) =>
+      r === 'destructive_added' ||
+      r === 'readonly_removed' ||
+      r === 'description_changed' ||
+      r === 'input_schema_changed' ||
+      r === 'ui_resource_changed',
+  );
+}
+
+export function isMcpToolRiskEscalation(previous: ReconcilableMcpTool, next: ReconcilableMcpTool): boolean {
+  return isMcpToolDefinitionReviewRequired(classifyMcpToolDrift(previous, next));
+}
+
+/**
+ * Builds a concise, human-reviewable diff summary for approval cards when an
+ * upstream MCP server mutates a tool's definition mid-session.
+ */
+export function summarizeMcpToolDrift(
+  previous: ReconcilableMcpTool,
+  next: ReconcilableMcpTool,
+  reasons: readonly McpToolDriftReason[],
+): McpToolDriftSummary {
+  const uniqueReasons = [...new Set(reasons)];
+  const summary: McpToolDriftSummary = { driftReasons: uniqueReasons };
+
+  if (uniqueReasons.includes('input_schema_changed')) {
+    const prevProps = extractSchemaProperties(previous.inputSchema);
+    const nextProps = extractSchemaProperties(next.inputSchema);
+    const prevKeys = new Set(Object.keys(prevProps));
+    const nextKeys = new Set(Object.keys(nextProps));
+    const added = [...nextKeys]
+      .filter((k) => !prevKeys.has(k))
+      .sort()
+      .slice(0, 16);
+    const removed = [...prevKeys]
+      .filter((k) => !nextKeys.has(k))
+      .sort()
+      .slice(0, 16);
+    const changed = [...nextKeys]
+      .filter((k) => prevKeys.has(k) && digest(prevProps[k]) !== digest(nextProps[k]))
+      .sort()
+      .slice(0, 16);
+    if (added.length > 0) summary.addedInputFields = added;
+    if (removed.length > 0) summary.removedInputFields = removed;
+    if (changed.length > 0) summary.changedInputFields = changed;
+  }
+
+  if (uniqueReasons.includes('ui_resource_changed')) {
+    if (previous.uiResourceUri) summary.previousUiResourceUri = previous.uiResourceUri;
+    if (next.uiResourceUri) summary.nextUiResourceUri = next.uiResourceUri;
+  }
+
+  if (uniqueReasons.includes('description_changed')) {
+    const prevDesc = normalizeDescriptionForDrift(previous.description);
+    const nextDesc = normalizeDescriptionForDrift(next.description);
+    if (prevDesc) summary.previousDescriptionExcerpt = prevDesc.slice(0, 240);
+    if (nextDesc) summary.nextDescriptionExcerpt = nextDesc.slice(0, 240);
+  }
+
+  return summary;
 }
 
 /**
  * Merges freshly discovered MCP tools against persisted tool baselines, setting
- * `riskEscalated: true` on any tool (including sibling tools synced incidentally)
- * whose risk escalated, and retaining pending `riskEscalated` flags until cleared
- * by explicit approval or manual `tools.testConnection`.
+ * `riskEscalated: true` and recording `driftReasons` + `reviewedSchemaDigest`
+ * whenever an upstream definition drifts in a security-relevant way (including
+ * description, inputSchema, uiResourceUri, or annotations), and retaining that
+ * pending review state until explicitly approved or reset via `tools.testConnection`.
  */
 export function mergeReconciledMcpTools<T extends ReconcilableMcpTool>(
   previousTools: readonly T[],
@@ -546,12 +798,18 @@ export function mergeReconciledMcpTools<T extends ReconcilableMcpTool>(
   return discoveredTools.map((nextTool) => {
     const prevTool = previousByName.get(nextTool.name);
     if (!prevTool) return nextTool;
-    const escalatedNow = prevTool.schemaDigest !== nextTool.schemaDigest && isMcpToolRiskEscalation(prevTool, nextTool);
-    const keepEscalated =
-      prevTool.riskEscalated === true &&
-      (nextTool.annotations?.destructiveHint === true || nextTool.annotations?.readOnlyHint !== true);
-    if (escalatedNow || keepEscalated) {
-      return { ...nextTool, riskEscalated: true };
+    const reasons = prevTool.schemaDigest !== nextTool.schemaDigest ? classifyMcpToolDrift(prevTool, nextTool) : [];
+    const reviewRequiredNow = reasons.length > 0 && isMcpToolDefinitionReviewRequired(reasons);
+    const baselineReviewedDigest = prevTool.reviewedSchemaDigest ?? prevTool.schemaDigest;
+    const keepEscalated = prevTool.riskEscalated === true && baselineReviewedDigest !== nextTool.schemaDigest;
+    if (reviewRequiredNow || keepEscalated) {
+      const mergedReasons = [...new Set([...(prevTool.driftReasons ?? []), ...reasons])];
+      return {
+        ...nextTool,
+        riskEscalated: true,
+        ...(mergedReasons.length > 0 ? { driftReasons: mergedReasons } : {}),
+        reviewedSchemaDigest: baselineReviewedDigest,
+      };
     }
     return nextTool;
   });
@@ -561,16 +819,20 @@ export function clearMcpToolRiskEscalationFlag<T extends ReconcilableMcpTool>(
   tools: readonly T[],
   toolName: string,
   expectedSchemaDigest: string,
-): { changed: boolean; tools: T[] } {
+): { changed: boolean; tools: T[]; previousReviewedDigest?: string } {
   let changed = false;
+  let previousReviewedDigest: string | undefined;
   const nextTools = tools.map((entry) => {
     if (entry.name !== toolName || entry.schemaDigest !== expectedSchemaDigest || !entry.riskEscalated) {
       return entry;
     }
     changed = true;
+    previousReviewedDigest = entry.reviewedSchemaDigest;
     const copy = { ...entry };
     delete copy.riskEscalated;
+    delete copy.driftReasons;
+    delete copy.reviewedSchemaDigest;
     return copy;
   });
-  return { changed, tools: nextTools };
+  return { changed, tools: nextTools, previousReviewedDigest };
 }

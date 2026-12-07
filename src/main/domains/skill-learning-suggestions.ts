@@ -173,9 +173,15 @@ function resolveUniqueCreateSlug(params: {
   return base;
 }
 
-export function markSkillLearningSuggestionsStaleForSkill(store: Store, skillId: string, nowMs = Date.now()): void {
+export function markSkillLearningSuggestionsStaleForSkill(
+  store: Store,
+  skillId: string,
+  nowMs = Date.now(),
+  options?: { excludeSuggestionId?: string },
+): void {
+  const excluded = options?.excludeSuggestionId;
   for (const sug of store.list<SkillLearningSuggestionRecord>(SKILL_LEARNING_SUGGESTIONS_TABLE)) {
-    if (sug.targetSkillId === skillId && sug.status === 'pending') {
+    if (sug.targetSkillId === skillId && sug.status === 'pending' && sug.id !== excluded) {
       store.put<SkillLearningSuggestionRecord>(SKILL_LEARNING_SUGGESTIONS_TABLE, {
         ...sug,
         status: 'stale',
@@ -578,7 +584,7 @@ export function createSkillLearningSuggestions(store: Store, deps: CreateSkillLe
       targetKey = `create:${slug}`;
     }
 
-    const quality = validateSkillRevisionQuality(previousContent, draft.draftContent);
+    const quality = validateSkillRevisionQuality(previousContent, draft.draftContent, { strictLearning: true });
     if (!quality.ok) {
       return { enqueued: false, reason: quality.code };
     }
@@ -714,6 +720,21 @@ export function createSkillLearningSuggestions(store: Store, deps: CreateSkillLe
       throw new HostError('SKILL_SUGGESTION_NOT_FOUND', { id: suggestionId });
     }
     if (suggestion.status !== 'pending') {
+      if (suggestion.status === 'stale' && suggestion.action === 'update' && suggestion.targetSkillId) {
+        const targetSkill = store.get<StoredSkill>(STORE_TABLES.skills, suggestion.targetSkillId);
+        if (
+          targetSkill &&
+          targetSkill.status !== 'removed' &&
+          (typeof suggestion.expectedRevision !== 'number' || suggestion.expectedRevision !== targetSkill.version)
+        ) {
+          throw new HostError('SKILL_VERSION_CONFLICT', {
+            skillId: targetSkill.id,
+            expectedRevision: suggestion.expectedRevision,
+            actualRevision: targetSkill.version,
+            reason: 'This Skill was updated since the suggestion was generated. Refresh before applying.',
+          });
+        }
+      }
       throw new HostError('SKILL_SUGGESTION_NOT_PENDING', {
         id: suggestion.id,
         status: suggestion.status,
@@ -782,6 +803,7 @@ export function createSkillLearningSuggestions(store: Store, deps: CreateSkillLe
       const previousContent = existsSync(realTargetPath) ? readFileSync(realTargetPath, 'utf8') : '';
       const quality = validateSkillRevisionQuality(previousContent, suggestion.draftContent, {
         forceReplace: input.forceReplace === true,
+        strictLearning: true,
       });
       if (!quality.ok) {
         throw new HostError(quality.code, { skillId: skill.id, reason: quality.reason });
@@ -795,7 +817,12 @@ export function createSkillLearningSuggestions(store: Store, deps: CreateSkillLe
           const nextSkill = skills.handlers['skills.refresh']({
             id: skill.id,
             expectedVersion: skill.version,
+            excludeSuggestionId: suggestion.id,
           }) as StoredSkill;
+
+          markSkillLearningSuggestionsStaleForSkill(store, skill.id, nowMs, {
+            excludeSuggestionId: suggestion.id,
+          });
 
           const nextControlAction = recordControlAction?.({
             runId: `skill_suggestion:${suggestion.id}`,
@@ -1044,6 +1071,7 @@ export const skillLearningSuggestionsSourceProvider: InboxSourceProvider = {
           ? ctx.store.get<StoredSkill>(STORE_TABLES.skills, sug.targetSkillId)
           : undefined;
         if (!targetSkill || targetSkill.status === 'removed') continue;
+        if (typeof sug.expectedRevision === 'number' && sug.expectedRevision !== targetSkill.version) continue;
       }
       const botName = ctx.botNames.get(sug.botId) ?? sug.botId;
       items.push({

@@ -17,9 +17,8 @@ import {
   parseToolArguments,
   type BuiltinToolSpec,
 } from './tool-registry';
+import { MAX_SKILL_MANIFEST_BYTES } from '../skills/limits';
 import { isExternalGroupChannel, isInteractiveBotMessage } from './trusted-policy';
-
-const MAX_REMOTE_GITHUB_SKILL_BYTES = 128 * 1024;
 
 const searchSkillRegistrySchema = z
   .object({
@@ -115,15 +114,23 @@ async function fetchGitHubSkillPreview(
     if (res.status === 404) return null;
     if (!res.ok) throw new HostError('SKILL_DOWNLOAD_FAILED', { status: res.status });
     if (res.body) {
-      const { buffer, truncated } = await readBodyLimited(res.body, MAX_REMOTE_GITHUB_SKILL_BYTES);
+      const { buffer, truncated } = await readBodyLimited(res.body, MAX_SKILL_MANIFEST_BYTES);
       if (truncated) {
-        throw new HostError('RESOURCE_TOO_LARGE', { maxBytes: MAX_REMOTE_GITHUB_SKILL_BYTES });
+        throw new HostError('RESOURCE_TOO_LARGE', {
+          maxBytes: MAX_SKILL_MANIFEST_BYTES,
+          hint: `SKILL.md exceeds ${MAX_SKILL_MANIFEST_BYTES} bytes. Move lengthy reference material into companion files and keep SKILL.md concise.`,
+        });
       }
       return buffer.toString('utf8');
     }
     const body = await res.text();
-    if (Buffer.byteLength(body, 'utf8') > MAX_REMOTE_GITHUB_SKILL_BYTES) {
-      throw new HostError('RESOURCE_TOO_LARGE', { maxBytes: MAX_REMOTE_GITHUB_SKILL_BYTES });
+    const actualBytes = Buffer.byteLength(body, 'utf8');
+    if (actualBytes > MAX_SKILL_MANIFEST_BYTES) {
+      throw new HostError('RESOURCE_TOO_LARGE', {
+        maxBytes: MAX_SKILL_MANIFEST_BYTES,
+        actualBytes,
+        hint: `SKILL.md is ${actualBytes} bytes (limit ${MAX_SKILL_MANIFEST_BYTES} bytes). Move lengthy reference material into companion files and keep SKILL.md concise.`,
+      });
     }
     return body;
   };

@@ -16,6 +16,7 @@ import { shouldRequireToolApproval } from '../tools/approval-middleware';
 import { isBotMemoryTainted } from './settings-tools/guards';
 import type { createSkills } from './skills';
 import { isSystemSkillId } from './system-skills';
+import { MAX_SKILL_MANIFEST_BYTES as MAX_SKILL_MD_BYTES } from '../skills/limits';
 import {
   defineBuiltinTool,
   MAX_LIFECYCLE_INPUT_CHARS,
@@ -23,7 +24,7 @@ import {
   type BuiltinToolSpec,
 } from './tool-registry';
 
-export const MAX_SKILL_MD_BYTES = 24_000;
+export { MAX_SKILL_MD_BYTES };
 
 export type StoredSkill = Item & {
   version: number;
@@ -140,7 +141,7 @@ function countNonAsciiChars(text: string): number {
 export function validateSkillRevisionQuality(
   previousContent: string,
   nextContent: string,
-  options?: { forceReplace?: boolean },
+  options?: { forceReplace?: boolean; strictLearning?: boolean },
 ): { ok: true } | { ok: false; code: 'SKILL_REVISION_DEGRADATION' | 'SKILL_SECRET_REDACTED'; reason: string } {
   const prevTrimmed = previousContent.trim();
   const nextTrimmed = nextContent.trim();
@@ -152,11 +153,21 @@ export function validateSkillRevisionQuality(
     };
   }
   if (!options?.forceReplace) {
-    if (prevTrimmed.length >= 160 && nextTrimmed.length < Math.floor(prevTrimmed.length * 0.4)) {
+    if (nextTrimmed.includes('…(truncated)')) {
       return {
         ok: false,
         code: 'SKILL_REVISION_DEGRADATION',
-        reason: `Proposed revision shrinks SKILL.md from ${prevTrimmed.length} to ${nextTrimmed.length} chars (>60% drop). Preserve prior instructions or pass forceReplace: true explicitly.`,
+        reason:
+          'Proposed revision contains a truncation sentinel ("…(truncated)"). Preserve the full SKILL.md content.',
+      };
+    }
+    const minRetentionRatio = options?.strictLearning ? 0.75 : 0.4;
+    const maxDropPercent = options?.strictLearning ? 25 : 60;
+    if (prevTrimmed.length >= 160 && nextTrimmed.length < Math.floor(prevTrimmed.length * minRetentionRatio)) {
+      return {
+        ok: false,
+        code: 'SKILL_REVISION_DEGRADATION',
+        reason: `Proposed revision shrinks SKILL.md from ${prevTrimmed.length} to ${nextTrimmed.length} chars (>${maxDropPercent}% drop). Preserve prior instructions or pass forceReplace: true explicitly.`,
       };
     }
     const prevNonAscii = countNonAsciiChars(prevTrimmed);
@@ -284,6 +295,7 @@ export async function executeSkillUpdateOrLearning(deps: {
   const previousContent = existsSync(skill.path) ? readFileSync(skill.path, 'utf8') : '';
   const qualityCheck = validateSkillRevisionQuality(previousContent, parsed.content, {
     forceReplace: parsed.forceReplace,
+    strictLearning: isLearning,
   });
   if (!qualityCheck.ok) {
     throw new HostError(qualityCheck.code, { skillId: skill.id, reason: qualityCheck.reason });

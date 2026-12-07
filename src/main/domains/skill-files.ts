@@ -21,20 +21,28 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { HostError } from '../../shared/host';
-import { readBoundedUtf8File, within } from '../platform/safe-fs';
+import { readBoundedFile, readBoundedUtf8File, within } from '../platform/safe-fs';
 import { isSensitiveWorkspacePath } from '../policy/sensitive-paths';
-import { extractSkillMetadata } from '../skills/frontmatter';
+import { extractSkillMetadata, parseSkillFrontmatter } from '../skills/frontmatter';
+import {
+  MAX_SKILL_COMPANION_DEPTH,
+  MAX_SKILL_COMPANION_LIST_FILES,
+  MAX_SKILL_COMPANION_READ_BYTES,
+  MAX_SKILL_MANIFEST_BYTES,
+  MAX_WORKSPACE_SKILLS,
+} from '../skills/limits';
 import { isUnsafeSkillArchivePath, slugifySkillName } from './skill-package';
 
-export { extractSkillMetadata };
-
-export const MAX_SKILL_MANIFEST_BYTES = 24_000;
-export const MAX_SKILL_COMPANION_READ_BYTES = 64 * 1024;
-export const MAX_SKILL_COMPANION_LIST_FILES = 200;
-export const MAX_SKILL_COMPANION_DEPTH = 4;
-export const MAX_WORKSPACE_SKILLS = 50;
+export {
+  extractSkillMetadata,
+  MAX_SKILL_COMPANION_DEPTH,
+  MAX_SKILL_COMPANION_LIST_FILES,
+  MAX_SKILL_COMPANION_READ_BYTES,
+  MAX_SKILL_MANIFEST_BYTES,
+  MAX_WORKSPACE_SKILLS,
+};
 export const WORKSPACE_SKILL_ID_PREFIX = 'ws:';
 
 const IGNORED_DIRS = new Set([
@@ -224,6 +232,23 @@ const workspaceSkillCache = new Map<string, WorkspaceCacheEntry>();
 
 export function clearWorkspaceSkillCache(): void {
   workspaceSkillCache.clear();
+}
+
+/**
+ * Invalidates cached workspace skill discovery for a specific workspace path
+ * (resolving symlinks when possible) or clears the entire cache when omitted.
+ */
+export function invalidateWorkspaceSkillCache(workspacePath?: string): void {
+  if (!workspacePath) {
+    workspaceSkillCache.clear();
+    return;
+  }
+  workspaceSkillCache.delete(workspacePath);
+  try {
+    workspaceSkillCache.delete(realpathSync(workspacePath));
+  } catch {
+    // Path may no longer exist; raw key already evicted.
+  }
 }
 
 function directoryMtimeSignature(workspaceRoot: string): string {
@@ -478,4 +503,105 @@ export function exportSkillDirectoryToSharedHome(params: {
     fileCount: filesToCopy.length,
     slug: safeSlug,
   };
+}
+
+/**
+ * Safely creates and validates a managed Skill target directory under
+ * `<dataRoot>/skills/<slug>`, rejecting path traversal and symlink targets.
+ */
+export function prepareManagedSkillDir(dataRoot: string, rawSlug: string): string {
+  const skillsBase = join(dataRoot, 'skills');
+  mkdirSync(skillsBase, { recursive: true, mode: 0o700 });
+  const realBase = realpathSync(skillsBase);
+  const targetDir = resolve(realBase, rawSlug);
+  if (!within(realBase, targetDir) || targetDir === realBase) {
+    throw new HostError('SKILL_FILE_FORBIDDEN', { slug: rawSlug });
+  }
+  try {
+    const existingStat = lstatSync(targetDir);
+    if (existingStat.isSymbolicLink() || !existingStat.isDirectory()) {
+      throw new HostError('SKILL_FILE_FORBIDDEN', { slug: rawSlug });
+    }
+  } catch (err) {
+    if (err instanceof HostError) throw err;
+    // Target directory does not exist yet.
+  }
+  mkdirSync(targetDir, { recursive: true, mode: 0o700 });
+  const realTarget = realpathSync(targetDir);
+  if (!within(realBase, realTarget) || realTarget === realBase) {
+    throw new HostError('SKILL_FILE_FORBIDDEN', { slug: rawSlug });
+  }
+  return realTarget;
+}
+
+/**
+ * Scans well-known local Skill directories and optional extra directories for
+ * readable `SKILL.md` manifests (bounded by `MAX_SKILL_MANIFEST_BYTES`).
+ */
+export function discoverLocalSkills(
+  extraDirs: string[],
+  existingPaths: Set<string>,
+  dataRoot?: string,
+  homeDir = homedir(),
+): Array<{ name: string; description?: string; path: string; source: string; alreadyAdded: boolean }> {
+  const sources: Array<{ source: string; dir: string }> = [
+    { source: '~/.agents/skills', dir: join(homeDir, '.agents', 'skills') },
+    { source: '~/.claude/skills', dir: join(homeDir, '.claude', 'skills') },
+    { source: '~/.codex/skills', dir: join(homeDir, '.codex', 'skills') },
+    { source: '~/.cursor/skills', dir: join(homeDir, '.cursor', 'skills') },
+    { source: '~/.config/opencode/skills', dir: join(homeDir, '.config', 'opencode', 'skills') },
+    { source: '~/.gemini/skills', dir: join(homeDir, '.gemini', 'skills') },
+    { source: '~/.dsh/skills', dir: join(homeDir, '.dsh', 'skills') },
+    ...(dataRoot ? [{ source: 'TideHand installed', dir: join(dataRoot, 'skills') }] : []),
+    ...extraDirs.map((dir) => ({ source: dir, dir })),
+  ];
+  const seenRoots = new Set<string>();
+  const discovered: Array<{ name: string; description?: string; path: string; source: string; alreadyAdded: boolean }> =
+    [];
+  for (const entry of sources) {
+    if (!isAbsolute(entry.dir)) continue;
+    let base: string;
+    try {
+      base = realpathSync(entry.dir);
+      if (!statSync(base).isDirectory()) continue;
+    } catch {
+      continue;
+    }
+    if (seenRoots.has(base)) continue;
+    seenRoots.add(base);
+    let children;
+    try {
+      children = readdirSync(base, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const child of children) {
+      if (discovered.length >= 120) break;
+      if (child.name.startsWith('.')) continue;
+      if (!child.isDirectory() && !child.isSymbolicLink()) continue;
+      const folder = join(base, child.name);
+      try {
+        const realFolder = realpathSync(folder);
+        if (!statSync(realFolder).isDirectory()) continue;
+        const manifestPath = join(realFolder, 'SKILL.md');
+        const content = readBoundedFile(manifestPath, realFolder, MAX_SKILL_MANIFEST_BYTES);
+        if (!content.trim()) continue;
+        const realManifest = realpathSync(manifestPath);
+        const parsedName =
+          parseSkillFrontmatter(content, { fallbackName: basename(realFolder), maxNameChars: 120 }).name ??
+          basename(realFolder);
+        const parsedDescription = parseSkillFrontmatter(content, { maxDescriptionChars: 160 }).description;
+        discovered.push({
+          name: parsedName,
+          description: parsedDescription,
+          path: realManifest,
+          source: entry.source,
+          alreadyAdded: existingPaths.has(realManifest),
+        });
+      } catch {
+        // Ignore folders without a readable SKILL.md manifest.
+      }
+    }
+  }
+  return discovered;
 }
