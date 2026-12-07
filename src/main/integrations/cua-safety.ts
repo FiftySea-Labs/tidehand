@@ -28,6 +28,8 @@ export interface CuaSafetyGuardOptions {
   isScreenLocked?: () => boolean;
   /** Returns true when macOS Secure Event Input (password field) is active; mutating actions fail closed. */
   isSecureInputEnabled?: () => boolean;
+  /** Optional pre-execution check against the live frontmost desktop application to prevent focus-switch TOCTOU. */
+  checkFrontmostSensitive?: () => Promise<{ sensitive: boolean; app?: string }>;
 }
 
 /**
@@ -85,7 +87,11 @@ export function createCuaSafetyGuard(options: CuaSafetyGuardOptions = {}) {
     }
   }
 
-  async function runGuarded<T>(mutating: boolean, action: () => Promise<T>): Promise<T> {
+  async function runGuarded<T>(
+    mutating: boolean,
+    action: () => Promise<T>,
+    guardOptions?: { allowSensitiveOnce?: boolean },
+  ): Promise<T> {
     if (!mutating) {
       return action();
     }
@@ -94,6 +100,15 @@ export function createCuaSafetyGuard(options: CuaSafetyGuardOptions = {}) {
     }
     if (options.isSecureInputEnabled?.()) {
       throw new HostError('CUA_SECURE_INPUT_ACTIVE');
+    }
+    if (!guardOptions?.allowSensitiveOnce && options.checkFrontmostSensitive) {
+      const frontmostCheck = await options.checkFrontmostSensitive();
+      if (frontmostCheck.sensitive) {
+        throw new HostError('SENSITIVE_DESKTOP_APP', {
+          ...(frontmostCheck.app ? { app: frontmostCheck.app } : {}),
+          reason: 'Frontmost desktop application switched to a sensitive app before execution.',
+        });
+      }
     }
     assertNoUserInterference();
     acquire();

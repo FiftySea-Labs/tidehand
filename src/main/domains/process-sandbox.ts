@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readlinkSync, realpathSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { HostError } from '../../shared/host';
 
 export const MACOS_SANDBOX_EXEC = '/usr/bin/sandbox-exec';
 
@@ -78,6 +79,81 @@ function ancestorDirsBetween(outer: string, inner: string): string[] {
   return ancestors;
 }
 
+const MAX_SYMLINK_HOPS = 40;
+
+/**
+ * Resolves `target` component-by-component and rejects any symlink that resides
+ * strictly inside one of the writable root directories (prevents symlink swap
+ * escape from an authorized writable area).
+ */
+export function resolveWriteAreaSafePath(target: string, writableRoots: readonly string[]): string {
+  const realRoots = unique(
+    writableRoots.map((root) => {
+      try {
+        return realpathSync(resolve(root));
+      } catch {
+        return resolve(root);
+      }
+    }),
+  );
+  const isStrictlyInsideAnyRoot = (candidate: string): boolean =>
+    realRoots.some((root) => {
+      const rel = relative(root, candidate);
+      return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
+    });
+
+  let current = resolve(target);
+  for (let hops = 0; hops < MAX_SYMLINK_HOPS; hops++) {
+    const parts = current.split(sep).filter(Boolean);
+    let prefix = isAbsolute(current) ? sep : '';
+    let followed = false;
+    for (let i = 0; i < parts.length; i++) {
+      prefix = prefix === sep ? `${sep}${parts[i]!}` : join(prefix, parts[i]!);
+      let st: ReturnType<typeof lstatSync>;
+      try {
+        st = lstatSync(prefix);
+      } catch {
+        // Non-existent trailing path component; stop descending.
+        return current;
+      }
+      if (st.isSymbolicLink()) {
+        if (isStrictlyInsideAnyRoot(prefix)) {
+          throw new HostError('SENSITIVE_PATH_BLOCKED', {
+            path: target,
+            reason: 'Symlink inside writable workspace area is refused.',
+          });
+        }
+        const linkTarget = readlinkSync(prefix);
+        const resolvedLink = isAbsolute(linkTarget) ? resolve(linkTarget) : resolve(dirname(prefix), linkTarget);
+        const remainder = parts.slice(i + 1);
+        current = remainder.length > 0 ? resolve(resolvedLink, ...remainder) : resolvedLink;
+        followed = true;
+        break;
+      }
+    }
+    if (!followed) return current;
+  }
+  throw new HostError('SENSITIVE_PATH_BLOCKED', {
+    path: target,
+    reason: 'Too many symbolic links while resolving writable path.',
+  });
+}
+
+function holderFoldersBetween(workspaceRoot: string, protectedPath: string): string[] {
+  const resolvedRoot = resolve(workspaceRoot);
+  const resolvedProtected = resolve(protectedPath);
+  if (!isPathInside(resolvedRoot, resolvedProtected) || resolvedRoot === resolvedProtected) return [];
+  const holders: string[] = [];
+  let cursor = dirname(resolvedProtected);
+  while (cursor !== resolvedRoot && isPathInside(resolvedRoot, cursor)) {
+    holders.push(cursor);
+    const parent = dirname(cursor);
+    if (parent === cursor) break;
+    cursor = parent;
+  }
+  return holders;
+}
+
 function sbplString(value: string): string {
   return JSON.stringify(value);
 }
@@ -90,7 +166,17 @@ function sbplString(value: string): string {
 export function buildMacosSeatbeltProfile(options: ProcessSandboxOptions): string {
   const home = options.homeDir ?? homedir();
   const sandboxTmp = resolveSandboxTempDir();
-  const writableCandidates = [options.workspacePath, ...(options.extraWritableRoots ?? []), sandboxTmp];
+  const baseWriteRoots = [options.workspacePath, sandboxTmp];
+  const safeExtraWritableRoots: string[] = [];
+  for (const extra of options.extraWritableRoots ?? []) {
+    try {
+      const safe = resolveWriteAreaSafePath(extra, [options.workspacePath, ...safeExtraWritableRoots]);
+      safeExtraWritableRoots.push(safe);
+    } catch {
+      // Fail-closed: refuse extra writable root that traverses a symlink inside a writable area.
+    }
+  }
+  const writableCandidates = [...baseWriteRoots, ...safeExtraWritableRoots];
   const writableReal = unique(writableCandidates.flatMap(expandPathVariants));
   const allowedWriteSubpaths = writableReal.map((p) => `(subpath ${sbplString(p)})`).join(' ');
 
@@ -102,6 +188,14 @@ export function buildMacosSeatbeltProfile(options: ProcessSandboxOptions): strin
   const deniedWriteExprs = protectedWorkspacePaths
     .map((p) => `(literal ${sbplString(p)}) (subpath ${sbplString(p)})`)
     .join(' ');
+
+  // Prevent parent-directory rename/unlink bypass of protected subpaths (e.g. `mv .git .git_bak && mkdir .git`).
+  const holderFolderPaths = unique(
+    expandPathVariants(options.workspacePath).flatMap((root) =>
+      PROTECTED_WORKSPACE_REL_PATHS.flatMap((rel) => holderFoldersBetween(root, join(root, rel))),
+    ),
+  );
+  const deniedHolderFolderExprs = holderFolderPaths.map((p) => `(literal ${sbplString(p)})`).join(' ');
 
   // Always deny reading `dataRoot` (including host SQLite, Vault, flow-runs, and sibling BOT workspaces).
   // When the active workspace itself lives inside `dataRoot` (e.g. default `<dataRoot>/bots/<botId>`),
@@ -164,6 +258,7 @@ export function buildMacosSeatbeltProfile(options: ProcessSandboxOptions): strin
     `(allow file-write* ${allowedWriteSubpaths})`,
     '(allow file-write* (literal "/dev/null") (literal "/dev/zero") (literal "/dev/tty") (literal "/dev/ptmx") (literal "/dev/dtracehelper") (regex #"^/dev/ttys[0-9]+$") (regex #"^/dev/fd/"))',
     ...(deniedWriteExprs ? [`(deny file-write* ${deniedWriteExprs})`] : []),
+    ...(deniedHolderFolderExprs ? [`(deny file-write-unlink file-write-create ${deniedHolderFolderExprs})`] : []),
     ...(deniedReadExprs ? [`(deny file-read* ${deniedReadExprs})`] : []),
     ...(carvedMetadataExprs ? [`(allow file-read-metadata ${carvedMetadataExprs})`] : []),
     ...(carvedReadSubpaths ? [`(allow file-read* ${carvedReadSubpaths})`] : []),

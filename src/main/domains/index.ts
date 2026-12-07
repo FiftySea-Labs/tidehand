@@ -729,7 +729,22 @@ export function createDomains(
       }
       if (run.request.trigger === 'follow_up') followUps.check(run);
       tools.validatePrepared(run, prepared, context);
-      if (run.startedAt) return;
+      if (run.startedAt) {
+        // Mid-run security liveness check: verify executor is not archived/removed from group
+        // and scheduled/webhook Flows are not paused, without aborting on benign metadata edits.
+        if (run.request.trigger === 'group_message') groupChats.validateActiveSecurity(run);
+        else if (run.request.executor.kind === 'bot') bots.validateActiveSecurity(run);
+        else {
+          const flow = flows.active(run.request.executor.id);
+          if (
+            flow.paused === true &&
+            (run.request.origin?.kind === 'schedule' || run.request.origin?.kind === 'webhook')
+          ) {
+            throw new HostError('FLOW_PAUSED', { flowId: flow.id });
+          }
+        }
+        return;
+      }
       if (run.request.trigger === 'group_message') groupChats.validatePrepared(run, prepared);
       else if (run.request.executor.kind === 'bot') bots.validatePrepared(run, prepared);
       else if (flows.active(run.request.executor.id).version !== prepared.metadata?.definitionVersion) {

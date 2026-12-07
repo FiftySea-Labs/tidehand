@@ -91,12 +91,54 @@ export const TRUSTED_SAFETY_FLOOR_CATEGORIES = [
   'cross_bot_or_self_role_edit',
   'archive_bot',
   'delete_flow',
+  'delete_schedule',
   'executable_skill',
   'destructive_mcp',
   'mcp_risk_escalation_destructive',
 ] as const;
 
 export type TrustedSafetyFloorCategory = (typeof TRUSTED_SAFETY_FLOOR_CATEGORIES)[number];
+
+/**
+ * Shared authoritative set of high-risk approval reason codes that must never
+ * be auto-remembered in session/rule approvals or auto-settled when upgrading
+ * a BOT to `trusted` mode.
+ */
+export const HIGH_RISK_SENSITIVE_REASONS: ReadonlySet<string> = new Set([
+  'SHELL_DANGEROUS_COMMAND_REVIEW',
+  'SHELL_NETWORK_ACCESS_REVIEW',
+  'SHELL_UNSANDBOXED_REVIEW',
+  'SENSITIVE_DESKTOP_APP',
+  'PASSWORD_FIELD',
+  'PAYMENT_FIELD',
+  'PAYMENT_ACTION',
+  'BROWSER_EVAL_PASSWORD_ACCESS',
+  'BROWSER_EVAL_PAYMENT_ACCESS',
+  'BROWSER_EVAL_PAYMENT_PAGE',
+  'DELETE_ACTION',
+  'OAUTH_AUTHORIZE_PAGE',
+  'LOCALHOST_ACCESS_REVIEW',
+  'PRIVATE_NETWORK_REVIEW',
+  'SCHEDULE_DELETE_CONFIRMATION',
+  'FLOW_DELETE_CONFIRMATION',
+  'BOT_ARCHIVE_CONFIRMATION',
+  'BOT_PERMISSION_WIDEN_CONFIRMATION',
+  'BOT_CROSS_OR_ROLE_EDIT_CONFIRMATION',
+  'BOT_CREATE_HIGH_PRIVILEGE',
+  'FLOW_CREATE_HIGH_PRIVILEGE',
+  'SKILL_EXTERNAL_LOCAL_INSTALL',
+  'SKILL_PACKAGE_CONTAINS_SCRIPTS',
+  'EXTERNAL_FILE_WRITE_REVIEW',
+  'UNKNOWN_NATIVE_TOOL_REVIEW',
+]);
+
+/**
+ * Monotonic rank for permission policies (`ask` < `workspace_auto` < `trusted`).
+ */
+export function permissionPolicyRank(policy: string | undefined, kind: 'bot' | 'flow' = 'bot'): number {
+  const normalized = policy ?? (kind === 'bot' ? 'workspace_auto' : 'ask');
+  return normalized === 'trusted' ? 2 : normalized === 'workspace_auto' ? 1 : 0;
+}
 
 /**
  * Returns true when a sensitive action belongs to the safety floor that

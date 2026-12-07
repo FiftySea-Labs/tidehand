@@ -2,14 +2,17 @@ import { normalizeBrowserProfileBinding } from '../../../shared/browser';
 import {
   HostError,
   type Data,
+  type ExecutorPermissionPolicy,
   type Item,
   type PreparedRun,
   type Run,
   type Store,
   type ValidatePreparedContext,
 } from '../../../shared/host';
+import { STORE_TABLES } from '../../../shared/store-tables';
 import { isAnyBrowserToolName, type createControlledBrowser } from '../../integrations/browser';
 import { isComputerToolName } from '../../integrations/computer-use';
+import { permissionPolicyRank } from '../../policy/trusted-policy';
 import type { PrincipalAclPolicy } from '../../remote/acl';
 import { digest } from '../common';
 import { ANDROID_TOOL_SPECS, SSH_TOOL_SPECS, type EngineeringCapabilities } from '../engineering-tools';
@@ -23,6 +26,11 @@ const SSH_TOOL_NAMES = new Set(SSH_TOOL_SPECS.map((spec) => spec.name));
 const ANDROID_TOOL_NAMES = new Set(ANDROID_TOOL_SPECS.map((spec) => spec.name));
 
 export type CapabilityStamps = {
+  permissionPolicy: ExecutorPermissionPolicy;
+  workspacePath: string;
+  allowWorkspaceWrite: boolean;
+  planMode: boolean;
+  archived: boolean;
   shellAllowed: boolean;
   browserEnabled: boolean;
   browserProfileDigest: string;
@@ -41,7 +49,7 @@ export interface SecurityStampDeps {
 
 /**
  * Encapsulates mid-run capability, grant, and MCP server security stamp
- * calculation and drift validation (`TOOL_GRANT_CHANGED`).
+ * calculation and drift validation (`TOOL_GRANT_CHANGED` / `TOOL_POLICY_TIGHTENED`).
  */
 export function createSecurityStampValidator(deps: SecurityStampDeps) {
   const { store, mcp, browser, resolveRunPolicy, getEngineeringCapabilities } = deps;
@@ -69,13 +77,37 @@ export function createSecurityStampValidator(deps: SecurityStampDeps) {
   }
 
   function capabilitySecurityStamps(run: Run): CapabilityStamps {
-    const entityTable = run.request.executor.kind === 'bot' ? 'bots' : 'flows';
-    const entity = store.get<Item & { allowShell?: boolean; browserProfile?: unknown }>(
-      entityTable,
-      run.request.executor.id,
-    );
+    const executorKind = run.request.executor.kind;
+    const entityTable = executorKind === 'bot' ? 'bots' : 'flows';
+    const entity = store.get<
+      Item & {
+        permissionPolicy?: string;
+        workspacePath?: string;
+        allowWorkspaceWrite?: boolean;
+        archived?: boolean;
+        allowShell?: boolean;
+        browserProfile?: unknown;
+      }
+    >(entityTable, run.request.executor.id);
+    const rawPolicy = entity?.permissionPolicy;
+    const permissionPolicy: ExecutorPermissionPolicy =
+      rawPolicy === 'ask' || rawPolicy === 'workspace_auto' || rawPolicy === 'trusted'
+        ? rawPolicy
+        : executorKind === 'bot'
+          ? 'workspace_auto'
+          : 'ask';
+    const sessionId = typeof run.request.target.sessionId === 'string' ? run.request.target.sessionId : undefined;
+    const planMode =
+      executorKind === 'bot' && sessionId
+        ? store.get<Item & { planMode?: boolean }>(STORE_TABLES.bot_sessions, sessionId)?.planMode === true
+        : false;
     return {
-      shellAllowed: isShellAllowed(run.request.executor.kind, entity),
+      permissionPolicy,
+      workspacePath: entity?.workspacePath ?? '',
+      allowWorkspaceWrite: executorKind === 'flow' ? entity?.allowWorkspaceWrite === true : true,
+      planMode,
+      archived: !entity || entity.archived === true,
+      shellAllowed: isShellAllowed(executorKind, entity),
       browserEnabled: browser?.isEnabled() === true,
       browserProfileDigest: digest(normalizeBrowserProfileBinding(entity?.browserProfile) ?? { mode: 'default' }),
       computerUseAllowed: !isComputerUseOptedOut(store, run.request.executor),
@@ -101,6 +133,33 @@ export function createSecurityStampValidator(deps: SecurityStampDeps) {
       if (currentSnapshot[grantId] !== prevDigest) {
         throw new HostError('TOOL_GRANT_CHANGED', details);
       }
+    }
+  }
+
+  function validateGlobalPolicyStamps(run: Run, prepared: PreparedRun, details?: Data) {
+    const rawStamps = prepared.metadata?.capabilityStamps;
+    if (!rawStamps || typeof rawStamps !== 'object' || Array.isArray(rawStamps)) return;
+    const stamped = rawStamps as Partial<CapabilityStamps>;
+    const current = capabilitySecurityStamps(run);
+    const kind = run.request.executor.kind === 'flow' ? 'flow' : 'bot';
+
+    if (stamped.archived === false && current.archived === true) {
+      throw new HostError('TOOL_POLICY_TIGHTENED', { ...details, reason: 'executor_archived' });
+    }
+    if (
+      stamped.permissionPolicy !== undefined &&
+      permissionPolicyRank(current.permissionPolicy, kind) < permissionPolicyRank(stamped.permissionPolicy, kind)
+    ) {
+      throw new HostError('TOOL_POLICY_TIGHTENED', { ...details, reason: 'permission_policy_downgraded' });
+    }
+    if (stamped.workspacePath !== undefined && stamped.workspacePath !== current.workspacePath) {
+      throw new HostError('TOOL_POLICY_TIGHTENED', { ...details, reason: 'workspace_changed' });
+    }
+    if (stamped.allowWorkspaceWrite === true && !current.allowWorkspaceWrite) {
+      throw new HostError('TOOL_POLICY_TIGHTENED', { ...details, reason: 'workspace_write_revoked' });
+    }
+    if (stamped.planMode === false && current.planMode === true) {
+      throw new HostError('PLAN_MODE_READ_ONLY', { ...details, reason: 'plan_mode_enabled' });
     }
   }
 
@@ -251,6 +310,7 @@ export function createSecurityStampValidator(deps: SecurityStampDeps) {
       throw new HostError('TOOL_GRANT_CHANGED', grantDetails);
     }
     validateNonMcpGrantsPrepared(run, prepared, grantDetails);
+    validateGlobalPolicyStamps(run, prepared, grantDetails);
     if (targetName) {
       validateCapabilityTargetPrepared(run, prepared, targetName);
       validateMcpTargetPrepared(run, prepared, targetName);

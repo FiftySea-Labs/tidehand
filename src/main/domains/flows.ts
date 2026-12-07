@@ -43,13 +43,14 @@ import { resolveFlowInputAttachments } from './flow-dag-attachments';
 import { evaluatePreRunGuard, recordGuardBaseline } from './flow-guard';
 import { BUILTIN_FLOW_TEMPLATES, extractStructuredJson } from './flow-templates';
 import { assertNoSecretFields } from './settings-tools';
+import { assertSafeDirectoryRootSync } from './workspace/path-policy';
 import type { TurnChanges } from './turn-changes';
 import {
   formatDurationMs,
   formatFlowStepLines,
   formatHostClockPromptLine,
   normalizeExecutionMode,
-  parseValue,
+  prepareFlowInputFields,
   readLayout,
   redactFlowInput,
   validateFlowDefinition,
@@ -206,30 +207,14 @@ export function createFlows(
     extras?.onVersionChanged?.(saved.id, saved.version, { archived: saved.archived });
     return saved.version;
   }
-  function prepareInput(flow: Flow, input: Data) {
-    const names = new Set(flow.inputFields.map((field) => field.name));
-    if (flow.inputFields.length === 0) {
-      if ((JSON.stringify(input)?.length ?? Infinity) > 24_000) {
-        throw new HostError('INVALID_FLOW_INPUT', { reason: 'Flow input payload exceeds 24,000 characters' });
-      }
-      return input;
-    }
-    for (const key of Object.keys(input)) {
-      if (!names.has(key)) {
-        throw new HostError('INVALID_FLOW_INPUT', {
-          field: key,
-          reason: `Unknown input field "${key}"`,
-          allowedValues: [...names].slice(0, 16),
-        });
-      }
-    }
-    const entries = flow.inputFields
-      .map((field) => {
-        const value = Object.hasOwn(input, field.name) ? input[field.name] : field.defaultValue;
-        return [field.name, parseValue(field, value)] as const;
-      })
-      .filter(([, value]) => value !== undefined);
-    return Object.fromEntries(entries);
+  function prepareInput(flow: Flow, input: Data, origin?: Data) {
+    const pid =
+      typeof origin?.principalId === 'string' && origin.principalId.trim()
+        ? origin.principalId.trim()
+        : OWNER_PRINCIPAL_ID;
+    const callerPolicy = extras?.aclStore?.resolvePolicy(pid);
+    const isNonOwner = (callerPolicy !== undefined && !isOwnerPolicy(callerPolicy)) || pid !== OWNER_PRINCIPAL_ID;
+    return prepareFlowInputFields(flow, input, { dataRoot, origin, isNonOwner });
   }
   function start(input: Data, origin?: Data) {
     const flowId = text(input.id ?? input.flowId, 'flowId', 200);
@@ -280,7 +265,7 @@ export function createFlows(
         }
       }
     }
-    prepareInput(flow, raw);
+    prepareInput(flow, raw, origin);
     const extraOrigin: Data = {
       ...(fromStepId ? { fromStepId } : {}),
       ...(onlyStepId ? { onlyStepId } : {}),
@@ -1094,7 +1079,7 @@ export function createFlows(
         },
       };
     }
-    const input = prepareInput(flow, run.request.input ?? {});
+    const input = prepareInput(flow, run.request.input ?? {}, run.request.origin);
 
     // P2-4: Evaluate zero-token declarative pre-run guard before allocating turn-change snapshots or calling any model.
     const guardEval = evaluatePreRunGuard(store, flow.id, flow.workspacePath, flow.preRunGuard, run.request.trigger);
@@ -1162,7 +1147,14 @@ export function createFlows(
       const val = input[field.name];
       if (val === undefined) continue;
       if (field.type === 'directory' && typeof val === 'string') {
-        runDirectoryPaths.push(val);
+        const safeDir = assertSafeDirectoryRootSync(val, {
+          dataRoot,
+          ownWorkspacePath: flow.workspacePath,
+          allowOwnWorkspace: true,
+          rejectRootAndHomeDirs: true,
+          field: field.name,
+        });
+        runDirectoryPaths.push(safeDir);
       }
     }
     const resolvedInputAttachments = resolveFlowInputAttachments({

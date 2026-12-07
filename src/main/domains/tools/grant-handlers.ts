@@ -1,4 +1,3 @@
-import { realpathSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import {
   HostError,
@@ -14,6 +13,7 @@ import { COMPUTER_USE_GRANT_NAME, isComputerToolName } from '../../integrations/
 import { id, integer, optionalText, text, version } from '../common';
 import type { createMcp } from '../mcp';
 import { checkExecutor, executorRef } from '../skills';
+import { assertSafeDirectoryRootSync } from '../workspace/path-policy';
 import { directoryIdentity, READ_FILE_SPEC } from '../workspace-tools';
 
 export const LEDGER_TABLE = 'tool_receipts';
@@ -96,10 +96,15 @@ export function createGrantAndOptOutHandlers(deps: {
   store: Store;
   runs: Runs;
   mcp: ReturnType<typeof createMcp>;
-  listSessionApprovals: (sessionId: string | undefined) => { scopes: Array<{ key: string; label: string }> };
+  dataRoot?: string;
+  listSessionApprovals: (
+    sessionId: string | undefined,
+    options?: { groupSessionId?: string; botId?: string },
+  ) => { scopes: Array<{ key: string; label: string }> };
   clearSessionApprovals: (sessionId: string) => { cleared: number };
+  clearGroupSessionApprovals?: (groupSessionId: string, botId?: string) => { cleared: number };
 }): Handlers {
-  const { store, runs, mcp, listSessionApprovals, clearSessionApprovals } = deps;
+  const { store, runs, mcp, dataRoot, listSessionApprovals, clearSessionApprovals, clearGroupSessionApprovals } = deps;
 
   return {
     'grants.list': () => store.list<Grant>(GRANTS_TABLE).filter((row) => !row.revoked),
@@ -148,8 +153,18 @@ export function createGrantAndOptOutHandlers(deps: {
         let resourceIdentity: string | undefined;
         if (resource) {
           if (!isAbsolute(resource)) throw new HostError('INVALID_FIELD', { field: 'resourcePath' });
+          const executorEntity = store.get<Item & { workspacePath?: string }>(
+            executor.kind === 'bot' ? 'bots' : 'flows',
+            executor.id,
+          );
+          resourcePath = assertSafeDirectoryRootSync(resource, {
+            dataRoot,
+            ownWorkspacePath: executorEntity?.workspacePath,
+            allowOwnWorkspace: true,
+            rejectRootAndHomeDirs: false,
+            field: 'resourcePath',
+          });
           try {
-            resourcePath = realpathSync(resource);
             resourceIdentity = directoryIdentity(resourcePath);
           } catch {
             throw new HostError('INVALID_DIRECTORY');
@@ -396,7 +411,21 @@ export function createGrantAndOptOutHandlers(deps: {
       if (!runs.get(runId)) throw new HostError('RUN_NOT_FOUND');
       return store.list<Receipt>(LEDGER_TABLE).filter((row) => row.runId === runId);
     },
-    'attention.sessionApprovals': (input) => listSessionApprovals(optionalText(input.sessionId, 'sessionId', 200)),
-    'attention.clearSessionApprovals': (input) => clearSessionApprovals(text(input.sessionId, 'sessionId', 200)),
+    'attention.sessionApprovals': (input) => {
+      const groupSessionId = optionalText(input.groupSessionId, 'groupSessionId', 200);
+      const botId = optionalText(input.botId, 'botId', 200);
+      if (groupSessionId) {
+        return listSessionApprovals(undefined, { groupSessionId, botId });
+      }
+      return listSessionApprovals(optionalText(input.sessionId, 'sessionId', 200));
+    },
+    'attention.clearSessionApprovals': (input) => {
+      const groupSessionId = optionalText(input.groupSessionId, 'groupSessionId', 200);
+      const botId = optionalText(input.botId, 'botId', 200);
+      if (groupSessionId && clearGroupSessionApprovals) {
+        return clearGroupSessionApprovals(groupSessionId, botId);
+      }
+      return clearSessionApprovals(text(input.sessionId, 'sessionId', 200));
+    },
   };
 }

@@ -3,16 +3,24 @@ import {
   HostError,
   type Data,
   type Execution,
+  type ExecutorPermissionPolicy,
   type Item,
   type ObjectRef,
   type Run,
   type Store,
 } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
 import { isAnyBrowserToolName } from '../integrations/browser';
 import { isComputerToolName } from '../integrations/computer-use';
 import { extractDomainFromUrl, recordRunUnattendedBlock } from '../policy/run-guardrails';
 import { isShellAllowed } from '../policy/shell-policy';
-import { isExternalGroupChannel, isNonOwnerRun, isUnattendedFailClosedRun } from '../policy/trusted-policy';
+import {
+  HIGH_RISK_SENSITIVE_REASONS,
+  isExternalGroupChannel,
+  isNonOwnerRun,
+  isUnattendedFailClosedRun,
+  permissionPolicyRank,
+} from '../policy/trusted-policy';
 import type { PrincipalAclPolicy } from '../remote/acl';
 import { buildAttentionPresentation } from '../runtime/attention-presenter';
 import { createToolReceiptWriter } from './receipts';
@@ -23,8 +31,15 @@ function digest(value: unknown): string {
 }
 
 export interface ApprovalRulesPort {
-  matches(executor: ObjectRef, scopeKey: string): boolean;
-  save(entry: { executor: ObjectRef; scopeKey: string; scopeLabel: string; toolName: string }): unknown;
+  matches(executor: ObjectRef, scopeKey: string, context?: { workspacePath?: string; now?: number }): boolean;
+  save(entry: {
+    executor: ObjectRef;
+    scopeKey: string;
+    scopeLabel: string;
+    toolName: string;
+    workspacePath?: string;
+    policySnapshot?: ExecutorPermissionPolicy;
+  }): unknown;
 }
 
 export interface McpLookupPort {
@@ -42,24 +57,101 @@ export interface McpLookupPort {
 
 const MAX_SESSION_APPROVAL_BUCKETS = 200;
 
-const HIGH_RISK_SENSITIVE_REASONS = new Set([
-  'SHELL_DANGEROUS_COMMAND_REVIEW',
-  'SHELL_NETWORK_ACCESS_REVIEW',
-  'SHELL_UNSANDBOXED_REVIEW',
-  'SENSITIVE_DESKTOP_APP',
-  'PASSWORD_FIELD',
-  'PAYMENT_FIELD',
-  'PAYMENT_ACTION',
-  'BROWSER_EVAL_PASSWORD_ACCESS',
-  'BROWSER_EVAL_PAYMENT_ACCESS',
-  'BROWSER_EVAL_PAYMENT_PAGE',
-  'DELETE_ACTION',
-  'OAUTH_AUTHORIZE_PAGE',
-  'LOCALHOST_ACCESS_REVIEW',
-  'PRIVATE_NETWORK_REVIEW',
-  'SCHEDULE_DELETE_CONFIRMATION',
-  'FLOW_DELETE_CONFIRMATION',
-]);
+type ExecutorRecordLike = Item & {
+  permissionPolicy?: string;
+  allowShell?: boolean;
+  allowWorkspaceWrite?: boolean;
+  workspacePath?: string;
+  archived?: boolean;
+};
+
+type SessionRecordLike = Item & {
+  planMode?: boolean;
+};
+
+type SessionApprovalEntry = {
+  label: string;
+  executor: ObjectRef;
+  workspacePath: string;
+  policyRank: number;
+  allowShell: boolean;
+};
+
+export interface ApprovalSecuritySnapshot {
+  executorKind: 'bot' | 'flow';
+  executorId: string;
+  entityExisted: boolean;
+  archived: boolean;
+  policyRank: number;
+  shellAllowed: boolean;
+  allowWorkspaceWrite: boolean;
+  workspacePath: string;
+  planMode: boolean;
+  aclVersion: number | undefined;
+}
+
+function readExecutorRecord(store: Store, executor: ObjectRef): ExecutorRecordLike | undefined {
+  const table = executor.kind === 'bot' ? 'bots' : executor.kind === 'flow' ? 'flows' : undefined;
+  return table ? store.get<ExecutorRecordLike>(table, executor.id) : undefined;
+}
+
+function readRunPlanMode(store: Store, run: Run): boolean {
+  const sessionId = typeof run.request.target.sessionId === 'string' ? run.request.target.sessionId : undefined;
+  if (!sessionId || run.request.executor.kind !== 'bot') return false;
+  return store.get<SessionRecordLike>(STORE_TABLES.bot_sessions, sessionId)?.planMode === true;
+}
+
+function normalizedExecutorPolicy(kind: 'bot' | 'flow', policy: string | undefined): ExecutorPermissionPolicy {
+  if (policy === 'ask' || policy === 'workspace_auto' || policy === 'trusted') return policy;
+  return kind === 'bot' ? 'workspace_auto' : 'ask';
+}
+
+export function captureApprovalSecuritySnapshot(
+  store: Store,
+  run: Run,
+  resolveRunPolicy: (run: Run) => PrincipalAclPolicy | undefined,
+): ApprovalSecuritySnapshot | undefined {
+  const kind = run.request.executor.kind;
+  if (kind !== 'bot' && kind !== 'flow') return undefined;
+  const entity = readExecutorRecord(store, run.request.executor);
+  return {
+    executorKind: kind,
+    executorId: run.request.executor.id,
+    entityExisted: Boolean(entity),
+    archived: entity?.archived === true,
+    policyRank: permissionPolicyRank(entity?.permissionPolicy, kind),
+    shellAllowed: isShellAllowed(kind, entity),
+    allowWorkspaceWrite: kind === 'flow' ? entity?.allowWorkspaceWrite === true : true,
+    workspacePath: entity?.workspacePath ?? '',
+    planMode: readRunPlanMode(store, run),
+    aclVersion: resolveRunPolicy(run)?.version,
+  };
+}
+
+export function hasPolicyTightenedSince(
+  store: Store,
+  run: Run,
+  snapshot: ApprovalSecuritySnapshot | undefined,
+  resolveRunPolicy: (run: Run) => PrincipalAclPolicy | undefined,
+): boolean {
+  if (!snapshot) return false;
+  const current = captureApprovalSecuritySnapshot(store, run, resolveRunPolicy);
+  if (!current) return false;
+  if (snapshot.entityExisted && (!current.entityExisted || (!snapshot.archived && current.archived))) {
+    return true;
+  }
+  if (current.policyRank < snapshot.policyRank) return true;
+  if (snapshot.shellAllowed && !current.shellAllowed) return true;
+  if (snapshot.allowWorkspaceWrite && !current.allowWorkspaceWrite) return true;
+  if (snapshot.workspacePath !== current.workspacePath) return true;
+  if (!snapshot.planMode && current.planMode) return true;
+  if (snapshot.aclVersion !== current.aclVersion) return true;
+  return false;
+}
+
+function isShellScopeKey(scopeKey: string): boolean {
+  return scopeKey.startsWith('run_shell:') || scopeKey.startsWith('native:shell:');
+}
 
 export function canDirectApplyControlAction(
   run: Run,
@@ -89,16 +181,16 @@ export interface ApprovalServiceDeps {
 
 /**
  * Encapsulates ephemeral session-level pre-authorization buckets, persistent
- * approval-rule matching, unattended fail-closed blocking, and attention card
- * presentation for all tool approvals.
+ * approval-rule matching, unattended fail-closed blocking, post-wait TOCTOU
+ * re-verification, and attention card presentation for all tool approvals.
  */
 export function createApprovalService(deps: ApprovalServiceDeps) {
   const { store, mcp, approvalRules, resolveRunPolicy, enforceLive, onClearSessionHandoffApprovals } = deps;
 
   // Ephemeral in-memory session-level pre-authorization buckets (cleared on host restart).
-  // Maps `bucketKey -> Map<scopeKey, scopeLabel>`. Destructive tools, high-risk shell commands,
-  // non-owner runs, and group chats are NEVER remembered.
-  const sessionApprovals = new Map<string, Map<string, string>>();
+  // Maps `bucketKey -> Map<scopeKey, SessionApprovalEntry>`. Destructive tools, high-risk
+  // shell commands, safety-floor actions, non-owner runs, and external group chats are NEVER remembered.
+  const sessionApprovals = new Map<string, Map<string, SessionApprovalEntry>>();
 
   function sessionBucketKey(run: Run): string {
     if (run.request.trigger === 'group_message') {
@@ -110,26 +202,84 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
       : `run:${run.id}`;
   }
 
-  function rememberSessionApproval(bucketKey: string, scopeKey: string, scopeLabel: string) {
+  function isSessionEntryStillValid(entry: SessionApprovalEntry, scopeKey: string): boolean {
+    const kind = entry.executor.kind;
+    if (kind !== 'bot' && kind !== 'flow') return true;
+    const entity = readExecutorRecord(store, entry.executor);
+    if (!entity || entity.archived === true) return false;
+    if ((entity.workspacePath ?? '') !== entry.workspacePath) return false;
+    if (permissionPolicyRank(entity.permissionPolicy, kind) < entry.policyRank) return false;
+    if (isShellScopeKey(scopeKey) && !isShellAllowed(kind, entity)) return false;
+    return true;
+  }
+
+  function hasValidSessionApproval(bucketKey: string, scopeKey: string): boolean {
+    const bucket = sessionApprovals.get(bucketKey);
+    if (!bucket) return false;
+    const entry = bucket.get(scopeKey);
+    if (!entry) return false;
+    if (!isSessionEntryStillValid(entry, scopeKey)) {
+      bucket.delete(scopeKey);
+      if (bucket.size === 0) sessionApprovals.delete(bucketKey);
+      return false;
+    }
+    return true;
+  }
+
+  function rememberSessionApproval(bucketKey: string, executor: ObjectRef, scopeKey: string, scopeLabel: string) {
     let bucket = sessionApprovals.get(bucketKey);
     if (!bucket) {
       if (sessionApprovals.size >= MAX_SESSION_APPROVAL_BUCKETS) {
         const oldest = sessionApprovals.keys().next().value;
         if (oldest) sessionApprovals.delete(oldest);
       }
-      bucket = new Map<string, string>();
+      bucket = new Map<string, SessionApprovalEntry>();
       sessionApprovals.set(bucketKey, bucket);
     }
-    bucket.set(scopeKey, scopeLabel);
+    const kind = executor.kind === 'bot' || executor.kind === 'flow' ? executor.kind : 'bot';
+    const entity = readExecutorRecord(store, executor);
+    bucket.set(scopeKey, {
+      label: scopeLabel,
+      executor,
+      workspacePath: entity?.workspacePath ?? '',
+      policyRank: permissionPolicyRank(entity?.permissionPolicy, kind),
+      allowShell: isShellAllowed(kind, entity),
+    });
   }
 
-  function listSessionApprovals(sessionId: string | undefined): { scopes: Array<{ key: string; label: string }> } {
+  function collectValidBucketScopes(bucketKey: string): Array<{ key: string; label: string }> {
+    const bucket = sessionApprovals.get(bucketKey);
+    if (!bucket) return [];
+    const valid: Array<{ key: string; label: string }> = [];
+    for (const [key, entry] of [...bucket.entries()]) {
+      if (!isSessionEntryStillValid(entry, key)) {
+        bucket.delete(key);
+        continue;
+      }
+      valid.push({ key, label: entry.label });
+    }
+    if (bucket.size === 0) sessionApprovals.delete(bucketKey);
+    return valid;
+  }
+
+  function listSessionApprovals(
+    sessionId: string | undefined,
+    options?: { groupSessionId?: string; botId?: string },
+  ): { scopes: Array<{ key: string; label: string }> } {
+    if (options?.groupSessionId) {
+      const prefix = options.botId
+        ? `group:${options.groupSessionId}:${options.botId}`
+        : `group:${options.groupSessionId}:`;
+      const scopes: Array<{ key: string; label: string }> = [];
+      for (const key of [...sessionApprovals.keys()]) {
+        if (options.botId ? key === prefix : key.startsWith(prefix)) {
+          scopes.push(...collectValidBucketScopes(key));
+        }
+      }
+      return { scopes };
+    }
     if (!sessionId) return { scopes: [] };
-    const bucket = sessionApprovals.get(`session:${sessionId}`);
-    if (!bucket) return { scopes: [] };
-    return {
-      scopes: [...bucket.entries()].map(([key, label]) => ({ key, label })),
-    };
+    return { scopes: collectValidBucketScopes(`session:${sessionId}`) };
   }
 
   function clearSessionApprovals(sessionId: string): { cleared: number } {
@@ -137,6 +287,33 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
     sessionApprovals.delete(`session:${sessionId}`);
     onClearSessionHandoffApprovals?.(sessionId);
     return { cleared: removed };
+  }
+
+  function clearGroupSessionApprovals(groupSessionId: string, botId?: string): { cleared: number } {
+    const prefix = botId ? `group:${groupSessionId}:${botId}` : `group:${groupSessionId}:`;
+    let cleared = 0;
+    for (const [bucketKey, bucket] of [...sessionApprovals.entries()]) {
+      if (botId ? bucketKey === prefix : bucketKey.startsWith(prefix)) {
+        cleared += bucket.size;
+        sessionApprovals.delete(bucketKey);
+      }
+    }
+    onClearSessionHandoffApprovals?.(groupSessionId);
+    return { cleared };
+  }
+
+  function clearExecutorSessionApprovals(executor: ObjectRef): { cleared: number } {
+    let cleared = 0;
+    for (const [bucketKey, bucket] of [...sessionApprovals.entries()]) {
+      for (const [scopeKey, entry] of [...bucket.entries()]) {
+        if (entry.executor.kind === executor.kind && entry.executor.id === executor.id) {
+          bucket.delete(scopeKey);
+          cleared += 1;
+        }
+      }
+      if (bucket.size === 0) sessionApprovals.delete(bucketKey);
+    }
+    return { cleared };
   }
 
   async function approve(
@@ -154,30 +331,15 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
       execution.run.request.origin?.kind === 'remote' || execution.run.request.origin?.kind === 'remote_mobile';
     const runPolicy = resolveRunPolicy(execution.run);
     const nonOwner = isNonOwnerRun(execution.run, runPolicy);
-    const bucketKey = sessionBucketKey(execution.run);
-    const sessionApprovalEligible = Boolean(
-      options?.sessionScopeKey && !options?.destructive && !nonOwner && !isGroupChannel,
-    );
-    if (sessionApprovalEligible && options?.sessionScopeKey) {
-      if (sessionApprovals.get(bucketKey)?.has(options.sessionScopeKey)) {
-        enforceLive(execution);
-        return;
-      }
-      if (approvalRules?.matches(execution.run.request.executor, options.sessionScopeKey)) {
-        enforceLive(execution);
-        return;
-      }
-    }
-
+    const isSafetyFloor = Boolean(options?.safetyFloorCategory);
+    const hasHighRiskReason =
+      typeof options?.sensitiveReason === 'string' && HIGH_RISK_SENSITIVE_REASONS.has(options.sensitiveReason);
     const riskLevel: 'low' | 'medium' | 'high' =
       options?.riskLevel ??
-      (options?.destructive ||
-      isGroupChannel ||
-      (typeof options?.sensitiveReason === 'string' && HIGH_RISK_SENSITIVE_REASONS.has(options.sensitiveReason))
-        ? 'high'
-        : 'medium');
-    const ruleEligible = Boolean(sessionApprovalEligible && riskLevel !== 'high' && !isRemoteOrigin);
+      (options?.destructive || isSafetyFloor || isGroupChannel || hasHighRiskReason ? 'high' : 'medium');
+    const isHighRisk = riskLevel === 'high' || options?.destructive === true || isSafetyFloor || hasHighRiskReason;
 
+    // Unattended fail-closed ALWAYS precedes session memory and persistent approval rules.
     if (isUnattendedFailClosedRun(execution.run)) {
       const effectiveReason =
         options?.sensitiveReason ?? (isGroupChannel ? 'GROUP_CHAT_MUTATION_APPROVAL' : 'TOOL_APPROVAL_REQUIRED');
@@ -209,6 +371,27 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
         hint: 'This run is executing unattended (scheduled/webhook) and cannot pause for interactive approval. Do not retry this blocked tool call. Use a safe read-only alternative if available, or stop and report clearly what requires owner action.',
       });
     }
+
+    const bucketKey = sessionBucketKey(execution.run);
+    const sessionApprovalEligible = Boolean(options?.sessionScopeKey && !isHighRisk && !nonOwner && !isGroupChannel);
+    const executorEntity = readExecutorRecord(store, execution.run.request.executor);
+    const currentWorkspacePath = executorEntity?.workspacePath ?? '';
+    if (sessionApprovalEligible && options?.sessionScopeKey) {
+      if (hasValidSessionApproval(bucketKey, options.sessionScopeKey)) {
+        enforceLive(execution);
+        return;
+      }
+      if (
+        approvalRules?.matches(execution.run.request.executor, options.sessionScopeKey, {
+          workspacePath: currentWorkspacePath,
+        })
+      ) {
+        enforceLive(execution);
+        return;
+      }
+    }
+
+    const ruleEligible = Boolean(sessionApprovalEligible && riskLevel !== 'high' && !isRemoteOrigin);
 
     const subject = target ? store.get(target.kind === 'bot' ? 'bots' : 'flows', target.id) : undefined;
     const summary = JSON.stringify(input, (key, value) => {
@@ -269,6 +452,10 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
       scheduleId: execution.run.request.origin?.scheduleId,
       target,
       riskLevel,
+      ...(options?.safetyFloorCategory ? { safetyFloorCategory: options.safetyFloorCategory } : {}),
+      ...(options?.nonBypassableOnTrustedUpgrade || options?.safetyFloorCategory
+        ? { nonBypassableOnTrustedUpgrade: true }
+        : {}),
       ...(isGroupChannel ? { approvalRoute: 'owner_dm_only' } : {}),
       ...(sessionApprovalEligible
         ? {
@@ -287,8 +474,9 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
       executorName: executorBot?.name ?? flowName,
       rawInput: options?.presenterRawInput ?? input,
       redactText: options?.redactText,
-      sessionScopeKey: options?.sessionScopeKey,
+      sessionScopeKey: sessionApprovalEligible ? options?.sessionScopeKey : undefined,
     });
+    const preWaitSnapshot = captureApprovalSecuritySnapshot(store, execution.run, resolveRunPolicy);
     const response = await execution.ask('approval', {
       ...baseDetails,
       presentation: presented.presentation,
@@ -297,28 +485,37 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
         : {}),
     });
     if (response.decision !== 'allow') throw new HostError('TOOL_APPROVAL_DENIED');
+    enforceLive(execution);
+    if (hasPolicyTightenedSince(store, execution.run, preWaitSnapshot, resolveRunPolicy)) {
+      throw new HostError('TOOL_POLICY_TIGHTENED');
+    }
     if (sessionApprovalEligible && options?.sessionScopeKey) {
       const label = options.sessionScopeLabel ?? name;
       if (response.rememberForSession === true) {
-        rememberSessionApproval(bucketKey, options.sessionScopeKey, label);
+        rememberSessionApproval(bucketKey, execution.run.request.executor, options.sessionScopeKey, label);
       }
       if (ruleEligible && response.rememberRule === true && approvalRules) {
+        const postEntity = readExecutorRecord(store, execution.run.request.executor);
+        const execKind = execution.run.request.executor.kind;
         approvalRules.save({
           executor: execution.run.request.executor,
           scopeKey: options.sessionScopeKey,
           scopeLabel: label,
           toolName: name,
+          workspacePath: postEntity?.workspacePath ?? '',
+          ...(execKind === 'bot' || execKind === 'flow'
+            ? { policySnapshot: normalizedExecutorPolicy(execKind, postEntity?.permissionPolicy) }
+            : {}),
         });
       }
     }
-    enforceLive(execution);
   }
 
   /**
    * Unified approval entry point for native CLI harness tools (Claude Code / Codex)
    * so native approvals share session pre-authorization, persistent approval rules,
-   * unattended fail-closed telemetry, and rich attention card presentation with
-   * TideHand-controlled tools.
+   * unattended fail-closed telemetry, post-wait TOCTOU checks, and rich attention card
+   * presentation with TideHand-controlled tools.
    */
   async function approveNativeTool(execution: Execution, details: Data): Promise<Data> {
     const rawToolName =
@@ -328,9 +525,12 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
           ? details.tool.trim()
           : 'native_tool';
     const rawReason = typeof details.reason === 'string' ? details.reason : undefined;
+    const isSafetyFloor =
+      typeof details.safetyFloorCategory === 'string' && details.safetyFloorCategory.trim().length > 0;
     const isDestructive =
       details.destructive === true ||
       details.riskLevel === 'high' ||
+      isSafetyFloor ||
       (rawReason !== undefined && HIGH_RISK_SENSITIVE_REASONS.has(rawReason));
     const isGroupChannel = isExternalGroupChannel(execution.run);
     const isRemoteOrigin =
@@ -368,13 +568,19 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
     // fine-grained `sessionScopeKey` (e.g. `native:shell:<prefixKey>` or `workspace:edit`).
     // Never fall back to coarse `native:<toolName>` keys such as `native:Bash` or `native:Read`.
     const sessionApprovalEligible = Boolean(scopeKey && !isDestructive && !nonOwner && !isGroupChannel);
+    const executorEntity = readExecutorRecord(store, execution.run.request.executor);
+    const currentWorkspacePath = executorEntity?.workspacePath ?? '';
 
     if (sessionApprovalEligible && scopeKey) {
-      if (sessionApprovals.get(bucketKey)?.has(scopeKey)) {
+      if (hasValidSessionApproval(bucketKey, scopeKey)) {
         enforceLive(execution);
         return { decision: 'allow', fromSessionApproval: true };
       }
-      if (approvalRules?.matches(execution.run.request.executor, scopeKey)) {
+      if (
+        approvalRules?.matches(execution.run.request.executor, scopeKey, {
+          workspacePath: currentWorkspacePath,
+        })
+      ) {
         enforceLive(execution);
         return { decision: 'allow', fromApprovalRule: true };
       }
@@ -427,6 +633,7 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
       ...(isNativeGroupChat && groupChatId ? { groupChatId, ...(groupChatName ? { groupChatName } : {}) } : {}),
       ...(execution.run.request.origin?.scheduleId ? { scheduleId: execution.run.request.origin.scheduleId } : {}),
       riskLevel,
+      ...(isSafetyFloor ? { nonBypassableOnTrustedUpgrade: true } : {}),
       ...(isGroupChannel ? { approvalRoute: 'owner_dm_only' } : {}),
       ...(sessionApprovalEligible && scopeKey
         ? {
@@ -445,18 +652,7 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
       rawInput,
       sessionScopeKey: sessionApprovalEligible ? scopeKey : undefined,
     });
-    const executorKind = execution.run.request.executor.kind;
-    const executorTable = executorKind === 'bot' ? 'bots' : executorKind === 'flow' ? 'flows' : undefined;
-    const preWaitEntity = executorTable
-      ? store.get<Item & { permissionPolicy?: string; allowShell?: boolean; workspacePath?: string }>(
-          executorTable,
-          execution.run.request.executor.id,
-        )
-      : undefined;
-    const effectivePolicyRank = (kind: 'bot' | 'flow', policy: string | undefined): number => {
-      const normalized = policy ?? (kind === 'bot' ? 'workspace_auto' : 'ask');
-      return normalized === 'trusted' ? 2 : normalized === 'workspace_auto' ? 1 : 0;
-    };
+    const preWaitSnapshot = captureApprovalSecuritySnapshot(store, execution.run, resolveRunPolicy);
     const receiptId = digest(['native_tool', execution.run.id, rawToolName, rawInput, Date.now()]);
     const nativeReceipt = createToolReceiptWriter(store, {
       id: receiptId,
@@ -477,34 +673,27 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
     enforceLive(execution);
     if (
       response.decision === 'allow' &&
-      preWaitEntity &&
-      executorTable &&
-      (executorKind === 'bot' || executorKind === 'flow')
+      hasPolicyTightenedSince(store, execution.run, preWaitSnapshot, resolveRunPolicy)
     ) {
-      const postWaitEntity = store.get<
-        Item & { permissionPolicy?: string; allowShell?: boolean; workspacePath?: string }
-      >(executorTable, preWaitEntity.id);
-      const policyTightened =
-        !postWaitEntity ||
-        effectivePolicyRank(executorKind, postWaitEntity.permissionPolicy) <
-          effectivePolicyRank(executorKind, preWaitEntity.permissionPolicy) ||
-        (isShellAllowed(executorKind, preWaitEntity) && !isShellAllowed(executorKind, postWaitEntity)) ||
-        (preWaitEntity.workspacePath ?? '') !== (postWaitEntity.workspacePath ?? '');
-      if (policyTightened) {
-        nativeReceipt.markFailed('TOOL_POLICY_TIGHTENED');
-        return { decision: 'deny', reason: 'TOOL_POLICY_TIGHTENED' };
-      }
+      nativeReceipt.markFailed('TOOL_POLICY_TIGHTENED');
+      return { decision: 'deny', reason: 'TOOL_POLICY_TIGHTENED' };
     }
     if (response.decision === 'allow' && sessionApprovalEligible && scopeKey) {
       if (response.rememberForSession === true) {
-        rememberSessionApproval(bucketKey, scopeKey, scopeLabel);
+        rememberSessionApproval(bucketKey, execution.run.request.executor, scopeKey, scopeLabel);
       }
       if (ruleEligible && response.rememberRule === true && approvalRules) {
+        const postEntity = readExecutorRecord(store, execution.run.request.executor);
+        const execKind = execution.run.request.executor.kind;
         approvalRules.save({
           executor: execution.run.request.executor,
           scopeKey,
           scopeLabel,
           toolName: rawToolName,
+          workspacePath: postEntity?.workspacePath ?? '',
+          ...(execKind === 'bot' || execKind === 'flow'
+            ? { policySnapshot: normalizedExecutorPolicy(execKind, postEntity?.permissionPolicy) }
+            : {}),
         });
       }
     }
@@ -521,5 +710,7 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
     approveNativeTool,
     listSessionApprovals,
     clearSessionApprovals,
+    clearGroupSessionApprovals,
+    clearExecutorSessionApprovals,
   };
 }

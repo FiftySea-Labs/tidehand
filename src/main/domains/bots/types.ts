@@ -216,6 +216,12 @@ export function parseHistoryAfterBound(raw?: string): number | undefined {
   return Number.isFinite(parsed) ? parsed : undefined;
 }
 
+export function normalizeNotificationLevel(rawLevel: unknown): 'all' | 'needs_me' | 'muted' | undefined {
+  if (rawLevel === 'all' || rawLevel === 'needs_me' || rawLevel === 'muted') return rawLevel;
+  if (rawLevel === null || rawLevel === undefined || rawLevel === '' || rawLevel === 'inherit') return undefined;
+  throw new HostError('INVALID_FIELD', { field: 'notificationLevel' });
+}
+
 export function redactSecretTokens(raw: string): string {
   return redactInlineSecrets(raw, '[REDACTED]');
 }

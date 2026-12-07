@@ -218,6 +218,149 @@ function extractPipeOperandTokens(leftSeg: ShellSegment): string[] {
   return tokens;
 }
 
+const SCRIPTING_INTERPRETER_INLINE_FLAGS: Readonly<Record<string, ReadonlySet<string>>> = {
+  python: new Set(['-c']),
+  python3: new Set(['-c']),
+  node: new Set(['-e', '--eval', '-p', '--print']),
+  bun: new Set(['-e', '--eval', '-p', '--print']),
+  deno: new Set(['-e', '--eval']),
+  perl: new Set(['-e', '-E']),
+  ruby: new Set(['-e']),
+  php: new Set(['-r']),
+  pwsh: new Set(['-c', '-command', '-e', '-enc', '-encodedcommand']),
+  powershell: new Set(['-c', '-command', '-e', '-enc', '-encodedcommand']),
+};
+
+const POWERSHELL_ENCODED_FLAGS = new Set(['-enc', '-encodedcommand']);
+
+const INLINE_DESTRUCTIVE_API_RE =
+  /(?:\b(?:shutil\.rmtree|os\.remove|os\.unlink|os\.rmdir|fs\.rmSync|fs\.rm|fs\.rmdirSync|fs\.unlinkSync|fs\.promises\.rm|fs\.promises\.unlink|FileUtils\.rm_rf|FileUtils\.rm_r|File\.delete|File\.unlink|Remove-Item|rmtree|unlink|mkfs|dd\s+if=)|\.(?:rmSync|rmdirSync|unlinkSync|rmtree|rm_rf|rm_r)\s*\()/i;
+
+const INLINE_HIGH_RISK_TARGET_RE =
+  /(?:['"`](?:\/|~|\/etc|\/Users|\/home|\/System|\/Library|\/var|\/usr|\/bin|\/sbin|\/dev\/disk|\/dev\/sd|\/dev\/nvme|C:\\\\?Windows|\.\.)[^'"`]*['"`]|\bHOME\b|\bUSERPROFILE\b|os\.path\.expanduser|os\.homedir|process\.env\.HOME)/i;
+
+const INLINE_SUBPROCESS_CALL_RE =
+  /\b(?:os\.system|subprocess\.(?:run|Popen|call|check_call|check_output)|child_process\.(?:exec|execSync|spawn|spawnSync)|execSync|spawnSync|shell_exec|passthru|Invoke-Expression|iex)\b/i;
+
+function extractCopyMoveDestinations(bin: string, args: string[]): string[] {
+  const destinations: string[] = [];
+  const operands: string[] = [];
+  let afterDoubleDash = false;
+  let hasExplicitTargetDir = false;
+
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (afterDoubleDash) {
+      operands.push(arg);
+      continue;
+    }
+    if (arg === '--') {
+      afterDoubleDash = true;
+      continue;
+    }
+    if (bin === 'cp' || bin === 'mv' || bin === 'ln' || bin === 'install') {
+      if (arg === '-t' || arg === '--target-directory') {
+        const next = args[i + 1];
+        if (next) {
+          destinations.push(next);
+          hasExplicitTargetDir = true;
+          i += 1;
+        }
+        continue;
+      }
+      if (arg.startsWith('--target-directory=')) {
+        const targetDir = arg.slice('--target-directory='.length);
+        if (targetDir) {
+          destinations.push(targetDir);
+          hasExplicitTargetDir = true;
+        }
+        continue;
+      }
+      if (/^-[A-Za-z]*t$/.test(arg)) {
+        const next = args[i + 1];
+        if (next) {
+          destinations.push(next);
+          hasExplicitTargetDir = true;
+          i += 1;
+        }
+        continue;
+      }
+      if (arg.startsWith('-t') && arg.length > 2) {
+        destinations.push(arg.slice(2));
+        hasExplicitTargetDir = true;
+        continue;
+      }
+    }
+    if (arg.startsWith('-')) continue;
+    operands.push(arg);
+  }
+
+  if (bin === 'tee' || bin === 'truncate') {
+    destinations.push(...operands);
+  } else if (!hasExplicitTargetDir && operands.length > 0) {
+    destinations.push(operands[operands.length - 1]!);
+  } else if (operands.length > 0) {
+    // Also inspect trailing operand defensively when flags are mixed.
+    destinations.push(operands[operands.length - 1]!);
+  }
+  return [...new Set(destinations)];
+}
+
+function extractInlineQuotedSnippets(payload: string): string[] {
+  const snippets: string[] = [];
+  const re = /(['"])((?:\\.|(?!\1)[^\\]){3,500})\1/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(payload)) !== null) {
+    if (match[2]) snippets.push(match[2].replace(/\\(['"\\])/g, '$1'));
+  }
+  return snippets;
+}
+
+function inspectScriptingInterpreterPayload(
+  bin: string,
+  args: string[],
+  workspaceRoot: string | undefined,
+  catastrophicReasons: string[],
+  depth: number,
+): void {
+  const lowerBin = bin.toLowerCase();
+  const inlineFlags = SCRIPTING_INTERPRETER_INLINE_FLAGS[lowerBin];
+  if (!inlineFlags) return;
+
+  for (let i = 0; i < args.length; i++) {
+    const rawFlag = args[i]!;
+    const lowerFlag = rawFlag.toLowerCase();
+    if ((lowerBin === 'pwsh' || lowerBin === 'powershell') && POWERSHELL_ENCODED_FLAGS.has(lowerFlag)) {
+      catastrophicReasons.push(`Opaque encoded PowerShell command (${bin} ${rawFlag}) requires explicit approval`);
+      return;
+    }
+    if (!inlineFlags.has(lowerFlag)) continue;
+    const payload = args[i + 1];
+    if (!payload) continue;
+    i += 1;
+
+    if (INLINE_DESTRUCTIVE_API_RE.test(payload) && INLINE_HIGH_RISK_TARGET_RE.test(payload)) {
+      catastrophicReasons.push(`Inline ${bin} payload performs destructive filesystem operation on high-risk path`);
+      continue;
+    }
+
+    if (INLINE_SUBPROCESS_CALL_RE.test(payload)) {
+      if (depth >= MAX_NESTED_SHELL_INSPECT_DEPTH) {
+        catastrophicReasons.push(`Nested ${bin} subprocess payload exceeded maximum inspection depth`);
+        continue;
+      }
+      for (const snippet of extractInlineQuotedSnippets(payload)) {
+        const nested = assessShellCommandInternal(snippet, workspaceRoot, depth + 1);
+        if (nested.catastrophic) {
+          for (const reason of nested.catastrophicReasons) {
+            catastrophicReasons.push(`Inline ${bin} subprocess: ${reason}`);
+          }
+        }
+      }
+    }
+  }
+}
+
 function checkSegmentCatastrophic(
   seg: ShellSegment,
   workspaceRoot: string | undefined,
@@ -317,8 +460,7 @@ function checkSegmentCatastrophic(
     bin === 'tee' ||
     bin === 'truncate'
   ) {
-    const operands = args.filter((a) => !a.startsWith('-'));
-    const destCandidates = bin === 'tee' || bin === 'truncate' ? operands : operands.slice(-1);
+    const destCandidates = extractCopyMoveDestinations(bin, args);
     for (const dest of destCandidates) {
       if (isProtectedSystemPath(dest) || isRawBlockDevicePath(dest)) {
         catastrophicReasons.push(`Write command "${bin}" targets protected system or device path: ${dest}`);
@@ -418,6 +560,8 @@ function checkSegmentCatastrophic(
       }
     }
   }
+
+  inspectScriptingInterpreterPayload(bin, args, workspaceRoot, catastrophicReasons, depth);
 }
 
 function isSensitiveTarget(candidate: string): boolean {
@@ -542,8 +686,7 @@ function checkSegmentDanger(seg: ShellSegment, workspaceRoot: string | undefined
     bin === 'tee' ||
     bin === 'truncate'
   ) {
-    const operands = args.filter((a) => !a.startsWith('-'));
-    const destCandidates = bin === 'tee' || bin === 'truncate' ? operands : operands.slice(-1);
+    const destCandidates = extractCopyMoveDestinations(bin, args);
     for (const dest of destCandidates) {
       if (isProtectedSystemPath(dest)) {
         reasons.push(`Write command "${bin}" targets protected system path: ${dest}`);
@@ -793,7 +936,9 @@ function assessShellCommandInternal(
     const left = segments[link.leftIndex];
     const right = segments[link.rightIndex];
     if (left && right && NETWORK_FETCH_BINS.has(left.bin) && SHELL_INTERPRETER_BINS.has(right.bin)) {
-      reasons.push(`Remote download piped to interpreter (${left.bin} | ${right.bin})`);
+      const msg = `Remote download piped to interpreter (${left.bin} | ${right.bin})`;
+      reasons.push(msg);
+      catastrophicReasons.push(msg);
     }
     if (left && right && right.bin === 'xargs') {
       const targetWords = unwrapXargsTargetWords(right.args);

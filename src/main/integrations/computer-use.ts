@@ -1,5 +1,7 @@
+import { execFile } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
 import { HostError, type Data, type Handlers, type Item, type Store, type ToolDefinition } from '../../shared/host';
 import { bool } from '../domains/common';
 import type { RuntimeFetch } from '../models/runtimes/download';
@@ -7,6 +9,8 @@ import type { TrackProcess } from '../runtime/process-registry';
 import type { CuaDriverPinnedAsset } from './cua-driver-lock';
 import { CuaDriverRuntime, type CuaDriverSnapshot, type CuaPermissionsState } from './cua-driver-runtime';
 import { buildMacPermissionGuidance, createCuaSafetyGuard, type CuaSafetyGuardOptions } from './cua-safety';
+
+const execFileAsync = promisify(execFile);
 
 export const COMPUTER_USE_GRANT_NAME = 'computer_use:*';
 
@@ -20,7 +24,33 @@ export const SENSITIVE_DESKTOP_APPS: readonly string[] = [
   'SecurityAgent',
   'LastPass',
   'Dashlane',
+  // Localized macOS app display names (Keychain Access, System Settings, System Preferences, Passwords)
+  '\u94a5\u5319\u4e32\u8bbf\u95ee',
+  '\u7cfb\u7edf\u8bbe\u7f6e',
+  '\u7cfb\u7edf\u504f\u597d\u8bbe\u7f6e',
+  '\u5bc6\u7801',
 ];
+
+export const SENSITIVE_DESKTOP_BUNDLE_IDS: ReadonlySet<string> = new Set([
+  'com.apple.systempreferences',
+  'com.apple.keychainaccess',
+  'com.apple.passwords',
+  'com.apple.securityagent',
+  'com.1password.1password',
+  'com.agilebits.onepassword7',
+  'com.bitwarden.desktop',
+  'com.lastpass.lastpassmacdesktop',
+  'com.dashlane.dashlanephonefinal',
+]);
+
+const FRONTMOST_PROBE_TIMEOUT_MS = 500;
+const FRONTMOST_CACHE_TTL_MS = 250;
+
+export interface FrontmostAppInfo {
+  appName?: string;
+  bundleId?: string;
+  windowTitle?: string;
+}
 
 const READ_ONLY_TOOL_PATTERN =
   /^(check_permissions|health_report|screenshot|capture|snapshot|list_|get_|read_|inspect_|find_|query_|frontmost|active_|windows|apps|screens|displays|accessibility_tree|ax_tree|ui_tree|describe_)/i;
@@ -38,6 +68,7 @@ export interface ComputerUseInspection {
   sensitive: boolean;
   reason?: string;
   targetApp?: string;
+  frontmostUnverified?: boolean;
 }
 
 export interface CreateComputerUseOptions {
@@ -47,15 +78,48 @@ export interface CreateComputerUseOptions {
   overrideBinaryPath?: string;
   socketParentDir?: string;
   probePermissions?: () => MacPermissionsSnapshot;
+  getFrontmostApp?: () => Promise<FrontmostAppInfo | undefined>;
   safety?: CuaSafetyGuardOptions;
   onChange?: () => void;
 }
 
-export function isSensitiveDesktopApp(appName: string | undefined, extraText?: string): boolean {
-  const hay = `${appName ?? ''} ${extraText ?? ''}`.toLowerCase();
+export function isSensitiveDesktopApp(appName: string | undefined, extraText?: string, bundleId?: string): boolean {
+  if (typeof bundleId === 'string' && SENSITIVE_DESKTOP_BUNDLE_IDS.has(bundleId.trim().toLowerCase())) {
+    return true;
+  }
+  if (typeof appName === 'string' && SENSITIVE_DESKTOP_BUNDLE_IDS.has(appName.trim().toLowerCase())) {
+    return true;
+  }
+  const hay = `${appName ?? ''} ${extraText ?? ''} ${bundleId ?? ''}`.toLowerCase();
   if (!hay.trim()) return false;
   if (SENSITIVE_DESKTOP_APPS.some((name) => hay.includes(name.toLowerCase()))) return true;
   return /\b(password|passcode|keychain|authenticate|sudo)\b/i.test(hay);
+}
+
+async function probeMacFrontmostApp(): Promise<FrontmostAppInfo | undefined> {
+  if (process.platform !== 'darwin') return undefined;
+  try {
+    const { stdout } = await execFileAsync(
+      'osascript',
+      [
+        '-e',
+        'tell application "System Events" to set p to first application process whose frontmost is true',
+        '-e',
+        'tell application "System Events" to return (name of p) & linefeed & (bundle identifier of p)',
+      ],
+      { timeout: FRONTMOST_PROBE_TIMEOUT_MS, encoding: 'utf8' },
+    );
+    const lines = stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    if (!lines.length) return undefined;
+    const appName = lines[0];
+    const bundleId = lines[1] && lines[1] !== 'missing value' ? lines[1] : undefined;
+    return { appName, bundleId };
+  } catch {
+    return undefined;
+  }
 }
 
 export function isCuaReadOnlyTool(rawName: string): boolean {
@@ -84,7 +148,40 @@ export function createComputerUse(store: Store, profileRoot: string, options?: C
     socketParentDir: options?.socketParentDir,
     onStateChange: options?.onChange,
   });
-  const safetyGuard = createCuaSafetyGuard(options?.safety);
+  let cachedFrontmost: { at: number; info: FrontmostAppInfo | undefined } | undefined;
+
+  async function resolveFrontmostApp(bypassCache = false): Promise<FrontmostAppInfo | undefined> {
+    const now = Date.now();
+    if (!bypassCache && cachedFrontmost && now - cachedFrontmost.at < FRONTMOST_CACHE_TTL_MS) {
+      return cachedFrontmost.info;
+    }
+    const probeFn = options?.getFrontmostApp ?? probeMacFrontmostApp;
+    let info: FrontmostAppInfo | undefined;
+    try {
+      info = await Promise.race<FrontmostAppInfo | undefined>([
+        probeFn(),
+        new Promise<undefined>((resolveTimeout) => {
+          const timer = setTimeout(() => resolveTimeout(undefined), FRONTMOST_PROBE_TIMEOUT_MS);
+          timer.unref?.();
+        }),
+      ]);
+    } catch {
+      info = undefined;
+    }
+    cachedFrontmost = { at: Date.now(), info };
+    return info;
+  }
+
+  const safetyGuard = createCuaSafetyGuard({
+    checkFrontmostSensitive: async () => {
+      const frontmost = await resolveFrontmostApp(true);
+      if (frontmost && isSensitiveDesktopApp(frontmost.appName, frontmost.windowTitle, frontmost.bundleId)) {
+        return { sensitive: true, app: frontmost.appName ?? frontmost.bundleId };
+      }
+      return { sensitive: false };
+    },
+    ...options?.safety,
+  });
 
   function settings(): ComputerUseSettings {
     return (
@@ -140,28 +237,59 @@ export function createComputerUse(store: Store, profileRoot: string, options?: C
           ? input.appName
           : typeof input.application === 'string'
             ? input.application
-            : typeof input.bundle_id === 'string'
-              ? input.bundle_id
-              : undefined;
+            : undefined;
+    const bundleIdCandidate = typeof input.bundle_id === 'string' ? input.bundle_id : undefined;
     const titleCandidate =
       typeof input.window === 'string' ? input.window : typeof input.title === 'string' ? input.title : undefined;
 
-    if (isSensitiveDesktopApp(appCandidate, titleCandidate)) {
+    if (isSensitiveDesktopApp(appCandidate, titleCandidate, bundleIdCandidate)) {
       return {
         readOnly,
         sensitive: true,
         reason: 'SENSITIVE_DESKTOP_APP',
-        targetApp: appCandidate ?? titleCandidate,
+        targetApp: appCandidate ?? bundleIdCandidate ?? titleCandidate,
       };
     }
     return {
       readOnly,
       sensitive: false,
-      targetApp: appCandidate,
+      targetApp: appCandidate ?? bundleIdCandidate,
     };
   }
 
-  async function executeTool(qualifiedName: string, input: Data): Promise<Data> {
+  async function inspectToolCallAsync(qualifiedName: string, input: Data): Promise<ComputerUseInspection> {
+    const base = inspectToolCall(qualifiedName, input);
+    if (base.sensitive) return base;
+    const frontmost = await resolveFrontmostApp(false);
+    if (frontmost && isSensitiveDesktopApp(frontmost.appName, frontmost.windowTitle, frontmost.bundleId)) {
+      return {
+        readOnly: base.readOnly,
+        sensitive: true,
+        reason: 'SENSITIVE_DESKTOP_APP',
+        targetApp: base.targetApp ?? frontmost.appName ?? frontmost.bundleId ?? frontmost.windowTitle,
+      };
+    }
+    const resolvedTargetApp = base.targetApp ?? frontmost?.appName ?? frontmost?.bundleId;
+    if (!base.readOnly && !resolvedTargetApp) {
+      return {
+        readOnly: false,
+        sensitive: false,
+        targetApp: undefined,
+        frontmostUnverified: true,
+      };
+    }
+    return {
+      readOnly: base.readOnly,
+      sensitive: false,
+      targetApp: resolvedTargetApp,
+    };
+  }
+
+  async function executeTool(
+    qualifiedName: string,
+    input: Data,
+    execOptions?: { allowSensitiveOnce?: boolean },
+  ): Promise<Data> {
     if (!settings().enabled) {
       throw new HostError('COMPUTER_DISABLED', {
         currentState: { computerUseEnabled: false },
@@ -177,13 +305,17 @@ export function createComputerUse(store: Store, profileRoot: string, options?: C
       });
     }
     const inspection = inspectToolCall(qualifiedName, input);
-    return safetyGuard.runGuarded(!inspection.readOnly, async () => {
-      const result = await runtime.callTool(qualifiedName, input);
-      if (result.isError === true) {
-        throw new HostError('MCP_RESULT_UNKNOWN', { needsVerification: true });
-      }
-      return result;
-    });
+    return safetyGuard.runGuarded(
+      !inspection.readOnly,
+      async () => {
+        const result = await runtime.callTool(qualifiedName, input);
+        if (result.isError === true) {
+          throw new HostError('MCP_RESULT_UNKNOWN', { needsVerification: true });
+        }
+        return result;
+      },
+      { allowSensitiveOnce: execOptions?.allowSensitiveOnce === true },
+    );
   }
 
   async function startIfEnabled(): Promise<void> {
@@ -241,6 +373,7 @@ export function createComputerUse(store: Store, profileRoot: string, options?: C
       settings().enabled && runtime.isRunning() ? runtime.toToolDefinitions() : [],
     hasTool: (qualifiedName: string) => Boolean(runtime.findTool(qualifiedName)),
     inspectToolCall,
+    inspectToolCallAsync,
     executeTool,
     startIfEnabled,
     close: () => runtime.stop(),

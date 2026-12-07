@@ -214,10 +214,94 @@ export function createPortability(store: Store, bots: Bots, flows: Flows) {
       delete cleanData.selection;
       delete cleanData.dedicatedPrincipalId;
       delete cleanData.browserProfile;
+      delete cleanData.historyEpoch;
+      delete cleanData.archived;
+
+      const warnings: string[] = [];
 
       if (importedKind === 'bot') {
+        if (cleanData.permissionPolicy === 'trusted') {
+          cleanData.permissionPolicy = 'workspace_auto';
+          warnings.push('Downgraded permissionPolicy from "trusted" to "workspace_auto" on import.');
+        }
+        if (cleanData.allowShell === true) {
+          cleanData.allowShell = false;
+          warnings.push('Disabled allowShell from imported BOT for host safety.');
+        }
+        if (typeof cleanData.name === 'string') cleanData.name = sanitizeText(cleanData.name);
+        if (typeof cleanData.role === 'string') cleanData.role = sanitizeText(cleanData.role);
+        if (typeof cleanData.summary === 'string') cleanData.summary = sanitizeText(cleanData.summary);
+        if (Array.isArray(cleanData.starterPrompts)) {
+          cleanData.starterPrompts = cleanData.starterPrompts.map((item) =>
+            typeof item === 'string' ? sanitizeText(item) : item,
+          );
+        }
         const created = bots.handlers['bots.save']!(cleanData);
-        return { kind: 'bot', entity: created };
+        return {
+          kind: 'bot',
+          entity: created,
+          ...(warnings.length ? { warnings } : {}),
+        };
+      }
+
+      // Downgrade imported Flow privileges symmetrically with `flows.importFile`.
+      if (cleanData.permissionPolicy === 'trusted') {
+        cleanData.permissionPolicy = 'workspace_auto';
+        warnings.push('Downgraded permissionPolicy from "trusted" to "workspace_auto" on import.');
+      }
+      if (cleanData.allowShell === true) {
+        cleanData.allowShell = false;
+        warnings.push('Disabled allowShell from imported Flow for host safety.');
+      }
+      if (cleanData.allowWorkspaceWrite === true) {
+        cleanData.allowWorkspaceWrite = false;
+        warnings.push('Disabled allowWorkspaceWrite from imported Flow for host safety.');
+      }
+      cleanData.paused = true;
+
+      // Strip host-bound directory defaultValues, presets, and preRunGuard absolute paths.
+      const directoryFieldNames = new Set<string>();
+      if (Array.isArray(cleanData.inputFields)) {
+        cleanData.inputFields = cleanData.inputFields.map((rawField) => {
+          if (!rawField || typeof rawField !== 'object' || Array.isArray(rawField)) return rawField;
+          const f = { ...(rawField as Data) };
+          if (f.type === 'directory') {
+            if (typeof f.name === 'string') directoryFieldNames.add(f.name);
+            if (f.defaultValue !== undefined) {
+              delete f.defaultValue;
+              warnings.push(`Stripped host directory defaultValue from input field "${String(f.name ?? '')}".`);
+            }
+          }
+          return f;
+        });
+      }
+      if (directoryFieldNames.size > 0 && Array.isArray(cleanData.inputPresets)) {
+        cleanData.inputPresets = cleanData.inputPresets.map((rawPreset) => {
+          if (!rawPreset || typeof rawPreset !== 'object' || Array.isArray(rawPreset)) return rawPreset;
+          const preset = { ...(rawPreset as Data) };
+          if (preset.values && typeof preset.values === 'object' && !Array.isArray(preset.values)) {
+            const values = { ...(preset.values as Data) };
+            let stripped = false;
+            for (const dirField of directoryFieldNames) {
+              if (Object.hasOwn(values, dirField)) {
+                delete values[dirField];
+                stripped = true;
+              }
+            }
+            if (stripped) {
+              warnings.push(`Stripped host directory values from input preset "${String(preset.name ?? '')}".`);
+            }
+            preset.values = values;
+          }
+          return preset;
+        });
+      }
+      if (cleanData.preRunGuard && typeof cleanData.preRunGuard === 'object' && !Array.isArray(cleanData.preRunGuard)) {
+        const guard = { ...(cleanData.preRunGuard as Data) };
+        if (typeof guard.path === 'string' && guard.path.trim().startsWith('/')) {
+          delete cleanData.preRunGuard;
+          warnings.push('Stripped absolute path from imported preRunGuard.');
+        }
       }
 
       if (Array.isArray(cleanData.steps)) {
@@ -231,7 +315,12 @@ export function createPortability(store: Store, bots: Bots, flows: Flows) {
       }
 
       const created = flows.handlers['flows.save']!({ definition: cleanData });
-      return { kind: 'flow', entity: created };
+      return {
+        kind: 'flow',
+        entity: created,
+        pausedByDefault: true,
+        ...(warnings.length ? { warnings } : {}),
+      };
     },
   };
 

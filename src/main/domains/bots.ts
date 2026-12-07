@@ -14,6 +14,7 @@ import {
   type Store,
 } from '../../shared/host';
 import type { Attachments } from './attachments';
+import { revokeExecutorRulesOnTightening } from './approval-rules';
 import { ensureDefaultBotWorkspace, isDefaultBotWorkspace, rollbackCreatedBotWorkspace } from './bot-workspace';
 import { setEphemeralRunClientContext } from './device-location-tool';
 import { OWNER_PRINCIPAL_ID, type PrincipalAclPolicy, type RemoteAclStore } from '../remote/acl';
@@ -75,6 +76,7 @@ import {
   normalizeAutoCompactThreshold,
   normalizeAvatarColor,
   normalizeBotAvatar,
+  normalizeNotificationLevel,
   normalizePermissionPolicy,
   normalizeStarterPrompts,
   normalizeWorkspacePath,
@@ -564,6 +566,7 @@ export function createBots(
     'bots.save': (input) => {
       let createdDefaultDir: string | undefined;
       let upgradedToTrustedBotId: string | undefined;
+      let prevBotSnapshot: Bot | undefined;
       try {
         const saved = store.transaction(() => {
           const botId = optionalText(input.id ?? input.botId, 'botId', 200);
@@ -626,6 +629,7 @@ export function createBots(
           const groupId = Object.hasOwn(input, 'groupId')
             ? optionalText(input.groupId, 'groupId', 200)
             : previous?.groupId;
+          prevBotSnapshot = previous;
           if (previous && previous.permissionPolicy !== 'trusted' && permissionPolicy === 'trusted') {
             upgradedToTrustedBotId = nextId;
           }
@@ -654,6 +658,7 @@ export function createBots(
             updatedAt: now,
           });
         });
+        revokeExecutorRulesOnTightening(store, { kind: 'bot', id: saved.id }, prevBotSnapshot, saved);
         if (upgradedToTrustedBotId) {
           runs.settleBotApprovalsOnTrustedUpgrade?.(upgradedToTrustedBotId);
         }
@@ -682,34 +687,18 @@ export function createBots(
         const bot = active(text(input.id ?? input.botId, 'botId', 200));
         if (input.expectedVersion !== undefined) version(bot, input.expectedVersion);
         const allowShell = bool(input.allowShell, 'allowShell');
-        const next: Bot = {
-          ...bot,
-          allowShell,
-          version: bot.version + 1,
-          updatedAt: Date.now(),
-        };
-        return store.put<Bot>('bots', next);
+        const saved = store.put<Bot>('bots', { ...bot, allowShell, version: bot.version + 1, updatedAt: Date.now() });
+        revokeExecutorRulesOnTightening(store, { kind: 'bot', id: saved.id }, bot, saved);
+        return saved;
       }),
     'bots.setNotificationLevel': (input) =>
       store.transaction(() => {
         const bot = active(text(input.id ?? input.botId, 'botId', 200));
         if (input.expectedVersion !== undefined) version(bot, input.expectedVersion);
-        const rawLevel = input.level ?? input.notificationLevel;
-        const notificationLevel =
-          rawLevel === 'all' || rawLevel === 'needs_me' || rawLevel === 'muted'
-            ? rawLevel
-            : rawLevel === null || rawLevel === '' || rawLevel === 'inherit'
-              ? undefined
-              : (() => {
-                  throw new HostError('INVALID_FIELD', { field: 'notificationLevel' });
-                })();
-        const next: Bot = {
-          ...bot,
-          ...(notificationLevel ? { notificationLevel } : { notificationLevel: undefined }),
-          version: bot.version + 1,
-          updatedAt: Date.now(),
-        };
-        if (!notificationLevel) delete next.notificationLevel;
+        const notificationLevel = normalizeNotificationLevel(input.level ?? input.notificationLevel);
+        const next: Bot = { ...bot, version: bot.version + 1, updatedAt: Date.now() };
+        if (notificationLevel) next.notificationLevel = notificationLevel;
+        else delete next.notificationLevel;
         return store.put<Bot>('bots', next);
       }),
     'bots.ensureDefaultWorkspace': (input) => {
@@ -1133,6 +1122,13 @@ export function createBots(
     assertPreparedBotSessionValid(store, bot, getSession(bot.id, sessionId, true), prepared);
   }
 
+  function validateActiveSecurity(run: Run) {
+    const bot = active(run.request.executor.id);
+    if (typeof run.request.target.sessionId === 'string' && run.request.target.sessionId.trim()) {
+      getSession(bot.id, run.request.target.sessionId, true);
+    }
+  }
+
   const historyDeps = { store, assertBotExists: get, sessionMessages };
 
   function searchSessionHistory(
@@ -1229,6 +1225,7 @@ export function createBots(
     submitChannelMessage,
     prepare,
     validatePrepared,
+    validateActiveSecurity,
     settle,
     sessionMessages,
     searchSessionHistory,

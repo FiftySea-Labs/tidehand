@@ -661,9 +661,14 @@ test('AC-FLOW-2: automatically and losslessly migrates legacy SQLite v5 Task wor
       equal(schedList.rules.length, 1);
       equal(schedList.rules[0]?.mode, 'flow');
 
-      // Verify migrated approval_rules with real production scopeKey matches cross-object flow calls.
+      // Verify migrated approval_rules with real production scopeKey matches cross-object flow calls within TTL.
       const approvalRules = createApprovalRules(store);
-      equal(approvalRules.matches({ kind: 'bot', id: 'bot-1' }, 'object_call:flow:task-daily-digest'), true);
+      equal(
+        approvalRules.matches({ kind: 'bot', id: 'bot-1' }, 'object_call:flow:task-daily-digest', {
+          now: 1_760_000_000_000 + 1000,
+        }),
+        true,
+      );
 
       // Verify legacy on-disk turn-changes detail reads, undoes, and reapplies cleanly via flowId.
       const changeDetail = domainsRef.handlers['turnChanges.get']!({

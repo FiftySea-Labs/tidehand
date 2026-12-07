@@ -260,8 +260,8 @@ export async function executeRunShell(
     throw new HostError('INVALID_FIELD', { field: 'vaultEnv', reason: 'At most 16 Vault env keys are allowed.' });
   }
   const requestedVaultEnv = [...new Set(rawVaultEnv)];
-  const resolvedVaultSecrets: RedactableVaultSecret[] = [];
-  const injectedEnv: Record<string, string> = {};
+  // Phase 1 (Pre-approval): validate env var names and Vault metadata/ACLs ONLY.
+  // Never decrypt OS Keychain plaintext before human approval completes.
   if (requestedVaultEnv.length > 0) {
     if (isGroupChannel || nonOwner) {
       throw new HostError('VAULT_ACCESS_DENIED', {
@@ -278,13 +278,11 @@ export async function executeRunShell(
           reason: `Vault entry "${envName}" is not permitted as a shell environment variable name.`,
         });
       }
-      const resolved = await vault.resolveForExecution({
+      vault.preflightForExecution({
         name: envName,
         purpose: 'shell',
         executor: execution.run.request.executor,
       });
-      injectedEnv[envName] = resolved.value;
-      resolvedVaultSecrets.push({ name: envName, value: resolved.value });
     }
   }
 
@@ -312,6 +310,21 @@ export async function executeRunShell(
     });
   }
 
+  // Phase 2 (Post-approval): decrypt Vault secrets just-in-time and re-check ACL/host rules.
+  const resolvedVaultSecrets: RedactableVaultSecret[] = [];
+  const injectedEnv: Record<string, string> = {};
+  if (requestedVaultEnv.length > 0 && vault) {
+    for (const envName of requestedVaultEnv) {
+      const resolved = await vault.resolveForExecution({
+        name: envName,
+        purpose: 'shell',
+        executor: execution.run.request.executor,
+      });
+      injectedEnv[envName] = resolved.value;
+      resolvedVaultSecrets.push({ name: envName, value: resolved.value });
+    }
+  }
+
   intent();
 
   return new Promise<Data>((resolvePromise, rejectPromise) => {
@@ -321,6 +334,10 @@ export async function executeRunShell(
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: process.platform !== 'win32',
     });
+    // Scrub temporary env map references immediately after spawning the child process.
+    for (const key of Object.keys(injectedEnv)) {
+      delete injectedEnv[key];
+    }
 
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
@@ -408,6 +425,7 @@ export async function executeRunShell(
       if (settled) return;
       settled = true;
       cleanup();
+      resolvedVaultSecrets.length = 0;
       rejectPromise(new HostError('TOOL_EXECUTION_FAILED', { reason: err.message.slice(0, 200) }));
     });
 
@@ -416,11 +434,13 @@ export async function executeRunShell(
       settled = true;
       cleanup();
       if (execution.signal.aborted) {
+        resolvedVaultSecrets.length = 0;
         rejectPromise(new HostError('RUN_CANCELLED'));
         return;
       }
       const stdout = redactShellOutput(Buffer.concat(stdoutChunks).toString('utf8'), resolvedVaultSecrets);
       const stderr = redactShellOutput(Buffer.concat(stderrChunks).toString('utf8'), resolvedVaultSecrets);
+      resolvedVaultSecrets.length = 0;
       resolvePromise({
         ok: !timedOut && code === 0,
         exitCode: code,
