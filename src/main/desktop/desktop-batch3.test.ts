@@ -29,8 +29,8 @@ describe('Desktop Batch 3: FTS5 global search, mid-history edit, workspace tree/
     try {
       const botA = domains.handlers['bots.save']!({
         name: 'Archivist Alpha',
-        role: 'Summarizes quarterly roadmap documents',
-        summary: 'Roadmap specialist',
+        role: 'Summarizes quarterly roadmap documents with secret-role-token',
+        summary: 'Quarterly roadmap specialist',
       }) as { id: string };
       const botB = domains.handlers['bots.save']!({
         name: 'Private Vault Bot',
