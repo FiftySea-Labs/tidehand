@@ -1181,6 +1181,11 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       if (settled > 0) publish();
       return settled;
     },
+    settleFlowApprovalsOnTrustedUpgrade(flowId) {
+      const settled = attention.settleFlowApprovalsOnTrustedUpgrade(flowId);
+      if (settled > 0) publish();
+      return settled;
+    },
   };
 
   function runId(input: Data) {

@@ -170,6 +170,12 @@ export const zhCNAttention = {
   'attention.ui.switchTrustedConfirmBody':
     '高信任模式允许此助手读取本机文件、在工作区运行非沙箱终端命令以及操作桌面应用，且不再每次弹窗确认。灾难性命令、工作区外写入和敏感凭据应用仍需人工确认。',
   'attention.ui.switchTrustedConfirmAction': '开启高信任并允许',
+  'attention.ui.switchFlowTrusted': '将此流程设为高信任',
+  'attention.ui.switchFlowTrustedConfirmTitle': '确认将此流程设为高信任模式？',
+  'attention.ui.switchFlowTrustedConfirmBody':
+    '「{name}」将自动执行常规步骤、工作区工具及非破坏性助手或 MCP 调用，不再逐次弹窗确认；不可逆删除与高风险操作仍需人工确认。',
+  'attention.ui.switchFlowTrustedConfirmAction': '设为高信任并允许',
+  'attention.ui.delegatedFrom': '来自子流程 · {chain}',
   'attention.ui.secretPrivacyNote': '仅加密写入宿主本机密钥库，绝不进入对话上下文。',
   'attention.ui.secretMasked': '已掩码',
   'attention.ui.mcpTokenOptional': '可选 Token（公开无需鉴权的服务请留空）',

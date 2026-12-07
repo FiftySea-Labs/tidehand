@@ -178,6 +178,12 @@ export const enAttention = {
   'attention.ui.switchTrustedConfirmBody':
     'Trusted mode allows this BOT to read files across this Mac, run unsandboxed workspace shell commands, and operate desktop apps without routine prompts. Catastrophic commands, external file edits, and sensitive credential apps still require confirmation.',
   'attention.ui.switchTrustedConfirmAction': 'Enable Trusted & Allow',
+  'attention.ui.switchFlowTrusted': 'Switch Flow to Trusted',
+  'attention.ui.switchFlowTrustedConfirmTitle': 'Enable Trusted mode for this Flow?',
+  'attention.ui.switchFlowTrustedConfirmBody':
+    '"{name}" will run routine steps, workspace tools, and non-destructive BOT or MCP calls without routine confirmation prompts. Irreversible deletes and high-risk actions will still require confirmation.',
+  'attention.ui.switchFlowTrustedConfirmAction': 'Enable Trusted & Allow',
+  'attention.ui.delegatedFrom': 'From sub-run · {chain}',
   'attention.ui.secretPrivacyNote': 'Encrypted directly in the host vault. Never enters chat context.',
   'attention.ui.secretMasked': 'Masked',
   'attention.ui.mcpTokenOptional': 'Optional token (leave blank if no auth needed)',

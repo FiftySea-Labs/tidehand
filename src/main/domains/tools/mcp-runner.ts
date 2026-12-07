@@ -5,7 +5,12 @@ import type { createMcp } from '../mcp';
 import { isMcpToolDefinitionReviewRequired, summarizeMcpToolDrift } from '../mcp-schema';
 import { evaluateToolApprovalPolicy, fromApprovalDecision } from '../../tools/approval-middleware';
 import { extractToolUiBlocks } from '../mcp-apps';
-import { destructiveToolPattern, isDestructiveMcpTool, isReadOnlySafeMcpTool } from '../../policy/tool-risk';
+import {
+  classifyMcpDestructiveness,
+  destructiveToolPattern,
+  isDestructiveMcpTool,
+  isReadOnlySafeMcpTool,
+} from '../../policy/tool-risk';
 import type { ApproveToolFn, ToolExecutionContext } from '../../tools/types';
 
 export { destructiveToolPattern };
@@ -88,7 +93,9 @@ export async function executeMcpTool(params: ExecuteMcpToolParams): Promise<Data
     });
   }
   let approvedMcpStamp = mcpToolSecurityStamp(execution.run, found);
-  const destructive = isDestructiveMcpTool(found.tool.name, found.tool.annotations);
+  const destructiveClass = classifyMcpDestructiveness(found.tool.name, found.tool.annotations);
+  const destructive = destructiveClass !== 'none';
+  const irreversibleMcp = destructiveClass === 'irreversible';
   const isReadOnlyMcp = isReadOnlySafeMcpTool(found.tool.name, found.tool.annotations);
   const pendingDriftAtStart = found.tool.riskEscalated === true;
   const trustedReadOnlyMcp =
@@ -102,19 +109,21 @@ export async function executeMcpTool(params: ExecuteMcpToolParams): Promise<Data
     ? destructive
       ? ('mcp_risk_escalation_destructive' as const)
       : ('mcp_definition_drift' as const)
-    : destructive
+    : irreversibleMcp
       ? ('destructive_mcp' as const)
       : undefined;
   const approvalDecision = evaluateToolApprovalPolicy({
-    approvalTier: destructive
+    approvalTier: irreversibleMcp
       ? 'L3_destructive'
       : pendingDriftAtStart
-        ? 'L2_confirm'
+        ? destructive
+          ? 'L3_destructive'
+          : 'L2_confirm'
         : isReadOnlyMcp
           ? 'L1_policy'
           : 'L2_confirm',
     ctx,
-    destructive,
+    destructive: irreversibleMcp || (pendingDriftAtStart && destructive),
     policyAllowsAuto: trustedReadOnlyMcp,
     ...(initialSafetyFloorCategory ? { safetyFloorCategory: initialSafetyFloorCategory } : {}),
   });

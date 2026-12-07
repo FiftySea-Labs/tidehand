@@ -25,6 +25,12 @@ import {
   type MobileLocationPrecision,
 } from '@tidehand/remote-protocol';
 import { isHighRiskAttention, type MobileAttentionItem } from '../features/attention/attentionStore';
+import {
+  formatMobileAttentionExpiry,
+  resolveMobileAttentionActorSubtitle,
+  resolveMobileAttentionHeaderTitle,
+  resolveMobileAttentionSourceIds,
+} from '../features/attention/lineageHelpers';
 import { readCurrentDeviceLocation } from '../features/location/locationClient';
 import {
   isSessionCityLocationAllowed,
@@ -149,32 +155,11 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
 
   const rawArgsText = loadedFullJson ?? presentation.technical.rawArguments;
 
-  const executorObj =
-    details.executor && typeof details.executor === 'object' && !Array.isArray(details.executor)
-      ? (details.executor as { kind?: unknown; id?: unknown })
-      : undefined;
-  const sourceBotId =
-    typeof details.botId === 'string'
-      ? details.botId
-      : executorObj?.kind === 'bot' && typeof executorObj.id === 'string'
-        ? executorObj.id
-        : undefined;
-  const sourceFlowId =
-    typeof details.flowId === 'string'
-      ? details.flowId
-      : executorObj?.kind === 'flow' && typeof executorObj.id === 'string'
-        ? executorObj.id
-        : undefined;
-  const sourceSessionId = typeof details.sessionId === 'string' ? details.sessionId : undefined;
-
-  const expiryText = useMemo(() => {
-    if (!item.expiresAt) return '';
-    const diffMs = item.expiresAt - Date.now();
-    if (diffMs <= 60_000) return translateAny('attention.ui.expiresSoon');
-    const mins = Math.ceil(diffMs / 60_000);
-    if (mins < 60) return translateAny('attention.ui.expiresInMinutes', { minutes: mins });
-    return translateAny('attention.ui.expiresInHours', { hours: Math.max(1, Math.round(diffMs / 3_600_000)) });
-  }, [item.expiresAt, language]);
+  const { sourceBotId, sourceFlowId, sourceSessionId } = resolveMobileAttentionSourceIds(details);
+  const expiryText = useMemo(
+    () => formatMobileAttentionExpiry(item.expiresAt, translateAny),
+    [item.expiresAt, language],
+  );
 
   function toggleLegacyOption(opt: string) {
     if (multiSelect) {
@@ -358,11 +343,13 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
     }
   }
 
-  const headerTitle = isSwitchOffer
-    ? tMobile(language, 'mobile.inbox.modelSwitchOffer')
-    : isLocationRequest
-      ? tMobile(language, 'mobile.inbox.locationRequested')
-      : trLoc(presentation.intentTitle);
+  const headerTitle = resolveMobileAttentionHeaderTitle({
+    isSwitchOffer,
+    isLocationRequest,
+    intentTitle: trLoc(presentation.intentTitle),
+    switchOfferLabel: tMobile(language, 'mobile.inbox.modelSwitchOffer'),
+    locationLabel: tMobile(language, 'mobile.inbox.locationRequested'),
+  });
 
   const renderScenarioPreview = () => {
     if (isSwitchOffer) {
@@ -794,6 +781,7 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
   };
 
   const isHighContrast = theme.highContrastBoost || theme.presetId === 'high-contrast';
+  const actorSubtitle = resolveMobileAttentionActorSubtitle(item, presentation.actorLabel, translateAny);
 
   return (
     <View
@@ -832,9 +820,9 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
             >
               {headerTitle}
             </Text>
-            {presentation.actorLabel ? (
+            {actorSubtitle ? (
               <Text style={{ color: theme.colors.muted, fontSize: 11.5, lineHeight: 15 }} numberOfLines={1}>
-                {presentation.actorLabel}
+                {actorSubtitle}
               </Text>
             ) : null}
           </View>

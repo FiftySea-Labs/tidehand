@@ -232,4 +232,119 @@ describe('AttentionCardView', () => {
 
     expect(onRespond).toHaveBeenCalledWith(item, 'allow', { answer: 'v0.2.0 reliability milestone' });
   });
+
+  it('shows delegated provenance and Flow-targeted Trusted upgrade when a child Flow approval bubbles into a trusted BOT chat', async () => {
+    const onRespond = vi.fn();
+    const onUpgradeTrusted = vi.fn();
+    const childFlowItem: AttentionItem = {
+      id: 'att-flow-bubbled',
+      version: 1,
+      runId: 'run-flow-child',
+      kind: 'approval',
+      status: 'pending',
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 10 * 60_000,
+      details: {
+        type: 'object_action',
+        toolName: 'invoke_bot',
+        flowId: 'flow-daily-sync',
+        flowName: 'Daily Reading Sync',
+        executor: { kind: 'flow', id: 'flow-daily-sync' },
+        executorPermissionPolicy: 'workspace_auto',
+        riskLevel: 'medium',
+        reason: 'TOOL_APPROVAL_REQUIRED',
+      },
+    };
+    const parentBot = {
+      id: 'bot-root',
+      version: 1,
+      name: 'Coordinator Bot',
+      role: 'Coordinates migrations',
+      archived: false,
+      permissionPolicy: 'trusted' as const,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+
+    view = renderWithProviders(() => (
+      <AttentionCardView
+        item={childFlowItem}
+        surface="inline"
+        bot={parentBot}
+        delegatedFromLabel="Daily Reading Sync"
+        pending={true}
+        onRespond={onRespond}
+        onUpgradeTrusted={onUpgradeTrusted}
+      />
+    ));
+    await flushUi();
+
+    expect(view.container.querySelector('.sem-attention-actor')?.textContent).toContain('Daily Reading Sync');
+    const upgradeBtn = view.container.querySelector('button.inline-attention-upgrade') as HTMLButtonElement | null;
+    expect(upgradeBtn).not.toBeNull();
+    expect(upgradeBtn?.textContent).toContain('Switch Flow to Trusted');
+
+    upgradeBtn?.click();
+    await flushUi();
+
+    const modalBody = document.body.textContent ?? '';
+    expect(modalBody).toContain('Daily Reading Sync');
+    const confirmBtns = Array.from(document.querySelectorAll('.dialog-footer-actions button')) as HTMLButtonElement[];
+    confirmBtns.at(-1)?.click();
+    await flushUi();
+
+    expect(onUpgradeTrusted).toHaveBeenCalledTimes(1);
+    expect(onUpgradeTrusted).toHaveBeenCalledWith(childFlowItem);
+  });
+
+  it('never offers parent BOT upgrade when a grandchild BOT approval bubbles into the parent BOT chat', async () => {
+    const onRespond = vi.fn();
+    const onUpgradeTrusted = vi.fn();
+    const grandchildBotItem: AttentionItem = {
+      id: 'att-grandchild-bot',
+      version: 1,
+      runId: 'run-grandchild',
+      kind: 'approval',
+      status: 'pending',
+      createdAt: Date.now(),
+      details: {
+        type: 'local_mcp_tool',
+        toolName: 'notion-update-page',
+        botId: 'bot-worker',
+        botName: 'Reader Bot',
+        executor: { kind: 'bot', id: 'bot-worker' },
+        executorPermissionPolicy: 'workspace_auto',
+        riskLevel: 'medium',
+        reason: 'TOOL_APPROVAL_REQUIRED',
+      },
+    };
+    const parentBot = {
+      id: 'bot-root',
+      version: 1,
+      name: 'Coordinator Bot',
+      role: 'Coordinates migrations',
+      archived: false,
+      permissionPolicy: 'workspace_auto' as const,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+
+    view = renderWithProviders(() => (
+      <AttentionCardView
+        item={grandchildBotItem}
+        surface="inline"
+        bot={parentBot}
+        delegatedFromLabel="Daily Reading Sync → Reader Bot"
+        pending={true}
+        onRespond={onRespond}
+        onUpgradeTrusted={onUpgradeTrusted}
+      />
+    ));
+    await flushUi();
+
+    expect(view.container.querySelector('.sem-attention-actor')?.textContent).toContain(
+      'Daily Reading Sync → Reader Bot',
+    );
+    expect(view.container.querySelector('button.inline-attention-upgrade')).toBeNull();
+  });
 });

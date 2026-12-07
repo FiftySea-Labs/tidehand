@@ -1,4 +1,5 @@
 import type { MentionCandidate } from '@tidehand/composer-kit';
+import { attentionMatchesScopedRuns } from '@tidehand/remote-protocol';
 import type { MobileAttentionItem } from '../attention/attentionStore';
 import type { MobileBotSummary } from '../bots/botChatStore';
 import type { MobileGroupMessage, MobileGroupSession } from './groupChatStore';
@@ -53,6 +54,8 @@ export function filterInlineGroupAttentions(params: {
   }
   return params.attentions.filter(
     (item) =>
-      item.status === 'pending' && (runIdSet.has(item.runId) || item.details?.groupChatId === params.groupChatId),
+      item.status === 'pending' &&
+      (attentionMatchesScopedRuns(item, runIdSet, { groupChatId: params.groupChatId }) ||
+        item.details?.groupChatId === params.groupChatId),
   );
 }

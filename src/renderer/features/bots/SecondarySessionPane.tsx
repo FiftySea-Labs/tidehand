@@ -28,6 +28,8 @@ import { ConversationNavOverlay } from '../../shared/execution/TurnNavRail';
 import { HtmlArtifactFrame } from '../../shared/execution/HtmlArtifactFrame';
 import { ImageGenerationBlock } from '../../shared/execution/ImageGenerationBlock';
 import { InlineAttentionCard } from '../../shared/execution/InlineAttentionCard';
+import type { AttentionItem } from '../operations/live-types';
+import { resolveSessionDisplayActiveRun } from './page/session-attention-state';
 import { MarkdownContent } from '../../shared/execution/MarkdownContent';
 import { McpAppFrame } from '../../shared/execution/McpAppFrame';
 import { MessageSteps } from '../../shared/execution/MessageSteps';
@@ -152,9 +154,16 @@ export function SecondarySessionPane(props: {
     }
     return grouped;
   });
+  const liveAttentions = createHostQuery<AttentionItem[]>('attention.list', () => ({}), true);
   const activeRun = () =>
     sessionRuns().find((r) => activeRunStatuses.has(r.status) && r.status !== 'queued') ??
     sessionRuns().find((r) => activeRunStatuses.has(r.status));
+  const displayActiveRun = createMemo(() =>
+    resolveSessionDisplayActiveRun(activeRun(), sessionRuns(), liveAttentions.data(), {
+      botId: props.bot.id,
+      sessionId: props.sessionId,
+    }),
+  );
   const queuedRuns = () => {
     const current = activeRun();
     return sessionRuns()
@@ -537,7 +546,7 @@ export function SecondarySessionPane(props: {
                     <div class="message-author">
                       <Avatar bot={props.bot} size="small" />
                       <strong>{props.bot.name}</strong>
-                      <Show when={activeRun()}>{(v) => <Status value={v().status} />}</Show>
+                      <Show when={displayActiveRun()}>{(v) => <Status value={v().status} />}</Show>
                     </div>
                     <MessageSteps run={activeRun()} active hasFinalText={Boolean(interim().trim())} />
                     <Show
@@ -630,7 +639,11 @@ export function SecondarySessionPane(props: {
         <ConversationNavOverlay guide={navGuide} />
       </div>
 
-      <InlineAttentionCard sessionRuns={sessionRuns()} bot={props.bot} />
+      <InlineAttentionCard
+        sessionRuns={sessionRuns()}
+        bot={props.bot}
+        lineageScope={{ botId: props.bot.id, sessionId: props.sessionId }}
+      />
       <BotComposer
         bot={props.bot}
         session={session()}

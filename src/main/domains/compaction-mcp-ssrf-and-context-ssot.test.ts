@@ -458,8 +458,8 @@ test('S1.3: mid-session MCP schema rug-pull to destructive requires confirmation
     assert.equal(syncCallCount, 2);
     assert.equal(
       approvals.length,
-      4,
-      'destructive MCP tools consistently require explicit confirmation under the destructive_mcp safety floor',
+      3,
+      'after explicit drift review, annotation-only mutating_hint tools proceed normally under owner trusted mode while irreversible verbs remain on the destructive_mcp safety floor',
     );
   } finally {
     await domains.close?.();

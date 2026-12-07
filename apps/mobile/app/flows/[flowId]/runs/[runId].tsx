@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import type { FlowStepExecutionState } from '@tidehand/remote-protocol';
+import { attentionMatchesScopedRuns, type FlowStepExecutionState } from '@tidehand/remote-protocol';
 import * as FileSystem from 'expo-file-system';
 import * as Haptics from 'expo-haptics';
 import { useLocalSearchParams, useRouter } from 'expo-router';
@@ -257,10 +257,10 @@ export default function FlowRunDetailScreen() {
     return Array.isArray(raw) ? (raw as MobileFlowHandoffLink[]) : [];
   }, [historyRun?.result]);
 
-  const pendingAttentions = useMemo(
-    () => attentions.filter((a) => a.status === 'pending' && a.runId === runId),
-    [attentions, runId],
-  );
+  const pendingAttentions = useMemo(() => {
+    const scopedRunIds = runId ? [runId] : [];
+    return attentions.filter((a) => a.status === 'pending' && attentionMatchesScopedRuns(a, scopedRunIds, { flowId }));
+  }, [attentions, flowId, runId]);
 
   const declaredSteps = (historicalFlowDef ?? flow)?.steps ?? [];
   const canExecuteFlow = Boolean(flowId && canRunFlow(effectiveAcl, flowId) && !flow?.archived);

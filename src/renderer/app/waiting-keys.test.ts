@@ -59,3 +59,47 @@ test('computeWaitingEntityKeys falls back to run executor and attention details 
     0,
   );
 });
+
+test('computeWaitingEntityKeys bubbles delegated child/grandchild approvals to their root entity', () => {
+  const inbox = {
+    items: [
+      {
+        blocking: true,
+        group: 'call',
+        entity: { kind: 'flow', id: 'flow-child' },
+        payload: {
+          attention: {
+            id: 'att-child',
+            runId: 'run-flow-1',
+            details: { rootBotId: 'bot-root', rootSessionId: 'sess-root' },
+          },
+        },
+      },
+    ],
+  } as unknown as UnifiedInboxSnapshot;
+
+  const keysFromInbox = computeWaitingEntityKeys({
+    desktop: true,
+    inbox,
+    attentions: [],
+    runs: [],
+    isPendingAttention: () => true,
+  });
+  assert.deepEqual([...keysFromInbox].sort(), ['bot:bot-root', 'flow:flow-child']);
+
+  const keysFromFallback = computeWaitingEntityKeys({
+    desktop: true,
+    inbox: undefined,
+    attentions: [
+      {
+        id: 'att-grandchild',
+        runId: 'run-grandchild',
+        status: 'pending',
+        details: { botId: 'bot-grandchild', rootBotId: 'bot-root', rootSessionId: 'sess-root' },
+      } as unknown as AttentionItem,
+    ],
+    runs: [],
+    isPendingAttention: (item) => item.status === 'pending',
+  });
+  assert.deepEqual([...keysFromFallback].sort(), ['bot:bot-grandchild', 'bot:bot-root']);
+});

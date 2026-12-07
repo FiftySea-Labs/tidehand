@@ -552,7 +552,12 @@ export function FlowPage(props: {
             <Show when={selected()}>
               {(run) => (
                 <div class="flow-canvas-attention-dock">
-                  <InlineAttentionCard runs={[run()]} executorKind="flow" />
+                  <InlineAttentionCard
+                    runs={[run()]}
+                    executorKind="flow"
+                    flow={props.flow}
+                    lineageScope={{ flowId: props.flow.id }}
+                  />
                 </div>
               )}
             </Show>
