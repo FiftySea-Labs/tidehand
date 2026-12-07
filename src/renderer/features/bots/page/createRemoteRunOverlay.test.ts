@@ -4,6 +4,7 @@ import type { Run } from '../../../../shared/host';
 import { mapRemoteTopicEventToRendererDispatch } from '../../../../main/desktop/remote-event-router';
 import {
   applySettledOverlay,
+  applyStatusOverlay,
   mergeRemoteRunOverlay,
   pruneSettledOverlays,
   SETTLED_OVERLAY_GRACE_MS,
@@ -133,4 +134,51 @@ test('applySettledOverlay and pruneSettledOverlays prevent high-latency visual f
     1_000 + SETTLED_OVERLAY_GRACE_MS,
   );
   assert.equal(afterGrace['run-1'], undefined);
+});
+
+test('pruneSettledOverlays drops unsettled overlays on authoritative terminal state and ignores late non-terminal regressions', () => {
+  // Missed run.settled during reconnect: overlay has no settledAt and stale status='running'.
+  const unsettledRunning = {
+    'run-1': { text: 'Streamed partial', status: 'running' as const },
+    'run-2': { text: 'Still active', status: 'running' as const },
+  };
+
+  // Authoritative terminal status must NOT be regressed back to 'running' by mergeRemoteRunOverlay.
+  const mergedSucceeded = mergeRemoteRunOverlay(
+    makeRun({ id: 'run-1', status: 'succeeded', text: 'Final answer' }),
+    unsettledRunning['run-1'],
+  );
+  assert.equal(mergedSucceeded.status, 'succeeded');
+
+  const mergedFailed = mergeRemoteRunOverlay(makeRun({ id: 'run-1', status: 'failed', text: '' }), {
+    status: 'dispatching' as const,
+  });
+  assert.equal(mergedFailed.status, 'failed');
+
+  // pruneSettledOverlays must immediately drop 'run-1' once authoritative status is terminal,
+  // even though settledAt was never set, while retaining still-active 'run-2'.
+  const pruned = pruneSettledOverlays(unsettledRunning, [
+    makeRun({ id: 'run-1', status: 'succeeded', text: 'Final answer' }),
+    makeRun({ id: 'run-2', status: 'running', text: 'Still active' }),
+  ]);
+  assert.equal(pruned['run-1'], undefined);
+  assert.ok(pruned['run-2']);
+
+  // Out-of-order late `run.status: running` must NOT overwrite a settled overlay or terminal authoritative run.
+  const settledOverlay = applySettledOverlay(
+    { 'run-3': { text: 'Done', status: 'running' as const } },
+    'run-3',
+    { runId: 'run-3', status: 'succeeded' },
+    2_000,
+  );
+  const afterLateRunning = applyStatusOverlay(settledOverlay, 'run-3', 'running');
+  assert.equal(afterLateRunning, settledOverlay);
+  assert.equal(afterLateRunning['run-3']?.status, 'succeeded');
+
+  const afterTerminalAuth = applyStatusOverlay({}, 'run-4', 'preparing', 'failed');
+  assert.deepEqual(afterTerminalAuth, {});
+
+  // Valid non-terminal status update still applies while run is active.
+  const activeUpdated = applyStatusOverlay({}, 'run-5', 'waiting_approval', 'running');
+  assert.equal(activeUpdated['run-5']?.status, 'waiting_approval');
 });

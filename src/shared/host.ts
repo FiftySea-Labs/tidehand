@@ -698,6 +698,7 @@ export interface Execution {
   callTool(attemptId: string, callId: string, name: string, input: Data): Promise<unknown>;
   ask(kind: 'input' | 'approval', details: Data): Promise<Data>;
   approveNativeTool?(details: Data): Promise<Data>;
+  trackWorkBranch?<T>(fn: () => Promise<T>): Promise<T>;
 }
 export type ExecutionResult = {
   text?: string;
@@ -740,6 +741,7 @@ export interface Domains {
     ownership?: { ownerPrincipalId?: string; visibility?: 'private' | 'shared' },
   ): string;
   appendSteeredMessage?(botId: string, sessionId: string, runId: string, text: string, attachmentIds?: string[]): Item;
+  resolveSteerContext?(run: Run, text: string): Promise<string | undefined> | string | undefined;
   tick?(now: number): void;
   close?(): void | Promise<void>;
 }

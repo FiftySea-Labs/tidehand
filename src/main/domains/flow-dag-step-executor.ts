@@ -234,13 +234,14 @@ function makeSubExecution(
           },
         }
       : {}),
-    // Preserve tool calls, approvals, steps, and abort signal on the parent run.
+    // Preserve tool calls, approvals, steps, work-branch tracking, and abort signal on the parent run.
     callTool: parent.callTool,
     ask: parent.ask,
     recordStep: parent.recordStep,
     recordUiBlock: parent.recordUiBlock,
     phase: parent.phase,
     signal: parent.signal,
+    trackWorkBranch: parent.trackWorkBranch,
     getCapturedText: () => stepText,
   } as Execution & { getCapturedText(): string };
 }
@@ -281,6 +282,9 @@ export async function executeStepNode(params: {
     onDirectModelUsage,
     onWaitingApproval,
   } = params;
+
+  const runInWorkBranch = <T>(fn: () => Promise<T>): Promise<T> =>
+    execution.trackWorkBranch ? execution.trackWorkBranch(fn) : fn();
 
   const { values, upstreamText, upstreamTypedKeys } = buildStepContext(
     step,
@@ -364,7 +368,7 @@ export async function executeStepNode(params: {
       },
     };
     const subExec = makeSubExecution(execution, subPrepared, step.id, iteration, streamHooks);
-    const res = await executeModelStep(subExec);
+    const res = await runInWorkBranch(() => executeModelStep(subExec));
     onDirectModelUsage(extractUsageFromResult(res.data));
     if (execution.signal.aborted) {
       return { status: 'cancelled' };
@@ -582,55 +586,57 @@ export async function executeStepNode(params: {
 
   const messages: PreparedRun['messages'] = [{ role: 'system', content: baseSystem }, userMessage];
 
-  for (let tryNum = 0; tryNum < 2; tryNum++) {
-    const subPrepared: PreparedRun = {
-      ...execution.prepared,
-      messages: [...messages],
-      metadata: {
-        ...execution.prepared.metadata,
-        hasImages: stepAttachments.hasImages,
-        activeDagStepId: step.id,
-        activeDagIteration: iteration,
-      },
-    };
-    const subExec = makeSubExecution(execution, subPrepared, step.id, iteration, streamHooks);
-    const res = await executeModelStep(subExec);
-    onDirectModelUsage(extractUsageFromResult(res.data));
-    if (execution.signal.aborted) {
-      return { status: 'cancelled' };
-    }
-    if ((res.status && res.status !== 'succeeded') || isCancellationCode(res.error)) {
-      return { status: 'failed', error: res.error ?? 'STEP_EXECUTION_FAILED' };
-    }
-    const textOut = (res.text ?? subExec.getCapturedText() ?? '').trim();
-
-    if (answerSpec.fields.length === 0) {
-      return { status: 'succeeded', output: textOut };
-    }
-
-    const parsedJson = extractLastJsonObject(textOut);
-    const validated = validateFlowAnswer(answerSpec, parsedJson);
-    if (validated.ok) {
-      return {
-        status: 'succeeded',
-        output: textOut || JSON.stringify(validated.value),
-        typedAnswer: validated.value,
+  return runInWorkBranch(async (): Promise<StepExecutionOutcome> => {
+    for (let tryNum = 0; tryNum < 2; tryNum++) {
+      const subPrepared: PreparedRun = {
+        ...execution.prepared,
+        messages: [...messages],
+        metadata: {
+          ...execution.prepared.metadata,
+          hasImages: stepAttachments.hasImages,
+          activeDagStepId: step.id,
+          activeDagIteration: iteration,
+        },
       };
+      const subExec = makeSubExecution(execution, subPrepared, step.id, iteration, streamHooks);
+      const res = await executeModelStep(subExec);
+      onDirectModelUsage(extractUsageFromResult(res.data));
+      if (execution.signal.aborted) {
+        return { status: 'cancelled' };
+      }
+      if ((res.status && res.status !== 'succeeded') || isCancellationCode(res.error)) {
+        return { status: 'failed', error: res.error ?? 'STEP_EXECUTION_FAILED' };
+      }
+      const textOut = (res.text ?? subExec.getCapturedText() ?? '').trim();
+
+      if (answerSpec.fields.length === 0) {
+        return { status: 'succeeded', output: textOut };
+      }
+
+      const parsedJson = extractLastJsonObject(textOut);
+      const validated = validateFlowAnswer(answerSpec, parsedJson);
+      if (validated.ok) {
+        return {
+          status: 'succeeded',
+          output: textOut || JSON.stringify(validated.value),
+          typedAnswer: validated.value,
+        };
+      }
+
+      if (execution.signal.aborted) {
+        return { status: 'cancelled' };
+      }
+      if (tryNum === 0) {
+        messages.push({ role: 'assistant', content: textOut || '(empty)' });
+        messages.push({
+          role: 'user',
+          content: `Your JSON output did not match the declared typed fields:\n- ${validated.errors.join('\n- ')}\nPlease reply with ONLY a corrected JSON object.`,
+        });
+        continue;
+      }
+      return { status: 'failed', error: `FLOW_ANSWER_INVALID: ${validated.errors.join('; ')}` };
     }
 
-    if (execution.signal.aborted) {
-      return { status: 'cancelled' };
-    }
-    if (tryNum === 0) {
-      messages.push({ role: 'assistant', content: textOut || '(empty)' });
-      messages.push({
-        role: 'user',
-        content: `Your JSON output did not match the declared typed fields:\n- ${validated.errors.join('\n- ')}\nPlease reply with ONLY a corrected JSON object.`,
-      });
-      continue;
-    }
-    return { status: 'failed', error: `FLOW_ANSWER_INVALID: ${validated.errors.join('; ')}` };
-  }
-
-  return { status: 'failed', error: 'FLOW_STEP_FAILED' };
+    return { status: 'failed', error: 'FLOW_STEP_FAILED' };
+  });
 }

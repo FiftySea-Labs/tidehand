@@ -32,10 +32,10 @@ import { executeFlowLifecycleTool, restoreFlowUpdateControlAction } from './flow
 import { markFlowEarlyExit, recordFlowStep, validateFlowDefinition, type Flows } from './flows';
 import { createDomains } from './index';
 
-function makeHarness() {
+function makeHarness(options?: { parallelism?: number }) {
   const root = mkdtempSync(join(tmpdir(), 'tidehand-visual-dag-'));
   const store = openWorkspace(root);
-  const runtime = createRuntime(store);
+  const runtime = createRuntime(store, Date.now, options?.parallelism ?? 4);
   const usage = createUsageService(store, { root });
   runtime.onSettled((run) => usage.onRunSettled(run));
   const domains = createDomains(store, runtime.runs, undefined, undefined, { root });
@@ -1843,6 +1843,127 @@ test('DAG early-exit stops downstream required steps with reason, preserves real
     assert.equal(shadowedPayload.parts.length, 1);
     assert.equal(shadowedPayload.parts[0]?.type, 'image');
     assert.equal(shadowedPayload.parts[0]?.type === 'image' ? shadowedPayload.parts[0].name : '', 'shot.png');
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('DAG parallel approval preserves waiting_approval across sibling model phase transitions and holds slot while compute branch runs', async () => {
+  const h = makeHarness({ parallelism: 1 });
+  try {
+    const flow = h.domains.handlers['flows.save']({
+      name: 'Parallel Approval + Compute DAG',
+      goal: 'Run an approval gate and an LLM branch in parallel, then join.',
+      output: 'Joined output',
+      executionMode: 'dag',
+      steps: [
+        { id: 'start', title: 'Start', kind: 'instruction', instruction: 'Prepare inputs', required: true },
+        {
+          id: 'gate',
+          title: 'Approval Gate',
+          kind: 'approval',
+          instruction: 'Approve deploy',
+          approvalPrompt: 'Proceed with deploy?',
+          required: true,
+        },
+        { id: 'analyze', title: 'Analyze', kind: 'instruction', instruction: 'Analyze changes', required: true },
+        { id: 'join', title: 'Join', kind: 'instruction', instruction: 'Combine results', required: true },
+      ],
+      edges: [
+        { from: 'start', to: 'gate' },
+        { from: 'start', to: 'analyze' },
+        { from: 'gate', to: 'join', branch: 'yes' },
+        { from: 'analyze', to: 'join' },
+      ],
+    }) as { id: string };
+
+    const bot = h.domains.handlers['bots.save']({ name: 'SideBot', role: 'Helper' }) as { id: string };
+
+    let markAnalyzeEntered!: () => void;
+    const analyzeEntered = new Promise<void>((resolve) => {
+      markAnalyzeEntered = resolve;
+    });
+    let releaseAnalyze!: () => void;
+    const analyzeGate = new Promise<void>((resolve) => {
+      releaseAnalyze = resolve;
+    });
+    let sideBotStarted = false;
+
+    h.setModel(async (execution) => {
+      if (execution.run.request.executor.kind === 'bot') {
+        sideBotStarted = true;
+        return { text: 'side-bot-done' };
+      }
+      const stepId = String(execution.prepared.metadata?.activeDagStepId ?? '');
+      if (stepId === 'analyze') {
+        markAnalyzeEntered();
+        await analyzeGate;
+        // Simulate sibling model attempt phase transitions while approval gate is still pending.
+        const attemptId = execution.attempt({ modelId: 'fake' });
+        execution.phase(attemptId, 'send_intent');
+        execution.phase(attemptId, 'accepted');
+        execution.phase(attemptId, 'terminal');
+        return { text: 'analysis-ready' };
+      }
+      if (stepId === 'join') {
+        return { text: 'joined-complete' };
+      }
+      return { text: `step:${stepId}` };
+    });
+
+    const started = h.domains.handlers['flows.start']({
+      flowId: flow.id,
+      requestId: 'dag-parallel-approval-slot',
+    }) as { runId: string };
+
+    const attention = await h.waitAttention(started.runId);
+    await analyzeEntered;
+
+    // Queue an unrelated BOT run while the compute branch (`analyze`) is still actively running.
+    // Because `activeWorkBranches > 0`, the DAG run must NOT release its concurrency slot yet.
+    const sideTurn = h.domains.handlers['conversations.send']({
+      botId: bot.id,
+      requestId: 'side-bot-while-dag-working',
+      text: 'Hello side bot',
+    }) as { runId: string };
+
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    assert.equal(sideBotStarted, false, 'queued run must not steal slot while parallel DAG work branch is active');
+
+    // Release the sibling LLM branch; its phase() calls must NOT overwrite waiting_approval.
+    releaseAnalyze();
+    // Wait until analyze finishes and releases the slot (only approval park reason remains -> side bot can run).
+    const settledSide = await h.waitRun(sideTurn.runId);
+    assert.equal(settledSide.status, 'succeeded');
+    assert.equal(
+      sideBotStarted,
+      true,
+      'slot should release once all parallel compute branches finish and only approval waits',
+    );
+
+    const runWhileWaiting = h.runtime.runs.get(started.runId);
+    assert.equal(
+      runWhileWaiting?.status,
+      'waiting_approval',
+      'sibling phase transitions must not clobber waiting_approval',
+    );
+
+    // Approving the gate must succeed cleanly (never throw ATTENTION_INACTIVE) and finish the join step.
+    const responded = h.runtime.handlers['attention.respond']({
+      attentionId: attention.id,
+      expectedVersion: attention.version,
+      requestId: 'approve-parallel-dag-gate',
+      decision: 'allow',
+    }) as { id: string; version: number };
+    assert.equal(responded.id, attention.id);
+
+    const finalRun = await h.waitRun(started.runId);
+    assert.equal(finalRun.status, 'succeeded');
+    const stepResults = finalRun.result?.stepResults as Record<string, FlowStepExecutionState>;
+    assert.equal(stepResults.gate?.status, 'succeeded');
+    assert.equal(stepResults.gate?.branch, 'yes');
+    assert.equal(stepResults.analyze?.status, 'succeeded');
+    assert.equal(stepResults.join?.status, 'succeeded');
   } finally {
     await h.cleanup();
   }

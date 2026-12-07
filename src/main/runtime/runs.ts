@@ -1,5 +1,4 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { EventEmitter } from 'node:events';
 import { realpathSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
 import {
@@ -26,6 +25,13 @@ import { redactText } from '../diagnostics/redact';
 import { formatToolStepErrorDetail } from '../../shared/tool-errors';
 import { createAttention } from './attention';
 import { PlanContinuationTracker } from './plan-continuation';
+import {
+  createActiveRunSlot,
+  createRunSlotCoordinator,
+  type ActiveRunSlot,
+  type Lease,
+  type RunPriority,
+} from './run-parking';
 import { createRunSteerAndQueueHandlers } from './run-steer-handlers';
 
 const runLog = createLogger('runtime:runs');
@@ -41,16 +47,6 @@ type Attempt = Item & {
   unknown: boolean;
   stopped: boolean;
   rejected: boolean;
-};
-type Lease = NonNullable<PreparedRun['resourceKeys']>[number];
-type RunPriority = 0 | 1 | 2;
-type Active = {
-  controller: AbortController;
-  parked: boolean;
-  key: string;
-  priority: RunPriority;
-  leases: Lease[];
-  done?: Promise<void>;
 };
 
 const stable = (value: unknown): string => {
@@ -84,7 +80,7 @@ function overlaps(left: Lease, right: Lease) {
 }
 
 export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism = 4) {
-  const active = new Map<string, Active>();
+  const active = new Map<string, ActiveRunSlot>();
   const liveRuns = new Map<
     string,
     {
@@ -95,13 +91,19 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
   >();
   const STREAM_DELTA_FLUSH_MS = 50;
   const STREAM_DB_CHECKPOINT_MS = 500;
-  const change = new EventEmitter();
-  change.setMaxListeners(0);
   let domains: Domains;
   let models: Models;
   let paused = true;
   let ending = false;
   let scheduled = false;
+  const coordinator = createRunSlotCoordinator({
+    active,
+    parallelism,
+    now,
+    isPaused: () => paused,
+    isEnding: () => ending,
+    onWakePump: () => pump(),
+  });
   const get = (id: string) => liveRuns.get(id)?.run ?? store.get<Run>('runs', id);
   const attention = createAttention(store, get, now);
   const settledListeners = new Set<(run: Run) => void>();
@@ -221,7 +223,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
   }
 
   function publish() {
-    change.emit('changed');
+    coordinator.notifyChanged();
     pump();
   }
 
@@ -330,46 +332,6 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
     publish();
   }
 
-  function slots() {
-    return Array.from(active.values()).filter((value) => !value.parked).length;
-  }
-
-  function sleepUntilChanged(signal?: AbortSignal): Promise<void> {
-    if (signal?.aborted) return Promise.reject(new HostError('EXECUTION_CANCELLED'));
-    return new Promise((accept, reject) => {
-      const clear = () => {
-        change.off('changed', proceed);
-        signal?.removeEventListener('abort', abort);
-      };
-      const proceed = () => {
-        clear();
-        accept();
-      };
-      const abort = () => {
-        clear();
-        reject(new HostError('EXECUTION_CANCELLED'));
-      };
-      change.once('changed', proceed);
-      signal?.addEventListener('abort', abort, { once: true });
-    });
-  }
-
-  const backgroundSlotCap = parallelism >= 3 ? parallelism - 1 : parallelism;
-
-  function canAcquireSlot(priority: RunPriority): boolean {
-    const used = slots();
-    if (used >= parallelism) return false;
-    if (priority === 2 && used >= backgroundSlotCap) return false;
-    return true;
-  }
-
-  async function unpark(item: Active) {
-    while (!ending && !item.controller.signal.aborted && (paused || !canAcquireSlot(item.priority)))
-      await sleepUntilChanged(item.controller.signal);
-    if (ending || item.controller.signal.aborted) throw new HostError('EXECUTION_CANCELLED');
-    item.parked = false;
-  }
-
   function ancestors(run: Run): Set<string> {
     const ids = new Set<string>();
     let parent = run.request.parentRunId;
@@ -425,18 +387,30 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         (a, b) => runPriority(a) - runPriority(b) || queueOrderOf(a) - queueOrderOf(b) || a.createdAt - b.createdAt,
       );
       const lockedTargets = new Set<string>();
+      let earliestEditLockExpiry: number | undefined;
+      let hitSlotCap = false;
       for (const run of queued) {
-        if (slots() >= parallelism) break;
+        if (coordinator.slots() >= parallelism) {
+          hitSlotCap = true;
+          break;
+        }
         if (active.has(run.id)) continue;
         const priority = runPriority(run);
-        if (!canAcquireSlot(priority)) continue;
         const key = targetKey(run.request);
-        if (isEditLocked(run) || promotingRuns.has(run.id)) {
+        const editLocked = isEditLocked(run);
+        if (editLocked || promotingRuns.has(run.id)) {
+          if (editLocked && typeof run.editLockedAt === 'number') {
+            const expiry = run.editLockedAt + EDIT_LOCK_TTL_MS;
+            if (earliestEditLockExpiry === undefined || expiry < earliestEditLockExpiry) {
+              earliestEditLockExpiry = expiry;
+            }
+          }
           // Hold this target's FIFO queue while the head item is being edited or promoted so it cannot race out.
           lockedTargets.add(key);
           continue;
         }
         if (lockedTargets.has(key)) continue;
+        if (!coordinator.canAcquireSlot(priority) || coordinator.hasAwaitingUnpark(priority)) continue;
         const blocker = Array.from(active).find(([, row]) => row.key === key);
         if (blocker) {
           if (ancestors(run).has(blocker[0])) finish(run.id, undefined, 'failed', { error: 'RESOURCE_CONFLICT' });
@@ -449,7 +423,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
             continue;
           }
         }
-        const item: Active = { controller: new AbortController(), parked: false, key, priority, leases: [] };
+        const item = createActiveRunSlot(key, priority);
         active.set(run.id, item);
         item.done = withLogContext(
           {
@@ -463,10 +437,15 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
           publish();
         });
       }
+      if (earliestEditLockExpiry !== undefined) {
+        coordinator.scheduleEditLockWake(earliestEditLockExpiry);
+      } else if (!hitSlotCap) {
+        coordinator.clearEditLockWake();
+      }
     });
   }
 
-  async function execute(run: Run, item: Active) {
+  async function execute(run: Run, item: ActiveRunSlot) {
     const signal = item.controller.signal;
     let prepared: PreparedRun | undefined;
     let buffer = '';
@@ -530,7 +509,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         }
       }
       // Deltas never change concurrency slots or queued state, so skip `pump()`.
-      change.emit('changed');
+      coordinator.notifyChanged();
     }
 
     // Reference-count concurrent `ask()` calls (e.g. parallel tool approvals in one turn)
@@ -539,21 +518,26 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
     let activeAskCount = 0;
     let activeApprovalCount = 0;
     let activeInputCount = 0;
+    let askParkSeq = 0;
     let preAskStage: 'preparing' | 'running' = 'running';
 
     async function ask(kind: 'input' | 'approval', details: Data): Promise<Data> {
       if (activeAskCount === 0) {
-        preAskStage = get(run.id)?.status === 'running' ? 'running' : 'preparing';
+        const currentStatus = get(run.id)?.status;
+        preAskStage = currentStatus === 'running' || currentStatus === 'dispatching' ? 'running' : 'preparing';
       }
       activeAskCount += 1;
       if (kind === 'approval') activeApprovalCount += 1;
       else activeInputCount += 1;
 
+      const parkReason = `ask:${++askParkSeq}`;
+      const restoreBranch = coordinator.suspendWorkBranch(run.id, item);
+
       const waitingStatus = activeApprovalCount > 0 ? 'waiting_approval' : 'waiting_input';
       if (get(run.id)?.status !== waitingStatus) {
         update(run.id, 'waiting', { status: waitingStatus }, { kind, status: waitingStatus, runStatus: waitingStatus });
       }
-      item.parked = true;
+      item.parkReasons.add(parkReason);
       publish();
 
       try {
@@ -563,34 +547,44 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         if (kind === 'approval') activeApprovalCount = Math.max(0, activeApprovalCount - 1);
         else activeInputCount = Math.max(0, activeInputCount - 1);
 
-        const latest = get(run.id);
-        if (signal.aborted || !latest || terminal(latest.status)) {
-          // Run was cancelled or settled; skip unpark/resume transitions.
-        } else if (activeAskCount > 0) {
-          const remainingStatus = activeApprovalCount > 0 ? 'waiting_approval' : 'waiting_input';
-          if (latest.status !== remainingStatus) {
-            update(
-              run.id,
-              'waiting',
-              { status: remainingStatus },
-              {
-                kind: activeApprovalCount > 0 ? 'approval' : 'input',
-                status: remainingStatus,
-                runStatus: remainingStatus,
-              },
-            );
+        let shouldRestoreBranch = true;
+        try {
+          const latest = get(run.id);
+          if (signal.aborted || !latest || terminal(latest.status)) {
+            // Run was cancelled or settled; release park reason without unpark/resume transitions.
+            item.parkReasons.delete(parkReason);
+            shouldRestoreBranch = false;
+          } else if (activeAskCount > 0) {
+            item.parkReasons.delete(parkReason);
+            const remainingStatus = activeApprovalCount > 0 ? 'waiting_approval' : 'waiting_input';
+            if (latest.status !== remainingStatus) {
+              update(
+                run.id,
+                'waiting',
+                { status: remainingStatus },
+                {
+                  kind: activeApprovalCount > 0 ? 'approval' : 'input',
+                  status: remainingStatus,
+                  runStatus: remainingStatus,
+                },
+              );
+            }
+            publish();
+          } else {
+            await coordinator.unpark(item, parkReason);
+            const afterUnpark = get(run.id);
+            if (
+              !signal.aborted &&
+              afterUnpark &&
+              (afterUnpark.status === 'waiting_approval' || afterUnpark.status === 'waiting_input')
+            ) {
+              const resumeStage = afterUnpark.startedAt !== undefined ? 'running' : preAskStage;
+              update(run.id, 'resumed', { status: resumeStage }, { status: resumeStage, runStatus: resumeStage });
+            }
           }
-          item.parked = true;
-          publish();
-        } else {
-          await unpark(item);
-          const afterUnpark = get(run.id);
-          if (
-            !signal.aborted &&
-            afterUnpark &&
-            (afterUnpark.status === 'waiting_approval' || afterUnpark.status === 'waiting_input')
-          ) {
-            update(run.id, 'resumed', { status: preAskStage }, { status: preAskStage, runStatus: preAskStage });
+        } finally {
+          if (shouldRestoreBranch) {
+            await restoreBranch();
           }
         }
       }
@@ -624,25 +618,26 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         Array.from(active).find(
           ([id, other]) => id !== run.id && other.leases.some((a) => requested.some((b) => overlaps(a, b))),
         );
+      const leaseParkReason = 'lease:acquire';
       while (true) {
         if (signal.aborted) throw new HostError('EXECUTION_CANCELLED');
         const blocker = findBlocker();
         if (blocker) {
           if (run.request.trigger === 'schedule') throw new HostError('RESOURCE_BUSY');
           if (ancestors(run).has(blocker[0])) throw new HostError('RESOURCE_CONFLICT');
-          item.parked = true;
+          item.parkReasons.add(leaseParkReason);
           publish();
-          await sleepUntilChanged(signal);
+          await coordinator.sleepUntilChanged(signal);
           continue;
         }
         if (paused) {
-          item.parked = true;
+          item.parkReasons.add(leaseParkReason);
           publish();
-          await unpark(item);
+          await coordinator.unpark(item, leaseParkReason);
           continue;
         }
-        if (item.parked) {
-          await unpark(item);
+        if (item.parkReasons.has(leaseParkReason)) {
+          await coordinator.unpark(item, leaseParkReason);
           continue;
         }
         break;
@@ -700,20 +695,23 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
             const status = currentRun.status;
             const wasUnstarted = currentRun.startedAt === undefined;
             const startedAt = wasUnstarted && phase === 'accepted' ? now() : currentRun.startedAt;
-            const transition =
-              status === 'cancelling'
-                ? {}
-                : phase === 'send_intent'
-                  ? { status: 'dispatching' as const }
-                  : phase === 'accepted'
-                    ? { status: 'running' as const, startedAt }
-                    : {};
+            const isWaitingStatus = status === 'waiting_approval' || status === 'waiting_input';
+            const preserveStatus = status === 'cancelling' || isWaitingStatus || activeAskCount > 0;
+            const transition = preserveStatus
+              ? wasUnstarted && phase === 'accepted'
+                ? { startedAt }
+                : {}
+              : phase === 'send_intent'
+                ? { status: 'dispatching' as const }
+                : phase === 'accepted'
+                  ? { status: 'running' as const, startedAt }
+                  : {};
             update(run.id, 'attempt_phase', transition, {
               attemptId: id,
               phase,
               ...(transition.status ? { runStatus: transition.status } : {}),
             });
-            if (status !== 'cancelling' && phase === 'accepted' && wasUnstarted) {
+            if (!preserveStatus && phase === 'accepted' && wasUnstarted) {
               update(run.id, 'started', {}, { status: 'running', runStatus: 'running', startedAt });
             }
           });
@@ -805,6 +803,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
           : undefined,
         ask,
         approveNativeTool: domains.approveNativeTool ? (d) => domains.approveNativeTool!(execution, d) : undefined,
+        trackWorkBranch: (fn) => coordinator.trackWorkBranch(run.id, item, fn, publish),
         callTool(attemptId, callId, name, input) {
           if (signal.aborted || paused || ending) throw new HostError('EXECUTION_CANCELLED');
           validateRule(run.request, run.id);
@@ -1121,20 +1120,38 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
     async wait(id, signal) {
       const first = get(id);
       if (!first) throw new HostError('NOT_FOUND');
-      const parent = first.request.parentRunId ? active.get(first.request.parentRunId) : undefined;
-      const park = parent && !parent.parked && !terminal(first.status);
-      if (park) {
-        parent.parked = true;
+      const parentRunId = first.request.parentRunId;
+      const parent = parentRunId ? active.get(parentRunId) : undefined;
+      const shouldPark = Boolean(parent && parentRunId && !terminal(first.status));
+      const parkReason = shouldPark ? coordinator.nextWaitParkReason(id) : undefined;
+      let restoreBranch: (() => Promise<void>) | undefined;
+      if (shouldPark && parent && parentRunId && parkReason) {
+        restoreBranch = coordinator.suspendWorkBranch(parentRunId, parent);
+        parent.parkReasons.add(parkReason);
         publish();
       }
       try {
         for (;;) {
           const current = get(id)!;
           if (terminal(current.status)) return current;
-          await sleepUntilChanged(signal);
+          await coordinator.sleepUntilChanged(signal);
         }
       } finally {
-        if (park && !parent.controller.signal.aborted && !ending) await unpark(parent);
+        if (shouldPark && parent && parkReason) {
+          let shouldRestoreBranch = false;
+          try {
+            if (!parent.controller.signal.aborted && !ending) {
+              shouldRestoreBranch = true;
+              await coordinator.unpark(parent, parkReason);
+            } else {
+              parent.parkReasons.delete(parkReason);
+            }
+          } finally {
+            if (shouldRestoreBranch) {
+              await restoreBranch?.();
+            }
+          }
+        }
       }
     },
     cancel(runId) {
@@ -1284,6 +1301,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       publish,
       getDomains: () => domains,
       getModels: () => models,
+      resolveSteerContext: (run, text) => domains?.resolveSteerContext?.(run, text),
     }),
   };
 
@@ -1321,8 +1339,13 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
     },
     recover() {
       attention.recover();
+      const queuedLocked: Run[] = [];
       for (const run of store.list<Run>('runs')) {
-        if (terminal(run.status) || run.status === 'queued') continue;
+        if (terminal(run.status)) continue;
+        if (run.status === 'queued') {
+          if (run.editLockedAt !== undefined) queuedLocked.push(run);
+          continue;
+        }
         if (run.status === 'preparing' && !attempts(run.id).some((a) => a.sent))
           update(run.id, 'requeued', { status: 'queued' });
         else
@@ -1330,6 +1353,16 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
             error: 'APP_INTERRUPTED',
             needsVerification: thisRunInDoubt(run.id) || undefined,
           });
+      }
+      if (queuedLocked.length > 0) {
+        store.transaction(() => {
+          for (const run of queuedLocked) {
+            const latest = get(run.id);
+            if (latest && latest.status === 'queued' && latest.editLockedAt !== undefined) {
+              store.put<Run>('runs', { ...latest, editLockedAt: undefined });
+            }
+          }
+        });
       }
     },
     expire() {
@@ -1347,6 +1380,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
     async shutdown() {
       ending = true;
       paused = true;
+      coordinator.clearEditLockWake();
       for (const id of active.keys()) runs.cancel(id);
       const draining = Promise.allSettled(Array.from(active.values(), (item) => item.done));
       let timer: ReturnType<typeof setTimeout> | undefined;

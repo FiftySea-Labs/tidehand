@@ -9,7 +9,8 @@ import { createRuntime } from '../runtime/runs';
 import { openWorkspace } from '../storage/sqlite';
 import { createUsageService } from '../usage';
 import { localDayKey } from '../usage/ledger';
-import { createRemoteAclStore } from './acl';
+import { createRemoteAclStore, OWNER_PRINCIPAL_ID } from './acl';
+import { createRemoteEventBus } from './event-bus';
 import { createRemoteGateway, type RemoteDeviceContext } from './gateway';
 
 function setupPhase2Host(options?: { failMcpProbe?: boolean }) {
@@ -807,6 +808,91 @@ test('AC-P2-3: eventBus.emitSidebarChanged coalesces rapid bursts and cancels cl
     ctx.gateway.eventBus.close();
     await new Promise((resolve) => setTimeout(resolve, 240));
     assert.equal(received.filter((m) => m.type === 'sidebar.changed').length, 1);
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test('delta-sync auto-subscribes promoteQueuedToSteer/curateNow/runCheckNow/retrospective.trigger and evicts oldest terminal run:* topic at cap', async () => {
+  const ctx = setupPhase2Host();
+  try {
+    const sink = () => {};
+    const deltaDevice: RemoteDeviceContext = {
+      deviceId: 'dev_delta_cap',
+      deviceName: 'Delta Phone',
+      platform: 'ios',
+      principalId: OWNER_PRINCIPAL_ID,
+      capabilities: new Set(['delta-sync-v1', 'proactive-v1', 'memory-lifecycle-v1', 'unified-inbox-v1']),
+    };
+    ctx.gateway.eventBus.registerSink(deltaDevice.deviceId, sink, 'lan', deltaDevice.capabilities);
+
+    // 1. Verify the 4 newly added actions auto-subscribe their returned run topics.
+    const actionRunMap: Record<string, Record<string, unknown>> = {
+      'runs.promoteQueuedToSteer': { delivery: 'steered', runId: 'run-auto-steer' },
+      'memory.curateNow': { queued: true, runId: 'run-auto-curate' },
+      'proactive.runCheckNow': { started: true, runId: 'run-auto-proactive' },
+      'flows.retrospective.trigger': { kind: 'queued', run: { id: 'run-auto-retro' } },
+    };
+    const stubGateway = createRemoteGateway({
+      store: ctx.store,
+      aclStore: ctx.aclStore,
+      eventBus: ctx.gateway.eventBus,
+      hostVersion: '0.1.5',
+      getHostIdentity: async () => ({ hostId: 'host-test', hostName: 'Test Mac' }),
+      isEnabled: () => true,
+      invokeHostAction: async (action) => ({ ok: true, value: actionRunMap[action] ?? {} }),
+    });
+
+    for (const [action, expected] of Object.entries(actionRunMap)) {
+      const res = await stubGateway.dispatchInvoke(deltaDevice, action, {});
+      assert.equal(res.ok, true, `${action} should succeed`);
+      const runId = typeof expected.runId === 'string' ? expected.runId : String((expected.run as { id: string }).id);
+      assert.equal(
+        ctx.gateway.eventBus.subscriberCount(`run:${runId}` as `run:${string}`),
+        1,
+        `${action} must auto-subscribe run:${runId}`,
+      );
+    }
+
+    // 2. When a device hits MAX_TOPICS_PER_DEVICE, subscribeIfRoom evicts the oldest terminal run:* topic
+    //    instead of silently dropping the new run subscription, while preserving active run:* topics.
+    const capDeviceId = 'dev_evict_cap';
+    const bus = createRemoteEventBus({
+      store: ctx.store,
+      aclStore: ctx.aclStore,
+      isTopicTerminal: (topic) => topic === 'run:terminal-oldest' || topic === 'run:terminal-second',
+    });
+    bus.registerSink(capDeviceId, sink);
+
+    const initialTopics: Array<`run:${string}` | 'host:status'> = [
+      'host:status',
+      'run:active-1',
+      'run:terminal-oldest',
+      'run:terminal-second',
+    ];
+    for (let i = 0; initialTopics.length < 32; i += 1) {
+      initialTopics.push(`run:active-fill-${i}`);
+    }
+    bus.subscribe(capDeviceId, sink, initialTopics);
+    assert.equal(bus.subscriberCount('run:terminal-oldest'), 1);
+
+    const afterEvict1 = bus.subscribeIfRoom(capDeviceId, ['run:brand-new-1']);
+    assert.equal(afterEvict1.includes('run:brand-new-1'), true);
+    assert.equal(afterEvict1.includes('run:terminal-oldest'), false, 'oldest terminal run topic must be evicted');
+    assert.equal(afterEvict1.includes('run:terminal-second'), true);
+    assert.equal(afterEvict1.includes('run:active-1'), true);
+
+    const afterEvict2 = bus.subscribeIfRoom(capDeviceId, ['run:brand-new-2']);
+    assert.equal(afterEvict2.includes('run:brand-new-2'), true);
+    assert.equal(afterEvict2.includes('run:terminal-second'), false);
+
+    // Once all 32 topics are active/non-terminal, subscribeIfRoom refuses gracefully without evicting active runs.
+    const atActiveCap = bus.subscribeIfRoom(capDeviceId, ['run:over-cap']);
+    assert.equal(atActiveCap.includes('run:over-cap'), false);
+    assert.equal(atActiveCap.includes('run:active-1'), true);
+    assert.equal(atActiveCap.length, 32);
+
+    bus.close();
   } finally {
     ctx.cleanup();
   }

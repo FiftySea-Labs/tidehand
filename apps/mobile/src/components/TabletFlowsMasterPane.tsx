@@ -9,10 +9,12 @@ import {
   View,
   type ListRenderItemInfo,
 } from 'react-native';
+import type { AvatarLiveState } from '@tidehand/avatar-kit';
 import * as Haptics from 'expo-haptics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
 import { useRemoteActions } from '../context/RemoteAppContext';
+import { resolveFlowEntityStatus } from '../features/flows/flow-detail-helpers';
 import type { MobileFlowSummary } from '../features/flows/flowStore';
 import { useRosterPrefsStore } from '../features/groups/rosterPrefsStore';
 import {
@@ -30,7 +32,14 @@ import { Reicon } from './Reicon';
 type FlowMasterRow =
   | { kind: 'sectionLabel'; key: string; label: string }
   | { kind: 'groupHeader'; key: string; groupId: string; title: string; count: number; collapsed: boolean }
-  | { kind: 'flow'; key: string; flow: MobileFlowSummary; needsInput: boolean; runnable: boolean; isRunning: boolean };
+  | {
+      kind: 'flow';
+      key: string;
+      flow: MobileFlowSummary;
+      needsInput: boolean;
+      runnable: boolean;
+      avatarState: AvatarLiveState;
+    };
 
 const rowKeyExtractor = (row: FlowMasterRow) => row.key;
 
@@ -96,7 +105,6 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
 
   const rows = useMemo<FlowMasterRow[]>(() => {
     const toFlowRow = (flow: MobileFlowSummary, keyPrefix: string): FlowMasterRow => {
-      const isRunning = flow.latestRunStatus === 'running' || flow.latestRunStatus === 'preparing';
       return {
         kind: 'flow',
         key: `${keyPrefix}:flow:${flow.id}`,
@@ -105,7 +113,7 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
           (flow.inputFields?.length ?? 0) > 0 || (flow.inputPresets?.length ?? 0) > 0 || flow.cachedHasInputs,
         ),
         runnable: canRunFlow(effectiveAcl, flow.id),
-        isRunning,
+        avatarState: resolveFlowEntityStatus(flow),
       };
     };
 
@@ -229,7 +237,7 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
         );
       }
 
-      const { flow, needsInput, runnable, isRunning } = item;
+      const { flow, needsInput, runnable, avatarState } = item;
       const selected = activeFlowId === flow.id;
       const stepCount = flow.steps && flow.steps.length > 0 ? flow.steps.length : (flow.cachedStepCount ?? 0);
 
@@ -251,7 +259,7 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
           ]}
         >
           <View style={[styles.activeDot, { backgroundColor: selected ? theme.colors.accent : 'transparent' }]} />
-          <MobileFlowAvatar flow={flow} size={32} state={isRunning ? 'working' : 'idle'} />
+          <MobileFlowAvatar flow={flow} size={32} state={avatarState} />
           <View style={styles.rowBody}>
             <Text
               style={[styles.rowTitle, { color: theme.colors.text, fontWeight: selected ? '600' : '500' }]}

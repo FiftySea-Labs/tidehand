@@ -1,4 +1,4 @@
-import { isValidRunStatus } from '@tidehand/remote-protocol';
+import { isTerminalRunStatus, isValidRunStatus } from '@tidehand/remote-protocol';
 import { createEffect, createMemo, createSignal, onCleanup, type Accessor } from 'solid-js';
 import type { FlowStepExecutionState } from '../../../../shared/flow-graph';
 import type { Run } from '../../../../shared/host';
@@ -121,6 +121,10 @@ function parseOverlayStep(payload: Record<string, unknown>, seq?: number): RunSt
 
 export function mergeRemoteRunOverlay(item: Run, overlay: RemoteRunDeltaOverlay | undefined): Run {
   if (!overlay) return item;
+  const itemTerminal = isTerminalRunStatus(item.status);
+  // Never regress an authoritative terminal run status back to an active status from a stale overlay.
+  const overlayStatus =
+    !itemTerminal && overlay.status && isValidRunStatus(overlay.status) ? overlay.status : undefined;
   const mergedText = mergeStreamText(item.text, overlay.text);
   const mergedReasoning = mergeStreamText(item.reasoning, overlay.reasoning);
   const mergedSteps = mergeSteps(item.steps, overlay.steps);
@@ -129,7 +133,7 @@ export function mergeRemoteRunOverlay(item: Run, overlay: RemoteRunDeltaOverlay 
   const mergedResult = overlay.stepResults ? { ...(item.result ?? {}), stepResults: overlay.stepResults } : item.result;
   return {
     ...item,
-    ...(overlay.status && isValidRunStatus(overlay.status) ? { status: overlay.status } : {}),
+    ...(overlayStatus ? { status: overlayStatus } : {}),
     text: mergedText ?? '',
     ...(mergedReasoning ? { reasoning: mergedReasoning } : {}),
     ...(mergedSteps ? { steps: mergedSteps } : {}),
@@ -137,6 +141,27 @@ export function mergeRemoteRunOverlay(item: Run, overlay: RemoteRunDeltaOverlay 
     ...(mergedSteered ? { steeredInputs: mergedSteered } : {}),
     ...(mergedResult ? { result: mergedResult } : {}),
   };
+}
+
+/**
+ * Applies an incoming `run.status` delta while ignoring late out-of-order non-terminal
+ * transitions once a run overlay or authoritative record has already settled.
+ */
+export function applyStatusOverlay(
+  current: Record<string, RemoteRunDeltaOverlay>,
+  runId: string,
+  candidate: unknown,
+  authoritativeStatus?: Run['status'],
+): Record<string, RemoteRunDeltaOverlay> {
+  if (!isValidRunStatus(candidate)) return current;
+  if (authoritativeStatus && isTerminalRunStatus(authoritativeStatus) && !isTerminalRunStatus(candidate)) {
+    return current;
+  }
+  const cur = current[runId];
+  if (cur && (cur.settledAt !== undefined || isTerminalRunStatus(cur.status)) && !isTerminalRunStatus(candidate)) {
+    return current;
+  }
+  return { ...current, [runId]: { ...(cur ?? {}), status: candidate } };
 }
 
 /**
@@ -163,8 +188,8 @@ export function applySettledOverlay(
 }
 
 /**
- * Drops settled overlays once the authoritative `runs` list reflects a terminal status
- * for that run or once the safety grace window has elapsed.
+ * Drops any overlay whose authoritative `runs` entry has already reached a terminal status
+ * (even when `run.settled` was missed during reconnect), or once a settled overlay's grace window expires.
  */
 export function pruneSettledOverlays(
   current: Record<string, RemoteRunDeltaOverlay>,
@@ -176,14 +201,14 @@ export function pruneSettledOverlays(
   const next: Record<string, RemoteRunDeltaOverlay> = {};
   const byId = new Map(runs.map((run) => [run.id, run]));
   for (const [runId, overlay] of Object.entries(current)) {
-    if (overlay.settledAt !== undefined) {
-      const authoritative = byId.get(runId);
-      const authoritativeTerminal = Boolean(authoritative && !activeRunStatuses.has(authoritative.status));
-      const expired = nowMs - overlay.settledAt >= graceMs;
-      if (authoritativeTerminal || expired) {
-        changed = true;
-        continue;
-      }
+    const authoritative = byId.get(runId);
+    if (authoritative && isTerminalRunStatus(authoritative.status)) {
+      changed = true;
+      continue;
+    }
+    if (overlay.settledAt !== undefined && nowMs - overlay.settledAt >= graceMs) {
+      changed = true;
+      continue;
     }
     next[runId] = overlay;
   }
@@ -282,7 +307,7 @@ export function createRemoteTopicRunOverlay(params: {
     if (!runId || !payload) return;
     if (rt.type === 'run.settled') {
       const authoritative = params.runs?.().find((run) => run.id === runId);
-      if (authoritative && !activeRunStatuses.has(authoritative.status)) {
+      if (authoritative && isTerminalRunStatus(authoritative.status)) {
         clearSettledTimer(runId);
         setRemoteLiveByRun((prev) => {
           if (!prev[runId]) return prev;
@@ -375,11 +400,8 @@ export function createRemoteTopicRunOverlay(params: {
     }
     if (rt.type === 'run.status') {
       const candidate = payload.runStatus ?? payload.status;
-      if (!isValidRunStatus(candidate)) return;
-      setRemoteLiveByRun((prev) => {
-        const cur = prev[runId] ?? {};
-        return { ...prev, [runId]: { ...cur, status: candidate } };
-      });
+      const authoritative = params.runs?.().find((run) => run.id === runId);
+      setRemoteLiveByRun((prev) => applyStatusOverlay(prev, runId, candidate, authoritative?.status));
     }
   });
   onCleanup(() => unsubRemoteRunStream?.());

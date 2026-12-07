@@ -499,12 +499,15 @@ export function openWorkspace(
         if (value instanceof Promise) throw new HostError('ASYNC_TRANSACTION');
         db.exec(nested ? `RELEASE ${key}` : 'COMMIT');
       } catch (error) {
-        if (nested) db.exec(`ROLLBACK TO ${key}; RELEASE ${key}`);
-        else db.exec('ROLLBACK');
-        pendingChange = hadChange;
-        pendingNotification = hadNotification;
-        pendingScopes = hadScopes;
-        pendingAfterCommit.length = hadAfterCommitLen;
+        try {
+          if (nested) db.exec(`ROLLBACK TO ${key}; RELEASE ${key}`);
+          else db.exec('ROLLBACK');
+        } finally {
+          pendingChange = hadChange;
+          pendingNotification = hadNotification;
+          pendingScopes = hadScopes;
+          pendingAfterCommit.length = hadAfterCommitLen;
+        }
         throw error;
       } finally {
         transactionDepth--;

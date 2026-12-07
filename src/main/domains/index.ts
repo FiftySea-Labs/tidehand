@@ -508,6 +508,40 @@ export function createDomains(
     ...(options.now ? { now: options.now } : {}),
   });
   skillLearningSuggestionsRef = skillLearningSuggestions;
+  const resolveRunContextMentions = async (
+    run: Run,
+    rawText: string,
+    contextRefs?: readonly import('@tidehand/composer-kit').StructuredContextRef[],
+  ): Promise<string | undefined> => {
+    if (
+      run.request.executor.kind !== 'bot' ||
+      (run.request.trigger !== 'bot_message' && run.request.trigger !== 'group_message')
+    ) {
+      return undefined;
+    }
+    if (!rawText.trim() && (!contextRefs || contextRefs.length === 0)) {
+      return undefined;
+    }
+    const alreadyBoundSkillIds = resolveInlineSkillIdsForRun(store, run, aclStore);
+    const principalId =
+      typeof run.request.origin?.principalId === 'string' ? run.request.origin.principalId : undefined;
+    const principalPolicy = resolveEffectiveRunPolicy(aclStore, run);
+    const nonOwnerRun = isNonOwnerRun(run, principalPolicy);
+    const nonOwnerChannelDm = isNonOwnerChannelDm(run);
+    const block = await composerMentions.resolveContextMentions({
+      botId: run.request.executor.id,
+      groupChatId: run.request.target.groupChatId,
+      isGroupChat: run.request.trigger === 'group_message',
+      rawText,
+      contextRefs,
+      principalId,
+      nonOwnerRun,
+      nonOwnerChannelDm,
+      isExternalGroupChannel: isExternalGroupChannel(run),
+      alreadyBoundSkillIds,
+    });
+    return block || undefined;
+  };
   return {
     handlers: {
       ...bots.handlers,
@@ -589,6 +623,9 @@ export function createDomains(
     ensureSession: bots.ensureSession,
     submitChannelMessage: bots.submitChannelMessage,
     appendSteeredMessage: bots.appendSteeredMessage,
+    resolveSteerContext(run, text) {
+      return resolveRunContextMentions(run, text);
+    },
     startFlowWithOrigin: flows.start,
     startComputerUseIfEnabled: computer.startIfEnabled,
     async close() {
@@ -653,34 +690,11 @@ export function createDomains(
       if (run.request.trigger === 'memory_curation') return curation.prepare(run);
       if (run.request.trigger === 'flow_retrospective') return flowRetrospective.prepare(run);
       if (run.request.trigger === 'follow_up') followUps.check(run);
-      let referencedContextBlock: string | undefined;
-      if (
-        run.request.executor.kind === 'bot' &&
-        (run.request.trigger === 'bot_message' || run.request.trigger === 'group_message')
-      ) {
-        const rawUserText = typeof run.request.input?.text === 'string' ? run.request.input.text : '';
-        const rawContextRefs = Array.isArray(run.request.input?.contextRefs)
-          ? (run.request.input.contextRefs as import('@tidehand/composer-kit').StructuredContextRef[])
-          : undefined;
-        const alreadyBoundSkillIds = resolveInlineSkillIdsForRun(store, run, aclStore);
-        const principalId =
-          typeof run.request.origin?.principalId === 'string' ? run.request.origin.principalId : undefined;
-        const principalPolicy = resolveEffectiveRunPolicy(aclStore, run);
-        const nonOwnerRun = isNonOwnerRun(run, principalPolicy);
-        const nonOwnerChannelDm = isNonOwnerChannelDm(run);
-        referencedContextBlock = await composerMentions.resolveContextMentions({
-          botId: run.request.executor.id,
-          groupChatId: run.request.target.groupChatId,
-          isGroupChat: run.request.trigger === 'group_message',
-          rawText: rawUserText,
-          contextRefs: rawContextRefs,
-          principalId,
-          nonOwnerRun,
-          nonOwnerChannelDm,
-          isExternalGroupChannel: isExternalGroupChannel(run),
-          alreadyBoundSkillIds,
-        });
-      }
+      const rawUserText = typeof run.request.input?.text === 'string' ? run.request.input.text : '';
+      const rawContextRefs = Array.isArray(run.request.input?.contextRefs)
+        ? (run.request.input.contextRefs as import('@tidehand/composer-kit').StructuredContextRef[])
+        : undefined;
+      const referencedContextBlock = await resolveRunContextMentions(run, rawUserText, rawContextRefs);
       const prepared =
         run.request.trigger === 'group_message'
           ? groupChats.prepare(run, referencedContextBlock ? { referencedContextBlock } : undefined)

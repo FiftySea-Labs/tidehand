@@ -1,4 +1,5 @@
 import {
+  isTerminalRunStatus,
   isValidRunStatus,
   MAX_TOPICS_PER_DEVICE,
   RemoteProtocolError,
@@ -7,6 +8,8 @@ import {
   type RemoteTopic,
 } from '@tidehand/remote-protocol';
 import type { Data, Item, Run, Store } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
+import { createLogger } from '../diagnostics/logger';
 import {
   canAccessGroupSession,
   canAccessSession,
@@ -33,12 +36,16 @@ const SESSIONS_COALESCE_MS = 150;
 const FLOWS_COALESCE_MS = 250;
 const INBOX_COALESCE_MS = 150;
 
+const eventBusLog = createLogger('remote:event-bus');
+
 export type RemoteEventSink = (message: Extract<RemoteMessage, { kind: 'topic.event' }>) => void;
 
 export interface RemoteEventBusOptions {
   store?: Store;
   aclStore?: RemoteAclStore;
   getDevicePrincipal?: (deviceId: string) => string;
+  /** Optional predicate identifying terminal `run:*` topics eligible for cap eviction. */
+  isTopicTerminal?: (topic: RemoteTopic) => boolean;
 }
 
 interface PendingDelta {
@@ -183,16 +190,43 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
     return [...state.topics];
   }
 
+  function isRunTopicTerminal(topic: RemoteTopic): boolean {
+    if (!topic.startsWith('run:')) return false;
+    if (options?.isTopicTerminal) return options.isTopicTerminal(topic);
+    if (!options?.store) return false;
+    const run = options.store.get<Run>(STORE_TABLES.runs, topic.slice(4));
+    return !run || isTerminalRunStatus(run.status);
+  }
+
   /**
    * Best-effort host-side implicit subscription (e.g. auto-subscribing `run:<runId>`
-   * after `conversations.send`). Never throws if the device is already at its cap.
+   * after `conversations.send`). When at cap, evicts the oldest terminal `run:*` topic
+   * before dropping the subscription with a warning.
    */
   function subscribeIfRoom(deviceId: string, topics: readonly RemoteTopic[]): RemoteTopic[] {
     const state = devices.get(deviceId);
     if (!state) return [];
     for (const topic of topics) {
       if (state.topics.has(topic)) continue;
-      if (state.topics.size >= MAX_TOPICS_PER_DEVICE) break;
+      if (state.topics.size >= MAX_TOPICS_PER_DEVICE) {
+        let evicted: RemoteTopic | undefined;
+        for (const existing of state.topics) {
+          if (existing.startsWith('run:') && isRunTopicTerminal(existing)) {
+            evicted = existing;
+            break;
+          }
+        }
+        if (evicted) {
+          unsubscribe(deviceId, [evicted]);
+        } else {
+          eventBusLog.warn('Skipping implicit topic subscription: device reached cap with active topics', {
+            deviceId,
+            topic,
+            maxTopics: MAX_TOPICS_PER_DEVICE,
+          });
+          break;
+        }
+      }
       state.topics.add(topic);
     }
     return [...state.topics];

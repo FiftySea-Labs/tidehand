@@ -7,6 +7,7 @@ import {
   formatDuration,
   formatRunStatusLabel,
   formatTriggerLabel,
+  resolveFlowEntityStatus,
   resolveLatestFlowStepResults,
   STEP_KIND_CHOICES,
   stepKindLabel,
@@ -119,5 +120,19 @@ describe('flow-detail-helpers', () => {
     assert.ok(formatTriggerLabel('manual', 'en').length > 0);
     assert.ok(stepKindLabel('condition', 'en').length > 0);
     assert.ok(stepKindLabel('flow_call', 'zh-CN').length > 0);
+  });
+
+  it('resolves flow entity live status consistently including waiting_approval and waiting_input', () => {
+    assert.equal(resolveFlowEntityStatus({ latestRunStatus: 'waiting_approval' }), 'waiting');
+    assert.equal(resolveFlowEntityStatus({ latestRunStatus: 'waiting_input' }), 'waiting');
+    assert.equal(resolveFlowEntityStatus({ latestRunStatus: 'running' }), 'working');
+    assert.equal(resolveFlowEntityStatus({ latestRunStatus: 'preparing' }), 'working');
+    assert.equal(resolveFlowEntityStatus({ latestRunStatus: 'dispatching' }), 'working');
+    assert.equal(resolveFlowEntityStatus({ latestRunStatus: 'queued' }), 'working');
+    assert.equal(resolveFlowEntityStatus({ latestRunStatus: 'succeeded' }, true), 'working');
+    assert.equal(resolveFlowEntityStatus({ latestRunStatus: 'succeeded' }), 'idle');
+    assert.equal(resolveFlowEntityStatus({ latestRunStatus: 'failed' }), 'idle');
+    assert.equal(resolveFlowEntityStatus({ paused: true, latestRunStatus: 'waiting_approval' }), 'offline');
+    assert.equal(resolveFlowEntityStatus({ archived: true, latestRunStatus: 'running' }), 'offline');
   });
 });

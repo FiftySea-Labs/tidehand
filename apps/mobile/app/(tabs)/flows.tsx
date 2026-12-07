@@ -26,6 +26,7 @@ import { useAdaptiveLayout } from '../../src/components/ResponsiveLayout';
 import { FlowRowActionSheet } from '../../src/components/RosterManagementModals';
 import { TabletEmptyDetailStage } from '../../src/components/TabletEmptyDetailStage';
 import { useRemoteActions } from '../../src/context/RemoteAppContext';
+import { resolveFlowEntityStatus } from '../../src/features/flows/flow-detail-helpers';
 import type { MobileFlowSummary } from '../../src/features/flows/flowStore';
 import { useRosterPrefsStore } from '../../src/features/groups/rosterPrefsStore';
 import { hasActiveModalKeyScope } from '../../src/features/keyboard/keyCommands';
@@ -75,6 +76,7 @@ const FlowListRow = React.memo(function FlowListRow(props: {
   const { theme } = useMobileTheme();
   const { flow, needsInput, runnable, isRunning, metaSummary, isFirst, isLast, language, onOpen, onRun, onLongPress } =
     props;
+  const avatarState = resolveFlowEntityStatus(flow, isRunning);
 
   return (
     <Pressable
@@ -99,12 +101,7 @@ const FlowListRow = React.memo(function FlowListRow(props: {
         },
       ]}
     >
-      <MobileFlowAvatar
-        flow={flow}
-        size={40}
-        state={flow.paused ? 'offline' : isRunning ? 'working' : 'idle'}
-        cutoutColor={theme.colors.surface}
-      />
+      <MobileFlowAvatar flow={flow} size={40} state={avatarState} cutoutColor={theme.colors.surface} />
 
       <View style={{ flex: 1, gap: 3 }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
