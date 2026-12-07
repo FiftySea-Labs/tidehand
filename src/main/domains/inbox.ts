@@ -24,6 +24,7 @@ import { createLogger } from '../diagnostics/logger';
 import { OWNER_PRINCIPAL_ID } from '../remote/acl';
 import { queryInboxTriageRecords } from '../storage/indexed-queries';
 import { BUILTIN_INBOX_SOURCES, collectResolvedHistory, collectUnreadConversations } from './inbox-sources';
+import { triageDocId } from '../../shared/inbox-triage-state';
 import {
   INBOX_MAX_UNDO_ENTRIES,
   INBOX_TRIAGE_RETENTION_MS,
@@ -73,10 +74,6 @@ function resolvePrincipalId(input: Data | undefined): string {
       : undefined;
   const raw = typeof origin?.principalId === 'string' ? origin.principalId.trim() : '';
   return raw || OWNER_PRINCIPAL_ID;
-}
-
-function triageDocId(principalId: string, itemId: string): string {
-  return `${principalId}:${itemId}`;
 }
 
 export interface CreateUnifiedInboxOptions {
@@ -388,7 +385,69 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
     const skillSugTargets: UnifiedInboxItem[] = [];
 
     for (const itemId of itemIds) {
-      const live = liveMap.get(itemId);
+      let live = liveMap.get(itemId);
+      // Fallback: allow dismissing a failed BOT session error card even if the run was
+      // excluded from active inbox feeds (e.g. archived session or non-chat trigger),
+      // so closing the inline error card always persists across switches and restarts.
+      if (!live && itemId.startsWith('failed_bot_turn:')) {
+        const targetSessionId = itemId.slice('failed_bot_turn:'.length).trim();
+        if (targetSessionId) {
+          let latestSessionRun: Run | undefined;
+          for (const run of store.list<Run>(STORE_TABLES.runs)) {
+            if (run.request.executor.kind !== 'bot' || run.request.target.sessionId !== targetSessionId) continue;
+            if (
+              !latestSessionRun ||
+              run.createdAt > latestSessionRun.createdAt ||
+              (run.createdAt === latestSessionRun.createdAt && run.id > latestSessionRun.id)
+            ) {
+              latestSessionRun = run;
+            }
+          }
+          if (
+            latestSessionRun &&
+            (latestSessionRun.status === 'failed' ||
+              latestSessionRun.status === 'interrupted' ||
+              latestSessionRun.status === 'partial')
+          ) {
+            const botId = latestSessionRun.request.executor.id;
+            const at =
+              typeof latestSessionRun.endedAt === 'number' ? latestSessionRun.endedAt : latestSessionRun.createdAt;
+            const summary =
+              latestSessionRun.errorDetail?.protocolMessage ||
+              latestSessionRun.errorDetail?.reason ||
+              latestSessionRun.error ||
+              `Run ${latestSessionRun.status}`;
+            live = {
+              id: itemId,
+              kind: 'failed_bot_turn',
+              group: 'fix',
+              ref: targetSessionId,
+              createdAt: latestSessionRun.createdAt,
+              updatedAt: at,
+              fingerprint: `run:${latestSessionRun.id}:${latestSessionRun.status}`,
+              availability: 'all',
+              blocking: false,
+              batchActions: ['dismiss'],
+              entity: {
+                kind: 'bot',
+                id: botId,
+                name: ctx.botNames.get(botId) ?? botId,
+                sessionId: targetSessionId,
+                runId: latestSessionRun.id,
+              },
+              title: summary,
+              summary,
+              payload: {
+                runId: latestSessionRun.id,
+                botId,
+                sessionId: targetSessionId,
+                status: latestSessionRun.status,
+                error: latestSessionRun.error,
+              },
+            };
+          }
+        }
+      }
       // Blocking `decide` items cannot be silently dismissed — except `switch_offer` which users can explicitly decline.
       if (!live || (live.group === 'decide' && live.kind !== 'switch_offer')) {
         skippedIds.push(itemId);

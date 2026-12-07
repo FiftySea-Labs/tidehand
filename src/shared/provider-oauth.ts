@@ -78,7 +78,7 @@ export const providerOAuthDescriptors: Readonly<Record<string, ProviderOAuthDesc
     modelsDiscoveryUrl: 'https://api.minimax.io/anthropic/v1/models',
     subscriptionBaseUrl: 'https://api.minimax.io/anthropic',
     subscriptionProtocol: 'anthropic-messages',
-    allowedAuthHosts: ['api.minimax.io', 'minimax.io', 'platform.minimax.io'],
+    allowedAuthHosts: ['api.minimax.io', 'minimax.io', 'platform.minimax.io', 'account.minimax.io'],
     labelKey: 'presets.oauth.minimaxGlobal',
   },
   'minimax-cn': {
@@ -92,7 +92,7 @@ export const providerOAuthDescriptors: Readonly<Record<string, ProviderOAuthDesc
     modelsDiscoveryUrl: 'https://api.minimaxi.com/anthropic/v1/models',
     subscriptionBaseUrl: 'https://api.minimaxi.com/anthropic',
     subscriptionProtocol: 'anthropic-messages',
-    allowedAuthHosts: ['api.minimaxi.com', 'minimaxi.com', 'platform.minimaxi.com'],
+    allowedAuthHosts: ['api.minimaxi.com', 'minimaxi.com', 'platform.minimaxi.com', 'account.minimaxi.com'],
     labelKey: 'presets.oauth.minimaxCn',
   },
   'moonshot-kimi-code': {
@@ -126,6 +126,15 @@ export const providerOAuthDescriptors: Readonly<Record<string, ProviderOAuthDesc
 
 export function providerOAuthDescriptor(presetId?: string): ProviderOAuthDescriptor | undefined {
   return presetId ? providerOAuthDescriptors[presetId] : undefined;
+}
+
+export function isMiniMaxOAuthDescriptor(descriptor: ProviderOAuthDescriptor): boolean {
+  if (descriptor.flow !== 'device-code') return false;
+  if (descriptor.presetId === 'minimax-cn' || descriptor.presetId === 'minimax-global') return true;
+  return ['https://api.minimax.io', 'https://api.minimaxi.com'].some(
+    (host) =>
+      descriptor.deviceAuthorizationUrl === `${host}/oauth/code` && descriptor.tokenUrl === `${host}/oauth/token`,
+  );
 }
 
 export const oauthAllowedHosts = new Set<string>([

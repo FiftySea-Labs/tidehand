@@ -14,7 +14,7 @@ export const piRpcArguments = [
 ];
 
 export type ManagedLayoutVerification = 'codex_bundle' | 'single_binary_hash' | 'binary_hash_and_assets_dir';
-export type RuntimeWireProtocol = 'codex_app_server' | 'acp' | 'pi_rpc';
+export type RuntimeWireProtocol = 'codex_app_server' | 'claude_cli' | 'acp' | 'pi_rpc';
 
 export type ManagedRuntimeProbeSpec = {
   kind: ManagedRuntime;
@@ -45,6 +45,25 @@ export const MANAGED_RUNTIME_PROBE_SPECS: Readonly<Record<ManagedRuntime, Manage
     buildProbeEnv: (profileDir) => ({ CODEX_HOME: profileDir }),
     buildProbeArgs: () => ['app-server'],
     matchManagedVersion: (trimmed, parsed, expected) => trimmed === 'codex-cli ' + expected || parsed === expected,
+  },
+  claude: {
+    kind: 'claude',
+    minSupportedVersion: '2.0.0',
+    versionTimeoutMs: 12_000,
+    versionPattern: /(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/u,
+    layoutVerification: 'single_binary_hash',
+    protocolFraming: 'jsonrpc',
+    wireProtocol: 'claude_cli',
+    binaryNames: ['claude'],
+    extraSearchDirs: (home) => [join(home, '.claude', 'local'), join(home, '.local', 'bin')],
+    buildProbeEnv: (profileDir) => ({
+      CLAUDE_CONFIG_DIR: profileDir,
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+      DISABLE_AUTOUPDATER: '1',
+    }),
+    buildProbeArgs: () => ['auth', 'status', '--json'],
+    matchManagedVersion: (trimmed, parsed, expected) =>
+      trimmed === expected || trimmed.startsWith(expected + ' ') || parsed === expected,
   },
   pi: {
     kind: 'pi',
@@ -99,6 +118,7 @@ export const MANAGED_RUNTIME_PROBE_SPECS: Readonly<Record<ManagedRuntime, Manage
 
 export const MIN_SUPPORTED_RUNTIME_VERSIONS: Readonly<Record<ManagedRuntime, string>> = {
   codex: MANAGED_RUNTIME_PROBE_SPECS.codex.minSupportedVersion,
+  claude: MANAGED_RUNTIME_PROBE_SPECS.claude.minSupportedVersion,
   pi: MANAGED_RUNTIME_PROBE_SPECS.pi.minSupportedVersion,
   antigravity: MANAGED_RUNTIME_PROBE_SPECS.antigravity.minSupportedVersion,
   opencode: MANAGED_RUNTIME_PROBE_SPECS.opencode.minSupportedVersion,

@@ -167,6 +167,33 @@ export async function probeRuntime(
       detectedVersion = parsedVersion;
     }
     signal.throwIfAborted();
+    if (spec.wireProtocol === 'claude_cli') {
+      // Verify the binary responds cleanly to `auth status --json` in an isolated config dir
+      // without touching user credentials or requiring network access.
+      try {
+        const { stdout: statusOut } = await execute(executable, spec.buildProbeArgs(profile), {
+          cwd,
+          env,
+          signal,
+          timeout: spec.versionTimeoutMs,
+        });
+        JSON.parse(statusOut.trim() || '{}');
+      } catch (err) {
+        signal.throwIfAborted();
+        const rawOut =
+          err && typeof err === 'object' && 'stdout' in err && typeof (err as { stdout?: unknown }).stdout === 'string'
+            ? (err as { stdout: string }).stdout.trim()
+            : '';
+        try {
+          if (rawOut) JSON.parse(rawOut);
+          else throw err;
+        } catch {
+          throw new HostError('MODEL_RUNTIME_INCOMPATIBLE');
+        }
+      }
+      signal.throwIfAborted();
+      return;
+    }
     const args = spec.buildProbeArgs(profile);
     const client = new ProtocolClient(processes.start(executable, args, cwd, env), spec.protocolFraming);
     const abort = () => client.close();

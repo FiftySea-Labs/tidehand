@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readdir, rename, rm, statfs } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, rename, rm, statfs } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -129,6 +129,9 @@ export async function installRuntime(
     progress({ phase: 'verifying' });
     await unpackRuntime(archive, unpacked, asset, signal);
     const stagedEntry = join(unpacked, asset.entry);
+    if (process.platform !== 'win32') {
+      await chmod(stagedEntry, 0o755);
+    }
     const effectiveAsset = await ensureAdHocSignatureIfNeeded(stagedEntry, asset, signal);
     await verify(stagedEntry, effectiveAsset);
     signal.throwIfAborted();

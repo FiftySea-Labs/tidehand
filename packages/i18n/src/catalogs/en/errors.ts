@@ -86,6 +86,8 @@ export const enErrors = defineMessages('errors', {
   'errors.host.MODEL_RATE_LIMITED': 'This source hit a rate limit. Retry later or switch to another source.',
   'errors.host.MODEL_OPENCODE_FREE_LIMIT':
     'OpenCode Zen free usage limit reached. Wait for reset, add an OpenCode API key in Models & Providers, or switch to another provider.',
+  'errors.host.MODEL_OPENCODE_FREE_LIMIT_RETRY':
+    'OpenCode Zen free usage limit reached (resets in about {retryAfter}). Wait for reset, add an OpenCode API key in Models & Providers, or switch to another provider.',
   'errors.host.MODEL_OPENCODE_REGION_UNAVAILABLE':
     'This OpenCode free model is not available in your region. Choose another model or provider.',
   'errors.host.MODEL_ROUTE_WINDOW_CYCLE': 'The time rules form a loop or exceed eight levels.',

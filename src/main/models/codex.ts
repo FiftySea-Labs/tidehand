@@ -465,7 +465,7 @@ export function createCodex(
               });
           const thread = record(opened.thread);
           const rawThreadId = str(thread.id);
-          assertCodexThreadPermissions(opened, execProfile);
+          assertCodexThreadPermissions(opened, execProfile, cwd);
           if (!rawThreadId || (input.sessionMode === 'new_ephemeral' && thread.ephemeral !== true)) {
             throw new HostError('MODEL_SESSION_ISOLATION_UNVERIFIED');
           }

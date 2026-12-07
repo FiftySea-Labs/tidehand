@@ -44,6 +44,16 @@ export const darwinArm64Assets: Readonly<Record<ManagedRuntime, RuntimeAsset>> =
     },
     team: '2DC432GLL2',
   },
+  claude: {
+    version: '2.1.263',
+    url: 'https://registry.npmjs.org/@anthropic-ai/claude-agent-sdk-darwin-arm64/-/claude-agent-sdk-darwin-arm64-0.3.263.tgz',
+    downloadBytes: 87_267_293,
+    expandedLimit: 500_000_000,
+    sha256: 'd4abc03ae93e556996dbcefe32b01016dc2f9ae96fec2262f48d30177ce3fce4',
+    roots: ['package'],
+    entry: 'package/claude',
+    executables: { 'package/claude': 'ef5d2909c8af49f31ab6d5487e90316777bc2fac170adfe8160716caa8aaf4f9' },
+  },
   pi: {
     version: '1.6.1',
     url: 'https://github.com/earendil-works/pi/releases/download/v1.6.1/pi-darwin-arm64.tar.gz',
@@ -95,6 +105,16 @@ export const darwinX64Assets: Readonly<Record<ManagedRuntime, RuntimeAsset>> = {
     },
     team: '2DC432GLL2',
   },
+  claude: {
+    version: '2.1.263',
+    url: 'https://registry.npmjs.org/@anthropic-ai/claude-agent-sdk-darwin-x64/-/claude-agent-sdk-darwin-x64-0.3.263.tgz',
+    downloadBytes: 91_268_007,
+    expandedLimit: 520_000_000,
+    sha256: '4dfca0f909e135d737d33c58449830205f6e23a80a1451e393cd8984e714dea7',
+    roots: ['package'],
+    entry: 'package/claude',
+    executables: { 'package/claude': 'a94a8b229fa85c3a316c6b4a35e0aa22bec1aabbd3d1422826ce1d10ddc88751' },
+  },
   pi: {
     version: '1.6.1',
     url: 'https://github.com/earendil-works/pi/releases/download/v1.6.1/pi-darwin-x64.tar.gz',
@@ -134,6 +154,7 @@ export const darwinX64Assets: Readonly<Record<ManagedRuntime, RuntimeAsset>> = {
 // that it remains compatible with the new app's protocol and safety checks.
 export const darwinArm64Fallbacks: Readonly<Record<ManagedRuntime, readonly RuntimeAsset[]>> = {
   codex: [],
+  claude: [],
   pi: [],
   antigravity: [],
   opencode: [],
@@ -141,6 +162,7 @@ export const darwinArm64Fallbacks: Readonly<Record<ManagedRuntime, readonly Runt
 
 export const darwinX64Fallbacks: Readonly<Record<ManagedRuntime, readonly RuntimeAsset[]>> = {
   codex: [],
+  claude: [],
   pi: [],
   antigravity: [],
   opencode: [],

@@ -21,6 +21,8 @@ import type { WorkspaceStore } from '../storage/sqlite';
 import { queryQueuedRuns } from '../storage/indexed-queries';
 import { buildErrorRef, extractErrorDiagnostic } from '../diagnostics/error-ref';
 import { createLogger, withLogContext } from '../diagnostics/logger';
+import { isFailedRunDismissed } from '../../shared/inbox-triage-state';
+import { OWNER_PRINCIPAL_ID } from '../remote/acl';
 import { redactText } from '../diagnostics/redact';
 import { formatToolStepErrorDetail } from '../../shared/tool-errors';
 import { consumeRunMcpAuthRequired } from '../policy/run-guardrails';
@@ -1227,6 +1229,19 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         typeof input?.limit === 'number' && Number.isFinite(input.limit)
           ? Math.max(1, Math.min(300, Math.floor(input.limit)))
           : 300;
+      const origin =
+        input?.origin && typeof input.origin === 'object' && !Array.isArray(input.origin)
+          ? (input.origin as Data)
+          : undefined;
+      const principalId =
+        typeof origin?.principalId === 'string' && origin.principalId.trim()
+          ? origin.principalId.trim()
+          : OWNER_PRINCIPAL_ID;
+      const nowMs = now();
+      const decorateRun = (run: Run): Run => {
+        const clean = publicRun(run);
+        return isFailedRunDismissed(store, principalId, clean, nowMs) ? { ...clean, errorDismissed: true } : clean;
+      };
       const db = (store as WorkspaceStore & { db?: import('node:sqlite').DatabaseSync }).db;
       if (db) {
         const conds = ["scope = 'runs'"];
@@ -1266,7 +1281,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
           .all(...params) as Array<{ body: string }>;
         return rows.map((row) => {
           const parsed = JSON.parse(row.body) as Run;
-          return publicRun(liveRuns.get(parsed.id)?.run ?? parsed);
+          return decorateRun(liveRuns.get(parsed.id)?.run ?? parsed);
         });
       }
       return store
@@ -1287,7 +1302,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         })
         .sort((a, b) => b.createdAt - a.createdAt)
         .slice(0, requestedLimit)
-        .map(publicRun);
+        .map(decorateRun);
     },
     'runs.get': (input) => publicRun(get(runId(input))!),
     'runs.events': (input) => {

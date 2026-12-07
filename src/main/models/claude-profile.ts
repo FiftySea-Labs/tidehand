@@ -131,16 +131,18 @@ export function claudeProfiles(root: string, localHome?: string) {
     connection: Connection,
     binary: string,
     signal: AbortSignal,
+    options?: { onAuthUrl?: (url: string) => void },
   ): Promise<{ ok: boolean; authUrl?: string; reason?: string }> {
     const configDir = await prepare(connection);
     const proxyEnv = await buildModelProxyEnv({ targetUrl: 'https://claude.ai' });
     const child = processes.start(
       binary,
-      ['auth', 'login'],
+      ['auth', 'login', '--claudeai'],
       configDir,
       processEnv(configDir, binary, {
         ...proxyEnv,
         CLAUDE_CONFIG_DIR: configDir,
+        DISABLE_AUTOUPDATER: '1',
       }),
     );
     let authUrl: string | undefined;
@@ -152,7 +154,10 @@ export function claudeProfiles(root: string, localHome?: string) {
       const code = await new Promise<number | null>((resolve, reject) => {
         const scan = (chunk: Buffer | string) => {
           const match = String(chunk).match(/https:\/\/(?:claude\.ai|console\.anthropic\.com)\/[^\s"'<>]+/u);
-          if (match) authUrl ??= match[0];
+          if (match && !authUrl) {
+            authUrl = match[0];
+            options?.onAuthUrl?.(authUrl);
+          }
         };
         child.stdout?.on('data', scan);
         child.stderr?.on('data', scan);

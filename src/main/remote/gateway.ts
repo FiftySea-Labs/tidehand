@@ -336,9 +336,13 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
     }
 
     let effectiveInput: Data = sanitizedInput;
-    if (action === 'runs.list' && typeof sanitizedInput.limit !== 'number') {
-      // Bound default remote `runs.list` payloads so historical runs never exhaust the relay frame budget.
-      effectiveInput = { ...sanitizedInput, limit: 60 };
+    if (action === 'runs.list') {
+      // Bound default remote `runs.list` payloads and attach caller principal for per-principal error dismissal projection.
+      effectiveInput = {
+        ...sanitizedInput,
+        ...(typeof sanitizedInput.limit !== 'number' ? { limit: 60 } : {}),
+        origin: { principalId: policy.principalId },
+      };
     }
     if (kind === 'write') {
       const check = evaluateRemoteGuardrail(deps.store, action, sanitizedInput, device);

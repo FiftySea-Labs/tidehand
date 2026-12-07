@@ -19,6 +19,7 @@ import { claudeProfiles } from './claude-profile';
 import { evaluateNativeToolDecision, trustedSshAgentEnv } from './execution-profile';
 import { completion, executablePath, processEnv, ProtocolClient, workspace, type ChildProcesses } from './process';
 import { buildModelProxyEnv } from './proxy-env';
+import type { ResolveRuntime } from './runtimes/manager';
 import { loadModelShim } from './shims/loader';
 import {
   isContextOverflowErrorMessage,
@@ -98,21 +99,54 @@ const DEFAULT_CLAUDE_MODELS: ListedModel[] = [
   },
 ];
 
-function sdkPath(override: string | undefined): string {
+function tryResolveSdkPath(override: string | undefined): string | undefined {
   if (override && (override.endsWith('.mjs') || override.endsWith('.js') || override.endsWith('.cjs'))) {
     return override;
   }
+  if (override) return undefined;
   try {
     const requirePackage = createRequire(join(process.cwd(), 'package.json'));
     return requirePackage.resolve('@anthropic-ai/claude-agent-sdk');
   } catch {
-    throw new HostError('MODEL_CLAUDE_SDK_MISSING');
+    return undefined;
   }
 }
 
-export function createClaude(processes: ChildProcesses, root?: string, localHome?: string): Runtime {
+export function createClaude(
+  processes: ChildProcesses,
+  root?: string,
+  localHome?: string,
+  resolveManaged?: ResolveRuntime,
+): Runtime {
   const profiles = claudeProfiles(root ?? join(process.cwd(), '.tidehand-claude-profiles'), localHome);
   const activeLogins = new Map<string, AbortController>();
+
+  async function resolveClaudeBinary(override?: string, signal?: AbortSignal): Promise<string> {
+    if (override && !override.endsWith('.mjs') && !override.endsWith('.js') && !override.endsWith('.cjs')) {
+      const localOverride = await profiles.detectExecutable(override);
+      if (localOverride) return localOverride;
+      if (resolveManaged) return resolveManaged(override, 'claude', signal);
+      throw new HostError('MODEL_RUNTIME_MISSING');
+    }
+    const local = await profiles.detectExecutable(undefined);
+    if (local) return local;
+    if (resolveManaged) return resolveManaged(undefined, 'claude', signal);
+    throw new HostError('MODEL_RUNTIME_MISSING');
+  }
+
+  async function resolveWorkerArgs(
+    script: string,
+    override: string | undefined,
+    signal?: AbortSignal,
+  ): Promise<string[]> {
+    const sdk = tryResolveSdkPath(override);
+    if (sdk) {
+      const binary = await resolveClaudeBinary(undefined, signal).catch(() => undefined);
+      return binary ? [script, sdk, binary] : [script, sdk];
+    }
+    const binary = await resolveClaudeBinary(override, signal);
+    return [script, '--cli', binary];
+  }
 
   async function inspectAccount(connection: Connection, credentials?: { envVars?: Record<string, string> }) {
     if (connection.authMode === 'api-key' || (!connection.authMode && connection.secretId)) {
@@ -121,8 +155,7 @@ export function createClaude(processes: ChildProcesses, root?: string, localHome
         models: DEFAULT_CLAUDE_MODELS,
       };
     }
-    const binary = await profiles.detectExecutable(connection.executable);
-    if (!binary) throw new HostError('MODEL_RUNTIME_MISSING');
+    const binary = await resolveClaudeBinary(connection.executable);
     const configDir = await profiles.prepare(connection);
     const status = await profiles.readCliStatus(binary, configDir, undefined, credentials?.envVars);
     if (!status.loggedIn) {
@@ -151,16 +184,41 @@ export function createClaude(processes: ChildProcesses, root?: string, localHome
     },
     async login(connection) {
       if (connection.authMode === 'local') throw new HostError('MODEL_LOCAL_ACCOUNT_REAUTHORIZE');
-      const binary = await profiles.detectExecutable(connection.executable);
-      if (!binary) throw new HostError('MODEL_RUNTIME_MISSING');
+      const binary = await resolveClaudeBinary(connection.executable);
       activeLogins.get(connection.id)?.abort();
       const controller = new AbortController();
       activeLogins.set(connection.id, controller);
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5 * 60_000)]);
-      void profiles.startCliLogin(processes, connection, binary, signal).finally(() => {
-        if (activeLogins.get(connection.id) === controller) activeLogins.delete(connection.id);
+      let capturedUrl: string | undefined;
+      let resolveEarly!: (outcome: { kind: 'url'; url: string } | { kind: 'exited'; ok: boolean }) => void;
+      const earlyEvent = new Promise<{ kind: 'url'; url: string } | { kind: 'exited'; ok: boolean }>((resolve) => {
+        resolveEarly = resolve;
       });
-      return { started: true, authUrl: 'https://claude.ai/login' } satisfies Data;
+      void profiles
+        .startCliLogin(processes, connection, binary, signal, {
+          onAuthUrl: (url) => {
+            capturedUrl = url;
+            resolveEarly({ kind: 'url', url });
+          },
+        })
+        .then(
+          (res) => resolveEarly({ kind: 'exited', ok: res.ok }),
+          () => resolveEarly({ kind: 'exited', ok: false }),
+        )
+        .finally(() => {
+          if (activeLogins.get(connection.id) === controller) activeLogins.delete(connection.id);
+        });
+      const raceResult = await Promise.race([
+        earlyEvent,
+        new Promise<{ kind: 'timeout' }>((resolve) => {
+          const timer = setTimeout(() => resolve({ kind: 'timeout' }), 2_500);
+          timer.unref?.();
+        }),
+      ]);
+      if (raceResult.kind === 'exited' && !raceResult.ok) {
+        throw new HostError('MODEL_AUTH_FAILED');
+      }
+      return { started: true, authUrl: capturedUrl ?? 'https://claude.ai/login' } satisfies Data;
     },
     async catalog(connection, credentials) {
       if (connection.authMode === 'local' || connection.authMode === 'subscription') {
@@ -213,10 +271,11 @@ export function createClaude(processes: ChildProcesses, root?: string, localHome
           extraEnv = { ...extraEnv, ANTHROPIC_API_KEY: input.credentials.apiKey };
         }
         const proxyEnv = await buildModelProxyEnv({ targetUrl: 'https://api.anthropic.com' });
+        const workerArgs = await resolveWorkerArgs(script, input.connection.executable, input.signal);
         const client = new ProtocolClient(
           processes.start(
             node,
-            [script, sdkPath(input.connection.executable)],
+            workerArgs,
             join(dir, 'work'),
             processEnv(dir, node, { ...proxyEnv, ...(input.credentials.envVars ?? {}), ...extraEnv }),
           ),
@@ -505,10 +564,11 @@ export function createClaude(processes: ChildProcesses, root?: string, localHome
           extraEnv = { ...extraEnv, ANTHROPIC_API_KEY: input.credentials.apiKey };
         }
         const proxyEnv = await buildModelProxyEnv({ targetUrl: 'https://api.anthropic.com' });
+        const workerArgs = await resolveWorkerArgs(script, input.connection.executable, input.signal);
         const client = new ProtocolClient(
           processes.start(
             node,
-            [script, sdkPath(input.connection.executable)],
+            workerArgs,
             join(dir, 'work'),
             processEnv(dir, node, { ...proxyEnv, ...(input.credentials.envVars ?? {}), ...extraEnv }),
           ),

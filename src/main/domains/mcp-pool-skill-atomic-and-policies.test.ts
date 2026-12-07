@@ -576,11 +576,8 @@ test('Codex permissions filter non-writable roots on Linux and project user-gran
     platform: 'linux',
     isWritableDir: (dir) => dir === '/workspace',
   });
-  assert.deepEqual(perms.sandboxPolicy, {
-    type: 'workspaceWrite',
-    writableRoots: ['/workspace'],
-    networkAccess: false,
-  });
+  assert.equal(perms.permissions, 'tidehand-workspace');
+  assert.equal('sandbox' in perms ? perms.sandbox : undefined, undefined);
   assert.ok(perms.config);
   const fsPolicy = (perms.config['permissions.tidehand-workspace'] as { filesystem: Record<string, string> })
     .filesystem;

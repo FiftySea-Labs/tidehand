@@ -414,8 +414,8 @@ export function ProviderDetail(props: {
         <RemoteLockBox class="provider-account-panel">
           <Show
             when={
-              isManagedRuntime(props.connection.kind) || props.connection.kind === 'claude'
-                ? (props.connection.kind as ManagedRuntime | 'claude')
+              isManagedRuntime(props.connection.kind)
+                ? (props.connection.kind as ManagedRuntime)
                 : props.connection.presetId === 'deepseek-harness'
                   ? ('deepseek-harness' as const)
                   : undefined
@@ -851,10 +851,7 @@ function LifecycleConfirmModal(props: { connection: ModelConnection; mode: Lifec
   );
 }
 
-function ConnectionRuntime(props: {
-  kind: ManagedRuntime | 'claude' | 'deepseek-harness';
-  connection: ModelConnection;
-}) {
+function ConnectionRuntime(props: { kind: ManagedRuntime | 'deepseek-harness'; connection: ModelConnection }) {
   const { t } = usePreferences();
   const managedKind = isManagedRuntime(props.kind) ? props.kind : undefined;
   const runtime = managedKind ? createRuntimePreparation(managedKind) : undefined;

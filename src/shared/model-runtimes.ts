@@ -1,8 +1,7 @@
-export type ManagedRuntime = 'codex' | 'pi' | 'antigravity' | 'opencode';
+export type ManagedRuntime = 'codex' | 'claude' | 'pi' | 'antigravity' | 'opencode';
 
 export type ToolRuntimeId =
   | ManagedRuntime
-  | 'claude'
   | 'deepseek-harness'
   | 'python'
   | 'uv'
@@ -86,7 +85,7 @@ export const ALL_TOOL_RUNTIME_IDS: readonly ToolRuntimeId[] = [
 ] as const;
 
 export function isManagedRuntime(value: unknown): value is ManagedRuntime {
-  return value === 'codex' || value === 'pi' || value === 'antigravity' || value === 'opencode';
+  return value === 'codex' || value === 'claude' || value === 'pi' || value === 'antigravity' || value === 'opencode';
 }
 
 export function isToolRuntimeId(value: unknown): value is ToolRuntimeId {

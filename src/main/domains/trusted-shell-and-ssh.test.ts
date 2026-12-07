@@ -368,7 +368,8 @@ test('AC-3: isSafeSshConfigOrPublicKeyPath, trusted read_file, execution-profile
       nonOwner: false,
     });
     const codexAuto = codexThreadPermissions(ws, autoProfile);
-    assert.equal(codexAuto.sandbox, 'workspace-write');
+    assert.equal(codexAuto.permissions, 'tidehand-workspace');
+    assert.equal('sandbox' in codexAuto ? codexAuto.sandbox : undefined, undefined);
     assert.equal(
       evaluateNativeToolDecision({
         profile: autoProfile,

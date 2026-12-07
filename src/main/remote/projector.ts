@@ -472,6 +472,7 @@ export function projectRunSummary(raw: unknown, options: { includeFailedDetail?:
   if (run.timing !== undefined) out.timing = sanitizeGenericValue(run.timing);
   if (typeof run.error === 'string') out.error = truncateSanitizedText(run.error, 500);
   if (run.errorDetail !== undefined) out.errorDetail = sanitizeGenericValue(run.errorDetail);
+  if (run.errorDismissed === true) out.errorDismissed = true;
   if (run.modelRetryAt !== undefined) out.modelRetryAt = run.modelRetryAt;
   if (run.needsVerification !== undefined) out.needsVerification = run.needsVerification;
   if (run.actualModel !== undefined) out.actualModel = sanitizeGenericValue(run.actualModel);

@@ -1,0 +1,57 @@
+import { makeInboxItemId } from '@tidehand/remote-protocol';
+import type { Run, Store } from './host';
+import { STORE_TABLES } from './store-tables';
+
+type PersistedInboxTriage = {
+  disposition?: string;
+  fingerprint?: string;
+  expiresAt?: number;
+};
+
+export function triageDocId(principalId: string, itemId: string): string {
+  return `${principalId}:${itemId}`;
+}
+
+/**
+ * Checks whether a terminal failed/interrupted/partial BOT run has an active
+ * persistent dismissal record in the Unified Inbox triage ledger for the given
+ * principal. Matching on `fingerprint` guarantees that a newer failed retry
+ * (with a new `run.id`) automatically resurfaces.
+ */
+export function isFailedRunDismissed(store: Store, principalId: string, run: Run, nowMs: number = Date.now()): boolean {
+  if (run.status !== 'failed' && run.status !== 'interrupted' && run.status !== 'partial') {
+    return false;
+  }
+  if (run.request.executor.kind !== 'bot') {
+    return false;
+  }
+  const sessionId = typeof run.request.target.sessionId === 'string' ? run.request.target.sessionId : '';
+  if (sessionId) {
+    const failedItemId = makeInboxItemId('failed_bot_turn', sessionId);
+    const failedRec = store.get<PersistedInboxTriage>(
+      STORE_TABLES.inbox_triage,
+      triageDocId(principalId, failedItemId),
+    );
+    if (
+      failedRec &&
+      failedRec.disposition === 'dismissed' &&
+      typeof failedRec.expiresAt === 'number' &&
+      failedRec.expiresAt > nowMs &&
+      failedRec.fingerprint === `run:${run.id}:${run.status}`
+    ) {
+      return true;
+    }
+  }
+  const switchItemId = makeInboxItemId('switch_offer', run.id);
+  const switchRec = store.get<PersistedInboxTriage>(STORE_TABLES.inbox_triage, triageDocId(principalId, switchItemId));
+  if (
+    switchRec &&
+    switchRec.disposition === 'dismissed' &&
+    typeof switchRec.expiresAt === 'number' &&
+    switchRec.expiresAt > nowMs &&
+    switchRec.fingerprint === `switch:${run.id}`
+  ) {
+    return true;
+  }
+  return false;
+}

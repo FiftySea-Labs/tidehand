@@ -14,6 +14,7 @@ export interface HostErrorDetails {
   readonly status?: unknown;
   readonly toolName?: unknown;
   readonly reason?: unknown;
+  readonly retryAfterMs?: unknown;
   readonly candidates?: ReadonlyArray<{
     readonly connectionName?: unknown;
     readonly modelId?: unknown;
@@ -187,6 +188,20 @@ function formatNoCandidateMessage(
   return (t as (key: ErrorCatalogKey, params: { prefix: string }) => string)(reasonKey, { prefix });
 }
 
+function formatRetryAfterWindow(ms: number, locale: SupportedLocale): string {
+  const totalMinutes = Math.max(1, Math.ceil(ms / 60_000));
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  if (locale === 'zh-CN') {
+    if (hours > 0 && minutes > 0) return `${hours} 小时 ${minutes} 分钟`;
+    if (hours > 0) return `${hours} 小时`;
+    return `${minutes} 分钟`;
+  }
+  if (hours > 0 && minutes > 0) return `${hours}h ${minutes}m`;
+  if (hours > 0) return `${hours}h`;
+  return `${minutes}m`;
+}
+
 export function formatHostError(
   error: unknown,
   locale: SupportedLocale,
@@ -216,6 +231,19 @@ export function formatHostError(
   }
   if (code === 'MCP_CONNECTION_FAILED' && httpStatus !== undefined) {
     return { code, message: t('errors.host.MCP_CONNECTION_FAILED_HTTP', { status: httpStatus }), technicalCode: code };
+  }
+  const retryAfterMs =
+    typeof details?.retryAfterMs === 'number' && Number.isFinite(details.retryAfterMs) && details.retryAfterMs > 0
+      ? details.retryAfterMs
+      : undefined;
+  if (code === 'MODEL_OPENCODE_FREE_LIMIT' && retryAfterMs !== undefined) {
+    return {
+      code,
+      message: t('errors.host.MODEL_OPENCODE_FREE_LIMIT_RETRY', {
+        retryAfter: formatRetryAfterWindow(retryAfterMs, locale),
+      }),
+      technicalCode: code,
+    };
   }
 
   const canonical = HOST_ERROR_ALIASES[code] ?? code;

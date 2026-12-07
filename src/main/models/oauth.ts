@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { HostError, type Data } from '../../shared/host';
 import {
+  isMiniMaxOAuthDescriptor,
   providerOAuthDescriptor,
   type OAuthSessionStatus,
   type ProviderOAuthDescriptor,
@@ -112,6 +113,18 @@ function resultHtml(ok: boolean, message: string): string {
 main{max-width:420px;padding:28px;border-radius:16px;background:#fff;border:1px solid #e6e2dc;text-align:center}
 h1{font-size:18px;margin:0 0 10px}p{font-size:14px;color:#6a6a6a;margin:0}</style></head>
 <body><main><h1>${ok ? 'Sign-in complete' : 'Sign-in incomplete'}</h1><p>${safe}</p></main></body></html>`;
+}
+
+function normalizeMiniMaxExpiresAt(value: unknown, nowMs: number): number | undefined {
+  const numeric = typeof value === 'number' ? value : typeof value === 'string' && value.trim() ? Number(value) : NaN;
+  if (!Number.isFinite(numeric) || numeric <= 0) return undefined;
+  if (numeric > 1e12) return numeric;
+  if (numeric > 1e9) return numeric * 1000;
+  return nowMs + numeric * 1000;
+}
+
+function readPositiveNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
 }
 
 function readJwtSub(idToken: string | undefined): string | undefined {
@@ -355,7 +368,18 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
 
   async function runDeviceCode(session: ActiveOAuthSession): Promise<void> {
     const { descriptor, abort } = session;
-    const form = new URLSearchParams({ client_id: descriptor.clientId });
+    const isMiniMax = isMiniMaxOAuthDescriptor(descriptor);
+    const verifier = isMiniMax ? base64Url(randomBytes(32)) : '';
+    const form = new URLSearchParams();
+    if (isMiniMax) {
+      const challenge = base64Url(createHash('sha256').update(verifier).digest());
+      const state = base64Url(randomBytes(16));
+      form.set('response_type', 'code');
+      form.set('code_challenge', challenge);
+      form.set('code_challenge_method', 'S256');
+      form.set('state', state);
+    }
+    form.set('client_id', descriptor.clientId);
     if (descriptor.scopes) form.set('scope', descriptor.scopes);
     const startRes = await fetchImpl(descriptor.deviceAuthorizationUrl!, {
       method: 'POST',
@@ -365,13 +389,25 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
     });
     if (!startRes.ok) throw new HostError('MODEL_AUTH_FAILED');
     const started = record(await startRes.json());
-    const deviceCode = str(started.device_code);
     const userCode = str(started.user_code);
-    const verificationUrl = str(started.verification_uri_complete) ?? str(started.verification_uri);
+    const deviceCode = str(started.device_code) ?? (isMiniMax ? userCode : undefined);
+    const verificationUrl =
+      str(started.verification_uri_complete) ?? str(started.verification_uri) ?? str(started.verification_url);
     if (!deviceCode || !userCode || !verificationUrl) throw new HostError('MODEL_AUTH_FAILED');
-    const expiresIn = typeof started.expires_in === 'number' && started.expires_in > 0 ? started.expires_in : 300;
-    let intervalMs = typeof started.interval === 'number' && started.interval > 0 ? started.interval * 1000 : 5_000;
-    const expiresAt = now() + expiresIn * 1000;
+    const currentNow = now();
+    let expiresAt: number;
+    if (isMiniMax) {
+      const resolvedExpiry = normalizeMiniMaxExpiresAt(started.expired_in ?? started.expires_in, currentNow);
+      if (!resolvedExpiry || resolvedExpiry <= currentNow) throw new HostError('MODEL_AUTH_FAILED');
+      expiresAt = resolvedExpiry;
+    } else {
+      const expiresIn = readPositiveNumber(started.expires_in) ?? 300;
+      expiresAt = currentNow + expiresIn * 1000;
+    }
+    const rawInterval = readPositiveNumber(started.interval);
+    let intervalMs = isMiniMax
+      ? Math.min(Math.max(rawInterval ?? 2_000, 2_000), 60_000)
+      : Math.min(Math.max((rawInterval ?? 5) * 1000, 1_000), 60_000);
 
     session.status = {
       ...session.status,
@@ -389,11 +425,20 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
       await sleep(Math.min(intervalMs, Math.max(50, expiresAt - now())), abort.signal);
       if (abort.signal.aborted) throw new HostError('MODEL_LOGIN_CANCELLED');
 
-      const pollBody = new URLSearchParams({
-        grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
-        device_code: deviceCode,
-        client_id: descriptor.clientId,
-      });
+      const pollBody = new URLSearchParams(
+        isMiniMax
+          ? {
+              grant_type: 'urn:ietf:params:oauth:grant-type:user_code',
+              user_code: deviceCode,
+              code_verifier: verifier,
+              client_id: descriptor.clientId,
+            }
+          : {
+              grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
+              device_code: deviceCode,
+              client_id: descriptor.clientId,
+            },
+      );
       const pollRes = await fetchImpl(descriptor.tokenUrl, {
         method: 'POST',
         headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
@@ -403,15 +448,19 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
       const body = record(await pollRes.json().catch(() => ({})));
       const accessToken = str(body.access_token);
       if (pollRes.ok && accessToken) {
-        const tokenExpiresIn =
-          typeof body.expires_in === 'number' && Number.isFinite(body.expires_in) ? body.expires_in : undefined;
+        const obtainedAt = now();
+        const tokenExpiresAt = isMiniMax
+          ? normalizeMiniMaxExpiresAt(body.expired_in ?? body.expires_in, obtainedAt)
+          : readPositiveNumber(body.expires_in) !== undefined
+            ? obtainedAt + readPositiveNumber(body.expires_in)! * 1000
+            : undefined;
         const identity =
           str(body.email) ?? str(body.login) ?? str(body.user_id) ?? `${descriptor.familyKey}-${userCode.slice(0, 4)}`;
         session.tokenBlob = {
           access_token: accessToken,
           refresh_token: str(body.refresh_token),
-          expires_at: tokenExpiresIn ? now() + tokenExpiresIn * 1000 : undefined,
-          obtained_at: now(),
+          expires_at: tokenExpiresAt,
+          obtained_at: obtainedAt,
           scope: str(body.scope) ?? descriptor.scopes,
           identity,
           presetId: descriptor.presetId,
@@ -425,15 +474,19 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
         };
         return;
       }
+      const miniMaxStatus = isMiniMax ? str(body.status)?.toLowerCase() : undefined;
+      if (pollRes.ok && miniMaxStatus === 'pending') continue;
+      if (pollRes.ok && miniMaxStatus === 'expired') throw new HostError('MODEL_OAUTH_EXPIRED');
+      if (pollRes.ok && miniMaxStatus === 'error') throw new HostError('MODEL_AUTH_FAILED');
       const errCode = str(body.error);
       if (errCode === 'authorization_pending') continue;
       if (errCode === 'slow_down') {
-        intervalMs += 5_000;
+        intervalMs = Math.min(intervalMs + 5_000, 60_000);
         continue;
       }
       if (errCode === 'expired_token') throw new HostError('MODEL_OAUTH_EXPIRED');
       if (errCode === 'access_denied') throw new HostError('MODEL_AUTH_FAILED');
-      if (!pollRes.ok) throw new HostError('MODEL_AUTH_FAILED');
+      if (!pollRes.ok || errCode) throw new HostError('MODEL_AUTH_FAILED');
     }
     throw new HostError(abort.signal.aborted ? 'MODEL_LOGIN_CANCELLED' : 'MODEL_OAUTH_EXPIRED');
   }
@@ -698,12 +751,18 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
         const body = record(await res.json());
         const nextToken = str(body.access_token);
         if (!nextToken) return { apiKey: accessToken };
-        const nextExpires = typeof body.expires_in === 'number' ? now() + body.expires_in * 1000 : undefined;
+        const refreshedAt = now();
+        const isMiniMaxRefresh = presetId === 'minimax-cn' || presetId === 'minimax-global';
+        const nextExpires = isMiniMaxRefresh
+          ? normalizeMiniMaxExpiresAt(body.expired_in ?? body.expires_in, refreshedAt)
+          : readPositiveNumber(body.expires_in) !== undefined
+            ? refreshedAt + readPositiveNumber(body.expires_in)! * 1000
+            : undefined;
         const nextBlob: OAuthTokenBlob = {
           access_token: nextToken,
           refresh_token: str(body.refresh_token) ?? refreshToken,
           expires_at: nextExpires,
-          obtained_at: now(),
+          obtained_at: refreshedAt,
           scope: str(body.scope) ?? str(oauth.scope),
           identity: str(oauth.identity),
           presetId: str(oauth.presetId) ?? '',
