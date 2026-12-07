@@ -200,7 +200,7 @@ export function resolveContextWindow(store: Store, selection?: ModelSelection): 
  */
 export function latestCompaction(store: Store, botId: string, sessionId: string): SessionCompaction | undefined {
   return store
-    .list<SessionCompaction>('session_compactions')
+    .list<SessionCompaction>(STORE_TABLES.session_compactions)
     .filter((row) => row.botId === botId && row.sessionId === sessionId && !row.invalidated)
     .sort((a, b) => b.coveredUntilSeq - a.coveredUntilSeq || b.createdAt - a.createdAt)[0];
 }
@@ -375,7 +375,7 @@ export function inspectSessionContext(
   // and tool definitions (eager built-in baseline + active non-opted-out MCP servers) for this BOT.
   const skillOptOuts = new Set(
     store
-      .list<Item & { skillId: string; executor: { kind: string; id: string } }>('skill_optouts')
+      .list<Item & { skillId: string; executor: { kind: string; id: string } }>(STORE_TABLES.skill_optouts)
       .filter((row) => row.executor?.kind === 'bot' && row.executor?.id === params.botId)
       .map((row) => row.skillId),
   );

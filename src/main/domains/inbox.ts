@@ -481,7 +481,7 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
             lastAssistantMessageAt?: number;
             version?: number;
           }
-        >('bot_sessions', target.sessionId);
+        >(STORE_TABLES.bot_sessions, target.sessionId);
         if (!sess) continue;
         const watermark = Math.max(nowMs, sess.lastAssistantMessageAt ?? 0);
         previousCursors.push({
@@ -505,7 +505,7 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
             lastBotMessageAt?: number;
             version?: number;
           }
-        >('group_sessions', target.sessionId);
+        >(STORE_TABLES.group_sessions, target.sessionId);
         if (!sess) continue;
         const watermark = Math.max(nowMs, sess.lastBotMessageAt ?? 0);
         previousCursors.push({

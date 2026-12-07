@@ -137,6 +137,7 @@ export interface StoreTableRecordMap {
   notification_deliveries: Item & { key?: string; sentAt?: number };
   pending_briefings: Item & { botId?: string; sessionId?: string };
   proactive_configs: Item & { botId?: string; enabled?: boolean };
+  remote_devices: Item & { deviceId?: string; principalId?: string; status?: string };
   remote_settings: Item;
   run_attempts: Item & { runId?: string };
   run_requests: Item & { runId?: string };
@@ -231,6 +232,7 @@ export const KNOWN_STORE_TABLES: readonly KnownStoreTable[] = [
   'notification_deliveries',
   'pending_briefings',
   'proactive_configs',
+  'remote_devices',
   'remote_settings',
   'run_attempts',
   'run_requests',

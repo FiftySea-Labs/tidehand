@@ -143,7 +143,9 @@ export function createReviews(
     if (entry.autoAllChatSessions === false) return [];
     const bot = store.get<Item & { dedicatedPrincipalId?: string }>(STORE_TABLES.bots, botId);
     return store
-      .list<Item & { botId?: string; purpose?: string; archived?: boolean; ownerPrincipalId?: string }>('bot_sessions')
+      .list<Item & { botId?: string; purpose?: string; archived?: boolean; ownerPrincipalId?: string }>(
+        STORE_TABLES.bot_sessions,
+      )
       .filter((session) => {
         if (session.botId !== botId || session.archived || session.purpose !== 'chat') return false;
         const owner = session.ownerPrincipalId || 'owner';
@@ -212,7 +214,7 @@ export function createReviews(
       const botId = text(input.botId, 'botId', 200);
       bots.get(botId);
       return store
-        .list<Review>('memory_reviews')
+        .list<Review>(STORE_TABLES.memory_reviews)
         .filter((row) => row.botId === botId)
         .sort((a, b) => b.createdAt - a.createdAt)
         .slice(0, 100);
@@ -277,7 +279,7 @@ export function createReviews(
     const snap = memories.snapshot(entry.botId);
     const essentialBytes = snap.essentialBytes;
     const lastSucceeded = store
-      .list<Review>('memory_reviews')
+      .list<Review>(STORE_TABLES.memory_reviews)
       .filter((r) => r.botId === entry.botId && r.status === 'succeeded')
       .sort((a, b) => b.createdAt - a.createdAt)[0];
     const daysSinceLastReview = lastSucceeded ? (now - lastSucceeded.createdAt) / 86_400_000 : Number.POSITIVE_INFINITY;
@@ -476,7 +478,7 @@ export function createReviews(
       if (
         store.get(STORE_TABLES.memory_reviews, key) ||
         store
-          .list<Review>('memory_reviews')
+          .list<Review>(STORE_TABLES.memory_reviews)
           .some((review) => review.botId === entry.botId && review.status === 'queued')
       )
         continue;

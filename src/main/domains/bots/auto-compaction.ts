@@ -102,7 +102,7 @@ function resolveSessionCompactionOwnership(
     kind = resolveKindByConnectionId(selection.connectionId);
   } else if (!kind && selection?.kind === 'modelRoute') {
     const route = store.get<Item & { candidates?: Array<{ connectionId?: string; enabled?: boolean }> }>(
-      'model_routes',
+      STORE_TABLES.model_routes,
       selection.routeId,
     );
     const first = route?.candidates?.find((c) => c.enabled !== false);
@@ -134,7 +134,7 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
     isSessionBusy: (sessionId) =>
       inFlightCompactions.has(sessionId) ||
       deps.store
-        .list<Run>('runs')
+        .list<Run>(STORE_TABLES.runs)
         .some(
           (r) =>
             r.request.executor.kind === 'bot' && r.request.target.sessionId === sessionId && !terminal.has(r.status),

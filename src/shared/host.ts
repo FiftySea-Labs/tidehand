@@ -67,11 +67,19 @@ export function defineTypedHandler<TInput extends Data, TOutput>(
     if (!parsed.success) {
       const errObj = parsed.error as { issues?: unknown; message?: string } | undefined;
       throw new HostError('INVALID_INPUT', {
-        ...(Array.isArray(errObj?.issues) ? { issues: errObj.issues } : {}),
-        ...(typeof errObj?.message === 'string' ? { message: errObj.message } : {}),
+        ...(Array.isArray(errObj?.issues)
+          ? { issues: errObj.issues }
+          : typeof errObj?.message === 'string'
+            ? { message: errObj.message }
+            : {}),
       });
     }
-    return impl(parsed.data);
+    // Never let schema `.strip()` discard host/gateway-injected authorization origin metadata.
+    const forwarded =
+      input && Object.hasOwn(input, 'origin') && input.origin !== undefined && !Object.hasOwn(parsed.data, 'origin')
+        ? ({ ...parsed.data, origin: input.origin } as TInput)
+        : parsed.data;
+    return impl(forwarded);
   };
 }
 

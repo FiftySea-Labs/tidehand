@@ -179,12 +179,51 @@ test('CoreHostActionSchemaMap output shapes match real host RPC handlers at runt
   }
 });
 
-test('P2-A: defineTypedHandler enforces optional Zod runtime validation', async () => {
+test('P2-A: defineTypedHandler enforces optional Zod runtime validation and preserves gateway origin', async () => {
   const schema = z.object({ botId: z.string().min(1), count: z.number().int().min(0).optional() });
-  const validated = defineTypedHandler((input) => ({ ok: true, id: input.botId, count: input.count ?? 0 }), { schema });
-  assert.deepEqual(await validated({ botId: 'bot-7', count: 3 }), { ok: true, id: 'bot-7', count: 3 });
+  let seenOrigin: unknown;
+  const validated = defineTypedHandler(
+    (input) => {
+      seenOrigin = (input as Record<string, unknown>).origin;
+      return { ok: true, id: input.botId, count: input.count ?? 0 };
+    },
+    { schema },
+  );
+  assert.deepEqual(
+    await validated({ botId: 'bot-7', count: 3, origin: { principalId: 'member:alice', deviceId: 'dev-1' } }),
+    { ok: true, id: 'bot-7', count: 3 },
+  );
+  assert.deepEqual(seenOrigin, { principalId: 'member:alice', deviceId: 'dev-1' });
   await assert.rejects(
     async () => validated({ botId: '' }),
     (err: unknown) => Boolean(err && typeof err === 'object' && (err as { code?: string }).code === 'INVALID_INPUT'),
   );
+});
+
+test('P2-A CR regressions: botGroups.create accepts null initialMembers and typed DTO contracts match real handlers', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-p2a-cr-reg-'));
+  const store = openWorkspace(dir);
+  try {
+    const runtime = createRuntime(store);
+    const domains = createDomains(store, runtime.runs, undefined, undefined, dir);
+    const created = domains.handlers['botGroups.create']({
+      name: 'Team Null',
+      initialMembers: null,
+    }) as { id: string; name: string };
+    assert.equal(created.name, 'Team Null');
+
+    const reordered = domains.handlers['botGroups.reorder']({ orderedIds: [created.id] }) as Array<{ id: string }>;
+    assert.equal(reordered[0]?.id, created.id);
+
+    const bot = domains.handlers['bots.save']({ name: 'ParityBot', role: 'helper' }) as { id: string };
+    const sess = domains.handlers['conversations.create']({ botId: bot.id, title: 'Chat' }) as { id: string };
+    const page = domains.handlers['conversations.page']({ botId: bot.id, sessionId: sess.id }) as {
+      items: unknown[];
+    };
+    assert.ok(Array.isArray(page.items), 'conversations.page must return items array matching ConversationPageDto');
+    await domains.close();
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

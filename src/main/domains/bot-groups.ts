@@ -199,7 +199,7 @@ export function createBotGroups(
 
   const createGroupInputSchema = z.object({
     name: z.unknown(),
-    initialMembers: z.array(z.unknown()).optional(),
+    initialMembers: z.array(z.unknown()).nullish(),
   });
   const renameGroupInputSchema = z.object({
     id: z.unknown().optional(),

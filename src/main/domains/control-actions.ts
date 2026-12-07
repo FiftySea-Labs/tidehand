@@ -181,7 +181,7 @@ export function createControlActions(store: Store, hooks?: ControlActionHooks) {
           });
         }
         const hasRuns = store
-          .list<Run>('runs')
+          .list<Run>(STORE_TABLES.runs)
           .some((run) => run.request.executor.kind === 'flow' && run.request.executor.id === current.id);
         if (hasRuns) {
           throw new HostError('CONTROL_ACTION_STALE', {

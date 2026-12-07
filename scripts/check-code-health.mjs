@@ -141,7 +141,7 @@ function resolveRelativeTarget(relPath, specifier, repoRoot) {
   return relative(repoRoot, absTarget).replaceAll('\\', '/');
 }
 
-const STORE_CRUD_METHODS = new Set(['get', 'list', 'put', 'remove']);
+const STORE_CRUD_METHODS = new Set(['get', 'list', 'put', 'remove', 'search']);
 
 function isRawStoreTableCall(node) {
   if (!ts.isCallExpression(node) || node.arguments.length < 1) return false;
@@ -396,10 +396,16 @@ function summarizeSnapshot(snapshot) {
   for (const n of Object.values(snapshot.emptyCatches)) {
     totalEmptyCatches += n;
   }
+  let totalRawStoreTableCalls = 0;
+  for (const n of Object.values(snapshot.rawStoreTableCalls ?? {})) {
+    totalRawStoreTableCalls += n;
+  }
   return {
     oversizedCount,
     emptyCatchFiles: Object.keys(snapshot.emptyCatches).length,
     totalEmptyCatches,
+    rawStoreTableFiles: Object.keys(snapshot.rawStoreTableCalls ?? {}).length,
+    totalRawStoreTableCalls,
   };
 }
 
@@ -468,7 +474,7 @@ function runCli() {
   console.log(
     `OK code-health: ${totalFiles} production files verified ` +
       `(oversizedFiles=${summary.oversizedCount}, hardCeiling<=${HARD_LINE_CEILING}L, ` +
-      `emptyCatches=${summary.totalEmptyCatches}, crossLayerImports=0).`,
+      `emptyCatches=${summary.totalEmptyCatches}, rawStoreTableCalls=${summary.totalRawStoreTableCalls}, crossLayerImports=0).`,
   );
   if (improvements.length > 0) {
     console.log(

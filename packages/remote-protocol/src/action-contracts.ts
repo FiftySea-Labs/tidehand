@@ -591,15 +591,27 @@ export interface ConversationDeletePreviewDto {
 }
 
 export interface OkResultDto {
-  ok?: boolean;
-  [key: string]: unknown;
+  ok: boolean;
 }
 
 export interface ConversationPageDto {
-  messages: Array<Record<string, unknown>>;
-  hasMore?: boolean;
+  items: Array<Record<string, unknown>>;
   nextBeforeSeq?: number;
   [key: string]: unknown;
+}
+
+export interface SkillOptOutDto {
+  id: string;
+  skillId: string;
+  executor: { kind: 'bot' | 'flow'; id: string };
+  createdAt?: number;
+}
+
+export interface McpOptOutDto {
+  id: string;
+  serverId: string;
+  executor: { kind: 'bot' | 'flow'; id: string };
+  createdAt?: number;
 }
 
 export interface ContextBreakdownDto {
@@ -632,7 +644,7 @@ export interface McpServerSummaryDto {
 
 export interface RunEventDto {
   seq?: number;
-  kind?: string;
+  type?: string;
   at?: number;
   [key: string]: unknown;
 }
@@ -690,10 +702,13 @@ export interface CoreHostActionSchemaMap {
   };
   'conversations.archive': { input: { botId: string; sessionId: string }; output: ConversationSessionDto };
   'conversations.restore': { input: { botId: string; sessionId: string }; output: ConversationSessionDto };
-  'conversations.delete': { input: { botId: string; sessionId: string }; output: OkResultDto };
+  'conversations.delete': {
+    input: { botId: string; sessionId: string; expectedVersion?: number; confirmed: boolean };
+    output: { deleted: boolean; sessionId?: string };
+  };
   'conversations.deleteMessage': {
     input: { botId: string; sessionId: string; messageId: string };
-    output: OkResultDto;
+    output: { deleted: boolean };
   };
   'conversations.setPinned': {
     input: { botId: string; sessionId: string; pinned: boolean };
@@ -701,10 +716,10 @@ export interface CoreHostActionSchemaMap {
   };
   'conversations.markRead': {
     input: { botId: string; sessionId: string; seq?: number };
-    output: OkResultDto;
+    output: ConversationSessionDto;
   };
   'conversations.setPlanMode': {
-    input: { botId: string; sessionId: string; planMode: boolean };
+    input: { botId: string; sessionId: string; enabled: boolean };
     output: ConversationSessionDto;
   };
   'conversations.send': {
@@ -725,11 +740,12 @@ export interface CoreHostActionSchemaMap {
   };
   'conversations.retry': {
     input: {
-      botId: string;
-      sessionId: string;
-      messageId?: string;
+      runId: string;
+      botId?: string;
+      sessionId?: string;
       requestId?: string;
       modelOverride?: Record<string, unknown>;
+      origin?: Record<string, unknown>;
     };
     output: { sessionId: string; runId: string; [key: string]: unknown };
   };
@@ -818,8 +834,8 @@ export interface CoreHostActionSchemaMap {
     output: GroupSessionSummaryDto;
   };
   'groupChats.sessions.delete': {
-    input: { groupChatId?: string; sessionId: string };
-    output: OkResultDto;
+    input: { groupChatId?: string; id?: string; groupSessionId?: string; sessionId?: string; confirmed: boolean };
+    output: { deleted: boolean };
   };
   'groupChats.messages.page': {
     input: {
@@ -845,31 +861,55 @@ export interface CoreHostActionSchemaMap {
     output: OkResultDto;
   };
   'groupChats.retry': {
-    input: { groupChatId?: string; sessionId: string; roundId?: string; botId?: string; [key: string]: unknown };
-    output: OkResultDto;
+    input: {
+      runId: string;
+      requestId?: string;
+      modelOverride?: Record<string, unknown>;
+      origin?: Record<string, unknown>;
+    };
+    output: { runId: string; [key: string]: unknown };
   };
 
   // Entity Groups
   'botGroups.list': { input: Record<string, unknown>; output: EntityGroupSummaryDto[] };
-  'botGroups.create': { input: { name: string }; output: EntityGroupSummaryDto };
-  'botGroups.rename': { input: { id?: string; groupId?: string; name: string }; output: EntityGroupSummaryDto };
-  'botGroups.reorder': { input: { ids?: string[]; groupIds?: string[] }; output: EntityGroupSummaryDto[] };
-  'botGroups.assign': { input: { botId: string; groupId?: string | null }; output: OkResultDto };
+  'botGroups.create': { input: { name: string; initialMembers?: unknown[] | null }; output: EntityGroupSummaryDto };
+  'botGroups.rename': {
+    input: { id?: string; groupId?: string; name: string; expectedVersion?: number };
+    output: EntityGroupSummaryDto;
+  };
+  'botGroups.reorder': { input: { orderedIds: string[] }; output: EntityGroupSummaryDto[] };
+  'botGroups.assign': {
+    input: {
+      ref?: { kind: string; id: string };
+      kind?: string;
+      entityId?: string;
+      botId?: string;
+      groupChatId?: string;
+      groupId?: string | null;
+    };
+    output: { ok: boolean; ref: { kind: string; id: string }; groupId: string | null };
+  };
   'botGroups.delete': { input: { id?: string; groupId?: string }; output: OkResultDto };
   'flowGroups.list': { input: Record<string, unknown>; output: EntityGroupSummaryDto[] };
   'flowGroups.create': { input: { name: string }; output: EntityGroupSummaryDto };
-  'flowGroups.rename': { input: { id?: string; groupId?: string; name: string }; output: EntityGroupSummaryDto };
-  'flowGroups.reorder': { input: { ids?: string[]; groupIds?: string[] }; output: EntityGroupSummaryDto[] };
-  'flowGroups.assign': { input: { flowId: string; groupId?: string | null }; output: OkResultDto };
+  'flowGroups.rename': {
+    input: { id?: string; groupId?: string; name: string; expectedVersion?: number };
+    output: EntityGroupSummaryDto;
+  };
+  'flowGroups.reorder': { input: { groupIds: string[] }; output: EntityGroupSummaryDto[] };
+  'flowGroups.assign': { input: { flowId?: string; id?: string; groupId?: string | null }; output: FlowSummaryDto };
   'flowGroups.delete': { input: { id?: string; groupId?: string }; output: OkResultDto };
 
   // Flows
   'flows.list': { input: { includeArchived?: boolean }; output: FlowSummaryDto[] };
   'flows.get': { input: { id?: string; flowId?: string }; output: FlowSummaryDto };
-  'flows.history': { input: { id?: string; flowId?: string }; output: FlowVersionDto[] };
-  'flows.version': { input: { id?: string; flowId?: string; version: number }; output: FlowVersionDto };
+  'flows.history': {
+    input: { id?: string; flowId?: string; limit?: number; beforeRunId?: string };
+    output: RunSummaryDto[];
+  };
+  'flows.version': { input: { id?: string; flowId?: string; version: number }; output: FlowSummaryDto };
   'flows.exportMarkdown': {
-    input: { id?: string; flowId?: string };
+    input: { runId: string; includeSteps?: boolean };
     output: { markdown: string; [key: string]: unknown };
   };
   'flows.start': {
@@ -893,7 +933,13 @@ export interface CoreHostActionSchemaMap {
   'flows.templates': { input: Record<string, unknown>; output: Array<Record<string, unknown>> };
   'flows.setPaused': { input: { id?: string; flowId?: string; paused: boolean }; output: FlowSummaryDto };
   'flows.saveLayout': {
-    input: { id?: string; flowId?: string; layout: Record<string, unknown>; [key: string]: unknown };
+    input: {
+      id?: string;
+      flowId?: string;
+      expectedVersion?: number;
+      positions?: Record<string, unknown>;
+      viewport?: Record<string, unknown>;
+    };
     output: FlowSummaryDto;
   };
   'flows.applyOps': {
@@ -901,7 +947,7 @@ export interface CoreHostActionSchemaMap {
     output: FlowSummaryDto;
   };
   'flows.rollbackVersion': {
-    input: { id?: string; flowId?: string; version: number };
+    input: { id?: string; flowId?: string; targetVersion: number; expectedVersion?: number };
     output: FlowSummaryDto;
   };
 
@@ -911,18 +957,24 @@ export interface CoreHostActionSchemaMap {
     output: RunSummaryDto[];
   };
   'runs.get': { input: { id?: string; runId?: string }; output: RunSummaryDto };
-  'runs.events': { input: { id?: string; runId?: string; afterSeq?: number }; output: RunEventDto[] };
+  'runs.events': { input: { id?: string; runId?: string; afterSeq?: number; limit?: number }; output: RunEventDto[] };
   'runs.children': { input: { id?: string; runId?: string }; output: RunSummaryDto[] };
-  'runs.steerCapability': { input: { id?: string; runId?: string; [key: string]: unknown }; output: OkResultDto };
+  'runs.steerCapability': { input: { botId: string }; output: { mode: string } };
   'runs.cancel': { input: { id?: string; runId?: string }; output: RunSummaryDto };
   'runs.updateQueued': { input: { id?: string; runId?: string; text: string }; output: RunSummaryDto };
-  'runs.lockQueuedEdit': { input: { id?: string; runId?: string; locked: boolean }; output: OkResultDto };
-  'runs.reorderQueued': { input: { runIds: string[]; [key: string]: unknown }; output: OkResultDto };
-  'runs.steerActive': {
-    input: { id?: string; runId?: string; text: string; [key: string]: unknown };
-    output: OkResultDto;
+  'runs.lockQueuedEdit': {
+    input: { id?: string; runId?: string; locked: boolean };
+    output: { runId: string; locked: boolean };
   };
-  'runs.promoteQueuedToSteer': { input: { id?: string; runId?: string }; output: OkResultDto };
+  'runs.reorderQueued': { input: { botId: string; sessionId: string; runIds: string[] }; output: { runIds: string[] } };
+  'runs.steerActive': {
+    input: { botId: string; sessionId: string; text: string; attachmentIds?: string[] };
+    output: { delivery: string; runId?: string; messageId?: string; reason?: string };
+  };
+  'runs.promoteQueuedToSteer': {
+    input: { id?: string; runId?: string };
+    output: { delivery: string; runId?: string; [key: string]: unknown };
+  };
 
   // Attention & Inbox
   'attention.list': { input: Record<string, unknown>; output: AttentionItemDto[] };
@@ -939,18 +991,43 @@ export interface CoreHostActionSchemaMap {
     output: { id: string; version: number; [key: string]: unknown };
   };
   'inbox.snapshot': { input: { includeHandled?: boolean; origin?: Record<string, unknown> }; output: InboxSnapshotDto };
-  'inbox.dismiss': { input: { itemKey: string; [key: string]: unknown }; output: OkResultDto };
-  'inbox.undismiss': { input: { itemKey: string; [key: string]: unknown }; output: OkResultDto };
-  'inbox.batchAction': { input: { action: string; itemKeys: string[]; [key: string]: unknown }; output: OkResultDto };
-  'inbox.markAllRead': { input: Record<string, unknown>; output: OkResultDto };
-  'inbox.undo': { input: { batchId?: string; [key: string]: unknown }; output: OkResultDto };
+  'inbox.dismiss': {
+    input: { itemId?: string; itemIds?: string[]; origin?: Record<string, unknown> };
+    output: { dismissedIds: string[]; skippedIds: string[]; undoToken?: string };
+  };
+  'inbox.undismiss': {
+    input: { itemId?: string; itemIds?: string[]; origin?: Record<string, unknown> };
+    output: { restoredCount: number };
+  };
+  'inbox.batchAction': {
+    input: {
+      action: string;
+      targets: Array<{ itemId: string; expectedVersion?: number; extra?: Record<string, unknown> }>;
+      origin?: Record<string, unknown>;
+    };
+    output: { action: string; appliedCount: number; failedCount: number; undoToken?: string; results: unknown[] };
+  };
+  'inbox.markAllRead': {
+    input: { origin?: Record<string, unknown> };
+    output: { markedCount: number; undoToken?: string };
+  };
+  'inbox.undo': {
+    input: { undoToken: string; origin?: Record<string, unknown> };
+    output: { restoredCount: number; kind: string };
+  };
 
   // Memory
   'memory.list': { input: { botId: string; includeRetired?: boolean }; output: MemoryItemDto[] };
   'memory.search': { input: { botId: string; query: string; limit?: number }; output: MemoryItemDto[] };
-  'memory.budget': { input: { botId: string }; output: OkResultDto };
+  'memory.budget': {
+    input: { botId: string };
+    output: { usedBytes: number; limitBytes: number; [key: string]: unknown };
+  };
   'memory.save': { input: { botId: string; text: string; [key: string]: unknown }; output: MemoryItemDto };
-  'memory.delete': { input: { botId?: string; id: string }; output: OkResultDto };
+  'memory.delete': {
+    input: { botId: string; id?: string; memoryId?: string; expectedVersion?: number };
+    output: { deleted: boolean };
+  };
   'memory.candidates': { input: { botId?: string }; output: Array<Record<string, unknown>> };
 
   // Skills & MCP Tools
@@ -958,10 +1035,10 @@ export interface CoreHostActionSchemaMap {
   'skills.listSystem': { input: Record<string, unknown>; output: SkillSummaryDto[] };
   'skills.listForExecutor': {
     input: { executor: { kind: 'bot' | 'flow'; id: string } };
-    output: OkResultDto;
+    output: { skills: SkillSummaryDto[]; [key: string]: unknown };
   };
   'skills.inspect': { input: { id?: string; skillId?: string }; output: SkillSummaryDto };
-  'skills.listOptOuts': { input: { executor?: { kind: 'bot' | 'flow'; id: string } }; output: string[] };
+  'skills.listOptOuts': { input: { executor?: { kind: 'bot' | 'flow'; id: string } }; output: SkillOptOutDto[] };
   'skills.clearOptOuts': { input: { executor: { kind: 'bot' | 'flow'; id: string } }; output: OkResultDto };
   'skills.setEnabled': { input: { id?: string; skillId?: string; enabled: boolean }; output: SkillSummaryDto };
   'skills.bind': {
@@ -970,7 +1047,7 @@ export interface CoreHostActionSchemaMap {
   };
   'skills.unbind': { input: { executor: { kind: 'bot' | 'flow'; id: string }; skillId: string }; output: OkResultDto };
   'tools.list': { input: Record<string, unknown>; output: McpServerSummaryDto[] };
-  'tools.listOptOuts': { input: { executor?: { kind: 'bot' | 'flow'; id: string } }; output: string[] };
+  'tools.listOptOuts': { input: { executor?: { kind: 'bot' | 'flow'; id: string } }; output: McpOptOutDto[] };
   'tools.clearOptOuts': { input: { executor: { kind: 'bot' | 'flow'; id: string } }; output: OkResultDto };
   'tools.setEnabled': { input: { id?: string; serverId?: string; enabled: boolean }; output: McpServerSummaryDto };
   'tools.bindServer': {

@@ -80,7 +80,7 @@ export function ensureNoActiveRunForBotSession(store: Store, sessionId: string):
     return;
   }
   const busy = store
-    .list<Run>('runs')
+    .list<Run>(STORE_TABLES.runs)
     .some((run) => run.request.target.sessionId === sessionId && !terminal.has(run.status));
   if (busy) throw new HostError('CONVERSATION_BUSY');
 }
