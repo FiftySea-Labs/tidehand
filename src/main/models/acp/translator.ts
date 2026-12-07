@@ -1,7 +1,7 @@
 import type { Data } from '../../../shared/host';
 import { record, RunError, str } from '../types';
 import type { AcpToolBridge } from './http-mcp-bridge';
-import { normalizeAcpUsage } from './protocol';
+import { nonEmptyStr, normalizeAcpUsage } from './protocol';
 
 export const MAX_REPEATED_TOOL_FAILURES = 5;
 
@@ -174,8 +174,8 @@ export class AcpUpdateTranslator {
 
     if (kind === 'tool_call') {
       this.toolCallsCount += 1;
-      const toolCallId = str(update.toolCallId) ?? `call-${this.toolCallsCount}`;
-      const title = str(update.title) ?? str(update.name) ?? 'tool';
+      const toolCallId = nonEmptyStr(update.toolCallId) ?? `call-${this.toolCallsCount}`;
+      const title = nonEmptyStr(update.name) ?? nonEmptyStr(update.title) ?? 'tool';
       const inputKey = safeStableKey(update.rawInput);
       this.activeTools.set(toolCallId, { toolCallId, title, inputKey });
       return;

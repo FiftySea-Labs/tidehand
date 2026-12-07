@@ -54,24 +54,48 @@ export async function createControlledToolBridge(
   }
 }
 
-/**
- * Checks whether a tool name requested via ACP or Claude SDK permission prompt
- * belongs strictly to TideHand's controlled MCP bridge for the current run.
- */
-export function isControlledBridgeTool(toolName: string | undefined, exposedNames: ReadonlySet<string>): boolean {
-  if (!toolName || exposedNames.size === 0) return false;
-  if (exposedNames.has(toolName)) return true;
+function matchesTidehandNamespace(candidate: string, exposedNames: ReadonlySet<string>): boolean {
   for (const name of exposedNames) {
     if (
-      toolName === `mcp__tidehand__${name}` ||
-      toolName === `mcp_tidehand_${name}` ||
-      toolName === `tidehand:${name}` ||
-      toolName.endsWith(`__${name}`)
+      candidate === `mcp__tidehand__${name}` ||
+      candidate === `mcp_tidehand_${name}` ||
+      candidate === `mcp_tidehand.${name}` ||
+      candidate === `tidehand:${name}` ||
+      candidate === `tidehand__${name}` ||
+      candidate === `tidehand/${name}`
     ) {
       return true;
     }
   }
   return false;
+}
+
+/**
+ * Checks whether a machine tool identifier requested via ACP or SDK permission
+ * prompt belongs strictly to TideHand's controlled MCP bridge for the current run.
+ */
+export function isControlledBridgeTool(toolName: string | undefined, exposedNames: ReadonlySet<string>): boolean {
+  const trimmed = toolName?.trim();
+  if (!trimmed || exposedNames.size === 0) return false;
+  if (exposedNames.has(trimmed)) return true;
+  return matchesTidehandNamespace(trimmed, exposedNames);
+}
+
+/**
+ * Checks whether a human-readable ACP permission title (when machine `name` is
+ * omitted by the agent) unambiguously names a TideHand controlled MCP bridge tool
+ * (e.g. `Run mcp_tidehand_<name>`, `Run mcp_tidehand_<name>?`, `mcp__tidehand__<name>`).
+ * Bare tool names without an explicit `tidehand` namespace prefix are never accepted here.
+ */
+export function isControlledBridgeTitle(title: string | undefined, exposedNames: ReadonlySet<string>): boolean {
+  const trimmed = title?.trim();
+  if (!trimmed || exposedNames.size === 0) return false;
+  const normalized = trimmed
+    .replace(/^Run\s+/u, '')
+    .replace(/\?$/u, '')
+    .trim();
+  if (!normalized) return false;
+  return matchesTidehandNamespace(normalized, exposedNames);
 }
 
 /**

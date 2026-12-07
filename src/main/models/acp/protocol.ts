@@ -252,11 +252,22 @@ export function normalizeAcpUsage(raw: unknown): Data | undefined {
   return normalized;
 }
 
+export function nonEmptyStr(value: unknown): string | undefined {
+  const s = str(value)?.trim();
+  return s ? s : undefined;
+}
+
 export function extractAcpToolName(params: Data): string | undefined {
   const toolCall = record(params.toolCall);
   const meta = record(toolCall._meta);
   const dshMeta = record(meta.deepseekHarness);
-  return str(dshMeta.toolName) ?? str(toolCall.title) ?? str(toolCall.name) ?? str(params.toolName) ?? str(params.name);
+  return (
+    nonEmptyStr(dshMeta.toolName) ??
+    nonEmptyStr(toolCall.name) ??
+    nonEmptyStr(params.toolName) ??
+    nonEmptyStr(params.name) ??
+    nonEmptyStr(toolCall.title)
+  );
 }
 
 /**
