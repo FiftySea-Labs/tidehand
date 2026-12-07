@@ -52,7 +52,7 @@ export const CAPABILITY_ROUTING_RULES: readonly CapabilityRoutingRule[] = [
     harnesses: ['claude', 'codex', 'acp'],
     suppressPluginPatterns: [/^visualize@openai-bundled$/iu],
     disallowNativeTools: ['SendUserFile', 'Artifact', 'PresentFile'],
-    suppressExternalMcpPatterns: [/^claude\.ai\s+claude\s+docs$/iu],
+    suppressExternalMcpPatterns: [/^claude[.\s_-]+ai[\s_-]+claude[\s_-]+docs$/iu],
   },
 ];
 
@@ -74,9 +74,17 @@ export function collectSuppressedExternalMcpPatterns(input: {
   return patterns;
 }
 
+function normalizeMcpServerKey(name: string): string {
+  return name
+    .trim()
+    .toLowerCase()
+    .replace(/[\s._-]+/g, '_');
+}
+
 /**
- * Checks whether an incoming MCP-qualified tool name (e.g. `mcp__cua-driver__click` or
- * `playwright-mcp__navigate`) belongs to a suppressed external MCP server.
+ * Checks whether an incoming MCP-qualified tool name (e.g. `mcp__cua-driver__click`,
+ * `mcp__claude_ai_Claude_Docs__search`, or `playwright-mcp__navigate`) belongs to a
+ * suppressed external MCP server.
  */
 export function isExternalMcpToolSuppressed(
   toolName: string | undefined,
@@ -86,20 +94,24 @@ export function isExternalMcpToolSuppressed(
   if (!toolName) return false;
   const trimmed = toolName.trim();
   if (!trimmed) return false;
-  const mcpMatch = /^(?:mcp__)?([^_]+(?:[-_][^_]+)*)__.+$/iu.exec(trimmed);
+  const mcpMatch = /^(?:mcp__)?(.+?)__.+$/iu.exec(trimmed);
   const candidateServer = mcpMatch?.[1]?.trim();
   if (!candidateServer || candidateServer.toLowerCase() === 'tidehand') return false;
-  const lower = candidateServer.toLowerCase();
-  if (suppressedServers.some((srv) => srv.trim().toLowerCase() === lower)) return true;
-  return suppressedPatterns.some((re) => re.test(candidateServer));
+  const normalizedCandidate = normalizeMcpServerKey(candidateServer);
+  const spacedCandidate = candidateServer.replace(/[_-]+/g, ' ');
+  if (suppressedServers.some((srv) => normalizeMcpServerKey(srv) === normalizedCandidate)) return true;
+  return suppressedPatterns.some((re) => re.test(candidateServer) || re.test(spacedCandidate));
 }
 
 /**
- * Renders Codex `config.toml` `[plugins."<id>"]` disablement blocks for suppressed bundled plugins.
+ * Renders Codex CLI `-c` inline-table value (`plugins={"<id>"={enabled=false},...}`)
+ * so plugin IDs containing `@` or `.` are parsed as exact TOML table keys rather than
+ * split on `.` with literal quotes.
  */
-export function formatCodexDisabledPluginsToml(suppressedPlugins: readonly string[]): string {
-  if (suppressedPlugins.length === 0) return '';
-  return suppressedPlugins.map((id) => `[plugins.${JSON.stringify(id)}]\nenabled = false\n`).join('\n');
+export function formatCodexDisabledPluginsCliArg(suppressedPlugins: readonly string[]): string | undefined {
+  if (suppressedPlugins.length === 0) return undefined;
+  const entries = suppressedPlugins.map((id) => `${JSON.stringify(id)}={enabled=false}`);
+  return `plugins={${entries.join(',')}}`;
 }
 
 export interface CapabilityRoutingEvaluationInput {

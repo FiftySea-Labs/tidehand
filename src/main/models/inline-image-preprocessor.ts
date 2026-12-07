@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readFileSync, statSync } from 'node:fs';
+import { readFile, stat } from 'node:fs/promises';
 import { getActiveImageEncoder, type ImageEncoderAdapter } from '../platform/image-encoder';
 
 export const DEFAULT_MAX_SINGLE_INLINE_IMAGE_BYTES = 5 * 1024 * 1024;
@@ -70,16 +70,16 @@ export function createInlineImagePreprocessor(
   const rememberCache = (key: string, entry: CachedPreparedImage | null): void => {
     const prev = cache.get(key);
     if (prev) {
-      cachedBytes -= prev.byteLength;
+      cachedBytes -= prev.base64.length;
       cache.delete(key);
     }
     cache.set(key, entry);
-    if (entry) cachedBytes += entry.byteLength;
+    if (entry) cachedBytes += entry.base64.length;
     while (cachedBytes > MAX_CACHE_BYTES || cache.size > MAX_CACHE_ENTRIES) {
       const oldest = cache.keys().next().value;
       if (oldest === undefined) break;
       const removed = cache.get(oldest);
-      if (removed) cachedBytes -= removed.byteLength;
+      if (removed) cachedBytes -= removed.base64.length;
       cache.delete(oldest);
     }
   };
@@ -94,8 +94,10 @@ export function createInlineImagePreprocessor(
     const cacheKey = `${digest}:${maxBytes}`;
     if (cache.has(cacheKey)) {
       const hit = cache.get(cacheKey) ?? null;
-      cache.delete(cacheKey);
-      cache.set(cacheKey, hit);
+      if (hit) {
+        cache.delete(cacheKey);
+        cache.set(cacheKey, hit);
+      }
       return hit;
     }
 
@@ -104,6 +106,8 @@ export function createInlineImagePreprocessor(
       if (activeEncodes >= MAX_CONCURRENT_ENCODES && waiters.length >= MAX_QUEUED_ENCODES) {
         return null;
       }
+      // Single-flight work runs independently of any individual caller's AbortSignal so one
+      // cancelled request never aborts a concurrent caller sharing the same image encode.
       work = (async () => {
         if (activeEncodes >= MAX_CONCURRENT_ENCODES) {
           await new Promise<void>((resolve) => waiters.push(resolve));
@@ -113,20 +117,19 @@ export function createInlineImagePreprocessor(
         try {
           const encoder = resolveEncoder();
           for (const step of DOWNSCALE_STEPS) {
-            if (signal?.aborted) return null;
             const out = await encoder.resizeAndEncode(raw, step);
             if (!out) return null;
-            if (out.bytes.byteLength <= maxBytes) {
+            if (out.bytes.byteLength > 0 && out.bytes.byteLength <= maxBytes) {
               const entry: CachedPreparedImage = {
                 base64: out.bytes.toString('base64'),
                 mimeType: out.mimeType,
                 byteLength: out.bytes.byteLength,
               };
-              if (!signal?.aborted) rememberCache(cacheKey, entry);
+              rememberCache(cacheKey, entry);
               return entry;
             }
           }
-          if (!signal?.aborted) rememberCache(cacheKey, null);
+          rememberCache(cacheKey, null);
           return null;
         } catch {
           return null;
@@ -174,6 +177,11 @@ export function createInlineImagePreprocessor(
     maxBytes?: number;
     signal?: AbortSignal;
   }): Promise<PreparedInlineImageResult> {
+    if (params.raw.byteLength === 0) {
+      return {
+        omittedNotice: `[Image unreadable (${params.name}): empty file ${JSON.stringify(params.path)}]`,
+      };
+    }
     const maxBytes = Math.max(16 * 1024, params.maxBytes ?? DEFAULT_MAX_SINGLE_INLINE_IMAGE_BYTES);
     // Preserve exact original bytes whenever already within budget so KV prompt caches never churn.
     if (params.raw.byteLength <= maxBytes) {
@@ -202,13 +210,18 @@ export function createInlineImagePreprocessor(
     async prepareFromPath(params) {
       const maxBytes = Math.max(16 * 1024, params.maxBytes ?? DEFAULT_MAX_SINGLE_INLINE_IMAGE_BYTES);
       try {
-        const size = statSync(params.path).size;
+        const size = (await stat(params.path)).size;
+        if (size === 0) {
+          return {
+            omittedNotice: `[Image unreadable (${params.name}): empty file ${JSON.stringify(params.path)}]`,
+          };
+        }
         if (size > MAX_SOURCE_READ_BYTES) {
           return {
             omittedNotice: `[Image omitted: ${params.name} (${Math.round(size / 1024)} KB) exceeds single-image inline limit. Read local path on demand: ${JSON.stringify(params.path)}]`,
           };
         }
-        const raw = readFileSync(params.path);
+        const raw = await readFile(params.path);
         return await prepareBuffer({ ...params, raw, maxBytes });
       } catch {
         return {

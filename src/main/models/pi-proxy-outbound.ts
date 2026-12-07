@@ -398,16 +398,18 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
         retainedImages: mediaControl.retainedImages,
       });
       const tightened = applyInlineImageHysteresis(input.messages, nextBudget, {
-        preserveLatestUserFirstImage: false,
+        preserveLatestUserFirstImage: mediaControl.retainedImages <= 1,
       });
       if (tightened.removedImages > mediaControl.removedImages || tightened.retainedImages > 0) {
         mediaBudget = nextBudget;
         mediaControl = tightened;
+        // Account for ~4/3 base64 wire expansion when converting target payload bytes into raw image bytes.
+        const rawTargetBytes = Math.floor(nextBudget.targetBytes * 0.75);
         const tightenedSingleCap = Math.max(
           256 * 1024,
           Math.min(
             DEFAULT_MAX_SINGLE_INLINE_IMAGE_BYTES,
-            Math.floor(nextBudget.targetBytes / Math.max(1, tightened.retainedImages)),
+            Math.floor(rawTargetBytes / Math.max(1, tightened.retainedImages)),
           ),
         );
         outbound = await buildOutbound(mediaControl.messages, tightenedSingleCap);

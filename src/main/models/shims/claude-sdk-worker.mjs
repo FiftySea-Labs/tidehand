@@ -243,7 +243,7 @@ lines.on('line', async (line) => {
         tools: nativeToolsEnabled ? { type: 'preset', preset: 'claude_code' } : allowWebSearch ? ['WebSearch'] : [],
         ...(nativeToolsEnabled && disallowedTools.length > 0 ? { disallowedTools } : {}),
         ...(deniedMcpServers.length > 0
-          ? { deniedMcpServers: deniedMcpServers.map((serverName) => ({ serverName })) }
+          ? { settings: { deniedMcpServers: deniedMcpServers.map((serverName) => ({ serverName })) } }
           : {}),
         ...(hooks ? { hooks } : {}),
         mcpServers,

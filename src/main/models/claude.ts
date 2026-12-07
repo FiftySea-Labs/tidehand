@@ -2,7 +2,10 @@ import { createRequire } from 'node:module';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { HostError, type Data, type NativeCompactionResult } from '../../shared/host';
+import { createLogger } from '../diagnostics/logger';
 import { redactText } from '../diagnostics/redact';
+
+const log = createLogger('models:claude');
 import {
   CLAUDE_CONNECTOR_CANDIDATE_MCPS,
   collectSuppressedExternalMcpPatterns,
@@ -209,18 +212,25 @@ export function createClaude(processes: ChildProcesses, root?: string, localHome
           'pi',
         );
         try {
-          const hostOwnedDomains = new Set<CapabilityConflictDomain>(['user_deliverables', 'browser']);
-          if (input.executionProfile?.computerUseEnabled) {
-            hostOwnedDomains.add('computer_use');
-          }
+          const hostOwnedDomains = new Set<CapabilityConflictDomain>(['user_deliverables', 'browser', 'computer_use']);
           const routingDecision = evaluateCapabilityRoutingPolicy({
             harness: 'claude',
             hostOwnedDomains,
             candidateExternalMcps: CLAUDE_CONNECTOR_CANDIDATE_MCPS,
           });
+          const disallowedNativeLower = new Set(
+            [...CLAUDE_ALWAYS_DISALLOWED, ...routingDecision.disallowedNativeTools].map((name) =>
+              name.trim().toLowerCase(),
+            ),
+          );
           const suppressedExternalMcpPatterns = collectSuppressedExternalMcpPatterns({
             harness: 'claude',
             hostOwnedDomains,
+          });
+          log.debug('Claude capability routing evaluated', {
+            suppressedExternalMcps: routingDecision.suppressedExternalMcps,
+            disallowedNativeTools: routingDecision.disallowedNativeTools,
+            appliedRuleIds: routingDecision.appliedRuleIds,
           });
           await client.call('ready');
           let text = '';
@@ -254,8 +264,7 @@ export function createClaude(processes: ChildProcesses, root?: string, localHome
                   return;
                 }
                 if (
-                  CLAUDE_ALWAYS_DISALLOWED.includes(toolName) ||
-                  routingDecision.disallowedNativeTools.includes(toolName) ||
+                  disallowedNativeLower.has(toolName.trim().toLowerCase()) ||
                   isExternalMcpToolSuppressed(
                     toolName,
                     routingDecision.suppressedExternalMcps,

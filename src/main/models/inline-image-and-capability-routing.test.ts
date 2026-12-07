@@ -8,7 +8,7 @@ import {
   CODEX_BUNDLED_CANDIDATE_PLUGINS,
   collectSuppressedExternalMcpPatterns,
   evaluateCapabilityRoutingPolicy,
-  formatCodexDisabledPluginsToml,
+  formatCodexDisabledPluginsCliArg,
   isExternalMcpToolSuppressed,
 } from '../policy/capability-routing';
 import { createAcpPermissionGate } from './acp/permission-gate';
@@ -96,9 +96,11 @@ test('P1-B: CapabilityRoutingPolicy suppresses Codex bundled plugins, Claude con
     candidatePlugins: CODEX_BUNDLED_CANDIDATE_PLUGINS,
   });
   assert.deepEqual(codexDecision.suppressedPlugins, ['computer-use@openai-bundled', 'visualize@openai-bundled']);
-  const toml = formatCodexDisabledPluginsToml(codexDecision.suppressedPlugins);
-  assert.match(toml, /\[plugins\."computer-use@openai-bundled"\]/);
-  assert.match(toml, /enabled = false/);
+  const cliArg = formatCodexDisabledPluginsCliArg(codexDecision.suppressedPlugins);
+  assert.equal(
+    cliArg,
+    'plugins={"computer-use@openai-bundled"={enabled=false},"visualize@openai-bundled"={enabled=false}}',
+  );
 
   const claudeDecision = evaluateCapabilityRoutingPolicy({
     harness: 'claude',
@@ -106,6 +108,16 @@ test('P1-B: CapabilityRoutingPolicy suppresses Codex bundled plugins, Claude con
     candidateExternalMcps: CLAUDE_CONNECTOR_CANDIDATE_MCPS,
   });
   assert.deepEqual(claudeDecision.suppressedExternalMcps, ['claude.ai Claude Docs']);
+  const claudePatterns = collectSuppressedExternalMcpPatterns({ harness: 'claude', hostOwnedDomains: hostOwned });
+  assert.equal(
+    isExternalMcpToolSuppressed(
+      'mcp__claude_ai_Claude_Docs__search',
+      claudeDecision.suppressedExternalMcps,
+      claudePatterns,
+    ),
+    true,
+    'Claude Code normalized MCP tool names must be matched by suppression policy',
+  );
 
   const acpPatterns = collectSuppressedExternalMcpPatterns({ harness: 'acp', hostOwnedDomains: hostOwned });
   assert.equal(isExternalMcpToolSuppressed('mcp__cua-driver__click', [], acpPatterns), true);
@@ -176,7 +188,128 @@ test('P1-B: ACP permission gate rejects suppressed external MCP tools and routes
       1,
       'allowlisted native write under ask policy must route through interactive approval',
     );
+
+    // P0-3 CR regressions:
+    // (a) workspace_auto writing to .agents/skills/SKILL.md must unwrap rawInput and require approval
+    let skillPrompts = 0;
+    const autoGate = createAcpPermissionGate({
+      sessionId: 'acp-sess-auto',
+      cwd: dir,
+      signal: new AbortController().signal,
+      allowedNativeTools: [/^edit_file$/u, /^run_shell$/u],
+      executionProfile: {
+        mode: 'native_confined_workspace',
+        workspacePath: dir,
+        permissionPolicy: 'workspace_auto',
+        allowNativeFileTools: true,
+        allowNativeShell: true,
+        allowNativeWeb: false,
+        computerUseEnabled: true,
+        planMode: false,
+        nonOwner: false,
+        denySensitivePaths: true,
+        requireHostApprovalForExternalWrite: true,
+        failClosedOnApproval: false,
+      },
+      askApproval: async () => {
+        skillPrompts += 1;
+        return { decision: 'deny' };
+      },
+      holdIdle: () => () => {},
+      ask: async () => ({}),
+    });
+    const skillWriteRes = await autoGate.handleRequest('session/request_permission', {
+      sessionId: 'acp-sess-auto',
+      toolCall: { name: 'edit_file', kind: 'edit', rawInput: { path: join(dir, '.agents/skills/test/SKILL.md') } },
+      options: [
+        { optionId: 'allow_once', kind: 'allow_once' },
+        { optionId: 'reject_once', kind: 'reject_once' },
+      ],
+    });
+    assert.deepEqual(skillWriteRes, { outcome: { outcome: 'selected', optionId: 'reject_once' } });
+    assert.equal(skillPrompts, 1, '.agents/skills write must trigger approval under workspace_auto');
+
+    // (b) shell command reading ~/.ssh/id_rsa must unwrap command and hard-deny with 0 prompts
+    const sshShellRes = await autoGate.handleRequest('session/request_permission', {
+      sessionId: 'acp-sess-auto',
+      toolCall: { name: 'run_shell', kind: 'execute', rawInput: { command: 'cat ~/.ssh/id_rsa' } },
+      options: [
+        { optionId: 'allow_once', kind: 'allow_once' },
+        { optionId: 'reject_once', kind: 'reject_once' },
+      ],
+    });
+    assert.deepEqual(sshShellRes, { outcome: { outcome: 'selected', optionId: 'reject_once' } });
+    assert.equal(skillPrompts, 1, 'sensitive shell command must hard-deny without prompting');
+
+    // (c) fail-closed when askApproval is absent under planMode / failClosedOnApproval
+    const noApprovalGate = createAcpPermissionGate({
+      sessionId: 'acp-sess-closed',
+      cwd: dir,
+      signal: new AbortController().signal,
+      allowedNativeTools: [/^edit_file$/u],
+      executionProfile: {
+        mode: 'native_confined_workspace',
+        workspacePath: dir,
+        permissionPolicy: 'workspace_auto',
+        allowNativeFileTools: true,
+        allowNativeShell: false,
+        allowNativeWeb: false,
+        computerUseEnabled: true,
+        planMode: true,
+        nonOwner: false,
+        denySensitivePaths: true,
+        requireHostApprovalForExternalWrite: true,
+        failClosedOnApproval: true,
+      },
+      holdIdle: () => () => {},
+      ask: async () => ({}),
+    });
+    const planWriteRes = await noApprovalGate.handleRequest('session/request_permission', {
+      sessionId: 'acp-sess-closed',
+      toolCall: { name: 'edit_file', kind: 'edit', rawInput: { path: join(dir, 'app.ts') } },
+      options: [
+        { optionId: 'allow_once', kind: 'allow_once' },
+        { optionId: 'reject_once', kind: 'reject_once' },
+      ],
+    });
+    assert.deepEqual(planWriteRes, { outcome: { outcome: 'selected', optionId: 'reject_once' } });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('P1-B CR regression: single-flight image encode isolates per-caller AbortSignal', async () => {
+  let releaseEncode!: () => void;
+  const preprocessor = createInlineImagePreprocessor(() => ({
+    async resizeAndEncode() {
+      await new Promise<void>((resolve) => {
+        releaseEncode = resolve;
+      });
+      return { bytes: Buffer.alloc(32 * 1024, 0xcd), mimeType: 'image/jpeg' };
+    },
+  }));
+  const raw = Buffer.alloc(DEFAULT_MAX_SINGLE_INLINE_IMAGE_BYTES + 64 * 1024, 0x11);
+  const abortA = new AbortController();
+  const abortB = new AbortController();
+  const pA = preprocessor.prepareBuffer({
+    raw,
+    path: '/tmp/shared.png',
+    name: 'shared.png',
+    mimeType: 'image/png',
+    signal: abortA.signal,
+  });
+  const pB = preprocessor.prepareBuffer({
+    raw,
+    path: '/tmp/shared.png',
+    name: 'shared.png',
+    mimeType: 'image/png',
+    signal: abortB.signal,
+  });
+  // Caller A aborts while encode is in flight; Caller B must still receive the encoded image.
+  abortA.abort();
+  releaseEncode();
+  const [resA, resB] = await Promise.all([pA, pB]);
+  assert.ok('omittedNotice' in resA);
+  assert.ok('base64' in resB);
+  assert.equal(resB.downscaled, true);
 });

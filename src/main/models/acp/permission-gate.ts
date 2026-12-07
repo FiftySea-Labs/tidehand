@@ -131,39 +131,100 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
             typeof requestedTool === 'string' &&
             Boolean(options.allowedNativeTools?.some((pattern) => pattern.test(requestedTool.trim())));
           if (isAllowedNative && pathsAllowed(params)) {
-            if (options.executionProfile?.allowNativeFileTools && options.askApproval) {
+            if (options.executionProfile) {
               const toolCall = record(params.toolCall);
+              const rawInput = record(toolCall.rawInput);
               const kind = str(toolCall.kind)?.toLowerCase();
-              const isWrite = kind === 'edit' || kind === 'delete' || kind === 'move' || kind === 'write';
-              const isShell = kind === 'execute' || kind === 'shell' || kind === 'command';
+              const extractedPaths = extractAcpToolPaths(params);
+              const normalizedToolName = requestedTool.trim().toLowerCase();
+              const isExplicitReadOnlyKind =
+                kind === 'read' || kind === 'search' || kind === 'fetch' || kind === 'think';
+              const isPureWebSearch =
+                options.executionProfile.allowNativeWeb === true &&
+                (normalizedToolName === 'web_search' || normalizedToolName === 'websearch') &&
+                extractedPaths.length === 0;
+              if (isPureWebSearch) {
+                return selectAllowOption(params);
+              }
+              const isShell =
+                kind === 'execute' ||
+                kind === 'shell' ||
+                kind === 'command' ||
+                typeof rawInput.command === 'string' ||
+                typeof rawInput.cmd === 'string';
+              // Fail closed on missing or ambiguous `kind` (e.g., `undefined` or `'other'`).
+              const isWrite =
+                !isShell &&
+                (kind === 'edit' ||
+                  kind === 'delete' ||
+                  kind === 'move' ||
+                  kind === 'write' ||
+                  !isExplicitReadOnlyKind);
+
+              if ((isWrite || isShell) && !options.executionProfile.allowNativeFileTools) {
+                return selectRejectOption(params);
+              }
+
+              const commandText =
+                str(rawInput.command) ?? str(rawInput.cmd) ?? (isShell ? str(toolCall.title) : undefined);
+              const unpackedInput: Data = {
+                ...rawInput,
+                ...(extractedPaths.length > 0 ? { paths: extractedPaths, path: extractedPaths[0] } : {}),
+                ...(commandText ? { command: commandText } : {}),
+              };
+
               const decision = evaluateNativeToolDecision({
                 profile: options.executionProfile,
                 toolName: requestedTool,
                 isWrite,
                 isShell,
-                input: params,
+                input: unpackedInput,
                 dataRoot: options.dataRoot,
               });
               if (decision.action === 'allow') return selectAllowOption(params);
               if (decision.action === 'deny') return selectRejectOption(params);
+              if (!options.askApproval || options.executionProfile.failClosedOnApproval) {
+                return selectRejectOption(params);
+              }
               const releaseIdle = options.holdIdle();
+              let onAbort: (() => void) | undefined;
               try {
-                const answer = await options.askApproval({
-                  type: 'tool_approval',
-                  toolName: requestedTool,
-                  toolLabel: `ACP ${requestedTool}`,
-                  input: params,
-                  riskLevel: decision.riskLevel ?? 'medium',
-                  argumentSummary: decision.argumentSummary ?? requestedTool,
-                  ...(decision.sessionScopeKey ? { sessionScopeKey: decision.sessionScopeKey } : {}),
-                  ...(decision.sessionScopeLabel ? { sessionScopeLabel: decision.sessionScopeLabel } : {}),
-                  ...(decision.reason ? { reason: decision.reason } : {}),
+                const cancelledToken = Symbol('cancelled');
+                const abortPromise = new Promise<typeof cancelledToken>((resolveAbort) => {
+                  onAbort = () => resolveAbort(cancelledToken);
+                  if (localAbort.signal.aborted || options.signal.aborted) {
+                    resolveAbort(cancelledToken);
+                    return;
+                  }
+                  localAbort.signal.addEventListener('abort', onAbort, { once: true });
+                  options.signal.addEventListener('abort', onAbort, { once: true });
                 });
+                const answer = await Promise.race([
+                  options.askApproval({
+                    type: 'tool_approval',
+                    toolName: requestedTool,
+                    toolLabel: `ACP ${requestedTool}`,
+                    input: unpackedInput,
+                    riskLevel: decision.riskLevel ?? 'medium',
+                    argumentSummary: decision.argumentSummary ?? requestedTool,
+                    ...(decision.sessionScopeKey ? { sessionScopeKey: decision.sessionScopeKey } : {}),
+                    ...(decision.sessionScopeLabel ? { sessionScopeLabel: decision.sessionScopeLabel } : {}),
+                    ...(decision.reason ? { reason: decision.reason } : {}),
+                  }),
+                  abortPromise,
+                ]);
+                if (answer === cancelledToken || localAbort.signal.aborted || options.signal.aborted) {
+                  return { outcome: { outcome: 'cancelled' } };
+                }
                 const allowed = answer.decision === 'allow' || answer.approved === true;
                 return allowed ? selectAllowOption(params) : selectRejectOption(params);
               } catch {
                 return selectRejectOption(params);
               } finally {
+                if (onAbort) {
+                  localAbort.signal.removeEventListener('abort', onAbort);
+                  options.signal.removeEventListener('abort', onAbort);
+                }
                 releaseIdle();
               }
             }
