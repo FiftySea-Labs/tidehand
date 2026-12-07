@@ -1157,16 +1157,11 @@ export function createFlows(
       )
       .map((step) => step.id);
 
-    const attachmentIds: string[] = [];
     const runDirectoryPaths: string[] = [];
     for (const field of flow.inputFields) {
       const val = input[field.name];
       if (val === undefined) continue;
-      if (field.type === 'file' || field.type === 'image') {
-        if (typeof val === 'string') attachmentIds.push(val);
-        else if (Array.isArray(val))
-          attachmentIds.push(...val.filter((item): item is string => typeof item === 'string'));
-      } else if (field.type === 'directory' && typeof val === 'string') {
+      if (field.type === 'directory' && typeof val === 'string') {
         runDirectoryPaths.push(val);
       }
     }

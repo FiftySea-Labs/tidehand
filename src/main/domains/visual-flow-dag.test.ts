@@ -43,7 +43,7 @@ function makeHarness() {
     const start = Date.now();
     while (Date.now() - start < timeoutMs) {
       const r = runtime.runs.get(runId);
-      if (r && ['succeeded', 'failed', 'cancelled', 'interrupted'].includes(r.status)) return r;
+      if (r && ['succeeded', 'partial', 'failed', 'cancelled', 'interrupted'].includes(r.status)) return r;
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
     throw new Error(`Timed out waiting for run ${runId}`);
@@ -1333,6 +1333,514 @@ test('Track 6 B-06 & B-29 Part B: mid-run failure retains usage, setAllowWebSear
       { stepId: 's_stream', iteration: 1, kind: 'delta', chunk: 'hello ', seq: 1 },
       { stepId: 's_stream', iteration: 1, kind: 'delta', chunk: 'world', seq: 2 },
     ]);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('Track 6 CR P0 regression: child run or inner step cancellation while parent DAG is NOT aborted fails the step instead of settling parent as succeeded', async () => {
+  const h = makeHarness();
+  try {
+    const workerBot = h.domains.handlers['bots.save']({
+      name: 'Cancellable Worker BOT',
+      role: 'Executes delegated task',
+    }) as { id: string };
+
+    // Case 1: Required `object_call` child run independently cancelled while parent DAG signal stays live
+    const requiredChildFlow = h.domains.handlers['flows.save']({
+      name: 'Required Child Cancel DAG',
+      goal: 'Fail parent if required delegated child BOT run is cancelled.',
+      output: 'Done',
+      executionMode: 'dag',
+      permissionPolicy: 'trusted',
+      steps: [
+        {
+          id: 'delegate_step',
+          title: 'Delegate',
+          kind: 'object_call',
+          targetBotId: workerBot.id,
+          instruction: 'Do delegated work',
+          required: true,
+        },
+        {
+          id: 'after_step',
+          title: 'After',
+          kind: 'instruction',
+          instruction: 'Should not run',
+          required: true,
+        },
+      ],
+      edges: [{ from: 'delegate_step', to: 'after_step' }],
+    }) as { id: string };
+
+    let childRunIdCaptured = '';
+    let childStartedResolve: (() => void) | undefined;
+    const childStarted = new Promise<void>((resolve) => {
+      childStartedResolve = resolve;
+    });
+    let afterStepRan = false;
+
+    h.setModel(async (execution) => {
+      if (execution.run.request.executor.kind === 'bot') {
+        childRunIdCaptured = execution.run.id;
+        childStartedResolve?.();
+        await new Promise<void>((_, reject) => {
+          const onAbort = () => reject(new HostError('EXECUTION_CANCELLED'));
+          if (execution.signal.aborted) onAbort();
+          else execution.signal.addEventListener('abort', onAbort, { once: true });
+        });
+      }
+      if (execution.prepared.metadata?.activeDagStepId === 'after_step') {
+        afterStepRan = true;
+      }
+      return { text: 'unexpected' };
+    });
+
+    const p1Start = h.domains.handlers['flows.start']({
+      flowId: requiredChildFlow.id,
+      requestId: 'req-p0-child-cancel-req',
+    }) as { runId: string };
+    await childStarted;
+    assert.ok(childRunIdCaptured);
+    // Cancel ONLY the child BOT run — NOT the parent DAG run!
+    h.runtime.runs.cancel(childRunIdCaptured);
+
+    const p1Done = await h.waitRun(p1Start.runId);
+    assert.equal(p1Done.status, 'failed', 'parent DAG must fail when required child run is independently cancelled');
+    assert.equal(p1Done.error, 'CHILD_BOT_CANCELLED');
+    assert.equal(afterStepRan, false);
+    const p1Steps = p1Done.result?.stepResults as Record<string, FlowStepExecutionState>;
+    assert.equal(p1Steps.delegate_step?.status, 'failed');
+    assert.equal(p1Steps.delegate_step?.error, 'CHILD_BOT_CANCELLED');
+    assert.equal(p1Steps.delegate_step?.childRunId, childRunIdCaptured);
+
+    // Case 2: Optional `object_call` child run independently cancelled -> parent settles as `partial`
+    const optionalChildFlow = h.domains.handlers['flows.save']({
+      name: 'Optional Child Cancel DAG',
+      goal: 'Settle partial when optional child run is cancelled.',
+      output: 'Done',
+      executionMode: 'dag',
+      permissionPolicy: 'trusted',
+      steps: [
+        {
+          id: 'opt_delegate',
+          title: 'Optional Delegate',
+          kind: 'object_call',
+          targetBotId: workerBot.id,
+          instruction: 'Optional work',
+          required: false,
+        },
+        {
+          id: 'ok_branch',
+          title: 'Parallel OK',
+          kind: 'instruction',
+          instruction: 'Always succeeds',
+          required: true,
+        },
+      ],
+    }) as { id: string };
+
+    let optChildRunId = '';
+    let optChildStartedResolve: (() => void) | undefined;
+    const optChildStarted = new Promise<void>((resolve) => {
+      optChildStartedResolve = resolve;
+    });
+
+    h.setModel(async (execution) => {
+      if (execution.run.request.executor.kind === 'bot') {
+        optChildRunId = execution.run.id;
+        optChildStartedResolve?.();
+        await new Promise<void>((_, reject) => {
+          const onAbort = () => reject(new HostError('EXECUTION_CANCELLED'));
+          if (execution.signal.aborted) onAbort();
+          else execution.signal.addEventListener('abort', onAbort, { once: true });
+        });
+      }
+      return { text: 'parallel ok' };
+    });
+
+    const p2Start = h.domains.handlers['flows.start']({
+      flowId: optionalChildFlow.id,
+      requestId: 'req-p0-child-cancel-opt',
+    }) as { runId: string };
+    await optChildStarted;
+    h.runtime.runs.cancel(optChildRunId);
+
+    const p2Done = await h.waitRun(p2Start.runId);
+    assert.equal(p2Done.status, 'partial');
+    const p2Steps = p2Done.result?.stepResults as Record<string, FlowStepExecutionState>;
+    assert.equal(p2Steps.opt_delegate?.status, 'failed');
+    assert.equal(p2Steps.ok_branch?.status, 'succeeded');
+
+    // Case 3: Inner model step throws EXECUTION_CANCELLED while parent signal is NOT aborted -> parent must fail
+    const innerThrowFlow = h.domains.handlers['flows.save']({
+      name: 'Inner Cancel Error DAG',
+      goal: 'Fail parent when inner step throws EXECUTION_CANCELLED without parent abort.',
+      output: 'Done',
+      executionMode: 'dag',
+      steps: [
+        { id: 'inner_step', title: 'Inner', kind: 'instruction', instruction: 'Run inner', required: true },
+        { id: 'tail_step', title: 'Tail', kind: 'instruction', instruction: 'Run tail', required: true },
+      ],
+      edges: [{ from: 'inner_step', to: 'tail_step' }],
+    }) as { id: string };
+
+    h.setModel(async () => {
+      throw new HostError('EXECUTION_CANCELLED');
+    });
+
+    const p3Start = h.domains.handlers['flows.start']({
+      flowId: innerThrowFlow.id,
+      requestId: 'req-p0-inner-cancel-throw',
+    }) as { runId: string };
+    const p3Done = await h.waitRun(p3Start.runId);
+    assert.equal(
+      p3Done.status,
+      'failed',
+      'parent DAG must fail when inner step throws cancellation without parent abort',
+    );
+    assert.equal(p3Done.error, 'EXECUTION_CANCELLED');
+    const p3Steps = p3Done.result?.stepResults as Record<string, FlowStepExecutionState>;
+    assert.equal(p3Steps.inner_step?.status, 'failed');
+    assert.equal(p3Steps.inner_step?.error, 'EXECUTION_CANCELLED');
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('Track 6 CR P1 regression: loop back-edge reset preserves prior iteration usage and modelCalls when subsequently cancelled', async () => {
+  const h = makeHarness();
+  try {
+    const loopFlow = h.domains.handlers['flows.save']({
+      name: 'Loop Cancel Usage Preservation DAG',
+      goal: 'Preserve prior loop iteration billing on pending->skipped steps when cancelled on pass 2.',
+      output: 'Final',
+      executionMode: 'dag',
+      steps: [
+        {
+          id: 'step_a',
+          title: 'Draft',
+          kind: 'instruction',
+          instruction: 'Draft pass',
+          required: true,
+          maxIterations: 4,
+        },
+        {
+          id: 'step_b',
+          title: 'Critique',
+          kind: 'instruction',
+          instruction: 'Critique pass',
+          answerSpec: 'score: integer',
+          required: true,
+        },
+        {
+          id: 'gate',
+          title: 'Gate',
+          kind: 'condition',
+          instruction: 'Check score',
+          conditionExpr: 'score >= 90',
+          required: true,
+        },
+        {
+          id: 'publish',
+          title: 'Publish',
+          kind: 'instruction',
+          instruction: 'Publish',
+          required: true,
+        },
+      ],
+      edges: [
+        { from: 'step_a', to: 'step_b' },
+        { from: 'step_b', to: 'gate' },
+        { from: 'gate', to: 'step_a', branch: 'no' },
+        { from: 'gate', to: 'publish', branch: 'yes' },
+      ],
+    }) as { id: string };
+
+    let stepACalls = 0;
+    let pass2StartedResolve: (() => void) | undefined;
+    const pass2Started = new Promise<void>((resolve) => {
+      pass2StartedResolve = resolve;
+    });
+
+    h.setModel(async (execution) => {
+      const stepId = String(execution.prepared.metadata?.activeDagStepId ?? '');
+      if (stepId === 'step_a') {
+        stepACalls += 1;
+        if (stepACalls === 1) {
+          return {
+            text: 'draft v1',
+            data: { usage: { inputTokens: 100, outputTokens: 50, totalTokens: 150 } },
+          };
+        }
+        pass2StartedResolve?.();
+        await new Promise<void>((_, reject) => {
+          const onAbort = () => reject(new HostError('EXECUTION_CANCELLED'));
+          if (execution.signal.aborted) onAbort();
+          else execution.signal.addEventListener('abort', onAbort, { once: true });
+        });
+      }
+      if (stepId === 'step_b') {
+        return {
+          text: '{"score": 50}',
+          data: { usage: { inputTokens: 40, outputTokens: 20, totalTokens: 60 } },
+        };
+      }
+      return { text: 'ok' };
+    });
+
+    const start = h.domains.handlers['flows.start']({
+      flowId: loopFlow.id,
+      requestId: 'req-p1-loop-cancel-usage',
+    }) as { runId: string };
+    await pass2Started;
+    h.runtime.runs.cancel(start.runId);
+
+    const done = await h.waitRun(start.runId);
+    assert.equal(done.status, 'cancelled');
+    assert.equal(done.error, undefined);
+    assert.equal(done.usage?.totalTokens, 210);
+
+    const steps = done.result?.stepResults as Record<string, FlowStepExecutionState>;
+    assert.equal(steps.step_a?.status, 'cancelled');
+    assert.equal(steps.step_a?.usage?.totalTokens, 150);
+    assert.equal(steps.step_a?.modelCalls, 1);
+    assert.equal(steps.step_b?.status, 'skipped');
+    assert.equal(steps.step_b?.usage?.totalTokens, 60, 'skipped loop step must preserve prior iteration usage');
+    assert.equal(steps.step_b?.modelCalls, 1, 'skipped loop step must preserve prior iteration modelCalls');
+
+    const stepSum = Object.values(steps)
+      .filter((s) => s.status !== 'cached')
+      .reduce((acc, s) => acc + (s.usage?.totalTokens ?? 0), 0);
+    assert.equal(stepSum, done.usage?.totalTokens, 'sum(non-cached stepResults.usage) must equal run.usage');
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('Track 6 CR regressions: independent child/inner cancel never turns parent DAG into succeeded, and loop cancel retains prior-iteration step usage', async () => {
+  const h = makeHarness();
+  try {
+    const bot = h.domains.handlers['bots.save']({ name: 'Delegated Helper', role: 'Helper' }) as { id: string };
+
+    // 1. Required child object_call cancelled independently while parent Flow stays live -> parent MUST fail
+    const reqChildFlow = h.domains.handlers['flows.save']({
+      name: 'Required Child Cancel Guard',
+      goal: 'Fail parent when required child bot run is cancelled independently.',
+      output: 'Out',
+      executionMode: 'dag',
+      permissionPolicy: 'trusted',
+      steps: [
+        {
+          id: 's1',
+          title: 'Delegate',
+          kind: 'object_call',
+          targetBotId: bot.id,
+          instruction: 'Do work',
+          required: true,
+        },
+        { id: 's2', title: 'Finalize', kind: 'instruction', instruction: 'Finalize', required: true },
+      ],
+      edges: [{ from: 's1', to: 's2' }],
+    }) as { id: string };
+
+    let resolveChildId: ((id: string) => void) | undefined;
+    const childStarted = new Promise<string>((r) => {
+      resolveChildId = r;
+    });
+    const ranSteps: string[] = [];
+    h.setModel(async (execution) => {
+      if (execution.run.request.executor.kind === 'bot') {
+        resolveChildId?.(execution.run.id);
+        await new Promise<void>((_, reject) => {
+          if (execution.signal.aborted) {
+            reject(new HostError('EXECUTION_CANCELLED'));
+            return;
+          }
+          execution.signal.addEventListener('abort', () => reject(new HostError('EXECUTION_CANCELLED')));
+        });
+        return { text: 'unreachable' };
+      }
+      const stepId = String(execution.prepared.metadata?.activeDagStepId ?? '');
+      ranSteps.push(stepId);
+      return { text: `done ${stepId}` };
+    });
+
+    const start1 = h.domains.handlers['flows.start']({ flowId: reqChildFlow.id, requestId: 'cr-req-child-cancel' }) as {
+      runId: string;
+    };
+    const childRunId = await childStarted;
+    h.runtime.runs.cancel(childRunId);
+    const parent1 = await h.waitRun(start1.runId);
+    assert.equal(parent1.status, 'failed');
+    assert.equal(parent1.error, 'CHILD_BOT_CANCELLED');
+    const p1Steps = parent1.result?.stepResults as Record<string, FlowStepExecutionState>;
+    assert.equal(p1Steps.s1?.status, 'failed');
+    assert.equal(p1Steps.s1?.childRunId, childRunId);
+    assert.deepEqual(ranSteps, []);
+
+    // 2. Optional child object_call cancelled independently -> parent continues non-dependent work and settles as partial
+    const optChildFlow = h.domains.handlers['flows.save']({
+      name: 'Optional Child Cancel Guard',
+      goal: 'Continue independent branch when optional child bot run is cancelled.',
+      output: 'Out',
+      executionMode: 'dag',
+      permissionPolicy: 'trusted',
+      steps: [
+        {
+          id: 'opt_bot',
+          title: 'Optional Delegate',
+          kind: 'object_call',
+          targetBotId: bot.id,
+          instruction: 'Optional work',
+          required: false,
+        },
+        { id: 'main_step', title: 'Main Step', kind: 'instruction', instruction: 'Main work', required: true },
+        { id: 'join_step', title: 'Join Step', kind: 'instruction', instruction: 'Summarize', required: true },
+      ],
+      edges: [
+        { from: 'opt_bot', to: 'join_step' },
+        { from: 'main_step', to: 'join_step' },
+      ],
+    }) as { id: string };
+
+    let resolveOptChildId: ((id: string) => void) | undefined;
+    const optChildStarted = new Promise<string>((r) => {
+      resolveOptChildId = r;
+    });
+    h.setModel(async (execution) => {
+      if (execution.run.request.executor.kind === 'bot') {
+        resolveOptChildId?.(execution.run.id);
+        await new Promise<void>((_, reject) => {
+          if (execution.signal.aborted) {
+            reject(new HostError('EXECUTION_CANCELLED'));
+            return;
+          }
+          execution.signal.addEventListener('abort', () => reject(new HostError('EXECUTION_CANCELLED')));
+        });
+        return { text: 'unreachable' };
+      }
+      const stepId = String(execution.prepared.metadata?.activeDagStepId ?? '');
+      return { text: `ok ${stepId}`, data: { usage: { inputTokens: 20, outputTokens: 10, totalTokens: 30 } } };
+    });
+
+    const start2 = h.domains.handlers['flows.start']({ flowId: optChildFlow.id, requestId: 'cr-opt-child-cancel' }) as {
+      runId: string;
+    };
+    const optChildRunId = await optChildStarted;
+    h.runtime.runs.cancel(optChildRunId);
+    const parent2 = await h.waitRun(start2.runId);
+    assert.equal(parent2.status, 'partial');
+    const p2Steps = parent2.result?.stepResults as Record<string, FlowStepExecutionState>;
+    assert.equal(p2Steps.opt_bot?.status, 'failed');
+    assert.equal(p2Steps.main_step?.status, 'succeeded');
+    assert.equal(p2Steps.join_step?.status, 'succeeded');
+
+    // 3. Inner step throwing RUN_CANCELLED while parent signal is NOT aborted -> parent MUST fail
+    const innerCancelFlow = h.domains.handlers['flows.save']({
+      name: 'Inner Cancel Error Guard',
+      goal: 'Fail parent when inner step throws RUN_CANCELLED without parent abort.',
+      output: 'Out',
+      executionMode: 'dag',
+      steps: [
+        { id: 's1', title: 'S1', kind: 'instruction', instruction: 'S1', required: true },
+        { id: 's2', title: 'S2', kind: 'instruction', instruction: 'S2', required: true },
+      ],
+      edges: [{ from: 's1', to: 's2' }],
+    }) as { id: string };
+
+    h.setModel(async (execution) => {
+      const stepId = String(execution.prepared.metadata?.activeDagStepId ?? '');
+      if (stepId === 's1') throw new HostError('RUN_CANCELLED');
+      return { text: 's2 ok' };
+    });
+
+    const start3 = h.domains.handlers['flows.start']({
+      flowId: innerCancelFlow.id,
+      requestId: 'cr-inner-run-cancelled',
+    }) as { runId: string };
+    const parent3 = await h.waitRun(start3.runId);
+    assert.equal(parent3.status, 'failed');
+    assert.equal(parent3.error, 'RUN_CANCELLED');
+    const p3Steps = parent3.result?.stepResults as Record<string, FlowStepExecutionState>;
+    assert.equal(p3Steps.s1?.status, 'failed');
+    assert.equal(p3Steps.s2?.status, 'pending');
+
+    // 4. Loop back-edge resets node to pending then parent is cancelled -> stepResults keeps iter-1 usage
+    const loopCancelFlow = h.domains.handlers['flows.save']({
+      name: 'Loop Cancel Usage Retention',
+      goal: 'Retain prior iteration usage when loop body nodes are skipped on cancel.',
+      output: 'Out',
+      executionMode: 'dag',
+      steps: [
+        {
+          id: 'draft',
+          title: 'Draft',
+          kind: 'instruction',
+          instruction: 'Draft',
+          answerSpec: 'ok: boolean',
+          maxIterations: 3,
+          required: true,
+        },
+        { id: 'review', title: 'Review', kind: 'instruction', instruction: 'Review', required: true },
+        {
+          id: 'check',
+          title: 'Check',
+          kind: 'condition',
+          instruction: 'Check',
+          conditionExpr: 'ok = true',
+          required: true,
+        },
+      ],
+      edges: [
+        { from: 'draft', to: 'review' },
+        { from: 'review', to: 'check' },
+        { from: 'check', to: 'draft', branch: 'no' },
+      ],
+    }) as { id: string };
+
+    let draftIter = 0;
+    let loopRunId = '';
+    h.setModel(async (execution) => {
+      const stepId = String(execution.prepared.metadata?.activeDagStepId ?? '');
+      if (stepId === 'draft') {
+        draftIter += 1;
+        if (draftIter === 1) {
+          return { text: '{"ok": false}', data: { usage: { inputTokens: 400, outputTokens: 100, totalTokens: 500 } } };
+        }
+        h.runtime.runs.cancel(loopRunId);
+        await new Promise<void>((_, reject) => {
+          if (execution.signal.aborted) {
+            reject(new HostError('EXECUTION_CANCELLED'));
+            return;
+          }
+          execution.signal.addEventListener('abort', () => reject(new HostError('EXECUTION_CANCELLED')));
+        });
+        return { text: 'unreachable' };
+      }
+      if (stepId === 'review') {
+        return { text: 'needs work', data: { usage: { inputTokens: 200, outputTokens: 50, totalTokens: 250 } } };
+      }
+      return { text: 'ok' };
+    });
+
+    const start4 = h.domains.handlers['flows.start']({
+      flowId: loopCancelFlow.id,
+      requestId: 'cr-loop-cancel-usage',
+    }) as { runId: string };
+    loopRunId = start4.runId;
+    const parent4 = await h.waitRun(start4.runId);
+    assert.equal(parent4.status, 'cancelled');
+    assert.equal(parent4.error, undefined);
+    assert.equal(parent4.usage?.totalTokens, 750);
+    const p4Steps = parent4.result?.stepResults as Record<string, FlowStepExecutionState>;
+    assert.equal(p4Steps.draft?.status, 'cancelled');
+    assert.equal(p4Steps.draft?.usage?.totalTokens, 500);
+    assert.equal(p4Steps.review?.status, 'skipped');
+    assert.equal(p4Steps.review?.usage?.totalTokens, 250);
+    assert.equal(p4Steps.review?.modelCalls, 1);
+    const sumStepTokens = Object.values(p4Steps).reduce((acc, s) => acc + (s.usage?.totalTokens ?? 0), 0);
+    assert.equal(sumStepTokens, parent4.usage?.totalTokens);
   } finally {
     await h.cleanup();
   }

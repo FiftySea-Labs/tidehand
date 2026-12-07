@@ -10,6 +10,8 @@ export function formatFlowRunStatusLabel(status: string, language: MobileLanguag
   if (key === 'running' || key === 'preparing') return tMobile(language, 'domain.status.running');
   if (key === 'queued' || key === 'pending') return tMobile(language, 'domain.status.queued');
   if (key === 'cancelled' || key === 'canceled') return tMobile(language, 'domain.status.cancelled');
+  if (key === 'skipped') return tMobile(language, 'domain.status.skipped');
+  if (key === 'cached') return tMobile(language, 'mobile.flows.cached');
   if (key === 'waiting_approval' || key === 'waiting_input') return tMobile(language, 'mobile.flows.approval2');
   return status;
 }

@@ -374,6 +374,10 @@ test('FlowStepExecutionState supports cancelled status and per-step usage teleme
   assert.equal(isCancelledRunStatus('cancelled'), true);
   assert.equal(formatFlowRunStatusLabel('cancelled', 'en'), 'Cancelled');
   assert.equal(formatFlowRunStatusLabel('cancelled', 'zh-CN'), '已取消');
+  assert.equal(formatFlowRunStatusLabel('skipped', 'en'), 'Skipped');
+  assert.equal(formatFlowRunStatusLabel('skipped', 'zh-CN'), '已跳过');
+  assert.equal(formatFlowRunStatusLabel('cached', 'en'), 'Cached');
+  assert.equal(formatFlowRunStatusLabel('cached', 'zh-CN'), '已缓存');
   assert.equal(resolveFlowRunDisplayError('cancelled', 'EXECUTION_CANCELLED'), undefined);
   assert.equal(resolveFlowRunDisplayError('cancelled', 'RUN_CANCELLED'), undefined);
   assert.equal(resolveFlowRunDisplayError('failed', 'FLOW_STEP_FAILED'), 'FLOW_STEP_FAILED');

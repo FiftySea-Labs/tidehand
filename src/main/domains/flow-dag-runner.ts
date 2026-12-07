@@ -39,7 +39,6 @@ import {
   ancestorsOf,
   executeStepNode,
   findLatestChildRunId,
-  isCancellationCode,
   isCancellationError,
   isEdgeActive,
   type FlowDagStreamHooks,
@@ -320,6 +319,11 @@ export async function executeDagFlow(params: {
 
   persistLiveStepResults(store, runs, execution, entries);
 
+  const preservedStepBilling = (state: FlowStepExecutionState) => ({
+    ...(state.usage ? { usage: state.usage } : {}),
+    ...(state.modelCalls && state.modelCalls > 0 ? { modelCalls: state.modelCalls } : {}),
+  });
+
   const reconcileCancelledNodes = () => {
     const nowMs = Date.now();
     for (const [id, entry] of entries.entries()) {
@@ -327,7 +331,11 @@ export async function executeDagFlow(params: {
         seq += 1;
         entries.set(id, {
           ...entry,
-          state: { status: 'skipped', required: entry.state.required },
+          state: {
+            status: 'skipped',
+            required: entry.state.required,
+            ...preservedStepBilling(entry.state),
+          },
           seq,
         });
       } else if (entry.state.status === 'running' || entry.state.status === 'waiting_approval') {
@@ -350,11 +358,9 @@ export async function executeDagFlow(params: {
 
   // Main DAG Walker Loop
   let fatalRequiredFailure: { stepId: string; error: string } | undefined;
-  let wasCancelled = false;
 
   for (let tick = 0; tick < MAX_DAG_TICKS; tick++) {
     if (execution.signal.aborted) {
-      wasCancelled = true;
       reconcileCancelledNodes();
       break;
     }
@@ -421,7 +427,11 @@ export async function executeDagFlow(params: {
         seq += 1;
         entries.set(id, {
           ...entry,
-          state: { status: 'skipped', required: entry.state.required },
+          state: {
+            status: 'skipped',
+            required: entry.state.required,
+            ...preservedStepBilling(entry.state),
+          },
           seq,
         });
         skippedAny = true;
@@ -503,7 +513,7 @@ export async function executeDagFlow(params: {
             },
           });
           const outcome: StepExecutionOutcome =
-            rawOutcome.status === 'failed' && (execution.signal.aborted || isCancellationCode(rawOutcome.error))
+            rawOutcome.status === 'failed' && execution.signal.aborted
               ? {
                   status: 'cancelled',
                   ...(rawOutcome.childRunId ? { childRunId: rawOutcome.childRunId } : {}),
@@ -519,11 +529,11 @@ export async function executeDagFlow(params: {
             iterModelCalls,
           };
         } catch (err) {
+          const childRunId =
+            step.kind === 'object_call' || step.kind === 'flow_call'
+              ? findLatestChildRunId(store, execution.run.id, step.id)
+              : undefined;
           if (isCancellationError(err, execution.signal)) {
-            const childRunId =
-              step.kind === 'object_call' || step.kind === 'flow_call'
-                ? findLatestChildRunId(store, execution.run.id, step.id)
-                : undefined;
             return {
               step,
               iteration,
@@ -543,7 +553,11 @@ export async function executeDagFlow(params: {
             iteration,
             startedAt,
             endedAt: Date.now(),
-            outcome: { status: 'failed' as const, error: code },
+            outcome: {
+              status: 'failed' as const,
+              error: code,
+              ...(childRunId ? { childRunId } : {}),
+            },
             iterUsage,
             iterModelCalls,
           };
@@ -552,7 +566,6 @@ export async function executeDagFlow(params: {
     );
 
     // 5. Commit outcomes for this batch.
-    let batchCancelled = false;
     for (const { step, iteration, startedAt, endedAt, outcome, iterUsage, iterModelCalls } of outcomes) {
       seq += 1;
       const prev = entries.get(step.id);
@@ -579,7 +592,6 @@ export async function executeDagFlow(params: {
       entries.set(step.id, { state: nextState, seq, iterations: iteration });
 
       if (outcome.status === 'cancelled') {
-        batchCancelled = true;
         execution.recordStep?.({
           id: `dag:${step.id}:${iteration}`,
           kind: step.kind === 'object_call' || step.kind === 'flow_call' ? 'child_run' : 'tool',
@@ -609,8 +621,7 @@ export async function executeDagFlow(params: {
     }
 
     persistLiveStepResults(store, runs, execution, entries);
-    if (execution.signal.aborted || batchCancelled) {
-      wasCancelled = true;
+    if (execution.signal.aborted) {
       reconcileCancelledNodes();
       break;
     }
@@ -630,6 +641,7 @@ export async function executeDagFlow(params: {
             state: {
               status: 'skipped',
               required: entry.state.required,
+              ...preservedStepBilling(entry.state),
               ...(earlyReason ? { error: earlyReason } : {}),
             },
             seq,
@@ -674,7 +686,7 @@ export async function executeDagFlow(params: {
 
   const runUsage = usageAccumulator.getRunUsage();
 
-  if (wasCancelled || execution.signal.aborted) {
+  if (execution.signal.aborted) {
     execution.prepared.metadata = {
       ...execution.prepared.metadata,
       stepOutcome: undefined,

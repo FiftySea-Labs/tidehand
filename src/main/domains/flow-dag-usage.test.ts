@@ -299,4 +299,21 @@ test('flow-dag-attachments: routes parts to entry and explicitly referenced node
   assert.ok(fallback);
   assert.equal(fallback.allParts.length, 1);
   assert.equal(fallback.hasImages, true);
+
+  // Prototype property names in templates must never collide with byField lookups
+  const protoStep: FlowGraphStep = {
+    id: 'proto',
+    kind: 'instruction',
+    instruction: 'Check {{constructor}} and {{toString}}',
+    required: true,
+  };
+  const protoPayload = resolveStepAttachmentPayload({
+    step: protoStep,
+    forwardIncoming: incoming,
+    flowAttachments,
+    isSoloRun: false,
+  });
+  assert.equal(protoPayload.parts.length, 0);
+  assert.equal(protoPayload.hasImages, false);
+  assert.equal(buildSanitizedObjectCallAttachmentSummary(flowAttachments, new Set(['constructor', 'toString'])), '');
 });

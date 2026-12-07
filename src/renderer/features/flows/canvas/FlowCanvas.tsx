@@ -703,7 +703,7 @@ export function FlowCanvas(props: {
 
   const selectedRunTone = () => {
     const status = props.selectedRun?.status;
-    if (!status) return 'neutral';
+    if (!status || status === 'cancelled') return 'neutral';
     if (activeRunStatuses.has(status)) return 'live';
     if (status === 'succeeded') return 'success';
     if (status === 'failed' || status === 'interrupted') return 'danger';

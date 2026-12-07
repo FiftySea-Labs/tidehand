@@ -21,16 +21,15 @@ import {
   type FlowGraphStep,
   type FlowStepExecutionState,
 } from '../../shared/flow-graph';
-import {
-  HostError,
-  type ChildRunSummary,
-  type Data,
-  type Execution,
-  type ExecutionResult,
-  type PreparedRun,
-  type PromptMessage,
-  type RunUsage,
-  type Store,
+import type {
+  ChildRunSummary,
+  Data,
+  Execution,
+  ExecutionResult,
+  PreparedRun,
+  PromptMessage,
+  RunUsage,
+  Store,
 } from '../../shared/host';
 import { createSystemSegments, promptBlock, renderSystemSegments } from '../context/segments';
 import { redactInlineSecrets } from '../policy/redact';
@@ -83,10 +82,14 @@ export function isCancellationCode(code: string | undefined): boolean {
   return code === 'EXECUTION_CANCELLED' || code === 'RUN_CANCELLED';
 }
 
-export function isCancellationError(err: unknown, signal: AbortSignal): boolean {
-  if (signal.aborted) return true;
-  if (err instanceof HostError && isCancellationCode(err.code)) return true;
-  return false;
+/**
+ * Returns true only when the parent DAG run itself has been aborted.
+ * Independent child-run cancellations or inner tool errors carrying cancellation
+ * codes while the parent signal is still live must fail the step rather than
+ * silently turning the parent DAG into a cancelled/succeeded run.
+ */
+export function isCancellationError(_err: unknown, signal: AbortSignal): boolean {
+  return signal.aborted;
 }
 
 export function isStepDone(status: FlowStepExecutionState['status'] | undefined): boolean {
@@ -362,10 +365,10 @@ export async function executeStepNode(params: {
     const subExec = makeSubExecution(execution, subPrepared, step.id, iteration, streamHooks);
     const res = await executeModelStep(subExec);
     onDirectModelUsage(extractUsageFromResult(res.data));
-    if (execution.signal.aborted || isCancellationCode(res.error)) {
+    if (execution.signal.aborted) {
       return { status: 'cancelled' };
     }
-    if (res.status && res.status !== 'succeeded') {
+    if ((res.status && res.status !== 'succeeded') || isCancellationCode(res.error)) {
       return { status: 'failed', error: res.error ?? 'STEP_EXECUTION_FAILED' };
     }
     const rawText = (res.text ?? subExec.getCapturedText() ?? '').trim();
@@ -458,8 +461,15 @@ export async function executeStepNode(params: {
       request: callPrompt,
     })) as { status?: string; result?: string; error?: string };
     const childRunId = findLatestChildRunId(store, execution.run.id, step.id);
-    if (execution.signal.aborted || invoked.status === 'cancelled' || isCancellationCode(invoked.error)) {
+    if (execution.signal.aborted) {
       return { status: 'cancelled', ...(childRunId ? { childRunId } : {}) };
+    }
+    if (invoked.status === 'cancelled' || isCancellationCode(invoked.error)) {
+      return {
+        status: 'failed',
+        error: invoked.error && !isCancellationCode(invoked.error) ? invoked.error : 'CHILD_BOT_CANCELLED',
+        ...(childRunId ? { childRunId } : {}),
+      };
     }
     if (invoked.status && invoked.status !== 'succeeded') {
       return {
@@ -499,8 +509,15 @@ export async function executeStepNode(params: {
       input: values,
     })) as { status?: string; result?: string; error?: string };
     const childRunId = findLatestChildRunId(store, execution.run.id, step.id);
-    if (execution.signal.aborted || invoked.status === 'cancelled' || isCancellationCode(invoked.error)) {
+    if (execution.signal.aborted) {
       return { status: 'cancelled', ...(childRunId ? { childRunId } : {}) };
+    }
+    if (invoked.status === 'cancelled' || isCancellationCode(invoked.error)) {
+      return {
+        status: 'failed',
+        error: invoked.error && !isCancellationCode(invoked.error) ? invoked.error : 'CHILD_FLOW_CANCELLED',
+        ...(childRunId ? { childRunId } : {}),
+      };
     }
     if (invoked.status && invoked.status !== 'succeeded') {
       return {
@@ -578,10 +595,10 @@ export async function executeStepNode(params: {
     const subExec = makeSubExecution(execution, subPrepared, step.id, iteration, streamHooks);
     const res = await executeModelStep(subExec);
     onDirectModelUsage(extractUsageFromResult(res.data));
-    if (execution.signal.aborted || isCancellationCode(res.error)) {
+    if (execution.signal.aborted) {
       return { status: 'cancelled' };
     }
-    if (res.status && res.status !== 'succeeded') {
+    if ((res.status && res.status !== 'succeeded') || isCancellationCode(res.error)) {
       return { status: 'failed', error: res.error ?? 'STEP_EXECUTION_FAILED' };
     }
     const textOut = (res.text ?? subExec.getCapturedText() ?? '').trim();

@@ -441,7 +441,7 @@ export function FlowInspector(props: {
                                 <span
                                   class={[
                                     'flow-run-dot',
-                                    `is-${status() === 'succeeded' || status() === 'cached' ? 'success' : status() === 'failed' ? 'danger' : status() === 'running' ? 'live' : 'warning'}`,
+                                    `is-${status() === 'succeeded' || status() === 'cached' ? 'success' : status() === 'failed' ? 'danger' : status() === 'running' ? 'live' : status() === 'waiting_approval' ? 'warning' : 'neutral'}`,
                                   ]}
                                 />
                               )}

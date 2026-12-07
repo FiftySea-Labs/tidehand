@@ -481,7 +481,7 @@ export default function FlowRunDetailScreen() {
                 {formatFlowRunStatusLabel(currentStatus, language)}
               </Text>
             </View>
-            <Text style={{ color: theme.colors.muted, fontSize: 12.5 }}>
+            <Text style={{ color: theme.colors.muted, fontSize: 12.5, fontVariant: ['tabular-nums'] }}>
               {[formatFlowRunTriggerLabel(historyRun?.request?.trigger, language), durationLabel, runTokensLabel]
                 .filter(Boolean)
                 .join(' · ')}
@@ -603,6 +603,7 @@ export default function FlowRunDetailScreen() {
             </Text>
             {declaredSteps.map((step, idx) => {
               const st = stepResults[step.id];
+              const stepTokensLabel = formatFlowCompactTokensLabel(st?.usage?.totalTokens);
               const isOpen = expandedStepId === step.id;
               const toneColor =
                 st?.status === 'failed'
@@ -629,12 +630,10 @@ export default function FlowRunDetailScreen() {
                     >
                       {`${idx + 1}. ${step.title?.trim() || step.id}`}
                     </Text>
-                    <Text style={{ color: toneColor, fontSize: 12, fontWeight: '600' }}>
+                    <Text style={{ color: toneColor, fontSize: 12, fontWeight: '600', fontVariant: ['tabular-nums'] }}>
                       {st ? formatFlowRunStatusLabel(st.status, language) : tMobile(language, 'mobile.flows.pending')}
                       {st?.durationMs !== undefined ? ` · ${Math.max(1, Math.round(st.durationMs / 1000))}s` : ''}
-                      {formatFlowCompactTokensLabel(st?.usage?.totalTokens)
-                        ? ` · ${formatFlowCompactTokensLabel(st?.usage?.totalTokens)}`
-                        : ''}
+                      {stepTokensLabel ? ` · ${stepTokensLabel}` : ''}
                     </Text>
                   </Pressable>
                   {isOpen ? (

@@ -59,6 +59,13 @@ function dedupeParts(parts: readonly PromptPart[]): PromptPart[] {
   return out;
 }
 
+function getFieldAttachmentEntry(
+  byField: Readonly<Record<string, FlowResolvedFieldAttachments>>,
+  fieldName: string,
+): FlowResolvedFieldAttachments | undefined {
+  return Object.hasOwn(byField, fieldName) ? byField[fieldName] : undefined;
+}
+
 function formatPartFallbackLine(part: PromptPart, includePath: boolean): string | null {
   if (part.type === 'image') {
     return `- [Image] ${part.name} (${part.mimeType})`;
@@ -123,29 +130,36 @@ export function resolveFlowInputAttachments(params: {
 } {
   const { flowId, inputFields, input, attachments } = params;
   const attachmentIds: string[] = [];
+  const seenAttachmentIds = new Set<string>();
   const attachmentFields: Array<{ name: string; type: 'file' | 'image'; ids: string[] }> = [];
 
   for (const field of inputFields) {
     const val = input[field.name];
     if (val === undefined) continue;
     if (field.type === 'file' || field.type === 'image') {
-      const fieldIds =
+      const rawFieldIds =
         typeof val === 'string'
           ? [val]
           : Array.isArray(val)
             ? val.filter((item): item is string => typeof item === 'string')
             : [];
+      const fieldIds = [...new Set(rawFieldIds)];
       if (fieldIds.length > 0) {
-        attachmentIds.push(...fieldIds);
+        for (const id of fieldIds) {
+          if (!seenAttachmentIds.has(id)) {
+            seenAttachmentIds.add(id);
+            attachmentIds.push(id);
+          }
+        }
         attachmentFields.push({ name: field.name, type: field.type, ids: fieldIds });
       }
     }
   }
 
   const byField: Record<string, FlowResolvedFieldAttachments> = {};
-  const parts: PromptPart[] = [];
+  const rawParts: PromptPart[] = [];
   const fieldSummaries: string[] = [];
-  let hasImages = false;
+  const summarizedIds = new Set<string>();
 
   if (attachmentFields.length && attachments) {
     for (const fieldEntry of attachmentFields) {
@@ -158,12 +172,21 @@ export function resolveFlowInputAttachments(params: {
         hasImages: resolvedField.hasImages,
         textSummary: resolvedField.textSummary,
       };
-      parts.push(...resolvedField.parts);
-      if (resolvedField.hasImages) hasImages = true;
-      if (resolvedField.textSummary) fieldSummaries.push(resolvedField.textSummary);
+      rawParts.push(...resolvedField.parts);
+      const freshIds = fieldEntry.ids.filter((id) => !summarizedIds.has(id));
+      if (freshIds.length > 0) {
+        for (const id of freshIds) summarizedIds.add(id);
+        const summaryForRun =
+          freshIds.length === fieldEntry.ids.length
+            ? resolvedField.textSummary
+            : attachments.resolveForPrompt({ kind: 'flow', id: flowId }, freshIds).textSummary;
+        if (summaryForRun) fieldSummaries.push(summaryForRun);
+      }
     }
   }
 
+  const parts = dedupeParts(rawParts);
+  const hasImages = parts.some((p) => p.type === 'image');
   const textSummary = joinAttachmentSummaries(fieldSummaries);
   const flowAttachments: FlowPreparedAttachments | undefined =
     parts.length > 0 || textSummary ? { allParts: parts, textSummary, hasImages, byField } : undefined;
@@ -244,7 +267,7 @@ export function buildSanitizedObjectCallAttachmentSummary(
   if (selectedFieldNames && selectedFieldNames.size > 0) {
     const targeted: PromptPart[] = [];
     for (const fieldName of selectedFieldNames) {
-      const entry = flowAttachments.byField[fieldName];
+      const entry = getFieldAttachmentEntry(flowAttachments.byField, fieldName);
       if (entry) targeted.push(...entry.parts);
     }
     parts = dedupeParts(targeted);
@@ -286,7 +309,7 @@ export function resolveStepAttachmentPayload(params: {
     for (const fieldName of refs) {
       // Skip binary attachment injection when an upstream step already produced a typed field of the same name.
       if (upstreamTypedKeys?.has(fieldName)) continue;
-      const entry = flowAttachments.byField[fieldName];
+      const entry = getFieldAttachmentEntry(flowAttachments.byField, fieldName);
       if (entry) targeted.push(...entry.parts);
     }
     const parts = dedupeParts(targeted);
@@ -301,7 +324,7 @@ export function resolveStepAttachmentPayload(params: {
     const refs = extractReferencedTemplateFields(step.instruction);
     const referencedAttachmentFields = new Set<string>();
     for (const fieldName of refs) {
-      if (flowAttachments.byField[fieldName]) {
+      if (getFieldAttachmentEntry(flowAttachments.byField, fieldName)) {
         referencedAttachmentFields.add(fieldName);
       }
     }
@@ -334,7 +357,7 @@ export function resolveStepAttachmentPayload(params: {
     const refs = extractReferencedTemplateFields(step.instruction);
     const targeted: PromptPart[] = [];
     for (const fieldName of refs) {
-      const entry = flowAttachments.byField[fieldName];
+      const entry = getFieldAttachmentEntry(flowAttachments.byField, fieldName);
       if (entry) targeted.push(...entry.parts);
     }
     const parts = dedupeParts(targeted);
