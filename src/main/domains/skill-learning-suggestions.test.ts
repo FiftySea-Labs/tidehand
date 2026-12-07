@@ -15,7 +15,7 @@ import {
   evaluateSkillLearningTrigger,
   SKILL_LEARNING_COOLDOWN_MS,
 } from './skill-learning-suggestions';
-import { validateSkillRevisionQuality } from './skill-learning-tools';
+import { executeSkillUpdateOrLearning, UPDATE_SKILL_SPEC, validateSkillRevisionQuality } from './skill-learning-tools';
 import { restoreSkillLifecycleControlAction } from './skill-lifecycle-tools';
 import { createSkills } from './skills';
 
@@ -277,6 +277,7 @@ test('Skill learning suggestions flow into Unified Inbox, enforce optimistic loc
         action: 'update',
         targetSkillId: addedSkill.id,
         targetSkillName: addedSkill.name,
+        baseRevision: addedSkill.version,
         summary: 'Add build-cache cleanup step before server bundle verification',
         rationale: 'Recovered from 2 build failures by clearing stale cache first.',
         draftContent: revisedContent,
@@ -323,6 +324,7 @@ test('Skill learning suggestions flow into Unified Inbox, enforce optimistic loc
     assert.equal(readFileSync(skillPath, 'utf8'), initialContent);
 
     // Enqueue another suggestion, then simulate concurrent edit -> SKILL_VERSION_CONFLICT marks suggestion stale
+    const skillAfterUndo = store.get<{ id: string; version: number }>(STORE_TABLES.skills, addedSkill.id)!;
     const secondDraft = `${initialContent}\n3. Verify checksums after bundle generation.\n`;
     const enq2 = suggestions.enqueueDraft({
       botId,
@@ -331,6 +333,7 @@ test('Skill learning suggestions flow into Unified Inbox, enforce optimistic loc
         action: 'update',
         targetSkillId: addedSkill.id,
         targetSkillName: addedSkill.name,
+        baseRevision: skillAfterUndo.version,
         summary: 'Verify checksums after bundle generation',
         rationale: 'User corrected checksum verification twice.',
         draftContent: secondDraft,
@@ -353,6 +356,7 @@ test('Skill learning suggestions flow into Unified Inbox, enforce optimistic loc
     assert.equal(staleRow?.status, 'stale');
 
     // Dismiss via Unified Inbox suppresses duplicate re-proposal
+    const skillAfterManualEdit = store.get<{ id: string; version: number }>(STORE_TABLES.skills, addedSkill.id)!;
     const thirdDraft = `${initialContent}\n3. Always tag releases with annotated tags.\n`;
     const enq3 = suggestions.enqueueDraft({
       botId,
@@ -361,6 +365,7 @@ test('Skill learning suggestions flow into Unified Inbox, enforce optimistic loc
         action: 'update',
         targetSkillId: addedSkill.id,
         targetSkillName: addedSkill.name,
+        baseRevision: skillAfterManualEdit.version,
         summary: 'Use annotated tags for releases',
         rationale: 'Repeated user preference.',
         draftContent: thirdDraft,
@@ -385,6 +390,7 @@ test('Skill learning suggestions flow into Unified Inbox, enforce optimistic loc
         action: 'update',
         targetSkillId: addedSkill.id,
         targetSkillName: addedSkill.name,
+        baseRevision: skillAfterManualEdit.version,
         summary: 'Use annotated tags for releases',
         rationale: 'Repeated user preference.',
         draftContent: thirdDraft,
@@ -506,6 +512,7 @@ test('Skill learning create blocks symlink escape, assigns unique CJK slug, clea
         action: 'update',
         targetSkillId: added.id,
         targetSkillName: 'Temp Skill',
+        baseRevision: added.version,
         summary: 'Add step 2 to temp skill',
         rationale: 'Repeated correction.',
         draftContent: '# Temp Skill\nStep 1.\nStep 2.\n',
@@ -807,6 +814,7 @@ test('Round 2 regressions: default-model synthesis, transactional apply rollback
         action: 'update',
         targetSkillId: createdSkill.id,
         targetSkillName: 'Safe Git Push',
+        baseRevision: createdSkill.version,
         summary: 'Add rebase note',
         rationale: 'Extra clarification.',
         draftContent: `${origSkillContent}\nAlso check git status before pushing.\n`,
@@ -894,6 +902,197 @@ test('Round 2 regressions: default-model synthesis, transactional apply rollback
     assert.equal(pruneRes?.prunedSuggestions, 1);
     assert.equal(store.get(STORE_TABLES.skill_learning_suggestions, 'sug_old_dismissed'), undefined);
     assert.ok(store.get(STORE_TABLES.skill_learning_suggestions, 'sug_old_pending'));
+  } finally {
+    skills.close();
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Async skill learning synthesis captures baseRevision before LLM call to block TOCTOU overwrites, and name-only updates + Undo stale pending suggestions', async () => {
+  const root = makeTempRoot();
+  const store = openWorkspace(root);
+  const skills = createSkills(store, {} as never, { dataRoot: root });
+  try {
+    const nowMs = 1_750_000_000_000;
+    const botId = 'bot_toctou';
+    const sessionId = 'sess_toctou';
+    store.put(STORE_TABLES.bots, {
+      id: botId,
+      version: 1,
+      name: 'Synthesis Bot',
+      selection: { kind: 'direct', connectionId: 'conn-1', modelId: 'model-1' },
+    });
+    store.put(STORE_TABLES.bot_sessions, {
+      id: sessionId,
+      version: 1,
+      botId,
+      visibility: 'private',
+      ownerPrincipalId: 'owner',
+    });
+    store.put(STORE_TABLES.messages, {
+      id: 'm1',
+      version: 1,
+      botId,
+      sessionId,
+      seq: 1,
+      role: 'user',
+      text: 'No, always run pnpm typecheck before bundling.',
+    });
+    store.put(STORE_TABLES.messages, {
+      id: 'm2',
+      version: 1,
+      botId,
+      sessionId,
+      seq: 2,
+      role: 'user',
+      text: 'Actually also run pnpm lint before bundling.',
+    });
+
+    const skillDir = join(root, 'skills', 'deploy-sop');
+    mkdirSync(skillDir, { recursive: true });
+    const skillPath = join(skillDir, 'SKILL.md');
+    const initialContent = '# Deploy SOP\n1. Build the bundle.\n2. Verify artifacts.\n';
+    writeFileSync(skillPath, initialContent, 'utf8');
+    const added = skills.handlers['skills.add']({ path: skillPath, name: 'Deploy SOP' }) as {
+      id: string;
+      version: number;
+    };
+    skills.handlers['skills.bind']({ skillId: added.id, executor: { kind: 'bot', id: botId }, required: true });
+
+    // 1. Missing baseRevision on action:'update' is rejected directly.
+    const suggestions = createSkillLearningSuggestions(store, { skills, dataRoot: root, now: () => nowMs });
+    const missingBase = suggestions.enqueueDraft({
+      botId,
+      sessionId,
+      proposal: {
+        action: 'update',
+        targetSkillId: added.id,
+        targetSkillName: 'Deploy SOP',
+        summary: 'Missing baseRevision draft',
+        rationale: 'Should be rejected cleanly.',
+        draftContent: `${initialContent}3. Extra step.\n`,
+      },
+    });
+    assert.equal(missingBase.enqueued, false);
+    assert.equal(missingBase.reason, 'stale_base_revision');
+
+    // 2. Simulate concurrent edit during async LLM synthesis -> synthesizer attaches pre-edit baseRevision,
+    //    and enqueueDraft drops the stale draft instead of stamping the newer version.
+    const models = {
+      async execute() {
+        // Concurrent user edit happens while synthesis is awaiting the LLM.
+        const latestBeforeEdit = store.get<{ id: string; version: number }>(STORE_TABLES.skills, added.id)!;
+        writeFileSync(skillPath, `${initialContent}3. User edited manually mid-synthesis.\n`, 'utf8');
+        skills.handlers['skills.refresh']({ id: added.id, expectedVersion: latestBeforeEdit.version });
+        return {
+          text: JSON.stringify({
+            action: 'update',
+            targetSkillId: added.id,
+            targetSkillName: 'Deploy SOP',
+            summary: 'Add typecheck step from pre-edit snapshot',
+            rationale: 'Observed repeated user correction.',
+            draftContent: `${initialContent}3. Run pnpm typecheck before bundling.\n`,
+          }),
+        };
+      },
+    } as unknown as Models;
+    const synthesizer = createHostSkillLearningSynthesizer({ store, models, dataRoot: root });
+    const suggestionsWithSynth = createSkillLearningSuggestions(store, {
+      skills,
+      dataRoot: root,
+      synthesizeDraft: synthesizer,
+      now: () => nowMs,
+    });
+    const evalRes = await suggestionsWithSynth.evaluateAndMaybeEnqueue({ botId, sessionId, nowMs });
+    assert.equal(evalRes.enqueued, false);
+    assert.equal(evalRes.reason, 'stale_base_revision');
+
+    // 3. Name-only update_skill AND Undo both stale pending suggestions for that skill.
+    const currentSkill = store.get<{ id: string; version: number; name: string }>(STORE_TABLES.skills, added.id)!;
+    const currentBody = readFileSync(skillPath, 'utf8');
+    const enqNameTest = suggestions.enqueueDraft({
+      botId,
+      sessionId,
+      proposal: {
+        action: 'update',
+        targetSkillId: added.id,
+        targetSkillName: currentSkill.name,
+        baseRevision: currentSkill.version,
+        summary: 'Pending draft before name-only update',
+        rationale: 'Should become stale on name-only rename.',
+        draftContent: `${currentBody}4. Check logs.\n`,
+      },
+    });
+    assert.equal(enqNameTest.enqueued, true);
+
+    const fakeRun: Run = {
+      id: 'run_name_only',
+      request: {
+        requestId: 'req_name_only',
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: botId },
+        target: { sessionId },
+        input: {},
+      },
+      status: 'running',
+      lastSeq: 0,
+      text: '',
+      createdAt: nowMs,
+      updatedAt: nowMs,
+    };
+    await executeSkillUpdateOrLearning({
+      store,
+      skills,
+      run: fakeRun,
+      callerBotId: botId,
+      sessionId,
+      name: UPDATE_SKILL_SPEC.name,
+      input: { skillId: added.id, name: 'Deploy SOP Renamed', content: currentBody },
+      dataRoot: root,
+      intent: () => {},
+      approve: async () => {},
+    });
+    const afterNameOnly = store.get<{ id: string; status: string }>(
+      STORE_TABLES.skill_learning_suggestions,
+      enqNameTest.suggestion!.id,
+    );
+    assert.equal(afterNameOnly?.status, 'stale', 'name-only update_skill must stale pending suggestions');
+
+    // Enqueue another suggestion after rename, then Undo the rename -> must also stale!
+    const renamedSkill = store.get<{ id: string; version: number; name: string }>(STORE_TABLES.skills, added.id)!;
+    const enqUndoTest = suggestions.enqueueDraft({
+      botId,
+      sessionId,
+      proposal: {
+        action: 'update',
+        targetSkillId: added.id,
+        targetSkillName: renamedSkill.name,
+        baseRevision: renamedSkill.version,
+        summary: 'Pending draft before Undo',
+        rationale: 'Should become stale on skill Undo.',
+        draftContent: `${currentBody}4. Check metrics.\n`,
+      },
+    });
+    assert.equal(enqUndoTest.enqueued, true);
+
+    restoreSkillLifecycleControlAction({
+      store,
+      skills,
+      dataRoot: root,
+      kind: 'skill_update',
+      targetId: added.id,
+      afterVersion: renamedSkill.version,
+      beforeSnapshot: {
+        previousContent: currentBody,
+        previousName: 'Deploy SOP',
+      },
+    });
+    const afterUndo = store.get<{ id: string; status: string }>(
+      STORE_TABLES.skill_learning_suggestions,
+      enqUndoTest.suggestion!.id,
+    );
+    assert.equal(afterUndo?.status, 'stale', 'Undo on skill_update must stale pending suggestions');
   } finally {
     skills.close();
     store.close();

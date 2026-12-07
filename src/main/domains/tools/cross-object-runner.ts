@@ -55,6 +55,8 @@ export async function executeCrossObjectTool(params: {
         ? {
             sensitiveReason: 'FLOW_CREATE_HIGH_PRIVILEGE',
             destructive: true,
+            safetyFloorCategory: 'privilege_escalation' as const,
+            nonBypassableOnTrustedUpgrade: true,
           }
         : {}),
       ...(child

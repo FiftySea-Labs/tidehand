@@ -15,6 +15,8 @@ export interface PooledStdioSession {
   directoryVersion: number;
   inFlight: number;
   idleTimer?: NodeJS.Timeout;
+  retired?: boolean;
+  retireReason?: string;
 }
 
 interface PendingStdioBoot {
@@ -24,6 +26,7 @@ interface PendingStdioBoot {
   promise: Promise<PooledStdioSession>;
   connection?: StdioConnection;
   waiters: number;
+  pendingClaims: number;
   orphaned: boolean;
   cancelIfOrphaned: () => void;
 }
@@ -42,6 +45,7 @@ export interface CreateStdioPoolDeps {
 function serverMatchesSession(server: McpServerRecord, entry: PooledStdioSession | undefined): boolean {
   return Boolean(
     entry &&
+      !entry.retired &&
       entry.version === server.version &&
       entry.environmentIdentity === server.environmentIdentity &&
       entry.commandFingerprint === server.commandFingerprint &&
@@ -73,15 +77,35 @@ export function createStdioPool(deps: CreateStdioPoolDeps) {
   const pool = new Map<string, PooledStdioSession>();
   const pending = new Map<string, PendingStdioBoot>();
 
-  function evict(serverId: string, reason = 'MCP_SERVER_CHANGED'): void {
+  function orphanPendingBoot(serverId: string, reason = 'MCP_SERVER_CHANGED'): void {
     const boot = pending.get(serverId);
-    if (boot) {
-      boot.orphaned = true;
-      boot.connection?.stop(reason);
-      pending.delete(serverId);
+    if (!boot) return;
+    boot.orphaned = true;
+    boot.connection?.stop(reason);
+    pending.delete(serverId);
+  }
+
+  function retireOrStop(session: PooledStdioSession, reason = 'MCP_SERVER_CHANGED'): void {
+    session.retired = true;
+    session.retireReason = reason;
+    if (session.idleTimer) {
+      clearTimeout(session.idleTimer);
+      session.idleTimer = undefined;
     }
+    if (pool.get(session.serverId) === session) {
+      pool.delete(session.serverId);
+    }
+    if (session.inFlight === 0) {
+      session.connection.stop(reason);
+    }
+  }
+
+  function evict(serverId: string, reason = 'MCP_SERVER_CHANGED'): void {
+    orphanPendingBoot(serverId, reason);
     const entry = pool.get(serverId);
     if (!entry) return;
+    entry.retired = true;
+    entry.retireReason = reason;
     if (entry.idleTimer) {
       clearTimeout(entry.idleTimer);
       entry.idleTimer = undefined;
@@ -112,11 +136,17 @@ export function createStdioPool(deps: CreateStdioPoolDeps) {
   async function waitForBoot(boot: PendingStdioBoot, signal?: AbortSignal): Promise<PooledStdioSession> {
     if (signal?.aborted) {
       boot.waiters = Math.max(0, boot.waiters - 1);
+      boot.pendingClaims = Math.max(0, boot.pendingClaims - 1);
       if (boot.waiters === 0) boot.cancelIfOrphaned();
       throw new HostError('RUN_CANCELLED');
     }
     if (!signal) {
-      return await boot.promise;
+      try {
+        return await boot.promise;
+      } catch (error) {
+        boot.pendingClaims = Math.max(0, boot.pendingClaims - 1);
+        throw error;
+      }
     }
     let onAbort: (() => void) | undefined;
     try {
@@ -126,6 +156,7 @@ export function createStdioPool(deps: CreateStdioPoolDeps) {
           if (settled) return;
           settled = true;
           boot.waiters = Math.max(0, boot.waiters - 1);
+          boot.pendingClaims = Math.max(0, boot.pendingClaims - 1);
           if (boot.waiters === 0) boot.cancelIfOrphaned();
           reject(new HostError('RUN_CANCELLED'));
         };
@@ -141,6 +172,7 @@ export function createStdioPool(deps: CreateStdioPoolDeps) {
             if (settled) return;
             settled = true;
             if (onAbort) signal.removeEventListener('abort', onAbort);
+            boot.pendingClaims = Math.max(0, boot.pendingClaims - 1);
             reject(error);
           },
         );
@@ -151,133 +183,145 @@ export function createStdioPool(deps: CreateStdioPoolDeps) {
   }
 
   async function acquire(server: McpServerRecord, signal?: AbortSignal): Promise<PooledStdioSession> {
-    if (signal?.aborted) throw new HostError('RUN_CANCELLED');
+    for (let attempt = 0; attempt < 5; attempt++) {
+      if (signal?.aborted) throw new HostError('RUN_CANCELLED');
 
-    const existing = pool.get(server.id);
-    if (existing && serverMatchesSession(server, existing)) {
-      return claimSession(existing);
-    }
-    if (existing) {
-      evict(server.id, existing.connection.isUnhealthy ? 'MCP_UNHEALTHY' : 'MCP_SERVER_CHANGED');
-    }
-
-    const inflight = pending.get(server.id);
-    if (serverMatchesBoot(server, inflight)) {
-      inflight.waiters++;
-      const joined = await waitForBoot(inflight, signal);
-      if (signal?.aborted) {
-        release(claimSession(joined), true);
-        throw new HostError('RUN_CANCELLED');
+      const existing = pool.get(server.id);
+      if (existing && serverMatchesSession(server, existing)) {
+        return claimSession(existing);
       }
-      if (serverMatchesSession(server, joined)) {
-        return claimSession(joined);
+      if (existing) {
+        retireOrStop(existing, existing.connection.isUnhealthy ? 'MCP_UNHEALTHY' : 'MCP_SERVER_CHANGED');
       }
-    }
 
-    const boot: PendingStdioBoot = {
-      version: server.version,
-      environmentIdentity: server.environmentIdentity,
-      commandFingerprint: server.commandFingerprint,
-      promise: undefined as unknown as Promise<PooledStdioSession>,
-      waiters: 1,
-      orphaned: false,
-      cancelIfOrphaned: () => {
-        if (boot.orphaned) return;
-        boot.orphaned = true;
-        boot.connection?.stop('RUN_CANCELLED');
-        if (pending.get(server.id) === boot) {
-          pending.delete(server.id);
+      const inflight = pending.get(server.id);
+      if (inflight && !serverMatchesBoot(server, inflight)) {
+        orphanPendingBoot(server.id, 'MCP_SERVER_CHANGED');
+      } else if (serverMatchesBoot(server, inflight)) {
+        inflight.waiters++;
+        inflight.pendingClaims++;
+        const joined = await waitForBoot(inflight, signal);
+        inflight.pendingClaims = Math.max(0, inflight.pendingClaims - 1);
+        if (signal?.aborted) {
+          if (joined.inFlight === 0 && inflight.pendingClaims === 0) {
+            retireOrStop(joined, 'RUN_CANCELLED');
+          }
+          throw new HostError('RUN_CANCELLED');
         }
-      },
-    };
-
-    boot.promise = (async () => {
-      const env = await buildStdioEnv(server);
-      if (boot.orphaned) throw new HostError('RUN_CANCELLED');
-      const connection = new StdioConnection(server.command, server.args, server.cwd, env, undefined, track);
-      boot.connection = connection;
-      if (boot.orphaned) {
-        connection.stop('RUN_CANCELLED');
-        throw new HostError('RUN_CANCELLED');
+        if (serverMatchesSession(server, joined)) {
+          return claimSession(joined);
+        }
+        continue;
       }
-      try {
-        const discovered = await discover(connection, server.id);
+
+      const boot: PendingStdioBoot = {
+        version: server.version,
+        environmentIdentity: server.environmentIdentity,
+        commandFingerprint: server.commandFingerprint,
+        promise: undefined as unknown as Promise<PooledStdioSession>,
+        waiters: 1,
+        pendingClaims: 1,
+        orphaned: false,
+        cancelIfOrphaned: () => {
+          if (boot.orphaned) return;
+          boot.orphaned = true;
+          boot.connection?.stop('RUN_CANCELLED');
+          if (pending.get(server.id) === boot) {
+            pending.delete(server.id);
+          }
+        },
+      };
+
+      boot.promise = (async () => {
+        const env = await buildStdioEnv(server);
+        if (boot.orphaned) throw new HostError('RUN_CANCELLED');
+        const connection = new StdioConnection(server.command, server.args, server.cwd, env, undefined, track);
+        boot.connection = connection;
         if (boot.orphaned) {
           connection.stop('RUN_CANCELLED');
           throw new HostError('RUN_CANCELLED');
         }
-        requireCurrent(server);
-        const session: PooledStdioSession = {
-          serverId: server.id,
-          version: server.version,
-          environmentIdentity: server.environmentIdentity,
-          commandFingerprint: server.commandFingerprint,
-          connection,
-          protocol: discovered.protocol,
-          hasToolsCapability: discovered.hasToolsCapability,
-          tools: discovered.tools,
-          directoryVersion: connection.directoryVersion,
-          inFlight: 0,
-        };
-        const previous = pool.get(server.id);
-        if (previous) {
-          if (previous.idleTimer) clearTimeout(previous.idleTimer);
-          pool.delete(server.id);
-          previous.connection.stop('MCP_SERVER_CHANGED');
+        try {
+          const discovered = await discover(connection, server.id);
+          if (boot.orphaned) {
+            connection.stop('RUN_CANCELLED');
+            throw new HostError('RUN_CANCELLED');
+          }
+          requireCurrent(server);
+          const session: PooledStdioSession = {
+            serverId: server.id,
+            version: server.version,
+            environmentIdentity: server.environmentIdentity,
+            commandFingerprint: server.commandFingerprint,
+            connection,
+            protocol: discovered.protocol,
+            hasToolsCapability: discovered.hasToolsCapability,
+            tools: discovered.tools,
+            directoryVersion: connection.directoryVersion,
+            inFlight: 0,
+          };
+          const previous = pool.get(server.id);
+          if (previous && previous !== session) {
+            retireOrStop(previous, 'MCP_SERVER_CHANGED');
+          }
+          pool.set(server.id, session);
+          scheduleIdleEviction(session);
+          return session;
+        } catch (error) {
+          connection.stop(boot.orphaned ? 'RUN_CANCELLED' : undefined);
+          throw error;
+        } finally {
+          if (pending.get(server.id) === boot) {
+            pending.delete(server.id);
+          }
         }
-        pool.set(server.id, session);
-        scheduleIdleEviction(session);
-        return session;
-      } catch (error) {
-        connection.stop(boot.orphaned ? 'RUN_CANCELLED' : undefined);
-        throw error;
-      } finally {
-        if (pending.get(server.id) === boot) {
-          pending.delete(server.id);
+      })();
+
+      // Prevent unhandled rejections if every waiter aborts before the boot promise fails.
+      boot.promise.catch(() => {
+        // Errors are surfaced to active waiters or discarded when orphaned.
+      });
+
+      pending.set(server.id, boot);
+      const session = await waitForBoot(boot, signal);
+      boot.pendingClaims = Math.max(0, boot.pendingClaims - 1);
+      if (signal?.aborted) {
+        if (session.inFlight === 0 && boot.pendingClaims === 0) {
+          retireOrStop(session, 'RUN_CANCELLED');
         }
+        throw new HostError('RUN_CANCELLED');
       }
-    })();
-
-    // Prevent unhandled rejections if every waiter aborts before the boot promise fails.
-    boot.promise.catch(() => {
-      // Errors are surfaced to active waiters or discarded when orphaned.
-    });
-
-    pending.set(server.id, boot);
-    const session = await waitForBoot(boot, signal);
-    if (signal?.aborted) {
-      release(claimSession(session), true);
-      throw new HostError('RUN_CANCELLED');
+      if (serverMatchesSession(server, session)) {
+        return claimSession(session);
+      }
     }
-    return claimSession(session);
+    throw new HostError('MCP_DISCONNECTED');
   }
 
   function release(session: PooledStdioSession, forceEvict = false): void {
     session.inFlight = Math.max(0, session.inFlight - 1);
-    const shouldEvictOnCancel = forceEvict && session.inFlight === 0;
-    const shouldEvictUnhealthy =
-      session.inFlight === 0 && session.connection.isUnhealthy && session.connection.pendingCount === 0;
-    if (
-      shouldEvictOnCancel ||
-      shouldEvictUnhealthy ||
-      !session.connection.isAlive ||
-      pool.get(session.serverId) !== session
-    ) {
-      if (pool.get(session.serverId) === session) {
-        const reason = shouldEvictOnCancel
-          ? 'RUN_CANCELLED'
-          : shouldEvictUnhealthy
-            ? 'MCP_UNHEALTHY'
-            : 'MCP_DISCONNECTED';
-        evict(session.serverId, reason);
-      } else {
-        session.connection.stop();
-      }
+    // Never terminate a pooled subprocess while sibling requests are still in flight.
+    if (session.inFlight > 0) {
       return;
     }
-    if (session.inFlight === 0) {
-      scheduleIdleEviction(session);
+    const shouldEvictOnCancel = forceEvict;
+    const shouldEvictUnhealthy = session.connection.isUnhealthy && session.connection.pendingCount === 0;
+    const detached = pool.get(session.serverId) !== session;
+    if (shouldEvictOnCancel || shouldEvictUnhealthy || session.retired || !session.connection.isAlive || detached) {
+      if (session.idleTimer) {
+        clearTimeout(session.idleTimer);
+        session.idleTimer = undefined;
+      }
+      if (!detached) {
+        pool.delete(session.serverId);
+      }
+      const reason =
+        session.retireReason ??
+        (shouldEvictOnCancel ? 'RUN_CANCELLED' : shouldEvictUnhealthy ? 'MCP_UNHEALTHY' : 'MCP_DISCONNECTED');
+      session.connection.stop(reason);
+      return;
     }
+    scheduleIdleEviction(session);
   }
 
   async function withPooled<T>(
@@ -296,9 +340,6 @@ export function createStdioPool(deps: CreateStdioPoolDeps) {
       : undefined;
     const onAbort = () => {
       abortedDuringCall = true;
-      if (session.inFlight <= 1) {
-        evict(server.id, 'RUN_CANCELLED');
-      }
       rejectOnAbort?.(new HostError('RUN_CANCELLED'));
     };
     signal?.addEventListener('abort', onAbort, { once: true });
@@ -323,5 +364,5 @@ export function createStdioPool(deps: CreateStdioPoolDeps) {
     }
   }
 
-  return { acquire, release, evict, withPooled, closeAll };
+  return { acquire, release, evict, orphanPendingBoot, withPooled, closeAll };
 }

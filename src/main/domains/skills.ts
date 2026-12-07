@@ -48,6 +48,7 @@ import {
   isWorkspaceSkillId,
   listSkillCompanionFiles,
   prepareManagedSkillDir,
+  validateCompanionEntries,
   type SkillOrigin,
   type WorkspaceSkillEntry,
 } from './skill-files';
@@ -645,13 +646,18 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
   }
 
   function writeCompanionFiles(targetDir: string, files: ReadonlyArray<{ relPath: string; content: string }>) {
+    const validated = validateCompanionEntries(files);
     const realTargetDir = realpathSync(targetDir);
-    for (const file of files) {
+    for (const file of validated) {
       const dest = resolve(realTargetDir, file.relPath);
-      if (!within(realTargetDir, dest)) continue;
+      if (!within(realTargetDir, dest)) {
+        throw new HostError('SKILL_FILE_FORBIDDEN', { path: file.relPath });
+      }
       mkdirSync(dirname(dest), { recursive: true, mode: 0o700 });
       const realParent = realpathSync(dirname(dest));
-      if (!within(realTargetDir, realParent)) continue;
+      if (!within(realTargetDir, realParent)) {
+        throw new HostError('SKILL_FILE_FORBIDDEN', { path: file.relPath });
+      }
       writeFileSync(dest, file.content, 'utf8');
     }
   }
@@ -1143,17 +1149,17 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
         });
       }
 
+      const verifiedCompanions =
+        verified?.companions !== undefined ? validateCompanionEntries(verified.companions as unknown[]) : undefined;
       const targetDir = prepareManagedSkillDir(options.dataRoot, parsed.slug);
       const manifestPath = join(targetDir, 'SKILL.md');
       writeFileSync(manifestPath, content, 'utf8');
-      const companions = Array.isArray(verified?.companions)
-        ? (verified.companions as Array<{ relPath: string; content: string }>).filter(
-            (item) => typeof item?.relPath === 'string' && typeof item?.content === 'string',
-          )
-        : await fetchGitHubSkillCompanionFiles({
-            resolvedManifestUrl: resolvedSourceUrl,
-            fetchImpl: runtimeFetch,
-          });
+      const companions =
+        verifiedCompanions ??
+        (await fetchGitHubSkillCompanionFiles({
+          resolvedManifestUrl: resolvedSourceUrl,
+          fetchImpl: runtimeFetch,
+        }));
       if (companions.length > 0) {
         writeCompanionFiles(targetDir, companions);
       }
@@ -1245,18 +1251,18 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
         });
       }
 
+      const verifiedCompanions =
+        verified?.companions !== undefined ? validateCompanionEntries(verified.companions as unknown[]) : undefined;
       const targetDir = prepareManagedSkillDir(options.dataRoot, preview.slug);
       const manifestPath = join(targetDir, 'SKILL.md');
       writeFileSync(manifestPath, preview.content, 'utf8');
       const runtimeFetch = await resolveRuntimeFetch(options?.fetchImpl);
-      const companions = Array.isArray(verified?.companions)
-        ? (verified.companions as Array<{ relPath: string; content: string }>).filter(
-            (item) => typeof item?.relPath === 'string' && typeof item?.content === 'string',
-          )
-        : await fetchGitHubSkillCompanionFiles({
-            resolvedManifestUrl: preview.resolvedUrl,
-            fetchImpl: runtimeFetch,
-          });
+      const companions =
+        verifiedCompanions ??
+        (await fetchGitHubSkillCompanionFiles({
+          resolvedManifestUrl: preview.resolvedUrl,
+          fetchImpl: runtimeFetch,
+        }));
       if (companions.length > 0) {
         writeCompanionFiles(targetDir, companions);
       }

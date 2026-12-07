@@ -1,6 +1,6 @@
 import type { ToolApprovalTier } from '../../shared/host';
 import { requiresConfirmationUnderTrusted, type TrustedSafetyFloorCategory } from '../policy/trusted-policy';
-import type { ToolExecutionContext } from './types';
+import type { ToolApprovalOptions, ToolExecutionContext } from './types';
 
 export interface ToolApprovalPolicyInput {
   readonly approvalTier: ToolApprovalTier;
@@ -35,6 +35,25 @@ export interface ToolApprovalDecision {
   readonly destructive: boolean;
   readonly riskLevel: 'low' | 'medium' | 'high';
   readonly sessionApprovalEligible: boolean;
+  readonly safetyFloorCategory?: TrustedSafetyFloorCategory;
+  readonly nonBypassableOnTrustedUpgrade?: boolean;
+}
+
+/**
+ * Projects a `ToolApprovalDecision` into the core safety-floor and risk fields
+ * expected by `approve()` so callers cannot accidentally omit non-bypassable markers.
+ */
+export function fromApprovalDecision(
+  decision: ToolApprovalDecision,
+): Pick<ToolApprovalOptions, 'destructive' | 'riskLevel' | 'safetyFloorCategory' | 'nonBypassableOnTrustedUpgrade'> {
+  return {
+    destructive: decision.destructive,
+    riskLevel: decision.riskLevel,
+    ...(decision.safetyFloorCategory ? { safetyFloorCategory: decision.safetyFloorCategory } : {}),
+    ...(decision.nonBypassableOnTrustedUpgrade || decision.safetyFloorCategory
+      ? { nonBypassableOnTrustedUpgrade: true }
+      : {}),
+  };
 }
 
 /**
@@ -51,6 +70,8 @@ export function evaluateToolApprovalPolicy(input: ToolApprovalPolicyInput): Tool
       destructive: true,
       riskLevel: 'high',
       sessionApprovalEligible: false,
+      safetyFloorCategory,
+      nonBypassableOnTrustedUpgrade: true,
     };
   }
 

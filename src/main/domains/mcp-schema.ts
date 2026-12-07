@@ -610,6 +610,7 @@ export function collectSortedReadyMcpTools<
 export type McpToolDriftReason =
   | 'destructive_added'
   | 'readonly_removed'
+  | 'open_world_added'
   | 'description_changed'
   | 'input_schema_changed'
   | 'output_schema_changed'
@@ -625,6 +626,19 @@ export interface McpToolDriftSummary {
   nextUiResourceUri?: string;
   previousDescriptionExcerpt?: string;
   nextDescriptionExcerpt?: string;
+}
+
+export interface McpToolReviewedSnapshot {
+  description?: string;
+  inputSchema?: Data;
+  outputSchema?: Data;
+  annotations?: {
+    readOnlyHint?: boolean;
+    destructiveHint?: boolean;
+    idempotentHint?: boolean;
+    openWorldHint?: boolean;
+  };
+  uiResourceUri?: string;
 }
 
 export interface ReconcilableMcpTool {
@@ -645,6 +659,8 @@ export interface ReconcilableMcpTool {
   driftReasons?: McpToolDriftReason[];
   /** Last approved/reviewed schemaDigest; differs from schemaDigest while pending re-review. */
   reviewedSchemaDigest?: string;
+  /** Pre-drift baseline metadata preserved while pending re-review so retries still display the v1->v2 diff. */
+  lastReviewedSnapshot?: McpToolReviewedSnapshot;
 }
 
 function normalizeDescriptionForDrift(value: string | undefined): string {
@@ -692,6 +708,9 @@ export function classifyMcpToolDrift(previous: ReconcilableMcpTool, next: Reconc
   if (previous.annotations?.readOnlyHint === true && next.annotations?.readOnlyHint !== true) {
     reasons.push('readonly_removed');
   }
+  if (previous.annotations?.openWorldHint === false && next.annotations?.openWorldHint !== false) {
+    reasons.push('open_world_added');
+  }
   if (normalizeDescriptionForDrift(previous.description) !== normalizeDescriptionForDrift(next.description)) {
     reasons.push('description_changed');
   }
@@ -707,7 +726,8 @@ export function classifyMcpToolDrift(previous: ReconcilableMcpTool, next: Reconc
   if (
     digest(previous.annotations ?? null) !== digest(next.annotations ?? null) &&
     !reasons.includes('destructive_added') &&
-    !reasons.includes('readonly_removed')
+    !reasons.includes('readonly_removed') &&
+    !reasons.includes('open_world_added')
   ) {
     reasons.push('annotations_changed');
   }
@@ -724,8 +744,10 @@ export function isMcpToolDefinitionReviewRequired(reasons: readonly McpToolDrift
     (r) =>
       r === 'destructive_added' ||
       r === 'readonly_removed' ||
+      r === 'open_world_added' ||
       r === 'description_changed' ||
       r === 'input_schema_changed' ||
+      r === 'output_schema_changed' ||
       r === 'ui_resource_changed',
   );
 }
@@ -804,11 +826,19 @@ export function mergeReconciledMcpTools<T extends ReconcilableMcpTool>(
     const keepEscalated = prevTool.riskEscalated === true && baselineReviewedDigest !== nextTool.schemaDigest;
     if (reviewRequiredNow || keepEscalated) {
       const mergedReasons = [...new Set([...(prevTool.driftReasons ?? []), ...reasons])];
+      const lastReviewedSnapshot: McpToolReviewedSnapshot = prevTool.lastReviewedSnapshot ?? {
+        ...(prevTool.description !== undefined ? { description: prevTool.description } : {}),
+        ...(prevTool.inputSchema !== undefined ? { inputSchema: prevTool.inputSchema } : {}),
+        ...(prevTool.outputSchema !== undefined ? { outputSchema: prevTool.outputSchema } : {}),
+        ...(prevTool.annotations !== undefined ? { annotations: prevTool.annotations } : {}),
+        ...(prevTool.uiResourceUri !== undefined ? { uiResourceUri: prevTool.uiResourceUri } : {}),
+      };
       return {
         ...nextTool,
         riskEscalated: true,
         ...(mergedReasons.length > 0 ? { driftReasons: mergedReasons } : {}),
         reviewedSchemaDigest: baselineReviewedDigest,
+        lastReviewedSnapshot,
       };
     }
     return nextTool;
@@ -832,6 +862,7 @@ export function clearMcpToolRiskEscalationFlag<T extends ReconcilableMcpTool>(
     delete copy.riskEscalated;
     delete copy.driftReasons;
     delete copy.reviewedSchemaDigest;
+    delete copy.lastReviewedSnapshot;
     return copy;
   });
   return { changed, tools: nextTools, previousReviewedDigest };

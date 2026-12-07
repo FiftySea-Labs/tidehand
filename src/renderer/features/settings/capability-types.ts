@@ -100,12 +100,16 @@ export interface McpServer {
   protocol?: string;
   lastErrorDetail?: string;
   optedOutCount?: number;
+  serverIdentity?: string;
   disabledTools?: string[];
   progressiveDiscovery?: 'auto' | 'always' | 'never';
   trustReadOnlyHint?: boolean;
   tools: {
     name: string;
     qualifiedName: string;
+    schemaDigest?: string;
+    riskEscalated?: boolean;
+    reviewedSchemaDigest?: string;
     description?: string;
     annotations?: {
       readOnlyHint?: boolean;
@@ -165,6 +169,9 @@ export interface Grant {
   purpose?: string;
   access: 'read' | 'write';
   expiresAt?: number;
+  revoked?: boolean;
+  schemaDigest?: string;
+  serverIdentity?: string;
 }
 
 export type WebSearchProviderOption = 'auto' | 'tavily' | 'brave' | 'exa' | 'firecrawl' | 'searxng';

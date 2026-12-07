@@ -26,6 +26,7 @@ import {
   OWNER_PRINCIPAL_ID,
   type RemoteAclStore,
 } from '../remote/acl';
+import { MAX_MENTIONED_SKILL_INLINE_CHARS } from '../skills/limits';
 import { integer, optionalText } from './common';
 
 const MAX_CONTEXT_BUDGET_CHARS = 28_000;
@@ -391,7 +392,7 @@ export function createComposerMentions(
 
     const blocks: string[] = [];
     let remainingBudget = MAX_CONTEXT_BUDGET_CHARS;
-    let remainingSkillBudget = 16_000;
+    let remainingSkillBudget = MAX_MENTIONED_SKILL_INLINE_CHARS;
 
     const pushBlock = (block: string) => {
       if (!block || remainingBudget <= 200) return;

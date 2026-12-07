@@ -540,6 +540,15 @@ export function pinnedNodeFetch(
               }
             });
             res.on('close', () => {
+              if (!settledStream && !res.complete) {
+                cleanupStreamAbort();
+                try {
+                  controller.error(new HostError('MCP_DISCONNECTED'));
+                } catch {
+                  // Stream controller already closed or errored.
+                }
+                return;
+              }
               cleanupStreamAbort();
             });
           },

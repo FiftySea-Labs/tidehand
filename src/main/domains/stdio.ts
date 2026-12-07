@@ -10,7 +10,13 @@ const mcpStdioLog = createLogger('mcp:stdio');
 const mcpStderrLog = createLogger('child:mcp', { stream: 'runtime', proc: 'child' });
 const STDERR_WARN_RE = /\b(error|err|fail|failed|fatal|panic|exception|denied|unauthorized|forbidden|timeout)\b/i;
 
-type Pending = { method: string; resolve(result: Data): void; reject(error: HostError): void; timer: NodeJS.Timeout };
+type Pending = {
+  method: string;
+  resolve(result: Data): void;
+  reject(error: HostError): void;
+  timer: NodeJS.Timeout;
+  cleanup?: () => void;
+};
 const DEFAULT_MAX_FRAME_BYTES = 16 * 1024 * 1024;
 const INITIALIZE_TIMEOUT_MS = 60_000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
@@ -158,8 +164,19 @@ export class StdioConnection {
         }
         continue;
       }
+      if (!body || typeof body !== 'object' || Array.isArray(body) || (body as Data).jsonrpc !== '2.0') {
+        this.ignoredNonJsonLines++;
+        mcpStderrLog.debug(redactText(trimmed, { maxLength: 240 }), {
+          command: this.commandName,
+          stream: 'stdout-noise',
+        });
+        if (this.ignoredNonJsonLines > MAX_IGNORED_NON_JSON_LINES) {
+          this.stop('MCP_INVALID_FRAME');
+          break;
+        }
+        continue;
+      }
       try {
-        if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HostError('MCP_INVALID_FRAME');
         this.receive(body as Data);
       } catch {
         this.stop('MCP_INVALID_FRAME');
@@ -181,6 +198,7 @@ export class StdioConnection {
     const pending = this.pending.get(frame.id);
     if (!pending) return;
     clearTimeout(pending.timer);
+    pending.cleanup?.();
     this.pending.delete(frame.id);
     this.consecutiveTimeouts = 0;
     if (frame.error) {
@@ -235,11 +253,22 @@ export class StdioConnection {
     this.write({ jsonrpc: '2.0', method, params });
   }
 
-  request(method: string, params?: Data, timeout?: number) {
+  request(method: string, params?: Data, timeout?: number, signal?: AbortSignal) {
+    if (signal?.aborted) {
+      return Promise.reject(new HostError('RUN_CANCELLED'));
+    }
     const effectiveTimeout = timeout ?? (method === 'initialize' ? INITIALIZE_TIMEOUT_MS : DEFAULT_REQUEST_TIMEOUT_MS);
     return new Promise<Data>((resolve, reject) => {
       const id = this.nextId++;
+      let onAbort: (() => void) | undefined;
+      const cleanup = () => {
+        if (onAbort && signal) {
+          signal.removeEventListener('abort', onAbort);
+          onAbort = undefined;
+        }
+      };
       const timer = setTimeout(() => {
+        cleanup();
         this.pending.delete(id);
         this.consecutiveTimeouts++;
         if (method !== 'initialize') {
@@ -266,11 +295,29 @@ export class StdioConnection {
           this.stop('MCP_TIMEOUT');
         }
       }, effectiveTimeout);
-      this.pending.set(id, { method, resolve, reject, timer });
+      if (signal) {
+        onAbort = () => {
+          if (!this.pending.has(id)) return;
+          clearTimeout(timer);
+          cleanup();
+          this.pending.delete(id);
+          if (method !== 'initialize') {
+            try {
+              this.notify('notifications/cancelled', { requestId: id, reason: 'Client cancelled' });
+            } catch {
+              // Transport already closed during cancellation.
+            }
+          }
+          reject(new HostError('RUN_CANCELLED'));
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+      this.pending.set(id, { method, resolve, reject, timer, cleanup });
       try {
         this.write({ jsonrpc: '2.0', id, method, params });
       } catch (error) {
         clearTimeout(timer);
+        cleanup();
         this.pending.delete(id);
         reject(error);
       }
@@ -284,6 +331,7 @@ export class StdioConnection {
     const stderrDetails = reason === 'RUN_CANCELLED' ? undefined : this.recentStderrDetails();
     for (const pending of this.pending.values()) {
       clearTimeout(pending.timer);
+      pending.cleanup?.();
       const details: Data = {
         ...(pending.method === 'tools/call' ? { needsVerification: true } : {}),
         ...(stderrDetails ?? {}),

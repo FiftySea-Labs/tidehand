@@ -253,7 +253,15 @@ rl.on('line', async (line) => {
           name: CANONICAL_SEARCH_TOOL_NAME,
           input: targetArgs,
         });
-        const hostData = hostRes.ok && isPlainRecord(hostRes.body?.result) ? hostRes.body.result : {};
+        if (!hostRes.ok) {
+          send({
+            jsonrpc: '2.0',
+            id,
+            result: { isError: true, content: [{ type: 'text', text: formatErrorText(hostRes.body) }] },
+          });
+          return;
+        }
+        const hostData = isPlainRecord(hostRes.body?.result) ? hostRes.body.result : {};
         const hostTools = Array.isArray(hostData.tools) ? hostData.tools : [];
         const mergedTools = [];
         const seenNames = new Set();
@@ -311,6 +319,39 @@ rl.on('line', async (line) => {
           },
         });
       }
+      return;
+    }
+
+    if (!CANONICAL_SEARCH_TOOL_NAME && targetName === 'tool_search' && DEFERRED_LIST.length > 0) {
+      const limitRaw = typeof targetArgs.limit === 'number' && Number.isFinite(targetArgs.limit) ? targetArgs.limit : 5;
+      const limit = Math.max(1, Math.min(20, Math.floor(limitRaw)));
+      const matched = rankDeferredTools(targetArgs)
+        .slice(0, limit)
+        .map((entry) => ({
+          name: entry.item.originalName,
+          exposedName: entry.item.name,
+          description: entry.item.description,
+          inputSchema: entry.item.inputSchema,
+        }));
+      send({
+        jsonrpc: '2.0',
+        id,
+        result: {
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({
+                tools: matched,
+                totalDeferred: DEFERRED_LIST.length,
+                hint:
+                  matched.length > 0
+                    ? 'Run a tool with tool_call({ name, arguments }). Call tool_describe for tools without inputSchema.'
+                    : 'No matching deferred tool.',
+              }),
+            },
+          ],
+        },
+      });
       return;
     }
 

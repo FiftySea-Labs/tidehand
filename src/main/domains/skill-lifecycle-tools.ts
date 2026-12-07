@@ -64,6 +64,7 @@ import {
 import { readBoundedFile, within } from '../platform/safe-fs';
 import { ALLOWED_SKILL_COMPANION_EXTENSIONS } from '../skills/frontmatter';
 import { isWorkspaceSkillId, listSkillCompanionFiles, readBoundedSkillCompanionFile } from './skill-files';
+import { markSkillLearningSuggestionsStaleForSkill } from './skill-learning-suggestions';
 import { checkExecutor, type createSkills } from './skills';
 import { isSystemSkillId } from './system-skills';
 import {
@@ -1166,12 +1167,15 @@ export function restoreSkillLifecycleControlAction(deps: {
   }
   writeFileSync(skill.path, beforeSnapshot.previousContent, 'utf8');
   const refreshed = skills.handlers['skills.refresh']({ id: skill.id, expectedVersion: skill.version }) as StoredSkill;
+  let finalUpdatedAt = refreshed.updatedAt ?? Date.now();
   if (typeof beforeSnapshot.previousName === 'string' && beforeSnapshot.previousName !== refreshed.name) {
-    store.put<StoredSkill>('skills', {
+    const saved = store.put<StoredSkill>('skills', {
       ...refreshed,
       name: beforeSnapshot.previousName,
       version: refreshed.version + 1,
       updatedAt: Date.now(),
     });
+    finalUpdatedAt = saved.updatedAt ?? finalUpdatedAt;
   }
+  markSkillLearningSuggestionsStaleForSkill(store, skill.id, finalUpdatedAt);
 }

@@ -357,10 +357,13 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
     const isSafetyFloor = Boolean(options?.safetyFloorCategory);
     const hasHighRiskReason =
       typeof options?.sensitiveReason === 'string' && HIGH_RISK_SENSITIVE_REASONS.has(options.sensitiveReason);
-    const riskLevel: 'low' | 'medium' | 'high' =
-      options?.riskLevel ??
-      (options?.destructive || isSafetyFloor || isGroupChannel || hasHighRiskReason ? 'high' : 'medium');
+    // Invariant: any safety-floor category is always high risk, non-bypassable on trusted
+    // upgrade, and ineligible for session/rule auto-remembering regardless of caller options.
+    const riskLevel: 'low' | 'medium' | 'high' = isSafetyFloor
+      ? 'high'
+      : (options?.riskLevel ?? (options?.destructive || isGroupChannel || hasHighRiskReason ? 'high' : 'medium'));
     const isHighRisk = riskLevel === 'high' || options?.destructive === true || isSafetyFloor || hasHighRiskReason;
+    const nonBypassableOnTrustedUpgrade = Boolean(options?.nonBypassableOnTrustedUpgrade || isSafetyFloor);
 
     // Unattended fail-closed ALWAYS precedes session memory and persistent approval rules.
     if (isUnattendedFailClosedRun(execution.run)) {
@@ -396,7 +399,9 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
     }
 
     const bucketKey = sessionBucketKey(execution.run);
-    const sessionApprovalEligible = Boolean(options?.sessionScopeKey && !isHighRisk && !nonOwner && !isGroupChannel);
+    const sessionApprovalEligible = Boolean(
+      options?.sessionScopeKey && !isSafetyFloor && !isHighRisk && !nonOwner && !isGroupChannel,
+    );
     const executorEntity = readExecutorRecord(store, execution.run.request.executor);
     const currentWorkspacePath = executorEntity?.workspacePath ?? '';
     if (sessionApprovalEligible && options?.sessionScopeKey) {
@@ -476,9 +481,7 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
       target,
       riskLevel,
       ...(options?.safetyFloorCategory ? { safetyFloorCategory: options.safetyFloorCategory } : {}),
-      ...(options?.nonBypassableOnTrustedUpgrade || options?.safetyFloorCategory
-        ? { nonBypassableOnTrustedUpgrade: true }
-        : {}),
+      ...(nonBypassableOnTrustedUpgrade ? { nonBypassableOnTrustedUpgrade: true } : {}),
       ...(isGroupChannel ? { approvalRoute: 'owner_dm_only' } : {}),
       ...(sessionApprovalEligible
         ? {
@@ -560,8 +563,9 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
       execution.run.request.origin?.kind === 'remote' || execution.run.request.origin?.kind === 'remote_mobile';
     const runPolicy = resolveRunPolicy(execution.run);
     const nonOwner = isNonOwnerRun(execution.run, runPolicy);
-    const riskLevel: 'low' | 'medium' | 'high' =
-      details.riskLevel === 'low' || details.riskLevel === 'medium' || details.riskLevel === 'high'
+    const riskLevel: 'low' | 'medium' | 'high' = isSafetyFloor
+      ? 'high'
+      : details.riskLevel === 'low' || details.riskLevel === 'medium' || details.riskLevel === 'high'
         ? details.riskLevel
         : isDestructive || isGroupChannel
           ? 'high'

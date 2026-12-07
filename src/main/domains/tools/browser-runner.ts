@@ -301,6 +301,9 @@ export async function executeControlledBrowserTool(params: ExecuteControlledBrow
       redactText: redactSecret,
       destructive: highRisk,
       riskLevel: highRisk ? 'high' : 'medium',
+      ...(isSensitiveBrowserSafetyFloor
+        ? { safetyFloorCategory: 'sensitive_browser' as const, nonBypassableOnTrustedUpgrade: true }
+        : {}),
       destinationOverride: `Built-in Browser (${browserProfile.name})`,
       sessionScopeKey,
       sessionScopeLabel,

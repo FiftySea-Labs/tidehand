@@ -104,8 +104,13 @@ function useCapabilitiesModel(props: InspectorCapabilitiesProps) {
         (entry) => entry.executor.kind === props.executor.kind && entry.executor.id === props.executor.id,
       );
     }
+    const now = Date.now();
     return (grants.data() ?? []).some(
       (grant) =>
+        !grant.revoked &&
+        (grant.expiresAt === undefined || grant.expiresAt > now) &&
+        !grant.ruleId &&
+        !grant.purpose &&
         grant.executor.kind === props.executor.kind &&
         grant.executor.id === props.executor.id &&
         (grant.toolName === 'computer_use:*' || grant.toolName.startsWith('cua_')),
@@ -121,14 +126,32 @@ function useCapabilitiesModel(props: InspectorCapabilitiesProps) {
     );
     if (optedOut) return false;
     if (isBot()) return true;
-    const toolNames = new Set((server.tools ?? []).map((tool) => tool.qualifiedName));
-    if (toolNames.size === 0) return false;
-    return (grants.data() ?? []).some(
-      (grant) =>
-        grant.executor.kind === props.executor.kind &&
-        grant.executor.id === props.executor.id &&
-        toolNames.has(grant.toolName),
-    );
+    const tools = server.tools ?? [];
+    if (tools.length === 0) return false;
+    const toolByQualifiedName = new Map(tools.map((tool) => [tool.qualifiedName, tool]));
+    const now = Date.now();
+    return (grants.data() ?? []).some((grant) => {
+      if (grant.revoked) return false;
+      if (grant.expiresAt !== undefined && grant.expiresAt <= now) return false;
+      if (grant.ruleId || grant.purpose) return false;
+      if (grant.executor.kind !== props.executor.kind || grant.executor.id !== props.executor.id) return false;
+      const tool = toolByQualifiedName.get(grant.toolName);
+      if (!tool) return false;
+      if (server.serverIdentity && grant.serverIdentity !== server.serverIdentity) return false;
+      if (
+        grant.schemaDigest &&
+        tool.schemaDigest &&
+        grant.schemaDigest !== tool.schemaDigest &&
+        !(
+          tool.riskEscalated === true &&
+          Boolean(tool.reviewedSchemaDigest) &&
+          grant.schemaDigest === tool.reviewedSchemaDigest
+        )
+      ) {
+        return false;
+      }
+      return true;
+    });
   }
 
   function isSkillActive(skill: Skill): boolean {
@@ -213,16 +236,17 @@ function useCapabilitiesModel(props: InspectorCapabilitiesProps) {
       parts.push(t('desktop.execution.summarySkillsCount', { count: activeSkillCount }));
     }
 
-    const badgeText =
-      totalCount > 0 && optedOutCount === 0
-        ? t('desktop.execution.allActiveCount', { count: activeCount })
-        : t('desktop.execution.partialActiveCount', { active: activeCount, total: totalCount });
+    const allActive = totalCount > 0 && activeCount === totalCount && optedOutCount === 0;
+    const badgeText = allActive
+      ? t('desktop.execution.allActiveCount', { count: activeCount })
+      : t('desktop.execution.partialActiveCount', { active: activeCount, total: totalCount });
 
     const subLine = parts.length > 0 ? parts.join(' · ') : t('desktop.execution.allCapabilitiesOff');
 
     return {
       totalCount,
       activeCount,
+      allActive,
       optedOutCount,
       restorableOptedOutCount,
       activeMcpCount,
@@ -277,11 +301,7 @@ export function InspectorCapabilitiesSummary(
           <Icon name="layers" />
           <span>{t('desktop.execution.appsSkills')}</span>
         </span>
-        <span
-          class={['inspector-summary-badge', model.summary().optedOutCount === 0 ? 'is-all-active' : 'is-partial'].join(
-            ' ',
-          )}
-        >
+        <span class={['inspector-summary-badge', model.summary().allActive ? 'is-all-active' : 'is-partial'].join(' ')}>
           <span class="inspector-status-dot" aria-hidden="true" />
           <span>{model.summary().badgeText}</span>
           <Icon name="next" />

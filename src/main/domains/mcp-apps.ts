@@ -13,7 +13,7 @@ import {
 } from '../../shared/host';
 import { isDestructiveMcpTool } from '../policy/tool-risk';
 import { createToolReceiptWriter } from '../tools/receipts';
-import { isMcpServerOptedOut } from './tools/grant-handlers';
+import { isGrantActiveForExecutor, isMcpServerOptedOut } from './tools/grant-handlers';
 import { digest, id, object, optionalText, text } from './common';
 import type { McpServerRecord, McpToolEntry } from './mcp';
 
@@ -53,6 +53,9 @@ type GrantRow = Item & {
   toolName?: string;
   schemaDigest?: string;
   serverIdentity?: string;
+  ruleId?: string;
+  purpose?: string;
+  expiresAt?: number;
   revoked?: boolean;
 };
 
@@ -238,13 +241,12 @@ export function createMcpApps(store: Store, mcp: McpApi) {
   }
 
   function matchingGrants(executor: ObjectRef, found: { server: McpServerRecord; tool: McpToolEntry }) {
+    const nowMs = Date.now();
     return store
       .list<GrantRow>('grants')
       .filter(
         (grant) =>
-          !grant.revoked &&
-          grant.executor?.kind === executor.kind &&
-          grant.executor?.id === executor.id &&
+          isGrantActiveForExecutor(grant, executor, nowMs) &&
           grant.toolName === found.tool.qualifiedName &&
           grant.schemaDigest === found.tool.schemaDigest &&
           grant.serverIdentity === found.server.environmentIdentity,
