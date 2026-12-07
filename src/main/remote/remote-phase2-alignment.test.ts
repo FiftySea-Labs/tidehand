@@ -102,7 +102,8 @@ test('AC-P2-1: search-v1 and usage-v1 enforce strict M18 principal isolation wit
 
     const sharedBotRes = await ctx.gateway.dispatchInvoke(ctx.ownerDevice, 'remote.botCreate', {
       name: 'Family Tutor',
-      role: 'General pineapple homework helper',
+      summary: 'General pineapple homework helper',
+      role: 'Internal teaching instructions',
     });
     assert.equal(sharedBotRes.ok, true);
     const sharedBotId = (sharedBotRes.value as { id: string }).id;

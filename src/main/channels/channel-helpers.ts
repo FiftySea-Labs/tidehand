@@ -1,4 +1,5 @@
-import { HostError, type Data, type Item } from '../../shared/host';
+import { HostError, type Data, type Item, type Store } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
 import { object } from '../domains/common';
 import {
   DingTalkChannelDriver,
@@ -43,6 +44,7 @@ export interface ChannelRuntimeHooks {
     bytes: Buffer;
     mimeType?: string;
   }): ChannelAttachmentRef;
+  removeStagedAttachments?(params: { botId: string; attachmentIds: readonly string[] }): void;
   listRunAttachments?(runId: string): ChannelAttachmentRef[];
   readAttachmentBytes?(attachmentId: string, botId: string): { name: string; mimeType: string; bytes: Buffer };
 }
@@ -110,6 +112,33 @@ export function formatQuotedChannelPrompt(message: InboundChannelMessage): strin
   const header = message.quote.title ? `[Quoted message · ${message.quote.title}]` : '[Quoted message]';
   const body = clipped || '(Earlier message content unavailable)';
   return `${header}\n${body}\n[/Quoted message]\n\n${message.text}`;
+}
+
+export function cleanupStagedInboundAttachments(
+  store: Store,
+  hooks: Pick<ChannelRuntimeHooks, 'removeStagedAttachments'>,
+  botId: string,
+  attachmentIds: readonly string[],
+): void {
+  if (attachmentIds.length === 0) return;
+  if (hooks.removeStagedAttachments) {
+    try {
+      hooks.removeStagedAttachments({ botId, attachmentIds });
+    } catch {
+      // Best-effort cleanup; never mask the submission failure reply.
+    }
+    return;
+  }
+  for (const attachmentId of attachmentIds) {
+    const meta = store.get<{ id: string; sessionId?: string; runId?: string }>(STORE_TABLES.attachments, attachmentId);
+    if (meta && !meta.sessionId && !meta.runId) {
+      try {
+        store.remove(STORE_TABLES.attachments, attachmentId);
+      } catch {
+        // Best-effort fallback cleanup.
+      }
+    }
+  }
 }
 
 export function buildDefaultChannelDriver(

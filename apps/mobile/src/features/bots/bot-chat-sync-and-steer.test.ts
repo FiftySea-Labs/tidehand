@@ -169,3 +169,35 @@ test('mobile botChatStore merges tool_start/tool_end and run.step by stepId/labe
     ctrl.dispose();
   }
 });
+
+test('mobile botChatStore steerOrQueue subscribes to run topic on fallback when delta-sync-v1 is not negotiated', async () => {
+  const subscribed: string[][] = [];
+  const client = {
+    invoke: async <T = unknown>(action: string): Promise<T> => {
+      if (action === 'runs.steerCapability') return { mode: 'native', supported: true } as T;
+      if (action === 'runs.steerActive') {
+        return { delivery: 'queued', runId: 'run-fallback-sub-1', reason: 'NO_ACTIVE_TURN' } as T;
+      }
+      return {} as T;
+    },
+    onTopicEvent: () => () => {},
+    subscribe: async (topics: string[]) => {
+      subscribed.push(topics);
+    },
+    hasNegotiatedCapability: () => false,
+  } as unknown as RemoteRpcClient;
+
+  const ctrl = createBotChatController(client, () => 'req-steer-sub-1');
+  try {
+    const res = await ctrl.steerOrQueue({
+      botId: 'bot-1',
+      sessionId: 'sess-1',
+      text: 'Follow up',
+    });
+    assert.equal(res.delivery, 'queued');
+    assert.equal(res.runId, 'run-fallback-sub-1');
+    assert.deepEqual(subscribed, [['run:run-fallback-sub-1']]);
+  } finally {
+    ctrl.dispose();
+  }
+});

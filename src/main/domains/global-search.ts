@@ -119,14 +119,19 @@ export function createGlobalSearch(store: Store, aclStore?: RemoteAclStore) {
         const body = row.body;
         if (row.scope === 'bots') {
           if (!canSeeBot(row.id)) continue;
+          const name = String(body.name ?? '');
+          const summary = String(body.summary ?? '');
+          if (nonOwner && !name.toLowerCase().includes(lowerQuery) && !summary.toLowerCase().includes(lowerQuery)) {
+            continue;
+          }
           const key = `bot:${row.id}`;
           if (seen.has(key)) continue;
           seen.add(key);
           hits.push({
             kind: 'bot',
             id: row.id,
-            title: String(body.name ?? row.id),
-            snippet: buildSnippet(String(body.summary ?? body.role ?? ''), query),
+            title: name || row.id,
+            snippet: buildSnippet(nonOwner ? summary : String(body.summary ?? body.role ?? ''), query),
             path: `bots/${row.id}`,
             botId: row.id,
             updatedAt: typeof body.updatedAt === 'number' ? body.updatedAt : undefined,

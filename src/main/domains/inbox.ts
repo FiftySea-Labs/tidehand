@@ -583,6 +583,7 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
     const dismissedSkillSuggestionIds: string[] = [];
     const rejectedCandidateIds: string[] = [];
     const readTargets: Array<{ entityKind: 'bot' | 'group'; sessionId: string }> = [];
+    const retryRunIds: string[] = [];
 
     for (const target of targets) {
       const itemId = typeof target.itemId === 'string' ? target.itemId.trim() : '';
@@ -718,24 +719,38 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
             continue;
           }
           if (!adapters.invokeAction) throw new HostError('ACTION_UNSUPPORTED');
+          let retryRunId: string | undefined;
           if (live.kind === 'failed_bot_turn') {
-            await adapters.invokeAction('conversations.retry', {
+            const retried = (await adapters.invokeAction('conversations.retry', {
               botId: live.payload.botId,
               sessionId: live.payload.sessionId,
               runId: live.payload.runId,
               requestId: `inbox-retry-${randomUUID()}`,
               ...(origin ? { origin } : {}),
-            });
+            })) as { runId?: unknown; id?: unknown } | undefined;
+            retryRunId =
+              typeof retried?.runId === 'string' && retried.runId.trim()
+                ? retried.runId.trim()
+                : typeof retried?.id === 'string' && retried.id.trim()
+                  ? retried.id.trim()
+                  : undefined;
           } else if (live.kind === 'failed_flow_run') {
-            await adapters.invokeAction('flows.rerun', {
+            const retried = (await adapters.invokeAction('flows.rerun', {
               runId: live.payload.runId,
               reuseInput: true,
               requestId: `inbox-rerun-${randomUUID()}`,
               ...(origin ? { origin } : {}),
-            });
+            })) as { runId?: unknown; id?: unknown } | undefined;
+            retryRunId =
+              typeof retried?.runId === 'string' && retried.runId.trim()
+                ? retried.runId.trim()
+                : typeof retried?.id === 'string' && retried.id.trim()
+                  ? retried.id.trim()
+                  : undefined;
           }
           retryDispatched += 1;
-          results.push({ itemId, ok: true, status: 'applied' });
+          if (retryRunId) retryRunIds.push(retryRunId);
+          results.push({ itemId, ok: true, status: 'applied', ...(retryRunId ? { runId: retryRunId } : {}) });
           appliedCount += 1;
         } else if (action === 'close_follow_up') {
           if (!adapters.invokeAction) throw new HostError('ACTION_UNSUPPORTED');
@@ -805,6 +820,7 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
       appliedCount,
       failedCount,
       ...(undoToken ? { undoToken } : {}),
+      ...(retryRunIds.length > 0 ? { retryRunIds } : {}),
     };
   }
 

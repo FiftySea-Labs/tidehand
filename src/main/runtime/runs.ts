@@ -1141,6 +1141,9 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       const run = get(runId);
       if (!run) throw new HostError('NOT_FOUND');
       if (terminal(run.status)) return run;
+      if (run.status === 'queued' && promotingRuns.has(runId)) {
+        throw new HostError('QUEUED_RUN_EDIT_LOCKED', { runId });
+      }
       const current = active.get(runId);
       const children = store
         .list<Run>('runs')

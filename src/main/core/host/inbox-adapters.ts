@@ -102,7 +102,8 @@ export function createHostInboxAdapters(deps: HostInboxAdapterDeps): InboxRuntim
         if (
           item.kind === 'memory_candidate' ||
           item.kind === 'flow_optimization' ||
-          item.kind === 'skill_learning_suggestion'
+          item.kind === 'skill_learning_suggestion' ||
+          item.kind === 'proactive_feedback'
         ) {
           return false;
         }
@@ -147,7 +148,7 @@ export function createHostInboxAdapters(deps: HostInboxAdapterDeps): InboxRuntim
           const policy = remoteAcl.resolvePolicy(principalId);
           if (isOwnerPolicy(policy)) return true;
           if (!canReadItem(principalId, item)) return false;
-          if (action === 'apply_memory' || action === 'reject_memory') return false;
+          if (action === 'apply_memory' || action === 'reject_memory' || action === 'dismiss_proactive') return false;
           if (action === 'dismiss') return true;
           if (action === 'retry_run') {
             if (item.kind === 'failed_flow_run') {
@@ -166,7 +167,7 @@ export function createHostInboxAdapters(deps: HostInboxAdapterDeps): InboxRuntim
             }
             return false;
           }
-          if (action === 'close_follow_up' || action === 'dismiss_proactive') {
+          if (action === 'close_follow_up') {
             const mode = getBotGrantMode(policy, item.entity.id);
             if (!isBotWritable(mode)) return false;
             if (item.entity.sessionId) {

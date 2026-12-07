@@ -428,12 +428,10 @@ export function createCoreHost(
       getAttention: (attentionId) => runtime.getAttention(attentionId),
       stageAttachmentBuffer: domains.stageAttachmentBuffer
         ? ({ botId, name, bytes, mimeType }) =>
-            domains.stageAttachmentBuffer!({
-              owner: { kind: 'bot', id: botId },
-              name,
-              bytes,
-              mimeType,
-            })
+            domains.stageAttachmentBuffer!({ owner: { kind: 'bot', id: botId }, name, bytes, mimeType })
+        : undefined,
+      removeStagedAttachments: domains.removeStagedAttachments
+        ? ({ botId, attachmentIds }) => domains.removeStagedAttachments!({ kind: 'bot', id: botId }, attachmentIds)
         : undefined,
       listRunAttachments: (runId) => {
         const seen = new Set<string>();

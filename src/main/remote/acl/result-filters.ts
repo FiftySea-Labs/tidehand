@@ -105,6 +105,7 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
           (item.kind === 'memory_candidate' ||
             item.kind === 'flow_optimization' ||
             item.kind === 'skill_learning_suggestion' ||
+            item.kind === 'proactive_feedback' ||
             (item.kind === 'switch_offer' && !policy.capabilities.canSelectBotModel))
         ) {
           continue;
@@ -150,7 +151,8 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
           !owner &&
           (entry.kind === 'memory_candidate' ||
             entry.kind === 'flow_optimization' ||
-            entry.kind === 'skill_learning_suggestion')
+            entry.kind === 'skill_learning_suggestion' ||
+            entry.kind === 'proactive_feedback')
         ) {
           return false;
         }
@@ -582,6 +584,20 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
         ...raw,
         memoryIds,
         scheduleIds,
+      };
+    },
+  },
+
+  'conversations.rewindPreview': {
+    filter: (ctx, policy, input, value) => {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+      const botId = ctx.readBotId(input);
+      if (botId && canCallerMutateBotMemory(policy, botId)) return value;
+      const raw = value as Record<string, unknown>;
+      return {
+        ...raw,
+        affectedMemoryIds: [],
+        affectedCandidateIds: [],
       };
     },
   },

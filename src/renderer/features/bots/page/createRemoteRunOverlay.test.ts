@@ -2,7 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Run } from '../../../../shared/host';
 import { mapRemoteTopicEventToRendererDispatch } from '../../../../main/desktop/remote-event-router';
-import { mergeRemoteRunOverlay } from './createRemoteRunOverlay';
+import {
+  applySettledOverlay,
+  mergeRemoteRunOverlay,
+  pruneSettledOverlays,
+  SETTLED_OVERLAY_GRACE_MS,
+} from './createRemoteRunOverlay';
 
 function makeRun(overrides: Partial<Run> = {}): Run {
   return {
@@ -92,4 +97,40 @@ test('mergeRemoteRunOverlay merges steps, dag stepResults, steeredInputs, and ig
   assert.ok(settledDispatch.scopes?.includes('group_sessions'));
   assert.ok(settledDispatch.scopes?.includes('group_messages'));
   assert.ok(settledDispatch.scopes?.includes('group_rounds'));
+});
+
+test('applySettledOverlay and pruneSettledOverlays prevent high-latency visual flash until authoritative runs catch up or grace window expires', () => {
+  const initial = {
+    'run-1': { text: 'Full streamed answer', status: 'running' as const },
+  };
+  const settled = applySettledOverlay(initial, 'run-1', { runId: 'run-1', status: 'succeeded' }, 1_000);
+  assert.equal(settled['run-1']?.text, 'Full streamed answer');
+  assert.equal(settled['run-1']?.status, 'succeeded');
+  assert.equal(settled['run-1']?.settledAt, 1_000);
+
+  // While authoritative run list still shows stale 'running', overlay MUST be retained so UI does not flash blank.
+  const whileStale = pruneSettledOverlays(settled, [makeRun({ id: 'run-1', status: 'running', text: '' })], 1_500);
+  assert.equal(whileStale, settled);
+  const mergedWhileStale = mergeRemoteRunOverlay(
+    makeRun({ id: 'run-1', status: 'running', text: '' }),
+    whileStale['run-1'],
+  );
+  assert.equal(mergedWhileStale.text, 'Full streamed answer');
+  assert.equal(mergedWhileStale.status, 'succeeded');
+
+  // Once authoritative list catches up to terminal status, overlay is pruned immediately.
+  const afterCatchUp = pruneSettledOverlays(
+    settled,
+    [makeRun({ id: 'run-1', status: 'succeeded', text: 'Full streamed answer' })],
+    1_600,
+  );
+  assert.equal(afterCatchUp['run-1'], undefined);
+
+  // If authoritative list never updates, overlay is cleaned up once grace window elapses.
+  const afterGrace = pruneSettledOverlays(
+    settled,
+    [makeRun({ id: 'run-1', status: 'running', text: '' })],
+    1_000 + SETTLED_OVERLAY_GRACE_MS,
+  );
+  assert.equal(afterGrace['run-1'], undefined);
 });

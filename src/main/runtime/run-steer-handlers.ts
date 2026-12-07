@@ -56,6 +56,24 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
     getModels,
   } = deps;
 
+  function assertQueuedRunOwnership(current: Run, input: Data): void {
+    const explicitOrigin =
+      input.origin && typeof input.origin === 'object' && !Array.isArray(input.origin)
+        ? (input.origin as Data)
+        : undefined;
+    const callerPrincipalId =
+      typeof explicitOrigin?.principalId === 'string' && explicitOrigin.principalId.trim()
+        ? explicitOrigin.principalId.trim()
+        : OWNER_PRINCIPAL_ID;
+    const queuedPrincipalId = resolveRunPrincipalId(current);
+    if (callerPrincipalId !== OWNER_PRINCIPAL_ID && queuedPrincipalId !== callerPrincipalId) {
+      throw new HostError('ACL_FORBIDDEN', {
+        reason: 'CROSS_PRINCIPAL_QUEUED_RUN',
+        runId: current.id,
+      });
+    }
+  }
+
   return {
     'runs.updateQueued': (input) => {
       const id = runId(input);
@@ -64,6 +82,7 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
       return store.transaction(() => {
         const current = get(id);
         if (!current || current.status !== 'queued' || active.has(id)) throw new HostError('RUN_NOT_QUEUED');
+        assertQueuedRunOwnership(current, input);
         if (promotingRuns.has(id)) throw new HostError('QUEUED_RUN_EDIT_LOCKED', { runId: id });
         const updated: Run = {
           ...current,
@@ -94,6 +113,7 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
       return store.transaction(() => {
         const current = get(id);
         if (!current || current.status !== 'queued' || active.has(id)) throw new HostError('RUN_NOT_QUEUED');
+        assertQueuedRunOwnership(current, input);
         if (promotingRuns.has(id)) throw new HostError('QUEUED_RUN_EDIT_LOCKED', { runId: id });
         const updated: Run = { ...current, editLockedAt: locked ? now() : undefined };
         store.put(STORE_TABLES.runs, updated);
@@ -121,7 +141,12 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
         for (const id of orderedIds) {
           if (seen.has(id)) continue;
           const row = byId.get(id);
-          if (!row) continue;
+          if (!row) {
+            const existing = get(id);
+            if (existing) assertQueuedRunOwnership(existing, input);
+            continue;
+          }
+          assertQueuedRunOwnership(row, input);
           if (isEditLocked(row) || promotingRuns.has(row.id)) {
             throw new HostError('QUEUED_RUN_EDIT_LOCKED', { runId: id });
           }
@@ -130,6 +155,13 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
         }
         for (const row of queuedForSession) {
           if (!seen.has(row.id)) merged.push(row);
+        }
+        // Defense-in-depth: non-owner callers may not displace or jump ahead of another principal's queued run.
+        for (let index = 0; index < queuedForSession.length; index += 1) {
+          const original = queuedForSession[index]!;
+          if (merged[index]?.id !== original.id) {
+            assertQueuedRunOwnership(original, input);
+          }
         }
         const base = Math.min(...merged.map((r) => queueOrderOf(r)), now());
         const resultIds: string[] = [];
@@ -267,6 +299,7 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
         if (!queuedRun || queuedRun.status !== 'queued' || active.has(id)) {
           throw new HostError('RUN_NOT_QUEUED');
         }
+        assertQueuedRunOwnership(queuedRun, input);
         if (isEditLocked(queuedRun) || promotingRuns.has(id)) {
           throw new HostError('QUEUED_RUN_EDIT_LOCKED', { runId: id });
         }

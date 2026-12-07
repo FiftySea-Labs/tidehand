@@ -1,11 +1,12 @@
 import { HostError, type Data, type Handlers, type Run, type Runs, type Store } from '../../shared/host';
-import { STORE_TABLES, type ChannelOutboundDeliveryRecord } from '../../shared/store-tables';
+import { STORE_TABLES } from '../../shared/store-tables';
 import { bool, digest, id, object, optionalText, text, version } from '../domains/common';
 import type { DomainSecrets } from '../domains/mcp';
 import type { ChannelBridge, ChannelOutboundTarget } from '../domains/channel-outbound-tools';
 import { isSensitiveWorkspacePath } from '../domains/turn-changes';
 import {
   buildDefaultChannelDriver,
+  cleanupStagedInboundAttachments,
   formatQuotedChannelPrompt,
   parseChannelGroupOverrides,
   parseChannelStringList,
@@ -373,6 +374,7 @@ export function createChannels(
 
     const requestId = `im:${digest([channel.id, message.messageId])}`;
     const existingReq = deliveryTracker.findExistingRequest(botId, requestId);
+    const stagedAttachmentIds: string[] = [];
     let submitted: { runId: string; sessionId: string; messageId: string; deduped?: boolean };
     if (existingReq) {
       // Redelivery after a crash/transient send failure: reuse the already-recorded run
@@ -380,7 +382,6 @@ export function createChannels(
       submitted = { ...existingReq, deduped: true };
     } else {
       // 5. Authorized inbound media download, decrypt, and attachment staging.
-      const stagedAttachmentIds: string[] = [];
       const failedMediaCodes: string[] = [];
       if (hasInboundMedia && message.mediaRefs?.length && driver.downloadInboundMedia && hooks.stageAttachmentBuffer) {
         const downloaded = await driver.downloadInboundMedia(message.mediaRefs);
@@ -456,6 +457,7 @@ export function createChannels(
           origin,
         });
       } catch {
+        cleanupStagedInboundAttachments(store, hooks, botId, stagedAttachmentIds);
         await driver
           .sendText(
             message.chatId,
@@ -468,6 +470,11 @@ export function createChannels(
     }
 
     if (submitted.deduped === true) {
+      if (stagedAttachmentIds.length > 0) {
+        // Duplicate/concurrent redelivery staged fresh blobs before idempotency matched an existing run;
+        // purge the unbound copies immediately so retries never leave orphaned attachments behind.
+        cleanupStagedInboundAttachments(store, hooks, botId, stagedAttachmentIds);
+      }
       const existingDelivery = getReplyDeliveryRecord(store, submitted.runId, channel.id);
       if (isDeliveryMarkedSent(existingDelivery)) {
         markInboundKeySent(store, {
@@ -952,21 +959,13 @@ export function createChannels(
       if (sessionId && hasNonImSessionIntervention(store, sessionId, run.id, originStartedAt)) return;
       const driver = liveDrivers.get(channelId);
       if (!driver) return;
-      const deliveryKey = `${run.id}:${channelId}`;
-      if (store.get(deliveriesTable, deliveryKey)) return;
-      const sentAt = Date.now();
-      store.put<ChannelOutboundDeliveryRecord>(deliveriesTable, {
-        id: deliveryKey,
-        kind: 'delegation_wakeup',
-        runId: run.id,
+      deliveryTracker.deliverDelegationWakeup({
         channelId,
         chatId,
-        status: 'sent',
-        sentAt,
-        deliveredAt: sentAt,
+        runId: run.id,
+        payload: redactForChannel(channelId, wakeupText.slice(0, 1800)),
+        sendText: (targetChatId, textBody) => driver.sendText(targetChatId, textBody),
       });
-      const payload = redactForChannel(channelId, wakeupText.slice(0, 1800));
-      void driver.sendText(chatId, payload).catch(() => {});
       return;
     }
     const isSchedule = run.request.trigger === 'schedule';

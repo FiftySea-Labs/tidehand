@@ -158,11 +158,16 @@ export function createFollowUps(store: Store, runs: Runs, bots: Bots) {
         if (row.condition === 'missing_input' && source?.status === 'waiting_input') {
           return { runId: source.id, attentionRequired: true };
         }
+        const explicitOrigin =
+          input.origin && typeof input.origin === 'object' && !Array.isArray(input.origin)
+            ? (input.origin as Data)
+            : undefined;
         const result = bots.submit({
           botId: row.botId,
           sessionId: row.sessionId,
           text: responseText,
           requestId: 'follow-up-answer:' + digest([row.id, requestId]),
+          ...(explicitOrigin ? { origin: explicitOrigin } : {}),
         });
         store.put<FollowUp>(table, {
           ...row,
