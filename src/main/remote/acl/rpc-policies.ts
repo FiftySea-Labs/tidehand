@@ -21,11 +21,12 @@ import {
   evalConversationDeletePolicy,
   evalGroupSendPolicy,
   evalGroupSessionCreatePolicy,
+  evalGroupSessionDeletePolicy,
   evalSteerActivePolicy,
   evalSwitchOfferRespondPolicy,
   evalTransferInitPolicy,
 } from './rpc-policy-evaluators';
-import type { AclDecision, PrincipalAclPolicy } from './types';
+import { OWNER_PRINCIPAL_ID, type AclDecision, type PrincipalAclPolicy } from './types';
 
 export interface RpcAclContext {
   store: Store;
@@ -454,12 +455,15 @@ const evalScheduleWrite: RpcAclEvaluator = (ctx, policy, input, action) => {
 };
 
 const evalGroupMemberRunWrite: RpcAclEvaluator = (ctx, policy, input, action) => {
-  const runId = typeof input.runId === 'string' ? input.runId.trim() : '';
+  const runId = readRunId(input);
   const run = runId ? ctx.store.get<Run>('runs', runId) : undefined;
   if (run?.request.trigger !== 'group_message') return { allowed: false, code: 'RUN_NOT_FOUND' };
   const access = resolveRunAccess(ctx.store, policy, run);
   if (!access.readable) return { allowed: false, code: 'RUN_NOT_FOUND' };
   if (!access.writable) return { allowed: false, code: 'ACL_FORBIDDEN' };
+  if (action === 'groupChats.cancelMemberRun' && resolveRunPrincipalId(run) !== policy.id) {
+    return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'CROSS_PRINCIPAL_RUN' } };
+  }
   return action === 'groupChats.retry' ? ctx.checkQuota(policy) : { allowed: true };
 };
 
@@ -684,7 +688,7 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
     'groupChats.sessions.setPinned': { kind: 'group_session', requireWrite: true },
     'groupChats.sessions.archive': { kind: 'group_session', requireWrite: true },
     'groupChats.sessions.restore': { kind: 'group_session', requireWrite: true },
-    'groupChats.sessions.delete': { kind: 'group_session', requireWrite: true },
+    'groupChats.sessions.delete': { kind: 'custom', evaluate: evalGroupSessionDeletePolicy },
 
     // Flows read / run
     'flows.get': { kind: 'flow_read' },
@@ -966,12 +970,29 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
     'groupChats.cancelRound': {
       kind: 'custom',
       evaluate: (ctx, policy, input) => {
-        const roundId = typeof input.roundId === 'string' ? input.roundId.trim() : '';
+        const roundId =
+          typeof input.roundId === 'string'
+            ? input.roundId.trim()
+            : typeof input.id === 'string'
+              ? input.id.trim()
+              : '';
         const round = roundId
-          ? ctx.store.get<Item & { groupChatId?: string; groupSessionId?: string }>('group_rounds', roundId)
+          ? ctx.store.get<Item & { groupChatId?: string; groupSessionId?: string; originPrincipalId?: string }>(
+              'group_rounds',
+              roundId,
+            )
           : undefined;
         if (!round?.groupChatId || !round.groupSessionId) return { allowed: false, code: 'ROUND_NOT_FOUND' };
-        return ctx.checkGroupSessionAccess(policy, round.groupChatId, round.groupSessionId, true);
+        const access = ctx.checkGroupSessionAccess(policy, round.groupChatId, round.groupSessionId, true);
+        if (!access.allowed) return access;
+        const roundOwner =
+          typeof round.originPrincipalId === 'string' && round.originPrincipalId.trim()
+            ? round.originPrincipalId.trim()
+            : OWNER_PRINCIPAL_ID;
+        if (roundOwner !== policy.id) {
+          return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'CROSS_PRINCIPAL_ROUND' } };
+        }
+        return { allowed: true };
       },
     },
     'groupChats.cancelMemberRun': { kind: 'custom', evaluate: evalGroupMemberRunWrite },

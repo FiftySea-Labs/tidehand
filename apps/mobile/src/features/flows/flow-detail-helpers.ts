@@ -1,7 +1,8 @@
+import type { AvatarLiveState } from '@tidehand/avatar-kit';
 import { formatCompactDuration } from '@tidehand/i18n';
 import type { FlowEdge, FlowGraphOp, FlowStepExecutionState, FlowStepKindShared } from '@tidehand/remote-protocol';
 import { tMobile, type MobileLanguage } from '../../i18n';
-import type { MobileFlowRunRecord, MobileFlowStepSummary } from './flowStore';
+import type { MobileFlowRunRecord, MobileFlowStepSummary, MobileFlowSummary } from './flowStore';
 
 export type RunFilter = 'all' | 'active' | 'attention';
 
@@ -13,6 +14,19 @@ export const STEP_KIND_CHOICES: readonly FlowStepKindShared[] = [
   'approval',
   'flow_call',
 ];
+
+export function resolveFlowEntityStatus(
+  flow: Pick<MobileFlowSummary, 'archived' | 'paused' | 'latestRunStatus'>,
+  isStarting = false,
+): AvatarLiveState {
+  if (flow.archived || flow.paused) return 'offline';
+  const status = flow.latestRunStatus;
+  if (status === 'waiting_approval' || status === 'waiting_input') return 'waiting';
+  if (isStarting || status === 'running' || status === 'preparing' || status === 'dispatching' || status === 'queued') {
+    return 'working';
+  }
+  return 'idle';
+}
 
 export function formatRunStatusLabel(status: string, language: MobileLanguage): string {
   const key = status.toLowerCase();

@@ -673,3 +673,160 @@ test('followUps.respond preserves caller origin, inbox adapters block proactive_
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('shared group chat ACL blocks non-owners from deleting owner sessions or cancelling another principal round/member run', () => {
+  const { store, aclStore, enforcer, cleanup } = createHardeningEnv();
+  try {
+    store.put('group_chats', {
+      id: 'gc-shared',
+      name: 'Family Room',
+      memberBotIds: ['bot-1'],
+      leadBotId: 'bot-1',
+      archived: false,
+    });
+    store.put('group_sessions', {
+      id: 'gs-owner-shared',
+      groupChatId: 'gc-shared',
+      title: 'Owner Group Thread',
+      ownerPrincipalId: OWNER_PRINCIPAL_ID,
+      visibility: 'shared',
+    });
+
+    const memberA = aclStore.savePrincipal({
+      displayName: 'Member A',
+      preset: 'custom',
+      bots: { defaultMode: 'none', grants: { 'bot-1': 'chat_shared' } },
+      groups: { defaultMode: 'none', grants: { 'gc-shared': 'chat_shared' } },
+    });
+    const memberB = aclStore.savePrincipal({
+      displayName: 'Member B',
+      preset: 'custom',
+      bots: { defaultMode: 'none', grants: { 'bot-1': 'chat_shared' } },
+      groups: { defaultMode: 'none', grants: { 'gc-shared': 'chat_shared' } },
+    });
+    store.put('group_sessions', {
+      id: 'gs-member-a',
+      groupChatId: 'gc-shared',
+      title: 'Member A Thread',
+      ownerPrincipalId: memberA.id,
+      visibility: 'shared',
+    });
+    store.put('group_rounds', {
+      id: 'round-owner',
+      groupChatId: 'gc-shared',
+      groupSessionId: 'gs-owner-shared',
+      triggerMessageId: 'gm-1',
+      originPrincipalId: OWNER_PRINCIPAL_ID,
+      status: 'running',
+      targetBotIds: ['bot-1'],
+      activeRunIds: ['grun-owner'],
+      completedRunIds: [],
+    });
+    store.put('group_rounds', {
+      id: 'round-member-a',
+      groupChatId: 'gc-shared',
+      groupSessionId: 'gs-owner-shared',
+      triggerMessageId: 'gm-2',
+      originPrincipalId: memberA.id,
+      status: 'running',
+      targetBotIds: ['bot-1'],
+      activeRunIds: ['grun-member-a'],
+      completedRunIds: [],
+    });
+    store.put('runs', {
+      id: 'grun-owner',
+      status: 'running',
+      lastSeq: 1,
+      createdAt: Date.now(),
+      text: '',
+      request: {
+        requestId: 'req-grun-owner',
+        trigger: 'group_message',
+        executor: { kind: 'bot', id: 'bot-1' },
+        target: { groupChatId: 'gc-shared', groupSessionId: 'gs-owner-shared', groupRoundId: 'round-owner' },
+        origin: { kind: 'desktop', principalId: OWNER_PRINCIPAL_ID },
+      },
+    });
+    store.put('runs', {
+      id: 'grun-member-a',
+      status: 'running',
+      lastSeq: 1,
+      createdAt: Date.now(),
+      text: '',
+      request: {
+        requestId: 'req-grun-member-a',
+        trigger: 'group_message',
+        executor: { kind: 'bot', id: 'bot-1' },
+        target: { groupChatId: 'gc-shared', groupSessionId: 'gs-owner-shared', groupRoundId: 'round-member-a' },
+        origin: { kind: 'remote_mobile', principalId: memberA.id },
+      },
+    });
+
+    const ownerPolicy = aclStore.resolvePolicy(OWNER_PRINCIPAL_ID);
+
+    // 1. groupChats.sessions.delete: member cannot delete owner's or another member's group session, but can delete own.
+    const delOwnerByMemberA = enforcer.authorizeRpc(memberA, 'groupChats.sessions.delete', {
+      groupChatId: 'gc-shared',
+      groupSessionId: 'gs-owner-shared',
+    });
+    assert.equal(delOwnerByMemberA.allowed, false);
+    assert.equal(delOwnerByMemberA.code, 'ACL_FORBIDDEN');
+
+    const delMemberAByMemberB = enforcer.authorizeRpc(memberB, 'groupChats.sessions.delete', {
+      groupChatId: 'gc-shared',
+      groupSessionId: 'gs-member-a',
+    });
+    assert.equal(delMemberAByMemberB.allowed, false);
+    assert.equal(delMemberAByMemberB.code, 'ACL_FORBIDDEN');
+
+    assert.equal(
+      enforcer.authorizeRpc(memberA, 'groupChats.sessions.delete', {
+        groupChatId: 'gc-shared',
+        groupSessionId: 'gs-member-a',
+      }).allowed,
+      true,
+    );
+    assert.equal(
+      enforcer.authorizeRpc(ownerPolicy, 'groupChats.sessions.delete', {
+        groupChatId: 'gc-shared',
+        groupSessionId: 'gs-member-a',
+      }).allowed,
+      true,
+    );
+
+    // 2. groupChats.cancelRound: member cannot cancel owner's or another member's round, but can cancel own.
+    const cancelOwnerRoundByA = enforcer.authorizeRpc(memberA, 'groupChats.cancelRound', { roundId: 'round-owner' });
+    assert.equal(cancelOwnerRoundByA.allowed, false);
+    assert.equal(cancelOwnerRoundByA.code, 'ACL_FORBIDDEN');
+
+    const cancelARoundByB = enforcer.authorizeRpc(memberB, 'groupChats.cancelRound', { roundId: 'round-member-a' });
+    assert.equal(cancelARoundByB.allowed, false);
+    assert.equal(cancelARoundByB.code, 'ACL_FORBIDDEN');
+
+    assert.equal(enforcer.authorizeRpc(memberA, 'groupChats.cancelRound', { roundId: 'round-member-a' }).allowed, true);
+    assert.equal(
+      enforcer.authorizeRpc(ownerPolicy, 'groupChats.cancelRound', { roundId: 'round-member-a' }).allowed,
+      true,
+    );
+
+    // 3. groupChats.cancelMemberRun: member cannot cancel owner's or another member's run, but can cancel own.
+    const cancelOwnerRunByA = enforcer.authorizeRpc(memberA, 'groupChats.cancelMemberRun', { runId: 'grun-owner' });
+    assert.equal(cancelOwnerRunByA.allowed, false);
+    assert.equal(cancelOwnerRunByA.code, 'ACL_FORBIDDEN');
+
+    const cancelARunByB = enforcer.authorizeRpc(memberB, 'groupChats.cancelMemberRun', { runId: 'grun-member-a' });
+    assert.equal(cancelARunByB.allowed, false);
+    assert.equal(cancelARunByB.code, 'ACL_FORBIDDEN');
+
+    assert.equal(
+      enforcer.authorizeRpc(memberA, 'groupChats.cancelMemberRun', { runId: 'grun-member-a' }).allowed,
+      true,
+    );
+    assert.equal(
+      enforcer.authorizeRpc(ownerPolicy, 'groupChats.cancelMemberRun', { runId: 'grun-member-a' }).allowed,
+      true,
+    );
+  } finally {
+    cleanup();
+  }
+});

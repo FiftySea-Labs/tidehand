@@ -698,6 +698,7 @@ export interface Execution {
   callTool(attemptId: string, callId: string, name: string, input: Data): Promise<unknown>;
   ask(kind: 'input' | 'approval', details: Data): Promise<Data>;
   approveNativeTool?(details: Data): Promise<Data>;
+  trackWorkBranch?<T>(fn: () => Promise<T>): Promise<T>;
 }
 export type ExecutionResult = {
   text?: string;

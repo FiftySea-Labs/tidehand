@@ -13,11 +13,14 @@ function setupRuntimeHarness(options: {
   execute: Models['execute'];
   steer?: Models['steer'];
   steerCapability?: Models['steerCapability'];
+  now?: () => number;
+  parallelism?: number;
+  onChange?: (notify: boolean, scopes?: readonly string[]) => void;
 }) {
   const root = mkdtempSync(join(tmpdir(), 'tidehand-runs-lifecycle-'));
-  const store = openWorkspace(root);
+  const store = openWorkspace(root, options.onChange);
   const aclStore = createRemoteAclStore(store);
-  const runtime = createRuntime(store);
+  const runtime = createRuntime(store, options.now, options.parallelism);
   const domains = createDomains(store, runtime.runs, undefined, undefined, { root, aclStore });
   runtime.configure(domains, {
     handlers: {},
@@ -150,7 +153,7 @@ test('runs.steerActive preserves caller origin on fallback and blocks cross-prin
   }
 });
 
-test('runs.promoteQueuedToSteer locks queued run during in-flight steer to prevent double execution when active run settles', async () => {
+test('runs.promoteQueuedToSteer locks queued run during in-flight steer and preserves message when active run settles mid-steer', async () => {
   let markFirstStarted!: () => void;
   const firstStarted = new Promise<void>((resolve) => {
     markFirstStarted = resolve;
@@ -181,6 +184,7 @@ test('runs.promoteQueuedToSteer locks queued run during in-flight steer to preve
         markFirstStarted();
         await firstGate;
       }
+      execution.phase(attemptId, 'terminal');
       return { text: `OK:${text}` };
     },
     async steer() {
@@ -244,16 +248,21 @@ test('runs.promoteQueuedToSteer locks queued run during in-flight steer to preve
       'pump() must NOT dequeue a run while promoteQueuedToSteer holds lock',
     );
 
-    // Now steer succeeds: queued run is cancelled as STEERED_INTO_ACTIVE and never executed twice.
+    // Now models.steer resolves 'steered', but target active run is ALREADY terminal:
+    // queued run must NOT be cancelled/dropped; it must clear editLockedAt and execute immediately.
     resolveSteer('steered');
     const result = await promotePromise;
-    assert.equal(result.delivery, 'steered');
-    assert.equal(result.runId, first.runId);
+    assert.equal(result.delivery, 'queued');
+    assert.equal(result.runId, queued.runId);
+    if (result.delivery === 'queued') {
+      assert.equal(result.reason, 'ACTIVE_TURN_SETTLED');
+    }
 
-    await new Promise((r) => setTimeout(r, 30));
-    assert.deepEqual(executedTexts, ['ACTIVE_1'], 'steered queued message must not execute a second time');
-    assert.equal(store.get<Run>('runs', queued.runId)?.status, 'cancelled');
-    assert.equal(store.get<Run>('runs', queued.runId)?.error, 'STEERED_INTO_ACTIVE');
+    const finishedQueued = await runtime.runs.wait(queued.runId);
+    assert.equal(finishedQueued.status, 'succeeded');
+    assert.equal(finishedQueued.text, 'OK:QUEUED_PROMOTE_ME');
+    assert.equal(finishedQueued.editLockedAt, undefined);
+    assert.deepEqual(executedTexts, ['ACTIVE_1', 'QUEUED_PROMOTE_ME']);
   } finally {
     await cleanup();
   }
@@ -701,6 +710,334 @@ test('runs.updateQueued, runs.lockQueuedEdit, runs.promoteQueuedToSteer, and run
       runtime.runs.wait(memberQueued1.runId),
       runtime.runs.wait(memberQueued2.runId),
     ]);
+  } finally {
+    await cleanup();
+  }
+});
+
+test('editLockedAt schedules automatic TTL wakeup timer in pump() and recover() clears orphaned edit locks', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let fakeNow = 1_700_000_000_000;
+  let markFirstStarted!: () => void;
+  const firstStarted = new Promise<void>((resolve) => {
+    markFirstStarted = resolve;
+  });
+  let releaseFirst!: () => void;
+  const firstGate = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
+  const executed: string[] = [];
+
+  const { store, runtime, invoke, cleanup } = setupRuntimeHarness({
+    now: () => fakeNow,
+    async execute(execution) {
+      const text = String(execution.run.request.input?.text ?? '');
+      executed.push(text);
+      const attemptId = execution.attempt({ modelId: 'fake' });
+      execution.phase(attemptId, 'send_intent');
+      execution.phase(attemptId, 'accepted');
+      if (text === 'TURN_1') {
+        markFirstStarted();
+        await firstGate;
+      }
+      execution.phase(attemptId, 'terminal');
+      return { text: `DONE:${text}` };
+    },
+  });
+
+  try {
+    const bot = await invoke<{ id: string }>('bots.save', { name: 'LockWakeBot', role: 'Helper' });
+    const first = await invoke<{ sessionId: string; runId: string }>('conversations.send', {
+      botId: bot.id,
+      requestId: 'lock-wake-1',
+      text: 'TURN_1',
+    });
+    await firstStarted;
+
+    const second = await invoke<{ runId: string }>('conversations.send', {
+      botId: bot.id,
+      sessionId: first.sessionId,
+      requestId: 'lock-wake-2',
+      text: 'TURN_2_LOCKED',
+    });
+
+    // Lock queued run and settle first turn; pump() must hold TURN_2_LOCKED and arm the wake timer.
+    await invoke('runs.lockQueuedEdit', { runId: second.runId, locked: true });
+    releaseFirst();
+    await runtime.runs.wait(first.runId);
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.deepEqual(executed, ['TURN_1'], 'locked queued run must not start before TTL expires');
+
+    // Advance fake clock + timer by 60s with NO external events: editLockWakeTimer must wake pump().
+    fakeNow += 60_000;
+    t.mock.timers.tick(60_000);
+    const doneSecond = await runtime.runs.wait(second.runId);
+    assert.equal(doneSecond.status, 'succeeded');
+    assert.deepEqual(executed, ['TURN_1', 'TURN_2_LOCKED']);
+
+    // Verify recover() atomically clears orphaned editLockedAt on queued runs after restart.
+    runtime.pause();
+    const third = await invoke<{ runId: string }>('conversations.send', {
+      botId: bot.id,
+      sessionId: first.sessionId,
+      requestId: 'lock-orphan-3',
+      text: 'TURN_3_ORPHAN_LOCK',
+    });
+    const orphanQueued = store.get<Run>('runs', third.runId)!;
+    store.put<Run>('runs', { ...orphanQueued, editLockedAt: fakeNow });
+
+    runtime.recover();
+    assert.equal(store.get<Run>('runs', third.runId)?.editLockedAt, undefined);
+
+    runtime.resume();
+    const doneThird = await runtime.runs.wait(third.runId);
+    assert.equal(doneThird.status, 'succeeded');
+    assert.deepEqual(executed, ['TURN_1', 'TURN_2_LOCKED', 'TURN_3_ORPHAN_LOCK']);
+  } finally {
+    await cleanup();
+  }
+});
+
+test('Active parkReasons ref-counts concurrent waits and asks, and unpark() takes priority over lower-priority queued runs', async () => {
+  const executedOrder: string[] = [];
+  let releaseChild1!: () => void;
+  const child1Gate = new Promise<void>((resolve) => {
+    releaseChild1 = resolve;
+  });
+  let releaseChild2!: () => void;
+  const child2Gate = new Promise<void>((resolve) => {
+    releaseChild2 = resolve;
+  });
+  let markBg1Started!: () => void;
+  const bg1Started = new Promise<void>((resolve) => {
+    markBg1Started = resolve;
+  });
+  let releaseBg1!: () => void;
+  const bg1Gate = new Promise<void>((resolve) => {
+    releaseBg1 = resolve;
+  });
+  let parentUnparkedBeforeBg2 = false;
+  let childSess1Id = '';
+  let childSess2Id = '';
+
+  const { runtime, invoke, cleanup } = setupRuntimeHarness({
+    parallelism: 1,
+    async execute(execution) {
+      const text = String(execution.run.request.input?.text ?? '');
+      executedOrder.push(text);
+      const attemptId = execution.attempt({ modelId: 'fake' });
+      execution.phase(attemptId, 'send_intent');
+      execution.phase(attemptId, 'accepted');
+      if (text === 'PARENT') {
+        const child1 = runtime.runs.start({
+          requestId: 'child-1',
+          trigger: 'bot_message',
+          parentRunId: execution.run.id,
+          executor: execution.run.request.executor,
+          target: { sessionId: childSess1Id },
+          input: { text: 'CHILD_1' },
+        });
+        const child2 = runtime.runs.start({
+          requestId: 'child-2',
+          trigger: 'bot_message',
+          parentRunId: execution.run.id,
+          executor: execution.run.request.executor,
+          target: { sessionId: childSess2Id },
+          input: { text: 'CHILD_2' },
+        });
+        await Promise.all([
+          runtime.runs.wait(child1.id, execution.signal),
+          runtime.runs.wait(child2.id, execution.signal),
+          execution.ask('approval', { toolName: 'check', prompt: 'Approve parent' }),
+        ]);
+        // Record whether parent reclaimed the slot before BG_2 started.
+        parentUnparkedBeforeBg2 = !executedOrder.includes('BG_2');
+        execution.phase(attemptId, 'terminal');
+        return { text: 'PARENT_OK' };
+      }
+      if (text === 'CHILD_1') {
+        await child1Gate;
+        execution.phase(attemptId, 'terminal');
+        return { text: 'C1_OK' };
+      }
+      if (text === 'CHILD_2') {
+        await child2Gate;
+        execution.phase(attemptId, 'terminal');
+        return { text: 'C2_OK' };
+      }
+      if (text === 'BG_1') {
+        markBg1Started();
+        await bg1Gate;
+        execution.phase(attemptId, 'terminal');
+        return { text: 'BG1_OK' };
+      }
+      execution.phase(attemptId, 'terminal');
+      return { text: `DONE:${text}` };
+    },
+  });
+
+  try {
+    const bot = await invoke<{ id: string }>('bots.save', { name: 'ParkBot', role: 'Helper' });
+    childSess1Id = (await invoke<{ id: string }>('conversations.create', { botId: bot.id })).id;
+    childSess2Id = (await invoke<{ id: string }>('conversations.create', { botId: bot.id })).id;
+    const bgSess1 = await invoke<{ id: string }>('conversations.create', { botId: bot.id });
+    const bgSess2 = await invoke<{ id: string }>('conversations.create', { botId: bot.id });
+
+    const parent = await invoke<{ runId: string }>('conversations.send', {
+      botId: bot.id,
+      requestId: 'parent-run',
+      text: 'PARENT',
+    });
+
+    // Wait for attention card to be created while parent parks on child1 + child2 + ask.
+    let att: { id: string; version: number; runId: string; status: string } | undefined;
+    for (let i = 0; i < 100; i += 1) {
+      const list = runtime.handlers['attention.list']({}) as Array<{
+        id: string;
+        version: number;
+        runId: string;
+        status: string;
+      }>;
+      att = list.find((a) => a.runId === parent.runId && a.status === 'pending');
+      if (att) break;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.ok(att, 'parent approval card should be created');
+
+    // Finish child1 first: parent must remain parked because child2 and approval are still pending.
+    releaseChild1();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(runtime.runs.get(parent.runId)?.status, 'waiting_approval');
+
+    // Finish child2 so only approval remains parked; then enqueue two background runs (priority 2).
+    releaseChild2();
+    const bg1 = await invoke<{ runId: string }>('conversations.send', {
+      botId: bot.id,
+      sessionId: bgSess1.id,
+      requestId: 'bg-1',
+      text: 'BG_1',
+      origin: { kind: 'webhook' },
+    });
+    await bg1Started;
+
+    const bg2 = await invoke<{ runId: string }>('conversations.send', {
+      botId: bot.id,
+      sessionId: bgSess2.id,
+      requestId: 'bg-2',
+      text: 'BG_2',
+      origin: { kind: 'webhook' },
+    });
+
+    // Approve parent while BG_1 holds the sole concurrency slot -> parent enters unpark() with awaitingUnpark=true.
+    await invoke('attention.respond', {
+      attentionId: att.id,
+      expectedVersion: att.version,
+      requestId: 'approve-park-parent',
+      decision: 'allow',
+    });
+    await new Promise((r) => setTimeout(r, 20));
+
+    // Release BG_1: parent (priority 0 awaitingUnpark) must reclaim the slot ahead of queued BG_2 (priority 2).
+    releaseBg1();
+    const [doneParent, doneBg1, doneBg2] = await Promise.all([
+      runtime.runs.wait(parent.runId),
+      runtime.runs.wait(bg1.runId),
+      runtime.runs.wait(bg2.runId),
+    ]);
+    assert.equal(doneParent.status, 'succeeded');
+    assert.equal(doneBg1.status, 'succeeded');
+    assert.equal(doneBg2.status, 'succeeded');
+    assert.equal(
+      parentUnparkedBeforeBg2,
+      true,
+      'unparking interactive run must reclaim slot before lower-priority queued background run',
+    );
+  } finally {
+    await cleanup();
+  }
+});
+
+test('steerActive and promoteQueuedToSteer render mention display text for models and register promotingRuns before store commit', async () => {
+  let markActiveStarted!: () => void;
+  const activeStarted = new Promise<void>((resolve) => {
+    markActiveStarted = resolve;
+  });
+  let releaseActive!: () => void;
+  const activeGate = new Promise<void>((resolve) => {
+    releaseActive = resolve;
+  });
+  const steeredContents: string[] = [];
+  let targetQueuedId = '';
+  let cancelRejectedDuringOnChange = false;
+
+  const { runtime, invoke, cleanup } = setupRuntimeHarness({
+    onChange() {
+      if (targetQueuedId && !cancelRejectedDuringOnChange) {
+        try {
+          runtime.runs.cancel(targetQueuedId);
+        } catch (err) {
+          if ((err as { code?: string })?.code === 'QUEUED_RUN_EDIT_LOCKED') {
+            cancelRejectedDuringOnChange = true;
+          }
+        }
+      }
+    },
+    async execute(execution) {
+      const text = String(execution.run.request.input?.text ?? '');
+      const attemptId = execution.attempt({ modelId: 'fake' });
+      execution.phase(attemptId, 'send_intent');
+      execution.phase(attemptId, 'accepted');
+      if (text === 'BASE_ACTIVE') {
+        markActiveStarted();
+        await activeGate;
+      }
+      return { text: `OK:${text}` };
+    },
+    async steer(_runId, message) {
+      steeredContents.push(message.content);
+      return 'steered';
+    },
+    steerCapability: () => 'native',
+  });
+
+  try {
+    const bot = await invoke<{ id: string }>('bots.save', { name: 'MentionSteerBot', role: 'Helper' });
+    const active = await invoke<{ sessionId: string; runId: string }>('conversations.send', {
+      botId: bot.id,
+      requestId: 'ms-active',
+      text: 'BASE_ACTIVE',
+    });
+    await activeStarted;
+
+    // 1. steerActive converts @[notes.md](file:src/notes.md) to @notes.md for models.steer.
+    const directSteer = await invoke<SteerDeliveryResult>('runs.steerActive', {
+      botId: bot.id,
+      sessionId: active.sessionId,
+      text: 'Check @[notes.md](file:src/notes.md) right away',
+    });
+    assert.equal(directSteer.delivery, 'steered');
+    assert.equal(steeredContents[0], 'Check @notes.md right away');
+
+    // 2. promoteQueuedToSteer converts wire mentions AND holds promotingRuns before synchronous onChange fires.
+    const queued = await invoke<{ runId: string }>('conversations.send', {
+      botId: bot.id,
+      sessionId: active.sessionId,
+      requestId: 'ms-queued',
+      text: 'Also inspect @[src/app](dir:src/app)',
+    });
+    targetQueuedId = queued.runId;
+    const promoted = await invoke<SteerDeliveryResult>('runs.promoteQueuedToSteer', { runId: queued.runId });
+    assert.equal(promoted.delivery, 'steered');
+    assert.equal(steeredContents[1], 'Also inspect @src/app');
+    assert.equal(
+      cancelRejectedDuringOnChange,
+      true,
+      'promotingRuns guard must already be active when store.transaction fires synchronous onChange',
+    );
+
+    releaseActive();
+    await runtime.runs.wait(active.runId);
   } finally {
     await cleanup();
   }

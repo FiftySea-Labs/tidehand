@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { extractAttentionPresentation } from '@tidehand/remote-protocol';
+import { extractAttentionPresentation, isTerminalRunStatus } from '@tidehand/remote-protocol';
 import { HostError, type Data, type Handlers, type Item, type Run, type Store } from '../../shared/host';
 import { HIGH_RISK_SENSITIVE_REASONS } from '../policy/trusted-policy';
 import { buildAttentionPresentation, truncateUtf8Safe } from './attention-presenter';
@@ -108,12 +108,7 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
       if (!record) throw new HostError('NOT_FOUND');
       if (record.version !== input.expectedVersion) throw new HostError('VERSION_CONFLICT');
       const run = getRun(record.runId);
-      if (
-        !run ||
-        !['waiting_input', 'waiting_approval'].includes(run.status) ||
-        record.status !== 'pending' ||
-        !answers.has(record.id)
-      ) {
+      if (!run || isTerminalRunStatus(run.status) || record.status !== 'pending' || !answers.has(record.id)) {
         throw new HostError('ATTENTION_INACTIVE');
       }
       const ruleId = run.request.origin?.scheduleId;

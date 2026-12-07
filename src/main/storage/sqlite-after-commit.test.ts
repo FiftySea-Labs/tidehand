@@ -121,3 +121,45 @@ test('store.afterCommit drains before onChange so a throwing onChange never drop
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('store.transaction cleans up pending scopes and afterCommit callbacks even if ROLLBACK throws', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-rollback-throw-'));
+  const seenScopes: Array<readonly string[]> = [];
+  const store = openWorkspace(dir, (_notify, scopes) => {
+    if (scopes) seenScopes.push([...scopes]);
+  });
+  try {
+    const db = store.db!;
+    const originalExec = db.exec.bind(db);
+    let failRollbackOnce = true;
+    db.exec = ((sql: string) => {
+      if (failRollbackOnce && sql.startsWith('ROLLBACK')) {
+        failRollbackOnce = false;
+        originalExec(sql);
+        throw new Error('SQLITE_IOERR_ON_ROLLBACK');
+      }
+      return originalExec(sql);
+    }) as typeof db.exec;
+
+    const callbacks: string[] = [];
+    assert.throws(() => {
+      store.transaction(() => {
+        store.put('attention_requests', { id: 'att-rollback-fail', status: 'pending' });
+        store.afterCommit?.(() => callbacks.push('leaked-from-failed-tx'));
+        throw new Error('WRITE_FAILED');
+      });
+    }, /SQLITE_IOERR_ON_ROLLBACK/);
+
+    // Subsequent transaction must NOT inherit leaked callbacks, scopes, or broken depth.
+    store.transaction(() => {
+      store.put('bots', { id: 'bot-clean-after-rollback-error', name: 'Clean' });
+      store.afterCommit?.(() => callbacks.push('clean-tx-callback'));
+    });
+
+    assert.deepEqual(callbacks, ['clean-tx-callback']);
+    assert.deepEqual(seenScopes, [['bots']]);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -104,7 +104,8 @@ export type SteerFallbackReason =
   | 'NO_ACTIVE_TURN'
   | 'STEER_UNSUPPORTED'
   | 'INPUT_BOUNDARY_BUSY'
-  | 'CROSS_PRINCIPAL_ACTIVE_TURN';
+  | 'CROSS_PRINCIPAL_ACTIVE_TURN'
+  | 'ACTIVE_TURN_SETTLED';
 
 /**
  * Client-facing projection of the authenticated device's effective Host ACL (M18 §3.1).

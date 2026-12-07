@@ -485,14 +485,18 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
             action === 'conversations.retry' ||
             action === 'conversations.editAndResend' ||
             action === 'runs.steerActive' ||
+            action === 'runs.promoteQueuedToSteer' ||
             action === 'followUps.respond' ||
             action === 'flows.start' ||
             action === 'flows.rerun' ||
             action === 'flows.handoffToBot' ||
+            action === 'flows.retrospective.trigger' ||
             action === 'flows.retrospective.handoffToBot' ||
             action === 'groupChats.send' ||
             action === 'groupChats.retry' ||
             action === 'schedules.runNow' ||
+            action === 'memory.curateNow' ||
+            action === 'proactive.runCheckNow' ||
             action === 'remote.switchOfferRespond' ||
             action === 'inbox.batchAction')
         ) {

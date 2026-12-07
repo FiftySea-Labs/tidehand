@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { renderMentionDisplayText } from '@tidehand/composer-kit';
 import type { SteerFallbackReason } from '@tidehand/remote-protocol';
 import {
   HostError,
@@ -117,7 +118,8 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
         if (promotingRuns.has(id)) throw new HostError('QUEUED_RUN_EDIT_LOCKED', { runId: id });
         const updated: Run = { ...current, editLockedAt: locked ? now() : undefined };
         store.put(STORE_TABLES.runs, updated);
-        if (!locked) publish();
+        // Always trigger pump() so unlocking starts immediately and locking arms the TTL wake timer.
+        publish();
         return { runId: id, locked };
       });
     },
@@ -213,13 +215,14 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
           } else if (attachmentIds.length > 0) {
             fallbackReason = 'STEER_UNSUPPORTED';
           } else {
+            const steerPromptText = renderMentionDisplayText(steerText);
             const outcome = models?.steer
-              ? await models.steer(activeRunId, { role: 'user', content: steerText })
+              ? await models.steer(activeRunId, { role: 'user', content: steerPromptText })
               : 'unsupported';
             if (outcome === 'steered') {
-              const msg = domains?.appendSteeredMessage?.(botId, sessionId, activeRunId, steerText, attachmentIds);
               const refreshed = get(activeRunId);
               if (refreshed && !terminal(refreshed.status)) {
+                const msg = domains?.appendSteeredMessage?.(botId, sessionId, activeRunId, steerText, attachmentIds);
                 const nextSteered = [
                   ...(refreshed.steeredInputs ?? []),
                   { id: msg?.id ?? randomUUID(), text: steerText, createdAt: now() },
@@ -231,14 +234,16 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
                   { messageId: msg?.id, text: steerText.slice(0, 400) },
                 );
                 publish();
+                return {
+                  delivery: 'steered',
+                  runId: activeRunId,
+                  ...(msg?.id ? { messageId: msg.id } : {}),
+                } satisfies SteerDeliveryResult;
               }
-              return {
-                delivery: 'steered',
-                runId: activeRunId,
-                ...(msg?.id ? { messageId: msg.id } : {}),
-              } satisfies SteerDeliveryResult;
+              fallbackReason = 'ACTIVE_TURN_SETTLED';
+            } else {
+              fallbackReason = outcome === 'no_active_turn' ? 'NO_ACTIVE_TURN' : 'STEER_UNSUPPORTED';
             }
-            fallbackReason = outcome === 'no_active_turn' ? 'NO_ACTIVE_TURN' : 'STEER_UNSUPPORTED';
           }
         } else {
           fallbackReason = 'INPUT_BOUNDARY_BUSY';
@@ -294,54 +299,89 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
       let scopeKey = '';
       let fallbackReason: SteerFallbackReason = 'NO_ACTIVE_TURN';
 
-      store.transaction(() => {
-        const queuedRun = get(id);
-        if (!queuedRun || queuedRun.status !== 'queued' || active.has(id)) {
-          throw new HostError('RUN_NOT_QUEUED');
-        }
-        assertQueuedRunOwnership(queuedRun, input);
-        if (isEditLocked(queuedRun) || promotingRuns.has(id)) {
-          throw new HostError('QUEUED_RUN_EDIT_LOCKED', { runId: id });
-        }
-        scopeKey = targetKey(queuedRun.request);
-        queuedText = typeof queuedRun.request.input?.text === 'string' ? queuedRun.request.input.text.trim() : '';
-        if (!queuedText) throw new HostError('INVALID_INPUT');
+      let lockRegistered = false;
+      try {
+        store.transaction(() => {
+          const queuedRun = get(id);
+          if (!queuedRun || queuedRun.status !== 'queued' || active.has(id)) {
+            throw new HostError('RUN_NOT_QUEUED');
+          }
+          assertQueuedRunOwnership(queuedRun, input);
+          if (isEditLocked(queuedRun) || promotingRuns.has(id)) {
+            throw new HostError('QUEUED_RUN_EDIT_LOCKED', { runId: id });
+          }
+          scopeKey = targetKey(queuedRun.request);
+          queuedText = typeof queuedRun.request.input?.text === 'string' ? queuedRun.request.input.text.trim() : '';
+          if (!queuedText) throw new HostError('INVALID_INPUT');
 
-        const activeEntry = Array.from(active.entries()).find(([, entry]) => entry.key === scopeKey);
-        if (!activeEntry) {
-          fallbackReason = 'NO_ACTIVE_TURN';
-          return;
+          const activeEntry = Array.from(active.entries()).find(([, entry]) => entry.key === scopeKey);
+          if (!activeEntry) {
+            fallbackReason = 'NO_ACTIVE_TURN';
+            return;
+          }
+          const [activeRunId] = activeEntry;
+          const currentRun = get(activeRunId);
+          if (!currentRun || (currentRun.status !== 'running' && currentRun.status !== 'dispatching')) {
+            fallbackReason = 'INPUT_BOUNDARY_BUSY';
+            return;
+          }
+          const queuedPrincipal = resolveRunPrincipalId(queuedRun);
+          const activePrincipal = resolveRunPrincipalId(currentRun);
+          if (callerPrincipalId !== activePrincipal || queuedPrincipal !== activePrincipal) {
+            fallbackReason = 'CROSS_PRINCIPAL_ACTIVE_TURN';
+            return;
+          }
+          if ((queuedRun.request.inputRefs?.length ?? 0) > 0) {
+            fallbackReason = 'STEER_UNSUPPORTED';
+            return;
+          }
+          lockToken = randomUUID();
+          targetActiveRunId = activeRunId;
+          // Register the promotion guard before writing/committing so synchronous onChange listeners cannot race it.
+          promotingRuns.set(id, { token: lockToken, activeRunId: targetActiveRunId });
+          lockRegistered = true;
+          store.put<Run>(STORE_TABLES.runs, { ...queuedRun, editLockedAt: now() });
+        });
+      } catch (err) {
+        if (lockRegistered && lockToken && promotingRuns.get(id)?.token === lockToken) {
+          promotingRuns.delete(id);
         }
-        const [activeRunId] = activeEntry;
-        const currentRun = get(activeRunId);
-        if (!currentRun || (currentRun.status !== 'running' && currentRun.status !== 'dispatching')) {
-          fallbackReason = 'INPUT_BOUNDARY_BUSY';
-          return;
-        }
-        const queuedPrincipal = resolveRunPrincipalId(queuedRun);
-        const activePrincipal = resolveRunPrincipalId(currentRun);
-        if (callerPrincipalId !== activePrincipal || queuedPrincipal !== activePrincipal) {
-          fallbackReason = 'CROSS_PRINCIPAL_ACTIVE_TURN';
-          return;
-        }
-        if ((queuedRun.request.inputRefs?.length ?? 0) > 0) {
-          fallbackReason = 'STEER_UNSUPPORTED';
-          return;
-        }
-        lockToken = randomUUID();
-        targetActiveRunId = activeRunId;
-        store.put<Run>(STORE_TABLES.runs, { ...queuedRun, editLockedAt: now() });
-      });
+        throw err;
+      }
 
       if (lockToken && targetActiveRunId) {
-        promotingRuns.set(id, { token: lockToken, activeRunId: targetActiveRunId });
         let steerThrew = false;
         try {
+          const queuedPromptText = renderMentionDisplayText(queuedText);
           const outcome = models?.steer
-            ? await models.steer(targetActiveRunId, { role: 'user', content: queuedText })
+            ? await models.steer(targetActiveRunId, { role: 'user', content: queuedPromptText })
             : 'unsupported';
           if (outcome === 'steered') {
+            let deliveredSteer = false;
             store.transaction(() => {
+              const refreshed = get(targetActiveRunId!);
+              if (!refreshed || terminal(refreshed.status)) {
+                // Active turn already settled while models.steer was in flight: preserve the queued run
+                // at the head of its same-principal queue segment instead of cancelling and dropping it.
+                const stillQueued = get(id);
+                if (stillQueued && stillQueued.status === 'queued') {
+                  const queuedPrincipal = resolveRunPrincipalId(stillQueued);
+                  const queuedOthersSamePrincipal = queryQueuedRuns(store).filter(
+                    (r) =>
+                      r.id !== id && targetKey(r.request) === scopeKey && resolveRunPrincipalId(r) === queuedPrincipal,
+                  );
+                  const currentOrder = queueOrderOf(stillQueued);
+                  const nextOrder = queuedOthersSamePrincipal.length
+                    ? Math.min(currentOrder, Math.min(...queuedOthersSamePrincipal.map(queueOrderOf)) - 1)
+                    : currentOrder;
+                  store.put<Run>(STORE_TABLES.runs, {
+                    ...stillQueued,
+                    editLockedAt: undefined,
+                    queueOrder: nextOrder,
+                  });
+                }
+                return;
+              }
               const latestQueued = get(id);
               if (latestQueued && latestQueued.status === 'queued') {
                 update(
@@ -358,31 +398,34 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
                   }
                 }
               }
-              const refreshed = get(targetActiveRunId!);
-              if (refreshed && !terminal(refreshed.status)) {
-                const steeredMessageId =
-                  typeof latestQueued?.request.input?.messageId === 'string'
-                    ? latestQueued.request.input.messageId
-                    : id;
-                const nextSteered = [
-                  ...(refreshed.steeredInputs ?? []),
-                  {
-                    id: steeredMessageId,
-                    text: queuedText,
-                    createdAt: now(),
-                  },
-                ];
-                update(
-                  targetActiveRunId!,
-                  'steer_injected',
-                  { steeredInputs: nextSteered },
-                  { promotedRunId: id, messageId: steeredMessageId, text: queuedText.slice(0, 400) },
-                );
-              }
+              const steeredMessageId =
+                typeof latestQueued?.request.input?.messageId === 'string' ? latestQueued.request.input.messageId : id;
+              const nextSteered = [
+                ...(refreshed.steeredInputs ?? []),
+                {
+                  id: steeredMessageId,
+                  text: queuedText,
+                  createdAt: now(),
+                },
+              ];
+              update(
+                targetActiveRunId!,
+                'steer_injected',
+                { steeredInputs: nextSteered },
+                { promotedRunId: id, messageId: steeredMessageId, text: queuedText.slice(0, 400) },
+              );
+              deliveredSteer = true;
             });
             promotingRuns.delete(id);
             publish();
-            return { delivery: 'steered', runId: targetActiveRunId } satisfies SteerDeliveryResult;
+            if (deliveredSteer) {
+              return { delivery: 'steered', runId: targetActiveRunId } satisfies SteerDeliveryResult;
+            }
+            return {
+              delivery: 'queued',
+              runId: id,
+              reason: 'ACTIVE_TURN_SETTLED',
+            } satisfies SteerDeliveryResult;
           }
           fallbackReason = outcome === 'no_active_turn' ? 'NO_ACTIVE_TURN' : 'STEER_UNSUPPORTED';
         } catch (err) {

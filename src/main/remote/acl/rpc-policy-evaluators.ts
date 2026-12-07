@@ -194,6 +194,23 @@ export const evalGroupSessionCreatePolicy: RpcAclEvaluator = (ctx, policy, input
   return { allowed: true };
 };
 
+export const evalGroupSessionDeletePolicy: RpcAclEvaluator = (ctx, policy, input) => {
+  const groupChatId = ctx.readGroupChatId(input);
+  const groupSessionId = readGroupSessionId(input);
+  if (!groupChatId || !groupSessionId) return { allowed: false, code: 'CONVERSATION_NOT_FOUND' };
+  const check = ctx.checkGroupSessionAccess(policy, groupChatId, groupSessionId, true);
+  if (!check.allowed) return check;
+  const session = ctx.store.get<Item & { ownerPrincipalId?: string }>(STORE_TABLES.group_sessions, groupSessionId);
+  const sessionOwner =
+    typeof session?.ownerPrincipalId === 'string' && session.ownerPrincipalId.trim()
+      ? session.ownerPrincipalId.trim()
+      : OWNER_PRINCIPAL_ID;
+  if (sessionOwner !== policy.id) {
+    return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'SESSION_OWNER_REQUIRED' } };
+  }
+  return { allowed: true };
+};
+
 export const evalGroupSendPolicy: RpcAclEvaluator = (ctx, policy, input) => {
   const groupChatId = ctx.readGroupChatId(input);
   const base = ctx.checkGroupChatReadable(policy, groupChatId);
