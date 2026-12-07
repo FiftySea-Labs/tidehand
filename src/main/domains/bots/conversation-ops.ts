@@ -381,7 +381,7 @@ export function previewBotConversationDeletion(
   const row = deps.getSession(text(input.botId, 'botId', 200), text(input.sessionId, 'sessionId', 200));
   const sources = new Set([row.id, ...deps.sessionMessages(row.botId, row.id).map((message) => message.id)]);
   const memories = deps.store
-    .list('memories')
+    .list(STORE_TABLES.memories)
     .filter(
       (item) =>
         item.botId === row.botId && Array.isArray(item.sourceRefs) && item.sourceRefs.some((ref) => sources.has(ref)),

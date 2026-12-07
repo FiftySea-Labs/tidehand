@@ -347,7 +347,7 @@ export function createReviews(
 
   function runGlobalTidyPass(now: number): { queued: string[]; skipped: Array<{ botId: string; reason: string }> } {
     const evaluations = store
-      .list<Settings>('memory_review_settings')
+      .list<Settings>(STORE_TABLES.memory_review_settings)
       .filter((entry) => entry.enabled && entry.cadence !== 'off' && !bots.get(entry.botId).archived)
       .filter(
         (entry) =>
@@ -504,7 +504,7 @@ export function createReviews(
           const minCadence = cadenceMinDays(entry.cadence);
           if (minCadence > 0) {
             const lastSucceeded = store
-              .list<Review>('memory_reviews')
+              .list<Review>(STORE_TABLES.memory_reviews)
               .filter((r) => r.botId === entry.botId && r.status === 'succeeded')
               .sort((a, b) => b.createdAt - a.createdAt)[0];
             if (lastSucceeded && (now - lastSucceeded.createdAt) / 86_400_000 < minCadence) {

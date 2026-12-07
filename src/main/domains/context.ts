@@ -381,7 +381,9 @@ export function inspectSessionContext(
   );
   const requiredSkillIds = new Set(
     store
-      .list<Item & { skillId: string; required?: boolean; executor: { kind: string; id: string } }>('capability_refs')
+      .list<Item & { skillId: string; required?: boolean; executor: { kind: string; id: string } }>(
+        STORE_TABLES.capability_refs,
+      )
       .filter((row) => row.required === true && row.executor?.kind === 'bot' && row.executor?.id === params.botId)
       .map((row) => row.skillId),
   );
@@ -399,7 +401,7 @@ export function inspectSessionContext(
         path?: string;
         root?: string;
       }
-    >('skills')
+    >(STORE_TABLES.skills)
     .filter((row) => row.enabled === true && row.status === 'ready' && !skillOptOuts.has(row.id));
   const activeWorkspaceSkills = params.workspacePath
     ? discoverWorkspaceSkills(params.workspacePath).filter((entry) => !skillOptOuts.has(entry.id))
@@ -428,7 +430,7 @@ export function inspectSessionContext(
 
   const optedOutMcpIds = new Set(
     store
-      .list<Item & { serverId?: string; executor?: { kind?: string; id?: string } }>('mcp_server_optouts')
+      .list<Item & { serverId?: string; executor?: { kind?: string; id?: string } }>(STORE_TABLES.mcp_server_optouts)
       .filter(
         (row) => row.executor?.kind === 'bot' && row.executor?.id === params.botId && typeof row.serverId === 'string',
       )
@@ -436,7 +438,7 @@ export function inspectSessionContext(
   );
   const activeMcpServers = store
     .list<Item & { enabled?: boolean; status?: string; tools?: unknown[]; progressiveDiscovery?: string }>(
-      'mcp_servers',
+      STORE_TABLES.mcp_servers,
     )
     .filter((srv) => srv.enabled !== false && srv.status !== 'removed' && !optedOutMcpIds.has(srv.id));
   const totalMcpToolCount = activeMcpServers.reduce(

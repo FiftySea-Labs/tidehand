@@ -1,4 +1,5 @@
 import { HostError, type Data, type Handlers, type Item, type MemoryTier, type Store } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
 import type { Bots } from './bots';
 import { bool, digest, id, integer, lookupText, optionalText, read, text, version } from './common';
 import {
@@ -80,7 +81,7 @@ export function createMemory(
   let readdGuardHooks: MemoryReaddGuardHooks | undefined;
 
   function get(botId: string, memoryId: string): Memory {
-    const result = read<Memory>(store, 'memories', memoryId, 'MEMORY_NOT_FOUND');
+    const result = read<Memory>(store, STORE_TABLES.memories, memoryId, 'MEMORY_NOT_FOUND');
     if (botId !== result.botId) throw new HostError('MEMORY_NOT_FOUND');
     return normalizeMemoryRecord(result);
   }
@@ -467,12 +468,8 @@ export function createMemory(
   function candidate(input: Data) {
     const botId = text(input.botId, 'botId', 200);
     getBots().active(botId);
-    const item = read<Candidate>(
-      store,
-      'memory_candidates',
-      text(input.candidateId ?? input.id, 'candidateId', 200),
-      'CANDIDATE_NOT_FOUND',
-    );
+    const candidateId = text(input.candidateId ?? input.id, 'candidateId', 200);
+    const item = read<Candidate>(store, STORE_TABLES.memory_candidates, candidateId, 'CANDIDATE_NOT_FOUND');
     if (item.botId !== botId) throw new HostError('CANDIDATE_NOT_FOUND');
     version(item, input.expectedVersion ?? input.expectedCandidateVersion);
     if (item.status !== 'pending') throw new HostError('CANDIDATE_RESOLVED');
@@ -946,7 +943,7 @@ export function createMemory(
         const number = integer(input.revision, 'revision', 1, Number.MAX_SAFE_INTEGER);
         const revision = read<MemoryRevision>(
           store,
-          'memory_revisions',
+          STORE_TABLES.memory_revisions,
           `${row.id}:${number}`,
           'MEMORY_REVISION_NOT_FOUND',
         );

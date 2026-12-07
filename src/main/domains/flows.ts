@@ -17,6 +17,7 @@ import {
   type Runs,
   type Store,
 } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
 import type { Attachments } from './attachments';
 import {
   canWriteGroupSession,
@@ -106,7 +107,7 @@ export function createFlows(
     hasChannelBridge?: () => boolean;
   },
 ) {
-  const get = (flowId: string) => read<Flow>(store, 'flows', flowId, 'FLOW_NOT_FOUND');
+  const get = (flowId: string) => read<Flow>(store, STORE_TABLES.flows, flowId, 'FLOW_NOT_FOUND');
   function active(flowId: string) {
     const flow = get(flowId);
     if (flow.archived) throw new HostError('FLOW_ARCHIVED', { id: flowId });
@@ -166,7 +167,7 @@ export function createFlows(
       }
       const snapshot = read<FlowVersion>(
         store,
-        'flow_definition_versions',
+        STORE_TABLES.flow_definition_versions,
         `${flow.id}:${input.targetVersion}`,
         'FLOW_VERSION_NOT_FOUND',
       ).definition;
@@ -785,12 +786,9 @@ export function createFlows(
     'flows.version': (input) => {
       const flowId = text(input.id ?? input.flowId, 'flowId', 200);
       if (typeof input.version !== 'number') throw new HostError('INVALID_FIELD', { field: 'version' });
-      return read<FlowVersion>(
-        store,
-        'flow_definition_versions',
-        flowId + ':' + input.version,
-        'FLOW_VERSION_NOT_FOUND',
-      ).definition;
+      const versionKey = `${flowId}:${input.version}`;
+      return read<FlowVersion>(store, STORE_TABLES.flow_definition_versions, versionKey, 'FLOW_VERSION_NOT_FOUND')
+        .definition;
     },
     'flows.history': (input) => {
       const flowId = text(input.id ?? input.flowId, 'flowId', 200);

@@ -143,15 +143,28 @@ function resolveRelativeTarget(relPath, specifier, repoRoot) {
 
 const STORE_CRUD_METHODS = new Set(['get', 'list', 'put', 'remove', 'search']);
 
+function isStoreReceiver(node) {
+  if (ts.isIdentifier(node) && node.text === 'store') return true;
+  if (ts.isPropertyAccessExpression(node) && node.name.text === 'store') return true;
+  return false;
+}
+
 function isRawStoreTableCall(node) {
   if (!ts.isCallExpression(node) || node.arguments.length < 1) return false;
+  // Detect helper pattern: read(store, 'table_name', ...)
+  if (
+    ts.isIdentifier(node.expression) &&
+    node.expression.text === 'read' &&
+    node.arguments.length >= 2 &&
+    isStoreReceiver(node.arguments[0]) &&
+    ts.isStringLiteralLike(node.arguments[1])
+  ) {
+    return true;
+  }
   if (!ts.isStringLiteralLike(node.arguments[0])) return false;
   if (!ts.isPropertyAccessExpression(node.expression)) return false;
   if (!STORE_CRUD_METHODS.has(node.expression.name.text)) return false;
-  const receiver = node.expression.expression;
-  if (ts.isIdentifier(receiver) && receiver.text === 'store') return true;
-  if (ts.isPropertyAccessExpression(receiver) && receiver.name.text === 'store') return true;
-  return false;
+  return isStoreReceiver(node.expression.expression);
 }
 
 /**
@@ -452,7 +465,8 @@ function runCli() {
     console.log(
       `Updated code-health baseline (${totalFiles} production files scanned): ` +
         `oversizedFiles(>${MONOLITH_LINE_THRESHOLD}L)=${summary.oversizedCount}, ` +
-        `emptyCatches=${summary.totalEmptyCatches} (${summary.emptyCatchFiles} files), crossLayerImports=0.`,
+        `emptyCatches=${summary.totalEmptyCatches} (${summary.emptyCatchFiles} files), ` +
+        `rawStoreTableCalls=${summary.totalRawStoreTableCalls}, crossLayerImports=0.`,
     );
     return;
   }
