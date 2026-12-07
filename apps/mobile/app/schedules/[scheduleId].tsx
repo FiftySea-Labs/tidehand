@@ -30,6 +30,7 @@ export default function ScheduleDetailScreen() {
   const { theme } = useMobileTheme();
 
   const language = useHostSessionStore((s) => s.language);
+  const isOnline = useHostSessionStore((s) => s.connectionState.kind === 'online');
   const effectiveAcl = useHostSessionStore((s) => s.effectiveAcl);
   const hostCapabilities = useHostSessionStore((s) => s.hostCapabilities);
   const bots = useRosterStore((s) => s.bots);
@@ -39,6 +40,7 @@ export default function ScheduleDetailScreen() {
 
   const {
     refreshWorkspace,
+    listBotConversations,
     toggleSchedule,
     triggerScheduleNow,
     listScheduleOccurrences,
@@ -180,6 +182,8 @@ export default function ScheduleDetailScreen() {
             allowTrial={allowTrialSchedules}
             allowEdit={allowEditSchedules}
             onLoadOccurrences={listScheduleOccurrences}
+            onLoadBotSessions={listBotConversations}
+            isOnline={isOnline}
             onToggle={toggleSchedule}
             onTrialRun={(item) => triggerScheduleNow(item.id, item.version)}
             onEdit={setEditingRule}
@@ -203,6 +207,7 @@ export default function ScheduleDetailScreen() {
         bots={activeBots}
         flows={activeFlows}
         sessions={editorSessions}
+        onLoadBotSessions={listBotConversations}
         onPreview={previewSchedule}
         onSave={saveSchedule}
         onDelete={async (id, expectedVersion) => {

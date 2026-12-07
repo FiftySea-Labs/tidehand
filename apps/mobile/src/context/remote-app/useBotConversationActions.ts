@@ -1,9 +1,9 @@
 import type React from 'react';
-import { useCallback, useMemo } from 'react';
+import { useCallback, useMemo, useRef } from 'react';
 import { Platform } from 'react-native';
 import * as Localization from 'expo-localization';
 import type { MentionCandidate, StructuredContextRef } from '@tidehand/composer-kit';
-import type { MobileLocationSnapshot, RemoteRpcClient } from '@tidehand/remote-protocol';
+import type { MobileLocationSnapshot, RemoteRpcClient, WorkspaceFrameCache } from '@tidehand/remote-protocol';
 import type {
   createBotChatController,
   MobileBotSummary,
@@ -14,16 +14,23 @@ import type {
 } from '../../features/bots/botChatStore';
 import { buildMobileClientContext } from '../../features/location/locationClient';
 import { isRunStatusActive, useFlowStore, useRosterStore, useRunStreamStore } from '../../stores/remoteStores';
+import type { PairedHostCredential } from '../../transport/secureStore';
+import { createBotConversationsLoader, type InFlightBotConversationLoad } from './botConversationListLoader';
 import type { QueuedSessionRun, RunTarget } from './types';
 
 export interface BotConversationActionDeps {
   getActiveRpc: () => RemoteRpcClient | null;
   chatCtrlRef: React.MutableRefObject<ReturnType<typeof createBotChatController> | null>;
+  activeHostRef: React.MutableRefObject<PairedHostCredential | null>;
   botsRef: React.MutableRefObject<MobileBotSummary[]>;
   conversationsByBotRef: React.MutableRefObject<Record<string, MobileConversationItem[]>>;
+  convListSeqByBotRef: React.MutableRefObject<Map<string, number>>;
   nextBeforeSeqRef: React.MutableRefObject<Record<string, number | undefined>>;
   registerRunTarget: (runId: string, target: RunTarget) => void;
   removeQueuedRun: (runId: string) => void;
+  runPageCacheWrite: (hostId: string, task: () => Promise<void>) => void;
+  workspaceCache: WorkspaceFrameCache;
+  setProjectedBotConversations: (botId: string, incoming: MobileConversationItem[]) => void;
   setProjectedSessionMessages: (sessionId: string, incoming: readonly MobileChatMessage[]) => void;
   setBots: React.Dispatch<React.SetStateAction<MobileBotSummary[]>>;
   setConversationsByBot: React.Dispatch<React.SetStateAction<Record<string, MobileConversationItem[]>>>;
@@ -36,11 +43,16 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
   const {
     getActiveRpc,
     chatCtrlRef,
+    activeHostRef,
     botsRef,
     conversationsByBotRef,
+    convListSeqByBotRef,
     nextBeforeSeqRef,
     registerRunTarget,
     removeQueuedRun,
+    runPageCacheWrite,
+    workspaceCache,
+    setProjectedBotConversations,
     setProjectedSessionMessages,
     setBots,
     setConversationsByBot,
@@ -48,6 +60,23 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
     setHasMoreBySession,
     setQueuedBySession,
   } = deps;
+  const inFlightBotConvListRef = useRef<Map<string, InFlightBotConversationLoad>>(new Map());
+
+  const listBotConversations = useCallback(
+    (botId: string): Promise<MobileConversationItem[]> => {
+      const loader = createBotConversationsLoader({
+        getChatCtrl: () => chatCtrlRef.current,
+        getActiveHostId: () => activeHostRef.current?.hostId ?? '',
+        convListSeqByBot: convListSeqByBotRef.current,
+        inFlightByKey: inFlightBotConvListRef.current,
+        setProjectedBotConversations,
+        runPageCacheWrite,
+        saveBotConversationsCache: (hostId, patch) => workspaceCache.saveBotConversations(hostId, patch),
+      });
+      return loader(botId);
+    },
+    [activeHostRef, chatCtrlRef, convListSeqByBotRef, runPageCacheWrite, setProjectedBotConversations, workspaceCache],
+  );
 
   const createBotConversation = useCallback(
     async (botId: string, title?: string): Promise<MobileConversationItem | undefined> => {
@@ -588,6 +617,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
 
   return useMemo(
     () => ({
+      listBotConversations,
       createBotConversation,
       renameBotConversation,
       archiveBotConversation,
@@ -611,6 +641,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
       selectBotModel,
     }),
     [
+      listBotConversations,
       createBotConversation,
       renameBotConversation,
       archiveBotConversation,

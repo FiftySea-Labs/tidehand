@@ -117,6 +117,7 @@ export const TabletShellModals = React.memo(function TabletShellModals(props: {
     startFlow,
     listFlowTemplates,
     saveFlow,
+    listBotConversations,
     previewSchedule,
     saveSchedule,
     deleteSchedule,
@@ -311,6 +312,7 @@ export const TabletShellModals = React.memo(function TabletShellModals(props: {
         bots={activeBots}
         flows={activeFlows}
         sessions={allBotSessions}
+        onLoadBotSessions={listBotConversations}
         defaultTarget={scheduleDefaultTarget}
         onPreview={previewSchedule}
         onSave={saveSchedule}

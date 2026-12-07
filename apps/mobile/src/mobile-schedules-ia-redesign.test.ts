@@ -9,12 +9,29 @@ import {
   type MobileFlowSummary,
   type MobileScheduleSummary,
 } from './features/flows/flowStore';
-import type { MobileBotSummary, MobileConversationItem } from './features/bots/botChatStore';
+import {
+  createBotConversationsLoader,
+  type BotConversationsListController,
+  type InFlightBotConversationLoad,
+} from './context/remote-app/botConversationListLoader';
+import {
+  createBotChatController,
+  type MobileBotSummary,
+  type MobileConversationItem,
+} from './features/bots/botChatStore';
 import {
   resolveMasterSelectNavigationMode,
   resolveTabletDomainNavigationPlan,
   resolveTabletRouteContext,
 } from './features/navigation/tabletShell';
+import {
+  buildVisibleDeliverySessions,
+  filterActiveBotChatSessions,
+  isScheduleDeliverySubmittable,
+  mergeBotConversations,
+  resolveAutoSelectedSessionId,
+  resolveSavedScheduleSessionId,
+} from './features/schedules/scheduleDelivery';
 import {
   buildScheduleTargetHref,
   countSchedulesByMode,
@@ -401,4 +418,331 @@ test('Schedules IA (AC-8): top-bar parity, pure Flows tab, zero sidebar modals, 
 
   // Dead ScheduleOccurrencesModal removed
   assert.doesNotMatch(flowStructuredSrc, /ScheduleOccurrencesModal/);
+});
+
+test('Schedules result delivery (regression): merge, filter, pin selected beyond cap, and classify pending/unavailable bound sessions', () => {
+  const cached: MobileConversationItem[] = [
+    { id: 's-1', botId: 'bot-1', title: 'Old Title' },
+    { id: 's-other', botId: 'bot-2', title: 'Other Bot Chat' },
+  ];
+  const fetched: MobileConversationItem[] = [
+    { id: 's-1', botId: 'bot-1', title: 'Fresh Title' },
+    { id: 's-2', botId: 'bot-1', title: 'Archived Chat', archived: true },
+    { id: 's-3', botId: 'bot-1', title: 'Dedicated Schedule Run', purpose: 'schedule' },
+    ...Array.from({ length: 14 }, (_, idx) => ({
+      id: `s-extra-${idx + 1}`,
+      botId: 'bot-1',
+      title: `Chat #${idx + 1}`,
+    })),
+  ];
+
+  const merged = mergeBotConversations(cached, fetched, 'bot-1');
+  assert.equal(
+    merged.some((s) => s.id === 's-other'),
+    false,
+  );
+  assert.equal(merged.find((s) => s.id === 's-1')?.title, 'Fresh Title');
+
+  const active = filterActiveBotChatSessions(merged, 'bot-1');
+  assert.equal(
+    active.some((s) => s.id === 's-2' || s.id === 's-3'),
+    false,
+  );
+  assert.equal(active.length, 15);
+
+  // Bound session at index 14 (beyond default maxVisible=12) must remain visible and pinned
+  const visiblePinned = buildVisibleDeliverySessions({
+    activeChatSessions: active,
+    allTargetSessions: merged,
+    selectedSessionId: 's-extra-14',
+    isLoading: false,
+    hasError: false,
+    maxVisible: 12,
+  });
+  assert.equal(visiblePinned.length, 12);
+  assert.equal(visiblePinned[0]?.id, 's-extra-14');
+  assert.equal(visiblePinned[0]?.kind, 'active');
+
+  // Bound session not yet in cache while loading -> pending (not falsely unavailable)
+  const visibleLoading = buildVisibleDeliverySessions({
+    activeChatSessions: [],
+    allTargetSessions: [],
+    selectedSessionId: 's-bound-42',
+    isLoading: true,
+    hasError: false,
+  });
+  assert.deepEqual(visibleLoading, [{ id: 's-bound-42', kind: 'pending' }]);
+
+  // Bound session missing after load completes cleanly -> unavailable
+  const visibleUnavailable = buildVisibleDeliverySessions({
+    activeChatSessions: active,
+    allTargetSessions: merged,
+    selectedSessionId: 's-deleted',
+    isLoading: false,
+    hasError: false,
+  });
+  assert.equal(visibleUnavailable[0]?.id, 's-deleted');
+  assert.equal(visibleUnavailable[0]?.kind, 'unavailable');
+
+  // Bound session matched in archived/other list -> preserves real title
+  const visibleArchived = buildVisibleDeliverySessions({
+    activeChatSessions: active,
+    allTargetSessions: merged,
+    selectedSessionId: 's-2',
+    isLoading: false,
+    hasError: false,
+  });
+  assert.equal(visibleArchived[0]?.id, 's-2');
+  assert.equal(visibleArchived[0]?.title, 'Archived Chat');
+  assert.equal(visibleArchived[0]?.kind, 'archived_or_other');
+});
+
+test('Schedules result delivery (regression): auto-select, submit validation, and bound sessionId preservation on cold cache', () => {
+  const active: MobileConversationItem[] = [
+    { id: 'sess-a', botId: 'bot-1', title: 'Alpha' },
+    { id: 'sess-b', botId: 'bot-1', title: 'Beta' },
+  ];
+
+  assert.equal(resolveAutoSelectedSessionId(active, '', 'sess-b'), 'sess-b');
+  assert.equal(resolveAutoSelectedSessionId(active, '', 'sess-missing'), 'sess-a');
+  assert.equal(resolveAutoSelectedSessionId(active, 'sess-b', 'sess-a'), 'sess-b');
+  assert.equal(resolveAutoSelectedSessionId([], '', 'sess-a'), '');
+
+  // Create mode: conversation delivery requires a valid selected session; background always submittable
+  assert.equal(
+    isScheduleDeliverySubmittable({
+      mode: 'bot',
+      deliveryMode: 'conversation',
+      sessionId: '',
+      targetId: 'bot-1',
+      activeChatSessions: [],
+      isEdit: false,
+    }),
+    false,
+  );
+  assert.equal(
+    isScheduleDeliverySubmittable({
+      mode: 'bot',
+      deliveryMode: 'background',
+      sessionId: '',
+      targetId: 'bot-1',
+      activeChatSessions: [],
+      isEdit: false,
+    }),
+    true,
+  );
+
+  // Edit mode on cold cache (activeChatSessions empty): must preserve existing sessionId and stay submittable
+  const existingRule = makeRule({
+    id: 'sch-1',
+    name: 'Daily Brief',
+    mode: 'bot',
+    targetId: 'bot-1',
+    sessionId: 'sess-bound',
+  });
+  assert.equal(
+    isScheduleDeliverySubmittable({
+      mode: 'bot',
+      deliveryMode: 'conversation',
+      sessionId: 'sess-bound',
+      targetId: 'bot-1',
+      activeChatSessions: [],
+      isEdit: true,
+      existingRule,
+    }),
+    true,
+  );
+  assert.equal(
+    resolveSavedScheduleSessionId({
+      mode: 'bot',
+      deliveryMode: 'conversation',
+      sessionId: 'sess-bound',
+      targetId: 'bot-1',
+      activeChatSessions: [],
+      isEdit: true,
+      existingRule,
+    }),
+    'sess-bound',
+  );
+
+  // Switching existing rule to background explicitly clears sessionId
+  assert.equal(
+    resolveSavedScheduleSessionId({
+      mode: 'bot',
+      deliveryMode: 'background',
+      sessionId: 'sess-bound',
+      targetId: 'bot-1',
+      activeChatSessions: active,
+      isEdit: true,
+      existingRule,
+    }),
+    undefined,
+  );
+});
+
+test('Schedules result delivery (regression): editor always shows delivery section, loads BOT sessions on demand, and every caller wires sessions + onLoadBotSessions', () => {
+  const editorSrc = readMobileSource('src/components/ScheduleEditorModal.tsx');
+  const detailViewSrc = readMobileSource('src/components/ScheduleDetailView.tsx');
+  const botConvActionsSrc = readMobileSource('src/context/remote-app/useBotConversationActions.ts');
+
+  // Editor must never hide Result delivery behind cached sessions length, and must load on demand with race guards
+  assert.doesNotMatch(editorSrc, /targetChatSessions\.length\s*>\s*0/);
+  assert.match(editorSrc, /testID="scheduleEditor\.resultDeliverySection"/);
+  assert.match(editorSrc, /testID="scheduleEditor\.sessionsLoading"/);
+  assert.match(editorSrc, /testID="scheduleEditor\.sessionsEmptyHint"/);
+  assert.match(editorSrc, /testID="scheduleEditor\.sessionsErrorRow"/);
+  assert.match(editorSrc, /loadedBotsRef/);
+  assert.match(editorSrc, /sessionLoadSeqRef/);
+  assert.match(editorSrc, /readyInitKey/);
+  assert.match(editorSrc, /creatableBots/);
+
+  // ScheduleDetailView hydrates bound BOT sessions on demand once online and renders Result delivery row
+  assert.match(detailViewSrc, /onLoadBotSessions/);
+  assert.match(detailViewSrc, /!isOnline\s*\|\|/);
+  assert.match(detailViewSrc, /testID="scheduleDetail\.resultDeliveryRow"/);
+
+  // useBotConversationActions exposes lightweight listBotConversations with in-flight deduplication and seq guard
+  assert.match(botConvActionsSrc, /const listBotConversations = useCallback/);
+  assert.match(botConvActionsSrc, /createBotConversationsLoader/);
+  assert.match(botConvActionsSrc, /inFlightBotConvListRef/);
+
+  // Every ScheduleEditorModal mount point must wire both sessions and onLoadBotSessions
+  const callerPaths = [
+    'app/schedules/index.tsx',
+    'app/schedules/[scheduleId].tsx',
+    'src/components/TabletShellModals.tsx',
+    'app/flows/[flowId]/index.tsx',
+    'src/components/bot-chat/BotChatScreenModals.tsx',
+  ];
+  for (const relPath of callerPaths) {
+    const src = readMobileSource(relPath);
+    assert.match(
+      src,
+      /<ScheduleEditorModal[\s\S]*?sessions=\{[\s\S]*?onLoadBotSessions=\{listBotConversations\}/,
+      `${relPath} must wire both sessions and onLoadBotSessions to ScheduleEditorModal`,
+    );
+  }
+
+  // ScheduleDetailScreen wires both onLoadBotSessions and isOnline to ScheduleDetailView
+  const detailScreenSrc = readMobileSource('app/schedules/[scheduleId].tsx');
+  assert.match(
+    detailScreenSrc,
+    /<ScheduleDetailView[\s\S]*?onLoadBotSessions=\{listBotConversations\}[\s\S]*?isOnline=\{isOnline\}/,
+  );
+});
+
+test('Schedules result delivery (CR regression): listBotConversations uses read-only RPC without subscribe, rejects offline, guards reconnect/host-switch, and clears empty offline cache', async () => {
+  // 1. Verify botChatStore.listConversations({ subscribe: false }) never calls client.subscribe (avoids 32-topic cap)
+  const subscribedTopics: string[][] = [];
+  const invokedCalls: Array<{ action: string; input: Record<string, unknown> }> = [];
+  const chatCtrl = createBotChatController({
+    onTopicEvent: () => () => {},
+    subscribe: async (topics: string[]) => {
+      subscribedTopics.push(topics);
+    },
+    invoke: async <T>(action: string, input: Record<string, unknown>) => {
+      invokedCalls.push({ action, input });
+      return [{ id: `sess-${String(input.botId)}`, botId: String(input.botId), title: 'Daily' }] as T;
+    },
+  } as never);
+
+  for (let i = 1; i <= 40; i++) {
+    const list = await chatCtrl.listConversations(`bot-${i}`, { subscribe: false });
+    assert.equal(list.length, 1);
+  }
+  assert.equal(subscribedTopics.length, 0, 'read-only listConversations must not leak topic subscriptions');
+  assert.equal(invokedCalls.length, 40);
+
+  // 2. Verify createBotConversationsLoader offline rejection, in-flight dedupe, reconnect guard, and empty cache clear
+  let activeCtrl: BotConversationsListController | null = null;
+  let activeHostId = 'host-1';
+  const convListSeqByBot = new Map<string, number>();
+  const inFlightByKey = new Map<string, InFlightBotConversationLoad>();
+  const projectedCommits: Array<{ botId: string; convs: MobileConversationItem[] }> = [];
+  const cacheWrites: Array<{ hostId: string; patch: Record<string, unknown[]> }> = [];
+
+  const load = createBotConversationsLoader({
+    getChatCtrl: () => activeCtrl,
+    getActiveHostId: () => activeHostId,
+    convListSeqByBot,
+    inFlightByKey,
+    setProjectedBotConversations: (botId, convs) => {
+      projectedCommits.push({ botId, convs });
+    },
+    runPageCacheWrite: (_hostId, task) => {
+      void task();
+    },
+    saveBotConversationsCache: async (hostId, patch) => {
+      cacheWrites.push({ hostId, patch });
+    },
+  });
+
+  // Offline must reject with HOST_OFFLINE rather than silently resolving stale/empty cache
+  await assert.rejects(
+    () => load('bot-1'),
+    (err: unknown) => {
+      return Boolean(
+        err && typeof err === 'object' && 'code' in err && (err as { code?: string }).code === 'HOST_OFFLINE',
+      );
+    },
+  );
+
+  // Reconnect + concurrent deduplication: old ctrl hanging promise must NOT be reused by new ctrl or commit stale data
+  let resolveOld!: (items: MobileConversationItem[]) => void;
+  let oldCalls = 0;
+  const oldSubscribeFlags: Array<boolean | undefined> = [];
+  const oldCtrl: BotConversationsListController = {
+    listConversations: (_botId, options) => {
+      oldCalls += 1;
+      oldSubscribeFlags.push(options?.subscribe);
+      return new Promise((resolve) => {
+        resolveOld = resolve;
+      });
+    },
+  };
+  activeCtrl = oldCtrl;
+
+  const pOld1 = load('bot-1');
+  const pOld2 = load('bot-1');
+  assert.equal(oldCalls, 1, 'concurrent calls on same ctrl must deduplicate');
+  assert.deepEqual(oldSubscribeFlags, [false]);
+
+  // Simulate reconnect on same host with a fresh ctrl returning empty [] (all conversations deleted on host)
+  let newCalls = 0;
+  const newCtrl: BotConversationsListController = {
+    listConversations: async (_botId, options) => {
+      newCalls += 1;
+      assert.equal(options?.subscribe, false);
+      return [];
+    },
+  };
+  activeCtrl = newCtrl;
+
+  const freshResult = await load('bot-1');
+  assert.equal(newCalls, 1, 'reconnected ctrl must not reuse hanging promise from previous ctrl');
+  assert.deepEqual(freshResult, []);
+  assert.equal(projectedCommits.length, 1);
+  assert.deepEqual(projectedCommits[0], { botId: 'bot-1', convs: [] });
+  assert.equal(cacheWrites.length, 1, 'empty conversation list must still clear offline cache');
+  assert.deepEqual(cacheWrites[0], { hostId: 'host-1', patch: { 'bot-1': [] } });
+
+  // Late resolution from old ctrl must be ignored (must not overwrite fresh state or cache)
+  resolveOld([{ id: 'stale-sess', botId: 'bot-1', title: 'Stale' }]);
+  await Promise.all([pOld1, pOld2]);
+  assert.equal(projectedCommits.length, 1, 'stale pre-reconnect response must not overwrite state');
+  assert.equal(cacheWrites.length, 1, 'stale pre-reconnect response must not overwrite cache');
+
+  // Host switch guard: response resolving after host switch must not commit to the new host
+  let resolveSwitched!: (items: MobileConversationItem[]) => void;
+  activeCtrl = {
+    listConversations: () =>
+      new Promise((resolve) => {
+        resolveSwitched = resolve;
+      }),
+  };
+  const pSwitch = load('bot-2');
+  activeHostId = 'host-2';
+  resolveSwitched([{ id: 'host1-sess', botId: 'bot-2', title: 'Host 1' }]);
+  await pSwitch;
+  assert.equal(projectedCommits.length, 1, 'response after host switch must not commit');
 });

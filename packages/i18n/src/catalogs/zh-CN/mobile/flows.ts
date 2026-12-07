@@ -219,4 +219,9 @@ export const zhCNMobileFlows = defineTranslation(enMobileFlows, {
   'mobile.flows.scheduleShowLess': '收起',
   'mobile.flows.scheduleViewRun': '查看运行',
   'mobile.flows.scheduleTimezone': '时区',
+  'mobile.flows.targetConversation': '目标对话',
+  'mobile.flows.loadingConversations': '正在加载对话列表…',
+  'mobile.flows.noActiveConversationYet': '暂无可用对话，请先与该助手发起对话，或改选「独立后台运行」。',
+  'mobile.flows.unavailableConversation': '对话已不可用',
+  'mobile.flows.currentBoundConversation': '当前绑定对话',
 });

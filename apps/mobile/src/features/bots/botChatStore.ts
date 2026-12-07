@@ -1005,8 +1005,10 @@ export function createBotChatController(
       return client.invoke<MobileBotSummary[]>('bots.list', { includeArchived: false });
     },
 
-    async listConversations(botId: string): Promise<MobileConversationItem[]> {
-      await client.subscribe([`bot:${botId}:sessions`]);
+    async listConversations(botId: string, options?: { subscribe?: boolean }): Promise<MobileConversationItem[]> {
+      if (options?.subscribe !== false) {
+        await client.subscribe([`bot:${botId}:sessions`]);
+      }
       return client.invoke<MobileConversationItem[]>('conversations.list', { botId });
     },
 

@@ -68,8 +68,15 @@ export default function SchedulesScreen() {
   const schedules = useFlowStore((s) => s.schedules);
   const sessionsByBot = useChatStore((s) => s.conversationsByBot);
 
-  const { refreshWorkspace, toggleSchedule, triggerScheduleNow, previewSchedule, saveSchedule, deleteSchedule } =
-    useRemoteActions();
+  const {
+    refreshWorkspace,
+    listBotConversations,
+    toggleSchedule,
+    triggerScheduleNow,
+    previewSchedule,
+    saveSchedule,
+    deleteSchedule,
+  } = useRemoteActions();
 
   const [modeFilter, setModeFilter] = useState<ScheduleModeFilter>(() =>
     params.mode === 'bot' || params.mode === 'flow' ? params.mode : 'all',
@@ -575,6 +582,7 @@ export default function SchedulesScreen() {
         bots={activeBots}
         flows={activeFlows}
         sessions={editorSessions}
+        onLoadBotSessions={listBotConversations}
         defaultTarget={editingRule ? undefined : defaultCreateTarget}
         onPreview={previewSchedule}
         onSave={saveSchedule}
