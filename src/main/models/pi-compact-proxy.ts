@@ -112,6 +112,8 @@ export async function forwardPiCompactUpstream(params: PiCompactForwardParams): 
   const sendUpstream = (creds: Credentials) =>
     endpoint(destination, upstreamPath, creds, {
       protocol,
+      authMode: params.connection.authMode,
+      presetId: params.connection.presetId,
       body: outboundBody,
       signal: upstreamSignal,
       ...(extraHeaders ? { extraHeaders } : {}),

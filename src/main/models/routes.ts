@@ -125,6 +125,7 @@ const NATIVE_TOOL_HARNESSES = new Set<Connection['kind']>(['codex', 'claude', 'o
 export function modelSupportsTools(connection: Connection | undefined, model: Model | undefined): boolean {
   if (!connection || !model || !model.available) return false;
   if (model.tools) return true;
+  if (connection.presetId === 'magpie' && model.source === 'catalog' && model.opaqueRoute) return false;
   if (NATIVE_TOOL_HARNESSES.has(connection.kind)) return true;
   if (isToolCapablePiConnection(connection)) return true;
   if (connection.kind === 'acp-plugin' && connection.pluginCapabilities?.tools === true) return true;

@@ -25,6 +25,18 @@ export const MODEL_PROTOCOL_LABELS: Readonly<Record<ModelProtocol, string>> = {
   'mistral-conversations': 'Mistral Conversations',
 };
 
+export const MAGPIE_ROUTING_GROUP_SUPPLIER = 'Routing Group';
+
+export function adaptMagpieUrlForProtocol(url: string, targetProtocol: ModelProtocol): string {
+  const trimmed = url.trim().replace(/\/+$/u, '');
+  if (!trimmed) return trimmed;
+  const withoutV1 = trimmed.endsWith('/v1') ? trimmed.slice(0, -'/v1'.length) : trimmed;
+  if (targetProtocol === 'anthropic-messages' || targetProtocol === 'google-generative-ai') {
+    return withoutV1;
+  }
+  return `${withoutV1}/v1`;
+}
+
 export function modelProtocol(value?: unknown): ModelProtocol {
   if (value === 'openai-completions') return 'openai-chat';
   return modelProtocols.includes(value as ModelProtocol) ? (value as ModelProtocol) : 'openai-chat';
@@ -138,6 +150,13 @@ const guidanceByPreset: Record<string, CloudGuidance> = {
     summaryKey: 'presets.providerGuidance.vertex.summary',
     endpointHint: 'https://us-central1-aiplatform.googleapis.com',
     credentialNoteKey: 'presets.providerGuidance.vertex.credentialNote',
+    supportsDirectEndpoint: true,
+  },
+  magpie: {
+    kind: 'local-service',
+    summaryKey: 'presets.providerGuidance.magpie.summary',
+    endpointHint: 'http://127.0.0.1:3425/v1',
+    credentialNoteKey: 'presets.providerGuidance.magpie.credentialNote',
     supportsDirectEndpoint: true,
   },
   ollama: {

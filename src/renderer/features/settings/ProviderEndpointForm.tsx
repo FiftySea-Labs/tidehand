@@ -1,6 +1,9 @@
 import { normalizeLocale, resolveCatalogDisplayName } from '@tidehand/i18n';
-import { createMemo, createSignal, For, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
+import type { ModelPrice } from '../../../shared/model-routing';
 import {
+  adaptMagpieUrlForProtocol,
+  MAGPIE_ROUTING_GROUP_SUPPLIER,
   MODEL_PROTOCOL_LABELS,
   modelProtocols,
   type ModelProtocol,
@@ -13,7 +16,20 @@ import { Icon } from '../../ui/icons';
 import { CheckField, ErrorNotice, LiveForm, SelectField } from '../../ui/live';
 import { createRuntimePreparation, RuntimeProgress } from './RuntimePreparation';
 
-type Suggested = { modelId: string; name: string };
+type Suggested = {
+  modelId: string;
+  name: string;
+  contextWindow?: number;
+  maxOutput?: number;
+  efforts?: string[];
+  images?: boolean;
+  tools?: boolean;
+  price?: ModelPrice;
+  supplierLabel?: string;
+  opaqueRoute?: boolean;
+};
+
+const MAGPIE_PROTOCOLS: readonly ModelProtocol[] = ['openai-chat', 'openai-responses', 'anthropic-messages'];
 
 export function presetLabel(preset: ProviderPreset, language: string) {
   return resolveCatalogDisplayName(normalizeLocale(language), preset.name, preset.englishName);
@@ -28,13 +44,16 @@ function validBase(value: string) {
   }
 }
 
+type LocalServiceEntry = { reachable: boolean; baseUrl: string; version?: string };
+
 type LocalGuidanceInfo = {
   awsCredentialsDetected?: boolean;
   gcpAdcDetected?: boolean;
   localServices?: {
-    ollama: { reachable: boolean; baseUrl: string };
-    lmstudio: { reachable: boolean; baseUrl: string };
-    vllm: { reachable: boolean; baseUrl: string };
+    magpie?: LocalServiceEntry;
+    ollama: LocalServiceEntry;
+    lmstudio: LocalServiceEntry;
+    vllm: LocalServiceEntry;
   };
 };
 
@@ -53,11 +72,13 @@ export function ProviderEndpointForm(props: {
     const id = props.preset?.id;
     const services = props.localGuidance?.localServices;
     if (!id || !services) return undefined;
+    if (id === 'magpie') return services.magpie;
     if (id === 'ollama') return services.ollama;
     if (id === 'lmstudio') return services.lmstudio;
     if (id === 'vllm') return services.vllm;
     return undefined;
   };
+  const isMagpie = props.preset?.id === 'magpie';
   const isBedrock = props.preset?.guidance?.kind === 'aws-bedrock';
   const isVertex = props.preset?.guidance?.kind === 'google-vertex';
   const defaultAwsRegion = props.preset?.id === 'amazon-bedrock-eu-central-1' ? 'eu-central-1' : 'us-east-1';
@@ -76,8 +97,18 @@ export function ProviderEndpointForm(props: {
   let nextHeader = 0;
   const [name, setName] = createSignal(props.preset ? presetLabel(props.preset, language()) : '');
   const [baseUrl, setBaseUrl] = createSignal(props.preset?.baseUrl ?? '');
+  const [urlTouched, setUrlTouched] = createSignal(false);
   const [protocol, setProtocol] = createSignal<ModelProtocol>(props.preset?.protocol ?? 'openai-chat');
   const [key, setKey] = createSignal('');
+
+  createEffect(
+    () => (isMagpie && !urlTouched() ? localServiceState()?.baseUrl : undefined),
+    (detected) => {
+      if (detected) {
+        setBaseUrl(adaptMagpieUrlForProtocol(detected, protocol()));
+      }
+    },
+  );
   const [manualId, setManualId] = createSignal('');
   const [found, setFound] = createSignal<{ url: string; protocol: ModelProtocol; models: Suggested[] }>();
   const [selected, setSelected] = createSignal(
@@ -103,7 +134,9 @@ export function ProviderEndpointForm(props: {
 
   const visible = () => {
     const term = query().trim().toLocaleLowerCase();
-    return catalogue().filter((item) => (item.name + ' ' + item.modelId).toLocaleLowerCase().includes(term));
+    return catalogue().filter((item) =>
+      [item.name, item.modelId, item.supplierLabel ?? ''].join(' ').toLocaleLowerCase().includes(term),
+    );
   };
 
   const requiresKey = () => {
@@ -179,7 +212,13 @@ export function ProviderEndpointForm(props: {
       (models) => {
         if (draft !== baseUrl() || currentProtocol !== protocol() || step() !== 'models') return;
         setFound({ url: draft, protocol: currentProtocol, models });
-        if (!selected().size && models.length === 1) choose(models[0].modelId, true);
+        if (!selected().size) {
+          if (isMagpie && models.length > 0) {
+            setSelected(new Set(models.slice(0, 50).map((item) => item.modelId)));
+          } else if (models.length === 1) {
+            choose(models[0].modelId, true);
+          }
+        }
       },
     );
   }
@@ -235,11 +274,15 @@ export function ProviderEndpointForm(props: {
             <Show when={props.preset?.guidance}>
               <div class="guidance-note">
                 <Show when={localServiceState()}>
-                  <span class={`status-chip ${localServiceState()?.reachable ? 'passed' : 'muted'}`}>
-                    {localServiceState()?.reachable
-                      ? t('desktop.settingsModels.localServerReachable')
-                      : t('desktop.settingsModels.startLocalServerBeforeTesting')}
-                  </span>
+                  {(state) => (
+                    <span class={`status-chip ${state().reachable ? 'passed' : 'muted'}`}>
+                      {state().reachable
+                        ? isMagpie && state().version
+                          ? t('desktop.settingsModels.magpieLocalReachable', { version: state().version! })
+                          : t('desktop.settingsModels.localServerReachable')
+                        : t('desktop.settingsModels.startLocalServerBeforeTesting')}
+                    </span>
+                  )}
                 </Show>
                 <Show when={isBedrock}>
                   <span class={`status-chip ${props.localGuidance?.awsCredentialsDetected ? 'passed' : 'muted'}`}>
@@ -358,11 +401,56 @@ export function ProviderEndpointForm(props: {
                 value={baseUrl()}
                 placeholder="https://api.example.com/v1"
                 onInput={(value) => {
+                  setUrlTouched(true);
                   setBaseUrl(value);
                   setFound(undefined);
                   verify.clearError();
                 }}
               />
+            </Show>
+            <Show when={isMagpie}>
+              <SelectField
+                label={t('desktop.settingsModels.apiFormat2')}
+                value={protocol()}
+                onChange={(value) => {
+                  const next = value as ModelProtocol;
+                  setProtocol(next);
+                  setBaseUrl((current) => adaptMagpieUrlForProtocol(current, next));
+                  setFound(undefined);
+                  verify.clearError();
+                }}
+                items={MAGPIE_PROTOCOLS.map((value) => ({
+                  value,
+                  label: MODEL_PROTOCOL_LABELS[value],
+                }))}
+              />
+              <div class="field">
+                <div class="field-label-bar">
+                  <span>{t('desktop.settingsModels.magpieApiKeyOptional')}</span>
+                  <Show when={props.preset?.docsUrl}>
+                    <button
+                      type="button"
+                      class="text-link"
+                      onClick={() =>
+                        void links.execute(() => invoke('models.openProviderDocs', { id: props.preset?.id }))
+                      }
+                    >
+                      {t('desktop.settingsModels.providerDocumentation')}
+                    </button>
+                  </Show>
+                </div>
+                <input
+                  type="password"
+                  aria-label={t('desktop.settingsModels.magpieApiKeyOptional')}
+                  value={key()}
+                  onInput={(event) => {
+                    setKey(event.currentTarget.value);
+                    setFound(undefined);
+                    verify.clearError();
+                  }}
+                />
+                <p class="muted">{t('desktop.settingsModels.magpieApiKeyHint')}</p>
+              </div>
             </Show>
             <Show when={!props.preset}>
               <Field
@@ -463,15 +551,21 @@ export function ProviderEndpointForm(props: {
         }
       >
         <LiveForm
-          disabled={!ready() || !name().trim() || !picked().length}
+          disabled={
+            !ready() ||
+            !name().trim() ||
+            (!picked().length && !(isMagpie && found() && !verify.error() && catalogue().length === 0))
+          }
           onSubmit={async () => {
-            if (!ready() || !picked().length) throw new HostFailure('INVALID_MODEL_INPUT');
+            const allowEmptyMagpie = isMagpie && Boolean(found()) && !verify.error() && catalogue().length === 0;
+            if (!ready() || (!picked().length && !allowEmptyMagpie)) throw new HostFailure('INVALID_MODEL_INPUT');
+            const chosenModels = picked();
             const connection = {
               ...requested(),
               kind: 'pi',
               name: name().trim(),
-              configuredModels: true,
-              models: picked(),
+              configuredModels: chosenModels.length > 0 || isMagpie,
+              models: chosenModels,
             };
             await runtime.prepare();
             return invoke('models.saveConnection', connection);
@@ -499,6 +593,11 @@ export function ProviderEndpointForm(props: {
             <RuntimeProgress status={runtime.status()} onCancel={runtime.cancel} />
           </Show>
           <ErrorNotice error={verify.error() ?? links.error()} showCode={false} />
+          <Show when={isMagpie && !verify.pending() && !verify.error() && found() && catalogue().length === 0}>
+            <div class="guidance-note">
+              <p class="muted">{t('desktop.settingsModels.magpieEmptyCatalogNotice')}</p>
+            </div>
+          </Show>
           <Show when={catalogue().length > 0}>
             <fieldset class="provider-model-list">
               <div class="provider-model-list-head">
@@ -530,13 +629,22 @@ export function ProviderEndpointForm(props: {
               </Show>
               <div class="provider-model-options">
                 <For each={visible()}>
-                  {(item) => (
-                    <CheckField
-                      label={item.name === item.modelId ? item.name : item.name + ' · ' + item.modelId}
-                      checked={selected().has(item.modelId)}
-                      onChange={(checked) => choose(item.modelId, checked)}
-                    />
-                  )}
+                  {(item) => {
+                    const displaySupplier =
+                      item.supplierLabel === MAGPIE_ROUTING_GROUP_SUPPLIER
+                        ? t('desktop.settingsModels.magpieRoutingGroup')
+                        : item.supplierLabel;
+                    const labelParts = [item.name];
+                    if (displaySupplier && displaySupplier !== item.name) labelParts.push(displaySupplier);
+                    if (item.name !== item.modelId) labelParts.push(item.modelId);
+                    return (
+                      <CheckField
+                        label={labelParts.join(' · ')}
+                        checked={selected().has(item.modelId)}
+                        onChange={(checked) => choose(item.modelId, checked)}
+                      />
+                    );
+                  }}
                 </For>
               </div>
             </fieldset>

@@ -6,7 +6,9 @@ import { HostError, type Data, type NativeCompactionResult, type RunUsage } from
 import { redactText } from '../diagnostics/redact';
 import { normalizeGenericUsage } from '../../shared/usage-normalize';
 import { assertEndpointStatus, endpoint, isCopilotEndpoint, readLimited } from './network';
+import { isMagpiePreset, parseMagpieCatalogItems, probeMagpieHello } from './magpie';
 import { resolveProviderCompat } from './model-compat';
+import { getModelNetworkFetch } from './proxy-env';
 import { probeOllamaCapabilities, resolveOllamaRoot } from './ollama-capabilities';
 import { createPiCompactProxy } from './pi-compact-proxy';
 import {
@@ -185,6 +187,7 @@ export function createPi(
             : protocol === 'anthropic-messages' && !connection.baseUrl.endsWith('/v1')
               ? 'v1/models'
               : 'models';
+      const isMagpie = isMagpiePreset(connection.presetId);
       const seenIds = new Set<string>();
       const listed: ListedModel[] = [];
       let nextPath: 'models' | `models?${string}` | 'v1/models' | `v1/models?${string}` = basePath;
@@ -200,16 +203,11 @@ export function createPi(
         });
         assertEndpointStatus(response);
         const parsed = parseCatalogEntries(JSON.parse(await readLimited(response.body, 2 * 1024 * 1024)));
-        for (const item of parsed.items) {
-          const itemObj = record(item);
-          const rawId = str(itemObj.id) ?? str(itemObj.name);
-          const modelId = rawId?.startsWith('models/') ? rawId.slice('models/'.length) : rawId;
-          if (!modelId || seenIds.has(modelId)) continue;
-          seenIds.add(modelId);
-          listed.push({
-            modelId,
-            name: str(itemObj.display_name) ?? str(itemObj.displayName) ?? str(itemObj.name) ?? modelId,
-          } satisfies ListedModel);
+        const { models: pageModels } = parseMagpieCatalogItems(parsed.items, { assumeMagpie: isMagpie });
+        for (const item of pageModels) {
+          if (seenIds.has(item.modelId)) continue;
+          seenIds.add(item.modelId);
+          listed.push(item);
         }
         if (!parsed.nextCursor) break;
         const cursorKey = `${parsed.nextCursor.param}=${parsed.nextCursor.value}`;
@@ -219,6 +217,12 @@ export function createPi(
         nextPath = `${basePath}${sep}${parsed.nextCursor.param}=${encodeURIComponent(parsed.nextCursor.value)}` as
           | `models?${string}`
           | `v1/models?${string}`;
+      }
+      if (isMagpie && listed.length === 0) {
+        const identity = await probeMagpieHello(connection.baseUrl, { fetchImpl: getModelNetworkFetch() });
+        if (!identity) {
+          throw new HostError('MODEL_PROTOCOL_ERROR');
+        }
       }
       const ollamaRoot = resolveOllamaRoot(connection.baseUrl, connection.presetId);
       if (ollamaRoot && listed.length > 0) {

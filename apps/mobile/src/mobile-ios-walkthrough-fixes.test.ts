@@ -250,4 +250,30 @@ test('Mobile model resolution surfaces ACP & step-committed metadata for DeepSee
   });
   assert.equal(nonOwnerResolved.unavailable, false);
   assert.equal(nonOwnerResolved.streamingMode, 'step-committed');
+
+  // Magpie gateway models include supplierLabel to distinguish identical names from different upstream providers.
+  assert.equal(
+    formatModelConnectionMeta(
+      { id: 'c-magpie', name: 'Magpie', kind: 'pi', presetId: 'magpie', enabled: true },
+      { id: 'one/deepseek-v4', connectionId: 'c-magpie', name: 'DeepSeek V4', supplierLabel: 'Supplier A' },
+      'en',
+    ),
+    'Magpie · Supplier A',
+  );
+  assert.equal(
+    formatModelConnectionMeta(
+      { id: 'c-magpie', name: 'Magpie', kind: 'pi', presetId: 'magpie', enabled: true },
+      { id: 'group/daily', connectionId: 'c-magpie', name: 'Daily', supplierLabel: 'Routing Group' },
+      'zh-CN',
+    ),
+    'Magpie · 路由组',
+  );
+  assert.equal(
+    formatModelConnectionMeta(
+      { id: 'c-magpie', name: 'Magpie', kind: 'pi', presetId: 'magpie', enabled: true },
+      { id: 'group/daily', connectionId: 'c-magpie', name: 'Daily', supplierLabel: 'Routing Group' },
+      'en',
+    ),
+    'Magpie · Routing Group',
+  );
 });

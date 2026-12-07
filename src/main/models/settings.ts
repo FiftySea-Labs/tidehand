@@ -32,6 +32,7 @@ import {
 import type { ChatGptSiwcService } from './chatgpt-siwc';
 import type { LocalScanContext } from './local-import';
 import { discoverLocalModelServers, type LocalModelServerProbe } from './local-servers';
+import { isMagpiePreset } from './magpie';
 import type { OAuthService } from './oauth';
 import { readPickerPrefs, recordRecentSelection, toggleFavoriteSelection } from './picker-prefs';
 import {
@@ -230,9 +231,13 @@ export function modelSettings(
       .filter((item) => item.connectionId === connection.id && item.identityEpoch === connection.identityEpoch);
     const incoming = new Map(models.map((model) => [modelId(model.modelId), model]));
     const oldById = new Map(existing.map((item) => [item.modelId, item]));
+    const isDynamicGateway = isMagpiePreset(connection.presetId);
     for (const item of existing) {
       if (
-        (connection.kind === 'codex' || connection.kind === 'opencode' || connection.kind === 'antigravity') &&
+        (connection.kind === 'codex' ||
+          connection.kind === 'opencode' ||
+          connection.kind === 'antigravity' ||
+          isDynamicGateway) &&
         item.source === 'catalog' &&
         !incoming.has(item.modelId)
       ) {
@@ -242,6 +247,11 @@ export function modelSettings(
     for (const [id, listed] of incoming) {
       const entry = modelFacts(connection, listed);
       const old = oldById.get(id);
+      const toolsSupported = isDynamicGateway
+        ? entry.tools !== undefined
+          ? entry.tools
+          : Boolean(old?.tools)
+        : Boolean(old?.tools || entry.tools === true);
       store.put<Model>(TABLE.model, {
         id: key(connection.id, id),
         connectionId: connection.id,
@@ -252,8 +262,8 @@ export function modelSettings(
         source: old?.source ?? 'catalog',
         available: true,
         verified: old?.verified ?? false,
-        configured: !!fingerprint || connection.configuredModels || old?.configured,
-        tools: Boolean(old?.tools || entry.tools === true),
+        configured: !!fingerprint || connection.configuredModels || isDynamicGateway || old?.configured,
+        tools: toolsSupported,
         images: entry.images ?? old?.images,
         efforts: entry.efforts ?? old?.efforts ?? [],
         fastTier: entry.fastTier,
@@ -265,6 +275,8 @@ export function modelSettings(
         overrides: old?.overrides,
         endpoint: entry.endpoint ?? old?.endpoint,
         protocol: entry.protocol ?? old?.protocol,
+        supplierLabel: entry.supplierLabel ?? old?.supplierLabel,
+        opaqueRoute: entry.opaqueRoute ?? old?.opaqueRoute,
       });
     }
     return store

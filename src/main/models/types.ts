@@ -89,6 +89,8 @@ export type Model = Item & {
   maxOutput?: number;
   endpoint?: string;
   protocol?: ModelProtocol;
+  supplierLabel?: string;
+  opaqueRoute?: boolean;
 };
 export type CandidateConfig = {
   connectionId: string;
@@ -137,6 +139,8 @@ export type ListedModel = {
   protocol?: ModelProtocol;
   tools?: boolean;
   images?: boolean;
+  supplierLabel?: string;
+  opaqueRoute?: boolean;
 };
 export type OwnedSession = Item & {
   connectionId: string;

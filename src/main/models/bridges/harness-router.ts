@@ -1,3 +1,4 @@
+import { isMagpiePreset, resolveMagpieProtocolBaseUrl } from '../magpie';
 import type { ExecutionHarness, Kind, Runtime, RuntimeInput, RuntimeOutput } from '../types';
 import { startAnthropicCompatBridge, type LoopbackBridgeHandle } from './anthropic-compat-bridge';
 import { startCodexCompatBridge } from './codex-compat-bridge';
@@ -28,14 +29,19 @@ export async function runWithExecutionHarnessBridge(
   }
 
   let bridge: LoopbackBridgeHandle | undefined;
+  const isMagpie = isMagpiePreset(input.connection.presetId);
+  const rawBaseUrl = input.endpoint ?? input.connection.baseUrl;
   try {
     if (targetHarness === 'claude') {
+      const endpointOverride =
+        isMagpie && rawBaseUrl ? resolveMagpieProtocolBaseUrl(rawBaseUrl, 'anthropic-messages') : input.endpoint;
+      const protocolOverride = isMagpie ? 'anthropic-messages' : input.protocol;
       bridge = await startAnthropicCompatBridge({
         connection: input.connection,
         credentials: input.credentials,
         modelId: input.modelId,
-        endpointOverride: input.endpoint,
-        protocolOverride: input.protocol,
+        endpointOverride,
+        protocolOverride,
         signal: input.signal,
       });
       return await runtimes.claude.run({
@@ -56,12 +62,15 @@ export async function runWithExecutionHarnessBridge(
       });
     }
 
+    const endpointOverride =
+      isMagpie && rawBaseUrl ? resolveMagpieProtocolBaseUrl(rawBaseUrl, 'openai-responses') : input.endpoint;
+    const protocolOverride = isMagpie ? 'openai-responses' : input.protocol;
     bridge = await startCodexCompatBridge({
       connection: input.connection,
       credentials: input.credentials,
       modelId: input.modelId,
-      endpointOverride: input.endpoint,
-      protocolOverride: input.protocol,
+      endpointOverride,
+      protocolOverride,
       signal: input.signal,
     });
     return await runtimes.codex.run({

@@ -531,4 +531,11 @@ export const zhCNDesktopSettingsModels = defineTranslation(enDesktopSettingsMode
     '外部 Harness 默认运行在隔离环境中，仅使用搭把手统一托管的 Skill、MCP 工具以及绑定的工作区技能。',
   'desktop.settingsModels.harnessImportSkillsLink': '导入本机 {count} 个技能',
   'desktop.settingsModels.harnessImportMcpsLink': '导入本机 {count} 个 MCP',
+  'desktop.settingsModels.magpieLocalReachable': '已检测到本地 Magpie（v{version}）',
+  'desktop.settingsModels.magpieApiKeyOptional': 'Gateway Key（选填）',
+  'desktop.settingsModels.magpieApiKeyHint':
+    '本机连接留空即可自动归因到搭把手；仅在连接远程或启用密钥校验的 Magpie 网关时填写。',
+  'desktop.settingsModels.magpieEmptyCatalogNotice':
+    '已连接到 Magpie，但暂未启用任何对话模型。请先在 Magpie 中启用至少一个模型后刷新，或先保存连接稍后刷新。',
+  'desktop.settingsModels.magpieRoutingGroup': '路由组',
 });

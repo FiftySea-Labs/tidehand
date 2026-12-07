@@ -63,6 +63,7 @@ export function isToolCapablePiConnection(connection: Connection): boolean {
   if (connection.kind !== 'pi') return false;
   const protocol = modelProtocol(connection.protocol);
   if (!PI_TOOL_CAPABLE_PROTOCOLS.has(protocol)) return false;
+  if (connection.presetId === 'magpie') return true;
   if (connection.presetId) {
     const preset = providerPreset(connection.presetId);
     if (preset && preset.available && !preset.local && PI_TOOL_CAPABLE_PROTOCOLS.has(preset.protocol)) {
