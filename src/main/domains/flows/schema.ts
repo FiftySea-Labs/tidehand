@@ -238,7 +238,10 @@ export function parseValue(field: FlowField, value: unknown, context?: ParseValu
   throw new HostError('INVALID_FLOW_INPUT', { field: field.name, reason: `Expected a valid ${field.type} value` });
 }
 
-export function readFields(source: unknown): FlowField[] {
+export function readFields(
+  source: unknown,
+  context?: Pick<ParseValueContext, 'dataRoot' | 'ownWorkspacePath'>,
+): FlowField[] {
   if (source === undefined) return [];
   if (!Array.isArray(source) || source.length > 40) {
     throw new HostError('INVALID_FIELD', {
@@ -286,13 +289,20 @@ export function readFields(source: unknown): FlowField[] {
         : {}),
     };
     if (value.defaultValue !== undefined && value.defaultValue !== '' && kind !== 'file' && kind !== 'image') {
-      field.defaultValue = parseValue({ ...field, required: false }, value.defaultValue, { isDefaultValue: true });
+      field.defaultValue = parseValue({ ...field, required: false }, value.defaultValue, {
+        ...context,
+        isDefaultValue: true,
+      });
     }
     return field;
   });
 }
 
-export function readPresets(source: unknown, fields: FlowField[]): FlowInputPreset[] | undefined {
+export function readPresets(
+  source: unknown,
+  fields: FlowField[],
+  context?: Pick<ParseValueContext, 'dataRoot' | 'ownWorkspacePath'>,
+): FlowInputPreset[] | undefined {
   if (source === undefined) return undefined;
   if (!Array.isArray(source) || source.length > 20) {
     throw new HostError('INVALID_FIELD', { field: 'inputPresets', reason: 'Expected an array of up to 20 presets' });
@@ -308,7 +318,7 @@ export function readPresets(source: unknown, fields: FlowField[]): FlowInputPres
       const def = byName.get(k);
       if (!def || def.type === 'file' || def.type === 'image') continue;
       if (v === undefined || v === null || v === '') continue;
-      validated[k] = parseValue({ ...def, required: false }, v, { isDefaultValue: true });
+      validated[k] = parseValue({ ...def, required: false }, v, { ...context, isDefaultValue: true });
     }
     return { id: presetId, name, values: validated };
   });
@@ -592,7 +602,7 @@ export function normalizeExecutionMode(value: unknown): FlowExecutionMode | unde
 
 export function validateFlowDefinition(
   rawDefinition: unknown,
-  options?: { strictKeys?: boolean; previous?: Flow; fallbackSource?: Data },
+  options?: { strictKeys?: boolean; previous?: Flow; fallbackSource?: Data; dataRoot?: string },
 ): ValidatedFlowDefinition {
   const source = object(rawDefinition, 'definition');
   if (options?.strictKeys) {
@@ -620,12 +630,13 @@ export function validateFlowDefinition(
   const steps = readSteps(source.steps, { allowConditionCycles, strictKinds: options?.strictKeys === true });
   const output = text(source.output, 'output', 4000);
   const completion = optionalText(source.completion, 'completion', 4000) ?? 'Produce the specified output';
-  const inputFields = readFields(source.inputFields);
   const workspacePath = Object.hasOwn(source, 'workspacePath')
     ? normalizeWorkspacePath(source.workspacePath)
     : fallback && Object.hasOwn(fallback, 'workspacePath')
       ? normalizeWorkspacePath(fallback.workspacePath)
       : previous?.workspacePath;
+  const fieldCtx = { dataRoot: options?.dataRoot, ownWorkspacePath: workspacePath };
+  const inputFields = readFields(source.inputFields, fieldCtx);
   const permissionPolicy = Object.hasOwn(source, 'permissionPolicy')
     ? normalizePermissionPolicy(source.permissionPolicy)
     : fallback && Object.hasOwn(fallback, 'permissionPolicy')
@@ -676,9 +687,9 @@ export function validateFlowDefinition(
       ? normalizePreRunGuard(fallback.preRunGuard)
       : previous?.preRunGuard;
   const inputPresets = Object.hasOwn(source, 'inputPresets')
-    ? readPresets(source.inputPresets, inputFields)
+    ? readPresets(source.inputPresets, inputFields, fieldCtx)
     : fallback && Object.hasOwn(fallback, 'inputPresets')
-      ? readPresets(fallback.inputPresets, inputFields)
+      ? readPresets(fallback.inputPresets, inputFields, fieldCtx)
       : previous?.inputPresets;
   const resolvedSelection = Object.hasOwn(source, 'selection')
     ? selection(source.selection)

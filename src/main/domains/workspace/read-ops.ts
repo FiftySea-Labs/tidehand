@@ -11,6 +11,7 @@ import { isExternalGroupChannel, isNonOwnerRun, isTrustedOwnerBypass } from '../
 import { isSafeSshConfigOrPublicKeyPath, isSensitiveWorkspacePath } from '../turn-changes';
 import {
   getRunReadFilePaths,
+  getTrustedDefaultDirectoryPaths,
   isProtectedExternalPath,
   resolveAuthorizedReadRoots,
   resolveCodexSystemSkillTarget,
@@ -201,10 +202,12 @@ export async function executeReadFile(
     ? (execution.prepared.metadata.runDirectoryPaths as string[])
     : [];
   const runReadFilePaths = getRunReadFilePaths(execution);
+  const trustedDefaultDirs = getTrustedDefaultDirectoryPaths(execution);
   const nonOwner = isNonOwnerRun(execution.run, principalPolicy);
   const roots = await resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs, execution.signal, {
     dataRoot,
     nonOwner,
+    trustedDefaultDirs,
   });
   let target: { realPath: string; matchedRoot: { root: string; label: string } };
   let isAttachmentRead = false;
@@ -363,9 +366,11 @@ export async function executeReadImage(
     }
   } else {
     const nonOwner = isNonOwnerRun(execution.run, principalPolicy);
+    const trustedDefaultDirs = getTrustedDefaultDirectoryPaths(execution);
     const roots = await resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs, execution.signal, {
       dataRoot,
       nonOwner,
+      trustedDefaultDirs,
     });
     let scoped: { realPath: string; matchedRoot: { root: string; label: string } };
     try {

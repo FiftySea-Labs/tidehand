@@ -4,10 +4,12 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { HostError, type Execution, type Item } from '../../shared/host';
+import type { PrincipalAclPolicy } from '../remote/acl';
 import { createRuntime } from '../runtime/runs';
 import { openWorkspace } from '../storage/sqlite';
 import { createDomains } from './index';
 import { buildMacosSeatbeltProfile, resolveWriteAreaSafePath } from './process-sandbox';
+import { isProtectedExternalPath } from './workspace/path-policy';
 import { executeReadFile, executeReadImage } from './workspace/read-ops';
 import { executeListFiles, executeSearchFiles } from './workspace/search-ops';
 
@@ -45,6 +47,21 @@ test('B-32: Flow directory input and grants.save block dataRoot, sensitive dirs,
   const domains = createDomains(store, runtime.runs, undefined, undefined, dataRoot);
 
   try {
+    // 0. Saving a Flow definition with `<dataRoot>` as a directory defaultValue must be blocked at save time.
+    assert.throws(
+      () =>
+        domains.handlers['flows.save']!({
+          definition: {
+            name: 'Unsafe Default Flow',
+            goal: 'Should fail',
+            steps: [{ id: '1', instruction: 'Read' }],
+            output: 'Out',
+            inputFields: [{ name: 'targetDir', type: 'directory', required: false, defaultValue: dataRoot }],
+          },
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'SENSITIVE_PATH_BLOCKED',
+    );
+
     const flow = domains.handlers['flows.save']!({
       definition: {
         name: 'Dir Reader Flow',
@@ -100,7 +117,33 @@ test('B-32: Flow directory input and grants.save block dataRoot, sensitive dirs,
       (err: unknown) => err instanceof HostError && err.code === 'FLOW_DIRECTORY_INPUT_FORBIDDEN',
     );
 
-    // 3. Non-owner / webhook run WITHOUT directory override may use Owner's pre-configured safe defaultValue.
+    // 3. Non-owner / webhook run WITHOUT directory override may use Owner's pre-configured safe defaultValue
+    // end-to-end through flows.start -> prepare -> executeReadFile.
+    const familyPolicy: PrincipalAclPolicy = {
+      id: 'member-1',
+      version: 1,
+      displayName: 'Family Member',
+      preset: 'family',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      bots: { defaultMode: 'none', grants: {}, canCreateDedicatedBot: false },
+      flows: { defaultMode: 'none', grants: { [flow.id]: 'run' }, canToggleSchedules: false },
+      capabilities: {
+        approvalAuthority: 'none',
+        workspaceBrowseAndDiff: false,
+        workspaceApplyUndo: false,
+        artifactDownload: true,
+        attachmentUpload: true,
+        canSelectBotModel: false,
+        memoryAccess: 'none',
+        allowHostMcpAndCua: false,
+      },
+      notifications: {
+        receiveOwnRunResults: true,
+        receiveAuthorizedFlowResults: true,
+        receiveApprovals: false,
+      },
+    };
     const startedWithDefault = domains.handlers['flows.start']!({
       flowId: flow.id,
       requestId: 'req-non-owner-default',
@@ -108,6 +151,69 @@ test('B-32: Flow directory input and grants.save block dataRoot, sensitive dirs,
       origin: { kind: 'remote', principalId: 'member-1' },
     }) as { runId: string };
     assert.ok(startedWithDefault.runId);
+    const nonOwnerRun = runtime.runs.get(startedWithDefault.runId)!;
+    const nonOwnerPrepared = await domains.prepare(nonOwnerRun);
+    assert.ok(Array.isArray(nonOwnerPrepared.metadata?.trustedDefaultDirectoryPaths));
+    const readFromDefault = (await executeReadFile(
+      store,
+      { run: nonOwnerRun, prepared: nonOwnerPrepared, signal: new AbortController().signal } as unknown as Execution,
+      [],
+      { path: join(safeProjectDir, 'readme.txt') },
+      familyPolicy,
+      dataRoot,
+    )) as { text: string };
+    assert.equal(readFromDefault.text, 'SAFE_PROJECT_OK');
+
+    // 3b. Default workspace inside `<dataRoot>/bots/<id>` must NOT short-circuit sensitive path checks.
+    const defaultWsBot = domains.handlers['bots.save']!({
+      name: 'Default WS Bot',
+      role: 'Verify sensitive paths inside dataRoot workspace',
+    }) as Item & { id: string; workspacePath: string };
+    const ownWsAwsDir = join(defaultWsBot.workspacePath, '.aws');
+    mkdirSync(ownWsAwsDir, { recursive: true });
+    const ownWsAwsCreds = join(ownWsAwsDir, 'credentials');
+    writeFileSync(ownWsAwsCreds, 'OWN_WS_AWS_SECRET', 'utf8');
+    assert.equal(
+      await isProtectedExternalPath(realpathSync(ownWsAwsCreds), dataRoot, defaultWsBot.workspacePath),
+      true,
+      'Sensitive .aws/credentials inside own dataRoot workspace must remain protected',
+    );
+    const askFlowWithOwnWs = domains.handlers['flows.save']!({
+      definition: {
+        name: 'Ask Flow Own WS',
+        goal: 'Test sensitive guard',
+        workspacePath: defaultWsBot.workspacePath,
+        permissionPolicy: 'ask',
+        steps: [{ id: '1', instruction: 'Read' }],
+        output: 'Out',
+      },
+    }) as Item & { id: string };
+    await assert.rejects(
+      () =>
+        executeReadFile(
+          store,
+          {
+            run: {
+              id: 'run-own-ws-aws',
+              request: {
+                executor: { kind: 'flow', id: askFlowWithOwnWs.id },
+                trigger: 'flow_manual',
+                target: { flowId: askFlowWithOwnWs.id },
+                input: {},
+              },
+              status: 'running',
+            },
+            prepared: { metadata: { runDirectoryPaths: [ownWsAwsDir] } },
+            signal: new AbortController().signal,
+          } as unknown as Execution,
+          [],
+          { path: ownWsAwsCreds },
+          undefined,
+          dataRoot,
+        ),
+      (err: unknown) =>
+        err instanceof HostError && (err.code === 'SENSITIVE_PATH_BLOCKED' || err.code === 'TOOL_PERMISSION_REQUIRED'),
+    );
 
     // 4. grants.save rejects <dataRoot>, sibling bot dirs, .aws, .ssh, and Keychains.
     const bot = domains.handlers['bots.save']!({

@@ -61,6 +61,14 @@ export function getRunReadFilePaths(execution: Execution): string[] {
     : [];
 }
 
+export function getTrustedDefaultDirectoryPaths(execution: Execution): string[] {
+  return Array.isArray(execution.prepared.metadata?.trustedDefaultDirectoryPaths)
+    ? (execution.prepared.metadata.trustedDefaultDirectoryPaths as string[]).filter(
+        (p): p is string => typeof p === 'string',
+      )
+    : [];
+}
+
 const SSH_DIR_HINT_RE = /(?:^|[\\/])\.ssh(?:[\\/]|$)/i;
 
 export function throwSensitivePathBlocked(targetPath: string): never {
@@ -220,14 +228,17 @@ export async function isProtectedExternalPath(
     try {
       const realDataRoot = await realpath(dataRoot);
       if (within(realDataRoot, realPath)) {
+        let inOwnWorkspace = false;
         if (ownWorkspacePath) {
           try {
-            if (within(await realpath(ownWorkspacePath), realPath)) return false;
+            inOwnWorkspace = within(await realpath(ownWorkspacePath), realPath);
           } catch {
             // Fall through to block.
           }
         }
-        return true;
+        // Block all other areas inside dataRoot; if inside ownWorkspace, still fall through
+        // to sensitive-path and Keychains checks below (never short-circuit return false).
+        if (!inOwnWorkspace) return true;
       }
     } catch {
       // Ignore unavailable dataRoot.
@@ -325,12 +336,26 @@ export async function resolveAuthorizedReadRoots(
   activeGrants: readonly ReadGrantRow[],
   runDirs: readonly string[],
   signal?: AbortSignal,
-  options?: { dataRoot?: string; nonOwner?: boolean },
+  options?: { dataRoot?: string; nonOwner?: boolean; trustedDefaultDirs?: readonly string[] },
 ): Promise<Array<{ root: string; label: string }>> {
   const seen = new Set<string>();
   const roots: Array<{ root: string; label: string }> = [];
   const realOwnWorkspace = ws.workspacePath ? resolveRealOrParent(ws.workspacePath) : undefined;
   const realDataRoot = options?.dataRoot ? resolveRealOrParent(options.dataRoot) : undefined;
+  const trustedDefaultRealSet = new Set<string>();
+  for (const dir of options?.trustedDefaultDirs ?? []) {
+    try {
+      trustedDefaultRealSet.add(
+        await withFsTimeout(() => realpath(dir), {
+          targetPath: dir,
+          timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+          signal,
+        }),
+      );
+    } catch {
+      // Ignore stale/unavailable default dir.
+    }
+  }
 
   const pushRoot = async (
     candidate: string | undefined,
@@ -357,7 +382,10 @@ export async function resolveAuthorizedReadRoots(
         }
         if (source === 'runDir') {
           if (realDataRoot && within(real, realDataRoot)) return;
-          if (options?.nonOwner && (!realOwnWorkspace || !within(realOwnWorkspace, real))) return;
+          const isTrustedOwnerDefault = trustedDefaultRealSet.has(real);
+          if (options?.nonOwner && !isTrustedOwnerDefault && (!realOwnWorkspace || !within(realOwnWorkspace, real))) {
+            return;
+          }
         }
       }
       if (seen.has(real)) return;

@@ -19,6 +19,7 @@ import { parseToolArguments } from '../tool-registry';
 import { isSensitiveWorkspacePath } from '../turn-changes';
 import {
   getRunReadFilePaths,
+  getTrustedDefaultDirectoryPaths,
   isProtectedExternalPath,
   pathExists,
   resolveAuthorizedReadRoots,
@@ -67,6 +68,7 @@ export async function executeListFiles(
   const allRoots = await resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs, execution.signal, {
     dataRoot,
     nonOwner: isNonOwnerRun(execution.run, principalPolicy),
+    trustedDefaultDirs: getTrustedDefaultDirectoryPaths(execution),
   });
   const runReadFilePaths = getRunReadFilePaths(execution);
   if (allRoots.length === 0 && !input.directory) {
@@ -361,6 +363,7 @@ export async function executeSearchFiles(
   const allRoots = await resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs, execution.signal, {
     dataRoot,
     nonOwner: isNonOwnerRun(execution.run, principalPolicy),
+    trustedDefaultDirs: getTrustedDefaultDirectoryPaths(execution),
   });
   const runReadFilePaths = getRunReadFilePaths(execution);
   if (allRoots.length === 0 && !input.path) {

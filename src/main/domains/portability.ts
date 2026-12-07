@@ -40,7 +40,7 @@ function sanitizeBotForExport(bot: Bot): Data {
     ...(bot.avatar && bot.avatar.kind !== 'image' ? { avatar: bot.avatar } : {}),
     permissionPolicy: bot.permissionPolicy ?? 'ask',
     ...(bot.allowWebSearch ? { allowWebSearch: true } : {}),
-    ...(bot.allowShell ? { allowShell: true } : {}),
+    allowShell: bot.allowShell !== false,
     ...(bot.autoCompactThreshold !== undefined ? { autoCompactThreshold: bot.autoCompactThreshold } : {}),
     ...(bot.starterPrompts?.length ? { starterPrompts: bot.starterPrompts.map(sanitizeText) } : {}),
   };
@@ -224,10 +224,11 @@ export function createPortability(store: Store, bots: Bots, flows: Flows) {
           cleanData.permissionPolicy = 'workspace_auto';
           warnings.push('Downgraded permissionPolicy from "trusted" to "workspace_auto" on import.');
         }
-        if (cleanData.allowShell === true) {
-          cleanData.allowShell = false;
+        if (cleanData.allowShell !== false) {
           warnings.push('Disabled allowShell from imported BOT for host safety.');
         }
+        // Always set explicit `allowShell: false` because `bots.save` defaults omitted `allowShell` to true.
+        cleanData.allowShell = false;
         if (typeof cleanData.name === 'string') cleanData.name = sanitizeText(cleanData.name);
         if (typeof cleanData.role === 'string') cleanData.role = sanitizeText(cleanData.role);
         if (typeof cleanData.summary === 'string') cleanData.summary = sanitizeText(cleanData.summary);
@@ -250,14 +251,19 @@ export function createPortability(store: Store, bots: Bots, flows: Flows) {
         warnings.push('Downgraded permissionPolicy from "trusted" to "workspace_auto" on import.');
       }
       if (cleanData.allowShell === true) {
-        cleanData.allowShell = false;
         warnings.push('Disabled allowShell from imported Flow for host safety.');
       }
       if (cleanData.allowWorkspaceWrite === true) {
-        cleanData.allowWorkspaceWrite = false;
         warnings.push('Disabled allowWorkspaceWrite from imported Flow for host safety.');
       }
+      cleanData.allowShell = false;
+      cleanData.allowWorkspaceWrite = false;
       cleanData.paused = true;
+
+      if (typeof cleanData.name === 'string') cleanData.name = sanitizeText(cleanData.name);
+      if (typeof cleanData.goal === 'string') cleanData.goal = sanitizeText(cleanData.goal);
+      if (typeof cleanData.output === 'string') cleanData.output = sanitizeText(cleanData.output);
+      if (typeof cleanData.completion === 'string') cleanData.completion = sanitizeText(cleanData.completion);
 
       // Strip host-bound directory defaultValues, presets, and preRunGuard absolute paths.
       const directoryFieldNames = new Set<string>();
@@ -298,9 +304,13 @@ export function createPortability(store: Store, bots: Bots, flows: Flows) {
       }
       if (cleanData.preRunGuard && typeof cleanData.preRunGuard === 'object' && !Array.isArray(cleanData.preRunGuard)) {
         const guard = { ...(cleanData.preRunGuard as Data) };
-        if (typeof guard.path === 'string' && guard.path.trim().startsWith('/')) {
+        const rawGuardPath = typeof guard.path === 'string' ? guard.path.trim() : '';
+        const hasUnsafeGuardPath =
+          rawGuardPath.length > 0 &&
+          (/^(?:\/|[a-zA-Z]:[\\/])/.test(rawGuardPath) || rawGuardPath.split(/[\\/]/).includes('..'));
+        if (hasUnsafeGuardPath) {
           delete cleanData.preRunGuard;
-          warnings.push('Stripped absolute path from imported preRunGuard.');
+          warnings.push('Stripped unsafe path from imported preRunGuard.');
         }
       }
 
@@ -310,6 +320,15 @@ export function createPortability(store: Store, bots: Bots, flows: Flows) {
           const sanitizedStep = { ...(step as Data) };
           delete sanitizedStep.targetBotId;
           delete sanitizedStep.targetFlowId;
+          if (typeof sanitizedStep.title === 'string') sanitizedStep.title = sanitizeText(sanitizedStep.title);
+          if (typeof sanitizedStep.instruction === 'string')
+            sanitizedStep.instruction = sanitizeText(sanitizedStep.instruction);
+          if (typeof sanitizedStep.conditionExpr === 'string')
+            sanitizedStep.conditionExpr = sanitizeText(sanitizedStep.conditionExpr);
+          if (typeof sanitizedStep.approvalPrompt === 'string')
+            sanitizedStep.approvalPrompt = sanitizeText(sanitizedStep.approvalPrompt);
+          if (typeof sanitizedStep.answerSpec === 'string')
+            sanitizedStep.answerSpec = sanitizeText(sanitizedStep.answerSpec);
           return sanitizedStep;
         });
       }

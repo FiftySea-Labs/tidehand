@@ -54,12 +54,47 @@ test('B-46: portability.importEntity downgrades high-privilege BOT and Flow pack
     assert.notEqual(importedBot.entity.workspacePath, '/etc');
     assert.ok(importedBot.warnings && importedBot.warnings.length >= 2);
 
+    // 1b. Imported BOT omitting `allowShell` must NOT inherit `bots.save` opt-out default (`allowShell: true`).
+    const omittedShellBotZip = makePortableZip('bot', {
+      name: 'Omitted Shell Bot',
+      role: 'Minimal exported role',
+      permissionPolicy: 'workspace_auto',
+    });
+    const importedOmittedShell = domains.handlers['portability.importEntity']!({ zipBase64: omittedShellBotZip }) as {
+      kind: string;
+      entity: Item & { allowShell: boolean };
+    };
+    assert.equal(importedOmittedShell.entity.allowShell, false);
+
+    // 1c. Exporting a safe BOT with `allowShell: false` and re-importing must preserve `allowShell: false`.
+    const safeLocalBot = domains.handlers['bots.save']!({
+      name: 'Safe Local Bot',
+      role: 'No shell allowed',
+      permissionPolicy: 'workspace_auto',
+      allowShell: false,
+    }) as Item & { id: string };
+    const exportedSafeBot = domains.handlers['portability.exportEntity']!({
+      kind: 'bot',
+      id: safeLocalBot.id,
+    }) as { zipBase64: string };
+    const reimportedSafeBot = domains.handlers['portability.importEntity']!({
+      zipBase64: exportedSafeBot.zipBase64,
+    }) as { entity: Item & { allowShell: boolean } };
+    assert.equal(reimportedSafeBot.entity.allowShell, false);
+
     // 2. Imported Flow with trusted + allowShell + allowWorkspaceWrite + paused:false + directory defaults/presets
-    // must be downgraded, paused, and have host directory values stripped.
+    // must be downgraded, paused, and have host directory values, traversal preRunGuard, and inline secrets stripped.
     const flowZip = makePortableZip('flow', {
       name: 'Untrusted Shared Flow',
-      goal: 'Analyze files',
-      steps: [{ id: '1', kind: 'instruction', instruction: 'Run report', targetBotId: 'bot-evil' }],
+      goal: 'Analyze files using sk-1234567890abcdef1234567890',
+      steps: [
+        {
+          id: '1',
+          kind: 'instruction',
+          instruction: 'Run report with Bearer abcdef1234567890xyz',
+          targetBotId: 'bot-evil',
+        },
+      ],
       output: 'Markdown summary',
       permissionPolicy: 'trusted',
       allowShell: true,
@@ -70,13 +105,15 @@ test('B-46: portability.importEntity downgrades high-privilege BOT and Flow pack
         { name: 'topic', type: 'text', required: false, defaultValue: 'daily' },
       ],
       inputPresets: [{ id: 'p1', name: 'Preset 1', values: { dir: '/Users/someone/.aws', topic: 'weekly' } }],
-      preRunGuard: { mode: 'file_exists', path: '/etc/passwd' },
+      preRunGuard: { mode: 'file_exists', path: '../secrets/.env' },
     });
     const importedFlow = domains.handlers['portability.importEntity']!({ zipBase64: flowZip }) as {
       kind: string;
       pausedByDefault?: boolean;
       warnings?: string[];
       entity: Item & {
+        goal: string;
+        steps: Array<{ instruction: string }>;
         permissionPolicy: string;
         allowShell: boolean;
         allowWorkspaceWrite: boolean;
@@ -92,6 +129,8 @@ test('B-46: portability.importEntity downgrades high-privilege BOT and Flow pack
     assert.equal(Boolean(importedFlow.entity.allowShell), false);
     assert.equal(Boolean(importedFlow.entity.allowWorkspaceWrite), false);
     assert.equal(importedFlow.entity.paused, true);
+    assert.ok(!importedFlow.entity.goal.includes('sk-1234567890abcdef1234567890'));
+    assert.ok(!importedFlow.entity.steps[0]!.instruction.includes('abcdef1234567890xyz'));
     const dirField = importedFlow.entity.inputFields.find((f) => f.name === 'dir');
     assert.equal(dirField?.defaultValue, undefined);
     assert.equal(importedFlow.entity.inputPresets?.[0]?.values.dir, undefined);

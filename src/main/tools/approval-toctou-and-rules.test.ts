@@ -172,6 +172,90 @@ test('B-37 & B-45: unattended fail-closed precedes approval_rules, unsandboxed s
       permissionPolicy: 'ask',
     });
     assert.equal(approvalRules.listForExecutor({ kind: 'bot', id: bot.id }).length, 0);
+
+    // 6. B-45 anti-resurrection: BOT session approval remembered under workspace_auto must NOT resurrect
+    // after downgrading to ask and upgrading back to workspace_auto.
+    const botResurrect = domains.handlers['bots.save']!({
+      name: 'No Resurrect Bot',
+      role: 'Test session epoch',
+      workspacePath: wsA,
+      permissionPolicy: 'workspace_auto',
+      allowShell: true,
+    }) as Item & { id: string; version: number };
+    const makeResurrectExec = () =>
+      makeExec(
+        { executor: { kind: 'bot', id: botResurrect.id }, target: { sessionId: 'sess-resurrect' } },
+        { decision: 'allow', rememberForSession: true },
+      );
+    const cardsBeforeResurrect = askedCards.length;
+    await approvalService.approve(makeResurrectExec(), 'edit_file', { path: 'a.txt' }, undefined, {
+      sessionScopeKey: 'workspace:edit',
+      sessionScopeLabel: 'Workspace Edit',
+    });
+    assert.equal(askedCards.length, cardsBeforeResurrect + 1);
+    // Downgrade to ask, then immediately re-upgrade back to workspace_auto without invoking the tool in between.
+    const downBot = domains.handlers['bots.save']!({
+      id: botResurrect.id,
+      expectedVersion: botResurrect.version,
+      name: 'No Resurrect Bot',
+      role: 'Test session epoch',
+      workspacePath: wsA,
+      permissionPolicy: 'ask',
+      allowShell: true,
+    }) as Item & { version: number };
+    domains.handlers['bots.save']!({
+      id: botResurrect.id,
+      expectedVersion: downBot.version,
+      name: 'No Resurrect Bot',
+      role: 'Test session epoch',
+      workspacePath: wsA,
+      permissionPolicy: 'workspace_auto',
+      allowShell: true,
+    });
+    await approvalService.approve(makeResurrectExec(), 'edit_file', { path: 'b.txt' }, undefined, {
+      sessionScopeKey: 'workspace:edit',
+      sessionScopeLabel: 'Workspace Edit',
+    });
+    assert.equal(
+      askedCards.length,
+      cardsBeforeResurrect + 2,
+      'Downgrade -> re-upgrade must invalidate prior session approval rather than resurrecting it',
+    );
+
+    // 7. B-45 anti-resurrection for Flows: disabling allowShell then re-enabling must invalidate old shell approval_rules.
+    const flowShell = domains.handlers['flows.save']!({
+      definition: {
+        name: 'Shell Flow',
+        goal: 'Test rule non-resurrection',
+        workspacePath: wsA,
+        permissionPolicy: 'workspace_auto',
+        allowShell: true,
+        steps: [{ id: '1', instruction: 'Run check' }],
+        output: 'Out',
+      },
+    }) as Item & { id: string; version: number };
+    approvalRules.save({
+      executor: { kind: 'flow', id: flowShell.id },
+      scopeKey: 'run_shell:npm test',
+      scopeLabel: 'Shell: npm test',
+      toolName: 'run_shell',
+    });
+    assert.equal(approvalRules.matches({ kind: 'flow', id: flowShell.id }, 'run_shell:npm test'), true);
+    const disabledShellFlow = domains.handlers['flows.setAllowShell']!({
+      flowId: flowShell.id,
+      expectedVersion: flowShell.version,
+      allowShell: false,
+    }) as Item & { version: number };
+    domains.handlers['flows.setAllowShell']!({
+      flowId: flowShell.id,
+      expectedVersion: disabledShellFlow.version,
+      allowShell: true,
+    });
+    assert.equal(
+      approvalRules.matches({ kind: 'flow', id: flowShell.id }, 'run_shell:npm test'),
+      false,
+      'Flow shell rule must not resurrect after allowShell false -> true cycle',
+    );
   } finally {
     await domains.close?.();
     await runtime.shutdown();
@@ -229,8 +313,10 @@ test('B-39: standard approve() rejects post-wait policy tightening, and mid-run 
     });
     assert.doesNotThrow(() => domains.validatePrepared!(startedRun, prepared));
 
-    // 2. Mid-run planMode activation must reject with PLAN_MODE_READ_ONLY.
+    // 2. Mid-run planMode activation must reject mutating/unknown tools with PLAN_MODE_READ_ONLY
+    // while continuing to allow explicit read-only tools like read_file.
     store.put('bot_sessions', { ...session, planMode: true, version: session.version + 1 });
+    assert.doesNotThrow(() => domains.validatePrepared!(startedRun, prepared, { toolName: 'read_file' }));
     assert.throws(
       () => domains.validatePrepared!(startedRun, prepared, { toolName: 'write_file' }),
       (err: unknown) => err instanceof HostError && err.code === 'PLAN_MODE_READ_ONLY',

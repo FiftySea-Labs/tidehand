@@ -313,30 +313,52 @@ export async function executeRunShell(
   // Phase 2 (Post-approval): decrypt Vault secrets just-in-time and re-check ACL/host rules.
   const resolvedVaultSecrets: RedactableVaultSecret[] = [];
   const injectedEnv: Record<string, string> = {};
+  const scrubInjectedEnv = () => {
+    for (const key of Object.keys(injectedEnv)) {
+      delete injectedEnv[key];
+    }
+  };
   if (requestedVaultEnv.length > 0 && vault) {
-    for (const envName of requestedVaultEnv) {
-      const resolved = await vault.resolveForExecution({
-        name: envName,
-        purpose: 'shell',
-        executor: execution.run.request.executor,
-      });
-      injectedEnv[envName] = resolved.value;
-      resolvedVaultSecrets.push({ name: envName, value: resolved.value });
+    try {
+      for (const envName of requestedVaultEnv) {
+        const resolved = await vault.resolveForExecution({
+          name: envName,
+          purpose: 'shell',
+          executor: execution.run.request.executor,
+        });
+        injectedEnv[envName] = resolved.value;
+        resolvedVaultSecrets.push({ name: envName, value: resolved.value });
+      }
+    } catch (error) {
+      scrubInjectedEnv();
+      resolvedVaultSecrets.length = 0;
+      throw error;
     }
   }
 
   intent();
 
   return new Promise<Data>((resolvePromise, rejectPromise) => {
-    const child = spawn(plan.command, plan.args, {
-      cwd: realCwd,
-      env: { ...buildSanitizedEnv(realCwd, { preserveSshAgent: trustedOwnerBypass }), ...injectedEnv },
-      stdio: ['ignore', 'pipe', 'pipe'],
-      detached: process.platform !== 'win32',
-    });
-    // Scrub temporary env map references immediately after spawning the child process.
-    for (const key of Object.keys(injectedEnv)) {
-      delete injectedEnv[key];
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(plan.command, plan.args, {
+        cwd: realCwd,
+        env: { ...buildSanitizedEnv(realCwd, { preserveSshAgent: trustedOwnerBypass }), ...injectedEnv },
+        stdio: ['ignore', 'pipe', 'pipe'],
+        detached: process.platform !== 'win32',
+      });
+    } catch (error) {
+      scrubInjectedEnv();
+      resolvedVaultSecrets.length = 0;
+      rejectPromise(
+        new HostError('TOOL_EXECUTION_FAILED', {
+          reason: error instanceof Error ? error.message.slice(0, 200) : 'Failed to spawn shell process.',
+        }),
+      );
+      return;
+    } finally {
+      // Scrub temporary env map references immediately after spawning the child process.
+      scrubInjectedEnv();
     }
 
     const stdoutChunks: Buffer[] = [];

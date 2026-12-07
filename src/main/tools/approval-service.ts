@@ -10,6 +10,7 @@ import {
   type Store,
 } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
+import { getExecutorSecurityEpochs, hasFlowTightenedSinceVersion } from '../policy/approval-epochs';
 import { isAnyBrowserToolName } from '../integrations/browser';
 import { isComputerToolName } from '../integrations/computer-use';
 import { extractDomainFromUrl, recordRunUnattendedBlock } from '../policy/run-guardrails';
@@ -58,6 +59,7 @@ export interface McpLookupPort {
 const MAX_SESSION_APPROVAL_BUCKETS = 200;
 
 type ExecutorRecordLike = Item & {
+  version?: number;
   permissionPolicy?: string;
   allowShell?: boolean;
   allowWorkspaceWrite?: boolean;
@@ -75,6 +77,9 @@ type SessionApprovalEntry = {
   workspacePath: string;
   policyRank: number;
   allowShell: boolean;
+  allEpoch: number;
+  shellEpoch: number;
+  executorVersion?: number;
 };
 
 export interface ApprovalSecuritySnapshot {
@@ -205,11 +210,25 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
   function isSessionEntryStillValid(entry: SessionApprovalEntry, scopeKey: string): boolean {
     const kind = entry.executor.kind;
     if (kind !== 'bot' && kind !== 'flow') return true;
+    const epochs = getExecutorSecurityEpochs(store, entry.executor);
+    if (epochs.allEpoch !== entry.allEpoch) return false;
+    const isShell = isShellScopeKey(scopeKey);
+    if (isShell && epochs.shellEpoch !== entry.shellEpoch) return false;
     const entity = readExecutorRecord(store, entry.executor);
     if (!entity || entity.archived === true) return false;
     if ((entity.workspacePath ?? '') !== entry.workspacePath) return false;
     if (permissionPolicyRank(entity.permissionPolicy, kind) < entry.policyRank) return false;
-    if (isShellScopeKey(scopeKey) && !isShellAllowed(kind, entity)) return false;
+    if (isShell && !isShellAllowed(kind, entity)) return false;
+    if (
+      kind === 'flow' &&
+      hasFlowTightenedSinceVersion(store, entry.executor.id, entry.executorVersion, {
+        workspacePath: entry.workspacePath,
+        policyRank: entry.policyRank,
+        isShellScope: isShell,
+      })
+    ) {
+      return false;
+    }
     return true;
   }
 
@@ -238,12 +257,16 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
     }
     const kind = executor.kind === 'bot' || executor.kind === 'flow' ? executor.kind : 'bot';
     const entity = readExecutorRecord(store, executor);
+    const epochs = getExecutorSecurityEpochs(store, executor);
     bucket.set(scopeKey, {
       label: scopeLabel,
       executor,
       workspacePath: entity?.workspacePath ?? '',
       policyRank: permissionPolicyRank(entity?.permissionPolicy, kind),
       allowShell: isShellAllowed(kind, entity),
+      allEpoch: epochs.allEpoch,
+      shellEpoch: epochs.shellEpoch,
+      executorVersion: typeof entity?.version === 'number' ? entity.version : undefined,
     });
   }
 

@@ -718,15 +718,10 @@ export function createGroupChats(
 
   function validateActiveSecurity(run: Run): Bot {
     const bot = getActiveBot(run.request.executor.id);
-    const groupChatId = text(run.request.target.groupChatId, 'groupChatId', 200);
-    const groupSessionId = text(
-      run.request.target.groupSessionId ?? run.request.target.sessionId,
-      'groupSessionId',
-      200,
-    );
-    const groupChat = getActiveGroupChat(groupChatId);
-    getGroupSession(groupChatId, groupSessionId, true);
-    if (!groupChat.memberBotIds.includes(bot.id)) throw new HostError('BOT_NOT_IN_GROUP');
+    const gid = text(run.request.target.groupChatId, 'groupChatId', 200);
+    const gsid = text(run.request.target.groupSessionId ?? run.request.target.sessionId, 'groupSessionId', 200);
+    getGroupSession(gid, gsid, true);
+    if (!getActiveGroupChat(gid).memberBotIds.includes(bot.id)) throw new HostError('BOT_NOT_IN_GROUP');
     return bot;
   }
 

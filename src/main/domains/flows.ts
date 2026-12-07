@@ -122,7 +122,7 @@ export function createFlows(
       const previous = existingId ? get(existingId) : undefined;
       if (previous) version(previous, input.expectedVersion);
       const now = Date.now();
-      const validated = validateFlowDefinition(source, { previous, fallbackSource: input });
+      const validated = validateFlowDefinition(source, { previous, fallbackSource: input, dataRoot });
       const explicitGroupId = Object.hasOwn(input, 'groupId')
         ? optionalText(input.groupId, 'groupId', 200)
         : previous?.groupId;
@@ -1142,7 +1142,9 @@ export function createFlows(
       )
       .map((step) => step.id);
 
+    const rawRunInput = run.request.input ?? {};
     const runDirectoryPaths: string[] = [];
+    const trustedDefaultDirectoryPaths: string[] = [];
     for (const field of flow.inputFields) {
       const val = input[field.name];
       if (val === undefined) continue;
@@ -1155,6 +1157,14 @@ export function createFlows(
           field: field.name,
         });
         runDirectoryPaths.push(safeDir);
+        const hasOverride =
+          Object.hasOwn(rawRunInput, field.name) &&
+          rawRunInput[field.name] !== undefined &&
+          rawRunInput[field.name] !== null &&
+          rawRunInput[field.name] !== '';
+        if (!hasOverride && field.defaultValue !== undefined) {
+          trustedDefaultDirectoryPaths.push(safeDir);
+        }
       }
     }
     const resolvedInputAttachments = resolveFlowInputAttachments({
@@ -1277,6 +1287,7 @@ export function createFlows(
         hasImages: resolvedAttachments.hasImages,
         ...(flowAttachments ? { flowAttachments } : {}),
         ...(runDirectoryPaths.length ? { runDirectoryPaths } : {}),
+        ...(trustedDefaultDirectoryPaths.length ? { trustedDefaultDirectoryPaths } : {}),
         ...(runReadFilePaths.length ? { runReadFilePaths } : {}),
         ...(runOutputDir ? { runOutputDir } : {}),
         stepOutcome:

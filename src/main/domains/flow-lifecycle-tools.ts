@@ -6,6 +6,7 @@
 
 import { z } from 'zod';
 import { shouldRequireToolApproval } from '../tools/approval-middleware';
+import type { TrustedSafetyFloorCategory } from '../policy/trusted-policy';
 import {
   HostError,
   type ControlActionKind,
@@ -289,6 +290,8 @@ export interface ExecuteFlowLifecycleDeps {
       destructive?: boolean;
       riskLevel?: 'low' | 'medium' | 'high';
       approvalType?: string;
+      safetyFloorCategory?: TrustedSafetyFloorCategory;
+      nonBypassableOnTrustedUpgrade?: boolean;
     },
   ) => Promise<void>;
   recordControlAction?: (entry: {
@@ -484,6 +487,9 @@ export async function executeFlowLifecycleTool(deps: ExecuteFlowLifecycleDeps): 
         destructive: flowPermissionWidened,
         riskLevel: flowPermissionWidened ? 'high' : 'medium',
         approvalType: 'flow_lifecycle',
+        ...(flowPermissionWidened
+          ? { safetyFloorCategory: 'privilege_escalation' as const, nonBypassableOnTrustedUpgrade: true }
+          : {}),
       },
     );
   }

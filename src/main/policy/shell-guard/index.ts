@@ -299,11 +299,16 @@ function extractCopyMoveDestinations(bin: string, args: string[]): string[] {
     destinations.push(...operands);
   } else if (!hasExplicitTargetDir && operands.length > 0) {
     destinations.push(operands[operands.length - 1]!);
-  } else if (operands.length > 0) {
-    // Also inspect trailing operand defensively when flags are mixed.
-    destinations.push(operands[operands.length - 1]!);
   }
   return [...new Set(destinations)];
+}
+
+function normalizeScriptingInterpreterBin(bin: string): string {
+  const lower = bin.toLowerCase();
+  if (SCRIPTING_INTERPRETER_INLINE_FLAGS[lower]) return lower;
+  const versioned = /^(python|ruby|perl|php)\d+(?:\.\d+)*$/i.exec(lower);
+  if (versioned?.[1]) return versioned[1].toLowerCase();
+  return lower;
 }
 
 function extractInlineQuotedSnippets(payload: string): string[] {
@@ -312,6 +317,22 @@ function extractInlineQuotedSnippets(payload: string): string[] {
   let match: RegExpExecArray | null;
   while ((match = re.exec(payload)) !== null) {
     if (match[2]) snippets.push(match[2].replace(/\\(['"\\])/g, '$1'));
+  }
+  // Also reconstruct argv-style array literals such as `subprocess.run(['rm', '-rf', '/'])`.
+  const arrayRe = /\[([^\]]{2,500})\]/g;
+  let arrMatch: RegExpExecArray | null;
+  while ((arrMatch = arrayRe.exec(payload)) !== null) {
+    const inner = arrMatch[1];
+    if (!inner) continue;
+    const itemRe = /(['"])((?:\\.|(?!\1)[^\\]){1,200})\1/g;
+    const items: string[] = [];
+    let itemMatch: RegExpExecArray | null;
+    while ((itemMatch = itemRe.exec(inner)) !== null) {
+      if (itemMatch[2]) items.push(itemMatch[2].replace(/\\(['"\\])/g, '$1'));
+    }
+    if (items.length >= 2) {
+      snippets.push(items.join(' '));
+    }
   }
   return snippets;
 }
@@ -323,14 +344,14 @@ function inspectScriptingInterpreterPayload(
   catastrophicReasons: string[],
   depth: number,
 ): void {
-  const lowerBin = bin.toLowerCase();
-  const inlineFlags = SCRIPTING_INTERPRETER_INLINE_FLAGS[lowerBin];
+  const normalizedBin = normalizeScriptingInterpreterBin(bin);
+  const inlineFlags = SCRIPTING_INTERPRETER_INLINE_FLAGS[normalizedBin];
   if (!inlineFlags) return;
 
   for (let i = 0; i < args.length; i++) {
     const rawFlag = args[i]!;
     const lowerFlag = rawFlag.toLowerCase();
-    if ((lowerBin === 'pwsh' || lowerBin === 'powershell') && POWERSHELL_ENCODED_FLAGS.has(lowerFlag)) {
+    if ((normalizedBin === 'pwsh' || normalizedBin === 'powershell') && POWERSHELL_ENCODED_FLAGS.has(lowerFlag)) {
       catastrophicReasons.push(`Opaque encoded PowerShell command (${bin} ${rawFlag}) requires explicit approval`);
       return;
     }

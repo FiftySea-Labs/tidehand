@@ -164,6 +164,7 @@ export type ApprovalRuleRecord = Item & {
   lastUsedAt?: number;
   workspacePath?: string;
   policySnapshot?: ExecutorPermissionPolicy;
+  executorVersion?: number;
 };
 
 export type MemoryTier = 'essential' | 'searchable';

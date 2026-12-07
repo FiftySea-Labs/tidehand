@@ -8,6 +8,11 @@ import {
   type ObjectRef,
   type Store,
 } from '../../shared/host';
+import {
+  bumpExecutorAllTightenEpoch,
+  bumpExecutorShellTightenEpoch,
+  hasFlowTightenedSinceVersion,
+} from '../policy/approval-epochs';
 import { isShellAllowed } from '../policy/shell-policy';
 import { permissionPolicyRank } from '../policy/trusted-policy';
 import { id, optionalText, text } from './common';
@@ -21,6 +26,7 @@ const FORBIDDEN_RULE_SCOPE_KEYS = new Set(['cua:desktop']);
 const SHELL_SCOPE_PREFIXES = ['run_shell:', 'native:shell:'] as const;
 
 type ExecutorPolicyEntity = Item & {
+  version?: number;
   workspacePath?: string;
   permissionPolicy?: ExecutorPermissionPolicy;
   allowShell?: boolean;
@@ -82,9 +88,11 @@ export function revokeExecutorRulesOnTightening(
     permissionPolicyRank(next.permissionPolicy, kind) < permissionPolicyRank(previous.permissionPolicy, kind);
   const workspaceChanged = (previous.workspacePath ?? '') !== (next.workspacePath ?? '');
   if (policyDowngraded || workspaceChanged) {
+    bumpExecutorAllTightenEpoch(store, executor);
     return revokeApprovalRulesForExecutor(store, executor);
   }
   if (previous.allowShell !== false && next.allowShell === false) {
+    bumpExecutorShellTightenEpoch(store, executor);
     return revokeApprovalRulesForExecutor(store, executor, { scopePrefixes: SHELL_SCOPE_PREFIXES });
   }
   return 0;
@@ -132,18 +140,38 @@ export function createApprovalRules(store: Store) {
     }
     const entity = readExecutorEntity(store, executor);
     const currentWorkspace = context?.workspacePath ?? entity?.workspacePath ?? '';
+    const removeStaleRule = () => {
+      try {
+        store.remove(APPROVAL_RULES_TABLE, row.id);
+      } catch {
+        // Ignore cleanup races during evaluation.
+      }
+    };
     if (row.workspacePath !== undefined && row.workspacePath !== currentWorkspace) {
+      removeStaleRule();
       return false;
     }
     if (entity && (executor.kind === 'bot' || executor.kind === 'flow')) {
-      if (
-        row.policySnapshot &&
-        permissionPolicyRank(entity.permissionPolicy, executor.kind) <
-          permissionPolicyRank(row.policySnapshot, executor.kind)
-      ) {
+      const baselineRank = row.policySnapshot
+        ? permissionPolicyRank(row.policySnapshot, executor.kind)
+        : permissionPolicyRank(entity.permissionPolicy, executor.kind);
+      if (row.policySnapshot && permissionPolicyRank(entity.permissionPolicy, executor.kind) < baselineRank) {
+        removeStaleRule();
         return false;
       }
       if (isShellScopeKey(scopeKey) && !isShellAllowed(executor.kind, entity)) {
+        removeStaleRule();
+        return false;
+      }
+      if (
+        executor.kind === 'flow' &&
+        hasFlowTightenedSinceVersion(store, executor.id, row.executorVersion, {
+          workspacePath: row.workspacePath,
+          policyRank: baselineRank,
+          isShellScope: isShellScopeKey(scopeKey),
+        })
+      ) {
+        removeStaleRule();
         return false;
       }
     }
@@ -192,6 +220,7 @@ export function createApprovalRules(store: Store) {
             row.executor.id === params.executor.id &&
             row.scopeKey === scopeKey,
         );
+      const executorVersion = typeof entity?.version === 'number' ? entity.version : undefined;
       if (existing) {
         return store.put<ApprovalRuleRecord>(APPROVAL_RULES_TABLE, {
           ...existing,
@@ -200,6 +229,7 @@ export function createApprovalRules(store: Store) {
           expiresAt,
           workspacePath,
           ...(policySnapshot ? { policySnapshot } : {}),
+          ...(executorVersion !== undefined ? { executorVersion } : {}),
           version: existing.version + 1,
         });
       }
@@ -219,6 +249,7 @@ export function createApprovalRules(store: Store) {
         expiresAt,
         workspacePath,
         ...(policySnapshot ? { policySnapshot } : {}),
+        ...(executorVersion !== undefined ? { executorVersion } : {}),
       });
     });
   }
