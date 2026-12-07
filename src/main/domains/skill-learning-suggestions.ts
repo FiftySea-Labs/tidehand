@@ -32,16 +32,19 @@ import { STORE_TABLES } from '../../shared/store-tables';
 import { createLogger } from '../diagnostics/logger';
 import { within } from '../platform/safe-fs';
 import { OWNER_PRINCIPAL_ID } from '../remote/acl';
+import { MAX_SKILL_MANIFEST_BYTES as MAX_SKILL_MD_BYTES } from '../skills/limits';
 import { clipInboxText, type InboxSourceContext, type InboxSourceProvider } from './inbox-types';
 import { isBotMemoryTainted } from './settings-tools/guards';
 import {
   isManagedSkillPath,
-  MAX_SKILL_MD_BYTES,
+  markSkillLearningSuggestionsStaleForSkill,
   type StoredSkill,
   validateSkillRevisionQuality,
 } from './skill-learning-tools';
 import type { createSkills } from './skills';
 import { isSystemSkillId } from './system-skills';
+
+export { markSkillLearningSuggestionsStaleForSkill };
 
 const log = createLogger('domains:skill-learning-suggestions');
 
@@ -109,6 +112,7 @@ export const skillLearningDraftSchema = z.strictObject({
     .min(1)
     .max(MAX_SKILL_MD_BYTES)
     .refine((value) => value.trim().length > 0, 'draftContent cannot be empty.'),
+  baseRevision: z.number().int().positive().optional(),
 });
 
 export type SkillLearningDraftProposal = z.infer<typeof skillLearningDraftSchema>;
@@ -171,25 +175,6 @@ function resolveUniqueCreateSlug(params: {
     return `${base.slice(0, 57)}-${hashSuffix}`;
   }
   return base;
-}
-
-export function markSkillLearningSuggestionsStaleForSkill(
-  store: Store,
-  skillId: string,
-  nowMs = Date.now(),
-  options?: { excludeSuggestionId?: string },
-): void {
-  const excluded = options?.excludeSuggestionId;
-  for (const sug of store.list<SkillLearningSuggestionRecord>(SKILL_LEARNING_SUGGESTIONS_TABLE)) {
-    if (sug.targetSkillId === skillId && sug.status === 'pending' && sug.id !== excluded) {
-      store.put<SkillLearningSuggestionRecord>(SKILL_LEARNING_SUGGESTIONS_TABLE, {
-        ...sug,
-        status: 'stale',
-        version: sug.version + 1,
-        updatedAt: nowMs,
-      });
-    }
-  }
 }
 
 export function computeSuggestionDedupeFingerprint(
@@ -564,8 +549,18 @@ export function createSkillLearningSuggestions(store: Store, deps: CreateSkillLe
       if (!isManagedSkillPath(existing.path, dataRoot)) {
         return { enqueued: false, reason: 'skill_external_readonly' };
       }
+      if (draft.baseRevision === undefined || draft.baseRevision !== existing.version) {
+        log.debug('Dropped stale skill learning update draft after concurrent revision change', {
+          botId: params.botId,
+          sessionId: params.sessionId,
+          skillId: existing.id,
+          baseRevision: draft.baseRevision,
+          currentVersion: existing.version,
+        });
+        return { enqueued: false, reason: 'stale_base_revision' };
+      }
       previousContent = existsSync(existing.path) ? readFileSync(existing.path, 'utf8') : '';
-      expectedRevision = existing.version;
+      expectedRevision = draft.baseRevision;
       targetSkillId = existing.id;
       targetSkillName = existing.name;
       targetKey = existing.id;

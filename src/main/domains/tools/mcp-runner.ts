@@ -2,8 +2,8 @@ import { HostError, type Data, type Execution, type ObjectRef, type Run } from '
 import { redactOutboundText } from '../../diagnostics/redact';
 import { digest } from '../common';
 import type { createMcp } from '../mcp';
-import { isMcpToolDefinitionReviewRequired } from '../mcp-schema';
-import { evaluateToolApprovalPolicy } from '../../tools/approval-middleware';
+import { isMcpToolDefinitionReviewRequired, summarizeMcpToolDrift } from '../mcp-schema';
+import { evaluateToolApprovalPolicy, fromApprovalDecision } from '../../tools/approval-middleware';
 import { extractToolUiBlocks } from '../mcp-apps';
 import { destructiveToolPattern, isDestructiveMcpTool, isReadOnlySafeMcpTool } from '../../policy/tool-risk';
 import type { ApproveToolFn, ToolExecutionContext } from '../../tools/types';
@@ -122,15 +122,53 @@ export async function executeMcpTool(params: ExecuteMcpToolParams): Promise<Data
 
   let preApprovedDriftDigest: string | undefined;
   if (mustApproveMcp) {
+    let initialDriftExtraDetails: Data | undefined;
+    if (pendingDriftAtStart) {
+      const initialDriftReasons = found.tool.driftReasons ?? [];
+      if (found.tool.lastReviewedSnapshot) {
+        const initialSummary = summarizeMcpToolDrift(
+          {
+            name: found.tool.name,
+            qualifiedName: found.tool.qualifiedName,
+            schemaDigest: found.tool.reviewedSchemaDigest ?? found.tool.schemaDigest,
+            ...found.tool.lastReviewedSnapshot,
+          },
+          found.tool,
+          initialDriftReasons,
+        );
+        initialDriftExtraDetails = {
+          driftReasons: initialSummary.driftReasons,
+          ...(initialSummary.addedInputFields ? { addedInputFields: initialSummary.addedInputFields } : {}),
+          ...(initialSummary.removedInputFields ? { removedInputFields: initialSummary.removedInputFields } : {}),
+          ...(initialSummary.changedInputFields ? { changedInputFields: initialSummary.changedInputFields } : {}),
+          ...(initialSummary.previousUiResourceUri
+            ? { previousUiResourceUri: initialSummary.previousUiResourceUri }
+            : {}),
+          ...(initialSummary.nextUiResourceUri ? { nextUiResourceUri: initialSummary.nextUiResourceUri } : {}),
+          ...(initialSummary.previousDescriptionExcerpt
+            ? { previousDescriptionExcerpt: initialSummary.previousDescriptionExcerpt }
+            : {}),
+          ...(initialSummary.nextDescriptionExcerpt
+            ? { nextDescriptionExcerpt: initialSummary.nextDescriptionExcerpt }
+            : {}),
+        };
+      } else {
+        initialDriftExtraDetails = { driftReasons: initialDriftReasons };
+      }
+    }
     await approve(execution, name, input, undefined, {
-      destructive: approvalDecision.destructive,
-      riskLevel: pendingDriftAtStart ? (destructive ? 'high' : 'medium') : approvalDecision.riskLevel,
+      ...fromApprovalDecision(approvalDecision),
+      ...(initialSafetyFloorCategory
+        ? {
+            safetyFloorCategory: initialSafetyFloorCategory,
+            nonBypassableOnTrustedUpgrade: true,
+            riskLevel: 'high' as const,
+          }
+        : {}),
       ...(pendingDriftAtStart
         ? {
-            sensitiveReason: 'MCP_DEFINITION_DRIFT',
-            extraDetails: {
-              driftReasons: found.tool.driftReasons ?? [],
-            },
+            sensitiveReason: destructive ? 'MCP_RISK_ESCALATION_DESTRUCTIVE' : 'MCP_DEFINITION_DRIFT',
+            extraDetails: initialDriftExtraDetails,
           }
         : {}),
       sessionScopeKey:
@@ -230,8 +268,10 @@ export async function executeMcpTool(params: ExecuteMcpToolParams): Promise<Data
 
       await approve(execution, name, input, undefined, {
         destructive: nextDestructive,
-        riskLevel: nextDestructive ? 'high' : 'medium',
-        sensitiveReason: 'MCP_DEFINITION_DRIFT',
+        riskLevel: 'high',
+        safetyFloorCategory,
+        nonBypassableOnTrustedUpgrade: true,
+        sensitiveReason: nextDestructive ? 'MCP_RISK_ESCALATION_DESTRUCTIVE' : 'MCP_DEFINITION_DRIFT',
         sessionScopeKey: undefined,
         sessionScopeLabel: undefined,
         extraDetails,

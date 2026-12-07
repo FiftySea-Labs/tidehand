@@ -255,7 +255,10 @@ export async function readBoundedText(
       const { done, value } = await readChunkWithAbort(reader, signal);
       if (done) break;
       total += value.byteLength;
-      if (total > limit) throw new HostError('MCP_FRAME_TOO_LARGE');
+      if (total > limit) {
+        await reader.cancel().catch(() => {});
+        throw new HostError('MCP_FRAME_TOO_LARGE');
+      }
       chunks.push(value);
     }
   } finally {
@@ -414,7 +417,10 @@ async function readSseResponseUntilId(
         break;
       }
       totalBytes += value.byteLength;
-      if (totalBytes > limit) throw new HostError('MCP_FRAME_TOO_LARGE');
+      if (totalBytes > limit) {
+        await reader.cancel().catch(() => {});
+        throw new HostError('MCP_FRAME_TOO_LARGE');
+      }
       buffer += decoder.decode(value, { stream: true });
       drainEvents(false);
       if (matched) {
@@ -434,7 +440,7 @@ export interface McpTransport {
   directoryVersion: number;
   setProtocolVersion?(version: string): void;
   notify(method: string, params?: Data): void | Promise<void>;
-  request(method: string, params?: Data, timeout?: number): Promise<Data>;
+  request(method: string, params?: Data, timeout?: number, signal?: AbortSignal): Promise<Data>;
   stop(reason?: string): void;
 }
 

@@ -26,6 +26,9 @@ const STRIPPED_KEYS: ReadonlySet<string> = new Set([
   'cwd',
   'filePath',
   'localPath',
+  'resourcePath',
+  'resourceIdentity',
+  'directoryIdentity',
   'nativeSessionId',
   'sessionRef',
 ]);
@@ -125,18 +128,30 @@ function projectMcpServer(raw: unknown): unknown {
         return {
           name: sanitizeFreeText(name),
           qualifiedName: sanitizeFreeText(qualifiedName),
+          ...(typeof t.schemaDigest === 'string' ? { schemaDigest: sanitizeFreeText(t.schemaDigest) } : {}),
+          ...(t.riskEscalated === true ? { riskEscalated: true } : {}),
+          ...(typeof t.reviewedSchemaDigest === 'string'
+            ? { reviewedSchemaDigest: sanitizeFreeText(t.reviewedSchemaDigest) }
+            : {}),
           description: typeof t.description === 'string' ? sanitizeFreeText(t.description.slice(0, 200)) : undefined,
           disabled: disabledSet.has(name) || disabledSet.has(qualifiedName),
         };
       })
     : [];
   const safeUrl = stripUrlQuery(item.url);
+  const serverIdentity =
+    typeof item.serverIdentity === 'string'
+      ? item.serverIdentity
+      : typeof item.environmentIdentity === 'string'
+        ? item.environmentIdentity
+        : undefined;
   return {
     id: item.id,
     version: item.version,
     name: typeof item.name === 'string' ? sanitizeFreeText(item.name) : item.name,
     transport: item.transport,
     ...(safeUrl ? { url: safeUrl } : {}),
+    ...(serverIdentity ? { serverIdentity: sanitizeFreeText(serverIdentity) } : {}),
     enabled: item.enabled === true,
     status: typeof item.status === 'string' ? sanitizeFreeText(item.status) : item.status,
     holdsSecrets,
@@ -170,6 +185,33 @@ function projectSkill(raw: unknown): unknown {
     bindings: Array.isArray(item.bindings) ? item.bindings : [],
     optOuts: Array.isArray(item.optOuts) ? item.optOuts : [],
     updatedAt: item.updatedAt,
+  };
+}
+
+function projectGrant(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+  const item = raw as Record<string, unknown>;
+  const rawExecutor =
+    item.executor && typeof item.executor === 'object' && !Array.isArray(item.executor)
+      ? (item.executor as Record<string, unknown>)
+      : undefined;
+  const executorKind = rawExecutor?.kind === 'bot' || rawExecutor?.kind === 'flow' ? rawExecutor.kind : undefined;
+  const executorId = typeof rawExecutor?.id === 'string' ? rawExecutor.id : undefined;
+  const toolName = typeof item.toolName === 'string' ? sanitizeFreeText(item.toolName) : '';
+  return {
+    id: item.id,
+    ...(typeof item.version === 'number' ? { version: item.version } : {}),
+    ...(executorKind && executorId ? { executor: { kind: executorKind, id: executorId } } : {}),
+    toolName,
+    ...(typeof item.serverId === 'string' ? { serverId: item.serverId } : {}),
+    ...(typeof item.serverIdentity === 'string' ? { serverIdentity: sanitizeFreeText(item.serverIdentity) } : {}),
+    ...(typeof item.schemaDigest === 'string' ? { schemaDigest: sanitizeFreeText(item.schemaDigest) } : {}),
+    ...(item.access === 'read' || item.access === 'write' ? { access: item.access } : {}),
+    revoked: item.revoked === true,
+    ...(typeof item.expiresAt === 'number' ? { expiresAt: item.expiresAt } : {}),
+    ...(typeof item.ruleId === 'string' ? { ruleId: item.ruleId } : {}),
+    ...(typeof item.purpose === 'string' ? { purpose: sanitizeFreeText(item.purpose) } : {}),
+    ...(typeof item.updatedAt === 'number' ? { updatedAt: item.updatedAt } : {}),
   };
 }
 
@@ -738,6 +780,9 @@ export function projectRemoteResult(action: string, value: unknown): unknown {
         diffPreview: clipUtf8(diff, 2_048),
       };
     });
+  }
+  if (action === 'grants.list' && Array.isArray(value)) {
+    return value.map(projectGrant);
   }
   if (action === 'channels.list' && Array.isArray(value)) {
     return value.map(projectChannelSummary);

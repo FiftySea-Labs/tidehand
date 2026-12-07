@@ -149,6 +149,7 @@ export function createHostSkillLearningSynthesizer(deps: {
       }
 
       const activeSkillsSection: string[] = [];
+      const readRevisions = new Map<string, number>();
       let totalSkillPromptChars = 0;
       for (const skillId of signals.activeManagedSkillIds.slice(0, MAX_SKILLS_IN_PROMPT)) {
         if (isSystemSkillId(skillId)) continue;
@@ -180,6 +181,7 @@ export function createHostSkillLearningSynthesizer(deps: {
           continue;
         }
         totalSkillPromptChars += redactedContent.length;
+        readRevisions.set(skill.id, skill.version);
         activeSkillsSection.push(
           `<current_skill id="${skill.id}" name="${skill.name}" bytes="${rawBytes}">\n${redactedContent}\n</current_skill>`,
         );
@@ -253,7 +255,20 @@ export function createHostSkillLearningSynthesizer(deps: {
         });
         return null;
       }
-      return parsed.data;
+      if (parsed.data.action === 'update') {
+        const baseRevision = parsed.data.targetSkillId ? readRevisions.get(parsed.data.targetSkillId) : undefined;
+        if (baseRevision === undefined) {
+          log.debug('Discarded update draft targeting a skill not read during synthesis', {
+            botId,
+            sessionId,
+            targetSkillId: parsed.data.targetSkillId,
+          });
+          return null;
+        }
+        return { ...parsed.data, baseRevision };
+      }
+      const { baseRevision: _ignored, ...createDraft } = parsed.data;
+      return createDraft;
     } catch (err) {
       log.warn('Host skill learning synthesizer failed silently', {
         botId,

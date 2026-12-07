@@ -81,6 +81,31 @@ export function relevantGrant(grant: Grant, run: Run): boolean {
   );
 }
 
+/**
+ * Checks whether a stored grant is active for an executor outside a specific
+ * schedule-rule or narrow trigger-purpose context (e.g. interactive MCP Apps).
+ */
+export function isGrantActiveForExecutor(
+  grant: {
+    revoked?: boolean;
+    expiresAt?: number;
+    executor?: { kind?: string; id?: string };
+    ruleId?: string;
+    purpose?: string;
+  },
+  executor: ObjectRef,
+  nowMs = Date.now(),
+): boolean {
+  return (
+    !grant.revoked &&
+    (grant.expiresAt === undefined || grant.expiresAt > nowMs) &&
+    grant.executor?.kind === executor.kind &&
+    grant.executor?.id === executor.id &&
+    !grant.ruleId &&
+    !grant.purpose
+  );
+}
+
 export function listRunGrants(store: Store, run: Run): Grant[] {
   return store.list<Grant>(GRANTS_TABLE).filter((row) => relevantGrant(row, run));
 }

@@ -495,11 +495,291 @@ test('AC-P2-2: capabilities-manage-v1 projects desensitized MCP/Skills/workspace
     );
 
     // 5. L0 Desktop-only actions remain strictly blocked
-    for (const denied of ['tools.save', 'tools.delete', 'skills.add', 'skills.remove', 'remote.listPrincipals']) {
+    for (const denied of [
+      'tools.save',
+      'tools.delete',
+      'skills.add',
+      'skills.remove',
+      'grants.save',
+      'grants.revoke',
+      'remote.listPrincipals',
+    ]) {
       const blocked = await ctx.gateway.dispatchInvoke(ctx.ownerDevice, denied, {});
       assert.equal(blocked.ok, false);
       assert.equal(blocked.error.code, 'REMOTE_ACTION_NOT_ALLOWED');
     }
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test('AC-P2-2b: grants.list exposes principal-scoped read-only capability grants with zero host path leakage and tools.list projects drift/identity metadata', async () => {
+  const ctx = setupPhase2Host();
+  try {
+    const visibleBotRes = await ctx.gateway.dispatchInvoke(ctx.ownerDevice, 'remote.botCreate', {
+      name: 'Visible BOT',
+      role: 'Shared helper',
+    });
+    const hiddenBotRes = await ctx.gateway.dispatchInvoke(ctx.ownerDevice, 'remote.botCreate', {
+      name: 'Private BOT',
+      role: 'Owner only',
+    });
+    assert.equal(visibleBotRes.ok, true);
+    assert.equal(hiddenBotRes.ok, true);
+    const visibleBotId = (visibleBotRes.value as { id: string }).id;
+    const hiddenBotId = (hiddenBotRes.value as { id: string }).id;
+
+    const visibleFlow = ctx.store.put('flows', {
+      id: 'flow_visible',
+      version: 1,
+      name: 'Visible Flow',
+      goal: 'Run MCP step',
+      output: 'Text',
+      archived: false,
+      steps: [],
+      updatedAt: Date.now(),
+    });
+    const hiddenFlow = ctx.store.put('flows', {
+      id: 'flow_hidden',
+      version: 1,
+      name: 'Private Flow',
+      goal: 'Owner flow',
+      output: 'Text',
+      archived: false,
+      steps: [],
+      updatedAt: Date.now(),
+    });
+    ctx.store.put('schedules', {
+      id: 'sched_visible',
+      name: 'Visible Flow Schedule',
+      mode: 'flow',
+      targetId: visibleFlow.id,
+      enabled: true,
+      deleted: false,
+      version: 1,
+    });
+    ctx.store.put('schedules', {
+      id: 'sched_hidden',
+      name: 'Hidden Flow Schedule',
+      mode: 'flow',
+      targetId: hiddenFlow.id,
+      enabled: true,
+      deleted: false,
+      version: 1,
+    });
+
+    ctx.store.put('mcp_servers', {
+      id: 'srv_flow_mcp',
+      version: 1,
+      name: 'Flow MCP',
+      transport: 'http',
+      command: '',
+      commandFingerprint: '',
+      args: [],
+      cwd: '',
+      env: {},
+      secretNames: [],
+      url: 'https://mcp.example.com/flow?apiKey=secret',
+      authKind: 'none',
+      enabled: true,
+      status: 'ready',
+      environmentIdentity: 'env-hash-flow-1',
+      tools: [
+        {
+          name: 'sync',
+          qualifiedName: 'mcp_flow_sync',
+          description: 'Sync status',
+          schemaDigest: 'digest-v2',
+          riskEscalated: true,
+          reviewedSchemaDigest: 'digest-v1',
+          inputSchema: { type: 'object' },
+        },
+      ],
+      updatedAt: Date.now(),
+    });
+
+    const futureExpiry = Date.now() + 60_000;
+    const now = Date.now();
+    // 1. Authorized Flow MCP grant (with drift/identity metadata)
+    ctx.store.put('grants', {
+      id: 'grant_flow_mcp',
+      version: 1,
+      executor: { kind: 'flow', id: visibleFlow.id },
+      toolName: 'mcp_flow_sync',
+      access: 'write',
+      schemaDigest: 'digest-v1',
+      serverIdentity: 'env-hash-flow-1',
+      expiresAt: futureExpiry,
+      revoked: false,
+      updatedAt: now,
+    });
+    // 2. Authorized Flow CUA grant
+    ctx.store.put('grants', {
+      id: 'grant_flow_cua',
+      version: 1,
+      executor: { kind: 'flow', id: visibleFlow.id },
+      toolName: 'computer_use:*',
+      access: 'write',
+      revoked: false,
+      updatedAt: now,
+    });
+    // 3. Authorized Flow schedule-scoped grant referencing a readable schedule (ruleId must be preserved)
+    ctx.store.put('grants', {
+      id: 'grant_flow_sched_visible',
+      version: 1,
+      executor: { kind: 'flow', id: visibleFlow.id },
+      toolName: 'mcp_flow_sync',
+      ruleId: 'sched_visible',
+      purpose: 'schedule',
+      access: 'read',
+      schemaDigest: 'digest-v1',
+      serverIdentity: 'env-hash-flow-1',
+      revoked: false,
+      updatedAt: now,
+    });
+    // 4. Authorized Flow schedule-scoped grant referencing an unauthorized schedule (must be hidden from non-owner)
+    ctx.store.put('grants', {
+      id: 'grant_flow_sched_hidden',
+      version: 1,
+      executor: { kind: 'flow', id: visibleFlow.id },
+      toolName: 'mcp_flow_sync',
+      ruleId: 'sched_hidden',
+      access: 'read',
+      schemaDigest: 'digest-v1',
+      serverIdentity: 'env-hash-flow-1',
+      revoked: false,
+      updatedAt: now,
+    });
+    // 5. Authorized BOT host filesystem read_file grant (path & resourceIdentity MUST never leak remotely; grant hidden from non-owner)
+    ctx.store.put('grants', {
+      id: 'grant_bot_read_file',
+      version: 1,
+      executor: { kind: 'bot', id: visibleBotId },
+      toolName: 'read_file',
+      resourcePath: '/Users/alice/PrivateFinance',
+      resourceIdentity: '16777234:998877',
+      access: 'read',
+      revoked: false,
+      updatedAt: now,
+    });
+    // 6. Unauthorized BOT MCP grant
+    ctx.store.put('grants', {
+      id: 'grant_hidden_bot_mcp',
+      version: 1,
+      executor: { kind: 'bot', id: hiddenBotId },
+      toolName: 'mcp_flow_sync',
+      access: 'write',
+      schemaDigest: 'digest-v1',
+      serverIdentity: 'env-hash-flow-1',
+      revoked: false,
+      updatedAt: now,
+    });
+    // 7. Unauthorized Flow CUA grant
+    ctx.store.put('grants', {
+      id: 'grant_hidden_flow_cua',
+      version: 1,
+      executor: { kind: 'flow', id: hiddenFlow.id },
+      toolName: 'computer_use:*',
+      access: 'write',
+      revoked: false,
+      updatedAt: now,
+    });
+    // 8. Authorized BOT MCP grant (must be visible to member) & browser grant (non-MCP / non-CUA -> hidden from non-owner)
+    ctx.store.put('grants', {
+      id: 'grant_visible_bot_mcp',
+      version: 1,
+      executor: { kind: 'bot', id: visibleBotId },
+      toolName: 'mcp_flow_sync',
+      access: 'write',
+      schemaDigest: 'digest-v1',
+      serverIdentity: 'env-hash-flow-1',
+      revoked: false,
+      updatedAt: now,
+    });
+    ctx.store.put('grants', {
+      id: 'grant_visible_bot_browser',
+      version: 1,
+      executor: { kind: 'bot', id: visibleBotId },
+      toolName: 'browser_open',
+      access: 'write',
+      revoked: false,
+      updatedAt: now,
+    });
+
+    // Without capabilities-manage-v1, grants.list is denied by allowlist.
+    const noCapOwner: RemoteDeviceContext = {
+      ...ctx.ownerDevice,
+      deviceId: 'dev_owner_no_caps',
+      capabilities: new Set(),
+    };
+    const noCapRes = await ctx.gateway.dispatchInvoke(noCapOwner, 'grants.list', {});
+    assert.equal(noCapRes.ok, false);
+    assert.equal(noCapRes.error.code, 'REMOTE_ACTION_NOT_ALLOWED');
+
+    // Owner tools.list projects serverIdentity + tool drift/review digests while stripping URL query secrets.
+    const ownerToolsRes = await ctx.gateway.dispatchInvoke(ctx.ownerDevice, 'tools.list', {});
+    assert.equal(ownerToolsRes.ok, true);
+    const projectedServer = (ownerToolsRes.value as Array<Record<string, unknown>>).find(
+      (s) => s.id === 'srv_flow_mcp',
+    );
+    assert.ok(projectedServer);
+    assert.equal(projectedServer.url, 'https://mcp.example.com/flow');
+    assert.equal(projectedServer.serverIdentity, 'env-hash-flow-1');
+    const projectedTool = (projectedServer.tools as Array<Record<string, unknown>>)[0]!;
+    assert.equal(projectedTool.schemaDigest, 'digest-v2');
+    assert.equal(projectedTool.riskEscalated, true);
+    assert.equal(projectedTool.reviewedSchemaDigest, 'digest-v1');
+
+    // Owner grants.list sees all grants with safe remote projection (zero resourcePath / resourceIdentity / host paths).
+    const ownerGrantsRes = await ctx.gateway.dispatchInvoke(ctx.ownerDevice, 'grants.list', {});
+    assert.equal(ownerGrantsRes.ok, true);
+    const ownerGrants = ownerGrantsRes.value as Array<Record<string, unknown>>;
+    assert.equal(ownerGrants.length, 9);
+    const ownerReadFile = ownerGrants.find((g) => g.id === 'grant_bot_read_file');
+    assert.ok(ownerReadFile);
+    assert.equal(Object.hasOwn(ownerReadFile, 'resourcePath'), false);
+    assert.equal(Object.hasOwn(ownerReadFile, 'resourceIdentity'), false);
+    assert.equal(JSON.stringify(ownerGrants).includes('/Users/alice'), false);
+    assert.equal(JSON.stringify(ownerGrants).includes('16777234:998877'), false);
+    const ownerMcpGrant = ownerGrants.find((g) => g.id === 'grant_flow_mcp');
+    assert.deepEqual(ownerMcpGrant?.executor, { kind: 'flow', id: visibleFlow.id });
+    assert.equal(ownerMcpGrant?.toolName, 'mcp_flow_sync');
+    assert.equal(ownerMcpGrant?.serverIdentity, 'env-hash-flow-1');
+    assert.equal(ownerMcpGrant?.schemaDigest, 'digest-v1');
+    assert.equal(ownerMcpGrant?.expiresAt, futureExpiry);
+    assert.equal(ownerMcpGrant?.revoked, false);
+
+    // Non-owner grants.list returns ONLY MCP/CUA grants for authorized BOTs/Flows and readable schedules.
+    const scopedMember = ctx.aclStore.savePrincipal({
+      displayName: 'Scoped Collaborator',
+      preset: 'custom',
+      bots: { defaultMode: 'none', grants: { [visibleBotId]: 'read_only' }, canCreateDedicatedBot: false },
+      flows: { defaultMode: 'none', grants: { [visibleFlow.id]: 'view_results' }, canToggleSchedules: false },
+    });
+    const memberDevice: RemoteDeviceContext = {
+      deviceId: 'dev_scoped_member',
+      deviceName: 'Member Laptop',
+      platform: 'macos',
+      principalId: scopedMember.id,
+      capabilities: new Set(['capabilities-manage-v1']),
+    };
+
+    const memberGrantsRes = await ctx.gateway.dispatchInvoke(memberDevice, 'grants.list', {});
+    assert.equal(memberGrantsRes.ok, true);
+    const memberGrants = memberGrantsRes.value as Array<Record<string, unknown>>;
+    assert.deepEqual(memberGrants.map((g) => g.id).sort(), [
+      'grant_flow_cua',
+      'grant_flow_mcp',
+      'grant_flow_sched_visible',
+      'grant_visible_bot_mcp',
+    ]);
+    const memberSchedGrant = memberGrants.find((g) => g.id === 'grant_flow_sched_visible');
+    assert.equal(memberSchedGrant?.ruleId, 'sched_visible');
+    assert.equal(memberSchedGrant?.purpose, 'schedule');
+    assert.equal(JSON.stringify(memberGrants).includes('read_file'), false);
+    assert.equal(JSON.stringify(memberGrants).includes('/Users/alice'), false);
+    assert.equal(JSON.stringify(memberGrants).includes(hiddenBotId), false);
+    assert.equal(JSON.stringify(memberGrants).includes(hiddenFlow.id), false);
   } finally {
     ctx.cleanup();
   }

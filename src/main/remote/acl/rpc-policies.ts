@@ -510,6 +510,7 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
       'sidebarPrefs.setSortMode',
       'sidebarPrefs.reorder',
       'flows.list',
+      'grants.list',
       'schedules.list',
       'runs.list',
       'attention.list',

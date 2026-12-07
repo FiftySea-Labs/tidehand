@@ -371,6 +371,47 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
     },
   },
 
+  'grants.list': {
+    filter: (ctx, policy, _input, value) => {
+      if (!Array.isArray(value)) return [];
+      return value.filter((item) => {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
+        const grant = item as {
+          executor?: { kind?: unknown; id?: unknown };
+          toolName?: unknown;
+          resourcePath?: unknown;
+          resourceIdentity?: unknown;
+          directoryIdentity?: unknown;
+          ruleId?: unknown;
+        };
+        const execKind = grant.executor?.kind;
+        const execId = typeof grant.executor?.id === 'string' ? grant.executor.id.trim() : '';
+        if (!execId) return false;
+        if (execKind === 'bot') {
+          if (!isBotReadable(getBotGrantMode(policy, execId))) return false;
+        } else if (execKind === 'flow') {
+          if (getFlowGrantMode(policy, execId) === 'none') return false;
+        } else {
+          return false;
+        }
+
+        // Non-owners never see host filesystem path grants (`read_file` or any resourcePath/inode identity);
+        // only MCP and Computer Use capability grants needed for authorized BOT/Flow inspector status.
+        if (grant.resourcePath || grant.resourceIdentity || grant.directoryIdentity) return false;
+        const toolName = typeof grant.toolName === 'string' ? grant.toolName : '';
+        const isAllowedCapabilityGrant =
+          toolName.startsWith('mcp_') || toolName === 'computer_use:*' || toolName.startsWith('cua_');
+        if (!isAllowedCapabilityGrant) return false;
+
+        if (typeof grant.ruleId === 'string' && grant.ruleId.trim()) {
+          const rule = ctx.store.get<Item & Data>(STORE_TABLES.schedules, grant.ruleId.trim());
+          if (!rule || rule.deleted || !ctx.isScheduleReadable(policy, rule)) return false;
+        }
+        return true;
+      });
+    },
+  },
+
   'schedules.list': {
     filter: (ctx, policy, _input, value) => {
       if (Array.isArray(value)) {

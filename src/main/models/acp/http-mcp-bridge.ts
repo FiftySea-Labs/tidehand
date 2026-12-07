@@ -230,6 +230,17 @@ function projectToolsWithinBudget(
     return { eager: [...eager, ...reservedSpecs], deferred, usesCanonicalDiscovery: true };
   }
 
+  const searchTool: ExposedToolSpec = {
+    name: 'tool_search',
+    description: 'Search deferred TideHand tools by keyword or name before describing or calling them.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Keyword or partial tool name to match.' },
+        limit: { type: 'number', description: 'Maximum number of matching tools to return (1-20, default 5).' },
+      },
+    },
+  };
   const describeTool: ExposedToolSpec = {
     name: 'tool_describe',
     description: 'Inspect the full parameter schema of one or more deferred TideHand tools before calling them.',
@@ -266,9 +277,12 @@ function projectToolsWithinBudget(
   };
 
   let remainingBytes = maxEagerBytes
-    ? maxEagerBytes - toolDeclarationBytes(describeTool) - toolDeclarationBytes(runTool)
+    ? maxEagerBytes -
+      toolDeclarationBytes(searchTool) -
+      toolDeclarationBytes(describeTool) -
+      toolDeclarationBytes(runTool)
     : Number.POSITIVE_INFINITY;
-  const eagerSlotLimit = maxEagerTools ? Math.max(0, maxEagerTools - 2) : Number.POSITIVE_INFINITY;
+  const eagerSlotLimit = maxEagerTools ? Math.max(0, maxEagerTools - 3) : Number.POSITIVE_INFINITY;
   const eager: ExposedToolSpec[] = [];
   const deferred: DeferredToolSpec[] = [];
   for (const item of specs) {
@@ -291,8 +305,9 @@ function projectToolsWithinBudget(
       .map((item) => `${item.name} (${item.originalName})`)
       .join(', ');
     const more = deferred.length > 80 ? ` (+${deferred.length - 80} more)` : '';
-    describeTool.description = `Inspect schema of deferred TideHand tools (${deferred.length} available: ${indexSummary}${more}).`;
-    eager.push(describeTool, runTool);
+    searchTool.description = `Search ${deferred.length} deferred TideHand tools by keyword or name.`;
+    describeTool.description = `Inspect schema of deferred TideHand tools (${deferred.length} available: ${indexSummary}${more}). Use tool_search to query the full catalog.`;
+    eager.push(searchTool, describeTool, runTool);
   }
   return { eager, deferred, usesCanonicalDiscovery: false };
 }
@@ -384,6 +399,7 @@ export async function createAcpToolBridge(
     deferredByOriginal = new Map(deferred.map((item) => [item.originalName, item]));
     exposedNames = new Set(exposedToOriginal.keys());
     if (deferred.length > 0 && !usesCanonicalDiscovery) {
+      exposedNames.add('tool_search');
       exposedNames.add('tool_describe');
       exposedNames.add('tool_call');
     }
@@ -405,6 +421,7 @@ export async function createAcpToolBridge(
     callId: string,
     exposedName: string | undefined,
     toolInput: Data,
+    invokeOptions?: { skipSuccessBackfill?: boolean },
   ): Promise<{ ok: true; result: unknown } | { ok: false; status: number; payload: Data }> {
     const turn = activeTurn;
     if (!turn) {
@@ -419,8 +436,9 @@ export async function createAcpToolBridge(
     }
     try {
       const result = await turn.callTool(callId, original.name, toolInput);
-      const serialized = JSON.stringify(result ?? null);
-      recordBackfill(exposedName!, serialized, false);
+      if (!invokeOptions?.skipSuccessBackfill) {
+        recordBackfill(exposedName!, JSON.stringify(result ?? null), false);
+      }
       return { ok: true, result };
     } catch (error) {
       const code = error instanceof HostError ? error.code : 'MODEL_TOOL_DENIED';
@@ -428,6 +446,11 @@ export async function createAcpToolBridge(
       recordBackfill(exposedName!, JSON.stringify(payload), true);
       return { ok: false, status: 403, payload };
     }
+  }
+
+  function formatBridgeErrorText(payload: Data): string {
+    const hasDetails = Boolean(payload.message || payload.hint || payload.field || payload.reason || payload.stepId);
+    return hasDetails ? JSON.stringify(payload) : String(payload.error ?? 'Tool call denied by TideHand');
   }
 
   async function handleMcpRpc(frame: Data): Promise<Data | null> {
@@ -487,11 +510,21 @@ export async function createAcpToolBridge(
         const limit = Math.max(1, Math.min(20, Math.floor(limitRaw)));
         const bridgeRanked = rankBridgeDeferredTools(deferred, targetArgs);
         const callId = id !== undefined ? String(id) : randomUUID();
-        const hostOutcome = await invokeBoundTool(callId, canonicalSearchExposed, targetArgs);
+        const hostOutcome = await invokeBoundTool(callId, canonicalSearchExposed, targetArgs, {
+          skipSuccessBackfill: true,
+        });
+        if (!hostOutcome.ok) {
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              isError: true,
+              content: [{ type: 'text', text: formatBridgeErrorText(hostOutcome.payload) }],
+            },
+          };
+        }
         const hostData =
-          hostOutcome.ok && hostOutcome.result && typeof hostOutcome.result === 'object'
-            ? (hostOutcome.result as Data)
-            : undefined;
+          hostOutcome.result && typeof hostOutcome.result === 'object' ? (hostOutcome.result as Data) : undefined;
         const hostTools = Array.isArray(hostData?.tools) ? (hostData.tools as Data[]) : [];
         const mergedTools: Data[] = [];
         const seenNames = new Set<string>();
@@ -521,24 +554,47 @@ export async function createAcpToolBridge(
           }
         }
         const hostTotal = typeof hostData?.totalDeferred === 'number' ? hostData.totalDeferred : 0;
+        const mergedText = JSON.stringify({
+          tools: mergedTools,
+          totalDeferred: hostTotal + deferred.length,
+          hint:
+            mergedTools.length > 0
+              ? 'Run a tool with tool_call({ name, arguments }). Call tool_describe for tools without inputSchema.'
+              : 'No matching deferred tool.',
+        });
+        recordBackfill(canonicalSearchExposed, mergedText, false);
         return {
           jsonrpc: '2.0',
           id,
-          result: {
-            content: [
-              {
-                type: 'text',
-                text: JSON.stringify({
-                  tools: mergedTools,
-                  totalDeferred: hostTotal + deferred.length,
-                  hint:
-                    mergedTools.length > 0
-                      ? 'Run a tool with tool_call({ name, arguments }). Call tool_describe for tools without inputSchema.'
-                      : 'No matching deferred tool.',
-                }),
-              },
-            ],
-          },
+          result: { content: [{ type: 'text', text: mergedText }] },
+        };
+      }
+
+      if (!canonicalSearchExposed && targetName === 'tool_search' && deferred.length > 0) {
+        const limitRaw =
+          typeof targetArgs.limit === 'number' && Number.isFinite(targetArgs.limit) ? targetArgs.limit : 5;
+        const limit = Math.max(1, Math.min(20, Math.floor(limitRaw)));
+        const matched = rankBridgeDeferredTools(deferred, targetArgs)
+          .slice(0, limit)
+          .map((entry) => ({
+            name: entry.candidate.originalName,
+            exposedName: entry.candidate.name,
+            description: entry.candidate.description,
+            inputSchema: entry.candidate.inputSchema,
+          }));
+        const searchText = JSON.stringify({
+          tools: matched,
+          totalDeferred: deferred.length,
+          hint:
+            matched.length > 0
+              ? 'Run a tool with tool_call({ name, arguments }). Call tool_describe for tools without inputSchema.'
+              : 'No matching deferred tool.',
+        });
+        recordBackfill('tool_search', searchText, false);
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: { content: [{ type: 'text', text: searchText }] },
         };
       }
 
@@ -784,17 +840,12 @@ export async function createAcpToolBridge(
       const callId = id !== undefined ? String(id) : randomUUID();
       const outcome = await invokeBoundTool(callId, targetName, targetArgs);
       if (!outcome.ok) {
-        const payload = outcome.payload;
-        const hasDetails = Boolean(payload.message || payload.field || payload.reason || payload.stepId);
-        const errorText = hasDetails
-          ? JSON.stringify(payload)
-          : String(payload.error ?? 'Tool call denied by TideHand');
         return {
           jsonrpc: '2.0',
           id,
           result: {
             isError: true,
-            content: [{ type: 'text', text: errorText }],
+            content: [{ type: 'text', text: formatBridgeErrorText(outcome.payload) }],
           },
         };
       }

@@ -10,6 +10,7 @@ import {
   type Run,
   type Store,
 } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
 import { within } from '../platform/safe-fs';
 import { redactInlineSecrets } from '../policy/redact';
 import { shouldRequireToolApproval } from '../tools/approval-middleware';
@@ -25,6 +26,36 @@ import {
 } from './tool-registry';
 
 export { MAX_SKILL_MD_BYTES };
+
+type PendingSuggestionRow = Item & {
+  version: number;
+  targetSkillId?: string;
+  status: string;
+  updatedAt: number;
+};
+
+/**
+ * Marks any pending skill learning suggestions targeting `skillId` as stale
+ * whenever the underlying skill is edited, renamed, enabled/disabled, undone, or removed.
+ */
+export function markSkillLearningSuggestionsStaleForSkill(
+  store: Store,
+  skillId: string,
+  nowMs = Date.now(),
+  options?: { excludeSuggestionId?: string },
+): void {
+  const excluded = options?.excludeSuggestionId;
+  for (const sug of store.list<PendingSuggestionRow>(STORE_TABLES.skill_learning_suggestions)) {
+    if (sug.targetSkillId === skillId && sug.status === 'pending' && sug.id !== excluded) {
+      store.put<PendingSuggestionRow>(STORE_TABLES.skill_learning_suggestions, {
+        ...sug,
+        status: 'stale',
+        version: sug.version + 1,
+        updatedAt: nowMs,
+      });
+    }
+  }
+}
 
 export type StoredSkill = Item & {
   version: number;
@@ -353,6 +384,7 @@ export async function executeSkillUpdateOrLearning(deps: {
       version: refreshed.version + 1,
       updatedAt: Date.now(),
     });
+    markSkillLearningSuggestionsStaleForSkill(store, refreshed.id, refreshed.updatedAt);
   }
 
   const controlAction = recordControlAction?.({

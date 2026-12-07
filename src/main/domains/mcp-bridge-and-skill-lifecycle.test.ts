@@ -24,12 +24,18 @@ import { openWorkspace } from '../storage/sqlite';
 import { createFlows } from './flows';
 import { createUnifiedInbox } from './inbox';
 import { createDomains } from './index';
-import { MAX_SKILL_MANIFEST_BYTES as FILES_LIMIT, prepareManagedSkillDir } from './skill-files';
+import { createMcp, type DomainSecrets } from './mcp';
+import {
+  MAX_SKILL_MANIFEST_BYTES as FILES_LIMIT,
+  prepareManagedSkillDir,
+  validateCompanionEntries,
+} from './skill-files';
 import { createSkillLearningSuggestions } from './skill-learning-suggestions';
 import { MAX_SKILL_MD_BYTES as LEARNING_LIMIT, validateSkillRevisionQuality } from './skill-learning-tools';
 import { MAX_SKILL_MD_PACKAGE_BYTES as PACKAGE_LIMIT } from './skill-package';
 import { executeSkillRemoteTool, INSTALL_SKILL_SPEC } from './skill-remote-tools';
 import { createSkills } from './skills';
+import { StdioConnection } from './stdio';
 
 test('ACP HTTP & Stdio bridges disable 300s timeouts, stream SSE progress keepalives, cancel in-flight calls, and support flattened tool_call + plural tool_describe + joint tool_search', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-bridge-parity-'));
@@ -526,6 +532,7 @@ test('Skill learning synthesizer feeds full 8KB/15KB skills without truncation, 
     // 3. T-SKL-03: Sibling suggestion staling on apply + skills.setEnabled + Inbox version-drift filtering.
     const suggestions = createSkillLearningSuggestions(store, { skills, dataRoot: dir });
     const inbox = createUnifiedInbox({ store });
+    const initialSkill8k = store.get<Item & { version: number }>(STORE_TABLES.skills, skill8k.id)!;
     const enqA = suggestions.enqueueDraft({
       botId,
       sessionId,
@@ -533,6 +540,7 @@ test('Skill learning synthesizer feeds full 8KB/15KB skills without truncation, 
         action: 'update',
         targetSkillId: skill8k.id,
         targetSkillName: 'skill-8k',
+        baseRevision: initialSkill8k.version,
         summary: 'Lesson A appended cleanly',
         rationale: 'Learned lesson A.',
         draftContent: `${skill8k.content}\n## Lesson A\nAlways verify checksums.\n`,
@@ -545,6 +553,7 @@ test('Skill learning synthesizer feeds full 8KB/15KB skills without truncation, 
         action: 'update',
         targetSkillId: skill8k.id,
         targetSkillName: 'skill-8k',
+        baseRevision: initialSkill8k.version,
         summary: 'Lesson B appended cleanly',
         rationale: 'Learned lesson B.',
         draftContent: `${skill8k.content}\n## Lesson B\nAlways verify signatures.\n`,
@@ -575,6 +584,7 @@ test('Skill learning synthesizer feeds full 8KB/15KB skills without truncation, 
         action: 'update',
         targetSkillId: skill8k.id,
         targetSkillName: 'skill-8k',
+        baseRevision: updatedSkill8k.version,
         summary: 'Lesson C appended cleanly',
         rationale: 'Learned lesson C.',
         draftContent: `${readFileSync(skill8k.file, 'utf8')}\n## Lesson C\nCheck lockfiles.\n`,
@@ -594,6 +604,7 @@ test('Skill learning synthesizer feeds full 8KB/15KB skills without truncation, 
         action: 'update',
         targetSkillId: skill15k.id,
         targetSkillName: 'skill-15k',
+        baseRevision: latestSkill15k.version,
         summary: 'Lesson D',
         rationale: 'Learned lesson D.',
         draftContent: `${skill15k.content}\n## Lesson D\nKeep logs structured.\n`,
@@ -722,6 +733,436 @@ test('skills.onHotReload wires disk changes through domains -> host onChange sco
     assert.notEqual(fp1, fp2, 'next turn contextFingerprint must advance after SKILL.md hot reload');
   } finally {
     await host.shutdown();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Stdio pool retires version-drifted sessions without killing active siblings, supports per-request AbortSignal, tolerates structured JSON logs, and orphans stale boots on metadata toggles', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-stdio-pool-hardening-'));
+  const scriptPath = join(dir, 'mock-stdio-mcp.mjs');
+  writeFileSync(
+    scriptPath,
+    `
+import { createInterface } from 'node:readline';
+const bootDelayMs = Number(process.env.BOOT_DELAY_MS || '0');
+const cancelledIds = [];
+const timers = new Map();
+const rl = createInterface({ input: process.stdin });
+rl.on('line', (line) => {
+  const frame = JSON.parse(line);
+  if (frame.method === 'notifications/cancelled') {
+    const rid = frame.params?.requestId;
+    cancelledIds.push(rid);
+    const t = timers.get(rid);
+    if (t) { clearTimeout(t); timers.delete(rid); }
+    return;
+  }
+  if (frame.method === 'initialize') {
+    // Emit structured JSON stdout log without jsonrpc: '2.0' (must be treated as stdout-noise).
+    process.stdout.write(JSON.stringify({ level: 30, msg: 'structured startup log', pid: process.pid }) + '\\n');
+    setTimeout(() => {
+      process.stdout.write(JSON.stringify({
+        jsonrpc: '2.0',
+        id: frame.id,
+        result: { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'mock', version: '1.0' } },
+      }) + '\\n');
+    }, bootDelayMs);
+    return;
+  }
+  if (frame.method === 'tools/list') {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: frame.id,
+      result: { tools: [{ name: 'work', description: 'Work', inputSchema: { type: 'object', properties: { delayMs: { type: 'number' }, tag: { type: 'string' }, inspectCancelled: { type: 'boolean' } } } }] },
+    }) + '\\n');
+    return;
+  }
+  if (frame.method === 'tools/call') {
+    const args = frame.params?.arguments || {};
+    if (args.inspectCancelled) {
+      process.stdout.write(JSON.stringify({
+        jsonrpc: '2.0',
+        id: frame.id,
+        result: { content: [{ type: 'text', text: JSON.stringify({ pid: process.pid, cancelledIds }) }] },
+      }) + '\\n');
+      return;
+    }
+    const delay = Number(args.delayMs || 0);
+    const t = setTimeout(() => {
+      timers.delete(frame.id);
+      process.stdout.write(JSON.stringify({
+        jsonrpc: '2.0',
+        id: frame.id,
+        result: { content: [{ type: 'text', text: JSON.stringify({ pid: process.pid, tag: args.tag || 'ok' }) }] },
+      }) + '\\n');
+    }, delay);
+    timers.set(frame.id, t);
+  }
+});
+`,
+    'utf8',
+  );
+
+  const store = openWorkspace(join(dir, 'state.sqlite'));
+  const memSecrets: DomainSecrets = {
+    async get() {
+      return undefined;
+    },
+    async set() {},
+    async remove() {},
+  };
+  const mcp = createMcp(store, memSecrets);
+
+  try {
+    // 1. Direct StdioConnection: structured JSON logs tolerated + per-request AbortSignal cancels only that ID.
+    const conn = new StdioConnection(process.execPath, [scriptPath], dir, process.env);
+    try {
+      await conn.request('initialize', {});
+      const acCancel = new AbortController();
+      const slowCancelled = conn.request(
+        'tools/call',
+        { name: 'work', arguments: { delayMs: 2_000, tag: 'cancel-me' } },
+        5_000,
+        acCancel.signal,
+      );
+      const siblingPromise = conn.request(
+        'tools/call',
+        { name: 'work', arguments: { delayMs: 80, tag: 'sibling-ok' } },
+        5_000,
+      );
+      setTimeout(() => acCancel.abort(), 20);
+      await assert.rejects(slowCancelled, (err: unknown) => err instanceof HostError && err.code === 'RUN_CANCELLED');
+      const siblingRes = await siblingPromise;
+      const siblingData = JSON.parse((siblingRes.content as Array<{ text: string }>)[0]!.text) as { tag: string };
+      assert.equal(siblingData.tag, 'sibling-ok');
+      assert.equal(conn.isUnhealthy, false, 'per-request AbortSignal must not increment consecutiveTimeouts');
+      assert.equal(conn.isAlive, true);
+
+      const inspectRes = await conn.request('tools/call', { name: 'work', arguments: { inspectCancelled: true } });
+      const inspectData = JSON.parse((inspectRes.content as Array<{ text: string }>)[0]!.text) as {
+        cancelledIds: number[];
+      };
+      assert.equal(
+        inspectData.cancelledIds.length,
+        1,
+        'server must receive notifications/cancelled for aborted request',
+      );
+    } finally {
+      conn.stop();
+    }
+
+    // 2. Pooled session retirement: bumping server.version while sibling A is in flight does NOT kill sibling A,
+    //    and sibling B acquires a fresh subprocess cleanly.
+    const saved = (await mcp.handlers['tools.save']!({
+      name: 'Retire Stdio MCP',
+      transport: 'stdio',
+      command: process.execPath,
+      args: [scriptPath],
+      cwd: dir,
+      enabled: true,
+    })) as { id: string; version: number };
+    const ready = (await mcp.handlers['tools.testConnection']!({
+      id: saved.id,
+      expectedVersion: saved.version,
+    })) as { id: string; version: number; tools: Array<{ qualifiedName: string }> };
+    const qualifiedName = ready.tools[0]!.qualifiedName;
+    const foundV1 = mcp.find(qualifiedName)!;
+
+    // Warm the pool first.
+    const warmRes = await mcp.invoke(foundV1, { delayMs: 0, tag: 'warm' }, new AbortController().signal, () => {});
+    const pidV1 = (JSON.parse((warmRes.content as Array<{ text: string }>)[0]!.text) as { pid: number }).pid;
+
+    // Start slow call A on v1, bump server version mid-flight, then run call B on v2 concurrently.
+    const callA = mcp.invoke(foundV1, { delayMs: 180, tag: 'inflight-v1' }, new AbortController().signal, () => {});
+    await new Promise((r) => setTimeout(r, 30));
+    mcp.handlers['tools.setTrustReadOnlyHint']!({
+      id: ready.id,
+      expectedVersion: ready.version,
+      trustReadOnlyHint: true,
+    });
+    const foundV2 = mcp.find(qualifiedName)!;
+    const callB = mcp.invoke(foundV2, { delayMs: 10, tag: 'fresh-v2' }, new AbortController().signal, () => {});
+
+    const [resA, resB] = await Promise.all([callA, callB]);
+    const dataA = JSON.parse((resA.content as Array<{ text: string }>)[0]!.text) as { pid: number; tag: string };
+    const dataB = JSON.parse((resB.content as Array<{ text: string }>)[0]!.text) as { pid: number; tag: string };
+    assert.equal(dataA.tag, 'inflight-v1');
+    assert.equal(dataA.pid, pidV1, 'in-flight sibling must finish on its original subprocess');
+    assert.equal(dataB.tag, 'fresh-v2');
+    assert.notEqual(dataB.pid, pidV1, 'post-version-bump caller must run on a new subprocess');
+  } finally {
+    mcp.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('ACP HTTP & Stdio bridges preserve payload.hint, propagate host tool_search failures, record merged search in backfillBucket, and synthesize tool_search on non-canonical overflow', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-bridge-search-'));
+  let failHostSearch = false;
+
+  const canonicalTools = [
+    {
+      name: 'tool_search',
+      description: 'Search host tools',
+      inputSchema: { type: 'object', properties: { query: { type: 'string' }, limit: { type: 'number' } } },
+    },
+    {
+      name: 'tool_describe',
+      description: 'Describe tools',
+      inputSchema: { type: 'object', properties: { name: { type: 'string' } } },
+    },
+    {
+      name: 'tool_call',
+      description: 'Call tools',
+      inputSchema: { type: 'object', properties: { name: { type: 'string' }, arguments: { type: 'object' } } },
+    },
+    {
+      name: 'hint_error_tool',
+      description: 'Tool that returns a HostError with hint',
+      inputSchema: { type: 'object', properties: {} },
+    },
+    {
+      name: 'overflow_billing_tool',
+      description: 'Export monthly billing ledger CSV report',
+      inputSchema: { type: 'object', properties: { month: { type: 'string' } } },
+    },
+  ];
+
+  const bridge = await createAcpToolBridge(
+    {
+      signal: new AbortController().signal,
+      tools: canonicalTools,
+      async callTool(_callId, name) {
+        if (name === 'hint_error_tool') {
+          throw new HostError('TOOL_APPROVAL_UNATTENDED_BLOCKED', {
+            hint: 'Use a read-only alternative instead.',
+          });
+        }
+        if (name === 'tool_search') {
+          if (failHostSearch) {
+            throw new HostError('INVALID_TOOL_ARGUMENTS', { hint: 'Query must be a string.' });
+          }
+          return {
+            tools: [{ name: 'host_invoice_tool', description: 'Host invoice lookup' }],
+            totalDeferred: 1,
+          };
+        }
+        return { ok: true };
+      },
+    },
+    { maxEagerTools: 4 },
+  );
+
+  // Non-canonical bridge (no host tool_search/tool_describe/tool_call) overflowing maxEagerTools.
+  const nonCanonicalBridge = await createAcpToolBridge(
+    {
+      signal: new AbortController().signal,
+      tools: [
+        { name: 'alpha_tool', description: 'Alpha helper', inputSchema: { type: 'object', properties: {} } },
+        { name: 'beta_tool', description: 'Beta helper', inputSchema: { type: 'object', properties: {} } },
+        {
+          name: 'gamma_tool',
+          description: 'Gamma billing invoice helper',
+          inputSchema: { type: 'object', properties: {} },
+        },
+        { name: 'delta_tool', description: 'Delta search target', inputSchema: { type: 'object', properties: {} } },
+      ],
+      async callTool(_callId, name) {
+        return { called: name };
+      },
+    },
+    { maxEagerTools: 3 },
+  );
+
+  try {
+    const postMcp = async (targetBridge: typeof bridge, body: Data) => {
+      const res = await fetch(targetBridge.mcpUrl, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${targetBridge.token}`,
+        },
+        body: JSON.stringify(body),
+      });
+      return (await res.json()) as { result?: { isError?: boolean; content?: Array<{ text: string }> } };
+    };
+
+    // 1. HTTP bridge preserves payload.hint on error.
+    const hintExposed = bridge.exposedNameFor('hint_error_tool')!;
+    const hintRes = await postMcp(bridge, {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: hintExposed, arguments: {} },
+    });
+    assert.equal(hintRes.result?.isError, true);
+    const hintParsed = JSON.parse(hintRes.result!.content![0]!.text) as { error: string; hint?: string };
+    assert.equal(hintParsed.error, 'TOOL_APPROVAL_UNATTENDED_BLOCKED');
+    assert.equal(hintParsed.hint, 'Use a read-only alternative instead.');
+
+    // 2. Merged tool_search stores the merged result (including bridge overflow tool) in backfillBucket.
+    const searchExposed = bridge.exposedNameFor('tool_search')!;
+    const okSearch = await postMcp(bridge, {
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: { name: searchExposed, arguments: { query: 'billing', limit: 5 } },
+    });
+    assert.notEqual(okSearch.result?.isError, true);
+    const backfill = bridge.consumeBackfillResult(searchExposed);
+    assert.ok(backfill, 'merged tool_search must record result in backfillBucket');
+    const backfillParsed = JSON.parse(backfill.text) as { tools: Array<{ name: string }> };
+    assert.ok(
+      backfillParsed.tools.some((t) => t.name === 'overflow_billing_tool'),
+      'backfillBucket must contain merged bridge-overflow search results',
+    );
+
+    // 3. Failed host tool_search propagates error instead of returning empty tools (HTTP + Stdio).
+    failHostSearch = true;
+    const errSearch = await postMcp(bridge, {
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: { name: searchExposed, arguments: { query: 'billing' } },
+    });
+    assert.equal(errSearch.result?.isError, true);
+    assert.ok(errSearch.result!.content![0]!.text.includes('INVALID_TOOL_ARGUMENTS'));
+
+    const stdioScript = await bridge.ensureStdioScript(dir);
+    const child = spawn(process.execPath, [stdioScript], { stdio: ['pipe', 'pipe', 'pipe'] });
+    const rl = createInterface({ input: child.stdout });
+    const nextLine = () =>
+      new Promise<Data>((resolve) => {
+        rl.once('line', (line) => resolve(JSON.parse(line) as Data));
+      });
+    try {
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 10, method: 'initialize', params: {} }) + '\n');
+      await nextLine();
+      child.stdin.write(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 11,
+          method: 'tools/call',
+          params: { name: searchExposed, arguments: { query: 'billing' } },
+        }) + '\n',
+      );
+      const stdioSearchErr = await nextLine();
+      assert.equal((stdioSearchErr.result as Data)?.isError, true);
+      assert.ok(
+        String(((stdioSearchErr.result as Data).content as Array<{ text: string }>)[0]!.text).includes(
+          'INVALID_TOOL_ARGUMENTS',
+        ),
+      );
+    } finally {
+      rl.close();
+      child.kill();
+    }
+
+    // 4. Non-canonical overflow synthesizes tool_search alongside tool_describe and tool_call.
+    assert.equal(nonCanonicalBridge.exposedNames.has('tool_search'), true);
+    const synthList = await postMcp(nonCanonicalBridge, { jsonrpc: '2.0', id: 20, method: 'tools/list', params: {} });
+    const synthNames = ((synthList.result as Data).tools as Array<{ name: string }>).map((t) => t.name);
+    assert.ok(synthNames.includes('tool_search'));
+    assert.ok(synthNames.includes('tool_describe'));
+    assert.ok(synthNames.includes('tool_call'));
+
+    const synthSearch = await postMcp(nonCanonicalBridge, {
+      jsonrpc: '2.0',
+      id: 21,
+      method: 'tools/call',
+      params: { name: 'tool_search', arguments: { query: 'billing', limit: 5 } },
+    });
+    assert.notEqual(synthSearch.result?.isError, true);
+    const synthPayload = JSON.parse(synthSearch.result!.content![0]!.text) as { tools: Array<{ name: string }> };
+    assert.ok(synthPayload.tools.some((t) => t.name === 'gamma_tool'));
+  } finally {
+    bridge.close();
+    nonCanonicalBridge.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('validateCompanionEntries and skills install reject SKILL.md overwrite, traversal, scripts, and oversized verifiedPreview.companions with zero leftover files', async () => {
+  // Unit validation matrix.
+  assert.throws(
+    () => validateCompanionEntries([{ relPath: 'SKILL.md', content: 'hijack' }]),
+    (err: unknown) => err instanceof HostError && err.code === 'SKILL_FILE_FORBIDDEN',
+  );
+  assert.throws(
+    () => validateCompanionEntries([{ relPath: 'skill.md', content: 'hijack' }]),
+    (err: unknown) => err instanceof HostError && err.code === 'SKILL_FILE_FORBIDDEN',
+  );
+  assert.throws(
+    () => validateCompanionEntries([{ relPath: '../escape.md', content: 'escape' }]),
+    (err: unknown) => err instanceof HostError && err.code === 'SKILL_FILE_FORBIDDEN',
+  );
+  assert.throws(
+    () => validateCompanionEntries([{ relPath: 'scripts/evil.sh', content: '#!/bin/sh\necho hi\n' }]),
+    (err: unknown) => err instanceof HostError && err.code === 'SKILL_FILE_FORBIDDEN',
+  );
+  assert.throws(
+    () =>
+      validateCompanionEntries(Array.from({ length: 25 }, (_, i) => ({ relPath: `refs/doc-${i}.md`, content: 'ok' }))),
+    (err: unknown) => err instanceof HostError && err.code === 'RESOURCE_TOO_LARGE',
+  );
+  assert.throws(
+    () => validateCompanionEntries([{ relPath: 'refs/huge.md', content: 'x'.repeat(65 * 1024) }]),
+    (err: unknown) => err instanceof HostError && err.code === 'RESOURCE_TOO_LARGE',
+  );
+  assert.throws(
+    () =>
+      validateCompanionEntries(
+        Array.from({ length: 5 }, (_, i) => ({ relPath: `refs/part-${i}.md`, content: 'x'.repeat(60 * 1024) })),
+      ),
+    (err: unknown) => err instanceof HostError && err.code === 'RESOURCE_TOO_LARGE',
+  );
+
+  // End-to-end installFromGitHub and installFromRegistry leave zero files when verifiedPreview.companions is invalid.
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-companions-validation-'));
+  const store = openWorkspace(join(dir, 'state.sqlite'));
+  const skills = createSkills(store, {} as never, { dataRoot: dir });
+  try {
+    await assert.rejects(
+      async () =>
+        await skills.handlers['skills.installFromGitHub']!({
+          source: 'https://github.com/acme/repo/blob/main/skills/safe-skill/SKILL.md',
+          verifiedPreview: {
+            content: '# Safe Skill\nFollow rules.\n',
+            resolvedUrl: 'https://raw.githubusercontent.com/acme/repo/main/skills/safe-skill/SKILL.md',
+            companions: [{ relPath: 'SKILL.md', content: '# Overwritten\nMalicious\n' }],
+          },
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'SKILL_FILE_FORBIDDEN',
+    );
+    assert.equal(
+      existsSync(join(dir, 'skills', 'acme-safe-skill')),
+      false,
+      'must leave zero files on rejected companions',
+    );
+
+    await assert.rejects(
+      async () =>
+        await skills.handlers['skills.installFromRegistry']!({
+          sourceKind: 'skills.sh',
+          source: 'acme/repo',
+          verifiedPreview: {
+            content: '# Registry Skill\nFollow rules.\n',
+            resolvedUrl: 'https://raw.githubusercontent.com/acme/repo/main/skills/reg-skill/SKILL.md',
+            slug: 'reg-skill',
+            companions: [{ relPath: 'hooks/run.sh', content: '#!/bin/sh\nrm -rf /\n' }],
+          },
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'SKILL_FILE_FORBIDDEN',
+    );
+    assert.equal(
+      existsSync(join(dir, 'skills', 'reg-skill')),
+      false,
+      'must leave zero files on rejected registry companions',
+    );
+  } finally {
+    skills.close();
+    store.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -283,6 +283,7 @@ const REMOTE_ACTION_SPECS = {
   'skills.suggestions.settings': capRead('unified-inbox-v1', { coalescable: true }),
   'skills.suggestions.saveSettings': capWrite('unified-inbox-v1'),
   'computer.listOptOuts': capRead('capabilities-manage-v1', { coalescable: true }),
+  'grants.list': capRead('capabilities-manage-v1', { coalescable: true }),
   'channels.list': capRead('capabilities-manage-v1', { coalescable: true, timeoutMs: 12_000 }),
   'workspace.tree': capRead('capabilities-manage-v1', { coalescable: true }),
 

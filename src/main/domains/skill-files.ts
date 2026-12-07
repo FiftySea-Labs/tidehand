@@ -25,7 +25,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { HostError } from '../../shared/host';
 import { readBoundedFile, readBoundedUtf8File, within } from '../platform/safe-fs';
 import { isSensitiveWorkspacePath } from '../policy/sensitive-paths';
-import { extractSkillMetadata, parseSkillFrontmatter } from '../skills/frontmatter';
+import { ALLOWED_SKILL_COMPANION_EXTENSIONS, extractSkillMetadata, parseSkillFrontmatter } from '../skills/frontmatter';
 import {
   MAX_SKILL_COMPANION_DEPTH,
   MAX_SKILL_COMPANION_LIST_FILES,
@@ -44,6 +44,124 @@ export {
   MAX_WORKSPACE_SKILLS,
 };
 export const WORKSPACE_SKILL_ID_PREFIX = 'ws:';
+export const MAX_SKILL_COMPANION_WRITE_FILES = 24;
+export const MAX_SKILL_COMPANION_WRITE_FILE_BYTES = 64 * 1024;
+export const MAX_SKILL_COMPANION_WRITE_TOTAL_BYTES = 256 * 1024;
+
+const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/u;
+
+export interface SkillCompanionEntry {
+  relPath: string;
+  content: string;
+}
+
+/**
+ * Validates untrusted companion file arrays (such as `verifiedPreview.companions`)
+ * before writing them to a managed skill directory: enforces count, per-file, and
+ * total byte caps, rejects path traversal / control chars / hidden / sensitive paths,
+ * enforces the non-executable extension allowlist, and strictly forbids overwriting
+ * `SKILL.md` (case-insensitive).
+ */
+export function validateCompanionEntries(companions: readonly unknown[]): SkillCompanionEntry[] {
+  if (!Array.isArray(companions)) {
+    throw new HostError('SKILL_FILE_FORBIDDEN', { reason: 'Companions must be an array.' });
+  }
+  if (companions.length > MAX_SKILL_COMPANION_WRITE_FILES) {
+    throw new HostError('RESOURCE_TOO_LARGE', {
+      maxFiles: MAX_SKILL_COMPANION_WRITE_FILES,
+      actualFiles: companions.length,
+      reason: `At most ${MAX_SKILL_COMPANION_WRITE_FILES} companion files are permitted.`,
+    });
+  }
+  const validated: SkillCompanionEntry[] = [];
+  const seenLower = new Set<string>();
+  let totalBytes = 0;
+  for (const rawItem of companions) {
+    if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) {
+      throw new HostError('SKILL_FILE_FORBIDDEN', { reason: 'Invalid companion file entry.' });
+    }
+    const { relPath: rawRelPath, content } = rawItem as { relPath?: unknown; content?: unknown };
+    if (typeof rawRelPath !== 'string' || typeof content !== 'string') {
+      throw new HostError('SKILL_FILE_FORBIDDEN', {
+        reason: 'Companion entry must contain string relPath and content.',
+      });
+    }
+    if (CONTROL_CHARS_RE.test(rawRelPath) || rawRelPath.includes('\\')) {
+      throw new HostError('SKILL_FILE_FORBIDDEN', {
+        path: rawRelPath,
+        reason: 'Companion path contains forbidden characters.',
+      });
+    }
+    const normalized = rawRelPath.trim().replace(/^\.\//u, '');
+    if (!normalized || isAbsolute(normalized) || normalized.startsWith('/')) {
+      throw new HostError('SKILL_FILE_FORBIDDEN', {
+        path: rawRelPath,
+        reason: 'Companion path must be relative to the skill directory.',
+      });
+    }
+    if (normalized.toLowerCase() === 'skill.md') {
+      throw new HostError('SKILL_FILE_FORBIDDEN', {
+        path: normalized,
+        reason: 'Companion files cannot overwrite SKILL.md.',
+      });
+    }
+    const segments = normalized.split('/');
+    if (segments.length > MAX_SKILL_COMPANION_DEPTH + 1) {
+      throw new HostError('SKILL_FILE_FORBIDDEN', {
+        path: normalized,
+        reason: 'Companion path exceeds maximum directory depth.',
+      });
+    }
+    for (const seg of segments) {
+      if (!seg || seg === '.' || seg === '..' || seg.startsWith('.') || IGNORED_DIRS.has(seg)) {
+        throw new HostError('SKILL_FILE_FORBIDDEN', {
+          path: rawRelPath,
+          reason: 'Path traversal and hidden segments are forbidden in companion files.',
+        });
+      }
+    }
+    if (isSensitiveWorkspacePath(normalized) || isUnsafeSkillArchivePath(normalized)) {
+      throw new HostError('SKILL_FILE_FORBIDDEN', {
+        path: normalized,
+        reason: 'Companion file path is not allowed.',
+      });
+    }
+    const fileName = segments[segments.length - 1]!;
+    const dot = fileName.lastIndexOf('.');
+    const ext = dot >= 0 ? fileName.slice(dot).toLowerCase() : '';
+    if (!ALLOWED_SKILL_COMPANION_EXTENSIONS.has(ext)) {
+      throw new HostError('SKILL_FILE_FORBIDDEN', {
+        path: normalized,
+        reason: `Unsupported companion file extension "${ext || '(none)'}".`,
+      });
+    }
+    const lowerKey = normalized.toLowerCase();
+    if (seenLower.has(lowerKey)) {
+      throw new HostError('SKILL_FILE_FORBIDDEN', {
+        path: normalized,
+        reason: 'Duplicate companion file path.',
+      });
+    }
+    seenLower.add(lowerKey);
+    const bytes = Buffer.byteLength(content, 'utf8');
+    if (bytes > MAX_SKILL_COMPANION_WRITE_FILE_BYTES) {
+      throw new HostError('RESOURCE_TOO_LARGE', {
+        path: normalized,
+        maxBytes: MAX_SKILL_COMPANION_WRITE_FILE_BYTES,
+        actualBytes: bytes,
+      });
+    }
+    totalBytes += bytes;
+    if (totalBytes > MAX_SKILL_COMPANION_WRITE_TOTAL_BYTES) {
+      throw new HostError('RESOURCE_TOO_LARGE', {
+        maxBytes: MAX_SKILL_COMPANION_WRITE_TOTAL_BYTES,
+        actualBytes: totalBytes,
+      });
+    }
+    validated.push({ relPath: normalized, content });
+  }
+  return validated;
+}
 
 const IGNORED_DIRS = new Set([
   '.git',

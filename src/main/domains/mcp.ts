@@ -40,6 +40,8 @@ import {
   validateToolArguments,
   type McpToolDriftReason,
   type McpToolDriftSummary,
+  type McpToolReviewedSnapshot,
+  type ReconcilableMcpTool,
 } from './mcp-schema';
 import { createStdioPool } from './mcp-stdio-pool';
 import { StdioConnection } from './stdio';
@@ -55,6 +57,7 @@ export type McpToolEntry = ToolDefinition & {
   riskEscalated?: boolean;
   driftReasons?: McpToolDriftReason[];
   reviewedSchemaDigest?: string;
+  lastReviewedSnapshot?: McpToolReviewedSnapshot;
 };
 
 export type McpProgressiveDiscoveryMode = 'auto' | 'always' | 'never';
@@ -314,6 +317,7 @@ async function listServerTools(
   connection: McpTransport,
   serverId: string,
   hasToolsCapability: boolean,
+  signal?: AbortSignal,
 ): Promise<McpToolEntry[]> {
   if (!hasToolsCapability) return [];
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -323,7 +327,7 @@ async function listServerTools(
     let cursor: string | undefined;
     let restarted = false;
     for (let page = 0; page < MAX_TOOL_PAGES; page++) {
-      const result = await connection.request('tools/list', cursor ? { cursor } : {});
+      const result = await connection.request('tools/list', cursor ? { cursor } : {}, undefined, signal);
       if (!Array.isArray(result.tools)) {
         throw new HostError('MCP_INVALID_FRAME', { method: 'tools/list', reason: 'tools_not_array' });
       }
@@ -680,6 +684,7 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
     } = normalizeServerRow(server);
     return {
       ...rest,
+      serverIdentity: server.environmentIdentity,
       optedOutCount: countOptedOutExecutors(server.id),
     };
   }
@@ -970,7 +975,9 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
       };
       if (nextDisabled.length > 0) updated.disabledTools = nextDisabled;
       else delete updated.disabledTools;
-      return publicView(store.put<McpServerRecord>(table, updated));
+      const saved = store.put<McpServerRecord>(table, updated);
+      stdioPool.orphanPendingBoot(server.id, 'MCP_SERVER_CHANGED');
+      return publicView(saved);
     },
 
     'tools.setProgressiveDiscovery': (input) => {
@@ -979,14 +986,14 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
       if (mode !== 'auto' && mode !== 'always' && mode !== 'never') {
         throw new HostError('INVALID_FIELD', { field: 'mode' });
       }
-      return publicView(
-        store.put<McpServerRecord>(table, {
-          ...server,
-          progressiveDiscovery: mode,
-          version: server.version + 1,
-          updatedAt: Date.now(),
-        }),
-      );
+      const saved = store.put<McpServerRecord>(table, {
+        ...server,
+        progressiveDiscovery: mode,
+        version: server.version + 1,
+        updatedAt: Date.now(),
+      });
+      stdioPool.orphanPendingBoot(server.id, 'MCP_SERVER_CHANGED');
+      return publicView(saved);
     },
 
     'tools.setTrustReadOnlyHint': (input) => {
@@ -999,7 +1006,9 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
       };
       if (trusted) updated.trustReadOnlyHint = true;
       else delete updated.trustReadOnlyHint;
-      return publicView(store.put<McpServerRecord>(table, updated));
+      const saved = store.put<McpServerRecord>(table, updated);
+      stdioPool.orphanPendingBoot(server.id, 'MCP_SERVER_CHANGED');
+      return publicView(saved);
     },
 
     'tools.delete': async (input) => {
@@ -1406,7 +1415,15 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
     // onRiskEscalated() / revalidate() / intent() so broadened or renamed upstream fields
     // succeed seamlessly and invalid inputs fail cleanly without locking flow steps.
     validateToolArguments(data, match.inputSchema);
-    const baselineTool = syncOutcome.prevMatch ?? tool;
+    const baselineTool: ReconcilableMcpTool =
+      match.riskEscalated === true && match.lastReviewedSnapshot
+        ? {
+            name: match.name,
+            qualifiedName: match.qualifiedName,
+            schemaDigest: match.reviewedSchemaDigest ?? tool.schemaDigest,
+            ...match.lastReviewedSnapshot,
+          }
+        : (syncOutcome.prevMatch ?? tool);
     const directReasons = tool.schemaDigest !== match.schemaDigest ? classifyMcpToolDrift(tool, match) : [];
     const effectiveReasons = [...new Set([...(match.driftReasons ?? []), ...directReasons])];
     const requiresEscalationReview =
@@ -1467,10 +1484,16 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
             session.directoryVersion !== session.connection.directoryVersion ||
             isArgumentsInvalidForCachedMatch(session.tools, tool.name, data)
           ) {
-            const refreshedTools = await listServerTools(session.connection, server.id, session.hasToolsCapability);
+            const refreshedTools = await listServerTools(
+              session.connection,
+              server.id,
+              session.hasToolsCapability,
+              signal,
+            );
             session.tools = refreshedTools;
             session.directoryVersion = session.connection.directoryVersion;
           }
+          if (signal.aborted) throw new HostError('RUN_CANCELLED');
           await reconcileDiscoveredTool(
             server,
             tool,
@@ -1481,7 +1504,7 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
             onRiskEscalated,
           );
           if (signal.aborted) throw new HostError('RUN_CANCELLED');
-          return await session.connection.request('tools/call', { name: tool.name, arguments: data }, 60_000);
+          return await session.connection.request('tools/call', { name: tool.name, arguments: data }, 60_000, signal);
         });
       }
 
