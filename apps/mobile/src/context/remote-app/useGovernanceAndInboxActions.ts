@@ -360,6 +360,60 @@ export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
     [fetchUnifiedInbox, resolveHostRpc, setFlows],
   );
 
+  const applySkillLearningSuggestion = useCallback(
+    async (
+      params: { id: string; expectedRevision?: number },
+      targetHostId?: string,
+    ): Promise<{
+      applied: true;
+      suggestionId: string;
+      skillId: string;
+      skillName: string;
+      skillVersion: number;
+      controlActionId?: string;
+    }> => {
+      const resolved = resolveHostRpc(targetHostId);
+      if (!resolved) throw new RemoteProtocolError('HOST_OFFLINE');
+      const res = await resolved.rpc.invoke<{
+        applied: true;
+        suggestionId: string;
+        skillId: string;
+        skillName: string;
+        skillVersion: number;
+        controlActionId?: string;
+      }>('skills.suggestions.apply', params);
+      void fetchUnifiedInbox(resolved.resolvedHostId);
+      return res;
+    },
+    [fetchUnifiedInbox, resolveHostRpc],
+  );
+
+  const dismissSkillLearningSuggestion = useCallback(
+    async (id: string, targetHostId?: string): Promise<{ dismissed: true; suggestionId: string }> => {
+      const resolved = resolveHostRpc(targetHostId);
+      if (!resolved) throw new RemoteProtocolError('HOST_OFFLINE');
+      const res = await resolved.rpc.invoke<{ dismissed: true; suggestionId: string }>('skills.suggestions.dismiss', {
+        id,
+      });
+      void fetchUnifiedInbox(resolved.resolvedHostId);
+      return res;
+    },
+    [fetchUnifiedInbox, resolveHostRpc],
+  );
+
+  const undoInboxControlAction = useCallback(
+    async (actionId: string, targetHostId?: string): Promise<{ ok: true; alreadyUndone?: boolean }> => {
+      const resolved = resolveHostRpc(targetHostId);
+      if (!resolved) throw new RemoteProtocolError('HOST_OFFLINE');
+      const res = await resolved.rpc.invoke<{ ok: true; alreadyUndone?: boolean }>('controlActions.undo', {
+        actionId,
+      });
+      void fetchUnifiedInbox(resolved.resolvedHostId);
+      return res;
+    },
+    [fetchUnifiedInbox, resolveHostRpc],
+  );
+
   const handoffFlowOptimizationToBot = useCallback(
     async (
       params: { suggestionId: string; botId?: string; sessionMode?: 'new' | 'latest'; note?: string },
@@ -523,6 +577,9 @@ export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
       rollbackFlowOptimization,
       dismissFlowOptimization,
       undoFlowOptimization,
+      applySkillLearningSuggestion,
+      dismissSkillLearningSuggestion,
+      undoInboxControlAction,
       handoffFlowOptimizationToBot,
       rollbackFlowVersion,
       listBotWaits,
@@ -556,6 +613,9 @@ export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
       rollbackFlowOptimization,
       dismissFlowOptimization,
       undoFlowOptimization,
+      applySkillLearningSuggestion,
+      dismissSkillLearningSuggestion,
+      undoInboxControlAction,
       handoffFlowOptimizationToBot,
       rollbackFlowVersion,
       listBotWaits,

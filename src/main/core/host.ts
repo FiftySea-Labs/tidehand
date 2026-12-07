@@ -27,7 +27,7 @@ import { createLogger } from '../diagnostics/logger';
 import { classifyAttachment } from '../domains/attachments';
 import { createDictation } from '../domains/dictation';
 import { createUnifiedInbox } from '../domains/inbox';
-import type { UnifiedInboxDomain } from '../domains/inbox-types';
+import { INBOX_WATCHED_SCOPES, type UnifiedInboxDomain } from '../domains/inbox-types';
 import { createOnboardingDomain } from '../domains/onboarding';
 import { createSideQuestion } from '../domains/side-question';
 import { openWorkspace } from '../storage/sqlite';
@@ -64,6 +64,7 @@ import type { LoginItemService } from '../desktop/login-item';
 import { evaluateRunNotification, isProactiveRun, type FlowNotifyPolicy } from '../desktop/notification-policy';
 import { createUpdateService, type UpdateBackend } from '../desktop/updater';
 import { createHostCompactionSummarizer } from './host/compaction-summarizer';
+import { createHostSkillLearningSynthesizer } from './host/skill-learning-synthesizer';
 import { createHostInboxAdapters } from './host/inbox-adapters';
 import { createHostLocalHandlers } from './host/local-handlers';
 import { createHostModelAndAuthWrappers } from './host/model-auth-wrappers';
@@ -189,29 +190,6 @@ export function createCoreHost(
   let retentionIntervalTimer: ReturnType<typeof setInterval> | undefined;
   let recoveryPending = false;
   let unifiedInbox: UnifiedInboxDomain | undefined;
-  const INBOX_WATCHED_SCOPES = new Set([
-    'attention_requests',
-    'attention_responses',
-    'runs',
-    'memory_candidates',
-    'flow_optimization_suggestions',
-    'follow_ups',
-    'pending_briefings',
-    'bot_sessions',
-    'group_sessions',
-    'bots',
-    'flows',
-    'group_chats',
-    'model_connections',
-    'channels',
-    'schedule_occurrences',
-    'workspace_watchers',
-    'proactive_configs',
-    'inbox_triage',
-    'remote_devices',
-    'browser_profiles',
-    'computer_use_settings',
-  ]);
 
   let pendingNotification = false;
   let pendingScopes = new Set<string>();
@@ -880,6 +858,7 @@ export function createCoreHost(
   const scheduler = createScheduler(store, runtime, domains);
   domains.bindRuntimePorts?.({
     compactionSummarizer: createHostCompactionSummarizer(models),
+    skillLearningSynthesizer: createHostSkillLearningSynthesizer({ store, models, dataRoot: root }),
     scheduleChangeHook: (scheduleId, exemptRunId) => scheduler.onExternalChange(scheduleId, exemptRunId),
     scheduleRunNowHook: (scheduleId, requestId) =>
       scheduler.handlers['schedules.runNow']({ scheduleId, requestId }) as { id?: string; runId?: string },

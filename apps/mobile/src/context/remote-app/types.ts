@@ -418,6 +418,19 @@ export interface RemoteAppContextValue {
     undoToken: string,
     hostId?: string,
   ) => Promise<{ kind: 'apply' | 'dismiss'; flow?: MobileFlowSummary }>;
+  applySkillLearningSuggestion: (
+    params: { id: string; expectedRevision?: number },
+    hostId?: string,
+  ) => Promise<{
+    applied: true;
+    suggestionId: string;
+    skillId: string;
+    skillName: string;
+    skillVersion: number;
+    controlActionId?: string;
+  }>;
+  dismissSkillLearningSuggestion: (id: string, hostId?: string) => Promise<{ dismissed: true; suggestionId: string }>;
+  undoInboxControlAction: (actionId: string, hostId?: string) => Promise<{ ok: true; alreadyUndone?: boolean }>;
   handoffFlowOptimizationToBot: (
     params: { suggestionId: string; botId?: string; sessionMode?: 'new' | 'latest'; note?: string },
     hostId?: string,
@@ -723,6 +736,11 @@ export interface RemoteAppContextValue {
   ) => Promise<MobileSkillSummary | undefined>;
   bindSkillToBot: (botId: string, skillId: string) => Promise<void>;
   unbindSkillFromBot: (botId: string, skillId: string) => Promise<void>;
+  getSkillLearningSettings: () => Promise<{ enabled: boolean; version: number } | null>;
+  saveSkillLearningSettings: (
+    enabled: boolean,
+    expectedVersion?: number,
+  ) => Promise<{ enabled: boolean; version: number }>;
   listWorkspaceTree: (
     botId: string,
     query?: string,

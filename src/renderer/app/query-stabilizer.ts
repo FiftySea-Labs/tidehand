@@ -104,6 +104,7 @@ export function inferWatchedScopes(action: string): readonly string[] | null {
       'runs',
       'memory_candidates',
       'flow_optimization_suggestions',
+      'skill_learning_suggestions',
       'follow_ups',
       'pending_briefings',
       'bot_sessions',

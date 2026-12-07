@@ -284,6 +284,16 @@ strong {
 .action.primary:hover:not(:disabled) {
   background: var(--action-hover);
 }
+.action.neutral {
+  background: var(--cta-neutral);
+  color: var(--on-cta-neutral);
+  border-color: transparent;
+  font-weight: 600;
+  box-shadow: none;
+}
+.action.neutral:hover:not(:disabled) {
+  background: var(--cta-neutral-hover);
+}
 .action.danger {
   background: var(--status-danger-bg);
   color: var(--status-danger-fg);

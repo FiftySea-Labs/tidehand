@@ -30,6 +30,8 @@ export default function SettingsCapabilitiesScreen() {
     listSystemSkills,
     inspectSkill,
     setSkillEnabled,
+    getSkillLearningSettings,
+    saveSkillLearningSettings,
   } = useRemoteActions();
   const [refreshSignal, setRefreshSignal] = useState(0);
 
@@ -76,6 +78,8 @@ export default function SettingsCapabilitiesScreen() {
           onListSystemSkills={listSystemSkills}
           onInspectSkill={inspectSkill}
           onSetSkillEnabled={setSkillEnabled}
+          onGetSkillLearningSettings={getSkillLearningSettings}
+          onSaveSkillLearningSettings={saveSkillLearningSettings}
         />
       ) : (
         <SettingsSection>

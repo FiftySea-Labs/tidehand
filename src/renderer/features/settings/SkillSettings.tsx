@@ -48,6 +48,11 @@ export function SkillSettings() {
     () => (remote.isRemote() ? undefined : {}),
     true,
   );
+  const learningSettings = createHostQuery<{ enabled: boolean; version: number }>(
+    'skills.suggestions.settings',
+    () => ({}),
+    true,
+  );
   const executors = createExecutorDirectory();
   const [adding, setAdding] = createSignal(false);
   const [installingZip, setInstallingZip] = createSignal(false);
@@ -66,6 +71,7 @@ export function SkillSettings() {
   const [exportOverwriteTarget, setExportOverwriteTarget] = createSignal<{ skill: Skill; targetPath?: string }>();
   const [exportedId, setExportedId] = createSignal('');
   const [syncBusy, setSyncBusy] = createSignal(false);
+  const [learningBusy, setLearningBusy] = createSignal(false);
   const [busyIds, setBusyIds] = createSignal<ReadonlySet<string>>(new Set());
   const [actionError, setActionError] = createSignal<unknown>();
   const [copiedId, setCopiedId] = createSignal('');
@@ -85,6 +91,26 @@ export function SkillSettings() {
       setActionError(err);
     } finally {
       setSyncBusy(false);
+    }
+  }
+
+  async function toggleSkillLearningSuggestions(enabled: boolean) {
+    if (learningBusy()) return;
+    setLearningBusy(true);
+    setActionError(undefined);
+    try {
+      await invoke('skills.suggestions.saveSettings', {
+        enabled,
+        ...(typeof learningSettings.data()?.version === 'number'
+          ? { expectedVersion: learningSettings.data()!.version }
+          : {}),
+      });
+      learningSettings.refresh();
+      refreshHostViews();
+    } catch (err) {
+      setActionError(err);
+    } finally {
+      setLearningBusy(false);
     }
   }
 
@@ -223,6 +249,24 @@ export function SkillSettings() {
               checked={sync().sharedHomeSync}
               disabled={syncBusy()}
               onChange={(checked) => void toggleSharedHomeSync(checked)}
+            />
+          </div>
+        )}
+      </Show>
+      <Show when={learningSettings.data()}>
+        {(learning) => (
+          <div class="skill-sync-strip" data-testid="skill-learning-auto-suggest">
+            <div class="skill-sync-copy">
+              <span class="skill-sync-title">{t('desktop.settingsCapabilities.skillLearningAutoSuggestTitle')}</span>
+              <span class="muted skill-sync-meta">
+                {t('desktop.settingsCapabilities.skillLearningAutoSuggestHint')}
+              </span>
+            </div>
+            <SwitchControl
+              label={t('desktop.settingsCapabilities.skillLearningAutoSuggestTitle')}
+              checked={learning().enabled}
+              disabled={learningBusy()}
+              onChange={(checked) => void toggleSkillLearningSuggestions(checked)}
             />
           </div>
         )}

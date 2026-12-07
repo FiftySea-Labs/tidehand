@@ -1,4 +1,3 @@
-import { STORE_TABLES } from '../../shared/store-tables';
 import { randomUUID } from 'node:crypto';
 import {
   computeUnifiedInboxCounts,
@@ -20,6 +19,7 @@ import {
   type UnifiedInboxSnapshot,
 } from '@tidehand/remote-protocol';
 import { HostError, type Data, type Handlers, type Item, type Run, type Store } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
 import { createLogger } from '../diagnostics/logger';
 import { OWNER_PRINCIPAL_ID } from '../remote/acl';
 import { queryInboxTriageRecords } from '../storage/indexed-queries';
@@ -46,6 +46,7 @@ type UndoEntry =
       createdAt: number;
       recordIds: string[];
       flowRetroUndoTokens?: string[];
+      skillLearningSuggestionIds?: string[];
     }
   | {
       kind: 'mark_read';
@@ -384,6 +385,7 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
     const skippedIds: string[] = [];
     const writtenRecordIds: string[] = [];
     const flowOptTargets: UnifiedInboxItem[] = [];
+    const skillSugTargets: UnifiedInboxItem[] = [];
 
     for (const itemId of itemIds) {
       const live = liveMap.get(itemId);
@@ -402,6 +404,14 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
           continue;
         }
         flowOptTargets.push(live);
+        continue;
+      }
+      if (live.kind === 'skill_learning_suggestion' && adapters.invokeAction) {
+        if (adapters.authorize && !adapters.authorize.canActOnItem(principalId, 'dismiss', live)) {
+          skippedIds.push(itemId);
+          continue;
+        }
+        skillSugTargets.push(live);
         continue;
       }
       const docId = triageDocId(principalId, itemId);
@@ -424,27 +434,29 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
       writtenRecordIds.push(docId);
     }
 
-    const finalize = (flowRetroUndoTokens: string[]): InboxDismissResponse => {
+    const finalize = (flowRetroUndoTokens: string[], skillLearningSuggestionIds: string[]): InboxDismissResponse => {
       const undoToken =
-        writtenRecordIds.length > 0 || flowRetroUndoTokens.length > 0
+        writtenRecordIds.length > 0 || flowRetroUndoTokens.length > 0 || skillLearningSuggestionIds.length > 0
           ? recordUndo({
               kind: 'dismiss',
               principalId,
               createdAt: nowMs,
               recordIds: writtenRecordIds,
               ...(flowRetroUndoTokens.length > 0 ? { flowRetroUndoTokens } : {}),
+              ...(skillLearningSuggestionIds.length > 0 ? { skillLearningSuggestionIds } : {}),
             })
           : undefined;
       if (dismissedIds.length > 0) revision += 1;
       return { dismissedIds, skippedIds, ...(undoToken ? { undoToken } : {}) };
     };
 
-    if (flowOptTargets.length === 0) {
-      return finalize([]);
+    if (flowOptTargets.length === 0 && skillSugTargets.length === 0) {
+      return finalize([], []);
     }
 
     return (async () => {
       const flowRetroUndoTokens: string[] = [];
+      const skillLearningSuggestionIds: string[] = [];
       for (const live of flowOptTargets) {
         try {
           const suggestionId = typeof live.payload.suggestionId === 'string' ? live.payload.suggestionId : live.ref;
@@ -460,7 +472,20 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
           skippedIds.push(live.id);
         }
       }
-      return finalize(flowRetroUndoTokens);
+      for (const live of skillSugTargets) {
+        try {
+          const id = typeof live.payload.suggestionId === 'string' ? live.payload.suggestionId : live.ref;
+          await adapters.invokeAction!('skills.suggestions.dismiss', {
+            id,
+            ...(origin ? { origin } : {}),
+          });
+          skillLearningSuggestionIds.push(id);
+          dismissedIds.push(live.id);
+        } catch {
+          skippedIds.push(live.id);
+        }
+      }
+      return finalize(flowRetroUndoTokens, skillLearningSuggestionIds);
     })();
   }
 
@@ -555,6 +580,7 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
     let retryDispatched = 0;
     const dismissedRecordIds: string[] = [];
     const flowRetroUndoTokens: string[] = [];
+    const dismissedSkillSuggestionIds: string[] = [];
     const rejectedCandidateIds: string[] = [];
     const readTargets: Array<{ entityKind: 'bot' | 'group'; sessionId: string }> = [];
 
@@ -627,6 +653,17 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
             if (typeof res?.undoToken === 'string' && res.undoToken) {
               flowRetroUndoTokens.push(res.undoToken);
             }
+            results.push({ itemId, ok: true, status: 'applied' });
+            appliedCount += 1;
+            continue;
+          }
+          if (live.kind === 'skill_learning_suggestion' && adapters.invokeAction) {
+            const id = typeof live.payload.suggestionId === 'string' ? live.payload.suggestionId : live.ref;
+            await adapters.invokeAction('skills.suggestions.dismiss', {
+              id,
+              ...(origin ? { origin } : {}),
+            });
+            dismissedSkillSuggestionIds.push(id);
             results.push({ itemId, ok: true, status: 'applied' });
             appliedCount += 1;
             continue;
@@ -739,13 +776,18 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
     if (readTargets.length > 0) {
       const readRes = markSessionsRead(principalId, readTargets);
       undoToken = readRes.undoToken;
-    } else if (dismissedRecordIds.length > 0 || flowRetroUndoTokens.length > 0) {
+    } else if (
+      dismissedRecordIds.length > 0 ||
+      flowRetroUndoTokens.length > 0 ||
+      dismissedSkillSuggestionIds.length > 0
+    ) {
       undoToken = recordUndo({
         kind: 'dismiss',
         principalId,
         createdAt: nowMs,
         recordIds: dismissedRecordIds,
         ...(flowRetroUndoTokens.length > 0 ? { flowRetroUndoTokens } : {}),
+        ...(dismissedSkillSuggestionIds.length > 0 ? { skillLearningSuggestionIds: dismissedSkillSuggestionIds } : {}),
       });
     } else if (rejectedCandidateIds.length > 0) {
       undoToken = recordUndo({
@@ -905,6 +947,21 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
         for (const docId of entry.recordIds) {
           if (store.get<InboxTriageRecord>(INBOX_TRIAGE_TABLE, docId)) {
             store.remove(INBOX_TRIAGE_TABLE, docId);
+            restoredCount += 1;
+          }
+        }
+        for (const sugId of entry.skillLearningSuggestionIds ?? []) {
+          const sug = store.get<Item & { status?: string; version?: number; updatedAt?: number }>(
+            STORE_TABLES.skill_learning_suggestions,
+            sugId,
+          );
+          if (sug && sug.status === 'dismissed') {
+            store.put(STORE_TABLES.skill_learning_suggestions, {
+              ...sug,
+              status: 'pending',
+              version: (sug.version ?? 0) + 1,
+              updatedAt: now(),
+            });
             restoredCount += 1;
           }
         }

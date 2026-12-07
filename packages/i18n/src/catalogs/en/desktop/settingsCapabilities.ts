@@ -303,4 +303,7 @@ export const enDesktopSettingsCapabilities = defineMessages('desktop.settingsCap
   'desktop.settingsCapabilities.exportOverwritePrompt':
     '"{name}" already exists in ~/.agents/skills. Replace the existing directory with this skill?',
   'desktop.settingsCapabilities.overwriteExport': 'Overwrite',
+  'desktop.settingsCapabilities.skillLearningAutoSuggestTitle': 'Auto-suggest Skill improvements',
+  'desktop.settingsCapabilities.skillLearningAutoSuggestHint':
+    'After 1:1 sessions with corrections or tool recoveries, draft optional Skill updates in Inbox for your review.',
 });

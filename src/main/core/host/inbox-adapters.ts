@@ -99,7 +99,13 @@ export function createHostInboxAdapters(deps: HostInboxAdapterDeps): InboxRuntim
         const policy = remoteAcl.resolvePolicy(principalId);
         if (isOwnerPolicy(policy)) return true;
         if (item.availability === 'host_local_only') return false;
-        if (item.kind === 'memory_candidate' || item.kind === 'flow_optimization') return false;
+        if (
+          item.kind === 'memory_candidate' ||
+          item.kind === 'flow_optimization' ||
+          item.kind === 'skill_learning_suggestion'
+        ) {
+          return false;
+        }
         if (item.entity.kind === 'system') return false;
         if (item.entity.kind === 'bot') {
           const mode = getBotGrantMode(policy, item.entity.id);

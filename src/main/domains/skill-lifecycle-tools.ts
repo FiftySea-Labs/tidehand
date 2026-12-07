@@ -15,7 +15,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { access, chmod, mkdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { z } from 'zod';
@@ -1142,6 +1142,17 @@ export function restoreSkillLifecycleControlAction(deps: {
       }
     }
     void skills.handlers['skills.remove']({ id: skill.id, expectedVersion: skill.version });
+    if (dataRoot && isManagedSkillPath(skill.path, dataRoot)) {
+      try {
+        const realBase = realpathSync(resolve(dataRoot, 'skills'));
+        const realSkillDir = dirname(realpathSync(skill.path));
+        if (within(realBase, realSkillDir) && realSkillDir !== realBase) {
+          rmSync(realSkillDir, { recursive: true, force: true });
+        }
+      } catch {
+        // Best-effort managed directory cleanup during skill_create Undo.
+      }
+    }
     return;
   }
 

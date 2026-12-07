@@ -156,6 +156,8 @@ export interface StoreTableRecordMap {
   };
   settings: Item;
   sidebar_prefs: Item;
+  skill_learning_settings: Item & { enabled?: boolean; version?: number; updatedAt?: number };
+  skill_learning_suggestions: Item & { botId?: string; sessionId?: string; status?: string };
   skill_optouts: Item & { skillId?: string; executor?: { kind: string; id: string } };
   skills: Item & { slug?: string; name?: string; enabled?: boolean };
   ssh_hosts: Item & { alias?: string; host?: string };
@@ -247,6 +249,8 @@ export const KNOWN_STORE_TABLES: readonly KnownStoreTable[] = [
   'session_compactions',
   'settings',
   'sidebar_prefs',
+  'skill_learning_settings',
+  'skill_learning_suggestions',
   'skill_optouts',
   'skills',
   'ssh_hosts',

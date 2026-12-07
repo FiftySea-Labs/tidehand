@@ -1,3 +1,4 @@
+import { SKILL_OWNER_RPC_ACTIONS } from '@tidehand/remote-protocol';
 import type { Data, Item, Run, Store } from '../../../shared/host';
 import {
   canAccessBotMemory,
@@ -650,15 +651,7 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
       'tools.bindServer',
       'tools.unbindServer',
       'tools.setEnabled',
-      'skills.list',
-      'skills.listSystem',
-      'skills.listForExecutor',
-      'skills.inspect',
-      'skills.listOptOuts',
-      'skills.clearOptOuts',
-      'skills.bind',
-      'skills.unbind',
-      'skills.setEnabled',
+      ...SKILL_OWNER_RPC_ACTIONS,
       'computer.listOptOuts',
       'channels.list',
     ],

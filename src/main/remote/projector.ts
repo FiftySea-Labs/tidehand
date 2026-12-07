@@ -708,6 +708,37 @@ export function projectRemoteResult(action: string, value: unknown): unknown {
   if (action === 'skills.setEnabled' && value && typeof value === 'object' && !Array.isArray(value)) {
     return projectSkill(value);
   }
+  if (action === 'skills.suggestions.list' && Array.isArray(value)) {
+    const clipUtf8 = (input: string, maxBytes: number): string => {
+      if (Buffer.byteLength(input, 'utf8') <= maxBytes) return input;
+      const suffix = '\n…';
+      const budget = Math.max(0, maxBytes - Buffer.byteLength(suffix, 'utf8'));
+      let lo = 0;
+      let hi = input.length;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >>> 1;
+        if (Buffer.byteLength(input.slice(0, mid), 'utf8') <= budget) lo = mid;
+        else hi = mid - 1;
+      }
+      // Avoid splitting a UTF-16 surrogate pair at the boundary.
+      if (lo > 0 && lo < input.length) {
+        const code = input.charCodeAt(lo - 1);
+        if (code >= 0xd800 && code <= 0xdbff) lo -= 1;
+      }
+      return `${input.slice(0, lo)}${suffix}`;
+    };
+    return value.slice(0, 20).map((item) => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
+      const obj = item as Record<string, unknown>;
+      const draft = typeof obj.draftContent === 'string' ? obj.draftContent : '';
+      const diff = typeof obj.diffPreview === 'string' ? obj.diffPreview : '';
+      return {
+        ...obj,
+        draftContent: clipUtf8(draft, 8_192),
+        diffPreview: clipUtf8(diff, 2_048),
+      };
+    });
+  }
   if (action === 'channels.list' && Array.isArray(value)) {
     return value.map(projectChannelSummary);
   }

@@ -25,6 +25,7 @@ export type UnifiedInboxItemKind =
   | 'schedule_or_watcher_paused'
   | 'memory_candidate'
   | 'flow_optimization'
+  | 'skill_learning_suggestion'
   | 'proactive_feedback'
   | 'follow_up';
 
@@ -61,6 +62,7 @@ export const INBOX_GROUP_BY_KIND: Readonly<Record<UnifiedInboxItemKind, UnifiedI
   schedule_or_watcher_paused: 'fix',
   memory_candidate: 'suggest',
   flow_optimization: 'suggest',
+  skill_learning_suggestion: 'suggest',
   proactive_feedback: 'suggest',
   follow_up: 'suggest',
 };
@@ -139,6 +141,8 @@ export interface ResolvedInboxItem {
   resolvedAt: number;
   /** True when the item was dismissed via `inbox_triage` and can be restored to pending. */
   restorable: boolean;
+  /** Optional control-action ID when an applied suggestion can be rolled back via `controlActions.undo`. */
+  rollbackActionId?: string;
   hostId?: string;
   hostAlias?: string;
 }

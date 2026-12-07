@@ -296,4 +296,7 @@ export const zhCNDesktopSettingsCapabilities = defineTranslation(enDesktopSettin
   'desktop.settingsCapabilities.skillExported': '已导出到 ~/.agents/skills',
   'desktop.settingsCapabilities.exportOverwritePrompt': '~/.agents/skills 中已存在「{name}」，是否覆盖为当前技能？',
   'desktop.settingsCapabilities.overwriteExport': '覆盖导出',
+  'desktop.settingsCapabilities.skillLearningAutoSuggestTitle': '自动沉淀 Skill 改进建议',
+  'desktop.settingsCapabilities.skillLearningAutoSuggestHint':
+    '一对一对话中出现纠偏或工具排障恢复后，在待处理中生成可选 Skill 修订草案供你审阅采纳。',
 });

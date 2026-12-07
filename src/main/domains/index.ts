@@ -34,6 +34,7 @@ import { createMemoryCuration } from './memory-curation';
 import { createFollowUps } from './follow-ups';
 import { createReviews } from './memory-reviews';
 import { createSkills } from './skills';
+import { createSkillLearningSuggestions, type SkillLearningSynthesizer } from './skill-learning-suggestions';
 import { createMcp, type CreateMcpOptions, type DomainSecrets } from './mcp';
 import { createMcpApps } from './mcp-apps';
 import { createCalls } from './object-calls';
@@ -91,6 +92,7 @@ export interface DomainRuntimePorts {
   channelBridge?: ChannelBridge;
   engineeringCapabilities?: EngineeringCapabilities;
   compactionSummarizer?: CompactionSummarizer | undefined;
+  skillLearningSynthesizer?: SkillLearningSynthesizer | undefined;
   getGlobalQuietHours?: () => QuietHoursConfig;
   onBriefingDelivered?: (params: {
     botId: string;
@@ -174,6 +176,7 @@ export function createDomains(
     settings?: SettingsBridge;
     channel?: ChannelBridge;
     compactionSummarizer?: CompactionSummarizer;
+    skillLearningSynthesizer?: SkillLearningSynthesizer;
     engineeringCapabilities: EngineeringCapabilities;
   } = {
     channel: options.channelBridge,
@@ -189,6 +192,7 @@ export function createDomains(
   let webhooksRef: ReturnType<typeof createInboundWebhooks> | undefined;
   let groupChatsRef: ReturnType<typeof createGroupChats> | undefined;
   let flowRetrospectiveRef: FlowRetrospective | undefined;
+  let skillLearningSuggestionsRef: ReturnType<typeof createSkillLearningSuggestions> | undefined;
   const getCapabilityProbes = () => ({
     browser,
     computer,
@@ -290,6 +294,9 @@ export function createDomains(
   });
   const reviews = createReviews(store, runs, bots, memory, {
     isReaddBlocked: (botId, candidateText) => Boolean(curation.matchesReaddGuard(botId, candidateText, Date.now())),
+    onReviewSucceeded: (info) => {
+      skillLearningSuggestionsRef?.onMemoryReviewSettled(info);
+    },
   });
   proactive = createProactiveDomain(store, runs, bots, {
     getGlobalQuietHours: () =>
@@ -483,6 +490,14 @@ export function createDomains(
   });
   flowRetrospectiveRef = flowRetrospective;
   const skillRegistryHandlers = createSkillRegistryHandlers();
+  const skillLearningSuggestions = createSkillLearningSuggestions(store, {
+    skills,
+    dataRoot: root,
+    recordControlAction: (entry) => controlActions.record(entry),
+    synthesizeDraft: (params) => (bridges.skillLearningSynthesizer ? bridges.skillLearningSynthesizer(params) : null),
+    ...(options.now ? { now: options.now } : {}),
+  });
+  skillLearningSuggestionsRef = skillLearningSuggestions;
   return {
     handlers: {
       ...bots.handlers,
@@ -516,6 +531,7 @@ export function createDomains(
       ...followUps.handlers,
       ...reviews.handlers,
       ...skills.handlers,
+      ...skillLearningSuggestions.handlers,
       ...mcp.handlers,
       ...browser.handlers,
       ...computer.handlers,
@@ -543,6 +559,7 @@ export function createDomains(
         };
       }
       if ('compactionSummarizer' in ports) bridges.compactionSummarizer = ports.compactionSummarizer;
+      if ('skillLearningSynthesizer' in ports) bridges.skillLearningSynthesizer = ports.skillLearningSynthesizer;
       if (ports.getGlobalQuietHours) bridges.getGlobalQuietHours = ports.getGlobalQuietHours;
       if (ports.onBriefingDelivered) bridges.onBriefingDelivered = ports.onBriefingDelivered;
       if (ports.webhookRelayBridge) bridges.webhookRelay = ports.webhookRelayBridge;

@@ -75,6 +75,7 @@ export function mapRemoteTopicEventToRendererDispatch(
         'runs',
         'memory_candidates',
         'flow_optimization_suggestions',
+        'skill_learning_suggestions',
         'follow_ups',
         'bot_sessions',
         'group_sessions',

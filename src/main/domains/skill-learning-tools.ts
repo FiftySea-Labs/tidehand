@@ -125,8 +125,17 @@ export const PROPOSE_SKILL_LEARNING_SPEC: BuiltinToolSpec = defineBuiltinTool({
   maxInputChars: MAX_LIFECYCLE_INPUT_CHARS,
 });
 
+function countNonAsciiChars(text: string): number {
+  let count = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) > 0x7f) count += 1;
+  }
+  return count;
+}
+
 /**
- * Guards Skill revisions against accidental truncation/degradation or inline secret leakage.
+ * Guards Skill revisions against accidental truncation/degradation, non-ASCII text loss,
+ * or inline secret leakage.
  */
 export function validateSkillRevisionQuality(
   previousContent: string,
@@ -142,16 +151,23 @@ export function validateSkillRevisionQuality(
       reason: 'Skill content must not contain inline API keys, tokens, or secrets.',
     };
   }
-  if (
-    !options?.forceReplace &&
-    prevTrimmed.length >= 160 &&
-    nextTrimmed.length < Math.floor(prevTrimmed.length * 0.4)
-  ) {
-    return {
-      ok: false,
-      code: 'SKILL_REVISION_DEGRADATION',
-      reason: `Proposed revision shrinks SKILL.md from ${prevTrimmed.length} to ${nextTrimmed.length} chars (>60% drop). Preserve prior instructions or pass forceReplace: true explicitly.`,
-    };
+  if (!options?.forceReplace) {
+    if (prevTrimmed.length >= 160 && nextTrimmed.length < Math.floor(prevTrimmed.length * 0.4)) {
+      return {
+        ok: false,
+        code: 'SKILL_REVISION_DEGRADATION',
+        reason: `Proposed revision shrinks SKILL.md from ${prevTrimmed.length} to ${nextTrimmed.length} chars (>60% drop). Preserve prior instructions or pass forceReplace: true explicitly.`,
+      };
+    }
+    const prevNonAscii = countNonAsciiChars(prevTrimmed);
+    const nextNonAscii = countNonAsciiChars(nextTrimmed);
+    if (prevNonAscii >= 40 && nextNonAscii < Math.floor(prevNonAscii * 0.75)) {
+      return {
+        ok: false,
+        code: 'SKILL_REVISION_DEGRADATION',
+        reason: `Proposed revision drops non-ASCII content from ${prevNonAscii} to ${nextNonAscii} chars (>25% loss). Preserve existing localized instructions or pass forceReplace: true explicitly.`,
+      };
+    }
   }
   return { ok: true };
 }

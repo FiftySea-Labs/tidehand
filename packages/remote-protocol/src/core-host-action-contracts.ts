@@ -182,6 +182,27 @@ export interface FlowVersionDto {
   [key: string]: unknown;
 }
 
+export interface SkillLearningSuggestionDto {
+  id: string;
+  version: number;
+  botId: string;
+  sessionId: string;
+  action: 'update' | 'create';
+  targetSkillId?: string;
+  targetSlug?: string;
+  targetSkillName: string;
+  expectedRevision?: number;
+  summary: string;
+  rationale: string;
+  draftContent: string;
+  diffPreview: string;
+  dedupeFingerprint: string;
+  status: 'pending' | 'applied' | 'dismissed' | 'stale';
+  appliedControlActionId?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
 /**
  * Typed input/output contract definitions for high-frequency core host RPC actions (110+ actions).
  */
@@ -781,6 +802,33 @@ export interface CoreHostActionSchemaMap {
   'controlActions.undo': {
     input: { actionId?: string; id?: string };
     output: { ok: true; alreadyUndone?: boolean; action: ControlActionSummaryDto };
+  };
+  'skills.suggestions.list': {
+    input: { botId?: string; status?: 'pending' | 'applied' | 'dismissed' | 'stale' | 'all'; limit?: number };
+    output: SkillLearningSuggestionDto[];
+  };
+  'skills.suggestions.apply': {
+    input: { id: string; expectedRevision?: number; forceReplace?: boolean };
+    output: {
+      applied: true;
+      suggestionId: string;
+      skillId: string;
+      skillName: string;
+      skillVersion: number;
+      controlActionId?: string;
+    };
+  };
+  'skills.suggestions.dismiss': {
+    input: { id: string };
+    output: { dismissed: true; suggestionId: string };
+  };
+  'skills.suggestions.settings': {
+    input: Record<string, unknown>;
+    output: { enabled: boolean; version: number; updatedAt: number };
+  };
+  'skills.suggestions.saveSettings': {
+    input: { enabled: boolean; expectedVersion?: number };
+    output: { enabled: boolean; version: number; updatedAt: number };
   };
 }
 

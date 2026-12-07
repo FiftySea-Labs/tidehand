@@ -73,6 +73,7 @@ describe('createHostInboxAdapters M18 authorization matrix', () => {
     assert.equal(canReadItem('member:alice', makeItem({ availability: 'host_local_only' })), false);
     assert.equal(canReadItem('member:alice', makeItem({ kind: 'memory_candidate' })), false);
     assert.equal(canReadItem('member:alice', makeItem({ kind: 'flow_optimization' })), false);
+    assert.equal(canReadItem('member:alice', makeItem({ kind: 'skill_learning_suggestion' })), false);
     assert.equal(
       canReadItem('member:alice', makeItem({ entity: { kind: 'system', id: 'sys', name: 'System' } })),
       false,

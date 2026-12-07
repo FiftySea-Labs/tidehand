@@ -435,6 +435,38 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
         () => void runRefresh(),
       );
     },
+    onApplySkillSuggestion(item) {
+      const suggestionId = typeof item.payload.suggestionId === 'string' ? item.payload.suggestionId : item.ref;
+      const expectedRevision =
+        typeof item.payload.expectedRevision === 'number' ? item.payload.expectedRevision : undefined;
+      void action.execute(
+        async () => {
+          const res = await invoke<{ skillName?: string; controlActionId?: string }>('skills.suggestions.apply', {
+            id: suggestionId,
+            ...(expectedRevision !== undefined ? { expectedRevision } : {}),
+          });
+          showUndoToast(
+            translate('inbox.skillLearning.appliedToast', {
+              name: res?.skillName || String(item.payload.targetSkillName ?? item.title),
+            }),
+            res?.controlActionId,
+            res?.controlActionId ? { undoKind: 'control_action' } : undefined,
+          );
+          refreshHostViews();
+        },
+        () => void runRefresh(),
+      );
+    },
+    onDismissSkillSuggestion(item) {
+      void action.execute(
+        async () => {
+          const res = await invoke<InboxDismissResponse>('inbox.dismiss', { itemIds: [item.id] });
+          showUndoToast(translate('inbox.batch.doneSummary', { count: 1 }), res.undoToken);
+          refreshHostViews();
+        },
+        () => void runRefresh(),
+      );
+    },
     onFocusSuggestion(suggestionId: string) {
       const targetId = `flow_optimization:${suggestionId}`;
       setTab('pending');
@@ -562,12 +594,35 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
     );
   }
 
+  function handleRollbackSkillSuggestion(entry: ResolvedInboxItem) {
+    if (!entry.rollbackActionId) return;
+    const actionId = entry.rollbackActionId;
+    void action.execute(
+      async () => {
+        await invoke('controlActions.undo', { actionId });
+        showUndoToast(
+          translate('inbox.skillLearning.rolledBackToast', {
+            name: entry.summary || entry.title,
+          }),
+        );
+        refreshHostViews();
+      },
+      () => void runRefresh(),
+    );
+  }
+
   function handleUndo(token: string) {
     const kind = undoToast()?.undoKind ?? 'inbox';
     void action.execute(
       async () => {
         if (kind === 'flow_retro') {
           await invoke('flows.retrospective.undo', { undoToken: token });
+          setUndoToast(undefined);
+          showUndoToast(translate('inbox.batch.undone', { count: 1 }));
+          return;
+        }
+        if (kind === 'control_action') {
+          await invoke('controlActions.undo', { actionId: token });
           setUndoToast(undefined);
           showUndoToast(translate('inbox.batch.undone', { count: 1 }));
           return;
@@ -780,6 +835,9 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
     }
     if (key === 'dismissed') {
       return { text: translate('inbox.status.dismissed'), tone: 'neutral' };
+    }
+    if (key === 'stale') {
+      return { text: translate('inbox.status.stale'), tone: 'neutral' };
     }
     return { text: status, tone: 'neutral' };
   }
@@ -1023,6 +1081,17 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
                       </Show>
                       <Show when={entry.kind === 'flow_optimization' && entry.status === 'applied'}>
                         <Action disabled={action.pending()} onClick={() => handleRollbackFlowOptimization(entry)}>
+                          {translate('inbox.flowOpt.rollback')}
+                        </Action>
+                      </Show>
+                      <Show
+                        when={
+                          entry.kind === 'skill_learning_suggestion' &&
+                          entry.status === 'applied' &&
+                          Boolean(entry.rollbackActionId)
+                        }
+                      >
+                        <Action disabled={action.pending()} onClick={() => handleRollbackSkillSuggestion(entry)}>
                           {translate('inbox.flowOpt.rollback')}
                         </Action>
                       </Show>

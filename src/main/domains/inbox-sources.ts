@@ -19,12 +19,19 @@ import {
   queryPendingMemoryCandidates,
 } from '../storage/indexed-queries';
 import type { FlowOptimizationSuggestion } from './flow-retrospective-model';
+import {
+  collectResolvedSkillLearningSuggestions,
+  skillLearningSuggestionsSourceProvider,
+} from './skill-learning-suggestions';
 import { digest } from './common';
 import {
   CHANNEL_ERROR_HYSTERESIS_MS,
+  clipInboxText as clip,
+  type InboxProactiveConfigRow as ProactiveConfigRow,
   type InboxSourceContext,
   type InboxSourceProvider,
   type InboxTriageRecord,
+  type InboxWatcherRow as WatcherRow,
 } from './inbox-types';
 
 type AttentionRow = Item & {
@@ -119,22 +126,6 @@ type ScheduleRow = Item & {
   enabled?: boolean;
 };
 
-type WatcherRow = Item & {
-  botId: string;
-  name?: string;
-  relativePath?: string;
-  enabled?: boolean;
-  pausedReason?: string;
-  updatedAt?: number;
-};
-
-type ProactiveConfigRow = Item & {
-  botId: string;
-  enabled?: boolean;
-  budgetPausedDate?: string;
-  updatedAt?: number;
-};
-
 type MessageRow = Item & {
   botId: string;
   sessionId: string;
@@ -146,12 +137,6 @@ type MessageRow = Item & {
 
 const TRANSIENT_MODEL_ERROR_RE =
   /\b(?:429|502|503|504|rate[_ -]?limit(?:ed)?|too many requests|overloaded|temporarily unavailable|timeout|timed out|execution_cancelled|aborted)\b/i;
-
-function clip(value: unknown, max = 260): string {
-  if (typeof value !== 'string') return '';
-  const trimmed = value.replace(/\s+/g, ' ').trim();
-  return trimmed.length > max ? `${trimmed.slice(0, max - 1)}…` : trimmed;
-}
 
 function resolveRunEntity(run: Run | undefined, details: Data | undefined, ctx: InboxSourceContext): InboxEntityRef {
   if (run?.request.trigger === 'group_message' && typeof run.request.target.groupChatId === 'string') {
@@ -1010,6 +995,7 @@ export const BUILTIN_INBOX_SOURCES: readonly InboxSourceProvider[] = [
   healthAlertsSourceProvider,
   memoryCandidatesSourceProvider,
   flowOptimizationSourceProvider,
+  skillLearningSuggestionsSourceProvider,
   proactiveAndFollowUpsSourceProvider,
 ];
 
@@ -1198,6 +1184,8 @@ export function collectResolvedHistory(
       restorable: false,
     });
   }
+
+  resolved.push(...collectResolvedSkillLearningSuggestions(ctx, cutoff));
 
   for (const rec of activeDismissals) {
     if (rec.updatedAt < cutoff) continue;

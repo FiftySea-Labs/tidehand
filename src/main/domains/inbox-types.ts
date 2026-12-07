@@ -15,6 +15,53 @@ export const CHANNEL_ERROR_HYSTERESIS_MS = 30_000;
 export const INBOX_UNDO_TTL_MS = 5 * 60_000;
 export const INBOX_MAX_UNDO_ENTRIES = 64;
 
+export function clipInboxText(value: unknown, max = 260): string {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.replace(/\s+/g, ' ').trim();
+  return trimmed.length > max ? `${trimmed.slice(0, max - 1)}…` : trimmed;
+}
+
+export type InboxWatcherRow = Item & {
+  botId: string;
+  name?: string;
+  relativePath?: string;
+  enabled?: boolean;
+  pausedReason?: string;
+  updatedAt?: number;
+};
+
+export type InboxProactiveConfigRow = Item & {
+  botId: string;
+  enabled?: boolean;
+  budgetPausedDate?: string;
+  updatedAt?: number;
+};
+
+export const INBOX_WATCHED_SCOPES: ReadonlySet<string> = new Set([
+  'attention_requests',
+  'attention_responses',
+  'runs',
+  'memory_candidates',
+  'flow_optimization_suggestions',
+  'skill_learning_suggestions',
+  'follow_ups',
+  'pending_briefings',
+  'bot_sessions',
+  'group_sessions',
+  'bots',
+  'flows',
+  'group_chats',
+  'model_connections',
+  'channels',
+  'schedule_occurrences',
+  'workspace_watchers',
+  'proactive_configs',
+  'inbox_triage',
+  'remote_devices',
+  'browser_profiles',
+  'computer_use_settings',
+]);
+
 /**
  * Persisted per-principal dismissal receipt for host-derived inbox items whose
  * authoritative domain tables do not track dismissal natively.

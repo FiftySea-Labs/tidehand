@@ -17,6 +17,7 @@ export interface MobileInboxItemActions {
   onProactiveDismiss: (item: UnifiedInboxItem) => Promise<void>;
   onReviewFlowOptimization?: (item: UnifiedInboxItem) => void;
   onFocusFlowOptimization?: (suggestionId: string, hostId?: string) => void;
+  onApplySkillSuggestion?: (item: UnifiedInboxItem) => Promise<void>;
   onOpenSource: (item: UnifiedInboxItem) => void;
 }
 
@@ -38,6 +39,7 @@ export const MobileInboxTriageCard = React.memo(function MobileInboxTriageCard(p
   const { item, language, showHostAlias, selectMode, selected, busy, onToggleSelect, actions } = props;
   const [replying, setReplying] = useState(false);
   const [replyDraft, setReplyDraft] = useState('');
+  const [skillDiffOpen, setSkillDiffOpen] = useState(false);
 
   const tInbox = (key: string, params?: Record<string, string | number>) =>
     (tMobile as (l: MobileLanguage, k: string, p?: Record<string, string | number>) => string)(language, key, params);
@@ -52,6 +54,14 @@ export const MobileInboxTriageCard = React.memo(function MobileInboxTriageCard(p
     item.kind === 'failed_flow_run' && typeof item.payload.optimizationSuggestionId === 'string'
       ? item.payload.optimizationSuggestionId
       : undefined;
+  const skillTargetName =
+    item.kind === 'skill_learning_suggestion' && typeof item.payload.targetSkillName === 'string'
+      ? item.payload.targetSkillName.trim()
+      : '';
+  const skillDiffPreview =
+    item.kind === 'skill_learning_suggestion' && typeof item.payload.diffPreview === 'string'
+      ? item.payload.diffPreview.trim()
+      : '';
 
   return (
     <View
@@ -139,12 +149,36 @@ export const MobileInboxTriageCard = React.memo(function MobileInboxTriageCard(p
           </View>
         ) : null}
         <Text style={[styles.title, { color: theme.colors.text }]} numberOfLines={3}>
-          {item.title}
+          {skillTargetName ? `${skillTargetName} · ${item.title}` : item.title}
         </Text>
         {item.summary && item.summary !== item.title ? (
           <Text style={[styles.summary, { color: theme.colors.textSecondary }]} numberOfLines={3}>
             {item.summary}
           </Text>
+        ) : null}
+        {skillDiffPreview ? (
+          <>
+            <Pressable
+              onPress={() => setSkillDiffOpen((prev) => !prev)}
+              style={styles.crossLinkRow}
+              accessibilityRole="button"
+            >
+              <Reicon
+                name={skillDiffOpen ? 'chevronDown' : 'chevronRight'}
+                size={12}
+                boxSize={14}
+                color={theme.colors.muted}
+              />
+              <Text style={{ color: theme.colors.textSecondary, fontSize: 12, fontWeight: '500' }}>
+                {tInbox(skillDiffOpen ? 'inbox.action.hideDiff' : 'inbox.action.showDiff')}
+              </Text>
+            </Pressable>
+            {skillDiffOpen ? (
+              <View style={[styles.diffBox, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}>
+                <Text style={[styles.diffText, { color: theme.colors.textSecondary }]}>{skillDiffPreview}</Text>
+              </View>
+            ) : null}
+          </>
         ) : null}
         {flowOptDesktopOnly ? (
           <Text style={{ color: theme.colors.muted, fontSize: 12 }}>{tInbox('mobile.flows.desktopRepairHint')}</Text>
@@ -323,6 +357,32 @@ export const MobileInboxTriageCard = React.memo(function MobileInboxTriageCard(p
                   </Pressable>
                 ) : null}
               </>
+            ) : item.kind === 'skill_learning_suggestion' ? (
+              <>
+                <Pressable
+                  disabled={busy}
+                  onPress={() => void actions.onDismiss(item)}
+                  style={[
+                    styles.secondaryBtn,
+                    { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
+                  ]}
+                >
+                  <Text style={{ color: theme.colors.textSecondary, fontSize: 12.5, fontWeight: '500' }}>
+                    {tInbox('inbox.action.dismiss')}
+                  </Text>
+                </Pressable>
+                {actions.onApplySkillSuggestion ? (
+                  <Pressable
+                    disabled={busy}
+                    onPress={() => void actions.onApplySkillSuggestion?.(item)}
+                    style={[styles.primaryBtn, { backgroundColor: theme.colors.ctaNeutral }]}
+                  >
+                    <Text style={{ color: theme.colors.onCtaNeutral, fontSize: 12.5, fontWeight: '600' }}>
+                      {tInbox('inbox.action.applyToSkill')}
+                    </Text>
+                  </Pressable>
+                ) : null}
+              </>
             ) : (
               <>
                 {isReadOnlyRemote ? (
@@ -472,5 +532,16 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 6,
     paddingTop: 2,
+  },
+  diffBox: {
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  },
+  diffText: {
+    fontSize: 11.5,
+    lineHeight: 16,
+    fontFamily: 'Courier',
   },
 });

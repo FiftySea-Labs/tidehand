@@ -31,6 +31,8 @@ export interface InboxItemHandlers {
   onApplyFlowOptimization: (view: FlowOptimizationPayloadView) => void;
   onDismissFlowOptimization: (view: FlowOptimizationPayloadView) => void;
   onHandoffFlowOptimization: (view: FlowOptimizationPayloadView, botId?: string) => void;
+  onApplySkillSuggestion: (item: UnifiedInboxItem) => void;
+  onDismissSkillSuggestion: (item: UnifiedInboxItem) => void;
   onFocusSuggestion: (suggestionId: string) => void;
   activeBots?: () => readonly FlowOptimizationBotOption[];
   onFollowUpReply: (item: UnifiedInboxItem, text: string) => void;
@@ -55,6 +57,7 @@ export function InboxItemBody(props: {
     (t as (k: string, p?: Record<string, string | number>) => string)(key, params);
 
   const [techOpen, setTechOpen] = createSignal(false);
+  const [skillDiffOpen, setSkillDiffOpen] = createSignal(false);
   const [editingMemory, setEditingMemory] = createSignal(false);
   const [memoryDraft, setMemoryDraft] = createSignal('');
   const [replyingFollowUp, setReplyingFollowUp] = createSignal(false);
@@ -439,6 +442,50 @@ export function InboxItemBody(props: {
           onHandoffToBot={props.handlers.onHandoffFlowOptimization}
           onOpenBrowserProfile={props.handlers.onOpenBrowserProfile}
         />
+      </Match>
+
+      {/* 8c. Post-session Skill learning suggestion */}
+      <Match when={item().kind === 'skill_learning_suggestion'}>
+        <div class="uinbox-inline-row">
+          <div class="uinbox-inline-copy">
+            <p class="uinbox-inline-title">
+              {typeof payload().targetSkillName === 'string' && payload().targetSkillName
+                ? `${String(payload().targetSkillName)} · ${item().title}`
+                : item().title}
+            </p>
+            <Show when={item().summary && item().summary !== item().title}>
+              <p class="uinbox-inline-sub">{item().summary}</p>
+            </Show>
+            <Show when={typeof payload().diffPreview === 'string' && String(payload().diffPreview).trim().length > 0}>
+              <button
+                type="button"
+                class="uinbox-tech-toggle"
+                aria-expanded={skillDiffOpen() ? 'true' : 'false'}
+                onClick={() => setSkillDiffOpen((v) => !v)}
+              >
+                <Icon name={skillDiffOpen() ? 'down' : 'next'} size="xs" />
+                <span>{translate(skillDiffOpen() ? 'inbox.action.hideDiff' : 'inbox.action.showDiff')}</span>
+              </button>
+            </Show>
+          </div>
+          <div class="uinbox-inline-actions">
+            <Action disabled={props.busy} onClick={() => props.handlers.onDismissSkillSuggestion(item())}>
+              {translate('inbox.action.dismiss')}
+            </Action>
+            <Action neutral disabled={props.busy} onClick={() => props.handlers.onApplySkillSuggestion(item())}>
+              {translate('inbox.action.applyToSkill')}
+            </Action>
+          </div>
+        </div>
+        <Show
+          when={
+            skillDiffOpen() &&
+            typeof payload().diffPreview === 'string' &&
+            String(payload().diffPreview).trim().length > 0
+          }
+        >
+          <pre class="uinbox-tech-pre">{String(payload().diffPreview)}</pre>
+        </Show>
       </Match>
 
       {/* 9. Follow-up item */}

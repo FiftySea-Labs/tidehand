@@ -38,6 +38,7 @@ const BOT_OWNED_TABLES = [
   'proactive_feedback_stats',
   'bot_event_waits',
   'workspace_watchers',
+  STORE_TABLES.skill_learning_suggestions,
   SCHEDULE_DIGESTS_TABLE,
 ] as const;
 

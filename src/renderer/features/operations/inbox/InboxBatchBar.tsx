@@ -6,7 +6,7 @@ import { Action } from '../../../ui/components';
 export interface UndoToastState {
   message: string;
   undoToken?: string;
-  undoKind?: 'inbox' | 'flow_retro';
+  undoKind?: 'inbox' | 'flow_retro' | 'control_action';
   secondaryAction?: {
     label: string;
     onClick: () => void;

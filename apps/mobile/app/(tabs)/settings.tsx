@@ -106,6 +106,8 @@ export default function SettingsTab() {
     listSystemSkills,
     inspectSkill,
     setSkillEnabled,
+    getSkillLearningSettings,
+    saveSkillLearningSettings,
     disconnectAndReset,
   } = useRemoteActions();
 
@@ -216,6 +218,8 @@ export default function SettingsTab() {
             onListSystemSkills={listSystemSkills}
             onInspectSkill={inspectSkill}
             onSetSkillEnabled={setSkillEnabled}
+            onGetSkillLearningSettings={getSkillLearningSettings}
+            onSaveSkillLearningSettings={saveSkillLearningSettings}
           />
         );
       case 'appearance':

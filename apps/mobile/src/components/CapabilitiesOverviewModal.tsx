@@ -67,6 +67,11 @@ export interface CapabilitiesOverviewContentProps {
   ) => Promise<MobileSkillSummary | undefined>;
   onBindSkillToBot?: (botId: string, skillId: string) => Promise<void>;
   onUnbindSkillFromBot?: (botId: string, skillId: string) => Promise<void>;
+  onGetSkillLearningSettings?: () => Promise<{ enabled: boolean; version: number } | null>;
+  onSaveSkillLearningSettings?: (
+    enabled: boolean,
+    expectedVersion?: number,
+  ) => Promise<{ enabled: boolean; version: number }>;
 }
 
 const SYSTEM_SKILLS_FOLD_THRESHOLD = 5;
@@ -90,6 +95,9 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
   const [inspectingSkillId, setInspectingSkillId] = useState<string | null>(null);
   const [skillDetailsById, setSkillDetailsById] = useState<Record<string, MobileSkillDetail>>({});
   const [failedSkillIds, setFailedSkillIds] = useState<Record<string, boolean>>({});
+  const [skillLearningSettings, setSkillLearningSettings] = useState<{ enabled: boolean; version: number } | null>(
+    null,
+  );
   const [notice, setNotice] = useState<{ kind: 'error' | 'info'; text: string } | null>(null);
   const reqSeqRef = useRef(0);
   const inspectSeqRef = useRef(0);
@@ -108,7 +116,14 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
       setLoading(true);
       if (!options?.keepNotice) setNotice(null);
       try {
-        const [mcpList, optOutList, globalSkillList, executorSkillPayload, globalSystemSkills] = await Promise.all([
+        const [
+          mcpList,
+          optOutList,
+          globalSkillList,
+          executorSkillPayload,
+          globalSystemSkills,
+          nextSkillLearningSettings,
+        ] = await Promise.all([
           props.onListMcpServers(),
           props.botId ? props.onListMcpOptOuts(props.botId) : Promise.resolve([]),
           props.onListSkills(),
@@ -118,6 +133,9 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
                 .catch(() => ({ globalSkills: [], workspaceSkills: [], systemSkills: [] }))
             : Promise.resolve({ globalSkills: [], workspaceSkills: [], systemSkills: [] }),
           !props.botId && props.onListSystemSkills ? props.onListSystemSkills().catch(() => []) : Promise.resolve([]),
+          !props.botId && props.onGetSkillLearningSettings
+            ? props.onGetSkillLearningSettings().catch(() => null)
+            : Promise.resolve(null),
         ]);
         if (reqSeqRef.current !== seq) return;
         setServers(mcpList);
@@ -125,6 +143,7 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
         setSkills(globalSkillList);
         setWorkspaceSkills(executorSkillPayload.workspaceSkills);
         setSystemSkills(props.botId ? executorSkillPayload.systemSkills : globalSystemSkills);
+        setSkillLearningSettings(nextSkillLearningSettings);
       } catch (err) {
         if (reqSeqRef.current !== seq) return;
         if (!options?.keepNotice) {
@@ -142,6 +161,7 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
       props.onListMcpServers,
       props.onListSkills,
       props.onListSystemSkills,
+      props.onGetSkillLearningSettings,
     ],
   );
 
@@ -164,6 +184,7 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
       setInspectingSkillId(null);
       setSkillDetailsById({});
       setFailedSkillIds({});
+      setSkillLearningSettings(null);
       setBusyKey(null);
       setNotice(null);
       if (!props.active) return;
@@ -187,6 +208,21 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
         },
       },
     ]);
+  }
+
+  async function handleToggleSkillLearning(nextEnabled: boolean) {
+    if (!props.onSaveSkillLearningSettings || !skillLearningSettings) return;
+    setBusyKey('skill-learning-toggle');
+    setNotice(null);
+    try {
+      const updated = await props.onSaveSkillLearningSettings(nextEnabled, skillLearningSettings.version);
+      setSkillLearningSettings(updated);
+    } catch (err) {
+      setNotice({ kind: 'error', text: formatRemoteErrorMessage(err, props.language) });
+      await reload({ keepNotice: true });
+    } finally {
+      setBusyKey(null);
+    }
   }
 
   async function executeToggleMcp(server: MobileMcpServerSummary, nextEnabled: boolean) {
@@ -460,14 +496,36 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
             })}
           </View>
         )
-      ) : skills.length === 0 && workspaceSkills.length === 0 && systemSkills.length === 0 ? (
-        <View style={styles.centerBox}>
-          <Text style={{ color: theme.colors.muted, fontSize: 14 }}>
-            {tMobile(props.language, 'mobile.bots.noLocalSkillsInstalledOn')}
-          </Text>
-        </View>
       ) : (
         <View style={{ gap: 12 }}>
+          {!props.botId && skillLearningSettings !== null ? (
+            <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+              <View style={styles.itemRow}>
+                <View style={{ flex: 1, gap: 4 }}>
+                  <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600' }}>
+                    {tMobile(props.language, 'mobile.settings.skillLearningAutoSuggestTitle')}
+                  </Text>
+                  <Text style={{ color: theme.colors.muted, fontSize: 12, lineHeight: 17 }}>
+                    {tMobile(props.language, 'mobile.settings.skillLearningAutoSuggestHint')}
+                  </Text>
+                </View>
+                <Switch
+                  testID="capabilities.skillLearning.toggle"
+                  value={skillLearningSettings.enabled}
+                  disabled={!props.canManage || busyKey === 'skill-learning-toggle'}
+                  onValueChange={(val) => void handleToggleSkillLearning(val)}
+                  trackColor={{ false: theme.colors.quiet, true: theme.colors.accent }}
+                />
+              </View>
+            </View>
+          ) : null}
+          {skills.length === 0 && workspaceSkills.length === 0 && systemSkills.length === 0 ? (
+            <View style={styles.centerBox}>
+              <Text style={{ color: theme.colors.muted, fontSize: 14 }}>
+                {tMobile(props.language, 'mobile.bots.noLocalSkillsInstalledOn')}
+              </Text>
+            </View>
+          ) : null}
           {workspaceSkills.length > 0 ? (
             <View style={{ gap: 6 }}>
               <Text

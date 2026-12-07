@@ -96,7 +96,14 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
         // Tier D invariant: host-local-only items (pairing, local browser locks, macOS TCC) never leave the host.
         if (item.availability === 'host_local_only') continue;
         if (!isEntityVisible(item.entity)) continue;
-        if (!owner && (item.kind === 'memory_candidate' || item.kind === 'flow_optimization')) continue;
+        if (
+          !owner &&
+          (item.kind === 'memory_candidate' ||
+            item.kind === 'flow_optimization' ||
+            item.kind === 'skill_learning_suggestion')
+        ) {
+          continue;
+        }
         if (
           !owner &&
           item.kind === 'failed_flow_run' &&
@@ -134,7 +141,14 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
       );
 
       const filteredResolved = (Array.isArray(snapshot.resolved) ? snapshot.resolved : []).filter((entry) => {
-        if (!owner && (entry.kind === 'memory_candidate' || entry.kind === 'flow_optimization')) return false;
+        if (
+          !owner &&
+          (entry.kind === 'memory_candidate' ||
+            entry.kind === 'flow_optimization' ||
+            entry.kind === 'skill_learning_suggestion')
+        ) {
+          return false;
+        }
         return isEntityVisible(entry.entity);
       });
 
