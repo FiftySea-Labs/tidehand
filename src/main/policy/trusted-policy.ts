@@ -33,7 +33,7 @@ export function isNonOwnerChannelDm(run: Run): boolean {
  */
 export function isNonOwnerRun(run: Run, principalPolicy?: PolicyPrincipalLike): boolean {
   const isNonOwnerPrincipal = Boolean(
-    principalPolicy && principalPolicy.preset !== 'owner' && principalPolicy.id !== 'owner',
+    principalPolicy && (principalPolicy.id !== 'owner' || principalPolicy.preset !== 'owner'),
   );
   return isNonOwnerPrincipal || isNonOwnerChannelDm(run);
 }

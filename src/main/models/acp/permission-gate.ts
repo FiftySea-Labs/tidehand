@@ -12,6 +12,8 @@ export type AcpPermissionGateOptions = {
   bridge?: AcpToolBridge;
   /** Optional native tool allowlist regexes (e.g. OpenCode native `web_search` when enabled). */
   allowedNativeTools?: RegExp[];
+  /** Native harness tool names explicitly disallowed by `CapabilityRoutingPolicy`. */
+  disallowedNativeTools?: readonly string[];
   /** Optional read-only extra directory grants for AcpDirectoryGuard. */
   readOnlyDirs?: string[];
   /** Optional writable extra directory grants for AcpDirectoryGuard. */
@@ -37,6 +39,7 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
     readOnlyDirs: options.readOnlyDirs,
   });
   const pendingRequests = new Map<string, AbortController>();
+  const disallowedNativeSet = new Set((options.disallowedNativeTools ?? []).map((name) => name.trim().toLowerCase()));
 
   function selectAllowOption(params: Data): Data {
     const allowOption = Array.isArray(params.options)
@@ -101,6 +104,10 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
           );
           if (isBridgeTool) {
             return selectAllowOption(params);
+          }
+
+          if (typeof requestedTool === 'string' && disallowedNativeSet.has(requestedTool.trim().toLowerCase())) {
+            return selectRejectOption(params);
           }
 
           const isAllowedNative =

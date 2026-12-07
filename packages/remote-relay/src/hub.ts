@@ -157,9 +157,9 @@ export class RelayHub {
     });
 
     ws.on('close', () => {
-      this.burstBuckets.delete(peer.peerId);
       if (this.activeByPeer.get(peer.peerId) === entry) {
         this.activeByPeer.delete(peer.peerId);
+        this.burstBuckets.delete(peer.peerId);
         this.broadcastPresence(
           peer.hostId,
           peer.peerId,

@@ -652,7 +652,7 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
       }
 
       // --- Public Webhook External Ingress (`POST /v1/wh/:ingressToken`) ---
-      if (route.kind === 'webhook_ingress') {
+      if (route.kind === 'webhook_ingress' && pathname.startsWith('/v1/wh/')) {
         if (method !== 'POST') {
           writeJson(res, 405, { error: { code: 'METHOD_NOT_ALLOWED' } }, { allow: 'POST' });
           return;

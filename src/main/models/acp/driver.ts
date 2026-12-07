@@ -252,13 +252,10 @@ export async function executeAcpTurn(
     harness: 'acp',
     hostOwnedDomains,
   });
-  const suppressedNative = new Set(routingDecision.disallowedNativeTools);
-  const routedTools =
-    suppressedNative.size > 0 ? input.tools.filter((tool) => !suppressedNative.has(tool.name)) : input.tools;
   const turnLogContext = getLogContext();
   const boundTurn = {
     signal: input.signal,
-    tools: routedTools,
+    tools: input.tools,
     async callTool(callId: string, name: string, args: Data) {
       const releaseIdle = activeComplete?.hold();
       const invoke = () => input.callTool(callId, name, args);
@@ -492,6 +489,7 @@ export async function executeAcpTurn(
       signal: input.signal,
       bridge,
       allowedNativeTools: profile.allowedNativeTools,
+      disallowedNativeTools: routingDecision.disallowedNativeTools,
       holdIdle: () => complete.hold(),
       ask: (details) => input.ask(details),
     });

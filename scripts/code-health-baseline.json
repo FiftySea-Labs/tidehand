@@ -14,7 +14,7 @@
     "src/main/channels/index.ts": 1542,
     "src/main/core/host.ts": 1229,
     "src/main/domains/bot-lifecycle-tools.ts": 1580,
-    "src/main/domains/bots.ts": 1334,
+    "src/main/domains/bots.ts": 1325,
     "src/main/domains/flow-retrospective.ts": 1435,
     "src/main/domains/flows.ts": 1419,
     "src/main/domains/group-chats.ts": 1668,

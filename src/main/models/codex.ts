@@ -398,25 +398,27 @@ export function createCodex(
             harness: 'codex',
             hostOwnedDomains,
           });
-          const suppressedNative = new Set(routingDecision.disallowedNativeTools);
+          const suppressedNative = new Set(
+            routingDecision.disallowedNativeTools.map((name) => name.trim().toLowerCase()),
+          );
           const toolByExposedName = new Map<string, ToolDefinition>();
           const dynamicToolMeta: Array<{ exposedName: string; originalName: string }> = [];
-          const dynamicTools = input.tools
-            .filter((tool) => !suppressedNative.has(tool.name))
-            .map((tool, index) => {
-              const exposedName =
-                /^[a-zA-Z0-9_-]{1,64}$/u.test(tool.name) && !toolByExposedName.has(tool.name)
-                  ? tool.name
-                  : `tidehand_${index}`;
-              toolByExposedName.set(exposedName, tool);
-              dynamicToolMeta.push({ exposedName, originalName: tool.name });
-              return {
-                type: 'function' as const,
-                name: exposedName,
-                description: tool.description || tool.name,
-                inputSchema: tool.inputSchema,
-              };
-            });
+          // Never filter TideHand's own host-managed `input.tools` (e.g. `cua_click`, `cua_type`);
+          // `suppressedNative` only blocks conflicting native/external Codex harness actions below.
+          const dynamicTools = input.tools.map((tool, index) => {
+            const exposedName =
+              /^[a-zA-Z0-9_-]{1,64}$/u.test(tool.name) && !toolByExposedName.has(tool.name)
+                ? tool.name
+                : `tidehand_${index}`;
+            toolByExposedName.set(exposedName, tool);
+            dynamicToolMeta.push({ exposedName, originalName: tool.name });
+            return {
+              type: 'function' as const,
+              name: exposedName,
+              description: tool.description || tool.name,
+              inputSchema: tool.inputSchema,
+            };
+          });
           const handle = input.sessionMode === 'resume_owned' ? parseCodexHandle(identity, input.handle) : undefined;
           const resumed = !!handle;
           const developerInstructions = buildCodexDeveloperInstructions(
@@ -466,6 +468,10 @@ export function createCodex(
             if (method.includes('requestApproval')) {
               if (!nativeWorkspaceEnabled || !execProfile || input.signal.aborted) return { decision: 'decline' };
               if (params.threadId !== threadId || (turnId && params.turnId && params.turnId !== turnId)) {
+                return { decision: 'decline' };
+              }
+              const requestedNativeTool = (str(params.tool) ?? str(params.toolName) ?? '').trim().toLowerCase();
+              if (requestedNativeTool && suppressedNative.has(requestedNativeTool)) {
                 return { decision: 'decline' };
               }
               input.accepted({ threadId, turnId });

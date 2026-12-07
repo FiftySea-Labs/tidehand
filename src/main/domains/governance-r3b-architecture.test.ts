@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,7 +9,9 @@ import {
   COALESCABLE_READ_ACTIONS,
   computeAllowlistHash,
   evaluateRelayBurstWindow,
+  formatSelfRoutingWebhookToken,
   matchRelayControlRoute,
+  parseSelfRoutingWebhookToken,
   REMOTE_ACTION_CONTRACTS,
   REMOTE_ACTION_TIMEOUT_MS,
   REMOTE_CAPABILITY_ACTIONS,
@@ -17,12 +21,20 @@ import {
   REMOTE_WRITE_ACTIONS,
   type RelayBurstBucket,
 } from '@tidehand/remote-protocol';
+import { RelayHub } from '@tidehand/remote-relay';
 import { z } from 'zod';
 import type { Item, Run, Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { evaluateCapabilities } from '../capabilities/registry';
-import { collectResumedTurnContextSections, createTurnContextSessionStore } from '../context/turn-context';
+import {
+  collectResumedTurnContextSections,
+  createTurnContextSessionStore,
+  prepareResumedTurnContextSections,
+} from '../context/turn-context';
+import { createAcpPermissionGate } from '../models/acp/permission-gate';
 import { evaluateCapabilityRoutingPolicy } from '../policy/capability-routing';
+import { isNonOwnerRun } from '../policy/trusted-policy';
+import { isOwnerPolicy, type PrincipalAclPolicy } from '../remote/acl';
 import {
   countRunsByStatuses,
   queryActiveRunsByTrigger,
@@ -37,6 +49,7 @@ import {
   querySessionMessagesPage,
 } from '../storage/indexed-queries';
 import { openWorkspace } from '../storage/sqlite';
+import { DOMAIN_TOOL_MODULE_REGISTRY } from './tools/dispatch-domain-tools';
 import { createToolModuleRegistry } from './tools/module-registry';
 
 function createPlainMemoryStore(): Store {
@@ -375,4 +388,200 @@ test('R3b.4c: shared Relay control-plane router & burst window policy match Node
   assert.equal(evaluateRelayBurstWindow(buckets, 'peer-1', 'control', 1_400, limits), 'hard_congested');
   // Window expiry resets cleanly.
   assert.equal(evaluateRelayBurstWindow(buckets, 'peer-1', 'bulk', 7_000, limits), 'ok');
+});
+
+test('R3b CR P0-1: ACP permission gate preserves TideHand bridge CUA tools while blocking conflicting native tools', async () => {
+  const decision = evaluateCapabilityRoutingPolicy({
+    harness: 'acp',
+    hostOwnedDomains: new Set(['computer_use', 'browser', 'user_deliverables']),
+  });
+  const ac = new AbortController();
+  const gate = createAcpPermissionGate({
+    sessionId: 'sess-acp-1',
+    cwd: tmpdir(),
+    signal: ac.signal,
+    bridge: {
+      exposedNames: new Set(['cua_click', 'cua_type', 'cua_screenshot']),
+    } as never,
+    allowedNativeTools: [/^cua_/u, /^computer$/u, /^web_search$/u],
+    disallowedNativeTools: decision.disallowedNativeTools,
+    holdIdle: () => () => {},
+    ask: async () => ({ outcome: { outcome: 'cancelled' } }),
+  });
+
+  // Controlled TideHand bridge tools (`mcp__tidehand__cua_click` / `mcp__tidehand__cua_type`) are always allowed.
+  const bridgeAllow = await gate.handleRequest('session/request_permission', {
+    sessionId: 'sess-acp-1',
+    toolCall: { title: 'mcp__tidehand__cua_click' },
+    options: [{ optionId: 'allow_once', kind: 'allow_once' }],
+  });
+  assert.deepEqual(bridgeAllow, { outcome: { outcome: 'selected', optionId: 'allow_once' } });
+
+  // Conflicting external native `computer` / `cua_click` tools are rejected even when `allowedNativeTools` matches.
+  const nativeBlocked = await gate.handleRequest('session/request_permission', {
+    sessionId: 'sess-acp-1',
+    toolCall: { title: 'computer' },
+    options: [
+      { optionId: 'allow_once', kind: 'allow_once' },
+      { optionId: 'reject_once', kind: 'reject_once' },
+    ],
+  });
+  assert.deepEqual(nativeBlocked, { outcome: { outcome: 'selected', optionId: 'reject_once' } });
+
+  // Non-conflicting native tool remains allowed.
+  const nonConflicting = await gate.handleRequest('session/request_permission', {
+    sessionId: 'sess-acp-1',
+    toolCall: { title: 'web_search' },
+    options: [{ optionId: 'allow_once', kind: 'allow_once' }],
+  });
+  assert.deepEqual(nonConflicting, { outcome: { outcome: 'selected', optionId: 'allow_once' } });
+  gate.dispose();
+});
+
+test('R3b CR P0-2: prepareResumedTurnContextSections does not advance delivered until commit() and respects reset()', () => {
+  const sessions = createTurnContextSessionStore();
+  const state = sessions.getOrCreate('sess-retry');
+  const deltaInput = {
+    sameCompactionSegment: true,
+    memoryDeltaLines: ['+ New essential memory'],
+    rosterChanged: true,
+    rosterText: 'BOTs: Alpha',
+    capabilityDeltaLine: 'Capability update: browser enabled',
+    workspaceInstructionsDeltaLines: ['Updated AGENTS.md rule'],
+    delegationLines: ['- Helper (succeeded): done'],
+  };
+
+  // Simulated failed turn: prepare() previews all 5 sections but never commits.
+  const attempt1 = prepareResumedTurnContextSections(deltaInput, state);
+  assert.equal(attempt1.sections.length, 5);
+
+  // Retry after failure must still emit all 5 sections untouched.
+  const attempt2 = prepareResumedTurnContextSections(deltaInput, state);
+  assert.equal(attempt2.sections.length, 5);
+
+  // Succeeded turn commits watermarks -> subsequent turn emits 0 duplicate sections.
+  attempt2.commit();
+  const attempt3 = prepareResumedTurnContextSections(deltaInput, state);
+  assert.equal(attempt3.sections.length, 0);
+
+  // Rewind / editAndResend / compaction calls reset() -> deltas re-emit cleanly.
+  sessions.reset('sess-retry');
+  const afterRewind = prepareResumedTurnContextSections(deltaInput, sessions.getOrCreate('sess-retry'));
+  assert.equal(afterRewind.sections.length, 5);
+});
+
+test('R3b CR P0-3: isNonOwnerRun is the exact logical complement of isOwnerPolicy for all principal combinations', () => {
+  const baseRun = {
+    id: 'run-owner-check',
+    request: { trigger: 'bot_message', executor: { kind: 'bot', id: 'b1' }, target: { sessionId: 's1' } },
+  } as unknown as Run;
+
+  const cases: PrincipalAclPolicy[] = [
+    { id: 'owner', preset: 'owner' } as PrincipalAclPolicy,
+    { id: 'member-1', preset: 'owner' } as PrincipalAclPolicy,
+    { id: 'owner', preset: 'family' } as PrincipalAclPolicy,
+    { id: 'member-2', preset: 'family' } as PrincipalAclPolicy,
+  ];
+
+  for (const policy of cases) {
+    assert.equal(
+      isNonOwnerRun(baseRun, policy),
+      !isOwnerPolicy(policy),
+      `Mismatch for id=${policy.id} preset=${policy.preset}`,
+    );
+  }
+});
+
+test('R3b CR P0-4: matchRelayControlRoute accepts full-length self-routing webhook tokens (>128 chars up to 328 chars)', () => {
+  const typicalLongToken = formatSelfRoutingWebhookToken(`host_${randomUUID()}`, 'a'.repeat(43));
+  assert.ok(typicalLongToken.length > 128);
+  assert.ok(parseSelfRoutingWebhookToken(typicalLongToken));
+  assert.deepEqual(matchRelayControlRoute(`/v1/wh/${typicalLongToken}`), {
+    kind: 'webhook_ingress',
+    endpointId: typicalLongToken,
+  });
+
+  const maxSpecToken = formatSelfRoutingWebhookToken('h'.repeat(128), 'A'.repeat(64));
+  assert.equal(maxSpecToken.length, 328);
+  assert.ok(parseSelfRoutingWebhookToken(maxSpecToken));
+  assert.deepEqual(matchRelayControlRoute(`/v1/wh/${maxSpecToken}`), {
+    kind: 'webhook_ingress',
+    endpointId: maxSpecToken,
+  });
+});
+
+test('R3b CR P1-1 & P1-2: static DOMAIN_TOOL_MODULE_REGISTRY singleton and RelayHub displaced-socket burst-bucket safety', () => {
+  const ids = DOMAIN_TOOL_MODULE_REGISTRY.listModules().map((m) => m.id);
+  assert.deepEqual(ids, ['proactive', 'automation_waits', 'automation_watchers', 'automation_webhooks', 'engineering']);
+
+  class FakeWs extends EventEmitter {
+    readyState = 1;
+    bufferedAmount = 0;
+    sent: string[] = [];
+    closed?: { code?: number; reason?: string };
+    send(data: string) {
+      this.sent.push(data);
+    }
+    close(code?: number, reason?: string) {
+      this.closed = { code, reason };
+      this.readyState = 3;
+      this.emit('close');
+    }
+  }
+
+  let nowMs = 10_000;
+  const fakeStore = {
+    getPeer: () => undefined,
+    listPeersForHost: () => [],
+    listByHost: () => [],
+    touch: () => {},
+  } as never;
+  const hub = new RelayHub(fakeStore, () => nowMs, {
+    idleTimeoutMs: 60_000,
+    maxConnections: 10,
+    maxBulkBufferedBytes: 1024 * 1024,
+    maxHardBufferedBytes: 2 * 1024 * 1024,
+    burstLimits: { windowMs: 5_000, maxBulkFramesPerWindow: 1, maxHardFramesPerWindow: 4 },
+  });
+
+  try {
+    const hostPeer = { peerId: 'host-1', hostId: 'host-1', role: 'host' as const, tokenHash: 'h1', createdAt: 1 };
+    const peer = { peerId: 'dev-1', hostId: 'host-1', role: 'device' as const, tokenHash: 'd1', createdAt: 1 };
+    const hostWs = new FakeWs();
+    const ws1 = new FakeWs();
+    const ws2 = new FakeWs();
+    hub.attach(hostWs as never, hostPeer);
+    hub.attach(ws1 as never, peer);
+    hub.attach(ws2 as never, peer);
+
+    // Send 1 bulk frame on ws2 (hits quota of 1), then fire stale close on displaced ws1.
+    const bulkFrame = JSON.stringify({
+      v: 1,
+      kind: 'forward',
+      msgId: 'm1',
+      to: 'host-1',
+      lane: 'bulk',
+      ciphertext: 'AA==',
+    });
+    ws2.emit('message', Buffer.from(bulkFrame));
+    ws1.emit('close');
+
+    // Second bulk frame on ws2 MUST still trigger CONGESTED (ws1 close must NOT have cleared ws2's burst bucket).
+    nowMs += 100;
+    const bulkFrame2 = JSON.stringify({
+      v: 1,
+      kind: 'forward',
+      msgId: 'm2',
+      to: 'host-1',
+      lane: 'bulk',
+      ciphertext: 'AA==',
+    });
+    ws2.emit('message', Buffer.from(bulkFrame2));
+    assert.ok(
+      ws2.sent.some((raw) => raw.includes('"CONGESTED"') && raw.includes('"m2"')),
+      'Displaced socket close must not reset active replacement burst bucket',
+    );
+  } finally {
+    hub.closeAll();
+  }
 });

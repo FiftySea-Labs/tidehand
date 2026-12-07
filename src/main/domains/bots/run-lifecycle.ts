@@ -7,11 +7,12 @@ import { assembleBotSystemContext, formatCapabilityTurnDelta } from '../../conte
 import { toPromptMemories, type MemorySnapshot } from '../../context/memory-helpers';
 import { appendSystemBlocks, promptBlock, renderSystemSegments } from '../../context/segments';
 import {
-  collectResumedTurnContextSections,
   createTurnContextSessionStore,
+  prepareResumedTurnContextSections,
   prependTurnContext,
   renderTurnContextBlock,
   type TurnContextSection,
+  type TurnContextSessionStore,
 } from '../../context/turn-context';
 import { resolveFrozenWorkspaceInstructions } from '../../context/workspace-instructions-snapshot';
 import { canAccessBotMemory, isOwnerPolicy, resolveRunPrincipalId, type RemoteAclStore } from '../../remote/acl';
@@ -75,6 +76,7 @@ export interface BotRunLifecycleDeps {
     urgent?: boolean;
   };
   getCapabilityProbes?: () => RunCapabilityProbes | undefined;
+  turnContextSessions?: TurnContextSessionStore;
 }
 
 export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
@@ -95,7 +97,15 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     onProactiveSettle,
     getCapabilityProbes,
   } = deps;
-  const turnContextSessions = createTurnContextSessionStore();
+  const turnContextSessions = deps.turnContextSessions ?? createTurnContextSessionStore();
+  const pendingTurnContextCommits = new Map<string, () => void>();
+  const stageTurnContextCommit = (runId: string, commit: () => void) => {
+    if (pendingTurnContextCommits.size >= 512) {
+      const oldest = pendingTurnContextCommits.keys().next().value;
+      if (oldest !== undefined) pendingTurnContextCommits.delete(oldest);
+    }
+    pendingTurnContextCommits.set(runId, commit);
+  };
 
   async function prepare(run: Run): Promise<PreparedRun> {
     let bot = getActiveBot(run.request.executor.id);
@@ -393,20 +403,20 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
               }),
             ]
           : undefined;
-      turnContextSections.push(
-        ...collectResumedTurnContextSections(
-          {
-            sameCompactionSegment,
-            memoryDeltaLines,
-            rosterChanged: workspaceRoster.fingerprint !== watermark.rosterFingerprint,
-            rosterText: workspaceRoster.text,
-            capabilityDeltaLine: formatCapabilityTurnDelta(capabilitySnapshot, watermark.capabilityFingerprint),
-            workspaceInstructionsDeltaLines: frozenWorkspaceDoc.deltaLines,
-            delegationLines,
-          },
-          turnContextSessions.getOrCreate(session.id),
-        ),
+      const preparedTurnContext = prepareResumedTurnContextSections(
+        {
+          sameCompactionSegment,
+          memoryDeltaLines,
+          rosterChanged: workspaceRoster.fingerprint !== watermark.rosterFingerprint,
+          rosterText: workspaceRoster.text,
+          capabilityDeltaLine: formatCapabilityTurnDelta(capabilitySnapshot, watermark.capabilityFingerprint),
+          workspaceInstructionsDeltaLines: frozenWorkspaceDoc.deltaLines,
+          delegationLines,
+        },
+        turnContextSessions.getOrCreate(session.id),
       );
+      turnContextSections.push(...preparedTurnContext.sections);
+      stageTurnContextCommit(run.id, preparedTurnContext.commit);
     }
     const unreadDigests =
       isOwnerInteractive1on1 && session.purpose === 'chat' && run.request.trigger === 'bot_message'
@@ -586,6 +596,8 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
 
   function settle(run: Run, prepared: PreparedRun | undefined) {
     clearEphemeralRunClientContext(run.id);
+    const commitTurnContext = pendingTurnContextCommits.get(run.id);
+    pendingTurnContextCommits.delete(run.id);
     const guardrailNotices = consumeRunGuardrailNotices(store, run.id);
     const hasGuardrailNotice = Boolean(guardrailNotices.unattendedBlocked || guardrailNotices.browserAuthRequired);
     const noUpdateStage = store.get<Item & { reason?: string; nextDigest?: string }>('flow_no_update_stage', run.id);
@@ -713,6 +725,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         ...(syncSnap && typeof syncSnap === 'object' ? { syncWatermark: syncSnap } : {}),
       });
       if (completed) {
+        commitTurnContext?.();
         const consumedDigestIds = prepared?.metadata?.consumedDigestIds;
         if (Array.isArray(consumedDigestIds) && consumedDigestIds.length > 0) {
           scheduleDigests.markScheduleDigestsConsumed(
