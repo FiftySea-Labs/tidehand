@@ -1133,29 +1133,33 @@ test('CR Remediation Regressions: ACL resolved/payload strip, batch dismiss pari
     };
 
     seedPending('web', 1);
-    const v2 = flows.handlers['flows.setAllowWebSearch']({ flowId: mutFlow.id, allowWebSearch: true }) as Flow;
+    const afterWebNoOp = flows.handlers['flows.setAllowWebSearch']({
+      flowId: mutFlow.id,
+      allowWebSearch: true,
+    }) as Flow;
+    assert.equal(afterWebNoOp.version, 1, 'deprecated flows.setAllowWebSearch must be an idempotent no-op');
     assert.equal(
       store.get<FlowOptimizationSuggestion>(FLOW_OPTIMIZATION_SUGGESTIONS_TABLE, 'fsug_tog_web')?.status,
-      'superseded',
+      'pending',
     );
 
-    seedPending('shell', v2.version);
-    const v3 = flows.handlers['flows.setAllowShell']({ flowId: mutFlow.id, allowShell: true }) as Flow;
+    seedPending('shell', afterWebNoOp.version);
+    const v2 = flows.handlers['flows.setAllowShell']({ flowId: mutFlow.id, allowShell: true }) as Flow;
     assert.equal(
       store.get<FlowOptimizationSuggestion>(FLOW_OPTIMIZATION_SUGGESTIONS_TABLE, 'fsug_tog_shell')?.status,
       'superseded',
     );
 
-    seedPending('pause', v3.version);
-    const v4 = flows.handlers['flows.setPaused']({ flowId: mutFlow.id, paused: true }) as Flow;
+    seedPending('pause', v2.version);
+    const v3 = flows.handlers['flows.setPaused']({ flowId: mutFlow.id, paused: true }) as Flow;
     assert.equal(
       store.get<FlowOptimizationSuggestion>(FLOW_OPTIMIZATION_SUGGESTIONS_TABLE, 'fsug_tog_pause')?.status,
       'superseded',
     );
 
-    seedPending('skills', v4.version);
-    const v5Ver = flows.saveSkillRefs(mutFlow.id, [{ skillId: 'sk-1', required: false }]);
-    assert.equal(v5Ver, 5);
+    seedPending('skills', v3.version);
+    const v4Ver = flows.saveSkillRefs(mutFlow.id, [{ skillId: 'sk-1', required: false }]);
+    assert.equal(v4Ver, 4);
     assert.equal(
       store.get<FlowOptimizationSuggestion>(FLOW_OPTIMIZATION_SUGGESTIONS_TABLE, 'fsug_tog_skills')?.status,
       'superseded',

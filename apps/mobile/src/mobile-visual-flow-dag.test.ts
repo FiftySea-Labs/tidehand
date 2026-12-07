@@ -9,6 +9,12 @@ import {
 } from '@tidehand/remote-protocol';
 import { createBotChatController } from './features/bots/botChatStore';
 import {
+  formatFlowCompactTokensLabel,
+  formatFlowRunStatusLabel,
+  isCancelledRunStatus,
+  resolveFlowRunDisplayError,
+} from './features/flows/flowRunDetailHelpers';
+import {
   buildVerticalPipelineItems,
   changeEditableFlowFieldType,
   createFlowController,
@@ -318,4 +324,63 @@ test('buildVerticalPipelineItems un-indents Diamond Join nodes and reads loop ma
   assert.equal(reviseItem.loops.length, 1);
   assert.equal(reviseItem.loops[0]?.targetStepId, 'draft');
   assert.equal(reviseItem.loops[0]?.maxIterations, 4);
+});
+
+test('FlowStepExecutionState supports cancelled status and per-step usage telemetry cleanly', () => {
+  let listener:
+    | ((ev: { topic: string; seq: number; type: string; payload: Record<string, unknown> }) => void)
+    | undefined;
+  const fakeClient = {
+    invoke: async <T>() => [] as unknown as T,
+    subscribe: async () => ({ topics: [] }),
+    onTopicEvent(cb: (ev: { topic: string; seq: number; type: string; payload: Record<string, unknown> }) => void) {
+      listener = cb;
+      return () => {
+        listener = undefined;
+      };
+    },
+  } as unknown as RemoteRpcClient;
+
+  const chat = createBotChatController(fakeClient);
+  listener?.({
+    topic: 'run:run-dag-cancelled',
+    seq: 2,
+    type: 'run.dagSteps',
+    payload: {
+      stepResults: {
+        step_1: {
+          status: 'succeeded',
+          required: true,
+          usage: { inputTokens: 200, outputTokens: 50, totalTokens: 250 },
+          modelCalls: 1,
+        },
+        step_2: {
+          status: 'cancelled',
+          required: true,
+        },
+        step_3: {
+          status: 'skipped',
+          required: true,
+        },
+      },
+    },
+  });
+  const live = chat.getActiveRun('run-dag-cancelled');
+  assert.equal(live?.stepResults?.step_1?.usage?.totalTokens, 250);
+  assert.equal(live?.stepResults?.step_2?.status, 'cancelled');
+  assert.equal(live?.stepResults?.step_2?.error, undefined);
+  assert.equal(live?.stepResults?.step_3?.status, 'skipped');
+
+  assert.equal(isCancelledRunStatus('cancelled'), true);
+  assert.equal(formatFlowRunStatusLabel('cancelled', 'en'), 'Cancelled');
+  assert.equal(formatFlowRunStatusLabel('cancelled', 'zh-CN'), '已取消');
+  assert.equal(formatFlowRunStatusLabel('skipped', 'en'), 'Skipped');
+  assert.equal(formatFlowRunStatusLabel('skipped', 'zh-CN'), '已跳过');
+  assert.equal(formatFlowRunStatusLabel('cached', 'en'), 'Cached');
+  assert.equal(formatFlowRunStatusLabel('cached', 'zh-CN'), '已缓存');
+  assert.equal(resolveFlowRunDisplayError('cancelled', 'EXECUTION_CANCELLED'), undefined);
+  assert.equal(resolveFlowRunDisplayError('cancelled', 'RUN_CANCELLED'), undefined);
+  assert.equal(resolveFlowRunDisplayError('failed', 'FLOW_STEP_FAILED'), 'FLOW_STEP_FAILED');
+  assert.equal(formatFlowCompactTokensLabel(0), '');
+  assert.equal(formatFlowCompactTokensLabel(1250), '1.3K tok');
 });

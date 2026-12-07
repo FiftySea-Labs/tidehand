@@ -63,7 +63,6 @@ export function FlowEditorModal(props: {
   const [outputMode, setOutputMode] = useState<MobileFlowOutputMode>('markdown');
   const [outputSpec, setOutputSpec] = useState('');
   const [completion, setCompletion] = useState('');
-  const [allowWebSearch, setAllowWebSearch] = useState(false);
   const [silentWhenNoUpdate, setSilentWhenNoUpdate] = useState(false);
   const [seededSteps, setSeededSteps] = useState<MobileFlowStepSummary[] | null>(null);
   const [fields, setFields] = useState<EditableFlowField[]>([]);
@@ -86,7 +85,6 @@ export function FlowEditorModal(props: {
       setOutputSpec(props.flow.output ?? '');
       // Hydrate existing Flow settings faithfully so saving basics never clobbers host configuration.
       setCompletion(props.flow.completion ?? '');
-      setAllowWebSearch(props.flow.allowWebSearch === true);
       setSilentWhenNoUpdate(props.flow.silentWhenNoUpdate === true);
       setSeededSteps(props.flow.steps ?? null);
       setFields(hydrateEditableFlowFields(props.flow.inputFields));
@@ -97,7 +95,6 @@ export function FlowEditorModal(props: {
       setOutputMode('markdown');
       setOutputSpec('');
       setCompletion('');
-      setAllowWebSearch(false);
       setSilentWhenNoUpdate(false);
       setSeededSteps(null);
       setFields([]);
@@ -164,7 +161,6 @@ export function FlowEditorModal(props: {
         output: outputSpec.trim() || tMobile(props.language, 'mobile.flows.returnStructuredSummary'),
         completion: completion.trim() || tMobile(props.language, 'mobile.flows.completeAllStepsCleanly'),
         outputMode,
-        allowWebSearch,
         silentWhenNoUpdate,
         avatar,
       };
@@ -496,17 +492,6 @@ export function FlowEditorModal(props: {
                 color: theme.colors.text,
               },
             ]}
-          />
-        </View>
-
-        <View style={styles.rowBetween}>
-          <Text style={{ color: theme.colors.text, fontSize: 14, flex: 1 }}>
-            {tMobile(props.language, 'mobile.bots.allowWebSearch')}
-          </Text>
-          <Switch
-            value={allowWebSearch}
-            onValueChange={setAllowWebSearch}
-            trackColor={{ false: theme.colors.quiet, true: theme.colors.action }}
           />
         </View>
 

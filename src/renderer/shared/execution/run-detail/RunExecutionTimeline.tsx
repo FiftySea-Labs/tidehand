@@ -1,3 +1,4 @@
+import { formatCompactTokens } from '@tidehand/i18n';
 import type { DesktopTranslate } from '@tidehand/i18n/desktop';
 import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import type { FlowStepExecutionState, FlowStepKindShared } from '../../../../shared/flow-graph';
@@ -378,8 +379,13 @@ export function RunExecutionTimeline(props: {
                             return 'pending';
                           };
                           const isStepFailed = () => state() === 'failed';
+                          const isStepCancelled = () => state() === 'cancelled';
                           const isStepRunning = () => state() === 'running' || state() === 'waiting_approval';
                           const isStepSkipped = () => state() === 'skipped' || state() === 'pending';
+                          const stepTokens = () => {
+                            const total = outcome()?.usage?.totalTokens;
+                            return typeof total === 'number' && total > 0 ? total : undefined;
+                          };
                           const expanded = () => Boolean(expandedKeys()[anchorKey()]);
                           const stepTitle = () => item().title?.trim() || item().instruction.trim();
                           const stepDur = () =>
@@ -405,7 +411,7 @@ export function RunExecutionTimeline(props: {
                                 {
                                   'is-failed': isStepFailed(),
                                   'is-running': isStepRunning(),
-                                  'is-muted': isStepSkipped(),
+                                  'is-muted': isStepSkipped() || isStepCancelled(),
                                   'is-focused': props.focusAnchor?.key === anchorKey(),
                                 },
                               ]}
@@ -445,6 +451,9 @@ export function RunExecutionTimeline(props: {
                                   <Show when={outcome()?.cached || state() === 'cached'}>
                                     <span class="run-step-badge">{t('desktop.execution.cached')}</span>
                                   </Show>
+                                  <Show when={isStepCancelled()}>
+                                    <span class="run-step-badge">{t('domain.status.cancelled')}</span>
+                                  </Show>
                                   <Show when={typeof outcome()?.iteration === 'number' && outcome()!.iteration! > 1}>
                                     <span class="run-step-badge">
                                       {t('desktop.operations.iterationRound', { count: outcome()!.iteration! })}
@@ -455,6 +464,18 @@ export function RunExecutionTimeline(props: {
                                   </Show>
                                 </span>
                                 <span class="run-step-head-right">
+                                  <Show when={stepTokens()}>
+                                    {(tok) => (
+                                      <span class="run-step-dur">
+                                        {formatCompactTokens(tok(), {
+                                          thousandDecimals: 'adaptive',
+                                          millionDecimals: 'adaptive',
+                                          zeroFallback: '0',
+                                        })}{' '}
+                                        tok
+                                      </span>
+                                    )}
+                                  </Show>
                                   <Show
                                     when={stepDur()}
                                     fallback={

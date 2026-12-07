@@ -1,3 +1,4 @@
+import { formatCompactTokens } from '@tidehand/i18n';
 import { createEffect, createMemo, createSignal, onCleanup, Show } from 'solid-js';
 import {
   FLOW_DEFAULT_LOOP_ITERATIONS,
@@ -404,9 +405,12 @@ export function FlowNodeInspector(props: {
           <section class="detail-section">
             <h3>{t('desktop.flows.latestRunOutput')}</h3>
             <p class="muted">
-              {st().status}
+              {st().status === 'cancelled' ? t('domain.status.cancelled') : st().status}
               {st().cached ? ` · ${t('desktop.flows.cached2')}` : ''}
               {st().durationMs !== undefined ? ` · ${st().durationMs}ms` : ''}
+              {st().usage?.totalTokens && st().usage!.totalTokens! > 0
+                ? ` · ${formatCompactTokens(st().usage!.totalTokens!, { thousandDecimals: 'adaptive', millionDecimals: 'adaptive', zeroFallback: '0' })} tok`
+                : ''}
               {st().iteration && st().iteration! > 1 ? ` · ×${st().iteration}` : ''}
             </p>
             <Show when={st().typedAnswer}>

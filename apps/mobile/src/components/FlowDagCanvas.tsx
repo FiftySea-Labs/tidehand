@@ -117,6 +117,8 @@ function statusMeta(
       return { label: `${tMobile(lang, 'common.action.done')}${iter}`, tone: 'success' };
     case 'failed':
       return { label: tMobile(lang, 'domain.status.failed'), tone: 'danger' };
+    case 'cancelled':
+      return { label: tMobile(lang, 'domain.status.cancelled'), tone: 'neutral' };
     case 'skipped':
       return { label: tMobile(lang, 'domain.status.skipped'), tone: 'neutral' };
     default:
