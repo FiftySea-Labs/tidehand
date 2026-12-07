@@ -198,6 +198,9 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       if (midTurnCompactCalls >= MAX_PI_COMPACT_REQUESTS) {
         throw new HostError('MODEL_DUPLICATE_DISPATCH', { reason: 'mid_turn_compaction_budget_exceeded' });
       }
+      if (actionPath !== 'chat/completions' && actionPath !== 'responses' && actionPath !== 'v1/messages') {
+        throw new HostError('MODEL_PROTOCOL_UNSUPPORTED');
+      }
       midTurnCompactCalls += 1;
       const forwardResult = await forwardPiCompactUpstream({
         connection: input.connection,

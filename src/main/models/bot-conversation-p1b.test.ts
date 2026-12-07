@@ -669,9 +669,10 @@ rl.on('line', async (line) => {
     const nativeState = JSON.parse(readFileSync(logPath, 'utf8'));
     assert.ok(nativeState.argv.includes('features.shell_tool=true'));
     assert.equal(nativeState.threadStart.cwd, ws);
-    assert.equal(nativeState.threadStart.sandbox, 'workspace-write');
+    assert.equal(nativeState.threadStart.permissions, 'tidehand-workspace');
+    assert.equal(nativeState.threadStart.sandbox, undefined);
     assert.equal(nativeState.threadStart.approvalPolicy, 'on-request');
-    assert.equal(nativeState.threadStart.sandboxPolicy.networkAccess, false);
+    assert.equal(nativeState.threadStart.config['permissions.tidehand-workspace'].network.enabled, false);
     assert.equal(nativeState.turnStart.approvalPolicy, 'on-request');
     assert.equal(nativeState.approvals.wsFile.decision, 'accept');
     assert.equal(nativeState.approvals.envFile.decision, 'decline');
