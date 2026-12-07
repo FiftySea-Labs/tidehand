@@ -139,11 +139,11 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
               const normalizedToolName = requestedTool.trim().toLowerCase();
               const isExplicitReadOnlyKind =
                 kind === 'read' || kind === 'search' || kind === 'fetch' || kind === 'think';
-              const isPureWebSearch =
-                options.executionProfile.allowNativeWeb === true &&
+              const isAllowedWebSearch =
+                options.executionProfile.allowNativeWeb !== false &&
                 (normalizedToolName === 'web_search' || normalizedToolName === 'websearch') &&
-                extractedPaths.length === 0;
-              if (isPureWebSearch) {
+                isExplicitReadOnlyKind;
+              if (isAllowedWebSearch) {
                 return selectAllowOption(params);
               }
               const isShell =
