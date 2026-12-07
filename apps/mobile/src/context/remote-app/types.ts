@@ -213,6 +213,7 @@ export interface RemoteAppContextValue {
     sessionId?: string,
     options?: { loadOlder?: boolean },
   ) => Promise<string | undefined>;
+  listBotConversations: (botId: string) => Promise<MobileConversationItem[]>;
   createBotConversation: (botId: string, title?: string) => Promise<MobileConversationItem | undefined>;
   renameBotConversation: (botId: string, sessionId: string, title: string) => Promise<void>;
   archiveBotConversation: (botId: string, sessionId: string) => Promise<void>;

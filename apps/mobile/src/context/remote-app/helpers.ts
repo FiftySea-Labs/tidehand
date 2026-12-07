@@ -1,6 +1,7 @@
 import type { AppStateStatus } from 'react-native';
 import type { MobileAppState, MobileNetworkKind } from '@tidehand/remote-protocol';
-import type { MobileChatMessage } from '../../features/bots/botChatStore';
+import type { MobileChatMessage, MobileConversationItem } from '../../features/bots/botChatStore';
+import type { MobileGroupSession } from '../../features/groups/groupChatStore';
 import type { HostPoolProfile } from '../../features/hosts/hostPool';
 import type { PairedHostCredential } from '../../transport/secureStore';
 
@@ -62,4 +63,40 @@ export function credToProfile(cred: PairedHostCredential, order: number): HostPo
     lanHint: cred.lanHint,
     order,
   };
+}
+
+export function areBotConversationsEqual(
+  existing: readonly MobileConversationItem[] | undefined,
+  incoming: readonly MobileConversationItem[],
+): boolean {
+  return Boolean(
+    existing &&
+      existing.length === incoming.length &&
+      existing.every(
+        (row, idx) =>
+          row.id === incoming[idx]?.id &&
+          row.botId === incoming[idx]?.botId &&
+          row.title === incoming[idx]?.title &&
+          row.updatedAt === incoming[idx]?.updatedAt &&
+          row.version === incoming[idx]?.version &&
+          row.archived === incoming[idx]?.archived,
+      ),
+  );
+}
+
+export function areGroupSessionsEqual(
+  existing: readonly MobileGroupSession[] | undefined,
+  incoming: readonly MobileGroupSession[],
+): boolean {
+  return Boolean(
+    existing &&
+      existing.length === incoming.length &&
+      existing.every(
+        (row, idx) =>
+          row.id === incoming[idx]?.id &&
+          row.groupChatId === incoming[idx]?.groupChatId &&
+          row.title === incoming[idx]?.title &&
+          row.updatedAt === incoming[idx]?.updatedAt,
+      ),
+  );
 }

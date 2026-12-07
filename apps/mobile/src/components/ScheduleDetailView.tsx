@@ -59,6 +59,7 @@ export const ScheduleDetailView = React.memo(function ScheduleDetailView(props: 
   allowTrial: boolean;
   allowEdit: boolean;
   onLoadOccurrences: (scheduleId: string, limit?: number) => Promise<MobileScheduleOccurrence[]>;
+  onLoadBotSessions?: (botId: string) => Promise<unknown>;
   onToggle: (rule: MobileScheduleSummary) => Promise<void>;
   onTrialRun: (rule: MobileScheduleSummary) => Promise<{ runId?: string; sessionId?: string } | undefined>;
   onEdit: (rule: MobileScheduleSummary) => void;
@@ -75,6 +76,7 @@ export const ScheduleDetailView = React.memo(function ScheduleDetailView(props: 
     allowTrial,
     allowEdit,
     onLoadOccurrences,
+    onLoadBotSessions,
     onToggle,
     onTrialRun,
     onEdit,
@@ -119,14 +121,27 @@ export const ScheduleDetailView = React.memo(function ScheduleDetailView(props: 
     };
   }, [loadHistory, rule.id]);
 
+  // Hydrate the bound BOT's sessions on demand so conversation titles and dedicated
+  // background sessions resolve accurately even on cold launch before visiting chat.
+  useEffect(() => {
+    if (target.mode !== 'bot' || !target.targetId || target.missing || !onLoadBotSessions) return;
+    void onLoadBotSessions(target.targetId).catch(() => {});
+  }, [onLoadBotSessions, rule.id, target.missing, target.mode, target.targetId]);
+
   const handleRefresh = useCallback(async () => {
     setRefreshing(true);
     try {
-      await Promise.all([onRefreshWorkspace?.(), loadHistory(true)]);
+      await Promise.all([
+        onRefreshWorkspace?.(),
+        loadHistory(true),
+        target.mode === 'bot' && target.targetId && !target.missing && onLoadBotSessions
+          ? onLoadBotSessions(target.targetId).catch(() => {})
+          : Promise.resolve(),
+      ]);
     } finally {
       setRefreshing(false);
     }
-  }, [loadHistory, onRefreshWorkspace]);
+  }, [loadHistory, onLoadBotSessions, onRefreshWorkspace, target.missing, target.mode, target.targetId]);
 
   const targetHref = useMemo(() => buildScheduleTargetHref(target), [target]);
   const humanLabel = useMemo(() => formatRemoteScheduleHuman(rule, language), [language, rule]);
@@ -468,6 +483,33 @@ export const ScheduleDetailView = React.memo(function ScheduleDetailView(props: 
                 {tMobile(language, 'mobile.flows.scheduleTimezone')}
               </Text>
               <Text style={{ color: theme.colors.textSecondary, fontSize: 13 }}>{rule.timeZone}</Text>
+            </View>
+          ) : null}
+
+          {target.mode === 'bot' ? (
+            <View
+              testID="scheduleDetail.resultDeliveryRow"
+              style={[styles.kvRow, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border }]}
+            >
+              <Text style={{ color: theme.colors.muted, fontSize: 13 }}>
+                {tMobile(language, 'mobile.flows.resultDelivery')}
+              </Text>
+              <Text
+                style={{
+                  color: theme.colors.text,
+                  fontSize: 13.5,
+                  fontWeight: '500',
+                  flexShrink: 1,
+                  textAlign: 'right',
+                }}
+                numberOfLines={1}
+              >
+                {target.deliveryMode === 'conversation'
+                  ? target.sessionTitle
+                    ? `${tMobile(language, 'mobile.flows.conversation')} · ${target.sessionTitle}`
+                    : tMobile(language, 'mobile.flows.conversation')
+                  : tMobile(language, 'mobile.flows.scheduleDeliveryDedicatedSession')}
+              </Text>
             </View>
           ) : null}
 

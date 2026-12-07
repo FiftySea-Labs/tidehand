@@ -39,6 +39,7 @@ export default function ScheduleDetailScreen() {
 
   const {
     refreshWorkspace,
+    listBotConversations,
     toggleSchedule,
     triggerScheduleNow,
     listScheduleOccurrences,
@@ -180,6 +181,7 @@ export default function ScheduleDetailScreen() {
             allowTrial={allowTrialSchedules}
             allowEdit={allowEditSchedules}
             onLoadOccurrences={listScheduleOccurrences}
+            onLoadBotSessions={listBotConversations}
             onToggle={toggleSchedule}
             onTrialRun={(item) => triggerScheduleNow(item.id, item.version)}
             onEdit={setEditingRule}
@@ -203,6 +205,7 @@ export default function ScheduleDetailScreen() {
         bots={activeBots}
         flows={activeFlows}
         sessions={editorSessions}
+        onLoadBotSessions={listBotConversations}
         onPreview={previewSchedule}
         onSave={saveSchedule}
         onDelete={async (id, expectedVersion) => {

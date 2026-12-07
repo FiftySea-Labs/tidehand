@@ -75,7 +75,14 @@ import {
   getSharedMobilePrefsStorage,
 } from '../transport/persistentStorage';
 import type { PairedHostCredential } from '../transport/secureStore';
-import { isActiveStatus, LANGUAGE_STORAGE_KEY, mergeOlderMessages, toCacheableMessages } from './remote-app/helpers';
+import {
+  areBotConversationsEqual,
+  areGroupSessionsEqual,
+  isActiveStatus,
+  LANGUAGE_STORAGE_KEY,
+  mergeOlderMessages,
+  toCacheableMessages,
+} from './remote-app/helpers';
 import type {
   CrossHostAttentionItem,
   HostSummarySnapshot,
@@ -299,46 +306,16 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
 
   /** Preserves untouched BOT conversation lists so identical reloads never trigger re-renders. */
   const setProjectedBotConversations = useCallback((botId: string, incoming: MobileConversationItem[]) => {
-    setConversationsByBot((prev) => {
-      const existing = prev[botId];
-      if (
-        existing &&
-        existing.length === incoming.length &&
-        existing.every(
-          (row, idx) =>
-            row.id === incoming[idx]?.id &&
-            row.botId === incoming[idx]?.botId &&
-            row.title === incoming[idx]?.title &&
-            row.updatedAt === incoming[idx]?.updatedAt &&
-            row.version === incoming[idx]?.version &&
-            row.archived === incoming[idx]?.archived,
-        )
-      ) {
-        return prev;
-      }
-      return { ...prev, [botId]: incoming };
-    });
+    setConversationsByBot((prev) =>
+      areBotConversationsEqual(prev[botId], incoming) ? prev : { ...prev, [botId]: incoming },
+    );
   }, []);
 
   /** Preserves untouched group session lists so identical reloads never trigger re-renders. */
   const setProjectedGroupSessions = useCallback((groupChatId: string, incoming: MobileGroupSession[]) => {
-    setGroupSessionsByChat((prev) => {
-      const existing = prev[groupChatId];
-      if (
-        existing &&
-        existing.length === incoming.length &&
-        existing.every(
-          (row, idx) =>
-            row.id === incoming[idx]?.id &&
-            row.groupChatId === incoming[idx]?.groupChatId &&
-            row.title === incoming[idx]?.title &&
-            row.updatedAt === incoming[idx]?.updatedAt,
-        )
-      ) {
-        return prev;
-      }
-      return { ...prev, [groupChatId]: incoming };
-    });
+    setGroupSessionsByChat((prev) =>
+      areGroupSessionsEqual(prev[groupChatId], incoming) ? prev : { ...prev, [groupChatId]: incoming },
+    );
   }, []);
 
   /** Preserves untouched group message row object references via O(1) projection. */
@@ -1122,11 +1099,16 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
   const botConversationActions = useBotConversationActions({
     getActiveRpc,
     chatCtrlRef,
+    activeHostRef,
     botsRef,
     conversationsByBotRef,
+    convListSeqByBotRef,
     nextBeforeSeqRef,
     registerRunTarget,
     removeQueuedRun,
+    runPageCacheWrite,
+    workspaceCache,
+    setProjectedBotConversations,
     setProjectedSessionMessages,
     setBots,
     setConversationsByBot,

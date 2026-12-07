@@ -63,6 +63,7 @@ import { tMobile, translateMobile } from '../../../src/i18n';
 import {
   isRunStatusActive,
   useAttentionStore,
+  useChatStore,
   useFlowLiveRun,
   useFlowStore,
   useHostSessionStore,
@@ -92,12 +93,14 @@ export default function FlowDetailScreen() {
   const bots = useRosterStore((s) => s.bots);
   const flows = useFlowStore((s) => s.flows);
   const schedules = useFlowStore((s) => s.schedules);
+  const sessionsByBot = useChatStore((s) => s.conversationsByBot);
   const liveRun = useFlowLiveRun(flowId);
   const attentions = useAttentionStore((s) => s.attentions);
   const {
     getFlowDetail,
     getFlowVersion,
     listFlowTemplates,
+    listBotConversations,
     saveFlow,
     archiveFlow,
     deleteFlow,
@@ -130,6 +133,14 @@ export default function FlowDetailScreen() {
     handoffFlowOptimizationToBot,
     rollbackFlowVersion,
   } = useRemoteActions();
+
+  const editorSessions = useMemo(() => {
+    const out = [];
+    for (const list of Object.values(sessionsByBot)) {
+      if (Array.isArray(list)) out.push(...list);
+    }
+    return out;
+  }, [sessionsByBot]);
 
   const cachedFlow = flows.find((t) => t.id === flowId);
   const [flow, setFlow] = useState<MobileFlowSummary | null>(cachedFlow ?? null);
@@ -1032,6 +1043,8 @@ export default function FlowDetailScreen() {
         rule={editingSchedule}
         bots={bots}
         flows={activeFlows}
+        sessions={editorSessions}
+        onLoadBotSessions={listBotConversations}
         defaultTarget={flowId ? { mode: 'flow', targetId: flowId } : undefined}
         onPreview={previewSchedule}
         onSave={saveSchedule}

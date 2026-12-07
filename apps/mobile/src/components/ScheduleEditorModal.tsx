@@ -1,8 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { formatRemoteScheduleHuman } from '@tidehand/remote-protocol';
 import type { MobileBotSummary, MobileConversationItem } from '../features/bots/botChatStore';
 import type { MobileFlowSummary, MobileScheduleSummary } from '../features/flows/flowStore';
+import {
+  buildVisibleDeliverySessions,
+  filterActiveBotChatSessions,
+  isScheduleDeliverySubmittable,
+  mergeBotConversations,
+  resolveAutoSelectedSessionId,
+  resolveSavedScheduleSessionId,
+  shouldPreserveExistingBoundSession,
+} from '../features/schedules/scheduleDelivery';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { MOBILE_OVERLAY_COLORS } from '../theme/tokens';
@@ -43,6 +52,7 @@ export function ScheduleEditorModal(props: {
   bots: readonly MobileBotSummary[];
   flows: readonly MobileFlowSummary[];
   sessions?: readonly MobileConversationItem[];
+  onLoadBotSessions?: (botId: string) => Promise<MobileConversationItem[]>;
   defaultSessionId?: string;
   defaultTarget?: { mode: 'bot' | 'flow'; targetId: string };
   onPreview: (timing: Record<string, unknown>) => Promise<{ nextAt?: number; next: number[] }>;
@@ -71,11 +81,23 @@ export function ScheduleEditorModal(props: {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [busy, setBusy] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
+  const [fetchedSessionsByBot, setFetchedSessionsByBot] = useState<Record<string, MobileConversationItem[]>>({});
+  const [loadingSessionsBotId, setLoadingSessionsBotId] = useState<string | null>(null);
+  const [sessionsErrorByBot, setSessionsErrorByBot] = useState<Record<string, string>>({});
+  const [sessionRetryNonce, setSessionRetryNonce] = useState(0);
   const initializedKeyRef = useRef<string | null>(null);
+  const loadedBotsRef = useRef<Set<string>>(new Set());
+  const sessionLoadSeqRef = useRef(0);
+  const { onLoadBotSessions } = props;
 
   useEffect(() => {
     if (!props.visible) {
       initializedKeyRef.current = null;
+      loadedBotsRef.current.clear();
+      sessionLoadSeqRef.current += 1;
+      setFetchedSessionsByBot({});
+      setLoadingSessionsBotId(null);
+      setSessionsErrorByBot({});
       return;
     }
     const initKey = props.rule
@@ -192,10 +214,98 @@ export function ScheduleEditorModal(props: {
     }
   }
 
+  const allTargetSessions = useMemo(
+    () => mergeBotConversations(props.sessions, fetchedSessionsByBot[targetId], targetId),
+    [fetchedSessionsByBot, props.sessions, targetId],
+  );
+  const activeChatSessions = useMemo(
+    () => filterActiveBotChatSessions(allTargetSessions, targetId),
+    [allTargetSessions, targetId],
+  );
+  const isLoadingTargetSessions = loadingSessionsBotId === targetId;
+  const targetSessionsError = targetId ? sessionsErrorByBot[targetId] : undefined;
+
+  useEffect(() => {
+    if (!props.visible || mode !== 'bot' || !targetId || !onLoadBotSessions) {
+      setLoadingSessionsBotId(null);
+      return;
+    }
+    if (loadedBotsRef.current.has(targetId)) {
+      setLoadingSessionsBotId((prev) => (prev === targetId ? null : prev));
+      return;
+    }
+
+    let cancelled = false;
+    const seq = ++sessionLoadSeqRef.current;
+    const botId = targetId;
+    setLoadingSessionsBotId(botId);
+    setSessionsErrorByBot((prev) => {
+      if (!(botId in prev)) return prev;
+      const next = { ...prev };
+      delete next[botId];
+      return next;
+    });
+
+    void onLoadBotSessions(botId)
+      .then((list) => {
+        if (cancelled) return;
+        const normalized = Array.isArray(list) ? list : [];
+        loadedBotsRef.current.add(botId);
+        setFetchedSessionsByBot((prev) => ({ ...prev, [botId]: normalized }));
+        if (sessionLoadSeqRef.current === seq) {
+          setLoadingSessionsBotId(null);
+        }
+      })
+      .catch((err) => {
+        if (cancelled || sessionLoadSeqRef.current !== seq) return;
+        setLoadingSessionsBotId(null);
+        setSessionsErrorByBot((prev) => ({
+          ...prev,
+          [botId]: formatRemoteErrorMessage(err, props.language),
+        }));
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [mode, onLoadBotSessions, props.language, props.visible, sessionRetryNonce, targetId]);
+
+  useEffect(() => {
+    if (!props.visible || mode !== 'bot' || deliveryMode !== 'conversation') return;
+    if (sessionId.trim()) return;
+    const autoSelected = resolveAutoSelectedSessionId(activeChatSessions, sessionId, props.defaultSessionId);
+    if (autoSelected) {
+      setSessionId(autoSelected);
+    }
+  }, [activeChatSessions, deliveryMode, mode, props.defaultSessionId, props.visible, sessionId]);
+
+  const visibleDeliveryOptions = useMemo(
+    () =>
+      buildVisibleDeliverySessions({
+        activeChatSessions,
+        allTargetSessions,
+        selectedSessionId: sessionId,
+        isLoading: isLoadingTargetSessions,
+        hasError: Boolean(targetSessionsError),
+      }),
+    [activeChatSessions, allTargetSessions, isLoadingTargetSessions, sessionId, targetSessionsError],
+  );
+
+  const deliverySubmittable = isScheduleDeliverySubmittable({
+    mode,
+    deliveryMode,
+    sessionId,
+    targetId,
+    activeChatSessions,
+    isEdit,
+    existingRule: props.rule,
+  });
+
   const canSubmit =
     name.trim().length > 0 &&
     targetId.trim().length > 0 &&
     (mode === 'flow' || instruction.trim().length > 0 || isEdit) &&
+    deliverySubmittable &&
     !busy;
 
   async function handleSave() {
@@ -203,18 +313,15 @@ export function ScheduleEditorModal(props: {
     setBusy(true);
     setErrorText(null);
     try {
-      const existingRuleSessionId = (props.rule as { sessionId?: string } | null | undefined)?.sessionId;
-      const keepExistingSession =
-        isEdit &&
-        Boolean(existingRuleSessionId) &&
-        sessionId === existingRuleSessionId &&
-        targetId === props.rule?.targetId;
-      const validSessionId =
-        mode === 'bot' &&
-        deliveryMode === 'conversation' &&
-        (targetChatSessions.some((s) => s.id === sessionId) || keepExistingSession)
-          ? sessionId
-          : undefined;
+      const validSessionId = resolveSavedScheduleSessionId({
+        mode,
+        deliveryMode,
+        sessionId,
+        targetId,
+        activeChatSessions,
+        isEdit,
+        existingRule: props.rule,
+      });
       const payload: Record<string, unknown> = {
         ...(props.rule ? { id: props.rule.id, expectedVersion: props.rule.version } : {}),
         name: name.trim(),
@@ -258,11 +365,6 @@ export function ScheduleEditorModal(props: {
   }
 
   const targets = mode === 'flow' ? props.flows : props.bots;
-  const targetChatSessions = useMemo(
-    () =>
-      (props.sessions ?? []).filter((s) => s.botId === targetId && !s.archived && (!s.purpose || s.purpose === 'chat')),
-    [props.sessions, targetId],
-  );
 
   function selectModeAndTarget(nextMode: 'bot' | 'flow', nextTargetId: string) {
     setMode(nextMode);
@@ -272,18 +374,14 @@ export function ScheduleEditorModal(props: {
       setSessionId('');
       return;
     }
-    const matching = (props.sessions ?? []).filter(
-      (s) => s.botId === nextTargetId && !s.archived && (!s.purpose || s.purpose === 'chat'),
-    );
-    if (matching.length === 0) {
-      setDeliveryMode('background');
+    const nextAll = mergeBotConversations(props.sessions, fetchedSessionsByBot[nextTargetId], nextTargetId);
+    const nextActive = filterActiveBotChatSessions(nextAll, nextTargetId);
+    if (deliveryMode === 'conversation') {
+      if (!nextActive.some((s) => s.id === sessionId)) {
+        setSessionId(resolveAutoSelectedSessionId(nextActive, '', props.defaultSessionId));
+      }
+    } else if (sessionId && !nextActive.some((s) => s.id === sessionId)) {
       setSessionId('');
-    } else if (!matching.some((s) => s.id === sessionId)) {
-      const nextDefault =
-        props.defaultSessionId && matching.some((s) => s.id === props.defaultSessionId)
-          ? props.defaultSessionId
-          : matching[0]!.id;
-      setSessionId(deliveryMode === 'conversation' ? nextDefault : '');
     }
   }
 
@@ -463,8 +561,8 @@ export function ScheduleEditorModal(props: {
 
         {mode === 'bot' ? (
           <View style={{ gap: 10 }}>
-            {targetChatSessions.length > 0 ? (
-              <View style={{ gap: 8 }}>
+            {targetId ? (
+              <View style={{ gap: 8 }} testID="scheduleEditor.resultDeliverySection">
                 <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
                   {tMobile(props.language, 'mobile.flows.resultDelivery')}
                 </Text>
@@ -479,14 +577,20 @@ export function ScheduleEditorModal(props: {
                     return (
                       <Pressable
                         key={dm}
+                        testID={`scheduleEditor.delivery.${dm}`}
                         onPress={() => {
                           setDeliveryMode(dm);
-                          if (dm === 'conversation' && !targetChatSessions.some((s) => s.id === sessionId)) {
-                            const nextDefault =
-                              props.defaultSessionId && targetChatSessions.some((s) => s.id === props.defaultSessionId)
-                                ? props.defaultSessionId
-                                : (targetChatSessions[0]?.id ?? '');
-                            setSessionId(nextDefault);
+                          if (
+                            dm === 'conversation' &&
+                            !activeChatSessions.some((s) => s.id === sessionId) &&
+                            !shouldPreserveExistingBoundSession({
+                              isEdit,
+                              existingRule: props.rule,
+                              targetId,
+                              sessionId,
+                            })
+                          ) {
+                            setSessionId(resolveAutoSelectedSessionId(activeChatSessions, '', props.defaultSessionId));
                           }
                         }}
                         style={[styles.segBtn, { backgroundColor: active ? theme.colors.surface : 'transparent' }]}
@@ -504,31 +608,92 @@ export function ScheduleEditorModal(props: {
                     );
                   })}
                 </View>
+
                 {deliveryMode === 'conversation' ? (
-                  <View style={styles.chipRow}>
-                    {targetChatSessions.slice(0, 8).map((sess) => {
-                      const active = sessionId === sess.id;
-                      return (
-                        <Pressable
-                          key={sess.id}
-                          onPress={() => setSessionId(sess.id)}
-                          style={[
-                            styles.chip,
-                            {
-                              backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
-                              borderColor: active ? theme.colors.accent : 'transparent',
-                            },
-                          ]}
-                        >
-                          <Text
-                            style={{ color: active ? theme.colors.accent : theme.colors.text, fontSize: 12 }}
-                            numberOfLines={1}
+                  <View style={{ gap: 8 }} testID="scheduleEditor.targetConversationSection">
+                    <View style={styles.rowBetween}>
+                      <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
+                        {tMobile(props.language, 'mobile.flows.targetConversation')}
+                      </Text>
+                      {isLoadingTargetSessions && visibleDeliveryOptions.length > 0 ? (
+                        <ActivityIndicator size="small" color={theme.colors.muted} />
+                      ) : null}
+                    </View>
+
+                    {isLoadingTargetSessions && visibleDeliveryOptions.length === 0 ? (
+                      <View style={styles.inlineStatusRow} testID="scheduleEditor.sessionsLoading">
+                        <ActivityIndicator size="small" color={theme.colors.accent} />
+                        <Text style={{ color: theme.colors.muted, fontSize: 12.5 }}>
+                          {tMobile(props.language, 'mobile.flows.loadingConversations')}
+                        </Text>
+                      </View>
+                    ) : visibleDeliveryOptions.length > 0 ? (
+                      <View style={styles.chipRow}>
+                        {visibleDeliveryOptions.map((opt) => {
+                          const active = sessionId === opt.id;
+                          const chipLabel =
+                            opt.title ||
+                            (opt.kind === 'pending'
+                              ? tMobile(props.language, 'mobile.flows.currentBoundConversation')
+                              : tMobile(props.language, 'mobile.flows.unavailableConversation'));
+                          return (
+                            <Pressable
+                              key={opt.id}
+                              onPress={() => setSessionId(opt.id)}
+                              style={[
+                                styles.chip,
+                                {
+                                  backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
+                                  borderColor: active ? theme.colors.accent : 'transparent',
+                                },
+                              ]}
+                            >
+                              <Text
+                                style={{
+                                  color: active
+                                    ? theme.colors.accent
+                                    : opt.kind === 'unavailable'
+                                      ? theme.colors.muted
+                                      : theme.colors.text,
+                                  fontSize: 12,
+                                }}
+                                numberOfLines={1}
+                              >
+                                {chipLabel}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+                    ) : !targetSessionsError ? (
+                      <Text
+                        style={{ color: theme.colors.muted, fontSize: 12.5, lineHeight: 18 }}
+                        testID="scheduleEditor.sessionsEmptyHint"
+                      >
+                        {tMobile(props.language, 'mobile.flows.noActiveConversationYet')}
+                      </Text>
+                    ) : null}
+
+                    {targetSessionsError ? (
+                      <View style={styles.inlineStatusRow} testID="scheduleEditor.sessionsErrorRow">
+                        <Text style={{ color: theme.colors.dangerFg, fontSize: 12, flex: 1 }}>
+                          {targetSessionsError}
+                        </Text>
+                        {onLoadBotSessions ? (
+                          <Pressable
+                            onPress={() => {
+                              loadedBotsRef.current.delete(targetId);
+                              setSessionRetryNonce((n) => n + 1);
+                            }}
+                            hitSlop={8}
                           >
-                            {sess.title}
-                          </Text>
-                        </Pressable>
-                      );
-                    })}
+                            <Text style={{ color: theme.colors.accent, fontSize: 12.5, fontWeight: '600' }}>
+                              {tMobile(props.language, 'common.action.retry')}
+                            </Text>
+                          </Pressable>
+                        ) : null}
+                      </View>
+                    ) : null}
                   </View>
                 ) : null}
               </View>
@@ -885,6 +1050,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 10,
+  },
+  inlineStatusRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 4,
   },
   primaryBtn: {
     borderRadius: 999,

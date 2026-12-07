@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import type React from 'react';
 import { Share, type TextInput } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
@@ -32,7 +33,7 @@ import {
 } from '../../features/security/aclPermissions';
 import type { MobileLanguage } from '../../i18n';
 import { tMobile } from '../../i18n';
-import { useRunStreamStore } from '../../stores/remoteStores';
+import { useChatStore, useRunStreamStore } from '../../stores/remoteStores';
 import { ArtifactPreviewModal, type MobileArtifactPreviewPayload } from '../ArtifactPreviewModal';
 import { BotEditorModal } from '../BotEditorModal';
 import { BotInspectorModal, RewindPreviewModal, RunDetailInspectModal } from '../BotInspectorModal';
@@ -304,6 +305,7 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
 
   const {
     loadBotConversation,
+    listBotConversations,
     renameBotConversation,
     archiveBotConversation,
     setConversationPinned,
@@ -366,6 +368,17 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
     bindSkillToBot,
     unbindSkillFromBot,
   } = useRemoteActions();
+
+  const sessionsByBot = useChatStore((s) => s.conversationsByBot);
+  const allScheduleSessions = useMemo(() => {
+    const byId = new Map<string, MobileConversationItem>();
+    for (const list of Object.values(sessionsByBot)) {
+      if (!Array.isArray(list)) continue;
+      for (const item of list) byId.set(item.id, item);
+    }
+    for (const item of conversations) byId.set(item.id, item);
+    return Array.from(byId.values());
+  }, [conversations, sessionsByBot]);
 
   return (
     <>
@@ -724,7 +737,8 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
         rule={editingSchedule}
         bots={bots}
         flows={activeFlowsForSchedule}
-        sessions={conversations}
+        sessions={allScheduleSessions}
+        onLoadBotSessions={listBotConversations}
         defaultSessionId={resolvedSessionId}
         defaultTarget={scheduleDefaultTarget}
         onPreview={previewSchedule}

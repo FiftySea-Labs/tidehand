@@ -218,4 +218,10 @@ export const enMobileFlows = defineMessages('mobile.flows', {
   'mobile.flows.scheduleShowLess': 'Show less',
   'mobile.flows.scheduleViewRun': 'View run',
   'mobile.flows.scheduleTimezone': 'Time zone',
+  'mobile.flows.targetConversation': 'Target conversation',
+  'mobile.flows.loadingConversations': 'Loading conversations…',
+  'mobile.flows.noActiveConversationYet':
+    'No active conversation yet. Start a chat with this BOT first, or switch to Background.',
+  'mobile.flows.unavailableConversation': 'Unavailable conversation',
+  'mobile.flows.currentBoundConversation': 'Current conversation',
 });
