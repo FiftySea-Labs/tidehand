@@ -183,15 +183,17 @@ export function createAcpPluginRuntime(processes: ChildProcesses, runtimeRoot?: 
       const command = await assertExecutable(input.connection.executable);
       const args = Array.isArray(input.connection.executableArgs) ? input.connection.executableArgs : [];
       const isDeepSeekHarness = input.connection.presetId === DEEPSEEK_HARNESS_PRESET_ID;
+      const allowWebSearch = input.allowWebSearch === true;
 
       return executeAcpTurn(
         processes,
         input,
         {
           profileId: isDeepSeekHarness ? DEEPSEEK_HARNESS_PRESET_ID : (input.connection.pluginEngineId ?? 'acp-plugin'),
+          allowedNativeTools: allowWebSearch ? [/^web[_-]?search$/iu] : undefined,
           extractLeadingThoughts: true,
           poolable: true,
-          poolKeySuffix: command,
+          poolKeySuffix: `${command}:${allowWebSearch ? 'web' : 'noweb'}`,
           ...(input.effort && capabilities.efforts ? { promptExtraParams: { _meta: { effort: input.effort } } } : {}),
           prepareSpawn: async (dir) => {
             const extraEnv = await buildPluginEnv(input.connection, input.credentials, command);
@@ -205,6 +207,11 @@ export function createAcpPluginRuntime(processes: ChildProcesses, runtimeRoot?: 
               args,
               cwd,
               env: processEnv(dir, command, extraEnv),
+              newSessionParams: {
+                _meta: {
+                  tidehand: { allowWebSearch },
+                },
+              },
             };
           },
         },

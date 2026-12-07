@@ -34,9 +34,11 @@ export function recordFlowStep(
     ? { status: 'failed', error: failure.error ?? 'FLOW_STEP_FAILED' }
     : missingUnconditional || missingConditionalGroup
       ? { status: 'failed', error: 'FLOW_REQUIRED_STEP_NOT_RUN' }
-      : partial
-        ? { status: 'partial', error: partial.error ?? 'FLOW_STEP_FAILED' }
-        : undefined;
+      : earlyExitRecorded
+        ? undefined
+        : partial
+          ? { status: 'partial', error: partial.error ?? 'FLOW_STEP_FAILED' }
+          : undefined;
   prepared.metadata = { ...metadata, stepResults: results, stepOutcome };
 }
 
@@ -44,8 +46,9 @@ export function recordFlowStep(
  * Records a legitimate business early-exit (e.g. zero new items to process or upstream auth
  * wall reported via `flow_report_no_update`), clearing `FLOW_REQUIRED_STEP_NOT_RUN` for
  * unexecuted downstream steps while preserving any real required-step execution failure.
+ * Returns `true` if the early-exit was accepted, or `false` if a required step already failed.
  */
-export function markFlowEarlyExit(prepared: PreparedRun, reason?: string) {
+export function markFlowEarlyExit(prepared: PreparedRun, reason?: string): boolean {
   const metadata = prepared.metadata ?? {};
   const existing =
     (metadata.stepResults as Record<string, { status: string; required: boolean; error?: string }> | undefined) ?? {};
@@ -53,7 +56,7 @@ export function markFlowEarlyExit(prepared: PreparedRun, reason?: string) {
     (result) => result.required && isFailureStepStatus(result.status),
   );
   if (hasRealRequiredFailure) {
-    return;
+    return false;
   }
   const results = { ...existing };
   const always = Array.isArray(metadata.requiredEffectSteps) ? (metadata.requiredEffectSteps as string[]) : [];
@@ -74,13 +77,12 @@ export function markFlowEarlyExit(prepared: PreparedRun, reason?: string) {
       }
     }
   }
-  const currentOutcome = metadata.stepOutcome as { status?: string; error?: string } | undefined;
-  const nextOutcome = currentOutcome?.error === 'FLOW_REQUIRED_STEP_NOT_RUN' ? undefined : currentOutcome;
   prepared.metadata = {
     ...metadata,
     stepResults: results,
-    stepOutcome: nextOutcome,
+    stepOutcome: undefined,
     earlyExitRecorded: true,
     ...(reason ? { earlyExitReason: reason } : {}),
   };
+  return true;
 }
