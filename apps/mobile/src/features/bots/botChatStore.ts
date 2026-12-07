@@ -33,6 +33,7 @@ export interface MobileBotSummary {
   allowWebSearch?: boolean;
   allowShell?: boolean;
   autoCompactThreshold?: number;
+  allowExtendedContextWindow?: boolean;
   dedicatedPrincipalId?: string;
   archived?: boolean;
   selection?: Record<string, unknown>;

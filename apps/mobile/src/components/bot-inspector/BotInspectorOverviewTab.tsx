@@ -1,7 +1,7 @@
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 import type { MobileConversationItem } from '../../features/bots/botChatStore';
 import type { MobileSessionContextSnapshot } from '../../features/bots/controlAndInsightsStore';
-import { buildBotModelMetaParts, computeContextMeter } from '../../features/bots/bot-inspector-helpers';
+import { buildBotModelMetaParts, resolveMobileContextGauge } from '../../features/bots/bot-inspector-helpers';
 import { formatCompactTokens, type ResolvedMobileModelSelection } from '../../features/bots/modelSelection';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { useMobileTheme } from '../../theme/ThemeProvider';
@@ -24,22 +24,40 @@ export function BotInspectorOverviewTab(props: {
   contextSnap: MobileSessionContextSnapshot | null;
   canSwitchModel: boolean;
   canChat: boolean;
+  canEditBot?: boolean;
+  allowExtendedContextWindow?: boolean;
   busy: boolean;
   actionRows: readonly BotInspectorActionRow[];
   archivedConversations: readonly MobileConversationItem[];
   onOpenModelPicker: () => void;
   onCompactContext: () => void;
+  onToggleExtendedContext?: (enabled: boolean) => void;
   onRestoreConversation: (conv: MobileConversationItem) => void;
 }) {
   const { theme } = useMobileTheme();
   const modelMetaParts = buildBotModelMetaParts(props.resolvedModel, props.language);
-  const meter = computeContextMeter(props.contextSnap?.percent);
+  const meter = resolveMobileContextGauge(props.contextSnap);
   const contextBarColor =
     meter.tone === 'danger'
       ? theme.colors.danger
       : meter.tone === 'warning'
         ? theme.colors.warning
         : theme.colors.accent;
+  const contextMetaParts: string[] = [];
+  if (meter.thresholdTokens !== null) {
+    contextMetaParts.push(
+      tMobile(props.language, 'mobile.bots.autoCompactAt', {
+        tokens: formatCompactTokens(meter.thresholdTokens),
+      }),
+    );
+  }
+  if (props.contextSnap && meter.isSoftCapped) {
+    contextMetaParts.push(
+      tMobile(props.language, 'mobile.bots.modelWindowMax', {
+        tokens: formatCompactTokens(props.contextSnap.windowTokens),
+      }),
+    );
+  }
 
   return (
     <ScrollView
@@ -103,8 +121,13 @@ export function BotInspectorOverviewTab(props: {
                   </Text>
                   <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600' }} numberOfLines={1}>
                     {formatCompactTokens(props.contextSnap.usedTokens)} /{' '}
-                    {formatCompactTokens(props.contextSnap.windowTokens)} · {meter.percent}%
+                    {formatCompactTokens(meter.meterWindowTokens || props.contextSnap.windowTokens)} · {meter.percent}%
                   </Text>
+                  {contextMetaParts.length > 0 ? (
+                    <Text style={{ color: theme.colors.muted, fontSize: 11.5 }} numberOfLines={1}>
+                      {contextMetaParts.join(' · ')}
+                    </Text>
+                  ) : null}
                 </View>
               </View>
               {props.canChat ? (
@@ -122,19 +145,56 @@ export function BotInspectorOverviewTab(props: {
                 </Pressable>
               ) : null}
             </View>
-            <View style={[styles.barTrack, { backgroundColor: theme.colors.quiet }]}>
-              {meter.percent > 0 ? (
+            <View style={styles.barTrackWrap}>
+              <View style={[styles.barTrack, { backgroundColor: theme.colors.quiet }]}>
+                {meter.percent > 0 ? (
+                  <View
+                    style={[
+                      styles.barFill,
+                      {
+                        width: `${meter.percent}%`,
+                        backgroundColor: contextBarColor,
+                      },
+                    ]}
+                  />
+                ) : null}
+              </View>
+              {meter.thresholdPercent !== null ? (
                 <View
+                  testID="botInspector.autoCompactThresholdMark"
+                  pointerEvents="none"
                   style={[
-                    styles.barFill,
+                    styles.barThresholdMark,
                     {
-                      width: `${meter.percent}%`,
-                      backgroundColor: contextBarColor,
+                      left: `${meter.thresholdPercent}%`,
+                      backgroundColor: theme.colors.text,
                     },
                   ]}
                 />
               ) : null}
             </View>
+          </View>
+        ) : null}
+
+        {props.canEditBot && props.onToggleExtendedContext ? (
+          <View
+            testID="botInspector.extendedContextRow"
+            style={[
+              styles.actionRow,
+              { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
+            ]}
+          >
+            <Text style={{ color: theme.colors.text, fontSize: 14, fontWeight: '500', flex: 1 }} numberOfLines={1}>
+              {tMobile(props.language, 'mobile.bots.extendedContext')}
+            </Text>
+            <Switch
+              testID="botInspector.extendedContextSwitch"
+              accessibilityLabel={tMobile(props.language, 'mobile.bots.extendedContext')}
+              value={props.allowExtendedContextWindow === true}
+              disabled={props.busy}
+              onValueChange={props.onToggleExtendedContext}
+              trackColor={{ false: theme.colors.quiet, true: theme.colors.action }}
+            />
           </View>
         ) : null}
       </View>

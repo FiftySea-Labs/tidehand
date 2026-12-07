@@ -26,6 +26,7 @@ export const zhCNDesktopBots = defineTranslation(enDesktopBots, {
   'desktop.bots.askSideQuestion': '发送侧问',
   'desktop.bots.attachAFileFromBound': '从已绑定工作区目录引用文件',
   'desktop.bots.attachFilesOrImages': '添加文件或图片',
+  'desktop.bots.autoCompactAt': '自动压缩线 {tokens}',
   'desktop.bots.autoCompactedContext': '已自动压缩上下文',
   'desktop.bots.automationSourceRecords': '自动化与来源记录',
   'desktop.bots.avatarColor': '头像色系',
@@ -86,6 +87,9 @@ export const zhCNDesktopBots = defineTranslation(enDesktopBots, {
   'desktop.bots.essentialMemoryBudget': '常驻记忆预算',
   'desktop.bots.estimated': '估算',
   'desktop.bots.experienceReview': '经验回顾',
+  'desktop.bots.extendedContext': '扩展上下文窗口',
+  'desktop.bots.extendedContextHint':
+    '放开 200K 默认软上限，使用模型完整上下文窗口（超过 200K 可能触发长上下文阶梯计费）。',
   'desktop.bots.exportConversationToMarkdown': '导出对话为 Markdown',
   'desktop.bots.exportMarkdown': '导出 Markdown',
   'desktop.bots.exportThisConversationAsMarkdown': '导出当前对话为 Markdown',

@@ -338,15 +338,25 @@ export function useBotMemoryAndFollowUpActions(deps: BotMemoryAndFollowUpDeps) {
       if (!raw || typeof raw !== 'object') return null;
       const usedTokens = typeof raw.usedTokens === 'number' ? raw.usedTokens : 0;
       const windowTokens = typeof raw.windowTokens === 'number' ? raw.windowTokens : 0;
+      const effectiveAutoCompactWindow =
+        typeof raw.effectiveAutoCompactWindow === 'number' && raw.effectiveAutoCompactWindow > 0
+          ? raw.effectiveAutoCompactWindow
+          : undefined;
+      const meterWindow = effectiveAutoCompactWindow ?? windowTokens;
       const percent =
-        typeof raw.percent === 'number'
-          ? Math.round(raw.percent)
-          : windowTokens > 0
-            ? Math.min(100, Math.round((usedTokens / windowTokens) * 100))
+        meterWindow > 0
+          ? Math.min(100, Math.max(0, Math.round((usedTokens / meterWindow) * 100)))
+          : typeof raw.percent === 'number'
+            ? Math.min(100, Math.max(0, Math.round(raw.percent)))
             : 0;
       return {
         usedTokens,
         windowTokens,
+        ...(effectiveAutoCompactWindow !== undefined ? { effectiveAutoCompactWindow } : {}),
+        ...(typeof raw.autoCompactAtTokens === 'number' ? { autoCompactAtTokens: raw.autoCompactAtTokens } : {}),
+        ...(typeof raw.allowExtendedContextWindow === 'boolean'
+          ? { allowExtendedContextWindow: raw.allowExtendedContextWindow }
+          : {}),
         percent,
         messageCount: typeof raw.messageCount === 'number' ? raw.messageCount : undefined,
         compactionCount: typeof raw.compactionCount === 'number' ? raw.compactionCount : undefined,

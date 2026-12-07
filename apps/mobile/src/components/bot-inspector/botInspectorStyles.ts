@@ -67,6 +67,10 @@ export const botInspectorStyles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 10,
   },
+  barTrackWrap: {
+    position: 'relative',
+    justifyContent: 'center',
+  },
   barTrack: {
     height: 6,
     borderRadius: 999,
@@ -75,6 +79,15 @@ export const botInspectorStyles = StyleSheet.create({
   barFill: {
     height: '100%',
     borderRadius: 999,
+  },
+  barThresholdMark: {
+    position: 'absolute',
+    top: -2,
+    bottom: -2,
+    width: 1.5,
+    marginLeft: -0.75,
+    borderRadius: 1,
+    opacity: 0.48,
   },
   pillBtn: {
     alignSelf: 'flex-start',

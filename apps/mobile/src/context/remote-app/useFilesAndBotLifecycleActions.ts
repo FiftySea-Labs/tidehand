@@ -197,6 +197,7 @@ export function useFilesAndBotLifecycleActions(deps: FilesAndBotLifecycleActionD
       selection?: Record<string, unknown>;
       groupId?: string;
       allowWebSearch?: boolean;
+      allowExtendedContextWindow?: boolean;
       permissionPolicy?: 'ask' | 'workspace_auto';
     }): Promise<MobileBotSummary | undefined> => {
       const rpc = getActiveRpc();
@@ -212,7 +213,7 @@ export function useFilesAndBotLifecycleActions(deps: FilesAndBotLifecycleActionD
   const updateBot = useCallback(
     async (
       botId: string,
-      expectedVersion: number,
+      expectedVersion: number | undefined,
       patch: {
         name?: string;
         role?: string;
@@ -224,6 +225,7 @@ export function useFilesAndBotLifecycleActions(deps: FilesAndBotLifecycleActionD
         groupId?: string | null;
         allowWebSearch?: boolean;
         allowShell?: false;
+        allowExtendedContextWindow?: boolean;
         permissionPolicy?: 'ask' | 'workspace_auto';
       },
     ): Promise<MobileBotSummary | undefined> => {
@@ -231,7 +233,7 @@ export function useFilesAndBotLifecycleActions(deps: FilesAndBotLifecycleActionD
       if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
       const updated = await rpc.invoke<MobileBotSummary>('remote.botUpdate', {
         botId,
-        expectedVersion,
+        ...(typeof expectedVersion === 'number' ? { expectedVersion } : {}),
         ...patch,
       });
       const list = await chatCtrlRef.current?.listBots().catch(() => null);

@@ -4,9 +4,11 @@ import { createKeyedEffect } from '../../ui/reactivity';
 import { consumeOpenInspectorFiles } from '../library/library-helpers';
 import type { ExecutorPermissionPolicy, ModelSelection } from '../../../shared/host';
 import { createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
+import { useRemoteContext } from '../../app/remote-context';
 import { formatShortcutDisplay, resolveShortcutChord, useShortcutOverrides } from '../../app/shortcuts';
 import { usePreferences } from '../../i18n/preferences';
-import { ErrorNotice } from '../../ui/live';
+import { Icon } from '../../ui/icons';
+import { ErrorNotice, SwitchControl } from '../../ui/live';
 import { EntityAutomationSection } from '../operations/EntityAutomationSection';
 import { ProactiveCheckinSubpage } from '../operations/ProactiveCheckinSubpage';
 import {
@@ -38,6 +40,7 @@ export function BotInspector(props: {
   onSubpageChange?: (next: BotInspectorSubpage) => void;
 }) {
   const { t } = usePreferences();
+  const remote = useRemoteContext();
   const shortcutOverrides = useShortcutOverrides();
   const [tab, setTab] = createSignal<'overview' | 'files' | 'memory' | 'activity'>('overview');
   const [localSubpage, setLocalSubpage] = createSignal<BotInspectorSubpage>('none');
@@ -75,6 +78,7 @@ export function BotInspector(props: {
       workspacePath: string;
       permissionPolicy: ExecutorPermissionPolicy;
       allowShell: boolean;
+      allowExtendedContextWindow: boolean;
       avatar: EntityAvatarConfig;
       avatarColor: string;
     }>,
@@ -83,9 +87,9 @@ export function BotInspector(props: {
       () =>
         invoke('bots.save', {
           id: props.bot.id,
-          expectedVersion: props.bot.version,
-          name: props.bot.name,
-          role: props.bot.role,
+          ...(typeof props.bot.version === 'number' ? { expectedVersion: props.bot.version } : {}),
+          // In remote mode, omit projected/redacted name & role so host preserves original instructions verbatim.
+          ...(remote.isRemote() ? {} : { name: props.bot.name, role: props.bot.role }),
           ...patch,
         }),
       () => {
@@ -174,6 +178,18 @@ export function BotInspector(props: {
               archived={props.bot.archived}
               onSave={(selection) => saveBotPatch({ selection })}
             />
+            <div class="inspector-group-row" data-inspector-target="extended-context">
+              <span class="inspector-group-label" title={t('desktop.bots.extendedContextHint')}>
+                <Icon name="expand" />
+                <span>{t('desktop.bots.extendedContext')}</span>
+              </span>
+              <SwitchControl
+                checked={props.bot.allowExtendedContextWindow === true}
+                disabled={props.bot.archived || action.pending() || (remote.isRemote() && !remote.canManage())}
+                label={t('desktop.bots.extendedContext')}
+                onChange={(allowExtendedContextWindow) => saveBotPatch({ allowExtendedContextWindow })}
+              />
+            </div>
             <PermissionPolicySection
               embedded
               executorKind="bot"

@@ -5,6 +5,7 @@ import {
   buildBotInspectorActivitySections,
   buildBotModelMetaParts,
   computeContextMeter,
+  resolveMobileContextGauge,
 } from './bot-inspector-helpers';
 import type { ResolvedMobileModelSelection } from './modelSelection';
 
@@ -17,6 +18,48 @@ describe('bot-inspector-helpers', () => {
     assert.deepEqual(computeContextMeter(89.4), { percent: 89, tone: 'warning' });
     assert.deepEqual(computeContextMeter(90), { percent: 90, tone: 'danger' });
     assert.deepEqual(computeContextMeter(142), { percent: 100, tone: 'danger' });
+  });
+
+  it('resolves mobile context gauge against the effective auto-compact window and computes threshold mark', () => {
+    const softCapped = resolveMobileContextGauge({
+      usedTokens: 152_000,
+      windowTokens: 1_048_576,
+      effectiveAutoCompactWindow: 200_000,
+      autoCompactAtTokens: 160_000,
+      percent: 14,
+    });
+    assert.equal(softCapped.meterWindowTokens, 200_000);
+    assert.equal(softCapped.percent, 76);
+    assert.equal(softCapped.tone, 'warning');
+    assert.equal(softCapped.thresholdTokens, 160_000);
+    assert.equal(softCapped.thresholdPercent, 80);
+    assert.equal(softCapped.isSoftCapped, true);
+
+    const extended = resolveMobileContextGauge({
+      usedTokens: 152_000,
+      windowTokens: 1_048_576,
+      effectiveAutoCompactWindow: 1_048_576,
+      autoCompactAtTokens: 838_860,
+    });
+    assert.equal(extended.meterWindowTokens, 1_048_576);
+    assert.equal(extended.percent, 14);
+    assert.equal(extended.tone, 'accent');
+    assert.equal(extended.thresholdTokens, 838_860);
+    assert.ok(extended.thresholdPercent !== null && Math.abs(extended.thresholdPercent - 80) < 0.01);
+    assert.equal(extended.isSoftCapped, false);
+
+    // Over-cap scenario (350K used after disabling extended context): clamps cleanly to 100% danger.
+    const overCap = resolveMobileContextGauge({
+      usedTokens: 350_000,
+      windowTokens: 1_048_576,
+      effectiveAutoCompactWindow: 200_000,
+      autoCompactAtTokens: 160_000,
+      percent: 33,
+    });
+    assert.equal(overCap.percent, 100);
+    assert.equal(overCap.tone, 'danger');
+    assert.equal(overCap.thresholdPercent, 80);
+    assert.equal(overCap.isSoftCapped, true);
   });
 
   it('builds deduplicated model metadata parts including ACP, step-committed, fast, and workspace default tags', () => {
