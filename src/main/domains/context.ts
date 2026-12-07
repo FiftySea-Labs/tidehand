@@ -47,6 +47,7 @@ export type SessionCompaction = Item & {
   afterTokens: number;
   sourceIds: string[];
   invalidated: boolean;
+  nativeInPlace?: boolean;
   createdAt: number;
 };
 
@@ -106,6 +107,7 @@ export type CompactionSummarizer = (params: {
   preExpiry?: boolean;
   warmPrefix?: WarmCompactionPrefix;
   nativeTarget?: NativeCompactionTarget;
+  onNativeCompacted?: (info: { usage?: Data }) => void;
 }) => Promise<string | undefined>;
 
 /**
@@ -576,6 +578,7 @@ export function persistCompaction(
     keepRecent?: number;
     minReductionRatio?: number;
     summaryOverride?: string;
+    nativeInPlace?: boolean;
   },
 ): SessionCompaction {
   const eligible = selectEligibleCompactionMessages(params.messages, params.keepRecent ?? 0);
@@ -588,7 +591,12 @@ export function persistCompaction(
     0,
   );
   const summaryTokens = estimateTokens(summary);
-  if (typeof params.minReductionRatio === 'number' && params.minReductionRatio > 0 && coveredTokens > 0) {
+  if (
+    !params.nativeInPlace &&
+    typeof params.minReductionRatio === 'number' &&
+    params.minReductionRatio > 0 &&
+    coveredTokens > 0
+  ) {
     const reduction = (coveredTokens - summaryTokens) / coveredTokens;
     if (reduction < params.minReductionRatio) throw new HostError('COMPACTION_LOW_YIELD');
   }
@@ -604,6 +612,7 @@ export function persistCompaction(
     afterTokens,
     sourceIds,
     invalidated: false,
+    ...(params.nativeInPlace ? { nativeInPlace: true } : {}),
     createdAt: Date.now(),
   });
 }

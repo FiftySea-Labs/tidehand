@@ -6,6 +6,7 @@ import type {
   Data,
   Execution,
   Item,
+  NativeCompactionResult,
   PromptMessage,
   SystemSegments,
   ToolDefinition,
@@ -185,9 +186,18 @@ export type RuntimeInput = {
   ask(details: Data): Promise<Data>;
   askApproval?(details: Data): Promise<Data>;
 };
+export type RuntimeCompactionInput = {
+  connection: Connection;
+  modelId: string;
+  handle: string;
+  credentials: Credentials;
+  instructions?: string;
+  signal: AbortSignal;
+};
 export interface Runtime {
   tools: boolean;
   steerMode?: 'native' | 'reported' | 'queue-only';
+  compactSession?(input: RuntimeCompactionInput): Promise<NativeCompactionResult>;
   catalog?(connection: Connection, credentials: Credentials): Promise<ListedModel[]>;
   inspectAccount?(
     connection: Connection,

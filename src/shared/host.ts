@@ -690,9 +690,28 @@ export interface Domains {
   close?(): void | Promise<void>;
 }
 
+export interface NativeCompactionRequest {
+  readonly botId: string;
+  readonly sessionId: string;
+  readonly harnessSessionKey: string;
+  readonly expectedFingerprint: string;
+  readonly selection?: ModelSelection;
+  readonly instructions?: string;
+  readonly signal: AbortSignal;
+}
+
+export interface NativeCompactionResult {
+  readonly status: 'compacted' | 'unsupported' | 'session_missing' | 'failed';
+  readonly summary?: string;
+  readonly updatedHandle?: string;
+  readonly usage?: Data;
+  readonly reason?: string;
+}
+
 export interface Models {
   handlers: Handlers;
   execute(execution: Execution): Promise<ExecutionResult>;
+  compactNativeSession?(request: NativeCompactionRequest): Promise<NativeCompactionResult>;
   steer?(runId: string, message: PromptMessage): Promise<'steered' | 'unsupported' | 'no_active_turn'>;
   steerCapability?(selection?: ModelSelection, scope?: ObjectRef['kind']): SteerMode;
   prepareConfiguredRuntimes?(): void;

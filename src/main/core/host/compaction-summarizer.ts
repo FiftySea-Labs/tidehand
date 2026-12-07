@@ -55,14 +55,45 @@ async function runCompactionCall(
 }
 
 /**
- * Creates the host compaction summarizer with warm-prefix cache reuse for verified
- * pre-expiry compactions (reusing the session's `systemSegments`, message prefix, and
- * `promptCacheKey` to hit 0.1x cache reads) and automatic cold-summary fallback.
+ * Creates the host compaction summarizer with:
+ * 1. Native in-place warm compaction for `native_cli` harnesses (`claude` `/compact`,
+ *    `codex` `thread/compact/start`) via `models.compactNativeSession`;
+ * 2. Warm-prefix cache reuse for verified `host_warm_session` pre-expiry compactions
+ *    (reusing `systemSegments`, message prefix, tools, and `promptCacheKey` at 0.1x read cost);
+ * 3. Transparent cold-summary fallback when native or warm paths are unavailable or fail.
  */
 export function createHostCompactionSummarizer(models: Models): CompactionSummarizer {
-  return async ({ botId, sessionId, selection, messages, instructions, preExpiry, warmPrefix }) => {
-    // Note: `native_cli` sessions intentionally avoid injecting ad-hoc user prompts into
-    // live `resume_owned` threads so a fallback never pollutes the active CLI transcript.
+  return async ({
+    botId,
+    sessionId,
+    selection,
+    messages,
+    instructions,
+    preExpiry,
+    warmPrefix,
+    nativeTarget,
+    onNativeCompacted,
+  }) => {
+    if (nativeTarget && models.compactNativeSession) {
+      try {
+        const nativeResult = await models.compactNativeSession({
+          botId,
+          sessionId: sessionId ?? nativeTarget.sessionRef,
+          harnessSessionKey: nativeTarget.harnessSessionKey,
+          expectedFingerprint: nativeTarget.contextFingerprint,
+          selection,
+          instructions,
+          signal: AbortSignal.timeout(60_000),
+        });
+        if (nativeResult.status === 'compacted') {
+          onNativeCompacted?.({ ...(nativeResult.usage ? { usage: nativeResult.usage } : {}) });
+          return nativeResult.summary?.trim() || 'Compacted in-place by native CLI session to preserve warm context.';
+        }
+      } catch {
+        // Fall back transparently to host cold summary below without polluting the CLI thread.
+      }
+    }
+
     if (preExpiry && warmPrefix && warmPrefix.messages.length > 0) {
       try {
         const coalescedWarm: Array<{ role: 'user' | 'assistant'; content: string }> = [];

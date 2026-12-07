@@ -13,7 +13,7 @@ import {
   type UiBlock,
 } from '../../../shared/host';
 import { redactInlineSecrets } from '../../policy/redact';
-import { text } from '../common';
+import { digest, text } from '../common';
 
 export const PERMISSION_POLICIES = new Set<BotPermissionPolicy>(['ask', 'workspace_auto', 'trusted']);
 
@@ -217,6 +217,28 @@ export function parseHistoryAfterBound(raw?: string): number | undefined {
 
 export function redactSecretTokens(raw: string): string {
   return redactInlineSecrets(raw, '[REDACTED]');
+}
+
+/**
+ * Single source of truth for BOT `contextFingerprint` used by both turn preparation
+ * (`run-lifecycle.ts`) and native in-place compaction (`auto-compaction.ts`).
+ */
+export function computeBotContextFingerprint(params: {
+  readonly botId: string;
+  readonly version: number;
+  readonly historyEpoch: number;
+  readonly sessionHistoryEpoch: number;
+  readonly compactionId?: string;
+  readonly planMode: boolean;
+}): string {
+  return digest({
+    botId: params.botId,
+    version: params.version,
+    history: params.historyEpoch,
+    sessionHistoryEpoch: params.sessionHistoryEpoch,
+    compaction: params.compactionId,
+    planMode: params.planMode,
+  });
 }
 
 /**

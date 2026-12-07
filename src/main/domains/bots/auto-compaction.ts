@@ -45,7 +45,13 @@ import {
 import { memorySnapshotId } from '../memory-prompt';
 import type { MemorySessionSnapshot } from '../memory-model';
 import { formatWorkspaceRosterPrompt } from '../object-calls';
-import { formatRuntimeEnvironmentContext, type Bot, type Message, type Session } from './types';
+import {
+  computeBotContextFingerprint,
+  formatRuntimeEnvironmentContext,
+  type Bot,
+  type Message,
+  type Session,
+} from './types';
 
 export interface BotAutoCompactionDeps {
   store: Store;
@@ -152,10 +158,11 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
     summaryOverride?: string,
     keepRecent = 2,
     guardMeta?: { windowTokens: number; threshold: number },
-  ): void {
+    nativeInPlace?: boolean,
+  ): ReturnType<typeof persistCompaction> | undefined {
     const bot = deps.store.get<Bot>('bots', botId);
     const session = deps.store.get<Session>('bot_sessions', sessionId);
-    if (!bot || bot.archived || !session || session.botId !== botId || session.archived) return;
+    if (!bot || bot.archived || !session || session.botId !== botId || session.archived) return undefined;
     deps.onPreCompaction?.(bot.id);
     const compaction = persistCompaction(deps.store, {
       botId: bot.id,
@@ -163,8 +170,9 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
       messages: uncompacted,
       beforeTokens,
       keepRecent,
-      minReductionRatio: 0.15,
+      minReductionRatio: nativeInPlace ? 0 : 0.15,
       summaryOverride,
+      nativeInPlace,
     });
     const freshSession = deps.store.get<Session>('bot_sessions', session.id) ?? session;
     deps.writeMessage(freshSession, 'system', compaction.summary, {
@@ -190,6 +198,7 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
       resetCompactionGuard(deps.store, session.id);
     }
     deps.onCompacted?.(session.id);
+    return compaction;
   }
 
   async function runAutoCompactAsync(
@@ -271,13 +280,9 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
         const compactionOwnership = resolvedOwnership.ownership;
         const compactionKey = latest?.id ?? 'root';
         // For `native_cli` harnesses with an active warm owned session, pass the native target
-        // so the summarizer resumes that warm CLI session directly instead of degrading to cold.
-        if (
-          options?.preExpiry &&
-          !isSharedSession &&
-          compactionOwnership === 'native_cli' &&
-          resolvedOwnership.ownedFingerprint
-        ) {
+        // so the summarizer invokes native in-place compaction (`/compact` or `thread/compact/start`)
+        // instead of degrading to a cold host summary.
+        if (!isSharedSession && compactionOwnership === 'native_cli' && resolvedOwnership.ownedFingerprint) {
           nativeTarget = {
             sessionRef: session.id,
             contextFingerprint: resolvedOwnership.ownedFingerprint,
@@ -402,6 +407,7 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
         }
 
         let summaryOverride: string | undefined;
+        let nativeCompacted = false;
         const summarizer = deps.getCompactionSummarizer?.();
         if (summarizer) {
           try {
@@ -414,9 +420,13 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
               preExpiry: options?.preExpiry,
               warmPrefix,
               nativeTarget,
+              onNativeCompacted: () => {
+                nativeCompacted = true;
+              },
             });
           } catch {
             summaryOverride = undefined;
+            nativeCompacted = false;
           }
         }
         deps.store.transaction(() => {
@@ -447,10 +457,38 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
             (m) => (!latestNow || m.seq > latestNow.coveredUntilSeq) && m.seq <= targetMaxSeq,
           );
           if (targetMessages.length < 2) return;
-          commitAutoCompaction(bot.id, session.id, targetMessages, breakdown.usedTokens, summaryOverride, 0, {
-            windowTokens: breakdown.windowTokens,
-            threshold,
-          });
+          const committed = commitAutoCompaction(
+            bot.id,
+            session.id,
+            targetMessages,
+            breakdown.usedTokens,
+            summaryOverride,
+            0,
+            {
+              windowTokens: breakdown.windowTokens,
+              threshold,
+            },
+            nativeCompacted,
+          );
+          // Preserve the warm native CLI handle across an in-place compaction by advancing its
+          // `harness_sessions.fingerprint` to match the new `compaction.id` checkpoint.
+          if (nativeCompacted && committed && nativeTarget) {
+            const owned = deps.store.get<Item & { fingerprint?: string }>(
+              'harness_sessions',
+              nativeTarget.harnessSessionKey,
+            );
+            if (owned && owned.fingerprint === nativeTarget.contextFingerprint) {
+              const nextFingerprint = computeBotContextFingerprint({
+                botId: freshBot.id,
+                version: freshBot.version,
+                historyEpoch: freshBot.historyEpoch,
+                sessionHistoryEpoch: freshSession.historyEpoch ?? 0,
+                compactionId: committed.id,
+                planMode: freshSession.planMode === true,
+              });
+              deps.store.put('harness_sessions', { ...owned, fingerprint: nextFingerprint });
+            }
+          }
         });
       } catch (error) {
         if (error instanceof HostError && error.code === 'COMPACTION_LOW_YIELD' && lastBreakdown) {
