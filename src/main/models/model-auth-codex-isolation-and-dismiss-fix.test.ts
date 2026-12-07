@@ -593,7 +593,7 @@ test('model-auth-wrappers allows ChatGPT SIWC authUrl and Antigravity validation
     'https://accounts.google.com/v3/signin/challenge?id=1',
   ]);
   await assert.rejects(
-    () => wrappers['links.open']!({ url: 'https://auth.openai.com/unregistered' }),
+    async () => wrappers['links.open']!({ url: 'https://auth.openai.com/unregistered' }),
     (error: unknown) => error instanceof HostError && error.code === 'LINK_NOT_ALLOWED',
   );
 });
@@ -778,7 +778,7 @@ test('External pi providers report reportsQuota=true and match moonshot-kimi-cod
     );
     assert.equal(ocGoQuota?.windows[0]?.remaining, 75);
   } finally {
-    models.close();
+    models.close?.();
     store.close();
     rmSync(dir, { recursive: true, force: true });
   }

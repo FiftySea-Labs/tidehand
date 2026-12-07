@@ -85,7 +85,7 @@ export const RUNTIME_DESCRIPTORS: Readonly<Record<ModelRuntimeKind, RuntimeDescr
     billingPolicy: 'local_or_secretless_subscription',
     subscriptionAuthModes: ['local', 'subscription'],
     supportsAccountFingerprintDedupe: false,
-    quotaPolicy: 'preset_only',
+    quotaPolicy: 'non_api_key',
     completeLoginAction: 'models.completeClaudeLogin',
     renewSignIn: {
       authModes: ['subscription'],
@@ -189,6 +189,16 @@ export const QUOTA_CAPABLE_PRESET_IDS: ReadonlySet<string> = new Set([
   'kimi-coding',
   'opencode-go',
   'opencode',
+  'github-copilot',
+  'github-copilot-enterprise',
+  'deepseek',
+  'zhipu-coding-plan-cn',
+  'zai-coding-plan-global',
+  'xiaomi-mimo-token-plan-cn',
+  'xiaomi-token-plan-sgp',
+  'xiaomi-token-plan-ams',
+  'stepfun-plan-cn',
+  'command-code',
 ]);
 
 export type ModelFamilyCacheRateRule = {
@@ -354,8 +364,11 @@ export function supportsQuotaByDescriptor(connection: {
     case 'non_free_hosted':
       if (connection.baseUrl) return false;
       return !(connection.authMode === 'free' && !connection.secretId);
-    case 'preset_only':
-      return QUOTA_CAPABLE_PRESET_IDS.has((connection.presetId ?? '').toLowerCase());
+    case 'preset_only': {
+      const preset = (connection.presetId ?? '').toLowerCase();
+      if (preset === 'xai-api') return connection.authMode === 'oauth';
+      return QUOTA_CAPABLE_PRESET_IDS.has(preset);
+    }
   }
 }
 

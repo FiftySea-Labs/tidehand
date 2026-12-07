@@ -1,3 +1,4 @@
+import type { ModelProtocol } from '../../shared/provider-presets';
 import { HostError, type Data, type PromptMessage } from '../../shared/host';
 import {
   DEFAULT_MAX_SINGLE_INLINE_IMAGE_BYTES,
@@ -40,9 +41,15 @@ export interface PiProxyExposedTool {
 
 export interface PiProxyDispatchParams {
   input: RuntimeInput;
-  protocol: 'openai-chat' | 'openai-responses' | 'anthropic-messages';
+  protocol: ModelProtocol;
   destination: string;
-  actionPath: 'v1/messages' | 'responses' | 'chat/completions';
+  actionPath:
+    | 'v1/messages'
+    | 'responses'
+    | `responses?${string}`
+    | 'chat/completions'
+    | 'v1/chat/completions'
+    | `models/${string}`;
   isChatGptSiwc: boolean;
   activeCredentials: RuntimeInput['credentials'];
   mediaBudget: InlineMediaBudget;
@@ -50,6 +57,7 @@ export interface PiProxyDispatchParams {
   continuation: Data[];
   responsesContinuation: Data[];
   anthropicContinuation?: Data[];
+  geminiContinuation?: Data[];
   exposedTools: PiProxyExposedTool[];
   incomingHeaders: Record<string, string | string[] | undefined>;
   upstreamSignal: AbortSignal;
@@ -252,6 +260,36 @@ async function encodeResponsesMessage(
   return { role, content: blocks };
 }
 
+async function encodeGeminiMessage(
+  message: PromptMessage,
+  imageOptions?: { maxBytes?: number; signal?: AbortSignal },
+): Promise<Data> {
+  const role = message.role === 'assistant' ? 'model' : 'user';
+  const parts: Data[] = [];
+  if (message.content.trim().length > 0) {
+    parts.push({ text: message.content });
+  }
+  const images = message.role === 'user' ? (message.parts?.filter((part) => part.type === 'image') ?? []) : [];
+  for (const img of images) {
+    const encoded = await defaultInlineImagePreprocessor.prepareFromPath({
+      path: img.path,
+      name: img.name,
+      mimeType: img.mimeType,
+      maxBytes: imageOptions?.maxBytes,
+      signal: imageOptions?.signal,
+    });
+    if ('base64' in encoded) {
+      parts.push({ inlineData: { mimeType: encoded.mimeType, data: encoded.base64 } });
+    } else {
+      parts.push({ text: encoded.omittedNotice });
+    }
+  }
+  if (parts.length === 0) {
+    parts.push({ text: '' });
+  }
+  return { role, parts };
+}
+
 /**
  * Builds protocol-specific outbound payloads with prompt-caching controls and executes
  * upstream dispatch with single-flight 401 credential refresh, reactive 413/400 inline
@@ -268,6 +306,7 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
     continuation,
     responsesContinuation,
     anthropicContinuation = [],
+    geminiContinuation = [],
     exposedTools,
     incomingHeaders,
     upstreamSignal,
@@ -287,8 +326,9 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
     allowPromptCache: true,
     allowExtendedTtl: true,
   };
-  const injectedStreamOptions =
-    protocol === 'openai-chat' && content.stream === true && content.stream_options === undefined;
+  const isOpenAiChatWire = protocol === 'openai-chat' || protocol === 'mistral-conversations';
+  const isResponsesWire = protocol === 'openai-responses' || protocol === 'azure-openai-responses';
+  const injectedStreamOptions = isOpenAiChatWire && content.stream === true && content.stream_options === undefined;
   const rawPromptCacheKey =
     !input.probe && typeof input.promptCacheKey === 'string' && input.promptCacheKey.trim()
       ? input.promptCacheKey.trim().slice(0, 64)
@@ -302,8 +342,13 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
     input.allowWebSearch === true && exposedTools.length === 0
       ? resolveNativeApiWebSearchTool(input.connection, protocol)
       : undefined;
-  const injectedResponsesCacheKey = protocol === 'openai-responses' && Boolean(promptCacheKey);
-  const path = protocol === 'anthropic-messages' && destination.endsWith('/v1') ? 'messages' : actionPath;
+  const injectedResponsesCacheKey = isResponsesWire && Boolean(promptCacheKey);
+  const path =
+    protocol === 'anthropic-messages' && destination.endsWith('/v1')
+      ? 'messages'
+      : protocol === 'mistral-conversations'
+        ? 'chat/completions'
+        : actionPath;
 
   const minImageAreaPx = shouldFilterTinyProviderImages(protocol, input.connection, destination, input.modelId);
   const compat = resolveProviderCompat({
@@ -363,7 +408,7 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
       });
       nextOutboundBody = normalized.bodyText;
       nextExtraHeaders = normalized.extraHeaders;
-    } else if (protocol === 'openai-chat') {
+    } else if (isOpenAiChatWire) {
       nextPayload = applyOpenAiChatCompat(
         {
           model: content.model,
@@ -384,6 +429,30 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
         input.effort,
       );
       nextOutboundBody = JSON.stringify(nextPayload);
+    } else if (protocol === 'google-generative-ai') {
+      const encodedGeminiTurns = await Promise.all(turns.map((item) => encodeGeminiMessage(item, imageOpts)));
+      const geminiTools: Data[] = [];
+      if (exposedTools.length > 0) {
+        geminiTools.push({
+          functionDeclarations: exposedTools.map((tool) => ({
+            name: tool.function.name,
+            description: tool.function.description,
+            parameters: tool.function.parameters,
+          })),
+        });
+      }
+      if (nativeSearchTool) {
+        geminiTools.push(nativeSearchTool);
+      }
+      nextNativePayload = {
+        contents: [...encodedGeminiTurns, ...geminiContinuation],
+        ...(systemText ? { systemInstruction: { parts: [{ text: systemText }] } } : {}),
+        ...(content.generationConfig ? { generationConfig: content.generationConfig } : {}),
+        ...(content.safetySettings ? { safetySettings: content.safetySettings } : {}),
+        ...(content.toolConfig ? { toolConfig: content.toolConfig } : {}),
+        ...(geminiTools.length > 0 ? { tools: geminiTools } : {}),
+      };
+      nextOutboundBody = JSON.stringify(nextNativePayload);
     } else if (protocol === 'anthropic-messages') {
       const exposedAnthropicTools: Data[] = exposedTools.map((tool) => ({
         name: tool.function.name,
@@ -500,7 +569,10 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
   let outbound = await buildOutbound(mediaControl.messages);
 
   const hasContinuation =
-    continuation.length > 0 || responsesContinuation.length > 0 || anthropicContinuation.length > 0;
+    continuation.length > 0 ||
+    responsesContinuation.length > 0 ||
+    anthropicContinuation.length > 0 ||
+    geminiContinuation.length > 0;
   const endpointMeta = {
     signal: upstreamSignal,
     protocol,
@@ -595,12 +667,7 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
   } = outbound;
 
   // Transparent one-shot recovery when upstream rejects replayed unencrypted rs_* reasoning items.
-  if (
-    protocol === 'openai-responses' &&
-    !isChatGptSiwc &&
-    !accepted &&
-    (upstream.status === 400 || upstream.status === 404)
-  ) {
+  if (isResponsesWire && !isChatGptSiwc && !accepted && (upstream.status === 400 || upstream.status === 404)) {
     const errText = await readBoundedErrorText(upstream);
     if (isMissingReasoningItemError(upstream.status, errText)) {
       const recovered = stripResponsesReasoningItems(nativePayload);
@@ -686,7 +753,7 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
       }
     }
   } else if (
-    protocol === 'openai-responses' &&
+    isResponsesWire &&
     !isChatGptSiwc &&
     (nativeSearchTool || injectedResponsesCacheKey) &&
     upstream.status === 400

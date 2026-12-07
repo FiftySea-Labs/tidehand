@@ -1,19 +1,22 @@
 /**
- * Multi-provider read-only quota and balance probes extending beyond Codex
- * to OpenRouter, Kimi Coding, and OpenCode Go connections.
+ * Multi-provider read-only quota and balance probes across official subscription
+ * and token-plan providers.
  *
- * Antigravity anti-ban guardrail: TideHand must NEVER call private HTTP quota
- * endpoints (`cloudcode-pa.googleapis.com` / `daily-cloudcode-pa.googleapis.com`)
- * or custom OAuth token refresh APIs for Antigravity. Antigravity subscription
- * quotas are collected exclusively through the official CLI `-p /usage` command
- * in `antigravity-quota.ts`.
- *
- * Uses short timeouts (6s), strict HTTPS validation, and graceful degradation
- * so unreachable endpoints or missing credentials never disrupt model execution.
+ * Security guardrails:
+ * - Official origins are pinned strictly inside the main process so credentials are
+ *   never sent to custom or third-party proxy URLs.
+ * - Antigravity anti-ban guardrail: TideHand must NEVER call private HTTP quota
+ *   endpoints (`cloudcode-pa.googleapis.com` / `daily-cloudcode-pa.googleapis.com`)
+ *   or custom OAuth token refresh APIs for Antigravity. Antigravity subscription
+ *   quotas are collected exclusively through the official CLI `-p /usage` command
+ *   in `antigravity-quota.ts`.
+ * - Short timeouts (6s), strict HTTPS validation, and graceful degradation ensure
+ *   unreachable endpoints or missing credentials never disrupt model execution.
  */
 
 import type { RateWindow, RouteQuota } from '../../shared/model-routing';
 import { supportsQuotaByDescriptor } from '../../shared/runtime-descriptors';
+import { COPILOT_CLIENT_HEADERS } from './network';
 import { getModelNetworkFetch } from './proxy-env';
 import type { Connection, Credentials } from './types';
 
@@ -22,6 +25,20 @@ const QUOTA_TIMEOUT_MS = 6_000;
 export const OPENROUTER_CREDITS_URL = 'https://openrouter.ai/api/v1/credits';
 export const KIMI_CODE_USAGES_URL = 'https://api.kimi.com/coding/v1/usages';
 export const OPENCODE_GO_USAGE_URL = 'https://opencode.ai/zen/go/v1/usage';
+export const CLAUDE_OAUTH_USAGE_URL = 'https://api.anthropic.com/api/oauth/usage';
+export const XAI_SUPERGROK_BILLING_URL = 'https://cli-chat-proxy.grok.com/v1/billing?format=credits';
+export const COPILOT_INTERNAL_USER_URL = 'https://api.github.com/copilot_internal/user';
+export const DEEPSEEK_BALANCE_URL = 'https://api.deepseek.com/user/balance';
+export const ZHIPU_CODING_QUOTA_URL = 'https://open.bigmodel.cn/api/monitor/usage/quota/limit';
+export const ZAI_CODING_QUOTA_URL = 'https://api.z.ai/api/monitor/usage/quota/limit';
+export const STEPFUN_PLAN_USAGE_URL = 'https://api.stepfun.com/step_plan/v1/usage';
+export const COMMAND_CODE_CREDITS_URL = 'https://api.commandcode.ai/alpha/billing/credits';
+
+const MIMO_TOKEN_PLAN_ORIGINS = new Set([
+  'https://token-plan-cn.xiaomimimo.com',
+  'https://token-plan-sgp.xiaomimimo.com',
+  'https://token-plan-ams.xiaomimimo.com',
+]);
 
 function clampPct(value: number): number {
   return Math.max(0, Math.min(100, Math.round(value * 10) / 10));
@@ -38,6 +55,24 @@ function parseEpochMs(value: unknown): number | undefined {
   return undefined;
 }
 
+function toFiniteNumber(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string' && value.trim()) {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return undefined;
+}
+
+function originOf(rawUrl?: string): string | undefined {
+  if (!rawUrl) return undefined;
+  try {
+    return new URL(rawUrl).origin.toLowerCase();
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Returns true if the given connection can report live subscription or credit quota.
  */
@@ -52,13 +87,14 @@ export function connectionReportsQuota(
   hasRuntimeQuota: boolean,
 ): boolean {
   if (connection.kind === 'pi') return supportsConnectionQuota(connection);
-  if (connection.kind === 'antigravity') return supportsConnectionQuota(connection) && hasRuntimeQuota;
+  if (connection.kind === 'antigravity' || connection.kind === 'claude') {
+    return supportsConnectionQuota(connection) && hasRuntimeQuota;
+  }
   return hasRuntimeQuota;
 }
 
 /**
- * Parses OpenRouter `/api/v1/credits` response `{ data: { total_credits, total_usage } }`
- * into a unified `RouteQuota` snapshot.
+ * Parses OpenRouter `/api/v1/credits` response `{ data: { total_credits, total_usage } }`.
  */
 export function parseOpenRouterCredits(payload: unknown, observedAt = Date.now()): RouteQuota | null {
   const data =
@@ -178,6 +214,283 @@ export function parseOpenCodeGoUsage(payload: unknown, observedAt = Date.now()):
   };
 }
 
+/**
+ * Parses Anthropic Claude OAuth `/api/oauth/usage` response `{ five_hour, seven_day }`.
+ */
+export function parseClaudeOAuthUsage(payload: unknown, observedAt = Date.now()): RouteQuota | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const root = payload as Record<string, unknown>;
+  const windows: RateWindow[] = [];
+  const specs: Array<[string, number]> = [
+    ['five_hour', 300],
+    ['seven_day', 10_080],
+    ['seven_day_sonnet', 10_080],
+  ];
+  for (const [key, minutes] of specs) {
+    const bucket = root[key];
+    if (!bucket || typeof bucket !== 'object') continue;
+    const rec = bucket as Record<string, unknown>;
+    const utilization = toFiniteNumber(rec.utilization);
+    if (utilization === undefined) continue;
+    const resetsAt = parseEpochMs(rec.resets_at ?? rec.resetsAt);
+    windows.push({
+      remaining: clampPct(100 - utilization),
+      minutes,
+      ...(resetsAt ? { resetsAt } : {}),
+    });
+  }
+  if (!windows.length) return null;
+  return {
+    windows,
+    observedAt,
+    credits: false,
+    blocked: windows.some((w) => w.remaining <= 0),
+  };
+}
+
+/**
+ * Parses xAI SuperGrok `/v1/billing?format=credits` weekly allowance payload.
+ */
+export function parseXaiSuperGrokBilling(payload: unknown, observedAt = Date.now()): RouteQuota | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const root = payload as Record<string, unknown>;
+  const currentPeriod =
+    root.currentPeriod && typeof root.currentPeriod === 'object'
+      ? (root.currentPeriod as Record<string, unknown>)
+      : undefined;
+  const resetsAt = parseEpochMs(
+    currentPeriod?.endTime ?? currentPeriod?.endAt ?? root.billingPeriodEnd ?? root.resetsAt,
+  );
+  const rawUsedPct = toFiniteNumber(root.creditUsagePercent ?? currentPeriod?.creditUsagePercent);
+  let usedPct = rawUsedPct;
+  if (
+    usedPct === undefined &&
+    currentPeriod?.type === 'USAGE_PERIOD_TYPE_WEEKLY' &&
+    resetsAt !== undefined &&
+    resetsAt > observedAt &&
+    !('creditUsagePercent' in root) &&
+    !('creditUsagePercent' in currentPeriod)
+  ) {
+    usedPct = 0;
+  }
+  if (usedPct === undefined) return null;
+  const remaining = clampPct(100 - usedPct);
+  const prepaidVal =
+    root.prepaidBalance && typeof root.prepaidBalance === 'object'
+      ? toFiniteNumber((root.prepaidBalance as Record<string, unknown>).val)
+      : toFiniteNumber(root.prepaidBalanceCents);
+  const hasCredits = prepaidVal !== undefined && prepaidVal > 0;
+  return {
+    windows: [{ remaining, minutes: 10_080, ...(resetsAt ? { resetsAt } : {}) }],
+    observedAt,
+    credits: hasCredits,
+    blocked: remaining <= 0 && !hasCredits,
+  };
+}
+
+/**
+ * Parses GitHub Copilot `/copilot_internal/user` quota snapshots.
+ */
+export function parseGitHubCopilotQuota(payload: unknown, observedAt = Date.now()): RouteQuota | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const root = payload as Record<string, unknown>;
+  const snapshots =
+    root.quota_snapshots && typeof root.quota_snapshots === 'object'
+      ? (root.quota_snapshots as Record<string, unknown>)
+      : undefined;
+  if (!snapshots) return null;
+  const preferred = snapshots.premium_interactions ?? snapshots.chat ?? snapshots.completions;
+  if (!preferred || typeof preferred !== 'object') return null;
+  const quota = preferred as Record<string, unknown>;
+  const resetsAt = parseEpochMs(root.quota_reset_date_utc ?? root.quota_reset_date ?? quota.quota_reset_at);
+  if (quota.unlimited === true) {
+    return {
+      windows: [{ remaining: 100, minutes: 43_200, ...(resetsAt ? { resetsAt } : {}) }],
+      observedAt,
+      credits: true,
+      blocked: false,
+    };
+  }
+  const pctRemaining = toFiniteNumber(quota.percent_remaining);
+  const entitlement = toFiniteNumber(quota.entitlement);
+  const remainingCount = toFiniteNumber(quota.quota_remaining ?? quota.remaining);
+  let remaining: number | undefined = pctRemaining !== undefined ? clampPct(pctRemaining) : undefined;
+  if (remaining === undefined && entitlement && entitlement > 0 && remainingCount !== undefined) {
+    remaining = clampPct((remainingCount / entitlement) * 100);
+  }
+  if (remaining === undefined) return null;
+  return {
+    windows: [{ remaining, minutes: 43_200, ...(resetsAt ? { resetsAt } : {}) }],
+    observedAt,
+    credits: false,
+    blocked: remaining <= 0,
+  };
+}
+
+/**
+ * Parses DeepSeek `/user/balance` account balance response.
+ */
+export function parseDeepSeekBalance(payload: unknown, observedAt = Date.now()): RouteQuota | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const root = payload as Record<string, unknown>;
+  if (typeof root.is_available !== 'boolean') return null;
+  const infos = Array.isArray(root.balance_infos) ? root.balance_infos : [];
+  let totalBalance = 0;
+  for (const item of infos) {
+    if (!item || typeof item !== 'object') continue;
+    const amount = toFiniteNumber((item as Record<string, unknown>).total_balance);
+    if (amount !== undefined && amount > 0) totalBalance += amount;
+  }
+  const available = root.is_available && (infos.length === 0 || totalBalance > 0);
+  return {
+    windows: [{ remaining: available ? 100 : 0 }],
+    observedAt,
+    credits: available,
+    blocked: !available,
+  };
+}
+
+/**
+ * Parses Zhipu / Z.AI Coding Plan `/api/monitor/usage/quota/limit` payload.
+ */
+export function parseZhipuCodingQuota(payload: unknown, observedAt = Date.now()): RouteQuota | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const root = payload as Record<string, unknown>;
+  const data = root.data && typeof root.data === 'object' ? (root.data as Record<string, unknown>) : root;
+  const limits = Array.isArray(data.limits) ? data.limits : [];
+  const windows: RateWindow[] = [];
+  for (const entry of limits) {
+    if (!entry || typeof entry !== 'object') continue;
+    const rec = entry as Record<string, unknown>;
+    const usedPct = toFiniteNumber(rec.percentage ?? rec.usedPercent);
+    if (usedPct === undefined) continue;
+    const resetsAt = parseEpochMs(rec.nextResetTime ?? rec.resetsAt);
+    const type = typeof rec.type === 'string' ? rec.type.toUpperCase() : '';
+    const minutes = type.includes('TOKENS') ? 300 : type.includes('TIME') ? 43_200 : undefined;
+    windows.push({
+      remaining: clampPct(100 - usedPct),
+      ...(minutes ? { minutes } : {}),
+      ...(resetsAt ? { resetsAt } : {}),
+    });
+  }
+  if (!windows.length) return null;
+  return {
+    windows,
+    observedAt,
+    credits: false,
+    blocked: windows.some((w) => w.remaining <= 0),
+  };
+}
+
+/**
+ * Parses Xiaomi MiMo Token Plan `/v1/platform/token_plan` response.
+ */
+export function parseMimoTokenPlanQuota(payload: unknown, observedAt = Date.now()): RouteQuota | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const root = payload as Record<string, unknown>;
+  const quota = root.quota && typeof root.quota === 'object' ? (root.quota as Record<string, unknown>) : undefined;
+  if (!quota) return null;
+  const total = toFiniteNumber(quota.total_credits);
+  const used = toFiniteNumber(quota.used_credits);
+  const remainingCredits = toFiniteNumber(quota.remaining_credits);
+  if (total === undefined || total <= 0 || (used === undefined && remainingCredits === undefined)) return null;
+  const remainingPct =
+    remainingCredits !== undefined
+      ? clampPct((remainingCredits / total) * 100)
+      : clampPct(((total - used!) / total) * 100);
+  const period = root.period && typeof root.period === 'object' ? (root.period as Record<string, unknown>) : undefined;
+  const resetsAt = parseEpochMs(period?.end_at ?? period?.endAt);
+  return {
+    windows: [{ remaining: remainingPct, minutes: 43_200, ...(resetsAt ? { resetsAt } : {}) }],
+    observedAt,
+    credits: remainingPct > 0,
+    blocked: remainingPct <= 0,
+  };
+}
+
+/**
+ * Parses StepFun Step Plan `/step_plan/v1/usage` bucket payload.
+ */
+export function parseStepFunPlanQuota(payload: unknown, observedAt = Date.now()): RouteQuota | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const root = payload as Record<string, unknown>;
+  const buckets = Array.isArray(root.buckets) ? root.buckets : [];
+  const windows: RateWindow[] = [];
+  for (const raw of buckets) {
+    if (!raw || typeof raw !== 'object') continue;
+    const bucket = raw as Record<string, unknown>;
+    const expiresAt = parseEpochMs(bucket.expires_at_ms);
+    if (expiresAt !== undefined && expiresAt <= observedAt) continue;
+    const usedPct = toFiniteNumber(bucket.used_percent);
+    if (usedPct === undefined) continue;
+    const resetsAt = parseEpochMs(bucket.resets_at_ms);
+    windows.push({
+      remaining: clampPct(100 - usedPct),
+      ...(resetsAt ? { resetsAt } : {}),
+    });
+  }
+  if (!windows.length) return null;
+  return {
+    windows,
+    observedAt,
+    credits: false,
+    blocked: windows.some((w) => w.remaining <= 0),
+  };
+}
+
+/**
+ * Parses Command Code `/alpha/billing/credits` response.
+ */
+export function parseCommandCodeCredits(payload: unknown, observedAt = Date.now()): RouteQuota | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const root = payload as Record<string, unknown>;
+  const credits =
+    root.credits && typeof root.credits === 'object' ? (root.credits as Record<string, unknown>) : undefined;
+  if (!credits) return null;
+  const windows: RateWindow[] = [];
+  const windowLimits =
+    root.windowLimits && typeof root.windowLimits === 'object'
+      ? (root.windowLimits as Record<string, unknown>)
+      : credits.windowLimits && typeof credits.windowLimits === 'object'
+        ? (credits.windowLimits as Record<string, unknown>)
+        : undefined;
+  if (windowLimits) {
+    const specs: Array<[string, number]> = [
+      ['fiveHour', 300],
+      ['weekly', 10_080],
+      ['monthly', 43_200],
+    ];
+    for (const [key, minutes] of specs) {
+      const bucket = windowLimits[key];
+      if (!bucket || typeof bucket !== 'object') continue;
+      const rec = bucket as Record<string, unknown>;
+      const cap = toFiniteNumber(rec.cap ?? rec.limit);
+      const used = toFiniteNumber(rec.used);
+      if (cap === undefined || cap <= 0 || used === undefined) continue;
+      const resetsAt = parseEpochMs(rec.resetAt ?? rec.resetsAt);
+      windows.push({
+        remaining: clampPct(((cap - used) / cap) * 100),
+        minutes,
+        ...(resetsAt ? { resetsAt } : {}),
+      });
+    }
+  }
+  if (windows.length === 0) {
+    const monthlyRemaining = toFiniteNumber(credits.monthlyCredits);
+    const monthlyGranted = toFiniteNumber(credits.monthlyCreditsGranted);
+    if (monthlyRemaining !== undefined && monthlyGranted !== undefined && monthlyGranted > 0) {
+      windows.push({ remaining: clampPct((monthlyRemaining / monthlyGranted) * 100), minutes: 43_200 });
+    }
+  }
+  if (!windows.length) return null;
+  return {
+    windows,
+    observedAt,
+    credits: windows.some((w) => w.remaining > 0),
+    blocked: windows.some((w) => w.remaining <= 0),
+  };
+}
+
 export async function readExternalConnectionQuota(
   connection: Connection,
   credentials: Credentials,
@@ -189,9 +502,11 @@ export async function readExternalConnectionQuota(
   const activeFetch = fetchFn ?? getModelNetworkFetch();
   const token = credentials.apiKey?.trim();
   const preset = (connection.presetId ?? '').toLowerCase();
+  const baseOrigin = originOf(connection.baseUrl);
 
   if (preset === 'openrouter') {
     if (!token) return null;
+    if (baseOrigin && baseOrigin !== 'https://openrouter.ai') return null;
     const res = await activeFetch(OPENROUTER_CREDITS_URL, {
       method: 'GET',
       headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
@@ -227,6 +542,120 @@ export async function readExternalConnectionQuota(
     });
     if (!res.ok) return null;
     return parseOpenCodeGoUsage(await res.json());
+  }
+
+  if (preset === 'xai-api' && connection.authMode === 'oauth') {
+    if (!token) return null;
+    const res = await activeFetch(XAI_SUPERGROK_BILLING_URL, {
+      method: 'GET',
+      headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
+      signal: AbortSignal.timeout(QUOTA_TIMEOUT_MS),
+    });
+    if (!res.ok) return null;
+    return parseXaiSuperGrokBilling(await res.json());
+  }
+
+  if (preset === 'github-copilot' || preset === 'github-copilot-enterprise') {
+    if (!token) return null;
+    let copilotUrl = COPILOT_INTERNAL_USER_URL;
+    if (connection.baseUrl) {
+      try {
+        const host = new URL(connection.baseUrl).hostname.toLowerCase();
+        if (host.endsWith('.ghe.com')) {
+          const gheDomain = host.replace(/^copilot-api\./u, '');
+          copilotUrl = `https://api.${gheDomain}/copilot_internal/user`;
+        }
+      } catch {
+        // Keep default github.com endpoint.
+      }
+    }
+    const res = await activeFetch(copilotUrl, {
+      method: 'GET',
+      headers: {
+        authorization: `Bearer ${token}`,
+        accept: 'application/json',
+        ...COPILOT_CLIENT_HEADERS,
+      },
+      signal: AbortSignal.timeout(QUOTA_TIMEOUT_MS),
+    });
+    if (!res.ok) return null;
+    return parseGitHubCopilotQuota(await res.json());
+  }
+
+  if (preset === 'deepseek') {
+    if (!token) return null;
+    if (baseOrigin && baseOrigin !== 'https://api.deepseek.com') return null;
+    const res = await activeFetch(DEEPSEEK_BALANCE_URL, {
+      method: 'GET',
+      headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
+      signal: AbortSignal.timeout(QUOTA_TIMEOUT_MS),
+    });
+    if (!res.ok) return null;
+    return parseDeepSeekBalance(await res.json());
+  }
+
+  if (preset === 'zhipu-coding-plan-cn' || preset === 'zai-coding-plan-global') {
+    if (!token) return null;
+    const url =
+      preset === 'zai-coding-plan-global' || baseOrigin === 'https://api.z.ai'
+        ? ZAI_CODING_QUOTA_URL
+        : ZHIPU_CODING_QUOTA_URL;
+    if (baseOrigin && baseOrigin !== 'https://open.bigmodel.cn' && baseOrigin !== 'https://api.z.ai') return null;
+    // Zhipu / Z.AI Coding Plan quota endpoint authenticates with a bare API key header.
+    const res = await activeFetch(url, {
+      method: 'GET',
+      headers: { authorization: token, accept: 'application/json' },
+      signal: AbortSignal.timeout(QUOTA_TIMEOUT_MS),
+    });
+    if (!res.ok) return null;
+    return parseZhipuCodingQuota(await res.json());
+  }
+
+  if (
+    preset === 'xiaomi-mimo-token-plan-cn' ||
+    preset === 'xiaomi-token-plan-sgp' ||
+    preset === 'xiaomi-token-plan-ams'
+  ) {
+    if (!token) return null;
+    const defaultOrigin =
+      preset === 'xiaomi-token-plan-sgp'
+        ? 'https://token-plan-sgp.xiaomimimo.com'
+        : preset === 'xiaomi-token-plan-ams'
+          ? 'https://token-plan-ams.xiaomimimo.com'
+          : 'https://token-plan-cn.xiaomimimo.com';
+    const effectiveOrigin = baseOrigin && MIMO_TOKEN_PLAN_ORIGINS.has(baseOrigin) ? baseOrigin : defaultOrigin;
+    if (baseOrigin && !MIMO_TOKEN_PLAN_ORIGINS.has(baseOrigin)) return null;
+    const res = await activeFetch(`${effectiveOrigin}/v1/platform/token_plan`, {
+      method: 'GET',
+      headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
+      signal: AbortSignal.timeout(QUOTA_TIMEOUT_MS),
+    });
+    if (!res.ok) return null;
+    return parseMimoTokenPlanQuota(await res.json());
+  }
+
+  if (preset === 'stepfun-plan-cn') {
+    if (!token) return null;
+    if (baseOrigin && baseOrigin !== 'https://api.stepfun.com') return null;
+    const res = await activeFetch(STEPFUN_PLAN_USAGE_URL, {
+      method: 'GET',
+      headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
+      signal: AbortSignal.timeout(QUOTA_TIMEOUT_MS),
+    });
+    if (!res.ok) return null;
+    return parseStepFunPlanQuota(await res.json());
+  }
+
+  if (preset === 'command-code') {
+    if (!token) return null;
+    if (baseOrigin && baseOrigin !== 'https://api.commandcode.ai') return null;
+    const res = await activeFetch(COMMAND_CODE_CREDITS_URL, {
+      method: 'GET',
+      headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
+      signal: AbortSignal.timeout(QUOTA_TIMEOUT_MS),
+    });
+    if (!res.ok) return null;
+    return parseCommandCodeCredits(await res.json());
   }
 
   return null;

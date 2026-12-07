@@ -1,8 +1,8 @@
 import { makeInboxItemId } from '@tidehand/remote-protocol';
-import type { Run, Store } from './host';
+import type { Item, Run, Store } from './host';
 import { STORE_TABLES } from './store-tables';
 
-type PersistedInboxTriage = {
+type PersistedInboxTriage = Item & {
   disposition?: string;
   fingerprint?: string;
   expiresAt?: number;

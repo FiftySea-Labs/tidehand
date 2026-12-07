@@ -196,12 +196,17 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
   const token = randomUUID();
   const protocol = modelProtocol(input.protocol ?? input.connection.protocol);
   const destination = input.endpoint ?? input.connection.baseUrl;
+  const isResponsesProtocol = protocol === 'openai-responses' || protocol === 'azure-openai-responses';
+  const isGeminiProtocol = protocol === 'google-generative-ai';
+  const isMistralProtocol = protocol === 'mistral-conversations';
   const actionPath =
     protocol === 'anthropic-messages'
       ? 'v1/messages'
-      : protocol === 'openai-responses'
+      : isResponsesProtocol
         ? 'responses'
-        : 'chat/completions';
+        : isGeminiProtocol
+          ? (`models/${input.modelId}:streamGenerateContent` as `models/${string}`)
+          : 'chat/completions';
   const isChatGptSiwc = input.connection.presetId === CHATGPT_SIWC_PRESET_ID && protocol === 'openai-responses';
   const maxBodyBytes = isChatGptSiwc ? CHATGPT_SIWC_MAX_BODY_BYTES : LIMIT;
   let activeCredentials = input.credentials;
@@ -460,7 +465,17 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       }
       return;
     }
-    if (action !== actionPath || content.model !== input.modelId || !destination) {
+    const rawQuery = request.url?.includes('?') ? request.url.slice(request.url.indexOf('?') + 1) : '';
+    const geminiActionMatches =
+      isGeminiProtocol &&
+      (action === `models/${input.modelId}:streamGenerateContent` ||
+        action === `models/${input.modelId}:generateContent` ||
+        action === `v1beta/models/${input.modelId}:streamGenerateContent` ||
+        action === `v1beta/models/${input.modelId}:generateContent`);
+    const mistralActionMatches =
+      isMistralProtocol && (action === 'v1/chat/completions' || action === 'chat/completions');
+    const pathMatches = geminiActionMatches || mistralActionMatches || action === actionPath;
+    if (!pathMatches || (!isGeminiProtocol && content.model !== input.modelId) || !destination) {
       throw new HostError('INVALID_MODEL_DESTINATION');
     }
     const hasDeclaredTools =
@@ -475,15 +490,34 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       await forwardIsolatedMidTurnCompact(content, request, response);
       return;
     }
+    const effectiveActionPath:
+      | 'v1/messages'
+      | 'responses'
+      | `responses?${string}`
+      | 'chat/completions'
+      | 'v1/chat/completions'
+      | `models/${string}` = isGeminiProtocol
+      ? (`${action.replace(/^v1beta\//u, '')}${rawQuery ? `?${rawQuery}` : ''}` as `models/${string}`)
+      : protocol === 'azure-openai-responses' && rawQuery
+        ? (`responses?${rawQuery}` as `responses?${string}`)
+        : actionPath;
     const upstreamMessages = Array.isArray(content.messages) ? content.messages.map(record) : [];
-    const upstreamResponsesItems =
-      protocol === 'openai-responses' && Array.isArray(content.input) ? content.input.map(record) : [];
-    const declared = Array.isArray(content.tools)
-      ? content.tools.map((tool) => {
-          const rec = record(tool);
-          return str(rec.name) ?? str(record(rec.function).name);
-        })
-      : [];
+    const upstreamResponsesItems = isResponsesProtocol && Array.isArray(content.input) ? content.input.map(record) : [];
+    const upstreamGeminiContents =
+      isGeminiProtocol && Array.isArray(content.contents) ? content.contents.map(record) : [];
+    const declared = isGeminiProtocol
+      ? Array.isArray(content.tools)
+        ? content.tools.flatMap((entry) => {
+            const decls = record(entry).functionDeclarations;
+            return Array.isArray(decls) ? decls.map((decl) => str(record(decl).name)) : [];
+          })
+        : []
+      : Array.isArray(content.tools)
+        ? content.tools.map((tool) => {
+            const rec = record(tool);
+            return str(rec.name) ?? str(record(rec.function).name);
+          })
+        : [];
     if (declared.some((name) => !name || !tools.has(name))) throw new HostError('MODEL_TOOL_DENIED');
     const canonId = (rawId: string) => normalizePiToolCallId(rawId, protocol);
     const assistantCallNameById = new Map<string, string>();
@@ -544,6 +578,25 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         }
       }
     }
+    const returnedGeminiToolIds: string[] = [];
+    if (isGeminiProtocol) {
+      let geminiRespSeq = 0;
+      for (const item of upstreamGeminiContents) {
+        const parts = Array.isArray(item.parts) ? item.parts.map(record) : [];
+        for (const part of parts) {
+          const fnResp = record(part.functionResponse);
+          const fnName = str(fnResp.name);
+          if (!fnName) continue;
+          geminiRespSeq += 1;
+          const fnId = str(fnResp.id);
+          if (fnId && completedTools.has(fnId)) {
+            returnedGeminiToolIds.push(fnId);
+          } else if (completedTools.size >= geminiRespSeq) {
+            returnedGeminiToolIds.push(`gemini:${fnName}:${geminiRespSeq}`);
+          }
+        }
+      }
+    }
     const newChatToolIds = returnedTools
       .map((message) => String(message.tool_call_id))
       .filter((callId) => !includedTools.has(callId));
@@ -551,7 +604,8 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       .map((item) => canonId(String(item.call_id)))
       .filter((callId) => !includedTools.has(callId));
     const newAnthropicToolIds = returnedAnthropicToolIds.filter((callId) => !includedTools.has(callId));
-    const newToolIds = [...newChatToolIds, ...newResponsesToolIds, ...newAnthropicToolIds];
+    const newGeminiToolIds = returnedGeminiToolIds.filter((callId) => !includedTools.has(callId));
+    const newToolIds = [...newChatToolIds, ...newResponsesToolIds, ...newAnthropicToolIds, ...newGeminiToolIds];
     const seenLocalErrorIds = new Set<string>();
     const seenUnknownErrorIds = new Set<string>();
     const pendingSanitizedContent = new Map<string, string>();
@@ -871,11 +925,17 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
             : `[${tool.name}] ${rawDescription}`;
         return [{ type: 'function', function: { name, description, parameters: tool.inputSchema } }];
       });
+      const geminiContinuation = isGeminiProtocol
+        ? upstreamGeminiContents.filter((item) => {
+            const parts = Array.isArray(item.parts) ? item.parts.map(record) : [];
+            return parts.some((part) => Boolean(part.functionCall || part.functionResponse));
+          })
+        : [];
       const dispatched = await dispatchPiProxyUpstream({
         input: effectiveInput,
         protocol,
         destination,
-        actionPath,
+        actionPath: effectiveActionPath,
         isChatGptSiwc,
         activeCredentials,
         mediaBudget,
@@ -883,6 +943,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         continuation,
         responsesContinuation,
         anthropicContinuation,
+        geminiContinuation,
         exposedTools,
         incomingHeaders: request.headers as Record<string, string | string[] | undefined>,
         upstreamSignal,
@@ -1116,6 +1177,9 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
     error: () => providerError,
     errorDetail: () => providerErrorDetail,
     started: () => started,
+    markStarted: () => {
+      started = true;
+    },
     rejectedBeforeExecution: () => rejectionProven,
     usage: () => capturedUsage,
     authorizeSteer: steerLedger.authorize,

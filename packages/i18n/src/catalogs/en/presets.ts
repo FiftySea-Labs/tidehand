@@ -92,19 +92,20 @@ export const enPresets = defineMessages('presets', {
     'Application health, logs, crash dumps, logging preferences, and diagnostic bundle export.',
   'presets.settingsPlace.diagnostics.keywords': 'diagnostics,log,logs,debug,crash,health,trace',
   'presets.providerGuidance.bedrock.summary':
-    'Native AWS SigV4 signing is not bundled yet. Use an OpenAI/Anthropic-compatible Bedrock gateway via Custom provider, or configure AWS credentials once native signing lands.',
+    'Connect directly to Amazon Bedrock using your local AWS profile/credentials, AWS access keys, or a Bedrock API key.',
   'presets.providerGuidance.bedrock.credentialNote':
-    'Checks ~/.aws/credentials or AWS_ACCESS_KEY_ID locally (read-only).',
+    'Supports ~/.aws/credentials profiles, AWS IAM access keys (stored encrypted), or AWS_BEARER_TOKEN_BEDROCK.',
   'presets.providerGuidance.bedrockEu.summary':
-    'Native AWS SigV4 signing is not bundled yet. Connect via an OpenAI/Anthropic-compatible Bedrock gateway in Custom provider.',
-  'presets.providerGuidance.bedrockEu.credentialNote': 'Checks ~/.aws/credentials locally (read-only).',
+    'Connect directly to Amazon Bedrock (EU) using your local AWS profile/credentials, AWS access keys, or a Bedrock API key.',
+  'presets.providerGuidance.bedrockEu.credentialNote':
+    'Supports ~/.aws/credentials profiles, AWS IAM access keys (stored encrypted), or AWS_BEARER_TOKEN_BEDROCK.',
   'presets.providerGuidance.azure.summary':
     'Replace <resource> with your Azure AI Foundry resource name and provide your Azure API key.',
   'presets.providerGuidance.azure.credentialNote': 'Uses OpenAI Responses v1 endpoint with API key authentication.',
   'presets.providerGuidance.vertex.summary':
-    'Native Google Vertex ADC / OAuth2 token minting and Gemini wire protocol are not bundled yet. Use a compatible OpenAI/Anthropic endpoint via Custom provider.',
+    'Connect directly to Google Vertex AI using Application Default Credentials (ADC), a Service Account JSON file, or a Vertex API key.',
   'presets.providerGuidance.vertex.credentialNote':
-    'Checks ~/.config/gcloud/application_default_credentials.json locally (read-only).',
+    'Supports gcloud ADC, GOOGLE_APPLICATION_CREDENTIALS JSON path, or API key with project and location.',
   'presets.providerGuidance.ollama.summary': 'Connect to a local Ollama server running on this Mac without an API key.',
   'presets.providerGuidance.ollama.credentialNote': 'Ensure Ollama is running locally (default port 11434).',
   'presets.providerGuidance.lmstudio.summary':

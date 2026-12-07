@@ -17,6 +17,7 @@ import { routeStrategy } from '../../shared/model-routing';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { isUnattendedFailClosedRun } from '../policy/run-origin';
 import { refreshRoutingQuota } from './account-quota';
+import { runWithExecutionHarnessBridge } from './bridges/harness-router';
 import { createCacheCompatPort, readPromptCachePreferences } from './cache-compat';
 import type { ChatGptSiwcService } from './chatgpt-siwc';
 import {
@@ -822,7 +823,7 @@ export async function dispatch(
       return Math.max(1024, Math.floor(effectiveWindow * threshold));
     })();
     try {
-      const response = await runtimes[connection.kind].run({
+      const response = await runWithExecutionHarnessBridge(runtimes, {
         connection,
         modelId: model.modelId,
         effort,

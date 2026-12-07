@@ -102,6 +102,7 @@ rl.on('line', async (line) => {
       accepted: () => {},
       delta: () => {},
       callTool: async () => ({}),
+      ask: async () => ({}),
     });
 
     assert.equal(out.text, 'ok');
@@ -201,6 +202,7 @@ test('openai-responses preserves include reasoning.encrypted_content, recovers f
     accepted: () => {},
     delta: () => {},
     callTool: async () => ({}),
+    ask: async () => ({}),
   });
 
   try {
@@ -346,7 +348,7 @@ test('model-compat transforms Mistral/DeepSeek/Qwen/Zhipu/MiniMax/Anthropic payl
       {
         role: 'user',
         content: '   ',
-        parts: [{ type: 'image', path: imgPath, mimeType: 'image/png', name: 'pixel.png' }],
+        parts: [{ type: 'image', attachmentId: 'att-px', path: imgPath, mimeType: 'image/png', name: 'pixel.png' }],
       },
     ],
     tools: [],
@@ -355,6 +357,7 @@ test('model-compat transforms Mistral/DeepSeek/Qwen/Zhipu/MiniMax/Anthropic payl
     accepted: () => {},
     delta: () => {},
     callTool: async () => ({}),
+    ask: async () => ({}),
   });
 
   try {
@@ -436,6 +439,7 @@ test('piProxy preserves upstream error detail, sets rejectionProven + MODEL_UPST
     accepted: () => {},
     delta: () => {},
     callTool: async () => ({}),
+    ask: async () => ({}),
   });
 
   try {

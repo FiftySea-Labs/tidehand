@@ -18,6 +18,7 @@ import type { CacheCompatPort } from './cache-compat';
 import type { ToolExecutionProfile } from './execution-profile';
 
 export type Kind = ModelRuntimeKind;
+export type ExecutionHarness = 'pi' | 'claude' | 'codex';
 export type Check = 'unverified' | 'passed' | 'failed';
 export type AuthMode = ConnectionAuthMode;
 export type PoolMode = 'pooled' | 'standalone';
@@ -35,6 +36,7 @@ export type Connection = Item & {
   version: number;
   name: string;
   kind: Kind;
+  executionHarness?: ExecutionHarness;
   enabled: boolean;
   identityEpoch: number;
   createdAt?: number;

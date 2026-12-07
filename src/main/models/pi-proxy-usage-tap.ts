@@ -1,7 +1,7 @@
 import { Transform } from 'node:stream';
 import type { RunUsage } from '../../shared/host';
 import { normalizeAnthropicUsage, normalizeOpenAiUsage } from '../../shared/usage-normalize';
-import { record } from './types';
+import { record, str } from './types';
 
 export function mergeRunUsage(acc: RunUsage | undefined, next: RunUsage | undefined): RunUsage | undefined {
   if (!next) return acc;
@@ -126,16 +126,43 @@ export function createUsageTap(
         }
         return;
       }
+      if (protocol === 'google-generative-ai') {
+        const candidates = Array.isArray(parsed.candidates) ? parsed.candidates : [];
+        const firstCandidate = candidates.length > 0 ? record(candidates[0]) : undefined;
+        if (firstCandidate && str(firstCandidate.finishReason)) {
+          onTerminal?.();
+        }
+        const meta = record(parsed.usageMetadata);
+        const promptRaw = typeof meta.promptTokenCount === 'number' ? Math.round(meta.promptTokenCount) : undefined;
+        const outputRaw =
+          typeof meta.candidatesTokenCount === 'number' ? Math.round(meta.candidatesTokenCount) : undefined;
+        const cacheRead =
+          typeof meta.cachedContentTokenCount === 'number' ? Math.round(meta.cachedContentTokenCount) : 0;
+        const thoughts = typeof meta.thoughtsTokenCount === 'number' ? Math.round(meta.thoughtsTokenCount) : 0;
+        if (promptRaw !== undefined || outputRaw !== undefined) {
+          const inputTokens = promptRaw !== undefined ? Math.max(0, promptRaw - cacheRead) : undefined;
+          const totalTokens =
+            typeof meta.totalTokenCount === 'number'
+              ? Math.round(meta.totalTokenCount)
+              : (inputTokens ?? 0) + (outputRaw ?? 0) + cacheRead + thoughts;
+          captured = {
+            ...(inputTokens !== undefined ? { inputTokens } : {}),
+            ...(outputRaw !== undefined ? { outputTokens: outputRaw } : {}),
+            ...(cacheRead > 0 ? { cacheReadTokens: cacheRead, cachedTokens: cacheRead } : {}),
+            ...(thoughts > 0 ? { reasoningTokens: thoughts } : {}),
+            totalTokens,
+          };
+        }
+        return;
+      }
       if (
-        protocol === 'openai-responses' &&
+        (protocol === 'openai-responses' || protocol === 'azure-openai-responses') &&
         (parsed.type === 'response.completed' ||
           parsed.type === 'response.incomplete' ||
           parsed.type === 'response.failed')
       ) {
         onTerminal?.();
       }
-      // OpenAI Responses API emits usage under response.completed -> response.usage;
-      // Moonshot Chat Completions may emit usage under choices[0].usage.
       const responseObj = record(parsed.response);
       const firstChoice = Array.isArray(parsed.choices) ? record(parsed.choices[0]) : undefined;
       const usageObj =
@@ -180,6 +207,8 @@ export function createUsageTap(
           }
           if (
             payload.includes('usage') ||
+            payload.includes('usageMetadata') ||
+            payload.includes('finishReason') ||
             payload.includes('message_start') ||
             payload.includes('message_delta') ||
             payload.includes('message_stop') ||

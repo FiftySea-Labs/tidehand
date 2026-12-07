@@ -87,7 +87,7 @@ rl.on('line', (line) => {
         {
           role: 'user',
           content: 'describe this image',
-          parts: [{ type: 'image', path: imgPath, mimeType: 'image/png', name: 'sample.png' }],
+          parts: [{ type: 'image', attachmentId: 'att-1', path: imgPath, mimeType: 'image/png', name: 'sample.png' }],
         },
       ],
       tools: [{ name: 'read_file', description: 'Read a file', inputSchema: { type: 'object', properties: {} } }],
@@ -96,6 +96,7 @@ rl.on('line', (line) => {
       accepted: () => {},
       delta: () => {},
       callTool: async () => ({ ok: true }),
+      ask: async () => ({}),
     });
 
     assert.equal(out.text, 'claude-native-ok');
@@ -214,6 +215,7 @@ rl.on('line', (line) => {
       accepted: () => {},
       delta: () => {},
       callTool: async () => ({}),
+      ask: async () => ({}),
     });
     assert.ok(out1.handle);
     const out = await codex.run({
@@ -231,6 +233,7 @@ rl.on('line', (line) => {
       accepted: () => {},
       delta: () => {},
       callTool: async () => ({}),
+      ask: async () => ({}),
     });
 
     assert.equal(out.text, 'codex-ok');
@@ -327,7 +330,7 @@ rl.on('line', (line) => {
           {
             role: 'user',
             content: 'check image',
-            parts: [{ type: 'image', path: imgPath, mimeType: 'image/png', name: 'img.png' }],
+            parts: [{ type: 'image', attachmentId: 'att-2', path: imgPath, mimeType: 'image/png', name: 'img.png' }],
           },
         ],
         tools: [],
@@ -336,8 +339,10 @@ rl.on('line', (line) => {
         accepted: () => {},
         delta: () => {},
         callTool: async () => ({}),
+        ask: async () => ({}),
       },
       {
+        profileId: 'test-acp',
         prepareSpawn: async () => ({ command: fakeAcp, args: [], cwd: dir, env: process.env }),
       },
     );
@@ -377,6 +382,7 @@ rl.on('line', (line) => {
           accepted: () => {},
           delta: () => {},
           callTool: async () => ({}),
+          ask: async () => ({}),
         }),
       (err: unknown) => {
         const e = err as { code?: string; details?: Data };

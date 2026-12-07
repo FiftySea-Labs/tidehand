@@ -1,0 +1,521 @@
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { modelProtocol, type ModelProtocol } from '../../../shared/provider-presets';
+import type { Data } from '../../../shared/host';
+import { endpoint } from '../network';
+import { record, str, type Connection, type Credentials } from '../types';
+import type { LoopbackBridgeHandle } from './anthropic-compat-bridge';
+
+const MAX_BRIDGE_BODY_BYTES = 16 * 1024 * 1024;
+
+function bearerMatches(auth: string | undefined, expected: string): boolean {
+  if (!auth?.startsWith('Bearer ')) return false;
+  const supplied = auth.slice('Bearer '.length);
+  const a = Buffer.from(supplied, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+async function readJsonBody(req: IncomingMessage): Promise<Data> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : (chunk as Buffer);
+    total += buf.length;
+    if (total > MAX_BRIDGE_BODY_BYTES) {
+      throw new Error('Bridge request body exceeded 16 MiB limit');
+    }
+    chunks.push(buf);
+  }
+  const raw = Buffer.concat(chunks).toString('utf8');
+  return raw.trim() ? record(JSON.parse(raw)) : {};
+}
+
+function responsesToOpenAiChatPayload(body: Data, modelId: string): Data {
+  const messages: Data[] = [];
+  if (typeof body.instructions === 'string' && body.instructions.trim()) {
+    messages.push({ role: 'system', content: body.instructions });
+  }
+  const rawInput = Array.isArray(body.input)
+    ? body.input.map(record)
+    : typeof body.input === 'string'
+      ? [{ role: 'user', content: body.input }]
+      : [];
+  for (const item of rawInput) {
+    const type = str(item.type);
+    if (type === 'function_call') {
+      messages.push({
+        role: 'assistant',
+        content: null,
+        tool_calls: [
+          {
+            id: str(item.call_id) ?? str(item.id) ?? `call_${randomUUID().slice(0, 8)}`,
+            type: 'function',
+            function: {
+              name: str(item.name) ?? 'tool',
+              arguments: typeof item.arguments === 'string' ? item.arguments : JSON.stringify(item.arguments ?? {}),
+            },
+          },
+        ],
+      });
+      continue;
+    }
+    if (type === 'function_call_output') {
+      messages.push({
+        role: 'tool',
+        tool_call_id: str(item.call_id) ?? '',
+        content: typeof item.output === 'string' ? item.output : JSON.stringify(item.output ?? ''),
+      });
+      continue;
+    }
+    const role = str(item.role) === 'assistant' ? 'assistant' : str(item.role) === 'developer' ? 'system' : 'user';
+    if (typeof item.content === 'string') {
+      messages.push({ role, content: item.content });
+    } else if (Array.isArray(item.content)) {
+      const parts: Data[] = [];
+      for (const rawPart of item.content) {
+        const part = record(rawPart);
+        const pType = str(part.type);
+        if ((pType === 'input_text' || pType === 'output_text' || pType === 'text') && str(part.text)) {
+          parts.push({ type: 'text', text: str(part.text) });
+        } else if (pType === 'input_image' && str(part.image_url)) {
+          parts.push({ type: 'image_url', image_url: { url: str(part.image_url) } });
+        }
+      }
+      if (parts.length > 0) {
+        messages.push({
+          role,
+          content: parts.length === 1 && parts[0]?.type === 'text' ? parts[0].text : parts,
+        });
+      }
+    }
+  }
+  const tools = Array.isArray(body.tools)
+    ? body.tools
+        .map(record)
+        .filter((t) => t.type === 'function')
+        .map((t) => ({
+          type: 'function',
+          function: {
+            name: str(t.name) ?? str(record(t.function).name) ?? 'tool',
+            description: str(t.description) ?? str(record(t.function).description) ?? '',
+            parameters: record(t.parameters ?? record(t.function).parameters),
+          },
+        }))
+    : undefined;
+  return {
+    model: modelId,
+    messages,
+    stream: true,
+    stream_options: { include_usage: true },
+    ...(typeof body.max_output_tokens === 'number' ? { max_tokens: body.max_output_tokens } : {}),
+    ...(tools && tools.length > 0 ? { tools } : {}),
+  };
+}
+
+function responsesToAnthropicPayload(body: Data, modelId: string): Data {
+  const system = typeof body.instructions === 'string' && body.instructions.trim() ? body.instructions : undefined;
+  const messages: Data[] = [];
+  const rawInput = Array.isArray(body.input)
+    ? body.input.map(record)
+    : typeof body.input === 'string'
+      ? [{ role: 'user', content: body.input }]
+      : [];
+  for (const item of rawInput) {
+    const type = str(item.type);
+    if (type === 'function_call') {
+      let parsedArgs: Data = {};
+      try {
+        parsedArgs = typeof item.arguments === 'string' ? record(JSON.parse(item.arguments)) : record(item.arguments);
+      } catch {
+        parsedArgs = {};
+      }
+      messages.push({
+        role: 'assistant',
+        content: [
+          {
+            type: 'tool_use',
+            id: str(item.call_id) ?? str(item.id) ?? `toolu_${randomUUID().slice(0, 8)}`,
+            name: str(item.name) ?? 'tool',
+            input: parsedArgs,
+          },
+        ],
+      });
+      continue;
+    }
+    if (type === 'function_call_output') {
+      messages.push({
+        role: 'user',
+        content: [
+          {
+            type: 'tool_result',
+            tool_use_id: str(item.call_id) ?? '',
+            content: typeof item.output === 'string' ? item.output : JSON.stringify(item.output ?? ''),
+          },
+        ],
+      });
+      continue;
+    }
+    const role = str(item.role) === 'assistant' ? 'assistant' : 'user';
+    if (typeof item.content === 'string') {
+      messages.push({ role, content: item.content });
+    } else if (Array.isArray(item.content)) {
+      const blocks: Data[] = [];
+      for (const rawPart of item.content) {
+        const part = record(rawPart);
+        const pType = str(part.type);
+        if ((pType === 'input_text' || pType === 'output_text' || pType === 'text') && str(part.text)) {
+          blocks.push({ type: 'text', text: str(part.text) });
+        }
+      }
+      if (blocks.length > 0) messages.push({ role, content: blocks });
+    }
+  }
+  const tools = Array.isArray(body.tools)
+    ? body.tools
+        .map(record)
+        .filter((t) => t.type === 'function')
+        .map((t) => ({
+          name: str(t.name) ?? str(record(t.function).name) ?? 'tool',
+          description: str(t.description) ?? str(record(t.function).description) ?? '',
+          input_schema: {
+            type: 'object',
+            properties: {},
+            ...record(t.parameters ?? record(t.function).parameters),
+          },
+        }))
+    : undefined;
+  return {
+    model: modelId,
+    messages,
+    ...(system ? { system } : {}),
+    stream: true,
+    max_tokens: typeof body.max_output_tokens === 'number' ? body.max_output_tokens : 8192,
+    ...(tools && tools.length > 0 ? { tools } : {}),
+  };
+}
+
+function writeResponsesSse(res: ServerResponse, event: string, data: Data): void {
+  if (res.writableEnded || res.destroyed) return;
+  res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+}
+
+async function streamTranslatedToResponsesSse(
+  upstream: Response,
+  protocol: ModelProtocol,
+  modelId: string,
+  res: ServerResponse,
+): Promise<void> {
+  res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache' });
+  const responseId = `resp_${randomUUID().replace(/-/gu, '').slice(0, 24)}`;
+  const msgItemId = `msg_${randomUUID().replace(/-/gu, '').slice(0, 16)}`;
+  writeResponsesSse(res, 'response.created', {
+    type: 'response.created',
+    response: { id: responseId, object: 'response', status: 'in_progress', model: modelId, output: [] },
+  });
+
+  let textStarted = false;
+  let accumulatedText = '';
+  const toolCalls = new Map<string, { id: string; callId: string; name: string; args: string }>();
+  let inputTokens = 0;
+  let outputTokens = 0;
+
+  const ensureTextItem = () => {
+    if (textStarted) return;
+    textStarted = true;
+    writeResponsesSse(res, 'response.output_item.added', {
+      type: 'response.output_item.added',
+      output_index: 0,
+      item: { id: msgItemId, type: 'message', role: 'assistant', status: 'in_progress', content: [] },
+    });
+  };
+  const emitText = (delta: string) => {
+    if (!delta) return;
+    ensureTextItem();
+    accumulatedText += delta;
+    writeResponsesSse(res, 'response.output_text.delta', {
+      type: 'response.output_text.delta',
+      item_id: msgItemId,
+      output_index: 0,
+      content_index: 0,
+      delta,
+    });
+  };
+  const emitReasoning = (delta: string) => {
+    if (!delta) return;
+    writeResponsesSse(res, 'response.reasoning_summary_text.delta', {
+      type: 'response.reasoning_summary_text.delta',
+      delta,
+    });
+  };
+  const emitToolDelta = (key: string, callId: string, name: string, argDelta: string) => {
+    let entry = toolCalls.get(key);
+    if (!entry) {
+      entry = { id: `fc_${randomUUID().slice(0, 12)}`, callId, name, args: '' };
+      toolCalls.set(key, entry);
+      writeResponsesSse(res, 'response.output_item.added', {
+        type: 'response.output_item.added',
+        item: { id: entry.id, type: 'function_call', call_id: entry.callId, name: entry.name, arguments: '' },
+      });
+    }
+    if (argDelta) {
+      entry.args += argDelta;
+      writeResponsesSse(res, 'response.function_call_arguments.delta', {
+        type: 'response.function_call_arguments.delta',
+        item_id: entry.id,
+        call_id: entry.callId,
+        delta: argDelta,
+      });
+    }
+  };
+
+  if (upstream.body) {
+    const reader = upstream.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+    const anthropicIndexToKey = new Map<number, string>();
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const lines = buf.split(/\r?\n/u);
+        buf = lines.pop() ?? '';
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed.startsWith('data:')) continue;
+          const rawData = trimmed.slice(5).trim();
+          if (!rawData || rawData === '[DONE]') continue;
+          let parsed: Data;
+          try {
+            parsed = record(JSON.parse(rawData));
+          } catch {
+            continue;
+          }
+          if (protocol === 'openai-chat' || protocol === 'mistral-conversations') {
+            const usage = record(parsed.usage);
+            if (typeof usage.prompt_tokens === 'number') inputTokens = Math.round(usage.prompt_tokens);
+            if (typeof usage.completion_tokens === 'number') outputTokens = Math.round(usage.completion_tokens);
+            const choices = Array.isArray(parsed.choices) ? parsed.choices : [];
+            const choice = choices.length > 0 ? record(choices[0]) : undefined;
+            if (!choice) continue;
+            const delta = record(choice.delta);
+            if (typeof delta.reasoning_content === 'string') emitReasoning(delta.reasoning_content);
+            if (typeof delta.content === 'string') emitText(delta.content);
+            if (Array.isArray(delta.tool_calls)) {
+              for (const rawTc of delta.tool_calls) {
+                const tc = record(rawTc);
+                const fn = record(tc.function);
+                const key = String(tc.index ?? tc.id ?? '0');
+                emitToolDelta(
+                  key,
+                  str(tc.id) ?? `call_${key}`,
+                  str(fn.name) ?? 'tool',
+                  typeof fn.arguments === 'string' ? fn.arguments : '',
+                );
+              }
+            }
+          } else if (protocol === 'anthropic-messages') {
+            const type = str(parsed.type);
+            if (type === 'message_start') {
+              const u = record(record(parsed.message).usage);
+              if (typeof u.input_tokens === 'number') inputTokens = Math.round(u.input_tokens);
+            } else if (type === 'content_block_start') {
+              const cb = record(parsed.content_block);
+              const idx = typeof parsed.index === 'number' ? parsed.index : 0;
+              if (cb.type === 'tool_use') {
+                const cid = str(cb.id) ?? `call_${idx}`;
+                anthropicIndexToKey.set(idx, cid);
+                emitToolDelta(cid, cid, str(cb.name) ?? 'tool', '');
+              }
+            } else if (type === 'content_block_delta') {
+              const delta = record(parsed.delta);
+              const dType = str(delta.type);
+              const idx = typeof parsed.index === 'number' ? parsed.index : 0;
+              if (dType === 'text_delta' && typeof delta.text === 'string') emitText(delta.text);
+              else if (dType === 'thinking_delta' && typeof delta.thinking === 'string') emitReasoning(delta.thinking);
+              else if (dType === 'input_json_delta' && typeof delta.partial_json === 'string') {
+                const key = anthropicIndexToKey.get(idx) ?? `call_${idx}`;
+                emitToolDelta(key, key, 'tool', delta.partial_json);
+              }
+            } else if (type === 'message_delta') {
+              const u = record(parsed.usage);
+              if (typeof u.output_tokens === 'number') outputTokens = Math.round(u.output_tokens);
+            }
+          }
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+  }
+
+  const outputItems: Data[] = [];
+  if (textStarted) {
+    const msgItem = {
+      id: msgItemId,
+      type: 'message',
+      role: 'assistant',
+      status: 'completed',
+      content: [{ type: 'output_text', text: accumulatedText }],
+    };
+    outputItems.push(msgItem);
+    writeResponsesSse(res, 'response.output_item.done', { type: 'response.output_item.done', item: msgItem });
+  }
+  for (const tc of toolCalls.values()) {
+    const fcItem = {
+      id: tc.id,
+      type: 'function_call',
+      call_id: tc.callId,
+      name: tc.name,
+      arguments: tc.args || '{}',
+      status: 'completed',
+    };
+    outputItems.push(fcItem);
+    writeResponsesSse(res, 'response.output_item.done', { type: 'response.output_item.done', item: fcItem });
+  }
+  writeResponsesSse(res, 'response.completed', {
+    type: 'response.completed',
+    response: {
+      id: responseId,
+      object: 'response',
+      status: 'completed',
+      model: modelId,
+      output: outputItems,
+      usage: { input_tokens: inputTokens, output_tokens: outputTokens, total_tokens: inputTokens + outputTokens },
+    },
+  });
+  res.end();
+}
+
+/**
+ * Starts an ephemeral 127.0.0.1 OpenAI Responses compatibility bridge so Codex app-server
+ * can execute turns against third-party Chat/Anthropic/Responses providers without exposing secrets.
+ */
+export async function startCodexCompatBridge(params: {
+  connection: Connection;
+  credentials: Credentials;
+  modelId: string;
+  endpointOverride?: string;
+  protocolOverride?: ModelProtocol;
+  signal: AbortSignal;
+}): Promise<LoopbackBridgeHandle> {
+  const token = randomBytes(32).toString('hex');
+  const protocol = modelProtocol(params.protocolOverride ?? params.connection.protocol);
+  const destination = params.endpointOverride ?? params.connection.baseUrl;
+  if (!destination) {
+    throw new Error('Bridge requires a configured upstream baseUrl');
+  }
+  const bridgeAbort = new AbortController();
+  const onOuterAbort = () => bridgeAbort.abort();
+  params.signal.addEventListener('abort', onOuterAbort, { once: true });
+
+  const server = createServer((req, res) => {
+    void (async () => {
+      try {
+        if (req.method !== 'POST') {
+          res.writeHead(405).end();
+          return;
+        }
+        const pathOnly = (req.url ?? '').split('?', 1)[0];
+        if (pathOnly !== '/v1/responses' && pathOnly !== '/responses') {
+          res.writeHead(404).end();
+          return;
+        }
+        const auth = typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined;
+        if (!bearerMatches(auth, token)) {
+          res.writeHead(401, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { message: 'Unauthorized' } }));
+          return;
+        }
+        const incoming = await readJsonBody(req);
+        const signal = AbortSignal.any([bridgeAbort.signal, params.signal]);
+        if (protocol === 'openai-responses' || protocol === 'azure-openai-responses') {
+          const upstream = await endpoint(destination, 'responses', params.credentials, {
+            signal,
+            protocol,
+            authMode: params.connection.authMode,
+            presetId: params.connection.presetId,
+            body: JSON.stringify({ ...incoming, model: params.modelId }),
+          });
+          if (!upstream.ok || !upstream.body) {
+            const errText = await upstream.text().catch(() => '');
+            res.writeHead(upstream.status || 502, { 'Content-Type': 'application/json' });
+            res.end(errText || JSON.stringify({ error: { message: 'Upstream failed' } }));
+            return;
+          }
+          res.writeHead(200, { 'Content-Type': upstream.headers.get('content-type') || 'text/event-stream' });
+          await pipeline(Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]), res);
+          return;
+        }
+
+        let upstreamRes: Response;
+        if (protocol === 'openai-chat' || protocol === 'mistral-conversations') {
+          upstreamRes = await endpoint(destination, 'chat/completions', params.credentials, {
+            signal,
+            protocol,
+            authMode: params.connection.authMode,
+            presetId: params.connection.presetId,
+            body: JSON.stringify(responsesToOpenAiChatPayload(incoming, params.modelId)),
+          });
+        } else if (protocol === 'anthropic-messages') {
+          const upstreamPath = destination.endsWith('/v1') ? 'messages' : 'v1/messages';
+          upstreamRes = await endpoint(destination, upstreamPath, params.credentials, {
+            signal,
+            protocol,
+            authMode: params.connection.authMode,
+            presetId: params.connection.presetId,
+            body: JSON.stringify(responsesToAnthropicPayload(incoming, params.modelId)),
+          });
+        } else {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { message: `Unsupported Codex bridge upstream protocol: ${protocol}` } }));
+          return;
+        }
+
+        if (!upstreamRes.ok) {
+          const errText = await upstreamRes.text().catch(() => '');
+          res.writeHead(upstreamRes.status || 502, { 'Content-Type': 'application/json' });
+          res.end(errText || JSON.stringify({ error: { message: 'Upstream failed' } }));
+          return;
+        }
+        await streamTranslatedToResponsesSse(upstreamRes, protocol, params.modelId, res);
+      } catch (err) {
+        if (!res.headersSent) {
+          res.writeHead(502, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { message: err instanceof Error ? err.message : 'Bridge error' } }));
+        } else if (!res.writableEnded) {
+          res.end();
+        }
+      }
+    })();
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      server.removeListener('error', reject);
+      resolve();
+    });
+  });
+  const addr = server.address();
+  if (!addr || typeof addr === 'string') {
+    server.close();
+    throw new Error('Failed to bind Codex compatibility bridge');
+  }
+
+  return {
+    baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+    token,
+    async close() {
+      params.signal.removeEventListener('abort', onOuterAbort);
+      bridgeAbort.abort();
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        server.closeAllConnections();
+      });
+    },
+  };
+}

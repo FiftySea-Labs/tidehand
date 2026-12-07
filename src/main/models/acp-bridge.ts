@@ -38,7 +38,7 @@ export async function createControlledToolBridge(
     ]);
     const firstHttp = httpSpecs[0];
     const httpServer =
-      firstHttp && firstHttp.type === 'http'
+      firstHttp && 'type' in firstHttp && firstHttp.type === 'http'
         ? {
             url: firstHttp.url,
             headers: Object.fromEntries((firstHttp.headers ?? []).map((h) => [h.name, h.value])),

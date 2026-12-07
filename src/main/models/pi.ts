@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { modelProtocol } from '../../shared/provider-presets';
+import { modelProtocol, providerPreset, type ModelProtocol } from '../../shared/provider-presets';
 import { HostError, type Data, type NativeCompactionResult, type RunUsage } from '../../shared/host';
 import { redactText } from '../diagnostics/redact';
 import { normalizeGenericUsage } from '../../shared/usage-normalize';
@@ -118,6 +118,40 @@ function parseCatalogEntries(raw: unknown): {
   return { items };
 }
 
+const DIRECT_SDK_PROTOCOLS: ReadonlySet<ModelProtocol> = new Set(['bedrock-converse-stream', 'google-vertex']);
+
+function extractBedrockRegionFromBaseUrl(baseUrl?: string): string | undefined {
+  if (!baseUrl) return undefined;
+  try {
+    const match = /^bedrock-runtime\.([a-z0-9-]+)\.amazonaws\.com$/iu.exec(new URL(baseUrl).hostname);
+    return match?.[1];
+  } catch {
+    return undefined;
+  }
+}
+
+function extractVertexLocationFromBaseUrl(baseUrl?: string): string | undefined {
+  if (!baseUrl) return undefined;
+  try {
+    const match = /^([a-z0-9-]+)-aiplatform\.googleapis\.com$/iu.exec(new URL(baseUrl).hostname);
+    return match?.[1];
+  } catch {
+    return undefined;
+  }
+}
+
+function buildDirectSdkPrompt(messages: readonly { role: string; content: string }[]): string {
+  const sections: string[] = [];
+  for (const msg of messages) {
+    const body = msg.content.trim();
+    if (!body) continue;
+    if (msg.role === 'system') sections.push(`[System]\n${body}`);
+    else if (msg.role === 'assistant') sections.push(`[Assistant]\n${body}`);
+    else sections.push(`[User]\n${body}`);
+  }
+  return sections.join('\n\n') || '[tidehand-turn]';
+}
+
 export function createPi(
   processes: ChildProcesses,
   root: string,
@@ -128,6 +162,18 @@ export function createPi(
     async catalog(connection, credentials) {
       if (!connection.baseUrl) throw new HostError('INVALID_MODEL_DESTINATION');
       const protocol = modelProtocol(connection.protocol);
+      if (DIRECT_SDK_PROTOCOLS.has(protocol)) {
+        const preset = connection.presetId ? providerPreset(connection.presetId) : undefined;
+        return (preset?.models ?? []).map((item) => ({
+          modelId: item.modelId,
+          name: item.name,
+          ...(item.contextWindow ? { contextWindow: item.contextWindow } : {}),
+          ...(item.maxOutput ? { maxOutput: item.maxOutput } : {}),
+          ...(item.efforts ? { efforts: item.efforts } : {}),
+          ...(item.images !== undefined ? { images: item.images } : {}),
+          protocol,
+        }));
+      }
       const isCopilot = connection.presetId === 'github-copilot';
       const basePath: 'models' | 'models?client_version=0.147.0' | 'v1/models' =
         connection.presetId === 'sub2api'
@@ -208,7 +254,10 @@ export function createPi(
           const extension = join(dir, 'tidehand.ts');
           await mkdir(config, { mode: 0o700 });
           const modelWindow = input.contextWindow ?? 128_000;
+          const directSdkMode = DIRECT_SDK_PROTOCOLS.has(protocol);
+          const effectiveBaseUrl = input.endpoint ?? input.connection.baseUrl;
           const enableAutoCompaction =
+            !directSdkMode &&
             input.sessionMode !== 'new_ephemeral' &&
             !input.probe &&
             typeof input.autoCompactTargetTokens === 'number' &&
@@ -221,7 +270,7 @@ export function createPi(
           const reserveTokens = targetTrigger !== undefined ? Math.max(1, modelWindow - targetTrigger) : undefined;
           const compat = resolveProviderCompat({
             presetId: input.connection.presetId,
-            baseUrl: input.endpoint ?? input.connection.baseUrl,
+            baseUrl: effectiveBaseUrl,
             modelId: input.modelId,
             protocol,
           });
@@ -230,9 +279,9 @@ export function createPi(
             JSON.stringify({
               providers: {
                 tidehand: {
-                  baseUrl: proxy.baseUrl,
+                  baseUrl: directSdkMode && effectiveBaseUrl ? effectiveBaseUrl : proxy.baseUrl,
                   api: protocol === 'openai-chat' ? 'openai-completions' : protocol,
-                  apiKey: 'tidehand-local-gateway',
+                  apiKey: directSdkMode ? 'tidehand-cloud-sdk' : 'tidehand-local-gateway',
                   models: [
                     {
                       id: input.modelId,
@@ -311,8 +360,26 @@ export function createPi(
           }
 
           const proxyEnv = await buildModelProxyEnv({
-            targetUrl: input.connection.baseUrl ?? 'https://api.openai.com/v1',
+            targetUrl: effectiveBaseUrl ?? 'https://api.openai.com/v1',
           });
+          const cloudSdkEnv: Record<string, string> = {};
+          if (protocol === 'bedrock-converse-stream') {
+            const derivedRegion = extractBedrockRegionFromBaseUrl(effectiveBaseUrl);
+            if (derivedRegion && !input.credentials.envVars?.AWS_REGION) {
+              cloudSdkEnv.AWS_REGION = derivedRegion;
+            }
+            if (input.credentials.apiKey && !input.credentials.envVars?.AWS_BEARER_TOKEN_BEDROCK) {
+              cloudSdkEnv.AWS_BEARER_TOKEN_BEDROCK = input.credentials.apiKey;
+            }
+          } else if (protocol === 'google-vertex') {
+            const derivedLocation = extractVertexLocationFromBaseUrl(effectiveBaseUrl);
+            if (derivedLocation && !input.credentials.envVars?.GOOGLE_CLOUD_LOCATION) {
+              cloudSdkEnv.GOOGLE_CLOUD_LOCATION = derivedLocation;
+            }
+            if (input.credentials.apiKey && !input.credentials.envVars?.GOOGLE_CLOUD_API_KEY) {
+              cloudSdkEnv.GOOGLE_CLOUD_API_KEY = input.credentials.apiKey;
+            }
+          }
           const client = new ProtocolClient(
             processes.start(
               executable,
@@ -320,6 +387,7 @@ export function createPi(
               workDir,
               processEnv(dir, executable, {
                 ...proxyEnv,
+                ...cloudSdkEnv,
                 ...(input.credentials.envVars ?? {}),
                 PI_CODING_AGENT_DIR: config,
               }),
@@ -348,6 +416,7 @@ export function createPi(
           let assistantErrorMessage: string | undefined;
           let fallbackUsage: RunUsage | undefined;
           const nativeCompactions: NativeMidTurnCompaction[] = [];
+          let directAccepted = false;
           client.notify = (event) => {
             complete.touch();
             if (event.type === 'compaction_start') {
@@ -382,6 +451,10 @@ export function createPi(
               }
               proxy.setMidTurnCompacting(false);
               return;
+            }
+            if (directSdkMode && !directAccepted && (event.type === 'message_update' || event.type === 'message_end')) {
+              directAccepted = true;
+              input.accepted();
             }
             const update = record(event.assistantMessageEvent);
             if (event.type === 'message_update' && update.type === 'text_delta' && typeof update.delta === 'string') {
@@ -456,9 +529,15 @@ export function createPi(
                 return false;
               }
             });
-            // TideHand's piProxy replaces Pi's placeholder prompt with input.messages, so send
-            // a constant compact sentinel to prevent double-counting context tokens inside Pi.
-            await client.call('prompt', { message: '[tidehand-turn]' }).then((result) => {
+            // TideHand's piProxy replaces Pi's placeholder prompt with input.messages for proxied
+            // protocols; direct cloud SDK protocols (Bedrock / Vertex) receive the formatted prompt
+            // directly while still bridging all host tools through piProxy's /tool endpoint.
+            if (directSdkMode) {
+              proxy.markStarted();
+              input.sent();
+            }
+            const promptMessage = directSdkMode ? buildDirectSdkPrompt(input.messages) : '[tidehand-turn]';
+            await client.call('prompt', { message: promptMessage }).then((result) => {
               if (result.disposition === 'handled' && !proxy.started()) {
                 complete.reject(new RunError('MODEL_PROMPT_NOT_STARTED', 'unexecuted', true));
               }

@@ -710,7 +710,10 @@ test('Built-in provider presets retain discovery defaults, manual models and an 
   assert.equal(new Set(providerPresets.map((item) => item.id)).size, providerPresets.length);
   assert.equal(providerPreset('minimax-cn')?.baseUrl, 'https://api.minimaxi.com/anthropic');
   assert.equal(providerPreset('minimax-cn')?.protocol, 'anthropic-messages');
-  assert.equal(providerPreset('amazon-bedrock')?.available, false);
+  assert.equal(providerPreset('amazon-bedrock')?.available, true);
+  assert.equal(providerPreset('amazon-bedrock')?.protocol, 'bedrock-converse-stream');
+  assert.equal(providerPreset('google-vertex')?.available, true);
+  assert.equal(providerPreset('google-vertex')?.protocol, 'google-vertex');
   const h = harness(async (input) => successful(input));
   const connection = await h.api('saveConnection', {
     kind: 'pi',

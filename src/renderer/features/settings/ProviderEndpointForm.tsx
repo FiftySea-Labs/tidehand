@@ -1,6 +1,11 @@
 import { normalizeLocale, resolveCatalogDisplayName } from '@tidehand/i18n';
 import { createMemo, createSignal, For, Show } from 'solid-js';
-import { modelProtocols, type ModelProtocol, type ProviderPreset } from '../../../shared/provider-presets';
+import {
+  MODEL_PROTOCOL_LABELS,
+  modelProtocols,
+  type ModelProtocol,
+  type ProviderPreset,
+} from '../../../shared/provider-presets';
 import { createHostAction, HostFailure, invoke } from '../../app/host';
 import { useI18n, usePreferences } from '../../i18n/preferences';
 import { Action, Field } from '../../ui/components';
@@ -24,6 +29,8 @@ function validBase(value: string) {
 }
 
 type LocalGuidanceInfo = {
+  awsCredentialsDetected?: boolean;
+  gcpAdcDetected?: boolean;
   localServices?: {
     ollama: { reachable: boolean; baseUrl: string };
     lmstudio: { reachable: boolean; baseUrl: string };
@@ -51,6 +58,19 @@ export function ProviderEndpointForm(props: {
     if (id === 'vllm') return services.vllm;
     return undefined;
   };
+  const isBedrock = props.preset?.guidance?.kind === 'aws-bedrock';
+  const isVertex = props.preset?.guidance?.kind === 'google-vertex';
+  const defaultAwsRegion = props.preset?.id === 'amazon-bedrock-eu-central-1' ? 'eu-central-1' : 'us-east-1';
+  const [awsRegion, setAwsRegion] = createSignal(defaultAwsRegion);
+  const [awsAuthMethod, setAwsAuthMethod] = createSignal<'profile' | 'access-key' | 'api-key'>('profile');
+  const [awsProfile, setAwsProfile] = createSignal('');
+  const [awsAccessKeyId, setAwsAccessKeyId] = createSignal('');
+  const [awsSecretAccessKey, setAwsSecretAccessKey] = createSignal('');
+  const [awsSessionToken, setAwsSessionToken] = createSignal('');
+  const [gcpProject, setGcpProject] = createSignal('');
+  const [gcpLocation, setGcpLocation] = createSignal('us-central1');
+  const [gcpAuthMethod, setGcpAuthMethod] = createSignal<'adc' | 'service-account' | 'api-key'>('adc');
+  const [gcpCredentialsPath, setGcpCredentialsPath] = createSignal('');
   const [step, setStep] = createSignal<'connection' | 'models'>('connection');
   const [headers, setHeaders] = createSignal<{ id: number; name: string; value: string }[]>([]);
   let nextHeader = 0;
@@ -86,8 +106,51 @@ export function ProviderEndpointForm(props: {
     return catalogue().filter((item) => (item.name + ' ' + item.modelId).toLocaleLowerCase().includes(term));
   };
 
-  const requiresKey = !!props.preset && !props.preset.local;
-  const ready = () => validBase(baseUrl()) && (!requiresKey || !!key().trim());
+  const requiresKey = () => {
+    if (!props.preset || props.preset.local) return false;
+    if (isBedrock) return awsAuthMethod() === 'api-key';
+    if (isVertex) return gcpAuthMethod() === 'api-key';
+    return true;
+  };
+  const cloudAuthReady = () => {
+    if (isBedrock) {
+      if (!awsRegion().trim()) return false;
+      if (awsAuthMethod() === 'access-key') return Boolean(awsAccessKeyId().trim() && awsSecretAccessKey().trim());
+      if (awsAuthMethod() === 'api-key') return Boolean(key().trim());
+      return true;
+    }
+    if (isVertex) {
+      if (!gcpLocation().trim()) return false;
+      if (gcpAuthMethod() === 'api-key') return Boolean(key().trim());
+      if (!gcpProject().trim()) return false;
+      if (gcpAuthMethod() === 'service-account') return Boolean(gcpCredentialsPath().trim());
+      return true;
+    }
+    return true;
+  };
+  const ready = () => validBase(baseUrl()) && (!requiresKey() || !!key().trim()) && cloudAuthReady();
+  const buildCloudEnvVars = (): Array<{ key: string; value: string }> | undefined => {
+    const entries: Array<{ key: string; value: string }> = [];
+    if (isBedrock) {
+      if (awsRegion().trim()) entries.push({ key: 'AWS_REGION', value: awsRegion().trim() });
+      if (awsAuthMethod() === 'profile' && awsProfile().trim()) {
+        entries.push({ key: 'AWS_PROFILE', value: awsProfile().trim() });
+      }
+      if (awsAuthMethod() === 'access-key') {
+        if (awsAccessKeyId().trim()) entries.push({ key: 'AWS_ACCESS_KEY_ID', value: awsAccessKeyId().trim() });
+        if (awsSecretAccessKey().trim())
+          entries.push({ key: 'AWS_SECRET_ACCESS_KEY', value: awsSecretAccessKey().trim() });
+        if (awsSessionToken().trim()) entries.push({ key: 'AWS_SESSION_TOKEN', value: awsSessionToken().trim() });
+      }
+    } else if (isVertex) {
+      if (gcpProject().trim()) entries.push({ key: 'GOOGLE_CLOUD_PROJECT', value: gcpProject().trim() });
+      if (gcpLocation().trim()) entries.push({ key: 'GOOGLE_CLOUD_LOCATION', value: gcpLocation().trim() });
+      if (gcpAuthMethod() === 'service-account' && gcpCredentialsPath().trim()) {
+        entries.push({ key: 'GOOGLE_APPLICATION_CREDENTIALS', value: gcpCredentialsPath().trim() });
+      }
+    }
+    return entries.length > 0 ? entries : undefined;
+  };
   const suppliedHeaders = () => {
     const entries = headers().map((item) => [item.name.trim(), item.value]);
     const cleaned = entries.filter(([key, value]) => key && value);
@@ -95,13 +158,17 @@ export function ProviderEndpointForm(props: {
       throw new HostFailure('INVALID_MODEL_HEADER');
     return cleaned.length ? Object.fromEntries(cleaned) : undefined;
   };
-  const requested = () => ({
-    baseUrl: baseUrl().trim(),
-    protocol: protocol(),
-    presetId: props.preset?.id,
-    ...(key().trim() ? { apiKey: key().trim() } : {}),
-    headers: suppliedHeaders(),
-  });
+  const requested = () => {
+    const envVars = buildCloudEnvVars();
+    return {
+      baseUrl: baseUrl().trim(),
+      protocol: protocol(),
+      presetId: props.preset?.id,
+      ...(key().trim() ? { apiKey: key().trim() } : {}),
+      ...(envVars ? { envVars } : {}),
+      headers: suppliedHeaders(),
+    };
+  };
   const picked = () => catalogue().filter((item) => selected().has(item.modelId));
 
   function discover() {
@@ -174,8 +241,114 @@ export function ProviderEndpointForm(props: {
                       : t('desktop.settingsModels.startLocalServerBeforeTesting')}
                   </span>
                 </Show>
+                <Show when={isBedrock}>
+                  <span class={`status-chip ${props.localGuidance?.awsCredentialsDetected ? 'passed' : 'muted'}`}>
+                    {props.localGuidance?.awsCredentialsDetected
+                      ? t('desktop.settingsModels.localAwsCredentialsDetected')
+                      : t('desktop.settingsModels.noLocalAwsCredentialsDetected')}
+                  </span>
+                </Show>
+                <Show when={isVertex}>
+                  <span class={`status-chip ${props.localGuidance?.gcpAdcDetected ? 'passed' : 'muted'}`}>
+                    {props.localGuidance?.gcpAdcDetected
+                      ? t('desktop.settingsModels.localGcpAdcDetected')
+                      : t('desktop.settingsModels.noLocalGcpAdcDetected')}
+                  </span>
+                </Show>
                 <p class="muted">{props.preset?.guidance ? ti(props.preset.guidance.summaryKey) : ''}</p>
               </div>
+            </Show>
+            <Show when={isBedrock}>
+              <Field
+                label={t('desktop.settingsModels.awsRegion')}
+                required
+                value={awsRegion()}
+                placeholder="us-east-1"
+                onInput={(value) => {
+                  setAwsRegion(value);
+                  const clean = value.trim();
+                  if (clean) setBaseUrl(`https://bedrock-runtime.${clean}.amazonaws.com`);
+                }}
+              />
+              <SelectField
+                label={t('desktop.settingsModels.awsAuthMethod')}
+                value={awsAuthMethod()}
+                onChange={(value) => setAwsAuthMethod(value as 'profile' | 'access-key' | 'api-key')}
+                items={[
+                  { value: 'profile', label: t('desktop.settingsModels.awsAuthProfile') },
+                  { value: 'access-key', label: t('desktop.settingsModels.awsAuthAccessKey') },
+                  { value: 'api-key', label: t('desktop.settingsModels.awsAuthApiKey') },
+                ]}
+              />
+              <Show when={awsAuthMethod() === 'profile'}>
+                <Field
+                  label={t('desktop.settingsModels.awsProfileOptional')}
+                  value={awsProfile()}
+                  placeholder="default"
+                  onInput={setAwsProfile}
+                />
+              </Show>
+              <Show when={awsAuthMethod() === 'access-key'}>
+                <Field
+                  label={t('desktop.settingsModels.awsAccessKeyId')}
+                  required
+                  value={awsAccessKeyId()}
+                  placeholder="AKIA..."
+                  onInput={setAwsAccessKeyId}
+                />
+                <Field
+                  label={t('desktop.settingsModels.awsSecretAccessKey')}
+                  type="password"
+                  required
+                  value={awsSecretAccessKey()}
+                  onInput={setAwsSecretAccessKey}
+                />
+                <Field
+                  label={t('desktop.settingsModels.awsSessionTokenOptional')}
+                  type="password"
+                  value={awsSessionToken()}
+                  onInput={setAwsSessionToken}
+                />
+              </Show>
+            </Show>
+            <Show when={isVertex}>
+              <Field
+                label={t('desktop.settingsModels.gcpProjectId')}
+                required={gcpAuthMethod() !== 'api-key'}
+                value={gcpProject()}
+                placeholder="my-gcp-project"
+                onInput={setGcpProject}
+              />
+              <Field
+                label={t('desktop.settingsModels.gcpLocation')}
+                required
+                value={gcpLocation()}
+                placeholder="us-central1"
+                onInput={(value) => {
+                  setGcpLocation(value);
+                  const clean = value.trim();
+                  if (clean) setBaseUrl(`https://${clean}-aiplatform.googleapis.com`);
+                }}
+              />
+              <SelectField
+                label={t('desktop.settingsModels.gcpAuthMethod')}
+                value={gcpAuthMethod()}
+                onChange={(value) => setGcpAuthMethod(value as 'adc' | 'service-account' | 'api-key')}
+                items={[
+                  { value: 'adc', label: t('desktop.settingsModels.gcpAuthAdc') },
+                  { value: 'service-account', label: t('desktop.settingsModels.gcpAuthServiceAccount') },
+                  { value: 'api-key', label: t('desktop.settingsModels.gcpAuthApiKey') },
+                ]}
+              />
+              <Show when={gcpAuthMethod() === 'service-account'}>
+                <Field
+                  label={t('desktop.settingsModels.gcpCredentialsPath')}
+                  required
+                  value={gcpCredentialsPath()}
+                  placeholder="/path/to/service-account.json"
+                  onInput={setGcpCredentialsPath}
+                />
+              </Show>
             </Show>
             <Show when={!props.preset || props.preset.editable}>
               <Field
@@ -203,13 +376,19 @@ export function ProviderEndpointForm(props: {
                 label={t('desktop.settingsModels.apiFormat2')}
                 value={protocol()}
                 onChange={(value) => setProtocol(value as ModelProtocol)}
-                items={modelProtocols.map((value, index) => ({
+                items={modelProtocols.map((value) => ({
                   value,
-                  label: ['OpenAI Chat Completions', 'OpenAI Responses', 'Anthropic Messages'][index],
+                  label: MODEL_PROTOCOL_LABELS[value],
                 }))}
               />
             </Show>
-            <Show when={!props.preset?.local}>
+            <Show
+              when={
+                !props.preset?.local &&
+                (!isBedrock || awsAuthMethod() === 'api-key') &&
+                (!isVertex || gcpAuthMethod() === 'api-key')
+              }
+            >
               <div class="field">
                 <div class="field-label-bar">
                   <span>API Key</span>
@@ -228,7 +407,7 @@ export function ProviderEndpointForm(props: {
                 <input
                   type="password"
                   aria-label="API Key"
-                  required={requiresKey}
+                  required={requiresKey()}
                   value={key()}
                   onInput={(event) => {
                     setKey(event.currentTarget.value);

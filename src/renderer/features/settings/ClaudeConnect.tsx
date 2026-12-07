@@ -91,7 +91,7 @@ export function ClaudeConnect(props: { onClose: () => void; onApi: () => void })
     setWaiting(undefined);
     const attempt = ++generation;
     void action.execute(async () => {
-      if (!(await runtime.prepare())) return;
+      await runtime.prepare();
       if (generation !== attempt) return;
       let draft = connection();
       if (!draft) {

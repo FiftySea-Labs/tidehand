@@ -1,7 +1,7 @@
 import { CHATGPT_SIWC_PRESET_ID } from '../../../shared/chatgpt-siwc';
 import type { ModelSelection } from '../../../shared/host';
 import type { RuntimesInventoryResponse, ToolRuntimeSnapshot } from '../../../shared/model-runtimes';
-import { modelProtocols, type ModelProtocol } from '../../../shared/provider-presets';
+import { MODEL_PROTOCOL_LABELS, modelProtocols, type ModelProtocol } from '../../../shared/provider-presets';
 import { isWizardRuntimeKind, WIZARD_RUNTIME_KINDS, type WizardRuntimeKind } from '../../../shared/runtime-descriptors';
 import { createEffect, createSignal, For, Show } from 'solid-js';
 import { createHostAction, createHostQuery, HostFailure, invoke, refreshHostViews } from '../../app/host';
@@ -462,6 +462,9 @@ function ConnectionEditor(props: { connection: ModelConnection; focusCredential?
   const [key, setKey] = createSignal('');
   const [headers, setHeaders] = createSignal('');
   const [protocol, setProtocol] = createSignal<ModelProtocol>(props.connection.protocol ?? 'openai-chat');
+  const [executionHarness, setExecutionHarness] = createSignal<'pi' | 'claude' | 'codex'>(
+    props.connection.executionHarness ?? 'pi',
+  );
   const [clear, setClear] = createSignal(false);
   const [savedVersion, setSavedVersion] = createSignal(props.connection.version);
   const [envRows, setEnvRows] = createSignal<Array<{ id: number; key: string; value: string; persisted: boolean }>>(
@@ -536,6 +539,7 @@ function ConnectionEditor(props: { connection: ModelConnection; focusCredential?
             name: name().trim(),
             baseUrl: withEndpoint() ? baseUrl().trim() || undefined : undefined,
             protocol: kind() === 'pi' ? protocol() : undefined,
+            ...(kind() === 'pi' ? { executionHarness: executionHarness() } : {}),
             executable: executable().trim(),
             ...(kind() !== 'codex' && key() && !clear() ? { apiKey: key() } : {}),
             ...(headersValue ? { headers: headersValue } : {}),
@@ -564,8 +568,18 @@ function ConnectionEditor(props: { connection: ModelConnection; focusCredential?
           <SelectField
             label={t('desktop.settingsModels.apiFormat')}
             value={protocol()}
-            items={modelProtocols.map((value) => ({ value, label: value }))}
+            items={modelProtocols.map((value) => ({ value, label: MODEL_PROTOCOL_LABELS[value] }))}
             onChange={(value) => setProtocol(value as ModelProtocol)}
+          />
+          <SelectField
+            label={t('desktop.settingsModels.executionHarness')}
+            value={executionHarness()}
+            items={[
+              { value: 'pi', label: t('desktop.settingsModels.executionHarnessPi') },
+              { value: 'claude', label: t('desktop.settingsModels.executionHarnessClaude') },
+              { value: 'codex', label: t('desktop.settingsModels.executionHarnessCodex') },
+            ]}
+            onChange={(value) => setExecutionHarness(value as 'pi' | 'claude' | 'codex')}
           />
         </Show>
         <Show

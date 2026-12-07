@@ -2,13 +2,13 @@ import type { ChildProcess } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import type { Data } from '../../shared/host';
+import { HostError, type Data } from '../../shared/host';
 import type { ChildProcesses } from './process';
 import { record, str } from './types';
 
 export type ClaudeControlClient = {
-  notify: (event: Data) => void;
-  disconnect: (error: Error) => void;
+  notify?: (event: Data) => void;
+  disconnect?: (error: HostError) => void;
   call(method: string, params?: Data): Promise<Data>;
   tell(method: string, params?: Data): void;
   close(): void;
@@ -153,13 +153,13 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
       const msgSession = str(msg.session_id);
       if (msgSession && msgSession !== sessionId) {
         sessionId = msgSession;
-        client.notify({ type: 'session', id: sessionId });
+        client.notify?.({ type: 'session', id: sessionId });
       }
       if (msg.type === 'control_request') {
         const req = record(msg.request);
         const reqId = str(msg.request_id);
         if (reqId && (req.subtype === 'can_use_tool' || req.subtype === 'pre_tool_use')) {
-          client.notify({
+          client.notify?.({
             type: req.subtype,
             requestId: reqId,
             toolName: str(req.tool_name) ?? str(req.toolName) ?? '',
@@ -177,9 +177,9 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
         const delta = record(event.delta);
         if (delta.type === 'text_delta' && typeof delta.text === 'string') {
           streamedText += delta.text;
-          client.notify({ type: 'delta', text: delta.text });
+          client.notify?.({ type: 'delta', text: delta.text });
         } else if (delta.type === 'thinking_delta' && typeof delta.thinking === 'string') {
-          client.notify({ type: 'reasoning', text: delta.thinking });
+          client.notify?.({ type: 'reasoning', text: delta.thinking });
         }
         return;
       }
@@ -190,7 +190,7 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
             const b = record(block);
             if (b.type === 'text' && typeof b.text === 'string' && b.text) {
               streamedText += b.text;
-              client.notify({ type: 'delta', text: b.text });
+              client.notify?.({ type: 'delta', text: b.text });
             }
           }
         }
@@ -202,10 +202,10 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
         const resultText = str(msg.result);
         if (isSuccess && !streamedText && resultText) {
           streamedText = resultText;
-          client.notify({ type: 'delta', text: resultText });
+          client.notify?.({ type: 'delta', text: resultText });
         }
         const errors = Array.isArray(msg.errors) ? msg.errors.map((e) => String(e)).join('; ') : undefined;
-        client.notify({
+        client.notify?.({
           type: 'completed',
           success: isSuccess,
           text: resultText ?? streamedText,
@@ -225,9 +225,9 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
     proc.once('error', (error) => {
       if (!completedEmitted && !closing) {
         completedEmitted = true;
-        client.notify({ type: 'failed', error: error.message });
+        client.notify?.({ type: 'failed', error: error.message });
       }
-      client.disconnect(error);
+      client.disconnect?.(new HostError('MODEL_PROTOCOL_ERROR', { message: error.message }));
     });
 
     proc.once('close', (code) => {
@@ -236,12 +236,12 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
         completedEmitted = true;
         const stderrText = stderrChunks.join('').trim();
         if (code && code !== 0) {
-          client.notify({
+          client.notify?.({
             type: 'failed',
             error: stderrText || `Claude CLI exited with code ${code}`,
           });
         } else {
-          client.notify({ type: 'ended' });
+          client.notify?.({ type: 'ended' });
         }
       }
     });

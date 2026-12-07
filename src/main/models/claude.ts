@@ -1,7 +1,9 @@
+import { execFile } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
+import { promisify } from 'node:util';
 import { HostError, type Data, type NativeCompactionResult, type PromptMessage } from '../../shared/host';
 import { createLogger } from '../diagnostics/logger';
 import { redactText } from '../diagnostics/redact';
@@ -21,7 +23,8 @@ import { evaluateNativeToolDecision, trustedSshAgentEnv } from './execution-prof
 import { defaultInlineImagePreprocessor } from './inline-image-preprocessor';
 import { encodeToolWireName } from './tool-wire-names';
 import { completion, executablePath, processEnv, ProtocolClient, workspace, type ChildProcesses } from './process';
-import { buildModelProxyEnv } from './proxy-env';
+import { buildModelProxyEnv, getModelNetworkFetch } from './proxy-env';
+import { CLAUDE_OAUTH_USAGE_URL, parseClaudeOAuthUsage } from './quota-providers';
 import type { ResolveRuntime } from './runtimes/manager';
 import { loadModelShim } from './shims/loader';
 import {
@@ -229,10 +232,70 @@ export function createClaude(
     return { fingerprint, label, models: DEFAULT_CLAUDE_MODELS };
   }
 
+  const execFileAsync = promisify(execFile);
+
+  async function readClaudeOAuthAccessToken(configDir: string, isLocal: boolean): Promise<string | undefined> {
+    const candidates = [
+      join(configDir, '.credentials.json'),
+      ...(isLocal ? [join(homedir(), '.claude', '.credentials.json')] : []),
+    ];
+    for (const filePath of candidates) {
+      try {
+        const parsed = record(JSON.parse(await readFile(filePath, 'utf8')));
+        const oauth = record(parsed.claudeAiOauth);
+        const token = str(oauth.accessToken) ?? str(parsed.accessToken);
+        if (token) return token;
+      } catch {
+        // Try next location.
+      }
+    }
+    if (process.platform === 'darwin') {
+      try {
+        const { stdout } = await execFileAsync(
+          '/usr/bin/security',
+          ['find-generic-password', '-s', 'Claude Code-credentials', '-w'],
+          { timeout: 2_000, maxBuffer: 64 * 1024 },
+        );
+        const trimmed = stdout.trim();
+        if (trimmed) {
+          try {
+            const parsed = record(JSON.parse(trimmed));
+            const token = str(record(parsed.claudeAiOauth).accessToken) ?? str(parsed.accessToken);
+            if (token) return token;
+          } catch {
+            return trimmed;
+          }
+        }
+      } catch {
+        // Keychain entry absent or unavailable.
+      }
+    }
+    return undefined;
+  }
+
   return {
     tools: true,
     inspectAccount,
     forgetProfile: profiles.forget,
+    async quota(connection) {
+      if (connection.authMode === 'api-key') throw new HostError('MODEL_QUOTA_UNAVAILABLE');
+      const configDir = await profiles.prepare(connection);
+      const token = await readClaudeOAuthAccessToken(configDir, connection.authMode === 'local');
+      if (!token) throw new HostError('MODEL_QUOTA_UNAVAILABLE');
+      const res = await getModelNetworkFetch()(CLAUDE_OAUTH_USAGE_URL, {
+        method: 'GET',
+        headers: {
+          authorization: `Bearer ${token}`,
+          'anthropic-beta': 'oauth-2025-04-20',
+          accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(6_000),
+      });
+      if (!res.ok) throw new HostError('MODEL_QUOTA_UNAVAILABLE');
+      const parsed = parseClaudeOAuthUsage(await res.json());
+      if (!parsed) throw new HostError('MODEL_QUOTA_UNAVAILABLE');
+      return parsed;
+    },
     async hasLocalAccount() {
       return (
         await profiles.inspectLocal(undefined, () =>
@@ -338,7 +401,8 @@ export function createClaude(
         } else {
           extraEnv = { ...extraEnv, ANTHROPIC_API_KEY: input.credentials.apiKey };
         }
-        const proxyEnv = await buildModelProxyEnv({ targetUrl: 'https://api.anthropic.com' });
+        const bridgeUrl = input.credentials.envVars?.TIDEHAND_CLAUDE_BRIDGE_URL;
+        const proxyEnv = await buildModelProxyEnv({ targetUrl: bridgeUrl ?? 'https://api.anthropic.com' });
         const client = await openClaudeClient(
           dir,
           input.connection.executable,
@@ -633,7 +697,8 @@ export function createClaude(
         } else {
           extraEnv = { ...extraEnv, ANTHROPIC_API_KEY: input.credentials.apiKey };
         }
-        const proxyEnv = await buildModelProxyEnv({ targetUrl: 'https://api.anthropic.com' });
+        const bridgeUrl = input.credentials.envVars?.TIDEHAND_CLAUDE_BRIDGE_URL;
+        const proxyEnv = await buildModelProxyEnv({ targetUrl: bridgeUrl ?? 'https://api.anthropic.com' });
         const client = await openClaudeClient(
           dir,
           input.connection.executable,

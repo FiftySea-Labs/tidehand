@@ -779,7 +779,7 @@ export function ProviderDetail(props: {
           title={t('desktop.settingsModels.renewSignIn') + ' · ' + props.connection.name}
           onClose={() => setRenewChatGpt(false)}
         >
-          <ChatGptConnect autoStart onConnected={() => setRenewChatGpt(false)} />
+          <ChatGptConnect autoStart onClose={() => setRenewChatGpt(false)} onConnected={() => setRenewChatGpt(false)} />
         </Modal>
       </Show>
 

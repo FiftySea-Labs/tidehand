@@ -2,10 +2,31 @@ import type { SharedStaticKey } from '@tidehand/i18n/shared';
 import type { ModelPrice } from './model-routing';
 import catalogPresets from './provider-catalog/presets.json';
 
-export const modelProtocols = ['openai-chat', 'openai-responses', 'anthropic-messages'] as const;
+export const modelProtocols = [
+  'openai-chat',
+  'openai-responses',
+  'anthropic-messages',
+  'google-generative-ai',
+  'azure-openai-responses',
+  'bedrock-converse-stream',
+  'google-vertex',
+  'mistral-conversations',
+] as const;
 export type ModelProtocol = (typeof modelProtocols)[number];
 
+export const MODEL_PROTOCOL_LABELS: Readonly<Record<ModelProtocol, string>> = {
+  'openai-chat': 'OpenAI Chat Completions',
+  'openai-responses': 'OpenAI Responses',
+  'anthropic-messages': 'Anthropic Messages',
+  'google-generative-ai': 'Google Gemini (Generative AI)',
+  'azure-openai-responses': 'Azure OpenAI Responses',
+  'bedrock-converse-stream': 'Amazon Bedrock Converse',
+  'google-vertex': 'Google Vertex AI',
+  'mistral-conversations': 'Mistral Conversations',
+};
+
 export function modelProtocol(value?: unknown): ModelProtocol {
+  if (value === 'openai-completions') return 'openai-chat';
   return modelProtocols.includes(value as ModelProtocol) ? (value as ModelProtocol) : 'openai-chat';
 }
 
@@ -46,10 +67,9 @@ export type ProviderPreset = {
   models: ProviderModel[];
 };
 
-// Bedrock and Vertex require AWS SigV4 or Google ADC/Vertex wire protocols that
-// TideHand does not natively sign yet; keep them honest with explicit guidance.
-const cloudManagedUnsupported = new Set(['amazon-bedrock', 'amazon-bedrock-eu-central-1', 'google-vertex']);
-const standardApis = new Set(['openai-chat', 'openai-completions', 'openai-responses', 'anthropic-messages']);
+// All 8 native wire protocols (including AWS Bedrock SigV4/Bearer and Google Vertex ADC/Key)
+// are natively supported through Pi's wire adapters and TideHand's local gateway.
+const standardApis = new Set<string>([...modelProtocols, 'openai-completions']);
 const officialModels: Record<string, Array<[string, string, number?, number?]>> = {
   'openai-api': [
     ['gpt-5.5', 'GPT-5.5', 400_000, 128_000],
@@ -97,14 +117,14 @@ const guidanceByPreset: Record<string, CloudGuidance> = {
     summaryKey: 'presets.providerGuidance.bedrock.summary',
     endpointHint: 'https://bedrock-runtime.us-east-1.amazonaws.com',
     credentialNoteKey: 'presets.providerGuidance.bedrock.credentialNote',
-    supportsDirectEndpoint: false,
+    supportsDirectEndpoint: true,
   },
   'amazon-bedrock-eu-central-1': {
     kind: 'aws-bedrock',
     summaryKey: 'presets.providerGuidance.bedrockEu.summary',
     endpointHint: 'https://bedrock-runtime.eu-central-1.amazonaws.com',
     credentialNoteKey: 'presets.providerGuidance.bedrockEu.credentialNote',
-    supportsDirectEndpoint: false,
+    supportsDirectEndpoint: true,
   },
   'azure-openai-responses': {
     kind: 'azure-openai',
@@ -118,7 +138,7 @@ const guidanceByPreset: Record<string, CloudGuidance> = {
     summaryKey: 'presets.providerGuidance.vertex.summary',
     endpointHint: 'https://us-central1-aiplatform.googleapis.com',
     credentialNoteKey: 'presets.providerGuidance.vertex.credentialNote',
-    supportsDirectEndpoint: false,
+    supportsDirectEndpoint: true,
   },
   ollama: {
     kind: 'local-service',
@@ -152,7 +172,7 @@ type SourceModel = Omit<ProviderModel, 'available' | 'protocol' | 'price'> & {
 
 const basePresets: ProviderPreset[] = catalogPresets.map((preset) => {
   const protocol = modelProtocol(preset.protocol);
-  const available = !cloudManagedUnsupported.has(preset.id);
+  const available = true;
   const models = new Map<string, ProviderModel>();
   for (const { api, protocol: wire, endpoint, requestPath, price, ...info } of preset.models as SourceModel[]) {
     const supported = available && (!api || standardApis.has(api)) && !requestPath;

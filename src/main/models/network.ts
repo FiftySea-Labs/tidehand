@@ -158,8 +158,11 @@ export async function endpoint(
   path:
     | 'models'
     | `models?${string}`
+    | `models/${string}`
     | 'chat/completions'
+    | 'v1/chat/completions'
     | 'responses'
+    | `responses?${string}`
     | 'v1/messages'
     | 'v1/models'
     | `v1/models?${string}`
@@ -195,10 +198,19 @@ export async function endpoint(
       }
       headers.delete('authorization');
       headers.delete('x-api-key');
-    } else if (input.presetId === 'azure-openai-responses' && input.authMode !== 'oauth') {
+    } else if (
+      (input.presetId === 'azure-openai-responses' || input.protocol === 'azure-openai-responses') &&
+      input.authMode !== 'oauth'
+    ) {
       if (!headers.has('api-key') && !headers.has('authorization')) {
         headers.set('api-key', credentials.apiKey);
       }
+    } else if (input.protocol === 'google-generative-ai' && !isOAuthBearer) {
+      if (!headers.has('x-goog-api-key')) {
+        headers.set('x-goog-api-key', credentials.apiKey);
+      }
+      headers.delete('authorization');
+      headers.delete('x-api-key');
     } else if (isOAuthBearer) {
       headers.set('Authorization', 'Bearer ' + credentials.apiKey);
       headers.delete('x-api-key');
@@ -240,8 +252,9 @@ export async function endpoint(
   if (input.body !== undefined) headers.set('Content-Type', 'application/json');
   const timeout = AbortSignal.timeout(input.body === undefined ? 15_000 : 300_000);
   const signal = input.signal ? AbortSignal.any([timeout, input.signal]) : timeout;
+  const normalizedPath = path.startsWith('v1/') && effectiveBase.endsWith('/v1') ? path.slice('v1/'.length) : path;
   const fetchImpl = getModelNetworkFetch();
-  return fetchImpl(effectiveBase + '/' + path, {
+  return fetchImpl(effectiveBase + '/' + normalizedPath, {
     redirect: 'manual',
     signal,
     headers,

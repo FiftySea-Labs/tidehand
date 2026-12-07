@@ -18,6 +18,7 @@ import {
   MODEL_RUNTIME_KINDS,
 } from '../../shared/runtime-descriptors';
 import { refreshAccountQuota } from './account-quota';
+import { executionHarnessField } from './bridges/harness-router';
 import { stableExposedToolName } from './acp';
 import { connectionReportsQuota, readExternalConnectionQuota, supportsConnectionQuota } from './quota-providers';
 import { providerPreset, modelProtocol } from '../../shared/provider-presets';
@@ -112,11 +113,7 @@ function selected(store: Store, scope: DefaultScope = 'flow'): ModelSelection | 
   const bot = store.get(TABLE.settings, 'bot-default');
   return bot ? (bot.selection as ModelSelection | undefined) : flow;
 }
-export { readCrossProviderHandoffPolicy };
-
-export function defaultSelection(store: Store, scope?: DefaultScope): ModelSelection | undefined {
-  return selected(store, scope);
-}
+export { readCrossProviderHandoffPolicy, selected as defaultSelection };
 
 function canonicalKey(connection: Connection, id: string, supplied?: string): string {
   if (supplied) return supplied;
@@ -503,6 +500,7 @@ export function modelSettings(
         id,
         name,
         kind: currentKind,
+        ...executionHarnessField(currentKind, input.executionHarness, previous?.executionHarness),
         baseUrl,
         executable,
         secretId,

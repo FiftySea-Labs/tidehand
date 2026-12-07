@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { RateWindow, RouteQuota } from '../../shared/model-routing';
 import {
@@ -182,13 +183,29 @@ export function createCodex(
   ) {
     const exe = await resolveExecutable(connection.executable, 'codex', signal);
     signal?.throwIfAborted();
-    const profile = await profiles.prepare(connection);
+    const bridgeUrl = options?.extraEnv?.TIDEHAND_CODEX_BRIDGE_URL;
+    const profile = bridgeUrl ? join(dir, 'codex-bridge-home') : await profiles.prepare(connection);
+    if (bridgeUrl) await mkdir(profile, { recursive: true, mode: 0o700 });
     // Always use file-backed credentials scoped to the connection's isolated CODEX_HOME
     // so sandboxed HOME directories never fail macOS Keychain lookup (`persist_failed`).
     const webSearchMode = options?.allowWebSearch === true ? 'live' : 'disabled';
     const shellToolFlag = options?.allowNativeShell === true ? 'true' : 'false';
-    const proxyEnv = await buildModelProxyEnv({ targetUrl: 'https://api.openai.com/v1' });
+    const proxyEnv = await buildModelProxyEnv({ targetUrl: bridgeUrl ?? 'https://api.openai.com/v1' });
     const pluginsCliArg = formatCodexDisabledPluginsCliArg(options?.suppressedPlugins ?? []);
+    const bridgeArgs = bridgeUrl
+      ? [
+          '-c',
+          'model_provider="tidehand_bridge"',
+          '-c',
+          'model_providers.tidehand_bridge.name="TideHand Bridge"',
+          '-c',
+          `model_providers.tidehand_bridge.base_url=${JSON.stringify(bridgeUrl)}`,
+          '-c',
+          'model_providers.tidehand_bridge.wire_api="responses"',
+          '-c',
+          'model_providers.tidehand_bridge.env_key="TIDEHAND_CODEX_BRIDGE_TOKEN"',
+        ]
+      : [];
     const client = new ProtocolClient(
       processes.start(
         exe,
@@ -205,6 +222,7 @@ export function createCodex(
           'memories.generate_memories=false',
           '-c',
           'memories.use_memories=false',
+          ...bridgeArgs,
           ...(pluginsCliArg ? ['-c', pluginsCliArg] : []),
           'app-server',
         ],
@@ -413,12 +431,13 @@ export function createCodex(
           extraEnv: { ...trustedSshAgentEnv(execProfile), ...(input.credentials.envVars ?? {}) },
           suppressedPlugins: routingDecision.suppressedPlugins,
         });
+        const isBridge = Boolean(input.credentials.envVars?.TIDEHAND_CODEX_BRIDGE_URL);
         try {
-          const identity = await account(client);
-          if (input.connection.accountFingerprint && input.connection.accountFingerprint !== identity) {
+          const identity = isBridge ? `bridge:${input.connection.id}` : await account(client);
+          if (!isBridge && input.connection.accountFingerprint && input.connection.accountFingerprint !== identity) {
             throw new HostError('MODEL_ACCOUNT_CHANGED');
           }
-          if (!input.probe && !input.connection.accountFingerprint) {
+          if (!isBridge && !input.probe && !input.connection.accountFingerprint) {
             throw new HostError('MODEL_AUTH_REQUIRED');
           }
           const suppressedNative = new Set(
