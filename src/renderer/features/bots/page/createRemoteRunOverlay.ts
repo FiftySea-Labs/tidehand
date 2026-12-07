@@ -307,7 +307,7 @@ export function createRemoteTopicRunOverlay(params: {
     if (!runId || !payload) return;
     if (rt.type === 'run.settled') {
       const authoritative = params.runs?.().find((run) => run.id === runId);
-      if (authoritative && !activeRunStatuses.has(authoritative.status)) {
+      if (authoritative && isTerminalRunStatus(authoritative.status)) {
         clearSettledTimer(runId);
         setRemoteLiveByRun((prev) => {
           if (!prev[runId]) return prev;

@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import type { Data, Models, Run, SteerDeliveryResult } from '../../shared/host';
+import type { Data, Item, Models, Run, SteerDeliveryResult } from '../../shared/host';
 import { createDomains } from '../domains/index';
 import { createRemoteAclStore } from '../remote/acl';
 import { openWorkspace } from '../storage/sqlite';
+import { createActiveRunSlot, createRunSlotCoordinator, isEffectivelyParked } from './run-parking';
 import { createRuntime } from './runs';
 
 function setupRuntimeHarness(options: {
@@ -1040,5 +1041,338 @@ test('steerActive and promoteQueuedToSteer render mention display text for model
     await runtime.runs.wait(active.runId);
   } finally {
     await cleanup();
+  }
+});
+
+test('work-branch resume waits for slot and unpause under parallelism=1 without oversubscription or false EXECUTION_CANCELLED', async () => {
+  let markRun2Started!: () => void;
+  const run2Started = new Promise<void>((resolve) => {
+    markRun2Started = resolve;
+  });
+  let releaseRun2!: () => void;
+  const run2Gate = new Promise<void>((resolve) => {
+    releaseRun2 = resolve;
+  });
+  let markBranchBResumed!: () => void;
+  const branchBResumedSignal = new Promise<void>((resolve) => {
+    markBranchBResumed = resolve;
+  });
+
+  let run2Finished = false;
+  let runtimePaused = false;
+  let branchBResumed = false;
+  let branchBSawRun2Finished = false;
+  let branchBSawUnpaused = false;
+
+  const { runtime, invoke, cleanup } = setupRuntimeHarness({
+    parallelism: 1,
+    async execute(execution) {
+      const text = String(execution.run.request.input?.text ?? '');
+      const attemptId = execution.attempt({ modelId: 'fake' });
+      execution.phase(attemptId, 'send_intent');
+      execution.phase(attemptId, 'accepted');
+
+      if (text === 'RUN_2_SLOT_HOLDER') {
+        markRun2Started();
+        await run2Gate;
+        execution.phase(attemptId, 'terminal');
+        run2Finished = true;
+        return { text: 'RUN_2_OK' };
+      }
+
+      if (text === 'PARENT_BRANCHES') {
+        assert.ok(execution.trackWorkBranch, 'trackWorkBranch must be provided on execution');
+        await Promise.all([
+          execution.trackWorkBranch(async () => {
+            await execution.ask('approval', { toolName: 'gateA', prompt: 'Approve branch A' });
+          }),
+          execution.trackWorkBranch(async () => {
+            await execution.ask('approval', { toolName: 'gateB', prompt: 'Approve branch B' });
+            branchBResumed = true;
+            branchBSawRun2Finished = run2Finished;
+            branchBSawUnpaused = !runtimePaused;
+            markBranchBResumed();
+            // Must not throw EXECUTION_CANCELLED from paused check once resume completes.
+            const branchAttempt = execution.attempt({ modelId: 'fake-branch-b' });
+            execution.phase(branchAttempt, 'send_intent');
+            execution.phase(branchAttempt, 'accepted');
+            execution.phase(branchAttempt, 'terminal');
+          }),
+        ]);
+        execution.phase(attemptId, 'terminal');
+        return { text: 'BOTH_BRANCHES_OK' };
+      }
+
+      execution.phase(attemptId, 'terminal');
+      return { text: `OK:${text}` };
+    },
+  });
+
+  try {
+    const bot = await invoke<{ id: string }>('bots.save', { name: 'BranchResumeBot', role: 'Helper' });
+    const sess1 = await invoke<{ id: string }>('conversations.create', { botId: bot.id });
+    const sess2 = await invoke<{ id: string }>('conversations.create', { botId: bot.id });
+
+    const parent = await invoke<{ runId: string }>('conversations.send', {
+      botId: bot.id,
+      sessionId: sess1.id,
+      requestId: 'branch-parent-1',
+      text: 'PARENT_BRANCHES',
+    });
+
+    // Wait until both parallel branch approvals are pending and parent is effectively parked.
+    let gateA: { id: string; version: number; details?: Data } | undefined;
+    let gateB: { id: string; version: number; details?: Data } | undefined;
+    for (let i = 0; i < 100; i += 1) {
+      const list = runtime.handlers['attention.list']({}) as Array<{
+        id: string;
+        version: number;
+        runId: string;
+        status: string;
+        details?: Data;
+      }>;
+      const pending = list.filter((a) => a.runId === parent.runId && a.status === 'pending');
+      gateA = pending.find((a) => a.details?.toolName === 'gateA');
+      gateB = pending.find((a) => a.details?.toolName === 'gateB');
+      if (gateA && gateB) break;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.ok(gateA && gateB, 'both branch approval cards must be pending');
+
+    // Run 2 claims the sole concurrency slot while parent is parked on gateA + gateB.
+    const run2 = await invoke<{ runId: string }>('conversations.send', {
+      botId: bot.id,
+      sessionId: sess2.id,
+      requestId: 'branch-holder-2',
+      text: 'RUN_2_SLOT_HOLDER',
+    });
+    await run2Started;
+
+    // Approve branch B while gateA is still pending and Run 2 still owns the slot.
+    await invoke('attention.respond', {
+      attentionId: gateB.id,
+      expectedVersion: gateB.version,
+      requestId: 'approve-gate-b',
+      decision: 'allow',
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(branchBResumed, false, 'branch B must wait while Run 2 holds the sole concurrency slot');
+
+    // Pause the runtime before releasing Run 2: branch B must still wait while paused=true.
+    runtimePaused = true;
+    runtime.pause();
+    releaseRun2();
+    const doneRun2 = await runtime.runs.wait(run2.runId);
+    assert.equal(doneRun2.status, 'succeeded');
+
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(branchBResumed, false, 'branch B must remain blocked while runtime is paused');
+
+    // Resume runtime: branch B acquires the slot cleanly without oversubscription or EXECUTION_CANCELLED.
+    runtimePaused = false;
+    runtime.resume();
+    await branchBResumedSignal;
+    assert.equal(branchBSawRun2Finished, true, 'branch B must resume only after Run 2 released the slot');
+    assert.equal(branchBSawUnpaused, true, 'branch B must resume only after runtime.resume()');
+
+    // Approve gate A and verify parent settles cleanly.
+    await invoke('attention.respond', {
+      attentionId: gateA.id,
+      expectedVersion: gateA.version,
+      requestId: 'approve-gate-a',
+      decision: 'allow',
+    });
+    const doneParent = await runtime.runs.wait(parent.runId);
+    assert.equal(doneParent.status, 'succeeded');
+    assert.equal(doneParent.text, 'BOTH_BRANCHES_OK');
+  } finally {
+    await cleanup();
+  }
+});
+
+test('run-parking coordinator ignores late restoreBranch after exit and guards parked trackWorkBranch entry', async () => {
+  const active = new Map<string, ReturnType<typeof createActiveRunSlot>>();
+  let paused = false;
+  let wakeCount = 0;
+  const coordinator = createRunSlotCoordinator({
+    active,
+    parallelism: 1,
+    now: Date.now,
+    isPaused: () => paused,
+    isEnding: () => false,
+    onWakePump: () => {
+      wakeCount += 1;
+    },
+  });
+
+  // 1. Late restoreBranch after trackWorkBranch has exited must be a no-op and never leak activeWorkBranches.
+  const slot1 = createActiveRunSlot('flow:late-restore', 0);
+  active.set('r1', slot1);
+  let lateRestore!: () => Promise<void>;
+  await coordinator.trackWorkBranch(
+    'r1',
+    slot1,
+    async () => {
+      lateRestore = coordinator.suspendWorkBranch('r1', slot1);
+      assert.equal(slot1.activeWorkBranches, 0);
+    },
+    () => {},
+  );
+  assert.equal(slot1.activeWorkBranches, 0);
+  slot1.parkReasons.add('ask:still-waiting');
+  await lateRestore();
+  assert.equal(slot1.activeWorkBranches, 0, 'late restoreBranch after exit must not leak activeWorkBranches');
+  assert.equal(isEffectivelyParked(slot1), true);
+
+  // 2. Entering trackWorkBranch while effectively parked waits for slot & does not leak if aborted while awaiting.
+  const blocker = createActiveRunSlot('bot:blocker:s1', 0);
+  active.set('blocker', blocker);
+  const abortedBranchPromise = coordinator.trackWorkBranch(
+    'r1',
+    slot1,
+    async () => 'unreachable',
+    () => {},
+  );
+  await Promise.resolve();
+  assert.equal(slot1.awaitingUnpark, true);
+  assert.equal(slot1.activeWorkBranches, 0);
+  slot1.controller.abort();
+  await assert.rejects(
+    () => abortedBranchPromise,
+    (err: { code?: string }) => err.code === 'EXECUTION_CANCELLED',
+  );
+  assert.equal(slot1.activeWorkBranches, 0, 'aborted parked trackWorkBranch must not leak activeWorkBranches');
+  assert.equal(slot1.awaitingUnpark, false);
+  active.delete('r1');
+
+  // 3. Entering trackWorkBranch while effectively parked waits until both slot is free and runtime is unpaused.
+  const slot2 = createActiveRunSlot('flow:parked-entry', 0);
+  slot2.parkReasons.add('ask:1');
+  active.set('r2', slot2);
+  paused = true;
+  let entered = false;
+  const parkedEntryPromise = coordinator.trackWorkBranch(
+    'r2',
+    slot2,
+    async () => {
+      entered = true;
+      return slot2.activeWorkBranches;
+    },
+    () => {},
+  );
+  await Promise.resolve();
+  assert.equal(entered, false);
+  assert.equal(slot2.awaitingUnpark, true);
+  assert.equal(slot2.activeWorkBranches, 0);
+
+  active.delete('blocker');
+  coordinator.notifyChanged();
+  await Promise.resolve();
+  assert.equal(entered, false, 'parked trackWorkBranch must remain blocked while paused=true');
+
+  paused = false;
+  coordinator.notifyChanged();
+  const activeCountInside = await parkedEntryPromise;
+  assert.equal(entered, true);
+  assert.equal(activeCountInside, 1);
+  assert.equal(slot2.activeWorkBranches, 0);
+  assert.equal(slot2.awaitingUnpark, false);
+  assert.ok(wakeCount > 0);
+});
+
+test('runs.steerActive and runs.promoteQueuedToSteer attach <referenced-context> for workspace @file/@dir mentions while preserving raw message text', async () => {
+  const wsDir = mkdtempSync(join(tmpdir(), 'tidehand-steer-ctx-ws-'));
+  mkdirSync(join(wsDir, 'src', 'app'), { recursive: true });
+  writeFileSync(join(wsDir, 'src', 'notes.md'), 'Release checklist: verify slot parking\n', 'utf8');
+  writeFileSync(join(wsDir, 'src', 'app', 'index.ts'), 'export const ready = true;\n', 'utf8');
+
+  let markActiveStarted!: () => void;
+  const activeStarted = new Promise<void>((resolve) => {
+    markActiveStarted = resolve;
+  });
+  let releaseActive!: () => void;
+  const activeGate = new Promise<void>((resolve) => {
+    releaseActive = resolve;
+  });
+  const steeredContents: string[] = [];
+
+  const { store, runtime, invoke, cleanup } = setupRuntimeHarness({
+    async execute(execution) {
+      const text = String(execution.run.request.input?.text ?? '');
+      const attemptId = execution.attempt({ modelId: 'fake' });
+      execution.phase(attemptId, 'send_intent');
+      execution.phase(attemptId, 'accepted');
+      if (text === 'BASE_CTX_ACTIVE') {
+        markActiveStarted();
+        await activeGate;
+      }
+      execution.phase(attemptId, 'terminal');
+      return { text: `OK:${text}` };
+    },
+    async steer(_runId, message) {
+      steeredContents.push(message.content);
+      return 'steered';
+    },
+    steerCapability: () => 'native',
+  });
+
+  try {
+    const bot = await invoke<{ id: string }>('bots.save', {
+      name: 'SteerContextBot',
+      role: 'Helper',
+      workspacePath: wsDir,
+    });
+    const active = await invoke<{ sessionId: string; runId: string }>('conversations.send', {
+      botId: bot.id,
+      requestId: 'sctx-active',
+      text: 'BASE_CTX_ACTIVE',
+    });
+    await activeStarted;
+
+    // 1. Direct steer with @file mention attaches <referenced-context> to model steer text,
+    //    while stored user message and run.steeredInputs preserve the raw user text.
+    const rawFileSteer = 'Check @[notes.md](file:src/notes.md) right away';
+    const directRes = await invoke<SteerDeliveryResult>('runs.steerActive', {
+      botId: bot.id,
+      sessionId: active.sessionId,
+      text: rawFileSteer,
+    });
+    assert.equal(directRes.delivery, 'steered');
+    assert.ok(steeredContents[0]?.includes('<referenced-context>'));
+    assert.ok(steeredContents[0]?.includes('<mentioned-file path="src/notes.md"'));
+    assert.ok(steeredContents[0]?.includes('Release checklist: verify slot parking'));
+    assert.ok(steeredContents[0]?.endsWith('\n\nCheck @notes.md right away'));
+
+    const storedDirectMsg = directRes.messageId
+      ? store.get<Item & { text?: string }>('messages', directRes.messageId)
+      : undefined;
+    assert.equal(storedDirectMsg?.text, rawFileSteer);
+    assert.equal(runtime.runs.get(active.runId)?.steeredInputs?.[0]?.text, rawFileSteer);
+
+    // 2. Promoted queued run with @dir mention also attaches <referenced-context> to models.steer,
+    //    while keeping persisted message and steeredInputs unchanged.
+    const rawDirSteer = 'Also inspect @[app/](dir:src/app)';
+    const queued = await invoke<{ runId: string; messageId: string }>('conversations.send', {
+      botId: bot.id,
+      sessionId: active.sessionId,
+      requestId: 'sctx-queued',
+      text: rawDirSteer,
+    });
+    const promotedRes = await invoke<SteerDeliveryResult>('runs.promoteQueuedToSteer', { runId: queued.runId });
+    assert.equal(promotedRes.delivery, 'steered');
+    assert.ok(steeredContents[1]?.includes('<referenced-context>'));
+    assert.ok(steeredContents[1]?.includes('<mentioned-dir path="src/app"'));
+    assert.ok(steeredContents[1]?.includes('index.ts'));
+    assert.ok(steeredContents[1]?.endsWith('\n\nAlso inspect @app/'));
+
+    const storedQueuedMsg = store.get<Item & { text?: string }>('messages', queued.messageId);
+    assert.equal(storedQueuedMsg?.text, rawDirSteer);
+    assert.equal(runtime.runs.get(active.runId)?.steeredInputs?.[1]?.text, rawDirSteer);
+
+    releaseActive();
+    await runtime.runs.wait(active.runId);
+  } finally {
+    await cleanup();
+    rmSync(wsDir, { recursive: true, force: true });
   }
 });

@@ -22,6 +22,10 @@ export type ActiveRunSlot = {
 type WorkBranchToken = {
   runId: string;
   suspendedAsks: number;
+  /** True iff this token currently contributes +1 to `item.activeWorkBranches`. */
+  holdingBranchSlot: boolean;
+  /** True once `trackWorkBranch` has exited; late `restoreBranch` calls become no-ops. */
+  exited: boolean;
 };
 
 export const isEffectivelyParked = (item: ActiveRunSlot): boolean =>
@@ -58,6 +62,7 @@ export function createRunSlotCoordinator(options: RunSlotCoordinatorOptions) {
   const change = new EventEmitter();
   change.setMaxListeners(0);
   const workBranchStorage = new AsyncLocalStorage<WorkBranchToken>();
+  const awaitingUnparkCount = new WeakMap<ActiveRunSlot, number>();
   let waitParkSeq = 0;
   let editLockWakeTimer: ReturnType<typeof setTimeout> | undefined;
   let editLockWakeAt: number | undefined;
@@ -108,26 +113,63 @@ export function createRunSlotCoordinator(options: RunSlotCoordinatorOptions) {
     });
   }
 
+  /**
+   * Guards every `isEffectivelyParked(item): true -> false` transition by waiting until
+   * runtime is unpaused and a concurrency slot is available (or already held by `item`),
+   * then atomically applying `onAcquired` before releasing `awaitingUnpark`.
+   */
+  async function acquireSlotForResume(
+    item: ActiveRunSlot,
+    onAcquired: () => void,
+    shouldStopNoop?: () => boolean,
+  ): Promise<void> {
+    if (shouldStopNoop?.()) return;
+    if (isEnding() || item.controller.signal.aborted) {
+      throw new HostError('EXECUTION_CANCELLED');
+    }
+    const nextCount = (awaitingUnparkCount.get(item) ?? 0) + 1;
+    awaitingUnparkCount.set(item, nextCount);
+    item.awaitingUnpark = true;
+    try {
+      while (
+        !isEnding() &&
+        !item.controller.signal.aborted &&
+        !shouldStopNoop?.() &&
+        (isPaused() || (isEffectivelyParked(item) && !canAcquireSlot(item.priority)))
+      ) {
+        await sleepUntilChanged(item.controller.signal);
+      }
+      if (shouldStopNoop?.()) return;
+      if (isEnding() || item.controller.signal.aborted) {
+        throw new HostError('EXECUTION_CANCELLED');
+      }
+      onAcquired();
+    } finally {
+      const remaining = Math.max(0, (awaitingUnparkCount.get(item) ?? 1) - 1);
+      if (remaining === 0) {
+        awaitingUnparkCount.delete(item);
+        item.awaitingUnpark = false;
+        // Release any remaining concurrency slots to queued runs that yielded while awaitingUnpark was set.
+        onWakePump();
+      } else {
+        awaitingUnparkCount.set(item, remaining);
+      }
+    }
+  }
+
   async function unpark(item: ActiveRunSlot, reason: string): Promise<void> {
     if (!item.parkReasons.has(reason)) return;
     if (item.parkReasons.size > 1 || item.activeWorkBranches > 0) {
       item.parkReasons.delete(reason);
       return;
     }
-    item.awaitingUnpark = true;
     try {
-      while (!isEnding() && !item.controller.signal.aborted && (isPaused() || !canAcquireSlot(item.priority))) {
-        await sleepUntilChanged(item.controller.signal);
-      }
-      if (isEnding() || item.controller.signal.aborted) {
+      await acquireSlotForResume(item, () => {
         item.parkReasons.delete(reason);
-        throw new HostError('EXECUTION_CANCELLED');
-      }
+      });
+    } catch (err) {
       item.parkReasons.delete(reason);
-    } finally {
-      item.awaitingUnpark = false;
-      // Release any remaining concurrency slots to queued runs that yielded while awaitingUnpark was set.
-      onWakePump();
+      throw err;
     }
   }
 
@@ -137,13 +179,29 @@ export function createRunSlotCoordinator(options: RunSlotCoordinatorOptions) {
     fn: () => Promise<T>,
     onEffectivelyParked: () => void,
   ): Promise<T> {
-    const token: WorkBranchToken = { runId, suspendedAsks: 0 };
-    item.activeWorkBranches += 1;
+    if (isEnding() || item.controller.signal.aborted) {
+      throw new HostError('EXECUTION_CANCELLED');
+    }
+    const token: WorkBranchToken = { runId, suspendedAsks: 0, holdingBranchSlot: false, exited: false };
+    if (isEffectivelyParked(item)) {
+      await acquireSlotForResume(item, () => {
+        token.holdingBranchSlot = true;
+        item.activeWorkBranches += 1;
+      });
+    } else {
+      token.holdingBranchSlot = true;
+      item.activeWorkBranches += 1;
+    }
     try {
       return await workBranchStorage.run(token, fn);
     } finally {
-      if (token.suspendedAsks === 0) {
+      token.exited = true;
+      if (token.holdingBranchSlot) {
+        token.holdingBranchSlot = false;
         item.activeWorkBranches = Math.max(0, item.activeWorkBranches - 1);
+      }
+      if (awaitingUnparkCount.get(item)) {
+        notifyChanged();
       }
       if (isEffectivelyParked(item)) {
         onEffectivelyParked();
@@ -153,23 +211,54 @@ export function createRunSlotCoordinator(options: RunSlotCoordinatorOptions) {
 
   /**
    * Temporarily suspends active work-branch accounting when an `ask()` or `wait()` runs
-   * inside a tracked DAG compute branch, returning an idempotent restore callback.
+   * inside a tracked DAG compute branch, returning an idempotent async restore callback.
    */
-  function suspendWorkBranch(runId: string, item: ActiveRunSlot): () => void {
+  function suspendWorkBranch(runId: string, item: ActiveRunSlot): () => Promise<void> {
     const branch = workBranchStorage.getStore();
-    if (branch === undefined || branch.runId !== runId) {
-      return () => {};
+    if (branch === undefined || branch.runId !== runId || branch.exited) {
+      return async () => {};
     }
     branch.suspendedAsks += 1;
-    if (branch.suspendedAsks === 1) {
+    if (branch.holdingBranchSlot) {
+      branch.holdingBranchSlot = false;
       item.activeWorkBranches = Math.max(0, item.activeWorkBranches - 1);
     }
     let restored = false;
-    return () => {
+    return async () => {
       if (restored) return;
       restored = true;
+      if (branch.exited) return;
+      if (branch.suspendedAsks > 1) {
+        branch.suspendedAsks -= 1;
+        return;
+      }
+      if (isEnding() || item.controller.signal.aborted) {
+        branch.suspendedAsks = Math.max(0, branch.suspendedAsks - 1);
+        return;
+      }
+      if (!branch.holdingBranchSlot && isEffectivelyParked(item)) {
+        try {
+          await acquireSlotForResume(
+            item,
+            () => {
+              if (branch.exited) return;
+              branch.suspendedAsks = Math.max(0, branch.suspendedAsks - 1);
+              if (branch.suspendedAsks === 0 && !branch.holdingBranchSlot) {
+                branch.holdingBranchSlot = true;
+                item.activeWorkBranches += 1;
+              }
+            },
+            () => branch.exited,
+          );
+        } catch (err) {
+          branch.suspendedAsks = Math.max(0, branch.suspendedAsks - 1);
+          throw err;
+        }
+        return;
+      }
       branch.suspendedAsks = Math.max(0, branch.suspendedAsks - 1);
-      if (branch.suspendedAsks === 0) {
+      if (branch.suspendedAsks === 0 && !branch.holdingBranchSlot && !branch.exited) {
+        branch.holdingBranchSlot = true;
         item.activeWorkBranches += 1;
       }
     };

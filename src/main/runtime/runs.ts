@@ -547,11 +547,13 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         if (kind === 'approval') activeApprovalCount = Math.max(0, activeApprovalCount - 1);
         else activeInputCount = Math.max(0, activeInputCount - 1);
 
+        let shouldRestoreBranch = true;
         try {
           const latest = get(run.id);
           if (signal.aborted || !latest || terminal(latest.status)) {
             // Run was cancelled or settled; release park reason without unpark/resume transitions.
             item.parkReasons.delete(parkReason);
+            shouldRestoreBranch = false;
           } else if (activeAskCount > 0) {
             item.parkReasons.delete(parkReason);
             const remainingStatus = activeApprovalCount > 0 ? 'waiting_approval' : 'waiting_input';
@@ -581,7 +583,9 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
             }
           }
         } finally {
-          restoreBranch();
+          if (shouldRestoreBranch) {
+            await restoreBranch();
+          }
         }
       }
     }
@@ -1120,7 +1124,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       const parent = parentRunId ? active.get(parentRunId) : undefined;
       const shouldPark = Boolean(parent && parentRunId && !terminal(first.status));
       const parkReason = shouldPark ? coordinator.nextWaitParkReason(id) : undefined;
-      let restoreBranch: (() => void) | undefined;
+      let restoreBranch: (() => Promise<void>) | undefined;
       if (shouldPark && parent && parentRunId && parkReason) {
         restoreBranch = coordinator.suspendWorkBranch(parentRunId, parent);
         parent.parkReasons.add(parkReason);
@@ -1134,14 +1138,18 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         }
       } finally {
         if (shouldPark && parent && parkReason) {
+          let shouldRestoreBranch = false;
           try {
             if (!parent.controller.signal.aborted && !ending) {
+              shouldRestoreBranch = true;
               await coordinator.unpark(parent, parkReason);
             } else {
               parent.parkReasons.delete(parkReason);
             }
           } finally {
-            restoreBranch?.();
+            if (shouldRestoreBranch) {
+              await restoreBranch?.();
+            }
           }
         }
       }
@@ -1293,6 +1301,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       publish,
       getDomains: () => domains,
       getModels: () => models,
+      resolveSteerContext: (run, text) => domains?.resolveSteerContext?.(run, text),
     }),
   };
 

@@ -741,6 +741,7 @@ export interface Domains {
     ownership?: { ownerPrincipalId?: string; visibility?: 'private' | 'shared' },
   ): string;
   appendSteeredMessage?(botId: string, sessionId: string, runId: string, text: string, attachmentIds?: string[]): Item;
+  resolveSteerContext?(run: Run, text: string): Promise<string | undefined> | string | undefined;
   tick?(now: number): void;
   close?(): void | Promise<void>;
 }

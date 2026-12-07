@@ -37,6 +37,7 @@ export interface RunSteerHandlerDeps {
   publish: () => void;
   getDomains: () => Domains | undefined;
   getModels: () => Models | undefined;
+  resolveSteerContext?: (run: Run, text: string) => Promise<string | undefined> | string | undefined;
 }
 
 export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handlers {
@@ -55,7 +56,24 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
     publish,
     getDomains,
     getModels,
+    resolveSteerContext,
   } = deps;
+
+  async function buildSteerPromptContent(run: Run, rawText: string): Promise<string> {
+    const displayText = renderMentionDisplayText(rawText);
+    const resolver = resolveSteerContext ?? getDomains()?.resolveSteerContext;
+    if (!resolver) return displayText;
+    try {
+      const contextBlock = (await resolver(run, rawText))?.trim();
+      return contextBlock ? `${contextBlock}\n\n${displayText}` : displayText;
+    } catch (err) {
+      steerLog.warn('Failed to resolve steer mention context; falling back to display text', {
+        runId: run.id,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return displayText;
+    }
+  }
 
   function assertQueuedRunOwnership(current: Run, input: Data): void {
     const explicitOrigin =
@@ -215,7 +233,7 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
           } else if (attachmentIds.length > 0) {
             fallbackReason = 'STEER_UNSUPPORTED';
           } else {
-            const steerPromptText = renderMentionDisplayText(steerText);
+            const steerPromptText = await buildSteerPromptContent(currentRun, steerText);
             const outcome = models?.steer
               ? await models.steer(activeRunId, { role: 'user', content: steerPromptText })
               : 'unsupported';
@@ -295,6 +313,7 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
 
       let lockToken: string | undefined;
       let targetActiveRunId: string | undefined;
+      let targetActiveRun: Run | undefined;
       let queuedText = '';
       let scopeKey = '';
       let fallbackReason: SteerFallbackReason = 'NO_ACTIVE_TURN';
@@ -337,6 +356,7 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
           }
           lockToken = randomUUID();
           targetActiveRunId = activeRunId;
+          targetActiveRun = currentRun;
           // Register the promotion guard before writing/committing so synchronous onChange listeners cannot race it.
           promotingRuns.set(id, { token: lockToken, activeRunId: targetActiveRunId });
           lockRegistered = true;
@@ -352,7 +372,9 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
       if (lockToken && targetActiveRunId) {
         let steerThrew = false;
         try {
-          const queuedPromptText = renderMentionDisplayText(queuedText);
+          const queuedPromptText = targetActiveRun
+            ? await buildSteerPromptContent(targetActiveRun, queuedText)
+            : renderMentionDisplayText(queuedText);
           const outcome = models?.steer
             ? await models.steer(targetActiveRunId, { role: 'user', content: queuedPromptText })
             : 'unsupported';
