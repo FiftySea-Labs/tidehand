@@ -160,7 +160,10 @@ describe('check-code-health mechanical anti-regression gate', () => {
   });
 
   it('verifies CoreHostActionSchemaMap covers >=100 typed actions with concrete DTO outputs', () => {
-    const contractsSrc = readFileSync(`${REPO_ROOT}/packages/remote-protocol/src/action-contracts.ts`, 'utf8');
+    const contractsSrc = readFileSync(
+      `${REPO_ROOT}/packages/remote-protocol/src/core-host-action-contracts.ts`,
+      'utf8',
+    );
     const mapBlock = contractsSrc.match(/export interface CoreHostActionSchemaMap\s*\{([\s\S]*?)\n\}/)?.[1] ?? '';
     const entries = mapBlock.match(/^\s*'[a-z][a-zA-Z0-9.]+'\s*:/gm) ?? [];
     const untypedOutputs = mapBlock.match(/output:\s*Record<string,\s*unknown>/g) ?? [];
