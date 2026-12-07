@@ -1,11 +1,34 @@
 import { HostError, type Data } from '../../../shared/host';
+import { createLogger } from '../../diagnostics/logger';
 import { isExternalMcpToolSuppressed } from '../../policy/capability-routing';
-import { isControlledBridgeTool } from '../acp-bridge';
+import { isControlledBridgeTitle, isControlledBridgeTool } from '../acp-bridge';
 import { AcpDirectoryGuard, isSensitiveCredentialPath } from '../acp-sandbox';
 import { evaluateNativeToolDecision, type ToolExecutionProfile } from '../execution-profile';
 import { record, str } from '../types';
 import type { AcpToolBridge } from './http-mcp-bridge';
 import { extractAcpToolName, extractAcpToolPaths } from './protocol';
+
+const log = createLogger('models:acp');
+const MAX_OBSERVED_TOOL_CALLS = 256;
+const FILE_MUTATION_KINDS = new Set(['edit', 'delete', 'move', 'write']);
+const EXECUTION_KINDS = new Set(['execute', 'shell', 'command']);
+const GENERIC_MCP_WRAPPER_NAMES = new Set(['call_mcp_tool', 'mcp_tool']);
+
+export type RejectedAcpPermission = {
+  toolName?: string;
+  kind?: string;
+  reason: string;
+};
+
+type ObservedAcpToolCall = {
+  toolCallId: string;
+  name?: string;
+  title?: string;
+  kind?: string;
+  rawInput?: unknown;
+  locations?: unknown;
+  _meta?: unknown;
+};
 
 export type AcpPermissionGateOptions = {
   sessionId: string;
@@ -33,9 +56,84 @@ export type AcpPermissionGateOptions = {
 
 export type AcpPermissionGate = {
   handleRequest(method: string, params: Data, id?: string | number): Promise<Data>;
+  observeToolCall(update: Data): void;
+  getRejectedPermissions(): readonly RejectedAcpPermission[];
   cancelRequest(requestId: string | number): void;
   dispose(): void;
 };
+
+function mergeWithObservedToolCall(params: Data, observedById: Map<string, ObservedAcpToolCall>): Data {
+  const toolCall = record(params.toolCall);
+  const toolCallId = str(toolCall.toolCallId);
+  if (!toolCallId) return params;
+  const observed = observedById.get(toolCallId);
+  if (!observed) return params;
+  const name = str(toolCall.name) ?? observed.name;
+  const title = str(toolCall.title) ?? observed.title;
+  const kind = str(toolCall.kind) ?? observed.kind;
+  const rawInput = toolCall.rawInput !== undefined ? toolCall.rawInput : observed.rawInput;
+  const locations = toolCall.locations !== undefined ? toolCall.locations : observed.locations;
+  const meta = toolCall._meta !== undefined ? toolCall._meta : observed._meta;
+  const mergedToolCall: Data = {
+    ...toolCall,
+    ...(name ? { name } : {}),
+    ...(title ? { title } : {}),
+    ...(kind ? { kind } : {}),
+    ...(rawInput !== undefined ? { rawInput } : {}),
+    ...(locations !== undefined ? { locations } : {}),
+    ...(meta !== undefined ? { _meta: meta } : {}),
+  };
+  return { ...params, toolCall: mergedToolCall };
+}
+
+function extractExplicitAcpToolName(params: Data): string | undefined {
+  const toolCall = record(params.toolCall);
+  const meta = record(toolCall._meta);
+  const dshMeta = record(meta.deepseekHarness);
+  return str(dshMeta.toolName) ?? str(toolCall.name) ?? str(params.toolName) ?? str(params.name);
+}
+
+/**
+ * Verifies whether an ACP `session/request_permission` payload legitimately targets
+ * TideHand's controlled MCP bridge for the current run while preventing native shell
+ * or file-edit tools from spoofing bridge titles or rawInput fields.
+ */
+function isAuthorizedBridgePermission(params: Data, bridge: AcpToolBridge | undefined): boolean {
+  if (!bridge || bridge.exposedNames.size === 0) return false;
+  const toolCall = record(params.toolCall);
+  const kind = str(toolCall.kind)?.toLowerCase();
+  if (kind && FILE_MUTATION_KINDS.has(kind)) return false;
+
+  const rawInput = record(toolCall.rawInput);
+  if (rawInput.CommandLine !== undefined) return false;
+
+  const explicitName = extractExplicitAcpToolName(params);
+  if (explicitName) {
+    if (isControlledBridgeTool(explicitName, bridge.exposedNames)) {
+      return true;
+    }
+    if (!GENERIC_MCP_WRAPPER_NAMES.has(explicitName.trim().toLowerCase())) {
+      return false;
+    }
+  }
+
+  const serverName = str(rawInput.ServerName)?.trim().toLowerCase();
+  const rawToolName = str(rawInput.ToolName)?.trim();
+  if (
+    serverName === 'tidehand' &&
+    rawToolName &&
+    bridge.exposedNames.has(rawToolName) &&
+    rawInput.TargetFile === undefined &&
+    rawInput.command === undefined &&
+    rawInput.cmd === undefined
+  ) {
+    return true;
+  }
+
+  if (explicitName) return false;
+  if (kind && EXECUTION_KINDS.has(kind)) return false;
+  return isControlledBridgeTitle(str(toolCall.title), bridge.exposedNames);
+}
 
 /**
  * Shared fail-closed ACP inbound request handler for `session/request_permission`
@@ -48,6 +146,8 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
     readOnlyDirs: options.readOnlyDirs,
   });
   const pendingRequests = new Map<string, AbortController>();
+  const observedToolCalls = new Map<string, ObservedAcpToolCall>();
+  const rejectedPermissions: RejectedAcpPermission[] = [];
   const disallowedNativeSet = new Set((options.disallowedNativeTools ?? []).map((name) => name.trim().toLowerCase()));
 
   function selectAllowOption(params: Data): Data {
@@ -62,7 +162,23 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
     };
   }
 
-  function selectRejectOption(params: Data): Data {
+  function selectRejectOption(params: Data, reason: string, toolName?: string): Data {
+    const toolCall = record(params.toolCall);
+    const kind = str(toolCall.kind)?.toLowerCase();
+    const entry: RejectedAcpPermission = {
+      ...(toolName ? { toolName } : {}),
+      ...(kind ? { kind } : {}),
+      reason,
+    };
+    rejectedPermissions.push(entry);
+    log.warn('ACP permission request rejected', {
+      sessionId: options.sessionId,
+      toolCallId: str(toolCall.toolCallId),
+      toolName,
+      title: str(toolCall.title)?.slice(0, 120),
+      kind,
+      reason,
+    });
     const rejectOption = Array.isArray(params.options)
       ? params.options.map(record).find((item) => item.kind === 'reject_once' || item.optionId === 'reject_once')
       : undefined;
@@ -97,6 +213,29 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
   }
 
   return {
+    observeToolCall(update: Data) {
+      const updateKind = str(update.sessionUpdate);
+      if (updateKind !== 'tool_call' && updateKind !== 'tool_call_update') return;
+      const toolCallId = str(update.toolCallId);
+      if (!toolCallId) return;
+      const existing = observedToolCalls.get(toolCallId);
+      if (!existing && observedToolCalls.size >= MAX_OBSERVED_TOOL_CALLS) {
+        const oldestKey = observedToolCalls.keys().next().value;
+        if (oldestKey !== undefined) observedToolCalls.delete(oldestKey);
+      }
+      observedToolCalls.set(toolCallId, {
+        toolCallId,
+        name: str(update.name) ?? existing?.name,
+        title: str(update.title) ?? existing?.title,
+        kind: str(update.kind) ?? existing?.kind,
+        rawInput: update.rawInput !== undefined ? update.rawInput : existing?.rawInput,
+        locations: update.locations !== undefined ? update.locations : existing?.locations,
+        _meta: update._meta !== undefined ? update._meta : existing?._meta,
+      });
+    },
+    getRejectedPermissions() {
+      return rejectedPermissions;
+    },
     async handleRequest(method: string, params: Data, id?: string | number): Promise<Data> {
       const reqKey = id !== undefined ? String(id) : undefined;
       const localAbort = new AbortController();
@@ -107,12 +246,10 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
           if (params.sessionId !== options.sessionId || options.signal.aborted || localAbort.signal.aborted) {
             return { outcome: { outcome: 'cancelled' } };
           }
-          const requestedTool = extractAcpToolName(params);
-          const isBridgeTool = Boolean(
-            options.bridge && isControlledBridgeTool(requestedTool, options.bridge.exposedNames),
-          );
-          if (isBridgeTool) {
-            return selectAllowOption(params);
+          const resolvedParams = mergeWithObservedToolCall(params, observedToolCalls);
+          const requestedTool = extractAcpToolName(resolvedParams);
+          if (isAuthorizedBridgePermission(resolvedParams, options.bridge)) {
+            return selectAllowOption(resolvedParams);
           }
 
           if (
@@ -124,18 +261,18 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
                 options.suppressedExternalMcpPatterns ?? [],
               ))
           ) {
-            return selectRejectOption(params);
+            return selectRejectOption(resolvedParams, 'suppressed_tool', requestedTool);
           }
 
           const isAllowedNative =
             typeof requestedTool === 'string' &&
             Boolean(options.allowedNativeTools?.some((pattern) => pattern.test(requestedTool.trim())));
-          if (isAllowedNative && pathsAllowed(params)) {
+          if (isAllowedNative && pathsAllowed(resolvedParams)) {
             if (options.executionProfile) {
-              const toolCall = record(params.toolCall);
+              const toolCall = record(resolvedParams.toolCall);
               const rawInput = record(toolCall.rawInput);
               const kind = str(toolCall.kind)?.toLowerCase();
-              const extractedPaths = extractAcpToolPaths(params);
+              const extractedPaths = extractAcpToolPaths(resolvedParams);
               const isExplicitReadOnlyKind =
                 kind === 'read' || kind === 'search' || kind === 'fetch' || kind === 'think';
               const isShell =
@@ -149,8 +286,8 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
                 requestedTool,
                 str(toolCall.name),
                 str(toolCall.title),
-                str(params.toolName),
-                str(params.name),
+                str(resolvedParams.toolName),
+                str(resolvedParams.name),
               ].filter((v): v is string => Boolean(v?.trim()));
               const allNamesWebSearch =
                 nameCandidates.length > 0 && nameCandidates.every((n) => WEB_SEARCH_NAME_RE.test(n.trim()));
@@ -168,10 +305,10 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
                 (kind === 'search' || kind === 'fetch') &&
                 !hasWriteOrLocalFields;
               if (isPureAllowedWebSearch) {
-                return selectAllowOption(params);
+                return selectAllowOption(resolvedParams);
               }
               if (allNamesWebSearch) {
-                return selectRejectOption(params);
+                return selectRejectOption(resolvedParams, 'native_web_denied', requestedTool);
               }
               // Fail closed on missing or ambiguous `kind` (e.g., `undefined` or `'other'`).
               const isWrite =
@@ -184,7 +321,7 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
                   !isExplicitReadOnlyKind);
 
               if ((isWrite || isShell) && !options.executionProfile.allowNativeFileTools) {
-                return selectRejectOption(params);
+                return selectRejectOption(resolvedParams, 'native_file_tools_disabled', requestedTool);
               }
 
               const commandText =
@@ -207,10 +344,10 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
                 input: unpackedInput,
                 dataRoot: options.dataRoot,
               });
-              if (decision.action === 'allow') return selectAllowOption(params);
-              if (decision.action === 'deny') return selectRejectOption(params);
+              if (decision.action === 'allow') return selectAllowOption(resolvedParams);
+              if (decision.action === 'deny') return selectRejectOption(resolvedParams, 'policy_denied', requestedTool);
               if (!options.askApproval || options.executionProfile.failClosedOnApproval) {
-                return selectRejectOption(params);
+                return selectRejectOption(resolvedParams, 'approval_unavailable', requestedTool);
               }
               const releaseIdle = options.holdIdle();
               let onAbort: (() => void) | undefined;
@@ -243,9 +380,11 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
                   return { outcome: { outcome: 'cancelled' } };
                 }
                 const allowed = answer.decision === 'allow' || answer.approved === true;
-                return allowed ? selectAllowOption(params) : selectRejectOption(params);
+                return allowed
+                  ? selectAllowOption(resolvedParams)
+                  : selectRejectOption(resolvedParams, 'user_denied', requestedTool);
               } catch {
-                return selectRejectOption(params);
+                return selectRejectOption(resolvedParams, 'approval_error', requestedTool);
               } finally {
                 if (onAbort) {
                   localAbort.signal.removeEventListener('abort', onAbort);
@@ -254,10 +393,14 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
                 releaseIdle();
               }
             }
-            return selectAllowOption(params);
+            return selectAllowOption(resolvedParams);
           }
 
-          return selectRejectOption(params);
+          return selectRejectOption(
+            resolvedParams,
+            isAllowedNative ? 'path_guard_denied' : 'unauthorized_tool',
+            requestedTool,
+          );
         }
 
         if (
@@ -312,6 +455,7 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
     dispose() {
       for (const controller of pendingRequests.values()) controller.abort();
       pendingRequests.clear();
+      observedToolCalls.clear();
     },
   };
 }

@@ -11,7 +11,7 @@ import { projectRemoteResult } from '../remote/projector';
 import { createUsageService } from '../usage';
 import { classifyBillingKind } from '../usage/pricing';
 import { refreshAccountQuota, refreshRoutingQuota } from './account-quota';
-import { createControlledToolBridge, isControlledBridgeTool } from './acp-bridge';
+import { createControlledToolBridge, isControlledBridgeTitle, isControlledBridgeTool } from './acp-bridge';
 import { createAntigravity } from './antigravity';
 import { antigravityProfiles, ANTIGRAVITY_TOKEN_FILE } from './antigravity-profile';
 import { createModels } from './index';
@@ -254,8 +254,16 @@ lines.on('line', async line => {
       });
       const bridgePerm = await askClient('session/request_permission', {
         sessionId: params.sessionId,
-        toolCall: { title: 'mcp_tidehand_' + exposedName },
-        options: [{ optionId: 'allow_once', kind: 'allow_once' }],
+        toolCall: {
+          toolCallId: 'call-bridge-1',
+          name: 'mcp_tidehand_' + exposedName,
+          title: 'Run mcp_tidehand_' + exposedName,
+          kind: 'other',
+        },
+        options: [
+          { optionId: 'allow', kind: 'allow_once' },
+          { optionId: 'deny', kind: 'reject_once' },
+        ],
       });
       send({
         jsonrpc: '2.0',
@@ -361,6 +369,9 @@ test('Antigravity runtime metadata, OAuth host allowlist, and billing/pool class
   assert.equal(classifyBillingKind(apiConn), 'api');
   assert.equal(isControlledBridgeTool('mcp_tidehand_tidehand_0', new Set(['tidehand_0'])), true);
   assert.equal(isControlledBridgeTool('run_command', new Set(['tidehand_0'])), false);
+  assert.equal(isControlledBridgeTitle('Run mcp_tidehand_tidehand_0', new Set(['tidehand_0'])), true);
+  assert.equal(isControlledBridgeTitle('Run mcp_tidehand_tidehand_0?', new Set(['tidehand_0'])), true);
+  assert.equal(isControlledBridgeTitle('Run tidehand_0', new Set(['tidehand_0'])), false);
 });
 
 test('antigravityProfiles detects local OAuth token and email safely', async () => {

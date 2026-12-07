@@ -266,10 +266,12 @@ export async function executeAcpTurn(
     appliedRuleIds: routingDecision.appliedRuleIds,
   });
   const turnLogContext = getLogContext();
+  let bridgeCallCount = 0;
   const boundTurn = {
     signal: input.signal,
     tools: input.tools,
     async callTool(callId: string, name: string, args: Data) {
+      bridgeCallCount += 1;
       const releaseIdle = activeComplete?.hold();
       const invoke = () => input.callTool(callId, name, args);
       try {
@@ -557,7 +559,9 @@ export async function executeAcpTurn(
       if (!prompting) return;
       if (method !== 'session/update' || params.sessionId !== activeSessionId) return;
       complete.touch();
-      translator.handle(record(params.update));
+      const update = record(params.update);
+      permissionGate.observeToolCall(update);
+      translator.handle(update);
     };
     activeClient.request = (method, params, id) => permissionGate.handleRequest(method, params, id);
 
@@ -590,6 +594,16 @@ export async function executeAcpTurn(
             if (answer.stopReason === 'cancelled' && input.signal.aborted) {
               complete.reject(new RunError('EXECUTION_CANCELLED', 'cancelled'));
             } else if (answer.stopReason === 'end_turn' && gatewayOk) {
+              const rejectedPermissions = permissionGate.getRejectedPermissions();
+              if (!translator.accumulatedText.trim() && bridgeCallCount === 0 && rejectedPermissions.length > 0) {
+                complete.reject(
+                  new RunError('MODEL_TOOL_DENIED', 'failed', false, {
+                    reason: 'ACP_PERMISSION_REJECTED',
+                    rejectedTools: rejectedPermissions.slice(0, 5),
+                  }),
+                );
+                return;
+              }
               if (!profile.externalGateway?.alreadySent) input.accepted({ sessionId: activeSessionId });
               const accountFingerprint = profile.resolveAccountFingerprint?.() ?? warmAccountFingerprint;
               complete.resolve({

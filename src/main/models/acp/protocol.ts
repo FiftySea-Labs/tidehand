@@ -256,7 +256,7 @@ export function extractAcpToolName(params: Data): string | undefined {
   const toolCall = record(params.toolCall);
   const meta = record(toolCall._meta);
   const dshMeta = record(meta.deepseekHarness);
-  return str(dshMeta.toolName) ?? str(toolCall.title) ?? str(toolCall.name) ?? str(params.toolName) ?? str(params.name);
+  return str(dshMeta.toolName) ?? str(toolCall.name) ?? str(params.toolName) ?? str(params.name) ?? str(toolCall.title);
 }
 
 /**
