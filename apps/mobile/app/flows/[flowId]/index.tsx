@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Platform, Pressable, RefreshControl, ScrollView, Share, Text, View } from 'react-native';
-import type {
-  FlowGraphOp,
-  FlowStepKindShared,
-  InboundWebhookSummary,
-  WebhookRelayStatusSummary,
+import {
+  attentionMatchesScopedRuns,
+  type FlowGraphOp,
+  type FlowStepKindShared,
+  type InboundWebhookSummary,
+  type WebhookRelayStatusSummary,
 } from '@tidehand/remote-protocol';
 import * as Haptics from 'expo-haptics';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
@@ -365,15 +366,18 @@ export default function FlowDetailScreen() {
     [schedules, flowId],
   );
 
-  const pendingFlowAttentions = useMemo(
-    () =>
-      attentions.filter(
-        (item) =>
-          item.status === 'pending' &&
-          ((liveRun?.runId && item.runId === liveRun.runId) || item.details?.flowId === flowId),
-      ),
-    [attentions, liveRun?.runId, flowId],
-  );
+  const pendingFlowAttentions = useMemo(() => {
+    const scopedRunIds = new Set<string>();
+    if (liveRun?.runId) scopedRunIds.add(liveRun.runId);
+    for (const h of history) {
+      if (h.id) scopedRunIds.add(h.id);
+    }
+    return attentions.filter(
+      (item) =>
+        item.status === 'pending' &&
+        (attentionMatchesScopedRuns(item, scopedRunIds, { flowId }) || item.details?.flowId === flowId),
+    );
+  }, [attentions, history, liveRun?.runId, flowId]);
 
   const latestStepResults = useMemo(
     () => resolveLatestFlowStepResults(isLiveActive, liveRun?.stepResults, history),

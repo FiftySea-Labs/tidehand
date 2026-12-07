@@ -1,8 +1,16 @@
+import {
+  attentionMatchesScopedRuns,
+  formatDelegationChainLabel,
+  isDelegatedAttention,
+  resolveAttentionExecutor,
+  type AttentionLineageScope,
+} from '@tidehand/remote-protocol';
 import { createEffect, createMemo, createSignal, Show } from 'solid-js';
 import type { Run } from '../../../shared/host';
 import { createHostAction, createHostQuery, invoke, refreshHostViews, requestId } from '../../app/host';
 import { useRemoteContext } from '../../app/remote-context';
 import type { Bot } from '../../features/bots/live-types';
+import type { Flow } from '../../features/flows/live-types';
 import { isPending } from '../../features/operations/DesktopAttention';
 import type { AttentionItem } from '../../features/operations/live-types';
 import { usePreferences } from '../../i18n/preferences';
@@ -19,6 +27,8 @@ export function InlineAttentionCard(props: {
   sessionRuns?: Run[];
   executorKind?: 'bot' | 'flow';
   bot?: Bot;
+  flow?: Flow;
+  lineageScope?: AttentionLineageScope;
 }) {
   const { t } = usePreferences();
   const remote = useRemoteContext();
@@ -26,9 +36,11 @@ export function InlineAttentionCard(props: {
   const action = createHostAction();
 
   const scopedRuns = () => props.runs ?? props.sessionRuns ?? [];
-  const scopedRunIds = () => new Set(scopedRuns().map((run) => run.id));
+  const scopedRunIds = createMemo(() => new Set(scopedRuns().map((run) => run.id)));
   const pendingItems = createMemo(() =>
-    (items.data() ?? []).filter((item) => isPending(item) && scopedRunIds().has(item.runId)),
+    (items.data() ?? []).filter(
+      (item) => isPending(item) && attentionMatchesScopedRuns(item, scopedRunIds(), props.lineageScope),
+    ),
   );
   const [selectedIndex, setSelectedIndex] = createSignal(0);
   const activeIndex = createMemo(() => {
@@ -78,8 +90,10 @@ export function InlineAttentionCard(props: {
   }
 
   function upgradeToWorkspaceAutoAndAllow(item: AttentionItem) {
+    const targetExec = resolveAttentionExecutor(item);
     const bot = props.bot;
     if (!bot || bot.archived || action.pending()) return;
+    if (targetExec && (targetExec.kind !== 'bot' || targetExec.id !== bot.id)) return;
     void action.execute(
       async () => {
         await invoke('bots.save', {
@@ -103,8 +117,52 @@ export function InlineAttentionCard(props: {
   }
 
   function upgradeToTrustedAndAllow(item: AttentionItem) {
+    if (remote.isRemote() || action.pending()) return;
+    const targetExec = resolveAttentionExecutor(item);
+    if (targetExec?.kind === 'flow') {
+      void action.execute(
+        async () => {
+          const latestFlow = await invoke<Flow>('flows.get', { flowId: targetExec.id });
+          if (!latestFlow || latestFlow.archived) return;
+          await invoke('flows.save', {
+            id: latestFlow.id,
+            expectedVersion: latestFlow.version,
+            name: latestFlow.name,
+            goal: latestFlow.goal,
+            steps: latestFlow.steps,
+            edges: latestFlow.edges,
+            layout: latestFlow.layout,
+            executionMode: latestFlow.executionMode,
+            paused: latestFlow.paused,
+            ...(latestFlow.avatar !== undefined ? { avatar: latestFlow.avatar } : {}),
+            inputFields: latestFlow.inputFields,
+            output: latestFlow.output,
+            completion: latestFlow.completion,
+            permissionPolicy: 'trusted',
+          });
+          // Host auto-settles eligible pending non-high-risk Flow approvals on trusted upgrade;
+          // respond explicitly as a fallback in case the item remained pending.
+          try {
+            await invoke('attention.respond', {
+              attentionId: item.id,
+              expectedVersion: item.version,
+              requestId: requestId(),
+              decision: 'allow',
+              confirmedHighRisk: true,
+            });
+          } catch (err) {
+            const code = (err as { code?: string } | null)?.code;
+            if (code !== 'ATTENTION_INACTIVE') throw err;
+          }
+        },
+        () => refreshHostViews(),
+      );
+      return;
+    }
+
     const bot = props.bot;
-    if (remote.isRemote() || !bot || bot.archived || action.pending()) return;
+    if (!bot || bot.archived) return;
+    if (targetExec && (targetExec.kind !== 'bot' || targetExec.id !== bot.id)) return;
     void action.execute(
       async () => {
         await invoke('bots.save', {
@@ -235,6 +293,12 @@ export function InlineAttentionCard(props: {
             shortcutsActive={true}
             executorKind={props.executorKind}
             bot={props.bot}
+            flow={props.flow}
+            delegatedFromLabel={
+              isDelegatedAttention(current(), scopedRunIds())
+                ? formatDelegationChainLabel(current(), { omitThroughRunIds: scopedRunIds() })
+                : undefined
+            }
             pending={true}
             actionPending={action.pending()}
             error={action.error()}

@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { extractAttentionPresentation, isTerminalRunStatus } from '@tidehand/remote-protocol';
 import { HostError, type Data, type Handlers, type Item, type Run, type Store } from '../../shared/host';
-import { HIGH_RISK_SENSITIVE_REASONS } from '../policy/trusted-policy';
+import { HIGH_RISK_SENSITIVE_REASONS, isUnattendedFailClosedRun } from '../policy/trusted-policy';
+import { resolveAttentionRunLineage } from './attention-lineage';
 import { buildAttentionPresentation, truncateUtf8Safe } from './attention-presenter';
 import { queryAttentionRecords, queryPendingAttentionRecords } from '../storage/indexed-queries';
 
@@ -106,11 +107,11 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
       }
       const record = store.get<AttentionRecord>('attention_requests', input.attentionId);
       if (!record) throw new HostError('NOT_FOUND');
-      if (record.version !== input.expectedVersion) throw new HostError('VERSION_CONFLICT');
       const run = getRun(record.runId);
       if (!run || isTerminalRunStatus(run.status) || record.status !== 'pending' || !answers.has(record.id)) {
         throw new HostError('ATTENTION_INACTIVE');
       }
+      if (record.version !== input.expectedVersion) throw new HostError('VERSION_CONFLICT');
       const ruleId = run.request.origin?.scheduleId;
       const rule = typeof ruleId === 'string' ? store.get('schedules', ruleId) : undefined;
       if (
@@ -227,6 +228,76 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
     },
   };
 
+  function settleExecutorApprovalsOnTrustedUpgrade(kind: 'bot' | 'flow', executorId: string): number {
+    const NON_BYPASSABLE_APPROVAL_TYPES = new Set([
+      'external_write',
+      'browser_handoff',
+      'secret_handoff',
+      'mcp_setup',
+      'model_handoff',
+      'settings_action',
+      'computer_use',
+      'bot_lifecycle',
+      'flow_lifecycle',
+      'flow_approval',
+      'schedule_lifecycle',
+    ]);
+    const NON_BYPASSABLE_REASONS = new Set([
+      ...HIGH_RISK_SENSITIVE_REASONS,
+      'BROWSER_HANDOFF_REQUEST',
+      'BOT_UPDATE_CONFIRMATION',
+      'GROUP_CHAT_MUTATION_APPROVAL',
+    ]);
+    let settled = 0;
+    for (const record of queryPendingAttentionRecords<AttentionRecord>(store)) {
+      if (record.status !== 'pending' || record.kind !== 'approval') continue;
+      if (!answers.has(record.id)) continue;
+      const run = getRun(record.runId);
+      if (!run || run.status !== 'waiting_approval') continue;
+      if (run.request.executor.kind !== kind || run.request.executor.id !== executorId) continue;
+      if (kind === 'bot') {
+        if (run.request.trigger !== 'bot_message') continue;
+      } else if (run.request.trigger !== 'flow_manual' && run.request.trigger !== 'object_call') {
+        continue;
+      }
+      if (isUnattendedFailClosedRun(run)) continue;
+      // Never auto-settle group or non-owner runs.
+      const isGroupChannel = run.request.origin?.kind === 'channel' && run.request.origin?.chatType === 'group';
+      const isNativeGroupChat = run.request.origin?.isGroupChat === true || Boolean(run.request.target.groupChatId);
+      const isNonOwnerChannel = run.request.origin?.kind === 'channel' && run.request.origin?.isOwner !== true;
+      const principalId =
+        typeof run.request.origin?.principalId === 'string' && run.request.origin.principalId.trim()
+          ? run.request.origin.principalId.trim()
+          : 'owner';
+      if (isGroupChannel || isNativeGroupChat || isNonOwnerChannel || principalId !== 'owner') continue;
+      // Preserve all high-risk, destructive, catastrophic, safety-floor, external-write, handoff, and non-bypassable gates.
+      const d = record.details ?? {};
+      if (typeof d.safetyFloorCategory === 'string' && d.safetyFloorCategory.length > 0) continue;
+      if (d.nonBypassableOnTrustedUpgrade === true) continue;
+      if (d.riskLevel === 'high' || d.destructive === true || d.shellCatastrophic === true) continue;
+      if (d.external === true) continue;
+      if (d.approvalRoute === 'owner_dm_only' || d.ownerDmOnly === true || d.requesterOnly === true) continue;
+      const approvalKind =
+        typeof d.type === 'string' ? d.type : typeof d.approvalType === 'string' ? d.approvalType : undefined;
+      const reasonCode =
+        typeof d.reason === 'string' ? d.reason : typeof d.sensitiveReason === 'string' ? d.sensitiveReason : undefined;
+      if (approvalKind && NON_BYPASSABLE_APPROVAL_TYPES.has(approvalKind)) continue;
+      if (reasonCode && NON_BYPASSABLE_REASONS.has(reasonCode)) continue;
+      try {
+        void handlers['attention.respond']({
+          attentionId: record.id,
+          requestId: `trusted-upgrade:${record.id}:${now()}`,
+          expectedVersion: record.version,
+          decision: 'allow',
+        });
+        settled += 1;
+      } catch {
+        // Ignore individual settlement races; remaining approvals stay actionable.
+      }
+    }
+    return settled;
+  }
+
   return {
     handlers,
     get(attentionId: string) {
@@ -247,19 +318,24 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
       const expiresAt =
         typeof scheduleId === 'string' ? Math.min(timestamp + 86_400_000, next) : timestamp + 86_400_000;
       const { __fullRawArguments, ...cleanDetails } = details as Data & { __fullRawArguments?: unknown };
+      const lineageDetails = resolveAttentionRunLineage(store, run, getRun);
+      const mergedDetails: Data = {
+        ...lineageDetails,
+        ...cleanDetails,
+      };
       let fullRaw = typeof __fullRawArguments === 'string' ? __fullRawArguments : undefined;
-      let enrichedDetails: Data = cleanDetails;
-      if (!extractAttentionPresentation(cleanDetails)) {
+      let enrichedDetails: Data = mergedDetails;
+      if (!extractAttentionPresentation(mergedDetails)) {
         const executorItem = store.get<Item & { name?: string }>(
           run.request.executor.kind === 'bot' ? 'bots' : 'flows',
           run.request.executor.id,
         );
-        const built = buildAttentionPresentation(cleanDetails, kind, {
+        const built = buildAttentionPresentation(mergedDetails, kind, {
           executor: run.request.executor,
           executorName: typeof executorItem?.name === 'string' ? executorItem.name : undefined,
         });
         enrichedDetails = {
-          ...cleanDetails,
+          ...mergedDetails,
           presentation: built.presentation,
         };
         if (built.fullRawArguments && built.presentation.technical.truncated) {
@@ -307,76 +383,15 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
       invalidate((record) => record.runId === runId, 'cancelled');
     },
     /**
-     * Auto-settles pending non-high-risk owner 1:1 approvals for a BOT that was
+     * Auto-settles pending non-high-risk owner approvals for a BOT or Flow that was
      * just upgraded to `trusted`, while strictly preserving high-risk, destructive,
-     * handoff, external-write, group, and non-owner gates.
+     * handoff, external-write, group, unattended, and non-owner gates.
      */
     settleBotApprovalsOnTrustedUpgrade(botId: string): number {
-      const NON_BYPASSABLE_APPROVAL_TYPES = new Set([
-        'external_write',
-        'browser_handoff',
-        'secret_handoff',
-        'mcp_setup',
-        'model_handoff',
-        'settings_action',
-        'computer_use',
-        'bot_lifecycle',
-        'flow_lifecycle',
-        'schedule_lifecycle',
-      ]);
-      const NON_BYPASSABLE_REASONS = new Set([
-        ...HIGH_RISK_SENSITIVE_REASONS,
-        'BROWSER_HANDOFF_REQUEST',
-        'BOT_UPDATE_CONFIRMATION',
-        'GROUP_CHAT_MUTATION_APPROVAL',
-      ]);
-      let settled = 0;
-      for (const record of store.list<AttentionRecord>('attention_requests')) {
-        if (record.status !== 'pending' || record.kind !== 'approval') continue;
-        if (!answers.has(record.id)) continue;
-        const run = getRun(record.runId);
-        if (!run || run.status !== 'waiting_approval') continue;
-        if (run.request.executor.kind !== 'bot' || run.request.executor.id !== botId) continue;
-        if (run.request.trigger !== 'bot_message') continue;
-        // Never auto-settle group or non-owner runs.
-        const isGroupChannel = run.request.origin?.kind === 'channel' && run.request.origin?.chatType === 'group';
-        const isNativeGroupChat = run.request.origin?.isGroupChat === true || Boolean(run.request.target.groupChatId);
-        const isNonOwnerChannel = run.request.origin?.kind === 'channel' && run.request.origin?.isOwner !== true;
-        const principalId =
-          typeof run.request.origin?.principalId === 'string' && run.request.origin.principalId.trim()
-            ? run.request.origin.principalId.trim()
-            : 'owner';
-        if (isGroupChannel || isNativeGroupChat || isNonOwnerChannel || principalId !== 'owner') continue;
-        // Preserve all high-risk, destructive, catastrophic, safety-floor, external-write, handoff, and non-bypassable gates.
-        const d = record.details ?? {};
-        if (typeof d.safetyFloorCategory === 'string' && d.safetyFloorCategory.length > 0) continue;
-        if (d.nonBypassableOnTrustedUpgrade === true) continue;
-        if (d.riskLevel === 'high' || d.destructive === true || d.shellCatastrophic === true) continue;
-        if (d.external === true) continue;
-        if (d.approvalRoute === 'owner_dm_only' || d.ownerDmOnly === true || d.requesterOnly === true) continue;
-        const approvalKind =
-          typeof d.type === 'string' ? d.type : typeof d.approvalType === 'string' ? d.approvalType : undefined;
-        const reasonCode =
-          typeof d.reason === 'string'
-            ? d.reason
-            : typeof d.sensitiveReason === 'string'
-              ? d.sensitiveReason
-              : undefined;
-        if (approvalKind && NON_BYPASSABLE_APPROVAL_TYPES.has(approvalKind)) continue;
-        if (reasonCode && NON_BYPASSABLE_REASONS.has(reasonCode)) continue;
-        try {
-          void handlers['attention.respond']({
-            attentionId: record.id,
-            requestId: `trusted-upgrade:${record.id}:${now()}`,
-            expectedVersion: record.version,
-            decision: 'allow',
-          });
-          settled += 1;
-        } catch {
-          // Ignore individual settlement races; remaining approvals stay actionable.
-        }
-      }
-      return settled;
+      return settleExecutorApprovalsOnTrustedUpgrade('bot', botId);
+    },
+    settleFlowApprovalsOnTrustedUpgrade(flowId: string): number {
+      return settleExecutorApprovalsOnTrustedUpgrade('flow', flowId);
     },
     invalidateSchedule(scheduleId: string, exemptRunId?: string) {
       invalidate(

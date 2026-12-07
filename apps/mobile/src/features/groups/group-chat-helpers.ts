@@ -1,4 +1,5 @@
 import type { MentionCandidate } from '@tidehand/composer-kit';
+import { attentionMatchesScopedRuns } from '@tidehand/remote-protocol';
 import type { MobileAttentionItem } from '../attention/attentionStore';
 import type { MobileBotSummary } from '../bots/botChatStore';
 import type { MobileGroupMessage, MobileGroupSession } from './groupChatStore';
@@ -44,6 +45,7 @@ export function selectNextGroupSessionAfterDelete(
 export function filterInlineGroupAttentions(params: {
   attentions: readonly MobileAttentionItem[];
   groupChatId: string;
+  groupSessionId?: string;
   liveRunIds: readonly string[];
   messages: readonly Pick<MobileGroupMessage, 'runId'>[];
 }): MobileAttentionItem[] {
@@ -51,8 +53,22 @@ export function filterInlineGroupAttentions(params: {
   for (const msg of params.messages) {
     if (msg.runId) runIdSet.add(msg.runId);
   }
-  return params.attentions.filter(
-    (item) =>
-      item.status === 'pending' && (runIdSet.has(item.runId) || item.details?.groupChatId === params.groupChatId),
-  );
+  return params.attentions.filter((item) => {
+    if (item.status !== 'pending') return false;
+    if (
+      attentionMatchesScopedRuns(item, runIdSet, {
+        groupChatId: params.groupChatId,
+        groupSessionId: params.groupSessionId,
+      })
+    ) {
+      return true;
+    }
+    if (item.details?.groupChatId !== params.groupChatId) return false;
+    if (!params.groupSessionId) return true;
+    const itemGroupSessionId =
+      typeof item.details?.groupSessionId === 'string' && item.details.groupSessionId.trim()
+        ? item.details.groupSessionId.trim()
+        : undefined;
+    return !itemGroupSessionId || itemGroupSessionId === params.groupSessionId;
+  });
 }

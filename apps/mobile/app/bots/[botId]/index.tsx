@@ -28,6 +28,7 @@ import type { BotChatComposerQuote } from '../../../src/components/bot-chat/BotC
 import { BotChatScreenModals } from '../../../src/components/bot-chat/BotChatScreenModals';
 import { ChatNavigationSheet } from '../../../src/components/ChatNavigationSheet';
 import { ConnectionDot } from '../../../src/components/ConnectionDot';
+import { filterInlineBotAttentions } from '../../../src/features/attention/lineageHelpers';
 import { createInitialBottomScrollTracker } from '../../../src/features/bots/initialScrollBottom';
 import { useMobileChatNavigation } from '../../../src/features/bots/useMobileChatNavigation';
 import { MobileChatNavPill } from '../../../src/components/MobileChatNavPill';
@@ -467,16 +468,10 @@ export default function BotChatScreen() {
     (draft.trim().length > 0 || readyAttachmentIds.length > 0 || composerKit.trayContextRefs.length > 0) &&
     !hasUploadingAttachment;
 
-  const inlineAttentions = useMemo(() => {
-    const knownRunIds = new Set<string>();
-    if (activeStreamRunId) knownRunIds.add(activeStreamRunId);
-    for (const msg of messages) {
-      if (msg.runId) knownRunIds.add(msg.runId);
-    }
-    return attentions.filter(
-      (item) => item.status === 'pending' && (knownRunIds.has(item.runId) || item.details?.botId === botId),
-    );
-  }, [activeStreamRunId, attentions, botId, messages]);
+  const inlineAttentions = useMemo(
+    () => filterInlineBotAttentions({ attentions, botId, sessionId, activeStreamRunId, messages }),
+    [activeStreamRunId, attentions, botId, messages, sessionId],
+  );
 
   const resolvedModelSelection = useMemo(
     () =>

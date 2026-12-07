@@ -18,7 +18,7 @@ import {
   type createControlledBrowser,
 } from '../../integrations/browser';
 import { COMPUTER_USE_GRANT_NAME, isComputerToolName, type createComputerUse } from '../../integrations/computer-use';
-import { isDestructiveMcpTool, isReadOnlySafeMcpTool } from '../../policy/tool-risk';
+import { isDestructiveMcpTool, isIrreversibleMcpTool, isReadOnlySafeMcpTool } from '../../policy/tool-risk';
 import { isRunSessionHistoryAllowed, type PrincipalAclPolicy } from '../../remote/acl';
 import { hasExplicitMcpGrant } from './grant-handlers';
 import {
@@ -479,6 +479,7 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
         const mode = item.server.progressiveDiscovery ?? 'auto';
         const shouldDefer = mode === 'always' || (mode !== 'never' && autoDeferMcp);
         const destructive = isDestructiveMcpTool(item.tool.name, item.tool.annotations);
+        const irreversible = isIrreversibleMcpTool(item.tool.name, item.tool.annotations);
         if (shouldDefer) {
           const mcpSpec: BuiltinToolSpec = {
             name: item.tool.qualifiedName,
@@ -493,7 +494,7 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
               destructiveHint: destructive,
               openWorldHint: true,
             },
-            approvalTier: destructive ? 'L3_destructive' : 'L2_confirm',
+            approvalTier: irreversible ? 'L3_destructive' : 'L2_confirm',
             exposure: 'deferred',
             spillEligible: true,
           };

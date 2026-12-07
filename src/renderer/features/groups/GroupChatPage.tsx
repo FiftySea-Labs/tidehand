@@ -739,7 +739,12 @@ export function GroupChatPage(props: {
           </For>
 
           {/* Inline F10 approval & input cards scoped to this group session's active runs */}
-          <InlineAttentionCard runs={sessionRuns()} sessionRuns={sessionRuns()} executorKind="bot" />
+          <InlineAttentionCard
+            runs={sessionRuns()}
+            sessionRuns={sessionRuns()}
+            executorKind="bot"
+            lineageScope={{ groupChatId: props.groupChat.id, groupSessionId: selectedSessionId() }}
+          />
         </Show>
       </div>
     </WorkspaceLayout>

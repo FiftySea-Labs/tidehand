@@ -44,10 +44,11 @@ export const GroupLiveStreamFooter = React.memo(function GroupLiveStreamFooter(p
       filterInlineGroupAttentions({
         attentions,
         groupChatId: props.groupChatId,
+        groupSessionId: props.sessionId,
         liveRunIds: liveMemberRuns.map((r) => r.stream.runId),
         messages: props.messages,
       }),
-    [attentions, props.groupChatId, liveMemberRuns, props.messages],
+    [attentions, props.groupChatId, props.sessionId, liveMemberRuns, props.messages],
   );
 
   const attentionCount = inlineAttentions.length;

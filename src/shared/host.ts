@@ -553,6 +553,7 @@ export interface Runs {
   wait(runId: string, signal?: AbortSignal): Promise<Run>;
   cancel(runId: string): Run;
   settleBotApprovalsOnTrustedUpgrade?(botId: string): number;
+  settleFlowApprovalsOnTrustedUpgrade?(flowId: string): number;
 }
 
 export type PromptPart =

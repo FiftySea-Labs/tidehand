@@ -37,7 +37,7 @@ import { SECRET_CREDENTIAL_RE } from '../policy/redact';
 import { consumeRunDeliverableAttachments } from './attach-file-tool';
 import { consumeRunGuardrailNotices } from '../policy/run-guardrails';
 import { allocateFlowRunOutputDir, cleanupFlowRunOutputDir, collectFallbackFlowRunOutputs } from './flow-run-sandbox';
-import { digest, id, object, optionalText, read, requestId, selection, terminal, text, version } from './common';
+import { digest, object, optionalText, read, requestId, selection, terminal, text, version } from './common';
 import { readWorkspaceInstructions } from './context';
 import { resolveFlowInputAttachments } from './flow-dag-attachments';
 import { evaluatePreRunGuard, recordGuardBaseline } from './flow-guard';
@@ -61,6 +61,7 @@ import {
   validateFlowDefinition,
 } from './flows/schema';
 import { markFlowEarlyExit, recordFlowStep } from './flows/step-outcome';
+import { persistFlowSave } from './flows/persistence';
 import {
   NO_UPDATE_MARKER,
   type FieldType,
@@ -122,40 +123,14 @@ export function createFlows(
     return flow;
   }
   function save(input: Data, origin?: Data) {
-    return store.transaction(() => {
-      const source = input.definition === undefined ? input : object(input.definition, 'definition');
-      const existingId = optionalText(input.id ?? input.flowId, 'flowId', 200);
-      const previous = existingId ? get(existingId) : undefined;
-      if (previous) version(previous, input.expectedVersion);
-      const now = Date.now();
-      const validated = validateFlowDefinition(source, { previous, fallbackSource: input, dataRoot });
-      const explicitGroupId = Object.hasOwn(input, 'groupId')
-        ? optionalText(input.groupId, 'groupId', 200)
-        : previous?.groupId;
-      const flow: Flow = {
-        id: previous?.id ?? id(),
-        version: (previous?.version ?? 0) + 1,
-        ...validated,
-        ...(explicitGroupId ? { groupId: explicitGroupId } : {}),
-        archived: previous?.archived ?? false,
-        createdAt: previous?.createdAt ?? now,
-        updatedAt: now,
-        origin:
-          origin?.kind === 'flow_retrospective_apply' || origin?.kind === 'flow_rollback'
-            ? origin
-            : (previous?.origin ?? origin),
-        skillRefs: previous?.skillRefs,
-      };
-      store.put<FlowVersion>('flow_definition_versions', {
-        id: flow.id + ':' + flow.version,
-        flowId: flow.id,
-        definition: flow,
-      });
-      const saved = store.put<Flow>('flows', flow);
-      if (previous) {
-        extras?.onVersionChanged?.(saved.id, saved.version, { archived: saved.archived });
-      }
-      return saved;
+    return persistFlowSave({
+      store,
+      runs,
+      getFlow: get,
+      dataRoot,
+      onVersionChanged: extras?.onVersionChanged,
+      input,
+      origin,
     });
   }
   function rollbackVersion(input: {

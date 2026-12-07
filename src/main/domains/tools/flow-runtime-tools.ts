@@ -348,6 +348,7 @@ export async function executeFlowRequestApproval(execution: Execution, input: Da
     stepId: step.id,
     prompt: parsed.prompt,
     question: parsed.prompt,
+    nonBypassableOnTrustedUpgrade: true,
     ...(parsed.details ? { message: parsed.details, details: parsed.details } : {}),
   });
   const approved = response.decision === 'allow';

@@ -2,6 +2,7 @@ import {
   buildFallbackAttentionPresentation,
   extractAttentionPresentation,
   formatBytesCompact,
+  resolveAttentionExecutor,
   resolveLocalizedText,
   sensitiveBadgeKey,
   type AttentionFullPayloadResponse,
@@ -14,6 +15,7 @@ import { createKeyedEffect } from '../../ui/reactivity';
 import { invoke } from '../../app/host';
 import { href } from '../../app/navigation';
 import type { Bot } from '../../features/bots/live-types';
+import type { Flow } from '../../features/flows/live-types';
 import type { AttentionItem } from '../../features/operations/live-types';
 import { usePreferences } from '../../i18n/preferences';
 import { Action, Field, Modal } from '../../ui/components';
@@ -70,6 +72,8 @@ export function AttentionCardView(props: {
   shortcutsActive?: boolean;
   executorKind?: 'bot' | 'flow';
   bot?: Bot;
+  flow?: Flow;
+  delegatedFromLabel?: string;
   pending: boolean;
   actionPending?: boolean;
   error?: unknown;
@@ -143,6 +147,28 @@ export function AttentionCardView(props: {
   const browserProfileKey = () =>
     typeof props.item.details.profileKey === 'string' ? props.item.details.profileKey : 'default';
 
+  const itemExecutor = createMemo(() => resolveAttentionExecutor(props.item));
+  const matchesProvidedBot = () => {
+    if (!props.bot || props.bot.archived) return false;
+    const exec = itemExecutor();
+    return !exec || (exec.kind === 'bot' && exec.id === props.bot.id);
+  };
+  const isFlowTrustedTarget = () => {
+    const exec = itemExecutor();
+    if (!exec || exec.kind !== 'flow') return false;
+    if (props.flow && props.flow.id === exec.id) {
+      if (props.flow.archived) return false;
+      return (props.flow.permissionPolicy ?? 'workspace_auto') !== 'trusted';
+    }
+    return (exec.permissionPolicy ?? 'workspace_auto') !== 'trusted';
+  };
+  const flowTargetName = () => {
+    const exec = itemExecutor();
+    if (props.flow && exec?.kind === 'flow' && props.flow.id === exec.id) return props.flow.name;
+    const fromDetails = typeof props.item.details.flowName === 'string' ? props.item.details.flowName.trim() : '';
+    return fromDetails || presentation().actorLabel || exec?.id || 'Flow';
+  };
+
   const canUpgradeWorkspaceAuto = () =>
     Boolean(
       props.onUpgradeWorkspaceAuto &&
@@ -150,9 +176,8 @@ export function AttentionCardView(props: {
         !isBrowserHandoff() &&
         !isHighRisk() &&
         presentation().category !== 'model_handoff' &&
-        props.bot &&
-        !props.bot.archived &&
-        (props.bot.permissionPolicy ?? 'workspace_auto') === 'ask',
+        matchesProvidedBot() &&
+        (props.bot?.permissionPolicy ?? 'workspace_auto') === 'ask',
     );
 
   const NON_UPGRADEABLE_TYPES = new Set([
@@ -163,6 +188,10 @@ export function AttentionCardView(props: {
     'model_handoff',
     'settings_action',
     'computer_use',
+    'bot_lifecycle',
+    'flow_lifecycle',
+    'flow_approval',
+    'schedule_lifecycle',
   ]);
   const NON_UPGRADEABLE_REASONS = new Set([
     'EXTERNAL_FILE_WRITE_REVIEW',
@@ -183,24 +212,27 @@ export function AttentionCardView(props: {
       typeof d.type === 'string' ? d.type : typeof d.approvalType === 'string' ? d.approvalType : undefined;
     const reasonCode =
       typeof d.reason === 'string' ? d.reason : typeof d.sensitiveReason === 'string' ? d.sensitiveReason : undefined;
+    const eligibleBotTarget = matchesProvidedBot() && (props.bot?.permissionPolicy ?? 'workspace_auto') !== 'trusted';
+    const eligibleTarget = eligibleBotTarget || isFlowTrustedTarget();
     return Boolean(
       props.onUpgradeTrusted &&
         isApproval() &&
         !isBrowserHandoff() &&
         !isHighRisk() &&
         presentation().category !== 'model_handoff' &&
+        !(typeof d.safetyFloorCategory === 'string' && d.safetyFloorCategory.length > 0) &&
+        d.nonBypassableOnTrustedUpgrade !== true &&
         d.destructive !== true &&
         d.shellCatastrophic !== true &&
         d.external !== true &&
         !d.groupChatId &&
+        !d.rootGroupChatId &&
         d.approvalRoute !== 'owner_dm_only' &&
         d.ownerDmOnly !== true &&
         d.requesterOnly !== true &&
         !(approvalKind && NON_UPGRADEABLE_TYPES.has(approvalKind)) &&
         !(reasonCode && NON_UPGRADEABLE_REASONS.has(reasonCode)) &&
-        props.bot &&
-        !props.bot.archived &&
-        (props.bot.permissionPolicy ?? 'workspace_auto') !== 'trusted',
+        eligibleTarget,
     );
   };
 
@@ -341,8 +373,19 @@ export function AttentionCardView(props: {
           </span>
           <div class="sem-attention-heading">
             <strong class="sem-attention-title-text">{trLoc(presentation().intentTitle)}</strong>
-            <Show when={presentation().actorLabel}>
-              {(actor) => <span class="sem-attention-actor">{actor()}</span>}
+            <Show
+              when={props.delegatedFromLabel}
+              fallback={
+                <Show when={presentation().actorLabel}>
+                  {(actor) => <span class="sem-attention-actor">{actor()}</span>}
+                </Show>
+              }
+            >
+              {(chain) => (
+                <span class="sem-attention-actor">
+                  {translateAny('attention.ui.delegatedFrom', { chain: chain() })}
+                </span>
+              )}
             </Show>
           </div>
         </div>
@@ -783,7 +826,9 @@ export function AttentionCardView(props: {
                 disabled={props.actionPending || isTruncatedLocked()}
                 onClick={() => setConfirmTrustedOpen(true)}
               >
-                {translateAny('attention.ui.switchTrusted')}
+                {isFlowTrustedTarget()
+                  ? translateAny('attention.ui.switchFlowTrusted')
+                  : translateAny('attention.ui.switchTrusted')}
               </button>
             </Show>
           </div>
@@ -838,11 +883,19 @@ export function AttentionCardView(props: {
       </Show>
       <Show when={confirmTrustedOpen()}>
         <Modal
-          title={translateAny('attention.ui.switchTrustedConfirmTitle')}
+          title={
+            isFlowTrustedTarget()
+              ? translateAny('attention.ui.switchFlowTrustedConfirmTitle')
+              : translateAny('attention.ui.switchTrustedConfirmTitle')
+          }
           onClose={() => setConfirmTrustedOpen(false)}
         >
           <div class="live-stack">
-            <p>{translateAny('attention.ui.switchTrustedConfirmBody')}</p>
+            <p>
+              {isFlowTrustedTarget()
+                ? translateAny('attention.ui.switchFlowTrustedConfirmBody', { name: flowTargetName() })
+                : translateAny('attention.ui.switchTrustedConfirmBody')}
+            </p>
             <div class="dialog-footer-actions">
               <Action onClick={() => setConfirmTrustedOpen(false)}>{t('desktop.base.cancel')}</Action>
               <Action
@@ -853,7 +906,9 @@ export function AttentionCardView(props: {
                   props.onUpgradeTrusted?.(props.item);
                 }}
               >
-                {translateAny('attention.ui.switchTrustedConfirmAction')}
+                {isFlowTrustedTarget()
+                  ? translateAny('attention.ui.switchFlowTrustedConfirmAction')
+                  : translateAny('attention.ui.switchTrustedConfirmAction')}
               </Action>
             </div>
           </div>

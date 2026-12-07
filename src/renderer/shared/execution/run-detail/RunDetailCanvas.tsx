@@ -632,7 +632,12 @@ export function RunDetailCanvas(props: {
         <ErrorNotice error={action.error()} />
 
         {/* State-adaptive top slot: Inline Attention Card (in-place approval/input) */}
-        <InlineAttentionCard runs={[props.run]} executorKind={props.run.request.executor.kind} bot={props.bot} />
+        <InlineAttentionCard
+          runs={[props.run]}
+          executorKind={props.run.request.executor.kind}
+          bot={props.bot}
+          flow={props.flow}
+        />
 
         {/* Verification warning */}
         <Show when={props.run.needsVerification}>

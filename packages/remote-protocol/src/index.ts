@@ -2,6 +2,7 @@ export * from './types';
 export * from './a2ui';
 export * from './artifact-sandbox';
 export * from './attention-presentation';
+export * from './attention-lineage';
 export * from './inbox';
 export * from './version';
 export * from './messages';

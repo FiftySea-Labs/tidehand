@@ -1,5 +1,5 @@
 import { resolveBotAvatar, resolveEntityAvatarState, type EntityAvatarConfig } from '@tidehand/avatar-kit';
-import { deriveTurnNavEntries, type StructuredContextRef } from '@tidehand/composer-kit';
+import { type StructuredContextRef } from '@tidehand/composer-kit';
 import { createEffect, createMemo, createSignal, onCleanup, Show } from 'solid-js';
 import { createKeyedEffect } from '../../ui/reactivity';
 import type { ControlActionRecord, Run } from '../../../shared/host';
@@ -39,6 +39,13 @@ import type { BotInspectorSubpage } from './BotInspector';
 import { consumeInspectorSectionFromHash, highlightInspectorTarget } from '../../shared/inspector/inspector-anchor';
 import type { BotGroup } from '../groups/live-types';
 import { InlineAttentionCard } from '../../shared/execution/InlineAttentionCard';
+import type { AttentionItem } from '../operations/live-types';
+import {
+  deriveBotTranscriptNavTurns,
+  groupControlActionsByRunId,
+  hasScopedPendingAttention,
+  resolveSessionDisplayActiveRun,
+} from './page/session-attention-state';
 import { isUserQueuedMessageRun } from './queued-run-utils';
 import { fileToBase64 } from './file-helpers';
 import { BotDelegationsStrip } from './page/BotDelegationsStrip';
@@ -259,8 +266,12 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
     },
   );
 
+  const liveAttentions = createHostQuery<AttentionItem[]>('attention.list', () => ({}), true);
   const botLiveState = createMemo(() => {
     const list = runs.data() ?? [];
+    if (!props.bot.archived && hasScopedPendingAttention(liveAttentions.data(), list, { botId: props.bot.id })) {
+      return 'waiting' as const;
+    }
     return resolveEntityAvatarState({
       runs: list.map((run) => runToAvatarSnapshot(run, { selected: true })),
       archived: props.bot.archived,
@@ -273,20 +284,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
     return [...new Map(all.map((message) => [message.id, message])).values()].sort((a, b) => a.seq - b.seq);
   });
 
-  const navTurns = createMemo(() =>
-    deriveTurnNavEntries(
-      transcript().map((message) => ({
-        id: message.id,
-        role: message.role,
-        text: message.text,
-        kind: message.kind,
-        createdAt: message.createdAt,
-        steered: message.steered,
-        attachmentNames: message.attachments?.map((att) => att.name),
-        attachmentCount: message.attachments?.length ?? 0,
-      })),
-    ),
-  );
+  const navTurns = createMemo(() => deriveBotTranscriptNavTurns(transcript()));
   const navGuide = createConversationNavGuide({
     sessionKey: () => (selected() ? `${props.bot.id}:${selected()}` : undefined),
     turns: navTurns,
@@ -325,18 +323,16 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
 
   const runsById = createMemo(() => new Map(sessionRuns().map((r) => [r.id, r])));
   const changeSetsByRunId = createMemo(() => new Map((turnChanges.data() ?? []).map((cs) => [cs.runId, cs])));
-  const controlActionsByRunId = createMemo(() => {
-    const grouped = new Map<string, ControlActionRecord[]>();
-    for (const item of controlActions.data() ?? []) {
-      const list = grouped.get(item.runId) ?? [];
-      list.push(item);
-      grouped.set(item.runId, list);
-    }
-    return grouped;
-  });
+  const controlActionsByRunId = createMemo(() => groupControlActionsByRunId(controlActions.data()));
   const activeRun = () =>
     sessionRuns().find((r) => activeRunStatuses.has(r.status) && r.status !== 'queued') ??
     sessionRuns().find((r) => activeRunStatuses.has(r.status));
+  const displayActiveRun = createMemo(() =>
+    resolveSessionDisplayActiveRun(activeRun(), sessionRuns(), liveAttentions.data(), {
+      botId: props.bot.id,
+      sessionId: selected(),
+    }),
+  );
   const queuedRuns = () => {
     const current = activeRun();
     return sessionRuns()
@@ -991,7 +987,11 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
           </div>
         )}
       </Show>
-      <InlineAttentionCard sessionRuns={sessionRuns()} bot={props.bot} />
+      <InlineAttentionCard
+        sessionRuns={sessionRuns()}
+        bot={props.bot}
+        lineageScope={{ botId: props.bot.id, sessionId: selected() }}
+      />
       <BotDelegationsStrip
         tasks={activeDelegations.data() ?? []}
         open={delegationsOpen()}
@@ -1105,7 +1105,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         lastAssistantMessageId={lastAssistantMessageId()}
         inProgress={inProgress()}
         interim={interim()}
-        activeRun={activeRun()}
+        activeRun={displayActiveRun()}
         latestRun={latestRun()}
         dismissedFailedRunId={dismissedFailedRunId()}
         botLiveState={botLiveState()}

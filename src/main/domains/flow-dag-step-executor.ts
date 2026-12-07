@@ -422,6 +422,7 @@ export async function executeStepNode(params: {
       stepId: step.id,
       prompt: renderedPrompt.text,
       question: renderedPrompt.text,
+      nonBypassableOnTrustedUpgrade: true,
       ...(upstreamText ? { message: upstreamText.slice(0, 600) } : {}),
     });
     if (execution.signal.aborted) {

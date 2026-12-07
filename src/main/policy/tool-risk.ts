@@ -12,8 +12,31 @@ function normalizeIdentifierWords(name: string): string {
   return name.replace(/([a-z0-9])([A-Z])/g, '$1_$2');
 }
 
+export type McpDestructiveClass = 'none' | 'mutating_hint' | 'irreversible';
+
+/**
+ * Classifies MCP tool destructiveness into three tiers:
+ * - `irreversible`: tool name contains an explicit delete/purge/drop/erase verb.
+ *   Always enforced by the `destructive_mcp` safety floor even under `trusted` mode.
+ * - `mutating_hint`: tool declares `annotations.destructiveHint === true` without an
+ *   irreversible verb (common for routine SaaS update tools because the MCP spec
+ *   defaults `destructiveHint` to `true` for non-read-only tools). Confirmed and
+ *   session/rule-rememberable under `ask`/`workspace_auto`; allowed under owner
+ *   `trusted` mode when no definition drift / risk escalation is active.
+ * - `none`: neither an irreversible verb nor `destructiveHint: true`.
+ */
+export function classifyMcpDestructiveness(toolName: string, annotations?: ToolAnnotations): McpDestructiveClass {
+  if (destructiveToolPattern.test(normalizeIdentifierWords(toolName))) return 'irreversible';
+  if (annotations?.destructiveHint === true) return 'mutating_hint';
+  return 'none';
+}
+
+export function isIrreversibleMcpTool(toolName: string, annotations?: ToolAnnotations): boolean {
+  return classifyMcpDestructiveness(toolName, annotations) === 'irreversible';
+}
+
 export function isDestructiveMcpTool(toolName: string, annotations?: ToolAnnotations): boolean {
-  return annotations?.destructiveHint === true || destructiveToolPattern.test(normalizeIdentifierWords(toolName));
+  return classifyMcpDestructiveness(toolName, annotations) !== 'none';
 }
 
 /**
