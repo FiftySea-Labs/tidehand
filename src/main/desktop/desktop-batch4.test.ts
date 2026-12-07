@@ -271,7 +271,8 @@ describe('Desktop Batch 4 — Track 2: Cross-connection role routing & local mod
       fetchImpl: mockFetch,
       existingConnections: existing,
     });
-    assert.equal(servers.length, 2);
+    assert.equal(servers.length, 3);
+    assert.equal(servers.find((s) => s.id === 'magpie')?.reachable, false);
 
     const ollama = servers.find((s) => s.id === 'ollama')!;
     assert.equal(ollama.reachable, true);
