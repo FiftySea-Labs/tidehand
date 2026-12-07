@@ -601,4 +601,16 @@ test('Sensitive path guards cover .config/gh, .config/gcloud, and .azure credent
   assert.equal(SENSITIVE_SHELL_RE.test('cat ~/.config/gh/hosts.yml'), true);
   assert.equal(SENSITIVE_SHELL_RE.test('ls ~/.config/gcloud'), true);
   assert.equal(SENSITIVE_SHELL_RE.test('cat ~/.azure/azureProfile.json'), true);
+
+  // Remote projector strips both botCursors and botCompactions on group session payloads.
+  const projectedSessions = projectRemoteResult('groupChats.sessions.list', [
+    {
+      id: 'gs-1',
+      title: 'Team',
+      botCursors: { 'bot-1': { lastDeliveredSeq: 5 } },
+      botCompactions: { 'bot-1': { coveredUntilSeq: 4, summary: 'internal' } },
+    },
+  ]) as Array<Record<string, unknown>>;
+  assert.equal('botCursors' in projectedSessions[0]!, false);
+  assert.equal('botCompactions' in projectedSessions[0]!, false);
 });

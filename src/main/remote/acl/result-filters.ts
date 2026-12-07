@@ -306,7 +306,7 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
           return canAccessGroupSession(policy, groupMode, sess);
         })
         .map((item) => {
-          const { botCursors: _omit, ...rest } = item as Record<string, unknown>;
+          const { botCursors: _omit, botCompactions: _omitCompactions, ...rest } = item as Record<string, unknown>;
           return rest;
         });
     },

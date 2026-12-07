@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { statSync } from 'node:fs';
 import {
   HostError,
   type Data,
@@ -528,17 +529,26 @@ export async function dispatch(
         toolName?: string;
         resourcePath?: string;
         access?: string;
+        ruleId?: string;
+        purpose?: string;
         revoked?: boolean;
         expiresAt?: number;
       }
     >(STORE_TABLES.grants)) {
       if (grant.revoked === true) continue;
       if (typeof grant.expiresAt === 'number' && grant.expiresAt <= nowGrantMs) continue;
+      if (grant.ruleId || grant.purpose) continue;
       if (grant.executor?.kind !== run.request.executor.kind || grant.executor?.id !== run.request.executor.id) {
         continue;
       }
       const dir = typeof grant.resourcePath === 'string' ? grant.resourcePath.trim() : '';
       if (!dir) continue;
+      try {
+        if (!statSync(dir).isDirectory()) continue;
+      } catch {
+        // Skip inaccessible or non-directory grant targets when projecting Codex dir permissions.
+        continue;
+      }
       if (grant.toolName === 'write_file' && grant.access === 'write') {
         grantedWritableDirs.push(dir);
       } else if (grant.toolName === 'read_file' || grant.access === 'read') {

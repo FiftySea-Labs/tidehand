@@ -49,16 +49,14 @@ test('selectTokenEndpointAuthMethod and buildTokenRequest support none, client_s
   assert.equal(selectTokenEndpointAuthMethod(['client_secret_basic']), 'client_secret_basic');
   assert.equal(selectTokenEndpointAuthMethod(['private_key_jwt']), 'none');
 
-  // client_secret_basic sends RFC 6749 URL-encoded Basic Auth header and omits client_secret from body.
+  // client_secret_basic sends strict RFC 6749 §2.3.1 application/x-www-form-urlencoded Basic Auth header
+  // (spaces as '+', !()*' percent-encoded) and omits client_secret from body.
   const basicReq = buildTokenRequest('client_secret_basic', {
-    clientId: 'client:id+1',
-    clientSecret: 'sec/ret=2',
+    clientId: "client id!(1)*'",
+    clientSecret: 'sec/ret+2=3',
     formFields: { grant_type: 'authorization_code', code: 'abc' },
   });
-  const expectedBasic = Buffer.from(
-    `${encodeURIComponent('client:id+1')}:${encodeURIComponent('sec/ret=2')}`,
-    'utf8',
-  ).toString('base64');
+  const expectedBasic = Buffer.from('client+id%21%281%29%2A%27:sec%2Fret%2B2%3D3', 'utf8').toString('base64');
   assert.equal(basicReq.headers.Authorization, `Basic ${expectedBasic}`);
   const basicForm = new URLSearchParams(basicReq.body);
   assert.equal(basicForm.get('grant_type'), 'authorization_code');
@@ -220,20 +218,96 @@ test('McpOAuthManager negotiates client_secret_basic, reuses DCR client across f
   }
 });
 
-test('MCP_AUTH_REQUIRED/EXPIRED flows into run.result, Unified Inbox Your call, and Sealed Mobile Push, and auto-clears on signed_in', async () => {
+test('McpOAuthManager reuses cached DCR client when AS overrides requested none to client_secret_post', async () => {
+  let registerCount = 0;
+  const asServer = createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const origin = `http://127.0.0.1:${(asServer.address() as { port: number }).port}`;
+    if (req.method === 'GET' && url.pathname === '/.well-known/oauth-authorization-server') {
+      res.writeHead(200, { 'content-type': 'application/json' }).end(
+        JSON.stringify({
+          issuer: origin,
+          authorization_endpoint: `${origin}/authorize`,
+          token_endpoint: `${origin}/token`,
+          registration_endpoint: `${origin}/register`,
+          code_challenge_methods_supported: ['S256'],
+          token_endpoint_auth_methods_supported: ['none', 'client_secret_post'],
+        }),
+      );
+      return;
+    }
+    if (req.method === 'POST' && url.pathname === '/register') {
+      registerCount++;
+      res.writeHead(200, { 'content-type': 'application/json' }).end(
+        JSON.stringify({
+          client_id: `override-client-${registerCount}`,
+          client_secret: `override-secret-${registerCount}`,
+          token_endpoint_auth_method: 'client_secret_post',
+        }),
+      );
+      return;
+    }
+    res.writeHead(404).end();
+  });
+
+  await new Promise<void>((resolve) => asServer.listen(0, '127.0.0.1', () => resolve()));
+  const port = (asServer.address() as { port: number }).port;
+  const secrets = createMemorySecrets();
+  const oauth1 = new McpOAuthManager(secrets, undefined, undefined, 0);
+
+  try {
+    const flow1 = await oauth1.startFlow({
+      serverId: 'srv-override',
+      url: `http://127.0.0.1:${port}/mcp`,
+      oauthRef: 'oauth-grant:srv-override',
+    });
+    const callbackPort = Number(new URL(flow1.redirectUri).port);
+    oauth1.cancelFlow('srv-override');
+    assert.equal(registerCount, 1);
+
+    const oauth2 = new McpOAuthManager(secrets, undefined, undefined, callbackPort);
+    try {
+      const flow2 = await oauth2.startFlow({
+        serverId: 'srv-override',
+        url: `http://127.0.0.1:${port}/mcp`,
+        oauthRef: 'oauth-grant:srv-override',
+      });
+      assert.equal(
+        registerCount,
+        1,
+        'server-overridden client_secret_post with matching requestedAuthMethod must hit DCR cache',
+      );
+      assert.equal(new URL(flow2.authorizeUrl).searchParams.get('client_id'), 'override-client-1');
+    } finally {
+      oauth2.close();
+    }
+  } finally {
+    oauth1.close();
+    await new Promise<void>((resolve) => asServer.close(() => resolve()));
+  }
+});
+
+test('MCP_AUTH_REQUIRED/EXPIRED flows into run.result, Unified Inbox Your call, and Sealed Mobile Push, and never resurrects ghost alerts', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-mcp-auth-inbox-'));
   const store = openWorkspace(join(dir, 'tidehand.db'));
   const secrets = createMemorySecrets();
+  const mockMcpServer = createServer((_req, res) => {
+    res.writeHead(401, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'unauthorized' }));
+  });
+  await new Promise<void>((resolve) => mockMcpServer.listen(0, '127.0.0.1', () => resolve()));
+  const mcpPort = (mockMcpServer.address() as { port: number }).port;
+  const mcpEndpointUrl = `http://127.0.0.1:${mcpPort}/mcp`;
 
   try {
     store.put(STORE_TABLES.bots, { id: 'bot-1', version: 1, name: 'Ops Bot', archived: false });
     const mcp = createMcp(store, secrets);
 
-    // Register an enabled HTTP OAuth MCP server without signed-in tokens so invoke throws MCP_AUTH_REQUIRED.
+    // Register an enabled loopback HTTP OAuth MCP server without signed-in tokens so invoke throws MCP_AUTH_REQUIRED
+    // with zero external DNS dependency in offline CI environments.
     const created = (await mcp.handlers['tools.save']!({
       name: 'Linear Workspace',
       transport: 'http',
-      url: 'https://mcp.example.com/sse',
+      url: mcpEndpointUrl,
       authKind: 'oauth',
       enabled: true,
     })) as { id: string; version: number };
@@ -427,9 +501,72 @@ test('MCP_AUTH_REQUIRED/EXPIRED flows into run.result, Unified Inbox Your call, 
       false,
       'mcp_auth_required inbox alert must clear automatically when oauthStatus === signed_in',
     );
+
+    // 6. Explicit oauthSignOut must NOT resurrect the stale historical Run alert as a ghost item.
+    const signedInRow = store.get<Item>(STORE_TABLES.mcp_servers, created.id)!;
+    await mcp.handlers['tools.oauthSignOut']!({ id: created.id, expectedVersion: signedInRow.version });
+    const afterSignOut = inbox.collectSnapshot();
+    assert.equal(
+      afterSignOut.items.some((i) => i.kind === 'mcp_auth_required'),
+      false,
+      'explicit oauthSignOut must not resurrect ghost alert from historical run.result.mcpAuthRequired',
+    );
+
+    // 7. Switching authKind from oauth to headers/none clears alert and never resurrects from historical runs.
+    mcp.recordAuthRequired(created.id, 'MCP_AUTH_EXPIRED', settledRun.id);
+    assert.equal(
+      inbox.collectSnapshot().items.some((i) => i.kind === 'mcp_auth_required'),
+      true,
+    );
+    const beforeSwitch = store.get<Item>(STORE_TABLES.mcp_servers, created.id)!;
+    await mcp.handlers['tools.save']!({
+      id: created.id,
+      expectedVersion: beforeSwitch.version,
+      name: 'Linear Workspace',
+      transport: 'http',
+      url: mcpEndpointUrl,
+      authKind: 'none',
+      enabled: true,
+    });
+    assert.equal(
+      inbox.collectSnapshot().items.some((i) => i.kind === 'mcp_auth_required'),
+      false,
+      'switching authKind away from oauth must clear alert without ghost resurrection',
+    );
+
+    // 8. Deleting server removes cached DCR client (`mcp-oauth-client:<id>`) and never resurrects ghost alert.
+    await secrets.set(`mcp-oauth-client:${created.id}`, JSON.stringify({ clientId: 'cached-id' }));
+    const beforeReOAuth = store.get<Item>(STORE_TABLES.mcp_servers, created.id)!;
+    await mcp.handlers['tools.save']!({
+      id: created.id,
+      expectedVersion: beforeReOAuth.version,
+      name: 'Linear Workspace',
+      transport: 'http',
+      url: mcpEndpointUrl,
+      authKind: 'oauth',
+      enabled: true,
+    });
+    mcp.recordAuthRequired(created.id, 'MCP_AUTH_REQUIRED', settledRun.id);
+    assert.equal(
+      inbox.collectSnapshot().items.some((i) => i.kind === 'mcp_auth_required'),
+      true,
+    );
+    const beforeDelete = store.get<Item>(STORE_TABLES.mcp_servers, created.id)!;
+    await mcp.handlers['tools.delete']!({ id: created.id, expectedVersion: beforeDelete.version });
+    assert.equal(
+      secrets.map.has(`mcp-oauth-client:${created.id}`),
+      false,
+      'tools.delete must clear persisted DCR client cache',
+    );
+    assert.equal(
+      inbox.collectSnapshot().items.some((i) => i.kind === 'mcp_auth_required'),
+      false,
+      'deleted server must never resurrect ghost alert from historical run',
+    );
     mcp.close();
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });
+    await new Promise<void>((resolve) => mockMcpServer.close(() => resolve()));
   }
 });

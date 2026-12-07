@@ -37,6 +37,7 @@ export interface StoredOAuthDcrClient {
   clientId: string;
   clientSecret?: string;
   tokenEndpointAuthMethod: OAuthTokenEndpointAuthMethod;
+  requestedAuthMethod?: OAuthTokenEndpointAuthMethod;
   issuer: string;
   redirectUri: string;
 }
@@ -87,6 +88,16 @@ export function selectTokenEndpointAuthMethod(supported?: readonly string[]): OA
 }
 
 /**
+ * Encodes an OAuth Basic credential component strictly per RFC 6749 §2.3.1
+ * (`application/x-www-form-urlencoded`: spaces as `+`, `!()*'` percent-encoded).
+ */
+function encodeOAuthFormComponent(value: string): string {
+  return encodeURIComponent(value)
+    .replace(/%20/g, '+')
+    .replace(/[!'()*]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`);
+}
+
+/**
  * Builds headers and x-www-form-urlencoded body for OAuth token exchange/refresh
  * supporting `client_secret_basic`, `client_secret_post`, and public `none` clients.
  */
@@ -104,8 +115,8 @@ export function buildTokenRequest(
     accept: 'application/json',
   };
   if (method === 'client_secret_basic' && params.clientSecret) {
-    const encodedId = encodeURIComponent(params.clientId);
-    const encodedSecret = encodeURIComponent(params.clientSecret);
+    const encodedId = encodeOAuthFormComponent(params.clientId);
+    const encodedSecret = encodeOAuthFormComponent(params.clientSecret);
     headers.Authorization = `Basic ${Buffer.from(`${encodedId}:${encodedSecret}`, 'utf8').toString('base64')}`;
   } else {
     form.set('client_id', params.clientId);
@@ -442,17 +453,34 @@ export class McpOAuthManager {
         if (cachedRaw) {
           try {
             const cached = JSON.parse(cachedRaw) as Partial<StoredOAuthDcrClient>;
+            const cachedMethod = cached.tokenEndpointAuthMethod;
+            const validCachedMethod =
+              cachedMethod === 'none' ||
+              cachedMethod === 'client_secret_post' ||
+              cachedMethod === 'client_secret_basic';
+            const cachedSecret =
+              typeof cached.clientSecret === 'string' && cached.clientSecret ? cached.clientSecret : undefined;
+            const supportedMethods = discovered.tokenEndpointAuthMethodsSupported;
+            const methodAllowedByAs =
+              !supportedMethods ||
+              supportedMethods.length === 0 ||
+              (validCachedMethod && supportedMethods.includes(cachedMethod));
+            const hasRequiredSecret = cachedMethod === 'none' || Boolean(cachedSecret);
+            const methodReusable =
+              validCachedMethod &&
+              hasRequiredSecret &&
+              (cachedMethod === negotiatedAuthMethod ||
+                (cached.requestedAuthMethod === negotiatedAuthMethod && methodAllowedByAs));
             if (
               typeof cached.clientId === 'string' &&
               cached.clientId &&
               cached.issuer === discovered.issuer &&
               cached.redirectUri === redirectUri &&
-              cached.tokenEndpointAuthMethod === negotiatedAuthMethod
+              methodReusable
             ) {
               clientId = cached.clientId;
-              clientSecret =
-                typeof cached.clientSecret === 'string' && cached.clientSecret ? cached.clientSecret : undefined;
-              tokenEndpointAuthMethod = cached.tokenEndpointAuthMethod;
+              clientSecret = cachedSecret;
+              tokenEndpointAuthMethod = cachedMethod;
             }
           } catch {
             // Ignore malformed cached DCR client metadata and re-register cleanly.
@@ -498,6 +526,7 @@ export class McpOAuthManager {
           clientId,
           ...(clientSecret ? { clientSecret } : {}),
           tokenEndpointAuthMethod,
+          requestedAuthMethod: negotiatedAuthMethod,
           issuer: discovered.issuer,
           redirectUri,
         };
@@ -782,6 +811,13 @@ export class McpOAuthManager {
     } finally {
       this.refreshes.delete(serverId);
     }
+  }
+
+  async clearDcrClient(serverId: string): Promise<void> {
+    if (!this.secrets) return;
+    await this.secrets.remove(dcrClientSecretKey(serverId)).catch(() => {
+      // Best-effort cleanup of cached DCR client on server removal.
+    });
   }
 
   async signOut(serverId: string, oauthRef: string | undefined): Promise<void> {

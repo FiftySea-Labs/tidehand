@@ -897,7 +897,7 @@ export function projectRemoteResult(action: string, value: unknown, options?: Pr
   if (action === 'groupChats.sessions.list' && Array.isArray(value)) {
     return value.map((entry) => {
       if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return sanitizeGenericValue(entry);
-      const { botCursors: _omit, ...rest } = entry as Record<string, unknown>;
+      const { botCursors: _omit, botCompactions: _omitCompactions, ...rest } = entry as Record<string, unknown>;
       return sanitizeGenericValue(rest);
     });
   }
@@ -907,9 +907,9 @@ export function projectRemoteResult(action: string, value: unknown, options?: Pr
     value &&
     typeof value === 'object' &&
     !Array.isArray(value) &&
-    'botCursors' in (value as Record<string, unknown>)
+    ('botCursors' in (value as Record<string, unknown>) || 'botCompactions' in (value as Record<string, unknown>))
   ) {
-    const { botCursors: _omit, ...rest } = value as Record<string, unknown>;
+    const { botCursors: _omit, botCompactions: _omitCompactions, ...rest } = value as Record<string, unknown>;
     return sanitizeGenericValue(rest);
   }
 

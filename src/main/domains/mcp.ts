@@ -484,7 +484,7 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
               : 'configured'
             : current.status;
       const nextAuthRequired =
-        patch.oauthStatus === 'signed_in'
+        patch.oauthStatus === 'signed_in' || patch.oauthStatus === 'none'
           ? undefined
           : patch.oauthStatus === 'expired'
             ? {
@@ -862,6 +862,7 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
               oauthStatus: authKind === 'oauth' ? (urlChanged ? 'none' : (previous?.oauthStatus ?? 'none')) : 'none',
               oauthExpiresAt: authKind === 'oauth' && !urlChanged ? previous?.oauthExpiresAt : undefined,
               oauthLastError: undefined,
+              mcpAuthRequired: authKind === 'oauth' && !urlChanged && unchanged ? previous?.mcpAuthRequired : undefined,
               enabled,
               status: unchanged ? previous.status : 'configured',
               tools: unchanged ? previous.tools : [],
@@ -958,6 +959,7 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
             env,
             secretNames,
             secretRef,
+            mcpAuthRequired: undefined,
             updatedAt: Date.now(),
           });
         });
@@ -1050,11 +1052,13 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
         secretRef: undefined,
         oauthRef: undefined,
         oauthStatus: 'none',
+        mcpAuthRequired: undefined,
         version: server.version + 1,
         updatedAt: Date.now(),
       });
       if (server.secretRef) await secrets?.remove(server.secretRef).catch(() => {});
       if (server.oauthRef) await secrets?.remove(server.oauthRef).catch(() => {});
+      await oauth.clearDcrClient(server.id);
       return { id: server.id };
     },
 
@@ -1075,6 +1079,7 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
           latest.status === 'ready' &&
           latest.protocol === found.protocol &&
           !latest.lastErrorDetail &&
+          !latest.mcpAuthRequired &&
           fingerprintMcpTools(latest.tools) === fingerprintMcpTools(found.tools)
         ) {
           return publicView(latest);
@@ -1086,6 +1091,7 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
             tools: found.tools,
             status: 'ready',
             lastErrorDetail: undefined,
+            mcpAuthRequired: undefined,
             version: latest.version + 1,
             updatedAt: Date.now(),
           }),
@@ -1301,6 +1307,7 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
           oauthStatus: 'none',
           oauthExpiresAt: undefined,
           oauthLastError: undefined,
+          mcpAuthRequired: undefined,
           version: latest.version + 1,
           updatedAt: Date.now(),
         }),

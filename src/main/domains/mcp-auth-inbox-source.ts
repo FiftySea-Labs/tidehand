@@ -13,6 +13,8 @@ type McpAuthRequiredInfo = {
 
 type McpServerAuthRow = Item & {
   name?: string;
+  transport?: string;
+  authKind?: string;
   enabled?: boolean;
   status?: string;
   oauthStatus?: string;
@@ -74,8 +76,6 @@ export const mcpAuthRequiredSourceProvider: InboxSourceProvider = {
   kinds: ['mcp_auth_required'],
   collect(ctx) {
     const items: UnifiedInboxItem[] = [];
-    const signedInServers = new Set<string>();
-    const inactiveServers = new Set<string>();
 
     interface AuthCandidate {
       serverId: string;
@@ -85,17 +85,14 @@ export const mcpAuthRequiredSourceProvider: InboxSourceProvider = {
       runId?: string;
     }
 
+    // Current enabled HTTP OAuth MCP server records are the sole authoritative source
+    // so historical runs can never resurrect alerts for removed, signed-out, or reconfigured servers.
     const candidates = new Map<string, AuthCandidate>();
     const servers = ctx.store.list<McpServerAuthRow>(STORE_TABLES.mcp_servers);
     for (const srv of servers) {
-      if (srv.status === 'removed' || srv.enabled === false) {
-        inactiveServers.add(srv.id);
-        continue;
-      }
-      if (srv.oauthStatus === 'signed_in') {
-        signedInServers.add(srv.id);
-        continue;
-      }
+      if (srv.status === 'removed' || srv.enabled === false) continue;
+      if (srv.transport !== 'http' || srv.authKind !== 'oauth') continue;
+      if (srv.oauthStatus === 'signed_in') continue;
       const needsAuth =
         Boolean(srv.mcpAuthRequired) ||
         srv.oauthStatus === 'expired' ||
@@ -119,32 +116,22 @@ export const mcpAuthRequiredSourceProvider: InboxSourceProvider = {
       });
     }
 
-    // Correlate with runs carrying structured `run.result.mcpAuthRequired` metadata.
+    // Correlate historical runs ONLY to enrich entity/run context for currently active candidates.
     const latestRunByServer = new Map<string, Run>();
-    for (const run of ctx.store.list<Run>(STORE_TABLES.runs)) {
-      const raw = run.result?.mcpAuthRequired as McpAuthRequiredInfo | undefined;
-      if (!raw || typeof raw !== 'object' || typeof raw.serverId !== 'string' || !raw.serverId) continue;
-      if (signedInServers.has(raw.serverId) || inactiveServers.has(raw.serverId)) continue;
-      const prevRun = latestRunByServer.get(raw.serverId);
-      if (
-        !prevRun ||
-        run.createdAt > prevRun.createdAt ||
-        (run.createdAt === prevRun.createdAt && run.id > prevRun.id)
-      ) {
-        latestRunByServer.set(raw.serverId, run);
-      }
-      const detectedAt = typeof raw.detectedAt === 'number' ? raw.detectedAt : (run.endedAt ?? run.createdAt);
-      const code: 'MCP_AUTH_REQUIRED' | 'MCP_AUTH_EXPIRED' =
-        raw.code === 'MCP_AUTH_EXPIRED' ? 'MCP_AUTH_EXPIRED' : 'MCP_AUTH_REQUIRED';
-      const existing = candidates.get(raw.serverId);
-      if (!existing || detectedAt >= existing.detectedAt) {
-        candidates.set(raw.serverId, {
-          serverId: raw.serverId,
-          serverName: raw.serverName || existing?.serverName || raw.serverId,
-          code,
-          detectedAt,
-          runId: run.id,
-        });
+    if (candidates.size > 0) {
+      for (const run of ctx.store.list<Run>(STORE_TABLES.runs)) {
+        const raw = run.result?.mcpAuthRequired as McpAuthRequiredInfo | undefined;
+        if (!raw || typeof raw !== 'object' || typeof raw.serverId !== 'string' || !candidates.has(raw.serverId)) {
+          continue;
+        }
+        const prevRun = latestRunByServer.get(raw.serverId);
+        if (
+          !prevRun ||
+          run.createdAt > prevRun.createdAt ||
+          (run.createdAt === prevRun.createdAt && run.id > prevRun.id)
+        ) {
+          latestRunByServer.set(raw.serverId, run);
+        }
       }
     }
 
