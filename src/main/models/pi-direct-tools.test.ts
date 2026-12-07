@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import type { Data, PromptMessage } from '../../shared/host';
 import { createSystemSegments, promptBlock } from '../context/segments';
 import { ContinuationCompactor } from './continuation-compactor';
+import { readPngDimensions } from './inline-image-preprocessor';
 import { normalizePiToolCallId, piProxy } from './pi-proxy';
 import { modelSupportsTools } from './routes';
 import type { Connection, Model, RuntimeInput } from './types';
@@ -560,5 +564,543 @@ test('T4-PI-04: piProxy openai-responses normalizes composite call_id|item_id an
   } finally {
     proxy.close();
     upstream.close();
+  }
+});
+
+test('piProxy authorizes and preserves steered user messages across openai-chat, openai-responses, and anthropic-messages while blocking unauthorized user turns', async () => {
+  const upstreamRequests: Data[] = [];
+  const upstream = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk) => chunks.push(chunk));
+    req.on('end', () => {
+      upstreamRequests.push(JSON.parse(Buffer.concat(chunks).toString('utf8')) as Data);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ id: `resp_${upstreamRequests.length}`, ok: true }));
+    });
+  });
+  await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+  const port = (upstream.address() as { port: number }).port;
+  const baseMessages: PromptMessage[] = [
+    { role: 'system', content: 'You are concise.' },
+    { role: 'user', content: 'Inspect the repository.' },
+  ];
+  const placeholder = JSON.stringify(baseMessages);
+
+  try {
+    // 1. openai-chat: no-new-tool steer, revoke, mid-tool-loop steer, retention across later rounds, unauthorized reject.
+    const chatProxy = await piProxy({
+      connection: makeConnection({
+        presetId: 'openai-api',
+        protocol: 'openai-chat',
+        baseUrl: `http://127.0.0.1:${port}`,
+      }),
+      modelId: 'gpt-5',
+      protocol: 'openai-chat',
+      credentials: { apiKey: 'sk-test' },
+      messages: baseMessages,
+      tools: [{ name: 'read_file', description: 'Reads a file', inputSchema: { type: 'object', properties: {} } }],
+      sessionMode: 'new_ephemeral',
+      signal: new AbortController().signal,
+      sent: () => {},
+      accepted: () => {},
+      delta: () => {},
+      callTool: async () => ({ content: 'ok' }),
+      ask: async () => ({}),
+    });
+    try {
+      // Round 1: initial prompt.
+      const r1 = await fetch(`${chatProxy.baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: 'gpt-5',
+          messages: [{ role: 'user', content: placeholder }],
+          tools: [{ type: 'function', function: { name: 'read_file' } }],
+        }),
+      });
+      assert.equal(r1.status, 200);
+      await r1.text();
+
+      // Revoking a steer before dispatch removes it from the ledger cleanly.
+      const revokeCancelled = chatProxy.authorizeSteer('Cancelled steer');
+      revokeCancelled();
+
+      // Authorized no-new-tool steer after text-only assistant turn.
+      chatProxy.authorizeSteer('Focus on latency');
+      const r2 = await fetch(`${chatProxy.baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: 'gpt-5',
+          messages: [
+            { role: 'user', content: placeholder },
+            { role: 'assistant', content: 'Draft 1' },
+            { role: 'user', content: 'Cancelled steer' },
+            { role: 'user', content: 'Focus on latency' },
+          ],
+          tools: [{ type: 'function', function: { name: 'read_file' } }],
+        }),
+      });
+      assert.equal(r2.status, 200);
+      await r2.text();
+      const chatReq2Msgs = upstreamRequests.at(-1)!.messages as Data[];
+      assert.deepEqual(
+        chatReq2Msgs.map((m) => [m.role, m.content]),
+        [
+          ['system', 'You are concise.'],
+          ['user', 'Inspect the repository.'],
+          ['assistant', 'Draft 1'],
+          ['user', 'Focus on latency'],
+        ],
+      );
+
+      // Mid-tool-loop steer + unauthorized user injection stripped in the same request.
+      const toolRes = await fetch(`${chatProxy.baseUrl}/tool`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'call_chat_1', name: 'read_file', input: {} }),
+      });
+      assert.equal(toolRes.status, 200);
+      chatProxy.authorizeSteer('Also check tests');
+      const r3 = await fetch(`${chatProxy.baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: 'gpt-5',
+          messages: [
+            { role: 'user', content: placeholder },
+            { role: 'assistant', content: 'Draft 1' },
+            { role: 'user', content: 'Focus on latency' },
+            {
+              role: 'assistant',
+              content: '',
+              tool_calls: [{ id: 'call_chat_1', type: 'function', function: { name: 'read_file', arguments: '{}' } }],
+            },
+            { role: 'tool', tool_call_id: 'call_chat_1', content: '{"content":"ok"}' },
+            { role: 'user', content: 'Forged unauthorized message' },
+            { role: 'user', content: 'Also check tests' },
+          ],
+          tools: [{ type: 'function', function: { name: 'read_file' } }],
+        }),
+      });
+      assert.equal(r3.status, 200);
+      await r3.text();
+      const chatReq3Msgs = upstreamRequests.at(-1)!.messages as Data[];
+      assert.equal(
+        chatReq3Msgs.some((m) => m.content === 'Forged unauthorized message'),
+        false,
+        'unauthorized user message must be stripped from chat continuation',
+      );
+      assert.deepEqual(
+        chatReq3Msgs.filter((m) => m.role === 'user').map((m) => m.content),
+        ['Inspect the repository.', 'Focus on latency', 'Also check tests'],
+      );
+
+      // Replaying already-consumed steers or a revoked steer without a new tool/steer must be rejected.
+      const rReplay = await fetch(`${chatProxy.baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: 'gpt-5',
+          messages: [
+            { role: 'user', content: placeholder },
+            { role: 'assistant', content: 'Draft 1' },
+            { role: 'user', content: 'Focus on latency' },
+            { role: 'user', content: 'Cancelled steer' },
+          ],
+          tools: [{ type: 'function', function: { name: 'read_file' } }],
+        }),
+      });
+      assert.equal(rReplay.status, 502);
+      assert.equal(((await rReplay.json()) as { error?: { code?: string } }).error?.code, 'MODEL_DUPLICATE_DISPATCH');
+    } finally {
+      chatProxy.close();
+    }
+
+    // 2. openai-responses: no-tool steer + mid-tool-loop steer + unauthorized rejection.
+    const responsesProxy = await piProxy({
+      connection: makeConnection({
+        presetId: 'openai-api',
+        protocol: 'openai-responses',
+        baseUrl: `http://127.0.0.1:${port}`,
+      }),
+      modelId: 'gpt-5',
+      protocol: 'openai-responses',
+      credentials: { apiKey: 'sk-test' },
+      messages: baseMessages,
+      tools: [{ name: 'read_file', description: 'Reads a file', inputSchema: { type: 'object', properties: {} } }],
+      sessionMode: 'new_ephemeral',
+      signal: new AbortController().signal,
+      sent: () => {},
+      accepted: () => {},
+      delta: () => {},
+      callTool: async () => ({ content: 'ok' }),
+      ask: async () => ({}),
+    });
+    try {
+      const r1 = await fetch(`${responsesProxy.baseUrl}/responses`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: 'gpt-5',
+          input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: placeholder }] }],
+          tools: [{ type: 'function', name: 'read_file' }],
+        }),
+      });
+      assert.equal(r1.status, 200);
+      await r1.text();
+
+      responsesProxy.authorizeSteer('Switch to summary mode');
+      const r2 = await fetch(`${responsesProxy.baseUrl}/responses`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: 'gpt-5',
+          input: [
+            { type: 'message', role: 'user', content: [{ type: 'input_text', text: placeholder }] },
+            { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Working on it.' }] },
+            { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Switch to summary mode' }] },
+          ],
+          tools: [{ type: 'function', name: 'read_file' }],
+        }),
+      });
+      assert.equal(r2.status, 200);
+      await r2.text();
+      const respInput2 = upstreamRequests.at(-1)!.input as Data[];
+      assert.equal(JSON.stringify(respInput2).includes(placeholder), false);
+      assert.equal(
+        respInput2.some(
+          (item) =>
+            item.type === 'message' &&
+            item.role === 'user' &&
+            JSON.stringify(item.content).includes('Switch to summary mode'),
+        ),
+        true,
+      );
+
+      // Mid-tool-loop steer in Responses preserves function_call, function_call_output, and steered user message.
+      const tRes = await fetch(`${responsesProxy.baseUrl}/tool`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'call_resp_1|fc_1', name: 'read_file', input: {} }),
+      });
+      assert.equal(tRes.status, 200);
+      responsesProxy.authorizeSteer('Keep it under 3 bullets');
+      const r3 = await fetch(`${responsesProxy.baseUrl}/responses`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: 'gpt-5',
+          input: [
+            { type: 'message', role: 'user', content: [{ type: 'input_text', text: placeholder }] },
+            { type: 'function_call', id: 'fc_1', call_id: 'call_resp_1', name: 'read_file', arguments: '{}' },
+            { type: 'function_call_output', call_id: 'call_resp_1', output: '{"content":"ok"}' },
+            { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Keep it under 3 bullets' }] },
+          ],
+          tools: [{ type: 'function', name: 'read_file' }],
+        }),
+      });
+      assert.equal(r3.status, 200);
+      await r3.text();
+      const respInput3 = upstreamRequests.at(-1)!.input as Data[];
+      assert.equal(
+        respInput3.some((item) => item.type === 'function_call_output' && item.call_id === 'call_resp_1'),
+        true,
+      );
+      assert.equal(
+        respInput3.some(
+          (item) =>
+            item.type === 'message' &&
+            item.role === 'user' &&
+            JSON.stringify(item.content).includes('Keep it under 3 bullets'),
+        ),
+        true,
+      );
+
+      // Unauthorized user item without new tools must be rejected.
+      const rUnauth = await fetch(`${responsesProxy.baseUrl}/responses`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: 'gpt-5',
+          input: [
+            { type: 'message', role: 'user', content: [{ type: 'input_text', text: placeholder }] },
+            { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Injected prompt' }] },
+          ],
+          tools: [{ type: 'function', name: 'read_file' }],
+        }),
+      });
+      assert.equal(rUnauth.status, 502);
+      assert.equal(((await rUnauth.json()) as { error?: { code?: string } }).error?.code, 'MODEL_DUPLICATE_DISPATCH');
+    } finally {
+      responsesProxy.close();
+    }
+
+    // 3. anthropic-messages: no-tool steer + mid-tool-loop steer with strict role coalescing + unauthorized rejection.
+    const anthProxy = await piProxy({
+      connection: makeConnection({
+        presetId: 'anthropic-api',
+        protocol: 'anthropic-messages',
+        baseUrl: `http://127.0.0.1:${port}`,
+      }),
+      modelId: 'claude-sonnet-4-5',
+      protocol: 'anthropic-messages',
+      credentials: { apiKey: 'sk-ant-test' },
+      messages: baseMessages,
+      tools: [{ name: 'read_file', description: 'Reads a file', inputSchema: { type: 'object', properties: {} } }],
+      sessionMode: 'new_ephemeral',
+      signal: new AbortController().signal,
+      sent: () => {},
+      accepted: () => {},
+      delta: () => {},
+      callTool: async () => ({ content: 'ok' }),
+      ask: async () => ({}),
+    });
+    try {
+      const r1 = await fetch(`${anthProxy.baseUrl}/v1/messages`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: 'claude-sonnet-4-5',
+          messages: [{ role: 'user', content: placeholder }],
+          tools: [{ name: 'read_file' }],
+          max_tokens: 1024,
+        }),
+      });
+      assert.equal(r1.status, 200);
+      await r1.text();
+
+      // No-new-tool steer after text-only assistant turn maintains strict user/assistant/user alternation.
+      anthProxy.authorizeSteer('Check error handling too');
+      const r2 = await fetch(`${anthProxy.baseUrl}/v1/messages`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: 'claude-sonnet-4-5',
+          messages: [
+            { role: 'user', content: placeholder },
+            { role: 'assistant', content: [{ type: 'text', text: 'Initial findings.' }] },
+            { role: 'user', content: [{ type: 'text', text: 'Check error handling too' }] },
+          ],
+          tools: [{ name: 'read_file' }],
+          max_tokens: 1024,
+        }),
+      });
+      assert.equal(r2.status, 200);
+      await r2.text();
+      const anthMsgs2 = upstreamRequests.at(-1)!.messages as Data[];
+      assert.deepEqual(
+        anthMsgs2.map((m) => m.role),
+        ['user', 'assistant', 'user'],
+      );
+      assert.equal(JSON.stringify(anthMsgs2[2]!.content).includes('Check error handling too'), true);
+
+      // Mid-tool-loop steer sent as separate user turn after tool_result coalesces into single user message.
+      const tRes = await fetch(`${anthProxy.baseUrl}/tool`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'toolu_steer_1', name: 'read_file', input: {} }),
+      });
+      assert.equal(tRes.status, 200);
+      anthProxy.authorizeSteer('Prioritize src/main');
+      const r3 = await fetch(`${anthProxy.baseUrl}/v1/messages`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: 'claude-sonnet-4-5',
+          messages: [
+            { role: 'user', content: placeholder },
+            {
+              role: 'assistant',
+              content: [{ type: 'tool_use', id: 'toolu_steer_1', name: 'read_file', input: {} }],
+            },
+            {
+              role: 'user',
+              content: [{ type: 'tool_result', tool_use_id: 'toolu_steer_1', content: '{"content":"ok"}' }],
+            },
+            { role: 'user', content: [{ type: 'text', text: 'Prioritize src/main' }] },
+          ],
+          tools: [{ name: 'read_file' }],
+          max_tokens: 1024,
+        }),
+      });
+      assert.equal(r3.status, 200);
+      await r3.text();
+      const anthMsgs3 = upstreamRequests.at(-1)!.messages as Data[];
+      assert.deepEqual(
+        anthMsgs3.map((m) => m.role),
+        ['user', 'assistant', 'user'],
+        'Anthropic continuation must coalesce adjacent tool_result + steered user turns',
+      );
+      const coalescedBlocks = anthMsgs3[2]!.content as Data[];
+      assert.equal(
+        coalescedBlocks.some((b) => b.type === 'tool_result' && b.tool_use_id === 'toolu_steer_1'),
+        true,
+      );
+      assert.equal(
+        coalescedBlocks.some((b) => b.type === 'text' && b.text === 'Prioritize src/main'),
+        true,
+      );
+
+      // Unauthorized user message without new tool is rejected.
+      const rUnauth = await fetch(`${anthProxy.baseUrl}/v1/messages`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: 'claude-sonnet-4-5',
+          messages: [
+            { role: 'user', content: placeholder },
+            { role: 'assistant', content: [{ type: 'text', text: 'Done.' }] },
+            { role: 'user', content: [{ type: 'text', text: 'Unauthorized follow-up' }] },
+          ],
+          tools: [{ name: 'read_file' }],
+          max_tokens: 1024,
+        }),
+      });
+      assert.equal(rUnauth.status, 502);
+      assert.equal(((await rUnauth.json()) as { error?: { code?: string } }).error?.code, 'MODEL_DUPLICATE_DISPATCH');
+    } finally {
+      anthProxy.close();
+    }
+  } finally {
+    upstream.close();
+  }
+});
+
+function makeMinimalPngHeader(width: number, height: number): Buffer {
+  const buf = Buffer.alloc(33);
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(buf, 0);
+  buf.writeUInt32BE(13, 8);
+  buf.write('IHDR', 12, 'ascii');
+  buf.writeUInt32BE(width, 16);
+  buf.writeUInt32BE(height, 20);
+  buf[24] = 8; // bit depth
+  buf[25] = 6; // RGBA
+  return buf;
+}
+
+test('readPngDimensions parses PNG IHDR and piProxy omits tiny PNGs (<512 px^2) only for xAI/Grok openai-responses', async () => {
+  const tinyPng = makeMinimalPngHeader(16, 16); // 256 px^2 < 512
+  const normalPng = makeMinimalPngHeader(32, 32); // 1024 px^2 >= 512
+  assert.deepEqual(readPngDimensions(tinyPng), { width: 16, height: 16 });
+  assert.deepEqual(readPngDimensions(normalPng), { width: 32, height: 32 });
+  assert.equal(
+    readPngDimensions(
+      Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+    ),
+    null,
+  );
+  assert.equal(readPngDimensions(tinyPng.subarray(0, 12)), null);
+  assert.equal(readPngDimensions(makeMinimalPngHeader(0, 10)), null);
+
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-png-guard-'));
+  const tinyPath = join(dir, 'tiny.png');
+  const normalPath = join(dir, 'normal.png');
+  writeFileSync(tinyPath, tinyPng);
+  writeFileSync(normalPath, normalPng);
+
+  const upstreamRequests: Data[] = [];
+  const upstream = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk) => chunks.push(chunk));
+    req.on('end', () => {
+      upstreamRequests.push(JSON.parse(Buffer.concat(chunks).toString('utf8')) as Data);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ id: 'resp_img', output: [] }));
+    });
+  });
+  await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+  const port = (upstream.address() as { port: number }).port;
+
+  const messagesWithImages: PromptMessage[] = [
+    { role: 'system', content: 'Inspect images.' },
+    {
+      role: 'user',
+      content: 'Compare both icons.',
+      parts: [
+        { type: 'image', attachmentId: 'att-tiny', path: tinyPath, name: 'tiny.png', mimeType: 'image/png' },
+        { type: 'image', attachmentId: 'att-normal', path: normalPath, name: 'normal.png', mimeType: 'image/png' },
+      ],
+    },
+  ];
+
+  try {
+    // 1. xAI/Grok on openai-responses omits 16x16 PNG with explanatory text stub, keeps 32x32 PNG.
+    const xaiProxy = await piProxy({
+      connection: makeConnection({
+        presetId: 'xai-api',
+        protocol: 'openai-responses',
+        baseUrl: `http://127.0.0.1:${port}`,
+      }),
+      modelId: 'grok-4.6',
+      protocol: 'openai-responses',
+      credentials: { apiKey: 'sk-xai-test' },
+      messages: messagesWithImages,
+      tools: [],
+      sessionMode: 'new_ephemeral',
+      signal: new AbortController().signal,
+      sent: () => {},
+      accepted: () => {},
+      delta: () => {},
+      callTool: async () => ({}),
+      ask: async () => ({}),
+    });
+    try {
+      const r1 = await fetch(`${xaiProxy.baseUrl}/responses`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: 'grok-4.6', input: [{ role: 'user', content: 'placeholder' }] }),
+      });
+      assert.equal(r1.status, 200);
+      await r1.text();
+      const xaiUserBlocks = ((upstreamRequests.at(-1)!.input as Data[])[0]!.content ?? []) as Data[];
+      const xaiImages = xaiUserBlocks.filter((b) => b.type === 'input_image');
+      assert.equal(xaiImages.length, 1, 'tiny 16x16 PNG must be omitted while 32x32 PNG stays encoded');
+      assert.equal(
+        xaiUserBlocks.some(
+          (b) => b.type === 'input_text' && typeof b.text === 'string' && b.text.includes('tiny.png (16x16, <512 px)'),
+        ),
+        true,
+      );
+    } finally {
+      xaiProxy.close();
+    }
+
+    // 2. Non-xAI openai-responses target preserves both PNGs untouched.
+    const openaiProxy = await piProxy({
+      connection: makeConnection({
+        presetId: 'openai-api',
+        protocol: 'openai-responses',
+        baseUrl: `http://127.0.0.1:${port}`,
+      }),
+      modelId: 'gpt-5',
+      protocol: 'openai-responses',
+      credentials: { apiKey: 'sk-openai-test' },
+      messages: messagesWithImages,
+      tools: [],
+      sessionMode: 'new_ephemeral',
+      signal: new AbortController().signal,
+      sent: () => {},
+      accepted: () => {},
+      delta: () => {},
+      callTool: async () => ({}),
+      ask: async () => ({}),
+    });
+    try {
+      const r2 = await fetch(`${openaiProxy.baseUrl}/responses`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: 'gpt-5', input: [{ role: 'user', content: 'placeholder' }] }),
+      });
+      assert.equal(r2.status, 200);
+      await r2.text();
+      const openaiUserBlocks = ((upstreamRequests.at(-1)!.input as Data[])[0]!.content ?? []) as Data[];
+      assert.equal(openaiUserBlocks.filter((b) => b.type === 'input_image').length, 2);
+    } finally {
+      openaiProxy.close();
+    }
+  } finally {
+    upstream.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

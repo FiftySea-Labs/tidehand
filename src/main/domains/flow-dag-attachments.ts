@@ -357,6 +357,8 @@ export function resolveStepAttachmentPayload(params: {
     const refs = extractReferencedTemplateFields(step.instruction);
     const targeted: PromptPart[] = [];
     for (const fieldName of refs) {
+      // Skip binary attachment injection when an upstream step already produced a typed field of the same name.
+      if (upstreamTypedKeys?.has(fieldName)) continue;
       const entry = getFieldAttachmentEntry(flowAttachments.byField, fieldName);
       if (entry) targeted.push(...entry.parts);
     }

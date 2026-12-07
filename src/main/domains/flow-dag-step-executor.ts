@@ -356,6 +356,7 @@ export async function executeStepNode(params: {
       tools: [],
       metadata: {
         ...execution.prepared.metadata,
+        allowWebSearch: false,
         hasImages: stepAttachments.hasImages,
         dagStepKind: 'condition',
         activeDagStepId: step.id,

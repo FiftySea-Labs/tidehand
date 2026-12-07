@@ -129,6 +129,70 @@ test('S2.4b: pre-expiry compaction reuses warm SystemSegments + promptCacheKeyOv
   assert.match(fallbackSummary ?? '', /Cold fallback compaction summary/);
   assert.equal(seenCalls.length, 4);
   assert.equal(seenCalls[3]!.metadata?.warmCacheReuse, undefined);
+
+  // 3. WarmCompactionPrefix pins direct connectionId/modelId affinity over a route selection,
+  //    and transparently falls back to original selection when the pinned connection fails.
+  failWarm = false;
+  const routeSelection = { kind: 'modelRoute' as const, routeId: 'route-main', effort: 'high' };
+  const pinnedWarmPrefix = {
+    ...warmPrefix,
+    connectionId: 'conn-candidate-2',
+    modelId: 'claude-sonnet-4-5',
+  };
+  const pinnedSummary = await summarizer({
+    botId: 'bot-1',
+    botName: 'Architect Bot',
+    sessionId: 'sess_warm_12345',
+    selection: routeSelection,
+    messages: [
+      { id: 'm1', seq: 1, role: 'user', text: 'Refactor context layer.', createdAt: 1 },
+      { id: 'm2', seq: 2, role: 'assistant', text: 'Completed SystemSegments.', createdAt: 2 },
+    ],
+    preExpiry: true,
+    warmPrefix: pinnedWarmPrefix,
+  });
+  assert.match(pinnedSummary ?? '', /Warm compaction summary/);
+  assert.deepEqual(seenCalls.at(-1)?.selection, {
+    kind: 'direct',
+    connectionId: 'conn-candidate-2',
+    modelId: 'claude-sonnet-4-5',
+    effort: 'high',
+  });
+
+  // 3b. When pinned connection is unavailable, summarizer retries warm compaction with original route selection.
+  const fallbackSelections: unknown[] = [];
+  const fallbackModels: Models = {
+    ...fakeModels,
+    async execute(execution) {
+      fallbackSelections.push(execution.prepared.selection);
+      if (execution.prepared.selection?.kind === 'direct') {
+        throw new Error('CONNECTION_NOT_FOUND');
+      }
+      return { text: 'Recovered warm compaction summary via original route selection.' };
+    },
+  };
+  const fallbackSummarizer = createHostCompactionSummarizer(fallbackModels);
+  const recovered = await fallbackSummarizer({
+    botId: 'bot-1',
+    botName: 'Architect Bot',
+    sessionId: 'sess_warm_12345',
+    selection: routeSelection,
+    messages: [
+      { id: 'm1', seq: 1, role: 'user', text: 'Refactor context layer.', createdAt: 1 },
+      { id: 'm2', seq: 2, role: 'assistant', text: 'Completed SystemSegments.', createdAt: 2 },
+    ],
+    preExpiry: true,
+    warmPrefix: pinnedWarmPrefix,
+  });
+  assert.match(recovered ?? '', /Recovered warm compaction summary/);
+  assert.equal(fallbackSelections.length, 2);
+  assert.deepEqual(fallbackSelections[0], {
+    kind: 'direct',
+    connectionId: 'conn-candidate-2',
+    modelId: 'claude-sonnet-4-5',
+    effort: 'high',
+  });
+  assert.deepEqual(fallbackSelections[1], routeSelection);
 });
 
 test('S2.4c: buildHandoffWorkingStateLedger queries turn_change_sets via indexed helpers, redacts secrets, and keeps closing tag under tight maxChars', () => {
@@ -465,6 +529,11 @@ test('T4-CACHE-01: 80% regular auto-compaction without preExpiry reuses byte-ide
       'warm compaction carrying historical image parts must set hasImages=true',
     );
     assert.equal(sent.metadata?.promptCacheKeyOverride, 'th_warm_80_key');
+    assert.deepEqual(sent.selection, {
+      kind: 'direct',
+      connectionId: 'conn-pi',
+      modelId: 'claude-sonnet-4-5',
+    });
     assert.deepEqual(sent.tools, wireTools);
     assert.equal(sent.systemSegments, wireSystem);
     // Non-system messages should contain exact wire messages [0..3] (keepRecent=2 stops at seq 4) + trailing instruction.

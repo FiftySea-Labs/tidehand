@@ -184,6 +184,7 @@ test('starterPrompts normalize/cap at 4 and F17 tiered memories + read-only retr
 
 test('in-flight Steer (native + graceful fallback), queue drag reorder, and edit lock prevent race consumption', async () => {
   const executedOrder: string[] = [];
+  const preparedByPrompt = new Map<string, string[]>();
   const steeredPayloads: Array<{ runId: string; text: string }> = [];
   let allowSteer = true;
   let releaseFirstRun!: () => void;
@@ -199,6 +200,10 @@ test('in-flight Steer (native + graceful fallback), queue drag reorder, and edit
     async execute(execution) {
       const prompt = execution.prepared.messages.at(-1)?.content ?? '';
       executedOrder.push(prompt);
+      preparedByPrompt.set(
+        prompt,
+        execution.prepared.messages.filter((m) => m.role !== 'system').map((m) => `${m.role}:${m.content}`),
+      );
       const attemptId = execution.attempt({ modelId: 'fake' });
       execution.phase(attemptId, 'send_intent');
       execution.phase(attemptId, 'accepted');
@@ -289,6 +294,12 @@ test('in-flight Steer (native + graceful fallback), queue drag reorder, and edit
       runtime.runs.wait(r3.runId),
     ]);
     assert.deepEqual(executedOrder, ['TURN_1', 'PRIORITY_EDITED', 'TURN_4', 'TURN_2', 'TURN_3']);
+    // 5. Next-turn history must retain the settled `steered: true` user message from TURN_1.
+    const nextTurnHistory = preparedByPrompt.get('PRIORITY_EDITED') ?? [];
+    assert.ok(
+      nextTurnHistory.some((entry) => entry.startsWith('user:') && entry.includes('Mid-turn correction')),
+      `Subsequent turn history must retain steered user messages (got: ${JSON.stringify(nextTurnHistory)})`,
+    );
   } finally {
     await cleanup();
   }

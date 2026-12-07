@@ -171,13 +171,22 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
 
     const byId = new Map(messages.map((message) => [message.id, message]));
     const answered = new Set(messages.flatMap((message) => (message.userMessageId ? [message.userMessageId] : [])));
+    const answeredRunIds = new Set(
+      messages.flatMap((message) => (message.role === 'assistant' && message.runId ? [message.runId] : [])),
+    );
     const prior = messages.filter((message) => {
       if (message.role === 'system') return false;
       const authorMessage = message.userMessageId ? byId.get(message.userMessageId) : undefined;
       const position = authorMessage ?? message;
       if (ownMessage && position.seq >= ownMessage.seq) return false;
       if (!ownMessage && position.createdAt > attemptTime) return false;
-      return message.role === 'assistant' || answered.has(message.id);
+      return (
+        message.role === 'assistant' ||
+        answered.has(message.id) ||
+        (message.role === 'user' &&
+          message.steered === true &&
+          Boolean(message.runId && answeredRunIds.has(message.runId)))
+      );
     });
 
     const openItem =

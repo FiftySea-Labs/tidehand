@@ -865,7 +865,15 @@ test('T4-GRP-02: group attachments persist on GroupMessage, stay visible to all 
       isHostError('ATTACHMENT_NOT_FOUND'),
     );
 
-    // 5. Deleting the group session MUST remove all group session attachments.
+    // 5. Deleting the group session MUST remove all group session attachments and workspace doc snapshots.
+    store.put('workspace_doc_snapshots', {
+      id: `${sent.groupSessionId}:${leadBot.id}`,
+      sessionId: sent.groupSessionId,
+      botId: leadBot.id,
+      present: true,
+      fileName: 'AGENTS.md',
+      content: 'Guidelines',
+    });
     await invoke('groupChats.sessions.delete', {
       groupChatId: gc.id,
       groupSessionId: sent.groupSessionId,
@@ -873,10 +881,37 @@ test('T4-GRP-02: group attachments persist on GroupMessage, stay visible to all 
     });
     equal(store.get('attachments', imgAtt.id), undefined);
     equal(store.get('attachments', txtAtt.id), undefined);
+    equal(store.get('workspace_doc_snapshots', `${sent.groupSessionId}:${leadBot.id}`), undefined);
     // Unrelated 1:1 attachment remains untouched.
     ok(store.get('attachments', privateAtt.id));
     await domains.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('groupChats.retry preserves contextRefs from the failed run request', async () => {
+  const { store, runs, domains, invoke } = createTestWorkspace();
+  const botA = await invoke<{ id: string }>('bots.save', { name: 'Alpha', role: 'Lead' });
+  const gc = await invoke<GroupChat>('groupChats.save', {
+    name: 'Retry Refs Room',
+    memberBotIds: [botA.id],
+    leadBotId: botA.id,
+  });
+  const sent = await invoke<{ groupSessionId: string; runIds: string[] }>('groupChats.send', {
+    groupChatId: gc.id,
+    requestId: 'req-grp-ctx-refs',
+    text: 'Check the referenced file',
+    contextRefs: [{ kind: 'file', id: 'README.md', label: 'README.md' }],
+  });
+  const failedRun = runs.get(sent.runIds[0]!)!;
+  store.put<Run>('runs', { ...failedRun, status: 'failed', error: 'MODEL_ENDPOINT_FAILED' });
+
+  const retried = await invoke<{ runId: string }>('groupChats.retry', {
+    runId: failedRun.id,
+    requestId: 'req-grp-ctx-refs-retry',
+  });
+  const retriedRun = runs.get(retried.runId)!;
+  deepEqual(retriedRun.request.input?.contextRefs, [{ kind: 'file', id: 'README.md', label: 'README.md' }]);
+  await domains.close();
 });

@@ -11,7 +11,11 @@ import { redactText } from '../diagnostics/redact';
 import { normalizeAnthropicUsage, normalizeOpenAiUsage } from '../../shared/usage-normalize';
 import { classifyChatGptUpstreamError, createChatGptSseUnwrapper } from './chatgpt-siwc-adapter';
 import { ContinuationCompactor } from './continuation-compactor';
-import { buildVerifiedAnthropicContinuation, normalizePiToolCallId } from './pi-proxy-continuation';
+import {
+  buildVerifiedAnthropicContinuation,
+  createAuthorizedSteerLedger,
+  normalizePiToolCallId,
+} from './pi-proxy-continuation';
 import { dispatchPiProxyUpstream, safeCancelBody, type PiProxyExposedTool } from './pi-proxy-outbound';
 import { defaultInlineMediaBudget } from './request-size-control';
 import { failureCode, isContextOverflowErrorMessage, record, str, type RuntimeInput } from './types';
@@ -414,6 +418,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
   const sanitizedLocalErrorContent = new Map<string, string>();
   let consecutiveLocalRecoveries = 0;
   const includedTools = new Set<string>();
+  const steerLedger = createAuthorizedSteerLedger(JSON.stringify(input.messages));
   let providerError: string | undefined;
   let providerErrorDetail: PiProxyErrorDetail | undefined;
   let capturedUsage: RunUsage | undefined;
@@ -684,6 +689,12 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         recoveredUnknownToolCalls.size + seenUnknownErrorIds.size > MAX_UNKNOWN_TOOL_RECOVERIES ||
         recoveredToolCalls.size + totalLocalErrorCount > MAX_TOTAL_LOCAL_TOOL_RECOVERIES);
     const canRecoverLocalToolError = totalLocalErrorCount > 0 && !exceededRecoveryBudget;
+    const steerMatch = started
+      ? steerLedger.matchContinuation({ protocol, upstreamMessages, upstreamResponsesItems })
+      : undefined;
+    const authorizedMessageSteerByIndex = steerMatch?.messageSteerByIndex ?? new Map<number, string>();
+    const authorizedResponsesSteerByIndex = steerMatch?.responsesSteerByIndex ?? new Map<number, string>();
+    const hasAuthorizedSteer = steerMatch?.hasNewSteer === true;
     // If the previous stream already received its terminal sentinel (e.g. `data: [DONE]`) and the
     // child process synchronously fired a local-error continuation before the HTTP socket finished
     // draining, wait briefly for cleanup instead of falsely flagging `inFlight`.
@@ -704,7 +715,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       providerError ||
       inFlight ||
       exceededRecoveryBudget ||
-      (started && newToolIds.length === 0 && !canRecoverLocalToolError)
+      (started && newToolIds.length === 0 && !canRecoverLocalToolError && !hasAuthorizedSteer)
     ) {
       const reason = providerError
         ? 'provider_error'
@@ -803,24 +814,27 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
           const sanitized = pendingSanitizedContent.get(callId);
           if (sanitized !== undefined) sanitizedLocalErrorContent.set(callId, sanitized);
         }
-      } else if (newToolIds.length > 0) {
+      } else if (newToolIds.length > 0 || hasAuthorizedSteer) {
         consecutiveLocalRecoveries = 0;
       }
       const allowedToolCallIds = new Set<string>([...completedTools, ...recoveredToolCalls]);
       const retainedAssistantMessages = new Set<Data>();
       const retainedCallIds = new Set<string>();
-      for (const message of upstreamMessages) {
-        if (
-          message.role === 'assistant' &&
-          Array.isArray(message.tool_calls) &&
-          message.tool_calls.length > 0 &&
-          message.tool_calls.every((call) => allowedToolCallIds.has(String(record(call).id)))
-        ) {
-          retainedAssistantMessages.add(message);
-          for (const call of message.tool_calls) {
-            const callId = str(record(call).id);
-            if (callId) retainedCallIds.add(callId);
+      const lastAuthorizedSteerIdx =
+        authorizedMessageSteerByIndex.size > 0 ? Math.max(...authorizedMessageSteerByIndex.keys()) : -1;
+      for (let idx = 0; idx < upstreamMessages.length; idx += 1) {
+        const message = upstreamMessages[idx]!;
+        if (message.role !== 'assistant') continue;
+        if (Array.isArray(message.tool_calls) && message.tool_calls.length > 0) {
+          if (message.tool_calls.every((call) => allowedToolCallIds.has(String(record(call).id)))) {
+            retainedAssistantMessages.add(message);
+            for (const call of message.tool_calls) {
+              const callId = str(record(call).id);
+              if (callId) retainedCallIds.add(callId);
+            }
           }
+        } else if (idx < lastAuthorizedSteerIdx && extractToolMessageText(message).trim().length > 0) {
+          retainedAssistantMessages.add(message);
         }
       }
       const allowedToolMessages = new Set<Data>([
@@ -832,21 +846,22 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
             recoveredToolCalls.has(message.tool_call_id),
         ),
       ]);
-      const rawContinuation = upstreamMessages
-        .filter(
-          (message) =>
-            retainedAssistantMessages.has(message) ||
-            (allowedToolMessages.has(message) &&
-              typeof message.tool_call_id === 'string' &&
-              retainedCallIds.has(message.tool_call_id)),
-        )
-        .map((message) => {
-          if (message.role === 'tool' && typeof message.tool_call_id === 'string') {
-            const sanitized = sanitizedLocalErrorContent.get(message.tool_call_id);
-            if (sanitized !== undefined) return { ...message, content: sanitized };
-          }
-          return message;
-        });
+      const rawContinuation = upstreamMessages.flatMap((message, idx): Data[] => {
+        if (retainedAssistantMessages.has(message)) return [message];
+        if (
+          allowedToolMessages.has(message) &&
+          typeof message.tool_call_id === 'string' &&
+          retainedCallIds.has(message.tool_call_id)
+        ) {
+          const sanitized = sanitizedLocalErrorContent.get(message.tool_call_id);
+          return [sanitized !== undefined ? { ...message, content: sanitized } : message];
+        }
+        const steerText = authorizedMessageSteerByIndex.get(idx);
+        if (steerText !== undefined) {
+          return [{ role: 'user', content: steerText }];
+        }
+        return [];
+      });
       const continuation = continuationCompactor.compactChatContinuation(rawContinuation, assistantCallNameById).items;
       const retainedResponsesCallIds = new Set<string>();
       for (const item of upstreamResponsesItems) {
@@ -858,39 +873,43 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
           }
         }
       }
-      // Strictly keep verified Responses continuation items (never pass through pi's JSON-stringified placeholder user item).
-      const rawResponsesContinuation = upstreamResponsesItems
-        .filter((item) => {
-          if (item.type === 'function_call') {
-            const rawCallId = str(item.call_id) ?? str(item.id);
-            const callId = rawCallId ? canonId(rawCallId) : undefined;
-            return Boolean(callId && retainedResponsesCallIds.has(callId));
-          }
-          if (item.type === 'function_call_output') {
-            const rawCallId = str(item.call_id);
-            const callId = rawCallId ? canonId(rawCallId) : undefined;
-            return Boolean(callId && allowedToolCallIds.has(callId) && retainedResponsesCallIds.has(callId));
-          }
-          if (item.type === 'reasoning') return true;
-          if (item.type === 'message' && item.role === 'assistant') return true;
-          return false;
-        })
-        .map((item) => {
-          if (item.type === 'function_call_output' && typeof item.call_id === 'string') {
-            const sanitized = sanitizedLocalErrorContent.get(canonId(item.call_id));
-            if (sanitized !== undefined) return { ...item, output: sanitized };
-          }
-          return item;
-        });
+      // Strictly keep verified Responses continuation items and host-authorized steers
+      // (never pass through pi's JSON-stringified placeholder user item).
+      const rawResponsesContinuation = upstreamResponsesItems.flatMap((item, idx): Data[] => {
+        if (item.type === 'function_call') {
+          const rawCallId = str(item.call_id) ?? str(item.id);
+          const callId = rawCallId ? canonId(rawCallId) : undefined;
+          return callId && retainedResponsesCallIds.has(callId) ? [item] : [];
+        }
+        if (item.type === 'function_call_output') {
+          const rawCallId = str(item.call_id);
+          const callId = rawCallId ? canonId(rawCallId) : undefined;
+          if (!callId || !allowedToolCallIds.has(callId) || !retainedResponsesCallIds.has(callId)) return [];
+          const sanitized = sanitizedLocalErrorContent.get(callId);
+          return [sanitized !== undefined ? { ...item, output: sanitized } : item];
+        }
+        if (item.type === 'reasoning') return [item];
+        if (item.type === 'message' && item.role === 'assistant') return [item];
+        const steerText = authorizedResponsesSteerByIndex.get(idx);
+        if (steerText !== undefined) {
+          return [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: steerText }] }];
+        }
+        return [];
+      });
       const responsesContinuation = continuationCompactor.compactResponsesContinuation(
         rawResponsesContinuation,
         assistantCallNameById,
       ).items;
-      // Strictly keep verified Anthropic assistant/user tool continuation pairs
+      // Strictly keep verified Anthropic assistant/user tool continuation pairs and authorized steers
       // (never pass through pi's JSON-stringified placeholder initial user message).
       const rawAnthropicContinuation =
         protocol === 'anthropic-messages'
-          ? buildVerifiedAnthropicContinuation(upstreamMessages, allowedToolCallIds, sanitizedLocalErrorContent)
+          ? buildVerifiedAnthropicContinuation(
+              upstreamMessages,
+              allowedToolCallIds,
+              sanitizedLocalErrorContent,
+              authorizedMessageSteerByIndex,
+            )
           : [];
       const anthropicContinuation = continuationCompactor.compactAnthropicContinuation(
         rawAnthropicContinuation,
@@ -995,6 +1014,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         return;
       }
       accepted = true;
+      steerMatch?.markConsumed();
       input.accepted();
       streamStage = 'upstream_stream';
       upstreamStatus = upstream.status;
@@ -1142,6 +1162,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
     started: () => started,
     rejectedBeforeExecution: () => rejectionProven,
     usage: () => capturedUsage,
+    authorizeSteer: steerLedger.authorize,
     close() {
       closed = true;
       proxyAbort.abort();

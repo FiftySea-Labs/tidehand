@@ -1417,6 +1417,27 @@ test('tool_call and invoke_flow_tool normalize flattened arguments, input alias,
     name: 'mcp_create',
     arguments: { id: 'p1' },
   });
+  // Normalize null arguments into {} or flattened parameters while leaving non-null invalid primitives for Zod.
+  assert.deepEqual(normalizeToolCallInput({ name: 'get_time', arguments: null }), {
+    name: 'get_time',
+    arguments: {},
+  });
+  assert.deepEqual(normalizeToolCallInput({ name: 'mcp_search', arguments: null, query: 'x' }), {
+    name: 'mcp_search',
+    arguments: { query: 'x' },
+  });
+  assert.deepEqual(normalizeToolCallInput({ name: 'mcp_search', arguments: null, input: { query: 'y' } }), {
+    name: 'mcp_search',
+    arguments: { query: 'y' },
+  });
+  assert.deepEqual(normalizeToolCallInput({ name: 'mcp_search', arguments: 'null' }), {
+    name: 'mcp_search',
+    arguments: 'null',
+  });
+  assert.deepEqual(normalizeToolCallInput({ name: 'mcp_search', arguments: ['bad'] }), {
+    name: 'mcp_search',
+    arguments: ['bad'],
+  });
 
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-flow-norm-'));
   const mcpSrv = await startMockHttpMcp([
@@ -1501,6 +1522,22 @@ test('tool_call and invoke_flow_tool normalize flattened arguments, input alias,
       format: 'json',
     });
     assert.ok(scalarRes);
+
+    // Host-deferred tool_call normalizes `{ name, arguments: null }` into `{ name, arguments: {} }`
+    // while still rejecting string `"null"` as INVALID_TOOL_ARGUMENTS.
+    const nullArgsRes = await domains.callTool(exec, 'att-1', 'c-norm-null', TOOL_CALL_NAME, {
+      name: 'list_bots',
+      arguments: null,
+    });
+    assert.ok(nullArgsRes);
+    await assert.rejects(
+      () =>
+        domains.callTool(exec, 'att-1', 'c-norm-str-null', TOOL_CALL_NAME, {
+          name: 'list_bots',
+          arguments: 'null',
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'INVALID_TOOL_ARGUMENTS',
+    );
     store.close();
   } finally {
     await mcpSrv.close();

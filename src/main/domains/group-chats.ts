@@ -1370,6 +1370,7 @@ export function createGroupChats(
           if (round.groupSessionId === session.id) store.remove(GROUP_ROUNDS_TABLE, round.id);
         }
         removeSessionMemorySnapshots(store, session.id);
+        removeSessionWorkspaceDocSnapshots(store, session.id);
         groupTurnCtx.clearSession(groupChatId, session.id);
         attachments?.removeGroupSessionAttachments(groupChatId, session.id);
         store.remove(GROUP_SESSIONS_TABLE, session.id);
@@ -1626,6 +1627,7 @@ export function createGroupChats(
         const bot = getActiveBot(failedRun.request.executor.id);
         if (!groupChat.memberBotIds.includes(bot.id)) throw new HostError('BOT_NOT_IN_GROUP');
         const reason = (failedRun.request.input?.routingReason as GroupRoutingReason | undefined) ?? 'lead';
+        const contextRefs = parseGroupContextRefs(failedRun.request.input?.contextRefs);
         const { round, runIds } = dispatchMemberRuns({
           groupChat,
           session,
@@ -1637,6 +1639,7 @@ export function createGroupChats(
           requestKeyPrefix: `group-retry:${groupChatId}:${reqId}`,
           ...(triggerMessage.replyPreview ? { replyPreview: triggerMessage.replyPreview } : {}),
           ...(triggerMessage.attachments?.length ? { attachmentIds: triggerMessage.attachments.map((a) => a.id) } : {}),
+          ...(contextRefs.length ? { contextRefs } : {}),
         });
         return {
           groupChatId,
