@@ -441,10 +441,17 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
         typeof item.payload.expectedRevision === 'number' ? item.payload.expectedRevision : undefined;
       void action.execute(
         async () => {
-          await invoke('skills.suggestions.apply', {
+          const res = await invoke<{ skillName?: string; controlActionId?: string }>('skills.suggestions.apply', {
             id: suggestionId,
             ...(expectedRevision !== undefined ? { expectedRevision } : {}),
           });
+          showUndoToast(
+            translate('inbox.skillLearning.appliedToast', {
+              name: res?.skillName || String(item.payload.targetSkillName ?? item.title),
+            }),
+            res?.controlActionId,
+            res?.controlActionId ? { undoKind: 'control_action' } : undefined,
+          );
           refreshHostViews();
         },
         () => void runRefresh(),
@@ -455,6 +462,7 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
       void action.execute(
         async () => {
           await invoke('skills.suggestions.dismiss', { id: suggestionId });
+          showUndoToast(translate('inbox.batch.doneSummary', { count: 1 }));
           refreshHostViews();
         },
         () => void runRefresh(),
@@ -593,6 +601,12 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
       async () => {
         if (kind === 'flow_retro') {
           await invoke('flows.retrospective.undo', { undoToken: token });
+          setUndoToast(undefined);
+          showUndoToast(translate('inbox.batch.undone', { count: 1 }));
+          return;
+        }
+        if (kind === 'control_action') {
+          await invoke('controlActions.undo', { actionId: token });
           setUndoToast(undefined);
           showUndoToast(translate('inbox.batch.undone', { count: 1 }));
           return;
@@ -805,6 +819,9 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
     }
     if (key === 'dismissed') {
       return { text: translate('inbox.status.dismissed'), tone: 'neutral' };
+    }
+    if (key === 'stale') {
+      return { text: translate('inbox.status.stale'), tone: 'neutral' };
     }
     return { text: status, tone: 'neutral' };
   }

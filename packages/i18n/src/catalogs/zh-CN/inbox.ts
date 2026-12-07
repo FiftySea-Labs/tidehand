@@ -41,6 +41,8 @@ export const zhCNInbox = defineTranslation(enInbox, {
   'inbox.action.restore': '恢复',
   'inbox.action.apply': '采纳',
   'inbox.action.applyToSkill': '应用到 Skill',
+  'inbox.action.showDiff': '查看变更明细',
+  'inbox.action.hideDiff': '收起变更明细',
   'inbox.action.applyEssential': '常驻记忆',
   'inbox.action.applySearchable': '按需检索',
   'inbox.action.reject': '拒绝',
@@ -79,6 +81,7 @@ export const zhCNInbox = defineTranslation(enInbox, {
   'inbox.status.dismissed': '已忽略',
   'inbox.status.accepted': '已采纳',
   'inbox.status.rejected': '已拒绝',
+  'inbox.status.stale': '已过期',
   'inbox.status.pendingNew': '+{count} 条新待处理 · 点击刷新',
   'inbox.status.readOnlyRemote': '请在宿主 Mac 上配置',
   'inbox.status.verifyCode': '核验码：{code}',
@@ -117,4 +120,5 @@ export const zhCNInbox = defineTranslation(enInbox, {
   'inbox.flowOpt.status.handed_off': '已交接',
   'inbox.flowOpt.status.dismissed': '已忽略',
   'inbox.flowOpt.forceRollbackConfirm': '应用该建议后流程已被再次修改，确认仍要基于旧快照生成新版本并覆盖回滚吗？',
+  'inbox.skillLearning.appliedToast': '已将学习建议应用到「{name}」',
 });

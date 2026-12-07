@@ -28,15 +28,16 @@ import { AttentionCard } from '../../src/components/AttentionCard';
 import { FLOATING_TAB_BAR_CLEARANCE } from '../../src/components/FloatingGlassTabBar';
 import { FlowSuggestionReviewSheet } from '../../src/components/FlowSuggestionReviewSheet';
 import { useKeyboardHeight } from '../../src/components/KeyboardAwareBottomSheet';
-import { MobileInboxTriageCard, type MobileInboxItemActions } from '../../src/components/MobileInboxTriageCard';
+import { MobileInboxTriageCard } from '../../src/components/MobileInboxTriageCard';
+import {
+  useMobileInboxItemActions,
+  type MobileInboxUndoKind,
+} from '../../src/features/inbox/useMobileInboxItemActions';
 import { Reicon } from '../../src/components/Reicon';
 import { useAdaptiveLayout } from '../../src/components/ResponsiveLayout';
 import { useRemoteActions } from '../../src/context/RemoteAppContext';
 import type { MobileAttentionItem } from '../../src/features/attention/attentionStore';
-import {
-  parseMobileFlowOptimizationFromInboxItem,
-  type MobileFlowOptimizationView,
-} from '../../src/features/flows/flowRetrospective';
+import type { MobileFlowOptimizationView } from '../../src/features/flows/flowRetrospective';
 import { formatRemoteErrorMessage } from '../../src/features/security/aclPermissions';
 import { tMobile, translateMobile, type MobileLanguage } from '../../src/i18n';
 import { useAttentionStore, useFlowStore, useHostSessionStore, useRosterStore } from '../../src/stores/remoteStores';
@@ -103,6 +104,9 @@ export default function InboxTab() {
     rollbackFlowOptimization,
     dismissFlowOptimization,
     undoFlowOptimization,
+    applySkillLearningSuggestion,
+    dismissSkillLearningSuggestion,
+    undoControlAction,
     handoffFlowOptimizationToBot,
     startFlow,
     rerunFlow,
@@ -123,7 +127,7 @@ export default function InboxTab() {
   const [undoBanner, setUndoBanner] = useState<{
     message: string;
     undoToken?: string;
-    undoKind?: 'inbox' | 'flow_retro';
+    undoKind?: MobileInboxUndoKind;
     hostId?: string;
     secondaryAction?: { label: string; onPress: () => void };
   } | null>(null);
@@ -141,7 +145,10 @@ export default function InboxTab() {
       message: string,
       undoToken?: string,
       hostId?: string,
-      options?: { undoKind?: 'inbox' | 'flow_retro'; secondaryAction?: { label: string; onPress: () => void } },
+      options?: {
+        undoKind?: 'inbox' | 'flow_retro' | 'control_action';
+        secondaryAction?: { label: string; onPress: () => void };
+      },
     ) => {
       if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
       setUndoBanner({
@@ -352,174 +359,29 @@ export default function InboxTab() {
     [activeHostId, router, switchHost],
   );
 
-  const itemActions = useMemo<MobileInboxItemActions>(
-    () => ({
-      async onDismiss(item) {
-        setBusy(true);
-        try {
-          if (item.kind === 'flow_optimization') {
-            const suggestionId = typeof item.payload.suggestionId === 'string' ? item.payload.suggestionId : item.ref;
-            const res = await dismissFlowOptimization(suggestionId, item.entity.hostId);
-            showUndo(
-              tInbox('inbox.batch.doneSummary', { count: 1 }),
-              res.undoToken,
-              item.entity.hostId ?? activeHostId,
-              { undoKind: 'flow_retro' },
-            );
-            return;
-          }
-          const res = await dismissInboxItems([item.id], item.entity.hostId);
-          if (res.dismissedIds.length > 0) {
-            showUndo(
-              tInbox('inbox.batch.doneSummary', { count: res.dismissedIds.length }),
-              res.undoToken,
-              item.entity.hostId ?? activeHostId,
-            );
-          }
-        } finally {
-          setBusy(false);
-        }
-      },
-      async onRetryRun(item) {
-        setBusy(true);
-        try {
-          await runInboxBatchAction('retry_run', [{ itemId: item.id }], item.entity.hostId);
-        } finally {
-          setBusy(false);
-        }
-      },
-      async onSwitchOffer(runId, accept) {
-        setBusy(true);
-        try {
-          await respondSwitchOffer({ runId, accept });
-          if (hasUnifiedCap) void fetchUnifiedInbox(activeHostId);
-        } finally {
-          setBusy(false);
-        }
-      },
-      async onApplyMemory(item) {
-        setBusy(true);
-        try {
-          await applyMemoryCandidate(
-            String(item.payload.botId ?? item.entity.id),
-            String(item.payload.candidateId ?? item.ref),
-            Number(item.payload.version ?? item.version ?? 1),
-          );
-          if (hasUnifiedCap) void fetchUnifiedInbox(item.entity.hostId || activeHostId);
-        } finally {
-          setBusy(false);
-        }
-      },
-      async onRejectMemory(item) {
-        setBusy(true);
-        try {
-          const res = await runInboxBatchAction(
-            'reject_memory',
-            [{ itemId: item.id, expectedVersion: item.version }],
-            item.entity.hostId,
-          );
-          if (res.appliedCount > 0) {
-            showUndo(
-              tInbox('inbox.batch.doneSummary', { count: res.appliedCount }),
-              res.undoToken,
-              item.entity.hostId ?? activeHostId,
-            );
-          }
-        } finally {
-          setBusy(false);
-        }
-      },
-      async onFollowUpReply(item, text) {
-        const fu = item.payload.followUp as
-          | {
-              id: string;
-              botId: string;
-              version: number;
-              sessionId: string;
-              title: string;
-              status: string;
-              updatedAt: number;
-            }
-          | undefined;
-        if (!fu) return;
-        setBusy(true);
-        try {
-          await respondFollowUp(fu.botId, fu as never, text);
-          if (hasUnifiedCap) void fetchUnifiedInbox(item.entity.hostId || activeHostId);
-        } finally {
-          setBusy(false);
-        }
-      },
-      async onFollowUpClose(item) {
-        const fu = item.payload.followUp as { id: string; botId: string; version: number } | undefined;
-        if (!fu) return;
-        setBusy(true);
-        try {
-          await closeFollowUp(fu.botId, fu as never);
-          if (hasUnifiedCap) void fetchUnifiedInbox(item.entity.hostId || activeHostId);
-        } finally {
-          setBusy(false);
-        }
-      },
-      async onProactiveDismiss(item) {
-        setBusy(true);
-        try {
-          await sendProactiveFeedbackAction({
-            botId: String(item.payload.botId ?? item.entity.id),
-            sessionId: typeof item.payload.sessionId === 'string' ? item.payload.sessionId : undefined,
-            messageId: typeof item.payload.messageId === 'string' ? item.payload.messageId : undefined,
-            blockId: String(item.payload.blockId ?? ''),
-            action: 'dismiss',
-          });
-          if (hasUnifiedCap) void fetchUnifiedInbox(item.entity.hostId || activeHostId);
-        } finally {
-          setBusy(false);
-        }
-      },
-      onReviewFlowOptimization(item) {
-        setReviewingSuggestion(parseMobileFlowOptimizationFromInboxItem(item));
-      },
-      onFocusFlowOptimization(suggestionId, targetHostId) {
-        const match = effectiveSnapshot.items.find(
-          (entry) =>
-            entry.item.kind === 'flow_optimization' &&
-            (entry.item.payload.suggestionId === suggestionId || entry.item.ref === suggestionId) &&
-            (!targetHostId || entry.hostId === targetHostId),
-        );
-        if (match) {
-          setReviewingSuggestion(
-            parseMobileFlowOptimizationFromInboxItem(decorateItemHost(match.item, match.hostId, match.hostAlias)),
-          );
-        }
-      },
-      onOpenSource(item) {
-        void handleOpenEntitySource(
-          item.entity.hostId ?? activeHostId,
-          item.entity.kind === 'bot' ? item.entity.id : undefined,
-          item.entity.kind === 'flow' ? item.entity.id : undefined,
-          item.entity.sessionId,
-          item.entity.kind === 'group' ? item.entity.id : undefined,
-        );
-      },
-    }),
-    [
-      activeHostId,
-      applyMemoryCandidate,
-      closeFollowUp,
-      dismissFlowOptimization,
-      dismissInboxItems,
-      effectiveSnapshot.items,
-      fetchUnifiedInbox,
-      handleOpenEntitySource,
-      hasUnifiedCap,
-      respondFollowUp,
-      respondSwitchOffer,
-      runInboxBatchAction,
-      sendProactiveFeedbackAction,
-      showUndo,
-      tInbox,
-    ],
-  );
+  const itemActions = useMobileInboxItemActions({
+    activeHostId,
+    hasUnifiedCap,
+    language,
+    effectiveItems: effectiveSnapshot.items,
+    decorateItemHost,
+    setBusy,
+    setReviewingSuggestion,
+    showUndo,
+    tInbox,
+    handleOpenEntitySource,
+    fetchUnifiedInbox,
+    dismissInboxItems,
+    runInboxBatchAction,
+    respondSwitchOffer,
+    applyMemoryCandidate,
+    respondFollowUp,
+    closeFollowUp,
+    sendProactiveFeedbackAction,
+    dismissFlowOptimization,
+    applySkillLearningSuggestion,
+    dismissSkillLearningSuggestion,
+  });
 
   const selectionKey = (hostId: string, itemId: string) => `${hostId || activeHostId}::${itemId}`;
 
@@ -1180,6 +1042,8 @@ export default function InboxTab() {
                 try {
                   if (kind === 'flow_retro') {
                     await undoFlowOptimization(token, targetHost);
+                  } else if (kind === 'control_action') {
+                    await undoControlAction(token, targetHost);
                   } else {
                     await undoInboxAction(token, targetHost);
                   }

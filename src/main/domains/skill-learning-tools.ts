@@ -151,8 +151,8 @@ export function validateSkillRevisionQuality(
       reason: 'Skill content must not contain inline API keys, tokens, or secrets.',
     };
   }
-  if (!options?.forceReplace && prevTrimmed.length >= 160) {
-    if (nextTrimmed.length < Math.floor(prevTrimmed.length * 0.4)) {
+  if (!options?.forceReplace) {
+    if (prevTrimmed.length >= 160 && nextTrimmed.length < Math.floor(prevTrimmed.length * 0.4)) {
       return {
         ok: false,
         code: 'SKILL_REVISION_DEGRADATION',
@@ -161,7 +161,7 @@ export function validateSkillRevisionQuality(
     }
     const prevNonAscii = countNonAsciiChars(prevTrimmed);
     const nextNonAscii = countNonAsciiChars(nextTrimmed);
-    if (prevNonAscii >= 60 && nextNonAscii < Math.floor(prevNonAscii * 0.75)) {
+    if (prevNonAscii >= 40 && nextNonAscii < Math.floor(prevNonAscii * 0.75)) {
       return {
         ok: false,
         code: 'SKILL_REVISION_DEGRADATION',

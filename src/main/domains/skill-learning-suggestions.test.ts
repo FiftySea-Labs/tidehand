@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import test from 'node:test';
+import type { Models, Run } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
+import { createHostSkillLearningSynthesizer } from '../core/host/skill-learning-synthesizer';
 import { openWorkspace } from '../storage/sqlite';
 import { createControlActions } from './control-actions';
 import { createUnifiedInbox } from './inbox';
@@ -44,6 +46,18 @@ test('validateSkillRevisionQuality blocks secrets, >60% shrinkage, and >25% non-
   if (!secretCheck.ok) {
     assert.equal(secretCheck.code, 'SKILL_SECRET_REDACTED');
   }
+
+  // Short CJK skill (60-159 total chars, >=40 non-ASCII chars) must also reject >25% non-ASCII loss.
+  const shortCjk =
+    '发布前必须核对环境变量、数据库迁移脚本、依赖版本锁定、灰度流量比例、监控告警阈值与回滚开关以及最终冒烟验收步骤。';
+  assert.ok(shortCjk.length < 160 && shortCjk.length >= 40);
+  const shortDegraded =
+    'Release checklist: check env vars, db migrations, canary ratio, alerts, and rollback switches.';
+  const shortRes = validateSkillRevisionQuality(shortCjk, shortDegraded);
+  assert.equal(shortRes.ok, false);
+  if (!shortRes.ok) {
+    assert.equal(shortRes.code, 'SKILL_REVISION_DEGRADATION');
+  }
 });
 
 test('evaluateSkillLearningTrigger enforces owner 1:1 provenance, taint guard, cooldown, cap, and deterministic signals', () => {
@@ -70,30 +84,73 @@ test('evaluateSkillLearningTrigger enforces owner 1:1 provenance, taint guard, c
     assert.equal(noSignal.eligible, false);
     assert.equal(noSignal.reason, 'no_signal');
 
-    // Add tool failure -> recovery loop (>= 2 failures followed by success)
-    store.put(STORE_TABLES.runs, {
+    // Add tool failure -> recovery loop using real Run.steps schema (>= 2 failures followed by confirmed)
+    const ownerRun: Run = {
       id: 'run_1',
-      version: 1,
       status: 'succeeded',
+      lastSeq: 3,
+      text: 'Build succeeded after clearing cache.',
       createdAt: nowMs - 5_000,
+      updatedAt: nowMs - 1_000,
       request: {
-        id: 'req_1',
+        requestId: 'req_1',
         trigger: 'bot_message',
         executor: { kind: 'bot', id: botId },
         target: { sessionId },
         input: { text: 'Deploy build' },
+        origin: { kind: 'desktop', principalId: 'owner' },
       },
-      workSteps: [
-        { kind: 'tool', status: 'failed', error: 'ENOENT' },
-        { kind: 'tool', status: 'failed', error: 'EACCES' },
-        { kind: 'tool', status: 'done' },
+      steps: [
+        {
+          id: 's1',
+          kind: 'tool',
+          name: 'run_shell',
+          label: 'build',
+          status: 'failed',
+          startedAt: nowMs - 4_000,
+          error: 'ENOENT',
+        },
+        {
+          id: 's2',
+          kind: 'tool',
+          name: 'run_shell',
+          label: 'build',
+          status: 'failed',
+          startedAt: nowMs - 3_000,
+          error: 'EACCES',
+        },
+        { id: 's3', kind: 'tool', name: 'run_shell', label: 'build', status: 'confirmed', startedAt: nowMs - 2_000 },
       ],
-    } as never);
+    };
+    store.put(STORE_TABLES.runs, ownerRun);
 
     const eligible = evaluateSkillLearningTrigger({ store, botId, sessionId, nowMs });
     assert.equal(eligible.eligible, true);
     assert.equal(eligible.reason, 'eligible');
     assert.equal(eligible.signals.toolFailureRecoveryCount, 2);
+
+    // Non-owner remote mobile run in the same session MUST disqualify synthesis even when session.ownerPrincipalId === 'owner'
+    const nonOwnerRun: Run = {
+      id: 'run_non_owner',
+      status: 'succeeded',
+      lastSeq: 1,
+      text: 'ok',
+      createdAt: nowMs - 500,
+      updatedAt: nowMs - 400,
+      request: {
+        requestId: 'req_non_owner',
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: botId },
+        target: { sessionId },
+        input: { text: 'Guest prompt' },
+        origin: { kind: 'remote_mobile', principalId: 'member_guest' },
+      },
+    };
+    store.put(STORE_TABLES.runs, nonOwnerRun);
+    const rejectedRemote = evaluateSkillLearningTrigger({ store, botId, sessionId, nowMs });
+    assert.equal(rejectedRemote.eligible, false);
+    assert.equal(rejectedRemote.reason, 'not_owner_1on1');
+    store.remove(STORE_TABLES.runs, nonOwnerRun.id);
 
     // Non-owner taint blocks trigger
     store.put(STORE_TABLES.memory_candidates, {
@@ -283,7 +340,11 @@ test('Skill learning suggestions flow into Unified Inbox, enforce optimistic loc
     writeFileSync(skillPath, `${initialContent}\n<!-- manual concurrent edit -->\n`, 'utf8');
     skills.handlers['skills.refresh']({ id: addedSkill.id, expectedVersion: currentSkill.version });
 
-    assert.throws(() => suggestions.applySuggestion({ id: enq2.suggestion!.id }), /SKILL_VERSION_CONFLICT/);
+    // Even if caller passes the newer version in expectedRevision, stale suggestion MUST still be rejected!
+    assert.throws(
+      () => suggestions.applySuggestion({ id: enq2.suggestion!.id, expectedRevision: currentSkill.version + 1 }),
+      /SKILL_VERSION_CONFLICT/,
+    );
     const staleRow = store.get<{ id: string; status: string }>(
       STORE_TABLES.skill_learning_suggestions,
       enq2.suggestion!.id,
@@ -330,6 +391,235 @@ test('Skill learning suggestions flow into Unified Inbox, enforce optimistic loc
     });
     assert.equal(dupEnq.enqueued, false);
     assert.equal(dupEnq.reason, 'duplicate_or_dismissed');
+  } finally {
+    skills.close();
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Skill learning create blocks symlink escape, assigns unique CJK slug, cleans up directory on Undo, and skills.remove stales pending suggestions', () => {
+  const root = makeTempRoot();
+  const outsideDir = mkdtempSync(join(tmpdir(), 'tidehand-outside-target-'));
+  const store = openWorkspace(root);
+  const skills = createSkills(store, {} as never);
+  try {
+    const nowMs = 1_750_000_000_000;
+    const botId = 'bot_sec';
+    const sessionId = 'sess_sec';
+    store.put(STORE_TABLES.bots, { id: botId, version: 1, name: 'Sec Bot', role: 'ops', archived: false });
+    store.put(STORE_TABLES.bot_sessions, {
+      id: sessionId,
+      version: 1,
+      botId,
+      purpose: 'chat',
+      visibility: 'private',
+      ownerPrincipalId: 'owner',
+      updatedAt: nowMs,
+    });
+
+    const controlActions = createControlActions(store, {
+      restoreSkillLifecycle: (kind, targetId, beforeSnapshot, afterVersion) => {
+        restoreSkillLifecycleControlAction({
+          store,
+          skills,
+          kind,
+          targetId,
+          beforeSnapshot,
+          afterVersion,
+          dataRoot: root,
+        });
+      },
+    });
+    const suggestions = createSkillLearningSuggestions(store, {
+      skills,
+      dataRoot: root,
+      recordControlAction: (entry) => controlActions.record(entry),
+      now: () => nowMs,
+    });
+
+    // 1. Symlink escape PoC: pre-plant symlink at <dataRoot>/skills/escape-slug -> outsideDir
+    mkdirSync(join(root, 'skills'), { recursive: true });
+    const symlinkTarget = join(root, 'skills', 'escape-slug');
+    symlinkSync(outsideDir, symlinkTarget);
+    const poisoned = store.put(STORE_TABLES.skill_learning_suggestions, {
+      id: 'sklsug_symlink',
+      version: 1,
+      botId,
+      sessionId,
+      action: 'create',
+      targetSlug: 'escape-slug',
+      targetSkillName: 'Escape Slug',
+      summary: 'Attempt write through symlink',
+      rationale: 'Security regression test',
+      draftContent: '# Escape\nDo not write outside managed skills.',
+      diffPreview: '+ # Escape',
+      dedupeFingerprint: 'fp_symlink',
+      status: 'pending',
+      createdAt: nowMs,
+      updatedAt: nowMs,
+    });
+    assert.throws(() => suggestions.applySuggestion({ id: poisoned.id }), /SKILL_FILE_FORBIDDEN/);
+    assert.equal(existsSync(join(outsideDir, 'SKILL.md')), false, 'symlink escape must never write outside dataRoot');
+    store.remove(STORE_TABLES.skill_learning_suggestions, poisoned.id);
+
+    // 2. CJK create suggestion gets unique hash-suffixed targetSlug, applies cleanly, and Undo deletes managed directory
+    const cjkEnq = suggestions.enqueueDraft({
+      botId,
+      sessionId,
+      proposal: {
+        action: 'create',
+        targetSkillName: '\u53d1\u5e03\u68c0\u67e5\u6e05\u5355',
+        summary: 'Create CJK release checklist skill',
+        rationale: 'Observed repeated release corrections.',
+        draftContent: '---\nname: Release Checklist\n---\n# Checklist\n1. Run build and tests.\n',
+      },
+    });
+    assert.equal(cjkEnq.enqueued, true);
+    assert.match(cjkEnq.suggestion?.targetSlug ?? '', /^learned-skill-[0-9a-f]{6}$/);
+
+    const created = suggestions.applySuggestion({ id: cjkEnq.suggestion!.id });
+    assert.equal(created.applied, true);
+    assert.ok(created.controlActionId);
+    const storedSkill = store.get<{ id: string; path: string; version: number }>(STORE_TABLES.skills, created.skillId)!;
+    const skillDir = dirname(storedSkill.path);
+    assert.equal(existsSync(storedSkill.path), true);
+
+    // Undo must remove skill from registry AND delete managed skill directory on disk
+    controlActions.handlers['controlActions.undo']({ actionId: created.controlActionId });
+    assert.equal(existsSync(skillDir), false, 'skill_create Undo must remove managed skill directory from disk');
+
+    // 3. skills.remove marks pending update suggestions targeting that skill as stale
+    const managedDir = join(root, 'skills', 'to-remove');
+    mkdirSync(managedDir, { recursive: true });
+    const removePath = join(managedDir, 'SKILL.md');
+    writeFileSync(removePath, '# Temp Skill\nStep 1.\n', 'utf8');
+    const added = skills.handlers['skills.add']({ path: removePath, name: 'Temp Skill' }) as {
+      id: string;
+      version: number;
+    };
+    const pendingUpd = suggestions.enqueueDraft({
+      botId,
+      sessionId,
+      proposal: {
+        action: 'update',
+        targetSkillId: added.id,
+        targetSkillName: 'Temp Skill',
+        summary: 'Add step 2 to temp skill',
+        rationale: 'Repeated correction.',
+        draftContent: '# Temp Skill\nStep 1.\nStep 2.\n',
+      },
+    });
+    assert.equal(pendingUpd.enqueued, true);
+    skills.handlers['skills.remove']({ id: added.id, expectedVersion: added.version });
+    const afterRemove = store.get<{ id: string; status: string }>(
+      STORE_TABLES.skill_learning_suggestions,
+      pendingUpd.suggestion!.id,
+    );
+    assert.equal(afterRemove?.status, 'stale');
+  } finally {
+    skills.close();
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+    rmSync(outsideDir, { recursive: true, force: true });
+  }
+});
+
+test('Production createHostSkillLearningSynthesizer runs end-to-end from memory review settlement into Inbox and Undo', async () => {
+  const root = makeTempRoot();
+  const store = openWorkspace(root);
+  const skills = createSkills(store, {} as never);
+  try {
+    const nowMs = 1_750_000_000_000;
+    const botId = 'bot_synth';
+    const sessionId = 'sess_synth';
+    store.put(STORE_TABLES.bots, {
+      id: botId,
+      version: 1,
+      name: 'Synth Bot',
+      role: 'engineer',
+      selection: { kind: 'direct', connectionId: 'conn_1', modelId: 'model_1' },
+      archived: false,
+    });
+    store.put(STORE_TABLES.bot_sessions, {
+      id: sessionId,
+      version: 1,
+      botId,
+      purpose: 'chat',
+      visibility: 'private',
+      ownerPrincipalId: 'owner',
+      updatedAt: nowMs,
+    });
+    store.put(STORE_TABLES.messages, {
+      id: 'm1',
+      botId,
+      sessionId,
+      seq: 1,
+      role: 'user',
+      text: 'Actually do not run npm install, use pnpm instead.',
+    });
+    store.put(STORE_TABLES.messages, {
+      id: 'm2',
+      botId,
+      sessionId,
+      seq: 2,
+      role: 'user',
+      text: 'Wrong again, never use yarn in this repo.',
+    });
+
+    let executeCalls = 0;
+    const fakeModels = {
+      execute: async () => {
+        executeCalls += 1;
+        return {
+          text: JSON.stringify({
+            action: 'create',
+            targetSlug: 'pnpm-repo-rules',
+            targetSkillName: 'PNPM Repo Rules',
+            summary: 'Always use pnpm instead of npm or yarn',
+            rationale: 'Owner corrected package manager usage twice in this session.',
+            draftContent: '---\nname: PNPM Repo Rules\n---\n# PNPM Repo Rules\nAlways run pnpm commands.\n',
+          }),
+        };
+      },
+    } as unknown as Models;
+
+    const controlActions = createControlActions(store, {
+      restoreSkillLifecycle: (kind, targetId, beforeSnapshot, afterVersion) => {
+        restoreSkillLifecycleControlAction({
+          store,
+          skills,
+          kind,
+          targetId,
+          beforeSnapshot,
+          afterVersion,
+          dataRoot: root,
+        });
+      },
+    });
+
+    const synthesizer = createHostSkillLearningSynthesizer({ store, models: fakeModels, dataRoot: root });
+    const suggestions = createSkillLearningSuggestions(store, {
+      skills,
+      dataRoot: root,
+      recordControlAction: (entry) => controlActions.record(entry),
+      synthesizeDraft: synthesizer,
+      now: () => nowMs,
+    });
+
+    const res = await suggestions.evaluateAndMaybeEnqueue({ botId, sessionId, nowMs });
+    assert.equal(executeCalls, 1);
+    assert.equal(res.enqueued, true);
+    assert.ok(res.suggestion);
+    assert.equal(res.suggestion.targetSlug, 'pnpm-repo-rules');
+
+    const applied = suggestions.applySuggestion({ id: res.suggestion.id });
+    assert.equal(applied.applied, true);
+    assert.ok(applied.controlActionId);
+    const undo = controlActions.handlers['controlActions.undo']({ actionId: applied.controlActionId }) as {
+      ok: boolean;
+    };
+    assert.equal(undo.ok, true);
   } finally {
     skills.close();
     store.close();

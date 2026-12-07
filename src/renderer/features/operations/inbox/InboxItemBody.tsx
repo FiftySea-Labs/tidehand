@@ -57,6 +57,7 @@ export function InboxItemBody(props: {
     (t as (k: string, p?: Record<string, string | number>) => string)(key, params);
 
   const [techOpen, setTechOpen] = createSignal(false);
+  const [skillDiffOpen, setSkillDiffOpen] = createSignal(false);
   const [editingMemory, setEditingMemory] = createSignal(false);
   const [memoryDraft, setMemoryDraft] = createSignal('');
   const [replyingFollowUp, setReplyingFollowUp] = createSignal(false);
@@ -456,18 +457,35 @@ export function InboxItemBody(props: {
               <p class="uinbox-inline-sub">{item().summary}</p>
             </Show>
             <Show when={typeof payload().diffPreview === 'string' && String(payload().diffPreview).trim().length > 0}>
-              <pre class="uinbox-tech-pre">{String(payload().diffPreview)}</pre>
+              <button
+                type="button"
+                class="uinbox-tech-toggle"
+                aria-expanded={skillDiffOpen() ? 'true' : 'false'}
+                onClick={() => setSkillDiffOpen((v) => !v)}
+              >
+                <Icon name={skillDiffOpen() ? 'down' : 'next'} size="xs" />
+                <span>{translate(skillDiffOpen() ? 'inbox.action.hideDiff' : 'inbox.action.showDiff')}</span>
+              </button>
             </Show>
           </div>
           <div class="uinbox-inline-actions">
             <Action disabled={props.busy} onClick={() => props.handlers.onDismissSkillSuggestion(item())}>
               {translate('inbox.action.dismiss')}
             </Action>
-            <Action primary disabled={props.busy} onClick={() => props.handlers.onApplySkillSuggestion(item())}>
+            <Action neutral disabled={props.busy} onClick={() => props.handlers.onApplySkillSuggestion(item())}>
               {translate('inbox.action.applyToSkill')}
             </Action>
           </div>
         </div>
+        <Show
+          when={
+            skillDiffOpen() &&
+            typeof payload().diffPreview === 'string' &&
+            String(payload().diffPreview).trim().length > 0
+          }
+        >
+          <pre class="uinbox-tech-pre">{String(payload().diffPreview)}</pre>
+        </Show>
       </Match>
 
       {/* 9. Follow-up item */}

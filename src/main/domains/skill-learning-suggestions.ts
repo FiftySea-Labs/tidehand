@@ -1,5 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
   makeInboxItemId,
@@ -41,6 +50,16 @@ export const SKILL_LEARNING_SETTINGS_TABLE = STORE_TABLES.skill_learning_setting
 export const SKILL_LEARNING_SETTINGS_ID = 'global';
 export const SKILL_LEARNING_COOLDOWN_MS = 24 * 60 * 60_000;
 export const SKILL_LEARNING_MAX_PENDING_PER_BOT = 3;
+export const SKILL_LEARNING_DEFAULT_LIST_LIMIT = 50;
+export const SKILL_LEARNING_MAX_LIST_LIMIT = 100;
+const MAX_DIFF_PREVIEW_LINE_CHARS = 200;
+const MAX_DIFF_PREVIEW_BYTES = 4_096;
+
+export type SkillLearningSynthesizer = (params: {
+  botId: string;
+  sessionId: string;
+  signals: SkillLearningTriggerSignals;
+}) => Promise<SkillLearningDraftProposal | null> | SkillLearningDraftProposal | null;
 
 const SAFE_SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
@@ -113,10 +132,8 @@ type MessageRow = Item & {
   origin?: Data;
 };
 
-type WorkStep = {
-  kind?: string;
-  status?: string;
-  error?: string;
+type BotRow = Item & {
+  dedicatedPrincipalId?: string;
 };
 
 function sanitizeSlug(raw: string): string {
@@ -127,6 +144,46 @@ function sanitizeSlug(raw: string): string {
     .replace(/^-+|-+$/g, '')
     .slice(0, 64);
   return normalized || 'learned-skill';
+}
+
+function resolveUniqueCreateSlug(params: {
+  store: Store;
+  rawSlug: string;
+  targetSkillName: string;
+  draftContent: string;
+  dataRoot?: string;
+}): string {
+  const base = sanitizeSlug(params.rawSlug);
+  const hashSuffix = createHash('sha256')
+    .update(`${params.targetSkillName}\0${params.draftContent.trim()}`)
+    .digest('hex')
+    .slice(0, 6);
+  const needsSuffix = (candidate: string): boolean => {
+    if (params.dataRoot) {
+      const candidateDir = resolve(params.dataRoot, 'skills', candidate);
+      if (existsSync(candidateDir)) return true;
+    }
+    return params.store
+      .list<SkillLearningSuggestionRecord>(SKILL_LEARNING_SUGGESTIONS_TABLE)
+      .some((row) => row.action === 'create' && row.status === 'pending' && row.targetSlug === candidate);
+  };
+  if (base === 'learned-skill' || needsSuffix(base)) {
+    return `${base.slice(0, 57)}-${hashSuffix}`;
+  }
+  return base;
+}
+
+export function markSkillLearningSuggestionsStaleForSkill(store: Store, skillId: string, nowMs = Date.now()): void {
+  for (const sug of store.list<SkillLearningSuggestionRecord>(SKILL_LEARNING_SUGGESTIONS_TABLE)) {
+    if (sug.targetSkillId === skillId && sug.status === 'pending') {
+      store.put<SkillLearningSuggestionRecord>(SKILL_LEARNING_SUGGESTIONS_TABLE, {
+        ...sug,
+        status: 'stale',
+        version: sug.version + 1,
+        updatedAt: nowMs,
+      });
+    }
+  }
 }
 
 export function computeSuggestionDedupeFingerprint(
@@ -142,6 +199,23 @@ export function computeSuggestionDedupeFingerprint(
     .slice(0, 32);
 }
 
+function clipDiffLine(prefix: string, line: string): string {
+  const clipped = line.length > MAX_DIFF_PREVIEW_LINE_CHARS ? `${line.slice(0, MAX_DIFF_PREVIEW_LINE_CHARS)}…` : line;
+  return `${prefix}${clipped}`;
+}
+
+function boundDiffPreviewBytes(lines: readonly string[]): string {
+  const out: string[] = [];
+  let bytes = 0;
+  for (const line of lines) {
+    const lineBytes = Buffer.byteLength(line, 'utf8') + (out.length > 0 ? 1 : 0);
+    if (bytes + lineBytes > MAX_DIFF_PREVIEW_BYTES) break;
+    out.push(line);
+    bytes += lineBytes;
+  }
+  return out.join('\n');
+}
+
 /**
  * Produces a concise, bounded line-oriented diff preview comparing prior and proposed SKILL.md text.
  */
@@ -155,24 +229,21 @@ export function buildCompactSkillDiffPreview(before: string, after: string, maxL
   for (const line of prevLines) {
     const trimmed = line.trim();
     if (trimmed && !nextSet.has(trimmed)) {
-      out.push(`- ${line}`);
+      out.push(clipDiffLine('- ', line));
       if (out.length >= maxLines) break;
     }
   }
   for (const line of nextLines) {
     const trimmed = line.trim();
     if (trimmed && !prevSet.has(trimmed)) {
-      out.push(`+ ${line}`);
+      out.push(clipDiffLine('+ ', line));
       if (out.length >= maxLines) break;
     }
   }
   if (out.length === 0) {
-    return nextLines
-      .slice(0, Math.min(8, maxLines))
-      .map((line) => `  ${line}`)
-      .join('\n');
+    return boundDiffPreviewBytes(nextLines.slice(0, Math.min(8, maxLines)).map((line) => clipDiffLine('  ', line)));
   }
-  return out.slice(0, maxLines).join('\n');
+  return boundDiffPreviewBytes(out.slice(0, maxLines));
 }
 
 function getSkillLearningSettings(store: Store, nowMs: number): SkillLearningSettingsRecord {
@@ -194,20 +265,39 @@ function isOwnerOneOnOneSession(store: Store, botId: string, sessionId: string):
   if (session.purpose && session.purpose !== 'chat') return undefined;
   if (session.visibility === 'shared') return undefined;
   if (session.ownerPrincipalId && session.ownerPrincipalId !== OWNER_PRINCIPAL_ID) return undefined;
-  if (session.channelKey && session.channelKey.startsWith('group:')) return undefined;
+  if (session.channelKey?.startsWith('group:')) return undefined;
   return session;
+}
+
+function isNonOwnerOrNonPrivateRun(run: Run): boolean {
+  const origin = run.request.origin;
+  if (!origin) return false;
+  if (origin.nonOwner === true) return true;
+  if (
+    typeof origin.principalId === 'string' &&
+    origin.principalId.trim() &&
+    origin.principalId !== OWNER_PRINCIPAL_ID
+  ) {
+    return true;
+  }
+  if (origin.isGroupChat === true) return true;
+  if (origin.kind === 'webhook' || origin.kind === 'schedule') return true;
+  if (origin.kind === 'channel') {
+    if (origin.isOwner !== true || origin.chatType === 'group') return true;
+  }
+  return false;
 }
 
 function extractToolFailureRecoveryCount(runs: readonly Run[]): number {
   let recoveries = 0;
   for (const run of runs) {
-    const steps = Array.isArray(run.workSteps) ? (run.workSteps as WorkStep[]) : [];
+    const steps = Array.isArray(run.steps) ? run.steps : [];
     let failedCount = 0;
     let recovered = false;
     for (const step of steps) {
-      if (step.status === 'failed' || step.status === 'error' || Boolean(step.error)) {
+      if (step.status === 'failed' || step.error) {
         failedCount += 1;
-      } else if (failedCount > 0 && (step.status === 'done' || step.status === 'succeeded')) {
+      } else if (failedCount > 0 && step.status === 'confirmed') {
         recovered = true;
       }
     }
@@ -218,12 +308,7 @@ function extractToolFailureRecoveryCount(runs: readonly Run[]): number {
   return recoveries;
 }
 
-function collectActiveManagedSkillIds(
-  store: Store,
-  botId: string,
-  sessionRuns: readonly Run[],
-  dataRoot?: string,
-): string[] {
+function collectActiveManagedSkillIds(store: Store, botId: string, dataRoot?: string): string[] {
   const seen = new Set<string>();
   const skills = store.list<StoredSkill>(STORE_TABLES.skills);
   const managedById = new Map<string, StoredSkill>();
@@ -232,19 +317,30 @@ function collectActiveManagedSkillIds(
     if (dataRoot && !isManagedSkillPath(skill.path, dataRoot)) continue;
     managedById.set(skill.id, skill);
   }
+  const optedOutIds = new Set<string>();
+  for (const opt of store.list<Item & { executor?: { kind?: string; id?: string }; skillId?: string }>(
+    STORE_TABLES.skill_optouts,
+  )) {
+    if (opt.executor?.kind === 'bot' && opt.executor.id === botId && typeof opt.skillId === 'string') {
+      optedOutIds.add(opt.skillId);
+    }
+  }
   for (const ref of store.list<Item & { executor?: { kind?: string; id?: string }; skillId?: string }>(
     STORE_TABLES.capability_refs,
   )) {
-    if (ref.executor?.kind === 'bot' && ref.executor.id === botId && ref.skillId && managedById.has(ref.skillId)) {
+    if (
+      ref.executor?.kind === 'bot' &&
+      ref.executor.id === botId &&
+      ref.skillId &&
+      managedById.has(ref.skillId) &&
+      !optedOutIds.has(ref.skillId)
+    ) {
       seen.add(ref.skillId);
     }
   }
-  for (const run of sessionRuns) {
-    const skillsMeta = run.request.input?.activeSkillIds;
-    if (Array.isArray(skillsMeta)) {
-      for (const id of skillsMeta) {
-        if (typeof id === 'string' && managedById.has(id)) seen.add(id);
-      }
+  for (const skillId of managedById.keys()) {
+    if (!optedOutIds.has(skillId)) {
+      seen.add(skillId);
     }
   }
   return [...seen];
@@ -280,8 +376,24 @@ export function evaluateSkillLearningTrigger(params: {
   if (!isOwnerOneOnOneSession(store, botId, sessionId)) {
     return { eligible: false, reason: 'not_owner_1on1', signals: emptySignals };
   }
+  const bot = store.get<BotRow>(STORE_TABLES.bots, botId);
+  if (bot?.dedicatedPrincipalId && bot.dedicatedPrincipalId !== OWNER_PRINCIPAL_ID) {
+    return { eligible: false, reason: 'not_owner_1on1', signals: emptySignals };
+  }
   if (isBotMemoryTainted(store, botId)) {
     return { eligible: false, reason: 'memory_tainted', signals: emptySignals };
+  }
+
+  const allSessionRuns = store
+    .list<Run>(STORE_TABLES.runs)
+    .filter(
+      (run) =>
+        run.request.executor.kind === 'bot' &&
+        run.request.executor.id === botId &&
+        run.request.target.sessionId === sessionId,
+    );
+  if (allSessionRuns.some(isNonOwnerOrNonPrivateRun)) {
+    return { eligible: false, reason: 'not_owner_1on1', signals: emptySignals };
   }
 
   const sessionMessages = store
@@ -313,15 +425,7 @@ export function evaluateSkillLearningTrigger(params: {
     return { eligible: false, reason: 'cooldown_active', signals: emptySignals };
   }
 
-  const sessionRuns = store
-    .list<Run>(STORE_TABLES.runs)
-    .filter(
-      (run) =>
-        run.request.executor.kind === 'bot' &&
-        run.request.executor.id === botId &&
-        run.request.target.sessionId === sessionId &&
-        run.request.trigger === 'bot_message',
-    );
+  const sessionRuns = allSessionRuns.filter((run) => run.request.trigger === 'bot_message');
 
   const toolFailureRecoveryCount = extractToolFailureRecoveryCount(sessionRuns);
   let userCorrectionCount = 0;
@@ -331,7 +435,7 @@ export function evaluateSkillLearningTrigger(params: {
       userCorrectionCount += 1;
     }
   }
-  const activeManagedSkillIds = collectActiveManagedSkillIds(store, botId, sessionRuns, dataRoot);
+  const activeManagedSkillIds = collectActiveManagedSkillIds(store, botId, dataRoot);
   const signals: SkillLearningTriggerSignals = {
     toolFailureRecoveryCount,
     userCorrectionCount,
@@ -401,8 +505,14 @@ export function createSkillLearningSuggestions(store: Store, deps: CreateSkillLe
   function listSuggestions(filter?: {
     botId?: string;
     status?: 'pending' | 'applied' | 'dismissed' | 'stale' | 'all';
+    limit?: number;
   }): SkillLearningSuggestionRecord[] {
     const statusFilter = filter?.status ?? 'pending';
+    const rawLimit =
+      typeof filter?.limit === 'number' && Number.isFinite(filter.limit)
+        ? Math.floor(filter.limit)
+        : SKILL_LEARNING_DEFAULT_LIST_LIMIT;
+    const limit = Math.max(1, Math.min(SKILL_LEARNING_MAX_LIST_LIMIT, rawLimit));
     return store
       .list<SkillLearningSuggestionRecord>(SKILL_LEARNING_SUGGESTIONS_TABLE)
       .filter((row) => {
@@ -410,7 +520,8 @@ export function createSkillLearningSuggestions(store: Store, deps: CreateSkillLe
         if (statusFilter !== 'all' && row.status !== statusFilter) return false;
         return true;
       })
-      .sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id));
+      .sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id))
+      .slice(0, limit);
   }
 
   function enqueueDraft(params: {
@@ -432,6 +543,7 @@ export function createSkillLearningSuggestions(store: Store, deps: CreateSkillLe
     let previousContent = '';
     let expectedRevision: number | undefined;
     let targetSkillId: string | undefined;
+    let targetSlug: string | undefined;
     let targetSkillName = draft.targetSkillName;
     let targetKey = '';
 
@@ -452,10 +564,17 @@ export function createSkillLearningSuggestions(store: Store, deps: CreateSkillLe
       targetSkillName = existing.name;
       targetKey = existing.id;
     } else {
-      const slug = sanitizeSlug(draft.targetSlug ?? draft.targetSkillName);
+      const slug = resolveUniqueCreateSlug({
+        store,
+        rawSlug: draft.targetSlug ?? draft.targetSkillName,
+        targetSkillName: draft.targetSkillName,
+        draftContent: draft.draftContent,
+        dataRoot,
+      });
       if (!SAFE_SLUG_PATTERN.test(slug)) {
         return { enqueued: false, reason: 'invalid_slug' };
       }
+      targetSlug = slug;
       targetKey = `create:${slug}`;
     }
 
@@ -496,6 +615,7 @@ export function createSkillLearningSuggestions(store: Store, deps: CreateSkillLe
       sessionId: params.sessionId,
       action: draft.action,
       ...(targetSkillId ? { targetSkillId } : {}),
+      ...(targetSlug ? { targetSlug } : {}),
       targetSkillName,
       ...(expectedRevision !== undefined ? { expectedRevision } : {}),
       summary: draft.summary,
@@ -625,8 +745,11 @@ export function createSkillLearningSuggestions(store: Store, deps: CreateSkillLe
         });
         throw new HostError('SKILL_NOT_FOUND', { skillId: suggestion.targetSkillId });
       }
-      const expectedRev = input.expectedRevision ?? suggestion.expectedRevision;
-      if (expectedRev !== undefined && expectedRev !== skill.version) {
+      // Enforce optimistic lock strictly against BOTH the stored draft revision and any caller-provided revision.
+      const storedRevisionMismatch =
+        typeof suggestion.expectedRevision !== 'number' || suggestion.expectedRevision !== skill.version;
+      const callerRevisionMismatch = input.expectedRevision !== undefined && input.expectedRevision !== skill.version;
+      if (storedRevisionMismatch || callerRevisionMismatch) {
         store.put<SkillLearningSuggestionRecord>(SKILL_LEARNING_SUGGESTIONS_TABLE, {
           ...suggestion,
           status: 'stale',
@@ -635,7 +758,7 @@ export function createSkillLearningSuggestions(store: Store, deps: CreateSkillLe
         });
         throw new HostError('SKILL_VERSION_CONFLICT', {
           skillId: skill.id,
-          expectedRevision: expectedRev,
+          expectedRevision: storedRevisionMismatch ? suggestion.expectedRevision : input.expectedRevision,
           actualRevision: skill.version,
           reason: 'This Skill was updated since the suggestion was generated. Refresh before applying.',
         });
@@ -665,35 +788,46 @@ export function createSkillLearningSuggestions(store: Store, deps: CreateSkillLe
       }
 
       writeFileSync(realTargetPath, suggestion.draftContent, 'utf8');
-      const refreshed = skills.handlers['skills.refresh']({
-        id: skill.id,
-        expectedVersion: skill.version,
-      }) as StoredSkill;
+      let refreshed: StoredSkill;
+      let controlAction: ControlActionRecord | undefined;
+      try {
+        refreshed = skills.handlers['skills.refresh']({
+          id: skill.id,
+          expectedVersion: skill.version,
+        }) as StoredSkill;
 
-      const controlAction = recordControlAction?.({
-        runId: `skill_suggestion:${suggestion.id}`,
-        botId: suggestion.botId,
-        sessionId: suggestion.sessionId,
-        kind: 'skill_update',
-        targetId: refreshed.id,
-        targetName: refreshed.name,
-        summary: `Applied learned update to skill "${refreshed.name}"`,
-        settingsPath: 'settings/skills',
-        targetRoute: 'settings/skills',
-        beforeSnapshot: {
-          previousContent,
-          previousName: skill.name,
-        },
-        afterVersion: refreshed.version,
-      });
+        controlAction = recordControlAction?.({
+          runId: `skill_suggestion:${suggestion.id}`,
+          botId: suggestion.botId,
+          sessionId: suggestion.sessionId,
+          kind: 'skill_update',
+          targetId: refreshed.id,
+          targetName: refreshed.name,
+          summary: `Applied learned update to skill "${refreshed.name}"`,
+          settingsPath: 'settings/skills',
+          targetRoute: 'settings/skills',
+          beforeSnapshot: {
+            previousContent,
+            previousName: skill.name,
+          },
+          afterVersion: refreshed.version,
+        });
 
-      store.put<SkillLearningSuggestionRecord>(SKILL_LEARNING_SUGGESTIONS_TABLE, {
-        ...suggestion,
-        status: 'applied',
-        ...(controlAction ? { appliedControlActionId: controlAction.id } : {}),
-        version: suggestion.version + 1,
-        updatedAt: nowMs,
-      });
+        store.put<SkillLearningSuggestionRecord>(SKILL_LEARNING_SUGGESTIONS_TABLE, {
+          ...suggestion,
+          status: 'applied',
+          ...(controlAction ? { appliedControlActionId: controlAction.id } : {}),
+          version: suggestion.version + 1,
+          updatedAt: nowMs,
+        });
+      } catch (err) {
+        try {
+          writeFileSync(realTargetPath, previousContent, 'utf8');
+        } catch {
+          // Best-effort rollback of SKILL.md on failed refresh/persist.
+        }
+        throw err;
+      }
 
       return {
         applied: true,
@@ -716,9 +850,9 @@ export function createSkillLearningSuggestions(store: Store, deps: CreateSkillLe
       throw new HostError(quality.code, { reason: quality.reason });
     }
     const baseDir = resolve(dataRoot, 'skills');
-    mkdirSync(baseDir, { recursive: true });
+    mkdirSync(baseDir, { recursive: true, mode: 0o700 });
     const realBase = realpathSync(baseDir);
-    const slug = sanitizeSlug(suggestion.targetSkillName);
+    const slug = suggestion.targetSlug ?? sanitizeSlug(suggestion.targetSkillName);
     if (!SAFE_SLUG_PATTERN.test(slug)) {
       throw new HostError('INVALID_FIELD', { field: 'slug', reason: 'Invalid skill slug.' });
     }
@@ -726,39 +860,84 @@ export function createSkillLearningSuggestions(store: Store, deps: CreateSkillLe
     if (!within(realBase, targetDir) || targetDir === realBase) {
       throw new HostError('SKILL_FILE_FORBIDDEN', { slug });
     }
-    const manifestPath = join(targetDir, 'SKILL.md');
-    if (existsSync(manifestPath)) {
-      throw new HostError('SKILL_ALREADY_EXISTS', { slug });
+    let createdTargetDir = false;
+    if (existsSync(targetDir)) {
+      const targetStat = lstatSync(targetDir);
+      if (targetStat.isSymbolicLink() || !targetStat.isDirectory()) {
+        throw new HostError('SKILL_FILE_FORBIDDEN', { slug });
+      }
+    } else {
+      mkdirSync(targetDir, { recursive: true, mode: 0o700 });
+      createdTargetDir = true;
     }
-    mkdirSync(targetDir, { recursive: true });
-    writeFileSync(manifestPath, suggestion.draftContent, 'utf8');
-    const registered = skills.handlers['skills.add']({
-      path: realpathSync(manifestPath),
-      name: suggestion.targetSkillName,
-    }) as StoredSkill;
+    const realTargetDir = realpathSync(targetDir);
+    if (!within(realBase, realTargetDir) || realTargetDir === realBase) {
+      throw new HostError('SKILL_FILE_FORBIDDEN', { slug });
+    }
+    const manifestPath = join(realTargetDir, 'SKILL.md');
+    try {
+      const manifestStat = lstatSync(manifestPath);
+      if (manifestStat.isSymbolicLink()) {
+        throw new HostError('SKILL_FILE_FORBIDDEN', { slug });
+      }
+      throw new HostError('SKILL_ALREADY_EXISTS', { slug });
+    } catch (err) {
+      if (err instanceof HostError) throw err;
+    }
+    try {
+      writeFileSync(manifestPath, suggestion.draftContent, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code === 'EEXIST') throw new HostError('SKILL_ALREADY_EXISTS', { slug });
+      throw err;
+    }
+    let registered: StoredSkill;
+    let controlAction: ControlActionRecord | undefined;
+    try {
+      const realManifestPath = realpathSync(manifestPath);
+      if (!isManagedSkillPath(realManifestPath, dataRoot)) {
+        throw new HostError('SKILL_FILE_FORBIDDEN', { slug });
+      }
+      registered = skills.handlers['skills.add']({
+        path: realManifestPath,
+        name: suggestion.targetSkillName,
+      }) as StoredSkill;
 
-    const controlAction = recordControlAction?.({
-      runId: `skill_suggestion:${suggestion.id}`,
-      botId: suggestion.botId,
-      sessionId: suggestion.sessionId,
-      kind: 'skill_create',
-      targetId: registered.id,
-      targetName: registered.name,
-      summary: `Created learned skill "${registered.name}"`,
-      settingsPath: 'settings/skills',
-      targetRoute: 'settings/skills',
-      beforeSnapshot: { slug },
-      afterVersion: registered.version,
-    });
+      controlAction = recordControlAction?.({
+        runId: `skill_suggestion:${suggestion.id}`,
+        botId: suggestion.botId,
+        sessionId: suggestion.sessionId,
+        kind: 'skill_create',
+        targetId: registered.id,
+        targetName: registered.name,
+        summary: `Created learned skill "${registered.name}"`,
+        settingsPath: 'settings/skills',
+        targetRoute: 'settings/skills',
+        beforeSnapshot: { slug },
+        afterVersion: registered.version,
+      });
 
-    store.put<SkillLearningSuggestionRecord>(SKILL_LEARNING_SUGGESTIONS_TABLE, {
-      ...suggestion,
-      targetSkillId: registered.id,
-      status: 'applied',
-      ...(controlAction ? { appliedControlActionId: controlAction.id } : {}),
-      version: suggestion.version + 1,
-      updatedAt: nowMs,
-    });
+      store.put<SkillLearningSuggestionRecord>(SKILL_LEARNING_SUGGESTIONS_TABLE, {
+        ...suggestion,
+        targetSkillId: registered.id,
+        targetSlug: slug,
+        status: 'applied',
+        ...(controlAction ? { appliedControlActionId: controlAction.id } : {}),
+        version: suggestion.version + 1,
+        updatedAt: nowMs,
+      });
+    } catch (err) {
+      try {
+        if (createdTargetDir) {
+          rmSync(realTargetDir, { recursive: true, force: true });
+        } else {
+          unlinkSync(manifestPath);
+        }
+      } catch {
+        // Best-effort cleanup of newly created SKILL.md on failed add/persist.
+      }
+      throw err;
+    }
 
     return {
       applied: true,
@@ -792,7 +971,7 @@ export function createSkillLearningSuggestions(store: Store, deps: CreateSkillLe
 
   const handlers: Handlers = {
     'skills.suggestions.list': defineTypedHandler<
-      { botId?: string; status?: 'pending' | 'applied' | 'dismissed' | 'stale' | 'all' },
+      { botId?: string; status?: 'pending' | 'applied' | 'dismissed' | 'stale' | 'all'; limit?: number },
       SkillLearningSuggestionRecord[]
     >((input) =>
       listSuggestions({
@@ -800,6 +979,7 @@ export function createSkillLearningSuggestions(store: Store, deps: CreateSkillLe
         ...(typeof input.status === 'string'
           ? { status: input.status as 'pending' | 'applied' | 'dismissed' | 'stale' | 'all' }
           : {}),
+        ...(typeof input.limit === 'number' ? { limit: input.limit } : {}),
       }),
     ),
     'skills.suggestions.apply': defineTypedHandler<
@@ -849,6 +1029,12 @@ export const skillLearningSuggestionsSourceProvider: InboxSourceProvider = {
     for (const sug of ctx.store.list<SkillLearningSuggestionRecord>(SKILL_LEARNING_SUGGESTIONS_TABLE)) {
       if (sug.status !== 'pending') continue;
       if (!ctx.activeBotIds.has(sug.botId)) continue;
+      if (sug.action === 'update') {
+        const targetSkill = sug.targetSkillId
+          ? ctx.store.get<StoredSkill>(STORE_TABLES.skills, sug.targetSkillId)
+          : undefined;
+        if (!targetSkill || targetSkill.status === 'removed') continue;
+      }
       const botName = ctx.botNames.get(sug.botId) ?? sug.botId;
       items.push({
         id: makeInboxItemId('skill_learning_suggestion', sug.id),

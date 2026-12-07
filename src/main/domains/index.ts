@@ -34,7 +34,7 @@ import { createMemoryCuration } from './memory-curation';
 import { createFollowUps } from './follow-ups';
 import { createReviews } from './memory-reviews';
 import { createSkills } from './skills';
-import { createSkillLearningSuggestions } from './skill-learning-suggestions';
+import { createSkillLearningSuggestions, type SkillLearningSynthesizer } from './skill-learning-suggestions';
 import { createMcp, type CreateMcpOptions, type DomainSecrets } from './mcp';
 import { createMcpApps } from './mcp-apps';
 import { createCalls } from './object-calls';
@@ -92,6 +92,7 @@ export interface DomainRuntimePorts {
   channelBridge?: ChannelBridge;
   engineeringCapabilities?: EngineeringCapabilities;
   compactionSummarizer?: CompactionSummarizer | undefined;
+  skillLearningSynthesizer?: SkillLearningSynthesizer | undefined;
   getGlobalQuietHours?: () => QuietHoursConfig;
   onBriefingDelivered?: (params: {
     botId: string;
@@ -175,6 +176,7 @@ export function createDomains(
     settings?: SettingsBridge;
     channel?: ChannelBridge;
     compactionSummarizer?: CompactionSummarizer;
+    skillLearningSynthesizer?: SkillLearningSynthesizer;
     engineeringCapabilities: EngineeringCapabilities;
   } = {
     channel: options.channelBridge,
@@ -492,6 +494,7 @@ export function createDomains(
     skills,
     dataRoot: root,
     recordControlAction: (entry) => controlActions.record(entry),
+    synthesizeDraft: (params) => (bridges.skillLearningSynthesizer ? bridges.skillLearningSynthesizer(params) : null),
     ...(options.now ? { now: options.now } : {}),
   });
   skillLearningSuggestionsRef = skillLearningSuggestions;
@@ -556,6 +559,7 @@ export function createDomains(
         };
       }
       if ('compactionSummarizer' in ports) bridges.compactionSummarizer = ports.compactionSummarizer;
+      if ('skillLearningSynthesizer' in ports) bridges.skillLearningSynthesizer = ports.skillLearningSynthesizer;
       if (ports.getGlobalQuietHours) bridges.getGlobalQuietHours = ports.getGlobalQuietHours;
       if (ports.onBriefingDelivered) bridges.onBriefingDelivered = ports.onBriefingDelivered;
       if (ports.webhookRelayBridge) bridges.webhookRelay = ports.webhookRelayBridge;

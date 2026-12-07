@@ -418,6 +418,19 @@ export interface RemoteAppContextValue {
     undoToken: string,
     hostId?: string,
   ) => Promise<{ kind: 'apply' | 'dismiss'; flow?: MobileFlowSummary }>;
+  applySkillLearningSuggestion: (
+    params: { id: string; expectedRevision?: number },
+    hostId?: string,
+  ) => Promise<{
+    applied: true;
+    suggestionId: string;
+    skillId: string;
+    skillName: string;
+    skillVersion: number;
+    controlActionId?: string;
+  }>;
+  dismissSkillLearningSuggestion: (id: string, hostId?: string) => Promise<{ dismissed: true; suggestionId: string }>;
+  undoControlAction: (actionId: string, hostId?: string) => Promise<{ ok: true; alreadyUndone?: boolean }>;
   handoffFlowOptimizationToBot: (
     params: { suggestionId: string; botId?: string; sessionMode?: 'new' | 'latest'; note?: string },
     hostId?: string,

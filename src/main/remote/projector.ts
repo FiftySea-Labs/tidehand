@@ -708,6 +708,19 @@ export function projectRemoteResult(action: string, value: unknown): unknown {
   if (action === 'skills.setEnabled' && value && typeof value === 'object' && !Array.isArray(value)) {
     return projectSkill(value);
   }
+  if (action === 'skills.suggestions.list' && Array.isArray(value)) {
+    return value.slice(0, 20).map((item) => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
+      const obj = item as Record<string, unknown>;
+      const draft = typeof obj.draftContent === 'string' ? obj.draftContent : '';
+      const diff = typeof obj.diffPreview === 'string' ? obj.diffPreview : '';
+      return {
+        ...obj,
+        draftContent: draft.length > 8_192 ? `${draft.slice(0, 8_192)}\n…` : draft,
+        diffPreview: diff.length > 4_096 ? `${diff.slice(0, 4_096)}\n…` : diff,
+      };
+    });
+  }
   if (action === 'channels.list' && Array.isArray(value)) {
     return value.map(projectChannelSummary);
   }

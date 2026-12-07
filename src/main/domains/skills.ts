@@ -43,6 +43,7 @@ import {
   type WorkspaceSkillEntry,
 } from './skill-files';
 import { parseGitHubSkillSource, type ParsedGitHubSkillSource } from './skill-github-source';
+import { markSkillLearningSuggestionsStaleForSkill } from './skill-learning-suggestions';
 import {
   inspectSkillPackage,
   isZipMagic,
@@ -1343,16 +1344,10 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
         return saved;
       });
     },
-    'skills.refresh': (input) => {
-      const requestedId = text(input.id ?? input.skillId, 'skillId', 200);
-      if (isSystemSkillId(requestedId)) throw new HostError('SYSTEM_SKILL_READ_ONLY', { skillId: requestedId });
-      return store.transaction(() => refresh(change(input)).skill);
-    },
+    'skills.refresh': (input) => store.transaction(() => refresh(changeMutable(input)).skill),
     'skills.setEnabled': (input) =>
       store.transaction(() => {
-        const requestedId = text(input.id ?? input.skillId, 'skillId', 200);
-        if (isSystemSkillId(requestedId)) throw new HostError('SYSTEM_SKILL_READ_ONLY', { skillId: requestedId });
-        const row = change(input);
+        const row = changeMutable(input);
         if (row.status === 'removed') throw new HostError('SKILL_NOT_FOUND');
         const enabled = bool(input.enabled, 'enabled');
         const saved = store.put<Skill>(skills, { ...row, enabled, version: row.version + 1, updatedAt: Date.now() });
@@ -1361,13 +1356,12 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
       }),
     'skills.remove': (input) =>
       store.transaction(() => {
-        const requestedId = text(input.id ?? input.skillId, 'skillId', 200);
-        if (isSystemSkillId(requestedId)) throw new HostError('SYSTEM_SKILL_READ_ONLY', { skillId: requestedId });
-        const row = change(input);
+        const row = changeMutable(input);
         unwatchSkill(row.id);
         for (const opt of store.list<SkillOptOut>(optOutsTable)) {
           if (opt.skillId === row.id) store.remove(optOutsTable, opt.id);
         }
+        markSkillLearningSuggestionsStaleForSkill(store, row.id);
         return store.put<Skill>(skills, {
           ...row,
           enabled: false,
@@ -1379,6 +1373,11 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
     'skills.bind': (input) => bind(input, true),
     'skills.unbind': (input) => bind(input, false),
   };
+  function changeMutable(input: Data): Skill {
+    const requestedId = text(input.id ?? input.skillId, 'skillId', 200);
+    if (isSystemSkillId(requestedId)) throw new HostError('SYSTEM_SKILL_READ_ONLY', { skillId: requestedId });
+    return change(input);
+  }
   function bindingsFor(executor: ObjectRef) {
     return store
       .list<Binding>(bound)

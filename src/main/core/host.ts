@@ -64,6 +64,7 @@ import type { LoginItemService } from '../desktop/login-item';
 import { evaluateRunNotification, isProactiveRun, type FlowNotifyPolicy } from '../desktop/notification-policy';
 import { createUpdateService, type UpdateBackend } from '../desktop/updater';
 import { createHostCompactionSummarizer } from './host/compaction-summarizer';
+import { createHostSkillLearningSynthesizer } from './host/skill-learning-synthesizer';
 import { createHostInboxAdapters } from './host/inbox-adapters';
 import { createHostLocalHandlers } from './host/local-handlers';
 import { createHostModelAndAuthWrappers } from './host/model-auth-wrappers';
@@ -857,6 +858,7 @@ export function createCoreHost(
   const scheduler = createScheduler(store, runtime, domains);
   domains.bindRuntimePorts?.({
     compactionSummarizer: createHostCompactionSummarizer(models),
+    skillLearningSynthesizer: createHostSkillLearningSynthesizer({ store, models, dataRoot: root }),
     scheduleChangeHook: (scheduleId, exemptRunId) => scheduler.onExternalChange(scheduleId, exemptRunId),
     scheduleRunNowHook: (scheduleId, requestId) =>
       scheduler.handlers['schedules.runNow']({ scheduleId, requestId }) as { id?: string; runId?: string },

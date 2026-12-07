@@ -40,6 +40,8 @@ export const enInbox = defineMessages('inbox', {
   'inbox.action.restore': 'Restore',
   'inbox.action.apply': 'Apply',
   'inbox.action.applyToSkill': 'Apply to Skill',
+  'inbox.action.showDiff': 'Show diff',
+  'inbox.action.hideDiff': 'Hide diff',
   'inbox.action.applyEssential': 'Essential',
   'inbox.action.applySearchable': 'Searchable',
   'inbox.action.reject': 'Reject',
@@ -78,6 +80,7 @@ export const enInbox = defineMessages('inbox', {
   'inbox.status.dismissed': 'Dismissed',
   'inbox.status.accepted': 'Applied',
   'inbox.status.rejected': 'Rejected',
+  'inbox.status.stale': 'Outdated',
   'inbox.status.pendingNew': '+{count} new pending · Refresh',
   'inbox.status.readOnlyRemote': 'Configure on host Mac',
   'inbox.status.verifyCode': 'Verify code: {code}',
@@ -117,4 +120,5 @@ export const enInbox = defineMessages('inbox', {
   'inbox.flowOpt.status.dismissed': 'Dismissed',
   'inbox.flowOpt.forceRollbackConfirm':
     'This Flow was edited after the suggestion was applied. Roll back anyway and overwrite with a new version?',
+  'inbox.skillLearning.appliedToast': 'Applied update to "{name}"',
 });

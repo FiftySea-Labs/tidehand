@@ -189,6 +189,7 @@ export interface SkillLearningSuggestionDto {
   sessionId: string;
   action: 'update' | 'create';
   targetSkillId?: string;
+  targetSlug?: string;
   targetSkillName: string;
   expectedRevision?: number;
   summary: string;
@@ -803,7 +804,7 @@ export interface CoreHostActionSchemaMap {
     output: { ok: true; alreadyUndone?: boolean; action: ControlActionSummaryDto };
   };
   'skills.suggestions.list': {
-    input: { botId?: string; status?: 'pending' | 'applied' | 'dismissed' | 'stale' | 'all' };
+    input: { botId?: string; status?: 'pending' | 'applied' | 'dismissed' | 'stale' | 'all'; limit?: number };
     output: SkillLearningSuggestionDto[];
   };
   'skills.suggestions.apply': {
