@@ -53,6 +53,8 @@ export interface FlowDagStepStreamEvent {
  */
 export interface FlowDagStreamHooks {
   onStepDelta?: (event: FlowDagStepStreamEvent) => void;
+  /** Returns true when `onStepDelta` already forwarded streamed text to `execution.delta`. */
+  hasStreamedToExecution?: () => boolean;
 }
 
 export interface StepRuntimeEntry {

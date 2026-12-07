@@ -17,6 +17,7 @@ import {
   type Store,
   type UiBlock,
 } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
 import {
   filterAuthorizedGroupMembers,
   getGroupGrantMode,
@@ -43,20 +44,27 @@ import {
   bindGroupMessageDeliverables,
   bindGroupUserAttachments,
   buildGroupHistoryTurns,
+  buildGroupRosterLines,
   composeGroupTurnUserMessage,
   createGroupTurnContextManager,
+  isNoReplyText,
+  normalizeDefaultResponder,
   parseGroupContextRefs,
   resolveGroupTurnAttachments,
+  resolveGroupUserDisplayName,
+  resolveOriginData,
+  resolveOriginPrincipal,
   selectGroupDeltaWindow,
   stripInternalGroupSessionFields,
   type GroupBotCursor,
   type GroupDeliveredTurn,
 } from './group-chat-history';
+import { assertGroupRetryEligible, createGroupAutoCompactor, type GroupBotCompaction } from './group-chat-compaction';
 
-export type { GroupBotCursor, GroupDeliveredTurn };
+export { resolveGroupUserDisplayName, type GroupBotCompaction, type GroupBotCursor, type GroupDeliveredTurn };
 import type { Bot, Message as BotMessage, Session as BotSession } from './bots';
 import { digest, heading, integer, optionalText, requestId, terminal, text, version } from './common';
-import { estimateTokens, readWorkspaceInstructions, resolveContextWindow } from './context';
+import { estimateTokens, readWorkspaceInstructions, resolveContextWindow, type CompactionSummarizer } from './context';
 import { localDateString } from './memory-model';
 import { getOrFreezeSessionMemorySnapshot, removeSessionMemorySnapshots } from './memory-prompt';
 import {
@@ -85,7 +93,6 @@ const MAX_TRANSCRIPT_MESSAGES = 30;
 const MAX_TRANSCRIPT_CHARS = 30_000;
 
 export type GroupDefaultResponder = 'lead' | 'mentions_only' | 'auto';
-const VALID_RESPONDERS = new Set<GroupDefaultResponder>(['lead', 'mentions_only', 'auto']);
 
 export interface GroupChat extends Item {
   id: string;
@@ -114,6 +121,7 @@ export interface GroupSession extends Item {
   nextSeq: number;
   completedSeq: number;
   botCursors: Record<string, GroupBotCursor>;
+  botCompactions?: Record<string, GroupBotCompaction>;
   pinned?: boolean;
   lastReadAt?: number;
   readByPrincipal?: Record<string, number>;
@@ -180,58 +188,12 @@ type GroupRequestReceipt = Item & {
   runIds: string[];
 };
 
-function isNoReplyText(raw: string): boolean {
-  const normalized = raw.trim();
-  return normalized === 'NO_REPLY' || normalized === '[NO_REPLY]';
-}
-
-function normalizeDefaultResponder(raw: unknown, fallback: GroupDefaultResponder): GroupDefaultResponder {
-  if (raw === undefined || raw === null || raw === '') return fallback;
-  if (typeof raw !== 'string' || !VALID_RESPONDERS.has(raw as GroupDefaultResponder)) {
-    throw new HostError('INVALID_FIELD', { field: 'defaultResponder' });
-  }
-  return raw as GroupDefaultResponder;
-}
-
-function resolveOriginData(raw: unknown, fallback: Data): Data {
-  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-    return raw as Data;
-  }
-  return fallback;
-}
-
-const GENERIC_OWNER_DISPLAY_NAMES = new Set(['owner', 'you']);
-
 /**
- * Resolves the human sender display name for multi-BOT group chats so participants
- * are addressed by their configured real name instead of generic role placeholders.
- */
-export function resolveGroupUserDisplayName(callerPolicy: PrincipalAclPolicy | undefined, origin: Data): string {
-  if (callerPolicy && !isOwnerPolicy(callerPolicy)) {
-    return callerPolicy.displayName.trim().slice(0, 64) || 'User';
-  }
-  const explicitOriginName =
-    typeof origin.senderDisplayName === 'string' ? origin.senderDisplayName.trim().slice(0, 64) : '';
-  if (explicitOriginName) return explicitOriginName;
-
-  const ownerName = callerPolicy?.displayName?.trim().slice(0, 64) ?? '';
-  if (ownerName && !GENERIC_OWNER_DISPLAY_NAMES.has(ownerName.toLocaleLowerCase())) {
-    return ownerName;
-  }
-  return 'You';
-}
-
-function resolveOriginPrincipal(origin: Data | undefined): string {
-  const fromOrigin = origin && typeof origin.principalId === 'string' ? origin.principalId.trim() : '';
-  return fromOrigin || OWNER_PRINCIPAL_ID;
-}
-
-/**
- * Native Multi-BOT Group Chat domain (P0-B).
+ * Native Multi-BOT Group Chat domain.
  *
- * Keeps multi-BOT rooms completely decoupled from 1:1 `bot_sessions` invariants while
- * reusing TideHand's `runs.ts` concurrency/workspace locks, `dispatch.ts` per-(botId, sessionRef)
- * Harness isolation, F10 approvals, and M18 Host ACL enforcement.
+ * Keeps multi-BOT rooms decoupled from 1:1 `bot_sessions` invariants while reusing
+ * `runs.ts` concurrency/workspace locks, `dispatch.ts` per-(botId, sessionRef)
+ * harness isolation, approvals, and host ACL enforcement.
  */
 export function createGroupChats(
   store: Store,
@@ -242,9 +204,11 @@ export function createGroupChats(
     aclStore?: RemoteAclStore;
     onGroupChanged?: (groupChatId: string, groupSessionId?: string) => void;
     getCapabilityProbes?: () => RunCapabilityProbes | undefined;
+    getCompactionSummarizer?: () => CompactionSummarizer | undefined;
   },
 ) {
   const groupTurnCtx = createGroupTurnContextManager(store);
+  const groupAutoCompactor = createGroupAutoCompactor(store, extras?.getCompactionSummarizer);
 
   function getBot(botId: string): Bot {
     const found = store.get<Bot>('bots', botId);
@@ -458,7 +422,7 @@ export function createGroupChats(
     }
   }
 
-  function prepare(run: Run, options?: { referencedContextBlock?: string }): PreparedRun {
+  async function prepare(run: Run, options?: { referencedContextBlock?: string }): Promise<PreparedRun> {
     const bot = getActiveBot(run.request.executor.id);
     const groupChatId = text(run.request.target.groupChatId, 'groupChatId', 200);
     const groupSessionId = text(
@@ -484,18 +448,11 @@ export function createGroupChats(
     }
 
     const visibleMemberBots = eligibleMembersForPrincipal(groupChat, callerPolicy, false);
-    const groupNamesById = new Map(
-      store
-        .list<Item & { name?: string }>('bot_groups')
-        .filter((g) => typeof g.name === 'string' && g.name.trim().length > 0)
-        .map((g) => [g.id, g.name!.trim()]),
-    );
-    const rosterLines = visibleMemberBots.map((m) => {
-      const leadTag = m.id === groupChat.leadBotId ? ' [Lead]' : '';
-      const grpTag = m.groupId && groupNamesById.has(m.groupId) ? ` [Group: ${groupNamesById.get(m.groupId)}]` : '';
-      const selfTag = m.id === bot.id ? ' (you)' : '';
-      const brief = (m.summary ?? '').replace(/\s+/g, ' ').trim().slice(0, 140);
-      return brief ? `- ${m.name}${leadTag}${grpTag}${selfTag}: ${brief}` : `- ${m.name}${leadTag}${grpTag}${selfTag}`;
+    const rosterLines = buildGroupRosterLines({
+      store,
+      visibleMemberBots,
+      leadBotId: groupChat.leadBotId,
+      selfBotId: bot.id,
     });
 
     const round = groupRoundId ? store.get<GroupRound>(GROUP_ROUNDS_TABLE, groupRoundId) : undefined;
@@ -568,21 +525,25 @@ export function createGroupChats(
         })
       : undefined;
 
-    const assembledGroup = assembleGroupSystemContext({
-      botName: bot.name,
-      botRole: bot.role,
-      groupName: groupChat.name,
-      rosterLines,
-      snapshot: groupCapabilitySnapshot,
-      groupInstructionsXml: groupChat.instructions
-        ? `<group_instructions readonly="true">\n${neutralizeGroupFence(groupChat.instructions)}\n</group_instructions>`
-        : undefined,
-      workspacePath: bot.workspacePath,
-      workspaceDoc,
-      frozenMemoryBlock: frozenGroupMemory?.snapshot.renderedBlock,
-    });
-    const systemSegments = assembledGroup.segments;
-    const renderedSystem = renderSystemSegments(systemSegments);
+    const initialCompaction = session.botCompactions?.[bot.id];
+    const buildGroupSystem = (compactionSummary?: string) =>
+      assembleGroupSystemContext({
+        botName: bot.name,
+        botRole: bot.role,
+        groupName: groupChat.name,
+        rosterLines,
+        snapshot: groupCapabilitySnapshot,
+        groupInstructionsXml: groupChat.instructions
+          ? `<group_instructions readonly="true">\n${neutralizeGroupFence(groupChat.instructions)}\n</group_instructions>`
+          : undefined,
+        workspacePath: bot.workspacePath,
+        workspaceDoc,
+        frozenMemoryBlock: frozenGroupMemory?.snapshot.renderedBlock,
+        compactionSummary,
+      });
+    let assembledGroup = buildGroupSystem(initialCompaction?.summary);
+    let systemSegments = assembledGroup.segments;
+    let renderedSystem = renderSystemSegments(systemSegments);
     const handoffSystem = [`You are ${bot.name}.`, bot.role, `Group chat: ${groupChat.name}`].join('\n');
 
     // Dynamic User Turn Delta (placed in user message to preserve System Prompt cache).
@@ -596,6 +557,7 @@ export function createGroupChats(
       cursor,
       botId: bot.id,
       groupRoundId,
+      maxSeq: triggerMessage?.seq,
       callerPolicy,
       visibleBotIds,
       maxMessages: MAX_TRANSCRIPT_MESSAGES,
@@ -643,18 +605,43 @@ export function createGroupChats(
       ? [{ type: 'text', text: current }, ...resolvedAttachments.parts]
       : undefined;
 
+    const compactionCheck = await groupAutoCompactor.maybeCompactBeforeTurn({
+      groupSessionId,
+      botId: bot.id,
+      botName: bot.name,
+      allowExtendedContextWindow: bot.allowExtendedContextWindow,
+      selection: activeSelection,
+      windowTokens,
+      allMessages,
+      callerPolicy,
+      visibleBotIds,
+      renderedSystem,
+      currentUserText: current,
+    });
+    const refreshedSession = compactionCheck.compacted
+      ? (store.get<GroupSession>(STORE_TABLES.group_sessions, groupSessionId) ?? session)
+      : session;
+    const effectiveCursor: GroupBotCursor = refreshedSession.botCursors?.[bot.id] ?? cursor;
+    const activeCompaction = compactionCheck.compaction ?? refreshedSession.botCompactions?.[bot.id];
+    if (compactionCheck.compacted && activeCompaction?.summary) {
+      assembledGroup = buildGroupSystem(activeCompaction.summary);
+      systemSegments = assembledGroup.segments;
+      renderedSystem = renderSystemSegments(systemSegments);
+    }
+
     const historyTurns = buildGroupHistoryTurns({
       allMessages,
-      cursor,
+      cursor: effectiveCursor,
       botId: bot.id,
       groupRoundId,
+      coveredUntilSeq: activeCompaction?.coveredUntilSeq,
       callerPolicy,
       visibleBotIds,
       renderedSystem,
       currentUserText: current,
       windowTokens,
     });
-    const sessionRef = `group:${groupSessionId}:${cursor.harnessEpoch}`;
+    const sessionRef = `group:${groupSessionId}:${effectiveCursor.harnessEpoch}`;
 
     return {
       messages: [
@@ -672,7 +659,7 @@ export function createGroupChats(
         botVersion: bot.version,
         groupChatId,
         groupVersion: groupChat.version,
-        harnessEpoch: cursor.harnessEpoch,
+        harnessEpoch: effectiveCursor.harnessEpoch,
       }),
       metadata: {
         botId: bot.id,
@@ -1626,6 +1613,7 @@ export function createGroupChats(
         }
         const bot = getActiveBot(failedRun.request.executor.id);
         if (!groupChat.memberBotIds.includes(bot.id)) throw new HostError('BOT_NOT_IN_GROUP');
+        assertGroupRetryEligible(failedRun, triggerMessage, session.botCursors?.[bot.id]);
         const reason = (failedRun.request.input?.routingReason as GroupRoutingReason | undefined) ?? 'lead';
         const contextRefs = parseGroupContextRefs(failedRun.request.input?.contextRefs);
         const { round, runIds } = dispatchMemberRuns({

@@ -1,5 +1,5 @@
 import { renderMentionDisplayText, type StructuredContextRef } from '@tidehand/composer-kit';
-import type { Data, Item, PromptPart, Store } from '../../shared/host';
+import { HostError, type Data, type Item, type PromptPart, type Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import type { CapabilitySnapshot } from '../capabilities/registry';
 import { formatCapabilityTurnDelta } from '../context/assemblers';
@@ -12,12 +12,12 @@ import {
   type TurnContextSection,
   type TurnContextSessionStore,
 } from '../context/turn-context';
-import { isOwnerPolicy, type PrincipalAclPolicy } from '../remote/acl';
+import { isOwnerPolicy, OWNER_PRINCIPAL_ID, type PrincipalAclPolicy } from '../remote/acl';
 import type { Memory, MemorySessionSnapshot } from './memory-model';
 import { computeMemoryTurnDelta, touchMemorySnapshotDelta } from './memory-prompt';
 import { formatGroupTranscriptJsonlRow } from './group-mentions';
 import type { Attachments, GroupAttachmentScope } from './attachments';
-import type { GroupMessage } from './group-chats';
+import type { GroupDefaultResponder, GroupMessage } from './group-chats';
 
 export interface GroupDeliveredTurn {
   messageSeqs: number[];
@@ -41,35 +41,40 @@ const MAX_DELIVERED_TURNS_HISTORY = 60;
 const MAX_DELIVERED_TURN_CONTENT_BYTES = 16_384;
 const MAX_TOTAL_DELIVERED_CONTENT_BYTES = 64_000;
 
-export type PublicGroupSession<T extends { botCursors?: unknown }> = {
-  [K in keyof T as K extends 'botCursors' ? never : K]: T[K];
+export type PublicGroupSession<T extends { botCursors?: unknown; botCompactions?: unknown }> = {
+  [K in keyof T as K extends 'botCursors' | 'botCompactions' ? never : K]: T[K];
 };
 
 /**
- * Strips internal per-BOT prompt cursor state (`botCursors`) from a GroupSession
- * before returning it over RPC or projecting it to remote clients.
+ * Strips internal per-BOT prompt cursor and compaction state (`botCursors`, `botCompactions`)
+ * from a GroupSession before returning it over RPC or projecting it to remote clients.
  */
-export function stripInternalGroupSessionFields<T extends { botCursors?: unknown }>(session: T): PublicGroupSession<T> {
-  const { botCursors: _omit, ...publicSession } = session;
+export function stripInternalGroupSessionFields<T extends { botCursors?: unknown; botCompactions?: unknown }>(
+  session: T,
+): PublicGroupSession<T> {
+  const { botCursors: _omitCursors, botCompactions: _omitCompactions, ...publicSession } = session;
   return publicSession as unknown as PublicGroupSession<T>;
 }
 
 /**
  * Selects the bounded incremental delta messages for a BOT's current group turn while
- * honoring sibling answer hiding (DEC-03), non-owner ACL visibility, and the append-only
- * `deliveredTurns` ledger so already-delivered messages are never replayed twice.
+ * honoring sibling answer hiding, optional trigger upper bound (`maxSeq`), non-owner
+ * ACL visibility, and the append-only `deliveredTurns` ledger so already-delivered or
+ * future-round messages are never replayed or swallowed prematurely.
  */
 export function selectGroupDeltaWindow(params: {
   allMessages: readonly GroupMessage[];
   cursor: GroupBotCursor;
   botId: string;
   groupRoundId?: string;
+  maxSeq?: number;
   callerPolicy?: PrincipalAclPolicy;
   visibleBotIds: ReadonlySet<string>;
   maxMessages: number;
   maxChars: number;
 }): { windowed: GroupMessage[]; nextCursorSeq: number } {
-  const { allMessages, cursor, botId, groupRoundId, callerPolicy, visibleBotIds, maxMessages, maxChars } = params;
+  const { allMessages, cursor, botId, groupRoundId, maxSeq, callerPolicy, visibleBotIds, maxMessages, maxChars } =
+    params;
   const alreadyDeliveredSeqs = new Set<number>();
   for (const priorTurn of cursor.deliveredTurns ?? []) {
     for (const seq of priorTurn.messageSeqs) alreadyDeliveredSeqs.add(seq);
@@ -80,6 +85,7 @@ export function selectGroupDeltaWindow(params: {
   for (const msg of allMessages) {
     if (msg.hiddenNoReply) continue;
     if (msg.seq <= cursor.lastDeliveredSeq || alreadyDeliveredSeqs.has(msg.seq)) continue;
+    if (maxSeq !== undefined && msg.seq > maxSeq) continue;
     if (groupRoundId && msg.roundId === groupRoundId && msg.sender.kind === 'bot' && msg.sender.botId !== botId) {
       if (firstHiddenSiblingSeq === undefined || msg.seq < firstHiddenSiblingSeq) {
         firstHiddenSiblingSeq = msg.seq;
@@ -131,6 +137,7 @@ export function buildGroupHistoryTurns(params: {
   cursor: GroupBotCursor;
   botId: string;
   groupRoundId?: string;
+  coveredUntilSeq?: number;
   callerPolicy?: PrincipalAclPolicy;
   visibleBotIds: ReadonlySet<string>;
   renderedSystem: string;
@@ -142,6 +149,7 @@ export function buildGroupHistoryTurns(params: {
     cursor,
     botId,
     groupRoundId,
+    coveredUntilSeq = 0,
     callerPolicy,
     visibleBotIds,
     renderedSystem,
@@ -165,17 +173,17 @@ export function buildGroupHistoryTurns(params: {
   if (cursor.deliveredTurns && cursor.deliveredTurns.length > 0) {
     const bySeq = new Map<number, GroupMessage>(allMessages.map((m) => [m.seq, m]));
     for (const turn of cursor.deliveredTurns) {
+      const turnMaxSeq = Math.max(typeof turn.replySeq === 'number' ? turn.replySeq : 0, ...turn.messageSeqs, 0);
+      if (coveredUntilSeq > 0 && turnMaxSeq <= coveredUntilSeq) continue;
       const turnMsgs = turn.messageSeqs
         .map((seq) => bySeq.get(seq))
         .filter((m): m is GroupMessage => Boolean(m && isVisibleHistoryMsg(m)));
       const replyMsg = turn.replySeq !== undefined ? bySeq.get(turn.replySeq) : undefined;
       const replyText = replyMsg && !replyMsg.hiddenNoReply ? replyMsg.text : 'NO_REPLY';
       if (turnMsgs.length > 0) {
-        const allVisible = turnMsgs.length === turn.messageSeqs.length;
-        const block =
-          allVisible && typeof turn.renderedUserContent === 'string' && turn.renderedUserContent.length > 0
-            ? turn.renderedUserContent
-            : `<group_transcript>\n${turnMsgs.map((row) => formatGroupTranscriptJsonlRow(row)).join('\n')}\n</group_transcript>`;
+        // Render every committed turn in one stable canonical format independent of
+        // `renderedUserContent` byte-cap trimming so earlier turns never mutate and bust KV cache.
+        const block = `<group_transcript>\n${turnMsgs.map((row) => formatGroupTranscriptJsonlRow(row)).join('\n')}\n</group_transcript>`;
         rawTurns.push({ role: 'user', content: block });
         rawTurns.push({ role: 'assistant', content: replyText });
       } else if (replyMsg && !replyMsg.hiddenNoReply && rawTurns.length > 0) {
@@ -191,6 +199,7 @@ export function buildGroupHistoryTurns(params: {
     // Legacy fallback for pre-upgrade cursors without `deliveredTurns`.
     const eligibleHistory: GroupMessage[] = [];
     for (const msg of allMessages) {
+      if (coveredUntilSeq > 0 && msg.seq <= coveredUntilSeq) continue;
       if (!isVisibleHistoryMsg(msg)) continue;
       if (groupRoundId && msg.roundId === groupRoundId && msg.sender.kind === 'bot' && msg.sender.botId !== botId) {
         continue;
@@ -586,4 +595,72 @@ export function bindGroupUserAttachments(
 ) {
   if (!attachments || params.attachmentIds.length === 0) return [];
   return attachments.bindToGroupSession(params);
+}
+
+const VALID_GROUP_RESPONDERS = new Set<GroupDefaultResponder>(['lead', 'mentions_only', 'auto']);
+const GENERIC_OWNER_DISPLAY_NAMES = new Set(['owner', 'you']);
+
+export function isNoReplyText(raw: string): boolean {
+  const normalized = raw.trim();
+  return normalized === 'NO_REPLY' || normalized === '[NO_REPLY]';
+}
+
+export function normalizeDefaultResponder(raw: unknown, fallback: GroupDefaultResponder): GroupDefaultResponder {
+  if (raw === undefined || raw === null || raw === '') return fallback;
+  if (typeof raw !== 'string' || !VALID_GROUP_RESPONDERS.has(raw as GroupDefaultResponder)) {
+    throw new HostError('INVALID_FIELD', { field: 'defaultResponder' });
+  }
+  return raw as GroupDefaultResponder;
+}
+
+export function resolveOriginData(raw: unknown, fallback: Data): Data {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    return raw as Data;
+  }
+  return fallback;
+}
+
+/**
+ * Resolves the human sender display name for multi-BOT group chats so participants
+ * are addressed by their configured real name instead of generic role placeholders.
+ */
+export function resolveGroupUserDisplayName(callerPolicy: PrincipalAclPolicy | undefined, origin: Data): string {
+  if (callerPolicy && !isOwnerPolicy(callerPolicy)) {
+    return callerPolicy.displayName.trim().slice(0, 64) || 'User';
+  }
+  const explicitOriginName =
+    typeof origin.senderDisplayName === 'string' ? origin.senderDisplayName.trim().slice(0, 64) : '';
+  if (explicitOriginName) return explicitOriginName;
+
+  const ownerName = callerPolicy?.displayName?.trim().slice(0, 64) ?? '';
+  if (ownerName && !GENERIC_OWNER_DISPLAY_NAMES.has(ownerName.toLocaleLowerCase())) {
+    return ownerName;
+  }
+  return 'You';
+}
+
+export function resolveOriginPrincipal(origin: Data | undefined): string {
+  const fromOrigin = origin && typeof origin.principalId === 'string' ? origin.principalId.trim() : '';
+  return fromOrigin || OWNER_PRINCIPAL_ID;
+}
+
+export function buildGroupRosterLines(params: {
+  store: Store;
+  visibleMemberBots: ReadonlyArray<{ id: string; name: string; groupId?: string; summary?: string }>;
+  leadBotId: string;
+  selfBotId: string;
+}): string[] {
+  const groupNamesById = new Map(
+    params.store
+      .list<Item & { name?: string }>(STORE_TABLES.bot_groups)
+      .filter((g) => typeof g.name === 'string' && g.name.trim().length > 0)
+      .map((g) => [g.id, g.name!.trim()]),
+  );
+  return params.visibleMemberBots.map((m) => {
+    const leadTag = m.id === params.leadBotId ? ' [Lead]' : '';
+    const grpTag = m.groupId && groupNamesById.has(m.groupId) ? ` [Group: ${groupNamesById.get(m.groupId)}]` : '';
+    const selfTag = m.id === params.selfBotId ? ' (you)' : '';
+    const brief = (m.summary ?? '').replace(/\s+/g, ' ').trim().slice(0, 140);
+    return brief ? `- ${m.name}${leadTag}${grpTag}${selfTag}: ${brief}` : `- ${m.name}${leadTag}${grpTag}${selfTag}`;
+  });
 }

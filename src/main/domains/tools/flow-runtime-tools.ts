@@ -287,9 +287,20 @@ export async function executeInvokeFlowTool(params: ExecuteInvokeFlowToolParams)
       typeof aliasInput === 'object' &&
       !Array.isArray(aliasInput) &&
       Object.keys(flattened).length === 0;
+    const normalizedExplicitArgs =
+      typeof explicitArgs === 'string' && explicitArgs.trim().startsWith('{') && explicitArgs.trim().endsWith('}')
+        ? (() => {
+            try {
+              const parsed: unknown = JSON.parse(explicitArgs.trim());
+              return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : explicitArgs;
+            } catch {
+              return explicitArgs;
+            }
+          })()
+        : explicitArgs;
     const rawFlowArgs =
-      explicitArgs !== undefined
-        ? explicitArgs
+      normalizedExplicitArgs !== undefined && normalizedExplicitArgs !== null
+        ? normalizedExplicitArgs
         : hasPlainAliasInput
           ? aliasInput
           : aliasInput !== undefined
@@ -479,11 +490,14 @@ export function executeFlowOrScheduleNoUpdate(
 ): Data {
   const parsed = parseToolArguments(name, flowNoUpdateSchema, input, FLOW_NO_UPDATE_SPEC.inputSchema);
   const reason = parsed.reason?.trim().slice(0, 400);
+  if (name === FLOW_NO_UPDATE_SPEC.name) {
+    const accepted = markFlowEarlyExit(execution.prepared, reason);
+    if (!accepted) {
+      return { recorded: false, reason: 'REQUIRED_STEP_ALREADY_FAILED' };
+    }
+  }
   intent();
   store.put('flow_no_update_stage', { id: execution.run.id, ...(reason ? { reason } : {}) });
-  if (name === FLOW_NO_UPDATE_SPEC.name) {
-    markFlowEarlyExit(execution.prepared, reason);
-  }
   return { recorded: true, quiet: true };
 }
 

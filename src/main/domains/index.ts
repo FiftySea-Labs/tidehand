@@ -264,6 +264,7 @@ export function createDomains(
     aclStore,
     onGroupChanged: options.onGroupChatChanged,
     getCapabilityProbes,
+    getCompactionSummarizer: () => bridges.compactionSummarizer,
   });
   groupChatsRef = groupChats;
   flows = createFlows(
@@ -697,7 +698,7 @@ export function createDomains(
       const referencedContextBlock = await resolveRunContextMentions(run, rawUserText, rawContextRefs);
       const prepared =
         run.request.trigger === 'group_message'
-          ? groupChats.prepare(run, referencedContextBlock ? { referencedContextBlock } : undefined)
+          ? await groupChats.prepare(run, referencedContextBlock ? { referencedContextBlock } : undefined)
           : run.request.executor.kind === 'bot'
             ? await bots.prepare(run, referencedContextBlock ? { referencedContextBlock } : undefined)
             : flows.prepare(run);
@@ -815,6 +816,51 @@ export function createDomains(
     callTool: tools.callTool,
     approveNativeTool: tools.approveNativeTool,
     controlActions,
-    executeDagFlow: (execution, executeModelStep) => executeDagFlow({ store, runs, execution, executeModelStep }),
+    executeDagFlow: (execution, executeModelStep) => {
+      const rawSteps = (
+        Array.isArray(execution.prepared.metadata?.allSteps)
+          ? execution.prepared.metadata.allSteps
+          : Array.isArray(execution.prepared.metadata?.steps)
+            ? execution.prepared.metadata.steps
+            : []
+      ) as Array<{ id?: string; title?: string; kind?: string }>;
+      const stepTitles = new Map<string, string>();
+      const conditionStepIds = new Set<string>();
+      for (const s of rawSteps) {
+        if (typeof s?.id === 'string') {
+          stepTitles.set(s.id, typeof s.title === 'string' && s.title.trim() ? s.title.trim() : s.id);
+          if (s.kind === 'condition') conditionStepIds.add(s.id);
+        }
+      }
+      const streamableStepCount = rawSteps.filter((s) => s?.kind !== 'condition').length;
+      let activeStreamKey: string | undefined;
+      let hasStreamedText = false;
+      return executeDagFlow({
+        store,
+        runs,
+        execution,
+        executeModelStep,
+        streamHooks: {
+          hasStreamedToExecution: () => hasStreamedText,
+          onStepDelta: (event) => {
+            if (!event.chunk || conditionStepIds.has(event.stepId)) return;
+            if (event.kind === 'reasoning_delta') {
+              execution.reasoningDelta?.(event.chunk);
+              return;
+            }
+            const streamKey = `${event.stepId}:${event.iteration}`;
+            if (activeStreamKey !== streamKey) {
+              if (streamableStepCount > 1 || hasStreamedText) {
+                const label = stepTitles.get(event.stepId) ?? event.stepId;
+                execution.delta(`${hasStreamedText ? '\n\n' : ''}### ${label}\n\n`);
+              }
+              activeStreamKey = streamKey;
+            }
+            hasStreamedText = true;
+            execution.delta(event.chunk);
+          },
+        },
+      });
+    },
   };
 }

@@ -1260,6 +1260,7 @@ export function createFlows(
       }),
       metadata: {
         flowId: flow.id,
+        flowGoal: flow.goal,
         definitionVersion: flow.version,
         executionMode,
         inputFields: Object.keys(input),

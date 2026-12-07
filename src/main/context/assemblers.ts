@@ -25,6 +25,8 @@ export interface AssembleBotSystemContextInput {
   planMode: boolean;
   snapshot: CapabilitySnapshot;
   workspacePath?: string;
+  isGroupChannel?: boolean;
+  hasRestrictedWorkspace?: boolean;
   authorizedReadDirs?: readonly string[];
   workspaceDoc?: { fileName: string; content: string };
   runtimeEnvLines: readonly string[];
@@ -66,8 +68,11 @@ function finalizeAssembled(segments: SystemSegments): AssembledSystemContext {
 function buildWorkspacePolicyBlock(
   snapshot: CapabilitySnapshot,
   workspacePath: string,
-  options?: { confinedToWorkspace?: boolean },
+  options?: { confinedToWorkspace?: boolean; externalGroupChannel?: boolean },
 ): string {
+  if (options?.externalGroupChannel || snapshot.isGroupChannel) {
+    return 'Workspace file access (external group channel): Host workspace paths are concealed in external group channels. Treat workspace access as read-only unless the host administrator explicitly approves a change in a private direct message; do not assume write_file or edit_file can run directly here.';
+  }
   const workspaceTools = 'list_files, search_files, read_file, write_file, and edit_file';
   if (options?.confinedToWorkspace) {
     const policyGuidance =
@@ -201,7 +206,16 @@ export function assembleBotSystemContext(input: AssembleBotSystemContextInput): 
       ),
     );
   }
-  if (input.workspacePath) {
+  const externalGroupChannel = input.isGroupChannel === true || snapshot.isGroupChannel === true;
+  if (externalGroupChannel && (input.hasRestrictedWorkspace || input.workspacePath || snapshot.workspaceBound)) {
+    context.push(
+      promptBlock(
+        'bot:workspace',
+        'workspace',
+        buildWorkspacePolicyBlock(snapshot, '', { externalGroupChannel: true }),
+      ),
+    );
+  } else if (input.workspacePath) {
     context.push(promptBlock('bot:workspace', 'workspace', buildWorkspacePolicyBlock(snapshot, input.workspacePath)));
   }
   if (input.authorizedReadDirs?.length) {
@@ -403,6 +417,7 @@ export interface AssembleGroupSystemContextInput {
   workspacePath?: string;
   workspaceDoc?: { fileName: string; content: string };
   frozenMemoryBlock?: string;
+  compactionSummary?: string;
 }
 
 /**
@@ -454,6 +469,9 @@ export function assembleGroupSystemContext(input: AssembleGroupSystemContextInpu
   }
   if (input.frozenMemoryBlock) {
     context.push(promptBlock('group:memory', 'memory', input.frozenMemoryBlock));
+  }
+  if (input.compactionSummary) {
+    context.push(promptBlock('group:compaction_summary', 'compaction_summary', input.compactionSummary));
   }
 
   const volatile: Array<PromptSegmentBlock | undefined> = [
