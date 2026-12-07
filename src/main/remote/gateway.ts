@@ -17,6 +17,7 @@ import {
   type RemoteTopic,
 } from '@tidehand/remote-protocol';
 import { HostError, type Data, type HostResponse, type Item, type Run, type Store } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
 import {
   createRemoteAclEnforcer,
   createRemoteAclStore,
@@ -519,7 +520,25 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
         }
       }
       const scoped = aclEnforcer.filterRpcResult(policy, action, sanitizedInput, response.value);
-      let projected = projectRemoteResult(action, scoped);
+      let projectionOptions: { grantedToolNames?: ReadonlySet<string> } | undefined;
+      if (action === 'tools.list' || action === 'tools.setEnabled') {
+        const nowMs = now();
+        const grantedToolNames = new Set<string>();
+        for (const grant of deps.store.list<
+          Item & { toolName?: string; revoked?: boolean; expiresAt?: number; ruleId?: string; purpose?: string }
+        >(STORE_TABLES.grants)) {
+          if (grant.revoked === true) continue;
+          if (typeof grant.expiresAt === 'number' && grant.expiresAt <= nowMs) continue;
+          if (grant.ruleId || grant.purpose) continue;
+          if (typeof grant.toolName === 'string' && grant.toolName) {
+            grantedToolNames.add(grant.toolName);
+          }
+        }
+        if (grantedToolNames.size > 0) {
+          projectionOptions = { grantedToolNames };
+        }
+      }
+      let projected = projectRemoteResult(action, scoped, projectionOptions);
       if (
         action === 'conversations.page' &&
         sanitizedInput.beforeSeq === undefined &&

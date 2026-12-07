@@ -14,10 +14,12 @@ const MAX_OBSERVED_TOOL_CALLS = 256;
 const MAX_REJECTED_PERMISSIONS = 32;
 const FILE_MUTATION_KINDS = new Set(['edit', 'delete', 'move', 'write']);
 const GENERIC_MCP_WRAPPER_NAMES = new Set(['call_mcp_tool', 'mcp_tool']);
-const ALLOWED_STRUCTURED_MCP_KINDS = new Set(['other', 'execute']);
+const ALLOWED_STRUCTURED_MCP_KINDS = new Set(['other', 'execute', 'read', 'search', 'fetch']);
 const ALLOWED_MCP_WRAPPER_KEYS = new Set([
   'ServerName',
+  'serverName',
   'ToolName',
+  'toolName',
   'Arguments',
   'arguments',
   'toolSummary',
@@ -248,8 +250,8 @@ function isAuthorizedBridgePermission(params: Data, bridge: AcpToolBridge | unde
 
   // Path 2: Structured MCP wrapper rawInput with strict top-level key allowlist.
   const rawInputKeys = Object.keys(rawInput);
-  const serverName = nonEmptyStr(rawInput.ServerName)?.toLowerCase();
-  const rawToolName = nonEmptyStr(rawInput.ToolName);
+  const serverName = (nonEmptyStr(rawInput.ServerName) ?? nonEmptyStr(rawInput.serverName))?.toLowerCase();
+  const rawToolName = nonEmptyStr(rawInput.ToolName) ?? nonEmptyStr(rawInput.toolName);
   if (
     (!kind || ALLOWED_STRUCTURED_MCP_KINDS.has(kind)) &&
     rawInputKeys.length > 0 &&
@@ -417,6 +419,7 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
                 kind === 'execute' ||
                 kind === 'shell' ||
                 kind === 'command' ||
+                typeof rawInput.CommandLine === 'string' ||
                 typeof rawInput.command === 'string' ||
                 typeof rawInput.cmd === 'string';
               const WEB_SEARCH_NAME_RE = /^web[_-]?search$/iu;
@@ -463,7 +466,10 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
               }
 
               const commandText =
-                str(rawInput.command) ?? str(rawInput.cmd) ?? (isShell ? str(toolCall.title) : undefined);
+                str(rawInput.CommandLine) ??
+                str(rawInput.command) ??
+                str(rawInput.cmd) ??
+                (isShell ? str(toolCall.title) : undefined);
               const rawInputPaths = Array.isArray(rawInput.paths)
                 ? rawInput.paths.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
                 : [];

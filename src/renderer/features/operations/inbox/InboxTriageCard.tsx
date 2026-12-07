@@ -13,7 +13,7 @@ function iconForEntity(item: UnifiedInboxItem): IconName {
   if (item.kind === 'browser_handoff') return 'globe';
   if (item.kind === 'cua_permission_missing') return 'monitor';
   if (item.kind === 'remote_pairing') return 'devices';
-  if (item.kind === 'model_auth_issue') return 'key';
+  if (item.kind === 'model_auth_issue' || item.kind === 'mcp_auth_required') return 'key';
   if (item.kind === 'channel_error') return 'plug';
   return 'shield';
 }

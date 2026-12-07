@@ -41,13 +41,14 @@ import {
 import { bool, digest, id, object, optionalText, sortByCodeUnit, stampFingerprint, text, version } from './common';
 import type { Flows, FlowSkill } from './flows';
 import {
+  commitManagedSkillAtomically,
   defaultSharedHomeSkillsDir,
   discoverLocalSkills,
   discoverWorkspaceSkills,
   exportSkillDirectoryToSharedHome,
   isWorkspaceSkillId,
   listSkillCompanionFiles,
-  prepareManagedSkillDir,
+  resolveManagedSkillTargetDir,
   validateCompanionEntries,
   type SkillOrigin,
   type WorkspaceSkillEntry,
@@ -645,23 +646,6 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
     };
   }
 
-  function writeCompanionFiles(targetDir: string, files: ReadonlyArray<{ relPath: string; content: string }>) {
-    const validated = validateCompanionEntries(files);
-    const realTargetDir = realpathSync(targetDir);
-    for (const file of validated) {
-      const dest = resolve(realTargetDir, file.relPath);
-      if (!within(realTargetDir, dest)) {
-        throw new HostError('SKILL_FILE_FORBIDDEN', { path: file.relPath });
-      }
-      mkdirSync(dirname(dest), { recursive: true, mode: 0o700 });
-      const realParent = realpathSync(dirname(dest));
-      if (!within(realTargetDir, realParent)) {
-        throw new HostError('SKILL_FILE_FORBIDDEN', { path: file.relPath });
-      }
-      writeFileSync(dest, file.content, 'utf8');
-    }
-  }
-
   function readZipPackageFromPath(rawPath: string) {
     const requested = text(rawPath, 'path', 4096);
     if (!isAbsolute(requested)) throw new HostError('INVALID_FIELD', { field: 'path' });
@@ -1151,21 +1135,19 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
 
       const verifiedCompanions =
         verified?.companions !== undefined ? validateCompanionEntries(verified.companions as unknown[]) : undefined;
-      const targetDir = prepareManagedSkillDir(options.dataRoot, parsed.slug);
-      const manifestPath = join(targetDir, 'SKILL.md');
-      writeFileSync(manifestPath, content, 'utf8');
       const companions =
         verifiedCompanions ??
-        (await fetchGitHubSkillCompanionFiles({
-          resolvedManifestUrl: resolvedSourceUrl,
-          fetchImpl: runtimeFetch,
-        }));
-      if (companions.length > 0) {
-        writeCompanionFiles(targetDir, companions);
-      }
-
-      const realManifest = realpathSync(manifestPath);
-      const realRoot = dirname(realManifest);
+        validateCompanionEntries(
+          await fetchGitHubSkillCompanionFiles({
+            resolvedManifestUrl: resolvedSourceUrl,
+            fetchImpl: runtimeFetch,
+          }),
+        );
+      const targetDir = resolveManagedSkillTargetDir(options.dataRoot, parsed.slug);
+      const { manifestPath: realManifest, targetDir: realRoot } = commitManagedSkillAtomically(targetDir, [
+        { relPath: 'SKILL.md', content },
+        ...companions.map((entry) => ({ relPath: entry.relPath, content: entry.content })),
+      ]);
       return store.transaction(() => {
         const desc = description(content!);
         const known = store.list<Skill>(skills).find((row) => row.path === realManifest && row.status !== 'removed');
@@ -1253,22 +1235,20 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
 
       const verifiedCompanions =
         verified?.companions !== undefined ? validateCompanionEntries(verified.companions as unknown[]) : undefined;
-      const targetDir = prepareManagedSkillDir(options.dataRoot, preview.slug);
-      const manifestPath = join(targetDir, 'SKILL.md');
-      writeFileSync(manifestPath, preview.content, 'utf8');
       const runtimeFetch = await resolveRuntimeFetch(options?.fetchImpl);
       const companions =
         verifiedCompanions ??
-        (await fetchGitHubSkillCompanionFiles({
-          resolvedManifestUrl: preview.resolvedUrl,
-          fetchImpl: runtimeFetch,
-        }));
-      if (companions.length > 0) {
-        writeCompanionFiles(targetDir, companions);
-      }
-
-      const realManifest = realpathSync(manifestPath);
-      const realRoot = dirname(realManifest);
+        validateCompanionEntries(
+          await fetchGitHubSkillCompanionFiles({
+            resolvedManifestUrl: preview.resolvedUrl,
+            fetchImpl: runtimeFetch,
+          }),
+        );
+      const targetDir = resolveManagedSkillTargetDir(options.dataRoot, preview.slug);
+      const { manifestPath: realManifest, targetDir: realRoot } = commitManagedSkillAtomically(targetDir, [
+        { relPath: 'SKILL.md', content: preview.content },
+        ...companions.map((entry) => ({ relPath: entry.relPath, content: entry.content })),
+      ]);
       return store.transaction(() => {
         const desc = description(preview.content);
         const known = store.list<Skill>(skills).find((row) => row.path === realManifest && row.status !== 'removed');

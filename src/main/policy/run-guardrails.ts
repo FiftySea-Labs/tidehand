@@ -20,9 +20,17 @@ export interface RunBrowserAuthRequiredRecord {
   detectedAt: number;
 }
 
+export interface RunMcpAuthRequiredRecord {
+  serverId: string;
+  serverName: string;
+  code: 'MCP_AUTH_REQUIRED' | 'MCP_AUTH_EXPIRED';
+  detectedAt: number;
+}
+
 type RunGuardrailStageRow = Item & {
   unattendedBlocked?: RunUnattendedBlockRecord;
   browserAuthRequired?: RunBrowserAuthRequiredRecord;
+  mcpAuthRequired?: RunMcpAuthRequiredRecord;
 };
 
 export function extractDomainFromUrl(rawUrl: string | undefined): string | undefined {
@@ -96,13 +104,53 @@ export function clearRunBrowserAuthForOrigin(store: Store, runId: string, curren
     const next: RunGuardrailStageRow = {
       id: runId,
       ...(existing.unattendedBlocked ? { unattendedBlocked: existing.unattendedBlocked } : {}),
+      ...(existing.mcpAuthRequired ? { mcpAuthRequired: existing.mcpAuthRequired } : {}),
     };
-    if (next.unattendedBlocked) {
+    if (next.unattendedBlocked || next.mcpAuthRequired) {
       store.put<RunGuardrailStageRow>(RUN_GUARDRAIL_STAGE_TABLE, next);
     } else {
       store.remove(RUN_GUARDRAIL_STAGE_TABLE, runId);
     }
   }
+}
+
+/**
+ * Records that a run encountered an MCP OAuth authentication/expiration failure
+ * so settlement persists structured metadata and triggers Inbox + Mobile Push alerts.
+ */
+export function recordRunMcpAuthRequired(store: Store, runId: string, record: RunMcpAuthRequiredRecord): void {
+  const existing = store.get<RunGuardrailStageRow>(RUN_GUARDRAIL_STAGE_TABLE, runId);
+  store.put<RunGuardrailStageRow>(RUN_GUARDRAIL_STAGE_TABLE, {
+    ...(existing ?? { id: runId }),
+    id: runId,
+    mcpAuthRequired: {
+      serverId: record.serverId,
+      serverName: record.serverName,
+      code: record.code,
+      detectedAt: record.detectedAt,
+    },
+  });
+}
+
+/**
+ * Reads and clears only the staged MCP auth-required notice for a run during settlement,
+ * preserving any concurrent unattended/browser guardrail notices for domain settle hooks.
+ */
+export function consumeRunMcpAuthRequired(store: Store, runId: string): RunMcpAuthRequiredRecord | undefined {
+  const existing = store.get<RunGuardrailStageRow>(RUN_GUARDRAIL_STAGE_TABLE, runId);
+  if (!existing?.mcpAuthRequired) return undefined;
+  const record = existing.mcpAuthRequired;
+  const remaining: RunGuardrailStageRow = {
+    id: runId,
+    ...(existing.unattendedBlocked ? { unattendedBlocked: existing.unattendedBlocked } : {}),
+    ...(existing.browserAuthRequired ? { browserAuthRequired: existing.browserAuthRequired } : {}),
+  };
+  if (remaining.unattendedBlocked || remaining.browserAuthRequired) {
+    store.put<RunGuardrailStageRow>(RUN_GUARDRAIL_STAGE_TABLE, remaining);
+  } else {
+    store.remove(RUN_GUARDRAIL_STAGE_TABLE, runId);
+  }
+  return record;
 }
 
 /**
@@ -114,6 +162,7 @@ export function consumeRunGuardrailNotices(
 ): {
   unattendedBlocked?: RunUnattendedBlockRecord;
   browserAuthRequired?: RunBrowserAuthRequiredRecord;
+  mcpAuthRequired?: RunMcpAuthRequiredRecord;
 } {
   const existing = store.get<RunGuardrailStageRow>(RUN_GUARDRAIL_STAGE_TABLE, runId);
   if (!existing) return {};
@@ -121,5 +170,6 @@ export function consumeRunGuardrailNotices(
   return {
     ...(existing.unattendedBlocked ? { unattendedBlocked: existing.unattendedBlocked } : {}),
     ...(existing.browserAuthRequired ? { browserAuthRequired: existing.browserAuthRequired } : {}),
+    ...(existing.mcpAuthRequired ? { mcpAuthRequired: existing.mcpAuthRequired } : {}),
   };
 }

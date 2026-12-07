@@ -851,7 +851,7 @@ export function createCoreHost(
           entityName,
           status: run.status,
           summary: typeof run.text === 'string' && run.text.trim() ? run.text.trim().slice(0, 180) : failureText,
-          noUpdate: run.result?.noUpdate === true,
+          noUpdate: run.result?.noUpdate === true && !run.result?.mcpAuthRequired && !run.result?.browserAuthRequired,
           isProactive: isProactiveRun(run),
           botNotificationLevel: botRecord?.notificationLevel,
           urgent: run.request.origin?.urgent === true || run.result?.proactiveUrgent === true,

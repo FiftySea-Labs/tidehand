@@ -8,7 +8,7 @@
  * - Workspace skill discovery is strictly read-only and bounded in file count and byte size.
  */
 
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   chmodSync,
   lstatSync,
@@ -16,6 +16,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -44,6 +45,7 @@ export {
   MAX_WORKSPACE_SKILLS,
 };
 export const WORKSPACE_SKILL_ID_PREFIX = 'ws:';
+export const SAFE_SLUG_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 export const MAX_SKILL_COMPANION_WRITE_FILES = 24;
 export const MAX_SKILL_COMPANION_WRITE_FILE_BYTES = 64 * 1024;
 export const MAX_SKILL_COMPANION_WRITE_TOTAL_BYTES = 256 * 1024;
@@ -53,6 +55,11 @@ const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/u;
 export interface SkillCompanionEntry {
   relPath: string;
   content: string;
+}
+
+export interface AtomicSkillFileEntry {
+  relPath: string;
+  content: Buffer | string;
 }
 
 /**
@@ -623,11 +630,7 @@ export function exportSkillDirectoryToSharedHome(params: {
   };
 }
 
-/**
- * Safely creates and validates a managed Skill target directory under
- * `<dataRoot>/skills/<slug>`, rejecting path traversal and symlink targets.
- */
-export function prepareManagedSkillDir(dataRoot: string, rawSlug: string): string {
+function validateManagedSkillSlug(rawSlug: string): string {
   const trimmedSlug = rawSlug.trim();
   if (
     !trimmedSlug ||
@@ -635,14 +638,194 @@ export function prepareManagedSkillDir(dataRoot: string, rawSlug: string): strin
     trimmedSlug === '..' ||
     trimmedSlug.includes('/') ||
     trimmedSlug.includes('\\') ||
-    trimmedSlug.includes('\0')
+    trimmedSlug.includes('\0') ||
+    !SAFE_SLUG_PATTERN.test(trimmedSlug)
   ) {
     throw new HostError('SKILL_FILE_FORBIDDEN', { slug: rawSlug });
   }
+  return trimmedSlug;
+}
+
+/**
+ * Resolves the target directory `<dataRoot>/skills/<slug>` after strictly
+ * validating the slug against `SAFE_SLUG_PATTERN` without creating the target
+ * directory yet (safe to pass to `commitManagedSkillAtomically`).
+ */
+export function resolveManagedSkillTargetDir(dataRoot: string, rawSlug: string): string {
+  const safeSlug = validateManagedSkillSlug(rawSlug);
   const skillsBase = join(dataRoot, 'skills');
   mkdirSync(skillsBase, { recursive: true, mode: 0o700 });
   const realBase = realpathSync(skillsBase);
-  const targetDir = resolve(realBase, trimmedSlug);
+  const targetDir = resolve(realBase, safeSlug);
+  if (dirname(targetDir) !== realBase || !within(realBase, targetDir) || targetDir === realBase) {
+    throw new HostError('SKILL_FILE_FORBIDDEN', { slug: rawSlug });
+  }
+  return targetDir;
+}
+
+/**
+ * Atomically installs or upgrades a managed Skill directory by validating the
+ * slug and all file entries up front, staging `SKILL.md` and every companion
+ * into a sibling `.stage-<uuid>` directory on the same volume, and swapping
+ * `existing -> .bak`, `stage -> targetDir`, then removing `.bak` (rolling back
+ * automatically on any swap failure).
+ */
+export function commitManagedSkillAtomically(
+  targetDir: string,
+  files: ReadonlyArray<AtomicSkillFileEntry>,
+  hooks?: {
+    renameImpl?: typeof renameSync;
+  },
+): { targetDir: string; manifestPath: string } {
+  if (
+    !targetDir ||
+    targetDir.includes('\0') ||
+    targetDir.endsWith('/') ||
+    targetDir.endsWith('\\') ||
+    targetDir.split(/[\\/]/).includes('..')
+  ) {
+    throw new HostError('SKILL_FILE_FORBIDDEN', { slug: targetDir });
+  }
+  const slug = validateManagedSkillSlug(basename(targetDir));
+  const parentDir = dirname(targetDir);
+  mkdirSync(parentDir, { recursive: true, mode: 0o700 });
+  const realParent = realpathSync(parentDir);
+  const resolvedTarget = resolve(realParent, slug);
+  if (dirname(resolvedTarget) !== realParent || !within(realParent, resolvedTarget) || resolvedTarget === realParent) {
+    throw new HostError('SKILL_FILE_FORBIDDEN', { slug });
+  }
+
+  let existingPresent = false;
+  try {
+    const existingStat = lstatSync(resolvedTarget);
+    if (existingStat.isSymbolicLink() || !existingStat.isDirectory()) {
+      throw new HostError('SKILL_FILE_FORBIDDEN', { slug });
+    }
+    existingPresent = true;
+  } catch (err) {
+    if (err instanceof HostError) throw err;
+    // Target directory does not exist yet.
+  }
+
+  let manifestEntry: { relPath: 'SKILL.md'; content: Buffer | string } | undefined;
+  const companionInputs: Array<{ relPath: string; content: string; rawContent: Buffer | string }> = [];
+  for (const entry of files) {
+    if (!entry || typeof entry.relPath !== 'string') {
+      throw new HostError('SKILL_FILE_FORBIDDEN', { reason: 'Invalid skill file entry.' });
+    }
+    const normalizedRel = entry.relPath.replace(/\\/g, '/').replace(/^\/+/, '').trim();
+    if (normalizedRel.toLowerCase() === 'skill.md') {
+      if (normalizedRel !== 'SKILL.md' || manifestEntry) {
+        throw new HostError('SKILL_FILE_FORBIDDEN', { path: entry.relPath });
+      }
+      const bytes =
+        typeof entry.content === 'string' ? Buffer.byteLength(entry.content, 'utf8') : entry.content.byteLength;
+      if (bytes === 0) {
+        throw new HostError('SKILL_MANIFEST_REQUIRED');
+      }
+      if (bytes > MAX_SKILL_MANIFEST_BYTES) {
+        throw new HostError('RESOURCE_TOO_LARGE', { maxBytes: MAX_SKILL_MANIFEST_BYTES });
+      }
+      manifestEntry = { relPath: 'SKILL.md', content: entry.content };
+    } else {
+      const asText = typeof entry.content === 'string' ? entry.content : entry.content.toString('utf8');
+      companionInputs.push({ relPath: entry.relPath, content: asText, rawContent: entry.content });
+    }
+  }
+  if (!manifestEntry) {
+    throw new HostError('SKILL_MANIFEST_REQUIRED');
+  }
+  const validatedCompanions = validateCompanionEntries(
+    companionInputs.map((item) => ({ relPath: item.relPath, content: item.content })),
+  );
+  const rawByPath = new Map(companionInputs.map((item) => [item.relPath.replace(/\\/g, '/').trim(), item.rawContent]));
+
+  const stageDir = join(realParent, `.stage-${randomUUID()}`);
+  const backupDir = join(realParent, `.bak-${randomUUID()}`);
+  const doRename = hooks?.renameImpl ?? renameSync;
+
+  mkdirSync(stageDir, { recursive: true, mode: 0o700 });
+  const realStageDir = realpathSync(stageDir);
+
+  try {
+    writeFileSync(join(realStageDir, 'SKILL.md'), manifestEntry.content);
+    for (const comp of validatedCompanions) {
+      const dest = resolve(realStageDir, comp.relPath);
+      if (!within(realStageDir, dest)) {
+        throw new HostError('SKILL_FILE_FORBIDDEN', { path: comp.relPath });
+      }
+      mkdirSync(dirname(dest), { recursive: true, mode: 0o700 });
+      const realDestParent = realpathSync(dirname(dest));
+      if (!within(realStageDir, realDestParent)) {
+        throw new HostError('SKILL_FILE_FORBIDDEN', { path: comp.relPath });
+      }
+      const rawContent = rawByPath.get(comp.relPath) ?? comp.content;
+      writeFileSync(dest, rawContent);
+    }
+
+    // Re-verify right before swap in case a symlink appeared concurrently.
+    try {
+      const latestStat = lstatSync(resolvedTarget);
+      if (latestStat.isSymbolicLink() || !latestStat.isDirectory()) {
+        throw new HostError('SKILL_FILE_FORBIDDEN', { slug });
+      }
+      existingPresent = true;
+    } catch (err) {
+      if (err instanceof HostError) throw err;
+      existingPresent = false;
+    }
+
+    let movedExisting = false;
+    let movedStage = false;
+    try {
+      if (existingPresent) {
+        doRename(resolvedTarget, backupDir);
+        movedExisting = true;
+      }
+      doRename(stageDir, resolvedTarget);
+      movedStage = true;
+    } catch (swapError) {
+      if (movedExisting && !movedStage) {
+        try {
+          renameSync(backupDir, resolvedTarget);
+        } catch {
+          // Best-effort restoration of backup directory after failed swap.
+        }
+      }
+      throw swapError;
+    }
+
+    if (movedExisting) {
+      try {
+        rmSync(backupDir, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup of superseded backup directory.
+      }
+    }
+
+    const finalDir = realpathSync(resolvedTarget);
+    const finalManifest = realpathSync(join(finalDir, 'SKILL.md'));
+    return { targetDir: finalDir, manifestPath: finalManifest };
+  } catch (error) {
+    try {
+      rmSync(stageDir, { recursive: true, force: true });
+    } catch {
+      // Best-effort cleanup of failed staging directory.
+    }
+    throw error;
+  }
+}
+
+/**
+ * Safely creates and validates a managed Skill target directory under
+ * `<dataRoot>/skills/<slug>`, rejecting path traversal and symlink targets.
+ */
+export function prepareManagedSkillDir(dataRoot: string, rawSlug: string): string {
+  const safeSlug = validateManagedSkillSlug(rawSlug);
+  const skillsBase = join(dataRoot, 'skills');
+  mkdirSync(skillsBase, { recursive: true, mode: 0o700 });
+  const realBase = realpathSync(skillsBase);
+  const targetDir = resolve(realBase, safeSlug);
   if (dirname(targetDir) !== realBase || !within(realBase, targetDir) || targetDir === realBase) {
     throw new HostError('SKILL_FILE_FORBIDDEN', { slug: rawSlug });
   }

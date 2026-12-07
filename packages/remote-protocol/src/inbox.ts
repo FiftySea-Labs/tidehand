@@ -17,6 +17,7 @@ export type UnifiedInboxItemKind =
   | 'browser_handoff'
   | 'switch_offer'
   | 'remote_pairing'
+  | 'mcp_auth_required'
   | 'failed_bot_turn'
   | 'failed_flow_run'
   | 'model_auth_issue'
@@ -54,6 +55,7 @@ export const INBOX_GROUP_BY_KIND: Readonly<Record<UnifiedInboxItemKind, UnifiedI
   browser_handoff: 'decide',
   switch_offer: 'decide',
   remote_pairing: 'decide',
+  mcp_auth_required: 'decide',
   failed_bot_turn: 'fix',
   failed_flow_run: 'fix',
   model_auth_issue: 'fix',

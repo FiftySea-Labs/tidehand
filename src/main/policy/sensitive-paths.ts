@@ -10,6 +10,7 @@ export const SENSITIVE_WORKSPACE_DIR_SEGMENTS: ReadonlySet<string> = new Set([
   '.git',
   '.ssh',
   '.aws',
+  '.azure',
   '.kube',
   '.docker',
   '.gnupg',
@@ -19,7 +20,13 @@ export const SENSITIVE_WORKSPACE_DIR_SEGMENTS: ReadonlySet<string> = new Set([
   '.gemini',
 ]);
 
-export const SENSITIVE_CREDENTIAL_DIR_SEGMENTS: ReadonlySet<string> = new Set(['.ssh', '.gnupg', '.aws', '.kube']);
+export const SENSITIVE_CREDENTIAL_DIR_SEGMENTS: ReadonlySet<string> = new Set([
+  '.ssh',
+  '.gnupg',
+  '.aws',
+  '.azure',
+  '.kube',
+]);
 
 export const SENSITIVE_FILE_PATTERN =
   /(?:^|[\\/])(?:\.env(?:\.[^\\/]+)?|\.npmrc|\.pypirc|\.netrc|\.git-credentials|\.htpasswd|id_rsa(?:\.[^\\/]+)?|id_ed25519(?:\.[^\\/]+)?|id_ecdsa(?:\.[^\\/]+)?|id_dsa(?:\.[^\\/]+)?|credentials\.json|application_default_credentials\.json|service-account[^\\/]*\.json|kubeconfig|secrets\.ya?ml|.*\.(?:pem|key|p12|pfx|keystore|jks))$/i;
@@ -31,8 +38,10 @@ const SSH_PRIVATE_KEY_EXT_RE = /\.(?:pem|key|p12|pfx|keystore|jks)$/i;
 const SENSITIVE_CREDENTIAL_PATTERNS: readonly RegExp[] = [
   /(^|[\\/])\.ssh([\\/]|$)/i,
   /(^|[\\/])\.aws([\\/]|$)/i,
+  /(^|[\\/])\.azure([\\/]|$)/i,
   /(^|[\\/])\.gnupg([\\/]|$)/i,
   /(^|[\\/])\.kube([\\/]|$)/i,
+  /(^|[\\/])\.config[\\/](?:gh|gcloud)([\\/]|$)/i,
   /(^|[\\/])\.netrc$/i,
   /(^|[\\/])\.npmrc$/i,
   /(^|[\\/])\.pypirc$/i,
@@ -46,7 +55,7 @@ const SENSITIVE_CREDENTIAL_PATTERNS: readonly RegExp[] = [
 ];
 
 export const SENSITIVE_SHELL_RE =
-  /(?:(?:~\/|\/|^|\s|['"])(?:\.ssh|\.gnupg|\.aws|\.kube|\.netrc|\.npmrc|\.pypirc|\.env(?:\.[a-zA-Z0-9_-]+)?|\.git\/hooks|\.docker\/config\.json|Library\/Keychains|credentials\.json|application_default_credentials\.json|id_rsa|id_ed25519|id_ecdsa|id_dsa|tidehand\.db(?:-wal|-shm)?)\b|\.(?:pem|key|p12|pfx|keystore|jks)(?:\b|$|['"\s]))/iu;
+  /(?:(?:~\/|\/|^|\s|['"])(?:\.ssh|\.gnupg|\.aws|\.azure|\.kube|\.config\/gh|\.config\/gcloud|\.netrc|\.npmrc|\.pypirc|\.env(?:\.[a-zA-Z0-9_-]+)?|\.git\/hooks|\.docker\/config\.json|Library\/Keychains|credentials\.json|application_default_credentials\.json|id_rsa|id_ed25519|id_ecdsa|id_dsa|tidehand\.db(?:-wal|-shm)?)\b|\.(?:pem|key|p12|pfx|keystore|jks)(?:\b|$|['"\s]))/iu;
 
 /**
  * Returns true if a workspace-relative path enters sensitive config/credential directories
@@ -55,8 +64,11 @@ export const SENSITIVE_SHELL_RE =
 export function isSensitiveWorkspacePath(relPath: string): boolean {
   const normalized = relPath.replace(/\\/g, '/');
   const segments = normalized.split('/').filter(Boolean);
-  for (const segment of segments) {
-    if (SENSITIVE_WORKSPACE_DIR_SEGMENTS.has(segment.toLowerCase())) return true;
+  for (let i = 0; i < segments.length; i += 1) {
+    const lowerSeg = segments[i]!.toLowerCase();
+    const lowerNext = segments[i + 1]?.toLowerCase();
+    if (SENSITIVE_WORKSPACE_DIR_SEGMENTS.has(lowerSeg)) return true;
+    if (lowerSeg === '.config' && (lowerNext === 'gh' || lowerNext === 'gcloud')) return true;
   }
   return SENSITIVE_FILE_PATTERN.test(normalized);
 }
@@ -213,6 +225,7 @@ export function isSensitivePath(
     const lowerSeg = segments[i]!.toLowerCase();
     const lowerNext = segments[i + 1]?.toLowerCase();
     if (SENSITIVE_CREDENTIAL_DIR_SEGMENTS.has(lowerSeg)) return true;
+    if (lowerSeg === '.config' && (lowerNext === 'gh' || lowerNext === 'gcloud')) return true;
     if (lowerSeg === '.docker' && lowerNext === 'config.json') return true;
     if (lowerSeg === '.git' && lowerNext === 'hooks') return true;
   }

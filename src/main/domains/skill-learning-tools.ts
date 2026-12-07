@@ -373,10 +373,20 @@ export async function executeSkillUpdateOrLearning(deps: {
 
   intent();
   writeFileSync(realTargetPath, parsed.content, 'utf8');
-  let refreshed = skills.handlers['skills.refresh']({
-    id: latest.id,
-    expectedVersion: latest.version,
-  }) as StoredSkill;
+  let refreshed: StoredSkill;
+  try {
+    refreshed = skills.handlers['skills.refresh']({
+      id: latest.id,
+      expectedVersion: latest.version,
+    }) as StoredSkill;
+  } catch (error) {
+    try {
+      writeFileSync(realTargetPath, previousContent, 'utf8');
+    } catch {
+      // Best-effort rollback of SKILL.md when store refresh fails.
+    }
+    throw error;
+  }
   if (parsed.name && parsed.name !== refreshed.name) {
     refreshed = store.put<StoredSkill>('skills', {
       ...refreshed,

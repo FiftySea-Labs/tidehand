@@ -723,6 +723,7 @@ export function createTools(
     }
 
     return executeMcpTool({
+      store,
       mcp,
       execution,
       ctx,

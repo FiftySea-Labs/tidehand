@@ -86,6 +86,13 @@ export type McpServerRecord = Item & {
   oauthExpiresAt?: number;
   oauthLastError?: string;
   oauthRef?: string;
+  mcpAuthRequired?: {
+    serverId: string;
+    serverName: string;
+    code: 'MCP_AUTH_REQUIRED' | 'MCP_AUTH_EXPIRED';
+    detectedAt: number;
+    runId?: string;
+  };
   // Shared metadata
   enabled: boolean;
   status: string;
@@ -466,20 +473,38 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
       const current = store.get<McpServerRecord>(table, serverId);
       if (!current || current.status === 'removed') return;
       const isSilentRefresh = current.oauthStatus === 'signed_in' && patch.oauthStatus === 'signed_in';
+      const nowMs = Date.now();
+      const nextStatus =
+        patch.oauthStatus === 'expired'
+          ? 'MCP_AUTH_EXPIRED'
+          : patch.oauthStatus === 'signed_in' &&
+              (current.status === 'MCP_AUTH_REQUIRED' || current.status === 'MCP_AUTH_EXPIRED')
+            ? current.tools.length > 0
+              ? 'ready'
+              : 'configured'
+            : current.status;
+      const nextAuthRequired =
+        patch.oauthStatus === 'signed_in'
+          ? undefined
+          : patch.oauthStatus === 'expired'
+            ? {
+                serverId: current.id,
+                serverName: current.name,
+                code: 'MCP_AUTH_EXPIRED' as const,
+                detectedAt: nowMs,
+                ...(current.mcpAuthRequired?.runId ? { runId: current.mcpAuthRequired.runId } : {}),
+              }
+            : current.mcpAuthRequired;
       store.put<McpServerRecord>(table, {
         ...current,
         oauthStatus: patch.oauthStatus as McpServerRecord['oauthStatus'],
         oauthExpiresAt: patch.oauthExpiresAt,
         oauthLastError: patch.oauthLastError,
         ...(patch.oauthRef ? { oauthRef: patch.oauthRef } : {}),
-        status:
-          patch.oauthStatus === 'expired'
-            ? 'MCP_AUTH_EXPIRED'
-            : patch.oauthStatus === 'signed_in' && current.status === 'MCP_AUTH_REQUIRED'
-              ? 'configured'
-              : current.status,
+        mcpAuthRequired: nextAuthRequired,
+        status: nextStatus,
         version: isSilentRefresh ? current.version : current.version + 1,
-        updatedAt: Date.now(),
+        updatedAt: nowMs,
       });
     },
     fetchImpl,
@@ -1540,7 +1565,7 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
           }
         }
         await reconcileDiscoveredTool(server, tool, currentTools, currentProtocol, data, revalidate, onRiskEscalated);
-        return connection.request('tools/call', { name: tool.name, arguments: data }, 60_000);
+        return connection.request('tools/call', { name: tool.name, arguments: data }, 60_000, signal);
       });
     } catch (error) {
       let enriched: unknown = error;
@@ -1585,15 +1610,47 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
     requireCurrent(server);
     if (server.transport === 'stdio') {
       return stdioPool.withPooled(server, signal, async (session) => {
-        const res = await session.connection.request('resources/read', { uri }, 15_000);
+        const res = await session.connection.request('resources/read', { uri }, 15_000, signal);
         return parseUiResourceResponse(uri, res);
       });
     }
     return connect(server, signal, executorKey, async (connection) => {
       await initializeConnection(connection);
-      const res = await connection.request('resources/read', { uri }, 15_000);
+      const res = await connection.request('resources/read', { uri }, 15_000, signal);
       return parseUiResourceResponse(uri, res);
     });
+  }
+
+  function recordAuthRequired(
+    serverId: string,
+    code: 'MCP_AUTH_REQUIRED' | 'MCP_AUTH_EXPIRED',
+    runId?: string,
+  ):
+    | {
+        serverId: string;
+        serverName: string;
+        code: 'MCP_AUTH_REQUIRED' | 'MCP_AUTH_EXPIRED';
+        detectedAt: number;
+      }
+    | undefined {
+    const current = store.get<McpServerRecord>(table, serverId);
+    if (!current || current.status === 'removed') return undefined;
+    const detectedAt = Date.now();
+    const record = {
+      serverId: current.id,
+      serverName: current.name,
+      code,
+      detectedAt,
+    };
+    store.put<McpServerRecord>(table, {
+      ...current,
+      status: code,
+      oauthLastError: code,
+      ...(code === 'MCP_AUTH_EXPIRED' ? { oauthStatus: 'expired' as const } : {}),
+      mcpAuthRequired: { ...record, ...(runId ? { runId } : {}) },
+      updatedAt: detectedAt,
+    });
+    return record;
   }
 
   function close() {
@@ -1602,5 +1659,5 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
     oauth.close();
   }
 
-  return { handlers, listTools, find, getServer, invoke, readResource, close };
+  return { handlers, listTools, find, getServer, invoke, readResource, recordAuthRequired, close };
 }

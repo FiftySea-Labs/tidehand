@@ -23,6 +23,7 @@ import {
   collectResolvedSkillLearningSuggestions,
   skillLearningSuggestionsSourceProvider,
 } from './skill-learning-suggestions';
+import { mcpAuthRequiredSourceProvider } from './mcp-auth-inbox-source';
 import { digest } from './common';
 import {
   CHANNEL_ERROR_HYSTERESIS_MS,
@@ -991,6 +992,7 @@ export const BUILTIN_INBOX_SOURCES: readonly InboxSourceProvider[] = [
   attentionSourceProvider,
   browserAndCuaSourceProvider,
   remotePairingSourceProvider,
+  mcpAuthRequiredSourceProvider,
   runsAndFailuresSourceProvider,
   healthAlertsSourceProvider,
   memoryCandidatesSourceProvider,

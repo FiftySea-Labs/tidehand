@@ -58,7 +58,9 @@ export function evaluateRunNotification(
   ) {
     return { deliver: false, reason: 'internal_trigger' };
   }
-  const hasUnattendedAlert = Boolean(run.result?.unattendedBlocked || run.result?.browserAuthRequired);
+  const hasUnattendedAlert = Boolean(
+    run.result?.unattendedBlocked || run.result?.browserAuthRequired || run.result?.mcpAuthRequired,
+  );
   if (run.result?.noUpdate === true && !hasUnattendedAlert) {
     return { deliver: false, reason: 'no_update' };
   }

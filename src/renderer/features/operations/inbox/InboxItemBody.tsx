@@ -246,6 +246,31 @@ export function InboxItemBody(props: {
         </div>
       </Match>
 
+      {/* 4b. MCP OAuth re-authorization required */}
+      <Match when={item().kind === 'mcp_auth_required'}>
+        <div class="uinbox-inline-row">
+          <div class="uinbox-inline-copy">
+            <p class="uinbox-inline-title">{item().title}</p>
+            <p class="uinbox-inline-sub">{item().summary}</p>
+          </div>
+          <div class="uinbox-inline-actions">
+            <Show
+              when={!isReadOnlyRemote()}
+              fallback={
+                <span class="uinbox-readonly-note">
+                  <Icon name="monitor" size="xs" />
+                  <span>{translate('inbox.status.readOnlyRemote')}</span>
+                </span>
+              }
+            >
+              <Action primary onClick={() => go(String(payload().settingsRoute ?? 'settings/capabilities'))}>
+                {translate('inbox.action.reauthorize')}
+              </Action>
+            </Show>
+          </div>
+        </div>
+      </Match>
+
       {/* 5. Failed BOT turn or Flow run */}
       <Match when={item().kind === 'failed_bot_turn' || item().kind === 'failed_flow_run'}>
         <div class="uinbox-inline-row">
