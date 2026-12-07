@@ -144,8 +144,23 @@ test('ACP resilience: permission gate blocks in-workspace sensitive credentials 
   });
   assert.equal(disallowedRun.deltas.join(''), 'permission:reject_once');
 
-  // 3. Explicitly allowlisted native tool inside workspace is approved cleanly.
-  const allowedRun = makeRuntimeInput(ws);
+  // 3. Explicitly allowlisted native web_search is approved cleanly when allowNativeWeb is enabled.
+  const allowedRun = makeRuntimeInput(ws, {
+    executionProfile: {
+      mode: 'native_owner',
+      nonOwner: false,
+      allowNativeFileTools: false,
+      allowNativeShell: false,
+      allowNativeWeb: true,
+      workspacePath: ws,
+      permissionPolicy: 'ask',
+      planMode: false,
+      denySensitivePaths: true,
+      requireHostApprovalForExternalWrite: true,
+      failClosedOnApproval: false,
+      computerUseEnabled: false,
+    },
+  });
   await executeAcpTurn(processes, allowedRun.input, {
     profileId: 'fake-acp-native',
     allowedNativeTools: [/^web_search$/i],

@@ -136,22 +136,43 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
               const rawInput = record(toolCall.rawInput);
               const kind = str(toolCall.kind)?.toLowerCase();
               const extractedPaths = extractAcpToolPaths(params);
-              const normalizedToolName = requestedTool.trim().toLowerCase();
               const isExplicitReadOnlyKind =
                 kind === 'read' || kind === 'search' || kind === 'fetch' || kind === 'think';
-              const isAllowedWebSearch =
-                options.executionProfile.allowNativeWeb !== false &&
-                (normalizedToolName === 'web_search' || normalizedToolName === 'websearch') &&
-                isExplicitReadOnlyKind;
-              if (isAllowedWebSearch) {
-                return selectAllowOption(params);
-              }
               const isShell =
                 kind === 'execute' ||
                 kind === 'shell' ||
                 kind === 'command' ||
                 typeof rawInput.command === 'string' ||
                 typeof rawInput.cmd === 'string';
+              const WEB_SEARCH_NAME_RE = /^web[_-]?search$/iu;
+              const nameCandidates = [
+                requestedTool,
+                str(toolCall.name),
+                str(toolCall.title),
+                str(params.toolName),
+                str(params.name),
+              ].filter((v): v is string => Boolean(v?.trim()));
+              const allNamesWebSearch =
+                nameCandidates.length > 0 && nameCandidates.every((n) => WEB_SEARCH_NAME_RE.test(n.trim()));
+              const hasMutatingFields =
+                rawInput.content !== undefined || rawInput.edits !== undefined || rawInput.patch !== undefined;
+              const hasWriteOrLocalFields =
+                extractedPaths.length > 0 ||
+                rawInput.paths !== undefined ||
+                rawInput.changes !== undefined ||
+                hasMutatingFields;
+              const isPureAllowedWebSearch =
+                options.executionProfile.allowNativeWeb === true &&
+                !isShell &&
+                allNamesWebSearch &&
+                (kind === 'search' || kind === 'fetch') &&
+                !hasWriteOrLocalFields;
+              if (isPureAllowedWebSearch) {
+                return selectAllowOption(params);
+              }
+              if (allNamesWebSearch) {
+                return selectRejectOption(params);
+              }
               // Fail closed on missing or ambiguous `kind` (e.g., `undefined` or `'other'`).
               const isWrite =
                 !isShell &&
@@ -159,6 +180,7 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
                   kind === 'delete' ||
                   kind === 'move' ||
                   kind === 'write' ||
+                  hasMutatingFields ||
                   !isExplicitReadOnlyKind);
 
               if ((isWrite || isShell) && !options.executionProfile.allowNativeFileTools) {
@@ -167,9 +189,13 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
 
               const commandText =
                 str(rawInput.command) ?? str(rawInput.cmd) ?? (isShell ? str(toolCall.title) : undefined);
+              const rawInputPaths = Array.isArray(rawInput.paths)
+                ? rawInput.paths.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+                : [];
+              const mergedPaths = [...new Set([...rawInputPaths, ...extractedPaths])];
               const unpackedInput: Data = {
                 ...rawInput,
-                ...(extractedPaths.length > 0 ? { paths: extractedPaths, path: extractedPaths[0] } : {}),
+                ...(mergedPaths.length > 0 ? { paths: mergedPaths, path: str(rawInput.path) ?? mergedPaths[0] } : {}),
                 ...(commandText ? { command: commandText } : {}),
               };
 

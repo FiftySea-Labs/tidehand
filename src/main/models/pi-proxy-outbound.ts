@@ -189,95 +189,22 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
       maxBytes: singleImageMaxBytes ?? DEFAULT_MAX_SINGLE_INLINE_IMAGE_BYTES,
       signal: upstreamSignal,
     };
-    const nextPayload: Data = {
-      model: content.model,
-      messages: [
-        ...(await Promise.all(activeMessages.map((msg) => encodeOpenAiMessage(msg, imageOpts)))),
-        ...continuation,
-      ],
-      stream: content.stream === true,
-      tools: exposedTools.length ? exposedTools : undefined,
-      tool_choice: content.tool_choice,
-      max_tokens: content.max_tokens,
-      max_completion_tokens: content.max_completion_tokens,
-      reasoning_effort: content.reasoning_effort,
-      stream_options: injectedStreamOptions ? { include_usage: true } : content.stream_options,
-      ...(injectedOpenAiCacheKey ? { prompt_cache_key: promptCacheKey } : {}),
-    };
     const systemText = activeMessages
       .filter((item) => item.role === 'system')
       .map((item) => item.content)
       .join('\n\n');
     const turns = activeMessages.filter((item) => item.role === 'user' || item.role === 'assistant');
-    const nextAnthropicSystem =
-      protocol === 'anthropic-messages'
-        ? buildAnthropicSystemBlocks({ systemSegments: input.systemSegments, systemText })
-        : undefined;
-    const nextNativePayloadFallbackBase: Data =
-      protocol === 'anthropic-messages'
-        ? {
-            model: content.model,
-            messages: await Promise.all(turns.map((item) => encodeAnthropicMessage(item, imageOpts))),
-            system: systemText || undefined,
-            stream: content.stream === true,
-            max_tokens: content.max_tokens,
-            thinking: content.thinking,
-            output_config: content.output_config,
-          }
-        : {
-            model: content.model,
-            input: [
-              ...(await Promise.all(turns.map((item) => encodeResponsesMessage(item, undefined, imageOpts)))),
-              ...responsesContinuation,
-            ],
-            instructions: systemText || undefined,
-            stream: content.stream === true,
-            store: false,
-            reasoning: content.reasoning,
-            max_output_tokens: content.max_output_tokens,
-            ...(exposedTools.length > 0
-              ? {
-                  tools: exposedTools.map((tool) => ({
-                    type: 'function',
-                    name: tool.function.name,
-                    description: tool.function.description,
-                    parameters: tool.function.parameters,
-                  })),
-                }
-              : {}),
-          };
-    let nextNativePayload: Data;
+
+    let nextPayload: Data = {};
+    let nextNativePayloadFallbackBase: Data = {};
+    let nextNativePayload: Data = {};
     let nextAnthropicBasePayload: Data | undefined;
+    let nextAnthropicSystem: ReturnType<typeof buildAnthropicSystemBlocks> | undefined;
     let nextInjectedAnthropicCacheControl = false;
     let nextUsedAnthropic1hTtl = false;
-    if (protocol === 'anthropic-messages') {
-      nextAnthropicBasePayload = {
-        ...nextNativePayloadFallbackBase,
-        system: nextAnthropicSystem?.blocks ?? (systemText || undefined),
-        ...(nativeSearchTool ? { tools: [nativeSearchTool] } : {}),
-      };
-      const cached = applyAnthropicPromptCaching(nextAnthropicBasePayload, {
-        enabled: !input.probe && routePolicy.allowPromptCache,
-        cacheableSystemBlockIndex: nextAnthropicSystem?.cacheableBlockIndex,
-        ttl: requestedAnthropicTtl,
-      });
-      nextNativePayload = cached.payload;
-      nextInjectedAnthropicCacheControl = cached.breakpointsApplied > 0;
-      nextUsedAnthropic1hTtl = nextInjectedAnthropicCacheControl && requestedAnthropicTtl === '1h';
-    } else {
-      const responsesBase: Data = {
-        ...nextNativePayloadFallbackBase,
-        ...(injectedResponsesCacheKey ? { prompt_cache_key: promptCacheKey } : {}),
-      };
-      nextNativePayload = nativeSearchTool
-        ? {
-            ...responsesBase,
-            tools: [...(Array.isArray(responsesBase.tools) ? responsesBase.tools : []), nativeSearchTool],
-          }
-        : responsesBase;
-    }
     let nextOutboundBody: string;
     let nextExtraHeaders: Record<string, string> | undefined;
+
     if (isChatGptSiwc) {
       const siwcInput: Data[] = [
         ...(await Promise.all(
@@ -306,8 +233,48 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
       });
       nextOutboundBody = normalized.bodyText;
       nextExtraHeaders = normalized.extraHeaders;
-    } else {
-      nextOutboundBody = JSON.stringify(protocol === 'openai-chat' ? nextPayload : nextNativePayload);
+    } else if (protocol === 'openai-chat') {
+      nextPayload = {
+        model: content.model,
+        messages: [
+          ...(await Promise.all(activeMessages.map((msg) => encodeOpenAiMessage(msg, imageOpts)))),
+          ...continuation,
+        ],
+        stream: content.stream === true,
+        tools: exposedTools.length ? exposedTools : undefined,
+        tool_choice: content.tool_choice,
+        max_tokens: content.max_tokens,
+        max_completion_tokens: content.max_completion_tokens,
+        reasoning_effort: content.reasoning_effort,
+        stream_options: injectedStreamOptions ? { include_usage: true } : content.stream_options,
+        ...(injectedOpenAiCacheKey ? { prompt_cache_key: promptCacheKey } : {}),
+      };
+      nextOutboundBody = JSON.stringify(nextPayload);
+    } else if (protocol === 'anthropic-messages') {
+      nextAnthropicSystem = buildAnthropicSystemBlocks({ systemSegments: input.systemSegments, systemText });
+      nextNativePayloadFallbackBase = {
+        model: content.model,
+        messages: await Promise.all(turns.map((item) => encodeAnthropicMessage(item, imageOpts))),
+        system: systemText || undefined,
+        stream: content.stream === true,
+        max_tokens: content.max_tokens,
+        thinking: content.thinking,
+        output_config: content.output_config,
+      };
+      nextAnthropicBasePayload = {
+        ...nextNativePayloadFallbackBase,
+        system: nextAnthropicSystem?.blocks ?? (systemText || undefined),
+        ...(nativeSearchTool ? { tools: [nativeSearchTool] } : {}),
+      };
+      const cached = applyAnthropicPromptCaching(nextAnthropicBasePayload, {
+        enabled: !input.probe && routePolicy.allowPromptCache,
+        cacheableSystemBlockIndex: nextAnthropicSystem?.cacheableBlockIndex,
+        ttl: requestedAnthropicTtl,
+      });
+      nextNativePayload = cached.payload;
+      nextInjectedAnthropicCacheControl = cached.breakpointsApplied > 0;
+      nextUsedAnthropic1hTtl = nextInjectedAnthropicCacheControl && requestedAnthropicTtl === '1h';
+      nextOutboundBody = JSON.stringify(nextNativePayload);
       if (nextUsedAnthropic1hTtl) {
         const existingBetaEntry = Object.entries(activeCredentials.headers ?? {}).find(
           ([k]) => k.toLowerCase() === 'anthropic-beta',
@@ -321,7 +288,42 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
         );
         nextExtraHeaders = { 'anthropic-beta': mergedBetas.join(',') };
       }
+    } else {
+      nextNativePayloadFallbackBase = {
+        model: content.model,
+        input: [
+          ...(await Promise.all(turns.map((item) => encodeResponsesMessage(item, undefined, imageOpts)))),
+          ...responsesContinuation,
+        ],
+        instructions: systemText || undefined,
+        stream: content.stream === true,
+        store: false,
+        reasoning: content.reasoning,
+        max_output_tokens: content.max_output_tokens,
+        ...(exposedTools.length > 0
+          ? {
+              tools: exposedTools.map((tool) => ({
+                type: 'function',
+                name: tool.function.name,
+                description: tool.function.description,
+                parameters: tool.function.parameters,
+              })),
+            }
+          : {}),
+      };
+      const responsesBase: Data = {
+        ...nextNativePayloadFallbackBase,
+        ...(injectedResponsesCacheKey ? { prompt_cache_key: promptCacheKey } : {}),
+      };
+      nextNativePayload = nativeSearchTool
+        ? {
+            ...responsesBase,
+            tools: [...(Array.isArray(responsesBase.tools) ? responsesBase.tools : []), nativeSearchTool],
+          }
+        : responsesBase;
+      nextOutboundBody = JSON.stringify(nextNativePayload);
     }
+
     return {
       payload: nextPayload,
       nativePayload: nextNativePayload,

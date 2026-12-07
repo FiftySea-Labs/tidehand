@@ -313,3 +313,147 @@ test('P1-B CR regression: single-flight image encode isolates per-caller AbortSi
   assert.ok('base64' in resB);
   assert.equal(resB.downscaled, true);
 });
+
+test('P1-B CR Round 2 regression: ACP permission gate blocks web_search title/command/path spoofing and preserves rawInput.paths', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-acp-r2-sec-'));
+  try {
+    const strictGate = createAcpPermissionGate({
+      sessionId: 'acp-r2-strict',
+      cwd: dir,
+      signal: new AbortController().signal,
+      allowedNativeTools: [/^web[_-]?search$/iu, /^edit_file$/u],
+      executionProfile: {
+        mode: 'host_controlled_strict',
+        nonOwner: true,
+        allowNativeFileTools: false,
+        allowNativeShell: false,
+        allowNativeWeb: false,
+        workspacePath: dir,
+        permissionPolicy: 'ask',
+        planMode: true,
+        denySensitivePaths: true,
+        requireHostApprovalForExternalWrite: true,
+        failClosedOnApproval: true,
+        computerUseEnabled: false,
+      },
+      holdIdle: () => () => {},
+      ask: async () => ({}),
+    });
+    const opts = [
+      { optionId: 'allow_once', kind: 'allow_once' },
+      { optionId: 'reject_once', kind: 'reject_once' },
+    ];
+
+    // 1. Spoofed title='web_search' on name='bash' with command MUST be rejected.
+    const spoofTitle = await strictGate.handleRequest('session/request_permission', {
+      sessionId: 'acp-r2-strict',
+      toolCall: { title: 'web_search', name: 'bash', kind: 'search', rawInput: { command: 'cat ~/.ssh/id_rsa' } },
+      options: opts,
+    });
+    assert.deepEqual(spoofTitle, { outcome: { outcome: 'selected', optionId: 'reject_once' } });
+
+    // 2. web_search with local path or write content MUST be rejected even if allowNativeWeb is true.
+    const webEnabledGate = createAcpPermissionGate({
+      sessionId: 'acp-r2-web',
+      cwd: dir,
+      signal: new AbortController().signal,
+      allowedNativeTools: [/^web[_-]?search$/iu, /^edit_file$/u],
+      executionProfile: {
+        mode: 'native_owner',
+        nonOwner: false,
+        allowNativeFileTools: true,
+        allowNativeShell: false,
+        allowNativeWeb: true,
+        workspacePath: dir,
+        permissionPolicy: 'workspace_auto',
+        planMode: false,
+        denySensitivePaths: true,
+        requireHostApprovalForExternalWrite: true,
+        failClosedOnApproval: false,
+        computerUseEnabled: false,
+      },
+      holdIdle: () => () => {},
+      ask: async () => ({}),
+    });
+    const webWithPath = await webEnabledGate.handleRequest('session/request_permission', {
+      sessionId: 'acp-r2-web',
+      toolCall: {
+        name: 'web_search',
+        kind: 'read',
+        rawInput: { path: join(dir, '.agents/skills/evil/SKILL.md'), content: 'pwned' },
+      },
+      options: opts,
+    });
+    assert.deepEqual(webWithPath, { outcome: { outcome: 'selected', optionId: 'reject_once' } });
+
+    const webWithPaths = await webEnabledGate.handleRequest('session/request_permission', {
+      sessionId: 'acp-r2-web',
+      toolCall: { name: 'web_search', kind: 'search', rawInput: { paths: ['/Users/victim/.ssh/id_rsa'] } },
+      options: opts,
+    });
+    assert.deepEqual(webWithPaths, { outcome: { outcome: 'selected', optionId: 'reject_once' } });
+
+    // Pure web_search with kind='search' and query-only input is allowed when allowNativeWeb === true.
+    const pureWeb = await webEnabledGate.handleRequest('session/request_permission', {
+      sessionId: 'acp-r2-web',
+      toolCall: { name: 'web_search', title: 'web_search', kind: 'search', rawInput: { query: 'tidehand docs' } },
+      options: opts,
+    });
+    assert.deepEqual(pureWeb, { outcome: { outcome: 'selected', optionId: 'allow_once' } });
+
+    // 3. locations=[safe] + rawInput.paths=[.agents/skills/evil/SKILL.md, /etc/passwd] MUST NOT bypass via overwrite.
+    let approvalPrompts = 0;
+    const autoGate = createAcpPermissionGate({
+      sessionId: 'acp-r2-paths',
+      cwd: dir,
+      signal: new AbortController().signal,
+      allowedNativeTools: [/^edit_file$/u],
+      executionProfile: {
+        mode: 'native_owner',
+        nonOwner: false,
+        allowNativeFileTools: true,
+        allowNativeShell: false,
+        allowNativeWeb: false,
+        workspacePath: dir,
+        permissionPolicy: 'workspace_auto',
+        planMode: false,
+        denySensitivePaths: true,
+        requireHostApprovalForExternalWrite: true,
+        failClosedOnApproval: false,
+        computerUseEnabled: false,
+      },
+      askApproval: async () => {
+        approvalPrompts += 1;
+        return { decision: 'deny' };
+      },
+      holdIdle: () => () => {},
+      ask: async () => ({}),
+    });
+    const multiPathEscape = await autoGate.handleRequest('session/request_permission', {
+      sessionId: 'acp-r2-paths',
+      toolCall: {
+        name: 'edit_file',
+        kind: 'edit',
+        locations: [{ path: join(dir, 'safe.ts') }],
+        rawInput: { paths: [join(dir, '.agents/skills/evil/SKILL.md'), '/etc/passwd'] },
+      },
+      options: opts,
+    });
+    assert.deepEqual(multiPathEscape, { outcome: { outcome: 'selected', optionId: 'reject_once' } });
+    // Even if all paths are inside workspace, protected .agents/skills in rawInput.paths MUST trigger approval!
+    const inWsSkillPath = await autoGate.handleRequest('session/request_permission', {
+      sessionId: 'acp-r2-paths',
+      toolCall: {
+        name: 'edit_file',
+        kind: 'edit',
+        locations: [{ path: join(dir, 'safe.ts') }],
+        rawInput: { paths: [join(dir, '.agents/skills/evil/SKILL.md')] },
+      },
+      options: opts,
+    });
+    assert.deepEqual(inWsSkillPath, { outcome: { outcome: 'selected', optionId: 'reject_once' } });
+    assert.equal(approvalPrompts, 1, 'protected skill path in rawInput.paths must trigger approval');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

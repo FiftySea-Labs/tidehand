@@ -265,15 +265,37 @@ export function extractAcpToolName(params: Data): string | undefined {
 export function extractAcpToolPaths(params: Data): string[] {
   const toolCall = record(params.toolCall);
   const paths = new Set<string>();
+  const addPath = (value: unknown) => {
+    const p = str(value);
+    if (p) paths.add(p);
+  };
   const locations = Array.isArray(toolCall.locations) ? toolCall.locations : [];
   for (const loc of locations) {
-    const p = str(record(loc).path);
-    if (p) paths.add(p);
+    addPath(record(loc).path);
   }
   const rawInput = record(toolCall.rawInput);
-  for (const key of ['path', 'file_path', 'filePath', 'targetPath', 'target_path', 'directory', 'cwd']) {
-    const value = str(rawInput[key]);
-    if (value) paths.add(value);
+  for (const key of [
+    'path',
+    'file_path',
+    'filePath',
+    'targetPath',
+    'target_path',
+    'notebook_path',
+    'directory',
+    'dir',
+    'target',
+    'cwd',
+  ]) {
+    addPath(rawInput[key]);
+  }
+  if (Array.isArray(rawInput.paths)) {
+    for (const item of rawInput.paths) addPath(item);
+  }
+  if (Array.isArray(rawInput.changes)) {
+    for (const change of rawInput.changes) {
+      const rec = record(change);
+      addPath(rec.path ?? rec.file_path ?? rec.filePath);
+    }
   }
   return [...paths];
 }
