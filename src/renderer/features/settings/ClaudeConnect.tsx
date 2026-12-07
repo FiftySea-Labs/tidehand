@@ -5,6 +5,7 @@ import { Action } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { ErrorNotice } from '../../ui/live';
 import type { ModelConnection } from './model-types';
+import { createRuntimePreparation, RuntimeProgress } from './RuntimePreparation';
 import { SubscriptionPlacementPicker, type SubscriptionPoolMode } from './SubscriptionPlacementPicker';
 
 type LocalClaudeInfo = {
@@ -27,6 +28,7 @@ type PendingSubscriptionAction = 'local' | 'browser';
 export function ClaudeConnect(props: { onClose: () => void; onApi: () => void }) {
   const { t } = usePreferences();
   const local = createHostQuery<LocalClaudeInfo>('models.localClaude');
+  const runtime = createRuntimePreparation('claude');
   const action = createHostAction();
   const [connection, setConnection] = createSignal<ModelConnection>();
   const [waiting, setWaiting] = createSignal<string>();
@@ -89,6 +91,8 @@ export function ClaudeConnect(props: { onClose: () => void; onApi: () => void })
     setWaiting(undefined);
     const attempt = ++generation;
     void action.execute(async () => {
+      if (!(await runtime.prepare())) return;
+      if (generation !== attempt) return;
       let draft = connection();
       if (!draft) {
         draft = await invoke<ModelConnection>('models.prepareClaudeLogin', { poolMode: poolMode() });
@@ -315,6 +319,9 @@ export function ClaudeConnect(props: { onClose: () => void; onApi: () => void })
         <p class="muted" role="status">
           {status()}
         </p>
+      </Show>
+      <Show when={runtime.pending()}>
+        <RuntimeProgress status={runtime.status()} onCancel={runtime.cancel} />
       </Show>
       <ErrorNotice error={action.error()} showCode={false} />
     </div>

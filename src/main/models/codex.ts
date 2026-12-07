@@ -457,7 +457,7 @@ export function createCodex(
             ...(developerInstructions ? { developerInstructions } : {}),
           };
           const opened = handle
-            ? await client.call('thread/resume', { ...setup, threadId: handle })
+            ? await client.call('thread/resume', { ...setup, threadId: handle, excludeTurns: true })
             : await client.call('thread/start', {
                 ...setup,
                 ephemeral: input.sessionMode === 'new_ephemeral',
@@ -878,7 +878,8 @@ export function createCodex(
                 approvalPolicy: threadPerms.approvalPolicy,
                 effort: input.effort,
                 model: input.modelId,
-                serviceTierForTurn: input.fastTier,
+                summary: 'auto',
+                ...(input.fastTier !== undefined ? { serviceTier: input.fastTier } : {}),
                 input: turnInput,
               });
               const returnedTurn = str(record(answer.turn).id);

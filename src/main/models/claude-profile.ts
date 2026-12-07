@@ -54,12 +54,20 @@ export function claudeProfiles(root: string, localHome?: string) {
     configDir: string,
     signal?: AbortSignal,
     extraEnv?: Record<string, string>,
+    isLocal = false,
   ): Promise<ClaudeLoginStatus> {
     const proxyEnv = await buildModelProxyEnv({ targetUrl: 'https://claude.ai' });
-    const env = processEnv(configDir, binary, { ...proxyEnv, ...(extraEnv ?? {}), CLAUDE_CONFIG_DIR: configDir });
+    const realHome = homedir();
+    const shouldSetConfigDir =
+      !isLocal || Boolean(process.env.CLAUDE_CONFIG_DIR && isAbsolute(process.env.CLAUDE_CONFIG_DIR));
+    const env = processEnv(realHome, binary, {
+      ...proxyEnv,
+      ...(extraEnv ?? {}),
+      ...(shouldSetConfigDir ? { CLAUDE_CONFIG_DIR: configDir } : {}),
+    });
     try {
       const { stdout } = await execute(binary, ['auth', 'status', '--json'], {
-        cwd: homedir(),
+        cwd: realHome,
         env,
         timeout: 8_000,
         signal,
@@ -83,9 +91,10 @@ export function claudeProfiles(root: string, localHome?: string) {
 
   async function inspectLocal(
     override?: string,
+    resolveFallbackBinary?: () => Promise<string | undefined>,
   ): Promise<{ available: boolean; executable?: string; label?: string; detail?: string }> {
     const configDir = localConfigDir();
-    const binary = await detectExecutable(override);
+    const binary = (await detectExecutable(override)) ?? (await resolveFallbackBinary?.());
     if (!binary) {
       const hasDir = await access(configDir).then(
         () => true,
@@ -93,7 +102,7 @@ export function claudeProfiles(root: string, localHome?: string) {
       );
       return { available: false, detail: hasDir ? 'CLI_MISSING' : 'NOT_FOUND' };
     }
-    const status = await readCliStatus(binary, configDir);
+    const status = await readCliStatus(binary, configDir, undefined, undefined, true);
     if (status.loggedIn) {
       const label =
         [status.email, status.planDisplayName ?? status.subscriptionType].filter(Boolean).join(' · ') || 'Claude Code';
@@ -135,11 +144,12 @@ export function claudeProfiles(root: string, localHome?: string) {
   ): Promise<{ ok: boolean; authUrl?: string; reason?: string }> {
     const configDir = await prepare(connection);
     const proxyEnv = await buildModelProxyEnv({ targetUrl: 'https://claude.ai' });
+    const realHome = homedir();
     const child = processes.start(
       binary,
       ['auth', 'login', '--claudeai'],
       configDir,
-      processEnv(configDir, binary, {
+      processEnv(realHome, binary, {
         ...proxyEnv,
         CLAUDE_CONFIG_DIR: configDir,
         DISABLE_AUTOUPDATER: '1',

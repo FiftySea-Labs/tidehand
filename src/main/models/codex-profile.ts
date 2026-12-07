@@ -1,12 +1,36 @@
-import { lstat, mkdir, readlink, readdir, rm, stat, symlink, unlink, writeFile, rmdir } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import {
+  copyFile,
+  lstat,
+  mkdir,
+  readFile,
+  readdir,
+  readlink,
+  rm,
+  rmdir,
+  stat,
+  symlink,
+  unlink,
+  writeFile,
+} from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
+import { promisify } from 'node:util';
 import { HostError } from '../../shared/host';
 import type { Connection } from './types';
+
+const execute = promisify(execFile);
 
 // Persist isolated Codex OAuth tokens inside each profile's CODEX_HOME (`auth.json`)
 // instead of macOS Keychain, because TideHand isolates child HOME directories.
 const ISOLATED_CODEX_CONFIG = 'cli_auth_credentials_store = "file"\n';
+
+async function ensureFileCredentialsConfig(configPath: string): Promise<void> {
+  const existing = await readFile(configPath, 'utf8').catch(() => '');
+  if (/^\s*cli_auth_credentials_store\s*=/mu.test(existing)) return;
+  const separator = existing && !existing.endsWith('\n') ? '\n' : '';
+  await writeFile(configPath, `${existing}${separator}${ISOLATED_CODEX_CONFIG}`, { mode: 0o600 });
+}
 
 export function codexProfiles(root: string, localHome?: string) {
   const base =
@@ -14,11 +38,26 @@ export function codexProfiles(root: string, localHome?: string) {
     (process.env.CODEX_HOME && isAbsolute(process.env.CODEX_HOME) ? process.env.CODEX_HOME : join(homedir(), '.codex'));
   const localAuth = join(base, 'auth.json');
 
+  async function hasKeychainAccount(): Promise<boolean> {
+    if (process.platform !== 'darwin' || localHome) return false;
+    try {
+      const { stdout } = await execute('/usr/bin/security', ['find-generic-password', '-s', 'Codex Auth', '-w'], {
+        timeout: 2_000,
+        env: { PATH: '/usr/bin:/bin' },
+      });
+      return stdout.trim().length > 0;
+    } catch {
+      return false;
+    }
+  }
+
   async function hasLocalAccount() {
-    return stat(localAuth).then(
+    const hasFile = await stat(localAuth).then(
       (info) => info.isFile(),
       () => false,
     );
+    if (hasFile) return true;
+    return hasKeychainAccount();
   }
 
   function directory(connection: Connection) {
@@ -33,22 +72,42 @@ export function codexProfiles(root: string, localHome?: string) {
       throw new HostError('MODEL_LOCAL_ACCOUNT_MISSING');
     await mkdir(profile, { recursive: true, mode: 0o700 });
     if (connection.authMode === 'local') {
-      const link = join(profile, 'auth.json');
-      try {
-        const info = await lstat(link);
-        if (!info.isSymbolicLink() || (await readlink(link)) !== localAuth)
-          throw new HostError('MODEL_ACCOUNT_CHANGED');
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      const hasFile = await stat(localAuth).then(
+        (info) => info.isFile(),
+        () => false,
+      );
+      if (hasFile) {
+        const link = join(profile, 'auth.json');
+        const copyMarker = join(profile, '.auth-copied');
         try {
-          await symlink(localAuth, link, 'file');
-        } catch (failure) {
-          if ((failure as NodeJS.ErrnoException).code !== 'EEXIST' || (await readlink(link)) !== localAuth)
-            throw failure;
+          const info = await lstat(link);
+          if (info.isSymbolicLink()) {
+            if ((await readlink(link)) !== localAuth) throw new HostError('MODEL_ACCOUNT_CHANGED');
+          } else {
+            const isManagedCopy = await stat(copyMarker).then(
+              (m) => m.isFile(),
+              () => false,
+            );
+            if (!isManagedCopy) throw new HostError('MODEL_ACCOUNT_CHANGED');
+            await copyFile(localAuth, link);
+          }
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+          try {
+            await symlink(localAuth, link, 'file');
+          } catch (failure) {
+            const code = (failure as NodeJS.ErrnoException).code;
+            if (code === 'EPERM' || code === 'EACCES') {
+              await copyFile(localAuth, link);
+              await writeFile(copyMarker, '1\n', { mode: 0o600 });
+            } else if (code !== 'EEXIST' || (await readlink(link)) !== localAuth) {
+              throw failure;
+            }
+          }
         }
       }
     } else {
-      await writeFile(join(profile, 'config.toml'), ISOLATED_CODEX_CONFIG, { mode: 0o600 });
+      await ensureFileCredentialsConfig(join(profile, 'config.toml'));
     }
     return profile;
   }
@@ -58,8 +117,14 @@ export function codexProfiles(root: string, localHome?: string) {
     const profile = directory(connection);
     if (connection.authMode === 'local') {
       const link = join(profile, 'auth.json');
+      const copyMarker = join(profile, '.auth-copied');
       const localLink = (await readlink(link).catch(() => undefined)) === localAuth;
-      if (localLink) await unlink(link).catch(() => {});
+      const isManagedCopy = await stat(copyMarker).then(
+        (m) => m.isFile(),
+        () => false,
+      );
+      if (localLink || isManagedCopy) await unlink(link).catch(() => {});
+      if (isManagedCopy) await unlink(copyMarker).catch(() => {});
       if ((await readdir(profile).catch(() => undefined))?.length === 0) await rmdir(profile).catch(() => {});
       return;
     }

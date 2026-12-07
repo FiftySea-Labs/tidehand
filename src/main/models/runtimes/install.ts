@@ -8,7 +8,7 @@ import { promisify } from 'node:util';
 import { HostError } from '../../../shared/host';
 import type { RuntimeStatus } from '../../../shared/model-runtimes';
 import type { RuntimeAsset } from './assets';
-import { unpackRuntime } from './archive';
+import { resolveArchiveFormat, unpackRuntime } from './archive';
 import { downloadRuntime, type RuntimeFetch } from './download';
 import { fileDigest } from './probe';
 
@@ -120,7 +120,9 @@ export async function installRuntime(
   }
   const staging = await mkdtemp(join(root, '.staging-'));
   try {
-    const archive = join(staging, 'runtime.tar.gz');
+    const archiveFormat = resolveArchiveFormat(asset);
+    const archiveExt = archiveFormat === 'zip' ? 'zip' : archiveFormat === 'raw' ? 'bin' : 'tar.gz';
+    const archive = join(staging, `runtime.${archiveExt}`);
     const unpacked = join(staging, 'runtime');
     await mkdir(unpacked, { mode: 0o700 });
     await downloadRuntime(asset, archive, fetchAsset, signal, (received, total) =>

@@ -43,6 +43,8 @@ export const TOOL_METADATA: Readonly<Record<ToolRuntimeId, ToolMetadata>> = {
       assetNames: {
         'darwin-arm64': 'codex-package-aarch64-apple-darwin.tar.gz',
         'darwin-x64': 'codex-package-x86_64-apple-darwin.tar.gz',
+        'linux-x64': 'codex-package-x86_64-unknown-linux-musl.tar.gz',
+        'win32-x64': 'codex-package-x86_64-pc-windows-msvc.tar.gz',
       },
     },
   },
@@ -62,6 +64,8 @@ export const TOOL_METADATA: Readonly<Record<ToolRuntimeId, ToolMetadata>> = {
       platformPackages: {
         'darwin-arm64': '@anthropic-ai/claude-agent-sdk-darwin-arm64',
         'darwin-x64': '@anthropic-ai/claude-agent-sdk-darwin-x64',
+        'linux-x64': '@anthropic-ai/claude-agent-sdk-linux-x64',
+        'win32-x64': '@anthropic-ai/claude-agent-sdk-win32-x64',
       },
     },
   },
@@ -97,6 +101,8 @@ export const TOOL_METADATA: Readonly<Record<ToolRuntimeId, ToolMetadata>> = {
       platformPackages: {
         'darwin-arm64': '@opencode/cli-darwin-arm64',
         'darwin-x64': '@opencode/cli-darwin-x64',
+        'linux-x64': '@opencode/cli-linux-x64',
+        'win32-x64': '@opencode/cli-windows-x64',
       },
     },
   },
@@ -113,6 +119,8 @@ export const TOOL_METADATA: Readonly<Record<ToolRuntimeId, ToolMetadata>> = {
       assetNames: {
         'darwin-arm64': 'pi-darwin-arm64.tar.gz',
         'darwin-x64': 'pi-darwin-x64.tar.gz',
+        'linux-x64': 'pi-linux-x64.tar.gz',
+        'win32-x64': 'pi-windows-x64.zip',
       },
     },
   },

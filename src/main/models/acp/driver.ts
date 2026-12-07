@@ -12,6 +12,7 @@ import {
   type CapabilityConflictDomain,
 } from '../../policy/capability-routing';
 import { wrapPromptEnvelope } from '../acp-bridge';
+import { defaultInlineImagePreprocessor } from '../inline-image-preprocessor';
 import {
   completion,
   DEFAULT_MAX_RUN_TIMEOUT_MS,
@@ -570,6 +571,27 @@ export async function executeAcpTurn(
     activeClient.request = (method, params, id) => permissionGate.handleRequest(method, params, id);
 
     const promptMessages = resumed && input.messages.length > 0 ? input.messages.slice(-1) : input.messages;
+    const promptBlocks: Data[] = [{ type: 'text', text: wrapPromptEnvelope(promptMessages) }];
+    if (capabilities.imagePrompt) {
+      const imageCapBytes = input.connection.kind === 'antigravity' ? 16 * 1024 * 1024 : 5 * 1024 * 1024;
+      const images = promptMessages.flatMap((msg) =>
+        msg.role === 'user' ? (msg.parts?.filter((part) => part.type === 'image') ?? []) : [],
+      );
+      for (const img of images) {
+        const encoded = await defaultInlineImagePreprocessor.prepareFromPath({
+          path: img.path,
+          name: img.name,
+          mimeType: img.mimeType,
+          maxBytes: imageCapBytes,
+          signal: input.signal,
+        });
+        if ('base64' in encoded) {
+          promptBlocks.push({ type: 'image', mimeType: encoded.mimeType, data: encoded.base64 });
+        } else {
+          promptBlocks.push({ type: 'text', text: encoded.omittedNotice });
+        }
+      }
+    }
 
     try {
       if (input.signal.aborted) throw new RunError('EXECUTION_CANCELLED', 'cancelled');
@@ -581,7 +603,7 @@ export async function executeAcpTurn(
           'session/prompt',
           {
             sessionId: activeSessionId,
-            prompt: [{ type: 'text', text: wrapPromptEnvelope(promptMessages) }],
+            prompt: promptBlocks,
             ...(promptExtraParams ?? {}),
           },
           DEFAULT_MAX_RUN_TIMEOUT_MS,

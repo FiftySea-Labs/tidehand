@@ -17,7 +17,7 @@ import {
 } from './acp';
 import { parseAcpPluginManifest, pluginEngineId } from './acp-plugins';
 import { inspectCloudAndLocalGuidance } from './cloud-guidance';
-import { applyConnectionEnvVarPatch, removeConnectionEnvVars } from './env-vars';
+import { applyConnectionEnvVarPatch, readConnectionEnvVars, removeConnectionEnvVars } from './env-vars';
 import type { LocalModelServerProbe } from './local-servers';
 import type { OAuthService } from './oauth';
 import { isSubscriptionConnection, providerFamily } from './provider-pools';
@@ -268,8 +268,10 @@ export function onboardingSettings(ports: OnboardingPorts): Handlers {
           ? input.poolMode
           : (connection.poolMode ?? 'pooled');
       try {
+        const customEnv = await readConnectionEnvVars(secrets, connection.id);
         const observed = await inspect(
           connection.disconnected ? { ...connection, accountFingerprint: undefined } : connection,
+          customEnv ? { envVars: customEnv } : undefined,
         );
         store.transaction(() => {
           checkVersion(store.get<Connection>(TABLE.connection, connection.id), connection.version);
@@ -450,8 +452,10 @@ export function onboardingSettings(ports: OnboardingPorts): Handlers {
           ? input.poolMode
           : (connection.poolMode ?? 'pooled');
       try {
+        const customEnv = await readConnectionEnvVars(secrets, connection.id);
         const observed = await inspect(
           connection.disconnected ? { ...connection, accountFingerprint: undefined } : connection,
+          customEnv ? { envVars: customEnv } : undefined,
         );
         store.transaction(() => {
           checkVersion(store.get<Connection>(TABLE.connection, connection.id), connection.version);

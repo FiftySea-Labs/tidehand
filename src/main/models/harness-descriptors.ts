@@ -48,9 +48,9 @@ export const HARNESS_DESCRIPTORS: Readonly<Record<Kind, HarnessDescriptor>> = {
   claude: {
     kind: 'claude',
     supportsNativeCliTools: true,
-    toolBridgeMode: 'stdio_mcp_bridge',
+    toolBridgeMode: 'streamable_http_or_stdio_mcp',
     compactionOwnership: 'native_cli',
-    supportsStreamableHttpMcp: false,
+    supportsStreamableHttpMcp: true,
     supportsTerminalToolHint: true,
   },
   opencode: {
