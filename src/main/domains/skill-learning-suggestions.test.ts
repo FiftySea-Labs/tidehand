@@ -6,6 +6,7 @@ import test from 'node:test';
 import type { Models, Run } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { createHostSkillLearningSynthesizer } from '../core/host/skill-learning-synthesizer';
+import { projectRemoteResult } from '../remote/projector';
 import { openWorkspace } from '../storage/sqlite';
 import { createControlActions } from './control-actions';
 import { createUnifiedInbox } from './inbox';
@@ -620,6 +621,279 @@ test('Production createHostSkillLearningSynthesizer runs end-to-end from memory 
       ok: boolean;
     };
     assert.equal(undo.ok, true);
+  } finally {
+    skills.close();
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Round 2 regressions: default-model synthesis, transactional apply rollback, UTF-8 projection, retention pruning, Handled rollback, and 5s Dismiss Undo', async () => {
+  const root = makeTempRoot();
+  const store = openWorkspace(root);
+  const skills = createSkills(store, {} as never);
+  try {
+    const nowMs = 1_750_000_000_000;
+    const botId = 'bot_default_model';
+    const sessionId = 'sess_default_model';
+
+    // 1. P0-1: BOT with no explicit `bot.selection` uses `defaultSelection(store, 'bot')` from `model_settings`
+    store.put(STORE_TABLES.model_settings, {
+      id: 'default',
+      selection: { kind: 'direct', connectionId: 'conn_default', modelId: 'model_default' },
+    });
+    store.put(STORE_TABLES.bots, {
+      id: botId,
+      version: 1,
+      name: 'Default Model Bot',
+      role: 'engineer',
+      archived: false,
+    });
+    store.put(STORE_TABLES.bot_sessions, {
+      id: sessionId,
+      version: 1,
+      botId,
+      purpose: 'chat',
+      visibility: 'private',
+      ownerPrincipalId: 'owner',
+      updatedAt: nowMs,
+    });
+    store.put(STORE_TABLES.messages, {
+      id: 'dm1',
+      botId,
+      sessionId,
+      seq: 1,
+      role: 'user',
+      text: 'Actually never run git push --force on shared branches.',
+    });
+    store.put(STORE_TABLES.messages, {
+      id: 'dm2',
+      botId,
+      sessionId,
+      seq: 2,
+      role: 'user',
+      text: 'Wrong again, always use --force-with-lease instead.',
+    });
+
+    let capturedSelection: unknown;
+    let executeCalls = 0;
+    const fakeModels = {
+      execute: async (ctx: { prepared?: { selection?: unknown } }) => {
+        executeCalls += 1;
+        capturedSelection = ctx.prepared?.selection;
+        return {
+          text: JSON.stringify({
+            action: 'create',
+            targetSlug: 'safe-git-push',
+            targetSkillName: 'Safe Git Push',
+            summary: 'Use --force-with-lease instead of --force',
+            rationale: 'Owner corrected force-push behavior twice.',
+            draftContent: '---\nname: Safe Git Push\n---\n# Safe Git Push\nAlways use --force-with-lease.\n',
+          }),
+        };
+      },
+    } as unknown as Models;
+
+    let injectControlActionThrow = false;
+    const controlActions = createControlActions(store, {
+      restoreSkillLifecycle: (kind, targetId, beforeSnapshot, afterVersion) => {
+        restoreSkillLifecycleControlAction({
+          store,
+          skills,
+          kind,
+          targetId,
+          beforeSnapshot,
+          afterVersion,
+          dataRoot: root,
+        });
+      },
+    });
+
+    const synthesizer = createHostSkillLearningSynthesizer({ store, models: fakeModels, dataRoot: root });
+    const suggestions = createSkillLearningSuggestions(store, {
+      skills,
+      dataRoot: root,
+      recordControlAction: (entry) => {
+        if (injectControlActionThrow) throw new Error('INJECTED_DB_FAILURE');
+        return controlActions.record(entry);
+      },
+      synthesizeDraft: synthesizer,
+      now: () => nowMs,
+    });
+
+    const synthRes = await suggestions.evaluateAndMaybeEnqueue({ botId, sessionId, nowMs });
+    assert.equal(executeCalls, 1, 'default-model BOT must invoke synthesizer instead of silently skipping');
+    assert.deepEqual(capturedSelection, {
+      kind: 'direct',
+      connectionId: 'conn_default',
+      modelId: 'model_default',
+    });
+    assert.equal(synthRes.enqueued, true);
+    assert.ok(synthRes.suggestion);
+
+    // 2. P1-3: Dismiss via inbox.dismiss returns undoToken and inbox.undo restores status dismissed -> pending
+    const inbox = createUnifiedInbox({
+      store,
+      now: () => nowMs,
+      adapters: {
+        invokeAction: (action, input) => {
+          const handler = suggestions.handlers[action];
+          if (!handler) throw new Error(`Missing handler: ${action}`);
+          return handler(input);
+        },
+      },
+    });
+    const inboxItemId = `skill_learning_suggestion:${synthRes.suggestion.id}`;
+    const dismissRes = (await inbox.handlers['inbox.dismiss']({ itemIds: [inboxItemId] })) as {
+      dismissedIds: string[];
+      undoToken?: string;
+    };
+    assert.deepEqual(dismissRes.dismissedIds, [inboxItemId]);
+    assert.ok(dismissRes.undoToken, 'inbox.dismiss must return an undoToken for skill learning suggestions');
+    assert.equal(
+      store.get<{ id: string; status: string }>(STORE_TABLES.skill_learning_suggestions, synthRes.suggestion.id)
+        ?.status,
+      'dismissed',
+    );
+
+    const undoRes = (await inbox.handlers['inbox.undo']({ undoToken: dismissRes.undoToken })) as {
+      restoredCount: number;
+      kind: string;
+    };
+    assert.equal(undoRes.restoredCount, 1);
+    assert.equal(undoRes.kind, 'dismiss');
+    assert.equal(
+      store.get<{ id: string; status: string }>(STORE_TABLES.skill_learning_suggestions, synthRes.suggestion.id)
+        ?.status,
+      'pending',
+    );
+
+    // 3. P1-1: Transactional apply rolls back BOTH SQLite and disk on failure (create branch)
+    const createTargetDir = join(root, 'skills', 'safe-git-push');
+    injectControlActionThrow = true;
+    assert.throws(() => suggestions.applySuggestion({ id: synthRes.suggestion!.id }), /INJECTED_DB_FAILURE/);
+    injectControlActionThrow = false;
+    assert.equal(existsSync(createTargetDir), false, 'failed create must clean up skill dir on disk');
+    assert.equal(
+      store.list(STORE_TABLES.skills).length,
+      0,
+      'failed create must roll back SQLite skills row inside transaction',
+    );
+    assert.equal(
+      store.get<{ id: string; status: string }>(STORE_TABLES.skill_learning_suggestions, synthRes.suggestion.id)
+        ?.status,
+      'pending',
+    );
+
+    // Apply cleanly now & verify P0-2 Handled tab rollbackActionId + post-undo status flip
+    const appliedCreate = suggestions.applySuggestion({ id: synthRes.suggestion.id });
+    assert.equal(appliedCreate.applied, true);
+    assert.ok(appliedCreate.controlActionId);
+    const snapAfterApply = inbox.collectSnapshot({ includeResolved: true });
+    const resolvedBeforeUndo = snapAfterApply.resolved.find((r) => r.ref === synthRes.suggestion!.id);
+    assert.equal(resolvedBeforeUndo?.status, 'applied');
+    assert.equal(resolvedBeforeUndo?.rollbackActionId, appliedCreate.controlActionId);
+
+    // Also verify P1-1 transactional rollback on UPDATE branch
+    const createdSkill = store.get<{ id: string; path: string; version: number }>(
+      STORE_TABLES.skills,
+      appliedCreate.skillId,
+    )!;
+    const origSkillContent = readFileSync(createdSkill.path, 'utf8');
+    const updEnq = suggestions.enqueueDraft({
+      botId,
+      sessionId,
+      proposal: {
+        action: 'update',
+        targetSkillId: createdSkill.id,
+        targetSkillName: 'Safe Git Push',
+        summary: 'Add rebase note',
+        rationale: 'Extra clarification.',
+        draftContent: `${origSkillContent}\nAlso check git status before pushing.\n`,
+      },
+    });
+    assert.equal(updEnq.enqueued, true);
+    injectControlActionThrow = true;
+    assert.throws(() => suggestions.applySuggestion({ id: updEnq.suggestion!.id }), /INJECTED_DB_FAILURE/);
+    injectControlActionThrow = false;
+    assert.equal(readFileSync(createdSkill.path, 'utf8'), origSkillContent, 'failed update must restore SKILL.md');
+    assert.equal(
+      store.get<{ id: string; version: number }>(STORE_TABLES.skills, createdSkill.id)?.version,
+      createdSkill.version,
+      'failed update must roll back SQLite skill version inside transaction',
+    );
+
+    // Undo the created skill via controlActions.undo and verify Handled item flips to rolled_back with no rollbackActionId
+    controlActions.handlers['controlActions.undo']({ actionId: appliedCreate.controlActionId });
+    const snapAfterUndo = inbox.collectSnapshot({ includeResolved: true });
+    const resolvedAfterUndo = snapAfterUndo.resolved.find((r) => r.ref === synthRes.suggestion!.id);
+    assert.equal(resolvedAfterUndo?.status, 'rolled_back');
+    assert.equal(resolvedAfterUndo?.rollbackActionId, undefined);
+
+    // 4. P1-2a: UTF-8 byte-safe projection stays well below 700 KiB Relay frame cap even for 20 CJK items
+    const cjkSuggestions = Array.from({ length: 20 }, (_, i) => ({
+      id: `sug_cjk_${i}`,
+      version: 1,
+      botId,
+      sessionId,
+      action: 'create',
+      targetSkillName: `中文技能_${i}`,
+      summary: '总结说明'.repeat(10),
+      rationale: '原因分析'.repeat(10),
+      draftContent: `${'中文指令内容测试'.repeat(1024)}🚀`,
+      diffPreview: `+ ${'中文差异预览内容'.repeat(512)}🚀`,
+      status: 'pending',
+      createdAt: nowMs,
+      updatedAt: nowMs,
+    }));
+    const projected = projectRemoteResult('skills.suggestions.list', cjkSuggestions) as Array<{
+      draftContent: string;
+      diffPreview: string;
+    }>;
+    assert.equal(projected.length, 20);
+    const totalUtf8Bytes = Buffer.byteLength(JSON.stringify(projected), 'utf8');
+    assert.ok(totalUtf8Bytes < 300 * 1024, `expected projected payload < 300 KiB, got ${totalUtf8Bytes} B`);
+    for (const item of projected) {
+      assert.ok(Buffer.byteLength(item.draftContent, 'utf8') <= 8_192);
+      assert.ok(Buffer.byteLength(item.diffPreview, 'utf8') <= 2_048);
+    }
+
+    // 5. P1-2b: Retention pruner deletes old resolved suggestions while preserving pending suggestions
+    const oldTs = nowMs - 45 * 24 * 60 * 60 * 1000;
+    store.put(STORE_TABLES.skill_learning_suggestions, {
+      id: 'sug_old_dismissed',
+      version: 2,
+      botId,
+      sessionId,
+      action: 'create',
+      targetSkillName: 'Old Dismissed',
+      summary: 'Old dismissed',
+      rationale: 'Old',
+      draftContent: '# Old\n',
+      diffPreview: '+ # Old',
+      status: 'dismissed',
+      createdAt: oldTs,
+      updatedAt: oldTs,
+    });
+    store.put(STORE_TABLES.skill_learning_suggestions, {
+      id: 'sug_old_pending',
+      version: 1,
+      botId,
+      sessionId,
+      action: 'create',
+      targetSkillName: 'Old Pending',
+      summary: 'Old pending',
+      rationale: 'Old',
+      draftContent: '# Pending\n',
+      diffPreview: '+ # Pending',
+      status: 'pending',
+      createdAt: oldTs,
+      updatedAt: oldTs,
+    });
+    const pruneRes = store.pruneRetention?.({ now: nowMs, retentionMs: 30 * 24 * 60 * 60 * 1000 });
+    assert.equal(pruneRes?.prunedSuggestions, 1);
+    assert.equal(store.get(STORE_TABLES.skill_learning_suggestions, 'sug_old_dismissed'), undefined);
+    assert.ok(store.get(STORE_TABLES.skill_learning_suggestions, 'sug_old_pending'));
   } finally {
     skills.close();
     store.close();

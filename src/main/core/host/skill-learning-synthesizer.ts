@@ -10,6 +10,7 @@ import {
 } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
 import { createLogger } from '../../diagnostics/logger';
+import { defaultSelection } from '../../models/settings';
 import { redactInlineSecrets } from '../../policy/redact';
 import { OWNER_PRINCIPAL_ID } from '../../remote/acl';
 import { isManagedSkillPath, type StoredSkill } from '../../domains/skill-learning-tools';
@@ -83,19 +84,7 @@ function extractJsonObject(raw: string): unknown {
 }
 
 function resolveSynthesisSelection(store: Store, bot: StoredBot): ModelSelection | undefined {
-  if (bot.selection) return bot.selection;
-  const reviewRoute = store.get<Item & { connectionId?: string; modelId?: string }>(
-    STORE_TABLES.model_routes,
-    'memory_review',
-  );
-  if (reviewRoute?.connectionId && reviewRoute?.modelId) {
-    return { kind: 'direct', connectionId: reviewRoute.connectionId, modelId: reviewRoute.modelId };
-  }
-  const chatRoute = store.get<Item & { connectionId?: string; modelId?: string }>(STORE_TABLES.model_routes, 'chat');
-  if (chatRoute?.connectionId && chatRoute?.modelId) {
-    return { kind: 'direct', connectionId: chatRoute.connectionId, modelId: chatRoute.modelId };
-  }
-  return undefined;
+  return bot.selection ?? defaultSelection(store, 'bot');
 }
 
 /**

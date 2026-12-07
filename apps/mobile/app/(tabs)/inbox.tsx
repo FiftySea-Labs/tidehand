@@ -758,6 +758,31 @@ export default function InboxTab() {
                 {tInbox('inbox.flowOpt.rollback')}
               </Text>
             </Pressable>
+          ) : h.kind === 'skill_learning_suggestion' && h.status === 'applied' && h.rollbackActionId ? (
+            <Pressable
+              disabled={busy}
+              onPress={async () => {
+                if (!h.rollbackActionId) return;
+                setBusy(true);
+                try {
+                  await undoInboxControlAction(h.rollbackActionId, row.hostId);
+                  showUndo(
+                    tInbox('inbox.skillLearning.rolledBackToast', {
+                      name: h.summary || h.title,
+                    }),
+                  );
+                } catch (err) {
+                  Alert.alert(tInbox('inbox.flowOpt.rollback'), formatRemoteErrorMessage(err, language));
+                } finally {
+                  setBusy(false);
+                }
+              }}
+              style={[styles.chipBtn, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
+            >
+              <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '500' }}>
+                {tInbox('inbox.flowOpt.rollback')}
+              </Text>
+            </Pressable>
           ) : h.restorable ? (
             <Pressable
               disabled={busy}
@@ -785,7 +810,9 @@ export default function InboxTab() {
                     ? tInbox('inbox.flowOpt.status.handed_off')
                     : h.status === 'dismissed'
                       ? tInbox('inbox.flowOpt.status.dismissed')
-                      : h.status}
+                      : h.status === 'stale'
+                        ? tInbox('inbox.status.stale')
+                        : h.status}
             </Text>
           )}
         </View>
@@ -809,6 +836,7 @@ export default function InboxTab() {
       toggleSelect,
       tInbox,
       undismissInboxItems,
+      undoInboxControlAction,
     ],
   );
 

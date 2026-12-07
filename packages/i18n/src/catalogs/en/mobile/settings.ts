@@ -203,4 +203,7 @@ export const enMobileSettings = defineMessages('mobile.settings', {
   'mobile.settings.yourNameSaved': 'Display name updated.',
   'mobile.settings.yourNameSaveFailed': 'Could not update display name.',
   'mobile.settings.yourNameFooter': 'Used in your 1:1 chats and multi-BOT group chats on this host.',
+  'mobile.settings.skillLearningAutoSuggestTitle': 'Auto-suggest Skill improvements',
+  'mobile.settings.skillLearningAutoSuggestHint':
+    'Draft reusable Skill updates after complex sessions and send them to your Inbox for review. Never auto-applied.',
 });

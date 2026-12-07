@@ -319,6 +319,40 @@ export function useCapabilitiesAndOnboardingActions(deps: CapabilitiesAndOnboard
     [getActiveRpc],
   );
 
+  const getSkillLearningSettings = useCallback(async (): Promise<{ enabled: boolean; version: number } | null> => {
+    const rpc = getActiveRpc();
+    if (!rpc) return null;
+    try {
+      const res = await rpc.invoke<unknown>('skills.suggestions.settings', {});
+      if (
+        res &&
+        typeof res === 'object' &&
+        typeof (res as { enabled?: unknown }).enabled === 'boolean' &&
+        typeof (res as { version?: unknown }).version === 'number'
+      ) {
+        return {
+          enabled: (res as { enabled: boolean }).enabled,
+          version: (res as { version: number }).version,
+        };
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }, [getActiveRpc]);
+
+  const saveSkillLearningSettings = useCallback(
+    async (enabled: boolean, expectedVersion?: number): Promise<{ enabled: boolean; version: number }> => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      return rpc.invoke<{ enabled: boolean; version: number }>('skills.suggestions.saveSettings', {
+        enabled,
+        ...(typeof expectedVersion === 'number' ? { expectedVersion } : {}),
+      });
+    },
+    [getActiveRpc],
+  );
+
   const listWorkspaceTree = useCallback(
     async (
       botId: string,
@@ -473,6 +507,8 @@ export function useCapabilitiesAndOnboardingActions(deps: CapabilitiesAndOnboard
       setSkillEnabled,
       bindSkillToBot,
       unbindSkillFromBot,
+      getSkillLearningSettings,
+      saveSkillLearningSettings,
       listWorkspaceTree,
       fetchModelReadiness,
       fetchOnboardingTemplates,
@@ -508,6 +544,8 @@ export function useCapabilitiesAndOnboardingActions(deps: CapabilitiesAndOnboard
       setSkillEnabled,
       bindSkillToBot,
       unbindSkillFromBot,
+      getSkillLearningSettings,
+      saveSkillLearningSettings,
       listWorkspaceTree,
       fetchModelReadiness,
       fetchOnboardingTemplates,

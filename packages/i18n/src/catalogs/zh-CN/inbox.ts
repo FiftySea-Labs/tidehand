@@ -121,4 +121,5 @@ export const zhCNInbox = defineTranslation(enInbox, {
   'inbox.flowOpt.status.dismissed': '已忽略',
   'inbox.flowOpt.forceRollbackConfirm': '应用该建议后流程已被再次修改，确认仍要基于旧快照生成新版本并覆盖回滚吗？',
   'inbox.skillLearning.appliedToast': '已将学习建议应用到「{name}」',
+  'inbox.skillLearning.rolledBackToast': '已回滚「{name}」的 Skill 变更',
 });

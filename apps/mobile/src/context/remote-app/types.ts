@@ -736,6 +736,11 @@ export interface RemoteAppContextValue {
   ) => Promise<MobileSkillSummary | undefined>;
   bindSkillToBot: (botId: string, skillId: string) => Promise<void>;
   unbindSkillFromBot: (botId: string, skillId: string) => Promise<void>;
+  getSkillLearningSettings: () => Promise<{ enabled: boolean; version: number } | null>;
+  saveSkillLearningSettings: (
+    enabled: boolean,
+    expectedVersion?: number,
+  ) => Promise<{ enabled: boolean; version: number }>;
   listWorkspaceTree: (
     botId: string,
     query?: string,

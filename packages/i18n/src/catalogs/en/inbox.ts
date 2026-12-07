@@ -121,4 +121,5 @@ export const enInbox = defineMessages('inbox', {
   'inbox.flowOpt.forceRollbackConfirm':
     'This Flow was edited after the suggestion was applied. Roll back anyway and overwrite with a new version?',
   'inbox.skillLearning.appliedToast': 'Applied update to "{name}"',
+  'inbox.skillLearning.rolledBackToast': 'Rolled back Skill change for "{name}"',
 });

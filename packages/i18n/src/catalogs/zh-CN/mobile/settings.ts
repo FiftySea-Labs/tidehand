@@ -197,4 +197,7 @@ export const zhCNMobileSettings = defineTranslation(enMobileSettings, {
   'mobile.settings.yourNameSaved': '称呼已更新。',
   'mobile.settings.yourNameSaveFailed': '无法更新称呼，请检查内容后重试。',
   'mobile.settings.yourNameFooter': '用于此主机上你本人的 1v1 对话与多助手群聊称呼。',
+  'mobile.settings.skillLearningAutoSuggestTitle': '自动沉淀 Skill 改进建议',
+  'mobile.settings.skillLearningAutoSuggestHint':
+    '在复杂会话结束后生成可复用的 Skill 草案并推送到待处理供审阅，绝不自动覆盖本地文件。',
 });

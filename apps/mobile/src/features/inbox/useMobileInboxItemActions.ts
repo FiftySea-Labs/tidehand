@@ -103,9 +103,29 @@ export function useMobileInboxItemActions(deps: {
             return;
           }
           if (item.kind === 'skill_learning_suggestion') {
-            const suggestionId = typeof item.payload.suggestionId === 'string' ? item.payload.suggestionId : item.ref;
-            await dismissSkillLearningSuggestion(suggestionId, item.entity.hostId);
-            showUndo(tInbox('inbox.batch.doneSummary', { count: 1 }), undefined, item.entity.hostId ?? activeHostId);
+            try {
+              if (hasUnifiedCap) {
+                const res = await dismissInboxItems([item.id], item.entity.hostId);
+                if (res.dismissedIds.length > 0) {
+                  showUndo(
+                    tInbox('inbox.batch.doneSummary', { count: res.dismissedIds.length }),
+                    res.undoToken,
+                    item.entity.hostId ?? activeHostId,
+                  );
+                }
+              } else {
+                const suggestionId =
+                  typeof item.payload.suggestionId === 'string' ? item.payload.suggestionId : item.ref;
+                await dismissSkillLearningSuggestion(suggestionId, item.entity.hostId);
+                showUndo(
+                  tInbox('inbox.batch.doneSummary', { count: 1 }),
+                  undefined,
+                  item.entity.hostId ?? activeHostId,
+                );
+              }
+            } catch (err) {
+              Alert.alert(tInbox('inbox.action.dismiss'), formatRemoteErrorMessage(err, language));
+            }
             return;
           }
           const res = await dismissInboxItems([item.id], item.entity.hostId);

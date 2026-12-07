@@ -791,35 +791,40 @@ export function createSkillLearningSuggestions(store: Store, deps: CreateSkillLe
       let refreshed: StoredSkill;
       let controlAction: ControlActionRecord | undefined;
       try {
-        refreshed = skills.handlers['skills.refresh']({
-          id: skill.id,
-          expectedVersion: skill.version,
-        }) as StoredSkill;
+        const committed = store.transaction(() => {
+          const nextSkill = skills.handlers['skills.refresh']({
+            id: skill.id,
+            expectedVersion: skill.version,
+          }) as StoredSkill;
 
-        controlAction = recordControlAction?.({
-          runId: `skill_suggestion:${suggestion.id}`,
-          botId: suggestion.botId,
-          sessionId: suggestion.sessionId,
-          kind: 'skill_update',
-          targetId: refreshed.id,
-          targetName: refreshed.name,
-          summary: `Applied learned update to skill "${refreshed.name}"`,
-          settingsPath: 'settings/skills',
-          targetRoute: 'settings/skills',
-          beforeSnapshot: {
-            previousContent,
-            previousName: skill.name,
-          },
-          afterVersion: refreshed.version,
-        });
+          const nextControlAction = recordControlAction?.({
+            runId: `skill_suggestion:${suggestion.id}`,
+            botId: suggestion.botId,
+            sessionId: suggestion.sessionId,
+            kind: 'skill_update',
+            targetId: nextSkill.id,
+            targetName: nextSkill.name,
+            summary: `Applied learned update to skill "${nextSkill.name}"`,
+            settingsPath: 'settings/skills',
+            targetRoute: 'settings/skills',
+            beforeSnapshot: {
+              previousContent,
+              previousName: skill.name,
+            },
+            afterVersion: nextSkill.version,
+          });
 
-        store.put<SkillLearningSuggestionRecord>(SKILL_LEARNING_SUGGESTIONS_TABLE, {
-          ...suggestion,
-          status: 'applied',
-          ...(controlAction ? { appliedControlActionId: controlAction.id } : {}),
-          version: suggestion.version + 1,
-          updatedAt: nowMs,
+          store.put<SkillLearningSuggestionRecord>(SKILL_LEARNING_SUGGESTIONS_TABLE, {
+            ...suggestion,
+            status: 'applied',
+            ...(nextControlAction ? { appliedControlActionId: nextControlAction.id } : {}),
+            version: suggestion.version + 1,
+            updatedAt: nowMs,
+          });
+          return { nextSkill, nextControlAction };
         });
+        refreshed = committed.nextSkill;
+        controlAction = committed.nextControlAction;
       } catch (err) {
         try {
           writeFileSync(realTargetPath, previousContent, 'utf8');
@@ -898,34 +903,39 @@ export function createSkillLearningSuggestions(store: Store, deps: CreateSkillLe
       if (!isManagedSkillPath(realManifestPath, dataRoot)) {
         throw new HostError('SKILL_FILE_FORBIDDEN', { slug });
       }
-      registered = skills.handlers['skills.add']({
-        path: realManifestPath,
-        name: suggestion.targetSkillName,
-      }) as StoredSkill;
+      const committed = store.transaction(() => {
+        const nextSkill = skills.handlers['skills.add']({
+          path: realManifestPath,
+          name: suggestion.targetSkillName,
+        }) as StoredSkill;
 
-      controlAction = recordControlAction?.({
-        runId: `skill_suggestion:${suggestion.id}`,
-        botId: suggestion.botId,
-        sessionId: suggestion.sessionId,
-        kind: 'skill_create',
-        targetId: registered.id,
-        targetName: registered.name,
-        summary: `Created learned skill "${registered.name}"`,
-        settingsPath: 'settings/skills',
-        targetRoute: 'settings/skills',
-        beforeSnapshot: { slug },
-        afterVersion: registered.version,
-      });
+        const nextControlAction = recordControlAction?.({
+          runId: `skill_suggestion:${suggestion.id}`,
+          botId: suggestion.botId,
+          sessionId: suggestion.sessionId,
+          kind: 'skill_create',
+          targetId: nextSkill.id,
+          targetName: nextSkill.name,
+          summary: `Created learned skill "${nextSkill.name}"`,
+          settingsPath: 'settings/skills',
+          targetRoute: 'settings/skills',
+          beforeSnapshot: { slug },
+          afterVersion: nextSkill.version,
+        });
 
-      store.put<SkillLearningSuggestionRecord>(SKILL_LEARNING_SUGGESTIONS_TABLE, {
-        ...suggestion,
-        targetSkillId: registered.id,
-        targetSlug: slug,
-        status: 'applied',
-        ...(controlAction ? { appliedControlActionId: controlAction.id } : {}),
-        version: suggestion.version + 1,
-        updatedAt: nowMs,
+        store.put<SkillLearningSuggestionRecord>(SKILL_LEARNING_SUGGESTIONS_TABLE, {
+          ...suggestion,
+          targetSkillId: nextSkill.id,
+          targetSlug: slug,
+          status: 'applied',
+          ...(nextControlAction ? { appliedControlActionId: nextControlAction.id } : {}),
+          version: suggestion.version + 1,
+          updatedAt: nowMs,
+        });
+        return { nextSkill, nextControlAction };
       });
+      registered = committed.nextSkill;
+      controlAction = committed.nextControlAction;
     } catch (err) {
       try {
         if (createdTargetDir) {
@@ -1077,16 +1087,24 @@ export function collectResolvedSkillLearningSuggestions(ctx: InboxSourceContext,
     }
     if (!ctx.activeBotIds.has(sug.botId)) continue;
     const botName = ctx.botNames.get(sug.botId) ?? sug.botId;
+    const controlAction =
+      sug.status === 'applied' && sug.appliedControlActionId
+        ? ctx.store.get<ControlActionRecord>(STORE_TABLES.control_actions, sug.appliedControlActionId)
+        : undefined;
+    const isRolledBack = sug.status === 'applied' && Boolean(controlAction?.undone);
+    const rollbackActionId =
+      sug.status === 'applied' && sug.appliedControlActionId && !isRolledBack ? sug.appliedControlActionId : undefined;
     resolved.push({
       id: makeInboxItemId('skill_learning_suggestion', sug.id),
       kind: 'skill_learning_suggestion',
       ref: sug.id,
-      status: sug.status,
+      status: isRolledBack ? 'rolled_back' : sug.status,
       title: clipInboxText(sug.summary, 180),
       summary: clipInboxText(sug.targetSkillName, 180),
       entity: { kind: 'bot', id: sug.botId, name: botName, sessionId: sug.sessionId },
-      resolvedAt: sug.updatedAt,
+      resolvedAt: isRolledBack && typeof controlAction?.undoneAt === 'number' ? controlAction.undoneAt : sug.updatedAt,
       restorable: false,
+      ...(rollbackActionId ? { rollbackActionId } : {}),
     });
   }
   return resolved;

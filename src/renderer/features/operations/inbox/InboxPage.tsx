@@ -458,11 +458,10 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
       );
     },
     onDismissSkillSuggestion(item) {
-      const suggestionId = typeof item.payload.suggestionId === 'string' ? item.payload.suggestionId : item.ref;
       void action.execute(
         async () => {
-          await invoke('skills.suggestions.dismiss', { id: suggestionId });
-          showUndoToast(translate('inbox.batch.doneSummary', { count: 1 }));
+          const res = await invoke<InboxDismissResponse>('inbox.dismiss', { itemIds: [item.id] });
+          showUndoToast(translate('inbox.batch.doneSummary', { count: 1 }), res.undoToken);
           refreshHostViews();
         },
         () => void runRefresh(),
@@ -590,6 +589,23 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
             version: res.flow.version,
           }),
         );
+      },
+      () => void runRefresh(),
+    );
+  }
+
+  function handleRollbackSkillSuggestion(entry: ResolvedInboxItem) {
+    if (!entry.rollbackActionId) return;
+    const actionId = entry.rollbackActionId;
+    void action.execute(
+      async () => {
+        await invoke('controlActions.undo', { actionId });
+        showUndoToast(
+          translate('inbox.skillLearning.rolledBackToast', {
+            name: entry.summary || entry.title,
+          }),
+        );
+        refreshHostViews();
       },
       () => void runRefresh(),
     );
@@ -1065,6 +1081,17 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
                       </Show>
                       <Show when={entry.kind === 'flow_optimization' && entry.status === 'applied'}>
                         <Action disabled={action.pending()} onClick={() => handleRollbackFlowOptimization(entry)}>
+                          {translate('inbox.flowOpt.rollback')}
+                        </Action>
+                      </Show>
+                      <Show
+                        when={
+                          entry.kind === 'skill_learning_suggestion' &&
+                          entry.status === 'applied' &&
+                          Boolean(entry.rollbackActionId)
+                        }
+                      >
+                        <Action disabled={action.pending()} onClick={() => handleRollbackSkillSuggestion(entry)}>
                           {translate('inbox.flowOpt.rollback')}
                         </Action>
                       </Show>

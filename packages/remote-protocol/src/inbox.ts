@@ -141,6 +141,8 @@ export interface ResolvedInboxItem {
   resolvedAt: number;
   /** True when the item was dismissed via `inbox_triage` and can be restored to pending. */
   restorable: boolean;
+  /** Optional control-action ID when an applied suggestion can be rolled back via `controlActions.undo`. */
+  rollbackActionId?: string;
   hostId?: string;
   hostAlias?: string;
 }

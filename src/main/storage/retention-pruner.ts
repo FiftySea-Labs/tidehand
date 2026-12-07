@@ -10,6 +10,7 @@ export interface RetentionPruneOptions {
 export interface RetentionPruneResult {
   prunedRuns: number;
   deletedEvents: number;
+  prunedSuggestions?: number;
 }
 
 const DEFAULT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
@@ -33,9 +34,57 @@ interface RunRowSummary {
   active: boolean;
 }
 
+const RESOLVED_SKILL_SUGGESTION_STATUSES = new Set(['applied', 'dismissed', 'stale']);
+
+function pruneResolvedSkillLearningSuggestions(db: DatabaseSync, cutoff: number): number {
+  const rows = db.prepare("SELECT id, body FROM records WHERE scope='skill_learning_suggestions'").all() as Array<{
+    id?: string;
+    body?: string;
+  }>;
+  if (rows.length === 0) return 0;
+
+  const expiredIds: string[] = [];
+  for (const row of rows) {
+    if (typeof row.id !== 'string' || !row.id || typeof row.body !== 'string') continue;
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(row.body) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    const status = typeof parsed.status === 'string' ? parsed.status : '';
+    if (!RESOLVED_SKILL_SUGGESTION_STATUSES.has(status)) continue;
+    const settledAt =
+      typeof parsed.updatedAt === 'number'
+        ? parsed.updatedAt
+        : typeof parsed.createdAt === 'number'
+          ? parsed.createdAt
+          : 0;
+    if (settledAt > 0 && settledAt < cutoff) {
+      expiredIds.push(row.id);
+    }
+  }
+  if (expiredIds.length === 0) return 0;
+
+  const del = db.prepare("DELETE FROM records WHERE scope='skill_learning_suggestions' AND id=?");
+  let deleted = 0;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    for (const id of expiredIds) {
+      const res = del.run(id);
+      deleted += Number(res.changes ?? 0);
+    }
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+  return deleted;
+}
+
 /**
- * Bounded retention pruner for `run_events`.
- * Never deletes user chat history (`records` messages) or active runs.
+ * Bounded retention pruner for `run_events` and resolved `skill_learning_suggestions`.
+ * Never deletes user chat history (`records` messages), active runs, or pending suggestions.
  * Preserves at least `minRunsPerExecutor` recent terminal runs per executor
  * and deletes `run_events` only for older terminal runs past `retentionMs`.
  */
@@ -45,10 +94,15 @@ export function pruneWorkspaceRetention(db: DatabaseSync, options: RetentionPrun
   const minRunsPerExecutor = Math.max(1, options.minRunsPerExecutor ?? DEFAULT_MIN_RUNS_PER_EXECUTOR);
   const maxRunsPerPass = Math.max(1, options.maxRunsPerPass ?? DEFAULT_MAX_RUNS_PER_PASS);
   const cutoff = now - retentionMs;
+  const prunedSuggestions = pruneResolvedSkillLearningSuggestions(db, cutoff);
 
   const runsWithEvents = db.prepare('SELECT DISTINCT run_id FROM run_events').all() as Array<{ run_id?: string }>;
   if (runsWithEvents.length === 0) {
-    return { prunedRuns: 0, deletedEvents: 0 };
+    return {
+      prunedRuns: 0,
+      deletedEvents: 0,
+      ...(prunedSuggestions > 0 ? { prunedSuggestions } : {}),
+    };
   }
 
   const readRunRecord = db.prepare("SELECT body FROM records WHERE scope='runs' AND id=?");
@@ -108,7 +162,11 @@ export function pruneWorkspaceRetention(db: DatabaseSync, options: RetentionPrun
   }
 
   if (candidates.length === 0) {
-    return { prunedRuns: 0, deletedEvents: 0 };
+    return {
+      prunedRuns: 0,
+      deletedEvents: 0,
+      ...(prunedSuggestions > 0 ? { prunedSuggestions } : {}),
+    };
   }
 
   candidates.sort((a, b) => a.settledAt - b.settledAt);
@@ -133,5 +191,9 @@ export function pruneWorkspaceRetention(db: DatabaseSync, options: RetentionPrun
     throw error;
   }
 
-  return { prunedRuns, deletedEvents };
+  return {
+    prunedRuns,
+    deletedEvents,
+    ...(prunedSuggestions > 0 ? { prunedSuggestions } : {}),
+  };
 }
