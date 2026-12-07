@@ -50,18 +50,20 @@ function makeFakeExecution(
 
 test('AC-1 & AC-2: owner trusted run_shell runs unsandboxed with SSH_AUTH_SOCK and catastrophic floor, while workspace_auto stays sandboxed', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'th-trusted-shell-ssh-'));
+  const dataDir = join(dir, 'data');
   const ws = join(dir, 'ws');
   const fakeSshDir = join(dir, '.ssh');
+  mkdirSync(dataDir, { recursive: true });
   mkdirSync(ws, { recursive: true });
   mkdirSync(fakeSshDir, { recursive: true });
   writeFileSync(join(fakeSshDir, 'config'), 'Host game-box\n  HostName 203.0.113.10\n  User ops\n', 'utf8');
 
-  const store = openWorkspace(join(dir, 'state.sqlite'));
+  const store = openWorkspace(join(dataDir, 'state.sqlite'));
   const runtime = createRuntime(store);
   const aclStore = createRemoteAclStore(store);
   const secrets = createMemorySecrets();
   const domains = createDomains(store, runtime.runs, secrets, undefined, {
-    root: dir,
+    root: dataDir,
     aclStore,
   });
 

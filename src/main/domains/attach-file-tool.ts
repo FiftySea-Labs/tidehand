@@ -15,6 +15,7 @@ import { MAX_ATTACHMENT_BYTES } from './attachments';
 import { DEFAULT_FS_READ_TIMEOUT_MS, withFsTimeout } from './fs-async-guard';
 import { within } from './skills';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
+import { isExternalGroupChannel } from './trusted-policy';
 import { isSensitiveWorkspacePath } from './turn-changes';
 import { resolveAuthorizedReadRoots, resolveExecutorWorkspace, type ReadGrantRow } from './workspace-tools';
 
@@ -189,8 +190,20 @@ export async function executeAttachFile(deps: {
     run: Run,
     params: { name: string; mimeType?: string; bytes: Buffer; caption?: string; origin?: 'deliverable' | 'generated' },
   ) => AttachmentMeta;
+  approveRead?: (details: { toolName: string; target: string; previewInput: Data }) => Promise<void>;
+  onIntent?: () => void;
 }): Promise<Data> {
-  const { store, execution, activeGrants, rawInput, principalPolicy, dataRoot, stageRunAttachment } = deps;
+  const {
+    store,
+    execution,
+    activeGrants,
+    rawInput,
+    principalPolicy,
+    dataRoot,
+    stageRunAttachment,
+    approveRead,
+    onIntent,
+  } = deps;
   if (!stageRunAttachment) {
     throw new HostError('TOOL_NOT_AVAILABLE', { toolName: ATTACH_FILE_SPEC.name });
   }
@@ -201,7 +214,7 @@ export async function executeAttachFile(deps: {
     throw new HostError('TOO_MANY_ATTACHMENTS', { max: MAX_STAGED_DELIVERABLES_PER_RUN });
   }
 
-  const { realPath } = await resolveAuthorizedFileForExport(
+  const { realPath, relPath } = await resolveAuthorizedFileForExport(
     store,
     execution,
     activeGrants,
@@ -209,6 +222,24 @@ export async function executeAttachFile(deps: {
     principalPolicy,
     dataRoot,
   );
+  if (isExternalGroupChannel(execution.run)) {
+    if (!approveRead) {
+      throw new HostError('TOOL_APPROVAL_REQUIRED', {
+        toolName: ATTACH_FILE_SPEC.name,
+        reason: 'EXTERNAL_GROUP_WORKSPACE_READ',
+      });
+    }
+    await approveRead({
+      toolName: ATTACH_FILE_SPEC.name,
+      target: relPath,
+      previewInput: {
+        path: relPath,
+        ...(input.name ? { name: input.name } : {}),
+        ...(input.caption ? { caption: input.caption } : {}),
+      },
+    });
+  }
+  onIntent?.();
   const bytes = await withFsTimeout(() => readFile(realPath), {
     targetPath: realPath,
     timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,

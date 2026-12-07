@@ -735,12 +735,14 @@ test('Flow MCP explicit grant enforcement + startup migration (B-13) and Plan Mo
   const mcpUrl = `http://127.0.0.1:${addr.port}/mcp`;
 
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-flow-plan-policy-'));
+  const dataDir = join(dir, 'data');
   const workDir = join(dir, 'workspace');
+  mkdirSync(dataDir, { recursive: true });
   mkdirSync(workDir, { recursive: true });
-  const store = openWorkspace(join(dir, 'state.sqlite'));
+  const store = openWorkspace(join(dataDir, 'state.sqlite'));
   const runtime = createRuntime(store);
   const domains = createDomains(store, runtime.runs, createMemorySecrets(), undefined, {
-    root: dir,
+    root: dataDir,
     mcpOptions: { httpDiscoverCacheMs: 0 },
   });
 

@@ -214,15 +214,17 @@ test('3-tier Browser Profile CRUD, binding, deletion cascade, ephemeral non-owne
 
 test('Flow capability alignment: default workspace_auto read access, signal-gated Flow prompt, and browser_handoff hidden/blocked in Flow', async () => {
   const root = mkdtempSync(join(tmpdir(), 'tidehand-flow-align-'));
+  const dataRoot = join(root, 'data');
   const wsDir = join(root, 'workspace');
+  mkdirSync(dataRoot, { recursive: true });
   mkdirSync(wsDir, { recursive: true });
   writeFileSync(join(wsDir, 'notes.txt'), 'Flow read symmetry check', 'utf8');
 
-  const store = openWorkspace(root);
+  const store = openWorkspace(dataRoot);
   const runtime = createRuntime(store);
   const domains = createDomains(store, runtime.runs, createMemorySecrets(), undefined, {
-    root,
-    browserProfileRoot: root,
+    root: dataRoot,
+    browserProfileRoot: dataRoot,
   });
 
   try {

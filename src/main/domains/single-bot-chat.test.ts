@@ -104,13 +104,14 @@ const isHostError = (code: string) => (error: unknown) => error instanceof HostE
 
 test('BOT extended profile loads workspace AGENTS.md and enforces workspace_auto vs ask read scope', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-bot-ws-'));
+  const dataDir = mkdtempSync(join(tmpdir(), 'tidehand-bot-data-'));
   const outside = mkdtempSync(join(tmpdir(), 'tidehand-outside-'));
   try {
     writeFileSync(join(dir, 'AGENTS.md'), 'Always cite workspace metrics verbatim.');
     writeFileSync(join(dir, 'notes.txt'), 'Q4 metric is 42.');
     writeFileSync(join(outside, 'secret.txt'), 'Outside workspace secret.');
 
-    const { invoke, domains, runs } = createHarness(dir);
+    const { invoke, domains, runs } = createHarness(dataDir);
     const bot = await invoke<Item>('bots.save', {
       name: 'Analyst',
       summary: 'Reviews workspace notes',
@@ -158,6 +159,7 @@ test('BOT extended profile loads workspace AGENTS.md and enforces workspace_auto
     );
   } finally {
     rmSync(dir, { recursive: true, force: true });
+    rmSync(dataDir, { recursive: true, force: true });
     rmSync(outside, { recursive: true, force: true });
   }
 });

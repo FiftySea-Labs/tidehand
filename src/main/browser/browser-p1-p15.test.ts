@@ -159,8 +159,10 @@ test('read_tool_result spills >24KB outputs losslessly, supports pagination, and
 
 test('attach_file attaches workspace deliverables to BOT messages & Flow results and blocks sensitive/outside paths', async () => {
   const root = mkdtempSync(join(tmpdir(), 'tidehand-attach-file-'));
+  const dataRoot = join(root, 'data');
   const ws = join(root, 'workspace');
   const outside = join(root, 'outside');
+  mkdirSync(dataRoot, { recursive: true });
   mkdirSync(ws, { recursive: true });
   mkdirSync(outside, { recursive: true });
   writeFileSync(join(ws, 'report.csv'), 'metric,value\nusers,42\n', 'utf8');
@@ -168,11 +170,11 @@ test('attach_file attaches workspace deliverables to BOT messages & Flow results
   writeFileSync(join(outside, 'secret.txt'), 'nope', 'utf8');
   symlinkSync(join(outside, 'secret.txt'), join(ws, 'escape-link.txt'));
 
-  const store = openWorkspace(root);
+  const store = openWorkspace(dataRoot);
   const runtime = createRuntime(store);
   const domains = createDomains(store, runtime.runs, createMemorySecrets(), undefined, {
-    root,
-    browserProfileRoot: root,
+    root: dataRoot,
+    browserProfileRoot: dataRoot,
   });
 
   try {
@@ -428,7 +430,9 @@ test('Real Playwright P1 & P1.5 e2e through full Tools & F10 stack: upload, Vaul
   }
 
   const root = mkdtempSync(join(tmpdir(), 'tidehand-browser-p1-e2e-'));
+  const dataRoot = join(root, 'data');
   const ws = join(root, 'workspace');
+  mkdirSync(dataRoot, { recursive: true });
   mkdirSync(ws, { recursive: true });
   const uploadSample = join(ws, 'brief.txt');
   writeFileSync(uploadSample, 'TideHand P1 Upload Sample', 'utf8');
@@ -466,11 +470,11 @@ test('Real Playwright P1 & P1.5 e2e through full Tools & F10 stack: upload, Vaul
   const addr = server.address();
   const baseUrl = `http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}`;
 
-  const store = openWorkspace(root);
+  const store = openWorkspace(dataRoot);
   const runtime = createRuntime(store);
   const domains = createDomains(store, runtime.runs, createMemorySecrets(), undefined, {
-    root,
-    browserProfileRoot: root,
+    root: dataRoot,
+    browserProfileRoot: dataRoot,
   });
 
   try {

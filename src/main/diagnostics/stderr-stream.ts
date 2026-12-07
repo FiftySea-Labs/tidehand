@@ -18,6 +18,20 @@ const ANSI_RE = new RegExp(
   'gu',
 );
 
+const NODE_PROCESS_WARNING_RE =
+  /^(?:\(node:\d+\) (?:\[[\w-]+\] )?\w*Warning: |\(Use `[^`\n]+ --trace-(?:warnings|deprecation) \.\.\.` to show where the warning was created\))/u;
+
+function isBenignNodeWarningRecord(record: string): boolean {
+  const lines = record.split('\n');
+  return (
+    lines.length > 0 &&
+    lines.every((part) => {
+      const trimmed = part.trim();
+      return !trimmed || NODE_PROCESS_WARNING_RE.test(trimmed);
+    })
+  );
+}
+
 export interface DiagnosticStream {
   push(chunk: string | Buffer): void;
   flush(): void;
@@ -61,8 +75,10 @@ export function createDiagnosticStream(options: DiagnosticStreamOptions): Diagno
     const bounded =
       redacted.length > lineLimit ? `${redacted.slice(0, lineLimit)}…[truncated:${redacted.length}]` : redacted;
     if (!bounded) return;
-    ring.push(bounded);
-    if (ring.length > ringSize) ring.shift();
+    if (!isBenignNodeWarningRecord(bounded)) {
+      ring.push(bounded);
+      if (ring.length > ringSize) ring.shift();
+    }
     options.emit(bounded);
   }
 

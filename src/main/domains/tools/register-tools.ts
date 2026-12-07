@@ -401,11 +401,13 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
     const hasRunBrowserAccess = capSnapshot.byId.browser.ready;
     if (hasWsRead) {
       for (const spec of WORKSPACE_READ_SPECS) registerSpec(spec);
-      if (capSnapshot.byId.docs.ready) {
+      if (capSnapshot.byId.docs.ready && !isGroupChannel) {
         registerSpec(DOCS_INSPECT_PDF_SPEC);
         registerSpec(DOCS_READ_SHEET_SPEC);
       }
-      for (const spec of CODE_NAV_SPECS) registerSpec(spec);
+      if (!isGroupChannel) {
+        for (const spec of CODE_NAV_SPECS) registerSpec(spec);
+      }
     } else if (runOutputDir || hasRunBrowserAccess) {
       registerSpec(READ_IMAGE_SPEC);
     }

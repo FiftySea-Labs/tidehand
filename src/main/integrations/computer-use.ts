@@ -96,26 +96,22 @@ export function isSensitiveDesktopApp(appName: string | undefined, extraText?: s
   return /\b(password|passcode|keychain|authenticate|sudo)\b/i.test(hay);
 }
 
+const JXA_FRONTMOST_APP_SCRIPT =
+  'ObjC.import("AppKit"); const a = $.NSWorkspace.sharedWorkspace.frontmostApplication; JSON.stringify({ name: a ? ObjC.unwrap(a.localizedName) : "", bundleId: a ? ObjC.unwrap(a.bundleIdentifier) : "" })';
+
 async function probeMacFrontmostApp(): Promise<FrontmostAppInfo | undefined> {
   if (process.platform !== 'darwin') return undefined;
   try {
-    const { stdout } = await execFileAsync(
-      'osascript',
-      [
-        '-e',
-        'tell application "System Events" to set p to first application process whose frontmost is true',
-        '-e',
-        'tell application "System Events" to return (name of p) & linefeed & (bundle identifier of p)',
-      ],
-      { timeout: FRONTMOST_PROBE_TIMEOUT_MS, encoding: 'utf8' },
-    );
-    const lines = stdout
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter(Boolean);
-    if (!lines.length) return undefined;
-    const appName = lines[0];
-    const bundleId = lines[1] && lines[1] !== 'missing value' ? lines[1] : undefined;
+    const { stdout } = await execFileAsync('osascript', ['-l', 'JavaScript', '-e', JXA_FRONTMOST_APP_SCRIPT], {
+      timeout: FRONTMOST_PROBE_TIMEOUT_MS,
+      encoding: 'utf8',
+    });
+    const trimmed = stdout.trim();
+    if (!trimmed) return undefined;
+    const parsed = JSON.parse(trimmed) as { name?: unknown; bundleId?: unknown };
+    const appName = typeof parsed.name === 'string' && parsed.name.trim() ? parsed.name.trim() : undefined;
+    const bundleId = typeof parsed.bundleId === 'string' && parsed.bundleId.trim() ? parsed.bundleId.trim() : undefined;
+    if (!appName && !bundleId) return undefined;
     return { appName, bundleId };
   } catch {
     return undefined;
@@ -175,7 +171,10 @@ export function createComputerUse(store: Store, profileRoot: string, options?: C
   const safetyGuard = createCuaSafetyGuard({
     checkFrontmostSensitive: async () => {
       const frontmost = await resolveFrontmostApp(true);
-      if (frontmost && isSensitiveDesktopApp(frontmost.appName, frontmost.windowTitle, frontmost.bundleId)) {
+      if (!frontmost || (!frontmost.appName && !frontmost.bundleId && !frontmost.windowTitle)) {
+        return { sensitive: true, reason: 'FRONTMOST_APP_UNVERIFIED' };
+      }
+      if (isSensitiveDesktopApp(frontmost.appName, frontmost.windowTitle, frontmost.bundleId)) {
         return { sensitive: true, app: frontmost.appName ?? frontmost.bundleId };
       }
       return { sensitive: false };
@@ -261,7 +260,19 @@ export function createComputerUse(store: Store, profileRoot: string, options?: C
     const base = inspectToolCall(qualifiedName, input);
     if (base.sensitive) return base;
     const frontmost = await resolveFrontmostApp(false);
-    if (frontmost && isSensitiveDesktopApp(frontmost.appName, frontmost.windowTitle, frontmost.bundleId)) {
+    if (!frontmost || (!frontmost.appName && !frontmost.bundleId && !frontmost.windowTitle)) {
+      // Fail closed: never trust caller-supplied `input.app` to bypass frontmost verification
+      // or populate `targetApp`, and mark read-only CUA tools unverified so screenshots/AX tree
+      // require explicit high-risk approval.
+      return {
+        readOnly: base.readOnly,
+        sensitive: false,
+        reason: 'FRONTMOST_APP_UNVERIFIED',
+        targetApp: undefined,
+        frontmostUnverified: true,
+      };
+    }
+    if (isSensitiveDesktopApp(frontmost.appName, frontmost.windowTitle, frontmost.bundleId)) {
       return {
         readOnly: base.readOnly,
         sensitive: true,
@@ -269,19 +280,10 @@ export function createComputerUse(store: Store, profileRoot: string, options?: C
         targetApp: base.targetApp ?? frontmost.appName ?? frontmost.bundleId ?? frontmost.windowTitle,
       };
     }
-    const resolvedTargetApp = base.targetApp ?? frontmost?.appName ?? frontmost?.bundleId;
-    if (!base.readOnly && !resolvedTargetApp) {
-      return {
-        readOnly: false,
-        sensitive: false,
-        targetApp: undefined,
-        frontmostUnverified: true,
-      };
-    }
     return {
       readOnly: base.readOnly,
       sensitive: false,
-      targetApp: resolvedTargetApp,
+      targetApp: base.targetApp ?? frontmost.appName ?? frontmost.bundleId,
     };
   }
 

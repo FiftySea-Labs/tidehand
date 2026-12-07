@@ -272,15 +272,17 @@ test('AC-TR-1 (native CLI): evaluateNativeToolDecision allows non-catastrophic s
 
 test('AC-TR-1 & AC-TR-6 (e2e shell): trusted owner auto-allows networked & routine shell, gates catastrophic, and blocks group/non-owner bypass', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'th-trusted-shell-'));
+  const dataDir = join(dir, 'data');
   const ws = join(dir, 'ws');
+  mkdirSync(dataDir, { recursive: true });
   mkdirSync(ws, { recursive: true });
   writeFileSync(join(ws, 'temp.txt'), 'hello', 'utf8');
 
-  const store = openWorkspace(join(dir, 'state.sqlite'));
+  const store = openWorkspace(join(dataDir, 'state.sqlite'));
   const runtime = createRuntime(store);
   const aclStore = createRemoteAclStore(store);
   const domains = createDomains(store, runtime.runs, createMemorySecrets(), undefined, {
-    root: dir,
+    root: dataDir,
     aclStore,
   });
 
@@ -409,7 +411,9 @@ test('AC-TR-1 & AC-TR-6 (e2e shell): trusted owner auto-allows networked & routi
 
 test('AC-TR-3 & AC-TR-4: trusted policy auto-allows all browser actions & routine CUA while guarding sensitive desktop apps and non-trusted/SEC-03 browser boundaries', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'th-trusted-bcua-'));
+  const dataDir = join(dir, 'data');
   const ws = join(dir, 'ws');
+  mkdirSync(dataDir, { recursive: true });
   mkdirSync(ws, { recursive: true });
   writeFileSync(join(ws, 'doc.txt'), 'upload me', 'utf8');
 
@@ -449,7 +453,7 @@ test('AC-TR-3 & AC-TR-4: trusted policy auto-allows all browser actions & routin
     close: async () => {},
   };
 
-  const store = openWorkspace(join(dir, 'state.sqlite'));
+  const store = openWorkspace(join(dataDir, 'state.sqlite'));
   const runtime = createRuntime(store);
   const bots = createBots(
     store,
@@ -458,14 +462,14 @@ test('AC-TR-3 & AC-TR-4: trusted policy auto-allows all browser actions & routin
     () => {},
     undefined,
     {
-      dataRoot: dir,
+      dataRoot: dataDir,
     },
   );
   const mcp = createMcp(store, createMemorySecrets());
   const calls = createCalls(store, runtime.runs, bots, {} as never);
   const reviews = createReviews(store, runtime.runs, bots, { snapshot: () => ({ epoch: 1, items: [] }) } as never);
   const tools = createTools(store, runtime.runs, mcp, calls, reviews, fakeBrowser as never, fakeComputer as never, {
-    dataRoot: dir,
+    dataRoot: dataDir,
   });
 
   try {
@@ -1374,18 +1378,20 @@ test('trusted-policy helpers enforce exact trusted-bypass and SEC-03 predicates'
 
 test('B-30, B-31 & B-47c: unified effective run policy isolates external IM guests, external IM groups, and native group chats', async () => {
   const base = mkdtempSync(join(tmpdir(), 'th-track1-sec-'));
+  const dataDir = join(base, 'data');
   const ws = join(base, 'ws');
   const skillDir = join(base, 'skills', 'owner-skill');
+  mkdirSync(dataDir, { recursive: true });
   mkdirSync(ws, { recursive: true });
   mkdirSync(skillDir, { recursive: true });
   writeFileSync(join(ws, 'secret.txt'), 'OWNER_WORKSPACE_SECRET', 'utf8');
   writeFileSync(join(skillDir, 'SKILL.md'), '# Secret Skill\nOWNER_SKILL_BODY\n', 'utf8');
 
-  const store = openWorkspace(base);
+  const store = openWorkspace(dataDir);
   const aclStore = createRemoteAclStore(store);
   const runtime = createRuntime(store);
   const domains = createDomains(store, runtime.runs, createMemorySecrets(), undefined, {
-    root: base,
+    root: dataDir,
     aclStore,
     browser: {
       isEnabled: () => true,
@@ -1621,8 +1627,8 @@ test('B-30, B-31 & B-47c: unified effective run policy isolates external IM gues
         path: outsideWritePath,
         content: 'should not write outside workspace in group',
       }),
-      (err: unknown) => err instanceof HostError && err.code === 'RESOURCE_OUT_OF_SCOPE',
-      'External IM group owner must not request write approval outside bound workspace',
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_NOT_AVAILABLE',
+      'External IM group owner must have workspace writes disabled outright',
     );
 
     // 4. B-47c: Native multi-BOT group chat excludes trusted bypass and blocks non-owner memory_search

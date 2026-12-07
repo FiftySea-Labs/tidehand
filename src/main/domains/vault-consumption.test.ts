@@ -33,7 +33,9 @@ function makeMemorySecrets(): DomainSecrets {
 
 function makeHarness() {
   const root = mkdtempSync(join(tmpdir(), 'tidehand-vault-consume-'));
-  const store = openWorkspace(root);
+  const dataRoot = join(root, 'data');
+  mkdirSync(dataRoot, { recursive: true });
+  const store = openWorkspace(dataRoot);
   const secrets = makeMemorySecrets();
   let modelHandler: (execution: Execution, attemptId: string) => Promise<{ text: string; result?: Data }> =
     async () => ({
@@ -41,7 +43,7 @@ function makeHarness() {
     });
 
   const runtime = createRuntime(store);
-  const domains = createDomains(store, runtime.runs, secrets, undefined, { root });
+  const domains = createDomains(store, runtime.runs, secrets, undefined, { root: dataRoot });
   const models: Models = {
     handlers: {},
     execute: async (execution) => modelHandler(execution, `attempt-${execution.run.id}`),

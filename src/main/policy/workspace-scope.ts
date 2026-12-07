@@ -98,6 +98,13 @@ export function resolveExecutorWorkspace(
     return { workspacePath: undefined, policy: 'ask', allowWorkspaceWrite: false };
   }
 
+  // External IM group Owner turns may mount the bound workspace strictly read-only
+  // under `policy: 'ask'` (never `workspace_auto` or `trusted`), and every workspace
+  // read tool requires explicit per-call Owner DM approval.
+  if (isExternalGroupChannel(run)) {
+    return { workspacePath, policy: 'ask', allowWorkspaceWrite: false };
+  }
+
   if (isNonOwner) {
     const botGrantMode = principalPolicy?.bots?.grants?.[run.request.executor.id] ?? principalPolicy?.bots?.defaultMode;
     const dedicatedDefaultSandbox =

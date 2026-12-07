@@ -13,7 +13,9 @@ import { extractSkillMetadata, parseSkillFrontmatter } from './frontmatter';
 
 function setupHarness() {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-phase0-'));
-  const store = openWorkspace(dir);
+  const dataDir = join(dir, 'data');
+  mkdirSync(dataDir, { recursive: true });
+  const store = openWorkspace(dataDir);
   const runtime = createRuntime(store);
   const executedPrompts: PreparedRun[] = [];
   let onExecute: ((execution: Execution, attemptId: string) => Promise<void>) | undefined;
@@ -32,8 +34,8 @@ function setupHarness() {
   });
 
   const domains = createDomains(store, runtime.runs, undefined, undefined, {
-    root: dir,
-    browserProfileRoot: dir,
+    root: dataDir,
+    browserProfileRoot: dataDir,
   });
 
   const models: Models = {

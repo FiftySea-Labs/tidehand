@@ -296,7 +296,8 @@ export async function dispatch(
     const prior = prepared.messages.filter((item) => item.role !== 'system').slice(0, -1);
     const isNonOwner = nonOwnerOrigin || prepared.metadata?.nonOwner === true;
     let remaining = computeHandoffCharBudget(targetContextWindow, latestInput?.content.length ?? 0);
-    const ledgerBudget = !isNonOwner && remaining > 512 ? Math.min(2_000, Math.floor(remaining * 0.25)) : 0;
+    const ledgerBudget =
+      !isNonOwner && !isGroupChannel && remaining > 512 ? Math.min(2_000, Math.floor(remaining * 0.25)) : 0;
     const ledger = ledgerBudget >= 120 ? buildHandoffWorkingStateLedger(store, rawSessionId, ledgerBudget) : undefined;
     if (!prior.length && !ledger) return base;
     const rawTurns: PromptMessage[] = [];

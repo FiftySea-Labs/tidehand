@@ -85,8 +85,10 @@ export interface TideHandHarness {
  */
 export function createTideHandHarness(t: TestContext, options: TideHandHarnessOptions = {}): TideHandHarness {
   const ownsDataDir = !options.dataDir;
-  const dataDir = options.dataDir ?? mkdtempSync(join(tmpdir(), 'tidehand-harness-'));
-  const workspaceDir = join(dataDir, 'workspace');
+  const tempRoot = ownsDataDir ? mkdtempSync(join(tmpdir(), 'tidehand-harness-')) : undefined;
+  const dataDir = options.dataDir ?? join(tempRoot!, 'data');
+  const workspaceDir = tempRoot ? join(tempRoot, 'workspace') : mkdtempSync(join(tmpdir(), 'tidehand-harness-ws-'));
+  mkdirSync(dataDir, { recursive: true });
   mkdirSync(workspaceDir, { recursive: true });
 
   const savedEnv = new Map<string, string | undefined>();
@@ -152,8 +154,10 @@ export function createTideHandHarness(t: TestContext, options: TideHandHarnessOp
         if (val === undefined) delete process.env[key];
         else process.env[key] = val;
       }
-      if (ownsDataDir) {
-        rmSync(dataDir, { recursive: true, force: true });
+      if (tempRoot) {
+        rmSync(tempRoot, { recursive: true, force: true });
+      } else {
+        rmSync(workspaceDir, { recursive: true, force: true });
       }
     }
   }

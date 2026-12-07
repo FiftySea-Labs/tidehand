@@ -176,6 +176,11 @@ export function inspectImageHeader(buf: Buffer): { mimeType: string; width?: num
   return null;
 }
 
+export interface WorkspaceReadOpsOptions {
+  approveRead?: (details: { toolName: string; target: string; previewInput: Data }) => Promise<void>;
+  onIntent?: () => void;
+}
+
 export async function executeReadFile(
   store: Store,
   execution: Execution,
@@ -183,6 +188,7 @@ export async function executeReadFile(
   rawInput: Data,
   principalPolicy?: PrincipalAclPolicy,
   dataRoot?: string,
+  options?: WorkspaceReadOpsOptions,
 ): Promise<Data> {
   const input = parseToolArguments(READ_FILE_SPEC.name, readFileSchema, rawInput, READ_FILE_SPEC.inputSchema);
   if (input.startLine !== undefined && input.endLine !== undefined && input.endLine < input.startLine) {
@@ -274,6 +280,25 @@ export async function executeReadFile(
     throwSensitivePathBlocked(realPath);
   }
 
+  if (isGroupChannel && !isAttachmentRead) {
+    if (!options?.approveRead) {
+      throw new HostError('TOOL_APPROVAL_REQUIRED', {
+        toolName: READ_FILE_SPEC.name,
+        reason: 'EXTERNAL_GROUP_WORKSPACE_READ',
+      });
+    }
+    await options.approveRead({
+      toolName: READ_FILE_SPEC.name,
+      target: rel,
+      previewInput: {
+        path: rel,
+        ...(input.startLine !== undefined ? { startLine: input.startLine } : {}),
+        ...(input.endLine !== undefined ? { endLine: input.endLine } : {}),
+      },
+    });
+  }
+  options?.onIntent?.();
+
   if (await isPdfTarget(realPath, execution.signal)) {
     const extracted = extractPdfText(realPath);
     const sliced = sliceBoundedText(extracted.text, input.startLine, input.endLine);
@@ -317,6 +342,7 @@ export async function executeReadImage(
   principalPolicy?: PrincipalAclPolicy,
   dataRoot?: string,
   allowedScreenshotPaths: readonly string[] = [],
+  options?: WorkspaceReadOpsOptions,
 ): Promise<Data> {
   const input = parseToolArguments(READ_IMAGE_SPEC.name, readImageSchema, rawInput, READ_IMAGE_SPEC.inputSchema);
   const runOutputDir =
@@ -408,6 +434,21 @@ export async function executeReadImage(
       throwSensitivePathBlocked(realPath);
     }
   }
+
+  if (isExternalGroupChannel(execution.run) && !matchedDirectFileRealPath) {
+    if (!options?.approveRead) {
+      throw new HostError('TOOL_APPROVAL_REQUIRED', {
+        toolName: READ_IMAGE_SPEC.name,
+        reason: 'EXTERNAL_GROUP_WORKSPACE_READ',
+      });
+    }
+    await options.approveRead({
+      toolName: READ_IMAGE_SPEC.name,
+      target: rel,
+      previewInput: { path: rel },
+    });
+  }
+  options?.onIntent?.();
 
   let info: Stats;
   try {

@@ -37,7 +37,9 @@ function setupHarness(options?: {
   onAttention?: (record: AttentionRecord, runtime: ReturnType<typeof createRuntime>) => void;
 }) {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-phase23-'));
-  const store = openWorkspace(dir);
+  const dataDir = join(dir, 'data');
+  mkdirSync(dataDir, { recursive: true });
+  const store = openWorkspace(dataDir);
   const runtime = createRuntime(store);
   const createdAttentions: AttentionRecord[] = [];
   let lastPrepared: PreparedRun | undefined;
@@ -62,8 +64,8 @@ function setupHarness(options?: {
   });
 
   const domains = createDomains(store, runtime.runs, undefined, undefined, {
-    root: dir,
-    browserProfileRoot: dir,
+    root: dataDir,
+    browserProfileRoot: dataDir,
   });
 
   const models: Models = {

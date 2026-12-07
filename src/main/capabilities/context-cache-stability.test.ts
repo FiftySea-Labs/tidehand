@@ -55,13 +55,15 @@ function capturePrepared(execution: Execution): CapturedTurn {
 
 test('KV Cache Stability · BOT 1:1: multi-turn, mid-session memory/profile updates, and capability toggle preserve prefix cache', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-cache-bot-'));
+  const dataDir = join(dir, 'data');
   const wsDir = join(dir, 'ws');
+  mkdirSync(dataDir, { recursive: true });
   mkdirSync(wsDir, { recursive: true });
   writeFileSync(join(wsDir, 'AGENTS.md'), 'Always respond concisely.\n', 'utf8');
 
-  const store = openWorkspace(dir);
+  const store = openWorkspace(dataDir);
   const runtime = createRuntime(store);
-  const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dir });
+  const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dataDir });
   const captured: CapturedTurn[] = [];
 
   const models: Models = {
@@ -172,12 +174,14 @@ test('KV Cache Stability · BOT 1:1: multi-turn, mid-session memory/profile upda
 
 test('KV Cache Stability · Multi-BOT Group Chat: multi-round and mid-session memory preserve 100% system & tool prefix', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-cache-group-'));
+  const dataDir = join(dir, 'data');
   const wsDir = join(dir, 'ws');
+  mkdirSync(dataDir, { recursive: true });
   mkdirSync(wsDir, { recursive: true });
 
-  const store = openWorkspace(dir);
+  const store = openWorkspace(dataDir);
   const runtime = createRuntime(store);
-  const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dir });
+  const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dataDir });
   const capturedByBot = new Map<string, CapturedTurn[]>();
 
   const models: Models = {
@@ -286,12 +290,14 @@ test('KV Cache Stability · Multi-BOT Group Chat: multi-round and mid-session me
 
 test('KV Cache Stability · Flow: DAG multi-step 100% prefix match and consecutive Flow runs >=90% prefix match', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-cache-flow-'));
+  const dataDir = join(dir, 'data');
   const wsDir = join(dir, 'ws');
+  mkdirSync(dataDir, { recursive: true });
   mkdirSync(wsDir, { recursive: true });
 
-  const store = openWorkspace(dir);
+  const store = openWorkspace(dataDir);
   const runtime = createRuntime(store);
-  const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dir });
+  const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dataDir });
   const captured: CapturedTurn[] = [];
 
   const models: Models = {

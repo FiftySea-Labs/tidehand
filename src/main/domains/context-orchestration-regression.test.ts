@@ -83,7 +83,9 @@ function makeStubRuntimes(piRuntime: Runtime): Record<Kind, Runtime> {
 
 test('T4-CACHE-04: @file mention resolves before Pre-Turn budget trimming in 1:1 BOT and matches deliveredUserContent byte-for-byte in Group Chat', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-t4-cache-04-'));
+  const dataDir = join(dir, 'data');
   const wsDir = join(dir, 'ws');
+  mkdirSync(dataDir, { recursive: true });
   mkdirSync(join(wsDir, 'src'), { recursive: true });
   // Create a ~12 KB referenced file (fits inside group 16 KB deliveredUserContent cap, large enough to impact small context windows).
   const largeFileBody = Array.from({ length: 240 }, (_, i) => `export const line_${i} = "${'x'.repeat(36)}";`).join(
@@ -91,12 +93,12 @@ test('T4-CACHE-04: @file mention resolves before Pre-Turn budget trimming in 1:1
   );
   writeFileSync(join(wsDir, 'src', 'big.ts'), largeFileBody, 'utf8');
 
-  const store = openWorkspace(join(dir, 'state.sqlite'));
+  const store = openWorkspace(join(dataDir, 'state.sqlite'));
   const runs = createMemRuns(store);
   const aclStore = createRemoteAclStore(store);
   let preTurnCompactionCalled = 0;
   const domains = createDomains(store, runs, undefined, undefined, {
-    root: dir,
+    root: dataDir,
     aclStore,
   });
   domains.bindRuntimePorts({

@@ -23,14 +23,16 @@ import { createScheduler } from './index';
 
 test('B-33: schedules.runNow preserves caller origin, isolates non-owner schedule sessions, blocks owner-private rule.sessionId, and meters quota to caller', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-b33-sched-'));
+  const dataDir = join(dir, 'data');
   const ws = join(dir, 'ws');
+  mkdirSync(dataDir, { recursive: true });
   mkdirSync(ws, { recursive: true });
-  const store = openWorkspace(dir);
+  const store = openWorkspace(dataDir);
   const aclStore = createRemoteAclStore(store);
   const runtime = createRuntime(store);
-  const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dir, aclStore });
+  const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dataDir, aclStore });
   const scheduler = createScheduler(store, runtime, domains);
-  const usage = createUsageService(store, { root: dir });
+  const usage = createUsageService(store, { root: dataDir });
 
   const handlers: Record<string, (input: Data) => unknown> = {
     ...domains.handlers,
@@ -150,7 +152,7 @@ test('B-33: schedules.runNow preserves caller origin, isolates non-owner schedul
       store,
       run: memberRun,
       principalPolicy: effectivePolicy,
-      probes: { dataRoot: dir },
+      probes: { dataRoot: dataDir },
     });
     assert.equal(caps.trustedEffective, false);
     assert.equal(caps.byId.shell.ready, false);

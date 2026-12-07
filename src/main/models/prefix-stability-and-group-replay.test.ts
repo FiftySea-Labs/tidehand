@@ -15,11 +15,13 @@ import type { ToolExecutionProfile } from './execution-profile';
 
 test('PR 2: Group Chat preserves full turn-framed history with byte-identical prefix for stateless pi while keeping trailing incremental user delta for stateful CLIs', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-p2-group-hist-'));
+  const dataDir = join(dir, 'data');
   const wsDir = join(dir, 'ws');
+  mkdirSync(dataDir, { recursive: true });
   mkdirSync(wsDir, { recursive: true });
-  const store = openWorkspace(dir);
+  const store = openWorkspace(dataDir);
   const runtime = createRuntime(store);
-  const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dir });
+  const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dataDir });
   const capturedByBot = new Map<string, PreparedRun[]>();
 
   const models: Models = {
@@ -172,15 +174,17 @@ test('PR 2: MCP listTools returns deterministic UTF-16 code-unit order across se
 
 test('PR 2: AGENTS.md freezes in Layer 2 across mid-session edits (delta via <turn-context>) and deduplicates via readByCli only on native CLI runtimes', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-p2-wsdoc-'));
+  const dataDir = join(dir, 'data');
   const wsDir = join(dir, 'ws');
+  mkdirSync(dataDir, { recursive: true });
   mkdirSync(wsDir, { recursive: true });
   writeFileSync(join(wsDir, 'AGENTS.md'), 'Initial rule: prefer immutable snapshots.\n', 'utf8');
   // Symlink CLAUDE.md -> AGENTS.md so Claude CLI symlink equivalence is also verified
   symlinkSync(join(wsDir, 'AGENTS.md'), join(wsDir, 'CLAUDE.md'));
 
-  const store = openWorkspace(dir);
+  const store = openWorkspace(dataDir);
   const runtime = createRuntime(store);
-  const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dir });
+  const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dataDir });
   const captured: PreparedRun[] = [];
 
   const models: Models = {
@@ -313,11 +317,13 @@ test('PR 2: AGENTS.md freezes in Layer 2 across mid-session edits (delta via <tu
 
 test('CR regression #2: parallel dual-BOT group chat keeps own prior reply without fake NO_REPLY and preserves byte-identical history prefix across rounds', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-cr-parallel-group-'));
+  const dataDir = join(dir, 'data');
   const wsDir = join(dir, 'ws');
+  mkdirSync(dataDir, { recursive: true });
   mkdirSync(wsDir, { recursive: true });
-  const store = openWorkspace(dir);
+  const store = openWorkspace(dataDir);
   const runtime = createRuntime(store);
-  const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dir });
+  const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dataDir });
   const capturedByBot = new Map<string, PreparedRun[]>();
 
   let alphaId = '';
@@ -434,16 +440,18 @@ test('CR regression #2: parallel dual-BOT group chat keeps own prior reply witho
 
 test('CR regression #4 & suggested #4: unbinding or switching workspacePath never leaks stale AGENTS.md and deletion cleans workspace_doc_snapshots', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-cr-ws-rebind-'));
+  const dataDir = join(dir, 'data');
   const wsA = join(dir, 'repo-a');
   const wsB = join(dir, 'repo-b');
+  mkdirSync(dataDir, { recursive: true });
   mkdirSync(wsA, { recursive: true });
   mkdirSync(wsB, { recursive: true });
   writeFileSync(join(wsA, 'AGENTS.md'), 'CONFIDENTIAL_REPO_A_RULES', 'utf8');
   writeFileSync(join(wsB, 'AGENTS.md'), 'ACTIVE_REPO_B_RULES', 'utf8');
 
-  const store = openWorkspace(dir);
+  const store = openWorkspace(dataDir);
   const runtime = createRuntime(store);
-  const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dir });
+  const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dataDir });
   const preparedRuns: PreparedRun[] = [];
   const models: Models = {
     handlers: {},

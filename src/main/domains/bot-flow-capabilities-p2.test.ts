@@ -33,14 +33,16 @@ function makeHarness(options?: {
   engineeringCommandRunner?: EngineeringCommandRunner;
 }) {
   const root = mkdtempSync(join(tmpdir(), 'tidehand-p2-'));
-  const store = openWorkspace(root);
+  const dataRoot = join(root, 'data');
+  mkdirSync(dataRoot, { recursive: true });
+  const store = openWorkspace(dataRoot);
   const secrets = makeMemorySecrets();
   let modelHandler: (execution: Execution, attemptId: string) => Promise<{ text: string; result?: Data }> =
     async () => ({ text: 'ok' });
 
   const runtime = createRuntime(store);
   const domains = createDomains(store, runtime.runs, secrets, undefined, {
-    root,
+    root: dataRoot,
     channelBridge: options?.channelBridge,
     engineeringCapabilities: options?.engineeringCapabilities,
     engineeringCommandRunner: options?.engineeringCommandRunner,
