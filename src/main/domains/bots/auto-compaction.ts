@@ -512,7 +512,7 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
             JSON.stringify(freshBot.selection ?? null) === beforeBotSelectionJson
           ) {
             const owned = deps.store.get<Item & { fingerprint?: string; decoratorStamps?: string[] }>(
-              'harness_sessions',
+              STORE_TABLES.harness_sessions,
               nativeTarget.harnessSessionKey,
             );
             if (owned && owned.fingerprint === nativeTarget.contextFingerprint) {
@@ -525,7 +525,7 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
                 planMode: freshSession.planMode === true,
               });
               const nextFingerprint = replayContextFingerprint(nextBaseFingerprint, owned.decoratorStamps);
-              deps.store.put('harness_sessions', { ...owned, fingerprint: nextFingerprint });
+              deps.store.put(STORE_TABLES.harness_sessions, { ...owned, fingerprint: nextFingerprint });
             }
           }
         });
