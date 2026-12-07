@@ -510,11 +510,22 @@ export function exportSkillDirectoryToSharedHome(params: {
  * `<dataRoot>/skills/<slug>`, rejecting path traversal and symlink targets.
  */
 export function prepareManagedSkillDir(dataRoot: string, rawSlug: string): string {
+  const trimmedSlug = rawSlug.trim();
+  if (
+    !trimmedSlug ||
+    trimmedSlug === '.' ||
+    trimmedSlug === '..' ||
+    trimmedSlug.includes('/') ||
+    trimmedSlug.includes('\\') ||
+    trimmedSlug.includes('\0')
+  ) {
+    throw new HostError('SKILL_FILE_FORBIDDEN', { slug: rawSlug });
+  }
   const skillsBase = join(dataRoot, 'skills');
   mkdirSync(skillsBase, { recursive: true, mode: 0o700 });
   const realBase = realpathSync(skillsBase);
-  const targetDir = resolve(realBase, rawSlug);
-  if (!within(realBase, targetDir) || targetDir === realBase) {
+  const targetDir = resolve(realBase, trimmedSlug);
+  if (dirname(targetDir) !== realBase || !within(realBase, targetDir) || targetDir === realBase) {
     throw new HostError('SKILL_FILE_FORBIDDEN', { slug: rawSlug });
   }
   try {

@@ -794,24 +794,86 @@ test('Flow MCP explicit grant enforcement + startup migration (B-13) and Plan Mo
       false,
     );
 
-    // Migration backfills explicit grants ONLY for Flows declaring an mcp_* tool step.
+    // Migration backfills explicit grants ONLY for Flows declaring an mcp_* tool step,
+    // including when the MCP server is temporarily disconnected (e.g. auth_expired) during upgrade.
+    const rawSrvBeforeMig = store.get<Item & { status: string }>(STORE_TABLES.mcp_servers, ready.id)!;
+    store.put(STORE_TABLES.mcp_servers, { ...rawSrvBeforeMig, status: 'auth_expired' });
     const migrationMcp = createMcp(store, createMemorySecrets());
     try {
       const migratedCount = migrateFlowExplicitMcpGrants(store, migrationMcp);
-      assert.ok(migratedCount >= 3, 'migration should backfill server grants for legacy flow with MCP tool step');
+      assert.ok(
+        migratedCount >= 3,
+        'migration should backfill server grants even when server is temporarily auth_expired',
+      );
     } finally {
       migrationMcp.close();
     }
+    store.put(STORE_TABLES.mcp_servers, rawSrvBeforeMig);
     const migratedPrepared = await domains.prepare(runtime.runs.get(started1.runId)!);
     assert.equal(
       migratedPrepared.tools?.some((t) => t.name === listTool),
       true,
     );
-    // Freeform flow still has no grant until tools.bindServer is called explicitly.
-    const freePrepared2 = await domains.prepare(freeRun);
+
+    // Scheduled & schedule_trial runs carry origin.scheduleId and MUST honor executor-wide explicit grants!
+    const schedRun: Run = {
+      ...runtime.runs.get(started1.runId)!,
+      id: 'run-sched-mcp-1',
+      request: {
+        ...runtime.runs.get(started1.runId)!.request,
+        requestId: 'flow-sched-1',
+        trigger: 'schedule',
+        origin: { kind: 'schedule', scheduleId: 'sched-rule-123', scheduleVersion: 1, unattended: true },
+      },
+    };
+    const schedPrepared = await domains.prepare(schedRun);
     assert.equal(
-      freePrepared2.tools?.some((t) => t.name === listTool),
+      schedPrepared.tools?.some((t) => t.name === listTool),
+      true,
+      'scheduled Flow run with origin.scheduleId must receive executor-wide explicit MCP grants',
+    );
+
+    // Schedule-scoped grant (with explicit ruleId) stays strictly isolated to that schedule rule.
+    store.put(STORE_TABLES.schedules, { id: 'sched-only-rule', version: 1, name: 'Scoped' });
+    domains.handlers['grants.save']!({
+      executor: { kind: 'flow', id: freeformFlow.id },
+      toolName: listTool,
+      access: 'read',
+      ruleId: 'sched-only-rule',
+    });
+    const freeManualPrepared = await domains.prepare(freeRun);
+    assert.equal(
+      freeManualPrepared.tools?.some((t) => t.name === listTool),
       false,
+      'schedule-scoped grant must not leak into manual runs',
+    );
+    const freeOtherSchedRun: Run = {
+      ...freeRun,
+      id: 'run-free-other-sched',
+      request: {
+        ...freeRun.request,
+        trigger: 'schedule',
+        origin: { kind: 'schedule', scheduleId: 'sched-different-rule', scheduleVersion: 1 },
+      },
+    };
+    assert.equal(
+      (await domains.prepare(freeOtherSchedRun)).tools?.some((t) => t.name === listTool),
+      false,
+      'schedule-scoped grant must not leak into other schedule rules',
+    );
+    const freeMatchingSchedRun: Run = {
+      ...freeRun,
+      id: 'run-free-matching-sched',
+      request: {
+        ...freeRun.request,
+        trigger: 'schedule',
+        origin: { kind: 'schedule', scheduleId: 'sched-only-rule', scheduleVersion: 1 },
+      },
+    };
+    assert.equal(
+      (await domains.prepare(freeMatchingSchedRun)).tools?.some((t) => t.name === listTool),
+      true,
+      'schedule-scoped grant must apply to its own schedule rule',
     );
 
     // --- B-14: Plan Mode parity across Eager and Deferred MCP exposure ---

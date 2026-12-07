@@ -176,7 +176,7 @@ function useCapabilitiesModel(props: InspectorCapabilitiesProps) {
       activeSkillCount;
 
     // Count items explicitly turned off relative to executor defaults.
-    const optedOutMcpCount = readyServers().length - activeMcpCount;
+    const optedOutMcpCount = isBot() ? readyServers().length - activeMcpCount : 0;
     const optedOutSkillCount = totalSkillCount - activeSkillCount;
     let localOnlyOptedOutCount = 0;
     if (hasShellRow && isBot() && !shellActive()) localOnlyOptedOutCount++;

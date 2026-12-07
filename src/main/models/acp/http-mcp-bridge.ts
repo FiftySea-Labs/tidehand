@@ -460,6 +460,20 @@ export async function createAcpToolBridge(
       return { jsonrpc: '2.0', id, result: { tools: eager } };
     }
     if (method === 'tools/call') {
+      if (!activeTurn) {
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: { isError: true, content: [{ type: 'text', text: 'MODEL_TOOL_DENIED' }] },
+        };
+      }
+      if (activeTurn.signal.aborted) {
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: { isError: true, content: [{ type: 'text', text: 'EXECUTION_CANCELLED' }] },
+        };
+      }
       let targetName = str(params.name);
       let targetArgs = record(params.arguments);
 

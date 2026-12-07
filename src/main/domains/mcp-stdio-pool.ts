@@ -90,6 +90,16 @@ export function createStdioPool(deps: CreateStdioPoolDeps) {
     entry.connection.stop(reason);
   }
 
+  function scheduleIdleEviction(session: PooledStdioSession): void {
+    if (session.idleTimer) clearTimeout(session.idleTimer);
+    session.idleTimer = setTimeout(() => {
+      if (pool.get(session.serverId) === session && session.inFlight === 0) {
+        evict(session.serverId, 'MCP_IDLE_TIMEOUT');
+      }
+    }, stdioIdleMs);
+    session.idleTimer.unref?.();
+  }
+
   function claimSession(session: PooledStdioSession): PooledStdioSession {
     if (session.idleTimer) {
       clearTimeout(session.idleTimer);
@@ -155,7 +165,10 @@ export function createStdioPool(deps: CreateStdioPoolDeps) {
     if (serverMatchesBoot(server, inflight)) {
       inflight.waiters++;
       const joined = await waitForBoot(inflight, signal);
-      if (signal?.aborted) throw new HostError('RUN_CANCELLED');
+      if (signal?.aborted) {
+        release(claimSession(joined), true);
+        throw new HostError('RUN_CANCELLED');
+      }
       if (serverMatchesSession(server, joined)) {
         return claimSession(joined);
       }
@@ -213,6 +226,7 @@ export function createStdioPool(deps: CreateStdioPoolDeps) {
           previous.connection.stop('MCP_SERVER_CHANGED');
         }
         pool.set(server.id, session);
+        scheduleIdleEviction(session);
         return session;
       } catch (error) {
         connection.stop(boot.orphaned ? 'RUN_CANCELLED' : undefined);
@@ -231,7 +245,10 @@ export function createStdioPool(deps: CreateStdioPoolDeps) {
 
     pending.set(server.id, boot);
     const session = await waitForBoot(boot, signal);
-    if (signal?.aborted) throw new HostError('RUN_CANCELLED');
+    if (signal?.aborted) {
+      release(claimSession(session), true);
+      throw new HostError('RUN_CANCELLED');
+    }
     return claimSession(session);
   }
 
@@ -259,13 +276,7 @@ export function createStdioPool(deps: CreateStdioPoolDeps) {
       return;
     }
     if (session.inFlight === 0) {
-      if (session.idleTimer) clearTimeout(session.idleTimer);
-      session.idleTimer = setTimeout(() => {
-        if (pool.get(session.serverId) === session && session.inFlight === 0) {
-          evict(session.serverId, 'MCP_IDLE_TIMEOUT');
-        }
-      }, stdioIdleMs);
-      session.idleTimer.unref?.();
+      scheduleIdleEviction(session);
     }
   }
 

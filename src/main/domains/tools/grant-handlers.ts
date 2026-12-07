@@ -12,7 +12,7 @@ import { STORE_TABLES } from '../../../shared/store-tables';
 import { BUILTIN_BROWSER_SPECS, isAnyBrowserToolName } from '../../integrations/browser';
 import { COMPUTER_USE_GRANT_NAME, isComputerToolName } from '../../integrations/computer-use';
 import { id, integer, optionalText, text, version } from '../common';
-import type { createMcp } from '../mcp';
+import type { createMcp, McpServerRecord } from '../mcp';
 import { checkExecutor, executorRef } from '../skills';
 import { assertSafeDirectoryRootSync } from '../workspace/path-policy';
 import { directoryIdentity, READ_FILE_SPEC } from '../workspace-tools';
@@ -77,7 +77,7 @@ export function relevantGrant(grant: Grant, run: Run): boolean {
     grant.executor.kind === executor.kind &&
     grant.executor.id === executor.id &&
     (!grant.purpose || grant.purpose === trigger) &&
-    grant.ruleId === ruleId
+    (!grant.ruleId || grant.ruleId === ruleId)
   );
 }
 
@@ -128,20 +128,28 @@ const FLOW_EXPLICIT_MCP_GRANT_MIGRATION_ID = 'flow_explicit_mcp_grants_v1';
 /**
  * Idempotently backfills explicit MCP server grants for existing non-archived
  * Flows whose `steps` already reference an `mcp_*` tool, provided the target
- * server is ready and not opted out for that Flow.
+ * server is not removed and not opted out for that Flow (including servers that
+ * are temporarily disconnected or `auth_expired` during an upgrade restart).
  */
-export function migrateFlowExplicitMcpGrants(store: Store, mcp: ReturnType<typeof createMcp>): number {
-  const readyTools = mcp.listTools();
-  if (readyTools.length === 0) return 0;
+export function migrateFlowExplicitMcpGrants(store: Store, _mcp?: ReturnType<typeof createMcp>): number {
+  const activeServers = store
+    .list<McpServerRecord>(STORE_TABLES.mcp_servers)
+    .filter((srv) => srv.status !== 'removed' && Array.isArray(srv.tools) && srv.tools.length > 0);
+  if (activeServers.length === 0) return 0;
 
   const serverIdByQualifiedName = new Map<string, string>();
-  const toolsByServerId = new Map<string, typeof readyTools>();
-  for (const item of readyTools) {
-    serverIdByQualifiedName.set(item.tool.qualifiedName, item.server.id);
-    const list = toolsByServerId.get(item.server.id) ?? [];
-    list.push(item);
-    toolsByServerId.set(item.server.id, list);
+  const toolsByServerId = new Map<string, Array<{ server: McpServerRecord; tool: McpServerRecord['tools'][number] }>>();
+  for (const server of activeServers) {
+    const disabled = new Set(server.disabledTools ?? []);
+    const enabledTools = server.tools.filter((tool) => !disabled.has(tool.name));
+    if (enabledTools.length === 0) continue;
+    const entries = enabledTools.map((tool) => {
+      serverIdByQualifiedName.set(tool.qualifiedName, server.id);
+      return { server, tool };
+    });
+    toolsByServerId.set(server.id, entries);
   }
+  if (toolsByServerId.size === 0) return 0;
 
   let created = 0;
   store.transaction(() => {

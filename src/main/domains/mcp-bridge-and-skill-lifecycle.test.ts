@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -24,7 +24,7 @@ import { openWorkspace } from '../storage/sqlite';
 import { createFlows } from './flows';
 import { createUnifiedInbox } from './inbox';
 import { createDomains } from './index';
-import { MAX_SKILL_MANIFEST_BYTES as FILES_LIMIT } from './skill-files';
+import { MAX_SKILL_MANIFEST_BYTES as FILES_LIMIT, prepareManagedSkillDir } from './skill-files';
 import { createSkillLearningSuggestions } from './skill-learning-suggestions';
 import { MAX_SKILL_MD_BYTES as LEARNING_LIMIT, validateSkillRevisionQuality } from './skill-learning-tools';
 import { MAX_SKILL_MD_PACKAGE_BYTES as PACKAGE_LIMIT } from './skill-package';
@@ -284,6 +284,29 @@ test('ACP HTTP & Stdio bridges disable 300s timeouts, stream SSE progress keepal
       rl.close();
       child.kill('SIGTERM');
     }
+
+    // 7. After unbindTurn(), tool_search and tool_describe MUST fail closed with MODEL_TOOL_DENIED (zero metadata leak).
+    bridge.unbindTurn();
+    for (const [reqId, toolName, args] of [
+      [105, canonicalSearchName, { query: 'deploy' }],
+      [106, canonicalDescribeName, { names: ['overflow_deploy_helper'] }],
+    ] as const) {
+      const unboundRes = await fetch(bridge.mcpUrl, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: reqId,
+          method: 'tools/call',
+          params: { name: toolName, arguments: args },
+        }),
+      });
+      const unboundJson = (await unboundRes.json()) as {
+        result: { isError?: boolean; content: Array<{ text: string }> };
+      };
+      assert.equal(unboundJson.result.isError, true, `${toolName} must fail closed after unbindTurn()`);
+      assert.equal(unboundJson.result.content[0]?.text, 'MODEL_TOOL_DENIED');
+    }
   } finally {
     bridge.close();
     rmSync(dir, { recursive: true, force: true });
@@ -385,6 +408,21 @@ test('Skill manifest 24 KB SSOT rejects oversized GitHub/registry installs inclu
         err instanceof HostError && err.code === 'RESOURCE_TOO_LARGE' && err.details?.maxBytes === 24_000,
     );
     assert.equal(existsSync(join(dir, 'skills', 'huge-reg-skill')), false);
+
+    // 4. prepareManagedSkillDir rejects nested/traversal slugs BEFORE mkdirSync so symlinks never create outside dirs.
+    const outsideDir = join(dir, 'outside-target');
+    mkdirSync(outsideDir, { recursive: true });
+    mkdirSync(join(dir, 'skills'), { recursive: true });
+    symlinkSync(outsideDir, join(dir, 'skills', 'link'));
+    assert.throws(
+      () => prepareManagedSkillDir(dir, 'link/created-outside'),
+      (err: unknown) => err instanceof HostError && err.code === 'SKILL_FILE_FORBIDDEN',
+    );
+    assert.equal(
+      existsSync(join(outsideDir, 'created-outside')),
+      false,
+      'prepareManagedSkillDir must reject nested slugs before creating any directory outside skills root',
+    );
   } finally {
     skills.close();
     store.close();
