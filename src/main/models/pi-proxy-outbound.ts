@@ -158,7 +158,7 @@ function isXaiGrokResponsesTarget(
 ): boolean {
   if (protocol !== 'openai-responses') return false;
   if (connection.presetId === 'xai-api') return true;
-  if (/\bgrok\b/iu.test(modelId)) return true;
+  if (/(?:^|[^a-z])grok/iu.test(modelId)) return true;
   try {
     const host = new URL(destination).hostname.toLowerCase();
     if (host === 'api.x.ai' || host.endsWith('.x.ai')) return true;

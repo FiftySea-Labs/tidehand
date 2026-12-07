@@ -1066,6 +1066,46 @@ test('readPngDimensions parses PNG IHDR and piProxy omits tiny PNGs (<512 px^2) 
       xaiProxy.close();
     }
 
+    // 1b. Non-xAI preset targeting modelId `grok4` (no separator after `grok`) still activates the tiny PNG guard.
+    const grok4Proxy = await piProxy({
+      connection: makeConnection({
+        presetId: 'custom-api',
+        protocol: 'openai-responses',
+        baseUrl: `http://127.0.0.1:${port}`,
+      }),
+      modelId: 'grok4',
+      protocol: 'openai-responses',
+      credentials: { apiKey: 'sk-custom-test' },
+      messages: messagesWithImages,
+      tools: [],
+      sessionMode: 'new_ephemeral',
+      signal: new AbortController().signal,
+      sent: () => {},
+      accepted: () => {},
+      delta: () => {},
+      callTool: async () => ({}),
+      ask: async () => ({}),
+    });
+    try {
+      const rGrok4 = await fetch(`${grok4Proxy.baseUrl}/responses`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: 'grok4', input: [{ role: 'user', content: 'placeholder' }] }),
+      });
+      assert.equal(rGrok4.status, 200);
+      await rGrok4.text();
+      const grok4UserBlocks = ((upstreamRequests.at(-1)!.input as Data[])[0]!.content ?? []) as Data[];
+      assert.equal(grok4UserBlocks.filter((b) => b.type === 'input_image').length, 1);
+      assert.equal(
+        grok4UserBlocks.some(
+          (b) => b.type === 'input_text' && typeof b.text === 'string' && b.text.includes('tiny.png (16x16, <512 px)'),
+        ),
+        true,
+      );
+    } finally {
+      grok4Proxy.close();
+    }
+
     // 2. Non-xAI openai-responses target preserves both PNGs untouched.
     const openaiProxy = await piProxy({
       connection: makeConnection({

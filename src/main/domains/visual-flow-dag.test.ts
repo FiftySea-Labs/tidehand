@@ -1647,12 +1647,37 @@ test('DAG early-exit stops downstream required steps with reason, preserves real
           s1: { status: 'running', required: true },
           s2: { status: 'pending', required: true },
           s0: { status: 'cached', required: true },
+          s3: { status: 'waiting_approval', required: true },
         },
       },
     };
     markFlowEarlyExit(runningPrep, 'Quiet day');
     assert.equal(runningPrep.metadata?.earlyExitRecorded, true);
     assert.equal(runningPrep.metadata?.earlyExitReason, 'Quiet day');
+
+    const cancelledPrep: PreparedRun = {
+      messages: [],
+      sessionMode: 'new_ephemeral',
+      metadata: {},
+    };
+    recordFlowStep(cancelledPrep, 's1', true, 'cancelled', 'RUN_CANCELLED');
+    assert.deepEqual(cancelledPrep.metadata?.stepOutcome, { status: 'failed', error: 'RUN_CANCELLED' });
+    markFlowEarlyExit(cancelledPrep, 'No updates');
+    assert.equal(cancelledPrep.metadata?.earlyExitRecorded, undefined);
+    assert.equal(cancelledPrep.metadata?.earlyExitReason, undefined);
+    assert.deepEqual(cancelledPrep.metadata?.stepOutcome, { status: 'failed', error: 'RUN_CANCELLED' });
+
+    const partialPrep: PreparedRun = {
+      messages: [],
+      sessionMode: 'new_ephemeral',
+      metadata: {},
+    };
+    recordFlowStep(partialPrep, 's1', true, 'partial', 'CHILD_PARTIAL');
+    assert.deepEqual(partialPrep.metadata?.stepOutcome, { status: 'failed', error: 'CHILD_PARTIAL' });
+    markFlowEarlyExit(partialPrep, 'No updates');
+    assert.equal(partialPrep.metadata?.earlyExitRecorded, undefined);
+    assert.equal(partialPrep.metadata?.earlyExitReason, undefined);
+    assert.deepEqual(partialPrep.metadata?.stepOutcome, { status: 'failed', error: 'CHILD_PARTIAL' });
 
     const recordPrep: PreparedRun = {
       messages: [],
