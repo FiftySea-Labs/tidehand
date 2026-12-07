@@ -737,11 +737,19 @@ test('AC-TR-5: trusted owner auto-allows external IM outbound, object lifecycle,
       time: '09:00',
       instruction: 'Check status',
     })) as { scheduleId: string };
-    const deletedSched = (await domains.callTool(exec, 'att-o', 'c-sched-del', TOOL_CALL_NAME, {
-      name: 'schedule_delete',
-      arguments: { scheduleId: createdSched.scheduleId },
-    })) as { deleted: boolean };
-    assert.equal(deletedSched.deleted, true);
+    // Destructive schedule_delete MUST still require confirmation under trusted mode (delete_schedule safety floor).
+    await assert.rejects(
+      domains.callTool(exec, 'att-o', 'c-sched-del', TOOL_CALL_NAME, {
+        name: 'schedule_delete',
+        arguments: { scheduleId: createdSched.scheduleId },
+      }),
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
+    );
+    assert.equal(approvals.length, 1);
+    assert.equal(approvals[0]!.reason, 'SCHEDULE_DELETE_CONFIRMATION');
+    assert.equal(approvals[0]!.destructive, true);
+    assert.equal(approvals[0]!.safetyFloorCategory, 'delete_schedule');
+    approvals.length = 0;
 
     // Destructive delete_flow MUST still require confirmation under trusted mode (delete_flow safety floor).
     await assert.rejects(

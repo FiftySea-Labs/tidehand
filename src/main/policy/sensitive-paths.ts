@@ -46,7 +46,7 @@ const SENSITIVE_CREDENTIAL_PATTERNS: readonly RegExp[] = [
 ];
 
 export const SENSITIVE_SHELL_RE =
-  /(?:~\/|\/|^|\s)(?:\.ssh|\.gnupg|\.aws|\.kube|\.netrc|\.npmrc|\.pypirc|\.env(?:\.[a-zA-Z0-9_-]+)?|\.git\/hooks|id_rsa|id_ed25519|id_ecdsa|id_dsa|tidehand\.db)\b/u;
+  /(?:(?:~\/|\/|^|\s|['"])(?:\.ssh|\.gnupg|\.aws|\.kube|\.netrc|\.npmrc|\.pypirc|\.env(?:\.[a-zA-Z0-9_-]+)?|\.git\/hooks|\.docker\/config\.json|Library\/Keychains|credentials\.json|application_default_credentials\.json|id_rsa|id_ed25519|id_ecdsa|id_dsa|tidehand\.db(?:-wal|-shm)?)\b|\.(?:pem|key|p12|pfx|keystore|jks)(?:\b|$|['"\s]))/iu;
 
 /**
  * Returns true if a workspace-relative path enters sensitive config/credential directories

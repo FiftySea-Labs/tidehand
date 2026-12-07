@@ -11,6 +11,7 @@ import { isExternalGroupChannel, isNonOwnerRun, isTrustedOwnerBypass } from '../
 import { isSafeSshConfigOrPublicKeyPath, isSensitiveWorkspacePath } from '../turn-changes';
 import {
   getRunReadFilePaths,
+  getTrustedDefaultDirectoryPaths,
   isProtectedExternalPath,
   resolveAuthorizedReadRoots,
   resolveCodexSystemSkillTarget,
@@ -201,12 +202,19 @@ export async function executeReadFile(
     ? (execution.prepared.metadata.runDirectoryPaths as string[])
     : [];
   const runReadFilePaths = getRunReadFilePaths(execution);
-  const roots = await resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs, execution.signal);
+  const trustedDefaultDirs = getTrustedDefaultDirectoryPaths(execution);
+  const nonOwner = isNonOwnerRun(execution.run, principalPolicy);
+  const roots = await resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs, execution.signal, {
+    dataRoot,
+    nonOwner,
+    trustedDefaultDirs,
+  });
   let target: { realPath: string; matchedRoot: { root: string; label: string } };
   let isAttachmentRead = false;
+  let isCodexSystemSkillRead = false;
   const trustedOwnerBypass = isTrustedOwnerBypass(ws.policy, {
     isGroupChannel: isExternalGroupChannel(execution.run),
-    nonOwnerRun: isNonOwnerRun(execution.run, principalPolicy),
+    nonOwnerRun: nonOwner,
   });
   try {
     target = await resolveScopedTarget(input.path, ws, roots, execution.signal);
@@ -233,6 +241,7 @@ export async function executeReadFile(
           const codexSkillTarget = await resolveCodexSystemSkillTarget(input.path, dataRoot, execution.signal);
           if (!codexSkillTarget) throw error;
           target = codexSkillTarget;
+          isCodexSystemSkillRead = true;
         }
       }
     } else {
@@ -250,7 +259,11 @@ export async function executeReadFile(
   if (
     !rel ||
     rel.startsWith('..') ||
-    (!isAttachmentRead && !isTrustedSafeSshConfigRead && isSensitiveWorkspacePath(rel))
+    (!isAttachmentRead && !isTrustedSafeSshConfigRead && isSensitiveWorkspacePath(rel)) ||
+    (!isAttachmentRead &&
+      !isTrustedSafeSshConfigRead &&
+      !isCodexSystemSkillRead &&
+      (await isProtectedExternalPath(realPath, dataRoot, ws.workspacePath, runReadFilePaths, execution.signal)))
   ) {
     throwSensitivePathBlocked(realPath);
   }
@@ -352,7 +365,13 @@ export async function executeReadImage(
       throw new HostError('SENSITIVE_PATH_BLOCKED');
     }
   } else {
-    const roots = await resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs, execution.signal);
+    const nonOwner = isNonOwnerRun(execution.run, principalPolicy);
+    const trustedDefaultDirs = getTrustedDefaultDirectoryPaths(execution);
+    const roots = await resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs, execution.signal, {
+      dataRoot,
+      nonOwner,
+      trustedDefaultDirs,
+    });
     let scoped: { realPath: string; matchedRoot: { root: string; label: string } };
     try {
       scoped = await resolveScopedTarget(input.path, ws, roots, execution.signal);
@@ -374,8 +393,13 @@ export async function executeReadImage(
     }
     realPath = scoped.realPath;
     rel = relative(scoped.matchedRoot.root, realPath).replace(/\\/g, '/');
-    if (!rel || rel.startsWith('..') || isSensitiveWorkspacePath(rel)) {
-      throw new HostError('SENSITIVE_PATH_BLOCKED');
+    if (
+      !rel ||
+      rel.startsWith('..') ||
+      isSensitiveWorkspacePath(rel) ||
+      (await isProtectedExternalPath(realPath, dataRoot, ws.workspacePath, directAllowedFiles, execution.signal))
+    ) {
+      throwSensitivePathBlocked(realPath);
     }
   }
 

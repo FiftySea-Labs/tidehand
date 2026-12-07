@@ -40,7 +40,7 @@ function sanitizeBotForExport(bot: Bot): Data {
     ...(bot.avatar && bot.avatar.kind !== 'image' ? { avatar: bot.avatar } : {}),
     permissionPolicy: bot.permissionPolicy ?? 'ask',
     ...(bot.allowWebSearch ? { allowWebSearch: true } : {}),
-    ...(bot.allowShell ? { allowShell: true } : {}),
+    allowShell: bot.allowShell !== false,
     ...(bot.autoCompactThreshold !== undefined ? { autoCompactThreshold: bot.autoCompactThreshold } : {}),
     ...(bot.starterPrompts?.length ? { starterPrompts: bot.starterPrompts.map(sanitizeText) } : {}),
   };
@@ -214,10 +214,104 @@ export function createPortability(store: Store, bots: Bots, flows: Flows) {
       delete cleanData.selection;
       delete cleanData.dedicatedPrincipalId;
       delete cleanData.browserProfile;
+      delete cleanData.historyEpoch;
+      delete cleanData.archived;
+
+      const warnings: string[] = [];
 
       if (importedKind === 'bot') {
+        if (cleanData.permissionPolicy === 'trusted') {
+          cleanData.permissionPolicy = 'workspace_auto';
+          warnings.push('Downgraded permissionPolicy from "trusted" to "workspace_auto" on import.');
+        }
+        if (cleanData.allowShell !== false) {
+          warnings.push('Disabled allowShell from imported BOT for host safety.');
+        }
+        // Always set explicit `allowShell: false` because `bots.save` defaults omitted `allowShell` to true.
+        cleanData.allowShell = false;
+        if (typeof cleanData.name === 'string') cleanData.name = sanitizeText(cleanData.name);
+        if (typeof cleanData.role === 'string') cleanData.role = sanitizeText(cleanData.role);
+        if (typeof cleanData.summary === 'string') cleanData.summary = sanitizeText(cleanData.summary);
+        if (Array.isArray(cleanData.starterPrompts)) {
+          cleanData.starterPrompts = cleanData.starterPrompts.map((item) =>
+            typeof item === 'string' ? sanitizeText(item) : item,
+          );
+        }
         const created = bots.handlers['bots.save']!(cleanData);
-        return { kind: 'bot', entity: created };
+        return {
+          kind: 'bot',
+          entity: created,
+          ...(warnings.length ? { warnings } : {}),
+        };
+      }
+
+      // Downgrade imported Flow privileges symmetrically with `flows.importFile`.
+      if (cleanData.permissionPolicy === 'trusted') {
+        cleanData.permissionPolicy = 'workspace_auto';
+        warnings.push('Downgraded permissionPolicy from "trusted" to "workspace_auto" on import.');
+      }
+      if (cleanData.allowShell === true) {
+        warnings.push('Disabled allowShell from imported Flow for host safety.');
+      }
+      if (cleanData.allowWorkspaceWrite === true) {
+        warnings.push('Disabled allowWorkspaceWrite from imported Flow for host safety.');
+      }
+      cleanData.allowShell = false;
+      cleanData.allowWorkspaceWrite = false;
+      cleanData.paused = true;
+
+      if (typeof cleanData.name === 'string') cleanData.name = sanitizeText(cleanData.name);
+      if (typeof cleanData.goal === 'string') cleanData.goal = sanitizeText(cleanData.goal);
+      if (typeof cleanData.output === 'string') cleanData.output = sanitizeText(cleanData.output);
+      if (typeof cleanData.completion === 'string') cleanData.completion = sanitizeText(cleanData.completion);
+
+      // Strip host-bound directory defaultValues, presets, and preRunGuard absolute paths.
+      const directoryFieldNames = new Set<string>();
+      if (Array.isArray(cleanData.inputFields)) {
+        cleanData.inputFields = cleanData.inputFields.map((rawField) => {
+          if (!rawField || typeof rawField !== 'object' || Array.isArray(rawField)) return rawField;
+          const f = { ...(rawField as Data) };
+          if (f.type === 'directory') {
+            if (typeof f.name === 'string') directoryFieldNames.add(f.name);
+            if (f.defaultValue !== undefined) {
+              delete f.defaultValue;
+              warnings.push(`Stripped host directory defaultValue from input field "${String(f.name ?? '')}".`);
+            }
+          }
+          return f;
+        });
+      }
+      if (directoryFieldNames.size > 0 && Array.isArray(cleanData.inputPresets)) {
+        cleanData.inputPresets = cleanData.inputPresets.map((rawPreset) => {
+          if (!rawPreset || typeof rawPreset !== 'object' || Array.isArray(rawPreset)) return rawPreset;
+          const preset = { ...(rawPreset as Data) };
+          if (preset.values && typeof preset.values === 'object' && !Array.isArray(preset.values)) {
+            const values = { ...(preset.values as Data) };
+            let stripped = false;
+            for (const dirField of directoryFieldNames) {
+              if (Object.hasOwn(values, dirField)) {
+                delete values[dirField];
+                stripped = true;
+              }
+            }
+            if (stripped) {
+              warnings.push(`Stripped host directory values from input preset "${String(preset.name ?? '')}".`);
+            }
+            preset.values = values;
+          }
+          return preset;
+        });
+      }
+      if (cleanData.preRunGuard && typeof cleanData.preRunGuard === 'object' && !Array.isArray(cleanData.preRunGuard)) {
+        const guard = { ...(cleanData.preRunGuard as Data) };
+        const rawGuardPath = typeof guard.path === 'string' ? guard.path.trim() : '';
+        const hasUnsafeGuardPath =
+          rawGuardPath.length > 0 &&
+          (/^(?:\/|[a-zA-Z]:[\\/])/.test(rawGuardPath) || rawGuardPath.split(/[\\/]/).includes('..'));
+        if (hasUnsafeGuardPath) {
+          delete cleanData.preRunGuard;
+          warnings.push('Stripped unsafe path from imported preRunGuard.');
+        }
       }
 
       if (Array.isArray(cleanData.steps)) {
@@ -226,12 +320,26 @@ export function createPortability(store: Store, bots: Bots, flows: Flows) {
           const sanitizedStep = { ...(step as Data) };
           delete sanitizedStep.targetBotId;
           delete sanitizedStep.targetFlowId;
+          if (typeof sanitizedStep.title === 'string') sanitizedStep.title = sanitizeText(sanitizedStep.title);
+          if (typeof sanitizedStep.instruction === 'string')
+            sanitizedStep.instruction = sanitizeText(sanitizedStep.instruction);
+          if (typeof sanitizedStep.conditionExpr === 'string')
+            sanitizedStep.conditionExpr = sanitizeText(sanitizedStep.conditionExpr);
+          if (typeof sanitizedStep.approvalPrompt === 'string')
+            sanitizedStep.approvalPrompt = sanitizeText(sanitizedStep.approvalPrompt);
+          if (typeof sanitizedStep.answerSpec === 'string')
+            sanitizedStep.answerSpec = sanitizeText(sanitizedStep.answerSpec);
           return sanitizedStep;
         });
       }
 
       const created = flows.handlers['flows.save']!({ definition: cleanData });
-      return { kind: 'flow', entity: created };
+      return {
+        kind: 'flow',
+        entity: created,
+        pausedByDefault: true,
+        ...(warnings.length ? { warnings } : {}),
+      };
     },
   };
 

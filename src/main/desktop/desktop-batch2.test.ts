@@ -184,27 +184,42 @@ describe('Desktop Batch 2: Shell AST guard, OS sandbox, session pre-authorizatio
         return { decision: 'allow', rememberForSession: details.sessionApprovalEligible === true };
       });
 
-      // 1. First `cat hello.txt` prompts & remembers for session.
+      // 1. First `cat hello.txt` prompts; only sandboxed runs may be remembered for the session.
       const res1 = (await domains.callTool(exec, 'att-1', 'call-1', 'run_shell', { command: 'cat hello.txt' })) as Data;
       assert.equal(res1.ok, true);
       assert.equal(String(res1.stdout).trim(), 'hello tidehand');
       assert.equal(approvalLog.length, 1);
-      assert.equal(approvalLog[0]!.sessionApprovalEligible, true);
 
-      // 2. Second `cat hello.txt` in same session reuses session pre-authorization (0 extra prompts).
-      const res2 = (await domains.callTool(exec, 'att-1', 'call-2', 'run_shell', { command: 'cat hello.txt' })) as Data;
-      assert.equal(res2.ok, true);
-      assert.equal(approvalLog.length, 1);
+      if (canUseMacosSandbox()) {
+        assert.equal(approvalLog[0]!.sessionApprovalEligible, true);
+
+        // 2. Second `cat hello.txt` in same session reuses session pre-authorization (0 extra prompts).
+        const res2 = (await domains.callTool(exec, 'att-1', 'call-2', 'run_shell', {
+          command: 'cat hello.txt',
+        })) as Data;
+        assert.equal(res2.ok, true);
+        assert.equal(approvalLog.length, 1);
+      } else {
+        // Without OS sandboxing, SHELL_UNSANDBOXED_REVIEW must never be session-rememberable.
+        assert.notEqual(approvalLog[0]!.sessionApprovalEligible, true);
+        assert.equal(approvalLog[0]!.reason, 'SHELL_UNSANDBOXED_REVIEW');
+        const res2 = (await domains.callTool(exec, 'att-1', 'call-2', 'run_shell', {
+          command: 'cat hello.txt',
+        })) as Data;
+        assert.equal(res2.ok, true);
+        assert.equal(approvalLog.length, 2);
+      }
 
       // 3. Dangerous command MUST prompt every single time and MUST NOT be session-rememberable.
+      const promptsBeforeDangerous = approvalLog.length;
       const res3 = (await domains.callTool(exec, 'att-1', 'call-3', 'run_shell', { command: 'echo $(true)' })) as Data;
       assert.equal(res3.ok, true);
-      assert.equal(approvalLog.length, 2);
-      assert.notEqual(approvalLog[1]!.sessionApprovalEligible, true);
-      assert.equal(approvalLog[1]!.destructive, true);
+      assert.equal(approvalLog.length, promptsBeforeDangerous + 1);
+      assert.notEqual(approvalLog[promptsBeforeDangerous]!.sessionApprovalEligible, true);
+      assert.equal(approvalLog[promptsBeforeDangerous]!.destructive, true);
 
       await domains.callTool(exec, 'att-1', 'call-4', 'run_shell', { command: 'echo $(true)' });
-      assert.equal(approvalLog.length, 3);
+      assert.equal(approvalLog.length, promptsBeforeDangerous + 2);
 
       // 4. Verify real macOS kernel Seatbelt enforcement on Darwin.
       if (canUseMacosSandbox()) {

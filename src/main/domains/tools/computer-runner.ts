@@ -51,25 +51,42 @@ export async function executeComputerUseTool(params: {
       },
     });
   }
-  const inspection = computer.inspectToolCall(name, input);
+  const inspection =
+    typeof computer.inspectToolCallAsync === 'function'
+      ? await computer.inspectToolCallAsync(name, input)
+      : computer.inspectToolCall(name, input);
   const cuaDecision = evaluateToolApprovalPolicy({
-    approvalTier: inspection.sensitive ? 'L3_destructive' : inspection.readOnly ? 'L1_policy' : 'L2_confirm',
+    approvalTier: inspection.sensitive
+      ? 'L3_destructive'
+      : inspection.frontmostUnverified
+        ? 'L2_confirm'
+        : inspection.readOnly
+          ? 'L1_policy'
+          : 'L2_confirm',
     ctx,
     destructive: inspection.sensitive,
-    policyAllowsAuto: inspection.readOnly,
+    policyAllowsAuto: inspection.readOnly && ctx.permissionPolicy !== 'ask',
     ...(inspection.sensitive ? { safetyFloorCategory: 'sensitive_desktop_app' as const } : {}),
   });
-  if (cuaDecision.requiresApproval) {
+  const requiresApproval = cuaDecision.requiresApproval || inspection.frontmostUnverified === true;
+  if (requiresApproval) {
+    const canRememberCuaApp =
+      !inspection.sensitive &&
+      !inspection.frontmostUnverified &&
+      typeof inspection.targetApp === 'string' &&
+      inspection.targetApp.trim().length > 0;
+    const cuaScopeKey = canRememberCuaApp ? `cua:app:${inspection.targetApp!.trim().toLowerCase()}` : undefined;
     await approve(execution, name, input, undefined, {
       sensitiveReason: inspection.reason,
       redactText: inspection.sensitive,
       destructive: inspection.sensitive,
       riskLevel: inspection.sensitive ? 'high' : 'medium',
+      ...(inspection.sensitive ? { safetyFloorCategory: 'sensitive_desktop_app' as const } : {}),
       destinationOverride: inspection.targetApp ? `cua-driver (${inspection.targetApp})` : 'cua-driver (macOS Desktop)',
-      sessionScopeKey: inspection.sensitive ? undefined : `cua:${(inspection.targetApp ?? 'desktop').toLowerCase()}`,
-      sessionScopeLabel: inspection.sensitive ? undefined : `Desktop control (${inspection.targetApp ?? 'macOS'})`,
+      sessionScopeKey: cuaScopeKey,
+      sessionScopeLabel: canRememberCuaApp ? `Desktop control (${inspection.targetApp})` : undefined,
     });
   }
   intent();
-  return computer.executeTool(name, input);
+  return computer.executeTool(name, input, { allowSensitiveOnce: inspection.sensitive });
 }

@@ -1,9 +1,11 @@
-import { isAbsolute, normalize, relative, resolve } from 'node:path';
+import { homedir } from 'node:os';
+import { basename, isAbsolute, normalize, relative, resolve } from 'node:path';
 import type { Data, ExecutorPermissionPolicy, PreparedRun, Run, ToolDefinition } from '../../shared/host';
 import { detectDesktopInputShellBypass } from '../capabilities/desktop-input-guard';
 import { isUnattendedFailClosedRun } from '../policy/run-origin';
 import { isSensitivePath, isWithinWorkspace, resolveRealOrParent, SENSITIVE_SHELL_RE } from '../policy/sensitive-paths';
 import { assessShellCommand } from '../policy/shell-guard';
+import { isSegmentSeparator, tokenizeShell } from '../policy/shell-guard/parser';
 import { isWorkspaceSkillConfigPath } from '../policy/skill-paths';
 import { listNativeCliAlignedKinds } from './harness-descriptors';
 import type { Kind } from './types';
@@ -114,9 +116,114 @@ export function extractPathsFromToolInput(input: Data, cwd: string): string[] {
   return [...new Set(found)];
 }
 
-function shellTouchesSensitiveTarget(command: string, dataRoot?: string): boolean {
+const TIDEHAND_DB_RE = /\btidehand\.db(?:-wal|-shm)?\b/i;
+
+function expandHomeToken(token: string, home: string): string {
+  if (token === '~' || token === '$HOME' || token === '$' + '{HOME}') return home;
+  if (token.startsWith('~/')) return resolve(home, token.slice(2));
+  return token.replace(/\$\{HOME\}|\$HOME(?=$|[\\/])/g, home);
+}
+
+/**
+ * Token-level check for whether a shell command references TideHand's internal
+ * `dataRoot` (including via concatenated quotes, `$HOME`, `cd` chains, or relative
+ * `..` traversal) outside the executor's own workspace.
+ */
+export function shellReferencesDataRoot(
+  command: string,
+  dataRoot: string | undefined,
+  cwd: string,
+  ownWorkspacePath?: string,
+): boolean {
+  if (!command.trim()) return false;
+  if (TIDEHAND_DB_RE.test(command)) return true;
+  if (!dataRoot) return false;
+
+  const realDataRoot = resolveRealOrParent(dataRoot);
+  const realOwnWorkspace = ownWorkspacePath ? resolveRealOrParent(ownWorkspacePath) : undefined;
+  const home = homedir();
+
+  const matchesDataRootOutsideOwn = (candidate: string): boolean => {
+    const resolved = resolveRealOrParent(candidate);
+    if (!isWithinWorkspace(resolved, realDataRoot)) return false;
+    if (realOwnWorkspace && isWithinWorkspace(resolved, realOwnWorkspace)) return false;
+    return true;
+  };
+
+  const { tokens } = tokenizeShell(command);
+  let trackedCwd = resolve(cwd);
+  let segmentWords: string[] = [];
+
+  const flushSegment = (): boolean => {
+    if (segmentWords.length === 0) return false;
+    const [cmdWord, ...rest] = segmentWords;
+    if (cmdWord === 'cd') {
+      const targetArg = rest.find((arg) => !arg.startsWith('-'));
+      const nextDir = !targetArg ? home : resolve(trackedCwd, expandHomeToken(targetArg, home));
+      trackedCwd = nextDir;
+      if (matchesDataRootOutsideOwn(trackedCwd)) return true;
+    }
+    for (const rawWord of segmentWords) {
+      if (!rawWord) continue;
+      if (TIDEHAND_DB_RE.test(rawWord)) return true;
+      const expanded = expandHomeToken(rawWord, home);
+      if (expanded.includes(dataRoot) || expanded.includes(realDataRoot)) {
+        if (
+          !realOwnWorkspace ||
+          (!expanded.includes(realOwnWorkspace) && !(ownWorkspacePath && expanded.includes(ownWorkspacePath)))
+        ) {
+          return true;
+        }
+      }
+      if (expanded.includes('/') || expanded.includes('\\') || expanded.startsWith('.') || isAbsolute(expanded)) {
+        const candidatePath = isAbsolute(expanded) ? expanded : resolve(trackedCwd, expanded);
+        if (matchesDataRootOutsideOwn(candidatePath)) return true;
+      }
+    }
+    segmentWords = [];
+    return false;
+  };
+
+  for (const tok of tokens) {
+    if (tok.kind === 'op') {
+      if (isSegmentSeparator(tok.value)) {
+        if (flushSegment()) return true;
+      }
+      continue;
+    }
+    segmentWords.push(tok.value);
+  }
+  if (flushSegment()) return true;
+
+  // Substring fallback for unparseable / obfuscated command lines.
+  const rawMatchesDataRoot = command.includes(dataRoot) || command.includes(realDataRoot);
+  if (rawMatchesDataRoot) {
+    const onlyOwnWorkspace =
+      Boolean(realOwnWorkspace) &&
+      (command.includes(realOwnWorkspace!) || (ownWorkspacePath ? command.includes(ownWorkspacePath) : false));
+    if (!onlyOwnWorkspace) return true;
+  }
+  const dataRootBase = basename(realDataRoot);
+  if (
+    dataRootBase &&
+    dataRootBase.length >= 4 &&
+    command.includes(dataRootBase) &&
+    /\b(?:vault|bots|schedules|attention_requests)\b/i.test(command) &&
+    (!realOwnWorkspace || !command.includes(realOwnWorkspace))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function shellTouchesSensitiveTarget(
+  command: string,
+  dataRoot: string | undefined,
+  cwd: string,
+  ownWorkspacePath?: string,
+): boolean {
   if (SENSITIVE_SHELL_RE.test(command)) return true;
-  if (dataRoot && command.includes(dataRoot)) return true;
+  if (shellReferencesDataRoot(command, dataRoot, cwd, ownWorkspacePath)) return true;
   return false;
 }
 
@@ -265,14 +372,30 @@ export function evaluateNativeToolDecision(params: {
   toolName: string;
   isWrite: boolean;
   isShell: boolean;
+  isUnknownTool?: boolean;
   input: Data;
   command?: string;
   dataRoot?: string;
 }): NativeToolDecision {
-  const { profile, toolName, isWrite, isShell, input, command, dataRoot } = params;
+  const { profile, toolName, isWrite, isShell, isUnknownTool, input, command, dataRoot } = params;
 
   if (profile.mode === 'host_controlled_strict' || !profile.allowNativeFileTools || !profile.workspacePath) {
     return { action: 'deny', reason: 'Native CLI tools are disabled in host_controlled_strict mode.' };
+  }
+
+  if (isUnknownTool) {
+    if (profile.planMode || profile.failClosedOnApproval) {
+      return {
+        action: 'deny',
+        reason: `UNKNOWN_NATIVE_TOOL_BLOCKED: unclassified built-in tool "${toolName}" is blocked in Plan Mode or unattended runs.`,
+      };
+    }
+    return {
+      action: 'ask',
+      riskLevel: 'high',
+      reason: 'UNKNOWN_NATIVE_TOOL_REVIEW',
+      argumentSummary: toolName,
+    };
   }
 
   if (profile.planMode && (isWrite || isShell)) {
@@ -309,10 +432,10 @@ export function evaluateNativeToolDecision(params: {
     }
     if (profile.denySensitivePaths) {
       if (trustedNativeOwner) {
-        if (dataRoot && cmd.includes(dataRoot)) {
+        if (shellReferencesDataRoot(cmd, dataRoot, cwd, cwd)) {
           return { action: 'deny', reason: 'SENSITIVE_PATH_BLOCKED: command references TideHand internal data root.' };
         }
-      } else if (shellTouchesSensitiveTarget(cmd, dataRoot)) {
+      } else if (shellTouchesSensitiveTarget(cmd, dataRoot, cwd, cwd)) {
         return { action: 'deny', reason: 'SENSITIVE_PATH_BLOCKED: command references a protected path or credential.' };
       }
     }

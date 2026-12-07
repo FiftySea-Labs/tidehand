@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { shouldRequireToolApproval } from '../tools/approval-middleware';
+import { evaluateToolApprovalPolicy, shouldRequireToolApproval } from '../tools/approval-middleware';
+import type { TrustedSafetyFloorCategory } from '../policy/trusted-policy';
 import {
   HostError,
   type Data,
@@ -498,7 +499,15 @@ export async function executeScheduleTool(
   approveAction: (
     toolName: string,
     previewPayload: Data,
-    options: { destinationOverride: string; sensitiveReason?: string; destructive?: boolean },
+    options: {
+      destinationOverride: string;
+      sensitiveReason?: string;
+      destructive?: boolean;
+      riskLevel?: 'low' | 'medium' | 'high';
+      approvalType?: string;
+      safetyFloorCategory?: TrustedSafetyFloorCategory;
+      nonBypassableOnTrustedUpgrade?: boolean;
+    },
   ) => Promise<void>,
   hooks?: ScheduleToolHooks,
   principalPolicy?: PrincipalAclPolicy,
@@ -1013,7 +1022,18 @@ export async function executeScheduleTool(
     const existing = getActiveRule(store, input.scheduleId);
     assertWritableRule(run, existing, name);
 
-    if (shouldRequireToolApproval({ approvalTier: 'L2_confirm', trustedAutoApprove })) {
+    const deleteDecision = evaluateToolApprovalPolicy({
+      approvalTier: SCHEDULE_DELETE_SPEC.approvalTier,
+      ctx: {
+        trustedAutoApprove,
+        directApplyAllowed: directApply,
+        nonOwnerRun: nonOwner,
+        isGroupChannel: isExternalGroupChannel(run),
+      },
+      destructive: true,
+      safetyFloorCategory: 'delete_schedule',
+    });
+    if (deleteDecision.requiresApproval) {
       await approveAction(
         name,
         {
@@ -1027,6 +1047,10 @@ export async function executeScheduleTool(
           destinationOverride: `Schedule (${existing.name})`,
           sensitiveReason: 'SCHEDULE_DELETE_CONFIRMATION',
           destructive: true,
+          riskLevel: 'high',
+          approvalType: 'schedule_lifecycle',
+          safetyFloorCategory: 'delete_schedule',
+          nonBypassableOnTrustedUpgrade: true,
         },
       );
     }

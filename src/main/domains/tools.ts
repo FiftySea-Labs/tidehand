@@ -215,8 +215,10 @@ export function createTools(
     store,
     runs,
     mcp,
+    dataRoot: extras?.dataRoot,
     listSessionApprovals: approvalService.listSessionApprovals,
     clearSessionApprovals: approvalService.clearSessionApprovals,
+    clearGroupSessionApprovals: approvalService.clearGroupSessionApprovals,
   });
 
   function decorate(run: Run, prepared: PreparedRun) {
@@ -479,9 +481,14 @@ export function createTools(
         intent,
         async (req) => {
           const usesVault = req.vaultEnv.length > 0;
+          const isUnsandboxed = !req.sandboxed;
           const isDangerous = req.assessment.risk === 'dangerous_blocked' || req.allowNetwork || usesVault;
-          const shellRiskLevel: 'low' | 'medium' | 'high' =
-            isDangerous || !req.sandboxed ? 'high' : req.assessment.risk === 'safe_readonly' ? 'low' : 'medium';
+          const isHighRiskShell = isDangerous || isUnsandboxed;
+          const shellRiskLevel: 'low' | 'medium' | 'high' = isHighRiskShell
+            ? 'high'
+            : req.assessment.risk === 'safe_readonly'
+              ? 'low'
+              : 'medium';
           await approve(
             execution,
             RUN_SHELL_SPEC.name,
@@ -499,6 +506,7 @@ export function createTools(
                 : `Workspace Shell (${req.cwd} · Unsandboxed)`,
               destructive: isDangerous,
               riskLevel: shellRiskLevel,
+              ...(req.assessment.catastrophic ? { safetyFloorCategory: 'catastrophic_shell' as const } : {}),
               sensitiveReason:
                 req.assessment.risk === 'dangerous_blocked'
                   ? 'SHELL_DANGEROUS_COMMAND_REVIEW'
@@ -509,8 +517,8 @@ export function createTools(
                       : !req.sandboxed
                         ? 'SHELL_UNSANDBOXED_REVIEW'
                         : 'TOOL_APPROVAL_REQUIRED',
-              sessionScopeKey: isDangerous ? undefined : req.assessment.prefixKey,
-              sessionScopeLabel: isDangerous ? undefined : req.assessment.prefixLabel,
+              sessionScopeKey: isHighRiskShell ? undefined : req.assessment.prefixKey,
+              sessionScopeLabel: isHighRiskShell ? undefined : req.assessment.prefixLabel,
               extraDetails: {
                 shellRisk: req.assessment.risk,
                 shellCatastrophic: req.assessment.catastrophic,

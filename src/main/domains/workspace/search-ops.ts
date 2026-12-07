@@ -19,6 +19,8 @@ import { parseToolArguments } from '../tool-registry';
 import { isSensitiveWorkspacePath } from '../turn-changes';
 import {
   getRunReadFilePaths,
+  getTrustedDefaultDirectoryPaths,
+  isProtectedExternalPath,
   pathExists,
   resolveAuthorizedReadRoots,
   resolveExecutorWorkspace,
@@ -26,6 +28,7 @@ import {
   resolveTrustedExternalReadTarget,
   type ReadGrantRow,
 } from './path-policy';
+import { isNonOwnerRun } from '../trusted-policy';
 import {
   IGNORED_DIRS,
   LIST_FILES_SPEC,
@@ -62,7 +65,11 @@ export async function executeListFiles(
   const runDirs = Array.isArray(execution.prepared.metadata?.runDirectoryPaths)
     ? (execution.prepared.metadata.runDirectoryPaths as string[])
     : [];
-  const allRoots = await resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs, execution.signal);
+  const allRoots = await resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs, execution.signal, {
+    dataRoot,
+    nonOwner: isNonOwnerRun(execution.run, principalPolicy),
+    trustedDefaultDirs: getTrustedDefaultDirectoryPaths(execution),
+  });
   const runReadFilePaths = getRunReadFilePaths(execution);
   if (allRoots.length === 0 && !input.directory) {
     return { roots: [], entries: [], truncated: false };
@@ -164,7 +171,14 @@ export async function executeListFiles(
         continue;
       }
       const rel = relative(root, real).replace(/\\/g, '/');
-      if (!rel || rel.startsWith('..') || isSensitiveWorkspacePath(rel)) continue;
+      if (
+        !rel ||
+        rel.startsWith('..') ||
+        isSensitiveWorkspacePath(rel) ||
+        (await isProtectedExternalPath(real, dataRoot, ws.workspacePath, runReadFilePaths, execution.signal))
+      ) {
+        continue;
+      }
       scanned++;
       if (scanned % 25 === 0) await yieldEventLoop();
       const displayPath = scanRoots.length > 1 ? `${rootLabel}/${rel}` : rel;
@@ -346,7 +360,11 @@ export async function executeSearchFiles(
   const runDirs = Array.isArray(execution.prepared.metadata?.runDirectoryPaths)
     ? (execution.prepared.metadata.runDirectoryPaths as string[])
     : [];
-  const allRoots = await resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs, execution.signal);
+  const allRoots = await resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs, execution.signal, {
+    dataRoot,
+    nonOwner: isNonOwnerRun(execution.run, principalPolicy),
+    trustedDefaultDirs: getTrustedDefaultDirectoryPaths(execution),
+  });
   const runReadFilePaths = getRunReadFilePaths(execution);
   if (allRoots.length === 0 && !input.path) {
     return { matches: [], truncated: false, engine: 'node' };
@@ -407,6 +425,14 @@ export async function executeSearchFiles(
         '--max-filesize',
         '1M',
         '--ignore-case',
+        '--glob',
+        '!.ssh/**',
+        '--glob',
+        '!.aws/**',
+        '--glob',
+        '!.gnupg/**',
+        '--glob',
+        '!.kube/**',
         '--max-count',
         String(Math.min(limit + 5, 60)),
         ...(input.regex === true ? [] : ['--fixed-strings']),
@@ -474,7 +500,14 @@ export async function executeSearchFiles(
         }
         if (!within(target.root, realHit)) continue;
         const rel = relative(target.root, realHit).replace(/\\/g, '/');
-        if (!rel || rel.startsWith('..') || isSensitiveWorkspacePath(rel)) continue;
+        if (
+          !rel ||
+          rel.startsWith('..') ||
+          isSensitiveWorkspacePath(rel) ||
+          (await isProtectedExternalPath(realHit, dataRoot, ws.workspacePath, runReadFilePaths, execution.signal))
+        ) {
+          continue;
+        }
         if (matches.length >= limit) {
           truncated = true;
           break;
@@ -510,7 +543,14 @@ export async function executeSearchFiles(
       return;
     }
     const rel = relative(root, realFile).replace(/\\/g, '/');
-    if (!rel || rel.startsWith('..') || isSensitiveWorkspacePath(rel)) return;
+    if (
+      !rel ||
+      rel.startsWith('..') ||
+      isSensitiveWorkspacePath(rel) ||
+      (await isProtectedExternalPath(realFile, dataRoot, ws.workspacePath, runReadFilePaths, execution.signal))
+    ) {
+      return;
+    }
     let info: Stats;
     try {
       info = await withFsTimeout(() => stat(realFile), {
@@ -635,6 +675,7 @@ export async function executeSearchFiles(
       }
       const rel = relative(root, real).replace(/\\/g, '/');
       if (rel && isGitignored(rel, dirent.isDirectory())) continue;
+      if (await isProtectedExternalPath(real, dataRoot, ws.workspacePath, runReadFilePaths, execution.signal)) continue;
       await walk(root, label, real, depth + 1, isGitignored);
     }
   };

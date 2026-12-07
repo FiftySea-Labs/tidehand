@@ -217,16 +217,13 @@ export function createVault(store: Store, secrets: DomainSecrets | undefined) {
       .map(toPublicEntry);
   }
 
-  async function resolveForExecution(params: {
+  function validateExecutionAccess(params: {
     name: string;
     purpose: VaultExecutionPurpose;
     executor?: VaultExecutorRef;
     hostname?: string;
     protocol?: string;
-  }): Promise<{ entry: VaultPublicEntry; value: string }> {
-    if (!secrets) {
-      throw new HostError('VAULT_SECRET_STORE_UNAVAILABLE', { name: params.name });
-    }
+  }): VaultEntryRecord {
     const row = findByName(params.name);
     if (!row) {
       throw new HostError('VAULT_ENTRY_NOT_FOUND', { name: params.name });
@@ -269,6 +266,38 @@ export function createVault(store: Store, secrets: DomainSecrets | undefined) {
         allowedHosts: row.allowedHosts ?? [],
       });
     }
+    return row;
+  }
+
+  /**
+   * Validates metadata, scope, executor ACL, and host pinning WITHOUT touching
+   * OS Keychain / secret storage so approval prompts never pre-decrypt plaintext.
+   */
+  function preflightForExecution(params: {
+    name: string;
+    purpose: VaultExecutionPurpose;
+    executor?: VaultExecutorRef;
+    hostname?: string;
+    protocol?: string;
+  }): VaultPublicEntry {
+    if (!secrets) {
+      throw new HostError('VAULT_SECRET_STORE_UNAVAILABLE', { name: params.name });
+    }
+    const row = validateExecutionAccess(params);
+    return toPublicEntry(row);
+  }
+
+  async function resolveForExecution(params: {
+    name: string;
+    purpose: VaultExecutionPurpose;
+    executor?: VaultExecutorRef;
+    hostname?: string;
+    protocol?: string;
+  }): Promise<{ entry: VaultPublicEntry; value: string }> {
+    if (!secrets) {
+      throw new HostError('VAULT_SECRET_STORE_UNAVAILABLE', { name: params.name });
+    }
+    const row = validateExecutionAccess(params);
     const value = await secrets.get(row.secretRef);
     if (value === undefined) {
       throw new HostError('VAULT_ENTRY_NOT_FOUND', { name: row.name });
@@ -394,6 +423,7 @@ export function createVault(store: Store, secrets: DomainSecrets | undefined) {
     resolveSecret,
     getEntryMeta,
     listAccessibleMeta,
+    preflightForExecution,
     resolveForExecution,
   };
 }

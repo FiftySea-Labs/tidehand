@@ -17,6 +17,7 @@ import {
 import { HostError, type Data, type ExecutorPermissionPolicy } from '../../../shared/host';
 import { id, object, optionalText, selection, text } from '../common';
 import { normalizePreRunGuard } from '../flow-guard';
+import { assertSafeDirectoryRootSync } from '../workspace/path-policy';
 import {
   ALLOWED_DEFINITION_KEYS,
   FIELD_TYPES,
@@ -111,18 +112,30 @@ export function normalizeNotifyPolicy(value: unknown): FlowNotifyPolicy {
   });
 }
 
-function parseDirectoryValue(field: string, value: unknown): string {
+export interface ParseValueContext {
+  dataRoot?: string;
+  ownWorkspacePath?: string;
+  allowExternalDirectory?: boolean;
+  isDefaultValue?: boolean;
+}
+
+function parseDirectoryValue(field: string, value: unknown, context?: ParseValueContext): string {
+  if (context?.allowExternalDirectory === false && !context.isDefaultValue) {
+    throw new HostError('FLOW_DIRECTORY_INPUT_FORBIDDEN', {
+      field,
+      reason: 'External or non-owner callers cannot supply or override host directory inputs.',
+    });
+  }
   if (typeof value !== 'string' || !value.trim() || value.length > 4096 || !isAbsolute(value.trim())) {
     throw new HostError('INVALID_FLOW_INPUT', { field });
   }
-  try {
-    const resolved = realpathSync(value.trim());
-    if (!statSync(resolved).isDirectory()) throw new HostError('INVALID_DIRECTORY', { field });
-    return resolved;
-  } catch (error) {
-    if (error instanceof HostError) throw error;
-    throw new HostError('INVALID_DIRECTORY', { field });
-  }
+  return assertSafeDirectoryRootSync(value.trim(), {
+    dataRoot: context?.dataRoot,
+    ownWorkspacePath: context?.ownWorkspacePath,
+    allowOwnWorkspace: true,
+    rejectRootAndHomeDirs: true,
+    field,
+  });
 }
 
 function parseAttachmentIds(field: string, value: unknown): string[] {
@@ -138,7 +151,59 @@ function parseAttachmentIds(field: string, value: unknown): string[] {
   return cleaned;
 }
 
-export function parseValue(field: FlowField, value: unknown) {
+export function prepareFlowInputFields(
+  flow: Pick<Flow, 'inputFields' | 'workspacePath'>,
+  input: Data,
+  options?: {
+    dataRoot?: string;
+    origin?: Data;
+    isNonOwner?: boolean;
+  },
+): Data {
+  const names = new Set(flow.inputFields.map((field) => field.name));
+  if (flow.inputFields.length === 0) {
+    if ((JSON.stringify(input)?.length ?? Infinity) > 24_000) {
+      throw new HostError('INVALID_FLOW_INPUT', { reason: 'Flow input payload exceeds 24,000 characters' });
+    }
+    return input;
+  }
+  for (const key of Object.keys(input)) {
+    if (!names.has(key)) {
+      throw new HostError('INVALID_FLOW_INPUT', {
+        field: key,
+        reason: `Unknown input field "${key}"`,
+        allowedValues: [...names].slice(0, 16),
+      });
+    }
+  }
+  const origin = options?.origin;
+  const allowExternalDirectory =
+    options?.isNonOwner !== true &&
+    origin?.kind !== 'webhook' &&
+    !(origin?.kind === 'channel' && origin?.isOwner !== true);
+  const entries = flow.inputFields
+    .map((field) => {
+      const hasOverride =
+        Object.hasOwn(input, field.name) &&
+        input[field.name] !== undefined &&
+        input[field.name] !== null &&
+        input[field.name] !== '';
+      const value = hasOverride ? input[field.name] : field.defaultValue;
+      return [
+        field.name,
+        parseValue(field, value, {
+          dataRoot: options?.dataRoot,
+          ownWorkspacePath: flow.workspacePath,
+          allowExternalDirectory,
+          isDefaultValue: !hasOverride,
+        }),
+      ] as const;
+    })
+    .filter(([, value]) => value !== undefined);
+  return Object.fromEntries(entries);
+}
+
+export function parseValue(field: FlowField, value: unknown, context?: ParseValueContext) {
   if (value === undefined || value === null || value === '' || (Array.isArray(value) && value.length === 0)) {
     if (field.required) throw new HostError('FLOW_INPUT_REQUIRED', { field: field.name });
     return undefined;
@@ -168,12 +233,15 @@ export function parseValue(field: FlowField, value: unknown) {
     return field.multiple ? ids : ids[0];
   }
   if (field.type === 'directory') {
-    return parseDirectoryValue(field.name, value);
+    return parseDirectoryValue(field.name, value, context);
   }
   throw new HostError('INVALID_FLOW_INPUT', { field: field.name, reason: `Expected a valid ${field.type} value` });
 }
 
-export function readFields(source: unknown): FlowField[] {
+export function readFields(
+  source: unknown,
+  context?: Pick<ParseValueContext, 'dataRoot' | 'ownWorkspacePath'>,
+): FlowField[] {
   if (source === undefined) return [];
   if (!Array.isArray(source) || source.length > 40) {
     throw new HostError('INVALID_FIELD', {
@@ -221,13 +289,20 @@ export function readFields(source: unknown): FlowField[] {
         : {}),
     };
     if (value.defaultValue !== undefined && value.defaultValue !== '' && kind !== 'file' && kind !== 'image') {
-      field.defaultValue = parseValue({ ...field, required: false }, value.defaultValue);
+      field.defaultValue = parseValue({ ...field, required: false }, value.defaultValue, {
+        ...context,
+        isDefaultValue: true,
+      });
     }
     return field;
   });
 }
 
-export function readPresets(source: unknown, fields: FlowField[]): FlowInputPreset[] | undefined {
+export function readPresets(
+  source: unknown,
+  fields: FlowField[],
+  context?: Pick<ParseValueContext, 'dataRoot' | 'ownWorkspacePath'>,
+): FlowInputPreset[] | undefined {
   if (source === undefined) return undefined;
   if (!Array.isArray(source) || source.length > 20) {
     throw new HostError('INVALID_FIELD', { field: 'inputPresets', reason: 'Expected an array of up to 20 presets' });
@@ -243,7 +318,7 @@ export function readPresets(source: unknown, fields: FlowField[]): FlowInputPres
       const def = byName.get(k);
       if (!def || def.type === 'file' || def.type === 'image') continue;
       if (v === undefined || v === null || v === '') continue;
-      validated[k] = parseValue({ ...def, required: false }, v);
+      validated[k] = parseValue({ ...def, required: false }, v, { ...context, isDefaultValue: true });
     }
     return { id: presetId, name, values: validated };
   });
@@ -527,7 +602,7 @@ export function normalizeExecutionMode(value: unknown): FlowExecutionMode | unde
 
 export function validateFlowDefinition(
   rawDefinition: unknown,
-  options?: { strictKeys?: boolean; previous?: Flow; fallbackSource?: Data },
+  options?: { strictKeys?: boolean; previous?: Flow; fallbackSource?: Data; dataRoot?: string },
 ): ValidatedFlowDefinition {
   const source = object(rawDefinition, 'definition');
   if (options?.strictKeys) {
@@ -555,12 +630,13 @@ export function validateFlowDefinition(
   const steps = readSteps(source.steps, { allowConditionCycles, strictKinds: options?.strictKeys === true });
   const output = text(source.output, 'output', 4000);
   const completion = optionalText(source.completion, 'completion', 4000) ?? 'Produce the specified output';
-  const inputFields = readFields(source.inputFields);
   const workspacePath = Object.hasOwn(source, 'workspacePath')
     ? normalizeWorkspacePath(source.workspacePath)
     : fallback && Object.hasOwn(fallback, 'workspacePath')
       ? normalizeWorkspacePath(fallback.workspacePath)
       : previous?.workspacePath;
+  const fieldCtx = { dataRoot: options?.dataRoot, ownWorkspacePath: workspacePath };
+  const inputFields = readFields(source.inputFields, fieldCtx);
   const permissionPolicy = Object.hasOwn(source, 'permissionPolicy')
     ? normalizePermissionPolicy(source.permissionPolicy)
     : fallback && Object.hasOwn(fallback, 'permissionPolicy')
@@ -611,9 +687,9 @@ export function validateFlowDefinition(
       ? normalizePreRunGuard(fallback.preRunGuard)
       : previous?.preRunGuard;
   const inputPresets = Object.hasOwn(source, 'inputPresets')
-    ? readPresets(source.inputPresets, inputFields)
+    ? readPresets(source.inputPresets, inputFields, fieldCtx)
     : fallback && Object.hasOwn(fallback, 'inputPresets')
-      ? readPresets(fallback.inputPresets, inputFields)
+      ? readPresets(fallback.inputPresets, inputFields, fieldCtx)
       : previous?.inputPresets;
   const resolvedSelection = Object.hasOwn(source, 'selection')
     ? selection(source.selection)

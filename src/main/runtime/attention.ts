@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { extractAttentionPresentation } from '@tidehand/remote-protocol';
 import { HostError, type Data, type Handlers, type Item, type Run, type Store } from '../../shared/host';
+import { HIGH_RISK_SENSITIVE_REASONS } from '../policy/trusted-policy';
 import { buildAttentionPresentation, truncateUtf8Safe } from './attention-presenter';
 import { queryAttentionRecords, queryPendingAttentionRecords } from '../storage/indexed-queries';
 
@@ -324,31 +325,14 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
         'model_handoff',
         'settings_action',
         'computer_use',
+        'bot_lifecycle',
+        'flow_lifecycle',
+        'schedule_lifecycle',
       ]);
       const NON_BYPASSABLE_REASONS = new Set([
-        'EXTERNAL_FILE_WRITE_REVIEW',
+        ...HIGH_RISK_SENSITIVE_REASONS,
         'BROWSER_HANDOFF_REQUEST',
-        'SKILL_EXTERNAL_LOCAL_INSTALL',
-        'SKILL_PACKAGE_CONTAINS_SCRIPTS',
-        'BOT_CREATE_HIGH_PRIVILEGE',
-        'FLOW_CREATE_HIGH_PRIVILEGE',
-        'BOT_PERMISSION_WIDEN_CONFIRMATION',
-        'SENSITIVE_DESKTOP_APP',
-        'SHELL_DANGEROUS_COMMAND_REVIEW',
-        'SHELL_UNSANDBOXED_REVIEW',
-        'SHELL_NETWORK_ACCESS_REVIEW',
-        'PASSWORD_FIELD',
-        'PAYMENT_FIELD',
-        'PAYMENT_ACTION',
-        'BROWSER_EVAL_PASSWORD_ACCESS',
-        'BROWSER_EVAL_PAYMENT_ACCESS',
-        'BROWSER_EVAL_PAYMENT_PAGE',
-        'DELETE_ACTION',
-        'OAUTH_AUTHORIZE_PAGE',
-        'LOCALHOST_ACCESS_REVIEW',
-        'PRIVATE_NETWORK_REVIEW',
-        'SCHEDULE_DELETE_CONFIRMATION',
-        'FLOW_DELETE_CONFIRMATION',
+        'BOT_UPDATE_CONFIRMATION',
         'GROUP_CHAT_MUTATION_APPROVAL',
       ]);
       let settled = 0;
@@ -368,8 +352,10 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
             ? run.request.origin.principalId.trim()
             : 'owner';
         if (isGroupChannel || isNativeGroupChat || isNonOwnerChannel || principalId !== 'owner') continue;
-        // Preserve all high-risk, destructive, catastrophic, external-write, handoff, and non-bypassable gates.
+        // Preserve all high-risk, destructive, catastrophic, safety-floor, external-write, handoff, and non-bypassable gates.
         const d = record.details ?? {};
+        if (typeof d.safetyFloorCategory === 'string' && d.safetyFloorCategory.length > 0) continue;
+        if (d.nonBypassableOnTrustedUpgrade === true) continue;
         if (d.riskLevel === 'high' || d.destructive === true || d.shellCatastrophic === true) continue;
         if (d.external === true) continue;
         if (d.approvalRoute === 'owner_dm_only' || d.ownerDmOnly === true || d.requesterOnly === true) continue;

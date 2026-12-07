@@ -29,6 +29,8 @@ import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { z } from 'zod';
 import { shouldRequireToolApproval } from '../tools/approval-middleware';
+import type { TrustedSafetyFloorCategory } from '../policy/trusted-policy';
+import { resolveBotUpdateApprovalPlan } from './bots/update-approval';
 import {
   HostError,
   type ControlActionKind,
@@ -73,26 +75,6 @@ import {
 const MAX_ROLE_CHARS = 40_000;
 const MAX_SOURCE_AVATAR_IMAGE_BYTES = 8 * 1024 * 1024;
 const AVATAR_RESIZE_DIMENSION = 256;
-
-const SHALLOW_SELF_PROFILE_FIELDS = new Set<string>([
-  'name',
-  'summary',
-  'avatar',
-  'avatarImagePath',
-  'avatarColor',
-  'starterPrompts',
-]);
-
-// Non-widening self-tuning fields that can direct-apply with one-click Undo under
-// `workspace_auto` and `trusted` (matching the former `app_settings_update(section="bot")` tier).
-const SELF_DIRECT_TUNING_FIELDS = new Set<string>([
-  ...SHALLOW_SELF_PROFILE_FIELDS,
-  'permissionPolicy',
-  'allowShell',
-  'autoCompactThreshold',
-  'memoryReviewEnabled',
-  'memoryReviewCadence',
-]);
 
 const memoryReviewCadenceSchema = z.enum(['daily', 'weekly', 'biweekly', 'monthly', 'off']);
 
@@ -635,6 +617,8 @@ export interface ExecuteBotLifecycleDeps {
       destructive?: boolean;
       riskLevel?: 'low' | 'medium' | 'high';
       approvalType?: string;
+      safetyFloorCategory?: TrustedSafetyFloorCategory;
+      nonBypassableOnTrustedUpgrade?: boolean;
     },
   ) => Promise<void>;
   bots: () => Bots;
@@ -843,6 +827,9 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
           destructive: highRisk,
           riskLevel: highRisk ? 'high' : 'medium',
           approvalType: 'bot_lifecycle',
+          ...(highRisk
+            ? { safetyFloorCategory: 'privilege_escalation' as const, nonBypassableOnTrustedUpgrade: true }
+            : {}),
         },
       );
     }
@@ -1039,23 +1026,20 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
       assertOwnerSettingsWrite(store, run, nonOwnerRun, 'bot_lifecycle');
     }
 
-    // D1 Tiered self-profile & one-way tuning policy:
-    // - Updating own shallow profile fields, tightening own permissions, or tuning compaction/memory review
-    //   applies directly with one-click Undo under `workspace_auto` and `trusted` (`ask` still confirms).
-    // - Updating `role`, `selection`, another BOT, workspace AGENTS.md, or widening permissions requires confirmation.
-    const isShallowSelfProfileUpdate =
-      existing.id === callerBotId && changedFields.every((field) => SHALLOW_SELF_PROFILE_FIELDS.has(field));
-    const isSelfDirectTuningUpdate =
-      existing.id === callerBotId && changedFields.every((field) => SELF_DIRECT_TUNING_FIELDS.has(field));
-    const isTrustedSelfModelSwitch =
-      existing.id === callerBotId &&
-      changedFields.every((field) => field === 'selection' || SELF_DIRECT_TUNING_FIELDS.has(field)) &&
-      !shouldRequireToolApproval({
+    const { canAutoApply, isShallowSelfProfileUpdate, safetyFloorCategory, sensitiveReason, riskLevel } =
+      resolveBotUpdateApprovalPlan({
+        run,
+        targetBotId: existing.id,
+        callerBotId,
+        changedFields,
+        hasRoleChange: parsed.role !== undefined,
+        hasAgentsMdChange: parsed.workspaceAgentsMd !== undefined,
+        permissionWidened,
         approvalTier: UPDATE_BOT_SPEC.approvalTier,
         trustedAutoApprove,
+        directApplyAllowed,
+        nonOwnerRun,
       });
-    const canAutoApply =
-      !permissionWidened && ((isSelfDirectTuningUpdate && directApplyAllowed) || isTrustedSelfModelSwitch);
 
     if (!canAutoApply) {
       await approve(
@@ -1085,10 +1069,11 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
         },
         {
           destinationOverride: `Update BOT · ${existing.name}`,
-          sensitiveReason: permissionWidened ? 'BOT_PERMISSION_WIDEN_CONFIRMATION' : 'BOT_UPDATE_CONFIRMATION',
+          sensitiveReason,
           destructive: permissionWidened,
-          riskLevel: permissionWidened ? 'high' : isSelfDirectTuningUpdate ? 'low' : 'medium',
+          riskLevel,
           approvalType: 'bot_lifecycle',
+          ...(safetyFloorCategory ? { safetyFloorCategory, nonBypassableOnTrustedUpgrade: true } : {}),
         },
       );
     }
@@ -1315,6 +1300,8 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
           destructive: true,
           riskLevel: 'high',
           approvalType: 'bot_lifecycle',
+          safetyFloorCategory: 'archive_bot',
+          nonBypassableOnTrustedUpgrade: true,
         },
       );
     }

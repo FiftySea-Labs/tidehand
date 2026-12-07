@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { HostError, type Data, type Execution, type Store } from '../../shared/host';
+import { redactInlineSecrets } from '../policy/redact';
 import type { PrincipalAclPolicy } from '../remote/acl';
 import { guardedFetch, readBodyLimited, type DnsLookupFn } from './net-guard';
 import {
@@ -298,9 +299,10 @@ export async function executeHttpRequest(deps: ExecuteHttpRequestDeps): Promise<
   const vaultHeaderNames: string[] = [];
   const vaultNames: string[] = [];
   const vaultHeaderBindings: Array<{ header: string; vaultName: string }> = [];
-  const resolvedSecrets: RedactableVaultSecret[] = [];
-  const injectedHeaderEntries: Array<{ header: string; value: string }> = [];
+  const pendingVaultHeaders: Array<{ headerKey: string; format: string; vaultName: string }> = [];
 
+  // Phase 1 (Pre-approval): validate header names, formats, and Vault metadata/ACL/host rules ONLY.
+  // Never decrypt OS Keychain plaintext before interactive approval succeeds.
   for (const vh of vaultHeaders) {
     const headerKey = vh.header.trim();
     if (!SAFE_HEADER_NAME_RE.test(headerKey)) {
@@ -330,28 +332,20 @@ export async function executeHttpRequest(deps: ExecuteHttpRequestDeps): Promise<
       });
     }
 
-    const resolved = await vault!.resolveForExecution({
+    const entry = vault!.preflightForExecution({
       name: vh.vaultName,
       purpose: 'http',
       executor: execution.run.request.executor,
       hostname: parsedUrl.hostname,
     });
-    const secretVal = resolved.value;
-    if (HEADER_CRLF_RE.test(secretVal)) {
-      throw new HostError('INVALID_FIELD', {
-        field: 'vaultHeaders',
-        reason: `Vault entry "${resolved.entry.name}" contains line breaks and cannot be injected into an HTTP header.`,
-      });
-    }
 
     usedHeaderNames.add(lower);
     vaultHeaderNames.push(headerKey);
-    vaultHeaderBindings.push({ header: headerKey, vaultName: resolved.entry.name });
-    if (!vaultNames.includes(resolved.entry.name)) {
-      vaultNames.push(resolved.entry.name);
+    vaultHeaderBindings.push({ header: headerKey, vaultName: entry.name });
+    if (!vaultNames.includes(entry.name)) {
+      vaultNames.push(entry.name);
     }
-    resolvedSecrets.push({ name: resolved.entry.name, value: secretVal });
-    injectedHeaderEntries.push({ header: headerKey, value: format.split('{value}').join(secretVal) });
+    pendingVaultHeaders.push({ headerKey, format, vaultName: entry.name });
   }
 
   const ws = resolveExecutorWorkspace(store, execution.run, principalPolicy, dataRoot);
@@ -359,13 +353,10 @@ export async function executeHttpRequest(deps: ExecuteHttpRequestDeps): Promise<
   const mustApprove = isGroupChannel ? true : (isMutating || usesVault) && !trustedOwnerBypass;
 
   if (mustApprove) {
-    const safeDisplayUrl = redactVaultSecrets(
-      `${parsedUrl.origin}${parsedUrl.pathname}${parsedUrl.search}`,
-      resolvedSecrets,
-    );
+    const safeDisplayUrl = redactInlineSecrets(`${parsedUrl.origin}${parsedUrl.pathname}${parsedUrl.search}`);
     const bodyPreview =
       bodyText !== undefined
-        ? redactVaultSecrets(bodyText.length > 4096 ? `${bodyText.slice(0, 4096)}…` : bodyText, resolvedSecrets)
+        ? redactInlineSecrets(bodyText.length > 4096 ? `${bodyText.slice(0, 4096)}…` : bodyText)
         : undefined;
     await approveRequest({
       method,
@@ -379,63 +370,86 @@ export async function executeHttpRequest(deps: ExecuteHttpRequestDeps): Promise<
     });
   }
 
-  for (const item of injectedHeaderEntries) {
-    mergedHeaders[item.header] = item.value;
-  }
-
-  intent();
-
-  const { response, finalUrl } = await guardedFetch(args.url, {
-    method,
-    headers: mergedHeaders,
-    ...(bodyText !== undefined ? { body: bodyText } : {}),
-    signal: execution.signal,
-    timeoutMs,
-    maxRedirects: 5,
-    requireHttps: usesVault,
-    extraSensitiveHeaders: vaultHeaderNames,
-    fetchImpl: deps.fetchImpl,
-    lookupImpl: deps.lookupImpl,
-  });
-
-  const contentType = response.headers.get('content-type') ?? '';
-  const { buffer, truncated: bodyBytesTruncated } = await readBodyLimited(response.body, MAX_RESPONSE_BODY_BYTES);
-  const rawText = buffer.toString('utf8');
-  const scrubbedText = redactVaultSecrets(rawText, resolvedSecrets);
-
-  const lowerMime = contentType.toLowerCase().split(';', 1)[0]?.trim() ?? '';
-  let parsedJson: unknown;
-  if (
-    scrubbedText.length > 0 &&
-    !bodyBytesTruncated &&
-    (lowerMime === 'application/json' || lowerMime.endsWith('+json'))
-  ) {
-    try {
-      parsedJson = JSON.parse(scrubbedText);
-    } catch {
-      parsedJson = undefined;
+  // Phase 2 (Post-approval): decrypt Vault secrets just-in-time and re-validate ACL/host pinning.
+  const resolvedSecrets: RedactableVaultSecret[] = [];
+  try {
+    for (const spec of pendingVaultHeaders) {
+      const resolved = await vault!.resolveForExecution({
+        name: spec.vaultName,
+        purpose: 'http',
+        executor: execution.run.request.executor,
+        hostname: parsedUrl.hostname,
+      });
+      const secretVal = resolved.value;
+      if (HEADER_CRLF_RE.test(secretVal)) {
+        throw new HostError('INVALID_FIELD', {
+          field: 'vaultHeaders',
+          reason: `Vault entry "${resolved.entry.name}" contains line breaks and cannot be injected into an HTTP header.`,
+        });
+      }
+      resolvedSecrets.push({ name: resolved.entry.name, value: secretVal });
+      mergedHeaders[spec.headerKey] = spec.format.split('{value}').join(secretVal);
     }
+
+    intent();
+
+    const { response, finalUrl } = await guardedFetch(args.url, {
+      method,
+      headers: mergedHeaders,
+      ...(bodyText !== undefined ? { body: bodyText } : {}),
+      signal: execution.signal,
+      timeoutMs,
+      maxRedirects: 5,
+      requireHttps: usesVault,
+      extraSensitiveHeaders: vaultHeaderNames,
+      fetchImpl: deps.fetchImpl,
+      lookupImpl: deps.lookupImpl,
+    });
+
+    const contentType = response.headers.get('content-type') ?? '';
+    const { buffer, truncated: bodyBytesTruncated } = await readBodyLimited(response.body, MAX_RESPONSE_BODY_BYTES);
+    const rawText = buffer.toString('utf8');
+    const scrubbedText = redactVaultSecrets(rawText, resolvedSecrets);
+
+    const lowerMime = contentType.toLowerCase().split(';', 1)[0]?.trim() ?? '';
+    let parsedJson: unknown;
+    if (
+      scrubbedText.length > 0 &&
+      !bodyBytesTruncated &&
+      (lowerMime === 'application/json' || lowerMime.endsWith('+json'))
+    ) {
+      try {
+        parsedJson = JSON.parse(scrubbedText);
+      } catch {
+        parsedJson = undefined;
+      }
+    }
+
+    const charTruncated = scrubbedText.length > maxChars;
+    const bodyOut = charTruncated ? scrubbedText.slice(0, maxChars) : scrubbedText;
+    const safeHeaders = collectSafeResponseHeaders(response.headers, resolvedSecrets);
+    const safeRequestUrl = redactVaultSecrets(args.url, resolvedSecrets);
+    const safeFinalUrl = redactVaultSecrets(finalUrl, resolvedSecrets);
+    const safeStatusText = redactVaultSecrets(response.statusText, resolvedSecrets);
+    const returnParsedJson = parsedJson !== undefined && !charTruncated;
+
+    return {
+      ok: response.ok,
+      status: response.status,
+      statusText: safeStatusText,
+      method,
+      url: safeRequestUrl,
+      finalUrl: safeFinalUrl,
+      contentType: lowerMime || 'text/plain',
+      headers: safeHeaders,
+      ...(returnParsedJson ? { json: parsedJson } : { body: bodyOut }),
+      truncated: bodyBytesTruncated || charTruncated,
+      ...(vaultNames.length > 0 ? { vaultInjected: vaultNames } : {}),
+    };
+  } finally {
+    for (const headerName of vaultHeaderNames) {
+      delete mergedHeaders[headerName];
+    }
+    resolvedSecrets.length = 0;
   }
-
-  const charTruncated = scrubbedText.length > maxChars;
-  const bodyOut = charTruncated ? scrubbedText.slice(0, maxChars) : scrubbedText;
-  const safeHeaders = collectSafeResponseHeaders(response.headers, resolvedSecrets);
-  const safeRequestUrl = redactVaultSecrets(args.url, resolvedSecrets);
-  const safeFinalUrl = redactVaultSecrets(finalUrl, resolvedSecrets);
-  const safeStatusText = redactVaultSecrets(response.statusText, resolvedSecrets);
-  const returnParsedJson = parsedJson !== undefined && !charTruncated;
-
-  return {
-    ok: response.ok,
-    status: response.status,
-    statusText: safeStatusText,
-    method,
-    url: safeRequestUrl,
-    finalUrl: safeFinalUrl,
-    contentType: lowerMime || 'text/plain',
-    headers: safeHeaders,
-    ...(returnParsedJson ? { json: parsedJson } : { body: bodyOut }),
-    truncated: bodyBytesTruncated || charTruncated,
-    ...(vaultNames.length > 0 ? { vaultInjected: vaultNames } : {}),
-  };
 }

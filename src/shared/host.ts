@@ -163,6 +163,11 @@ export type ApprovalRuleRecord = Item & {
   scopeLabel: string;
   toolName: string;
   createdAt: number;
+  expiresAt?: number;
+  lastUsedAt?: number;
+  workspacePath?: string;
+  policySnapshot?: ExecutorPermissionPolicy;
+  executorVersion?: number;
 };
 
 export type MemoryTier = 'essential' | 'searchable';

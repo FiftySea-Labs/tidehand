@@ -83,9 +83,11 @@ async function startMockMcpServer(initialTools: MockToolDef[]) {
 }
 
 function makeHarness(dir: string, execute: Models['execute']) {
-  const store = openWorkspace(dir);
+  const dataDir = join(dir, 'host-data');
+  mkdirSync(dataDir, { recursive: true });
+  const store = openWorkspace(dataDir);
   const runtime = createRuntime(store);
-  const domains = createDomains(store, runtime.runs, undefined, undefined, dir);
+  const domains = createDomains(store, runtime.runs, undefined, undefined, dataDir);
   let lastExecuteError: unknown;
   const models: Models = {
     handlers: {},
@@ -563,13 +565,17 @@ test('global security boundaries remain strictly enforced for folder grants, exe
         workspacePath: workDir,
         permissionPolicy: 'ask',
       });
-      // Policy downgrade from trusted -> ask must immediately require user approval on write_file.
-      await execution.callTool(attempt, 'c-write-after-downgrade', 'write_file', {
-        path: 'downgraded.txt',
-        content: 'needs approval',
-      });
+      // Policy downgrade from trusted -> ask mid-run immediately rejects with TOOL_POLICY_TIGHTENED.
+      await assert.rejects(
+        async () =>
+          await execution.callTool(attempt, 'c-write-after-downgrade', 'write_file', {
+            path: 'downgraded.txt',
+            content: 'needs approval',
+          }),
+        (err: unknown) => err instanceof HostError && err.code === 'TOOL_POLICY_TIGHTENED',
+      );
       execution.phase(attempt, 'terminal');
-      return { text: 'downgraded-approved' };
+      return { text: 'downgraded-blocked' };
     }
 
     if (mode === 'archive_bot' && botToDowngrade) {
@@ -580,7 +586,7 @@ test('global security boundaries remain strictly enforced for folder grants, exe
       });
       await assert.rejects(
         async () => await execution.callTool(attempt, 'c-after-archive', 'write_file', { path: 'b.txt', content: 'x' }),
-        (err: unknown) => err instanceof HostError && err.code === 'EXECUTOR_UNAVAILABLE',
+        (err: unknown) => err instanceof HostError && err.code === 'TOOL_POLICY_TIGHTENED',
       );
       execution.phase(attempt, 'terminal');
       return { text: 'archive-blocked' };
@@ -671,7 +677,7 @@ test('global security boundaries remain strictly enforced for folder grants, exe
       (err: unknown) => err instanceof HostError && err.code === 'TOOL_PERMISSION_REQUIRED',
     );
 
-    // 3. Mid-run permissionPolicy downgrade from trusted -> ask immediately enforces approval.
+    // 3. Mid-run permissionPolicy downgrade from trusted -> ask immediately fails closed with TOOL_POLICY_TIGHTENED.
     mode = 'downgrade_policy';
     sent = await harness.invoke<{ runId: string }>('conversations.send', {
       botId: bot.id,
@@ -679,9 +685,9 @@ test('global security boundaries remain strictly enforced for folder grants, exe
       text: 'check downgrade',
     });
     await harness.waitSucceeded(sent.runId);
-    assert.equal(approvalPrompts, 1, 'downgrading trusted -> ask mid-run must trigger approval');
+    assert.equal(approvalPrompts, 0, 'downgrading trusted -> ask mid-run must reject before prompting');
 
-    // 4. Mid-run executor archival immediately blocks tool execution with BOT_ARCHIVED.
+    // 4. Mid-run executor archival immediately blocks tool execution with TOOL_POLICY_TIGHTENED.
     mode = 'archive_bot';
     sent = await harness.invoke<{ runId: string }>('conversations.send', {
       botId: bot.id,

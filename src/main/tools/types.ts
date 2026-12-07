@@ -1,4 +1,5 @@
 import type { Data, Execution, ExecutorPermissionPolicy, ObjectRef, Run } from '../../shared/host';
+import type { TrustedSafetyFloorCategory } from '../policy/trusted-policy';
 import type { WorkspacePolicyInfo } from '../policy/workspace-scope';
 import type { PrincipalAclPolicy } from '../remote/acl';
 
@@ -11,6 +12,8 @@ export interface ToolApprovalOptions {
   approvalType?: string;
   destructive?: boolean;
   riskLevel?: 'low' | 'medium' | 'high';
+  safetyFloorCategory?: TrustedSafetyFloorCategory;
+  nonBypassableOnTrustedUpgrade?: boolean;
   sessionScopeKey?: string;
   sessionScopeLabel?: string;
   extraDetails?: Data;

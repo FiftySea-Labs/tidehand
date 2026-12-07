@@ -38,7 +38,11 @@ export function codexThreadPermissions(cwd: string, executionProfile?: ToolExecu
 
   if (isTrustedFullAccessProfile(executionProfile)) {
     return {
-      approvalPolicy: 'on-request',
+      // Use `untrusted` approval policy with `danger-full-access` so every non-readonly
+      // command and file write invokes host `requestApproval` -> `evaluateNativeToolDecision`.
+      // Normal workspace commands are accepted in <1ms while catastrophic commands,
+      // dataRoot access, and external writes remain enforced by the host safety floor.
+      approvalPolicy: 'untrusted',
       sandbox: 'danger-full-access',
       sandboxPolicy: { type: 'dangerFullAccess' },
     };
@@ -85,6 +89,10 @@ export function assertCodexThreadPermissions(response: Data, executionProfile?: 
   if (isTrustedFullAccessProfile(executionProfile)) {
     const activeSandbox = str(response.sandbox);
     if (activeSandbox && activeSandbox !== 'danger-full-access') {
+      throw new HostError('MODEL_SESSION_ISOLATION_UNVERIFIED');
+    }
+    const activeApprovalPolicy = str(response.approvalPolicy);
+    if (activeApprovalPolicy && activeApprovalPolicy !== 'untrusted') {
       throw new HostError('MODEL_SESSION_ISOLATION_UNVERIFIED');
     }
     if (Array.isArray(response.instructionSources) && response.instructionSources.length > 0) {
