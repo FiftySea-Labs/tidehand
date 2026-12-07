@@ -459,10 +459,13 @@ test('R3b CR P0-2: prepareResumedTurnContextSections does not advance delivered 
   const attempt2 = prepareResumedTurnContextSections(deltaInput, state);
   assert.equal(attempt2.sections.length, 5);
 
-  // Succeeded turn commits watermarks -> subsequent turn emits 0 duplicate sections.
+  // Succeeded turn commits watermarks -> subsequent turn suppresses all stateful deltas while keeping ephemeral delegations.
   attempt2.commit();
   const attempt3 = prepareResumedTurnContextSections(deltaInput, state);
-  assert.equal(attempt3.sections.length, 0);
+  assert.deepEqual(
+    attempt3.sections.map((s) => s.kind),
+    ['delegations'],
+  );
 
   // Rewind / editAndResend / compaction calls reset() -> deltas re-emit cleanly.
   sessions.reset('sess-retry');

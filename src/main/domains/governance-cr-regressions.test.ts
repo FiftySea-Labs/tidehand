@@ -164,19 +164,19 @@ test('CR P0-2: groupChats.sessions.* strips botCursors across host RPC, ACL filt
     ) as Array<Record<string, unknown>>;
     assert.equal('botCursors' in filteredList[0]!, false);
 
-    // Verify per-turn and cumulative byte caps in advanceGroupBotCursor.
+    // Verify per-turn (16 KiB) and cumulative (64 KiB) byte caps in advanceGroupBotCursor.
     let cursor = advanceGroupBotCursor(
       undefined,
-      { nextCursorSeq: 1, deliveredSeqs: [1], deliveredUserContent: 'x'.repeat(10_000) },
+      { nextCursorSeq: 1, deliveredSeqs: [1], deliveredUserContent: 'x'.repeat(17_000) },
       2,
     );
     assert.equal(
       cursor.deliveredTurns?.[0]?.renderedUserContent,
       undefined,
-      'oversized single turn >8KiB must not be stored',
+      'oversized single turn >16KiB must not be stored',
     );
 
-    for (let i = 0; i < 12; i++) {
+    for (let i = 0; i < 14; i++) {
       cursor = advanceGroupBotCursor(
         cursor,
         { nextCursorSeq: i + 3, deliveredSeqs: [i + 3], deliveredUserContent: 'y'.repeat(6_000) },
@@ -187,7 +187,7 @@ test('CR P0-2: groupChats.sessions.* strips botCursors across host RPC, ACL filt
       (sum, entry) => sum + (entry.renderedUserContent ? Buffer.byteLength(entry.renderedUserContent, 'utf8') : 0),
       0,
     );
-    assert.ok(totalStoredBytes <= 48_000, `cumulative renderedUserContent must be <= 48 KiB, got ${totalStoredBytes}`);
+    assert.ok(totalStoredBytes <= 64_000, `cumulative renderedUserContent must be <= 64 KiB, got ${totalStoredBytes}`);
   } finally {
     domains.close?.();
     store.close();

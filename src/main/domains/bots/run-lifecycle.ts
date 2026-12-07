@@ -1,11 +1,25 @@
 import { existsSync } from 'node:fs';
 import { renderMentionDisplayText } from '@tidehand/composer-kit';
 import type { ProactiveFeedbackUiBlock } from '@tidehand/remote-protocol';
-import type { Data, Item, PreparedRun, PromptMessage, PromptPart, Run, Store } from '../../../shared/host';
+import type {
+  Data,
+  Item,
+  PreparedRun,
+  PromptMessage,
+  PromptPart,
+  Run,
+  Store,
+  SystemSegments,
+  ToolDefinition,
+} from '../../../shared/host';
+import { STORE_TABLES } from '../../../shared/store-tables';
 import { evaluateRunCapabilities, type RunCapabilityProbes } from '../../capabilities/evaluate-run';
 import { assembleBotSystemContext, formatCapabilityTurnDelta } from '../../context/assemblers';
 import { toPromptMemories, type MemorySnapshot } from '../../context/memory-helpers';
 import { appendSystemBlocks, promptBlock, renderSystemSegments } from '../../context/segments';
+import { computeHarnessSessionKey } from '../../context/session-keys';
+import { HARNESS_DESCRIPTORS } from '../../models/harness-descriptors';
+import type { Kind } from '../../models/types';
 import {
   createTurnContextSessionStore,
   prependTurnContext,
@@ -107,7 +121,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     pendingTurnContextCommits.set(runId, commit);
   };
 
-  async function prepare(run: Run): Promise<PreparedRun> {
+  async function prepare(run: Run, options?: { referencedContextBlock?: string }): Promise<PreparedRun> {
     let bot = getActiveBot(run.request.executor.id);
     const session = getSession(bot.id, text(run.request.target.sessionId, 'sessionId', 200), true);
     autoCompactor.beginTurn(session.id);
@@ -122,6 +136,9 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         : JSON.stringify(input);
     if (typeof input.replyPreview === 'string' && input.replyPreview.trim()) {
       current = `Replying to earlier message: "${renderMentionDisplayText(input.replyPreview.trim())}"\n\n${current}`;
+    }
+    if (options?.referencedContextBlock) {
+      current = `${options.referencedContextBlock}\n\n${current}`;
     }
 
     const isSchedule = run.request.trigger === 'schedule' || run.request.trigger === 'schedule_trial';
@@ -204,7 +221,27 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       : [];
     const searchableCount = remembered.searchableCount ?? 0;
 
+    const canonicalHarnessKey = computeHarnessSessionKey(bot.id, session.id);
+    const ownedHarness =
+      sessionMode === 'resume_owned'
+        ? store.get<Item & { connectionId?: string; handle?: string; fingerprint?: string }>(
+            STORE_TABLES.harness_sessions,
+            canonicalHarnessKey,
+          )
+        : undefined;
+    const ownedKind = ownedHarness?.connectionId
+      ? store.get<Item & { kind?: Kind }>(STORE_TABLES.model_connections, ownedHarness.connectionId)?.kind
+      : undefined;
+    const preserveNativeWarmPrefix = Boolean(
+      compaction?.nativeInPlace === true &&
+        sessionMode === 'resume_owned' &&
+        ownedHarness?.handle &&
+        ownedKind &&
+        HARNESS_DESCRIPTORS[ownedKind]?.compactionOwnership === 'native_cli',
+    );
+
     const compactionKey = compaction?.id ?? 'root';
+    const snapshotAnchorKey = preserveNativeWarmPrefix ? (compaction?.inheritedSnapshotKey ?? 'root') : compactionKey;
     // Prefix-cache-friendly memory injection: freeze the segment's initial essential memories,
     // global user profile, and local date in `memory_session_snapshots` for `resume_owned` sessions
     // (strictly scoped by permission bits so non-owner shared-session turns never poison owner snapshots).
@@ -215,7 +252,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
             scopeKind: 'bot_chat',
             botId: bot.id,
             sessionId: session.id,
-            compactionKey,
+            compactionKey: snapshotAnchorKey,
             memoryEpoch: remembered.epoch,
             activeEssentials: essentialPool,
             searchableCount,
@@ -302,13 +339,18 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         : { fingerprint: 'follow_up' };
     const handoffNotes = messages.filter((message) => message.kind === 'handoff' && message.text.trim()).slice(-2);
     const watermark = session.syncWatermark;
-    const sameCompactionSegmentForDoc = Boolean(watermark && (watermark.compactionId ?? 'root') === compactionKey);
+    const watermarkAnchorKey = watermark?.snapshotAnchorKey ?? watermark?.compactionId ?? 'root';
+    const sameCompactionSegmentForDoc = Boolean(
+      watermark &&
+        ((watermark.compactionId ?? 'root') === compactionKey ||
+          (preserveNativeWarmPrefix && watermarkAnchorKey === snapshotAnchorKey)),
+    );
     const frozenWorkspaceDoc = resolveFrozenWorkspaceInstructions({
       store,
       scopeKind: 'bot_chat',
       botId: bot.id,
       sessionId: session.id,
-      compactionKey,
+      compactionKey: snapshotAnchorKey,
       workspacePath: bot.workspacePath,
       sessionMode,
       hasWatermark: sameCompactionSegmentForDoc,
@@ -368,7 +410,9 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       });
     }
     if (sessionMode === 'resume_owned' && watermark) {
-      const sameCompactionSegment = (watermark.compactionId ?? 'root') === compactionKey;
+      const sameCompactionSegment =
+        (watermark.compactionId ?? 'root') === compactionKey ||
+        (preserveNativeWarmPrefix && watermarkAnchorKey === snapshotAnchorKey);
       let memoryDeltaLines: readonly string[] | undefined;
       if (frozenResult && sameCompactionSegment) {
         const memDelta = computeMemoryTurnDelta({
@@ -476,13 +520,16 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
 
     const fixedTokens = estimateTokens(renderSystemSegments(systemSegments)) + estimateTokens(current);
     const selectedHistory = selectHistoryWithinBudget(prior, compaction, windowTokens, fixedTokens, maxMessages);
-    if (selectedHistory.summary) {
+    if (selectedHistory.summary && !preserveNativeWarmPrefix) {
       systemSegments = appendSystemBlocks(systemSegments, 'context', [
         promptBlock('bot:compaction_summary', 'compaction_summary', selectedHistory.summary),
       ]);
     }
 
+    let historyHasImages = false;
     const coalescedHistory: PromptMessage[] = [];
+    const coalescedHistoryIdGroups: string[][] = [];
+    const coalescedHistoryMaxSeqs: number[] = [];
     for (const message of selectedHistory.history) {
       const role = message.role as 'user' | 'assistant';
       const content = renderMentionDisplayText(message.text);
@@ -494,7 +541,10 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         if (imgIds.length > 0) {
           const resolvedHist = attachments.resolveForPrompt(bot.id, imgIds);
           const imgs = resolvedHist.parts.filter((part: PromptPart) => part.type === 'image');
-          if (imgs.length > 0) imageParts = imgs;
+          if (imgs.length > 0) {
+            imageParts = imgs;
+            historyHasImages = true;
+          }
         }
       }
       const prev = coalescedHistory[coalescedHistory.length - 1];
@@ -511,19 +561,28 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         } else if (imageParts?.length) {
           prev.parts = [{ type: 'text', text: prev.content }, ...imageParts];
         }
+        coalescedHistoryIdGroups[coalescedHistoryIdGroups.length - 1]!.push(message.id);
+        coalescedHistoryMaxSeqs[coalescedHistoryMaxSeqs.length - 1] = Math.max(
+          coalescedHistoryMaxSeqs[coalescedHistoryMaxSeqs.length - 1]!,
+          message.seq,
+        );
       } else {
         coalescedHistory.push({
           role,
           content,
           ...(imageParts?.length ? { parts: [{ type: 'text', text: content }, ...imageParts] } : {}),
         });
+        coalescedHistoryIdGroups.push([message.id]);
+        coalescedHistoryMaxSeqs.push(message.seq);
       }
     }
+    const hasImages = resolvedAttachments.hasImages || historyHasImages;
 
     const syncSnapshot: SessionSyncWatermark = {
       memoryEpoch: memoryAllowed ? remembered.epoch : watermark?.memoryEpoch,
       memoryDate: memoryAllowed ? localToday : watermark?.memoryDate,
       compactionId: compactionKey,
+      snapshotAnchorKey,
       rosterFingerprint: workspaceRoster.fingerprint,
       profileVersion: profileAllowed ? (userProfile?.version ?? 0) : watermark?.profileVersion,
       lastDelegationSeq: recentDelegations.at(-1)?.seq ?? watermark?.lastDelegationSeq ?? 0,
@@ -555,10 +614,16 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         historyEpoch: bot.historyEpoch,
         sessionHistoryEpoch: session.historyEpoch ?? 0,
         ...(historyScope !== 'none' ? { compactionId: compaction?.id ?? null } : {}),
+        ...(preserveNativeWarmPrefix && selectedHistory.summary
+          ? { fallbackCompactionSummary: selectedHistory.summary }
+          : {}),
         sessionId: session.id,
         handoffSystem,
         userMessageId: ownMessage?.id,
-        historyIds: selectedHistory.history.map((message) => message.id),
+        ...(ownMessage ? { userMessageSeq: ownMessage.seq } : {}),
+        historyIds: coalescedHistoryIdGroups.map((group) => group[group.length - 1]!),
+        historyIdGroups: coalescedHistoryIdGroups,
+        historyMaxSeqs: coalescedHistoryMaxSeqs,
         memoryIds: selectedMemoryIds,
         memoryEpoch: remembered.epoch,
         syncSnapshot,
@@ -585,7 +650,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         ...(run.request.trigger === 'bot_message' && activeSelection?.kind === 'direct'
           ? { explicitModelSwitch: true }
           : {}),
-        ...(resolvedAttachments.hasImages ? { hasImages: true } : {}),
+        ...(hasImages ? { hasImages: true } : {}),
         ...(runReadFilePaths.length ? { runReadFilePaths } : {}),
       },
     };
@@ -705,7 +770,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         });
       }
     }
-    writeMessage(session, 'assistant', run.text, {
+    const writtenAssistant = writeMessage(session, 'assistant', run.text, {
       id: assistantMessageId,
       runId: run.id,
       userMessageId: typeof messageId === 'string' ? messageId : undefined,
@@ -731,6 +796,67 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         }
         const bot = store.get<Bot>('bots', session.botId);
         if (bot && !bot.archived) {
+          const dispatchedWarm = prepared?.metadata?.__dispatchedWarmSnapshot as
+            | {
+                connectionId?: string;
+                modelId?: string;
+                promptCacheKey?: string;
+                systemSegments?: SystemSegments;
+                tools?: ToolDefinition[];
+                sentMessages?: Array<{ role: 'user' | 'assistant'; content: string; parts?: PromptPart[] }>;
+                capturedAt?: number;
+              }
+            | undefined;
+          if (
+            dispatchedWarm?.systemSegments &&
+            prepared?.metadata?.nonOwner !== true &&
+            freshSession.visibility !== 'shared'
+          ) {
+            const compactionId =
+              typeof prepared?.metadata?.compactionId === 'string' && prepared.metadata.compactionId
+                ? prepared.metadata.compactionId
+                : 'root';
+            const historyMaxSeqs = Array.isArray(prepared?.metadata?.historyMaxSeqs)
+              ? (prepared.metadata.historyMaxSeqs as unknown[]).filter(
+                  (v): v is number => typeof v === 'number' && Number.isFinite(v),
+                )
+              : undefined;
+            const userMessageSeq =
+              typeof prepared?.metadata?.userMessageSeq === 'number' ? prepared.metadata.userMessageSeq : undefined;
+            let wireMessages:
+              | Array<{ role: 'user' | 'assistant'; content: string; parts?: PromptPart[]; maxSeq?: number }>
+              | undefined;
+            if (
+              Array.isArray(dispatchedWarm.sentMessages) &&
+              historyMaxSeqs &&
+              userMessageSeq !== undefined &&
+              dispatchedWarm.sentMessages.length === historyMaxSeqs.length + 1
+            ) {
+              wireMessages = dispatchedWarm.sentMessages.map((msg, idx) => ({
+                role: msg.role,
+                content: msg.content,
+                ...(msg.parts?.length ? { parts: msg.parts } : {}),
+                maxSeq: idx < historyMaxSeqs.length ? historyMaxSeqs[idx]! : userMessageSeq,
+              }));
+              if (run.text) {
+                wireMessages.push({
+                  role: 'assistant',
+                  content: run.text,
+                  maxSeq: writtenAssistant.seq,
+                });
+              }
+            }
+            autoCompactor.recordWarmPrefixSnapshot(freshSession.id, {
+              compactionId,
+              ...(dispatchedWarm.connectionId ? { connectionId: dispatchedWarm.connectionId } : {}),
+              ...(dispatchedWarm.modelId ? { modelId: dispatchedWarm.modelId } : {}),
+              ...(dispatchedWarm.promptCacheKey ? { promptCacheKey: dispatchedWarm.promptCacheKey } : {}),
+              systemSegments: dispatchedWarm.systemSegments,
+              ...(dispatchedWarm.tools ? { tools: dispatchedWarm.tools } : {}),
+              ...(wireMessages ? { messages: wireMessages } : {}),
+              capturedAt: dispatchedWarm.capturedAt ?? Date.now(),
+            });
+          }
           const observedUsage = run.usage ?? (run.result?.usage as Data | undefined);
           autoCompactor.observeUsage(freshSession.id, observedUsage);
           autoCompactor.maybeAutoCompact(bot, freshSession, run);

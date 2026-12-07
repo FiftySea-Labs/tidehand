@@ -38,6 +38,7 @@ export interface PiProxyDispatchParams {
   content: Data;
   continuation: Data[];
   responsesContinuation: Data[];
+  anthropicContinuation?: Data[];
   exposedTools: PiProxyExposedTool[];
   incomingHeaders: Record<string, string | string[] | undefined>;
   upstreamSignal: AbortSignal;
@@ -50,6 +51,43 @@ export interface PiProxyDispatchResult {
   mediaBudget: InlineMediaBudget;
   providerError?: string;
   readBoundedErrorText: (res: Response) => Promise<string>;
+}
+
+function normalizeAnthropicInputSchema(schema: unknown): Data {
+  if (schema && typeof schema === 'object' && !Array.isArray(schema)) {
+    const rec = schema as Data;
+    return {
+      type: 'object',
+      properties: {},
+      ...rec,
+      ...(rec.type !== 'object' ? { type: 'object' } : {}),
+    };
+  }
+  return { type: 'object', properties: {} };
+}
+
+function toAnthropicContentBlocks(content: unknown): Data[] {
+  if (Array.isArray(content)) return content as Data[];
+  if (typeof content === 'string' && content.length > 0) return [{ type: 'text', text: content }];
+  return [];
+}
+
+function appendAnthropicContinuation(encodedTurns: Data[], anthropicContinuation: Data[]): Data[] {
+  if (anthropicContinuation.length === 0) return encodedTurns;
+  if (encodedTurns.length === 0) return anthropicContinuation;
+  const out = [...encodedTurns];
+  for (const msg of anthropicContinuation) {
+    const prev = out[out.length - 1];
+    if (prev && prev.role === msg.role) {
+      out[out.length - 1] = {
+        ...prev,
+        content: [...toAnthropicContentBlocks(prev.content), ...toAnthropicContentBlocks(msg.content)],
+      };
+    } else {
+      out.push(msg);
+    }
+  }
+  return out;
 }
 
 export function safeCancelBody(res: Response): void {
@@ -147,6 +185,7 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
     content,
     continuation,
     responsesContinuation,
+    anthropicContinuation = [],
     exposedTools,
     incomingHeaders,
     upstreamSignal,
@@ -251,20 +290,29 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
       };
       nextOutboundBody = JSON.stringify(nextPayload);
     } else if (protocol === 'anthropic-messages') {
+      const exposedAnthropicTools: Data[] = exposedTools.map((tool) => ({
+        name: tool.function.name,
+        description: tool.function.description,
+        input_schema: normalizeAnthropicInputSchema(tool.function.parameters),
+      }));
+      const allAnthropicTools = [...exposedAnthropicTools, ...(nativeSearchTool ? [nativeSearchTool] : [])];
+      const encodedTurns = await Promise.all(turns.map((item) => encodeAnthropicMessage(item, imageOpts)));
+      const mergedAnthropicMessages = appendAnthropicContinuation(encodedTurns, anthropicContinuation);
       nextAnthropicSystem = buildAnthropicSystemBlocks({ systemSegments: input.systemSegments, systemText });
       nextNativePayloadFallbackBase = {
         model: content.model,
-        messages: await Promise.all(turns.map((item) => encodeAnthropicMessage(item, imageOpts))),
+        messages: mergedAnthropicMessages,
         system: systemText || undefined,
         stream: content.stream === true,
         max_tokens: content.max_tokens,
         thinking: content.thinking,
         output_config: content.output_config,
+        ...(exposedAnthropicTools.length > 0 ? { tools: exposedAnthropicTools } : {}),
       };
       nextAnthropicBasePayload = {
         ...nextNativePayloadFallbackBase,
         system: nextAnthropicSystem?.blocks ?? (systemText || undefined),
-        ...(nativeSearchTool ? { tools: [nativeSearchTool] } : {}),
+        ...(allAnthropicTools.length > 0 ? { tools: allAnthropicTools } : {}),
       };
       const cached = applyAnthropicPromptCaching(nextAnthropicBasePayload, {
         enabled: !input.probe && routePolicy.allowPromptCache,

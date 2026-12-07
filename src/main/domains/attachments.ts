@@ -33,6 +33,7 @@ import {
   sanitizeAnnotationSummary,
   type ImageAnnotationSummary,
 } from '../../shared/image-annotation';
+import { STORE_TABLES } from '../../shared/store-tables';
 import { object, optionalText, text } from './common';
 import { parseImageDimensions } from './image-dimensions';
 
@@ -194,6 +195,23 @@ function resolveOwnerInput(input: Data): ObjectRef {
 function matchesOwner(meta: AttachmentMeta, owner: ObjectRef): boolean {
   if (meta.owner) return meta.owner.kind === owner.kind && meta.owner.id === owner.id;
   return owner.kind === 'bot' && meta.botId === owner.id;
+}
+
+export interface GroupAttachmentScope {
+  readonly groupChatId: string;
+  readonly groupSessionId: string;
+  readonly botId: string;
+}
+
+function matchesGroupScope(meta: AttachmentMeta, scope: GroupAttachmentScope): boolean {
+  if (meta.groupChatId === scope.groupChatId) {
+    return !meta.sessionId || meta.sessionId === scope.groupSessionId;
+  }
+  // Backward compatibility for unmigrated attachments uploaded before group binding existed.
+  if (!meta.groupChatId && !meta.sessionId && matchesOwner(meta, { kind: 'bot', id: scope.botId })) {
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -391,18 +409,63 @@ export function createAttachments(store: Store, root?: string, assertOwner?: (ow
     return results;
   }
 
-  function resolveForPrompt(
-    ownerOrBotId: ObjectRef | string,
-    attachmentIds: string[],
-  ): { parts: PromptPart[]; hasImages: boolean; textSummary: string } {
-    if (!attachmentIds.length) return { parts: [], hasImages: false, textSummary: '' };
-    const owner = normalizeOwner(ownerOrBotId);
+  function bindToGroupSession(params: {
+    groupChatId: string;
+    groupSessionId: string;
+    memberBotIds: readonly string[];
+    attachmentIds: readonly string[];
+    principalId?: string;
+    messageId?: string;
+  }): AttachmentMeta[] {
+    if (params.attachmentIds.length > MAX_ATTACHMENTS_PER_MESSAGE) {
+      throw new HostError('TOO_MANY_ATTACHMENTS', { max: MAX_ATTACHMENTS_PER_MESSAGE });
+    }
+    const memberSet = new Set(params.memberBotIds);
+    const seen = new Set<string>();
+    const results: AttachmentMeta[] = [];
+    for (const rawId of params.attachmentIds) {
+      const attachmentId = text(rawId, 'attachmentId', 200);
+      if (seen.has(attachmentId)) continue;
+      seen.add(attachmentId);
+      const meta = store.get<AttachmentMeta>(STORE_TABLES.attachments, attachmentId);
+      if (!meta) throw new HostError('ATTACHMENT_NOT_FOUND');
+      // Prevent cross-session and cross-group attachment hijacking.
+      if (meta.sessionId && meta.sessionId !== params.groupSessionId) {
+        throw new HostError('ATTACHMENT_NOT_FOUND');
+      }
+      if (meta.groupChatId && meta.groupChatId !== params.groupChatId) {
+        throw new HostError('ATTACHMENT_NOT_FOUND');
+      }
+      if (meta.groupChatId !== params.groupChatId) {
+        const belongsToMember = meta.owner
+          ? meta.owner.kind === 'bot' && memberSet.has(meta.owner.id)
+          : Boolean(meta.botId && memberSet.has(meta.botId));
+        if (!belongsToMember) throw new HostError('ATTACHMENT_NOT_FOUND');
+      }
+      if (params.principalId && params.principalId !== 'owner' && meta.uploadedByPrincipalId !== params.principalId) {
+        throw new HostError('ATTACHMENT_NOT_FOUND');
+      }
+      const next: AttachmentMeta = {
+        ...meta,
+        groupChatId: params.groupChatId,
+        sessionId: params.groupSessionId,
+        ...(params.messageId ? { messageId: params.messageId } : {}),
+        origin: meta.origin ?? 'upload',
+      };
+      results.push(store.put<AttachmentMeta>(STORE_TABLES.attachments, next));
+    }
+    return results;
+  }
+
+  function projectAttachmentsForPrompt(metas: readonly AttachmentMeta[]): {
+    parts: PromptPart[];
+    hasImages: boolean;
+    textSummary: string;
+  } {
     const parts: PromptPart[] = [];
     const lines: string[] = [];
     let hasImages = false;
-    for (const attachmentId of attachmentIds) {
-      const meta = store.get<AttachmentMeta>('attachments', attachmentId);
-      if (!meta || !matchesOwner(meta, owner)) continue;
+    for (const meta of metas) {
       const localPath =
         materializeReadablePath(meta) ?? blobPath(meta.id) ?? `memory://attachments/${meta.id}/${meta.name}`;
       const isZipFile = extname(meta.name).toLowerCase() === '.zip' || meta.mimeType === 'application/zip';
@@ -451,15 +514,64 @@ export function createAttachments(store: Store, root?: string, assertOwner?: (ow
     };
   }
 
+  function resolveForPrompt(
+    ownerOrBotId: ObjectRef | string,
+    attachmentIds: string[],
+  ): { parts: PromptPart[]; hasImages: boolean; textSummary: string } {
+    if (!attachmentIds.length) return { parts: [], hasImages: false, textSummary: '' };
+    const owner = normalizeOwner(ownerOrBotId);
+    const matched: AttachmentMeta[] = [];
+    for (const attachmentId of attachmentIds) {
+      const meta = store.get<AttachmentMeta>('attachments', attachmentId);
+      if (!meta || !matchesOwner(meta, owner)) continue;
+      matched.push(meta);
+    }
+    return projectAttachmentsForPrompt(matched);
+  }
+
+  function resolveForGroupPrompt(
+    scope: GroupAttachmentScope,
+    attachmentIds: readonly string[],
+  ): { parts: PromptPart[]; hasImages: boolean; textSummary: string } {
+    if (!attachmentIds.length) return { parts: [], hasImages: false, textSummary: '' };
+    const matched: AttachmentMeta[] = [];
+    for (const attachmentId of attachmentIds) {
+      const meta = store.get<AttachmentMeta>(STORE_TABLES.attachments, attachmentId);
+      if (!meta || !matchesGroupScope(meta, scope)) continue;
+      matched.push(meta);
+    }
+    return projectAttachmentsForPrompt(matched);
+  }
+
+  function purgeAttachmentRecord(meta: AttachmentMeta): void {
+    store.remove(STORE_TABLES.attachments, meta.id);
+    const dest = blobPath(meta.id);
+    if (dest) rmSync(dest, { force: true });
+    if (viewDir) rmSync(join(viewDir, meta.id), { recursive: true, force: true });
+    memoryBlobs.delete(meta.id);
+  }
+
   function removeSessionAttachments(botId: string, sessionId: string): void {
     const owner: ObjectRef = { kind: 'bot', id: botId };
-    for (const meta of store.list<AttachmentMeta>('attachments')) {
+    for (const meta of store.list<AttachmentMeta>(STORE_TABLES.attachments)) {
       if (!matchesOwner(meta, owner) || meta.sessionId !== sessionId) continue;
-      store.remove('attachments', meta.id);
-      const dest = blobPath(meta.id);
-      if (dest) rmSync(dest, { force: true });
-      if (viewDir) rmSync(join(viewDir, meta.id), { recursive: true, force: true });
-      memoryBlobs.delete(meta.id);
+      purgeAttachmentRecord(meta);
+    }
+  }
+
+  function removeGroupSessionAttachments(groupChatId: string, groupSessionId: string): void {
+    for (const meta of store.list<AttachmentMeta>(STORE_TABLES.attachments)) {
+      if (meta.groupChatId === groupChatId && meta.sessionId === groupSessionId) {
+        purgeAttachmentRecord(meta);
+      }
+    }
+  }
+
+  function removeGroupAttachments(groupChatId: string): void {
+    for (const meta of store.list<AttachmentMeta>(STORE_TABLES.attachments)) {
+      if (meta.groupChatId === groupChatId) {
+        purgeAttachmentRecord(meta);
+      }
     }
   }
 
@@ -505,9 +617,7 @@ export function createAttachments(store: Store, root?: string, assertOwner?: (ow
     return views;
   }
 
-  function resolveFilePaths(ownerOrBotId: ObjectRef | string, attachmentIds: readonly string[]): string[] {
-    if (!attachmentIds.length) return [];
-    const owner = normalizeOwner(ownerOrBotId);
+  function collectRealFilePaths(metas: readonly AttachmentMeta[]): string[] {
     const seen = new Set<string>();
     const paths: string[] = [];
     const pushReal = (candidate: string | undefined) => {
@@ -521,14 +631,36 @@ export function createAttachments(store: Store, root?: string, assertOwner?: (ow
         // Ignore missing/evicted blobs.
       }
     };
-    for (const attachmentId of attachmentIds) {
-      if (typeof attachmentId !== 'string' || !attachmentId.trim()) continue;
-      const meta = store.get<AttachmentMeta>('attachments', attachmentId);
-      if (!meta || !matchesOwner(meta, owner)) continue;
+    for (const meta of metas) {
       pushReal(materializeReadablePath(meta));
       pushReal(blobPath(meta.id));
     }
     return paths;
+  }
+
+  function resolveFilePaths(ownerOrBotId: ObjectRef | string, attachmentIds: readonly string[]): string[] {
+    if (!attachmentIds.length) return [];
+    const owner = normalizeOwner(ownerOrBotId);
+    const matched: AttachmentMeta[] = [];
+    for (const attachmentId of attachmentIds) {
+      if (typeof attachmentId !== 'string' || !attachmentId.trim()) continue;
+      const meta = store.get<AttachmentMeta>('attachments', attachmentId);
+      if (!meta || !matchesOwner(meta, owner)) continue;
+      matched.push(meta);
+    }
+    return collectRealFilePaths(matched);
+  }
+
+  function resolveGroupFilePaths(scope: GroupAttachmentScope, attachmentIds: readonly string[]): string[] {
+    if (!attachmentIds.length) return [];
+    const matched: AttachmentMeta[] = [];
+    for (const attachmentId of attachmentIds) {
+      if (typeof attachmentId !== 'string' || !attachmentId.trim()) continue;
+      const meta = store.get<AttachmentMeta>(STORE_TABLES.attachments, attachmentId);
+      if (!meta || !matchesGroupScope(meta, scope)) continue;
+      matched.push(meta);
+    }
+    return collectRealFilePaths(matched);
   }
 
   const handlers: Handlers = {
@@ -602,10 +734,15 @@ export function createAttachments(store: Store, root?: string, assertOwner?: (ow
     updateMetadata,
     blobExists,
     bindToSession,
+    bindToGroupSession,
     resolveForPrompt,
+    resolveForGroupPrompt,
     resolveFilePaths,
+    resolveGroupFilePaths,
     resolveSessionAttachmentViews,
     removeSessionAttachments,
+    removeGroupSessionAttachments,
+    removeGroupAttachments,
     readAttachmentFilePath,
     readBlob,
   };

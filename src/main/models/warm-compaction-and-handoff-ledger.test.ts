@@ -332,3 +332,126 @@ test('S2.4d: pre-expiry auto-compaction isolates shared sessions from owner m1p1
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('T4-CACHE-01: 80% regular auto-compaction without preExpiry reuses byte-identical wire warmPrefix sliced at keepRecent=2', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'th-t4-cache-01-'));
+  const store = openWorkspace(join(dir, 'state.sqlite'));
+  try {
+    const bot: Bot = {
+      id: 'bot-warm-80',
+      name: 'Warm Cache Bot',
+      role: 'Engineer',
+      version: 1,
+      historyEpoch: 1,
+      selection: { kind: 'direct', connectionId: 'conn-pi', modelId: 'claude-sonnet-4-5' },
+      archived: false,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    const session: Session = {
+      id: 'sess-warm-80',
+      version: 1,
+      botId: bot.id,
+      title: 'Warm Auto',
+      visibility: 'private',
+      purpose: 'chat',
+      nextSeq: 7,
+      completedSeq: 6,
+      archived: false,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    store.put('bots', bot);
+    store.put('bot_sessions', session);
+    store.put('model_connections', { id: 'conn-pi', kind: 'pi', name: 'Pi', enabled: true, version: 1 });
+    store.put('harness_sessions', {
+      id: `bot:${bot.id}:${session.id}`,
+      connectionId: 'conn-pi',
+      modelId: 'claude-sonnet-4-5',
+      handle: 'h-warm',
+    });
+
+    const dbMessages: Message[] = [
+      { id: 'm1', botId: bot.id, sessionId: session.id, seq: 1, role: 'user', text: 'Turn 1 raw', createdAt: 1 },
+      { id: 'm2', botId: bot.id, sessionId: session.id, seq: 2, role: 'assistant', text: 'Reply 1', createdAt: 2 },
+      { id: 'm3', botId: bot.id, sessionId: session.id, seq: 3, role: 'user', text: 'Turn 2 raw', createdAt: 3 },
+      { id: 'm4', botId: bot.id, sessionId: session.id, seq: 4, role: 'assistant', text: 'Reply 2', createdAt: 4 },
+      { id: 'm5', botId: bot.id, sessionId: session.id, seq: 5, role: 'user', text: 'Turn 3 raw', createdAt: 5 },
+      { id: 'm6', botId: bot.id, sessionId: session.id, seq: 6, role: 'assistant', text: 'Reply 3', createdAt: 6 },
+    ];
+    const wireSystem = createSystemSegments({
+      stable: [promptBlock('bot:id', 'identity', 'You are Warm Cache Bot.')],
+      context: [promptBlock('bot:ws', 'workspace', 'Workspace: /repo')],
+      volatile: [],
+    });
+    const wireTools = [
+      { name: 'read_file', description: 'Read file', inputSchema: { type: 'object', properties: {} } },
+    ];
+    const wireMessages = [
+      { role: 'user' as const, content: '<referenced-context>file A</referenced-context>\n\nTurn 1 raw', maxSeq: 1 },
+      { role: 'assistant' as const, content: 'Reply 1', maxSeq: 2 },
+      { role: 'user' as const, content: '<turn-context>\nMemory updated\n</turn-context>\n\nTurn 2 raw', maxSeq: 3 },
+      { role: 'assistant' as const, content: 'Reply 2', maxSeq: 4 },
+      { role: 'user' as const, content: 'Turn 3 raw', maxSeq: 5 },
+      { role: 'assistant' as const, content: 'Reply 3', maxSeq: 6 },
+    ];
+
+    const seenPrepared: PreparedRun[] = [];
+    const fakeModels: Models = {
+      handlers: {},
+      execute: async (execution: Execution) => {
+        seenPrepared.push(execution.prepared);
+        return { text: 'Warm 80% summary preserving all prior decisions, files, and open tasks cleanly.' };
+      },
+    };
+
+    const compactor = createBotAutoCompactor({
+      store,
+      memory: () => ({ items: [], essentialItems: [], epoch: 1, searchableCount: 0 }),
+      sessionMessages: () => dbMessages,
+      latestSessionReportedTokens: () => 110_000,
+      writeMessage: (sess, role, body) => ({
+        id: `sys-${sess.id}`,
+        botId: bot.id,
+        sessionId: sess.id,
+        seq: 99,
+        role,
+        text: body,
+        createdAt: 99,
+      }),
+      getCompactionSummarizer: () => createHostCompactionSummarizer(fakeModels),
+    });
+
+    compactor.recordWarmPrefixSnapshot(session.id, {
+      compactionId: 'root',
+      connectionId: 'conn-pi',
+      modelId: 'claude-sonnet-4-5',
+      promptCacheKey: 'th_warm_80_key',
+      systemSegments: wireSystem,
+      tools: wireTools,
+      messages: wireMessages,
+    });
+
+    // Regular 80% auto-compaction (preExpiry is undefined) MUST still reuse warmPrefix!
+    await compactor.runAutoCompactAsync(bot.id, session.id);
+
+    assert.equal(seenPrepared.length, 1);
+    const sent = seenPrepared[0]!;
+    assert.equal(sent.metadata?.warmCacheReuse, true);
+    assert.equal(sent.metadata?.promptCacheKeyOverride, 'th_warm_80_key');
+    assert.deepEqual(sent.tools, wireTools);
+    assert.equal(sent.systemSegments, wireSystem);
+    // Non-system messages should contain exact wire messages [0..3] (keepRecent=2 stops at seq 4) + trailing instruction.
+    const nonSystem = sent.messages.filter((m) => m.role !== 'system');
+    assert.equal(nonSystem.length, 5);
+    assert.equal(nonSystem[0]!.content, wireMessages[0]!.content);
+    assert.equal(nonSystem[1]!.content, wireMessages[1]!.content);
+    assert.equal(nonSystem[2]!.content, wireMessages[2]!.content);
+    assert.equal(nonSystem[3]!.content, wireMessages[3]!.content);
+    assert.match(nonSystem[4]!.content, /System Compaction Request/u);
+    compactor.dispose();
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

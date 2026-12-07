@@ -17,6 +17,11 @@ import { isUnattendedFailClosedRun } from '../policy/run-origin';
 import { refreshRoutingQuota } from './account-quota';
 import { createCacheCompatPort, readPromptCachePreferences } from './cache-compat';
 import type { ChatGptSiwcService } from './chatgpt-siwc';
+import {
+  applyFallbackCompactionSummary,
+  buildEmergencyOverflowMessages,
+  estimatePromptPayloadTokens,
+} from './dispatch-overflow';
 import { buildHandoffWorkingStateLedger } from './handoff-ledger';
 import type { OAuthService } from './oauth';
 import { clearCandidateFailure, recordCandidateFailure, reserveRoutePick, reserve } from './strategy';
@@ -218,150 +223,8 @@ export function resolvePromptCacheKey(
   return undefined;
 }
 
-function stripMessageImagesToNotices(msg: PromptMessage): PromptMessage {
-  if (!msg.parts?.length) return msg;
-  const imageNotes: string[] = [];
-  for (const part of msg.parts) {
-    if (part.type === 'image') {
-      imageNotes.push(`[Image omitted during context overflow recovery (${part.name}): ${JSON.stringify(part.path)}]`);
-    }
-  }
-  if (!imageNotes.length) return msg;
-  return {
-    role: msg.role,
-    content: msg.content ? `${msg.content}\n\n${imageNotes.join('\n')}` : imageNotes.join('\n'),
-  };
-}
+export { buildEmergencyOverflowMessages };
 
-function clipTextToTokenBudget(text: string, maxTokens: number): string {
-  const currentTokens = estimateTokens(text);
-  if (currentTokens <= maxTokens) return text;
-  if (maxTokens <= 64) {
-    const ratio = maxTokens / Math.max(1, currentTokens);
-    return text.slice(0, Math.max(32, Math.floor(text.length * ratio)));
-  }
-  // Scale char budget using this text's actual CJK-aware chars-per-token ratio so
-  // dense CJK transcripts never exceed the model's context window after emergency truncation.
-  const charsPerToken = Math.max(0.5, text.length / Math.max(1, currentTokens));
-  const maxChars = Math.max(200, Math.floor(maxTokens * charsPerToken));
-  if (text.length <= maxChars) return text;
-  const head = Math.floor(maxChars * 0.6);
-  const tail = Math.max(0, maxChars - head - 72);
-  let clipped = `${text.slice(0, head)}\n...[truncated ${text.length - head - tail} chars due to context overflow]...\n${tail > 0 ? text.slice(-tail) : ''}`;
-  if (estimateTokens(clipped) > maxTokens) {
-    const tightenRatio = (maxTokens * 0.92) / Math.max(1, estimateTokens(clipped));
-    const tightChars = Math.max(160, Math.floor(maxChars * tightenRatio));
-    const tHead = Math.floor(tightChars * 0.6);
-    const tTail = Math.max(0, tightChars - tHead - 72);
-    clipped = `${text.slice(0, tHead)}\n...[truncated ${text.length - tHead - tTail} chars due to context overflow]...\n${tTail > 0 ? text.slice(-tTail) : ''}`;
-  }
-  return clipped;
-}
-
-function estimatePromptPayloadTokens(messages: readonly PromptMessage[]): number {
-  let total = 0;
-  for (const msg of messages) {
-    total += estimateTokens(msg.content);
-    if (msg.parts?.length) {
-      for (const part of msg.parts) {
-        if (part.type === 'image') total += 4_000;
-      }
-    }
-  }
-  return total;
-}
-
-/**
- * Builds a bounded emergency message set when an upstream model rejects a request with
- * context-length overflow (strictly before any output or tool side effects):
- * - Level 1: Deterministically condenses older turns into a concise digest appended to the
- *   system prompt while keeping the latest turn intact.
- * - Level 2: Falls back to minimal handoff messages with inline images stripped and head+tail
- *   clipping bounded to 50% of the model context window (CJK-aware token estimation).
- * Returns `undefined` when the prompt is already minimal and cannot be reduced meaningfully.
- */
-export function buildEmergencyOverflowMessages(params: {
-  currentMessages: readonly PromptMessage[];
-  contextWindow?: number;
-  handoffMessages: () => PromptMessage[];
-}): { messages: PromptMessage[]; level: 1 | 2 } | undefined {
-  const originalTokens = estimatePromptPayloadTokens(params.currentMessages);
-  if (originalTokens <= 600) return undefined;
-  const windowTokens =
-    typeof params.contextWindow === 'number' && Number.isFinite(params.contextWindow) && params.contextWindow > 0
-      ? params.contextWindow
-      : 128_000;
-  const maxWindowTokens = Math.max(1_000, Math.min(60_000, Math.floor(windowTokens * 0.5)));
-  const targetTokens = Math.min(maxWindowTokens, Math.max(500, Math.floor(originalTokens * 0.55)));
-
-  const systemMsgs = params.currentMessages.filter((msg) => msg.role === 'system');
-  const turnMsgs = params.currentMessages.filter((msg) => msg.role !== 'system');
-
-  // Level 1: Multi-turn history exists -> condense older turns into a compact system digest.
-  if (turnMsgs.length >= 2) {
-    const older = turnMsgs.slice(0, -1);
-    const latestTurn = stripMessageImagesToNotices(turnMsgs[turnMsgs.length - 1]!);
-    const digestTokenBudget = Math.min(3_000, Math.max(250, Math.floor(targetTokens * 0.25)));
-    const perLineTokenCap = Math.min(120, Math.max(32, Math.floor(digestTokenBudget / Math.max(1, older.length))));
-    const lines: string[] = [];
-    let usedTokens = 0;
-    for (let i = older.length - 1; i >= 0; i -= 1) {
-      const m = older[i]!;
-      const cleaned = redactHandoffText(m.content).replace(/\s+/g, ' ').trim();
-      const snippet =
-        estimateTokens(cleaned) > perLineTokenCap ? `${clipTextToTokenBudget(cleaned, perLineTokenCap)}...` : cleaned;
-      const line = `- ${m.role}: ${snippet}`;
-      const lineTokens = estimateTokens(line);
-      if (usedTokens + lineTokens > digestTokenBudget && lines.length > 0) break;
-      lines.unshift(line);
-      usedTokens += lineTokens;
-    }
-    const digestBlock =
-      `[Emergency context summary — earlier turns were condensed after hitting the model context limit]\n` +
-      lines.join('\n');
-    const latestTokenBudget = Math.max(300, Math.floor(targetTokens * 0.45));
-    const boundedLatest: PromptMessage = {
-      role: latestTurn.role,
-      content: clipTextToTokenBudget(latestTurn.content, latestTokenBudget),
-    };
-    const baseSystem = systemMsgs.map((m) => m.content).join('\n\n');
-    const systemTokenBudget = Math.max(250, Math.floor(targetTokens * 0.3));
-    const boundedSystem = baseSystem ? clipTextToTokenBudget(baseSystem, systemTokenBudget) : '';
-    const mergedSystem = boundedSystem ? `${boundedSystem}\n\n${digestBlock}` : digestBlock;
-    const candidate: PromptMessage[] = [{ role: 'system', content: mergedSystem }, boundedLatest];
-    if (estimatePromptPayloadTokens(candidate) < originalTokens * 0.9) {
-      return { level: 1, messages: candidate };
-    }
-  }
-
-  // Level 2: Minimal handoff fallback with inline images stripped and deterministic truncation.
-  const handoff = params.handoffMessages().map(stripMessageImagesToNotices);
-  const handoffSystems = handoff.filter((m) => m.role === 'system');
-  const handoffTurns = handoff.filter((m) => m.role !== 'system');
-  const sysTokenCap = Math.max(200, Math.floor(targetTokens * 0.35));
-  const turnTokenCap = Math.max(300, Math.floor(targetTokens * 0.65));
-  const compactHandoff: PromptMessage[] = [
-    ...(handoffSystems.length
-      ? [
-          {
-            role: 'system' as const,
-            content: clipTextToTokenBudget(handoffSystems.map((m) => m.content).join('\n\n'), sysTokenCap),
-          },
-        ]
-      : []),
-    ...handoffTurns.map((m) => ({
-      role: m.role,
-      content: clipTextToTokenBudget(
-        m.content,
-        Math.max(200, Math.floor(turnTokenCap / Math.max(1, handoffTurns.length))),
-      ),
-    })),
-  ];
-  if (compactHandoff.length > 0 && estimatePromptPayloadTokens(compactHandoff) < originalTokens * 0.9) {
-    return { level: 2, messages: compactHandoff };
-  }
-  return undefined;
-}
 export async function dispatch(
   store: Store,
   secrets: Secrets,
@@ -485,12 +348,23 @@ export async function dispatch(
     return message?.sessionId === prepared.sessionRef && typeof message?.seq === 'number' ? message.seq : undefined;
   }
   function historySince(floor: number | undefined): PromptMessage[] {
-    const history = prepared.metadata?.historyIds;
-    if (floor === undefined || !Array.isArray(history)) return handoffMessages();
+    const rawGroups = prepared.metadata?.historyIdGroups;
+    const legacyHistory = prepared.metadata?.historyIds;
+    const groups: string[][] | undefined = Array.isArray(rawGroups)
+      ? (rawGroups as unknown[]).map((entry) =>
+          Array.isArray(entry) ? entry.filter((v): v is string => typeof v === 'string') : [],
+        )
+      : Array.isArray(legacyHistory)
+        ? (legacyHistory as unknown[]).map((entry) => (typeof entry === 'string' ? [entry] : []))
+        : undefined;
+    if (floor === undefined || !groups) return handoffMessages();
     const prior = prepared.messages.filter((item) => item.role !== 'system').slice(0, -1);
-    if (prior.length !== history.length) return handoffMessages();
+    if (prior.length !== groups.length) return handoffMessages();
     const current = handoffMessages();
-    const recent = prior.filter((_, index) => (sequenceOf(history[index]) ?? -1) >= floor);
+    const recent = prior.filter((_, index) => groups[index]!.some((id) => (sequenceOf(id) ?? -1) >= floor));
+    while (recent.length > 0 && recent[0]!.role !== 'user') {
+      recent.shift();
+    }
     return [
       ...current.filter((item) => item.role === 'system'),
       ...recent,
@@ -556,7 +430,9 @@ export async function dispatch(
   const retried = new Set<string>();
   let rotatedStaleSession = false;
   let forceFreshSession = false;
-  let overflowRecoveryAttempts = 0;
+  let lastOverflowRecoveryLevel: 0 | 1 | 2 = 0;
+  let overflowCandidateKey: string | undefined;
+  let overflowCandidateWindow: number | undefined;
   let emergencyOverrideMessages: PromptMessage[] | undefined;
   let lastErrorDetails: Data | undefined;
 
@@ -624,6 +500,14 @@ export async function dispatch(
     const candidate = next.candidates.find((item) => item.key === next.picked);
     if (!candidate?.connection || !candidate.model) break;
     const { connection, model } = candidate;
+    if (overflowCandidateKey && overflowCandidateKey !== candidate.key) {
+      if ((model.contextWindow ?? 0) > (overflowCandidateWindow ?? 0)) {
+        lastOverflowRecoveryLevel = 0;
+        emergencyOverrideMessages = undefined;
+      }
+      overflowCandidateKey = candidate.key;
+      overflowCandidateWindow = model.contextWindow;
+    }
     const allowWebSearch = execution.prepared.metadata?.allowWebSearch === true;
     const executionProfile = resolveExecutionProfile({
       run,
@@ -728,7 +612,8 @@ export async function dispatch(
     const previousIdentity = previous ? `${previous.connectionId}:${previous.identityEpoch}` : undefined;
     const switchedDestination = Boolean(previousIdentity && previousIdentity !== identity);
     const changedDestination = approved.has(identity) || switchedDestination;
-    const preserveBoundedHistory = switchedDestination && (explicitSwitch || sameProviderFallback);
+    const preserveBoundedHistory =
+      switchedDestination && (explicitSwitch || sameProviderFallback || routeTrustedFallback);
     const configuredFirst = snapshot.effective?.candidates.find((item) => item.enabled)?.connectionId;
     const restrictedInitial = allowFreshRoute && !!configuredFirst && candidate.connectionId !== configuredFirst;
     const restrictHistory =
@@ -752,14 +637,26 @@ export async function dispatch(
     const syncedSegments = emergencyOverrideMessages
       ? undefined
       : resolveRuntimeSystemSegments(prepared, messagesWithUiFallback);
+    const fallbackCompactionSummary =
+      !wantOwned &&
+      !emergencyOverrideMessages &&
+      typeof prepared.metadata?.fallbackCompactionSummary === 'string' &&
+      prepared.metadata.fallbackCompactionSummary.trim()
+        ? prepared.metadata.fallbackCompactionSummary.trim()
+        : undefined;
+    const withFallbackSummary = applyFallbackCompactionSummary({
+      fallbackSummary: fallbackCompactionSummary,
+      messages: messagesWithUiFallback,
+      systemSegments: syncedSegments,
+    });
     const deduped = emergencyOverrideMessages
-      ? { messages: messagesWithUiFallback, systemSegments: undefined }
+      ? { messages: withFallbackSummary.messages, systemSegments: undefined }
       : applyCliWorkspaceInstructionDedupe({
           runtimeKind: connection.kind,
           executionProfile,
           prepared,
-          messages: messagesWithUiFallback,
-          systemSegments: syncedSegments,
+          messages: withFallbackSummary.messages,
+          systemSegments: withFallbackSummary.systemSegments,
         });
     const messages = deduped.messages;
     const runtimeSystemSegments = deduped.systemSegments;
@@ -944,6 +841,34 @@ export async function dispatch(
       });
       if (!sent || !accepted) throw new HostError('MODEL_PROTOCOL_ERROR');
       execution.phase(attemptId, 'terminal', { accepted, output, effect });
+      if (
+        sessionId &&
+        run.request.executor.kind === 'bot' &&
+        run.request.trigger === 'bot_message' &&
+        prepared.metadata?.nonOwner !== true &&
+        !emergencyOverrideMessages &&
+        !changedDestination &&
+        runtimeSystemSegments
+      ) {
+        prepared.metadata = {
+          ...(prepared.metadata ?? {}),
+          __dispatchedWarmSnapshot: {
+            connectionId: connection.id,
+            modelId: model.modelId,
+            ...(promptCacheKey ? { promptCacheKey } : {}),
+            systemSegments: runtimeSystemSegments,
+            tools,
+            sentMessages: messages
+              .filter((msg) => msg.role === 'user' || msg.role === 'assistant')
+              .map((msg) => ({
+                role: msg.role as 'user' | 'assistant',
+                content: msg.content,
+                ...(msg.parts?.length ? { parts: msg.parts } : {}),
+              })),
+            capturedAt: Date.now(),
+          },
+        };
+      }
       if (sessionId && run.request.origin?.switchOnce !== true) {
         const decoratorStamps = Array.isArray(prepared.metadata?.contextFingerprintStamps)
           ? (prepared.metadata.contextFingerprintStamps as unknown[]).filter(
@@ -984,14 +909,19 @@ export async function dispatch(
         .filter(Boolean)
         .join(' ');
       const isContextOverflow = code === 'MODEL_CONTEXT_OVERFLOW' || isContextOverflowErrorMessage(rawErrorText);
-      if (isContextOverflow && overflowRecoveryAttempts === 0 && !output && !effect) {
+      if (isContextOverflow && lastOverflowRecoveryLevel < 2 && !output && !effect) {
+        const toolTokensEstimate = tools.length > 0 ? estimateTokens(JSON.stringify(tools)) : 0;
         const recovered = buildEmergencyOverflowMessages({
           currentMessages: messages,
           contextWindow: model.contextWindow,
+          toolTokensEstimate,
+          minLevel: lastOverflowRecoveryLevel === 0 ? 1 : 2,
           handoffMessages,
         });
         if (recovered) {
-          overflowRecoveryAttempts += 1;
+          lastOverflowRecoveryLevel = recovered.level;
+          overflowCandidateKey = candidate.key;
+          overflowCandidateWindow = model.contextWindow;
           emergencyOverrideMessages = recovered.messages;
           if (sessionId) {
             forceFreshSession = true;

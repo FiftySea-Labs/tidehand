@@ -14,7 +14,7 @@ import { OWNER_BUILTIN_TOOL_MODULES } from '../domains/tools/builtin-modules';
 import { DOMAIN_TOOL_MODULE_REGISTRY } from '../domains/tools/dispatch-domain-tools';
 import { createToolModuleRegistry } from '../domains/tools/module-registry';
 import { openWorkspace } from '../storage/sqlite';
-import { createTurnContextSessionStore } from './turn-context';
+import { createTurnContextSessionStore, TurnContextState } from './turn-context';
 
 test('TurnContextSessionStore persists delivered watermarks to SQLite across restarts and resets atomically', () => {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-turn-ctx-persist-'));
@@ -112,15 +112,17 @@ test('TurnContextSessionStore skips redundant SQLite writes, keeps delegations e
     assert.equal(putCalls, 1);
 
     // Repeating identical memoryDeltaLines + identical delegationLines:
-    // both are suppressed in-memory and 0 new SQLite writes happen!
+    // memory_delta is suppressed in-memory while ephemeral delegations are delivered again
+    // without triggering any redundant SQLite writes.
     const t2 = sessions.prepare('s1', {
       sameCompactionSegment: true,
       memoryDeltaLines: ['Fact A'],
       delegationLines: ['Subtask done: report.md'],
     });
-    assert.equal(t2.sections.length, 0);
+    assert.equal(t2.sections.length, 1);
+    assert.equal(t2.sections[0]?.kind, 'delegations');
     t2.commit();
-    assert.equal(putCalls, 1, 'no-op turn must perform zero redundant SQLite writes');
+    assert.equal(putCalls, 1, 'ephemeral delegation re-delivery must perform zero redundant SQLite writes');
 
     // Verify delegations were never persisted into SQLite delivered snapshot, so after restart
     // a new delegation notification is never suppressed while memory_delta remains suppressed.
@@ -316,4 +318,40 @@ test('ToolModuleRegistry rejects overlapping handles() ownership across modules'
       isEnabled: () => true,
     });
   }, /conflicts with handles\(\) matcher/);
+});
+
+test('T4-CACHE-05: TurnContextState.preview and peek never deduplicate ephemeral delegations/schedule_digests/mobile_context', () => {
+  const state = new TurnContextState();
+
+  const p1 = state.preview([
+    ['memory_delta', ['User uses TypeScript']],
+    ['delegations', ['Inspector BOT: All checks passed']],
+    ['schedule_digests', ['Daily digest: 0 alerts']],
+    ['mobile_context', ['Device: iOS']],
+  ]);
+  assert.equal(p1.sections.length, 4);
+  p1.commit();
+
+  const p2 = state.preview([
+    ['memory_delta', ['User uses TypeScript']],
+    ['delegations', ['Inspector BOT: All checks passed']],
+    ['schedule_digests', ['Daily digest: 0 alerts']],
+    ['mobile_context', ['Device: iOS']],
+  ]);
+  assert.deepEqual(
+    p2.sections.map((s) => s.kind),
+    ['delegations', 'schedule_digests', 'mobile_context'],
+  );
+  p2.commit();
+  assert.deepEqual(Object.keys(state.snapshot()), ['memory_delta']);
+
+  state.set('delegations', ['Monitor BOT: OK']);
+  assert.equal(state.take().length, 1);
+  assert.equal(state.take().length, 0, 'ephemeral delegation must be cleared after commit until set again');
+  state.set('delegations', ['Monitor BOT: OK']);
+  const again = state.peek();
+  assert.equal(again.sections.length, 1);
+  assert.equal(again.sections[0]?.kind, 'delegations');
+  again.commit();
+  assert.equal(state.snapshot().delegations, undefined);
 });

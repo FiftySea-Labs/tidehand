@@ -1,5 +1,5 @@
 import { renderMentionDisplayText, type StructuredContextRef } from '@tidehand/composer-kit';
-import type { Data, Item, Store } from '../../shared/host';
+import type { Data, Item, PromptPart, Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import type { CapabilitySnapshot } from '../capabilities/registry';
 import { formatCapabilityTurnDelta } from '../context/assemblers';
@@ -16,6 +16,7 @@ import { isOwnerPolicy, type PrincipalAclPolicy } from '../remote/acl';
 import type { Memory, MemorySessionSnapshot } from './memory-model';
 import { computeMemoryTurnDelta, touchMemorySnapshotDelta } from './memory-prompt';
 import { formatGroupTranscriptJsonlRow } from './group-mentions';
+import type { Attachments, GroupAttachmentScope } from './attachments';
 import type { GroupMessage } from './group-chats';
 
 export interface GroupDeliveredTurn {
@@ -37,8 +38,8 @@ export interface GroupBotCursor {
 }
 
 const MAX_DELIVERED_TURNS_HISTORY = 60;
-const MAX_DELIVERED_TURN_CONTENT_BYTES = 8_192;
-const MAX_TOTAL_DELIVERED_CONTENT_BYTES = 48_000;
+const MAX_DELIVERED_TURN_CONTENT_BYTES = 16_384;
+const MAX_TOTAL_DELIVERED_CONTENT_BYTES = 64_000;
 
 export type PublicGroupSession<T extends { botCursors?: unknown }> = {
   [K in keyof T as K extends 'botCursors' ? never : K]: T[K];
@@ -511,9 +512,13 @@ export function composeGroupTurnUserMessage(params: {
   siblingNames: readonly string[];
   rawInstruction: string;
   replyPreview?: string;
+  referencedContextBlock?: string;
   turnContextSections: readonly TurnContextSection[];
 }): string {
   const userSections: string[] = [];
+  if (params.referencedContextBlock?.trim()) {
+    userSections.push(params.referencedContextBlock.trim());
+  }
   if (params.transcriptLines.length > 0) {
     const label =
       params.lastDeliveredSeq > 0
@@ -532,4 +537,53 @@ export function composeGroupTurnUserMessage(params: {
   }
   userSections.push(`Latest request to respond to:\n${cleanInstruction}`);
   return prependTurnContext(userSections.join('\n\n'), renderTurnContextBlock(params.turnContextSections));
+}
+
+export function resolveGroupTurnAttachments(
+  attachments: Attachments | undefined,
+  scope: GroupAttachmentScope,
+  inputRefs: readonly string[] | undefined,
+  triggerMessage: GroupMessage | undefined,
+): { resolved: { parts: PromptPart[]; hasImages: boolean; textSummary: string }; runReadFilePaths: string[] } {
+  const ids = inputRefs?.length ? inputRefs : (triggerMessage?.attachments?.map((a) => a.id) ?? []);
+  if (!attachments || ids.length === 0) {
+    return { resolved: { parts: [], hasImages: false, textSummary: '' }, runReadFilePaths: [] };
+  }
+  return {
+    resolved: attachments.resolveForGroupPrompt(scope, ids),
+    runReadFilePaths: attachments.resolveGroupFilePaths(scope, ids),
+  };
+}
+
+export function bindGroupMessageDeliverables(
+  attachments: Attachments | undefined,
+  stagedAttachments: readonly { id: string; origin?: import('../../shared/host').AttachmentOrigin }[],
+  groupChatId: string,
+  groupSessionId: string,
+  messageId: string,
+): void {
+  if (!attachments || stagedAttachments.length === 0) return;
+  for (const att of stagedAttachments) {
+    attachments.updateMetadata(att.id, {
+      groupChatId,
+      sessionId: groupSessionId,
+      messageId,
+      origin: att.origin ?? 'deliverable',
+    });
+  }
+}
+
+export function bindGroupUserAttachments(
+  attachments: Attachments | undefined,
+  params: {
+    groupChatId: string;
+    groupSessionId: string;
+    memberBotIds: readonly string[];
+    attachmentIds: readonly string[];
+    principalId?: string;
+    messageId: string;
+  },
+) {
+  if (!attachments || params.attachmentIds.length === 0) return [];
+  return attachments.bindToGroupSession(params);
 }

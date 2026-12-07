@@ -45,8 +45,6 @@ import {
   inspectSessionContext,
   invalidateCompactions,
   latestCompaction,
-  persistCompaction,
-  selectEligibleCompactionMessages,
   type CompactionSummarizer,
 } from './context';
 import {
@@ -1070,91 +1068,13 @@ export function createBots(
       const botId = text(input.botId, 'botId', 200);
       const sessionId = text(input.sessionId, 'sessionId', 200);
       const instructions = optionalText(input.instructions, 'instructions', 500);
-      return autoCompactor.trackManualCompaction(sessionId, async () => {
-        const botSnapshot = active(botId);
-        getSession(botId, sessionId, true);
-        ensureNoActiveRunForSession(sessionId);
-        const snapshotMessages = sessionMessages(botId, sessionId);
-        const latestBefore = latestCompaction(store, botId, sessionId);
-        const uncompactedBefore = latestBefore
-          ? snapshotMessages.filter((m) => m.seq > latestBefore.coveredUntilSeq)
-          : snapshotMessages;
-        const eligibleBefore = selectEligibleCompactionMessages(uncompactedBefore, 0);
-        if (eligibleBefore.length < 2) throw new HostError('NOTHING_TO_COMPACT');
-        const beforeHistoryEpoch = botSnapshot.historyEpoch;
-        const beforeCompactionId = latestBefore?.id;
-        const targetMaxSeq = eligibleBefore[eligibleBefore.length - 1]!.seq;
-        const eligibleIds = eligibleBefore.map((m) => m.id);
-
-        let summaryOverride: string | undefined;
-        const summarizer = extras?.getCompactionSummarizer?.();
-        if (summarizer) {
-          try {
-            summaryOverride = await summarizer({
-              botId: botSnapshot.id,
-              botName: botSnapshot.name,
-              selection: botSnapshot.selection,
-              messages: eligibleBefore,
-              instructions,
-            });
-          } catch {
-            summaryOverride = undefined;
-          }
-        }
-
-        return store.transaction(() => {
-          const bot = active(botId);
-          const session = getSession(botId, sessionId, true);
-          ensureNoActiveRunForSession(sessionId);
-          const messages = sessionMessages(botId, sessionId);
-          const latest = latestCompaction(store, botId, sessionId);
-          const liveIds = new Set(messages.map((m) => m.id));
-          if (
-            bot.historyEpoch !== beforeHistoryEpoch ||
-            latest?.id !== beforeCompactionId ||
-            eligibleIds.some((idVal) => !liveIds.has(idVal))
-          ) {
-            throw new HostError('CONVERSATION_BUSY');
-          }
-          // Restrict compaction strictly to the exact messages summarized before `await summarizer()`
-          // so any concurrent turn that arrived after targetMaxSeq is never silently swallowed.
-          const uncompacted = messages.filter(
-            (m) => (!latest || m.seq > latest.coveredUntilSeq) && m.seq <= targetMaxSeq,
-          );
-          const remembered = memory(botId);
-          const before = inspectSessionContext(store, {
-            botId,
-            sessionId,
-            botName: bot.name,
-            botRole: bot.role,
-            workspacePath: bot.workspacePath,
-            selection: bot.selection,
-            memories: remembered.essentialItems ?? remembered.items,
-            messages,
-            lastReportedContextTokens: latestSessionReportedTokens(botId, sessionId),
-          });
-          const compaction = persistCompaction(store, {
-            botId,
-            sessionId,
-            messages: uncompacted,
-            beforeTokens: before.usedTokens,
-            instructions,
-            summaryOverride,
-          });
-          writeMessage(session, 'system', compaction.summary, {
-            kind: 'compaction',
-            compaction: {
-              beforeTokens: compaction.beforeTokens,
-              afterTokens: compaction.afterTokens,
-              coveredUntilSeq: compaction.coveredUntilSeq,
-            },
-          });
-          // Per-session compaction invalidates only this session via `compaction.id` without
-          // disturbing sibling sessions' `contextFingerprint` or active prepared runs.
-          autoCompactor.resetSessionFailures(sessionId);
-          turnContextSessions.reset(sessionId);
-          return compaction;
-        });
+      return autoCompactor.runManualCompact({
+        botId,
+        sessionId,
+        instructions,
+        getActiveBot: active,
+        getActiveSession: (targetBotId, targetSessionId) => getSession(targetBotId, targetSessionId, true),
+        ensureNoActiveRun: () => ensureNoActiveRunForSession(sessionId),
       });
     },
     'conversations.fork': (input) => forkBotConversation(conversationOpsDeps, input),

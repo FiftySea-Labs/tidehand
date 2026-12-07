@@ -46,6 +46,7 @@ export type SessionSyncWatermark = {
   memoryEpoch?: number;
   memoryDate?: string;
   compactionId?: string;
+  snapshotAnchorKey?: string;
   rosterFingerprint?: string;
   profileVersion?: number;
   lastDelegationSeq?: number;
