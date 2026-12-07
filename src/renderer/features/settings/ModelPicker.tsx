@@ -101,6 +101,13 @@ export function ModelPicker(props: {
 
   const favoriteIds = () => new Set((catalog.data()?.pickerPrefs?.favorites ?? []).map(selectionId));
 
+  function formatModelSubtitle(model: ModelChoice): string | undefined {
+    const parts: string[] = [];
+    if (model.supplierLabel) parts.push(model.supplierLabel);
+    if (model.name !== model.id) parts.push(model.id);
+    return parts.length ? parts.join(' · ') : undefined;
+  }
+
   function resolveSavedChoice(directory: ModelDirectory, sel: ModelSelection): Choice | undefined {
     if (sel.kind === 'direct') {
       const conn = directory.connections.find(
@@ -120,7 +127,7 @@ export function ModelPicker(props: {
       return {
         selection: { kind: 'direct', connectionId: conn.id, modelId: model.id },
         label: model.name,
-        subtitle: model.name !== model.id ? model.id : undefined,
+        subtitle: formatModelSubtitle(model),
         models: [model],
         sourceName: conn.name,
       };
@@ -294,7 +301,7 @@ export function ModelPicker(props: {
       .map((model) => ({
         selection: { kind: 'direct', connectionId: id, modelId: model.id },
         label: model.name,
-        subtitle: model.name !== model.id ? model.id : undefined,
+        subtitle: formatModelSubtitle(model),
         models: [model],
         sourceName: connection.name,
       }));
@@ -313,9 +320,11 @@ export function ModelPicker(props: {
       (choice) =>
         (hidden() || choice.models.some((model) => !model.hidden)) &&
         (!term ||
-          [choice.label, choice.sourceName ?? '', ...choice.models.map((model) => model.id)].some((label) =>
-            label.toLocaleLowerCase().includes(term),
-          )),
+          [
+            choice.label,
+            choice.sourceName ?? '',
+            ...choice.models.flatMap((model) => [model.id, model.supplierLabel ?? '']),
+          ].some((label) => label.toLocaleLowerCase().includes(term))),
     );
   };
 

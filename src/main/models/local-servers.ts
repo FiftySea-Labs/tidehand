@@ -1,19 +1,28 @@
+import type { ModelPrice } from '../../shared/model-routing';
+import { discoverLocalMagpie, MAGPIE_PRESET_ID } from './magpie';
 import { MAX_OLLAMA_CAPABILITY_PROBE_MODELS, probeOllamaCapabilities } from './ollama-capabilities';
 import type { Connection } from './types';
 
 export interface LocalModelServerProbe {
-  id: 'ollama' | 'lmstudio' | 'vllm' | 'llamacpp';
+  id: 'magpie' | 'ollama' | 'lmstudio' | 'vllm' | 'llamacpp';
   name: string;
   baseUrl: string;
   protocol: 'openai-chat';
   reachable: boolean;
+  version?: string;
   models: Array<{
     modelId: string;
     name: string;
     thinking?: boolean;
     vision?: boolean;
     tools?: boolean;
+    efforts?: string[];
+    images?: boolean;
     contextWindow?: number;
+    maxOutput?: number;
+    price?: ModelPrice;
+    supplierLabel?: string;
+    opaqueRoute?: boolean;
   }>;
   alreadyConnected: boolean;
   connectionId?: string;
@@ -23,6 +32,9 @@ export interface DiscoverLocalServersOptions {
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
   existingConnections?: readonly Connection[];
+  magpiePort?: number;
+  homeDir?: string;
+  env?: Readonly<Record<string, string | undefined>>;
   ollamaHost?: string;
   lmStudioHost?: string;
   vllmHost?: string;
@@ -73,15 +85,23 @@ export async function discoverLocalModelServers(
   const vllmBaseUrl = `${vllmRoot}/v1`;
   const llamaCppBaseUrl = `${llamaCppRoot}/v1`;
 
-  const matchExisting = (baseUrl: string) => {
+  const matchExisting = (baseUrl: string, presetId?: string) => {
     const norm = normalizeUrlBase(baseUrl);
     return existing.find((c) => {
+      if (presetId && c.presetId === presetId) return true;
       const cNorm = normalizeUrlBase(c.baseUrl);
       return cNorm === norm || cNorm === norm.replace(/\/v1$/, '');
     });
   };
 
-  const [ollamaRaw, lmRaw, vllmRaw, llamaCppRaw] = await Promise.all([
+  const [magpieInfo, ollamaRaw, lmRaw, vllmRaw, llamaCppRaw] = await Promise.all([
+    discoverLocalMagpie({
+      fetchImpl,
+      timeoutMs,
+      portOverride: options.magpiePort,
+      homeDir: options.homeDir,
+      env: options.env,
+    }),
     fetchJsonWithTimeout(fetchImpl, `${ollamaRoot}/api/tags`, timeoutMs),
     fetchJsonWithTimeout(fetchImpl, `${lmStudioRoot}/v1/models`, timeoutMs),
     options.includeExtended
@@ -137,12 +157,35 @@ export async function discoverLocalModelServers(
   const vllmModels = extractOpenAiModels(vllmRaw);
   const llamaCppModels = extractOpenAiModels(llamaCppRaw);
 
+  const magpieConn = matchExisting(magpieInfo.baseUrl, MAGPIE_PRESET_ID);
   const ollamaConn = matchExisting(ollamaBaseUrl);
   const lmConn = matchExisting(lmStudioBaseUrl);
   const vllmConn = matchExisting(vllmBaseUrl);
   const llamaCppConn = matchExisting(llamaCppBaseUrl);
 
   const baseResults: LocalModelServerProbe[] = [
+    {
+      id: 'magpie',
+      name: 'Magpie',
+      baseUrl: magpieInfo.baseUrl,
+      protocol: 'openai-chat',
+      reachable: magpieInfo.reachable,
+      ...(magpieInfo.version ? { version: magpieInfo.version } : {}),
+      models: magpieInfo.models.slice(0, 100).map((m) => ({
+        modelId: m.modelId,
+        name: m.name,
+        ...(m.efforts?.length ? { thinking: true, efforts: m.efforts } : {}),
+        ...(m.images !== undefined ? { vision: m.images, images: m.images } : {}),
+        ...(m.tools !== undefined ? { tools: m.tools } : {}),
+        ...(m.contextWindow !== undefined ? { contextWindow: m.contextWindow } : {}),
+        ...(m.maxOutput !== undefined ? { maxOutput: m.maxOutput } : {}),
+        ...(m.price ? { price: m.price } : {}),
+        ...(m.supplierLabel ? { supplierLabel: m.supplierLabel } : {}),
+        ...(m.opaqueRoute ? { opaqueRoute: true } : {}),
+      })),
+      alreadyConnected: Boolean(magpieConn),
+      ...(magpieConn ? { connectionId: magpieConn.id } : {}),
+    },
     {
       id: 'ollama',
       name: 'Ollama (Local)',

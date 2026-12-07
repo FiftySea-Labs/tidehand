@@ -148,3 +148,51 @@ test('projectRemoteResult(models.list) projects allowlisted pluginCapabilities w
     ['route-dsh'],
   );
 });
+
+test('models.list projection preserves Magpie supplierLabel and opaqueRoute for mobile disambiguation', () => {
+  const projected = projectRemoteResult('models.list', {
+    connections: [
+      {
+        id: 'conn-magpie',
+        name: 'Magpie',
+        kind: 'pi',
+        presetId: 'magpie',
+        enabled: true,
+        secretId: 'secret-magpie',
+      },
+    ],
+    models: [
+      {
+        id: 'one/deepseek-v4',
+        modelId: 'one/deepseek-v4',
+        connectionId: 'conn-magpie',
+        name: 'DeepSeek V4',
+        supplierLabel: 'Supplier A',
+        opaqueRoute: true,
+        available: true,
+      },
+      {
+        id: 'two/deepseek-v4',
+        modelId: 'two/deepseek-v4',
+        connectionId: 'conn-magpie',
+        name: 'DeepSeek V4',
+        supplierLabel: 'Supplier B',
+        opaqueRoute: true,
+        available: true,
+      },
+    ],
+    routes: [],
+  }) as {
+    connections: Array<Record<string, unknown>>;
+    models: Array<Record<string, unknown>>;
+  };
+
+  equal(projected.connections[0]?.secretId, undefined);
+  deepEqual(
+    projected.models.map((m) => ({ id: m.id, supplierLabel: m.supplierLabel, opaqueRoute: m.opaqueRoute })),
+    [
+      { id: 'one/deepseek-v4', supplierLabel: 'Supplier A', opaqueRoute: true },
+      { id: 'two/deepseek-v4', supplierLabel: 'Supplier B', opaqueRoute: true },
+    ],
+  );
+});

@@ -28,7 +28,7 @@ export const zhCNPresets = defineTranslation(enPresets, {
   'presets.settingsPlace.shortcuts.keywords': '快捷键,热键,键盘,按键',
   'presets.settingsPlace.models.title': '模型与供应商',
   'presets.settingsPlace.models.summary': '模型供应商连接、API Key、OAuth 登录、模型目录、价格与默认模型配置。',
-  'presets.settingsPlace.models.keywords': '模型,供应商,密钥,登录,连接',
+  'presets.settingsPlace.models.keywords': '模型,供应商,密钥,登录,连接,网关,路由,magpie',
   'presets.settingsPlace.routes.title': '模型路由',
   'presets.settingsPlace.routes.summary': '多供应商降级路由、多账号池、智能分流规则与跨供应商交接策略。',
   'presets.settingsPlace.routes.keywords': '路由,降级,账号池,交接',
@@ -88,6 +88,10 @@ export const zhCNPresets = defineTranslation(enPresets, {
     '直接接入 Google Vertex AI 原生协议，支持本机 ADC 凭据、Service Account JSON 文件或 Vertex API Key。',
   'presets.providerGuidance.vertex.credentialNote':
     '支持 gcloud ADC、GOOGLE_APPLICATION_CREDENTIALS 路径或 API Key（配合项目与区域）。',
+  'presets.providerGuidance.magpie.summary':
+    '连接本机运行的 Magpie 本地 AI 网关，在一个供应商内统一调用订阅池、API Key 与路由组。',
+  'presets.providerGuidance.magpie.credentialNote':
+    '请先启动 Magpie 应用或运行 magpie serve（默认端口 3425），本机回环连接无需填写 API Key。',
   'presets.providerGuidance.ollama.summary': '连接本机运行的 Ollama 服务，无需 API Key。',
   'presets.providerGuidance.ollama.credentialNote': '请确保本机 Ollama 已启动（默认端口 11434）。',
   'presets.providerGuidance.lmstudio.summary': '连接本机 LM Studio 的 OpenAI 兼容服务，无需 API Key。',

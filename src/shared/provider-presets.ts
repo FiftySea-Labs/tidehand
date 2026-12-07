@@ -140,6 +140,13 @@ const guidanceByPreset: Record<string, CloudGuidance> = {
     credentialNoteKey: 'presets.providerGuidance.vertex.credentialNote',
     supportsDirectEndpoint: true,
   },
+  magpie: {
+    kind: 'local-service',
+    summaryKey: 'presets.providerGuidance.magpie.summary',
+    endpointHint: 'http://127.0.0.1:3425/v1',
+    credentialNoteKey: 'presets.providerGuidance.magpie.credentialNote',
+    supportsDirectEndpoint: true,
+  },
   ollama: {
     kind: 'local-service',
     summaryKey: 'presets.providerGuidance.ollama.summary',

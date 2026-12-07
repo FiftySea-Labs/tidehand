@@ -137,6 +137,7 @@ export interface MobileModelCatalog {
     label?: string;
     name?: string;
     modelKey?: string;
+    supplierLabel?: string;
     streamingMode?: 'token' | 'step-committed';
     disabled?: boolean;
     hidden?: boolean;

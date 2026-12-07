@@ -101,8 +101,22 @@ export function QuickModelConnectBar(props: {
         const baseUrl = String(candidate.detail.baseUrl ?? '');
         const protocol = String(candidate.detail.protocol ?? 'openai-chat');
         const models = Array.isArray(candidate.detail.models)
-          ? (candidate.detail.models as Array<{ modelId: string; name: string }>)
+          ? (candidate.detail.models as Array<{
+              modelId: string;
+              name: string;
+              thinking?: boolean;
+              vision?: boolean;
+              tools?: boolean;
+              efforts?: string[];
+              images?: boolean;
+              contextWindow?: number;
+              maxOutput?: number;
+              price?: unknown;
+              supplierLabel?: string;
+              opaqueRoute?: boolean;
+            }>)
           : [];
+        const maxInitialModels = candidate.serverId === 'magpie' ? 50 : 20;
         await invoke('models.prepareRuntime', { kind: 'pi', requestId: crypto.randomUUID() }).catch(() => undefined);
         await invoke('models.saveConnection', {
           name: candidate.label,
@@ -111,7 +125,11 @@ export function QuickModelConnectBar(props: {
           baseUrl,
           protocol,
           configuredModels: models.length > 0,
-          models: models.slice(0, 20).map((m) => ({ modelId: m.modelId, name: m.name || m.modelId })),
+          models: models.slice(0, maxInitialModels).map((m) => ({
+            ...m,
+            modelId: m.modelId,
+            name: m.name || m.modelId,
+          })),
         });
       }
       refreshHostViews();

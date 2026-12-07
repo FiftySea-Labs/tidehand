@@ -56,6 +56,9 @@ export function formatModelConnectionMeta(
   const parts: string[] = [];
   const name = connection?.name ?? model.connectionId;
   if (name) parts.push(name);
+  if (model.supplierLabel && model.supplierLabel !== name) {
+    parts.push(model.supplierLabel);
+  }
   const isAcp = connection?.kind === 'acp-plugin';
   if (isAcp && !/\bacp\b/iu.test(name ?? '')) {
     parts.push(tMobile(language, 'mobile.bots.acpAgentTag'));

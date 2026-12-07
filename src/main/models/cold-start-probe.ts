@@ -191,6 +191,8 @@ export function createColdStartProbe(ports: ColdStartProbePorts) {
         fetchImpl: ports.fetchImpl,
         timeoutMs: LOCAL_SERVER_TIMEOUT_MS,
         existingConnections,
+        homeDir: ports.homeDir,
+        env: ports.env,
         includeExtended: true,
       }),
       LOCAL_SERVER_TIMEOUT_MS + 200,
@@ -326,6 +328,7 @@ export function createColdStartProbe(ports: ColdStartProbePorts) {
         label: server.name,
         subtitle: t('onboarding.probe.localServerSubtitle', { count: server.models.length }),
         badge: t('onboarding.probe.localServerBadge', { count: server.models.length }),
+        ...(server.id === 'magpie' ? { presetId: 'magpie' } : {}),
         serverId: server.id,
         actionType: 'one_click_connect',
         detail: {

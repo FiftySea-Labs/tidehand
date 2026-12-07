@@ -31,12 +31,16 @@ export function parseConfiguredEntries(raw: unknown): ListedModel[] {
         ? ['medium', 'high']
         : undefined;
     const price = entry.price != null ? parseModelPrice(entry.price) : undefined;
+    const supplierLabel =
+      typeof entry.supplierLabel === 'string' && entry.supplierLabel.trim().length > 0
+        ? asText(entry.supplierLabel, 256)
+        : undefined;
     return {
       modelId: id,
       name: asText(entry.name ?? id, 256),
       ...(efforts?.length ? { efforts } : {}),
-      ...(entry.images === true || entry.vision === true ? { images: true } : {}),
-      ...(entry.tools === true ? { tools: true } : {}),
+      ...(typeof entry.images === 'boolean' ? { images: entry.images } : entry.vision === true ? { images: true } : {}),
+      ...(typeof entry.tools === 'boolean' ? { tools: entry.tools } : {}),
       ...(typeof entry.contextWindow === 'number' && Number.isInteger(entry.contextWindow) && entry.contextWindow > 0
         ? { contextWindow: entry.contextWindow }
         : {}),
@@ -44,6 +48,8 @@ export function parseConfiguredEntries(raw: unknown): ListedModel[] {
         ? { maxOutput: entry.maxOutput }
         : {}),
       ...(price ? { price } : {}),
+      ...(supplierLabel ? { supplierLabel } : {}),
+      ...(entry.opaqueRoute === true ? { opaqueRoute: true } : {}),
     };
   });
 }

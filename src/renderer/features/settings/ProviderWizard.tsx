@@ -27,6 +27,7 @@ type CloudGuidanceInfo = {
   awsCredentialsDetected: boolean;
   gcpAdcDetected: boolean;
   localServices: {
+    magpie: { reachable: boolean; baseUrl: string; version?: string };
     ollama: { reachable: boolean; baseUrl: string };
     lmstudio: { reachable: boolean; baseUrl: string };
     vllm: { reachable: boolean; baseUrl: string };

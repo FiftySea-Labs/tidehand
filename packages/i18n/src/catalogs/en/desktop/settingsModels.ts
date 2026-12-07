@@ -554,4 +554,10 @@ export const enDesktopSettingsModels = defineMessages('desktop.settingsModels', 
     'External harnesses run in an isolated environment and only see TideHand-managed Skills and MCP tools (plus bound workspace skills).',
   'desktop.settingsModels.harnessImportSkillsLink': 'Import {count} local skill(s)',
   'desktop.settingsModels.harnessImportMcpsLink': 'Import {count} local MCP server(s)',
+  'desktop.settingsModels.magpieLocalReachable': 'Magpie detected (v{version})',
+  'desktop.settingsModels.magpieApiKeyOptional': 'Gateway Key (optional)',
+  'desktop.settingsModels.magpieApiKeyHint':
+    'Leave blank on this machine for automatic TideHand attribution; fill in only for remote or key-protected Magpie gateways.',
+  'desktop.settingsModels.magpieEmptyCatalogNotice':
+    'Connected to Magpie, but no chat models are enabled yet. Enable at least one model in Magpie and refresh, or save now and refresh later.',
 });

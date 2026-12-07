@@ -33,7 +33,7 @@ export const enPresets = defineMessages('presets', {
   'presets.settingsPlace.models.summary':
     'Model provider connections, API keys, OAuth sign-in, model catalog, pricing, and default model selection.',
   'presets.settingsPlace.models.keywords':
-    'model,models,provider,providers,api key,oauth,openai,anthropic,claude,codex,deepseek,ollama,lm studio,gemini,antigravity,pricing',
+    'model,models,provider,providers,api key,oauth,openai,anthropic,claude,codex,deepseek,ollama,lm studio,magpie,gemini,antigravity,pricing',
   'presets.settingsPlace.routes.title': 'Model Routes',
   'presets.settingsPlace.routes.summary':
     'Multi-provider fallback routes, account pools, smart routing rules, and cross-provider handoff policy.',
@@ -106,6 +106,10 @@ export const enPresets = defineMessages('presets', {
     'Connect directly to Google Vertex AI using Application Default Credentials (ADC), a Service Account JSON file, or a Vertex API key.',
   'presets.providerGuidance.vertex.credentialNote':
     'Supports gcloud ADC, GOOGLE_APPLICATION_CREDENTIALS JSON path, or API key with project and location.',
+  'presets.providerGuidance.magpie.summary':
+    'Connect to your local Magpie AI gateway to access pooled subscriptions, API keys, and routing groups through one provider.',
+  'presets.providerGuidance.magpie.credentialNote':
+    'Start Magpie or run magpie serve (default port 3425). No API key is needed on this machine.',
   'presets.providerGuidance.ollama.summary': 'Connect to a local Ollama server running on this Mac without an API key.',
   'presets.providerGuidance.ollama.credentialNote': 'Ensure Ollama is running locally (default port 11434).',
   'presets.providerGuidance.lmstudio.summary':

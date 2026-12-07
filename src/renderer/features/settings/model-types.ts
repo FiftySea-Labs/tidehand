@@ -64,6 +64,8 @@ export interface ModelChoice {
   efforts?: string[];
   fast?: boolean;
   price?: ModelPrice;
+  supplierLabel?: string;
+  opaqueRoute?: boolean;
 }
 
 export interface ModelRoute {

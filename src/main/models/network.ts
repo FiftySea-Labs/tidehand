@@ -2,6 +2,7 @@ import { isIP } from 'node:net';
 import type { ModelProtocol } from '../../shared/provider-presets';
 import type { ConnectionAuthMode } from '../../shared/runtime-descriptors';
 import { HostError } from '../../shared/host';
+import { isLoopbackUrl, isMagpiePreset, MAGPIE_APP_KEY, MAGPIE_USER_AGENT } from './magpie';
 import { getModelNetworkFetch } from './proxy-env';
 import { asText, record, type Credentials } from './types';
 
@@ -227,11 +228,17 @@ export async function endpoint(
   }
 
   const isOAuthBearer = input.authMode === 'oauth' || input.presetId === 'openai-chatgpt' || copilot;
+  const isMagpie = isMagpiePreset(input.presetId);
+  const effectiveApiKey =
+    credentials.apiKey ??
+    (isMagpie && isLoopbackUrl(effectiveBase) && !headers.has('authorization') && !headers.has('x-api-key')
+      ? MAGPIE_APP_KEY
+      : undefined);
 
-  if (credentials.apiKey) {
+  if (effectiveApiKey) {
     if (input.presetId === 'cloudflare-ai-gateway') {
       if (!headers.has('cf-aig-authorization')) {
-        headers.set('cf-aig-authorization', 'Bearer ' + credentials.apiKey);
+        headers.set('cf-aig-authorization', 'Bearer ' + effectiveApiKey);
       }
       headers.delete('authorization');
       headers.delete('x-api-key');
@@ -240,25 +247,31 @@ export async function endpoint(
       input.authMode !== 'oauth'
     ) {
       if (!headers.has('api-key') && !headers.has('authorization')) {
-        headers.set('api-key', credentials.apiKey);
+        headers.set('api-key', effectiveApiKey);
       }
     } else if (input.protocol === 'google-generative-ai' && !isOAuthBearer) {
       if (!headers.has('x-goog-api-key')) {
-        headers.set('x-goog-api-key', credentials.apiKey);
+        headers.set('x-goog-api-key', effectiveApiKey);
       }
       headers.delete('authorization');
       headers.delete('x-api-key');
     } else if (isOAuthBearer) {
-      headers.set('Authorization', 'Bearer ' + credentials.apiKey);
+      headers.set('Authorization', 'Bearer ' + effectiveApiKey);
       headers.delete('x-api-key');
     } else if (input.protocol === 'anthropic-messages') {
-      headers.set('x-api-key', credentials.apiKey);
-      if (!isOfficialAnthropicHost(effectiveBase) && !headers.has('authorization')) {
-        headers.set('Authorization', 'Bearer ' + credentials.apiKey);
+      headers.set('x-api-key', effectiveApiKey);
+      // Avoid sending dual auth headers to official Anthropic or Magpie gateways,
+      // as some upstream providers behind gateways reject duplicate auth headers.
+      if (!isOfficialAnthropicHost(effectiveBase) && !isMagpie && !headers.has('authorization')) {
+        headers.set('Authorization', 'Bearer ' + effectiveApiKey);
       }
     } else {
-      headers.set('Authorization', 'Bearer ' + credentials.apiKey);
+      headers.set('Authorization', 'Bearer ' + effectiveApiKey);
     }
+  }
+
+  if (isMagpie && !headers.has('user-agent')) {
+    headers.set('User-Agent', MAGPIE_USER_AGENT);
   }
 
   if (input.protocol === 'anthropic-messages') {

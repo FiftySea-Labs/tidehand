@@ -35,7 +35,8 @@ export function ModelCatalogPanel(props: {
     const term = query().trim().toLocaleLowerCase();
     const mode = filter();
     return props.models.filter((model) => {
-      if (term && !(model.name + ' ' + model.id).toLocaleLowerCase().includes(term)) return false;
+      if (term && !(model.name + ' ' + model.id + ' ' + (model.supplierLabel ?? '')).toLocaleLowerCase().includes(term))
+        return false;
       if (mode === 'visible') return !model.hidden;
       if (mode === 'reasoning') return (model.efforts?.length ?? 0) > 0;
       if (mode === 'vision') return model.images === true;
@@ -82,6 +83,9 @@ export function ModelCatalogPanel(props: {
             </span>
           </div>
           <div class="catalogue-row-meta muted">
+            <Show when={model.supplierLabel}>
+              <span>{model.supplierLabel}</span>
+            </Show>
             <Show when={model.name !== model.id}>
               <span>{model.id}</span>
             </Show>

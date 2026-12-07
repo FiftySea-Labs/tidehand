@@ -99,7 +99,7 @@ export interface ColdStartModelCandidate {
   badge?: string;
   presetId?: string;
   runtimeKind?: 'codex' | 'claude' | 'antigravity' | 'opencode' | 'deepseek-harness';
-  serverId?: 'ollama' | 'lmstudio' | 'vllm' | 'llamacpp';
+  serverId?: 'magpie' | 'ollama' | 'lmstudio' | 'vllm' | 'llamacpp';
   actionType:
     | 'one_click_connect'
     | 'start_oauth'

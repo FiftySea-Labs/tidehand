@@ -56,13 +56,15 @@ export function resolveProviderCompat(input: {
   const isTogether = preset === 'together' || host === 'api.together.xyz';
   const isNvidia = preset === 'nvidia' || host === 'integrate.api.nvidia.com';
   const isCloudflareGateway = preset === 'cloudflare-ai-gateway' || host === 'gateway.ai.cloudflare.com';
+  const isMagpie = preset === 'magpie';
   const isLocalServer =
-    preset === 'ollama' ||
-    preset === 'lmstudio' ||
-    preset === 'llamacpp' ||
-    preset === 'vllm' ||
-    host === '127.0.0.1' ||
-    host === 'localhost';
+    !isMagpie &&
+    (preset === 'ollama' ||
+      preset === 'lmstudio' ||
+      preset === 'llamacpp' ||
+      preset === 'vllm' ||
+      host === '127.0.0.1' ||
+      host === 'localhost');
 
   const useLegacyMaxTokens =
     isMistral || isDeepSeek || isMoonshot || isZhipu || isTogether || isNvidia || isCloudflareGateway || isLocalServer;
