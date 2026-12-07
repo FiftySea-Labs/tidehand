@@ -827,16 +827,11 @@ export function onboardingSettings(ports: OnboardingPorts): Handlers {
         hasExistingPoolPeers: peers.length > 0,
         existingPoolName: peers.length > 0 ? (providerPreset(presetId)?.name ?? descriptor.familyKey) : undefined,
       });
-      if (result.authUrl) ports.onAuthUrl?.(result.authUrl);
-      if (result.verificationUrl) ports.onAuthUrl?.(result.verificationUrl);
       return result;
     },
     'models.oauthStatus': (input) => {
       const sessionId = asText(input.sessionId, 128);
-      const status = oauth.status(sessionId);
-      if (status.authUrl) ports.onAuthUrl?.(status.authUrl);
-      if (status.verificationUrl) ports.onAuthUrl?.(status.verificationUrl);
-      return status;
+      return oauth.status(sessionId);
     },
     'models.cancelOAuth': (input) => {
       return oauth.cancel(asText(input.sessionId, 128));
@@ -921,14 +916,35 @@ export function onboardingSettings(ports: OnboardingPorts): Handlers {
           maxOutput: item.maxOutput,
           efforts: item.efforts,
           price: item.price,
-          protocol,
+          protocol: item.protocol ?? protocol,
+          ...(item.endpoint ? { endpoint: item.endpoint } : {}),
         }));
+
+      let initialModels = presetModels;
+      if (initialModels.length === 0 && runtime.pi.catalog) {
+        try {
+          const resolvedCreds = (await oauth.resolveCredentials(secretId)) ?? { apiKey: blob.access_token };
+          const catalogTarget: Connection = resolvedCreds.baseUrl
+            ? { ...connection, baseUrl: resolvedCreds.baseUrl }
+            : connection;
+          const discovered = await runtime.pi.catalog(catalogTarget, resolvedCreds);
+          if (discovered.length > 0) {
+            initialModels = discovered;
+            if (resolvedCreds.baseUrl) connection.baseUrl = resolvedCreds.baseUrl;
+          }
+        } catch {
+          // Leave initialModels empty and surface failed catalogStatus below.
+        }
+      }
+      if (initialModels.length === 0) {
+        connection.catalogStatus = 'failed';
+      }
 
       try {
         store.transaction(() => {
           store.put(TABLE.connection, connection);
-          if (presetModels.length) {
-            storeCatalog(connection, presetModels, fingerprint);
+          if (initialModels.length) {
+            storeCatalog(connection, initialModels, fingerprint);
           }
         });
       } catch (error) {

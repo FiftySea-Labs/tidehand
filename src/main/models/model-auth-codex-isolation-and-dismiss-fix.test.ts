@@ -7,16 +7,23 @@ import test from 'node:test';
 import { formatHostError } from '@tidehand/i18n';
 import { HostError, type Data, type Run } from '../../shared/host';
 import { isManagedRuntime } from '../../shared/model-runtimes';
+import { providerPreset } from '../../shared/provider-presets';
+import { createHostModelAndAuthWrappers } from '../core/host/model-auth-wrappers';
 import { createUnifiedInbox } from '../domains/inbox';
 import { createRuntime } from '../runtime/runs';
 import { openWorkspace } from '../storage/sqlite';
 import { createClaude } from './claude';
 import { assertCodexThreadPermissions, codexThreadPermissions } from './codex-permissions';
 import type { ToolExecutionProfile } from './execution-profile';
+import { createModels } from './index';
+import { endpoint, resolveCopilotAccountUrl } from './network';
 import { createOAuthService } from './oauth';
+import { createPi } from './pi';
 import { ChildProcesses } from './process';
+import { registerModelNetworkFetch } from './proxy-env';
+import { readExternalConnectionQuota, supportsConnectionQuota } from './quota-providers';
 import { darwinArm64Assets, darwinX64Assets } from './runtimes/assets';
-import type { Secrets } from './types';
+import type { Connection, Secrets } from './types';
 
 function makeMemorySecrets(): Secrets {
   const map = new Map<string, string>();
@@ -448,6 +455,330 @@ test('Failed-turn error dismissal persists via inbox.dismiss, clears inbox actio
     const snapAfterRetry = inbox.handlers['inbox.snapshot']!({}) as { counts: { actionable: number } };
     assert.equal(snapAfterRetry.counts.actionable, 1);
   } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('endpoint() applies OAuth Bearer, Cloudflare, Azure, OpenCode Go, and Copilot headers & proxy-ep host resolution', async () => {
+  const seen: Array<{ url: string; headers: Headers }> = [];
+  registerModelNetworkFetch(async (input, init) => {
+    seen.push({ url: String(input), headers: new Headers(init?.headers) });
+    return new Response(JSON.stringify({ data: [{ id: 'demo-model' }] }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  });
+
+  try {
+    // 1. MiniMax CN OAuth on anthropic-messages -> Authorization: Bearer (NO x-api-key)
+    await endpoint(
+      'https://api.minimaxi.com/anthropic',
+      'v1/messages',
+      { apiKey: 'mm-oauth-tok' },
+      { protocol: 'anthropic-messages', authMode: 'oauth', presetId: 'minimax-cn', body: '{}' },
+    );
+    assert.equal(seen[0]?.headers.get('authorization'), 'Bearer mm-oauth-tok');
+    assert.equal(seen[0]?.headers.get('x-api-key'), null);
+    assert.equal(seen[0]?.headers.get('anthropic-version'), '2023-06-01');
+
+    // 2. Official Anthropic API key -> x-api-key ONLY (no Authorization)
+    await endpoint(
+      'https://api.anthropic.com',
+      'v1/messages',
+      { apiKey: 'sk-ant-key' },
+      { protocol: 'anthropic-messages', authMode: 'api-key', presetId: 'anthropic-api', body: '{}' },
+    );
+    assert.equal(seen[1]?.headers.get('x-api-key'), 'sk-ant-key');
+    assert.equal(seen[1]?.headers.get('authorization'), null);
+
+    // 3. Cloudflare AI Gateway -> cf-aig-authorization only
+    await endpoint(
+      'https://gateway.ai.cloudflare.com/v1/acc/gw/compat',
+      'chat/completions',
+      { apiKey: 'cf-tok' },
+      { protocol: 'openai-chat', authMode: 'api-key', presetId: 'cloudflare-ai-gateway', body: '{}' },
+    );
+    assert.equal(seen[2]?.headers.get('cf-aig-authorization'), 'Bearer cf-tok');
+    assert.equal(seen[2]?.headers.get('authorization'), null);
+    assert.equal(seen[2]?.headers.get('x-api-key'), null);
+
+    // 4. Azure OpenAI API key -> api-key header
+    await endpoint(
+      'https://myres.openai.azure.com/openai/v1',
+      'responses',
+      { apiKey: 'az-key' },
+      { protocol: 'openai-responses', authMode: 'api-key', presetId: 'azure-openai-responses', body: '{}' },
+    );
+    assert.equal(seen[3]?.headers.get('api-key'), 'az-key');
+    assert.equal(seen[3]?.headers.get('authorization'), null);
+
+    // 5. OpenCode Go -> x-opencode-session header
+    await endpoint(
+      'https://opencode.ai/zen/go/v1',
+      'chat/completions',
+      { apiKey: 'oc-key' },
+      { protocol: 'openai-chat', authMode: 'api-key', presetId: 'opencode-go', sessionId: 'sess-42', body: '{}' },
+    );
+    assert.equal(seen[4]?.headers.get('x-opencode-session'), 'sess-42');
+
+    // 6. GitHub Copilot catalog -> /models (no /v1), Bearer auth, Copilot headers, no anthropic-version, proxy-ep host rewrite
+    const resolvedBiz = resolveCopilotAccountUrl(
+      'https://api.individual.githubcopilot.com',
+      'tid=1;proxy-ep=proxy.business.githubcopilot.com;exp=9999999999',
+    );
+    assert.equal(resolvedBiz, 'https://api.business.githubcopilot.com');
+    const pi = createPi(new ChildProcesses(), tmpdir());
+    const copilotConn = {
+      id: 'conn-cop',
+      version: 1,
+      name: 'Copilot',
+      kind: 'pi',
+      presetId: 'github-copilot',
+      baseUrl: 'https://api.individual.githubcopilot.com',
+      protocol: 'anthropic-messages',
+      authMode: 'oauth',
+      enabled: true,
+      identityEpoch: 1,
+      configStatus: 'passed',
+      catalogStatus: 'unverified',
+      authStatus: 'passed',
+    } satisfies Connection;
+    const listed = await pi.catalog!(copilotConn, { apiKey: 'cop-session', baseUrl: resolvedBiz });
+    assert.equal(listed.length, 1);
+    assert.equal(seen[5]?.url, 'https://api.business.githubcopilot.com/models');
+    assert.equal(seen[5]?.headers.get('authorization'), 'Bearer cop-session');
+    assert.equal(seen[5]?.headers.get('x-api-key'), null);
+    assert.equal(seen[5]?.headers.get('anthropic-version'), null);
+    assert.equal(seen[5]?.headers.get('copilot-integration-id'), 'vscode-chat');
+  } finally {
+    registerModelNetworkFetch(undefined);
+  }
+});
+
+test('model-auth-wrappers allows ChatGPT SIWC authUrl and Antigravity validationUrl through links.open', async () => {
+  const opened: string[] = [];
+  const wrappers = createHostModelAndAuthWrappers({
+    models: {
+      handlers: {
+        'models.startChatGptSignIn': async () => ({
+          state: 'signing-in',
+          authUrl: 'https://auth.openai.com/oauth/authorize?client_id=dynamic_agent_client',
+        }),
+        'models.chatGptSignInStatus': async () => ({
+          state: 'signing-in',
+          authUrl: 'https://auth.openai.com/oauth/authorize?client_id=resumed',
+        }),
+        'models.completeAntigravityLogin': async () => ({
+          connected: false,
+          validationUrl: 'https://accounts.google.com/v3/signin/challenge?id=1',
+        }),
+      },
+    },
+    domains: { handlers: {} },
+    platform: {
+      openExternalUrl: async (url) => {
+        opened.push(url);
+      },
+    },
+    recordModelConfigured: () => {},
+  });
+
+  await wrappers['models.startChatGptSignIn']!({});
+  await wrappers['links.open']!({ url: 'https://auth.openai.com/oauth/authorize?client_id=dynamic_agent_client' });
+  await wrappers['models.completeAntigravityLogin']!({});
+  await wrappers['links.open']!({ url: 'https://accounts.google.com/v3/signin/challenge?id=1' });
+  assert.deepEqual(opened, [
+    'https://auth.openai.com/oauth/authorize?client_id=dynamic_agent_client',
+    'https://accounts.google.com/v3/signin/challenge?id=1',
+  ]);
+  await assert.rejects(
+    () => wrappers['links.open']!({ url: 'https://auth.openai.com/unregistered' }),
+    (error: unknown) => error instanceof HostError && error.code === 'LINK_NOT_ALLOWED',
+  );
+});
+
+test('Copilot entitlement check + Nous x-nous-refresh-token + xAI nonce/stray-callback hardening + xai-api openai-responses', async () => {
+  assert.equal(providerPreset('xai-api')?.protocol, 'openai-responses');
+  assert.ok((providerPreset('opencode-go')?.models.length ?? 0) > 0);
+
+  const secrets = makeMemorySecrets();
+  let nowMs = 1_800_000_000_000;
+  let nousRefreshHeader = '';
+  let nousRefreshForm = '';
+
+  await secrets.set(
+    'sec-nous',
+    JSON.stringify({
+      apiKey: 'nous-old',
+      oauth: {
+        access_token: 'nous-old',
+        refresh_token: 'nous-rt-123',
+        expires_at: nowMs + 10_000,
+        obtained_at: nowMs - 10_000,
+        presetId: 'nous',
+        tokenUrl: 'https://portal.nousresearch.com/api/oauth/token',
+        clientId: 'hermes-cli',
+      },
+    }),
+  );
+
+  const oauth = createOAuthService(secrets, {
+    now: () => nowMs,
+    callbackPortOverride: 0,
+    sleep: async () => {},
+    fetchImpl: async (input, init) => {
+      const url = String(input);
+      if (url === 'https://portal.nousresearch.com/api/oauth/token') {
+        const headers = new Headers(init?.headers);
+        nousRefreshHeader = headers.get('x-nous-refresh-token') ?? '';
+        nousRefreshForm = String(init?.body ?? '');
+        return new Response(JSON.stringify({ access_token: 'nous-new', expires_in: 3600 }), { status: 200 });
+      }
+      if (url === 'https://github.com/login/device/code') {
+        return new Response(
+          JSON.stringify({
+            device_code: 'dc-cop',
+            user_code: 'COP-1234',
+            verification_uri: 'https://github.com/login/device',
+            expires_in: 900,
+            interval: 1,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === 'https://github.com/login/oauth/access_token') {
+        return new Response(JSON.stringify({ access_token: 'gho_no_entitlement' }), { status: 200 });
+      }
+      if (url === 'https://api.github.com/copilot_internal/v2/token') {
+        return new Response(JSON.stringify({ message: 'No Copilot subscription' }), { status: 403 });
+      }
+      if (url.includes('openid-configuration')) {
+        return new Response(
+          JSON.stringify({
+            authorization_endpoint: 'https://auth.x.ai/oauth2/authorize',
+            token_endpoint: 'https://auth.x.ai/oauth2/token',
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === 'https://auth.x.ai/oauth2/token') {
+        return new Response(JSON.stringify({ access_token: 'xai-tok', expires_in: 3600, email: 'user@example.com' }), {
+          status: 200,
+        });
+      }
+      return new Response('not found', { status: 404 });
+    },
+  });
+
+  try {
+    // 1. Nous refresh sends x-nous-refresh-token header and omits form refresh_token
+    const refreshed = await oauth.resolveCredentials('sec-nous');
+    assert.equal(refreshed?.apiKey, 'nous-new');
+    assert.equal(nousRefreshHeader, 'nous-rt-123');
+    assert.equal(new URLSearchParams(nousRefreshForm).get('refresh_token'), null);
+
+    // 2. Copilot entitlement 403 rejects login instead of falsely authorizing
+    const copStart = await oauth.start('github-copilot');
+    let copStatus = copStart;
+    for (let i = 0; i < 40 && copStatus.phase === 'device-code'; i += 1) {
+      await new Promise((r) => setTimeout(r, 15));
+      copStatus = oauth.status(copStart.sessionId);
+    }
+    assert.equal(copStatus.phase, 'failed');
+    assert.equal(copStatus.error, 'MODEL_AUTH_REQUIRED');
+
+    // 3. xAI sends nonce + plan=generic, survives stray bad callback, and completes on real callback
+    const xaiStart = await oauth.start('xai-api');
+    assert.ok(xaiStart.authUrl);
+    const xaiAuth = new URL(xaiStart.authUrl);
+    assert.ok(xaiAuth.searchParams.get('nonce'));
+    assert.equal(xaiAuth.searchParams.get('plan'), 'generic');
+    const redirectUri = xaiAuth.searchParams.get('redirect_uri')!;
+    const state = xaiAuth.searchParams.get('state')!;
+
+    // Stray invalid request returns 400 and MUST NOT abort login
+    const strayRes = await fetch(`${redirectUri}?state=wrong`);
+    assert.equal(strayRes.status, 400);
+    assert.equal(oauth.status(xaiStart.sessionId).phase, 'pending');
+
+    // Valid callback completes exchange and returns 200
+    const goodRes = await fetch(`${redirectUri}?code=xai-code-1&state=${encodeURIComponent(state)}`);
+    assert.equal(goodRes.status, 200);
+    assert.equal(oauth.status(xaiStart.sessionId).phase, 'authorized');
+  } finally {
+    oauth.close();
+  }
+});
+
+test('External pi providers report reportsQuota=true and match moonshot-kimi-code & opencode-go quota probes', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'th-phase1-quota-'));
+  const store = openWorkspace(join(dir, 'workspace.sqlite'));
+  const secrets = makeMemorySecrets();
+  const models = createModels(store, secrets, { runtimeRoot: dir, dataRoot: dir, startRuntimeUpdateScheduler: false });
+
+  try {
+    store.put('model_connections', {
+      id: 'conn-kimi',
+      version: 1,
+      name: 'Kimi Code',
+      kind: 'pi',
+      presetId: 'moonshot-kimi-code',
+      baseUrl: 'https://api.kimi.com/coding',
+      protocol: 'anthropic-messages',
+      authMode: 'oauth',
+      enabled: true,
+      identityEpoch: 1,
+      configStatus: 'passed',
+      catalogStatus: 'passed',
+      authStatus: 'passed',
+    } satisfies Connection);
+    store.put('model_connections', {
+      id: 'conn-ocgo',
+      version: 1,
+      name: 'OpenCode Go',
+      kind: 'pi',
+      presetId: 'opencode-go',
+      baseUrl: 'https://opencode.ai/zen/go/v1',
+      protocol: 'openai-chat',
+      authMode: 'api-key',
+      enabled: true,
+      identityEpoch: 1,
+      configStatus: 'passed',
+      catalogStatus: 'passed',
+      authStatus: 'passed',
+    } satisfies Connection);
+
+    const listed = models.handlers['models.list']!({}) as {
+      connections: Array<{ id: string; reportsQuota?: boolean }>;
+    };
+    const byId = new Map(listed.connections.map((c) => [c.id, c]));
+    assert.equal(byId.get('conn-kimi')?.reportsQuota, true);
+    assert.equal(byId.get('conn-ocgo')?.reportsQuota, true);
+    assert.equal(supportsConnectionQuota({ kind: 'pi', presetId: 'moonshot-kimi-code' }), true);
+    assert.equal(supportsConnectionQuota({ kind: 'pi', presetId: 'opencode-go' }), true);
+
+    const kimiQuota = await readExternalConnectionQuota(
+      store.get<Connection>('model_connections', 'conn-kimi')!,
+      { apiKey: 'kimi-tok' },
+      async (url) => {
+        assert.equal(String(url), 'https://api.kimi.com/coding/v1/usages');
+        return new Response(JSON.stringify({ usage: { limit: 100, remaining: 60 } }), { status: 200 });
+      },
+    );
+    assert.equal(kimiQuota?.windows[0]?.remaining, 60);
+
+    const ocGoQuota = await readExternalConnectionQuota(
+      store.get<Connection>('model_connections', 'conn-ocgo')!,
+      { apiKey: 'oc-tok' },
+      async (url) => {
+        assert.equal(String(url), 'https://opencode.ai/zen/go/v1/usage');
+        return new Response(JSON.stringify({ rollingUsage: { usagePercent: 25 } }), { status: 200 });
+      },
+    );
+    assert.equal(ocGoQuota?.windows[0]?.remaining, 75);
+  } finally {
+    models.close();
     store.close();
     rmSync(dir, { recursive: true, force: true });
   }

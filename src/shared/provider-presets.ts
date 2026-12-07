@@ -126,7 +126,7 @@ type SourceModel = Omit<ProviderModel, 'available' | 'protocol' | 'price'> & {
 };
 
 const basePresets: ProviderPreset[] = catalogPresets.map((preset) => {
-  const protocol = preset.id === 'xai-api' ? 'openai-chat' : modelProtocol(preset.protocol);
+  const protocol = modelProtocol(preset.protocol);
   const available = !cloudManagedUnsupported.has(preset.id);
   const models = new Map<string, ProviderModel>();
   for (const { api, protocol: wire, endpoint, requestPath, price, ...info } of preset.models as SourceModel[]) {
@@ -144,7 +144,16 @@ const basePresets: ProviderPreset[] = catalogPresets.map((preset) => {
     });
   }
   for (const [id, name, contextWindow] of officialModels[preset.id] ?? []) {
-    models.set(id, { ...models.get(id), modelId: id, name, contextWindow, recommended: true, available, protocol });
+    const existing = models.get(id);
+    models.set(id, {
+      ...existing,
+      modelId: id,
+      name,
+      contextWindow: contextWindow ?? existing?.contextWindow,
+      recommended: true,
+      available,
+      protocol,
+    });
   }
   const legacyEnglishNameKey = ['name', 'En'].join('');
   const rawRecord = preset as unknown as Record<string, unknown>;

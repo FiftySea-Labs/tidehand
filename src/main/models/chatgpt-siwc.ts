@@ -12,7 +12,8 @@ import {
 } from '../../shared/chatgpt-siwc';
 import { HostError, type Data, type Item, type Store } from '../../shared/host';
 import { getModelNetworkFetch } from './proxy-env';
-import { record, str, type Credentials, type ListedModel, type Secrets } from './types';
+import { TABLE } from './routes';
+import { record, str, type Connection, type Credentials, type ListedModel, type Secrets } from './types';
 
 const META_TABLE = 'model_settings';
 const META_ID = 'chatgpt_siwc_registration';
@@ -514,6 +515,21 @@ export function createChatGptSiwcService(options: ChatGptSiwcOptions) {
         accountEmail: meta.maskedEmail,
         ...(lastRevocationConfirmed !== undefined ? { remoteRevocationConfirmed: lastRevocationConfirmed } : {}),
       };
+    }
+
+    if (meta.connectionId) {
+      const storedConnection = options.store.get<Connection>(TABLE.connection, meta.connectionId);
+      if (
+        storedConnection &&
+        (storedConnection.removed || storedConnection.disconnected || !storedConnection.secretId)
+      ) {
+        return {
+          state: 'signed-out',
+          supported: true,
+          accountEmail: meta.maskedEmail,
+          ...(lastRevocationConfirmed !== undefined ? { remoteRevocationConfirmed: lastRevocationConfirmed } : {}),
+        };
+      }
     }
 
     const state: ChatGptSignInState =

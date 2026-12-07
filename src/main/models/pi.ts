@@ -109,13 +109,22 @@ export function createPi(
     async catalog(connection, credentials) {
       if (!connection.baseUrl) throw new HostError('INVALID_MODEL_DESTINATION');
       const protocol = modelProtocol(connection.protocol);
+      const isCopilot = connection.presetId === 'github-copilot';
       const path =
         connection.presetId === 'sub2api'
           ? 'models?client_version=0.147.0'
-          : protocol === 'anthropic-messages' && !connection.baseUrl.endsWith('/v1')
-            ? 'v1/models'
-            : 'models';
-      const response = await endpoint(connection.baseUrl, path, credentials, { protocol });
+          : isCopilot
+            ? 'models'
+            : protocol === 'anthropic-messages' && !connection.baseUrl.endsWith('/v1')
+              ? 'v1/models'
+              : 'models';
+      const response = await endpoint(connection.baseUrl, path, credentials, {
+        protocol,
+        authMode: connection.authMode,
+        presetId: connection.presetId,
+        sessionId: `tidehand-catalog-${connection.id}`,
+        forCatalog: true,
+      });
       assertEndpointStatus(response);
       const items = record(JSON.parse(await readLimited(response.body, 2 * 1024 * 1024))).data;
       if (!Array.isArray(items)) throw new HostError('MODEL_PROTOCOL_ERROR');

@@ -90,7 +90,7 @@ export function ChatGptConnect(props: {
       if (!active) return;
       setSnapshot(next);
       if (next.authUrl) {
-        void invoke('links.open', { url: next.authUrl }).catch(() => {});
+        await invoke('links.open', { url: next.authUrl });
       }
       if (next.state === 'signing-in') {
         schedulePoll();
@@ -222,7 +222,7 @@ export function ChatGptConnect(props: {
             <Show when={snapshot()?.authUrl}>
               {(url) => (
                 <>
-                  <Action primary onClick={() => void invoke('links.open', { url: url() }).catch(() => {})}>
+                  <Action primary onClick={() => void action.execute(() => invoke('links.open', { url: url() }))}>
                     {t('desktop.onboarding.chatgptReopenBrowser')}
                   </Action>
                   <Action

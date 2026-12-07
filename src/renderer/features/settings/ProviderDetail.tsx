@@ -1,5 +1,6 @@
 import type { DesktopTranslate } from '@tidehand/i18n/desktop';
 import { createSignal, createUniqueId, For, onCleanup, Show } from 'solid-js';
+import { CHATGPT_SIWC_PRESET_ID } from '../../../shared/chatgpt-siwc';
 import { computeQuotaPaceRemainingPercent } from '../../../shared/model-routing';
 import {
   isManagedRuntime,
@@ -23,6 +24,7 @@ import { Icon } from '../../ui/icons';
 import { CommandButton, ErrorNotice, Loading, SelectField, SwitchField, timestamp } from '../../ui/live';
 import { ModelCatalogPanel } from './ModelCatalogPanel';
 import { ImpactRows } from './ModelRoutes';
+import { ChatGptConnect } from '../onboarding/ChatGptConnect';
 import { OAuthConnect } from './OAuthConnect';
 import { presetLabel } from './ProviderEndpointForm';
 import { createRuntimePreparation, RuntimeProgress } from './RuntimePreparation';
@@ -56,6 +58,7 @@ export function ProviderDetail(props: {
   >();
   const [loginUrl, setLoginUrl] = createSignal<string>();
   const [renewOAuth, setRenewOAuth] = createSignal(false);
+  const [renewChatGpt, setRenewChatGpt] = createSignal(false);
   const [lifecycle, setLifecycle] = createSignal<LifecycleAction>();
   const menuId = createUniqueId();
   let menuRef: HTMLDivElement | undefined;
@@ -598,6 +601,11 @@ export function ProviderDetail(props: {
                       {t('desktop.settingsModels.renewSignIn')}
                     </Action>
                   </Show>
+                  <Show when={props.connection.presetId === CHATGPT_SIWC_PRESET_ID}>
+                    <Action disabled={action.pending()} onClick={() => setRenewChatGpt(true)}>
+                      {t('desktop.settingsModels.renewSignIn')}
+                    </Action>
+                  </Show>
                   <Show
                     when={isStandalone()}
                     fallback={
@@ -763,6 +771,15 @@ export function ProviderDetail(props: {
             connectionId={props.connection.id}
             onClose={() => setRenewOAuth(false)}
           />
+        </Modal>
+      </Show>
+
+      <Show when={renewChatGpt()}>
+        <Modal
+          title={t('desktop.settingsModels.renewSignIn') + ' · ' + props.connection.name}
+          onClose={() => setRenewChatGpt(false)}
+        >
+          <ChatGptConnect autoStart onConnected={() => setRenewChatGpt(false)} />
         </Modal>
       </Show>
 

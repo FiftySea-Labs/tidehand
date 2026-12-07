@@ -238,37 +238,35 @@ export function ProviderEndpointForm(props: {
                 />
               </div>
             </Show>
-            <Show when={!props.preset}>
-              <details class="live-disclosure">
-                <summary>{t('desktop.settingsModels.advanced')}</summary>
-                <For each={headers().map((item) => item.id)}>
-                  {(id) => {
-                    const header = () => headers().find((item) => item.id === id);
-                    return (
-                      <div class="provider-headers">
-                        <Field
-                          label={t('desktop.settingsModels.headerName')}
-                          value={header()?.name ?? ''}
-                          onInput={(name) => updateHeader(id, { name })}
-                        />
-                        <Field
-                          label={t('desktop.settingsCapabilities.headerValue')}
-                          type="password"
-                          value={header()?.value ?? ''}
-                          onInput={(value) => updateHeader(id, { value })}
-                        />
-                        <Action onClick={() => setHeaders((items) => items.filter((item) => item.id !== id))}>
-                          {t('common.action.remove')}
-                        </Action>
-                      </div>
-                    );
-                  }}
-                </For>
-                <Action onClick={() => setHeaders((items) => [...items, { id: nextHeader++, name: '', value: '' }])}>
-                  {t('desktop.settingsModels.addRequestHeader')}
-                </Action>
-              </details>
-            </Show>
+            <details class="live-disclosure">
+              <summary>{t('desktop.settingsModels.advanced')}</summary>
+              <For each={headers().map((item) => item.id)}>
+                {(id) => {
+                  const header = () => headers().find((item) => item.id === id);
+                  return (
+                    <div class="provider-headers">
+                      <Field
+                        label={t('desktop.settingsModels.headerName')}
+                        value={header()?.name ?? ''}
+                        onInput={(name) => updateHeader(id, { name })}
+                      />
+                      <Field
+                        label={t('desktop.settingsCapabilities.headerValue')}
+                        type="password"
+                        value={header()?.value ?? ''}
+                        onInput={(value) => updateHeader(id, { value })}
+                      />
+                      <Action onClick={() => setHeaders((items) => items.filter((item) => item.id !== id))}>
+                        {t('common.action.remove')}
+                      </Action>
+                    </div>
+                  );
+                }}
+              </For>
+              <Action onClick={() => setHeaders((items) => [...items, { id: nextHeader++, name: '', value: '' }])}>
+                {t('desktop.settingsModels.addRequestHeader')}
+              </Action>
+            </details>
             <ErrorNotice error={links.error()} showCode={false} />
             <footer>
               <Action

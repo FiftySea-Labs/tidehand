@@ -97,8 +97,12 @@ export function ClaudeConnect(props: { onClose: () => void; onApi: () => void })
       }
       const login = await invoke<{ authUrl?: string }>('models.login', { connectionId: draft.id });
       if (generation !== attempt) return;
+      const url = login.authUrl ?? 'https://claude.ai/login';
       setPendingAction(undefined);
-      setWaiting(login.authUrl ?? 'https://claude.ai/login');
+      setWaiting(url);
+      if (login.authUrl) {
+        await invoke('links.open', { url: login.authUrl });
+      }
       pollLogin(draft.id, attempt, 145);
     });
   }

@@ -1,3 +1,4 @@
+import { CHATGPT_SIWC_PRESET_ID } from '../../../shared/chatgpt-siwc';
 import type { ModelSelection } from '../../../shared/host';
 import type { RuntimesInventoryResponse, ToolRuntimeSnapshot } from '../../../shared/model-runtimes';
 import { modelProtocols, type ModelProtocol } from '../../../shared/provider-presets';
@@ -571,6 +572,8 @@ function ConnectionEditor(props: { connection: ModelConnection; focusCredential?
           when={
             kind() !== 'codex' &&
             kind() !== 'acp-plugin' &&
+            props.connection.authMode !== 'oauth' &&
+            props.connection.presetId !== CHATGPT_SIWC_PRESET_ID &&
             !(kind() === 'antigravity' && props.connection.authMode !== 'api-key')
           }
         >

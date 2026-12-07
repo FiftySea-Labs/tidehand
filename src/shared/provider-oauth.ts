@@ -36,7 +36,7 @@ export const providerOAuthDescriptors: Readonly<Record<string, ProviderOAuthDesc
     callbackPort: 56121,
     modelsDiscoveryUrl: 'https://api.x.ai/v1/models',
     subscriptionBaseUrl: 'https://api.x.ai/v1',
-    subscriptionProtocol: 'openai-chat',
+    subscriptionProtocol: 'openai-responses',
     allowedAuthHosts: ['auth.x.ai', 'accounts.x.ai'],
     labelKey: 'presets.oauth.xai',
   },
@@ -143,6 +143,7 @@ export const oauthAllowedHosts = new Set<string>([
   'claude.ai',
   'console.anthropic.com',
   'accounts.google.com',
+  'support.google.com',
   ...Object.values(providerOAuthDescriptors).flatMap((item) => item.allowedAuthHosts),
 ]);
 

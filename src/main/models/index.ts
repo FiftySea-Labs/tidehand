@@ -188,7 +188,7 @@ export function createModels(
     onSignedOut: (connectionId) => {
       if (!connectionId) return;
       const existing = store.get<Connection>(TABLE.connection, connectionId);
-      if (!existing || existing.removed) return;
+      if (!existing || existing.removed || existing.disconnected) return;
       store.put<Connection>(TABLE.connection, {
         ...existing,
         disconnected: true,

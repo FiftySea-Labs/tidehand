@@ -110,7 +110,12 @@ export type Route = Item & {
   autoFallback: boolean;
   candidates: CandidateConfig[];
 };
-export type Credentials = { apiKey?: string; headers?: Record<string, string>; envVars?: Record<string, string> };
+export type Credentials = {
+  apiKey?: string;
+  headers?: Record<string, string>;
+  envVars?: Record<string, string>;
+  baseUrl?: string;
+};
 export type Secrets = {
   isAvailable?(): Promise<boolean>;
   get(id: string): Promise<string | undefined>;

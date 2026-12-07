@@ -14,6 +14,7 @@
 
 import type { RateWindow, RouteQuota } from '../../shared/model-routing';
 import { supportsQuotaByDescriptor } from '../../shared/runtime-descriptors';
+import { getModelNetworkFetch } from './proxy-env';
 import type { Connection, Credentials } from './types';
 
 const QUOTA_TIMEOUT_MS = 6_000;
@@ -44,6 +45,15 @@ export function supportsConnectionQuota(
   connection: Pick<Connection, 'kind' | 'presetId' | 'authMode'> & { secretId?: string; baseUrl?: string },
 ): boolean {
   return supportsQuotaByDescriptor(connection);
+}
+
+export function connectionReportsQuota(
+  connection: Pick<Connection, 'kind' | 'presetId' | 'authMode'> & { secretId?: string; baseUrl?: string },
+  hasRuntimeQuota: boolean,
+): boolean {
+  if (connection.kind === 'pi') return supportsConnectionQuota(connection);
+  if (connection.kind === 'antigravity') return supportsConnectionQuota(connection) && hasRuntimeQuota;
+  return hasRuntimeQuota;
 }
 
 /**
@@ -171,17 +181,18 @@ export function parseOpenCodeGoUsage(payload: unknown, observedAt = Date.now()):
 export async function readExternalConnectionQuota(
   connection: Connection,
   credentials: Credentials,
-  fetchFn: typeof fetch = fetch,
+  fetchFn?: typeof fetch,
 ): Promise<RouteQuota | null> {
   // Anti-ban guardrail: never issue any non-ACP HTTP quota request for Antigravity.
   if (connection.kind === 'antigravity') return null;
 
+  const activeFetch = fetchFn ?? getModelNetworkFetch();
   const token = credentials.apiKey?.trim();
   const preset = (connection.presetId ?? '').toLowerCase();
 
   if (preset === 'openrouter') {
     if (!token) return null;
-    const res = await fetchFn(OPENROUTER_CREDITS_URL, {
+    const res = await activeFetch(OPENROUTER_CREDITS_URL, {
       method: 'GET',
       headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
       signal: AbortSignal.timeout(QUOTA_TIMEOUT_MS),
@@ -190,9 +201,9 @@ export async function readExternalConnectionQuota(
     return parseOpenRouterCredits(await res.json());
   }
 
-  if (preset === 'kimi' || preset === 'kimi-coding') {
+  if (preset === 'moonshot-kimi-code' || preset === 'kimi' || preset === 'kimi-coding') {
     if (!token) return null;
-    const res = await fetchFn(KIMI_CODE_USAGES_URL, {
+    const res = await activeFetch(KIMI_CODE_USAGES_URL, {
       method: 'GET',
       headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
       signal: AbortSignal.timeout(QUOTA_TIMEOUT_MS),
@@ -201,7 +212,7 @@ export async function readExternalConnectionQuota(
     return parseKimiCodeUsage(await res.json());
   }
 
-  if (connection.kind === 'opencode' || preset === 'opencode') {
+  if (connection.kind === 'opencode' || preset === 'opencode-go' || preset === 'opencode') {
     if (
       connection.kind === 'opencode' &&
       (connection.baseUrl || (connection.authMode === 'free' && !connection.secretId))
@@ -209,7 +220,7 @@ export async function readExternalConnectionQuota(
       return null;
     }
     if (!token) return null;
-    const res = await fetchFn(OPENCODE_GO_USAGE_URL, {
+    const res = await activeFetch(OPENCODE_GO_USAGE_URL, {
       method: 'GET',
       headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
       signal: AbortSignal.timeout(QUOTA_TIMEOUT_MS),

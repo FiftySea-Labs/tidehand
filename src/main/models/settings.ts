@@ -19,7 +19,7 @@ import {
 } from '../../shared/runtime-descriptors';
 import { refreshAccountQuota } from './account-quota';
 import { stableExposedToolName } from './acp';
-import { readExternalConnectionQuota, supportsConnectionQuota } from './quota-providers';
+import { connectionReportsQuota, readExternalConnectionQuota, supportsConnectionQuota } from './quota-providers';
 import { providerPreset, modelProtocol } from '../../shared/provider-presets';
 import {
   applyConnectionEnvVarPatch,
@@ -422,10 +422,7 @@ export function modelSettings(
           providerKey: providerIdentity(connection),
           subscription: isSubscriptionConnection(connection),
           quota: readQuota(store, connection),
-          reportsQuota:
-            connection.kind === 'antigravity'
-              ? supportsConnectionQuota(connection) && !!runtime[connection.kind].quota
-              : !!runtime[connection.kind].quota,
+          reportsQuota: connectionReportsQuota(connection, !!runtime[connection.kind].quota),
         })),
         models: models.map((model) => publicModel(model, byId.get(model.connectionId))),
         routes: modelRoutes(store),
@@ -751,6 +748,8 @@ export function modelSettings(
           store.remove(TABLE.quota, `${connection.id}:${connection.identityEpoch}`);
         }
       });
+      if (connection.presetId === CHATGPT_SIWC_PRESET_ID)
+        await extras?.chatGptSiwc?.signOut({ forgetAccount: removed }).catch(() => {});
       if (connection.secretId) await secrets.remove(connection.secretId).catch(() => {});
       if (removed) await removeConnectionEnvVars(secrets, connection.id);
       runtime[connection.kind]?.evictConnection?.(connection.id);
@@ -1236,6 +1235,7 @@ export function modelSettings(
     'models.discoverLocalServers': async () => ({
       servers: await discoverLocalModelServers({
         existingConnections: store.list<Connection>(TABLE.connection),
+        includeExtended: true,
       }),
     }),
     ...(extras?.oauth

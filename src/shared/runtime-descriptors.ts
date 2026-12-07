@@ -182,7 +182,14 @@ export const PRESET_ONBOARDING_DESCRIPTORS: Readonly<Record<string, PresetOnboar
   },
 };
 
-export const QUOTA_CAPABLE_PRESET_IDS: ReadonlySet<string> = new Set(['openrouter', 'kimi', 'kimi-coding', 'opencode']);
+export const QUOTA_CAPABLE_PRESET_IDS: ReadonlySet<string> = new Set([
+  'openrouter',
+  'moonshot-kimi-code',
+  'kimi',
+  'kimi-coding',
+  'opencode-go',
+  'opencode',
+]);
 
 export type ModelFamilyCacheRateRule = {
   family: string;

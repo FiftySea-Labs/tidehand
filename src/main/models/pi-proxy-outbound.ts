@@ -466,13 +466,25 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
   let mediaControl = applyInlineImageHysteresis(input.messages, mediaBudget);
   let outbound = await buildOutbound(mediaControl.messages);
 
-  let currentUpstreamBodyText: string | undefined;
-  let upstream = await endpoint(destination, path, activeCredentials, {
-    body: outbound.outboundBody,
+  const hasContinuation =
+    continuation.length > 0 || responsesContinuation.length > 0 || anthropicContinuation.length > 0;
+  const endpointMeta = {
     signal: upstreamSignal,
     protocol,
-    extraHeaders: outbound.extraHeaders,
-  });
+    authMode: input.connection.authMode,
+    presetId: input.connection.presetId,
+    sessionId: input.handle ?? input.promptCacheKey ?? input.connection.id,
+    initiator: hasContinuation ? ('agent' as const) : ('user' as const),
+  };
+  const sendUpstream = (body: string, extraHeaders?: Record<string, string>) =>
+    endpoint(destination, path, activeCredentials, {
+      ...endpointMeta,
+      body,
+      extraHeaders,
+    });
+
+  let currentUpstreamBodyText: string | undefined;
+  let upstream = await sendUpstream(outbound.outboundBody, outbound.extraHeaders);
   const setUpstream = (res: Response): void => {
     upstream = res;
     currentUpstreamBodyText = undefined;
@@ -496,14 +508,7 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
       const refreshed = await input.refreshCredentials();
       if (refreshed?.apiKey) {
         activeCredentials = { ...activeCredentials, ...refreshed };
-        setUpstream(
-          await endpoint(destination, path, activeCredentials, {
-            body: outbound.outboundBody,
-            signal: upstreamSignal,
-            protocol,
-            extraHeaders: outbound.extraHeaders,
-          }),
-        );
+        setUpstream(await sendUpstream(outbound.outboundBody, outbound.extraHeaders));
       }
     } catch (refreshError) {
       if (refreshError instanceof HostError) {
@@ -541,14 +546,7 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
           ),
         );
         outbound = await buildOutbound(mediaControl.messages, tightenedSingleCap);
-        setUpstream(
-          await endpoint(destination, path, activeCredentials, {
-            body: outbound.outboundBody,
-            signal: upstreamSignal,
-            protocol,
-            extraHeaders: outbound.extraHeaders,
-          }),
-        );
+        setUpstream(await sendUpstream(outbound.outboundBody, outbound.extraHeaders));
       }
     }
   }
@@ -574,13 +572,7 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
       if (injectedOpenAiCacheKey && rejection) {
         retriedWithoutCacheKey = true;
         const { prompt_cache_key: _ignoredKey, ...withoutCacheKey } = payload;
-        setUpstream(
-          await endpoint(destination, path, activeCredentials, {
-            body: JSON.stringify(withoutCacheKey),
-            signal: upstreamSignal,
-            protocol,
-          }),
-        );
+        setUpstream(await sendUpstream(JSON.stringify(withoutCacheKey)));
         if (upstream.ok) {
           input.cacheCompat?.recordRejection(routeKey, 'prompt_cache', rejection.evidence);
         }
@@ -591,13 +583,7 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
         if (!isContextOverflowErrorMessage(nextErrText) && !skipUnrelated) {
           safeCancelBody(upstream);
           const { stream_options: _ignoredStream, prompt_cache_key: _ignoredKey, ...fallbackPayload } = payload;
-          setUpstream(
-            await endpoint(destination, path, activeCredentials, {
-              body: JSON.stringify(fallbackPayload),
-              signal: upstreamSignal,
-              protocol,
-            }),
-          );
+          setUpstream(await sendUpstream(JSON.stringify(fallbackPayload)));
         }
       }
     }
@@ -616,13 +602,7 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
           cacheableSystemBlockIndex: anthropicSystem?.cacheableBlockIndex,
           ttl: '5m',
         });
-        setUpstream(
-          await endpoint(destination, path, activeCredentials, {
-            body: JSON.stringify(cached5m.payload),
-            signal: upstreamSignal,
-            protocol,
-          }),
-        );
+        setUpstream(await sendUpstream(JSON.stringify(cached5m.payload)));
         if (upstream.ok) {
           input.cacheCompat?.recordRejection(routeKey, 'extended_ttl', rejection.evidence);
         } else if (upstream.status === 400) {
@@ -638,13 +618,7 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
         rejection
       ) {
         const withoutCache = stripAnthropicCacheControl(nativePayload);
-        setUpstream(
-          await endpoint(destination, path, activeCredentials, {
-            body: JSON.stringify(withoutCache),
-            signal: upstreamSignal,
-            protocol,
-          }),
-        );
+        setUpstream(await sendUpstream(JSON.stringify(withoutCache)));
         if (upstream.ok) {
           input.cacheCompat?.recordRejection(routeKey, 'prompt_cache', rejection.evidence);
         } else if (upstream.status === 400) {
@@ -659,13 +633,7 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
         (nativeSearchTool || Array.isArray(nativePayload.system))
       ) {
         safeCancelBody(upstream);
-        setUpstream(
-          await endpoint(destination, path, activeCredentials, {
-            body: JSON.stringify(nativePayloadFallbackBase),
-            signal: upstreamSignal,
-            protocol,
-          }),
-        );
+        setUpstream(await sendUpstream(JSON.stringify(nativePayloadFallbackBase)));
       }
     }
   } else if (
@@ -679,13 +647,7 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
       const rejection = injectedResponsesCacheKey ? classifyCacheOptionRejection(400, err400Text) : undefined;
       if (injectedResponsesCacheKey && rejection) {
         const { prompt_cache_key: _ignoredKey, ...withoutCacheKey } = nativePayload;
-        setUpstream(
-          await endpoint(destination, path, activeCredentials, {
-            body: JSON.stringify(withoutCacheKey),
-            signal: upstreamSignal,
-            protocol,
-          }),
-        );
+        setUpstream(await sendUpstream(JSON.stringify(withoutCacheKey)));
         if (upstream.ok) {
           input.cacheCompat?.recordRejection(routeKey, 'prompt_cache', rejection.evidence);
         } else if (upstream.status === 400) {
@@ -699,13 +661,7 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
         nativeSearchTool
       ) {
         safeCancelBody(upstream);
-        setUpstream(
-          await endpoint(destination, path, activeCredentials, {
-            body: JSON.stringify(nativePayloadFallbackBase),
-            signal: upstreamSignal,
-            protocol,
-          }),
-        );
+        setUpstream(await sendUpstream(JSON.stringify(nativePayloadFallbackBase)));
       }
     }
   }

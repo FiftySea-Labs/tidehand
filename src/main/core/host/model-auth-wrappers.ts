@@ -50,6 +50,36 @@ export function createHostModelAndAuthWrappers(deps: HostModelAndAuthDeps): Hand
       return result;
     },
 
+    'models.startChatGptSignIn': async (input: Data) => {
+      const result = (await deps.models.handlers['models.startChatGptSignIn']?.(input)) as Data | undefined;
+      rememberExternalAuthUrl(result?.authUrl, 'model');
+      return result;
+    },
+
+    'models.chatGptSignInStatus': async (input: Data) => {
+      const result = (await deps.models.handlers['models.chatGptSignInStatus']?.(input)) as Data | undefined;
+      rememberExternalAuthUrl(result?.authUrl, 'model');
+      return result;
+    },
+
+    'models.completeAntigravityLogin': async (input: Data) => {
+      const result = (await deps.models.handlers['models.completeAntigravityLogin']?.(input)) as Data | undefined;
+      rememberExternalAuthUrl(result?.authUrl, 'model');
+      rememberExternalAuthUrl(result?.validationUrl, 'model');
+      if (result?.connected === true) {
+        deps.models.invalidateColdStartProbe?.();
+        deps.recordModelConfigured();
+      }
+      return result;
+    },
+
+    'models.inspectAntigravity': async (input: Data) => {
+      const result = (await deps.models.handlers['models.inspectAntigravity']?.(input)) as Data | undefined;
+      rememberExternalAuthUrl(result?.authUrl, 'model');
+      rememberExternalAuthUrl(result?.validationUrl, 'model');
+      return result;
+    },
+
     'models.startOAuth': async (input: Data) => {
       const result = (await deps.models.handlers['models.startOAuth']?.(input)) as Data | undefined;
       rememberExternalAuthUrl(result?.authUrl, 'model');
