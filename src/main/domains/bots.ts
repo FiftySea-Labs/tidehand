@@ -516,6 +516,7 @@ export function createBots(
     return unread;
   };
 
+  const turnContextSessions = createTurnContextSessionStore({ store });
   const deletionDeps = {
     store,
     getBot: get,
@@ -524,10 +525,9 @@ export function createBots(
       autoCompactor.forgetBot(id);
       extras?.onBotDeleted?.(id);
     },
+    onSessionDeleted: (sessionId: string) => turnContextSessions.delete(sessionId),
     onScheduleChanged: extras?.onScheduleChanged,
   };
-
-  const turnContextSessions = createTurnContextSessionStore();
   const conversationOpsDeps = {
     store,
     runs,

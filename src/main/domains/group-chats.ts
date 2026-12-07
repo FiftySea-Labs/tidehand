@@ -41,8 +41,9 @@ import {
 import {
   advanceGroupBotCursor,
   buildGroupHistoryTurns,
-  buildGroupResumedTurnContextSections,
   composeGroupTurnUserMessage,
+  createGroupTurnContextManager,
+  parseGroupContextRefs,
   selectGroupDeltaWindow,
   stripInternalGroupSessionFields,
   type GroupBotCursor,
@@ -240,6 +241,8 @@ export function createGroupChats(
     getCapabilityProbes?: () => RunCapabilityProbes | undefined;
   },
 ) {
+  const groupTurnCtx = createGroupTurnContextManager(store);
+
   function getBot(botId: string): Bot {
     const found = store.get<Bot>('bots', botId);
     if (!found) throw new HostError('BOT_NOT_FOUND');
@@ -432,6 +435,7 @@ export function createGroupChats(
 
   function bumpSessionEpochs(groupChatId: string) {
     const now = Date.now();
+    groupTurnCtx.clearGroup(groupChatId);
     for (const session of store.list<GroupSession>(GROUP_SESSIONS_TABLE)) {
       if (session.groupChatId !== groupChatId) continue;
       const nextCursors: Record<string, GroupBotCursor> = {};
@@ -598,9 +602,10 @@ export function createGroupChats(
 
     const transcriptLines = windowed.map((m) => formatGroupTranscriptJsonlRow(m));
     const rosterFingerprint = digest(rosterLines);
-    const turnContextSections = buildGroupResumedTurnContextSections({
-      store,
+    const turnContextSections = groupTurnCtx.prepare(run.id, {
       botId: bot.id,
+      groupChatId,
+      groupSessionId,
       cursor,
       frozenSnapshot: frozenGroupMemory?.snapshot,
       currentMemoryEpoch: remembered.epoch,
@@ -631,9 +636,7 @@ export function createGroupChats(
         : { parts: [] as PromptPart[], hasImages: false, textSummary: '' };
     const runReadFilePaths =
       attachments && attachmentIds.length > 0 ? attachments.resolveFilePaths(bot.id, attachmentIds) : [];
-    if (resolvedAttachments.textSummary) {
-      current = `${current}\n\n${resolvedAttachments.textSummary}`;
-    }
+    if (resolvedAttachments.textSummary) current = `${current}\n\n${resolvedAttachments.textSummary}`;
     const currentParts: PromptPart[] | undefined = resolvedAttachments.parts.length
       ? [{ type: 'text', text: current }, ...resolvedAttachments.parts]
       : undefined;
@@ -725,6 +728,7 @@ export function createGroupChats(
   }
 
   function settle(run: Run, prepared: PreparedRun | undefined) {
+    groupTurnCtx.settle(run.id, run.status);
     const groupChatId = run.request.target.groupChatId;
     const groupSessionId = run.request.target.groupSessionId ?? run.request.target.sessionId;
     const groupRoundId = run.request.target.groupRoundId;
@@ -896,12 +900,11 @@ export function createGroupChats(
           : (previous?.memberBotIds ?? []);
         if (memberBotIds.length === 0) throw new HostError('GROUP_MEMBERS_REQUIRED');
 
+        let removedMembers: string[] = [];
         if (previous) {
           const speaking = activeSpeakingBotIds(previous.id);
-          const removed = previous.memberBotIds.filter((id) => !memberBotIds.includes(id));
-          if (removed.some((id) => speaking.has(id))) {
-            throw new HostError('GROUP_MEMBER_BUSY');
-          }
+          removedMembers = previous.memberBotIds.filter((id) => !memberBotIds.includes(id));
+          if (removedMembers.some((id) => speaking.has(id))) throw new HostError('GROUP_MEMBER_BUSY');
         }
 
         const requestedLead = optionalText(input.leadBotId, 'leadBotId', 200);
@@ -941,8 +944,9 @@ export function createGroupChats(
 
         if (!previous) {
           createSessionRecord(next.id, name, OWNER_PRINCIPAL_ID, 'shared');
-        } else if (previous.instructions !== next.instructions) {
-          bumpSessionEpochs(next.id);
+        } else {
+          if (previous.instructions !== next.instructions) bumpSessionEpochs(next.id);
+          for (const id of removedMembers) groupTurnCtx.clearMember(next.id, id);
         }
         return next;
       });
@@ -997,10 +1001,11 @@ export function createGroupChats(
           updatedAt: now,
         });
 
+        const removed = previous.memberBotIds.filter((id) => !nextMembers.includes(id));
+        for (const botId of removed) groupTurnCtx.clearMember(groupChatId, botId);
         const session = latestActiveSessionForPrincipal(groupChatId, OWNER_PRINCIPAL_ID, 'chat_shared');
         if (session) {
           const added = nextMembers.filter((id) => !previous.memberBotIds.includes(id));
-          const removed = previous.memberBotIds.filter((id) => !nextMembers.includes(id));
           for (const botId of added) {
             const name = store.get<Bot>('bots', botId)?.name ?? botId;
             writeGroupMessage(session, { kind: 'system', displayName: 'System' }, `${name} joined the group.`, {
@@ -1163,6 +1168,7 @@ export function createGroupChats(
             store.remove(GROUP_SESSIONS_TABLE, sess.id);
           }
         }
+        groupTurnCtx.clearGroup(groupChatId);
         for (const round of store.list<GroupRound>(GROUP_ROUNDS_TABLE)) {
           if (round.groupChatId === groupChatId) store.remove(GROUP_ROUNDS_TABLE, round.id);
         }
@@ -1371,6 +1377,7 @@ export function createGroupChats(
           if (round.groupSessionId === session.id) store.remove(GROUP_ROUNDS_TABLE, round.id);
         }
         removeSessionMemorySnapshots(store, session.id);
+        groupTurnCtx.clearSession(groupChatId, session.id);
         store.remove(GROUP_SESSIONS_TABLE, session.id);
       });
       extras?.onGroupChanged?.(groupChatId, groupSessionId);
@@ -1524,24 +1531,7 @@ export function createGroupChats(
           },
         );
 
-        const contextRefs: StructuredContextRef[] = Array.isArray(input.contextRefs)
-          ? (input.contextRefs as unknown[])
-              .slice(0, 32)
-              .filter((e): e is Record<string, unknown> => Boolean(e && typeof e === 'object'))
-              .filter(
-                (e) =>
-                  typeof e.kind === 'string' &&
-                  ['bot', 'file', 'dir', 'skill', 'flow', 'session'].includes(e.kind) &&
-                  typeof e.id === 'string' &&
-                  e.id.trim().length > 0,
-              )
-              .map((e) => ({
-                kind: e.kind as StructuredContextRef['kind'],
-                id: String(e.id).trim(),
-                label:
-                  typeof e.label === 'string' && e.label.trim() ? e.label.trim().slice(0, 200) : String(e.id).trim(),
-              }))
-          : [];
+        const contextRefs = parseGroupContextRefs(input.contextRefs);
 
         const { round, runIds } = dispatchMemberRuns({
           groupChat,
@@ -1662,6 +1652,7 @@ export function createGroupChats(
     validatePrepared,
     settle,
     handlers,
+    onBotDeleted: (botId: string) => groupTurnCtx.clearBot(botId),
   };
 }
 

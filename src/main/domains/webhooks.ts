@@ -93,17 +93,8 @@ export interface InboundWebhookPublic {
   updatedAt: number;
 }
 
-export interface WebhookPublicRelayStatus {
-  relayConnected: boolean;
-  relayMode: 'default' | 'custom' | 'lan_only' | 'disabled';
-  relayOrigin?: string;
-  relaySupportsWebhooks: boolean;
-  localBaseUrl?: string;
-  dailyUsed?: number;
-  dailyLimit?: number;
-  dailyResetAt?: number;
-  droppedSinceLastDrain?: number;
-}
+import type { WebhookPublicRelayStatus } from '../../shared/host';
+export type { WebhookPublicRelayStatus };
 
 export interface WebhookQueuedEventRecord extends Item {
   id: string;

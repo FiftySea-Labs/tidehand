@@ -161,6 +161,7 @@ export interface StoreTableRecordMap {
   ssh_hosts: Item & { alias?: string; host?: string };
   tool_receipts: StoredToolReceiptRecord;
   turn_change_sets: TurnChangeSetSummary;
+  turn_context_states: Item & { delivered?: Record<string, string>; updatedAt?: number };
   usage_ledger: Item & { runId?: string };
   web_search_settings: Item;
   workspace_doc_snapshots: Item & { botId?: string; sessionId?: string; compactionKey?: string };
@@ -251,6 +252,7 @@ export const KNOWN_STORE_TABLES: readonly KnownStoreTable[] = [
   'ssh_hosts',
   'tool_receipts',
   'turn_change_sets',
+  'turn_context_states',
   'usage_ledger',
   'web_search_settings',
   'workspace_doc_snapshots',

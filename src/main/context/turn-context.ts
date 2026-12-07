@@ -1,3 +1,6 @@
+import type { Item, Store } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
+
 /**
  * Structured, bounded `<turn-context>` delta builder used across BOT and Group Chat
  * turns to stream mid-session changes in user messages without busting KV prompt caches.
@@ -45,6 +48,8 @@ export interface ResumedTurnDeltaInput {
  * Tracks what each channel/category currently holds versus what was last delivered in the
  * active compaction segment, guaranteeing idempotent delta emission and atomic reset on compaction.
  */
+const EPHEMERAL_TURN_CONTEXT_KINDS = new Set<TurnContextKind>(['delegations']);
+
 export class TurnContextState {
   private readonly current = new Map<TurnContextKind, readonly string[]>();
   private readonly delivered = new Map<TurnContextKind, string>();
@@ -52,7 +57,10 @@ export class TurnContextState {
   constructor(initialDelivered?: Readonly<Partial<Record<TurnContextKind, string>>>) {
     if (initialDelivered) {
       for (const [k, v] of Object.entries(initialDelivered)) {
-        if (typeof v === 'string') this.delivered.set(k as TurnContextKind, v);
+        const kind = k as TurnContextKind;
+        if (typeof v === 'string' && !EPHEMERAL_TURN_CONTEXT_KINDS.has(kind)) {
+          this.delivered.set(kind, v);
+        }
       }
     }
   }
@@ -151,9 +159,11 @@ export class TurnContextState {
     this.delivered.clear();
     if (seededBaseline) {
       for (const [k, lines] of Object.entries(seededBaseline)) {
+        const kind = k as TurnContextKind;
+        if (EPHEMERAL_TURN_CONTEXT_KINDS.has(kind)) continue;
         const cleaned = (lines ?? []).map((l) => l.trim()).filter((l) => l.length > 0);
         if (cleaned.length > 0) {
-          this.delivered.set(k as TurnContextKind, cleaned.join('\n'));
+          this.delivered.set(kind, cleaned.join('\n'));
         }
       }
     }
@@ -171,48 +181,152 @@ export class TurnContextState {
 
 export interface TurnContextSessionStore {
   getOrCreate(sessionId: string): TurnContextState;
+  prepare(sessionId: string, input: ResumedTurnDeltaInput): { sections: TurnContextSection[]; commit: () => void };
+  persist(sessionId: string): void;
   reset(sessionId: string, seededBaseline?: Readonly<Partial<Record<TurnContextKind, readonly string[]>>>): void;
   delete(sessionId: string): void;
+  deleteWhere(predicate: (sessionId: string) => boolean): void;
   size(): number;
 }
 
 const DEFAULT_MAX_TRACKED_SESSIONS = 256;
 
+type StoredTurnContextStateRecord = Item & {
+  delivered?: Partial<Record<TurnContextKind, string>>;
+  updatedAt?: number;
+};
+
 /**
- * Bounded per-session registry of persistent `TurnContextState` trackers so resumed
- * BOT/Group turns retain their `{ current, delivered }` delta watermarks across turns
+ * Bounded per-session registry of `TurnContextState` trackers with optional SQLite
+ * persistence (`STORE_TABLES.turn_context_states`), so resumed BOT and Group Chat
+ * turns retain their `{ current, delivered }` delta watermarks across process restarts
  * and atomically reset whenever a session compacts or deletes.
  */
-export function createTurnContextSessionStore(maxSessions = DEFAULT_MAX_TRACKED_SESSIONS): TurnContextSessionStore {
+export function createTurnContextSessionStore(
+  options?: number | { readonly store?: Store; readonly maxSessions?: number },
+): TurnContextSessionStore {
+  const maxSessions = typeof options === 'number' ? options : (options?.maxSessions ?? DEFAULT_MAX_TRACKED_SESSIONS);
+  const store = typeof options === 'number' ? undefined : options?.store;
   const states = new Map<string, TurnContextState>();
+  const persistedDigests = new Map<string, string>();
+
+  const serializeDelivered = (delivered: Partial<Record<TurnContextKind, string>>): string => {
+    const entries = Object.entries(delivered).sort(([a], [b]) => a.localeCompare(b));
+    return entries.length === 0 ? '' : JSON.stringify(entries);
+  };
+
+  const evictIfNeeded = (): void => {
+    if (states.size >= maxSessions) {
+      const oldestKey = states.keys().next().value;
+      if (oldestKey !== undefined) {
+        states.delete(oldestKey);
+        persistedDigests.delete(oldestKey);
+      }
+    }
+  };
+
+  const persistState = (sessionId: string, state: TurnContextState): void => {
+    if (!store) return;
+    const rawDelivered = state.snapshot();
+    const delivered: Partial<Record<TurnContextKind, string>> = {};
+    for (const [k, v] of Object.entries(rawDelivered)) {
+      const kind = k as TurnContextKind;
+      if (typeof v === 'string' && !EPHEMERAL_TURN_CONTEXT_KINDS.has(kind)) {
+        delivered[kind] = v;
+      }
+    }
+    const nextDigest = serializeDelivered(delivered);
+    const prevDigest = persistedDigests.get(sessionId);
+    if (prevDigest === nextDigest) return;
+    if (nextDigest === '') {
+      if (prevDigest !== undefined || store.get(STORE_TABLES.turn_context_states, sessionId)) {
+        store.remove(STORE_TABLES.turn_context_states, sessionId);
+      }
+      persistedDigests.set(sessionId, '');
+      return;
+    }
+    store.put<StoredTurnContextStateRecord>(STORE_TABLES.turn_context_states, {
+      id: sessionId,
+      delivered,
+      updatedAt: Date.now(),
+    });
+    persistedDigests.set(sessionId, nextDigest);
+  };
+
+  const getOrCreate = (sessionId: string): TurnContextState => {
+    const existing = states.get(sessionId);
+    if (existing) {
+      states.delete(sessionId);
+      states.set(sessionId, existing);
+      return existing;
+    }
+    evictIfNeeded();
+    const persisted = store?.get<StoredTurnContextStateRecord>(STORE_TABLES.turn_context_states, sessionId);
+    const created = new TurnContextState(persisted?.delivered);
+    states.set(sessionId, created);
+    if (store) {
+      persistedDigests.set(sessionId, serializeDelivered(created.snapshot()));
+    }
+    return created;
+  };
+
   return {
-    getOrCreate(sessionId) {
+    getOrCreate,
+    prepare(sessionId, input) {
+      const state = getOrCreate(sessionId);
+      const { sections, commit } = prepareResumedTurnContextSections(input, state);
+      return {
+        sections,
+        commit: () => {
+          commit();
+          persistState(sessionId, state);
+        },
+      };
+    },
+    persist(sessionId) {
       const existing = states.get(sessionId);
-      if (existing) {
-        states.delete(sessionId);
-        states.set(sessionId, existing);
-        return existing;
-      }
-      if (states.size >= maxSessions) {
-        const oldestKey = states.keys().next().value;
-        if (oldestKey !== undefined) states.delete(oldestKey);
-      }
-      const created = new TurnContextState();
-      states.set(sessionId, created);
-      return created;
+      if (existing) persistState(sessionId, existing);
     },
     reset(sessionId, seededBaseline) {
       const existing = states.get(sessionId);
       if (existing) {
         existing.resetOnCompaction(seededBaseline);
+        persistState(sessionId, existing);
       } else if (seededBaseline) {
+        evictIfNeeded();
         const created = new TurnContextState();
         created.resetOnCompaction(seededBaseline);
         states.set(sessionId, created);
+        persistState(sessionId, created);
+      } else {
+        persistedDigests.delete(sessionId);
+        if (store?.get(STORE_TABLES.turn_context_states, sessionId)) {
+          store.remove(STORE_TABLES.turn_context_states, sessionId);
+        }
       }
     },
     delete(sessionId) {
       states.delete(sessionId);
+      persistedDigests.delete(sessionId);
+      if (store?.get(STORE_TABLES.turn_context_states, sessionId)) {
+        store.remove(STORE_TABLES.turn_context_states, sessionId);
+      }
+    },
+    deleteWhere(predicate) {
+      for (const id of [...states.keys()]) {
+        if (predicate(id)) {
+          states.delete(id);
+          persistedDigests.delete(id);
+        }
+      }
+      if (store) {
+        for (const row of store.list<Item>(STORE_TABLES.turn_context_states)) {
+          if (predicate(row.id)) {
+            persistedDigests.delete(row.id);
+            store.remove(STORE_TABLES.turn_context_states, row.id);
+          }
+        }
+      }
     },
     size() {
       return states.size;

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { ApprovalAuthority, BotGrantMode, FlowGrantMode, GroupGrantMode } from '@tidehand/remote-protocol';
 import { HostError, type Item, type Store } from '../../../shared/host';
-import { sanitizeUserDisplayName, syncProfileDisplayNameFromOwner } from '../../domains/user-profile';
+import { sanitizeUserDisplayName, syncProfileDisplayNameFromOwner } from '../../policy/user-profile-policy';
 import {
   buildFailClosedPolicy,
   buildPresetPrincipalPolicy,

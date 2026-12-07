@@ -87,7 +87,7 @@ describe('Phase 2 — OpenAI SIWC Auth Lifecycle, Rotation & Security', () => {
       const issuer = 'https://auth.openai.com';
       const apiBase = 'https://api.openai.com/v1';
 
-      let currentNow = 1_700_000_000_000;
+      const currentNow = 1_700_000_000_000;
       let nextSub = 'sub-alice-001';
       let nextGrantDirectScope = false; // First login simulates plan-usage-off
       let refreshCount = 0;

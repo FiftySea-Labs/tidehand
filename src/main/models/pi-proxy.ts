@@ -8,7 +8,7 @@ import { HostError, type Data, type RunUsage } from '../../shared/host';
 import { formatToolErrorPayload } from '../../shared/tool-errors';
 import { createLogger, getLogContext } from '../diagnostics/logger';
 import { redactText } from '../diagnostics/redact';
-import { normalizeAnthropicUsage, normalizeOpenAiUsage } from '../usage/normalize';
+import { normalizeAnthropicUsage, normalizeOpenAiUsage } from '../../shared/usage-normalize';
 import { classifyChatGptUpstreamError, createChatGptSseUnwrapper } from './chatgpt-siwc-adapter';
 import { ContinuationCompactor } from './continuation-compactor';
 import { dispatchPiProxyUpstream, safeCancelBody, type PiProxyExposedTool } from './pi-proxy-outbound';
