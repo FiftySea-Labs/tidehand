@@ -5,7 +5,10 @@ import { join } from 'node:path';
 import test from 'node:test';
 import type { RemoteMessage, UnifiedInboxSnapshot } from '@tidehand/remote-protocol';
 import type { Data, HostResponse, Run } from '../../../shared/host';
+import { createHostInboxAdapters } from '../../core/host/inbox-adapters';
+import { createDomains } from '../../domains/index';
 import { createGlobalSearch } from '../../domains/global-search';
+import { createRuntime } from '../../runtime/runs';
 import { openWorkspace } from '../../storage/sqlite';
 import { createRemoteEventBus } from '../event-bus';
 import { createRemoteGateway } from '../gateway';
@@ -478,5 +481,195 @@ test('conversations.openBot hides turnChanges without workspaceBrowseAndDiff, in
     assert.equal((topicEvents[2]!.payload as Data).status, 'dispatching');
   } finally {
     cleanup();
+  }
+});
+
+test('followUps.respond preserves caller origin, inbox adapters block proactive_feedback for non-owners, search.global and group roster never fall back to bot.role, and rewindPreview hides owner memory IDs', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-acl-r02-r16-'));
+  const store = openWorkspace(dir);
+  const aclStore = createRemoteAclStore(store);
+  const runtime = createRuntime(store);
+  const capturedSystemPrompts: string[] = [];
+  const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dir, aclStore });
+  runtime.configure(domains, {
+    handlers: {},
+    async execute(execution) {
+      const sysMsg = execution.prepared.messages.find((m) => m.role === 'system');
+      if (sysMsg?.content) capturedSystemPrompts.push(sysMsg.content);
+      const attemptId = execution.attempt({ modelId: 'fake' });
+      execution.phase(attemptId, 'send_intent');
+      execution.phase(attemptId, 'accepted');
+      return { text: 'OK' };
+    },
+  });
+  runtime.resume();
+
+  try {
+    const botA = domains.handlers['bots.save']!({
+      name: 'PublicHelper',
+      summary: 'Helpful assistant',
+      role: 'TOP_SECRET_ROLE_ALPHA_TOKEN',
+    }) as { id: string };
+    const botB = domains.handlers['bots.save']!({
+      name: 'SilentMember',
+      role: 'TOP_SECRET_ROLE_BETA_TOKEN',
+    }) as { id: string };
+
+    const member = aclStore.savePrincipal({
+      displayName: 'Member',
+      preset: 'custom',
+      bots: {
+        defaultMode: 'none',
+        grants: { [botA.id]: 'chat_shared', [botB.id]: 'chat_shared' },
+        canCreateDedicatedBot: false,
+      },
+      capabilities: { workspaceBrowseAndDiff: true, memoryAccess: 'none' },
+    });
+
+    // R-16a: search.global for non-owner skips bot.role-only matches and never exposes bot.role in snippet.
+    const search = createGlobalSearch(store, aclStore);
+    const roleOnlyHits = search.handlers['search.global']!({
+      query: 'TOP_SECRET_ROLE_ALPHA_TOKEN',
+      principalId: member.id,
+    }) as { items: Array<{ id: string; snippet: string }> };
+    assert.deepEqual(roleOnlyHits.items, [], 'Non-owner search.global must skip BOTs matching only role');
+
+    const nameHits = search.handlers['search.global']!({
+      query: 'SilentMember',
+      principalId: member.id,
+    }) as { items: Array<{ id: string; snippet: string }> };
+    assert.equal(nameHits.items.length, 1);
+    assert.equal(nameHits.items[0]?.snippet, '', 'Non-owner search.global must not fall back to bot.role in snippet');
+
+    // R-16b: Group chat member roster uses m.summary only and never injects sibling BOT role.
+    const gc = domains.handlers['groupChats.save']!({
+      name: 'Collab Group',
+      memberBotIds: [botA.id, botB.id],
+      leadBotId: botA.id,
+    }) as { id: string };
+    const gSess = domains.handlers['groupChats.sessions.create']!({
+      groupChatId: gc.id,
+      visibility: 'shared',
+    }) as { id: string };
+    const gSent = (await domains.handlers['groupChats.send']!({
+      groupChatId: gc.id,
+      groupSessionId: gSess.id,
+      text: '@PublicHelper say hi',
+      requestId: 'gc-roster-check',
+    })) as { runIds: string[] };
+    for (const runId of gSent.runIds) {
+      await runtime.runs.wait(runId);
+    }
+    assert.ok(capturedSystemPrompts.length > 0);
+    for (const sys of capturedSystemPrompts) {
+      assert.equal(
+        sys.includes('TOP_SECRET_ROLE_BETA_TOKEN'),
+        false,
+        'Group roster brief must never leak sibling BOT private role into system prompt',
+      );
+      assert.ok(sys.includes('- SilentMember'), 'Member without summary should still appear by name in roster');
+    }
+
+    // R-02: followUps.respond preserves caller origin on the created BOT run.
+    const sess = domains.handlers['conversations.create']!({
+      botId: botA.id,
+      visibility: 'shared',
+    }) as { id: string };
+    store.put('follow_ups', {
+      id: 'fu-origin-1',
+      version: 1,
+      botId: botA.id,
+      sessionId: sess.id,
+      title: 'Need info',
+      condition: 'time',
+      dueAt: Date.now() - 1000,
+      status: 'awaiting',
+      updatedAt: Date.now(),
+    });
+    const fuRes = domains.handlers['followUps.respond']!({
+      botId: botA.id,
+      id: 'fu-origin-1',
+      expectedVersion: 1,
+      requestId: 'req-fu-origin-1',
+      text: 'Member follow-up reply',
+      origin: { kind: 'remote_mobile', principalId: member.id },
+    }) as { runId: string };
+    const fuRun = store.get<Run>('runs', fuRes.runId);
+    assert.equal(fuRun?.request.origin?.principalId, member.id, 'followUps.respond must forward caller origin');
+    await runtime.runs.wait(fuRes.runId);
+
+    // R-15: conversations.rewindPreview domain handler strips affectedMemoryIds & affectedCandidateIds for non-owners.
+    const msgs = store
+      .list<{ id: string; botId?: string; sessionId?: string; role?: string; seq?: number }>('messages')
+      .filter((m) => m.botId === botA.id && m.sessionId === sess.id && m.role === 'user');
+    assert.ok(msgs.length > 0);
+    const targetMsgId = msgs[0]!.id;
+    store.put('memories', {
+      id: 'mem-owner-rewind',
+      botId: botA.id,
+      text: 'Owner private memory',
+      status: 'effective',
+      sourceRefs: [targetMsgId],
+      updatedAt: Date.now(),
+    });
+    store.put('memory_candidates', {
+      id: 'cand-owner-rewind',
+      botId: botA.id,
+      text: 'Owner private candidate',
+      status: 'pending',
+      sourceRefs: [targetMsgId],
+      updatedAt: Date.now(),
+    });
+    const ownerPreview = domains.handlers['conversations.rewindPreview']!({
+      botId: botA.id,
+      sessionId: sess.id,
+      targetMessageId: targetMsgId,
+    }) as { affectedMemoryIds: string[]; affectedCandidateIds: string[] };
+    assert.deepEqual(ownerPreview.affectedMemoryIds, ['mem-owner-rewind']);
+    assert.deepEqual(ownerPreview.affectedCandidateIds, ['cand-owner-rewind']);
+
+    const memberPreview = domains.handlers['conversations.rewindPreview']!({
+      botId: botA.id,
+      sessionId: sess.id,
+      targetMessageId: targetMsgId,
+      origin: { kind: 'remote_mobile', principalId: member.id },
+    }) as { affectedMemoryIds: string[]; affectedCandidateIds: string[] };
+    assert.deepEqual(memberPreview.affectedMemoryIds, []);
+    assert.deepEqual(memberPreview.affectedCandidateIds, []);
+
+    // R-14: createHostInboxAdapters blocks proactive_feedback read and dismiss_proactive action for non-owners.
+    const adapters = createHostInboxAdapters({
+      store,
+      domains,
+      remoteAcl: aclStore,
+      getRemoteService: () => undefined,
+      invokeAction: async () => ({ ok: true, value: {} }),
+      warn: () => {},
+    });
+    const proactiveItem = {
+      id: 'proactive_feedback:m-1',
+      kind: 'proactive_feedback' as const,
+      group: 'suggest' as const,
+      ref: 'm-1',
+      createdAt: 1,
+      updatedAt: 1,
+      fingerprint: 'p1',
+      availability: 'all' as const,
+      blocking: false,
+      batchActions: ['dismiss_proactive' as const],
+      entity: { kind: 'bot' as const, id: botA.id, name: 'PublicHelper', sessionId: sess.id },
+      title: 'Briefing',
+      summary: 'Proactive summary',
+      payload: { botId: botA.id, sessionId: sess.id, messageId: 'm-1', blockId: 'b-1' },
+    };
+    assert.equal(adapters.authorize?.canReadItem(OWNER_PRINCIPAL_ID, proactiveItem), true);
+    assert.equal(adapters.authorize?.canActOnItem(OWNER_PRINCIPAL_ID, 'dismiss_proactive', proactiveItem), true);
+    assert.equal(adapters.authorize?.canReadItem(member.id, proactiveItem), false);
+    assert.equal(adapters.authorize?.canActOnItem(member.id, 'dismiss_proactive', proactiveItem), false);
+  } finally {
+    await runtime.shutdown();
+    await domains.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

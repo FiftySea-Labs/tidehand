@@ -203,12 +203,31 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
       const id = (obj.run as { id: string }).id.trim();
       if (id) ids.add(id);
     }
-    if ((action === 'flows.start' || action === 'flows.rerun') && typeof obj.id === 'string' && obj.id.trim()) {
+    if (
+      (action === 'flows.start' ||
+        action === 'flows.rerun' ||
+        action === 'schedules.runNow' ||
+        action === 'remote.switchOfferRespond') &&
+      typeof obj.id === 'string' &&
+      obj.id.trim()
+    ) {
       ids.add(obj.id.trim());
     }
     if (Array.isArray(obj.runIds)) {
       for (const entry of obj.runIds) {
         if (typeof entry === 'string' && entry.trim()) ids.add(entry.trim());
+      }
+    }
+    if (Array.isArray(obj.retryRunIds)) {
+      for (const entry of obj.retryRunIds) {
+        if (typeof entry === 'string' && entry.trim()) ids.add(entry.trim());
+      }
+    }
+    if (Array.isArray(obj.results)) {
+      for (const entry of obj.results) {
+        if (!entry || typeof entry !== 'object') continue;
+        const rid = (entry as { runId?: unknown }).runId;
+        if (typeof rid === 'string' && rid.trim()) ids.add(rid.trim());
       }
     }
     if (obj.round && typeof obj.round === 'object' && !Array.isArray(obj.round)) {
@@ -355,6 +374,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
           action === 'conversations.list' ||
           action === 'conversations.context' ||
           action === 'conversations.deletePreview' ||
+          action === 'conversations.rewindPreview' ||
           action === 'conversations.exportMarkdown' ||
           action === 'groupChats.sessions.list'
             ? {
@@ -464,11 +484,16 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
           (action === 'conversations.send' ||
             action === 'conversations.retry' ||
             action === 'conversations.editAndResend' ||
+            action === 'runs.steerActive' ||
             action === 'flows.start' ||
             action === 'flows.rerun' ||
             action === 'flows.handoffToBot' ||
             action === 'flows.retrospective.handoffToBot' ||
-            action === 'groupChats.send')
+            action === 'groupChats.send' ||
+            action === 'groupChats.retry' ||
+            action === 'schedules.runNow' ||
+            action === 'remote.switchOfferRespond' ||
+            action === 'inbox.batchAction')
         ) {
           const autoTopics: RemoteTopic[] = [...extractRunTopicsFromResult(action, response.value)];
           if (

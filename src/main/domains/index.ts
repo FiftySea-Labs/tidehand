@@ -144,6 +144,7 @@ export function createDomains(
     mimeType?: string;
     bytes: Buffer;
   }): import('../../shared/host').AttachmentMeta;
+  removeStagedAttachments(owner: ObjectRef, attachmentIds: readonly string[]): void;
   readAttachmentBytes(
     attachmentId: string,
     owner?: ObjectRef,
@@ -603,6 +604,9 @@ export function createDomains(
     },
     stageAttachmentBuffer(params) {
       return attachments.stageBytes(params.owner, params.name, params.bytes, params.mimeType);
+    },
+    removeStagedAttachments(owner, attachmentIds) {
+      attachments.removeUnboundAttachments(owner, attachmentIds);
     },
     readAttachmentBytes(attachmentId, owner) {
       const meta = store.get<import('../../shared/host').AttachmentMeta>('attachments', attachmentId);

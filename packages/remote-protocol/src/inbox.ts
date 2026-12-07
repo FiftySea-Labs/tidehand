@@ -187,6 +187,7 @@ export interface InboxBatchItemResult {
   ok: boolean;
   status: 'applied' | 'already_settled' | 'skipped' | 'failed';
   errorCode?: string;
+  runId?: string;
 }
 
 export interface InboxBatchActionResponse {
@@ -195,6 +196,7 @@ export interface InboxBatchActionResponse {
   appliedCount: number;
   failedCount: number;
   undoToken?: string;
+  retryRunIds?: string[];
 }
 
 export interface InboxDismissResponse {

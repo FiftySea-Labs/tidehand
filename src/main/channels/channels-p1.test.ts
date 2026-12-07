@@ -1148,6 +1148,114 @@ test('CR regressions: B-24 transient send rollback, stale sending recovery, and 
     await waitFor(() => sentTexts.length === 3);
     equal(mediaDownloadCalls, 1, 'Redelivery must reuse existing conversation_requests without re-downloading media');
     equal(sentTexts[2]!.text, 'Recovered reply');
+
+    // 5. R-26a: delegationWakeup rolls back delivery claim on sendText failure so retry delivers once and then dedupes.
+    const wakeupRun: Run = {
+      id: 'run-wakeup-retry-1',
+      request: {
+        requestId: 'req-wakeup-retry-1',
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: bot.id },
+        target: { sessionId: 'sess-wakeup-retry' },
+        input: { instruction: 'wakeup' },
+        origin: {
+          kind: 'channel',
+          channelId: saved.id,
+          chatId: 'oc_owner_dm',
+          bindingEpoch: 'epoch-1',
+          delegationWakeup: true,
+          parentTaskCreatedAt: Date.now(),
+        },
+      },
+      status: 'succeeded',
+      lastSeq: 2,
+      createdAt: Date.now(),
+      text: 'Delegation wakeup recovered after transient failure',
+    };
+    failNextSend = true;
+    ch3.onRunSettled(wakeupRun);
+    await new Promise((r) => setTimeout(r, 40));
+    equal(sentTexts.length, 3, 'Failed delegationWakeup send must not increment delivered count');
+    // Retry after transient failure MUST deliver cleanly because the claim was rolled back.
+    ch3.onRunSettled(wakeupRun);
+    await waitFor(() => sentTexts.length === 4);
+    equal(sentTexts[3]!.text, 'Delegation wakeup recovered after transient failure');
+    // Subsequent duplicate settle MUST be deduped after markDelivered.
+    ch3.onRunSettled(wakeupRun);
+    await new Promise((r) => setTimeout(r, 40));
+    equal(sentTexts.length, 4, 'Delivered delegationWakeup must not send twice');
+
+    // 6. R-26b: Failed submitBotMessage cleans up newly staged inbound attachments (no orphaned records/blobs).
+    const orphanCountBefore = store.list('attachments').length;
+    const chOrphan = createChannels(
+      store,
+      runtime.runs,
+      secrets,
+      {
+        submitBotMessage: () => {
+          throw new Error('SUBMIT_FAILED');
+        },
+        respondAttention: () => ({}),
+        getAttention: () => undefined,
+        stageAttachmentBuffer: (p) =>
+          domains.stageAttachmentBuffer({
+            owner: { kind: 'bot', id: p.botId },
+            name: p.name,
+            bytes: p.bytes,
+            mimeType: p.mimeType,
+          }),
+        removeStagedAttachments: ({ botId: targetBotId, attachmentIds }) =>
+          domains.removeStagedAttachments({ kind: 'bot', id: targetBotId }, attachmentIds),
+      },
+      () => ({
+        async start(_creds, _opts, cbs) {
+          driverCallbacks = cbs;
+          return { botIdentity: { id: 'cli_bot' } };
+        },
+        async stop() {},
+        async downloadInboundMedia() {
+          return [
+            {
+              ok: true as const,
+              fileName: 'orphan.txt',
+              mimeType: 'text/plain',
+              isImage: false,
+              bytes: Buffer.from('should be cleaned up'),
+              cachePath: join(dir, 'nonexistent-orphan.tmp'),
+            },
+          ];
+        },
+        async sendText(chatId, text) {
+          sentTexts.push({ chatId, text });
+          return { messageId: `om_out_${sentTexts.length}` };
+        },
+        async sendApprovalCard() {
+          return {};
+        },
+      }),
+      { mediaCacheRoot: join(dir, 'media-cache-orphan') },
+    );
+    try {
+      await chOrphan.startAll();
+      await driverCallbacks.onMessage({
+        channelId: saved.id,
+        platform: 'feishu',
+        messageId: 'om_orphan_att_1',
+        chatId: 'oc_owner_dm',
+        chatType: 'dm',
+        senderId: 'ou_owner',
+        text: 'This submission will fail',
+        mentionedBot: true,
+        mediaRefs: [{ kind: 'file', fileName: 'orphan.txt', url: 'https://example.invalid/orphan.txt' } as never],
+      });
+      equal(
+        store.list('attachments').length,
+        orphanCountBefore,
+        'Staged attachments must be purged when submitBotMessage throws',
+      );
+    } finally {
+      await chOrphan.close();
+    }
   } finally {
     await ch1.close();
     await ch2?.close();

@@ -79,7 +79,13 @@ export type RpcAclRule =
   | { kind: 'capability'; capabilities: readonly BooleanCapabilityKey[] }
   | { kind: 'bot_read'; optionalSession?: boolean }
   | { kind: 'bot_write' }
-  | { kind: 'session'; requireWrite: boolean; allowIdAlias?: boolean; requireNonEmptyIds?: boolean }
+  | {
+      kind: 'session';
+      requireWrite: boolean;
+      allowIdAlias?: boolean;
+      requireNonEmptyIds?: boolean;
+      checkQuota?: boolean;
+    }
   | { kind: 'flow_read' }
   | { kind: 'flow_run' }
   | { kind: 'run_read' }
@@ -408,7 +414,7 @@ const evalTurnChangesRead: RpcAclEvaluator = (ctx, policy, input) => {
   return { allowed: false, code: 'CHANGE_SET_NOT_FOUND' };
 };
 
-const evalFollowUpWrite: RpcAclEvaluator = (ctx, policy, input) => {
+const evalFollowUpWrite: RpcAclEvaluator = (ctx, policy, input, action) => {
   const followUpId =
     typeof input.id === 'string'
       ? input.id.trim()
@@ -420,12 +426,14 @@ const evalFollowUpWrite: RpcAclEvaluator = (ctx, policy, input) => {
     : undefined;
   if (!row?.botId) return { allowed: false, code: 'FOLLOW_UP_NOT_FOUND' };
   if (row.sessionId) {
-    return ctx.checkSessionAccess(policy, row.botId, row.sessionId, true);
+    const access = ctx.checkSessionAccess(policy, row.botId, row.sessionId, true);
+    if (!access.allowed) return access;
+  } else {
+    const mode = getBotGrantMode(policy, row.botId);
+    if (!isBotReadable(mode)) return { allowed: false, code: 'FOLLOW_UP_NOT_FOUND' };
+    if (!isBotWritable(mode)) return { allowed: false, code: 'ACL_FORBIDDEN' };
   }
-  const mode = getBotGrantMode(policy, row.botId);
-  if (!isBotReadable(mode)) return { allowed: false, code: 'FOLLOW_UP_NOT_FOUND' };
-  if (!isBotWritable(mode)) return { allowed: false, code: 'ACL_FORBIDDEN' };
-  return { allowed: true };
+  return action === 'followUps.respond' ? ctx.checkQuota(policy) : { allowed: true };
 };
 
 const evalScheduleWrite: RpcAclEvaluator = (ctx, policy, input, action) => {
@@ -663,7 +671,7 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
     'conversations.rename': { kind: 'session', requireWrite: true, allowIdAlias: true },
     'conversations.archive': { kind: 'session', requireWrite: true, allowIdAlias: true },
     'conversations.restore': { kind: 'session', requireWrite: true, allowIdAlias: true },
-    'conversations.compact': { kind: 'session', requireWrite: true, allowIdAlias: true },
+    'conversations.compact': { kind: 'session', requireWrite: true, allowIdAlias: true, checkQuota: true },
     'conversations.setPlanMode': { kind: 'session', requireWrite: true, allowIdAlias: true },
 
     // Group chat read / session
@@ -733,6 +741,13 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
             allowed: false,
             code: 'ACL_FORBIDDEN',
             details: { reason: 'Memory candidate triage requires owner privileges' },
+          };
+        }
+        if (batchAction === 'dismiss_proactive') {
+          return {
+            allowed: false,
+            code: 'ACL_FORBIDDEN',
+            details: { reason: 'Proactive feedback triage requires owner privileges' },
           };
         }
         if (batchAction === 'retry_run') {
@@ -1008,6 +1023,9 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
           const runAccess = resolveRunAccess(ctx.store, policy, queuedRun);
           if (!runAccess.readable) return { allowed: false, code: 'RUN_NOT_FOUND' };
           if (!runAccess.writable) return { allowed: false, code: 'ACL_FORBIDDEN' };
+          if (resolveRunPrincipalId(queuedRun) !== policy.id) {
+            return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'CROSS_PRINCIPAL_QUEUED_RUN' } };
+          }
         }
         return { allowed: true };
       },
@@ -1184,7 +1202,9 @@ export function evaluateRpcAclPolicy(
       if (rule.requireNonEmptyIds && (!botId || !sessionId)) {
         return { allowed: false, code: 'CONVERSATION_NOT_FOUND' };
       }
-      return ctx.checkSessionAccess(policy, botId, sessionId, rule.requireWrite);
+      const access = ctx.checkSessionAccess(policy, botId, sessionId, rule.requireWrite);
+      if (!access.allowed) return access;
+      return rule.checkQuota ? ctx.checkQuota(policy) : { allowed: true };
     }
 
     case 'flow_read': {
@@ -1226,6 +1246,13 @@ export function evaluateRpcAclPolicy(
       const access = resolveRunAccess(ctx.store, policy, run);
       if (!access.readable) return { allowed: false, code: 'RUN_NOT_FOUND' };
       if (!access.writable) return { allowed: false, code: 'ACL_FORBIDDEN' };
+      if (resolveRunPrincipalId(run) !== policy.id) {
+        return {
+          allowed: false,
+          code: 'ACL_FORBIDDEN',
+          details: { reason: run.status === 'queued' ? 'CROSS_PRINCIPAL_QUEUED_RUN' : 'CROSS_PRINCIPAL_RUN' },
+        };
+      }
       return { allowed: true };
     }
 

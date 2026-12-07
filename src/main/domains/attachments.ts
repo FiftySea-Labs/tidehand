@@ -555,6 +555,16 @@ export function createAttachments(store: Store, root?: string, assertOwner?: (ow
     memoryBlobs.delete(meta.id);
   }
 
+  function removeUnboundAttachments(ownerOrBotId: ObjectRef | string, attachmentIds: readonly string[]): void {
+    const owner = normalizeOwner(ownerOrBotId);
+    for (const attachmentId of attachmentIds) {
+      if (typeof attachmentId !== 'string' || !attachmentId.trim()) continue;
+      const meta = store.get<AttachmentMeta>(STORE_TABLES.attachments, attachmentId);
+      if (!meta || !matchesOwner(meta, owner) || meta.sessionId || meta.runId) continue;
+      purgeAttachmentRecord(meta);
+    }
+  }
+
   function removeSessionAttachments(botId: string, sessionId: string): void {
     const owner: ObjectRef = { kind: 'bot', id: botId };
     for (const meta of store.list<AttachmentMeta>(STORE_TABLES.attachments)) {
@@ -747,6 +757,7 @@ export function createAttachments(store: Store, root?: string, assertOwner?: (ow
     removeSessionAttachments,
     removeGroupSessionAttachments,
     removeGroupAttachments,
+    removeUnboundAttachments,
     readAttachmentFilePath,
     readBlob,
   };

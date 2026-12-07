@@ -510,17 +510,21 @@ export function openWorkspace(
         transactionDepth--;
       }
       if (!nested) {
-        if (pendingChange) {
-          const notify = pendingNotification;
-          const scopes = pendingScopes.size > 0 ? [...pendingScopes] : undefined;
-          pendingChange = false;
-          pendingNotification = false;
-          pendingScopes = new Set<string>();
-          onChange(notify, scopes);
-        }
-        if (pendingAfterCommit.length > 0) {
-          const callbacks = pendingAfterCommit;
-          pendingAfterCommit = [];
+        const shouldNotifyChange = pendingChange;
+        const notify = pendingNotification;
+        const scopes = pendingScopes.size > 0 ? [...pendingScopes] : undefined;
+        pendingChange = false;
+        pendingNotification = false;
+        pendingScopes = new Set<string>();
+
+        const callbacks = pendingAfterCommit;
+        pendingAfterCommit = [];
+
+        try {
+          if (shouldNotifyChange) {
+            onChange(notify, scopes);
+          }
+        } finally {
           for (const cb of callbacks) {
             try {
               cb();

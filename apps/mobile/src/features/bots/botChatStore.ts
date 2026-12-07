@@ -1415,6 +1415,9 @@ export function createBotChatController(
           requestId: reqId,
         });
         steerOutbox.delete(steerKey);
+        if (res?.runId && !client.hasNegotiatedCapability('delta-sync-v1')) {
+          void client.subscribe([`run:${res.runId}`]).catch(() => {});
+        }
         return {
           delivery: res?.delivery === 'steered' ? 'steered' : 'queued',
           runId: res?.runId,

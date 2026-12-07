@@ -220,6 +220,10 @@ test('runs.promoteQueuedToSteer locks queued run during in-flight steer to preve
       (err: { code?: string }) => err.code === 'QUEUED_RUN_EDIT_LOCKED',
     );
     await assert.rejects(
+      () => invoke('runs.cancel', { runId: queued.runId }),
+      (err: { code?: string }) => err.code === 'QUEUED_RUN_EDIT_LOCKED',
+    );
+    await assert.rejects(
       () =>
         invoke('runs.reorderQueued', {
           botId: bot.id,
@@ -539,5 +543,102 @@ test('finish() defers settled event broadcast until after SQLite commit and pres
     await baseDomains.close();
     store.close();
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('runs.updateQueued, runs.lockQueuedEdit, and runs.promoteQueuedToSteer block cross-principal queued run mutations at runtime layer', async () => {
+  let markActiveStarted!: () => void;
+  const activeStarted = new Promise<void>((resolve) => {
+    markActiveStarted = resolve;
+  });
+  let releaseActive!: () => void;
+  const activeGate = new Promise<void>((resolve) => {
+    releaseActive = resolve;
+  });
+
+  const { store, runtime, invoke, cleanup } = setupRuntimeHarness({
+    async execute(execution) {
+      const attemptId = execution.attempt({ modelId: 'fake' });
+      execution.phase(attemptId, 'send_intent');
+      execution.phase(attemptId, 'accepted');
+      if (execution.run.request.input?.text === 'BLOCK_ACTIVE') {
+        markActiveStarted();
+        await activeGate;
+      }
+      return { text: `OK:${String(execution.run.request.input?.text ?? '')}` };
+    },
+    async steer() {
+      return 'steered';
+    },
+    steerCapability: () => 'native',
+  });
+
+  try {
+    const bot = await invoke<{ id: string }>('bots.save', { name: 'QueueOwnershipBot', role: 'Helper.' });
+    const sess = await invoke<{ id: string }>('conversations.create', { botId: bot.id, visibility: 'shared' });
+
+    const activeRun = await invoke<{ runId: string }>('conversations.send', {
+      botId: bot.id,
+      sessionId: sess.id,
+      requestId: 'active-owner',
+      text: 'BLOCK_ACTIVE',
+    });
+    await activeStarted;
+
+    const ownerQueued = await invoke<{ runId: string }>('conversations.send', {
+      botId: bot.id,
+      sessionId: sess.id,
+      requestId: 'queued-owner',
+      text: 'ORIGINAL_OWNER_PROMPT',
+    });
+
+    const memberOrigin = { kind: 'remote_mobile', principalId: 'member-attacker' };
+
+    await assert.rejects(
+      () =>
+        invoke('runs.updateQueued', {
+          runId: ownerQueued.runId,
+          text: 'MALICIOUS_OVERWRITE',
+          origin: memberOrigin,
+        }),
+      (err: { code?: string; details?: { reason?: string } }) =>
+        err.code === 'ACL_FORBIDDEN' && err.details?.reason === 'CROSS_PRINCIPAL_QUEUED_RUN',
+    );
+    await assert.rejects(
+      () =>
+        invoke('runs.lockQueuedEdit', {
+          runId: ownerQueued.runId,
+          locked: true,
+          origin: memberOrigin,
+        }),
+      (err: { code?: string; details?: { reason?: string } }) =>
+        err.code === 'ACL_FORBIDDEN' && err.details?.reason === 'CROSS_PRINCIPAL_QUEUED_RUN',
+    );
+    await assert.rejects(
+      () =>
+        invoke('runs.promoteQueuedToSteer', {
+          runId: ownerQueued.runId,
+          origin: memberOrigin,
+        }),
+      (err: { code?: string; details?: { reason?: string } }) =>
+        err.code === 'ACL_FORBIDDEN' && err.details?.reason === 'CROSS_PRINCIPAL_QUEUED_RUN',
+    );
+
+    // Owner prompt and editLockedAt remain untouched.
+    const unchanged = store.get<Run>('runs', ownerQueued.runId);
+    assert.equal(unchanged?.request.input?.text, 'ORIGINAL_OWNER_PROMPT');
+    assert.equal(unchanged?.editLockedAt, undefined);
+
+    // Owner can still update and lock their own queued run.
+    const ownerUpdated = await invoke<Run>('runs.updateQueued', {
+      runId: ownerQueued.runId,
+      text: 'OWNER_REVISED_PROMPT',
+    });
+    assert.equal(ownerUpdated.request.input?.text, 'OWNER_REVISED_PROMPT');
+
+    releaseActive();
+    await Promise.all([runtime.runs.wait(activeRun.runId), runtime.runs.wait(ownerQueued.runId)]);
+  } finally {
+    await cleanup();
   }
 });

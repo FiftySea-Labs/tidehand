@@ -296,9 +296,12 @@ export function previewBotConversationRewind(deps: ConversationOpsDeps, input: D
   const filePreview = turnChanges
     ? turnChanges.previewRewindFiles(botId, sessionId, removedSet)
     : { affectedChangeSets: [], filesToRevert: [], hasConflicts: false };
-  const memoryPreview = previewMemoryRemoval
-    ? previewMemoryRemoval(botId, removedIds)
-    : { memoryIds: [], candidateIds: [] };
+  const { policy: previewPolicy } = resolveCallerOriginAndPolicy(input, deps.aclStore);
+  const canMutateMemory = canCallerMutateBotMemory(previewPolicy, botId);
+  const memoryPreview =
+    canMutateMemory && previewMemoryRemoval
+      ? previewMemoryRemoval(botId, removedIds)
+      : { memoryIds: [], candidateIds: [] };
 
   return {
     botId,

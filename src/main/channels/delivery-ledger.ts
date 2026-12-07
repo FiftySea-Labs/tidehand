@@ -64,7 +64,7 @@ export function markInboundKeySent(
 export function createInboundDeliveryTracker(store: Store, instanceId = randomUUID()) {
   const inFlightReplyKeys = new Set<string>();
 
-  return {
+  const tracker = {
     instanceId,
     isInFlight(runId: string, channelId: string): boolean {
       return inFlightReplyKeys.has(buildReplyDeliveryKey(runId, channelId));
@@ -88,11 +88,13 @@ export function createInboundDeliveryTracker(store: Store, instanceId = randomUU
       channelId: string;
       chatId: string;
       runId: string;
-      inboundMessageId: string;
+      inboundMessageId?: string;
+      kind?: ChannelOutboundDeliveryRecord['kind'];
       now?: number;
     }): boolean {
       const replyKey = buildReplyDeliveryKey(params.runId, params.channelId);
       const now = params.now ?? Date.now();
+      const kind = params.kind ?? 'inbound_reply';
       return store.transaction(() => {
         if (inFlightReplyKeys.has(replyKey)) return false;
         const existing = store.get<ChannelOutboundDeliveryRecord>(STORE_TABLES.channel_outbound_deliveries, replyKey);
@@ -106,11 +108,11 @@ export function createInboundDeliveryTracker(store: Store, instanceId = randomUU
         }
         store.put<ChannelOutboundDeliveryRecord>(STORE_TABLES.channel_outbound_deliveries, {
           id: replyKey,
-          kind: 'inbound_reply',
+          kind,
           channelId: params.channelId,
           chatId: params.chatId,
           runId: params.runId,
-          inboundMessageId: params.inboundMessageId,
+          ...(params.inboundMessageId ? { inboundMessageId: params.inboundMessageId } : {}),
           status: 'sending',
           claimOwner: instanceId,
           sentAt: now,
@@ -123,11 +125,54 @@ export function createInboundDeliveryTracker(store: Store, instanceId = randomUU
       inFlightReplyKeys.delete(buildReplyDeliveryKey(runId, channelId));
       rollbackInboundReplyClaim(store, runId, channelId);
     },
-    markDelivered(params: { channelId: string; chatId: string; runId: string; inboundMessageId: string }): void {
+    markDelivered(params: {
+      channelId: string;
+      chatId: string;
+      runId: string;
+      inboundMessageId?: string;
+      kind?: ChannelOutboundDeliveryRecord['kind'];
+    }): void {
       inFlightReplyKeys.delete(buildReplyDeliveryKey(params.runId, params.channelId));
       markInboundReplyDelivered(store, params);
     },
+    deliverDelegationWakeup(params: {
+      channelId: string;
+      chatId: string;
+      runId: string;
+      payload: string;
+      sendText: (chatId: string, text: string) => Promise<unknown>;
+    }): void {
+      const legacy = store.get<ChannelOutboundDeliveryRecord>(
+        STORE_TABLES.channel_outbound_deliveries,
+        `${params.runId}:${params.channelId}`,
+      );
+      if (isDeliveryMarkedSent(legacy)) return;
+      if (
+        !tracker.claim({
+          kind: 'delegation_wakeup',
+          channelId: params.channelId,
+          chatId: params.chatId,
+          runId: params.runId,
+        })
+      ) {
+        return;
+      }
+      void (async () => {
+        try {
+          await params.sendText(params.chatId, params.payload);
+          tracker.markDelivered({
+            kind: 'delegation_wakeup',
+            channelId: params.channelId,
+            chatId: params.chatId,
+            runId: params.runId,
+          });
+        } catch {
+          tracker.rollback(params.runId, params.channelId);
+        }
+      })();
+    },
   };
+  return tracker;
 }
 
 /**
@@ -173,35 +218,44 @@ export function rollbackInboundReplyClaim(store: Store, runId: string, channelId
 
 export function markInboundReplyDelivered(
   store: Store,
-  params: { channelId: string; chatId: string; runId: string; inboundMessageId: string },
+  params: {
+    channelId: string;
+    chatId: string;
+    runId: string;
+    inboundMessageId?: string;
+    kind?: ChannelOutboundDeliveryRecord['kind'];
+  },
 ): void {
   const now = Date.now();
   const replyKey = buildReplyDeliveryKey(params.runId, params.channelId);
-  const inboundKey = buildInboundDeliveryKey(params.channelId, params.inboundMessageId);
+  const kind = params.kind ?? 'inbound_reply';
   try {
     store.transaction(() => {
       store.put<ChannelOutboundDeliveryRecord>(STORE_TABLES.channel_outbound_deliveries, {
         id: replyKey,
-        kind: 'inbound_reply',
+        kind,
         channelId: params.channelId,
         chatId: params.chatId,
         runId: params.runId,
-        inboundMessageId: params.inboundMessageId,
+        ...(params.inboundMessageId ? { inboundMessageId: params.inboundMessageId } : {}),
         status: 'sent',
         sentAt: now,
         deliveredAt: now,
       });
-      store.put<ChannelOutboundDeliveryRecord>(STORE_TABLES.channel_outbound_deliveries, {
-        id: inboundKey,
-        kind: 'inbound_reply',
-        channelId: params.channelId,
-        chatId: params.chatId,
-        runId: params.runId,
-        inboundMessageId: params.inboundMessageId,
-        status: 'sent',
-        sentAt: now,
-        deliveredAt: now,
-      });
+      if (params.inboundMessageId) {
+        const inboundKey = buildInboundDeliveryKey(params.channelId, params.inboundMessageId);
+        store.put<ChannelOutboundDeliveryRecord>(STORE_TABLES.channel_outbound_deliveries, {
+          id: inboundKey,
+          kind,
+          channelId: params.channelId,
+          chatId: params.chatId,
+          runId: params.runId,
+          inboundMessageId: params.inboundMessageId,
+          status: 'sent',
+          sentAt: now,
+          deliveredAt: now,
+        });
+      }
     });
   } catch {
     // Never trigger duplicate outbound sends on ledger write failure.

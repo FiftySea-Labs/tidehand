@@ -494,8 +494,8 @@ export function createGroupChats(
       const leadTag = m.id === groupChat.leadBotId ? ' [Lead]' : '';
       const grpTag = m.groupId && groupNamesById.has(m.groupId) ? ` [Group: ${groupNamesById.get(m.groupId)}]` : '';
       const selfTag = m.id === bot.id ? ' (you)' : '';
-      const brief = (m.summary || m.role).replace(/\s+/g, ' ').slice(0, 140);
-      return `- ${m.name}${leadTag}${grpTag}${selfTag}: ${brief}`;
+      const brief = (m.summary ?? '').replace(/\s+/g, ' ').trim().slice(0, 140);
+      return brief ? `- ${m.name}${leadTag}${grpTag}${selfTag}: ${brief}` : `- ${m.name}${leadTag}${grpTag}${selfTag}`;
     });
 
     const round = groupRoundId ? store.get<GroupRound>(GROUP_ROUNDS_TABLE, groupRoundId) : undefined;

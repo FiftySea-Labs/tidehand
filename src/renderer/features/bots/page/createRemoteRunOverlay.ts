@@ -8,6 +8,8 @@ type RunStep = NonNullable<Run['steps']>[number];
 type RunUiBlock = NonNullable<Run['uiBlocks']>[number];
 type RunSteeredInput = NonNullable<Run['steeredInputs']>[number];
 
+export const SETTLED_OVERLAY_GRACE_MS = 3_000;
+
 export interface RemoteRunDeltaOverlay {
   text?: string;
   reasoning?: string;
@@ -16,6 +18,7 @@ export interface RemoteRunDeltaOverlay {
   uiBlocks?: RunUiBlock[];
   stepResults?: Record<string, FlowStepExecutionState>;
   steeredInputs?: RunSteeredInput[];
+  settledAt?: number;
 }
 
 function mergeStreamText(base: string | undefined, overlay: string | undefined): string | undefined {
@@ -137,22 +140,108 @@ export function mergeRemoteRunOverlay(item: Run, overlay: RemoteRunDeltaOverlay 
 }
 
 /**
+ * Marks an existing streaming overlay as settled without immediately dropping it,
+ * preventing high-latency Relay visual flashes while the authoritative run list catches up.
+ */
+export function applySettledOverlay(
+  current: Record<string, RemoteRunDeltaOverlay>,
+  runId: string,
+  payload: Record<string, unknown>,
+  nowMs = Date.now(),
+): Record<string, RemoteRunDeltaOverlay> {
+  const existing = current[runId];
+  if (!existing) return current;
+  const candidateStatus = payload.runStatus ?? payload.status;
+  return {
+    ...current,
+    [runId]: {
+      ...existing,
+      ...(isValidRunStatus(candidateStatus) ? { status: candidateStatus } : {}),
+      settledAt: nowMs,
+    },
+  };
+}
+
+/**
+ * Drops settled overlays once the authoritative `runs` list reflects a terminal status
+ * for that run or once the safety grace window has elapsed.
+ */
+export function pruneSettledOverlays(
+  current: Record<string, RemoteRunDeltaOverlay>,
+  runs: readonly Run[],
+  nowMs = Date.now(),
+  graceMs = SETTLED_OVERLAY_GRACE_MS,
+): Record<string, RemoteRunDeltaOverlay> {
+  let changed = false;
+  const next: Record<string, RemoteRunDeltaOverlay> = {};
+  const byId = new Map(runs.map((run) => [run.id, run]));
+  for (const [runId, overlay] of Object.entries(current)) {
+    if (overlay.settledAt !== undefined) {
+      const authoritative = byId.get(runId);
+      const authoritativeTerminal = Boolean(authoritative && !activeRunStatuses.has(authoritative.status));
+      const expired = nowMs - overlay.settledAt >= graceMs;
+      if (authoritativeTerminal || expired) {
+        changed = true;
+        continue;
+      }
+    }
+    next[runId] = overlay;
+  }
+  return changed ? next : current;
+}
+
+/**
  * Shared remote topic subscription and ephemeral streaming overlay hook for
  * BOT, Group Chat, and Flow views when operating against a remote host.
  */
 export function createRemoteTopicRunOverlay(params: {
   scopeKey: Accessor<string>;
   topics: Accessor<string[]>;
+  runs?: Accessor<Run[]>;
   isRemote: Accessor<boolean>;
   activeHostId: Accessor<string | undefined>;
+  settledGraceMs?: number;
 }) {
   const [remoteLiveByRun, setRemoteLiveByRun] = createSignal<Record<string, RemoteRunDeltaOverlay>>({});
+  const settledTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const settledGraceMs = params.settledGraceMs ?? SETTLED_OVERLAY_GRACE_MS;
+
+  const clearSettledTimer = (runId: string) => {
+    const timer = settledTimers.get(runId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      settledTimers.delete(runId);
+    }
+  };
+
+  const clearAllSettledTimers = () => {
+    for (const timer of settledTimers.values()) clearTimeout(timer);
+    settledTimers.clear();
+  };
 
   // Clear stale overlays whenever switching host, remote mode, or viewed entity.
   createEffect(
     () => `${params.isRemote() ? '1' : '0'}:${params.activeHostId() ?? ''}:${params.scopeKey()}`,
     () => {
+      clearAllSettledTimers();
       setRemoteLiveByRun({});
+    },
+  );
+
+  // Drop settled overlays as soon as the authoritative runs list catches up to terminal state.
+  createEffect(
+    () => params.runs?.(),
+    (authoritativeRuns) => {
+      if (!authoritativeRuns) return;
+      setRemoteLiveByRun((prev) => {
+        const pruned = pruneSettledOverlays(prev, authoritativeRuns, Date.now(), settledGraceMs);
+        if (pruned !== prev) {
+          for (const runId of Object.keys(prev)) {
+            if (!pruned[runId]) clearSettledTimer(runId);
+          }
+        }
+        return pruned;
+      });
     },
   );
 
@@ -170,6 +259,7 @@ export function createRemoteTopicRunOverlay(params: {
   });
 
   onCleanup(() => {
+    clearAllSettledTimers();
     if (params.isRemote() && desktopBridge()) {
       void invoke('remoteClients.setViewedTopics', { topics: [] }).catch(() => {});
     }
@@ -191,11 +281,33 @@ export function createRemoteTopicRunOverlay(params: {
     const runId = typeof payload?.runId === 'string' ? payload.runId : '';
     if (!runId || !payload) return;
     if (rt.type === 'run.settled') {
+      const authoritative = params.runs?.().find((run) => run.id === runId);
+      if (authoritative && !activeRunStatuses.has(authoritative.status)) {
+        clearSettledTimer(runId);
+        setRemoteLiveByRun((prev) => {
+          if (!prev[runId]) return prev;
+          const next = { ...prev };
+          delete next[runId];
+          return next;
+        });
+        return;
+      }
       setRemoteLiveByRun((prev) => {
         if (!prev[runId]) return prev;
-        const next = { ...prev };
-        delete next[runId];
-        return next;
+        clearSettledTimer(runId);
+        settledTimers.set(
+          runId,
+          setTimeout(() => {
+            settledTimers.delete(runId);
+            setRemoteLiveByRun((latest) => {
+              if (!latest[runId] || latest[runId]?.settledAt === undefined) return latest;
+              const next = { ...latest };
+              delete next[runId];
+              return next;
+            });
+          }, settledGraceMs),
+        );
+        return applySettledOverlay(prev, runId, payload);
       });
       return;
     }
@@ -287,6 +399,7 @@ export function createRemoteBotRunOverlay(params: {
 }) {
   return createRemoteTopicRunOverlay({
     scopeKey: () => `bot:${params.botId()}`,
+    runs: params.runs,
     topics: () => {
       const activeRunIds = params
         .runs()
@@ -312,6 +425,7 @@ export function createRemoteGroupRunOverlay(params: {
 }) {
   return createRemoteTopicRunOverlay({
     scopeKey: () => `group:${params.groupChatId()}`,
+    runs: params.runs,
     topics: () => {
       const activeRunIds = params
         .runs()
@@ -338,6 +452,7 @@ export function createRemoteFlowRunOverlay(params: {
 }) {
   return createRemoteTopicRunOverlay({
     scopeKey: () => `flow:${params.flowId()}`,
+    runs: params.runs,
     topics: () => {
       const ids = new Set<string>();
       for (const r of params.runs()) {
