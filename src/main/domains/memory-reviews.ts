@@ -1,3 +1,4 @@
+import { STORE_TABLES } from '../../shared/store-tables';
 import {
   HostError,
   type Data,
@@ -121,7 +122,7 @@ export function createReviews(
   },
 ) {
   const preferences = (botId: string): Settings =>
-    store.get<Settings>('memory_review_settings', botId) ?? {
+    store.get<Settings>(STORE_TABLES.memory_review_settings, botId) ?? {
       id: botId,
       botId,
       version: 0,
@@ -140,7 +141,7 @@ export function createReviews(
   ): string[] {
     if (entry.sessionIds.length > 0) return entry.sessionIds;
     if (entry.autoAllChatSessions === false) return [];
-    const bot = store.get<Item & { dedicatedPrincipalId?: string }>('bots', botId);
+    const bot = store.get<Item & { dedicatedPrincipalId?: string }>(STORE_TABLES.bots, botId);
     return store
       .list<Item & { botId?: string; purpose?: string; archived?: boolean; ownerPrincipalId?: string }>('bot_sessions')
       .filter((session) => {
@@ -192,7 +193,7 @@ export function createReviews(
             : previous.cadence;
         const useBacklogGate =
           typeof input.useBacklogGate === 'boolean' ? input.useBacklogGate : previous.useBacklogGate;
-        return store.put<Settings>('memory_review_settings', {
+        return store.put<Settings>(STORE_TABLES.memory_review_settings, {
           id: botId,
           botId,
           version: previous.version + 1,
@@ -226,12 +227,13 @@ export function createReviews(
   };
 
   function turns(botId: string, sessionIds: string[]) {
-    const bot = store.get<Item & { dedicatedPrincipalId?: string }>('bots', botId);
+    const bot = store.get<Item & { dedicatedPrincipalId?: string }>(STORE_TABLES.bots, botId);
     return sessionIds
       .flatMap((sessionId) => {
-        const cursor = store.get<Cursor>('memory_review_cursors', cursorId(botId, sessionId))?.completedSeq ?? 0;
+        const cursor =
+          store.get<Cursor>(STORE_TABLES.memory_review_cursors, cursorId(botId, sessionId))?.completedSeq ?? 0;
         const session = store.get<Item & { botId?: string; archived?: boolean; ownerPrincipalId?: string }>(
-          'bot_sessions',
+          STORE_TABLES.bot_sessions,
           sessionId,
         );
         if (!session || session.botId !== botId || session.archived) return [];
@@ -257,7 +259,7 @@ export function createReviews(
 
   function readRun(run: Run) {
     const reviewId = text(run.request.target.reviewId, 'reviewId', 200);
-    const review = store.get<Review>('memory_reviews', reviewId);
+    const review = store.get<Review>(STORE_TABLES.memory_reviews, reviewId);
     if (!review || review.runId !== run.id || review.botId !== run.request.executor.id || review.status !== 'queued') {
       throw new HostError('REVIEW_NOT_FOUND');
     }
@@ -346,7 +348,10 @@ export function createReviews(
       .list<Settings>('memory_review_settings')
       .filter((entry) => entry.enabled && entry.cadence !== 'off' && !bots.get(entry.botId).archived)
       .filter(
-        (entry) => !store.list<Review>('memory_reviews').some((r) => r.botId === entry.botId && r.status === 'queued'),
+        (entry) =>
+          !store
+            .list<Review>(STORE_TABLES.memory_reviews)
+            .some((r) => r.botId === entry.botId && r.status === 'queued'),
       )
       .map((entry) => ({ entry, evalResult: evaluateBacklog(entry, now) }));
 
@@ -363,7 +368,7 @@ export function createReviews(
     for (const { entry } of ready) {
       const at = localTime(now, entry.timezone);
       const key = `${entry.botId}:${at.date}:tidy`;
-      if (store.get('memory_reviews', key)) continue;
+      if (store.get(STORE_TABLES.memory_reviews, key)) continue;
       store.transaction(() => {
         const run = runs.start({
           requestId: 'memory-review:' + digest(key),
@@ -373,7 +378,7 @@ export function createReviews(
           origin: { reviewId: key, globalTidy: true },
         });
         const effectiveSessions = resolveEffectiveSessionIds(entry.botId, entry);
-        store.put<Review>('memory_reviews', {
+        store.put<Review>(STORE_TABLES.memory_reviews, {
           id: key,
           botId: entry.botId,
           version: 1,
@@ -401,9 +406,9 @@ export function createReviews(
     reason: MemoryReviewEventReason,
     now = Date.now(),
   ): { queued: boolean; reviewId?: string; runId?: string; skipReason?: string } {
-    const bot = store.get<Item & { archived?: boolean }>('bots', botId);
+    const bot = store.get<Item & { archived?: boolean }>(STORE_TABLES.bots, botId);
     if (!bot || bot.archived) return { queued: false, skipReason: 'bot_inactive' };
-    const stored = store.get<Settings>('memory_review_settings', botId);
+    const stored = store.get<Settings>(STORE_TABLES.memory_review_settings, botId);
     const entry = preferences(botId);
     if (entry.cadence === 'off' || entry.eventDriven === false) {
       return { queued: false, skipReason: 'disabled' };
@@ -411,7 +416,7 @@ export function createReviews(
     if (stored && stored.version > 0 && !stored.enabled && stored.eventDriven !== true) {
       return { queued: false, skipReason: 'disabled' };
     }
-    const existingReviews = store.list<Review>('memory_reviews').filter((row) => row.botId === botId);
+    const existingReviews = store.list<Review>(STORE_TABLES.memory_reviews).filter((row) => row.botId === botId);
     if (existingReviews.some((row) => row.status === 'queued')) {
       return { queued: false, skipReason: 'already_queued' };
     }
@@ -446,7 +451,7 @@ export function createReviews(
         target: { reviewId: key },
         origin: { reviewId: key, eventDriven: true, eventReason: reason },
       });
-      store.put<Review>('memory_reviews', {
+      store.put<Review>(STORE_TABLES.memory_reviews, {
         id: key,
         botId,
         version: 1,
@@ -463,13 +468,13 @@ export function createReviews(
   }
 
   function tick(now: number) {
-    for (const entry of store.list<Settings>('memory_review_settings')) {
+    for (const entry of store.list<Settings>(STORE_TABLES.memory_review_settings)) {
       if (!entry.enabled || entry.cadence === 'off' || bots.get(entry.botId).archived) continue;
       const at = localTime(now, entry.timezone);
       if (at.minute < entry.hour * 60 + entry.minute) continue;
       const key = entry.botId + ':' + at.date;
       if (
-        store.get('memory_reviews', key) ||
+        store.get(STORE_TABLES.memory_reviews, key) ||
         store
           .list<Review>('memory_reviews')
           .some((review) => review.botId === entry.botId && review.status === 'queued')
@@ -490,7 +495,7 @@ export function createReviews(
         if (entry.useBacklogGate === true) {
           const backlog = evaluateBacklog(entry, now);
           if (!backlog.shouldRun) {
-            store.put('memory_reviews', { ...record, skipReason: backlog.reason });
+            store.put(STORE_TABLES.memory_reviews, { ...record, skipReason: backlog.reason });
             return;
           }
         } else {
@@ -501,12 +506,12 @@ export function createReviews(
               .filter((r) => r.botId === entry.botId && r.status === 'succeeded')
               .sort((a, b) => b.createdAt - a.createdAt)[0];
             if (lastSucceeded && (now - lastSucceeded.createdAt) / 86_400_000 < minCadence) {
-              store.put('memory_reviews', { ...record, skipReason: 'cadence_not_due' });
+              store.put(STORE_TABLES.memory_reviews, { ...record, skipReason: 'cadence_not_due' });
               return;
             }
           }
           if (turns(entry.botId, effectiveSessions).length < 3) {
-            store.put('memory_reviews', { ...record, skipReason: 'no_backlog' });
+            store.put(STORE_TABLES.memory_reviews, { ...record, skipReason: 'no_backlog' });
             return;
           }
         }
@@ -517,7 +522,7 @@ export function createReviews(
           target: { reviewId: key },
           origin: { reviewId: key },
         });
-        store.put<Review>('memory_reviews', { ...record, status: 'queued', runId: run.id });
+        store.put<Review>(STORE_TABLES.memory_reviews, { ...record, status: 'queued', runId: run.id });
       });
     }
   }
@@ -580,7 +585,7 @@ export function createReviews(
     const sourceIds = prepared.metadata?.sourceIds;
     if (
       !Array.isArray(sourceIds) ||
-      sourceIds.some((id) => typeof id !== 'string' || store.get('messages', id)?.botId !== review.botId)
+      sourceIds.some((id) => typeof id !== 'string' || store.get(STORE_TABLES.messages, id)?.botId !== review.botId)
     ) {
       throw new HostError('REVIEW_SCOPE_INVALID');
     }
@@ -592,7 +597,9 @@ export function createReviews(
     const permitted = prepared.metadata?.sourceIds;
     if (!Array.isArray(permitted) || !permitted.every((source) => typeof source === 'string'))
       throw new HostError('REVIEW_SCOPE_INVALID');
-    if (store.list<Staged>('memory_candidate_stage').filter((row) => row.reviewRunId === run.id).length >= 15) {
+    if (
+      store.list<Staged>(STORE_TABLES.memory_candidate_stage).filter((row) => row.reviewRunId === run.id).length >= 15
+    ) {
       throw new HostError('REVIEW_CANDIDATE_LIMIT');
     }
     const rawProposalText = typeof input.text === 'string' ? input.text.trim() : '';
@@ -600,7 +607,7 @@ export function createReviews(
       return { proposed: false, skipped: true, reason: 'recently_retired' };
     }
     const candidate = memories.propose(review.botId, review.id, input, permitted);
-    store.put<Staged>('memory_candidate_stage', {
+    store.put<Staged>(STORE_TABLES.memory_candidate_stage, {
       ...candidate,
       id: run.id + ':' + candidate.id,
       reviewRunId: run.id,
@@ -610,7 +617,7 @@ export function createReviews(
   }
   function settle(run: Run, prepared: PreparedRun | undefined) {
     const reviewId = run.request.target.reviewId;
-    const review = reviewId && store.get<Review>('memory_reviews', reviewId);
+    const review = reviewId && store.get<Review>(STORE_TABLES.memory_reviews, reviewId);
     if (!review || review.runId !== run.id || review.status !== 'queued') return;
     const settings = preferences(review.botId);
     const eventReview = run.request.origin?.eventDriven === true;
@@ -619,15 +626,21 @@ export function createReviews(
     const sources = prepared?.metadata?.sourceIds;
     const live =
       Array.isArray(sources) &&
-      sources.every((source) => typeof source === 'string' && store.get('messages', source)?.botId === review.botId);
+      sources.every(
+        (source) => typeof source === 'string' && store.get(STORE_TABLES.messages, source)?.botId === review.botId,
+      );
     const success = run.status === 'succeeded' && latest && live;
-    for (const item of store.list<Staged>('memory_candidate_stage')) {
+    for (const item of store.list<Staged>(STORE_TABLES.memory_candidate_stage)) {
       if (item.reviewRunId !== run.id) continue;
-      if (success && typeof item.candidateId === 'string' && !store.get('memory_candidates', item.candidateId)) {
+      if (
+        success &&
+        typeof item.candidateId === 'string' &&
+        !store.get(STORE_TABLES.memory_candidates, item.candidateId)
+      ) {
         const { reviewRunId: _source, candidateId, ...candidate } = item;
-        store.put<Candidate>('memory_candidates', { ...candidate, id: candidateId });
+        store.put<Candidate>(STORE_TABLES.memory_candidates, { ...candidate, id: candidateId });
       }
-      store.remove('memory_candidate_stage', item.id);
+      store.remove(STORE_TABLES.memory_candidate_stage, item.id);
     }
     const updates = prepared?.metadata?.cursorUpdates;
     if (success && updates && typeof updates === 'object') {
@@ -635,13 +648,18 @@ export function createReviews(
         const key = cursorId(review.botId, sessionId);
         if (
           typeof completedSeq === 'number' &&
-          completedSeq > (store.get<Cursor>('memory_review_cursors', key)?.completedSeq ?? 0)
+          completedSeq > (store.get<Cursor>(STORE_TABLES.memory_review_cursors, key)?.completedSeq ?? 0)
         ) {
-          store.put<Cursor>('memory_review_cursors', { id: key, botId: review.botId, sessionId, completedSeq });
+          store.put<Cursor>(STORE_TABLES.memory_review_cursors, {
+            id: key,
+            botId: review.botId,
+            sessionId,
+            completedSeq,
+          });
         }
       }
     }
-    store.put<Review>('memory_reviews', {
+    store.put<Review>(STORE_TABLES.memory_reviews, {
       ...review,
       status: success ? 'succeeded' : 'failed',
       error: success ? undefined : (run.error ?? 'REVIEW_SCOPE_INVALID'),

@@ -141,6 +141,19 @@ function resolveRelativeTarget(relPath, specifier, repoRoot) {
   return relative(repoRoot, absTarget).replaceAll('\\', '/');
 }
 
+const STORE_CRUD_METHODS = new Set(['get', 'list', 'put', 'remove']);
+
+function isRawStoreTableCall(node) {
+  if (!ts.isCallExpression(node) || node.arguments.length < 1) return false;
+  if (!ts.isStringLiteralLike(node.arguments[0])) return false;
+  if (!ts.isPropertyAccessExpression(node.expression)) return false;
+  if (!STORE_CRUD_METHODS.has(node.expression.name.text)) return false;
+  const receiver = node.expression.expression;
+  if (ts.isIdentifier(receiver) && receiver.text === 'store') return true;
+  if (ts.isPropertyAccessExpression(receiver) && receiver.name.text === 'store') return true;
+  return false;
+}
+
 /**
  * Analyzes a single production TS/TSX file via the TypeScript AST parser.
  */
@@ -152,6 +165,8 @@ export function analyzeSourceFile(relPath, content, repoRoot = REPO_ROOT) {
   const lineCount = countSourceLines(content);
   const crossLayerViolations = [];
   const emptyCatchLines = [];
+  const rawStoreTableLines = [];
+  const trackRawStoreTables = normalizedPath.startsWith('src/main/');
 
   function inspectSpecifier(specifierText, node) {
     const targetRel = resolveRelativeTarget(normalizedPath, specifierText, repoRoot);
@@ -201,6 +216,9 @@ export function analyzeSourceFile(relPath, content, repoRoot = REPO_ROOT) {
         const { line } = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
         emptyCatchLines.push(line + 1);
       }
+    } else if (trackRawStoreTables && isRawStoreTableCall(node)) {
+      const { line } = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
+      rawStoreTableLines.push(line + 1);
     }
     ts.forEachChild(node, visit);
   }
@@ -212,6 +230,7 @@ export function analyzeSourceFile(relPath, content, repoRoot = REPO_ROOT) {
     lineCount,
     crossLayerViolations,
     emptyCatchLines,
+    rawStoreTableLines,
   };
 }
 
@@ -243,6 +262,7 @@ export function scanRepository(repoRoot = REPO_ROOT) {
   const relFiles = collectSourceFiles(repoRoot);
   const oversizedFiles = {};
   const emptyCatches = {};
+  const rawStoreTableCalls = {};
   const crossLayerViolations = [];
   const analyses = [];
 
@@ -256,6 +276,9 @@ export function scanRepository(repoRoot = REPO_ROOT) {
     }
     if (analysis.emptyCatchLines.length > 0) {
       emptyCatches[relPath] = analysis.emptyCatchLines.length;
+    }
+    if (analysis.rawStoreTableLines.length > 0) {
+      rawStoreTableCalls[relPath] = analysis.rawStoreTableLines.length;
     }
     for (const v of analysis.crossLayerViolations) {
       crossLayerViolations.push({ relPath, ...v });
@@ -272,6 +295,7 @@ export function scanRepository(repoRoot = REPO_ROOT) {
       hardLineCeiling: HARD_LINE_CEILING,
       oversizedFiles,
       emptyCatches,
+      rawStoreTableCalls,
     },
   };
 }
@@ -292,6 +316,7 @@ export function compareAgainstBaseline(currentSnapshot, baseline, crossLayerViol
 
   const baselineOversized = baseline?.oversizedFiles ?? {};
   const baselineEmptyCatches = baseline?.emptyCatches ?? {};
+  const baselineRawStoreTables = baseline?.rawStoreTableCalls;
 
   // 2. Monolith file-size ratchet + hard ceiling
   for (const [relPath, lineCount] of Object.entries(currentSnapshot.oversizedFiles)) {
@@ -324,6 +349,25 @@ export function compareAgainstBaseline(currentSnapshot, baseline, crossLayerViol
         `[emptyCatch] ${relPath}: ${count} undocumented empty catch block(s) > baseline ${allowed}. ` +
           'Handle/log the error, or add a brief inline comment (e.g. `// Best-effort cleanup`) inside the catch block.',
       );
+    }
+  }
+
+  // 4. Raw string literal store table ratchet (`STORE_TABLES.*` SSoT)
+  if (baselineRawStoreTables !== undefined) {
+    for (const [relPath, count] of Object.entries(currentSnapshot.rawStoreTableCalls ?? {})) {
+      const allowed = baselineRawStoreTables[relPath] ?? 0;
+      if (count > allowed) {
+        violations.push(
+          `[rawStoreTable] ${relPath}: ${count} raw string store table call(s) > baseline ${allowed}. ` +
+            'Use typed constants from `STORE_TABLES` in `src/shared/store-tables.ts`.',
+        );
+      }
+    }
+    for (const [relPath, prevCount] of Object.entries(baselineRawStoreTables)) {
+      const curCount = currentSnapshot.rawStoreTableCalls?.[relPath] ?? 0;
+      if (curCount < prevCount) {
+        improvements.push(`${relPath} rawStoreTableCalls decreased (${prevCount} -> ${curCount})`);
+      }
     }
   }
 

@@ -43,16 +43,36 @@ export class HostError extends Error {
 export type Handler = (input: Data) => unknown | Promise<unknown>;
 export type Handlers = Record<string, Handler>;
 
+export interface RuntimeInputSchema<TInput extends Data> {
+  safeParse(raw: unknown): { success: true; data: TInput } | { success: false; error: unknown };
+}
+
+export type TypedHandlerValidator<TInput extends Data> =
+  | ((raw: Data) => TInput)
+  | { readonly schema: RuntimeInputSchema<TInput> };
+
 /**
  * Wraps a typed host action implementation into the standard `Handler` signature
- * with optional runtime input validation so domain modules can enforce strongly-typed
- * RPC handlers incrementally.
+ * with optional runtime input validation (function or Zod-compatible `safeParse` schema)
+ * so domain modules can enforce strongly-typed RPC handlers incrementally.
  */
 export function defineTypedHandler<TInput extends Data, TOutput>(
   impl: (input: TInput) => TOutput | Promise<TOutput>,
-  validate?: (raw: Data) => TInput,
+  validator?: TypedHandlerValidator<TInput>,
 ): Handler {
-  return (input: Data) => impl(validate ? validate(input) : (input as TInput));
+  return (input: Data) => {
+    if (!validator) return impl(input as TInput);
+    if (typeof validator === 'function') return impl(validator(input));
+    const parsed = validator.schema.safeParse(input);
+    if (!parsed.success) {
+      const errObj = parsed.error as { issues?: unknown; message?: string } | undefined;
+      throw new HostError('INVALID_INPUT', {
+        ...(Array.isArray(errObj?.issues) ? { issues: errObj.issues } : {}),
+        ...(typeof errObj?.message === 'string' ? { message: errObj.message } : {}),
+      });
+    }
+    return impl(parsed.data);
+  };
 }
 
 export type ExecutorPermissionPolicy = 'ask' | 'workspace_auto' | 'trusted';

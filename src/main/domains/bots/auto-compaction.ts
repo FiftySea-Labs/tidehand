@@ -1,3 +1,4 @@
+import { STORE_TABLES } from '../../../shared/store-tables';
 import { renderMentionDisplayText } from '@tidehand/composer-kit';
 import {
   HostError,
@@ -80,17 +81,20 @@ function resolveSessionCompactionOwnership(
 ): ResolvedCompactionOwnership {
   const resolveKindByConnectionId = (connectionId: string | undefined): Kind | undefined => {
     if (!connectionId) return undefined;
-    const conn = store.get<Item & { kind?: Kind }>('model_connections', connectionId);
+    const conn = store.get<Item & { kind?: Kind }>(STORE_TABLES.model_connections, connectionId);
     return conn?.kind;
   };
   const canonicalKey = computeHarnessSessionKey(botId, sessionId);
   const canonicalOwned = store.get<Item & { connectionId?: string; fingerprint?: string; cwd?: string }>(
-    'harness_sessions',
+    STORE_TABLES.harness_sessions,
     canonicalKey,
   );
   const legacyOwned = canonicalOwned
     ? undefined
-    : store.get<Item & { connectionId?: string; fingerprint?: string; cwd?: string }>('harness_sessions', sessionId);
+    : store.get<Item & { connectionId?: string; fingerprint?: string; cwd?: string }>(
+        STORE_TABLES.harness_sessions,
+        sessionId,
+      );
   const owned = canonicalOwned ?? legacyOwned;
   const harnessSessionKey = canonicalOwned ? canonicalKey : legacyOwned ? sessionId : canonicalKey;
   let kind = resolveKindByConnectionId(owned?.connectionId);
@@ -121,7 +125,10 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
 
   const cacheExpiryCompaction = new CacheExpiryCompactionScheduler({
     enabled: () => {
-      const pref = deps.store.get<Item & { expiryCompactionEnabled?: unknown }>('model_settings', 'prompt-cache');
+      const pref = deps.store.get<Item & { expiryCompactionEnabled?: unknown }>(
+        STORE_TABLES.model_settings,
+        'prompt-cache',
+      );
       return pref?.expiryCompactionEnabled !== false;
     },
     isSessionBusy: (sessionId) =>
@@ -133,8 +140,8 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
             r.request.executor.kind === 'bot' && r.request.target.sessionId === sessionId && !terminal.has(r.status),
         ),
     getSessionBudget: (botId, sessionId) => {
-      const bot = deps.store.get<Bot>('bots', botId);
-      const session = deps.store.get<Session>('bot_sessions', sessionId);
+      const bot = deps.store.get<Bot>(STORE_TABLES.bots, botId);
+      const session = deps.store.get<Session>(STORE_TABLES.bot_sessions, sessionId);
       if (!bot || bot.archived || !session || session.botId !== botId || session.archived) return undefined;
       const messages = deps.sessionMessages(bot.id, session.id);
       const remembered = deps.memory(bot.id);
@@ -170,8 +177,8 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
     nativeInPlace?: boolean,
     afterTokensOverride?: number,
   ): ReturnType<typeof persistCompaction> | undefined {
-    const bot = deps.store.get<Bot>('bots', botId);
-    const session = deps.store.get<Session>('bot_sessions', sessionId);
+    const bot = deps.store.get<Bot>(STORE_TABLES.bots, botId);
+    const session = deps.store.get<Session>(STORE_TABLES.bot_sessions, sessionId);
     if (!bot || bot.archived || !session || session.botId !== botId || session.archived) return undefined;
     deps.onPreCompaction?.(bot.id);
     const compaction = persistCompaction(deps.store, {
@@ -185,7 +192,7 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
       nativeInPlace,
       afterTokensOverride,
     });
-    const freshSession = deps.store.get<Session>('bot_sessions', session.id) ?? session;
+    const freshSession = deps.store.get<Session>(STORE_TABLES.bot_sessions, session.id) ?? session;
     deps.writeMessage(freshSession, 'system', compaction.summary, {
       kind: 'compaction',
       compaction: {
@@ -233,8 +240,8 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
       let lastBreakdown: { usedTokens: number; windowTokens: number } | undefined;
       let lastThreshold = 0.8;
       try {
-        const bot = deps.store.get<Bot>('bots', botId);
-        const session = deps.store.get<Session>('bot_sessions', sessionId);
+        const bot = deps.store.get<Bot>(STORE_TABLES.bots, botId);
+        const session = deps.store.get<Session>(STORE_TABLES.bot_sessions, sessionId);
         if (!bot || bot.archived || !session || session.botId !== botId || session.archived) return;
         const allMessages = deps.sessionMessages(bot.id, session.id);
         const messages =
@@ -326,7 +333,7 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
             const policy: ExecutorPermissionPolicy = bot.permissionPolicy ?? 'workspace_auto';
             const workspaceBound = Boolean(bot.workspacePath);
             const frozenSnapshot = deps.store.get<MemorySessionSnapshot>(
-              'memory_session_snapshots',
+              STORE_TABLES.memory_session_snapshots,
               memorySnapshotId('bot_chat', bot.id, session.id, compactionKey, 'm1p1'),
             );
             const frozenWsDocRow = bot.workspacePath
@@ -452,8 +459,8 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
           }
         }
         deps.store.transaction(() => {
-          const freshBot = deps.store.get<Bot>('bots', bot.id);
-          const freshSession = deps.store.get<Session>('bot_sessions', session.id);
+          const freshBot = deps.store.get<Bot>(STORE_TABLES.bots, bot.id);
+          const freshSession = deps.store.get<Session>(STORE_TABLES.bot_sessions, session.id);
           if (
             !freshBot ||
             freshBot.archived ||

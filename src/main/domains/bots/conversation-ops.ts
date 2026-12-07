@@ -1,3 +1,4 @@
+import { STORE_TABLES } from '../../../shared/store-tables';
 import { renderMentionDisplayText } from '@tidehand/composer-kit';
 import {
   HostError,
@@ -32,7 +33,7 @@ export interface ConversationOpsDeps {
 }
 
 export function bumpSessionHistoryEpoch(store: Store, session: Session): Session {
-  return store.put<Session>('bot_sessions', {
+  return store.put<Session>(STORE_TABLES.bot_sessions, {
     ...session,
     historyEpoch: (session.historyEpoch ?? 0) + 1,
     updatedAt: Date.now(),
@@ -121,7 +122,7 @@ export function forkBotConversation(deps: ConversationOpsDeps, input: Data): Ses
       const mappedReplyTo = msg.replyToMessageId ? idMap.get(msg.replyToMessageId) : undefined;
       const mappedUserMsg = msg.userMessageId ? idMap.get(msg.userMessageId) : undefined;
       const nextCompleted = msg.completedSeq !== undefined ? ++completedSeq : undefined;
-      store.put<Message>('messages', {
+      store.put<Message>(STORE_TABLES.messages, {
         id: clonedId,
         botId,
         sessionId: forkedId,
@@ -151,7 +152,7 @@ export function forkBotConversation(deps: ConversationOpsDeps, input: Data): Ses
     if (priorCompaction && priorCompaction.coveredUntilSeq <= target.seq) {
       const mappedBoundary = seqMap.get(priorCompaction.coveredUntilSeq) ?? 0;
       if (mappedBoundary > 0) {
-        store.put('session_compactions', {
+        store.put(STORE_TABLES.session_compactions, {
           ...priorCompaction,
           id: id(),
           sessionId: forkedId,
@@ -173,7 +174,7 @@ export function forkBotConversation(deps: ConversationOpsDeps, input: Data): Ses
       typeof forkOrigin?.principalId === 'string' && forkOrigin.principalId.trim()
         ? forkOrigin.principalId.trim()
         : OWNER_PRINCIPAL_ID;
-    return store.put<Session>('bot_sessions', {
+    return store.put<Session>(STORE_TABLES.bot_sessions, {
       id: forkedId,
       version: 1,
       botId,
@@ -346,12 +347,12 @@ export function commitBotConversationRewind(deps: ConversationOpsDeps, input: Da
     invalidateSources(botId, currentIds);
     invalidateCompactions(store, botId, currentIds);
     turnChanges?.removeForMessages(botId, sessionId, currentSet);
-    for (const msg of currentRemove) store.remove('messages', msg.id);
+    for (const msg of currentRemove) store.remove(STORE_TABLES.messages, msg.id);
 
     const remaining = currentMessages.filter((msg) => msg.seq < target.seq);
     const maxSeq = remaining.at(-1)?.seq ?? 0;
     const maxCompleted = remaining.reduce((max, msg) => Math.max(max, msg.completedSeq ?? 0), 0);
-    store.put<Session>('bot_sessions', {
+    store.put<Session>(STORE_TABLES.bot_sessions, {
       ...session,
       nextSeq: maxSeq + 1,
       completedSeq: maxCompleted,
@@ -385,7 +386,7 @@ export function previewBotConversationDeletion(
       (item) =>
         item.botId === row.botId && Array.isArray(item.sourceRefs) && item.sourceRefs.some((ref) => sources.has(ref)),
     );
-  const schedules = deps.store.list('schedules').filter((item) => item.sessionId === row.id);
+  const schedules = deps.store.list(STORE_TABLES.schedules).filter((item) => item.sessionId === row.id);
   return {
     sessionId: row.id,
     version: row.version,

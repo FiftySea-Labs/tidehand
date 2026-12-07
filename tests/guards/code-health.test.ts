@@ -118,6 +118,47 @@ describe('check-code-health mechanical anti-regression gate', () => {
     assert.ok(improvements.some((i) => i.includes('src/main/legacy.ts')));
   });
 
+  it('enforces raw string store table ratchet under src/main/ while permitting STORE_TABLES constants', () => {
+    const sample = [
+      "import { STORE_TABLES } from '../../shared/store-tables';",
+      'export function run(store: any) {',
+      "  store.get('bots', 'b1');",
+      "  deps.store.list('flows');",
+      '  store.get(STORE_TABLES.bots, "b1");',
+      '}',
+    ].join('\n');
+    const res = analyzeSourceFile('src/main/domains/sample.ts', sample);
+    assert.deepEqual(res.rawStoreTableLines, [3, 4]);
+
+    const { violations, improvements } = compareAgainstBaseline(
+      {
+        schemaVersion: 1,
+        monolithThreshold: MONOLITH_LINE_THRESHOLD,
+        hardLineCeiling: HARD_LINE_CEILING,
+        oversizedFiles: {},
+        emptyCatches: {},
+        rawStoreTableCalls: {
+          'src/main/domains/new-file.ts': 1,
+          'src/main/domains/migrated.ts': 1,
+        },
+      },
+      {
+        schemaVersion: 1,
+        monolithThreshold: MONOLITH_LINE_THRESHOLD,
+        hardLineCeiling: HARD_LINE_CEILING,
+        oversizedFiles: {},
+        emptyCatches: {},
+        rawStoreTableCalls: {
+          'src/main/domains/migrated.ts': 3,
+        },
+      },
+      [],
+    );
+    assert.equal(violations.length, 1);
+    assert.match(violations[0]!, /\[rawStoreTable\].*src\/main\/domains\/new-file\.ts/);
+    assert.ok(improvements.some((item) => item.includes('src/main/domains/migrated.ts')));
+  });
+
   it('passes cleanly on the current TideHand repository with zero cross-layer violations', () => {
     const { crossLayerViolations, snapshot } = scanRepository(REPO_ROOT);
     assert.deepEqual(crossLayerViolations, []);

@@ -1,3 +1,4 @@
+import { STORE_TABLES } from '../../shared/store-tables';
 import { randomUUID } from 'node:crypto';
 import {
   computeUnifiedInboxCounts,
@@ -125,7 +126,7 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
   function buildContext(principalId: string, nowMs: number): InboxSourceContext {
     const botNames = new Map<string, string>();
     const activeBotIds = new Set<string>();
-    for (const bot of store.list<Item & { name?: string; archived?: boolean }>('bots')) {
+    for (const bot of store.list<Item & { name?: string; archived?: boolean }>(STORE_TABLES.bots)) {
       const name = typeof bot.name === 'string' && bot.name.trim() ? bot.name.trim() : bot.id;
       botNames.set(bot.id, name);
       if (!bot.archived) activeBotIds.add(bot.id);
@@ -133,7 +134,7 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
 
     const flowNames = new Map<string, string>();
     const activeFlowIds = new Set<string>();
-    for (const flow of store.list<Item & { name?: string; archived?: boolean }>('flows')) {
+    for (const flow of store.list<Item & { name?: string; archived?: boolean }>(STORE_TABLES.flows)) {
       const name = typeof flow.name === 'string' && flow.name.trim() ? flow.name.trim() : flow.id;
       flowNames.set(flow.id, name);
       if (!flow.archived) activeFlowIds.add(flow.id);
@@ -141,7 +142,7 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
 
     const groupNames = new Map<string, string>();
     const activeGroupIds = new Set<string>();
-    for (const group of store.list<Item & { name?: string; archived?: boolean }>('group_chats')) {
+    for (const group of store.list<Item & { name?: string; archived?: boolean }>(STORE_TABLES.group_chats)) {
       const name = typeof group.name === 'string' && group.name.trim() ? group.name.trim() : group.id;
       groupNames.set(group.id, name);
       if (!group.archived) activeGroupIds.add(group.id);
@@ -490,7 +491,7 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
           previousPrincipalReadAt: sess.readByPrincipal?.[principalId],
         });
         const readByPrincipal = { ...(sess.readByPrincipal ?? {}), [principalId]: watermark };
-        store.put('bot_sessions', {
+        store.put(STORE_TABLES.bot_sessions, {
           ...sess,
           ...(isOwner ? { lastReadAt: Math.max(sess.lastReadAt ?? 0, watermark) } : {}),
           readByPrincipal,
@@ -514,7 +515,7 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
           previousPrincipalReadAt: sess.readByPrincipal?.[principalId],
         });
         const readByPrincipal = { ...(sess.readByPrincipal ?? {}), [principalId]: watermark };
-        store.put('group_sessions', {
+        store.put(STORE_TABLES.group_sessions, {
           ...sess,
           ...(isOwner ? { lastReadAt: Math.max(sess.lastReadAt ?? 0, watermark) } : {}),
           readByPrincipal,
@@ -853,7 +854,7 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
       const runId = typeof input?.runId === 'string' ? input.runId.trim() : '';
       const accept = input?.accept;
       if (!runId || typeof accept !== 'boolean') throw new HostError('INVALID_INPUT');
-      const run = store.get<Run>('runs', runId);
+      const run = store.get<Run>(STORE_TABLES.runs, runId);
       if (!run || !run.switchOffer || run.needsVerification) {
         throw new HostError('RUN_NOT_FOUND');
       }
@@ -963,9 +964,9 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
       if (entry.kind === 'reject_memory') {
         let restoredCount = 0;
         for (const candId of entry.candidateIds) {
-          const cand = store.get<Item & { status?: string; version?: number }>('memory_candidates', candId);
+          const cand = store.get<Item & { status?: string; version?: number }>(STORE_TABLES.memory_candidates, candId);
           if (cand && cand.status === 'rejected') {
-            store.put('memory_candidates', {
+            store.put(STORE_TABLES.memory_candidates, {
               ...cand,
               status: 'pending',
               version: (cand.version ?? 0) + 1,
