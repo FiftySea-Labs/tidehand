@@ -44,6 +44,21 @@ export function createToolModuleRegistry<
             `Duplicate tool "${spec.name}" registered by module "${module.id}" (already owned by "${existing.id}")`,
           );
         }
+        const claimingMatcher = modules.find((m) => m.handles?.(spec.name));
+        if (claimingMatcher) {
+          throw new Error(
+            `Tool "${spec.name}" registered by module "${module.id}" conflicts with handles() matcher on module "${claimingMatcher.id}"`,
+          );
+        }
+      }
+      if (module.handles) {
+        for (const [existingName, existingMod] of toolToModule.entries()) {
+          if (module.handles(existingName)) {
+            throw new Error(
+              `Module "${module.id}" handles() overlaps with tool "${existingName}" already owned by "${existingMod.id}"`,
+            );
+          }
+        }
       }
       moduleIds.add(module.id);
       modules.push(module);

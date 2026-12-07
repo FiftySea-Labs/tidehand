@@ -187,6 +187,7 @@ export function createDomains(
   let proactive!: ProactiveDomain;
   let watchersRef: ReturnType<typeof createWatchersDomain> | undefined;
   let webhooksRef: ReturnType<typeof createInboundWebhooks> | undefined;
+  let groupChatsRef: ReturnType<typeof createGroupChats> | undefined;
   let flowRetrospectiveRef: FlowRetrospective | undefined;
   const getCapabilityProbes = () => ({
     browser,
@@ -241,6 +242,7 @@ export function createDomains(
       onBotDeleted: (botId) => {
         watchersRef?.stopForBot(botId);
         void webhooksRef?.deleteForBot(botId);
+        groupChatsRef?.onBotDeleted(botId);
       },
       getCapabilityProbes,
     },
@@ -256,6 +258,7 @@ export function createDomains(
     onGroupChanged: options.onGroupChatChanged,
     getCapabilityProbes,
   });
+  groupChatsRef = groupChats;
   flows = createFlows(
     store,
     runs,

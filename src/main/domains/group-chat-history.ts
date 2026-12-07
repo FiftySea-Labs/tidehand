@@ -1,5 +1,6 @@
-import { renderMentionDisplayText } from '@tidehand/composer-kit';
-import type { Data, Store } from '../../shared/host';
+import { renderMentionDisplayText, type StructuredContextRef } from '@tidehand/composer-kit';
+import type { Data, Item, Store } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
 import type { CapabilitySnapshot } from '../capabilities/registry';
 import { formatCapabilityTurnDelta } from '../context/assemblers';
 import { estimateTokens } from '../context/tokens';
@@ -320,9 +321,118 @@ export function advanceGroupBotCursor(
   };
 }
 
+export function groupTurnContextKey(groupChatId: string, groupSessionId: string, botId: string): string {
+  return `group:${groupChatId}:${groupSessionId}:${botId}`;
+}
+
+function purgeGroupTurnContextStates(
+  store: Store,
+  turnContextStore: TurnContextSessionStore | undefined,
+  predicate: (id: string) => boolean,
+): void {
+  if (turnContextStore) {
+    turnContextStore.deleteWhere(predicate);
+    return;
+  }
+  for (const row of store.list<Item>(STORE_TABLES.turn_context_states)) {
+    if (predicate(row.id)) store.remove(STORE_TABLES.turn_context_states, row.id);
+  }
+}
+
+export function deleteGroupTurnContextStatesByGroup(
+  store: Store,
+  turnContextStore: TurnContextSessionStore | undefined,
+  groupChatId: string,
+): void {
+  const prefix = `group:${groupChatId}:`;
+  purgeGroupTurnContextStates(store, turnContextStore, (id) => id.startsWith(prefix));
+}
+
+export function deleteGroupTurnContextStatesBySession(
+  store: Store,
+  turnContextStore: TurnContextSessionStore | undefined,
+  groupChatId: string,
+  groupSessionId: string,
+): void {
+  const prefix = `group:${groupChatId}:${groupSessionId}:`;
+  const legacyPrefix = `group:${groupSessionId}:`;
+  purgeGroupTurnContextStates(store, turnContextStore, (id) => id.startsWith(prefix) || id.startsWith(legacyPrefix));
+}
+
+export function deleteGroupTurnContextStatesByMember(
+  store: Store,
+  turnContextStore: TurnContextSessionStore | undefined,
+  groupChatId: string,
+  botId: string,
+): void {
+  const prefix = `group:${groupChatId}:`;
+  const suffix = `:${botId}`;
+  purgeGroupTurnContextStates(store, turnContextStore, (id) => id.startsWith(prefix) && id.endsWith(suffix));
+}
+
+export function deleteGroupTurnContextStatesByBot(
+  store: Store,
+  turnContextStore: TurnContextSessionStore | undefined,
+  botId: string,
+): void {
+  const suffix = `:${botId}`;
+  purgeGroupTurnContextStates(store, turnContextStore, (id) => id.startsWith('group:') && id.endsWith(suffix));
+}
+
+const MAX_PENDING_GROUP_TURN_COMMITS = 512;
+
+/**
+ * Coordinates two-phase prepare/commit and cascade lifecycle cleanup for persistent
+ * group chat `<turn-context>` delta watermarks so failed turns never swallow deltas
+ * and deleted groups/sessions/members leave zero orphan SQLite state.
+ */
+export function createGroupTurnContextManager(store: Store) {
+  const turnContextStore = createTurnContextSessionStore({ store });
+  const pendingCommits = new Map<string, () => void>();
+
+  return {
+    prepare(
+      runId: string,
+      params: Omit<Parameters<typeof buildGroupResumedTurnContextSections>[0], 'store' | 'turnContextStore'>,
+    ): TurnContextSection[] {
+      const prepared = buildGroupResumedTurnContextSections({
+        ...params,
+        store,
+        turnContextStore,
+      });
+      if (pendingCommits.size >= MAX_PENDING_GROUP_TURN_COMMITS) {
+        const oldestRunId = pendingCommits.keys().next().value;
+        if (oldestRunId !== undefined) pendingCommits.delete(oldestRunId);
+      }
+      pendingCommits.set(runId, prepared.commit);
+      return prepared.sections;
+    },
+    settle(runId: string, status: string): void {
+      const commit = pendingCommits.get(runId);
+      pendingCommits.delete(runId);
+      if (commit && (status === 'succeeded' || status === 'partial')) {
+        commit();
+      }
+    },
+    clearGroup(groupChatId: string): void {
+      deleteGroupTurnContextStatesByGroup(store, turnContextStore, groupChatId);
+    },
+    clearSession(groupChatId: string, groupSessionId: string): void {
+      deleteGroupTurnContextStatesBySession(store, turnContextStore, groupChatId, groupSessionId);
+    },
+    clearMember(groupChatId: string, botId: string): void {
+      deleteGroupTurnContextStatesByMember(store, turnContextStore, groupChatId, botId);
+    },
+    clearBot(botId: string): void {
+      deleteGroupTurnContextStatesByBot(store, turnContextStore, botId);
+    },
+  };
+}
+
 export function buildGroupResumedTurnContextSections(params: {
   store: Store;
   botId: string;
+  groupChatId?: string;
   groupSessionId?: string;
   turnContextStore?: TurnContextSessionStore;
   cursor: GroupBotCursor;
@@ -337,8 +447,8 @@ export function buildGroupResumedTurnContextSections(params: {
   rosterFingerprint: string;
   capabilitySnapshot: CapabilitySnapshot;
   workspaceInstructionsDeltaLines: readonly string[];
-}): TurnContextSection[] {
-  if (params.cursor.lastDeliveredSeq <= 0) return [];
+}): { sections: TurnContextSection[]; commit: () => void } {
+  if (params.cursor.lastDeliveredSeq <= 0) return { sections: [], commit: () => {} };
   let memoryDeltaLines: readonly string[] | undefined;
   if (params.frozenSnapshot) {
     const memDelta = computeMemoryTurnDelta({
@@ -367,14 +477,32 @@ export function buildGroupResumedTurnContextSections(params: {
     capabilityDeltaLine: formatCapabilityTurnDelta(params.capabilitySnapshot, params.cursor.capabilityFingerprint),
     workspaceInstructionsDeltaLines: params.workspaceInstructionsDeltaLines,
   };
-  if (params.groupSessionId) {
-    const stateStore = params.turnContextStore ?? createTurnContextSessionStore({ store: params.store });
-    const stateKey = `group:${params.groupSessionId}:${params.botId}`;
-    const prepared = stateStore.prepare(stateKey, deltaInput);
-    prepared.commit();
-    return prepared.sections;
+  if (params.groupSessionId && params.turnContextStore) {
+    const stateKey = params.groupChatId
+      ? groupTurnContextKey(params.groupChatId, params.groupSessionId, params.botId)
+      : `group:${params.groupSessionId}:${params.botId}`;
+    return params.turnContextStore.prepare(stateKey, deltaInput);
   }
-  return collectResumedTurnContextSections(deltaInput);
+  return { sections: collectResumedTurnContextSections(deltaInput), commit: () => {} };
+}
+
+export function parseGroupContextRefs(raw: unknown): StructuredContextRef[] {
+  if (!Array.isArray(raw)) return [];
+  return (raw as unknown[])
+    .slice(0, 32)
+    .filter((e): e is Record<string, unknown> => Boolean(e && typeof e === 'object'))
+    .filter(
+      (e) =>
+        typeof e.kind === 'string' &&
+        ['bot', 'file', 'dir', 'skill', 'flow', 'session'].includes(e.kind) &&
+        typeof e.id === 'string' &&
+        e.id.trim().length > 0,
+    )
+    .map((e) => ({
+      kind: e.kind as StructuredContextRef['kind'],
+      id: String(e.id).trim(),
+      label: typeof e.label === 'string' && e.label.trim() ? e.label.trim().slice(0, 200) : String(e.id).trim(),
+    }));
 }
 
 export function composeGroupTurnUserMessage(params: {

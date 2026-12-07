@@ -7,6 +7,7 @@ import {
 import { resetCompactionGuard } from '../compaction-guard';
 import { isDefaultBotWorkspace, rollbackCreatedBotWorkspace } from '../bot-workspace';
 import { terminal, text, version } from '../common';
+import { deleteGroupTurnContextStatesByBot } from '../group-chat-history';
 import { SCHEDULE_DIGESTS_TABLE } from './schedule-digests';
 import type { Bot, Message, Session } from './types';
 
@@ -15,6 +16,7 @@ export interface BotDeletionDeps {
   getBot: (botId: string) => Bot;
   dataRoot?: string;
   onBotDeleted?: (botId: string) => void;
+  onSessionDeleted?: (sessionId: string) => void;
   onScheduleChanged?: (scheduleId: string) => void;
 }
 
@@ -97,7 +99,7 @@ export function previewBotDeletion(deps: BotDeletionDeps, input: Data) {
 }
 
 export function deleteBotCascade(deps: BotDeletionDeps, input: Data) {
-  const { store, getBot, dataRoot, onBotDeleted, onScheduleChanged } = deps;
+  const { store, getBot, dataRoot, onBotDeleted, onSessionDeleted, onScheduleChanged } = deps;
   const botId = text(input.id ?? input.botId, 'botId', 200);
   const wantDeleteDefaultWorkspace = input.deleteDefaultWorkspace === true;
   let removedBot: Bot | undefined;
@@ -125,9 +127,11 @@ export function deleteBotCascade(deps: BotDeletionDeps, input: Data) {
         if (store.get(STORE_TABLES.turn_context_states, sess.id)) {
           store.remove(STORE_TABLES.turn_context_states, sess.id);
         }
+        onSessionDeleted?.(sess.id);
         store.remove('bot_sessions', sess.id);
       }
     }
+    deleteGroupTurnContextStatesByBot(store, undefined, botId);
     removeBotWorkspaceDocSnapshots(store, botId);
     for (const table of BOT_OWNED_TABLES) {
       for (const rec of store.list<Item & { botId?: string }>(table)) {
