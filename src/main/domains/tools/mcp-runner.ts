@@ -1,11 +1,11 @@
-import { HostError, type Data, type Execution, type ObjectRef, type Run } from '../../shared/host';
-import { redactOutboundText } from '../diagnostics/redact';
-import { digest } from '../domains/common';
-import type { createMcp } from '../domains/mcp';
-import { evaluateToolApprovalPolicy } from './approval-middleware';
-import { extractToolUiBlocks } from '../domains/mcp-apps';
-import { destructiveToolPattern, isDestructiveMcpTool } from '../policy/tool-risk';
-import type { ApproveToolFn, ToolExecutionContext } from './types';
+import { HostError, type Data, type Execution, type ObjectRef, type Run } from '../../../shared/host';
+import { redactOutboundText } from '../../diagnostics/redact';
+import { digest } from '../common';
+import type { createMcp } from '../mcp';
+import { evaluateToolApprovalPolicy } from '../../tools/approval-middleware';
+import { extractToolUiBlocks } from '../mcp-apps';
+import { destructiveToolPattern, isDestructiveMcpTool } from '../../policy/tool-risk';
+import type { ApproveToolFn, ToolExecutionContext } from '../../tools/types';
 
 export { destructiveToolPattern };
 

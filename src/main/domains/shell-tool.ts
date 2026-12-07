@@ -169,9 +169,8 @@ async function resolveShellCwd(
  * - Interactive BOTs default ON (opt-out: enabled unless explicitly `false`).
  * - Unattended Flows default OFF (opt-in: enabled only when explicitly `true`).
  */
-export function isShellAllowed(kind: 'bot' | 'flow', entity?: { allowShell?: boolean }): boolean {
-  return kind === 'bot' ? entity?.allowShell !== false : entity?.allowShell === true;
-}
+import { isShellAllowed } from '../policy/shell-policy';
+export { isShellAllowed };
 
 export async function executeRunShell(
   store: Store,

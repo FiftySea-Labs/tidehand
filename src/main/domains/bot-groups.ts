@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { HostError, type Data, type Handlers, type Item, type Store } from '../../shared/host';
+import { defineTypedHandler, HostError, type Data, type Handlers, type Item, type Store } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
 import { OWNER_PRINCIPAL_ID } from '../remote/acl';
 import type { Bot } from './bots';
 import { optionalText, text, version } from './common';
 
-export const BOT_GROUPS_TABLE = 'bot_groups';
-export const SIDEBAR_PREFS_TABLE = 'sidebar_prefs';
+export const BOT_GROUPS_TABLE = STORE_TABLES.bot_groups;
+export const SIDEBAR_PREFS_TABLE = STORE_TABLES.sidebar_prefs;
 
 const MAX_BOT_GROUPS = 50;
 const MAX_GROUP_NAME_CHARS = 40;
@@ -196,7 +197,7 @@ export function createBotGroups(
   }
 
   const handlers: Handlers = {
-    'botGroups.list': () => listGroups(),
+    'botGroups.list': defineTypedHandler<Data, BotGroup[]>(() => listGroups()),
 
     'botGroups.create': (input) => {
       const name = normalizeGroupName(input.name);

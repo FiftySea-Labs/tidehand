@@ -8,13 +8,13 @@ import {
   type Run,
   type Runs,
   type Store,
-} from '../../shared/host';
-import { BUILTIN_BROWSER_SPECS, isAnyBrowserToolName } from '../integrations/browser';
-import { COMPUTER_USE_GRANT_NAME, isComputerToolName } from '../integrations/computer-use';
-import { id, integer, optionalText, text, version } from '../domains/common';
-import type { createMcp } from '../domains/mcp';
-import { checkExecutor, executorRef } from '../domains/skills';
-import { directoryIdentity, READ_FILE_SPEC } from '../domains/workspace-tools';
+} from '../../../shared/host';
+import { BUILTIN_BROWSER_SPECS, isAnyBrowserToolName } from '../../integrations/browser';
+import { COMPUTER_USE_GRANT_NAME, isComputerToolName } from '../../integrations/computer-use';
+import { id, integer, optionalText, text, version } from '../common';
+import type { createMcp } from '../mcp';
+import { checkExecutor, executorRef } from '../skills';
+import { directoryIdentity, READ_FILE_SPEC } from '../workspace-tools';
 
 export const LEDGER_TABLE = 'tool_receipts';
 export const GRANTS_TABLE = 'grants';

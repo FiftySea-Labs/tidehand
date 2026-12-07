@@ -7,7 +7,7 @@ import {
   type Run,
   type Store,
   type ToolDefinition,
-} from '../../shared/host';
+} from '../../../shared/host';
 import {
   BROWSER_OPEN_SPEC,
   BROWSER_READ_SPEC,
@@ -15,29 +15,29 @@ import {
   BROWSER_SNAPSHOT_SPEC,
   isAnyBrowserToolName,
   LEGACY_BROWSER_TOOL_NAMES,
-} from '../integrations/browser';
-import { evaluateToolApprovalPolicy } from './approval-middleware';
-import { isComputerToolName } from '../integrations/computer-use';
-import { digest, object, text } from '../domains/common';
-import type { ControlActions } from '../domains/control-actions';
-import { markFlowEarlyExit, recordFlowStep, type Flows, type FlowStep } from '../domains/flows';
-import { HTTP_REQUEST_SPEC } from '../domains/http-request-tool';
-import type { createMcp } from '../domains/mcp';
+} from '../../integrations/browser';
+import { evaluateToolApprovalPolicy } from '../../tools/approval-middleware';
+import { isComputerToolName } from '../../integrations/computer-use';
+import { digest, object, text } from '../common';
+import type { ControlActions } from '../control-actions';
+import { markFlowEarlyExit, recordFlowStep, type Flows, type FlowStep } from '../flows';
+import { HTTP_REQUEST_SPEC } from '../http-request-tool';
+import type { createMcp } from '../mcp';
 import {
   DELETE_FLOW_SPEC,
   deleteFlowSchema,
   FLOW_REQUEST_APPROVAL_SPEC,
   flowRequestApprovalSchema,
-} from '../domains/object-calls';
-import type { ScheduleToolHooks } from '../domains/schedule-tools';
-import { VAULT_LIST_SPEC } from '../domains/secret-handoff-tools';
-import { RUN_SHELL_SPEC } from '../domains/shell-tool';
-import { defineBuiltinTool, normalizeDomainPrefixedToolName, parseToolArguments } from '../domains/tool-registry';
-import { WEB_FETCH_SPEC } from '../domains/web-fetch';
-import { WEB_SEARCH_SPEC } from '../domains/web-search';
-import { WORKSPACE_READ_SPECS, WORKSPACE_WRITE_SPECS } from '../domains/workspace-tools';
-import { isDestructiveMcpTool } from '../policy/tool-risk';
-import type { ApproveToolFn, ToolExecutionContext } from './types';
+} from '../object-calls';
+import type { ScheduleToolHooks } from '../schedule-tools';
+import { VAULT_LIST_SPEC } from '../secret-handoff-tools';
+import { RUN_SHELL_SPEC } from '../shell-tool';
+import { defineBuiltinTool, normalizeDomainPrefixedToolName, parseToolArguments } from '../tool-registry';
+import { WEB_FETCH_SPEC } from '../web-fetch';
+import { WEB_SEARCH_SPEC } from '../web-search';
+import { WORKSPACE_READ_SPECS, WORKSPACE_WRITE_SPECS } from '../workspace-tools';
+import { isDestructiveMcpTool } from '../../policy/tool-risk';
+import type { ApproveToolFn, ToolExecutionContext } from '../../tools/types';
 
 const workspaceReadTools = new Set(WORKSPACE_READ_SPECS.map((spec) => spec.name));
 const workspaceWriteTools = new Set(WORKSPACE_WRITE_SPECS.map((spec) => spec.name));

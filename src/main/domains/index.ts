@@ -38,7 +38,7 @@ import { createMcp, type CreateMcpOptions, type DomainSecrets } from './mcp';
 import { createMcpApps } from './mcp-apps';
 import { createCalls } from './object-calls';
 import { createTools } from './tools';
-import { createControlActionRestorerHooks } from '../tools/control-restorers';
+import { createControlActionRestorerHooks } from './tools/control-restorers';
 import type { SettingsBridge } from './settings-tools';
 import type { ChannelBridge } from './channel-outbound-tools';
 import {
@@ -119,32 +119,7 @@ export function createDomains(
   close(): Promise<void>;
   validatePrepared(run: Run, prepared: PreparedRun, context?: { toolName?: string; input?: Data }): void;
   bindRuntimePorts(ports: DomainRuntimePorts): void;
-  setScheduleChangeHook(fn: (scheduleId: string, exemptRunId?: string) => void): void;
-  setScheduleRunNowHook(fn: (scheduleId: string, requestId: string) => { id?: string; runId?: string }): void;
-  setCodexSearchDelegate(fn: CodexSearchDelegate): void;
-  setSettingsBridge(bridge: SettingsBridge): void;
-  setChannelBridge(bridge: ChannelBridge): void;
-  setEngineeringCapabilities(caps: EngineeringCapabilities): void;
-  setCompactionSummarizer(fn: CompactionSummarizer | undefined): void;
-  setGetGlobalQuietHours?(fn: () => QuietHoursConfig): void;
-  setOnBriefingDelivered?(
-    fn: (params: {
-      botId: string;
-      botName: string;
-      sessionId: string;
-      count: number;
-      title: string;
-      summary: string;
-      botNotificationLevel?: 'all' | 'needs_me' | 'muted';
-    }) => void,
-  ): void;
   startWatchers?(): void;
-  setWebhookRelayBridge?(bridge: {
-    getHostId: () => Promise<string | undefined>;
-    getPublicRelayStatus: () => WebhookPublicRelayStatus;
-    onPublicEndpointsChanged: () => void;
-    onPublicEndpointDeleted: (endpointId: string) => void;
-  }): void;
   listPublicWebhookEndpoints?(): import('@tidehand/remote-protocol').WebhookEndpointSyncEntry[];
   dispatchWebhook?(input: Data): Promise<Data> | Data;
   wakeWait?(input: Data): Data;
@@ -569,41 +544,8 @@ export function createDomains(
       if (ports.onBriefingDelivered) bridges.onBriefingDelivered = ports.onBriefingDelivered;
       if (ports.webhookRelayBridge) bridges.webhookRelay = ports.webhookRelayBridge;
     },
-    setScheduleChangeHook(fn) {
-      bridges.scheduleChange = fn;
-    },
-    setScheduleRunNowHook(fn) {
-      bridges.scheduleRunNow = fn;
-    },
-    setCodexSearchDelegate(fn) {
-      bridges.codexSearchDelegate = fn;
-    },
-    setSettingsBridge(bridge) {
-      bridges.settings = bridge;
-    },
-    setChannelBridge(bridge) {
-      bridges.channel = bridge;
-    },
-    setEngineeringCapabilities(caps) {
-      bridges.engineeringCapabilities = {
-        ssh: caps.ssh === true,
-        android: caps.android === true,
-      };
-    },
-    setCompactionSummarizer(fn) {
-      bridges.compactionSummarizer = fn;
-    },
-    setGetGlobalQuietHours(fn) {
-      bridges.getGlobalQuietHours = fn;
-    },
-    setOnBriefingDelivered(fn) {
-      bridges.onBriefingDelivered = fn;
-    },
     startWatchers() {
       watchers.startAll();
-    },
-    setWebhookRelayBridge(bridge) {
-      bridges.webhookRelay = bridge;
     },
     listPublicWebhookEndpoints() {
       return webhooks.listPublicEndpointSyncEntries();

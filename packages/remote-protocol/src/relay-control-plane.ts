@@ -46,7 +46,7 @@ export function matchRelayControlRoute(pathname: string): RelayControlRoute {
   if (pathname === '/v1/webhooks/endpoints/sync') return { kind: 'webhooks_endpoints_sync' };
   if (pathname === '/v1/webhooks/pending') return { kind: 'webhooks_pending' };
   if (pathname === '/v1/webhooks/ack') return { kind: 'webhooks_ack' };
-  const whMatch = /^\/wh\/([a-zA-Z0-9_-]{8,128})$/u.exec(pathname);
+  const whMatch = /^\/(?:v1\/)?wh\/([a-zA-Z0-9_-]{8,340})$/u.exec(pathname);
   if (whMatch?.[1]) return { kind: 'webhook_ingress', endpointId: whMatch[1] };
   return { kind: 'unknown' };
 }

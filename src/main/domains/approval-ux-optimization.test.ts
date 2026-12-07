@@ -30,7 +30,9 @@ function makeDomainHarness(dir: string, execute: Models['execute']) {
   const models: Models = { handlers: {}, execute };
   runtime.configure(domains, models);
   const scheduler = createScheduler(store, runtime, domains);
-  domains.setScheduleChangeHook((scheduleId, exemptRunId) => scheduler.onExternalChange(scheduleId, exemptRunId));
+  domains.bindRuntimePorts({
+    scheduleChangeHook: (scheduleId, exemptRunId) => scheduler.onExternalChange(scheduleId, exemptRunId),
+  });
   runtime.resume();
   return {
     store,

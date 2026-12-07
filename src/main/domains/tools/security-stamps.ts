@@ -1,4 +1,4 @@
-import { normalizeBrowserProfileBinding } from '../../shared/browser';
+import { normalizeBrowserProfileBinding } from '../../../shared/browser';
 import {
   HostError,
   type Data,
@@ -7,15 +7,15 @@ import {
   type Run,
   type Store,
   type ValidatePreparedContext,
-} from '../../shared/host';
-import { isAnyBrowserToolName, type createControlledBrowser } from '../integrations/browser';
-import { isComputerToolName } from '../integrations/computer-use';
-import type { PrincipalAclPolicy } from '../remote/acl';
-import { digest } from '../domains/common';
-import { ANDROID_TOOL_SPECS, SSH_TOOL_SPECS, type EngineeringCapabilities } from '../domains/engineering-tools';
-import type { createMcp, McpServerRecord } from '../domains/mcp';
-import { isShellAllowed, RUN_SHELL_SPEC } from '../domains/shell-tool';
-import { normalizeDomainPrefixedToolName, TOOL_CALL_NAME } from '../domains/tool-registry';
+} from '../../../shared/host';
+import { isAnyBrowserToolName, type createControlledBrowser } from '../../integrations/browser';
+import { isComputerToolName } from '../../integrations/computer-use';
+import type { PrincipalAclPolicy } from '../../remote/acl';
+import { digest } from '../common';
+import { ANDROID_TOOL_SPECS, SSH_TOOL_SPECS, type EngineeringCapabilities } from '../engineering-tools';
+import type { createMcp, McpServerRecord } from '../mcp';
+import { isShellAllowed, RUN_SHELL_SPEC } from '../shell-tool';
+import { normalizeDomainPrefixedToolName, TOOL_CALL_NAME } from '../tool-registry';
 import { INVOKE_FLOW_TOOL_DEF } from './flow-runtime-tools';
 import { isComputerUseOptedOut, isMcpServerOptedOut, listRunGrants } from './grant-handlers';
 

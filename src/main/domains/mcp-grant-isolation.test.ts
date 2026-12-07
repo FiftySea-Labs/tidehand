@@ -833,7 +833,7 @@ test('mid-run capability toggles are domain-scoped, widening never aborts active
 
     if (scenario === 'other_domain_revokes') {
       // Disable SSH & Android engineering capabilities, opt out of Computer Use, and disable browserProfile mid-run.
-      harness.domains.setEngineeringCapabilities({ ssh: false, android: false });
+      harness.domains.bindRuntimePorts({ engineeringCapabilities: { ssh: false, android: false } });
       await harness.invoke('computer.unbindExecutor', {
         executor: { kind: 'bot', id: botId },
       });
@@ -1023,7 +1023,7 @@ test('mid-run capability toggles are domain-scoped, widening never aborts active
       allowShell: false,
       browserProfile: { mode: 'default' },
     });
-    harness.domains.setEngineeringCapabilities({ ssh: true, android: true });
+    harness.domains.bindRuntimePorts({ engineeringCapabilities: { ssh: true, android: true } });
     scenario = 'other_domain_revokes';
     sent = await harness.invoke<{ runId: string }>('conversations.send', {
       botId,

@@ -68,17 +68,78 @@ export class TurnContextState {
   }
 
   /**
+   * Computes changed sections without mutating `delivered`, returning a `commit`
+   * callback to be invoked only after the model turn succeeds and its watermark persists.
+   */
+  peek(): { sections: TurnContextSection[]; commit: () => void } {
+    const sections: TurnContextSection[] = [];
+    const nextDelivered = new Map<TurnContextKind, string>();
+    for (const [kind, lines] of this.current.entries()) {
+      const digestValue = lines.join('\n');
+      if (this.delivered.get(kind) === digestValue) continue;
+      nextDelivered.set(kind, digestValue);
+      sections.push({ kind, lines });
+    }
+    return {
+      sections,
+      commit: () => {
+        for (const [kind, digestValue] of nextDelivered.entries()) {
+          this.delivered.set(kind, digestValue);
+        }
+      },
+    };
+  }
+
+  /**
+   * Side-effect-free two-phase preview against candidate category updates.
+   * Neither `current` nor `delivered` is mutated until the returned `commit()` is called,
+   * guaranteeing that failed/aborted turns never swallow pending `<turn-context>` deltas.
+   */
+  preview(
+    updates: ReadonlyArray<readonly [TurnContextKind, readonly string[] | undefined]>,
+    options?: { resetBeforeCommit?: boolean },
+  ): { sections: TurnContextSection[]; commit: () => void } {
+    const resetBeforeCommit = options?.resetBeforeCommit === true;
+    const baselineDelivered = resetBeforeCommit ? new Map<TurnContextKind, string>() : this.delivered;
+    const cleanedEntries: Array<readonly [TurnContextKind, readonly string[]]> = [];
+    const sections: TurnContextSection[] = [];
+    const nextDelivered = new Map<TurnContextKind, string>();
+
+    for (const [kind, rawLines] of updates) {
+      const cleaned = (rawLines ?? []).map((l) => l.trim()).filter((l) => l.length > 0);
+      cleanedEntries.push([kind, cleaned]);
+      if (cleaned.length === 0) continue;
+      const digestValue = cleaned.join('\n');
+      if (baselineDelivered.get(kind) === digestValue) continue;
+      nextDelivered.set(kind, digestValue);
+      sections.push({ kind, lines: cleaned });
+    }
+
+    return {
+      sections,
+      commit: () => {
+        if (resetBeforeCommit) {
+          this.delivered.clear();
+          this.current.clear();
+        }
+        for (const [kind, cleaned] of cleanedEntries) {
+          if (cleaned.length === 0) this.current.delete(kind);
+          else this.current.set(kind, cleaned);
+        }
+        for (const [kind, digestValue] of nextDelivered.entries()) {
+          this.delivered.set(kind, digestValue);
+        }
+      },
+    };
+  }
+
+  /**
    * Emits only sections whose content changed since the last delivery and advances
    * the internal `delivered` watermark for every emitted section.
    */
   take(): TurnContextSection[] {
-    const sections: TurnContextSection[] = [];
-    for (const [kind, lines] of this.current.entries()) {
-      const digestValue = lines.join('\n');
-      if (this.delivered.get(kind) === digestValue) continue;
-      this.delivered.set(kind, digestValue);
-      sections.push({ kind, lines });
-    }
+    const { sections, commit } = this.peek();
+    commit();
     return sections;
   }
 
@@ -108,20 +169,91 @@ export class TurnContextState {
   }
 }
 
-export function collectResumedTurnContextSections(input: ResumedTurnDeltaInput): TurnContextSection[] {
-  const state = new TurnContextState();
-  if (input.sameCompactionSegment) {
-    state.set('memory_delta', input.memoryDeltaLines);
-    if (input.rosterChanged && input.rosterText) {
-      state.set('roster_delta', [input.rosterText.slice(0, 1000)]);
-    }
-    if (input.capabilityDeltaLine) {
-      state.set('capability_delta', [input.capabilityDeltaLine]);
-    }
-    state.set('workspace_instructions_delta', input.workspaceInstructionsDeltaLines);
-  }
-  state.set('delegations', input.delegationLines);
-  return state.take();
+export interface TurnContextSessionStore {
+  getOrCreate(sessionId: string): TurnContextState;
+  reset(sessionId: string, seededBaseline?: Readonly<Partial<Record<TurnContextKind, readonly string[]>>>): void;
+  delete(sessionId: string): void;
+  size(): number;
+}
+
+const DEFAULT_MAX_TRACKED_SESSIONS = 256;
+
+/**
+ * Bounded per-session registry of persistent `TurnContextState` trackers so resumed
+ * BOT/Group turns retain their `{ current, delivered }` delta watermarks across turns
+ * and atomically reset whenever a session compacts or deletes.
+ */
+export function createTurnContextSessionStore(maxSessions = DEFAULT_MAX_TRACKED_SESSIONS): TurnContextSessionStore {
+  const states = new Map<string, TurnContextState>();
+  return {
+    getOrCreate(sessionId) {
+      const existing = states.get(sessionId);
+      if (existing) {
+        states.delete(sessionId);
+        states.set(sessionId, existing);
+        return existing;
+      }
+      if (states.size >= maxSessions) {
+        const oldestKey = states.keys().next().value;
+        if (oldestKey !== undefined) states.delete(oldestKey);
+      }
+      const created = new TurnContextState();
+      states.set(sessionId, created);
+      return created;
+    },
+    reset(sessionId, seededBaseline) {
+      const existing = states.get(sessionId);
+      if (existing) {
+        existing.resetOnCompaction(seededBaseline);
+      } else if (seededBaseline) {
+        const created = new TurnContextState();
+        created.resetOnCompaction(seededBaseline);
+        states.set(sessionId, created);
+      }
+    },
+    delete(sessionId) {
+      states.delete(sessionId);
+    },
+    size() {
+      return states.size;
+    },
+  };
+}
+
+/**
+ * Two-phase resumed `<turn-context>` collector: computes changed delta sections without
+ * mutating `sessionState` until the returned `commit()` is invoked after turn completion.
+ */
+export function prepareResumedTurnContextSections(
+  input: ResumedTurnDeltaInput,
+  sessionState?: TurnContextState,
+): { sections: TurnContextSection[]; commit: () => void } {
+  const state = sessionState ?? new TurnContextState();
+  const updates: Array<readonly [TurnContextKind, readonly string[] | undefined]> = input.sameCompactionSegment
+    ? [
+        ['memory_delta', input.memoryDeltaLines],
+        ['roster_delta', input.rosterChanged && input.rosterText ? [input.rosterText.slice(0, 1000)] : undefined],
+        ['capability_delta', input.capabilityDeltaLine ? [input.capabilityDeltaLine] : undefined],
+        ['workspace_instructions_delta', input.workspaceInstructionsDeltaLines],
+        ['delegations', input.delegationLines],
+      ]
+    : [
+        ['memory_delta', undefined],
+        ['roster_delta', undefined],
+        ['capability_delta', undefined],
+        ['workspace_instructions_delta', undefined],
+        ['delegations', input.delegationLines],
+      ];
+  return state.preview(updates, { resetBeforeCommit: !input.sameCompactionSegment });
+}
+
+export function collectResumedTurnContextSections(
+  input: ResumedTurnDeltaInput,
+  sessionState?: TurnContextState,
+): TurnContextSection[] {
+  const { sections, commit } = prepareResumedTurnContextSections(input, sessionState);
+  commit();
+  return sections;
 }
 
 const DEFAULT_MAX_TURN_CONTEXT_CHARS = 4_000;

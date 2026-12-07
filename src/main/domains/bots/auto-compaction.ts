@@ -54,6 +54,7 @@ export interface BotAutoCompactionDeps {
   latestSessionReportedTokens: (botId: string, sessionId: string) => number | undefined;
   writeMessage: (session: Session, role: Message['role'], body: string, fields?: Partial<Message>) => Message;
   onPreCompaction?: (botId: string) => void;
+  onCompacted?: (sessionId: string) => void;
   getCompactionSummarizer?: () => CompactionSummarizer | undefined;
 }
 
@@ -188,6 +189,7 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
     } else {
       resetCompactionGuard(deps.store, session.id);
     }
+    deps.onCompacted?.(session.id);
   }
 
   async function runAutoCompactAsync(

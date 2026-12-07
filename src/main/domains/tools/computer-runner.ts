@@ -1,8 +1,8 @@
-import { HostError, type Data, type Execution, type Store } from '../../shared/host';
-import { COMPUTER_USE_GRANT_NAME, type createComputerUse } from '../integrations/computer-use';
-import { evaluateToolApprovalPolicy } from './approval-middleware';
+import { HostError, type Data, type Execution, type Store } from '../../../shared/host';
+import { COMPUTER_USE_GRANT_NAME, type createComputerUse } from '../../integrations/computer-use';
+import { evaluateToolApprovalPolicy } from '../../tools/approval-middleware';
 import { isComputerUseOptedOut, listRunGrants } from './grant-handlers';
-import type { ApproveToolFn, ToolExecutionContext } from './types';
+import type { ApproveToolFn, ToolExecutionContext } from '../../tools/types';
 
 export async function executeComputerUseTool(params: {
   store: Store;

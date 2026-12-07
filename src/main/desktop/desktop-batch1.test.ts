@@ -132,9 +132,11 @@ describe('Batch 1 — Track B: Built-in Tools P1', () => {
       const runtime = createRuntime(store);
       const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dir });
       let triggeredScheduleId = '';
-      domains.setScheduleRunNowHook((scheduleId) => {
-        triggeredScheduleId = scheduleId;
-        return { runId: 'run-now-1' };
+      domains.bindRuntimePorts({
+        scheduleRunNowHook: (scheduleId) => {
+          triggeredScheduleId = scheduleId;
+          return { runId: 'run-now-1' };
+        },
       });
 
       const botA = domains.handlers['bots.save']({

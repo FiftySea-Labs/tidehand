@@ -1,8 +1,8 @@
 import { z } from 'zod';
-import { HostError, type Data, type Execution, type Run } from '../../shared/host';
-import { id } from '../domains/common';
-import { compileInteractiveCard, RENDER_INTERACTIVE_CARD_TOOL } from '../domains/interactive-card';
-import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from '../domains/tool-registry';
+import { HostError, type Data, type Execution, type Run } from '../../../shared/host';
+import { id } from '../common';
+import { compileInteractiveCard, RENDER_INTERACTIVE_CARD_TOOL } from '../interactive-card';
+import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from '../tool-registry';
 
 export const MAX_HTML_PREVIEW_BYTES = 512_000;
 

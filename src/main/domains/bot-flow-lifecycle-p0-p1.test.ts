@@ -27,8 +27,10 @@ function makeHarness(dir: string, execute: Models['execute'], modelsSummary?: Re
     ],
     routes: [{ id: 'route-main', name: 'Primary', kind: 'model' }],
   };
-  domains.setSettingsBridge({
-    listModelsRedacted: () => summary,
+  domains.bindRuntimePorts({
+    settingsBridge: {
+      listModelsRedacted: () => summary,
+    },
   });
   const models: Models = {
     handlers: {},

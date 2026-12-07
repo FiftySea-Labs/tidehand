@@ -9,7 +9,7 @@ import { evaluateRunCapabilities } from '../capabilities/evaluate-run';
 import { createApprovalRules } from '../domains/approval-rules';
 import { createMcp } from '../domains/mcp';
 import { createMcpApps } from '../domains/mcp-apps';
-import { consumeRunGuardrailNotices } from '../domains/run-guardrails';
+import { consumeRunGuardrailNotices } from '../policy/run-guardrails';
 import { evaluateNativeToolDecision, type ToolExecutionProfile } from '../models/execution-profile';
 import { openWorkspace } from '../storage/sqlite';
 import { evaluateToolApprovalPolicy } from './approval-middleware';

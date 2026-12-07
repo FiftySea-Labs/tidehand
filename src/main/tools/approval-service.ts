@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   HostError,
   type Data,
@@ -9,16 +10,35 @@ import {
 } from '../../shared/host';
 import { isAnyBrowserToolName } from '../integrations/browser';
 import { isComputerToolName } from '../integrations/computer-use';
+import { extractDomainFromUrl, recordRunUnattendedBlock } from '../policy/run-guardrails';
+import { isShellAllowed } from '../policy/shell-policy';
+import { isExternalGroupChannel, isNonOwnerRun, isUnattendedFailClosedRun } from '../policy/trusted-policy';
 import type { PrincipalAclPolicy } from '../remote/acl';
-import type { ApprovalRules } from '../domains/approval-rules';
 import { buildAttentionPresentation } from '../runtime/attention-presenter';
 import { createToolReceiptWriter } from './receipts';
-import { digest } from '../domains/common';
-import type { createMcp } from '../domains/mcp';
-import { extractDomainFromUrl, recordRunUnattendedBlock } from '../domains/run-guardrails';
-import { isShellAllowed } from '../domains/shell-tool';
-import { isExternalGroupChannel, isNonOwnerRun, isUnattendedFailClosedRun } from '../domains/trusted-policy';
 import type { ToolApprovalOptions } from './types';
+
+function digest(value: unknown): string {
+  return createHash('sha256').update(JSON.stringify(value)).digest('hex');
+}
+
+export interface ApprovalRulesPort {
+  matches(executor: ObjectRef, scopeKey: string): boolean;
+  save(entry: { executor: ObjectRef; scopeKey: string; scopeLabel: string; toolName: string }): unknown;
+}
+
+export interface McpLookupPort {
+  find(name: string):
+    | {
+        server: { name: string };
+        tool: {
+          name: string;
+          description?: string;
+          annotations?: { destructiveHint?: boolean; readOnlyHint?: boolean };
+        };
+      }
+    | undefined;
+}
 
 const MAX_SESSION_APPROVAL_BUCKETS = 200;
 
@@ -60,8 +80,8 @@ export function canDirectApplyControlAction(
 
 export interface ApprovalServiceDeps {
   store: Store;
-  mcp: ReturnType<typeof createMcp>;
-  approvalRules?: ApprovalRules;
+  mcp: McpLookupPort;
+  approvalRules?: ApprovalRulesPort;
   resolveRunPolicy: (run: Run) => PrincipalAclPolicy | undefined;
   enforceLive: (execution: Execution) => void;
   onClearSessionHandoffApprovals?: (sessionId: string) => void;

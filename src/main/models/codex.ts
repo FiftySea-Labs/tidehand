@@ -10,6 +10,7 @@ import {
 } from '../../shared/host';
 import { formatToolErrorText } from '../../shared/tool-errors';
 import { redactText } from '../diagnostics/redact';
+import { evaluateCapabilityRoutingPolicy, type CapabilityConflictDomain } from '../policy/capability-routing';
 import { computeCodexTurnDelta, parseCodexCounter, type TokenCounterSnapshot } from '../usage/normalize';
 import { codexProfiles } from './codex-profile';
 import { assertCodexThreadPermissions, codexThreadPermissions } from './codex-permissions';
@@ -391,8 +392,19 @@ export function createCodex(
           if (!input.probe && !input.connection.accountFingerprint) {
             throw new HostError('MODEL_AUTH_REQUIRED');
           }
+          const hostOwnedDomains = new Set<CapabilityConflictDomain>(['user_deliverables', 'browser']);
+          if (execProfile?.computerUseEnabled) hostOwnedDomains.add('computer_use');
+          const routingDecision = evaluateCapabilityRoutingPolicy({
+            harness: 'codex',
+            hostOwnedDomains,
+          });
+          const suppressedNative = new Set(
+            routingDecision.disallowedNativeTools.map((name) => name.trim().toLowerCase()),
+          );
           const toolByExposedName = new Map<string, ToolDefinition>();
           const dynamicToolMeta: Array<{ exposedName: string; originalName: string }> = [];
+          // Never filter TideHand's own host-managed `input.tools` (e.g. `cua_click`, `cua_type`);
+          // `suppressedNative` only blocks conflicting native/external Codex harness actions below.
           const dynamicTools = input.tools.map((tool, index) => {
             const exposedName =
               /^[a-zA-Z0-9_-]{1,64}$/u.test(tool.name) && !toolByExposedName.has(tool.name)
@@ -456,6 +468,10 @@ export function createCodex(
             if (method.includes('requestApproval')) {
               if (!nativeWorkspaceEnabled || !execProfile || input.signal.aborted) return { decision: 'decline' };
               if (params.threadId !== threadId || (turnId && params.turnId && params.turnId !== turnId)) {
+                return { decision: 'decline' };
+              }
+              const requestedNativeTool = (str(params.tool) ?? str(params.toolName) ?? '').trim().toLowerCase();
+              if (requestedNativeTool && suppressedNative.has(requestedNativeTool)) {
                 return { decision: 'decline' };
               }
               input.accepted({ threadId, turnId });

@@ -514,12 +514,16 @@ export async function executeFlowLifecycleTool(deps: ExecuteFlowLifecycleDeps): 
     const current = new Set(priorSkillIds);
     for (const oldId of current) {
       if (!desired.has(oldId)) {
-        skills.handlers['skills.unbind']({ skillId: oldId, executor: { kind: 'flow', id: saved.id } });
+        await skills.handlers['skills.unbind']({ skillId: oldId, executor: { kind: 'flow', id: saved.id } });
       }
     }
     for (const newId of desired) {
       if (!current.has(newId)) {
-        skills.handlers['skills.bind']({ skillId: newId, executor: { kind: 'flow', id: saved.id }, required: false });
+        await skills.handlers['skills.bind']({
+          skillId: newId,
+          executor: { kind: 'flow', id: saved.id },
+          required: false,
+        });
       }
     }
     saved = flowsApi.active(saved.id);
@@ -586,7 +590,7 @@ export function restoreFlowUpdateControlAction(deps: {
     for (const id of existingRefs) {
       if (!desired.has(id)) {
         try {
-          skills.handlers['skills.unbind']({ skillId: id, executor: { kind: 'flow', id: current.id } });
+          void skills.handlers['skills.unbind']({ skillId: id, executor: { kind: 'flow', id: current.id } });
         } catch {
           // Ignore removed skills.
         }
@@ -595,7 +599,11 @@ export function restoreFlowUpdateControlAction(deps: {
     for (const id of desired) {
       if (!existingRefs.includes(id)) {
         try {
-          skills.handlers['skills.bind']({ skillId: id, executor: { kind: 'flow', id: current.id }, required: false });
+          void skills.handlers['skills.bind']({
+            skillId: id,
+            executor: { kind: 'flow', id: current.id },
+            required: false,
+          });
         } catch {
           // Ignore disabled/removed skills.
         }

@@ -55,6 +55,7 @@ import {
 } from '@tidehand/composer-kit';
 import type { RunCapabilityProbes } from '../capabilities/evaluate-run';
 import type { MemorySnapshot } from '../context/memory-helpers';
+import { createTurnContextSessionStore } from '../context/turn-context';
 import { removeSessionMemorySnapshots } from './memory-prompt';
 import { createBotAutoCompactor } from './bots/auto-compaction';
 import { deleteBotCascade, previewBotDeletion } from './bots/bot-deletion';
@@ -65,6 +66,7 @@ import {
   ensureNoActiveRunForBotSession,
   exportBotConversationMarkdown,
   forkBotConversation,
+  previewBotConversationDeletion,
   previewBotConversationRewind,
 } from './bots/conversation-ops';
 import { createBotRunLifecycle } from './bots/run-lifecycle';
@@ -525,6 +527,7 @@ export function createBots(
     onScheduleChanged: extras?.onScheduleChanged,
   };
 
+  const turnContextSessions = createTurnContextSessionStore();
   const conversationOpsDeps = {
     store,
     runs,
@@ -538,6 +541,7 @@ export function createBots(
     turnChanges: extras?.turnChanges,
     aclStore: extras?.aclStore,
     getUserProfile: extras?.getUserProfile,
+    onSessionReset: (sessionId: string) => turnContextSessions.reset(sessionId),
   };
 
   const handlers: Handlers = {
@@ -912,26 +916,7 @@ export function createBots(
         .map((message) => ({ session: scope.get(message.sessionId), message }));
       return [...titles, ...messages].slice(0, 100);
     },
-    'conversations.deletePreview': (input) => {
-      const row = getSession(text(input.botId, 'botId', 200), text(input.sessionId, 'sessionId', 200));
-      const sources = new Set(sourceIds(row.botId, row.id));
-      const memories = store
-        .list('memories')
-        .filter(
-          (item) =>
-            item.botId === row.botId &&
-            Array.isArray(item.sourceRefs) &&
-            item.sourceRefs.some((ref) => sources.has(ref)),
-        );
-      const schedules = store.list('schedules').filter((item) => item.sessionId === row.id);
-      return {
-        sessionId: row.id,
-        version: row.version,
-        messages: sources.size - 1,
-        memoryIds: memories.map((item) => item.id),
-        scheduleIds: schedules.map((item) => item.id),
-      };
-    },
+    'conversations.deletePreview': (input) => previewBotConversationDeletion(conversationOpsDeps, input),
     'conversations.delete': (input) =>
       store.transaction(() => {
         const botId = text(input.botId, 'botId', 200);
@@ -963,6 +948,7 @@ export function createBots(
         }
         removeSessionMemorySnapshots(store, row.id);
         store.remove('bot_sessions', row.id);
+        turnContextSessions.delete(row.id);
         autoCompactor.resetSessionFailures(row.id, { removeWorkspaceDocSnapshots: true });
         return { sessionId: row.id };
       }),
@@ -997,6 +983,7 @@ export function createBots(
         invalidateCompactions(store, botId, [messageId]);
         store.remove('messages', messageId);
         bumpSessionHistoryEpoch(store, session);
+        turnContextSessions.reset(sessionId);
         return { messageId };
       }),
     'conversations.editAndResend': (input) =>
@@ -1055,6 +1042,7 @@ export function createBots(
           ...(boundAttachments.length ? { attachments: boundAttachments } : {}),
         });
         bumpSessionHistoryEpoch(store, session);
+        turnContextSessions.reset(sessionId);
         return { sessionId, messageId, runId: run.id, truncatedCount: toRemove.length };
       }),
     'conversations.context': (input) => {
@@ -1164,6 +1152,7 @@ export function createBots(
           // Per-session compaction invalidates only this session via `compaction.id` without
           // disturbing sibling sessions' `contextFingerprint` or active prepared runs.
           autoCompactor.resetSessionFailures(sessionId);
+          turnContextSessions.reset(sessionId);
           return compaction;
         });
       });
@@ -1195,6 +1184,7 @@ export function createBots(
     latestSessionReportedTokens,
     writeMessage,
     onPreCompaction: extras?.onPreCompaction,
+    onCompacted: (sessionId) => turnContextSessions.reset(sessionId),
     getCompactionSummarizer: extras?.getCompactionSummarizer,
   });
 
@@ -1214,6 +1204,7 @@ export function createBots(
     onTurnSettled: extras?.onTurnSettled,
     onProactiveSettle: extras?.onProactiveSettle,
     getCapabilityProbes: extras?.getCapabilityProbes,
+    turnContextSessions,
   });
 
   function validatePrepared(run: Run, prepared: PreparedRun) {

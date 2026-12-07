@@ -107,11 +107,13 @@ test('P0-1: conversations.compact uses LLM semantic summarizer and falls back cl
     }
 
     let summarizerCalls = 0;
-    h.domains.setCompactionSummarizer(async (input) => {
-      summarizerCalls++;
-      assert.equal(input.botId, bot.id);
-      assert.ok(input.messages.length >= 4);
-      return '## Goals & Decisions\n- Decision #1 and #2 finalized.\n## Open Items\n- Finish migration.';
+    h.domains.bindRuntimePorts({
+      compactionSummarizer: async (input) => {
+        summarizerCalls++;
+        assert.equal(input.botId, bot.id);
+        assert.ok(input.messages.length >= 4);
+        return '## Goals & Decisions\n- Decision #1 and #2 finalized.\n## Open Items\n- Finish migration.';
+      },
     });
 
     const compactRes = (await h.domains.handlers['conversations.compact']({
@@ -134,8 +136,10 @@ test('P0-1: conversations.compact uses LLM semantic summarizer and falls back cl
       await h.waitRun(sent.runId);
     }
 
-    h.domains.setCompactionSummarizer(async () => {
-      throw new Error('upstream timeout');
+    h.domains.bindRuntimePorts({
+      compactionSummarizer: async () => {
+        throw new Error('upstream timeout');
+      },
     });
 
     const fallbackRes = (await h.domains.handlers['conversations.compact']({
@@ -208,9 +212,11 @@ test('P0-1: pre-turn budget guard compacts prior turns before sending oversized 
     }
 
     let preCompactRan = false;
-    h.domains.setCompactionSummarizer(async () => {
-      preCompactRan = true;
-      return '## Summary\n- Earlier turns compacted before large paste.';
+    h.domains.bindRuntimePorts({
+      compactionSummarizer: async () => {
+        preCompactRan = true;
+        return '## Summary\n- Earlier turns compacted before large paste.';
+      },
     });
 
     let capturedSystem = '';
@@ -926,12 +932,14 @@ test('CR regression: manual compact does not swallow concurrent new turns and au
     const startedPromise = new Promise<void>((resolve) => {
       summarizerStarted = resolve;
     });
-    h.domains.setCompactionSummarizer(async () => {
-      summarizerStarted();
-      await new Promise<void>((resolve) => {
-        releaseSummarizer = resolve;
-      });
-      return '## Summary\n- Covered turns 1 to 3 only.';
+    h.domains.bindRuntimePorts({
+      compactionSummarizer: async () => {
+        summarizerStarted();
+        await new Promise<void>((resolve) => {
+          releaseSummarizer = resolve;
+        });
+        return '## Summary\n- Covered turns 1 to 3 only.';
+      },
     });
 
     const compactPromise = h.domains.handlers['conversations.compact']({
@@ -965,12 +973,14 @@ test('CR regression: manual compact does not swallow concurrent new turns and au
     const rewindStarted = new Promise<void>((resolve) => {
       rewindSumStarted = resolve;
     });
-    h.domains.setCompactionSummarizer(async () => {
-      rewindSumStarted();
-      await new Promise<void>((resolve) => {
-        releaseRewindSum = resolve;
-      });
-      return '## Summary\n- Stale summary from before rewind.';
+    h.domains.bindRuntimePorts({
+      compactionSummarizer: async () => {
+        rewindSumStarted();
+        await new Promise<void>((resolve) => {
+          releaseRewindSum = resolve;
+        });
+        return '## Summary\n- Stale summary from before rewind.';
+      },
     });
 
     const sent5 = h.domains.handlers['conversations.send']({
@@ -1042,7 +1052,7 @@ test('CR regression: manual compact does not swallow concurrent new turns and au
     }) as { id: string };
 
     // Populate 3 turns under threshold first (without summarizer active yet).
-    h.domains.setCompactionSummarizer(undefined);
+    h.domains.bindRuntimePorts({ compactionSummarizer: undefined });
     const sentMsgIds: string[] = [];
     for (let i = 1; i <= 3; i++) {
       const s = h.domains.handlers['conversations.send']({
@@ -1061,12 +1071,14 @@ test('CR regression: manual compact does not swallow concurrent new turns and au
     const autoSumStartedP = new Promise<void>((resolve) => {
       autoSumStarted = resolve;
     });
-    h.domains.setCompactionSummarizer(async () => {
-      autoSumStarted();
-      await new Promise<void>((resolve) => {
-        releaseAutoSum = resolve;
-      });
-      return '## Stale Auto Summary\n- Must NEVER be committed after rewind.';
+    h.domains.bindRuntimePorts({
+      compactionSummarizer: async () => {
+        autoSumStarted();
+        await new Promise<void>((resolve) => {
+          releaseAutoSum = resolve;
+        });
+        return '## Stale Auto Summary\n- Must NEVER be committed after rewind.';
+      },
     });
     h.setModel(async () => ({ text: 'BIG_REPLY '.repeat(1_200) }));
     const s4 = h.domains.handlers['conversations.send']({

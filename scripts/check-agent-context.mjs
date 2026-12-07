@@ -22,7 +22,7 @@ import { ASK_USER_SPEC } from '../src/main/domains/ask-user-tool.ts';
 import { ATTACH_FILE_SPEC } from '../src/main/domains/attach-file-tool.ts';
 import { BOT_LIFECYCLE_TOOL_SPECS } from '../src/main/domains/bot-lifecycle-tools.ts';
 import { FLOW_LIFECYCLE_TOOL_SPECS } from '../src/main/domains/flow-lifecycle-tools.ts';
-import { MEMORY_LIST_SPEC, MEMORY_SEARCH_SPEC } from '../src/main/tools/memory-tools.ts';
+import { MEMORY_LIST_SPEC, MEMORY_SEARCH_SPEC } from '../src/main/domains/tools/memory-tools.ts';
 import { RUN_SHELL_SPEC } from '../src/main/domains/shell-tool.ts';
 import { SETTINGS_TOOL_SPECS } from '../src/main/domains/settings-tools.ts';
 import { SKILL_LIFECYCLE_TOOL_SPECS } from '../src/main/domains/skill-lifecycle-tools.ts';

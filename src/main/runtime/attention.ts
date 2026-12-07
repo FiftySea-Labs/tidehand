@@ -384,7 +384,7 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
         if (approvalKind && NON_BYPASSABLE_APPROVAL_TYPES.has(approvalKind)) continue;
         if (reasonCode && NON_BYPASSABLE_REASONS.has(reasonCode)) continue;
         try {
-          handlers['attention.respond']({
+          void handlers['attention.respond']({
             attentionId: record.id,
             requestId: `trusted-upgrade:${record.id}:${now()}`,
             expectedVersion: record.version,

@@ -1,4 +1,4 @@
-import { readSystemSkillReference } from '../domains/system-skills';
+import { readSystemSkillReference } from '../skills/system-skill-references';
 
 export interface ProductCapabilityEntry {
   key: string;

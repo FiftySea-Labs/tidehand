@@ -6,8 +6,8 @@ import {
   type Execution,
   type Run,
   type Store,
-} from '../../shared/host';
-import { evaluateToolApprovalPolicy } from './approval-middleware';
+} from '../../../shared/host';
+import { evaluateToolApprovalPolicy } from '../../tools/approval-middleware';
 import {
   BROWSER_ACT_SPEC,
   BROWSER_DIALOG_SPEC,
@@ -24,17 +24,17 @@ import {
   resolveRunBrowserProfile,
   type BrowserRunContext,
   type createControlledBrowser,
-} from '../integrations/browser';
-import { recordRunDeliverableAttachment, resolveAuthorizedFileForExport } from '../domains/attach-file-tool';
+} from '../../integrations/browser';
+import { recordRunDeliverableAttachment, resolveAuthorizedFileForExport } from '../attach-file-tool';
 import {
   clearRunBrowserAuthForOrigin,
   extractDomainFromUrl,
   recordRunBrowserAuthRequired,
-} from '../domains/run-guardrails';
-import { parseToolArguments, type BuiltinToolSpec } from '../domains/tool-registry';
-import { isUnattendedFailClosedRun } from '../domains/trusted-policy';
-import type { Vault } from '../domains/vault';
-import type { ApproveToolFn, ToolExecutionContext } from './types';
+} from '../../policy/run-guardrails';
+import { parseToolArguments, type BuiltinToolSpec } from '../tool-registry';
+import { isUnattendedFailClosedRun } from '../../policy/trusted-policy';
+import type { Vault } from '../vault';
+import type { ApproveToolFn, ToolExecutionContext } from '../../tools/types';
 
 const browserSpecByName = new Map(BUILTIN_BROWSER_SPECS.map((spec) => [spec.name, spec]));
 

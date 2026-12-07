@@ -20,15 +20,11 @@ import {
   FLOW_NO_UPDATE_SPEC,
   SCHEDULE_NO_UPDATE_SPEC,
   SCHEDULE_OPEN_ITEM_SPEC,
-} from '../../tools/flow-runtime-tools';
-import { LEDGER_TABLE, type listRunGrants, type Receipt } from '../../tools/grant-handlers';
-import { BUILTIN_MEMORY_TOOL_NAMES, executeMemoryOrHistoryTool, PROPOSE_MEMORY_SPEC } from '../../tools/memory-tools';
-import {
-  executeRenderHtmlPreview,
-  executeRenderInteractiveCard,
-  RENDER_HTML_PREVIEW_SPEC,
-} from '../../tools/presentation-tools';
-import type { createSecurityStampValidator } from '../../tools/security-stamps';
+} from './flow-runtime-tools';
+import { LEDGER_TABLE, type listRunGrants, type Receipt } from './grant-handlers';
+import { BUILTIN_MEMORY_TOOL_NAMES, executeMemoryOrHistoryTool, PROPOSE_MEMORY_SPEC } from './memory-tools';
+import { executeRenderHtmlPreview, executeRenderInteractiveCard, RENDER_HTML_PREVIEW_SPEC } from './presentation-tools';
+import type { createSecurityStampValidator } from './security-stamps';
 import type { ToolExecutionContext } from '../../tools/types';
 import { ASK_USER_SPEC, executeAskUser } from '../ask-user-tool';
 import { BOT_COLLAB_TOOL_NAMES, executeBotCollabTool } from '../bot-collab-tools';
@@ -51,10 +47,11 @@ import {
   OBJECT_DISCOVERY_TOOL_NAMES,
 } from '../object-calls';
 import { executeOfficeDocsTool, OFFICE_DOCS_TOOL_NAMES } from '../office-docs-tools';
-import { executeProactiveTool, PROACTIVE_TOOL_NAMES } from '../proactive-tools';
+import { executeProactiveTool, PROACTIVE_TOOL_NAMES, PROACTIVE_TOOL_SPECS } from '../proactive-tools';
 import { executeScheduleTool, SCHEDULE_TOOL_NAMES } from '../schedule-tools';
 import { executeSecretHandoffTool, REQUEST_MCP_SETUP_SPEC, SECRET_HANDOFF_TOOL_NAMES } from '../secret-handoff-tools';
 import { executeSessionLifecycleTool, SESSION_LIFECYCLE_TOOL_NAMES } from '../session-tools';
+import { createToolModuleRegistry } from './module-registry';
 import {
   APP_CAPABILITIES_SPEC,
   APP_SETTINGS_RESET_SPEC,
@@ -101,6 +98,131 @@ export interface DomainToolDispatchDeps {
 }
 
 export type DomainToolDispatchResult = { handled: true; result: unknown } | { handled: false };
+
+/**
+ * Module-level static `ToolModuleRegistry` singleton for declarative built-in domain tools,
+ * avoiding per-call registry and closure allocation on the hot tool-dispatch path.
+ */
+export const DOMAIN_TOOL_MODULE_REGISTRY = createToolModuleRegistry<DomainToolDispatchDeps>();
+DOMAIN_TOOL_MODULE_REGISTRY.register({
+  id: 'proactive',
+  specs: PROACTIVE_TOOL_SPECS,
+  isEnabled: () => true,
+  handles: (toolName) => PROACTIVE_TOOL_NAMES.has(toolName),
+  execute: async (name, deps) => {
+    if (!deps.extras?.proactive) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
+    return executeProactiveTool({
+      store: deps.store,
+      proactive: deps.extras.proactive,
+      execution: deps.execution,
+      name,
+      input: deps.input,
+      intent: deps.intent,
+      principalPolicy: deps.ctx.principalPolicy,
+      trustedAutoApprove: deps.ctx.trustedAutoApprove,
+      approve: async (toolName, previewPayload, options) => {
+        await deps.approve(deps.execution, toolName, previewPayload, undefined, options);
+      },
+    });
+  },
+});
+DOMAIN_TOOL_MODULE_REGISTRY.register({
+  id: 'automation_waits',
+  specs: [],
+  isEnabled: () => true,
+  handles: (toolName) => WAIT_TOOL_NAMES.has(toolName),
+  execute: async (name, deps) => {
+    if (!deps.extras?.waits) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
+    return deps.extras.waits.executeTool({
+      execution: deps.execution,
+      name,
+      input: deps.input,
+      intent: deps.intent,
+      principalPolicy: deps.ctx.principalPolicy,
+    });
+  },
+});
+DOMAIN_TOOL_MODULE_REGISTRY.register({
+  id: 'automation_watchers',
+  specs: [],
+  isEnabled: () => true,
+  handles: (toolName) => WATCHER_TOOL_NAMES.has(toolName),
+  execute: async (name, deps) => {
+    if (!deps.extras?.watchers) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
+    return deps.extras.watchers.executeTool({
+      execution: deps.execution,
+      name,
+      input: deps.input,
+      intent: deps.intent,
+      principalPolicy: deps.ctx.principalPolicy,
+      trustedAutoApprove: deps.ctx.trustedAutoApprove,
+      approve: async (toolName, previewPayload) => {
+        await deps.approve(deps.execution, toolName, previewPayload);
+      },
+    });
+  },
+});
+DOMAIN_TOOL_MODULE_REGISTRY.register({
+  id: 'automation_webhooks',
+  specs: [],
+  isEnabled: () => true,
+  handles: (toolName) => WEBHOOK_TOOL_NAMES.has(toolName),
+  execute: async (name, deps) => {
+    if (!deps.extras?.webhooks) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
+    return deps.extras.webhooks.executeTool({
+      execution: deps.execution,
+      name,
+      input: deps.input,
+      intent: deps.intent,
+      principalPolicy: deps.ctx.principalPolicy,
+      trustedAutoApprove: deps.ctx.trustedAutoApprove,
+      approve: async (toolName, previewPayload) => {
+        await deps.approve(deps.execution, toolName, previewPayload);
+      },
+    });
+  },
+});
+DOMAIN_TOOL_MODULE_REGISTRY.register({
+  id: 'engineering',
+  specs: [],
+  isEnabled: () => true,
+  handles: (toolName) => ENGINEERING_TOOL_NAMES.has(toolName),
+  execute: async (name, deps) => {
+    const vault = deps.extras?.vault;
+    return executeEngineeringTool({
+      store: deps.store,
+      execution: deps.execution,
+      activeGrants: deps.effectiveReadGrants,
+      name,
+      input: deps.input,
+      intent: deps.intent,
+      principalPolicy: deps.ctx.principalPolicy,
+      nonOwnerRun: deps.ctx.nonOwnerRun,
+      trustedAutoApprove: deps.ctx.trustedAutoApprove,
+      dataRoot: deps.extras?.dataRoot,
+      capabilities: deps.extras?.getEngineeringCapabilities?.(),
+      commandRunner: deps.extras?.engineeringCommandRunner,
+      sshConfigDiscover: deps.extras?.sshConfigDiscover,
+      resolveVaultSecret: vault
+        ? async (vaultName) => {
+            const meta = vault.getEntryMeta(vaultName);
+            if (!meta) return undefined;
+            if (!isVaultExecutorAllowed(meta, deps.execution.run.request.executor)) {
+              throw new HostError('VAULT_ACCESS_DENIED', {
+                name: meta.name,
+                reason: 'This Vault credential is restricted to specific BOTs.',
+              });
+            }
+            return vault.resolveSecret(vaultName);
+          }
+        : undefined,
+      getVaultEntryMeta: vault ? (vaultName) => vault.getEntryMeta(vaultName) : undefined,
+      approve: async (toolName, previewPayload, options) => {
+        await deps.approve(deps.execution, toolName, previewPayload, undefined, options);
+      },
+    });
+  },
+});
 
 export async function dispatchDomainBuiltinTool(deps: DomainToolDispatchDeps): Promise<DomainToolDispatchResult> {
   const {
@@ -487,65 +609,9 @@ export async function dispatchDomainBuiltinTool(deps: DomainToolDispatchDeps): P
     return { handled: true, result };
   }
 
-  if (PROACTIVE_TOOL_NAMES.has(name)) {
-    if (!extras?.proactive) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
-    const result = await executeProactiveTool({
-      store,
-      proactive: extras.proactive,
-      execution,
-      name,
-      input,
-      intent,
-      principalPolicy: runPolicy,
-      trustedAutoApprove: ctx.trustedAutoApprove,
-      approve: async (toolName, previewPayload, options) => {
-        await approve(execution, toolName, previewPayload, undefined, options);
-      },
-    });
-    return { handled: true, result };
-  }
-
-  if (WAIT_TOOL_NAMES.has(name)) {
-    if (!extras?.waits) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
-    const result = await extras.waits.executeTool({
-      execution,
-      name,
-      input,
-      intent,
-      principalPolicy: runPolicy,
-    });
-    return { handled: true, result };
-  }
-
-  if (WATCHER_TOOL_NAMES.has(name)) {
-    if (!extras?.watchers) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
-    const result = await extras.watchers.executeTool({
-      execution,
-      name,
-      input,
-      intent,
-      principalPolicy: runPolicy,
-      trustedAutoApprove: ctx.trustedAutoApprove,
-      approve: async (toolName, previewPayload) => {
-        await approve(execution, toolName, previewPayload);
-      },
-    });
-    return { handled: true, result };
-  }
-
-  if (WEBHOOK_TOOL_NAMES.has(name)) {
-    if (!extras?.webhooks) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
-    const result = await extras.webhooks.executeTool({
-      execution,
-      name,
-      input,
-      intent,
-      principalPolicy: runPolicy,
-      trustedAutoApprove: ctx.trustedAutoApprove,
-      approve: async (toolName, previewPayload) => {
-        await approve(execution, toolName, previewPayload);
-      },
-    });
+  const matchedModule = DOMAIN_TOOL_MODULE_REGISTRY.findModuleForTool(name);
+  if (matchedModule?.execute) {
+    const result = await matchedModule.execute(name, deps);
     return { handled: true, result };
   }
 
@@ -585,42 +651,6 @@ export async function dispatchDomainBuiltinTool(deps: DomainToolDispatchDeps): P
       turnChanges: extras?.turnChanges,
       principalPolicy: runPolicy,
       dataRoot: extras?.dataRoot,
-    });
-    return { handled: true, result };
-  }
-
-  if (ENGINEERING_TOOL_NAMES.has(name)) {
-    const result = await executeEngineeringTool({
-      store,
-      execution,
-      activeGrants: effectiveReadGrants,
-      name,
-      input,
-      intent,
-      principalPolicy: runPolicy,
-      nonOwnerRun,
-      trustedAutoApprove: ctx.trustedAutoApprove,
-      dataRoot: extras?.dataRoot,
-      capabilities: extras?.getEngineeringCapabilities?.(),
-      commandRunner: extras?.engineeringCommandRunner,
-      sshConfigDiscover: extras?.sshConfigDiscover,
-      resolveVaultSecret: extras?.vault
-        ? async (vaultName) => {
-            const meta = extras.vault!.getEntryMeta(vaultName);
-            if (!meta) return undefined;
-            if (!isVaultExecutorAllowed(meta, execution.run.request.executor)) {
-              throw new HostError('VAULT_ACCESS_DENIED', {
-                name: meta.name,
-                reason: 'This Vault credential is restricted to specific BOTs.',
-              });
-            }
-            return extras.vault!.resolveSecret(vaultName);
-          }
-        : undefined,
-      getVaultEntryMeta: extras?.vault ? (vaultName) => extras.vault!.getEntryMeta(vaultName) : undefined,
-      approve: async (toolName, previewPayload, options) => {
-        await approve(execution, toolName, previewPayload, undefined, options);
-      },
     });
     return { handled: true, result };
   }

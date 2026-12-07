@@ -1,12 +1,12 @@
 import { z } from 'zod';
-import { HostError, type Data, type Execution, type Item, type Store } from '../../shared/host';
-import { canAccessBotMemory } from '../remote/acl';
-import type { Bots } from '../domains/bots';
-import type { ControlActions } from '../domains/control-actions';
-import type { Memories } from '../domains/memory';
-import { defineBuiltinTool, parseToolArguments } from '../domains/tool-registry';
-import { evaluateToolApprovalPolicy } from './approval-middleware';
-import type { ApproveToolFn, ToolExecutionContext } from './types';
+import { HostError, type Data, type Execution, type Item, type Store } from '../../../shared/host';
+import { canAccessBotMemory } from '../../remote/acl';
+import type { Bots } from '../bots';
+import type { ControlActions } from '../control-actions';
+import type { Memories } from '../memory';
+import { defineBuiltinTool, parseToolArguments } from '../tool-registry';
+import { evaluateToolApprovalPolicy } from '../../tools/approval-middleware';
+import type { ApproveToolFn, ToolExecutionContext } from '../../tools/types';
 
 export const memorySearchSchema = z.strictObject({
   query: z.string().trim().min(1).max(200).describe('Lookup query.'),

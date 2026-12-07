@@ -1,8 +1,8 @@
 import type { Data, ExecutorPermissionPolicy, Item, ObjectRef, Run, Store } from '../../shared/host';
 import { resolveRunBrowserProfile } from '../browser/profiles';
-import { isShellAllowed } from '../domains/shell-tool';
-import { isExternalGroupChannel, isNonOwnerRun, isTrustedOwnerBypass } from '../domains/trusted-policy';
-import { hasWorkspaceReadAccess, resolveExecutorWorkspace } from '../domains/workspace-tools';
+import { isShellAllowed } from '../policy/shell-policy';
+import { isExternalGroupChannel, isNonOwnerRun, isTrustedOwnerBypass } from '../policy/trusted-policy';
+import { hasWorkspaceReadAccess, resolveExecutorWorkspace } from '../policy/workspace-scope';
 import { COMPUTER_USE_GRANT_NAME, isComputerToolName } from '../integrations/computer-use';
 import { canAccessBotMemory, type PrincipalAclPolicy } from '../remote/acl';
 import { evaluateCapabilities, type CapabilitySnapshot, type ComputerUseRuntimeProbe } from './registry';

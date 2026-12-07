@@ -28,6 +28,7 @@ export interface ConversationOpsDeps {
   turnChanges?: TurnChanges;
   aclStore?: RemoteAclStore;
   getUserProfile?: () => { version: number; displayName?: string; text: string };
+  onSessionReset?: (sessionId: string) => void;
 }
 
 export function bumpSessionHistoryEpoch(store: Store, session: Session): Session {
@@ -357,6 +358,7 @@ export function commitBotConversationRewind(deps: ConversationOpsDeps, input: Da
       historyEpoch: (session.historyEpoch ?? 0) + 1,
       updatedAt: Date.now(),
     });
+    deps.onSessionReset?.(sessionId);
 
     return {
       sessionId,
@@ -369,4 +371,26 @@ export function commitBotConversationRewind(deps: ConversationOpsDeps, input: Da
       ...(fileOutcome.preRollbackSnapshotId ? { preRollbackSnapshotId: fileOutcome.preRollbackSnapshotId } : {}),
     } satisfies RewindCommitResult;
   });
+}
+
+export function previewBotConversationDeletion(
+  deps: Pick<ConversationOpsDeps, 'store' | 'getSession' | 'sessionMessages'>,
+  input: Data,
+) {
+  const row = deps.getSession(text(input.botId, 'botId', 200), text(input.sessionId, 'sessionId', 200));
+  const sources = new Set([row.id, ...deps.sessionMessages(row.botId, row.id).map((message) => message.id)]);
+  const memories = deps.store
+    .list('memories')
+    .filter(
+      (item) =>
+        item.botId === row.botId && Array.isArray(item.sourceRefs) && item.sourceRefs.some((ref) => sources.has(ref)),
+    );
+  const schedules = deps.store.list('schedules').filter((item) => item.sessionId === row.id);
+  return {
+    sessionId: row.id,
+    version: row.version,
+    messages: sources.size - 1,
+    memoryIds: memories.map((item) => item.id),
+    scheduleIds: schedules.map((item) => item.id),
+  };
 }

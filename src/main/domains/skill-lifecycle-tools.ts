@@ -772,7 +772,7 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
 
       const boundTargets: Array<{ kind: 'bot' | 'flow'; id: string }> = [];
       for (const target of targets) {
-        skills.handlers['skills.bind']({
+        await skills.handlers['skills.bind']({
           skillId: registered.id,
           executor: { kind: target.kind, id: target.id },
           required: target.required === true,
@@ -905,7 +905,7 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
 
     const boundTargets: Array<{ kind: 'bot' | 'flow'; id: string }> = [];
     for (const target of targets) {
-      skills.handlers['skills.bind']({
+      await skills.handlers['skills.bind']({
         skillId: registered.id,
         executor: { kind: target.kind, id: target.id },
         required: target.required === true,
@@ -1012,7 +1012,7 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
       throw new HostError('TOOL_TARGET_CHANGED', { skillId: parsed.skillId });
     }
     intent();
-    skills.handlers['skills.bind']({
+    await skills.handlers['skills.bind']({
       skillId: skill.id,
       executor: targetRef,
       required: parsed.required === true,
@@ -1076,7 +1076,7 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
     }
   }
   intent();
-  skills.handlers['skills.unbind']({
+  await skills.handlers['skills.unbind']({
     skillId: skill.id,
     executor: targetRef,
   });
@@ -1136,12 +1136,12 @@ export function restoreSkillLifecycleControlAction(deps: {
     const bindings = store.list<StoredBinding>('capability_refs').filter((row) => row.skillId === skill.id);
     for (const ref of bindings) {
       try {
-        skills.handlers['skills.unbind']({ skillId: skill.id, executor: ref.executor });
+        void skills.handlers['skills.unbind']({ skillId: skill.id, executor: ref.executor });
       } catch {
         // Ignore if executor was already archived.
       }
     }
-    skills.handlers['skills.remove']({ id: skill.id, expectedVersion: skill.version });
+    void skills.handlers['skills.remove']({ id: skill.id, expectedVersion: skill.version });
     return;
   }
 

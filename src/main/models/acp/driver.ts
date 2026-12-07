@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { HostError, type Data } from '../../../shared/host';
 import { getLogContext, withLogContext, withoutLogContext } from '../../diagnostics/logger';
 import { redactText } from '../../diagnostics/redact';
+import { evaluateCapabilityRoutingPolicy, type CapabilityConflictDomain } from '../../policy/capability-routing';
 import { wrapPromptEnvelope } from '../acp-bridge';
 import {
   completion,
@@ -245,6 +246,12 @@ export async function executeAcpTurn(
   let handoffToPool = false;
   let activeComplete: ReturnType<typeof completion<RuntimeOutput>> | undefined;
 
+  const hostOwnedDomains = new Set<CapabilityConflictDomain>(['user_deliverables', 'browser']);
+  if (input.executionProfile?.computerUseEnabled) hostOwnedDomains.add('computer_use');
+  const routingDecision = evaluateCapabilityRoutingPolicy({
+    harness: 'acp',
+    hostOwnedDomains,
+  });
   const turnLogContext = getLogContext();
   const boundTurn = {
     signal: input.signal,
@@ -482,6 +489,7 @@ export async function executeAcpTurn(
       signal: input.signal,
       bridge,
       allowedNativeTools: profile.allowedNativeTools,
+      disallowedNativeTools: routingDecision.disallowedNativeTools,
       holdIdle: () => complete.hold(),
       ask: (details) => input.ask(details),
     });

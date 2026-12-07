@@ -81,6 +81,9 @@
       "complexity": {
         "noForEach": "off",
         "useLiteralKeys": "off"
+      },
+      "nursery": {
+        "noFloatingPromises": "error"
       }
     }
   },
@@ -190,6 +193,10 @@
                 "patterns": [
                   {
                     "group": [
+                      "../domains/*",
+                      "../domains",
+                      "../../domains/*",
+                      "../../domains",
                       "../models/*",
                       "../models",
                       "../../models/*",
@@ -203,7 +210,27 @@
                       "../../core/*",
                       "../../core"
                     ],
-                    "message": "Tool runtime modules (src/main/tools/) must stay decoupled from model/harness adapters, desktop shell, and core composition roots."
+                    "message": "Tool framework modules (src/main/tools/) must stay decoupled from domains, model/harness adapters, desktop shell, and core composition roots."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["src/main/capabilities/**/*.ts", "!src/main/capabilities/**/*.test.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": ["../domains/*", "../domains", "../../domains/*", "../../domains"],
+                    "message": "Capabilities modules (src/main/capabilities/) must not import from src/main/domains/. Share pure helpers via src/main/policy/ or src/main/skills/."
                   }
                 ]
               }
@@ -497,6 +524,16 @@
                 ]
               }
             }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["**/*.test.ts", "**/*.test.tsx", "**/*.spec.ts", "tests/**/*.ts"],
+      "linter": {
+        "rules": {
+          "nursery": {
+            "noFloatingPromises": "off"
           }
         }
       }

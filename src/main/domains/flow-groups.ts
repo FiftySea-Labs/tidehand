@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { HostError, type Data, type Handlers, type Item, type Store } from '../../shared/host';
+import { defineTypedHandler, HostError, type Data, type Handlers, type Item, type Store } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
 import { optionalText, text, version } from './common';
 import type { Flow } from './flows';
 
-export const FLOW_GROUPS_TABLE = 'flow_groups';
+export const FLOW_GROUPS_TABLE = STORE_TABLES.flow_groups;
 
 const MAX_FLOW_GROUPS = 50;
 const MAX_GROUP_NAME_CHARS = 40;
@@ -71,7 +72,7 @@ export function createFlowGroups(
   }
 
   const handlers: Handlers = {
-    'flowGroups.list': () => listGroups(),
+    'flowGroups.list': defineTypedHandler<Data, FlowGroup[]>(() => listGroups()),
 
     'flowGroups.create': (input: Data) => {
       const created = store.transaction(() => {

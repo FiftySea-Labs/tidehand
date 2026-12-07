@@ -11,7 +11,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join, relative, resolve, sep } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import type { CapabilityId } from '../capabilities/registry';
 import { parseSkillFrontmatter as parseCanonicalSkillFrontmatter } from '../skills/frontmatter';
 
@@ -100,34 +100,8 @@ function collectFilesRecursive(rootDir: string): string[] {
   return results.sort((a, b) => a.localeCompare(b));
 }
 
-/**
- * Resolves the packaged or workspace `resources/system-skills` source directory.
- */
-export function resolveSystemSkillsSourceDir(explicitDir?: string): string | undefined {
-  if (explicitDir && existsSync(explicitDir)) return realpathSync(explicitDir);
-
-  const candidates: string[] = [];
-  const resPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
-  if (typeof resPath === 'string' && resPath.trim()) {
-    candidates.push(join(resPath, 'system-skills'));
-  }
-  if (typeof __dirname === 'string' && __dirname) {
-    candidates.push(resolve(__dirname, '../../../resources/system-skills'));
-    candidates.push(resolve(__dirname, '../../resources/system-skills'));
-  }
-  candidates.push(resolve(process.cwd(), 'resources/system-skills'));
-
-  for (const candidate of candidates) {
-    try {
-      if (existsSync(candidate) && statSync(candidate).isDirectory()) {
-        return realpathSync(candidate);
-      }
-    } catch {
-      // Try next candidate.
-    }
-  }
-  return undefined;
-}
+import { readSystemSkillReference, resolveSystemSkillsSourceDir } from '../skills/system-skill-references';
+export { readSystemSkillReference, resolveSystemSkillsSourceDir };
 
 /**
  * Computes a deterministic 16-hex content digest across all built-in System Skill files.
@@ -294,24 +268,4 @@ export function isSystemSkillEligible(
     return false;
   }
   return true;
-}
-
-/**
- * Reads a shared Markdown reference file directly from `resources/system-skills/`
- * so `app_capabilities(scope="help")` and built-in System Skills share a single source.
- */
-export function readSystemSkillReference(slug: string, relPath: string, sourceDir?: string): string | undefined {
-  const resolvedSource = resolveSystemSkillsSourceDir(sourceDir);
-  if (!resolvedSource) return undefined;
-  const cleanRel = relPath.replace(/^\/+/, '');
-  if (cleanRel.includes('..')) return undefined;
-  const baseDir = resolve(resolvedSource, slug);
-  const full = resolve(baseDir, cleanRel);
-  if (!full.startsWith(baseDir + sep)) return undefined;
-  if (!existsSync(full)) return undefined;
-  try {
-    return readFileSync(full, 'utf8');
-  } catch {
-    return undefined;
-  }
 }
