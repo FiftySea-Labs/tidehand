@@ -1,7 +1,14 @@
 import type { BotGrantMode, EffectiveAclView, FlowGrantMode, GroupGrantMode } from '@tidehand/remote-protocol';
 import type { Data, Item, Run, Store } from '../../../shared/host';
+import {
+  isExternalGroupChannel,
+  isNativeGroupChatRun,
+  isNonOwnerChannelOrigin,
+  isNonOwnerRun,
+} from '../../policy/trusted-policy';
 import { isHighRiskAttentionDetails } from '../guardrails';
 import {
+  buildFailClosedPolicy,
   OWNER_PRINCIPAL_ID,
   type PrincipalAclPolicy,
   VALID_BOT_MODES,
@@ -138,10 +145,90 @@ export function canApproveAttention(policy: PrincipalAclPolicy, record: { kind?:
   return false;
 }
 
+export const EXTERNAL_CHANNEL_GUEST_PREFIX = 'channel_guest:';
+
+export function isExternalChannelGuestPolicy(policy?: { id?: string }): boolean {
+  return typeof policy?.id === 'string' && policy.id.startsWith(EXTERNAL_CHANNEL_GUEST_PREFIX);
+}
+
+export function buildExternalChannelGuestPrincipalId(run: Run): string {
+  const channelId =
+    typeof run.request.origin?.channelId === 'string' && run.request.origin.channelId.trim()
+      ? run.request.origin.channelId.trim()
+      : 'unknown';
+  const senderId =
+    typeof run.request.origin?.senderId === 'string' && run.request.origin.senderId.trim()
+      ? run.request.origin.senderId.trim()
+      : 'anon';
+  return `${EXTERNAL_CHANNEL_GUEST_PREFIX}${channelId}:${senderId}`;
+}
+
+export function buildExternalChannelGuestPolicy(run: Run): PrincipalAclPolicy {
+  const id = buildExternalChannelGuestPrincipalId(run);
+  const platform = typeof run.request.origin?.platform === 'string' ? run.request.origin.platform : 'IM';
+  const isGroup = run.request.origin?.chatType === 'group';
+  const base = buildFailClosedPolicy(id);
+  return {
+    ...base,
+    displayName: isGroup ? `${platform} Group Member` : `${platform} Guest`,
+    capabilities: {
+      ...base.capabilities,
+      approvalAuthority: 'delegate_to_owner',
+    },
+  };
+}
+
 export function resolveRunPrincipalId(run: Run): string {
   const fromOrigin = run.request.origin?.principalId;
   if (typeof fromOrigin === 'string' && fromOrigin.trim()) return fromOrigin.trim();
+  if (isNonOwnerChannelOrigin(run.request.origin)) {
+    return buildExternalChannelGuestPrincipalId(run);
+  }
   return OWNER_PRINCIPAL_ID;
+}
+
+/**
+ * Single authoritative run policy resolver.
+ * Never falls back to the host owner policy for non-owner external IM turns.
+ */
+export function resolveEffectiveRunPolicy(
+  aclStore: { resolvePolicy(principalId: string): PrincipalAclPolicy } | undefined,
+  run: Run,
+): PrincipalAclPolicy | undefined {
+  const fromOrigin = run.request.origin?.principalId;
+  if (typeof fromOrigin === 'string' && fromOrigin.trim() && fromOrigin.trim() !== OWNER_PRINCIPAL_ID) {
+    return aclStore ? aclStore.resolvePolicy(fromOrigin.trim()) : buildFailClosedPolicy(fromOrigin.trim());
+  }
+  if (isNonOwnerChannelOrigin(run.request.origin)) {
+    return buildExternalChannelGuestPolicy(run);
+  }
+  return aclStore?.resolvePolicy(OWNER_PRINCIPAL_ID);
+}
+
+/**
+ * Single authoritative memory eligibility check (shared by run-lifecycle, group-chats,
+ * evaluate-run, and memory-tools).
+ */
+export function isRunMemoryAllowed(run: Run, effectivePolicy?: PrincipalAclPolicy): boolean {
+  if (run.request.executor.kind !== 'bot') return false;
+  if (isExternalGroupChannel(run)) return false;
+  if (isNonOwnerChannelOrigin(run.request.origin)) return false;
+  if (isNativeGroupChatRun(run) && isNonOwnerRun(run, effectivePolicy)) return false;
+  return !effectivePolicy || canAccessBotMemory(effectivePolicy, run.request.executor.id);
+}
+
+/**
+ * Single authoritative session history search/read eligibility check.
+ */
+export function isRunSessionHistoryAllowed(run: Run, effectivePolicy?: PrincipalAclPolicy): boolean {
+  if (run.request.executor.kind !== 'bot') return false;
+  if (run.request.trigger === 'object_call') return false;
+  if (isExternalGroupChannel(run)) return false;
+  if (isNonOwnerChannelOrigin(run.request.origin)) return false;
+  if (effectivePolicy && !isOwnerPolicy(effectivePolicy)) {
+    return isBotReadable(getBotGrantMode(effectivePolicy, run.request.executor.id));
+  }
+  return true;
 }
 
 /**

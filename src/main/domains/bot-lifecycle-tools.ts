@@ -1,16 +1,8 @@
 /**
- * Built-in BOT & BOT Group lifecycle control-plane tools (`domain: 'flow_bot'`, deferred exposure).
- *
- * Implements BOT lifecycle tools (`create_bot`, `get_bot`, `update_bot`, `archive_bot`, `manage_bot_group`).
- *
- * Design invariants:
- * - Single source of truth: delegates all mutations to `bots.save`, `botGroups.*`,
- *   `skills.bind`, and `tools.unbindServer` so storage, default sandbox workspace
- *   provisioning, and version increments stay identical to the UI.
- * - Defense-in-depth: enforces owner-only interactive 1:1 provenance (`assertOwnerSettingsWrite`),
- *   secret-field rejection (`assertNoSecretFields`), safe defaults (`workspace_auto`,
- *   `allowShell: false`), mandatory Tier 2/3 F10 confirmation for BOT creation/mutation/archiving,
- *   and persistent `control_actions` Undo with optimistic version conflict checks.
+ * Built-in BOT & BOT Group lifecycle control-plane tools (`domain: 'flow_bot'`, deferred exposure):
+ * `create_bot`, `get_bot`, `update_bot`, `archive_bot`, `manage_bot_group`.
+ * Delegates mutations to `bots.save` / `botGroups.*` / `skills.bind` / `tools.unbindServer` and
+ * enforces owner-only 1:1 provenance, secret rejection, F10 confirmation, and persistent Undo.
  */
 
 import { createRequire } from 'node:module';
@@ -44,6 +36,7 @@ import {
   type Store,
 } from '../../shared/host';
 import { getBotGrantMode, isBotReadable, type PrincipalAclPolicy } from '../remote/acl';
+import { isExternalGroupChannel, isNonOwnerChannelOrigin } from './trusted-policy';
 import { MAX_AVATAR_BYTES, sniffAvatarImage, type AvatarUploadResult, type createAvatars } from './avatars';
 import { BOT_GROUPS_TABLE, type BotGroup, type createBotGroups } from './bot-groups';
 import {
@@ -671,13 +664,15 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
   const callerBotId = run.request.executor.id;
   const sessionId = typeof run.request.target.sessionId === 'string' ? run.request.target.sessionId : undefined;
 
-  if (run.request.executor.kind !== 'bot') {
+  if (
+    run.request.executor.kind !== 'bot' ||
+    isExternalGroupChannel(run) ||
+    isNonOwnerChannelOrigin(run.request.origin)
+  ) {
     throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
   }
 
-  // -------------------------------------------------------------------------
   // get_bot (L0 read-only)
-  // -------------------------------------------------------------------------
   if (name === GET_BOT_SPEC.name) {
     const parsed = parseToolArguments(name, getBotSchema, input, GET_BOT_SPEC.inputSchema);
     const targetId = parsed.botId ?? callerBotId;
@@ -765,9 +760,7 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
     name === UPDATE_BOT_SPEC.name ? 'bot_self_tighten' : 'bot_lifecycle',
   );
 
-  // -------------------------------------------------------------------------
   // create_bot (Tier 2 F10 confirmation + Undo)
-  // -------------------------------------------------------------------------
   if (name === CREATE_BOT_SPEC.name) {
     const parsed = parseToolArguments(name, createBotSchema, input, CREATE_BOT_SPEC.inputSchema);
     const validatedSelection = validateOptionalSelection(parsed.selection, bridge?.listModelsRedacted?.());

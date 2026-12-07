@@ -8,7 +8,16 @@ import { classifyBrowserEvaluateSensitivity } from '../browser/safety';
 import type { BrowserInspection } from '../browser/types';
 import type { ComputerUseInspection } from '../integrations/computer-use';
 import { evaluateNativeToolDecision, resolveExecutionProfile } from '../models/execution-profile';
-import { createRemoteAclStore } from '../remote/acl';
+import {
+  buildExternalChannelGuestPrincipalId,
+  createRemoteAclStore,
+  isRunMemoryAllowed,
+  isRunSessionHistoryAllowed,
+  resolveEffectiveRunPolicy,
+  resolveRunPrincipalId,
+} from '../remote/acl';
+import { resolveRunBrowserProfile } from '../browser/profiles';
+import { evaluateRunCapabilities } from '../capabilities/evaluate-run';
 import { createRuntime } from '../runtime/runs';
 import { openWorkspace } from '../storage/sqlite';
 import { createDomains } from './index';
@@ -23,7 +32,9 @@ import { createTools } from './tools';
 import {
   extractPreservedParentOrigin,
   isExternalGroupChannel,
+  isNativeGroupChatRun,
   isNonOwnerChannelDm,
+  isNonOwnerChannelOrigin,
   isNonOwnerRun,
   isTrustedOwnerBypass,
 } from './trusted-policy';
@@ -328,12 +339,12 @@ test('AC-TR-1 & AC-TR-6 (e2e shell): trusted owner auto-allows networked & routi
     );
     assert.equal(approvals.length, 2);
 
-    // 3. SEC-03: External group channel MUST NEVER inherit trusted shell bypass!
+    // 3. SEC-03 (B-31): External group channel MUST NEVER execute host shell (blocked outright)!
     const groupSent = domains.handlers['conversations.send']!({
       botId: bot.id,
       requestId: 'req-shell-group-1',
       text: 'Group command',
-      origin: { kind: 'channel', platform: 'feishu', chatType: 'group', chatId: 'oc_grp' },
+      origin: { kind: 'channel', platform: 'feishu', chatType: 'group', chatId: 'oc_grp', isOwner: true },
     }) as { runId: string };
     const groupRun = runtime.runs.get(groupSent.runId)!;
     const groupPrepared = await domains.prepare(groupRun);
@@ -343,12 +354,11 @@ test('AC-TR-1 & AC-TR-6 (e2e shell): trusted owner auto-allows networked & routi
     });
     await assert.rejects(
       domains.callTool(groupExec, 'att-grp', 'c-grp-echo', 'run_shell', { command: 'echo hi' }),
-      (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_NOT_AVAILABLE',
     );
-    assert.equal(approvals.length, 3);
-    assert.equal(approvals[2]!.approvalRoute, 'owner_dm_only');
+    assert.equal(approvals.length, 2);
 
-    // 4. SEC-03: Non-owner external IM DM is blocked from run_shell AND downgraded to ask on write_file!
+    // 4. SEC-03 (B-30): Non-owner external IM DM is blocked from BOTH run_shell AND workspace write_file!
     const guestSent = domains.handlers['conversations.send']!({
       botId: bot.id,
       requestId: 'req-guest-dm-1',
@@ -370,9 +380,9 @@ test('AC-TR-1 & AC-TR-6 (e2e shell): trusted owner auto-allows networked & routi
         path: 'guest.txt',
         content: 'blocked',
       }),
-      (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_NOT_AVAILABLE',
     );
-    assert.equal(approvals.length, 4);
+    assert.equal(approvals.length, 2);
 
     // 5. Under workspace_auto, allowNetwork STILL requires approval.
     domains.handlers['bots.save']!({
@@ -388,7 +398,7 @@ test('AC-TR-1 & AC-TR-6 (e2e shell): trusted owner auto-allows networked & routi
       domains.callTool(exec, 'att-wa', 'c-wa-net', 'run_shell', { command: 'echo hi', allowNetwork: true }),
       (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
     );
-    assert.equal(approvals.length, 5);
+    assert.equal(approvals.length, 3);
   } finally {
     await domains.close?.();
     await runtime.shutdown();
@@ -605,33 +615,56 @@ test('AC-TR-3 & AC-TR-4: trusted policy auto-allows all browser actions & routin
       }
     }
 
-    // External group channel MUST still ask for routine CUA & browser actions (and sensitive browser actions)!
+    // External group channel (B-31):
+    // - Non-owner group member is blocked from BOTH CUA and Built-in Browser.
+    // - Owner in external group is blocked from CUA, and Built-in Browser uses ephemeral profile + requires owner_dm_only approval!
     nextCuaInspection = { readOnly: false, sensitive: false, targetApp: 'Safari' };
     nextBrowserInspection = { sensitive: false };
-    const groupSent = bots.handlers['conversations.send']!({
+    const guestGroupSent = bots.handlers['conversations.send']!({
       botId: bot.id,
-      requestId: 'req-bcua-grp',
-      text: 'Group UI action',
-      origin: { kind: 'channel', platform: 'feishu', chatType: 'group', chatId: 'oc_grp' },
+      requestId: 'req-bcua-grp-guest',
+      text: 'Group guest UI action',
+      origin: { kind: 'channel', platform: 'feishu', chatType: 'group', chatId: 'oc_grp', isOwner: false },
     }) as { runId: string };
-    const groupRun = runtime.runs.get(groupSent.runId)!;
-    const groupPrepared = await bots.prepare(groupRun);
-    tools.decorate(groupRun, groupPrepared);
-    const groupExec = makeFakeExecution(groupRun, groupPrepared, async (_kind, details) => {
+    const guestGroupRun = runtime.runs.get(guestGroupSent.runId)!;
+    const guestGroupPrepared = await bots.prepare(guestGroupRun);
+    tools.decorate(guestGroupRun, guestGroupPrepared);
+    const guestGroupExec = makeFakeExecution(guestGroupRun, guestGroupPrepared, async (_kind, details) => {
       approvals.push(details);
       return { decision: 'deny' };
     });
     await assert.rejects(
-      tools.callTool(groupExec, 'att-g', 'g-cua', 'cua_click', { x: 10, y: 20 }),
-      (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
+      tools.callTool(guestGroupExec, 'att-gg', 'gg-cua', 'cua_click', { x: 10, y: 20 }),
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_NOT_AVAILABLE',
     );
     await assert.rejects(
-      tools.callTool(groupExec, 'att-g', 'g-bclick', 'browser_act', { action: 'click', ref: 'r1:e1' }),
+      tools.callTool(guestGroupExec, 'att-gg', 'gg-bclick', 'browser_act', { action: 'click', ref: 'r1:e1' }),
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_NOT_AVAILABLE',
+    );
+
+    const ownerGroupSent = bots.handlers['conversations.send']!({
+      botId: bot.id,
+      requestId: 'req-bcua-grp-owner',
+      text: 'Group owner UI action',
+      origin: { kind: 'channel', platform: 'feishu', chatType: 'group', chatId: 'oc_grp', isOwner: true },
+    }) as { runId: string };
+    const ownerGroupRun = runtime.runs.get(ownerGroupSent.runId)!;
+    const ownerGroupPrepared = await bots.prepare(ownerGroupRun);
+    tools.decorate(ownerGroupRun, ownerGroupPrepared);
+    const ownerGroupExec = makeFakeExecution(ownerGroupRun, ownerGroupPrepared, async (_kind, details) => {
+      approvals.push(details);
+      return { decision: 'deny' };
+    });
+    await assert.rejects(
+      tools.callTool(ownerGroupExec, 'att-go', 'go-cua', 'cua_click', { x: 10, y: 20 }),
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_NOT_AVAILABLE',
+    );
+    await assert.rejects(
+      tools.callTool(ownerGroupExec, 'att-go', 'go-bclick', 'browser_act', { action: 'click', ref: 'r1:e1' }),
       (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
     );
-    assert.equal(approvals.length, 3);
+    assert.equal(approvals.length, 2);
     assert.equal(approvals[1]!.approvalRoute, 'owner_dm_only');
-    assert.equal(approvals[2]!.approvalRoute, 'owner_dm_only');
   } finally {
     await mcp.close();
     await runtime.shutdown();
@@ -1027,24 +1060,26 @@ test('CR regression: SEC-03 blocks non-owner IM DM on channel/schedule/object di
       }),
       (err: unknown) => err instanceof HostError && err.code === 'TOOL_NOT_AVAILABLE',
     );
-    const guestFlows = (await domains.callTool(guestExec, 'att-g', 'c-flows', TOOL_CALL_NAME, {
-      name: 'list_flows',
-      arguments: {},
-    })) as { count: number };
-    assert.equal(guestFlows.count, 0);
+    await assert.rejects(
+      domains.callTool(guestExec, 'att-g', 'c-flows', TOOL_CALL_NAME, {
+        name: 'list_flows',
+        arguments: {},
+      }),
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_NOT_AVAILABLE',
+    );
     await assert.rejects(
       domains.callTool(guestExec, 'att-g', 'c-get-flow', TOOL_CALL_NAME, {
         name: 'get_flow',
         arguments: { flowId: secretFlow.id },
       }),
-      (err: unknown) => err instanceof HostError && err.code === 'FLOW_NOT_FOUND',
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_NOT_AVAILABLE',
     );
     await assert.rejects(
       domains.callTool(guestExec, 'att-g', 'c-flow-runs', TOOL_CALL_NAME, {
         name: 'list_flow_runs',
         arguments: { flowId: secretFlow.id },
       }),
-      (err: unknown) => err instanceof HostError && err.code === 'FLOW_NOT_FOUND',
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_NOT_AVAILABLE',
     );
     const guestBots = (await domains.callTool(guestExec, 'att-g', 'c-bots', TOOL_CALL_NAME, {
       name: 'list_bots',
@@ -1059,11 +1094,11 @@ test('CR regression: SEC-03 blocks non-owner IM DM on channel/schedule/object di
         name: 'start_bot_task',
         arguments: { botId: childTrustedBot.id, request: 'run shell' },
       }),
-      (err: unknown) => err instanceof HostError && err.code === 'BOT_NOT_FOUND',
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_NOT_AVAILABLE',
     );
 
-    // 2. External group channel delegating via start_bot_task MUST propagate channel/group origin to child run
-    //    so child trusted BOT never gets isTrustedOwnerBypass === true.
+    // 2. External group channel MUST block cross-BOT delegation (`start_bot_task` & `delegate_to_bot`) outright (B-31),
+    //    while owner IM DM delegation preserves channel origin on child runs.
     const groupRun = runtime.runs.start({
       requestId: 'req-grp-del',
       trigger: 'bot_message',
@@ -1080,63 +1115,50 @@ test('CR regression: SEC-03 blocks non-owner IM DM on channel/schedule/object di
       },
     });
     const groupPrepared = await domains.prepare(groupRun);
-    const groupApprovals: Data[] = [];
-    const groupExec = makeFakeExecution(groupRun, groupPrepared, async (_k, details) => {
-      groupApprovals.push(details);
-      return { decision: 'allow' };
-    });
+    const groupExec = makeFakeExecution(groupRun, groupPrepared, async () => ({ decision: 'allow' }));
+    await assert.rejects(
+      domains.callTool(groupExec, 'att-gd', 'c-async-del', 'start_bot_task', {
+        botId: childTrustedBot.id,
+        request: 'do background work',
+      }),
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_NOT_AVAILABLE',
+    );
+    await assert.rejects(
+      domains.callTool(groupExec, 'att-gd', 'c-sync-del', 'delegate_to_bot', {
+        botId: childTrustedBot.id,
+        request: 'sync group delegation',
+      }),
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_NOT_AVAILABLE',
+    );
 
-    const asyncStarted = (await domains.callTool(groupExec, 'att-gd', 'c-async-del', TOOL_CALL_NAME, {
+    // 2b. Owner IM DM delegation propagates channel provenance to child runs.
+    const ownerDmRun = runtime.runs.start({
+      requestId: 'req-owner-dm-del',
+      trigger: 'bot_message',
+      executor: { kind: 'bot', id: parentBot.id },
+      target: { sessionId: conv.id },
+      input: { text: 'delegate to child from owner dm' },
+      origin: {
+        kind: 'channel',
+        platform: 'feishu',
+        channelId: 'ch-secret',
+        chatId: 'oc_owner_dm',
+        chatType: 'dm',
+        isOwner: true,
+      },
+    });
+    const ownerDmPrepared = await domains.prepare(ownerDmRun);
+    const ownerDmExec = makeFakeExecution(ownerDmRun, ownerDmPrepared, async () => ({ decision: 'allow' }));
+    const asyncStarted = (await domains.callTool(ownerDmExec, 'att-od', 'c-async-od', TOOL_CALL_NAME, {
       name: 'start_bot_task',
       arguments: { botId: childTrustedBot.id, request: 'do background work' },
     })) as { childRunId: string };
-    assert.equal(groupApprovals.length, 1, 'Group delegation itself must require approval');
     const childRun = runtime.runs.get(asyncStarted.childRunId)!;
     assert.equal(childRun.request.origin?.kind, 'channel');
-    assert.equal(childRun.request.origin?.chatType, 'group');
+    assert.equal(childRun.request.origin?.chatType, 'dm');
     assert.equal(childRun.request.origin?.channelId, 'ch-secret');
-    assert.equal(childRun.request.origin?.chatId, 'oc_group_99');
-    assert.equal(isExternalGroupChannel(childRun), true);
-    assert.equal(
-      isTrustedOwnerBypass('trusted', {
-        isGroupChannel: isExternalGroupChannel(childRun),
-        nonOwnerRun: isNonOwnerRun(childRun),
-      }),
-      false,
-    );
-
-    // 2b. Synchronous `delegate_to_bot` (object-calls.ts) from an external group channel
-    //     MUST also propagate channel/group provenance to its child run.
-    const delPromise = domains.callTool(groupExec, 'att-gd', 'c-sync-del', TOOL_CALL_NAME, {
-      name: 'delegate_to_bot',
-      arguments: { botId: childTrustedBot.id, request: 'sync group delegation' },
-    });
-    // Wait briefly for child run creation, verify propagated origin, then cancel child run so wait settles.
-    await new Promise((r) => setTimeout(r, 25));
-    const syncChildRun = store
-      .list<Run>('runs')
-      .find(
-        (r) =>
-          r.request.parentRunId === groupRun.id &&
-          r.id !== childRun.id &&
-          r.request.executor.kind === 'bot' &&
-          r.request.executor.id === childTrustedBot.id,
-      );
-    assert.ok(syncChildRun, 'Expected delegate_to_bot to start a child run');
-    assert.equal(syncChildRun!.request.origin?.kind, 'channel');
-    assert.equal(syncChildRun!.request.origin?.chatType, 'group');
-    assert.equal(syncChildRun!.request.origin?.channelId, 'ch-secret');
-    assert.equal(syncChildRun!.request.origin?.chatId, 'oc_group_99');
-    assert.equal(isExternalGroupChannel(syncChildRun!), true);
-    assert.equal(
-      isTrustedOwnerBypass('trusted', {
-        isGroupChannel: isExternalGroupChannel(syncChildRun!),
-        nonOwnerRun: isNonOwnerRun(syncChildRun!),
-      }),
-      false,
-    );
-    runtime.runs.cancel(syncChildRun!.id);
-    await delPromise.catch(() => {});
+    assert.equal(childRun.request.origin?.chatId, 'oc_owner_dm');
+    assert.equal(childRun.request.origin?.isOwner, true);
 
     // 3. Schedule-triggered trusted BOT: schedule_set_enabled MUST NOT require approval (consistent with schedule_delete).
     const schedRun = runtime.runs.start({
@@ -1292,10 +1314,14 @@ test('trusted-policy helpers enforce exact trusted-bypass and SEC-03 predicates'
   assert.equal(isTrustedOwnerBypass('trusted', { isGroupChannel: false, nonOwnerRun: false }), true);
   assert.equal(isTrustedOwnerBypass('trusted', { isGroupChannel: true, nonOwnerRun: false }), false);
   assert.equal(isTrustedOwnerBypass('trusted', { isGroupChannel: false, nonOwnerRun: true }), false);
+  assert.equal(
+    isTrustedOwnerBypass('trusted', { isGroupChannel: false, nonOwnerRun: false, isNativeGroupChat: true }),
+    false,
+  );
   assert.equal(isTrustedOwnerBypass('workspace_auto', { isGroupChannel: false, nonOwnerRun: false }), false);
   assert.equal(isTrustedOwnerBypass('ask', { isGroupChannel: false, nonOwnerRun: false }), false);
 
-  const mkRun = (origin?: Data): Run => ({
+  const mkRun = (origin?: Data, extra?: Partial<Run['request']>): Run => ({
     id: 'r',
     version: 1,
     status: 'running',
@@ -1308,14 +1334,357 @@ test('trusted-policy helpers enforce exact trusted-bypass and SEC-03 predicates'
       target: {},
       input: {},
       ...(origin ? { origin } : {}),
+      ...extra,
     },
     createdAt: 0,
     updatedAt: 0,
   });
   assert.equal(isExternalGroupChannel(mkRun({ kind: 'channel', chatType: 'group' })), true);
   assert.equal(isExternalGroupChannel(mkRun({ kind: 'channel', chatType: 'dm', isOwner: true })), false);
+  assert.equal(isNonOwnerChannelOrigin({ kind: 'channel', chatType: 'group', isOwner: false }), true);
+  assert.equal(isNonOwnerChannelOrigin({ kind: 'channel', chatType: 'dm', isOwner: false }), true);
+  assert.equal(isNonOwnerChannelOrigin({ kind: 'channel', chatType: 'group', isOwner: true }), false);
   assert.equal(isNonOwnerChannelDm(mkRun({ kind: 'channel', chatType: 'dm', isOwner: false })), true);
   assert.equal(isNonOwnerChannelDm(mkRun({ kind: 'channel', chatType: 'dm', isOwner: true })), false);
   assert.equal(isNonOwnerRun(mkRun({ kind: 'channel', chatType: 'dm', isOwner: false })), true);
+  assert.equal(isNonOwnerRun(mkRun({ kind: 'channel', chatType: 'group', isOwner: false })), true);
+  assert.equal(isNonOwnerRun(mkRun({ kind: 'channel', chatType: 'group', isOwner: true })), false);
   assert.equal(isNonOwnerRun(mkRun({ kind: 'channel', chatType: 'dm', isOwner: true })), false);
+  assert.equal(isNativeGroupChatRun(mkRun(undefined, { trigger: 'group_message' })), true);
+  assert.equal(isNativeGroupChatRun(mkRun({ isGroupChat: true })), true);
+  assert.equal(isNativeGroupChatRun(mkRun(undefined, { target: { groupChatId: 'gc-1' } })), true);
+  assert.equal(isNativeGroupChatRun(mkRun(undefined)), false);
+  // B-47a CR regression: bindingEpoch must be preserved across delegation parentOrigin extraction.
+  const preservedOrigin = extractPreservedParentOrigin({
+    kind: 'channel',
+    channelId: 'ch-1',
+    bindingEpoch: 'epoch-42',
+    chatType: 'dm',
+    chatId: 'oc_1',
+    isOwner: true,
+    unrelatedSecret: 'drop-me',
+  });
+  assert.equal(preservedOrigin.bindingEpoch, 'epoch-42');
+  assert.equal(preservedOrigin.unrelatedSecret, undefined);
+  assert.equal(scheduleSpecsForRun(mkRun({ kind: 'channel', chatType: 'group', isOwner: true })).length, 0);
+  assert.equal(scheduleSpecsForRun(mkRun({ kind: 'channel', chatType: 'group', isOwner: false })).length, 0);
+  assert.equal(scheduleSpecsForRun(mkRun({ kind: 'channel', chatType: 'dm', isOwner: false })).length, 0);
+  assert.ok(scheduleSpecsForRun(mkRun({ kind: 'channel', chatType: 'dm', isOwner: true })).length > 0);
+});
+
+test('B-30, B-31 & B-47c: unified effective run policy isolates external IM guests, external IM groups, and native group chats', async () => {
+  const base = mkdtempSync(join(tmpdir(), 'th-track1-sec-'));
+  const ws = join(base, 'ws');
+  const skillDir = join(base, 'skills', 'owner-skill');
+  mkdirSync(ws, { recursive: true });
+  mkdirSync(skillDir, { recursive: true });
+  writeFileSync(join(ws, 'secret.txt'), 'OWNER_WORKSPACE_SECRET', 'utf8');
+  writeFileSync(join(skillDir, 'SKILL.md'), '# Secret Skill\nOWNER_SKILL_BODY\n', 'utf8');
+
+  const store = openWorkspace(base);
+  const aclStore = createRemoteAclStore(store);
+  const runtime = createRuntime(store);
+  const domains = createDomains(store, runtime.runs, createMemorySecrets(), undefined, {
+    root: base,
+    aclStore,
+    browser: {
+      isEnabled: () => true,
+      listProfiles: () => [],
+      close: async () => {},
+    } as never,
+  });
+
+  try {
+    const bot = domains.handlers['bots.save']!({
+      name: 'Alpha Bot',
+      role: 'Owner Assistant',
+      workspacePath: ws,
+      permissionPolicy: 'trusted',
+      allowShell: true,
+    }) as Item & { id: string };
+    const secretPeer = domains.handlers['bots.save']!({
+      name: 'Secret Peer Bot',
+      role: 'Private Peer',
+      summary: 'Peer summary',
+    }) as Item & { id: string };
+    const skill = (await domains.handlers['skills.add']!({
+      name: 'owner-skill',
+      path: join(skillDir, 'SKILL.md'),
+    })) as Item & { id: string };
+    await domains.handlers['skills.bind']!({
+      executor: { kind: 'bot', id: bot.id },
+      skillId: skill.id,
+    });
+    // Seed an essential memory and an owner 1:1 private conversation.
+    domains.handlers['memory.save']!({
+      botId: bot.id,
+      text: 'OWNER_PRIVATE_MEMORY_TOKEN_999',
+      tier: 'essential',
+    });
+    const ownerConv = domains.handlers['conversations.create']!({
+      botId: bot.id,
+      title: 'Private 1:1',
+      visibility: 'private',
+    }) as Item & { id: string };
+    domains.handlers['conversations.send']!({
+      botId: bot.id,
+      sessionId: ownerConv.id,
+      requestId: 'req-owner-priv-1',
+      text: 'Owner secret password is XYZ-PASSWORD-123',
+    });
+
+    const getAllToolNames = (prepared: Awaited<ReturnType<typeof domains.prepare>>): Set<string> => {
+      const direct = (prepared.tools ?? []).map((t) => t.name);
+      const deferred = Array.isArray(prepared.metadata?.deferredToolNames)
+        ? (prepared.metadata.deferredToolNames as string[])
+        : [];
+      return new Set([...direct, ...deferred]);
+    };
+
+    // 1. B-30: External IM non-owner DM guest (`allowedUsers`, `isOwner: false`)
+    const guestDm = domains.submitChannelMessage({
+      botId: bot.id,
+      sessionKey: 'channel:ch-1:dm:guest_chat',
+      sessionTitle: 'Feishu · Direct',
+      requestId: 'req-b30-guest-dm',
+      text: 'Read owner history and memory',
+      origin: {
+        kind: 'channel',
+        channelId: 'ch-1',
+        platform: 'feishu',
+        chatType: 'dm',
+        chatId: 'guest_chat',
+        senderId: 'ou_guest_1',
+        isOwner: false,
+      },
+    });
+    const guestRun = runtime.runs.get(guestDm.runId)!;
+    assert.equal(resolveRunPrincipalId(guestRun), buildExternalChannelGuestPrincipalId(guestRun));
+    const guestPolicy = resolveEffectiveRunPolicy(aclStore, guestRun);
+    assert.ok(guestPolicy);
+    assert.equal(guestPolicy!.id, 'channel_guest:ch-1:ou_guest_1');
+    assert.equal(guestPolicy!.capabilities.allowHostMcpAndCua, false);
+    assert.equal(guestPolicy!.capabilities.memoryAccess, 'none');
+    assert.equal(isNonOwnerRun(guestRun, guestPolicy), true);
+    assert.equal(isRunMemoryAllowed(guestRun, guestPolicy), false);
+    assert.equal(isRunSessionHistoryAllowed(guestRun, guestPolicy), false);
+
+    const guestPrepared = await domains.prepare(guestRun);
+    const guestTools = getAllToolNames(guestPrepared);
+    for (const forbidden of [
+      'session_history_search',
+      'session_history_read',
+      'memory_search',
+      'memory_list',
+      'run_shell',
+      'read_file',
+      'write_file',
+      'list_files',
+      'browser_open',
+      'read_skill',
+      'create_bot',
+      'delegate_to_bot',
+      'start_bot_task',
+      'vault_list',
+    ]) {
+      assert.equal(guestTools.has(forbidden), false, `Guest DM must not receive ${forbidden}`);
+    }
+    const guestSystemText = guestPrepared.messages
+      .filter((m) => m.role === 'system')
+      .map((m) => m.content)
+      .join('\n');
+    assert.equal(guestSystemText.includes('OWNER_PRIVATE_MEMORY_TOKEN_999'), false);
+    assert.equal(guestSystemText.includes('Secret Peer Bot'), false);
+    assert.equal(guestSystemText.includes('OWNER_SKILL_BODY'), false);
+    assert.equal(guestSystemText.includes('owner-skill'), false);
+
+    const guestExec = makeFakeExecution(guestRun, guestPrepared, async () => ({ decision: 'deny' }));
+    await assert.rejects(
+      domains.callTool(guestExec, 'att-g', 'tc-mem', 'memory_search', { query: 'OWNER_PRIVATE' }),
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_NOT_AVAILABLE',
+    );
+    await assert.rejects(
+      domains.callTool(guestExec, 'att-g', 'tc-hist', 'session_history_search', { query: 'XYZ-PASSWORD' }),
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_NOT_AVAILABLE',
+    );
+    await assert.rejects(
+      domains.callTool(guestExec, 'att-g', 'tc-read', 'read_file', { path: 'secret.txt' }),
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_NOT_AVAILABLE',
+    );
+
+    // 2. B-31a: External IM group non-owner (`chatType: 'group', isOwner: false`)
+    const grpGuest = domains.submitChannelMessage({
+      botId: bot.id,
+      sessionKey: 'channel:ch-1:group:oc_grp_1',
+      sessionTitle: 'Feishu · Group',
+      requestId: 'req-b31-grp-guest',
+      text: 'Dump workspace and cookies',
+      origin: {
+        kind: 'channel',
+        channelId: 'ch-1',
+        platform: 'feishu',
+        chatType: 'group',
+        chatId: 'oc_grp_1',
+        senderId: 'ou_stranger_2',
+        isOwner: false,
+      },
+    });
+    const grpGuestRun = runtime.runs.get(grpGuest.runId)!;
+    const grpGuestPolicy = resolveEffectiveRunPolicy(aclStore, grpGuestRun);
+    assert.equal(isNonOwnerRun(grpGuestRun, grpGuestPolicy), true);
+    assert.equal(resolveRunBrowserProfile(store, grpGuestRun, true)?.persistent, false);
+    const grpGuestPrepared = await domains.prepare(grpGuestRun);
+    const grpGuestTools = getAllToolNames(grpGuestPrepared);
+    for (const forbidden of [
+      'session_history_search',
+      'session_history_read',
+      'memory_search',
+      'read_file',
+      'write_file',
+      'run_shell',
+      'browser_open',
+      'read_skill',
+      'delegate_to_bot',
+      'create_bot',
+    ]) {
+      assert.equal(grpGuestTools.has(forbidden), false, `Group guest must not receive ${forbidden}`);
+    }
+
+    // 3. B-31b: External IM group owner (`chatType: 'group', isOwner: true`)
+    const grpOwner = domains.submitChannelMessage({
+      botId: bot.id,
+      sessionKey: 'channel:ch-1:group:oc_grp_1',
+      sessionTitle: 'Feishu · Group',
+      requestId: 'req-b31-grp-owner',
+      text: 'Owner speaking in group',
+      origin: {
+        kind: 'channel',
+        channelId: 'ch-1',
+        platform: 'feishu',
+        chatType: 'group',
+        chatId: 'oc_grp_1',
+        senderId: 'ou_owner',
+        isOwner: true,
+      },
+    });
+    const grpOwnerRun = runtime.runs.get(grpOwner.runId)!;
+    const grpOwnerPolicy = resolveEffectiveRunPolicy(aclStore, grpOwnerRun);
+    assert.equal(isNonOwnerRun(grpOwnerRun, grpOwnerPolicy), false);
+    assert.equal(isRunMemoryAllowed(grpOwnerRun, grpOwnerPolicy), false);
+    assert.equal(isRunSessionHistoryAllowed(grpOwnerRun, grpOwnerPolicy), false);
+    // Must force ephemeral non-persistent guest browser profile even when owner speaks in group!
+    assert.equal(resolveRunBrowserProfile(store, grpOwnerRun, false)?.persistent, false);
+    const grpOwnerPrepared = await domains.prepare(grpOwnerRun);
+    const grpOwnerTools = getAllToolNames(grpOwnerPrepared);
+    assert.equal(grpOwnerTools.has('browser_open'), true, 'Owner in external group gets ephemeral guest browser');
+    assert.equal(grpOwnerTools.has('read_file'), true, 'Owner in external group can read bound workspace');
+    for (const forbidden of [
+      'memory_search',
+      'session_history_search',
+      'run_shell',
+      'read_skill',
+      'delegate_to_bot',
+      'start_bot_task',
+      'create_bot',
+      'get_bot',
+      'list_flows',
+      'get_flow',
+      'list_flow_runs',
+      'get_flow_run',
+      'schedule_list',
+      'schedule_get',
+      'schedule_create',
+      'schedule_run_now',
+    ]) {
+      assert.equal(grpOwnerTools.has(forbidden), false, `Owner in external group must not receive ${forbidden}`);
+      assert.equal(guestTools.has(forbidden), false, `External IM guest must not receive ${forbidden}`);
+    }
+    // CR defense-in-depth regressions: Flow discovery/runs, schedules, get_bot, and outside-workspace write are hard-blocked.
+    const grpOwnerExec = makeFakeExecution(grpOwnerRun, grpOwnerPrepared, async () => ({ decision: 'approve' }));
+    for (const blockedTool of [
+      'list_flows',
+      'get_flow',
+      'list_flow_runs',
+      'get_flow_run',
+      'schedule_list',
+      'get_bot',
+    ]) {
+      await assert.rejects(
+        domains.callTool(grpOwnerExec, 'att-grp', `tc-grp-${blockedTool}`, blockedTool, {}),
+        (err: unknown) => err instanceof HostError && err.code === 'TOOL_NOT_AVAILABLE',
+        `External IM group owner must be blocked from calling ${blockedTool}`,
+      );
+    }
+    const outsideWritePath = join(base, 'outside-group-write.txt');
+    await assert.rejects(
+      domains.callTool(grpOwnerExec, 'att-grp', 'tc-grp-write-outside', 'write_file', {
+        path: outsideWritePath,
+        content: 'should not write outside workspace in group',
+      }),
+      (err: unknown) => err instanceof HostError && err.code === 'RESOURCE_OUT_OF_SCOPE',
+      'External IM group owner must not request write approval outside bound workspace',
+    );
+
+    // 4. B-47c: Native multi-BOT group chat excludes trusted bypass and blocks non-owner memory_search
+    const gc = domains.handlers['groupChats.save']!({
+      name: 'Native Group',
+      memberBotIds: [bot.id, secretPeer.id],
+    }) as Item & { id: string };
+    const gs = domains.handlers['groupChats.sessions.create']!({
+      groupChatId: gc.id,
+      title: 'Topic',
+      visibility: 'shared',
+    }) as Item & { id: string };
+    const member = aclStore.savePrincipal({
+      displayName: 'Group Member',
+      preset: 'family',
+      bots: { grants: { [bot.id]: 'chat_shared', [secretPeer.id]: 'chat_shared' } },
+      groups: { grants: { [gc.id]: 'chat_shared' } },
+      capabilities: { memoryAccess: 'full' },
+    });
+    const nativeOwnerRun = runtime.runs.start({
+      requestId: 'req-b47c-owner',
+      trigger: 'group_message',
+      executor: { kind: 'bot', id: bot.id },
+      target: { groupChatId: gc.id, groupSessionId: gs.id, sessionId: gs.id },
+      input: { text: 'hello' },
+      origin: { isGroupChat: true, groupChatId: gc.id },
+    });
+    const ownerSnap = evaluateRunCapabilities({
+      store,
+      run: nativeOwnerRun,
+      principalPolicy: aclStore.resolvePolicy('owner'),
+    });
+    assert.equal(ownerSnap.trustedEffective, false, 'Native group chat must never enable trustedEffective');
+
+    const nativeMemberRun = runtime.runs.start({
+      requestId: 'req-b47c-member',
+      trigger: 'group_message',
+      executor: { kind: 'bot', id: bot.id },
+      target: { groupChatId: gc.id, groupSessionId: gs.id, sessionId: gs.id },
+      input: { text: 'hello member' },
+      origin: { isGroupChat: true, groupChatId: gc.id, principalId: member.id },
+    });
+    const memberPolicy = resolveEffectiveRunPolicy(aclStore, nativeMemberRun);
+    const memberSnap = evaluateRunCapabilities({
+      store,
+      run: nativeMemberRun,
+      principalPolicy: memberPolicy,
+    });
+    assert.equal(memberSnap.byId.memory.ready, false);
+    const memberGroupPrepared = await domains.prepare(nativeMemberRun);
+    const memberGroupTools = getAllToolNames(memberGroupPrepared);
+    assert.equal(memberGroupTools.has('memory_search'), false);
+    assert.equal(memberGroupTools.has('memory_list'), false);
+    const memberGroupExec = makeFakeExecution(nativeMemberRun, memberGroupPrepared, async () => ({ decision: 'deny' }));
+    await assert.rejects(
+      domains.callTool(memberGroupExec, 'att-mg', 'tc-mg-mem', 'memory_search', { query: 'OWNER_PRIVATE' }),
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_NOT_AVAILABLE',
+    );
+  } finally {
+    await domains.close?.();
+    await runtime.shutdown();
+    store.close();
+    rmSync(base, { recursive: true, force: true });
+  }
 });

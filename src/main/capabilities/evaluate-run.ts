@@ -1,10 +1,15 @@
 import type { Data, ExecutorPermissionPolicy, Item, ObjectRef, Run, Store } from '../../shared/host';
 import { resolveRunBrowserProfile } from '../browser/profiles';
 import { isShellAllowed } from '../policy/shell-policy';
-import { isExternalGroupChannel, isNonOwnerRun, isTrustedOwnerBypass } from '../policy/trusted-policy';
+import {
+  isExternalGroupChannel,
+  isNativeGroupChatRun,
+  isNonOwnerRun,
+  isTrustedOwnerBypass,
+} from '../policy/trusted-policy';
 import { hasWorkspaceReadAccess, resolveExecutorWorkspace } from '../policy/workspace-scope';
 import { COMPUTER_USE_GRANT_NAME, isComputerToolName } from '../integrations/computer-use';
-import { canAccessBotMemory, type PrincipalAclPolicy } from '../remote/acl';
+import { isRunMemoryAllowed, type PrincipalAclPolicy } from '../remote/acl';
 import { evaluateCapabilities, type CapabilitySnapshot, type ComputerUseRuntimeProbe } from './registry';
 
 const COMPUTER_USE_OPTOUTS_TABLE = 'computer_use_optouts';
@@ -122,24 +127,24 @@ export function evaluateRunCapabilities(params: EvaluateRunCapabilitiesParams): 
   const { store, run, principalPolicy, probes } = params;
   const nonOwner = isNonOwnerRun(run, principalPolicy);
   const isGroupChannel = isExternalGroupChannel(run);
-  const isNativeGroupChat =
-    run.request.trigger === 'group_message' ||
-    run.request.origin?.isGroupChat === true ||
-    Boolean(run.request.target.groupChatId);
+  const isNativeGroupChat = isNativeGroupChatRun(run);
   const isReadOnlyHeartbeat = run.request.trigger === 'proactive' && run.request.origin?.readOnlyOnly === true;
 
   const ws = resolveExecutorWorkspace(store, run, principalPolicy, probes?.dataRoot, params.runOutputDir);
   const permissionPolicy: ExecutorPermissionPolicy = ws.policy;
-  const trustedEffective = isTrustedOwnerBypass(permissionPolicy, { isGroupChannel, nonOwnerRun: nonOwner });
+  const trustedEffective = isTrustedOwnerBypass(permissionPolicy, {
+    isGroupChannel,
+    nonOwnerRun: nonOwner,
+    isNativeGroupChat,
+  });
 
   const entityTable = run.request.executor.kind === 'bot' ? 'bots' : 'flows';
   const entity = store.get<Item & { allowShell?: boolean }>(entityTable, run.request.executor.id);
-  const allowShell = !nonOwner && isShellAllowed(run.request.executor.kind, entity);
+  const allowShell = !nonOwner && !isGroupChannel && isShellAllowed(run.request.executor.kind, entity);
 
-  const memoryAllowed =
-    run.request.executor.kind === 'bot' &&
-    (!principalPolicy || canAccessBotMemory(principalPolicy, run.request.executor.id));
-  const allowHostMcpAndCua = !nonOwner || principalPolicy?.capabilities.allowHostMcpAndCua === true;
+  const memoryAllowed = isRunMemoryAllowed(run, principalPolicy);
+  const allowBrowser = !nonOwner || principalPolicy?.capabilities.allowHostMcpAndCua === true;
+  const allowHostMcpAndCua = !isGroupChannel && allowBrowser;
 
   const browserEnabled = Boolean(probes?.browser?.isEnabled());
   const browserProfileAvailable = Boolean(browserEnabled && resolveRunBrowserProfile(store, run, nonOwner));
@@ -170,6 +175,7 @@ export function evaluateRunCapabilities(params: EvaluateRunCapabilitiesParams): 
     allowShell,
     memoryAllowed,
     allowHostMcpAndCua,
+    allowBrowser,
     browserEnabled,
     browserProfileAvailable,
     computerUse,

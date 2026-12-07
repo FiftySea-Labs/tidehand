@@ -469,13 +469,18 @@ test('P0-2: promotes propose_memory/ask_user/attach_file to direct within 12KB a
     assert.equal(afterUndoUpdate?.enabled, true);
     assert.equal(afterUndoUpdate?.text, 'Always write concise commit messages in English.');
 
-    // Group channel origin must stage as pending candidate (never direct-apply).
-    let groupPropose: Data = {};
+    // External IM group channel must block propose_memory outright (B-31),
+    // while `ask` policy stages propose_memory as a pending candidate (never direct-apply).
+    let groupErrorCode = '';
     h.setModel(async (execution) => {
-      groupPropose = (await execution.callTool('att-2', 'c-mem-grp', 'propose_memory', {
-        text: 'Group preference candidate.',
-      })) as Data;
-      return { text: 'Staged.' };
+      try {
+        await execution.callTool('att-2', 'c-mem-grp', 'propose_memory', {
+          text: 'Group preference candidate.',
+        });
+      } catch (err) {
+        groupErrorCode = err instanceof HostError ? err.code : String(err);
+      }
+      return { text: 'Blocked.' };
     });
     const sentGroup = h.domains.handlers['conversations.send']({
       botId: bot.id,
@@ -485,8 +490,28 @@ test('P0-2: promotes propose_memory/ask_user/attach_file to direct within 12KB a
       origin: { kind: 'channel', channelId: 'telegram', chatType: 'group', chatId: '-100123' },
     }) as { runId: string };
     await h.waitRun(sentGroup.runId);
-    assert.equal(groupPropose.pendingApproval, true);
-    assert.equal(groupPropose.directApplied, undefined);
+    assert.equal(groupErrorCode, 'TOOL_NOT_AVAILABLE');
+
+    const askBot = h.domains.handlers['bots.save']({
+      name: 'Ask Policy Bot',
+      role: 'Careful assistant.',
+      permissionPolicy: 'ask',
+    }) as { id: string };
+    let askPropose: Data = {};
+    h.setModel(async (execution) => {
+      askPropose = (await execution.callTool('att-ask', 'c-mem-ask', 'propose_memory', {
+        text: 'Ask-policy preference candidate.',
+      })) as Data;
+      return { text: 'Staged.' };
+    });
+    const sentAsk = h.domains.handlers['conversations.send']({
+      botId: askBot.id,
+      requestId: 'req-p02-ask',
+      text: 'Remember preference under ask policy',
+    }) as { runId: string };
+    await h.waitRun(sentAsk.runId);
+    assert.equal(askPropose.pendingApproval, true);
+    assert.equal(askPropose.directApplied, undefined);
   } finally {
     await h.cleanup();
   }

@@ -31,6 +31,17 @@ import { integer, optionalText } from './common';
 const MAX_CONTEXT_BUDGET_CHARS = 28_000;
 const MAX_SESSION_EXCERPT_CHARS = 3_600;
 
+/**
+ * Strips newlines, collapses whitespace, and bounds length for public BOT
+ * summaries (F14 prompt isolation: never fall back to private `bot.role`).
+ */
+function sanitizePublicBotSummary(raw: string | undefined, maxChars: number): string {
+  if (typeof raw !== 'string') return '';
+  const collapsed = raw.replace(/\s+/g, ' ').trim();
+  if (!collapsed) return '';
+  return collapsed.length > maxChars ? `${collapsed.slice(0, maxChars - 1)}…` : collapsed;
+}
+
 type WorkspaceFilesBridge = {
   listMentionEntries(
     botId: string,
@@ -225,63 +236,58 @@ export function createComposerMentions(
           kind: 'bot',
           id: bot.id,
           label: bot.name,
-          subtitle: bot.summary || bot.role || '',
+          subtitle: sanitizePublicBotSummary(bot.summary, 200),
           updatedAt: bot.updatedAt,
           ...(isMember ? { groupMember: true } : {}),
           ...(groupLeadBotId && bot.id === groupLeadBotId ? { lead: true } : {}),
         });
       }
 
-      // 4. Ready enabled local & workspace Skills.
-      // Owners see active workspace skills first followed by all host-ready non-opted-out global skills;
-      // non-owners (M18 ACL) only see global skills explicitly bound to the current authorized BOT.
-      const boundSkillIds = new Set<string>();
-      const skillScopeBotIds = new Set<string>();
-      if (botId) {
-        if (!policy || isBotReadable(getBotGrantMode(policy, botId))) {
+      // 4. Ready enabled local & workspace Skills (SEC-03: strictly hidden from non-owner principals).
+      if (!policy) {
+        const boundSkillIds = new Set<string>();
+        const skillScopeBotIds = new Set<string>();
+        if (botId) {
           skillScopeBotIds.add(botId);
-        }
-      } else if (groupChatId) {
-        for (const memberId of groupMemberSet) {
-          if (!policy || isBotReadable(getBotGrantMode(policy, memberId))) {
+        } else if (groupChatId) {
+          for (const memberId of groupMemberSet) {
             skillScopeBotIds.add(memberId);
           }
         }
-      }
-      if (skillScopeBotIds.size > 0) {
-        for (const binding of store.list<SkillBindingRow>('capability_refs')) {
-          if (binding.executor?.kind === 'bot' && binding.executor?.id && skillScopeBotIds.has(binding.executor.id)) {
-            boundSkillIds.add(binding.skillId);
+        if (skillScopeBotIds.size > 0) {
+          for (const binding of store.list<SkillBindingRow>('capability_refs')) {
+            if (binding.executor?.kind === 'bot' && binding.executor?.id && skillScopeBotIds.has(binding.executor.id)) {
+              boundSkillIds.add(binding.skillId);
+            }
           }
         }
-      }
-      if (!policy && botId && deps.skills.activeWorkspaceSkillsFor) {
-        const wsSkills = deps.skills.activeWorkspaceSkillsFor({ kind: 'bot', id: botId });
-        for (const wsSkill of wsSkills) {
+        if (botId && deps.skills.activeWorkspaceSkillsFor) {
+          const wsSkills = deps.skills.activeWorkspaceSkillsFor({ kind: 'bot', id: botId });
+          for (const wsSkill of wsSkills) {
+            items.push({
+              kind: 'skill',
+              id: wsSkill.id,
+              label: wsSkill.name,
+              subtitle: wsSkill.description ? `workspace · ${wsSkill.description}` : 'workspace',
+              bound: true,
+              updatedAt: wsSkill.updatedAt,
+            });
+          }
+        }
+        const primaryBotRef: ObjectRef | undefined = botId ? { kind: 'bot', id: botId } : undefined;
+        for (const skill of store.list<SkillRow>('skills')) {
+          if (!skill.enabled || skill.status !== 'ready') continue;
+          if (primaryBotRef && deps.skills.isOptedOut?.(primaryBotRef, skill.id)) continue;
+          const skillDesc = (skill as SkillRow & { description?: string }).description;
           items.push({
             kind: 'skill',
-            id: wsSkill.id,
-            label: wsSkill.name,
-            subtitle: wsSkill.description ? `workspace · ${wsSkill.description}` : 'workspace',
-            bound: true,
-            updatedAt: wsSkill.updatedAt,
+            id: skill.id,
+            label: skill.name,
+            subtitle: skillDesc || (boundSkillIds.has(skill.id) ? 'bound' : 'on-demand'),
+            bound: boundSkillIds.has(skill.id),
+            updatedAt: skill.updatedAt,
           });
         }
-      }
-      const primaryBotRef: ObjectRef | undefined = botId ? { kind: 'bot', id: botId } : undefined;
-      for (const skill of store.list<SkillRow>('skills')) {
-        if (!skill.enabled || skill.status !== 'ready') continue;
-        if (policy && !boundSkillIds.has(skill.id)) continue;
-        if (!policy && primaryBotRef && deps.skills.isOptedOut?.(primaryBotRef, skill.id)) continue;
-        const skillDesc = (skill as SkillRow & { description?: string }).description;
-        items.push({
-          kind: 'skill',
-          id: skill.id,
-          label: skill.name,
-          subtitle: skillDesc || (boundSkillIds.has(skill.id) ? 'bound' : 'on-demand'),
-          bound: boundSkillIds.has(skill.id),
-          updatedAt: skill.updatedAt,
-        });
       }
 
       // 5. Active readable Flows with latest run status.
@@ -352,6 +358,7 @@ export function createComposerMentions(
     principalId?: string;
     nonOwnerRun?: boolean;
     nonOwnerChannelDm?: boolean;
+    isExternalGroupChannel?: boolean;
     alreadyBoundSkillIds?: ReadonlySet<string>;
   }): Promise<string> {
     const refs = collectUniqueContextRefs(params.rawText, params.contextRefs ?? []);
@@ -360,8 +367,10 @@ export function createComposerMentions(
     const policy = resolvePolicy(params.principalId ?? OWNER_PRINCIPAL_ID);
     const isNonOwner = Boolean(params.nonOwnerRun || params.nonOwnerChannelDm || policy);
     const blockAllHostPrivateContext = Boolean(params.nonOwnerChannelDm || (params.nonOwnerRun && !policy));
-    const allowWorkspace = !blockAllHostPrivateContext && (!policy || policy.capabilities.workspaceBrowseAndDiff);
-    const canReadBot = !blockAllHostPrivateContext && (!policy || isBotReadable(getBotGrantMode(policy, params.botId)));
+    const allowWorkspace =
+      !blockAllHostPrivateContext &&
+      !params.isExternalGroupChannel &&
+      (!policy || policy.capabilities.workspaceBrowseAndDiff);
 
     // For group chats, resolve workspace files from the same authorized catalog source bot
     // (lead BOT when authorized, else first authorized member) so every member reads the exact file picked.
@@ -430,25 +439,15 @@ export function createComposerMentions(
       }
 
       if (ref.kind === 'skill') {
-        // SEC-03: Non-owner channel DMs and non-owner runs without an explicit owner policy
-        // may never inject workspace or host skills via `@[...](skill:...)`.
-        if (blockAllHostPrivateContext) continue;
-        const isWorkspaceSkill = ref.id.startsWith('ws:');
-        if (isNonOwner && isWorkspaceSkill) continue;
-        const isBoundToBot =
-          Boolean(params.alreadyBoundSkillIds?.has(ref.id)) ||
-          store
-            .list<SkillBindingRow>('capability_refs')
-            .some((b) => b.executor?.kind === 'bot' && b.executor?.id === params.botId && b.skillId === ref.id);
+        // SEC-03: Host, system, and workspace Skills are strictly hidden from non-owner
+        // principals and external IM channels/groups (never inline content or hint `read_skill`).
+        if (isNonOwner || blockAllHostPrivateContext || params.isExternalGroupChannel) continue;
         if (params.alreadyBoundSkillIds?.has(ref.id)) {
-          if (isNonOwner && !canReadBot) continue;
           pushBlock(
             `<mentioned-skill name="${ref.label}">The user explicitly invoked bound Skill "${ref.label}". Prioritize following its instructions for this turn.</mentioned-skill>`,
           );
           continue;
         }
-        // Non-owners cannot load unbound host or workspace skills on-demand (M18 ACL / SEC-03).
-        if (isNonOwner && (!canReadBot || !isBoundToBot)) continue;
         const botRef: ObjectRef = { kind: 'bot', id: params.botId };
         const loaded = deps.skills.readActiveSkillContent(ref.id, botRef);
         if (!loaded) continue;
@@ -471,6 +470,7 @@ export function createComposerMentions(
       }
 
       if (ref.kind === 'flow') {
+        if (blockAllHostPrivateContext || params.isExternalGroupChannel) continue;
         const flow = store.get<FlowRow>('flows', ref.id);
         if (!flow || flow.archived) continue;
         if (policy && getFlowGrantMode(policy, flow.id) === 'none') continue;
@@ -492,7 +492,7 @@ export function createComposerMentions(
       }
 
       if (ref.kind === 'session' && !params.isGroupChat) {
-        if (blockAllHostPrivateContext) continue;
+        if (blockAllHostPrivateContext || params.isExternalGroupChannel) continue;
         const sess = store.get<BotSessionRow>('bot_sessions', ref.id);
         if (!sess || sess.botId !== params.botId || sess.archived) continue;
         const botMode = policy ? getBotGrantMode(policy, params.botId) : 'chat_shared';
@@ -512,6 +512,7 @@ export function createComposerMentions(
       }
 
       if (ref.kind === 'bot' && !params.isGroupChat && ref.id !== params.botId) {
+        if (blockAllHostPrivateContext || params.isExternalGroupChannel) continue;
         const peer = store.get<BotRow>('bots', ref.id);
         if (!peer || peer.archived) continue;
         if (policy && !isBotReadable(getBotGrantMode(policy, peer.id))) continue;
@@ -520,10 +521,10 @@ export function createComposerMentions(
     }
 
     if (peerBots.length > 0) {
-      const lines = peerBots.map(
-        (b) =>
-          `- ${b.name} (botId: ${b.id})${b.summary || b.role ? `: ${(b.summary || b.role || '').slice(0, 180)}` : ''}`,
-      );
+      const lines = peerBots.map((b) => {
+        const summary = sanitizePublicBotSummary(b.summary, 180);
+        return `- ${b.name} (botId: ${b.id})${summary ? `: ${summary}` : ''}`;
+      });
       pushBlock(
         `<mentioned-bots>\nThe user explicitly referenced these peer BOTs in this 1:1 chat:\n${lines.join('\n')}\nOnly you received this message. If the user wants a referenced BOT to perform work or give input, use delegate_to_bot or start_bot_task with its exact botId.\n</mentioned-bots>`,
       );

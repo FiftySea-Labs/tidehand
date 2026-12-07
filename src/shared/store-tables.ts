@@ -72,6 +72,20 @@ export type StoredGroupChatRecord = Item & {
   archived?: boolean;
 };
 
+export type ChannelOutboundDeliveryRecord = Item & {
+  id: string;
+  kind?: 'inbound_reply' | 'delegation_wakeup' | 'schedule_push' | 'outbound_tool';
+  channelId: string;
+  chatId?: string;
+  runId?: string;
+  inboundMessageId?: string;
+  messageId?: string;
+  status?: 'sending' | 'sent';
+  claimOwner?: string;
+  sentAt?: number;
+  deliveredAt?: number;
+};
+
 /**
  * Complete canonical SQLite store scope -> record type map covering every production
  * `records.scope` table across `src/main/` (enforced by parity test).
@@ -90,11 +104,21 @@ export interface StoreTableRecordMap {
   browser_profiles: Item & { name?: string; mode?: string };
   browser_settings: Item & { enabled?: boolean };
   capability_refs: Item & { skillId?: string; required?: boolean; executor?: { kind: string; id: string } };
+  channel_approval_cards: Item & {
+    attentionId?: string;
+    channelId?: string;
+    chatId?: string;
+    messageId?: string;
+    runId?: string;
+    groupOrigin?: boolean;
+    ownerOnly?: boolean;
+  };
+  channel_outbound_deliveries: ChannelOutboundDeliveryRecord;
   channels: Item & { kind?: string; name?: string; enabled?: boolean };
   computer_use_settings: Item & { enabled?: boolean };
   connections: Item & { kind?: string; name?: string };
   control_actions: ControlActionRecord;
-  conversation_requests: Item & { botId?: string; sessionId?: string; runId?: string };
+  conversation_requests: Item & { botId?: string; sessionId?: string; messageId?: string; runId?: string };
   event_waits: Item & { botId?: string; status?: string };
   flow_creation_receipts: Item & { flowId?: string };
   flow_definition_versions: Item & { flowId?: string; version?: number };
@@ -188,6 +212,8 @@ export const KNOWN_STORE_TABLES: readonly KnownStoreTable[] = [
   'browser_profiles',
   'browser_settings',
   'capability_refs',
+  'channel_approval_cards',
+  'channel_outbound_deliveries',
   'channels',
   'computer_use_settings',
   'connections',

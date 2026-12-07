@@ -29,7 +29,8 @@ import {
 import { appendSystemBlocks, promptBlock, syncPrimarySystemMessage } from '../context/segments';
 import { resolveRuntimeFetch } from '../platform/runtime-fetch';
 import { readBoundedFile, within } from '../platform/safe-fs';
-import { isOwnerPolicy, resolveRunPrincipalId, type RemoteAclStore } from '../remote/acl';
+import { resolveEffectiveRunPolicy, type RemoteAclStore } from '../remote/acl';
+import { isExternalGroupChannel, isNonOwnerRun } from '../policy/trusted-policy';
 import { parseSkillFrontmatter } from '../skills/frontmatter';
 import { bool, digest, id, object, optionalText, sortByCodeUnit, stampFingerprint, text, version } from './common';
 import type { Flows, FlowSkill } from './flows';
@@ -1413,13 +1414,10 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
 
   function decorate(run: Run, prepared: PreparedRun) {
     const executor = run.request.executor;
-    const principalPolicy = options?.aclStore?.resolvePolicy(resolveRunPrincipalId(run));
-    const isNonOwnerChannelDm =
-      run.request.origin?.kind === 'channel' &&
-      run.request.origin?.chatType !== 'group' &&
-      run.request.origin?.isOwner !== true;
-    const nonOwner = Boolean((principalPolicy && !isOwnerPolicy(principalPolicy)) || isNonOwnerChannelDm);
-    const requiredPins = nonOwner ? [] : requiredPinsFor(executor, prepared);
+    const principalPolicy = resolveEffectiveRunPolicy(options?.aclStore, run);
+    const nonOwner = isNonOwnerRun(run, principalPolicy);
+    const hideSkills = nonOwner || isExternalGroupChannel(run);
+    const requiredPins = hideSkills ? [] : requiredPinsFor(executor, prepared);
     const requiredIds = new Set(requiredPins.map((ref) => ref.skillId));
     const active: Array<{ id: string; version: number; digest: string; mode: 'inline' | 'catalog' }> = [];
     const diagnostics: Data[] = [];
@@ -1467,10 +1465,11 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
     // Tier 1: Built-in System Skills (`[system]`), workspace skills (`[workspace]`),
     // and non-required enabled global skills are exposed via a compact deterministic catalog index;
     // models load full instructions via `read_skill({ skillId })` and companion files via `read_skill_file`.
-    // SEC-03: Never expose local, system, or workspace skill catalog to non-owner principals.
-    const systemCandidates = nonOwner ? [] : activeSystemSkillsFor(executor);
-    const workspaceCandidates = nonOwner ? [] : activeWorkspaceSkillsFor(executor);
-    const catalogCandidates = nonOwner
+    // SEC-03: Never expose local, system, or workspace skill catalog to non-owner principals
+    // or external IM group chats.
+    const systemCandidates = hideSkills ? [] : activeSystemSkillsFor(executor);
+    const workspaceCandidates = hideSkills ? [] : activeWorkspaceSkillsFor(executor);
+    const catalogCandidates = hideSkills
       ? []
       : activeFor(executor)
           .filter((row) => !requiredIds.has(row.id))

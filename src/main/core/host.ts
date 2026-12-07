@@ -722,14 +722,20 @@ export function createCoreHost(
   });
 
   runtime.onEvent((event, run) => {
-    if (
-      run.request.executor.kind === 'bot' &&
-      typeof run.request.target.sessionId === 'string' &&
-      (((event.type === 'queued' || event.type === 'preparing' || event.type === 'started') &&
-        run.request.origin?.kind !== 'channel') ||
-        event.type === 'steer_injected')
-    ) {
-      channels.notifyNonImSessionActivity(run.request.target.sessionId);
+    if (run.request.executor.kind === 'bot' && typeof run.request.target.sessionId === 'string') {
+      if (
+        (event.type === 'queued' || event.type === 'preparing' || event.type === 'started') &&
+        run.request.origin?.kind === 'channel' &&
+        run.request.origin?.delegationWakeup === true
+      ) {
+        channels.trackWakeupRun(run.request.target.sessionId, run.id);
+      } else if (
+        ((event.type === 'queued' || event.type === 'preparing' || event.type === 'started') &&
+          run.request.origin?.kind !== 'channel') ||
+        event.type === 'steer_injected'
+      ) {
+        channels.notifyNonImSessionActivity(run.request.target.sessionId);
+      }
     }
     remoteEventBus.emitRunEvent(event.runId, event.seq, event.type, event.payload);
     if (run.request.trigger === 'group_message' && run.request.target.groupChatId && event.type === 'settled') {

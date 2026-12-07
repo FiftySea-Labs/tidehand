@@ -1,15 +1,30 @@
-import { HostError, type Data, type Handlers, type Item, type Run, type Runs, type Store } from '../../shared/host';
+import { HostError, type Data, type Handlers, type Run, type Runs, type Store } from '../../shared/host';
+import { STORE_TABLES, type ChannelOutboundDeliveryRecord } from '../../shared/store-tables';
 import { bool, digest, id, object, optionalText, text, version } from '../domains/common';
 import type { DomainSecrets } from '../domains/mcp';
 import type { ChannelBridge, ChannelOutboundTarget } from '../domains/channel-outbound-tools';
 import { isSensitiveWorkspacePath } from '../domains/turn-changes';
 import {
-  DingTalkChannelDriver,
-  DiscordChannelDriver,
-  SlackChannelDriver,
-  WeComChannelDriver,
-} from './extended-drivers';
-import { FeishuChannelDriver } from './feishu';
+  buildDefaultChannelDriver,
+  formatQuotedChannelPrompt,
+  parseChannelGroupOverrides,
+  parseChannelStringList,
+  SUPPORTED_CHANNEL_PLATFORMS,
+  type ApprovalCardBinding,
+  type ChannelAttachmentRef,
+  type ChannelDriverFactory,
+  type ChannelDriverFactoryOptions,
+  type ChannelRuntimeHooks,
+} from './channel-helpers';
+import {
+  createInboundDeliveryTracker,
+  getReplyDeliveryRecord,
+  hasNonImSessionIntervention,
+  isDeliveryMarkedSent,
+  isInboundMessageAlreadyDelivered,
+  markInboundKeySent,
+  pruneChannelOutboundDeliveries,
+} from './delivery-ledger';
 import { FeishuQrRegistrationManager } from './feishu-registration';
 import {
   extractInputPromptSpec,
@@ -21,7 +36,6 @@ import {
 } from './numeric-interactions';
 import { redactOutboundText } from './redact';
 import { SameOriginOutboundGuard } from './same-origin-guard';
-import { TelegramChannelDriver } from './telegram';
 import type {
   ChannelDriver,
   ChannelGroupPolicy,
@@ -34,155 +48,24 @@ import type {
 } from './types';
 import {
   asWeixinIlinkError,
-  type IlinkFetchLike,
   validateTencentIlinkBaseUrl,
   WEIXIN_MEDIA_MAX_BYTES,
-  WeixinChannelDriver,
   WeixinMediaCache,
   WeixinQrRegistrationManager,
   WeixinRuntimeStore,
 } from './weixin';
 
-export type ChannelDriverFactory = (channel: ChannelRecord) => ChannelDriver;
-
-export interface ChannelAttachmentRef {
-  id: string;
-  name: string;
-  mimeType: string;
-  kind: string;
-  bytes: number;
-}
-
-export interface ChannelRuntimeHooks {
-  submitBotMessage(params: {
-    botId: string;
-    sessionKey: string;
-    sessionTitle: string;
-    requestId: string;
-    text: string;
-    attachmentIds?: string[];
-    origin: Data;
-  }): { runId: string; sessionId: string; messageId: string };
-  respondAttention(input: Data): unknown;
-  getAttention(
-    attentionId: string,
-  ):
-    | (Item & { version: number; runId: string; kind: string; status: string; details: Data; expiresAt?: number })
-    | undefined;
-  stageAttachmentBuffer?(params: {
-    botId: string;
-    name: string;
-    bytes: Buffer;
-    mimeType?: string;
-  }): ChannelAttachmentRef;
-  listRunAttachments?(runId: string): ChannelAttachmentRef[];
-  readAttachmentBytes?(attachmentId: string, botId: string): { name: string; mimeType: string; bytes: Buffer };
-}
-
-interface ApprovalCardBinding extends Item {
-  attentionId: string;
-  channelId: string;
-  chatId: string;
-  messageId?: string;
-  runId: string;
-  groupOrigin: boolean;
-}
+export type { ChannelAttachmentRef, ChannelDriverFactory, ChannelRuntimeHooks };
 
 const MAX_DEDUP_MESSAGES = 500;
 
-function parseStringList(value: unknown, field: string): string[] {
-  if (value === undefined) return [];
-  if (!Array.isArray(value) || value.length > 100) throw new HostError('INVALID_FIELD', { field });
-  const out: string[] = [];
-  for (const item of value) {
-    if (typeof item !== 'string') throw new HostError('INVALID_FIELD', { field });
-    const trimmed = item.trim();
-    if (trimmed && trimmed.length <= 160 && !out.includes(trimmed)) out.push(trimmed);
-  }
-  return out;
-}
-
-function parseGroupOverrides(value: unknown): Record<string, string> {
-  if (value === undefined) return {};
-  const raw = object(value, 'groupBotOverrides');
-  const out: Record<string, string> = {};
-  for (const [chatId, botId] of Object.entries(raw)) {
-    if (typeof botId !== 'string' || !chatId.trim() || !botId.trim()) continue;
-    out[chatId.trim()] = botId.trim();
-  }
-  return out;
-}
-
-const SUPPORTED_PLATFORMS = new Set<ChannelPlatform>([
-  'feishu',
-  'telegram',
-  'slack',
-  'discord',
-  'dingtalk',
-  'wecom',
-  'weixin',
-]);
-
-export interface CreateChannelsOptions {
-  mediaCacheRoot?: string;
-  weixinFetchImpl?: IlinkFetchLike;
-  weixinQrPollTimeoutMs?: number;
-  weixinPollTimeoutMs?: number;
-  weixinMediaTimeoutMs?: number;
-  weixinChunkPaceMs?: number;
-  weixinIdlePollDelayMs?: number;
-  weixinRenderQrDataUrl?: (url: string) => Promise<string>;
-}
+export type CreateChannelsOptions = ChannelDriverFactoryOptions;
 
 const EXPLICIT_STOP_COMMAND = '/stop';
 const ACTIVE_STOP_COMMANDS = new Set(['/stop', 'stop', '\u505c\u6b62']);
-const MAX_QUOTE_PROMPT_CHARS = 500;
 const TYPING_KEEPALIVE_MS = 25_000;
 const MEDIA_CACHE_SWEEP_INTERVAL_MS = 60 * 60_000;
 const MAX_OUTBOUND_ATTACHMENTS_PER_TURN = 6;
-
-function formatQuotedPrompt(message: InboundChannelMessage): string {
-  if (!message.quote) return message.text;
-  const quotedBody = message.quote.text?.trim();
-  const clipped = quotedBody ? Array.from(quotedBody).slice(0, MAX_QUOTE_PROMPT_CHARS).join('') : '';
-  const header = message.quote.title ? `[Quoted message · ${message.quote.title}]` : '[Quoted message]';
-  const body = clipped || '(Earlier message content unavailable)';
-  return `${header}\n${body}\n[/Quoted message]\n\n${message.text}`;
-}
-
-function buildDefaultDriver(
-  channel: ChannelRecord,
-  weixinRuntimeStore: WeixinRuntimeStore,
-  weixinMediaCache: WeixinMediaCache,
-  options: CreateChannelsOptions | undefined,
-  onWeixinDeliveryError: (channelId: string, errorCode?: string) => void,
-): ChannelDriver {
-  switch (channel.platform) {
-    case 'feishu':
-      return new FeishuChannelDriver(channel.id);
-    case 'telegram':
-      return new TelegramChannelDriver(channel.id);
-    case 'slack':
-      return new SlackChannelDriver(channel.id);
-    case 'discord':
-      return new DiscordChannelDriver(channel.id);
-    case 'dingtalk':
-      return new DingTalkChannelDriver(channel.id);
-    case 'wecom':
-      return new WeComChannelDriver(channel.id);
-    case 'weixin':
-      return new WeixinChannelDriver(channel.id, {
-        runtimeStore: weixinRuntimeStore,
-        mediaCache: weixinMediaCache,
-        fetchImpl: options?.weixinFetchImpl,
-        pollTimeoutMs: options?.weixinPollTimeoutMs,
-        mediaTransferTimeoutMs: options?.weixinMediaTimeoutMs,
-        chunkPaceMs: options?.weixinChunkPaceMs,
-        idlePollDelayMs: options?.weixinIdlePollDelayMs,
-        onDeliveryError: (errorCode) => onWeixinDeliveryError(channel.id, errorCode),
-      });
-  }
-}
 
 /**
  * Pure-local IM channel orchestrator (Feishu WS, Telegram Long Polling,
@@ -199,9 +82,9 @@ export function createChannels(
   driverFactory?: ChannelDriverFactory,
   options?: CreateChannelsOptions,
 ) {
-  const table = 'channels';
-  const cardsTable = 'channel_approval_cards';
-  const deliveriesTable = 'channel_outbound_deliveries';
+  const table = STORE_TABLES.channels;
+  const cardsTable = STORE_TABLES.channel_approval_cards;
+  const deliveriesTable = STORE_TABLES.channel_outbound_deliveries;
   const liveDrivers = new Map<string, ChannelDriver>();
   const seenInbound = new Set<string>();
   const secretCache = new Map<string, string[]>();
@@ -209,6 +92,7 @@ export function createChannels(
   const stopHandledRuns = new Set<string>();
   const numericInteractions = new NumericInteractionRouter();
   const sameOriginGuard = new SameOriginOutboundGuard();
+  const deliveryTracker = createInboundDeliveryTracker(store);
   const weixinRuntimeStore = new WeixinRuntimeStore(store);
   const weixinMediaCache = new WeixinMediaCache(options?.mediaCacheRoot);
   let mediaSweepTimer: ReturnType<typeof setInterval> | undefined;
@@ -226,7 +110,7 @@ export function createChannels(
   const resolveDriver: ChannelDriverFactory =
     driverFactory ??
     ((channel) =>
-      buildDefaultDriver(channel, weixinRuntimeStore, weixinMediaCache, options, updateWeixinDeliveryError));
+      buildDefaultChannelDriver(channel, weixinRuntimeStore, weixinMediaCache, options, updateWeixinDeliveryError));
 
   function get(channelId: string): ChannelRecord {
     const row = store.get<ChannelRecord>(table, channelId);
@@ -335,6 +219,11 @@ export function createChannels(
 
   async function handleInboundMessage(message: InboundChannelMessage): Promise<void> {
     const dedupKey = `${message.channelId}:${message.messageId}`;
+    if (seenInbound.has(dedupKey)) return;
+    if (isInboundMessageAlreadyDelivered(store, message.channelId, message.messageId)) {
+      trackDedup(dedupKey);
+      return;
+    }
     if (!trackDedup(dedupKey)) return;
 
     const channel = store.get<ChannelRecord>(table, message.channelId);
@@ -448,7 +337,10 @@ export function createChannels(
         return;
       } else if (!isSensitiveAttentionForIm(liveAttention.details ?? {})) {
         const isOwnerOperator = Boolean(latest.ownerUserId) && message.senderId === latest.ownerUserId;
-        if (isOwnerOperator || latest.allowedUsers.includes(message.senderId)) {
+        const liveRun = runs.get(liveAttention.runId);
+        const matchesGuestOrigin =
+          liveRun?.request.origin?.chatId === message.chatId && liveRun?.request.origin?.senderId === message.senderId;
+        if (isOwnerOperator || (latest.allowedUsers.includes(message.senderId) && matchesGuestOrigin)) {
           try {
             hooks.respondAttention({
               attentionId: liveAttention.id,
@@ -479,90 +371,119 @@ export function createChannels(
       return;
     }
 
-    // 5. Authorized inbound media download, decrypt, and attachment staging.
-    const stagedAttachmentIds: string[] = [];
-    const failedMediaCodes: string[] = [];
-    if (hasInboundMedia && message.mediaRefs?.length && driver.downloadInboundMedia && hooks.stageAttachmentBuffer) {
-      const downloaded = await driver.downloadInboundMedia(message.mediaRefs);
-      for (const item of downloaded) {
-        if (!item.ok) {
-          failedMediaCodes.push(item.errorCode);
-          continue;
+    const requestId = `im:${digest([channel.id, message.messageId])}`;
+    const existingReq = deliveryTracker.findExistingRequest(botId, requestId);
+    let submitted: { runId: string; sessionId: string; messageId: string; deduped?: boolean };
+    if (existingReq) {
+      // Redelivery after a crash/transient send failure: reuse the already-recorded run
+      // directly so inbound media is not re-downloaded or re-staged with mismatched IDs.
+      submitted = { ...existingReq, deduped: true };
+    } else {
+      // 5. Authorized inbound media download, decrypt, and attachment staging.
+      const stagedAttachmentIds: string[] = [];
+      const failedMediaCodes: string[] = [];
+      if (hasInboundMedia && message.mediaRefs?.length && driver.downloadInboundMedia && hooks.stageAttachmentBuffer) {
+        const downloaded = await driver.downloadInboundMedia(message.mediaRefs);
+        for (const item of downloaded) {
+          if (!item.ok) {
+            failedMediaCodes.push(item.errorCode);
+            continue;
+          }
+          try {
+            const staged = hooks.stageAttachmentBuffer({
+              botId,
+              name: item.fileName,
+              bytes: item.bytes,
+              mimeType: item.mimeType,
+            });
+            stagedAttachmentIds.push(staged.id);
+            // Remove redundant plaintext temp file immediately once safely staged into attachments/.
+            weixinMediaCache.deleteFile(item.cachePath);
+          } catch {
+            failedMediaCodes.push('ATTACHMENT_STAGE_FAILED');
+          }
         }
-        try {
-          const staged = hooks.stageAttachmentBuffer({
-            botId,
-            name: item.fileName,
-            bytes: item.bytes,
-            mimeType: item.mimeType,
-          });
-          stagedAttachmentIds.push(staged.id);
-          // Remove redundant plaintext temp file immediately once safely staged into attachments/.
-          weixinMediaCache.deleteFile(item.cachePath);
-        } catch {
-          failedMediaCodes.push('ATTACHMENT_STAGE_FAILED');
-        }
+      }
+
+      if (!message.text.trim() && stagedAttachmentIds.length === 0) {
+        const failureNotice = failedMediaCodes.includes('WEIXIN_MEDIA_TOO_LARGE')
+          ? 'That image or file exceeds the 5 MB limit and could not be received.'
+          : failedMediaCodes.length > 0
+            ? 'Could not receive that image or file safely (verification failed). Please try sending it again.'
+            : 'This message type is not supported yet. Please send text, voice, image, or file messages.';
+        await driver
+          .sendText(message.chatId, failureNotice, message.chatType === 'group' ? message.messageId : undefined)
+          .catch(() => {});
+        return;
+      }
+
+      if (failedMediaCodes.length > 0) {
+        const partialNotice = failedMediaCodes.includes('WEIXIN_MEDIA_TOO_LARGE')
+          ? 'Note: one or more attached files exceeded the 5 MB limit and were skipped.'
+          : 'Note: one or more attached files failed verification and were skipped.';
+        await driver
+          .sendText(message.chatId, partialNotice, message.chatType === 'group' ? message.messageId : undefined)
+          .catch(() => {});
+      }
+
+      const isOwner = message.senderId === latest.ownerUserId;
+      const sessionKey = `channel:${channel.id}:${message.chatType}:${message.chatId}${message.threadId ? `:${message.threadId}` : ''}`;
+      const sessionTitle = `${latest.name} · ${message.chatType === 'group' ? 'Group' : 'Direct'}`;
+      const origin: Data = {
+        kind: 'channel',
+        channelId: channel.id,
+        platform: channel.platform,
+        chatType: message.chatType,
+        chatId: message.chatId,
+        senderId: message.senderId,
+        isOwner,
+        replyToMessageId: message.messageId,
+        ...(latest.bindingEpoch ? { bindingEpoch: latest.bindingEpoch } : {}),
+        externalChat: true,
+      };
+
+      const promptText = message.text.trim()
+        ? formatQuotedChannelPrompt(message)
+        : 'Please inspect the attached files.';
+      try {
+        submitted = hooks.submitBotMessage({
+          botId,
+          sessionKey,
+          sessionTitle,
+          requestId,
+          text: promptText,
+          ...(stagedAttachmentIds.length > 0 ? { attachmentIds: stagedAttachmentIds } : {}),
+          origin,
+        });
+      } catch {
+        await driver
+          .sendText(
+            message.chatId,
+            'Could not start this request. Check the bound BOT in TideHand.',
+            message.chatType === 'group' ? message.messageId : undefined,
+          )
+          .catch(() => {});
+        return;
       }
     }
 
-    if (!message.text.trim() && stagedAttachmentIds.length === 0) {
-      const failureNotice = failedMediaCodes.includes('WEIXIN_MEDIA_TOO_LARGE')
-        ? 'That image or file exceeds the 5 MB limit and could not be received.'
-        : failedMediaCodes.length > 0
-          ? 'Could not receive that image or file safely (verification failed). Please try sending it again.'
-          : 'This message type is not supported yet. Please send text, voice, image, or file messages.';
-      await driver
-        .sendText(message.chatId, failureNotice, message.chatType === 'group' ? message.messageId : undefined)
-        .catch(() => {});
-      return;
-    }
-
-    if (failedMediaCodes.length > 0) {
-      const partialNotice = failedMediaCodes.includes('WEIXIN_MEDIA_TOO_LARGE')
-        ? 'Note: one or more attached files exceeded the 5 MB limit and were skipped.'
-        : 'Note: one or more attached files failed verification and were skipped.';
-      await driver
-        .sendText(message.chatId, partialNotice, message.chatType === 'group' ? message.messageId : undefined)
-        .catch(() => {});
-    }
-
-    const isOwner = message.senderId === latest.ownerUserId;
-    const sessionKey = `channel:${channel.id}:${message.chatType}:${message.chatId}${message.threadId ? `:${message.threadId}` : ''}`;
-    const sessionTitle = `${latest.name} · ${message.chatType === 'group' ? 'Group' : 'Direct'}`;
-    const origin: Data = {
-      kind: 'channel',
-      channelId: channel.id,
-      platform: channel.platform,
-      chatType: message.chatType,
-      chatId: message.chatId,
-      senderId: message.senderId,
-      isOwner,
-      replyToMessageId: message.messageId,
-      ...(latest.bindingEpoch ? { bindingEpoch: latest.bindingEpoch } : {}),
-      externalChat: true,
-    };
-
-    const promptText = message.text.trim() ? formatQuotedPrompt(message) : 'Please inspect the attached files.';
-    let submitted: { runId: string; sessionId: string; messageId: string };
-    try {
-      submitted = hooks.submitBotMessage({
-        botId,
-        sessionKey,
-        sessionTitle,
-        requestId: `im:${digest([channel.id, message.messageId])}`,
-        text: promptText,
-        ...(stagedAttachmentIds.length > 0 ? { attachmentIds: stagedAttachmentIds } : {}),
-        origin,
-      });
-    } catch {
-      await driver
-        .sendText(
-          message.chatId,
-          'Could not start this request. Check the bound BOT in TideHand.',
-          message.chatType === 'group' ? message.messageId : undefined,
-        )
-        .catch(() => {});
-      return;
+    if (submitted.deduped === true) {
+      const existingDelivery = getReplyDeliveryRecord(store, submitted.runId, channel.id);
+      if (isDeliveryMarkedSent(existingDelivery)) {
+        markInboundKeySent(store, {
+          channelId: channel.id,
+          chatId: message.chatId,
+          runId: submitted.runId,
+          inboundMessageId: message.messageId,
+        });
+        return;
+      }
+      if (
+        activeRunsByChat.get(chatKey)?.has(submitted.runId) ||
+        deliveryTracker.isInFlight(submitted.runId, channel.id)
+      ) {
+        return;
+      }
     }
 
     sameOriginGuard.trackRun(submitted.sessionId, submitted.runId);
@@ -586,6 +507,7 @@ export function createChannels(
     }
 
     // Await run completion asynchronously without blocking inbound polling.
+    let deliveryClaimed = false;
     void runs
       .wait(submitted.runId)
       .then(async (settledRun) => {
@@ -598,12 +520,21 @@ export function createChannels(
         if (runsSet && runsSet.size === 0) activeRunsByChat.delete(chatKey);
 
         const activeDriver = liveDrivers.get(channel.id);
-        if (!activeDriver) return;
+        if (!activeDriver) {
+          seenInbound.delete(dedupKey);
+          return;
+        }
         if (activeDriver.sendTyping) {
           void activeDriver.sendTyping(message.chatId, false).catch(() => {});
         }
         // Same-Origin Outbound Isolation invariant: never leak replies back to external IM if non-IM input intervened.
-        if (!canDeliver) return;
+        if (
+          !canDeliver ||
+          (submitted.sessionId &&
+            hasNonImSessionIntervention(store, submitted.sessionId, settledRun.id, settledRun.createdAt))
+        ) {
+          return;
+        }
         // Avoid duplicate confirmation when /stop already acknowledged cancellation.
         if (settledRun.status === 'cancelled' && handledByStop) return;
 
@@ -619,16 +550,30 @@ export function createChannels(
             : `Could not finish this request (${settledRun.error ?? settledRun.status}).`;
 
         const textToSend = rawReplyText || (deliverables.length === 0 ? 'Done.' : '');
+        const deliveryMeta = {
+          channelId: channel.id,
+          chatId: message.chatId,
+          runId: settledRun.id,
+          inboundMessageId: message.messageId,
+        };
+        if (!deliveryTracker.claim(deliveryMeta)) return;
+        deliveryClaimed = true;
+
+        let textDelivered = !textToSend;
         if (textToSend) {
-          await activeDriver
-            .sendText(
+          try {
+            await activeDriver.sendText(
               message.chatId,
               redactForChannel(channel.id, textToSend),
               message.chatType === 'group' ? message.messageId : undefined,
-            )
-            .catch(() => {});
+            );
+            textDelivered = true;
+          } catch {
+            textDelivered = false;
+          }
         }
 
+        let mediaDelivered = 0;
         if (deliverables.length > 0 && activeDriver.sendMedia && hooks.readAttachmentBytes) {
           const oversizedNames: string[] = [];
           const blockedSensitiveNames: string[] = [];
@@ -658,6 +603,7 @@ export function createChannels(
                 mimeType: payload.mimeType || att.mimeType,
                 kind: att.kind === 'image' ? 'image' : 'file',
               });
+              mediaDelivered += 1;
             } catch {
               // Best-effort per-attachment delivery; continue sending remaining deliverables.
             }
@@ -681,6 +627,15 @@ export function createChannels(
               .catch(() => {});
           }
         }
+
+        const deliveredAnything = (textToSend ? textDelivered : false) || mediaDelivered > 0;
+        if (!deliveredAnything) {
+          deliveryTracker.rollback(settledRun.id, channel.id);
+          seenInbound.delete(dedupKey);
+        } else {
+          deliveryTracker.markDelivered(deliveryMeta);
+        }
+        deliveryClaimed = false;
       })
       .catch(() => {
         if (typingTimer) clearInterval(typingTimer);
@@ -689,6 +644,13 @@ export function createChannels(
         const runsSet = activeRunsByChat.get(chatKey);
         runsSet?.delete(submitted.runId);
         if (runsSet && runsSet.size === 0) activeRunsByChat.delete(chatKey);
+        if (deliveryClaimed) {
+          deliveryTracker.rollback(submitted.runId, channel.id);
+          deliveryClaimed = false;
+        }
+        if (!isInboundMessageAlreadyDelivered(store, channel.id, message.messageId)) {
+          seenInbound.delete(dedupKey);
+        }
       });
   }
 
@@ -699,10 +661,9 @@ export function createChannels(
     const binding = store.list<ApprovalCardBinding>(cardsTable).find((row) => row.attentionId === action.attentionId);
     if (!binding || binding.channelId !== channel.id) return;
 
-    // Security invariant: group-originated approvals can ONLY be decided by the bound channel owner.
+    // Security invariant: external IM tool approval cards may ONLY be decided by the bound channel owner.
     const isOwner = Boolean(channel.ownerUserId) && action.operatorUserId === channel.ownerUserId;
-    if (binding.groupOrigin && !isOwner) return;
-    if (!binding.groupOrigin && !isOwner && !channel.allowedUsers.includes(action.operatorUserId)) return;
+    if (!isOwner) return;
 
     const record = hooks.getAttention(action.attentionId);
     if (!record || record.status !== 'pending') return;
@@ -838,6 +799,7 @@ export function createChannels(
               messageId: sent.messageId,
               runId: run.id,
               groupOrigin: true, // Restrict approval strictly to channel owner.
+              ownerOnly: true,
             });
             if (driver.supportsInteractiveCards === false) {
               numericInteractions.register({
@@ -864,12 +826,13 @@ export function createChannels(
 
     const isGroup = run.request.origin.chatType === 'group';
     const isOwnerDm = !isGroup && run.request.origin.isOwner === true;
-    // Group approvals are strictly routed to owner DM only (never posted into the group chat).
-    const targetChatId = isGroup
-      ? channel.ownerDmChatId
-      : typeof run.request.origin.chatId === 'string'
+    // Security invariant: ONLY owner DM turns may deliver approval cards to origin.chatId.
+    // Both external IM groups AND non-owner IM DMs MUST route strictly to ownerDmChatId.
+    const targetChatId = isOwnerDm
+      ? typeof run.request.origin.chatId === 'string'
         ? run.request.origin.chatId
-        : channel.ownerDmChatId;
+        : channel.ownerDmChatId
+      : channel.ownerDmChatId;
     if (!targetChatId) return;
 
     const bot = store.get('bots', run.request.executor.id);
@@ -877,13 +840,14 @@ export function createChannels(
     const canRememberForSession = Boolean(
       isOwnerDm && record.details.sessionApprovalEligible === true && record.details.destructive !== true,
     );
+    const sourceLabel = isGroup ? `${channel.name} (Group)` : !isOwnerDm ? `${channel.name} (Guest DM)` : channel.name;
 
     void driver
       .sendApprovalCard(targetChatId, {
         attentionId: record.id,
         title: toolLabel,
         executorName,
-        sourceLabel: isGroup ? `${channel.name} (Group)` : channel.name,
+        sourceLabel,
         summary: redactForChannel(channel.id, rawSummary),
         ...(canRememberForSession
           ? {
@@ -911,7 +875,8 @@ export function createChannels(
           chatId: targetChatId,
           messageId: sent.messageId,
           runId: run.id,
-          groupOrigin: isGroup,
+          groupOrigin: isGroup || !isOwnerDm,
+          ownerOnly: true,
         });
         if (driver.supportsInteractiveCards === false) {
           numericInteractions.register({
@@ -921,7 +886,7 @@ export function createChannels(
             chatId: targetChatId,
             title: toolLabel,
             sessionApprovalEligible: canRememberForSession,
-            groupOrigin: isGroup,
+            groupOrigin: isGroup || !isOwnerDm,
             expiresAt: record.expiresAt,
           });
         }
@@ -965,17 +930,41 @@ export function createChannels(
     if (run.request.origin?.kind === 'channel') {
       // Forward parent-BOT replies triggered by async delegation wakeups back to the originating IM chat.
       if (run.request.origin.delegationWakeup !== true) return;
+      const sessionId = typeof run.request.target.sessionId === 'string' ? run.request.target.sessionId : '';
+      const originStartedAt =
+        typeof run.request.origin.parentTaskCreatedAt === 'number'
+          ? run.request.origin.parentTaskCreatedAt
+          : run.createdAt;
+      const canDeliverGuard = sessionId
+        ? sameOriginGuard.canDeliverForSession(sessionId, originStartedAt, run.id)
+        : sameOriginGuard.canDeliver(run.id);
+      sameOriginGuard.releaseRun(run.id);
+      if (!canDeliverGuard) return;
       if (run.status !== 'succeeded' && run.status !== 'partial') return;
       const wakeupText = run.text.trim();
       if (!wakeupText) return;
       const channelId = typeof run.request.origin.channelId === 'string' ? run.request.origin.channelId : '';
       const chatId = typeof run.request.origin.chatId === 'string' ? run.request.origin.chatId : '';
       if (!channelId || !chatId) return;
+      const channel = store.get<ChannelRecord>(table, channelId);
+      if (!channel || !channel.enabled) return;
+      if (run.request.origin.bindingEpoch && channel.bindingEpoch !== run.request.origin.bindingEpoch) return;
+      if (sessionId && hasNonImSessionIntervention(store, sessionId, run.id, originStartedAt)) return;
       const driver = liveDrivers.get(channelId);
       if (!driver) return;
       const deliveryKey = `${run.id}:${channelId}`;
       if (store.get(deliveriesTable, deliveryKey)) return;
-      store.put(deliveriesTable, { id: deliveryKey, runId: run.id, channelId, sentAt: Date.now() });
+      const sentAt = Date.now();
+      store.put<ChannelOutboundDeliveryRecord>(deliveriesTable, {
+        id: deliveryKey,
+        kind: 'delegation_wakeup',
+        runId: run.id,
+        channelId,
+        chatId,
+        status: 'sent',
+        sentAt,
+        deliveredAt: sentAt,
+      });
       const payload = redactForChannel(channelId, wakeupText.slice(0, 1800));
       void driver.sendText(chatId, payload).catch(() => {});
       return;
@@ -1024,7 +1013,7 @@ export function createChannels(
       const existingId = optionalText(input.id ?? input.channelId, 'channelId', 200);
       const previous = existingId ? requested(input) : undefined;
       const platform = (input.platform ?? previous?.platform) as ChannelPlatform;
-      if (!SUPPORTED_PLATFORMS.has(platform)) throw new HostError('INVALID_FIELD', { field: 'platform' });
+      if (!SUPPORTED_CHANNEL_PLATFORMS.has(platform)) throw new HostError('INVALID_FIELD', { field: 'platform' });
       const name = text(input.name, 'name', 120);
       const enabled = input.enabled === undefined ? (previous?.enabled ?? true) : bool(input.enabled, 'enabled');
       const defaultBotId =
@@ -1079,11 +1068,11 @@ export function createChannels(
       const allowedUsers =
         input.allowedUsers === undefined
           ? (previous?.allowedUsers ?? [])
-          : parseStringList(input.allowedUsers, 'allowedUsers');
+          : parseChannelStringList(input.allowedUsers, 'allowedUsers');
       const groupBotOverrides =
         input.groupBotOverrides === undefined
           ? (previous?.groupBotOverrides ?? {})
-          : parseGroupOverrides(input.groupBotOverrides);
+          : parseChannelGroupOverrides(input.groupBotOverrides);
       const pushSchedules =
         input.pushSchedules === undefined
           ? (previous?.pushSchedules ?? true)
@@ -1429,9 +1418,11 @@ export function createChannels(
 
   async function startAll(): Promise<void> {
     weixinMediaCache.sweepExpired();
-    if (!mediaSweepTimer && options?.mediaCacheRoot) {
+    pruneChannelOutboundDeliveries(store);
+    if (!mediaSweepTimer) {
       mediaSweepTimer = setInterval(() => {
-        weixinMediaCache.sweepExpired();
+        if (options?.mediaCacheRoot) weixinMediaCache.sweepExpired();
+        pruneChannelOutboundDeliveries(store);
       }, MEDIA_CACHE_SWEEP_INTERVAL_MS);
       mediaSweepTimer.unref?.();
     }
@@ -1461,6 +1452,10 @@ export function createChannels(
 
   function notifyNonImSessionActivity(sessionId: string): string[] {
     return sameOriginGuard.revokeSession(sessionId);
+  }
+
+  function trackWakeupRun(sessionId: string, runId: string): void {
+    sameOriginGuard.trackRun(sessionId, runId);
   }
 
   const outboundBridge: ChannelBridge = {
@@ -1537,6 +1532,7 @@ export function createChannels(
     onRunSettled,
     onSystemResume,
     notifyNonImSessionActivity,
+    trackWakeupRun,
     sweepMediaCache,
   };
 }

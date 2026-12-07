@@ -5,6 +5,7 @@ import { DELEGATE_TO_BOT_SPEC, type createCalls } from '../object-calls';
 import type { createSkills } from '../skills';
 import { evaluateToolApprovalPolicy } from '../../tools/approval-middleware';
 import type { ApproveToolFn, ToolExecutionContext } from '../../tools/types';
+import { isNonOwnerChannelOrigin } from '../trusted-policy';
 
 export async function executeCrossObjectTool(params: {
   store: Store;
@@ -20,7 +21,13 @@ export async function executeCrossObjectTool(params: {
   controlActions?: ControlActions;
 }): Promise<unknown> {
   const { store, calls, execution, ctx, key, name, input, intent, approve, skills, controlActions } = params;
-  if (ctx.nonOwnerRun && name === 'create_flow') {
+  if ((ctx.nonOwnerRun || ctx.isGroupChannel) && name === 'create_flow') {
+    throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
+  }
+  if (
+    (ctx.isGroupChannel || isNonOwnerChannelOrigin(execution.run.request.origin)) &&
+    (name === DELEGATE_TO_BOT_SPEC.name || name === 'invoke_bot' || name === 'invoke_flow')
+  ) {
     throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
   }
   const child = calls.target(execution, name, input);

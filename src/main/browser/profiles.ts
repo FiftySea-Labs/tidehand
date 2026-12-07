@@ -10,6 +10,7 @@ import {
 } from '../../shared/browser';
 import { HostError, type Data, type Item, type ObjectRef, type Run, type Store } from '../../shared/host';
 import { id, optionalText, text, version } from '../domains/common';
+import { isExternalGroupChannel } from '../policy/trusted-policy';
 import { buildSessionUserAgent } from './identity';
 import type { ResolvedBrowserProfile } from './types';
 
@@ -246,7 +247,8 @@ export function resolveExecutorBrowserProfile(
 }
 
 export function resolveRunBrowserProfile(store: Store, run: Run, nonOwner: boolean): ResolvedBrowserProfile | null {
-  return resolveExecutorBrowserProfile(store, run.request.executor, { nonOwner, runId: run.id });
+  const forceEphemeral = nonOwner || isExternalGroupChannel(run);
+  return resolveExecutorBrowserProfile(store, run.request.executor, { nonOwner: forceEphemeral, runId: run.id });
 }
 
 export function createProfileRecord(store: Store, input: Data): BrowserProfileRecord {

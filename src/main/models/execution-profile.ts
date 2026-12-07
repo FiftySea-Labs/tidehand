@@ -7,10 +7,11 @@ import { isSensitivePath, isWithinWorkspace, resolveRealOrParent, SENSITIVE_SHEL
 import { assessShellCommand } from '../policy/shell-guard';
 import { isSegmentSeparator, tokenizeShell } from '../policy/shell-guard/parser';
 import { isWorkspaceSkillConfigPath } from '../policy/skill-paths';
+import { isNonOwnerChannelOrigin } from '../policy/trusted-policy';
 import { listNativeCliAlignedKinds } from './harness-descriptors';
 import type { Kind } from './types';
 
-export { isSensitivePath, isWithinWorkspace };
+export { isNonOwnerChannelOrigin, isSensitivePath, isWithinWorkspace };
 
 export type ToolExecutionMode = 'native_owner' | 'native_confined_workspace' | 'host_controlled_strict';
 
@@ -37,14 +38,6 @@ export interface NativeToolDecision {
   argumentSummary?: string;
   sessionScopeKey?: string;
   sessionScopeLabel?: string;
-}
-
-/**
- * Returns true when an external IM channel message comes from a non-owner
- * (including `allowedUsers` guests whose DM carries `isOwner: false`).
- */
-export function isNonOwnerChannelOrigin(origin: Data | undefined): boolean {
-  return origin?.kind === 'channel' && origin?.isOwner !== true;
 }
 
 /**

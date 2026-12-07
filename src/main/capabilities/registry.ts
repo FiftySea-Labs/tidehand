@@ -87,6 +87,7 @@ export interface CapabilityEvaluationContext {
   allowShell: boolean;
   memoryAllowed: boolean;
   allowHostMcpAndCua: boolean;
+  allowBrowser?: boolean;
   browserEnabled: boolean;
   browserProfileAvailable: boolean;
   computerUse?: ComputerUseRuntimeProbe;
@@ -267,11 +268,15 @@ function evalOne(spec: CapabilitySpec, ctx: CapabilityEvaluationContext): Capabi
     }
 
     case 'skill_runtime': {
-      if (ctx.nonOwner) {
-        return blocked('blocked_by_origin', 'Host and workspace Skills are hidden from non-owner principals.', {
-          scope: 'settings',
-          page: 'skills',
-        });
+      if (ctx.nonOwner || ctx.isGroupChannel) {
+        return blocked(
+          'blocked_by_origin',
+          'Host and workspace Skills are hidden from non-owner principals and external IM group chats.',
+          {
+            scope: 'settings',
+            page: 'skills',
+          },
+        );
       }
       return ready();
     }
@@ -287,8 +292,11 @@ function evalOne(spec: CapabilitySpec, ctx: CapabilityEvaluationContext): Capabi
     }
 
     case 'shell': {
-      if (ctx.nonOwner || ctx.isReadOnlyHeartbeat) {
-        return blocked('blocked_by_origin', 'Shell execution is unavailable in non-owner or read-only heartbeat runs.');
+      if (ctx.nonOwner || ctx.isGroupChannel || ctx.isReadOnlyHeartbeat) {
+        return blocked(
+          'blocked_by_origin',
+          'Shell execution is unavailable in non-owner, external IM group, or read-only heartbeat runs.',
+        );
       }
       if (ctx.planMode) {
         return blocked('blocked_by_plan_mode', 'Shell execution is paused while Plan Mode is active.');
@@ -316,7 +324,8 @@ function evalOne(spec: CapabilitySpec, ctx: CapabilityEvaluationContext): Capabi
     }
 
     case 'browser': {
-      if (!ctx.allowHostMcpAndCua) {
+      const browserAllowed = ctx.allowBrowser ?? ctx.allowHostMcpAndCua;
+      if (!browserAllowed) {
         return blocked('blocked_by_origin', 'Built-in Browser is restricted for non-owner principals.');
       }
       if (!ctx.browserEnabled) {
@@ -361,7 +370,7 @@ function evalOne(spec: CapabilitySpec, ctx: CapabilityEvaluationContext): Capabi
         ctx.trigger === 'object_call' ||
         ctx.trigger === 'schedule' ||
         ctx.trigger === 'schedule_trial';
-      if (ctx.isReadOnlyHeartbeat || !allowedCollabTrigger) {
+      if (ctx.isReadOnlyHeartbeat || ctx.isGroupChannel || !allowedCollabTrigger) {
         return blocked(
           'blocked_by_origin',
           'Cross-BOT orchestration is only available in interactive BOT turns, object calls, and schedules.',

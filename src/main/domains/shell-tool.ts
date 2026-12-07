@@ -14,7 +14,7 @@ import { resolveSandboxTempDir, wrapWithProcessSandbox, type SandboxedSpawnPlan 
 import { assessShellCommand, type ShellRiskAssessment } from '../policy/shell-guard';
 import { within } from './skills';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
-import { isExternalGroupChannel, isNonOwnerRun, isTrustedOwnerBypass } from './trusted-policy';
+import { isExternalGroupChannel, isNativeGroupChatRun, isNonOwnerRun, isTrustedOwnerBypass } from './trusted-policy';
 import type { Vault } from './vault';
 import { redactVaultSecrets, type RedactableVaultSecret } from './vault-redactor';
 import { resolveExecutorWorkspace } from './workspace-tools';
@@ -183,9 +183,10 @@ export async function executeRunShell(
   vault?: Vault,
   options?: { computerUseEnabled?: boolean },
 ): Promise<Data> {
-  // SEC-03: Non-owner principals (remote members or non-owner IM DMs) may never execute host shell commands.
+  // SEC-03: Non-owner principals and external IM group chats may never execute host shell commands.
   const nonOwner = isNonOwnerRun(execution.run, principalPolicy);
-  if (nonOwner) {
+  const isGroupChannel = isExternalGroupChannel(execution.run);
+  if (nonOwner || isGroupChannel) {
     throw new HostError('TOOL_NOT_AVAILABLE', { toolName: RUN_SHELL_SPEC.name });
   }
 
@@ -231,8 +232,12 @@ export async function executeRunShell(
   }
   const { realWorkspace, realCwd, displayCwd } = await resolveShellCwd(ws.workspacePath, parsed.cwd, execution.signal);
   const assessment = assessShellCommand(parsed.command, realWorkspace);
-  const isGroupChannel = isExternalGroupChannel(execution.run);
-  const trustedOwnerBypass = isTrustedOwnerBypass(ws.policy, { isGroupChannel, nonOwnerRun: nonOwner });
+  const isNativeGroupChat = isNativeGroupChatRun(execution.run);
+  const trustedOwnerBypass = isTrustedOwnerBypass(ws.policy, {
+    isGroupChannel,
+    nonOwnerRun: nonOwner,
+    isNativeGroupChat,
+  });
   const allowNetwork = trustedOwnerBypass ? true : parsed.allowNetwork === true;
   const timeoutMs = parsed.timeoutMs ?? DEFAULT_SHELL_TIMEOUT_MS;
 
@@ -296,7 +301,7 @@ export async function executeRunShell(
         allowNetwork ||
         requestedVaultEnv.length > 0 ||
         !plan.sandboxed ||
-        (assessment.risk === 'safe_readonly' ? ws.policy === 'ask' : ws.policy !== 'trusted');
+        (assessment.risk === 'safe_readonly' ? ws.policy === 'ask' : true);
 
   if (mustApprove) {
     await approveShell({

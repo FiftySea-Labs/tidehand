@@ -129,10 +129,12 @@ export async function executeWorkspaceWrite(
   const resolvedCandidate = resolvedTail ? resolve(realProbe, resolvedTail) : realProbe;
   const isInsideWorkspace = within(realWorkspace, candidate) && within(realWorkspace, realProbe);
 
+  const isGroupChannel = isExternalGroupChannel(execution.run);
   if (!isInsideWorkspace) {
     // Only the local owner specifying an explicit absolute path may request approval to edit a file
-    // outside the bound workspace. Relative traversal, non-owner runs, and ephemeral Flow outputs stay hard-blocked.
-    if (!isAbsolute(parsed.path) || nonOwner || ws.isEphemeralOutput) {
+    // outside the bound workspace. Relative traversal, non-owner runs, external IM group channels,
+    // and ephemeral Flow outputs stay hard-blocked.
+    if (!isAbsolute(parsed.path) || nonOwner || isGroupChannel || ws.isEphemeralOutput) {
       throw new HostError('RESOURCE_OUT_OF_SCOPE');
     }
     if (await isProtectedExternalPath(resolvedCandidate, dataRoot, realWorkspace, [], execution.signal)) {
@@ -149,7 +151,6 @@ export async function executeWorkspaceWrite(
     throw new HostError('SENSITIVE_PATH_BLOCKED');
   }
 
-  const isGroupChannel = isExternalGroupChannel(execution.run);
   const isSkillConfigWrite =
     isInsideWorkspace &&
     (isWorkspaceSkillConfigPath(displayPath) || isWorkspaceSkillConfigPath(resolvedRelPath)) &&

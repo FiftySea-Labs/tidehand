@@ -22,7 +22,7 @@ import {
   type Runs,
   type Store,
 } from '../../shared/host';
-import { getBotGrantMode, isBotWritable, type PrincipalAclPolicy } from '../remote/acl';
+import { getBotGrantMode, isBotWritable, OWNER_PRINCIPAL_ID, type PrincipalAclPolicy } from '../remote/acl';
 import { shouldRequireToolApproval } from '../tools/approval-middleware';
 import type { Bots } from './bots';
 import { digest, id, optionalText, terminal, text } from './common';
@@ -33,9 +33,12 @@ import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './t
 import {
   extractPreservedParentOrigin,
   isExternalGroupChannel,
+  isNonOwnerChannelOrigin,
   isNonOwnerRun,
   isUnattendedFailClosedRun,
+  resolveDelegationScope,
   resolveNonOwnerAclPolicy,
+  type DelegationScope,
 } from './trusted-policy';
 
 const ASYNC_TASKS_TABLE = 'async_bot_tasks';
@@ -45,6 +48,8 @@ export type AsyncBotTaskRecord = Item & {
   parentBotId: string;
   parentSessionId?: string;
   parentRunId: string;
+  ownerPrincipalId?: string;
+  callerScopeKey?: string;
   targetBotId: string;
   targetBotName: string;
   childRunId: string;
@@ -63,6 +68,49 @@ export type AsyncBotTaskRecord = Item & {
   parentOrigin?: Data;
   isSideTask?: boolean;
 };
+
+function deriveLegacyTaskScopeKey(task: AsyncBotTaskRecord, runs: Runs): string {
+  const parentRun = runs.get(task.parentRunId);
+  if (parentRun) return resolveDelegationScope(parentRun).scopeKey;
+  const origin = task.parentOrigin;
+  if (origin?.kind === 'channel') {
+    const isGroup = origin.chatType === 'group';
+    const isOwner = origin.isOwner === true;
+    if (isGroup || !isOwner) {
+      const chDigest = digest([
+        origin.channelId ?? '',
+        origin.chatType ?? '',
+        origin.chatId ?? '',
+        isOwner ? 'owner' : (origin.senderId ?? ''),
+      ]).slice(0, 16);
+      return `ch:${chDigest}`;
+    }
+  }
+  const fromOrigin = origin?.principalId;
+  if (typeof fromOrigin === 'string' && fromOrigin.trim() && fromOrigin.trim() !== OWNER_PRINCIPAL_ID) {
+    return `p:${fromOrigin.trim()}`;
+  }
+  // Fail-closed for legacy rows without scope provenance: treat as host owner-owned.
+  return 'owner';
+}
+
+function canCallerAccessAsyncTask(
+  task: AsyncBotTaskRecord,
+  callerBotId: string,
+  callerSessionId: string | undefined,
+  callerScope: DelegationScope,
+  isGroupChannel: boolean,
+  runs: Runs,
+): boolean {
+  if (task.parentBotId !== callerBotId) return false;
+  const taskScopeKey = task.callerScopeKey ?? deriveLegacyTaskScopeKey(task, runs);
+  if (callerScope.isIsolatedFromOwner || isGroupChannel) {
+    if (taskScopeKey !== callerScope.scopeKey) return false;
+    if (callerSessionId && task.parentSessionId !== callerSessionId) return false;
+    return true;
+  }
+  return taskScopeKey === 'owner';
+}
 
 const MAX_DELEGATION_WAKEUP_DEPTH = 2;
 export const MAX_ACTIVE_SIDE_THREADS = 4;
@@ -257,6 +305,12 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
     throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
   }
   const callerBotId = run.request.executor.id;
+  const callerSessionId =
+    typeof run.request.target.sessionId === 'string' && run.request.target.sessionId.trim()
+      ? run.request.target.sessionId.trim()
+      : undefined;
+  const callerScope = resolveDelegationScope(run);
+  const isGroupChannel = isExternalGroupChannel(run);
 
   // -------------------------------------------------------------------------
   // get_bot_task (L0 read-only)
@@ -266,7 +320,7 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
     intent();
     if (parsed.taskId) {
       const task = store.get<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE, parsed.taskId);
-      if (!task || task.parentBotId !== callerBotId) {
+      if (!task || !canCallerAccessAsyncTask(task, callerBotId, callerSessionId, callerScope, isGroupChannel, runs)) {
         throw new HostError('RUN_NOT_FOUND', { taskId: parsed.taskId });
       }
       const liveRun = runs.get(task.childRunId);
@@ -291,7 +345,7 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
     const limit = parsed.limit ?? 10;
     const rows = store
       .list<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE)
-      .filter((row) => row.parentBotId === callerBotId)
+      .filter((row) => canCallerAccessAsyncTask(row, callerBotId, callerSessionId, callerScope, isGroupChannel, runs))
       .sort((a, b) => b.createdAt - a.createdAt)
       .slice(0, limit)
       .map((task) => {
@@ -323,7 +377,6 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
         reason: 'Side threads cannot spawn nested side threads.',
       });
     }
-    const isGroupChannel = isExternalGroupChannel(run);
     const isNativeGroupChat = run.request.origin?.isGroupChat === true || Boolean(run.request.target.groupChatId);
     if (isNonOwnerRun(run, principalPolicy) || isGroupChannel || isNativeGroupChat) {
       throw new HostError('TOOL_NOT_AVAILABLE', {
@@ -394,6 +447,8 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
         parentBotId: callerBotId,
         ...(parentSessionId ? { parentSessionId } : {}),
         parentRunId: run.id,
+        ownerPrincipalId: callerScope.principalId,
+        callerScopeKey: callerScope.scopeKey,
         targetBotId: selfBot.id,
         targetBotName: `${selfBot.name} (Side Thread)`,
         childRunId: childRun.id,
@@ -421,6 +476,9 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
   // start_bot_task (asynchronous background BOT run)
   // -------------------------------------------------------------------------
   if (name === START_BOT_TASK_SPEC.name) {
+    if (isGroupChannel || isNonOwnerChannelOrigin(run.request.origin)) {
+      throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
+    }
     const parsed = parseToolArguments(name, startBotTaskSchema, input, START_BOT_TASK_SPEC.inputSchema);
     if (parsed.botId === callerBotId) {
       throw new HostError('OBJECT_CALL_CYCLE', { botId: parsed.botId });
@@ -433,7 +491,14 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
     const childRef: ObjectRef = { kind: 'bot', id: targetBot.id };
     calls.lineage(execution, childRef);
 
-    if (shouldRequireToolApproval({ approvalTier: START_BOT_TASK_SPEC.approvalTier, trustedAutoApprove })) {
+    if (
+      shouldRequireToolApproval({
+        approvalTier: START_BOT_TASK_SPEC.approvalTier,
+        trustedAutoApprove,
+        nonOwnerRun,
+        isGroupChannel,
+      })
+    ) {
       await approve(
         name,
         { botId: targetBot.id, botName: targetBot.name, requestPreview: parsed.request.slice(0, 360) },
@@ -454,10 +519,7 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
         ? callerBotRecord.name.trim()
         : callerBotId;
     const parentOrigin = run.request.origin ?? {};
-    const parentSessionId =
-      typeof run.request.target.sessionId === 'string' && run.request.target.sessionId.trim()
-        ? run.request.target.sessionId.trim()
-        : undefined;
+    const parentSessionId = callerSessionId;
     const preservedParentOrigin: Data = {
       ...extractPreservedParentOrigin(parentOrigin),
       ...(isUnattendedFailClosedRun(run) ? { unattended: true } : {}),
@@ -469,11 +531,23 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
       caller: run.request.executor,
       ...(parentSessionId ? { parentSessionId } : {}),
     };
+    const callPurposeRef = callerScope.isIsolatedFromOwner ? `${callerBotId}:${callerScope.scopeKey}` : callerBotId;
+    const callOwnership = callerScope.isIsolatedFromOwner
+      ? { ownerPrincipalId: callerScope.principalId, visibility: 'private' as const }
+      : undefined;
     const childRun = runs.start({
       requestId: `async-task:${digest(key)}`,
       trigger: 'object_call',
       executor: childRef,
-      target: { sessionId: bots().ensureSession(targetBot.id, 'call', callerBotId, `Delegation · ${callerBotName}`) },
+      target: {
+        sessionId: bots().ensureSession(
+          targetBot.id,
+          'call',
+          callPurposeRef,
+          `Delegation · ${callerBotName}`,
+          callOwnership,
+        ),
+      },
       input: { text: parsed.request },
       parentRunId: run.id,
       detachFromParent: true,
@@ -495,6 +569,8 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
         parentBotId: callerBotId,
         ...(parentSessionId ? { parentSessionId } : {}),
         parentRunId: run.id,
+        ownerPrincipalId: callerScope.principalId,
+        callerScopeKey: callerScope.scopeKey,
         targetBotId: targetBot.id,
         targetBotName: targetBot.name,
         childRunId: childRun.id,
@@ -524,7 +600,7 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
   if (name === CANCEL_BOT_TASK_SPEC.name) {
     const parsed = parseToolArguments(name, cancelBotTaskSchema, input, CANCEL_BOT_TASK_SPEC.inputSchema);
     const task = store.get<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE, parsed.taskId);
-    if (!task || task.parentBotId !== callerBotId) {
+    if (!task || !canCallerAccessAsyncTask(task, callerBotId, callerSessionId, callerScope, isGroupChannel, runs)) {
       throw new HostError('RUN_NOT_FOUND', { taskId: parsed.taskId });
     }
     const liveRun = runs.get(task.childRunId);
@@ -532,7 +608,14 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
       intent();
       return { cancelled: false, alreadyTerminal: true, taskId: task.id, status: liveRun.status };
     }
-    if (shouldRequireToolApproval({ approvalTier: CANCEL_BOT_TASK_SPEC.approvalTier, trustedAutoApprove })) {
+    if (
+      shouldRequireToolApproval({
+        approvalTier: CANCEL_BOT_TASK_SPEC.approvalTier,
+        trustedAutoApprove,
+        nonOwnerRun,
+        isGroupChannel,
+      })
+    ) {
       await approve(
         name,
         { taskId: task.id, botName: task.targetBotName, childRunId: task.childRunId },
@@ -774,6 +857,7 @@ export function createBotTasksDomain(store: Store, runs: Runs, bots: Bots) {
                 ...(task.parentOrigin ?? {}),
                 delegationWakeup: true,
                 delegationWakeupDepth: (task.wakeupDepth ?? 0) + 1,
+                parentTaskCreatedAt: task.createdAt,
                 taskId: task.id,
                 childRunId: task.childRunId,
                 targetBotId: task.targetBotId,

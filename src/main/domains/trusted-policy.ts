@@ -3,7 +3,9 @@ import {
   extractPreservedParentOrigin,
   isExternalGroupChannel,
   isInteractiveBotMessage,
+  isNativeGroupChatRun,
   isNonOwnerChannelDm,
+  isNonOwnerChannelOrigin,
   isNonOwnerRun,
   isTrustedOwnerBypass,
   isUnattendedFailClosedRun,
@@ -12,13 +14,16 @@ import {
   TRUSTED_SAFETY_FLOOR_CATEGORIES,
   type TrustedSafetyFloorCategory,
 } from '../policy/trusted-policy';
-import { isOwnerPolicy, type PrincipalAclPolicy } from '../remote/acl';
+import { isOwnerPolicy, OWNER_PRINCIPAL_ID, resolveRunPrincipalId, type PrincipalAclPolicy } from '../remote/acl';
+import { digest } from './common';
 
 export {
   extractPreservedParentOrigin,
   isExternalGroupChannel,
   isInteractiveBotMessage,
+  isNativeGroupChatRun,
   isNonOwnerChannelDm,
+  isNonOwnerChannelOrigin,
   isNonOwnerRun,
   isTrustedOwnerBypass,
   isUnattendedFailClosedRun,
@@ -27,6 +32,38 @@ export {
   TRUSTED_SAFETY_FLOOR_CATEGORIES,
   type TrustedSafetyFloorCategory,
 };
+
+export interface DelegationScope {
+  principalId: string;
+  scopeKey: string;
+  isIsolatedFromOwner: boolean;
+}
+
+/**
+ * Resolves the caller isolation scope for cross-BOT delegation sessions and
+ * asynchronous task ownership so non-owner principals and external IM chats
+ * never read, cancel, or reuse owner delegation state.
+ */
+export function resolveDelegationScope(run: Run): DelegationScope {
+  const principalId = resolveRunPrincipalId(run);
+  if (run.request.origin?.kind === 'channel') {
+    const isGroup = run.request.origin.chatType === 'group';
+    const isOwner = run.request.origin.isOwner === true;
+    if (isGroup || !isOwner) {
+      const chDigest = digest([
+        run.request.origin.channelId ?? '',
+        run.request.origin.chatType ?? '',
+        run.request.origin.chatId ?? '',
+        isOwner ? 'owner' : (run.request.origin.senderId ?? ''),
+      ]).slice(0, 16);
+      return { principalId, scopeKey: `ch:${chDigest}`, isIsolatedFromOwner: true };
+    }
+  }
+  if (principalId !== OWNER_PRINCIPAL_ID) {
+    return { principalId, scopeKey: `p:${principalId}`, isIsolatedFromOwner: true };
+  }
+  return { principalId: OWNER_PRINCIPAL_ID, scopeKey: 'owner', isIsolatedFromOwner: false };
+}
 
 /**
  * Returns true only for interactive 1:1 host-owner BOT conversations that may
@@ -37,7 +74,7 @@ export function isInteractiveOwnerTurn(run: Run, principalPolicy?: PrincipalAclP
   if (!isInteractiveBotMessage(run)) return false;
   if (isNonOwnerRun(run, principalPolicy)) return false;
   if (isExternalGroupChannel(run)) return false;
-  if (run.request.origin?.isGroupChat === true || run.request.target.groupChatId) return false;
+  if (isNativeGroupChatRun(run)) return false;
   return true;
 }
 

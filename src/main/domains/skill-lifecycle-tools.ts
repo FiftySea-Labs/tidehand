@@ -72,6 +72,7 @@ import {
   parseToolArguments,
   type BuiltinToolSpec,
 } from './tool-registry';
+import { isExternalGroupChannel } from './trusted-policy';
 import { isSensitiveWorkspacePath } from './turn-changes';
 import {
   getRunReadFilePaths,
@@ -357,8 +358,8 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
   // read_skill (L0 read-only; owner-only progressive disclosure for BOTs and Flows)
   // -------------------------------------------------------------------------
   if (name === READ_SKILL_SPEC.name) {
-    // SEC-03: Non-owner principals (remote members or non-owner IM DMs) may never read host local skills.
-    if (nonOwnerRun) {
+    // SEC-03: Non-owner principals and external IM group chats may never read host local skills.
+    if (nonOwnerRun || isExternalGroupChannel(run)) {
       throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
     }
     const parsed = parseToolArguments(name, readSkillSchema, input, READ_SKILL_SPEC.inputSchema);
@@ -457,8 +458,8 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
   // read_skill_file (L0 read-only; bounded companion file reader inside skill.root)
   // -------------------------------------------------------------------------
   if (name === READ_SKILL_FILE_SPEC.name) {
-    // SEC-03: Non-owner principals may never read host or workspace skill companion files.
-    if (nonOwnerRun) {
+    // SEC-03: Non-owner principals and external IM group chats may never read host or workspace skill companion files.
+    if (nonOwnerRun || isExternalGroupChannel(run)) {
       throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
     }
     const parsed = parseToolArguments(name, readSkillFileSchema, input, READ_SKILL_FILE_SPEC.inputSchema);

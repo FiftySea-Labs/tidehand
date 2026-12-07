@@ -15,7 +15,8 @@ import {
   getFlowGrantMode,
   isBotReadable,
   isBotWritable,
-  resolveRunPrincipalId,
+  isExternalChannelGuestPolicy,
+  resolveEffectiveRunPolicy,
   type PrincipalAclPolicy,
   type RemoteAclStore,
 } from '../remote/acl';
@@ -28,6 +29,7 @@ import {
   extractPreservedParentOrigin,
   isNonOwnerRun,
   isUnattendedFailClosedRun,
+  resolveDelegationScope,
   resolveNonOwnerAclPolicy,
 } from './trusted-policy';
 
@@ -397,7 +399,9 @@ export function buildVisibleWorkspaceRoster(
 } {
   const { selfBotId, principalPolicy, nonOwnerRun } = options;
   const memberAcl = resolveNonOwnerAclPolicy(principalPolicy);
+  const isExternalGuest = isExternalChannelGuestPolicy(memberAcl);
   const isRestricted = Boolean(nonOwnerRun || memberAcl);
+  const isSelfOnlyIsolation = Boolean(isExternalGuest || (nonOwnerRun && !memberAcl));
   const rawGroups = store
     .list<BotGroup>(BOT_GROUPS_TABLE)
     .sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || a.createdAt - b.createdAt || a.id.localeCompare(b.id));
@@ -408,8 +412,8 @@ export function buildVisibleWorkspaceRoster(
     .filter((bot) => !bot.archived && !bot.deleted)
     .filter((bot) => {
       if (!isRestricted) return true;
-      if (memberAcl) return isBotReadable(getBotGrantMode(memberAcl, bot.id));
-      // External IM non-owner guests have no remote ACL grants: only expose the current BOT.
+      if (memberAcl && !isExternalGuest) return isBotReadable(getBotGrantMode(memberAcl, bot.id));
+      // External IM non-owner guests and external IM groups only expose the current BOT.
       return Boolean(selfBotId && bot.id === selfBotId);
     })
     .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
@@ -423,14 +427,17 @@ export function buildVisibleWorkspaceRoster(
     }
   }
 
-  // M18 zero-existence-leakage: non-owners only see groups that contain >= 1 readable BOT.
-  const groups: WorkspaceRosterGroupView[] = rawGroups
-    .filter((group) => !isRestricted || (memberIdsByGroup.get(group.id)?.length ?? 0) > 0)
-    .map((group) => ({
-      id: group.id,
-      name: group.name,
-      memberBotIds: memberIdsByGroup.get(group.id) ?? [],
-    }));
+  // M18 zero-existence-leakage: non-owners only see groups that contain >= 1 readable BOT;
+  // external IM guests and external IM groups hide host workspace group topology entirely.
+  const groups: WorkspaceRosterGroupView[] = isSelfOnlyIsolation
+    ? []
+    : rawGroups
+        .filter((group) => !isRestricted || (memberIdsByGroup.get(group.id)?.length ?? 0) > 0)
+        .map((group) => ({
+          id: group.id,
+          name: group.name,
+          memberBotIds: memberIdsByGroup.get(group.id) ?? [],
+        }));
   const visibleGroupIds = new Set(groups.map((g) => g.id));
 
   let selfGroup: { id: string; name: string } | undefined;
@@ -459,8 +466,9 @@ export function formatWorkspaceRosterPrompt(
   selfBotId: string,
   principalPolicy?: PrincipalAclPolicy,
   maxBots = 25,
+  nonOwnerRun = false,
 ): { text?: string; fingerprint: string } {
-  const roster = buildVisibleWorkspaceRoster(store, { selfBotId, principalPolicy });
+  const roster = buildVisibleWorkspaceRoster(store, { selfBotId, principalPolicy, nonOwnerRun });
   const peerCount = roster.bots.filter((b) => b.id !== selfBotId).length;
   if (peerCount === 0 && roster.groups.length === 0) {
     return { fingerprint: 'solo' };
@@ -641,8 +649,7 @@ export function executeGetFlow(
 
 export function createCalls(store: Store, runs: Runs, bots: Bots, flows: Flows, aclStore?: RemoteAclStore) {
   function resolvePolicy(execution: Execution): PrincipalAclPolicy | undefined {
-    if (!aclStore) return undefined;
-    return aclStore.resolvePolicy(resolveRunPrincipalId(execution.run));
+    return resolveEffectiveRunPolicy(aclStore, execution.run);
   }
 
   function target(execution: Execution, name: string, input: Data): ObjectRef | undefined {
@@ -812,6 +819,13 @@ export function createCalls(store: Store, runs: Runs, bots: Bots, flows: Flows, 
       const callerName =
         typeof callerRecord?.name === 'string' && callerRecord.name.trim() ? callerRecord.name.trim() : callerRef.id;
       const callSessionTitle = callerRef.kind === 'bot' ? `Delegation · ${callerName}` : `Flow · ${callerName}`;
+      const delegationScope = resolveDelegationScope(execution.run);
+      const callPurposeRef = delegationScope.isIsolatedFromOwner
+        ? `${callerRef.id}:${delegationScope.scopeKey}`
+        : callerRef.id;
+      const callOwnership = delegationScope.isIsolatedFromOwner
+        ? { ownerPrincipalId: delegationScope.principalId, visibility: 'private' as const }
+        : undefined;
       const run = runs.start({
         requestId: 'call:' + digest(key),
         trigger: 'object_call',
@@ -819,7 +833,7 @@ export function createCalls(store: Store, runs: Runs, bots: Bots, flows: Flows, 
         target:
           child.kind === 'flow'
             ? { flowId: child.id }
-            : { sessionId: bots.ensureSession(child.id, 'call', callerRef.id, callSessionTitle) },
+            : { sessionId: bots.ensureSession(child.id, 'call', callPurposeRef, callSessionTitle, callOwnership) },
         input: child.kind === 'flow' ? object(input.input, 'input') : { text: text(input.request, 'request') },
         parentRunId: execution.run.id,
         origin: propagatedOrigin,
