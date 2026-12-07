@@ -36,6 +36,16 @@ export const BLOCKED_CUSTOM_ENV_KEYS: ReadonlySet<string> = new Set([
   'CLAUDE_CONFIG_DIR',
   'OPENCODE_CONFIG',
   'PI_CODING_AGENT_DIR',
+  'ANTHROPIC_BASE_URL',
+  'ANTHROPIC_API_KEY',
+  'OPENAI_BASE_URL',
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'ALL_PROXY',
+  'SSL_CERT_FILE',
+  'TIDEHAND_CODEX_BRIDGE_URL',
+  'TIDEHAND_CODEX_BRIDGE_TOKEN',
+  'TIDEHAND_CLAUDE_BRIDGE_URL',
 ]);
 
 export type CustomEnvPatchEntry = {
@@ -52,7 +62,7 @@ export function isValidCustomEnvKey(raw: string): boolean {
   const key = raw.trim();
   if (!CUSTOM_ENV_KEY_RE.test(key)) return false;
   if (BLOCKED_CUSTOM_ENV_KEYS.has(key)) return false;
-  if (key.startsWith('DYLD_') || key.startsWith('LD_')) return false;
+  if (key.startsWith('DYLD_') || key.startsWith('LD_') || key.startsWith('TIDEHAND_')) return false;
   return true;
 }
 

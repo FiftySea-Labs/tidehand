@@ -569,18 +569,30 @@ function ConnectionEditor(props: { connection: ModelConnection; focusCredential?
             label={t('desktop.settingsModels.apiFormat')}
             value={protocol()}
             items={modelProtocols.map((value) => ({ value, label: MODEL_PROTOCOL_LABELS[value] }))}
-            onChange={(value) => setProtocol(value as ModelProtocol)}
+            onChange={(value) => {
+              const nextProto = value as ModelProtocol;
+              setProtocol(nextProto);
+              if (nextProto === 'bedrock-converse-stream' || nextProto === 'google-vertex') {
+                setExecutionHarness('pi');
+              } else if (nextProto === 'google-generative-ai' && executionHarness() === 'codex') {
+                setExecutionHarness('pi');
+              }
+            }}
           />
-          <SelectField
-            label={t('desktop.settingsModels.executionHarness')}
-            value={executionHarness()}
-            items={[
-              { value: 'pi', label: t('desktop.settingsModels.executionHarnessPi') },
-              { value: 'claude', label: t('desktop.settingsModels.executionHarnessClaude') },
-              { value: 'codex', label: t('desktop.settingsModels.executionHarnessCodex') },
-            ]}
-            onChange={(value) => setExecutionHarness(value as 'pi' | 'claude' | 'codex')}
-          />
+          <Show when={protocol() !== 'bedrock-converse-stream' && protocol() !== 'google-vertex'}>
+            <SelectField
+              label={t('desktop.settingsModels.executionHarness')}
+              value={executionHarness()}
+              items={[
+                { value: 'pi', label: t('desktop.settingsModels.executionHarnessPi') },
+                { value: 'claude', label: t('desktop.settingsModels.executionHarnessClaude') },
+                ...(protocol() !== 'google-generative-ai'
+                  ? [{ value: 'codex', label: t('desktop.settingsModels.executionHarnessCodex') }]
+                  : []),
+              ]}
+              onChange={(value) => setExecutionHarness(value as 'pi' | 'claude' | 'codex')}
+            />
+          </Show>
         </Show>
         <Show
           when={

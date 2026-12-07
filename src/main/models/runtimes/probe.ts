@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { constants, createReadStream } from 'node:fs';
 import { access, lstat, mkdir, open, readFile, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { HostError } from '../../../shared/host';
 import { compareSemver, parseSemverString, type ManagedRuntime } from '../../../shared/model-runtimes';
@@ -283,8 +283,15 @@ export async function loginPaths() {
 }
 
 function inside(parent: string, child: string) {
-  const path = relative(parent, child);
-  return !isAbsolute(path) && path !== '..' && !path.startsWith('../');
+  const rel = relative(parent, child);
+  return (
+    Boolean(rel) &&
+    !isAbsolute(rel) &&
+    rel !== '..' &&
+    !rel.startsWith(`..${sep}`) &&
+    !rel.startsWith('../') &&
+    !rel.startsWith('..\\')
+  );
 }
 
 export async function localCandidates(

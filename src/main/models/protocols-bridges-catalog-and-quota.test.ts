@@ -4,12 +4,24 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import type { Data } from '../../shared/host';
+import { HostError, type Data } from '../../shared/host';
 import { modelProtocols, providerPreset, providerPresets } from '../../shared/provider-presets';
 import { supportsQuotaByDescriptor } from '../../shared/runtime-descriptors';
-import { startAnthropicCompatBridge } from './bridges/anthropic-compat-bridge';
-import { startCodexCompatBridge } from './bridges/codex-compat-bridge';
+import {
+  anthropicToGeminiPayload,
+  anthropicToResponsesPayload,
+  startAnthropicCompatBridge,
+} from './bridges/anthropic-compat-bridge';
+import {
+  responsesToAnthropicPayload,
+  responsesToOpenAiChatPayload,
+  startCodexCompatBridge,
+} from './bridges/codex-compat-bridge';
 import { runWithExecutionHarnessBridge } from './bridges/harness-router';
+import { ensureFileCredentialsConfig } from './codex-profile';
+import { parseEnvVarPatch } from './env-vars';
+import { endpoint } from './network';
+import { createOAuthService } from './oauth';
 import { createPi } from './pi';
 import { piProxy } from './pi-proxy';
 import { ChildProcesses } from './process';
@@ -406,14 +418,23 @@ test('Phase 4.2: cross-harness Anthropic & Codex compatibility bridges translate
       await codexBridge.close();
     }
 
-    // 3. runWithExecutionHarnessBridge routes pi+executionHarness=claude without exposing real apiKey
-    let receivedByClaude: { bridgeUrl?: string; apiKey?: string } = {};
+    // 3. runWithExecutionHarnessBridge routes pi+executionHarness=claude via internal loopbackBridge without exposing real apiKey or user envVars
+    let receivedByClaude: {
+      bridgeUrl?: string;
+      bridgeToken?: string;
+      apiKey?: string;
+      envVars?: Record<string, string>;
+      executable?: string;
+    } = {};
     const stubRuntime: Runtime = {
       tools: true,
       async run(input) {
         receivedByClaude = {
-          bridgeUrl: input.credentials.envVars?.ANTHROPIC_BASE_URL,
+          bridgeUrl: input.loopbackBridge?.baseUrl,
+          bridgeToken: input.loopbackBridge?.token,
           apiKey: input.credentials.apiKey,
+          envVars: input.credentials.envVars,
+          executable: input.connection.executable,
         };
         return { text: 'routed-via-claude' };
       },
@@ -427,8 +448,13 @@ test('Phase 4.2: cross-harness Anthropic & Codex compatibility bridges translate
       'acp-plugin': stubRuntime,
     } satisfies Record<Kind, Runtime>;
     const routed = await runWithExecutionHarnessBridge(runtimes, {
-      connection: makeConn({ baseUrl: upstreamBase, protocol: 'openai-chat', executionHarness: 'claude' }),
-      credentials: { apiKey: 'super-secret-real-key' },
+      connection: makeConn({
+        baseUrl: upstreamBase,
+        protocol: 'openai-chat',
+        executionHarness: 'claude',
+        executable: '/custom/pi-bin',
+      }),
+      credentials: { apiKey: 'super-secret-real-key', envVars: { CUSTOM_FLAG: '1' } },
       modelId: 'deepseek-chat',
       messages: [{ role: 'user', content: 'hi' }],
       tools: [],
@@ -442,7 +468,10 @@ test('Phase 4.2: cross-harness Anthropic & Codex compatibility bridges translate
     });
     assert.equal(routed.text, 'routed-via-claude');
     assert.ok(receivedByClaude.bridgeUrl?.startsWith('http://127.0.0.1:'));
+    assert.ok(receivedByClaude.bridgeToken && receivedByClaude.bridgeToken.length >= 32);
     assert.notEqual(receivedByClaude.apiKey, 'super-secret-real-key');
+    assert.equal(receivedByClaude.envVars, undefined);
+    assert.equal(receivedByClaude.executable, undefined);
   } finally {
     upstream.close();
   }
@@ -586,4 +615,200 @@ test('Phase 4.3: expanded CN/Global presets and full quota refreshers parse resp
   );
   assert.equal(capturedZhipuAuth, 'zhipu-raw-key');
   assert.equal(zhipuRes?.windows[0]?.remaining, 90);
+});
+
+test('CR remediation: env-var blocklist, TOML root credential store, bridge coalescing, OAuth & quota hardening, and traversal blocks', async () => {
+  // 1. env-vars.ts blocks TIDEHAND_* and sensitive proxy/routing vars
+  for (const blocked of [
+    'TIDEHAND_CODEX_BRIDGE_URL',
+    'TIDEHAND_CUSTOM_FLAG',
+    'ANTHROPIC_BASE_URL',
+    'OPENAI_BASE_URL',
+    'HTTP_PROXY',
+    'HTTPS_PROXY',
+    'SSL_CERT_FILE',
+  ]) {
+    assert.throws(() => parseEnvVarPatch([{ key: blocked, value: 'evil' }]), /INVALID_MODEL_ENV_VAR/);
+  }
+  assert.deepEqual(parseEnvVarPatch([{ key: 'AWS_REGION', value: 'us-east-1' }]), [
+    { key: 'AWS_REGION', value: 'us-east-1' },
+  ]);
+
+  // 2. codex-profile.ts prepends cli_auth_credentials_store at TOML root before any [section]
+  const tmpDir = mkdtempSync(join(tmpdir(), 'th-codex-toml-'));
+  try {
+    const configPath = join(tmpDir, 'config.toml');
+    writeFileSync(configPath, '[profiles.default]\nmodel = "gpt-5"\n', 'utf8');
+    await ensureFileCredentialsConfig(configPath);
+    const updated = readFileSync(configPath, 'utf8');
+    assert.ok(updated.startsWith('cli_auth_credentials_store = "file"\n'));
+    assert.ok(updated.indexOf('cli_auth_credentials_store') < updated.indexOf('[profiles.default]'));
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // 3. Bridge payload translators preserve Gemini tool names, Anthropic images, and coalesce parallel turns
+  const geminiPayload = anthropicToGeminiPayload({
+    messages: [
+      {
+        role: 'assistant',
+        content: [{ type: 'tool_use', id: 'tu_1', name: 'lookup_weather', input: { city: 'Tokyo' } }],
+      },
+      {
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: 'tu_1', content: 'Sunny 22C' }],
+      },
+    ],
+  });
+  const geminiContents = geminiPayload.contents as Array<{ parts: Array<Record<string, unknown>> }>;
+  assert.equal((geminiContents[1]?.parts[0]?.functionResponse as { name?: string })?.name, 'lookup_weather');
+
+  const respPayload = anthropicToResponsesPayload(
+    {
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'Inspect this' },
+            { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } },
+          ],
+        },
+      ],
+    },
+    'gpt-5',
+  );
+  const respInput = respPayload.input as Array<{ content: Array<Record<string, unknown>> }>;
+  assert.equal(respInput[0]?.content[1]?.type, 'input_image');
+
+  const coalescedAnthropic = responsesToAnthropicPayload(
+    {
+      input: [
+        { role: 'developer', content: 'System rule' },
+        { type: 'function_call', call_id: 'c1', name: 'a', arguments: '{}' },
+        { type: 'function_call', call_id: 'c2', name: 'b', arguments: '{}' },
+        { type: 'function_call_output', call_id: 'c1', output: 'r1' },
+        { type: 'function_call_output', call_id: 'c2', output: 'r2' },
+      ],
+    },
+    'claude-sonnet-5',
+  );
+  assert.equal(coalescedAnthropic.system, 'System rule');
+  const anthropicMsgs = coalescedAnthropic.messages as Array<{ role: string; content: unknown[] }>;
+  assert.equal(anthropicMsgs.length, 2);
+  assert.equal(anthropicMsgs[0]?.role, 'assistant');
+  assert.equal(anthropicMsgs[0]?.content.length, 2);
+  assert.equal(anthropicMsgs[1]?.role, 'user');
+  assert.equal(anthropicMsgs[1]?.content.length, 2);
+
+  const coalescedChat = responsesToOpenAiChatPayload(
+    {
+      input: [
+        { type: 'function_call', call_id: 'c1', name: 'a', arguments: '{}' },
+        { type: 'function_call', call_id: 'c2', name: 'b', arguments: '{}' },
+      ],
+    },
+    'deepseek-chat',
+    makeConn({ presetId: 'deepseek', baseUrl: 'https://api.deepseek.com/v1', protocol: 'openai-chat' }),
+    'https://api.deepseek.com/v1',
+    'openai-chat',
+  );
+  const chatMsgs = coalescedChat.messages as Array<{ role: string; tool_calls?: unknown[] }>;
+  assert.equal(chatMsgs.length, 1);
+  assert.equal(chatMsgs[0]?.tool_calls?.length, 2);
+
+  // 4. OAuth hardening: resolveRawAccessToken + reject untrusted device-code verification_uri
+  const secretMap = new Map<string, string>();
+  secretMap.set(
+    'sec-copilot',
+    JSON.stringify({ oauth: { access_token: 'gho_raw_token', presetId: 'github-copilot' } }),
+  );
+  const oauth = createOAuthService(
+    {
+      async get(id) {
+        return secretMap.get(id);
+      },
+      async set(id, val) {
+        secretMap.set(id, val);
+      },
+      async remove(id) {
+        secretMap.delete(id);
+      },
+    },
+    {
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            device_code: 'dc-1',
+            user_code: 'ABCD-1234',
+            verification_uri: 'https://evil.example.com/phish',
+            expires_in: 300,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+    },
+  );
+  try {
+    assert.equal(await oauth.resolveRawAccessToken('sec-copilot'), 'gho_raw_token');
+    const badDevice = await oauth.start('github-copilot');
+    assert.equal(badDevice.phase, 'failed');
+    assert.equal(badDevice.error, 'MODEL_AUTH_URL_INVALID');
+  } finally {
+    oauth.close();
+  }
+
+  // 5. GitHub Copilot quota sends `Authorization: token ...` with `redirect: 'manual'` and rejects untrusted hosts
+  let copilotAuth: string | undefined;
+  let copilotRedirect: RequestRedirect | undefined;
+  const copilotQuotaRes = await readExternalConnectionQuota(
+    makeConn({ presetId: 'github-copilot', baseUrl: 'https://api.individual.githubcopilot.com' }),
+    { apiKey: 'gho_raw_token' },
+    async (_url, init) => {
+      copilotAuth = (init?.headers as Record<string, string>)?.authorization;
+      copilotRedirect = init?.redirect;
+      return new Response(JSON.stringify({ quota_snapshots: { premium_interactions: { percent_remaining: 72 } } }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    },
+  );
+  assert.equal(copilotAuth, 'token gho_raw_token');
+  assert.equal(copilotRedirect, 'manual');
+  assert.equal(copilotQuotaRes?.windows[0]?.remaining, 72);
+
+  const spoofedCopilot = await readExternalConnectionQuota(
+    makeConn({ presetId: 'github-copilot-enterprise', baseUrl: 'https://evil.example.com' }),
+    { apiKey: 'gho_raw_token' },
+    async () => {
+      throw new Error('must not fetch untrusted host');
+    },
+  );
+  assert.equal(spoofedCopilot, null);
+
+  // 6. piProxy blocks Gemini modelId traversal & endpoint() blocks path traversal escaping base
+  await assert.rejects(
+    () =>
+      piProxy({
+        connection: makeConn({
+          baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+          protocol: 'google-generative-ai',
+        }),
+        credentials: { apiKey: 'k' },
+        modelId: '../../secret',
+        messages: [{ role: 'user', content: 'hi' }],
+        tools: [],
+        sessionMode: 'new_ephemeral',
+        signal: new AbortController().signal,
+        sent: () => {},
+        accepted: () => {},
+        delta: () => {},
+        callTool: async () => ({}),
+        ask: async () => ({}),
+      }),
+    (err: unknown) => err instanceof HostError && err.code === 'INVALID_MODEL_DESTINATION',
+  );
+
+  await assert.rejects(
+    () => endpoint('https://api.example.com/v1', 'models/../../admin' as `models/${string}`, { apiKey: 'k' }),
+    (err: unknown) => err instanceof HostError && err.code === 'INVALID_MODEL_DESTINATION',
+  );
 });

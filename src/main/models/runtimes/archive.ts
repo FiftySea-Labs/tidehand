@@ -48,15 +48,24 @@ async function unpackZipRuntime(file: string, destination: string, asset: Runtim
   const seen = new Set<string>();
   const state = { total: 0 };
   if (process.platform === 'win32') {
+    // Pass paths strictly via environment variables to avoid PowerShell string interpolation injection.
     const inspectCmd = [
       'Add-Type -AssemblyName System.IO.Compression.FileSystem;',
-      `$z=[System.IO.Compression.ZipFile]::OpenRead(${JSON.stringify(file)});`,
-      'try { foreach ($e in $z.Entries) { Write-Output ($e.Length.ToString() + "`t" + $e.FullName) } } finally { $z.Dispose() }',
+      '$z=[System.IO.Compression.ZipFile]::OpenRead($env:TH_ZIP_FILE);',
+      'try {',
+      '  foreach ($e in $z.Entries) {',
+      '    $unixMode = (($e.ExternalAttributes -shr 16) -band 0xF000);',
+      '    if ($unixMode -eq 0xA000) { throw "SYMLINK_NOT_ALLOWED" }',
+      '    if ($e.FullName -match "[\\r\\n]") { throw "INVALID_ENTRY_NAME" }',
+      '    Write-Output ($e.Length.ToString() + "`t" + $e.FullName)',
+      '  }',
+      '} finally { $z.Dispose() }',
     ].join(' ');
     const { stdout } = await execute('powershell', ['-NoProfile', '-NonInteractive', '-Command', inspectCmd], {
       signal,
       timeout: 30_000,
       maxBuffer: 8 * 1024 * 1024,
+      env: { ...process.env, TH_ZIP_FILE: file },
     });
     for (const line of stdout.split(/\r?\n/u)) {
       if (!line.trim()) continue;
@@ -76,9 +85,9 @@ async function unpackZipRuntime(file: string, destination: string, asset: Runtim
         '-NoProfile',
         '-NonInteractive',
         '-Command',
-        `Expand-Archive -LiteralPath ${JSON.stringify(file)} -DestinationPath ${JSON.stringify(destination)} -Force`,
+        'Expand-Archive -LiteralPath $env:TH_ZIP_FILE -DestinationPath $env:TH_ZIP_DEST -Force',
       ],
-      { signal, timeout: 60_000 },
+      { signal, timeout: 60_000, env: { ...process.env, TH_ZIP_FILE: file, TH_ZIP_DEST: destination } },
     );
     signal.throwIfAborted();
     return;
@@ -90,8 +99,23 @@ async function unpackZipRuntime(file: string, destination: string, asset: Runtim
     maxBuffer: 8 * 1024 * 1024,
   });
   for (const line of stdout.split(/\r?\n/u)) {
-    const match = line.match(/^[d\-l][rwxstST\-]{9}\s+\S+\s+\S+\s+(\d+)\s+\S+\s+\S+\s+\S+\s+\S+\s+(.+)$/u);
-    if (!match) continue;
+    const trimmed = line.trim();
+    if (
+      !trimmed ||
+      trimmed.startsWith('Archive:') ||
+      trimmed.startsWith('Zip file size:') ||
+      /^\d+\s+files?,/u.test(trimmed)
+    ) {
+      continue;
+    }
+    // Reject symlinks and any unexpected entry mode fail-closed.
+    if (trimmed.startsWith('l')) {
+      throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+    }
+    const match = trimmed.match(/^[d\-][rwxstST\-]{9}\s+\S+\s+\S+\s+(\d+)\s+\S+\s+\S+\s+\S+\s+\S+\s+(.+)$/u);
+    if (!match) {
+      throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+    }
     const size = Number(match[1]);
     const entryPath = match[2];
     if (!Number.isFinite(size) || !validateEntryPath(entryPath, size, asset, seen, state, signal)) {

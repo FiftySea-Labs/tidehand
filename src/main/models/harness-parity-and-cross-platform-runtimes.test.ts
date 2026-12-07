@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -465,6 +465,117 @@ test('4-platform managed runtimes, raw/zip archive unpacking, and macOS shebang 
     };
     await unpackRuntime(zipFile, zipDest, zipAsset, new AbortController().signal);
     assert.equal(readFileSync(join(zipDest, 'pi', 'pi.exe'), 'utf8'), 'fake-win-pi');
+
+    // 5. Zip unpack rejects symlink entries fail-closed
+    const symlinkSrc = join(dir, 'zip-symlink-src');
+    mkdirSync(join(symlinkSrc, 'pi'), { recursive: true });
+    symlinkSync('/etc/hosts', join(symlinkSrc, 'pi', 'escape'));
+    const badZipFile = join(dir, 'pi-symlink.zip');
+    execFileSync('zip', ['-q', '-r', '-y', badZipFile, 'pi'], { cwd: symlinkSrc });
+    const badZipDest = join(dir, 'zip-symlink-out');
+    mkdirSync(badZipDest, { recursive: true });
+    await assert.rejects(
+      () => unpackRuntime(badZipFile, badZipDest, zipAsset, new AbortController().signal),
+      /MODEL_RUNTIME_VERIFICATION_FAILED/,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('CR remediation: native Claude preserves can_use_tool input, enforces CLI isolation flags, and never downloads on hasLocalAccount', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'th-cr-claude-'));
+  const capturePath = join(dir, 'control-capture.json');
+  const fakeClaude = join(dir, 'fake-claude-control');
+  writeFileSync(
+    fakeClaude,
+    `#!/usr/bin/env node
+const fs = require('node:fs');
+const readline = require('node:readline');
+const argv = process.argv.slice(2);
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.type === 'user') {
+    process.stdout.write(JSON.stringify({
+      type: 'control_request',
+      request_id: 'req-1',
+      request: { subtype: 'can_use_tool', tool_name: 'Read', input: { file_path: ${JSON.stringify(join(dir, 'a.txt'))}, limit: 20 } },
+    }) + '\\n');
+  } else if (msg.type === 'control_response') {
+    fs.writeFileSync(${JSON.stringify(capturePath)}, JSON.stringify({ argv, response: msg }));
+    process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, session_id: 'cs-cr', result: 'ok' }) + '\\n');
+  }
+});
+`,
+  );
+  chmodSync(fakeClaude, 0o755);
+  try {
+    let downloadCalled = false;
+    const claude = createClaude(
+      new ChildProcesses(),
+      join(dir, 'profiles'),
+      join(dir, 'local-claude'),
+      async () => {
+        downloadCalled = true;
+        return fakeClaude;
+      },
+      async () => undefined,
+    );
+    await claude.hasLocalAccount?.();
+    assert.equal(downloadCalled, false, 'hasLocalAccount must never trigger managed binary download');
+
+    const conn: Connection = {
+      id: '55555555-5555-4555-8555-555555555555',
+      version: 1,
+      name: 'Claude CR',
+      kind: 'claude',
+      authMode: 'local',
+      executable: fakeClaude,
+      enabled: true,
+      identityEpoch: 1,
+      configStatus: 'passed',
+      catalogStatus: 'passed',
+      authStatus: 'passed',
+    };
+    const out = await claude.run({
+      connection: conn,
+      credentials: {},
+      modelId: 'claude-sonnet-5',
+      sessionMode: 'new_ephemeral',
+      executionProfile: {
+        mode: 'native_owner',
+        nonOwner: false,
+        allowNativeFileTools: true,
+        allowNativeShell: false,
+        allowNativeWeb: false,
+        workspacePath: dir,
+        permissionPolicy: 'ask',
+        planMode: false,
+        denySensitivePaths: true,
+        requireHostApprovalForExternalWrite: true,
+        failClosedOnApproval: false,
+      },
+      messages: [{ role: 'user', content: 'read file' }],
+      tools: [],
+      signal: new AbortController().signal,
+      sent: () => {},
+      accepted: () => {},
+      delta: () => {},
+      callTool: async () => ({ ok: true }),
+      ask: async () => ({ decision: 'allow' }),
+    });
+    assert.equal(out.text, 'ok');
+    const captured = JSON.parse(readFileSync(capturePath, 'utf8')) as {
+      argv: string[];
+      response: { response: { response: { behavior: string; updatedInput: Record<string, unknown> } } };
+    };
+    assert.ok(captured.argv.includes('--setting-sources'));
+    assert.ok(captured.argv.includes('--strict-mcp-config'));
+    assert.ok(captured.argv.includes('--permission-mode'));
+    assert.equal(captured.response.response.response.behavior, 'allow');
+    assert.deepEqual(captured.response.response.response.updatedInput, { file_path: join(dir, 'a.txt'), limit: 20 });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

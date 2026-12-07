@@ -41,6 +41,7 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
   let compactBoundarySeen = false;
   let requestCounter = 0;
   let activePromptMode: 'run' | 'compact' = 'run';
+  const pendingToolInputs = new Map<string, Data>();
 
   const client: ClaudeControlClient = {
     notify: () => {},
@@ -80,16 +81,21 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
       if (method !== 'can_use_tool_result') return;
       const requestId = str(params.requestId);
       if (!requestId) return;
-      const behavior = params.behavior === 'allow' ? 'allow' : 'deny';
+      const originalInput = pendingToolInputs.get(requestId);
+      pendingToolInputs.delete(requestId);
+      const rawBehavior = str(params.behavior);
+      const responsePayload: Data =
+        rawBehavior === 'allow'
+          ? { behavior: 'allow', updatedInput: params.updatedInput ?? originalInput ?? {} }
+          : rawBehavior === 'ask'
+            ? { behavior: 'ask', message: str(params.message) ?? 'User approval required.' }
+            : { behavior: 'deny', message: str(params.message) ?? 'Denied by TideHand.' };
       sendLine({
         type: 'control_response',
         response: {
           subtype: 'success',
           request_id: requestId,
-          response:
-            behavior === 'allow'
-              ? { behavior: 'allow', updatedInput: params.updatedInput ?? {} }
-              : { behavior: 'deny', message: str(params.message) ?? 'Denied by TideHand.' },
+          response: responsePayload,
         },
       });
     },
@@ -97,6 +103,7 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
       if (closed) return;
       closed = true;
       closing = true;
+      pendingToolInputs.clear();
       stopActiveChild();
     },
   };
@@ -159,11 +166,24 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
         const req = record(msg.request);
         const reqId = str(msg.request_id);
         if (reqId && (req.subtype === 'can_use_tool' || req.subtype === 'pre_tool_use')) {
+          if (activePromptMode === 'compact') {
+            sendLine({
+              type: 'control_response',
+              response: {
+                subtype: 'success',
+                request_id: reqId,
+                response: { behavior: 'deny', message: 'Tools are disabled during compaction.' },
+              },
+            });
+            return;
+          }
+          const toolInput = record(req.input);
+          pendingToolInputs.set(reqId, toolInput);
           client.notify?.({
             type: req.subtype,
             requestId: reqId,
             toolName: str(req.tool_name) ?? str(req.toolName) ?? '',
-            input: record(req.input),
+            input: toolInput,
           });
         }
         return;
@@ -261,9 +281,20 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
       '--output-format',
       'stream-json',
       '--include-partial-messages',
+      '--setting-sources',
+      '',
+      '--strict-mcp-config',
+      '--permission-mode',
+      params.nativeToolsEnabled === true ? 'default' : 'dontAsk',
       '--permission-prompt-tool',
       'stdio',
     ];
+    const deniedMcpServers = Array.isArray(params.deniedMcpServers)
+      ? params.deniedMcpServers.filter((v): v is string => typeof v === 'string' && v.length > 0)
+      : [];
+    if (deniedMcpServers.length > 0) {
+      args.push('--settings', JSON.stringify({ deniedMcpServers }));
+    }
     const model = str(params.model);
     if (model) args.push('--model', model);
     const effort = str(params.effort);
@@ -299,10 +330,11 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
       ? params.disallowedTools.filter((v): v is string => typeof v === 'string' && v.length > 0)
       : [];
     if (params.nativeToolsEnabled !== true) {
+      const restrictedTools = params.allowWebSearch === true ? 'WebSearch' : '';
       if (allowedTools.length > 0) {
-        args.push('--tools', '', '--allowedTools', allowedTools.join(','));
+        args.push('--tools', restrictedTools, '--allowedTools', allowedTools.join(','));
       } else {
-        args.push('--tools', '');
+        args.push('--tools', restrictedTools);
       }
     } else {
       if (allowedTools.length > 0) args.push('--allowedTools', allowedTools.join(','));
@@ -345,6 +377,13 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
       'stream-json',
       '--output-format',
       'stream-json',
+      '--setting-sources',
+      '',
+      '--strict-mcp-config',
+      '--tools',
+      '',
+      '--permission-mode',
+      'dontAsk',
       '--permission-prompt-tool',
       'stdio',
     ];

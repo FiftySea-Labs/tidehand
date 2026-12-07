@@ -520,8 +520,9 @@ export function createChatGptSiwcService(options: ChatGptSiwcOptions) {
     if (meta.connectionId) {
       const storedConnection = options.store.get<Connection>(TABLE.connection, meta.connectionId);
       if (
-        storedConnection &&
-        (storedConnection.removed || storedConnection.disconnected || !storedConnection.secretId)
+        storedConnection
+          ? storedConnection.removed || storedConnection.disconnected || !storedConnection.secretId
+          : options.store.list<Connection>(TABLE.connection).length > 0
       ) {
         return {
           state: 'signed-out',
@@ -587,6 +588,13 @@ export function createChatGptSiwcService(options: ChatGptSiwcOptions) {
       const errParam = url.searchParams.get('error');
       const code = url.searchParams.get('code');
       const returnedState = url.searchParams.get('state');
+      if (!returnedState || !safeEqual(returnedState, state)) {
+        res
+          .writeHead(400, { 'content-type': 'text/html; charset=utf-8' })
+          .end(callbackHtml(false, 'Invalid callback parameters.'));
+        // Do NOT abort the active login session on stray/prefetched/mismatched requests.
+        return;
+      }
       if (errParam) {
         res
           .writeHead(400, { 'content-type': 'text/html; charset=utf-8' })
@@ -594,11 +602,10 @@ export function createChatGptSiwcService(options: ChatGptSiwcOptions) {
         rejectCode(new HostError('MODEL_AUTH_FAILED'));
         return;
       }
-      if (!code || !returnedState || !safeEqual(returnedState, state)) {
+      if (!code) {
         res
           .writeHead(400, { 'content-type': 'text/html; charset=utf-8' })
           .end(callbackHtml(false, 'Invalid callback parameters.'));
-        // Do NOT abort the active login session on stray/prefetched invalid requests.
         return;
       }
       res

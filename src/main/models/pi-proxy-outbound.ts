@@ -49,7 +49,8 @@ export interface PiProxyDispatchParams {
     | `responses?${string}`
     | 'chat/completions'
     | 'v1/chat/completions'
-    | `models/${string}`;
+    | `models/${string}`
+    | `v1beta/models/${string}`;
   isChatGptSiwc: boolean;
   activeCredentials: RuntimeInput['credentials'];
   mediaBudget: InlineMediaBudget;
@@ -710,6 +711,16 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
   ) {
     let err400Text = await readBoundedErrorText(upstream);
     if (!isContextOverflowErrorMessage(err400Text)) {
+      const retryHeadersWithoutExtendedTtl = (() => {
+        const betaHeader = outbound.extraHeaders?.['anthropic-beta'];
+        if (!betaHeader) return outbound.extraHeaders;
+        const remaining = betaHeader
+          .split(',')
+          .map((value) => value.trim())
+          .filter((value) => value && value !== 'extended-cache-ttl-2025-04-11');
+        if (remaining.length === 0) return undefined;
+        return { ...outbound.extraHeaders, 'anthropic-beta': remaining.join(',') };
+      })();
       let rejection = injectedAnthropicCacheControl ? classifyCacheOptionRejection(400, err400Text) : undefined;
       // Tier 1: Step down 1h extended TTL to default 5m ephemeral caching.
       if (usedAnthropic1hTtl && anthropicBasePayload && rejection) {
@@ -718,7 +729,7 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
           cacheableSystemBlockIndex: anthropicSystem?.cacheableBlockIndex,
           ttl: '5m',
         });
-        setUpstream(await sendUpstream(JSON.stringify(cached5m.payload)));
+        setUpstream(await sendUpstream(JSON.stringify(cached5m.payload), retryHeadersWithoutExtendedTtl));
         if (upstream.ok) {
           input.cacheCompat?.recordRejection(routeKey, 'extended_ttl', rejection.evidence);
         } else if (upstream.status === 400) {
@@ -734,7 +745,7 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
         rejection
       ) {
         const withoutCache = stripAnthropicCacheControl(nativePayload);
-        setUpstream(await sendUpstream(JSON.stringify(withoutCache)));
+        setUpstream(await sendUpstream(JSON.stringify(withoutCache), retryHeadersWithoutExtendedTtl));
         if (upstream.ok) {
           input.cacheCompat?.recordRejection(routeKey, 'prompt_cache', rejection.evidence);
         } else if (upstream.status === 400) {
@@ -749,7 +760,7 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
         (nativeSearchTool || Array.isArray(nativePayload.system))
       ) {
         safeCancelBody(upstream);
-        setUpstream(await sendUpstream(JSON.stringify(nativePayloadFallbackBase)));
+        setUpstream(await sendUpstream(JSON.stringify(nativePayloadFallbackBase), retryHeadersWithoutExtendedTtl));
       }
     }
   } else if (

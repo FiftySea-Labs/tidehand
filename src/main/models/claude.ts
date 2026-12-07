@@ -158,6 +158,7 @@ export function createClaude(
   root?: string,
   localHome?: string,
   resolveManaged?: ResolveRuntime,
+  peekInstalledManaged?: () => Promise<string | undefined>,
 ): Runtime {
   const profiles = claudeProfiles(root ?? join(process.cwd(), '.tidehand-claude-profiles'), localHome);
   const activeLogins = new Map<string, AbortController>();
@@ -249,12 +250,12 @@ export function createClaude(
         // Try next location.
       }
     }
-    if (process.platform === 'darwin') {
+    if (isLocal && process.platform === 'darwin') {
       try {
         const { stdout } = await execFileAsync(
           '/usr/bin/security',
           ['find-generic-password', '-s', 'Claude Code-credentials', '-w'],
-          { timeout: 2_000, maxBuffer: 64 * 1024 },
+          { timeout: 2_000, maxBuffer: 64 * 1024, env: { PATH: '/usr/bin:/bin' } },
         );
         const trimmed = stdout.trim();
         if (trimmed) {
@@ -284,6 +285,7 @@ export function createClaude(
       if (!token) throw new HostError('MODEL_QUOTA_UNAVAILABLE');
       const res = await getModelNetworkFetch()(CLAUDE_OAUTH_USAGE_URL, {
         method: 'GET',
+        redirect: 'manual',
         headers: {
           authorization: `Bearer ${token}`,
           'anthropic-beta': 'oauth-2025-04-20',
@@ -299,13 +301,13 @@ export function createClaude(
     async hasLocalAccount() {
       return (
         await profiles.inspectLocal(undefined, () =>
-          resolveManaged ? resolveManaged(undefined, 'claude').catch(() => undefined) : Promise.resolve(undefined),
+          peekInstalledManaged ? peekInstalledManaged().catch(() => undefined) : Promise.resolve(undefined),
         )
       ).available;
     },
     inspectLocal: () =>
       profiles.inspectLocal(undefined, () =>
-        resolveManaged ? resolveManaged(undefined, 'claude').catch(() => undefined) : Promise.resolve(undefined),
+        peekInstalledManaged ? peekInstalledManaged().catch(() => undefined) : Promise.resolve(undefined),
       ),
     cancelLogin(connection) {
       activeLogins.get(connection.id)?.abort();
@@ -401,12 +403,22 @@ export function createClaude(
         } else {
           extraEnv = { ...extraEnv, ANTHROPIC_API_KEY: input.credentials.apiKey };
         }
-        const bridgeUrl = input.credentials.envVars?.TIDEHAND_CLAUDE_BRIDGE_URL;
+        const bridgeUrl =
+          input.loopbackBridge?.baseUrl && /^http:\/\/127\.0\.0\.1:\d+$/u.test(input.loopbackBridge.baseUrl)
+            ? input.loopbackBridge.baseUrl
+            : undefined;
+        if (bridgeUrl && input.loopbackBridge?.token) {
+          extraEnv = {
+            ...extraEnv,
+            ANTHROPIC_BASE_URL: bridgeUrl,
+            ANTHROPIC_API_KEY: input.loopbackBridge.token,
+          };
+        }
         const proxyEnv = await buildModelProxyEnv({ targetUrl: bridgeUrl ?? 'https://api.anthropic.com' });
         const client = await openClaudeClient(
           dir,
           input.connection.executable,
-          { ...proxyEnv, ...(input.credentials.envVars ?? {}), ...extraEnv },
+          { ...proxyEnv, ...(bridgeUrl ? {} : (input.credentials.envVars ?? {})), ...extraEnv },
           input.signal,
         );
         try {
@@ -637,7 +649,7 @@ export function createClaude(
                   new Set([
                     ...CLAUDE_ALWAYS_DISALLOWED,
                     ...routingDecision.disallowedNativeTools,
-                    ...(!input.executionProfile?.allowNativeShell ? ['Bash'] : []),
+                    ...(!input.executionProfile?.allowNativeShell ? ['Bash', 'PowerShell'] : []),
                     ...(input.executionProfile?.planMode ? ['Write', 'Edit', 'MultiEdit'] : []),
                     ...(input.allowWebSearch !== true ? ['WebSearch', 'WebFetch'] : []),
                   ]),
@@ -697,12 +709,22 @@ export function createClaude(
         } else {
           extraEnv = { ...extraEnv, ANTHROPIC_API_KEY: input.credentials.apiKey };
         }
-        const bridgeUrl = input.credentials.envVars?.TIDEHAND_CLAUDE_BRIDGE_URL;
+        const bridgeUrl =
+          input.loopbackBridge?.baseUrl && /^http:\/\/127\.0\.0\.1:\d+$/u.test(input.loopbackBridge.baseUrl)
+            ? input.loopbackBridge.baseUrl
+            : undefined;
+        if (bridgeUrl && input.loopbackBridge?.token) {
+          extraEnv = {
+            ...extraEnv,
+            ANTHROPIC_BASE_URL: bridgeUrl,
+            ANTHROPIC_API_KEY: input.loopbackBridge.token,
+          };
+        }
         const proxyEnv = await buildModelProxyEnv({ targetUrl: bridgeUrl ?? 'https://api.anthropic.com' });
         const client = await openClaudeClient(
           dir,
           input.connection.executable,
-          { ...proxyEnv, ...(input.credentials.envVars ?? {}), ...extraEnv },
+          { ...proxyEnv, ...(bridgeUrl ? {} : (input.credentials.envVars ?? {})), ...extraEnv },
           input.signal,
         );
         try {

@@ -180,6 +180,8 @@ export type RuntimeInput = {
   dataRoot?: string;
   onQuota?(quota: RouteQuota): void;
   credentials: Credentials;
+  /** Internal loopback compatibility bridge injected exclusively by the main-process harness router. */
+  loopbackBridge?: { baseUrl: string; token: string };
   refreshCredentials?(): Promise<Credentials | undefined>;
   probe?: boolean;
   strictPermissionGate?: boolean;
@@ -216,6 +218,7 @@ export type RuntimeCompactionInput = {
   maxOutput?: number;
   credentials: Credentials;
   refreshCredentials?(): Promise<Credentials | undefined>;
+  loopbackBridge?: { baseUrl: string; token: string };
   instructions?: string;
   signal: AbortSignal;
 };

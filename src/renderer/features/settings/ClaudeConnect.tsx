@@ -104,10 +104,10 @@ export function ClaudeConnect(props: { onClose: () => void; onApi: () => void })
       const url = login.authUrl ?? 'https://claude.ai/login';
       setPendingAction(undefined);
       setWaiting(url);
+      pollLogin(draft.id, attempt, 145);
       if (login.authUrl) {
         await invoke('links.open', { url: login.authUrl });
       }
-      pollLogin(draft.id, attempt, 145);
     });
   }
 

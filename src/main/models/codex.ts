@@ -179,12 +179,19 @@ export function createCodex(
       cwd?: string;
       extraEnv?: Record<string, string>;
       suppressedPlugins?: readonly string[];
+      loopbackBridge?: { baseUrl: string; token: string };
     },
   ) {
     const exe = await resolveExecutable(connection.executable, 'codex', signal);
     signal?.throwIfAborted();
-    const bridgeUrl = options?.extraEnv?.TIDEHAND_CODEX_BRIDGE_URL;
-    const profile = bridgeUrl ? join(dir, 'codex-bridge-home') : await profiles.prepare(connection);
+    const bridgeUrl =
+      options?.loopbackBridge?.baseUrl && /^http:\/\/127\.0\.0\.1:\d+\/v1$/u.test(options.loopbackBridge.baseUrl)
+        ? options.loopbackBridge.baseUrl
+        : undefined;
+    // Persist bridged Codex CODEX_HOME under a stable connection-scoped directory (not ephemeral workspace dir)
+    // so multi-turn `thread/resume` continues to work across turns.
+    const safeBridgeId = connection.id.replace(/[^A-Za-z0-9_-]/gu, '_');
+    const profile = bridgeUrl ? join(root, `bridge-${safeBridgeId}`) : await profiles.prepare(connection);
     if (bridgeUrl) await mkdir(profile, { recursive: true, mode: 0o700 });
     // Always use file-backed credentials scoped to the connection's isolated CODEX_HOME
     // so sandboxed HOME directories never fail macOS Keychain lookup (`persist_failed`).
@@ -227,7 +234,14 @@ export function createCodex(
           'app-server',
         ],
         options?.cwd ?? join(dir, 'work'),
-        processEnv(dir, exe, { ...proxyEnv, ...(options?.extraEnv ?? {}), CODEX_HOME: profile }),
+        processEnv(dir, exe, {
+          ...proxyEnv,
+          ...(bridgeUrl ? {} : (options?.extraEnv ?? {})),
+          ...(bridgeUrl && options?.loopbackBridge?.token
+            ? { TIDEHAND_CODEX_BRIDGE_TOKEN: options.loopbackBridge.token }
+            : {}),
+          CODEX_HOME: profile,
+        }),
       ),
       'jsonrpc',
     );
@@ -428,10 +442,16 @@ export function createCodex(
           allowWebSearch: input.allowWebSearch === true,
           allowNativeShell: nativeWorkspaceEnabled && execProfile?.allowNativeShell === true,
           cwd,
-          extraEnv: { ...trustedSshAgentEnv(execProfile), ...(input.credentials.envVars ?? {}) },
+          extraEnv: {
+            ...trustedSshAgentEnv(execProfile),
+            ...(input.loopbackBridge ? {} : (input.credentials.envVars ?? {})),
+          },
           suppressedPlugins: routingDecision.suppressedPlugins,
+          loopbackBridge: input.loopbackBridge,
         });
-        const isBridge = Boolean(input.credentials.envVars?.TIDEHAND_CODEX_BRIDGE_URL);
+        const isBridge = Boolean(
+          input.loopbackBridge?.baseUrl && /^http:\/\/127\.0\.0\.1:\d+\/v1$/u.test(input.loopbackBridge.baseUrl),
+        );
         try {
           const identity = isBridge ? `bridge:${input.connection.id}` : await account(client);
           if (!isBridge && input.connection.accountFingerprint && input.connection.accountFingerprint !== identity) {
@@ -970,12 +990,14 @@ export function createCodex(
           const threadId = parseCodexHandle(identity, input.handle);
           if (!threadId) return { status: 'session_missing', reason: 'invalid_handle' };
           const threadPerms = codexThreadPermissions(cwd, undefined);
-          await client.call('thread/resume', {
+          const resumed = await client.call('thread/resume', {
             model: input.modelId,
             cwd,
             ...threadPerms,
             threadId,
+            excludeTurns: true,
           });
+          assertCodexThreadPermissions(resumed, undefined, cwd);
           let turnId: string | undefined;
           let summaryText = '';
           let compactedSeen = false;

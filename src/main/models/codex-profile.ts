@@ -25,11 +25,12 @@ const execute = promisify(execFile);
 // instead of macOS Keychain, because TideHand isolates child HOME directories.
 const ISOLATED_CODEX_CONFIG = 'cli_auth_credentials_store = "file"\n';
 
-async function ensureFileCredentialsConfig(configPath: string): Promise<void> {
+export async function ensureFileCredentialsConfig(configPath: string): Promise<void> {
   const existing = await readFile(configPath, 'utf8').catch(() => '');
   if (/^\s*cli_auth_credentials_store\s*=/mu.test(existing)) return;
-  const separator = existing && !existing.endsWith('\n') ? '\n' : '';
-  await writeFile(configPath, `${existing}${separator}${ISOLATED_CODEX_CONFIG}`, { mode: 0o600 });
+  // Prepend at the top of config.toml so the key stays in the TOML root table
+  // even when existing user configuration contains `[section]` tables.
+  await writeFile(configPath, `${ISOLATED_CODEX_CONFIG}${existing}`, { mode: 0o600 });
 }
 
 export function codexProfiles(root: string, localHome?: string) {

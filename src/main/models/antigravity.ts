@@ -547,7 +547,14 @@ export function createAntigravity(
         openerDir = tmpOpener;
         const pageFile = join(tmpOpener, 'page');
         if (process.platform === 'win32') {
-          const cmdScript = `@echo off\r\necho %~1>>"${pageFile}"\r\n`;
+          // Avoid cmd.exe metacharacter execution on `&` in OAuth URLs by handing raw arguments
+          // to a PowerShell script file and reading the target path from an environment variable.
+          const ps1Path = join(tmpOpener, 'record-url.ps1');
+          const ps1Script =
+            'param([string]$u)\r\nif ($u -and $env:TIDEHAND_AGY_PAGE_FILE) { Add-Content -LiteralPath $env:TIDEHAND_AGY_PAGE_FILE -Value $u -Encoding UTF8 }\r\n';
+          await writeFile(ps1Path, ps1Script);
+          const cmdScript =
+            '@echo off\r\npowershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%~dp0record-url.ps1" %1\r\n';
           await writeFile(join(tmpOpener, 'open.cmd'), cmdScript);
           await writeFile(join(tmpOpener, 'xdg-open.cmd'), cmdScript);
         } else {
@@ -569,7 +576,10 @@ export function createAntigravity(
           ]
             .filter(Boolean)
             .join(delimiter);
-          const started = await startClient(connection, dir, {}, controller.signal, { PATH: basePath });
+          const started = await startClient(connection, dir, {}, controller.signal, {
+            PATH: basePath,
+            ...(process.platform === 'win32' ? { TIDEHAND_AGY_PAGE_FILE: pageFile } : {}),
+          });
           client = started.client;
           const hasOAuth =
             started.authMethods.length === 0 || started.authMethods.some((item) => item.id === 'oauth-personal');

@@ -12,13 +12,35 @@ export const COPILOT_CLIENT_HEADERS: Readonly<Record<string, string>> = {
   'copilot-integration-id': 'vscode-chat',
 };
 
+const GHE_COPILOT_HOST_RE = /^copilot-api\.[a-z0-9-]+\.ghe\.com$/u;
+
+export function isTrustedCloudPresetHost(presetId: string, baseUrl?: string): boolean {
+  if (!baseUrl) return false;
+  try {
+    const url = new URL(baseUrl);
+    if (url.protocol !== 'https:' || url.port || url.username || url.password) return false;
+    const host = url.hostname.toLowerCase();
+    if (presetId === 'amazon-bedrock') return /^bedrock-runtime\.[a-z0-9-]+\.amazonaws\.com$/u.test(host);
+    if (presetId === 'google-vertex') return /^[a-z0-9-]+-aiplatform\.googleapis\.com$/u.test(host);
+    if (presetId === 'azure-openai-responses') return /^[a-z0-9-]+\.openai\.azure\.com$/u.test(host);
+    if (presetId === 'github-copilot-enterprise') return GHE_COPILOT_HOST_RE.test(host);
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 export function resolveCopilotAccountUrl(baseUrl: string, sessionToken: string, apiEndpoint?: string): string {
   if (apiEndpoint) {
     try {
       const parsedApi = new URL(apiEndpoint);
+      const host = parsedApi.hostname.toLowerCase();
       if (
         parsedApi.protocol === 'https:' &&
-        (parsedApi.hostname.endsWith('.githubcopilot.com') || parsedApi.hostname.endsWith('.ghe.com'))
+        !parsedApi.port &&
+        !parsedApi.username &&
+        !parsedApi.password &&
+        (host.endsWith('.githubcopilot.com') || GHE_COPILOT_HOST_RE.test(host))
       ) {
         return parsedApi.origin;
       }
@@ -44,10 +66,10 @@ export function resolveCopilotAccountUrl(baseUrl: string, sessionToken: string, 
 }
 
 export function isCopilotEndpoint(baseUrl: string, presetId?: string): boolean {
-  if (presetId === 'github-copilot') return true;
+  if (presetId === 'github-copilot' || presetId === 'github-copilot-enterprise') return true;
   try {
     const host = new URL(baseUrl).hostname.toLowerCase();
-    return host.endsWith('.githubcopilot.com') || (host.startsWith('copilot-api.') && host.endsWith('.ghe.com'));
+    return host.endsWith('.githubcopilot.com') || GHE_COPILOT_HOST_RE.test(host);
   } catch {
     return false;
   }
@@ -76,8 +98,22 @@ function resolveEffectiveEndpointBase(base: string, credentials: Credentials, pr
   if (!credentials.baseUrl) return normalized;
   try {
     const parsedBase = new URL(normalized);
-    if (presetId === 'github-copilot' || parsedBase.hostname === 'api.individual.githubcopilot.com') {
-      return normalizeBase(credentials.baseUrl);
+    if (
+      presetId === 'github-copilot' ||
+      presetId === 'github-copilot-enterprise' ||
+      parsedBase.hostname === 'api.individual.githubcopilot.com' ||
+      GHE_COPILOT_HOST_RE.test(parsedBase.hostname.toLowerCase())
+    ) {
+      const candidate = normalizeBase(credentials.baseUrl);
+      const parsedCandidate = new URL(candidate);
+      const candidateHost = parsedCandidate.hostname.toLowerCase();
+      if (
+        parsedCandidate.protocol === 'https:' &&
+        !parsedCandidate.port &&
+        (candidateHost.endsWith('.githubcopilot.com') || GHE_COPILOT_HOST_RE.test(candidateHost))
+      ) {
+        return candidate;
+      }
     }
   } catch {
     // Ignore and keep normalized base.
@@ -159,6 +195,7 @@ export async function endpoint(
     | 'models'
     | `models?${string}`
     | `models/${string}`
+    | `v1beta/models/${string}`
     | 'chat/completions'
     | 'v1/chat/completions'
     | 'responses'
@@ -253,8 +290,18 @@ export async function endpoint(
   const timeout = AbortSignal.timeout(input.body === undefined ? 15_000 : 300_000);
   const signal = input.signal ? AbortSignal.any([timeout, input.signal]) : timeout;
   const normalizedPath = path.startsWith('v1/') && effectiveBase.endsWith('/v1') ? path.slice('v1/'.length) : path;
+  const baseUrlObj = new URL(effectiveBase);
+  const targetUrl = new URL(`${effectiveBase}/${normalizedPath}`);
+  const basePathPrefix = baseUrlObj.pathname.endsWith('/') ? baseUrlObj.pathname : `${baseUrlObj.pathname}/`;
+  if (
+    targetUrl.origin !== baseUrlObj.origin ||
+    !targetUrl.pathname.startsWith(basePathPrefix) ||
+    /%2[fF]|%5[cC]|%00/u.test(targetUrl.pathname)
+  ) {
+    throw new HostError('INVALID_MODEL_DESTINATION');
+  }
   const fetchImpl = getModelNetworkFetch();
-  return fetchImpl(effectiveBase + '/' + normalizedPath, {
+  return fetchImpl(targetUrl.href, {
     redirect: 'manual',
     signal,
     headers,

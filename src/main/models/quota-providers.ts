@@ -14,11 +14,12 @@
  *   unreachable endpoints or missing credentials never disrupt model execution.
  */
 
+import { HostError } from '../../shared/host';
 import type { RateWindow, RouteQuota } from '../../shared/model-routing';
 import { supportsQuotaByDescriptor } from '../../shared/runtime-descriptors';
 import { COPILOT_CLIENT_HEADERS } from './network';
 import { getModelNetworkFetch } from './proxy-env';
-import type { Connection, Credentials } from './types';
+import type { Connection, Credentials, Runtime } from './types';
 
 const QUOTA_TIMEOUT_MS = 6_000;
 
@@ -509,6 +510,7 @@ export async function readExternalConnectionQuota(
     if (baseOrigin && baseOrigin !== 'https://openrouter.ai') return null;
     const res = await activeFetch(OPENROUTER_CREDITS_URL, {
       method: 'GET',
+      redirect: 'manual',
       headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
       signal: AbortSignal.timeout(QUOTA_TIMEOUT_MS),
     });
@@ -518,8 +520,10 @@ export async function readExternalConnectionQuota(
 
   if (preset === 'moonshot-kimi-code' || preset === 'kimi' || preset === 'kimi-coding') {
     if (!token) return null;
+    if (baseOrigin && baseOrigin !== 'https://api.kimi.com') return null;
     const res = await activeFetch(KIMI_CODE_USAGES_URL, {
       method: 'GET',
+      redirect: 'manual',
       headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
       signal: AbortSignal.timeout(QUOTA_TIMEOUT_MS),
     });
@@ -534,9 +538,11 @@ export async function readExternalConnectionQuota(
     ) {
       return null;
     }
+    if (baseOrigin && baseOrigin !== 'https://opencode.ai') return null;
     if (!token) return null;
     const res = await activeFetch(OPENCODE_GO_USAGE_URL, {
       method: 'GET',
+      redirect: 'manual',
       headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
       signal: AbortSignal.timeout(QUOTA_TIMEOUT_MS),
     });
@@ -546,8 +552,10 @@ export async function readExternalConnectionQuota(
 
   if (preset === 'xai-api' && connection.authMode === 'oauth') {
     if (!token) return null;
+    if (baseOrigin && baseOrigin !== 'https://api.x.ai') return null;
     const res = await activeFetch(XAI_SUPERGROK_BILLING_URL, {
       method: 'GET',
+      redirect: 'manual',
       headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
       signal: AbortSignal.timeout(QUOTA_TIMEOUT_MS),
     });
@@ -559,20 +567,26 @@ export async function readExternalConnectionQuota(
     if (!token) return null;
     let copilotUrl = COPILOT_INTERNAL_USER_URL;
     if (connection.baseUrl) {
+      let parsedBase: URL;
       try {
-        const host = new URL(connection.baseUrl).hostname.toLowerCase();
-        if (host.endsWith('.ghe.com')) {
-          const gheDomain = host.replace(/^copilot-api\./u, '');
-          copilotUrl = `https://api.${gheDomain}/copilot_internal/user`;
-        }
+        parsedBase = new URL(connection.baseUrl);
       } catch {
-        // Keep default github.com endpoint.
+        return null;
+      }
+      const host = parsedBase.hostname.toLowerCase();
+      if (parsedBase.protocol !== 'https:' || parsedBase.port) return null;
+      const gheMatch = /^copilot-api\.([a-z0-9-]+)\.ghe\.com$/u.exec(host);
+      if (gheMatch) {
+        copilotUrl = `https://api.${gheMatch[1]}.ghe.com/copilot_internal/user`;
+      } else if (!host.endsWith('.githubcopilot.com')) {
+        return null;
       }
     }
     const res = await activeFetch(copilotUrl, {
       method: 'GET',
+      redirect: 'manual',
       headers: {
-        authorization: `Bearer ${token}`,
+        authorization: `token ${token}`,
         accept: 'application/json',
         ...COPILOT_CLIENT_HEADERS,
       },
@@ -587,6 +601,7 @@ export async function readExternalConnectionQuota(
     if (baseOrigin && baseOrigin !== 'https://api.deepseek.com') return null;
     const res = await activeFetch(DEEPSEEK_BALANCE_URL, {
       method: 'GET',
+      redirect: 'manual',
       headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
       signal: AbortSignal.timeout(QUOTA_TIMEOUT_MS),
     });
@@ -604,6 +619,7 @@ export async function readExternalConnectionQuota(
     // Zhipu / Z.AI Coding Plan quota endpoint authenticates with a bare API key header.
     const res = await activeFetch(url, {
       method: 'GET',
+      redirect: 'manual',
       headers: { authorization: token, accept: 'application/json' },
       signal: AbortSignal.timeout(QUOTA_TIMEOUT_MS),
     });
@@ -627,6 +643,7 @@ export async function readExternalConnectionQuota(
     if (baseOrigin && !MIMO_TOKEN_PLAN_ORIGINS.has(baseOrigin)) return null;
     const res = await activeFetch(`${effectiveOrigin}/v1/platform/token_plan`, {
       method: 'GET',
+      redirect: 'manual',
       headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
       signal: AbortSignal.timeout(QUOTA_TIMEOUT_MS),
     });
@@ -639,6 +656,7 @@ export async function readExternalConnectionQuota(
     if (baseOrigin && baseOrigin !== 'https://api.stepfun.com') return null;
     const res = await activeFetch(STEPFUN_PLAN_USAGE_URL, {
       method: 'GET',
+      redirect: 'manual',
       headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
       signal: AbortSignal.timeout(QUOTA_TIMEOUT_MS),
     });
@@ -651,6 +669,7 @@ export async function readExternalConnectionQuota(
     if (baseOrigin && baseOrigin !== 'https://api.commandcode.ai') return null;
     const res = await activeFetch(COMMAND_CODE_CREDITS_URL, {
       method: 'GET',
+      redirect: 'manual',
       headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
       signal: AbortSignal.timeout(QUOTA_TIMEOUT_MS),
     });
@@ -659,4 +678,24 @@ export async function readExternalConnectionQuota(
   }
 
   return null;
+}
+
+export function createExternalQuotaRuntime(
+  nativeRuntime: Runtime,
+  resolveCredentials: (connection: Connection) => Promise<Credentials>,
+  resolveRawOAuthToken?: (secretId: string) => Promise<string | undefined>,
+): Runtime {
+  return {
+    tools: false,
+    run: nativeRuntime.run.bind(nativeRuntime),
+    async quota(conn) {
+      const isCopilot = conn.presetId === 'github-copilot' || conn.presetId === 'github-copilot-enterprise';
+      const rawToken =
+        isCopilot && conn.secretId && resolveRawOAuthToken ? await resolveRawOAuthToken(conn.secretId) : undefined;
+      const creds = rawToken ? { apiKey: rawToken } : await resolveCredentials(conn);
+      const resolved = await readExternalConnectionQuota(conn, creds);
+      if (!resolved) throw new HostError('MODEL_QUOTA_UNAVAILABLE');
+      return resolved;
+    },
+  };
 }

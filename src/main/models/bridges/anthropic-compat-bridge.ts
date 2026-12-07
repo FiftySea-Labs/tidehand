@@ -4,10 +4,14 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { modelProtocol, type ModelProtocol } from '../../../shared/provider-presets';
 import type { Data } from '../../../shared/host';
-import { endpoint } from '../network';
+import { redactText } from '../../diagnostics/redact';
+import { applyOpenAiChatCompat, resolveProviderCompat } from '../model-compat';
+import { endpoint, readLimited } from '../network';
 import { record, str, type Connection, type Credentials } from '../types';
 
 const MAX_BRIDGE_BODY_BYTES = 16 * 1024 * 1024;
+const MAX_SSE_BUFFER_BYTES = 4 * 1024 * 1024;
+const SAFE_GEMINI_MODEL_ID_RE = /^[A-Za-z0-9._:@-]+$/u;
 
 export interface LoopbackBridgeHandle {
   baseUrl: string;
@@ -56,7 +60,13 @@ function extractAnthropicSystemText(system: unknown): string {
   return '';
 }
 
-function anthropicToOpenAiChatPayload(body: Data, modelId: string): Data {
+function anthropicToOpenAiChatPayload(
+  body: Data,
+  modelId: string,
+  connection: Connection,
+  destination: string,
+  protocol: ModelProtocol,
+): Data {
   const messages: Data[] = [];
   const systemText = extractAnthropicSystemText(body.system);
   if (systemText) {
@@ -152,17 +162,26 @@ function anthropicToOpenAiChatPayload(body: Data, modelId: string): Data {
         };
       })
     : undefined;
-  return {
-    model: modelId,
-    messages,
-    stream: true,
-    stream_options: { include_usage: true },
-    ...(typeof body.max_tokens === 'number' ? { max_tokens: body.max_tokens } : {}),
-    ...(tools && tools.length > 0 ? { tools } : {}),
-  };
+  const compat = resolveProviderCompat({
+    presetId: connection.presetId,
+    baseUrl: destination,
+    modelId,
+    protocol,
+  });
+  return applyOpenAiChatCompat(
+    {
+      model: modelId,
+      messages,
+      stream: true,
+      stream_options: { include_usage: true },
+      ...(typeof body.max_tokens === 'number' ? { max_tokens: body.max_tokens } : {}),
+      ...(tools && tools.length > 0 ? { tools } : {}),
+    },
+    compat,
+  );
 }
 
-function anthropicToResponsesPayload(body: Data, modelId: string): Data {
+export function anthropicToResponsesPayload(body: Data, modelId: string): Data {
   const instructions = extractAnthropicSystemText(body.system) || undefined;
   const inputItems: Data[] = [];
   const rawMessages = Array.isArray(body.messages) ? body.messages.map(record) : [];
@@ -173,12 +192,33 @@ function anthropicToResponsesPayload(body: Data, modelId: string): Data {
       continue;
     }
     if (!Array.isArray(msg.content)) continue;
+    const contentParts: Data[] = [];
+    const flushContent = () => {
+      if (contentParts.length === 0) return;
+      inputItems.push({
+        role,
+        content:
+          contentParts.length === 1 && contentParts[0]?.type === 'input_text'
+            ? contentParts[0].text
+            : [...contentParts],
+      });
+      contentParts.length = 0;
+    };
     for (const rawBlock of msg.content) {
       const block = record(rawBlock);
       const type = str(block.type);
       if (type === 'text' && str(block.text)) {
-        inputItems.push({ role, content: str(block.text) });
+        contentParts.push({ type: role === 'assistant' ? 'output_text' : 'input_text', text: str(block.text) });
+      } else if (type === 'image') {
+        const src = record(block.source);
+        if (src.type === 'base64' && str(src.data) && str(src.media_type)) {
+          contentParts.push({
+            type: 'input_image',
+            image_url: `data:${str(src.media_type)};base64,${str(src.data)}`,
+          });
+        }
       } else if (type === 'tool_use') {
+        flushContent();
         inputItems.push({
           type: 'function_call',
           call_id: str(block.id) ?? `call_${randomUUID().slice(0, 8)}`,
@@ -186,6 +226,7 @@ function anthropicToResponsesPayload(body: Data, modelId: string): Data {
           arguments: JSON.stringify(block.input ?? {}),
         });
       } else if (type === 'tool_result') {
+        flushContent();
         const output = typeof block.content === 'string' ? block.content : JSON.stringify(block.content ?? '');
         inputItems.push({
           type: 'function_call_output',
@@ -194,6 +235,7 @@ function anthropicToResponsesPayload(body: Data, modelId: string): Data {
         });
       }
     }
+    flushContent();
   }
   const tools = Array.isArray(body.tools)
     ? body.tools.map((rawTool) => {
@@ -217,9 +259,10 @@ function anthropicToResponsesPayload(body: Data, modelId: string): Data {
   };
 }
 
-function anthropicToGeminiPayload(body: Data): Data {
+export function anthropicToGeminiPayload(body: Data): Data {
   const systemText = extractAnthropicSystemText(body.system);
   const contents: Data[] = [];
+  const toolUseIdToName = new Map<string, string>();
   const rawMessages = Array.isArray(body.messages) ? body.messages.map(record) : [];
   for (const msg of rawMessages) {
     const role = str(msg.role) === 'assistant' ? 'model' : 'user';
@@ -237,12 +280,26 @@ function anthropicToGeminiPayload(body: Data): Data {
             parts.push({ inlineData: { mimeType: str(src.media_type), data: str(src.data) } });
           }
         } else if (type === 'tool_use') {
-          parts.push({ functionCall: { name: str(block.name) ?? 'tool', args: record(block.input) } });
+          const toolId = str(block.id);
+          const toolName = str(block.name) ?? 'tool';
+          if (toolId) toolUseIdToName.set(toolId, toolName);
+          parts.push({ functionCall: { name: toolName, args: record(block.input) } });
         } else if (type === 'tool_result') {
+          const toolId = str(block.tool_use_id) ?? '';
+          const toolName = toolUseIdToName.get(toolId) ?? 'tool';
+          const resultText =
+            typeof block.content === 'string'
+              ? block.content
+              : Array.isArray(block.content)
+                ? block.content
+                    .map((item) => str(record(item).text) ?? '')
+                    .filter(Boolean)
+                    .join('\n')
+                : JSON.stringify(block.content ?? '');
           parts.push({
             functionResponse: {
-              name: str(block.tool_use_id) ?? 'tool',
-              response: { content: block.content ?? '' },
+              name: toolName,
+              response: { result: resultText },
             },
           });
         }
@@ -303,6 +360,7 @@ async function streamTranslatedToAnthropicSse(
   let thinkingBlockIndex: number | undefined;
   let textBlockIndex: number | undefined;
   const toolBlocksByKey = new Map<string, number>();
+  const itemIdToCallId = new Map<string, string>();
   let stopReason = 'end_turn';
   let inputTokens = 0;
   let outputTokens = 0;
@@ -383,6 +441,9 @@ async function streamTranslatedToAnthropicSse(
         const { done, value } = await reader.read();
         if (done) break;
         buf += decoder.decode(value, { stream: true });
+        if (buf.length > MAX_SSE_BUFFER_BYTES) {
+          throw new Error('Upstream SSE event exceeded buffer limit');
+        }
         const lines = buf.split(/\r?\n/u);
         buf = lines.pop() ?? '';
         for (const line of lines) {
@@ -430,10 +491,14 @@ async function streamTranslatedToAnthropicSse(
               const item = record(parsed.item);
               if (item.type === 'function_call') {
                 const callId = str(item.call_id) ?? str(item.id) ?? `toolu_${nextBlockIndex}`;
+                const itemId = str(item.id);
+                if (itemId) itemIdToCallId.set(itemId, callId);
                 emitToolDelta(callId, callId, str(item.name) ?? 'tool', '');
               }
             } else if (evType === 'response.function_call_arguments.delta') {
-              const key = str(parsed.call_id) ?? str(parsed.item_id) ?? '0';
+              const rawItemId = str(parsed.item_id);
+              const key =
+                str(parsed.call_id) ?? (rawItemId ? itemIdToCallId.get(rawItemId) : undefined) ?? rawItemId ?? '0';
               if (typeof parsed.delta === 'string') {
                 emitToolDelta(key, key, 'tool', parsed.delta);
               }
@@ -523,7 +588,11 @@ export async function startAnthropicCompatBridge(params: {
           return;
         }
         const incoming = await readJsonBody(req);
-        const signal = AbortSignal.any([bridgeAbort.signal, params.signal]);
+        const reqAbort = new AbortController();
+        res.once('close', () => {
+          if (!res.writableEnded) reqAbort.abort();
+        });
+        const signal = AbortSignal.any([bridgeAbort.signal, params.signal, reqAbort.signal]);
         if (protocol === 'anthropic-messages') {
           const upstreamPath = destination.endsWith('/v1') ? 'messages' : 'v1/messages';
           const upstream = await endpoint(destination, upstreamPath, params.credentials, {
@@ -534,10 +603,10 @@ export async function startAnthropicCompatBridge(params: {
             body: JSON.stringify({ ...incoming, model: params.modelId }),
           });
           if (!upstream.ok || !upstream.body) {
-            const errText = await upstream.text().catch(() => '');
+            const errText = redactText(await readLimited(upstream.body, 16_384).catch(() => ''), { maxLength: 512 });
             res.writeHead(upstream.status || 502, { 'Content-Type': 'application/json' });
             res.end(
-              errText || JSON.stringify({ type: 'error', error: { type: 'api_error', message: 'Upstream failed' } }),
+              JSON.stringify({ type: 'error', error: { type: 'api_error', message: errText || 'Upstream failed' } }),
             );
             return;
           }
@@ -553,7 +622,9 @@ export async function startAnthropicCompatBridge(params: {
             protocol,
             authMode: params.connection.authMode,
             presetId: params.connection.presetId,
-            body: JSON.stringify(anthropicToOpenAiChatPayload(incoming, params.modelId)),
+            body: JSON.stringify(
+              anthropicToOpenAiChatPayload(incoming, params.modelId, params.connection, destination, protocol),
+            ),
           });
         } else if (protocol === 'openai-responses' || protocol === 'azure-openai-responses') {
           upstreamRes = await endpoint(destination, 'responses', params.credentials, {
@@ -564,6 +635,13 @@ export async function startAnthropicCompatBridge(params: {
             body: JSON.stringify(anthropicToResponsesPayload(incoming, params.modelId)),
           });
         } else if (protocol === 'google-generative-ai') {
+          if (!SAFE_GEMINI_MODEL_ID_RE.test(params.modelId) || params.modelId.includes('..')) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(
+              JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'Invalid model ID' } }),
+            );
+            return;
+          }
           upstreamRes = await endpoint(
             destination,
             `models/${params.modelId}:streamGenerateContent?alt=sse`,
@@ -588,23 +666,19 @@ export async function startAnthropicCompatBridge(params: {
         }
 
         if (!upstreamRes.ok) {
-          const errText = await upstreamRes.text().catch(() => '');
+          const errText = redactText(await readLimited(upstreamRes.body, 16_384).catch(() => ''), { maxLength: 512 });
           res.writeHead(upstreamRes.status || 502, { 'Content-Type': 'application/json' });
           res.end(
-            errText || JSON.stringify({ type: 'error', error: { type: 'api_error', message: 'Upstream failed' } }),
+            JSON.stringify({ type: 'error', error: { type: 'api_error', message: errText || 'Upstream failed' } }),
           );
           return;
         }
         await streamTranslatedToAnthropicSse(upstreamRes, protocol, params.modelId, res);
       } catch (err) {
         if (!res.headersSent) {
+          const msg = redactText(err instanceof Error ? err.message : 'Bridge error', { maxLength: 512 });
           res.writeHead(502, { 'Content-Type': 'application/json' });
-          res.end(
-            JSON.stringify({
-              type: 'error',
-              error: { type: 'api_error', message: err instanceof Error ? err.message : 'Bridge error' },
-            }),
-          );
+          res.end(JSON.stringify({ type: 'error', error: { type: 'api_error', message: msg } }));
         } else if (!res.writableEnded) {
           res.end();
         }

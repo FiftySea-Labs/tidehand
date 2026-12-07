@@ -85,7 +85,9 @@ export function createModels(
     codex: createCodex(processes, join(root, 'codex'), undefined, managed.executable),
     pi: createPi(processes, join(root, 'pi'), managed.executable),
     opencode: createOpenCode(processes, join(root, 'opencode'), managed.executable),
-    claude: createClaude(processes, join(root, 'claude'), undefined, managed.executable),
+    claude: createClaude(processes, join(root, 'claude'), undefined, managed.executable, () =>
+      managed.readActiveManaged('claude').then((entry) => entry?.path),
+    ),
     antigravity: createAntigravity(processes, join(root, 'antigravity'), undefined, managed.executable),
     'acp-plugin': createAcpPluginRuntime(processes, root),
     ...options.runtimes,

@@ -4,11 +4,14 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { modelProtocol, type ModelProtocol } from '../../../shared/provider-presets';
 import type { Data } from '../../../shared/host';
-import { endpoint } from '../network';
+import { redactText } from '../../diagnostics/redact';
+import { applyOpenAiChatCompat, resolveProviderCompat } from '../model-compat';
+import { endpoint, readLimited } from '../network';
 import { record, str, type Connection, type Credentials } from '../types';
 import type { LoopbackBridgeHandle } from './anthropic-compat-bridge';
 
 const MAX_BRIDGE_BODY_BYTES = 16 * 1024 * 1024;
+const MAX_SSE_BUFFER_BYTES = 4 * 1024 * 1024;
 
 function bearerMatches(auth: string | undefined, expected: string): boolean {
   if (!auth?.startsWith('Bearer ')) return false;
@@ -33,7 +36,13 @@ async function readJsonBody(req: IncomingMessage): Promise<Data> {
   return raw.trim() ? record(JSON.parse(raw)) : {};
 }
 
-function responsesToOpenAiChatPayload(body: Data, modelId: string): Data {
+export function responsesToOpenAiChatPayload(
+  body: Data,
+  modelId: string,
+  connection: Connection,
+  destination: string,
+  protocol: ModelProtocol,
+): Data {
   const messages: Data[] = [];
   if (typeof body.instructions === 'string' && body.instructions.trim()) {
     messages.push({ role: 'system', content: body.instructions });
@@ -46,20 +55,23 @@ function responsesToOpenAiChatPayload(body: Data, modelId: string): Data {
   for (const item of rawInput) {
     const type = str(item.type);
     if (type === 'function_call') {
-      messages.push({
-        role: 'assistant',
-        content: null,
-        tool_calls: [
-          {
-            id: str(item.call_id) ?? str(item.id) ?? `call_${randomUUID().slice(0, 8)}`,
-            type: 'function',
-            function: {
-              name: str(item.name) ?? 'tool',
-              arguments: typeof item.arguments === 'string' ? item.arguments : JSON.stringify(item.arguments ?? {}),
-            },
-          },
-        ],
-      });
+      const toolCall = {
+        id: str(item.call_id) ?? str(item.id) ?? `call_${randomUUID().slice(0, 8)}`,
+        type: 'function',
+        function: {
+          name: str(item.name) ?? 'tool',
+          arguments: typeof item.arguments === 'string' ? item.arguments : JSON.stringify(item.arguments ?? {}),
+        },
+      };
+      // Coalesce consecutive function_call items (and preceding assistant text) into a single
+      // assistant message so parallel tool calls never produce invalid assistant->assistant turns.
+      const prev = messages[messages.length - 1];
+      if (prev && prev.role === 'assistant') {
+        const existingCalls = Array.isArray(prev.tool_calls) ? (prev.tool_calls as Data[]) : [];
+        prev.tool_calls = [...existingCalls, toolCall];
+      } else {
+        messages.push({ role: 'assistant', content: null, tool_calls: [toolCall] });
+      }
       continue;
     }
     if (type === 'function_call_output') {
@@ -105,19 +117,40 @@ function responsesToOpenAiChatPayload(body: Data, modelId: string): Data {
           },
         }))
     : undefined;
-  return {
-    model: modelId,
-    messages,
-    stream: true,
-    stream_options: { include_usage: true },
-    ...(typeof body.max_output_tokens === 'number' ? { max_tokens: body.max_output_tokens } : {}),
-    ...(tools && tools.length > 0 ? { tools } : {}),
-  };
+  const compat = resolveProviderCompat({
+    presetId: connection.presetId,
+    baseUrl: destination,
+    modelId,
+    protocol,
+  });
+  return applyOpenAiChatCompat(
+    {
+      model: modelId,
+      messages,
+      stream: true,
+      stream_options: { include_usage: true },
+      ...(typeof body.max_output_tokens === 'number' ? { max_tokens: body.max_output_tokens } : {}),
+      ...(tools && tools.length > 0 ? { tools } : {}),
+    },
+    compat,
+  );
 }
 
-function responsesToAnthropicPayload(body: Data, modelId: string): Data {
-  const system = typeof body.instructions === 'string' && body.instructions.trim() ? body.instructions : undefined;
-  const messages: Data[] = [];
+export function responsesToAnthropicPayload(body: Data, modelId: string): Data {
+  const systemParts: string[] = [];
+  if (typeof body.instructions === 'string' && body.instructions.trim()) {
+    systemParts.push(body.instructions.trim());
+  }
+  const messages: Array<{ role: 'user' | 'assistant'; content: Data[] }> = [];
+  const appendBlocks = (role: 'user' | 'assistant', blocks: Data[]) => {
+    if (blocks.length === 0) return;
+    const prev = messages[messages.length - 1];
+    if (prev && prev.role === role) {
+      prev.content.push(...blocks);
+    } else {
+      messages.push({ role, content: [...blocks] });
+    }
+  };
   const rawInput = Array.isArray(body.input)
     ? body.input.map(record)
     : typeof body.input === 'string'
@@ -132,35 +165,42 @@ function responsesToAnthropicPayload(body: Data, modelId: string): Data {
       } catch {
         parsedArgs = {};
       }
-      messages.push({
-        role: 'assistant',
-        content: [
-          {
-            type: 'tool_use',
-            id: str(item.call_id) ?? str(item.id) ?? `toolu_${randomUUID().slice(0, 8)}`,
-            name: str(item.name) ?? 'tool',
-            input: parsedArgs,
-          },
-        ],
-      });
+      appendBlocks('assistant', [
+        {
+          type: 'tool_use',
+          id: str(item.call_id) ?? str(item.id) ?? `toolu_${randomUUID().slice(0, 8)}`,
+          name: str(item.name) ?? 'tool',
+          input: parsedArgs,
+        },
+      ]);
       continue;
     }
     if (type === 'function_call_output') {
-      messages.push({
-        role: 'user',
-        content: [
-          {
-            type: 'tool_result',
-            tool_use_id: str(item.call_id) ?? '',
-            content: typeof item.output === 'string' ? item.output : JSON.stringify(item.output ?? ''),
-          },
-        ],
-      });
+      appendBlocks('user', [
+        {
+          type: 'tool_result',
+          tool_use_id: str(item.call_id) ?? '',
+          content: typeof item.output === 'string' ? item.output : JSON.stringify(item.output ?? ''),
+        },
+      ]);
       continue;
     }
-    const role = str(item.role) === 'assistant' ? 'assistant' : 'user';
+    const rawRole = str(item.role);
+    if (rawRole === 'developer' || rawRole === 'system') {
+      if (typeof item.content === 'string' && item.content.trim()) {
+        systemParts.push(item.content.trim());
+      } else if (Array.isArray(item.content)) {
+        const devText = item.content
+          .map((p) => str(record(p).text) ?? '')
+          .filter(Boolean)
+          .join('\n');
+        if (devText.trim()) systemParts.push(devText.trim());
+      }
+      continue;
+    }
+    const role: 'user' | 'assistant' = rawRole === 'assistant' ? 'assistant' : 'user';
     if (typeof item.content === 'string') {
-      messages.push({ role, content: item.content });
+      if (item.content.length > 0) appendBlocks(role, [{ type: 'text', text: item.content }]);
     } else if (Array.isArray(item.content)) {
       const blocks: Data[] = [];
       for (const rawPart of item.content) {
@@ -168,11 +208,20 @@ function responsesToAnthropicPayload(body: Data, modelId: string): Data {
         const pType = str(part.type);
         if ((pType === 'input_text' || pType === 'output_text' || pType === 'text') && str(part.text)) {
           blocks.push({ type: 'text', text: str(part.text) });
+        } else if (pType === 'input_image' && str(part.image_url)) {
+          const dataMatch = /^data:([^;]+);base64,(.+)$/u.exec(str(part.image_url)!);
+          if (dataMatch) {
+            blocks.push({
+              type: 'image',
+              source: { type: 'base64', media_type: dataMatch[1], data: dataMatch[2] },
+            });
+          }
         }
       }
-      if (blocks.length > 0) messages.push({ role, content: blocks });
+      appendBlocks(role, blocks);
     }
   }
+  const system = systemParts.join('\n\n') || undefined;
   const tools = Array.isArray(body.tools)
     ? body.tools
         .map(record)
@@ -216,18 +265,19 @@ async function streamTranslatedToResponsesSse(
     response: { id: responseId, object: 'response', status: 'in_progress', model: modelId, output: [] },
   });
 
-  let textStarted = false;
+  let nextOutputIndex = 0;
+  let textOutputIndex: number | undefined;
   let accumulatedText = '';
-  const toolCalls = new Map<string, { id: string; callId: string; name: string; args: string }>();
+  const toolCalls = new Map<string, { id: string; callId: string; name: string; args: string; outputIndex: number }>();
   let inputTokens = 0;
   let outputTokens = 0;
 
   const ensureTextItem = () => {
-    if (textStarted) return;
-    textStarted = true;
+    if (textOutputIndex !== undefined) return;
+    textOutputIndex = nextOutputIndex++;
     writeResponsesSse(res, 'response.output_item.added', {
       type: 'response.output_item.added',
-      output_index: 0,
+      output_index: textOutputIndex,
       item: { id: msgItemId, type: 'message', role: 'assistant', status: 'in_progress', content: [] },
     });
   };
@@ -238,7 +288,7 @@ async function streamTranslatedToResponsesSse(
     writeResponsesSse(res, 'response.output_text.delta', {
       type: 'response.output_text.delta',
       item_id: msgItemId,
-      output_index: 0,
+      output_index: textOutputIndex,
       content_index: 0,
       delta,
     });
@@ -247,16 +297,20 @@ async function streamTranslatedToResponsesSse(
     if (!delta) return;
     writeResponsesSse(res, 'response.reasoning_summary_text.delta', {
       type: 'response.reasoning_summary_text.delta',
+      item_id: `rs_${responseId.slice(5, 17)}`,
+      output_index: 0,
+      summary_index: 0,
       delta,
     });
   };
   const emitToolDelta = (key: string, callId: string, name: string, argDelta: string) => {
     let entry = toolCalls.get(key);
     if (!entry) {
-      entry = { id: `fc_${randomUUID().slice(0, 12)}`, callId, name, args: '' };
+      entry = { id: `fc_${randomUUID().slice(0, 12)}`, callId, name, args: '', outputIndex: nextOutputIndex++ };
       toolCalls.set(key, entry);
       writeResponsesSse(res, 'response.output_item.added', {
         type: 'response.output_item.added',
+        output_index: entry.outputIndex,
         item: { id: entry.id, type: 'function_call', call_id: entry.callId, name: entry.name, arguments: '' },
       });
     }
@@ -265,6 +319,7 @@ async function streamTranslatedToResponsesSse(
       writeResponsesSse(res, 'response.function_call_arguments.delta', {
         type: 'response.function_call_arguments.delta',
         item_id: entry.id,
+        output_index: entry.outputIndex,
         call_id: entry.callId,
         delta: argDelta,
       });
@@ -281,6 +336,9 @@ async function streamTranslatedToResponsesSse(
         const { done, value } = await reader.read();
         if (done) break;
         buf += decoder.decode(value, { stream: true });
+        if (buf.length > MAX_SSE_BUFFER_BYTES) {
+          throw new Error('Upstream SSE event exceeded buffer limit');
+        }
         const lines = buf.split(/\r?\n/u);
         buf = lines.pop() ?? '';
         for (const line of lines) {
@@ -353,7 +411,7 @@ async function streamTranslatedToResponsesSse(
   }
 
   const outputItems: Data[] = [];
-  if (textStarted) {
+  if (textOutputIndex !== undefined) {
     const msgItem = {
       id: msgItemId,
       type: 'message',
@@ -362,7 +420,11 @@ async function streamTranslatedToResponsesSse(
       content: [{ type: 'output_text', text: accumulatedText }],
     };
     outputItems.push(msgItem);
-    writeResponsesSse(res, 'response.output_item.done', { type: 'response.output_item.done', item: msgItem });
+    writeResponsesSse(res, 'response.output_item.done', {
+      type: 'response.output_item.done',
+      output_index: textOutputIndex,
+      item: msgItem,
+    });
   }
   for (const tc of toolCalls.values()) {
     const fcItem = {
@@ -374,7 +436,11 @@ async function streamTranslatedToResponsesSse(
       status: 'completed',
     };
     outputItems.push(fcItem);
-    writeResponsesSse(res, 'response.output_item.done', { type: 'response.output_item.done', item: fcItem });
+    writeResponsesSse(res, 'response.output_item.done', {
+      type: 'response.output_item.done',
+      output_index: tc.outputIndex,
+      item: fcItem,
+    });
   }
   writeResponsesSse(res, 'response.completed', {
     type: 'response.completed',
@@ -431,7 +497,11 @@ export async function startCodexCompatBridge(params: {
           return;
         }
         const incoming = await readJsonBody(req);
-        const signal = AbortSignal.any([bridgeAbort.signal, params.signal]);
+        const reqAbort = new AbortController();
+        res.once('close', () => {
+          if (!res.writableEnded) reqAbort.abort();
+        });
+        const signal = AbortSignal.any([bridgeAbort.signal, params.signal, reqAbort.signal]);
         if (protocol === 'openai-responses' || protocol === 'azure-openai-responses') {
           const upstream = await endpoint(destination, 'responses', params.credentials, {
             signal,
@@ -441,9 +511,9 @@ export async function startCodexCompatBridge(params: {
             body: JSON.stringify({ ...incoming, model: params.modelId }),
           });
           if (!upstream.ok || !upstream.body) {
-            const errText = await upstream.text().catch(() => '');
+            const errText = redactText(await readLimited(upstream.body, 16_384).catch(() => ''), { maxLength: 512 });
             res.writeHead(upstream.status || 502, { 'Content-Type': 'application/json' });
-            res.end(errText || JSON.stringify({ error: { message: 'Upstream failed' } }));
+            res.end(JSON.stringify({ error: { message: errText || 'Upstream failed' } }));
             return;
           }
           res.writeHead(200, { 'Content-Type': upstream.headers.get('content-type') || 'text/event-stream' });
@@ -458,7 +528,9 @@ export async function startCodexCompatBridge(params: {
             protocol,
             authMode: params.connection.authMode,
             presetId: params.connection.presetId,
-            body: JSON.stringify(responsesToOpenAiChatPayload(incoming, params.modelId)),
+            body: JSON.stringify(
+              responsesToOpenAiChatPayload(incoming, params.modelId, params.connection, destination, protocol),
+            ),
           });
         } else if (protocol === 'anthropic-messages') {
           const upstreamPath = destination.endsWith('/v1') ? 'messages' : 'v1/messages';
@@ -476,16 +548,17 @@ export async function startCodexCompatBridge(params: {
         }
 
         if (!upstreamRes.ok) {
-          const errText = await upstreamRes.text().catch(() => '');
+          const errText = redactText(await readLimited(upstreamRes.body, 16_384).catch(() => ''), { maxLength: 512 });
           res.writeHead(upstreamRes.status || 502, { 'Content-Type': 'application/json' });
-          res.end(errText || JSON.stringify({ error: { message: 'Upstream failed' } }));
+          res.end(JSON.stringify({ error: { message: errText || 'Upstream failed' } }));
           return;
         }
         await streamTranslatedToResponsesSse(upstreamRes, protocol, params.modelId, res);
       } catch (err) {
         if (!res.headersSent) {
+          const msg = redactText(err instanceof Error ? err.message : 'Bridge error', { maxLength: 512 });
           res.writeHead(502, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ error: { message: err instanceof Error ? err.message : 'Bridge error' } }));
+          res.end(JSON.stringify({ error: { message: msg } }));
         } else if (!res.writableEnded) {
           res.end();
         }

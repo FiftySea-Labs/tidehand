@@ -89,11 +89,11 @@ export function ChatGptConnect(props: {
       const next = await invoke<ChatGptSignInSnapshot>('models.startChatGptSignIn', { consent });
       if (!active) return;
       setSnapshot(next);
-      if (next.authUrl) {
-        await invoke('links.open', { url: next.authUrl });
-      }
       if (next.state === 'signing-in') {
         schedulePoll();
+      }
+      if (next.authUrl) {
+        await invoke('links.open', { url: next.authUrl });
       }
     });
   }

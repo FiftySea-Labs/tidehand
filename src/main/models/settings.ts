@@ -9,7 +9,6 @@ import {
   type ModelSelection,
   type Store,
 } from '../../shared/host';
-import type { ModelPrice } from '../../shared/model-routing';
 import { isManagedRuntime, type ManagedRuntime, type RuntimeStatus } from '../../shared/model-runtimes';
 import {
   computeDefaultConnectionRank,
@@ -18,9 +17,10 @@ import {
   MODEL_RUNTIME_KINDS,
 } from '../../shared/runtime-descriptors';
 import { refreshAccountQuota } from './account-quota';
+import { parseConfiguredEntries as configuredEntries, parseModelPrice as priceOf } from './catalog-entries';
 import { executionHarnessField } from './bridges/harness-router';
 import { stableExposedToolName } from './acp';
-import { connectionReportsQuota, readExternalConnectionQuota, supportsConnectionQuota } from './quota-providers';
+import { connectionReportsQuota, createExternalQuotaRuntime, supportsConnectionQuota } from './quota-providers';
 import { providerPreset, modelProtocol } from '../../shared/provider-presets';
 import {
   applyConnectionEnvVarPatch,
@@ -43,7 +43,7 @@ import {
 } from './provider-pools';
 import { HANDOFF_POLICIES, readCrossProviderHandoffPolicy } from './handoff-policy';
 import { routeSettings } from './route-settings';
-import { normalizeBase, readCredentials } from './network';
+import { isTrustedCloudPresetHost, normalizeBase, readCredentials } from './network';
 import { modelSupportsTools, parseSelection, readQuota, resolve, writeQuota, TABLE } from './routes';
 import { onboardingSettings } from './settings-onboarding';
 import {
@@ -120,23 +120,6 @@ function canonicalKey(connection: Connection, id: string, supplied?: string): st
   return (providerFamily(connection)?.key ?? connection.id) + '/' + id;
 }
 
-function priceOf(value: unknown): ModelPrice | undefined {
-  if (value === null || value === undefined) return undefined;
-  const { input, output, cacheRead, cacheWrite, currency } = record(value);
-  const valid = (amount: unknown): amount is number =>
-    typeof amount === 'number' && Number.isFinite(amount) && amount >= 0 && amount <= 1_000_000;
-  if (!valid(input) || !valid(output)) throw new HostError('MODEL_PRICE_INVALID');
-  if (cacheRead !== undefined && cacheRead !== null && !valid(cacheRead)) throw new HostError('MODEL_PRICE_INVALID');
-  if (cacheWrite !== undefined && cacheWrite !== null && !valid(cacheWrite)) throw new HostError('MODEL_PRICE_INVALID');
-  if (currency !== undefined && currency !== 'USD' && currency !== 'CNY') throw new HostError('MODEL_PRICE_INVALID');
-  return {
-    input,
-    output,
-    ...(typeof cacheRead === 'number' ? { cacheRead } : {}),
-    ...(typeof cacheWrite === 'number' ? { cacheWrite } : {}),
-    ...(currency === 'USD' || currency === 'CNY' ? { currency } : {}),
-  };
-}
 export async function credentialsFor(
   secrets: Secrets,
   connection: Connection,
@@ -170,24 +153,6 @@ export async function credentialsFor(
   } catch {
     throw new HostError('MODEL_CREDENTIAL_UNAVAILABLE');
   }
-}
-
-function configuredEntries(raw: unknown): ListedModel[] {
-  if (!Array.isArray(raw) || raw.length > 2_000) throw new HostError('INVALID_MODEL_INPUT');
-  return raw.map((item) => {
-    const entry = record(item);
-    const id = modelId(entry.modelId);
-    return {
-      modelId: id,
-      name: asText(entry.name ?? id, 256),
-      ...(entry.thinking === true ? { efforts: ['medium', 'high'] } : {}),
-      ...(entry.vision === true ? { images: true } : {}),
-      ...(entry.tools === true ? { tools: true } : {}),
-      ...(typeof entry.contextWindow === 'number' && Number.isInteger(entry.contextWindow) && entry.contextWindow > 0
-        ? { contextWindow: entry.contextWindow }
-        : {}),
-    };
-  });
 }
 
 export function modelSettings(
@@ -229,7 +194,8 @@ export function modelSettings(
   }
   function storedPreset(connection: Connection) {
     const preset = connection.presetId ? providerPreset(connection.presetId) : undefined;
-    return preset && preset.baseUrl === connection.baseUrl && preset.protocol === connection.protocol
+    if (!preset || preset.protocol !== connection.protocol) return undefined;
+    return preset.baseUrl === connection.baseUrl || isTrustedCloudPresetHost(preset.id, connection.baseUrl)
       ? preset
       : undefined;
   }
@@ -480,12 +446,19 @@ export function modelSettings(
         Object.hasOwn(input, 'apiKey') || Object.hasOwn(input, 'headers') || input.clearCredentials === true;
       if (currentKind === 'codex' && replacement && (input.apiKey || input.headers))
         throw new HostError('INVALID_MODEL_AUTH_KIND');
+      const nextExecutionHarness = executionHarnessField(
+        currentKind,
+        input.executionHarness,
+        previous?.executionHarness,
+      );
       const destinationChanged =
         !!previous &&
         (currentKind !== previous.kind ||
           previous.baseUrl !== baseUrl ||
           executable !== previous.executable ||
-          (protocol !== modelProtocol(previous.protocol) && currentKind === 'pi'));
+          (currentKind === 'pi' &&
+            (protocol !== modelProtocol(previous.protocol) ||
+              (previous.executionHarness ?? 'pi') !== (nextExecutionHarness.executionHarness ?? 'pi'))));
       if (previous?.secretId && destinationChanged && !replacement) {
         throw new HostError('MODEL_CONFIRM_CREDENTIALS', { affected: impacts(previous.id, 'connection') });
       }
@@ -500,7 +473,7 @@ export function modelSettings(
         id,
         name,
         kind: currentKind,
-        ...executionHarnessField(currentKind, input.executionHarness, previous?.executionHarness),
+        ...nextExecutionHarness,
         baseUrl,
         executable,
         secretId,
@@ -853,16 +826,11 @@ export function modelSettings(
       if (nativeRuntime.quota) {
         await refreshAccountQuota(store, connection, nativeRuntime, { force });
       } else if (connection.kind !== 'antigravity' && supportsConnectionQuota(connection)) {
-        const externalRuntime: Runtime = {
-          tools: false,
-          run: nativeRuntime.run.bind(nativeRuntime),
-          async quota(conn) {
-            const creds = await credentialsFor(secrets, conn, extras?.oauth, { chatGptSiwc: extras?.chatGptSiwc });
-            const resolved = await readExternalConnectionQuota(conn, creds);
-            if (!resolved) throw new HostError('MODEL_QUOTA_UNAVAILABLE');
-            return resolved;
-          },
-        };
+        const externalRuntime = createExternalQuotaRuntime(
+          nativeRuntime,
+          (conn) => credentialsFor(secrets, conn, extras?.oauth, { chatGptSiwc: extras?.chatGptSiwc }),
+          extras?.oauth ? (secretId) => extras.oauth.resolveRawAccessToken(secretId) : undefined,
+        );
         await refreshAccountQuota(store, connection, externalRuntime, { force });
       } else {
         throw new HostError('MODEL_QUOTA_UNAVAILABLE');

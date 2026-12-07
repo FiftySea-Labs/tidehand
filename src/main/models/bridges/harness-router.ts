@@ -44,15 +44,14 @@ export async function runWithExecutionHarnessBridge(
           ...input.connection,
           kind: 'claude',
           authMode: 'api-key',
+          executable: undefined,
         },
         credentials: {
           apiKey: bridge.token,
-          envVars: {
-            ...(input.credentials.envVars ?? {}),
-            TIDEHAND_CLAUDE_BRIDGE_URL: bridge.baseUrl,
-            ANTHROPIC_BASE_URL: bridge.baseUrl,
-            ANTHROPIC_API_KEY: bridge.token,
-          },
+        },
+        loopbackBridge: {
+          baseUrl: bridge.baseUrl,
+          token: bridge.token,
         },
       });
     }
@@ -71,13 +70,12 @@ export async function runWithExecutionHarnessBridge(
         ...input.connection,
         kind: 'codex',
         authMode: 'api-key',
+        executable: undefined,
       },
-      credentials: {
-        envVars: {
-          ...(input.credentials.envVars ?? {}),
-          TIDEHAND_CODEX_BRIDGE_URL: bridge.baseUrl,
-          TIDEHAND_CODEX_BRIDGE_TOKEN: bridge.token,
-        },
+      credentials: {},
+      loopbackBridge: {
+        baseUrl: bridge.baseUrl,
+        token: bridge.token,
       },
     });
   } finally {

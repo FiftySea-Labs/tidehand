@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -18,6 +18,16 @@ import {
   createAuthorizedSteerLedger,
   normalizePiToolCallId,
 } from './pi-proxy-continuation';
+import {
+  extractProxyAction,
+  extractToolMessageText,
+  resolvePiToolBindings,
+  SAFE_GEMINI_MODEL_ID,
+  sanitizeLocalValidationError,
+  sanitizeProxyQuery,
+  summarizeProxyError,
+  type PiToolBinding,
+} from './pi-proxy-helpers';
 import { dispatchPiProxyUpstream, safeCancelBody, type PiProxyExposedTool } from './pi-proxy-outbound';
 import { createUsageTap, mergeRunUsage } from './pi-proxy-usage-tap';
 import { defaultInlineMediaBudget } from './request-size-control';
@@ -53,152 +63,26 @@ export interface PiProxyErrorDetail {
   retryAfterMs?: number;
 }
 
-interface SummarizedProxyError {
-  errorName?: string;
-  errorCode?: string;
-  causeCode?: string;
-  summary: string;
-}
-
-function readErrorCode(value: unknown): string | undefined {
-  if (!value || typeof value !== 'object') return undefined;
-  // Ignore legacy numeric DOMException codes (e.g. 23 for TimeoutError, 20 for AbortError)
-  // so readable names like TimeoutError are preferred over opaque integers.
-  if (typeof DOMException !== 'undefined' && value instanceof DOMException) return undefined;
-  const code = (value as { code?: unknown }).code;
-  if (typeof code === 'string' && code.trim()) return code.trim().slice(0, 64);
-  if (typeof code === 'number' && Number.isFinite(code)) return String(code);
-  return undefined;
-}
-
-function summarizeProxyError(error: unknown): SummarizedProxyError {
-  const errObj =
-    error && typeof error === 'object' ? (error as { name?: unknown; message?: unknown; cause?: unknown }) : undefined;
-  const errorName =
-    typeof errObj?.name === 'string' && errObj.name.trim() ? errObj.name.trim().slice(0, 64) : undefined;
-  const errorCode = readErrorCode(error);
-  const rawMessage =
-    typeof errObj?.message === 'string' && errObj.message.trim()
-      ? errObj.message.trim()
-      : typeof error === 'string' && error.trim()
-        ? error.trim()
-        : '';
-  const primaryMessage = rawMessage ? redactText(rawMessage, { maxLength: 240 }) : '';
-
-  let causeCode: string | undefined;
-  let causeMessage = '';
-  let cursor: unknown = errObj?.cause;
-  for (let depth = 0; depth < 3 && cursor && typeof cursor === 'object'; depth += 1) {
-    const rec = cursor as { message?: unknown; cause?: unknown };
-    const code = readErrorCode(cursor);
-    if (code && !causeCode && code !== errorCode) causeCode = code;
-    const msg =
-      typeof rec.message === 'string' && rec.message.trim() ? redactText(rec.message.trim(), { maxLength: 180 }) : '';
-    if (msg && !causeMessage && msg !== primaryMessage) causeMessage = msg;
-    cursor = rec.cause;
-  }
-
-  const parts: string[] = [];
-  if (primaryMessage) {
-    parts.push(primaryMessage);
-  } else if (errorName) {
-    parts.push(errorName);
-  }
-  const causeLabel = [causeCode, causeMessage].filter(Boolean).join(': ');
-  if (causeLabel && !parts.some((p) => p.includes(causeLabel))) {
-    parts.push(causeLabel);
-  } else if (errorCode && !parts.some((p) => p.includes(errorCode))) {
-    parts.push(errorCode);
-  }
-
-  const summary = redactText(parts.join(' — ') || 'Unknown stream error', { maxLength: 320 });
-  return {
-    ...(errorName ? { errorName } : {}),
-    ...(errorCode ? { errorCode } : {}),
-    ...(causeCode ? { causeCode } : {}),
-    summary,
-  };
-}
-
-const SAFE_PI_TOOL_NAME = /^[a-zA-Z0-9_-]{1,64}$/u;
 const MAX_UNKNOWN_TOOL_RECOVERIES = 2;
 const MAX_CONSECUTIVE_LOCAL_TOOL_RECOVERIES = 2;
 const MAX_TOTAL_LOCAL_TOOL_RECOVERIES = 6;
-const MAX_SANITIZED_VALIDATION_ERROR_CHARS = 1_200;
 const IN_FLIGHT_TERMINATED_DRAIN_MS = 500;
 const LOCAL_TOOL_ERROR_RE = /\b(not found|unknown tool|does not exist|invalid tool|no such tool)\b/iu;
-const LOCAL_VALIDATION_ERROR_RE =
-  /^(?:Validation failed for tool|Invalid arguments for tool)\s+"([^"]+)"\s*:\s*([\s\S]*)$/u;
 const piProxyLogger = createLogger('models:pi-proxy', { stream: 'runtime' });
 
-function sanitizeLocalValidationError(calledName: string, rawText: string): string | undefined {
-  const trimmed = rawText.trim();
-  const match = LOCAL_VALIDATION_ERROR_RE.exec(trimmed);
-  if (!match || match[1] !== calledName) return undefined;
-  // Strip any echoed raw argument dump so large or untrusted payloads are never bounced back verbatim.
-  const withoutArgsEcho = (match[2] ?? '').split(/\r?\n\r?\nReceived arguments:/u, 1)[0]?.trim() ?? '';
-  const detail = withoutArgsEcho.slice(0, MAX_SANITIZED_VALIDATION_ERROR_CHARS);
-  return detail
-    ? `Tool argument validation failed for "${calledName}" (tool did NOT execute; fix the arguments and retry):\n${detail}`
-    : `Tool argument validation failed for "${calledName}" (tool did NOT execute; fix the arguments and retry).`;
-}
-
-function extractToolMessageText(message: Data): string {
-  if (typeof message.content === 'string') return message.content;
-  if (Array.isArray(message.content)) {
-    return message.content
-      .map((part) => {
-        const rec = record(part);
-        return typeof rec.text === 'string' ? rec.text : '';
-      })
-      .join(' ');
-  }
-  return '';
-}
-
-export { normalizePiToolCallId };
-
-export interface PiToolBinding {
-  exposedName: string;
-  legacyName: string;
-  tool: RuntimeInput['tools'][number];
-}
-
-/**
- * Resolves deterministic exposed tool names for Pi (`--no-builtin-tools`).
- * Safe canonical tool names are exposed directly so models do not mismatch
- * prompt instructions against opaque `tidehand_N` aliases; unsafe, overly long,
- * or colliding names fall back to a unique `tidehand_<index>` identifier.
- */
-export function resolvePiToolBindings(tools: RuntimeInput['tools']): PiToolBinding[] {
-  const claimed = new Set<string>();
-  return tools.map((tool, index) => {
-    const legacyName = `tidehand_${index}`;
-    const candidate = tool.name.trim();
-    let exposedName: string;
-    if (SAFE_PI_TOOL_NAME.test(candidate) && !claimed.has(candidate)) {
-      exposedName = candidate;
-    } else {
-      exposedName = legacyName;
-      let suffix = 0;
-      while (claimed.has(exposedName)) {
-        suffix += 1;
-        exposedName = `${legacyName}_${suffix}`;
-      }
-    }
-    claimed.add(exposedName);
-    return { exposedName, legacyName, tool };
-  });
-}
+export { normalizePiToolCallId, resolvePiToolBindings, type PiToolBinding };
 
 export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {}) {
   const activeLogContext = getLogContext();
-  const token = randomUUID();
+  const token = randomBytes(32).toString('hex');
   const protocol = modelProtocol(input.protocol ?? input.connection.protocol);
   const destination = input.endpoint ?? input.connection.baseUrl;
   const isResponsesProtocol = protocol === 'openai-responses' || protocol === 'azure-openai-responses';
   const isGeminiProtocol = protocol === 'google-generative-ai';
   const isMistralProtocol = protocol === 'mistral-conversations';
+  if (isGeminiProtocol && (!SAFE_GEMINI_MODEL_ID.test(input.modelId) || input.modelId.includes('..'))) {
+    throw new HostError('INVALID_MODEL_DESTINATION');
+  }
   const actionPath =
     protocol === 'anthropic-messages'
       ? 'v1/messages'
@@ -207,6 +91,21 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         : isGeminiProtocol
           ? (`models/${input.modelId}:streamGenerateContent` as `models/${string}`)
           : 'chat/completions';
+  const matchesModelAction = (action: string | undefined): boolean => {
+    if (!action) return false;
+    if (isGeminiProtocol) {
+      return (
+        action === `models/${input.modelId}:streamGenerateContent` ||
+        action === `models/${input.modelId}:generateContent` ||
+        action === `v1beta/models/${input.modelId}:streamGenerateContent` ||
+        action === `v1beta/models/${input.modelId}:generateContent`
+      );
+    }
+    if (isMistralProtocol) {
+      return action === 'v1/chat/completions' || action === 'chat/completions';
+    }
+    return action === actionPath;
+  };
   const isChatGptSiwc = input.connection.presetId === CHATGPT_SIWC_PRESET_ID && protocol === 'openai-responses';
   const maxBodyBytes = isChatGptSiwc ? CHATGPT_SIWC_MAX_BODY_BYTES : LIMIT;
   let activeCredentials = input.credentials;
@@ -331,7 +230,8 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
     void respond(request, response, () => {
       requestErrorLogged = true;
     }).catch((error: unknown) => {
-      if (pathname(request) === '/' + token + '/' + actionPath && !closed && !input.signal.aborted) {
+      const reqAction = extractProxyAction(pathname(request), token);
+      if (matchesModelAction(reqAction) && !closed && !input.signal.aborted) {
         if (error instanceof HostError) {
           providerError ??= error.code;
         } else {
@@ -404,11 +304,11 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
   server.keepAliveTimeout = 95_000;
   async function respond(request: IncomingMessage, response: ServerResponse, markErrorLogged: () => void) {
     const pathName = pathname(request);
-    if (request.method !== 'POST' || !pathName?.startsWith('/' + token + '/')) {
+    const action = extractProxyAction(pathName, token);
+    if (request.method !== 'POST' || !action) {
       response.writeHead(404).end();
       return;
     }
-    const action = pathName.slice(token.length + 2);
     const bodyLimit =
       action !== 'tool' && (midTurnCompacting || typeof input.autoCompactTargetTokens === 'number')
         ? Math.max(maxBodyBytes, MAX_COMPACT_BODY_BYTES)
@@ -466,15 +366,8 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       return;
     }
     const rawQuery = request.url?.includes('?') ? request.url.slice(request.url.indexOf('?') + 1) : '';
-    const geminiActionMatches =
-      isGeminiProtocol &&
-      (action === `models/${input.modelId}:streamGenerateContent` ||
-        action === `models/${input.modelId}:generateContent` ||
-        action === `v1beta/models/${input.modelId}:streamGenerateContent` ||
-        action === `v1beta/models/${input.modelId}:generateContent`);
-    const mistralActionMatches =
-      isMistralProtocol && (action === 'v1/chat/completions' || action === 'chat/completions');
-    const pathMatches = geminiActionMatches || mistralActionMatches || action === actionPath;
+    const safeQuery = sanitizeProxyQuery(rawQuery, protocol);
+    const pathMatches = matchesModelAction(action);
     if (!pathMatches || (!isGeminiProtocol && content.model !== input.modelId) || !destination) {
       throw new HostError('INVALID_MODEL_DESTINATION');
     }
@@ -490,16 +383,21 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       await forwardIsolatedMidTurnCompact(content, request, response);
       return;
     }
+    const normalizedGeminiAction =
+      isGeminiProtocol && destination.endsWith('/v1beta') ? action.replace(/^v1beta\//u, '') : action;
     const effectiveActionPath:
       | 'v1/messages'
       | 'responses'
       | `responses?${string}`
       | 'chat/completions'
       | 'v1/chat/completions'
-      | `models/${string}` = isGeminiProtocol
-      ? (`${action.replace(/^v1beta\//u, '')}${rawQuery ? `?${rawQuery}` : ''}` as `models/${string}`)
-      : protocol === 'azure-openai-responses' && rawQuery
-        ? (`responses?${rawQuery}` as `responses?${string}`)
+      | `models/${string}`
+      | `v1beta/models/${string}` = isGeminiProtocol
+      ? (`${normalizedGeminiAction}${safeQuery ? `?${safeQuery}` : ''}` as
+          | `models/${string}`
+          | `v1beta/models/${string}`)
+      : protocol === 'azure-openai-responses' && safeQuery
+        ? (`responses?${safeQuery}` as `responses?${string}`)
         : actionPath;
     const upstreamMessages = Array.isArray(content.messages) ? content.messages.map(record) : [];
     const upstreamResponsesItems = isResponsesProtocol && Array.isArray(content.input) ? content.input.map(record) : [];

@@ -5,7 +5,7 @@ import { modelProtocol, providerPreset, type ModelProtocol } from '../../shared/
 import { HostError, type Data, type NativeCompactionResult, type RunUsage } from '../../shared/host';
 import { redactText } from '../diagnostics/redact';
 import { normalizeGenericUsage } from '../../shared/usage-normalize';
-import { assertEndpointStatus, endpoint, readLimited } from './network';
+import { assertEndpointStatus, endpoint, isCopilotEndpoint, readLimited } from './network';
 import { resolveProviderCompat } from './model-compat';
 import { probeOllamaCapabilities, resolveOllamaRoot } from './ollama-capabilities';
 import { createPiCompactProxy } from './pi-compact-proxy';
@@ -103,7 +103,7 @@ export function mergePiErrorDetails(
 
 function parseCatalogEntries(raw: unknown): {
   items: unknown[];
-  nextCursor?: { param: 'after_id' | 'page_token'; value: string };
+  nextCursor?: { param: 'after_id' | 'page_token' | 'pageToken'; value: string };
 } {
   if (Array.isArray(raw)) return { items: raw };
   const obj = record(raw);
@@ -113,8 +113,10 @@ function parseCatalogEntries(raw: unknown): {
     const lastId = str(obj.last_id);
     if (lastId) return { items, nextCursor: { param: 'after_id', value: lastId } };
   }
-  const nextPageToken = str(obj.next_page_token) ?? str(obj.nextPageToken);
-  if (nextPageToken) return { items, nextCursor: { param: 'page_token', value: nextPageToken } };
+  const snakePageToken = str(obj.next_page_token);
+  if (snakePageToken) return { items, nextCursor: { param: 'page_token', value: snakePageToken } };
+  const camelPageToken = str(obj.nextPageToken);
+  if (camelPageToken) return { items, nextCursor: { param: 'pageToken', value: camelPageToken } };
   return { items };
 }
 
@@ -174,7 +176,7 @@ export function createPi(
           protocol,
         }));
       }
-      const isCopilot = connection.presetId === 'github-copilot';
+      const isCopilot = isCopilotEndpoint(connection.baseUrl, connection.presetId);
       const basePath: 'models' | 'models?client_version=0.147.0' | 'v1/models' =
         connection.presetId === 'sub2api'
           ? 'models?client_version=0.147.0'
@@ -452,7 +454,12 @@ export function createPi(
               proxy.setMidTurnCompacting(false);
               return;
             }
-            if (directSdkMode && !directAccepted && (event.type === 'message_update' || event.type === 'message_end')) {
+            if (
+              directSdkMode &&
+              !directAccepted &&
+              (event.type === 'message_update' ||
+                (event.type === 'message_end' && record(event.message).stopReason !== 'error'))
+            ) {
               directAccepted = true;
               input.accepted();
             }

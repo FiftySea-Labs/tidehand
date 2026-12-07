@@ -885,8 +885,18 @@ export function createRuntimeUpdateService(options: RuntimeUpdateServiceOptions)
     dynamic: NonNullable<CachedUpstreamEntry['dynamicAsset']>,
   ): RuntimeAsset | undefined {
     if (!dynamic.sha256 && !dynamic.integrity) return undefined;
+    const cleanUrl = dynamic.url.split(/[?#]/u)[0]?.toLowerCase() ?? '';
+    const isNpmTarball = cleanUrl.endsWith('.tgz') || cleanUrl.endsWith('.tar.gz');
+    const overrideRawToNpm = pinned.archiveFormat === 'raw' && isNpmTarball;
     return {
       ...pinned,
+      ...(overrideRawToNpm
+        ? {
+            archiveFormat: 'tar.gz' as const,
+            roots: ['package'],
+            entry: pinned.entry.startsWith('package/') ? pinned.entry : `package/${pinned.entry}`,
+          }
+        : {}),
       version: dynamic.version,
       url: dynamic.url,
       sha256: dynamic.sha256 ?? '',

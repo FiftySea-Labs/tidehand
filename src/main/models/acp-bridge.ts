@@ -1,7 +1,7 @@
 import { constants } from 'node:fs';
 import { access, lstat, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, relative } from 'node:path';
+import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import type { PromptMessage } from '../../shared/host';
 import { createAcpToolBridge, type AcpMcpBridgeOptions } from './acp/http-mcp-bridge';
 import { loginPaths } from './runtimes/probe';
@@ -126,8 +126,23 @@ export function wrapPromptEnvelope(messages: PromptMessage[]): string {
 
 function inside(parent: string, child: string): boolean {
   const rel = relative(parent, child);
-  return !isAbsolute(rel) && rel !== '..' && !rel.startsWith('../');
+  return (
+    Boolean(rel) &&
+    !isAbsolute(rel) &&
+    rel !== '..' &&
+    !rel.startsWith(`..${sep}`) &&
+    !rel.startsWith('../') &&
+    !rel.startsWith('..\\')
+  );
 }
+
+const TRUSTED_MACOS_HELPER_BUNDLES = new Set([
+  'Gemini.app',
+  'Antigravity.app',
+  'Claude.app',
+  'Codex.app',
+  'Cursor.app',
+]);
 
 function isTrustedLocalCliPath(resolved: string, home: string, platform: NodeJS.Platform = process.platform): boolean {
   const underHome = inside(home, resolved);
@@ -141,8 +156,11 @@ function isTrustedLocalCliPath(resolved: string, home: string, platform: NodeJS.
     }
     return true;
   }
-  if (platform === 'darwin' && /^\/Applications\/[^/]+\.app\/Contents\/Helpers\//u.test(resolved)) {
-    return true;
+  if (platform === 'darwin') {
+    const match = /^\/Applications\/([^/]+\.app)\/Contents\/Helpers\//u.exec(resolved);
+    if (match && TRUSTED_MACOS_HELPER_BUNDLES.has(match[1]!)) {
+      return true;
+    }
   }
   const systemRoots =
     platform === 'win32'
@@ -194,7 +212,8 @@ export async function discoverLocalCli(
         if ((parent.mode & 0o022) !== 0) continue;
       }
       const fileInfo = await lstat(resolved);
-      if (!fileInfo.isFile() && !fileInfo.isSymbolicLink()) continue;
+      if (!fileInfo.isFile()) continue;
+      if (process.platform !== 'win32' && (fileInfo.mode & 0o022) !== 0) continue;
       await access(resolved, constants.X_OK);
       return resolved;
     } catch {

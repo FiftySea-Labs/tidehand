@@ -88,13 +88,21 @@ function defaultSleep(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-function isAllowedXaiOrigin(rawUrl: string): boolean {
+const ALLOWED_XAI_HOSTS = new Set(['auth.x.ai', 'accounts.x.ai']);
+
+function isAllowedOAuthUrl(rawUrl: string, allowedHosts: readonly string[]): boolean {
   try {
     const parsed = new URL(rawUrl);
-    return parsed.protocol === 'https:' && (parsed.hostname === 'x.ai' || parsed.hostname.endsWith('.x.ai'));
+    if (parsed.protocol !== 'https:' || parsed.port || parsed.username || parsed.password) return false;
+    const host = parsed.hostname.toLowerCase();
+    return allowedHosts.some((allowed) => allowed.toLowerCase() === host);
   } catch {
     return false;
   }
+}
+
+function isAllowedXaiOrigin(rawUrl: string): boolean {
+  return isAllowedOAuthUrl(rawUrl, [...ALLOWED_XAI_HOSTS]);
 }
 
 /**
@@ -212,6 +220,7 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
     if (descriptor.oidcDiscoveryUrl) {
       try {
         const res = await fetchImpl(descriptor.oidcDiscoveryUrl, {
+          redirect: 'manual',
           signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]),
         });
         if (res.ok) {
@@ -286,6 +295,13 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
       const errorParam = url.searchParams.get('error');
       const code = url.searchParams.get('code');
       const state = url.searchParams.get('state');
+      if (expectedState && (!state || !safeEqualString(state, expectedState))) {
+        res
+          .writeHead(400, { ...cors, 'content-type': 'text/html; charset=utf-8' })
+          .end(resultHtml(false, 'Invalid callback parameters.'));
+        // Do NOT abort active login on stray/prefetched/mismatched requests.
+        return;
+      }
       if (errorParam) {
         res
           .writeHead(400, { ...cors, 'content-type': 'text/html; charset=utf-8' })
@@ -293,11 +309,10 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
         rejectCode(new HostError('MODEL_AUTH_FAILED'));
         return;
       }
-      if (!code || (expectedState && (!state || !safeEqualString(state, expectedState)))) {
+      if (!code) {
         res
           .writeHead(400, { ...cors, 'content-type': 'text/html; charset=utf-8' })
           .end(resultHtml(false, 'Invalid callback parameters.'));
-        // Do NOT abort active login on stray/prefetched/mismatched requests.
         return;
       }
       if (settledResponse) {
@@ -413,6 +428,7 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
       if (descriptor.presetId === 'openrouter') {
         res = await fetchImpl(endpoints.tokenUrl, {
           method: 'POST',
+          redirect: 'manual',
           headers: { 'content-type': 'application/json', accept: 'application/json' },
           body: JSON.stringify({ code: delivery.code, code_verifier: verifier, code_challenge_method: 'S256' }),
           signal: AbortSignal.any([abort.signal, AbortSignal.timeout(FETCH_TIMEOUT_MS)]),
@@ -428,6 +444,7 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
         });
         res = await fetchImpl(endpoints.tokenUrl, {
           method: 'POST',
+          redirect: 'manual',
           headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
           body: form.toString(),
           signal: AbortSignal.any([abort.signal, AbortSignal.timeout(FETCH_TIMEOUT_MS)]),
@@ -439,7 +456,7 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
       if (isGrok && nonce && idToken) {
         const jwtPayload = readJwtPayload(idToken);
         const tokenNonce = str(jwtPayload?.nonce);
-        if (tokenNonce && !safeEqualString(tokenNonce, nonce)) {
+        if (!tokenNonce || !safeEqualString(tokenNonce, nonce)) {
           throw new HostError('MODEL_AUTH_FAILED');
         }
       }
@@ -490,6 +507,7 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
     if (descriptor.scopes) form.set('scope', descriptor.scopes);
     const startRes = await fetchImpl(descriptor.deviceAuthorizationUrl!, {
       method: 'POST',
+      redirect: 'manual',
       headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
       body: form.toString(),
       signal: AbortSignal.any([abort.signal, AbortSignal.timeout(FETCH_TIMEOUT_MS)]),
@@ -501,6 +519,9 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
     const verificationUrl =
       str(started.verification_uri_complete) ?? str(started.verification_uri) ?? str(started.verification_url);
     if (!deviceCode || !userCode || !verificationUrl) throw new HostError('MODEL_AUTH_FAILED');
+    if (!isAllowedOAuthUrl(verificationUrl, descriptor.allowedAuthHosts)) {
+      throw new HostError('MODEL_AUTH_URL_INVALID');
+    }
     const currentNow = now();
     let expiresAt: number;
     if (isMiniMax) {
@@ -548,6 +569,7 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
       );
       const pollRes = await fetchImpl(descriptor.tokenUrl, {
         method: 'POST',
+        redirect: 'manual',
         headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
         body: pollBody.toString(),
         signal: AbortSignal.any([abort.signal, AbortSignal.timeout(FETCH_TIMEOUT_MS)]),
@@ -698,14 +720,17 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
       throw new HostError('INVALID_FIELD', { field: 'callbackUrl' });
     }
     const errParam = parsed.searchParams.get('error');
+    const code = parsed.searchParams.get('code');
+    const returnedState = parsed.searchParams.get('state') ?? '';
+    if (session.expectedState && !safeEqualString(returnedState, session.expectedState)) {
+      throw new HostError('MODEL_AUTH_FAILED');
+    }
     if (errParam) {
       session.rejectCallbackCode?.(new HostError('MODEL_AUTH_FAILED'));
       await new Promise((r) => setTimeout(r, 20));
       return { ...session.status };
     }
-    const code = parsed.searchParams.get('code');
-    const returnedState = parsed.searchParams.get('state') ?? '';
-    if (!code || (session.expectedState && !safeEqualString(returnedState, session.expectedState))) {
+    if (!code) {
       throw new HostError('MODEL_AUTH_FAILED');
     }
     session.resolveCallbackCode({ code, respond: () => {} });
@@ -813,6 +838,10 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
     if (!needsRefresh || !refreshToken || !tokenUrl || !clientId) {
       return { apiKey: accessToken };
     }
+    const descriptor = providerOAuthDescriptor(presetId);
+    if (!descriptor || !isAllowedOAuthUrl(tokenUrl, descriptor.allowedAuthHosts)) {
+      throw new HostError('MODEL_AUTH_URL_INVALID');
+    }
     let flight = inflightRefresh.get(secretId);
     if (!flight) {
       flight = (async () => {
@@ -829,6 +858,7 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
         });
         const res = await fetchImpl(tokenUrl, {
           method: 'POST',
+          redirect: 'manual',
           headers: refreshHeaders,
           body: refreshParams.toString(),
           signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
@@ -871,6 +901,22 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
     return flight;
   }
 
+  /**
+   * Returns the raw stored OAuth `access_token` without exchanging it for a
+   * downstream session token (used for GitHub Copilot `/copilot_internal/user`
+   * quota probes which authenticate with the raw `gho_*` token).
+   */
+  async function resolveRawAccessToken(secretId: string): Promise<string | undefined> {
+    const raw = await secrets.get(secretId);
+    if (!raw) return undefined;
+    try {
+      const parsed = record(JSON.parse(raw));
+      return str(record(parsed.oauth).access_token);
+    } catch {
+      return undefined;
+    }
+  }
+
   function close(): void {
     for (const session of sessions.values()) {
       session.abort.abort();
@@ -886,6 +932,7 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
     submitCallbackUrl,
     consumeAuthorized,
     resolveCredentials,
+    resolveRawAccessToken,
     close,
   };
 }
