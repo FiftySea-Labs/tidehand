@@ -1,5 +1,5 @@
 import { HostError } from '../../../shared/host';
-import { ANDROID_TOOL_SPECS, executeEngineeringTool, SSH_TOOL_SPECS } from '../engineering-tools';
+import { ANDROID_TOOL_SPECS, CODE_NAV_SPECS, executeEngineeringTool, SSH_TOOL_SPECS } from '../engineering-tools';
 import {
   executeProactiveTool,
   PROACTIVE_CHECKLIST_MANAGE_SPEC,
@@ -64,6 +64,16 @@ export const OWNER_BUILTIN_TOOL_MODULES = createToolModuleRegistry<
   OwnerToolModuleEnableContext,
   DomainToolDispatchDeps
 >();
+
+const CODE_NAV_TOOL_NAMES = new Set(CODE_NAV_SPECS.map((s) => s.name));
+
+OWNER_BUILTIN_TOOL_MODULES.register({
+  id: 'engineering_code_nav',
+  specs: [],
+  isEnabled: () => false,
+  handles: (toolName) => CODE_NAV_TOOL_NAMES.has(toolName),
+  execute: runEngineeringModule,
+});
 
 OWNER_BUILTIN_TOOL_MODULES.register({
   id: 'engineering_ssh',

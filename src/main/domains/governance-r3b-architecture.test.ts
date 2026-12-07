@@ -513,6 +513,7 @@ test('R3b CR P0-4: matchRelayControlRoute accepts full-length self-routing webho
 test('R3b CR P1-1 & P1-2: static DOMAIN_TOOL_MODULE_REGISTRY singleton and RelayHub displaced-socket burst-bucket safety', () => {
   const ids = DOMAIN_TOOL_MODULE_REGISTRY.listModules().map((m) => m.id);
   assert.deepEqual(ids, [
+    'engineering_code_nav',
     'engineering_ssh',
     'engineering_android',
     'proactive_owner',
