@@ -34,6 +34,7 @@ import { createMemoryCuration } from './memory-curation';
 import { createFollowUps } from './follow-ups';
 import { createReviews } from './memory-reviews';
 import { createSkills } from './skills';
+import { resolveInlineSkillIdsForRun } from './skill-inline-resolver';
 import { createSkillLearningSuggestions, type SkillLearningSynthesizer } from './skill-learning-suggestions';
 import { createMcp, type CreateMcpOptions, type DomainSecrets } from './mcp';
 import { createMcpApps } from './mcp-apps';
@@ -640,13 +641,7 @@ export function createDomains(
       if (run.request.trigger === 'memory_curation') return curation.prepare(run);
       if (run.request.trigger === 'flow_retrospective') return flowRetrospective.prepare(run);
       if (run.request.trigger === 'follow_up') followUps.check(run);
-      const prepared =
-        run.request.trigger === 'group_message'
-          ? groupChats.prepare(run)
-          : run.request.executor.kind === 'bot'
-            ? await bots.prepare(run)
-            : flows.prepare(run);
-      if (run.request.trigger !== 'follow_up') skills.decorate(run, prepared);
+      let referencedContextBlock: string | undefined;
       if (
         run.request.executor.kind === 'bot' &&
         (run.request.trigger === 'bot_message' || run.request.trigger === 'group_message')
@@ -655,22 +650,13 @@ export function createDomains(
         const rawContextRefs = Array.isArray(run.request.input?.contextRefs)
           ? (run.request.input.contextRefs as import('@tidehand/composer-kit').StructuredContextRef[])
           : undefined;
-        const alreadyBoundSkillIds = new Set<string>(
-          Array.isArray(prepared.metadata?.skills)
-            ? (prepared.metadata.skills as Array<{ id?: string; mode?: 'inline' | 'catalog' }>)
-                // Only treat inline-injected skills as already present in the system prompt;
-                // catalog-only opt-out skills still need full content loaded when explicitly @mentioned.
-                .filter((s) => s.mode !== 'catalog')
-                .map((s) => s.id)
-                .filter((v): v is string => typeof v === 'string')
-            : [],
-        );
+        const alreadyBoundSkillIds = resolveInlineSkillIdsForRun(store, run, aclStore);
         const principalId =
           typeof run.request.origin?.principalId === 'string' ? run.request.origin.principalId : undefined;
         const principalPolicy = aclStore.resolvePolicy(resolveRunPrincipalId(run));
         const nonOwnerRun = isNonOwnerRun(run, principalPolicy);
         const nonOwnerChannelDm = isNonOwnerChannelDm(run);
-        const contextBlock = await composerMentions.resolveContextMentions({
+        referencedContextBlock = await composerMentions.resolveContextMentions({
           botId: run.request.executor.id,
           groupChatId: run.request.target.groupChatId,
           isGroupChat: run.request.trigger === 'group_message',
@@ -681,19 +667,14 @@ export function createDomains(
           nonOwnerChannelDm,
           alreadyBoundSkillIds,
         });
-        if (contextBlock) {
-          const lastUser = [...prepared.messages].reverse().find((m) => m.role === 'user');
-          if (lastUser) {
-            lastUser.content = `${contextBlock}\n\n${lastUser.content}`;
-            if (Array.isArray(lastUser.parts) && lastUser.parts.length > 0) {
-              const firstText = lastUser.parts.find((p) => p.type === 'text');
-              if (firstText && firstText.type === 'text') {
-                firstText.text = `${contextBlock}\n\n${firstText.text}`;
-              }
-            }
-          }
-        }
       }
+      const prepared =
+        run.request.trigger === 'group_message'
+          ? groupChats.prepare(run, referencedContextBlock ? { referencedContextBlock } : undefined)
+          : run.request.executor.kind === 'bot'
+            ? await bots.prepare(run, referencedContextBlock ? { referencedContextBlock } : undefined)
+            : flows.prepare(run);
+      if (run.request.trigger !== 'follow_up') skills.decorate(run, prepared);
       tools.decorate(run, prepared);
       if (
         run.request.executor.kind === 'bot' &&

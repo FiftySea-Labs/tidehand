@@ -11,6 +11,7 @@ import { redactText } from '../diagnostics/redact';
 import { normalizeAnthropicUsage, normalizeOpenAiUsage } from '../../shared/usage-normalize';
 import { classifyChatGptUpstreamError, createChatGptSseUnwrapper } from './chatgpt-siwc-adapter';
 import { ContinuationCompactor } from './continuation-compactor';
+import { buildVerifiedAnthropicContinuation, normalizePiToolCallId } from './pi-proxy-continuation';
 import { dispatchPiProxyUpstream, safeCancelBody, type PiProxyExposedTool } from './pi-proxy-outbound';
 import { defaultInlineMediaBudget } from './request-size-control';
 import { failureCode, isContextOverflowErrorMessage, record, str, type RuntimeInput } from './types';
@@ -338,6 +339,8 @@ function extractToolMessageText(message: Data): string {
   return '';
 }
 
+export { normalizePiToolCallId };
+
 export interface PiToolBinding {
   exposedName: string;
   legacyName: string;
@@ -536,6 +539,8 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         releaseIdle?.();
       }
       completedTools.add(id);
+      const canonicalId = normalizePiToolCallId(id, protocol);
+      if (canonicalId !== id) completedTools.add(canonicalId);
       if (!clientDisconnected && !response.writableEnded) {
         response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ result }));
       }
@@ -554,6 +559,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         })
       : [];
     if (declared.some((name) => !name || !tools.has(name))) throw new HostError('MODEL_TOOL_DENIED');
+    const canonId = (rawId: string) => normalizePiToolCallId(rawId, protocol);
     const assistantCallNameById = new Map<string, string>();
     for (const message of upstreamMessages) {
       if (message.role === 'assistant' && Array.isArray(message.tool_calls)) {
@@ -564,12 +570,26 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
           if (callId && fnName) assistantCallNameById.set(callId, fnName);
         }
       }
+      if (protocol === 'anthropic-messages' && message.role === 'assistant' && Array.isArray(message.content)) {
+        for (const block of message.content) {
+          const rec = record(block);
+          if (rec.type === 'tool_use') {
+            const callId = str(rec.id);
+            const fnName = str(rec.name);
+            if (callId && fnName) assistantCallNameById.set(callId, fnName);
+          }
+        }
+      }
     }
     for (const item of upstreamResponsesItems) {
       if (item.type === 'function_call') {
-        const callId = str(item.call_id) ?? str(item.id);
+        const rawCallId = str(item.call_id) ?? str(item.id);
         const fnName = str(item.name);
-        if (callId && fnName) assistantCallNameById.set(callId, fnName);
+        if (rawCallId && fnName) {
+          assistantCallNameById.set(rawCallId, fnName);
+          const canonical = canonId(rawCallId);
+          if (canonical !== rawCallId) assistantCallNameById.set(canonical, fnName);
+        }
       }
     }
     const returnedTools = upstreamMessages.filter(
@@ -578,21 +598,41 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
     );
     const returnedResponsesTools = upstreamResponsesItems.filter(
       (item) =>
-        item.type === 'function_call_output' && typeof item.call_id === 'string' && completedTools.has(item.call_id),
+        item.type === 'function_call_output' &&
+        typeof item.call_id === 'string' &&
+        completedTools.has(canonId(item.call_id)),
     );
+    const returnedAnthropicToolIds: string[] = [];
+    if (protocol === 'anthropic-messages') {
+      for (const message of upstreamMessages) {
+        if (message.role !== 'user' || !Array.isArray(message.content)) continue;
+        for (const block of message.content) {
+          const rec = record(block);
+          if (
+            rec.type === 'tool_result' &&
+            typeof rec.tool_use_id === 'string' &&
+            completedTools.has(rec.tool_use_id)
+          ) {
+            returnedAnthropicToolIds.push(rec.tool_use_id);
+          }
+        }
+      }
+    }
     const newChatToolIds = returnedTools
       .map((message) => String(message.tool_call_id))
       .filter((callId) => !includedTools.has(callId));
     const newResponsesToolIds = returnedResponsesTools
-      .map((item) => String(item.call_id))
+      .map((item) => canonId(String(item.call_id)))
       .filter((callId) => !includedTools.has(callId));
-    const newToolIds = [...newChatToolIds, ...newResponsesToolIds];
+    const newAnthropicToolIds = returnedAnthropicToolIds.filter((callId) => !includedTools.has(callId));
+    const newToolIds = [...newChatToolIds, ...newResponsesToolIds, ...newAnthropicToolIds];
     const seenLocalErrorIds = new Set<string>();
     const seenUnknownErrorIds = new Set<string>();
     const pendingSanitizedContent = new Map<string, string>();
-    const classifyLocalError = (callId: string, rawText: string): boolean => {
+    const classifyLocalError = (rawCallId: string, rawText: string): boolean => {
+      const callId = canonId(rawCallId);
       if (completedTools.has(callId) || includedTools.has(callId) || seenLocalErrorIds.has(callId)) return false;
-      const calledName = assistantCallNameById.get(callId);
+      const calledName = assistantCallNameById.get(callId) ?? assistantCallNameById.get(rawCallId);
       if (!calledName) return false;
       if (!tools.has(calledName)) {
         if (!LOCAL_TOOL_ERROR_RE.test(rawText)) return false;
@@ -621,7 +661,21 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
           return classifyLocalError(item.call_id, outputText);
         })
       : [];
-    const totalLocalErrorCount = localErrorTools.length + localErrorResponsesTools.length;
+    const localErrorAnthropicToolIds: string[] = [];
+    if (started && protocol === 'anthropic-messages') {
+      for (const message of upstreamMessages) {
+        if (message.role !== 'user' || !Array.isArray(message.content)) continue;
+        for (const block of message.content) {
+          const rec = record(block);
+          if (rec.type !== 'tool_result' || typeof rec.tool_use_id !== 'string') continue;
+          if (classifyLocalError(rec.tool_use_id, extractToolMessageText(rec))) {
+            localErrorAnthropicToolIds.push(rec.tool_use_id);
+          }
+        }
+      }
+    }
+    const totalLocalErrorCount =
+      localErrorTools.length + localErrorResponsesTools.length + localErrorAnthropicToolIds.length;
     const nextConsecutiveLocalRecoveries =
       newToolIds.length > 0 ? 0 : totalLocalErrorCount > 0 ? consecutiveLocalRecoveries + 1 : 0;
     const exceededRecoveryBudget =
@@ -672,12 +726,29 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       for (const item of upstreamResponsesItems) {
         if (unmatchedTools.length >= 4) break;
         if (item.type !== 'function_call_output' || typeof item.call_id !== 'string') continue;
-        if (completedTools.has(item.call_id) || includedTools.has(item.call_id)) continue;
+        const callId = canonId(item.call_id);
+        if (completedTools.has(callId) || includedTools.has(callId)) continue;
         const outputText = typeof item.output === 'string' ? item.output : extractToolMessageText(item);
         unmatchedTools.push({
-          name: assistantCallNameById.get(item.call_id) ?? 'unknown',
+          name: assistantCallNameById.get(callId) ?? assistantCallNameById.get(item.call_id) ?? 'unknown',
           preview: outputText.trim().slice(0, 160),
         });
+      }
+      if (protocol === 'anthropic-messages') {
+        for (const message of upstreamMessages) {
+          if (unmatchedTools.length >= 4) break;
+          if (message.role !== 'user' || !Array.isArray(message.content)) continue;
+          for (const block of message.content) {
+            if (unmatchedTools.length >= 4) break;
+            const rec = record(block);
+            if (rec.type !== 'tool_result' || typeof rec.tool_use_id !== 'string') continue;
+            if (completedTools.has(rec.tool_use_id) || includedTools.has(rec.tool_use_id)) continue;
+            unmatchedTools.push({
+              name: assistantCallNameById.get(rec.tool_use_id) ?? 'unknown',
+              preview: extractToolMessageText(rec).trim().slice(0, 160),
+            });
+          }
+        }
       }
       const details: Data = {
         reason,
@@ -720,7 +791,13 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
           if (sanitized !== undefined) sanitizedLocalErrorContent.set(callId, sanitized);
         }
         for (const item of localErrorResponsesTools) {
-          const callId = String(item.call_id);
+          const callId = canonId(String(item.call_id));
+          recoveredToolCalls.add(callId);
+          includedTools.add(callId);
+          const sanitized = pendingSanitizedContent.get(callId);
+          if (sanitized !== undefined) sanitizedLocalErrorContent.set(callId, sanitized);
+        }
+        for (const callId of localErrorAnthropicToolIds) {
           recoveredToolCalls.add(callId);
           includedTools.add(callId);
           const sanitized = pendingSanitizedContent.get(callId);
@@ -774,7 +851,8 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       const retainedResponsesCallIds = new Set<string>();
       for (const item of upstreamResponsesItems) {
         if (item.type === 'function_call') {
-          const callId = str(item.call_id) ?? str(item.id);
+          const rawCallId = str(item.call_id) ?? str(item.id);
+          const callId = rawCallId ? canonId(rawCallId) : undefined;
           if (callId && allowedToolCallIds.has(callId)) {
             retainedResponsesCallIds.add(callId);
           }
@@ -784,11 +862,13 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       const rawResponsesContinuation = upstreamResponsesItems
         .filter((item) => {
           if (item.type === 'function_call') {
-            const callId = str(item.call_id) ?? str(item.id);
+            const rawCallId = str(item.call_id) ?? str(item.id);
+            const callId = rawCallId ? canonId(rawCallId) : undefined;
             return Boolean(callId && retainedResponsesCallIds.has(callId));
           }
           if (item.type === 'function_call_output') {
-            const callId = str(item.call_id);
+            const rawCallId = str(item.call_id);
+            const callId = rawCallId ? canonId(rawCallId) : undefined;
             return Boolean(callId && allowedToolCallIds.has(callId) && retainedResponsesCallIds.has(callId));
           }
           if (item.type === 'reasoning') return true;
@@ -797,13 +877,23 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         })
         .map((item) => {
           if (item.type === 'function_call_output' && typeof item.call_id === 'string') {
-            const sanitized = sanitizedLocalErrorContent.get(item.call_id);
+            const sanitized = sanitizedLocalErrorContent.get(canonId(item.call_id));
             if (sanitized !== undefined) return { ...item, output: sanitized };
           }
           return item;
         });
       const responsesContinuation = continuationCompactor.compactResponsesContinuation(
         rawResponsesContinuation,
+        assistantCallNameById,
+      ).items;
+      // Strictly keep verified Anthropic assistant/user tool continuation pairs
+      // (never pass through pi's JSON-stringified placeholder initial user message).
+      const rawAnthropicContinuation =
+        protocol === 'anthropic-messages'
+          ? buildVerifiedAnthropicContinuation(upstreamMessages, allowedToolCallIds, sanitizedLocalErrorContent)
+          : [];
+      const anthropicContinuation = continuationCompactor.compactAnthropicContinuation(
+        rawAnthropicContinuation,
         assistantCallNameById,
       ).items;
       const exposedTools: PiProxyExposedTool[] = declared.flatMap((name) => {
@@ -828,6 +918,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         content,
         continuation,
         responsesContinuation,
+        anthropicContinuation,
         exposedTools,
         incomingHeaders: request.headers as Record<string, string | string[] | undefined>,
         upstreamSignal,

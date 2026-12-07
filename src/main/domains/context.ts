@@ -48,6 +48,8 @@ export type SessionCompaction = Item & {
   sourceIds: string[];
   invalidated: boolean;
   nativeInPlace?: boolean;
+  /** Frozen memory/doc snapshot key inherited across native CLI in-place compactions. */
+  inheritedSnapshotKey?: string;
   createdAt: number;
 };
 
@@ -582,6 +584,7 @@ export function persistCompaction(
     minReductionRatio?: number;
     summaryOverride?: string;
     nativeInPlace?: boolean;
+    inheritedSnapshotKey?: string;
     afterTokensOverride?: number;
   },
 ): SessionCompaction {
@@ -624,6 +627,9 @@ export function persistCompaction(
     sourceIds,
     invalidated: false,
     ...(params.nativeInPlace ? { nativeInPlace: true } : {}),
+    ...(params.nativeInPlace && params.inheritedSnapshotKey
+      ? { inheritedSnapshotKey: params.inheritedSnapshotKey }
+      : {}),
     createdAt: Date.now(),
   });
 }

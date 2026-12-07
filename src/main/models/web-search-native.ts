@@ -1,6 +1,15 @@
-import { providerPreset, type ModelProtocol } from '../../shared/provider-presets';
+import { modelProtocol, providerPreset, type ModelProtocol } from '../../shared/provider-presets';
 import type { Data } from '../../shared/host';
 import type { Connection, Kind } from './types';
+
+/**
+ * Direct-API wire protocols supported by TideHand's Pi proxy tool loop.
+ */
+export const PI_TOOL_CAPABLE_PROTOCOLS: ReadonlySet<ModelProtocol> = new Set([
+  'openai-chat',
+  'openai-responses',
+  'anthropic-messages',
+]);
 
 /**
  * Runtimes that ship their own first-party web search capability when
@@ -47,9 +56,11 @@ export function hasNativeRuntimeWebSearch(kind: Kind): boolean {
  */
 export function isToolCapablePiConnection(connection: Connection): boolean {
   if (connection.kind !== 'pi') return false;
+  const protocol = modelProtocol(connection.protocol);
+  if (!PI_TOOL_CAPABLE_PROTOCOLS.has(protocol)) return false;
   if (connection.presetId) {
     const preset = providerPreset(connection.presetId);
-    if (preset && preset.available && !preset.local && preset.protocol === 'openai-chat') {
+    if (preset && preset.available && !preset.local && PI_TOOL_CAPABLE_PROTOCOLS.has(preset.protocol)) {
       return true;
     }
   }

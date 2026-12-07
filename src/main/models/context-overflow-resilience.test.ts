@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { HostError, type Data, type Execution, type PromptMessage, type Run } from '../../shared/host';
 import { estimateTokens } from '../context/tokens';
+import { computeHarnessSessionKey } from '../context/session-keys';
 import {
   COMPACTION_FAILURE_LIMIT,
   COMPACTION_INEFFECTIVE_LIMIT,
@@ -515,8 +516,15 @@ test('PR 4: dispatch performs single-shot two-level emergency recovery on MODEL_
     assert.equal(seenInputs[1]!.handle, undefined, 'Stale handle must be cleared on overflow recovery');
     assert.ok(phases.some((p) => p.data?.overflowRecoveryLevel === 1));
 
-    // Case 2: Both Attempt 1 and Attempt 2 overflow -> MUST stop after 1 recovery and throw MODEL_CONTEXT_OVERFLOW.
+    // Case 2: All attempts overflow -> escalates Level 1 -> Level 2 and stops cleanly after 3 total attempts.
     let alwaysOverflowCalls = 0;
+    const alwaysOverflowPhases: Array<{ phase: string; data?: Data }> = [];
+    const alwaysOverflowExecution: Execution = {
+      ...execution,
+      phase: (_id, phase, data) => {
+        alwaysOverflowPhases.push({ phase, data });
+      },
+    };
     const alwaysOverflowRuntime: Runtime = {
       tools: true,
       async run(input) {
@@ -528,7 +536,7 @@ test('PR 4: dispatch performs single-shot two-level emergency recovery on MODEL_
       },
     };
     await assert.rejects(
-      () => dispatch(store, dummySecrets, makeStubRuntimes(alwaysOverflowRuntime), execution),
+      () => dispatch(store, dummySecrets, makeStubRuntimes(alwaysOverflowRuntime), alwaysOverflowExecution),
       (err: unknown) => {
         assert.ok(err instanceof HostError);
         assert.equal(err.code, 'MODEL_CONTEXT_OVERFLOW');
@@ -537,7 +545,9 @@ test('PR 4: dispatch performs single-shot two-level emergency recovery on MODEL_
         return true;
       },
     );
-    assert.equal(alwaysOverflowCalls, 2, 'Overflow recovery must run at most once per run');
+    assert.equal(alwaysOverflowCalls, 3, 'Overflow recovery must escalate Level 1 -> Level 2 and stop cleanly');
+    assert.ok(alwaysOverflowPhases.some((p) => p.data?.overflowRecoveryLevel === 1));
+    assert.ok(alwaysOverflowPhases.some((p) => p.data?.overflowRecoveryLevel === 2));
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });
@@ -1043,5 +1053,231 @@ test('CR regression #3 & suggested #1/#3/#5/#6: CLI overflow separation, CJK-awa
   } finally {
     proxy.close();
     mockAnth.close();
+  }
+});
+
+test('T4-DISP-03: dispatch escalates Level 1 -> Level 2 on repeated MODEL_CONTEXT_OVERFLOW and succeeds on Attempt 3', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-t4-disp-03-'));
+  const store = openWorkspace(join(dir, 'state.sqlite'));
+  try {
+    const conn = makeConnection({ id: 'conn-l2' });
+    const model = makeModel({ id: 'model-l2', connectionId: conn.id, contextWindow: 16_000 });
+    store.put(TABLE.connection, conn);
+    store.put(TABLE.model, model);
+
+    const longHistory: PromptMessage[] = [
+      { role: 'system', content: 'System rules: ' + 'R'.repeat(3_000) },
+      { role: 'user', content: 'Turn 1: ' + 'A'.repeat(12_000) },
+      { role: 'assistant', content: 'Reply 1: ' + 'B'.repeat(12_000) },
+      { role: 'user', content: 'Turn 2: ' + 'C'.repeat(12_000) },
+      { role: 'assistant', content: 'Reply 2: ' + 'D'.repeat(12_000) },
+      { role: 'user', content: 'Final question: ' + 'E'.repeat(10_000) },
+    ];
+
+    const seen: RuntimeInput[] = [];
+    const phases: Array<{ phase: string; data?: Data }> = [];
+    const runtime: Runtime = {
+      tools: true,
+      async run(input) {
+        seen.push(input);
+        input.sent();
+        if (seen.length <= 2) {
+          throw new RunError('MODEL_CONTEXT_OVERFLOW', 'unexecuted', true, {
+            reason: 'CONTEXT_LENGTH_EXCEEDED',
+            protocolMessage: 'prompt is too long',
+          });
+        }
+        input.accepted();
+        input.delta('Recovered at Level 2');
+        return { text: 'Recovered at Level 2' };
+      },
+    };
+    const execution: Execution = {
+      run: {
+        id: 'run-l2',
+        request: {
+          requestId: 'req-l2',
+          trigger: 'bot_message',
+          executor: { kind: 'bot', id: 'bot-l2' },
+          target: { sessionId: 'sess-l2' },
+          input: { text: 'Final question' },
+        },
+        status: 'running',
+        lastSeq: 0,
+        text: '',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      },
+      prepared: {
+        selection: { kind: 'direct', connectionId: conn.id, modelId: model.modelId },
+        messages: longHistory,
+        tools: [{ name: 'big_tool', description: 'T'.repeat(4_000), inputSchema: { type: 'object', properties: {} } }],
+        sessionMode: 'resume_owned',
+        sessionRef: 'sess-l2',
+        contextFingerprint: 'fp-l2',
+        metadata: { handoffSystem: 'Minimal handoff system.' },
+      },
+      signal: new AbortController().signal,
+      attempt: () => `att-${seen.length + 1}`,
+      delta: () => {},
+      phase: (_id, phase, data) => {
+        phases.push({ phase, data });
+      },
+      callTool: async () => ({}),
+      ask: async () => ({}),
+    };
+
+    const result = await dispatch(store, dummySecrets, makeStubRuntimes(runtime), execution);
+    assert.equal(result.text, 'Recovered at Level 2');
+    assert.equal(seen.length, 3);
+    assert.ok(phases.some((p) => p.data?.overflowRecoveryLevel === 1));
+    assert.ok(phases.some((p) => p.data?.overflowRecoveryLevel === 2));
+    // Attempt 3 (Level 2) must be strictly smaller than Attempt 2 (Level 1) and use minimal handoff system.
+    const attempt2Chars = seen[1]!.messages.reduce((s, m) => s + m.content.length, 0);
+    const attempt3Chars = seen[2]!.messages.reduce((s, m) => s + m.content.length, 0);
+    assert.ok(attempt3Chars < attempt2Chars, 'Level 2 messages must shrink strictly below Level 1');
+    assert.match(seen[2]!.messages[0]!.content, /Minimal handoff system/u);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('T4-DISP-04: trust_configured_routes cross-provider failover skips approval and preserves boundedHandoffMessages + working_state_ledger', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-t4-disp-04-'));
+  const store = openWorkspace(join(dir, 'state.sqlite'));
+  try {
+    store.put(TABLE.settings, { id: 'handoff-policy', version: 1, policy: 'trust_configured_routes' });
+
+    const connA = makeConnection({
+      id: 'conn-prov-a',
+      name: 'OpenAI Primary',
+      presetId: 'openai-api',
+      baseUrl: 'https://api.openai.com/v1',
+      protocol: 'openai-responses',
+    });
+    const connB = makeConnection({
+      id: 'conn-prov-b',
+      name: 'Anthropic Backup',
+      presetId: 'anthropic-api',
+      baseUrl: 'https://api.anthropic.com',
+      protocol: 'anthropic-messages',
+    });
+    const modelA = makeModel({
+      id: 'm-a',
+      connectionId: connA.id,
+      modelId: 'gpt-5',
+      modelKey: 'openai/gpt-5',
+      protocol: 'openai-responses',
+    });
+    const modelB = makeModel({
+      id: 'm-b',
+      connectionId: connB.id,
+      modelId: 'claude-sonnet-4-5',
+      modelKey: 'anthropic/claude-sonnet-4-5',
+      protocol: 'anthropic-messages',
+    });
+    store.put(TABLE.connection, connA);
+    store.put(TABLE.connection, connB);
+    store.put(TABLE.model, modelA);
+    store.put(TABLE.model, modelB);
+    store.put(TABLE.route, {
+      id: 'route-custom-failover',
+      kind: 'modelRoute',
+      version: 1,
+      name: 'Custom Multi-Provider Route',
+      enabled: true,
+      automatic: false,
+      autoFallback: true,
+      strategy: 'priority',
+      candidates: [
+        { connectionId: connA.id, modelId: modelA.modelId, enabled: true },
+        { connectionId: connB.id, modelId: modelB.modelId, enabled: true },
+      ],
+    });
+    // Seed existing owned session on Provider A + a turn_change_set for <working_state_ledger>.
+    store.put<OwnedSession>(TABLE.session, {
+      id: computeHarnessSessionKey('bot-trust', 'sess-trust'),
+      connectionId: connA.id,
+      identityEpoch: 1,
+      modelId: modelA.modelId,
+      fingerprint: 'fp-trust',
+      handle: 'h-prov-a',
+    });
+    store.put('turn_change_sets', {
+      id: 'tcs-trust-1',
+      botId: 'bot-trust',
+      sessionId: 'sess-trust',
+      runId: 'run-prev',
+      createdAt: Date.now() - 1000,
+      files: [{ path: 'src/main/models/dispatch.ts', status: 'modified', additions: 5, deletions: 1 }],
+    });
+
+    let askCalled = 0;
+    let backupMessages: PromptMessage[] = [];
+    const runtime: Runtime = {
+      tools: true,
+      async run(input) {
+        input.sent();
+        if (input.connection.id === connA.id) {
+          throw new RunError('MODEL_RATE_LIMITED', 'unexecuted', true);
+        }
+        backupMessages = input.messages;
+        input.accepted();
+        input.delta('Handled by backup provider');
+        return { text: 'Handled by backup provider' };
+      },
+    };
+    const execution: Execution = {
+      run: {
+        id: 'run-trust-2',
+        request: {
+          requestId: 'req-trust-2',
+          trigger: 'bot_message',
+          executor: { kind: 'bot', id: 'bot-trust' },
+          target: { sessionId: 'sess-trust' },
+          input: { text: 'Continue refactoring.' },
+        },
+        status: 'running',
+        lastSeq: 0,
+        text: '',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      },
+      prepared: {
+        selection: { kind: 'modelRoute', routeId: 'route-custom-failover' },
+        messages: [
+          { role: 'system', content: 'You are Trust Bot.' },
+          { role: 'user', content: 'Earlier requirement: keep API backward compatible.' },
+          { role: 'assistant', content: 'Understood, keeping API backward compatible.' },
+          { role: 'user', content: 'Continue refactoring.' },
+        ],
+        tools: [],
+        sessionMode: 'resume_owned',
+        sessionRef: 'sess-trust',
+        contextFingerprint: 'fp-trust',
+        metadata: { handoffSystem: 'You are Trust Bot.' },
+      },
+      signal: new AbortController().signal,
+      attempt: () => 'att-trust',
+      delta: () => {},
+      phase: () => {},
+      callTool: async () => ({}),
+      ask: async () => {
+        askCalled += 1;
+        return { decision: 'allow' };
+      },
+    };
+
+    const result = await dispatch(store, dummySecrets, makeStubRuntimes(runtime), execution);
+    assert.equal(result.text, 'Handled by backup provider');
+    assert.equal(askCalled, 0, 'trust_configured_routes must skip interactive handoff approval');
+    const joined = backupMessages.map((m) => m.content).join('\n');
+    assert.match(joined, /Earlier requirement: keep API backward compatible\./u);
+    assert.match(joined, /<working_state_ledger>/u);
+    assert.match(joined, /dispatch\.ts/u);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

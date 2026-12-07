@@ -172,4 +172,71 @@ export class ContinuationCompactor {
 
     return { items: cloned, compactedCount: this.#lockedStubs.size };
   }
+
+  compactAnthropicContinuation(
+    continuation: readonly Data[],
+    toolNameByCallId: ReadonlyMap<string, string>,
+  ): { items: Data[]; compactedCount: number } {
+    type Entry = { msgIdx: number; blockIdx: number; callId: string; text: string };
+    const toolEntries: Entry[] = [];
+    const cloned: Data[] = continuation.map((msg) => ({
+      ...msg,
+      ...(Array.isArray(msg.content)
+        ? {
+            content: msg.content.map((part) =>
+              part && typeof part === 'object' && !Array.isArray(part) ? { ...(part as Data) } : part,
+            ),
+          }
+        : {}),
+    }));
+
+    const applyStubToBlock = (block: Data, stub: string): void => {
+      if (Array.isArray(block.content)) {
+        const nonText = block.content.filter(
+          (part) => !(part && typeof part === 'object' && (part as Data).type === 'text'),
+        );
+        block.content = nonText.length > 0 ? [{ type: 'text', text: stub }, ...nonText] : stub;
+      } else {
+        block.content = stub;
+      }
+    };
+
+    for (let i = 0; i < cloned.length; i += 1) {
+      const msg = cloned[i]!;
+      if (msg.role !== 'user' || !Array.isArray(msg.content)) continue;
+      for (let b = 0; b < msg.content.length; b += 1) {
+        const block = msg.content[b];
+        if (!block || typeof block !== 'object' || Array.isArray(block)) continue;
+        const rec = block as Data;
+        if (rec.type !== 'tool_result' || typeof rec.tool_use_id !== 'string') continue;
+        const callId = rec.tool_use_id;
+        const locked = this.#lockedStubs.get(callId);
+        if (locked !== undefined) {
+          applyStubToBlock(rec, locked);
+        }
+        toolEntries.push({ msgIdx: i, blockIdx: b, callId, text: readToolText(rec.content) });
+      }
+    }
+
+    let totalChars = toolEntries.reduce((sum, entry) => sum + entry.text.length, 0);
+    if (totalChars <= this.#policy.triggerChars) {
+      return { items: cloned, compactedCount: this.#lockedStubs.size };
+    }
+
+    const evictableCount = Math.max(0, toolEntries.length - this.#policy.keepRecentTools);
+    for (let i = 0; i < evictableCount && totalChars > this.#policy.targetChars; i += 1) {
+      const entry = toolEntries[i]!;
+      if (this.#lockedStubs.has(entry.callId)) continue;
+      const toolName = toolNameByCallId.get(entry.callId) ?? 'tool';
+      const stub = buildDeterministicToolStub(toolName, entry.text);
+      if (stub.length < entry.text.length) {
+        this.#lockedStubs.set(entry.callId, stub);
+        const targetBlock = (cloned[entry.msgIdx]!.content as Data[])[entry.blockIdx]!;
+        applyStubToBlock(targetBlock, stub);
+        totalChars -= entry.text.length - stub.length;
+      }
+    }
+
+    return { items: cloned, compactedCount: this.#lockedStubs.size };
+  }
 }

@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { CHATGPT_SIWC_PRESET_ID } from '../../shared/chatgpt-siwc';
 import { modelProtocol } from '../../shared/provider-presets';
 import { HostError, type Data, type RunUsage } from '../../shared/host';
 import { redactText } from '../diagnostics/redact';
@@ -14,6 +13,7 @@ import { piProxy, resolvePiToolBindings, type PiProxyErrorDetail } from './pi-pr
 import type { ResolveRuntime } from './runtimes/manager';
 import { piRpcArguments } from './runtimes/probe';
 import { loadModelShim } from './shims/loader';
+import { PI_TOOL_CAPABLE_PROTOCOLS } from './web-search-native';
 import {
   isContextOverflowErrorMessage,
   record,
@@ -123,8 +123,7 @@ export function createPi(
     },
     async run(input) {
       const protocol = modelProtocol(input.protocol ?? input.connection.protocol);
-      const isChatGptSiwc = input.connection.presetId === CHATGPT_SIWC_PRESET_ID && protocol === 'openai-responses';
-      if (protocol !== 'openai-chat' && !isChatGptSiwc && input.tools.length) {
+      if (!PI_TOOL_CAPABLE_PROTOCOLS.has(protocol) && input.tools.length) {
         throw new HostError('MODEL_TOOLS_UNVERIFIED');
       }
       return workspace(async (dir) => {

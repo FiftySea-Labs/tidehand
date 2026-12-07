@@ -1,5 +1,8 @@
 import { deepEqual, equal, ok, rejects } from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { isValidRemoteTopic } from '@tidehand/remote-protocol';
 import { HostError, type Data, type HostResponse, type Item, type Run, type Runs, type Store } from '../../shared/host';
@@ -559,4 +562,321 @@ test('resolveGroupUserDisplayName uses real names for members and customized own
   equal(resolveGroupUserDisplayName(blankMember, { kind: 'desktop', senderDisplayName: 'SpoofedAdmin' }), 'User');
   equal(resolveGroupUserDisplayName(blankMember, { kind: 'remote' }), 'User');
   equal(resolveGroupUserDisplayName(undefined, { kind: 'desktop' }), 'You');
+});
+
+test('T4-GRP-01: failed/cancelled/interrupted group member runs never advance botCursors or inject fake NO_REPLY, and retry delivers trigger + deltas', async () => {
+  const { store, runs, domains, invoke } = createTestWorkspace();
+  const botA = await invoke<{ id: string }>('bots.save', { name: 'Alpha', role: 'Architect' });
+  const botB = await invoke<{ id: string }>('bots.save', { name: 'Beta', role: 'Reviewer' });
+  const gc = await invoke<GroupChat>('groupChats.save', {
+    name: 'Cursor Guard Room',
+    memberBotIds: [botA.id, botB.id],
+    leadBotId: botA.id,
+  });
+
+  // Turn 1: @all routes to both BOT A and BOT B.
+  const sent1 = await invoke<{ groupSessionId: string; runIds: string[]; messageId: string }>('groupChats.send', {
+    groupChatId: gc.id,
+    requestId: 'req-grp-cursor-1',
+    text: '@all Please review the rollout checklist.',
+  });
+  equal(sent1.runIds.length, 2);
+  const runA = sent1.runIds.map((id) => runs.get(id)!).find((r) => r.request.executor.id === botA.id)!;
+  const runB = sent1.runIds.map((id) => runs.get(id)!).find((r) => r.request.executor.id === botB.id)!;
+
+  // BOT A succeeds; BOT B fails.
+  const prepA = await domains.prepare(runA);
+  const settledA = store.put<Run>('runs', { ...runA, status: 'succeeded', text: 'Alpha: looks good.' });
+  domains.settle(settledA, prepA);
+
+  const prepB = await domains.prepare(runB);
+  const settledB = store.put<Run>('runs', { ...runB, status: 'failed', text: '', error: 'MODEL_RATE_LIMITED' });
+  domains.settle(settledB, prepB);
+
+  const sessionAfterFail = store.get<GroupSession>('group_sessions', sent1.groupSessionId)!;
+  ok((sessionAfterFail.botCursors?.[botA.id]?.lastDeliveredSeq ?? 0) > 0, 'BOT A cursor must advance on success');
+  equal(sessionAfterFail.botCursors?.[botB.id], undefined, 'Failed BOT B cursor must NOT advance');
+
+  // Retry BOT B -> cancelled run must STILL not advance cursor.
+  const retry1 = await invoke<{ runId: string }>('groupChats.retry', {
+    runId: runB.id,
+    requestId: 'req-grp-retry-cancel',
+  });
+  const runB2 = runs.get(retry1.runId)!;
+  const prepB2 = await domains.prepare(runB2);
+  const userPromptB2 = prepB2.messages[prepB2.messages.length - 1]!.content;
+  ok(
+    userPromptB2.includes('Please review the rollout checklist.'),
+    'Retried BOT B must still receive original trigger',
+  );
+  domains.settle(store.put<Run>('runs', { ...runB2, status: 'cancelled', text: '' }), prepB2);
+  equal(
+    store.get<GroupSession>('group_sessions', sent1.groupSessionId)?.botCursors?.[botB.id],
+    undefined,
+    'Cancelled BOT B cursor must NOT advance',
+  );
+
+  // Retry BOT B again -> interrupted run must STILL not advance cursor.
+  const retry2 = await invoke<{ runId: string }>('groupChats.retry', {
+    runId: runB2.id,
+    requestId: 'req-grp-retry-interrupt',
+  });
+  const runB3 = runs.get(retry2.runId)!;
+  const prepB3 = await domains.prepare(runB3);
+  domains.settle(store.put<Run>('runs', { ...runB3, status: 'interrupted', text: '' }), prepB3);
+  equal(
+    store.get<GroupSession>('group_sessions', sent1.groupSessionId)?.botCursors?.[botB.id],
+    undefined,
+    'Interrupted BOT B cursor must NOT advance',
+  );
+
+  // Final retry succeeds -> BOT B receives trigger + Alpha reply without fake NO_REPLY, then advances cursor.
+  const retry3 = await invoke<{ runId: string }>('groupChats.retry', {
+    runId: runB3.id,
+    requestId: 'req-grp-retry-ok',
+  });
+  const runB4 = runs.get(retry3.runId)!;
+  const prepB4 = await domains.prepare(runB4);
+  const allPromptText = prepB4.messages.map((m) => m.content).join('\n');
+  ok(allPromptText.includes('Please review the rollout checklist.'));
+  equal(
+    prepB4.messages.some((m) => m.role === 'assistant' && m.content.includes('NO_REPLY')),
+    false,
+    'must never fabricate NO_REPLY from failed attempts',
+  );
+  domains.settle(store.put<Run>('runs', { ...runB4, status: 'succeeded', text: 'Beta: approved.' }), prepB4);
+
+  const sessionAfterOk = store.get<GroupSession>('group_sessions', sent1.groupSessionId)!;
+  ok((sessionAfterOk.botCursors?.[botB.id]?.lastDeliveredSeq ?? 0) > 0);
+  equal(sessionAfterOk.botCursors?.[botB.id]?.deliveredTurns?.length, 1);
+  ok(typeof sessionAfterOk.botCursors?.[botB.id]?.deliveredTurns?.[0]?.replySeq === 'number');
+
+  // CR P1-1 regression: status='partial' with empty content must NOT advance cursor OR commit <turn-context> deltas.
+  const botC = await invoke<{ id: string }>('bots.save', { name: 'Gamma', role: 'Ops' });
+  await invoke('groupChats.save', {
+    id: gc.id,
+    expectedVersion: gc.version,
+    name: 'Cursor Guard Room',
+    memberBotIds: [botA.id, botB.id, botC.id],
+    leadBotId: botA.id,
+  });
+  const sent2 = await invoke<{ runIds: string[] }>('groupChats.send', {
+    groupChatId: gc.id,
+    groupSessionId: sent1.groupSessionId,
+    requestId: 'req-grp-partial-empty',
+    text: '@Beta check ops roster update',
+  });
+  const runBPartial = runs.get(sent2.runIds[0]!)!;
+  const prepBPartial = await domains.prepare(runBPartial);
+  const partialUserMsg = prepBPartial.messages[prepBPartial.messages.length - 1]!.content;
+  ok(partialUserMsg.includes('<turn-context>'), 'Turn 2 after roster change must emit <turn-context> delta');
+  ok(partialUserMsg.includes('Gamma'), 'Roster delta must mention newly added Gamma');
+  domains.settle(store.put<Run>('runs', { ...runBPartial, status: 'partial', text: '' }), prepBPartial);
+
+  const cursorAfterPartialEmpty = store.get<GroupSession>('group_sessions', sent1.groupSessionId)?.botCursors?.[
+    botB.id
+  ];
+  equal(
+    cursorAfterPartialEmpty?.lastDeliveredSeq,
+    sessionAfterOk.botCursors?.[botB.id]?.lastDeliveredSeq,
+    'Empty partial run must not advance botCursor',
+  );
+
+  // Retry after empty partial MUST still receive the uncommitted <turn-context> roster delta.
+  const retryAfterPartial = await invoke<{ runId: string }>('groupChats.retry', {
+    runId: runBPartial.id,
+    requestId: 'req-grp-retry-after-partial',
+  });
+  const runBRetryPartial = runs.get(retryAfterPartial.runId)!;
+  const prepBRetryPartial = await domains.prepare(runBRetryPartial);
+  const retryPartialPrompt = prepBRetryPartial.messages[prepBRetryPartial.messages.length - 1]!.content;
+  ok(retryPartialPrompt.includes('<turn-context>'), 'Retry after empty partial must preserve <turn-context> delta');
+  ok(retryPartialPrompt.includes('Gamma'), 'Retry after empty partial must not swallow roster delta');
+});
+
+test('T4-GRP-02: group attachments persist on GroupMessage, stay visible to all members & retries, reject cross-1:1 binding, and clean up on session delete', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-t4-grp-att-'));
+  try {
+    let records = new Map<string, Map<string, Item>>();
+    const store: Store = {
+      get<T extends Item>(scope: string, id: string) {
+        return structuredClone(records.get(scope)?.get(id)) as T | undefined;
+      },
+      list<T extends Item>(scope: string) {
+        return structuredClone([...(records.get(scope)?.values() ?? [])]) as T[];
+      },
+      put<T extends Item>(scope: string, item: T) {
+        const rows = records.get(scope) ?? new Map();
+        rows.set(item.id, structuredClone(item));
+        records.set(scope, rows);
+        return item;
+      },
+      remove(scope, id) {
+        records.get(scope)?.delete(id);
+      },
+      transaction<T>(write: () => T) {
+        const backup = structuredClone(records);
+        try {
+          return write();
+        } catch (error) {
+          records = backup;
+          throw error;
+        }
+      },
+    };
+    let ts = Date.now();
+    const runs: Runs = {
+      start(request) {
+        const existing = store.list<Run>('runs').find((row) => row.request.requestId === request.requestId);
+        return (
+          existing ??
+          store.put<Run>('runs', {
+            id: randomUUID(),
+            request,
+            status: 'running',
+            lastSeq: 0,
+            createdAt: ++ts,
+            text: '',
+          })
+        );
+      },
+      get(id) {
+        return store.get<Run>('runs', id);
+      },
+      events() {
+        return [];
+      },
+      async wait(id) {
+        return store.get<Run>('runs', id)!;
+      },
+      cancel(id) {
+        const prev = store.get<Run>('runs', id);
+        if (!prev) throw new HostError('RUN_NOT_FOUND');
+        return store.put<Run>('runs', { ...prev, status: 'cancelled' });
+      },
+    };
+    const aclStore = createRemoteAclStore(store);
+    const domains = createDomains(store, runs, undefined, undefined, { root: dir, aclStore });
+    const invoke = async <T>(action: string, input: Data = {}) => (await domains.handlers[action]!(input)) as T;
+
+    const leadBot = await invoke<{ id: string }>('bots.save', { name: 'Lead', role: 'Lead Engineer' });
+    const peerBot = await invoke<{ id: string }>('bots.save', { name: 'Peer', role: 'QA Engineer' });
+    const gc = await invoke<GroupChat>('groupChats.save', {
+      name: 'Media Room',
+      memberBotIds: [leadBot.id, peerBot.id],
+      leadBotId: leadBot.id,
+    });
+
+    // Stage 1 image + 1 text file owned by Lead BOT (simulating composer upload).
+    const pngBase64 = Buffer.from(
+      '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360000000020001e221bc330000000049454e44ae426082',
+      'hex',
+    ).toString('base64');
+    const imgAtt = await invoke<{ id: string }>('attachments.stageFromData', {
+      botId: leadBot.id,
+      name: 'diagram.png',
+      mimeType: 'image/png',
+      base64: pngBase64,
+    });
+    const txtAtt = await invoke<{ id: string }>('attachments.stageFromData', {
+      botId: leadBot.id,
+      name: 'spec.txt',
+      mimeType: 'text/plain',
+      base64: Buffer.from('Group shared specification details.', 'utf8').toString('base64'),
+    });
+
+    // Send to @all with both attachments.
+    const sent = await invoke<{ groupSessionId: string; messageId: string; runIds: string[] }>('groupChats.send', {
+      groupChatId: gc.id,
+      requestId: 'req-grp-att-1',
+      text: '@all Please inspect the attached diagram and spec.',
+      attachmentIds: [imgAtt.id, txtAtt.id],
+    });
+
+    // 1. GroupMessage.attachments must be persisted and returned in messages.page.
+    const page = await invoke<GroupMessagePage>('groupChats.messages.page', {
+      groupChatId: gc.id,
+      groupSessionId: sent.groupSessionId,
+    });
+    const persistedUserMsg = page.items.find((m) => m.id === sent.messageId);
+    ok(persistedUserMsg);
+    equal(persistedUserMsg.attachments?.length, 2);
+
+    // 2. Non-lead Peer BOT MUST see full image parts, text summary, hasImages=true, and runReadFilePaths.
+    const peerRun = sent.runIds.map((id) => runs.get(id)!).find((r) => r.request.executor.id === peerBot.id)!;
+    const peerPrepared = await domains.prepare(peerRun);
+    equal(peerPrepared.metadata?.hasImages, true);
+    const peerUserMsg = peerPrepared.messages[peerPrepared.messages.length - 1]!;
+    ok(peerUserMsg.content.includes('Group shared specification details.'));
+    ok(peerUserMsg.parts?.some((p) => p.type === 'image' && p.attachmentId === imgAtt.id));
+    ok(
+      Array.isArray(peerPrepared.metadata?.runReadFilePaths) &&
+        (peerPrepared.metadata.runReadFilePaths as string[]).length >= 2,
+    );
+
+    // 3. Fail Peer BOT and retry -> retried run MUST retain attachments.
+    domains.settle(store.put<Run>('runs', { ...peerRun, status: 'failed', text: '' }), peerPrepared);
+    const retried = await invoke<{ runId: string }>('groupChats.retry', {
+      runId: peerRun.id,
+      requestId: 'req-grp-att-retry',
+    });
+    const retriedRun = runs.get(retried.runId)!;
+    const retriedPrepared = await domains.prepare(retriedRun);
+    equal(retriedPrepared.metadata?.hasImages, true);
+    ok(
+      retriedPrepared.messages[retriedPrepared.messages.length - 1]!.content.includes(
+        'Group shared specification details.',
+      ),
+    );
+    domains.settle(
+      store.put<Run>('runs', { ...retriedRun, status: 'succeeded', text: 'Peer inspected both.' }),
+      retriedPrepared,
+    );
+
+    // Settle Lead BOT so session has no active runs.
+    const leadRun = sent.runIds.map((id) => runs.get(id)!).find((r) => r.request.executor.id === leadBot.id)!;
+    const leadPrepared = await domains.prepare(leadRun);
+    domains.settle(store.put<Run>('runs', { ...leadRun, status: 'succeeded', text: 'Lead done.' }), leadPrepared);
+
+    // 4. Cross-1:1 session attachment hijacking MUST be rejected with ATTACHMENT_NOT_FOUND.
+    const private1on1 = await invoke<{ id: string }>('conversations.create', { botId: leadBot.id, title: 'Private' });
+    const privateAtt = await invoke<{ id: string }>('attachments.stageFromData', {
+      botId: leadBot.id,
+      name: 'secret.txt',
+      mimeType: 'text/plain',
+      base64: Buffer.from('private 1:1 secret', 'utf8').toString('base64'),
+    });
+    await invoke('conversations.send', {
+      botId: leadBot.id,
+      sessionId: private1on1.id,
+      requestId: 'req-priv-1',
+      text: 'Private note',
+      attachmentIds: [privateAtt.id],
+    });
+    await rejects(
+      () =>
+        invoke('groupChats.send', {
+          groupChatId: gc.id,
+          groupSessionId: sent.groupSessionId,
+          requestId: 'req-hijack-att',
+          text: '@all try hijack',
+          attachmentIds: [privateAtt.id],
+        }),
+      isHostError('ATTACHMENT_NOT_FOUND'),
+    );
+
+    // 5. Deleting the group session MUST remove all group session attachments.
+    await invoke('groupChats.sessions.delete', {
+      groupChatId: gc.id,
+      groupSessionId: sent.groupSessionId,
+      confirmed: true,
+    });
+    equal(store.get('attachments', imgAtt.id), undefined);
+    equal(store.get('attachments', txtAtt.id), undefined);
+    // Unrelated 1:1 attachment remains untouched.
+    ok(store.get('attachments', privateAtt.id));
+    await domains.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -40,10 +40,13 @@ import {
 } from '../context/workspace-instructions-snapshot';
 import {
   advanceGroupBotCursor,
+  bindGroupMessageDeliverables,
+  bindGroupUserAttachments,
   buildGroupHistoryTurns,
   composeGroupTurnUserMessage,
   createGroupTurnContextManager,
   parseGroupContextRefs,
+  resolveGroupTurnAttachments,
   selectGroupDeltaWindow,
   stripInternalGroupSessionFields,
   type GroupBotCursor,
@@ -455,7 +458,7 @@ export function createGroupChats(
     }
   }
 
-  function prepare(run: Run): PreparedRun {
+  function prepare(run: Run, options?: { referencedContextBlock?: string }): PreparedRun {
     const bot = getActiveBot(run.request.executor.id);
     const groupChatId = text(run.request.target.groupChatId, 'groupChatId', 200);
     const groupSessionId = text(
@@ -627,15 +630,15 @@ export function createGroupChats(
       siblingNames,
       rawInstruction,
       replyPreview: typeof run.request.input?.replyPreview === 'string' ? run.request.input.replyPreview : undefined,
+      referencedContextBlock: options?.referencedContextBlock,
       turnContextSections,
     });
-    const attachmentIds = run.request.inputRefs ?? [];
-    const resolvedAttachments =
-      attachments && attachmentIds.length > 0
-        ? attachments.resolveForPrompt(bot.id, attachmentIds)
-        : { parts: [] as PromptPart[], hasImages: false, textSummary: '' };
-    const runReadFilePaths =
-      attachments && attachmentIds.length > 0 ? attachments.resolveFilePaths(bot.id, attachmentIds) : [];
+    const { resolved: resolvedAttachments, runReadFilePaths } = resolveGroupTurnAttachments(
+      attachments,
+      { groupChatId, groupSessionId, botId: bot.id },
+      run.request.inputRefs,
+      triggerMessage,
+    );
     if (resolvedAttachments.textSummary) current = `${current}\n\n${resolvedAttachments.textSummary}`;
     const currentParts: PromptPart[] | undefined = resolvedAttachments.parts.length
       ? [{ type: 'text', text: current }, ...resolvedAttachments.parts]
@@ -728,15 +731,13 @@ export function createGroupChats(
   }
 
   function settle(run: Run, prepared: PreparedRun | undefined) {
-    groupTurnCtx.settle(run.id, run.status);
     const groupChatId = run.request.target.groupChatId;
     const groupSessionId = run.request.target.groupSessionId ?? run.request.target.sessionId;
     const groupRoundId = run.request.target.groupRoundId;
-    if (!groupChatId || !groupSessionId) return;
-
-    const session = store.get<GroupSession>(GROUP_SESSIONS_TABLE, groupSessionId);
+    const session = groupSessionId ? store.get<GroupSession>(GROUP_SESSIONS_TABLE, groupSessionId) : undefined;
     const bot = store.get<Bot>('bots', run.request.executor.id);
-    if (!session || session.groupChatId !== groupChatId || !bot) {
+    if (!groupChatId || !groupSessionId || !session || session.groupChatId !== groupChatId || !bot) {
+      groupTurnCtx.settle(run.id, 'failed');
       if (groupRoundId) refreshRoundState(groupRoundId);
       return;
     }
@@ -744,22 +745,15 @@ export function createGroupChats(
     const msgId = `run:${run.id}`;
     const stagedAttachments = consumeRunDeliverableAttachments(store, run.id);
     const hasContent = Boolean(run.text?.trim() || (run.uiBlocks?.length ?? 0) > 0 || stagedAttachments.length > 0);
+    const isDeliveredTurn = run.status === 'succeeded' || (run.status === 'partial' && hasContent);
+    groupTurnCtx.settle(run.id, isDeliveredTurn ? run.status : 'failed');
+    const silent = Boolean(run.text && isNoReplyText(run.text) && !run.uiBlocks?.length && !stagedAttachments.length);
     let writtenReplySeq: number | undefined;
-    if (hasContent && !store.get<GroupMessage>(GROUP_MESSAGES_TABLE, msgId)) {
-      const silent = Boolean(run.text && isNoReplyText(run.text) && !run.uiBlocks?.length && !stagedAttachments.length);
+    if (isDeliveredTurn && hasContent && !store.get<GroupMessage>(GROUP_MESSAGES_TABLE, msgId)) {
       const routingReason = (prepared?.metadata?.routingReason ??
         run.request.input?.routingReason ??
         'lead') as GroupRoutingReason;
-      if (stagedAttachments.length && attachments) {
-        for (const att of stagedAttachments) {
-          attachments.updateMetadata(att.id, {
-            groupChatId,
-            sessionId: groupSessionId,
-            messageId: msgId,
-            origin: att.origin ?? 'deliverable',
-          });
-        }
-      }
+      bindGroupMessageDeliverables(attachments, stagedAttachments, groupChatId, groupSessionId, msgId);
       const written = writeGroupMessage(
         session,
         { kind: 'bot', botId: bot.id, displayName: bot.name },
@@ -777,13 +771,12 @@ export function createGroupChats(
       if (!silent) writtenReplySeq = written.seq;
     }
 
-    // Advance this BOT's incremental delivery cursor safely (never past hidden sibling replies).
-    const freshSession = store.get<GroupSession>(GROUP_SESSIONS_TABLE, groupSessionId);
+    // Advance this BOT's incremental delivery cursor ONLY on delivered turns (never on failed/cancelled/interrupted runs).
+    const freshSession = isDeliveredTurn ? store.get<GroupSession>(GROUP_SESSIONS_TABLE, groupSessionId) : undefined;
     if (freshSession) {
-      const silentReply = Boolean(run.text && isNoReplyText(run.text) && !run.uiBlocks?.length);
       store.put<GroupSession>(GROUP_SESSIONS_TABLE, {
         ...freshSession,
-        ...(hasContent && !silentReply ? { lastBotMessageAt: Date.now() } : {}),
+        ...(hasContent && !silent ? { lastBotMessageAt: Date.now() } : {}),
         botCursors: {
           ...(freshSession.botCursors ?? {}),
           [bot.id]: advanceGroupBotCursor(freshSession.botCursors?.[bot.id], prepared?.metadata, writtenReplySeq),
@@ -1169,6 +1162,7 @@ export function createGroupChats(
           }
         }
         groupTurnCtx.clearGroup(groupChatId);
+        attachments?.removeGroupAttachments(groupChatId);
         for (const round of store.list<GroupRound>(GROUP_ROUNDS_TABLE)) {
           if (round.groupChatId === groupChatId) store.remove(GROUP_ROUNDS_TABLE, round.id);
         }
@@ -1378,6 +1372,7 @@ export function createGroupChats(
         }
         removeSessionMemorySnapshots(store, session.id);
         groupTurnCtx.clearSession(groupChatId, session.id);
+        attachments?.removeGroupSessionAttachments(groupChatId, session.id);
         store.remove(GROUP_SESSIONS_TABLE, session.id);
       });
       extras?.onGroupChanged?.(groupChatId, groupSessionId);
@@ -1519,6 +1514,14 @@ export function createGroupChats(
         }
 
         const messageId = `gmsg_${randomUUID()}`;
+        const boundAttachments = bindGroupUserAttachments(attachments, {
+          groupChatId,
+          groupSessionId: session.id,
+          memberBotIds: groupChat.memberBotIds,
+          attachmentIds,
+          principalId,
+          messageId,
+        });
         const userMsg = writeGroupMessage(
           session,
           { kind: 'user', principalId, displayName: senderDisplayName },
@@ -1528,6 +1531,7 @@ export function createGroupChats(
             ...(parsedMentions.mentionedBotIds.length > 0 ? { mentionedBotIds: parsedMentions.mentionedBotIds } : {}),
             ...(parsedMentions.mentionedAll ? { mentionedAll: true } : {}),
             ...(replyTargetMessage ? { replyToMessageId: replyTargetMessage.id, replyPreview } : {}),
+            ...(boundAttachments.length ? { attachments: boundAttachments } : {}),
           },
         );
 
@@ -1543,7 +1547,7 @@ export function createGroupChats(
           principalId,
           requestKeyPrefix: `group:${groupChatId}:${reqId}`,
           replyPreview,
-          attachmentIds,
+          attachmentIds: boundAttachments.length ? boundAttachments.map((a) => a.id) : attachmentIds,
           ...(contextRefs.length ? { contextRefs } : {}),
         });
 
@@ -1632,6 +1636,8 @@ export function createGroupChats(
           origin,
           principalId,
           requestKeyPrefix: `group-retry:${groupChatId}:${reqId}`,
+          ...(triggerMessage.replyPreview ? { replyPreview: triggerMessage.replyPreview } : {}),
+          ...(triggerMessage.attachments?.length ? { attachmentIds: triggerMessage.attachments.map((a) => a.id) } : {}),
         });
         return {
           groupChatId,

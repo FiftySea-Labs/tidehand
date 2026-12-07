@@ -1,4 +1,4 @@
-import { HostError, type Models, type PreparedRun, type Run } from '../../../shared/host';
+import { HostError, type Models, type PreparedRun, type PromptMessage, type Run } from '../../../shared/host';
 import { renderSystemSegments } from '../../context/segments';
 import {
   buildCompactionPrompt,
@@ -69,7 +69,6 @@ export function createHostCompactionSummarizer(models: Models): CompactionSummar
     selection,
     messages,
     instructions,
-    preExpiry,
     warmPrefix,
     nativeTarget,
     onNativeCompacted,
@@ -95,25 +94,47 @@ export function createHostCompactionSummarizer(models: Models): CompactionSummar
       }
     }
 
-    if (preExpiry && warmPrefix && warmPrefix.messages.length > 0) {
+    if (warmPrefix && warmPrefix.messages.length > 0) {
       try {
-        const coalescedWarm: Array<{ role: 'user' | 'assistant'; content: string }> = [];
+        const coalescedWarm: PromptMessage[] = [];
         for (const msg of warmPrefix.messages) {
           if (msg.role !== 'user' && msg.role !== 'assistant') continue;
           const prev = coalescedWarm[coalescedWarm.length - 1];
           if (prev && prev.role === msg.role) {
-            prev.content = `${prev.content}\n\n${msg.content}`;
+            const prevText = prev.content;
+            prev.content = `${prevText}\n\n${msg.content}`;
+            if (prev.parts?.length || msg.parts?.length) {
+              const prevParts = prev.parts ?? (prevText ? [{ type: 'text' as const, text: prevText }] : []);
+              const msgParts = msg.parts ?? (msg.content ? [{ type: 'text' as const, text: msg.content }] : []);
+              prev.parts = [...prevParts, ...msgParts];
+            }
           } else {
-            coalescedWarm.push({ role: msg.role, content: msg.content });
+            coalescedWarm.push({
+              role: msg.role,
+              content: msg.content,
+              ...(msg.parts?.length ? { parts: msg.parts.map((part) => ({ ...part })) } : {}),
+            });
           }
         }
         const instruction = buildWarmCompactionInstruction(instructions);
         const lastWarm = coalescedWarm[coalescedWarm.length - 1];
         if (lastWarm && lastWarm.role === 'user') {
           lastWarm.content = `${lastWarm.content}\n\n${instruction}`;
+          if (lastWarm.parts?.length) {
+            const firstTextIdx = lastWarm.parts.findIndex((part) => part.type === 'text');
+            if (firstTextIdx >= 0 && lastWarm.parts[firstTextIdx]?.type === 'text') {
+              lastWarm.parts[firstTextIdx] = {
+                type: 'text',
+                text: `${lastWarm.parts[firstTextIdx].text}\n\n${instruction}`,
+              };
+            } else {
+              lastWarm.parts.push({ type: 'text', text: instruction });
+            }
+          }
         } else {
           coalescedWarm.push({ role: 'user', content: instruction });
         }
+        const hasImages = coalescedWarm.some((msg) => msg.parts?.some((part) => part.type === 'image'));
         const warmPrepared: PreparedRun = {
           selection,
           systemSegments: warmPrefix.systemSegments,
@@ -124,6 +145,7 @@ export function createHostCompactionSummarizer(models: Models): CompactionSummar
             semanticCompaction: true,
             warmCacheReuse: true,
             promptCacheKeyOverride: warmPrefix.promptCacheKey,
+            ...(hasImages ? { hasImages: true } : {}),
           },
         };
         const warmText = await runCompactionCall(models, botId, warmPrepared, sessionId);

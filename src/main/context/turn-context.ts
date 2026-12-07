@@ -48,7 +48,7 @@ export interface ResumedTurnDeltaInput {
  * Tracks what each channel/category currently holds versus what was last delivered in the
  * active compaction segment, guaranteeing idempotent delta emission and atomic reset on compaction.
  */
-const EPHEMERAL_TURN_CONTEXT_KINDS = new Set<TurnContextKind>(['delegations']);
+const EPHEMERAL_TURN_CONTEXT_KINDS = new Set<TurnContextKind>(['delegations', 'schedule_digests', 'mobile_context']);
 
 export class TurnContextState {
   private readonly current = new Map<TurnContextKind, readonly string[]>();
@@ -82,15 +82,24 @@ export class TurnContextState {
   peek(): { sections: TurnContextSection[]; commit: () => void } {
     const sections: TurnContextSection[] = [];
     const nextDelivered = new Map<TurnContextKind, string>();
+    const consumedEphemeralKinds: TurnContextKind[] = [];
     for (const [kind, lines] of this.current.entries()) {
+      const isEphemeral = EPHEMERAL_TURN_CONTEXT_KINDS.has(kind);
       const digestValue = lines.join('\n');
-      if (this.delivered.get(kind) === digestValue) continue;
-      nextDelivered.set(kind, digestValue);
+      if (!isEphemeral && this.delivered.get(kind) === digestValue) continue;
+      if (isEphemeral) {
+        consumedEphemeralKinds.push(kind);
+      } else {
+        nextDelivered.set(kind, digestValue);
+      }
       sections.push({ kind, lines });
     }
     return {
       sections,
       commit: () => {
+        for (const kind of consumedEphemeralKinds) {
+          this.current.delete(kind);
+        }
         for (const [kind, digestValue] of nextDelivered.entries()) {
           this.delivered.set(kind, digestValue);
         }
@@ -115,11 +124,14 @@ export class TurnContextState {
 
     for (const [kind, rawLines] of updates) {
       const cleaned = (rawLines ?? []).map((l) => l.trim()).filter((l) => l.length > 0);
+      const isEphemeral = EPHEMERAL_TURN_CONTEXT_KINDS.has(kind);
       cleanedEntries.push([kind, cleaned]);
       if (cleaned.length === 0) continue;
       const digestValue = cleaned.join('\n');
-      if (baselineDelivered.get(kind) === digestValue) continue;
-      nextDelivered.set(kind, digestValue);
+      if (!isEphemeral && baselineDelivered.get(kind) === digestValue) continue;
+      if (!isEphemeral) {
+        nextDelivered.set(kind, digestValue);
+      }
       sections.push({ kind, lines: cleaned });
     }
 
@@ -131,8 +143,11 @@ export class TurnContextState {
           this.current.clear();
         }
         for (const [kind, cleaned] of cleanedEntries) {
-          if (cleaned.length === 0) this.current.delete(kind);
-          else this.current.set(kind, cleaned);
+          if (EPHEMERAL_TURN_CONTEXT_KINDS.has(kind) || cleaned.length === 0) {
+            this.current.delete(kind);
+          } else {
+            this.current.set(kind, cleaned);
+          }
         }
         for (const [kind, digestValue] of nextDelivered.entries()) {
           this.delivered.set(kind, digestValue);
