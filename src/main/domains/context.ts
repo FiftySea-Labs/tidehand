@@ -167,7 +167,7 @@ export function resolveContextWindow(store: Store, selection?: ModelSelection): 
       contextWindow?: number;
       overrides?: { contextWindow?: number };
     }
-  >('models');
+  >(STORE_TABLES.models);
   const windowOf = (row?: { contextWindow?: number; overrides?: { contextWindow?: number } }) =>
     row?.overrides?.contextWindow ?? row?.contextWindow;
 
@@ -200,7 +200,7 @@ export function resolveContextWindow(store: Store, selection?: ModelSelection): 
  */
 export function latestCompaction(store: Store, botId: string, sessionId: string): SessionCompaction | undefined {
   return store
-    .list<SessionCompaction>('session_compactions')
+    .list<SessionCompaction>(STORE_TABLES.session_compactions)
     .filter((row) => row.botId === botId && row.sessionId === sessionId && !row.invalidated)
     .sort((a, b) => b.coveredUntilSeq - a.coveredUntilSeq || b.createdAt - a.createdAt)[0];
 }
@@ -212,10 +212,10 @@ export function invalidateCompactions(store: Store, botId: string, sourceIds: st
   if (!sourceIds.length) return 0;
   const removed = new Set(sourceIds);
   let count = 0;
-  for (const row of store.list<SessionCompaction>('session_compactions')) {
+  for (const row of store.list<SessionCompaction>(STORE_TABLES.session_compactions)) {
     if (row.botId !== botId || row.invalidated) continue;
     if (row.sourceIds.some((ref) => removed.has(ref))) {
-      store.put<SessionCompaction>('session_compactions', { ...row, invalidated: true });
+      store.put<SessionCompaction>(STORE_TABLES.session_compactions, { ...row, invalidated: true });
       count++;
     }
   }
@@ -318,10 +318,10 @@ export function inspectSessionContext(
       allowShell?: boolean;
       browserProfile?: BrowserProfileBinding;
     }
-  >('bots', params.botId);
+  >(STORE_TABLES.bots, params.botId);
   const permissionPolicy: ExecutorPermissionPolicy = storedBot?.permissionPolicy ?? 'workspace_auto';
   const allowShell = isShellAllowed('bot', storedBot);
-  const browserSettings = store.get<Item & { enabled?: boolean }>('browser_settings', 'controlled-browser');
+  const browserSettings = store.get<Item & { enabled?: boolean }>(STORE_TABLES.browser_settings, 'controlled-browser');
   const browserEnabled = browserSettings ? browserSettings.enabled !== false : true;
   const browserBinding = normalizeBrowserProfileBinding(storedBot?.browserProfile);
   const browserProfileAvailable = browserEnabled && browserBinding?.mode !== 'disabled';
@@ -375,13 +375,15 @@ export function inspectSessionContext(
   // and tool definitions (eager built-in baseline + active non-opted-out MCP servers) for this BOT.
   const skillOptOuts = new Set(
     store
-      .list<Item & { skillId: string; executor: { kind: string; id: string } }>('skill_optouts')
+      .list<Item & { skillId: string; executor: { kind: string; id: string } }>(STORE_TABLES.skill_optouts)
       .filter((row) => row.executor?.kind === 'bot' && row.executor?.id === params.botId)
       .map((row) => row.skillId),
   );
   const requiredSkillIds = new Set(
     store
-      .list<Item & { skillId: string; required?: boolean; executor: { kind: string; id: string } }>('capability_refs')
+      .list<Item & { skillId: string; required?: boolean; executor: { kind: string; id: string } }>(
+        STORE_TABLES.capability_refs,
+      )
       .filter((row) => row.required === true && row.executor?.kind === 'bot' && row.executor?.id === params.botId)
       .map((row) => row.skillId),
   );
@@ -399,7 +401,7 @@ export function inspectSessionContext(
         path?: string;
         root?: string;
       }
-    >('skills')
+    >(STORE_TABLES.skills)
     .filter((row) => row.enabled === true && row.status === 'ready' && !skillOptOuts.has(row.id));
   const activeWorkspaceSkills = params.workspacePath
     ? discoverWorkspaceSkills(params.workspacePath).filter((entry) => !skillOptOuts.has(entry.id))
@@ -428,7 +430,7 @@ export function inspectSessionContext(
 
   const optedOutMcpIds = new Set(
     store
-      .list<Item & { serverId?: string; executor?: { kind?: string; id?: string } }>('mcp_server_optouts')
+      .list<Item & { serverId?: string; executor?: { kind?: string; id?: string } }>(STORE_TABLES.mcp_server_optouts)
       .filter(
         (row) => row.executor?.kind === 'bot' && row.executor?.id === params.botId && typeof row.serverId === 'string',
       )
@@ -436,7 +438,7 @@ export function inspectSessionContext(
   );
   const activeMcpServers = store
     .list<Item & { enabled?: boolean; status?: string; tools?: unknown[]; progressiveDiscovery?: string }>(
-      'mcp_servers',
+      STORE_TABLES.mcp_servers,
     )
     .filter((srv) => srv.enabled !== false && srv.status !== 'removed' && !optedOutMcpIds.has(srv.id));
   const totalMcpToolCount = activeMcpServers.reduce(
@@ -611,7 +613,7 @@ export function persistCompaction(
       ? Math.min(params.beforeTokens, Math.round(params.afterTokensOverride))
       : estimatedAfterTokens;
   const sourceIds = [params.sessionId, ...eligible.map((m) => m.id)];
-  return store.put<SessionCompaction>('session_compactions', {
+  return store.put<SessionCompaction>(STORE_TABLES.session_compactions, {
     id: id(),
     botId: params.botId,
     sessionId: params.sessionId,

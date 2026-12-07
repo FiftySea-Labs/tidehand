@@ -60,7 +60,7 @@ export function createFlowGroups(
   }
 
   function assignFlowToGroup(flowId: string, groupId: string | undefined): Flow {
-    const flow = store.get<Flow>('flows', flowId);
+    const flow = store.get<Flow>(STORE_TABLES.flows, flowId);
     if (!flow) throw new HostError('FLOW_NOT_FOUND', { id: flowId });
     const next: Flow = {
       ...flow,
@@ -68,7 +68,7 @@ export function createFlowGroups(
     };
     if (groupId) next.groupId = groupId;
     else delete next.groupId;
-    return store.put<Flow>('flows', next);
+    return store.put<Flow>(STORE_TABLES.flows, next);
   }
 
   const handlers: Handlers = {
@@ -180,11 +180,11 @@ export function createFlowGroups(
         }
         const now = Date.now();
         let ungroupedCount = 0;
-        for (const flow of store.list<Flow>('flows')) {
+        for (const flow of store.list<Flow>(STORE_TABLES.flows)) {
           if (flow.groupId === group.id) {
             const next: Flow = { ...flow, updatedAt: now };
             delete next.groupId;
-            store.put<Flow>('flows', next);
+            store.put<Flow>(STORE_TABLES.flows, next);
             ungroupedCount++;
           }
         }

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { z } from 'zod';
 import { defineTypedHandler, HostError, type Data, type Handlers, type Item, type Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { OWNER_PRINCIPAL_ID } from '../remote/acl';
@@ -125,7 +126,7 @@ export function createBotGroups(
 
   function assignMemberToGroup(ref: { kind: SidebarGroupMemberKind; id: string }, groupId: string | undefined) {
     if (ref.kind === 'bot') {
-      const bot = store.get<Bot>('bots', ref.id);
+      const bot = store.get<Bot>(STORE_TABLES.bots, ref.id);
       if (!bot) throw new HostError('BOT_NOT_FOUND');
       const next: Bot = {
         ...bot,
@@ -134,10 +135,10 @@ export function createBotGroups(
       };
       if (groupId) next.groupId = groupId;
       else delete next.groupId;
-      store.put<Bot>('bots', next);
+      store.put<Bot>(STORE_TABLES.bots, next);
       return;
     }
-    const groupChat = store.get<GroupChatLike>('group_chats', ref.id);
+    const groupChat = store.get<GroupChatLike>(STORE_TABLES.group_chats, ref.id);
     if (!groupChat) throw new HostError('GROUP_NOT_FOUND');
     const next: GroupChatLike = {
       ...groupChat,
@@ -146,7 +147,7 @@ export function createBotGroups(
     };
     if (groupId) next.groupId = groupId;
     else delete next.groupId;
-    store.put<GroupChatLike>('group_chats', next);
+    store.put<GroupChatLike>(STORE_TABLES.group_chats, next);
   }
 
   function getSidebarPrefs(principalId: string): SidebarPreferences {
@@ -163,7 +164,7 @@ export function createBotGroups(
     // One-time seamless migration of legacy desktop `settings.sidebarPins` into owner's synced prefs.
     const migratedPins: SidebarItemRef[] = [];
     if (principalId === OWNER_PRINCIPAL_ID) {
-      const legacy = store.get<LegacyDesktopSettings>('settings', 'desktop');
+      const legacy = store.get<LegacyDesktopSettings>(STORE_TABLES.settings, 'desktop');
       const seen = new Set<string>();
       for (const entry of legacy?.sidebarPins ?? []) {
         const normalizedKind = entry.kind === 'task' ? 'flow' : entry.kind;
@@ -196,59 +197,76 @@ export function createBotGroups(
     return created;
   }
 
+  const createGroupInputSchema = z.object({
+    name: z.unknown(),
+    initialMembers: z.array(z.unknown()).nullish(),
+  });
+  const renameGroupInputSchema = z.object({
+    id: z.unknown().optional(),
+    groupId: z.unknown().optional(),
+    name: z.unknown(),
+    expectedVersion: z.unknown().optional(),
+  });
+
   const handlers: Handlers = {
     'botGroups.list': defineTypedHandler<Data, BotGroup[]>(() => listGroups()),
 
-    'botGroups.create': (input) => {
-      const name = normalizeGroupName(input.name);
-      const initialMembers = Array.isArray(input.initialMembers)
-        ? input.initialMembers.map(
-            (entry) => parseItemRef(entry, false) as { kind: SidebarGroupMemberKind; id: string },
-          )
-        : [];
-      const created = store.transaction(() => {
-        const current = listGroups();
-        if (current.length >= MAX_BOT_GROUPS) {
-          throw new HostError('BOT_GROUP_LIMIT_EXCEEDED', { max: MAX_BOT_GROUPS });
-        }
-        assertUniqueName(name);
-        const now = Date.now();
-        const maxOrder = current.reduce((acc, row) => Math.max(acc, row.order), -1);
-        const group: BotGroup = {
-          id: `grp_${randomUUID()}`,
-          version: 1,
-          name,
-          order: maxOrder + 1,
-          createdAt: now,
-          updatedAt: now,
-        };
-        store.put<BotGroup>(BOT_GROUPS_TABLE, group);
-        for (const member of initialMembers) {
-          assignMemberToGroup(member, group.id);
-        }
-        return group;
-      });
-      hooks?.onChanged?.();
-      return created;
-    },
-
-    'botGroups.rename': (input) => {
-      const groupId = text(input.id ?? input.groupId, 'groupId', 200);
-      const name = normalizeGroupName(input.name);
-      const updated = store.transaction(() => {
-        const existing = getGroup(groupId);
-        if (input.expectedVersion !== undefined) version(existing, input.expectedVersion);
-        assertUniqueName(name, existing.id);
-        return store.put<BotGroup>(BOT_GROUPS_TABLE, {
-          ...existing,
-          name,
-          version: existing.version + 1,
-          updatedAt: Date.now(),
+    'botGroups.create': defineTypedHandler(
+      (input) => {
+        const name = normalizeGroupName(input.name);
+        const initialMembers = Array.isArray(input.initialMembers)
+          ? input.initialMembers.map(
+              (entry) => parseItemRef(entry, false) as { kind: SidebarGroupMemberKind; id: string },
+            )
+          : [];
+        const created = store.transaction(() => {
+          const current = listGroups();
+          if (current.length >= MAX_BOT_GROUPS) {
+            throw new HostError('BOT_GROUP_LIMIT_EXCEEDED', { max: MAX_BOT_GROUPS });
+          }
+          assertUniqueName(name);
+          const now = Date.now();
+          const maxOrder = current.reduce((acc, row) => Math.max(acc, row.order), -1);
+          const group: BotGroup = {
+            id: `grp_${randomUUID()}`,
+            version: 1,
+            name,
+            order: maxOrder + 1,
+            createdAt: now,
+            updatedAt: now,
+          };
+          store.put<BotGroup>(BOT_GROUPS_TABLE, group);
+          for (const member of initialMembers) {
+            assignMemberToGroup(member, group.id);
+          }
+          return group;
         });
-      });
-      hooks?.onChanged?.();
-      return updated;
-    },
+        hooks?.onChanged?.();
+        return created;
+      },
+      { schema: createGroupInputSchema },
+    ),
+
+    'botGroups.rename': defineTypedHandler(
+      (input) => {
+        const groupId = text(input.id ?? input.groupId, 'groupId', 200);
+        const name = normalizeGroupName(input.name);
+        const updated = store.transaction(() => {
+          const existing = getGroup(groupId);
+          if (input.expectedVersion !== undefined) version(existing, input.expectedVersion);
+          assertUniqueName(name, existing.id);
+          return store.put<BotGroup>(BOT_GROUPS_TABLE, {
+            ...existing,
+            name,
+            version: existing.version + 1,
+            updatedAt: Date.now(),
+          });
+        });
+        hooks?.onChanged?.();
+        return updated;
+      },
+      { schema: renameGroupInputSchema },
+    ),
 
     'botGroups.reorder': (input) => {
       if (!Array.isArray(input.orderedIds)) throw new HostError('INVALID_INPUT', { field: 'orderedIds' });
@@ -308,18 +326,18 @@ export function createBotGroups(
         if (input.expectedVersion !== undefined) version(existing, input.expectedVersion);
         const now = Date.now();
         // Reset all member BOTs and Group Chats cleanly back to Ungrouped (zero data loss).
-        for (const bot of store.list<Bot>('bots')) {
+        for (const bot of store.list<Bot>(STORE_TABLES.bots)) {
           if (bot.groupId === groupId) {
             const next: Bot = { ...bot, version: bot.version + 1, updatedAt: now };
             delete next.groupId;
-            store.put<Bot>('bots', next);
+            store.put<Bot>(STORE_TABLES.bots, next);
           }
         }
-        for (const chat of store.list<GroupChatLike>('group_chats')) {
+        for (const chat of store.list<GroupChatLike>(STORE_TABLES.group_chats)) {
           if (chat.groupId === groupId) {
             const next: GroupChatLike = { ...chat, version: (chat.version ?? 0) + 1, updatedAt: now };
             delete next.groupId;
-            store.put<GroupChatLike>('group_chats', next);
+            store.put<GroupChatLike>(STORE_TABLES.group_chats, next);
           }
         }
         store.remove(BOT_GROUPS_TABLE, groupId);

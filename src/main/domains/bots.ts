@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { normalizeAvatarTone, type EntityAvatarConfig } from '@tidehand/avatar-kit';
 import { normalizeMobileClientContext, type ProactiveFeedbackUiBlock } from '@tidehand/remote-protocol';
 import { normalizeBrowserProfileBinding } from '../../shared/browser';
+import { STORE_TABLES } from '../../shared/store-tables';
 import {
   HostError,
   type Data,
@@ -121,11 +122,10 @@ export function createBots(
 ) {
   const scheduleDigests = createScheduleDigestStore(store);
   const { listUnreadScheduleDigests } = scheduleDigests;
-  const get = (botId: string) => read<Bot>(store, 'bots', botId, 'BOT_NOT_FOUND');
+  const get = (botId: string) => read<Bot>(store, STORE_TABLES.bots, botId, 'BOT_NOT_FOUND');
 
-  // DEC-01 Option A: smoothly migrate legacy non-archived BOTs that use an isolated default
-  // sandbox directory and never had an explicit `permissionPolicy` set from `ask` -> `workspace_auto`.
-  // BOTs bound to custom external directories or dedicated family principals remain untouched.
+  // DEC-01 Option A: smoothly migrate legacy non-archived BOTs using an isolated default sandbox directory
+  // without an explicit `permissionPolicy` from `ask` -> `workspace_auto` (external dirs / family principals untouched).
   if (extras?.dataRoot) {
     const migrationFlag = store.get<Item>('host_migrations', 'bot-default-policy-v1');
     if (!migrationFlag) {

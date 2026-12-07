@@ -141,6 +141,32 @@ function resolveRelativeTarget(relPath, specifier, repoRoot) {
   return relative(repoRoot, absTarget).replaceAll('\\', '/');
 }
 
+const STORE_CRUD_METHODS = new Set(['get', 'list', 'put', 'remove', 'search']);
+
+function isStoreReceiver(node) {
+  if (ts.isIdentifier(node) && node.text === 'store') return true;
+  if (ts.isPropertyAccessExpression(node) && node.name.text === 'store') return true;
+  return false;
+}
+
+function isRawStoreTableCall(node) {
+  if (!ts.isCallExpression(node) || node.arguments.length < 1) return false;
+  // Detect helper pattern: read(store, 'table_name', ...)
+  if (
+    ts.isIdentifier(node.expression) &&
+    node.expression.text === 'read' &&
+    node.arguments.length >= 2 &&
+    isStoreReceiver(node.arguments[0]) &&
+    ts.isStringLiteralLike(node.arguments[1])
+  ) {
+    return true;
+  }
+  if (!ts.isStringLiteralLike(node.arguments[0])) return false;
+  if (!ts.isPropertyAccessExpression(node.expression)) return false;
+  if (!STORE_CRUD_METHODS.has(node.expression.name.text)) return false;
+  return isStoreReceiver(node.expression.expression);
+}
+
 /**
  * Analyzes a single production TS/TSX file via the TypeScript AST parser.
  */
@@ -152,6 +178,8 @@ export function analyzeSourceFile(relPath, content, repoRoot = REPO_ROOT) {
   const lineCount = countSourceLines(content);
   const crossLayerViolations = [];
   const emptyCatchLines = [];
+  const rawStoreTableLines = [];
+  const trackRawStoreTables = normalizedPath.startsWith('src/main/');
 
   function inspectSpecifier(specifierText, node) {
     const targetRel = resolveRelativeTarget(normalizedPath, specifierText, repoRoot);
@@ -201,6 +229,9 @@ export function analyzeSourceFile(relPath, content, repoRoot = REPO_ROOT) {
         const { line } = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
         emptyCatchLines.push(line + 1);
       }
+    } else if (trackRawStoreTables && isRawStoreTableCall(node)) {
+      const { line } = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
+      rawStoreTableLines.push(line + 1);
     }
     ts.forEachChild(node, visit);
   }
@@ -212,6 +243,7 @@ export function analyzeSourceFile(relPath, content, repoRoot = REPO_ROOT) {
     lineCount,
     crossLayerViolations,
     emptyCatchLines,
+    rawStoreTableLines,
   };
 }
 
@@ -243,6 +275,7 @@ export function scanRepository(repoRoot = REPO_ROOT) {
   const relFiles = collectSourceFiles(repoRoot);
   const oversizedFiles = {};
   const emptyCatches = {};
+  const rawStoreTableCalls = {};
   const crossLayerViolations = [];
   const analyses = [];
 
@@ -256,6 +289,9 @@ export function scanRepository(repoRoot = REPO_ROOT) {
     }
     if (analysis.emptyCatchLines.length > 0) {
       emptyCatches[relPath] = analysis.emptyCatchLines.length;
+    }
+    if (analysis.rawStoreTableLines.length > 0) {
+      rawStoreTableCalls[relPath] = analysis.rawStoreTableLines.length;
     }
     for (const v of analysis.crossLayerViolations) {
       crossLayerViolations.push({ relPath, ...v });
@@ -272,6 +308,7 @@ export function scanRepository(repoRoot = REPO_ROOT) {
       hardLineCeiling: HARD_LINE_CEILING,
       oversizedFiles,
       emptyCatches,
+      rawStoreTableCalls,
     },
   };
 }
@@ -292,6 +329,7 @@ export function compareAgainstBaseline(currentSnapshot, baseline, crossLayerViol
 
   const baselineOversized = baseline?.oversizedFiles ?? {};
   const baselineEmptyCatches = baseline?.emptyCatches ?? {};
+  const baselineRawStoreTables = baseline?.rawStoreTableCalls;
 
   // 2. Monolith file-size ratchet + hard ceiling
   for (const [relPath, lineCount] of Object.entries(currentSnapshot.oversizedFiles)) {
@@ -327,6 +365,25 @@ export function compareAgainstBaseline(currentSnapshot, baseline, crossLayerViol
     }
   }
 
+  // 4. Raw string literal store table ratchet (`STORE_TABLES.*` SSoT)
+  if (baselineRawStoreTables !== undefined) {
+    for (const [relPath, count] of Object.entries(currentSnapshot.rawStoreTableCalls ?? {})) {
+      const allowed = baselineRawStoreTables[relPath] ?? 0;
+      if (count > allowed) {
+        violations.push(
+          `[rawStoreTable] ${relPath}: ${count} raw string store table call(s) > baseline ${allowed}. ` +
+            'Use typed constants from `STORE_TABLES` in `src/shared/store-tables.ts`.',
+        );
+      }
+    }
+    for (const [relPath, prevCount] of Object.entries(baselineRawStoreTables)) {
+      const curCount = currentSnapshot.rawStoreTableCalls?.[relPath] ?? 0;
+      if (curCount < prevCount) {
+        improvements.push(`${relPath} rawStoreTableCalls decreased (${prevCount} -> ${curCount})`);
+      }
+    }
+  }
+
   // Detect tighten-able baseline entries
   for (const [relPath, prevLines] of Object.entries(baselineOversized)) {
     const curLines = currentSnapshot.oversizedFiles[relPath];
@@ -352,10 +409,16 @@ function summarizeSnapshot(snapshot) {
   for (const n of Object.values(snapshot.emptyCatches)) {
     totalEmptyCatches += n;
   }
+  let totalRawStoreTableCalls = 0;
+  for (const n of Object.values(snapshot.rawStoreTableCalls ?? {})) {
+    totalRawStoreTableCalls += n;
+  }
   return {
     oversizedCount,
     emptyCatchFiles: Object.keys(snapshot.emptyCatches).length,
     totalEmptyCatches,
+    rawStoreTableFiles: Object.keys(snapshot.rawStoreTableCalls ?? {}).length,
+    totalRawStoreTableCalls,
   };
 }
 
@@ -402,7 +465,8 @@ function runCli() {
     console.log(
       `Updated code-health baseline (${totalFiles} production files scanned): ` +
         `oversizedFiles(>${MONOLITH_LINE_THRESHOLD}L)=${summary.oversizedCount}, ` +
-        `emptyCatches=${summary.totalEmptyCatches} (${summary.emptyCatchFiles} files), crossLayerImports=0.`,
+        `emptyCatches=${summary.totalEmptyCatches} (${summary.emptyCatchFiles} files), ` +
+        `rawStoreTableCalls=${summary.totalRawStoreTableCalls}, crossLayerImports=0.`,
     );
     return;
   }
@@ -424,7 +488,7 @@ function runCli() {
   console.log(
     `OK code-health: ${totalFiles} production files verified ` +
       `(oversizedFiles=${summary.oversizedCount}, hardCeiling<=${HARD_LINE_CEILING}L, ` +
-      `emptyCatches=${summary.totalEmptyCatches}, crossLayerImports=0).`,
+      `emptyCatches=${summary.totalEmptyCatches}, rawStoreTableCalls=${summary.totalRawStoreTableCalls}, crossLayerImports=0).`,
   );
   if (improvements.length > 0) {
     console.log(

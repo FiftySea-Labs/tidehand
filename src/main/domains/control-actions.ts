@@ -1,3 +1,4 @@
+import { STORE_TABLES } from '../../shared/store-tables';
 import {
   defineTypedHandler,
   HostError,
@@ -118,13 +119,13 @@ export function createControlActions(store: Store, hooks?: ControlActionHooks) {
       }
 
       if (action.kind === 'schedule_create') {
-        const current = store.get<StoredSchedule>('schedules', action.targetId);
+        const current = store.get<StoredSchedule>(STORE_TABLES.schedules, action.targetId);
         if (!current || current.deleted || current.version !== action.afterVersion) {
           throw new HostError('CONTROL_ACTION_STALE', {
             reason: 'This schedule was modified after creation and cannot be undone here.',
           });
         }
-        store.put<StoredSchedule>('schedules', {
+        store.put<StoredSchedule>(STORE_TABLES.schedules, {
           ...current,
           enabled: false,
           deleted: true,
@@ -134,7 +135,7 @@ export function createControlActions(store: Store, hooks?: ControlActionHooks) {
         });
         scheduleChangedId = current.id;
       } else if (action.kind === 'schedule_update') {
-        const current = store.get<StoredSchedule>('schedules', action.targetId);
+        const current = store.get<StoredSchedule>(STORE_TABLES.schedules, action.targetId);
         if (!current || current.deleted || current.version !== action.afterVersion || !action.beforeSnapshot) {
           throw new HostError('CONTROL_ACTION_STALE', {
             reason: 'This schedule was modified again and cannot be undone here.',
@@ -142,7 +143,7 @@ export function createControlActions(store: Store, hooks?: ControlActionHooks) {
         }
         const before = action.beforeSnapshot as unknown as StoredSchedule;
         const point = before.enabled ? nextPoint(before, Date.now()) : undefined;
-        store.put<StoredSchedule>('schedules', {
+        store.put<StoredSchedule>(STORE_TABLES.schedules, {
           ...before,
           id: current.id,
           version: current.version + 1,
@@ -151,7 +152,7 @@ export function createControlActions(store: Store, hooks?: ControlActionHooks) {
         });
         scheduleChangedId = current.id;
       } else if (action.kind === 'schedule_set_enabled') {
-        const current = store.get<StoredSchedule>('schedules', action.targetId);
+        const current = store.get<StoredSchedule>(STORE_TABLES.schedules, action.targetId);
         const beforeEnabled = action.beforeSnapshot?.enabled;
         if (
           !current ||
@@ -164,7 +165,7 @@ export function createControlActions(store: Store, hooks?: ControlActionHooks) {
           });
         }
         const point = beforeEnabled ? nextPoint(current, Date.now()) : undefined;
-        store.put<StoredSchedule>('schedules', {
+        store.put<StoredSchedule>(STORE_TABLES.schedules, {
           ...current,
           enabled: beforeEnabled,
           version: current.version + 1,
@@ -173,34 +174,34 @@ export function createControlActions(store: Store, hooks?: ControlActionHooks) {
         });
         scheduleChangedId = current.id;
       } else if (action.kind === 'create_flow') {
-        const current = store.get<StoredFlow>('flows', action.targetId);
+        const current = store.get<StoredFlow>(STORE_TABLES.flows, action.targetId);
         if (!current || current.archived || current.version !== action.afterVersion) {
           throw new HostError('CONTROL_ACTION_STALE', {
             reason: 'This Flow was modified after creation and cannot be undone here.',
           });
         }
         const hasRuns = store
-          .list<Run>('runs')
+          .list<Run>(STORE_TABLES.runs)
           .some((run) => run.request.executor.kind === 'flow' && run.request.executor.id === current.id);
         if (hasRuns) {
           throw new HostError('CONTROL_ACTION_STALE', {
             reason: 'This Flow already has execution history and cannot be undone here.',
           });
         }
-        store.put<StoredFlow>('flows', {
+        store.put<StoredFlow>(STORE_TABLES.flows, {
           ...current,
           archived: true,
           version: current.version + 1,
           updatedAt: Date.now(),
         });
       } else if (action.kind === 'delete_flow') {
-        const current = store.get<StoredFlow>('flows', action.targetId);
+        const current = store.get<StoredFlow>(STORE_TABLES.flows, action.targetId);
         if (!current || !current.archived || current.version !== action.afterVersion) {
           throw new HostError('CONTROL_ACTION_STALE', {
             reason: 'This Flow was modified after deletion and cannot be restored here.',
           });
         }
-        store.put<StoredFlow>('flows', {
+        store.put<StoredFlow>(STORE_TABLES.flows, {
           ...current,
           archived: false,
           version: current.version + 1,
@@ -210,10 +211,10 @@ export function createControlActions(store: Store, hooks?: ControlActionHooks) {
           ? (action.beforeSnapshot.disabledScheduleIds as unknown[]).filter((v): v is string => typeof v === 'string')
           : [];
         for (const sid of disabledIds) {
-          const rule = store.get<StoredSchedule>('schedules', sid);
+          const rule = store.get<StoredSchedule>(STORE_TABLES.schedules, sid);
           if (!rule || rule.deleted || rule.enabled) continue;
           const point = nextPoint(rule, Date.now());
-          store.put<StoredSchedule>('schedules', {
+          store.put<StoredSchedule>(STORE_TABLES.schedules, {
             ...rule,
             enabled: true,
             version: rule.version + 1,
