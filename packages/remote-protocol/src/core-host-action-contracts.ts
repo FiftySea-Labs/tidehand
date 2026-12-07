@@ -182,6 +182,22 @@ export interface FlowVersionDto {
   [key: string]: unknown;
 }
 
+export interface GrantSummaryDto {
+  id: string;
+  version?: number;
+  executor?: { kind: 'bot' | 'flow'; id: string };
+  toolName: string;
+  serverId?: string;
+  serverIdentity?: string;
+  schemaDigest?: string;
+  access?: 'read' | 'write';
+  revoked?: boolean;
+  expiresAt?: number;
+  ruleId?: string;
+  purpose?: string;
+  updatedAt?: number;
+}
+
 export interface SkillLearningSuggestionDto {
   id: string;
   version: number;
@@ -779,6 +795,7 @@ export interface CoreHostActionSchemaMap {
     input: { executor: { kind: 'bot' | 'flow'; id: string }; serverId: string };
     output: { serverId: string; revoked: number };
   };
+  'grants.list': { input: Record<string, unknown>; output: GrantSummaryDto[] };
 
   // Schedules, Models, Control Actions
   'schedules.list': {

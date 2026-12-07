@@ -67,7 +67,7 @@ function useCapabilitiesModel(props: InspectorCapabilitiesProps) {
     () => ({}),
     true,
   );
-  const grants = createHostQuery<Grant[]>('grants.list', localOnly, true);
+  const grants = createHostQuery<Grant[]>('grants.list', () => ({}), true);
   const browser = createHostQuery<BrowserSettingsState>('browser.settings', localOnly, true);
   const computer = createHostQuery<ComputerUseSettingsState>('computer.settings', localOnly, true);
   const computerOptOuts = createHostQuery<Array<{ executor: ObjectRef }>>('computer.listOptOuts', localOnly, true);
