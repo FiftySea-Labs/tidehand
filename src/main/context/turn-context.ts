@@ -1,3 +1,6 @@
+import type { Item, Store } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
+
 /**
  * Structured, bounded `<turn-context>` delta builder used across BOT and Group Chat
  * turns to stream mid-session changes in user messages without busting KV prompt caches.
@@ -171,6 +174,8 @@ export class TurnContextState {
 
 export interface TurnContextSessionStore {
   getOrCreate(sessionId: string): TurnContextState;
+  prepare(sessionId: string, input: ResumedTurnDeltaInput): { sections: TurnContextSection[]; commit: () => void };
+  persist(sessionId: string): void;
   reset(sessionId: string, seededBaseline?: Readonly<Partial<Record<TurnContextKind, readonly string[]>>>): void;
   delete(sessionId: string): void;
   size(): number;
@@ -178,41 +183,89 @@ export interface TurnContextSessionStore {
 
 const DEFAULT_MAX_TRACKED_SESSIONS = 256;
 
+type StoredTurnContextStateRecord = Item & {
+  delivered?: Partial<Record<TurnContextKind, string>>;
+  updatedAt?: number;
+};
+
 /**
- * Bounded per-session registry of persistent `TurnContextState` trackers so resumed
- * BOT/Group turns retain their `{ current, delivered }` delta watermarks across turns
+ * Bounded per-session registry of `TurnContextState` trackers with optional SQLite
+ * persistence (`STORE_TABLES.turn_context_states`), so resumed BOT and Group Chat
+ * turns retain their `{ current, delivered }` delta watermarks across process restarts
  * and atomically reset whenever a session compacts or deletes.
  */
-export function createTurnContextSessionStore(maxSessions = DEFAULT_MAX_TRACKED_SESSIONS): TurnContextSessionStore {
+export function createTurnContextSessionStore(
+  options?: number | { readonly store?: Store; readonly maxSessions?: number },
+): TurnContextSessionStore {
+  const maxSessions = typeof options === 'number' ? options : (options?.maxSessions ?? DEFAULT_MAX_TRACKED_SESSIONS);
+  const store = typeof options === 'number' ? undefined : options?.store;
   const states = new Map<string, TurnContextState>();
+
+  const persistState = (sessionId: string, state: TurnContextState): void => {
+    if (!store) return;
+    const delivered = state.snapshot();
+    if (Object.keys(delivered).length === 0) {
+      store.remove(STORE_TABLES.turn_context_states, sessionId);
+      return;
+    }
+    store.put<StoredTurnContextStateRecord>(STORE_TABLES.turn_context_states, {
+      id: sessionId,
+      delivered,
+      updatedAt: Date.now(),
+    });
+  };
+
+  const getOrCreate = (sessionId: string): TurnContextState => {
+    const existing = states.get(sessionId);
+    if (existing) {
+      states.delete(sessionId);
+      states.set(sessionId, existing);
+      return existing;
+    }
+    if (states.size >= maxSessions) {
+      const oldestKey = states.keys().next().value;
+      if (oldestKey !== undefined) states.delete(oldestKey);
+    }
+    const persisted = store?.get<StoredTurnContextStateRecord>(STORE_TABLES.turn_context_states, sessionId);
+    const created = new TurnContextState(persisted?.delivered);
+    states.set(sessionId, created);
+    return created;
+  };
+
   return {
-    getOrCreate(sessionId) {
+    getOrCreate,
+    prepare(sessionId, input) {
+      const state = getOrCreate(sessionId);
+      const { sections, commit } = prepareResumedTurnContextSections(input, state);
+      return {
+        sections,
+        commit: () => {
+          commit();
+          persistState(sessionId, state);
+        },
+      };
+    },
+    persist(sessionId) {
       const existing = states.get(sessionId);
-      if (existing) {
-        states.delete(sessionId);
-        states.set(sessionId, existing);
-        return existing;
-      }
-      if (states.size >= maxSessions) {
-        const oldestKey = states.keys().next().value;
-        if (oldestKey !== undefined) states.delete(oldestKey);
-      }
-      const created = new TurnContextState();
-      states.set(sessionId, created);
-      return created;
+      if (existing) persistState(sessionId, existing);
     },
     reset(sessionId, seededBaseline) {
       const existing = states.get(sessionId);
       if (existing) {
         existing.resetOnCompaction(seededBaseline);
+        persistState(sessionId, existing);
       } else if (seededBaseline) {
         const created = new TurnContextState();
         created.resetOnCompaction(seededBaseline);
         states.set(sessionId, created);
+        persistState(sessionId, created);
+      } else {
+        store?.remove(STORE_TABLES.turn_context_states, sessionId);
       }
     },
     delete(sessionId) {
       states.delete(sessionId);
+      store?.remove(STORE_TABLES.turn_context_states, sessionId);
     },
     size() {
       return states.size;

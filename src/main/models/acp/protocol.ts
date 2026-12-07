@@ -1,5 +1,5 @@
 import type { Data } from '../../../shared/host';
-import { normalizeGenericUsage } from '../../usage/normalize';
+import { normalizeGenericUsage } from '../../../shared/usage-normalize';
 import { record, str, type ListedModel } from '../types';
 
 export const ACP_PROTOCOL_VERSION = 1;

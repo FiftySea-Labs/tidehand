@@ -527,7 +527,7 @@ export function createBots(
     onScheduleChanged: extras?.onScheduleChanged,
   };
 
-  const turnContextSessions = createTurnContextSessionStore();
+  const turnContextSessions = createTurnContextSessionStore({ store });
   const conversationOpsDeps = {
     store,
     runs,

@@ -24,9 +24,8 @@ import {
 } from '@tidehand/remote-protocol';
 import { nodeCryptoProvider } from '@tidehand/remote-protocol/node';
 import { startRelayServer, type RelayServerHandle } from '@tidehand/remote-relay';
-import { HostError, type Data, type Handler, type Store } from '../../shared/host';
+import { HostError, type Data, type Handler, type Store, type WebhookPublicRelayStatus } from '../../shared/host';
 import { createLogger } from '../diagnostics/logger';
-import type { WebhookPublicRelayStatus } from '../domains/webhooks';
 import {
   createRemoteAclStore,
   OWNER_PRINCIPAL_ID,

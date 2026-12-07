@@ -40,6 +40,18 @@ export class HostError extends Error {
   }
 }
 
+export interface WebhookPublicRelayStatus {
+  relayConnected: boolean;
+  relayMode: 'default' | 'custom' | 'lan_only' | 'disabled';
+  relayOrigin?: string;
+  relaySupportsWebhooks: boolean;
+  localBaseUrl?: string;
+  dailyUsed?: number;
+  dailyLimit?: number;
+  dailyResetAt?: number;
+  droppedSinceLastDrain?: number;
+}
+
 export type Handler = (input: Data) => unknown | Promise<unknown>;
 export type Handlers = Record<string, Handler>;
 

@@ -12,7 +12,6 @@ import {
 import { formatToolErrorText } from '../../shared/tool-errors';
 import { createLogger } from '../diagnostics/logger';
 import { redactText } from '../diagnostics/redact';
-
 const log = createLogger('models:codex');
 import {
   CODEX_BUNDLED_CANDIDATE_PLUGINS,
@@ -22,7 +21,7 @@ import {
   isExternalMcpToolSuppressed,
   type CapabilityConflictDomain,
 } from '../policy/capability-routing';
-import { computeCodexTurnDelta, parseCodexCounter, type TokenCounterSnapshot } from '../usage/normalize';
+import { computeCodexTurnDelta, parseCodexCounter, type TokenCounterSnapshot } from '../../shared/usage-normalize';
 import { codexProfiles } from './codex-profile';
 import { assertCodexThreadPermissions, codexThreadPermissions } from './codex-permissions';
 import { evaluateNativeToolDecision, trustedSshAgentEnv } from './execution-profile';

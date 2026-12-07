@@ -5,9 +5,11 @@ import { formatCapabilityTurnDelta } from '../context/assemblers';
 import { estimateTokens } from '../context/tokens';
 import {
   collectResumedTurnContextSections,
+  createTurnContextSessionStore,
   prependTurnContext,
   renderTurnContextBlock,
   type TurnContextSection,
+  type TurnContextSessionStore,
 } from '../context/turn-context';
 import { isOwnerPolicy, type PrincipalAclPolicy } from '../remote/acl';
 import type { Memory, MemorySessionSnapshot } from './memory-model';
@@ -321,6 +323,8 @@ export function advanceGroupBotCursor(
 export function buildGroupResumedTurnContextSections(params: {
   store: Store;
   botId: string;
+  groupSessionId?: string;
+  turnContextStore?: TurnContextSessionStore;
   cursor: GroupBotCursor;
   frozenSnapshot?: MemorySessionSnapshot;
   currentMemoryEpoch: number;
@@ -353,7 +357,7 @@ export function buildGroupResumedTurnContextSections(params: {
     memoryDeltaLines = memDelta.lines;
     touchMemorySnapshotDelta(params.store, params.frozenSnapshot, memDelta.deltaCount, params.nowMs);
   }
-  return collectResumedTurnContextSections({
+  const deltaInput = {
     sameCompactionSegment: true,
     memoryDeltaLines,
     rosterChanged: Boolean(
@@ -362,7 +366,15 @@ export function buildGroupResumedTurnContextSections(params: {
     rosterText: `Group participants updated:\n${params.rosterLines.join('\n')}`,
     capabilityDeltaLine: formatCapabilityTurnDelta(params.capabilitySnapshot, params.cursor.capabilityFingerprint),
     workspaceInstructionsDeltaLines: params.workspaceInstructionsDeltaLines,
-  });
+  };
+  if (params.groupSessionId) {
+    const stateStore = params.turnContextStore ?? createTurnContextSessionStore({ store: params.store });
+    const stateKey = `group:${params.groupSessionId}:${params.botId}`;
+    const prepared = stateStore.prepare(stateKey, deltaInput);
+    prepared.commit();
+    return prepared.sections;
+  }
+  return collectResumedTurnContextSections(deltaInput);
 }
 
 export function composeGroupTurnUserMessage(params: {

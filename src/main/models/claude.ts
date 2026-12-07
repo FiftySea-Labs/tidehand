@@ -4,7 +4,6 @@ import { join } from 'node:path';
 import { HostError, type Data, type NativeCompactionResult } from '../../shared/host';
 import { createLogger } from '../diagnostics/logger';
 import { redactText } from '../diagnostics/redact';
-
 const log = createLogger('models:claude');
 import {
   CLAUDE_CONNECTOR_CANDIDATE_MCPS,
@@ -13,7 +12,7 @@ import {
   isExternalMcpToolSuppressed,
   type CapabilityConflictDomain,
 } from '../policy/capability-routing';
-import { normalizeAnthropicUsage } from '../usage/normalize';
+import { normalizeAnthropicUsage } from '../../shared/usage-normalize';
 import { createControlledToolBridge, wrapPromptEnvelope } from './acp-bridge';
 import { encodeToolWireName } from './tool-wire-names';
 import { claudeProfiles } from './claude-profile';

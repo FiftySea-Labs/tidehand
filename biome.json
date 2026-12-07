@@ -457,9 +457,42 @@
                       "../../domains",
                       "../../domains/**",
                       "../../../domains",
+                      "../../../domains/**",
+                      "../usage",
+                      "../usage/**",
+                      "../../usage",
+                      "../../usage/**",
+                      "../../../usage",
+                      "../../../usage/**"
+                    ],
+                    "message": "Model harnesses (src/main/models/**) must not import from src/main/domains/** or src/main/usage/**. Place shared helpers in src/main/policy/ or src/shared/."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["src/main/remote/**/*.ts", "!src/main/remote/**/*.test.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "../domains",
+                      "../domains/**",
+                      "../../domains",
+                      "../../domains/**",
+                      "../../../domains",
                       "../../../domains/**"
                     ],
-                    "message": "Model harnesses (src/main/models/**) must not import from src/main/domains/**. Place shared policy/prompt helpers in src/main/policy/ or src/shared/."
+                    "message": "Remote transport/ACL layer (src/main/remote/**) must not import from src/main/domains/**. Place shared helpers in src/main/policy/, src/main/platform/, or src/shared/."
                   }
                 ]
               }

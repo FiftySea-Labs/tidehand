@@ -31,7 +31,6 @@ import { BOT_COLLAB_TOOL_NAMES, executeBotCollabTool } from '../bot-collab-tools
 import { BOT_LIFECYCLE_TOOL_NAMES, executeBotLifecycleTool } from '../bot-lifecycle-tools';
 import { CHANNEL_OUTBOUND_TOOL_NAMES, executeChannelOutboundTool } from '../channel-outbound-tools';
 import { executeRequestUserLocation, REQUEST_USER_LOCATION_SPEC } from '../device-location-tool';
-import { ENGINEERING_TOOL_NAMES, executeEngineeringTool } from '../engineering-tools';
 import { executeFlowLifecycleTool, FLOW_LIFECYCLE_TOOL_NAMES } from '../flow-lifecycle-tools';
 import { RENDER_INTERACTIVE_CARD_TOOL } from '../interactive-card';
 import type { createMcp } from '../mcp';
@@ -47,11 +46,10 @@ import {
   OBJECT_DISCOVERY_TOOL_NAMES,
 } from '../object-calls';
 import { executeOfficeDocsTool, OFFICE_DOCS_TOOL_NAMES } from '../office-docs-tools';
-import { executeProactiveTool, PROACTIVE_TOOL_NAMES, PROACTIVE_TOOL_SPECS } from '../proactive-tools';
 import { executeScheduleTool, SCHEDULE_TOOL_NAMES } from '../schedule-tools';
 import { executeSecretHandoffTool, REQUEST_MCP_SETUP_SPEC, SECRET_HANDOFF_TOOL_NAMES } from '../secret-handoff-tools';
 import { executeSessionLifecycleTool, SESSION_LIFECYCLE_TOOL_NAMES } from '../session-tools';
-import { createToolModuleRegistry } from './module-registry';
+import { OWNER_BUILTIN_TOOL_MODULES } from './builtin-modules';
 import {
   APP_CAPABILITIES_SPEC,
   APP_SETTINGS_RESET_SPEC,
@@ -70,10 +68,6 @@ import {
 } from '../skill-lifecycle-tools';
 import { executeSkillRemoteTool, SKILL_REMOTE_TOOL_NAMES } from '../skill-remote-tools';
 import { isSystemSkillId } from '../system-skills';
-import { isVaultExecutorAllowed } from '../vault';
-import { WAIT_TOOL_NAMES } from '../waits';
-import { WATCHER_TOOL_NAMES } from '../watchers';
-import { WEBHOOK_TOOL_NAMES } from '../webhooks';
 import type { PreparedToolIndex, ToolsExtras } from './types';
 
 export interface DomainToolDispatchDeps {
@@ -100,129 +94,10 @@ export interface DomainToolDispatchDeps {
 export type DomainToolDispatchResult = { handled: true; result: unknown } | { handled: false };
 
 /**
- * Module-level static `ToolModuleRegistry` singleton for declarative built-in domain tools,
- * avoiding per-call registry and closure allocation on the hot tool-dispatch path.
+ * Single shared static `ToolModuleRegistry` singleton for declarative built-in domain tools,
+ * unifying registration specs, CapabilitySnapshot gating, and hot-path dispatch.
  */
-export const DOMAIN_TOOL_MODULE_REGISTRY = createToolModuleRegistry<DomainToolDispatchDeps>();
-DOMAIN_TOOL_MODULE_REGISTRY.register({
-  id: 'proactive',
-  specs: PROACTIVE_TOOL_SPECS,
-  isEnabled: () => true,
-  handles: (toolName) => PROACTIVE_TOOL_NAMES.has(toolName),
-  execute: async (name, deps) => {
-    if (!deps.extras?.proactive) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
-    return executeProactiveTool({
-      store: deps.store,
-      proactive: deps.extras.proactive,
-      execution: deps.execution,
-      name,
-      input: deps.input,
-      intent: deps.intent,
-      principalPolicy: deps.ctx.principalPolicy,
-      trustedAutoApprove: deps.ctx.trustedAutoApprove,
-      approve: async (toolName, previewPayload, options) => {
-        await deps.approve(deps.execution, toolName, previewPayload, undefined, options);
-      },
-    });
-  },
-});
-DOMAIN_TOOL_MODULE_REGISTRY.register({
-  id: 'automation_waits',
-  specs: [],
-  isEnabled: () => true,
-  handles: (toolName) => WAIT_TOOL_NAMES.has(toolName),
-  execute: async (name, deps) => {
-    if (!deps.extras?.waits) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
-    return deps.extras.waits.executeTool({
-      execution: deps.execution,
-      name,
-      input: deps.input,
-      intent: deps.intent,
-      principalPolicy: deps.ctx.principalPolicy,
-    });
-  },
-});
-DOMAIN_TOOL_MODULE_REGISTRY.register({
-  id: 'automation_watchers',
-  specs: [],
-  isEnabled: () => true,
-  handles: (toolName) => WATCHER_TOOL_NAMES.has(toolName),
-  execute: async (name, deps) => {
-    if (!deps.extras?.watchers) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
-    return deps.extras.watchers.executeTool({
-      execution: deps.execution,
-      name,
-      input: deps.input,
-      intent: deps.intent,
-      principalPolicy: deps.ctx.principalPolicy,
-      trustedAutoApprove: deps.ctx.trustedAutoApprove,
-      approve: async (toolName, previewPayload) => {
-        await deps.approve(deps.execution, toolName, previewPayload);
-      },
-    });
-  },
-});
-DOMAIN_TOOL_MODULE_REGISTRY.register({
-  id: 'automation_webhooks',
-  specs: [],
-  isEnabled: () => true,
-  handles: (toolName) => WEBHOOK_TOOL_NAMES.has(toolName),
-  execute: async (name, deps) => {
-    if (!deps.extras?.webhooks) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
-    return deps.extras.webhooks.executeTool({
-      execution: deps.execution,
-      name,
-      input: deps.input,
-      intent: deps.intent,
-      principalPolicy: deps.ctx.principalPolicy,
-      trustedAutoApprove: deps.ctx.trustedAutoApprove,
-      approve: async (toolName, previewPayload) => {
-        await deps.approve(deps.execution, toolName, previewPayload);
-      },
-    });
-  },
-});
-DOMAIN_TOOL_MODULE_REGISTRY.register({
-  id: 'engineering',
-  specs: [],
-  isEnabled: () => true,
-  handles: (toolName) => ENGINEERING_TOOL_NAMES.has(toolName),
-  execute: async (name, deps) => {
-    const vault = deps.extras?.vault;
-    return executeEngineeringTool({
-      store: deps.store,
-      execution: deps.execution,
-      activeGrants: deps.effectiveReadGrants,
-      name,
-      input: deps.input,
-      intent: deps.intent,
-      principalPolicy: deps.ctx.principalPolicy,
-      nonOwnerRun: deps.ctx.nonOwnerRun,
-      trustedAutoApprove: deps.ctx.trustedAutoApprove,
-      dataRoot: deps.extras?.dataRoot,
-      capabilities: deps.extras?.getEngineeringCapabilities?.(),
-      commandRunner: deps.extras?.engineeringCommandRunner,
-      sshConfigDiscover: deps.extras?.sshConfigDiscover,
-      resolveVaultSecret: vault
-        ? async (vaultName) => {
-            const meta = vault.getEntryMeta(vaultName);
-            if (!meta) return undefined;
-            if (!isVaultExecutorAllowed(meta, deps.execution.run.request.executor)) {
-              throw new HostError('VAULT_ACCESS_DENIED', {
-                name: meta.name,
-                reason: 'This Vault credential is restricted to specific BOTs.',
-              });
-            }
-            return vault.resolveSecret(vaultName);
-          }
-        : undefined,
-      getVaultEntryMeta: vault ? (vaultName) => vault.getEntryMeta(vaultName) : undefined,
-      approve: async (toolName, previewPayload, options) => {
-        await deps.approve(deps.execution, toolName, previewPayload, undefined, options);
-      },
-    });
-  },
-});
+export const DOMAIN_TOOL_MODULE_REGISTRY = OWNER_BUILTIN_TOOL_MODULES;
 
 export async function dispatchDomainBuiltinTool(deps: DomainToolDispatchDeps): Promise<DomainToolDispatchResult> {
   const {

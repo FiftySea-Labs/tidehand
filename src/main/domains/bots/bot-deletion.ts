@@ -1,4 +1,5 @@
 import { HostError, type Data, type Item, type Run, type Store } from '../../../shared/host';
+import { STORE_TABLES } from '../../../shared/store-tables';
 import {
   removeBotWorkspaceDocSnapshots,
   removeSessionWorkspaceDocSnapshots,
@@ -121,6 +122,9 @@ export function deleteBotCascade(deps: BotDeletionDeps, input: Data) {
         removedSessionIds.add(sess.id);
         resetCompactionGuard(store, sess.id);
         removeSessionWorkspaceDocSnapshots(store, sess.id);
+        if (store.get(STORE_TABLES.turn_context_states, sess.id)) {
+          store.remove(STORE_TABLES.turn_context_states, sess.id);
+        }
         store.remove('bot_sessions', sess.id);
       }
     }

@@ -601,6 +601,7 @@ export function createGroupChats(
     const turnContextSections = buildGroupResumedTurnContextSections({
       store,
       botId: bot.id,
+      groupSessionId,
       cursor,
       frozenSnapshot: frozenGroupMemory?.snapshot,
       currentMemoryEpoch: remembered.epoch,
@@ -631,9 +632,7 @@ export function createGroupChats(
         : { parts: [] as PromptPart[], hasImages: false, textSummary: '' };
     const runReadFilePaths =
       attachments && attachmentIds.length > 0 ? attachments.resolveFilePaths(bot.id, attachmentIds) : [];
-    if (resolvedAttachments.textSummary) {
-      current = `${current}\n\n${resolvedAttachments.textSummary}`;
-    }
+    if (resolvedAttachments.textSummary) current = `${current}\n\n${resolvedAttachments.textSummary}`;
     const currentParts: PromptPart[] | undefined = resolvedAttachments.parts.length
       ? [{ type: 'text', text: current }, ...resolvedAttachments.parts]
       : undefined;

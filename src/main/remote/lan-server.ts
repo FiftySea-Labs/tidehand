@@ -11,7 +11,7 @@ import {
 } from '@tidehand/remote-protocol';
 import { RelayHttpError, RelayPairingExchange, RelayPeerStore } from '@tidehand/remote-relay';
 import WebSocket, { WebSocketServer } from 'ws';
-import { handleLocalHttpWebhookRequest } from '../domains/webhook-http';
+import { handleLocalHttpWebhookRequest } from '../platform/webhook-http';
 import type { RemoteDeviceStore } from './devices';
 import type { RemoteGateway } from './gateway';
 import type { HostIdentity } from './identity';

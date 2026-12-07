@@ -5,7 +5,7 @@ import { CHATGPT_SIWC_PRESET_ID } from '../../shared/chatgpt-siwc';
 import { modelProtocol } from '../../shared/provider-presets';
 import { HostError, type Data, type RunUsage } from '../../shared/host';
 import { redactText } from '../diagnostics/redact';
-import { normalizeGenericUsage } from '../usage/normalize';
+import { normalizeGenericUsage } from '../../shared/usage-normalize';
 import { assertEndpointStatus, endpoint, readLimited } from './network';
 import { probeOllamaCapabilities, resolveOllamaRoot } from './ollama-capabilities';
 import { completion, executablePath, processEnv, ProtocolClient, workspace, type ChildProcesses } from './process';

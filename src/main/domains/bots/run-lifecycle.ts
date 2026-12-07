@@ -8,7 +8,6 @@ import { toPromptMemories, type MemorySnapshot } from '../../context/memory-help
 import { appendSystemBlocks, promptBlock, renderSystemSegments } from '../../context/segments';
 import {
   createTurnContextSessionStore,
-  prepareResumedTurnContextSections,
   prependTurnContext,
   renderTurnContextBlock,
   type TurnContextSection,
@@ -404,18 +403,15 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
               }),
             ]
           : undefined;
-      const preparedTurnContext = prepareResumedTurnContextSections(
-        {
-          sameCompactionSegment,
-          memoryDeltaLines,
-          rosterChanged: workspaceRoster.fingerprint !== watermark.rosterFingerprint,
-          rosterText: workspaceRoster.text,
-          capabilityDeltaLine: formatCapabilityTurnDelta(capabilitySnapshot, watermark.capabilityFingerprint),
-          workspaceInstructionsDeltaLines: frozenWorkspaceDoc.deltaLines,
-          delegationLines,
-        },
-        turnContextSessions.getOrCreate(session.id),
-      );
+      const preparedTurnContext = turnContextSessions.prepare(session.id, {
+        sameCompactionSegment,
+        memoryDeltaLines,
+        rosterChanged: workspaceRoster.fingerprint !== watermark.rosterFingerprint,
+        rosterText: workspaceRoster.text,
+        capabilityDeltaLine: formatCapabilityTurnDelta(capabilitySnapshot, watermark.capabilityFingerprint),
+        workspaceInstructionsDeltaLines: frozenWorkspaceDoc.deltaLines,
+        delegationLines,
+      });
       turnContextSections.push(...preparedTurnContext.sections);
       stageTurnContextCommit(run.id, preparedTurnContext.commit);
     }

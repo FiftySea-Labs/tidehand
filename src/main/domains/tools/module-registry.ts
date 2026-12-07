@@ -6,28 +6,31 @@ import type { BuiltinToolSpec } from '../tool-registry';
  * Groups tool specifications, capability-snapshot gating, and name matching
  * into one cohesive module unit to avoid scattered registration/dispatch tables.
  */
-export interface ToolModule<TContext = unknown, TResult = unknown> {
+export interface ToolModule<TEnableContext = unknown, TDispatchContext = TEnableContext, TResult = unknown> {
   readonly id: string;
   readonly specs: readonly BuiltinToolSpec[];
-  readonly isEnabled: (snapshot: CapabilitySnapshot, context: TContext) => boolean;
+  readonly isEnabled: (snapshot: CapabilitySnapshot, context: TEnableContext) => boolean;
   readonly handles?: (toolName: string) => boolean;
-  readonly execute?: (toolName: string, context: TContext) => Promise<TResult> | TResult;
+  readonly execute?: (toolName: string, context: TDispatchContext) => Promise<TResult> | TResult;
 }
 
-export interface ToolModuleRegistry<TContext = unknown> {
-  register(module: ToolModule<TContext>): void;
-  listModules(): readonly ToolModule<TContext>[];
-  collectEnabledSpecs(snapshot: CapabilitySnapshot, context: TContext): BuiltinToolSpec[];
-  findModuleForTool(toolName: string): ToolModule<TContext> | undefined;
+export interface ToolModuleRegistry<TEnableContext = unknown, TDispatchContext = TEnableContext> {
+  register(module: ToolModule<TEnableContext, TDispatchContext>): void;
+  listModules(): readonly ToolModule<TEnableContext, TDispatchContext>[];
+  collectEnabledSpecs(snapshot: CapabilitySnapshot, context: TEnableContext): BuiltinToolSpec[];
+  findModuleForTool(toolName: string): ToolModule<TEnableContext, TDispatchContext> | undefined;
 }
 
 /**
  * Creates a deterministic, duplicate-checked registry of declarative `ToolModule` units.
  */
-export function createToolModuleRegistry<TContext = unknown>(): ToolModuleRegistry<TContext> {
-  const modules: ToolModule<TContext>[] = [];
+export function createToolModuleRegistry<
+  TEnableContext = unknown,
+  TDispatchContext = TEnableContext,
+>(): ToolModuleRegistry<TEnableContext, TDispatchContext> {
+  const modules: ToolModule<TEnableContext, TDispatchContext>[] = [];
   const moduleIds = new Set<string>();
-  const toolToModule = new Map<string, ToolModule<TContext>>();
+  const toolToModule = new Map<string, ToolModule<TEnableContext, TDispatchContext>>();
 
   return {
     register(module) {
