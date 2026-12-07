@@ -546,7 +546,7 @@ test('finish() defers settled event broadcast until after SQLite commit and pres
   }
 });
 
-test('runs.updateQueued, runs.lockQueuedEdit, and runs.promoteQueuedToSteer block cross-principal queued run mutations at runtime layer', async () => {
+test('runs.updateQueued, runs.lockQueuedEdit, runs.promoteQueuedToSteer, and runs.reorderQueued block cross-principal queued run mutations at runtime layer', async () => {
   let markActiveStarted!: () => void;
   const activeStarted = new Promise<void>((resolve) => {
     markActiveStarted = resolve;
@@ -624,10 +624,68 @@ test('runs.updateQueued, runs.lockQueuedEdit, and runs.promoteQueuedToSteer bloc
         err.code === 'ACL_FORBIDDEN' && err.details?.reason === 'CROSS_PRINCIPAL_QUEUED_RUN',
     );
 
-    // Owner prompt and editLockedAt remain untouched.
+    const memberQueued1 = await invoke<{ runId: string }>('conversations.send', {
+      botId: bot.id,
+      sessionId: sess.id,
+      requestId: 'queued-member-1',
+      text: 'MEMBER_QUEUED_1',
+      origin: memberOrigin,
+    });
+    const memberQueued2 = await invoke<{ runId: string }>('conversations.send', {
+      botId: bot.id,
+      sessionId: sess.id,
+      requestId: 'queued-member-2',
+      text: 'MEMBER_QUEUED_2',
+      origin: memberOrigin,
+    });
+
+    // Non-owner cannot include another principal's queued runId in runs.reorderQueued.
+    await assert.rejects(
+      () =>
+        invoke('runs.reorderQueued', {
+          botId: bot.id,
+          sessionId: sess.id,
+          runIds: [ownerQueued.runId, memberQueued1.runId],
+          origin: memberOrigin,
+        }),
+      (err: { code?: string; details?: { reason?: string } }) =>
+        err.code === 'ACL_FORBIDDEN' && err.details?.reason === 'CROSS_PRINCIPAL_QUEUED_RUN',
+    );
+
+    // Non-owner cannot reorder their own queued runs in a way that jumps ahead of an earlier owner queued run.
+    await assert.rejects(
+      () =>
+        invoke('runs.reorderQueued', {
+          botId: bot.id,
+          sessionId: sess.id,
+          runIds: [memberQueued2.runId, memberQueued1.runId],
+          origin: memberOrigin,
+        }),
+      (err: { code?: string; details?: { reason?: string } }) =>
+        err.code === 'ACL_FORBIDDEN' && err.details?.reason === 'CROSS_PRINCIPAL_QUEUED_RUN',
+    );
+
+    // Owner prompt, editLockedAt, and queue position remain untouched.
     const unchanged = store.get<Run>('runs', ownerQueued.runId);
     assert.equal(unchanged?.request.input?.text, 'ORIGINAL_OWNER_PROMPT');
     assert.equal(unchanged?.editLockedAt, undefined);
+
+    // Owner can reorder across principals (moving member runs ahead of owner's queued run).
+    const ownerReordered = await invoke<{ runIds: string[] }>('runs.reorderQueued', {
+      botId: bot.id,
+      sessionId: sess.id,
+      runIds: [memberQueued1.runId, memberQueued2.runId, ownerQueued.runId],
+    });
+    assert.deepEqual(ownerReordered.runIds, [memberQueued1.runId, memberQueued2.runId, ownerQueued.runId]);
+
+    // Once member's queued runs are ahead of owner's run, member can reorder their own prefix without displacing owner.
+    const memberSafeReorder = await invoke<{ runIds: string[] }>('runs.reorderQueued', {
+      botId: bot.id,
+      sessionId: sess.id,
+      runIds: [memberQueued2.runId, memberQueued1.runId],
+      origin: memberOrigin,
+    });
+    assert.deepEqual(memberSafeReorder.runIds, [memberQueued2.runId, memberQueued1.runId, ownerQueued.runId]);
 
     // Owner can still update and lock their own queued run.
     const ownerUpdated = await invoke<Run>('runs.updateQueued', {
@@ -637,7 +695,12 @@ test('runs.updateQueued, runs.lockQueuedEdit, and runs.promoteQueuedToSteer bloc
     assert.equal(ownerUpdated.request.input?.text, 'OWNER_REVISED_PROMPT');
 
     releaseActive();
-    await Promise.all([runtime.runs.wait(activeRun.runId), runtime.runs.wait(ownerQueued.runId)]);
+    await Promise.all([
+      runtime.runs.wait(activeRun.runId),
+      runtime.runs.wait(ownerQueued.runId),
+      runtime.runs.wait(memberQueued1.runId),
+      runtime.runs.wait(memberQueued2.runId),
+    ]);
   } finally {
     await cleanup();
   }

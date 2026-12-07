@@ -497,7 +497,7 @@ test('ACL ratchet: single-run mutations block cross-principal queued and running
     assert.deepEqual(filteredSnapshot.resolved, []);
 
     // 3. Gateway forwards authoritative origin (never client-spoofed owner) on write & preview actions,
-    //    redacts preview memory IDs for non-owners, and auto-subscribes delta-sync-v1 on all 5 added actions.
+    //    redacts preview memory IDs for non-owners, and auto-subscribes delta-sync-v1 on all 6 added actions.
     const forwardedCalls: Array<{ action: string; input: Data }> = [];
     const emitted: RemoteMessage[] = [];
     const eventBus = createRemoteEventBus({ store: env.store, aclStore: env.aclStore });
@@ -543,6 +543,7 @@ test('ACL ratchet: single-run mutations block cross-principal queued and running
           };
         }
         if (action === 'runs.steerActive') return { ok: true, value: { delivery: 'queued', runId: 'run-auto-steer' } };
+        if (action === 'followUps.respond') return { ok: true, value: { runId: 'run-auto-followup' } };
         if (action === 'groupChats.retry') return { ok: true, value: { runId: 'run-auto-group-retry' } };
         if (action === 'schedules.runNow') return { ok: true, value: { id: 'run-auto-sched', status: 'queued' } };
         if (action === 'runs.respondSwitchOffer')
@@ -618,13 +619,18 @@ test('ACL ratchet: single-run mutations block cross-principal queued and running
     }
 
     // Authoritative origin forwarding on followUps.respond, runs.updateQueued, runs.lockQueuedEdit.
-    await gateway.dispatchInvoke(memberDevice, 'followUps.respond', {
-      id: 'fu-1',
-      botId: 'bot-1',
-      requestId: 'req-fu-gw',
-      text: 'follow-up response',
-      origin: { principalId: OWNER_PRINCIPAL_ID },
-    });
+    assert.equal(
+      (
+        await gateway.dispatchInvoke(memberDevice, 'followUps.respond', {
+          id: 'fu-1',
+          botId: 'bot-1',
+          requestId: 'req-fu-gw',
+          text: 'follow-up response',
+          origin: { principalId: OWNER_PRINCIPAL_ID },
+        })
+      ).ok,
+      true,
+    );
     await gateway.dispatchInvoke(memberDevice, 'runs.updateQueued', {
       runId: env.memberQueuedRun.id,
       text: 'safe edit',
@@ -644,7 +650,7 @@ test('ACL ratchet: single-run mutations block cross-principal queued and running
       );
     }
 
-    // Auto-subscribe delta-sync-v1 coverage for all 5 newly added actions.
+    // Auto-subscribe delta-sync-v1 coverage for all 6 newly added actions (including followUps.respond above).
     assert.equal(
       (
         await gateway.dispatchInvoke(memberDevice, 'runs.steerActive', {
@@ -690,6 +696,7 @@ test('ACL ratchet: single-run mutations block cross-principal queued and running
     // Seed matching runs so eventBus ACL permits delivering deltas to dev-member for every auto-subscribed topic.
     for (const autoRunId of [
       'run-auto-steer',
+      'run-auto-followup',
       'run-auto-group-retry',
       'run-auto-sched',
       'run-auto-switch',

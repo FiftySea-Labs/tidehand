@@ -1256,6 +1256,101 @@ test('CR regressions: B-24 transient send rollback, stale sending recovery, and 
     } finally {
       await chOrphan.close();
     }
+
+    // 7. Deduped submitBotMessage cleans up inbound attachments staged during the duplicate invocation.
+    const dedupOrphanBefore = store.list('attachments').length;
+    const dedupSentBefore = sentTexts.length;
+    const removedAttachmentBatches: string[][] = [];
+    store.put('channel_outbound_deliveries', {
+      id: `reply:run-already-recorded:${saved.id}`,
+      kind: 'inbound_reply',
+      channelId: saved.id,
+      chatId: 'oc_owner_dm',
+      runId: 'run-already-recorded',
+      status: 'sent',
+      sentAt: Date.now(),
+      deliveredAt: Date.now(),
+    });
+    const chDedup = createChannels(
+      store,
+      runtime.runs,
+      secrets,
+      {
+        submitBotMessage: () => ({
+          runId: 'run-already-recorded',
+          sessionId: 'sess-already-recorded',
+          messageId: 'msg-already-recorded',
+          deduped: true,
+        }),
+        respondAttention: () => ({}),
+        getAttention: () => undefined,
+        stageAttachmentBuffer: (p) =>
+          domains.stageAttachmentBuffer({
+            owner: { kind: 'bot', id: p.botId },
+            name: p.name,
+            bytes: p.bytes,
+            mimeType: p.mimeType,
+          }),
+        removeStagedAttachments: ({ botId: targetBotId, attachmentIds }) => {
+          removedAttachmentBatches.push([...attachmentIds]);
+          domains.removeStagedAttachments({ kind: 'bot', id: targetBotId }, attachmentIds);
+        },
+      },
+      () => ({
+        async start(_creds, _opts, cbs) {
+          driverCallbacks = cbs;
+          return { botIdentity: { id: 'cli_bot' } };
+        },
+        async stop() {},
+        async downloadInboundMedia() {
+          return [
+            {
+              ok: true as const,
+              fileName: 'dup-retry.txt',
+              mimeType: 'text/plain',
+              isImage: false,
+              bytes: Buffer.from('duplicate webhook media blob'),
+              cachePath: join(dir, 'nonexistent-dup-retry.tmp'),
+            },
+          ];
+        },
+        async sendText(chatId, text) {
+          sentTexts.push({ chatId, text });
+          return { messageId: `om_out_${sentTexts.length}` };
+        },
+        async sendApprovalCard() {
+          return {};
+        },
+      }),
+      { mediaCacheRoot: join(dir, 'media-cache-dedup') },
+    );
+    try {
+      await chDedup.startAll();
+      await driverCallbacks.onMessage({
+        channelId: saved.id,
+        platform: 'feishu',
+        messageId: 'om_dedup_att_1',
+        chatId: 'oc_owner_dm',
+        chatType: 'dm',
+        senderId: 'ou_owner',
+        text: 'Concurrent duplicate webhook retry',
+        mentionedBot: true,
+        mediaRefs: [{ kind: 'file', fileName: 'dup-retry.txt', url: 'https://example.invalid/dup-retry.txt' } as never],
+      });
+      equal(
+        removedAttachmentBatches.length,
+        1,
+        'cleanupStagedInboundAttachments must be invoked when submitBotMessage returns deduped=true',
+      );
+      equal(
+        store.list('attachments').length,
+        dedupOrphanBefore,
+        'Staged attachments must be purged when submitBotMessage reports deduped=true',
+      );
+      equal(sentTexts.length, dedupSentBefore, 'Already-sent deduped retry must not emit duplicate outbound replies');
+    } finally {
+      await chDedup.close();
+    }
   } finally {
     await ch1.close();
     await ch2?.close();

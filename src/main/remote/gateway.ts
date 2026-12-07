@@ -485,6 +485,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
             action === 'conversations.retry' ||
             action === 'conversations.editAndResend' ||
             action === 'runs.steerActive' ||
+            action === 'followUps.respond' ||
             action === 'flows.start' ||
             action === 'flows.rerun' ||
             action === 'flows.handoffToBot' ||
