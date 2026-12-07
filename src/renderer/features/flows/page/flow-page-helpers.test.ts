@@ -25,10 +25,11 @@ test('computeActiveRunProgress counts succeeded, cached, and skipped steps only'
         s3: { status: 'skipped' } as never,
         s4: { status: 'running' } as never,
         s5: { status: 'failed' } as never,
+        s6: { status: 'cancelled' } as never,
       },
-      5,
+      6,
     ),
-    { done: 3, total: 5 },
+    { done: 3, total: 6 },
   );
 });
 
@@ -44,6 +45,10 @@ test('hasFlowRetrospectiveCandidate matches failures and blocked runs on the act
     }) as Run;
 
   assert.equal(hasFlowRetrospectiveCandidate([makeRun({ status: 'succeeded' })], 3), false);
+  assert.equal(
+    hasFlowRetrospectiveCandidate([makeRun({ status: 'cancelled', result: { definitionVersion: 3 } })], 3),
+    false,
+  );
   assert.equal(
     hasFlowRetrospectiveCandidate([makeRun({ status: 'failed', result: { definitionVersion: 2 } })], 3),
     false,

@@ -39,6 +39,7 @@ import { consumeRunGuardrailNotices } from '../policy/run-guardrails';
 import { allocateFlowRunOutputDir, cleanupFlowRunOutputDir, collectFallbackFlowRunOutputs } from './flow-run-sandbox';
 import { digest, id, object, optionalText, read, requestId, selection, terminal, text, version } from './common';
 import { readWorkspaceInstructions } from './context';
+import { resolveFlowInputAttachments } from './flow-dag-attachments';
 import { evaluatePreRunGuard, recordGuardBaseline } from './flow-guard';
 import { BUILTIN_FLOW_TEMPLATES, extractStructuredJson } from './flow-templates';
 import { assertNoSecretFields } from './settings-tools';
@@ -333,23 +334,12 @@ export function createFlows(
         expectedVersion: input.expectedVersion,
       });
     },
-    'flows.setAllowWebSearch': (input) =>
-      store.transaction(() => {
-        const flow = active(text(input.id ?? input.flowId, 'flowId', 200));
-        if (input.expectedVersion !== undefined) version(flow, input.expectedVersion);
-        const allowWebSearch = input.allowWebSearch === true;
-        const next: Flow = { ...flow, version: flow.version + 1, updatedAt: Date.now() };
-        if (allowWebSearch) next.allowWebSearch = true;
-        else delete next.allowWebSearch;
-        store.put<FlowVersion>('flow_definition_versions', {
-          id: next.id + ':' + next.version,
-          flowId: next.id,
-          definition: next,
-        });
-        const saved = store.put<Flow>('flows', next);
-        extras?.onVersionChanged?.(saved.id, saved.version, { archived: saved.archived });
-        return saved;
-      }),
+    /** @deprecated Web search is always enabled as a foundational Flow capability; kept as an idempotent no-op for legacy clients. */
+    'flows.setAllowWebSearch': (input) => {
+      const flow = active(text(input.id ?? input.flowId, 'flowId', 200));
+      if (input.expectedVersion !== undefined) version(flow, input.expectedVersion);
+      return flow;
+    },
     'flows.setAllowShell': (input) =>
       store.transaction(() => {
         const flow = active(text(input.id ?? input.flowId, 'flowId', 200));
@@ -1180,14 +1170,14 @@ export function createFlows(
         runDirectoryPaths.push(val);
       }
     }
-    const resolvedAttachments =
-      attachmentIds.length && attachments
-        ? attachments.resolveForPrompt({ kind: 'flow', id: flow.id }, attachmentIds)
-        : { parts: [] as PromptPart[], hasImages: false, textSummary: '' };
-    const runReadFilePaths =
-      attachmentIds.length && attachments
-        ? attachments.resolveFilePaths({ kind: 'flow', id: flow.id }, attachmentIds)
-        : [];
+    const resolvedInputAttachments = resolveFlowInputAttachments({
+      flowId: flow.id,
+      inputFields: flow.inputFields,
+      input,
+      attachments,
+    });
+    const resolvedAttachments = resolvedInputAttachments;
+    const { flowAttachments, runReadFilePaths } = resolvedInputAttachments;
 
     const userContentParts: string[] = ['Current input:\n' + JSON.stringify(input)];
     if (resolvedAttachments.textSummary) userContentParts.push(resolvedAttachments.textSummary);
@@ -1298,6 +1288,7 @@ export function createFlows(
         allowWebSearch: true,
         ...(guardEval.fingerprint ? { guardFingerprint: guardEval.fingerprint } : {}),
         hasImages: resolvedAttachments.hasImages,
+        ...(flowAttachments ? { flowAttachments } : {}),
         ...(runDirectoryPaths.length ? { runDirectoryPaths } : {}),
         ...(runReadFilePaths.length ? { runReadFilePaths } : {}),
         ...(runOutputDir ? { runOutputDir } : {}),

@@ -58,8 +58,24 @@ export interface FlowGraphStep {
   position?: FlowPoint;
 }
 
+/** Per-step lightweight token usage snapshot aligned with host `RunUsage` fields. */
+export interface FlowStepUsageSummary {
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  cacheWrite5mTokens?: number;
+  cacheWrite1hTokens?: number;
+  reasoningTokens?: number;
+  cachedTokens?: number;
+  totalTokens?: number;
+  contextTokens?: number;
+  reportedCostUsd?: number;
+  incomplete?: boolean;
+}
+
 export interface FlowStepExecutionState {
-  status: 'pending' | 'running' | 'waiting_approval' | 'succeeded' | 'failed' | 'skipped' | 'cached';
+  status: 'pending' | 'running' | 'waiting_approval' | 'succeeded' | 'failed' | 'cancelled' | 'skipped' | 'cached';
   required: boolean;
   output?: string;
   typedAnswer?: Record<string, FlowAnswerValue>;
@@ -71,6 +87,12 @@ export interface FlowStepExecutionState {
   startedAt?: number;
   endedAt?: number;
   durationMs?: number;
+  /** Aggregated token usage for direct model executions performed in this step (including retries). */
+  usage?: FlowStepUsageSummary;
+  /** Number of direct model invocations performed by this step (e.g. 2 when answerSpec retried). */
+  modelCalls?: number;
+  /** Linked child run ID when `step.kind` is `object_call` or `flow_call` (billed on child run, never double-counted). */
+  childRunId?: string;
 }
 
 // ---------------------------------------------------------------------------

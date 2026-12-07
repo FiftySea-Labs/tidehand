@@ -1,0 +1,618 @@
+/**
+ * Individual DAG step execution logic extracted from `flow-dag-runner.ts`:
+ * - Upstream context & multi-edge Join assembly
+ * - Per-step attachment payload injection with exact `hasImages` calculation
+ * - Deterministic zero-token condition checks and LLM semantic fallbacks
+ * - Approval checkpoints, BOT/Sub-Flow delegations, and typed-answer retries
+ * - Cancellation detection and child-run linkage lookup
+ */
+
+import {
+  evaluateFlowCheck,
+  extractLastJsonObject,
+  formatFlowAnswerInstructions,
+  parseFlowAnswerSpec,
+  parseFlowCheck,
+  renderFlowTemplate,
+  validateFlowAnswer,
+  type FlowAnswerRecord,
+  type FlowBranch,
+  type FlowEdge,
+  type FlowGraphStep,
+  type FlowStepExecutionState,
+} from '../../shared/flow-graph';
+import {
+  HostError,
+  type ChildRunSummary,
+  type Data,
+  type Execution,
+  type ExecutionResult,
+  type PreparedRun,
+  type PromptMessage,
+  type RunUsage,
+  type Store,
+} from '../../shared/host';
+import { createSystemSegments, promptBlock, renderSystemSegments } from '../context/segments';
+import { redactInlineSecrets } from '../policy/redact';
+import { resolveStepAttachmentPayload, type FlowPreparedAttachments } from './flow-dag-attachments';
+import { extractUsageFromResult } from './flow-dag-usage';
+
+export type ModelStepExecutor = (execution: Execution) => Promise<ExecutionResult>;
+
+export interface FlowDagStepStreamEvent {
+  runId: string;
+  stepId: string;
+  iteration: number;
+  kind: 'delta' | 'reasoning_delta';
+  chunk: string;
+  seq: number;
+}
+
+/**
+ * Optional extension hooks reserved for incremental per-step streaming telemetry
+ * without coupling the core DAG execution loop to transport layers.
+ */
+export interface FlowDagStreamHooks {
+  onStepDelta?: (event: FlowDagStepStreamEvent) => void;
+}
+
+export interface StepRuntimeEntry {
+  state: FlowStepExecutionState;
+  seq: number;
+  iterations: number;
+}
+
+export type StepExecutionOutcome = {
+  status: 'succeeded' | 'failed' | 'cancelled';
+  output?: string;
+  typedAnswer?: FlowAnswerRecord;
+  branch?: FlowBranch;
+  error?: string;
+  childRunId?: string;
+};
+
+export const MAX_STEP_OUTPUT_CHARS = 32_000;
+const OBJECT_CALLS_TABLE = 'object_calls';
+
+export function redactErrorText(raw: string | undefined): string {
+  if (!raw) return 'Step failed';
+  return redactInlineSecrets(raw, '[REDACTED]').slice(0, 300);
+}
+
+export function isCancellationCode(code: string | undefined): boolean {
+  return code === 'EXECUTION_CANCELLED' || code === 'RUN_CANCELLED';
+}
+
+export function isCancellationError(err: unknown, signal: AbortSignal): boolean {
+  if (signal.aborted) return true;
+  if (err instanceof HostError && isCancellationCode(err.code)) return true;
+  return false;
+}
+
+export function isStepDone(status: FlowStepExecutionState['status'] | undefined): boolean {
+  return status === 'succeeded' || status === 'cached';
+}
+
+export function isEdgeActive(edge: FlowEdge, source: FlowStepExecutionState | undefined): boolean {
+  if (!source || !isStepDone(source.status)) return false;
+  if (edge.branch) return source.branch === edge.branch;
+  return true;
+}
+
+export function ancestorsOf(targetId: string, incoming: ReadonlyMap<string, readonly FlowEdge[]>): Set<string> {
+  const seen = new Set<string>();
+  const stack = [targetId];
+  while (stack.length > 0) {
+    const id = stack.pop()!;
+    for (const edge of incoming.get(id) ?? []) {
+      if (!seen.has(edge.from)) {
+        seen.add(edge.from);
+        stack.push(edge.from);
+      }
+    }
+  }
+  return seen;
+}
+
+export function findLatestChildRunId(store: Store, parentRunId: string, stepId: string): string | undefined {
+  const rows = store
+    .list<ChildRunSummary>(OBJECT_CALLS_TABLE)
+    .filter((row) => row.parentRunId === parentRunId && row.stepId === stepId)
+    .sort((a, b) => b.createdAt - a.createdAt);
+  return rows[0]?.childRunId;
+}
+
+export function buildStepContext(
+  step: FlowGraphStep,
+  incomingEdges: readonly FlowEdge[],
+  incomingAll: ReadonlyMap<string, readonly FlowEdge[]>,
+  loopEdgeIds: ReadonlySet<string>,
+  entries: ReadonlyMap<string, StepRuntimeEntry>,
+  flowInput: Data,
+): { values: Record<string, unknown>; upstreamText: string; upstreamTypedKeys: Set<string> } {
+  const values: Record<string, unknown> = { ...flowInput };
+  const upstreamTypedKeys = new Set<string>();
+  // Merge typed answers from all completed/cached ancestors ordered by completion sequence so
+  // control-flow gates (`condition`, `approval`) transparently pass through upstream typed fields
+  // and newer loop iterations override earlier passes.
+  const ancestorIds = ancestorsOf(step.id, incomingAll);
+  const completedAncestors = [...ancestorIds]
+    .map((id) => ({ id, entry: entries.get(id) }))
+    .filter((item): item is { id: string; entry: StepRuntimeEntry } =>
+      Boolean(item.entry && isStepDone(item.entry.state.status) && item.entry.state.typedAnswer),
+    )
+    .sort((a, b) => a.entry.seq - b.entry.seq);
+
+  for (const { entry } of completedAncestors) {
+    if (entry.state.typedAnswer) {
+      Object.assign(values, entry.state.typedAnswer);
+      for (const key of Object.keys(entry.state.typedAnswer)) upstreamTypedKeys.add(key);
+    }
+  }
+
+  // Direct active incoming edges take final precedence in completion-sequence order.
+  const activeSources = incomingEdges
+    .map((edge) => ({ edge, entry: entries.get(edge.from) }))
+    .filter((item): item is { edge: FlowEdge; entry: StepRuntimeEntry } =>
+      Boolean(item.entry && isEdgeActive(item.edge, item.entry.state)),
+    )
+    .sort((a, b) => a.entry.seq - b.entry.seq);
+
+  for (const { entry } of activeSources) {
+    if (entry.state.typedAnswer) {
+      Object.assign(values, entry.state.typedAnswer);
+      for (const key of Object.keys(entry.state.typedAnswer)) upstreamTypedKeys.add(key);
+    }
+  }
+
+  const parts: string[] = [];
+  const forwardIncoming = incomingEdges.filter((e) => !loopEdgeIds.has(e.id));
+  const isJoin = forwardIncoming.length > 1;
+
+  for (const { edge, entry } of activeSources) {
+    const text = (entry.state.output ?? '').trim();
+    const typedJson = entry.state.typedAnswer ? JSON.stringify(entry.state.typedAnswer) : '';
+    const body = text || typedJson;
+    if (!body) continue;
+    parts.push(isJoin ? `[Input from step "${edge.from}"]\n${body}` : body);
+  }
+
+  if (isJoin) {
+    for (const edge of forwardIncoming) {
+      const entry = entries.get(edge.from);
+      if (entry && entry.state.status === 'failed') {
+        parts.push(`[Upstream step "${edge.from}" failed: ${redactErrorText(entry.state.error)}]`);
+      }
+    }
+  }
+
+  const upstreamText = parts.join('\n\n').slice(0, MAX_STEP_OUTPUT_CHARS);
+  return { values, upstreamText, upstreamTypedKeys };
+}
+
+function makeSubExecution(
+  parent: Execution,
+  subPrepared: PreparedRun,
+  stepId: string,
+  iteration: number,
+  streamHooks?: FlowDagStreamHooks,
+): Execution & { getCapturedText(): string } {
+  let stepText = '';
+  let streamSeq = 0;
+  return {
+    ...parent,
+    prepared: subPrepared,
+    delta: (chunk: string) => {
+      stepText += chunk;
+      if (streamHooks?.onStepDelta) {
+        streamSeq += 1;
+        streamHooks.onStepDelta({
+          runId: parent.run.id,
+          stepId,
+          iteration,
+          kind: 'delta',
+          chunk,
+          seq: streamSeq,
+        });
+      }
+    },
+    ...(streamHooks?.onStepDelta
+      ? {
+          reasoningDelta: (chunk: string) => {
+            streamSeq += 1;
+            streamHooks.onStepDelta?.({
+              runId: parent.run.id,
+              stepId,
+              iteration,
+              kind: 'reasoning_delta',
+              chunk,
+              seq: streamSeq,
+            });
+          },
+        }
+      : {}),
+    // Preserve tool calls, approvals, steps, and abort signal on the parent run.
+    callTool: parent.callTool,
+    ask: parent.ask,
+    recordStep: parent.recordStep,
+    recordUiBlock: parent.recordUiBlock,
+    phase: parent.phase,
+    signal: parent.signal,
+    getCapturedText: () => stepText,
+  } as Execution & { getCapturedText(): string };
+}
+
+export async function executeStepNode(params: {
+  store: Store;
+  step: FlowGraphStep;
+  iteration: number;
+  incomingEdges: readonly FlowEdge[];
+  incomingAll: ReadonlyMap<string, readonly FlowEdge[]>;
+  outgoingEdges: readonly FlowEdge[];
+  loopEdgeIds: ReadonlySet<string>;
+  entries: ReadonlyMap<string, StepRuntimeEntry>;
+  flowInput: Data;
+  flowAttachments: FlowPreparedAttachments | undefined;
+  onlyStepId?: string;
+  execution: Execution;
+  executeModelStep: ModelStepExecutor;
+  streamHooks?: FlowDagStreamHooks;
+  onDirectModelUsage: (usage: RunUsage | undefined) => void;
+  onWaitingApproval: () => void;
+}): Promise<StepExecutionOutcome> {
+  const {
+    store,
+    step,
+    iteration,
+    incomingEdges,
+    incomingAll,
+    outgoingEdges,
+    loopEdgeIds,
+    entries,
+    flowInput,
+    flowAttachments,
+    onlyStepId,
+    execution,
+    executeModelStep,
+    streamHooks,
+    onDirectModelUsage,
+    onWaitingApproval,
+  } = params;
+
+  const { values, upstreamText, upstreamTypedKeys } = buildStepContext(
+    step,
+    incomingEdges,
+    incomingAll,
+    loopEdgeIds,
+    entries,
+    flowInput,
+  );
+  const forwardIncoming = incomingEdges.filter((e) => !loopEdgeIds.has(e.id));
+  const stepAttachments = resolveStepAttachmentPayload({
+    step,
+    forwardIncoming,
+    flowAttachments,
+    isSoloRun: Boolean(onlyStepId && onlyStepId === step.id),
+    hasCachedUpstreamText: Boolean(upstreamText),
+    upstreamTypedKeys,
+  });
+
+  // Interpolate {{field}} templates with fail-closed validation on missing variables.
+  const renderedInstruction = renderFlowTemplate(step.instruction, values, { strict: true });
+  if (renderedInstruction.missing.length > 0) {
+    return {
+      status: 'failed',
+      error: `FLOW_TEMPLATE_MISSING_FIELD: ${renderedInstruction.missing.join(', ')}`,
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // 1. Condition Step (Zero-token deterministic `check` OR lightweight LLM `rule`)
+  // -------------------------------------------------------------------------
+  if (step.kind === 'condition') {
+    const expr = (step.conditionExpr ?? '').trim();
+    const deterministic = parseFlowCheck(expr);
+    if (deterministic) {
+      const passed = evaluateFlowCheck(deterministic, values);
+      const branch: FlowBranch = passed ? 'yes' : 'no';
+      return {
+        status: 'succeeded',
+        branch,
+        output: `Condition "${expr}" evaluated to ${branch} (deterministic, 0 tokens).`,
+      };
+    }
+
+    // Fallback to LLM semantic evaluation for natural-language condition rules.
+    const rulePrompt = [
+      `Evaluate the following Flow condition and answer ONLY with a JSON object: {"branch": "yes" | "no", "reason": "<brief reason>"}.`,
+      `Condition rule: ${expr || renderedInstruction.text}`,
+      ...(stepAttachments.textSummary ? [stepAttachments.textSummary] : []),
+      ...(upstreamText ? [`Upstream context:\n${upstreamText}`] : []),
+      ...(Object.keys(values).length > 0 ? [`Structured fields:\n${JSON.stringify(values, null, 2)}`] : []),
+    ].join('\n\n');
+
+    const conditionUserMessage: PromptMessage =
+      stepAttachments.parts.length > 0
+        ? { role: 'user', content: rulePrompt, parts: [{ type: 'text', text: rulePrompt }, ...stepAttachments.parts] }
+        : { role: 'user', content: rulePrompt };
+
+    const conditionSystemPrompt =
+      'You are evaluating a boolean branch condition inside a Flow. Respond ONLY with JSON: {"branch":"yes"|"no","reason":"..."}.';
+    const subPrepared: PreparedRun = {
+      ...execution.prepared,
+      messages: [
+        {
+          role: 'system',
+          content: conditionSystemPrompt,
+        },
+        conditionUserMessage,
+      ],
+      systemSegments: createSystemSegments({
+        stable: [promptBlock('flow:condition', 'anchor', conditionSystemPrompt)],
+      }),
+      tools: [],
+      metadata: {
+        ...execution.prepared.metadata,
+        hasImages: stepAttachments.hasImages,
+        dagStepKind: 'condition',
+        activeDagStepId: step.id,
+        activeDagIteration: iteration,
+      },
+    };
+    const subExec = makeSubExecution(execution, subPrepared, step.id, iteration, streamHooks);
+    const res = await executeModelStep(subExec);
+    onDirectModelUsage(extractUsageFromResult(res.data));
+    if (execution.signal.aborted || isCancellationCode(res.error)) {
+      return { status: 'cancelled' };
+    }
+    if (res.status && res.status !== 'succeeded') {
+      return { status: 'failed', error: res.error ?? 'STEP_EXECUTION_FAILED' };
+    }
+    const rawText = (res.text ?? subExec.getCapturedText() ?? '').trim();
+    const parsed = extractLastJsonObject(rawText);
+    const rawBranch = typeof parsed?.branch === 'string' ? parsed.branch.trim().toLowerCase() : '';
+    const branch: FlowBranch | null =
+      rawBranch === 'yes' || rawBranch === 'true'
+        ? 'yes'
+        : rawBranch === 'no' || rawBranch === 'false'
+          ? 'no'
+          : /\byes\b/i.test(rawText) && !/\bno\b/i.test(rawText)
+            ? 'yes'
+            : /\bno\b/i.test(rawText)
+              ? 'no'
+              : null;
+    if (!branch) {
+      return { status: 'failed', error: 'FLOW_CONDITION_INVALID_OUTPUT' };
+    }
+    return {
+      status: 'succeeded',
+      branch,
+      output:
+        typeof parsed?.reason === 'string' && parsed.reason.trim() ? `${branch}: ${parsed.reason.trim()}` : branch,
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // 2. Human Approval Checkpoint Step (`yes` on allow, `no` on deny)
+  // -------------------------------------------------------------------------
+  if (step.kind === 'approval') {
+    const rawPrompt = step.approvalPrompt?.trim() || renderedInstruction.text;
+    const renderedPrompt = renderFlowTemplate(rawPrompt, values, { strict: true });
+    if (renderedPrompt.missing.length > 0) {
+      return {
+        status: 'failed',
+        error: `FLOW_TEMPLATE_MISSING_FIELD: ${renderedPrompt.missing.join(', ')}`,
+      };
+    }
+    onWaitingApproval();
+    const response = await execution.ask('approval', {
+      type: 'flow_approval',
+      toolName: 'flow_request_approval',
+      toolLabel: step.title ?? 'Flow approval checkpoint',
+      stepId: step.id,
+      prompt: renderedPrompt.text,
+      question: renderedPrompt.text,
+      ...(upstreamText ? { message: upstreamText.slice(0, 600) } : {}),
+    });
+    if (execution.signal.aborted) {
+      return { status: 'cancelled' };
+    }
+    const approved = response.decision === 'allow';
+    const hasNoBranch = outgoingEdges.some((e) => e.branch === 'no');
+    if (!approved && !hasNoBranch) {
+      return { status: 'failed', branch: 'no', error: 'TOOL_APPROVAL_DENIED' };
+    }
+    return {
+      status: 'succeeded',
+      branch: approved ? 'yes' : 'no',
+      output: approved ? 'Approved by user.' : 'Rejected by user (routed to "no" branch).',
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // 3. BOT Delegation Step (`object_call`) & Sub-Flow Step (`flow_call`)
+  // -------------------------------------------------------------------------
+  const attemptId = `dag:${execution.run.id}:${step.id}:${iteration}`;
+  const answerSpec = parseFlowAnswerSpec(step.answerSpec);
+  if (answerSpec.problems.length > 0) {
+    return { status: 'failed', error: `INVALID_ANSWER_SPEC: ${answerSpec.problems[0]!.message}` };
+  }
+
+  if (step.kind === 'object_call') {
+    if (!step.targetBotId) {
+      return { status: 'failed', error: 'FLOW_STEP_TARGET_BOT_REQUIRED' };
+    }
+    const callPrompt = [
+      renderedInstruction.text,
+      ...(stepAttachments.textSummary ? [stepAttachments.textSummary] : []),
+      ...(upstreamText ? [`Upstream input:\n${upstreamText}`] : []),
+      ...(answerSpec.fields.length > 0
+        ? [
+            `Return a JSON object containing these exact typed fields:\n${formatFlowAnswerInstructions(answerSpec.fields)}`,
+          ]
+        : []),
+    ].join('\n\n');
+    const invoked = (await execution.callTool(attemptId, `dag-bot-${step.id}-${iteration}`, 'invoke_bot', {
+      botId: step.targetBotId,
+      stepId: step.id,
+      request: callPrompt,
+    })) as { status?: string; result?: string; error?: string };
+    const childRunId = findLatestChildRunId(store, execution.run.id, step.id);
+    if (execution.signal.aborted || invoked.status === 'cancelled' || isCancellationCode(invoked.error)) {
+      return { status: 'cancelled', ...(childRunId ? { childRunId } : {}) };
+    }
+    if (invoked.status && invoked.status !== 'succeeded') {
+      return {
+        status: 'failed',
+        error: invoked.error ?? 'CHILD_BOT_FAILED',
+        ...(childRunId ? { childRunId } : {}),
+      };
+    }
+    const textOut = String(invoked.result ?? '').trim();
+    if (answerSpec.fields.length > 0) {
+      const jsonObj = extractLastJsonObject(textOut);
+      const checked = validateFlowAnswer(answerSpec, jsonObj);
+      if (!checked.ok) {
+        return {
+          status: 'failed',
+          error: `FLOW_ANSWER_INVALID: ${checked.errors.join('; ')}`,
+          ...(childRunId ? { childRunId } : {}),
+        };
+      }
+      return {
+        status: 'succeeded',
+        output: textOut,
+        typedAnswer: checked.value,
+        ...(childRunId ? { childRunId } : {}),
+      };
+    }
+    return { status: 'succeeded', output: textOut, ...(childRunId ? { childRunId } : {}) };
+  }
+
+  if (step.kind === 'flow_call') {
+    if (!step.targetFlowId) {
+      return { status: 'failed', error: 'FLOW_STEP_TARGET_FLOW_REQUIRED' };
+    }
+    const invoked = (await execution.callTool(attemptId, `dag-flow-${step.id}-${iteration}`, 'invoke_flow', {
+      flowId: step.targetFlowId,
+      stepId: step.id,
+      input: values,
+    })) as { status?: string; result?: string; error?: string };
+    const childRunId = findLatestChildRunId(store, execution.run.id, step.id);
+    if (execution.signal.aborted || invoked.status === 'cancelled' || isCancellationCode(invoked.error)) {
+      return { status: 'cancelled', ...(childRunId ? { childRunId } : {}) };
+    }
+    if (invoked.status && invoked.status !== 'succeeded') {
+      return {
+        status: 'failed',
+        error: invoked.error ?? 'CHILD_FLOW_FAILED',
+        ...(childRunId ? { childRunId } : {}),
+      };
+    }
+    const textOut = String(invoked.result ?? '').trim();
+    if (answerSpec.fields.length > 0) {
+      const jsonObj = extractLastJsonObject(textOut);
+      const checked = validateFlowAnswer(answerSpec, jsonObj);
+      if (!checked.ok) {
+        return {
+          status: 'failed',
+          error: `FLOW_ANSWER_INVALID: ${checked.errors.join('; ')}`,
+          ...(childRunId ? { childRunId } : {}),
+        };
+      }
+      return {
+        status: 'succeeded',
+        output: textOut,
+        typedAnswer: checked.value,
+        ...(childRunId ? { childRunId } : {}),
+      };
+    }
+    return { status: 'succeeded', output: textOut, ...(childRunId ? { childRunId } : {}) };
+  }
+
+  // -------------------------------------------------------------------------
+  // 4. Instruction / Tool Model Step (with optional Typed Answer validation + 1 retry)
+  // -------------------------------------------------------------------------
+  const baseSystem = execution.prepared.systemSegments
+    ? renderSystemSegments(execution.prepared.systemSegments)
+    : execution.prepared.messages
+        .filter((m) => m.role === 'system')
+        .map((m) => m.content)
+        .join('\n\n');
+  const stepPromptLines = [
+    `Execute Flow step "${step.title || step.id}" (id=${step.id}${iteration > 1 ? `, iteration ${iteration}` : ''}).`,
+    `Step instruction:\n${renderedInstruction.text}`,
+    ...(step.kind === 'tool' && step.toolName
+      ? [`Use tool "${step.toolName}" (or invoke_flow_tool with stepId="${step.id}") as needed.`]
+      : []),
+    ...(stepAttachments.textSummary ? [stepAttachments.textSummary] : []),
+    ...(upstreamText ? [`Upstream input:\n${upstreamText}`] : []),
+    ...(Object.keys(values).length > 0 ? [`Available input & typed fields:\n${JSON.stringify(values, null, 2)}`] : []),
+    ...(answerSpec.fields.length > 0
+      ? [
+          `REQUIRED STRUCTURED OUTPUT: End your response with a valid JSON object matching these exact fields:`,
+          formatFlowAnswerInstructions(answerSpec.fields),
+        ]
+      : []),
+  ];
+
+  const userText = stepPromptLines.join('\n\n');
+  const userMessage: PromptMessage =
+    stepAttachments.parts.length > 0
+      ? { role: 'user', content: userText, parts: [{ type: 'text', text: userText }, ...stepAttachments.parts] }
+      : { role: 'user', content: userText };
+
+  const messages: PreparedRun['messages'] = [{ role: 'system', content: baseSystem }, userMessage];
+
+  for (let tryNum = 0; tryNum < 2; tryNum++) {
+    const subPrepared: PreparedRun = {
+      ...execution.prepared,
+      messages: [...messages],
+      metadata: {
+        ...execution.prepared.metadata,
+        hasImages: stepAttachments.hasImages,
+        activeDagStepId: step.id,
+        activeDagIteration: iteration,
+      },
+    };
+    const subExec = makeSubExecution(execution, subPrepared, step.id, iteration, streamHooks);
+    const res = await executeModelStep(subExec);
+    onDirectModelUsage(extractUsageFromResult(res.data));
+    if (execution.signal.aborted || isCancellationCode(res.error)) {
+      return { status: 'cancelled' };
+    }
+    if (res.status && res.status !== 'succeeded') {
+      return { status: 'failed', error: res.error ?? 'STEP_EXECUTION_FAILED' };
+    }
+    const textOut = (res.text ?? subExec.getCapturedText() ?? '').trim();
+
+    if (answerSpec.fields.length === 0) {
+      return { status: 'succeeded', output: textOut };
+    }
+
+    const parsedJson = extractLastJsonObject(textOut);
+    const validated = validateFlowAnswer(answerSpec, parsedJson);
+    if (validated.ok) {
+      return {
+        status: 'succeeded',
+        output: textOut || JSON.stringify(validated.value),
+        typedAnswer: validated.value,
+      };
+    }
+
+    if (execution.signal.aborted) {
+      return { status: 'cancelled' };
+    }
+    if (tryNum === 0) {
+      messages.push({ role: 'assistant', content: textOut || '(empty)' });
+      messages.push({
+        role: 'user',
+        content: `Your JSON output did not match the declared typed fields:\n- ${validated.errors.join('\n- ')}\nPlease reply with ONLY a corrected JSON object.`,
+      });
+      continue;
+    }
+    return { status: 'failed', error: `FLOW_ANSWER_INVALID: ${validated.errors.join('; ')}` };
+  }
+
+  return { status: 'failed', error: 'FLOW_STEP_FAILED' };
+}

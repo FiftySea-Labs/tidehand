@@ -17,6 +17,8 @@ import {
 import { HostError, type Data, type Execution, type ExecutionResult, type Models, type Run } from '../../shared/host';
 import { createRuntime } from '../runtime/runs';
 import { openWorkspace } from '../storage/sqlite';
+import { createUsageService } from '../usage';
+import { executeDagFlow } from './flow-dag-runner';
 import { executeFlowLifecycleTool, restoreFlowUpdateControlAction } from './flow-lifecycle-tools';
 import { validateFlowDefinition, type Flows } from './flows';
 import { createDomains } from './index';
@@ -25,6 +27,8 @@ function makeHarness() {
   const root = mkdtempSync(join(tmpdir(), 'tidehand-visual-dag-'));
   const store = openWorkspace(root);
   const runtime = createRuntime(store);
+  const usage = createUsageService(store, { root });
+  runtime.onSettled((run) => usage.onRunSettled(run));
   const domains = createDomains(store, runtime.runs, undefined, undefined, { root });
   let modelHandler: (execution: Execution) => Promise<ExecutionResult> = async () => ({ text: 'ok' });
 
@@ -73,6 +77,7 @@ function makeHarness() {
     root,
     store,
     runtime,
+    usage,
     domains,
     setModel: (fn: (execution: Execution) => Promise<ExecutionResult>) => {
       modelHandler = fn;
@@ -803,6 +808,531 @@ test('Host flows.saveLayout persists step coordinates and viewport without incre
         }),
       (err: unknown) => err instanceof HostError && err.code === 'INVALID_FIELD',
     );
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('Track 6 B-06 Part A: Flow DAG propagates image/file attachment parts to entry and referenced nodes with exact hasImages', async () => {
+  const h = makeHarness();
+  try {
+    const flow = h.domains.handlers['flows.save']({
+      name: 'Multimodal Receipt DAG',
+      goal: 'Inspect uploaded screenshot and notes, summarize, and classify.',
+      output: 'Final audit',
+      executionMode: 'dag',
+      inputFields: [
+        { name: 'screenshot', type: 'image', required: true },
+        { name: 'notes', type: 'file', required: true },
+      ],
+      steps: [
+        {
+          id: 'extract',
+          title: 'Extract from Receipt',
+          kind: 'instruction',
+          instruction: 'Read uploaded screenshot and notes',
+          required: true,
+        },
+        {
+          id: 'summarize',
+          title: 'Summarize Text',
+          kind: 'instruction',
+          instruction: 'Write concise summary from upstream output',
+          required: true,
+        },
+        {
+          id: 'verify_img',
+          title: 'Visual Double-Check',
+          kind: 'instruction',
+          instruction: 'Verify total amount shown in {{screenshot}}',
+          required: true,
+        },
+        {
+          id: 'llm_gate',
+          title: 'Semantic Gate',
+          kind: 'condition',
+          instruction: 'Decide if expense is valid',
+          conditionExpr: 'Does the upstream audit look valid and consistent?',
+          required: true,
+        },
+        {
+          id: 'approve_out',
+          title: 'Approve',
+          kind: 'instruction',
+          instruction: 'Emit final approval report',
+          required: true,
+        },
+      ],
+      edges: [
+        { from: 'extract', to: 'summarize' },
+        { from: 'summarize', to: 'verify_img' },
+        { from: 'verify_img', to: 'llm_gate' },
+        { from: 'llm_gate', to: 'approve_out', branch: 'yes' },
+      ],
+    }) as { id: string };
+
+    const imgMeta = h.domains.handlers['attachments.stageFromData']({
+      owner: { kind: 'flow', id: flow.id },
+      name: 'receipt.png',
+      base64: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).toString('base64'),
+      mimeType: 'image/png',
+    }) as { id: string };
+    const noteMeta = h.domains.handlers['attachments.stageFromData']({
+      owner: { kind: 'flow', id: flow.id },
+      name: 'notes.txt',
+      base64: Buffer.from('Vendor: Acme Cloud\nAmount: $42.00', 'utf8').toString('base64'),
+      mimeType: 'text/plain',
+    }) as { id: string };
+
+    const observed: Record<string, { hasImages: unknown; partTypes: string[]; userContent: string }> = {};
+    h.setModel(async (execution) => {
+      const stepId = String(execution.prepared.metadata?.activeDagStepId ?? '');
+      const userMsg = execution.prepared.messages[1];
+      observed[stepId] = {
+        hasImages: execution.prepared.metadata?.hasImages,
+        partTypes: (userMsg?.parts ?? []).map((p) => p.type),
+        userContent: userMsg?.content ?? '',
+      };
+      if (stepId === 'llm_gate') {
+        return { text: '{"branch":"yes","reason":"Consistent"}' };
+      }
+      return { text: `done:${stepId}` };
+    });
+
+    const started = h.domains.handlers['flows.start']({
+      flowId: flow.id,
+      requestId: 'req-dag-mm',
+      input: { screenshot: imgMeta.id, notes: noteMeta.id },
+    }) as { runId: string };
+    const done = await h.waitRun(started.runId);
+    assert.equal(done.status, 'succeeded');
+
+    // Entry node receives both image & file parts + textSummary + hasImages: true
+    assert.equal(observed.extract?.hasImages, true);
+    assert.deepEqual(observed.extract?.partTypes, ['text', 'image', 'file']);
+    assert.ok(observed.extract?.userContent.includes('Vendor: Acme Cloud'));
+
+    // Unreferenced downstream node gets hasImages: false and no binary parts, while keeping textSummary
+    assert.equal(observed.summarize?.hasImages, false);
+    assert.deepEqual(observed.summarize?.partTypes, []);
+    assert.ok(observed.summarize?.userContent.includes('receipt.png'));
+
+    // Downstream node referencing {{screenshot}} receives only the referenced image part + hasImages: true
+    assert.equal(observed.verify_img?.hasImages, true);
+    assert.deepEqual(observed.verify_img?.partTypes, ['text', 'image']);
+
+    // Natural-language LLM condition node without image reference must NOT force vision routing
+    assert.equal(observed.llm_gate?.hasImages, false);
+    assert.deepEqual(observed.llm_gate?.partTypes, []);
+    assert.ok(observed.llm_gate?.userContent.includes('receipt.png'));
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('Track 6 B-06 Part B: aggregates per-step and run usage across retries/conditions/loops into usage_ledger without double-counting cached or child runs', async () => {
+  const h = makeHarness();
+  try {
+    const helperBot = h.domains.handlers['bots.save']({
+      name: 'Helper BOT',
+      role: 'Provides specialist data',
+    }) as { id: string };
+
+    const subFlow = h.domains.handlers['flows.save']({
+      name: 'Sub Flow',
+      goal: 'Compute sub-result',
+      output: 'Sub output',
+      executionMode: 'dag',
+      steps: [{ id: 'sub_step', kind: 'instruction', instruction: 'Run sub work', required: true }],
+    }) as { id: string };
+
+    const flow = h.domains.handlers['flows.save']({
+      name: 'Full Telemetry DAG',
+      goal: 'Exercise direct steps, retry, LLM condition, object_call, and flow_call.',
+      output: 'Summary',
+      executionMode: 'dag',
+      permissionPolicy: 'trusted',
+      steps: [
+        {
+          id: 'step_a',
+          title: 'Typed Retry Step',
+          kind: 'instruction',
+          instruction: 'Produce score',
+          answerSpec: 'score: integer',
+          required: true,
+        },
+        {
+          id: 'llm_cond',
+          title: 'Semantic Check',
+          kind: 'condition',
+          instruction: 'Evaluate',
+          conditionExpr: 'Is the score acceptable?',
+          required: true,
+        },
+        {
+          id: 'bot_call',
+          title: 'Delegate BOT',
+          kind: 'object_call',
+          targetBotId: helperBot.id,
+          instruction: 'Assist with {{score}}',
+          required: true,
+        },
+        {
+          id: 'sub_flow_call',
+          title: 'Delegate SubFlow',
+          kind: 'flow_call',
+          targetFlowId: subFlow.id,
+          instruction: 'Invoke sub flow',
+          required: true,
+        },
+        {
+          id: 'final_step',
+          title: 'Synthesize',
+          kind: 'instruction',
+          instruction: 'Finalize report for {{score}}',
+          required: true,
+        },
+      ],
+      edges: [
+        { from: 'step_a', to: 'llm_cond' },
+        { from: 'llm_cond', to: 'bot_call', branch: 'yes' },
+        { from: 'bot_call', to: 'sub_flow_call' },
+        { from: 'sub_flow_call', to: 'final_step' },
+      ],
+    }) as { id: string };
+
+    let stepAAttempts = 0;
+    h.setModel(async (execution) => {
+      if (execution.run.request.executor.kind === 'bot') {
+        return {
+          text: 'bot-result',
+          data: { usage: { inputTokens: 2000, outputTokens: 500, totalTokens: 2500, reportedCostUsd: 0.025 } },
+        };
+      }
+      const stepId = String(execution.prepared.metadata?.activeDagStepId ?? '');
+      if (stepId === 'sub_step') {
+        return {
+          text: 'sub-flow-result',
+          data: { usage: { inputTokens: 1200, outputTokens: 300, totalTokens: 1500, reportedCostUsd: 0.015 } },
+        };
+      }
+      if (stepId === 'step_a') {
+        stepAAttempts += 1;
+        if (stepAAttempts === 1) {
+          return {
+            text: '{"score": 12.5}',
+            data: {
+              usage: {
+                inputTokens: 100,
+                outputTokens: 20,
+                contextTokens: 100,
+                totalTokens: 120,
+                reportedCostUsd: 0.001,
+              },
+            },
+          };
+        }
+        return {
+          text: '{"score": 95}',
+          data: {
+            usage: { inputTokens: 180, outputTokens: 30, contextTokens: 180, totalTokens: 210, reportedCostUsd: 0.002 },
+          },
+        };
+      }
+      if (stepId === 'llm_cond') {
+        return {
+          text: '{"branch":"yes","reason":"High score"}',
+          data: {
+            usage: { inputTokens: 90, outputTokens: 10, contextTokens: 90, totalTokens: 100, reportedCostUsd: 0.001 },
+          },
+        };
+      }
+      if (stepId === 'final_step') {
+        return {
+          text: 'Final summary ready',
+          data: {
+            usage: { inputTokens: 300, outputTokens: 70, contextTokens: 300, totalTokens: 370, reportedCostUsd: 0.004 },
+          },
+        };
+      }
+      return { text: 'ok' };
+    });
+
+    const start1 = h.domains.handlers['flows.start']({ flowId: flow.id, requestId: 'req-usage-1' }) as {
+      runId: string;
+    };
+    const run1 = await h.waitRun(start1.runId);
+    assert.equal(run1.status, 'succeeded');
+
+    // Direct parent steps: step_a (120 + 210 = 330, 2 calls) + llm_cond (100, 1 call) + final_step (370, 1 call) = 800 total
+    // Child runs (2500 + 1500) must NOT be added to parent run.usage!
+    assert.equal(run1.usage?.totalTokens, 800);
+    assert.equal(run1.usage?.inputTokens, 670);
+    assert.equal(run1.usage?.outputTokens, 130);
+    assert.equal(run1.usage?.contextTokens, 300, 'contextTokens must be max across steps');
+    assert.equal(run1.usage?.reportedCostUsd, 0.008);
+
+    const steps1 = run1.result?.stepResults as Record<string, FlowStepExecutionState>;
+    assert.equal(steps1.step_a?.usage?.totalTokens, 330);
+    assert.equal(steps1.step_a?.modelCalls, 2);
+    assert.equal(steps1.llm_cond?.usage?.totalTokens, 100);
+    assert.equal(steps1.llm_cond?.modelCalls, 1);
+    assert.equal(steps1.final_step?.usage?.totalTokens, 370);
+    assert.equal(steps1.bot_call?.usage, undefined, 'object_call must not duplicate child usage on parent step');
+    assert.ok(steps1.bot_call?.childRunId, 'object_call should link childRunId');
+    assert.equal(steps1.sub_flow_call?.usage, undefined, 'flow_call must not duplicate child usage on parent step');
+    assert.ok(steps1.sub_flow_call?.childRunId, 'flow_call should link childRunId');
+
+    // Verify usage_ledger totals across parent + 2 child runs equal 800 + 2500 + 1500 = 4800 (zero double-count!)
+    const ledgerRows = h.store
+      .db!.prepare('SELECT run_id, total_tokens, cost_usd, status FROM usage_ledger ORDER BY total_tokens DESC')
+      .all() as Array<{ run_id: string; total_tokens: number; cost_usd: number; status: string }>;
+    const ledgerTotal = ledgerRows.reduce((sum, row) => sum + Number(row.total_tokens), 0);
+    assert.equal(ledgerTotal, 4800);
+    assert.equal(ledgerRows.find((r) => r.run_id === run1.id)?.total_tokens, 800);
+
+    // Solo rerun of `final_step` must strip cached upstream usage and only bill `final_step` (370 tok)
+    const start2 = h.domains.handlers['flows.start']({
+      flowId: flow.id,
+      requestId: 'req-usage-solo',
+      onlyStepId: 'final_step',
+    }) as { runId: string };
+    const run2 = await h.waitRun(start2.runId);
+    assert.equal(run2.status, 'succeeded');
+    const steps2 = run2.result?.stepResults as Record<string, FlowStepExecutionState>;
+    assert.equal(steps2.step_a?.status, 'cached');
+    assert.equal(steps2.step_a?.usage, undefined, 'cached step must strip prior usage');
+    assert.equal(steps2.llm_cond?.usage, undefined);
+    assert.equal(run2.usage?.totalTokens, 370);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('Track 6 B-29 Part A & B-06: cancellation marks in-flight/approval steps as cancelled (not failed), skips pending steps, clears error, and preserves consumed usage', async () => {
+  const h = makeHarness();
+  try {
+    const flow = h.domains.handlers['flows.save']({
+      name: 'Cancel Semantics DAG',
+      goal: 'Verify clean cancellation during model step.',
+      output: 'Report',
+      executionMode: 'dag',
+      steps: [
+        { id: 'step_1', title: 'First', kind: 'instruction', instruction: 'Run first', required: true },
+        { id: 'step_2', title: 'Slow', kind: 'instruction', instruction: 'Run slow', required: true },
+        { id: 'step_3', title: 'Tail', kind: 'instruction', instruction: 'Run tail', required: true },
+      ],
+      edges: [
+        { from: 'step_1', to: 'step_2' },
+        { from: 'step_2', to: 'step_3' },
+      ],
+    }) as { id: string };
+
+    let step2StartedResolve: (() => void) | undefined;
+    const step2Started = new Promise<void>((resolve) => {
+      step2StartedResolve = resolve;
+    });
+
+    h.setModel(async (execution) => {
+      const stepId = String(execution.prepared.metadata?.activeDagStepId ?? '');
+      if (stepId === 'step_1') {
+        return {
+          text: 'step 1 done',
+          data: { usage: { inputTokens: 350, outputTokens: 150, totalTokens: 500, reportedCostUsd: 0.005 } },
+        };
+      }
+      if (stepId === 'step_2') {
+        step2StartedResolve?.();
+        await new Promise<void>((_, reject) => {
+          const onAbort = () => reject(new HostError('EXECUTION_CANCELLED'));
+          if (execution.signal.aborted) onAbort();
+          else execution.signal.addEventListener('abort', onAbort, { once: true });
+        });
+      }
+      return { text: 'unexpected' };
+    });
+
+    const start = h.domains.handlers['flows.start']({ flowId: flow.id, requestId: 'req-cancel-dag' }) as {
+      runId: string;
+    };
+    await step2Started;
+    h.runtime.runs.cancel(start.runId);
+
+    const cancelledRun = await h.waitRun(start.runId);
+    assert.equal(cancelledRun.status, 'cancelled');
+    assert.equal(cancelledRun.error, undefined, 'cancelled run must not leak EXECUTION_CANCELLED error');
+    assert.equal(cancelledRun.usage?.totalTokens, 500, 'consumed usage prior to cancel must be preserved');
+
+    const stepResults = cancelledRun.result?.stepResults as Record<string, FlowStepExecutionState>;
+    assert.equal(stepResults.step_1?.status, 'succeeded');
+    assert.equal(stepResults.step_1?.usage?.totalTokens, 500);
+    assert.equal(stepResults.step_2?.status, 'cancelled');
+    assert.equal(stepResults.step_2?.error, undefined);
+    assert.equal(stepResults.step_3?.status, 'skipped');
+
+    const ledgerRow = h.store
+      .db!.prepare('SELECT status, total_tokens, error_code, tool_errors FROM usage_ledger WHERE run_id = ?')
+      .get(start.runId) as { status: string; total_tokens: number; error_code: string | null; tool_errors: number };
+    assert.equal(ledgerRow.status, 'cancelled');
+    assert.equal(ledgerRow.total_tokens, 500);
+    assert.equal(ledgerRow.error_code, null);
+    assert.equal(ledgerRow.tool_errors, 0);
+
+    // Also test cancellation while paused at an approval step
+    const approvalFlow = h.domains.handlers['flows.save']({
+      name: 'Approval Cancel DAG',
+      goal: 'Cancel while waiting approval.',
+      output: 'Done',
+      executionMode: 'dag',
+      steps: [
+        {
+          id: 'gate',
+          title: 'Approve',
+          kind: 'approval',
+          instruction: 'Approve?',
+          approvalPrompt: 'Proceed?',
+          required: true,
+        },
+        { id: 'after', title: 'After', kind: 'instruction', instruction: 'Finish', required: true },
+      ],
+      edges: [{ from: 'gate', to: 'after', branch: 'yes' }],
+    }) as { id: string };
+
+    const appStart = h.domains.handlers['flows.start']({
+      flowId: approvalFlow.id,
+      requestId: 'req-cancel-approval',
+    }) as { runId: string };
+    await h.waitAttention(appStart.runId);
+    h.runtime.runs.cancel(appStart.runId);
+
+    const appDone = await h.waitRun(appStart.runId);
+    assert.equal(appDone.status, 'cancelled');
+    assert.equal(appDone.error, undefined);
+    const appSteps = appDone.result?.stepResults as Record<string, FlowStepExecutionState>;
+    assert.equal(appSteps.gate?.status, 'cancelled');
+    assert.equal(appSteps.gate?.error, undefined);
+    assert.equal(appSteps.after?.status, 'skipped');
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('Track 6 B-06 & B-29 Part B: mid-run failure retains usage, setAllowWebSearch is an idempotent no-op, and streamHooks receives step deltas', async () => {
+  const h = makeHarness();
+  try {
+    const flow = h.domains.handlers['flows.save']({
+      name: 'Failure Usage & WebSearch DAG',
+      goal: 'Retain usage on mid-run failure.',
+      output: 'Out',
+      executionMode: 'dag',
+      steps: [
+        { id: 'ok_step', title: 'OK', kind: 'instruction', instruction: 'Step 1', required: true },
+        {
+          id: 'bad_step',
+          title: 'Bad',
+          kind: 'instruction',
+          instruction: 'Return invalid json',
+          answerSpec: 'count: integer',
+          required: true,
+        },
+      ],
+      edges: [{ from: 'ok_step', to: 'bad_step' }],
+    }) as { id: string; version: number };
+
+    // B-29 Part B (DEC-1 Option A): flows.setAllowWebSearch is an idempotent no-op
+    const versionsBefore = h.store.list('flow_definition_versions').length;
+    const afterToggle = h.domains.handlers['flows.setAllowWebSearch']({
+      flowId: flow.id,
+      expectedVersion: flow.version,
+      allowWebSearch: false,
+    }) as { version: number };
+    assert.equal(afterToggle.version, flow.version);
+    assert.equal(h.store.list('flow_definition_versions').length, versionsBefore);
+
+    h.setModel(async (execution) => {
+      assert.equal(execution.prepared.metadata?.allowWebSearch, true);
+      const stepId = String(execution.prepared.metadata?.activeDagStepId ?? '');
+      if (stepId === 'ok_step') {
+        return { text: 'ok', data: { usage: { inputTokens: 300, outputTokens: 100, totalTokens: 400 } } };
+      }
+      return { text: 'not json', data: { usage: { inputTokens: 60, outputTokens: 15, totalTokens: 75 } } };
+    });
+
+    const start = h.domains.handlers['flows.start']({ flowId: flow.id, requestId: 'req-fail-usage' }) as {
+      runId: string;
+    };
+    const failedRun = await h.waitRun(start.runId);
+    assert.equal(failedRun.status, 'failed');
+    // 400 (ok_step) + 75 * 2 (bad_step initial + retry) = 550
+    assert.equal(failedRun.usage?.totalTokens, 550);
+    const failedSteps = failedRun.result?.stepResults as Record<string, FlowStepExecutionState>;
+    assert.equal(failedSteps.bad_step?.status, 'failed');
+    assert.equal(failedSteps.bad_step?.usage?.totalTokens, 150);
+    assert.equal(failedSteps.bad_step?.modelCalls, 2);
+
+    // Reserved streamHooks contract forwards per-step deltas cleanly
+    const chunks: Array<{ stepId: string; iteration: number; kind: string; chunk: string; seq: number }> = [];
+    const syntheticRun: Run = {
+      id: 'run-stream-hook',
+      request: {
+        requestId: 'req-stream-hook',
+        trigger: 'flow_manual',
+        executor: { kind: 'flow', id: flow.id },
+        target: {},
+        input: {},
+      },
+      status: 'running',
+      lastSeq: 0,
+      createdAt: Date.now(),
+      text: '',
+    };
+    h.store.put('runs', syntheticRun);
+    const streamRes = await executeDagFlow({
+      store: h.store,
+      runs: h.runtime.runs,
+      execution: {
+        run: syntheticRun,
+        prepared: {
+          sessionMode: 'new_ephemeral',
+          messages: [
+            { role: 'system', content: 'sys' },
+            { role: 'user', content: 'usr' },
+          ],
+          metadata: {
+            flowId: flow.id,
+            allSteps: [{ id: 's_stream', kind: 'instruction', instruction: 'Stream output', required: true }],
+          },
+        },
+        signal: new AbortController().signal,
+        attempt: () => 'att-stream',
+        phase: () => {},
+        delta: () => {},
+        callTool: async () => ({}),
+        ask: async () => ({ decision: 'allow' }),
+      },
+      executeModelStep: async (subExec) => {
+        subExec.delta('hello ');
+        subExec.delta('world');
+        return { text: 'hello world', data: { usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } } };
+      },
+      streamHooks: {
+        onStepDelta: (event) => {
+          chunks.push({
+            stepId: event.stepId,
+            iteration: event.iteration,
+            kind: event.kind,
+            chunk: event.chunk,
+            seq: event.seq,
+          });
+        },
+      },
+    });
+    assert.equal(streamRes.status, 'succeeded');
+    assert.equal((streamRes.data?.usage as { totalTokens?: number } | undefined)?.totalTokens, 15);
+    assert.deepEqual(chunks, [
+      { stepId: 's_stream', iteration: 1, kind: 'delta', chunk: 'hello ', seq: 1 },
+      { stepId: 's_stream', iteration: 1, kind: 'delta', chunk: 'world', seq: 2 },
+    ]);
   } finally {
     await h.cleanup();
   }

@@ -61,6 +61,8 @@ function statusPillMeta(
       return { label: `${tMobile(lang, 'common.action.done')}${iter}`, tone: 'success' };
     case 'failed':
       return { label: tMobile(lang, 'domain.status.failed'), tone: 'danger' };
+    case 'cancelled':
+      return { label: tMobile(lang, 'domain.status.cancelled'), tone: 'neutral' };
     case 'skipped':
       return { label: tMobile(lang, 'domain.status.skipped'), tone: 'neutral' };
     default:
@@ -171,7 +173,7 @@ export const FlowVerticalPipeline = React.memo(function FlowVerticalPipeline(pro
                 {
                   backgroundColor: pressed ? theme.colors.selected : theme.colors.surfaceL3,
                   borderColor: theme.colors.border,
-                  opacity: state?.status === 'skipped' ? 0.6 : 1,
+                  opacity: state?.status === 'skipped' ? 0.6 : state?.status === 'cancelled' ? 0.78 : 1,
                 },
               ]}
             >

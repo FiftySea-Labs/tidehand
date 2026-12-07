@@ -12,22 +12,11 @@
  * - Live step status persistence onto `runs` so the SolidJS visual canvas highlights nodes in real time
  */
 
-import { createSystemSegments, promptBlock, renderSystemSegments } from '../context/segments';
-import { redactInlineSecrets } from '../policy/redact';
 import {
   FLOW_DEFAULT_LOOP_ITERATIONS,
   FLOW_MAX_LOOP_ITERATIONS,
   detectLoopEdges,
-  evaluateFlowCheck,
-  extractLastJsonObject,
-  formatFlowAnswerInstructions,
-  parseFlowAnswerSpec,
-  parseFlowCheck,
-  renderFlowTemplate,
   resolveFlowGraph,
-  validateFlowAnswer,
-  type FlowAnswerRecord,
-  type FlowBranch,
   type FlowEdge,
   type FlowGraphStep,
   type FlowStepExecutionState,
@@ -37,38 +26,59 @@ import {
   type Data,
   type Execution,
   type ExecutionResult,
-  type PreparedRun,
   type Run,
   type Runs,
+  type RunUsage,
   type Store,
 } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
 import { digest, terminal } from './common';
+import { extractFallbackAttachmentsFromPrepared } from './flow-dag-attachments';
+import {
+  MAX_STEP_OUTPUT_CHARS,
+  ancestorsOf,
+  executeStepNode,
+  findLatestChildRunId,
+  isCancellationCode,
+  isCancellationError,
+  isEdgeActive,
+  type FlowDagStreamHooks,
+  type ModelStepExecutor,
+  type StepExecutionOutcome,
+  type StepRuntimeEntry,
+} from './flow-dag-step-executor';
+import { createDagUsageAccumulator, mergeRunUsage, toStepUsageSummary } from './flow-dag-usage';
 
-export type ModelStepExecutor = (execution: Execution) => Promise<ExecutionResult>;
+export type { FlowDagStepStreamEvent, FlowDagStreamHooks, ModelStepExecutor } from './flow-dag-step-executor';
 
-interface StepRuntimeEntry {
-  state: FlowStepExecutionState;
+/**
+ * Serializable DAG execution checkpoint snapshot reserved for crash-recoverable
+ * approval pause/resume persistence.
+ */
+export interface FlowDagCheckpoint {
+  version: 1;
+  runId: string;
+  flowId: string;
+  definitionVersion: number;
   seq: number;
-  iterations: number;
+  entries: Record<string, { state: FlowStepExecutionState; seq: number; iterations: number }>;
+  accumulatedUsage?: RunUsage;
+  suspendedAtStepId: string;
+  attentionRequestId?: string;
+  savedAt: number;
+}
+
+/**
+ * Optional checkpoint hook contract reserved for durable DAG resume across
+ * host restarts.
+ */
+export interface FlowDagCheckpointHooks {
+  initialCheckpoint?: FlowDagCheckpoint;
+  saveCheckpoint?: (checkpoint: FlowDagCheckpoint) => void;
+  clearCheckpoint?: (runId: string) => void;
 }
 
 const MAX_DAG_TICKS = 120;
-const MAX_STEP_OUTPUT_CHARS = 32_000;
-
-function redactErrorText(raw: string | undefined): string {
-  if (!raw) return 'Step failed';
-  return redactInlineSecrets(raw, '[REDACTED]').slice(0, 300);
-}
-
-function isStepDone(status: FlowStepExecutionState['status'] | undefined): boolean {
-  return status === 'succeeded' || status === 'cached';
-}
-
-function isEdgeActive(edge: FlowEdge, source: FlowStepExecutionState | undefined): boolean {
-  if (!source || !isStepDone(source.status)) return false;
-  if (edge.branch) return source.branch === edge.branch;
-  return true;
-}
 
 function computeStepFingerprint(
   step: FlowGraphStep,
@@ -97,7 +107,7 @@ function loadLatestPriorStepResults(
   currentRunId: string,
 ): Record<string, FlowStepExecutionState> {
   const candidates = store
-    .list<Run>('runs')
+    .list<Run>(STORE_TABLES.runs)
     .filter(
       (r) =>
         r.id !== currentRunId &&
@@ -139,21 +149,6 @@ function reachableFrom(startId: string, outgoing: ReadonlyMap<string, readonly F
   return seen;
 }
 
-function ancestorsOf(targetId: string, incoming: ReadonlyMap<string, readonly FlowEdge[]>): Set<string> {
-  const seen = new Set<string>();
-  const stack = [targetId];
-  while (stack.length > 0) {
-    const id = stack.pop()!;
-    for (const edge of incoming.get(id) ?? []) {
-      if (!seen.has(edge.from)) {
-        seen.add(edge.from);
-        stack.push(edge.from);
-      }
-    }
-  }
-  return seen;
-}
-
 function persistLiveStepResults(
   store: Store,
   runs: Runs,
@@ -174,7 +169,7 @@ function persistLiveStepResults(
   }
   const liveRun = runs.get(execution.run.id);
   if (liveRun && !terminal.has(liveRun.status)) {
-    store.put<Run>('runs', {
+    store.put<Run>(STORE_TABLES.runs, {
       ...liveRun,
       result: {
         ...liveRun.result,
@@ -182,381 +177,6 @@ function persistLiveStepResults(
       },
     });
   }
-}
-
-function buildStepContext(
-  step: FlowGraphStep,
-  incomingEdges: readonly FlowEdge[],
-  incomingAll: ReadonlyMap<string, readonly FlowEdge[]>,
-  loopEdgeIds: ReadonlySet<string>,
-  entries: ReadonlyMap<string, StepRuntimeEntry>,
-  flowInput: Data,
-): { values: Record<string, unknown>; upstreamText: string } {
-  const values: Record<string, unknown> = { ...flowInput };
-  // Merge typed answers from all completed/cached ancestors ordered by completion sequence so
-  // control-flow gates (`condition`, `approval`) transparently pass through upstream typed fields
-  // and newer loop iterations override earlier passes.
-  const ancestorIds = ancestorsOf(step.id, incomingAll);
-  const completedAncestors = [...ancestorIds]
-    .map((id) => ({ id, entry: entries.get(id) }))
-    .filter((item): item is { id: string; entry: StepRuntimeEntry } =>
-      Boolean(item.entry && isStepDone(item.entry.state.status) && item.entry.state.typedAnswer),
-    )
-    .sort((a, b) => a.entry.seq - b.entry.seq);
-
-  for (const { entry } of completedAncestors) {
-    if (entry.state.typedAnswer) {
-      Object.assign(values, entry.state.typedAnswer);
-    }
-  }
-
-  // Direct active incoming edges take final precedence in completion-sequence order.
-  const activeSources = incomingEdges
-    .map((edge) => ({ edge, entry: entries.get(edge.from) }))
-    .filter((item): item is { edge: FlowEdge; entry: StepRuntimeEntry } =>
-      Boolean(item.entry && isEdgeActive(item.edge, item.entry.state)),
-    )
-    .sort((a, b) => a.entry.seq - b.entry.seq);
-
-  for (const { entry } of activeSources) {
-    if (entry.state.typedAnswer) {
-      Object.assign(values, entry.state.typedAnswer);
-    }
-  }
-
-  const parts: string[] = [];
-  const forwardIncoming = incomingEdges.filter((e) => !loopEdgeIds.has(e.id));
-  const isJoin = forwardIncoming.length > 1;
-
-  for (const { edge, entry } of activeSources) {
-    const text = (entry.state.output ?? '').trim();
-    const typedJson = entry.state.typedAnswer ? JSON.stringify(entry.state.typedAnswer) : '';
-    const body = text || typedJson;
-    if (!body) continue;
-    parts.push(isJoin ? `[Input from step "${edge.from}"]\n${body}` : body);
-  }
-
-  if (isJoin) {
-    for (const edge of forwardIncoming) {
-      const entry = entries.get(edge.from);
-      if (entry && entry.state.status === 'failed') {
-        parts.push(`[Upstream step "${edge.from}" failed: ${redactErrorText(entry.state.error)}]`);
-      }
-    }
-  }
-
-  const upstreamText = parts.join('\n\n').slice(0, MAX_STEP_OUTPUT_CHARS);
-  return { values, upstreamText };
-}
-
-function makeSubExecution(parent: Execution, subPrepared: PreparedRun): Execution {
-  let stepText = '';
-  return {
-    ...parent,
-    prepared: subPrepared,
-    delta: (chunk: string) => {
-      stepText += chunk;
-    },
-    // Preserve tool calls, approvals, steps, and abort signal on the parent run.
-    callTool: parent.callTool,
-    ask: parent.ask,
-    recordStep: parent.recordStep,
-    recordUiBlock: parent.recordUiBlock,
-    phase: parent.phase,
-    signal: parent.signal,
-    getCapturedText: () => stepText,
-  } as Execution & { getCapturedText(): string };
-}
-
-async function executeStepNode(params: {
-  step: FlowGraphStep;
-  iteration: number;
-  incomingEdges: readonly FlowEdge[];
-  incomingAll: ReadonlyMap<string, readonly FlowEdge[]>;
-  outgoingEdges: readonly FlowEdge[];
-  loopEdgeIds: ReadonlySet<string>;
-  entries: ReadonlyMap<string, StepRuntimeEntry>;
-  flowInput: Data;
-  execution: Execution;
-  executeModelStep: ModelStepExecutor;
-  onWaitingApproval: () => void;
-}): Promise<{
-  status: 'succeeded' | 'failed';
-  output?: string;
-  typedAnswer?: FlowAnswerRecord;
-  branch?: FlowBranch;
-  error?: string;
-}> {
-  const {
-    step,
-    iteration,
-    incomingEdges,
-    incomingAll,
-    outgoingEdges,
-    loopEdgeIds,
-    entries,
-    flowInput,
-    execution,
-    executeModelStep,
-    onWaitingApproval,
-  } = params;
-
-  const { values, upstreamText } = buildStepContext(step, incomingEdges, incomingAll, loopEdgeIds, entries, flowInput);
-
-  // Interpolate {{field}} templates with fail-closed validation on missing variables.
-  const renderedInstruction = renderFlowTemplate(step.instruction, values, { strict: true });
-  if (renderedInstruction.missing.length > 0) {
-    return {
-      status: 'failed',
-      error: `FLOW_TEMPLATE_MISSING_FIELD: ${renderedInstruction.missing.join(', ')}`,
-    };
-  }
-
-  // -------------------------------------------------------------------------
-  // 1. Condition Step (Zero-token deterministic `check` OR lightweight LLM `rule`)
-  // -------------------------------------------------------------------------
-  if (step.kind === 'condition') {
-    const expr = (step.conditionExpr ?? '').trim();
-    const deterministic = parseFlowCheck(expr);
-    if (deterministic) {
-      const passed = evaluateFlowCheck(deterministic, values);
-      const branch: FlowBranch = passed ? 'yes' : 'no';
-      return {
-        status: 'succeeded',
-        branch,
-        output: `Condition "${expr}" evaluated to ${branch} (deterministic, 0 tokens).`,
-      };
-    }
-
-    // Fallback to LLM semantic evaluation for natural-language condition rules.
-    const rulePrompt = [
-      `Evaluate the following Flow condition and answer ONLY with a JSON object: {"branch": "yes" | "no", "reason": "<brief reason>"}.`,
-      `Condition rule: ${expr || renderedInstruction.text}`,
-      ...(upstreamText ? [`Upstream context:\n${upstreamText}`] : []),
-      ...(Object.keys(values).length > 0 ? [`Structured fields:\n${JSON.stringify(values, null, 2)}`] : []),
-    ].join('\n\n');
-
-    const conditionSystemPrompt =
-      'You are evaluating a boolean branch condition inside a Flow. Respond ONLY with JSON: {"branch":"yes"|"no","reason":"..."}.';
-    const subPrepared: PreparedRun = {
-      ...execution.prepared,
-      messages: [
-        {
-          role: 'system',
-          content: conditionSystemPrompt,
-        },
-        { role: 'user', content: rulePrompt },
-      ],
-      systemSegments: createSystemSegments({
-        stable: [promptBlock('flow:condition', 'anchor', conditionSystemPrompt)],
-      }),
-      tools: [],
-      metadata: {
-        ...execution.prepared.metadata,
-        dagStepKind: 'condition',
-        activeDagStepId: step.id,
-        activeDagIteration: iteration,
-      },
-    };
-    const subExec = makeSubExecution(execution, subPrepared);
-    const res = await executeModelStep(subExec);
-    const rawText = (res.text ?? (subExec as Execution & { getCapturedText(): string }).getCapturedText() ?? '').trim();
-    const parsed = extractLastJsonObject(rawText);
-    const rawBranch = typeof parsed?.branch === 'string' ? parsed.branch.trim().toLowerCase() : '';
-    const branch: FlowBranch | null =
-      rawBranch === 'yes' || rawBranch === 'true'
-        ? 'yes'
-        : rawBranch === 'no' || rawBranch === 'false'
-          ? 'no'
-          : /\byes\b/i.test(rawText) && !/\bno\b/i.test(rawText)
-            ? 'yes'
-            : /\bno\b/i.test(rawText)
-              ? 'no'
-              : null;
-    if (!branch) {
-      return { status: 'failed', error: 'FLOW_CONDITION_INVALID_OUTPUT' };
-    }
-    return {
-      status: 'succeeded',
-      branch,
-      output:
-        typeof parsed?.reason === 'string' && parsed.reason.trim() ? `${branch}: ${parsed.reason.trim()}` : branch,
-    };
-  }
-
-  // -------------------------------------------------------------------------
-  // 2. Human Approval Checkpoint Step (`yes` on allow, `no` on deny)
-  // -------------------------------------------------------------------------
-  if (step.kind === 'approval') {
-    const rawPrompt = step.approvalPrompt?.trim() || renderedInstruction.text;
-    const renderedPrompt = renderFlowTemplate(rawPrompt, values, { strict: true });
-    if (renderedPrompt.missing.length > 0) {
-      return {
-        status: 'failed',
-        error: `FLOW_TEMPLATE_MISSING_FIELD: ${renderedPrompt.missing.join(', ')}`,
-      };
-    }
-    onWaitingApproval();
-    const response = await execution.ask('approval', {
-      type: 'flow_approval',
-      toolName: 'flow_request_approval',
-      toolLabel: step.title ?? 'Flow approval checkpoint',
-      stepId: step.id,
-      prompt: renderedPrompt.text,
-      question: renderedPrompt.text,
-      ...(upstreamText ? { message: upstreamText.slice(0, 600) } : {}),
-    });
-    const approved = response.decision === 'allow';
-    const hasNoBranch = outgoingEdges.some((e) => e.branch === 'no');
-    if (!approved && !hasNoBranch) {
-      return { status: 'failed', branch: 'no', error: 'TOOL_APPROVAL_DENIED' };
-    }
-    return {
-      status: 'succeeded',
-      branch: approved ? 'yes' : 'no',
-      output: approved ? 'Approved by user.' : 'Rejected by user (routed to "no" branch).',
-    };
-  }
-
-  // -------------------------------------------------------------------------
-  // 3. BOT Delegation Step (`object_call`) & Sub-Flow Step (`flow_call`)
-  // -------------------------------------------------------------------------
-  const attemptId = `dag:${execution.run.id}:${step.id}:${iteration}`;
-  const answerSpec = parseFlowAnswerSpec(step.answerSpec);
-  if (answerSpec.problems.length > 0) {
-    return { status: 'failed', error: `INVALID_ANSWER_SPEC: ${answerSpec.problems[0]!.message}` };
-  }
-
-  if (step.kind === 'object_call') {
-    if (!step.targetBotId) {
-      return { status: 'failed', error: 'FLOW_STEP_TARGET_BOT_REQUIRED' };
-    }
-    const callPrompt = [
-      renderedInstruction.text,
-      ...(upstreamText ? [`Upstream input:\n${upstreamText}`] : []),
-      ...(answerSpec.fields.length > 0
-        ? [
-            `Return a JSON object containing these exact typed fields:\n${formatFlowAnswerInstructions(answerSpec.fields)}`,
-          ]
-        : []),
-    ].join('\n\n');
-    const invoked = (await execution.callTool(attemptId, `dag-bot-${step.id}-${iteration}`, 'invoke_bot', {
-      botId: step.targetBotId,
-      stepId: step.id,
-      request: callPrompt,
-    })) as { status?: string; result?: string; error?: string };
-    if (invoked.status && invoked.status !== 'succeeded') {
-      return { status: 'failed', error: invoked.error ?? 'CHILD_BOT_FAILED' };
-    }
-    const textOut = String(invoked.result ?? '').trim();
-    if (answerSpec.fields.length > 0) {
-      const jsonObj = extractLastJsonObject(textOut);
-      const checked = validateFlowAnswer(answerSpec, jsonObj);
-      if (!checked.ok) {
-        return { status: 'failed', error: `FLOW_ANSWER_INVALID: ${checked.errors.join('; ')}` };
-      }
-      return { status: 'succeeded', output: textOut, typedAnswer: checked.value };
-    }
-    return { status: 'succeeded', output: textOut };
-  }
-
-  if (step.kind === 'flow_call') {
-    if (!step.targetFlowId) {
-      return { status: 'failed', error: 'FLOW_STEP_TARGET_FLOW_REQUIRED' };
-    }
-    const invoked = (await execution.callTool(attemptId, `dag-flow-${step.id}-${iteration}`, 'invoke_flow', {
-      flowId: step.targetFlowId,
-      stepId: step.id,
-      input: values,
-    })) as { status?: string; result?: string; error?: string };
-    if (invoked.status && invoked.status !== 'succeeded') {
-      return { status: 'failed', error: invoked.error ?? 'CHILD_FLOW_FAILED' };
-    }
-    const textOut = String(invoked.result ?? '').trim();
-    if (answerSpec.fields.length > 0) {
-      const jsonObj = extractLastJsonObject(textOut);
-      const checked = validateFlowAnswer(answerSpec, jsonObj);
-      if (!checked.ok) {
-        return { status: 'failed', error: `FLOW_ANSWER_INVALID: ${checked.errors.join('; ')}` };
-      }
-      return { status: 'succeeded', output: textOut, typedAnswer: checked.value };
-    }
-    return { status: 'succeeded', output: textOut };
-  }
-
-  // -------------------------------------------------------------------------
-  // 4. Instruction / Tool Model Step (with optional Typed Answer validation + 1 retry)
-  // -------------------------------------------------------------------------
-  const baseSystem = execution.prepared.systemSegments
-    ? renderSystemSegments(execution.prepared.systemSegments)
-    : execution.prepared.messages
-        .filter((m) => m.role === 'system')
-        .map((m) => m.content)
-        .join('\n\n');
-  const stepPromptLines = [
-    `Execute Flow step "${step.title || step.id}" (id=${step.id}${iteration > 1 ? `, iteration ${iteration}` : ''}).`,
-    `Step instruction:\n${renderedInstruction.text}`,
-    ...(step.kind === 'tool' && step.toolName
-      ? [`Use tool "${step.toolName}" (or invoke_flow_tool with stepId="${step.id}") as needed.`]
-      : []),
-    ...(upstreamText ? [`Upstream input:\n${upstreamText}`] : []),
-    ...(Object.keys(values).length > 0 ? [`Available input & typed fields:\n${JSON.stringify(values, null, 2)}`] : []),
-    ...(answerSpec.fields.length > 0
-      ? [
-          `REQUIRED STRUCTURED OUTPUT: End your response with a valid JSON object matching these exact fields:`,
-          formatFlowAnswerInstructions(answerSpec.fields),
-        ]
-      : []),
-  ];
-
-  const messages: PreparedRun['messages'] = [
-    { role: 'system', content: baseSystem },
-    { role: 'user', content: stepPromptLines.join('\n\n') },
-  ];
-
-  for (let tryNum = 0; tryNum < 2; tryNum++) {
-    const subPrepared: PreparedRun = {
-      ...execution.prepared,
-      messages: [...messages],
-      metadata: {
-        ...execution.prepared.metadata,
-        activeDagStepId: step.id,
-        activeDagIteration: iteration,
-      },
-    };
-    const subExec = makeSubExecution(execution, subPrepared);
-    const res = await executeModelStep(subExec);
-    if (res.status && res.status !== 'succeeded') {
-      return { status: 'failed', error: res.error ?? 'STEP_EXECUTION_FAILED' };
-    }
-    const textOut = (res.text ?? (subExec as Execution & { getCapturedText(): string }).getCapturedText() ?? '').trim();
-
-    if (answerSpec.fields.length === 0) {
-      return { status: 'succeeded', output: textOut };
-    }
-
-    const parsedJson = extractLastJsonObject(textOut);
-    const validated = validateFlowAnswer(answerSpec, parsedJson);
-    if (validated.ok) {
-      return {
-        status: 'succeeded',
-        output: textOut || JSON.stringify(validated.value),
-        typedAnswer: validated.value,
-      };
-    }
-
-    if (tryNum === 0 && !execution.signal.aborted) {
-      messages.push({ role: 'assistant', content: textOut || '(empty)' });
-      messages.push({
-        role: 'user',
-        content: `Your JSON output did not match the declared typed fields:\n- ${validated.errors.join('\n- ')}\nPlease reply with ONLY a corrected JSON object.`,
-      });
-      continue;
-    }
-    return { status: 'failed', error: `FLOW_ANSWER_INVALID: ${validated.errors.join('; ')}` };
-  }
-
-  return { status: 'failed', error: 'FLOW_STEP_FAILED' };
 }
 
 /**
@@ -569,9 +189,13 @@ export async function executeDagFlow(params: {
   runs: Runs;
   execution: Execution;
   executeModelStep: ModelStepExecutor;
+  streamHooks?: FlowDagStreamHooks;
+  checkpoint?: FlowDagCheckpointHooks;
 }): Promise<ExecutionResult> {
-  const { store, runs, execution, executeModelStep } = params;
+  const { store, runs, execution, executeModelStep, streamHooks } = params;
   const meta = execution.prepared.metadata ?? {};
+  const flowAttachments = extractFallbackAttachmentsFromPrepared(execution.prepared);
+  const usageAccumulator = createDagUsageAccumulator();
   const rawSteps = (
     Array.isArray(meta.allSteps) ? meta.allSteps : Array.isArray(meta.steps) ? meta.steps : []
   ) as FlowGraphStep[];
@@ -679,9 +303,11 @@ export async function executeDagFlow(params: {
     const fingerprintMatches = !prior.fingerprint || prior.fingerprint === expectedFp;
     if (onlyStepId || fingerprintMatches) {
       seq += 1;
+      // Strip prior billing telemetry so cached upstream steps are never double-counted.
+      const { usage: _priorUsage, modelCalls: _priorCalls, childRunId: _priorChildRunId, ...priorRest } = prior;
       entries.set(id, {
         state: {
-          ...prior,
+          ...priorRest,
           status: 'cached',
           cached: true,
           fingerprint: expectedFp,
@@ -694,12 +320,43 @@ export async function executeDagFlow(params: {
 
   persistLiveStepResults(store, runs, execution, entries);
 
+  const reconcileCancelledNodes = () => {
+    const nowMs = Date.now();
+    for (const [id, entry] of entries.entries()) {
+      if (entry.state.status === 'pending') {
+        seq += 1;
+        entries.set(id, {
+          ...entry,
+          state: { status: 'skipped', required: entry.state.required },
+          seq,
+        });
+      } else if (entry.state.status === 'running' || entry.state.status === 'waiting_approval') {
+        seq += 1;
+        entries.set(id, {
+          ...entry,
+          state: {
+            ...entry.state,
+            status: 'cancelled',
+            error: undefined,
+            endedAt: nowMs,
+            ...(entry.state.startedAt !== undefined ? { durationMs: Math.max(0, nowMs - entry.state.startedAt) } : {}),
+          },
+          seq,
+        });
+      }
+    }
+    persistLiveStepResults(store, runs, execution, entries);
+  };
+
   // Main DAG Walker Loop
   let fatalRequiredFailure: { stepId: string; error: string } | undefined;
+  let wasCancelled = false;
 
   for (let tick = 0; tick < MAX_DAG_TICKS; tick++) {
     if (execution.signal.aborted) {
-      throw new HostError('RUN_CANCELLED');
+      wasCancelled = true;
+      reconcileCancelledNodes();
+      break;
     }
 
     // 1. Detect loop back-edge re-triggers: if a loop source completed AFTER its target's last seq,
@@ -812,8 +469,16 @@ export async function executeDagFlow(params: {
         const prev = entries.get(step.id)!;
         const iteration = prev.iterations + 1;
         const startedAt = Date.now();
+        let iterUsage: RunUsage | undefined;
+        let iterModelCalls = 0;
+        const recordDirectUsage = (callUsage: RunUsage | undefined) => {
+          iterModelCalls += 1;
+          iterUsage = mergeRunUsage(iterUsage, callUsage);
+          usageAccumulator.recordDirectModelCall(callUsage);
+        };
         try {
-          const outcome = await executeStepNode({
+          const rawOutcome = await executeStepNode({
+            store,
             step,
             iteration,
             incomingEdges: (incomingAll.get(step.id) ?? []).filter((e) => scope.has(e.from)),
@@ -822,8 +487,12 @@ export async function executeDagFlow(params: {
             loopEdgeIds,
             entries,
             flowInput,
+            flowAttachments,
+            onlyStepId,
             execution,
             executeModelStep,
+            streamHooks,
+            onDirectModelUsage: recordDirectUsage,
             onWaitingApproval: () => {
               const cur = entries.get(step.id)!;
               entries.set(step.id, {
@@ -833,8 +502,41 @@ export async function executeDagFlow(params: {
               persistLiveStepResults(store, runs, execution, entries);
             },
           });
-          return { step, iteration, startedAt, endedAt: Date.now(), outcome };
+          const outcome: StepExecutionOutcome =
+            rawOutcome.status === 'failed' && (execution.signal.aborted || isCancellationCode(rawOutcome.error))
+              ? {
+                  status: 'cancelled',
+                  ...(rawOutcome.childRunId ? { childRunId: rawOutcome.childRunId } : {}),
+                }
+              : rawOutcome;
+          return {
+            step,
+            iteration,
+            startedAt,
+            endedAt: Date.now(),
+            outcome,
+            iterUsage,
+            iterModelCalls,
+          };
         } catch (err) {
+          if (isCancellationError(err, execution.signal)) {
+            const childRunId =
+              step.kind === 'object_call' || step.kind === 'flow_call'
+                ? findLatestChildRunId(store, execution.run.id, step.id)
+                : undefined;
+            return {
+              step,
+              iteration,
+              startedAt,
+              endedAt: Date.now(),
+              outcome: {
+                status: 'cancelled' as const,
+                ...(childRunId ? { childRunId } : {}),
+              },
+              iterUsage,
+              iterModelCalls,
+            };
+          }
           const code = err instanceof HostError ? err.code : 'FLOW_STEP_FAILED';
           return {
             step,
@@ -842,40 +544,64 @@ export async function executeDagFlow(params: {
             startedAt,
             endedAt: Date.now(),
             outcome: { status: 'failed' as const, error: code },
+            iterUsage,
+            iterModelCalls,
           };
         }
       }),
     );
 
     // 5. Commit outcomes for this batch.
-    for (const { step, iteration, startedAt, endedAt, outcome } of outcomes) {
+    let batchCancelled = false;
+    for (const { step, iteration, startedAt, endedAt, outcome, iterUsage, iterModelCalls } of outcomes) {
       seq += 1;
+      const prev = entries.get(step.id);
       const fp = computeStepFingerprint(step, incomingAll.get(step.id) ?? [], entries, flowInput);
+      const cumulativeUsage = mergeRunUsage(prev?.state.usage, iterUsage);
+      const cumulativeModelCalls = (prev?.state.modelCalls ?? 0) + iterModelCalls;
+      const usageSummary = toStepUsageSummary(cumulativeUsage);
       const nextState: FlowStepExecutionState = {
         status: outcome.status,
         required: step.required,
         ...(outcome.output !== undefined ? { output: outcome.output.slice(0, MAX_STEP_OUTPUT_CHARS) } : {}),
         ...(outcome.typedAnswer ? { typedAnswer: outcome.typedAnswer } : {}),
         ...(outcome.branch ? { branch: outcome.branch } : {}),
-        ...(outcome.error ? { error: outcome.error } : {}),
+        ...(outcome.status !== 'cancelled' && outcome.error ? { error: outcome.error } : {}),
         iteration,
         fingerprint: fp,
         startedAt,
         endedAt,
         durationMs: Math.max(0, endedAt - startedAt),
+        ...(usageSummary ? { usage: usageSummary } : {}),
+        ...(cumulativeModelCalls > 0 ? { modelCalls: cumulativeModelCalls } : {}),
+        ...(outcome.childRunId ? { childRunId: outcome.childRunId } : {}),
       };
       entries.set(step.id, { state: nextState, seq, iterations: iteration });
 
-      execution.recordStep?.({
-        id: `dag:${step.id}:${iteration}`,
-        kind: step.kind === 'object_call' || step.kind === 'flow_call' ? 'child_run' : 'tool',
-        name: step.title || step.id,
-        label: step.title || step.instruction.slice(0, 60),
-        status: outcome.status === 'succeeded' ? 'confirmed' : 'failed',
-        startedAt,
-        endedAt,
-        ...(outcome.error ? { error: outcome.error } : {}),
-      });
+      if (outcome.status === 'cancelled') {
+        batchCancelled = true;
+        execution.recordStep?.({
+          id: `dag:${step.id}:${iteration}`,
+          kind: step.kind === 'object_call' || step.kind === 'flow_call' ? 'child_run' : 'tool',
+          name: step.title || step.id,
+          label: step.title || step.instruction.slice(0, 60),
+          status: 'confirmed',
+          summary: 'Cancelled',
+          startedAt,
+          endedAt,
+        });
+      } else {
+        execution.recordStep?.({
+          id: `dag:${step.id}:${iteration}`,
+          kind: step.kind === 'object_call' || step.kind === 'flow_call' ? 'child_run' : 'tool',
+          name: step.title || step.id,
+          label: step.title || step.instruction.slice(0, 60),
+          status: outcome.status === 'succeeded' ? 'confirmed' : 'failed',
+          startedAt,
+          endedAt,
+          ...(outcome.error ? { error: outcome.error } : {}),
+        });
+      }
 
       if (outcome.status === 'failed' && step.required) {
         fatalRequiredFailure = { stepId: step.id, error: outcome.error ?? 'FLOW_STEP_FAILED' };
@@ -883,6 +609,11 @@ export async function executeDagFlow(params: {
     }
 
     persistLiveStepResults(store, runs, execution, entries);
+    if (execution.signal.aborted || batchCancelled) {
+      wasCancelled = true;
+      reconcileCancelledNodes();
+      break;
+    }
     if (fatalRequiredFailure) break;
     // Stop advancing downstream DAG waves once a step records a legitimate business early-exit
     // via `flow_report_no_update`, marking remaining pending steps as skipped cleanly.
@@ -926,7 +657,9 @@ export async function executeDagFlow(params: {
       fwd.length === 0 ||
       fwd.every((e) => {
         const targetStatus = entries.get(e.to)?.state.status;
-        return !targetStatus || targetStatus === 'skipped' || targetStatus === 'pending';
+        return (
+          !targetStatus || targetStatus === 'skipped' || targetStatus === 'pending' || targetStatus === 'cancelled'
+        );
       })
     );
   });
@@ -938,6 +671,20 @@ export async function executeDagFlow(params: {
       : finalNodes.map(([id, e]) => `### ${stepMap.get(id)?.title || id}\n\n${e.state.output ?? ''}`).join('\n\n');
 
   if (finalText) execution.delta(finalText);
+
+  const runUsage = usageAccumulator.getRunUsage();
+
+  if (wasCancelled || execution.signal.aborted) {
+    execution.prepared.metadata = {
+      ...execution.prepared.metadata,
+      stepOutcome: undefined,
+    };
+    persistLiveStepResults(store, runs, execution, entries);
+    return {
+      text: finalText,
+      ...(runUsage ? { data: { usage: runUsage } } : {}),
+    };
+  }
 
   const anyOptionalFailed = [...entries.values()].find((e) => !e.state.required && e.state.status === 'failed');
   const stepOutcome = fatalRequiredFailure
@@ -954,6 +701,7 @@ export async function executeDagFlow(params: {
 
   return {
     text: finalText,
+    ...(runUsage ? { data: { usage: runUsage } } : {}),
     ...(stepOutcome?.status === 'failed' ? { status: 'failed', error: stepOutcome.error } : { status: 'succeeded' }),
   };
 }

@@ -435,6 +435,14 @@
     var(--shadow-soft);
 }
 
+.flow-node.is-cancelled {
+  border-color: var(--line);
+  box-shadow:
+    inset 3px 0 0 var(--muted),
+    var(--shadow-soft);
+  opacity: 0.78;
+}
+
 .flow-node.is-selected.is-running {
   border-color: var(--accent);
   box-shadow:
@@ -462,6 +470,14 @@
   box-shadow:
     inset 3px 0 0 var(--status-warning),
     0 0 0 2px var(--accent-wash);
+}
+
+.flow-node.is-selected.is-cancelled {
+  border-color: var(--accent);
+  box-shadow:
+    inset 3px 0 0 var(--muted),
+    0 0 0 2px var(--accent-wash);
+  opacity: 1;
 }
 
 .flow-node.is-skipped {

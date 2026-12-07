@@ -22,6 +22,17 @@ import type {
   MobileTurnChangeSetDetail,
   MobileTurnChangeSetSummary,
 } from '../../../../src/features/files/diffAndFilesStore';
+import {
+  formatFlowCompactTokensLabel,
+  formatFlowRunDuration,
+  formatFlowRunStatusLabel,
+  formatFlowRunTriggerLabel,
+  isCancelledRunStatus,
+  normalizeFlowHistorySteps,
+  pickNonEmptyString,
+  redactFlowRunInput,
+  resolveFlowRunDisplayError,
+} from '../../../../src/features/flows/flowRunDetailHelpers';
 import type {
   MobileFlowHandoffLink,
   MobileFlowRunRecord,
@@ -30,7 +41,7 @@ import type {
 import { classifyArtifactPreviewKind, uint8ArrayToBase64 } from '../../../../src/features/media/binaryUtils';
 import { getHostArtifactsDir } from '../../../../src/features/media/hostMediaCache';
 import { canRunFlow, formatRemoteErrorMessage } from '../../../../src/features/security/aclPermissions';
-import { tMobile, translateMobile, type MobileLanguage } from '../../../../src/i18n';
+import { tMobile, translateMobile } from '../../../../src/i18n';
 import {
   isRunStatusActive,
   useAttentionStore,
@@ -41,57 +52,6 @@ import {
 } from '../../../../src/stores/remoteStores';
 import { MOBILE_OVERLAY_COLORS } from '../../../../src/theme/tokens';
 import { useMobileTheme } from '../../../../src/theme/ThemeProvider';
-
-function formatStatusLabel(status: string, language: MobileLanguage): string {
-  const key = status.toLowerCase();
-  if (key === 'succeeded' || key === 'completed' || key === 'done') return tMobile(language, 'domain.status.succeeded');
-  if (key === 'failed' || key === 'error') return tMobile(language, 'domain.status.failed');
-  if (key === 'running' || key === 'preparing') return tMobile(language, 'domain.status.running');
-  if (key === 'queued' || key === 'pending') return tMobile(language, 'domain.status.queued');
-  if (key === 'cancelled' || key === 'canceled') return tMobile(language, 'domain.status.cancelled');
-  if (key === 'waiting_approval' || key === 'waiting_input') return tMobile(language, 'mobile.flows.approval2');
-  return status;
-}
-
-function formatTriggerLabel(trigger: string | undefined, language: MobileLanguage): string {
-  if (trigger === 'schedule' || trigger === 'schedule_trial') return tMobile(language, 'mobile.flows.triggerScheduled');
-  if (trigger === 'object_call') return tMobile(language, 'mobile.flows.triggerBotCall');
-  return tMobile(language, 'mobile.flows.triggerManual');
-}
-
-function formatDuration(startedAt?: number, endedAt?: number): string {
-  if (!startedAt) return '';
-  const seconds = Math.max(1, Math.round(((endedAt ?? Date.now()) - startedAt) / 1000));
-  if (seconds < 60) return `${seconds}s`;
-  return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
-}
-
-function redactInput(input: Record<string, unknown> | undefined): string {
-  if (!input || Object.keys(input).length === 0) return '';
-  return JSON.stringify(
-    input,
-    (key, value) =>
-      /token|password|secret|api.?key|authorization|credential|cookie/i.test(key) ? '[REDACTED]' : value,
-    2,
-  );
-}
-
-function pickNonEmpty(...values: Array<string | undefined>): string | undefined {
-  for (const val of values) {
-    if (typeof val === 'string' && val.trim().length > 0) return val;
-  }
-  return undefined;
-}
-
-function normalizeHistorySteps(steps: MobileFlowRunRecord['steps']): RunActivityStep[] {
-  if (!Array.isArray(steps)) return [];
-  return steps.map((s, idx) => ({
-    id: s.id ?? `step-${idx}`,
-    title: s.title?.trim() || s.label?.trim() || s.name?.trim() || `Step ${idx + 1}`,
-    status: s.status ?? 'confirmed',
-    summary: s.summary,
-  }));
-}
 
 /**
  * Dedicated full-screen Flow Run Detail route (`/flows/[flowId]/runs/[runId]`).
@@ -204,6 +164,7 @@ export default function FlowRunDetailScreen() {
             : {}),
           request: inspected.request,
           actualModel: inspected.actualModel,
+          ...(inspected.usage ? { usage: inspected.usage } : {}),
           steps: inspected.steps,
         };
       }
@@ -311,37 +272,40 @@ export default function FlowRunDetailScreen() {
     return count;
   }, [stepResults]);
 
-  const outputText = pickNonEmpty(
+  const outputText = pickNonEmptyString(
     isViewingLive ? liveRun?.text : undefined,
     historyRun?.text,
     typeof historyRun?.result?.text === 'string' ? historyRun.result.text : undefined,
     liveMatchesRun ? liveRun?.text : undefined,
   );
-  const activityReasoning = pickNonEmpty(
+  const activityReasoning = pickNonEmptyString(
     isViewingLive ? liveRun?.reasoningText : undefined,
     historyRun?.reasoning,
     liveMatchesRun ? liveRun?.reasoningText : undefined,
   );
   const activitySteps = useMemo<RunActivityStep[]>(() => {
     if (isViewingLive && liveRun?.steps.length) return liveRun.steps;
-    const fromHistory = normalizeHistorySteps(historyRun?.steps);
+    const fromHistory = normalizeFlowHistorySteps(historyRun?.steps);
     if (fromHistory.length > 0) return fromHistory;
     return liveMatchesRun && liveRun?.steps.length ? liveRun.steps : [];
   }, [historyRun?.steps, isViewingLive, liveMatchesRun, liveRun?.steps]);
   const errorText = historyRun?.error ?? (liveMatchesRun ? liveRun?.error : undefined);
+  const isCancelledRun = isCancelledRunStatus(currentStatus);
+  const displayErrorText = resolveFlowRunDisplayError(currentStatus, errorText);
   const errorDetailObj =
     historyRun?.errorDetail && typeof historyRun.errorDetail === 'object'
       ? historyRun.errorDetail
       : liveMatchesRun && liveRun?.errorDetail && typeof liveRun.errorDetail === 'object'
         ? liveRun.errorDetail
         : undefined;
-  const friendlyErrorMessage = errorText ? formatRemoteErrorMessage({ code: errorText }, language) : null;
-  const inputJson = redactInput(historyRun?.request?.input);
+  const friendlyErrorMessage = displayErrorText ? formatRemoteErrorMessage({ code: displayErrorText }, language) : null;
+  const inputJson = redactFlowRunInput(historyRun?.request?.input);
   const defVersion =
     typeof historyRun?.result?.definitionVersion === 'number'
       ? historyRun.result.definitionVersion
       : (flow?.version ?? 1);
-  const durationLabel = formatDuration(historyRun?.startedAt ?? historyRun?.createdAt, historyRun?.endedAt);
+  const durationLabel = formatFlowRunDuration(historyRun?.startedAt ?? historyRun?.createdAt, historyRun?.endedAt);
+  const runTokensLabel = formatFlowCompactTokensLabel(historyRun?.usage?.totalTokens);
 
   const activeBots = useMemo(() => bots.filter((b) => !b.archived), [bots]);
   const activeGroups = useMemo(() => groupChats.filter((g) => !g.archived), [groupChats]);
@@ -465,7 +429,9 @@ export default function FlowRunDetailScreen() {
         ? { bg: theme.colors.successBg, fg: theme.colors.successFg }
         : currentStatus === 'waiting_approval' || currentStatus === 'waiting_input'
           ? { bg: theme.colors.warningBg, fg: theme.colors.warningFg }
-          : { bg: theme.colors.accentWash, fg: theme.colors.accent };
+          : isCancelledRun
+            ? { bg: theme.colors.quiet, fg: theme.colors.muted }
+            : { bg: theme.colors.accentWash, fg: theme.colors.accent };
 
   return (
     <SafeAreaView style={[styles.screen, { backgroundColor: theme.colors.background }]} edges={['top']}>
@@ -512,11 +478,13 @@ export default function FlowRunDetailScreen() {
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
             <View style={[styles.statusPill, { backgroundColor: statusTone.bg }]}>
               <Text style={{ color: statusTone.fg, fontSize: 12, fontWeight: '600' }}>
-                {formatStatusLabel(currentStatus, language)}
+                {formatFlowRunStatusLabel(currentStatus, language)}
               </Text>
             </View>
             <Text style={{ color: theme.colors.muted, fontSize: 12.5 }}>
-              {[formatTriggerLabel(historyRun?.request?.trigger, language), durationLabel].filter(Boolean).join(' · ')}
+              {[formatFlowRunTriggerLabel(historyRun?.request?.trigger, language), durationLabel, runTokensLabel]
+                .filter(Boolean)
+                .join(' · ')}
             </Text>
           </View>
           {historyRun?.createdAt ? (
@@ -526,7 +494,7 @@ export default function FlowRunDetailScreen() {
           ) : null}
         </View>
 
-        {errorBanner || errorText ? (
+        {errorBanner || displayErrorText ? (
           <View
             style={[styles.card, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border, gap: 10 }]}
           >
@@ -536,7 +504,7 @@ export default function FlowRunDetailScreen() {
               </View>
               <View style={{ flex: 1, gap: 4 }}>
                 <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '600', lineHeight: 19 }}>
-                  {errorBanner ?? friendlyErrorMessage ?? errorText}
+                  {errorBanner ?? friendlyErrorMessage ?? displayErrorText}
                 </Text>
                 <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginTop: 2 }}>
                   {errorBanner ? (
@@ -553,7 +521,7 @@ export default function FlowRunDetailScreen() {
                       </Text>
                     </Pressable>
                   ) : null}
-                  {errorText ? (
+                  {displayErrorText ? (
                     <Pressable
                       onPress={() => setShowTechDetails((prev) => !prev)}
                       hitSlop={6}
@@ -569,7 +537,7 @@ export default function FlowRunDetailScreen() {
                 </View>
               </View>
             </View>
-            {showTechDetails && errorText ? (
+            {showTechDetails && displayErrorText ? (
               <View style={[styles.codeBox, { backgroundColor: theme.colors.codeBg }]}>
                 <Text
                   style={{
@@ -581,9 +549,9 @@ export default function FlowRunDetailScreen() {
                   selectable
                 >
                   {[
-                    `code: ${errorText}`,
+                    `code: ${displayErrorText}`,
                     typeof errorDetailObj?.errRef === 'string' ? `ref: ${errorDetailObj.errRef}` : null,
-                    typeof errorDetailObj?.reason === 'string' && errorDetailObj.reason !== errorText
+                    typeof errorDetailObj?.reason === 'string' && errorDetailObj.reason !== displayErrorText
                       ? `reason: ${errorDetailObj.reason}`
                       : null,
                     typeof historyRun?.actualModel?.modelId === 'string'
@@ -662,8 +630,11 @@ export default function FlowRunDetailScreen() {
                       {`${idx + 1}. ${step.title?.trim() || step.id}`}
                     </Text>
                     <Text style={{ color: toneColor, fontSize: 12, fontWeight: '600' }}>
-                      {st ? formatStatusLabel(st.status, language) : tMobile(language, 'mobile.flows.pending')}
+                      {st ? formatFlowRunStatusLabel(st.status, language) : tMobile(language, 'mobile.flows.pending')}
                       {st?.durationMs !== undefined ? ` · ${Math.max(1, Math.round(st.durationMs / 1000))}s` : ''}
+                      {formatFlowCompactTokensLabel(st?.usage?.totalTokens)
+                        ? ` · ${formatFlowCompactTokensLabel(st?.usage?.totalTokens)}`
+                        : ''}
                     </Text>
                   </Pressable>
                   {isOpen ? (
@@ -744,7 +715,7 @@ export default function FlowRunDetailScreen() {
             <FlowStructuredResultView text={outputText} outputMode={flow?.outputMode} language={language} />
           ) : (
             <Text style={{ color: theme.colors.muted, fontSize: 13 }}>
-              {isActive ? formatStatusLabel(currentStatus, language) : '—'}
+              {isActive ? formatFlowRunStatusLabel(currentStatus, language) : '—'}
             </Text>
           )}
           {Array.isArray(historyRun?.uiBlocks) && historyRun.uiBlocks.length > 0 ? (

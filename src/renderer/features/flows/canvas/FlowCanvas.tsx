@@ -72,6 +72,8 @@ function stepStatusLabel(
       return t('desktop.flows.cached');
     case 'failed':
       return t('domain.status.failed');
+    case 'cancelled':
+      return t('domain.status.cancelled');
     case 'skipped':
       return t('desktop.flows.skipped');
     default:

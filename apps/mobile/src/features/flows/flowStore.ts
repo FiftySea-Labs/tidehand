@@ -17,6 +17,7 @@ import {
   type FlowPoint,
   type FlowStepExecutionState,
   type FlowStepKindShared,
+  type FlowStepUsageSummary,
   type NormalizedFlowInputField,
   type RemoteRpcClient,
   type RemoteScheduleSummaryInput,
@@ -72,6 +73,7 @@ export interface MobileFlowRunRecord {
     input?: Record<string, unknown>;
   };
   actualModel?: Record<string, unknown>;
+  usage?: FlowStepUsageSummary;
   result?: Record<string, unknown>;
   uiBlocks?: Array<Record<string, unknown>>;
   steps?: Array<{
