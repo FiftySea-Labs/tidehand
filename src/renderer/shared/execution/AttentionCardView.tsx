@@ -190,6 +190,7 @@ export function AttentionCardView(props: {
     'computer_use',
     'bot_lifecycle',
     'flow_lifecycle',
+    'flow_approval',
     'schedule_lifecycle',
   ]);
   const NON_UPGRADEABLE_REASONS = new Set([
@@ -225,6 +226,7 @@ export function AttentionCardView(props: {
         d.shellCatastrophic !== true &&
         d.external !== true &&
         !d.groupChatId &&
+        !d.rootGroupChatId &&
         d.approvalRoute !== 'owner_dm_only' &&
         d.ownerDmOnly !== true &&
         d.requesterOnly !== true &&

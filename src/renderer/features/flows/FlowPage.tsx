@@ -22,6 +22,8 @@ import { ErrorNotice, Loading } from '../../ui/live';
 import { AvatarPickerPopover } from '../../shared/avatar/AvatarPicker';
 import { runToAvatarSnapshot } from '../../shared/avatar/live-state';
 import { InlineAttentionCard } from '../../shared/execution/InlineAttentionCard';
+import { hasScopedPendingAttention } from '../bots/page/session-attention-state';
+import type { AttentionItem } from '../operations/live-types';
 import {
   FlowOptimizationBody,
   parseFlowOptimizationView,
@@ -199,12 +201,20 @@ export function FlowPage(props: {
     liveHistory().some(
       (run) => activeRunStatuses.has(run.status) || run.status === 'waiting_approval' || run.status === 'waiting_input',
     );
-  const flowLiveState = () =>
-    resolveEntityAvatarState({
+  const liveAttentions = createHostQuery<AttentionItem[]>('attention.list', () => ({}), true);
+  const flowLiveState = () => {
+    if (
+      !props.flow.archived &&
+      hasScopedPendingAttention(liveAttentions.data(), liveHistory(), { flowId: props.flow.id })
+    ) {
+      return 'waiting' as const;
+    }
+    return resolveEntityAvatarState({
       runs: liveHistory().map((run) => runToAvatarSnapshot(run, { selected: true })),
       archived: props.flow.archived,
       paused: props.flow.paused,
     });
+  };
   const flowPath = () => `flows/${props.flow.id}`;
 
   const activeProgress = createMemo(() => {

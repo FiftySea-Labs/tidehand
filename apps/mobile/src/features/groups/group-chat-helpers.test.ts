@@ -89,3 +89,40 @@ test('filterInlineGroupAttentions keeps pending items matching live runs, messag
     ['a1', 'a2', 'a3'],
   );
 });
+
+test('filterInlineGroupAttentions isolates bubbled child approvals by groupSessionId in multi-session group chats', () => {
+  const attentions = [
+    {
+      id: 'att-sess-a-child',
+      status: 'pending',
+      runId: 'run-flow-a',
+      details: {
+        flowId: 'flow-a',
+        rootGroupChatId: 'grp-1',
+        rootGroupSessionId: 'gsess-a',
+      },
+    },
+    {
+      id: 'att-sess-b-child',
+      status: 'pending',
+      runId: 'run-flow-b',
+      details: {
+        flowId: 'flow-b',
+        rootGroupChatId: 'grp-1',
+        rootGroupSessionId: 'gsess-b',
+      },
+    },
+  ] as unknown as MobileAttentionItem[];
+
+  const matchedA = filterInlineGroupAttentions({
+    attentions,
+    groupChatId: 'grp-1',
+    groupSessionId: 'gsess-a',
+    liveRunIds: [],
+    messages: [],
+  });
+  assert.deepEqual(
+    matchedA.map((item) => item.id),
+    ['att-sess-a-child'],
+  );
+});

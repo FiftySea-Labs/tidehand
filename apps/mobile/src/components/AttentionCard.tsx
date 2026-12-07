@@ -781,7 +781,9 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
   };
 
   const isHighContrast = theme.highContrastBoost || theme.presetId === 'high-contrast';
-  const actorSubtitle = resolveMobileAttentionActorSubtitle(item, presentation.actorLabel, translateAny);
+  const actorSubtitle = resolveMobileAttentionActorSubtitle(item, presentation.actorLabel, translateAny, {
+    omitRoot: props.compact === true,
+  });
 
   return (
     <View

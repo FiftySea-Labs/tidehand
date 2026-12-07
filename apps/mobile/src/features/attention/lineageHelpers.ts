@@ -25,8 +25,9 @@ export function resolveMobileAttentionActorSubtitle(
   item: MobileAttentionItem,
   fallbackActorLabel: string | undefined,
   translateAny: (key: string, params?: Record<string, string | number>) => string,
+  options?: { omitRoot?: boolean },
 ): string | undefined {
-  const chain = formatDelegationChainLabel(item, { omitRoot: true });
+  const chain = formatDelegationChainLabel(item, { omitRoot: options?.omitRoot === true });
   return chain ? translateAny('attention.ui.delegatedFrom', { chain }) : fallbackActorLabel;
 }
 

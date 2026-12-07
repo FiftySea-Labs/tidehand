@@ -259,8 +259,8 @@ export default function FlowRunDetailScreen() {
 
   const pendingAttentions = useMemo(() => {
     const scopedRunIds = runId ? [runId] : [];
-    return attentions.filter((a) => a.status === 'pending' && attentionMatchesScopedRuns(a, scopedRunIds, { flowId }));
-  }, [attentions, flowId, runId]);
+    return attentions.filter((a) => a.status === 'pending' && attentionMatchesScopedRuns(a, scopedRunIds));
+  }, [attentions, runId]);
 
   const declaredSteps = (historicalFlowDef ?? flow)?.steps ?? [];
   const canExecuteFlow = Boolean(flowId && canRunFlow(effectiveAcl, flowId) && !flow?.archived);

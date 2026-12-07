@@ -107,11 +107,11 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
       }
       const record = store.get<AttentionRecord>('attention_requests', input.attentionId);
       if (!record) throw new HostError('NOT_FOUND');
-      if (record.version !== input.expectedVersion) throw new HostError('VERSION_CONFLICT');
       const run = getRun(record.runId);
       if (!run || isTerminalRunStatus(run.status) || record.status !== 'pending' || !answers.has(record.id)) {
         throw new HostError('ATTENTION_INACTIVE');
       }
+      if (record.version !== input.expectedVersion) throw new HostError('VERSION_CONFLICT');
       const ruleId = run.request.origin?.scheduleId;
       const rule = typeof ruleId === 'string' ? store.get('schedules', ruleId) : undefined;
       if (
@@ -239,6 +239,7 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
       'computer_use',
       'bot_lifecycle',
       'flow_lifecycle',
+      'flow_approval',
       'schedule_lifecycle',
     ]);
     const NON_BYPASSABLE_REASONS = new Set([
@@ -248,7 +249,7 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
       'GROUP_CHAT_MUTATION_APPROVAL',
     ]);
     let settled = 0;
-    for (const record of store.list<AttentionRecord>('attention_requests')) {
+    for (const record of queryPendingAttentionRecords<AttentionRecord>(store)) {
       if (record.status !== 'pending' || record.kind !== 'approval') continue;
       if (!answers.has(record.id)) continue;
       const run = getRun(record.runId);

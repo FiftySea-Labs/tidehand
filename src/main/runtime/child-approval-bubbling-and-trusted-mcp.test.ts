@@ -151,6 +151,24 @@ test('AC-1 & AC-5: multi-level BOT -> Flow -> BOT approvals record full ancestor
     );
     highRiskFlowAskPromise.catch(() => {});
 
+    // Explicit human-in-the-loop Flow approval checkpoint (`type: 'flow_approval'`) MUST never auto-settle.
+    const abortFlowGate = new AbortController();
+    const flowGateAskPromise = attention.ask(
+      runtime.runs.get(flowRun.id)!,
+      'approval',
+      {
+        type: 'flow_approval',
+        toolName: 'flow_request_approval',
+        flowId: flow.id,
+        flowName: flow.name,
+        executor: { kind: 'flow', id: flow.id },
+        stepId: 'gate-1',
+        prompt: 'Approve publishing report?',
+      },
+      abortFlowGate.signal,
+    );
+    flowGateAskPromise.catch(() => {});
+
     const abortGrandchild = new AbortController();
     const grandchildAskPromise = attention.ask(
       runtime.runs.get(grandchildRun.id)!,
@@ -174,6 +192,7 @@ test('AC-1 & AC-5: multi-level BOT -> Flow -> BOT approvals record full ancestor
 
     const allAttentions = attention.handlers['attention.list']!({}) as Array<{
       id: string;
+      version: number;
       runId: string;
       status: string;
       details: Data;
@@ -182,9 +201,10 @@ test('AC-1 & AC-5: multi-level BOT -> Flow -> BOT approvals record full ancestor
     const highRiskFlowAtt = allAttentions.find(
       (a) => a.runId === flowRun.id && a.details.toolName === 'notion-delete-pages',
     );
+    const flowGateAtt = allAttentions.find((a) => a.runId === flowRun.id && a.details.type === 'flow_approval');
     const grandchildAtt = allAttentions.find((a) => a.runId === grandchildRun.id);
 
-    assert.ok(flowAtt && highRiskFlowAtt && grandchildAtt, 'expected all three pending attentions');
+    assert.ok(flowAtt && highRiskFlowAtt && flowGateAtt && grandchildAtt, 'expected all four pending attentions');
 
     // Verify 2-level lineage metadata on child Flow approval.
     assert.equal(flowAtt.details.parentRunId, rootSent.runId);
@@ -233,8 +253,38 @@ test('AC-1 & AC-5: multi-level BOT -> Flow -> BOT approvals record full ancestor
     const settledResult = await flowAskPromise;
     assert.equal(settledResult.decision, 'allow');
 
+    // P0-1 regression: fallback attention.respond using pre-settlement expectedVersion MUST throw
+    // ATTENTION_INACTIVE (never VERSION_CONFLICT) so UI trusted-upgrade fallback settles cleanly.
+    assert.throws(
+      () =>
+        attention.handlers['attention.respond']!({
+          attentionId: flowAtt.id,
+          expectedVersion: flowAtt.version,
+          requestId: 'fallback-after-trusted-upgrade',
+          decision: 'allow',
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'ATTENTION_INACTIVE',
+    );
+
+    // Still-pending records with stale expectedVersion continue to throw VERSION_CONFLICT.
+    assert.throws(
+      () =>
+        attention.handlers['attention.respond']!({
+          attentionId: flowGateAtt.id,
+          expectedVersion: flowGateAtt.version + 99,
+          requestId: 'stale-version-on-active-pending',
+          decision: 'allow',
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'VERSION_CONFLICT',
+    );
+
     const refreshed = attention.handlers['attention.list']!({}) as Array<{ id: string; status: string }>;
     assert.equal(refreshed.find((a) => a.id === flowAtt.id)?.status, 'approved');
+    assert.equal(
+      refreshed.find((a) => a.id === flowGateAtt.id)?.status,
+      'pending',
+      'explicit flow_approval checkpoint must NEVER auto-settle on Flow trusted upgrade',
+    );
     assert.equal(
       refreshed.find((a) => a.id === highRiskFlowAtt.id)?.status,
       'pending',
@@ -246,6 +296,7 @@ test('AC-1 & AC-5: multi-level BOT -> Flow -> BOT approvals record full ancestor
       'grandchild safety-floor approval must remain pending',
     );
 
+    abortFlowGate.abort();
     abortHighRiskFlow.abort();
     abortGrandchild.abort();
   } finally {

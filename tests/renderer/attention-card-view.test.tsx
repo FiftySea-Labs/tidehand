@@ -2,6 +2,8 @@ import type { AttentionPresentation } from '@tidehand/remote-protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AttentionItem } from '../../src/renderer/features/operations/live-types';
 import { AttentionCardView } from '../../src/renderer/shared/execution/AttentionCardView';
+import { InlineAttentionCard } from '../../src/renderer/shared/execution/InlineAttentionCard';
+import type { Run } from '../../src/shared/host';
 import { flushUi, renderWithProviders, type RenderedView } from './render-helper';
 
 function makeShellApproval(
@@ -346,5 +348,156 @@ describe('AttentionCardView', () => {
       'Daily Reading Sync → Reader Bot',
     );
     expect(view.container.querySelector('button.inline-attention-upgrade')).toBeNull();
+  });
+
+  it('hides Flow Trusted upgrade on explicit flow_approval checkpoints and native group chat child Flow approvals', async () => {
+    const onRespond = vi.fn();
+    const onUpgradeTrusted = vi.fn();
+
+    const checkpointItem: AttentionItem = {
+      id: 'att-flow-checkpoint',
+      version: 1,
+      runId: 'run-flow-1',
+      kind: 'approval',
+      status: 'pending',
+      createdAt: Date.now(),
+      details: {
+        type: 'flow_approval',
+        toolName: 'flow_request_approval',
+        flowId: 'flow-1',
+        flowName: 'Release Flow',
+        executor: { kind: 'flow', id: 'flow-1' },
+        executorPermissionPolicy: 'workspace_auto',
+        prompt: 'Proceed with release?',
+      },
+    };
+    view = renderWithProviders(() => (
+      <AttentionCardView
+        item={checkpointItem}
+        surface="inline"
+        pending={true}
+        onRespond={onRespond}
+        onUpgradeTrusted={onUpgradeTrusted}
+      />
+    ));
+    await flushUi();
+    expect(view.container.querySelector('button.inline-attention-upgrade')).toBeNull();
+    view.unmount();
+
+    const groupChildFlowItem: AttentionItem = {
+      id: 'att-group-flow',
+      version: 1,
+      runId: 'run-flow-in-group',
+      kind: 'approval',
+      status: 'pending',
+      createdAt: Date.now(),
+      details: {
+        type: 'object_action',
+        toolName: 'invoke_bot',
+        flowId: 'flow-2',
+        flowName: 'Group Sub Flow',
+        executor: { kind: 'flow', id: 'flow-2' },
+        executorPermissionPolicy: 'workspace_auto',
+        rootGroupChatId: 'grp-1',
+        rootGroupSessionId: 'gsess-1',
+        riskLevel: 'medium',
+      },
+    };
+    view = renderWithProviders(() => (
+      <AttentionCardView
+        item={groupChildFlowItem}
+        surface="inline"
+        pending={true}
+        onRespond={onRespond}
+        onUpgradeTrusted={onUpgradeTrusted}
+      />
+    ));
+    await flushUi();
+    expect(view.container.querySelector('button.inline-attention-upgrade')).toBeNull();
+  });
+
+  it('InlineAttentionCard completes Flow Trusted upgrade cleanly when host auto-settles and fallback returns ATTENTION_INACTIVE', async () => {
+    let settled = false;
+    const childFlowItem: AttentionItem = {
+      id: 'att-inline-flow-upgrade',
+      version: 1,
+      runId: 'run-flow-child-2',
+      kind: 'approval',
+      status: 'pending',
+      createdAt: Date.now(),
+      details: {
+        type: 'object_action',
+        toolName: 'invoke_bot',
+        flowId: 'flow-daily-sync',
+        flowName: 'Daily Reading Sync',
+        executor: { kind: 'flow', id: 'flow-daily-sync' },
+        executorPermissionPolicy: 'workspace_auto',
+        parentRunId: 'run-root-2',
+        rootRunId: 'run-root-2',
+        ancestorRunIds: ['run-root-2'],
+        rootBotId: 'bot-root',
+        rootSessionId: 'sess-root',
+        delegationChain: [
+          { kind: 'bot', id: 'bot-root', name: 'Coordinator Bot', runId: 'run-root-2' },
+          { kind: 'flow', id: 'flow-daily-sync', name: 'Daily Reading Sync', runId: 'run-flow-child-2' },
+        ],
+        riskLevel: 'medium',
+      },
+    };
+    const rootRun = {
+      id: 'run-root-2',
+      status: 'running',
+      createdAt: Date.now(),
+      request: {
+        requestId: 'r-root',
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: 'bot-root' },
+        target: { sessionId: 'sess-root' },
+        input: {},
+      },
+    } as unknown as Run;
+
+    view = renderWithProviders(
+      () => (
+        <InlineAttentionCard sessionRuns={[rootRun]} lineageScope={{ botId: 'bot-root', sessionId: 'sess-root' }} />
+      ),
+      {
+        handlers: {
+          'attention.list': () => (settled ? [{ ...childFlowItem, status: 'approved', version: 2 }] : [childFlowItem]),
+          'flows.get': () => ({
+            id: 'flow-daily-sync',
+            version: 3,
+            name: 'Daily Reading Sync',
+            goal: 'Sync stats',
+            steps: [],
+            inputFields: [],
+            output: 'JSON',
+            archived: false,
+            permissionPolicy: 'workspace_auto',
+          }),
+          'flows.save': () => {
+            settled = true;
+            return { id: 'flow-daily-sync', version: 4, permissionPolicy: 'trusted' };
+          },
+          'attention.respond': () => {
+            throw new Error('ATTENTION_INACTIVE');
+          },
+        },
+      },
+    );
+    await flushUi();
+
+    const upgradeBtn = view.container.querySelector('button.inline-attention-upgrade') as HTMLButtonElement | null;
+    expect(upgradeBtn).not.toBeNull();
+    upgradeBtn?.click();
+    await flushUi();
+
+    const confirmBtns = Array.from(document.querySelectorAll('.dialog-footer-actions button')) as HTMLButtonElement[];
+    confirmBtns.at(-1)?.click();
+    await flushUi();
+    await flushUi();
+
+    expect(view.bridge.calls.some((c) => c.action === 'flows.save')).toBe(true);
+    expect(view.container.querySelector('.error-notice')).toBeNull();
   });
 });
