@@ -92,6 +92,16 @@ export function createUsageTap(
           }
         } else if (parsed.type === 'message_delta') {
           const deltaUsage = record(parsed.usage);
+          const normDelta = normalizeAnthropicUsage(deltaUsage);
+          if (normDelta) {
+            if (normDelta.inputTokens !== undefined && anthropicInput === undefined)
+              anthropicInput = normDelta.inputTokens;
+            if (normDelta.cacheReadTokens) anthropicCacheRead = normDelta.cacheReadTokens;
+            if (normDelta.cacheWriteTokens) anthropicCacheWrite = normDelta.cacheWriteTokens;
+            if (normDelta.cacheWrite5mTokens) anthropicCacheWrite5m = normDelta.cacheWrite5mTokens;
+            if (normDelta.cacheWrite1hTokens) anthropicCacheWrite1h = normDelta.cacheWrite1hTokens;
+            if (normDelta.outputTokens !== undefined) anthropicOutput = normDelta.outputTokens;
+          }
           const out = typeof deltaUsage.output_tokens === 'number' ? Math.round(deltaUsage.output_tokens) : undefined;
           if (out !== undefined) anthropicOutput = out;
         } else if ('usage' in parsed) {
@@ -124,13 +134,18 @@ export function createUsageTap(
       ) {
         onTerminal?.();
       }
+      // OpenAI Responses API emits usage under response.completed -> response.usage;
+      // Moonshot Chat Completions may emit usage under choices[0].usage.
       const responseObj = record(parsed.response);
+      const firstChoice = Array.isArray(parsed.choices) ? record(parsed.choices[0]) : undefined;
       const usageObj =
         'usage' in parsed && parsed.usage
           ? parsed.usage
           : 'usage' in responseObj && responseObj.usage
             ? responseObj.usage
-            : undefined;
+            : firstChoice && 'usage' in firstChoice && firstChoice.usage
+              ? firstChoice.usage
+              : undefined;
       if (usageObj) {
         const norm = normalizeOpenAiUsage(usageObj);
         if (norm) captured = norm;

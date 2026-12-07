@@ -11,6 +11,7 @@ import { redactText } from '../diagnostics/redact';
 import { classifyChatGptUpstreamError, createChatGptSseUnwrapper } from './chatgpt-siwc-adapter';
 import { appendSystemBlocks, promptBlock, renderSystemSegments } from '../context/segments';
 import { ContinuationCompactor } from './continuation-compactor';
+import { parseRetryAfterMs } from './model-compat';
 import { forwardPiCompactUpstream, MAX_COMPACT_BODY_BYTES, MAX_PI_COMPACT_REQUESTS } from './pi-compact-proxy';
 import {
   buildVerifiedAnthropicContinuation,
@@ -22,7 +23,9 @@ import { createUsageTap, mergeRunUsage } from './pi-proxy-usage-tap';
 import { defaultInlineMediaBudget } from './request-size-control';
 import { failureCode, isContextOverflowErrorMessage, record, str, type RuntimeInput } from './types';
 
-const LIMIT = 2 * 1024 * 1024;
+export { mergeRunUsage };
+
+const LIMIT = 16 * 1024 * 1024;
 const MID_TURN_STATE_WAIT_MS = 250;
 const COMPACTION_SUMMARY_PREFIX = 'Compacted conversation summary:\n';
 async function body(request: IncomingMessage, limit = LIMIT): Promise<Data> {
@@ -47,6 +50,7 @@ export interface PiProxyErrorDetail {
   protocolCode?: number;
   protocolMessage?: string;
   errorName?: string;
+  retryAfterMs?: number;
 }
 
 interface SummarizedProxyError {
@@ -891,20 +895,25 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       if (!upstream.ok || !upstream.body) {
         let siwcErrorCode: string | undefined;
         let overflowErrorText: string | undefined;
-        if (isChatGptSiwc) {
-          const errBody = await readBoundedErrorText(upstream);
-          siwcErrorCode = isContextOverflowErrorMessage(errBody)
-            ? 'MODEL_CONTEXT_OVERFLOW'
-            : classifyChatGptUpstreamError(upstream.status, errBody);
-          if (siwcErrorCode === 'MODEL_CONTEXT_OVERFLOW') overflowErrorText = errBody;
-        } else if (upstream.status === 400 || upstream.status === 413 || upstream.status === 422) {
-          const errBody = await readBoundedErrorText(upstream);
-          if (isContextOverflowErrorMessage(errBody)) {
-            overflowErrorText = errBody;
+        let rawErrorBody = '';
+        if (!upstream.ok) {
+          rawErrorBody = await readBoundedErrorText(upstream);
+          if (isChatGptSiwc) {
+            siwcErrorCode = isContextOverflowErrorMessage(rawErrorBody)
+              ? 'MODEL_CONTEXT_OVERFLOW'
+              : classifyChatGptUpstreamError(upstream.status, rawErrorBody);
+            if (siwcErrorCode === 'MODEL_CONTEXT_OVERFLOW') overflowErrorText = rawErrorBody;
+          } else if (
+            (upstream.status === 400 || upstream.status === 413 || upstream.status === 422) &&
+            isContextOverflowErrorMessage(rawErrorBody)
+          ) {
+            overflowErrorText = rawErrorBody;
           }
         } else {
           safeCancelBody(upstream);
         }
+        const retryAfterHeader = upstream.headers.get('retry-after');
+        const retryAfterMs = parseRetryAfterMs(retryAfterHeader);
         providerError =
           siwcErrorCode ??
           (overflowErrorText
@@ -918,13 +927,17 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
                   : upstream.status === 404
                     ? 'MODEL_NOT_FOUND'
                     : upstream.status === 429
-                      ? upstream.headers.get('retry-after') === '0'
+                      ? retryAfterHeader === '0'
                         ? 'MODEL_UPSTREAM_TEMPORARY'
                         : 'MODEL_RATE_LIMITED'
-                      : 'MODEL_ENDPOINT_FAILED');
+                      : upstream.status === 502 || upstream.status === 503 || upstream.status === 529
+                        ? 'MODEL_UPSTREAM_TEMPORARY'
+                        : 'MODEL_ENDPOINT_FAILED');
         rejectionProven =
           !accepted &&
-          (providerError === 'MODEL_CONTEXT_OVERFLOW' || [401, 402, 403, 404, 429].includes(upstream.status));
+          (providerError === 'MODEL_CONTEXT_OVERFLOW' ||
+            [400, 401, 402, 403, 404, 429, 500, 502, 503, 529].includes(upstream.status));
+        const sanitizedErrorText = (overflowErrorText ?? rawErrorBody).trim();
         providerErrorDetail ??= {
           protocolCode: upstream.status,
           reason: overflowErrorText
@@ -932,7 +945,8 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
             : upstream.ok
               ? 'EMPTY_UPSTREAM_BODY'
               : `HTTP_${upstream.status}`,
-          ...(overflowErrorText ? { protocolMessage: redactText(overflowErrorText, { maxLength: 512 }) } : {}),
+          ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+          ...(sanitizedErrorText ? { protocolMessage: redactText(sanitizedErrorText, { maxLength: 512 }) } : {}),
         };
         piProxyLogger.warn(
           'Upstream model endpoint returned error status',

@@ -12,6 +12,13 @@ import {
 } from './anthropic-prompt-cache';
 import { cacheCompatRouteKey, classifyCacheOptionRejection, isUnrelatedClient400 } from './cache-compat';
 import { normalizeChatGptResponsesRequest } from './chatgpt-siwc-adapter';
+import {
+  applyAnthropicCompat,
+  applyOpenAiChatCompat,
+  isMissingReasoningItemError,
+  resolveProviderCompat,
+  stripResponsesReasoningItems,
+} from './model-compat';
 import { endpoint } from './network';
 import {
   applyInlineImageHysteresis,
@@ -157,7 +164,7 @@ async function encodeOpenAiMessage(
 ): Promise<Data> {
   const images = message.parts?.filter((part) => part.type === 'image') ?? [];
   if (!images.length || message.role !== 'user') return { role: message.role, content: message.content };
-  const blocks: Data[] = [{ type: 'text', text: message.content }];
+  const blocks: Data[] = message.content.trim().length > 0 ? [{ type: 'text', text: message.content }] : [];
   for (const img of images) {
     const encoded = await defaultInlineImagePreprocessor.prepareFromPath({
       path: img.path,
@@ -191,7 +198,7 @@ async function encodeAnthropicMessage(
 ): Promise<Data> {
   const images = message.parts?.filter((part) => part.type === 'image') ?? [];
   if (!images.length || message.role !== 'user') return { role: message.role, content: message.content };
-  const blocks: Data[] = [{ type: 'text', text: message.content }];
+  const blocks: Data[] = message.content.trim().length > 0 ? [{ type: 'text', text: message.content }] : [];
   for (const img of images) {
     const encoded = await defaultInlineImagePreprocessor.prepareFromPath({
       path: img.path,
@@ -299,6 +306,12 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
   const path = protocol === 'anthropic-messages' && destination.endsWith('/v1') ? 'messages' : actionPath;
 
   const minImageAreaPx = shouldFilterTinyProviderImages(protocol, input.connection, destination, input.modelId);
+  const compat = resolveProviderCompat({
+    presetId: input.connection.presetId,
+    baseUrl: destination,
+    modelId: input.modelId,
+    protocol,
+  });
 
   const buildOutbound = async (activeMessages: PromptMessage[], singleImageMaxBytes?: number) => {
     const imageOpts = {
@@ -351,21 +364,25 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
       nextOutboundBody = normalized.bodyText;
       nextExtraHeaders = normalized.extraHeaders;
     } else if (protocol === 'openai-chat') {
-      nextPayload = {
-        model: content.model,
-        messages: [
-          ...(await Promise.all(activeMessages.map((msg) => encodeOpenAiMessage(msg, imageOpts)))),
-          ...continuation,
-        ],
-        stream: content.stream === true,
-        tools: exposedTools.length ? exposedTools : undefined,
-        tool_choice: content.tool_choice,
-        max_tokens: content.max_tokens,
-        max_completion_tokens: content.max_completion_tokens,
-        reasoning_effort: content.reasoning_effort,
-        stream_options: injectedStreamOptions ? { include_usage: true } : content.stream_options,
-        ...(injectedOpenAiCacheKey ? { prompt_cache_key: promptCacheKey } : {}),
-      };
+      nextPayload = applyOpenAiChatCompat(
+        {
+          model: content.model,
+          messages: [
+            ...(await Promise.all(activeMessages.map((msg) => encodeOpenAiMessage(msg, imageOpts)))),
+            ...continuation,
+          ],
+          stream: content.stream === true,
+          tools: exposedTools.length ? exposedTools : undefined,
+          tool_choice: content.tool_choice,
+          max_tokens: content.max_tokens,
+          max_completion_tokens: content.max_completion_tokens,
+          reasoning_effort: content.reasoning_effort,
+          stream_options: injectedStreamOptions ? { include_usage: true } : content.stream_options,
+          ...(injectedOpenAiCacheKey ? { prompt_cache_key: promptCacheKey } : {}),
+        },
+        compat,
+        input.effort,
+      );
       nextOutboundBody = JSON.stringify(nextPayload);
     } else if (protocol === 'anthropic-messages') {
       const exposedAnthropicTools: Data[] = exposedTools.map((tool) => ({
@@ -377,16 +394,19 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
       const encodedTurns = await Promise.all(turns.map((item) => encodeAnthropicMessage(item, imageOpts)));
       const mergedAnthropicMessages = appendAnthropicContinuation(encodedTurns, anthropicContinuation);
       nextAnthropicSystem = buildAnthropicSystemBlocks({ systemSegments: input.systemSegments, systemText });
-      nextNativePayloadFallbackBase = {
-        model: content.model,
-        messages: mergedAnthropicMessages,
-        system: systemText || undefined,
-        stream: content.stream === true,
-        max_tokens: content.max_tokens,
-        thinking: content.thinking,
-        output_config: content.output_config,
-        ...(exposedAnthropicTools.length > 0 ? { tools: exposedAnthropicTools } : {}),
-      };
+      nextNativePayloadFallbackBase = applyAnthropicCompat(
+        {
+          model: content.model,
+          messages: mergedAnthropicMessages,
+          system: systemText || undefined,
+          stream: content.stream === true,
+          max_tokens: content.max_tokens,
+          thinking: content.thinking,
+          output_config: content.output_config,
+          ...(exposedAnthropicTools.length > 0 ? { tools: exposedAnthropicTools } : {}),
+        },
+        compat,
+      );
       nextAnthropicBasePayload = {
         ...nextNativePayloadFallbackBase,
         system: nextAnthropicSystem?.blocks ?? (systemText || undefined),
@@ -401,20 +421,31 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
       nextInjectedAnthropicCacheControl = cached.breakpointsApplied > 0;
       nextUsedAnthropic1hTtl = nextInjectedAnthropicCacheControl && requestedAnthropicTtl === '1h';
       nextOutboundBody = JSON.stringify(nextNativePayload);
-      if (nextUsedAnthropic1hTtl) {
-        const existingBetaEntry = Object.entries(activeCredentials.headers ?? {}).find(
-          ([k]) => k.toLowerCase() === 'anthropic-beta',
-        );
-        const mergedBetas = Array.from(
-          new Set(
-            [...(existingBetaEntry?.[1]?.split(',') ?? []), 'extended-cache-ttl-2025-04-11']
-              .map((v) => v.trim())
-              .filter(Boolean),
-          ),
-        );
+      const rawIncomingBeta = incomingHeaders['anthropic-beta'];
+      const incomingBetaValues = Array.isArray(rawIncomingBeta)
+        ? rawIncomingBeta.flatMap((v) => v.split(','))
+        : typeof rawIncomingBeta === 'string'
+          ? rawIncomingBeta.split(',')
+          : [];
+      const existingBetaEntry = Object.entries(activeCredentials.headers ?? {}).find(
+        ([k]) => k.toLowerCase() === 'anthropic-beta',
+      );
+      const mergedBetas = Array.from(
+        new Set(
+          [
+            ...(existingBetaEntry?.[1]?.split(',') ?? []),
+            ...incomingBetaValues,
+            ...(nextUsedAnthropic1hTtl ? ['extended-cache-ttl-2025-04-11'] : []),
+          ]
+            .map((v) => v.trim())
+            .filter(Boolean),
+        ),
+      );
+      if (mergedBetas.length > 0) {
         nextExtraHeaders = { 'anthropic-beta': mergedBetas.join(',') };
       }
     } else {
+      const responsesInclude = Array.isArray(content.include) ? content.include : ['reasoning.encrypted_content'];
       nextNativePayloadFallbackBase = {
         model: content.model,
         input: [
@@ -424,8 +455,10 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
         instructions: systemText || undefined,
         stream: content.stream === true,
         store: false,
+        include: responsesInclude,
         reasoning: content.reasoning,
         max_output_tokens: content.max_output_tokens,
+        ...(content.tool_choice !== undefined ? { tool_choice: content.tool_choice } : {}),
         ...(exposedTools.length > 0
           ? {
               tools: exposedTools.map((tool) => ({
@@ -560,6 +593,22 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
     injectedAnthropicCacheControl,
     usedAnthropic1hTtl,
   } = outbound;
+
+  // Transparent one-shot recovery when upstream rejects replayed unencrypted rs_* reasoning items.
+  if (
+    protocol === 'openai-responses' &&
+    !isChatGptSiwc &&
+    !accepted &&
+    (upstream.status === 400 || upstream.status === 404)
+  ) {
+    const errText = await readBoundedErrorText(upstream);
+    if (isMissingReasoningItemError(upstream.status, errText)) {
+      const recovered = stripResponsesReasoningItems(nativePayload);
+      if (recovered.stripped > 0) {
+        setUpstream(await sendUpstream(JSON.stringify(recovered.payload), outbound.extraHeaders));
+      }
+    }
+  }
 
   // Stepped HTTP 400 fallback with route-level negative cache learning (explicit 7d / opaque 1d):
   // never drop native web_search or stream_options before isolating rejected prompt-cache options,

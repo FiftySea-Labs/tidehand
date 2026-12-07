@@ -157,11 +157,12 @@ export async function endpoint(
   base: string,
   path:
     | 'models'
-    | 'models?client_version=0.147.0'
+    | `models?${string}`
     | 'chat/completions'
     | 'responses'
     | 'v1/messages'
     | 'v1/models'
+    | `v1/models?${string}`
     | 'messages',
   credentials: Credentials,
   input: {

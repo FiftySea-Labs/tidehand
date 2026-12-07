@@ -914,6 +914,7 @@ export function onboardingSettings(ports: OnboardingPorts): Handlers {
           name: item.name,
           contextWindow: item.contextWindow,
           maxOutput: item.maxOutput,
+          images: item.images,
           efforts: item.efforts,
           price: item.price,
           protocol: item.protocol ?? protocol,

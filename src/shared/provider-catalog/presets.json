@@ -814,7 +814,7 @@
     "local": false,
     "baseUrl": "https://{endpoint}/v1",
     "editable": true,
-    "protocol": "openai-chat",
+    "protocol": "openai-responses",
     "models": []
   },
   {

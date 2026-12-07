@@ -1571,8 +1571,12 @@ test('piProxy suppresses spurious warnings on proxy.close, surfaces DOMException
     .then((r) => r.text())
     .catch(() => {});
   await new Promise((resolve) => setTimeout(resolve, 30));
-  assert.equal(http502Proxy.error(), 'MODEL_ENDPOINT_FAILED');
-  assert.deepEqual(http502Proxy.errorDetail(), { protocolCode: 502, reason: 'HTTP_502' });
+  assert.equal(http502Proxy.error(), 'MODEL_UPSTREAM_TEMPORARY');
+  assert.deepEqual(http502Proxy.errorDetail(), {
+    protocolCode: 502,
+    reason: 'HTTP_502',
+    protocolMessage: 'bad gateway',
+  });
   const httpLog = testLogger
     .queryRunLogs('run-pi-http-502-1')
     .records.find((entry) => entry.scope === 'models:pi-proxy');

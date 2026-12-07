@@ -4,7 +4,13 @@ import { CHATGPT_SIWC_MAX_BODY_BYTES, CHATGPT_SIWC_NAMESPACE } from '../../share
 import { HostError, type Data, type PromptMessage } from '../../shared/host';
 import { record, str } from './types';
 
-const STRIPPED_REQUEST_FIELDS = new Set(['prompt_cache_options', 'prompt_cache_retention']);
+const STRIPPED_REQUEST_FIELDS = new Set([
+  'prompt_cache_options',
+  'prompt_cache_retention',
+  'max_output_tokens',
+  'temperature',
+  'top_p',
+]);
 const ALLOWED_AFFINITY_HEADERS = ['session-id', 'x-client-request-id'] as const;
 
 export interface ChatGptNormalizedRequest {
