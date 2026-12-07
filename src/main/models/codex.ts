@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { RateWindow, RouteQuota } from '../../shared/model-routing';
 import {
@@ -178,17 +179,40 @@ export function createCodex(
       cwd?: string;
       extraEnv?: Record<string, string>;
       suppressedPlugins?: readonly string[];
+      loopbackBridge?: { baseUrl: string; token: string };
     },
   ) {
     const exe = await resolveExecutable(connection.executable, 'codex', signal);
     signal?.throwIfAborted();
-    const profile = await profiles.prepare(connection);
+    const bridgeUrl =
+      options?.loopbackBridge?.baseUrl && /^http:\/\/127\.0\.0\.1:\d+\/v1$/u.test(options.loopbackBridge.baseUrl)
+        ? options.loopbackBridge.baseUrl
+        : undefined;
+    // Persist bridged Codex CODEX_HOME under a stable connection-scoped directory (not ephemeral workspace dir)
+    // so multi-turn `thread/resume` continues to work across turns.
+    const safeBridgeId = connection.id.replace(/[^A-Za-z0-9_-]/gu, '_');
+    const profile = bridgeUrl ? join(root, `bridge-${safeBridgeId}`) : await profiles.prepare(connection);
+    if (bridgeUrl) await mkdir(profile, { recursive: true, mode: 0o700 });
     // Always use file-backed credentials scoped to the connection's isolated CODEX_HOME
     // so sandboxed HOME directories never fail macOS Keychain lookup (`persist_failed`).
     const webSearchMode = options?.allowWebSearch === true ? 'live' : 'disabled';
     const shellToolFlag = options?.allowNativeShell === true ? 'true' : 'false';
-    const proxyEnv = await buildModelProxyEnv({ targetUrl: 'https://api.openai.com/v1' });
+    const proxyEnv = await buildModelProxyEnv({ targetUrl: bridgeUrl ?? 'https://api.openai.com/v1' });
     const pluginsCliArg = formatCodexDisabledPluginsCliArg(options?.suppressedPlugins ?? []);
+    const bridgeArgs = bridgeUrl
+      ? [
+          '-c',
+          'model_provider="tidehand_bridge"',
+          '-c',
+          'model_providers.tidehand_bridge.name="TideHand Bridge"',
+          '-c',
+          `model_providers.tidehand_bridge.base_url=${JSON.stringify(bridgeUrl)}`,
+          '-c',
+          'model_providers.tidehand_bridge.wire_api="responses"',
+          '-c',
+          'model_providers.tidehand_bridge.env_key="TIDEHAND_CODEX_BRIDGE_TOKEN"',
+        ]
+      : [];
     const client = new ProtocolClient(
       processes.start(
         exe,
@@ -205,11 +229,19 @@ export function createCodex(
           'memories.generate_memories=false',
           '-c',
           'memories.use_memories=false',
+          ...bridgeArgs,
           ...(pluginsCliArg ? ['-c', pluginsCliArg] : []),
           'app-server',
         ],
         options?.cwd ?? join(dir, 'work'),
-        processEnv(dir, exe, { ...proxyEnv, ...(options?.extraEnv ?? {}), CODEX_HOME: profile }),
+        processEnv(dir, exe, {
+          ...proxyEnv,
+          ...(bridgeUrl ? {} : (options?.extraEnv ?? {})),
+          ...(bridgeUrl && options?.loopbackBridge?.token
+            ? { TIDEHAND_CODEX_BRIDGE_TOKEN: options.loopbackBridge.token }
+            : {}),
+          CODEX_HOME: profile,
+        }),
       ),
       'jsonrpc',
     );
@@ -410,15 +442,22 @@ export function createCodex(
           allowWebSearch: input.allowWebSearch === true,
           allowNativeShell: nativeWorkspaceEnabled && execProfile?.allowNativeShell === true,
           cwd,
-          extraEnv: { ...trustedSshAgentEnv(execProfile), ...(input.credentials.envVars ?? {}) },
+          extraEnv: {
+            ...trustedSshAgentEnv(execProfile),
+            ...(input.loopbackBridge ? {} : (input.credentials.envVars ?? {})),
+          },
           suppressedPlugins: routingDecision.suppressedPlugins,
+          loopbackBridge: input.loopbackBridge,
         });
+        const isBridge = Boolean(
+          input.loopbackBridge?.baseUrl && /^http:\/\/127\.0\.0\.1:\d+\/v1$/u.test(input.loopbackBridge.baseUrl),
+        );
         try {
-          const identity = await account(client);
-          if (input.connection.accountFingerprint && input.connection.accountFingerprint !== identity) {
+          const identity = isBridge ? `bridge:${input.connection.id}` : await account(client);
+          if (!isBridge && input.connection.accountFingerprint && input.connection.accountFingerprint !== identity) {
             throw new HostError('MODEL_ACCOUNT_CHANGED');
           }
-          if (!input.probe && !input.connection.accountFingerprint) {
+          if (!isBridge && !input.probe && !input.connection.accountFingerprint) {
             throw new HostError('MODEL_AUTH_REQUIRED');
           }
           const suppressedNative = new Set(
@@ -457,7 +496,7 @@ export function createCodex(
             ...(developerInstructions ? { developerInstructions } : {}),
           };
           const opened = handle
-            ? await client.call('thread/resume', { ...setup, threadId: handle })
+            ? await client.call('thread/resume', { ...setup, threadId: handle, excludeTurns: true })
             : await client.call('thread/start', {
                 ...setup,
                 ephemeral: input.sessionMode === 'new_ephemeral',
@@ -465,7 +504,7 @@ export function createCodex(
               });
           const thread = record(opened.thread);
           const rawThreadId = str(thread.id);
-          assertCodexThreadPermissions(opened, execProfile);
+          assertCodexThreadPermissions(opened, execProfile, cwd);
           if (!rawThreadId || (input.sessionMode === 'new_ephemeral' && thread.ephemeral !== true)) {
             throw new HostError('MODEL_SESSION_ISOLATION_UNVERIFIED');
           }
@@ -878,7 +917,8 @@ export function createCodex(
                 approvalPolicy: threadPerms.approvalPolicy,
                 effort: input.effort,
                 model: input.modelId,
-                serviceTierForTurn: input.fastTier,
+                summary: 'auto',
+                ...(input.fastTier !== undefined ? { serviceTier: input.fastTier } : {}),
                 input: turnInput,
               });
               const returnedTurn = str(record(answer.turn).id);
@@ -950,12 +990,14 @@ export function createCodex(
           const threadId = parseCodexHandle(identity, input.handle);
           if (!threadId) return { status: 'session_missing', reason: 'invalid_handle' };
           const threadPerms = codexThreadPermissions(cwd, undefined);
-          await client.call('thread/resume', {
+          const resumed = await client.call('thread/resume', {
             model: input.modelId,
             cwd,
             ...threadPerms,
             threadId,
+            excludeTurns: true,
           });
+          assertCodexThreadPermissions(resumed, undefined, cwd);
           let turnId: string | undefined;
           let summaryText = '';
           let compactedSeen = false;

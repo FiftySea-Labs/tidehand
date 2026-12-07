@@ -1,7 +1,7 @@
 import { constants } from 'node:fs';
 import { access, lstat, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, relative } from 'node:path';
+import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import type { PromptMessage } from '../../shared/host';
 import { createAcpToolBridge, type AcpMcpBridgeOptions } from './acp/http-mcp-bridge';
 import { loginPaths } from './runtimes/probe';
@@ -9,6 +9,7 @@ import type { RuntimeInput } from './types';
 
 export type ControlledToolBridge = {
   scriptPath: string;
+  httpServer?: { url: string; headers: Record<string, string> };
   exposedNames: ReadonlySet<string>;
   exposedNameFor(originalName: string): string | undefined;
   eagerCount: number;
@@ -31,9 +32,21 @@ export async function createControlledToolBridge(
 ): Promise<ControlledToolBridge> {
   const bridge = await createAcpToolBridge(input, { ...options, namingMode: 'indexed' });
   try {
-    const scriptPath = await bridge.ensureStdioScript(dir);
+    const [scriptPath, httpSpecs] = await Promise.all([
+      bridge.ensureStdioScript(dir),
+      bridge.toAcpMcpServers(true, dir),
+    ]);
+    const firstHttp = httpSpecs[0];
+    const httpServer =
+      firstHttp && 'type' in firstHttp && firstHttp.type === 'http'
+        ? {
+            url: firstHttp.url,
+            headers: Object.fromEntries((firstHttp.headers ?? []).map((h) => [h.name, h.value])),
+          }
+        : undefined;
     return {
       scriptPath,
+      httpServer,
       get exposedNames() {
         return bridge.exposedNames;
       },
@@ -113,11 +126,57 @@ export function wrapPromptEnvelope(messages: PromptMessage[]): string {
 
 function inside(parent: string, child: string): boolean {
   const rel = relative(parent, child);
-  return !isAbsolute(rel) && rel !== '..' && !rel.startsWith('../');
+  return (
+    Boolean(rel) &&
+    !isAbsolute(rel) &&
+    rel !== '..' &&
+    !rel.startsWith(`..${sep}`) &&
+    !rel.startsWith('../') &&
+    !rel.startsWith('..\\')
+  );
+}
+
+const TRUSTED_MACOS_HELPER_BUNDLES = new Set([
+  'Gemini.app',
+  'Antigravity.app',
+  'Claude.app',
+  'Codex.app',
+  'Cursor.app',
+]);
+
+function isTrustedLocalCliPath(resolved: string, home: string, platform: NodeJS.Platform = process.platform): boolean {
+  const underHome = inside(home, resolved);
+  if (underHome) {
+    if (
+      inside(join(home, 'Documents'), resolved) ||
+      inside(join(home, 'Downloads'), resolved) ||
+      inside(join(home, 'Desktop'), resolved)
+    ) {
+      return false;
+    }
+    return true;
+  }
+  if (platform === 'darwin') {
+    const match = /^\/Applications\/([^/]+\.app)\/Contents\/Helpers\//u.exec(resolved);
+    if (match && TRUSTED_MACOS_HELPER_BUNDLES.has(match[1]!)) {
+      return true;
+    }
+  }
+  const systemRoots =
+    platform === 'win32'
+      ? [
+          process.env.ProgramFiles,
+          process.env['ProgramFiles(x86)'],
+          process.env.ProgramData,
+          process.env.LOCALAPPDATA,
+          process.env.APPDATA,
+        ].filter((entry): entry is string => Boolean(entry && isAbsolute(entry)))
+      : ['/usr/local', '/opt/homebrew', '/usr/bin', '/bin'];
+  return systemRoots.some((root) => inside(root, resolved));
 }
 
 /**
- * Auto-discovers a local CLI binary from macOS login shell PATH and standard
+ * Auto-discovers a local CLI binary from login shell PATH and standard
  * trusted install locations without exposing path configuration to users.
  */
 export async function discoverLocalCli(
@@ -138,24 +197,23 @@ export async function discoverLocalCli(
   }
   const paths = await loginPaths();
   const home = homedir();
-  const candidates = [...extraLocations, ...paths.map((directory) => join(directory, name))];
+  const binaryNames =
+    process.platform === 'win32' && !/\.(?:exe|cmd|bat)$/iu.test(name) ? [`${name}.exe`, `${name}.cmd`, name] : [name];
+  const candidates = [
+    ...extraLocations,
+    ...paths.flatMap((directory) => binaryNames.map((binName) => join(directory, binName))),
+  ];
   for (const candidate of candidates) {
     try {
       const resolved = await realpath(candidate);
-      const underHome = inside(home, resolved);
-      if (
-        underHome &&
-        (inside(join(home, 'Documents'), resolved) ||
-          inside(join(home, 'Downloads'), resolved) ||
-          inside(join(home, 'Desktop'), resolved))
-      )
-        continue;
-      if (!underHome && !['/usr/local', '/opt/homebrew', '/usr/bin', '/bin'].some((root) => inside(root, resolved)))
-        continue;
-      const parent = await stat(dirname(resolved));
-      if ((parent.mode & 0o022) !== 0) continue;
+      if (!isTrustedLocalCliPath(resolved, home)) continue;
+      if (process.platform !== 'win32') {
+        const parent = await stat(dirname(resolved));
+        if ((parent.mode & 0o022) !== 0) continue;
+      }
       const fileInfo = await lstat(resolved);
-      if (!fileInfo.isFile() && !fileInfo.isSymbolicLink()) continue;
+      if (!fileInfo.isFile()) continue;
+      if (process.platform !== 'win32' && (fileInfo.mode & 0o022) !== 0) continue;
       await access(resolved, constants.X_OK);
       return resolved;
     } catch {

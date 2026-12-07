@@ -546,10 +546,23 @@ export function createAntigravity(
         const tmpOpener = await mkdtemp(join(tmpdir(), 'tidehand-agy-signin-'));
         openerDir = tmpOpener;
         const pageFile = join(tmpOpener, 'page');
-        const escapedPage = pageFile.replaceAll("'", `'\\''`);
-        const openerScript = `#!/bin/sh\nprintf '%s\\n' "$1" >> '${escapedPage}'\n`;
-        await writeFile(join(tmpOpener, 'open'), openerScript, { mode: 0o700 });
-        await writeFile(join(tmpOpener, 'xdg-open'), openerScript, { mode: 0o700 });
+        if (process.platform === 'win32') {
+          // Avoid cmd.exe metacharacter execution on `&` in OAuth URLs by handing raw arguments
+          // to a PowerShell script file and reading the target path from an environment variable.
+          const ps1Path = join(tmpOpener, 'record-url.ps1');
+          const ps1Script =
+            'param([string]$u)\r\nif ($u -and $env:TIDEHAND_AGY_PAGE_FILE) { Add-Content -LiteralPath $env:TIDEHAND_AGY_PAGE_FILE -Value $u -Encoding UTF8 }\r\n';
+          await writeFile(ps1Path, ps1Script);
+          const cmdScript =
+            '@echo off\r\npowershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%~dp0record-url.ps1" %1\r\n';
+          await writeFile(join(tmpOpener, 'open.cmd'), cmdScript);
+          await writeFile(join(tmpOpener, 'xdg-open.cmd'), cmdScript);
+        } else {
+          const escapedPage = pageFile.replaceAll("'", `'\\''`);
+          const openerScript = `#!/bin/sh\nprintf '%s\\n' "$1" >> '${escapedPage}'\n`;
+          await writeFile(join(tmpOpener, 'open'), openerScript, { mode: 0o700 });
+          await writeFile(join(tmpOpener, 'xdg-open'), openerScript, { mode: 0o700 });
+        }
 
         try {
           const basePath = [
@@ -563,7 +576,10 @@ export function createAntigravity(
           ]
             .filter(Boolean)
             .join(delimiter);
-          const started = await startClient(connection, dir, {}, controller.signal, { PATH: basePath });
+          const started = await startClient(connection, dir, {}, controller.signal, {
+            PATH: basePath,
+            ...(process.platform === 'win32' ? { TIDEHAND_AGY_PAGE_FILE: pageFile } : {}),
+          });
           client = started.client;
           const hasOAuth =
             started.authMethods.length === 0 || started.authMethods.some((item) => item.id === 'oauth-personal');
@@ -757,9 +773,9 @@ export function createAntigravity(
           classifyError: (error) => {
             if (error instanceof RunError) return error;
             if (error instanceof ProtocolError) {
-              const code = classifyAntigravityError(error.protocolMessage ?? error.message, error.protocolCode);
+              const detail = error.protocolMessage ?? error.message;
+              const code = classifyAntigravityError(detail, error.protocolCode);
               if (code === 'MODEL_CONTEXT_OVERFLOW') {
-                const detail = error.protocolMessage ?? error.message;
                 return new RunError(code, 'unexecuted', true, {
                   reason: 'CONTEXT_LENGTH_EXCEEDED',
                   ...(detail ? { protocolMessage: redactText(detail, { maxLength: 512 }) } : {}),
@@ -767,6 +783,14 @@ export function createAntigravity(
               }
               if (code === 'MODEL_SESSION_REFUSED') {
                 return new RunError(code, 'unexecuted', true);
+              }
+              const validationUrl = detail ? extractAntigravityValidationUrl(detail) : undefined;
+              if (validationUrl || /VALIDATION_REQUIRED|verify_account/iu.test(detail ?? '')) {
+                return new RunError('MODEL_AUTH_REQUIRED', 'failed', false, {
+                  reason: 'VALIDATION_REQUIRED',
+                  ...(validationUrl ? { validationUrl } : {}),
+                  ...(detail ? { protocolMessage: redactText(detail, { maxLength: 512 }) } : {}),
+                });
               }
               return new RunError(code, 'failed', code === 'MODEL_RATE_LIMITED');
             }

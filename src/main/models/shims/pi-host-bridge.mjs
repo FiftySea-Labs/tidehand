@@ -108,6 +108,39 @@ function postToolLoopback(target, payload, signal) {
   });
 }
 
+function extractToolResultContent(result) {
+  const blocks = [];
+  if (result && typeof result === 'object' && Array.isArray(result.content)) {
+    const imageBlocks = [];
+    for (const item of result.content) {
+      if (
+        item &&
+        typeof item === 'object' &&
+        item.type === 'image' &&
+        typeof item.data === 'string' &&
+        typeof item.mimeType === 'string' &&
+        item.data.length > 0
+      ) {
+        imageBlocks.push({ type: 'image', data: item.data, mimeType: item.mimeType });
+      }
+    }
+    if (imageBlocks.length > 0) {
+      const stripped = {
+        ...result,
+        content: result.content.map((item) =>
+          item && typeof item === 'object' && item.type === 'image'
+            ? { type: 'image', mimeType: item.mimeType, omittedBase64: true }
+            : item,
+        ),
+      };
+      blocks.push({ type: 'text', text: JSON.stringify(stripped) }, ...imageBlocks);
+      return blocks;
+    }
+  }
+  blocks.push({ type: 'text', text: JSON.stringify(result ?? null) });
+  return blocks;
+}
+
 export function registerPiHostTools(pi, targetUrl, tools) {
   const target = new URL(targetUrl);
   for (const tool of tools) {
@@ -118,7 +151,7 @@ export function registerPiHostTools(pi, targetUrl, tools) {
       parameters: tool.inputSchema,
       async execute(id, input, signal) {
         const { result } = await postToolLoopback(target, { id, input, name: tool.name }, signal);
-        return { content: [{ type: 'text', text: JSON.stringify(result ?? null) }], details: {} };
+        return { content: extractToolResultContent(result), details: {} };
       },
     });
   }

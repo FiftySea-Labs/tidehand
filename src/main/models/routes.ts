@@ -318,7 +318,9 @@ export function resolve(store: Store, selection: ModelSelection, options: Resolv
       (!options.permitted || options.permitted.has(candidateIdentity(candidate))),
   );
   if (effective?.preferImages && options.images) {
-    const vision = available.filter((candidate) => candidate.model?.overrides?.images === true);
+    const vision = available.filter(
+      (candidate) => (candidate.model?.overrides?.images ?? candidate.model?.images) === true,
+    );
     if (vision.length) available = vision;
   }
   if (options.preferredAccount) {

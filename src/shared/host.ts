@@ -538,6 +538,7 @@ export type Run = Item & {
   timing?: RunTiming;
   error?: string;
   errorDetail?: RunErrorDetail;
+  errorDismissed?: boolean;
   modelRetryAt?: number;
   needsVerification?: boolean;
   actualModel?: Data;

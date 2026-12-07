@@ -74,18 +74,20 @@ export const zhCNPresets = defineTranslation(enPresets, {
   'presets.settingsPlace.diagnostics.summary': '运行健康状态、崩溃转储、日志级别与留存周期及诊断包导出。',
   'presets.settingsPlace.diagnostics.keywords': '诊断,日志,调试,崩溃,健康,追踪',
   'presets.providerGuidance.bedrock.summary':
-    '当前单机版暂未内置 AWS SigV4 原生签名。如需接入 Bedrock，可通过「自定义供应商」填写 OpenAI / Anthropic 兼容网关端点与密钥。',
-  'presets.providerGuidance.bedrock.credentialNote': '仅只读检查本机 ~/.aws/credentials 或 AWS 环境变量。',
+    '直接接入 Amazon Bedrock 原生协议，支持本机 AWS Profile/凭据、AWS Access Key 或 Bedrock API Key。',
+  'presets.providerGuidance.bedrock.credentialNote':
+    '支持 ~/.aws/credentials、加密保存的 AWS IAM 密钥或 Bedrock Bearer API Key。',
   'presets.providerGuidance.bedrockEu.summary':
-    '当前单机版暂未内置 AWS SigV4 原生签名，建议通过「自定义供应商」接入 Bedrock 兼容网关端点。',
-  'presets.providerGuidance.bedrockEu.credentialNote': '仅只读检查本机 ~/.aws/credentials。',
+    '直接接入 Amazon Bedrock（欧洲区）原生协议，支持本机 AWS Profile/凭据、AWS Access Key 或 Bedrock API Key。',
+  'presets.providerGuidance.bedrockEu.credentialNote':
+    '支持 ~/.aws/credentials、加密保存的 AWS IAM 密钥或 Bedrock Bearer API Key。',
   'presets.providerGuidance.azure.summary':
     '将端点中的 <resource> 替换为你的 Azure AI Foundry 资源名，并填写 Azure API Key。',
   'presets.providerGuidance.azure.credentialNote': '使用 OpenAI Responses v1 接口与 API Key 认证。',
   'presets.providerGuidance.vertex.summary':
-    '当前单机版暂未内置 Google Vertex ADC 令牌签发与原生 Gemini 协议；可通过「自定义供应商」接入兼容网关端点。',
+    '直接接入 Google Vertex AI 原生协议，支持本机 ADC 凭据、Service Account JSON 文件或 Vertex API Key。',
   'presets.providerGuidance.vertex.credentialNote':
-    '仅只读检查本机 ~/.config/gcloud/application_default_credentials.json。',
+    '支持 gcloud ADC、GOOGLE_APPLICATION_CREDENTIALS 路径或 API Key（配合项目与区域）。',
   'presets.providerGuidance.ollama.summary': '连接本机运行的 Ollama 服务，无需 API Key。',
   'presets.providerGuidance.ollama.credentialNote': '请确保本机 Ollama 已启动（默认端口 11434）。',
   'presets.providerGuidance.lmstudio.summary': '连接本机 LM Studio 的 OpenAI 兼容服务，无需 API Key。',

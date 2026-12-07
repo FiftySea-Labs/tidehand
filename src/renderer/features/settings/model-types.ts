@@ -17,6 +17,7 @@ export interface ModelConnection {
   version: number;
   name: string;
   kind: ModelRuntimeKind;
+  executionHarness?: 'pi' | 'claude' | 'codex';
   baseUrl?: string;
   protocol?: ModelProtocol;
   executable?: string;

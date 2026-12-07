@@ -9,6 +9,11 @@ export const PI_TOOL_CAPABLE_PROTOCOLS: ReadonlySet<ModelProtocol> = new Set([
   'openai-chat',
   'openai-responses',
   'anthropic-messages',
+  'google-generative-ai',
+  'azure-openai-responses',
+  'bedrock-converse-stream',
+  'google-vertex',
+  'mistral-conversations',
 ]);
 
 /**
@@ -89,7 +94,7 @@ export function resolveNativeApiWebSearchTool(connection: Connection, protocol: 
       host = '';
     }
   }
-  if (protocol === 'openai-responses') {
+  if (protocol === 'openai-responses' || protocol === 'azure-openai-responses') {
     if (
       connection.presetId === 'openai-api' ||
       connection.presetId === 'xai-api' ||
@@ -98,6 +103,9 @@ export function resolveNativeApiWebSearchTool(connection: Connection, protocol: 
     ) {
       return { type: 'web_search' };
     }
+  }
+  if (protocol === 'google-generative-ai') {
+    return { googleSearch: {} };
   }
   if (protocol === 'anthropic-messages') {
     if (connection.presetId === 'anthropic-api' || host === 'api.anthropic.com') {

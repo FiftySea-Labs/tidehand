@@ -11,6 +11,7 @@ const assetHosts = new Set([
   'release-assets.githubusercontent.com',
   'objects.githubusercontent.com',
   'registry.npmjs.org',
+  'downloads.claude.ai',
 ]);
 const redirects = [301, 302, 303, 307, 308];
 

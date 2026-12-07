@@ -6,7 +6,7 @@ import * as Haptics from 'expo-haptics';
 import type { MobileLocationSnapshot } from '@tidehand/remote-protocol';
 import { renderMentionDisplayText, type SlashCommandSpec } from '@tidehand/composer-kit';
 import type { BotChatComposerQuote } from '../../components/bot-chat/BotChatComposerAttachmentsBar';
-import type { RemoteAppActionsValue } from '../../context/RemoteAppContext';
+import { useRemoteActions, type RemoteAppActionsValue } from '../../context/RemoteAppContext';
 import { tMobile, translateMobile, type MobileLanguage } from '../../i18n';
 import { useRunStreamStore } from '../../stores/remoteStores';
 import type { useMobileComposerKit } from '../composer/useMobileComposerKit';
@@ -107,6 +107,7 @@ export function useBotChatSlashAndSend(params: {
     sendBotMessage,
     retryBotMessage,
   } = params;
+  const { dismissInboxItems } = useRemoteActions();
 
   const draftRef = useRef(draft ?? '');
   draftRef.current = draft ?? '';
@@ -338,8 +339,11 @@ export function useBotChatSlashAndSend(params: {
     (runId: string) => {
       if (!resolvedSessionId) return;
       useRunStreamStore.getState().dismissSessionFailedRun(resolvedSessionId, runId);
+      if (dismissInboxItems) {
+        void dismissInboxItems([`failed_bot_turn:${resolvedSessionId}`, `switch_offer:${runId}`]).catch(() => {});
+      }
     },
-    [resolvedSessionId],
+    [dismissInboxItems, resolvedSessionId],
   );
 
   return {

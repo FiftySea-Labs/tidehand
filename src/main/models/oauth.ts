@@ -2,10 +2,12 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { HostError, type Data } from '../../shared/host';
 import {
+  isMiniMaxOAuthDescriptor,
   providerOAuthDescriptor,
   type OAuthSessionStatus,
   type ProviderOAuthDescriptor,
 } from '../../shared/provider-oauth';
+import { COPILOT_CLIENT_HEADERS, resolveCopilotAccountUrl } from './network';
 import { getModelNetworkFetch } from './proxy-env';
 import { record, str, type Credentials, type Secrets } from './types';
 
@@ -21,6 +23,11 @@ export type OAuthTokenBlob = {
   clientId: string;
 };
 
+type CallbackDelivery = {
+  code: string;
+  respond: (ok: boolean, message: string) => void;
+};
+
 type ActiveOAuthSession = {
   sessionId: string;
   presetId: string;
@@ -31,7 +38,7 @@ type ActiveOAuthSession = {
   tokenBlob?: OAuthTokenBlob;
   callbackServer?: Server;
   expectedState?: string;
-  resolveCallbackCode?: (code: string) => void;
+  resolveCallbackCode?: (delivery: CallbackDelivery) => void;
   rejectCallbackCode?: (error: Error) => void;
   suppressAuthUrlCallback?: boolean;
   createdAt: number;
@@ -47,9 +54,12 @@ export type OAuthServiceOptions = {
 };
 
 const LOGIN_TIMEOUT_MS = 5 * 60_000;
+const DEVICE_CODE_MAX_LIFETIME_MS = 30 * 60_000;
+const SESSION_PRUNE_AGE_MS = 35 * 60_000;
 const REFRESH_MARGIN_MS = 120_000;
 const COPILOT_REFRESH_MARGIN_MS = 5 * 60_000;
 const DEFAULT_COPILOT_TOKEN_URL = 'https://api.github.com/copilot_internal/v2/token';
+const DEFAULT_COPILOT_API_BASE = 'https://api.individual.githubcopilot.com';
 const FETCH_TIMEOUT_MS = 15_000;
 
 function safeEqualString(a: string, b: string): boolean {
@@ -78,13 +88,21 @@ function defaultSleep(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-function isAllowedXaiOrigin(rawUrl: string): boolean {
+const ALLOWED_XAI_HOSTS = new Set(['auth.x.ai', 'accounts.x.ai']);
+
+function isAllowedOAuthUrl(rawUrl: string, allowedHosts: readonly string[]): boolean {
   try {
     const parsed = new URL(rawUrl);
-    return parsed.protocol === 'https:' && (parsed.hostname === 'x.ai' || parsed.hostname.endsWith('.x.ai'));
+    if (parsed.protocol !== 'https:' || parsed.port || parsed.username || parsed.password) return false;
+    const host = parsed.hostname.toLowerCase();
+    return allowedHosts.some((allowed) => allowed.toLowerCase() === host);
   } catch {
     return false;
   }
+}
+
+function isAllowedXaiOrigin(rawUrl: string): boolean {
+  return isAllowedOAuthUrl(rawUrl, [...ALLOWED_XAI_HOSTS]);
 }
 
 /**
@@ -114,16 +132,33 @@ h1{font-size:18px;margin:0 0 10px}p{font-size:14px;color:#6a6a6a;margin:0}</styl
 <body><main><h1>${ok ? 'Sign-in complete' : 'Sign-in incomplete'}</h1><p>${safe}</p></main></body></html>`;
 }
 
-function readJwtSub(idToken: string | undefined): string | undefined {
+function normalizeMiniMaxExpiresAt(value: unknown, nowMs: number): number | undefined {
+  const numeric = typeof value === 'number' ? value : typeof value === 'string' && value.trim() ? Number(value) : NaN;
+  if (!Number.isFinite(numeric) || numeric <= 0) return undefined;
+  if (numeric > 1e12) return numeric;
+  if (numeric > 1e9) return numeric * 1000;
+  return nowMs + numeric * 1000;
+}
+
+function readPositiveNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
+function readJwtPayload(idToken: string | undefined): Data | undefined {
   if (!idToken) return undefined;
   const parts = idToken.split('.');
   if (parts.length < 2) return undefined;
   try {
-    const payload = record(JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')));
-    return str(payload.email) ?? str(payload.preferred_username) ?? str(payload.sub);
+    return record(JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')));
   } catch {
     return undefined;
   }
+}
+
+function readJwtSub(idToken: string | undefined): string | undefined {
+  const payload = readJwtPayload(idToken);
+  if (!payload) return undefined;
+  return str(payload.email) ?? str(payload.preferred_username) ?? str(payload.sub);
 }
 
 /**
@@ -139,8 +174,45 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
   const sleep = options.sleep ?? defaultSleep;
   const sessions = new Map<string, ActiveOAuthSession>();
   const inflightRefresh = new Map<string, Promise<Credentials>>();
-  const copilotSessionCache = new Map<string, { token: string; expiresAt: number }>();
+  const copilotSessionCache = new Map<string, { token: string; expiresAt: number; baseUrl: string }>();
   const copilotTokenUrl = options.copilotTokenUrl ?? DEFAULT_COPILOT_TOKEN_URL;
+
+  async function exchangeCopilotToken(
+    ghoToken: string,
+    signal?: AbortSignal,
+  ): Promise<{ token: string; expiresAt: number; baseUrl: string }> {
+    const timeout = AbortSignal.timeout(FETCH_TIMEOUT_MS);
+    const res = await fetchImpl(copilotTokenUrl, {
+      method: 'GET',
+      redirect: 'manual',
+      headers: {
+        Authorization: `token ${ghoToken}`,
+        Accept: 'application/json',
+        'Editor-Version': COPILOT_CLIENT_HEADERS['editor-version'],
+        'Editor-Plugin-Version': COPILOT_CLIENT_HEADERS['editor-plugin-version'],
+        'User-Agent': COPILOT_CLIENT_HEADERS['user-agent'],
+        'Copilot-Integration-Id': COPILOT_CLIENT_HEADERS['copilot-integration-id'],
+      },
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    });
+    if (res.status === 401 || res.status === 403 || res.status === 404) {
+      throw new HostError('MODEL_AUTH_REQUIRED', {
+        reason: res.status === 401 ? 'copilot_unauthorized' : 'copilot_not_entitled',
+      });
+    }
+    if (!res.ok) {
+      throw new HostError('MODEL_ENDPOINT_FAILED');
+    }
+    const body = record(await res.json());
+    const sessionToken = str(body.token);
+    if (!sessionToken) throw new HostError('MODEL_PROTOCOL_ERROR');
+    const rawExp =
+      typeof body.expires_at === 'number' && Number.isFinite(body.expires_at) ? body.expires_at : undefined;
+    // GitHub returns Unix seconds; normalize to epoch ms (default 30 min if omitted).
+    const expiresAt = rawExp ? (rawExp > 1e12 ? rawExp : rawExp * 1000) : now() + 30 * 60_000;
+    const baseUrl = resolveCopilotAccountUrl(DEFAULT_COPILOT_API_BASE, sessionToken, str(record(body.endpoints).api));
+    return { token: sessionToken, expiresAt, baseUrl };
+  }
 
   async function resolveXaiEndpoints(descriptor: ProviderOAuthDescriptor, signal: AbortSignal) {
     let authorizeUrl = descriptor.authorizeUrl!;
@@ -148,6 +220,7 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
     if (descriptor.oidcDiscoveryUrl) {
       try {
         const res = await fetchImpl(descriptor.oidcDiscoveryUrl, {
+          redirect: 'manual',
           signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]),
         });
         if (res.ok) {
@@ -172,15 +245,40 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
   ): Promise<{
     server: Server;
     redirectUri: string;
-    waitForCode: Promise<string>;
-    resolveCode: (code: string) => void;
+    waitForCode: Promise<CallbackDelivery>;
+    resolveCode: (delivery: CallbackDelivery) => void;
     rejectCode: (error: Error) => void;
+    close: () => void;
   }> {
-    let resolveCode!: (code: string) => void;
+    let resolveCode!: (delivery: CallbackDelivery) => void;
     let rejectCode!: (error: Error) => void;
-    const waitForCode = new Promise<string>((resolve, reject) => {
-      resolveCode = resolve;
-      rejectCode = reject;
+    let delivered = false;
+    let settledResponse: { ok: boolean; message: string } | undefined;
+    const pendingResponses: Array<{ res: ServerResponse; cors: Record<string, string> }> = [];
+
+    const flushResponses = (ok: boolean, message: string) => {
+      settledResponse = { ok, message };
+      while (pendingResponses.length > 0) {
+        const next = pendingResponses.shift()!;
+        if (!next.res.writableEnded) {
+          next.res
+            .writeHead(ok ? 200 : 400, { ...next.cors, 'content-type': 'text/html; charset=utf-8' })
+            .end(resultHtml(ok, message));
+        }
+      }
+    };
+
+    const waitForCode = new Promise<CallbackDelivery>((resolve, reject) => {
+      resolveCode = (delivery) => {
+        if (delivered) return;
+        delivered = true;
+        resolve(delivery);
+      };
+      rejectCode = (error) => {
+        if (delivered) return;
+        delivered = true;
+        reject(error);
+      };
     });
 
     const server = createServer((req: IncomingMessage, res: ServerResponse) => {
@@ -197,6 +295,13 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
       const errorParam = url.searchParams.get('error');
       const code = url.searchParams.get('code');
       const state = url.searchParams.get('state');
+      if (expectedState && (!state || !safeEqualString(state, expectedState))) {
+        res
+          .writeHead(400, { ...cors, 'content-type': 'text/html; charset=utf-8' })
+          .end(resultHtml(false, 'Invalid callback parameters.'));
+        // Do NOT abort active login on stray/prefetched/mismatched requests.
+        return;
+      }
       if (errorParam) {
         res
           .writeHead(400, { ...cors, 'content-type': 'text/html; charset=utf-8' })
@@ -204,17 +309,22 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
         rejectCode(new HostError('MODEL_AUTH_FAILED'));
         return;
       }
-      if (!code || (expectedState && state !== expectedState)) {
+      if (!code) {
         res
           .writeHead(400, { ...cors, 'content-type': 'text/html; charset=utf-8' })
           .end(resultHtml(false, 'Invalid callback parameters.'));
-        rejectCode(new HostError('MODEL_AUTH_FAILED'));
         return;
       }
-      res
-        .writeHead(200, { ...cors, 'content-type': 'text/html; charset=utf-8' })
-        .end(resultHtml(true, 'Authorization received. Return to TideHand to finish setup.'));
-      resolveCode(code);
+      if (settledResponse) {
+        res
+          .writeHead(settledResponse.ok ? 200 : 400, { ...cors, 'content-type': 'text/html; charset=utf-8' })
+          .end(resultHtml(settledResponse.ok, settledResponse.message));
+        return;
+      }
+      pendingResponses.push({ res, cors });
+      if (!delivered) {
+        resolveCode({ code, respond: flushResponses });
+      }
     });
 
     const port = options.callbackPortOverride ?? preferredPort ?? 0;
@@ -230,24 +340,26 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
       server.close();
       throw new HostError('MODEL_AUTH_FAILED');
     }
-    const onAbort = () => {
+    const close = () => {
+      signal.removeEventListener('abort', onAbort);
+      if (!settledResponse && pendingResponses.length > 0) {
+        flushResponses(false, 'Sign-in did not complete. Return to TideHand and try again.');
+      }
       server.close();
+      server.closeAllConnections?.();
+    };
+    const onAbort = () => {
+      close();
       rejectCode(new HostError('MODEL_LOGIN_CANCELLED'));
     };
     signal.addEventListener('abort', onAbort, { once: true });
-    waitForCode
-      .finally(() => {
-        signal.removeEventListener('abort', onAbort);
-        server.close();
-        server.closeAllConnections?.();
-      })
-      .catch(() => {});
     return {
       server,
       redirectUri: `http://127.0.0.1:${addr.port}/callback`,
       waitForCode,
       resolveCode,
       rejectCode,
+      close,
     };
   }
 
@@ -257,11 +369,12 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
     const verifier = base64Url(randomBytes(32));
     const challenge = base64Url(createHash('sha256').update(verifier).digest());
     const state = base64Url(randomBytes(16));
+    const nonce = isGrok ? base64Url(randomBytes(16)) : undefined;
     const endpoints = isGrok
       ? await resolveXaiEndpoints(descriptor, abort.signal)
       : { authorizeUrl: descriptor.authorizeUrl!, tokenUrl: descriptor.tokenUrl };
 
-    const expectedState = isGrok ? state : '';
+    const expectedState = state;
     let callback: Awaited<ReturnType<typeof startLoopbackCallback>>;
     try {
       callback = await startLoopbackCallback(descriptor.callbackPort, expectedState, isGrok, abort.signal);
@@ -285,7 +398,9 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
 
     const authUrl = new URL(endpoints.authorizeUrl);
     if (descriptor.presetId === 'openrouter') {
-      authUrl.searchParams.set('callback_url', callback.redirectUri);
+      const callbackWithState = new URL(callback.redirectUri);
+      callbackWithState.searchParams.set('state', state);
+      authUrl.searchParams.set('callback_url', callbackWithState.toString());
       authUrl.searchParams.set('code_challenge', challenge);
       authUrl.searchParams.set('code_challenge_method', 'S256');
     } else {
@@ -296,82 +411,131 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
       authUrl.searchParams.set('state', state);
       authUrl.searchParams.set('code_challenge', challenge);
       authUrl.searchParams.set('code_challenge_method', 'S256');
+      if (isGrok && nonce) {
+        authUrl.searchParams.set('nonce', nonce);
+        authUrl.searchParams.set('plan', 'generic');
+      }
     }
     session.status.authUrl = authUrl.toString();
     options.onAuthUrl?.(session.status.authUrl);
 
-    const code = await callback.waitForCode;
-    if (abort.signal.aborted) throw new HostError('MODEL_LOGIN_CANCELLED');
+    let delivery: CallbackDelivery | undefined;
+    try {
+      delivery = await callback.waitForCode;
+      if (abort.signal.aborted) throw new HostError('MODEL_LOGIN_CANCELLED');
 
-    let res: Response;
-    if (descriptor.presetId === 'openrouter') {
-      res = await fetchImpl(endpoints.tokenUrl, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', accept: 'application/json' },
-        body: JSON.stringify({ code, code_verifier: verifier, code_challenge_method: 'S256' }),
-        signal: AbortSignal.any([abort.signal, AbortSignal.timeout(FETCH_TIMEOUT_MS)]),
-      });
-    } else {
-      const form = new URLSearchParams({
-        grant_type: 'authorization_code',
-        client_id: descriptor.clientId,
-        code,
-        redirect_uri: callback.redirectUri,
-        code_verifier: verifier,
-        ...(isGrok ? { code_challenge: challenge, code_challenge_method: 'S256' } : {}),
-      });
-      res = await fetchImpl(endpoints.tokenUrl, {
-        method: 'POST',
-        headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
-        body: form.toString(),
-        signal: AbortSignal.any([abort.signal, AbortSignal.timeout(FETCH_TIMEOUT_MS)]),
-      });
+      let res: Response;
+      if (descriptor.presetId === 'openrouter') {
+        res = await fetchImpl(endpoints.tokenUrl, {
+          method: 'POST',
+          redirect: 'manual',
+          headers: { 'content-type': 'application/json', accept: 'application/json' },
+          body: JSON.stringify({ code: delivery.code, code_verifier: verifier, code_challenge_method: 'S256' }),
+          signal: AbortSignal.any([abort.signal, AbortSignal.timeout(FETCH_TIMEOUT_MS)]),
+        });
+      } else {
+        const form = new URLSearchParams({
+          grant_type: 'authorization_code',
+          client_id: descriptor.clientId,
+          code: delivery.code,
+          redirect_uri: callback.redirectUri,
+          code_verifier: verifier,
+          ...(isGrok ? { code_challenge: challenge, code_challenge_method: 'S256' } : {}),
+        });
+        res = await fetchImpl(endpoints.tokenUrl, {
+          method: 'POST',
+          redirect: 'manual',
+          headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
+          body: form.toString(),
+          signal: AbortSignal.any([abort.signal, AbortSignal.timeout(FETCH_TIMEOUT_MS)]),
+        });
+      }
+      if (!res.ok) throw new HostError('MODEL_AUTH_FAILED');
+      const body = record(await res.json());
+      const idToken = str(body.id_token);
+      if (isGrok && nonce && idToken) {
+        const jwtPayload = readJwtPayload(idToken);
+        const tokenNonce = str(jwtPayload?.nonce);
+        if (!tokenNonce || !safeEqualString(tokenNonce, nonce)) {
+          throw new HostError('MODEL_AUTH_FAILED');
+        }
+      }
+      const accessToken = str(body.access_token) ?? str(body.key);
+      if (!accessToken) throw new HostError('MODEL_AUTH_FAILED');
+      const expiresIn =
+        typeof body.expires_in === 'number' && Number.isFinite(body.expires_in) ? body.expires_in : undefined;
+      const identity = readJwtSub(idToken) ?? str(body.email) ?? str(body.user_id) ?? `${descriptor.familyKey}-account`;
+      session.tokenBlob = {
+        access_token: accessToken,
+        refresh_token: str(body.refresh_token),
+        expires_at: expiresIn ? now() + expiresIn * 1000 : undefined,
+        obtained_at: now(),
+        scope: str(body.scope) ?? descriptor.scopes,
+        identity,
+        presetId: descriptor.presetId,
+        tokenUrl: endpoints.tokenUrl,
+        clientId: descriptor.clientId,
+      };
+      session.status = {
+        ...session.status,
+        phase: 'authorized',
+        accountLabel: identity,
+      };
+      delivery.respond(true, 'Authorization complete. Return to TideHand to finish setup.');
+    } catch (error) {
+      delivery?.respond(false, 'Authorization could not be completed. Return to TideHand and try again.');
+      throw error;
+    } finally {
+      callback.close();
     }
-    if (!res.ok) throw new HostError('MODEL_AUTH_FAILED');
-    const body = record(await res.json());
-    const accessToken = str(body.access_token) ?? str(body.key);
-    if (!accessToken) throw new HostError('MODEL_AUTH_FAILED');
-    const expiresIn =
-      typeof body.expires_in === 'number' && Number.isFinite(body.expires_in) ? body.expires_in : undefined;
-    const identity =
-      readJwtSub(str(body.id_token)) ?? str(body.email) ?? str(body.user_id) ?? `${descriptor.familyKey}-account`;
-    session.tokenBlob = {
-      access_token: accessToken,
-      refresh_token: str(body.refresh_token),
-      expires_at: expiresIn ? now() + expiresIn * 1000 : undefined,
-      obtained_at: now(),
-      scope: str(body.scope) ?? descriptor.scopes,
-      identity,
-      presetId: descriptor.presetId,
-      tokenUrl: endpoints.tokenUrl,
-      clientId: descriptor.clientId,
-    };
-    session.status = {
-      ...session.status,
-      phase: 'authorized',
-      accountLabel: identity,
-    };
   }
 
   async function runDeviceCode(session: ActiveOAuthSession): Promise<void> {
     const { descriptor, abort } = session;
-    const form = new URLSearchParams({ client_id: descriptor.clientId });
+    const isMiniMax = isMiniMaxOAuthDescriptor(descriptor);
+    const verifier = isMiniMax ? base64Url(randomBytes(32)) : '';
+    const form = new URLSearchParams();
+    if (isMiniMax) {
+      const challenge = base64Url(createHash('sha256').update(verifier).digest());
+      const state = base64Url(randomBytes(16));
+      form.set('response_type', 'code');
+      form.set('code_challenge', challenge);
+      form.set('code_challenge_method', 'S256');
+      form.set('state', state);
+    }
+    form.set('client_id', descriptor.clientId);
     if (descriptor.scopes) form.set('scope', descriptor.scopes);
     const startRes = await fetchImpl(descriptor.deviceAuthorizationUrl!, {
       method: 'POST',
+      redirect: 'manual',
       headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
       body: form.toString(),
       signal: AbortSignal.any([abort.signal, AbortSignal.timeout(FETCH_TIMEOUT_MS)]),
     });
     if (!startRes.ok) throw new HostError('MODEL_AUTH_FAILED');
     const started = record(await startRes.json());
-    const deviceCode = str(started.device_code);
     const userCode = str(started.user_code);
-    const verificationUrl = str(started.verification_uri_complete) ?? str(started.verification_uri);
+    const deviceCode = str(started.device_code) ?? (isMiniMax ? userCode : undefined);
+    const verificationUrl =
+      str(started.verification_uri_complete) ?? str(started.verification_uri) ?? str(started.verification_url);
     if (!deviceCode || !userCode || !verificationUrl) throw new HostError('MODEL_AUTH_FAILED');
-    const expiresIn = typeof started.expires_in === 'number' && started.expires_in > 0 ? started.expires_in : 300;
-    let intervalMs = typeof started.interval === 'number' && started.interval > 0 ? started.interval * 1000 : 5_000;
-    const expiresAt = now() + expiresIn * 1000;
+    if (!isAllowedOAuthUrl(verificationUrl, descriptor.allowedAuthHosts)) {
+      throw new HostError('MODEL_AUTH_URL_INVALID');
+    }
+    const currentNow = now();
+    let expiresAt: number;
+    if (isMiniMax) {
+      const resolvedExpiry = normalizeMiniMaxExpiresAt(started.expired_in ?? started.expires_in, currentNow);
+      if (!resolvedExpiry || resolvedExpiry <= currentNow) throw new HostError('MODEL_AUTH_FAILED');
+      expiresAt = Math.min(resolvedExpiry, currentNow + DEVICE_CODE_MAX_LIFETIME_MS);
+    } else {
+      const expiresIn = readPositiveNumber(started.expires_in) ?? 300;
+      expiresAt = Math.min(currentNow + expiresIn * 1000, currentNow + DEVICE_CODE_MAX_LIFETIME_MS);
+    }
+    const rawInterval = readPositiveNumber(started.interval);
+    let intervalMs = isMiniMax
+      ? Math.min(Math.max(rawInterval ?? 2_000, 2_000), 60_000)
+      : Math.min(Math.max((rawInterval ?? 5) * 1000, 1_000), 60_000);
 
     session.status = {
       ...session.status,
@@ -389,13 +553,23 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
       await sleep(Math.min(intervalMs, Math.max(50, expiresAt - now())), abort.signal);
       if (abort.signal.aborted) throw new HostError('MODEL_LOGIN_CANCELLED');
 
-      const pollBody = new URLSearchParams({
-        grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
-        device_code: deviceCode,
-        client_id: descriptor.clientId,
-      });
+      const pollBody = new URLSearchParams(
+        isMiniMax
+          ? {
+              grant_type: 'urn:ietf:params:oauth:grant-type:user_code',
+              user_code: deviceCode,
+              code_verifier: verifier,
+              client_id: descriptor.clientId,
+            }
+          : {
+              grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
+              device_code: deviceCode,
+              client_id: descriptor.clientId,
+            },
+      );
       const pollRes = await fetchImpl(descriptor.tokenUrl, {
         method: 'POST',
+        redirect: 'manual',
         headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
         body: pollBody.toString(),
         signal: AbortSignal.any([abort.signal, AbortSignal.timeout(FETCH_TIMEOUT_MS)]),
@@ -403,15 +577,23 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
       const body = record(await pollRes.json().catch(() => ({})));
       const accessToken = str(body.access_token);
       if (pollRes.ok && accessToken) {
-        const tokenExpiresIn =
-          typeof body.expires_in === 'number' && Number.isFinite(body.expires_in) ? body.expires_in : undefined;
+        if (descriptor.presetId === 'github-copilot') {
+          // Verify Copilot subscription entitlement before marking sign-in authorized.
+          await exchangeCopilotToken(accessToken, abort.signal);
+        }
+        const obtainedAt = now();
+        const tokenExpiresAt = isMiniMax
+          ? normalizeMiniMaxExpiresAt(body.expired_in ?? body.expires_in, obtainedAt)
+          : readPositiveNumber(body.expires_in) !== undefined
+            ? obtainedAt + readPositiveNumber(body.expires_in)! * 1000
+            : undefined;
         const identity =
           str(body.email) ?? str(body.login) ?? str(body.user_id) ?? `${descriptor.familyKey}-${userCode.slice(0, 4)}`;
         session.tokenBlob = {
           access_token: accessToken,
           refresh_token: str(body.refresh_token),
-          expires_at: tokenExpiresIn ? now() + tokenExpiresIn * 1000 : undefined,
-          obtained_at: now(),
+          expires_at: tokenExpiresAt,
+          obtained_at: obtainedAt,
           scope: str(body.scope) ?? descriptor.scopes,
           identity,
           presetId: descriptor.presetId,
@@ -425,15 +607,19 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
         };
         return;
       }
+      const miniMaxStatus = isMiniMax ? str(body.status)?.toLowerCase() : undefined;
+      if (pollRes.ok && miniMaxStatus === 'pending') continue;
+      if (pollRes.ok && miniMaxStatus === 'expired') throw new HostError('MODEL_OAUTH_EXPIRED');
+      if (pollRes.ok && miniMaxStatus === 'error') throw new HostError('MODEL_AUTH_FAILED');
       const errCode = str(body.error);
       if (errCode === 'authorization_pending') continue;
       if (errCode === 'slow_down') {
-        intervalMs += 5_000;
+        intervalMs = Math.min(intervalMs + 5_000, 60_000);
         continue;
       }
       if (errCode === 'expired_token') throw new HostError('MODEL_OAUTH_EXPIRED');
       if (errCode === 'access_denied') throw new HostError('MODEL_AUTH_FAILED');
-      if (!pollRes.ok) throw new HostError('MODEL_AUTH_FAILED');
+      if (!pollRes.ok || errCode) throw new HostError('MODEL_AUTH_FAILED');
     }
     throw new HostError(abort.signal.aborted ? 'MODEL_LOGIN_CANCELLED' : 'MODEL_OAUTH_EXPIRED');
   }
@@ -449,17 +635,17 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
   ): Promise<OAuthSessionStatus> {
     const descriptor = providerOAuthDescriptor(presetId);
     if (!descriptor) throw new HostError('MODEL_AUTH_FLOW_UNAVAILABLE');
-    // Prune stale sessions older than 10 minutes.
+    // Prune stale sessions older than the device-code safety window.
     for (const [id, existing] of sessions) {
-      if (now() - existing.createdAt > 10 * 60_000) {
+      if (now() - existing.createdAt > SESSION_PRUNE_AGE_MS) {
         existing.abort.abort();
         sessions.delete(id);
       }
     }
     const sessionId = randomUUID();
     const abort = new AbortController();
-    const timer = setTimeout(() => abort.abort(), LOGIN_TIMEOUT_MS);
-    timer.unref?.();
+    const timer = descriptor.flow === 'device-code' ? undefined : setTimeout(() => abort.abort(), LOGIN_TIMEOUT_MS);
+    timer?.unref?.();
     const session: ActiveOAuthSession = {
       sessionId,
       presetId,
@@ -490,7 +676,7 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
         };
       })
       .finally(() => {
-        clearTimeout(timer);
+        if (timer) clearTimeout(timer);
       });
 
     // Give the flow a brief tick so initial authUrl / device code is populated before returning.
@@ -534,17 +720,20 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
       throw new HostError('INVALID_FIELD', { field: 'callbackUrl' });
     }
     const errParam = parsed.searchParams.get('error');
+    const code = parsed.searchParams.get('code');
+    const returnedState = parsed.searchParams.get('state') ?? '';
+    if (session.expectedState && !safeEqualString(returnedState, session.expectedState)) {
+      throw new HostError('MODEL_AUTH_FAILED');
+    }
     if (errParam) {
       session.rejectCallbackCode?.(new HostError('MODEL_AUTH_FAILED'));
       await new Promise((r) => setTimeout(r, 20));
       return { ...session.status };
     }
-    const code = parsed.searchParams.get('code');
-    const returnedState = parsed.searchParams.get('state') ?? '';
-    if (!code || (session.expectedState && !safeEqualString(returnedState, session.expectedState))) {
+    if (!code) {
       throw new HostError('MODEL_AUTH_FAILED');
     }
-    session.resolveCallbackCode(code);
+    session.resolveCallbackCode({ code, respond: () => {} });
     const deadline = now() + 5_000;
     while (session.status.phase === 'pending' && now() < deadline) {
       await new Promise((r) => setTimeout(r, 25));
@@ -577,64 +766,35 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
     ghoToken: string,
     forceRefresh: boolean,
   ): Promise<Credentials> {
+    const formatCreds = (entry: { token: string; baseUrl: string }): Credentials => ({
+      apiKey: entry.token,
+      baseUrl: entry.baseUrl,
+      headers: { ...COPILOT_CLIENT_HEADERS },
+    });
+
     const cached = copilotSessionCache.get(secretId);
     if (!forceRefresh && cached && cached.expiresAt - now() > COPILOT_REFRESH_MARGIN_MS) {
-      return {
-        apiKey: cached.token,
-        headers: {
-          'copilot-integration-id': 'vscode-chat',
-          'editor-version': 'vscode/1.99.0',
-        },
-      };
+      return formatCreds(cached);
     }
 
     const flightKey = `copilot:${secretId}`;
     let flight = inflightRefresh.get(flightKey);
     if (!flight) {
       flight = (async () => {
-        const res = await fetchImpl(copilotTokenUrl, {
-          method: 'GET',
-          redirect: 'manual',
-          headers: {
-            Authorization: `token ${ghoToken}`,
-            Accept: 'application/json',
-            'Editor-Version': 'vscode/1.99.0',
-            'Editor-Plugin-Version': 'copilot-chat/0.26.0',
-            'User-Agent': 'TideHand/0.1',
-          },
-          signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-        });
-        if (res.status === 401 || res.status === 403) {
-          copilotSessionCache.delete(secretId);
-          throw new HostError('MODEL_AUTH_REQUIRED');
-        }
-        if (!res.ok) {
-          if (cached && cached.expiresAt > now()) {
-            return {
-              apiKey: cached.token,
-              headers: {
-                'copilot-integration-id': 'vscode-chat',
-                'editor-version': 'vscode/1.99.0',
-              },
-            };
+        try {
+          const exchanged = await exchangeCopilotToken(ghoToken);
+          copilotSessionCache.set(secretId, exchanged);
+          return formatCreds(exchanged);
+        } catch (error) {
+          if (error instanceof HostError && error.code === 'MODEL_AUTH_REQUIRED') {
+            copilotSessionCache.delete(secretId);
+            throw error;
           }
-          throw new HostError('MODEL_ENDPOINT_FAILED');
+          if (cached && cached.expiresAt > now()) {
+            return formatCreds(cached);
+          }
+          throw error;
         }
-        const body = record(await res.json());
-        const sessionToken = str(body.token);
-        if (!sessionToken) throw new HostError('MODEL_PROTOCOL_ERROR');
-        const rawExp =
-          typeof body.expires_at === 'number' && Number.isFinite(body.expires_at) ? body.expires_at : undefined;
-        // GitHub returns Unix seconds; normalize to epoch ms (default 30 min if omitted).
-        const expiresAt = rawExp ? (rawExp > 1e12 ? rawExp : rawExp * 1000) : now() + 30 * 60_000;
-        copilotSessionCache.set(secretId, { token: sessionToken, expiresAt });
-        return {
-          apiKey: sessionToken,
-          headers: {
-            'copilot-integration-id': 'vscode-chat',
-            'editor-version': 'vscode/1.99.0',
-          },
-        };
       })().finally(() => {
         inflightRefresh.delete(flightKey);
       });
@@ -678,17 +838,29 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
     if (!needsRefresh || !refreshToken || !tokenUrl || !clientId) {
       return { apiKey: accessToken };
     }
+    const descriptor = providerOAuthDescriptor(presetId);
+    if (!descriptor || !isAllowedOAuthUrl(tokenUrl, descriptor.allowedAuthHosts)) {
+      throw new HostError('MODEL_AUTH_URL_INVALID');
+    }
     let flight = inflightRefresh.get(secretId);
     if (!flight) {
       flight = (async () => {
+        const isNousRefresh = presetId === 'nous';
+        const refreshHeaders: Record<string, string> = {
+          'content-type': 'application/x-www-form-urlencoded',
+          accept: 'application/json',
+          ...(isNousRefresh ? { 'x-nous-refresh-token': refreshToken } : {}),
+        };
+        const refreshParams = new URLSearchParams({
+          grant_type: 'refresh_token',
+          client_id: clientId,
+          ...(isNousRefresh ? {} : { refresh_token: refreshToken }),
+        });
         const res = await fetchImpl(tokenUrl, {
           method: 'POST',
-          headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
-          body: new URLSearchParams({
-            grant_type: 'refresh_token',
-            refresh_token: refreshToken,
-            client_id: clientId,
-          }).toString(),
+          redirect: 'manual',
+          headers: refreshHeaders,
+          body: refreshParams.toString(),
           signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
         });
         if (!res.ok) {
@@ -698,12 +870,18 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
         const body = record(await res.json());
         const nextToken = str(body.access_token);
         if (!nextToken) return { apiKey: accessToken };
-        const nextExpires = typeof body.expires_in === 'number' ? now() + body.expires_in * 1000 : undefined;
+        const refreshedAt = now();
+        const isMiniMaxRefresh = presetId === 'minimax-cn' || presetId === 'minimax-global';
+        const nextExpires = isMiniMaxRefresh
+          ? normalizeMiniMaxExpiresAt(body.expired_in ?? body.expires_in, refreshedAt)
+          : readPositiveNumber(body.expires_in) !== undefined
+            ? refreshedAt + readPositiveNumber(body.expires_in)! * 1000
+            : undefined;
         const nextBlob: OAuthTokenBlob = {
           access_token: nextToken,
           refresh_token: str(body.refresh_token) ?? refreshToken,
           expires_at: nextExpires,
-          obtained_at: now(),
+          obtained_at: refreshedAt,
           scope: str(body.scope) ?? str(oauth.scope),
           identity: str(oauth.identity),
           presetId: str(oauth.presetId) ?? '',
@@ -723,6 +901,22 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
     return flight;
   }
 
+  /**
+   * Returns the raw stored OAuth `access_token` without exchanging it for a
+   * downstream session token (used for GitHub Copilot `/copilot_internal/user`
+   * quota probes which authenticate with the raw `gho_*` token).
+   */
+  async function resolveRawAccessToken(secretId: string): Promise<string | undefined> {
+    const raw = await secrets.get(secretId);
+    if (!raw) return undefined;
+    try {
+      const parsed = record(JSON.parse(raw));
+      return str(record(parsed.oauth).access_token);
+    } catch {
+      return undefined;
+    }
+  }
+
   function close(): void {
     for (const session of sessions.values()) {
       session.abort.abort();
@@ -738,6 +932,7 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
     submitCallbackUrl,
     consumeAuthorized,
     resolveCredentials,
+    resolveRawAccessToken,
     close,
   };
 }

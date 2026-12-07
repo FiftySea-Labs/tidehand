@@ -18,6 +18,7 @@ import type { CacheCompatPort } from './cache-compat';
 import type { ToolExecutionProfile } from './execution-profile';
 
 export type Kind = ModelRuntimeKind;
+export type ExecutionHarness = 'pi' | 'claude' | 'codex';
 export type Check = 'unverified' | 'passed' | 'failed';
 export type AuthMode = ConnectionAuthMode;
 export type PoolMode = 'pooled' | 'standalone';
@@ -35,6 +36,7 @@ export type Connection = Item & {
   version: number;
   name: string;
   kind: Kind;
+  executionHarness?: ExecutionHarness;
   enabled: boolean;
   identityEpoch: number;
   createdAt?: number;
@@ -110,7 +112,12 @@ export type Route = Item & {
   autoFallback: boolean;
   candidates: CandidateConfig[];
 };
-export type Credentials = { apiKey?: string; headers?: Record<string, string>; envVars?: Record<string, string> };
+export type Credentials = {
+  apiKey?: string;
+  headers?: Record<string, string>;
+  envVars?: Record<string, string>;
+  baseUrl?: string;
+};
 export type Secrets = {
   isAvailable?(): Promise<boolean>;
   get(id: string): Promise<string | undefined>;
@@ -173,6 +180,8 @@ export type RuntimeInput = {
   dataRoot?: string;
   onQuota?(quota: RouteQuota): void;
   credentials: Credentials;
+  /** Internal loopback compatibility bridge injected exclusively by the main-process harness router. */
+  loopbackBridge?: { baseUrl: string; token: string };
   refreshCredentials?(): Promise<Credentials | undefined>;
   probe?: boolean;
   strictPermissionGate?: boolean;
@@ -209,6 +218,7 @@ export type RuntimeCompactionInput = {
   maxOutput?: number;
   credentials: Credentials;
   refreshCredentials?(): Promise<Credentials | undefined>;
+  loopbackBridge?: { baseUrl: string; token: string };
   instructions?: string;
   signal: AbortSignal;
 };

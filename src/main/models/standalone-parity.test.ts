@@ -461,6 +461,15 @@ test('OAuth flows cover SuperGrok browser OIDC, OpenRouter PKCE, device code can
       }
       return new Response(JSON.stringify({ access_token: 'ghu_copilot_token', login: 'octocat' }), { status: 200 });
     }
+    if (url.includes('/copilot_internal/v2/token')) {
+      return new Response(
+        JSON.stringify({
+          token: 'tid=copilot-session-1;proxy-ep=proxy.individual.githubcopilot.com',
+          expires_at: Math.floor(nowMs / 1000) + 1800,
+        }),
+        { status: 200 },
+      );
+    }
     return new Response('{}', { status: 404 });
   };
 
@@ -537,6 +546,15 @@ test('Multi-account pool placement, merge/split, and acceptTasks pause behave as
             verification_uri: 'https://github.com/login/device',
             expires_in: 300,
             interval: 1,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/copilot_internal/v2/token')) {
+        return new Response(
+          JSON.stringify({
+            token: 'tid=copilot-session-pool;proxy-ep=proxy.individual.githubcopilot.com',
+            expires_at: Math.floor(Date.now() / 1000) + 1800,
           }),
           { status: 200 },
         );

@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { modelProtocol } from '../../shared/provider-presets';
+import { modelProtocol, providerPreset, type ModelProtocol } from '../../shared/provider-presets';
 import { HostError, type Data, type NativeCompactionResult, type RunUsage } from '../../shared/host';
 import { redactText } from '../diagnostics/redact';
 import { normalizeGenericUsage } from '../../shared/usage-normalize';
-import { assertEndpointStatus, endpoint, readLimited } from './network';
+import { assertEndpointStatus, endpoint, isCopilotEndpoint, readLimited } from './network';
+import { resolveProviderCompat } from './model-compat';
 import { probeOllamaCapabilities, resolveOllamaRoot } from './ollama-capabilities';
 import { createPiCompactProxy } from './pi-compact-proxy';
 import {
@@ -18,7 +19,7 @@ import {
   type ChildProcesses,
 } from './process';
 import { buildModelProxyEnv } from './proxy-env';
-import { piProxy, resolvePiToolBindings, type PiProxyErrorDetail } from './pi-proxy';
+import { mergeRunUsage, piProxy, resolvePiToolBindings, type PiProxyErrorDetail } from './pi-proxy';
 import type { ResolveRuntime } from './runtimes/manager';
 import { piRpcArguments } from './runtimes/probe';
 import { loadModelShim } from './shims/loader';
@@ -94,9 +95,63 @@ export function mergePiErrorDetails(
     ...(proxyDetail?.reason ? { reason: proxyDetail.reason } : {}),
     ...(proxyDetail?.protocolCode !== undefined ? { protocolCode: proxyDetail.protocolCode } : {}),
     ...(proxyDetail?.errorName ? { errorName: proxyDetail.errorName } : {}),
+    ...(proxyDetail?.retryAfterMs !== undefined ? { retryAfterMs: proxyDetail.retryAfterMs } : {}),
     ...(protocolMessage ? { protocolMessage } : {}),
   };
   return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function parseCatalogEntries(raw: unknown): {
+  items: unknown[];
+  nextCursor?: { param: 'after_id' | 'page_token' | 'pageToken'; value: string };
+} {
+  if (Array.isArray(raw)) return { items: raw };
+  const obj = record(raw);
+  const items = Array.isArray(obj.data) ? obj.data : Array.isArray(obj.models) ? obj.models : undefined;
+  if (!items) throw new HostError('MODEL_PROTOCOL_ERROR');
+  if (obj.has_more === true) {
+    const lastId = str(obj.last_id);
+    if (lastId) return { items, nextCursor: { param: 'after_id', value: lastId } };
+  }
+  const snakePageToken = str(obj.next_page_token);
+  if (snakePageToken) return { items, nextCursor: { param: 'page_token', value: snakePageToken } };
+  const camelPageToken = str(obj.nextPageToken);
+  if (camelPageToken) return { items, nextCursor: { param: 'pageToken', value: camelPageToken } };
+  return { items };
+}
+
+const DIRECT_SDK_PROTOCOLS: ReadonlySet<ModelProtocol> = new Set(['bedrock-converse-stream', 'google-vertex']);
+
+function extractBedrockRegionFromBaseUrl(baseUrl?: string): string | undefined {
+  if (!baseUrl) return undefined;
+  try {
+    const match = /^bedrock-runtime\.([a-z0-9-]+)\.amazonaws\.com$/iu.exec(new URL(baseUrl).hostname);
+    return match?.[1];
+  } catch {
+    return undefined;
+  }
+}
+
+function extractVertexLocationFromBaseUrl(baseUrl?: string): string | undefined {
+  if (!baseUrl) return undefined;
+  try {
+    const match = /^([a-z0-9-]+)-aiplatform\.googleapis\.com$/iu.exec(new URL(baseUrl).hostname);
+    return match?.[1];
+  } catch {
+    return undefined;
+  }
+}
+
+function buildDirectSdkPrompt(messages: readonly { role: string; content: string }[]): string {
+  const sections: string[] = [];
+  for (const msg of messages) {
+    const body = msg.content.trim();
+    if (!body) continue;
+    if (msg.role === 'system') sections.push(`[System]\n${body}`);
+    else if (msg.role === 'assistant') sections.push(`[Assistant]\n${body}`);
+    else sections.push(`[User]\n${body}`);
+  }
+  return sections.join('\n\n') || '[tidehand-turn]';
 }
 
 export function createPi(
@@ -109,27 +164,62 @@ export function createPi(
     async catalog(connection, credentials) {
       if (!connection.baseUrl) throw new HostError('INVALID_MODEL_DESTINATION');
       const protocol = modelProtocol(connection.protocol);
-      const path =
+      if (DIRECT_SDK_PROTOCOLS.has(protocol)) {
+        const preset = connection.presetId ? providerPreset(connection.presetId) : undefined;
+        return (preset?.models ?? []).map((item) => ({
+          modelId: item.modelId,
+          name: item.name,
+          ...(item.contextWindow ? { contextWindow: item.contextWindow } : {}),
+          ...(item.maxOutput ? { maxOutput: item.maxOutput } : {}),
+          ...(item.efforts ? { efforts: item.efforts } : {}),
+          ...(item.images !== undefined ? { images: item.images } : {}),
+          protocol,
+        }));
+      }
+      const isCopilot = isCopilotEndpoint(connection.baseUrl, connection.presetId);
+      const basePath: 'models' | 'models?client_version=0.147.0' | 'v1/models' =
         connection.presetId === 'sub2api'
           ? 'models?client_version=0.147.0'
-          : protocol === 'anthropic-messages' && !connection.baseUrl.endsWith('/v1')
-            ? 'v1/models'
-            : 'models';
-      const response = await endpoint(connection.baseUrl, path, credentials, { protocol });
-      assertEndpointStatus(response);
-      const items = record(JSON.parse(await readLimited(response.body, 2 * 1024 * 1024))).data;
-      if (!Array.isArray(items)) throw new HostError('MODEL_PROTOCOL_ERROR');
-      const listed: ListedModel[] = items.flatMap((item) => {
-        const modelId = str(record(item).id);
-        return modelId
-          ? [
-              {
-                modelId,
-                name: str(record(item).display_name) ?? str(record(item).name) ?? modelId,
-              } satisfies ListedModel,
-            ]
-          : [];
-      });
+          : isCopilot
+            ? 'models'
+            : protocol === 'anthropic-messages' && !connection.baseUrl.endsWith('/v1')
+              ? 'v1/models'
+              : 'models';
+      const seenIds = new Set<string>();
+      const listed: ListedModel[] = [];
+      let nextPath: 'models' | `models?${string}` | 'v1/models' | `v1/models?${string}` = basePath;
+      const seenCursors = new Set<string>();
+
+      for (let page = 0; page < 10; page += 1) {
+        const response = await endpoint(connection.baseUrl, nextPath, credentials, {
+          protocol,
+          authMode: connection.authMode,
+          presetId: connection.presetId,
+          sessionId: `tidehand-catalog-${connection.id}`,
+          forCatalog: true,
+        });
+        assertEndpointStatus(response);
+        const parsed = parseCatalogEntries(JSON.parse(await readLimited(response.body, 2 * 1024 * 1024)));
+        for (const item of parsed.items) {
+          const itemObj = record(item);
+          const rawId = str(itemObj.id) ?? str(itemObj.name);
+          const modelId = rawId?.startsWith('models/') ? rawId.slice('models/'.length) : rawId;
+          if (!modelId || seenIds.has(modelId)) continue;
+          seenIds.add(modelId);
+          listed.push({
+            modelId,
+            name: str(itemObj.display_name) ?? str(itemObj.displayName) ?? str(itemObj.name) ?? modelId,
+          } satisfies ListedModel);
+        }
+        if (!parsed.nextCursor) break;
+        const cursorKey = `${parsed.nextCursor.param}=${parsed.nextCursor.value}`;
+        if (seenCursors.has(cursorKey)) break;
+        seenCursors.add(cursorKey);
+        const sep = basePath.includes('?') ? '&' : '?';
+        nextPath = `${basePath}${sep}${parsed.nextCursor.param}=${encodeURIComponent(parsed.nextCursor.value)}` as
+          | `models?${string}`
+          | `v1/models?${string}`;
+      }
       const ollamaRoot = resolveOllamaRoot(connection.baseUrl, connection.presetId);
       if (ollamaRoot && listed.length > 0) {
         const capsMap = await probeOllamaCapabilities(
@@ -165,8 +255,11 @@ export function createPi(
           const config = join(dir, 'pi');
           const extension = join(dir, 'tidehand.ts');
           await mkdir(config, { mode: 0o700 });
-          const modelWindow = input.contextWindow ?? 32_768;
+          const modelWindow = input.contextWindow ?? 128_000;
+          const directSdkMode = DIRECT_SDK_PROTOCOLS.has(protocol);
+          const effectiveBaseUrl = input.endpoint ?? input.connection.baseUrl;
           const enableAutoCompaction =
+            !directSdkMode &&
             input.sessionMode !== 'new_ephemeral' &&
             !input.probe &&
             typeof input.autoCompactTargetTokens === 'number' &&
@@ -177,23 +270,46 @@ export function createPi(
             ? Math.min(modelWindow - 1, Math.max(1024, Math.floor(input.autoCompactTargetTokens!)))
             : undefined;
           const reserveTokens = targetTrigger !== undefined ? Math.max(1, modelWindow - targetTrigger) : undefined;
+          const compat = resolveProviderCompat({
+            presetId: input.connection.presetId,
+            baseUrl: effectiveBaseUrl,
+            modelId: input.modelId,
+            protocol,
+          });
           await writeFile(
             join(config, 'models.json'),
             JSON.stringify({
               providers: {
                 tidehand: {
-                  baseUrl: proxy.baseUrl,
+                  baseUrl: directSdkMode && effectiveBaseUrl ? effectiveBaseUrl : proxy.baseUrl,
                   api: protocol === 'openai-chat' ? 'openai-completions' : protocol,
-                  apiKey: 'tidehand-local-gateway',
+                  apiKey: directSdkMode ? 'tidehand-cloud-sdk' : 'tidehand-local-gateway',
                   models: [
                     {
                       id: input.modelId,
                       name: input.modelId,
                       type: 'chat',
-                      input: ['text'],
+                      input: ['text', 'image'],
                       reasoning: !!input.effort,
                       contextWindow: modelWindow,
-                      maxTokens: input.maxOutput ?? 4096,
+                      maxTokens: input.maxOutput ?? 16_384,
+                      compat: {
+                        maxTokensField: compat.maxTokensField,
+                        supportsReasoningEffort: compat.supportsReasoningEffort,
+                        requiresReasoningContentOnAssistantMessages: compat.requiresReasoningContentOnAssistantMessages,
+                        ...(compat.forceAdaptiveThinking ? { forceAdaptiveThinking: true } : {}),
+                      },
+                      ...(input.effort
+                        ? {
+                            thinkingLevelMap: {
+                              low: 'low',
+                              medium: 'medium',
+                              high: 'high',
+                              xhigh: 'xhigh',
+                              max: 'max',
+                            },
+                          }
+                        : {}),
                       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
                     },
                   ],
@@ -217,8 +333,17 @@ export function createPi(
           const args = [...piRpcArguments];
           let handle: string | undefined;
           let workDir = join(dir, 'work');
-          if (input.sessionMode === 'new_ephemeral') {
+          if (input.sessionMode === 'new_ephemeral' || !enableAutoCompaction) {
             args.push('--no-session');
+            if (input.sessionMode !== 'new_ephemeral') {
+              handle = input.sessionMode === 'resume_owned' ? input.handle : randomUUID();
+              if (!handle || !/^[0-9a-f-]{36}$/u.test(handle) || !/^[0-9a-f-]{36}$/u.test(input.connection.id)) {
+                throw new HostError('MODEL_SESSION_ISOLATION_UNVERIFIED');
+              }
+              const ownedDir = join(root, input.connection.id, String(input.connection.identityEpoch), handle);
+              workDir = join(ownedDir, 'work');
+              await mkdir(workDir, { recursive: true, mode: 0o700 });
+            }
           } else {
             handle = input.sessionMode === 'resume_owned' ? input.handle : randomUUID();
             if (!handle || !/^[0-9a-f-]{36}$/u.test(handle) || !/^[0-9a-f-]{36}$/u.test(input.connection.id)) {
@@ -237,8 +362,26 @@ export function createPi(
           }
 
           const proxyEnv = await buildModelProxyEnv({
-            targetUrl: input.connection.baseUrl ?? 'https://api.openai.com/v1',
+            targetUrl: effectiveBaseUrl ?? 'https://api.openai.com/v1',
           });
+          const cloudSdkEnv: Record<string, string> = {};
+          if (protocol === 'bedrock-converse-stream') {
+            const derivedRegion = extractBedrockRegionFromBaseUrl(effectiveBaseUrl);
+            if (derivedRegion && !input.credentials.envVars?.AWS_REGION) {
+              cloudSdkEnv.AWS_REGION = derivedRegion;
+            }
+            if (input.credentials.apiKey && !input.credentials.envVars?.AWS_BEARER_TOKEN_BEDROCK) {
+              cloudSdkEnv.AWS_BEARER_TOKEN_BEDROCK = input.credentials.apiKey;
+            }
+          } else if (protocol === 'google-vertex') {
+            const derivedLocation = extractVertexLocationFromBaseUrl(effectiveBaseUrl);
+            if (derivedLocation && !input.credentials.envVars?.GOOGLE_CLOUD_LOCATION) {
+              cloudSdkEnv.GOOGLE_CLOUD_LOCATION = derivedLocation;
+            }
+            if (input.credentials.apiKey && !input.credentials.envVars?.GOOGLE_CLOUD_API_KEY) {
+              cloudSdkEnv.GOOGLE_CLOUD_API_KEY = input.credentials.apiKey;
+            }
+          }
           const client = new ProtocolClient(
             processes.start(
               executable,
@@ -246,6 +389,7 @@ export function createPi(
               workDir,
               processEnv(dir, executable, {
                 ...proxyEnv,
+                ...cloudSdkEnv,
                 ...(input.credentials.envVars ?? {}),
                 PI_CODING_AGENT_DIR: config,
               }),
@@ -274,6 +418,7 @@ export function createPi(
           let assistantErrorMessage: string | undefined;
           let fallbackUsage: RunUsage | undefined;
           const nativeCompactions: NativeMidTurnCompaction[] = [];
+          let directAccepted = false;
           client.notify = (event) => {
             complete.touch();
             if (event.type === 'compaction_start') {
@@ -309,6 +454,15 @@ export function createPi(
               proxy.setMidTurnCompacting(false);
               return;
             }
+            if (
+              directSdkMode &&
+              !directAccepted &&
+              (event.type === 'message_update' ||
+                (event.type === 'message_end' && record(event.message).stopReason !== 'error'))
+            ) {
+              directAccepted = true;
+              input.accepted();
+            }
             const update = record(event.assistantMessageEvent);
             if (event.type === 'message_update' && update.type === 'text_delta' && typeof update.delta === 'string') {
               text += update.delta;
@@ -332,7 +486,7 @@ export function createPi(
               }
               if (message.usage) {
                 const parsed = normalizeGenericUsage(message.usage);
-                if (parsed) fallbackUsage = parsed;
+                if (parsed) fallbackUsage = mergeRunUsage(fallbackUsage, parsed);
               }
             }
             if (event.type === 'agent_settled') {
@@ -382,7 +536,15 @@ export function createPi(
                 return false;
               }
             });
-            await client.call('prompt', { message: JSON.stringify(input.messages) }).then((result) => {
+            // TideHand's piProxy replaces Pi's placeholder prompt with input.messages for proxied
+            // protocols; direct cloud SDK protocols (Bedrock / Vertex) receive the formatted prompt
+            // directly while still bridging all host tools through piProxy's /tool endpoint.
+            if (directSdkMode) {
+              proxy.markStarted();
+              input.sent();
+            }
+            const promptMessage = directSdkMode ? buildDirectSdkPrompt(input.messages) : '[tidehand-turn]';
+            await client.call('prompt', { message: promptMessage }).then((result) => {
               if (result.disposition === 'handled' && !proxy.started()) {
                 complete.reject(new RunError('MODEL_PROMPT_NOT_STARTED', 'unexecuted', true));
               }

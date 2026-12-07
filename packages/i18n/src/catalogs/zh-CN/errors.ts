@@ -78,6 +78,8 @@ export const zhCNErrors = defineTranslation(enErrors, {
   'errors.host.MODEL_RATE_LIMITED': '该来源已触发限流，请稍后重试或切换其他来源。',
   'errors.host.MODEL_OPENCODE_FREE_LIMIT':
     'OpenCode Zen 免费额度已达上限。请等待重置、在「模型与供应商」中填入 OpenCode API Key 升级，或切换其他供应商。',
+  'errors.host.MODEL_OPENCODE_FREE_LIMIT_RETRY':
+    'OpenCode Zen 免费额度已达上限（预计约 {retryAfter} 后重置）。请等待重置、在「模型与供应商」中填入 OpenCode API Key 升级，或切换其他供应商。',
   'errors.host.MODEL_OPENCODE_REGION_UNAVAILABLE': '当前 OpenCode 免费模型在所在地区不可用，请切换其他模型或供应商。',
   'errors.host.MODEL_ROUTE_WINDOW_CYCLE': '时段规则形成了循环，或超过八层。',
   'errors.host.MODEL_ROUTE_WINDOW_INVALID': '请检查开始时间、结束时间和目标路由。',

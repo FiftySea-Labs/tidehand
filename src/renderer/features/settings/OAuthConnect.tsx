@@ -32,6 +32,16 @@ export function OAuthConnect(props: {
   const [callbackUrl, setCallbackUrl] = createSignal('');
   let pollTimer: ReturnType<typeof setTimeout> | undefined;
   let active = true;
+  let autoOpenedSessionId: string | undefined;
+
+  function maybeAutoOpenAuthUrl(next: OAuthSessionStatus) {
+    const targetUrl = next.verificationUrl ?? next.authUrl;
+    if (!targetUrl || autoOpenedSessionId === next.sessionId) return;
+    if (next.phase === 'device-code' || (next.phase === 'pending' && next.flow !== 'device-code')) {
+      autoOpenedSessionId = next.sessionId;
+      void invoke('links.open', { url: targetUrl }).catch(() => {});
+    }
+  }
 
   function stopPolling() {
     clearTimeout(pollTimer);
@@ -44,6 +54,7 @@ export function OAuthConnect(props: {
       .then((next) => {
         if (!active) return;
         setSession(next);
+        maybeAutoOpenAuthUrl(next);
         if (next.phase === 'pending' || next.phase === 'device-code') {
           poll(sessionId);
         } else if (next.phase === 'authorized' && !next.hasExistingPoolPeers && !props.connectionId) {
@@ -121,9 +132,7 @@ export function OAuthConnect(props: {
       });
       if (!active) return;
       setSession(started);
-      if (started.authUrl && started.flow !== 'device-code') {
-        void invoke('links.open', { url: started.authUrl }).catch(() => {});
-      }
+      maybeAutoOpenAuthUrl(started);
       if (started.phase === 'pending' || started.phase === 'device-code') {
         poll(started.sessionId);
       }

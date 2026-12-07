@@ -1,20 +1,246 @@
-// Isolated worker script hosting Claude Agent SDK with strict permission isolation:
+// Isolated worker script hosting Claude execution with strict permission isolation:
 // native built-in tools are disabled unless explicitly enabled by TideHand's execution
-// profile, project/user settings are ignored (`settingSources: []`), and controlled
-// MCP calls route exclusively through TideHand's per-run bridge.
+// profile, project/user settings are ignored (`settingSources: []` / `--setting-sources ""`),
+// and controlled MCP calls route exclusively through TideHand's per-run bridge.
+//
+// Supports two launch modes:
+//   1. Native CLI mode: `node adapter.mjs --cli <claude-binary>` (zero bundled SDK required)
+//   2. SDK module mode: `node adapter.mjs <sdk-entry.mjs> [claude-binary]`
 
+import { spawn } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 
 const emit = (value) => process.stdout.write(`${JSON.stringify(value)}\n`);
+const cliMode = process.argv[2] === '--cli';
+const claudeBinaryPath = cliMode ? process.argv[3] : process.argv[3];
+const sdk = cliMode ? null : await import(pathToFileURL(process.argv[2]).href);
+
 let query;
+let activeChild;
 let running = false;
 let pushSteer;
 let closePrompt;
 const pendingCanUse = new Map();
 let canUseCounter = 0;
 
-const sdk = await import(pathToFileURL(process.argv[2]).href);
+const requestHostCheck = (eventType, toolName, toolInput) => {
+  const requestId = `cu_${++canUseCounter}`;
+  return new Promise((resolve) => {
+    pendingCanUse.set(requestId, resolve);
+    emit({
+      type: eventType,
+      requestId,
+      toolName,
+      input: toolInput && typeof toolInput === 'object' ? toolInput : {},
+    });
+  });
+};
+
+async function runCliSession(frame, opts) {
+  const isCompact = opts.compact === true;
+  const allowWebSearch = !isCompact && frame.allowWebSearch === true;
+  const nativeToolsEnabled = !isCompact && frame.nativeToolsEnabled === true;
+  const allowedTools = new Set(isCompact ? [] : Array.isArray(frame.allowedTools) ? frame.allowedTools : []);
+  if (allowWebSearch) allowedTools.add('WebSearch');
+  const disallowedTools = isCompact
+    ? []
+    : Array.isArray(frame.disallowedTools)
+      ? frame.disallowedTools.filter((name) => typeof name === 'string' && name.trim().length > 0)
+      : [];
+  const deniedMcpServers = isCompact
+    ? []
+    : Array.isArray(frame.deniedMcpServers)
+      ? frame.deniedMcpServers.filter((name) => typeof name === 'string' && name.trim().length > 0)
+      : [];
+
+  let tempDir;
+  const args = [
+    '--print',
+    '--input-format',
+    'stream-json',
+    '--output-format',
+    'stream-json',
+    '--verbose',
+    '--setting-sources',
+    '',
+    '--strict-mcp-config',
+    '--permission-prompt-tool',
+    'stdio',
+    '--permission-mode',
+    nativeToolsEnabled ? 'default' : 'dontAsk',
+  ];
+  if (!isCompact) args.push('--include-partial-messages');
+  if (typeof frame.model === 'string' && frame.model.trim()) args.push('--model', frame.model.trim());
+  if (!isCompact && typeof frame.effort === 'string' && frame.effort.trim()) args.push('--effort', frame.effort.trim());
+  if (typeof frame.resume === 'string' && frame.resume.trim()) args.push('--resume', frame.resume.trim());
+  if (!isCompact && frame.persist !== true) args.push('--no-session-persistence');
+  if (!isCompact && typeof frame.systemPrompt === 'string' && frame.systemPrompt.length > 0) {
+    args.push('--append-system-prompt', frame.systemPrompt);
+  }
+  if (!nativeToolsEnabled) {
+    args.push('--tools', allowWebSearch ? 'WebSearch' : '');
+  }
+  if (nativeToolsEnabled && disallowedTools.length > 0) {
+    args.push('--disallowedTools', disallowedTools.join(','));
+  }
+  if (deniedMcpServers.length > 0) {
+    args.push(
+      '--settings',
+      JSON.stringify({ deniedMcpServers: deniedMcpServers.map((serverName) => ({ serverName })) }),
+    );
+  }
+  if (!isCompact && typeof frame.mcpScript === 'string' && frame.mcpScript.trim()) {
+    tempDir = mkdtempSync(join(tmpdir(), 'tidehand-claude-mcp-'));
+    const mcpPath = join(tempDir, 'mcp.json');
+    writeFileSync(
+      mcpPath,
+      JSON.stringify({ mcpServers: { tidehand: { command: process.execPath, args: [frame.mcpScript] } } }),
+      { mode: 0o600 },
+    );
+    args.push('--mcp-config', mcpPath);
+  }
+
+  const cwd = typeof frame.cwd === 'string' && frame.cwd ? frame.cwd : process.cwd();
+  const child = spawn(claudeBinaryPath, args, {
+    cwd,
+    env: process.env,
+    stdio: ['pipe', 'pipe', 'pipe'],
+    windowsHide: true,
+  });
+  activeChild = child;
+
+  const writeLine = (payload) => {
+    if (!child.stdin || child.stdin.destroyed || child.stdin.writableEnded) return;
+    child.stdin.write(`${JSON.stringify(payload)}\n`);
+  };
+
+  let closed = false;
+  closePrompt = () => {
+    if (closed) return;
+    closed = true;
+    try {
+      child.stdin?.end();
+    } catch {
+      // ignore
+    }
+  };
+  pushSteer = (text) => {
+    if (closed) return;
+    writeLine({ type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null });
+  };
+
+  let compactBoundarySeen = false;
+  let resultEmitted = false;
+  let stderrTail = '';
+  child.stderr?.on('data', (chunk) => {
+    stderrTail = (stderrTail + chunk.toString('utf8')).slice(-2048);
+  });
+
+  const outLines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+  const handleCanUse = async (reqId, req) => {
+    const toolName = typeof req?.tool_name === 'string' ? req.tool_name : '';
+    const toolInput = req?.input && typeof req.input === 'object' ? req.input : {};
+    let decision;
+    if (toolName && allowedTools.has(toolName)) {
+      decision = { behavior: 'allow', updatedInput: toolInput };
+    } else if (nativeToolsEnabled && toolName) {
+      const pre = await requestHostCheck('pre_tool_use', toolName, toolInput);
+      if (pre.behavior === 'deny') {
+        decision = { behavior: 'deny', message: pre.message || 'Blocked by TideHand policy' };
+      } else if (pre.behavior === 'allow') {
+        decision = { behavior: 'allow', updatedInput: toolInput };
+      } else {
+        const res = await requestHostCheck('can_use_tool', toolName, toolInput);
+        decision =
+          res.behavior === 'allow'
+            ? { behavior: 'allow', updatedInput: toolInput }
+            : { behavior: 'deny', message: res.message || 'Denied by TideHand policy' };
+      }
+    } else {
+      decision = { behavior: 'deny', message: 'Tool unavailable outside TideHand controlled bridge' };
+    }
+    writeLine({
+      type: 'control_response',
+      response: {
+        subtype: 'success',
+        request_id: reqId,
+        response: decision,
+      },
+    });
+  };
+
+  outLines.on('line', (raw) => {
+    let message;
+    try {
+      message = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    if (!message || typeof message !== 'object') return;
+    if (message.type === 'control_request' && message.request?.subtype === 'can_use_tool' && message.request_id) {
+      void handleCanUse(message.request_id, message.request);
+      return;
+    }
+    if (message.type === 'system' && message.subtype === 'init' && typeof message.session_id === 'string') {
+      emit({ type: 'session', id: message.session_id });
+    } else if (message.type === 'system' && message.subtype === 'compact_boundary') {
+      compactBoundarySeen = true;
+    } else if (message.type === 'stream_event' && message.event?.delta?.type === 'text_delta') {
+      emit({ type: 'delta', text: message.event.delta.text });
+    } else if (message.type === 'stream_event' && message.event?.delta?.type === 'thinking_delta') {
+      emit({ type: 'reasoning', text: message.event.delta.thinking });
+    } else if (message.type === 'result') {
+      resultEmitted = true;
+      closePrompt?.();
+      emit({
+        type: 'completed',
+        success: message.subtype === 'success' && !message.is_error,
+        ...(isCompact ? { compactBoundarySeen } : {}),
+        text: typeof message.result === 'string' ? message.result : undefined,
+        error: Array.isArray(message.errors) ? message.errors.filter(Boolean).join('; ') : undefined,
+        usage: message.usage,
+        totalCostUsd: typeof message.total_cost_usd === 'number' ? message.total_cost_usd : undefined,
+      });
+    }
+  });
+
+  writeLine({ type: 'control_request', request_id: 'th-init', request: { subtype: 'initialize' } });
+  const initialPrompt = isCompact
+    ? `/compact${typeof frame.instructions === 'string' && frame.instructions.trim() ? ` ${frame.instructions.trim()}` : ''}`
+    : frame.prompt;
+  writeLine({ type: 'user', message: { role: 'user', content: initialPrompt }, parent_tool_use_id: null });
+  if (isCompact) closePrompt?.();
+
+  await new Promise((resolve) => {
+    child.once('error', (err) => {
+      if (!resultEmitted) emit({ type: 'failed', error: err instanceof Error ? err.message : 'Claude CLI failed' });
+      resolve();
+    });
+    child.once('close', (code) => {
+      if (!resultEmitted && code !== 0) {
+        emit({ type: 'failed', error: stderrTail.trim() || `Claude CLI exited with code ${code ?? 'unknown'}` });
+      } else {
+        emit({ type: 'ended' });
+      }
+      resolve();
+    });
+  }).finally(() => {
+    outLines.close();
+    if (activeChild === child) activeChild = undefined;
+    if (tempDir) {
+      try {
+        rmSync(tempDir, { recursive: true, force: true });
+      } catch {
+        // ignore
+      }
+    }
+  });
+}
+
 const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
 
 lines.on('line', async (line) => {
@@ -37,12 +263,26 @@ lines.on('line', async (line) => {
     }
     return;
   }
-  if (frame.type === 'ready') return reply(typeof sdk.query === 'function', {});
+  if (frame.type === 'ready') {
+    return reply(cliMode ? Boolean(claudeBinaryPath) : typeof sdk?.query === 'function', {});
+  }
   if (frame.type === 'stop') {
     closePrompt?.();
     for (const waiter of pendingCanUse.values()) waiter({ behavior: 'deny', message: 'Run stopped' });
     pendingCanUse.clear();
     try {
+      if (activeChild) {
+        try {
+          if (activeChild.stdin && !activeChild.stdin.destroyed && !activeChild.stdin.writableEnded) {
+            activeChild.stdin.write(
+              `${JSON.stringify({ type: 'control_request', request_id: 'th-interrupt', request: { subtype: 'interrupt' } })}\n`,
+            );
+          }
+        } catch {
+          // ignore
+        }
+        activeChild.kill('SIGTERM');
+      }
       if (query) await query.interrupt();
       reply(true, {});
     } catch {
@@ -60,48 +300,53 @@ lines.on('line', async (line) => {
     running = true;
     reply(true, {});
     try {
-      const focus =
-        typeof frame.instructions === 'string' && frame.instructions.trim() ? ` ${frame.instructions.trim()}` : '';
-      const compactPrompt = `/compact${focus}`;
-      async function* singleCompactPrompt() {
-        yield { type: 'user', message: { role: 'user', content: compactPrompt }, parent_tool_use_id: null };
-      }
-      query = sdk.query({
-        prompt: singleCompactPrompt(),
-        options: {
-          cwd: typeof frame.cwd === 'string' && frame.cwd ? frame.cwd : process.cwd(),
-          model: frame.model,
-          env: process.env,
-          includePartialMessages: false,
-          persistSession: true,
-          resume: frame.resume.trim(),
-          settingSources: [],
-          strictMcpConfig: true,
-          tools: [],
-          mcpServers: {},
-          permissionMode: 'dontAsk',
-          canUseTool: async () => ({ behavior: 'deny', message: 'Tools disabled during compaction' }),
-        },
-      });
-      let compactBoundarySeen = false;
-      for await (const message of query) {
-        if (message.type === 'system' && message.subtype === 'init' && typeof message.session_id === 'string') {
-          emit({ type: 'session', id: message.session_id });
-        } else if (message.type === 'system' && message.subtype === 'compact_boundary') {
-          compactBoundarySeen = true;
-        } else if (message.type === 'result') {
-          emit({
-            type: 'completed',
-            success: message.subtype === 'success' && !message.is_error,
-            compactBoundarySeen,
-            text: typeof message.result === 'string' ? message.result : undefined,
-            error: Array.isArray(message.errors) ? message.errors.filter(Boolean).join('; ') : undefined,
-            usage: message.usage,
-            totalCostUsd: typeof message.total_cost_usd === 'number' ? message.total_cost_usd : undefined,
-          });
+      if (cliMode) {
+        await runCliSession(frame, { compact: true });
+      } else {
+        const focus =
+          typeof frame.instructions === 'string' && frame.instructions.trim() ? ` ${frame.instructions.trim()}` : '';
+        const compactPrompt = `/compact${focus}`;
+        async function* singleCompactPrompt() {
+          yield { type: 'user', message: { role: 'user', content: compactPrompt }, parent_tool_use_id: null };
         }
+        query = sdk.query({
+          prompt: singleCompactPrompt(),
+          options: {
+            ...(claudeBinaryPath ? { pathToClaudeCodeExecutable: claudeBinaryPath } : {}),
+            cwd: typeof frame.cwd === 'string' && frame.cwd ? frame.cwd : process.cwd(),
+            model: frame.model,
+            env: process.env,
+            includePartialMessages: false,
+            persistSession: true,
+            resume: frame.resume.trim(),
+            settingSources: [],
+            strictMcpConfig: true,
+            tools: [],
+            mcpServers: {},
+            permissionMode: 'dontAsk',
+            canUseTool: async () => ({ behavior: 'deny', message: 'Tools disabled during compaction' }),
+          },
+        });
+        let compactBoundarySeen = false;
+        for await (const message of query) {
+          if (message.type === 'system' && message.subtype === 'init' && typeof message.session_id === 'string') {
+            emit({ type: 'session', id: message.session_id });
+          } else if (message.type === 'system' && message.subtype === 'compact_boundary') {
+            compactBoundarySeen = true;
+          } else if (message.type === 'result') {
+            emit({
+              type: 'completed',
+              success: message.subtype === 'success' && !message.is_error,
+              compactBoundarySeen,
+              text: typeof message.result === 'string' ? message.result : undefined,
+              error: Array.isArray(message.errors) ? message.errors.filter(Boolean).join('; ') : undefined,
+              usage: message.usage,
+              totalCostUsd: typeof message.total_cost_usd === 'number' ? message.total_cost_usd : undefined,
+            });
+          }
+        }
+        emit({ type: 'ended' });
       }
-      emit({ type: 'ended' });
     } catch (error) {
       emit({ type: 'failed', error: error instanceof Error ? error.message : 'SDK compact failed' });
     } finally {
@@ -115,6 +360,10 @@ lines.on('line', async (line) => {
   reply(true, {});
 
   try {
+    if (cliMode) {
+      await runCliSession(frame, { compact: false });
+      return;
+    }
     const allowWebSearch = frame.allowWebSearch === true;
     const nativeToolsEnabled = frame.nativeToolsEnabled === true;
     const allowedTools = new Set(Array.isArray(frame.allowedTools) ? frame.allowedTools : []);
@@ -162,19 +411,6 @@ lines.on('line', async (line) => {
         yield { type: 'user', message: { role: 'user', content: next }, parent_tool_use_id: null };
       }
     }
-
-    const requestHostCheck = (eventType, toolName, toolInput) => {
-      const requestId = `cu_${++canUseCounter}`;
-      return new Promise((resolve) => {
-        pendingCanUse.set(requestId, resolve);
-        emit({
-          type: eventType,
-          requestId,
-          toolName,
-          input: toolInput && typeof toolInput === 'object' ? toolInput : {},
-        });
-      });
-    };
 
     const hooks = nativeToolsEnabled
       ? {
@@ -228,6 +464,7 @@ lines.on('line', async (line) => {
     query = sdk.query({
       prompt: prompt(),
       options: {
+        ...(claudeBinaryPath ? { pathToClaudeCodeExecutable: claudeBinaryPath } : {}),
         cwd: typeof frame.cwd === 'string' && frame.cwd ? frame.cwd : process.cwd(),
         model: frame.model,
         env: process.env,
@@ -288,5 +525,8 @@ lines.on('line', async (line) => {
     emit({ type: 'ended' });
   } catch (error) {
     emit({ type: 'failed', error: error instanceof Error ? error.message : 'SDK failed' });
+  } finally {
+    running = false;
+    query = undefined;
   }
 });

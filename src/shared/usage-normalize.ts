@@ -272,8 +272,14 @@ export function normalizeGenericUsage(raw: unknown): RunUsage | undefined {
   const totalTokens = nonNegInt(obj.totalTokens) ?? nonNegInt(obj.total_tokens);
   const contextTokens = nonNegInt(obj.contextTokens) ?? rawInput;
 
-  // If inputTokens already came from a normalized RunUsage object, keep it as-is.
-  const alreadyNormalized = 'cacheReadTokens' in obj || 'cacheWriteTokens' in obj || 'incomplete' in obj;
+  // If inputTokens already came from a normalized RunUsage object or pi-ai's
+  // `{ input, output, cacheRead, cacheWrite }` shape (where `input` is already uncached),
+  // keep it as-is instead of subtracting cache tokens a second time.
+  const alreadyNormalized =
+    'cacheReadTokens' in obj ||
+    'cacheWriteTokens' in obj ||
+    'incomplete' in obj ||
+    ('input' in obj && ('cacheRead' in obj || 'cacheWrite' in obj));
   const inputTokens =
     rawInput !== undefined
       ? alreadyNormalized

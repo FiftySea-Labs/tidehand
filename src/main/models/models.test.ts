@@ -710,7 +710,10 @@ test('Built-in provider presets retain discovery defaults, manual models and an 
   assert.equal(new Set(providerPresets.map((item) => item.id)).size, providerPresets.length);
   assert.equal(providerPreset('minimax-cn')?.baseUrl, 'https://api.minimaxi.com/anthropic');
   assert.equal(providerPreset('minimax-cn')?.protocol, 'anthropic-messages');
-  assert.equal(providerPreset('amazon-bedrock')?.available, false);
+  assert.equal(providerPreset('amazon-bedrock')?.available, true);
+  assert.equal(providerPreset('amazon-bedrock')?.protocol, 'bedrock-converse-stream');
+  assert.equal(providerPreset('google-vertex')?.available, true);
+  assert.equal(providerPreset('google-vertex')?.protocol, 'google-vertex');
   const h = harness(async (input) => successful(input));
   const connection = await h.api('saveConnection', {
     kind: 'pi',
@@ -1571,8 +1574,12 @@ test('piProxy suppresses spurious warnings on proxy.close, surfaces DOMException
     .then((r) => r.text())
     .catch(() => {});
   await new Promise((resolve) => setTimeout(resolve, 30));
-  assert.equal(http502Proxy.error(), 'MODEL_ENDPOINT_FAILED');
-  assert.deepEqual(http502Proxy.errorDetail(), { protocolCode: 502, reason: 'HTTP_502' });
+  assert.equal(http502Proxy.error(), 'MODEL_UPSTREAM_TEMPORARY');
+  assert.deepEqual(http502Proxy.errorDetail(), {
+    protocolCode: 502,
+    reason: 'HTTP_502',
+    protocolMessage: 'bad gateway',
+  });
   const httpLog = testLogger
     .queryRunLogs('run-pi-http-502-1')
     .records.find((entry) => entry.scope === 'models:pi-proxy');

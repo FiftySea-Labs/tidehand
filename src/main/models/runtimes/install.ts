@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readdir, rename, rm, statfs } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, rename, rm, statfs } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -8,7 +8,7 @@ import { promisify } from 'node:util';
 import { HostError } from '../../../shared/host';
 import type { RuntimeStatus } from '../../../shared/model-runtimes';
 import type { RuntimeAsset } from './assets';
-import { unpackRuntime } from './archive';
+import { resolveArchiveFormat, unpackRuntime } from './archive';
 import { downloadRuntime, type RuntimeFetch } from './download';
 import { fileDigest } from './probe';
 
@@ -120,7 +120,9 @@ export async function installRuntime(
   }
   const staging = await mkdtemp(join(root, '.staging-'));
   try {
-    const archive = join(staging, 'runtime.tar.gz');
+    const archiveFormat = resolveArchiveFormat(asset);
+    const archiveExt = archiveFormat === 'zip' ? 'zip' : archiveFormat === 'raw' ? 'bin' : 'tar.gz';
+    const archive = join(staging, `runtime.${archiveExt}`);
     const unpacked = join(staging, 'runtime');
     await mkdir(unpacked, { mode: 0o700 });
     await downloadRuntime(asset, archive, fetchAsset, signal, (received, total) =>
@@ -129,6 +131,9 @@ export async function installRuntime(
     progress({ phase: 'verifying' });
     await unpackRuntime(archive, unpacked, asset, signal);
     const stagedEntry = join(unpacked, asset.entry);
+    if (process.platform !== 'win32') {
+      await chmod(stagedEntry, 0o755);
+    }
     const effectiveAsset = await ensureAdHocSignatureIfNeeded(stagedEntry, asset, signal);
     await verify(stagedEntry, effectiveAsset);
     signal.throwIfAborted();

@@ -36,7 +36,7 @@ export const providerOAuthDescriptors: Readonly<Record<string, ProviderOAuthDesc
     callbackPort: 56121,
     modelsDiscoveryUrl: 'https://api.x.ai/v1/models',
     subscriptionBaseUrl: 'https://api.x.ai/v1',
-    subscriptionProtocol: 'openai-chat',
+    subscriptionProtocol: 'openai-responses',
     allowedAuthHosts: ['auth.x.ai', 'accounts.x.ai'],
     labelKey: 'presets.oauth.xai',
   },
@@ -78,7 +78,7 @@ export const providerOAuthDescriptors: Readonly<Record<string, ProviderOAuthDesc
     modelsDiscoveryUrl: 'https://api.minimax.io/anthropic/v1/models',
     subscriptionBaseUrl: 'https://api.minimax.io/anthropic',
     subscriptionProtocol: 'anthropic-messages',
-    allowedAuthHosts: ['api.minimax.io', 'minimax.io', 'platform.minimax.io'],
+    allowedAuthHosts: ['api.minimax.io', 'minimax.io', 'platform.minimax.io', 'account.minimax.io'],
     labelKey: 'presets.oauth.minimaxGlobal',
   },
   'minimax-cn': {
@@ -92,7 +92,7 @@ export const providerOAuthDescriptors: Readonly<Record<string, ProviderOAuthDesc
     modelsDiscoveryUrl: 'https://api.minimaxi.com/anthropic/v1/models',
     subscriptionBaseUrl: 'https://api.minimaxi.com/anthropic',
     subscriptionProtocol: 'anthropic-messages',
-    allowedAuthHosts: ['api.minimaxi.com', 'minimaxi.com', 'platform.minimaxi.com'],
+    allowedAuthHosts: ['api.minimaxi.com', 'minimaxi.com', 'platform.minimaxi.com', 'account.minimaxi.com'],
     labelKey: 'presets.oauth.minimaxCn',
   },
   'moonshot-kimi-code': {
@@ -128,12 +128,22 @@ export function providerOAuthDescriptor(presetId?: string): ProviderOAuthDescrip
   return presetId ? providerOAuthDescriptors[presetId] : undefined;
 }
 
+export function isMiniMaxOAuthDescriptor(descriptor: ProviderOAuthDescriptor): boolean {
+  if (descriptor.flow !== 'device-code') return false;
+  if (descriptor.presetId === 'minimax-cn' || descriptor.presetId === 'minimax-global') return true;
+  return ['https://api.minimax.io', 'https://api.minimaxi.com'].some(
+    (host) =>
+      descriptor.deviceAuthorizationUrl === `${host}/oauth/code` && descriptor.tokenUrl === `${host}/oauth/token`,
+  );
+}
+
 export const oauthAllowedHosts = new Set<string>([
   'auth.openai.com',
   'chatgpt.com',
   'claude.ai',
   'console.anthropic.com',
   'accounts.google.com',
+  'support.google.com',
   ...Object.values(providerOAuthDescriptors).flatMap((item) => item.allowedAuthHosts),
 ]);
 

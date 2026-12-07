@@ -1,0 +1,416 @@
+import type { ChildProcess } from 'node:child_process';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { HostError, type Data } from '../../shared/host';
+import type { ChildProcesses } from './process';
+import { record, str } from './types';
+
+export type ClaudeControlClient = {
+  notify?: (event: Data) => void;
+  disconnect?: (error: HostError) => void;
+  call(method: string, params?: Data): Promise<Data>;
+  tell(method: string, params?: Data): void;
+  close(): void;
+};
+
+export type NativeClaudeClientOptions = {
+  processes: ChildProcesses;
+  binary: string;
+  defaultCwd: string;
+  workDir: string;
+  env: NodeJS.ProcessEnv;
+};
+
+type NativeMcpHttpSpec = {
+  url: string;
+  headers: Record<string, string>;
+};
+
+/**
+ * Spawns the native Claude Code binary directly over its `stream-json` protocol
+ * from the host process — requiring zero external system `node` runtime.
+ */
+export function createNativeClaudeClient(options: NativeClaudeClientOptions): ClaudeControlClient {
+  let child: ChildProcess | undefined;
+  let closing = false;
+  let closed = false;
+  let sessionId: string | undefined;
+  let streamedText = '';
+  let completedEmitted = false;
+  let compactBoundarySeen = false;
+  let requestCounter = 0;
+  let activePromptMode: 'run' | 'compact' = 'run';
+  const pendingToolInputs = new Map<string, Data>();
+
+  const client: ClaudeControlClient = {
+    notify: () => {},
+    disconnect: () => {},
+    async call(method, params = {}) {
+      if (method === 'ready') return { ok: true };
+      if (method === 'start') {
+        activePromptMode = 'run';
+        await startNativeTurn(params);
+        return { started: true };
+      }
+      if (method === 'compact') {
+        activePromptMode = 'compact';
+        await startNativeCompact(params);
+        return { started: true };
+      }
+      if (method === 'steer') {
+        const prompt = str(params.prompt);
+        if (prompt && child?.stdin && !child.stdin.destroyed) {
+          sendLine({
+            type: 'user',
+            message: { role: 'user', content: prompt },
+            parent_tool_use_id: null,
+            session_id: sessionId ?? '',
+          });
+          return { ok: true };
+        }
+        return { ok: false };
+      }
+      if (method === 'stop') {
+        stopActiveChild();
+        return { ok: true };
+      }
+      return { ok: false };
+    },
+    tell(method, params = {}) {
+      if (method !== 'can_use_tool_result') return;
+      const requestId = str(params.requestId);
+      if (!requestId) return;
+      const originalInput = pendingToolInputs.get(requestId);
+      pendingToolInputs.delete(requestId);
+      const rawBehavior = str(params.behavior);
+      const responsePayload: Data =
+        rawBehavior === 'allow'
+          ? { behavior: 'allow', updatedInput: params.updatedInput ?? originalInput ?? {} }
+          : rawBehavior === 'ask'
+            ? { behavior: 'ask', message: str(params.message) ?? 'User approval required.' }
+            : { behavior: 'deny', message: str(params.message) ?? 'Denied by TideHand.' };
+      sendLine({
+        type: 'control_response',
+        response: {
+          subtype: 'success',
+          request_id: requestId,
+          response: responsePayload,
+        },
+      });
+    },
+    close() {
+      if (closed) return;
+      closed = true;
+      closing = true;
+      pendingToolInputs.clear();
+      stopActiveChild();
+    },
+  };
+
+  function sendLine(payload: Data) {
+    if (!child?.stdin || child.stdin.destroyed || child.stdin.writableEnded) return;
+    try {
+      child.stdin.write(JSON.stringify(payload) + '\n');
+    } catch {
+      // Ignore write-after-close races during shutdown.
+    }
+  }
+
+  function stopActiveChild() {
+    if (!child) return;
+    const active = child;
+    try {
+      if (active.stdin && !active.stdin.destroyed && !active.stdin.writableEnded) {
+        sendLine({
+          type: 'control_request',
+          request_id: `req-${++requestCounter}`,
+          request: { subtype: 'interrupt' },
+        });
+        active.stdin.end();
+      }
+    } catch {
+      // Fall through to process termination.
+    }
+    try {
+      active.kill('SIGTERM');
+    } catch {
+      // Process already exited.
+    }
+  }
+
+  function wireChildProcess(proc: ChildProcess) {
+    child = proc;
+    const stderrChunks: string[] = [];
+    proc.stderr?.on('data', (chunk) => {
+      stderrChunks.push(String(chunk));
+      if (stderrChunks.length > 32) stderrChunks.shift();
+    });
+
+    const rl = createInterface({ input: proc.stdout! });
+    rl.on('line', (line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return;
+      let msg: Data;
+      try {
+        msg = record(JSON.parse(trimmed));
+      } catch {
+        return;
+      }
+      const msgSession = str(msg.session_id);
+      if (msgSession && msgSession !== sessionId) {
+        sessionId = msgSession;
+        client.notify?.({ type: 'session', id: sessionId });
+      }
+      if (msg.type === 'control_request') {
+        const req = record(msg.request);
+        const reqId = str(msg.request_id);
+        if (reqId && (req.subtype === 'can_use_tool' || req.subtype === 'pre_tool_use')) {
+          if (activePromptMode === 'compact') {
+            sendLine({
+              type: 'control_response',
+              response: {
+                subtype: 'success',
+                request_id: reqId,
+                response: { behavior: 'deny', message: 'Tools are disabled during compaction.' },
+              },
+            });
+            return;
+          }
+          const toolInput = record(req.input);
+          pendingToolInputs.set(reqId, toolInput);
+          client.notify?.({
+            type: req.subtype,
+            requestId: reqId,
+            toolName: str(req.tool_name) ?? str(req.toolName) ?? '',
+            input: toolInput,
+          });
+        }
+        return;
+      }
+      if (msg.type === 'system' && msg.subtype === 'compact_boundary') {
+        compactBoundarySeen = true;
+        return;
+      }
+      if (msg.type === 'stream_event') {
+        const event = record(msg.event);
+        const delta = record(event.delta);
+        if (delta.type === 'text_delta' && typeof delta.text === 'string') {
+          streamedText += delta.text;
+          client.notify?.({ type: 'delta', text: delta.text });
+        } else if (delta.type === 'thinking_delta' && typeof delta.thinking === 'string') {
+          client.notify?.({ type: 'reasoning', text: delta.thinking });
+        }
+        return;
+      }
+      if (msg.type === 'assistant') {
+        const content = record(msg.message).content;
+        if (!streamedText && Array.isArray(content)) {
+          for (const block of content) {
+            const b = record(block);
+            if (b.type === 'text' && typeof b.text === 'string' && b.text) {
+              streamedText += b.text;
+              client.notify?.({ type: 'delta', text: b.text });
+            }
+          }
+        }
+        return;
+      }
+      if (msg.type === 'result') {
+        completedEmitted = true;
+        const isSuccess = msg.subtype === 'success' && msg.is_error !== true;
+        const resultText = str(msg.result);
+        if (isSuccess && !streamedText && resultText) {
+          streamedText = resultText;
+          client.notify?.({ type: 'delta', text: resultText });
+        }
+        const errors = Array.isArray(msg.errors) ? msg.errors.map((e) => String(e)).join('; ') : undefined;
+        client.notify?.({
+          type: 'completed',
+          success: isSuccess,
+          text: resultText ?? streamedText,
+          error: isSuccess ? undefined : (errors ?? resultText ?? str(msg.subtype) ?? 'claude_cli_failed'),
+          usage: msg.usage,
+          totalCostUsd: typeof msg.total_cost_usd === 'number' ? msg.total_cost_usd : undefined,
+          ...(activePromptMode === 'compact' ? { compactBoundarySeen } : {}),
+        });
+        try {
+          proc.stdin?.end();
+        } catch {
+          // Ignore close error.
+        }
+      }
+    });
+
+    proc.once('error', (error) => {
+      if (!completedEmitted && !closing) {
+        completedEmitted = true;
+        client.notify?.({ type: 'failed', error: error.message });
+      }
+      client.disconnect?.(new HostError('MODEL_PROTOCOL_ERROR', { message: error.message }));
+    });
+
+    proc.once('close', (code) => {
+      rl.close();
+      if (!completedEmitted && !closing) {
+        completedEmitted = true;
+        const stderrText = stderrChunks.join('').trim();
+        if (code && code !== 0) {
+          client.notify?.({
+            type: 'failed',
+            error: stderrText || `Claude CLI exited with code ${code}`,
+          });
+        } else {
+          client.notify?.({ type: 'ended' });
+        }
+      }
+    });
+  }
+
+  async function startNativeTurn(params: Data) {
+    streamedText = '';
+    completedEmitted = false;
+    compactBoundarySeen = false;
+    sessionId = str(params.resume);
+
+    const args: string[] = [
+      '--print',
+      '--verbose',
+      '--input-format',
+      'stream-json',
+      '--output-format',
+      'stream-json',
+      '--include-partial-messages',
+      '--setting-sources',
+      '',
+      '--strict-mcp-config',
+      '--permission-mode',
+      params.nativeToolsEnabled === true ? 'default' : 'dontAsk',
+      '--permission-prompt-tool',
+      'stdio',
+    ];
+    const deniedMcpServers = Array.isArray(params.deniedMcpServers)
+      ? params.deniedMcpServers.filter((v): v is string => typeof v === 'string' && v.length > 0)
+      : [];
+    if (deniedMcpServers.length > 0) {
+      args.push('--settings', JSON.stringify({ deniedMcpServers }));
+    }
+    const model = str(params.model);
+    if (model) args.push('--model', model);
+    const effort = str(params.effort);
+    if (effort) args.push('--effort', effort);
+    if (sessionId) args.push('--resume', sessionId);
+    if (params.persist === false) args.push('--no-session-persistence');
+    const systemPrompt = str(params.systemPrompt);
+    if (systemPrompt) args.push('--append-system-prompt', systemPrompt);
+
+    const mcpHttp = params.mcpHttp as NativeMcpHttpSpec | undefined;
+    if (mcpHttp?.url) {
+      const mcpConfigPath = join(options.workDir, 'claude-mcp-config.json');
+      await writeFile(
+        mcpConfigPath,
+        JSON.stringify({
+          mcpServers: {
+            tidehand: {
+              type: 'http',
+              url: mcpHttp.url,
+              headers: mcpHttp.headers,
+            },
+          },
+        }),
+        { mode: 0o600 },
+      );
+      args.push('--mcp-config', mcpConfigPath);
+    }
+
+    const allowedTools = Array.isArray(params.allowedTools)
+      ? params.allowedTools.filter((v): v is string => typeof v === 'string' && v.length > 0)
+      : [];
+    const disallowedTools = Array.isArray(params.disallowedTools)
+      ? params.disallowedTools.filter((v): v is string => typeof v === 'string' && v.length > 0)
+      : [];
+    if (params.nativeToolsEnabled !== true) {
+      const restrictedTools = params.allowWebSearch === true ? 'WebSearch' : '';
+      if (allowedTools.length > 0) {
+        args.push('--tools', restrictedTools, '--allowedTools', allowedTools.join(','));
+      } else {
+        args.push('--tools', restrictedTools);
+      }
+    } else {
+      if (allowedTools.length > 0) args.push('--allowedTools', allowedTools.join(','));
+      if (disallowedTools.length > 0) args.push('--disallowedTools', disallowedTools.join(','));
+    }
+
+    const cwd = str(params.cwd) || options.defaultCwd;
+    const proc = options.processes.start(options.binary, args, cwd, options.env);
+    wireChildProcess(proc);
+
+    sendLine({
+      type: 'control_request',
+      request_id: `req-${++requestCounter}`,
+      request: { subtype: 'initialize' },
+    });
+
+    const contentBlocks = Array.isArray(params.contentBlocks) ? params.contentBlocks : undefined;
+    const promptText = str(params.prompt) ?? '';
+    sendLine({
+      type: 'user',
+      message: {
+        role: 'user',
+        content: contentBlocks && contentBlocks.length > 0 ? contentBlocks : promptText,
+      },
+      parent_tool_use_id: null,
+      session_id: sessionId ?? '',
+    });
+  }
+
+  async function startNativeCompact(params: Data) {
+    streamedText = '';
+    completedEmitted = false;
+    compactBoundarySeen = false;
+    sessionId = str(params.resume);
+
+    const args: string[] = [
+      '--print',
+      '--verbose',
+      '--input-format',
+      'stream-json',
+      '--output-format',
+      'stream-json',
+      '--setting-sources',
+      '',
+      '--strict-mcp-config',
+      '--tools',
+      '',
+      '--permission-mode',
+      'dontAsk',
+      '--permission-prompt-tool',
+      'stdio',
+    ];
+    const model = str(params.model);
+    if (model) args.push('--model', model);
+    if (sessionId) args.push('--resume', sessionId);
+
+    const cwd = str(params.cwd) || options.defaultCwd;
+    const proc = options.processes.start(options.binary, args, cwd, options.env);
+    wireChildProcess(proc);
+
+    sendLine({
+      type: 'control_request',
+      request_id: `req-${++requestCounter}`,
+      request: { subtype: 'initialize' },
+    });
+    const instructions = str(params.instructions);
+    sendLine({
+      type: 'user',
+      message: {
+        role: 'user',
+        content: instructions ? `/compact ${instructions}` : '/compact',
+      },
+      parent_tool_use_id: null,
+      session_id: sessionId ?? '',
+    });
+  }
+
+  return client;
+}

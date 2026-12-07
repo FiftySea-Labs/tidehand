@@ -19,6 +19,7 @@ import { StreamingIndicator } from '../../ui/StreamingIndicator';
 import { formatA2uiActionMessage, type A2uiUserAction } from '../../shared/execution/a2ui';
 import { A2uiCard } from '../../shared/execution/A2uiCard';
 import { ChatTurnErrorCard } from '../../shared/execution/ChatTurnErrorCard';
+import { persistFailedTurnDismiss } from './page/dismissFailedBotTurn';
 import { MobileActionsCard } from '../../shared/execution/MobileActionsCard';
 import { ProactiveFeedbackCard } from '../../shared/execution/ProactiveFeedbackCard';
 import { annotatedFileName, burnAnnotationsToPng } from '../../shared/execution/annotation-burn-in';
@@ -610,7 +611,14 @@ export function SecondarySessionPane(props: {
               </Show>
             </Show>
 
-            <Show when={latestRun()?.error && !inProgress() && dismissedFailedRunId() !== latestRun()?.id}>
+            <Show
+              when={
+                latestRun()?.error &&
+                !latestRun()?.errorDismissed &&
+                !inProgress() &&
+                dismissedFailedRunId() !== latestRun()?.id
+              }
+            >
               <Show when={latestRun()}>
                 {(failed) => (
                   <ChatTurnErrorCard
@@ -628,7 +636,10 @@ export function SecondarySessionPane(props: {
                             }
                           }
                     }
-                    onDismiss={() => setDismissedFailedRunId(failed().id)}
+                    onDismiss={() => {
+                      setDismissedFailedRunId(failed().id);
+                      persistFailedTurnDismiss(props.sessionId, failed().id);
+                    }}
                     onSwitched={refreshHostViews}
                   />
                 )}

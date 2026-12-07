@@ -253,7 +253,7 @@ export function ModelRuntimes() {
 
           <div class="runtime-tool-actions">
             <Show when={tool.canManage && isManagedRuntime(tool.id) && tool.source === 'missing'}>
-              <Action disabled={busy()} onClick={() => void updateManaged(tool.id as ManagedRuntime, 'pinned')}>
+              <Action disabled={busy()} onClick={() => void updateManaged(tool.id as ManagedRuntime, 'latest')}>
                 {t('desktop.settingsModels.runtimesInstall')}
               </Action>
             </Show>

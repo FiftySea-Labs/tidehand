@@ -1,6 +1,6 @@
 import { access, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { HostError } from '../../../shared/host';
 import {
   compareSemver,
@@ -46,7 +46,14 @@ const SAFE_DIR_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 
 function inside(parent: string, child: string): boolean {
   const rel = relative(parent, child);
-  return Boolean(rel) && !isAbsolute(rel) && rel !== '..' && !rel.startsWith('../');
+  return (
+    Boolean(rel) &&
+    !isAbsolute(rel) &&
+    rel !== '..' &&
+    !rel.startsWith(`..${sep}`) &&
+    !rel.startsWith('../') &&
+    !rel.startsWith('..\\')
+  );
 }
 
 function isSafeRelativeEntry(entry: string): boolean {

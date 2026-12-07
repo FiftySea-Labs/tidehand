@@ -18,6 +18,8 @@ export type RuntimeAsset = {
   entry: string;
   executables: Readonly<Record<string, string>>;
   team?: string;
+  /** Optional explicit archive format (`tar.gz`, `zip`, or `raw` single binary); defaults from URL extension. */
+  archiveFormat?: 'tar.gz' | 'zip' | 'raw';
   /**
    * When true (only permitted for unsigned/non-team binaries), `installRuntime`
    * verifies the pinned upstream executable SHA-256 first and applies a local
@@ -43,6 +45,16 @@ export const darwinArm64Assets: Readonly<Record<ManagedRuntime, RuntimeAsset>> =
       'codex-path/rg': '80a40205d7e4bf50a9ea1d533972e175f0b9a81d7a411d0401ea6a9271251551',
     },
     team: '2DC432GLL2',
+  },
+  claude: {
+    version: '2.1.263',
+    url: 'https://registry.npmjs.org/@anthropic-ai/claude-agent-sdk-darwin-arm64/-/claude-agent-sdk-darwin-arm64-0.3.263.tgz',
+    downloadBytes: 87_267_293,
+    expandedLimit: 500_000_000,
+    sha256: 'd4abc03ae93e556996dbcefe32b01016dc2f9ae96fec2262f48d30177ce3fce4',
+    roots: ['package'],
+    entry: 'package/claude',
+    executables: { 'package/claude': 'ef5d2909c8af49f31ab6d5487e90316777bc2fac170adfe8160716caa8aaf4f9' },
   },
   pi: {
     version: '1.6.1',
@@ -95,6 +107,16 @@ export const darwinX64Assets: Readonly<Record<ManagedRuntime, RuntimeAsset>> = {
     },
     team: '2DC432GLL2',
   },
+  claude: {
+    version: '2.1.263',
+    url: 'https://registry.npmjs.org/@anthropic-ai/claude-agent-sdk-darwin-x64/-/claude-agent-sdk-darwin-x64-0.3.263.tgz',
+    downloadBytes: 91_268_007,
+    expandedLimit: 520_000_000,
+    sha256: '4dfca0f909e135d737d33c58449830205f6e23a80a1451e393cd8984e714dea7',
+    roots: ['package'],
+    entry: 'package/claude',
+    executables: { 'package/claude': 'a94a8b229fa85c3a316c6b4a35e0aa22bec1aabbd3d1422826ce1d10ddc88751' },
+  },
   pi: {
     version: '1.6.1',
     url: 'https://github.com/earendil-works/pi/releases/download/v1.6.1/pi-darwin-x64.tar.gz',
@@ -134,6 +156,7 @@ export const darwinX64Assets: Readonly<Record<ManagedRuntime, RuntimeAsset>> = {
 // that it remains compatible with the new app's protocol and safety checks.
 export const darwinArm64Fallbacks: Readonly<Record<ManagedRuntime, readonly RuntimeAsset[]>> = {
   codex: [],
+  claude: [],
   pi: [],
   antigravity: [],
   opencode: [],
@@ -141,6 +164,7 @@ export const darwinArm64Fallbacks: Readonly<Record<ManagedRuntime, readonly Runt
 
 export const darwinX64Fallbacks: Readonly<Record<ManagedRuntime, readonly RuntimeAsset[]>> = {
   codex: [],
+  claude: [],
   pi: [],
   antigravity: [],
   opencode: [],
@@ -148,15 +172,82 @@ export const darwinX64Fallbacks: Readonly<Record<ManagedRuntime, readonly Runtim
 
 export type RuntimePlatformKey = 'darwin-arm64' | 'darwin-x64' | 'win32-x64' | 'linux-x64';
 
+export const linuxX64Assets: Readonly<Partial<Record<ManagedRuntime, RuntimeAsset>>> = {
+  codex: {
+    version: '0.174.0',
+    url: 'https://github.com/openai/codex/releases/download/rust-v0.174.0/codex-package-x86_64-unknown-linux-musl.tar.gz',
+    downloadBytes: 187_892_105,
+    expandedLimit: 580_000_000,
+    sha256: 'c354d08714521549f1b7f68de00c1eceab1672ef621f421e803ba056a7a51013',
+    roots: ['bin', 'codex-package.json', 'codex-path', 'codex-resources'],
+    entry: 'bin/codex',
+    executables: {},
+  },
+  claude: {
+    version: '2.1.337',
+    url: 'https://downloads.claude.ai/claude-code-releases/2.1.337/linux-x64/claude',
+    archiveFormat: 'raw',
+    downloadBytes: 428_306_920,
+    expandedLimit: 520_000_000,
+    sha256: 'e102f5752019657477a0f39f9c8eed2bab7bf99e6adbbe4be10f939a8990e282',
+    roots: ['claude'],
+    entry: 'claude',
+    executables: { claude: 'e102f5752019657477a0f39f9c8eed2bab7bf99e6adbbe4be10f939a8990e282' },
+  },
+  pi: {
+    version: '1.8.0',
+    url: 'https://github.com/earendil-works/pi/releases/download/v1.8.0/pi-linux-x64.tar.gz',
+    downloadBytes: 59_026_468,
+    expandedLimit: 180_000_000,
+    sha256: 'acb943e33e71fe6f4db786f869724d3f43fa20dccac5d6b6b7e0d7461831a2f0',
+    roots: ['pi'],
+    entry: 'pi/pi',
+    executables: {},
+  },
+};
+
+export const win32X64Assets: Readonly<Partial<Record<ManagedRuntime, RuntimeAsset>>> = {
+  codex: {
+    version: '0.174.0',
+    url: 'https://github.com/openai/codex/releases/download/rust-v0.174.0/codex-package-x86_64-pc-windows-msvc.tar.gz',
+    downloadBytes: 197_655_995,
+    expandedLimit: 600_000_000,
+    sha256: '046e192bf216ee99937a2fbfec376446a1aa3fc4983099e5f7b2f037c76b7bee',
+    roots: ['bin', 'codex-package.json', 'codex-path', 'codex-resources'],
+    entry: 'bin/codex.exe',
+    executables: {},
+  },
+  claude: {
+    version: '2.1.337',
+    url: 'https://downloads.claude.ai/claude-code-releases/2.1.337/win32-x64/claude.exe',
+    archiveFormat: 'raw',
+    downloadBytes: 381_035_680,
+    expandedLimit: 480_000_000,
+    sha256: '22c67de30d21ccd540329b9c81d045f023338be79ebfbce700be8656bae44a9a',
+    roots: ['claude.exe'],
+    entry: 'claude.exe',
+    executables: { 'claude.exe': '22c67de30d21ccd540329b9c81d045f023338be79ebfbce700be8656bae44a9a' },
+  },
+  pi: {
+    version: '1.8.0',
+    url: 'https://github.com/earendil-works/pi/releases/download/v1.8.0/pi-windows-x64.zip',
+    archiveFormat: 'zip',
+    downloadBytes: 62_045_181,
+    expandedLimit: 200_000_000,
+    sha256: '0281e77aa0f6f0c7d7dbdc06dd1506595641fc33668bade8ab5e319d686ed879',
+    roots: ['pi'],
+    entry: 'pi/pi.exe',
+    executables: {},
+  },
+};
+
 export const runtimeAssetsByPlatform: Readonly<
   Record<RuntimePlatformKey, Readonly<Partial<Record<ManagedRuntime, RuntimeAsset>>>>
 > = {
   'darwin-arm64': darwinArm64Assets,
   'darwin-x64': darwinX64Assets,
-  // Windows / Linux managed manifests populate as signed release artifacts are pinned;
-  // local system binaries remain auto-discovered across all platforms via `probe.ts`.
-  'win32-x64': {},
-  'linux-x64': {},
+  'win32-x64': win32X64Assets,
+  'linux-x64': linuxX64Assets,
 };
 
 const runtimeFallbacksByPlatform: Readonly<

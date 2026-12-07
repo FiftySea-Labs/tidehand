@@ -16,7 +16,6 @@ import {
   type RuntimeSourcePreference,
   type RuntimeStatus,
   type RuntimeUpdatePreferences,
-  type ToolRuntimeGroup,
   type ToolRuntimeId,
   type ToolRuntimeSnapshot,
   type ToolRuntimeSource,
@@ -29,6 +28,7 @@ import { TABLE } from '../routes';
 import { resolveManagedRuntimeAssets, type RuntimeAsset, type RuntimePlatformKey } from './assets';
 import type { RuntimeManager } from './manager';
 import { localCandidates, loginPaths, MIN_SUPPORTED_RUNTIME_VERSIONS, parseRuntimeVersionOutput } from './probe';
+import { TOOL_METADATA } from './tool-metadata';
 
 const execute = promisify(execFile);
 
@@ -40,183 +40,6 @@ const STARTUP_CHECK_DELAY_MS = 30_000;
 const PERIODIC_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const GH_TOKEN_TTL_MS = 5 * 60 * 1000;
 const UPSTREAM_TIMEOUT_MS = 12_000;
-
-type ToolMetadata = {
-  id: ToolRuntimeId;
-  group: ToolRuntimeGroup;
-  displayName: string;
-  canManage: boolean;
-  canSwitchSource: boolean;
-  upgradeCommand?: string;
-  defaultReleaseUrl: string;
-  upstream:
-    | { kind: 'github-latest'; repo: string; assetNames?: Readonly<Partial<Record<RuntimePlatformKey, string>>> }
-    | {
-        kind: 'github-releases-prefix';
-        repo: string;
-        tagPrefix: string;
-        assetNames?: Readonly<Partial<Record<RuntimePlatformKey, string>>>;
-      }
-    | {
-        kind: 'npm';
-        pkg: string;
-        releaseUrl: string;
-        platformPackages?: Readonly<Partial<Record<RuntimePlatformKey, string>>>;
-      }
-    | { kind: 'python-eol' }
-    | { kind: 'node-lts' };
-};
-
-const TOOL_METADATA: Readonly<Record<ToolRuntimeId, ToolMetadata>> = {
-  codex: {
-    id: 'codex',
-    group: 'harness',
-    displayName: 'Codex CLI',
-    canManage: true,
-    canSwitchSource: true,
-    upgradeCommand: 'npm i -g @openai/codex',
-    defaultReleaseUrl: 'https://github.com/openai/codex/releases',
-    upstream: {
-      kind: 'github-latest',
-      repo: 'openai/codex',
-      assetNames: {
-        'darwin-arm64': 'codex-package-aarch64-apple-darwin.tar.gz',
-        'darwin-x64': 'codex-package-x86_64-apple-darwin.tar.gz',
-      },
-    },
-  },
-  claude: {
-    id: 'claude',
-    group: 'harness',
-    displayName: 'Claude Code',
-    canManage: false,
-    canSwitchSource: false,
-    upgradeCommand: 'npm i -g @anthropic-ai/claude-code',
-    defaultReleaseUrl: 'https://www.npmjs.com/package/@anthropic-ai/claude-code',
-    upstream: {
-      kind: 'npm',
-      pkg: '@anthropic-ai/claude-code',
-      releaseUrl: 'https://www.npmjs.com/package/@anthropic-ai/claude-code',
-    },
-  },
-  antigravity: {
-    id: 'antigravity',
-    group: 'harness',
-    displayName: 'Antigravity CLI',
-    canManage: true,
-    canSwitchSource: true,
-    upgradeCommand: 'agy update',
-    defaultReleaseUrl: 'https://github.com/google-antigravity/antigravity-cli/releases',
-    upstream: {
-      kind: 'github-latest',
-      repo: 'google-antigravity/antigravity-cli',
-      assetNames: {
-        'darwin-arm64': 'agy_cli_mac_arm64.tar.gz',
-        'darwin-x64': 'agy_cli_mac_x64.tar.gz',
-      },
-    },
-  },
-  opencode: {
-    id: 'opencode',
-    group: 'harness',
-    displayName: 'OpenCode CLI',
-    canManage: true,
-    canSwitchSource: true,
-    upgradeCommand: 'npm i -g @opencode/cli',
-    defaultReleaseUrl: 'https://www.npmjs.com/package/@opencode/cli',
-    upstream: {
-      kind: 'npm',
-      pkg: '@opencode/cli',
-      releaseUrl: 'https://www.npmjs.com/package/@opencode/cli',
-      platformPackages: {
-        'darwin-arm64': '@opencode/cli-darwin-arm64',
-        'darwin-x64': '@opencode/cli-darwin-x64',
-      },
-    },
-  },
-  pi: {
-    id: 'pi',
-    group: 'harness',
-    displayName: 'Pi Agent',
-    canManage: true,
-    canSwitchSource: true,
-    defaultReleaseUrl: 'https://github.com/earendil-works/pi/releases',
-    upstream: {
-      kind: 'github-latest',
-      repo: 'earendil-works/pi',
-      assetNames: {
-        'darwin-arm64': 'pi-darwin-arm64.tar.gz',
-        'darwin-x64': 'pi-darwin-x64.tar.gz',
-      },
-    },
-  },
-  'deepseek-harness': {
-    id: 'deepseek-harness',
-    group: 'harness',
-    displayName: 'DeepSeek Harness (dsh)',
-    canManage: false,
-    canSwitchSource: false,
-    upgradeCommand: 'npm i -g @deepseek-ai/dsh',
-    defaultReleaseUrl: 'https://www.npmjs.com/package/@deepseek-ai/dsh',
-    upstream: {
-      kind: 'npm',
-      pkg: '@deepseek-ai/dsh',
-      releaseUrl: 'https://www.npmjs.com/package/@deepseek-ai/dsh',
-    },
-  },
-  python: {
-    id: 'python',
-    group: 'toolchain',
-    displayName: 'Python 3',
-    canManage: false,
-    canSwitchSource: false,
-    upgradeCommand: 'brew upgrade python@3',
-    defaultReleaseUrl: 'https://www.python.org/downloads/',
-    upstream: { kind: 'python-eol' },
-  },
-  uv: {
-    id: 'uv',
-    group: 'toolchain',
-    displayName: 'uv',
-    canManage: false,
-    canSwitchSource: false,
-    upgradeCommand: 'uv self update || brew upgrade uv',
-    defaultReleaseUrl: 'https://github.com/astral-sh/uv/releases',
-    upstream: { kind: 'github-latest', repo: 'astral-sh/uv' },
-  },
-  node: {
-    id: 'node',
-    group: 'toolchain',
-    displayName: 'Node.js',
-    canManage: false,
-    canSwitchSource: false,
-    upgradeCommand: 'brew upgrade node',
-    defaultReleaseUrl: 'https://nodejs.org/en/download',
-    upstream: { kind: 'node-lts' },
-  },
-  'cua-driver': {
-    id: 'cua-driver',
-    group: 'toolchain',
-    displayName: 'CUA Driver',
-    canManage: false,
-    canSwitchSource: false,
-    defaultReleaseUrl: 'https://github.com/trycua/cua/releases',
-    upstream: {
-      kind: 'github-releases-prefix',
-      repo: 'trycua/cua',
-      tagPrefix: 'cua-driver-rs-v',
-    },
-  },
-  'sherpa-onnx': {
-    id: 'sherpa-onnx',
-    group: 'toolchain',
-    displayName: 'Sherpa-ONNX',
-    canManage: false,
-    canSwitchSource: false,
-    defaultReleaseUrl: 'https://github.com/k2-fsa/sherpa-onnx/releases',
-    upstream: { kind: 'github-latest', repo: 'k2-fsa/sherpa-onnx' },
-  },
-};
 
 type CachedUpstreamEntry = {
   latestVersion?: string;
@@ -478,13 +301,16 @@ export function createRuntimeUpdateService(options: RuntimeUpdateServiceOptions)
         env.CODEX_HOME = tempDir;
       } else if (id === 'antigravity') {
         env.AGY_CLI_DISABLE_AUTO_UPDATE = 'true';
+      } else if (id === 'claude') {
+        env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = '1';
+        env.DISABLE_AUTOUPDATER = '1';
       } else if (id === 'opencode') {
         env.OPENCODE_DISABLE_AUTOUPDATE = 'true';
         env.OPENCODE_DISABLE_MODELS_FETCH = '1';
       }
       const { stdout, stderr } = await execute(executable, args, {
         env,
-        timeout: id === 'antigravity' || id === 'opencode' ? 12_000 : 5_000,
+        timeout: id === 'antigravity' || id === 'opencode' || id === 'claude' ? 12_000 : 5_000,
         maxBuffer: 64 * 1024,
       });
       const combined = `${stdout ?? ''}\n${stderr ?? ''}`.trim();
@@ -529,16 +355,6 @@ export function createRuntimeUpdateService(options: RuntimeUpdateServiceOptions)
         }
       }
       return {};
-    }
-
-    if (id === 'claude') {
-      const found = await findFirstExecutable(
-        ['claude'],
-        [join(home, '.local', 'bin'), join(home, '.claude', 'local')],
-      );
-      if (!found) return {};
-      const version = await runVersionCommand('claude', found);
-      return { path: found, version, source: 'local' };
     }
 
     if (id === 'deepseek-harness') {
@@ -788,9 +604,14 @@ export function createRuntimeUpdateService(options: RuntimeUpdateServiceOptions)
         await res.body?.cancel().catch(() => {});
         throw new Error(`HTTP_${res.status}`);
       }
-      const data = (await res.json()) as { version?: string };
-      const latestVersion = parseSemverString(data.version);
-      if (!latestVersion) throw new Error('UNPARSEABLE_VERSION');
+      const data = (await res.json()) as Record<string, unknown>;
+      const packageVersion = parseSemverString(typeof data.version === 'string' ? data.version : undefined);
+      const cliVer =
+        upstream.cliVersionField && typeof data[upstream.cliVersionField] === 'string'
+          ? (data[upstream.cliVersionField] as string)
+          : undefined;
+      const latestVersion = parseSemverString(cliVer) ?? packageVersion;
+      if (!latestVersion || !packageVersion) throw new Error('UNPARSEABLE_VERSION');
 
       let dynamicAsset: CachedUpstreamEntry['dynamicAsset'];
       const platformPkg = upstream.platformPackages?.[platformKey];
@@ -798,7 +619,7 @@ export function createRuntimeUpdateService(options: RuntimeUpdateServiceOptions)
         try {
           const encodedPlatform = encodeURIComponent(platformPkg).replace(/^%40/u, '@');
           const pkgRes = await fetchFn(
-            `https://registry.npmjs.org/${encodedPlatform}/${encodeURIComponent(latestVersion)}`,
+            `https://registry.npmjs.org/${encodedPlatform}/${encodeURIComponent(packageVersion)}`,
             {
               headers: { Accept: 'application/json', 'User-Agent': 'TideHand-Desktop' },
               signal,
@@ -1064,8 +885,18 @@ export function createRuntimeUpdateService(options: RuntimeUpdateServiceOptions)
     dynamic: NonNullable<CachedUpstreamEntry['dynamicAsset']>,
   ): RuntimeAsset | undefined {
     if (!dynamic.sha256 && !dynamic.integrity) return undefined;
+    const cleanUrl = dynamic.url.split(/[?#]/u)[0]?.toLowerCase() ?? '';
+    const isNpmTarball = cleanUrl.endsWith('.tgz') || cleanUrl.endsWith('.tar.gz');
+    const overrideRawToNpm = pinned.archiveFormat === 'raw' && isNpmTarball;
     return {
       ...pinned,
+      ...(overrideRawToNpm
+        ? {
+            archiveFormat: 'tar.gz' as const,
+            roots: ['package'],
+            entry: pinned.entry.startsWith('package/') ? pinned.entry : `package/${pinned.entry}`,
+          }
+        : {}),
       version: dynamic.version,
       url: dynamic.url,
       sha256: dynamic.sha256 ?? '',
@@ -1189,7 +1020,7 @@ export function createRuntimeUpdateService(options: RuntimeUpdateServiceOptions)
     skipped: ManagedRuntime[];
     failed: Array<{ id: ManagedRuntime; error: string }>;
   }> {
-    const managedIds: ManagedRuntime[] = ['codex', 'antigravity', 'opencode', 'pi'];
+    const managedIds: ManagedRuntime[] = ['codex', 'claude', 'antigravity', 'opencode', 'pi'];
     const updated: ManagedRuntime[] = [];
     const skipped: ManagedRuntime[] = [];
     const failed: Array<{ id: ManagedRuntime; error: string }> = [];

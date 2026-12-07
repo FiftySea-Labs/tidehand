@@ -104,10 +104,12 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
             error: { code: 'APPLICATION_ERROR' },
           }))
         : Promise.resolve({ ok: true as const, value: null }),
-      ctx.invokeHostAction('runs.list', { botId, limit: 30 }).catch(() => ({
-        ok: false as const,
-        error: { code: 'APPLICATION_ERROR' },
-      })),
+      ctx
+        .invokeHostAction('runs.list', { botId, limit: 30, origin: { principalId: policy.principalId } })
+        .catch(() => ({
+          ok: false as const,
+          error: { code: 'APPLICATION_ERROR' },
+        })),
       activeSessionId && (isOwnerPolicy(policy) || policy.capabilities.workspaceBrowseAndDiff)
         ? ctx.invokeHostAction('turnChanges.list', { botId, sessionId: activeSessionId }).catch(() => ({
             ok: false as const,
@@ -142,8 +144,8 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
           const tb = Number((b as { createdAt?: unknown }).createdAt ?? 0);
           return tb - ta;
         });
-      const newest = sessionRuns[0] as { status?: unknown; error?: unknown } | undefined;
-      if (!newest) return null;
+      const newest = sessionRuns[0] as { status?: unknown; error?: unknown; errorDismissed?: unknown } | undefined;
+      if (!newest || newest.errorDismissed === true) return null;
       if ((newest.status === 'failed' || newest.status === 'interrupted') && typeof newest.error === 'string') {
         return newest;
       }

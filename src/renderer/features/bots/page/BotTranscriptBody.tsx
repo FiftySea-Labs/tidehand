@@ -6,6 +6,7 @@ import { refreshHostViews } from '../../../app/host';
 import { usePreferences } from '../../../i18n/preferences';
 import type { A2uiUserAction } from '../../../shared/execution/a2ui';
 import { ChatTurnErrorCard } from '../../../shared/execution/ChatTurnErrorCard';
+import { persistFailedTurnDismiss } from './dismissFailedBotTurn';
 import { Action, Empty } from '../../../ui/components';
 import { ErrorNotice, Loading } from '../../../ui/live';
 import { Avatar } from '../Avatar';
@@ -162,7 +163,14 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
         </Show>
       </Show>
 
-      <Show when={props.latestRun?.error && !props.inProgress && props.dismissedFailedRunId !== props.latestRun?.id}>
+      <Show
+        when={
+          props.latestRun?.error &&
+          !props.latestRun?.errorDismissed &&
+          !props.inProgress &&
+          props.dismissedFailedRunId !== props.latestRun?.id
+        }
+      >
         <Show when={props.latestRun}>
           {(failed) => (
             <ChatTurnErrorCard
@@ -170,7 +178,10 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
               retrying={props.actionPending}
               onRetry={props.bot.archived || props.session?.archived ? undefined : () => props.onRetryRun(failed().id)}
               onEditAndResend={props.bot.archived || props.session?.archived ? undefined : props.onEditLastUserDraft}
-              onDismiss={() => props.onDismissFailedRun(failed().id)}
+              onDismiss={() => {
+                props.onDismissFailedRun(failed().id);
+                persistFailedTurnDismiss(props.session?.id, failed().id);
+              }}
               onSwitched={refreshHostViews}
             />
           )}

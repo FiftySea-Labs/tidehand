@@ -164,6 +164,15 @@ describe('Phase 3 — Remote Device Code Sign-In (device-oauth-v1)', () => {
             { status: 200, headers: { 'content-type': 'application/json' } },
           );
         }
+        if (url.includes('/copilot_internal/v2/token')) {
+          return new Response(
+            JSON.stringify({
+              token: 'copilot_session_remote_999;proxy-ep=proxy.individual.githubcopilot.com',
+              expires_at: Math.floor((Date.now() + 30 * 60_000) / 1000),
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
         return new Response(JSON.stringify({ login: 'octocat-remote' }), {
           status: 200,
           headers: { 'content-type': 'application/json' },

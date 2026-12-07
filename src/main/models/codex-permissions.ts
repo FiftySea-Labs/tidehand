@@ -1,5 +1,5 @@
-import { accessSync, constants } from 'node:fs';
-import { isAbsolute } from 'node:path';
+import { accessSync, constants, realpathSync } from 'node:fs';
+import { isAbsolute, relative, resolve } from 'node:path';
 import { HostError, type Data } from '../../shared/host';
 import { isSensitivePath } from '../policy/sensitive-paths';
 import type { ToolExecutionProfile } from './execution-profile';
@@ -18,6 +18,43 @@ function isTrustedFullAccessProfile(executionProfile?: ToolExecutionProfile): bo
       executionProfile.allowNativeShell &&
       !executionProfile.planMode,
   );
+}
+
+function normalizeSandboxMode(raw: unknown): string | undefined {
+  const asString = str(raw);
+  if (asString) return asString;
+  const type = str(record(raw).type);
+  if (type === 'dangerFullAccess') return 'danger-full-access';
+  if (type === 'workspaceWrite') return 'workspace-write';
+  if (type === 'readOnly') return 'read-only';
+  return undefined;
+}
+
+function canonicalPath(target: string): string {
+  try {
+    return realpathSync(target);
+  } catch {
+    return resolve(target);
+  }
+}
+
+function isWithinRoot(root: string, candidate: string): boolean {
+  const rel = relative(root, candidate);
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+}
+
+function hasExternalInstructionSource(sources: unknown, allowedRoot?: string): boolean {
+  if (!Array.isArray(sources) || sources.length === 0) return false;
+  if (!allowedRoot) return true;
+  const canonicalRoot = canonicalPath(allowedRoot);
+  for (const item of sources) {
+    if (typeof item !== 'string' || !item.trim()) return true;
+    const resolvedSource = isAbsolute(item) ? canonicalPath(item) : canonicalPath(resolve(canonicalRoot, item));
+    if (!isWithinRoot(canonicalRoot, resolvedSource)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export interface CodexPermissionPlatformOptions {
@@ -75,6 +112,8 @@ export function codexThreadPermissions(
           filesystem: { ':root': 'deny', [cwd]: 'read' },
           network: { enabled: false },
         },
+        project_doc_max_bytes: 0,
+        project_root_markers: [],
       },
     };
   }
@@ -86,13 +125,19 @@ export function codexThreadPermissions(
       // `requestApproval` -> `evaluateNativeToolDecision` (enforcing the host safety floor),
       // while read-only commands execute directly without approval prompts to preserve
       // cross-directory developer ergonomics. Callers that need strict host-wide read
-      // confinement should use `workspace_auto` (`workspace-write` sandbox) instead.
+      // confinement should use `workspace_auto` (`tidehand-workspace` permission profile) instead.
       approvalPolicy: 'untrusted',
       sandbox: 'danger-full-access',
       sandboxPolicy: { type: 'dangerFullAccess' },
+      config: {
+        project_root_markers: [],
+      },
     };
   }
 
+  // Codex app-server rejects requests that combine `permissions` with `sandbox`.
+  // Use the named permission profile exclusively so filesystem root denial and
+  // network isolation remain active without violating the app-server contract.
   const readOnly = executionProfile.planMode === true;
   const profileId = readOnly ? PLAN_READONLY_PROFILE : WORKSPACE_PROFILE;
   const filesystem: Record<string, 'deny' | 'read' | 'write'> = { ':root': 'deny' };
@@ -107,8 +152,6 @@ export function codexThreadPermissions(
     filesystem[cwd] = 'read';
     return {
       approvalPolicy: 'on-request',
-      sandbox: 'read-only',
-      sandboxPolicy: { type: 'readOnly' },
       permissions: profileId,
       config: {
         default_permissions: profileId,
@@ -116,6 +159,7 @@ export function codexThreadPermissions(
           filesystem,
           network: { enabled: false },
         },
+        project_root_markers: [],
       },
     };
   }
@@ -133,12 +177,6 @@ export function codexThreadPermissions(
 
   return {
     approvalPolicy: 'on-request',
-    sandbox: 'workspace-write',
-    sandboxPolicy: {
-      type: 'workspaceWrite',
-      writableRoots,
-      networkAccess: false,
-    },
     permissions: profileId,
     config: {
       default_permissions: profileId,
@@ -146,11 +184,12 @@ export function codexThreadPermissions(
         filesystem,
         network: { enabled: false },
       },
+      project_root_markers: [],
     },
   };
 }
 
-export function assertCodexThreadPermissions(response: Data, executionProfile?: ToolExecutionProfile) {
+export function assertCodexThreadPermissions(response: Data, executionProfile?: ToolExecutionProfile, cwd?: string) {
   if (
     !executionProfile ||
     executionProfile.mode === 'host_controlled_strict' ||
@@ -158,15 +197,17 @@ export function assertCodexThreadPermissions(response: Data, executionProfile?: 
   ) {
     if (
       record(response.activePermissionProfile).id !== RESTRICTED_PROFILE ||
-      (Array.isArray(response.instructionSources) && response.instructionSources.length > 0)
+      hasExternalInstructionSource(response.instructionSources, undefined)
     ) {
       throw new HostError('MODEL_SESSION_ISOLATION_UNVERIFIED');
     }
     return;
   }
 
+  const allowedRoot = cwd ?? executionProfile.workspacePath;
+
   if (isTrustedFullAccessProfile(executionProfile)) {
-    const activeSandbox = str(response.sandbox);
+    const activeSandbox = normalizeSandboxMode(response.sandbox);
     if (activeSandbox && activeSandbox !== 'danger-full-access') {
       throw new HostError('MODEL_SESSION_ISOLATION_UNVERIFIED');
     }
@@ -174,7 +215,7 @@ export function assertCodexThreadPermissions(response: Data, executionProfile?: 
     if (activeApprovalPolicy && activeApprovalPolicy !== 'untrusted') {
       throw new HostError('MODEL_SESSION_ISOLATION_UNVERIFIED');
     }
-    if (Array.isArray(response.instructionSources) && response.instructionSources.length > 0) {
+    if (hasExternalInstructionSource(response.instructionSources, allowedRoot)) {
       throw new HostError('MODEL_SESSION_ISOLATION_UNVERIFIED');
     }
     return;
@@ -184,7 +225,7 @@ export function assertCodexThreadPermissions(response: Data, executionProfile?: 
   const expectedProfile = readOnly ? PLAN_READONLY_PROFILE : WORKSPACE_PROFILE;
   const expectedSandbox = readOnly ? 'read-only' : 'workspace-write';
   const activeProfileId = str(record(response.activePermissionProfile).id);
-  const activeSandbox = str(response.sandbox);
+  const activeSandbox = normalizeSandboxMode(response.sandbox);
 
   if (activeProfileId && activeProfileId !== expectedProfile) {
     throw new HostError('MODEL_SESSION_ISOLATION_UNVERIFIED');
@@ -192,7 +233,7 @@ export function assertCodexThreadPermissions(response: Data, executionProfile?: 
   if (!activeProfileId && activeSandbox !== expectedSandbox) {
     throw new HostError('MODEL_SESSION_ISOLATION_UNVERIFIED');
   }
-  if (Array.isArray(response.instructionSources) && response.instructionSources.length > 0) {
+  if (hasExternalInstructionSource(response.instructionSources, allowedRoot)) {
     throw new HostError('MODEL_SESSION_ISOLATION_UNVERIFIED');
   }
 }

@@ -17,6 +17,7 @@ import { routeStrategy } from '../../shared/model-routing';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { isUnattendedFailClosedRun } from '../policy/run-origin';
 import { refreshRoutingQuota } from './account-quota';
+import { runWithExecutionHarnessBridge } from './bridges/harness-router';
 import { createCacheCompatPort, readPromptCachePreferences } from './cache-compat';
 import type { ChatGptSiwcService } from './chatgpt-siwc';
 import {
@@ -568,16 +569,20 @@ export async function dispatch(
         : undefined;
     const webSearchConfig = store.get<Item & { provider?: string }>('web_search_settings', 'default');
     const customSearchProvider = typeof webSearchConfig?.provider === 'string' && webSearchConfig.provider !== 'auto';
+    const effectiveHarness: Kind =
+      connection.kind === 'pi' && (connection.executionHarness === 'claude' || connection.executionHarness === 'codex')
+        ? connection.executionHarness
+        : connection.kind;
     const rawTools =
-      modelSupportsTools(connection, model) && runtimes[connection.kind].tools ? (prepared.tools ?? []) : [];
+      modelSupportsTools(connection, model) && runtimes[effectiveHarness].tools ? (prepared.tools ?? []) : [];
     // Hide TideHand's duplicate `web_search` function tool when the selected runtime
     // provides native first-party web search and no custom BYO search provider is configured,
     // and deduplicate host file/shell bridge tools when native CLI workspace tools are enabled.
     const webDedupedTools =
-      allowWebSearch && hasNativeRuntimeWebSearch(connection.kind) && !customSearchProvider
+      allowWebSearch && hasNativeRuntimeWebSearch(effectiveHarness) && !customSearchProvider
         ? rawTools.filter((tool) => tool.name !== 'web_search')
         : rawTools;
-    const tools = filterRedundantHostTools(webDedupedTools, executionProfile, connection.kind);
+    const tools = filterRedundantHostTools(webDedupedTools, executionProfile, effectiveHarness);
     const identity = destination(connection);
     attempted.add(candidate.key);
     const fromConnection = lastConnection?.id ?? previous?.connectionId;
@@ -700,7 +705,7 @@ export async function dispatch(
     const deduped = emergencyOverrideMessages
       ? { messages: withFallbackSummary.messages, systemSegments: undefined }
       : applyCliWorkspaceInstructionDedupe({
-          runtimeKind: connection.kind,
+          runtimeKind: effectiveHarness,
           executionProfile,
           prepared,
           messages: withFallbackSummary.messages,
@@ -738,7 +743,7 @@ export async function dispatch(
       connectionVersion: connection.version,
       identityEpoch: connection.identityEpoch,
       modelId: model.modelId,
-      harness: connection.kind,
+      harness: effectiveHarness,
       effort,
       fast: fastTier ? true : undefined,
       routingReason: next.ranking,
@@ -822,7 +827,7 @@ export async function dispatch(
       return Math.max(1024, Math.floor(effectiveWindow * threshold));
     })();
     try {
-      const response = await runtimes[connection.kind].run({
+      const response = await runWithExecutionHarnessBridge(runtimes, {
         connection,
         modelId: model.modelId,
         effort,

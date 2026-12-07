@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { constants, createReadStream } from 'node:fs';
 import { access, lstat, mkdir, open, readFile, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { HostError } from '../../../shared/host';
 import { compareSemver, parseSemverString, type ManagedRuntime } from '../../../shared/model-runtimes';
@@ -25,8 +25,22 @@ export async function fileDigest(file: string) {
 
 async function regularExecutable(file: string) {
   const info = await lstat(file);
-  if (!info.isFile() || (info.mode & 0o022) !== 0) throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+  if (!info.isFile()) throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+  if (process.platform !== 'win32' && (info.mode & 0o022) !== 0) {
+    throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+  }
   await access(file, constants.X_OK);
+}
+
+export async function isShebangScript(executable: string): Promise<boolean> {
+  const file = await open(executable, 'r');
+  try {
+    const header = Buffer.alloc(2);
+    const { bytesRead } = await file.read(header, 0, 2, 0);
+    return bytesRead === 2 && header[0] === 0x23 && header[1] === 0x21;
+  } finally {
+    await file.close();
+  }
 }
 
 const MACHO_CPU_TYPES: Readonly<Record<string, number>> = {
@@ -82,7 +96,7 @@ async function verifyCodexLayout(executable: string, asset: RuntimeAsset, strict
   const root = dirname(dirname(executable));
   const required = Object.entries(asset.executables).filter(([path]) => strict || path !== 'bin/codex-exec-server');
   const metadata = JSON.parse(await readFile(join(root, 'codex-package.json'), 'utf8'));
-  if (metadata.version !== asset.version || metadata.entrypoint !== 'bin/codex') {
+  if (metadata.version !== asset.version || metadata.entrypoint !== asset.entry) {
     throw new HostError('MODEL_RUNTIME_INCOMPATIBLE');
   }
   await Promise.all(
@@ -135,7 +149,11 @@ export async function probeRuntime(
     // compatibility, minimum supported semver, and live protocol handshake rather than pinned
     // SHA-256 hashes so user-upgraded local CLIs remain accepted across platforms.
     await regularExecutable(executable);
-    if (process.platform === 'darwin' && (process.arch === 'arm64' || process.arch === 'x64')) {
+    if (
+      process.platform === 'darwin' &&
+      (process.arch === 'arm64' || process.arch === 'x64') &&
+      !(await isShebangScript(executable))
+    ) {
       if (!(await hasMachOArch(executable, process.arch))) throw new HostError('MODEL_RUNTIME_INCOMPATIBLE');
     }
   }
@@ -167,6 +185,33 @@ export async function probeRuntime(
       detectedVersion = parsedVersion;
     }
     signal.throwIfAborted();
+    if (spec.wireProtocol === 'claude_cli') {
+      // Verify the binary responds cleanly to `auth status --json` in an isolated config dir
+      // without touching user credentials or requiring network access.
+      try {
+        const { stdout: statusOut } = await execute(executable, spec.buildProbeArgs(profile), {
+          cwd,
+          env,
+          signal,
+          timeout: spec.versionTimeoutMs,
+        });
+        JSON.parse(statusOut.trim() || '{}');
+      } catch (err) {
+        signal.throwIfAborted();
+        const rawOut =
+          err && typeof err === 'object' && 'stdout' in err && typeof (err as { stdout?: unknown }).stdout === 'string'
+            ? (err as { stdout: string }).stdout.trim()
+            : '';
+        try {
+          if (rawOut) JSON.parse(rawOut);
+          else throw err;
+        } catch {
+          throw new HostError('MODEL_RUNTIME_INCOMPATIBLE');
+        }
+      }
+      signal.throwIfAborted();
+      return;
+    }
     const args = spec.buildProbeArgs(profile);
     const client = new ProtocolClient(processes.start(executable, args, cwd, env), spec.protocolFraming);
     const abort = () => client.close();
@@ -230,7 +275,7 @@ export async function loginPaths() {
   }
   return [
     ...new Set(
-      [...shellPaths, join(homedir(), '.local', 'bin'), ...inherited.split(':')].filter(
+      [...shellPaths, join(homedir(), '.local', 'bin'), ...inherited.split(delimiter)].filter(
         (path) => isAbsolute(path) && !path.includes('\0'),
       ),
     ),
@@ -238,8 +283,15 @@ export async function loginPaths() {
 }
 
 function inside(parent: string, child: string) {
-  const path = relative(parent, child);
-  return !isAbsolute(path) && path !== '..' && !path.startsWith('../');
+  const rel = relative(parent, child);
+  return (
+    Boolean(rel) &&
+    !isAbsolute(rel) &&
+    rel !== '..' &&
+    !rel.startsWith(`..${sep}`) &&
+    !rel.startsWith('../') &&
+    !rel.startsWith('..\\')
+  );
 }
 
 export async function localCandidates(
@@ -252,7 +304,12 @@ export async function localCandidates(
   const spec = MANAGED_RUNTIME_PROBE_SPECS[kind];
   const candidates = new Set<string>();
   const home = homeDirectory;
-  const names = spec.binaryNames;
+  const names =
+    platform === 'win32'
+      ? spec.binaryNames.flatMap((name) =>
+          kind === 'pi' ? [`${name}.exe`, `${name}.cmd`, name] : [`${name}.exe`, name],
+        )
+      : spec.binaryNames;
   const searchDirs = [...spec.extraSearchDirs(home), ...paths];
   for (const directory of searchDirs) {
     for (const binaryName of names) {
@@ -266,10 +323,21 @@ export async function localCandidates(
             inside(join(home, 'Desktop'), resolved))
         )
           continue;
-        if (!underHome && !['/usr/local', '/opt/homebrew', '/usr/bin', '/bin'].some((root) => inside(root, resolved)))
-          continue;
-        const parent = await stat(dirname(resolved));
-        if ((parent.mode & 0o022) !== 0) continue;
+        const trustedSystemRoots =
+          platform === 'win32'
+            ? [
+                process.env.ProgramFiles,
+                process.env['ProgramFiles(x86)'],
+                process.env.ProgramData,
+                process.env.LOCALAPPDATA,
+                process.env.APPDATA,
+              ].filter((entry): entry is string => Boolean(entry && isAbsolute(entry)))
+            : ['/usr/local', '/opt/homebrew', '/usr/bin', '/bin'];
+        if (!underHome && !trustedSystemRoots.some((root) => inside(root, resolved))) continue;
+        if (platform !== 'win32') {
+          const parent = await stat(dirname(resolved));
+          if ((parent.mode & 0o022) !== 0) continue;
+        }
         if (
           kind === 'codex' &&
           platform === 'darwin' &&

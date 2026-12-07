@@ -195,7 +195,13 @@ export function createOpenCode(processes: ChildProcesses, root?: string, resolve
     },
     async catalog(connection: Connection, credentials) {
       if (connection.baseUrl) {
-        const response = await endpoint(connection.baseUrl, 'models', credentials, { protocol: connection.protocol });
+        const response = await endpoint(connection.baseUrl, 'models', credentials, {
+          protocol: connection.protocol,
+          authMode: connection.authMode,
+          presetId: connection.presetId,
+          sessionId: `tidehand-catalog-${connection.id}`,
+          forCatalog: true,
+        });
         assertEndpointStatus(response);
         const items = record(JSON.parse(await readLimited(response.body, 2 * 1024 * 1024))).data;
         if (!Array.isArray(items)) throw new HostError('MODEL_PROTOCOL_ERROR');

@@ -579,9 +579,13 @@ describe('Phase 2 — OAuth Hardening (Copilot Token Exchange, xAI Port Fallback
       });
       const orSession = await oauth2.start('openrouter');
       assert.equal(orSession.phase, 'pending');
+      assert.ok(orSession.authUrl);
+      const orCallbackUrl = new URL(new URL(orSession.authUrl).searchParams.get('callback_url')!);
+      const orState = orCallbackUrl.searchParams.get('state');
+      assert.ok(orState);
       const done = await oauth2.submitCallbackUrl(
         orSession.sessionId,
-        'http://127.0.0.1:12345/callback?code=or-manual-code',
+        `http://127.0.0.1:12345/callback?code=or-manual-code&state=${encodeURIComponent(orState)}`,
       );
       assert.equal(done.phase, 'authorized');
       const consumed = oauth2.consumeAuthorized(orSession.sessionId);

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -11,18 +11,31 @@ import { redactText } from '../diagnostics/redact';
 import { classifyChatGptUpstreamError, createChatGptSseUnwrapper } from './chatgpt-siwc-adapter';
 import { appendSystemBlocks, promptBlock, renderSystemSegments } from '../context/segments';
 import { ContinuationCompactor } from './continuation-compactor';
+import { parseRetryAfterMs } from './model-compat';
 import { forwardPiCompactUpstream, MAX_COMPACT_BODY_BYTES, MAX_PI_COMPACT_REQUESTS } from './pi-compact-proxy';
 import {
   buildVerifiedAnthropicContinuation,
   createAuthorizedSteerLedger,
   normalizePiToolCallId,
 } from './pi-proxy-continuation';
+import {
+  extractProxyAction,
+  extractToolMessageText,
+  resolvePiToolBindings,
+  SAFE_GEMINI_MODEL_ID,
+  sanitizeLocalValidationError,
+  sanitizeProxyQuery,
+  summarizeProxyError,
+  type PiToolBinding,
+} from './pi-proxy-helpers';
 import { dispatchPiProxyUpstream, safeCancelBody, type PiProxyExposedTool } from './pi-proxy-outbound';
 import { createUsageTap, mergeRunUsage } from './pi-proxy-usage-tap';
 import { defaultInlineMediaBudget } from './request-size-control';
 import { failureCode, isContextOverflowErrorMessage, record, str, type RuntimeInput } from './types';
 
-const LIMIT = 2 * 1024 * 1024;
+export { mergeRunUsage };
+
+const LIMIT = 16 * 1024 * 1024;
 const MID_TURN_STATE_WAIT_MS = 250;
 const COMPACTION_SUMMARY_PREFIX = 'Compacted conversation summary:\n';
 async function body(request: IncomingMessage, limit = LIMIT): Promise<Data> {
@@ -47,157 +60,52 @@ export interface PiProxyErrorDetail {
   protocolCode?: number;
   protocolMessage?: string;
   errorName?: string;
+  retryAfterMs?: number;
 }
 
-interface SummarizedProxyError {
-  errorName?: string;
-  errorCode?: string;
-  causeCode?: string;
-  summary: string;
-}
-
-function readErrorCode(value: unknown): string | undefined {
-  if (!value || typeof value !== 'object') return undefined;
-  // Ignore legacy numeric DOMException codes (e.g. 23 for TimeoutError, 20 for AbortError)
-  // so readable names like TimeoutError are preferred over opaque integers.
-  if (typeof DOMException !== 'undefined' && value instanceof DOMException) return undefined;
-  const code = (value as { code?: unknown }).code;
-  if (typeof code === 'string' && code.trim()) return code.trim().slice(0, 64);
-  if (typeof code === 'number' && Number.isFinite(code)) return String(code);
-  return undefined;
-}
-
-function summarizeProxyError(error: unknown): SummarizedProxyError {
-  const errObj =
-    error && typeof error === 'object' ? (error as { name?: unknown; message?: unknown; cause?: unknown }) : undefined;
-  const errorName =
-    typeof errObj?.name === 'string' && errObj.name.trim() ? errObj.name.trim().slice(0, 64) : undefined;
-  const errorCode = readErrorCode(error);
-  const rawMessage =
-    typeof errObj?.message === 'string' && errObj.message.trim()
-      ? errObj.message.trim()
-      : typeof error === 'string' && error.trim()
-        ? error.trim()
-        : '';
-  const primaryMessage = rawMessage ? redactText(rawMessage, { maxLength: 240 }) : '';
-
-  let causeCode: string | undefined;
-  let causeMessage = '';
-  let cursor: unknown = errObj?.cause;
-  for (let depth = 0; depth < 3 && cursor && typeof cursor === 'object'; depth += 1) {
-    const rec = cursor as { message?: unknown; cause?: unknown };
-    const code = readErrorCode(cursor);
-    if (code && !causeCode && code !== errorCode) causeCode = code;
-    const msg =
-      typeof rec.message === 'string' && rec.message.trim() ? redactText(rec.message.trim(), { maxLength: 180 }) : '';
-    if (msg && !causeMessage && msg !== primaryMessage) causeMessage = msg;
-    cursor = rec.cause;
-  }
-
-  const parts: string[] = [];
-  if (primaryMessage) {
-    parts.push(primaryMessage);
-  } else if (errorName) {
-    parts.push(errorName);
-  }
-  const causeLabel = [causeCode, causeMessage].filter(Boolean).join(': ');
-  if (causeLabel && !parts.some((p) => p.includes(causeLabel))) {
-    parts.push(causeLabel);
-  } else if (errorCode && !parts.some((p) => p.includes(errorCode))) {
-    parts.push(errorCode);
-  }
-
-  const summary = redactText(parts.join(' — ') || 'Unknown stream error', { maxLength: 320 });
-  return {
-    ...(errorName ? { errorName } : {}),
-    ...(errorCode ? { errorCode } : {}),
-    ...(causeCode ? { causeCode } : {}),
-    summary,
-  };
-}
-
-const SAFE_PI_TOOL_NAME = /^[a-zA-Z0-9_-]{1,64}$/u;
 const MAX_UNKNOWN_TOOL_RECOVERIES = 2;
 const MAX_CONSECUTIVE_LOCAL_TOOL_RECOVERIES = 2;
 const MAX_TOTAL_LOCAL_TOOL_RECOVERIES = 6;
-const MAX_SANITIZED_VALIDATION_ERROR_CHARS = 1_200;
 const IN_FLIGHT_TERMINATED_DRAIN_MS = 500;
 const LOCAL_TOOL_ERROR_RE = /\b(not found|unknown tool|does not exist|invalid tool|no such tool)\b/iu;
-const LOCAL_VALIDATION_ERROR_RE =
-  /^(?:Validation failed for tool|Invalid arguments for tool)\s+"([^"]+)"\s*:\s*([\s\S]*)$/u;
 const piProxyLogger = createLogger('models:pi-proxy', { stream: 'runtime' });
 
-function sanitizeLocalValidationError(calledName: string, rawText: string): string | undefined {
-  const trimmed = rawText.trim();
-  const match = LOCAL_VALIDATION_ERROR_RE.exec(trimmed);
-  if (!match || match[1] !== calledName) return undefined;
-  // Strip any echoed raw argument dump so large or untrusted payloads are never bounced back verbatim.
-  const withoutArgsEcho = (match[2] ?? '').split(/\r?\n\r?\nReceived arguments:/u, 1)[0]?.trim() ?? '';
-  const detail = withoutArgsEcho.slice(0, MAX_SANITIZED_VALIDATION_ERROR_CHARS);
-  return detail
-    ? `Tool argument validation failed for "${calledName}" (tool did NOT execute; fix the arguments and retry):\n${detail}`
-    : `Tool argument validation failed for "${calledName}" (tool did NOT execute; fix the arguments and retry).`;
-}
-
-function extractToolMessageText(message: Data): string {
-  if (typeof message.content === 'string') return message.content;
-  if (Array.isArray(message.content)) {
-    return message.content
-      .map((part) => {
-        const rec = record(part);
-        return typeof rec.text === 'string' ? rec.text : '';
-      })
-      .join(' ');
-  }
-  return '';
-}
-
-export { normalizePiToolCallId };
-
-export interface PiToolBinding {
-  exposedName: string;
-  legacyName: string;
-  tool: RuntimeInput['tools'][number];
-}
-
-/**
- * Resolves deterministic exposed tool names for Pi (`--no-builtin-tools`).
- * Safe canonical tool names are exposed directly so models do not mismatch
- * prompt instructions against opaque `tidehand_N` aliases; unsafe, overly long,
- * or colliding names fall back to a unique `tidehand_<index>` identifier.
- */
-export function resolvePiToolBindings(tools: RuntimeInput['tools']): PiToolBinding[] {
-  const claimed = new Set<string>();
-  return tools.map((tool, index) => {
-    const legacyName = `tidehand_${index}`;
-    const candidate = tool.name.trim();
-    let exposedName: string;
-    if (SAFE_PI_TOOL_NAME.test(candidate) && !claimed.has(candidate)) {
-      exposedName = candidate;
-    } else {
-      exposedName = legacyName;
-      let suffix = 0;
-      while (claimed.has(exposedName)) {
-        suffix += 1;
-        exposedName = `${legacyName}_${suffix}`;
-      }
-    }
-    claimed.add(exposedName);
-    return { exposedName, legacyName, tool };
-  });
-}
+export { normalizePiToolCallId, resolvePiToolBindings, type PiToolBinding };
 
 export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {}) {
   const activeLogContext = getLogContext();
-  const token = randomUUID();
+  const token = randomBytes(32).toString('hex');
   const protocol = modelProtocol(input.protocol ?? input.connection.protocol);
   const destination = input.endpoint ?? input.connection.baseUrl;
+  const isResponsesProtocol = protocol === 'openai-responses' || protocol === 'azure-openai-responses';
+  const isGeminiProtocol = protocol === 'google-generative-ai';
+  const isMistralProtocol = protocol === 'mistral-conversations';
+  if (isGeminiProtocol && (!SAFE_GEMINI_MODEL_ID.test(input.modelId) || input.modelId.includes('..'))) {
+    throw new HostError('INVALID_MODEL_DESTINATION');
+  }
   const actionPath =
     protocol === 'anthropic-messages'
       ? 'v1/messages'
-      : protocol === 'openai-responses'
+      : isResponsesProtocol
         ? 'responses'
-        : 'chat/completions';
+        : isGeminiProtocol
+          ? (`models/${input.modelId}:streamGenerateContent` as `models/${string}`)
+          : 'chat/completions';
+  const matchesModelAction = (action: string | undefined): boolean => {
+    if (!action) return false;
+    if (isGeminiProtocol) {
+      return (
+        action === `models/${input.modelId}:streamGenerateContent` ||
+        action === `models/${input.modelId}:generateContent` ||
+        action === `v1beta/models/${input.modelId}:streamGenerateContent` ||
+        action === `v1beta/models/${input.modelId}:generateContent`
+      );
+    }
+    if (isMistralProtocol) {
+      return action === 'v1/chat/completions' || action === 'chat/completions';
+    }
+    return action === actionPath;
+  };
   const isChatGptSiwc = input.connection.presetId === CHATGPT_SIWC_PRESET_ID && protocol === 'openai-responses';
   const maxBodyBytes = isChatGptSiwc ? CHATGPT_SIWC_MAX_BODY_BYTES : LIMIT;
   let activeCredentials = input.credentials;
@@ -290,6 +198,9 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       if (midTurnCompactCalls >= MAX_PI_COMPACT_REQUESTS) {
         throw new HostError('MODEL_DUPLICATE_DISPATCH', { reason: 'mid_turn_compaction_budget_exceeded' });
       }
+      if (actionPath !== 'chat/completions' && actionPath !== 'responses' && actionPath !== 'v1/messages') {
+        throw new HostError('MODEL_PROTOCOL_UNSUPPORTED');
+      }
       midTurnCompactCalls += 1;
       const forwardResult = await forwardPiCompactUpstream({
         connection: input.connection,
@@ -322,7 +233,8 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
     void respond(request, response, () => {
       requestErrorLogged = true;
     }).catch((error: unknown) => {
-      if (pathname(request) === '/' + token + '/' + actionPath && !closed && !input.signal.aborted) {
+      const reqAction = extractProxyAction(pathname(request), token);
+      if (matchesModelAction(reqAction) && !closed && !input.signal.aborted) {
         if (error instanceof HostError) {
           providerError ??= error.code;
         } else {
@@ -395,11 +307,11 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
   server.keepAliveTimeout = 95_000;
   async function respond(request: IncomingMessage, response: ServerResponse, markErrorLogged: () => void) {
     const pathName = pathname(request);
-    if (request.method !== 'POST' || !pathName?.startsWith('/' + token + '/')) {
+    const action = extractProxyAction(pathName, token);
+    if (request.method !== 'POST' || !action) {
       response.writeHead(404).end();
       return;
     }
-    const action = pathName.slice(token.length + 2);
     const bodyLimit =
       action !== 'tool' && (midTurnCompacting || typeof input.autoCompactTargetTokens === 'number')
         ? Math.max(maxBodyBytes, MAX_COMPACT_BODY_BYTES)
@@ -456,7 +368,10 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       }
       return;
     }
-    if (action !== actionPath || content.model !== input.modelId || !destination) {
+    const rawQuery = request.url?.includes('?') ? request.url.slice(request.url.indexOf('?') + 1) : '';
+    const safeQuery = sanitizeProxyQuery(rawQuery, protocol);
+    const pathMatches = matchesModelAction(action);
+    if (!pathMatches || (!isGeminiProtocol && content.model !== input.modelId) || !destination) {
       throw new HostError('INVALID_MODEL_DESTINATION');
     }
     const hasDeclaredTools =
@@ -471,15 +386,39 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       await forwardIsolatedMidTurnCompact(content, request, response);
       return;
     }
+    const normalizedGeminiAction =
+      isGeminiProtocol && destination.endsWith('/v1beta') ? action.replace(/^v1beta\//u, '') : action;
+    const effectiveActionPath:
+      | 'v1/messages'
+      | 'responses'
+      | `responses?${string}`
+      | 'chat/completions'
+      | 'v1/chat/completions'
+      | `models/${string}`
+      | `v1beta/models/${string}` = isGeminiProtocol
+      ? (`${normalizedGeminiAction}${safeQuery ? `?${safeQuery}` : ''}` as
+          | `models/${string}`
+          | `v1beta/models/${string}`)
+      : protocol === 'azure-openai-responses' && safeQuery
+        ? (`responses?${safeQuery}` as `responses?${string}`)
+        : actionPath;
     const upstreamMessages = Array.isArray(content.messages) ? content.messages.map(record) : [];
-    const upstreamResponsesItems =
-      protocol === 'openai-responses' && Array.isArray(content.input) ? content.input.map(record) : [];
-    const declared = Array.isArray(content.tools)
-      ? content.tools.map((tool) => {
-          const rec = record(tool);
-          return str(rec.name) ?? str(record(rec.function).name);
-        })
-      : [];
+    const upstreamResponsesItems = isResponsesProtocol && Array.isArray(content.input) ? content.input.map(record) : [];
+    const upstreamGeminiContents =
+      isGeminiProtocol && Array.isArray(content.contents) ? content.contents.map(record) : [];
+    const declared = isGeminiProtocol
+      ? Array.isArray(content.tools)
+        ? content.tools.flatMap((entry) => {
+            const decls = record(entry).functionDeclarations;
+            return Array.isArray(decls) ? decls.map((decl) => str(record(decl).name)) : [];
+          })
+        : []
+      : Array.isArray(content.tools)
+        ? content.tools.map((tool) => {
+            const rec = record(tool);
+            return str(rec.name) ?? str(record(rec.function).name);
+          })
+        : [];
     if (declared.some((name) => !name || !tools.has(name))) throw new HostError('MODEL_TOOL_DENIED');
     const canonId = (rawId: string) => normalizePiToolCallId(rawId, protocol);
     const assistantCallNameById = new Map<string, string>();
@@ -540,6 +479,25 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         }
       }
     }
+    const returnedGeminiToolIds: string[] = [];
+    if (isGeminiProtocol) {
+      let geminiRespSeq = 0;
+      for (const item of upstreamGeminiContents) {
+        const parts = Array.isArray(item.parts) ? item.parts.map(record) : [];
+        for (const part of parts) {
+          const fnResp = record(part.functionResponse);
+          const fnName = str(fnResp.name);
+          if (!fnName) continue;
+          geminiRespSeq += 1;
+          const fnId = str(fnResp.id);
+          if (fnId && completedTools.has(fnId)) {
+            returnedGeminiToolIds.push(fnId);
+          } else if (completedTools.size >= geminiRespSeq) {
+            returnedGeminiToolIds.push(`gemini:${fnName}:${geminiRespSeq}`);
+          }
+        }
+      }
+    }
     const newChatToolIds = returnedTools
       .map((message) => String(message.tool_call_id))
       .filter((callId) => !includedTools.has(callId));
@@ -547,7 +505,8 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       .map((item) => canonId(String(item.call_id)))
       .filter((callId) => !includedTools.has(callId));
     const newAnthropicToolIds = returnedAnthropicToolIds.filter((callId) => !includedTools.has(callId));
-    const newToolIds = [...newChatToolIds, ...newResponsesToolIds, ...newAnthropicToolIds];
+    const newGeminiToolIds = returnedGeminiToolIds.filter((callId) => !includedTools.has(callId));
+    const newToolIds = [...newChatToolIds, ...newResponsesToolIds, ...newAnthropicToolIds, ...newGeminiToolIds];
     const seenLocalErrorIds = new Set<string>();
     const seenUnknownErrorIds = new Set<string>();
     const pendingSanitizedContent = new Map<string, string>();
@@ -867,11 +826,17 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
             : `[${tool.name}] ${rawDescription}`;
         return [{ type: 'function', function: { name, description, parameters: tool.inputSchema } }];
       });
+      const geminiContinuation = isGeminiProtocol
+        ? upstreamGeminiContents.filter((item) => {
+            const parts = Array.isArray(item.parts) ? item.parts.map(record) : [];
+            return parts.some((part) => Boolean(part.functionCall || part.functionResponse));
+          })
+        : [];
       const dispatched = await dispatchPiProxyUpstream({
         input: effectiveInput,
         protocol,
         destination,
-        actionPath,
+        actionPath: effectiveActionPath,
         isChatGptSiwc,
         activeCredentials,
         mediaBudget,
@@ -879,6 +844,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         continuation,
         responsesContinuation,
         anthropicContinuation,
+        geminiContinuation,
         exposedTools,
         incomingHeaders: request.headers as Record<string, string | string[] | undefined>,
         upstreamSignal,
@@ -891,20 +857,25 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       if (!upstream.ok || !upstream.body) {
         let siwcErrorCode: string | undefined;
         let overflowErrorText: string | undefined;
-        if (isChatGptSiwc) {
-          const errBody = await readBoundedErrorText(upstream);
-          siwcErrorCode = isContextOverflowErrorMessage(errBody)
-            ? 'MODEL_CONTEXT_OVERFLOW'
-            : classifyChatGptUpstreamError(upstream.status, errBody);
-          if (siwcErrorCode === 'MODEL_CONTEXT_OVERFLOW') overflowErrorText = errBody;
-        } else if (upstream.status === 400 || upstream.status === 413 || upstream.status === 422) {
-          const errBody = await readBoundedErrorText(upstream);
-          if (isContextOverflowErrorMessage(errBody)) {
-            overflowErrorText = errBody;
+        let rawErrorBody = '';
+        if (!upstream.ok) {
+          rawErrorBody = await readBoundedErrorText(upstream);
+          if (isChatGptSiwc) {
+            siwcErrorCode = isContextOverflowErrorMessage(rawErrorBody)
+              ? 'MODEL_CONTEXT_OVERFLOW'
+              : classifyChatGptUpstreamError(upstream.status, rawErrorBody);
+            if (siwcErrorCode === 'MODEL_CONTEXT_OVERFLOW') overflowErrorText = rawErrorBody;
+          } else if (
+            (upstream.status === 400 || upstream.status === 413 || upstream.status === 422) &&
+            isContextOverflowErrorMessage(rawErrorBody)
+          ) {
+            overflowErrorText = rawErrorBody;
           }
         } else {
           safeCancelBody(upstream);
         }
+        const retryAfterHeader = upstream.headers.get('retry-after');
+        const retryAfterMs = parseRetryAfterMs(retryAfterHeader);
         providerError =
           siwcErrorCode ??
           (overflowErrorText
@@ -918,13 +889,17 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
                   : upstream.status === 404
                     ? 'MODEL_NOT_FOUND'
                     : upstream.status === 429
-                      ? upstream.headers.get('retry-after') === '0'
+                      ? retryAfterHeader === '0'
                         ? 'MODEL_UPSTREAM_TEMPORARY'
                         : 'MODEL_RATE_LIMITED'
-                      : 'MODEL_ENDPOINT_FAILED');
+                      : upstream.status === 502 || upstream.status === 503 || upstream.status === 529
+                        ? 'MODEL_UPSTREAM_TEMPORARY'
+                        : 'MODEL_ENDPOINT_FAILED');
         rejectionProven =
           !accepted &&
-          (providerError === 'MODEL_CONTEXT_OVERFLOW' || [401, 402, 403, 404, 429].includes(upstream.status));
+          (providerError === 'MODEL_CONTEXT_OVERFLOW' ||
+            [400, 401, 402, 403, 404, 429, 500, 502, 503, 529].includes(upstream.status));
+        const sanitizedErrorText = (overflowErrorText ?? rawErrorBody).trim();
         providerErrorDetail ??= {
           protocolCode: upstream.status,
           reason: overflowErrorText
@@ -932,7 +907,8 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
             : upstream.ok
               ? 'EMPTY_UPSTREAM_BODY'
               : `HTTP_${upstream.status}`,
-          ...(overflowErrorText ? { protocolMessage: redactText(overflowErrorText, { maxLength: 512 }) } : {}),
+          ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+          ...(sanitizedErrorText ? { protocolMessage: redactText(sanitizedErrorText, { maxLength: 512 }) } : {}),
         };
         piProxyLogger.warn(
           'Upstream model endpoint returned error status',
@@ -1102,6 +1078,9 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
     error: () => providerError,
     errorDetail: () => providerErrorDetail,
     started: () => started,
+    markStarted: () => {
+      started = true;
+    },
     rejectedBeforeExecution: () => rejectionProven,
     usage: () => capturedUsage,
     authorizeSteer: steerLedger.authorize,
