@@ -1,9 +1,10 @@
 import { create } from 'zustand';
-import type {
-  ConnectionState,
-  EffectiveAclView,
-  RelayEnvironment,
-  UnifiedInboxSnapshot,
+import {
+  isActiveRunStatus,
+  type ConnectionState,
+  type EffectiveAclView,
+  type RelayEnvironment,
+  type UnifiedInboxSnapshot,
 } from '@tidehand/remote-protocol';
 import type { MobileAttentionItem } from '../features/attention/attentionStore';
 import type {
@@ -87,13 +88,7 @@ export const EMPTY_GROUP_MESSAGES: readonly MobileGroupMessage[] = Object.freeze
 export const EMPTY_GROUP_RUNS: readonly RemoteActiveGroupRunEntry[] = Object.freeze([]);
 
 export function isRunStatusActive(status: string | undefined): boolean {
-  return (
-    status === 'running' ||
-    status === 'queued' ||
-    status === 'preparing' ||
-    status === 'waiting_approval' ||
-    status === 'waiting_input'
-  );
+  return isActiveRunStatus(status);
 }
 
 function areSetsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {

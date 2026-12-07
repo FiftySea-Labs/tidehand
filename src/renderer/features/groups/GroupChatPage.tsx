@@ -19,6 +19,7 @@ import {
   requestId,
 } from '../../app/host';
 import { go } from '../../app/navigation';
+import { useRemoteContext } from '../../app/remote-context';
 import { WorkspaceLayout, type WorkspacePanel } from '../../app/workspace/WorkspaceLayout';
 import { usePreferences } from '../../i18n/preferences';
 import { Empty } from '../../ui/components';
@@ -38,6 +39,7 @@ import { MessageSteps } from '../../shared/execution/MessageSteps';
 import { Avatar } from '../bots/Avatar';
 import type { Bot } from '../bots/live-types';
 import { MentionInlineText } from '../bots/MentionInlineText';
+import { createRemoteGroupRunOverlay, mergeRemoteRunOverlay } from '../bots/page/createRemoteRunOverlay';
 import { GroupAvatar } from './GroupAvatar';
 import { GroupComposer } from './GroupComposer';
 import { GroupInspector } from './GroupInspector';
@@ -81,6 +83,7 @@ export function GroupChatPage(props: {
   panel: WorkspacePanel;
 }) {
   const { language, t, format } = usePreferences();
+  const remote = useRemoteContext();
   const sessions = createHostQuery<GroupSession[]>(
     'groupChats.sessions.list',
     () => ({ groupChatId: props.groupChat.id, includeArchived: true }),
@@ -96,7 +99,20 @@ export function GroupChatPage(props: {
         : undefined,
     true,
   );
-  const runs = createHostQuery<Run[]>('runs.list', () => ({}), true);
+  const runs = createHostQuery<Run[]>(
+    'runs.list',
+    () =>
+      selectedSessionId()
+        ? { groupChatId: props.groupChat.id, groupSessionId: selectedSessionId(), limit: 40 }
+        : undefined,
+    true,
+  );
+  const { remoteLiveByRun } = createRemoteGroupRunOverlay({
+    groupChatId: () => props.groupChat.id,
+    runs: () => runs.data() ?? [],
+    isRemote: () => remote.isRemote(),
+    activeHostId: () => remote.activeHost()?.hostId,
+  });
   const action = createHostAction();
 
   const [inspectorMenuAnchor, setInspectorMenuAnchor] = createSignal<{ x: number; y: number }>();
@@ -139,6 +155,7 @@ export function GroupChatPage(props: {
   const sessionRuns = createMemo(() => {
     const sid = selectedSessionId();
     if (!sid) return [] as Run[];
+    const live = remoteLiveByRun();
     return (runs.data() ?? [])
       .filter(
         (r) =>
@@ -146,6 +163,7 @@ export function GroupChatPage(props: {
           r.request.target.groupChatId === props.groupChat.id &&
           r.request.target.groupSessionId === sid,
       )
+      .map((r) => mergeRemoteRunOverlay(r, live[r.id]))
       .sort((a, b) => a.createdAt - b.createdAt);
   });
 

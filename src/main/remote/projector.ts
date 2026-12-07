@@ -1,4 +1,5 @@
 import { basename } from 'node:path';
+import { ACTIVE_RUN_STATUSES } from '@tidehand/remote-protocol';
 import { redactOutboundText } from '../channels/redact';
 
 /**
@@ -197,7 +198,6 @@ function projectWorkspaceTree(raw: unknown): unknown {
   };
 }
 
-const ACTIVE_RUN_STATUSES: ReadonlySet<string> = new Set(['queued', 'running', 'waiting_approval', 'waiting_input']);
 const ACTIVE_RUN_TEXT_MAX_CHARS = 64 * 1024;
 const ACTIVE_RUN_REASONING_MAX_CHARS = 8 * 1024;
 const SETTLED_RUN_TEXT_MAX_CHARS = 400;

@@ -424,6 +424,7 @@ export function openWorkspace(
   let pendingChange = false;
   let pendingNotification = false;
   let pendingScopes = new Set<string>();
+  let pendingAfterCommit: Array<() => void> = [];
 
   function changed(notify = false, scope?: string) {
     if (!transactionDepth) return onChange(notify, scope ? [scope] : undefined);
@@ -476,6 +477,13 @@ export function openWorkspace(
     emitScopeChange(scope: string, notify = false) {
       changed(notify, scope);
     },
+    afterCommit(cb: () => void) {
+      if (transactionDepth === 0) {
+        cb();
+        return;
+      }
+      pendingAfterCommit.push(cb);
+    },
     transaction<T>(write: () => T): T {
       const nested = transactionDepth > 0;
       const key = `nested_${transactionDepth}`;
@@ -484,6 +492,7 @@ export function openWorkspace(
       const hadChange = pendingChange;
       const hadNotification = pendingNotification;
       const hadScopes = new Set(pendingScopes);
+      const hadAfterCommitLen = pendingAfterCommit.length;
       let value: T;
       try {
         value = write();
@@ -495,17 +504,31 @@ export function openWorkspace(
         pendingChange = hadChange;
         pendingNotification = hadNotification;
         pendingScopes = hadScopes;
+        pendingAfterCommit.length = hadAfterCommitLen;
         throw error;
       } finally {
         transactionDepth--;
       }
-      if (!nested && pendingChange) {
-        const notify = pendingNotification;
-        const scopes = pendingScopes.size > 0 ? [...pendingScopes] : undefined;
-        pendingChange = false;
-        pendingNotification = false;
-        pendingScopes = new Set<string>();
-        onChange(notify, scopes);
+      if (!nested) {
+        if (pendingChange) {
+          const notify = pendingNotification;
+          const scopes = pendingScopes.size > 0 ? [...pendingScopes] : undefined;
+          pendingChange = false;
+          pendingNotification = false;
+          pendingScopes = new Set<string>();
+          onChange(notify, scopes);
+        }
+        if (pendingAfterCommit.length > 0) {
+          const callbacks = pendingAfterCommit;
+          pendingAfterCommit = [];
+          for (const cb of callbacks) {
+            try {
+              cb();
+            } catch {
+              // Isolate listener failures so a committed transaction never throws retroactively.
+            }
+          }
+        }
       }
       return value;
     },

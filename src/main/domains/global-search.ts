@@ -273,6 +273,16 @@ export function createGlobalSearch(store: Store, aclStore?: RemoteAclStore) {
             );
             if (visibleMembers.length === 0) continue;
             if (!canAccessGroupSession(policy, groupMode, session)) continue;
+            const sender =
+              body.sender && typeof body.sender === 'object' ? (body.sender as Record<string, unknown>) : undefined;
+            if (
+              sender?.kind === 'bot' &&
+              typeof sender.botId === 'string' &&
+              sender.botId &&
+              !isBotReadable(getBotGrantMode(policy, sender.botId))
+            ) {
+              continue;
+            }
           }
           const key = `group_message:${row.id}`;
           if (seen.has(key)) continue;

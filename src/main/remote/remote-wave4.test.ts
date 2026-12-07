@@ -150,7 +150,7 @@ test('Wave 4 E2E (M09 + M10 + M11 + M13 + M16): full mobile closure over real E2
   const sentRequestIds = new Map<string, { runId: string; messageId: string }>();
   let messageSendCount = 0;
   let steerSupported = true;
-  let queuedLockState: { runId?: string; lock?: boolean } = {};
+  let queuedLockState: { runId?: string; locked?: boolean } = {};
   let recordedA2ui: Data | undefined;
   let startedTaskOrigin: Data | undefined;
   let scheduleTrialCount = 0;
@@ -185,8 +185,8 @@ test('Wave 4 E2E (M09 + M10 + M11 + M13 + M16): full mobile closure over real E2
       return { ok: true, value: { cancelled: true } };
     }
     if (action === 'runs.lockQueuedEdit') {
-      queuedLockState = { runId: String(input.runId), lock: Boolean(input.lock) };
-      return { ok: true, value: { locked: true } };
+      queuedLockState = { runId: String(input.runId), locked: Boolean(input.locked) };
+      return { ok: true, value: { runId: String(input.runId), locked: Boolean(input.locked) } };
     }
     if (action === 'runs.steerCapability') {
       return { ok: true, value: { supported: steerSupported } };
@@ -292,7 +292,7 @@ test('Wave 4 E2E (M09 + M10 + M11 + M13 + M16): full mobile closure over real E2
 
     // Queue edit lock + Steer supported vs unsupported fallback.
     await chat.lockQueuedEdit('run-q1', true);
-    assert.deepEqual(queuedLockState, { runId: 'run-q1', lock: true });
+    assert.deepEqual(queuedLockState, { runId: 'run-q1', locked: true });
     const steered = await chat.steerOrQueue({ botId: 'bot-1', sessionId: 'sess-1', text: 'Focus on perf' });
     assert.equal(steered.delivery, 'steered');
     steerSupported = false;

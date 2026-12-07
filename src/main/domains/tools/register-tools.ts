@@ -137,6 +137,7 @@ export interface AssembleRunToolsDeps {
   computer?: ReturnType<typeof createComputerUse>;
   extras?: ToolsExtras;
   preparedIndices: WeakMap<PreparedRun, PreparedToolIndex>;
+  preparedIndicesByRunId?: Map<string, PreparedToolIndex>;
   resolveRunPolicy: (run: Run) => PrincipalAclPolicy | undefined;
   grants: (run: Run) => ReturnType<typeof listRunGrants>;
   isMcpServerOptedOut: (executor: Run['request']['executor'], serverId: string) => boolean;
@@ -611,11 +612,15 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
     tools.push(...buildDiscoveryTools(deferredSpecs));
   }
 
-  preparedIndices.set(prepared, {
+  const toolIndex: PreparedToolIndex = {
     deferred: deferredSpecs,
     all: allBuiltinSpecs,
     byName: new Map(allBuiltinSpecs.map((spec) => [spec.name, spec])),
-  });
+  };
+  preparedIndices.set(prepared, toolIndex);
+  if (run?.id) {
+    deps.preparedIndicesByRunId?.set(run.id, toolIndex);
+  }
   prepared.tools = tools;
   (prepared as PreparedRun & { requiresTools?: boolean }).requiresTools =
     Array.isArray(steps) &&

@@ -65,7 +65,7 @@ const handleUsageScopedAction: GatewayNativeActionHandler = async (ctx, input, _
 };
 
 export const TRANSFERS_AND_SCOPED_HANDLERS: Readonly<Record<string, GatewayNativeActionHandler>> = {
-  'remote.transferInit': async (ctx, input, device) => {
+  'remote.transferInit': async (ctx, input, device, policy) => {
     if (input.direction === 'download' && input.kind === 'attachment') {
       const caps = device.capabilities ?? ctx.negotiatedCapabilities(device.deviceId);
       if (!caps.has('attachment-download-v1')) {
@@ -76,7 +76,10 @@ export const TRANSFERS_AND_SCOPED_HANDLERS: Readonly<Record<string, GatewayNativ
       }
     }
     try {
-      return { ok: true, value: ctx.transferManager.initTransfer(device.deviceId, input) };
+      return {
+        ok: true,
+        value: ctx.transferManager.initTransfer(device.deviceId, input, { principalId: policy.id }),
+      };
     } catch (error) {
       if (error instanceof HostError) return { ok: false, error: { code: error.code, details: error.details } };
       return { ok: false, error: { code: 'APPLICATION_ERROR' } };

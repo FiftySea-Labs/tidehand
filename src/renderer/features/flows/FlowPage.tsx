@@ -12,6 +12,7 @@ import {
   requestId,
 } from '../../app/host';
 import { go } from '../../app/navigation';
+import { useRemoteContext } from '../../app/remote-context';
 import { WorkspaceLayout, type WorkspacePanel } from '../../app/workspace/WorkspaceLayout';
 import { usePreferences } from '../../i18n/preferences';
 import { Action, ChoiceGroup, Empty } from '../../ui/components';
@@ -42,6 +43,7 @@ import {
 } from './page/flow-page-helpers';
 import { FlowInspectorActions, FlowInspectorLeading } from './page/FlowInspectorChrome';
 import { FlowPageModals } from './page/FlowPageModals';
+import { createRemoteFlowRunOverlay, mergeRemoteRunOverlay } from '../bots/page/createRemoteRunOverlay';
 import '../../shared/execution/execution.css';
 import './flows.css';
 
@@ -55,6 +57,7 @@ export function FlowPage(props: {
   reuseRunId?: string;
 }) {
   const { t } = usePreferences();
+  const remote = useRemoteContext();
   const [surface, setSurface] = createSignal<'canvas' | 'runs'>(props.runId ? 'runs' : 'canvas');
   const [viewedRunId, setViewedRunId] = createSignal<string | undefined>(props.runId);
   const [selectedStepId, setSelectedStepId] = createSignal<string | undefined>();
@@ -164,8 +167,19 @@ export function FlowPage(props: {
 
   const history = createHostQuery<Run[]>('flows.history', () => ({ flowId: props.flow.id }), true);
   const activeRunId = () => viewedRunId() ?? props.runId;
-  const fromHistory = () => history.data()?.find((item) => item.id === activeRunId());
   const targetRunId = createMemo(() => activeRunId() ?? history.data()?.[0]?.id);
+  const { remoteLiveByRun } = createRemoteFlowRunOverlay({
+    flowId: () => props.flow.id,
+    runs: () => history.data() ?? [],
+    selectedRunId: targetRunId,
+    isRemote: () => remote.isRemote(),
+    activeHostId: () => remote.activeHost()?.hostId,
+  });
+  const liveHistory = createMemo(() => {
+    const live = remoteLiveByRun();
+    return (history.data() ?? []).map((item) => mergeRemoteRunOverlay(item, live[item.id]));
+  });
+  const fromHistory = () => liveHistory().find((item) => item.id === activeRunId());
   const requested = createHostQuery<Run>(
     'runs.get',
     () => (targetRunId() ? { runId: targetRunId() } : undefined),
@@ -175,18 +189,19 @@ export function FlowPage(props: {
   const owns = (item?: Run) => item?.request.executor.kind === 'flow' && item.request.executor.id === props.flow.id;
   const selected = () => {
     const id = targetRunId();
-    const full = owns(requested.data()) && requested.data()?.id === id ? requested.data() : undefined;
-    return full ?? (activeRunId() ? fromHistory() : history.data()?.[0]);
+    const rawFull = owns(requested.data()) && requested.data()?.id === id ? requested.data() : undefined;
+    const base = rawFull ?? (activeRunId() ? fromHistory() : liveHistory()[0]);
+    if (!base) return undefined;
+    return mergeRemoteRunOverlay(base, remoteLiveByRun()[base.id]);
   };
-  const activeRun = () =>
-    (history.data() ?? []).find((run) => activeRunStatuses.has(run.status) && run.status !== 'queued');
+  const activeRun = () => liveHistory().find((run) => activeRunStatuses.has(run.status) && run.status !== 'queued');
   const hasAttentionOrLive = () =>
-    (history.data() ?? []).some(
+    liveHistory().some(
       (run) => activeRunStatuses.has(run.status) || run.status === 'waiting_approval' || run.status === 'waiting_input',
     );
   const flowLiveState = () =>
     resolveEntityAvatarState({
-      runs: (history.data() ?? []).map((run) => runToAvatarSnapshot(run, { selected: true })),
+      runs: liveHistory().map((run) => runToAvatarSnapshot(run, { selected: true })),
       archived: props.flow.archived,
       paused: props.flow.paused,
     });

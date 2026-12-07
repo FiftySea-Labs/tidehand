@@ -725,7 +725,8 @@ export function createCoreHost(
     if (
       run.request.executor.kind === 'bot' &&
       typeof run.request.target.sessionId === 'string' &&
-      (((event.type === 'queued' || event.type === 'started') && run.request.origin?.kind !== 'channel') ||
+      (((event.type === 'queued' || event.type === 'preparing' || event.type === 'started') &&
+        run.request.origin?.kind !== 'channel') ||
         event.type === 'steer_injected')
     ) {
       channels.notifyNonImSessionActivity(run.request.target.sessionId);
@@ -743,14 +744,17 @@ export function createCoreHost(
           remoteEventBus.emitBotSessionsChanged(caller.id, parentSessionId);
         }
       }
-    } else if (run.request.executor.kind === 'flow' && (event.type === 'started' || event.type === 'settled')) {
+    } else if (
+      run.request.executor.kind === 'flow' &&
+      (event.type === 'preparing' || event.type === 'started' || event.type === 'settled')
+    ) {
       remoteEventBus.emitFlowsOverview('flow.run.changed', {
         flowId: run.request.executor.id,
         runId: run.id,
         status: run.status,
       });
     }
-    if (event.type === 'started' || event.type === 'settled') {
+    if (event.type === 'preparing' || event.type === 'started' || event.type === 'settled') {
       remoteService.reconcilePowerBlocker();
       reconcileRunPowerBlocker();
     }

@@ -1,5 +1,6 @@
-import type { RemoteTopic } from '@tidehand/remote-protocol';
+import { isActiveRunStatus, type RemoteTopic } from '@tidehand/remote-protocol';
 import type { HostResponse } from '../../../shared/host';
+import { isOwnerPolicy } from '../acl';
 import { projectRemoteResult } from '../projector';
 import type { GatewayNativeActionHandler } from './types';
 
@@ -107,7 +108,7 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
         ok: false as const,
         error: { code: 'APPLICATION_ERROR' },
       })),
-      activeSessionId
+      activeSessionId && (isOwnerPolicy(policy) || policy.capabilities.workspaceBrowseAndDiff)
         ? ctx.invokeHostAction('turnChanges.list', { botId, sessionId: activeSessionId }).catch(() => ({
             ok: false as const,
             error: { code: 'APPLICATION_ERROR' },
@@ -125,14 +126,7 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
     const activeRuns = Array.isArray(scopedRuns)
       ? scopedRuns.filter((r) => {
           if (!r || typeof r !== 'object') return false;
-          const st = (r as { status?: unknown }).status;
-          return (
-            st === 'queued' ||
-            st === 'preparing' ||
-            st === 'running' ||
-            st === 'waiting_approval' ||
-            st === 'waiting_input'
-          );
+          return isActiveRunStatus((r as { status?: unknown }).status);
         })
       : [];
     const latestFailedRun = (() => {

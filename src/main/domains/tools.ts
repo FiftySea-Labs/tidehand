@@ -117,8 +117,19 @@ export function createTools(
   const active = new Map<string, Promise<Outcome>>();
   const completed = new Map<string, Outcome>();
   const preparedIndices = new WeakMap<PreparedRun, PreparedToolIndex>();
+  const preparedIndicesByRunId = new Map<string, PreparedToolIndex>();
   const toolResultCache = createToolResultCache();
   const primedBrowserRuns = new Set<string>();
+
+  function getPreparedToolIndex(execution: {
+    run?: { id?: string };
+    prepared: PreparedRun;
+  }): PreparedToolIndex | undefined {
+    const byObj = preparedIndices.get(execution.prepared);
+    if (byObj) return byObj;
+    const rid = execution.run?.id;
+    return rid ? preparedIndicesByRunId.get(rid) : undefined;
+  }
 
   function resolveRunPolicy(run: Run): PrincipalAclPolicy | undefined {
     if (!extras?.aclStore) return undefined;
@@ -217,6 +228,7 @@ export function createTools(
         computer,
         extras,
         preparedIndices,
+        preparedIndicesByRunId,
         resolveRunPolicy,
         grants,
         isMcpServerOptedOut,
@@ -240,19 +252,19 @@ export function createTools(
 
     // Progressive tool discovery meta-tools
     if (name === TOOL_SEARCH_NAME) {
-      const index = preparedIndices.get(execution.prepared);
+      const index = getPreparedToolIndex(execution);
       if (!index || index.deferred.length === 0) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
       intent();
       return executeToolSearch(index.deferred, input);
     }
     if (name === TOOL_DESCRIBE_NAME) {
-      const index = preparedIndices.get(execution.prepared);
+      const index = getPreparedToolIndex(execution);
       if (!index || index.all.length === 0) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
       intent();
       return executeToolDescribe(index.all, input);
     }
     if (name === TOOL_CALL_NAME) {
-      const index = preparedIndices.get(execution.prepared);
+      const index = getPreparedToolIndex(execution);
       if (!index) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
       const parsed = parseToolArguments(
         TOOL_CALL_NAME,
@@ -281,7 +293,7 @@ export function createTools(
 
     // Session-level Plan Mode hard read-only guard
     if (execution.prepared.metadata?.planMode === true) {
-      const spec = preparedIndices.get(execution.prepared)?.byName.get(name);
+      const spec = getPreparedToolIndex(execution)?.byName.get(name);
       const isReadOnlyManageAction =
         (name === SESSION_MANAGE_SPEC.name || name === MANAGE_GROUP_CHAT_SPEC.name) && input.action === 'list';
       const isReadOnlyBrowserAct =
@@ -302,7 +314,7 @@ export function createTools(
 
     // Read-Only-First Heartbeat hard allowlist / default-deny guard
     if (execution.run.request.trigger === 'proactive' && execution.run.request.origin?.readOnlyOnly === true) {
-      const spec = preparedIndices.get(execution.prepared)?.byName.get(name);
+      const spec = getPreparedToolIndex(execution)?.byName.get(name);
       const mcpFound = name.startsWith('mcp_') ? mcp.find(name) : undefined;
       const isReadOnlyHeartbeatAllowed =
         DISCOVERY_TOOL_NAMES.has(name) ||
@@ -614,6 +626,7 @@ export function createTools(
       extras,
       handlers,
       preparedIndices,
+      preparedIndicesByRunId,
       approve,
       buildAuthorizationMetadata,
       execution,
@@ -644,7 +657,7 @@ export function createTools(
         vault: extras?.vault,
         stageRunAttachment: extras?.stageRunAttachment,
         primedBrowserRuns,
-        deferredSpecs: preparedIndices.get(execution.prepared)?.deferred,
+        deferredSpecs: getPreparedToolIndex(execution)?.deferred,
       });
     }
 
@@ -701,7 +714,7 @@ export function createTools(
 
     const rawEffectiveName = name === TOOL_CALL_NAME && typeof input.name === 'string' ? input.name : name;
     const effectiveName = normalizeDomainPrefixedToolName(rawEffectiveName, availableNames);
-    const effectiveSpec = preparedIndices.get(execution.prepared)?.byName.get(effectiveName);
+    const effectiveSpec = getPreparedToolIndex(execution)?.byName.get(effectiveName);
     const maxInputChars =
       effectiveSpec?.maxInputChars ??
       (effectiveName === RENDER_HTML_PREVIEW_SPEC.name
@@ -801,6 +814,7 @@ export function createTools(
   }
 
   function settle(run: Run) {
+    preparedIndicesByRunId.delete(run.id);
     toolResultCache.clearRun(run.id);
     primedBrowserRuns.delete(run.id);
     if (store.get('flow_no_update_stage', run.id)) store.remove('flow_no_update_stage', run.id);

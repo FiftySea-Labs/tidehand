@@ -1,5 +1,5 @@
 import { createEffect, createSignal, onCleanup } from 'solid-js';
-import type { CoreHostActionName, CoreHostActionSchemaMap } from '@tidehand/remote-protocol';
+import { ACTIVE_RUN_STATUSES, type CoreHostActionName, type CoreHostActionSchemaMap } from '@tidehand/remote-protocol';
 import type { Data } from '../../shared/host';
 import {
   inferWatchDebounceMs,
@@ -156,12 +156,4 @@ export function requestId() {
   return crypto.randomUUID();
 }
 
-export const activeRunStatuses = new Set([
-  'queued',
-  'preparing',
-  'dispatching',
-  'running',
-  'waiting_input',
-  'waiting_approval',
-  'cancelling',
-]);
+export const activeRunStatuses: ReadonlySet<string> = ACTIVE_RUN_STATUSES;

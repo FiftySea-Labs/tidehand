@@ -4,6 +4,8 @@ import type {
   HostActionOutput,
   MobileActionCardBlock,
   ProactiveFeedbackUiBlock,
+  SteerFallbackReason,
+  SteerMode,
 } from '@tidehand/remote-protocol';
 import type { ImageAnnotationSummary } from './image-annotation';
 import type { KnownStoreTable, StoreTableRecordMap } from './store-tables';
@@ -24,6 +26,7 @@ export interface Store {
   remove(table: KnownStoreTable | (string & {}), id: string): void;
   redactRunEvents?(runId: string): void;
   emitScopeChange?(scope: string, notify?: boolean): void;
+  afterCommit?(cb: () => void): void;
   transaction<T>(write: () => T): T;
 }
 
@@ -163,7 +166,7 @@ export type ApprovalRuleRecord = Item & {
 };
 
 export type MemoryTier = 'essential' | 'searchable';
-export type SteerMode = 'native' | 'reported' | 'queue-only';
+export type { SteerFallbackReason, SteerMode };
 
 export type SteerDeliveryResult =
   | { delivery: 'steered'; runId: string; messageId?: string }
@@ -171,7 +174,7 @@ export type SteerDeliveryResult =
       delivery: 'queued';
       runId: string;
       messageId?: string;
-      reason: 'NO_ACTIVE_TURN' | 'STEER_UNSUPPORTED' | 'INPUT_BOUNDARY_BUSY';
+      reason: SteerFallbackReason;
     };
 
 export type TurnChangeIncompleteReason =

@@ -28,6 +28,7 @@ import {
   type PromptPart,
   type Store,
 } from '../../shared/host';
+import { OWNER_PRINCIPAL_ID } from '../remote/acl/types';
 import {
   formatAnnotationPromptHint,
   sanitizeAnnotationSummary,
@@ -331,7 +332,10 @@ export function createAttachments(store: Store, root?: string, assertOwner?: (ow
       ...(extras?.groupChatId ? { groupChatId: extras.groupChatId } : {}),
       ...(extras?.messageId ? { messageId: extras.messageId } : {}),
       ...(extras?.runId ? { runId: extras.runId } : {}),
-      ...(extras?.uploadedByPrincipalId ? { uploadedByPrincipalId: extras.uploadedByPrincipalId } : {}),
+      uploadedByPrincipalId:
+        typeof extras?.uploadedByPrincipalId === 'string' && extras.uploadedByPrincipalId.trim()
+          ? extras.uploadedByPrincipalId.trim()
+          : OWNER_PRINCIPAL_ID,
       origin: resolvedOrigin,
       ...(cleanCaption ? { caption: cleanCaption } : {}),
       name,
