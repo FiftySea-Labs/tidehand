@@ -159,6 +159,15 @@ describe('check-code-health mechanical anti-regression gate', () => {
     assert.ok(improvements.some((item) => item.includes('src/main/domains/migrated.ts')));
   });
 
+  it('verifies CoreHostActionSchemaMap covers >=100 typed actions with concrete DTO outputs', () => {
+    const contractsSrc = readFileSync(`${REPO_ROOT}/packages/remote-protocol/src/action-contracts.ts`, 'utf8');
+    const mapBlock = contractsSrc.match(/export interface CoreHostActionSchemaMap\s*\{([\s\S]*?)\n\}/)?.[1] ?? '';
+    const entries = mapBlock.match(/^\s*'[a-z][a-zA-Z0-9.]+'\s*:/gm) ?? [];
+    const untypedOutputs = mapBlock.match(/output:\s*Record<string,\s*unknown>/g) ?? [];
+    assert.ok(entries.length >= 100, `Expected >=100 typed actions in CoreHostActionSchemaMap, got ${entries.length}`);
+    assert.equal(untypedOutputs.length, 0, 'CoreHostActionSchemaMap outputs must use concrete DTOs');
+  });
+
   it('passes cleanly on the current TideHand repository with zero cross-layer violations', () => {
     const { crossLayerViolations, snapshot } = scanRepository(REPO_ROOT);
     assert.deepEqual(crossLayerViolations, []);
