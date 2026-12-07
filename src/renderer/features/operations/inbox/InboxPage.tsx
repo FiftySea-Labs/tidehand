@@ -435,6 +435,31 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
         () => void runRefresh(),
       );
     },
+    onApplySkillSuggestion(item) {
+      const suggestionId = typeof item.payload.suggestionId === 'string' ? item.payload.suggestionId : item.ref;
+      const expectedRevision =
+        typeof item.payload.expectedRevision === 'number' ? item.payload.expectedRevision : undefined;
+      void action.execute(
+        async () => {
+          await invoke('skills.suggestions.apply', {
+            id: suggestionId,
+            ...(expectedRevision !== undefined ? { expectedRevision } : {}),
+          });
+          refreshHostViews();
+        },
+        () => void runRefresh(),
+      );
+    },
+    onDismissSkillSuggestion(item) {
+      const suggestionId = typeof item.payload.suggestionId === 'string' ? item.payload.suggestionId : item.ref;
+      void action.execute(
+        async () => {
+          await invoke('skills.suggestions.dismiss', { id: suggestionId });
+          refreshHostViews();
+        },
+        () => void runRefresh(),
+      );
+    },
     onFocusSuggestion(suggestionId: string) {
       const targetId = `flow_optimization:${suggestionId}`;
       setTab('pending');

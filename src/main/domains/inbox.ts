@@ -384,6 +384,7 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
     const skippedIds: string[] = [];
     const writtenRecordIds: string[] = [];
     const flowOptTargets: UnifiedInboxItem[] = [];
+    const skillSugTargets: UnifiedInboxItem[] = [];
 
     for (const itemId of itemIds) {
       const live = liveMap.get(itemId);
@@ -402,6 +403,14 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
           continue;
         }
         flowOptTargets.push(live);
+        continue;
+      }
+      if (live.kind === 'skill_learning_suggestion' && adapters.invokeAction) {
+        if (adapters.authorize && !adapters.authorize.canActOnItem(principalId, 'dismiss', live)) {
+          skippedIds.push(itemId);
+          continue;
+        }
+        skillSugTargets.push(live);
         continue;
       }
       const docId = triageDocId(principalId, itemId);
@@ -439,7 +448,7 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
       return { dismissedIds, skippedIds, ...(undoToken ? { undoToken } : {}) };
     };
 
-    if (flowOptTargets.length === 0) {
+    if (flowOptTargets.length === 0 && skillSugTargets.length === 0) {
       return finalize([]);
     }
 
@@ -455,6 +464,18 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
           if (typeof res?.undoToken === 'string' && res.undoToken) {
             flowRetroUndoTokens.push(res.undoToken);
           }
+          dismissedIds.push(live.id);
+        } catch {
+          skippedIds.push(live.id);
+        }
+      }
+      for (const live of skillSugTargets) {
+        try {
+          const id = typeof live.payload.suggestionId === 'string' ? live.payload.suggestionId : live.ref;
+          await adapters.invokeAction!('skills.suggestions.dismiss', {
+            id,
+            ...(origin ? { origin } : {}),
+          });
           dismissedIds.push(live.id);
         } catch {
           skippedIds.push(live.id);
@@ -627,6 +648,16 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
             if (typeof res?.undoToken === 'string' && res.undoToken) {
               flowRetroUndoTokens.push(res.undoToken);
             }
+            results.push({ itemId, ok: true, status: 'applied' });
+            appliedCount += 1;
+            continue;
+          }
+          if (live.kind === 'skill_learning_suggestion' && adapters.invokeAction) {
+            const id = typeof live.payload.suggestionId === 'string' ? live.payload.suggestionId : live.ref;
+            await adapters.invokeAction('skills.suggestions.dismiss', {
+              id,
+              ...(origin ? { origin } : {}),
+            });
             results.push({ itemId, ok: true, status: 'applied' });
             appliedCount += 1;
             continue;

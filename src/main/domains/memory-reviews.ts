@@ -119,6 +119,7 @@ export function createReviews(
   memories: Memories,
   options?: {
     isReaddBlocked?: (botId: string, candidateText: string) => boolean;
+    onReviewSucceeded?: (info: { botId: string; sessionIds: string[] }) => void;
   },
 ) {
   const preferences = (botId: string): Settings =>
@@ -667,6 +668,13 @@ export function createReviews(
       error: success ? undefined : (run.error ?? 'REVIEW_SCOPE_INVALID'),
       version: review.version + 1,
     });
+    if (success && options?.onReviewSucceeded) {
+      try {
+        options.onReviewSucceeded({ botId: review.botId, sessionIds: [...review.sessionIds] });
+      } catch {
+        // Post-review hooks are best-effort and must never fail memory review settlement.
+      }
+    }
   }
   return { handlers, tick, maybeTriggerEventReview, prepare, validatePrepared, stage, settle };
 }

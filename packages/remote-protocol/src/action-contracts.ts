@@ -277,6 +277,11 @@ const REMOTE_ACTION_SPECS = {
   'skills.bind': capWrite('capabilities-manage-v1'),
   'skills.unbind': capWrite('capabilities-manage-v1'),
   'skills.setEnabled': capWrite('capabilities-manage-v1'),
+  'skills.suggestions.list': capRead('unified-inbox-v1', { coalescable: true }),
+  'skills.suggestions.apply': capWrite('unified-inbox-v1'),
+  'skills.suggestions.dismiss': capWrite('unified-inbox-v1'),
+  'skills.suggestions.settings': capRead('unified-inbox-v1', { coalescable: true }),
+  'skills.suggestions.saveSettings': capWrite('unified-inbox-v1'),
   'computer.listOptOuts': capRead('capabilities-manage-v1', { coalescable: true }),
   'channels.list': capRead('capabilities-manage-v1', { coalescable: true, timeoutMs: 12_000 }),
   'workspace.tree': capRead('capabilities-manage-v1', { coalescable: true }),
@@ -355,6 +360,23 @@ const REMOTE_ACTION_SPECS = {
   'models.cancelOAuth': capWrite('device-oauth-v1'),
   'models.commitOAuthConnection': capWrite('device-oauth-v1'),
 } as const satisfies Record<string, RemoteContractEntrySpec>;
+
+export const SKILL_OWNER_RPC_ACTIONS = [
+  'skills.list',
+  'skills.listSystem',
+  'skills.listForExecutor',
+  'skills.inspect',
+  'skills.listOptOuts',
+  'skills.clearOptOuts',
+  'skills.bind',
+  'skills.unbind',
+  'skills.setEnabled',
+  'skills.suggestions.list',
+  'skills.suggestions.apply',
+  'skills.suggestions.dismiss',
+  'skills.suggestions.settings',
+  'skills.suggestions.saveSettings',
+] as const;
 
 export type RemoteActionName = keyof typeof REMOTE_ACTION_SPECS;
 
