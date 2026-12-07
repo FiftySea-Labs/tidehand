@@ -91,6 +91,8 @@ export interface WarmCompactionPrefix {
   readonly messages: PromptMessage[];
   readonly promptCacheKey: string;
   readonly tools?: ToolDefinition[];
+  readonly connectionId?: string;
+  readonly modelId?: string;
 }
 
 export interface NativeCompactionTarget {

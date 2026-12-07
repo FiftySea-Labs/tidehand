@@ -86,7 +86,6 @@ export function BotEditorModal(props: {
   const avatarColor: AvatarToneId = avatar.tone;
   const [groupId, setGroupId] = useState<string>('');
   const [startersText, setStartersText] = useState('');
-  const [allowWebSearch, setAllowWebSearch] = useState(false);
   const [tightenToAsk, setTightenToAsk] = useState(false);
   const [disableShell, setDisableShell] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -110,7 +109,6 @@ export function BotEditorModal(props: {
       setAvatar(resolveBotAvatar(props.bot));
       setGroupId(props.bot.groupId ?? '');
       setStartersText((props.bot.starterPrompts ?? []).join('\n'));
-      setAllowWebSearch(Boolean(props.bot.allowWebSearch));
       setTightenToAsk(props.bot.permissionPolicy === 'ask');
       setDisableShell(false);
     } else {
@@ -120,7 +118,6 @@ export function BotEditorModal(props: {
       setAvatar(resolveBotAvatar({ id: 'new-bot', avatarColor: 'coral' }));
       setGroupId('');
       setStartersText('');
-      setAllowWebSearch(false);
       setTightenToAsk(!props.ownerAccess);
       setDisableShell(false);
     }
@@ -135,7 +132,6 @@ export function BotEditorModal(props: {
     setSummary(tpl.summary);
     setAvatar(tpl.avatar);
     setStartersText(tpl.starterPrompts.join('\n'));
-    setAllowWebSearch(Boolean(tpl.allowWebSearch));
   }
 
   async function handleSave() {
@@ -158,7 +154,6 @@ export function BotEditorModal(props: {
           avatarColor,
           avatar,
           starterPrompts,
-          allowWebSearch,
         };
         if (props.ownerAccess) {
           patch.groupId = groupId || null;
@@ -179,7 +174,6 @@ export function BotEditorModal(props: {
           avatar,
           starterPrompts: starterPrompts.length > 0 ? starterPrompts : undefined,
           groupId: props.ownerAccess && groupId ? groupId : undefined,
-          allowWebSearch,
           permissionPolicy: props.ownerAccess ? (tightenToAsk ? 'ask' : 'workspace_auto') : 'ask',
         });
       }
@@ -464,17 +458,6 @@ export function BotEditorModal(props: {
                     color: theme.colors.text,
                   },
                 ]}
-              />
-            </View>
-
-            <View style={styles.rowBetween}>
-              <Text style={{ color: theme.colors.text, fontSize: 14, flex: 1 }}>
-                {tMobile(props.language, 'mobile.bots.allowWebSearch')}
-              </Text>
-              <Switch
-                value={allowWebSearch}
-                onValueChange={setAllowWebSearch}
-                trackColor={{ false: theme.colors.quiet, true: theme.colors.action }}
               />
             </View>
 

@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import type {
   Data,
+  Item,
   Models,
   PromptMessage,
   RewindCommitResult,
@@ -184,6 +185,7 @@ test('starterPrompts normalize/cap at 4 and F17 tiered memories + read-only retr
 
 test('in-flight Steer (native + graceful fallback), queue drag reorder, and edit lock prevent race consumption', async () => {
   const executedOrder: string[] = [];
+  const preparedByPrompt = new Map<string, string[]>();
   const steeredPayloads: Array<{ runId: string; text: string }> = [];
   let allowSteer = true;
   let releaseFirstRun!: () => void;
@@ -199,6 +201,10 @@ test('in-flight Steer (native + graceful fallback), queue drag reorder, and edit
     async execute(execution) {
       const prompt = execution.prepared.messages.at(-1)?.content ?? '';
       executedOrder.push(prompt);
+      preparedByPrompt.set(
+        prompt,
+        execution.prepared.messages.filter((m) => m.role !== 'system').map((m) => `${m.role}:${m.content}`),
+      );
       const attemptId = execution.attempt({ modelId: 'fake' });
       execution.phase(attemptId, 'send_intent');
       execution.phase(attemptId, 'accepted');
@@ -289,6 +295,89 @@ test('in-flight Steer (native + graceful fallback), queue drag reorder, and edit
       runtime.runs.wait(r3.runId),
     ]);
     assert.deepEqual(executedOrder, ['TURN_1', 'PRIORITY_EDITED', 'TURN_4', 'TURN_2', 'TURN_3']);
+    // 5. Next-turn history must retain the settled `steered: true` user message from TURN_1.
+    const nextTurnHistory = preparedByPrompt.get('PRIORITY_EDITED') ?? [];
+    assert.ok(
+      nextTurnHistory.some((entry) => entry.startsWith('user:') && entry.includes('Mid-turn correction')),
+      `Subsequent turn history must retain steered user messages (got: ${JSON.stringify(nextTurnHistory)})`,
+    );
+  } finally {
+    await cleanup();
+  }
+});
+
+test('queued follow-up turn sees steered user messages whose seq was written after the queued turn', async () => {
+  const preparedByPrompt = new Map<string, string[]>();
+  let releaseFirstRun!: () => void;
+  let firstStarted!: () => void;
+  const firstStartedPromise = new Promise<void>((resolve) => {
+    firstStarted = resolve;
+  });
+  const firstReleasePromise = new Promise<void>((resolve) => {
+    releaseFirstRun = resolve;
+  });
+
+  const { store, runtime, cleanup, invoke } = setupHarness({
+    async execute(execution) {
+      const prompt = execution.prepared.messages.at(-1)?.content ?? '';
+      preparedByPrompt.set(
+        prompt,
+        execution.prepared.messages.filter((m) => m.role !== 'system').map((m) => `${m.role}:${m.content}`),
+      );
+      const attemptId = execution.attempt({ modelId: 'fake' });
+      execution.phase(attemptId, 'send_intent');
+      execution.phase(attemptId, 'accepted');
+      if (prompt === 'TURN_1') {
+        firstStarted();
+        await firstReleasePromise;
+      }
+      execution.delta(`ACK:${prompt}`);
+      return { text: `ACK:${prompt}` };
+    },
+    async steer() {
+      return 'steered';
+    },
+    steerCapability: () => 'native',
+  });
+
+  try {
+    const bot = await invoke<{ id: string }>('bots.save', { name: 'AnchorRunner', role: 'Keep steer history.' });
+    // 1. Start R1 (seq=1)
+    const r1 = await invoke<{ sessionId: string; runId: string }>('conversations.send', {
+      botId: bot.id,
+      requestId: 'anchor-q-1',
+      text: 'TURN_1',
+    });
+    await firstStartedPromise;
+
+    // 2. Queue R2 while R1 is still running (R2 user message gets seq=2)
+    const r2 = await invoke<{ runId: string; messageId: string }>('conversations.send', {
+      botId: bot.id,
+      sessionId: r1.sessionId,
+      requestId: 'anchor-q-2',
+      text: 'TURN_2',
+    });
+
+    // 3. Steer R1 AFTER R2 was queued (steered message gets seq=3 > R2's seq=2)
+    const steerRes = await invoke<SteerDeliveryResult>('runs.steerActive', {
+      botId: bot.id,
+      sessionId: r1.sessionId,
+      text: 'Late steer on TURN_1',
+    });
+    assert.equal(steerRes.delivery, 'steered');
+    assert.equal(steerRes.runId, r1.runId);
+    assert.ok(steerRes.messageId);
+
+    const r2Msg = store.get<Item & { seq: number }>('messages', r2.messageId);
+    const steeredMsg = store.get<Item & { seq: number; steered?: boolean }>('messages', steerRes.messageId);
+    assert.ok(r2Msg && steeredMsg && steeredMsg.seq > r2Msg.seq, 'steered message seq must exceed queued R2 seq');
+
+    // 4. Release R1 and wait for R2 to finish
+    releaseFirstRun();
+    await Promise.all([runtime.runs.wait(r1.runId), runtime.runs.wait(r2.runId)]);
+
+    const r2History = preparedByPrompt.get('TURN_2') ?? [];
+    assert.deepEqual(r2History, ['user:TURN_1\n\nLate steer on TURN_1', 'assistant:ACK:TURN_1', 'user:TURN_2']);
   } finally {
     await cleanup();
   }

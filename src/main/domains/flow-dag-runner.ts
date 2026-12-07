@@ -625,7 +625,24 @@ export async function executeDagFlow(params: {
       reconcileCancelledNodes();
       break;
     }
-    if (fatalRequiredFailure) break;
+    if (fatalRequiredFailure) {
+      for (const [id, entry] of entries.entries()) {
+        if (entry.state.status === 'pending') {
+          seq += 1;
+          entries.set(id, {
+            ...entry,
+            state: {
+              status: 'skipped',
+              required: entry.state.required,
+              ...preservedStepBilling(entry.state),
+            },
+            seq,
+          });
+        }
+      }
+      persistLiveStepResults(store, runs, execution, entries);
+      break;
+    }
     // Stop advancing downstream DAG waves once a step records a legitimate business early-exit
     // via `flow_report_no_update`, marking remaining pending steps as skipped cleanly.
     if (execution.prepared.metadata?.earlyExitRecorded === true) {

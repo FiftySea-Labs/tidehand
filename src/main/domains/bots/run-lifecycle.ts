@@ -171,13 +171,29 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
 
     const byId = new Map(messages.map((message) => [message.id, message]));
     const answered = new Set(messages.flatMap((message) => (message.userMessageId ? [message.userMessageId] : [])));
+    const answeredRunAnchor = new Map<string, Message | undefined>();
+    for (const message of messages) {
+      if (message.role !== 'assistant' || !message.runId) continue;
+      const originalUser = message.userMessageId ? byId.get(message.userMessageId) : undefined;
+      if (!answeredRunAnchor.has(message.runId) || (!answeredRunAnchor.get(message.runId) && originalUser)) {
+        answeredRunAnchor.set(message.runId, originalUser);
+      }
+    }
     const prior = messages.filter((message) => {
       if (message.role === 'system') return false;
-      const authorMessage = message.userMessageId ? byId.get(message.userMessageId) : undefined;
+      const isAnsweredSteer =
+        message.role === 'user' &&
+        message.steered === true &&
+        Boolean(message.runId && answeredRunAnchor.has(message.runId));
+      const authorMessage = message.userMessageId
+        ? byId.get(message.userMessageId)
+        : isAnsweredSteer && message.runId
+          ? answeredRunAnchor.get(message.runId)
+          : undefined;
       const position = authorMessage ?? message;
       if (ownMessage && position.seq >= ownMessage.seq) return false;
       if (!ownMessage && position.createdAt > attemptTime) return false;
-      return message.role === 'assistant' || answered.has(message.id);
+      return message.role === 'assistant' || answered.has(message.id) || isAnsweredSteer;
     });
 
     const openItem =

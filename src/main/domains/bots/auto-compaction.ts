@@ -482,6 +482,8 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
           messages: warmMessages,
           promptCacheKey: capturedCacheKey ?? computeBotSessionPromptCacheKey(bot.id, session.id),
           ...(capturedTools ? { tools: capturedTools } : {}),
+          ...(capturedPrefix?.connectionId ? { connectionId: capturedPrefix.connectionId } : {}),
+          ...(capturedPrefix?.modelId ? { modelId: capturedPrefix.modelId } : {}),
         };
       }
     }

@@ -1,4 +1,11 @@
-import { HostError, type Models, type PreparedRun, type PromptMessage, type Run } from '../../../shared/host';
+import {
+  HostError,
+  type ModelSelection,
+  type Models,
+  type PreparedRun,
+  type PromptMessage,
+  type Run,
+} from '../../../shared/host';
 import { renderSystemSegments } from '../../context/segments';
 import {
   buildCompactionPrompt,
@@ -135,8 +142,23 @@ export function createHostCompactionSummarizer(models: Models): CompactionSummar
           coalescedWarm.push({ role: 'user', content: instruction });
         }
         const hasImages = coalescedWarm.some((msg) => msg.parts?.some((part) => part.type === 'image'));
+        const pinnedSelection: ModelSelection | undefined =
+          warmPrefix.connectionId && warmPrefix.modelId
+            ? {
+                ...(selection?.effort !== undefined ? { effort: selection.effort } : {}),
+                ...(selection?.fast !== undefined ? { fast: selection.fast } : {}),
+                kind: 'direct',
+                connectionId: warmPrefix.connectionId,
+                modelId: warmPrefix.modelId,
+              }
+            : undefined;
+        const alreadyPinned =
+          pinnedSelection !== undefined &&
+          selection?.kind === 'direct' &&
+          selection.connectionId === pinnedSelection.connectionId &&
+          selection.modelId === pinnedSelection.modelId;
         const warmPrepared: PreparedRun = {
-          selection,
+          selection: pinnedSelection ?? selection,
           systemSegments: warmPrefix.systemSegments,
           messages: [{ role: 'system', content: renderSystemSegments(warmPrefix.systemSegments) }, ...coalescedWarm],
           tools: warmPrefix.tools ?? [],
@@ -148,8 +170,15 @@ export function createHostCompactionSummarizer(models: Models): CompactionSummar
             ...(hasImages ? { hasImages: true } : {}),
           },
         };
-        const warmText = await runCompactionCall(models, botId, warmPrepared, sessionId);
-        if (warmText && warmText.length >= 24) return warmText;
+        try {
+          const warmText = await runCompactionCall(models, botId, warmPrepared, sessionId);
+          if (warmText && warmText.length >= 24) return warmText;
+        } catch {
+          if (pinnedSelection && !alreadyPinned) {
+            const fallbackWarmText = await runCompactionCall(models, botId, { ...warmPrepared, selection }, sessionId);
+            if (fallbackWarmText && fallbackWarmText.length >= 24) return fallbackWarmText;
+          }
+        }
       } catch {
         // Fall back transparently to the cold compaction prompt below.
       }

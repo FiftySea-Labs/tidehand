@@ -251,14 +251,6 @@ export function BlueprintPreviewCard(props: {
               <label class="onboarding-check-row">
                 <input
                   type="checkbox"
-                  checked={props.blueprint.bot.allowWebSearch === true}
-                  onChange={(e) => updateBotField('allowWebSearch', e.currentTarget.checked)}
-                />
-                <span>{t('desktop.onboarding.allowWebSearchToggle')}</span>
-              </label>
-              <label class="onboarding-check-row">
-                <input
-                  type="checkbox"
                   checked={props.blueprint.bot.allowShell === true}
                   onChange={(e) => updateBotField('allowShell', e.currentTarget.checked)}
                 />

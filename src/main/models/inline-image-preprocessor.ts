@@ -3,6 +3,22 @@ import { readFile, stat } from 'node:fs/promises';
 import { getActiveImageEncoder, type ImageEncoderAdapter } from '../platform/image-encoder';
 
 export const DEFAULT_MAX_SINGLE_INLINE_IMAGE_BYTES = 5 * 1024 * 1024;
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+/**
+ * Synchronously reads width and height from a PNG IHDR header (first 24 bytes).
+ * Returns `null` when the buffer is not a valid PNG header or has zero dimensions.
+ */
+export function readPngDimensions(bytes: Buffer): { width: number; height: number } | null {
+  if (bytes.length < 24) return null;
+  if (!bytes.subarray(0, 8).equals(PNG_SIGNATURE)) return null;
+  if (bytes.readUInt32BE(8) !== 13) return null;
+  if (bytes.toString('ascii', 12, 16) !== 'IHDR') return null;
+  const width = bytes.readUInt32BE(16);
+  const height = bytes.readUInt32BE(20);
+  if (width === 0 || height === 0) return null;
+  return { width, height };
+}
 const MAX_SOURCE_READ_BYTES = 32 * 1024 * 1024;
 const MAX_CACHE_BYTES = 32 * 1024 * 1024;
 const MAX_CACHE_ENTRIES = 128;

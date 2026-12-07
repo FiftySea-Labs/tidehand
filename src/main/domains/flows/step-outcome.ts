@@ -1,5 +1,8 @@
 import type { PreparedRun } from '../../../shared/host';
 
+const isFailureStepStatus = (status: string): boolean =>
+  status === 'failed' || status === 'cancelled' || status === 'partial';
+
 export function recordFlowStep(
   prepared: PreparedRun,
   stepId: string,
@@ -17,12 +20,8 @@ export function recordFlowStep(
     ? (metadata.conditionalEffectGroups as string[][])
     : [];
   const earlyExitRecorded = metadata.earlyExitRecorded === true;
-  const failure = Object.values(results).find(
-    (result) => result.required && result.status !== 'succeeded' && result.status !== 'skipped',
-  );
-  const partial = Object.values(results).find(
-    (result) => !result.required && result.status !== 'succeeded' && result.status !== 'skipped',
-  );
+  const failure = Object.values(results).find((result) => result.required && isFailureStepStatus(result.status));
+  const partial = Object.values(results).find((result) => !result.required && isFailureStepStatus(result.status));
   const missingUnconditional = !earlyExitRecorded && always.some((id) => !Object.hasOwn(results, id));
   const missingConditionalGroup =
     !earlyExitRecorded &&
@@ -51,7 +50,7 @@ export function markFlowEarlyExit(prepared: PreparedRun, reason?: string) {
   const existing =
     (metadata.stepResults as Record<string, { status: string; required: boolean; error?: string }> | undefined) ?? {};
   const hasRealRequiredFailure = Object.values(existing).some(
-    (result) => result.required && result.status !== 'succeeded' && result.status !== 'skipped',
+    (result) => result.required && isFailureStepStatus(result.status),
   );
   if (hasRealRequiredFailure) {
     return;
@@ -82,5 +81,6 @@ export function markFlowEarlyExit(prepared: PreparedRun, reason?: string) {
     stepResults: results,
     stepOutcome: nextOutcome,
     earlyExitRecorded: true,
+    ...(reason ? { earlyExitReason: reason } : {}),
   };
 }

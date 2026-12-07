@@ -14,13 +14,22 @@ import {
   validateFlowAnswer,
   type FlowStepExecutionState,
 } from '../../shared/flow-graph';
-import { HostError, type Data, type Execution, type ExecutionResult, type Models, type Run } from '../../shared/host';
+import {
+  HostError,
+  type Data,
+  type Execution,
+  type ExecutionResult,
+  type Models,
+  type PreparedRun,
+  type Run,
+} from '../../shared/host';
 import { createRuntime } from '../runtime/runs';
 import { openWorkspace } from '../storage/sqlite';
 import { createUsageService } from '../usage';
+import { resolveStepAttachmentPayload } from './flow-dag-attachments';
 import { executeDagFlow } from './flow-dag-runner';
 import { executeFlowLifecycleTool, restoreFlowUpdateControlAction } from './flow-lifecycle-tools';
-import { validateFlowDefinition, type Flows } from './flows';
+import { markFlowEarlyExit, recordFlowStep, validateFlowDefinition, type Flows } from './flows';
 import { createDomains } from './index';
 
 function makeHarness() {
@@ -1484,7 +1493,7 @@ test('Track 6 CR regressions: independent child/inner cancel never turns parent 
     assert.equal(parent3.error, 'RUN_CANCELLED');
     const p3Steps = parent3.result?.stepResults as Record<string, FlowStepExecutionState>;
     assert.equal(p3Steps.s1?.status, 'failed');
-    assert.equal(p3Steps.s2?.status, 'pending');
+    assert.equal(p3Steps.s2?.status, 'skipped');
 
     // 4. Loop back-edge resets node to pending then parent is cancelled -> stepResults keeps iter-1 usage
     const loopCancelFlow = h.domains.handlers['flows.save']({
@@ -1561,6 +1570,279 @@ test('Track 6 CR regressions: independent child/inner cancel never turns parent 
     assert.equal(p4Steps.review?.modelCalls, 1);
     const sumStepTokens = Object.values(p4Steps).reduce((acc, s) => acc + (s.usage?.totalTokens ?? 0), 0);
     assert.equal(sumStepTokens, parent4.usage?.totalTokens);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('DAG early-exit stops downstream required steps with reason, preserves real required failures, disables web search on LLM conditions, and skips pending downstream steps on required failure', async () => {
+  const h = makeHarness();
+  try {
+    // 1. Early-exit via flow_report_no_update inside a DAG step stops downstream required step cleanly.
+    const earlyExitFlow = h.domains.handlers['flows.save']({
+      name: 'DAG Early Exit Flow',
+      goal: 'Stop downstream waves cleanly when no new updates exist.',
+      output: 'Summary',
+      executionMode: 'dag',
+      steps: [
+        { id: 'check_prs', title: 'Check PRs', kind: 'instruction', instruction: 'Check open PRs', required: true },
+        {
+          id: 'publish_digest',
+          title: 'Publish Digest',
+          kind: 'instruction',
+          instruction: 'Publish summary',
+          required: true,
+        },
+      ],
+      edges: [{ from: 'check_prs', to: 'publish_digest' }],
+    }) as { id: string };
+
+    const visitedSteps: string[] = [];
+    h.setModel(async (execution) => {
+      const stepId = String(execution.prepared.metadata?.activeDagStepId ?? '');
+      visitedSteps.push(stepId);
+      if (stepId === 'check_prs') {
+        const attemptId = execution.attempt({ modelId: 'fake' });
+        await execution.callTool(attemptId, 'c-early-1', 'flow_report_no_update', { reason: 'No new PRs' });
+        return { text: 'No new PRs found.' };
+      }
+      return { text: 'Should not execute downstream step.' };
+    });
+
+    const startEarly = h.domains.handlers['flows.start']({
+      flowId: earlyExitFlow.id,
+      requestId: 'dag-early-exit-1',
+    }) as { runId: string };
+    const earlyDone = await h.waitRun(startEarly.runId);
+    assert.equal(earlyDone.status, 'succeeded');
+    assert.deepEqual(visitedSteps, ['check_prs']);
+    const earlySteps = earlyDone.result?.stepResults as Record<string, FlowStepExecutionState>;
+    assert.equal(earlySteps.check_prs?.status, 'succeeded');
+    assert.equal(earlySteps.publish_digest?.status, 'skipped');
+    assert.equal(earlySteps.publish_digest?.error, 'No new PRs');
+
+    // 1b. Unit verification: markFlowEarlyExit & recordFlowStep must never mask a real required failure,
+    // while tolerating non-terminal statuses like running/pending/cached.
+    const failedPrep: PreparedRun = {
+      messages: [],
+      sessionMode: 'new_ephemeral',
+      metadata: {
+        stepResults: {
+          s1: { status: 'failed', required: true, error: 'UPSTREAM_500' },
+          s2: { status: 'pending', required: true },
+        },
+        stepOutcome: { status: 'failed', error: 'UPSTREAM_500' },
+      },
+    };
+    markFlowEarlyExit(failedPrep, 'No updates');
+    assert.equal(failedPrep.metadata?.earlyExitRecorded, undefined);
+    assert.equal(failedPrep.metadata?.earlyExitReason, undefined);
+    assert.deepEqual(failedPrep.metadata?.stepOutcome, { status: 'failed', error: 'UPSTREAM_500' });
+
+    const runningPrep: PreparedRun = {
+      messages: [],
+      sessionMode: 'new_ephemeral',
+      metadata: {
+        stepResults: {
+          s1: { status: 'running', required: true },
+          s2: { status: 'pending', required: true },
+          s0: { status: 'cached', required: true },
+          s3: { status: 'waiting_approval', required: true },
+        },
+      },
+    };
+    markFlowEarlyExit(runningPrep, 'Quiet day');
+    assert.equal(runningPrep.metadata?.earlyExitRecorded, true);
+    assert.equal(runningPrep.metadata?.earlyExitReason, 'Quiet day');
+
+    const cancelledPrep: PreparedRun = {
+      messages: [],
+      sessionMode: 'new_ephemeral',
+      metadata: {},
+    };
+    recordFlowStep(cancelledPrep, 's1', true, 'cancelled', 'RUN_CANCELLED');
+    assert.deepEqual(cancelledPrep.metadata?.stepOutcome, { status: 'failed', error: 'RUN_CANCELLED' });
+    markFlowEarlyExit(cancelledPrep, 'No updates');
+    assert.equal(cancelledPrep.metadata?.earlyExitRecorded, undefined);
+    assert.equal(cancelledPrep.metadata?.earlyExitReason, undefined);
+    assert.deepEqual(cancelledPrep.metadata?.stepOutcome, { status: 'failed', error: 'RUN_CANCELLED' });
+
+    const partialPrep: PreparedRun = {
+      messages: [],
+      sessionMode: 'new_ephemeral',
+      metadata: {},
+    };
+    recordFlowStep(partialPrep, 's1', true, 'partial', 'CHILD_PARTIAL');
+    assert.deepEqual(partialPrep.metadata?.stepOutcome, { status: 'failed', error: 'CHILD_PARTIAL' });
+    markFlowEarlyExit(partialPrep, 'No updates');
+    assert.equal(partialPrep.metadata?.earlyExitRecorded, undefined);
+    assert.equal(partialPrep.metadata?.earlyExitReason, undefined);
+    assert.deepEqual(partialPrep.metadata?.stepOutcome, { status: 'failed', error: 'CHILD_PARTIAL' });
+
+    const recordPrep: PreparedRun = {
+      messages: [],
+      sessionMode: 'new_ephemeral',
+      metadata: {
+        stepResults: {
+          s_cached: { status: 'cached', required: true },
+          s_pending: { status: 'pending', required: true },
+        },
+      },
+    };
+    recordFlowStep(recordPrep, 's_ok', true, 'succeeded');
+    assert.equal(recordPrep.metadata?.stepOutcome, undefined);
+
+    // 2. LLM condition step must explicitly disable allowWebSearch even when the Flow enables web search.
+    const condFlow = h.domains.handlers['flows.save']({
+      name: 'Condition No Web Search Flow',
+      goal: 'Evaluate a semantic condition without native web search.',
+      output: 'Result',
+      executionMode: 'dag',
+      allowWebSearch: true,
+      steps: [
+        {
+          id: 'judge',
+          title: 'Judge',
+          kind: 'condition',
+          instruction: 'Decide if the message asks for a refund',
+          conditionExpr: 'the user explicitly asks for a refund',
+          required: true,
+        },
+        { id: 'yes_branch', title: 'Yes', kind: 'instruction', instruction: 'Handle refund', required: true },
+        { id: 'no_branch', title: 'No', kind: 'instruction', instruction: 'Handle general query', required: true },
+      ],
+      edges: [
+        { from: 'judge', to: 'yes_branch', branch: 'yes' },
+        { from: 'judge', to: 'no_branch', branch: 'no' },
+      ],
+    }) as { id: string };
+
+    const seenAllowWebSearch = new Map<string, unknown>();
+    h.setModel(async (execution) => {
+      const stepId = String(execution.prepared.metadata?.activeDagStepId ?? '');
+      seenAllowWebSearch.set(stepId, execution.prepared.metadata?.allowWebSearch);
+      if (stepId === 'judge') {
+        return { text: '{"branch":"yes","reason":"Explicit refund request"}' };
+      }
+      return { text: 'Handled.' };
+    });
+
+    const startCond = h.domains.handlers['flows.start']({
+      flowId: condFlow.id,
+      requestId: 'dag-cond-noweb-1',
+    }) as { runId: string };
+    const condDone = await h.waitRun(startCond.runId);
+    assert.equal(condDone.status, 'succeeded');
+    assert.equal(seenAllowWebSearch.get('judge'), false, 'LLM condition step must explicitly set allowWebSearch=false');
+    assert.equal(seenAllowWebSearch.get('yes_branch'), true);
+
+    // 3. Required step failure must reconcile all remaining pending downstream steps to skipped.
+    const failFlow = h.domains.handlers['flows.save']({
+      name: 'Required Failure Reconciles Pending',
+      goal: 'Ensure unstarted downstream steps move from pending to skipped when a required step fails.',
+      output: 'Result',
+      executionMode: 'dag',
+      steps: [
+        { id: 'step_a', title: 'Step A', kind: 'instruction', instruction: 'Fetch data', required: true },
+        { id: 'step_b', title: 'Step B', kind: 'instruction', instruction: 'Transform data', required: true },
+        { id: 'step_c', title: 'Step C', kind: 'instruction', instruction: 'Deliver data', required: true },
+      ],
+      edges: [
+        { from: 'step_a', to: 'step_b' },
+        { from: 'step_b', to: 'step_c' },
+      ],
+    }) as { id: string };
+
+    h.setModel(async (execution) => {
+      const stepId = String(execution.prepared.metadata?.activeDagStepId ?? '');
+      if (stepId === 'step_a') {
+        throw new HostError('MODEL_ENDPOINT_FAILED');
+      }
+      return { text: 'unreachable' };
+    });
+
+    const startFail = h.domains.handlers['flows.start']({
+      flowId: failFlow.id,
+      requestId: 'dag-fail-reconcile-1',
+    }) as { runId: string };
+    const failDone = await h.waitRun(startFail.runId);
+    assert.equal(failDone.status, 'failed');
+    const failSteps = failDone.result?.stepResults as Record<string, FlowStepExecutionState>;
+    assert.equal(failSteps.step_a?.status, 'failed');
+    assert.equal(failSteps.step_b?.status, 'skipped');
+    assert.equal(failSteps.step_c?.status, 'skipped');
+
+    // 4. Downstream instruction/tool attachment scoping skips fields shadowed by upstreamTypedKeys.
+    const shadowedPayload = resolveStepAttachmentPayload({
+      step: {
+        id: 'downstream_step',
+        title: 'Downstream',
+        kind: 'instruction',
+        instruction: 'Use {{report}} and {{screenshot}}',
+        required: true,
+      },
+      forwardIncoming: [{ id: 'e1', from: 'entry', to: 'downstream_step' }],
+      flowAttachments: {
+        allParts: [
+          {
+            type: 'image',
+            attachmentId: 'att-r',
+            path: '/tmp/report.png',
+            name: 'report.png',
+            mimeType: 'image/png',
+          },
+          {
+            type: 'image',
+            attachmentId: 'att-s',
+            path: '/tmp/shot.png',
+            name: 'shot.png',
+            mimeType: 'image/png',
+          },
+        ],
+        hasImages: true,
+        byField: {
+          report: {
+            fieldName: 'report',
+            fieldType: 'image',
+            attachmentIds: ['att-r'],
+            parts: [
+              {
+                type: 'image',
+                attachmentId: 'att-r',
+                path: '/tmp/report.png',
+                name: 'report.png',
+                mimeType: 'image/png',
+              },
+            ],
+            hasImages: true,
+            textSummary: '',
+          },
+          screenshot: {
+            fieldName: 'screenshot',
+            fieldType: 'image',
+            attachmentIds: ['att-s'],
+            parts: [
+              {
+                type: 'image',
+                attachmentId: 'att-s',
+                path: '/tmp/shot.png',
+                name: 'shot.png',
+                mimeType: 'image/png',
+              },
+            ],
+            hasImages: true,
+            textSummary: '',
+          },
+        },
+        textSummary: 'Attachments manifest',
+      },
+      isSoloRun: false,
+      hasCachedUpstreamText: false,
+      upstreamTypedKeys: new Set(['report']),
+    });
+    assert.equal(shadowedPayload.parts.length, 1);
+    assert.equal(shadowedPayload.parts[0]?.type, 'image');
+    assert.equal(shadowedPayload.parts[0]?.type === 'image' ? shadowedPayload.parts[0].name : '', 'shot.png');
   } finally {
     await h.cleanup();
   }

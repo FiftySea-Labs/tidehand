@@ -279,10 +279,12 @@ export function createPi(
             if (input.signal.aborted) throw new RunError('EXECUTION_CANCELLED', 'cancelled');
             input.onSteerReady?.(async (steered) => {
               if (input.signal.aborted) return false;
+              const revokeSteer = proxy.authorizeSteer(steered.content);
               try {
                 await client.call('steer', { message: steered.content });
                 return true;
               } catch {
+                revokeSteer();
                 return false;
               }
             });

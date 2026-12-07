@@ -51,15 +51,16 @@ function parseArgumentsObject(value) {
 
 function normalizeBridgeToolCallArgs(rawArgs) {
   if (!isPlainRecord(rawArgs)) return {};
-  if (rawArgs.arguments !== undefined) return rawArgs;
-  const { name, input, ...rest } = rawArgs;
+  if (rawArgs.arguments !== undefined && rawArgs.arguments !== null) return rawArgs;
+  const hadNullArguments = rawArgs.arguments === null;
+  const { name, input, arguments: _nullArgs, ...rest } = rawArgs;
   if (typeof name !== 'string' || !name.trim()) return rawArgs;
   const restKeys = Object.keys(rest);
   if (restKeys.length === 0) {
     if (isPlainRecord(input)) {
       return { name, arguments: input };
     }
-    return rawArgs;
+    return hadNullArguments ? { name, arguments: {} } : rawArgs;
   }
   if (input === undefined) {
     return { name, arguments: rest };

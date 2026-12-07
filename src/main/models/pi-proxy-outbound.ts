@@ -1,5 +1,9 @@
 import { HostError, type Data, type PromptMessage } from '../../shared/host';
-import { DEFAULT_MAX_SINGLE_INLINE_IMAGE_BYTES, defaultInlineImagePreprocessor } from './inline-image-preprocessor';
+import {
+  DEFAULT_MAX_SINGLE_INLINE_IMAGE_BYTES,
+  defaultInlineImagePreprocessor,
+  readPngDimensions,
+} from './inline-image-preprocessor';
 import {
   applyAnthropicPromptCaching,
   buildAnthropicSystemBlocks,
@@ -144,10 +148,30 @@ async function encodeAnthropicMessage(
   return { role: message.role, content: blocks };
 }
 
+const XAI_MIN_PNG_AREA_PX = 512;
+
+function isXaiGrokResponsesTarget(
+  protocol: PiProxyDispatchParams['protocol'],
+  connection: RuntimeInput['connection'],
+  destination: string,
+  modelId: string,
+): boolean {
+  if (protocol !== 'openai-responses') return false;
+  if (connection.presetId === 'xai-api') return true;
+  if (/(?:^|[^a-z])grok/iu.test(modelId)) return true;
+  try {
+    const host = new URL(destination).hostname.toLowerCase();
+    if (host === 'api.x.ai' || host.endsWith('.x.ai')) return true;
+  } catch {
+    // Ignore malformed destination URLs; presetId and modelId checks already ran.
+  }
+  return false;
+}
+
 async function encodeResponsesMessage(
   message: PromptMessage,
   roleOverride?: string,
-  imageOptions?: { maxBytes?: number; signal?: AbortSignal },
+  imageOptions?: { maxBytes?: number; signal?: AbortSignal; minPngAreaPx?: number },
 ): Promise<Data> {
   const role = roleOverride ?? message.role;
   const images = message.parts?.filter((part) => part.type === 'image') ?? [];
@@ -162,6 +186,17 @@ async function encodeResponsesMessage(
       signal: imageOptions?.signal,
     });
     if ('base64' in encoded) {
+      if (imageOptions?.minPngAreaPx) {
+        const headerBytes = Buffer.from(encoded.base64.slice(0, 32), 'base64');
+        const dims = readPngDimensions(headerBytes);
+        if (dims && dims.width * dims.height < imageOptions.minPngAreaPx) {
+          blocks.push({
+            type: 'input_text',
+            text: `[Image omitted: PNG ${img.name} (${dims.width}x${dims.height}, <${imageOptions.minPngAreaPx} px) is below provider minimum dimensions]`,
+          });
+          continue;
+        }
+      }
       blocks.push({ type: 'input_image', image_url: `data:${encoded.mimeType};base64,${encoded.base64}` });
     } else {
       blocks.push({ type: 'input_text', text: encoded.omittedNotice });
@@ -223,10 +258,15 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
   const injectedResponsesCacheKey = protocol === 'openai-responses' && Boolean(promptCacheKey);
   const path = protocol === 'anthropic-messages' && destination.endsWith('/v1') ? 'messages' : actionPath;
 
+  const minPngAreaPx = isXaiGrokResponsesTarget(protocol, input.connection, destination, input.modelId)
+    ? XAI_MIN_PNG_AREA_PX
+    : undefined;
+
   const buildOutbound = async (activeMessages: PromptMessage[], singleImageMaxBytes?: number) => {
     const imageOpts = {
       maxBytes: singleImageMaxBytes ?? DEFAULT_MAX_SINGLE_INLINE_IMAGE_BYTES,
       signal: upstreamSignal,
+      ...(minPngAreaPx !== undefined ? { minPngAreaPx } : {}),
     };
     const systemText = activeMessages
       .filter((item) => item.role === 'system')
