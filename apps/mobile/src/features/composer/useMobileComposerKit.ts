@@ -97,6 +97,7 @@ export interface MobileComposerKitState {
   removeTrayRef: (kind: 'file' | 'dir' | 'skill', id: string) => void;
   dismissPalette: () => void;
   clearComposerState: () => void;
+  restoreComposerState: (nextDraft: string, mentions: TrackedDraftMention[], trayRefs: TrayContextRef[]) => void;
   serializeForSend: () => {
     wireText: string;
     contextRefs: StructuredContextRef[];
@@ -443,6 +444,19 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
     setSelection({ start: 0, end: 0 });
   }, []);
 
+  const restoreComposerState = useCallback(
+    (nextDraft: string, mentions: TrackedDraftMention[], trayRefs: TrayContextRef[]) => {
+      prevDraftRef.current = nextDraft;
+      setTrackedMentions(mentions);
+      setTrayContextRefs(trayRefs);
+      setDrillDir(undefined);
+      setDismissedKey(undefined);
+      setDraft(nextDraft);
+      setSelection({ start: nextDraft.length, end: nextDraft.length });
+    },
+    [setDraft],
+  );
+
   const serializeForSend = useCallback(() => {
     const trimmed = draft.trim();
     const slashInvocation = trayContextRefs.length === 0 ? parseSlashInvocation(trimmed, { isGroupChat }) : undefined;
@@ -503,6 +517,7 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
     removeTrayRef,
     dismissPalette,
     clearComposerState,
+    restoreComposerState,
     serializeForSend,
   };
 }

@@ -190,14 +190,7 @@ export function forkBotConversation(deps: ConversationOpsDeps, input: Data): Ses
       }
     }
 
-    const forkOrigin =
-      input.origin && typeof input.origin === 'object' && !Array.isArray(input.origin)
-        ? (input.origin as Data)
-        : undefined;
-    const forkOwner =
-      typeof forkOrigin?.principalId === 'string' && forkOrigin.principalId.trim()
-        ? forkOrigin.principalId.trim()
-        : OWNER_PRINCIPAL_ID;
+    const { principalId: forkOwner } = resolveCallerOriginAndPolicy(input);
     return store.put<Session>(STORE_TABLES.bot_sessions, {
       id: forkedId,
       version: 1,
@@ -364,16 +357,7 @@ export function commitBotConversationRewind(deps: ConversationOpsDeps, input: Da
     const currentRemove = currentMessages.filter((msg) => msg.seq >= target.seq);
     const currentIds = currentRemove.map((msg) => msg.id);
     const currentSet = new Set(currentIds);
-    const rewindOrigin =
-      input.origin && typeof input.origin === 'object' && !Array.isArray(input.origin)
-        ? (input.origin as Data)
-        : undefined;
-    const rewindPrincipalId =
-      typeof rewindOrigin?.principalId === 'string' && rewindOrigin.principalId.trim()
-        ? rewindOrigin.principalId.trim()
-        : OWNER_PRINCIPAL_ID;
-    const rewindPolicy =
-      rewindPrincipalId !== OWNER_PRINCIPAL_ID ? deps.aclStore?.resolvePolicy(rewindPrincipalId) : undefined;
+    const { policy: rewindPolicy } = resolveCallerOriginAndPolicy(input, deps.aclStore);
     const canMutateMemory = canCallerMutateBotMemory(rewindPolicy, botId);
     const memPreview =
       canMutateMemory && previewMemoryRemoval
@@ -418,16 +402,7 @@ export function previewBotConversationDeletion(
 ) {
   const row = deps.getSession(text(input.botId, 'botId', 200), text(input.sessionId, 'sessionId', 200));
   const sources = new Set([row.id, ...deps.sessionMessages(row.botId, row.id).map((message) => message.id)]);
-  const previewOrigin =
-    input.origin && typeof input.origin === 'object' && !Array.isArray(input.origin)
-      ? (input.origin as Data)
-      : undefined;
-  const callerPrincipalId =
-    typeof previewOrigin?.principalId === 'string' && previewOrigin.principalId.trim()
-      ? previewOrigin.principalId.trim()
-      : OWNER_PRINCIPAL_ID;
-  const callerPolicy =
-    callerPrincipalId !== OWNER_PRINCIPAL_ID ? deps.aclStore?.resolvePolicy(callerPrincipalId) : undefined;
+  const { policy: callerPolicy } = resolveCallerOriginAndPolicy(input, deps.aclStore);
   const isNonOwner = Boolean(callerPolicy && !isOwnerPolicy(callerPolicy));
   const includeMemories = !isNonOwner || canCallerMutateBotMemory(callerPolicy, row.botId);
   const includeSchedules = !isNonOwner || callerPolicy?.flows.canToggleSchedules === true;
@@ -506,7 +481,9 @@ export function editAndResendBotConversation(deps: ConversationOpsDeps, input: D
     const boundAttachments =
       attachmentIds.length && deps.attachments
         ? deps.attachments.bindToSession(botId, sessionId, attachmentIds)
-        : (targetUser.attachments ?? []);
+        : normalizedAttachmentIds !== undefined
+          ? []
+          : (targetUser.attachments ?? []);
 
     const run = runs.start({
       requestId: 'conversation:edit:' + botId + ':' + key,
@@ -523,12 +500,17 @@ export function editAndResendBotConversation(deps: ConversationOpsDeps, input: D
       ...(boundAttachments.length ? { inputRefs: boundAttachments.map((item) => item.id) } : {}),
       origin: { ...(editOrigin ?? {}), editedMessageId: messageId },
     });
-    store.put<Message>(STORE_TABLES.messages, {
+    const nextTargetUser: Message = {
       ...targetUser,
       text: nextText,
       runId: run.id,
-      ...(boundAttachments.length ? { attachments: boundAttachments } : {}),
-    });
+    };
+    if (boundAttachments.length) {
+      nextTargetUser.attachments = boundAttachments;
+    } else {
+      delete nextTargetUser.attachments;
+    }
+    store.put<Message>(STORE_TABLES.messages, nextTargetUser);
     bumpSessionHistoryEpoch(store, session);
     deps.onSessionReset?.(sessionId);
     const output = { sessionId, messageId, runId: run.id, truncatedCount: toRemove.length };

@@ -242,6 +242,39 @@ test('groupChats.send enforces attachment ownership and natively supports both g
       attachmentId: 'att-member-group-v2',
     });
     assert.equal(allowGroupDl.allowed, true);
+
+    // attachments.list filter also supports owner:{kind:'group',id} without redundant groupChatId.
+    const ownerOnlyGroupSession = {
+      id: 'gs-owner-private',
+      groupChatId: 'gc-1',
+      ownerPrincipalId: OWNER_PRINCIPAL_ID,
+      visibility: 'private',
+    };
+    store.put('group_sessions', ownerOnlyGroupSession);
+    const listFiltered = enforcer.filterRpcResult(member, 'attachments.list', { groupChatId: 'gc-1' }, [
+      {
+        id: 'att-owner-kind-group-shared',
+        owner: { kind: 'group', id: 'gc-1' },
+        sessionId: 'gs-shared',
+        uploadedByPrincipalId: OWNER_PRINCIPAL_ID,
+      },
+      {
+        id: 'att-owner-kind-group-private',
+        owner: { kind: 'group', id: 'gc-1' },
+        sessionId: 'gs-owner-private',
+        uploadedByPrincipalId: OWNER_PRINCIPAL_ID,
+      },
+      {
+        id: 'att-owner-kind-other-group',
+        owner: { kind: 'group', id: 'gc-unauthorized' },
+        sessionId: 'gs-shared',
+        uploadedByPrincipalId: member.id,
+      },
+    ]) as Array<{ id: string }>;
+    assert.deepEqual(
+      listFiltered.map((item) => item.id),
+      ['att-owner-kind-group-shared'],
+    );
   } finally {
     cleanup();
   }

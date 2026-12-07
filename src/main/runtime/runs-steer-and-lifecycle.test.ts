@@ -210,6 +210,25 @@ test('runs.promoteQueuedToSteer locks queued run during in-flight steer to preve
     const promotePromise = invoke<SteerDeliveryResult>('runs.promoteQueuedToSteer', { runId: queued.runId });
     await steerEntered;
 
+    // While promoteQueuedToSteer awaits `models.steer`, concurrent mutations on the queued run MUST be rejected.
+    await assert.rejects(
+      () => invoke('runs.updateQueued', { runId: queued.runId, text: 'CONCURRENT_OVERWRITE' }),
+      (err: { code?: string }) => err.code === 'QUEUED_RUN_EDIT_LOCKED',
+    );
+    await assert.rejects(
+      () => invoke('runs.lockQueuedEdit', { runId: queued.runId, locked: false }),
+      (err: { code?: string }) => err.code === 'QUEUED_RUN_EDIT_LOCKED',
+    );
+    await assert.rejects(
+      () =>
+        invoke('runs.reorderQueued', {
+          botId: bot.id,
+          sessionId: first.sessionId,
+          runIds: [queued.runId],
+        }),
+      (err: { code?: string }) => err.code === 'QUEUED_RUN_EDIT_LOCKED',
+    );
+
     // While `models.steer` is awaiting, the active run settles and calls `pump()`.
     releaseFirst();
     await runtime.runs.wait(first.runId);
@@ -231,6 +250,96 @@ test('runs.promoteQueuedToSteer locks queued run during in-flight steer to preve
     assert.deepEqual(executedTexts, ['ACTIVE_1'], 'steered queued message must not execute a second time');
     assert.equal(store.get<Run>('runs', queued.runId)?.status, 'cancelled');
     assert.equal(store.get<Run>('runs', queued.runId)?.error, 'STEERED_INTO_ACTIVE');
+  } finally {
+    await cleanup();
+  }
+});
+
+test('runs.promoteQueuedToSteer emits steer_injected with text/messageId and falls back cleanly to queue head', async () => {
+  let markActiveStarted!: () => void;
+  const activeStarted = new Promise<void>((resolve) => {
+    markActiveStarted = resolve;
+  });
+  let releaseActive!: () => void;
+  const activeGate = new Promise<void>((resolve) => {
+    releaseActive = resolve;
+  });
+  let nextSteerOutcome: 'steered' | 'no_active_turn' = 'steered';
+  const steerEvents: Array<Record<string, unknown>> = [];
+  const executionOrder: string[] = [];
+
+  const { store, runtime, invoke, cleanup } = setupRuntimeHarness({
+    async execute(execution) {
+      const text = String(execution.run.request.input?.text ?? '');
+      executionOrder.push(text);
+      const attemptId = execution.attempt({ modelId: 'fake' });
+      execution.phase(attemptId, 'send_intent');
+      execution.phase(attemptId, 'accepted');
+      if (text === 'ACTIVE_LIVE') {
+        markActiveStarted();
+        await activeGate;
+      }
+      execution.phase(attemptId, 'terminal');
+      return { text: `OK:${text}` };
+    },
+    async steer() {
+      return nextSteerOutcome;
+    },
+    steerCapability: () => 'native',
+  });
+
+  runtime.onEvent((event) => {
+    if (event.type === 'steer_injected') steerEvents.push(event.payload);
+  });
+
+  try {
+    const bot = await invoke<{ id: string }>('bots.save', { name: 'SteerPayloadBot', role: 'Test steer payload.' });
+    const first = await invoke<{ sessionId: string; runId: string }>('conversations.send', {
+      botId: bot.id,
+      requestId: 'sp-active',
+      text: 'ACTIVE_LIVE',
+    });
+    await activeStarted;
+
+    // 1. Steer succeeds while active run is still running -> steer_injected carries text + messageId + promotedRunId.
+    const q1 = await invoke<{ runId: string; messageId: string }>('conversations.send', {
+      botId: bot.id,
+      sessionId: first.sessionId,
+      requestId: 'sp-q1',
+      text: 'PROMOTE_STEER_TEXT',
+    });
+    nextSteerOutcome = 'steered';
+    const steeredRes = await invoke<SteerDeliveryResult>('runs.promoteQueuedToSteer', { runId: q1.runId });
+    assert.equal(steeredRes.delivery, 'steered');
+    assert.equal(steerEvents.length, 1);
+    assert.equal(steerEvents[0]?.promotedRunId, q1.runId);
+    assert.equal(steerEvents[0]?.messageId, q1.messageId);
+    assert.equal(steerEvents[0]?.text, 'PROMOTE_STEER_TEXT');
+
+    // 2. Fallback when models.steer returns 'no_active_turn' -> unlocks and promotes q3 ahead of q2.
+    const q2 = await invoke<{ runId: string }>('conversations.send', {
+      botId: bot.id,
+      sessionId: first.sessionId,
+      requestId: 'sp-q2',
+      text: 'QUEUED_SECOND',
+    });
+    const q3 = await invoke<{ runId: string }>('conversations.send', {
+      botId: bot.id,
+      sessionId: first.sessionId,
+      requestId: 'sp-q3',
+      text: 'QUEUED_PROMOTED_TO_HEAD',
+    });
+    nextSteerOutcome = 'no_active_turn';
+    const fallbackRes = await invoke<SteerDeliveryResult>('runs.promoteQueuedToSteer', { runId: q3.runId });
+    assert.equal(fallbackRes.delivery, 'queued');
+    assert.equal(fallbackRes.reason, 'NO_ACTIVE_TURN');
+    assert.equal(store.get<Run>('runs', q3.runId)?.editLockedAt, undefined);
+
+    releaseActive();
+    await runtime.runs.wait(first.runId);
+    await runtime.runs.wait(q3.runId);
+    await runtime.runs.wait(q2.runId);
+    assert.deepEqual(executionOrder, ['ACTIVE_LIVE', 'QUEUED_PROMOTED_TO_HEAD', 'QUEUED_SECOND']);
   } finally {
     await cleanup();
   }
@@ -312,8 +421,9 @@ test('auto-continuation preserves prepared tool index across turns for meta-tool
   }
 });
 
-test('finish() defers settled event broadcast until after SQLite commit and emits started lifecycle event', async () => {
-  const observedEvents: Array<{ type: string; status?: unknown; error?: unknown; runStatus?: unknown }> = [];
+test('finish() defers settled event broadcast until after SQLite commit and preserves buffered reasoning on rollback', async () => {
+  const observedEvents: Array<{ seq: number; type: string; status?: unknown; error?: unknown; runStatus?: unknown }> =
+    [];
   let failSettle = true;
 
   const root = mkdtempSync(join(tmpdir(), 'tidehand-finish-tx-'));
@@ -332,6 +442,7 @@ test('finish() defers settled event broadcast until after SQLite commit and emit
 
   runtime.onEvent((event) => {
     observedEvents.push({
+      seq: event.seq,
       type: event.type,
       status: event.payload.status,
       error: event.payload.error,
@@ -345,6 +456,9 @@ test('finish() defers settled event broadcast until after SQLite commit and emit
       const attemptId = execution.attempt({ modelId: 'fake' });
       execution.phase(attemptId, 'send_intent');
       execution.phase(attemptId, 'accepted');
+      execution.reasoningDelta?.('Buffered chain of thought before settle');
+      execution.delta?.('Hello after commit');
+      execution.phase(attemptId, 'terminal');
       return { text: 'Hello after commit' };
     },
   });
@@ -361,17 +475,28 @@ test('finish() defers settled event broadcast until after SQLite commit and emit
     const settled = await runtime.runs.wait(sent.runId);
     assert.equal(settled.status, 'interrupted');
     assert.equal(settled.error, 'RESULT_PERSIST_FAILED');
+    assert.equal(
+      settled.reasoning,
+      'Buffered chain of thought before settle',
+      'pre-flush before finish() transaction must preserve buffered reasoning across settle rollback',
+    );
 
     // Lifecycle check (B-16): `preparing`, `attempt_phase(dispatching)`, `started(running)` all emitted.
     assert.ok(observedEvents.some((e) => e.type === 'preparing' && e.runStatus === 'preparing'));
     assert.ok(observedEvents.some((e) => e.type === 'attempt_phase' && e.runStatus === 'dispatching'));
     assert.ok(observedEvents.some((e) => e.type === 'started' && e.runStatus === 'running'));
 
-    // Transaction boundary check (B-23): NO bogus `succeeded` settled event was ever emitted before rollback!
+    // Transaction boundary check (B-23): NO bogus `succeeded` settled event was ever emitted before rollback,
+    // and event sequence numbers stay strictly monotonic across rollback recovery!
     const settledEvents = observedEvents.filter((e) => e.type === 'settled');
     assert.equal(settledEvents.length, 1, 'only the committed rollback recovery settled event may be broadcast');
     assert.equal(settledEvents[0]?.status, 'interrupted');
     assert.equal(settledEvents[0]?.error, 'RESULT_PERSIST_FAILED');
+    const maxPreSettledSeq = Math.max(...observedEvents.filter((e) => e.type !== 'settled').map((e) => e.seq));
+    assert.ok(
+      (settledEvents[0]?.seq ?? 0) > maxPreSettledSeq,
+      `settled seq (${settledEvents[0]?.seq}) must exceed last live delta seq (${maxPreSettledSeq})`,
+    );
 
     // Verify runs.list groupChatId / groupSessionId filtering (B-25).
     failSettle = false;

@@ -496,23 +496,31 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
       const mode = botId ? getBotGrantMode(policy, botId) : 'none';
       return value.filter((item) => {
         if (!item || typeof item !== 'object') return false;
-        const meta = item as { groupChatId?: string; sessionId?: string; uploadedByPrincipalId?: string };
-        if (meta.groupChatId) {
-          const gMode = getGroupGrantMode(policy, meta.groupChatId);
+        const meta = item as {
+          groupChatId?: string;
+          owner?: { kind?: string; id?: string };
+          sessionId?: string;
+          uploadedByPrincipalId?: string;
+        };
+        if (meta.owner?.kind === 'flow') {
+          return Boolean(meta.owner.id && getFlowGrantMode(policy, meta.owner.id) !== 'none');
+        }
+        if (meta.groupChatId || meta.owner?.kind === 'group') {
+          const groupChatId = meta.groupChatId || meta.owner?.id || '';
+          if (!groupChatId) return false;
+          const gMode = getGroupGrantMode(policy, groupChatId);
           if (!isGroupReadable(gMode)) return false;
           if (meta.sessionId) {
             const gSess = ctx.store.get<
               Item & { groupChatId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
             >(STORE_TABLES.group_sessions, meta.sessionId);
-            return Boolean(
-              gSess && gSess.groupChatId === meta.groupChatId && canAccessGroupSession(policy, gMode, gSess),
-            );
+            return Boolean(gSess && gSess.groupChatId === groupChatId && canAccessGroupSession(policy, gMode, gSess));
           }
           return resolveAttachmentUploaderPrincipalId(meta) === policy.id;
         }
         if (meta.sessionId) {
           const sess = ctx.store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
-            'bot_sessions',
+            STORE_TABLES.bot_sessions,
             meta.sessionId,
           );
           return Boolean(sess && canAccessSession(policy, mode, sess));

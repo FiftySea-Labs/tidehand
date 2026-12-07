@@ -154,6 +154,51 @@ test('conversations.editAndResend enforces transaction-first idempotency before 
     assert.equal(activeReplay.runId, activeEdit.runId);
     releaseSecondEdit();
     await runtime.runs.wait(activeEdit.runId);
+
+    // 5. Omitting `attachmentIds` preserves attachments, while explicit `attachmentIds: []` clears them.
+    const staged = await invoke<{ id: string }>('attachments.stageFromData', {
+      botId: bot.id,
+      name: 'spec.txt',
+      mimeType: 'text/plain',
+      base64: Buffer.from('hello').toString('base64'),
+    });
+    const withAtt = await invoke<{ sessionId: string; messageId: string; runId: string }>('conversations.send', {
+      botId: bot.id,
+      sessionId: initial.sessionId,
+      requestId: 'send-with-att',
+      text: 'WITH_ATT',
+      attachmentIds: [staged.id],
+    });
+    await runtime.runs.wait(withAtt.runId);
+
+    const preserved = await invoke<{ runId: string }>('conversations.editAndResend', {
+      botId: bot.id,
+      sessionId: initial.sessionId,
+      messageId: withAtt.messageId,
+      requestId: 'edit-keep-att',
+      text: 'STILL_WITH_ATT',
+    });
+    await runtime.runs.wait(preserved.runId);
+    assert.deepEqual(runtime.runs.get(preserved.runId)?.request.inputRefs, [staged.id]);
+
+    const cleared = await invoke<{ runId: string }>('conversations.editAndResend', {
+      botId: bot.id,
+      sessionId: initial.sessionId,
+      messageId: withAtt.messageId,
+      requestId: 'edit-clear-att',
+      text: 'WITHOUT_ATT',
+      attachmentIds: [],
+    });
+    await runtime.runs.wait(cleared.runId);
+    const updatedPage = await invoke<{ items: Array<{ id: string; attachments?: unknown[] }> }>('conversations.page', {
+      botId: bot.id,
+      sessionId: initial.sessionId,
+      limit: 20,
+    });
+    const editedMsg = updatedPage.items.find((item) => item.id === withAtt.messageId);
+    assert.equal(editedMsg?.attachments, undefined, 'explicit attachmentIds: [] must clear previous attachments');
+    const clearedRun = runtime.runs.get(cleared.runId);
+    assert.equal(clearedRun?.request.inputRefs, undefined, 'cleared attachments must not remain in run inputRefs');
   } finally {
     await cleanup();
   }

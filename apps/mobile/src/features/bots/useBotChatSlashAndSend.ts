@@ -232,7 +232,9 @@ export function useBotChatSlashAndSend(params: {
       const editTargetId = editingMessageId;
       const locationToSend = attachedLocation ?? undefined;
       const rollbackSnapshot = {
-        draft: rawText,
+        draft: draft ?? rawText,
+        trackedMentions: [...composerKit.trackedMentions],
+        trayContextRefs: [...composerKit.trayContextRefs],
         attachments: [...attachments],
         location: attachedLocation,
         quote: quotedMessage,
@@ -271,8 +273,11 @@ export function useBotChatSlashAndSend(params: {
         );
       } catch (sendErr) {
         if (!draftRef.current.trim()) {
-          setDraft(rollbackSnapshot.draft);
-          composerKit.onChangeText(rollbackSnapshot.draft);
+          composerKit.restoreComposerState(
+            rollbackSnapshot.draft,
+            rollbackSnapshot.trackedMentions,
+            rollbackSnapshot.trayContextRefs,
+          );
           setAttachments(rollbackSnapshot.attachments);
           setAttachedLocation(rollbackSnapshot.location);
           setQuotedMessage(rollbackSnapshot.quote);

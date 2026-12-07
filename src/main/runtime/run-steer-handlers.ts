@@ -64,6 +64,7 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
       return store.transaction(() => {
         const current = get(id);
         if (!current || current.status !== 'queued' || active.has(id)) throw new HostError('RUN_NOT_QUEUED');
+        if (promotingRuns.has(id)) throw new HostError('QUEUED_RUN_EDIT_LOCKED', { runId: id });
         const updated: Run = {
           ...current,
           editLockedAt: undefined,
@@ -93,6 +94,7 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
       return store.transaction(() => {
         const current = get(id);
         if (!current || current.status !== 'queued' || active.has(id)) throw new HostError('RUN_NOT_QUEUED');
+        if (promotingRuns.has(id)) throw new HostError('QUEUED_RUN_EDIT_LOCKED', { runId: id });
         const updated: Run = { ...current, editLockedAt: locked ? now() : undefined };
         store.put(STORE_TABLES.runs, updated);
         if (!locked) publish();
@@ -120,7 +122,9 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
           if (seen.has(id)) continue;
           const row = byId.get(id);
           if (!row) continue;
-          if (isEditLocked(row)) throw new HostError('QUEUED_RUN_EDIT_LOCKED', { runId: id });
+          if (isEditLocked(row) || promotingRuns.has(row.id)) {
+            throw new HostError('QUEUED_RUN_EDIT_LOCKED', { runId: id });
+          }
           seen.add(id);
           merged.push(row);
         }
@@ -293,11 +297,12 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
         }
         lockToken = randomUUID();
         targetActiveRunId = activeRunId;
-        promotingRuns.set(id, { token: lockToken, activeRunId });
         store.put<Run>(STORE_TABLES.runs, { ...queuedRun, editLockedAt: now() });
       });
 
       if (lockToken && targetActiveRunId) {
+        promotingRuns.set(id, { token: lockToken, activeRunId: targetActiveRunId });
+        let steerThrew = false;
         try {
           const outcome = models?.steer
             ? await models.steer(targetActiveRunId, { role: 'user', content: queuedText })
@@ -322,18 +327,24 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
               }
               const refreshed = get(targetActiveRunId!);
               if (refreshed && !terminal(refreshed.status)) {
+                const steeredMessageId =
+                  typeof latestQueued?.request.input?.messageId === 'string'
+                    ? latestQueued.request.input.messageId
+                    : id;
                 const nextSteered = [
                   ...(refreshed.steeredInputs ?? []),
                   {
-                    id:
-                      typeof latestQueued?.request.input?.messageId === 'string'
-                        ? latestQueued.request.input.messageId
-                        : id,
+                    id: steeredMessageId,
                     text: queuedText,
                     createdAt: now(),
                   },
                 ];
-                update(targetActiveRunId!, 'steer_injected', { steeredInputs: nextSteered }, { promotedRunId: id });
+                update(
+                  targetActiveRunId!,
+                  'steer_injected',
+                  { steeredInputs: nextSteered },
+                  { promotedRunId: id, messageId: steeredMessageId, text: queuedText.slice(0, 400) },
+                );
               }
             });
             promotingRuns.delete(id);
@@ -341,16 +352,21 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
             return { delivery: 'steered', runId: targetActiveRunId } satisfies SteerDeliveryResult;
           }
           fallbackReason = outcome === 'no_active_turn' ? 'NO_ACTIVE_TURN' : 'STEER_UNSUPPORTED';
+        } catch (err) {
+          steerThrew = true;
+          throw err;
         } finally {
           if (promotingRuns.get(id)?.token === lockToken) {
             promotingRuns.delete(id);
-            store.transaction(() => {
-              const stillQueued = get(id);
-              if (stillQueued && stillQueued.status === 'queued' && stillQueued.editLockedAt !== undefined) {
-                store.put<Run>(STORE_TABLES.runs, { ...stillQueued, editLockedAt: undefined });
-              }
-            });
-            publish();
+            if (steerThrew) {
+              store.transaction(() => {
+                const stillQueued = get(id);
+                if (stillQueued && stillQueued.status === 'queued' && stillQueued.editLockedAt !== undefined) {
+                  store.put<Run>(STORE_TABLES.runs, { ...stillQueued, editLockedAt: undefined });
+                }
+              });
+              publish();
+            }
           }
         }
       }

@@ -247,6 +247,14 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
   }
 
   function finish(id: string, prepared: PreparedRun | undefined, status: RunStatus, patch: Partial<Run> = {}) {
+    // Flush already-broadcast streaming deltas in their own transaction before entering the
+    // terminal settlement transaction so a `domains.settle()` rollback never drops buffered
+    // reasoning/text or regresses `lastSeq` below what live clients have already received.
+    try {
+      flushLiveRunToStore(id);
+    } catch {
+      // Best-effort pre-flush; `update()` below will retry inside the settlement path.
+    }
     try {
       store.transaction(() => {
         const previous = get(id);
