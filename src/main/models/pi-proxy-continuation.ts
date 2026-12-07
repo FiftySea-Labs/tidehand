@@ -14,12 +14,13 @@ interface AuthorizedSteerEntry {
 export interface AuthorizedSteerMatch {
   readonly messageSteerByIndex: ReadonlyMap<number, string>;
   readonly responsesSteerByIndex: ReadonlyMap<number, string>;
+  readonly anthropicToolResultSteersByIndex: ReadonlyMap<number, readonly string[]>;
   readonly hasNewSteer: boolean;
   markConsumed(): void;
 }
 
 export interface AuthorizedSteerLedger {
-  authorize(content: string): () => void;
+  authorize(content: string): (() => void) | undefined;
   matchContinuation(params: {
     protocol: ModelProtocol;
     upstreamMessages: readonly Data[];
@@ -77,15 +78,15 @@ export function createAuthorizedSteerLedger(initialPromptPlaceholder: string): A
   const placeholderTrimmed = initialPromptPlaceholder.trim();
 
   return {
-    authorize(content: string): () => void {
+    authorize(content: string): (() => void) | undefined {
       const normalized = content.trim();
-      if (!normalized) return () => {};
+      if (!normalized) return undefined;
       if (entries.length >= MAX_AUTHORIZED_STEERS) {
         const consumedIdx = entries.findIndex((entry) => entry.consumed);
         if (consumedIdx >= 0) {
           entries.splice(consumedIdx, 1);
         } else {
-          return () => {};
+          return undefined;
         }
       }
       const entry: AuthorizedSteerEntry = {
@@ -105,21 +106,49 @@ export function createAuthorizedSteerLedger(initialPromptPlaceholder: string): A
     matchContinuation({ protocol, upstreamMessages, upstreamResponsesItems }): AuthorizedSteerMatch {
       const messageSteerByIndex = new Map<number, string>();
       const responsesSteerByIndex = new Map<number, string>();
+      const anthropicToolResultSteersByIndex = new Map<number, readonly string[]>();
       const newlyMatched: AuthorizedSteerEntry[] = [];
       if (entries.length > 0) {
         let steerCursor = 0;
-        const matchNext = (rawText: string): AuthorizedSteerEntry | undefined => {
+        const matchNext = (rawText: string): string | undefined => {
           const normalized = rawText.trim();
           if (!normalized || normalized === placeholderTrimmed) return undefined;
+          const activeEntries: Array<{ idx: number; entry: AuthorizedSteerEntry }> = [];
           for (let k = steerCursor; k < entries.length; k += 1) {
             const candidate = entries[k]!;
-            if (candidate.revoked) continue;
-            if (candidate.normalized === normalized) {
-              steerCursor = k + 1;
-              if (!candidate.consumed) {
-                newlyMatched.push(candidate);
+            if (!candidate.revoked) activeEntries.push({ idx: k, entry: candidate });
+          }
+          for (let start = 0; start < activeEntries.length; start += 1) {
+            const first = activeEntries[start]!;
+            if (first.entry.normalized === normalized) {
+              steerCursor = first.idx + 1;
+              if (!first.entry.consumed) {
+                newlyMatched.push(first.entry);
               }
-              return candidate;
+              return first.entry.text;
+            }
+            if (!normalized.startsWith(first.entry.normalized)) continue;
+            for (const sep of ['\n', '\n\n'] as const) {
+              const matchedBatch: AuthorizedSteerEntry[] = [first.entry];
+              for (let end = start + 1; end < activeEntries.length; end += 1) {
+                const nextItem = activeEntries[end]!;
+                matchedBatch.push(nextItem.entry);
+                const combinedNorm = matchedBatch.map((item) => item.normalized).join(sep);
+                const combinedRaw = matchedBatch
+                  .map((item) => item.text)
+                  .join(sep)
+                  .trim();
+                if (combinedNorm === normalized || combinedRaw === normalized) {
+                  steerCursor = nextItem.idx + 1;
+                  for (const item of matchedBatch) {
+                    if (!item.consumed) newlyMatched.push(item);
+                  }
+                  return combinedRaw === normalized ? matchedBatch.map((item) => item.text).join(sep) : combinedNorm;
+                }
+                if (Math.min(combinedNorm.length, combinedRaw.length) >= normalized.length) {
+                  break;
+                }
+              }
             }
           }
           return undefined;
@@ -133,7 +162,7 @@ export function createAuthorizedSteerLedger(initialPromptPlaceholder: string): A
               const text = extractPureResponsesUserText(upstreamResponsesItems[idx]!);
               if (text === undefined) continue;
               const matched = matchNext(text);
-              if (matched) responsesSteerByIndex.set(idx, matched.text);
+              if (matched !== undefined) responsesSteerByIndex.set(idx, matched);
             }
           }
         } else {
@@ -144,12 +173,17 @@ export function createAuthorizedSteerLedger(initialPromptPlaceholder: string): A
               const pureText = extractPureUserMessageText(message);
               if (pureText !== undefined) {
                 const matched = matchNext(pureText);
-                if (matched) messageSteerByIndex.set(idx, matched.text);
+                if (matched !== undefined) messageSteerByIndex.set(idx, matched);
                 continue;
               }
               if (protocol === 'anthropic-messages') {
+                const matchedInline: string[] = [];
                 for (const inlineText of extractAnthropicToolResultInlineTexts(message)) {
-                  matchNext(inlineText);
+                  const matched = matchNext(inlineText);
+                  if (matched !== undefined) matchedInline.push(matched);
+                }
+                if (matchedInline.length > 0) {
+                  anthropicToolResultSteersByIndex.set(idx, matchedInline);
                 }
               }
             }
@@ -159,6 +193,7 @@ export function createAuthorizedSteerLedger(initialPromptPlaceholder: string): A
       return {
         messageSteerByIndex,
         responsesSteerByIndex,
+        anthropicToolResultSteersByIndex,
         hasNewSteer: newlyMatched.length > 0,
         markConsumed() {
           for (const entry of newlyMatched) {
@@ -225,9 +260,11 @@ function sanitizeAnthropicUserBlocks(
   content: readonly unknown[],
   expectedToolUseIds: ReadonlySet<string>,
   sanitizedLocalErrorContent: ReadonlyMap<string, string>,
+  authorizedInlineTexts?: readonly string[],
 ): Data[] | undefined {
   const blocks: Data[] = [];
   const matchedIds = new Set<string>();
+  let inlineCursor = 0;
   for (const part of content) {
     const rec = stripBlockCacheControl(record(part));
     const blockType = str(rec.type);
@@ -238,8 +275,14 @@ function sanitizeAnthropicUserBlocks(
       const sanitized = sanitizedLocalErrorContent.get(callId);
       blocks.push(sanitized !== undefined ? { ...rec, content: sanitized, is_error: true } : rec);
     } else if (blockType === 'text') {
-      if (typeof rec.text === 'string' && rec.text.trim().length > 0) {
-        blocks.push(rec);
+      if (
+        typeof rec.text === 'string' &&
+        authorizedInlineTexts &&
+        inlineCursor < authorizedInlineTexts.length &&
+        rec.text.trim() === authorizedInlineTexts[inlineCursor]!.trim()
+      ) {
+        blocks.push({ type: 'text', text: authorizedInlineTexts[inlineCursor]! });
+        inlineCursor += 1;
       }
     }
   }
@@ -289,6 +332,7 @@ export function buildVerifiedAnthropicContinuation(
   allowedToolCallIds: ReadonlySet<string>,
   sanitizedLocalErrorContent: ReadonlyMap<string, string>,
   authorizedSteerByIndex?: ReadonlyMap<number, string>,
+  authorizedToolResultSteersByIndex?: ReadonlyMap<number, readonly string[]>,
 ): Data[] {
   const continuation: Data[] = [];
   for (let i = 0; i < upstreamMessages.length; i += 1) {
@@ -307,7 +351,12 @@ export function buildVerifiedAnthropicContinuation(
         const nextMsg = upstreamMessages[i + 1];
         if (!nextMsg || nextMsg.role !== 'user' || !Array.isArray(nextMsg.content)) continue;
         const expectedIds = new Set(sanitizedAssistant.toolUseIds);
-        const sanitizedUser = sanitizeAnthropicUserBlocks(nextMsg.content, expectedIds, sanitizedLocalErrorContent);
+        const sanitizedUser = sanitizeAnthropicUserBlocks(
+          nextMsg.content,
+          expectedIds,
+          sanitizedLocalErrorContent,
+          authorizedToolResultSteersByIndex?.get(i + 1),
+        );
         if (!sanitizedUser) continue;
         continuation.push(
           { role: 'assistant', content: sanitizedAssistant.blocks },

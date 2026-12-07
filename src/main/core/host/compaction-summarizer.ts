@@ -152,11 +152,6 @@ export function createHostCompactionSummarizer(models: Models): CompactionSummar
                 modelId: warmPrefix.modelId,
               }
             : undefined;
-        const alreadyPinned =
-          pinnedSelection !== undefined &&
-          selection?.kind === 'direct' &&
-          selection.connectionId === pinnedSelection.connectionId &&
-          selection.modelId === pinnedSelection.modelId;
         const warmPrepared: PreparedRun = {
           selection: pinnedSelection ?? selection,
           systemSegments: warmPrefix.systemSegments,
@@ -170,17 +165,10 @@ export function createHostCompactionSummarizer(models: Models): CompactionSummar
             ...(hasImages ? { hasImages: true } : {}),
           },
         };
-        try {
-          const warmText = await runCompactionCall(models, botId, warmPrepared, sessionId);
-          if (warmText && warmText.length >= 24) return warmText;
-        } catch {
-          if (pinnedSelection && !alreadyPinned) {
-            const fallbackWarmText = await runCompactionCall(models, botId, { ...warmPrepared, selection }, sessionId);
-            if (fallbackWarmText && fallbackWarmText.length >= 24) return fallbackWarmText;
-          }
-        }
+        const warmText = await runCompactionCall(models, botId, warmPrepared, sessionId);
+        if (warmText && warmText.length >= 24) return warmText;
       } catch {
-        // Fall back transparently to the cold compaction prompt below.
+        // Fall back transparently to the 48KB bounded cold compaction prompt below.
       }
     }
 

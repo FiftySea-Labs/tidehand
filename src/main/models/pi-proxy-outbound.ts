@@ -2,7 +2,7 @@ import { HostError, type Data, type PromptMessage } from '../../shared/host';
 import {
   DEFAULT_MAX_SINGLE_INLINE_IMAGE_BYTES,
   defaultInlineImagePreprocessor,
-  readPngDimensions,
+  readImageDimensions,
 } from './inline-image-preprocessor';
 import {
   applyAnthropicPromptCaching,
@@ -100,9 +100,60 @@ export function safeCancelBody(res: Response): void {
   }
 }
 
+const XAI_MIN_IMAGE_AREA_PX = 512;
+
+function shouldFilterTinyProviderImages(
+  protocol: PiProxyDispatchParams['protocol'],
+  connection: RuntimeInput['connection'],
+  destination: string,
+  modelId: string,
+): number | undefined {
+  if (protocol !== 'openai-chat' && protocol !== 'openai-responses') return undefined;
+  if (connection.presetId === 'xai-api') return XAI_MIN_IMAGE_AREA_PX;
+  if (/(?:^|[^a-z])grok/iu.test(modelId)) return XAI_MIN_IMAGE_AREA_PX;
+  try {
+    const host = new URL(destination).hostname.toLowerCase();
+    if (host === 'api.x.ai' || host.endsWith('.x.ai')) return XAI_MIN_IMAGE_AREA_PX;
+  } catch {
+    // Ignore malformed destination URLs; presetId and modelId checks already ran.
+  }
+  return undefined;
+}
+
+function readBase64ImageDimensions(base64: string, mimeType?: string): { width: number; height: number } | null {
+  const headChars = Math.min(base64.length, 64);
+  const alignedHead = headChars - (headChars % 4);
+  if (alignedHead < 12) return null;
+  const headBytes = Buffer.from(base64.slice(0, alignedHead), 'base64');
+  // PNG, GIF, and WebP headers fit comfortably within the first 48 bytes.
+  const isJpeg = headBytes.length >= 2 && headBytes[0] === 0xff && headBytes[1] === 0xd8;
+  if (!isJpeg) {
+    return readImageDimensions(headBytes, mimeType);
+  }
+  // JPEG SOF markers can appear after EXIF/APP segments; inspect a bounded prefix first.
+  const prefixChars = Math.min(base64.length, 131_072);
+  const alignedPrefix = prefixChars - (prefixChars % 4);
+  const prefixDims = readImageDimensions(Buffer.from(base64.slice(0, alignedPrefix), 'base64'), mimeType);
+  if (prefixDims || alignedPrefix >= base64.length) return prefixDims;
+  return readImageDimensions(Buffer.from(base64, 'base64'), mimeType);
+}
+
+function buildTinyImageOmittedNotice(
+  imgName: string,
+  base64: string,
+  mimeType: string,
+  minImageAreaPx?: number,
+): string | undefined {
+  if (!minImageAreaPx) return undefined;
+  const dims = readBase64ImageDimensions(base64, mimeType);
+  if (!dims || dims.width * dims.height >= minImageAreaPx) return undefined;
+  const formatPrefix = mimeType.toLowerCase().includes('png') ? 'PNG ' : '';
+  return `[Image omitted: ${formatPrefix}${imgName} (${dims.width}x${dims.height}, <${minImageAreaPx} px) is below provider minimum dimensions]`;
+}
+
 async function encodeOpenAiMessage(
   message: PromptMessage,
-  imageOptions?: { maxBytes?: number; signal?: AbortSignal },
+  imageOptions?: { maxBytes?: number; signal?: AbortSignal; minImageAreaPx?: number },
 ): Promise<Data> {
   const images = message.parts?.filter((part) => part.type === 'image') ?? [];
   if (!images.length || message.role !== 'user') return { role: message.role, content: message.content };
@@ -116,6 +167,16 @@ async function encodeOpenAiMessage(
       signal: imageOptions?.signal,
     });
     if ('base64' in encoded) {
+      const tinyNotice = buildTinyImageOmittedNotice(
+        img.name,
+        encoded.base64,
+        encoded.mimeType,
+        imageOptions?.minImageAreaPx,
+      );
+      if (tinyNotice) {
+        blocks.push({ type: 'text', text: tinyNotice });
+        continue;
+      }
       blocks.push({ type: 'image_url', image_url: { url: `data:${encoded.mimeType};base64,${encoded.base64}` } });
     } else {
       blocks.push({ type: 'text', text: encoded.omittedNotice });
@@ -148,30 +209,10 @@ async function encodeAnthropicMessage(
   return { role: message.role, content: blocks };
 }
 
-const XAI_MIN_PNG_AREA_PX = 512;
-
-function isXaiGrokResponsesTarget(
-  protocol: PiProxyDispatchParams['protocol'],
-  connection: RuntimeInput['connection'],
-  destination: string,
-  modelId: string,
-): boolean {
-  if (protocol !== 'openai-responses') return false;
-  if (connection.presetId === 'xai-api') return true;
-  if (/(?:^|[^a-z])grok/iu.test(modelId)) return true;
-  try {
-    const host = new URL(destination).hostname.toLowerCase();
-    if (host === 'api.x.ai' || host.endsWith('.x.ai')) return true;
-  } catch {
-    // Ignore malformed destination URLs; presetId and modelId checks already ran.
-  }
-  return false;
-}
-
 async function encodeResponsesMessage(
   message: PromptMessage,
   roleOverride?: string,
-  imageOptions?: { maxBytes?: number; signal?: AbortSignal; minPngAreaPx?: number },
+  imageOptions?: { maxBytes?: number; signal?: AbortSignal; minImageAreaPx?: number },
 ): Promise<Data> {
   const role = roleOverride ?? message.role;
   const images = message.parts?.filter((part) => part.type === 'image') ?? [];
@@ -186,16 +227,15 @@ async function encodeResponsesMessage(
       signal: imageOptions?.signal,
     });
     if ('base64' in encoded) {
-      if (imageOptions?.minPngAreaPx) {
-        const headerBytes = Buffer.from(encoded.base64.slice(0, 32), 'base64');
-        const dims = readPngDimensions(headerBytes);
-        if (dims && dims.width * dims.height < imageOptions.minPngAreaPx) {
-          blocks.push({
-            type: 'input_text',
-            text: `[Image omitted: PNG ${img.name} (${dims.width}x${dims.height}, <${imageOptions.minPngAreaPx} px) is below provider minimum dimensions]`,
-          });
-          continue;
-        }
+      const tinyNotice = buildTinyImageOmittedNotice(
+        img.name,
+        encoded.base64,
+        encoded.mimeType,
+        imageOptions?.minImageAreaPx,
+      );
+      if (tinyNotice) {
+        blocks.push({ type: 'input_text', text: tinyNotice });
+        continue;
       }
       blocks.push({ type: 'input_image', image_url: `data:${encoded.mimeType};base64,${encoded.base64}` });
     } else {
@@ -258,15 +298,13 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
   const injectedResponsesCacheKey = protocol === 'openai-responses' && Boolean(promptCacheKey);
   const path = protocol === 'anthropic-messages' && destination.endsWith('/v1') ? 'messages' : actionPath;
 
-  const minPngAreaPx = isXaiGrokResponsesTarget(protocol, input.connection, destination, input.modelId)
-    ? XAI_MIN_PNG_AREA_PX
-    : undefined;
+  const minImageAreaPx = shouldFilterTinyProviderImages(protocol, input.connection, destination, input.modelId);
 
   const buildOutbound = async (activeMessages: PromptMessage[], singleImageMaxBytes?: number) => {
     const imageOpts = {
       maxBytes: singleImageMaxBytes ?? DEFAULT_MAX_SINGLE_INLINE_IMAGE_BYTES,
       signal: upstreamSignal,
-      ...(minPngAreaPx !== undefined ? { minPngAreaPx } : {}),
+      ...(minImageAreaPx !== undefined ? { minImageAreaPx } : {}),
     };
     const systemText = activeMessages
       .filter((item) => item.role === 'system')

@@ -11,6 +11,20 @@ function isPlainRecord(value: unknown): value is Data {
  */
 export function normalizeToolCallInput(rawArgs: unknown): unknown {
   if (!isPlainRecord(rawArgs)) return rawArgs;
+  if (typeof rawArgs.arguments === 'string') {
+    const trimmed = rawArgs.arguments.trim();
+    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+      try {
+        const parsed: unknown = JSON.parse(trimmed);
+        if (isPlainRecord(parsed)) {
+          return { ...rawArgs, arguments: parsed };
+        }
+      } catch {
+        // Leave malformed JSON strings untouched so schema validation reports them clearly.
+      }
+    }
+    return rawArgs;
+  }
   if (rawArgs.arguments !== undefined && rawArgs.arguments !== null) return rawArgs;
   const hadNullArguments = rawArgs.arguments === null;
   const { name, input, arguments: _nullArgs, ...rest } = rawArgs;

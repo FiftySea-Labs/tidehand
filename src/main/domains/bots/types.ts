@@ -33,6 +33,7 @@ export type Bot = Item & {
   notificationLevel?: 'all' | 'needs_me' | 'muted';
   browserProfile?: BrowserProfileBinding;
   autoCompactThreshold?: number;
+  allowExtendedContextWindow?: boolean;
   starterPrompts?: string[];
   dedicatedPrincipalId?: string;
   groupId?: string;

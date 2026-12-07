@@ -471,11 +471,36 @@ export function createCodex(
           }
           const threadId: string = rawThreadId;
           let turnId: string | undefined;
-          let text = '';
+          const itemBuffers = new Map<string, string>();
+          let currentSegmentOrder: string[] = [];
+          const committedSegments: string[] = [];
+          const committedItemLengths = new Map<string, number>();
+          let retrySeenSinceLastAnswer = false;
+          let fallbackItemSeq = 0;
+          let activeFallbackItemId: string | undefined;
           let usage: Data | undefined;
           let codexTotal: TokenCounterSnapshot | undefined;
           let codexLast: TokenCounterSnapshot | undefined;
           const earlyEvents: Data[] = [];
+          const resetRetriedAttempt = () => {
+            for (const staleId of currentSegmentOrder) itemBuffers.delete(staleId);
+            currentSegmentOrder = [];
+            activeFallbackItemId = undefined;
+            retrySeenSinceLastAnswer = false;
+          };
+          const ensureAnswerBucket = (rawItemId: string | undefined): string => {
+            if (retrySeenSinceLastAnswer) {
+              resetRetriedAttempt();
+            }
+            const bucketId = rawItemId ?? (activeFallbackItemId ??= `__agent_msg_${++fallbackItemSeq}`);
+            if (!itemBuffers.has(bucketId)) {
+              itemBuffers.set(bucketId, '');
+              currentSegmentOrder.push(bucketId);
+            }
+            return bucketId;
+          };
+          const finalizeText = (): string =>
+            [...committedSegments, ...currentSegmentOrder.map((bucketId) => itemBuffers.get(bucketId) ?? '')].join('');
           const imageBlocks = new Map<string, ImageGenerationUiBlock>();
           const imageIdleHolds = new Map<string, () => void>();
           const releaseAllImageHolds = () => {
@@ -587,19 +612,37 @@ export function createCodex(
             }
             throw new HostError('MODEL_TOOL_DENIED');
           };
+          const isRetryFrame = (frame: Data): boolean => {
+            const frameParams = record(frame.params);
+            return (
+              (frame.method === 'error' &&
+                (frameParams.willRetry === true || record(frameParams.error).willRetry === true)) ||
+              frame.method === 'turn/retry' ||
+              frame.method === 'turn/retrying'
+            );
+          };
           function observe(frame: Data) {
             const params = record(frame.params);
             if (frame.method === 'account/rateLimits/updated') {
               const snapshot = record(params.rateLimits);
               if (!snapshot.limitId || snapshot.limitId === 'codex') input.onQuota?.(codexQuota(snapshot));
             }
-            if (params.threadId !== threadId) return;
+            const isRetryEvent = isRetryFrame(frame);
+            if (params.threadId !== threadId && !(isRetryEvent && !params.threadId)) return;
             const eventTurn = str(params.turnId) ?? str(record(params.turn).id);
-            if (!turnId || eventTurn !== turnId) return;
+            if (!turnId || (eventTurn !== turnId && !(isRetryEvent && !eventTurn))) return;
             complete.touch();
+            if (isRetryEvent) {
+              if (currentSegmentOrder.some((bucketId) => (itemBuffers.get(bucketId) ?? '').length > 0)) {
+                retrySeenSinceLastAnswer = true;
+              }
+              return;
+            }
             if (frame.method === 'item/agentMessage/delta' && typeof params.delta === 'string') {
               input.accepted({ threadId, turnId });
-              text += params.delta;
+              const rawItemId = str(params.itemId) ?? str(record(params.item).id);
+              const bucketId = ensureAnswerBucket(rawItemId);
+              itemBuffers.set(bucketId, (itemBuffers.get(bucketId) ?? '') + params.delta);
               input.delta(params.delta);
             }
             if (
@@ -610,7 +653,40 @@ export function createCodex(
               input.reasoningDelta?.(params.delta);
             }
             if (frame.method === 'item/started' || frame.method === 'item/completed') {
-              const parsed = parseCodexImageGenerationItem(record(params.item));
+              const rawItem = record(params.item);
+              if (str(rawItem.type) === 'agentMessage') {
+                const rawItemId = str(rawItem.id) ?? str(params.itemId);
+                if (frame.method === 'item/started') {
+                  if (rawItemId) ensureAnswerBucket(rawItemId);
+                } else {
+                  const completedText = str(rawItem.text);
+                  if (completedText !== undefined) {
+                    input.accepted({ threadId, turnId });
+                    const committedLen = rawItemId ? committedItemLengths.get(rawItemId) : undefined;
+                    if (committedLen !== undefined) {
+                      const alreadyCaptured = committedLen + (itemBuffers.get(rawItemId!)?.length ?? 0);
+                      if (completedText.length > alreadyCaptured) {
+                        const bucketId = ensureAnswerBucket(rawItemId);
+                        itemBuffers.set(
+                          bucketId,
+                          (itemBuffers.get(bucketId) ?? '') + completedText.slice(alreadyCaptured),
+                        );
+                      }
+                    } else {
+                      const bucketId = ensureAnswerBucket(rawItemId);
+                      const existing = itemBuffers.get(bucketId) ?? '';
+                      if (
+                        !existing.length ||
+                        (completedText.length > existing.length && completedText.startsWith(existing))
+                      ) {
+                        itemBuffers.set(bucketId, completedText);
+                      }
+                    }
+                  }
+                  activeFallbackItemId = undefined;
+                }
+              }
+              const parsed = parseCodexImageGenerationItem(rawItem);
               if (parsed) {
                 input.accepted({ threadId, turnId });
                 const previous = imageBlocks.get(parsed.id);
@@ -734,7 +810,7 @@ export function createCodex(
                     : undefined;
                 complete.resolve({
                   handle: formatCodexHandle(identity, threadId),
-                  text,
+                  text: finalizeText(),
                   usage,
                   ...(usageMeta ? { usageMeta } : {}),
                   accountFingerprint: identity,
@@ -743,11 +819,16 @@ export function createCodex(
                 complete.reject(new RunError('EXECUTION_CANCELLED', 'cancelled'));
               } else {
                 const turnErr = record(record(params.turn).error);
+                const codexErrorInfo = str(turnErr.codexErrorInfo) ?? str(record(turnErr.codexErrorInfo).type);
                 const errDetail = str(turnErr.message) ?? str(turnErr.code) ?? str(record(params.turn).error);
-                if (isContextOverflowErrorMessage(errDetail)) {
+                const isCodexWindowExceeded =
+                  codexErrorInfo === 'contextWindowExceeded' ||
+                  (errDetail !== undefined && /\bran out of room in the model'?s context window\b/iu.test(errDetail));
+                if (isCodexWindowExceeded || isContextOverflowErrorMessage(errDetail)) {
                   complete.reject(
                     new RunError('MODEL_CONTEXT_OVERFLOW', 'unexecuted', true, {
                       reason: 'CONTEXT_LENGTH_EXCEEDED',
+                      ...(codexErrorInfo ? { codexErrorInfo } : {}),
                       ...(errDetail ? { protocolMessage: redactText(errDetail, { maxLength: 512 }) } : {}),
                     }),
                   );
@@ -760,15 +841,20 @@ export function createCodex(
             }
           }
           client.notify = (frame) => {
+            const frameParams = record(frame.params);
+            const matchesThread = frameParams.threadId === threadId || (isRetryFrame(frame) && !frameParams.threadId);
             if (
               !turnId &&
-              record(frame.params).threadId === threadId &&
+              matchesThread &&
               [
                 'item/agentMessage/delta',
                 'item/started',
                 'item/completed',
                 'turn/completed',
                 'thread/tokenUsage/updated',
+                'error',
+                'turn/retry',
+                'turn/retrying',
               ].includes(String(frame.method))
             ) {
               if (earlyEvents.length < 64) earlyEvents.push(frame);
@@ -811,6 +897,21 @@ export function createCodex(
                   expectedTurnId: turnId,
                   input: steerInput,
                 });
+                // Commit pre-steer answer segments so subsequent post-steer replies append
+                // cleanly rather than being mistaken for a retry duplicate.
+                if (currentSegmentOrder.length > 0) {
+                  for (const bucketId of currentSegmentOrder) {
+                    const chunk = itemBuffers.get(bucketId) ?? '';
+                    if (chunk) {
+                      committedSegments.push(chunk);
+                      committedItemLengths.set(bucketId, (committedItemLengths.get(bucketId) ?? 0) + chunk.length);
+                    }
+                    itemBuffers.delete(bucketId);
+                  }
+                  currentSegmentOrder = [];
+                }
+                activeFallbackItemId = undefined;
+                retrySeenSinceLastAnswer = false;
                 return true;
               });
               for (const frame of earlyEvents) observe(frame);

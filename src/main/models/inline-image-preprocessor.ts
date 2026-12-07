@@ -19,6 +19,101 @@ export function readPngDimensions(bytes: Buffer): { width: number; height: numbe
   if (width === 0 || height === 0) return null;
   return { width, height };
 }
+
+function readGifDimensions(bytes: Buffer): { width: number; height: number } | null {
+  if (bytes.length < 10) return null;
+  const header = bytes.toString('ascii', 0, 6);
+  if (header !== 'GIF87a' && header !== 'GIF89a') return null;
+  const width = bytes.readUInt16LE(6);
+  const height = bytes.readUInt16LE(8);
+  return width > 0 && height > 0 ? { width, height } : null;
+}
+
+function readWebpDimensions(bytes: Buffer): { width: number; height: number } | null {
+  if (bytes.length < 16) return null;
+  if (bytes.toString('ascii', 0, 4) !== 'RIFF' || bytes.toString('ascii', 8, 12) !== 'WEBP') return null;
+  const chunk = bytes.toString('ascii', 12, 16);
+  if (chunk === 'VP8X') {
+    if (bytes.length < 30) return null;
+    const width = (bytes[24]! | (bytes[25]! << 8) | (bytes[26]! << 16)) + 1;
+    const height = (bytes[27]! | (bytes[28]! << 8) | (bytes[29]! << 16)) + 1;
+    return width > 0 && height > 0 ? { width, height } : null;
+  }
+  if (chunk === 'VP8L') {
+    if (bytes.length < 25 || bytes[20] !== 0x2f) return null;
+    const bits = bytes.readUInt32LE(21);
+    const width = (bits & 0x3fff) + 1;
+    const height = ((bits >>> 14) & 0x3fff) + 1;
+    return width > 0 && height > 0 ? { width, height } : null;
+  }
+  if (chunk === 'VP8 ') {
+    if (bytes.length < 30) return null;
+    if (bytes[23] !== 0x9d || bytes[24] !== 0x01 || bytes[25] !== 0x2a) return null;
+    const width = bytes.readUInt16LE(26) & 0x3fff;
+    const height = bytes.readUInt16LE(28) & 0x3fff;
+    return width > 0 && height > 0 ? { width, height } : null;
+  }
+  return null;
+}
+
+function readJpegDimensions(bytes: Buffer): { width: number; height: number } | null {
+  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
+  let offset = 2;
+  while (offset + 1 < bytes.length) {
+    if (bytes[offset] !== 0xff) break;
+    while (offset < bytes.length && bytes[offset] === 0xff) offset += 1;
+    if (offset >= bytes.length) break;
+    const marker = bytes[offset]!;
+    offset += 1;
+    // Standalone markers without length (SOI, EOI, TEM, RST0..RST7).
+    if (marker === 0xd8 || marker === 0xd9 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+      continue;
+    }
+    // SOS marks the start of compressed scan data.
+    if (marker === 0xda) break;
+    if (offset + 1 >= bytes.length) break;
+    const segmentLength = bytes.readUInt16BE(offset);
+    if (segmentLength < 2 || offset + segmentLength > bytes.length) break;
+    const isSof =
+      (marker >= 0xc0 && marker <= 0xc3) ||
+      (marker >= 0xc5 && marker <= 0xc7) ||
+      (marker >= 0xc9 && marker <= 0xcb) ||
+      (marker >= 0xcd && marker <= 0xcf);
+    if (isSof && segmentLength >= 7) {
+      const height = bytes.readUInt16BE(offset + 3);
+      const width = bytes.readUInt16BE(offset + 5);
+      return width > 0 && height > 0 ? { width, height } : null;
+    }
+    offset += segmentLength;
+  }
+  return null;
+}
+
+/**
+ * Synchronously reads image dimensions from PNG, GIF, WebP (VP8/VP8L/VP8X), or JPEG
+ * (SOF0/SOF2) headers with zero native dependencies.
+ */
+export function readImageDimensions(bytes: Buffer, mimeType?: string): { width: number; height: number } | null {
+  const hint = mimeType?.trim().toLowerCase();
+  if (hint === 'image/png')
+    return (
+      readPngDimensions(bytes) ?? readGifDimensions(bytes) ?? readWebpDimensions(bytes) ?? readJpegDimensions(bytes)
+    );
+  if (hint === 'image/gif')
+    return (
+      readGifDimensions(bytes) ?? readPngDimensions(bytes) ?? readWebpDimensions(bytes) ?? readJpegDimensions(bytes)
+    );
+  if (hint === 'image/webp')
+    return (
+      readWebpDimensions(bytes) ?? readPngDimensions(bytes) ?? readGifDimensions(bytes) ?? readJpegDimensions(bytes)
+    );
+  if (hint === 'image/jpeg' || hint === 'image/jpg') {
+    return (
+      readJpegDimensions(bytes) ?? readPngDimensions(bytes) ?? readGifDimensions(bytes) ?? readWebpDimensions(bytes)
+    );
+  }
+  return readPngDimensions(bytes) ?? readGifDimensions(bytes) ?? readWebpDimensions(bytes) ?? readJpegDimensions(bytes);
+}
 const MAX_SOURCE_READ_BYTES = 32 * 1024 * 1024;
 const MAX_CACHE_BYTES = 32 * 1024 * 1024;
 const MAX_CACHE_ENTRIES = 128;

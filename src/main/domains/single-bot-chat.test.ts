@@ -440,3 +440,398 @@ test('Runtime persists reasoning deltas, tool steps, usage, and allows editing q
   equal(settled.usage?.contextTokens, 250);
   await runtime.shutdown();
 });
+
+test('Steer lifecycle: fork preserves steered turns, failed retry preserves steer context, and editAndResend on steered message preserves initial prompt', async () => {
+  const { store, invoke, complete, domains, runs } = createHarness();
+  const bot = await invoke<Item>('bots.save', { name: 'SteerBot', role: 'Be precise.' });
+
+  // 1. Fork preserves `steered: true` + paired runId so `isAnsweredSteer` keeps steered turn in context.
+  const t1 = await invoke<{ sessionId: string; messageId: string; runId: string }>('conversations.send', {
+    botId: bot.id,
+    requestId: 'steer-fork-1',
+    text: 'Draft architecture notes',
+  });
+  const sess1 = store.get<{ id: string; nextSeq: number }>('bot_sessions', t1.sessionId)!;
+  store.put('messages', {
+    id: 'msg-steered-1',
+    botId: bot.id,
+    sessionId: t1.sessionId,
+    seq: sess1.nextSeq,
+    role: 'user',
+    text: 'Focus on caching tradeoffs',
+    runId: t1.runId,
+    steered: true,
+    createdAt: Date.now(),
+  });
+  store.put('bot_sessions', { ...sess1, nextSeq: sess1.nextSeq + 1 });
+  await complete(runs.get(t1.runId)!, 'Architecture notes with caching tradeoffs.');
+
+  const page1 = await invoke<{ items: Array<{ id: string; role: string; steered?: boolean; runId?: string }> }>(
+    'conversations.page',
+    { botId: bot.id, sessionId: t1.sessionId },
+  );
+  const assistant1 = page1.items.find((m) => m.role === 'assistant')!;
+  const forked = await invoke<{ id: string }>('conversations.fork', {
+    botId: bot.id,
+    sessionId: t1.sessionId,
+    fromMessageId: assistant1.id,
+  });
+  const forkedPage = await invoke<{
+    items: Array<{ id: string; role: string; text: string; steered?: boolean; runId?: string }>;
+  }>('conversations.page', { botId: bot.id, sessionId: forked.id });
+  const forkedSteer = forkedPage.items.find((m) => m.text === 'Focus on caching tradeoffs')!;
+  const forkedAssistant = forkedPage.items.find((m) => m.role === 'assistant')!;
+  equal(forkedSteer.steered, true);
+  ok(forkedSteer.runId && forkedSteer.runId === forkedAssistant.runId);
+
+  const followUpFork = await invoke<{ runId: string }>('conversations.send', {
+    botId: bot.id,
+    sessionId: forked.id,
+    requestId: 'steer-fork-2',
+    text: 'Add rollback checklist',
+  });
+  const preparedFork = await domains.prepare(runs.get(followUpFork.runId)!);
+  match(
+    preparedFork.messages.map((m) => m.content).join('\n'),
+    /Focus on caching tradeoffs/,
+    'forked steered user message must remain in prior conversation history',
+  );
+
+  // 2. Edit & resend on a steered message clears `steered` and preserves the original initial user prompt.
+  const edited = await invoke<{ runId: string }>('conversations.editAndResend', {
+    botId: bot.id,
+    sessionId: t1.sessionId,
+    messageId: 'msg-steered-1',
+    text: 'Focus on security tradeoffs instead',
+    requestId: 'steer-edit-1',
+  });
+  const editedMsg = store.get<{ id: string; steered?: boolean }>('messages', 'msg-steered-1')!;
+  equal(editedMsg.steered, undefined, 'edited steered message must clear steered flag');
+  const preparedEdited = await domains.prepare(runs.get(edited.runId)!);
+  const nonSystemEdited = preparedEdited.messages.filter((m) => m.role !== 'system');
+  equal(nonSystemEdited.length, 1, 'original prompt and edited steer must coalesce into a single user message');
+  match(nonSystemEdited[0]!.content, /Draft architecture notes/);
+  match(nonSystemEdited[0]!.content, /Focus on security tradeoffs instead/);
+  await complete(runs.get(edited.runId)!, 'Updated security tradeoffs.');
+
+  const afterEdited = await invoke<{ runId: string }>('conversations.send', {
+    botId: bot.id,
+    sessionId: t1.sessionId,
+    requestId: 'steer-edit-next',
+    text: 'Summarize key risks',
+  });
+  const preparedAfterEdited = await domains.prepare(runs.get(afterEdited.runId)!);
+  match(
+    preparedAfterEdited.messages.map((m) => m.content).join('\n'),
+    /Draft architecture notes/,
+    'original initial prompt must stay in history on subsequent turns after editing a steered message',
+  );
+
+  // 3. Retrying a failed run preserves mid-run steered messages both on retry and subsequent turns.
+  const failSend = await invoke<{ sessionId: string; messageId: string; runId: string }>('conversations.send', {
+    botId: bot.id,
+    requestId: 'steer-retry-1',
+    text: 'Deploy release candidate',
+  });
+  const sessFail = store.get<{ id: string; nextSeq: number }>('bot_sessions', failSend.sessionId)!;
+  store.put('messages', {
+    id: 'msg-fail-steer-1',
+    botId: bot.id,
+    sessionId: failSend.sessionId,
+    seq: sessFail.nextSeq,
+    role: 'user',
+    text: 'Target eu-west-1 only',
+    runId: failSend.runId,
+    steered: true,
+    createdAt: Date.now(),
+  });
+  store.put('bot_sessions', { ...sessFail, nextSeq: sessFail.nextSeq + 1 });
+  store.put<Run>('runs', { ...runs.get(failSend.runId)!, status: 'failed', error: 'MODEL_PROVIDER_FAILED' });
+
+  const retried = await invoke<{ runId: string }>('conversations.retry', {
+    botId: bot.id,
+    runId: failSend.runId,
+    requestId: 'steer-retry-2',
+  });
+  const preparedRetry = await domains.prepare(runs.get(retried.runId)!);
+  const retryPrompt = preparedRetry.messages.at(-1)!.content;
+  match(retryPrompt, /Deploy release candidate/);
+  match(retryPrompt, /Target eu-west-1 only/);
+  await complete(runs.get(retried.runId)!, 'Deployed to eu-west-1.');
+
+  const postRetry = await invoke<{ runId: string }>('conversations.send', {
+    botId: bot.id,
+    sessionId: failSend.sessionId,
+    requestId: 'steer-retry-3',
+    text: 'Check rollout metrics',
+  });
+  const preparedPostRetry = await domains.prepare(runs.get(postRetry.runId)!);
+  match(
+    preparedPostRetry.messages.map((m) => m.content).join('\n'),
+    /Target eu-west-1 only/,
+    'retried steered message must remain in prior history after retry settles',
+  );
+});
+
+test('Settle includes mid-run steered message in warmPrefix and bots.save model switch invalidates bot warm prefixes', async () => {
+  const store = createMemoryStore();
+  let createdAt = Date.now();
+  const runs: Runs = {
+    start(request) {
+      return store.put<Run>('runs', {
+        id: randomUUID(),
+        request,
+        status: 'queued',
+        lastSeq: 0,
+        createdAt: ++createdAt,
+        text: '',
+      });
+    },
+    get(id) {
+      return store.get<Run>('runs', id);
+    },
+    events() {
+      return [];
+    },
+    async wait(id) {
+      return store.get<Run>('runs', id)!;
+    },
+    cancel(id) {
+      return store.put<Run>('runs', { ...store.get<Run>('runs', id)!, status: 'cancelled' });
+    },
+  };
+  const capturedCompactions: Array<{
+    warmPrefix?: { connectionId?: string; messages: Array<{ role: string; content: string }> };
+  }> = [];
+  const domains = createDomains(store, runs);
+  domains.bindRuntimePorts({
+    compactionSummarizer: async (params) => {
+      capturedCompactions.push({
+        warmPrefix: params.warmPrefix
+          ? {
+              connectionId: params.warmPrefix.connectionId,
+              messages: params.warmPrefix.messages.map((m) => ({ role: m.role, content: m.content })),
+            }
+          : undefined,
+      });
+      return 'Warm compaction summary including mid-run steer correction.';
+    },
+  });
+  const invoke = async <T>(method: string, input: Data = {}) => (await domains.handlers[method]!(input)) as T;
+
+  store.put('model_connections', { id: 'conn-1', kind: 'pi', name: 'Conn 1', enabled: true, version: 1 });
+  store.put('model_connections', { id: 'conn-2', kind: 'pi', name: 'Conn 2', enabled: true, version: 1 });
+
+  const bot = await invoke<Item & { version: number }>('bots.save', {
+    name: 'WarmSteerBot',
+    role: 'Helper.',
+    selection: { kind: 'direct', connectionId: 'conn-1', modelId: 'claude-sonnet-4-5' },
+  });
+
+  // 1. Complete turn 1 with a mid-run steered message and dispatched warm snapshot.
+  const t1 = await invoke<{ sessionId: string; messageId: string; runId: string }>('conversations.send', {
+    botId: bot.id,
+    requestId: 'ws-steer-1',
+    text: 'Refactor payment service',
+  });
+  const run1 = runs.get(t1.runId)!;
+  const prepared1 = await domains.prepare(run1);
+  // Simulate mid-run steer persisted while run1 was executing, and __dispatchedWarmSnapshot attached by dispatch.
+  const sess1 = store.get<{ id: string; nextSeq: number }>('bot_sessions', t1.sessionId)!;
+  store.put('messages', {
+    id: 'msg-mid-steer-1',
+    botId: bot.id,
+    sessionId: t1.sessionId,
+    seq: sess1.nextSeq,
+    role: 'user',
+    text: 'Do not touch legacy Stripe v1 webhooks',
+    runId: run1.id,
+    steered: true,
+    createdAt: Date.now(),
+  });
+  store.put('bot_sessions', { ...sess1, nextSeq: sess1.nextSeq + 1 });
+  prepared1.metadata = {
+    ...(prepared1.metadata ?? {}),
+    __dispatchedWarmSnapshot: {
+      connectionId: 'conn-1',
+      modelId: 'claude-sonnet-4-5',
+      promptCacheKey: 'th_mid_steer_key',
+      systemSegments: prepared1.systemSegments,
+      tools: [],
+      sentMessages: [{ role: 'user', content: 'Refactor payment service' }],
+      capturedAt: Date.now(),
+    },
+  };
+  const settled1 = store.put<Run>('runs', {
+    ...run1,
+    status: 'succeeded',
+    text: 'Refactored payment service while keeping Stripe v1 webhooks untouched.',
+  });
+  domains.settle(settled1, prepared1);
+
+  // Manual compaction should receive warmPrefix containing the mid-run steered message before assistant reply!
+  await invoke('conversations.compact', { botId: bot.id, sessionId: t1.sessionId });
+  equal(capturedCompactions.length, 1);
+  ok(capturedCompactions[0]!.warmPrefix, 'warmPrefix should be passed to summarizer');
+  const warmContents = capturedCompactions[0]!.warmPrefix!.messages.map((m) => `${m.role}:${m.content}`);
+  ok(
+    warmContents.some((entry) => entry === 'user:Do not touch legacy Stripe v1 webhooks'),
+    `expected mid-run steered message in warmPrefix, got: ${JSON.stringify(warmContents)}`,
+  );
+  equal(warmContents.at(-1), 'assistant:Refactored payment service while keeping Stripe v1 webhooks untouched.');
+
+  // 2. Switching bot selection via bots.save must invalidate warm prefixes for that BOT.
+  const t2 = await invoke<{ sessionId: string; messageId: string; runId: string }>('conversations.send', {
+    botId: bot.id,
+    requestId: 'ws-switch-1',
+    text: 'Start fresh session before model switch',
+  });
+  const run2 = runs.get(t2.runId)!;
+  const prepared2 = await domains.prepare(run2);
+  prepared2.metadata = {
+    ...(prepared2.metadata ?? {}),
+    __dispatchedWarmSnapshot: {
+      connectionId: 'conn-1',
+      modelId: 'claude-sonnet-4-5',
+      promptCacheKey: 'th_before_switch_key',
+      systemSegments: prepared2.systemSegments,
+      tools: [],
+      sentMessages: [{ role: 'user', content: 'Start fresh session before model switch' }],
+      capturedAt: Date.now(),
+    },
+  };
+  domains.settle(store.put<Run>('runs', { ...run2, status: 'succeeded', text: 'Done.' }), prepared2);
+
+  await invoke('bots.save', {
+    id: bot.id,
+    expectedVersion: bot.version,
+    name: 'WarmSteerBot',
+    role: 'Helper.',
+    selection: { kind: 'direct', connectionId: 'conn-2', modelId: 'gpt-5' },
+  });
+  await invoke('conversations.compact', { botId: bot.id, sessionId: t2.sessionId });
+  equal(capturedCompactions.length, 2);
+  equal(
+    capturedCompactions[1]!.warmPrefix,
+    undefined,
+    'bots.save selection change must invalidate warm prefix and route compaction to bounded cold summary',
+  );
+});
+
+test('editAndResend on steered message excludes initial prompt from pre-turn compaction and merges prior image attachments', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'tidehand-edit-steer-img-'));
+  try {
+    const { store, invoke, complete, domains, runs } = createHarness(dataDir);
+    const compactedSeqs: number[][] = [];
+    domains.bindRuntimePorts({
+      compactionSummarizer: async (params) => {
+        compactedSeqs.push(params.messages.map((m) => m.seq));
+        return 'Compacted earlier history before the steered turn cleanly.';
+      },
+    });
+    store.put('model_connections', { id: 'conn-small', kind: 'pi', name: 'Small', enabled: true, version: 1 });
+    store.put('models', {
+      id: 'mdl-small',
+      connectionId: 'conn-small',
+      modelId: 'small-ctx',
+      modelKey: 'small-ctx',
+      contextWindow: 4_096,
+    });
+    const bot = await invoke<Item>('bots.save', {
+      name: 'VisionSteerBot',
+      role: 'Inspect screenshots carefully.',
+      selection: { kind: 'direct', connectionId: 'conn-small', modelId: 'small-ctx' },
+    });
+
+    // Seed two earlier completed turns below the 80% post-turn threshold (3,276 tokens for 4,096 window)
+    // so post-turn compaction stays idle and pre-turn compaction triggers specifically on editAndResend.
+    const filler = 'Detailed architecture context line. '.repeat(60);
+    const turnA = await invoke<{ sessionId: string; runId: string }>('conversations.send', {
+      botId: bot.id,
+      requestId: 'steer-img-prev-1',
+      text: `Earlier turn 1: ${filler}`,
+    });
+    await complete(runs.get(turnA.runId)!, `Earlier reply 1: ${filler}`, { inputTokens: 1_200 });
+
+    const turnB = await invoke<{ sessionId: string; runId: string }>('conversations.send', {
+      botId: bot.id,
+      sessionId: turnA.sessionId,
+      requestId: 'steer-img-prev-2',
+      text: `Earlier turn 2: ${filler}`,
+    });
+    await complete(runs.get(turnB.runId)!, `Earlier reply 2: ${filler}`, { inputTokens: 2_600 });
+
+    // Stage two 1x1 PNG images: img1 on the initial prompt, img2 on the edited steer message.
+    const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+    const img1 = await invoke<AttachmentMeta>('attachments.stageFromData', {
+      botId: bot.id,
+      name: 'initial-ui.png',
+      mimeType: 'image/png',
+      base64: pngBase64,
+    });
+    const img2 = await invoke<AttachmentMeta>('attachments.stageFromData', {
+      botId: bot.id,
+      name: 'steer-closeup.png',
+      mimeType: 'image/png',
+      base64: pngBase64,
+    });
+
+    const tMain = await invoke<{ sessionId: string; messageId: string; runId: string }>('conversations.send', {
+      botId: bot.id,
+      sessionId: turnA.sessionId,
+      requestId: 'steer-img-main',
+      text: 'Inspect the initial UI screenshot',
+      attachmentIds: [img1.id],
+    });
+    const sessAfterMain = store.get<{ id: string; nextSeq: number }>('bot_sessions', turnA.sessionId)!;
+    const initialMsgSeq = store.get<{ id: string; seq: number }>('messages', tMain.messageId)!.seq;
+    store.put('messages', {
+      id: 'msg-steer-img',
+      botId: bot.id,
+      sessionId: turnA.sessionId,
+      seq: sessAfterMain.nextSeq,
+      role: 'user',
+      text: 'Check header alignment',
+      runId: tMain.runId,
+      steered: true,
+      createdAt: Date.now(),
+    });
+    store.put('bot_sessions', { ...sessAfterMain, nextSeq: sessAfterMain.nextSeq + 1 });
+    await complete(runs.get(tMain.runId)!, 'Initial header review.', { inputTokens: 3_000 });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    equal(compactedSeqs.length, 0, 'post-turn compaction should stay idle below 80% threshold');
+
+    // Edit & resend the steered message with img2 attached and enough incoming text to cross 80% pre-turn threshold.
+    const edited = await invoke<{ runId: string }>('conversations.editAndResend', {
+      botId: bot.id,
+      sessionId: turnA.sessionId,
+      messageId: 'msg-steer-img',
+      text: `Check sidebar spacing instead. ${'Extra review criteria details. '.repeat(120)}`,
+      attachmentIds: [img2.id],
+      requestId: 'steer-img-edit',
+    });
+
+    const prepared = await domains.prepare(runs.get(edited.runId)!);
+
+    // 1. Pre-turn compaction must have excluded the initial user prompt (`initialMsgSeq`) so it is never compacted AND duplicated.
+    equal(compactedSeqs.length, 1, 'pre-turn compaction should trigger during editAndResend prepare');
+    ok(
+      compactedSeqs[0]!.every((seq) => seq < initialMsgSeq),
+      `pre-turn compaction must exclude initial user seq ${initialMsgSeq}, got ${JSON.stringify(compactedSeqs[0])}`,
+    );
+
+    // 2. Both text prompts and both image parts (prior img1 prepended before edited img2) must be present with hasImages=true.
+    const userTurn = prepared.messages.at(-1)!;
+    match(userTurn.content, /Inspect the initial UI screenshot/);
+    match(userTurn.content, /Check sidebar spacing instead/);
+    const imageParts = (userTurn.parts ?? []).filter(
+      (part): part is Extract<NonNullable<typeof userTurn.parts>[number], { type: 'image' }> => part.type === 'image',
+    );
+    equal(imageParts.length, 2, 'merged user turn must include both prior initial image and edited steer image');
+    equal(imageParts[0]!.attachmentId, img1.id);
+    equal(imageParts[1]!.attachmentId, img2.id);
+    equal(prepared.metadata?.hasImages, true);
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});

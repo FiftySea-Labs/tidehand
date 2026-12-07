@@ -136,6 +136,7 @@ export function forkBotConversation(deps: ConversationOpsDeps, input: Data): Ses
     const forkedId = id();
     const idMap = new Map<string, string>();
     const seqMap = new Map<number, number>();
+    const runIdMap = new Map<string, string>();
     let completedSeq = 0;
     let nextSeq = 1;
 
@@ -145,6 +146,14 @@ export function forkBotConversation(deps: ConversationOpsDeps, input: Data): Ses
       seqMap.set(msg.seq, nextSeq);
       const mappedReplyTo = msg.replyToMessageId ? idMap.get(msg.replyToMessageId) : undefined;
       const mappedUserMsg = msg.userMessageId ? idMap.get(msg.userMessageId) : undefined;
+      const mappedRunId = msg.runId
+        ? (runIdMap.get(msg.runId) ??
+          (() => {
+            const nextRunId = `fork:${forkedId}:${runIdMap.size + 1}`;
+            runIdMap.set(msg.runId!, nextRunId);
+            return nextRunId;
+          })())
+        : undefined;
       const nextCompleted = msg.completedSeq !== undefined ? ++completedSeq : undefined;
       store.put<Message>(STORE_TABLES.messages, {
         id: clonedId,
@@ -154,6 +163,8 @@ export function forkBotConversation(deps: ConversationOpsDeps, input: Data): Ses
         role: msg.role,
         text: msg.text,
         createdAt: msg.createdAt,
+        ...(mappedRunId ? { runId: mappedRunId } : {}),
+        ...(msg.steered ? { steered: true } : {}),
         ...(nextCompleted !== undefined ? { completedSeq: nextCompleted } : {}),
         ...(mappedUserMsg ? { userMessageId: mappedUserMsg } : {}),
         ...(msg.attachments?.length ? { attachments: msg.attachments } : {}),
@@ -473,6 +484,21 @@ export function editAndResendBotConversation(deps: ConversationOpsDeps, input: D
 
     const { origin: editOrigin, policy: editPolicy } = resolveCallerOriginAndPolicy(input, deps.aclStore);
     const toRemove = messages.filter((msg) => msg.seq > targetUser.seq);
+    const removedAssistantUserIds = new Set(
+      toRemove
+        .filter((msg) => msg.role === 'assistant' && typeof msg.userMessageId === 'string')
+        .map((msg) => msg.userMessageId!),
+    );
+    const orphanedSteerPredecessors =
+      targetUser.steered === true
+        ? messages.filter(
+            (msg) =>
+              msg.role === 'user' &&
+              msg.seq < targetUser.seq &&
+              ((targetUser.runId !== undefined && msg.runId === targetUser.runId) ||
+                removedAssistantUserIds.has(msg.id)),
+          )
+        : [];
     const invalidated = [messageId, ...toRemove.map((msg) => msg.id)];
     if (canCallerMutateBotMemory(editPolicy, botId)) {
       invalidateSources(botId, invalidated);
@@ -503,11 +529,18 @@ export function editAndResendBotConversation(deps: ConversationOpsDeps, input: D
       ...(boundAttachments.length ? { inputRefs: boundAttachments.map((item) => item.id) } : {}),
       origin: { ...(editOrigin ?? {}), editedMessageId: messageId },
     });
+    for (const pred of orphanedSteerPredecessors) {
+      store.put<Message>(STORE_TABLES.messages, {
+        ...pred,
+        runId: run.id,
+      });
+    }
     const nextTargetUser: Message = {
       ...targetUser,
       text: nextText,
       runId: run.id,
     };
+    delete nextTargetUser.steered;
     if (boundAttachments.length) {
       nextTargetUser.attachments = boundAttachments;
     } else {

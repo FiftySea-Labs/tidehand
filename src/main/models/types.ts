@@ -256,10 +256,10 @@ export function failureCode(error: unknown, fallback = 'MODEL_RUNTIME_FAILED'): 
 }
 
 const REFUSED_SESSION_RE =
-  /\bsession_turn_limit_exceeded\b|\b(?:invalid|unknown|expired|missing)[ _-]?(?:session|thread)(?:[ _-]?id)?\b|\b(?:session|thread|conversation)[ _-]?(?:not[ _-]?found|expired|invalid|closed|missing)\b|\b(?:unreadable|corrupt(?:ed)?)\s+(?:session|history|thread)\b/iu;
+  /\bsession_turn_limit_exceeded\b|\b(?:invalid|unknown|expired|missing)[ _-]?(?:session|thread)(?:[ _-]?id)?\b|\b(?:session|thread|conversation)[ _-]?(?:not[ _-]?found|expired|invalid|closed|missing)\b|\b(?:unreadable|corrupt(?:ed)?)\s+(?:session|history|thread)\b|(?:`tool_use`|\btool_use\b)\s+ids?\s+(?:were|was)\s+found\s+without\s+(?:`tool_result`|\btool_result\b)/iu;
 
 const CONTEXT_OVERFLOW_RE =
-  /\b(?:context_length_exceeded|context_too_long|maximum\s+context\s+length|prompt\s+is\s+too\s+long|input\s+is\s+too\s+long|too\s+many\s+tokens|exceeds?\s+(?:the\s+)?(?:maximum\s+)?(?:context|token)\s*(?:length|limit|window)|input\s+length(?:\s+and\s+`?max_tokens`?)?\s+exceed)/iu;
+  /\b(?:context_length_exceeded|context_too_long|contextWindowExceeded|maximum\s+context\s+length|prompt\s+is\s+too\s+long|input\s+is\s+too\s+long|too\s+many\s+tokens|exceeds?\s+(?:the\s+)?(?:maximum\s+)?(?:context|token)\s*(?:length|limit|window)|input\s+length(?:\s+and\s+`?max_tokens`?)?\s+exceed|ran\s+out\s+of\s+room\s+in\s+(?:the\s+)?model'?s\s+context\s+window)/iu;
 
 /**
  * Identifies upstream provider errors indicating that a persisted native session handle

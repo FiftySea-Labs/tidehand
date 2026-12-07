@@ -403,6 +403,18 @@ export function createBots(
           ...(boundAttachments.length ? { attachments: boundAttachments } : {}),
           ...(replyToMessageId ? { replyToMessageId, replyPreview } : {}),
         });
+      } else {
+        // Re-bind persisted steered user messages (and any companion user messages) from the failed
+        // attempt to the retried run so mid-run steer corrections are preserved on retry and future turns.
+        const companionUsers = sessionMessages(botId, session.id).filter(
+          (msg) => msg.role === 'user' && msg.runId === retry.id && msg.id !== messageId,
+        );
+        for (const companion of companionUsers) {
+          store.put<Message>('messages', {
+            ...companion,
+            runId: run.id,
+          });
+        }
       }
       const result = { sessionId: session.id, messageId, runId: run.id };
       store.put<ConversationRequest>('conversation_requests', { id: botId + ':' + key, fingerprint, ...result });
@@ -631,6 +643,9 @@ export function createBots(
           const autoCompactThreshold = Object.hasOwn(input, 'autoCompactThreshold')
             ? normalizeAutoCompactThreshold(input.autoCompactThreshold)
             : previous?.autoCompactThreshold;
+          const allowExtendedContextWindow = Object.hasOwn(input, 'allowExtendedContextWindow')
+            ? input.allowExtendedContextWindow === true
+            : (previous?.allowExtendedContextWindow ?? false);
           const starterPrompts = Object.hasOwn(input, 'starterPrompts')
             ? normalizeStarterPrompts(input.starterPrompts)
             : previous?.starterPrompts;
@@ -659,6 +674,7 @@ export function createBots(
             allowShell,
             ...(browserProfile !== undefined ? { browserProfile } : {}),
             ...(autoCompactThreshold !== undefined ? { autoCompactThreshold } : {}),
+            ...(allowExtendedContextWindow ? { allowExtendedContextWindow: true } : {}),
             ...(starterPrompts !== undefined ? { starterPrompts } : {}),
             ...(dedicatedPrincipalId !== undefined ? { dedicatedPrincipalId } : {}),
             ...(groupId !== undefined ? { groupId } : {}),
@@ -670,6 +686,12 @@ export function createBots(
           });
         });
         revokeExecutorRulesOnTightening(store, { kind: 'bot', id: saved.id }, prevBotSnapshot, saved);
+        if (
+          prevBotSnapshot &&
+          JSON.stringify(prevBotSnapshot.selection ?? null) !== JSON.stringify(saved.selection ?? null)
+        ) {
+          autoCompactor.invalidateBotWarmPrefixes(saved.id);
+        }
         if (upgradedToTrustedBotId) {
           runs.settleBotApprovalsOnTrustedUpgrade?.(upgradedToTrustedBotId);
         }
