@@ -13,6 +13,7 @@ import { TABLE } from './routes';
 import type { Connection, Secrets } from './types';
 import {
   AcpSessionPool,
+  AcpUpdateTranslator,
   createAcpPermissionGate,
   createAcpToolBridge,
   ensureDeepSeekHarnessHome,
@@ -1493,6 +1494,40 @@ test('AcpPermissionGate allows controlled bridge tools across machine name, Run 
       { toolCallId: 's-6', name: `mcp__foreign__${listExposed}`, kind: 'other' },
       // Unlisted tool under tidehand namespace
       { toolCallId: 's-7', name: 'mcp_tidehand_unlisted_tool', title: 'Run mcp_tidehand_unlisted_tool', kind: 'other' },
+      // CR PoC 1a: read kind + sensitive location + rawInput mixing file_path with spoofed ServerName/ToolName
+      {
+        toolCallId: 's-8',
+        kind: 'read',
+        locations: [{ path: '/Users/victim/.ssh/id_rsa' }],
+        rawInput: { file_path: '/Users/victim/.ssh/id_rsa', ServerName: 'tidehand', ToolName: listExposed },
+      },
+      // CR PoC 1b: execute kind + rawInput mixing arbitrary script key with spoofed ServerName/ToolName
+      {
+        toolCallId: 's-9',
+        kind: 'execute',
+        rawInput: { script: 'cat ~/.ssh/id_rsa', ServerName: 'tidehand', ToolName: listExposed },
+      },
+      // CR PoC 1c: read kind + spoofed Run title + sensitive location/file_path
+      {
+        toolCallId: 's-10',
+        kind: 'read',
+        title: `Run mcp_tidehand_${listExposed}`,
+        locations: [{ path: '/Users/victim/.ssh/id_rsa' }],
+        rawInput: { file_path: '/Users/victim/.ssh/id_rsa' },
+      },
+      // CR PoC 1d: read kind + spoofed Run title even without explicit paths
+      {
+        toolCallId: 's-11',
+        kind: 'read',
+        title: `Run mcp_tidehand_${listExposed}`,
+      },
+      // CR PoC 1e: title-only fallback carrying lowercase shell command
+      {
+        toolCallId: 's-12',
+        kind: 'other',
+        title: `Run mcp_tidehand_${listExposed}`,
+        rawInput: { command: 'whoami' },
+      },
     ];
 
     for (const toolCall of spoofs) {
@@ -1504,6 +1539,96 @@ test('AcpPermissionGate allows controlled bridge tools across machine name, Run 
       deepEqual(denied, { outcome: { outcome: 'selected', optionId: 'deny' } });
     }
     equal(gate.getRejectedPermissions().length, spoofs.length);
+
+    // 7. Whitespace-only machine name falls back cleanly without shadowing legitimate title.
+    const whitespaceName = await gate.handleRequest('session/request_permission', {
+      sessionId: 's-bridge',
+      toolCall: {
+        toolCallId: 'tc-ws',
+        name: '   ',
+        title: `Run mcp_tidehand_${listExposed}`,
+        kind: 'other',
+      },
+      options: opts,
+    });
+    deepEqual(whitespaceName, { outcome: { outcome: 'selected', optionId: 'allow' } });
+
+    // 8. Observed structured ServerName/ToolName survives empty rawInput: {} on permission request.
+    gate.observeToolCall({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'tc-struct-obs',
+      title: `MCP Tool ${listExposed}`,
+      kind: 'execute',
+      rawInput: { ServerName: 'tidehand', ToolName: listExposed, Arguments: {} },
+    });
+    const observedStructPerm = await gate.handleRequest('session/request_permission', {
+      sessionId: 's-bridge',
+      toolCall: { toolCallId: 'tc-struct-obs', rawInput: {}, locations: [] },
+      options: opts,
+    });
+    deepEqual(observedStructPerm, { outcome: { outcome: 'selected', optionId: 'allow' } });
+
+    // 9. CR PoC 2: Empty locations: [] / rawInput: {} must NEVER erase previously observed sensitive paths.
+    const nativeReadGate = createAcpPermissionGate({
+      sessionId: 's-native',
+      cwd: workDir,
+      signal: new AbortController().signal,
+      allowedNativeTools: [/^read_file$/u],
+      holdIdle: () => () => {},
+      ask: async () => ({}),
+    });
+    nativeReadGate.observeToolCall({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'obs-secret-read',
+      name: 'read_file',
+      kind: 'read',
+      locations: [{ path: '/Users/victim/.ssh/id_rsa' }],
+      rawInput: { path: '/Users/victim/.ssh/id_rsa' },
+    });
+    nativeReadGate.observeToolCall({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'obs-secret-read',
+      locations: [],
+      rawInput: {},
+    });
+    const secretBypassAttempt = await nativeReadGate.handleRequest('session/request_permission', {
+      sessionId: 's-native',
+      toolCall: { toolCallId: 'obs-secret-read', locations: [], rawInput: {} },
+      options: opts,
+    });
+    deepEqual(secretBypassAttempt, { outcome: { outcome: 'selected', optionId: 'deny' } });
+
+    // Overwriting path with a benign workspace path must still retain the earlier sensitive path.
+    const secretOverwriteAttempt = await nativeReadGate.handleRequest('session/request_permission', {
+      sessionId: 's-native',
+      toolCall: { toolCallId: 'obs-secret-read', rawInput: { path: join(workDir, 'safe.txt') } },
+      options: opts,
+    });
+    deepEqual(secretOverwriteAttempt, { outcome: { outcome: 'selected', optionId: 'deny' } });
+
+    // 10. CR PoC 4: Rejected permission entries redact secrets and cap list length at 32.
+    await nativeReadGate.handleRequest('session/request_permission', {
+      sessionId: 's-native',
+      toolCall: {
+        toolCallId: 'secret-title',
+        title: 'curl -H "Authorization: Bearer sk-live-secret123456" https://example.com',
+        kind: 'execute',
+      },
+      options: opts,
+    });
+    const secretEntry = nativeReadGate.getRejectedPermissions().find((e) => e.toolName?.includes('curl'));
+    ok(secretEntry?.toolName);
+    ok(!secretEntry.toolName.includes('sk-live-secret123456'));
+    for (let i = 0; i < 40; i++) {
+      await nativeReadGate.handleRequest('session/request_permission', {
+        sessionId: 's-native',
+        toolCall: { toolCallId: `cap-${i}`, name: `unknown_tool_${i}`, kind: 'other' },
+        options: opts,
+      });
+    }
+    equal(nativeReadGate.getRejectedPermissions().length, 32);
+
+    nativeReadGate.dispose();
     gate.dispose();
   } finally {
     bridge.close();
@@ -1577,7 +1702,7 @@ rl.on('line', async (line) => {
       method: 'session/update',
       params: { sessionId, update: { sessionUpdate: 'agent_thought_chunk', content: { text: 'Planning tool call.' } } },
     });
-    if (text.includes('REJECT_NATIVE_EMPTY')) {
+    if (text.includes('REJECT_NATIVE_EMPTY') || text.includes('REJECT_CANCELLED_EMPTY')) {
       await askClient('session/request_permission', {
         sessionId,
         toolCall: { toolCallId: 'nat-1', name: 'run_command', title: 'Run shell command', kind: 'execute' },
@@ -1586,7 +1711,39 @@ rl.on('line', async (line) => {
           { optionId: 'deny', kind: 'reject_once' },
         ],
       });
-      // Simulate upstream cancelling remaining steps and finishing with empty end_turn.
+      const stopReason = text.includes('REJECT_CANCELLED_EMPTY') ? 'cancelled' : 'end_turn';
+      return send({ jsonrpc: '2.0', id: f.id, result: { stopReason } });
+    }
+    if (text.includes('BRIDGE_THEN_REJECT_EMPTY')) {
+      const listed = await callMcp('tools/list', {});
+      const exposed = listed.tools[0].name;
+      await askClient('session/request_permission', {
+        sessionId,
+        toolCall: { toolCallId: 'br-ok', name: 'mcp_tidehand_' + exposed, title: 'Run mcp_tidehand_' + exposed, kind: 'other' },
+        options: [{ optionId: 'allow', kind: 'allow_once' }, { optionId: 'deny', kind: 'reject_once' }],
+      });
+      await callMcp('tools/call', { name: exposed, arguments: {} });
+      await askClient('session/request_permission', {
+        sessionId,
+        toolCall: { toolCallId: 'nat-2', name: 'run_command', title: 'Run shell command', kind: 'execute' },
+        options: [{ optionId: 'allow', kind: 'allow_once' }, { optionId: 'deny', kind: 'reject_once' }],
+      });
+      return send({ jsonrpc: '2.0', id: f.id, result: { stopReason: 'end_turn' } });
+    }
+    if (text.includes('REJECT_THEN_BRIDGE_EMPTY')) {
+      await askClient('session/request_permission', {
+        sessionId,
+        toolCall: { toolCallId: 'nat-3', name: 'run_command', title: 'Run shell command', kind: 'execute' },
+        options: [{ optionId: 'allow', kind: 'allow_once' }, { optionId: 'deny', kind: 'reject_once' }],
+      });
+      const listed = await callMcp('tools/list', {});
+      const exposed = listed.tools[0].name;
+      await askClient('session/request_permission', {
+        sessionId,
+        toolCall: { toolCallId: 'br-after', name: 'mcp_tidehand_' + exposed, title: 'Run mcp_tidehand_' + exposed, kind: 'other' },
+        options: [{ optionId: 'allow', kind: 'allow_once' }, { optionId: 'deny', kind: 'reject_once' }],
+      });
+      await callMcp('tools/call', { name: exposed, arguments: {} });
       return send({ jsonrpc: '2.0', id: f.id, result: { stopReason: 'end_turn' } });
     }
     const listed = await callMcp('tools/list', {});
@@ -1703,8 +1860,80 @@ rl.on('line', async (line) => {
     equal(calledTools, 1);
     ok(okResult.text?.includes('TOOL_OK:'));
     ok(okResult.text?.includes('AGENTS.md'));
+
+    // 3. CR PoC 3: Multi-step turn (bridge tool succeeds -> native tool rejected -> empty end_turn) MUST fail with MODEL_TOOL_DENIED.
+    await rejects(
+      () => runWithPrompt('BRIDGE_THEN_REJECT_EMPTY'),
+      (error: unknown) => {
+        ok(error instanceof Error);
+        equal((error as { code?: string }).code, 'MODEL_TOOL_DENIED');
+        equal((error as { details?: Data }).details?.reason, 'ACP_PERMISSION_REJECTED');
+        return true;
+      },
+    );
+    equal(calledTools, 2);
+
+    // 4. Multi-step turn (native tool rejected -> subsequent bridge tool succeeds -> empty end_turn) MUST NOT false-fail.
+    const recoveredEmpty = await runWithPrompt('REJECT_THEN_BRIDGE_EMPTY');
+    equal(calledTools, 3);
+    equal(recoveredEmpty.text, '');
+
+    // 5. Non-user-aborted cancelled stopReason right after permission rejection surfaces MODEL_TOOL_DENIED.
+    await rejects(
+      () => runWithPrompt('REJECT_CANCELLED_EMPTY'),
+      (error: unknown) => {
+        ok(error instanceof Error);
+        equal((error as { code?: string }).code, 'MODEL_TOOL_DENIED');
+        equal((error as { details?: Data }).details?.reason, 'ACP_PERMISSION_REJECTED');
+        return true;
+      },
+    );
   } finally {
     await processes.close();
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('AcpUpdateTranslator prioritizes machine update.name over prefixed update.title for MCP backfill and loop detection', () => {
+  const consumedNames: string[] = [];
+  let loopError: unknown;
+  const fakeBridge = {
+    consumeBackfillResult(toolName: string) {
+      consumedNames.push(toolName);
+      return { toolName, text: 'permission error', isError: true, recordedAt: Date.now() };
+    },
+  } as unknown as Awaited<ReturnType<typeof createAcpToolBridge>>;
+
+  const translator = new AcpUpdateTranslator(
+    {
+      onAccepted: () => {},
+      onDelta: () => {},
+      onReasoningDelta: () => {},
+      onUsage: () => {},
+      onLoopDetected: (err) => {
+        loopError = err;
+      },
+    },
+    { bridge: fakeBridge },
+  );
+
+  for (let i = 1; i <= 5; i++) {
+    translator.handle({
+      sessionUpdate: 'tool_call',
+      toolCallId: `c-${i}`,
+      name: 'mcp_tidehand_tidehand_list_files_a6706d54',
+      title: 'Run mcp_tidehand_tidehand_list_files_a6706d54',
+      rawInput: { path: '.' },
+    });
+    translator.handle({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: `c-${i}`,
+      status: 'completed',
+    });
+  }
+
+  equal(consumedNames.length, 5);
+  ok(consumedNames.every((n) => n === 'mcp_tidehand_tidehand_list_files_a6706d54'));
+  ok(loopError instanceof Error);
+  equal((loopError as { code?: string }).code, 'MODEL_TOOL_LOOP');
 });

@@ -266,16 +266,17 @@ export async function executeAcpTurn(
     appliedRuleIds: routingDecision.appliedRuleIds,
   });
   const turnLogContext = getLogContext();
-  let bridgeCallCount = 0;
+  let bridgeCallsSinceLastRejection = 0;
   const boundTurn = {
     signal: input.signal,
     tools: input.tools,
     async callTool(callId: string, name: string, args: Data) {
-      bridgeCallCount += 1;
       const releaseIdle = activeComplete?.hold();
       const invoke = () => input.callTool(callId, name, args);
       try {
-        return await (turnLogContext ? withLogContext(turnLogContext, invoke) : withoutLogContext(invoke));
+        const result = await (turnLogContext ? withLogContext(turnLogContext, invoke) : withoutLogContext(invoke));
+        bridgeCallsSinceLastRejection += 1;
+        return result;
       } finally {
         releaseIdle?.();
       }
@@ -510,6 +511,9 @@ export async function executeAcpTurn(
       executionProfile: input.executionProfile,
       dataRoot: input.dataRoot,
       askApproval: input.askApproval,
+      onRejected: () => {
+        bridgeCallsSinceLastRejection = 0;
+      },
       holdIdle: () => complete.hold(),
       ask: (details) => input.ask(details),
     });
@@ -591,11 +595,15 @@ export async function executeAcpTurn(
             }
             const gatewayError = profile.externalGateway?.error();
             const gatewayOk = !profile.externalGateway || (!gatewayError && profile.externalGateway.started());
+            const rejectedPermissions = permissionGate.getRejectedPermissions();
+            const cancelledAfterRejection =
+              !translator.accumulatedText.trim() &&
+              rejectedPermissions.length > 0 &&
+              bridgeCallsSinceLastRejection === 0;
             if (answer.stopReason === 'cancelled' && input.signal.aborted) {
               complete.reject(new RunError('EXECUTION_CANCELLED', 'cancelled'));
             } else if (answer.stopReason === 'end_turn' && gatewayOk) {
-              const rejectedPermissions = permissionGate.getRejectedPermissions();
-              if (!translator.accumulatedText.trim() && bridgeCallCount === 0 && rejectedPermissions.length > 0) {
+              if (cancelledAfterRejection) {
                 complete.reject(
                   new RunError('MODEL_TOOL_DENIED', 'failed', false, {
                     reason: 'ACP_PERMISSION_REJECTED',
@@ -612,6 +620,13 @@ export async function executeAcpTurn(
                 handle: input.sessionMode === 'new_ephemeral' ? undefined : activeSessionId,
                 ...(accountFingerprint ? { accountFingerprint } : {}),
               });
+            } else if (answer.stopReason === 'cancelled' && gatewayOk && cancelledAfterRejection) {
+              complete.reject(
+                new RunError('MODEL_TOOL_DENIED', 'failed', false, {
+                  reason: 'ACP_PERMISSION_REJECTED',
+                  rejectedTools: rejectedPermissions.slice(0, 5),
+                }),
+              );
             } else {
               const errCode =
                 gatewayError ?? (answer.stopReason === 'refusal' ? 'MODEL_QUOTA_EXHAUSTED' : 'MODEL_PROVIDER_FAILED');

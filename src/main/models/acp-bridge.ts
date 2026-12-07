@@ -54,6 +54,22 @@ export async function createControlledToolBridge(
   }
 }
 
+function matchesTidehandNamespace(candidate: string, exposedNames: ReadonlySet<string>): boolean {
+  for (const name of exposedNames) {
+    if (
+      candidate === `mcp__tidehand__${name}` ||
+      candidate === `mcp_tidehand_${name}` ||
+      candidate === `mcp_tidehand.${name}` ||
+      candidate === `tidehand:${name}` ||
+      candidate === `tidehand__${name}` ||
+      candidate === `tidehand/${name}`
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Checks whether a machine tool identifier requested via ACP or SDK permission
  * prompt belongs strictly to TideHand's controlled MCP bridge for the current run.
@@ -62,19 +78,7 @@ export function isControlledBridgeTool(toolName: string | undefined, exposedName
   const trimmed = toolName?.trim();
   if (!trimmed || exposedNames.size === 0) return false;
   if (exposedNames.has(trimmed)) return true;
-  for (const name of exposedNames) {
-    if (
-      trimmed === `mcp__tidehand__${name}` ||
-      trimmed === `mcp_tidehand_${name}` ||
-      trimmed === `mcp_tidehand.${name}` ||
-      trimmed === `tidehand:${name}` ||
-      trimmed === `tidehand__${name}` ||
-      trimmed === `tidehand/${name}`
-    ) {
-      return true;
-    }
-  }
-  return false;
+  return matchesTidehandNamespace(trimmed, exposedNames);
 }
 
 /**
@@ -91,19 +95,7 @@ export function isControlledBridgeTitle(title: string | undefined, exposedNames:
     .replace(/\?$/u, '')
     .trim();
   if (!normalized) return false;
-  for (const name of exposedNames) {
-    if (
-      normalized === `mcp__tidehand__${name}` ||
-      normalized === `mcp_tidehand_${name}` ||
-      normalized === `mcp_tidehand.${name}` ||
-      normalized === `tidehand:${name}` ||
-      normalized === `tidehand__${name}` ||
-      normalized === `tidehand/${name}`
-    ) {
-      return true;
-    }
-  }
-  return false;
+  return matchesTidehandNamespace(normalized, exposedNames);
 }
 
 /**
