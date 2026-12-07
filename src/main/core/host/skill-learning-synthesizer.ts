@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import {
   HostError,
   type Item,
@@ -11,8 +11,14 @@ import {
 import { STORE_TABLES } from '../../../shared/store-tables';
 import { createLogger } from '../../diagnostics/logger';
 import { defaultSelection } from '../../models/settings';
+import { readBoundedFile } from '../../platform/safe-fs';
 import { redactInlineSecrets } from '../../policy/redact';
 import { OWNER_PRINCIPAL_ID } from '../../remote/acl';
+import {
+  MAX_SKILL_MANIFEST_BYTES,
+  MAX_SYNTHESIS_REWRITABLE_SKILL_BYTES,
+  MAX_SYNTHESIS_TOTAL_SKILL_CHARS,
+} from '../../skills/limits';
 import { isManagedSkillPath, type StoredSkill } from '../../domains/skill-learning-tools';
 import {
   skillLearningDraftSchema,
@@ -27,7 +33,6 @@ const SYNTHESIS_TIMEOUT_MS = 45_000;
 const MAX_TRANSCRIPT_MESSAGES = 18;
 const MAX_MESSAGE_CHARS = 800;
 const MAX_SKILLS_IN_PROMPT = 3;
-const MAX_SKILL_CONTENT_CHARS = 4_000;
 
 type StoredBot = Item & {
   name?: string;
@@ -144,16 +149,39 @@ export function createHostSkillLearningSynthesizer(deps: {
       }
 
       const activeSkillsSection: string[] = [];
+      let totalSkillPromptChars = 0;
       for (const skillId of signals.activeManagedSkillIds.slice(0, MAX_SKILLS_IN_PROMPT)) {
         if (isSystemSkillId(skillId)) continue;
         const skill = store.get<StoredSkill>(STORE_TABLES.skills, skillId);
         if (!skill || skill.status === 'removed' || !skill.enabled) continue;
         if (dataRoot && !isManagedSkillPath(skill.path, dataRoot)) continue;
-        const currentContent = existsSync(skill.path)
-          ? clipAndRedact(readFileSync(skill.path, 'utf8'), MAX_SKILL_CONTENT_CHARS)
-          : '';
+        if (!existsSync(skill.path)) continue;
+        let rawContent: string;
+        try {
+          rawContent = readBoundedFile(skill.path, skill.root, MAX_SKILL_MANIFEST_BYTES);
+        } catch {
+          log.debug('Skipped unreadable or oversized skill for auto synthesis', { skillId: skill.id });
+          continue;
+        }
+        const rawBytes = Buffer.byteLength(rawContent, 'utf8');
+        if (rawBytes > MAX_SYNTHESIS_REWRITABLE_SKILL_BYTES) {
+          log.debug('Skipped near-cap skill for auto synthesis', { skillId: skill.id, bytes: rawBytes });
+          continue;
+        }
+        const redactedContent = redactInlineSecrets(rawContent, '[REDACTED]').trim();
+        if (
+          activeSkillsSection.length > 0 &&
+          totalSkillPromptChars + redactedContent.length > MAX_SYNTHESIS_TOTAL_SKILL_CHARS
+        ) {
+          log.debug('Omitted additional active skill to stay within synthesis prompt budget', {
+            skillId: skill.id,
+            bytes: rawBytes,
+          });
+          continue;
+        }
+        totalSkillPromptChars += redactedContent.length;
         activeSkillsSection.push(
-          `Skill ID: ${skill.id}\nSkill Name: ${skill.name}\nCurrent SKILL.md:\n${currentContent}`,
+          `<current_skill id="${skill.id}" name="${skill.name}" bytes="${rawBytes}">\n${redactedContent}\n</current_skill>`,
         );
       }
 

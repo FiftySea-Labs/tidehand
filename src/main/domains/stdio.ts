@@ -4,6 +4,7 @@ import { HostError, type Data } from '../../shared/host';
 import { createLogger } from '../diagnostics/logger';
 import { redactText } from '../diagnostics/redact';
 import { createDiagnosticStream, type DiagnosticStream } from '../diagnostics/stderr-stream';
+import { buildMcpJsonRpcHostError } from './mcp-errors';
 
 const mcpStdioLog = createLogger('mcp:stdio');
 const mcpStderrLog = createLogger('child:mcp', { stream: 'runtime', proc: 'child' });
@@ -14,6 +15,7 @@ const DEFAULT_MAX_FRAME_BYTES = 16 * 1024 * 1024;
 const INITIALIZE_TIMEOUT_MS = 60_000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const MAX_IGNORED_NON_JSON_LINES = 200;
+const UNHEALTHY_CONSECUTIVE_TIMEOUTS = 2;
 
 export class StdioConnection {
   private readonly child: ChildProcessWithoutNullStreams;
@@ -25,6 +27,7 @@ export class StdioConnection {
   private readonly commandName: string;
   private nextId = 1;
   private ignoredNonJsonLines = 0;
+  private consecutiveTimeouts = 0;
   private buffer: Buffer<ArrayBufferLike> = Buffer.alloc(0);
   directoryVersion = 0;
 
@@ -87,6 +90,14 @@ export class StdioConnection {
       this.child.signalCode === null &&
       !this.child.stdin.destroyed
     );
+  }
+
+  get isUnhealthy(): boolean {
+    return this.consecutiveTimeouts >= UNHEALTHY_CONSECUTIVE_TIMEOUTS;
+  }
+
+  get pendingCount(): number {
+    return this.pending.size;
   }
 
   private recentStderrDetails(): Data | undefined {
@@ -171,12 +182,13 @@ export class StdioConnection {
     if (!pending) return;
     clearTimeout(pending.timer);
     this.pending.delete(frame.id);
+    this.consecutiveTimeouts = 0;
     if (frame.error) {
       const errRec =
         frame.error && typeof frame.error === 'object' && !Array.isArray(frame.error)
           ? (frame.error as Record<string, unknown>)
           : undefined;
-      const jsonrpcCode = typeof errRec?.code === 'number' ? errRec.code : undefined;
+      const rpcCode = typeof errRec?.code === 'number' ? errRec.code : undefined;
       const protocolMessage =
         typeof errRec?.message === 'string' ? redactText(errRec.message, { maxLength: 512 }) : undefined;
       const stderrTail = this.stderrStream.recentLines(5);
@@ -184,23 +196,19 @@ export class StdioConnection {
         'MCP JSON-RPC error response',
         {
           method: pending.method,
-          jsonrpcCode,
+          rpcCode,
           protocolMessage,
           stderrTail,
         },
-        { errRef: jsonrpcCode !== undefined ? `mcp/JSONRPC_${jsonrpcCode}` : 'mcp/PROTOCOL_ERROR' },
+        { errRef: rpcCode !== undefined ? `mcp/JSONRPC_${rpcCode}` : 'mcp/PROTOCOL_ERROR' },
       );
-      const details: Data = {
-        ...(pending.method === 'tools/call' ? { needsVerification: true } : {}),
-        ...(jsonrpcCode !== undefined ? { jsonrpcCode } : {}),
-        ...(protocolMessage ? { protocolMessage } : {}),
-        ...(stderrTail.length ? { stderrTail } : {}),
-      };
       pending.reject(
-        new HostError(
-          pending.method === 'tools/call' ? 'MCP_RESULT_UNKNOWN' : 'MCP_PROTOCOL_ERROR',
-          Object.keys(details).length ? details : undefined,
-        ),
+        buildMcpJsonRpcHostError({
+          method: pending.method,
+          rpcCode,
+          message: protocolMessage,
+          stderrTail,
+        }),
       );
       return;
     }
@@ -233,11 +241,12 @@ export class StdioConnection {
       const id = this.nextId++;
       const timer = setTimeout(() => {
         this.pending.delete(id);
+        this.consecutiveTimeouts++;
         if (method !== 'initialize') {
           try {
             this.notify('notifications/cancelled', { requestId: id, reason: 'Request deadline' });
           } catch {
-            /* Shutdown already closes the transport. */
+            // Transport already closed during cancellation.
           }
         }
         const stderrDetails = this.recentStderrDetails();
@@ -251,7 +260,11 @@ export class StdioConnection {
             Object.keys(details).length ? details : undefined,
           ),
         );
-        this.stop('MCP_TIMEOUT');
+        // Only terminate the child immediately on initialize timeout, or when idle
+        // after consecutive timeouts; never kill concurrent sibling requests in flight.
+        if (method === 'initialize' || (this.pending.size === 0 && this.isUnhealthy)) {
+          this.stop('MCP_TIMEOUT');
+        }
       }, effectiveTimeout);
       this.pending.set(id, { method, resolve, reject, timer });
       try {

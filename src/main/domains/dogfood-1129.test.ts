@@ -188,7 +188,7 @@ test('M1: queryUsageQuotas excludes pendingLogin and deduplicates same-fingerpri
   }
 });
 
-test('M2: Ready MCP apps are enabled by default for BOTs and Flows unless manually opted out via tools.unbindServer', async () => {
+test('M2: Ready MCP apps are enabled by default for BOTs unless manually opted out via tools.unbindServer', async () => {
   const mockServer = createServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on('data', (c) => chunks.push(c));

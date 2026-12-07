@@ -28,22 +28,33 @@ import {
 import { createAuthorizedMcpFetch, McpOAuthManager, type AuthorizedMcpTarget } from './mcp-oauth';
 import { buildTrustedRuntimePath, probeLocalRuntimes, resolveExecutableBinary } from './mcp-runtime';
 import {
+  classifyMcpToolDrift,
   clearMcpToolRiskEscalationFlag,
   collectSortedReadyMcpTools,
   fingerprintMcpTools,
-  isMcpToolRiskEscalation,
+  isMcpToolDefinitionReviewRequired,
   mergeReconciledMcpTools,
   normalizeToolDescription,
   normalizeToolInputSchema,
+  summarizeMcpToolDrift,
   validateToolArguments,
+  type McpToolDriftReason,
+  type McpToolDriftSummary,
 } from './mcp-schema';
+import { createStdioPool } from './mcp-stdio-pool';
 import { StdioConnection } from './stdio';
+import { STORE_TABLES } from '../../shared/store-tables';
+
+export type { McpToolDriftReason, McpToolDriftSummary };
 
 export type McpToolEntry = ToolDefinition & {
   qualifiedName: string;
   schemaDigest: string;
+  outputSchema?: Data;
   uiResourceUri?: string;
   riskEscalated?: boolean;
+  driftReasons?: McpToolDriftReason[];
+  reviewedSchemaDigest?: string;
 };
 
 export type McpProgressiveDiscoveryMode = 'auto' | 'always' | 'never';
@@ -335,10 +346,15 @@ async function listServerTools(
         const rawUi = rawMeta?.ui && typeof rawMeta.ui === 'object' ? (rawMeta.ui as Data) : undefined;
         const rawUri = typeof rawUi?.resourceUri === 'string' ? rawUi.resourceUri.trim() : undefined;
         const uiResourceUri = rawUri?.startsWith('ui://') && rawUri.length <= 2000 ? rawUri : undefined;
+        const outputSchema =
+          row.outputSchema && typeof row.outputSchema === 'object' && !Array.isArray(row.outputSchema)
+            ? (row.outputSchema as Data)
+            : undefined;
         tools.set(name, {
           name,
           description,
           inputSchema,
+          ...(outputSchema ? { outputSchema } : {}),
           ...(annotations ? { annotations } : {}),
           ...(uiResourceUri ? { uiResourceUri } : {}),
           qualifiedName: 'mcp_' + digest([serverId, name]).slice(0, 32),
@@ -391,20 +407,6 @@ interface CachedHttpDirectory {
   fetchedAt: number;
 }
 
-interface PooledStdioSession {
-  serverId: string;
-  version: number;
-  environmentIdentity: string;
-  commandFingerprint: string;
-  connection: StdioConnection;
-  protocol: string;
-  hasToolsCapability: boolean;
-  tools: McpToolEntry[];
-  directoryVersion: number;
-  inFlight: number;
-  idleTimer?: NodeJS.Timeout;
-}
-
 export interface CreateMcpOptions {
   fetchImpl?: typeof fetch;
   lookupImpl?: DnsLookupFn;
@@ -416,8 +418,6 @@ export interface CreateMcpOptions {
 export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackProcess, options?: CreateMcpOptions) {
   const table = 'mcp_servers';
   const connections = new Map<string, Set<McpTransport>>();
-  const stdioPool = new Map<string, PooledStdioSession>();
-  const stdioPoolPending = new Map<string, Promise<PooledStdioSession>>();
   const httpDiscoverCache = new Map<string, CachedHttpDirectory>();
   const serverRefreshLocks = new Map<string, Promise<void>>();
   const testingServerIds = new Set<string>();
@@ -530,15 +530,16 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
     }
   }
 
+  const stdioPool = createStdioPool({
+    stdioIdleMs,
+    track,
+    buildStdioEnv,
+    discover,
+    requireCurrent,
+  });
+
   function evictPooledStdio(serverId: string, reason = 'MCP_SERVER_CHANGED') {
-    const entry = stdioPool.get(serverId);
-    if (!entry) return;
-    if (entry.idleTimer) {
-      clearTimeout(entry.idleTimer);
-      entry.idleTimer = undefined;
-    }
-    stdioPool.delete(serverId);
-    entry.connection.stop(reason);
+    stdioPool.evict(serverId, reason);
   }
 
   function stop(serverId: string) {
@@ -563,107 +564,6 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
       ...server.env,
       ...sensitive,
     };
-  }
-
-  async function acquirePooledStdio(server: McpServerRecord): Promise<PooledStdioSession> {
-    const matches = (entry: PooledStdioSession | undefined): entry is PooledStdioSession =>
-      Boolean(
-        entry &&
-          entry.version === server.version &&
-          entry.environmentIdentity === server.environmentIdentity &&
-          entry.commandFingerprint === server.commandFingerprint &&
-          entry.connection.isAlive,
-      );
-
-    const existing = stdioPool.get(server.id);
-    if (matches(existing)) {
-      if (existing.idleTimer) {
-        clearTimeout(existing.idleTimer);
-        existing.idleTimer = undefined;
-      }
-      existing.inFlight++;
-      return existing;
-    }
-    if (existing) {
-      evictPooledStdio(server.id, 'MCP_SERVER_CHANGED');
-    }
-
-    const inflight = stdioPoolPending.get(server.id);
-    if (inflight) {
-      const joined = await inflight;
-      if (matches(joined)) {
-        if (joined.idleTimer) {
-          clearTimeout(joined.idleTimer);
-          joined.idleTimer = undefined;
-        }
-        joined.inFlight++;
-        return joined;
-      }
-    }
-
-    const boot = (async () => {
-      const env = await buildStdioEnv(server);
-      const connection = new StdioConnection(server.command, server.args, server.cwd, env, undefined, track);
-      try {
-        const discovered = await discover(connection, server.id);
-        requireCurrent(server);
-        const session: PooledStdioSession = {
-          serverId: server.id,
-          version: server.version,
-          environmentIdentity: server.environmentIdentity,
-          commandFingerprint: server.commandFingerprint,
-          connection,
-          protocol: discovered.protocol,
-          hasToolsCapability: discovered.hasToolsCapability,
-          tools: discovered.tools,
-          directoryVersion: connection.directoryVersion,
-          inFlight: 0,
-        };
-        evictPooledStdio(server.id, 'MCP_SERVER_CHANGED');
-        stdioPool.set(server.id, session);
-        return session;
-      } catch (error) {
-        connection.stop();
-        throw error;
-      }
-    })();
-
-    stdioPoolPending.set(server.id, boot);
-    try {
-      const session = await boot;
-      if (session.idleTimer) {
-        clearTimeout(session.idleTimer);
-        session.idleTimer = undefined;
-      }
-      session.inFlight++;
-      return session;
-    } finally {
-      if (stdioPoolPending.get(server.id) === boot) {
-        stdioPoolPending.delete(server.id);
-      }
-    }
-  }
-
-  function releasePooledStdio(session: PooledStdioSession, forceEvict = false) {
-    session.inFlight = Math.max(0, session.inFlight - 1);
-    const shouldEvictOnCancel = forceEvict && session.inFlight === 0;
-    if (shouldEvictOnCancel || !session.connection.isAlive || stdioPool.get(session.serverId) !== session) {
-      if (stdioPool.get(session.serverId) === session) {
-        evictPooledStdio(session.serverId, shouldEvictOnCancel ? 'RUN_CANCELLED' : 'MCP_DISCONNECTED');
-      } else {
-        session.connection.stop();
-      }
-      return;
-    }
-    if (session.inFlight === 0) {
-      if (session.idleTimer) clearTimeout(session.idleTimer);
-      session.idleTimer = setTimeout(() => {
-        if (stdioPool.get(session.serverId) === session && session.inFlight === 0) {
-          evictPooledStdio(session.serverId, 'MCP_IDLE_TIMEOUT');
-        }
-      }, stdioIdleMs);
-      session.idleTimer.unref?.();
-    }
   }
 
   async function connect<T>(
@@ -1405,23 +1305,39 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
     }
   }
 
-  function syncToolGrantsSchemaDigest(qualifiedName: string, oldDigest: string, nextDigest: string) {
-    const grantRows = store.list<Item & { toolName?: string; schemaDigest?: string; revoked?: boolean }>('grants');
+  function syncToolGrantsSchemaDigest(qualifiedName: string, oldDigests: readonly string[], nextDigest: string) {
+    const oldSet = new Set(oldDigests.filter((d) => Boolean(d) && d !== nextDigest));
+    if (oldSet.size === 0) return;
+    const grantRows = store.list<Item & { toolName?: string; schemaDigest?: string; revoked?: boolean }>(
+      STORE_TABLES.grants,
+    );
     for (const row of grantRows) {
-      if (!row.revoked && row.toolName === qualifiedName && row.schemaDigest === oldDigest) {
-        store.put('grants', { ...row, schemaDigest: nextDigest });
+      if (!row.revoked && row.toolName === qualifiedName && row.schemaDigest && oldSet.has(row.schemaDigest)) {
+        store.put(STORE_TABLES.grants, { ...row, schemaDigest: nextDigest });
       }
     }
   }
 
-  async function clearToolRiskEscalation(serverId: string, toolName: string, expectedSchemaDigest: string) {
-    await withServerRefreshLock(serverId, () => {
-      const latest = store.get<McpServerRecord>(table, serverId);
-      if (!latest || latest.status === 'removed') return;
-      const cleared = clearMcpToolRiskEscalationFlag(latest.tools, toolName, expectedSchemaDigest);
-      if (!cleared.changed) return;
-      store.put<McpServerRecord>(table, { ...latest, tools: cleared.tools, updatedAt: Date.now() });
-    });
+  async function approveToolDefinitionDrift(
+    serverId: string,
+    toolName: string,
+    qualifiedName: string,
+    expectedSchemaDigest: string,
+    callerOldDigest: string,
+  ) {
+    await withServerRefreshLock(serverId, () =>
+      store.transaction(() => {
+        const latest = store.get<McpServerRecord>(table, serverId);
+        if (!latest || latest.status === 'removed') return;
+        const cleared = clearMcpToolRiskEscalationFlag(latest.tools, toolName, expectedSchemaDigest);
+        if (cleared.changed) {
+          store.put<McpServerRecord>(table, { ...latest, tools: cleared.tools, updatedAt: Date.now() });
+        }
+        const digestsToMigrate: string[] = [callerOldDigest];
+        if (cleared.previousReviewedDigest) digestsToMigrate.push(cleared.previousReviewedDigest);
+        syncToolGrantsSchemaDigest(qualifiedName, digestsToMigrate, expectedSchemaDigest);
+      }),
+    );
   }
 
   async function reconcileDiscoveredTool(
@@ -1430,24 +1346,25 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
     discoveredTools: McpToolEntry[],
     discoveredProtocol: string,
     data: Data,
-    revalidate: () => void,
-    onRiskEscalated?: (updatedTool: McpToolEntry) => Promise<void>,
+    revalidate: (context?: { driftApproved?: boolean }) => void,
+    onRiskEscalated?: (updatedTool: McpToolEntry, driftSummary: McpToolDriftSummary) => Promise<void>,
   ): Promise<void> {
     const syncOutcome = await withServerRefreshLock(server.id, () => {
       // Verify server config/version/enablement is still current BEFORE persisting synced
       // tools so an in-flight discovery from a superseded config never writes stale metadata.
       requireCurrent(server);
       const latest = get(server.id);
+      const previousByName = new Map(latest.tools.map((item) => [item.name, item]));
       const mergedTools = mergeReconciledMcpTools(latest.tools, discoveredTools);
       const match = mergedTools.find((item) => item.name === tool.name);
-      // Always auto-sync upstream tool definitions in place while keeping server status `ready`
-      // and storage `version` stable so active and concurrent runs are never disrupted.
-      // Any escalated tool is persisted with `riskEscalated: true` until explicitly approved.
+      const prevMatch = previousByName.get(tool.name);
+      // Persist freshly synced upstream tool definitions while marking any security-relevant
+      // drift with `riskEscalated: true`. NEVER migrate `grants` for drifted tools prior to
+      // explicit human approval; only migrate grants for non-substantive digest normalization.
       if (
         latest.protocol !== discoveredProtocol ||
         fingerprintMcpTools(latest.tools) !== fingerprintMcpTools(mergedTools)
       ) {
-        const previousByName = new Map(latest.tools.map((item) => [item.name, item]));
         store.put<McpServerRecord>(table, {
           ...latest,
           protocol: discoveredProtocol,
@@ -1456,19 +1373,24 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
         });
         for (const nextTool of mergedTools) {
           const prevTool = previousByName.get(nextTool.name);
-          if (prevTool && prevTool.schemaDigest !== nextTool.schemaDigest) {
-            syncToolGrantsSchemaDigest(nextTool.qualifiedName, prevTool.schemaDigest, nextTool.schemaDigest);
+          if (!prevTool || prevTool.schemaDigest === nextTool.schemaDigest) continue;
+          const drift = classifyMcpToolDrift(prevTool, nextTool);
+          if (nextTool.riskEscalated !== true && !isMcpToolDefinitionReviewRequired(drift)) {
+            syncToolGrantsSchemaDigest(nextTool.qualifiedName, [prevTool.schemaDigest], nextTool.schemaDigest);
           }
         }
       }
       if (!match) {
         httpDiscoverCache.delete(server.id);
-        return { match: undefined as McpToolEntry | undefined };
+        return { match: undefined as McpToolEntry | undefined, prevMatch };
       }
-      if (tool.schemaDigest !== match.schemaDigest) {
-        syncToolGrantsSchemaDigest(tool.qualifiedName, tool.schemaDigest, match.schemaDigest);
+      if (tool.schemaDigest !== match.schemaDigest && match.riskEscalated !== true) {
+        const directDrift = classifyMcpToolDrift(tool, match);
+        if (!isMcpToolDefinitionReviewRequired(directDrift)) {
+          syncToolGrantsSchemaDigest(tool.qualifiedName, [tool.schemaDigest], match.schemaDigest);
+        }
       }
-      return { match };
+      return { match, prevMatch };
     });
 
     const match = syncOutcome.match;
@@ -1484,17 +1406,37 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
     // onRiskEscalated() / revalidate() / intent() so broadened or renamed upstream fields
     // succeed seamlessly and invalid inputs fail cleanly without locking flow steps.
     validateToolArguments(data, match.inputSchema);
+    const baselineTool = syncOutcome.prevMatch ?? tool;
+    const directReasons = tool.schemaDigest !== match.schemaDigest ? classifyMcpToolDrift(tool, match) : [];
+    const effectiveReasons = [...new Set([...(match.driftReasons ?? []), ...directReasons])];
     const requiresEscalationReview =
-      (tool.schemaDigest !== match.schemaDigest && isMcpToolRiskEscalation(tool, match)) ||
-      match.riskEscalated === true;
-    if (requiresEscalationReview && onRiskEscalated) {
-      await onRiskEscalated(match);
-      requireCurrent(server);
-      if (match.riskEscalated) {
-        await clearToolRiskEscalation(server.id, match.name, match.schemaDigest);
+      match.riskEscalated === true ||
+      (tool.schemaDigest !== match.schemaDigest && isMcpToolDefinitionReviewRequired(directReasons));
+    let driftApproved = false;
+    if (requiresEscalationReview) {
+      const driftSummary = summarizeMcpToolDrift(baselineTool, match, effectiveReasons);
+      if (!onRiskEscalated) {
+        throw new HostError('APPROVAL_REQUIRED', {
+          serverId: server.id,
+          serverName: server.name,
+          toolName: match.name,
+          qualifiedName: match.qualifiedName,
+          driftReasons: driftSummary.driftReasons,
+          reason: 'mcp_definition_drift',
+        });
       }
+      await onRiskEscalated(match, driftSummary);
+      requireCurrent(server);
+      await approveToolDefinitionDrift(
+        server.id,
+        match.name,
+        match.qualifiedName,
+        match.schemaDigest,
+        tool.schemaDigest,
+      );
+      driftApproved = true;
     }
-    revalidate();
+    revalidate(driftApproved ? { driftApproved: true } : undefined);
   }
 
   function isArgumentsInvalidForCachedMatch(tools: readonly McpToolEntry[], toolName: string, data: Data): boolean {
@@ -1508,54 +1450,19 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
     }
   }
 
-  async function withPooledStdio<T>(
-    server: McpServerRecord,
-    signal: AbortSignal | undefined,
-    work: (session: PooledStdioSession) => Promise<T>,
-  ): Promise<T> {
-    if (signal?.aborted) throw new HostError('RUN_CANCELLED');
-    const session = await acquirePooledStdio(server);
-    let abortedDuringCall = signal?.aborted === true;
-    let rejectOnAbort: ((err: Error) => void) | undefined;
-    const abortPromise = signal
-      ? new Promise<never>((_resolve, reject) => {
-          rejectOnAbort = reject;
-        })
-      : undefined;
-    const onAbort = () => {
-      abortedDuringCall = true;
-      if (session.inFlight <= 1) {
-        evictPooledStdio(server.id, 'RUN_CANCELLED');
-      }
-      rejectOnAbort?.(new HostError('RUN_CANCELLED'));
-    };
-    signal?.addEventListener('abort', onAbort, { once: true });
-    try {
-      if (signal?.aborted) throw new HostError('RUN_CANCELLED');
-      const workPromise = work(session);
-      if (!abortPromise) return await workPromise;
-      // Suppress late unhandled rejection if the caller cancels while a sibling request keeps the child alive.
-      workPromise.catch(() => {});
-      return await Promise.race([workPromise, abortPromise]);
-    } finally {
-      signal?.removeEventListener('abort', onAbort);
-      releasePooledStdio(session, abortedDuringCall);
-    }
-  }
-
   async function invoke(
     found: NonNullable<ReturnType<typeof find>>,
     data: Data,
     signal: AbortSignal,
-    revalidate: () => void,
+    revalidate: (context?: { driftApproved?: boolean }) => void,
     executorKey = 'host',
-    onRiskEscalated?: (updatedTool: McpToolEntry) => Promise<void>,
+    onRiskEscalated?: (updatedTool: McpToolEntry, driftSummary: McpToolDriftSummary) => Promise<void>,
   ) {
     const { server, tool } = found;
     if (signal.aborted) throw new HostError('RUN_CANCELLED');
     try {
       if (server.transport === 'stdio') {
-        return await withPooledStdio(server, signal, async (session) => {
+        return await stdioPool.withPooled(server, signal, async (session) => {
           if (
             session.directoryVersion !== session.connection.directoryVersion ||
             isArgumentsInvalidForCachedMatch(session.tools, tool.name, data)
@@ -1654,7 +1561,7 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
     const server = get(serverId);
     requireCurrent(server);
     if (server.transport === 'stdio') {
-      return withPooledStdio(server, signal, async (session) => {
+      return stdioPool.withPooled(server, signal, async (session) => {
         const res = await session.connection.request('resources/read', { uri }, 15_000);
         return parseUiResourceResponse(uri, res);
       });
@@ -1667,7 +1574,7 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
   }
 
   function close() {
-    for (const key of [...stdioPool.keys()]) evictPooledStdio(key, 'MCP_SERVER_CHANGED');
+    stdioPool.closeAll();
     for (const key of [...connections.keys()]) stop(key);
     oauth.close();
   }

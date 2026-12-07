@@ -1,5 +1,6 @@
 import { isIP } from 'node:net';
 import { HostError, type Data } from '../../shared/host';
+import { buildMcpJsonRpcHostError } from './mcp-errors';
 import { getRegisteredProxyResolver } from '../models/proxy-env';
 import { getRegisteredRuntimeFetch, getRegisteredRuntimeFetchKind } from '../platform/runtime-fetch';
 import { detectLocalProxyOrTun } from '../remote/proxy-diagnostics';
@@ -204,18 +205,54 @@ export function sanitizeUrlForLog(rawUrl: string | undefined): string | undefine
   }
 }
 
+function readChunkWithAbort(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  signal?: AbortSignal,
+): Promise<ReadableStreamReadResult<Uint8Array>> {
+  if (!signal) return reader.read();
+  if (signal.aborted) {
+    void reader.cancel().catch(() => {
+      // Best-effort cancellation on pre-aborted signal.
+    });
+    return Promise.reject(signal.reason instanceof Error ? signal.reason : new DOMException('Aborted', 'AbortError'));
+  }
+  return new Promise<ReadableStreamReadResult<Uint8Array>>((resolve, reject) => {
+    const onAbort = () => {
+      void reader.cancel().catch(() => {
+        // Best-effort cancellation when stream abort fires mid-read.
+      });
+      reject(signal.reason instanceof Error ? signal.reason : new DOMException('Aborted', 'AbortError'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    reader.read().then(
+      (result) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(result);
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
 /**
  * Reads a bounded UTF-8 response body to prevent memory exhaustion from
- * misbehaving remote endpoints.
+ * misbehaving remote endpoints, aborting promptly when `signal` fires.
  */
-export async function readBoundedText(response: Response, limit = MAX_MCP_HTTP_RESPONSE_BYTES): Promise<string> {
+export async function readBoundedText(
+  response: Response,
+  limit = MAX_MCP_HTTP_RESPONSE_BYTES,
+  signal?: AbortSignal,
+): Promise<string> {
   const reader = response.body?.getReader();
   if (!reader) return '';
   const chunks: Uint8Array[] = [];
   let total = 0;
   try {
     for (;;) {
-      const { done, value } = await reader.read();
+      const { done, value } = await readChunkWithAbort(reader, signal);
       if (done) break;
       total += value.byteLength;
       if (total > limit) throw new HostError('MCP_FRAME_TOO_LARGE');
@@ -338,6 +375,7 @@ async function readSseResponseUntilId(
   id: number,
   onNotification: (frame: Data) => void,
   limit = MAX_MCP_HTTP_RESPONSE_BYTES,
+  signal?: AbortSignal,
 ): Promise<Data | undefined> {
   const reader = response.body?.getReader();
   if (!reader) return undefined;
@@ -369,7 +407,7 @@ async function readSseResponseUntilId(
 
   try {
     for (;;) {
-      const { done, value } = await reader.read();
+      const { done, value } = await readChunkWithAbort(reader, signal);
       if (done) {
         buffer += decoder.decode();
         drainEvents(true);
@@ -380,7 +418,9 @@ async function readSseResponseUntilId(
       buffer += decoder.decode(value, { stream: true });
       drainEvents(false);
       if (matched) {
-        await reader.cancel().catch(() => {});
+        await reader.cancel().catch(() => {
+          // Best-effort close once target JSON-RPC response frame has arrived.
+        });
         break;
       }
     }
@@ -500,7 +540,9 @@ export class HttpMcpConnection implements McpTransport {
       if (!response.ok) {
         const errorPreview =
           method === 'tools/call' && (response.status === 400 || response.status === 422 || response.status === 429)
-            ? sanitizeRpcMessage(await readBoundedText(response).catch(() => ''))
+            ? sanitizeRpcMessage(
+                await readBoundedText(response, MAX_MCP_HTTP_RESPONSE_BYTES, timeoutController.signal).catch(() => ''),
+              )
             : undefined;
         if (errorPreview === undefined) {
           await response.body?.cancel().catch(() => {});
@@ -529,9 +571,15 @@ export class HttpMcpConnection implements McpTransport {
       const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
       let matched: Data | undefined;
       if (contentType.includes('text/event-stream')) {
-        matched = await readSseResponseUntilId(response, id, (frame) => this.handleNotification(frame));
+        matched = await readSseResponseUntilId(
+          response,
+          id,
+          (frame) => this.handleNotification(frame),
+          MAX_MCP_HTTP_RESPONSE_BYTES,
+          timeoutController.signal,
+        );
       } else {
-        const bodyText = await readBoundedText(response);
+        const bodyText = await readBoundedText(response, MAX_MCP_HTTP_RESPONSE_BYTES, timeoutController.signal);
         let parsed: unknown;
         try {
           parsed = JSON.parse(bodyText);
@@ -572,24 +620,7 @@ export class HttpMcpConnection implements McpTransport {
         const errObj = typeof matched.error === 'object' && matched.error ? (matched.error as Data) : undefined;
         const rpcCode = typeof errObj?.code === 'number' ? errObj.code : undefined;
         const rpcMessage = sanitizeRpcMessage(errObj?.message);
-        if (rpcCode === -32001) {
-          throw new HostError(rpcMessage === 'MCP_AUTH_EXPIRED' ? 'MCP_AUTH_EXPIRED' : 'MCP_AUTH_REQUIRED');
-        }
-        // Deterministic JSON-RPC client/parameter errors (-32600 Invalid Request, -32601 Method
-        // not found, -32602 Invalid params) prove the call was rejected before side effects.
-        if (method === 'tools/call' && (rpcCode === -32600 || rpcCode === -32601 || rpcCode === -32602)) {
-          throw new HostError('MCP_TOOL_ERROR', {
-            method,
-            rpcCode,
-            ...(rpcMessage ? { message: rpcMessage } : {}),
-          });
-        }
-        throw new HostError(
-          method === 'tools/call' ? 'MCP_RESULT_UNKNOWN' : 'MCP_PROTOCOL_ERROR',
-          method === 'tools/call'
-            ? { needsVerification: true, method, ...(rpcCode !== undefined ? { rpcCode } : {}) }
-            : { method, ...(rpcCode !== undefined ? { rpcCode } : {}), ...(rpcMessage ? { rpcMessage } : {}) },
-        );
+        throw buildMcpJsonRpcHostError({ method, rpcCode, message: rpcMessage });
       }
       if (!matched.result || typeof matched.result !== 'object' || Array.isArray(matched.result)) {
         throw new HostError(

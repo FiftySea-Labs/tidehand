@@ -127,6 +127,7 @@ export type CoreHostAdapters = {
       onBrowserChanged?: () => void;
       onBotGroupsChanged?: () => void;
       onGroupChatChanged?: (groupChatId: string, groupSessionId?: string) => void;
+      onSkillsHotReload?: (skillId: string) => void;
       artifacts?: import('../domains/library').LibraryArtifactReader;
     },
   ): ChannelCapableDomains;
@@ -333,6 +334,7 @@ export function createCoreHost(
   const artifacts = createArtifacts(root, store);
   let onBotGroupsChangedHook: (() => void) | undefined;
   let onGroupChatChangedHook: ((groupChatId: string, groupSessionId?: string) => void) | undefined;
+  let onSkillsHotReloadHook: ((skillId: string) => void) | undefined;
 
   const domains = adapters.domains(store, runtime.runs, secrets, processes.track, {
     root,
@@ -342,6 +344,7 @@ export function createCoreHost(
     onBrowserChanged: onChange,
     onBotGroupsChanged: () => onBotGroupsChangedHook?.(),
     onGroupChatChanged: (groupChatId, groupSessionId) => onGroupChatChangedHook?.(groupChatId, groupSessionId),
+    onSkillsHotReload: (skillId) => onSkillsHotReloadHook?.(skillId),
     computerOptions: {
       fetchAsset: fetchRuntime,
       probePermissions: platform.probeMacPermissions ?? unsupportedPermissions,
@@ -610,6 +613,12 @@ export function createCoreHost(
   onGroupChatChangedHook = (groupChatId, groupSessionId) => {
     remoteGateway.bumpSyncRevision();
     remoteEventBus.emitGroupSessionsChanged(groupChatId, groupSessionId);
+  };
+  onSkillsHotReloadHook = (skillId) => {
+    hostLog.info('Skill hot-reloaded from disk', { skillId });
+    onChange({ scopes: ['skills', 'skill_optouts', 'capability_refs', 'skill_learning_suggestions'] });
+    remoteGateway.bumpSyncRevision();
+    remoteEventBus.emitSidebarChanged();
   };
 
   const desktopTestBuild = isDesktopTestBuild({

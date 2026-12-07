@@ -14,12 +14,13 @@ import { HostError } from '../../shared/host';
 import { DEFAULT_FS_READ_TIMEOUT_MS, DEFAULT_FS_SCAN_TIMEOUT_MS, withFsTimeout } from './fs-async-guard';
 import { isSensitiveWorkspacePath } from '../policy/sensitive-paths';
 import { parseSkillFrontmatter } from '../skills/frontmatter';
+import {
+  MAX_SKILL_ARCHIVE_BYTES,
+  MAX_SKILL_MANIFEST_BYTES as MAX_SKILL_MD_PACKAGE_BYTES,
+  MAX_SKILL_PACKAGE_FILES,
+} from '../skills/limits';
 
-export { parseSkillFrontmatter };
-
-export const MAX_SKILL_ARCHIVE_BYTES = 10 * 1024 * 1024;
-export const MAX_SKILL_PACKAGE_FILES = 200;
-export const MAX_SKILL_MD_PACKAGE_BYTES = 24_000;
+export { MAX_SKILL_ARCHIVE_BYTES, MAX_SKILL_MD_PACKAGE_BYTES, MAX_SKILL_PACKAGE_FILES, parseSkillFrontmatter };
 
 const FINDER_METADATA_FILE = '.DS_Store';
 const RUNTIME_CACHE_FOLDERS = new Set(['__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache']);

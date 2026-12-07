@@ -463,8 +463,18 @@ export function pinnedNodeFetch(
     };
 
     const transport = isHttps ? https : http;
+    const toAbortError = () =>
+      init.signal.reason instanceof Error ? init.signal.reason : new DOMException('Aborted', 'AbortError');
+
     const req = transport.request(reqOptions, (res) => {
-      cleanupAbort();
+      cleanupRequestAbort();
+      if (init.signal.aborted) {
+        const abortErr = toAbortError();
+        res.destroy(abortErr);
+        req.destroy(abortErr);
+        rejectPromise(abortErr);
+        return;
+      }
       const responseHeaders = new Headers();
       for (const [key, value] of Object.entries(res.headers)) {
         if (value === undefined) continue;
@@ -476,38 +486,87 @@ export function pinnedNodeFetch(
       }
       const status = res.statusCode ?? 502;
       const bodyAllowed = status !== 204 && status !== 205 && status !== 304;
-      const webBody = bodyAllowed
-        ? new ReadableStream<Uint8Array>({
-            start(controller) {
-              res.on('data', (chunk: Buffer | Uint8Array) => {
+      let webBody: ReadableStream<Uint8Array> | null = null;
+      if (bodyAllowed) {
+        let settledStream = false;
+        let onStreamAbort: (() => void) | undefined;
+        const cleanupStreamAbort = () => {
+          if (settledStream) return;
+          settledStream = true;
+          if (onStreamAbort) init.signal.removeEventListener('abort', onStreamAbort);
+        };
+        webBody = new ReadableStream<Uint8Array>({
+          start(controller) {
+            onStreamAbort = () => {
+              const abortErr = toAbortError();
+              cleanupStreamAbort();
+              try {
+                controller.error(abortErr);
+              } catch {
+                // Stream controller already closed or errored.
+              }
+              res.destroy(abortErr);
+              req.destroy(abortErr);
+            };
+            init.signal.addEventListener('abort', onStreamAbort, { once: true });
+            if (init.signal.aborted) {
+              onStreamAbort();
+              return;
+            }
+            res.on('data', (chunk: Buffer | Uint8Array) => {
+              if (settledStream) return;
+              try {
                 controller.enqueue(chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk));
-              });
-              res.on('end', () => {
+              } catch {
+                // Stream already cancelled or errored while data arrived.
+              }
+            });
+            res.on('end', () => {
+              if (settledStream) return;
+              cleanupStreamAbort();
+              try {
                 controller.close();
-              });
-              res.on('error', (err) => {
+              } catch {
+                // Stream already closed or errored.
+              }
+            });
+            res.on('error', (err) => {
+              if (settledStream) return;
+              cleanupStreamAbort();
+              try {
                 controller.error(err);
-              });
-            },
-            cancel() {
-              res.destroy();
-            },
-          })
-        : null;
-      if (!bodyAllowed) res.resume();
+              } catch {
+                // Stream already closed or errored.
+              }
+            });
+            res.on('close', () => {
+              cleanupStreamAbort();
+            });
+          },
+          cancel() {
+            cleanupStreamAbort();
+            res.destroy();
+            if (!req.destroyed) req.destroy();
+          },
+        });
+      } else {
+        res.resume();
+      }
       resolvePromise(new Response(webBody, { status, statusText: res.statusMessage ?? '', headers: responseHeaders }));
     });
 
-    const onAbort = () => {
-      req.destroy(init.signal.reason instanceof Error ? init.signal.reason : new DOMException('Aborted', 'AbortError'));
+    const onRequestAbort = () => {
+      const abortErr = toAbortError();
+      req.destroy(abortErr);
+      rejectPromise(abortErr);
     };
-    const cleanupAbort = () => {
-      init.signal.removeEventListener('abort', onAbort);
+    const cleanupRequestAbort = () => {
+      init.signal.removeEventListener('abort', onRequestAbort);
     };
-    init.signal.addEventListener('abort', onAbort, { once: true });
+    init.signal.addEventListener('abort', onRequestAbort, { once: true });
 
     req.on('error', (error) => {
-      cleanupAbort();
+      cleanupRequestAbort();
       rejectPromise(error);
     });
 

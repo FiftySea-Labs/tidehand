@@ -43,6 +43,7 @@ export const INBOX_WATCHED_SCOPES: ReadonlySet<string> = new Set([
   'runs',
   'memory_candidates',
   'flow_optimization_suggestions',
+  'skills',
   'skill_learning_suggestions',
   'follow_ups',
   'pending_briefings',

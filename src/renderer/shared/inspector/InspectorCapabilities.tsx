@@ -113,11 +113,21 @@ function useCapabilitiesModel(props: InspectorCapabilitiesProps) {
   }
 
   function isServerActive(server: McpServer): boolean {
-    return !(mcpOptOuts.data() ?? []).some(
+    const optedOut = (mcpOptOuts.data() ?? []).some(
       (entry) =>
         entry.executor.kind === props.executor.kind &&
         entry.executor.id === props.executor.id &&
         entry.serverId === server.id,
+    );
+    if (optedOut) return false;
+    if (isBot()) return true;
+    const toolNames = new Set((server.tools ?? []).map((tool) => tool.qualifiedName));
+    if (toolNames.size === 0) return false;
+    return (grants.data() ?? []).some(
+      (grant) =>
+        grant.executor.kind === props.executor.kind &&
+        grant.executor.id === props.executor.id &&
+        toolNames.has(grant.toolName),
     );
   }
 
@@ -166,7 +176,7 @@ function useCapabilitiesModel(props: InspectorCapabilitiesProps) {
       activeSkillCount;
 
     // Count items explicitly turned off relative to executor defaults.
-    const optedOutMcpCount = readyServers().length - activeMcpCount;
+    const optedOutMcpCount = isBot() ? readyServers().length - activeMcpCount : 0;
     const optedOutSkillCount = totalSkillCount - activeSkillCount;
     let localOnlyOptedOutCount = 0;
     if (hasShellRow && isBot() && !shellActive()) localOnlyOptedOutCount++;
