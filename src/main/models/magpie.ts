@@ -3,14 +3,25 @@ import { open } from 'node:fs/promises';
 import { isIP } from 'node:net';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import pkg from '../../../package.json';
 import type { ModelPrice } from '../../shared/model-routing';
-import type { ModelProtocol } from '../../shared/provider-presets';
+import {
+  adaptMagpieUrlForProtocol,
+  MAGPIE_ROUTING_GROUP_SUPPLIER,
+  type ModelProtocol,
+} from '../../shared/provider-presets';
 import { record, str, type ListedModel } from './types';
 
 export const MAGPIE_PRESET_ID = 'magpie';
 export const MAGPIE_DEFAULT_PORT = 3425;
 export const MAGPIE_APP_KEY = 'magpie-tidehand';
-export const MAGPIE_USER_AGENT = `TideHand/${process.env.npm_package_version || '0.1'}`;
+
+function resolveAppVersion(): string {
+  const pkgVersion = typeof pkg?.version === 'string' && pkg.version.trim() ? pkg.version.trim() : undefined;
+  return pkgVersion ?? process.env.npm_package_version?.trim() ?? '0.1.0';
+}
+
+export const MAGPIE_USER_AGENT = `TideHand/${resolveAppVersion()}`;
 
 const MAX_SETTINGS_BYTES = 1024 * 1024;
 const MAX_HELLO_BYTES = 16 * 1024;
@@ -151,8 +162,9 @@ export async function resolveMagpieLocalPort(options?: {
 }
 
 /**
- * Verifies a Magpie gateway instance via GET /api/hello without sending credentials.
- * Redirects are rejected to prevent SSRF or cross-origin confusion.
+ * Verifies a Magpie gateway instance via GET <base>/api/hello without sending credentials.
+ * Enforces HTTPS for non-loopback destinations, preserves reverse-proxy path prefixes,
+ * and rejects redirects to prevent SSRF or cross-origin confusion.
  */
 export async function probeMagpieHello(
   rootUrl: string,
@@ -160,9 +172,22 @@ export async function probeMagpieHello(
 ): Promise<MagpieHelloIdentity | null> {
   const fetchImpl = options?.fetchImpl ?? fetch;
   const timeoutMs = options?.timeoutMs ?? 1_500;
+  if (timeoutMs <= 0) return null;
   let helloUrl: string;
   try {
-    helloUrl = new URL('/api/hello', rootUrl).href;
+    const parsed = new URL(rootUrl.trim());
+    if (parsed.username || parsed.password || parsed.search || parsed.hash) return null;
+    if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLoopbackUrl(parsed.href))) {
+      return null;
+    }
+    if (/%2[fF]|%5[cC]|%00/u.test(parsed.pathname)) return null;
+    const baseWithoutV1 = resolveMagpieProtocolBaseUrl(parsed.href, 'anthropic-messages');
+    const target = new URL(`${baseWithoutV1}/api/hello`);
+    const basePrefix = parsed.pathname.replace(/\/v1\/?$/u, '').replace(/\/+$/u, '');
+    if (target.origin !== parsed.origin || (basePrefix && !target.pathname.startsWith(`${basePrefix}/`))) {
+      return null;
+    }
+    helloUrl = target.href;
   } catch {
     return null;
   }
@@ -218,7 +243,7 @@ export function deriveMagpieSupplierLabel(input: {
     }
   }
   if (input.id.startsWith('group/')) {
-    return 'Routing Group';
+    return MAGPIE_ROUTING_GROUP_SUPPLIER;
   }
   if (ownedBy && ownedBy.toLowerCase() !== 'magpie') {
     return ownedBy;
@@ -326,7 +351,7 @@ export function parseMagpieCatalogItems(
     if (kind && NON_CHAT_KINDS.has(kind)) continue;
 
     const rawId = safeControlFreeText(obj.id, 256) ?? safeControlFreeText(obj.name, 256);
-    const modelId = rawId?.startsWith('models/') ? rawId.slice('models/'.length) : rawId;
+    const modelId = !isMagpiePayload && rawId?.startsWith('models/') ? rawId.slice('models/'.length) : rawId;
     if (!modelId || seen.has(modelId)) continue;
     seen.add(modelId);
 
@@ -376,18 +401,13 @@ export function parseMagpieCatalogItems(
  * by the target wire protocol on the same gateway origin.
  */
 export function resolveMagpieProtocolBaseUrl(baseUrl: string, targetProtocol: ModelProtocol): string {
-  const trimmed = baseUrl.trim().replace(/\/+$/u, '');
-  const withoutV1 = trimmed.endsWith('/v1') ? trimmed.slice(0, -'/v1'.length) : trimmed;
-  if (targetProtocol === 'anthropic-messages' || targetProtocol === 'google-generative-ai') {
-    return withoutV1;
-  }
-  return `${withoutV1}/v1`;
+  return adaptMagpieUrlForProtocol(baseUrl, targetProtocol);
 }
 
 /**
  * Probes the local Magpie gateway (reading any custom port from settings.json,
- * confirming identity via unauthenticated GET /api/hello, and fetching enabled
- * chat models from GET /v1/models).
+ * confirming identity via unauthenticated GET /api/hello, and optionally fetching
+ * enabled chat models from GET /v1/models) within a single shared timeout budget.
  */
 export async function discoverLocalMagpie(options?: {
   fetchImpl?: typeof fetch;
@@ -395,21 +415,32 @@ export async function discoverLocalMagpie(options?: {
   homeDir?: string;
   env?: Readonly<Record<string, string | undefined>>;
   portOverride?: number;
+  includeModels?: boolean;
 }): Promise<MagpieLocalDiscovery> {
   const fetchImpl = options?.fetchImpl ?? fetch;
   const timeoutMs = options?.timeoutMs ?? 1_500;
+  const deadline = Date.now() + timeoutMs;
   const port =
     options?.portOverride ?? (await resolveMagpieLocalPort({ homeDir: options?.homeDir, env: options?.env }));
   const rootUrl = `http://127.0.0.1:${port}`;
   const baseUrl = `${rootUrl}/v1`;
 
-  const identity = await probeMagpieHello(rootUrl, { fetchImpl, timeoutMs });
+  const helloBudgetMs = Math.max(1, deadline - Date.now());
+  const identity = await probeMagpieHello(rootUrl, { fetchImpl, timeoutMs: helloBudgetMs });
   if (!identity) {
     return { reachable: false, port, rootUrl, baseUrl, models: [] };
   }
+  if (options?.includeModels === false) {
+    return { reachable: true, port, rootUrl, baseUrl, version: identity.version, models: [] };
+  }
+
+  const remainingMs = deadline - Date.now();
+  if (remainingMs <= 0) {
+    return { reachable: true, port, rootUrl, baseUrl, version: identity.version, models: [] };
+  }
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const timer = setTimeout(() => controller.abort(), remainingMs);
   timer.unref?.();
   try {
     const res = await fetchImpl(`${baseUrl}/models`, {

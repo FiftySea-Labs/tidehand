@@ -342,4 +342,5 @@ export const zhCNMobileBots = defineTranslation(enMobileBots, {
   'mobile.bots.skillDetailsUnavailable': '暂时无法加载技能详情。',
   'mobile.bots.openBotSettings': '助手设置',
   'mobile.bots.openFlowSettings': '流程设置',
+  'mobile.bots.routingGroup': '路由组',
 });

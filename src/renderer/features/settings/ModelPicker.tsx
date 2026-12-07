@@ -1,5 +1,6 @@
 import { createSignal, For, Show } from 'solid-js';
 import type { ModelSelection } from '../../../shared/host';
+import { MAGPIE_ROUTING_GROUP_SUPPLIER } from '../../../shared/provider-presets';
 import { createHostQuery, invoke } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { ChoiceGroup } from '../../ui/components';
@@ -103,7 +104,13 @@ export function ModelPicker(props: {
 
   function formatModelSubtitle(model: ModelChoice): string | undefined {
     const parts: string[] = [];
-    if (model.supplierLabel) parts.push(model.supplierLabel);
+    if (model.supplierLabel) {
+      parts.push(
+        model.supplierLabel === MAGPIE_ROUTING_GROUP_SUPPLIER
+          ? t('desktop.settingsModels.magpieRoutingGroup')
+          : model.supplierLabel,
+      );
+    }
     if (model.name !== model.id) parts.push(model.id);
     return parts.length ? parts.join(' · ') : undefined;
   }

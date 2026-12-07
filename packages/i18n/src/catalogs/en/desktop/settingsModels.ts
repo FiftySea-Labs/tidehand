@@ -560,4 +560,5 @@ export const enDesktopSettingsModels = defineMessages('desktop.settingsModels', 
     'Leave blank on this machine for automatic TideHand attribution; fill in only for remote or key-protected Magpie gateways.',
   'desktop.settingsModels.magpieEmptyCatalogNotice':
     'Connected to Magpie, but no chat models are enabled yet. Enable at least one model in Magpie and refresh, or save now and refresh later.',
+  'desktop.settingsModels.magpieRoutingGroup': 'Routing Group',
 });

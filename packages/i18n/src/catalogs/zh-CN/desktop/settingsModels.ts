@@ -537,4 +537,5 @@ export const zhCNDesktopSettingsModels = defineTranslation(enDesktopSettingsMode
     '本机连接留空即可自动归因到搭把手；仅在连接远程或启用密钥校验的 Magpie 网关时填写。',
   'desktop.settingsModels.magpieEmptyCatalogNotice':
     '已连接到 Magpie，但暂未启用任何对话模型。请先在 Magpie 中启用至少一个模型后刷新，或先保存连接稍后刷新。',
+  'desktop.settingsModels.magpieRoutingGroup': '路由组',
 });

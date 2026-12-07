@@ -2,6 +2,8 @@ import { normalizeLocale, resolveCatalogDisplayName } from '@tidehand/i18n';
 import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import type { ModelPrice } from '../../../shared/model-routing';
 import {
+  adaptMagpieUrlForProtocol,
+  MAGPIE_ROUTING_GROUP_SUPPLIER,
   MODEL_PROTOCOL_LABELS,
   modelProtocols,
   type ModelProtocol,
@@ -28,13 +30,6 @@ type Suggested = {
 };
 
 const MAGPIE_PROTOCOLS: readonly ModelProtocol[] = ['openai-chat', 'openai-responses', 'anthropic-messages'];
-
-function adaptMagpieUrlForProtocol(url: string, targetProtocol: ModelProtocol): string {
-  const trimmed = url.trim().replace(/\/+$/u, '');
-  if (!trimmed) return trimmed;
-  const withoutV1 = trimmed.endsWith('/v1') ? trimmed.slice(0, -'/v1'.length) : trimmed;
-  return targetProtocol === 'anthropic-messages' ? withoutV1 : `${withoutV1}/v1`;
-}
 
 export function presetLabel(preset: ProviderPreset, language: string) {
   return resolveCatalogDisplayName(normalizeLocale(language), preset.name, preset.englishName);
@@ -556,16 +551,20 @@ export function ProviderEndpointForm(props: {
         }
       >
         <LiveForm
-          disabled={!ready() || !name().trim() || (!picked().length && !(isMagpie && found() && !verify.error()))}
+          disabled={
+            !ready() ||
+            !name().trim() ||
+            (!picked().length && !(isMagpie && found() && !verify.error() && catalogue().length === 0))
+          }
           onSubmit={async () => {
-            const allowEmptyMagpie = isMagpie && Boolean(found()) && !verify.error();
+            const allowEmptyMagpie = isMagpie && Boolean(found()) && !verify.error() && catalogue().length === 0;
             if (!ready() || (!picked().length && !allowEmptyMagpie)) throw new HostFailure('INVALID_MODEL_INPUT');
             const chosenModels = picked();
             const connection = {
               ...requested(),
               kind: 'pi',
               name: name().trim(),
-              configuredModels: chosenModels.length > 0,
+              configuredModels: chosenModels.length > 0 || isMagpie,
               models: chosenModels,
             };
             await runtime.prepare();
@@ -631,8 +630,12 @@ export function ProviderEndpointForm(props: {
               <div class="provider-model-options">
                 <For each={visible()}>
                   {(item) => {
+                    const displaySupplier =
+                      item.supplierLabel === MAGPIE_ROUTING_GROUP_SUPPLIER
+                        ? t('desktop.settingsModels.magpieRoutingGroup')
+                        : item.supplierLabel;
                     const labelParts = [item.name];
-                    if (item.supplierLabel && item.supplierLabel !== item.name) labelParts.push(item.supplierLabel);
+                    if (displaySupplier && displaySupplier !== item.name) labelParts.push(displaySupplier);
                     if (item.name !== item.modelId) labelParts.push(item.modelId);
                     return (
                       <CheckField

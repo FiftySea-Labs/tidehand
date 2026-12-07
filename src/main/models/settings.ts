@@ -262,7 +262,7 @@ export function modelSettings(
         source: old?.source ?? 'catalog',
         available: true,
         verified: old?.verified ?? false,
-        configured: !!fingerprint || connection.configuredModels || old?.configured,
+        configured: !!fingerprint || connection.configuredModels || isDynamicGateway || old?.configured,
         tools: toolsSupported,
         images: entry.images ?? old?.images,
         efforts: entry.efforts ?? old?.efforts ?? [],

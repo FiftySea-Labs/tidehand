@@ -68,7 +68,7 @@ export async function inspectCloudAndLocalGuidance(
       vllm = servers.some((s) => s.id === 'vllm' && s.reachable);
     } else {
       const [magpieProbe, o, l, v] = await Promise.all([
-        discoverLocalMagpie({ timeoutMs: 400, homeDir: home, env }),
+        discoverLocalMagpie({ timeoutMs: 400, homeDir: home, env, includeModels: false }),
         probeLocalEndpoint('http://127.0.0.1:11434/v1/models'),
         probeLocalEndpoint('http://127.0.0.1:1234/v1/models'),
         probeLocalEndpoint('http://127.0.0.1:8000/v1/models'),

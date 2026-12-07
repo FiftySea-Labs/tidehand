@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { createServer, type IncomingMessage } from 'node:http';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
+import pkg from '../../../package.json';
 import { providerPreset } from '../../shared/provider-presets';
 import { openWorkspace } from '../storage/sqlite';
 import { runWithExecutionHarnessBridge } from './bridges/harness-router';
@@ -16,6 +17,7 @@ import {
   MAGPIE_APP_KEY,
   MAGPIE_DEFAULT_PORT,
   MAGPIE_PRESET_ID,
+  MAGPIE_USER_AGENT,
   parseMagpieCatalogItems,
   probeMagpieHello,
   resolveMagpieLocalPort,
@@ -23,7 +25,9 @@ import {
 } from './magpie';
 import { resolveProviderCompat } from './model-compat';
 import { endpoint, normalizeBase } from './network';
-import { modelSupportsTools } from './routes';
+import { forwardPiCompactUpstream } from './pi-compact-proxy';
+import { modelSupportsTools, resolve } from './routes';
+import { defaultSelection } from './settings';
 import type { Connection, Kind, Model, Runtime, Secrets } from './types';
 
 function memorySecrets(): Secrets {
@@ -110,6 +114,22 @@ describe('Magpie model provider integration', () => {
     const fetchErr: typeof fetch = async () =>
       new Response(JSON.stringify({ name: 'magpie', error: 'unavailable' }), { status: 200 });
     assert.equal(await probeMagpieHello('http://127.0.0.1:3425', { fetchImpl: fetchErr }), null);
+
+    // Subpath preservation & non-loopback HTTP defense-in-depth (CR P1-2)
+    const seenUrls: string[] = [];
+    const fetchSubpath: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      seenUrls.push(url);
+      return new Response(JSON.stringify({ name: 'magpie', version: '2.2.0' }), { status: 200 });
+    };
+    const subIdentity = await probeMagpieHello('http://127.0.0.1:3425/magpie/v1', { fetchImpl: fetchSubpath });
+    assert.deepEqual(subIdentity, { name: 'magpie', version: '2.2.0' });
+    assert.deepEqual(seenUrls, ['http://127.0.0.1:3425/magpie/api/hello']);
+
+    seenUrls.length = 0;
+    assert.equal(await probeMagpieHello('http://gateway.example.com/v1', { fetchImpl: fetchSubpath }), null);
+    assert.deepEqual(seenUrls, []);
+    assert.equal(MAGPIE_USER_AGENT, `TideHand/${pkg.version}`);
   });
 
   it('parses rich Magpie /v1/models metadata, pricing, supplier labels, and opaque routes while filtering non-chat kinds', () => {
@@ -207,6 +227,19 @@ describe('Magpie model provider integration', () => {
       }),
       'Anthropic',
     );
+
+    // Opaque Magpie route IDs prefixed with `models/` must never be stripped (CR P1-1)
+    const opaqueModels = parseMagpieCatalogItems(
+      [{ id: 'models/deepseek-v4', display_name: 'DeepSeek V4', owned_by: 'models' }],
+      { assumeMagpie: true },
+    );
+    assert.equal(opaqueModels.models[0]?.modelId, 'models/deepseek-v4');
+
+    // Non-Magpie Gemini catalogs still strip `models/`
+    const geminiModels = parseMagpieCatalogItems([{ id: 'models/gemini-2.5-pro', display_name: 'Gemini 2.5 Pro' }], {
+      assumeMagpie: false,
+    });
+    assert.equal(geminiModels.models[0]?.modelId, 'gemini-2.5-pro');
   });
 
   it('discovers local Magpie and surfaces it as a Tier A cold-start candidate', async () => {
@@ -252,6 +285,56 @@ describe('Magpie model provider integration', () => {
     assert.equal(magpieServer.reachable, true);
     assert.equal(magpieServer.version, '2.1.0');
     assert.equal(magpieServer.models[0]?.supplierLabel, 'Anthropic');
+
+    // includeModels: false skips /v1/models (CR P1-3)
+    const helloOnlyUrls: string[] = [];
+    const helloOnly = await discoverLocalMagpie({
+      fetchImpl: async (input, init) => {
+        helloOnlyUrls.push(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+        return fetchMock(input, init);
+      },
+      portOverride: 43425,
+      includeModels: false,
+    });
+    assert.equal(helloOnly.reachable, true);
+    assert.equal(helloOnly.models.length, 0);
+    assert.deepEqual(helloOnlyUrls, ['http://127.0.0.1:43425/api/hello']);
+
+    // Remote HTTPS or disconnected Magpie connections must not mark local Magpie as alreadyConnected (CR P1-4)
+    const serversWithRemote = await discoverLocalModelServers({
+      fetchImpl: fetchMock,
+      magpiePort: 43425,
+      existingConnections: [
+        {
+          id: 'conn-remote-magpie',
+          version: 1,
+          name: 'Remote Magpie',
+          kind: 'pi',
+          presetId: MAGPIE_PRESET_ID,
+          baseUrl: 'https://magpie.example.com/v1',
+          enabled: true,
+          identityEpoch: 1,
+          configStatus: 'passed',
+          catalogStatus: 'passed',
+          authStatus: 'passed',
+        },
+        {
+          id: 'conn-disconnected-magpie',
+          version: 1,
+          name: 'Old Local Magpie',
+          kind: 'pi',
+          presetId: MAGPIE_PRESET_ID,
+          baseUrl: 'http://127.0.0.1:43425/v1',
+          enabled: false,
+          disconnected: true,
+          identityEpoch: 1,
+          configStatus: 'passed',
+          catalogStatus: 'passed',
+          authStatus: 'unverified',
+        },
+      ],
+    });
+    assert.equal(serversWithRemote.find((s) => s.id === 'magpie')?.alreadyConnected, false);
 
     const root = await mkdtemp(join(tmpdir(), 'tidehand-magpie-probe-'));
     const store = openWorkspace(join(root, 'probe.db'));
@@ -466,6 +549,15 @@ describe('Magpie model provider integration', () => {
       assert.equal(first.find((m) => m.id === 'one/deepseek-v4')?.supplierLabel, 'One');
       assert.equal(first.find((m) => m.id === 'two/deepseek-v4')?.supplierLabel, 'Two');
 
+      // Empty-saved Magpie connection -> refreshed catalog models must be eligible & auto-selectable (CR P0-1)
+      const resolved = resolve(store, { kind: 'direct', connectionId: saved.id, modelId: 'one/deepseek-v4' });
+      assert.equal(resolved.candidates[0]?.status, 'eligible');
+      assert.deepEqual(defaultSelection(store), {
+        kind: 'direct',
+        connectionId: saved.id,
+        modelId: 'one/deepseek-v4',
+      });
+
       // Add a manual model that must survive subsequent catalog refreshes.
       await models.handlers['models.saveManualModel']({
         connectionId: saved.id,
@@ -621,6 +713,111 @@ describe('Magpie model provider integration', () => {
       assert.equal(JSON.parse(upstreamHits[1]!.body).model, 'anthropic/claude-sonnet-5');
     } finally {
       await new Promise<void>((resolve) => mockMagpie.close(() => resolve()));
+    }
+  });
+
+  it('forwards presetId and authMode in forwardPiCompactUpstream for Magpie attribution and single Anthropic header (CR P0-2)', async () => {
+    const captured: Array<{ path: string; auth?: string; xApiKey?: string; ua?: string }> = [];
+    const server = createServer((req, res) => {
+      void (async () => {
+        await readBody(req);
+        captured.push({
+          path: req.url ?? '',
+          auth: typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined,
+          xApiKey: typeof req.headers['x-api-key'] === 'string' ? req.headers['x-api-key'] : undefined,
+          ua: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined,
+        });
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.end('data: {"ok":true}\n\n');
+      })();
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const port = (server.address() as { port: number }).port;
+
+    const baseConn: Connection = {
+      id: 'conn-magpie-compact',
+      version: 1,
+      name: 'Magpie',
+      kind: 'pi',
+      presetId: MAGPIE_PRESET_ID,
+      baseUrl: `http://127.0.0.1:${port}/v1`,
+      protocol: 'openai-chat',
+      enabled: true,
+      identityEpoch: 1,
+      configStatus: 'passed',
+      catalogStatus: 'passed',
+      authStatus: 'passed',
+    };
+
+    const mockRes = () => {
+      const chunks: string[] = [];
+      return {
+        writableEnded: false,
+        headersSent: false,
+        writeHead() {
+          this.headersSent = true;
+          return this;
+        },
+        write(chunk: string | Buffer) {
+          chunks.push(typeof chunk === 'string' ? chunk : chunk.toString('utf8'));
+          return true;
+        },
+        end(chunk?: string | Buffer) {
+          if (chunk) chunks.push(typeof chunk === 'string' ? chunk : chunk.toString('utf8'));
+          this.writableEnded = true;
+          return this;
+        },
+        chunks,
+      };
+    };
+
+    try {
+      // Case A: Loopback Magpie without Gateway Key -> injects magpie-tidehand & real TideHand UA
+      const outA = mockRes();
+      const resA = await forwardPiCompactUpstream({
+        connection: baseConn,
+        modelId: 'openai/gpt-5.5',
+        destination: `http://127.0.0.1:${port}/v1`,
+        protocol: 'openai-chat',
+        actionPath: 'chat/completions',
+        isChatGptSiwc: false,
+        activeCredentials: {},
+        content: { model: 'openai/gpt-5.5', messages: [{ role: 'user', content: 'summarize' }] },
+        incomingHeaders: {},
+        upstreamSignal: new AbortController().signal,
+        response: outA as unknown as ServerResponse,
+        isClosed: () => false,
+      });
+      assert.equal(resA.error, undefined);
+
+      // Case B: Magpie Anthropic protocol with Gateway Key -> sends ONLY x-api-key, never dual Authorization
+      const outB = mockRes();
+      const resB = await forwardPiCompactUpstream({
+        connection: { ...baseConn, baseUrl: `http://127.0.0.1:${port}`, protocol: 'anthropic-messages' },
+        modelId: 'anthropic/claude-sonnet-5',
+        destination: `http://127.0.0.1:${port}`,
+        protocol: 'anthropic-messages',
+        actionPath: 'v1/messages',
+        isChatGptSiwc: false,
+        activeCredentials: { apiKey: 'gw-secret' },
+        content: { model: 'anthropic/claude-sonnet-5', messages: [{ role: 'user', content: 'summarize' }] },
+        incomingHeaders: {},
+        upstreamSignal: new AbortController().signal,
+        response: outB as unknown as ServerResponse,
+        isClosed: () => false,
+      });
+      assert.equal(resB.error, undefined);
+
+      assert.equal(captured[0]?.path, '/v1/chat/completions');
+      assert.equal(captured[0]?.auth, `Bearer ${MAGPIE_APP_KEY}`);
+      assert.equal(captured[0]?.ua, MAGPIE_USER_AGENT);
+
+      assert.equal(captured[1]?.path, '/v1/messages');
+      assert.equal(captured[1]?.xApiKey, 'gw-secret');
+      assert.equal(captured[1]?.auth, undefined);
+      assert.equal(captured[1]?.ua, MAGPIE_USER_AGENT);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
 });

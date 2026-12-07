@@ -6,6 +6,7 @@ import { Action, Empty, IconButton } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { ErrorNotice, SwitchControl } from '../../ui/live';
 import { isFreeOpenCodeModel } from '../../../shared/opencode-models';
+import { MAGPIE_ROUTING_GROUP_SUPPLIER } from '../../../shared/provider-presets';
 import { ModelDetailModal } from './ModelDetailModal';
 import type { ModelChoice, ModelConnection } from './model-types';
 
@@ -84,7 +85,11 @@ export function ModelCatalogPanel(props: {
           </div>
           <div class="catalogue-row-meta muted">
             <Show when={model.supplierLabel}>
-              <span>{model.supplierLabel}</span>
+              <span>
+                {model.supplierLabel === MAGPIE_ROUTING_GROUP_SUPPLIER
+                  ? t('desktop.settingsModels.magpieRoutingGroup')
+                  : model.supplierLabel}
+              </span>
             </Show>
             <Show when={model.name !== model.id}>
               <span>{model.id}</span>

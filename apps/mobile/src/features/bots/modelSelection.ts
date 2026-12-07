@@ -57,7 +57,9 @@ export function formatModelConnectionMeta(
   const name = connection?.name ?? model.connectionId;
   if (name) parts.push(name);
   if (model.supplierLabel && model.supplierLabel !== name) {
-    parts.push(model.supplierLabel);
+    const supplier =
+      model.supplierLabel === 'Routing Group' ? tMobile(language, 'mobile.bots.routingGroup') : model.supplierLabel;
+    parts.push(supplier);
   }
   const isAcp = connection?.kind === 'acp-plugin';
   if (isAcp && !/\bacp\b/iu.test(name ?? '')) {

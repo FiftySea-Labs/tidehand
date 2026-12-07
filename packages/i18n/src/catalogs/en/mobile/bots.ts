@@ -348,4 +348,5 @@ export const enMobileBots = defineMessages('mobile.bots', {
   'mobile.bots.skillDetailsUnavailable': 'Unable to load skill details right now.',
   'mobile.bots.openBotSettings': 'BOT settings',
   'mobile.bots.openFlowSettings': 'Flow settings',
+  'mobile.bots.routingGroup': 'Routing Group',
 });

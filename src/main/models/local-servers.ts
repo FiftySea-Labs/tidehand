@@ -1,5 +1,5 @@
 import type { ModelPrice } from '../../shared/model-routing';
-import { discoverLocalMagpie, MAGPIE_PRESET_ID } from './magpie';
+import { discoverLocalMagpie, isLoopbackUrl, MAGPIE_PRESET_ID } from './magpie';
 import { MAX_OLLAMA_CAPABILITY_PROBE_MODELS, probeOllamaCapabilities } from './ollama-capabilities';
 import type { Connection } from './types';
 
@@ -88,7 +88,10 @@ export async function discoverLocalModelServers(
   const matchExisting = (baseUrl: string, presetId?: string) => {
     const norm = normalizeUrlBase(baseUrl);
     return existing.find((c) => {
-      if (presetId && c.presetId === presetId) return true;
+      if (c.disconnected) return false;
+      if (presetId === MAGPIE_PRESET_ID && c.presetId === MAGPIE_PRESET_ID && isLoopbackUrl(c.baseUrl)) {
+        return true;
+      }
       const cNorm = normalizeUrlBase(c.baseUrl);
       return cNorm === norm || cNorm === norm.replace(/\/v1$/, '');
     });

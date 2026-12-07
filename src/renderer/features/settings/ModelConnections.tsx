@@ -1,7 +1,12 @@
 import { CHATGPT_SIWC_PRESET_ID } from '../../../shared/chatgpt-siwc';
 import type { ModelSelection } from '../../../shared/host';
 import type { RuntimesInventoryResponse, ToolRuntimeSnapshot } from '../../../shared/model-runtimes';
-import { MODEL_PROTOCOL_LABELS, modelProtocols, type ModelProtocol } from '../../../shared/provider-presets';
+import {
+  adaptMagpieUrlForProtocol,
+  MODEL_PROTOCOL_LABELS,
+  modelProtocols,
+  type ModelProtocol,
+} from '../../../shared/provider-presets';
 import { isWizardRuntimeKind, WIZARD_RUNTIME_KINDS, type WizardRuntimeKind } from '../../../shared/runtime-descriptors';
 import { createEffect, createSignal, For, Show } from 'solid-js';
 import { createHostAction, createHostQuery, HostFailure, invoke, refreshHostViews } from '../../app/host';
@@ -572,6 +577,9 @@ function ConnectionEditor(props: { connection: ModelConnection; focusCredential?
             onChange={(value) => {
               const nextProto = value as ModelProtocol;
               setProtocol(nextProto);
+              if (props.connection.presetId === 'magpie') {
+                setBaseUrl((current) => adaptMagpieUrlForProtocol(current, nextProto));
+              }
               if (nextProto === 'bedrock-converse-stream' || nextProto === 'google-vertex') {
                 setExecutionHarness('pi');
               } else if (nextProto === 'google-generative-ai' && executionHarness() === 'codex') {

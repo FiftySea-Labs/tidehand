@@ -266,6 +266,14 @@ test('Mobile model resolution surfaces ACP & step-committed metadata for DeepSee
       { id: 'group/daily', connectionId: 'c-magpie', name: 'Daily', supplierLabel: 'Routing Group' },
       'zh-CN',
     ),
+    'Magpie · 路由组',
+  );
+  assert.equal(
+    formatModelConnectionMeta(
+      { id: 'c-magpie', name: 'Magpie', kind: 'pi', presetId: 'magpie', enabled: true },
+      { id: 'group/daily', connectionId: 'c-magpie', name: 'Daily', supplierLabel: 'Routing Group' },
+      'en',
+    ),
     'Magpie · Routing Group',
   );
 });
