@@ -662,6 +662,9 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
         onOpenWorkspaceFiles={() => queueModalAfterDismiss(() => setShowWorkspaceFiles(true))}
         onOpenCapabilities={() => queueModalAfterDismiss(() => setShowCapabilities(true))}
         onEditBot={() => queueModalAfterDismiss(() => setShowEditBot(true))}
+        onToggleExtendedContext={async (botId, expectedVersion, enabled) => {
+          await updateBot(botId, expectedVersion, { allowExtendedContextWindow: enabled });
+        }}
         onCreateSchedule={() =>
           queueModalAfterDismiss(() => {
             setEditingSchedule(null);

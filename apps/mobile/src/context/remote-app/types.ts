@@ -564,11 +564,12 @@ export interface RemoteAppContextValue {
     selection?: Record<string, unknown>;
     groupId?: string;
     allowWebSearch?: boolean;
+    allowExtendedContextWindow?: boolean;
     permissionPolicy?: 'ask' | 'workspace_auto';
   }) => Promise<MobileBotSummary | undefined>;
   updateBot: (
     botId: string,
-    expectedVersion: number,
+    expectedVersion: number | undefined,
     patch: {
       name?: string;
       role?: string;
@@ -580,6 +581,7 @@ export interface RemoteAppContextValue {
       groupId?: string | null;
       allowWebSearch?: boolean;
       allowShell?: false;
+      allowExtendedContextWindow?: boolean;
       permissionPolicy?: 'ask' | 'workspace_auto';
     },
   ) => Promise<MobileBotSummary | undefined>;

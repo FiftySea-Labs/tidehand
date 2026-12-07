@@ -355,6 +355,9 @@ export interface MobileWorkspaceTreeEntry {
 export interface MobileSessionContextSnapshot {
   usedTokens: number;
   windowTokens: number;
+  effectiveAutoCompactWindow?: number;
+  autoCompactAtTokens?: number;
+  allowExtendedContextWindow?: boolean;
   percent: number;
   messageCount?: number;
   compactionCount?: number;

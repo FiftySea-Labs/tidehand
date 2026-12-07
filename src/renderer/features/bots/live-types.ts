@@ -52,6 +52,7 @@ export interface Bot {
   unreadCount?: number;
   browserProfile?: BrowserProfileBinding;
   autoCompactThreshold?: number;
+  allowExtendedContextWindow?: boolean;
   starterPrompts?: string[];
   groupId?: string;
   selection?: ModelSelection;
@@ -134,6 +135,9 @@ export type ConversationPage = { items: ConversationMessage[]; nextBeforeSeq?: n
 export interface ContextBreakdown {
   usedTokens: number;
   windowTokens: number;
+  effectiveAutoCompactWindow?: number;
+  autoCompactAtTokens?: number;
+  allowExtendedContextWindow?: boolean;
   estimated: boolean;
   categories: {
     system: number;

@@ -61,6 +61,7 @@ export function BotInspectorModal(props: {
   onLoadContext: (botId: string, sessionId?: string) => Promise<MobileSessionContextSnapshot | null>;
   onContextUpdated?: (snap: MobileSessionContextSnapshot | null) => void;
   onCompactContext: (botId: string, sessionId: string) => Promise<void>;
+  onToggleExtendedContext?: (botId: string, expectedVersion: number | undefined, enabled: boolean) => Promise<void>;
   onRestoreConversation: (botId: string, sessionId: string, expectedVersion?: number) => Promise<void>;
   onLoadMemory: (
     botId: string,
@@ -423,6 +424,8 @@ export function BotInspectorModal(props: {
           contextSnap={contextSnap}
           canSwitchModel={props.canSwitchModel}
           canChat={props.canChat}
+          canEditBot={props.canEditBot}
+          allowExtendedContextWindow={bot.allowExtendedContextWindow === true}
           busy={busy}
           actionRows={actionRows}
           archivedConversations={props.archivedConversations}
@@ -430,6 +433,20 @@ export function BotInspectorModal(props: {
             props.onClose();
             props.onOpenModelPicker();
           }}
+          onToggleExtendedContext={
+            props.onToggleExtendedContext
+              ? (enabled) => {
+                  void run(async () => {
+                    await props.onToggleExtendedContext?.(bot.id, bot.version, enabled);
+                    if (props.sessionId) {
+                      const next = await props.onLoadContext(bot.id, props.sessionId);
+                      setContextSnap(next);
+                      props.onContextUpdated?.(next);
+                    }
+                  });
+                }
+              : undefined
+          }
           onCompactContext={() => {
             if (!props.sessionId) return;
             void run(

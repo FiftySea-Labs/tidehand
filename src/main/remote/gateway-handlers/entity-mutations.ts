@@ -50,6 +50,7 @@ export const ENTITY_MUTATION_HANDLERS: Readonly<Record<string, GatewayNativeActi
         workspacePath?: string;
         permissionPolicy?: string;
         autoCompactThreshold?: number;
+        allowExtendedContextWindow?: boolean;
         starterPrompts?: string[];
         version: number;
       }

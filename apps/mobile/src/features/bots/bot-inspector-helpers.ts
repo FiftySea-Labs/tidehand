@@ -13,6 +13,65 @@ export function computeContextMeter(percent?: number | null): { percent: number;
   return { percent: clamped, tone };
 }
 
+export interface MobileContextGaugeDisplay {
+  meterWindowTokens: number;
+  percent: number;
+  tone: ContextMeterTone;
+  thresholdTokens: number | null;
+  thresholdPercent: number | null;
+  isSoftCapped: boolean;
+}
+
+/**
+ * Resolves mobile context meter metrics against the effective auto-compaction window so soft-capped
+ * 1M models align percentage, warning tone, and the visual threshold marker to the active budget.
+ */
+export function resolveMobileContextGauge(
+  snap?: {
+    usedTokens: number;
+    windowTokens: number;
+    effectiveAutoCompactWindow?: number;
+    autoCompactAtTokens?: number;
+    percent?: number;
+  } | null,
+): MobileContextGaugeDisplay {
+  if (!snap || snap.windowTokens <= 0) {
+    return {
+      meterWindowTokens: 0,
+      percent: 0,
+      tone: 'accent',
+      thresholdTokens: null,
+      thresholdPercent: null,
+      isSoftCapped: false,
+    };
+  }
+  const meterWindowTokens =
+    typeof snap.effectiveAutoCompactWindow === 'number' && snap.effectiveAutoCompactWindow > 0
+      ? snap.effectiveAutoCompactWindow
+      : snap.windowTokens;
+  const rawPercent =
+    meterWindowTokens > 0
+      ? Math.min(100, Math.max(0, (snap.usedTokens / meterWindowTokens) * 100))
+      : (snap.percent ?? 0);
+  const meter = computeContextMeter(rawPercent);
+  const thresholdTokens =
+    typeof snap.autoCompactAtTokens === 'number' &&
+    snap.autoCompactAtTokens > 0 &&
+    snap.autoCompactAtTokens < meterWindowTokens
+      ? snap.autoCompactAtTokens
+      : null;
+  const thresholdPercent =
+    thresholdTokens !== null ? Math.min(100, Math.max(0, (thresholdTokens / meterWindowTokens) * 100)) : null;
+  return {
+    meterWindowTokens,
+    percent: meter.percent,
+    tone: meter.tone,
+    thresholdTokens,
+    thresholdPercent,
+    isSoftCapped: snap.windowTokens > meterWindowTokens,
+  };
+}
+
 export function buildBotModelMetaParts(
   resolvedModel: ResolvedMobileModelSelection | undefined,
   language: MobileLanguage,

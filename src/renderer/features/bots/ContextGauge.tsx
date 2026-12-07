@@ -1,13 +1,72 @@
 import { formatCompactTokens as formatSharedCompactTokens } from '@tidehand/i18n';
-import { createSignal, onCleanup, Show } from 'solid-js';
+import { createMemo, createSignal, onCleanup, Show } from 'solid-js';
 import { createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
+import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
 import { Action } from '../../ui/components';
-import { ErrorNotice } from '../../ui/live';
-import type { ContextBreakdown } from './live-types';
+import { ErrorNotice, SwitchControl } from '../../ui/live';
+import { createKeyedEffect } from '../../ui/reactivity';
+import type { Bot, ContextBreakdown } from './live-types';
+
+const EXTENDED_CONTEXT_SOFT_CAP = 200_000;
 
 export function formatCompactTokens(tokens: number): string {
   return formatSharedCompactTokens(tokens, { thousandDecimals: 'adaptive', millionDecimals: 2 });
+}
+
+export interface ContextGaugeMetrics {
+  meterWindowTokens: number;
+  share: number;
+  percent: number;
+  tone: 'quiet' | 'warning' | 'danger';
+  thresholdTokens: number | null;
+  thresholdPct: number | null;
+  isSoftCapped: boolean;
+  supportsExtendedContext: boolean;
+}
+
+/**
+ * Resolves display metrics against the effective auto-compaction window so soft-capped 1M models
+ * reflect real proximity to the 160K compaction line instead of appearing stuck at 15%-16%.
+ */
+export function resolveContextGaugeMetrics(data: ContextBreakdown | undefined): ContextGaugeMetrics {
+  if (!data || !Number.isFinite(data.windowTokens) || data.windowTokens <= 0) {
+    return {
+      meterWindowTokens: 0,
+      share: 0,
+      percent: 0,
+      tone: 'quiet',
+      thresholdTokens: null,
+      thresholdPct: null,
+      isSoftCapped: false,
+      supportsExtendedContext: false,
+    };
+  }
+  const meterWindowTokens =
+    typeof data.effectiveAutoCompactWindow === 'number' && data.effectiveAutoCompactWindow > 0
+      ? data.effectiveAutoCompactWindow
+      : data.windowTokens;
+  const share = Math.min(1, Math.max(0, data.usedTokens / meterWindowTokens));
+  const percent = Math.round(share * 100);
+  const tone: 'quiet' | 'warning' | 'danger' = percent >= 85 ? 'danger' : percent >= 65 ? 'warning' : 'quiet';
+  const thresholdTokens =
+    typeof data.autoCompactAtTokens === 'number' &&
+    data.autoCompactAtTokens > 0 &&
+    data.autoCompactAtTokens < meterWindowTokens
+      ? data.autoCompactAtTokens
+      : null;
+  const thresholdPct =
+    thresholdTokens !== null ? Math.min(100, Math.max(0, (thresholdTokens / meterWindowTokens) * 100)) : null;
+  return {
+    meterWindowTokens,
+    share,
+    percent,
+    tone,
+    thresholdTokens,
+    thresholdPct,
+    isSoftCapped: data.windowTokens > meterWindowTokens,
+    supportsExtendedContext: data.windowTokens > EXTENDED_CONTEXT_SOFT_CAP,
+  };
 }
 
 /**
@@ -22,19 +81,37 @@ export function ContextGauge(props: {
   onNewConversation: () => void;
 }) {
   const { t } = usePreferences();
+  const remote = useRemoteContext();
   let wrapRef: HTMLDivElement | undefined;
   const [open, setOpen] = createSignal(false);
   const compactAction = createHostAction();
+  const extendedAction = createHostAction();
   const [compactedNote, setCompactedNote] = createSignal<string>();
+
+  const closePopover = () => {
+    setOpen(false);
+    compactAction.clearError();
+    extendedAction.clearError();
+  };
+
+  createKeyedEffect(
+    () => `${props.botId}:${props.sessionId ?? ''}`,
+    () => {
+      setCompactedNote(undefined);
+      compactAction.clearError();
+      extendedAction.clearError();
+    },
+    { skipInitial: true },
+  );
 
   const onPointerDown = (event: PointerEvent) => {
     if (!open()) return;
-    if (wrapRef && !wrapRef.contains(event.target as Node)) setOpen(false);
+    if (wrapRef && !wrapRef.contains(event.target as Node)) closePopover();
   };
   const onKeyDown = (event: KeyboardEvent) => {
     if (open() && event.key === 'Escape') {
       event.preventDefault();
-      setOpen(false);
+      closePopover();
     }
   };
   document.addEventListener('pointerdown', onPointerDown);
@@ -53,24 +130,42 @@ export function ContextGauge(props: {
     true,
   );
 
-  const share = () => {
-    const data = context.data();
-    if (!data || !data.windowTokens) return 0;
-    return Math.min(1, Math.max(0, data.usedTokens / data.windowTokens));
-  };
-
-  const percent = () => Math.round(share() * 100);
-
-  const tone = () => {
-    const pct = percent();
-    if (pct >= 85) return 'danger';
-    if (pct >= 65) return 'warning';
-    return 'quiet';
-  };
+  const metrics = createMemo(() => resolveContextGaugeMetrics(context.data()));
+  const share = () => metrics().share;
+  const percent = () => metrics().percent;
+  const tone = () => metrics().tone;
+  const canToggleExtended = () => !remote.isRemote() || remote.canManage();
 
   const radius = 7.5;
   const circumference = 2 * Math.PI * radius;
   const dashOffset = () => circumference * (1 - share());
+
+  function toggleExtendedContext(allowExtendedContextWindow: boolean) {
+    if (props.disabled || extendedAction.pending() || !canToggleExtended()) return;
+    void extendedAction.execute(
+      async () => {
+        const bot = await invoke<Bot>('bots.get', { id: props.botId });
+        // In remote mode, omit projected/redacted name & role so host preserves existing instructions verbatim.
+        if (remote.isRemote()) {
+          return invoke('bots.save', {
+            id: bot.id,
+            ...(typeof bot.version === 'number' ? { expectedVersion: bot.version } : {}),
+            allowExtendedContextWindow,
+          });
+        }
+        return invoke('bots.save', {
+          id: bot.id,
+          expectedVersion: bot.version,
+          name: bot.name,
+          role: bot.role,
+          allowExtendedContextWindow,
+        });
+      },
+      () => {
+        refreshHostViews();
+      },
+    );
+  }
 
   function compact() {
     if (!props.sessionId || props.busy || props.disabled) return;
@@ -98,10 +193,14 @@ export function ContextGauge(props: {
         aria-label={t('desktop.bots.contextUsage', { p0: percent() })}
         title={
           context.data()
-            ? `${t('desktop.bots.context')}: ${formatCompactTokens(context.data()!.usedTokens)} / ${formatCompactTokens(context.data()!.windowTokens)} (${percent()}%)`
+            ? `${t('desktop.bots.context')}: ${formatCompactTokens(context.data()!.usedTokens)} / ${formatCompactTokens(metrics().meterWindowTokens)} (${percent()}%)${
+                metrics().thresholdTokens !== null
+                  ? ` · ${t('desktop.bots.autoCompactAt', { tokens: formatCompactTokens(metrics().thresholdTokens!) })}`
+                  : ''
+              }`
             : t('desktop.bots.contextUsage2')
         }
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => (open() ? closePopover() : setOpen(true))}
       >
         <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
           <circle class="gauge-track" cx="10" cy="10" r={radius} fill="none" stroke-width="2" />
@@ -124,25 +223,52 @@ export function ContextGauge(props: {
         <div role="dialog" aria-label={t('desktop.bots.contextWindow')} class="action-popover context-popover">
           <Show when={context.data()} fallback={<p class="muted">{t('desktop.bots.calculatingContext')}</p>}>
             {(info) => {
-              const total = () => Math.max(1, info().windowTokens);
+              const m = () => metrics();
+              const total = () => Math.max(1, m().meterWindowTokens || info().windowTokens);
               const cat = () => info().categories;
-              const segPct = (tokens: number) => `${Math.min(100, (tokens / total()) * 100).toFixed(2)}%`;
+              const catSum = () => cat().system + cat().memory + cat().tools + cat().skills + cat().messages;
+              const barDenom = () => Math.max(total(), catSum());
+              const segPct = (tokens: number) => `${Math.max(0, (tokens / barDenom()) * 100).toFixed(2)}%`;
               return (
                 <div class="context-popover-body">
                   <div class="context-popover-head">
                     <strong>{t('desktop.bots.contextWindow')}</strong>
-                    <span class={`context-pct tone-${tone()}`}>{percent()}%</span>
+                    <span class={`context-pct tone-${m().tone}`}>{m().percent}%</span>
                   </div>
-                  <p class="muted context-tokens-line">
-                    {formatCompactTokens(info().usedTokens)} / {formatCompactTokens(info().windowTokens)}
-                    {' · '}
-                    {info().estimated ? t('desktop.bots.estimated') : t('desktop.bots.reported')}
-                  </p>
-                  <div class="context-bar" aria-hidden="true">
-                    <span class="ctx-seg ctx-system" style={{ width: segPct(cat().system) }} />
-                    <span class="ctx-seg ctx-memory" style={{ width: segPct(cat().memory) }} />
-                    <span class="ctx-seg ctx-tools" style={{ width: segPct(cat().tools + cat().skills) }} />
-                    <span class="ctx-seg ctx-messages" style={{ width: segPct(cat().messages) }} />
+                  <div class="muted context-tokens-line">
+                    <span>
+                      {formatCompactTokens(info().usedTokens)} / {formatCompactTokens(total())}
+                      {' · '}
+                      {info().estimated ? t('desktop.bots.estimated') : t('desktop.bots.reported')}
+                    </span>
+                    <Show when={m().thresholdTokens !== null}>
+                      <span class="context-auto-compact-note">
+                        {t('desktop.bots.autoCompactAt', { tokens: formatCompactTokens(m().thresholdTokens!) })}
+                      </span>
+                    </Show>
+                  </div>
+                  <div
+                    class="context-bar-wrap"
+                    title={
+                      m().thresholdTokens !== null
+                        ? t('desktop.bots.autoCompactAt', { tokens: formatCompactTokens(m().thresholdTokens!) })
+                        : undefined
+                    }
+                  >
+                    <div class="context-bar" aria-hidden="true">
+                      <span class="ctx-seg ctx-system" style={{ width: segPct(cat().system) }} />
+                      <span class="ctx-seg ctx-memory" style={{ width: segPct(cat().memory) }} />
+                      <span class="ctx-seg ctx-tools" style={{ width: segPct(cat().tools + cat().skills) }} />
+                      <span class="ctx-seg ctx-messages" style={{ width: segPct(cat().messages) }} />
+                    </div>
+                    <Show when={m().thresholdPct !== null}>
+                      <span
+                        class="context-bar-threshold"
+                        data-testid="context-auto-compact-threshold"
+                        style={{ left: `${m().thresholdPct!.toFixed(2)}%` }}
+                        aria-hidden="true"
+                      />
+                    </Show>
                   </div>
                   <dl class="context-legend">
                     <div>
@@ -189,7 +315,21 @@ export function ContextGauge(props: {
                       </p>
                     )}
                   </Show>
-                  <ErrorNotice error={compactAction.error()} />
+                  <Show when={m().supportsExtendedContext && canToggleExtended()}>
+                    <div class="context-extended-row" data-testid="context-popover-extended-toggle">
+                      <span class="context-extended-label" title={t('desktop.bots.extendedContextHint')}>
+                        <span>{t('desktop.bots.extendedContext')}</span>
+                        <span class="muted context-extended-max">{formatCompactTokens(info().windowTokens)}</span>
+                      </span>
+                      <SwitchControl
+                        checked={info().allowExtendedContextWindow === true}
+                        disabled={props.disabled || extendedAction.pending()}
+                        label={t('desktop.bots.extendedContext')}
+                        onChange={toggleExtendedContext}
+                      />
+                    </div>
+                  </Show>
+                  <ErrorNotice error={compactAction.error() ?? extendedAction.error()} />
                   <div class="context-popover-actions">
                     <Action
                       disabled={
@@ -206,7 +346,7 @@ export function ContextGauge(props: {
                     <Action
                       disabled={props.disabled}
                       onClick={() => {
-                        setOpen(false);
+                        closePopover();
                         props.onNewConversation();
                       }}
                     >

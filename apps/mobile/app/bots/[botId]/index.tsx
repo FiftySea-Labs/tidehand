@@ -29,6 +29,7 @@ import { BotChatScreenModals } from '../../../src/components/bot-chat/BotChatScr
 import { ChatNavigationSheet } from '../../../src/components/ChatNavigationSheet';
 import { ConnectionDot } from '../../../src/components/ConnectionDot';
 import { filterInlineBotAttentions } from '../../../src/features/attention/lineageHelpers';
+import { resolveMobileContextGauge } from '../../../src/features/bots/bot-inspector-helpers';
 import { createInitialBottomScrollTracker } from '../../../src/features/bots/initialScrollBottom';
 import { useMobileChatNavigation } from '../../../src/features/bots/useMobileChatNavigation';
 import { MobileChatNavPill } from '../../../src/components/MobileChatNavPill';
@@ -556,6 +557,7 @@ export default function BotChatScreen() {
   }, [botId, connectionState.kind, listModels]);
 
   // Load and refresh session context snapshot for the active composer strip and inspector.
+  const ctxVersionKey = `${bot?.version ?? 0}:${messages.length}:${isStreaming ? 1 : 0}`;
   useEffect(() => {
     if (!botId || !resolvedSessionId || connectionState.kind !== 'online') {
       setSessionContextSnap(null);
@@ -570,7 +572,7 @@ export default function BotChatScreen() {
     return () => {
       cancelled = true;
     };
-  }, [botId, resolvedSessionId, connectionState.kind, messages.length, isStreaming, getConversationContext]);
+  }, [botId, resolvedSessionId, connectionState.kind, ctxVersionKey, getConversationContext]);
 
   useEffect(() => {
     if (!botId) return;
@@ -1209,9 +1211,7 @@ export default function BotChatScreen() {
           const composerModelLabel = shortEffort
             ? `${resolvedModelSelection.label} · ${shortEffort}`
             : resolvedModelSelection.label;
-          const composerCtxPct = sessionContextSnap
-            ? Math.max(0, Math.min(100, Math.round(sessionContextSnap.percent)))
-            : 0;
+          const composerCtxPct = resolveMobileContextGauge(sessionContextSnap).percent;
 
           return (
             <KeyboardStickyView
