@@ -22,6 +22,7 @@ import type { Connection } from '../models/types';
 import { createRuntime } from '../runtime/runs';
 import { openWorkspace } from '../storage/sqlite';
 import { executeDagFlow } from './flow-dag-runner';
+import { createGroupAutoCompactor } from './group-chat-compaction';
 import { advanceGroupBotCursor, buildGroupHistoryTurns, selectGroupDeltaWindow } from './group-chat-history';
 import type { GroupMessage, GroupSession } from './group-chats';
 import { createDomains } from './index';
@@ -1034,5 +1035,418 @@ test('ACP plugin runtime partitions warm pool by allowWebSearch and forwards all
   } finally {
     await processes.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Editing group instructions clears botCompactions and concurrent inFlight compaction updates both callers', async () => {
+  let resolveSummary: ((value: string) => void) | undefined;
+  let summaryInvocations = 0;
+  const h = createTestHarness({
+    compactionSummarizer: async () => {
+      summaryInvocations += 1;
+      return await new Promise<string>((resolve) => {
+        resolveSummary = resolve;
+      });
+    },
+  });
+  try {
+    h.store.put(STORE_TABLES.models, {
+      id: 'model-small-concurrent',
+      connectionId: 'conn-small-c',
+      modelId: 'small-4k',
+      modelKey: 'conn-small-c/small-4k',
+      contextWindow: 4096,
+    });
+    const bot = h.domains.handlers['bots.save']!({
+      name: 'Coordinator',
+      role: 'Coordinates group work.',
+      selection: { kind: 'direct', connectionId: 'conn-small-c', modelId: 'small-4k' },
+    }) as { id: string };
+    const group = h.domains.handlers['groupChats.save']!({
+      name: 'Epoch & InFlight Room',
+      memberBotIds: [bot.id],
+      leadBotId: bot.id,
+      defaultResponder: 'lead',
+      instructions: 'Initial group instructions',
+    }) as { id: string; version: number };
+
+    const session = h.domains.handlers['groupChats.sessions.create']!({
+      groupChatId: group.id,
+      title: 'Main',
+    }) as { id: string };
+
+    // Seed 3 large delivered turns in the session so pre-turn compaction triggers on the next prepare.
+    const now = Date.now();
+    const bigPayload = 'architecture-detail '.repeat(300);
+    for (let i = 1; i <= 3; i++) {
+      h.store.put(STORE_TABLES.group_messages, {
+        id: `gm-u-${i}`,
+        groupChatId: group.id,
+        groupSessionId: session.id,
+        seq: i * 2 - 1,
+        sender: { kind: 'user', displayName: 'Alice' },
+        text: `User turn ${i}: ${bigPayload}`,
+        createdAt: now + i * 2 - 1,
+      });
+      h.store.put(STORE_TABLES.group_messages, {
+        id: `gm-r-${i}`,
+        groupChatId: group.id,
+        groupSessionId: session.id,
+        seq: i * 2,
+        sender: { kind: 'bot', botId: bot.id, displayName: 'Coordinator' },
+        text: `Bot reply ${i}: ${bigPayload}`,
+        createdAt: now + i * 2,
+      });
+    }
+    const storedBefore = h.store.get<GroupSession>(STORE_TABLES.group_sessions, session.id)!;
+    h.store.put<GroupSession>(STORE_TABLES.group_sessions, {
+      ...storedBefore,
+      nextSeq: 7,
+      botCursors: {
+        [bot.id]: {
+          lastDeliveredSeq: 6,
+          summaryVersion: 0,
+          harnessEpoch: 0,
+          deliveredTurns: [
+            { messageSeqs: [1], replySeq: 2 },
+            { messageSeqs: [3], replySeq: 4 },
+            { messageSeqs: [5], replySeq: 6 },
+          ],
+        },
+      },
+    });
+
+    const makePrepRun = (id: string): Run => ({
+      id,
+      request: {
+        requestId: `req-${id}`,
+        trigger: 'group_message',
+        executor: { kind: 'bot', id: bot.id },
+        target: { sessionId: session.id, groupChatId: group.id, groupSessionId: session.id },
+        input: { text: 'Next prompt' },
+      },
+      status: 'running',
+      lastSeq: 0,
+      createdAt: now + 100,
+      text: '',
+    });
+
+    // Launch two concurrent prepares for the same (groupSessionId, botId) while compaction is in-flight.
+    const p1 = h.domains.prepare(makePrepRun('run-conc-1'));
+    const p2 = h.domains.prepare(makePrepRun('run-conc-2'));
+    // Yield microtasks so both callers reach `maybeCompactBeforeTurn` and share the single in-flight promise.
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(summaryInvocations, 1, 'concurrent prepares must coalesce onto one in-flight summarization');
+    resolveSummary!('Shared compacted summary from in-flight summarization.');
+
+    const [prep1, prep2] = await Promise.all([p1, p2]);
+    assert.match(prep1.messages[0]!.content, /Shared compacted summary from in-flight summarization/);
+    assert.match(prep2.messages[0]!.content, /Shared compacted summary from in-flight summarization/);
+    assert.equal(prep1.sessionRef, `group:${session.id}:1`);
+    assert.equal(
+      prep2.sessionRef,
+      `group:${session.id}:1`,
+      'concurrent caller hitting inFlight must also refresh harnessEpoch and rebuild system prompt',
+    );
+
+    // Now edit group instructions -> bumpSessionEpochs MUST clear botCompactions so stale summary is not double-injected.
+    h.domains.handlers['groupChats.save']!({
+      id: group.id,
+      expectedVersion: group.version,
+      instructions: 'Revised group instructions',
+    });
+    const afterBump = h.store.get<GroupSession>(STORE_TABLES.group_sessions, session.id)!;
+    assert.equal(afterBump.botCompactions, undefined, 'bumpSessionEpochs must clear botCompactions');
+    assert.equal(afterBump.botCursors[bot.id]?.lastDeliveredSeq, 0);
+
+    const prepAfterBump = await h.domains.prepare(makePrepRun('run-after-bump'));
+    assert.doesNotMatch(
+      prepAfterBump.messages[0]!.content,
+      /Shared compacted summary from in-flight summarization/,
+      'turn after group instruction edit must not inject cleared compaction summary',
+    );
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('Delayed replySeq in compacted turn never prunes a subsequent retained NO_REPLY turn', async () => {
+  const h = createTestHarness();
+  try {
+    const sessionId = 'gs-delayed-reply';
+    const botId = 'bot-delayed';
+    const bigBody = 'context-chunk '.repeat(350);
+    const messages: GroupMessage[] = [
+      {
+        id: 'm1',
+        groupChatId: 'g-del',
+        groupSessionId: sessionId,
+        seq: 1,
+        sender: { kind: 'user', displayName: 'Alice' },
+        text: `Turn 1 question: ${bigBody}`,
+        createdAt: 1001,
+      },
+      {
+        id: 'm2',
+        groupChatId: 'g-del',
+        groupSessionId: sessionId,
+        seq: 2,
+        sender: { kind: 'user', displayName: 'Alice' },
+        text: `Turn 2 quiet update: ${bigBody}`,
+        createdAt: 1002,
+      },
+      {
+        id: 'm3',
+        groupChatId: 'g-del',
+        groupSessionId: sessionId,
+        seq: 3,
+        sender: { kind: 'user', displayName: 'Alice' },
+        text: `Turn 3 follow-up: ${bigBody}`,
+        createdAt: 1003,
+      },
+      {
+        id: 'm5',
+        groupChatId: 'g-del',
+        groupSessionId: sessionId,
+        seq: 5,
+        sender: { kind: 'bot', botId, displayName: 'Helper' },
+        text: `Delayed reply to Turn 1: ${bigBody}`,
+        createdAt: 1005,
+      },
+      {
+        id: 'm6',
+        groupChatId: 'g-del',
+        groupSessionId: sessionId,
+        seq: 6,
+        sender: { kind: 'bot', botId, displayName: 'Helper' },
+        text: `Reply to Turn 3: ${bigBody}`,
+        createdAt: 1006,
+      },
+    ];
+    h.store.put<GroupSession>(STORE_TABLES.group_sessions, {
+      id: sessionId,
+      version: 1,
+      groupChatId: 'g-del',
+      title: 'Delayed Reply Room',
+      nextSeq: 7,
+      completedSeq: 6,
+      botCursors: {
+        [botId]: {
+          lastDeliveredSeq: 3,
+          summaryVersion: 0,
+          harnessEpoch: 0,
+          // Turn 1's delayed replySeq (5) is higher than Turn 2's messageSeq (2), and Turn 2 had NO_REPLY (no replySeq).
+          deliveredTurns: [{ messageSeqs: [1], replySeq: 5 }, { messageSeqs: [2] }, { messageSeqs: [3], replySeq: 6 }],
+        },
+      },
+      archived: false,
+      createdAt: 1000,
+      updatedAt: 1006,
+    });
+
+    const compactor = createGroupAutoCompactor(
+      h.store,
+      () => async () => 'Summary of Turn 1 with delayed reply preserved.',
+    );
+    const res = await compactor.maybeCompactBeforeTurn({
+      groupSessionId: sessionId,
+      botId,
+      botName: 'Helper',
+      windowTokens: 4096,
+      allMessages: messages,
+      visibleBotIds: new Set([botId]),
+      renderedSystem: 'system',
+      currentUserText: 'next',
+    });
+    assert.equal(res.compacted, true);
+    assert.equal(
+      res.compaction?.coveredUntilSeq,
+      1,
+      'coveredUntilSeq must track trigger messageSeqs, not delayed replySeq 5',
+    );
+
+    const updated = h.store.get<GroupSession>(STORE_TABLES.group_sessions, sessionId)!;
+    const retainedSeqs = (updated.botCursors[botId]?.deliveredTurns ?? []).map((t) => t.messageSeqs);
+    assert.deepEqual(
+      retainedSeqs,
+      [[2], [3]],
+      'retained NO_REPLY turn [2] must not be dropped because Turn 1 had delayed replySeq 5',
+    );
+
+    const rebuilt = buildGroupHistoryTurns({
+      allMessages: messages,
+      cursor: updated.botCursors[botId]!,
+      botId,
+      coveredUntilSeq: res.compaction?.coveredUntilSeq,
+      visibleBotIds: new Set([botId]),
+      renderedSystem: 'system',
+      currentUserText: 'next',
+      windowTokens: 64_000,
+    });
+    assert.ok(
+      rebuilt.some((turn) => turn.role === 'user' && turn.content.includes('Turn 2 quiet update')),
+      'buildGroupHistoryTurns must retain Turn 2 after compaction',
+    );
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('FLOW_PAUSED settles running run.steps, onlyStepId suppresses step headings, and non-streamed leaf output is preserved', async () => {
+  const h = createTestHarness();
+  try {
+    // 1. FLOW_PAUSED caught inside an active batch settles run.steps so no step stays in `running`
+    const pauseFlow = h.domains.handlers['flows.save']!({
+      name: 'Pause Step Settlement Flow',
+      goal: 'Ensure run.steps settles when FLOW_PAUSED is thrown.',
+      output: 'Out',
+      executionMode: 'dag',
+      steps: [
+        {
+          id: 'opt_pause',
+          title: 'Optional Pause',
+          kind: 'instruction',
+          instruction: 'Run optional.',
+          required: false,
+        },
+        { id: 'next_step', title: 'Next', kind: 'instruction', instruction: 'Next step.', required: true },
+      ],
+      edges: [{ from: 'opt_pause', to: 'next_step' }],
+    }) as { id: string };
+
+    h.setModel(async () => {
+      throw new HostError('FLOW_PAUSED', { flowId: pauseFlow.id });
+    });
+    const pauseStart = h.domains.handlers['flows.start']!({
+      flowId: pauseFlow.id,
+      requestId: 'req-pause-steps-settle',
+      origin: { kind: 'webhook', webhookId: 'wh-step-settle' },
+    }) as { runId: string };
+    const pausedRun = await h.waitRun(pauseStart.runId);
+    assert.equal(pausedRun.status, 'failed');
+    assert.equal(pausedRun.error, 'FLOW_PAUSED');
+    assert.ok((pausedRun.steps?.length ?? 0) >= 1, 'expected recorded step entry');
+    assert.equal(
+      pausedRun.steps?.some((s) => s.status === 'running'),
+      false,
+      'FLOW_PAUSED must settle every running step record cleanly',
+    );
+    assert.equal(pausedRun.steps?.[0]?.status, 'failed');
+    assert.equal(pausedRun.steps?.[0]?.error, 'FLOW_PAUSED');
+
+    // 2. Solo `onlyStepId` on a multi-step Flow suppresses redundant `### Title` heading
+    const soloRun: Run = {
+      id: 'run-solo-stream',
+      request: {
+        requestId: 'req-solo-stream',
+        trigger: 'flow_manual',
+        executor: { kind: 'flow', id: 'flow-solo-stream' },
+        target: {},
+        input: {},
+      },
+      status: 'running',
+      lastSeq: 0,
+      createdAt: Date.now(),
+      text: '',
+    };
+    h.store.put(STORE_TABLES.runs, soloRun);
+    const soloDeltas: string[] = [];
+    const soloRes = await h.domains.executeDagFlow!(
+      {
+        run: soloRun,
+        prepared: {
+          sessionMode: 'new_ephemeral',
+          messages: [
+            { role: 'system', content: 'sys' },
+            { role: 'user', content: 'usr' },
+          ],
+          metadata: {
+            flowId: 'flow-solo-stream',
+            onlyStepId: 's1',
+            allSteps: [
+              { id: 's1', title: 'Fetch', kind: 'instruction', instruction: 'Fetch', required: true },
+              { id: 's2', title: 'Draft', kind: 'instruction', instruction: 'Draft', required: true },
+            ],
+            edges: [{ from: 's1', to: 's2' }],
+          },
+        },
+        signal: new AbortController().signal,
+        attempt: () => 'att-solo',
+        phase: () => {},
+        delta: (chunk) => soloDeltas.push(chunk),
+        callTool: async () => ({}),
+        ask: async () => ({ decision: 'allow' }),
+      },
+      async (subExec) => {
+        subExec.delta('solo ');
+        subExec.delta('output');
+        return { text: 'solo output' };
+      },
+    );
+    assert.equal(soloRes.text, 'solo output');
+    assert.equal(soloDeltas.join(''), 'solo output', 'onlyStepId solo run must not prepend ### Title heading');
+
+    // 3. Multi-step Flow where upstream streams and leaf is non-streaming (`approval`) still emits leaf output
+    const leafRun: Run = {
+      id: 'run-nonstream-leaf',
+      request: {
+        requestId: 'req-nonstream-leaf',
+        trigger: 'flow_manual',
+        executor: { kind: 'flow', id: 'flow-nonstream-leaf' },
+        target: {},
+        input: {},
+      },
+      status: 'running',
+      lastSeq: 0,
+      createdAt: Date.now(),
+      text: '',
+    };
+    h.store.put(STORE_TABLES.runs, leafRun);
+    const leafDeltas: string[] = [];
+    const leafRes = await h.domains.executeDagFlow!(
+      {
+        run: leafRun,
+        prepared: {
+          sessionMode: 'new_ephemeral',
+          messages: [
+            { role: 'system', content: 'sys' },
+            { role: 'user', content: 'usr' },
+          ],
+          metadata: {
+            flowId: 'flow-nonstream-leaf',
+            allSteps: [
+              { id: 'prep', title: 'Prepare', kind: 'instruction', instruction: 'Prepare proposal', required: true },
+              {
+                id: 'approve',
+                title: 'Confirm Release',
+                kind: 'approval',
+                instruction: 'Approve release?',
+                required: true,
+              },
+            ],
+            edges: [{ from: 'prep', to: 'approve' }],
+          },
+        },
+        signal: new AbortController().signal,
+        attempt: () => 'att-leaf',
+        phase: () => {},
+        delta: (chunk) => leafDeltas.push(chunk),
+        callTool: async () => ({}),
+        ask: async () => ({ decision: 'allow' }),
+      },
+      async (subExec) => {
+        subExec.delta('proposal ready');
+        return { text: 'proposal ready' };
+      },
+    );
+    assert.equal(leafRes.text, 'Approved by user.');
+    assert.equal(
+      leafDeltas.join(''),
+      '### Prepare\n\nproposal ready\n\n### Confirm Release\n\nApproved by user.',
+      'non-streamed leaf step output must still be emitted to execution.delta after upstream streaming',
+    );
+  } finally {
+    await h.cleanup();
   }
 });

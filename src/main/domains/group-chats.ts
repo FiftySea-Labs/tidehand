@@ -416,6 +416,7 @@ export function createGroupChats(
       store.put<GroupSession>(GROUP_SESSIONS_TABLE, {
         ...session,
         botCursors: nextCursors,
+        botCompactions: undefined,
         version: session.version + 1,
         updatedAt: now,
       });
@@ -618,12 +619,17 @@ export function createGroupChats(
       renderedSystem,
       currentUserText: current,
     });
-    const refreshedSession = compactionCheck.compacted
+    const compactionChanged =
+      compactionCheck.compacted ||
+      (compactionCheck.compaction !== undefined &&
+        (compactionCheck.compaction.summary !== initialCompaction?.summary ||
+          compactionCheck.compaction.coveredUntilSeq !== initialCompaction?.coveredUntilSeq));
+    const refreshedSession = compactionChanged
       ? (store.get<GroupSession>(STORE_TABLES.group_sessions, groupSessionId) ?? session)
       : session;
     const effectiveCursor: GroupBotCursor = refreshedSession.botCursors?.[bot.id] ?? cursor;
     const activeCompaction = compactionCheck.compaction ?? refreshedSession.botCompactions?.[bot.id];
-    if (compactionCheck.compacted && activeCompaction?.summary) {
+    if (compactionChanged && activeCompaction?.summary) {
       assembledGroup = buildGroupSystem(activeCompaction.summary);
       systemSegments = assembledGroup.segments;
       renderedSystem = renderSystemSegments(systemSegments);

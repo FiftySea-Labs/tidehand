@@ -832,16 +832,21 @@ export function createDomains(
           if (s.kind === 'condition') conditionStepIds.add(s.id);
         }
       }
-      const streamableStepCount = rawSteps.filter((s) => s?.kind !== 'condition').length;
+      const onlyStepId =
+        typeof execution.prepared.metadata?.onlyStepId === 'string' && execution.prepared.metadata.onlyStepId
+          ? execution.prepared.metadata.onlyStepId
+          : undefined;
+      const streamableStepCount = onlyStepId ? 1 : rawSteps.filter((s) => s?.kind !== 'condition').length;
       let activeStreamKey: string | undefined;
       let hasStreamedText = false;
+      const streamedStepIds = new Set<string>();
       return executeDagFlow({
         store,
         runs,
         execution,
         executeModelStep,
         streamHooks: {
-          hasStreamedToExecution: () => hasStreamedText,
+          hasStreamedToExecution: (stepId?: string) => (stepId ? streamedStepIds.has(stepId) : hasStreamedText),
           onStepDelta: (event) => {
             if (!event.chunk || conditionStepIds.has(event.stepId)) return;
             if (event.kind === 'reasoning_delta') {
@@ -857,6 +862,7 @@ export function createDomains(
               activeStreamKey = streamKey;
             }
             hasStreamedText = true;
+            streamedStepIds.add(event.stepId);
             execution.delta(event.chunk);
           },
         },

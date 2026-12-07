@@ -25,6 +25,23 @@ export interface GroupDeliveredTurn {
   renderedUserContent?: string;
 }
 
+/**
+ * Returns the monotonic trigger-message boundary sequence for a delivered turn.
+ * Uses the highest trigger `messageSeqs` entry (falling back to `replySeq` only when
+ * `messageSeqs` is empty) so a delayed `replySeq` written after later queued user turns
+ * never exceeds a subsequent retained `NO_REPLY` turn's boundary.
+ */
+export function turnBoundarySeq(turn: GroupDeliveredTurn): number {
+  if (turn.messageSeqs.length > 0) {
+    let maxMsgSeq = 0;
+    for (const seq of turn.messageSeqs) {
+      if (seq > maxMsgSeq) maxMsgSeq = seq;
+    }
+    return maxMsgSeq;
+  }
+  return typeof turn.replySeq === 'number' ? turn.replySeq : 0;
+}
+
 export interface GroupBotCursor {
   lastDeliveredSeq: number;
   summaryVersion: number;
@@ -173,8 +190,7 @@ export function buildGroupHistoryTurns(params: {
   if (cursor.deliveredTurns && cursor.deliveredTurns.length > 0) {
     const bySeq = new Map<number, GroupMessage>(allMessages.map((m) => [m.seq, m]));
     for (const turn of cursor.deliveredTurns) {
-      const turnMaxSeq = Math.max(typeof turn.replySeq === 'number' ? turn.replySeq : 0, ...turn.messageSeqs, 0);
-      if (coveredUntilSeq > 0 && turnMaxSeq <= coveredUntilSeq) continue;
+      if (coveredUntilSeq > 0 && turnBoundarySeq(turn) <= coveredUntilSeq) continue;
       const turnMsgs = turn.messageSeqs
         .map((seq) => bySeq.get(seq))
         .filter((m): m is GroupMessage => Boolean(m && isVisibleHistoryMsg(m)));

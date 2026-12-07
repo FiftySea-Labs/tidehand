@@ -664,6 +664,7 @@ export async function executeDagFlow(params: {
         const cumulativeUsage = mergeRunUsage(prev?.state.usage, iterUsage);
         const cumulativeModelCalls = (prev?.state.modelCalls ?? 0) + iterModelCalls;
         const usageSummary = toStepUsageSummary(cumulativeUsage);
+        const stepRecordKind = step.kind === 'object_call' || step.kind === 'flow_call' ? 'child_run' : 'tool';
         if (pausedError) {
           entries.set(step.id, {
             state: {
@@ -679,6 +680,17 @@ export async function executeDagFlow(params: {
             },
             seq,
             iterations: iteration,
+          });
+          execution.recordStep?.({
+            id: `dag:${step.id}:${iteration}`,
+            kind: stepRecordKind,
+            name: step.title || step.id,
+            label: step.title || step.instruction.slice(0, 60),
+            status: 'failed',
+            summary: 'Paused',
+            error: 'FLOW_PAUSED',
+            startedAt,
+            endedAt,
           });
         } else {
           const fp = computeStepFingerprint(
@@ -707,6 +719,18 @@ export async function executeDagFlow(params: {
             },
             seq,
             iterations: iteration,
+          });
+          execution.recordStep?.({
+            id: `dag:${step.id}:${iteration}`,
+            kind: stepRecordKind,
+            name: step.title || step.id,
+            label: step.title || step.instruction.slice(0, 60),
+            status:
+              outcome.status === 'succeeded' ? 'confirmed' : outcome.status === 'cancelled' ? 'confirmed' : 'failed',
+            ...(outcome.status === 'cancelled' ? { summary: 'Cancelled' } : {}),
+            ...(outcome.status !== 'cancelled' && outcome.error ? { error: outcome.error } : {}),
+            startedAt,
+            endedAt,
           });
         }
       }
@@ -880,8 +904,20 @@ export async function executeDagFlow(params: {
       ? (finalNodes[0]![1].state.output ?? '')
       : finalNodes.map(([id, e]) => `### ${stepMap.get(id)?.title || id}\n\n${e.state.output ?? ''}`).join('\n\n');
 
-  const alreadyStreamed = streamHooks?.hasStreamedToExecution?.() === true;
-  if (finalText && !alreadyStreamed) execution.delta(finalText);
+  const hasStreamedAny = streamHooks?.hasStreamedToExecution?.() === true;
+  if (finalText) {
+    if (!hasStreamedAny) {
+      execution.delta(finalText);
+    } else {
+      const unstreamedFinalNodes = finalNodes.filter(([id]) => streamHooks?.hasStreamedToExecution?.(id) !== true);
+      if (unstreamedFinalNodes.length > 0) {
+        const trailing = unstreamedFinalNodes
+          .map(([id, e]) => `### ${stepMap.get(id)?.title || id}\n\n${e.state.output ?? ''}`)
+          .join('\n\n');
+        if (trailing) execution.delta(`\n\n${trailing}`);
+      }
+    }
+  }
 
   const runUsage = usageAccumulator.getRunUsage();
   const baseData: Data = {

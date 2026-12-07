@@ -3,7 +3,7 @@ import { STORE_TABLES } from '../../shared/store-tables';
 import { estimateTokens } from '../context/tokens';
 import { isOwnerPolicy, type PrincipalAclPolicy } from '../remote/acl';
 import { buildCompactionSummary, type CompactionSummarizer, type ContextMessage } from './context';
-import type { GroupBotCursor, GroupDeliveredTurn } from './group-chat-history';
+import { turnBoundarySeq, type GroupBotCursor, type GroupDeliveredTurn } from './group-chat-history';
 import type { GroupMessage, GroupSession } from './group-chats';
 import { formatGroupTranscriptJsonlRow } from './group-mentions';
 
@@ -57,14 +57,6 @@ export function assertGroupRetryEligible(
       lastDeliveredSeq,
     });
   }
-}
-
-function maxTurnSeq(turn: GroupDeliveredTurn): number {
-  let maxSeq = typeof turn.replySeq === 'number' ? turn.replySeq : 0;
-  for (const seq of turn.messageSeqs) {
-    if (seq > maxSeq) maxSeq = seq;
-  }
-  return maxSeq;
 }
 
 function buildGroupCompactionMessages(params: {
@@ -149,7 +141,7 @@ export function createGroupAutoCompactor(
     const priorCompaction = session.botCompactions?.[params.botId];
     const coveredUntilSeq = priorCompaction?.coveredUntilSeq ?? 0;
 
-    const uncoveredTurns = (cursor.deliveredTurns ?? []).filter((turn) => maxTurnSeq(turn) > coveredUntilSeq);
+    const uncoveredTurns = (cursor.deliveredTurns ?? []).filter((turn) => turnBoundarySeq(turn) > coveredUntilSeq);
     if (uncoveredTurns.length < 2) {
       return priorCompaction;
     }
@@ -196,7 +188,7 @@ export function createGroupAutoCompactor(
       return priorCompaction;
     }
 
-    const newCoveredUntilSeq = Math.max(...turnsToCompact.map(maxTurnSeq));
+    const newCoveredUntilSeq = Math.max(...turnsToCompact.map(turnBoundarySeq));
     if (newCoveredUntilSeq <= coveredUntilSeq) {
       return priorCompaction;
     }
@@ -263,7 +255,11 @@ export function createGroupAutoCompactor(
               summaryVersion: (freshCursor.summaryVersion ?? 0) + 1,
               harnessEpoch: (freshCursor.harnessEpoch ?? 0) + 1,
               ...(freshCursor.deliveredTurns
-                ? { deliveredTurns: freshCursor.deliveredTurns.filter((turn) => maxTurnSeq(turn) > newCoveredUntilSeq) }
+                ? {
+                    deliveredTurns: freshCursor.deliveredTurns.filter(
+                      (turn) => turnBoundarySeq(turn) > newCoveredUntilSeq,
+                    ),
+                  }
                 : {}),
             },
           }
@@ -287,15 +283,18 @@ export function createGroupAutoCompactor(
       compaction?: GroupBotCompaction;
     }> {
       const key = `${params.groupSessionId}:${params.botId}`;
-      const existingPromise = inFlight.get(key);
-      if (existingPromise) {
-        const result = await existingPromise.catch(() => undefined);
-        return { compacted: false, compaction: result };
-      }
-
       const prevCovered =
         store.get<GroupSession>(STORE_TABLES.group_sessions, params.groupSessionId)?.botCompactions?.[params.botId]
           ?.coveredUntilSeq ?? 0;
+
+      const existingPromise = inFlight.get(key);
+      if (existingPromise) {
+        const result = await existingPromise.catch(() => undefined);
+        return {
+          compacted: Boolean(result && result.coveredUntilSeq > prevCovered),
+          compaction: result,
+        };
+      }
 
       const work = runCompaction(params).finally(() => {
         if (inFlight.get(key) === work) {
