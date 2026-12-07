@@ -13,8 +13,10 @@ import { parseGroupMentions } from './group-mentions';
 
 function makeHarness() {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-composer-mentions-'));
+  const dataDir = join(dir, 'data');
   const workspaceDir = join(dir, 'ws');
   const skillDir = join(dir, 'skills', 'code-review');
+  mkdirSync(dataDir, { recursive: true });
   mkdirSync(join(workspaceDir, 'src'), { recursive: true });
   mkdirSync(skillDir, { recursive: true });
 
@@ -82,7 +84,7 @@ function makeHarness() {
   };
 
   const aclStore = createRemoteAclStore(store);
-  const domains = createDomains(store, runs, undefined, undefined, { root: dir, aclStore });
+  const domains = createDomains(store, runs, undefined, undefined, { root: dataDir, aclStore });
 
   const gateway = createRemoteGateway({
     store,

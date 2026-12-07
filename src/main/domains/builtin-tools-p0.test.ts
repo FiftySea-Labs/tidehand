@@ -39,9 +39,11 @@ function findBareObjectSchemas(node: unknown, path = '$'): string[] {
 }
 
 function makeHarness(dir: string, execute: Models['execute']) {
-  const store = openWorkspace(dir);
+  const dataDir = join(dir, 'data');
+  mkdirSync(dataDir, { recursive: true });
+  const store = openWorkspace(dataDir);
   const runtime = createRuntime(store);
-  const domains = createDomains(store, runtime.runs, undefined, undefined, dir);
+  const domains = createDomains(store, runtime.runs, undefined, undefined, dataDir);
   const models: Models = { handlers: {}, execute };
   runtime.configure(domains, models);
   const scheduler = createScheduler(store, runtime, domains);

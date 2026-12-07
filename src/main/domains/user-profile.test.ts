@@ -15,12 +15,14 @@ import { formatUserProfilePromptText, sanitizeMemberPromptDisplayName, sanitizeU
 
 function createHarness() {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-user-profile-'));
+  const dataDir = join(dir, 'data');
   const wsDir = join(dir, 'workspace');
+  mkdirSync(dataDir, { recursive: true });
   mkdirSync(wsDir, { recursive: true });
-  const store = openWorkspace(dir);
+  const store = openWorkspace(dataDir);
   const aclStore = createRemoteAclStore(store);
   const runtime = createRuntime(store);
-  const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dir, aclStore });
+  const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dataDir, aclStore });
   const captured: Array<{ promptSystem: string; promptUser: string }> = [];
   let modelImpl: Models['execute'] = async (execution) => {
     captured.push({

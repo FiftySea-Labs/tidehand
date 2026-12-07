@@ -308,13 +308,15 @@ test('PR 1: piProxy sends multi-block Anthropic breakpoints, steps down on 400 w
 
 test('PR 1: BOT/Group frozen memory, user profile, and compaction summary live in cacheable context tier; Flow DAG condition clears systemSegments and gets isolated cache key', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-wire-cache-p1-'));
+  const dataDir = join(dir, 'data');
   const wsDir = join(dir, 'ws');
+  mkdirSync(dataDir, { recursive: true });
   mkdirSync(wsDir, { recursive: true });
   writeFileSync(join(wsDir, 'AGENTS.md'), 'Keep outputs structured.\n', 'utf8');
 
-  const store = openWorkspace(dir);
+  const store = openWorkspace(dataDir);
   const runtime = createRuntime(store);
-  const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dir });
+  const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dataDir });
   const captured: Array<{ run: Run; prepared: PreparedRun }> = [];
 
   const models: Models = {

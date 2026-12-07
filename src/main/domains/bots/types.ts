@@ -1,4 +1,3 @@
-import { realpathSync, statSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { type EntityAvatarConfig, normalizeAvatarTone, normalizeEntityAvatarConfig } from '@tidehand/avatar-kit';
 import type { StructuredContextRef } from '@tidehand/composer-kit';
@@ -13,7 +12,9 @@ import {
   type UiBlock,
 } from '../../../shared/host';
 import { redactInlineSecrets } from '../../policy/redact';
+import { defaultBotWorkspacePath, isDefaultBotWorkspace } from '../../policy/workspace-scope';
 import { digest, text } from '../common';
+import { assertSafeDirectoryRootSync } from '../workspace/path-policy';
 
 export const PERMISSION_POLICIES = new Set<BotPermissionPolicy>(['ask', 'workspace_auto', 'trusted']);
 
@@ -138,18 +139,22 @@ export function sanitizeContextRefsInput(raw: unknown): StructuredContextRef[] {
   return out;
 }
 
-export function normalizeWorkspacePath(value: unknown): string | undefined {
+export function normalizeWorkspacePath(
+  value: unknown,
+  options?: { dataRoot?: string; botId?: string },
+): string | undefined {
   if (value === undefined || value === null || value === '') return undefined;
   const raw = text(value, 'workspacePath', 4096);
   if (!isAbsolute(raw)) throw new HostError('INVALID_FIELD', { field: 'workspacePath' });
-  try {
-    const resolved = realpathSync(raw);
-    if (!statSync(resolved).isDirectory()) throw new HostError('INVALID_DIRECTORY');
-    return resolved;
-  } catch (error) {
-    if (error instanceof HostError) throw error;
-    throw new HostError('INVALID_DIRECTORY');
-  }
+  const allowOwnDefault =
+    Boolean(options?.dataRoot && options?.botId) && isDefaultBotWorkspace(options!.dataRoot!, options!.botId!, raw);
+  return assertSafeDirectoryRootSync(raw, {
+    dataRoot: options?.dataRoot,
+    ownWorkspacePath: allowOwnDefault ? defaultBotWorkspacePath(options!.dataRoot!, options!.botId!) : undefined,
+    allowOwnWorkspace: allowOwnDefault,
+    rejectRootAndHomeDirs: true,
+    field: 'workspacePath',
+  });
 }
 
 export function normalizePermissionPolicy(value: unknown): BotPermissionPolicy {

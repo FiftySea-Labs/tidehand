@@ -28,7 +28,8 @@ import {
   resolveTrustedExternalReadTarget,
   type ReadGrantRow,
 } from './path-policy';
-import { isNonOwnerRun } from '../trusted-policy';
+import { isExternalGroupChannel, isNonOwnerRun } from '../trusted-policy';
+import type { WorkspaceReadOpsOptions } from './read-ops';
 import {
   IGNORED_DIRS,
   LIST_FILES_SPEC,
@@ -55,6 +56,7 @@ export async function executeListFiles(
   rawInput: Data,
   principalPolicy?: PrincipalAclPolicy,
   dataRoot?: string,
+  options?: WorkspaceReadOpsOptions,
 ): Promise<Data> {
   const input = parseToolArguments(LIST_FILES_SPEC.name, listFilesSchema, rawInput, LIST_FILES_SPEC.inputSchema);
   const runOutputDir =
@@ -72,6 +74,7 @@ export async function executeListFiles(
   });
   const runReadFilePaths = getRunReadFilePaths(execution);
   if (allRoots.length === 0 && !input.directory) {
+    options?.onIntent?.();
     return { roots: [], entries: [], truncated: false };
   }
 
@@ -107,6 +110,27 @@ export async function executeListFiles(
     }
     scanRoots = [{ root: realPath, label: matchedRoot.label }];
   }
+
+  if (isExternalGroupChannel(execution.run)) {
+    if (!options?.approveRead) {
+      throw new HostError('TOOL_APPROVAL_REQUIRED', {
+        toolName: LIST_FILES_SPEC.name,
+        reason: 'EXTERNAL_GROUP_WORKSPACE_READ',
+      });
+    }
+    const targetLabel = input.directory ?? (scanRoots.map((r) => r.label).join(', ') || 'workspace');
+    await options.approveRead({
+      toolName: LIST_FILES_SPEC.name,
+      target: targetLabel,
+      previewInput: {
+        ...(input.directory ? { directory: input.directory } : {}),
+        ...(input.query ? { query: input.query } : {}),
+        ...(input.maxDepth !== undefined ? { maxDepth: input.maxDepth } : {}),
+        ...(input.limit !== undefined ? { limit: input.limit } : {}),
+      },
+    });
+  }
+  options?.onIntent?.();
 
   const maxDepth = input.maxDepth ?? 3;
   const limit = input.limit ?? 50;
@@ -332,6 +356,7 @@ export async function executeSearchFiles(
   rawInput: Data,
   dataRoot?: string,
   principalPolicy?: PrincipalAclPolicy,
+  options?: WorkspaceReadOpsOptions,
 ): Promise<Data> {
   const input = parseToolArguments(SEARCH_FILES_SPEC.name, searchFilesSchema, rawInput, SEARCH_FILES_SPEC.inputSchema);
   let matcher: (line: string) => boolean;
@@ -367,6 +392,7 @@ export async function executeSearchFiles(
   });
   const runReadFilePaths = getRunReadFilePaths(execution);
   if (allRoots.length === 0 && !input.path) {
+    options?.onIntent?.();
     return { matches: [], truncated: false, engine: 'node' };
   }
 
@@ -398,6 +424,27 @@ export async function executeSearchFiles(
       targets.push({ root: root.root, label: root.label, startPath: root.root });
     }
   }
+
+  if (isExternalGroupChannel(execution.run)) {
+    if (!options?.approveRead) {
+      throw new HostError('TOOL_APPROVAL_REQUIRED', {
+        toolName: SEARCH_FILES_SPEC.name,
+        reason: 'EXTERNAL_GROUP_WORKSPACE_READ',
+      });
+    }
+    const targetLabel = input.path ?? (targets.map((t) => t.label).join(', ') || 'workspace');
+    await options.approveRead({
+      toolName: SEARCH_FILES_SPEC.name,
+      target: targetLabel,
+      previewInput: {
+        query: input.query,
+        ...(input.path ? { path: input.path } : {}),
+        ...(input.regex === true ? { regex: true } : {}),
+        ...(input.limit !== undefined ? { limit: input.limit } : {}),
+      },
+    });
+  }
+  options?.onIntent?.();
 
   const limit = input.limit ?? 20;
   const matches: Array<{ path: string; line: number; text: string }> = [];

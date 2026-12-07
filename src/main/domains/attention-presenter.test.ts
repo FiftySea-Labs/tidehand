@@ -198,13 +198,15 @@ test('buildAttentionPresentation covers Shell, File Diff, MCP, Browser, IM, SSH,
 
 test('workspace edit approval attaches structured diffPreview and attention.getFullPayload serves truncated payloads', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-att-pres-'));
+  const dataDir = join(dir, 'data');
   const wsDir = join(dir, 'ws');
+  mkdirSync(dataDir, { recursive: true });
   mkdirSync(wsDir, { recursive: true });
   writeFileSync(join(wsDir, 'app.ts'), 'const version = 1;\nexport default version;\n', 'utf8');
 
-  const store = openWorkspace(dir);
+  const store = openWorkspace(dataDir);
   const runtime = createRuntime(store);
-  const domains = createDomains(store, runtime.runs, undefined, undefined, dir);
+  const domains = createDomains(store, runtime.runs, undefined, undefined, dataDir);
   const capturedDetails: Data[] = [];
   let fetchedFull: Data | undefined;
 
@@ -375,14 +377,16 @@ test('CR regressions: cua_type redaction, unknown sandbox state, zh-CN handoff c
 
 test('CR regressions: write_file over >64KB skips fake pure-add diff and getFullPayload stays truncated on cache miss', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-att-large-'));
+  const dataDir = join(dir, 'data');
   const wsDir = join(dir, 'ws');
+  mkdirSync(dataDir, { recursive: true });
   mkdirSync(wsDir, { recursive: true });
   const largeExisting = `${'line-existing-content\n'.repeat(4000)}`; // > 64KB
   writeFileSync(join(wsDir, 'big.txt'), largeExisting, 'utf8');
 
-  const store = openWorkspace(dir);
+  const store = openWorkspace(dataDir);
   const runtime = createRuntime(store);
-  const domains = createDomains(store, runtime.runs, undefined, undefined, dir);
+  const domains = createDomains(store, runtime.runs, undefined, undefined, dataDir);
   const capturedDetails: Data[] = [];
   let createdAttentionId = '';
 
@@ -487,12 +491,14 @@ test('CR regressions: write_file over >64KB skips fake pure-add diff and getFull
 
 test('CR round-2 regression: 600KB write_file unlocks cleanly via 128KB preview cap and >512KiB cache hit sets capped=true', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-att-600k-'));
+  const dataDir = join(dir, 'data');
   const wsDir = join(dir, 'ws');
+  mkdirSync(dataDir, { recursive: true });
   mkdirSync(wsDir, { recursive: true });
 
-  const store = openWorkspace(dir);
+  const store = openWorkspace(dataDir);
   const runtime = createRuntime(store);
-  const domains = createDomains(store, runtime.runs, undefined, undefined, dir);
+  const domains = createDomains(store, runtime.runs, undefined, undefined, dataDir);
   const writePayload600k = 'A'.repeat(600 * 1024);
   let writeFullRes: Data | undefined;
   let writePresTruncated: boolean | undefined;

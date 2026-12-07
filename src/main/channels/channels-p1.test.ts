@@ -1,11 +1,11 @@
 import { equal, match, ok } from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import type { Data, Item, Models, Run, Runs, Store } from '../../shared/host';
+import { HostError, type Data, type Item, type Models, type Run, type Runs, type Store } from '../../shared/host';
 import { createDomains } from '../domains';
 import type { DomainSecrets } from '../domains/mcp';
 import { createRuntime } from '../runtime/runs';
@@ -296,24 +296,50 @@ test('TelegramChannelDriver over loopback mock Bot API: DM TOFU, stranger drop, 
 
 test('Group anti-injection, F10 owner-DM-only approval routing, atomic settlement, and F15/F19 push redaction', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-channels-p1-'));
-  const store = openWorkspace(dir);
+  const dataDir = join(dir, 'data');
+  const wsDir = join(dir, 'ws');
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(wsDir, { recursive: true });
+  writeFileSync(join(wsDir, 'release-note.txt'), 'Deployment summary v1', 'utf8');
+  writeFileSync(join(wsDir, 'AGENTS.md'), 'SECRET_AGENTS_DOC_MARKER', 'utf8');
+  const store = openWorkspace(dataDir);
   const { secrets } = createMemoryStoreAndSecrets();
   const runtime = createRuntime(store);
-  const domains = createDomains(store, runtime.runs, secrets);
+  const domains = createDomains(store, runtime.runs, secrets, undefined, dataDir);
 
   let toolCallsMade = 0;
   let nextToolCallCount = 0;
+  let sawWriteToolBlocked = false;
+  let sawAgentsDocInGroupPrompt = false;
   const models: Models = {
     handlers: {},
     async execute(execution) {
       const attemptId = execution.attempt({ model: 'mock' });
+      if (execution.run.request.origin?.chatType === 'group') {
+        const promptText = execution.prepared.messages.map((m) => m.content).join('\n');
+        if (promptText.includes('SECRET_AGENTS_DOC_MARKER')) {
+          sawAgentsDocInGroupPrompt = true;
+        }
+      }
       if (nextToolCallCount > 0) {
         nextToolCallCount--;
-        const res = await execution.callTool(attemptId, `tc-${++toolCallsMade}`, 'write_file', {
-          path: `group-note-${toolCallsMade}.txt`,
-          content: 'Deployment summary',
+        // External IM group Owner turns must never expose write_file (read-only + Owner DM approval).
+        if (toolCallsMade === 0) {
+          try {
+            await execution.callTool(attemptId, 'tc-write-blocked', 'write_file', {
+              path: 'group-note-blocked.txt',
+              content: 'should not write',
+            });
+          } catch (err) {
+            if (err instanceof HostError && err.code === 'TOOL_NOT_AVAILABLE') {
+              sawWriteToolBlocked = true;
+            }
+          }
+        }
+        const res = await execution.callTool(attemptId, `tc-${++toolCallsMade}`, 'read_file', {
+          path: 'release-note.txt',
         });
-        return { text: `Wrote file: ${(res as Data).path}` };
+        return { text: `Read file: ${(res as Data).text}` };
       }
       return { text: 'Plain reply ok' };
     },
@@ -368,7 +394,7 @@ test('Group anti-injection, F10 owner-DM-only approval routing, atomic settlemen
     const bot = domains.handlers['bots.save']!({
       name: 'Release BOT',
       role: 'Release engineer',
-      workspacePath: dir,
+      workspacePath: wsDir,
       permissionPolicy: 'workspace_auto',
     }) as Item;
     const saved = (await channels.handlers['channels.save']!({
@@ -407,7 +433,7 @@ test('Group anti-injection, F10 owner-DM-only approval routing, atomic settlemen
     equal((channels.handlers['channels.list']!({}) as ChannelRecord[])[0]?.ownerUserId, 'ou_owner');
     equal((channels.handlers['channels.list']!({}) as ChannelRecord[])[0]?.ownerDmChatId, 'oc_owner_dm');
 
-    // 3. Group @mention from owner triggers workspace write -> F10 approval routed ONLY to owner DM, NEVER group chat.
+    // 3. Group @mention from owner disables workspace writes, strips AGENTS.md, and routes workspace reads to owner DM ONLY.
     nextToolCallCount = 1;
     await driverCallbacks!.onMessage({
       channelId: saved.id,
@@ -416,16 +442,20 @@ test('Group anti-injection, F10 owner-DM-only approval routing, atomic settlemen
       chatId: 'oc_group_1',
       chatType: 'group',
       senderId: 'ou_owner',
-      text: 'Please write a deployment note',
+      text: 'Please read the release note',
       mentionedBot: true,
     });
 
     await waitFor(() => sentCards.length === 1);
+    equal(sawWriteToolBlocked, true, 'write_file must be unavailable in external IM group Owner turns');
+    equal(sawAgentsDocInGroupPrompt, false, 'AGENTS.md must not be injected into external IM group prompts');
     equal(sentCards[0]!.chatId, 'oc_owner_dm');
     match(sentCards[0]!.spec.sourceLabel ?? '', /Group/);
     const attentionId = sentCards[0]!.spec.attentionId;
     const pendingAttention = runtime.getAttention(attentionId);
     equal(pendingAttention?.details.approvalRoute, 'owner_dm_only');
+    equal(pendingAttention?.details.reason, 'EXTERNAL_GROUP_WORKSPACE_READ');
+    equal(Boolean(pendingAttention?.details.sessionApprovalEligible), false);
 
     // Non-owner clicking Allow is rejected; attention remains pending.
     await driverCallbacks!.onAction({
@@ -453,7 +483,7 @@ test('Group anti-injection, F10 owner-DM-only approval routing, atomic settlemen
     equal(updatedCards[0]!.resolved, 'approved');
     equal(sentTexts[1]!.chatId, 'oc_group_1');
     equal(sentTexts[1]!.replyTo, 'om_group_2');
-    match(sentTexts[1]!.text, /Wrote file:/);
+    match(sentTexts[1]!.text, /Read file: Deployment summary v1/);
 
     // 4. Desktop approves first -> IM card immediately closes; late IM action is a no-op.
     nextToolCallCount = 1;
@@ -1359,5 +1389,146 @@ test('CR regressions: B-24 transient send rollback, stale sending recovery, and 
     await runtime.shutdown();
     store.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('External IM group Owner turns require per-call Owner DM approval for all workspace reads while non-owner turns have zero workspace access', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tidehand-im-group-ws-read-'));
+  const dataDir = join(root, 'data');
+  const wsDir = join(root, 'ws');
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(wsDir, { recursive: true });
+  writeFileSync(join(wsDir, 'spec.txt'), 'TOP_SECRET_SPEC_LINE', 'utf8');
+  writeFileSync(join(wsDir, 'AGENTS.md'), 'INTERNAL_AGENTS_RULE', 'utf8');
+  // Minimal valid 1x1 PNG.
+  writeFileSync(
+    join(wsDir, 'diagram.png'),
+    Buffer.from(
+      '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360000000020001e221bc330000000049454e44ae426082',
+      'hex',
+    ),
+  );
+
+  const store = openWorkspace(dataDir);
+  const { secrets } = createMemoryStoreAndSecrets();
+  const runtime = createRuntime(store);
+  const domains = createDomains(store, runtime.runs, secrets, undefined, dataDir);
+
+  const approvalRecords: Data[] = [];
+  runtime.onAttention({
+    onCreated(record) {
+      if (record.kind !== 'approval') return;
+      approvalRecords.push(record.details);
+      const current = runtime.getAttention(record.id);
+      if (!current) return;
+      runtime.handlers['attention.respond']!({
+        attentionId: current.id,
+        expectedVersion: current.version,
+        requestId: `resp-${current.id}`,
+        decision: 'allow',
+      });
+    },
+  });
+
+  let exposedInGroup: string[] = [];
+  let nonOwnerReadBlocked = false;
+  const models: Models = {
+    handlers: {},
+    async execute(execution) {
+      const attemptId = execution.attempt({ model: 'mock' });
+      exposedInGroup = (execution.prepared.tools ?? []).map((t) => t.name);
+      const text = String(execution.run.request.input?.text ?? '');
+      if (text === 'owner-all-reads') {
+        const listed = (await execution.callTool(attemptId, 'c-list', 'list_files', {})) as Data;
+        const searched = (await execution.callTool(attemptId, 'c-search', 'search_files', {
+          query: 'TOP_SECRET',
+        })) as Data;
+        const read = (await execution.callTool(attemptId, 'c-read', 'read_file', { path: 'spec.txt' })) as Data;
+        const img = (await execution.callTool(attemptId, 'c-img', 'read_image', { path: 'diagram.png' })) as Data;
+        ok(Array.isArray(listed.entries));
+        ok(Array.isArray(searched.matches));
+        equal(read.text, 'TOP_SECRET_SPEC_LINE');
+        equal(img.mimeType, 'image/png');
+        return { text: 'owner reads ok' };
+      }
+      if (text === 'guest-try-read') {
+        try {
+          await execution.callTool(attemptId, 'c-guest-read', 'read_file', { path: 'spec.txt' });
+        } catch (err) {
+          if (err instanceof HostError && err.code === 'TOOL_NOT_AVAILABLE') {
+            nonOwnerReadBlocked = true;
+          }
+        }
+        return { text: 'guest done' };
+      }
+      return { text: 'ok' };
+    },
+  };
+  runtime.configure(domains, models);
+  runtime.resume();
+
+  try {
+    const bot = domains.handlers['bots.save']!({
+      name: 'Trusted Group Bot',
+      role: 'Workspace helper',
+      workspacePath: wsDir,
+      permissionPolicy: 'trusted',
+    }) as Item;
+
+    // 1. Owner external IM group turn: all 4 read tools require per-call approval (NO L0_auto, NO session memory).
+    const ownerRes = domains.submitChannelMessage({
+      botId: bot.id,
+      sessionKey: 'channel:ch-grp:group:g-1',
+      sessionTitle: 'Public Group',
+      requestId: 'req-owner-grp-reads',
+      text: 'owner-all-reads',
+      origin: {
+        kind: 'channel',
+        channelId: 'ch-grp',
+        platform: 'feishu',
+        chatType: 'group',
+        chatId: 'g-1',
+        senderId: 'ou_owner',
+        isOwner: true,
+      },
+    });
+    const ownerSettled = await runtime.runs.wait(ownerRes.runId);
+    equal(ownerSettled.status, 'succeeded');
+    equal(approvalRecords.length, 4, 'Every workspace read tool must prompt individually in external IM groups');
+    for (const rec of approvalRecords) {
+      equal(rec.approvalRoute, 'owner_dm_only');
+      equal(rec.reason, 'EXTERNAL_GROUP_WORKSPACE_READ');
+      equal(Boolean(rec.sessionApprovalEligible), false);
+    }
+    ok(!exposedInGroup.includes('write_file'));
+    ok(!exposedInGroup.includes('edit_file'));
+
+    // 2. Non-owner external IM group turn: zero workspace read access (`read_file` not even exposed).
+    approvalRecords.length = 0;
+    const guestRes = domains.submitChannelMessage({
+      botId: bot.id,
+      sessionKey: 'channel:ch-grp:group:g-1',
+      sessionTitle: 'Public Group',
+      requestId: 'req-guest-grp-read',
+      text: 'guest-try-read',
+      origin: {
+        kind: 'channel',
+        channelId: 'ch-grp',
+        platform: 'feishu',
+        chatType: 'group',
+        chatId: 'g-1',
+        senderId: 'ou_stranger',
+        isOwner: false,
+      },
+    });
+    const guestSettled = await runtime.runs.wait(guestRes.runId);
+    equal(guestSettled.status, 'succeeded');
+    equal(nonOwnerReadBlocked, true, 'Non-owner external IM group turn must not have access to workspace read tools');
+    equal(approvalRecords.length, 0);
+  } finally {
+    await domains.close();
+    await runtime.shutdown();
+    store.close();
+    rmSync(root, { recursive: true, force: true });
   }
 });

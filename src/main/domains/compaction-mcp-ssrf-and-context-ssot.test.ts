@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -501,14 +501,18 @@ test('S1.4a: TurnContext uniformly suppresses baseline-seeded deltas across comp
 
   // Verify Group Chat streams capability_delta and roster_delta on resumed turns.
   const dir = mkdtempSync(join(tmpdir(), 'th-s1-group-delta-'));
-  const store = openWorkspace(join(dir, 'state.sqlite'));
+  const dataDir = join(dir, 'data');
+  const wsDir = join(dir, 'ws');
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(wsDir, { recursive: true });
+  const store = openWorkspace(join(dataDir, 'state.sqlite'));
   const runtime = createRuntime(store);
-  const domains = createDomains(store, runtime.runs, createMemorySecrets(), undefined, { root: dir });
+  const domains = createDomains(store, runtime.runs, createMemorySecrets(), undefined, { root: dataDir });
   try {
     const botA = domains.handlers['bots.save']!({
       name: 'Analyst A',
       role: 'Analyzes architecture',
-      workspacePath: dir,
+      workspacePath: wsDir,
       permissionPolicy: 'workspace_auto',
       allowShell: false,
     }) as Item & { version: number };
@@ -545,7 +549,7 @@ test('S1.4a: TurnContext uniformly suppresses baseline-seeded deltas across comp
       expectedVersion: botA.version,
       name: 'Analyst A',
       role: 'Analyzes architecture',
-      workspacePath: dir,
+      workspacePath: wsDir,
       permissionPolicy: 'workspace_auto',
       allowShell: true,
     });
@@ -580,9 +584,13 @@ test('S1.4a: TurnContext uniformly suppresses baseline-seeded deltas across comp
 
 test('S1.4b & S1.4c: inspectSessionContext respects progressiveDiscovery/allowShell/browserProfile and Flow writes workspaceDocMeta', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'th-s1-ctx-flow-'));
-  const store = openWorkspace(join(dir, 'state.sqlite'));
+  const dataDir = join(dir, 'data');
+  const wsDir = join(dir, 'ws');
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(wsDir, { recursive: true });
+  const store = openWorkspace(join(dataDir, 'state.sqlite'));
   const runtime = createRuntime(store);
-  const domains = createDomains(store, runtime.runs, createMemorySecrets(), undefined, { root: dir });
+  const domains = createDomains(store, runtime.runs, createMemorySecrets(), undefined, { root: dataDir });
   try {
     const makeTools = (serverId: string, count: number) =>
       Array.from({ length: count }, (_, i) => ({
@@ -609,15 +617,15 @@ test('S1.4b & S1.4c: inspectSessionContext respects progressiveDiscovery/allowSh
     const bot = domains.handlers['bots.save']!({
       name: 'Inspector Bot',
       role: 'Tests breakdown accuracy',
-      workspacePath: dir,
+      workspacePath: wsDir,
     }) as Item & { version: number };
-    writeFileSync(join(dir, 'CLAUDE.md'), '# Project Rules\nAlways keep modules small.\n', 'utf8');
+    writeFileSync(join(wsDir, 'CLAUDE.md'), '# Project Rules\nAlways keep modules small.\n', 'utf8');
 
     const breakdownAuto = inspectSessionContext(store, {
       botId: bot.id,
       botName: 'Inspector Bot',
       botRole: 'Tests breakdown accuracy',
-      workspacePath: dir,
+      workspacePath: wsDir,
       memories: [{ id: 'm1', text: 'User prefers concise Chinese summaries.' }],
       messages: [],
     });
@@ -636,7 +644,7 @@ test('S1.4b & S1.4c: inspectSessionContext respects progressiveDiscovery/allowSh
       botId: bot.id,
       botName: 'Inspector Bot',
       botRole: 'Tests breakdown accuracy',
-      workspacePath: dir,
+      workspacePath: wsDir,
       memories: [],
       messages: [],
     });
@@ -652,7 +660,7 @@ test('S1.4b & S1.4c: inspectSessionContext respects progressiveDiscovery/allowSh
       botId: bot.id,
       botName: 'Inspector Bot',
       botRole: 'Tests breakdown accuracy',
-      workspacePath: dir,
+      workspacePath: wsDir,
       memories: [],
       messages: [],
     });
@@ -665,7 +673,7 @@ test('S1.4b & S1.4c: inspectSessionContext respects progressiveDiscovery/allowSh
       botId: bot.id,
       botName: 'Inspector Bot',
       botRole: 'Tests breakdown accuracy',
-      workspacePath: dir,
+      workspacePath: wsDir,
       memories: [],
       messages: [],
     }).categories.system;
@@ -674,7 +682,7 @@ test('S1.4b & S1.4c: inspectSessionContext respects progressiveDiscovery/allowSh
       botId: bot.id,
       botName: 'Inspector Bot',
       botRole: 'Tests breakdown accuracy',
-      workspacePath: dir,
+      workspacePath: wsDir,
       memories: [],
       messages: [],
     }).categories.system;
@@ -686,7 +694,7 @@ test('S1.4b & S1.4c: inspectSessionContext respects progressiveDiscovery/allowSh
       botId: bot.id,
       botName: 'Inspector Bot',
       botRole: 'Tests breakdown accuracy',
-      workspacePath: dir,
+      workspacePath: wsDir,
       memories: [],
       messages: [],
     }).categories.system;
@@ -698,7 +706,7 @@ test('S1.4b & S1.4c: inspectSessionContext respects progressiveDiscovery/allowSh
       definition: {
         name: 'Workspace Flow',
         goal: 'Inspect repo rules',
-        workspacePath: dir,
+        workspacePath: wsDir,
         steps: [{ id: 's1', kind: 'instruction', title: 'Check', instruction: 'Follow CLAUDE.md', required: true }],
         output: 'markdown',
         completion: 'non_empty',
@@ -725,7 +733,7 @@ test('S1.4b & S1.4c: inspectSessionContext respects progressiveDiscovery/allowSh
       executionProfile: {
         mode: 'native_confined_workspace',
         nonOwner: false,
-        workspacePath: dir,
+        workspacePath: wsDir,
         permissionPolicy: 'ask',
         allowNativeFileTools: true,
         allowNativeShell: false,

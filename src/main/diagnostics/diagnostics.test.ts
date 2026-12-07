@@ -158,6 +158,26 @@ test('stderr diagnostic stream strips ANSI, reassembles multi-line JSON, redacts
   deepEqual(stream.recentLines(2), emitted.slice(-2));
 });
 
+test('stderr diagnostic stream excludes benign Node.js process warnings from recentLines ring while still emitting them', () => {
+  const emitted: string[] = [];
+  const stream = createDiagnosticStream({
+    emit: (line) => emitted.push(line),
+    ringSize: 4,
+  });
+  stream.push('Fatal: connection refused on 127.0.0.1:9999\n');
+  stream.push('(node:12345) [DEP0040] DeprecationWarning: The `punycode` module is deprecated.\n');
+  stream.push('(Use `node --trace-deprecation ...` to show where the warning was created)\n');
+  stream.push('(node:12345) ExperimentalWarning: SQLite is an experimental feature.\n');
+  stream.push('(Use `node --trace-warnings ...` to show where the warning was created)\n');
+  stream.push('Error: ECONNRESET\n');
+  stream.flush();
+
+  // All 6 lines are still emitted for debug logging,
+  equal(emitted.length, 6);
+  // while the failure ring buffer retains ONLY real errors (zero Node warning noise).
+  deepEqual(stream.recentLines(), ['Fatal: connection refused on 127.0.0.1:9999', 'Error: ECONNRESET']);
+});
+
 test('BoundedLogWriter rolls over by size, tracks backpressure, cleans up expired/oversized files, and DiagnosticsLogger tails & queries by runId', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-diag-writer-'));
   try {

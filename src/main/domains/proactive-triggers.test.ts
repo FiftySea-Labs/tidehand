@@ -43,9 +43,11 @@ type ModelHandler = (
 
 function setupHarness(options?: { quietHours?: QuietHoursConfig; now?: () => number }) {
   const root = mkdtempSync(join(tmpdir(), 'tidehand-proactive-'));
+  const dataRoot = join(root, 'data');
   const workspaceDir = join(root, 'work');
+  mkdirSync(dataRoot, { recursive: true });
   mkdirSync(workspaceDir, { recursive: true });
-  const store = openWorkspace(root);
+  const store = openWorkspace(dataRoot);
   const secrets = createMemorySecrets();
   let currentQuietHours: QuietHoursConfig = options?.quietHours ?? {
     enabled: false,
@@ -59,7 +61,7 @@ function setupHarness(options?: { quietHours?: QuietHoursConfig; now?: () => num
   let nextModelHandler: ModelHandler | undefined;
 
   const runtime = createRuntime(store, options?.now);
-  const domains = createDomains(store, runtime.runs, secrets, undefined, { root, now: options?.now });
+  const domains = createDomains(store, runtime.runs, secrets, undefined, { root: dataRoot, now: options?.now });
   domains.bindRuntimePorts?.({ getGlobalQuietHours: () => currentQuietHours });
 
   const models: Models = {

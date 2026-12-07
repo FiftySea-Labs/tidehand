@@ -626,23 +626,35 @@ test('DEC-04: persistent approval rules save/match/revoke across sessions and re
   }
 });
 
-test('Security fixes: group workspace write forces owner_dm_only approval and riskLevel drives mobile high-risk classification', async () => {
+test('Security fixes: external IM group Owner workspace reads force owner_dm_only approval (writes disabled) and riskLevel drives mobile high-risk classification', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-sec-'));
+  const dataDir = join(dir, 'data');
   const wsDir = join(dir, 'ws');
+  mkdirSync(dataDir, { recursive: true });
   mkdirSync(wsDir, { recursive: true });
   writeFileSync(join(wsDir, 'note.txt'), 'hello', 'utf8');
 
   const seenApprovals: Data[] = [];
+  let writeBlocked = false;
 
-  const harness = makeDomainHarness(dir, async (execution) => {
+  const harness = makeDomainHarness(dataDir, async (execution) => {
     const attemptId = `att-${execution.run.id}`;
     const text = String(execution.run.request.input?.text ?? '');
-    if (text === 'group-write') {
-      await execution.callTool(attemptId, 'c-gw', 'write_file', {
+    if (text === 'group-read') {
+      try {
+        await execution.callTool(attemptId, 'c-gw', 'write_file', {
+          path: 'note.txt',
+          content: 'edited from group',
+        });
+      } catch (err) {
+        if (err instanceof HostError && err.code === 'TOOL_NOT_AVAILABLE') {
+          writeBlocked = true;
+        }
+      }
+      const res = (await execution.callTool(attemptId, 'c-gr', 'read_file', {
         path: 'note.txt',
-        content: 'edited from group',
-      });
-      return { text: 'written' };
+      })) as Data;
+      return { text: `read:${String(res.text ?? '')}` };
     }
     return { text: 'ok' };
   });
@@ -677,8 +689,8 @@ test('Security fixes: group workspace write forces owner_dm_only approval and ri
     const groupSend = harness.domains.handlers['conversations.send']({
       botId: bot.id,
       sessionId: groupSession.id,
-      requestId: 'req-group-write',
-      text: 'group-write',
+      requestId: 'req-group-read',
+      text: 'group-read',
       origin: {
         kind: 'channel',
         channelId: 'ch-1',
@@ -691,9 +703,11 @@ test('Security fixes: group workspace write forces owner_dm_only approval and ri
     }) as { runId: string };
     const settledGroup = await harness.runtime.runs.wait(groupSend.runId);
     assert.equal(settledGroup.status, 'succeeded');
+    assert.equal(writeBlocked, true);
     assert.equal(seenApprovals.length, 1);
-    assert.equal(seenApprovals[0].toolName, 'write_file');
+    assert.equal(seenApprovals[0].toolName, 'read_file');
     assert.equal(seenApprovals[0].approvalRoute, 'owner_dm_only');
+    assert.equal(seenApprovals[0].reason, 'EXTERNAL_GROUP_WORKSPACE_READ');
     assert.notEqual(seenApprovals[0].sessionApprovalEligible, true);
 
     assert.equal(isHighRiskAttentionDetails({ toolName: 'write_file', riskLevel: 'low', destructive: false }), false);

@@ -42,12 +42,14 @@ import { createTools } from './tools';
 
 function makeHarness(execute?: Models['execute']) {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-bot-conv-p0-'));
+  const dataDir = join(dir, 'data');
   const wsDir = join(dir, 'workspace');
+  mkdirSync(dataDir, { recursive: true });
   mkdirSync(wsDir, { recursive: true });
-  const store = openWorkspace(dir);
+  const store = openWorkspace(dataDir);
   const aclStore = createRemoteAclStore(store);
   const runtime = createRuntime(store);
-  const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dir, aclStore });
+  const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dataDir, aclStore });
   let handler: Models['execute'] = execute ?? (async () => ({ text: 'ok' }));
   const models: Models = {
     handlers: {},
@@ -57,6 +59,7 @@ function makeHarness(execute?: Models['execute']) {
   runtime.resume();
   return {
     dir,
+    dataDir,
     wsDir,
     store,
     aclStore,
@@ -800,7 +803,7 @@ test('P0-3: first browser tool call attaches _browserPrimer once per run and omi
       {} as never,
       stubBrowser,
       undefined,
-      { dataRoot: h.dir },
+      { dataRoot: h.dataDir },
     );
     const prepared = await h.domains.prepare(run);
     tools.decorate(run, prepared);

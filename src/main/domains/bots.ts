@@ -601,7 +601,7 @@ export function createBots(
               : rawAvatar;
           const avatarColor = avatar ? avatar.tone : explicitColor;
           let workspacePath = Object.hasOwn(input, 'workspacePath')
-            ? normalizeWorkspacePath(input.workspacePath)
+            ? normalizeWorkspacePath(input.workspacePath, { dataRoot: extras?.dataRoot, botId: nextId })
             : previous?.workspacePath;
           // Auto-provision `<dataRoot>/bots/<botId>` for newly created BOTs when no explicit workspace is given.
           if (!previous && !workspacePath && extras?.dataRoot) {

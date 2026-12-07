@@ -164,7 +164,8 @@ test('B-32: Flow directory input and grants.save block dataRoot, sensitive dirs,
     )) as { text: string };
     assert.equal(readFromDefault.text, 'SAFE_PROJECT_OK');
 
-    // 3b. Default workspace inside `<dataRoot>/bots/<id>` must NOT short-circuit sensitive path checks.
+    // 3b. Flows cannot bind a BOT's managed `<dataRoot>/bots/<id>` workspace, and a BOT's own
+    // default workspace inside `<dataRoot>/bots/<id>` must NOT short-circuit sensitive path checks.
     const defaultWsBot = domains.handlers['bots.save']!({
       name: 'Default WS Bot',
       role: 'Verify sensitive paths inside dataRoot workspace',
@@ -178,16 +179,20 @@ test('B-32: Flow directory input and grants.save block dataRoot, sensitive dirs,
       true,
       'Sensitive .aws/credentials inside own dataRoot workspace must remain protected',
     );
-    const askFlowWithOwnWs = domains.handlers['flows.save']!({
-      definition: {
-        name: 'Ask Flow Own WS',
-        goal: 'Test sensitive guard',
-        workspacePath: defaultWsBot.workspacePath,
-        permissionPolicy: 'ask',
-        steps: [{ id: '1', instruction: 'Read' }],
-        output: 'Out',
-      },
-    }) as Item & { id: string };
+    assert.throws(
+      () =>
+        domains.handlers['flows.save']!({
+          definition: {
+            name: 'Flow Binding Bot Default WS',
+            goal: 'Should fail closed',
+            workspacePath: defaultWsBot.workspacePath,
+            permissionPolicy: 'ask',
+            steps: [{ id: '1', instruction: 'Read' }],
+            output: 'Out',
+          },
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'SENSITIVE_PATH_BLOCKED',
+    );
     await assert.rejects(
       () =>
         executeReadFile(
@@ -196,9 +201,9 @@ test('B-32: Flow directory input and grants.save block dataRoot, sensitive dirs,
             run: {
               id: 'run-own-ws-aws',
               request: {
-                executor: { kind: 'flow', id: askFlowWithOwnWs.id },
-                trigger: 'flow_manual',
-                target: { flowId: askFlowWithOwnWs.id },
+                executor: { kind: 'bot', id: defaultWsBot.id },
+                trigger: 'bot_message',
+                target: { sessionId: 'sess-own-ws-aws' },
                 input: {},
               },
               status: 'running',
@@ -370,6 +375,168 @@ test('B-32: macOS Seatbelt profile protects .git holder folder and refuses write
     assert.throws(
       () => resolveWriteAreaSafePath(escapeLink, [ws]),
       (err: unknown) => err instanceof HostError && err.code === 'SENSITIVE_PATH_BLOCKED',
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Workspace path admission blocks dataRoot and sensitive roots for Flows and BOTs while permitting own default BOT dir', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tidehand-ws-admission-'));
+  const dataRoot = join(root, 'host-data');
+  const siblingBotDir = join(dataRoot, 'bots', 'sibling-bot');
+  const safeProjectDir = join(root, 'project-a');
+  const fakeSshDir = join(root, 'user-home', '.ssh');
+  const fakeAwsDir = join(root, 'user-home', '.aws');
+  const fakeKeychainsDir = join(root, 'user-home', 'Library', 'Keychains');
+  const symlinkToDataRoot = join(root, 'link-data');
+  mkdirSync(siblingBotDir, { recursive: true });
+  mkdirSync(safeProjectDir, { recursive: true });
+  mkdirSync(fakeSshDir, { recursive: true });
+  mkdirSync(fakeAwsDir, { recursive: true });
+  mkdirSync(fakeKeychainsDir, { recursive: true });
+  symlinkSync(dataRoot, symlinkToDataRoot, 'dir');
+
+  const store = openWorkspace(dataRoot);
+  const runtime = createRuntime(store);
+  const domains = createDomains(store, runtime.runs, undefined, undefined, dataRoot);
+
+  try {
+    // 1. BOT creation auto-provisions `<dataRoot>/bots/<selfId>` and allows saving updates with its own default dir.
+    const ownBot = domains.handlers['bots.save']!({
+      name: 'Self Bot',
+      role: 'Uses default managed dir',
+    }) as Item & { id: string; version: number; workspacePath: string };
+    assert.ok(ownBot.workspacePath.includes(ownBot.id));
+
+    const updatedSelf = domains.handlers['bots.save']!({
+      id: ownBot.id,
+      expectedVersion: ownBot.version,
+      name: 'Self Bot Updated',
+      role: 'Still uses own default managed dir',
+      workspacePath: ownBot.workspacePath,
+    }) as Item & { workspacePath: string };
+    assert.equal(updatedSelf.workspacePath, ownBot.workspacePath);
+
+    // 2. BOT binding rejects <dataRoot>, sibling BOT dirs, /, $HOME, .ssh, .aws, Keychains, and symlinks to dataRoot.
+    for (const badDir of [
+      dataRoot,
+      siblingBotDir,
+      fakeSshDir,
+      fakeAwsDir,
+      fakeKeychainsDir,
+      '/',
+      homedir(),
+      symlinkToDataRoot,
+    ]) {
+      assert.throws(
+        () =>
+          domains.handlers['bots.save']!({
+            name: 'Bad Bot',
+            role: 'Should fail',
+            workspacePath: badDir,
+          }),
+        (err: unknown) => err instanceof HostError && err.code === 'SENSITIVE_PATH_BLOCKED',
+        `Expected bots.save to reject unsafe workspacePath: ${badDir}`,
+      );
+    }
+
+    // 3. Flow binding rejects <dataRoot>, ownBot's managed dir, sibling BOT dirs, /, $HOME, .ssh, .aws, Keychains.
+    for (const badDir of [
+      dataRoot,
+      ownBot.workspacePath,
+      siblingBotDir,
+      fakeSshDir,
+      fakeAwsDir,
+      fakeKeychainsDir,
+      '/',
+      homedir(),
+      symlinkToDataRoot,
+    ]) {
+      assert.throws(
+        () =>
+          domains.handlers['flows.save']!({
+            definition: {
+              name: 'Bad Flow',
+              goal: 'Should fail',
+              workspacePath: badDir,
+              steps: [{ id: '1', instruction: 'Run' }],
+              output: 'Out',
+            },
+          }),
+        (err: unknown) => err instanceof HostError && err.code === 'SENSITIVE_PATH_BLOCKED',
+        `Expected flows.save to reject unsafe workspacePath: ${badDir}`,
+      );
+    }
+
+    // 4. Normal sibling project directories are permitted for both BOTs and Flows.
+    const okBot = domains.handlers['bots.save']!({
+      name: 'Project Bot',
+      role: 'Normal project',
+      workspacePath: safeProjectDir,
+    }) as Item & { workspacePath: string };
+    assert.equal(okBot.workspacePath, realpathSync(safeProjectDir));
+
+    const okFlow = domains.handlers['flows.save']!({
+      definition: {
+        name: 'Project Flow',
+        goal: 'Normal project',
+        workspacePath: safeProjectDir,
+        steps: [{ id: '1', instruction: 'Run' }],
+        output: 'Out',
+      },
+    }) as Item & { id: string; workspacePath: string };
+    assert.equal(okFlow.workspacePath, realpathSync(safeProjectDir));
+  } finally {
+    await domains.close?.();
+    await runtime.shutdown();
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Seatbelt profile filters symlink extraWritableRoots out of dataRoot read carve-outs and allows git init in fresh workspaces', () => {
+  const root = mkdtempSync(join(tmpdir(), 'tidehand-seatbelt-hardening-'));
+  const dataRoot = join(root, 'host-data');
+  const siblingBotDir = join(dataRoot, 'bots', 'sibling-bot');
+  const freshWs = join(root, 'fresh-ws');
+  const escapeLinkToSibling = join(freshWs, 'sneaky-link');
+  mkdirSync(siblingBotDir, { recursive: true });
+  mkdirSync(freshWs, { recursive: true });
+  symlinkSync(siblingBotDir, escapeLinkToSibling, 'dir');
+
+  try {
+    const wsReal = realpathSync(freshWs);
+    const siblingReal = realpathSync(siblingBotDir);
+    const freshProfile = buildMacosSeatbeltProfile({
+      workspacePath: freshWs,
+      dataRoot,
+      extraWritableRoots: [escapeLinkToSibling],
+    });
+
+    // 1. Symlink inside workspace pointing to <dataRoot>/bots/sibling-bot must NOT receive a read carve-out.
+    assert.ok(
+      !freshProfile.includes(`(allow file-read*`) || !freshProfile.includes(JSON.stringify(siblingReal)),
+      'Filtered symlink extraWritableRoot inside dataRoot must never receive a file-read carve-out',
+    );
+
+    // 2. Fresh workspace without `.git` must NOT emit `(deny file-write-unlink file-write-create (literal "<ws>/.git"))`
+    // so `git init` can create `.git` cleanly.
+    assert.ok(
+      !freshProfile.includes('(deny file-write-unlink file-write-create'),
+      'Fresh workspace without .git must not block .git creation',
+    );
+
+    // 3. Once `.git` exists, the holder-folder unlink/create denial is emitted to block `mv .git` swaps.
+    mkdirSync(join(freshWs, '.git'), { recursive: true });
+    const gitProfile = buildMacosSeatbeltProfile({
+      workspacePath: freshWs,
+      dataRoot,
+    });
+    assert.ok(
+      gitProfile.includes('(deny file-write-unlink file-write-create') &&
+        gitProfile.includes(JSON.stringify(join(wsReal, '.git'))),
+      'Existing .git directory must receive holder-folder unlink/create protection',
     );
   } finally {
     rmSync(root, { recursive: true, force: true });

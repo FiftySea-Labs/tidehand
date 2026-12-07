@@ -198,11 +198,13 @@ describe('Desktop Batch 3: FTS5 global search, mid-history edit, workspace tree/
 
   it('AC-B3-3 & AC-B3-4: persists dictation hotwords, strips markdown for TTS, and round-trips sanitized BOT/Task .zip packages', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'th-b3-port-'));
+    const dataDir = join(dir, 'data');
     const ws = join(dir, 'ws');
+    mkdirSync(dataDir, { recursive: true });
     mkdirSync(ws, { recursive: true });
-    const store = openWorkspace(dir);
+    const store = openWorkspace(dataDir);
     const runtime = createRuntime(store);
-    const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dir });
+    const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dataDir });
 
     const fakeSecrets = {
       get: async () => undefined,

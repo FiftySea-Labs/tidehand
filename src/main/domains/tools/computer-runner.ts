@@ -65,7 +65,7 @@ export async function executeComputerUseTool(params: {
           : 'L2_confirm',
     ctx,
     destructive: inspection.sensitive,
-    policyAllowsAuto: inspection.readOnly && ctx.permissionPolicy !== 'ask',
+    policyAllowsAuto: inspection.readOnly && !inspection.frontmostUnverified && ctx.permissionPolicy !== 'ask',
     ...(inspection.sensitive ? { safetyFloorCategory: 'sensitive_desktop_app' as const } : {}),
   });
   const requiresApproval = cuaDecision.requiresApproval || inspection.frontmostUnverified === true;
@@ -77,7 +77,7 @@ export async function executeComputerUseTool(params: {
       inspection.targetApp.trim().length > 0;
     const cuaScopeKey = canRememberCuaApp ? `cua:app:${inspection.targetApp!.trim().toLowerCase()}` : undefined;
     await approve(execution, name, input, undefined, {
-      sensitiveReason: inspection.reason,
+      sensitiveReason: inspection.reason ?? (inspection.frontmostUnverified ? 'FRONTMOST_APP_UNVERIFIED' : undefined),
       redactText: inspection.sensitive,
       destructive: inspection.sensitive,
       riskLevel: inspection.sensitive ? 'high' : 'medium',
@@ -88,5 +88,7 @@ export async function executeComputerUseTool(params: {
     });
   }
   intent();
-  return computer.executeTool(name, input, { allowSensitiveOnce: inspection.sensitive });
+  return computer.executeTool(name, input, {
+    allowSensitiveOnce: inspection.sensitive || inspection.frontmostUnverified === true,
+  });
 }

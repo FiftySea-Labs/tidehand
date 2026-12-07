@@ -12,7 +12,9 @@ import { createDomains } from './index';
 
 function setupOptOutHarness(options?: { overrideComputerBinaryPath?: string }) {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-optout-caps-'));
-  const store = openWorkspace(dir);
+  const dataDir = join(dir, 'data');
+  mkdirSync(dataDir, { recursive: true });
+  const store = openWorkspace(dataDir);
   let lastPrepared: PreparedRun | undefined;
   let onExecute: ((execution: Execution, attemptId: string) => Promise<void>) | undefined;
 
@@ -31,8 +33,8 @@ function setupOptOutHarness(options?: { overrideComputerBinaryPath?: string }) {
     },
   });
   const domains = createDomains(store, runtime.runs, undefined, undefined, {
-    root: dir,
-    browserProfileRoot: dir,
+    root: dataDir,
+    browserProfileRoot: dataDir,
     ...(options?.overrideComputerBinaryPath
       ? {
           computerOptions: {

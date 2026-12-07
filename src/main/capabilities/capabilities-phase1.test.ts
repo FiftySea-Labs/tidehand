@@ -354,14 +354,16 @@ test('assembleFlowSystemContext & buildGroupBotCapabilityBlocks enforce 3-tier o
 
 test('End-to-end Phase 1: app_capabilities 4 scopes, dual-scope open_settings_link, Fail-Guided errors, shell anti-bypass, and trusted auto-settle', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-phase1-cap-'));
+  const dataDir = join(dir, 'data');
   const wsDir = join(dir, 'ws');
+  mkdirSync(dataDir, { recursive: true });
   mkdirSync(wsDir, { recursive: true });
   const outsideSkill = join(dir, 'outside-skill.md');
   writeFileSync(outsideSkill, '# Demo Skill\n', 'utf8');
 
-  const store = openWorkspace(dir);
+  const store = openWorkspace(dataDir);
   const runtime = createRuntime(store);
-  const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dir });
+  const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dataDir });
 
   const results: Record<string, Data> = {};
   const errorPayloads: Record<string, Data> = {};
@@ -559,14 +561,16 @@ test('End-to-end Phase 1: app_capabilities 4 scopes, dual-scope open_settings_li
 
 test('CR regressions: trusted upgrade preserves external writes/handoffs, CUA probe reads driver.status, and error text keeps structured guidance up to 1200 chars', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-p1-cr-'));
+  const dataDir = join(dir, 'data');
   const wsDir = join(dir, 'ws');
   const outsideFile = join(dir, 'outside-secret.txt');
+  mkdirSync(dataDir, { recursive: true });
   mkdirSync(wsDir, { recursive: true });
   writeFileSync(outsideFile, 'before', 'utf8');
 
-  const store = openWorkspace(dir);
+  const store = openWorkspace(dataDir);
   const runtime = createRuntime(store);
-  const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dir });
+  const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dataDir });
 
   const models: Models = {
     handlers: {},

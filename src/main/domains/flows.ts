@@ -44,11 +44,16 @@ import { evaluatePreRunGuard, recordGuardBaseline } from './flow-guard';
 import { BUILTIN_FLOW_TEMPLATES, extractStructuredJson } from './flow-templates';
 import { assertNoSecretFields } from './settings-tools';
 import { assertSafeDirectoryRootSync } from './workspace/path-policy';
+import {
+  sanitizeFlowDirectoryBindingsForExport,
+  sanitizeFlowDirectoryBindingsForImport,
+} from './flows/portable-sanitize';
 import type { TurnChanges } from './turn-changes';
 import {
   formatDurationMs,
   formatFlowStepLines,
   formatHostClockPromptLine,
+  isScheduledOrWebhookFlowRun,
   normalizeExecutionMode,
   prepareFlowInputFields,
   readLayout,
@@ -73,6 +78,7 @@ import {
 } from './flows/types';
 
 export {
+  isScheduledOrWebhookFlowRun,
   markFlowEarlyExit,
   recordFlowStep,
   validateFlowDefinition,
@@ -223,7 +229,10 @@ export function createFlows(
     const fromStepId = optionalText(input.fromStepId, 'fromStepId', 120);
     const onlyStepId = optionalText(input.onlyStepId, 'onlyStepId', 120);
     const flow = active(flowId);
-    if (flow.paused === true && (origin?.kind === 'schedule' || origin?.kind === 'webhook')) {
+    if (
+      flow.paused === true &&
+      (input.trigger === 'schedule' || origin?.kind === 'schedule' || origin?.kind === 'webhook')
+    ) {
       throw new HostError('FLOW_PAUSED', { flowId });
     }
     if (onlyStepId && !flow.steps.some((step) => step.id === onlyStepId)) {
@@ -605,7 +614,7 @@ export function createFlows(
             executionMode: nextMode,
             paused: flow.paused === true,
           },
-          { previous: flow },
+          { previous: flow, dataRoot },
         );
         const next: Flow = {
           ...flow,
@@ -626,20 +635,10 @@ export function createFlows(
       const flow = get(text(input.id ?? input.flowId, 'flowId', 200));
       const secretPattern = SECRET_CREDENTIAL_RE;
       // Strip machine-local directory field defaults and presets alongside workspacePath/selection/browserProfile.
-      const dirFieldNames = new Set(flow.inputFields.filter((f) => f.type === 'directory').map((f) => f.name));
-      const sanitizedFields = flow.inputFields.map((field) => {
-        if (field.type !== 'directory' || field.defaultValue === undefined) return field;
-        const { defaultValue: _strippedDir, ...rest } = field;
-        return rest;
-      });
-      const sanitizedPresets = flow.inputPresets?.map((preset) => {
-        if (!dirFieldNames.size) return preset;
-        const nextValues: Data = {};
-        for (const [k, v] of Object.entries(preset.values)) {
-          if (!dirFieldNames.has(k)) nextValues[k] = v;
-        }
-        return { ...preset, values: nextValues };
-      });
+      const { inputFields: sanitizedFields, inputPresets: sanitizedPresets } = sanitizeFlowDirectoryBindingsForExport(
+        flow.inputFields,
+        flow.inputPresets,
+      );
       const exportedFlow: Data = {
         name: flow.name,
         goal: flow.goal,
@@ -693,16 +692,24 @@ export function createFlows(
       const overrideName = optionalText(input.name, 'name', 120);
       const warnings: string[] = [];
 
+      // Strip host-bound directory defaultValues, presets, and unsafe preRunGuard paths
+      // before validating the imported Flow definition (consistent with `portability.importEntity`).
+      const cleanedBindings = sanitizeFlowDirectoryBindingsForImport(rawFlow);
+      warnings.push(...cleanedBindings.warnings);
+
       // Validate strict imported schema before stripping/normalizing local bindings.
       const preliminary: Data = {
         ...rawFlow,
         ...(overrideName ? { name: overrideName } : {}),
+        ...(cleanedBindings.inputFields !== undefined ? { inputFields: cleanedBindings.inputFields } : {}),
+        ...(cleanedBindings.inputPresets !== undefined ? { inputPresets: cleanedBindings.inputPresets } : {}),
+        ...(rawFlow.preRunGuard !== undefined ? { preRunGuard: cleanedBindings.preRunGuard } : {}),
         workspacePath: undefined,
         selection: undefined,
         browserProfile: undefined,
         paused: true,
       };
-      validateFlowDefinition(preliminary, { strictKeys: true });
+      validateFlowDefinition(preliminary, { strictKeys: true, dataRoot });
 
       const rawSteps = Array.isArray(preliminary.steps) ? preliminary.steps : [];
       const cleanedSteps = rawSteps.map((rawStep) => {
@@ -1063,7 +1070,7 @@ export function createFlows(
   function prepare(run: Run): PreparedRun {
     const flow = active(run.request.executor.id);
     if (run.request.target.flowId !== flow.id) throw new HostError('FLOW_NOT_FOUND');
-    if (flow.paused === true && (run.request.trigger === 'schedule' || run.request.origin?.kind === 'webhook')) {
+    if (flow.paused === true && isScheduledOrWebhookFlowRun(run)) {
       return {
         messages: [],
         selection: run.request.modelOverride ?? flow.selection,
@@ -1392,7 +1399,8 @@ export function createFlows(
     handlers,
     get,
     active,
-    validateDefinition: validateFlowDefinition,
+    validateDefinition: (rawDefinition: unknown, options?: Parameters<typeof validateFlowDefinition>[1]) =>
+      validateFlowDefinition(rawDefinition, { dataRoot, ...options }),
     prepareInput,
     save,
     rollbackVersion,

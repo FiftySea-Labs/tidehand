@@ -209,6 +209,7 @@ test('cua-driver serve + mcp bridge end-to-end: dynamic tools, permissions, F10 
     browserProfileRoot: dir,
     computerOptions: {
       overrideBinaryPath: fakeBin,
+      getFrontmostApp: async () => ({ appName: 'Notes', bundleId: 'com.apple.Notes' }),
     },
   });
 
@@ -350,6 +351,116 @@ test('cua-driver serve + mcp bridge end-to-end: dynamic tools, permissions, F10 
     ok(existsSync(socketPath));
     await domains.handlers['computer.saveSettings']!({ enabled: false });
     equal(existsSync(socketPath), false);
+  } finally {
+    await runtime.shutdown();
+    await domains.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('CUA frontmost probe fails closed on read-only tools, forged input.app, and pre-execution safety guard', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-cua-failclosed-'));
+  const dataDir = join(dir, 'data');
+  const fakeBin = join(dir, 'cua-driver');
+  await import('node:fs').then(({ mkdirSync }) => mkdirSync(dataDir, { recursive: true }));
+  writeFileSync(fakeBin, buildFakeCuaDriverScript(process.execPath), { mode: 0o755 });
+  chmodSync(fakeBin, 0o755);
+
+  const store = openWorkspace(dataDir);
+  const secrets = createMemorySecrets();
+  const runtime = createRuntime(store);
+  const domains = createDomains(store, runtime.runs, secrets, undefined, {
+    root: dataDir,
+    browserProfileRoot: dataDir,
+    computerOptions: {
+      overrideBinaryPath: fakeBin,
+      // Simulate probe failure / timeout returning undefined.
+      getFrontmostApp: async () => undefined,
+    },
+  });
+
+  const approvals: Data[] = [];
+  runtime.onAttention({
+    onCreated(record) {
+      approvals.push(record.details);
+      const current = runtime.getAttention(record.id);
+      if (!current) return;
+      runtime.handlers['attention.respond']!({
+        attentionId: current.id,
+        expectedVersion: current.version,
+        requestId: `resp-${current.id}`,
+        decision: 'allow',
+      });
+    },
+  });
+
+  const models: Models = {
+    handlers: {},
+    async execute(execution) {
+      const attemptId = execution.attempt({ model: 'mock' });
+      // Read-only screenshot AND mutating click with forged benign `app: 'Safari'` MUST both require approval.
+      await execution.callTool(attemptId, 'fc-1', 'cua_screenshot', {});
+      await execution.callTool(attemptId, 'fc-2', 'cua_click', { app: 'Safari', x: 10, y: 20 });
+      return { text: 'done' };
+    },
+  };
+  runtime.configure(domains, models);
+  runtime.resume();
+
+  try {
+    await domains.handlers['computer.saveSettings']!({ enabled: true });
+    const trustedBot = domains.handlers['bots.save']!({
+      name: 'Trusted CUA Bot',
+      role: 'Desktop agent',
+      permissionPolicy: 'trusted',
+    }) as Item;
+    domains.handlers['computer.bindExecutor']!({ executor: { kind: 'bot', id: trustedBot.id } });
+    const conv = domains.handlers['conversations.create']!({ botId: trustedBot.id, title: 'Fail-closed' }) as Item;
+
+    const sent = domains.handlers['conversations.send']!({
+      botId: trustedBot.id,
+      sessionId: conv.id,
+      requestId: 'cua-fc-1',
+      text: 'inspect and click',
+    }) as { runId: string };
+    const settled = await runtime.runs.wait(sent.runId);
+    equal(settled.status, 'succeeded');
+
+    // Even in Trusted mode, BOTH read-only screenshot AND forged-app click MUST prompt with FRONTMOST_APP_UNVERIFIED.
+    equal(approvals.length, 2);
+    equal(approvals[0]!.toolName, 'cua_screenshot');
+    equal(approvals[0]!.reason, 'FRONTMOST_APP_UNVERIFIED');
+    equal(Boolean(approvals[0]!.sessionApprovalEligible), false);
+    equal(approvals[1]!.toolName, 'cua_click');
+    equal(approvals[1]!.reason, 'FRONTMOST_APP_UNVERIFIED');
+    equal(Boolean(approvals[1]!.sessionApprovalEligible), false);
+
+    // Direct `createComputerUse.executeTool` without `allowSensitiveOnce` MUST fail closed in `checkFrontmostSensitive`.
+    const { createComputerUse } = await import('./computer-use');
+    const directCua = createComputerUse(store, join(dir, 'direct-cua'), {
+      overrideBinaryPath: fakeBin,
+      getFrontmostApp: async () => undefined,
+    });
+    try {
+      const inspRead = await directCua.inspectToolCallAsync('cua_screenshot', {});
+      equal(inspRead.frontmostUnverified, true);
+      equal(inspRead.reason, 'FRONTMOST_APP_UNVERIFIED');
+
+      const inspForged = await directCua.inspectToolCallAsync('cua_click', { app: 'Safari', x: 1, y: 1 });
+      equal(inspForged.frontmostUnverified, true);
+      equal(inspForged.reason, 'FRONTMOST_APP_UNVERIFIED');
+
+      await rejects(
+        () => directCua.executeTool('cua_click', { app: 'Safari', x: 1, y: 1 }),
+        (err) =>
+          err instanceof HostError &&
+          err.code === 'SENSITIVE_DESKTOP_APP' &&
+          err.details?.reason === 'FRONTMOST_APP_UNVERIFIED',
+      );
+    } finally {
+      await directCua.close();
+    }
   } finally {
     await runtime.shutdown();
     await domains.close();

@@ -1,4 +1,3 @@
-import { realpathSync, statSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { normalizeEntityAvatarConfig } from '@tidehand/avatar-kit';
 import { normalizeBrowserProfileBinding } from '../../../shared/browser';
@@ -14,7 +13,7 @@ import {
   type FlowGraphLayout,
   type FlowPoint,
 } from '../../../shared/flow-graph';
-import { HostError, type Data, type ExecutorPermissionPolicy } from '../../../shared/host';
+import { HostError, type Data, type ExecutorPermissionPolicy, type Run } from '../../../shared/host';
 import { id, object, optionalText, selection, text } from '../common';
 import { normalizePreRunGuard } from '../flow-guard';
 import { assertSafeDirectoryRootSync } from '../workspace/path-policy';
@@ -36,20 +35,25 @@ import {
   type ValidatedFlowDefinition,
 } from './types';
 
-export function normalizeWorkspacePath(value: unknown): string | undefined {
+export function isScheduledOrWebhookFlowRun(run: Pick<Run, 'request'>): boolean {
+  return (
+    run.request.trigger === 'schedule' ||
+    run.request.origin?.kind === 'schedule' ||
+    run.request.origin?.kind === 'webhook'
+  );
+}
+
+export function normalizeWorkspacePath(value: unknown, options?: { dataRoot?: string }): string | undefined {
   if (value === undefined || value === null || value === '') return undefined;
   const raw = text(value, 'workspacePath', 4096);
   if (!isAbsolute(raw)) {
     throw new HostError('INVALID_FIELD', { field: 'workspacePath', reason: 'Must be an absolute directory path' });
   }
-  try {
-    const resolved = realpathSync(raw);
-    if (!statSync(resolved).isDirectory()) throw new HostError('INVALID_DIRECTORY', { field: 'workspacePath' });
-    return resolved;
-  } catch (error) {
-    if (error instanceof HostError) throw error;
-    throw new HostError('INVALID_DIRECTORY', { field: 'workspacePath' });
-  }
+  return assertSafeDirectoryRootSync(raw, {
+    dataRoot: options?.dataRoot,
+    rejectRootAndHomeDirs: true,
+    field: 'workspacePath',
+  });
 }
 
 export function normalizePermissionPolicy(value: unknown): ExecutorPermissionPolicy {
@@ -631,9 +635,9 @@ export function validateFlowDefinition(
   const output = text(source.output, 'output', 4000);
   const completion = optionalText(source.completion, 'completion', 4000) ?? 'Produce the specified output';
   const workspacePath = Object.hasOwn(source, 'workspacePath')
-    ? normalizeWorkspacePath(source.workspacePath)
+    ? normalizeWorkspacePath(source.workspacePath, { dataRoot: options?.dataRoot })
     : fallback && Object.hasOwn(fallback, 'workspacePath')
-      ? normalizeWorkspacePath(fallback.workspacePath)
+      ? normalizeWorkspacePath(fallback.workspacePath, { dataRoot: options?.dataRoot })
       : previous?.workspacePath;
   const fieldCtx = { dataRoot: options?.dataRoot, ownWorkspacePath: workspacePath };
   const inputFields = readFields(source.inputFields, fieldCtx);

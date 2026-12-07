@@ -38,10 +38,12 @@ export function codexThreadPermissions(cwd: string, executionProfile?: ToolExecu
 
   if (isTrustedFullAccessProfile(executionProfile)) {
     return {
-      // Use `untrusted` approval policy with `danger-full-access` so every non-readonly
-      // command and file write invokes host `requestApproval` -> `evaluateNativeToolDecision`.
-      // Normal workspace commands are accepted in <1ms while catastrophic commands,
-      // dataRoot access, and external writes remain enforced by the host safety floor.
+      // Intentionally pair `danger-full-access` with `approvalPolicy: 'untrusted'` in Trusted
+      // mode: every mutating, destructive, or external write command routes through host
+      // `requestApproval` -> `evaluateNativeToolDecision` (enforcing the host safety floor),
+      // while read-only commands execute directly without approval prompts to preserve
+      // cross-directory developer ergonomics. Callers that need strict host-wide read
+      // confinement should use `workspace_auto` (`workspace-write` sandbox) instead.
       approvalPolicy: 'untrusted',
       sandbox: 'danger-full-access',
       sandboxPolicy: { type: 'dangerFullAccess' },

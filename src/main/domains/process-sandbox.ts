@@ -190,11 +190,13 @@ export function buildMacosSeatbeltProfile(options: ProcessSandboxOptions): strin
     .join(' ');
 
   // Prevent parent-directory rename/unlink bypass of protected subpaths (e.g. `mv .git .git_bak && mkdir .git`).
+  // Only deny creation/unlink on holder folders that already exist on disk so fresh workspaces
+  // without `.git` can still initialize repositories (`git init`).
   const holderFolderPaths = unique(
     expandPathVariants(options.workspacePath).flatMap((root) =>
       PROTECTED_WORKSPACE_REL_PATHS.flatMap((rel) => holderFoldersBetween(root, join(root, rel))),
     ),
-  );
+  ).filter((holder) => existsSync(holder));
   const deniedHolderFolderExprs = holderFolderPaths.map((p) => `(literal ${sbplString(p)})`).join(' ');
 
   // Always deny reading `dataRoot` (including host SQLite, Vault, flow-runs, and sibling BOT workspaces).
@@ -216,7 +218,7 @@ export function buildMacosSeatbeltProfile(options: ProcessSandboxOptions): strin
   const carvedReadFiles: string[] = [];
   const carvedTraversalAncestors: string[] = [];
   if (options.dataRoot && dataRootReal) {
-    const allowedInsideDataRoot = [options.workspacePath, ...(options.extraWritableRoots ?? [])];
+    const allowedInsideDataRoot = [options.workspacePath, ...safeExtraWritableRoots];
     for (const candidate of allowedInsideDataRoot) {
       const candidateReal = resolveExisting(resolve(candidate));
       if (candidateReal !== dataRootReal && isPathInside(dataRootReal, candidateReal)) {

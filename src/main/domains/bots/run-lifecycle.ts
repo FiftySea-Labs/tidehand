@@ -362,19 +362,21 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         ((watermark.compactionId ?? 'root') === compactionKey ||
           (preserveNativeWarmPrefix && watermarkAnchorKey === snapshotAnchorKey)),
     );
-    const frozenWorkspaceDoc = resolveFrozenWorkspaceInstructions({
-      store,
-      scopeKind: 'bot_chat',
-      botId: bot.id,
-      sessionId: session.id,
-      compactionKey: snapshotAnchorKey,
-      workspacePath: bot.workspacePath,
-      sessionMode,
-      hasWatermark: sameCompactionSegmentForDoc,
-      watermarkDigest: watermark?.workspaceDocDigest,
-      liveDoc: liveWorkspaceDoc,
-      nowMs: attemptTime,
-    });
+    const frozenWorkspaceDoc = isGroupChannel
+      ? { frozenDoc: undefined, deltaLines: undefined, currentDigest: undefined }
+      : resolveFrozenWorkspaceInstructions({
+          store,
+          scopeKind: 'bot_chat',
+          botId: bot.id,
+          sessionId: session.id,
+          compactionKey: snapshotAnchorKey,
+          workspacePath: bot.workspacePath,
+          sessionMode,
+          hasWatermark: sameCompactionSegmentForDoc,
+          watermarkDigest: watermark?.workspaceDocDigest,
+          liveDoc: liveWorkspaceDoc,
+          nowMs: attemptTime,
+        });
     const workspaceDoc = frozenWorkspaceDoc.frozenDoc;
     const recentDelegations =
       historyScope === 'none'

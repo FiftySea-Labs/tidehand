@@ -13,12 +13,14 @@ import { createDomains } from './index';
 
 function makeHarness(execute?: Models['execute']) {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-bot-conv-p1a-'));
+  const dataDir = join(dir, 'data');
   const wsDir = join(dir, 'workspace');
+  mkdirSync(dataDir, { recursive: true });
   mkdirSync(wsDir, { recursive: true });
-  const store = openWorkspace(dir);
+  const store = openWorkspace(dataDir);
   const aclStore = createRemoteAclStore(store);
   const runtime = createRuntime(store);
-  const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dir, aclStore });
+  const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dataDir, aclStore });
   let handler: Models['execute'] = execute ?? (async () => ({ text: 'ok' }));
   const models: Models = {
     handlers: {},

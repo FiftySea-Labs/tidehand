@@ -439,8 +439,16 @@ export function createTools(
       return toolResultCache.read(execution.run.id, input);
     }
 
+    const approveExternalGroupRead = async (req: { toolName: string; target: string; previewInput: Data }) => {
+      await approve(execution, req.toolName, req.previewInput, undefined, {
+        destinationOverride: `Workspace Read (${req.target})`,
+        riskLevel: 'high',
+        sensitiveReason: 'EXTERNAL_GROUP_WORKSPACE_READ',
+        sessionScopeKey: undefined,
+      });
+    };
+
     if (name === ATTACH_FILE_SPEC.name) {
-      intent();
       return executeAttachFile({
         store,
         execution,
@@ -449,16 +457,19 @@ export function createTools(
         principalPolicy: runPolicy,
         dataRoot: extras?.dataRoot,
         stageRunAttachment: extras?.stageRunAttachment,
+        approveRead: approveExternalGroupRead,
+        onIntent: intent,
       });
     }
 
     // Workspace read tools
     if (name === READ_FILE_SPEC.name) {
-      intent();
-      return executeReadFile(store, execution, effectiveReadGrants, input, runPolicy, extras?.dataRoot);
+      return executeReadFile(store, execution, effectiveReadGrants, input, runPolicy, extras?.dataRoot, {
+        approveRead: approveExternalGroupRead,
+        onIntent: intent,
+      });
     }
     if (name === READ_IMAGE_SPEC.name) {
-      intent();
       const allowBrowser = !nonOwnerRun || runPolicy?.capabilities.allowHostMcpAndCua === true;
       const runHasBrowserAccess =
         allowBrowser && Boolean(browser?.isEnabled() && resolveRunBrowserProfile(store, execution.run, nonOwnerRun));
@@ -474,15 +485,23 @@ export function createTools(
         runPolicy,
         extras?.dataRoot,
         allowedScreenshotPaths,
+        {
+          approveRead: approveExternalGroupRead,
+          onIntent: intent,
+        },
       );
     }
     if (name === LIST_FILES_SPEC.name) {
-      intent();
-      return executeListFiles(store, execution, effectiveReadGrants, input, runPolicy, extras?.dataRoot);
+      return executeListFiles(store, execution, effectiveReadGrants, input, runPolicy, extras?.dataRoot, {
+        approveRead: approveExternalGroupRead,
+        onIntent: intent,
+      });
     }
     if (name === SEARCH_FILES_SPEC.name) {
-      intent();
-      return executeSearchFiles(store, execution, effectiveReadGrants, input, extras?.dataRoot, runPolicy);
+      return executeSearchFiles(store, execution, effectiveReadGrants, input, extras?.dataRoot, runPolicy, {
+        approveRead: approveExternalGroupRead,
+        onIntent: intent,
+      });
     }
 
     // Controlled workspace shell execution

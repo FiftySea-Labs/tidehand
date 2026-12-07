@@ -1778,3 +1778,74 @@ test('invoke_flow_tool unlocks deterministic remote MCP validation errors and di
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('domains.validatePrepared aborts mid-run when a scheduled Flow is paused while manual runs continue', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tidehand-flow-pause-midrun-'));
+  const dataDir = join(root, 'data');
+  mkdirSync(dataDir, { recursive: true });
+  const store = openWorkspace(dataDir);
+  const runtime = createRuntime(store);
+  const domains = createDomains(store, runtime.runs, undefined, undefined, dataDir);
+
+  try {
+    const flow = domains.handlers['flows.save']!({
+      definition: {
+        name: 'Scheduled Monitor',
+        goal: 'Check status',
+        steps: [{ id: 's1', kind: 'instruction', instruction: 'Run check', required: true }],
+        output: 'Report',
+      },
+    }) as { id: string; version: number };
+
+    // 1. Scheduled Flow run (`trigger: 'schedule'`, without `origin.kind === 'schedule'`).
+    const schedRun = runtime.runs.start({
+      requestId: 'req-sched-midrun-pause',
+      trigger: 'schedule',
+      executor: { kind: 'flow', id: flow.id },
+      target: { flowId: flow.id },
+      input: {},
+      origin: { scheduleId: 'sched-1' },
+    });
+    const schedPrepared = await domains.prepare(schedRun);
+    const activeSchedRun: Run = { ...schedRun, status: 'running', startedAt: Date.now() };
+
+    // Before pausing, validatePrepared succeeds mid-run.
+    domains.validatePrepared(activeSchedRun, schedPrepared);
+
+    // Pause the Flow mid-run -> validatePrepared MUST throw FLOW_PAUSED.
+    domains.handlers['flows.setPaused']!({ flowId: flow.id, paused: true });
+    assert.throws(
+      () => domains.validatePrepared(activeSchedRun, schedPrepared),
+      (err: unknown) => err instanceof HostError && err.code === 'FLOW_PAUSED',
+    );
+
+    // 2. Manual Flow run (`trigger: 'flow_manual'`) is NOT aborted when paused.
+    const manualRun = runtime.runs.start({
+      requestId: 'req-manual-paused-ok',
+      trigger: 'flow_manual',
+      executor: { kind: 'flow', id: flow.id },
+      target: { flowId: flow.id },
+      input: {},
+    });
+    const manualPrepared = await domains.prepare(manualRun);
+    const activeManualRun: Run = { ...manualRun, status: 'running', startedAt: Date.now() };
+    domains.validatePrepared(activeManualRun, manualPrepared);
+
+    // 3. Flow run with `origin.kind === 'schedule'` skips cleanly during prepare when paused.
+    const originSchedRun = runtime.runs.start({
+      requestId: 'req-origin-sched-paused',
+      trigger: 'flow_manual',
+      executor: { kind: 'flow', id: flow.id },
+      target: { flowId: flow.id },
+      input: {},
+      origin: { kind: 'schedule', scheduleId: 'sched-2' },
+    });
+    const skippedPrepared = await domains.prepare(originSchedRun);
+    assert.deepEqual((skippedPrepared.metadata?.preRunSkip as Data | undefined)?.mode, 'paused');
+  } finally {
+    await domains.close?.();
+    await runtime.shutdown();
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

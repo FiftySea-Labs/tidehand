@@ -516,6 +516,7 @@ export async function dispatchDomainBuiltinTool(deps: DomainToolDispatchDeps): P
   }
 
   if (OFFICE_DOCS_TOOL_NAMES.has(name)) {
+    if (ctx.isGroupChannel) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
     const result = await executeOfficeDocsTool({
       store,
       execution,

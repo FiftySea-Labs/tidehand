@@ -136,6 +136,70 @@ test('B-46: portability.importEntity downgrades high-privilege BOT and Flow pack
     assert.equal(importedFlow.entity.inputPresets?.[0]?.values.dir, undefined);
     assert.equal(importedFlow.entity.inputPresets?.[0]?.values.topic, 'weekly');
     assert.ok(importedFlow.warnings && importedFlow.warnings.length >= 4);
+
+    // 3. portability.exportEntity strips machine-local directory field defaults and presets consistently with flows.exportFile.
+    const safeProjectDir = join(root, 'safe-project');
+    mkdirSync(safeProjectDir, { recursive: true });
+    const flowWithDir = domains.handlers['flows.save']!({
+      definition: {
+        name: 'Directory Bound Flow',
+        goal: 'Inspect local folder',
+        steps: [{ id: '1', instruction: 'Summarize' }],
+        output: 'Summary',
+        inputFields: [
+          { name: 'repoDir', type: 'directory', required: false, defaultValue: safeProjectDir },
+          { name: 'label', type: 'text', required: false, defaultValue: 'daily' },
+        ],
+        inputPresets: [{ id: 'p1', name: 'Local Preset', values: { repoDir: safeProjectDir, label: 'weekly' } }],
+      },
+    }) as Item & { id: string };
+    const exportedPkg = domains.handlers['portability.exportEntity']!({
+      kind: 'flow',
+      id: flowWithDir.id,
+    }) as { zipBase64: string };
+    const { unzipSync, strFromU8 } = await import('fflate');
+    const rawZip = Buffer.from(exportedPkg.zipBase64, 'base64');
+    const unpacked = unzipSync(new Uint8Array(rawZip.buffer, rawZip.byteOffset, rawZip.byteLength));
+    const exportedEntity = JSON.parse(strFromU8(unpacked['entity.json']!)) as {
+      inputFields: Array<{ name: string; defaultValue?: unknown }>;
+      inputPresets?: Array<{ values: Data }>;
+    };
+    const exportedManifest = JSON.parse(strFromU8(unpacked['manifest.json']!)) as { strippedFields: string[] };
+    assert.equal(exportedEntity.inputFields.find((f) => f.name === 'repoDir')?.defaultValue, undefined);
+    assert.equal(exportedEntity.inputFields.find((f) => f.name === 'label')?.defaultValue, 'daily');
+    assert.equal(exportedEntity.inputPresets?.[0]?.values.repoDir, undefined);
+    assert.equal(exportedEntity.inputPresets?.[0]?.values.label, 'weekly');
+    assert.ok(exportedManifest.strippedFields.includes('inputFields.directory.defaultValue'));
+    assert.ok(exportedManifest.strippedFields.includes('inputPresets.directory'));
+
+    // 4. flows.importFile strips host-bound directory defaults, presets, and unsafe preRunGuard paths.
+    const importedViaFlowJson = domains.handlers['flows.importFile']!({
+      formatVersion: 1,
+      flow: {
+        name: 'Imported JSON Flow',
+        goal: 'Check files',
+        steps: [{ id: '1', kind: 'instruction', instruction: 'Inspect', required: true }],
+        output: 'Report',
+        inputFields: [
+          { name: 'dir', type: 'directory', required: false, defaultValue: '/etc' },
+          { name: 'topic', type: 'text', required: false, defaultValue: 'daily' },
+        ],
+        inputPresets: [{ id: 'p1', name: 'P1', values: { dir: '/Users/someone/.ssh', topic: 'weekly' } }],
+        preRunGuard: { mode: 'file_exists', path: '../secrets/.env' },
+      },
+    }) as {
+      flow: Item & {
+        inputFields: Array<{ name: string; defaultValue?: unknown }>;
+        inputPresets?: Array<{ values: Data }>;
+        preRunGuard?: Data;
+      };
+      warnings?: string[];
+    };
+    assert.equal(importedViaFlowJson.flow.inputFields.find((f) => f.name === 'dir')?.defaultValue, undefined);
+    assert.equal(importedViaFlowJson.flow.inputPresets?.[0]?.values.dir, undefined);
+    assert.equal(importedViaFlowJson.flow.inputPresets?.[0]?.values.topic, 'weekly');
+    assert.equal(importedViaFlowJson.flow.preRunGuard, undefined);
+    assert.ok(importedViaFlowJson.warnings && importedViaFlowJson.warnings.length >= 3);
   } finally {
     await domains.close?.();
     await runtime.shutdown();

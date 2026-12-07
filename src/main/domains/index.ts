@@ -26,7 +26,7 @@ import { createBots, type Bots } from './bots';
 import { createBotTasksDomain } from './bot-collab-tools';
 import { createGroupChats } from './group-chats';
 import { createLibrary, type LibraryArtifactReader } from './library';
-import { createFlows, type Flows } from './flows';
+import { createFlows, isScheduledOrWebhookFlowRun, type Flows } from './flows';
 import { createFlowRetrospective, type FlowRetrospective } from './flow-retrospective';
 import { executeDagFlow } from './flow-dag-runner';
 import { createMemory } from './memory';
@@ -748,10 +748,7 @@ export function createDomains(
         else if (run.request.executor.kind === 'bot') bots.validateActiveSecurity(run);
         else {
           const flow = flows.active(run.request.executor.id);
-          if (
-            flow.paused === true &&
-            (run.request.origin?.kind === 'schedule' || run.request.origin?.kind === 'webhook')
-          ) {
+          if (flow.paused === true && isScheduledOrWebhookFlowRun(run)) {
             throw new HostError('FLOW_PAUSED', { flowId: flow.id });
           }
         }

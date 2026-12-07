@@ -21,6 +21,9 @@ export interface OwnerToolModuleEnableContext {
 }
 
 async function runEngineeringModule(name: string, deps: DomainToolDispatchDeps): Promise<unknown> {
+  if (deps.ctx.isGroupChannel) {
+    throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
+  }
   const vault = deps.extras?.vault;
   return executeEngineeringTool({
     store: deps.store,

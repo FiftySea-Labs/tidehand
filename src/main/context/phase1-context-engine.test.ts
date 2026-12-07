@@ -14,13 +14,15 @@ import { prependTurnContext, renderTurnContextBlock } from './turn-context';
 
 function setupPhase1Harness() {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-phase1-ctx-'));
-  const store = openWorkspace(dir);
+  const dataDir = join(dir, 'data');
+  mkdirSync(dataDir, { recursive: true });
+  const store = openWorkspace(dataDir);
   const runtime = createRuntime(store);
   const captured: PreparedRun[] = [];
 
   const domains = createDomains(store, runtime.runs, undefined, undefined, {
-    root: dir,
-    browserProfileRoot: dir,
+    root: dataDir,
+    browserProfileRoot: dataDir,
   });
 
   const models: Models = {
