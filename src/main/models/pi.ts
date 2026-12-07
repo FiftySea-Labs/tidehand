@@ -280,6 +280,7 @@ export function createPi(
             input.onSteerReady?.(async (steered) => {
               if (input.signal.aborted) return false;
               const revokeSteer = proxy.authorizeSteer(steered.content);
+              if (!revokeSteer) return false;
               try {
                 await client.call('steer', { message: steered.content });
                 return true;

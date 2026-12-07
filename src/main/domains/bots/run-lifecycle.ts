@@ -161,6 +161,43 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     const remembered = memory(bot.id);
     const messages = sessionMessages(bot.id, session.id);
     const ownMessage = messages.find((message) => message.id === input.messageId);
+    const sameRunPriorUsers = ownMessage
+      ? messages.filter(
+          (message) =>
+            message.role === 'user' &&
+            message.runId === run.id &&
+            message.id !== ownMessage.id &&
+            message.seq < ownMessage.seq,
+        )
+      : [];
+    const sameRunTrailingSteers = ownMessage
+      ? messages.filter(
+          (message) =>
+            message.role === 'user' &&
+            message.steered === true &&
+            message.runId === run.id &&
+            message.id !== ownMessage.id &&
+            message.seq > ownMessage.seq,
+        )
+      : [];
+    if (sameRunPriorUsers.length > 0) {
+      const priorText = sameRunPriorUsers
+        .map((message) => renderMentionDisplayText(message.text))
+        .filter(Boolean)
+        .join('\n\n');
+      if (priorText) current = `${priorText}\n\n${current}`;
+    }
+    if (sameRunTrailingSteers.length > 0) {
+      const steerText = sameRunTrailingSteers
+        .map((message) => renderMentionDisplayText(message.text))
+        .filter(Boolean)
+        .join('\n\n');
+      if (steerText) current = `${current}\n\n${steerText}`;
+    }
+    const sameRunCompanionIds = new Set([
+      ...sameRunPriorUsers.map((m) => m.id),
+      ...sameRunTrailingSteers.map((m) => m.id),
+    ]);
     const attemptTime = run.createdAt;
     const maxMessages =
       historyScope === 'none'
@@ -181,19 +218,18 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     }
     const prior = messages.filter((message) => {
       if (message.role === 'system') return false;
-      const isAnsweredSteer =
-        message.role === 'user' &&
-        message.steered === true &&
-        Boolean(message.runId && answeredRunAnchor.has(message.runId));
+      if (sameRunCompanionIds.has(message.id)) return false;
+      const isAnsweredRunUser =
+        message.role === 'user' && Boolean(message.runId && answeredRunAnchor.has(message.runId));
       const authorMessage = message.userMessageId
         ? byId.get(message.userMessageId)
-        : isAnsweredSteer && message.runId
+        : isAnsweredRunUser && message.runId
           ? answeredRunAnchor.get(message.runId)
           : undefined;
       const position = authorMessage ?? message;
       if (ownMessage && position.seq >= ownMessage.seq) return false;
       if (!ownMessage && position.createdAt > attemptTime) return false;
-      return message.role === 'assistant' || answered.has(message.id) || isAnsweredSteer;
+      return message.role === 'assistant' || answered.has(message.id) || isAnsweredRunUser;
     });
 
     const openItem =
@@ -639,7 +675,10 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         sessionId: session.id,
         handoffSystem,
         userMessageId: ownMessage?.id,
-        ...(ownMessage ? { userMessageSeq: ownMessage.seq } : {}),
+        ...(ownMessage ? { userMessageSeq: Math.max(ownMessage.seq, ...sameRunTrailingSteers.map((m) => m.seq)) } : {}),
+        ...(sameRunTrailingSteers.length > 0
+          ? { includedSteerMessageIds: sameRunTrailingSteers.map((m) => m.id) }
+          : {}),
         historyIds: coalescedHistoryIdGroups.map((group) => group[group.length - 1]!),
         historyIdGroups: coalescedHistoryIdGroups,
         historyMaxSeqs: coalescedHistoryMaxSeqs,
@@ -819,6 +858,8 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
             | {
                 connectionId?: string;
                 modelId?: string;
+                routeId?: string;
+                routeVersion?: number;
                 promptCacheKey?: string;
                 systemSegments?: SystemSegments;
                 tools?: ToolDefinition[];
@@ -842,6 +883,21 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
               : undefined;
             const userMessageSeq =
               typeof prepared?.metadata?.userMessageSeq === 'number' ? prepared.metadata.userMessageSeq : undefined;
+            const includedSteerIds = new Set(
+              Array.isArray(prepared?.metadata?.includedSteerMessageIds)
+                ? (prepared.metadata.includedSteerMessageIds as unknown[]).filter(
+                    (v): v is string => typeof v === 'string',
+                  )
+                : [],
+            );
+            const midRunSteered = sessionMessages(freshSession.botId, freshSession.id).filter(
+              (msg) =>
+                msg.role === 'user' &&
+                msg.steered === true &&
+                msg.runId === run.id &&
+                msg.seq < writtenAssistant.seq &&
+                !includedSteerIds.has(msg.id),
+            );
             let wireMessages:
               | Array<{ role: 'user' | 'assistant'; content: string; parts?: PromptPart[]; maxSeq?: number }>
               | undefined;
@@ -857,6 +913,16 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
                 ...(msg.parts?.length ? { parts: msg.parts } : {}),
                 maxSeq: idx < historyMaxSeqs.length ? historyMaxSeqs[idx]! : userMessageSeq,
               }));
+              for (const steeredMsg of midRunSteered) {
+                const steeredText = renderMentionDisplayText(steeredMsg.text);
+                if (steeredText) {
+                  wireMessages.push({
+                    role: 'user',
+                    content: steeredText,
+                    maxSeq: steeredMsg.seq,
+                  });
+                }
+              }
               if (run.text) {
                 wireMessages.push({
                   role: 'assistant',
@@ -866,10 +932,14 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
               }
             }
             autoCompactor.recordWarmPrefixSnapshot(freshSession.id, {
+              botId: bot.id,
               compactionId,
               ...(dispatchedWarm.connectionId ? { connectionId: dispatchedWarm.connectionId } : {}),
               ...(dispatchedWarm.modelId ? { modelId: dispatchedWarm.modelId } : {}),
+              ...(dispatchedWarm.routeId ? { routeId: dispatchedWarm.routeId } : {}),
+              ...(dispatchedWarm.routeVersion !== undefined ? { routeVersion: dispatchedWarm.routeVersion } : {}),
               ...(dispatchedWarm.promptCacheKey ? { promptCacheKey: dispatchedWarm.promptCacheKey } : {}),
+              ...(midRunSteered.length > 0 ? { steerMutatedPrefix: true } : {}),
               systemSegments: dispatchedWarm.systemSegments,
               ...(dispatchedWarm.tools ? { tools: dispatchedWarm.tools } : {}),
               ...(wireMessages ? { messages: wireMessages } : {}),

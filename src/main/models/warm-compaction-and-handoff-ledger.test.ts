@@ -159,16 +159,17 @@ test('S2.4b: pre-expiry compaction reuses warm SystemSegments + promptCacheKeyOv
     effort: 'high',
   });
 
-  // 3b. When pinned connection is unavailable, summarizer retries warm compaction with original route selection.
-  const fallbackSelections: unknown[] = [];
+  // 3b. When pinned connection fails, summarizer drops straight to 48KB bounded cold summary
+  //     instead of resending the full warm prefix to a cold candidate.
+  const fallbackPrepared: PreparedRun[] = [];
   const fallbackModels: Models = {
     ...fakeModels,
     async execute(execution) {
-      fallbackSelections.push(execution.prepared.selection);
+      fallbackPrepared.push(execution.prepared);
       if (execution.prepared.selection?.kind === 'direct') {
         throw new Error('CONNECTION_NOT_FOUND');
       }
-      return { text: 'Recovered warm compaction summary via original route selection.' };
+      return { text: 'Recovered cold bounded compaction summary via original route selection.' };
     },
   };
   const fallbackSummarizer = createHostCompactionSummarizer(fallbackModels);
@@ -184,15 +185,21 @@ test('S2.4b: pre-expiry compaction reuses warm SystemSegments + promptCacheKeyOv
     preExpiry: true,
     warmPrefix: pinnedWarmPrefix,
   });
-  assert.match(recovered ?? '', /Recovered warm compaction summary/);
-  assert.equal(fallbackSelections.length, 2);
-  assert.deepEqual(fallbackSelections[0], {
+  assert.match(recovered ?? '', /Recovered cold bounded compaction summary/);
+  assert.equal(fallbackPrepared.length, 2);
+  assert.deepEqual(fallbackPrepared[0]!.selection, {
     kind: 'direct',
     connectionId: 'conn-candidate-2',
     modelId: 'claude-sonnet-4-5',
     effort: 'high',
   });
-  assert.deepEqual(fallbackSelections[1], routeSelection);
+  assert.equal(fallbackPrepared[0]!.metadata?.warmCacheReuse, true);
+  assert.deepEqual(fallbackPrepared[1]!.selection, routeSelection);
+  assert.equal(
+    fallbackPrepared[1]!.metadata?.warmCacheReuse,
+    undefined,
+    'fallback after pinned failure must use bounded cold summary, never resend full warm prefix',
+  );
 });
 
 test('S2.4c: buildHandoffWorkingStateLedger queries turn_change_sets via indexed helpers, redacts secrets, and keeps closing tag under tight maxChars', () => {
@@ -545,6 +552,230 @@ test('T4-CACHE-01: 80% regular auto-compaction without preExpiry reuses byte-ide
     assert.equal(nonSystem[3]!.content, wireMessages[3]!.content);
     assert.match(nonSystem[4]!.content, /System Compaction Request/u);
     compactor.dispose();
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Warm compaction enforces route affinity, 200K soft cap for 1M windows, <6 message compaction, and bot invalidation', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'th-warm-route-200k-'));
+  const store = openWorkspace(join(dir, 'state.sqlite'));
+  try {
+    store.put('model_connections', { id: 'conn-a', kind: 'pi', name: 'Conn A', enabled: true, version: 1 });
+    store.put('models', {
+      id: 'model-1m',
+      connectionId: 'conn-a',
+      modelId: 'claude-sonnet-5',
+      modelKey: 'claude-sonnet-5',
+      contextWindow: 1_000_000,
+    });
+    store.put('model_routes', {
+      id: 'route-main',
+      version: 1,
+      name: 'Main Route',
+      kind: 'modelRoute',
+      enabled: true,
+      candidates: [{ connectionId: 'conn-a', modelId: 'claude-sonnet-5', enabled: true }],
+    });
+
+    const bot: Bot = {
+      id: 'bot-1m',
+      name: 'Long Window Bot',
+      role: 'Engineer',
+      version: 1,
+      historyEpoch: 1,
+      selection: { kind: 'modelRoute', routeId: 'route-main' },
+      archived: false,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    const session: Session = {
+      id: 'sess-1m',
+      version: 1,
+      botId: bot.id,
+      title: '1M Soft Cap',
+      visibility: 'private',
+      purpose: 'chat',
+      nextSeq: 5,
+      completedSeq: 4,
+      archived: false,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    store.put('bots', bot);
+    store.put('bot_sessions', session);
+    store.put('harness_sessions', {
+      id: `bot:${bot.id}:${session.id}`,
+      connectionId: 'conn-a',
+      modelId: 'claude-sonnet-5',
+      handle: 'h-1m',
+    });
+
+    // Only 4 messages (< 6!), yet 170K tokens exceeds 80% of the 200K soft cap (160K).
+    const shortHeavyMessages: Message[] = [
+      {
+        id: 'm1',
+        botId: bot.id,
+        sessionId: session.id,
+        seq: 1,
+        role: 'user',
+        text: 'Large file paste 1',
+        createdAt: 1,
+      },
+      {
+        id: 'm2',
+        botId: bot.id,
+        sessionId: session.id,
+        seq: 2,
+        role: 'assistant',
+        text: 'Detailed analysis 1',
+        createdAt: 2,
+      },
+      {
+        id: 'm3',
+        botId: bot.id,
+        sessionId: session.id,
+        seq: 3,
+        role: 'user',
+        text: 'Large file paste 2',
+        createdAt: 3,
+      },
+      {
+        id: 'm4',
+        botId: bot.id,
+        sessionId: session.id,
+        seq: 4,
+        role: 'assistant',
+        text: 'Detailed analysis 2',
+        createdAt: 4,
+      },
+    ];
+    const wireSystem = createSystemSegments({
+      stable: [promptBlock('bot:id', 'identity', 'You are Long Window Bot.')],
+      context: [],
+      volatile: [],
+    });
+
+    const captured: Array<Parameters<CompactionSummarizer>[0]> = [];
+    const compactor = createBotAutoCompactor({
+      store,
+      memory: () => ({ items: [], essentialItems: [], epoch: 1, searchableCount: 0 }),
+      sessionMessages: () => shortHeavyMessages,
+      latestSessionReportedTokens: () => 170_000,
+      writeMessage: (sess, role, body) => ({
+        id: `sys-${sess.id}-${captured.length}`,
+        botId: bot.id,
+        sessionId: sess.id,
+        seq: 99,
+        role,
+        text: body,
+        createdAt: 99,
+      }),
+      getCompactionSummarizer: () => async (params) => {
+        captured.push(params);
+        return 'Compacted summary preserving all large file insights cleanly.';
+      },
+    });
+
+    // 1. Route version mismatch invalidates warm prefix affinity (must NOT pin stale connectionId).
+    compactor.recordWarmPrefixSnapshot(session.id, {
+      botId: bot.id,
+      compactionId: 'root',
+      connectionId: 'conn-a',
+      modelId: 'claude-sonnet-5',
+      routeId: 'route-main',
+      routeVersion: 1,
+      promptCacheKey: 'th_route_key',
+      systemSegments: wireSystem,
+      messages: [
+        { role: 'user', content: 'Large file paste 1', maxSeq: 1 },
+        { role: 'assistant', content: 'Detailed analysis 1', maxSeq: 2 },
+        { role: 'user', content: 'Large file paste 2', maxSeq: 3 },
+        { role: 'assistant', content: 'Detailed analysis 2', maxSeq: 4 },
+      ],
+    });
+    // Bump route version to 2 -> captured warm prefix must be ignored!
+    store.put('model_routes', {
+      id: 'route-main',
+      version: 2,
+      name: 'Main Route',
+      kind: 'modelRoute',
+      enabled: true,
+      candidates: [{ connectionId: 'conn-a', modelId: 'claude-sonnet-5', enabled: true }],
+    });
+
+    await compactor.runAutoCompactAsync(bot.id, session.id);
+    assert.equal(captured.length, 1, '4-message 170K turn on 1M window must auto-compact under 200K soft cap');
+    assert.equal(
+      captured[0]!.warmPrefix?.connectionId,
+      undefined,
+      'stale routeVersion warm snapshot must not be pinned',
+    );
+
+    // 2. Opting in with `allowExtendedContextWindow: true` skips compaction at 170K on 1M window.
+    store.put('bots', { ...bot, allowExtendedContextWindow: true });
+    const session2: Session = { ...session, id: 'sess-1m-optin' };
+    store.put('bot_sessions', session2);
+    const shortHeavy2 = shortHeavyMessages.map((m) => ({ ...m, id: `${m.id}-2`, sessionId: session2.id }));
+    const capturedOptIn: Array<Parameters<CompactionSummarizer>[0]> = [];
+    const compactorOptIn = createBotAutoCompactor({
+      store,
+      memory: () => ({ items: [], essentialItems: [], epoch: 1, searchableCount: 0 }),
+      sessionMessages: () => shortHeavy2,
+      latestSessionReportedTokens: () => 170_000,
+      writeMessage: (sess, role, body) => ({
+        id: `sys-${sess.id}`,
+        botId: bot.id,
+        sessionId: sess.id,
+        seq: 99,
+        role,
+        text: body,
+        createdAt: 99,
+      }),
+      getCompactionSummarizer: () => async (params) => {
+        capturedOptIn.push(params);
+        return 'Should not run.';
+      },
+    });
+    await compactorOptIn.runAutoCompactAsync(bot.id, session2.id);
+    assert.equal(capturedOptIn.length, 0, 'allowExtendedContextWindow: true should defer compaction past 170K');
+
+    // 3. invalidateBotWarmPrefixes clears cached warm snapshots and armed timers for that BOT.
+    compactor.recordWarmPrefixSnapshot(session.id, {
+      botId: bot.id,
+      compactionId: 'root',
+      connectionId: 'conn-a',
+      modelId: 'claude-sonnet-5',
+      routeId: 'route-main',
+      routeVersion: 2,
+      promptCacheKey: 'th_route_key_v2',
+      systemSegments: wireSystem,
+    });
+    compactor.invalidateBotWarmPrefixes(bot.id);
+    // Run manual compact on a fresh session after invalidation to verify warm cache was cleared cleanly.
+    const session3: Session = { ...session, id: 'sess-1m-inv' };
+    store.put('bot_sessions', session3);
+    compactor.recordWarmPrefixSnapshot(session3.id, {
+      botId: bot.id,
+      compactionId: 'root',
+      connectionId: 'conn-a',
+      modelId: 'claude-sonnet-5',
+      routeId: 'route-main',
+      routeVersion: 2,
+      promptCacheKey: 'th_route_key_v3',
+      systemSegments: wireSystem,
+    });
+    compactor.invalidateBotWarmPrefixes(bot.id);
+    await compactor.runAutoCompactAsync(bot.id, session3.id, { preExpiry: true });
+    assert.equal(
+      captured.at(-1)!.warmPrefix?.connectionId,
+      undefined,
+      'invalidateBotWarmPrefixes must clear warm snapshots for all sessions of the BOT',
+    );
+
+    compactor.dispose();
+    compactorOptIn.dispose();
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });

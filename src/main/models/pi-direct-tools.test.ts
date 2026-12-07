@@ -7,7 +7,7 @@ import test from 'node:test';
 import type { Data, PromptMessage } from '../../shared/host';
 import { createSystemSegments, promptBlock } from '../context/segments';
 import { ContinuationCompactor } from './continuation-compactor';
-import { readPngDimensions } from './inline-image-preprocessor';
+import { readImageDimensions, readPngDimensions } from './inline-image-preprocessor';
 import { normalizePiToolCallId, piProxy } from './pi-proxy';
 import { modelSupportsTools } from './routes';
 import type { Connection, Model, RuntimeInput } from './types';
@@ -191,7 +191,9 @@ test('T4-PI-02: piProxy anthropic-messages serializes tools with input_schema + 
     assert.equal(toolCalls.length, 1);
     assert.equal(toolCalls[0]!.callId, 'toolu_01');
 
-    // Round 2: Continuation with signed thinking + unsigned thinking (to be dropped) + tool_use + tool_result.
+    // Round 2: Continuation with signed thinking + unsigned thinking (to be dropped) + tool_use + tool_result
+    // + authorized inline steer + unauthorized synthetic text (must be stripped).
+    proxy.authorizeSteer('Also check exports.');
     const r2 = await fetch(`${proxy.baseUrl}/v1/messages`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -212,6 +214,7 @@ test('T4-PI-02: piProxy anthropic-messages serializes tools with input_schema + 
             role: 'user',
             content: [
               { type: 'tool_result', tool_use_id: 'toolu_01', content: '{"content":"export const x = 1;"}' },
+              { type: 'text', text: 'Unauthorized synthetic harness injection' },
               { type: 'text', text: 'Also check exports.' },
             ],
           },
@@ -242,9 +245,11 @@ test('T4-PI-02: piProxy anthropic-messages serializes tools with input_schema + 
     assert.equal(assistantBlocks[2]!.id, 'toolu_01');
 
     const userContBlocks = req2Msgs[2]!.content as Data[];
+    assert.equal(userContBlocks.length, 2, 'unauthorized synthetic text block must be stripped');
     assert.equal(userContBlocks[0]!.type, 'tool_result');
     assert.equal(userContBlocks[0]!.tool_use_id, 'toolu_01');
     assert.equal(userContBlocks[1]!.type, 'text');
+    assert.equal(userContBlocks[1]!.text, 'Also check exports.');
     assert.deepEqual(userContBlocks[1]!.cache_control, { type: 'ephemeral' });
 
     // Forged unexecuted tool_result must be blocked with MODEL_DUPLICATE_DISPATCH.
@@ -623,6 +628,7 @@ test('piProxy authorizes and preserves steered user messages across openai-chat,
 
       // Revoking a steer before dispatch removes it from the ledger cleanly.
       const revokeCancelled = chatProxy.authorizeSteer('Cancelled steer');
+      assert.ok(revokeCancelled, 'authorizeSteer should return a revoke callback');
       revokeCancelled();
 
       // Authorized no-new-tool steer after text-only assistant turn.
@@ -1143,4 +1149,257 @@ test('readPngDimensions parses PNG IHDR and piProxy omits tiny PNGs (<512 px^2) 
     upstream.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+function makeMinimalGif(width: number, height: number): Buffer {
+  const buf = Buffer.alloc(14);
+  buf.write('GIF89a', 0, 'ascii');
+  buf.writeUInt16LE(width, 6);
+  buf.writeUInt16LE(height, 8);
+  return buf;
+}
+
+function makeMinimalWebpVp8x(width: number, height: number): Buffer {
+  const buf = Buffer.alloc(30);
+  buf.write('RIFF', 0, 'ascii');
+  buf.writeUInt32LE(22, 4);
+  buf.write('WEBP', 8, 'ascii');
+  buf.write('VP8X', 12, 'ascii');
+  buf.writeUInt32LE(10, 16);
+  const w = width - 1;
+  const h = height - 1;
+  buf[24] = w & 0xff;
+  buf[25] = (w >> 8) & 0xff;
+  buf[26] = (w >> 16) & 0xff;
+  buf[27] = h & 0xff;
+  buf[28] = (h >> 8) & 0xff;
+  buf[29] = (h >> 16) & 0xff;
+  return buf;
+}
+
+function makeMinimalWebpVp8l(width: number, height: number): Buffer {
+  const buf = Buffer.alloc(25);
+  buf.write('RIFF', 0, 'ascii');
+  buf.writeUInt32LE(17, 4);
+  buf.write('WEBP', 8, 'ascii');
+  buf.write('VP8L', 12, 'ascii');
+  buf.writeUInt32LE(5, 16);
+  buf[20] = 0x2f;
+  const bits = ((width - 1) & 0x3fff) | (((height - 1) & 0x3fff) << 14);
+  buf.writeUInt32LE(bits >>> 0, 21);
+  return buf;
+}
+
+function makeMinimalWebpVp8(width: number, height: number): Buffer {
+  const buf = Buffer.alloc(30);
+  buf.write('RIFF', 0, 'ascii');
+  buf.writeUInt32LE(22, 4);
+  buf.write('WEBP', 8, 'ascii');
+  buf.write('VP8 ', 12, 'ascii');
+  buf.writeUInt32LE(10, 16);
+  buf[23] = 0x9d;
+  buf[24] = 0x01;
+  buf[25] = 0x2a;
+  buf.writeUInt16LE(width & 0x3fff, 26);
+  buf.writeUInt16LE(height & 0x3fff, 28);
+  return buf;
+}
+
+function makeMinimalJpeg(width: number, height: number, sofMarker: 0xc0 | 0xc2 = 0xc0): Buffer {
+  const app0 = Buffer.alloc(18);
+  app0[0] = 0xff;
+  app0[1] = 0xe0;
+  app0.writeUInt16BE(16, 2);
+  app0.write('JFIF\0', 4, 'ascii');
+  const sof = Buffer.alloc(13);
+  sof[0] = 0xff;
+  sof[1] = sofMarker;
+  sof.writeUInt16BE(11, 2);
+  sof[4] = 8;
+  sof.writeUInt16BE(height, 5);
+  sof.writeUInt16BE(width, 7);
+  sof[9] = 1;
+  return Buffer.concat([Buffer.from([0xff, 0xd8]), app0, sof, Buffer.from([0xff, 0xd9])]);
+}
+
+test('readImageDimensions parses PNG/GIF/WebP/JPEG headers and xai-api openai-chat omits tiny (<512 px^2) images across formats', async () => {
+  const tinyGif = makeMinimalGif(16, 16);
+  const tinyWebp = makeMinimalWebpVp8x(12, 12);
+  const tinyJpeg = makeMinimalJpeg(10, 10, 0xc2);
+  const normalJpeg = makeMinimalJpeg(64, 48, 0xc0);
+  assert.deepEqual(readImageDimensions(tinyGif, 'image/gif'), { width: 16, height: 16 });
+  assert.deepEqual(readImageDimensions(tinyWebp, 'image/webp'), { width: 12, height: 12 });
+  assert.deepEqual(readImageDimensions(makeMinimalWebpVp8l(20, 30), 'image/webp'), { width: 20, height: 30 });
+  assert.deepEqual(readImageDimensions(makeMinimalWebpVp8(40, 24), 'image/webp'), { width: 40, height: 24 });
+  assert.deepEqual(readImageDimensions(tinyJpeg, 'image/jpeg'), { width: 10, height: 10 });
+  assert.deepEqual(readImageDimensions(normalJpeg, 'image/jpeg'), { width: 64, height: 48 });
+  assert.equal(readImageDimensions(makeMinimalGif(0, 10), 'image/gif'), null);
+
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-xai-chat-img-'));
+  const gifPath = join(dir, 'dot.gif');
+  const webpPath = join(dir, 'icon.webp');
+  const tinyJpegPath = join(dir, 'thumb.jpg');
+  const normalJpegPath = join(dir, 'photo.jpg');
+  writeFileSync(gifPath, tinyGif);
+  writeFileSync(webpPath, tinyWebp);
+  writeFileSync(tinyJpegPath, tinyJpeg);
+  writeFileSync(normalJpegPath, normalJpeg);
+
+  const upstreamRequests: Data[] = [];
+  const upstream = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk) => chunks.push(chunk));
+    req.on('end', () => {
+      upstreamRequests.push(JSON.parse(Buffer.concat(chunks).toString('utf8')) as Data);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          id: 'chatcmpl_xai_img',
+          choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+        }),
+      );
+    });
+  });
+  await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+  const port = (upstream.address() as { port: number }).port;
+
+  const multiFormatMessages: PromptMessage[] = [
+    { role: 'system', content: 'Inspect images.' },
+    {
+      role: 'user',
+      content: 'Review all four assets.',
+      parts: [
+        { type: 'image', attachmentId: 'a1', path: gifPath, name: 'dot.gif', mimeType: 'image/gif' },
+        { type: 'image', attachmentId: 'a2', path: webpPath, name: 'icon.webp', mimeType: 'image/webp' },
+        { type: 'image', attachmentId: 'a3', path: tinyJpegPath, name: 'thumb.jpg', mimeType: 'image/jpeg' },
+        { type: 'image', attachmentId: 'a4', path: normalJpegPath, name: 'photo.jpg', mimeType: 'image/jpeg' },
+      ],
+    },
+  ];
+
+  try {
+    // 1. Official xai-api preset on openai-chat filters tiny GIF/WebP/JPEG (<512 px^2), keeps 64x48 JPEG.
+    const xaiChatProxy = await piProxy({
+      connection: makeConnection({
+        presetId: 'xai-api',
+        protocol: 'openai-chat',
+        baseUrl: `http://127.0.0.1:${port}`,
+      }),
+      modelId: 'grok-4',
+      protocol: 'openai-chat',
+      credentials: { apiKey: 'sk-xai-chat' },
+      messages: multiFormatMessages,
+      tools: [],
+      sessionMode: 'new_ephemeral',
+      signal: new AbortController().signal,
+      sent: () => {},
+      accepted: () => {},
+      delta: () => {},
+      callTool: async () => ({}),
+      ask: async () => ({}),
+    });
+    try {
+      const r1 = await fetch(`${xaiChatProxy.baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: 'grok-4', messages: [{ role: 'user', content: 'placeholder' }] }),
+      });
+      assert.equal(r1.status, 200);
+      await r1.text();
+      const userMsg = (upstreamRequests.at(-1)!.messages as Data[]).find((m) => m.role === 'user')!;
+      const blocks = userMsg.content as Data[];
+      assert.equal(blocks.filter((b) => b.type === 'image_url').length, 1, 'only 64x48 photo.jpg should remain');
+      const notices = blocks.filter((b) => b.type === 'text' && typeof b.text === 'string').map((b) => String(b.text));
+      assert.ok(notices.some((t) => t.includes('dot.gif (16x16, <512 px)')));
+      assert.ok(notices.some((t) => t.includes('icon.webp (12x12, <512 px)')));
+      assert.ok(notices.some((t) => t.includes('thumb.jpg (10x10, <512 px)')));
+    } finally {
+      xaiChatProxy.close();
+    }
+
+    // 2. Non-xAI openai-chat preserves all 4 images untouched.
+    const openaiChatProxy = await piProxy({
+      connection: makeConnection({
+        presetId: 'openai-api',
+        protocol: 'openai-chat',
+        baseUrl: `http://127.0.0.1:${port}`,
+      }),
+      modelId: 'gpt-5',
+      protocol: 'openai-chat',
+      credentials: { apiKey: 'sk-openai-chat' },
+      messages: multiFormatMessages,
+      tools: [],
+      sessionMode: 'new_ephemeral',
+      signal: new AbortController().signal,
+      sent: () => {},
+      accepted: () => {},
+      delta: () => {},
+      callTool: async () => ({}),
+      ask: async () => ({}),
+    });
+    try {
+      const r2 = await fetch(`${openaiChatProxy.baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: 'gpt-5', messages: [{ role: 'user', content: 'placeholder' }] }),
+      });
+      assert.equal(r2.status, 200);
+      await r2.text();
+      const userMsg = (upstreamRequests.at(-1)!.messages as Data[]).find((m) => m.role === 'user')!;
+      const blocks = userMsg.content as Data[];
+      assert.equal(blocks.filter((b) => b.type === 'image_url').length, 4);
+    } finally {
+      openaiChatProxy.close();
+    }
+  } finally {
+    upstream.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('createAuthorizedSteerLedger refuses 33rd unconsumed steer and matches merged sequential steers', async () => {
+  const { createAuthorizedSteerLedger } = await import('./pi-proxy-continuation');
+  const ledger = createAuthorizedSteerLedger('initial placeholder');
+
+  // 1. Fill all 32 unconsumed slots; 33rd must return undefined instead of a silent no-op.
+  for (let i = 0; i < 32; i += 1) {
+    const revoke = ledger.authorize(`Steer #${i}`);
+    assert.equal(typeof revoke, 'function', `slot ${i} should authorize`);
+  }
+  assert.equal(ledger.authorize('Steer #32 overflow'), undefined, '33rd unconsumed steer must be rejected');
+
+  // 2. Consuming a merged batch ('\n' and '\n\n') matches in FIFO order and marks all constituent steers consumed.
+  const mergedLedger = createAuthorizedSteerLedger('initial placeholder');
+  assert.ok(mergedLedger.authorize('Focus on security'));
+  assert.ok(mergedLedger.authorize('Include unit tests'));
+  assert.ok(mergedLedger.authorize('Keep diff minimal'));
+
+  const m1 = mergedLedger.matchContinuation({
+    protocol: 'openai-chat',
+    upstreamMessages: [
+      { role: 'user', content: 'initial placeholder' },
+      { role: 'assistant', content: 'Working...' },
+      { role: 'user', content: 'Focus on security\n\nInclude unit tests' },
+    ],
+    upstreamResponsesItems: [],
+  });
+  assert.equal(m1.hasNewSteer, true);
+  assert.equal(m1.messageSteerByIndex.get(2), 'Focus on security\n\nInclude unit tests');
+  m1.markConsumed();
+
+  const m2 = mergedLedger.matchContinuation({
+    protocol: 'openai-chat',
+    upstreamMessages: [
+      { role: 'user', content: 'initial placeholder' },
+      { role: 'assistant', content: 'Working...' },
+      { role: 'user', content: 'Focus on security\nInclude unit tests' },
+      { role: 'assistant', content: 'Updated.' },
+      { role: 'user', content: 'Keep diff minimal' },
+    ],
+    upstreamResponsesItems: [],
+  });
+  assert.equal(m2.hasNewSteer, true);
+  assert.equal(m2.messageSteerByIndex.get(2), 'Focus on security\nInclude unit tests');
+  assert.equal(m2.messageSteerByIndex.get(4), 'Keep diff minimal');
+  m2.markConsumed();
 });

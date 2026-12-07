@@ -1,5 +1,5 @@
 import { createRequire } from 'node:module';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { HostError, type Data, type NativeCompactionResult } from '../../shared/host';
 import { createLogger } from '../diagnostics/logger';
@@ -207,16 +207,8 @@ export function createClaude(processes: ChildProcesses, root?: string, localHome
           ...trustedSshAgentEnv(input.executionProfile),
         };
         if (subscription) {
-          const isGuestStrict =
-            input.executionProfile?.mode === 'host_controlled_strict' && input.executionProfile.nonOwner === true;
-          if (isGuestStrict) {
-            const guestConfigDir = join(dir, 'guest-claude-config');
-            await mkdir(guestConfigDir, { recursive: true, mode: 0o700 });
-            extraEnv = { ...extraEnv, CLAUDE_CONFIG_DIR: guestConfigDir };
-          } else {
-            const configDir = await profiles.prepare(input.connection);
-            extraEnv = { ...extraEnv, CLAUDE_CONFIG_DIR: configDir };
-          }
+          const configDir = await profiles.prepare(input.connection);
+          extraEnv = { ...extraEnv, CLAUDE_CONFIG_DIR: configDir };
         } else {
           extraEnv = { ...extraEnv, ANTHROPIC_API_KEY: input.credentials.apiKey };
         }
@@ -251,6 +243,8 @@ export function createClaude(processes: ChildProcesses, root?: string, localHome
             disallowedNativeTools: routingDecision.disallowedNativeTools,
             appliedRuleIds: routingDecision.appliedRuleIds,
           });
+          const isNonOwner = input.executionProfile?.nonOwner === true;
+          const persist = !isNonOwner && input.sessionMode !== 'new_ephemeral';
           await client.call('ready');
           let text = '';
           let handle: string | undefined;
@@ -378,7 +372,7 @@ export function createClaude(processes: ChildProcesses, root?: string, localHome
                 const usage = normalizeAnthropicUsage(event.usage, reportedCost);
                 complete.resolve({
                   text: text || str(event.text),
-                  handle: input.sessionMode === 'new_ephemeral' ? undefined : handle,
+                  handle: persist ? handle : undefined,
                   ...(usage ? { usage } : {}),
                   accountFingerprint: input.connection.accountFingerprint,
                 });
@@ -419,8 +413,8 @@ export function createClaude(processes: ChildProcesses, root?: string, localHome
             const allowedTools = bridge
               ? [...bridge.exposedNames].flatMap((name) => [name, encodeToolWireName(name, 'claude_mcp')])
               : [];
-            const persist = input.sessionMode !== 'new_ephemeral';
-            const resume = input.sessionMode === 'resume_owned' && input.handle ? input.handle : undefined;
+            const resume =
+              !isNonOwner && input.sessionMode === 'resume_owned' && input.handle ? input.handle : undefined;
             input.sent();
             input.onSteerReady?.(async (steered) => {
               if (input.signal.aborted || stopRequested) return false;
@@ -446,7 +440,10 @@ export function createClaude(processes: ChildProcesses, root?: string, localHome
                 ? nonSystemMessages
                 : input.messages;
             const nativeToolsEnabled = Boolean(
-              input.executionProfile?.allowNativeFileTools && input.executionProfile.workspacePath,
+              !isNonOwner &&
+                input.executionProfile?.mode !== 'host_controlled_strict' &&
+                input.executionProfile?.allowNativeFileTools &&
+                input.executionProfile.workspacePath,
             );
             const disallowedTools = nativeToolsEnabled
               ? Array.from(

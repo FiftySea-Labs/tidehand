@@ -127,11 +127,28 @@ export interface LiveWarmPrefixMessage {
   readonly maxSeq?: number;
 }
 
+export const EXTENDED_CONTEXT_SOFT_CAP = 200_000;
+
+/**
+ * Caps automatic compaction window calculation at 200K tokens for ultra-long-window models
+ * unless the BOT explicitly opts into extended context pricing via `allowExtendedContextWindow`.
+ */
+export function resolveEffectiveAutoCompactWindow(windowTokens: number, allowExtendedContextWindow?: boolean): number {
+  if (windowTokens > EXTENDED_CONTEXT_SOFT_CAP && allowExtendedContextWindow !== true) {
+    return EXTENDED_CONTEXT_SOFT_CAP;
+  }
+  return windowTokens;
+}
+
 export interface LiveWarmPrefixSnapshot {
+  readonly botId?: string;
   readonly compactionId: string;
   readonly connectionId?: string;
   readonly modelId?: string;
+  readonly routeId?: string;
+  readonly routeVersion?: number;
   readonly promptCacheKey?: string;
+  readonly steerMutatedPrefix?: boolean;
   readonly systemSegments: SystemSegments;
   readonly tools?: ToolDefinition[];
   /** Exact post-dispatch non-system messages sent to upstream (including <turn-context>, <referenced-context>, parts), plus the settled assistant turn. */
@@ -183,17 +200,55 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
       return undefined;
     }
     if (entry.compactionId !== compactionKey) return undefined;
-    if (entry.connectionId && selectionUsed?.kind === 'direct') {
+    if (selectionUsed?.kind === 'direct') {
+      if (entry.routeId !== undefined) return undefined;
       if (
-        entry.connectionId !== selectionUsed.connectionId ||
-        (entry.modelId && entry.modelId !== selectionUsed.modelId)
+        entry.connectionId &&
+        (entry.connectionId !== selectionUsed.connectionId ||
+          (entry.modelId && entry.modelId !== selectionUsed.modelId))
       ) {
         return undefined;
+      }
+    } else if (selectionUsed?.kind === 'modelRoute' || selectionUsed?.kind === 'providerRoute') {
+      if (entry.routeId !== selectionUsed.routeId) return undefined;
+      const route = deps.store.get<
+        Item & {
+          version?: number;
+          enabled?: boolean;
+          removed?: boolean;
+          candidates?: Array<{ connectionId?: string; modelId?: string; enabled?: boolean }>;
+        }
+      >(STORE_TABLES.model_routes, selectionUsed.routeId);
+      if (!route || route.removed || route.enabled === false) return undefined;
+      if (entry.routeVersion !== undefined && route.version !== entry.routeVersion) return undefined;
+      if (entry.connectionId) {
+        const enabledCandidates = (route.candidates ?? []).filter((c) => c.enabled !== false);
+        const matchesCandidate = enabledCandidates.some(
+          (c) =>
+            c.connectionId === entry.connectionId &&
+            (selectionUsed.kind !== 'modelRoute' || !c.modelId || !entry.modelId || c.modelId === entry.modelId),
+        );
+        if (!matchesCandidate) return undefined;
       }
     }
     liveWarmPrefixes.delete(sessionId);
     liveWarmPrefixes.set(sessionId, entry);
     return entry;
+  }
+
+  function invalidateBotWarmPrefixes(botId: string): void {
+    const botSessionIds = new Set(
+      deps.store
+        .list<Session>(STORE_TABLES.bot_sessions)
+        .filter((s) => s.botId === botId)
+        .map((s) => s.id),
+    );
+    for (const [sessionId, entry] of liveWarmPrefixes) {
+      if (entry.botId === botId || botSessionIds.has(sessionId)) {
+        liveWarmPrefixes.delete(sessionId);
+      }
+    }
+    cacheExpiryCompaction.forgetBot(botId);
   }
 
   const cacheExpiryCompaction = new CacheExpiryCompactionScheduler({
@@ -232,7 +287,10 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
         planMode: session.planMode === true,
         searchableMemoryCount: remembered.searchableCount ?? 0,
       });
-      return { usedTokens: breakdown.usedTokens, windowTokens: breakdown.windowTokens };
+      return {
+        usedTokens: breakdown.usedTokens,
+        windowTokens: resolveEffectiveAutoCompactWindow(breakdown.windowTokens, bot.allowExtendedContextWindow),
+      };
     },
     onCompact: (botId, sessionId) => {
       void runAutoCompactAsync(botId, sessionId, { preExpiry: true });
@@ -293,6 +351,8 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
     if (!nativeInPlace) {
       deps.onCompacted?.(session.id);
     }
+    cacheExpiryCompaction.cancel(session.id);
+    liveWarmPrefixes.delete(session.id);
     return compaction;
   }
 
@@ -587,18 +647,21 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
           searchableMemoryCount: remembered.searchableCount ?? 0,
         });
         const threshold = bot.autoCompactThreshold ?? 0.8;
-        lastBreakdown = { usedTokens: breakdown.usedTokens, windowTokens: breakdown.windowTokens };
-        lastThreshold = threshold;
         if (breakdown.windowTokens <= 0) return;
+        const effectiveWindow = resolveEffectiveAutoCompactWindow(
+          breakdown.windowTokens,
+          bot.allowExtendedContextWindow,
+        );
+        lastBreakdown = { usedTokens: breakdown.usedTokens, windowTokens: effectiveWindow };
+        lastThreshold = threshold;
         const projectedTokens = breakdown.usedTokens + Math.max(0, options?.incomingInputTokens ?? 0);
         const guardCheck = evaluateAutoCompactionGuard(deps.store, session.id, {
           usedTokens: projectedTokens,
-          windowTokens: breakdown.windowTokens,
+          windowTokens: effectiveWindow,
           threshold,
         });
-        if (!options?.preExpiry && projectedTokens / breakdown.windowTokens < threshold) return;
+        if (!options?.preExpiry && projectedTokens / effectiveWindow < threshold) return;
         if (!guardCheck.allowed) return;
-        if (breakdown.messageCount < 6) return;
 
         const latest = latestCompaction(deps.store, bot.id, session.id);
         const uncompacted = latest ? messages.filter((m) => m.seq > latest.coveredUntilSeq) : messages;
@@ -672,7 +735,7 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
             summaryOverride,
             0,
             {
-              windowTokens: breakdown.windowTokens,
+              windowTokens: effectiveWindow,
               threshold,
             },
             nativeCompacted,
@@ -735,21 +798,23 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
         planMode: session.planMode === true,
         searchableMemoryCount: remembered.searchableCount ?? 0,
       });
-      lastBreakdown = { usedTokens: breakdown.usedTokens, windowTokens: breakdown.windowTokens };
       if (breakdown.windowTokens <= 0) return;
+      const effectiveWindow = resolveEffectiveAutoCompactWindow(breakdown.windowTokens, bot.allowExtendedContextWindow);
+      lastBreakdown = { usedTokens: breakdown.usedTokens, windowTokens: effectiveWindow };
       const guardCheck = evaluateAutoCompactionGuard(deps.store, session.id, {
         usedTokens: breakdown.usedTokens,
-        windowTokens: breakdown.windowTokens,
+        windowTokens: effectiveWindow,
         threshold,
       });
-      if (breakdown.usedTokens / breakdown.windowTokens < threshold) return;
+      if (breakdown.usedTokens / effectiveWindow < threshold) return;
       if (!guardCheck.allowed) return;
-      if (breakdown.messageCount < 6) return;
 
       const latest = latestCompaction(deps.store, bot.id, session.id);
       const uncompacted = latest ? messages.filter((m) => m.seq > latest.coveredUntilSeq) : messages;
+      const eligible = selectEligibleCompactionMessages(uncompacted, 2);
+      if (eligible.length < 2) return;
       commitAutoCompaction(bot.id, session.id, uncompacted, breakdown.usedTokens, undefined, 2, {
-        windowTokens: breakdown.windowTokens,
+        windowTokens: effectiveWindow,
         threshold,
       });
     } catch (error) {
@@ -940,6 +1005,7 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
       }
     },
     recordWarmPrefixSnapshot,
+    invalidateBotWarmPrefixes,
     beginTurn: (sessionId: string) => cacheExpiryCompaction.beginTurn(sessionId),
     observeUsage: (sessionId: string, usage?: Data) => cacheExpiryCompaction.observeUsage(sessionId, usage),
     sessionIdle: (botId: string, sessionId: string) => cacheExpiryCompaction.sessionIdle(botId, sessionId),

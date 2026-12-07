@@ -909,6 +909,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
               allowedToolCallIds,
               sanitizedLocalErrorContent,
               authorizedMessageSteerByIndex,
+              steerMatch?.anthropicToolResultSteersByIndex,
             )
           : [];
       const anthropicContinuation = continuationCompactor.compactAnthropicContinuation(

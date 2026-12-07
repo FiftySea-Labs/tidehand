@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -20,9 +21,13 @@ import { createSideQuestion } from '../domains/side-question';
 import { openWorkspace } from '../storage/sqlite';
 import { applyAnthropicPromptCaching } from './anthropic-prompt-cache';
 import { classifyCacheOptionRejection } from './cache-compat';
+import { createClaude } from './claude';
+import { createCodex } from './codex';
 import { ContinuationCompactor } from './continuation-compactor';
 import { buildEmergencyOverflowMessages, dispatch } from './dispatch';
+import { resolveExecutionProfile } from './execution-profile';
 import { piProxy } from './pi-proxy';
+import { ChildProcesses } from './process';
 import {
   applyInlineImageHysteresis,
   defaultInlineMediaBudget,
@@ -1278,6 +1283,374 @@ test('T4-DISP-04: trust_configured_routes cross-provider failover skips approval
     assert.match(joined, /dispatch\.ts/u);
   } finally {
     store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('dispatch rotates stale owned native session on MODEL_CONTEXT_OVERFLOW even when DB history is tiny (<600 tokens) without looping', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-n07-rotate-'));
+  const store = openWorkspace(join(dir, 'state.sqlite'));
+  try {
+    assert.equal(isContextOverflowErrorMessage('contextWindowExceeded'), true);
+    assert.equal(
+      isContextOverflowErrorMessage("Codex ran out of room in the model's context window. Start a new thread."),
+      true,
+    );
+    assert.equal(
+      isRefusedSessionMessage(
+        'messages.12: `tool_use` ids were found without `tool_result` blocks immediately after: toolu_01',
+      ),
+      true,
+    );
+    assert.equal(isRefusedSessionMessage('tool_use id was found without tool_result'), true);
+
+    const conn = makeConnection({ id: 'conn-codex-n07', kind: 'codex', name: 'Codex' });
+    const mdl = makeModel({
+      id: 'mdl-codex-n07',
+      connectionId: conn.id,
+      modelId: 'gpt-5-codex',
+      contextWindow: 128_000,
+    });
+    store.put(TABLE.connection, conn);
+    store.put(TABLE.model, mdl);
+    const sessionKey = computeHarnessSessionKey('bot-n07', 'sess-n07');
+    store.put<OwnedSession>(TABLE.session, {
+      id: sessionKey,
+      connectionId: conn.id,
+      identityEpoch: conn.identityEpoch,
+      modelId: mdl.modelId,
+      fingerprint: 'fp-n07',
+      handle: 'old-overflowed-thread',
+      restrictHistory: false,
+    });
+
+    const seenHandles: Array<string | undefined> = [];
+    const seenModes: string[] = [];
+    let failEveryAttempt = false;
+    const codexStub: Runtime = {
+      tools: true,
+      async run(input) {
+        seenHandles.push(input.handle);
+        seenModes.push(input.sessionMode);
+        input.sent();
+        if (input.handle === 'old-overflowed-thread' || failEveryAttempt) {
+          throw new RunError('MODEL_CONTEXT_OVERFLOW', 'unexecuted', true, {
+            reason: 'CONTEXT_LENGTH_EXCEEDED',
+            codexErrorInfo: 'contextWindowExceeded',
+            protocolMessage: "Codex ran out of room in the model's context window.",
+          });
+        }
+        input.accepted();
+        input.delta('Recovered on fresh thread');
+        return { text: 'Recovered on fresh thread', handle: 'fresh-thread-2' };
+      },
+    };
+    const runtimes = { ...makeStubRuntimes(codexStub), codex: codexStub };
+
+    const makeExec = (runId: string): Execution => ({
+      run: {
+        id: runId,
+        request: {
+          requestId: runId,
+          trigger: 'bot_message',
+          executor: { kind: 'bot', id: 'bot-n07' },
+          target: { sessionId: 'sess-n07' },
+          input: { text: 'Continue' },
+        },
+        status: 'running',
+        lastSeq: 0,
+        text: '',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      },
+      prepared: {
+        selection: { kind: 'direct', connectionId: conn.id, modelId: mdl.modelId },
+        // Tiny DB text (<600 tokens) so buildEmergencyOverflowMessages returns undefined.
+        messages: [
+          { role: 'system', content: 'Be brief.' },
+          { role: 'user', content: 'Continue' },
+        ],
+        tools: [],
+        sessionMode: 'resume_owned',
+        sessionRef: 'sess-n07',
+        contextFingerprint: 'fp-n07',
+        metadata: { handoffSystem: 'Be brief.' },
+      },
+      signal: new AbortController().signal,
+      attempt: () => `att-${runId}`,
+      delta: () => {},
+      phase: () => {},
+      callTool: async () => ({}),
+      ask: async () => ({ decision: 'deny' }),
+    });
+
+    // 1. Stale thread overflows -> rotated once to fresh thread and succeeds.
+    const res = await dispatch(store, dummySecrets, runtimes, makeExec('run-n07-1'));
+    assert.equal(res.text, 'Recovered on fresh thread');
+    assert.deepEqual(seenHandles, ['old-overflowed-thread', undefined]);
+    assert.deepEqual(seenModes, ['resume_owned', 'new_owned']);
+    assert.equal(store.get<OwnedSession>(TABLE.session, sessionKey)?.handle, 'fresh-thread-2');
+
+    // 2. If fresh thread also overflows, rotation happens at most once (no infinite loop).
+    seenHandles.length = 0;
+    failEveryAttempt = true;
+    await assert.rejects(
+      () => dispatch(store, dummySecrets, runtimes, makeExec('run-n07-2')),
+      (err: unknown) => err instanceof HostError && err.code === 'MODEL_CONTEXT_OVERFLOW',
+    );
+    assert.deepEqual(seenHandles, ['fresh-thread-2', undefined]);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Codex parses codexErrorInfo=contextWindowExceeded, deduplicates retried agentMessage, and preserves steered multi-segment replies', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-codex-n07-n14-'));
+  const processes = new ChildProcesses();
+  try {
+    const scenarioPath = join(dir, 'scenario.txt');
+    const fakeCodex = join(dir, 'fake-codex.mjs');
+    writeFileSync(
+      fakeCodex,
+      `#!/usr/bin/env node
+import { readFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+
+const scenario = readFileSync(${JSON.stringify(scenarioPath)}, 'utf8').trim();
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+const rl = createInterface({ input: process.stdin });
+
+rl.on('line', (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    send({ id: msg.id, result: { userAgent: 'fake-codex' } });
+  } else if (msg.method === 'account/read') {
+    send({ id: msg.id, result: { account: { type: 'chatgpt', email: 'owner@example.com' } } });
+  } else if (msg.method === 'thread/start') {
+    send({
+      id: msg.id,
+      result: {
+        thread: { id: 'thr-1', ephemeral: msg.params.ephemeral === true },
+        activePermissionProfile: { id: 'tidehand-restricted' },
+        approvalPolicy: msg.params.approvalPolicy,
+        sandbox: msg.params.sandboxPolicy ?? { type: 'readOnly' },
+        cwd: msg.params.cwd,
+      },
+    });
+  } else if (msg.method === 'turn/start') {
+    const turnId = 'turn-1';
+    send({ id: msg.id, result: { turn: { id: turnId } } });
+    if (scenario === 'overflow') {
+      send({
+        method: 'turn/completed',
+        params: {
+          threadId: 'thr-1',
+          turnId,
+          turn: {
+            id: turnId,
+            status: 'failed',
+            error: {
+              codexErrorInfo: 'contextWindowExceeded',
+              message: "Codex ran out of room in the model's context window.",
+            },
+          },
+        },
+      });
+    } else if (scenario === 'retry_dedupe') {
+      send({ method: 'item/started', params: { threadId: 'thr-1', turnId, item: { id: 'msg-1', type: 'agentMessage' } } });
+      send({ method: 'item/agentMessage/delta', params: { threadId: 'thr-1', turnId, itemId: 'msg-1', delta: 'First partial report.' } });
+      send({ method: 'item/completed', params: { threadId: 'thr-1', turnId, item: { id: 'msg-1', type: 'agentMessage', text: 'First partial report.' } } });
+      send({ method: 'error', params: { threadId: 'thr-1', turnId, willRetry: true, error: { message: 'stream disconnected' } } });
+      send({ method: 'item/started', params: { threadId: 'thr-1', turnId, item: { id: 'msg-2', type: 'agentMessage' } } });
+      send({ method: 'item/agentMessage/delta', params: { threadId: 'thr-1', turnId, itemId: 'msg-2', delta: 'Clean final report.' } });
+      send({ method: 'item/completed', params: { threadId: 'thr-1', turnId, item: { id: 'msg-2', type: 'agentMessage', text: 'Clean final report.' } } });
+      send({ method: 'turn/completed', params: { threadId: 'thr-1', turnId, turn: { id: turnId, status: 'completed' } } });
+    } else if (scenario === 'steer_segments') {
+      send({ method: 'item/agentMessage/delta', params: { threadId: 'thr-1', turnId, itemId: 'msg-a', delta: 'Segment 1. ' } });
+      send({ method: 'item/completed', params: { threadId: 'thr-1', turnId, item: { id: 'msg-a', type: 'agentMessage', text: 'Segment 1. ' } } });
+    }
+  } else if (msg.method === 'turn/steer') {
+    send({ id: msg.id, result: {} });
+    send({ method: 'item/agentMessage/delta', params: { threadId: 'thr-1', turnId: 'turn-1', itemId: 'msg-b', delta: 'Segment 2 after steer.' } });
+    send({ method: 'item/completed', params: { threadId: 'thr-1', turnId: 'turn-1', item: { id: 'msg-b', type: 'agentMessage', text: 'Segment 2 after steer.' } } });
+    send({ method: 'turn/completed', params: { threadId: 'thr-1', turnId: 'turn-1', turn: { id: 'turn-1', status: 'completed' } } });
+  }
+});
+`,
+    );
+    chmodSync(fakeCodex, 0o755);
+
+    const codex = createCodex(processes, join(dir, 'codex-profiles'), undefined, async () => fakeCodex);
+    const conn: Connection = {
+      id: 'c-codex-n07',
+      version: 1,
+      name: 'Fake Codex',
+      kind: 'codex',
+      profileId: '22222222-2222-4222-8222-222222222222',
+      executable: fakeCodex,
+      accountFingerprint: createHash('sha256').update('owner@example.com').digest('hex'),
+      enabled: true,
+      configStatus: 'passed',
+      catalogStatus: 'passed',
+      authStatus: 'passed',
+      identityEpoch: 1,
+    };
+
+    const runScenario = async (scenario: string, triggerSteer = false) => {
+      writeFileSync(scenarioPath, scenario);
+      let steerFn: ((msg: PromptMessage) => Promise<boolean>) | undefined;
+      let triggeredSteer = false;
+      return await codex.run({
+        connection: conn,
+        credentials: {},
+        modelId: 'gpt-5-codex',
+        tools: [],
+        messages: [{ role: 'user', content: 'run' }],
+        sessionMode: 'new_ephemeral',
+        signal: new AbortController().signal,
+        sent() {},
+        accepted() {},
+        delta() {
+          if (triggerSteer && steerFn && !triggeredSteer) {
+            triggeredSteer = true;
+            void steerFn({ role: 'user', content: 'Also add segment 2' });
+          }
+        },
+        onSteerReady(fn) {
+          steerFn = fn;
+        },
+        callTool: async () => ({}),
+        ask: async () => ({ decision: 'deny' }),
+      });
+    };
+
+    // 1. contextWindowExceeded rejects with retryable unexecuted MODEL_CONTEXT_OVERFLOW.
+    await assert.rejects(
+      () => runScenario('overflow'),
+      (err: unknown) =>
+        err instanceof RunError &&
+        err.code === 'MODEL_CONTEXT_OVERFLOW' &&
+        err.outcome === 'unexecuted' &&
+        err.retryable === true &&
+        err.details?.codexErrorInfo === 'contextWindowExceeded',
+    );
+
+    // 2. Retry after willRetry=true deduplicates stale partial report and keeps only final report.
+    const deduped = await runScenario('retry_dedupe');
+    assert.equal(deduped.text, 'Clean final report.');
+
+    // 3. Normal multi-segment reply separated by turn/steer preserves both segments.
+    const steered = await runScenario('steer_segments', true);
+    assert.equal(steered.text, 'Segment 1. Segment 2 after steer.');
+  } finally {
+    processes.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Claude subscription non-owner strict run reuses owner configDir while keeping persistSession=false and strict isolation', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-claude-dec2-'));
+  const ws = join(dir, 'ws');
+  mkdirSync(ws, { recursive: true });
+  const logPath = join(dir, 'claude-dec2.json');
+  const fakeSdk = join(dir, 'fake-claude-sdk.mjs');
+  const processes = new ChildProcesses();
+  try {
+    writeFileSync(
+      fakeSdk,
+      `import { writeFileSync } from 'node:fs';
+export async function* query({ options }) {
+  writeFileSync(${JSON.stringify(logPath)}, JSON.stringify({
+    claudeConfigDir: options.env?.CLAUDE_CONFIG_DIR ?? null,
+    persistSession: options.persistSession,
+    resume: options.resume ?? null,
+    settingSources: options.settingSources,
+    strictMcpConfig: options.strictMcpConfig,
+    tools: options.tools,
+    permissionMode: options.permissionMode,
+  }));
+  yield { type: 'system', subtype: 'init', session_id: 'sess-should-not-persist' };
+  yield { type: 'result', subtype: 'success', is_error: false, result: 'Trusted guest reply' };
+}
+`,
+    );
+
+    const profilesRoot = join(dir, 'profiles');
+    const claude = createClaude(processes, profilesRoot);
+    const nonOwnerProfile = resolveExecutionProfile({
+      run: {
+        id: 'run-dec2',
+        request: {
+          requestId: 'req-dec2',
+          trigger: 'bot_message',
+          executor: { kind: 'bot', id: 'bot-dec2' },
+          target: { sessionId: 'sess-dec2' },
+          input: {},
+        },
+        status: 'running',
+        lastSeq: 0,
+        text: '',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      },
+      prepared: {
+        messages: [],
+        tools: [],
+        sessionMode: 'resume_owned',
+        metadata: { workspacePath: ws, permissionPolicy: 'trusted', allowShell: true },
+      },
+      nonOwner: true,
+    });
+    assert.equal(nonOwnerProfile.mode, 'host_controlled_strict');
+    assert.equal(nonOwnerProfile.nonOwner, true);
+
+    const out = await claude.run({
+      connection: {
+        id: 'c-claude-sub',
+        version: 1,
+        name: 'Owner Claude Subscription',
+        kind: 'claude',
+        authMode: 'subscription',
+        profileId: '33333333-3333-4333-8333-333333333333',
+        executable: fakeSdk,
+        enabled: true,
+        configStatus: 'passed',
+        catalogStatus: 'passed',
+        authStatus: 'passed',
+        identityEpoch: 1,
+      },
+      credentials: {},
+      modelId: 'claude-sonnet-5',
+      executionProfile: nonOwnerProfile,
+      tools: [],
+      messages: [{ role: 'user', content: 'Hello from trusted member' }],
+      handle: 'owner-handle-must-not-resume',
+      sessionMode: 'resume_owned',
+      signal: new AbortController().signal,
+      sent() {},
+      accepted() {},
+      delta() {},
+      callTool: async () => ({}),
+      ask: async () => ({ decision: 'deny' }),
+    });
+
+    assert.equal(out.text, 'Trusted guest reply');
+    assert.equal(out.handle, undefined, 'non-owner run must never persist or return a session handle');
+    const recorded = JSON.parse(readFileSync(logPath, 'utf8'));
+    assert.ok(
+      typeof recorded.claudeConfigDir === 'string' && recorded.claudeConfigDir.startsWith(profilesRoot),
+      `expected owner profile configDir under ${profilesRoot}, got ${recorded.claudeConfigDir}`,
+    );
+    assert.equal(recorded.claudeConfigDir.includes('guest-claude-config'), false);
+    assert.equal(recorded.persistSession, false);
+    assert.equal(recorded.resume, null);
+    assert.deepEqual(recorded.settingSources, []);
+    assert.equal(recorded.strictMcpConfig, true);
+    assert.deepEqual(recorded.tools, []);
+    assert.equal(recorded.permissionMode, 'dontAsk');
+  } finally {
+    processes.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });
