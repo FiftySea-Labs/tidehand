@@ -294,7 +294,7 @@ jobs:
           ls -lh publish-dir
       - name: Publish GitHub Release
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.dry_run != true }}
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', needs.validate-release.outputs.version) }}
           name: TideHand v${{ needs.validate-release.outputs.version }}

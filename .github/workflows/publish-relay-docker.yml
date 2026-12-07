@@ -411,7 +411,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Upload relay bundle to GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.bundle.outputs.release_tag }}
           name: TideHand Relay ${{ steps.bundle.outputs.release_tag }}
