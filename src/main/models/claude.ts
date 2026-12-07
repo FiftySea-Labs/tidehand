@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { HostError, type Data } from '../../shared/host';
+import { HostError, type Data, type NativeCompactionResult } from '../../shared/host';
 import { redactText } from '../diagnostics/redact';
 import { evaluateCapabilityRoutingPolicy, type CapabilityConflictDomain } from '../policy/capability-routing';
 import { normalizeAnthropicUsage } from '../usage/normalize';
@@ -433,6 +433,108 @@ export function createClaude(processes: ChildProcesses, root?: string, localHome
         } finally {
           client.close();
           bridge?.close();
+        }
+      });
+    },
+    async compactSession(input): Promise<NativeCompactionResult> {
+      const handle = input.handle?.trim();
+      if (!handle) return { status: 'session_missing', reason: 'missing_handle' };
+      const subscription = input.connection.authMode === 'local' || input.connection.authMode === 'subscription';
+      if (!subscription && !input.credentials.apiKey) {
+        return { status: 'failed', reason: 'missing_api_key' };
+      }
+      return workspace(async (dir) => {
+        const node = await executablePath(undefined, 'node');
+        const script = join(dir, 'adapter.mjs');
+        await writeFile(script, loadModelShim('claude-sdk-worker.mjs'), { mode: 0o600 });
+        let extraEnv: NodeJS.ProcessEnv = {
+          CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
+          CLAUDE_CODE_DISABLE_AUTO_DREAM: '1',
+          CLAUDE_CODE_TODO_REMINDER_MODE: 'off',
+          CLAUDE_CODE_SILENT_TURN_REMINDER: '0',
+        };
+        if (subscription) {
+          const configDir = await profiles.prepare(input.connection);
+          extraEnv = { ...extraEnv, CLAUDE_CONFIG_DIR: configDir };
+        } else {
+          extraEnv = { ...extraEnv, ANTHROPIC_API_KEY: input.credentials.apiKey };
+        }
+        const proxyEnv = await buildModelProxyEnv({ targetUrl: 'https://api.anthropic.com' });
+        const client = new ProtocolClient(
+          processes.start(
+            node,
+            [script, sdkPath(input.connection.executable)],
+            join(dir, 'work'),
+            processEnv(dir, node, { ...proxyEnv, ...(input.credentials.envVars ?? {}), ...extraEnv }),
+          ),
+          'pi',
+        );
+        try {
+          await client.call('ready');
+          let updatedHandle: string | undefined;
+          const complete = completion<NativeCompactionResult>(input.signal, () => {
+            void client.call('stop').catch(() => {});
+          });
+          client.disconnect = () => complete.resolve({ status: 'failed', reason: 'worker_disconnected' });
+          client.notify = (event) => {
+            complete.touch();
+            if (event.type === 'session') updatedHandle = str(event.id) ?? updatedHandle;
+            if (event.type === 'completed') {
+              if (event.success === true && event.compactBoundarySeen === true) {
+                const reportedCost =
+                  !subscription && typeof event.totalCostUsd === 'number' ? event.totalCostUsd : undefined;
+                const parsedUsage = event.usage ? normalizeAnthropicUsage(event.usage, reportedCost) : undefined;
+                const usage =
+                  parsedUsage && typeof parsedUsage.totalTokens === 'number' && parsedUsage.totalTokens > 0
+                    ? (parsedUsage as Data)
+                    : undefined;
+                complete.resolve({
+                  status: 'compacted',
+                  summary: str(event.text),
+                  ...(updatedHandle ? { updatedHandle } : {}),
+                  ...(usage ? { usage } : {}),
+                });
+              } else if (event.success === true) {
+                complete.resolve({ status: 'failed', reason: 'compact_boundary_missing' });
+              } else {
+                const detail = str(event.error) ?? str(event.text);
+                if (isRefusedSessionMessage(detail)) {
+                  complete.resolve({ status: 'session_missing', reason: 'session_refused' });
+                } else {
+                  complete.resolve({ status: 'failed', reason: detail ?? 'compact_failed' });
+                }
+              }
+            }
+            if (event.type === 'failed') {
+              const detail = str(event.error);
+              complete.resolve({
+                status: isRefusedSessionMessage(detail) ? 'session_missing' : 'failed',
+                reason: detail ?? 'compact_failed',
+              });
+            }
+            if (event.type === 'ended') {
+              complete.resolve({ status: 'failed', reason: 'ended_without_result' });
+            }
+          };
+          try {
+            if (input.signal.aborted) return { status: 'failed', reason: 'aborted' };
+            await client.call('compact', {
+              resume: handle,
+              model: input.modelId,
+              ...(input.cwd ? { cwd: input.cwd } : {}),
+              ...(input.instructions ? { instructions: input.instructions } : {}),
+            });
+            return await complete.promise;
+          } finally {
+            complete.clear();
+          }
+        } catch (error) {
+          return {
+            status: 'failed',
+            reason: error instanceof Error ? error.message : 'compact_exception',
+          };
+        } finally {
+          client.close();
         }
       });
     },

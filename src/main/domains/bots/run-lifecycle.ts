@@ -19,7 +19,7 @@ import { canAccessBotMemory, isOwnerPolicy, resolveRunPrincipalId, type RemoteAc
 import { consumeRunDeliverableAttachments } from '../attach-file-tool';
 import type { Attachments } from '../attachments';
 import { ensureDefaultBotWorkspace, isDefaultBotWorkspace } from '../bot-workspace';
-import { digest, text } from '../common';
+import { text } from '../common';
 import {
   estimateTokens,
   latestCompaction,
@@ -48,6 +48,7 @@ import { formatUserProfilePromptText, sanitizeMemberPromptDisplayName } from '..
 import type { createBotAutoCompactor } from './auto-compaction';
 import type { createScheduleDigestStore } from './schedule-digests';
 import {
+  computeBotContextFingerprint,
   formatRuntimeEnvironmentContext,
   type Bot,
   type Message,
@@ -544,12 +545,12 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       selection: activeSelection,
       sessionMode,
       sessionRef: session.id,
-      contextFingerprint: digest({
+      contextFingerprint: computeBotContextFingerprint({
         botId: bot.id,
         version: bot.version,
-        history: bot.historyEpoch,
+        historyEpoch: bot.historyEpoch,
         sessionHistoryEpoch: session.historyEpoch ?? 0,
-        compaction: compaction?.id,
+        compactionId: compaction?.id,
         planMode: session.planMode === true,
       }),
       metadata: {

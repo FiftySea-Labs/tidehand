@@ -12,6 +12,7 @@ import {
   type ToolRuntimeId,
 } from '../../shared/model-runtimes';
 import type { TrackProcess } from '../runtime/process-registry';
+import { redactInlineSecrets } from '../policy/redact';
 import { createAcpPluginRuntime } from './acp-plugins';
 import { createAntigravity } from './antigravity';
 import { createChatGptSiwcService, type ChatGptSiwcOptions } from './chatgpt-siwc';
@@ -27,12 +28,12 @@ import { createOAuthService, type OAuthServiceOptions } from './oauth';
 import { createOpenCode } from './opencode';
 import { createPi } from './pi';
 import { ChildProcesses } from './process';
-import { defaultSelection, modelSettings } from './settings';
+import { defaultSelection, credentialsFor, modelSettings } from './settings';
 import { resolve, TABLE } from './routes';
 import { createRuntimeManager } from './runtimes/manager';
 import { createRuntimeUpdateService, type RuntimeUpdateService } from './runtimes/update-service';
 import type { RuntimeFetch } from './runtimes/download';
-import type { Connection, Kind, Model, Runtime, Secrets } from './types';
+import type { Connection, Kind, Model, OwnedSession, Runtime, Secrets } from './types';
 
 export function createModels(
   store: Store,
@@ -536,6 +537,55 @@ export function createModels(
         answer: finalText,
         results: [...urls.entries()].slice(0, 8).map(([url, title]) => ({ title, url, snippet: '' })),
       };
+    },
+    async compactNativeSession(request) {
+      const owned = store.get<OwnedSession>(TABLE.session, request.harnessSessionKey);
+      if (!owned || !owned.handle || owned.fingerprint !== request.expectedFingerprint) {
+        return { status: 'session_missing', reason: 'owned_session_mismatch' };
+      }
+      if (
+        request.selection?.kind === 'direct' &&
+        (owned.connectionId !== request.selection.connectionId || owned.modelId !== request.selection.modelId)
+      ) {
+        return { status: 'session_missing', reason: 'selection_mismatch' };
+      }
+      const connection = store.get<Connection>(TABLE.connection, owned.connectionId);
+      if (
+        !connection ||
+        !connection.enabled ||
+        connection.removed ||
+        connection.disconnected ||
+        connection.identityEpoch !== owned.identityEpoch
+      ) {
+        return { status: 'session_missing', reason: 'connection_unavailable' };
+      }
+      const runtime = runtimes[connection.kind];
+      if (!runtime?.compactSession) {
+        return { status: 'unsupported', reason: `runtime_${connection.kind}_no_native_compaction` };
+      }
+      const credentials = await credentialsFor(secrets, connection, oauth, { chatGptSiwc });
+      activeExecutions += 1;
+      try {
+        const result = await runtime.compactSession({
+          connection,
+          modelId: owned.modelId,
+          handle: owned.handle,
+          ...((owned.cwd ?? request.cwd) ? { cwd: owned.cwd ?? request.cwd } : {}),
+          credentials,
+          instructions: request.instructions,
+          signal: request.signal,
+        });
+        const safeReason = result.reason ? redactInlineSecrets(result.reason, '[REDACTED]') : undefined;
+        if (result.status === 'compacted' && result.updatedHandle && result.updatedHandle !== owned.handle) {
+          const latestOwned = store.get<OwnedSession>(TABLE.session, request.harnessSessionKey);
+          if (latestOwned && latestOwned.fingerprint === request.expectedFingerprint) {
+            store.put<OwnedSession>(TABLE.session, { ...latestOwned, handle: result.updatedHandle });
+          }
+        }
+        return safeReason !== undefined ? { ...result, reason: safeReason } : result;
+      } finally {
+        activeExecutions = Math.max(0, activeExecutions - 1);
+      }
     },
     probeColdStart: (opts) => coldStartProbe.run(opts),
     invalidateColdStartProbe: () => coldStartProbe.invalidate(),

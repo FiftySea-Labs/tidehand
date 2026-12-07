@@ -47,6 +47,7 @@ export type SessionCompaction = Item & {
   afterTokens: number;
   sourceIds: string[];
   invalidated: boolean;
+  nativeInPlace?: boolean;
   createdAt: number;
 };
 
@@ -94,6 +95,7 @@ export interface NativeCompactionTarget {
   readonly sessionRef: string;
   readonly contextFingerprint: string;
   readonly harnessSessionKey: string;
+  readonly cwd?: string;
 }
 
 export type CompactionSummarizer = (params: {
@@ -106,6 +108,7 @@ export type CompactionSummarizer = (params: {
   preExpiry?: boolean;
   warmPrefix?: WarmCompactionPrefix;
   nativeTarget?: NativeCompactionTarget;
+  onNativeCompacted?: (info: { usage?: Data }) => void;
 }) => Promise<string | undefined>;
 
 /**
@@ -576,6 +579,8 @@ export function persistCompaction(
     keepRecent?: number;
     minReductionRatio?: number;
     summaryOverride?: string;
+    nativeInPlace?: boolean;
+    afterTokensOverride?: number;
   },
 ): SessionCompaction {
   const eligible = selectEligibleCompactionMessages(params.messages, params.keepRecent ?? 0);
@@ -588,11 +593,23 @@ export function persistCompaction(
     0,
   );
   const summaryTokens = estimateTokens(summary);
-  if (typeof params.minReductionRatio === 'number' && params.minReductionRatio > 0 && coveredTokens > 0) {
+  if (
+    !params.nativeInPlace &&
+    typeof params.minReductionRatio === 'number' &&
+    params.minReductionRatio > 0 &&
+    coveredTokens > 0
+  ) {
     const reduction = (coveredTokens - summaryTokens) / coveredTokens;
     if (reduction < params.minReductionRatio) throw new HostError('COMPACTION_LOW_YIELD');
   }
-  const afterTokens = Math.max(summaryTokens, params.beforeTokens - Math.max(0, coveredTokens - summaryTokens));
+  const estimatedAfterTokens = Math.max(
+    summaryTokens,
+    params.beforeTokens - Math.max(0, coveredTokens - summaryTokens),
+  );
+  const afterTokens =
+    params.nativeInPlace && typeof params.afterTokensOverride === 'number' && params.afterTokensOverride > 0
+      ? Math.min(params.beforeTokens, Math.round(params.afterTokensOverride))
+      : estimatedAfterTokens;
   const sourceIds = [params.sessionId, ...eligible.map((m) => m.id)];
   return store.put<SessionCompaction>('session_compactions', {
     id: id(),
@@ -604,6 +621,7 @@ export function persistCompaction(
     afterTokens,
     sourceIds,
     invalidated: false,
+    ...(params.nativeInPlace ? { nativeInPlace: true } : {}),
     createdAt: Date.now(),
   });
 }

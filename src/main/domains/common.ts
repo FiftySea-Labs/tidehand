@@ -144,6 +144,44 @@ export function digest(value: unknown) {
     .digest('hex');
 }
 
+/**
+ * Advances a prepared run's `contextFingerprint` with a deterministic decorator stamp and
+ * records the stamp on `metadata.contextFingerprintStamps` so in-place native compaction
+ * can replay the exact post-base decorator chain without invalidating warm CLI handles.
+ */
+export function appendContextFingerprintStamp(
+  prepared: { contextFingerprint?: string; metadata?: Data },
+  payload: unknown,
+): string {
+  const stamp = digest(payload);
+  const next = digest([prepared.contextFingerprint, stamp]);
+  prepared.contextFingerprint = next;
+  const existing = Array.isArray(prepared.metadata?.contextFingerprintStamps)
+    ? (prepared.metadata.contextFingerprintStamps as string[])
+    : [];
+  prepared.metadata = {
+    ...prepared.metadata,
+    contextFingerprintStamps: [...existing, stamp],
+  };
+  return next;
+}
+
+export const stampFingerprint = appendContextFingerprintStamp;
+
+/**
+ * Replays persisted decorator stamps over a freshly computed base fingerprint.
+ */
+export function replayContextFingerprint(baseFingerprint: string, decoratorStamps?: readonly string[]): string {
+  let current = baseFingerprint;
+  if (!Array.isArray(decoratorStamps)) return current;
+  for (const stamp of decoratorStamps) {
+    if (typeof stamp === 'string' && stamp) {
+      current = digest([current, stamp]);
+    }
+  }
+  return current;
+}
+
 export function lookupText<T extends Item>(store: Store, scope: string, ownerId: string, query: string, field: string) {
   const index = (store as Store & { search?<T extends Item>(scope: string, ownerId: string, query: string): T[] })
     .search;

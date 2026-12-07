@@ -55,6 +55,61 @@ lines.on('line', async (line) => {
     pushSteer(frame.prompt);
     return reply(true, {});
   }
+  if (frame.type === 'compact') {
+    if (running || typeof frame.resume !== 'string' || !frame.resume.trim()) return reply(false, {});
+    running = true;
+    reply(true, {});
+    try {
+      const focus =
+        typeof frame.instructions === 'string' && frame.instructions.trim() ? ` ${frame.instructions.trim()}` : '';
+      const compactPrompt = `/compact${focus}`;
+      async function* singleCompactPrompt() {
+        yield { type: 'user', message: { role: 'user', content: compactPrompt }, parent_tool_use_id: null };
+      }
+      query = sdk.query({
+        prompt: singleCompactPrompt(),
+        options: {
+          cwd: typeof frame.cwd === 'string' && frame.cwd ? frame.cwd : process.cwd(),
+          model: frame.model,
+          env: process.env,
+          includePartialMessages: false,
+          persistSession: true,
+          resume: frame.resume.trim(),
+          settingSources: [],
+          strictMcpConfig: true,
+          tools: [],
+          mcpServers: {},
+          permissionMode: 'dontAsk',
+          canUseTool: async () => ({ behavior: 'deny', message: 'Tools disabled during compaction' }),
+        },
+      });
+      let compactBoundarySeen = false;
+      for await (const message of query) {
+        if (message.type === 'system' && message.subtype === 'init' && typeof message.session_id === 'string') {
+          emit({ type: 'session', id: message.session_id });
+        } else if (message.type === 'system' && message.subtype === 'compact_boundary') {
+          compactBoundarySeen = true;
+        } else if (message.type === 'result') {
+          emit({
+            type: 'completed',
+            success: message.subtype === 'success' && !message.is_error,
+            compactBoundarySeen,
+            text: typeof message.result === 'string' ? message.result : undefined,
+            error: Array.isArray(message.errors) ? message.errors.filter(Boolean).join('; ') : undefined,
+            usage: message.usage,
+            totalCostUsd: typeof message.total_cost_usd === 'number' ? message.total_cost_usd : undefined,
+          });
+        }
+      }
+      emit({ type: 'ended' });
+    } catch (error) {
+      emit({ type: 'failed', error: error instanceof Error ? error.message : 'SDK compact failed' });
+    } finally {
+      running = false;
+      query = undefined;
+    }
+    return;
+  }
   if (frame.type !== 'start' || running) return reply(false, {});
   running = true;
   reply(true, {});
