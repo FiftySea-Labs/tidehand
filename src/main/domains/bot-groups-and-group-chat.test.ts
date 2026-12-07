@@ -650,6 +650,48 @@ test('T4-GRP-01: failed/cancelled/interrupted group member runs never advance bo
   ok((sessionAfterOk.botCursors?.[botB.id]?.lastDeliveredSeq ?? 0) > 0);
   equal(sessionAfterOk.botCursors?.[botB.id]?.deliveredTurns?.length, 1);
   ok(typeof sessionAfterOk.botCursors?.[botB.id]?.deliveredTurns?.[0]?.replySeq === 'number');
+
+  // CR P1-1 regression: status='partial' with empty content must NOT advance cursor OR commit <turn-context> deltas.
+  const botC = await invoke<{ id: string }>('bots.save', { name: 'Gamma', role: 'Ops' });
+  await invoke('groupChats.save', {
+    id: gc.id,
+    expectedVersion: gc.version,
+    name: 'Cursor Guard Room',
+    memberBotIds: [botA.id, botB.id, botC.id],
+    leadBotId: botA.id,
+  });
+  const sent2 = await invoke<{ runIds: string[] }>('groupChats.send', {
+    groupChatId: gc.id,
+    groupSessionId: sent1.groupSessionId,
+    requestId: 'req-grp-partial-empty',
+    text: '@Beta check ops roster update',
+  });
+  const runBPartial = runs.get(sent2.runIds[0]!)!;
+  const prepBPartial = await domains.prepare(runBPartial);
+  const partialUserMsg = prepBPartial.messages[prepBPartial.messages.length - 1]!.content;
+  ok(partialUserMsg.includes('<turn-context>'), 'Turn 2 after roster change must emit <turn-context> delta');
+  ok(partialUserMsg.includes('Gamma'), 'Roster delta must mention newly added Gamma');
+  domains.settle(store.put<Run>('runs', { ...runBPartial, status: 'partial', text: '' }), prepBPartial);
+
+  const cursorAfterPartialEmpty = store.get<GroupSession>('group_sessions', sent1.groupSessionId)?.botCursors?.[
+    botB.id
+  ];
+  equal(
+    cursorAfterPartialEmpty?.lastDeliveredSeq,
+    sessionAfterOk.botCursors?.[botB.id]?.lastDeliveredSeq,
+    'Empty partial run must not advance botCursor',
+  );
+
+  // Retry after empty partial MUST still receive the uncommitted <turn-context> roster delta.
+  const retryAfterPartial = await invoke<{ runId: string }>('groupChats.retry', {
+    runId: runBPartial.id,
+    requestId: 'req-grp-retry-after-partial',
+  });
+  const runBRetryPartial = runs.get(retryAfterPartial.runId)!;
+  const prepBRetryPartial = await domains.prepare(runBRetryPartial);
+  const retryPartialPrompt = prepBRetryPartial.messages[prepBRetryPartial.messages.length - 1]!.content;
+  ok(retryPartialPrompt.includes('<turn-context>'), 'Retry after empty partial must preserve <turn-context> delta');
+  ok(retryPartialPrompt.includes('Gamma'), 'Retry after empty partial must not swallow roster delta');
 });
 
 test('T4-GRP-02: group attachments persist on GroupMessage, stay visible to all members & retries, reject cross-1:1 binding, and clean up on session delete', async () => {

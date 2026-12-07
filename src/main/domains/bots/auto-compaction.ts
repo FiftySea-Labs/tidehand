@@ -147,9 +147,21 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
   const liveWarmPrefixes = new Map<string, LiveWarmPrefixSnapshot & { readonly capturedAt: number }>();
 
   function recordWarmPrefixSnapshot(sessionId: string, snapshot: LiveWarmPrefixSnapshot): void {
+    const now = snapshot.capturedAt ?? Date.now();
+    const existing = liveWarmPrefixes.get(sessionId);
+    // Preserve an unexpired post-dispatch wire snapshot (with messages) against pre-dispatch overwrites
+    // so a failed/cancelled next turn never degrades warm compaction back to DB reconstruction.
+    if (
+      !snapshot.messages?.length &&
+      existing?.messages?.length &&
+      existing.compactionId === snapshot.compactionId &&
+      now - existing.capturedAt <= WARM_PREFIX_TTL_MS
+    ) {
+      return;
+    }
     const normalized: LiveWarmPrefixSnapshot & { readonly capturedAt: number } = {
       ...snapshot,
-      capturedAt: snapshot.capturedAt ?? Date.now(),
+      capturedAt: now,
     };
     liveWarmPrefixes.delete(sessionId);
     liveWarmPrefixes.set(sessionId, normalized);
@@ -388,7 +400,7 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
           hasWorkspaceRead: workspaceBound,
           hasWorkspaceWrite: workspaceBound,
           hasRunOutputDir: false,
-          allowShell: bot.allowShell === true,
+          allowShell: bot.allowShell !== false,
           memoryAllowed: true,
           allowHostMcpAndCua: true,
           browserEnabled: true,

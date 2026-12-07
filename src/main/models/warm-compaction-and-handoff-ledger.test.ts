@@ -388,7 +388,21 @@ test('T4-CACHE-01: 80% regular auto-compaction without preExpiry reuses byte-ide
       { name: 'read_file', description: 'Read file', inputSchema: { type: 'object', properties: {} } },
     ];
     const wireMessages = [
-      { role: 'user' as const, content: '<referenced-context>file A</referenced-context>\n\nTurn 1 raw', maxSeq: 1 },
+      {
+        role: 'user' as const,
+        content: '<referenced-context>file A</referenced-context>\n\nTurn 1 raw',
+        parts: [
+          { type: 'text' as const, text: '<referenced-context>file A</referenced-context>\n\nTurn 1 raw' },
+          {
+            type: 'image' as const,
+            attachmentId: 'att-warm-img',
+            path: '/tmp/warm-chart.png',
+            mimeType: 'image/png',
+            name: 'warm-chart.png',
+          },
+        ],
+        maxSeq: 1,
+      },
       { role: 'assistant' as const, content: 'Reply 1', maxSeq: 2 },
       { role: 'user' as const, content: '<turn-context>\nMemory updated\n</turn-context>\n\nTurn 2 raw', maxSeq: 3 },
       { role: 'assistant' as const, content: 'Reply 2', maxSeq: 4 },
@@ -431,6 +445,13 @@ test('T4-CACHE-01: 80% regular auto-compaction without preExpiry reuses byte-ide
       tools: wireTools,
       messages: wireMessages,
     });
+    // CR P1-3 regression: pre-dispatch snapshot without `messages` (from a subsequent failed/cancelled prepare())
+    // must NOT clobber the settled post-dispatch wire snapshot.
+    compactor.recordWarmPrefixSnapshot(session.id, {
+      compactionId: 'root',
+      systemSegments: wireSystem,
+      tools: [],
+    });
 
     // Regular 80% auto-compaction (preExpiry is undefined) MUST still reuse warmPrefix!
     await compactor.runAutoCompactAsync(bot.id, session.id);
@@ -438,6 +459,11 @@ test('T4-CACHE-01: 80% regular auto-compaction without preExpiry reuses byte-ide
     assert.equal(seenPrepared.length, 1);
     const sent = seenPrepared[0]!;
     assert.equal(sent.metadata?.warmCacheReuse, true);
+    assert.equal(
+      sent.metadata?.hasImages,
+      true,
+      'warm compaction carrying historical image parts must set hasImages=true',
+    );
     assert.equal(sent.metadata?.promptCacheKeyOverride, 'th_warm_80_key');
     assert.deepEqual(sent.tools, wireTools);
     assert.equal(sent.systemSegments, wireSystem);

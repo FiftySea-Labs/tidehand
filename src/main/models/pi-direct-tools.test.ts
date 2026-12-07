@@ -391,6 +391,57 @@ test('T4-PI-03: compactAnthropicContinuation locks deterministic stubs and Tier-
     assert.equal(typeof finalBody.system, 'string', 'Tier-3 fallback should downgrade system to plain string');
     assert.ok(Array.isArray(finalBody.tools) && finalBody.tools.length === 1, 'Tier-3 fallback must keep exposedTools');
     assert.equal((finalBody.tools[0] as Data).name, 'read_file');
+
+    // CR P1-4 regression: even when probe=true disables cache_control (and nativeSearchTool is absent),
+    // array system rejection still reaches Tier-3 plain-string fallback while preserving exposedTools.
+    const probeBodiesStart = seenBodies.length;
+    const probeProxy = await piProxy({
+      connection: makeConnection({
+        presetId: 'anthropic-api',
+        protocol: 'anthropic-messages',
+        baseUrl: `http://127.0.0.1:${port}`,
+      }),
+      modelId: 'claude-sonnet-4-5',
+      protocol: 'anthropic-messages',
+      probe: true,
+      credentials: { apiKey: 'sk-ant-test' },
+      messages: [
+        { role: 'system', content: 'Probe system prompt' },
+        { role: 'user', content: 'Ping' },
+      ],
+      systemSegments: createSystemSegments({
+        stable: [promptBlock('s', 'identity', 'Probe system prompt')],
+        context: [],
+        volatile: [],
+      }),
+      tools: [{ name: 'read_file', description: 'Read file', inputSchema: { type: 'object', properties: {} } }],
+      sessionMode: 'new_ephemeral',
+      signal: new AbortController().signal,
+      sent: () => {},
+      accepted: () => {},
+      delta: () => {},
+      callTool: async () => ({}),
+      ask: async () => ({}),
+    });
+    try {
+      const probeResp = await fetch(`${probeProxy.baseUrl}/v1/messages`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: 'claude-sonnet-4-5',
+          messages: [{ role: 'user', content: 'Ping' }],
+          tools: [{ name: 'read_file' }],
+        }),
+      });
+      assert.equal(probeResp.status, 200);
+      await probeResp.text();
+      const probeBodies = seenBodies.slice(probeBodiesStart);
+      assert.equal(probeBodies.length, 2, 'probe request should fall back from array system to plain string system');
+      assert.equal(typeof probeBodies[1]!.system, 'string');
+      assert.ok(Array.isArray(probeBodies[1]!.tools) && probeBodies[1]!.tools.length === 1);
+    } finally {
+      probeProxy.close();
+    }
   } finally {
     proxy.close();
     upstream.close();

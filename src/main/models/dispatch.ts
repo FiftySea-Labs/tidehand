@@ -504,6 +504,14 @@ export async function dispatch(
       if ((model.contextWindow ?? 0) > (overflowCandidateWindow ?? 0)) {
         lastOverflowRecoveryLevel = 0;
         emergencyOverrideMessages = undefined;
+      } else if (
+        typeof model.contextWindow === 'number' &&
+        typeof overflowCandidateWindow === 'number' &&
+        model.contextWindow < overflowCandidateWindow &&
+        lastOverflowRecoveryLevel === 2
+      ) {
+        // Allow one bounded Level-2 re-clip against a smaller fallback candidate's window.
+        lastOverflowRecoveryLevel = 1;
       }
       overflowCandidateKey = candidate.key;
       overflowCandidateWindow = model.contextWindow;

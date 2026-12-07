@@ -134,6 +134,7 @@ export function createHostCompactionSummarizer(models: Models): CompactionSummar
         } else {
           coalescedWarm.push({ role: 'user', content: instruction });
         }
+        const hasImages = coalescedWarm.some((msg) => msg.parts?.some((part) => part.type === 'image'));
         const warmPrepared: PreparedRun = {
           selection,
           systemSegments: warmPrefix.systemSegments,
@@ -144,6 +145,7 @@ export function createHostCompactionSummarizer(models: Models): CompactionSummar
             semanticCompaction: true,
             warmCacheReuse: true,
             promptCacheKeyOverride: warmPrefix.promptCacheKey,
+            ...(hasImages ? { hasImages: true } : {}),
           },
         };
         const warmText = await runCompactionCall(models, botId, warmPrepared, sessionId);

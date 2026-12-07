@@ -731,15 +731,13 @@ export function createGroupChats(
   }
 
   function settle(run: Run, prepared: PreparedRun | undefined) {
-    groupTurnCtx.settle(run.id, run.status);
     const groupChatId = run.request.target.groupChatId;
     const groupSessionId = run.request.target.groupSessionId ?? run.request.target.sessionId;
     const groupRoundId = run.request.target.groupRoundId;
-    if (!groupChatId || !groupSessionId) return;
-
-    const session = store.get<GroupSession>(GROUP_SESSIONS_TABLE, groupSessionId);
+    const session = groupSessionId ? store.get<GroupSession>(GROUP_SESSIONS_TABLE, groupSessionId) : undefined;
     const bot = store.get<Bot>('bots', run.request.executor.id);
-    if (!session || session.groupChatId !== groupChatId || !bot) {
+    if (!groupChatId || !groupSessionId || !session || session.groupChatId !== groupChatId || !bot) {
+      groupTurnCtx.settle(run.id, 'failed');
       if (groupRoundId) refreshRoundState(groupRoundId);
       return;
     }
@@ -748,6 +746,7 @@ export function createGroupChats(
     const stagedAttachments = consumeRunDeliverableAttachments(store, run.id);
     const hasContent = Boolean(run.text?.trim() || (run.uiBlocks?.length ?? 0) > 0 || stagedAttachments.length > 0);
     const isDeliveredTurn = run.status === 'succeeded' || (run.status === 'partial' && hasContent);
+    groupTurnCtx.settle(run.id, isDeliveredTurn ? run.status : 'failed');
     const silent = Boolean(run.text && isNoReplyText(run.text) && !run.uiBlocks?.length && !stagedAttachments.length);
     let writtenReplySeq: number | undefined;
     if (isDeliveredTurn && hasContent && !store.get<GroupMessage>(GROUP_MESSAGES_TABLE, msgId)) {

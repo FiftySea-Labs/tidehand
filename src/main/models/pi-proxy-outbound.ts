@@ -525,7 +525,7 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
     }
   } else if (
     protocol === 'anthropic-messages' &&
-    (injectedAnthropicCacheControl || nativeSearchTool) &&
+    (injectedAnthropicCacheControl || nativeSearchTool || Array.isArray(nativePayload.system)) &&
     upstream.status === 400
   ) {
     let err400Text = await readBoundedErrorText(upstream);
