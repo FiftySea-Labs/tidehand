@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { Readable, Transform } from 'node:stream';
+import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { CHATGPT_SIWC_MAX_BODY_BYTES, CHATGPT_SIWC_PRESET_ID } from '../../shared/chatgpt-siwc';
 import { modelProtocol } from '../../shared/provider-presets';
@@ -8,212 +8,19 @@ import { HostError, type Data, type RunUsage } from '../../shared/host';
 import { formatToolErrorPayload } from '../../shared/tool-errors';
 import { createLogger, getLogContext } from '../diagnostics/logger';
 import { redactText } from '../diagnostics/redact';
-import { normalizeAnthropicUsage, normalizeOpenAiUsage } from '../../shared/usage-normalize';
 import { classifyChatGptUpstreamError, createChatGptSseUnwrapper } from './chatgpt-siwc-adapter';
+import { appendSystemBlocks, promptBlock, renderSystemSegments } from '../context/segments';
 import { ContinuationCompactor } from './continuation-compactor';
+import { forwardPiCompactUpstream, MAX_PI_COMPACT_REQUESTS } from './pi-compact-proxy';
 import {
   buildVerifiedAnthropicContinuation,
   createAuthorizedSteerLedger,
   normalizePiToolCallId,
 } from './pi-proxy-continuation';
 import { dispatchPiProxyUpstream, safeCancelBody, type PiProxyExposedTool } from './pi-proxy-outbound';
+import { createUsageTap, mergeRunUsage } from './pi-proxy-usage-tap';
 import { defaultInlineMediaBudget } from './request-size-control';
 import { failureCode, isContextOverflowErrorMessage, record, str, type RuntimeInput } from './types';
-
-function mergeRunUsage(acc: RunUsage | undefined, next: RunUsage | undefined): RunUsage | undefined {
-  if (!next) return acc;
-  if (!acc) return { ...next };
-  const addOpt = (a?: number, b?: number) => (a === undefined && b === undefined ? undefined : (a ?? 0) + (b ?? 0));
-  const inputTokens = addOpt(acc.inputTokens, next.inputTokens);
-  const outputTokens = addOpt(acc.outputTokens, next.outputTokens);
-  const cacheReadTokens = addOpt(acc.cacheReadTokens, next.cacheReadTokens);
-  const cacheWriteTokens = addOpt(acc.cacheWriteTokens, next.cacheWriteTokens);
-  const cacheWrite5mTokens = addOpt(acc.cacheWrite5mTokens, next.cacheWrite5mTokens);
-  const cacheWrite1hTokens = addOpt(acc.cacheWrite1hTokens, next.cacheWrite1hTokens);
-  const reasoningTokens = addOpt(acc.reasoningTokens, next.reasoningTokens);
-  const reportedCostUsd = addOpt(acc.reportedCostUsd, next.reportedCostUsd);
-  const totalTokens =
-    (inputTokens ?? 0) +
-    (outputTokens ?? 0) +
-    (cacheReadTokens ?? 0) +
-    (cacheWriteTokens ?? 0) +
-    (reasoningTokens ?? 0);
-  return {
-    ...(inputTokens !== undefined ? { inputTokens } : {}),
-    ...(outputTokens !== undefined ? { outputTokens } : {}),
-    ...(cacheReadTokens !== undefined ? { cacheReadTokens, cachedTokens: cacheReadTokens } : {}),
-    ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
-    ...(cacheWrite5mTokens !== undefined && cacheWrite5mTokens > 0 ? { cacheWrite5mTokens } : {}),
-    ...(cacheWrite1hTokens !== undefined && cacheWrite1hTokens > 0 ? { cacheWrite1hTokens } : {}),
-    ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
-    ...(next.contextTokens !== undefined
-      ? { contextTokens: next.contextTokens }
-      : acc.contextTokens !== undefined
-        ? { contextTokens: acc.contextTokens }
-        : {}),
-    totalTokens: totalTokens > 0 ? totalTokens : (acc.totalTokens ?? 0) + (next.totalTokens ?? 0),
-    ...(reportedCostUsd !== undefined ? { reportedCostUsd } : {}),
-    ...(acc.incomplete || next.incomplete ? { incomplete: true } : {}),
-  };
-}
-
-/**
- * Non-blocking stream tap that inspects SSE or JSON upstream responses to extract
- * normalized usage metrics and detect protocol completion sentinels without
- * delaying or mutating forwarded bytes.
- */
-function createUsageTap(
-  protocol: string,
-  contentType: string,
-  onUsage: (usage: RunUsage) => void,
-  onTerminal?: () => void,
-  onActivity?: () => void,
-  onChunkBytes?: (bytes: number) => void,
-): { stream: Transform; flushCapturedUsage: () => void } {
-  const isSse = contentType.toLowerCase().includes('text/event-stream');
-  let sseBuffer = '';
-  let jsonBuffer = '';
-  let jsonBytes = 0;
-  let captured: RunUsage | undefined;
-  let usageFlushed = false;
-  let anthropicInput: number | undefined;
-  let anthropicCacheRead = 0;
-  let anthropicCacheWrite = 0;
-  let anthropicCacheWrite5m = 0;
-  let anthropicCacheWrite1h = 0;
-  let anthropicOutput: number | undefined;
-
-  const flushCapturedUsage = () => {
-    if (usageFlushed) return;
-    usageFlushed = true;
-    if (captured) onUsage(captured);
-  };
-
-  const inspectJson = (raw: string) => {
-    try {
-      const parsed = record(JSON.parse(raw));
-      if (protocol === 'anthropic-messages') {
-        if (parsed.type === 'message_stop') {
-          onTerminal?.();
-        }
-        if (parsed.type === 'message_start') {
-          const msgUsage = record(record(parsed.message).usage);
-          const norm = normalizeAnthropicUsage(msgUsage);
-          if (norm) {
-            anthropicInput = norm.inputTokens;
-            anthropicCacheRead = norm.cacheReadTokens ?? 0;
-            anthropicCacheWrite = norm.cacheWriteTokens ?? 0;
-            anthropicCacheWrite5m = norm.cacheWrite5mTokens ?? 0;
-            anthropicCacheWrite1h = norm.cacheWrite1hTokens ?? 0;
-            if (norm.outputTokens !== undefined) anthropicOutput = norm.outputTokens;
-          }
-        } else if (parsed.type === 'message_delta') {
-          const deltaUsage = record(parsed.usage);
-          const out = typeof deltaUsage.output_tokens === 'number' ? Math.round(deltaUsage.output_tokens) : undefined;
-          if (out !== undefined) anthropicOutput = out;
-        } else if ('usage' in parsed) {
-          const norm = normalizeAnthropicUsage(parsed.usage);
-          if (norm) captured = norm;
-        }
-        if (anthropicInput !== undefined || anthropicOutput !== undefined) {
-          captured = normalizeAnthropicUsage({
-            input_tokens: anthropicInput,
-            output_tokens: anthropicOutput,
-            cache_read_input_tokens: anthropicCacheRead,
-            cache_creation_input_tokens: anthropicCacheWrite,
-            ...(anthropicCacheWrite5m > 0 || anthropicCacheWrite1h > 0
-              ? {
-                  cache_creation: {
-                    ...(anthropicCacheWrite5m > 0 ? { ephemeral_5m_input_tokens: anthropicCacheWrite5m } : {}),
-                    ...(anthropicCacheWrite1h > 0 ? { ephemeral_1h_input_tokens: anthropicCacheWrite1h } : {}),
-                  },
-                }
-              : {}),
-          });
-        }
-        return;
-      }
-      if (
-        protocol === 'openai-responses' &&
-        (parsed.type === 'response.completed' ||
-          parsed.type === 'response.incomplete' ||
-          parsed.type === 'response.failed')
-      ) {
-        onTerminal?.();
-      }
-      // OpenAI Responses API emits usage under response.completed -> response.usage
-      const responseObj = record(parsed.response);
-      const usageObj =
-        'usage' in parsed && parsed.usage
-          ? parsed.usage
-          : 'usage' in responseObj && responseObj.usage
-            ? responseObj.usage
-            : undefined;
-      if (usageObj) {
-        const norm = normalizeOpenAiUsage(usageObj);
-        if (norm) captured = norm;
-      }
-    } catch {
-      // Ignore malformed chunks; never interrupt streaming.
-    }
-  };
-
-  const stream = new Transform({
-    transform(chunk, _encoding, callback) {
-      onActivity?.();
-      const byteLength = Buffer.isBuffer(chunk) ? chunk.byteLength : Buffer.byteLength(String(chunk), 'utf8');
-      onChunkBytes?.(byteLength);
-      const text = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
-      if (isSse) {
-        sseBuffer += text;
-        const lines = sseBuffer.split(/\r?\n/);
-        sseBuffer = lines.pop() ?? '';
-        for (const line of lines) {
-          const trimmed = line.trim();
-          if (trimmed === 'event: message_stop' && protocol === 'anthropic-messages') {
-            onTerminal?.();
-            continue;
-          }
-          if (!trimmed.startsWith('data:')) continue;
-          const payload = trimmed.slice(5).trim();
-          if (!payload) continue;
-          if (payload === '[DONE]') {
-            onTerminal?.();
-            continue;
-          }
-          if (
-            payload.includes('usage') ||
-            payload.includes('message_start') ||
-            payload.includes('message_delta') ||
-            payload.includes('message_stop') ||
-            payload.includes('response.completed') ||
-            payload.includes('response.incomplete') ||
-            payload.includes('response.failed')
-          ) {
-            inspectJson(payload);
-          }
-        }
-      } else if (jsonBytes < 512_000) {
-        jsonBytes += Buffer.byteLength(text, 'utf8');
-        jsonBuffer += text;
-      }
-      callback(null, chunk);
-    },
-    flush(callback) {
-      if (isSse && sseBuffer.trim().startsWith('data:')) {
-        const payload = sseBuffer.trim().slice(5).trim();
-        if (payload === '[DONE]') onTerminal?.();
-        else if (payload) inspectJson(payload);
-      } else if (!isSse && jsonBuffer.trim()) {
-        inspectJson(jsonBuffer);
-      }
-      flushCapturedUsage();
-      callback();
-    },
-  });
-
-  return { stream, flushCapturedUsage };
-}
 
 const LIMIT = 2 * 1024 * 1024;
 async function body(request: IncomingMessage, limit = LIMIT): Promise<Data> {
@@ -422,6 +229,10 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
   let providerError: string | undefined;
   let providerErrorDetail: PiProxyErrorDetail | undefined;
   let capturedUsage: RunUsage | undefined;
+  let midTurnCompacting = false;
+  let midTurnCompactCalls = 0;
+  let midTurnCompactionResumePending = false;
+  let effectiveInput: RuntimeInput = input;
   let closed = false;
   const proxyAbort = new AbortController();
   const upstreamSignal = AbortSignal.any([input.signal, proxyAbort.signal]);
@@ -553,6 +364,30 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
     }
     if (action !== actionPath || content.model !== input.modelId || !destination) {
       throw new HostError('INVALID_MODEL_DESTINATION');
+    }
+    if (midTurnCompacting) {
+      if (midTurnCompactCalls >= MAX_PI_COMPACT_REQUESTS) {
+        throw new HostError('MODEL_DUPLICATE_DISPATCH', { reason: 'mid_turn_compaction_budget_exceeded' });
+      }
+      midTurnCompactCalls += 1;
+      const forwardResult = await forwardPiCompactUpstream({
+        connection: input.connection,
+        modelId: input.modelId,
+        protocol,
+        destination,
+        actionPath,
+        isChatGptSiwc,
+        content,
+        incomingHeaders: request.headers as Record<string, string | string[] | undefined>,
+        activeCredentials,
+        refreshCredentials: input.refreshCredentials,
+        upstreamSignal,
+        response,
+        isClosed: () => closed,
+        onActivity: options.onActivity,
+      });
+      activeCredentials = forwardResult.activeCredentials;
+      return;
     }
     const upstreamMessages = Array.isArray(content.messages) ? content.messages.map(record) : [];
     const upstreamResponsesItems =
@@ -715,7 +550,11 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       providerError ||
       inFlight ||
       exceededRecoveryBudget ||
-      (started && newToolIds.length === 0 && !canRecoverLocalToolError && !hasAuthorizedSteer)
+      (started &&
+        newToolIds.length === 0 &&
+        !canRecoverLocalToolError &&
+        !hasAuthorizedSteer &&
+        !midTurnCompactionResumePending)
     ) {
       const reason = providerError
         ? 'provider_error'
@@ -928,7 +767,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         return [{ type: 'function', function: { name, description, parameters: tool.inputSchema } }];
       });
       const dispatched = await dispatchPiProxyUpstream({
-        input,
+        input: effectiveInput,
         protocol,
         destination,
         actionPath,
@@ -1015,6 +854,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         return;
       }
       accepted = true;
+      midTurnCompactionResumePending = false;
       steerMatch?.markConsumed();
       input.accepted();
       streamStage = 'upstream_stream';
@@ -1164,6 +1004,37 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
     rejectedBeforeExecution: () => rejectionProven,
     usage: () => capturedUsage,
     authorizeSteer: steerLedger.authorize,
+    setMidTurnCompacting(active: boolean) {
+      midTurnCompacting = active;
+    },
+    applyMidTurnCompaction(summary: string) {
+      const cleaned = summary.trim();
+      if (!cleaned) return;
+      const baseSegments = effectiveInput.systemSegments;
+      const nextSegments = baseSegments
+        ? appendSystemBlocks(
+            {
+              ...baseSegments,
+              context: baseSegments.context.filter((block) => block.source !== 'compaction_summary'),
+            },
+            'context',
+            [promptBlock('bot:compaction_summary', 'compaction_summary', cleaned)],
+          )
+        : undefined;
+      const latestUser = effectiveInput.messages.findLast((msg) => msg.role === 'user');
+      const systemMessages = nextSegments
+        ? [{ role: 'system' as const, content: renderSystemSegments(nextSegments) }]
+        : [
+            ...effectiveInput.messages.filter((msg) => msg.role === 'system'),
+            { role: 'system' as const, content: `Compacted conversation summary:\n${cleaned}` },
+          ];
+      effectiveInput = {
+        ...effectiveInput,
+        ...(nextSegments ? { systemSegments: nextSegments } : {}),
+        messages: latestUser ? [...systemMessages, latestUser] : systemMessages,
+      };
+      midTurnCompactionResumePending = true;
+    },
     close() {
       closed = true;
       proxyAbort.abort();

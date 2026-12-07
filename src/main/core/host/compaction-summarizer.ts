@@ -63,10 +63,11 @@ async function runCompactionCall(
 
 /**
  * Creates the host compaction summarizer with:
- * 1. Native in-place warm compaction for `native_cli` harnesses (`claude` `/compact`,
- *    `codex` `thread/compact/start`) via `models.compactNativeSession`;
- * 2. Warm-prefix cache reuse for verified `host_warm_session` pre-expiry compactions
- *    (reusing `systemSegments`, message prefix, tools, and `promptCacheKey` at 0.1x read cost);
+ * 1. Runtime-native compaction (`claude` `/compact`, `codex` `thread/compact/start`,
+ *    and `pi` `compact` RPC + `get_session_stats`) via `models.compactNativeSession`;
+ * 2. Warm-prefix cache reuse for verified `host_warm_session` sessions
+ *    (prioritized ahead of native compaction during `preExpiry` so 1h prompt caches
+ *    reuse warm prefixes at 0.1x read cost);
  * 3. Transparent cold-summary fallback when native or warm paths are unavailable or fail.
  */
 export function createHostCompactionSummarizer(models: Models): CompactionSummarizer {
@@ -76,11 +77,13 @@ export function createHostCompactionSummarizer(models: Models): CompactionSummar
     selection,
     messages,
     instructions,
+    preExpiry,
     warmPrefix,
     nativeTarget,
     onNativeCompacted,
   }) => {
-    if (nativeTarget && models.compactNativeSession) {
+    const tryNativeCompaction = async (): Promise<string | undefined> => {
+      if (!nativeTarget || !models.compactNativeSession) return undefined;
       try {
         const nativeResult = await models.compactNativeSession({
           botId,
@@ -94,14 +97,16 @@ export function createHostCompactionSummarizer(models: Models): CompactionSummar
         });
         if (nativeResult.status === 'compacted') {
           onNativeCompacted?.({ ...(nativeResult.usage ? { usage: nativeResult.usage } : {}) });
-          return nativeResult.summary?.trim() || 'Compacted in-place by native CLI session to preserve warm context.';
+          return nativeResult.summary?.trim() || 'Compacted in-place by native runtime session to preserve context.';
         }
       } catch {
-        // Fall back transparently to host cold summary below without polluting the CLI thread.
+        // Fall back transparently below without polluting the runtime thread.
       }
-    }
+      return undefined;
+    };
 
-    if (warmPrefix && warmPrefix.messages.length > 0) {
+    const tryWarmPrefixCompaction = async (): Promise<string | undefined> => {
+      if (!warmPrefix || warmPrefix.messages.length === 0) return undefined;
       try {
         const coalescedWarm: PromptMessage[] = [];
         for (const msg of warmPrefix.messages) {
@@ -168,8 +173,21 @@ export function createHostCompactionSummarizer(models: Models): CompactionSummar
         const warmText = await runCompactionCall(models, botId, warmPrepared, sessionId);
         if (warmText && warmText.length >= 24) return warmText;
       } catch {
-        // Fall back transparently to the 48KB bounded cold compaction prompt below.
+        // Fall back transparently below.
       }
+      return undefined;
+    };
+
+    if (preExpiry && warmPrefix) {
+      const warmSummary = await tryWarmPrefixCompaction();
+      if (warmSummary) return warmSummary;
+      const nativeSummary = await tryNativeCompaction();
+      if (nativeSummary) return nativeSummary;
+    } else {
+      const nativeSummary = await tryNativeCompaction();
+      if (nativeSummary) return nativeSummary;
+      const warmSummary = await tryWarmPrefixCompaction();
+      if (warmSummary) return warmSummary;
     }
 
     const promptMessages = buildCompactionPrompt(messages, instructions);

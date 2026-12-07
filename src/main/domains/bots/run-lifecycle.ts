@@ -727,6 +727,14 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         historyEpoch: bot.historyEpoch,
         sessionHistoryEpoch: session.historyEpoch ?? 0,
         ...(historyScope !== 'none' ? { compactionId: compaction?.id ?? null } : {}),
+        ...(isOwnerInteractive1on1 && sessionMode === 'resume_owned' && historyScope !== 'none'
+          ? {
+              autoCompactPolicy: {
+                threshold: bot.autoCompactThreshold ?? 0.8,
+                allowExtendedContextWindow: bot.allowExtendedContextWindow === true,
+              },
+            }
+          : {}),
         ...(preserveNativeWarmPrefix && selectedHistory.summary
           ? { fallbackCompactionSummary: selectedHistory.summary }
           : {}),
@@ -1008,7 +1016,25 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
           }
           const observedUsage = run.usage ?? (run.result?.usage as Data | undefined);
           autoCompactor.observeUsage(freshSession.id, observedUsage);
-          autoCompactor.maybeAutoCompact(bot, freshSession, run);
+          autoCompactor.reconcileObservedUsage(bot, freshSession, run);
+          const rawNativeCompactions = run.result?.nativeCompactions;
+          const recordedMidTurn =
+            Array.isArray(rawNativeCompactions) && rawNativeCompactions.length > 0
+              ? autoCompactor.recordMidTurnNativeCompactions(
+                  bot,
+                  freshSession,
+                  run,
+                  rawNativeCompactions as Array<{
+                    summary: string;
+                    beforeTokens?: number;
+                    afterTokens?: number;
+                    reason?: string;
+                  }>,
+                )
+              : false;
+          if (!recordedMidTurn) {
+            autoCompactor.maybeAutoCompact(bot, freshSession, run);
+          }
           autoCompactor.sessionIdle(bot.id, freshSession.id);
           onTurnSettled?.(bot.id, freshSession.id);
         }

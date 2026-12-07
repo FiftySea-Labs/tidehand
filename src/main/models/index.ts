@@ -564,6 +564,16 @@ export function createModels(
         return { status: 'unsupported', reason: `runtime_${connection.kind}_no_native_compaction` };
       }
       const credentials = await credentialsFor(secrets, connection, oauth, { chatGptSiwc });
+      const catalogModel = store
+        .list<Model>(TABLE.model)
+        .find((m) => m.connectionId === owned.connectionId && m.modelId === owned.modelId);
+      const contextWindow = catalogModel?.overrides?.contextWindow ?? catalogModel?.contextWindow;
+      const maxOutput = catalogModel?.overrides?.maxOutput ?? catalogModel?.maxOutput;
+      const protocol = catalogModel?.protocol ?? connection.protocol;
+      const refreshCredentials =
+        connection.authMode === 'oauth' || connection.presetId === CHATGPT_SIWC_PRESET_ID
+          ? () => credentialsFor(secrets, connection, oauth, { chatGptSiwc, forceRefresh: true })
+          : undefined;
       activeExecutions += 1;
       try {
         const result = await runtime.compactSession({
@@ -571,7 +581,11 @@ export function createModels(
           modelId: owned.modelId,
           handle: owned.handle,
           ...((owned.cwd ?? request.cwd) ? { cwd: owned.cwd ?? request.cwd } : {}),
+          ...(protocol ? { protocol } : {}),
+          ...(typeof contextWindow === 'number' && contextWindow > 0 ? { contextWindow } : {}),
+          ...(typeof maxOutput === 'number' && maxOutput > 0 ? { maxOutput } : {}),
           credentials,
+          ...(refreshCredentials ? { refreshCredentials } : {}),
           instructions: request.instructions,
           signal: request.signal,
         });

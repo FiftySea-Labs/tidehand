@@ -1,13 +1,22 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { modelProtocol } from '../../shared/provider-presets';
-import { HostError, type Data, type RunUsage } from '../../shared/host';
+import { HostError, type Data, type NativeCompactionResult, type RunUsage } from '../../shared/host';
 import { redactText } from '../diagnostics/redact';
 import { normalizeGenericUsage } from '../../shared/usage-normalize';
 import { assertEndpointStatus, endpoint, readLimited } from './network';
 import { probeOllamaCapabilities, resolveOllamaRoot } from './ollama-capabilities';
-import { completion, executablePath, processEnv, ProtocolClient, workspace, type ChildProcesses } from './process';
+import { createPiCompactProxy } from './pi-compact-proxy';
+import {
+  completion,
+  executablePath,
+  processEnv,
+  ProtocolClient,
+  ProtocolError,
+  workspace,
+  type ChildProcesses,
+} from './process';
 import { buildModelProxyEnv } from './proxy-env';
 import { piProxy, resolvePiToolBindings, type PiProxyErrorDetail } from './pi-proxy';
 import type { ResolveRuntime } from './runtimes/manager';
@@ -20,6 +29,7 @@ import {
   RunError,
   str,
   type ListedModel,
+  type NativeMidTurnCompaction,
   type Runtime,
   type RuntimeOutput,
 } from './types';
@@ -46,6 +56,22 @@ export function bridgeSource(
 }
 
 const GENERIC_GATEWAY_ERROR_RE = /TideHand model gateway rejected the request|Model endpoint rejected the request/iu;
+const PI_COMPACT_NOOP_RE = /nothing to compact|too small|already compacted/iu;
+const PI_COMPACT_RPC_TIMEOUT_MS = 55_000;
+const PI_SESSION_STATS_TIMEOUT_MS = 2_000;
+
+function positiveFiniteNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.round(value) : undefined;
+}
+
+async function hasPiSessionJsonl(historyDir: string): Promise<boolean> {
+  try {
+    const entries = await readdir(historyDir);
+    return entries.some((entry) => entry.endsWith('.jsonl'));
+  } catch {
+    return false;
+  }
+}
 
 export function mergePiErrorDetails(
   proxyDetail: PiProxyErrorDetail | undefined,
@@ -139,6 +165,18 @@ export function createPi(
           const config = join(dir, 'pi');
           const extension = join(dir, 'tidehand.ts');
           await mkdir(config, { mode: 0o700 });
+          const modelWindow = input.contextWindow ?? 32_768;
+          const enableAutoCompaction =
+            input.sessionMode !== 'new_ephemeral' &&
+            !input.probe &&
+            typeof input.autoCompactTargetTokens === 'number' &&
+            Number.isFinite(input.autoCompactTargetTokens) &&
+            input.autoCompactTargetTokens > 0 &&
+            modelWindow > 1024;
+          const targetTrigger = enableAutoCompaction
+            ? Math.min(modelWindow - 1, Math.max(1024, Math.floor(input.autoCompactTargetTokens!)))
+            : undefined;
+          const reserveTokens = targetTrigger !== undefined ? Math.max(1, modelWindow - targetTrigger) : undefined;
           await writeFile(
             join(config, 'models.json'),
             JSON.stringify({
@@ -154,7 +192,7 @@ export function createPi(
                       type: 'chat',
                       input: ['text'],
                       reasoning: !!input.effort,
-                      contextWindow: input.contextWindow ?? 32768,
+                      contextWindow: modelWindow,
                       maxTokens: input.maxOutput ?? 4096,
                       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
                     },
@@ -164,6 +202,18 @@ export function createPi(
             }),
             { mode: 0o600 },
           );
+          if (enableAutoCompaction && reserveTokens !== undefined) {
+            await writeFile(
+              join(config, 'settings.json'),
+              JSON.stringify({
+                compaction: {
+                  enabled: true,
+                  reserveTokens,
+                },
+              }),
+              { mode: 0o600 },
+            );
+          }
           const args = [...piRpcArguments];
           let handle: string | undefined;
           let workDir = join(dir, 'work');
@@ -207,7 +257,11 @@ export function createPi(
           if (selection.id !== input.modelId || selection.provider !== 'tidehand')
             throw new HostError('MODEL_NOT_FOUND');
           await client.call('set_auto_retry', { enabled: false });
-          await client.call('set_auto_compaction', { enabled: false });
+          if (enableAutoCompaction) {
+            await client.call('set_auto_compaction', { enabled: true }).catch(() => {});
+          } else {
+            await client.call('set_auto_compaction', { enabled: false });
+          }
           if (input.effort) await client.call('set_thinking_level', { level: input.effort });
 
           const complete = completion<RuntimeOutput>(input.signal, () => {
@@ -219,8 +273,33 @@ export function createPi(
           let failed = false;
           let assistantErrorMessage: string | undefined;
           let fallbackUsage: RunUsage | undefined;
+          const nativeCompactions: NativeMidTurnCompaction[] = [];
           client.notify = (event) => {
             complete.touch();
+            if (event.type === 'compaction_start') {
+              proxy.setMidTurnCompacting(true);
+              return;
+            }
+            if (event.type === 'compaction_end') {
+              proxy.setMidTurnCompacting(false);
+              if (event.aborted !== true && event.result && typeof event.result === 'object') {
+                const res = record(event.result);
+                const summary = str(res.summary)?.trim();
+                if (summary) {
+                  const beforeTokens = positiveFiniteNumber(res.tokensBefore);
+                  const afterTokens = positiveFiniteNumber(res.estimatedTokensAfter);
+                  const reason = str(event.reason);
+                  nativeCompactions.push({
+                    summary,
+                    ...(beforeTokens !== undefined ? { beforeTokens } : {}),
+                    ...(afterTokens !== undefined ? { afterTokens } : {}),
+                    ...(reason ? { reason } : {}),
+                  });
+                  proxy.applyMidTurnCompaction(summary);
+                }
+              }
+              return;
+            }
             const update = record(event.assistantMessageEvent);
             if (event.type === 'message_update' && update.type === 'text_delta' && typeof update.delta === 'string') {
               text += update.delta;
@@ -271,7 +350,12 @@ export function createPi(
                 complete.reject(new RunError('MODEL_PROMPT_NOT_STARTED', 'unexecuted', true));
               } else {
                 const usage = proxy.usage() ?? fallbackUsage;
-                complete.resolve({ text, handle, ...(usage ? { usage } : {}) });
+                complete.resolve({
+                  text,
+                  handle,
+                  ...(usage ? { usage } : {}),
+                  ...(nativeCompactions.length > 0 ? { nativeCompactions } : {}),
+                });
               }
             }
           };
@@ -302,6 +386,158 @@ export function createPi(
         } finally {
           rpc?.close();
           proxy.close();
+        }
+      });
+    },
+    async compactSession(input): Promise<NativeCompactionResult> {
+      if (!/^[0-9a-f-]{36}$/u.test(input.handle) || !/^[0-9a-f-]{36}$/u.test(input.connection.id)) {
+        return { status: 'session_missing', reason: 'invalid_handle' };
+      }
+      if (!input.connection.baseUrl) {
+        return { status: 'failed', reason: 'invalid_model_destination' };
+      }
+      const ownedDir = join(root, input.connection.id, String(input.connection.identityEpoch), input.handle);
+      const historyDir = join(ownedDir, 'history');
+      const workDir = join(ownedDir, 'work');
+      if (!(await hasPiSessionJsonl(historyDir))) {
+        return { status: 'session_missing', reason: 'pi_session_missing' };
+      }
+      const protocol = modelProtocol(input.protocol ?? input.connection.protocol);
+      return workspace(async (dir) => {
+        const executable = await resolveExecutable(input.connection.executable, 'pi', input.signal);
+        if (input.signal.aborted) return { status: 'failed', reason: 'aborted' };
+        const compactProxy = await createPiCompactProxy(input);
+        let rpc: ProtocolClient | undefined;
+        let onAbort: (() => void) | undefined;
+        try {
+          const config = join(dir, 'pi');
+          await mkdir(config, { mode: 0o700 });
+          await mkdir(workDir, { recursive: true, mode: 0o700 });
+          await writeFile(
+            join(config, 'models.json'),
+            JSON.stringify({
+              providers: {
+                tidehand: {
+                  baseUrl: compactProxy.baseUrl,
+                  api: protocol === 'openai-chat' ? 'openai-completions' : protocol,
+                  apiKey: 'tidehand-local-gateway',
+                  models: [
+                    {
+                      id: input.modelId,
+                      name: input.modelId,
+                      type: 'chat',
+                      input: ['text'],
+                      reasoning: false,
+                      contextWindow: input.contextWindow ?? 128_000,
+                      maxTokens: input.maxOutput ?? 16_384,
+                      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                    },
+                  ],
+                },
+              },
+            }),
+            { mode: 0o600 },
+          );
+          const args = [...piRpcArguments, '--session-dir', historyDir, '--session-id', input.handle];
+          const proxyEnv = await buildModelProxyEnv({
+            targetUrl: input.connection.baseUrl ?? 'https://api.openai.com/v1',
+          });
+          const client = new ProtocolClient(
+            processes.start(
+              executable,
+              args,
+              workDir,
+              processEnv(dir, executable, {
+                ...proxyEnv,
+                ...(input.credentials.envVars ?? {}),
+                PI_CODING_AGENT_DIR: config,
+              }),
+            ),
+            'pi',
+          );
+          rpc = client;
+
+          let eventSummary: string | undefined;
+          let eventAfterTokens: number | undefined;
+          client.notify = (event) => {
+            if (event.type !== 'compaction_end') return;
+            const res = record(event.result);
+            const sum = str(res.summary)?.trim();
+            if (sum) eventSummary = sum;
+            const est = positiveFiniteNumber(res.estimatedTokensAfter);
+            if (est !== undefined) eventAfterTokens = est;
+          };
+
+          let abortReject: ((err: Error) => void) | undefined;
+          const abortPromise = new Promise<never>((_resolve, reject) => {
+            abortReject = reject;
+          });
+          void abortPromise.catch(() => {});
+          onAbort = () => {
+            void client.call('abort').catch(() => {});
+            abortReject?.(new HostError('EXECUTION_CANCELLED'));
+          };
+          input.signal.addEventListener('abort', onAbort, { once: true });
+          if (input.signal.aborted) return { status: 'failed', reason: 'aborted' };
+
+          const selection = await Promise.race([
+            client.call('set_model', { provider: 'tidehand', modelId: input.modelId }),
+            abortPromise,
+          ]);
+          if (selection.id !== input.modelId || selection.provider !== 'tidehand') {
+            return { status: 'failed', reason: 'model_not_found' };
+          }
+          await Promise.race([client.call('set_auto_retry', { enabled: false }), abortPromise]);
+          await Promise.race([client.call('set_auto_compaction', { enabled: false }), abortPromise]);
+
+          const compactParams: Data = input.instructions?.trim()
+            ? { customInstructions: input.instructions.trim() }
+            : {};
+          const compactResult = await Promise.race([
+            client.call('compact', compactParams, PI_COMPACT_RPC_TIMEOUT_MS),
+            abortPromise,
+          ]);
+
+          const summary = str(compactResult.summary)?.trim() || eventSummary;
+          const resultAfterTokens = positiveFiniteNumber(compactResult.estimatedTokensAfter) ?? eventAfterTokens;
+          let statsAfterTokens: number | undefined;
+          if (!input.signal.aborted) {
+            try {
+              const stats = await client.call('get_session_stats', {}, PI_SESSION_STATS_TIMEOUT_MS);
+              const contextUsage = record(stats.contextUsage);
+              statsAfterTokens = positiveFiniteNumber(contextUsage.tokens);
+            } catch {
+              // Best-effort post-compaction stats probe; fall back to compactResult.estimatedTokensAfter.
+            }
+          }
+          const postTokens = statsAfterTokens ?? resultAfterTokens;
+          return {
+            status: 'compacted',
+            ...(summary ? { summary } : {}),
+            updatedHandle: input.handle,
+            ...(postTokens !== undefined ? { usage: { contextTokens: postTokens } } : {}),
+          };
+        } catch (error) {
+          if (input.signal.aborted || (error instanceof HostError && error.code === 'EXECUTION_CANCELLED')) {
+            return { status: 'failed', reason: 'aborted' };
+          }
+          const message =
+            error instanceof ProtocolError
+              ? (error.protocolMessage ?? error.message)
+              : error instanceof Error
+                ? error.message
+                : String(error);
+          if (PI_COMPACT_NOOP_RE.test(message)) {
+            return { status: 'unsupported', reason: 'nothing_to_compact' };
+          }
+          return {
+            status: 'failed',
+            reason: redactText(compactProxy.error() ?? message, { maxLength: 256 }),
+          };
+        } finally {
+          if (onAbort) input.signal.removeEventListener('abort', onAbort);
+          rpc?.close();
+          compactProxy.close();
         }
       });
     },

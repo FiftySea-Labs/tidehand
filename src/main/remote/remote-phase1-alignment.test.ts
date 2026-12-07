@@ -133,6 +133,34 @@ test('AC-P1-1: security redlines block workspacePath, allowShell:true, allowWork
     assert.equal(relaxed.ok, false);
     assert.equal(relaxed.error.code, 'REMOTE_PRIVILEGE_REQUIRED');
 
+    // 3b. allowExtendedContextWindow toggles cleanly and is preserved on unrelated updates.
+    const extendedOn = await ctx.gateway.dispatchInvoke(ctx.ownerDevice, 'remote.botUpdate', {
+      botId: botDto.id,
+      expectedVersion: tightenedDto.version,
+      allowExtendedContextWindow: true,
+    });
+    assert.equal(extendedOn.ok, true);
+    const extendedOnDto = extendedOn.value as Record<string, unknown>;
+    assert.equal(extendedOnDto.allowExtendedContextWindow, true);
+
+    const renamedOnly = await ctx.gateway.dispatchInvoke(ctx.ownerDevice, 'remote.botUpdate', {
+      botId: botDto.id,
+      expectedVersion: extendedOnDto.version,
+      name: 'Mobile Helper Renamed',
+    });
+    assert.equal(renamedOnly.ok, true);
+    const renamedDto = renamedOnly.value as Record<string, unknown>;
+    assert.equal(renamedDto.allowExtendedContextWindow, true);
+
+    const extendedOff = await ctx.gateway.dispatchInvoke(ctx.ownerDevice, 'remote.botUpdate', {
+      botId: botDto.id,
+      expectedVersion: renamedDto.version,
+      allowExtendedContextWindow: false,
+    });
+    assert.equal(extendedOff.ok, true);
+    const extendedOffDto = extendedOff.value as Record<string, unknown>;
+    assert.equal(extendedOffDto.allowExtendedContextWindow, undefined);
+
     // 4. Flow security redlines: allowWorkspaceWrite:true / allowShell:true / workspacePath rejected
     const badFlow = await ctx.gateway.dispatchInvoke(ctx.ownerDevice, 'remote.flowSave', {
       name: 'Bad Flow',

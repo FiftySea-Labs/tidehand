@@ -601,7 +601,12 @@ export class ProtocolClient {
     if (frame.error != null || frame.success === false) {
       const errObj = record(frame.error);
       const code = errObj.code;
-      const msg = typeof errObj.message === 'string' ? errObj.message.slice(0, 512) : undefined;
+      const msg =
+        typeof frame.error === 'string'
+          ? frame.error.slice(0, 512)
+          : typeof errObj.message === 'string'
+            ? errObj.message.slice(0, 512)
+            : undefined;
       const protocolData = sanitizeProtocolErrorData(errObj.data);
       const protocolError = new ProtocolError(
         entry.method,

@@ -7,7 +7,6 @@ import {
   type Item,
   type ModelSelection,
   type PromptMessage,
-  type PromptPart,
   type Run,
   type Store,
   type SystemSegments,
@@ -23,14 +22,14 @@ import {
   WORKSPACE_DOC_SNAPSHOTS_TABLE,
   type WorkspaceDocSnapshotRecord,
 } from '../../context/workspace-instructions-snapshot';
-import { HARNESS_DESCRIPTORS, type HarnessCompactionOwnership } from '../../models/harness-descriptors';
-import { modelRoutes } from '../../models/provider-pools';
-import type { Kind } from '../../models/types';
+import type { HarnessCompactionOwnership } from '../../models/harness-descriptors';
+import type { NativeMidTurnCompaction } from '../../models/types';
 import { CacheExpiryCompactionScheduler } from '../cache-expiry-compaction';
 import { OWNER_PRINCIPAL_ID } from '../../remote/acl/types';
 import { replayContextFingerprint, terminal } from '../common';
 import {
   evaluateAutoCompactionGuard,
+  reconcileCompactionGuardUsage,
   recordAutoCompactionFailure,
   recordAutoCompactionSuccess,
   resetCompactionGuard,
@@ -41,6 +40,7 @@ import {
   latestCompaction,
   persistCompaction,
   readWorkspaceInstructions,
+  resolveContextWindow,
   selectEligibleCompactionMessages,
   type CompactionSummarizer,
   type ContextMessage,
@@ -52,12 +52,28 @@ import { memorySnapshotId } from '../memory-prompt';
 import type { MemorySessionSnapshot } from '../memory-model';
 import { formatWorkspaceRosterPrompt } from '../object-calls';
 import {
+  computePostCompactionBaseTokens,
+  createLiveWarmPrefixStore,
+  EXTENDED_CONTEXT_SOFT_CAP,
+  resolveEffectiveAutoCompactWindow,
+  resolveSessionCompactionOwnership,
+  type LiveWarmPrefixMessage,
+  type LiveWarmPrefixSnapshot,
+} from './auto-compaction-helpers';
+import {
   computeBotContextFingerprint,
   formatRuntimeEnvironmentContext,
   type Bot,
   type Message,
   type Session,
 } from './types';
+
+export {
+  EXTENDED_CONTEXT_SOFT_CAP,
+  resolveEffectiveAutoCompactWindow,
+  type LiveWarmPrefixMessage,
+  type LiveWarmPrefixSnapshot,
+};
 
 export interface BotAutoCompactionDeps {
   store: Store;
@@ -70,205 +86,20 @@ export interface BotAutoCompactionDeps {
   getCompactionSummarizer?: () => CompactionSummarizer | undefined;
 }
 
-interface ResolvedCompactionOwnership {
-  ownership?: HarnessCompactionOwnership;
-  harnessSessionKey: string;
-  ownedFingerprint?: string;
-  ownedCwd?: string;
-}
-
-function resolveSessionCompactionOwnership(
-  store: Store,
-  botId: string,
-  sessionId: string,
-  selection?: ModelSelection,
-): ResolvedCompactionOwnership {
-  const resolveKindByConnectionId = (connectionId: string | undefined): Kind | undefined => {
-    if (!connectionId) return undefined;
-    const conn = store.get<Item & { kind?: Kind }>(STORE_TABLES.model_connections, connectionId);
-    return conn?.kind;
-  };
-  const canonicalKey = computeHarnessSessionKey(botId, sessionId);
-  const canonicalOwned = store.get<Item & { connectionId?: string; fingerprint?: string; cwd?: string }>(
-    STORE_TABLES.harness_sessions,
-    canonicalKey,
-  );
-  const legacyOwned = canonicalOwned
-    ? undefined
-    : store.get<Item & { connectionId?: string; fingerprint?: string; cwd?: string }>(
-        STORE_TABLES.harness_sessions,
-        sessionId,
-      );
-  const owned = canonicalOwned ?? legacyOwned;
-  const harnessSessionKey = canonicalOwned ? canonicalKey : legacyOwned ? sessionId : canonicalKey;
-  let kind = resolveKindByConnectionId(owned?.connectionId);
-  if (!kind && selection?.kind === 'direct') {
-    kind = resolveKindByConnectionId(selection.connectionId);
-  } else if (!kind && (selection?.kind === 'modelRoute' || selection?.kind === 'providerRoute')) {
-    const route = modelRoutes(store).find((r) => r.id === selection.routeId);
-    const first = route?.candidates?.find((c) => c.enabled !== false);
-    kind = resolveKindByConnectionId(first?.connectionId);
-  }
-  return {
-    ownership: kind ? HARNESS_DESCRIPTORS[kind]?.compactionOwnership : undefined,
-    harnessSessionKey,
-    ownedFingerprint: typeof owned?.fingerprint === 'string' && owned.fingerprint ? owned.fingerprint : undefined,
-    ownedCwd: typeof owned?.cwd === 'string' && owned.cwd ? owned.cwd : undefined,
-  };
-}
-
-export interface LiveWarmPrefixMessage {
-  readonly role: 'user' | 'assistant';
-  readonly content: string;
-  readonly parts?: PromptPart[];
-  /** Max DB message seq represented by this wire message (used for exact prefix slicing when keepRecent > 0). */
-  readonly maxSeq?: number;
-}
-
-export const EXTENDED_CONTEXT_SOFT_CAP = 200_000;
-
-/**
- * Caps automatic compaction window calculation at 200K tokens for ultra-long-window models
- * unless the BOT explicitly opts into extended context pricing via `allowExtendedContextWindow`.
- */
-export function resolveEffectiveAutoCompactWindow(windowTokens: number, allowExtendedContextWindow?: boolean): number {
-  if (windowTokens > EXTENDED_CONTEXT_SOFT_CAP && allowExtendedContextWindow !== true) {
-    return EXTENDED_CONTEXT_SOFT_CAP;
-  }
-  return windowTokens;
-}
-
-export interface LiveWarmPrefixSnapshot {
-  readonly botId?: string;
-  readonly compactionId: string;
-  readonly connectionId?: string;
-  readonly modelId?: string;
-  readonly routeId?: string;
-  readonly routeVersion?: number;
-  readonly routeModelKey?: string;
-  readonly promptCacheKey?: string;
-  readonly steerMutatedPrefix?: boolean;
-  readonly systemSegments: SystemSegments;
-  readonly tools?: ToolDefinition[];
-  /** Exact post-dispatch non-system messages sent to upstream (including <turn-context>, <referenced-context>, parts), plus the settled assistant turn. */
-  readonly messages?: readonly LiveWarmPrefixMessage[];
-  readonly capturedAt?: number;
-}
-
-const MAX_LIVE_WARM_PREFIXES = 64;
-const WARM_PREFIX_TTL_MS = 65 * 60_000;
-
 export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
   const inFlightCompactions = new Map<string, Promise<void>>();
-  const liveWarmPrefixes = new Map<string, LiveWarmPrefixSnapshot & { readonly capturedAt: number }>();
-  const invalidatedWarmSessions = new Set<string>();
-
-  type LiveWarmPrefixLookup =
-    | { readonly status: 'hit'; readonly entry: LiveWarmPrefixSnapshot & { readonly capturedAt: number } }
-    | { readonly status: 'missing' }
-    | { readonly status: 'cold_fallback' };
+  const warmPrefixStore = createLiveWarmPrefixStore(deps.store);
 
   function recordWarmPrefixSnapshot(sessionId: string, snapshot: LiveWarmPrefixSnapshot): void {
-    const now = snapshot.capturedAt ?? Date.now();
-    // Ignore pre-dispatch stubs while a session is explicitly invalidated (e.g. after model switch)
-    // until an actual upstream turn settles with a confirmed connection or wire transcript.
-    if (invalidatedWarmSessions.has(sessionId) && !snapshot.connectionId && !snapshot.messages?.length) {
-      return;
-    }
-    const existing = liveWarmPrefixes.get(sessionId);
-    // Preserve an unexpired post-dispatch wire snapshot (with messages) against pre-dispatch overwrites
-    // so a failed/cancelled next turn never degrades warm compaction back to DB reconstruction.
-    if (
-      !snapshot.messages?.length &&
-      existing?.messages?.length &&
-      existing.compactionId === snapshot.compactionId &&
-      now - existing.capturedAt <= WARM_PREFIX_TTL_MS
-    ) {
-      return;
-    }
-    invalidatedWarmSessions.delete(sessionId);
-    const normalized: LiveWarmPrefixSnapshot & { readonly capturedAt: number } = {
-      ...snapshot,
-      capturedAt: now,
-    };
-    liveWarmPrefixes.delete(sessionId);
-    liveWarmPrefixes.set(sessionId, normalized);
-    if (liveWarmPrefixes.size > MAX_LIVE_WARM_PREFIXES) {
-      const oldest = liveWarmPrefixes.keys().next().value;
-      if (oldest !== undefined) liveWarmPrefixes.delete(oldest);
-    }
+    warmPrefixStore.record(sessionId, snapshot);
   }
 
-  function getLiveWarmPrefix(
-    sessionId: string,
-    compactionKey: string,
-    selectionUsed?: ModelSelection,
-  ): LiveWarmPrefixLookup {
-    if (invalidatedWarmSessions.has(sessionId)) {
-      return { status: 'cold_fallback' };
-    }
-    const entry = liveWarmPrefixes.get(sessionId);
-    if (!entry) return { status: 'missing' };
-    if (Date.now() - entry.capturedAt > WARM_PREFIX_TTL_MS) {
-      liveWarmPrefixes.delete(sessionId);
-      return { status: 'cold_fallback' };
-    }
-    if (entry.compactionId !== compactionKey) return { status: 'cold_fallback' };
-    if (selectionUsed?.kind === 'direct') {
-      if (entry.routeId !== undefined) return { status: 'cold_fallback' };
-      if (
-        entry.connectionId &&
-        (entry.connectionId !== selectionUsed.connectionId ||
-          (entry.modelId && entry.modelId !== selectionUsed.modelId))
-      ) {
-        return { status: 'cold_fallback' };
-      }
-    } else if (selectionUsed?.kind === 'modelRoute' || selectionUsed?.kind === 'providerRoute') {
-      if (entry.routeId !== selectionUsed.routeId) return { status: 'cold_fallback' };
-      if (selectionUsed.kind === 'providerRoute' && entry.routeModelKey !== selectionUsed.modelKey) {
-        return { status: 'cold_fallback' };
-      }
-      const route = modelRoutes(deps.store).find((r) => r.id === selectionUsed.routeId);
-      if (!route || route.removed || route.enabled === false) return { status: 'cold_fallback' };
-      if (entry.routeVersion !== undefined && route.version !== entry.routeVersion) {
-        return { status: 'cold_fallback' };
-      }
-      if (entry.connectionId) {
-        const enabledCandidates = (route.candidates ?? []).filter((c) => c.enabled !== false);
-        const matchesCandidate = enabledCandidates.some(
-          (c) =>
-            c.connectionId === entry.connectionId &&
-            (selectionUsed.kind !== 'modelRoute' || !c.modelId || !entry.modelId || c.modelId === entry.modelId),
-        );
-        if (!matchesCandidate) return { status: 'cold_fallback' };
-      }
-    }
-    liveWarmPrefixes.delete(sessionId);
-    liveWarmPrefixes.set(sessionId, entry);
-    return { status: 'hit', entry };
+  function getLiveWarmPrefix(sessionId: string, compactionKey: string, selectionUsed?: ModelSelection) {
+    return warmPrefixStore.lookup(sessionId, compactionKey, selectionUsed);
   }
 
   function invalidateBotWarmPrefixes(botId: string): void {
-    const botSessionIds = new Set(
-      deps.store
-        .list<Session>(STORE_TABLES.bot_sessions)
-        .filter((s) => s.botId === botId)
-        .map((s) => s.id),
-    );
-    for (const [sessionId, entry] of liveWarmPrefixes) {
-      if (entry.botId === botId || botSessionIds.has(sessionId)) {
-        liveWarmPrefixes.delete(sessionId);
-        botSessionIds.add(sessionId);
-      }
-    }
-    for (const sessionId of botSessionIds) {
-      invalidatedWarmSessions.delete(sessionId);
-      invalidatedWarmSessions.add(sessionId);
-      if (invalidatedWarmSessions.size > MAX_LIVE_WARM_PREFIXES * 4) {
-        const oldest = invalidatedWarmSessions.values().next().value;
-        if (oldest !== undefined) invalidatedWarmSessions.delete(oldest);
-      }
-    }
+    warmPrefixStore.invalidateBot(botId);
     cacheExpiryCompaction.forgetBot(botId);
   }
 
@@ -321,7 +152,7 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
   function commitAutoCompaction(
     botId: string,
     sessionId: string,
-    uncompacted: Message[],
+    uncompacted: ContextMessage[],
     beforeTokens: number,
     summaryOverride?: string,
     keepRecent = 2,
@@ -329,6 +160,8 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
     nativeInPlace?: boolean,
     afterTokensOverride?: number,
     inheritedSnapshotKey?: string,
+    postCompactionBaseTokens?: number,
+    skipLowYieldCheck?: boolean,
   ): ReturnType<typeof persistCompaction> | undefined {
     const bot = deps.store.get<Bot>(STORE_TABLES.bots, botId);
     const session = deps.store.get<Session>(STORE_TABLES.bot_sessions, sessionId);
@@ -340,11 +173,13 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
       messages: uncompacted,
       beforeTokens,
       keepRecent,
-      minReductionRatio: nativeInPlace ? 0 : 0.15,
+      minReductionRatio: nativeInPlace || skipLowYieldCheck ? 0 : 0.15,
       summaryOverride,
       nativeInPlace,
+      skipLowYieldCheck,
       inheritedSnapshotKey,
       afterTokensOverride,
+      postCompactionBaseTokens,
     });
     const freshSession = deps.store.get<Session>(STORE_TABLES.bot_sessions, session.id) ?? session;
     deps.writeMessage(freshSession, 'system', compaction.summary, {
@@ -373,7 +208,7 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
       deps.onCompacted?.(session.id);
     }
     cacheExpiryCompaction.cancel(session.id);
-    liveWarmPrefixes.delete(session.id);
+    warmPrefixStore.clearSession(session.id);
     return compaction;
   }
 
@@ -386,6 +221,7 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
     readonly beforeCompactionId?: string;
     readonly targetMaxSeq: number;
     readonly eligibleIds: string[];
+    readonly compactionOwnership?: HarnessCompactionOwnership;
     readonly warmPrefix?: WarmCompactionPrefix;
     readonly nativeTarget?: NativeCompactionTarget;
   }
@@ -416,10 +252,14 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
     const compactionOwnership = resolvedOwnership.ownership;
     const compactionKey = latest?.id ?? 'root';
 
-    // For `native_cli` harnesses with an active warm owned session on an owner 1:1 session,
-    // pass the native target so the summarizer invokes native in-place compaction (`/compact`
-    // or `thread/compact/start`) instead of degrading to a cold host summary.
-    if (isOwnerPrivateSession && compactionOwnership === 'native_cli' && resolvedOwnership.ownedFingerprint) {
+    // For `native_cli` harnesses (`claude` `/compact`, `codex` `thread/compact/start`) and `pi`
+    // (`compact` RPC + `get_session_stats`) with an active warm owned session on an owner 1:1
+    // session, pass `nativeTarget` so the summarizer invokes runtime-native compaction.
+    if (
+      isOwnerPrivateSession &&
+      resolvedOwnership.ownedFingerprint &&
+      (compactionOwnership === 'native_cli' || resolvedOwnership.kind === 'pi')
+    ) {
       nativeTarget = {
         sessionRef: session.id,
         contextFingerprint: resolvedOwnership.ownedFingerprint,
@@ -582,6 +422,7 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
       beforeCompactionId,
       targetMaxSeq,
       eligibleIds,
+      ...(compactionOwnership ? { compactionOwnership } : {}),
       ...(warmPrefix ? { warmPrefix } : {}),
       ...(nativeTarget ? { nativeTarget } : {}),
     };
@@ -749,9 +590,11 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
             (m) => (!latestNow || m.seq > latestNow.coveredUntilSeq) && m.seq <= plan.targetMaxSeq,
           );
           if (targetMessages.length < 2) return;
-          const inheritedSnapshotKey = nativeCompacted
+          const isNativeCliCompaction = nativeCompacted && plan.compactionOwnership === 'native_cli';
+          const inheritedSnapshotKey = isNativeCliCompaction
             ? (latestNow?.inheritedSnapshotKey ?? latestNow?.id ?? 'root')
             : undefined;
+          const postCompactionBaseTokens = computePostCompactionBaseTokens(breakdown, liveMessages, plan.targetMaxSeq);
           const committed = commitAutoCompaction(
             bot.id,
             session.id,
@@ -763,9 +606,11 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
               windowTokens: effectiveWindow,
               threshold,
             },
-            nativeCompacted,
+            isNativeCliCompaction,
             nativeAfterTokens,
             inheritedSnapshotKey,
+            postCompactionBaseTokens,
+            nativeCompacted,
           );
           if (nativeCompacted && committed) {
             advanceNativeHandleFingerprintIfUnchanged(freshBot, freshSession, committed, plan.nativeTarget, plan);
@@ -795,10 +640,120 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
     }
   }
 
+  function recordMidTurnNativeCompactions(
+    bot: Bot,
+    session: Session,
+    completedRun: Run,
+    compactions: readonly NativeMidTurnCompaction[],
+  ): boolean {
+    const valid = compactions.filter((entry) => typeof entry?.summary === 'string' && entry.summary.trim().length > 0);
+    const latestEntry = valid[valid.length - 1];
+    if (!latestEntry) return false;
+    const messages = deps.sessionMessages(bot.id, session.id);
+    const latest = latestCompaction(deps.store, bot.id, session.id);
+    const uncompacted = latest ? messages.filter((m) => m.seq > latest.coveredUntilSeq) : messages;
+    let eligible = selectEligibleCompactionMessages(uncompacted, 2);
+    if (eligible.length < 2) {
+      eligible = selectEligibleCompactionMessages(uncompacted, 0);
+    }
+    if (eligible.length < 2) return false;
+
+    const remembered = deps.memory(bot.id);
+    const selectionUsed = completedRun.request.modelOverride ?? bot.selection;
+    const reported =
+      extractReportedContextTokens(completedRun.usage ?? (completedRun.result?.usage as Data | undefined)) ??
+      deps.latestSessionReportedTokens(bot.id, session.id);
+    const breakdown = inspectSessionContext(deps.store, {
+      botId: bot.id,
+      sessionId: session.id,
+      botName: bot.name,
+      botRole: bot.role,
+      workspacePath: bot.workspacePath,
+      selection: selectionUsed,
+      memories: remembered.essentialItems ?? remembered.items,
+      messages,
+      lastReportedContextTokens: reported,
+      planMode: session.planMode === true,
+      searchableMemoryCount: remembered.searchableCount ?? 0,
+    });
+    const effectiveWindow = resolveEffectiveAutoCompactWindow(breakdown.windowTokens, bot.allowExtendedContextWindow);
+    const threshold = bot.autoCompactThreshold ?? 0.8;
+    const targetMaxSeq = eligible[eligible.length - 1]!.seq;
+    const postCompactionBaseTokens = computePostCompactionBaseTokens(breakdown, messages, targetMaxSeq);
+    const beforeTokens =
+      typeof latestEntry.beforeTokens === 'number' &&
+      Number.isFinite(latestEntry.beforeTokens) &&
+      latestEntry.beforeTokens > 0
+        ? Math.round(latestEntry.beforeTokens)
+        : breakdown.usedTokens;
+    const afterTokensOverride =
+      typeof latestEntry.afterTokens === 'number' &&
+      Number.isFinite(latestEntry.afterTokens) &&
+      latestEntry.afterTokens > 0
+        ? Math.round(latestEntry.afterTokens)
+        : undefined;
+
+    const committed = commitAutoCompaction(
+      bot.id,
+      session.id,
+      eligible,
+      beforeTokens,
+      latestEntry.summary,
+      0,
+      { windowTokens: effectiveWindow, threshold },
+      false,
+      afterTokensOverride,
+      undefined,
+      postCompactionBaseTokens,
+      true,
+    );
+    if (!committed) return false;
+
+    const canonicalKey = computeHarnessSessionKey(bot.id, session.id);
+    const owned = deps.store.get<Item & { fingerprint?: string; decoratorStamps?: string[] }>(
+      STORE_TABLES.harness_sessions,
+      canonicalKey,
+    );
+    if (owned) {
+      const nextBaseFingerprint = computeBotContextFingerprint({
+        botId: bot.id,
+        version: bot.version,
+        historyEpoch: bot.historyEpoch,
+        sessionHistoryEpoch: session.historyEpoch ?? 0,
+        compactionId: committed.id,
+        planMode: session.planMode === true,
+      });
+      const nextFingerprint = replayContextFingerprint(nextBaseFingerprint, owned.decoratorStamps);
+      deps.store.put(STORE_TABLES.harness_sessions, { ...owned, fingerprint: nextFingerprint });
+    }
+    return true;
+  }
+
+  function reconcileObservedUsage(bot: Bot, session: Session, completedRun?: Run) {
+    const reported = extractReportedContextTokens(
+      completedRun?.usage ?? (completedRun?.result?.usage as Data | undefined),
+    );
+    if (reported === undefined) return;
+    const selectionUsed = completedRun?.request.modelOverride ?? bot.selection;
+    const windowTokens = resolveContextWindow(deps.store, selectionUsed);
+    if (windowTokens <= 0) return;
+    const effectiveWindow = resolveEffectiveAutoCompactWindow(windowTokens, bot.allowExtendedContextWindow);
+    const threshold = bot.autoCompactThreshold ?? 0.8;
+    reconcileCompactionGuardUsage(deps.store, session.id, {
+      usedTokens: reported,
+      windowTokens: effectiveWindow,
+      threshold,
+    });
+  }
+
   function maybeAutoCompact(bot: Bot, session: Session, completedRun?: Run) {
+    const selectionUsed = completedRun?.request.modelOverride ?? bot.selection;
     if (deps.getCompactionSummarizer?.()) {
       queueMicrotask(() => {
-        void runAutoCompactAsync(bot.id, session.id, { completedRun });
+        void runAutoCompactAsync(bot.id, session.id, {
+          completedRun,
+          selectionOverride: completedRun?.request.modelOverride,
+        });
       });
       return;
     }
@@ -816,7 +771,7 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
         botName: bot.name,
         botRole: bot.role,
         workspacePath: bot.workspacePath,
-        selection: bot.selection,
+        selection: selectionUsed,
         memories: remembered.essentialItems ?? remembered.items,
         messages,
         lastReportedContextTokens: reported,
@@ -838,10 +793,24 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
       const uncompacted = latest ? messages.filter((m) => m.seq > latest.coveredUntilSeq) : messages;
       const eligible = selectEligibleCompactionMessages(uncompacted, 2);
       if (eligible.length < 2) return;
-      commitAutoCompaction(bot.id, session.id, uncompacted, breakdown.usedTokens, undefined, 2, {
-        windowTokens: effectiveWindow,
-        threshold,
-      });
+      const targetMaxSeq = eligible[eligible.length - 1]!.seq;
+      const postCompactionBaseTokens = computePostCompactionBaseTokens(breakdown, messages, targetMaxSeq);
+      commitAutoCompaction(
+        bot.id,
+        session.id,
+        uncompacted,
+        breakdown.usedTokens,
+        undefined,
+        2,
+        {
+          windowTokens: effectiveWindow,
+          threshold,
+        },
+        undefined,
+        undefined,
+        undefined,
+        postCompactionBaseTokens,
+      );
     } catch (error) {
       if (error instanceof HostError && error.code === 'COMPACTION_LOW_YIELD' && lastBreakdown) {
         recordAutoCompactionSuccess(deps.store, session.id, {
@@ -981,9 +950,11 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
           planMode: session.planMode === true,
           searchableMemoryCount: remembered.searchableCount ?? 0,
         });
-        const inheritedSnapshotKey = nativeCompacted
+        const isNativeCliCompaction = nativeCompacted && plan.compactionOwnership === 'native_cli';
+        const inheritedSnapshotKey = isNativeCliCompaction
           ? (latest?.inheritedSnapshotKey ?? latest?.id ?? 'root')
           : undefined;
+        const postCompactionBaseTokens = computePostCompactionBaseTokens(before, messages, plan.targetMaxSeq);
         const compaction = persistCompaction(deps.store, {
           botId,
           sessionId,
@@ -991,9 +962,11 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
           beforeTokens: before.usedTokens,
           instructions,
           summaryOverride,
-          nativeInPlace: nativeCompacted,
+          nativeInPlace: isNativeCliCompaction,
+          skipLowYieldCheck: nativeCompacted,
           inheritedSnapshotKey,
           afterTokensOverride: nativeAfterTokens,
+          postCompactionBaseTokens,
         });
         deps.writeMessage(session, 'system', compaction.summary, {
           kind: 'compaction',
@@ -1008,8 +981,8 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
         }
         resetCompactionGuard(deps.store, sessionId);
         cacheExpiryCompaction.cancel(sessionId);
-        liveWarmPrefixes.delete(sessionId);
-        if (!nativeCompacted) {
+        warmPrefixStore.clearSession(sessionId);
+        if (!isNativeCliCompaction) {
           deps.onCompacted?.(sessionId);
         }
         return compaction;
@@ -1024,8 +997,7 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
     resetSessionFailures: (sessionId: string, opts?: { removeWorkspaceDocSnapshots?: boolean }) => {
       resetCompactionGuard(deps.store, sessionId);
       cacheExpiryCompaction.cancel(sessionId);
-      liveWarmPrefixes.delete(sessionId);
-      invalidatedWarmSessions.delete(sessionId);
+      warmPrefixStore.resetSession(sessionId);
       if (opts?.removeWorkspaceDocSnapshots) {
         removeSessionWorkspaceDocSnapshots(deps.store, sessionId);
       }
@@ -1037,6 +1009,8 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
     sessionIdle: (botId: string, sessionId: string) => cacheExpiryCompaction.sessionIdle(botId, sessionId),
     forgetBot: (botId: string) => cacheExpiryCompaction.forgetBot(botId),
     dispose: () => cacheExpiryCompaction.dispose(),
+    recordMidTurnNativeCompactions,
+    reconcileObservedUsage,
     runAutoCompactAsync,
     maybeAutoCompact,
   };

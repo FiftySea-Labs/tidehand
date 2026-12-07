@@ -18,6 +18,8 @@ import { assembleBotSystemContext } from '../context/assemblers';
 import { toPromptMemories } from '../context/memory-helpers';
 import { computeSegmentTokenBreakdown } from '../context/segments';
 import { estimateTokens, MCP_PROGRESSIVE_DISCOVERY_THRESHOLD } from '../context/tokens';
+import { modelRoutes } from '../models/provider-pools';
+import { defaultSelection } from '../models/settings';
 import { readBoundedFile } from '../platform/safe-fs';
 import { redactInlineSecrets } from '../policy/redact';
 import { digest, id } from './common';
@@ -50,12 +52,20 @@ export type SessionCompaction = Item & {
   nativeInPlace?: boolean;
   /** Frozen memory/doc snapshot key inherited across native CLI in-place compactions. */
   inheritedSnapshotKey?: string;
+  /** True when `afterTokens` was locally estimated rather than reported by the runtime. */
+  afterTokensEstimated?: boolean;
   createdAt: number;
 };
 
 export type ContextBreakdown = {
   usedTokens: number;
   windowTokens: number;
+  /** Auto-compaction window ceiling after applying the 200K extended-context soft cap (unless opted in). */
+  effectiveAutoCompactWindow?: number;
+  /** Token watermark at which automatic compaction triggers for this BOT. */
+  autoCompactAtTokens?: number;
+  /** True when the BOT explicitly opted out of the 200K extended-context soft cap. */
+  allowExtendedContextWindow?: boolean;
   estimated: boolean;
   categories: {
     system: number;
@@ -160,9 +170,16 @@ export function readWorkspaceInstructions(
 }
 
 /**
- * Resolves the effective context window size for a BOT's active model selection from the model catalog.
+ * Resolves the effective context window size for a BOT's active model selection from the model catalog,
+ * falling back to the workspace default model selection when `selection` is omitted.
  */
-export function resolveContextWindow(store: Store, selection?: ModelSelection): number {
+export function resolveContextWindow(
+  store: Store,
+  selection?: ModelSelection,
+  defaultScope: 'bot' | 'flow' = 'bot',
+): number {
+  const effectiveSelection = selection ?? defaultSelection(store, defaultScope);
+  if (!effectiveSelection) return DEFAULT_CONTEXT_WINDOW;
   const models = store.list<
     Item & {
       connectionId?: string;
@@ -175,18 +192,33 @@ export function resolveContextWindow(store: Store, selection?: ModelSelection): 
   const windowOf = (row?: { contextWindow?: number; overrides?: { contextWindow?: number } }) =>
     row?.overrides?.contextWindow ?? row?.contextWindow;
 
-  if (selection?.kind === 'direct') {
-    const hit = models.find((m) => m.connectionId === selection.connectionId && m.modelId === selection.modelId);
+  if (effectiveSelection.kind === 'direct') {
+    const hit = models.find(
+      (m) => m.connectionId === effectiveSelection.connectionId && m.modelId === effectiveSelection.modelId,
+    );
     const size = windowOf(hit);
     if (typeof size === 'number' && size >= 4096) return size;
-  } else if (selection?.kind === 'providerRoute') {
-    const hit = models.find((m) => m.modelKey === selection.modelKey);
-    const size = windowOf(hit);
-    if (typeof size === 'number' && size >= 4096) return size;
-  } else if (selection?.kind === 'modelRoute') {
-    const route = store.get<
-      Item & { candidates?: Array<{ connectionId: string; modelId?: string; enabled?: boolean }> }
-    >(STORE_TABLES.model_routes, selection.routeId);
+  } else if (effectiveSelection.kind === 'providerRoute') {
+    const directHit = models.find((m) => m.modelKey === effectiveSelection.modelKey);
+    const directSize = windowOf(directHit);
+    if (typeof directSize === 'number' && directSize >= 4096) return directSize;
+    const route = modelRoutes(store).find((r) => r.id === effectiveSelection.routeId);
+    const enabledConnectionIds = new Set(
+      (route?.candidates ?? []).filter((c) => c.enabled !== false).map((c) => c.connectionId),
+    );
+    const suffix = effectiveSelection.modelKey.includes('/')
+      ? effectiveSelection.modelKey.slice(effectiveSelection.modelKey.indexOf('/') + 1)
+      : effectiveSelection.modelKey;
+    const routeHit = models.find(
+      (m) =>
+        m.connectionId &&
+        enabledConnectionIds.has(m.connectionId) &&
+        (m.modelKey === effectiveSelection.modelKey || m.modelId === suffix),
+    );
+    const routeSize = windowOf(routeHit);
+    if (typeof routeSize === 'number' && routeSize >= 4096) return routeSize;
+  } else if (effectiveSelection.kind === 'modelRoute') {
+    const route = modelRoutes(store).find((r) => r.id === effectiveSelection.routeId);
     const first = route?.candidates?.find((c) => c.enabled !== false);
     if (first) {
       const hit = models.find(
@@ -327,6 +359,8 @@ export function inspectSessionContext(
       permissionPolicy?: ExecutorPermissionPolicy;
       allowShell?: boolean;
       browserProfile?: BrowserProfileBinding;
+      autoCompactThreshold?: number;
+      allowExtendedContextWindow?: boolean;
     }
   >(STORE_TABLES.bots, params.botId);
   const permissionPolicy: ExecutorPermissionPolicy = storedBot?.permissionPolicy ?? 'workspace_auto';
@@ -489,9 +523,24 @@ export function inspectSessionContext(
     activeMessages.length > 0;
   const usedTokens = hasReal ? params.lastReportedContextTokens! : estimatedTotal;
 
+  const allowExtendedContextWindow = storedBot?.allowExtendedContextWindow === true;
+  const effectiveAutoCompactWindow = windowTokens > 200_000 && !allowExtendedContextWindow ? 200_000 : windowTokens;
+  const autoCompactThreshold =
+    typeof storedBot?.autoCompactThreshold === 'number' &&
+    Number.isFinite(storedBot.autoCompactThreshold) &&
+    storedBot.autoCompactThreshold > 0 &&
+    storedBot.autoCompactThreshold < 1
+      ? storedBot.autoCompactThreshold
+      : 0.8;
+  const autoCompactAtTokens =
+    effectiveAutoCompactWindow > 0 ? Math.floor(effectiveAutoCompactWindow * autoCompactThreshold) : undefined;
+
   return {
     usedTokens,
     windowTokens,
+    effectiveAutoCompactWindow,
+    ...(autoCompactAtTokens !== undefined ? { autoCompactAtTokens } : {}),
+    allowExtendedContextWindow,
     estimated: !hasReal,
     categories: {
       system: systemTokens,
@@ -594,8 +643,11 @@ export function persistCompaction(
     minReductionRatio?: number;
     summaryOverride?: string;
     nativeInPlace?: boolean;
+    skipLowYieldCheck?: boolean;
     inheritedSnapshotKey?: string;
     afterTokensOverride?: number;
+    /** Estimated tokens retained after a host session rebuild (system + memory + skills + tools + kept messages). */
+    postCompactionBaseTokens?: number;
   },
 ): SessionCompaction {
   const eligible = selectEligibleCompactionMessages(params.messages, params.keepRecent ?? 0);
@@ -608,23 +660,39 @@ export function persistCompaction(
     0,
   );
   const summaryTokens = estimateTokens(summary);
+  const hasPostCompactionBase =
+    typeof params.postCompactionBaseTokens === 'number' &&
+    Number.isFinite(params.postCompactionBaseTokens) &&
+    params.postCompactionBaseTokens >= 0;
+  const estimatedAfterTokens = hasPostCompactionBase
+    ? Math.min(
+        params.beforeTokens,
+        Math.max(summaryTokens, Math.round(params.postCompactionBaseTokens!) + summaryTokens),
+      )
+    : Math.max(summaryTokens, params.beforeTokens - Math.max(0, coveredTokens - summaryTokens));
   if (
     !params.nativeInPlace &&
+    !params.skipLowYieldCheck &&
     typeof params.minReductionRatio === 'number' &&
     params.minReductionRatio > 0 &&
-    coveredTokens > 0
+    (coveredTokens > 0 || (hasPostCompactionBase && params.beforeTokens > 0))
   ) {
-    const reduction = (coveredTokens - summaryTokens) / coveredTokens;
-    if (reduction < params.minReductionRatio) throw new HostError('COMPACTION_LOW_YIELD');
+    const textReduction = coveredTokens > 0 ? (coveredTokens - summaryTokens) / coveredTokens : 0;
+    const totalReduction =
+      hasPostCompactionBase && params.beforeTokens > 0
+        ? (params.beforeTokens - estimatedAfterTokens) / params.beforeTokens
+        : textReduction;
+    if (Math.max(textReduction, totalReduction) < params.minReductionRatio) {
+      throw new HostError('COMPACTION_LOW_YIELD');
+    }
   }
-  const estimatedAfterTokens = Math.max(
-    summaryTokens,
-    params.beforeTokens - Math.max(0, coveredTokens - summaryTokens),
-  );
-  const afterTokens =
-    params.nativeInPlace && typeof params.afterTokensOverride === 'number' && params.afterTokensOverride > 0
-      ? Math.min(params.beforeTokens, Math.round(params.afterTokensOverride))
-      : estimatedAfterTokens;
+  const hasAuthoritativeAfter =
+    typeof params.afterTokensOverride === 'number' &&
+    Number.isFinite(params.afterTokensOverride) &&
+    params.afterTokensOverride > 0;
+  const afterTokens = hasAuthoritativeAfter
+    ? Math.min(params.beforeTokens, Math.round(params.afterTokensOverride!))
+    : estimatedAfterTokens;
   const sourceIds = [params.sessionId, ...eligible.map((m) => m.id)];
   return store.put<SessionCompaction>(STORE_TABLES.session_compactions, {
     id: id(),
@@ -640,6 +708,7 @@ export function persistCompaction(
     ...(params.nativeInPlace && params.inheritedSnapshotKey
       ? { inheritedSnapshotKey: params.inheritedSnapshotKey }
       : {}),
+    ...(hasAuthoritativeAfter ? {} : { afterTokensEstimated: true }),
     createdAt: Date.now(),
   });
 }
