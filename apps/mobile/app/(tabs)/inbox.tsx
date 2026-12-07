@@ -106,7 +106,7 @@ export default function InboxTab() {
     undoFlowOptimization,
     applySkillLearningSuggestion,
     dismissSkillLearningSuggestion,
-    undoControlAction,
+    undoInboxControlAction,
     handoffFlowOptimizationToBot,
     startFlow,
     rerunFlow,
@@ -1043,7 +1043,7 @@ export default function InboxTab() {
                   if (kind === 'flow_retro') {
                     await undoFlowOptimization(token, targetHost);
                   } else if (kind === 'control_action') {
-                    await undoControlAction(token, targetHost);
+                    await undoInboxControlAction(token, targetHost);
                   } else {
                     await undoInboxAction(token, targetHost);
                   }

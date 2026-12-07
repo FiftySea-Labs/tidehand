@@ -401,7 +401,7 @@ export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
     [fetchUnifiedInbox, resolveHostRpc],
   );
 
-  const undoControlAction = useCallback(
+  const undoInboxControlAction = useCallback(
     async (actionId: string, targetHostId?: string): Promise<{ ok: true; alreadyUndone?: boolean }> => {
       const resolved = resolveHostRpc(targetHostId);
       if (!resolved) throw new RemoteProtocolError('HOST_OFFLINE');
@@ -579,7 +579,7 @@ export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
       undoFlowOptimization,
       applySkillLearningSuggestion,
       dismissSkillLearningSuggestion,
-      undoControlAction,
+      undoInboxControlAction,
       handoffFlowOptimizationToBot,
       rollbackFlowVersion,
       listBotWaits,
@@ -615,7 +615,7 @@ export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
       undoFlowOptimization,
       applySkillLearningSuggestion,
       dismissSkillLearningSuggestion,
-      undoControlAction,
+      undoInboxControlAction,
       handoffFlowOptimizationToBot,
       rollbackFlowVersion,
       listBotWaits,

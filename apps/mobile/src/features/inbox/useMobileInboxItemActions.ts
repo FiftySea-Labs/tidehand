@@ -3,7 +3,7 @@ import { Alert } from 'react-native';
 import type { InboxBatchActionType, UnifiedInboxItem } from '@tidehand/remote-protocol';
 import type { MobileInboxItemActions } from '../../components/MobileInboxTriageCard';
 import type { MobileLanguage } from '../../i18n';
-import { formatRemoteErrorMessage } from '../../utils/remoteErrorText';
+import { formatRemoteErrorMessage } from '../security/aclPermissions';
 import { parseMobileFlowOptimizationFromInboxItem, type MobileFlowOptimizationView } from '../flows/flowRetrospective';
 
 export type MobileInboxUndoKind = 'inbox' | 'flow_retro' | 'control_action';

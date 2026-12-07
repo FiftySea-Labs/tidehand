@@ -430,7 +430,7 @@ export interface RemoteAppContextValue {
     controlActionId?: string;
   }>;
   dismissSkillLearningSuggestion: (id: string, hostId?: string) => Promise<{ dismissed: true; suggestionId: string }>;
-  undoControlAction: (actionId: string, hostId?: string) => Promise<{ ok: true; alreadyUndone?: boolean }>;
+  undoInboxControlAction: (actionId: string, hostId?: string) => Promise<{ ok: true; alreadyUndone?: boolean }>;
   handoffFlowOptimizationToBot: (
     params: { suggestionId: string; botId?: string; sessionMode?: 'new' | 'latest'; note?: string },
     hostId?: string,
