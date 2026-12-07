@@ -88,6 +88,12 @@ export const ENTITY_MUTATION_HANDLERS: Readonly<Record<string, GatewayNativeActi
     if (Array.isArray(input.starterPrompts)) payload.starterPrompts = input.starterPrompts;
     if (typeof input.allowWebSearch === 'boolean') payload.allowWebSearch = input.allowWebSearch;
     if (typeof input.autoCompactThreshold === 'number') payload.autoCompactThreshold = input.autoCompactThreshold;
+    if (typeof input.allowExtendedContextWindow === 'boolean') {
+      if (input.allowExtendedContextWindow === true && !owner && !policy.capabilities.canSelectBotModel) {
+        return { ok: false, error: { code: 'ACL_FORBIDDEN', details: { field: 'allowExtendedContextWindow' } } };
+      }
+      payload.allowExtendedContextWindow = input.allowExtendedContextWindow;
+    }
     if (owner && typeof input.groupId === 'string' && input.groupId.trim()) payload.groupId = input.groupId.trim();
     if (Object.hasOwn(input, 'selection') && (owner || policy.capabilities.canSelectBotModel)) {
       payload.selection = input.selection;
@@ -171,6 +177,7 @@ export const ENTITY_MUTATION_HANDLERS: Readonly<Record<string, GatewayNativeActi
         allowShell?: boolean;
         allowWebSearch?: boolean;
         autoCompactThreshold?: number;
+        allowExtendedContextWindow?: boolean;
         starterPrompts?: string[];
         selection?: unknown;
         groupId?: string;
@@ -193,6 +200,14 @@ export const ENTITY_MUTATION_HANDLERS: Readonly<Record<string, GatewayNativeActi
       Object.hasOwn(input, 'allowShell') && input.allowShell === false ? false : existing.allowShell !== false;
 
     const owner = isOwnerPolicy(policy);
+    if (
+      input.allowExtendedContextWindow === true &&
+      existing.allowExtendedContextWindow !== true &&
+      !owner &&
+      !policy.capabilities.canSelectBotModel
+    ) {
+      return { ok: false, error: { code: 'ACL_FORBIDDEN', details: { field: 'allowExtendedContextWindow' } } };
+    }
     const saveInput: Data = {
       id: existing.id,
       expectedVersion: input.expectedVersion ?? existing.version,
@@ -214,6 +229,10 @@ export const ENTITY_MUTATION_HANDLERS: Readonly<Record<string, GatewayNativeActi
       autoCompactThreshold: Object.hasOwn(input, 'autoCompactThreshold')
         ? input.autoCompactThreshold
         : existing.autoCompactThreshold,
+      allowExtendedContextWindow:
+        typeof input.allowExtendedContextWindow === 'boolean'
+          ? input.allowExtendedContextWindow
+          : (existing.allowExtendedContextWindow ?? false),
       selection:
         Object.hasOwn(input, 'selection') && (owner || policy.capabilities.canSelectBotModel)
           ? input.selection

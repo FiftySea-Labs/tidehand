@@ -798,6 +798,29 @@ export async function dispatch(
       run.request.trigger === 'flow_retrospective'
         ? AbortSignal.any([execution.signal, AbortSignal.timeout(45_000)])
         : execution.signal;
+    const rawCompactPolicy =
+      connection.kind === 'pi' &&
+      isOwned &&
+      run.request.origin?.switchOnce !== true &&
+      prepared.metadata?.autoCompactPolicy &&
+      typeof prepared.metadata.autoCompactPolicy === 'object'
+        ? (prepared.metadata.autoCompactPolicy as { threshold?: unknown; allowExtendedContextWindow?: unknown })
+        : undefined;
+    const autoCompactTargetTokens = (() => {
+      if (!rawCompactPolicy) return undefined;
+      const threshold =
+        typeof rawCompactPolicy.threshold === 'number' &&
+        Number.isFinite(rawCompactPolicy.threshold) &&
+        rawCompactPolicy.threshold > 0 &&
+        rawCompactPolicy.threshold < 1
+          ? rawCompactPolicy.threshold
+          : 0.8;
+      const allowExtended = rawCompactPolicy.allowExtendedContextWindow === true;
+      const modelWindow = model.contextWindow;
+      if (typeof modelWindow !== 'number' || !Number.isFinite(modelWindow) || modelWindow <= 2048) return undefined;
+      const effectiveWindow = modelWindow > 200_000 && !allowExtended ? 200_000 : modelWindow;
+      return Math.max(1024, Math.floor(effectiveWindow * threshold));
+    })();
     try {
       const response = await runtimes[connection.kind].run({
         connection,
@@ -824,6 +847,7 @@ export async function dispatch(
         ...(promptCacheKey ? { promptCacheKey } : {}),
         promptCacheTtl: promptCachePrefs.ttl,
         cacheCompat,
+        ...(autoCompactTargetTokens !== undefined ? { autoCompactTargetTokens } : {}),
         sessionMode: wantOwned ? 'resume_owned' : isOwned ? 'new_owned' : 'new_ephemeral',
         signal: effectiveSignal,
         sent() {
@@ -948,6 +972,7 @@ export async function dispatch(
       const data: Record<string, unknown> = {};
       if (response.usage) data.usage = response.usage;
       if (response.usageMeta) data.usageMeta = response.usageMeta;
+      if (response.nativeCompactions?.length) data.nativeCompactions = response.nativeCompactions;
       return { text: response.text, data: Object.keys(data).length ? data : undefined };
     } catch (error) {
       const code = failureCode(error);

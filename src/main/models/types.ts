@@ -144,12 +144,20 @@ export type OwnedSession = Item & {
   historyFloor?: number;
   routing?: { id: string; version: number; effectiveId: string; effectiveVersion: number };
 };
+export interface NativeMidTurnCompaction {
+  readonly summary: string;
+  readonly beforeTokens?: number;
+  readonly afterTokens?: number;
+  readonly reason?: string;
+}
+
 export type RuntimeOutput = {
   text?: string;
   handle?: string;
   usage?: Data;
   usageMeta?: Data;
   accountFingerprint?: string;
+  nativeCompactions?: NativeMidTurnCompaction[];
 };
 export type RuntimeInput = {
   connection: Connection;
@@ -175,6 +183,8 @@ export type RuntimeInput = {
   promptCacheKey?: string;
   promptCacheTtl?: AnthropicCacheTtl;
   cacheCompat?: CacheCompatPort;
+  /** Target context token threshold at which Pi native mid-turn auto-compaction triggers. */
+  autoCompactTargetTokens?: number;
   handle?: string;
   signal: AbortSignal;
   sent(): void;
@@ -193,7 +203,12 @@ export type RuntimeCompactionInput = {
   modelId: string;
   handle: string;
   cwd?: string;
+  endpoint?: string;
+  protocol?: ModelProtocol;
+  contextWindow?: number;
+  maxOutput?: number;
   credentials: Credentials;
+  refreshCredentials?(): Promise<Credentials | undefined>;
   instructions?: string;
   signal: AbortSignal;
 };

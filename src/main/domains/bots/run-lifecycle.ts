@@ -727,6 +727,14 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         historyEpoch: bot.historyEpoch,
         sessionHistoryEpoch: session.historyEpoch ?? 0,
         ...(historyScope !== 'none' ? { compactionId: compaction?.id ?? null } : {}),
+        ...(isOwnerInteractive1on1 && sessionMode === 'resume_owned' && historyScope !== 'none'
+          ? {
+              autoCompactPolicy: {
+                threshold: bot.autoCompactThreshold ?? 0.8,
+                allowExtendedContextWindow: bot.allowExtendedContextWindow === true,
+              },
+            }
+          : {}),
         ...(preserveNativeWarmPrefix && selectedHistory.summary
           ? { fallbackCompactionSummary: selectedHistory.summary }
           : {}),
@@ -1008,7 +1016,47 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
           }
           const observedUsage = run.usage ?? (run.result?.usage as Data | undefined);
           autoCompactor.observeUsage(freshSession.id, observedUsage);
-          autoCompactor.maybeAutoCompact(bot, freshSession, run);
+          autoCompactor.reconcileObservedUsage(bot, freshSession, run);
+          const rawNativeCompactions = run.result?.nativeCompactions;
+          let midTurnOutcome: { recorded: boolean; needsFollowUpCheck: boolean } = {
+            recorded: false,
+            needsFollowUpCheck: true,
+          };
+          if (Array.isArray(rawNativeCompactions) && rawNativeCompactions.length > 0) {
+            const turnUserSeq =
+              typeof prepared?.metadata?.userMessageSeq === 'number' &&
+              Number.isFinite(prepared.metadata.userMessageSeq)
+                ? prepared.metadata.userMessageSeq
+                : writtenAssistant.seq;
+            try {
+              midTurnOutcome = autoCompactor.recordMidTurnNativeCompactions(
+                bot,
+                freshSession,
+                run,
+                rawNativeCompactions as Array<{
+                  summary: string;
+                  beforeTokens?: number;
+                  afterTokens?: number;
+                  reason?: string;
+                }>,
+                {
+                  currentTurnStartSeq: turnUserSeq,
+                  ...(typeof prepared?.contextFingerprint === 'string'
+                    ? { expectedFingerprint: prepared.contextFingerprint }
+                    : {}),
+                  ...(typeof prepared?.metadata?.botVersion === 'number'
+                    ? { expectedBotVersion: prepared.metadata.botVersion }
+                    : {}),
+                  switchOnce: run.request.origin?.switchOnce === true,
+                },
+              );
+            } catch {
+              midTurnOutcome = { recorded: false, needsFollowUpCheck: true };
+            }
+          }
+          if (midTurnOutcome.needsFollowUpCheck) {
+            autoCompactor.maybeAutoCompact(bot, freshSession, run);
+          }
           autoCompactor.sessionIdle(bot.id, freshSession.id);
           onTurnSettled?.(bot.id, freshSession.id);
         }
