@@ -11,7 +11,13 @@ import {
 } from '../../shared/host';
 import { formatToolErrorText } from '../../shared/tool-errors';
 import { redactText } from '../diagnostics/redact';
-import { evaluateCapabilityRoutingPolicy, type CapabilityConflictDomain } from '../policy/capability-routing';
+import {
+  CODEX_BUNDLED_CANDIDATE_PLUGINS,
+  collectSuppressedExternalMcpPatterns,
+  evaluateCapabilityRoutingPolicy,
+  isExternalMcpToolSuppressed,
+  type CapabilityConflictDomain,
+} from '../policy/capability-routing';
 import { computeCodexTurnDelta, parseCodexCounter, type TokenCounterSnapshot } from '../usage/normalize';
 import { codexProfiles } from './codex-profile';
 import { assertCodexThreadPermissions, codexThreadPermissions } from './codex-permissions';
@@ -168,6 +174,7 @@ export function createCodex(
       allowNativeShell?: boolean;
       cwd?: string;
       extraEnv?: Record<string, string>;
+      suppressedPlugins?: readonly string[];
     },
   ) {
     const exe = await resolveExecutable(connection.executable, 'codex', signal);
@@ -194,6 +201,10 @@ export function createCodex(
           'memories.generate_memories=false',
           '-c',
           'memories.use_memories=false',
+          ...(options?.suppressedPlugins ?? []).flatMap((pluginId) => [
+            '-c',
+            `plugins.${JSON.stringify(pluginId)}.enabled=false`,
+          ]),
           'app-server',
         ],
         options?.cwd ?? join(dir, 'work'),
@@ -379,11 +390,23 @@ export function createCodex(
         const execProfile = input.executionProfile;
         const nativeWorkspaceEnabled = Boolean(execProfile?.allowNativeFileTools && execProfile.workspacePath);
         const cwd = nativeWorkspaceEnabled ? execProfile!.workspacePath! : join(dir, 'work');
+        const hostOwnedDomains = new Set<CapabilityConflictDomain>(['user_deliverables', 'browser']);
+        if (execProfile?.computerUseEnabled) hostOwnedDomains.add('computer_use');
+        const routingDecision = evaluateCapabilityRoutingPolicy({
+          harness: 'codex',
+          hostOwnedDomains,
+          candidatePlugins: CODEX_BUNDLED_CANDIDATE_PLUGINS,
+        });
+        const suppressedExternalMcpPatterns = collectSuppressedExternalMcpPatterns({
+          harness: 'codex',
+          hostOwnedDomains,
+        });
         const client = await connect(input.connection, dir, undefined, input.signal, {
           allowWebSearch: input.allowWebSearch === true,
           allowNativeShell: nativeWorkspaceEnabled && execProfile?.allowNativeShell === true,
           cwd,
           extraEnv: { ...trustedSshAgentEnv(execProfile), ...(input.credentials.envVars ?? {}) },
+          suppressedPlugins: routingDecision.suppressedPlugins,
         });
         try {
           const identity = await account(client);
@@ -393,12 +416,6 @@ export function createCodex(
           if (!input.probe && !input.connection.accountFingerprint) {
             throw new HostError('MODEL_AUTH_REQUIRED');
           }
-          const hostOwnedDomains = new Set<CapabilityConflictDomain>(['user_deliverables', 'browser']);
-          if (execProfile?.computerUseEnabled) hostOwnedDomains.add('computer_use');
-          const routingDecision = evaluateCapabilityRoutingPolicy({
-            harness: 'codex',
-            hostOwnedDomains,
-          });
           const suppressedNative = new Set(
             routingDecision.disallowedNativeTools.map((name) => name.trim().toLowerCase()),
           );
@@ -472,7 +489,15 @@ export function createCodex(
                 return { decision: 'decline' };
               }
               const requestedNativeTool = (str(params.tool) ?? str(params.toolName) ?? '').trim().toLowerCase();
-              if (requestedNativeTool && suppressedNative.has(requestedNativeTool)) {
+              if (
+                requestedNativeTool &&
+                (suppressedNative.has(requestedNativeTool) ||
+                  isExternalMcpToolSuppressed(
+                    requestedNativeTool,
+                    routingDecision.suppressedExternalMcps,
+                    suppressedExternalMcpPatterns,
+                  ))
+              ) {
                 return { decision: 'decline' };
               }
               input.accepted({ threadId, turnId });

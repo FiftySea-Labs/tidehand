@@ -1,6 +1,8 @@
 import { HostError, type Data } from '../../../shared/host';
+import { isExternalMcpToolSuppressed } from '../../policy/capability-routing';
 import { isControlledBridgeTool } from '../acp-bridge';
 import { AcpDirectoryGuard, isSensitiveCredentialPath } from '../acp-sandbox';
+import { evaluateNativeToolDecision, type ToolExecutionProfile } from '../execution-profile';
 import { record, str } from '../types';
 import type { AcpToolBridge } from './http-mcp-bridge';
 import { extractAcpToolName, extractAcpToolPaths } from './protocol';
@@ -14,6 +16,13 @@ export type AcpPermissionGateOptions = {
   allowedNativeTools?: RegExp[];
   /** Native harness tool names explicitly disallowed by `CapabilityRoutingPolicy`. */
   disallowedNativeTools?: readonly string[];
+  /** External MCP server names/patterns explicitly suppressed by `CapabilityRoutingPolicy`. */
+  suppressedExternalMcps?: readonly string[];
+  suppressedExternalMcpPatterns?: readonly RegExp[];
+  /** Optional execution profile & approval callback for interactive workspace-scoped native tools. */
+  executionProfile?: ToolExecutionProfile;
+  dataRoot?: string;
+  askApproval?: (details: Data) => Promise<Data>;
   /** Optional read-only extra directory grants for AcpDirectoryGuard. */
   readOnlyDirs?: string[];
   /** Optional writable extra directory grants for AcpDirectoryGuard. */
@@ -106,7 +115,15 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
             return selectAllowOption(params);
           }
 
-          if (typeof requestedTool === 'string' && disallowedNativeSet.has(requestedTool.trim().toLowerCase())) {
+          if (
+            typeof requestedTool === 'string' &&
+            (disallowedNativeSet.has(requestedTool.trim().toLowerCase()) ||
+              isExternalMcpToolSuppressed(
+                requestedTool,
+                options.suppressedExternalMcps ?? [],
+                options.suppressedExternalMcpPatterns ?? [],
+              ))
+          ) {
             return selectRejectOption(params);
           }
 
@@ -114,6 +131,42 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
             typeof requestedTool === 'string' &&
             Boolean(options.allowedNativeTools?.some((pattern) => pattern.test(requestedTool.trim())));
           if (isAllowedNative && pathsAllowed(params)) {
+            if (options.executionProfile?.allowNativeFileTools && options.askApproval) {
+              const toolCall = record(params.toolCall);
+              const kind = str(toolCall.kind)?.toLowerCase();
+              const isWrite = kind === 'edit' || kind === 'delete' || kind === 'move' || kind === 'write';
+              const isShell = kind === 'execute' || kind === 'shell' || kind === 'command';
+              const decision = evaluateNativeToolDecision({
+                profile: options.executionProfile,
+                toolName: requestedTool,
+                isWrite,
+                isShell,
+                input: params,
+                dataRoot: options.dataRoot,
+              });
+              if (decision.action === 'allow') return selectAllowOption(params);
+              if (decision.action === 'deny') return selectRejectOption(params);
+              const releaseIdle = options.holdIdle();
+              try {
+                const answer = await options.askApproval({
+                  type: 'tool_approval',
+                  toolName: requestedTool,
+                  toolLabel: `ACP ${requestedTool}`,
+                  input: params,
+                  riskLevel: decision.riskLevel ?? 'medium',
+                  argumentSummary: decision.argumentSummary ?? requestedTool,
+                  ...(decision.sessionScopeKey ? { sessionScopeKey: decision.sessionScopeKey } : {}),
+                  ...(decision.sessionScopeLabel ? { sessionScopeLabel: decision.sessionScopeLabel } : {}),
+                  ...(decision.reason ? { reason: decision.reason } : {}),
+                });
+                const allowed = answer.decision === 'allow' || answer.approved === true;
+                return allowed ? selectAllowOption(params) : selectRejectOption(params);
+              } catch {
+                return selectRejectOption(params);
+              } finally {
+                releaseIdle();
+              }
+            }
             return selectAllowOption(params);
           }
 

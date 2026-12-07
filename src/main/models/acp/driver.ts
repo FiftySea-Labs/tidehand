@@ -4,7 +4,11 @@ import { join } from 'node:path';
 import { HostError, type Data } from '../../../shared/host';
 import { getLogContext, withLogContext, withoutLogContext } from '../../diagnostics/logger';
 import { redactText } from '../../diagnostics/redact';
-import { evaluateCapabilityRoutingPolicy, type CapabilityConflictDomain } from '../../policy/capability-routing';
+import {
+  collectSuppressedExternalMcpPatterns,
+  evaluateCapabilityRoutingPolicy,
+  type CapabilityConflictDomain,
+} from '../../policy/capability-routing';
 import { wrapPromptEnvelope } from '../acp-bridge';
 import {
   completion,
@@ -252,6 +256,10 @@ export async function executeAcpTurn(
     harness: 'acp',
     hostOwnedDomains,
   });
+  const suppressedExternalMcpPatterns = collectSuppressedExternalMcpPatterns({
+    harness: 'acp',
+    hostOwnedDomains,
+  });
   const turnLogContext = getLogContext();
   const boundTurn = {
     signal: input.signal,
@@ -490,6 +498,11 @@ export async function executeAcpTurn(
       bridge,
       allowedNativeTools: profile.allowedNativeTools,
       disallowedNativeTools: routingDecision.disallowedNativeTools,
+      suppressedExternalMcps: routingDecision.suppressedExternalMcps,
+      suppressedExternalMcpPatterns,
+      executionProfile: input.executionProfile,
+      dataRoot: input.dataRoot,
+      askApproval: input.askApproval,
       holdIdle: () => complete.hold(),
       ask: (details) => input.ask(details),
     });

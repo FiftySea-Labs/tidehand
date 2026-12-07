@@ -120,6 +120,9 @@ lines.on('line', async (line) => {
     const allowedTools = new Set(Array.isArray(frame.allowedTools) ? frame.allowedTools : []);
     if (allowWebSearch) allowedTools.add('WebSearch');
     const disallowedTools = Array.isArray(frame.disallowedTools) ? frame.disallowedTools : [];
+    const deniedMcpServers = Array.isArray(frame.deniedMcpServers)
+      ? frame.deniedMcpServers.filter((name) => typeof name === 'string' && name.trim().length > 0)
+      : [];
     const mcpServers = frame.mcpScript ? { tidehand: { command: process.execPath, args: [frame.mcpScript] } } : {};
     const pendingPrompts = [frame.prompt];
     let waitingResolve;
@@ -239,6 +242,9 @@ lines.on('line', async (line) => {
         strictMcpConfig: true,
         tools: nativeToolsEnabled ? { type: 'preset', preset: 'claude_code' } : allowWebSearch ? ['WebSearch'] : [],
         ...(nativeToolsEnabled && disallowedTools.length > 0 ? { disallowedTools } : {}),
+        ...(deniedMcpServers.length > 0
+          ? { deniedMcpServers: deniedMcpServers.map((serverName) => ({ serverName })) }
+          : {}),
         ...(hooks ? { hooks } : {}),
         mcpServers,
         permissionMode: nativeToolsEnabled ? 'default' : 'dontAsk',

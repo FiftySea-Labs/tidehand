@@ -1,5 +1,5 @@
-import { readFileSync, statSync } from 'node:fs';
 import { HostError, type Data, type PromptMessage } from '../../shared/host';
+import { DEFAULT_MAX_SINGLE_INLINE_IMAGE_BYTES, defaultInlineImagePreprocessor } from './inline-image-preprocessor';
 import {
   applyAnthropicPromptCaching,
   buildAnthropicSystemBlocks,
@@ -58,38 +58,23 @@ export function safeCancelBody(res: Response): void {
   }
 }
 
-const MAX_SINGLE_INLINE_IMAGE_BYTES = 5 * 1024 * 1024;
-
-function readBoundedInlineImageBase64(path: string, name: string): { base64: string } | { omittedNotice: string } {
-  try {
-    const size = statSync(path).size;
-    if (size > MAX_SINGLE_INLINE_IMAGE_BYTES) {
-      return {
-        omittedNotice: `[Image omitted: ${name} (${Math.round(size / 1024)} KB) exceeds single-image inline limit. Read local path on demand: ${JSON.stringify(path)}]`,
-      };
-    }
-    const raw = readFileSync(path);
-    if (raw.byteLength > MAX_SINGLE_INLINE_IMAGE_BYTES) {
-      return {
-        omittedNotice: `[Image omitted: ${name} (${Math.round(raw.byteLength / 1024)} KB) exceeds single-image inline limit. Read local path on demand: ${JSON.stringify(path)}]`,
-      };
-    }
-    return { base64: raw.toString('base64') };
-  } catch {
-    return {
-      omittedNotice: `[Image unreadable (${name}): ${JSON.stringify(path)}]`,
-    };
-  }
-}
-
-function encodeOpenAiMessage(message: PromptMessage): Data {
+async function encodeOpenAiMessage(
+  message: PromptMessage,
+  imageOptions?: { maxBytes?: number; signal?: AbortSignal },
+): Promise<Data> {
   const images = message.parts?.filter((part) => part.type === 'image') ?? [];
   if (!images.length || message.role !== 'user') return { role: message.role, content: message.content };
   const blocks: Data[] = [{ type: 'text', text: message.content }];
   for (const img of images) {
-    const encoded = readBoundedInlineImageBase64(img.path, img.name);
+    const encoded = await defaultInlineImagePreprocessor.prepareFromPath({
+      path: img.path,
+      name: img.name,
+      mimeType: img.mimeType,
+      maxBytes: imageOptions?.maxBytes,
+      signal: imageOptions?.signal,
+    });
     if ('base64' in encoded) {
-      blocks.push({ type: 'image_url', image_url: { url: `data:${img.mimeType};base64,${encoded.base64}` } });
+      blocks.push({ type: 'image_url', image_url: { url: `data:${encoded.mimeType};base64,${encoded.base64}` } });
     } else {
       blocks.push({ type: 'text', text: encoded.omittedNotice });
     }
@@ -97,14 +82,23 @@ function encodeOpenAiMessage(message: PromptMessage): Data {
   return { role: message.role, content: blocks };
 }
 
-function encodeAnthropicMessage(message: PromptMessage): Data {
+async function encodeAnthropicMessage(
+  message: PromptMessage,
+  imageOptions?: { maxBytes?: number; signal?: AbortSignal },
+): Promise<Data> {
   const images = message.parts?.filter((part) => part.type === 'image') ?? [];
   if (!images.length || message.role !== 'user') return { role: message.role, content: message.content };
   const blocks: Data[] = [{ type: 'text', text: message.content }];
   for (const img of images) {
-    const encoded = readBoundedInlineImageBase64(img.path, img.name);
+    const encoded = await defaultInlineImagePreprocessor.prepareFromPath({
+      path: img.path,
+      name: img.name,
+      mimeType: img.mimeType,
+      maxBytes: imageOptions?.maxBytes,
+      signal: imageOptions?.signal,
+    });
     if ('base64' in encoded) {
-      blocks.push({ type: 'image', source: { type: 'base64', media_type: img.mimeType, data: encoded.base64 } });
+      blocks.push({ type: 'image', source: { type: 'base64', media_type: encoded.mimeType, data: encoded.base64 } });
     } else {
       blocks.push({ type: 'text', text: encoded.omittedNotice });
     }
@@ -112,15 +106,25 @@ function encodeAnthropicMessage(message: PromptMessage): Data {
   return { role: message.role, content: blocks };
 }
 
-function encodeResponsesMessage(message: PromptMessage, roleOverride?: string): Data {
+async function encodeResponsesMessage(
+  message: PromptMessage,
+  roleOverride?: string,
+  imageOptions?: { maxBytes?: number; signal?: AbortSignal },
+): Promise<Data> {
   const role = roleOverride ?? message.role;
   const images = message.parts?.filter((part) => part.type === 'image') ?? [];
   if (!images.length || message.role !== 'user') return { role, content: message.content };
   const blocks: Data[] = [{ type: 'input_text', text: message.content }];
   for (const img of images) {
-    const encoded = readBoundedInlineImageBase64(img.path, img.name);
+    const encoded = await defaultInlineImagePreprocessor.prepareFromPath({
+      path: img.path,
+      name: img.name,
+      mimeType: img.mimeType,
+      maxBytes: imageOptions?.maxBytes,
+      signal: imageOptions?.signal,
+    });
     if ('base64' in encoded) {
-      blocks.push({ type: 'input_image', image_url: `data:${img.mimeType};base64,${encoded.base64}` });
+      blocks.push({ type: 'input_image', image_url: `data:${encoded.mimeType};base64,${encoded.base64}` });
     } else {
       blocks.push({ type: 'input_text', text: encoded.omittedNotice });
     }
@@ -180,10 +184,17 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
   const injectedResponsesCacheKey = protocol === 'openai-responses' && Boolean(promptCacheKey);
   const path = protocol === 'anthropic-messages' && destination.endsWith('/v1') ? 'messages' : actionPath;
 
-  const buildOutbound = (activeMessages: PromptMessage[]) => {
+  const buildOutbound = async (activeMessages: PromptMessage[], singleImageMaxBytes?: number) => {
+    const imageOpts = {
+      maxBytes: singleImageMaxBytes ?? DEFAULT_MAX_SINGLE_INLINE_IMAGE_BYTES,
+      signal: upstreamSignal,
+    };
     const nextPayload: Data = {
       model: content.model,
-      messages: [...activeMessages.map(encodeOpenAiMessage), ...continuation],
+      messages: [
+        ...(await Promise.all(activeMessages.map((msg) => encodeOpenAiMessage(msg, imageOpts)))),
+        ...continuation,
+      ],
       stream: content.stream === true,
       tools: exposedTools.length ? exposedTools : undefined,
       tool_choice: content.tool_choice,
@@ -206,7 +217,7 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
       protocol === 'anthropic-messages'
         ? {
             model: content.model,
-            messages: turns.map(encodeAnthropicMessage),
+            messages: await Promise.all(turns.map((item) => encodeAnthropicMessage(item, imageOpts))),
             system: systemText || undefined,
             stream: content.stream === true,
             max_tokens: content.max_tokens,
@@ -215,7 +226,10 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
           }
         : {
             model: content.model,
-            input: [...turns.map((item) => encodeResponsesMessage(item)), ...responsesContinuation],
+            input: [
+              ...(await Promise.all(turns.map((item) => encodeResponsesMessage(item, undefined, imageOpts)))),
+              ...responsesContinuation,
+            ],
             instructions: systemText || undefined,
             stream: content.stream === true,
             store: false,
@@ -266,7 +280,11 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
     let nextExtraHeaders: Record<string, string> | undefined;
     if (isChatGptSiwc) {
       const siwcInput: Data[] = [
-        ...activeMessages.map((msg) => encodeResponsesMessage(msg, msg.role === 'system' ? 'developer' : msg.role)),
+        ...(await Promise.all(
+          activeMessages.map((msg) =>
+            encodeResponsesMessage(msg, msg.role === 'system' ? 'developer' : msg.role, imageOpts),
+          ),
+        )),
         ...responsesContinuation,
       ];
       const siwcBasePayload: Data = {
@@ -318,7 +336,7 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
   };
 
   let mediaControl = applyInlineImageHysteresis(input.messages, mediaBudget);
-  let outbound = buildOutbound(mediaControl.messages);
+  let outbound = await buildOutbound(mediaControl.messages);
 
   let currentUpstreamBodyText: string | undefined;
   let upstream = await endpoint(destination, path, activeCredentials, {
@@ -382,10 +400,17 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
       const tightened = applyInlineImageHysteresis(input.messages, nextBudget, {
         preserveLatestUserFirstImage: false,
       });
-      if (tightened.removedImages > mediaControl.removedImages) {
+      if (tightened.removedImages > mediaControl.removedImages || tightened.retainedImages > 0) {
         mediaBudget = nextBudget;
         mediaControl = tightened;
-        outbound = buildOutbound(mediaControl.messages);
+        const tightenedSingleCap = Math.max(
+          256 * 1024,
+          Math.min(
+            DEFAULT_MAX_SINGLE_INLINE_IMAGE_BYTES,
+            Math.floor(nextBudget.targetBytes / Math.max(1, tightened.retainedImages)),
+          ),
+        );
+        outbound = await buildOutbound(mediaControl.messages, tightenedSingleCap);
         setUpstream(
           await endpoint(destination, path, activeCredentials, {
             body: outbound.outboundBody,

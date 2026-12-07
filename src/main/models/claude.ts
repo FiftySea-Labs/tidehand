@@ -3,7 +3,13 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { HostError, type Data, type NativeCompactionResult } from '../../shared/host';
 import { redactText } from '../diagnostics/redact';
-import { evaluateCapabilityRoutingPolicy, type CapabilityConflictDomain } from '../policy/capability-routing';
+import {
+  CLAUDE_CONNECTOR_CANDIDATE_MCPS,
+  collectSuppressedExternalMcpPatterns,
+  evaluateCapabilityRoutingPolicy,
+  isExternalMcpToolSuppressed,
+  type CapabilityConflictDomain,
+} from '../policy/capability-routing';
 import { normalizeAnthropicUsage } from '../usage/normalize';
 import { createControlledToolBridge, wrapPromptEnvelope } from './acp-bridge';
 import { encodeToolWireName } from './tool-wire-names';
@@ -203,6 +209,19 @@ export function createClaude(processes: ChildProcesses, root?: string, localHome
           'pi',
         );
         try {
+          const hostOwnedDomains = new Set<CapabilityConflictDomain>(['user_deliverables', 'browser']);
+          if (input.executionProfile?.computerUseEnabled) {
+            hostOwnedDomains.add('computer_use');
+          }
+          const routingDecision = evaluateCapabilityRoutingPolicy({
+            harness: 'claude',
+            hostOwnedDomains,
+            candidateExternalMcps: CLAUDE_CONNECTOR_CANDIDATE_MCPS,
+          });
+          const suppressedExternalMcpPatterns = collectSuppressedExternalMcpPatterns({
+            harness: 'claude',
+            hostOwnedDomains,
+          });
           await client.call('ready');
           let text = '';
           let handle: string | undefined;
@@ -234,7 +253,15 @@ export function createClaude(processes: ChildProcesses, root?: string, localHome
                   });
                   return;
                 }
-                if (CLAUDE_ALWAYS_DISALLOWED.includes(toolName)) {
+                if (
+                  CLAUDE_ALWAYS_DISALLOWED.includes(toolName) ||
+                  routingDecision.disallowedNativeTools.includes(toolName) ||
+                  isExternalMcpToolSuppressed(
+                    toolName,
+                    routingDecision.suppressedExternalMcps,
+                    suppressedExternalMcpPatterns,
+                  )
+                ) {
                   client.tell('can_use_tool_result', {
                     requestId,
                     behavior: 'deny',
@@ -393,14 +420,6 @@ export function createClaude(processes: ChildProcesses, root?: string, localHome
             const nativeToolsEnabled = Boolean(
               input.executionProfile?.allowNativeFileTools && input.executionProfile.workspacePath,
             );
-            const hostOwnedDomains = new Set<CapabilityConflictDomain>(['user_deliverables', 'browser']);
-            if (input.executionProfile?.computerUseEnabled) {
-              hostOwnedDomains.add('computer_use');
-            }
-            const routingDecision = evaluateCapabilityRoutingPolicy({
-              harness: 'claude',
-              hostOwnedDomains,
-            });
             const disallowedTools = nativeToolsEnabled
               ? Array.from(
                   new Set([
@@ -422,6 +441,7 @@ export function createClaude(processes: ChildProcesses, root?: string, localHome
               allowWebSearch: input.allowWebSearch === true,
               nativeToolsEnabled,
               ...(nativeToolsEnabled ? { cwd: input.executionProfile!.workspacePath, disallowedTools } : {}),
+              deniedMcpServers: routingDecision.suppressedExternalMcps,
               mcpScript: bridge?.scriptPath,
               allowedTools,
             });
