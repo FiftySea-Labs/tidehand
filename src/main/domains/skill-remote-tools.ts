@@ -311,14 +311,14 @@ export async function executeSkillRemoteTool(deps: ExecuteSkillRemoteToolDeps): 
     ) as Item & { name: string; version: number; sourceUrl?: string };
 
     if (bindToCurrentBot) {
-      skills.handlers['skills.bind']?.({
+      await skills.handlers['skills.bind']?.({
         skillId: installed.id,
         executor: { kind: 'bot', id: callerBotId },
       });
     } else {
       // Skills use opt-out semantics (newly installed skills default to globally enabled),
       // so `bindToCurrentBot: false` explicitly opts out the caller BOT.
-      skills.handlers['skills.unbind']?.({
+      await skills.handlers['skills.unbind']?.({
         skillId: installed.id,
         executor: { kind: 'bot', id: callerBotId },
       });

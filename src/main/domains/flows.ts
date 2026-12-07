@@ -34,7 +34,7 @@ import { assembleFlowSystemContext } from '../context/assemblers';
 import { renderSystemSegments } from '../context/segments';
 import { SECRET_CREDENTIAL_RE } from '../policy/redact';
 import { consumeRunDeliverableAttachments } from './attach-file-tool';
-import { consumeRunGuardrailNotices } from './run-guardrails';
+import { consumeRunGuardrailNotices } from '../policy/run-guardrails';
 import { allocateFlowRunOutputDir, cleanupFlowRunOutputDir, collectFallbackFlowRunOutputs } from './flow-run-sandbox';
 import { digest, id, object, optionalText, read, requestId, selection, terminal, text, version } from './common';
 import { readWorkspaceInstructions } from './context';

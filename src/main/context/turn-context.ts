@@ -108,17 +108,79 @@ export class TurnContextState {
   }
 }
 
-export function collectResumedTurnContextSections(input: ResumedTurnDeltaInput): TurnContextSection[] {
-  const state = new TurnContextState();
+export interface TurnContextSessionStore {
+  getOrCreate(sessionId: string): TurnContextState;
+  reset(sessionId: string, seededBaseline?: Readonly<Partial<Record<TurnContextKind, readonly string[]>>>): void;
+  delete(sessionId: string): void;
+  size(): number;
+}
+
+const DEFAULT_MAX_TRACKED_SESSIONS = 256;
+
+/**
+ * Bounded per-session registry of persistent `TurnContextState` trackers so resumed
+ * BOT/Group turns retain their `{ current, delivered }` delta watermarks across turns
+ * and atomically reset whenever a session compacts or deletes.
+ */
+export function createTurnContextSessionStore(maxSessions = DEFAULT_MAX_TRACKED_SESSIONS): TurnContextSessionStore {
+  const states = new Map<string, TurnContextState>();
+  return {
+    getOrCreate(sessionId) {
+      const existing = states.get(sessionId);
+      if (existing) {
+        states.delete(sessionId);
+        states.set(sessionId, existing);
+        return existing;
+      }
+      if (states.size >= maxSessions) {
+        const oldestKey = states.keys().next().value;
+        if (oldestKey !== undefined) states.delete(oldestKey);
+      }
+      const created = new TurnContextState();
+      states.set(sessionId, created);
+      return created;
+    },
+    reset(sessionId, seededBaseline) {
+      const existing = states.get(sessionId);
+      if (existing) {
+        existing.resetOnCompaction(seededBaseline);
+      } else if (seededBaseline) {
+        const created = new TurnContextState();
+        created.resetOnCompaction(seededBaseline);
+        states.set(sessionId, created);
+      }
+    },
+    delete(sessionId) {
+      states.delete(sessionId);
+    },
+    size() {
+      return states.size;
+    },
+  };
+}
+
+export function collectResumedTurnContextSections(
+  input: ResumedTurnDeltaInput,
+  sessionState?: TurnContextState,
+): TurnContextSection[] {
+  const state = sessionState ?? new TurnContextState();
+  if (!input.sameCompactionSegment) {
+    state.resetOnCompaction();
+  }
   if (input.sameCompactionSegment) {
     state.set('memory_delta', input.memoryDeltaLines);
     if (input.rosterChanged && input.rosterText) {
       state.set('roster_delta', [input.rosterText.slice(0, 1000)]);
+    } else {
+      state.set('roster_delta', undefined);
     }
-    if (input.capabilityDeltaLine) {
-      state.set('capability_delta', [input.capabilityDeltaLine]);
-    }
+    state.set('capability_delta', input.capabilityDeltaLine ? [input.capabilityDeltaLine] : undefined);
     state.set('workspace_instructions_delta', input.workspaceInstructionsDeltaLines);
+  } else {
+    state.set('memory_delta', undefined);
+    state.set('roster_delta', undefined);
+    state.set('capability_delta', undefined);
+    state.set('workspace_instructions_delta', undefined);
   }
   state.set('delegations', input.delegationLines);
   return state.take();

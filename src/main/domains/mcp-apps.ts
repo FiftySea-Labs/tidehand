@@ -13,7 +13,7 @@ import {
 } from '../../shared/host';
 import { isDestructiveMcpTool } from '../policy/tool-risk';
 import { createToolReceiptWriter } from '../tools/receipts';
-import { isMcpServerOptedOut } from '../tools/grant-handlers';
+import { isMcpServerOptedOut } from './tools/grant-handlers';
 import { digest, id, object, optionalText, text } from './common';
 import type { McpServerRecord, McpToolEntry } from './mcp';
 

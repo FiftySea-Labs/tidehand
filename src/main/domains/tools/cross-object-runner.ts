@@ -1,10 +1,10 @@
-import { HostError, type Data, type Execution, type Item, type Store } from '../../shared/host';
-import { digest } from '../domains/common';
-import type { ControlActions } from '../domains/control-actions';
-import { DELEGATE_TO_BOT_SPEC, type createCalls } from '../domains/object-calls';
-import type { createSkills } from '../domains/skills';
-import { evaluateToolApprovalPolicy } from './approval-middleware';
-import type { ApproveToolFn, ToolExecutionContext } from './types';
+import { HostError, type Data, type Execution, type Item, type Store } from '../../../shared/host';
+import { digest } from '../common';
+import type { ControlActions } from '../control-actions';
+import { DELEGATE_TO_BOT_SPEC, type createCalls } from '../object-calls';
+import type { createSkills } from '../skills';
+import { evaluateToolApprovalPolicy } from '../../tools/approval-middleware';
+import type { ApproveToolFn, ToolExecutionContext } from '../../tools/types';
 
 export async function executeCrossObjectTool(params: {
   store: Store;
@@ -79,7 +79,7 @@ export async function executeCrossObjectTool(params: {
     for (const rawSkillId of new Set(
       input.skillIds.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map((v) => v.trim()),
     )) {
-      skills.handlers['skills.bind']({
+      await skills.handlers['skills.bind']({
         skillId: rawSkillId,
         executor: { kind: 'flow', id: created.flowId },
         required: false,

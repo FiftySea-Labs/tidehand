@@ -1,8 +1,8 @@
 import type { Data, Execution, ExecutorPermissionPolicy, ObjectRef, Run } from '../../shared/host';
+import type { WorkspacePolicyInfo } from '../policy/workspace-scope';
 import type { PrincipalAclPolicy } from '../remote/acl';
-import type { resolveExecutorWorkspace } from '../domains/workspace-tools';
 
-export type ResolvedWorkspace = ReturnType<typeof resolveExecutorWorkspace>;
+export type ResolvedWorkspace = WorkspacePolicyInfo;
 
 export interface ToolApprovalOptions {
   sensitiveReason?: string;

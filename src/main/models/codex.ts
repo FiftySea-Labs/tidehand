@@ -10,6 +10,7 @@ import {
 } from '../../shared/host';
 import { formatToolErrorText } from '../../shared/tool-errors';
 import { redactText } from '../diagnostics/redact';
+import { evaluateCapabilityRoutingPolicy, type CapabilityConflictDomain } from '../policy/capability-routing';
 import { computeCodexTurnDelta, parseCodexCounter, type TokenCounterSnapshot } from '../usage/normalize';
 import { codexProfiles } from './codex-profile';
 import { assertCodexThreadPermissions, codexThreadPermissions } from './codex-permissions';
@@ -391,22 +392,31 @@ export function createCodex(
           if (!input.probe && !input.connection.accountFingerprint) {
             throw new HostError('MODEL_AUTH_REQUIRED');
           }
+          const hostOwnedDomains = new Set<CapabilityConflictDomain>(['user_deliverables', 'browser']);
+          if (execProfile?.computerUseEnabled) hostOwnedDomains.add('computer_use');
+          const routingDecision = evaluateCapabilityRoutingPolicy({
+            harness: 'codex',
+            hostOwnedDomains,
+          });
+          const suppressedNative = new Set(routingDecision.disallowedNativeTools);
           const toolByExposedName = new Map<string, ToolDefinition>();
           const dynamicToolMeta: Array<{ exposedName: string; originalName: string }> = [];
-          const dynamicTools = input.tools.map((tool, index) => {
-            const exposedName =
-              /^[a-zA-Z0-9_-]{1,64}$/u.test(tool.name) && !toolByExposedName.has(tool.name)
-                ? tool.name
-                : `tidehand_${index}`;
-            toolByExposedName.set(exposedName, tool);
-            dynamicToolMeta.push({ exposedName, originalName: tool.name });
-            return {
-              type: 'function' as const,
-              name: exposedName,
-              description: tool.description || tool.name,
-              inputSchema: tool.inputSchema,
-            };
-          });
+          const dynamicTools = input.tools
+            .filter((tool) => !suppressedNative.has(tool.name))
+            .map((tool, index) => {
+              const exposedName =
+                /^[a-zA-Z0-9_-]{1,64}$/u.test(tool.name) && !toolByExposedName.has(tool.name)
+                  ? tool.name
+                  : `tidehand_${index}`;
+              toolByExposedName.set(exposedName, tool);
+              dynamicToolMeta.push({ exposedName, originalName: tool.name });
+              return {
+                type: 'function' as const,
+                name: exposedName,
+                description: tool.description || tool.name,
+                inputSchema: tool.inputSchema,
+              };
+            });
           const handle = input.sessionMode === 'resume_owned' ? parseCodexHandle(identity, input.handle) : undefined;
           const resumed = !!handle;
           const developerInstructions = buildCodexDeveloperInstructions(

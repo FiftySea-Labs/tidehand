@@ -823,7 +823,7 @@ export function restoreSkillControlAction(
     if (skill.version !== expectedVersion || typeof beforeSnapshot.enabled !== 'boolean') {
       throw new HostError('CONTROL_ACTION_STALE', { reason: 'This Skill was modified again.' });
     }
-    skills.handlers['skills.setEnabled']({
+    void skills.handlers['skills.setEnabled']({
       id: skill.id,
       expectedVersion: skill.version,
       enabled: beforeSnapshot.enabled,
@@ -835,7 +835,7 @@ export function restoreSkillControlAction(
     if (store.get('skill_optouts', optOutKey)) {
       throw new HostError('CONTROL_ACTION_STALE', { reason: 'This Skill was already opted out.' });
     }
-    skills.handlers['skills.unbind']({ skillId: skill.id, executor: snapExecutor });
+    void skills.handlers['skills.unbind']({ skillId: skill.id, executor: snapExecutor });
     return;
   }
   if (op === 'unbind' && snapExecutor) {
@@ -843,7 +843,7 @@ export function restoreSkillControlAction(
     if (!skill.enabled || !store.get('skill_optouts', optOutKey)) {
       throw new HostError('CONTROL_ACTION_STALE', { reason: 'This Skill or opt-out state was modified again.' });
     }
-    skills.handlers['skills.bind']({
+    void skills.handlers['skills.bind']({
       skillId: skill.id,
       executor: snapExecutor,
       required: beforeSnapshot.required === true,

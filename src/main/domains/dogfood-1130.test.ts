@@ -53,8 +53,10 @@ function makeDomainHarness() {
   };
   const scheduleChanges: string[] = [];
   const domains = createDomains(store, runs, undefined, undefined, { root: dir, aclStore });
-  domains.setScheduleChangeHook((scheduleId) => {
-    scheduleChanges.push(scheduleId);
+  domains.bindRuntimePorts({
+    scheduleChangeHook: (scheduleId) => {
+      scheduleChanges.push(scheduleId);
+    },
   });
   const invoke = async <T = unknown>(action: string, input: Data = {}): Promise<T> => {
     const fn = domains.handlers[action];

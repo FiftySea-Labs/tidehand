@@ -23,7 +23,7 @@ import {
   consumeRunGuardrailNotices,
   recordRunBrowserAuthRequired,
   recordRunUnattendedBlock,
-} from './run-guardrails';
+} from '../policy/run-guardrails';
 import { TOOL_CALL_NAME } from './tool-registry';
 import { extractPreservedParentOrigin, isUnattendedFailClosedRun } from './trusted-policy';
 

@@ -25,8 +25,8 @@ import {
   FLOW_NO_UPDATE_SPEC,
   SCHEDULE_NO_UPDATE_SPEC,
   SCHEDULE_OPEN_ITEM_SPEC,
-} from '../../tools/flow-runtime-tools';
-import type { listRunGrants } from '../../tools/grant-handlers';
+} from './flow-runtime-tools';
+import type { listRunGrants } from './grant-handlers';
 import {
   FORGET_MEMORY_SPEC,
   MEMORY_LIST_SPEC,
@@ -34,13 +34,9 @@ import {
   PROPOSE_MEMORY_SPEC,
   SESSION_HISTORY_READ_SPEC,
   SESSION_HISTORY_SEARCH_SPEC,
-} from '../../tools/memory-tools';
-import {
-  RENDER_HTML_PREVIEW_SPEC,
-  RENDER_INTERACTIVE_CARD_SPEC,
-  supportsInteractiveCard,
-} from '../../tools/presentation-tools';
-import type { createSecurityStampValidator } from '../../tools/security-stamps';
+} from './memory-tools';
+import { RENDER_HTML_PREVIEW_SPEC, RENDER_INTERACTIVE_CARD_SPEC, supportsInteractiveCard } from './presentation-tools';
+import type { createSecurityStampValidator } from './security-stamps';
 import { ASK_USER_SPEC } from '../ask-user-tool';
 import { ATTACH_FILE_SPEC } from '../attach-file-tool';
 import {

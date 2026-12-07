@@ -120,7 +120,7 @@ function makeHarness(dir: string, execute: Models['execute'], modelsSummary?: Re
     resetDesktopSection: (section, v) => desktopState.resetDesktopSection(section, v),
     listModelsRedacted: () => redactedModels,
   };
-  domains.setSettingsBridge(bridge);
+  domains.bindRuntimePorts({ settingsBridge: bridge });
 
   const models: Models = { handlers: {}, execute };
   runtime.configure(domains, models);

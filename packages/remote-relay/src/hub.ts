@@ -1,12 +1,16 @@
 import {
   buildPresenceEnvelope,
   buildRegisteredEnvelope,
+  buildRelayErrorEnvelope,
+  evaluateRelayBurstWindow,
   MAX_FRAME_BYTES,
   RELAY_CLOSE_CONGESTED,
   RELAY_CLOSE_DEVICE_REMOVED,
   RELAY_CLOSE_REPLACED,
   RELAY_CLOSE_TOO_MANY_CONNECTIONS,
   routeRelayInboundFrame,
+  type RelayBurstBucket,
+  type RelayBurstLimits,
   type RelayEnvelope,
   type WebhookSyncReply,
 } from '@tidehand/remote-protocol';
@@ -18,6 +22,7 @@ export interface RelayHubLimits {
   maxConnections: number;
   maxBulkBufferedBytes: number;
   maxHardBufferedBytes: number;
+  burstLimits?: RelayBurstLimits;
 }
 
 export const DEFAULT_RELAY_HUB_LIMITS: RelayHubLimits = {
@@ -25,6 +30,11 @@ export const DEFAULT_RELAY_HUB_LIMITS: RelayHubLimits = {
   maxConnections: 1024,
   maxBulkBufferedBytes: 8 * 1024 * 1024,
   maxHardBufferedBytes: 16 * 1024 * 1024,
+  burstLimits: {
+    windowMs: 5_000,
+    maxBulkFramesPerWindow: 400,
+    maxHardFramesPerWindow: 800,
+  },
 };
 
 interface ActiveSocket {
@@ -40,6 +50,7 @@ interface ActiveSocket {
  */
 export class RelayHub {
   private readonly activeByPeer = new Map<string, ActiveSocket>();
+  private readonly burstBuckets = new Map<string, RelayBurstBucket>();
   private readonly idleTimer: ReturnType<typeof setInterval>;
 
   constructor(
@@ -119,6 +130,25 @@ export class RelayHub {
       } else if (decision.action === 'webhook_reply') {
         this.hooks?.onHostWebhookReply?.(peer.hostId, decision.reply);
       } else if (decision.action === 'forward') {
+        const burstLimits = this.limits.burstLimits ?? DEFAULT_RELAY_HUB_LIMITS.burstLimits;
+        if (burstLimits) {
+          const lane = decision.envelope.lane === 'bulk' ? 'bulk' : 'control';
+          const verdict = evaluateRelayBurstWindow(
+            this.burstBuckets,
+            peer.peerId,
+            lane,
+            entry.lastInboundAt,
+            burstLimits,
+          );
+          if (verdict === 'hard_congested') {
+            ws.close(RELAY_CLOSE_CONGESTED, 'rate limit exceeded');
+            return;
+          }
+          if (verdict === 'bulk_congested') {
+            this.sendEnvelope(entry, buildRelayErrorEnvelope({ code: 'CONGESTED', msgId: decision.envelope.msgId }));
+            return;
+          }
+        }
         const target = this.activeByPeer.get(decision.targetId);
         if (!target) return;
         this.onForwardAudit?.(decision.envelope);
@@ -127,6 +157,7 @@ export class RelayHub {
     });
 
     ws.on('close', () => {
+      this.burstBuckets.delete(peer.peerId);
       if (this.activeByPeer.get(peer.peerId) === entry) {
         this.activeByPeer.delete(peer.peerId);
         this.broadcastPresence(

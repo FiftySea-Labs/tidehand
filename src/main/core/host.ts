@@ -60,7 +60,6 @@ import {
   type RemoteAclStore,
 } from '../remote';
 import type { AppearanceService } from '../appearance';
-import type { RedactedModelSummary } from '../domains/settings-tools';
 import type { LoginItemService } from '../desktop/login-item';
 import { evaluateRunNotification, isProactiveRun, type FlowNotifyPolicy } from '../desktop/notification-policy';
 import { createUpdateService, type UpdateBackend } from '../desktop/updater';
@@ -69,6 +68,7 @@ import { createHostInboxAdapters } from './host/inbox-adapters';
 import { createHostLocalHandlers } from './host/local-handlers';
 import { createHostModelAndAuthWrappers } from './host/model-auth-wrappers';
 import { createHostPushDeliverer } from './host/push-delivery';
+import { createHostSettingsBridge } from './host/settings-bridge';
 import { createCoreSecrets, type SecretBackend } from './secrets';
 import { createCoreSettings, type CoreSettingsHooks, type DesktopBehavior } from './settings';
 import { createSettingsOverviewService } from './settings-overview';
@@ -373,9 +373,10 @@ export function createCoreHost(
   });
 
   const models = adapters.models(store, secrets, processes.track);
-  domains.setCodexSearchDelegate?.((query, signal) =>
-    models.searchWebWithCodex ? models.searchWebWithCodex(query, signal) : Promise.resolve(null),
-  );
+  domains.bindRuntimePorts?.({
+    codexSearchDelegate: (query, signal) =>
+      models.searchWebWithCodex ? models.searchWebWithCodex(query, signal) : Promise.resolve(null),
+  });
   runtime.configure(domains, models);
 
   const sideQuestion = createSideQuestion(store, models);
@@ -483,7 +484,7 @@ export function createCoreHost(
       mediaCacheRoot: join(root, 'channel-media'),
     },
   );
-  domains.setChannelBridge?.(channels.outboundBridge);
+  domains.bindRuntimePorts?.({ channelBridge: channels.outboundBridge });
 
   const localApi = createLocalAgentApi(store, runtime.runs, root, {
     submitBotMessage: (params) => {
@@ -667,14 +668,16 @@ export function createCoreHost(
     onChange,
   });
 
-  domains.setWebhookRelayBridge?.({
-    getHostId: async () => (await remoteIdentity.ensure()).hostId,
-    getPublicRelayStatus: () => remoteService.getPublicWebhookRelayStatus(),
-    onPublicEndpointsChanged: () => {
-      void remoteService.syncPublicWebhooks().catch(() => undefined);
-    },
-    onPublicEndpointDeleted: (endpointId) => {
-      void remoteService.deletePublicWebhook(endpointId).catch(() => undefined);
+  domains.bindRuntimePorts?.({
+    webhookRelayBridge: {
+      getHostId: async () => (await remoteIdentity.ensure()).hostId,
+      getPublicRelayStatus: () => remoteService.getPublicWebhookRelayStatus(),
+      onPublicEndpointsChanged: () => {
+        void remoteService.syncPublicWebhooks().catch(() => undefined);
+      },
+      onPublicEndpointDeleted: (endpointId) => {
+        void remoteService.deletePublicWebhook(endpointId).catch(() => undefined);
+      },
     },
   });
 
@@ -886,7 +889,9 @@ export function createCoreHost(
     loginItem: adapters.loginItem,
     onBehaviorChange(behavior) {
       reconcileRunPowerBlocker();
-      domains.setEngineeringCapabilities?.({ ssh: behavior.sshEnabled !== false, android: false });
+      domains.bindRuntimePorts?.({
+        engineeringCapabilities: { ssh: behavior.sshEnabled !== false, android: false },
+      });
       adapters.onBehaviorChange?.(behavior);
     },
     onLanguageChange(language) {
@@ -924,54 +929,8 @@ export function createCoreHost(
   });
   domains.startWatchers?.();
 
-  domains.setSettingsBridge?.({
-    ...(adapters.appearance
-      ? {
-          getAppearance: () => adapters.appearance!.getSnapshot(),
-          updateAppearance: (patch) =>
-            adapters.appearance!.handlers['appearance.update']({ patch }) as ReturnType<
-              AppearanceService['getSnapshot']
-            >,
-          resetAppearance: () =>
-            adapters.appearance!.handlers['appearance.reset']({}) as ReturnType<AppearanceService['getSnapshot']>,
-        }
-      : {}),
-    getDesktopSettings: () => settings.snapshot(),
-    setLanguage: (language, expectedVersion) => settings.applyLanguage(language, expectedVersion),
-    updateNotifications: (patch, expectedVersion) => settings.updateNotifications(patch, expectedVersion),
-    updateShortcuts: (shortcuts, merge, expectedVersion) => settings.updateShortcuts(shortcuts, merge, expectedVersion),
-    updateBehavior: (patch, expectedVersion) => settings.updateBehavior(patch, expectedVersion),
-    resetDesktopSection: (section, expectedVersion) => settings.resetSection(section, expectedVersion),
-    listModelsRedacted: (): RedactedModelSummary => {
-      const raw = (models.handlers['models.list']?.({}) ?? {}) as Data;
-      const connections = Array.isArray(raw.connections)
-        ? (raw.connections as Data[]).map((conn) => ({
-            id: String(conn.id ?? ''),
-            name: String(conn.name ?? ''),
-            provider: String(conn.provider ?? ''),
-            ...(typeof conn.harness === 'string' ? { harness: conn.harness } : {}),
-            enabled: conn.enabled !== false,
-            models: Array.isArray(conn.models)
-              ? (conn.models as Data[]).slice(0, 50).map((m) => ({
-                  id: String(m.id ?? ''),
-                  ...(typeof m.name === 'string' ? { name: m.name } : {}),
-                }))
-              : [],
-          }))
-        : [];
-      const routes = Array.isArray(raw.routes)
-        ? (raw.routes as Data[]).map((route) => ({
-            id: String(route.id ?? ''),
-            name: String(route.name ?? ''),
-            kind: String(route.kind ?? 'modelRoute'),
-          }))
-        : [];
-      const defaultSelection =
-        raw.defaultSelection && typeof raw.defaultSelection === 'object'
-          ? (raw.defaultSelection as RedactedModelSummary['defaultSelection'])
-          : undefined;
-      return { connections, routes, ...(defaultSelection ? { defaultSelection } : {}) };
-    },
+  domains.bindRuntimePorts?.({
+    settingsBridge: createHostSettingsBridge({ appearance: adapters.appearance, settings, models }),
   });
 
   let session: Promise<void> | undefined;

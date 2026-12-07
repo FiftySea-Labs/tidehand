@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { HostError, type Data } from '../../../shared/host';
 import { getLogContext, withLogContext, withoutLogContext } from '../../diagnostics/logger';
 import { redactText } from '../../diagnostics/redact';
+import { evaluateCapabilityRoutingPolicy, type CapabilityConflictDomain } from '../../policy/capability-routing';
 import { wrapPromptEnvelope } from '../acp-bridge';
 import {
   completion,
@@ -245,10 +246,19 @@ export async function executeAcpTurn(
   let handoffToPool = false;
   let activeComplete: ReturnType<typeof completion<RuntimeOutput>> | undefined;
 
+  const hostOwnedDomains = new Set<CapabilityConflictDomain>(['user_deliverables', 'browser']);
+  if (input.executionProfile?.computerUseEnabled) hostOwnedDomains.add('computer_use');
+  const routingDecision = evaluateCapabilityRoutingPolicy({
+    harness: 'acp',
+    hostOwnedDomains,
+  });
+  const suppressedNative = new Set(routingDecision.disallowedNativeTools);
+  const routedTools =
+    suppressedNative.size > 0 ? input.tools.filter((tool) => !suppressedNative.has(tool.name)) : input.tools;
   const turnLogContext = getLogContext();
   const boundTurn = {
     signal: input.signal,
-    tools: input.tools,
+    tools: routedTools,
     async callTool(callId: string, name: string, args: Data) {
       const releaseIdle = activeComplete?.hold();
       const invoke = () => input.callTool(callId, name, args);

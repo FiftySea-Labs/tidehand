@@ -1,4 +1,42 @@
-import type { Data, ExecutorPermissionPolicy } from '../../shared/host';
+import type { Data, ExecutorPermissionPolicy, Run } from '../../shared/host';
+import { isInteractiveBotMessage, isUnattendedFailClosedRun } from './run-origin';
+
+export { isInteractiveBotMessage, isUnattendedFailClosedRun };
+
+export interface PolicyPrincipalLike {
+  readonly id?: string;
+  readonly preset?: string;
+}
+
+/**
+ * Returns true when a run originated from an external IM group channel (e.g. Feishu,
+ * Telegram, Slack, Discord group), which must never inherit `trusted` auto-approval.
+ */
+export function isExternalGroupChannel(run: Run): boolean {
+  return run.request.origin?.kind === 'channel' && run.request.origin?.chatType === 'group';
+}
+
+/**
+ * Returns true when a run originated from a non-owner external IM direct message.
+ */
+export function isNonOwnerChannelDm(run: Run): boolean {
+  return (
+    run.request.origin?.kind === 'channel' &&
+    run.request.origin?.chatType !== 'group' &&
+    run.request.origin?.isOwner !== true
+  );
+}
+
+/**
+ * Unified SEC-03 non-owner determination covering both remote ACL principals
+ * and non-owner external IM channel direct messages.
+ */
+export function isNonOwnerRun(run: Run, principalPolicy?: PolicyPrincipalLike): boolean {
+  const isNonOwnerPrincipal = Boolean(
+    principalPolicy && principalPolicy.preset !== 'owner' && principalPolicy.id !== 'owner',
+  );
+  return isNonOwnerPrincipal || isNonOwnerChannelDm(run);
+}
 
 /**
  * Security-relevant origin provenance fields that must always be propagated

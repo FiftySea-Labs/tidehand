@@ -1,25 +1,17 @@
 /**
- * Declarative action contract registry for TideHand's host/remote RPC boundary.
+ * Authoritative single-source-of-truth action contract registry for TideHand's
+ * host/remote RPC boundary.
  *
- * Unifies remote allowlist membership, read/write kind, capability gate,
- * single-flight coalescing eligibility, timeout policy, and compile-time
- * input/output typing in one canonical module shared by Desktop and Mobile.
+ * Declares every remote-accessible action's access tier, read/write kind,
+ * capability gate, single-flight coalescing eligibility, timeout override, and
+ * compile-time input/output DTOs in one place. `allowlist.ts` derives all
+ * compatibility sets, maps, and allowlist hashes directly from this registry.
  */
-import {
-  COALESCABLE_READ_ACTIONS,
-  getRemoteActionTimeoutMs,
-  REMOTE_CAPABILITY_ACTIONS,
-  REMOTE_READ_ACTIONS,
-  REMOTE_WRITE_ACTIONS,
-} from './allowlist';
 
 export type ActionAccessTier = 'remote_read' | 'remote_write' | 'remote_capability' | 'local_only';
 export type ActionKind = 'read' | 'write';
 
-export type RemoteReadActionName = (typeof REMOTE_READ_ACTIONS)[number];
-export type RemoteWriteActionName = (typeof REMOTE_WRITE_ACTIONS)[number];
-export type RemoteCapabilityActionName = keyof typeof REMOTE_CAPABILITY_ACTIONS & string;
-export type RemoteActionName = RemoteReadActionName | RemoteWriteActionName | RemoteCapabilityActionName;
+export const DEFAULT_REMOTE_RPC_TIMEOUT_MS = 20_000;
 
 export interface ActionContract<
   TName extends string = string,
@@ -45,40 +37,428 @@ export function defineActionContract<
   return Object.freeze({ ...spec });
 }
 
+interface RemoteContractEntrySpec {
+  readonly kind: ActionKind;
+  readonly access: 'remote_read' | 'remote_write' | 'remote_capability';
+  readonly capability?: string;
+  readonly coalescable?: boolean;
+  readonly timeoutMs?: number;
+}
+
+const read = (opts?: { coalescable?: boolean; timeoutMs?: number }): RemoteContractEntrySpec => ({
+  kind: 'read',
+  access: 'remote_read',
+  ...(opts?.coalescable ? { coalescable: true } : {}),
+  ...(opts?.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}),
+});
+
+const write = (opts?: { timeoutMs?: number }): RemoteContractEntrySpec => ({
+  kind: 'write',
+  access: 'remote_write',
+  ...(opts?.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}),
+});
+
+const capRead = (
+  capability: string,
+  opts?: { coalescable?: boolean; timeoutMs?: number },
+): RemoteContractEntrySpec => ({
+  kind: 'read',
+  access: 'remote_capability',
+  capability,
+  ...(opts?.coalescable ? { coalescable: true } : {}),
+  ...(opts?.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}),
+});
+
+const capWrite = (capability: string, opts?: { timeoutMs?: number }): RemoteContractEntrySpec => ({
+  kind: 'write',
+  access: 'remote_capability',
+  capability,
+  ...(opts?.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}),
+});
+
+/**
+ * Single authoritative declaration of every remote-accessible host RPC action.
+ * Never duplicate action names in `allowlist.ts`; add/update entries here only.
+ */
+const REMOTE_ACTION_SPECS = {
+  // Tier A: P0 read-only actions (all outputs pass through the host remote projector)
+  'bots.list': read({ coalescable: true, timeoutMs: 12_000 }),
+  'bots.get': read(),
+  'conversations.list': read({ timeoutMs: 12_000 }),
+  'conversations.page': read({ timeoutMs: 12_000 }),
+  'conversations.search': read(),
+  'conversations.context': read(),
+  'conversations.exportMarkdown': read(),
+  'conversations.deletePreview': read(),
+  'memory.list': read(),
+  'memory.search': read(),
+  'memory.budget': read(),
+  'followUps.list': read(),
+  'flows.list': read({ coalescable: true, timeoutMs: 12_000 }),
+  'flows.get': read(),
+  'flows.history': read(),
+  'flows.version': read(),
+  'flows.exportMarkdown': read(),
+  'schedules.list': read({ coalescable: true, timeoutMs: 12_000 }),
+  'schedules.occurrences': read(),
+  'runs.list': read({ coalescable: true, timeoutMs: 12_000 }),
+  'runs.get': read(),
+  'runs.events': read(),
+  'runs.children': read(),
+  'runs.steerCapability': read(),
+  'attention.list': read({ coalescable: true, timeoutMs: 12_000 }),
+  'attention.getFullPayload': read(),
+  'models.list': read({ coalescable: true }),
+  'appearance.get': read(),
+  'avatars.get': read({ coalescable: true }),
+  'attachments.list': read(),
+  'artifacts.list': read(),
+  'turnChanges.list': read(),
+  'turnChanges.get': read(),
+  'controlActions.list': read(),
+  'remote.transferPullChunk': read(),
+  'remote.hostSummary': read({ coalescable: true, timeoutMs: 12_000 }),
+  'models.readinessSummary': read(),
+  'onboarding.probe': read(),
+  'onboarding.templates': read(),
+
+  // Tier B: P0 controlled write actions (all tagged with remote_mobile origin and guardrails)
+  'conversations.create': write(),
+  'conversations.rename': write(),
+  'conversations.archive': write(),
+  'conversations.restore': write(),
+  'conversations.send': write(),
+  'conversations.retry': write(),
+  'conversations.editAndResend': write(),
+  'conversations.compact': write({ timeoutMs: 300_000 }),
+  'conversations.setPlanMode': write(),
+  'conversations.fork': write(),
+  'runs.cancel': write(),
+  'runs.updateQueued': write(),
+  'runs.lockQueuedEdit': write(),
+  'runs.reorderQueued': write(),
+  'runs.steerActive': write(),
+  'runs.promoteQueuedToSteer': write(),
+  'attention.respond': write(),
+  'mcpApps.recordA2uiAction': write(),
+  'followUps.respond': write(),
+  'followUps.ignore': write(),
+  'followUps.close': write(),
+  'flows.start': write(),
+  'flows.rerun': write(),
+  'flows.handoffToBot': write(),
+  'schedules.setEnabled': write(),
+  'schedules.runNow': write(),
+  'remote.switchOfferRespond': write(),
+  'remote.transferInit': write(),
+  'remote.transferCommit': write(),
+  'remote.transferCancel': write(),
+  'remote.botSelectModel': write(),
+  'avatars.upload': write(),
+  'controlActions.undo': write(),
+
+  // Tier C: P1 capability-gated actions enabled only when both peers advertise the capability
+  'turnChanges.applyAction': capWrite('diff-v1', { timeoutMs: 90_000 }),
+  'conversations.rewindPreview': capRead('diff-v1'),
+  'conversations.rewindCommit': capWrite('diff-v1', { timeoutMs: 90_000 }),
+  'workspace.listFiles': capRead('diff-v1'),
+  'remote.workspaceReadFile': capRead('diff-v1'),
+  'dictation.transcribe': capWrite('voice-host-stt-v1', { timeoutMs: 60_000 }),
+  'remote.pushRegister': capWrite('push-seal-v1'),
+  'remote.pushUnregister': capWrite('push-seal-v1'),
+  'remote.getPushPreferences': capRead('push-seal-v1'),
+  'remote.setPushNotificationLevel': capWrite('push-seal-v1'),
+  'remote.testPush': capWrite('push-seal-v1'),
+  'remote.syncSnapshot': capRead('sync-v1'),
+  'conversations.openBot': capRead('delta-sync-v1', { coalescable: true, timeoutMs: 12_000 }),
+
+  // BOT Grouping & Host-synced sidebar preferences (bot-groups-v1)
+  'botGroups.list': capRead('bot-groups-v1', { coalescable: true, timeoutMs: 12_000 }),
+  'botGroups.create': capWrite('bot-groups-v1'),
+  'botGroups.rename': capWrite('bot-groups-v1'),
+  'botGroups.reorder': capWrite('bot-groups-v1'),
+  'botGroups.assign': capWrite('bot-groups-v1'),
+  'botGroups.delete': capWrite('bot-groups-v1'),
+  'sidebarPrefs.get': capRead('bot-groups-v1'),
+  'sidebarPrefs.togglePin': capWrite('bot-groups-v1'),
+  'sidebarPrefs.setSortMode': capWrite('bot-groups-v1'),
+  'sidebarPrefs.reorder': capWrite('bot-groups-v1'),
+
+  // Flow Grouping (flow-groups-v1)
+  'flowGroups.list': capRead('flow-groups-v1', { coalescable: true, timeoutMs: 12_000 }),
+  'flowGroups.create': capWrite('flow-groups-v1'),
+  'flowGroups.rename': capWrite('flow-groups-v1'),
+  'flowGroups.reorder': capWrite('flow-groups-v1'),
+  'flowGroups.assign': capWrite('flow-groups-v1'),
+  'flowGroups.delete': capWrite('flow-groups-v1'),
+
+  // Native Multi-BOT Group Chats (group-chat-v1)
+  'groupChats.list': capRead('group-chat-v1', { coalescable: true, timeoutMs: 12_000 }),
+  'groupChats.get': capRead('group-chat-v1'),
+  'groupChats.sessions.list': capRead('group-chat-v1', { timeoutMs: 12_000 }),
+  'groupChats.messages.page': capRead('group-chat-v1', { timeoutMs: 12_000 }),
+  'groupChats.rounds.get': capRead('group-chat-v1'),
+  'groupChats.sessions.create': capWrite('group-chat-v1'),
+  'groupChats.send': capWrite('group-chat-v1'),
+  'groupChats.cancelRound': capWrite('group-chat-v1'),
+  'groupChats.cancelMemberRun': capWrite('group-chat-v1'),
+  'groupChats.retry': capWrite('group-chat-v1'),
+  'groupChats.save': capWrite('group-chat-v1'),
+  'groupChats.updateMembers': capWrite('group-chat-v1'),
+  'groupChats.archive': capWrite('group-chat-v1'),
+  'groupChats.restore': capWrite('group-chat-v1'),
+  'groupChats.deletePreview': capRead('group-chat-v1'),
+  'groupChats.delete': capWrite('group-chat-v1'),
+  'groupChats.createFromBot': capWrite('group-chat-v1'),
+
+  // Mobile core creation, management & media alignment (mobile-manage-v1)
+  'remote.botCreate': capWrite('mobile-manage-v1'),
+  'remote.botUpdate': capWrite('mobile-manage-v1'),
+  'remote.botArchive': capWrite('mobile-manage-v1'),
+  'remote.botRestore': capWrite('mobile-manage-v1'),
+  'remote.botDeletePreview': capRead('mobile-manage-v1'),
+  'remote.botDelete': capWrite('mobile-manage-v1'),
+  'flows.templates': capRead('mobile-manage-v1'),
+  'flows.setPaused': capWrite('mobile-manage-v1'),
+  'flows.saveLayout': capWrite('mobile-manage-v1'),
+  'flows.applyOps': capWrite('mobile-manage-v1'),
+  'flows.rollbackVersion': capWrite('mobile-manage-v1'),
+  'flows.retrospective.list': capRead('unified-inbox-v1'),
+  'flows.retrospective.trigger': capWrite('unified-inbox-v1'),
+  'flows.retrospective.apply': capWrite('unified-inbox-v1'),
+  'flows.retrospective.rollback': capWrite('unified-inbox-v1'),
+  'flows.retrospective.dismiss': capWrite('unified-inbox-v1'),
+  'flows.retrospective.undo': capWrite('unified-inbox-v1'),
+  'flows.retrospective.handoffToBot': capWrite('unified-inbox-v1'),
+  'flows.exportFile': capRead('mobile-manage-v1'),
+  'flows.importFile': capWrite('mobile-manage-v1'),
+  'remote.flowSave': capWrite('mobile-manage-v1'),
+  'remote.flowArchive': capWrite('mobile-manage-v1'),
+  'remote.flowRestore': capWrite('mobile-manage-v1'),
+  'remote.flowDelete': capWrite('mobile-manage-v1'),
+  'schedules.preview': capRead('mobile-manage-v1'),
+  'remote.scheduleSave': capWrite('mobile-manage-v1'),
+  'remote.scheduleDelete': capWrite('mobile-manage-v1'),
+  'memory.save': capWrite('mobile-manage-v1'),
+  'memory.delete': capWrite('mobile-manage-v1'),
+  'profile.get': capRead('mobile-manage-v1'),
+  'profile.save': capWrite('mobile-manage-v1'),
+  'memory.candidates': capRead('mobile-manage-v1'),
+  'memory.applyCandidate': capWrite('mobile-manage-v1'),
+  'memory.rejectCandidate': capWrite('mobile-manage-v1'),
+  'conversations.askSideQuestion': capWrite('mobile-manage-v1'),
+  'conversations.delete': capWrite('mobile-manage-v1'),
+  'conversations.deleteMessage': capWrite('mobile-manage-v1'),
+  'botTasks.list': capRead('mobile-manage-v1'),
+  'botTasks.cancel': capWrite('mobile-manage-v1'),
+
+  // Global cross-entity search with M18 ACL filtering (search-v1)
+  'search.global': capRead('search-v1', { coalescable: true }),
+
+  // Read-only usage analytics & personal quota inspection (usage-v1)
+  'usage.dashboard': capRead('usage-v1', { coalescable: true }),
+  'usage.summary': capRead('usage-v1', { coalescable: true }),
+  'usage.breakdown': capRead('usage-v1', { coalescable: true }),
+  'usage.quotas': capRead('usage-v1', { coalescable: true }),
+
+  // Desensitized MCP/Skill light management & workspace tree (capabilities-manage-v1)
+  'tools.list': capRead('capabilities-manage-v1', { coalescable: true }),
+  'tools.listOptOuts': capRead('capabilities-manage-v1', { coalescable: true }),
+  'tools.clearOptOuts': capWrite('capabilities-manage-v1'),
+  'tools.bindServer': capWrite('capabilities-manage-v1'),
+  'tools.unbindServer': capWrite('capabilities-manage-v1'),
+  'tools.setEnabled': capWrite('capabilities-manage-v1', { timeoutMs: 45_000 }),
+  'skills.list': capRead('capabilities-manage-v1', { coalescable: true }),
+  'skills.listSystem': capRead('capabilities-manage-v1', { coalescable: true }),
+  'skills.listForExecutor': capRead('capabilities-manage-v1', { coalescable: true }),
+  'skills.inspect': capRead('capabilities-manage-v1', { coalescable: true }),
+  'skills.listOptOuts': capRead('capabilities-manage-v1', { coalescable: true }),
+  'skills.clearOptOuts': capWrite('capabilities-manage-v1'),
+  'skills.bind': capWrite('capabilities-manage-v1'),
+  'skills.unbind': capWrite('capabilities-manage-v1'),
+  'skills.setEnabled': capWrite('capabilities-manage-v1'),
+  'computer.listOptOuts': capRead('capabilities-manage-v1', { coalescable: true }),
+  'channels.list': capRead('capabilities-manage-v1', { coalescable: true, timeoutMs: 12_000 }),
+  'workspace.tree': capRead('capabilities-manage-v1', { coalescable: true }),
+
+  // Unified composer @ mentions & per-conversation status/actions (composer-ux-v1)
+  'composer.mentionCatalog': capRead('composer-ux-v1', { coalescable: true }),
+  'conversations.setPinned': capWrite('composer-ux-v1'),
+  'conversations.markRead': capWrite('composer-ux-v1'),
+  'groupChats.sessions.rename': capWrite('composer-ux-v1'),
+  'groupChats.sessions.setPinned': capWrite('composer-ux-v1'),
+  'groupChats.sessions.markRead': capWrite('composer-ux-v1'),
+  'groupChats.sessions.archive': capWrite('composer-ux-v1'),
+  'groupChats.sessions.restore': capWrite('composer-ux-v1'),
+  'groupChats.sessions.delete': capWrite('composer-ux-v1'),
+
+  // Workspace Library aggregation, lightweight preview & cross-bot reuse (library-v1)
+  'library.list': capRead('library-v1'),
+  'library.get': capRead('library-v1'),
+  'library.preview': capRead('library-v1'),
+  'library.stageToTarget': capWrite('library-v1'),
+
+  // Proactive BOT check-ins, Quiet Hours, watchers, waits & feedback actions (proactive-v1)
+  'proactive.getConfig': capRead('proactive-v1'),
+  'proactive.saveConfig': capWrite('proactive-v1'),
+  'proactive.listAuditLogs': capRead('proactive-v1'),
+  'proactive.listBriefings': capRead('proactive-v1'),
+  'proactive.feedbackAction': capWrite('proactive-v1'),
+  'proactive.runCheckNow': capWrite('proactive-v1'),
+  'watchers.list': capRead('proactive-v1'),
+  'watchers.setEnabled': capWrite('proactive-v1'),
+  'waits.list': capRead('proactive-v1'),
+  'waits.close': capWrite('proactive-v1'),
+  'webhooks.list': capRead('proactive-v1'),
+  'bots.setNotificationLevel': capWrite('proactive-v1'),
+  'settings.getQuietHours': capRead('proactive-v1'),
+  'settings.setQuietHours': capWrite('proactive-v1'),
+
+  // Lightweight Owner-only inbound webhook management for Mobile (webhook-remote-v1)
+  'webhooks.getRelayStatus': capRead('webhook-remote-v1'),
+  'webhooks.listDeliveries': capRead('webhook-remote-v1'),
+  'webhooks.setEnabled': capWrite('webhook-remote-v1'),
+  'webhooks.rotateUrl': capWrite('webhook-remote-v1'),
+
+  // Memory overflow, pinning, expiry, soft-archiving & batch curation undo (memory-lifecycle-v1)
+  'memory.setTier': capWrite('memory-lifecycle-v1'),
+  'memory.setPinned': capWrite('memory-lifecycle-v1'),
+  'memory.setExpiry': capWrite('memory-lifecycle-v1'),
+  'memory.restoreRetired': capWrite('memory-lifecycle-v1'),
+  'memory.curationHistory': capRead('memory-lifecycle-v1'),
+  'memory.curateNow': capWrite('memory-lifecycle-v1', { timeoutMs: 60_000 }),
+  'memory.previewUndoCurationBatch': capRead('memory-lifecycle-v1'),
+  'memory.undoCurationBatch': capWrite('memory-lifecycle-v1'),
+  'memory.curationSettings': capRead('memory-lifecycle-v1'),
+  'memory.saveCurationSettings': capWrite('memory-lifecycle-v1'),
+
+  // Unified Inbox expansion & flat batch processing (unified-inbox-v1)
+  'inbox.snapshot': capRead('unified-inbox-v1', { coalescable: true, timeoutMs: 12_000 }),
+  'inbox.dismiss': capWrite('unified-inbox-v1'),
+  'inbox.undismiss': capWrite('unified-inbox-v1'),
+  'inbox.batchAction': capWrite('unified-inbox-v1', { timeoutMs: 30_000 }),
+  'inbox.markAllRead': capWrite('unified-inbox-v1'),
+  'inbox.undo': capWrite('unified-inbox-v1'),
+
+  // Owner-only read-only host health & workspace settings overview (settings-overview-v1)
+  'settings.getOverview': capRead('settings-overview-v1'),
+
+  // Owner-only guided onboarding & zero-config free model activation (onboarding-v1)
+  'onboarding.planBlueprint': capWrite('onboarding-v1'),
+  'onboarding.commitBlueprint': capWrite('onboarding-v1'),
+  'models.connectFreeOpenCode': capWrite('onboarding-v1'),
+  'remote.openDesktopSettings': capWrite('onboarding-v1'),
+
+  // Owner-only remote RFC 8628 Device Code model sign-in (device-oauth-v1, tokens stay on Host)
+  'models.startRemoteDeviceOAuth': capWrite('device-oauth-v1'),
+  'models.oauthStatus': capRead('device-oauth-v1'),
+  'models.cancelOAuth': capWrite('device-oauth-v1'),
+  'models.commitOAuthConnection': capWrite('device-oauth-v1'),
+} as const satisfies Record<string, RemoteContractEntrySpec>;
+
+export type RemoteActionName = keyof typeof REMOTE_ACTION_SPECS;
+
+/**
+ * Tier D: Permanently forbidden desktop-only actions documented explicitly for
+ * security audits and regression tests. Never add these to `REMOTE_ACTION_SPECS`.
+ */
+export const REMOTE_DENIED_DESKTOP_ACTIONS = [
+  'files.select',
+  'files.selectMultiple',
+  'files.saveText',
+  'artifacts.export',
+  'artifacts.read',
+  'bots.save',
+  'bots.revealWorkspace',
+  'attachments.stageFromPath',
+  'attachments.reveal',
+  'library.revealOrOpen',
+  'settings.revealData',
+  'settings.openLoginItemsSettings',
+  'settings.updateNotifications',
+  'links.open',
+  'apps.openDocs',
+  'apps.openMacAutomation',
+  'apps.openMacPrivacy',
+  'models.openProviderDocs',
+  'models.saveConnection',
+  'models.login',
+  'models.submitAntigravityCode',
+  'models.startOAuth',
+  'models.disconnect',
+  'models.commitProviderImport',
+  'models.updateRuntimePreferences',
+  'models.setRuntimeSource',
+  'models.updateRuntime',
+  'models.updateAllRuntimes',
+  'models.testConnection',
+  'models.setModelsVisibility',
+  'tools.save',
+  'tools.delete',
+  'tools.oauthStart',
+  'tools.retrustCommand',
+  'tools.previewImport',
+  'tools.importConfig',
+  'tools.exportConfig',
+  'tools.discoverLocalConfigs',
+  'skills.add',
+  'skills.remove',
+  'channels.save',
+  'channels.delete',
+  'localApi.setEnabled',
+  'localApi.createToken',
+  'localApi.health',
+  'webSearch.test',
+  'computer.cancelInstall',
+  'grants.save',
+  'grants.revoke',
+  'approvalRules.list',
+  'approvalRules.delete',
+  'appearance.importTheme',
+  'appearance.exportTheme',
+  'mcpApps.registerView',
+  'artifactSandbox.registerView',
+  'remote.getState',
+  'remote.setEnabled',
+  'remote.setHostName',
+  'remote.setKeepAwake',
+  'remote.setRelayMode',
+  'remote.setRelayProxyMode',
+  'remote.setRelayEnv',
+  'remote.probeRelay',
+  'remote.startLocalRelay',
+  'remote.stopLocalRelay',
+  'remote.setPushDeliveryMode',
+  'remote.startPairing',
+  'remote.cancelPairing',
+  'remote.decidePairing',
+  'remote.revokeDevice',
+  'remote.setDeviceEnabled',
+  'remote.renameDevice',
+  'remote.disconnectAll',
+  'remote.listAuditLogs',
+  'remote.listPrincipals',
+  'remote.savePrincipal',
+  'remote.deletePrincipal',
+  'remote.assignDevicePrincipal',
+] as const;
+
 function buildRemoteActionContracts(): Readonly<Record<string, ActionContract>> {
-  const contracts: Record<string, ActionContract> = {};
-  for (const action of REMOTE_READ_ACTIONS) {
+  const contracts: Record<string, ActionContract> = Object.create(null);
+  for (const [action, spec] of Object.entries(REMOTE_ACTION_SPECS)) {
     contracts[action] = defineActionContract({
       action,
-      kind: 'read',
-      access: 'remote_read',
-      coalescable: COALESCABLE_READ_ACTIONS.has(action),
-      timeoutMs: getRemoteActionTimeoutMs(action),
-    });
-  }
-  for (const action of REMOTE_WRITE_ACTIONS) {
-    contracts[action] = defineActionContract({
-      action,
-      kind: 'write',
-      access: 'remote_write',
-      coalescable: false,
-      timeoutMs: getRemoteActionTimeoutMs(action),
-    });
-  }
-  for (const [action, meta] of Object.entries(REMOTE_CAPABILITY_ACTIONS)) {
-    contracts[action] = defineActionContract({
-      action,
-      kind: meta.kind,
-      access: 'remote_capability',
-      capability: meta.capability,
-      coalescable: meta.kind === 'read' && COALESCABLE_READ_ACTIONS.has(action),
-      timeoutMs: getRemoteActionTimeoutMs(action),
+      kind: spec.kind,
+      access: spec.access,
+      ...(spec.capability ? { capability: spec.capability } : {}),
+      coalescable: spec.kind === 'read' && spec.coalescable === true,
+      timeoutMs: spec.timeoutMs ?? DEFAULT_REMOTE_RPC_TIMEOUT_MS,
     });
   }
   return Object.freeze(contracts);
 }
 
-/** Canonical contract table covering every remote-accessible host RPC action. */
+/** Canonical SSoT contract table covering every remote-accessible host RPC action. */
 export const REMOTE_ACTION_CONTRACTS: Readonly<Record<string, ActionContract>> = buildRemoteActionContracts();
 
 /**
@@ -157,11 +537,52 @@ export interface ControlActionSummaryDto {
   [key: string]: unknown;
 }
 
+export interface GroupChatSummaryDto {
+  id: string;
+  version?: number;
+  name?: string;
+  memberBotIds?: string[];
+  leadBotId?: string;
+  archived?: boolean;
+  [key: string]: unknown;
+}
+
+export interface GroupSessionSummaryDto {
+  id: string;
+  groupChatId?: string;
+  title?: string;
+  archived?: boolean;
+  updatedAt?: number;
+  [key: string]: unknown;
+}
+
+export interface EntityGroupSummaryDto {
+  id: string;
+  version?: number;
+  name?: string;
+  order?: number;
+  [key: string]: unknown;
+}
+
+export interface MemoryItemDto {
+  id: string;
+  botId?: string;
+  tier?: string;
+  text?: string;
+  pinned?: boolean;
+  [key: string]: unknown;
+}
+
+export interface InboxSnapshotDto {
+  pending: Array<Record<string, unknown>>;
+  unread: Array<Record<string, unknown>>;
+  handled: Array<Record<string, unknown>>;
+  counts: { actionable: number; unread: number; pendingTotal?: number; [key: string]: unknown };
+  [key: string]: unknown;
+}
+
 /**
  * Typed input/output contract definitions for high-frequency core host RPC actions.
- * Incremental: actions not yet listed here fall back to generic `Record<string, unknown>`
- * while listed actions receive strict compile-time inference on `bridge.invoke(...)`,
- * desktop `invoke(...)`, and mobile `RpcClient.invoke(...)`.
  */
 export interface CoreHostActionSchemaMap {
   'bots.list': { input: { includeArchived?: boolean }; output: BotSummaryDto[] };
@@ -199,6 +620,15 @@ export interface CoreHostActionSchemaMap {
       createdAt: number;
     };
   };
+  'groupChats.list': { input: { includeArchived?: boolean }; output: GroupChatSummaryDto[] };
+  'groupChats.sessions.list': {
+    input: { groupChatId?: string; id?: string; includeArchived?: boolean; origin?: Record<string, unknown> };
+    output: GroupSessionSummaryDto[];
+  };
+  'botGroups.list': { input: Record<string, unknown>; output: EntityGroupSummaryDto[] };
+  'flowGroups.list': { input: Record<string, unknown>; output: EntityGroupSummaryDto[] };
+  'memory.list': { input: { botId: string; includeRetired?: boolean }; output: MemoryItemDto[] };
+  'inbox.snapshot': { input: { includeHandled?: boolean; origin?: Record<string, unknown> }; output: InboxSnapshotDto };
   'flows.list': { input: { includeArchived?: boolean }; output: FlowSummaryDto[] };
   'flows.get': { input: { id?: string; flowId?: string }; output: FlowSummaryDto };
   'flows.start': {

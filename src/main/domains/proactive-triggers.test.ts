@@ -60,7 +60,7 @@ function setupHarness(options?: { quietHours?: QuietHoursConfig; now?: () => num
 
   const runtime = createRuntime(store, options?.now);
   const domains = createDomains(store, runtime.runs, secrets, undefined, { root, now: options?.now });
-  domains.setGetGlobalQuietHours?.(() => currentQuietHours);
+  domains.bindRuntimePorts?.({ getGlobalQuietHours: () => currentQuietHours });
 
   const models: Models = {
     handlers: {},
@@ -786,8 +786,10 @@ test('CR Regression #6 & Cleanup: feedbackAction pauses/throttles watchers, vali
   const h = setupHarness();
   try {
     const deliveredBriefings: Array<{ botId: string; title: string }> = [];
-    h.domains.setOnBriefingDelivered?.((info) => {
-      deliveredBriefings.push({ botId: info.botId, title: info.title });
+    h.domains.bindRuntimePorts?.({
+      onBriefingDelivered: (info) => {
+        deliveredBriefings.push({ botId: info.botId, title: info.title });
+      },
     });
 
     // Create a workspace watcher and a feedback block pointing to it (`sourceKey: watcher:<id>`).

@@ -878,7 +878,7 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
 
       if (skills && uniqueSkillIds.length > 0) {
         for (const skillId of uniqueSkillIds) {
-          skills.handlers['skills.bind']({
+          await skills.handlers['skills.bind']({
             skillId,
             executor: { kind: 'bot', id: created.id },
             required: false,
@@ -1490,7 +1490,7 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
       );
     }
     intent();
-    botGroups.handlers['botGroups.assign']({
+    await botGroups.handlers['botGroups.assign']({
       ref: { kind: refKind, id: entityId },
       groupId: targetGroupId,
     });
@@ -1552,7 +1552,7 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
     .map((c) => c.id);
 
   intent();
-  botGroups.handlers['botGroups.delete']({ groupId: latest.id, expectedVersion: latest.version });
+  await botGroups.handlers['botGroups.delete']({ groupId: latest.id, expectedVersion: latest.version });
   const controlAction = recordControlAction?.({
     runId: run.id,
     botId: callerBotId,

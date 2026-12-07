@@ -9,7 +9,7 @@ import { createDomains } from '../domains';
 import { PROACTIVE_STAY_SILENT_SPEC } from '../domains/proactive-tools';
 import { toToolDefinition } from '../domains/tool-registry';
 import { openWorkspace } from '../storage/sqlite';
-import { FLOW_NO_UPDATE_SPEC, SCHEDULE_NO_UPDATE_SPEC } from './flow-runtime-tools';
+import { FLOW_NO_UPDATE_SPEC, SCHEDULE_NO_UPDATE_SPEC } from '../domains/tools/flow-runtime-tools';
 import { formatToolStepLabel } from './step-labels';
 
 function makeHarness() {

@@ -1,8 +1,12 @@
 import type { Run } from '../../shared/host';
-import { isInteractiveBotMessage, isUnattendedFailClosedRun } from '../policy/run-origin';
 import {
   extractPreservedParentOrigin,
+  isExternalGroupChannel,
+  isInteractiveBotMessage,
+  isNonOwnerChannelDm,
+  isNonOwnerRun,
   isTrustedOwnerBypass,
+  isUnattendedFailClosedRun,
   PRESERVED_PARENT_ORIGIN_FIELDS,
   requiresConfirmationUnderTrusted,
   TRUSTED_SAFETY_FLOOR_CATEGORIES,
@@ -12,7 +16,10 @@ import { isOwnerPolicy, type PrincipalAclPolicy } from '../remote/acl';
 
 export {
   extractPreservedParentOrigin,
+  isExternalGroupChannel,
   isInteractiveBotMessage,
+  isNonOwnerChannelDm,
+  isNonOwnerRun,
   isTrustedOwnerBypass,
   isUnattendedFailClosedRun,
   PRESERVED_PARENT_ORIGIN_FIELDS,
@@ -32,33 +39,6 @@ export function isInteractiveOwnerTurn(run: Run, principalPolicy?: PrincipalAclP
   if (isExternalGroupChannel(run)) return false;
   if (run.request.origin?.isGroupChat === true || run.request.target.groupChatId) return false;
   return true;
-}
-
-/**
- * Returns true when a run originated from an external IM group channel (e.g. Feishu,
- * Telegram, Slack, Discord group), which must never inherit `trusted` auto-approval.
- */
-export function isExternalGroupChannel(run: Run): boolean {
-  return run.request.origin?.kind === 'channel' && run.request.origin?.chatType === 'group';
-}
-
-/**
- * Returns true when a run originated from a non-owner external IM direct message.
- */
-export function isNonOwnerChannelDm(run: Run): boolean {
-  return (
-    run.request.origin?.kind === 'channel' &&
-    run.request.origin?.chatType !== 'group' &&
-    run.request.origin?.isOwner !== true
-  );
-}
-
-/**
- * Unified SEC-03 non-owner determination covering both remote ACL principals
- * and non-owner external IM channel direct messages.
- */
-export function isNonOwnerRun(run: Run, principalPolicy?: PrincipalAclPolicy): boolean {
-  return Boolean((principalPolicy && !isOwnerPolicy(principalPolicy)) || isNonOwnerChannelDm(run));
 }
 
 /**

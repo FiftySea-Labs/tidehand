@@ -8,6 +8,7 @@ import { toPromptMemories, type MemorySnapshot } from '../../context/memory-help
 import { appendSystemBlocks, promptBlock, renderSystemSegments } from '../../context/segments';
 import {
   collectResumedTurnContextSections,
+  createTurnContextSessionStore,
   prependTurnContext,
   renderTurnContextBlock,
   type TurnContextSection,
@@ -41,7 +42,7 @@ import {
 } from '../memory-prompt';
 import { formatWorkspaceRosterPrompt } from '../object-calls';
 import { BOT_SCHEDULE_RICH_OUTPUT_PROMPT } from '../../policy/rich-output-prompt';
-import { consumeRunGuardrailNotices } from '../run-guardrails';
+import { consumeRunGuardrailNotices } from '../../policy/run-guardrails';
 import { formatUserProfilePromptText, sanitizeMemberPromptDisplayName } from '../user-profile';
 import type { createBotAutoCompactor } from './auto-compaction';
 import type { createScheduleDigestStore } from './schedule-digests';
@@ -94,6 +95,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     onProactiveSettle,
     getCapabilityProbes,
   } = deps;
+  const turnContextSessions = createTurnContextSessionStore();
 
   async function prepare(run: Run): Promise<PreparedRun> {
     let bot = getActiveBot(run.request.executor.id);
@@ -392,15 +394,18 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
             ]
           : undefined;
       turnContextSections.push(
-        ...collectResumedTurnContextSections({
-          sameCompactionSegment,
-          memoryDeltaLines,
-          rosterChanged: workspaceRoster.fingerprint !== watermark.rosterFingerprint,
-          rosterText: workspaceRoster.text,
-          capabilityDeltaLine: formatCapabilityTurnDelta(capabilitySnapshot, watermark.capabilityFingerprint),
-          workspaceInstructionsDeltaLines: frozenWorkspaceDoc.deltaLines,
-          delegationLines,
-        }),
+        ...collectResumedTurnContextSections(
+          {
+            sameCompactionSegment,
+            memoryDeltaLines,
+            rosterChanged: workspaceRoster.fingerprint !== watermark.rosterFingerprint,
+            rosterText: workspaceRoster.text,
+            capabilityDeltaLine: formatCapabilityTurnDelta(capabilitySnapshot, watermark.capabilityFingerprint),
+            workspaceInstructionsDeltaLines: frozenWorkspaceDoc.deltaLines,
+            delegationLines,
+          },
+          turnContextSessions.getOrCreate(session.id),
+        ),
       );
     }
     const unreadDigests =

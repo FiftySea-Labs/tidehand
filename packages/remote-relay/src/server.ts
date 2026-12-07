@@ -11,6 +11,7 @@ import {
   filterWebhookHeaders,
   filterWebhookQuery,
   isValidRelayHostId,
+  matchRelayControlRoute,
   MAX_ADMIT_BATCH_PEERS,
   MAX_WEBHOOK_EXTRA_HEADERS,
   parseSelfRoutingWebhookToken,
@@ -268,6 +269,7 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
     const url = new URL(req.url ?? '/', 'http://relay.invalid');
     const method = (req.method ?? 'GET').toUpperCase();
     const pathname = url.pathname;
+    const route = matchRelayControlRoute(pathname);
     res.once('finish', () => recordStatus(res.statusCode));
 
     try {
@@ -293,7 +295,7 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
         return;
       }
 
-      if (method === 'GET' && (pathname === '/v1/health' || pathname === '/v1/info')) {
+      if (method === 'GET' && (route.kind === 'health' || pathname === '/v1/info')) {
         writeJson(res, 200, {
           ok: true,
           product: 'TideHand-Relay',
@@ -343,7 +345,7 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
         return;
       }
 
-      if (method === 'POST' && pathname === '/v1/pair/create') {
+      if (method === 'POST' && route.kind === 'pair_create') {
         const host = requireHost(req);
         const body = await readJsonBody(req);
         const joinCodeHash = typeof body.joinCodeHash === 'string' ? body.joinCodeHash.trim() : '';
@@ -353,7 +355,7 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
         return;
       }
 
-      if (method === 'POST' && pathname === '/v1/pair/submit') {
+      if (method === 'POST' && route.kind === 'pair_submit') {
         const body = await readJsonBody(req);
         const sourceIp = req.socket.remoteAddress ?? 'unknown';
         const result = pairing.submit(body, sourceIp);
@@ -361,13 +363,13 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
         return;
       }
 
-      if (method === 'GET' && pathname === '/v1/pair/pending') {
+      if (method === 'GET' && route.kind === 'pair_pending') {
         const host = requireHost(req);
         writeJson(res, 200, { requests: pairing.listPendingForHost(host.hostId) });
         return;
       }
 
-      if (method === 'POST' && pathname === '/v1/pair/decide') {
+      if (method === 'POST' && route.kind === 'pair_decide') {
         const host = requireHost(req);
         const body = await readJsonBody(req);
         const requestId = typeof body.requestId === 'string' ? body.requestId : '';
@@ -531,7 +533,7 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
 
       // --- Public Webhook Ingress Host Control APIs (100% parity with services/relay-cf) ---
 
-      if (method === 'PUT' && pathname === '/v1/webhooks/seal-key') {
+      if (method === 'PUT' && route.kind === 'webhooks_seal_key') {
         const host = requireHost(req);
         const body = await readJsonBody(req);
         const verified = verifyWebhookSealKeyRegistration(nodeCryptoProvider, host.hostId, body, now());
@@ -546,7 +548,7 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
         return;
       }
 
-      if (method === 'POST' && pathname === '/v1/webhooks/endpoints/sync') {
+      if (method === 'POST' && route.kind === 'webhooks_endpoints_sync') {
         const host = requireHost(req);
         const body = await readJsonBody(req);
         if (!Array.isArray(body.endpoints) || body.endpoints.length > webhookLimits.maxEndpoints) {
@@ -617,7 +619,7 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
         return;
       }
 
-      if (method === 'GET' && pathname === '/v1/webhooks/pending') {
+      if (method === 'GET' && route.kind === 'webhooks_pending') {
         const host = requireHost(req);
         const ts = now();
         const limitParam = Number.parseInt(url.searchParams.get('limit') ?? '20', 10);
@@ -635,7 +637,7 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
         return;
       }
 
-      if (method === 'POST' && pathname === '/v1/webhooks/ack') {
+      if (method === 'POST' && route.kind === 'webhooks_ack') {
         const host = requireHost(req);
         const body = await readJsonBody(req);
         if (!Array.isArray(body.deliveryIds) || body.deliveryIds.length > 100) {
@@ -650,8 +652,7 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
       }
 
       // --- Public Webhook External Ingress (`POST /v1/wh/:ingressToken`) ---
-      const whIngressMatch = /^\/v1\/wh\/([A-Za-z0-9_-]+)$/.exec(pathname);
-      if (whIngressMatch) {
+      if (route.kind === 'webhook_ingress') {
         if (method !== 'POST') {
           writeJson(res, 405, { error: { code: 'METHOD_NOT_ALLOWED' } }, { allow: 'POST' });
           return;
@@ -660,7 +661,7 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
           writeJson(res, 503, { error: { code: 'WEBHOOK_INGRESS_DISABLED' } }, { 'retry-after': '60' });
           return;
         }
-        const ingressToken = whIngressMatch[1]!;
+        const ingressToken = route.endpointId;
         const parsedToken = parseSelfRoutingWebhookToken(ingressToken);
         if (!parsedToken) {
           writeJson(res, 404, { error: { code: 'NOT_FOUND' } });

@@ -116,6 +116,7 @@ export interface StoreTableRecordMap {
   harness_sessions: Item & { connectionId?: string; modelId?: string; fingerprint?: string; handle?: string };
   host_migrations: Item & { appliedAt?: number };
   inbound_webhooks: Item & { name?: string; enabled?: boolean };
+  inbox_triage: Item & { principalId?: string; updatedAt?: number };
   mcp_server_optouts: Item & { serverId?: string; executor?: { kind: string; id: string } };
   mcp_servers: Item & { name?: string; enabled?: boolean };
   memories: Item & { botId?: string; content?: string; tier?: string };
@@ -166,6 +167,7 @@ export interface StoreTableRecordMap {
 }
 
 export type KnownStoreTable = keyof StoreTableRecordMap;
+export type StoreTableName = KnownStoreTable;
 
 /** Runtime list of every key declared in `StoreTableRecordMap` for parity verification. */
 export const KNOWN_STORE_TABLES: readonly KnownStoreTable[] = [
@@ -208,6 +210,7 @@ export const KNOWN_STORE_TABLES: readonly KnownStoreTable[] = [
   'harness_sessions',
   'host_migrations',
   'inbound_webhooks',
+  'inbox_triage',
   'mcp_server_optouts',
   'mcp_servers',
   'memories',

@@ -1,6 +1,9 @@
 import type { Data } from '../../shared/host';
-import { TOOL_CALL_NAME, TOOL_DESCRIBE_NAME, TOOL_SEARCH_NAME } from '../domains/tool-registry';
 import type { ToolStepLabelFormatter } from './types';
+
+const TOOL_SEARCH_NAME = 'tool_search';
+const TOOL_DESCRIBE_NAME = 'tool_describe';
+const TOOL_CALL_NAME = 'tool_call';
 
 function basenameFromPath(raw: unknown): string {
   if (typeof raw !== 'string') return '';

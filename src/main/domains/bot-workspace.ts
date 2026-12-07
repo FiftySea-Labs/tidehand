@@ -1,34 +1,13 @@
 import { existsSync, mkdirSync, realpathSync, rmSync, statSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
 import { HostError } from '../../shared/host';
+import {
+  defaultBotWorkspacePath,
+  defaultBotWorkspacesRoot,
+  isDefaultBotWorkspace,
+  sanitizeBotWorkspaceSegment,
+} from '../policy/workspace-scope';
 
-const BOT_WORKSPACES_DIR = 'bots';
-const SAFE_SEGMENT = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,199}$/u;
-
-/**
- * Returns the default root directory holding per-BOT default workspaces (`<dataRoot>/bots`).
- */
-export function defaultBotWorkspacesRoot(dataRoot: string): string {
-  return join(dataRoot, BOT_WORKSPACES_DIR);
-}
-
-/**
- * Validates that a BOT ID is safe to use as a single path segment without traversal.
- */
-export function sanitizeBotWorkspaceSegment(botId: string): string {
-  const trimmed = botId.trim();
-  if (!trimmed || trimmed === '.' || trimmed === '..' || !SAFE_SEGMENT.test(trimmed)) {
-    throw new HostError('INVALID_FIELD', { field: 'botId' });
-  }
-  return trimmed;
-}
-
-/**
- * Computes the default workspace path `<dataRoot>/bots/<botId>` for a BOT.
- */
-export function defaultBotWorkspacePath(dataRoot: string, botId: string): string {
-  return join(defaultBotWorkspacesRoot(dataRoot), sanitizeBotWorkspaceSegment(botId));
-}
+export { defaultBotWorkspacePath, defaultBotWorkspacesRoot, isDefaultBotWorkspace, sanitizeBotWorkspaceSegment };
 
 /**
  * Ensures `<dataRoot>/bots/<botId>` exists on disk and returns its canonical realpath.
@@ -56,29 +35,5 @@ export function rollbackCreatedBotWorkspace(dirPath: string): void {
     rmSync(dirPath, { recursive: true, force: true });
   } catch {
     // Ignore cleanup errors during rollback.
-  }
-}
-
-/**
- * Checks whether `candidatePath` points to this BOT's default workspace path.
- */
-export function isDefaultBotWorkspace(dataRoot: string, botId: string, candidatePath?: string): boolean {
-  if (!candidatePath) return false;
-  try {
-    const expectedRaw = defaultBotWorkspacePath(dataRoot, botId);
-    const normalize = (p: string) => {
-      try {
-        return realpathSync(p);
-      } catch {
-        try {
-          return join(realpathSync(dirname(p)), basename(p));
-        } catch {
-          return resolve(p);
-        }
-      }
-    };
-    return normalize(expectedRaw) === normalize(candidatePath);
-  } catch {
-    return false;
   }
 }

@@ -1,0 +1,135 @@
+import { realpathSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
+import { HostError, type Item, type Run, type Store } from '../../shared/host';
+import { isExternalGroupChannel, isNonOwnerRun, isTrustedOwnerBypass } from './trusted-policy';
+
+export interface WorkspacePrincipalPolicy {
+  readonly id?: string;
+  readonly bots?: {
+    readonly defaultMode?: string;
+    readonly grants?: Readonly<Record<string, string>>;
+  };
+  readonly capabilities?: {
+    readonly workspaceApplyUndo?: boolean;
+  };
+}
+
+const BOT_WORKSPACES_DIR = 'bots';
+const SAFE_SEGMENT = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,199}$/u;
+
+export type WorkspacePolicyInfo = {
+  workspacePath?: string;
+  readWorkspacePath?: string;
+  policy: 'ask' | 'workspace_auto' | 'trusted';
+  allowWorkspaceWrite: boolean;
+  isEphemeralOutput?: boolean;
+};
+
+export function defaultBotWorkspacesRoot(dataRoot: string): string {
+  return join(dataRoot, BOT_WORKSPACES_DIR);
+}
+
+export function sanitizeBotWorkspaceSegment(botId: string): string {
+  const trimmed = botId.trim();
+  if (!trimmed || trimmed === '.' || trimmed === '..' || !SAFE_SEGMENT.test(trimmed)) {
+    throw new HostError('INVALID_FIELD', { field: 'botId' });
+  }
+  return trimmed;
+}
+
+export function defaultBotWorkspacePath(dataRoot: string, botId: string): string {
+  return join(defaultBotWorkspacesRoot(dataRoot), sanitizeBotWorkspaceSegment(botId));
+}
+
+export function isDefaultBotWorkspace(dataRoot: string, botId: string, candidatePath?: string): boolean {
+  if (!candidatePath) return false;
+  try {
+    const expectedRaw = defaultBotWorkspacePath(dataRoot, botId);
+    const normalize = (p: string) => {
+      try {
+        return realpathSync(p);
+      } catch {
+        try {
+          return join(realpathSync(dirname(p)), basename(p));
+        } catch {
+          return resolve(p);
+        }
+      }
+    };
+    return normalize(expectedRaw) === normalize(candidatePath);
+  } catch {
+    return false;
+  }
+}
+
+export function resolveExecutorWorkspace(
+  store: Store,
+  run: Run,
+  principalPolicy?: WorkspacePrincipalPolicy,
+  dataRoot?: string,
+  runOutputDir?: string,
+): WorkspacePolicyInfo {
+  const isBot = run.request.executor.kind === 'bot';
+  const table = isBot ? 'bots' : 'flows';
+  const entity = store.get<
+    Item & {
+      workspacePath?: string;
+      permissionPolicy?: 'ask' | 'workspace_auto' | 'trusted';
+      allowWorkspaceWrite?: boolean;
+    }
+  >(table, run.request.executor.id);
+  let policy: WorkspacePolicyInfo['policy'] =
+    entity?.permissionPolicy === 'workspace_auto' || entity?.permissionPolicy === 'trusted'
+      ? entity.permissionPolicy
+      : 'ask';
+  const workspacePath =
+    typeof entity?.workspacePath === 'string' && entity.workspacePath.trim() ? entity.workspacePath : undefined;
+  const isNonOwner = isNonOwnerRun(run, principalPolicy);
+
+  if (isNonOwner) {
+    const botGrantMode = principalPolicy?.bots?.grants?.[run.request.executor.id] ?? principalPolicy?.bots?.defaultMode;
+    const dedicatedDefaultSandbox =
+      Boolean(principalPolicy) &&
+      isBot &&
+      botGrantMode === 'dedicated' &&
+      Boolean(workspacePath && dataRoot && isDefaultBotWorkspace(dataRoot, run.request.executor.id, workspacePath)) &&
+      principalPolicy?.capabilities?.workspaceApplyUndo === true;
+    policy = dedicatedDefaultSandbox && policy !== 'ask' ? 'workspace_auto' : 'ask';
+  }
+
+  const allowWorkspaceWrite = isBot
+    ? Boolean(workspacePath)
+    : Boolean(workspacePath && entity?.allowWorkspaceWrite === true);
+  if (!isBot && !allowWorkspaceWrite && runOutputDir && !isNonOwner) {
+    return {
+      workspacePath: runOutputDir,
+      ...(workspacePath && policy !== 'ask' ? { readWorkspacePath: workspacePath } : {}),
+      policy: 'workspace_auto',
+      allowWorkspaceWrite: true,
+      isEphemeralOutput: true,
+    };
+  }
+  return { workspacePath, policy, allowWorkspaceWrite };
+}
+
+export function hasWorkspaceReadAccess(
+  run: Run,
+  ws: WorkspacePolicyInfo,
+  hasReadGrant: boolean,
+  runDirs: readonly string[],
+  runReadFilePaths: readonly string[] = [],
+  principalPolicy?: WorkspacePrincipalPolicy,
+): boolean {
+  if (hasReadGrant || runDirs.length > 0 || runReadFilePaths.length > 0) return true;
+  if (
+    isTrustedOwnerBypass(ws.policy, {
+      isGroupChannel: isExternalGroupChannel(run),
+      nonOwnerRun: isNonOwnerRun(run, principalPolicy),
+    })
+  ) {
+    return true;
+  }
+  if (ws.isEphemeralOutput) return Boolean(ws.readWorkspacePath);
+  if (!ws.workspacePath) return false;
+  return run.request.executor.kind === 'bot' || ws.policy !== 'ask';
+}

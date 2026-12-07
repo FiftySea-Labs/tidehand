@@ -122,6 +122,15 @@ export function checkCrossLayerTarget(sourceRelPath, targetRelPath) {
   ) {
     return 'Context assembly (`src/main/context/**`) must not import from `src/main/domains/**`. Keep context helpers pure.';
   }
+  if (
+    src.startsWith('src/main/capabilities/') &&
+    (target === 'src/main/domains' || target.startsWith('src/main/domains/'))
+  ) {
+    return 'Capabilities layer (`src/main/capabilities/**`) must not import from `src/main/domains/**`. Move pure helpers to `src/main/policy/` or `src/main/skills/`.';
+  }
+  if (src.startsWith('src/main/tools/') && (target === 'src/main/domains' || target.startsWith('src/main/domains/'))) {
+    return 'Tool framework (`src/main/tools/**`) must not import from `src/main/domains/**`. Place domain-wired runners in `src/main/domains/tools/`.';
+  }
   return null;
 }
 

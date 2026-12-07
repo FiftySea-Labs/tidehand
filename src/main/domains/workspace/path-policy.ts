@@ -1,12 +1,17 @@
 import { statSync } from 'node:fs';
 import { access, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
-import { HostError, type Execution, type Item, type Run, type Store } from '../../../shared/host';
-import { getBotGrantMode, type PrincipalAclPolicy } from '../../remote/acl';
-import { isDefaultBotWorkspace } from '../bot-workspace';
+import { HostError, type Execution, type Run } from '../../../shared/host';
+import {
+  hasWorkspaceReadAccess,
+  resolveExecutorWorkspace,
+  type WorkspacePolicyInfo,
+} from '../../policy/workspace-scope';
+import type { PrincipalAclPolicy } from '../../remote/acl';
 import { DEFAULT_FS_READ_TIMEOUT_MS, withFsTimeout } from '../fs-async-guard';
 import { within } from '../skills';
 import { isExternalGroupChannel, isNonOwnerRun, isTrustedOwnerBypass } from '../trusted-policy';
+export { hasWorkspaceReadAccess, resolveExecutorWorkspace, type WorkspacePolicyInfo };
 import { isSafeSshConfigOrPublicKeyPath, isSensitiveWorkspacePath } from '../turn-changes';
 
 export async function pathExists(target: string, signal?: AbortSignal): Promise<boolean> {
@@ -24,14 +29,6 @@ export async function pathExists(target: string, signal?: AbortSignal): Promise<
     return false;
   }
 }
-
-export type WorkspacePolicyInfo = {
-  workspacePath?: string;
-  readWorkspacePath?: string;
-  policy: 'ask' | 'workspace_auto' | 'trusted';
-  allowWorkspaceWrite: boolean;
-  isEphemeralOutput?: boolean;
-};
 
 export type ReadGrantRow = {
   toolName: string;
@@ -56,67 +53,6 @@ export async function directoryIdentityAsync(path: string, signal?: AbortSignal)
   return `${String(info.dev)}:${String(info.ino)}`;
 }
 
-export function resolveExecutorWorkspace(
-  store: Store,
-  run: Run,
-  principalPolicy?: PrincipalAclPolicy,
-  dataRoot?: string,
-  runOutputDir?: string,
-): WorkspacePolicyInfo {
-  const isBot = run.request.executor.kind === 'bot';
-  const table = isBot ? 'bots' : 'flows';
-  const entity = store.get<
-    Item & {
-      workspacePath?: string;
-      permissionPolicy?: 'ask' | 'workspace_auto' | 'trusted';
-      allowWorkspaceWrite?: boolean;
-    }
-  >(table, run.request.executor.id);
-  let policy: WorkspacePolicyInfo['policy'] =
-    entity?.permissionPolicy === 'workspace_auto' || entity?.permissionPolicy === 'trusted'
-      ? entity.permissionPolicy
-      : 'ask';
-  const workspacePath =
-    typeof entity?.workspacePath === 'string' && entity.workspacePath.trim() ? entity.workspacePath : undefined;
-  const isNonOwner = isNonOwnerRun(run, principalPolicy);
-
-  // SEC-03: Non-owner runs (remote members or non-owner IM DMs) may NEVER inherit `trusted` or `workspace_auto`
-  // on shared BOTs/Flows. Only a dedicated remote BOT using its isolated default workspace with explicit owner
-  // permission keeps `workspace_auto`.
-  if (isNonOwner) {
-    const dedicatedDefaultSandbox =
-      Boolean(principalPolicy) &&
-      isBot &&
-      getBotGrantMode(principalPolicy!, run.request.executor.id) === 'dedicated' &&
-      Boolean(workspacePath && dataRoot && isDefaultBotWorkspace(dataRoot, run.request.executor.id, workspacePath)) &&
-      principalPolicy!.capabilities.workspaceApplyUndo === true;
-    policy = dedicatedDefaultSandbox && policy !== 'ask' ? 'workspace_auto' : 'ask';
-  }
-
-  const allowWorkspaceWrite = isBot
-    ? Boolean(workspacePath)
-    : Boolean(workspacePath && entity?.allowWorkspaceWrite === true);
-  // P1: Flows without an explicit writable workspace receive an isolated run-scoped output directory
-  // so they can write generated deliverables (reports, CSV, JSON, ZIP) and attach them via attach_file.
-  if (!isBot && !allowWorkspaceWrite && runOutputDir && !isNonOwner) {
-    return {
-      workspacePath: runOutputDir,
-      ...(workspacePath && policy !== 'ask' ? { readWorkspacePath: workspacePath } : {}),
-      policy: 'workspace_auto',
-      allowWorkspaceWrite: true,
-      isEphemeralOutput: true,
-    };
-  }
-  return { workspacePath, policy, allowWorkspaceWrite };
-}
-
-/**
- * Determines whether the current run is allowed to read files from its workspace
- * or authorized folders. Both BOTs and Flows gain bounded L0 read access to their
- * explicitly bound `workspacePath` (while writes remain strictly gated by
- * `allowWorkspaceWrite` and `permissionPolicy`), plus explicit folder grants and
- * run-scoped directory inputs.
- */
 export function getRunReadFilePaths(execution: Execution): string[] {
   return Array.isArray(execution.prepared.metadata?.runReadFilePaths)
     ? (execution.prepared.metadata.runReadFilePaths as string[]).filter((p): p is string => typeof p === 'string')
@@ -260,28 +196,6 @@ export async function resolveTrustedExternalReadTarget(
   });
   const root = info.isDirectory() ? realPath : dirname(realPath);
   return { realPath, matchedRoot: { root, label: basename(root) || root } };
-}
-
-export function hasWorkspaceReadAccess(
-  run: Run,
-  ws: WorkspacePolicyInfo,
-  hasReadGrant: boolean,
-  runDirs: readonly string[],
-  runReadFilePaths: readonly string[] = [],
-  principalPolicy?: PrincipalAclPolicy,
-): boolean {
-  if (hasReadGrant || runDirs.length > 0 || runReadFilePaths.length > 0) return true;
-  if (
-    isTrustedOwnerBypass(ws.policy, {
-      isGroupChannel: isExternalGroupChannel(run),
-      nonOwnerRun: isNonOwnerRun(run, principalPolicy),
-    })
-  ) {
-    return true;
-  }
-  if (ws.isEphemeralOutput) return Boolean(ws.readWorkspacePath);
-  if (!ws.workspacePath) return false;
-  return run.request.executor.kind === 'bot' || ws.policy !== 'ask';
 }
 
 export async function resolveAuthorizedReadRoots(

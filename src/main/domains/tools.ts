@@ -22,14 +22,14 @@ import { clearSessionHandoffApprovals } from '../models/dispatch';
 import { isDestructiveMcpTool } from '../policy/tool-risk';
 import { resolveRunPrincipalId, type PrincipalAclPolicy } from '../remote/acl';
 import { canDirectApplyControlAction, createApprovalService } from '../tools/approval-service';
-import { executeControlledBrowserTool } from '../tools/browser-runner';
-import { executeComputerUseTool } from '../tools/computer-runner';
-import { executeCrossObjectTool } from '../tools/cross-object-runner';
+import { executeControlledBrowserTool } from './tools/browser-runner';
+import { executeComputerUseTool } from './tools/computer-runner';
+import { executeCrossObjectTool } from './tools/cross-object-runner';
 import {
   executeInvokeFlowTool,
   INVOKE_FLOW_TOOL_DEF,
   reconcileDirectFlowToolSuccess,
-} from '../tools/flow-runtime-tools';
+} from './tools/flow-runtime-tools';
 import {
   createGrantAndOptOutHandlers,
   isComputerUseOptedOut as isComputerUseOptedOutInStore,
@@ -37,12 +37,12 @@ import {
   LEDGER_TABLE,
   listRunGrants,
   type Receipt,
-} from '../tools/grant-handlers';
-import { executeMcpTool } from '../tools/mcp-runner';
-import { MAX_HTML_PREVIEW_BYTES, RENDER_HTML_PREVIEW_SPEC } from '../tools/presentation-tools';
+} from './tools/grant-handlers';
+import { executeMcpTool } from './tools/mcp-runner';
+import { MAX_HTML_PREVIEW_BYTES, RENDER_HTML_PREVIEW_SPEC } from './tools/presentation-tools';
 import { createToolReceiptWriter } from '../tools/receipts';
 import { buildRedactedInputPreview, buildRedactedOutputPreview, redactSummary } from '../tools/redaction';
-import { createSecurityStampValidator } from '../tools/security-stamps';
+import { createSecurityStampValidator } from './tools/security-stamps';
 import { formatToolStepLabel } from '../tools/step-labels';
 import type { ToolExecutionContext } from '../tools/types';
 import { ATTACH_FILE_SPEC, executeAttachFile } from './attach-file-tool';

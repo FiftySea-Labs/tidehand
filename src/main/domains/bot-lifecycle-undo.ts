@@ -208,7 +208,7 @@ export function restoreBotLifecycleControlAction(deps: {
     if (!group || group.version !== afterVersion) {
       throw new HostError('CONTROL_ACTION_STALE');
     }
-    botGroups.handlers['botGroups.delete']({ groupId: group.id, expectedVersion: group.version });
+    void botGroups.handlers['botGroups.delete']({ groupId: group.id, expectedVersion: group.version });
     return;
   }
   if (op === 'rename') {
@@ -216,7 +216,7 @@ export function restoreBotLifecycleControlAction(deps: {
     if (!group || group.version !== afterVersion || typeof beforeSnapshot.previousName !== 'string') {
       throw new HostError('CONTROL_ACTION_STALE');
     }
-    botGroups.handlers['botGroups.rename']({
+    void botGroups.handlers['botGroups.rename']({
       groupId: group.id,
       name: beforeSnapshot.previousName,
       expectedVersion: group.version,
@@ -237,7 +237,7 @@ export function restoreBotLifecycleControlAction(deps: {
     if (prevGroupId && !store.get<BotGroup>(BOT_GROUPS_TABLE, prevGroupId)) {
       throw new HostError('CONTROL_ACTION_STALE');
     }
-    botGroups.handlers['botGroups.assign']({
+    void botGroups.handlers['botGroups.assign']({
       ref: { kind: refKind, id: entityId },
       groupId: prevGroupId,
     });
@@ -256,13 +256,13 @@ export function restoreBotLifecycleControlAction(deps: {
     for (const id of memberBotIds) {
       const bot = store.get<Bot>('bots', id);
       if (bot && !bot.groupId) {
-        botGroups.handlers['botGroups.assign']({ ref: { kind: 'bot', id }, groupId: savedGroup.id });
+        void botGroups.handlers['botGroups.assign']({ ref: { kind: 'bot', id }, groupId: savedGroup.id });
       }
     }
     for (const id of memberChatIds) {
       const chat = store.get<Item & { groupId?: string }>('group_chats', id);
       if (chat && !chat.groupId) {
-        botGroups.handlers['botGroups.assign']({ ref: { kind: 'group', id }, groupId: savedGroup.id });
+        void botGroups.handlers['botGroups.assign']({ ref: { kind: 'group', id }, groupId: savedGroup.id });
       }
     }
     return;

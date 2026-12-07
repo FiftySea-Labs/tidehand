@@ -1,17 +1,17 @@
-import { HostError, type Data, type Item, type Store } from '../../shared/host';
-import type { createBotGroups } from '../domains/bot-groups';
-import { restoreBotLifecycleControlAction } from '../domains/bot-lifecycle-tools';
-import type { Bots } from '../domains/bots';
-import { restoreMcpControlAction, restoreSkillControlAction } from '../domains/capability-settings-tools';
-import type { ControlActionHooks } from '../domains/control-actions';
-import { restoreFlowUpdateControlAction } from '../domains/flow-lifecycle-tools';
-import type { Flows } from '../domains/flows';
-import type { createMcp } from '../domains/mcp';
-import type { Memories } from '../domains/memory';
-import { restoreSessionControlAction } from '../domains/session-tools';
-import type { SettingsBridge } from '../domains/settings-tools';
-import { restoreSkillLifecycleControlAction } from '../domains/skill-lifecycle-tools';
-import type { createSkills } from '../domains/skills';
+import { HostError, type Data, type Item, type Store } from '../../../shared/host';
+import type { createBotGroups } from '../bot-groups';
+import { restoreBotLifecycleControlAction } from '../bot-lifecycle-tools';
+import type { Bots } from '../bots';
+import { restoreMcpControlAction, restoreSkillControlAction } from '../capability-settings-tools';
+import type { ControlActionHooks } from '../control-actions';
+import { restoreFlowUpdateControlAction } from '../flow-lifecycle-tools';
+import type { Flows } from '../flows';
+import type { createMcp } from '../mcp';
+import type { Memories } from '../memory';
+import { restoreSessionControlAction } from '../session-tools';
+import type { SettingsBridge } from '../settings-tools';
+import { restoreSkillLifecycleControlAction } from '../skill-lifecycle-tools';
+import type { createSkills } from '../skills';
 
 export interface ControlRestorerDeps {
   store: Store;
