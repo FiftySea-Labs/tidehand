@@ -526,7 +526,8 @@ export function createGroupChats(
         })
       : undefined;
 
-    const initialCompaction = session.botCompactions?.[bot.id];
+    const canUseSharedCompaction = !nonOwnerRun || visibleMemberBots.length >= groupChat.memberBotIds.length;
+    const initialCompaction = canUseSharedCompaction ? session.botCompactions?.[bot.id] : undefined;
     const buildGroupSystem = (compactionSummary?: string) =>
       assembleGroupSystemContext({
         botName: bot.name,
@@ -606,29 +607,34 @@ export function createGroupChats(
       ? [{ type: 'text', text: current }, ...resolvedAttachments.parts]
       : undefined;
 
-    const compactionCheck = await groupAutoCompactor.maybeCompactBeforeTurn({
-      groupSessionId,
-      botId: bot.id,
-      botName: bot.name,
-      allowExtendedContextWindow: bot.allowExtendedContextWindow,
-      selection: activeSelection,
-      windowTokens,
-      allMessages,
-      callerPolicy,
-      visibleBotIds,
-      renderedSystem,
-      currentUserText: current,
-    });
+    const compactionCheck = canUseSharedCompaction
+      ? await groupAutoCompactor.maybeCompactBeforeTurn({
+          groupSessionId,
+          botId: bot.id,
+          botName: bot.name,
+          allowExtendedContextWindow: bot.allowExtendedContextWindow,
+          selection: activeSelection,
+          windowTokens,
+          allMessages,
+          callerPolicy,
+          visibleBotIds,
+          renderedSystem,
+          currentUserText: current,
+        })
+      : { compacted: false, compaction: undefined };
     const compactionChanged =
-      compactionCheck.compacted ||
-      (compactionCheck.compaction !== undefined &&
-        (compactionCheck.compaction.summary !== initialCompaction?.summary ||
-          compactionCheck.compaction.coveredUntilSeq !== initialCompaction?.coveredUntilSeq));
+      canUseSharedCompaction &&
+      (compactionCheck.compacted ||
+        (compactionCheck.compaction !== undefined &&
+          (compactionCheck.compaction.summary !== initialCompaction?.summary ||
+            compactionCheck.compaction.coveredUntilSeq !== initialCompaction?.coveredUntilSeq)));
     const refreshedSession = compactionChanged
       ? (store.get<GroupSession>(STORE_TABLES.group_sessions, groupSessionId) ?? session)
       : session;
     const effectiveCursor: GroupBotCursor = refreshedSession.botCursors?.[bot.id] ?? cursor;
-    const activeCompaction = compactionCheck.compaction ?? refreshedSession.botCompactions?.[bot.id];
+    const activeCompaction = canUseSharedCompaction
+      ? (compactionCheck.compaction ?? refreshedSession.botCompactions?.[bot.id])
+      : undefined;
     if (compactionChanged && activeCompaction?.summary) {
       assembledGroup = buildGroupSystem(activeCompaction.summary);
       systemSegments = assembledGroup.segments;

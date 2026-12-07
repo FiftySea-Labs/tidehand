@@ -1450,3 +1450,134 @@ test('FLOW_PAUSED settles running run.steps, onlyStepId suppresses step headings
     await h.cleanup();
   }
 });
+
+test('group auto-compaction aborts write when concurrent harnessEpoch bump resets the session', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-group-compact-race-'));
+  const store = openWorkspace(join(dir, 'data'));
+  try {
+    const groupSessionId = 'gs-race-1';
+    const botId = 'bot-race-1';
+    const messages: GroupMessage[] = [
+      {
+        id: 'm1',
+        groupChatId: 'g-race',
+        groupSessionId,
+        seq: 1,
+        sender: { kind: 'user', displayName: 'Alice' },
+        text: `Turn 1 ${'detail '.repeat(400)}`,
+        createdAt: 1000,
+      },
+      {
+        id: 'm2',
+        groupChatId: 'g-race',
+        groupSessionId,
+        seq: 2,
+        sender: { kind: 'bot', botId, displayName: 'Planner' },
+        text: `Reply 1 ${'plan '.repeat(400)}`,
+        createdAt: 1001,
+      },
+      {
+        id: 'm3',
+        groupChatId: 'g-race',
+        groupSessionId,
+        seq: 3,
+        sender: { kind: 'user', displayName: 'Alice' },
+        text: `Turn 2 ${'detail '.repeat(400)}`,
+        createdAt: 1002,
+      },
+      {
+        id: 'm4',
+        groupChatId: 'g-race',
+        groupSessionId,
+        seq: 4,
+        sender: { kind: 'bot', botId, displayName: 'Planner' },
+        text: `Reply 2 ${'plan '.repeat(400)}`,
+        createdAt: 1003,
+      },
+      {
+        id: 'm5',
+        groupChatId: 'g-race',
+        groupSessionId,
+        seq: 5,
+        sender: { kind: 'user', displayName: 'Alice' },
+        text: `Turn 3 ${'detail '.repeat(400)}`,
+        createdAt: 1004,
+      },
+      {
+        id: 'm6',
+        groupChatId: 'g-race',
+        groupSessionId,
+        seq: 6,
+        sender: { kind: 'bot', botId, displayName: 'Planner' },
+        text: `Reply 3 ${'plan '.repeat(400)}`,
+        createdAt: 1005,
+      },
+    ];
+    store.put<GroupSession>(STORE_TABLES.group_sessions, {
+      id: groupSessionId,
+      version: 1,
+      groupChatId: 'g-race',
+      title: 'Race Room',
+      nextSeq: 7,
+      completedSeq: 6,
+      archived: false,
+      botCursors: {
+        [botId]: {
+          lastDeliveredSeq: 6,
+          summaryVersion: 0,
+          harnessEpoch: 1,
+          deliveredTurns: [
+            { messageSeqs: [1], replySeq: 2 },
+            { messageSeqs: [3], replySeq: 4 },
+            { messageSeqs: [5], replySeq: 6 },
+          ],
+        },
+      },
+      createdAt: 1000,
+      updatedAt: 1005,
+    });
+
+    const compactor = createGroupAutoCompactor(store, () => async () => {
+      // Simulate a concurrent group-instruction edit resetting cursors and bumping harnessEpoch.
+      const current = store.get<GroupSession>(STORE_TABLES.group_sessions, groupSessionId)!;
+      store.put<GroupSession>(STORE_TABLES.group_sessions, {
+        ...current,
+        botCursors: {
+          [botId]: {
+            lastDeliveredSeq: 0,
+            summaryVersion: 0,
+            harnessEpoch: 2,
+          },
+        },
+        botCompactions: undefined,
+        updatedAt: Date.now(),
+      });
+      return 'Stale summary computed before harness reset and must never be persisted.';
+    });
+
+    const result = await compactor.maybeCompactBeforeTurn({
+      groupSessionId,
+      botId,
+      botName: 'Planner',
+      windowTokens: 4096,
+      allMessages: messages,
+      visibleBotIds: new Set([botId]),
+      renderedSystem: 'system prompt',
+      currentUserText: 'current message',
+    });
+
+    assert.equal(result.compacted, false);
+    assert.equal(result.compaction, undefined);
+    const persisted = store.get<GroupSession>(STORE_TABLES.group_sessions, groupSessionId)!;
+    assert.equal(persisted.botCursors[botId]?.harnessEpoch, 2);
+    assert.equal(persisted.botCursors[botId]?.lastDeliveredSeq, 0);
+    assert.equal(
+      persisted.botCompactions?.[botId],
+      undefined,
+      'stale compaction must not be written back after concurrent harnessEpoch reset',
+    );
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

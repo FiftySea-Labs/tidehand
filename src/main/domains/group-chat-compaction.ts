@@ -137,6 +137,7 @@ export function createGroupAutoCompactor(
 
     const cursor = session.botCursors?.[params.botId];
     if (!cursor) return undefined;
+    const beforeHarnessEpoch = cursor.harnessEpoch ?? 0;
 
     const priorCompaction = session.botCompactions?.[params.botId];
     const coveredUntilSeq = priorCompaction?.coveredUntilSeq ?? 0;
@@ -247,23 +248,22 @@ export function createGroupAutoCompactor(
         return existing;
       }
       const freshCursor = fresh.botCursors?.[params.botId];
-      const nextBotCursors = freshCursor
-        ? {
-            ...fresh.botCursors,
-            [params.botId]: {
-              ...freshCursor,
-              summaryVersion: (freshCursor.summaryVersion ?? 0) + 1,
-              harnessEpoch: (freshCursor.harnessEpoch ?? 0) + 1,
-              ...(freshCursor.deliveredTurns
-                ? {
-                    deliveredTurns: freshCursor.deliveredTurns.filter(
-                      (turn) => turnBoundarySeq(turn) > newCoveredUntilSeq,
-                    ),
-                  }
-                : {}),
-            },
-          }
-        : fresh.botCursors;
+      if (!freshCursor || (freshCursor.harnessEpoch ?? 0) !== beforeHarnessEpoch) {
+        return fresh.botCompactions?.[params.botId];
+      }
+      const nextBotCursors = {
+        ...fresh.botCursors,
+        [params.botId]: {
+          ...freshCursor,
+          summaryVersion: (freshCursor.summaryVersion ?? 0) + 1,
+          harnessEpoch: (freshCursor.harnessEpoch ?? 0) + 1,
+          ...(freshCursor.deliveredTurns
+            ? {
+                deliveredTurns: freshCursor.deliveredTurns.filter((turn) => turnBoundarySeq(turn) > newCoveredUntilSeq),
+              }
+            : {}),
+        },
+      };
       store.put<GroupSession>(STORE_TABLES.group_sessions, {
         ...fresh,
         botCursors: nextBotCursors,
