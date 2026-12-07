@@ -87,9 +87,13 @@ describe('Cold-Start Onboarding Phase 1 — Three-Tier Read-Only Probe', () => {
         return new Response('nope', { status: 404 });
       };
 
-      // Extended local server discovery includes vLLM and llama.cpp
+      // Extended local server discovery includes Magpie, Ollama, LM Studio, vLLM, and llama.cpp
       const extended = await discoverLocalModelServers({ fetchImpl: mockFetch, includeExtended: true });
-      assert.equal(extended.length, 4);
+      assert.equal(extended.length, 5);
+      assert.equal(
+        extended.some((s) => s.id === 'magpie'),
+        true,
+      );
       assert.equal(extended.find((s) => s.id === 'vllm')?.reachable, true);
 
       const probe = createColdStartProbe({
