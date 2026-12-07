@@ -1653,7 +1653,9 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
       ...current,
       status: code,
       oauthLastError: code,
-      ...(code === 'MCP_AUTH_EXPIRED' ? { oauthStatus: 'expired' as const } : {}),
+      ...(current.authKind === 'oauth'
+        ? { oauthStatus: code === 'MCP_AUTH_EXPIRED' ? ('expired' as const) : ('error' as const) }
+        : {}),
       mcpAuthRequired: { ...record, ...(runId ? { runId } : {}) },
       updatedAt: detectedAt,
     });

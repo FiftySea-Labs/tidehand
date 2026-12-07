@@ -446,7 +446,11 @@ export class McpOAuthManager {
 
       if (clientId) {
         if (clientSecret && tokenEndpointAuthMethod === 'none') {
-          tokenEndpointAuthMethod = 'client_secret_post';
+          const supported = discovered.tokenEndpointAuthMethodsSupported;
+          tokenEndpointAuthMethod =
+            supported?.includes('client_secret_basic') && !supported.includes('client_secret_post')
+              ? 'client_secret_basic'
+              : 'client_secret_post';
         }
       } else {
         const cachedRaw = await this.secrets.get(dcrClientSecretKey(params.serverId)).catch(() => undefined);

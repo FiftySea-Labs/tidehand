@@ -225,14 +225,17 @@ test('commitManagedSkillAtomically validates slugs/symlinks, rolls back failed s
     );
     assert.equal(readFileSync(join(targetDir, 'notes/old.md'), 'utf8'), 'old companion');
 
-    // 5. Successful atomic upgrade replaces SKILL.md and drops stale old companion.
+    // 5. Successful atomic upgrade replaces SKILL.md, drops stale old companion, and preserves raw Buffer bytes even with leading './'.
+    const rawCompanionBytes = Buffer.from([0x23, 0x20, 0x72, 0x61, 0x77, 0x0a, 0xff, 0xfe]);
     commitManagedSkillAtomically(targetDir, [
       { relPath: 'SKILL.md', content: '# My Skill v2\nUpgraded instructions.' },
       { relPath: 'notes/new.md', content: 'new companion' },
+      { relPath: './notes/raw.md', content: rawCompanionBytes },
     ]);
     assert.equal(readFileSync(join(targetDir, 'SKILL.md'), 'utf8'), '# My Skill v2\nUpgraded instructions.');
     assert.equal(existsSync(join(targetDir, 'notes/old.md')), false, 'stale companion must be removed on upgrade');
     assert.equal(readFileSync(join(targetDir, 'notes/new.md'), 'utf8'), 'new companion');
+    assert.deepEqual(readFileSync(join(targetDir, 'notes/raw.md')), rawCompanionBytes);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

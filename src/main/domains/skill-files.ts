@@ -738,7 +738,12 @@ export function commitManagedSkillAtomically(
   const validatedCompanions = validateCompanionEntries(
     companionInputs.map((item) => ({ relPath: item.relPath, content: item.content })),
   );
-  const rawByPath = new Map(companionInputs.map((item) => [item.relPath.replace(/\\/g, '/').trim(), item.rawContent]));
+  const rawByPath = new Map(
+    companionInputs.map((item) => [
+      item.relPath.replace(/\\/g, '/').trim().replace(/^\.\//u, '').replace(/^\/+/, ''),
+      item.rawContent,
+    ]),
+  );
 
   const stageDir = join(realParent, `.stage-${randomUUID()}`);
   const backupDir = join(realParent, `.bak-${randomUUID()}`);

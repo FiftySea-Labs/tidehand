@@ -390,22 +390,24 @@ export const MobileInboxTriageCard = React.memo(function MobileInboxTriageCard(p
                     {tInbox('inbox.status.readOnlyRemote')}
                   </Text>
                 ) : null}
-                <Pressable
-                  disabled={busy}
-                  onPress={() =>
-                    void (item.kind === 'proactive_feedback' && item.payload.subkind === 'feedback_block'
-                      ? actions.onProactiveDismiss(item)
-                      : actions.onDismiss(item))
-                  }
-                  style={[
-                    styles.secondaryBtn,
-                    { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
-                  ]}
-                >
-                  <Text style={{ color: theme.colors.textSecondary, fontSize: 12.5, fontWeight: '500' }}>
-                    {tInbox('inbox.action.dismiss')}
-                  </Text>
-                </Pressable>
+                {item.group !== 'decide' ? (
+                  <Pressable
+                    disabled={busy}
+                    onPress={() =>
+                      void (item.kind === 'proactive_feedback' && item.payload.subkind === 'feedback_block'
+                        ? actions.onProactiveDismiss(item)
+                        : actions.onDismiss(item))
+                    }
+                    style={[
+                      styles.secondaryBtn,
+                      { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
+                    ]}
+                  >
+                    <Text style={{ color: theme.colors.textSecondary, fontSize: 12.5, fontWeight: '500' }}>
+                      {tInbox('inbox.action.dismiss')}
+                    </Text>
+                  </Pressable>
+                ) : null}
               </>
             )}
           </View>

@@ -15,6 +15,7 @@ import { createRemoteAclEnforcer } from '../remote/acl';
 import { createRemotePushService } from '../remote/push';
 import { openWorkspace } from '../storage/sqlite';
 import { createUnifiedInbox } from './inbox';
+import { INBOX_WATCHED_SCOPES } from './inbox-types';
 import { createMcp, type DomainSecrets } from './mcp';
 import {
   buildTokenRequest,
@@ -289,7 +290,10 @@ test('McpOAuthManager reuses cached DCR client when AS overrides requested none 
 
 test('MCP_AUTH_REQUIRED/EXPIRED flows into run.result, Unified Inbox Your call, and Sealed Mobile Push, and never resurrects ghost alerts', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-mcp-auth-inbox-'));
-  const store = openWorkspace(join(dir, 'tidehand.db'));
+  let onWatchedInboxScope: ((scopes?: readonly string[]) => void) | undefined;
+  const store = openWorkspace(join(dir, 'tidehand.db'), (_notify, scopes) => {
+    onWatchedInboxScope?.(scopes);
+  });
   const secrets = createMemorySecrets();
   const mockMcpServer = createServer((_req, res) => {
     res.writeHead(401, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'unauthorized' }));
@@ -502,6 +506,50 @@ test('MCP_AUTH_REQUIRED/EXPIRED flows into run.result, Unified Inbox Your call, 
       'mcp_auth_required inbox alert must clear automatically when oauthStatus === signed_in',
     );
 
+    // 5b. A previously signed_in OAuth server hitting runtime HTTP 401 (MCP_AUTH_REQUIRED) MUST
+    // transition out of signed_in, emit an INBOX_WATCHED_SCOPES store change, and resurface in Unified Inbox.
+    assert.equal(
+      INBOX_WATCHED_SCOPES.has(STORE_TABLES.mcp_servers),
+      true,
+      'INBOX_WATCHED_SCOPES must watch mcp_servers for real-time Inbox and badge refresh',
+    );
+    let watchedNotifications = 0;
+    onWatchedInboxScope = (scopes) => {
+      if (!scopes || scopes.some((s) => INBOX_WATCHED_SCOPES.has(s))) {
+        inbox.notifyChanged();
+        watchedNotifications += 1;
+      }
+    };
+    try {
+      mcp.recordAuthRequired(created.id, 'MCP_AUTH_REQUIRED', 'run-revoked-401');
+      const revokedRow = store.get<Item & { oauthStatus?: string }>(STORE_TABLES.mcp_servers, created.id)!;
+      assert.notEqual(revokedRow.oauthStatus, 'signed_in', 'runtime 401 must transition oauthStatus out of signed_in');
+      assert.equal(revokedRow.oauthStatus, 'error');
+      assert.ok(watchedNotifications >= 1, 'recordAuthRequired must trigger watched inbox change notification');
+      const afterRevoke = inbox.collectSnapshot();
+      assert.equal(
+        afterRevoke.items.some((i) => i.kind === 'mcp_auth_required' && i.payload.serverId === created.id),
+        true,
+        'previously signed_in server hitting runtime 401 must appear in Unified Inbox',
+      );
+
+      // Re-signing in clears the alert and triggers another watched inbox notification.
+      const prevNotifs = watchedNotifications;
+      store.put(STORE_TABLES.mcp_servers, {
+        ...revokedRow,
+        oauthStatus: 'signed_in',
+        status: 'ready',
+        mcpAuthRequired: undefined,
+      });
+      assert.ok(watchedNotifications > prevNotifs, 're-signing in must trigger watched inbox change notification');
+      assert.equal(
+        inbox.collectSnapshot().items.some((i) => i.kind === 'mcp_auth_required'),
+        false,
+      );
+    } finally {
+      onWatchedInboxScope = undefined;
+    }
+
     // 6. Explicit oauthSignOut must NOT resurrect the stale historical Run alert as a ghost item.
     const signedInRow = store.get<Item>(STORE_TABLES.mcp_servers, created.id)!;
     await mcp.handlers['tools.oauthSignOut']!({ id: created.id, expectedVersion: signedInRow.version });
@@ -568,5 +616,75 @@ test('MCP_AUTH_REQUIRED/EXPIRED flows into run.result, Unified Inbox Your call, 
     store.close();
     rmSync(dir, { recursive: true, force: true });
     await new Promise<void>((resolve) => mockMcpServer.close(() => resolve()));
+  }
+});
+
+test('McpOAuthManager uses client_secret_basic for manual clientId+clientSecret when AS supports [none, client_secret_basic]', async () => {
+  const seenAuthHeaders: Array<string | undefined> = [];
+  const seenBodies: string[] = [];
+
+  const asServer = createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    if (req.method === 'GET' && url.pathname === '/.well-known/oauth-authorization-server') {
+      const origin = `http://127.0.0.1:${(asServer.address() as { port: number }).port}`;
+      res.writeHead(200, { 'content-type': 'application/json' }).end(
+        JSON.stringify({
+          issuer: origin,
+          authorization_endpoint: `${origin}/authorize`,
+          token_endpoint: `${origin}/token`,
+          code_challenge_methods_supported: ['S256'],
+          token_endpoint_auth_methods_supported: ['none', 'client_secret_basic'],
+        }),
+      );
+      return;
+    }
+    const chunks: Buffer[] = [];
+    req.on('data', (c: Buffer) => chunks.push(c));
+    req.on('end', () => {
+      const body = Buffer.concat(chunks).toString('utf8');
+      if (req.method === 'POST' && url.pathname === '/token') {
+        seenAuthHeaders.push(req.headers.authorization);
+        seenBodies.push(body);
+        res.writeHead(200, { 'content-type': 'application/json' }).end(
+          JSON.stringify({
+            access_token: 'manual-basic-token',
+            refresh_token: 'manual-basic-refresh',
+            expires_in: 3600,
+          }),
+        );
+        return;
+      }
+      res.writeHead(404).end();
+    });
+  });
+
+  await new Promise<void>((resolve) => asServer.listen(0, '127.0.0.1', () => resolve()));
+  const port = (asServer.address() as { port: number }).port;
+  const secrets = createMemorySecrets();
+  const oauth = new McpOAuthManager(secrets, undefined, undefined, 0);
+
+  try {
+    const flow = await oauth.startFlow({
+      serverId: 'srv-manual-basic',
+      url: `http://127.0.0.1:${port}/mcp`,
+      oauthRef: 'oauth-grant:srv-manual-basic',
+      clientId: 'manual-cid',
+      clientSecret: 'manual-sec',
+    });
+    const state = new URL(flow.authorizeUrl).searchParams.get('state')!;
+    const cbRes = await fetch(`${flow.redirectUri}?code=code-manual&state=${encodeURIComponent(state)}`);
+    assert.equal(cbRes.status, 200);
+    await cbRes.text();
+
+    assert.equal(seenAuthHeaders.length, 1);
+    const expectedBasic = Buffer.from('manual-cid:manual-sec', 'utf8').toString('base64');
+    assert.equal(seenAuthHeaders[0], `Basic ${expectedBasic}`);
+    assert.equal(new URLSearchParams(seenBodies[0]).get('client_secret'), null);
+
+    const savedGrant = JSON.parse((await secrets.get('oauth-grant:srv-manual-basic'))!) as StoredOAuthGrant;
+    assert.equal(savedGrant.tokenEndpointAuthMethod, 'client_secret_basic');
+  } finally {
+    oauth.close();
+    await new Promise<void>((resolve) => asServer.close(() => resolve()));
   }
 });
