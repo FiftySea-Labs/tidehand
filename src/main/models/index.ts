@@ -581,6 +581,7 @@ export function createModels(
           modelId: owned.modelId,
           handle: owned.handle,
           ...((owned.cwd ?? request.cwd) ? { cwd: owned.cwd ?? request.cwd } : {}),
+          ...(catalogModel?.endpoint ? { endpoint: catalogModel.endpoint } : {}),
           ...(protocol ? { protocol } : {}),
           ...(typeof contextWindow === 'number' && contextWindow > 0 ? { contextWindow } : {}),
           ...(typeof maxOutput === 'number' && maxOutput > 0 ? { maxOutput } : {}),

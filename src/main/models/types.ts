@@ -203,6 +203,7 @@ export type RuntimeCompactionInput = {
   modelId: string;
   handle: string;
   cwd?: string;
+  endpoint?: string;
   protocol?: ModelProtocol;
   contextWindow?: number;
   maxOutput?: number;

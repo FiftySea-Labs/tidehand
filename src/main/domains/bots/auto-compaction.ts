@@ -645,18 +645,29 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
     session: Session,
     completedRun: Run,
     compactions: readonly NativeMidTurnCompaction[],
-  ): boolean {
+    context?: {
+      currentTurnStartSeq?: number;
+      expectedFingerprint?: string;
+      expectedBotVersion?: number;
+      switchOnce?: boolean;
+    },
+  ): { recorded: boolean; needsFollowUpCheck: boolean } {
     const valid = compactions.filter((entry) => typeof entry?.summary === 'string' && entry.summary.trim().length > 0);
     const latestEntry = valid[valid.length - 1];
-    if (!latestEntry) return false;
+    if (!latestEntry) return { recorded: false, needsFollowUpCheck: true };
+
     const messages = deps.sessionMessages(bot.id, session.id);
     const latest = latestCompaction(deps.store, bot.id, session.id);
     const uncompacted = latest ? messages.filter((m) => m.seq > latest.coveredUntilSeq) : messages;
-    let eligible = selectEligibleCompactionMessages(uncompacted, 2);
-    if (eligible.length < 2) {
-      eligible = selectEligibleCompactionMessages(uncompacted, 0);
-    }
-    if (eligible.length < 2) return false;
+    // Never cover messages from the just-completed turn itself (its final answer was produced AFTER mid-turn compaction).
+    const priorToCurrentTurn =
+      typeof context?.currentTurnStartSeq === 'number' && Number.isFinite(context.currentTurnStartSeq)
+        ? uncompacted.filter((m) => m.seq < context.currentTurnStartSeq!)
+        : uncompacted;
+    const eligible =
+      typeof context?.currentTurnStartSeq === 'number' && Number.isFinite(context.currentTurnStartSeq)
+        ? selectEligibleCompactionMessages(priorToCurrentTurn, 0)
+        : selectEligibleCompactionMessages(uncompacted, 2);
 
     const remembered = deps.memory(bot.id);
     const selectionUsed = completedRun.request.modelOverride ?? bot.selection;
@@ -678,6 +689,13 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
     });
     const effectiveWindow = resolveEffectiveAutoCompactWindow(breakdown.windowTokens, bot.allowExtendedContextWindow);
     const threshold = bot.autoCompactThreshold ?? 0.8;
+    const rebloatedAboveThreshold =
+      typeof reported === 'number' && effectiveWindow > 0 && reported >= Math.floor(effectiveWindow * threshold);
+
+    if (eligible.length < 2) {
+      return { recorded: false, needsFollowUpCheck: rebloatedAboveThreshold };
+    }
+
     const targetMaxSeq = eligible[eligible.length - 1]!.seq;
     const postCompactionBaseTokens = computePostCompactionBaseTokens(breakdown, messages, targetMaxSeq);
     const beforeTokens =
@@ -693,40 +711,50 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
         ? Math.round(latestEntry.afterTokens)
         : undefined;
 
-    const committed = commitAutoCompaction(
-      bot.id,
-      session.id,
-      eligible,
-      beforeTokens,
-      latestEntry.summary,
-      0,
-      { windowTokens: effectiveWindow, threshold },
-      false,
-      afterTokensOverride,
-      undefined,
-      postCompactionBaseTokens,
-      true,
-    );
-    if (!committed) return false;
+    const committed = deps.store.transaction(() => {
+      const saved = commitAutoCompaction(
+        bot.id,
+        session.id,
+        eligible,
+        beforeTokens,
+        latestEntry.summary,
+        0,
+        { windowTokens: effectiveWindow, threshold },
+        false,
+        afterTokensOverride,
+        undefined,
+        postCompactionBaseTokens,
+        true,
+      );
+      if (!saved) return undefined;
 
-    const canonicalKey = computeHarnessSessionKey(bot.id, session.id);
-    const owned = deps.store.get<Item & { fingerprint?: string; decoratorStamps?: string[] }>(
-      STORE_TABLES.harness_sessions,
-      canonicalKey,
-    );
-    if (owned) {
-      const nextBaseFingerprint = computeBotContextFingerprint({
-        botId: bot.id,
-        version: bot.version,
-        historyEpoch: bot.historyEpoch,
-        sessionHistoryEpoch: session.historyEpoch ?? 0,
-        compactionId: committed.id,
-        planMode: session.planMode === true,
-      });
-      const nextFingerprint = replayContextFingerprint(nextBaseFingerprint, owned.decoratorStamps);
-      deps.store.put(STORE_TABLES.harness_sessions, { ...owned, fingerprint: nextFingerprint });
-    }
-    return true;
+      if (context?.switchOnce !== true) {
+        const freshBot = deps.store.get<Bot>(STORE_TABLES.bots, bot.id);
+        const freshSession = deps.store.get<Session>(STORE_TABLES.bot_sessions, session.id);
+        const canonicalKey = computeHarnessSessionKey(bot.id, session.id);
+        const owned = deps.store.get<Item & { fingerprint?: string; decoratorStamps?: string[] }>(
+          STORE_TABLES.harness_sessions,
+          canonicalKey,
+        );
+        const botUnchanged =
+          !freshBot || context?.expectedBotVersion === undefined || freshBot.version === context.expectedBotVersion;
+        const fingerprintMatches = !context?.expectedFingerprint || owned?.fingerprint === context.expectedFingerprint;
+        if (owned && freshBot && freshSession && botUnchanged && fingerprintMatches) {
+          const nextBaseFingerprint = computeBotContextFingerprint({
+            botId: freshBot.id,
+            version: freshBot.version,
+            historyEpoch: freshBot.historyEpoch,
+            sessionHistoryEpoch: freshSession.historyEpoch ?? 0,
+            compactionId: saved.id,
+            planMode: freshSession.planMode === true,
+          });
+          const nextFingerprint = replayContextFingerprint(nextBaseFingerprint, owned.decoratorStamps);
+          deps.store.put(STORE_TABLES.harness_sessions, { ...owned, fingerprint: nextFingerprint });
+        }
+      }
+      return saved;
+    });
+    return { recorded: Boolean(committed), needsFollowUpCheck: !committed || rebloatedAboveThreshold };
   }
 
   function reconcileObservedUsage(bot: Bot, session: Session, completedRun?: Run) {

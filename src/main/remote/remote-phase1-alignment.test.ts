@@ -147,6 +147,7 @@ test('AC-P1-1: security redlines block workspacePath, allowShell:true, allowWork
       botId: botDto.id,
       expectedVersion: extendedOnDto.version,
       name: 'Mobile Helper Renamed',
+      allowExtendedContextWindow: undefined,
     });
     assert.equal(renamedOnly.ok, true);
     const renamedDto = renamedOnly.value as Record<string, unknown>;
@@ -210,6 +211,15 @@ test('AC-P1-1: M18 family dedicated BOT self-service enforces ask policy, quota,
     assert.equal(tplAttempt.ok, false);
     assert.equal(tplAttempt.error.code, 'ACL_FORBIDDEN');
 
+    // Member cannot enable allowExtendedContextWindow without canSelectBotModel
+    const memberCreateExt = await ctx.gateway.dispatchInvoke(memberDevice, 'remote.botCreate', {
+      name: 'Expensive BOT',
+      role: 'Try 1M window',
+      allowExtendedContextWindow: true,
+    });
+    assert.equal(memberCreateExt.ok, false);
+    assert.equal(memberCreateExt.error.code, 'ACL_FORBIDDEN');
+
     // Member CAN create 1 dedicated BOT; forced permissionPolicy='ask', auto-granted 'dedicated'
     const first = await ctx.gateway.dispatchInvoke(memberDevice, 'remote.botCreate', {
       name: 'Alice Study Buddy',
@@ -220,6 +230,14 @@ test('AC-P1-1: M18 family dedicated BOT self-service enforces ask policy, quota,
     const bot1 = first.value as Record<string, unknown>;
     assert.equal(bot1.permissionPolicy, 'ask');
     assert.equal(bot1.dedicatedPrincipalId, member.id);
+
+    const memberUpdateExt = await ctx.gateway.dispatchInvoke(memberDevice, 'remote.botUpdate', {
+      botId: bot1.id,
+      expectedVersion: bot1.version,
+      allowExtendedContextWindow: true,
+    });
+    assert.equal(memberUpdateExt.ok, false);
+    assert.equal(memberUpdateExt.error.code, 'ACL_FORBIDDEN');
 
     // 2nd dedicated BOT hits QUOTA_EXCEEDED
     const second = await ctx.gateway.dispatchInvoke(memberDevice, 'remote.botCreate', {

@@ -32,7 +32,19 @@ import { SYSTEM_SKILL_MANIFEST } from './system-skills';
 export { estimateTokens };
 
 const DEFAULT_CONTEXT_WINDOW = 128_000;
+export const EXTENDED_CONTEXT_SOFT_CAP = 200_000;
 const OUTPUT_HEADROOM_RATIO = 0.2;
+
+/**
+ * Caps automatic compaction window calculation at 200K tokens for ultra-long-window models
+ * unless the BOT explicitly opts into extended context pricing via `allowExtendedContextWindow`.
+ */
+export function resolveEffectiveAutoCompactWindow(windowTokens: number, allowExtendedContextWindow?: boolean): number {
+  if (windowTokens > EXTENDED_CONTEXT_SOFT_CAP && allowExtendedContextWindow !== true) {
+    return EXTENDED_CONTEXT_SOFT_CAP;
+  }
+  return windowTokens;
+}
 const MIN_HISTORY_TOKENS = 2_000;
 const MAX_WORKSPACE_INSTRUCTIONS_CHARS = 32_000;
 const BASELINE_EAGER_BUILTIN_TOOL_TOKENS = 1_100;
@@ -189,19 +201,18 @@ export function resolveContextWindow(
       overrides?: { contextWindow?: number };
     }
   >(STORE_TABLES.models);
-  const windowOf = (row?: { contextWindow?: number; overrides?: { contextWindow?: number } }) =>
-    row?.overrides?.contextWindow ?? row?.contextWindow;
+  const windowOf = (row?: { contextWindow?: number; overrides?: { contextWindow?: number } }) => {
+    const size = row?.overrides?.contextWindow ?? row?.contextWindow;
+    return typeof size === 'number' && Number.isFinite(size) && size >= 4096 ? size : undefined;
+  };
 
   if (effectiveSelection.kind === 'direct') {
     const hit = models.find(
       (m) => m.connectionId === effectiveSelection.connectionId && m.modelId === effectiveSelection.modelId,
     );
     const size = windowOf(hit);
-    if (typeof size === 'number' && size >= 4096) return size;
+    if (size !== undefined) return size;
   } else if (effectiveSelection.kind === 'providerRoute') {
-    const directHit = models.find((m) => m.modelKey === effectiveSelection.modelKey);
-    const directSize = windowOf(directHit);
-    if (typeof directSize === 'number' && directSize >= 4096) return directSize;
     const route = modelRoutes(store).find((r) => r.id === effectiveSelection.routeId);
     const enabledConnectionIds = new Set(
       (route?.candidates ?? []).filter((c) => c.enabled !== false).map((c) => c.connectionId),
@@ -216,16 +227,19 @@ export function resolveContextWindow(
         (m.modelKey === effectiveSelection.modelKey || m.modelId === suffix),
     );
     const routeSize = windowOf(routeHit);
-    if (typeof routeSize === 'number' && routeSize >= 4096) return routeSize;
+    if (routeSize !== undefined) return routeSize;
+    const directHit = models.find((m) => m.modelKey === effectiveSelection.modelKey);
+    const directSize = windowOf(directHit);
+    if (directSize !== undefined) return directSize;
   } else if (effectiveSelection.kind === 'modelRoute') {
     const route = modelRoutes(store).find((r) => r.id === effectiveSelection.routeId);
-    const first = route?.candidates?.find((c) => c.enabled !== false);
-    if (first) {
+    const enabledCandidates = (route?.candidates ?? []).filter((c) => c.enabled !== false);
+    for (const candidate of enabledCandidates) {
       const hit = models.find(
-        (m) => m.connectionId === first.connectionId && (!first.modelId || m.modelId === first.modelId),
+        (m) => m.connectionId === candidate.connectionId && (!candidate.modelId || m.modelId === candidate.modelId),
       );
       const size = windowOf(hit);
-      if (typeof size === 'number' && size >= 4096) return size;
+      if (size !== undefined) return size;
     }
   }
   return DEFAULT_CONTEXT_WINDOW;
@@ -524,7 +538,7 @@ export function inspectSessionContext(
   const usedTokens = hasReal ? params.lastReportedContextTokens! : estimatedTotal;
 
   const allowExtendedContextWindow = storedBot?.allowExtendedContextWindow === true;
-  const effectiveAutoCompactWindow = windowTokens > 200_000 && !allowExtendedContextWindow ? 200_000 : windowTokens;
+  const effectiveAutoCompactWindow = resolveEffectiveAutoCompactWindow(windowTokens, allowExtendedContextWindow);
   const autoCompactThreshold =
     typeof storedBot?.autoCompactThreshold === 'number' &&
     Number.isFinite(storedBot.autoCompactThreshold) &&

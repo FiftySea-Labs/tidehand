@@ -10,8 +10,18 @@ import { endpoint } from './network';
 import { safeCancelBody } from './pi-proxy-outbound';
 import { record, type Connection, type Credentials, type RuntimeCompactionInput } from './types';
 
-const MAX_COMPACT_BODY_BYTES = 4 * 1024 * 1024;
+export const MAX_COMPACT_BODY_BYTES = 8 * 1024 * 1024;
 export const MAX_PI_COMPACT_REQUESTS = 6;
+
+function isChatGptCodexDestination(destination?: string): boolean {
+  if (!destination) return false;
+  try {
+    const parsed = new URL(destination);
+    return parsed.hostname === 'chatgpt.com' && parsed.pathname.startsWith('/backend-api/codex');
+  } catch {
+    return false;
+  }
+}
 
 async function readJsonBody(request: IncomingMessage, limit = MAX_COMPACT_BODY_BYTES): Promise<Data> {
   const parts: Buffer[] = [];
@@ -70,7 +80,10 @@ export async function forwardPiCompactUpstream(params: PiCompactForwardParams): 
   if (content.model !== modelId) {
     throw new HostError('INVALID_MODEL_DESTINATION');
   }
-  if (Array.isArray(content.tools) && content.tools.length > 0) {
+  if (
+    (Array.isArray(content.tools) && content.tools.length > 0) ||
+    (Array.isArray(content.functions) && content.functions.length > 0)
+  ) {
     throw new HostError('MODEL_TOOL_DENIED');
   }
 
@@ -78,6 +91,8 @@ export async function forwardPiCompactUpstream(params: PiCompactForwardParams): 
   const sanitizedPayload: Data = { ...content };
   delete sanitizedPayload.tools;
   delete sanitizedPayload.tool_choice;
+  delete sanitizedPayload.functions;
+  delete sanitizedPayload.function_call;
 
   let outboundBody: string;
   let extraHeaders: Record<string, string> | undefined;
@@ -171,11 +186,10 @@ export async function createPiCompactProxy(
 ): Promise<PiCompactProxy> {
   const token = randomUUID();
   const protocol = modelProtocol(input.protocol ?? input.connection.protocol);
-  const destination = input.connection.baseUrl;
+  const destination = input.endpoint ?? input.connection.baseUrl;
   const isChatGptSiwc =
     protocol === 'openai-responses' &&
-    (input.connection.presetId === CHATGPT_SIWC_PRESET_ID ||
-      Boolean(destination?.includes('chatgpt.com/backend-api/codex')));
+    (input.connection.presetId === CHATGPT_SIWC_PRESET_ID || isChatGptCodexDestination(destination));
   const actionPath =
     protocol === 'anthropic-messages'
       ? 'v1/messages'
@@ -192,9 +206,9 @@ export async function createPiCompactProxy(
 
   const server = createServer((request, response) => {
     void handle(request, response).catch((error) => {
+      const code = error instanceof HostError ? error.code : 'MODEL_ENDPOINT_FAILED';
+      lastError ??= code;
       if (!response.headersSent) {
-        const code = error instanceof HostError ? error.code : 'MODEL_ENDPOINT_FAILED';
-        lastError ??= code;
         const status =
           code === 'MODEL_TOOL_DENIED'
             ? 403
@@ -225,9 +239,9 @@ export async function createPiCompactProxy(
     if (requestsHandled >= MAX_PI_COMPACT_REQUESTS) {
       throw new HostError('MODEL_DUPLICATE_DISPATCH');
     }
+    requestsHandled += 1;
 
     const content = await readJsonBody(request);
-    requestsHandled += 1;
     const result = await forwardPiCompactUpstream({
       connection: input.connection,
       modelId: input.modelId,

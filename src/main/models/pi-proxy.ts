@@ -11,7 +11,7 @@ import { redactText } from '../diagnostics/redact';
 import { classifyChatGptUpstreamError, createChatGptSseUnwrapper } from './chatgpt-siwc-adapter';
 import { appendSystemBlocks, promptBlock, renderSystemSegments } from '../context/segments';
 import { ContinuationCompactor } from './continuation-compactor';
-import { forwardPiCompactUpstream, MAX_PI_COMPACT_REQUESTS } from './pi-compact-proxy';
+import { forwardPiCompactUpstream, MAX_COMPACT_BODY_BYTES, MAX_PI_COMPACT_REQUESTS } from './pi-compact-proxy';
 import {
   buildVerifiedAnthropicContinuation,
   createAuthorizedSteerLedger,
@@ -23,6 +23,8 @@ import { defaultInlineMediaBudget } from './request-size-control';
 import { failureCode, isContextOverflowErrorMessage, record, str, type RuntimeInput } from './types';
 
 const LIMIT = 2 * 1024 * 1024;
+const MID_TURN_STATE_WAIT_MS = 250;
+const COMPACTION_SUMMARY_PREFIX = 'Compacted conversation summary:\n';
 async function body(request: IncomingMessage, limit = LIMIT): Promise<Data> {
   const parts: Buffer[] = [];
   let size = 0;
@@ -232,6 +234,85 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
   let midTurnCompacting = false;
   let midTurnCompactCalls = 0;
   let midTurnCompactionResumePending = false;
+  const midTurnStateWaiters = new Set<() => void>();
+  const notifyMidTurnState = () => {
+    for (const wake of [...midTurnStateWaiters]) {
+      midTurnStateWaiters.delete(wake);
+      wake();
+    }
+  };
+  const waitForMidTurnStateChange = (predicate: () => boolean, timeoutMs = MID_TURN_STATE_WAIT_MS): Promise<void> => {
+    if (predicate() || closed || input.signal.aborted) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const done = () => {
+        if (timer !== undefined) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
+        midTurnStateWaiters.delete(onChange);
+        resolve();
+      };
+      const onChange = () => {
+        if (predicate() || closed || input.signal.aborted) done();
+      };
+      midTurnStateWaiters.add(onChange);
+      timer = setTimeout(done, timeoutMs);
+    });
+  };
+  const writeIsolatedCompactError = (response: ServerResponse, error: unknown) => {
+    const code = error instanceof HostError ? error.code : 'MODEL_ENDPOINT_FAILED';
+    if (!response.headersSent) {
+      const status =
+        code === 'MODEL_TOOL_DENIED'
+          ? 403
+          : code === 'MODEL_FRAME_TOO_LARGE'
+            ? 413
+            : code === 'INVALID_MODEL_DESTINATION'
+              ? 400
+              : 502;
+      response.writeHead(status, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify({ error: { message: 'Mid-turn compaction request rejected', code } }));
+    } else {
+      response.destroy();
+    }
+  };
+  const forwardIsolatedMidTurnCompact = async (
+    content: Data,
+    request: IncomingMessage,
+    response: ServerResponse,
+  ): Promise<void> => {
+    if (!destination) {
+      writeIsolatedCompactError(response, new HostError('INVALID_MODEL_DESTINATION'));
+      return;
+    }
+    try {
+      if (midTurnCompactCalls >= MAX_PI_COMPACT_REQUESTS) {
+        throw new HostError('MODEL_DUPLICATE_DISPATCH', { reason: 'mid_turn_compaction_budget_exceeded' });
+      }
+      midTurnCompactCalls += 1;
+      const forwardResult = await forwardPiCompactUpstream({
+        connection: input.connection,
+        modelId: input.modelId,
+        protocol,
+        destination,
+        actionPath,
+        isChatGptSiwc,
+        content,
+        incomingHeaders: request.headers as Record<string, string | string[] | undefined>,
+        activeCredentials,
+        refreshCredentials: input.refreshCredentials,
+        upstreamSignal,
+        response,
+        isClosed: () => closed,
+        onActivity: options.onActivity,
+      });
+      activeCredentials = forwardResult.activeCredentials;
+    } catch (error) {
+      // Mid-turn auto-compaction failures are non-fatal to the main turn; never poison providerError.
+      writeIsolatedCompactError(response, error);
+    }
+  };
   let effectiveInput: RuntimeInput = input;
   let closed = false;
   const proxyAbort = new AbortController();
@@ -319,7 +400,20 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       return;
     }
     const action = pathName.slice(token.length + 2);
-    const content = await body(request, maxBodyBytes);
+    const bodyLimit =
+      action !== 'tool' && (midTurnCompacting || typeof input.autoCompactTargetTokens === 'number')
+        ? Math.max(maxBodyBytes, MAX_COMPACT_BODY_BYTES)
+        : maxBodyBytes;
+    let content: Data;
+    try {
+      content = await body(request, bodyLimit);
+    } catch (error) {
+      if (midTurnCompacting && action !== 'tool') {
+        writeIsolatedCompactError(response, error);
+        return;
+      }
+      throw error;
+    }
     if (action === 'tool') {
       const tool = tools.get(String(content.name));
       const id = str(content.id);
@@ -365,28 +459,16 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
     if (action !== actionPath || content.model !== input.modelId || !destination) {
       throw new HostError('INVALID_MODEL_DESTINATION');
     }
+    const hasDeclaredTools =
+      (Array.isArray(content.tools) && content.tools.length > 0) ||
+      (Array.isArray(content.functions) && content.functions.length > 0);
+    // Race B guard: a resumed main-turn request (with tools) can arrive on TCP slightly before
+    // Pi's `compaction_end` arrives on stdout. Wait briefly for `compaction_end` before rejecting.
+    if (midTurnCompacting && hasDeclaredTools) {
+      await waitForMidTurnStateChange(() => !midTurnCompacting);
+    }
     if (midTurnCompacting) {
-      if (midTurnCompactCalls >= MAX_PI_COMPACT_REQUESTS) {
-        throw new HostError('MODEL_DUPLICATE_DISPATCH', { reason: 'mid_turn_compaction_budget_exceeded' });
-      }
-      midTurnCompactCalls += 1;
-      const forwardResult = await forwardPiCompactUpstream({
-        connection: input.connection,
-        modelId: input.modelId,
-        protocol,
-        destination,
-        actionPath,
-        isChatGptSiwc,
-        content,
-        incomingHeaders: request.headers as Record<string, string | string[] | undefined>,
-        activeCredentials,
-        refreshCredentials: input.refreshCredentials,
-        upstreamSignal,
-        response,
-        isClosed: () => closed,
-        onActivity: options.onActivity,
-      });
-      activeCredentials = forwardResult.activeCredentials;
+      await forwardIsolatedMidTurnCompact(content, request, response);
       return;
     }
     const upstreamMessages = Array.isArray(content.messages) ? content.messages.map(record) : [];
@@ -544,6 +626,25 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         ]);
       } finally {
         if (drainTimer !== undefined) clearTimeout(drainTimer);
+      }
+    }
+    // Race A guard: a tool-less mid-turn compaction summary (or tool-less post-compaction resume)
+    // can reach loopback TCP slightly before Pi's `compaction_start` / `compaction_end` stdout line.
+    if (
+      !inFlight &&
+      !exceededRecoveryBudget &&
+      started &&
+      newToolIds.length === 0 &&
+      !canRecoverLocalToolError &&
+      !hasAuthorizedSteer &&
+      !midTurnCompactionResumePending &&
+      !hasDeclaredTools &&
+      typeof input.autoCompactTargetTokens === 'number'
+    ) {
+      await waitForMidTurnStateChange(() => midTurnCompacting || midTurnCompactionResumePending);
+      if (midTurnCompacting) {
+        await forwardIsolatedMidTurnCompact(content, request, response);
+        return;
       }
     }
     if (
@@ -1006,10 +1107,16 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
     authorizeSteer: steerLedger.authorize,
     setMidTurnCompacting(active: boolean) {
       midTurnCompacting = active;
+      notifyMidTurnState();
     },
-    applyMidTurnCompaction(summary: string) {
+    applyMidTurnCompaction(summary: string, opts?: { clearOverflowError?: boolean }) {
       const cleaned = summary.trim();
       if (!cleaned) return;
+      if (opts?.clearOverflowError && providerError === 'MODEL_CONTEXT_OVERFLOW') {
+        providerError = undefined;
+        providerErrorDetail = undefined;
+        rejectionProven = false;
+      }
       const baseSegments = effectiveInput.systemSegments;
       const nextSegments = baseSegments
         ? appendSystemBlocks(
@@ -1025,8 +1132,12 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       const systemMessages = nextSegments
         ? [{ role: 'system' as const, content: renderSystemSegments(nextSegments) }]
         : [
-            ...effectiveInput.messages.filter((msg) => msg.role === 'system'),
-            { role: 'system' as const, content: `Compacted conversation summary:\n${cleaned}` },
+            ...effectiveInput.messages.filter(
+              (msg) =>
+                msg.role === 'system' &&
+                !(typeof msg.content === 'string' && msg.content.startsWith(COMPACTION_SUMMARY_PREFIX)),
+            ),
+            { role: 'system' as const, content: `${COMPACTION_SUMMARY_PREFIX}${cleaned}` },
           ];
       effectiveInput = {
         ...effectiveInput,
@@ -1034,9 +1145,11 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         messages: latestUser ? [...systemMessages, latestUser] : systemMessages,
       };
       midTurnCompactionResumePending = true;
+      notifyMidTurnState();
     },
     close() {
       closed = true;
+      notifyMidTurnState();
       proxyAbort.abort();
       server.close();
       server.closeAllConnections();

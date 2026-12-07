@@ -1018,21 +1018,43 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
           autoCompactor.observeUsage(freshSession.id, observedUsage);
           autoCompactor.reconcileObservedUsage(bot, freshSession, run);
           const rawNativeCompactions = run.result?.nativeCompactions;
-          const recordedMidTurn =
-            Array.isArray(rawNativeCompactions) && rawNativeCompactions.length > 0
-              ? autoCompactor.recordMidTurnNativeCompactions(
-                  bot,
-                  freshSession,
-                  run,
-                  rawNativeCompactions as Array<{
-                    summary: string;
-                    beforeTokens?: number;
-                    afterTokens?: number;
-                    reason?: string;
-                  }>,
-                )
-              : false;
-          if (!recordedMidTurn) {
+          let midTurnOutcome: { recorded: boolean; needsFollowUpCheck: boolean } = {
+            recorded: false,
+            needsFollowUpCheck: true,
+          };
+          if (Array.isArray(rawNativeCompactions) && rawNativeCompactions.length > 0) {
+            const turnUserSeq =
+              typeof prepared?.metadata?.userMessageSeq === 'number' &&
+              Number.isFinite(prepared.metadata.userMessageSeq)
+                ? prepared.metadata.userMessageSeq
+                : writtenAssistant.seq;
+            try {
+              midTurnOutcome = autoCompactor.recordMidTurnNativeCompactions(
+                bot,
+                freshSession,
+                run,
+                rawNativeCompactions as Array<{
+                  summary: string;
+                  beforeTokens?: number;
+                  afterTokens?: number;
+                  reason?: string;
+                }>,
+                {
+                  currentTurnStartSeq: turnUserSeq,
+                  ...(typeof prepared?.contextFingerprint === 'string'
+                    ? { expectedFingerprint: prepared.contextFingerprint }
+                    : {}),
+                  ...(typeof prepared?.metadata?.botVersion === 'number'
+                    ? { expectedBotVersion: prepared.metadata.botVersion }
+                    : {}),
+                  switchOnce: run.request.origin?.switchOnce === true,
+                },
+              );
+            } catch {
+              midTurnOutcome = { recorded: false, needsFollowUpCheck: true };
+            }
+          }
+          if (midTurnOutcome.needsFollowUpCheck) {
             autoCompactor.maybeAutoCompact(bot, freshSession, run);
           }
           autoCompactor.sessionIdle(bot.id, freshSession.id);

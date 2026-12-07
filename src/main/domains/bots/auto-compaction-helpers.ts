@@ -82,18 +82,7 @@ export interface LiveWarmPrefixMessage {
   readonly maxSeq?: number;
 }
 
-export const EXTENDED_CONTEXT_SOFT_CAP = 200_000;
-
-/**
- * Caps automatic compaction window calculation at 200K tokens for ultra-long-window models
- * unless the BOT explicitly opts into extended context pricing via `allowExtendedContextWindow`.
- */
-export function resolveEffectiveAutoCompactWindow(windowTokens: number, allowExtendedContextWindow?: boolean): number {
-  if (windowTokens > EXTENDED_CONTEXT_SOFT_CAP && allowExtendedContextWindow !== true) {
-    return EXTENDED_CONTEXT_SOFT_CAP;
-  }
-  return windowTokens;
-}
+export { EXTENDED_CONTEXT_SOFT_CAP, resolveEffectiveAutoCompactWindow } from '../context';
 
 export interface LiveWarmPrefixSnapshot {
   readonly botId?: string;

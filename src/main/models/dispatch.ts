@@ -801,6 +801,7 @@ export async function dispatch(
     const rawCompactPolicy =
       connection.kind === 'pi' &&
       isOwned &&
+      run.request.origin?.switchOnce !== true &&
       prepared.metadata?.autoCompactPolicy &&
       typeof prepared.metadata.autoCompactPolicy === 'object'
         ? (prepared.metadata.autoCompactPolicy as { threshold?: unknown; allowExtendedContextWindow?: unknown })

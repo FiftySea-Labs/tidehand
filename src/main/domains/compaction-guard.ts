@@ -126,7 +126,15 @@ export function reconcileCompactionGuardUsage(
   params: { usedTokens: number; windowTokens: number; threshold: number },
 ): void {
   const guard = store.get<CompactionGuardRecord>(SESSION_COMPACTION_GUARDS_TABLE, sessionId);
-  if (!guard || params.windowTokens <= 0 || !Number.isFinite(params.usedTokens) || params.usedTokens < 0) return;
+  if (
+    !guard ||
+    !Number.isFinite(params.windowTokens) ||
+    params.windowTokens <= 0 ||
+    !Number.isFinite(params.usedTokens) ||
+    params.usedTokens < 0
+  ) {
+    return;
+  }
   const reliefShare = Math.max(0.1, params.threshold - 0.1);
   const currentShare = params.usedTokens / params.windowTokens;
   if (currentShare >= reliefShare) return;
@@ -136,7 +144,7 @@ export function reconcileCompactionGuardUsage(
   if (!needsResetIneffective && !hasStaleWatermark) return;
   store.put<CompactionGuardRecord>(SESSION_COMPACTION_GUARDS_TABLE, {
     ...guard,
-    ...(hasStaleWatermark ? { lastCompactedTokens: undefined } : {}),
+    ...(hasStaleWatermark ? { lastCompactedTokens: Math.round(params.usedTokens) } : {}),
     ineffectiveCompactions: 0,
     trippedReason: guard.failedCompactions >= COMPACTION_FAILURE_LIMIT ? 'failed' : undefined,
     updatedAt: Date.now(),

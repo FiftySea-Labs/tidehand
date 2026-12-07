@@ -294,6 +294,14 @@ test('P0-2 & P0-3: host compaction computes same-dimension afterTokens, preserve
       trippedReason: 'ineffective',
       updatedAt: Date.now() - 10_000,
     });
+    // NaN windowTokens must be ignored safely without resetting guard state.
+    reconcileCompactionGuardUsage(store, session.id, {
+      usedTokens: 42_000,
+      windowTokens: Number.NaN,
+      threshold: 0.8,
+    });
+    assert.equal(readCompactionGuard(store, session.id).ineffectiveCompactions, 2);
+
     reconcileCompactionGuardUsage(store, session.id, {
       usedTokens: 42_000,
       windowTokens: 200_000,
@@ -302,7 +310,7 @@ test('P0-2 & P0-3: host compaction computes same-dimension afterTokens, preserve
     const healed = readCompactionGuard(store, session.id);
     assert.equal(healed.ineffectiveCompactions, 0);
     assert.equal(healed.trippedReason, undefined);
-    assert.equal(healed.lastCompactedTokens, undefined);
+    assert.equal(healed.lastCompactedTokens, 42_000);
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });
@@ -888,19 +896,409 @@ rl.on('line', async (line) => {
       createdAt: Date.now(),
       updatedAt: Date.now(),
     };
-    const recorded = compactor.recordMidTurnNativeCompactions(bot, session, run, out.nativeCompactions!);
-    assert.equal(recorded, true);
+    const recorded = compactor.recordMidTurnNativeCompactions(bot, session, run, out.nativeCompactions!, {
+      currentTurnStartSeq: 5,
+      expectedFingerprint: oldFp,
+      expectedBotVersion: bot.version,
+    });
+    assert.equal(recorded.recorded, true);
+    assert.equal(recorded.needsFollowUpCheck, false);
     assert.equal(writtenDividers.length, 1);
     assert.equal(writtenDividers[0]?.beforeTokens, 162_000);
     assert.equal(writtenDividers[0]?.afterTokens, 21_000);
     const savedHarness = store.get<{ id: string; fingerprint?: string }>(STORE_TABLES.harness_sessions, harnessKey);
     assert.notEqual(savedHarness?.fingerprint, oldFp);
     assert.equal(readCompactionGuard(store, session.id).ineffectiveCompactions, 0);
+
+    // P0 #4 regression: Turn 1 (only [user #1, assistant #2]) must NOT cover Turn 1's own final answer.
+    const turn1Session = store.put<Session>(STORE_TABLES.bot_sessions, makeSession(bot.id, 'sess-turn1'));
+    const turn1Msgs = makeMessages(bot.id, turn1Session.id, 2);
+    const turn1Compactor = createBotAutoCompactor({
+      store,
+      memory: () => ({ items: [], essentialItems: [], epoch: 1, searchableCount: 0 }),
+      sessionMessages: () => turn1Msgs,
+      latestSessionReportedTokens: () => 25_000,
+      writeMessage: (sess, role, body) => ({
+        id: `sys-${Date.now()}`,
+        botId: bot.id,
+        sessionId: sess.id,
+        seq: 99,
+        role,
+        text: body,
+        createdAt: Date.now(),
+      }),
+    });
+    const turn1Res = turn1Compactor.recordMidTurnNativeCompactions(bot, turn1Session, run, out.nativeCompactions!, {
+      currentTurnStartSeq: 1,
+    });
+    assert.equal(turn1Res.recorded, false, 'Turn 1 mid-turn compaction must not erase Turn 1 final answer');
+    assert.equal(latestCompaction(store, bot.id, turn1Session.id), undefined);
+    turn1Compactor.dispose();
+
+    // P0 #4 regression: switchOnce must NOT advance harness_sessions.fingerprint.
+    const switchSession = store.put<Session>(STORE_TABLES.bot_sessions, makeSession(bot.id, 'sess-switch'));
+    const switchHarnessKey = computeHarnessSessionKey(bot.id, switchSession.id);
+    store.put(STORE_TABLES.harness_sessions, {
+      id: switchHarnessKey,
+      connectionId: connId,
+      identityEpoch: 1,
+      modelId: 'deepseek-flash',
+      fingerprint: oldFp,
+      handle: randomUUID(),
+    });
+    const switchCompactor = createBotAutoCompactor({
+      store,
+      memory: () => ({ items: [], essentialItems: [], epoch: 1, searchableCount: 0 }),
+      sessionMessages: () => makeMessages(bot.id, switchSession.id, 6),
+      latestSessionReportedTokens: () => 25_000,
+      writeMessage: (sess, role, body) => ({
+        id: `sys-${Date.now()}`,
+        botId: bot.id,
+        sessionId: sess.id,
+        seq: 99,
+        role,
+        text: body,
+        createdAt: Date.now(),
+      }),
+    });
+    const switchRes = switchCompactor.recordMidTurnNativeCompactions(bot, switchSession, run, out.nativeCompactions!, {
+      currentTurnStartSeq: 5,
+      expectedFingerprint: oldFp,
+      expectedBotVersion: bot.version,
+      switchOnce: true,
+    });
+    assert.equal(switchRes.recorded, true);
+    assert.equal(
+      store.get<{ id: string; fingerprint?: string }>(STORE_TABLES.harness_sessions, switchHarnessKey)?.fingerprint,
+      oldFp,
+      'switchOnce must leave owned harness_sessions fingerprint untouched',
+    );
+    switchCompactor.dispose();
     compactor.dispose();
   } finally {
     await processes.close();
     upstream.close();
     store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('CR regressions: mid-turn overflow recovery, non-poisoning compact failure, endpoint override, empty summary rejection, and legacy functions block', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'th-pi-cr-regressions-'));
+  const runtimeRoot = join(dir, 'runtimes');
+  const processes = new ChildProcesses();
+
+  // Upstream server supporting overflow on call 1 -> compact on call 2 -> retry success on call 3,
+  // plus custom endpoint path verification for compactSession.
+  let mainAttempts = 0;
+  let customEndpointHits = 0;
+  let forceCompact500 = false;
+  const upstream = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+    req.on('end', () => {
+      const url = req.url ?? '';
+      const payload = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+        messages?: Array<{ role?: string; content?: string }>;
+        tools?: unknown[];
+      };
+      if (url.startsWith('/custom-ep/')) {
+        customEndpointHits += 1;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            id: 'chatcmpl-ep',
+            object: 'chat.completion',
+            choices: [
+              { index: 0, message: { role: 'assistant', content: 'Custom endpoint summary.' }, finish_reason: 'stop' },
+            ],
+            usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 },
+          }),
+        );
+        return;
+      }
+      const isCompact =
+        !payload.tools &&
+        (payload.messages ?? []).some(
+          (m) => typeof m.content === 'string' && m.content.includes('Summarize this session'),
+        );
+      if (isCompact) {
+        if (forceCompact500) {
+          res.writeHead(500, { 'Content-Type': 'application/json' });
+          res.end('{"error":{"message":"upstream compact failure"}}');
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            id: 'chatcmpl-overflow-compact',
+            object: 'chat.completion',
+            choices: [
+              {
+                index: 0,
+                message: { role: 'assistant', content: 'Recovered overflow summary.' },
+                finish_reason: 'stop',
+              },
+            ],
+            usage: { prompt_tokens: 4000, completion_tokens: 60, total_tokens: 4060 },
+          }),
+        );
+        return;
+      }
+      mainAttempts += 1;
+      if (mainAttempts === 1) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            error: { message: 'This model maximum context length exceeded (context_length_exceeded)' },
+          }),
+        );
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.write(
+        `data: ${JSON.stringify({
+          id: 'chatcmpl-recovered',
+          object: 'chat.completion.chunk',
+          choices: [
+            { index: 0, delta: { role: 'assistant', content: 'Recovered after overflow.' }, finish_reason: null },
+          ],
+        })}\n\n`,
+      );
+      res.write(
+        `data: ${JSON.stringify({
+          id: 'chatcmpl-recovered',
+          object: 'chat.completion.chunk',
+          choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 18_000, completion_tokens: 25, total_tokens: 18_025 },
+        })}\n\n`,
+      );
+      res.write('data: [DONE]\n\n');
+      res.end();
+    });
+  });
+  await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+  const upstreamPort = (upstream.address() as { port: number }).port;
+
+  // Fake Pi script simulating:
+  // - mode=overflow: call 1 -> 400 overflow -> message_end(error) -> compaction_start -> compact call -> compaction_end(reason:'overflow', willRetry:true) -> retry -> success
+  // - mode=compact_fail: compaction_start -> compact call gets 500 -> compaction_end(aborted:true) -> normal call succeeds
+  // - mode=empty_compact: compact RPC returns empty summary
+  // - mode=functions_probe: compact RPC sends legacy `functions` array (must get 403)
+  const fakePi = join(dir, 'fake-pi-cr.mjs');
+  writeFileSync(
+    fakePi,
+    `#!/usr/bin/env node
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+
+const mode = process.env.FAKE_PI_MODE || 'overflow';
+const configDir = process.env.PI_CODING_AGENT_DIR;
+const modelsCfg = JSON.parse(readFileSync(join(configDir, 'models.json'), 'utf8'));
+const provider = modelsCfg.providers.tidehand;
+const modelId = provider.models[0].id;
+const rl = createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+
+rl.on('line', async (line) => {
+  if (!line.trim()) return;
+  const req = JSON.parse(line);
+  if (req.type === 'set_model') return send({ type: 'response', id: req.id, command: req.type, success: true, data: { id: modelId, provider: 'tidehand' } });
+  if (req.type === 'set_auto_retry' || req.type === 'set_auto_compaction') return send({ type: 'response', id: req.id, command: req.type, success: true, data: {} });
+  if (req.type === 'compact') {
+    if (mode === 'empty_compact') {
+      return send({ type: 'response', id: req.id, command: req.type, success: true, data: { summary: '   ' } });
+    }
+    if (mode === 'functions_probe') {
+      const r = await fetch(provider.baseUrl + '/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: modelId, messages: [{ role: 'user', content: 'Summarize' }], functions: [{ name: 'run_shell' }] }),
+      });
+      return send({ type: 'response', id: req.id, command: req.type, success: false, error: 'gateway_status_' + r.status });
+    }
+    const r = await fetch(provider.baseUrl + '/chat/completions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: modelId, messages: [{ role: 'user', content: 'Summarize this session' }] }),
+    });
+    const j = await r.json();
+    return send({ type: 'response', id: req.id, command: req.type, success: true, data: { summary: j.choices[0].message.content } });
+  }
+  if (req.type === 'get_session_stats') {
+    return send({ type: 'response', id: req.id, command: req.type, success: true, data: { contextUsage: { tokens: null } } });
+  }
+  if (req.type === 'prompt') {
+    send({ type: 'response', id: req.id, command: req.type, success: true, data: {} });
+    if (mode === 'overflow') {
+      const r1 = await fetch(provider.baseUrl + '/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: modelId, messages: [{ role: 'user', content: 'hi' }], stream: true }),
+      });
+      if (r1.status === 400) {
+        send({ type: 'message_end', message: { role: 'assistant', stopReason: 'error', errorMessage: 'context_length_exceeded' } });
+        send({ type: 'compaction_start', reason: 'overflow' });
+        const rc = await fetch(provider.baseUrl + '/chat/completions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ model: modelId, messages: [{ role: 'user', content: 'Summarize this session' }] }),
+        });
+        const jc = await rc.json();
+        const summary = jc.choices[0].message.content;
+        send({ type: 'compaction_end', reason: 'overflow', aborted: false, willRetry: true, result: { summary, tokensBefore: 205000, estimatedTokensAfter: 18000 } });
+        const r2 = await fetch(provider.baseUrl + '/chat/completions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ model: modelId, messages: [{ role: 'user', content: 'hi' }], stream: true }),
+        });
+        await r2.text();
+        send({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'Recovered after overflow.' } });
+      }
+      send({ type: 'agent_settled' });
+      return;
+    }
+    if (mode === 'compact_fail') {
+      send({ type: 'compaction_start', reason: 'threshold' });
+      const rc = await fetch(provider.baseUrl + '/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: modelId, messages: [{ role: 'user', content: 'Summarize this session' }] }),
+      });
+      await rc.text();
+      send({ type: 'compaction_end', reason: 'threshold', aborted: true, willRetry: false });
+      const r2 = await fetch(provider.baseUrl + '/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: modelId, messages: [{ role: 'user', content: 'hi' }], stream: true }),
+      });
+      await r2.text();
+      send({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'Recovered after overflow.' } });
+      send({ type: 'agent_settled' });
+    }
+  }
+});
+`,
+    { mode: 0o755 },
+  );
+
+  try {
+    const connId = randomUUID();
+    const handle = randomUUID();
+    const historyDir = join(runtimeRoot, connId, '1', handle, 'history');
+    mkdirSync(historyDir, { recursive: true });
+    writeFileSync(join(historyDir, `${handle}.jsonl`), '{"type":"session"}\n');
+
+    const conn: Connection = {
+      id: connId,
+      version: 1,
+      name: 'DeepSeek CR',
+      kind: 'pi',
+      provider: 'deepseek',
+      authMode: 'api-key',
+      protocol: 'openai-chat',
+      baseUrl: `http://127.0.0.1:${upstreamPort}/v1`,
+      executable: fakePi,
+      enabled: true,
+      configStatus: 'passed',
+      catalogStatus: 'passed',
+      authStatus: 'passed',
+      identityEpoch: 1,
+      updatedAt: Date.now(),
+    };
+    const runtime = createPi(processes, runtimeRoot);
+
+    // 1. P0 #1: Mid-turn overflow recovery succeeds cleanly.
+    const overflowOut = await runtime.run({
+      connection: conn,
+      modelId: 'deepseek-flash',
+      protocol: 'openai-chat',
+      contextWindow: 1_048_576,
+      autoCompactTargetTokens: 160_000,
+      sessionMode: 'resume_owned',
+      handle,
+      credentials: { apiKey: 'test', envVars: { FAKE_PI_MODE: 'overflow' } },
+      messages: [
+        { role: 'system', content: 'You are helpful.' },
+        { role: 'user', content: 'hi' },
+      ],
+      tools: [],
+      signal: new AbortController().signal,
+      sent: () => {},
+      accepted: () => {},
+      delta: () => {},
+      callTool: async () => ({}),
+      ask: async () => ({}),
+    });
+    assert.equal(overflowOut.text, 'Recovered after overflow.');
+    assert.equal(overflowOut.nativeCompactions?.length, 1);
+
+    // 2. P0 #3: Failed mid-turn compaction (500) must NOT poison the main turn.
+    forceCompact500 = true;
+    const failCompactOut = await runtime.run({
+      connection: conn,
+      modelId: 'deepseek-flash',
+      protocol: 'openai-chat',
+      contextWindow: 1_048_576,
+      autoCompactTargetTokens: 160_000,
+      sessionMode: 'resume_owned',
+      handle,
+      credentials: { apiKey: 'test', envVars: { FAKE_PI_MODE: 'compact_fail' } },
+      messages: [
+        { role: 'system', content: 'You are helpful.' },
+        { role: 'user', content: 'hi' },
+      ],
+      tools: [],
+      signal: new AbortController().signal,
+      sent: () => {},
+      accepted: () => {},
+      delta: () => {},
+      callTool: async () => ({}),
+      ask: async () => ({}),
+    });
+    assert.equal(failCompactOut.text, 'Recovered after overflow.');
+    forceCompact500 = false;
+
+    // 3. P0 #5: compactSession honors model.endpoint override and rejects empty summary.
+    const epRes = await runtime.compactSession!({
+      connection: conn,
+      modelId: 'deepseek-flash',
+      handle,
+      endpoint: `http://127.0.0.1:${upstreamPort}/custom-ep`,
+      protocol: 'openai-chat',
+      credentials: { apiKey: 'test', envVars: { FAKE_PI_MODE: 'custom_ep' } },
+      signal: new AbortController().signal,
+    });
+    assert.equal(epRes.status, 'compacted');
+    assert.equal(epRes.summary, 'Custom endpoint summary.');
+    assert.equal(customEndpointHits, 1);
+
+    const emptyRes = await runtime.compactSession!({
+      connection: conn,
+      modelId: 'deepseek-flash',
+      handle,
+      protocol: 'openai-chat',
+      credentials: { apiKey: 'test', envVars: { FAKE_PI_MODE: 'empty_compact' } },
+      signal: new AbortController().signal,
+    });
+    assert.equal(emptyRes.status, 'failed');
+    assert.equal(emptyRes.reason, 'empty_summary');
+
+    // 4. P1 #6: compactProxy blocks legacy OpenAI `functions` array with 403.
+    const fnRes = await runtime.compactSession!({
+      connection: conn,
+      modelId: 'deepseek-flash',
+      handle,
+      protocol: 'openai-chat',
+      credentials: { apiKey: 'test', envVars: { FAKE_PI_MODE: 'functions_probe' } },
+      signal: new AbortController().signal,
+    });
+    assert.equal(fnRes.status, 'failed');
+    assert.match(fnRes.reason ?? '', /MODEL_TOOL_DENIED|gateway_status_403/);
+  } finally {
+    await processes.close();
+    upstream.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });

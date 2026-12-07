@@ -281,7 +281,6 @@ export function createPi(
               return;
             }
             if (event.type === 'compaction_end') {
-              proxy.setMidTurnCompacting(false);
               if (event.aborted !== true && event.result && typeof event.result === 'object') {
                 const res = record(event.result);
                 const summary = str(res.summary)?.trim();
@@ -295,9 +294,19 @@ export function createPi(
                     ...(afterTokens !== undefined ? { afterTokens } : {}),
                     ...(reason ? { reason } : {}),
                   });
-                  proxy.applyMidTurnCompaction(summary);
+                  const recoveringOverflow =
+                    event.willRetry === true &&
+                    (reason === 'overflow' ||
+                      proxy.error() === 'MODEL_CONTEXT_OVERFLOW' ||
+                      Boolean(assistantErrorMessage && isContextOverflowErrorMessage(assistantErrorMessage)));
+                  if (recoveringOverflow) {
+                    failed = false;
+                    assistantErrorMessage = undefined;
+                  }
+                  proxy.applyMidTurnCompaction(summary, { clearOverflowError: recoveringOverflow });
                 }
               }
+              proxy.setMidTurnCompacting(false);
               return;
             }
             const update = record(event.assistantMessageEvent);
@@ -393,7 +402,8 @@ export function createPi(
       if (!/^[0-9a-f-]{36}$/u.test(input.handle) || !/^[0-9a-f-]{36}$/u.test(input.connection.id)) {
         return { status: 'session_missing', reason: 'invalid_handle' };
       }
-      if (!input.connection.baseUrl) {
+      const destination = input.endpoint ?? input.connection.baseUrl;
+      if (!destination) {
         return { status: 'failed', reason: 'invalid_model_destination' };
       }
       const ownedDir = join(root, input.connection.id, String(input.connection.identityEpoch), input.handle);
@@ -404,12 +414,19 @@ export function createPi(
       }
       const protocol = modelProtocol(input.protocol ?? input.connection.protocol);
       return workspace(async (dir) => {
-        const executable = await resolveExecutable(input.connection.executable, 'pi', input.signal);
-        if (input.signal.aborted) return { status: 'failed', reason: 'aborted' };
-        const compactProxy = await createPiCompactProxy(input);
+        let compactProxy: Awaited<ReturnType<typeof createPiCompactProxy>> | undefined;
         let rpc: ProtocolClient | undefined;
         let onAbort: (() => void) | undefined;
         try {
+          const executable = await resolveExecutable(input.connection.executable, 'pi', input.signal);
+          if (input.signal.aborted) return { status: 'failed', reason: 'aborted' };
+          let lastActivityAt = Date.now();
+          compactProxy = await createPiCompactProxy(input, {
+            onActivity: () => {
+              lastActivityAt = Date.now();
+            },
+          });
+          void lastActivityAt;
           const config = join(dir, 'pi');
           await mkdir(config, { mode: 0o700 });
           await mkdir(workDir, { recursive: true, mode: 0o700 });
@@ -440,7 +457,7 @@ export function createPi(
           );
           const args = [...piRpcArguments, '--session-dir', historyDir, '--session-id', input.handle];
           const proxyEnv = await buildModelProxyEnv({
-            targetUrl: input.connection.baseUrl ?? 'https://api.openai.com/v1',
+            targetUrl: destination,
           });
           const client = new ProtocolClient(
             processes.start(
@@ -499,11 +516,17 @@ export function createPi(
           ]);
 
           const summary = str(compactResult.summary)?.trim() || eventSummary;
+          if (!summary) {
+            return { status: 'failed', reason: 'empty_summary' };
+          }
           const resultAfterTokens = positiveFiniteNumber(compactResult.estimatedTokensAfter) ?? eventAfterTokens;
           let statsAfterTokens: number | undefined;
           if (!input.signal.aborted) {
             try {
-              const stats = await client.call('get_session_stats', {}, PI_SESSION_STATS_TIMEOUT_MS);
+              const stats = await Promise.race([
+                client.call('get_session_stats', {}, PI_SESSION_STATS_TIMEOUT_MS),
+                abortPromise,
+              ]);
               const contextUsage = record(stats.contextUsage);
               statsAfterTokens = positiveFiniteNumber(contextUsage.tokens);
             } catch {
@@ -513,7 +536,7 @@ export function createPi(
           const postTokens = statsAfterTokens ?? resultAfterTokens;
           return {
             status: 'compacted',
-            ...(summary ? { summary } : {}),
+            summary,
             updatedHandle: input.handle,
             ...(postTokens !== undefined ? { usage: { contextTokens: postTokens } } : {}),
           };
@@ -532,12 +555,12 @@ export function createPi(
           }
           return {
             status: 'failed',
-            reason: redactText(compactProxy.error() ?? message, { maxLength: 256 }),
+            reason: redactText(compactProxy?.error() ?? message, { maxLength: 256 }),
           };
         } finally {
           if (onAbort) input.signal.removeEventListener('abort', onAbort);
           rpc?.close();
-          compactProxy.close();
+          compactProxy?.close();
         }
       });
     },
