@@ -1,6 +1,7 @@
 /**
  * Host-side deterministic patch dry-run validation, security red-line enforcement,
- * and structured Flow Diff computation for optimization suggestions.
+ * evidence redaction/clipping helpers, and structured Flow Diff computation for
+ * optimization suggestions.
  */
 
 import type { FlowOptimizationDiffItem } from '@tidehand/remote-protocol';
@@ -32,6 +33,61 @@ const ALLOWED_GRAPH_OPS = new Set(['add', 'update', 'remove', 'connect', 'discon
 
 const SECRET_LITERAL_RE =
   /\b(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_[a-zA-Z0-9]{20,}|xox[baprs]-[a-zA-Z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|Bearer\s+[a-zA-Z0-9._-]{16,})\b/;
+const SECRET_LITERAL_GLOBAL_RE = new RegExp(SECRET_LITERAL_RE.source, 'g');
+
+export function redactText(value: string, maxLen: number): string {
+  const cleaned = value.replace(SECRET_LITERAL_GLOBAL_RE, '[REDACTED]').replace(/\s+/g, ' ').trim();
+  return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen - 1)}…` : cleaned;
+}
+
+export function redactObjectToJson(value: unknown, maxLen: number): string {
+  if (!value || typeof value !== 'object') return '{}';
+  let serialized: string;
+  try {
+    serialized = JSON.stringify(value, (key, val) =>
+      /token|password|secret|api.?key|authorization|credential|cookie/i.test(key)
+        ? '[REDACTED]'
+        : typeof val === 'string'
+          ? val.replace(SECRET_LITERAL_GLOBAL_RE, '[REDACTED]')
+          : val,
+    );
+  } catch {
+    return '{}';
+  }
+  return serialized.length > maxLen ? `${serialized.slice(0, maxLen - 1)}…` : serialized;
+}
+
+export function summarizeSchemaProperties(
+  schema: Data | undefined,
+): Record<string, { type?: string; required?: boolean }> | undefined {
+  if (!schema || typeof schema !== 'object') return undefined;
+  const props = schema.properties;
+  if (!props || typeof props !== 'object' || Array.isArray(props)) return undefined;
+  const requiredSet = new Set(
+    Array.isArray(schema.required) ? schema.required.filter((v): v is string => typeof v === 'string') : [],
+  );
+  const out: Record<string, { type?: string; required?: boolean }> = {};
+  let count = 0;
+  for (const [key, rawDef] of Object.entries(props as Record<string, unknown>)) {
+    if (count >= 24) break;
+    const def = rawDef && typeof rawDef === 'object' ? (rawDef as Record<string, unknown>) : undefined;
+    out[key] = {
+      ...(typeof def?.type === 'string' ? { type: def.type } : {}),
+      ...(requiredSet.has(key) ? { required: true } : {}),
+    };
+    count += 1;
+  }
+  return out;
+}
+
+export function clipSection(payload: unknown, budgetChars: number): { value: unknown; truncated: boolean } {
+  const raw = JSON.stringify(payload);
+  if (raw.length <= budgetChars) return { value: payload, truncated: false };
+  return {
+    value: { truncated: true, excerpt: `${raw.slice(0, Math.max(200, budgetChars - 40))}…` },
+    truncated: true,
+  };
+}
 
 const MAX_REMOVED_STEP_RATIO = 0.5;
 

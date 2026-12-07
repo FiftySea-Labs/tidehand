@@ -21,7 +21,13 @@ import {
   queryInboxTriageRecords,
 } from '../storage/indexed-queries';
 import { digest, id, optionalText, text, version as assertVersion } from './common';
-import { validateAndBuildProposedPatch } from './flow-retrospective-diff';
+import {
+  clipSection,
+  redactObjectToJson,
+  redactText,
+  summarizeSchemaProperties,
+  validateAndBuildProposedPatch,
+} from './flow-retrospective-diff';
 import { withFsTimeout } from './fs-async-guard';
 import {
   classifyFlowRun,
@@ -58,9 +64,6 @@ import {
 import type { Flow, Flows } from './flows';
 import type { InboxTriageRecord } from './inbox-types';
 
-const SECRET_LITERAL_RE =
-  /\b(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_[a-zA-Z0-9]{20,}|xox[baprs]-[a-zA-Z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|Bearer\s+[a-zA-Z0-9._-]{16,})\b/g;
-
 const RETRO_UNDO_TTL_MS = 15_000;
 const RETRO_MAX_UNDO_ENTRIES = 64;
 
@@ -96,60 +99,6 @@ export interface FlowRetrospectiveDeps {
   submitToBot?: (input: Data) => { sessionId: string; messageId: string; runId: string };
   getLanguage?: () => SupportedLocale;
   now?: () => number;
-}
-
-function redactText(value: string, maxLen: number): string {
-  const cleaned = value.replace(SECRET_LITERAL_RE, '[REDACTED]').replace(/\s+/g, ' ').trim();
-  return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen - 1)}…` : cleaned;
-}
-
-function redactObjectToJson(value: unknown, maxLen: number): string {
-  if (!value || typeof value !== 'object') return '{}';
-  let serialized: string;
-  try {
-    serialized = JSON.stringify(value, (key, val) =>
-      /token|password|secret|api.?key|authorization|credential|cookie/i.test(key)
-        ? '[REDACTED]'
-        : typeof val === 'string'
-          ? val.replace(SECRET_LITERAL_RE, '[REDACTED]')
-          : val,
-    );
-  } catch {
-    return '{}';
-  }
-  return serialized.length > maxLen ? `${serialized.slice(0, maxLen - 1)}…` : serialized;
-}
-
-function summarizeSchemaProperties(
-  schema: Data | undefined,
-): Record<string, { type?: string; required?: boolean }> | undefined {
-  if (!schema || typeof schema !== 'object') return undefined;
-  const props = schema.properties;
-  if (!props || typeof props !== 'object' || Array.isArray(props)) return undefined;
-  const requiredSet = new Set(
-    Array.isArray(schema.required) ? schema.required.filter((v): v is string => typeof v === 'string') : [],
-  );
-  const out: Record<string, { type?: string; required?: boolean }> = {};
-  let count = 0;
-  for (const [key, rawDef] of Object.entries(props as Record<string, unknown>)) {
-    if (count >= 24) break;
-    const def = rawDef && typeof rawDef === 'object' ? (rawDef as Record<string, unknown>) : undefined;
-    out[key] = {
-      ...(typeof def?.type === 'string' ? { type: def.type } : {}),
-      ...(requiredSet.has(key) ? { required: true } : {}),
-    };
-    count += 1;
-  }
-  return out;
-}
-
-function clipSection(payload: unknown, budgetChars: number): { value: unknown; truncated: boolean } {
-  const raw = JSON.stringify(payload);
-  if (raw.length <= budgetChars) return { value: payload, truncated: false };
-  return {
-    value: { truncated: true, excerpt: `${raw.slice(0, Math.max(200, budgetChars - 40))}…` },
-    truncated: true,
-  };
 }
 
 export function createFlowRetrospective(deps: FlowRetrospectiveDeps) {
