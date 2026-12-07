@@ -8,6 +8,7 @@ import {
   extractFallbackAttachmentsFromPrepared,
   extractReferencedTemplateFields,
   joinAttachmentSummaries,
+  resolveFlowInputAttachments,
   resolveStepAttachmentPayload,
   type FlowPreparedAttachments,
 } from './flow-dag-attachments';
@@ -316,4 +317,51 @@ test('flow-dag-attachments: routes parts to entry and explicitly referenced node
   assert.equal(protoPayload.parts.length, 0);
   assert.equal(protoPayload.hasImages, false);
   assert.equal(buildSanitizedObjectCallAttachmentSummary(flowAttachments, new Set(['constructor', 'toString'])), '');
+
+  // Cross-field and intra-field duplicate attachmentIds are deduplicated cleanly
+  const filePathCalls: string[][] = [];
+  const fakeAttachments = {
+    resolveForPrompt: (_owner: unknown, ids: string[]) => {
+      const parts: PromptPart[] = ids.map((id) =>
+        id === 'att-img-1'
+          ? imgPart
+          : {
+              type: 'file',
+              attachmentId: id,
+              path: `/tmp/${id}.txt`,
+              mimeType: 'text/plain',
+              name: `${id}.txt`,
+            },
+      );
+      return {
+        parts,
+        hasImages: parts.some((p) => p.type === 'image'),
+        textSummary: `Attached files:\n${ids.map((id) => `- [Item] ${id}`).join('\n')}`,
+      };
+    },
+    resolveFilePaths: (_owner: unknown, ids: string[]) => {
+      filePathCalls.push(ids);
+      return ids.map((id) => `/tmp/${id}`);
+    },
+  };
+
+  const deduped = resolveFlowInputAttachments({
+    flowId: 'flow-dup',
+    inputFields: [
+      { name: 'primary', type: 'image' },
+      { name: 'secondary', type: 'image' },
+    ],
+    input: {
+      primary: ['att-img-1', 'att-img-1'],
+      secondary: ['att-img-1', 'att-file-2'],
+    },
+    attachments: fakeAttachments as never,
+  });
+  assert.equal(deduped.parts.length, 2, 'allParts must deduplicate repeated attachmentIds across fields');
+  assert.equal(deduped.hasImages, true);
+  assert.deepEqual(filePathCalls, [['att-img-1', 'att-file-2']]);
+  assert.equal(deduped.textSummary.split('att-img-1').length, 2, 'textSummary must not duplicate att-img-1');
+  assert.ok(deduped.textSummary.includes('att-file-2'));
+  assert.equal(deduped.flowAttachments?.byField.primary?.parts.length, 1);
+  assert.equal(deduped.flowAttachments?.byField.secondary?.parts.length, 2);
 });
