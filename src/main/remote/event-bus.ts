@@ -8,6 +8,7 @@ import {
   type RemoteTopic,
 } from '@tidehand/remote-protocol';
 import type { Data, Item, Run, Store } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
 import { createLogger } from '../diagnostics/logger';
 import {
   canAccessGroupSession,
@@ -193,7 +194,7 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
     if (!topic.startsWith('run:')) return false;
     if (options?.isTopicTerminal) return options.isTopicTerminal(topic);
     if (!options?.store) return false;
-    const run = options.store.get<Run>('runs', topic.slice(4));
+    const run = options.store.get<Run>(STORE_TABLES.runs, topic.slice(4));
     return !run || isTerminalRunStatus(run.status);
   }
 
