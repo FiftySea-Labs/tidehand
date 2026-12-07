@@ -31,7 +31,7 @@ import { resolveRuntimeFetch } from '../platform/runtime-fetch';
 import { readBoundedFile, within } from '../platform/safe-fs';
 import { isOwnerPolicy, resolveRunPrincipalId, type RemoteAclStore } from '../remote/acl';
 import { parseSkillFrontmatter } from '../skills/frontmatter';
-import { bool, digest, id, object, optionalText, sortByCodeUnit, text, version } from './common';
+import { bool, digest, id, object, optionalText, sortByCodeUnit, stampFingerprint, text, version } from './common';
 import type { Flows, FlowSkill } from './flows';
 import {
   defaultSharedHomeSkillsDir,
@@ -1573,7 +1573,7 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
       skillBindingDigest,
       requiredSkillDigest,
     };
-    prepared.contextFingerprint = digest([prepared.contextFingerprint, active, skillBindingDigest]);
+    stampFingerprint(prepared, [active, skillBindingDigest]);
   }
   function validatePrepared(run: Run, prepared: PreparedRun) {
     if (prepared.metadata?.skillBindingDigest === undefined) return;

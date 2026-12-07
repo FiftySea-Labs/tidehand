@@ -804,7 +804,7 @@ export function createCodex(
     },
     async compactSession(input): Promise<NativeCompactionResult> {
       return workspace(async (dir) => {
-        const cwd = join(dir, 'work');
+        const cwd = input.cwd?.trim() || join(dir, 'work');
         const client = await connect(input.connection, dir, undefined, input.signal, {
           allowWebSearch: false,
           allowNativeShell: false,
@@ -827,18 +827,35 @@ export function createCodex(
           });
           let turnId: string | undefined;
           let summaryText = '';
+          let compactedSeen = false;
           let usage: Data | undefined;
           let codexTotal: TokenCounterSnapshot | undefined;
           let codexLast: TokenCounterSnapshot | undefined;
           const complete = completion<NativeCompactionResult>(input.signal, () => {
             if (turnId) void client.call('turn/interrupt', { threadId, turnId }).catch(() => {});
+            complete.resolve({ status: 'failed', reason: 'aborted' });
           });
-          client.disconnect = () => complete.resolve({ status: 'failed', reason: 'codex_disconnected' });
+          client.disconnect = () => {
+            if (compactedSeen) {
+              complete.resolve({
+                status: 'compacted',
+                ...(summaryText.trim() ? { summary: summaryText.trim() } : {}),
+                updatedHandle: formatCodexHandle(identity, threadId),
+                ...(usage ? { usage } : {}),
+              });
+              return;
+            }
+            complete.resolve({ status: 'failed', reason: 'codex_disconnected' });
+          };
           client.request = async () => ({ decision: 'decline' });
           client.notify = (frame) => {
             complete.touch();
             const params = record(frame.params);
-            if (params.threadId && params.threadId !== threadId) return;
+            const frameThreadId = str(params.threadId) ?? str(record(params.turn).threadId);
+            if (frameThreadId && frameThreadId !== threadId) return;
+            if (frame.method === 'turn/started') {
+              turnId = str(record(params.turn).id) ?? str(params.turnId) ?? turnId;
+            }
             if (frame.method === 'thread/tokenUsage/updated') {
               const tokenUsage = record(params.tokenUsage);
               codexTotal = parseCodexCounter(tokenUsage.total) ?? codexTotal;
@@ -859,17 +876,14 @@ export function createCodex(
                 (item.type === 'contextCompaction' || item.type === 'compaction') &&
                 typeof item.summary === 'string'
               ) {
+                compactedSeen = true;
                 summaryText = item.summary;
               }
             }
             if (frame.method === 'thread/compacted') {
-              const compactSummary = str(params.summary) ?? (summaryText.trim() || undefined);
-              complete.resolve({
-                status: 'compacted',
-                ...(compactSummary ? { summary: compactSummary } : {}),
-                updatedHandle: formatCodexHandle(identity, threadId),
-                ...(usage ? { usage } : {}),
-              });
+              compactedSeen = true;
+              const compactSummary = str(params.summary);
+              if (compactSummary) summaryText = compactSummary;
             }
             if (frame.method === 'turn/completed') {
               const status = record(params.turn).status;
@@ -893,7 +907,7 @@ export function createCodex(
           try {
             if (input.signal.aborted) return { status: 'failed', reason: 'aborted' };
             const started = await client.call('thread/compact/start', { threadId });
-            turnId = str(record(started.turn).id) ?? str(started.turnId);
+            turnId = str(record(started.turn).id) ?? str(started.turnId) ?? turnId;
             if (!turnId && started.compacted === true) {
               return {
                 status: 'compacted',

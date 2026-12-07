@@ -81,6 +81,7 @@ export function createHostCompactionSummarizer(models: Models): CompactionSummar
           sessionId: sessionId ?? nativeTarget.sessionRef,
           harnessSessionKey: nativeTarget.harnessSessionKey,
           expectedFingerprint: nativeTarget.contextFingerprint,
+          ...(nativeTarget.cwd ? { cwd: nativeTarget.cwd } : {}),
           selection,
           instructions,
           signal: AbortSignal.timeout(60_000),

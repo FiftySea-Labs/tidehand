@@ -58,7 +58,7 @@ import {
   CHANNEL_OUTBOUND_TOOL_NAMES,
   CHANNEL_SEND_MESSAGE_SPEC,
 } from '../channel-outbound-tools';
-import { digest } from '../common';
+import { appendContextFingerprintStamp } from '../common';
 import { REQUEST_USER_LOCATION_SPEC } from '../device-location-tool';
 import { ANDROID_TOOL_SPECS, CODE_NAV_SPECS, SSH_TOOL_SPECS } from '../engineering-tools';
 import { GET_FLOW_RUN_SPEC, LIST_FLOW_RUNS_SPEC, UPDATE_FLOW_SPEC } from '../flow-lifecycle-tools';
@@ -687,8 +687,7 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
     deferredToolNames,
     computerUseEnabled: computerUseEnabledForRun,
   };
-  prepared.contextFingerprint = digest([
-    prepared.contextFingerprint,
+  appendContextFingerprintStamp(prepared, [
     tools.map((tool) => tool.name),
     deferredToolNames,
     authMeta.authorizationStamp,

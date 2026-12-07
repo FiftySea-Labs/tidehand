@@ -695,6 +695,7 @@ export interface NativeCompactionRequest {
   readonly sessionId: string;
   readonly harnessSessionKey: string;
   readonly expectedFingerprint: string;
+  readonly cwd?: string;
   readonly selection?: ModelSelection;
   readonly instructions?: string;
   readonly signal: AbortSignal;

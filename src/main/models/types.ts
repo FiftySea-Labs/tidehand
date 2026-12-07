@@ -136,6 +136,8 @@ export type OwnedSession = Item & {
   identityEpoch: number;
   modelId: string;
   fingerprint: string;
+  decoratorStamps?: string[];
+  cwd?: string;
   handle: string;
   effort?: string;
   restrictHistory?: boolean;
@@ -190,6 +192,7 @@ export type RuntimeCompactionInput = {
   connection: Connection;
   modelId: string;
   handle: string;
+  cwd?: string;
   credentials: Credentials;
   instructions?: string;
   signal: AbortSignal;

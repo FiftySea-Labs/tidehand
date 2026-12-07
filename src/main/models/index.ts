@@ -12,6 +12,7 @@ import {
   type ToolRuntimeId,
 } from '../../shared/model-runtimes';
 import type { TrackProcess } from '../runtime/process-registry';
+import { redactInlineSecrets } from '../policy/redact';
 import { createAcpPluginRuntime } from './acp-plugins';
 import { createAntigravity } from './antigravity';
 import { createChatGptSiwcService, type ChatGptSiwcOptions } from './chatgpt-siwc';
@@ -542,6 +543,12 @@ export function createModels(
       if (!owned || !owned.handle || owned.fingerprint !== request.expectedFingerprint) {
         return { status: 'session_missing', reason: 'owned_session_mismatch' };
       }
+      if (
+        request.selection?.kind === 'direct' &&
+        (owned.connectionId !== request.selection.connectionId || owned.modelId !== request.selection.modelId)
+      ) {
+        return { status: 'session_missing', reason: 'selection_mismatch' };
+      }
       const connection = store.get<Connection>(TABLE.connection, owned.connectionId);
       if (
         !connection ||
@@ -563,17 +570,19 @@ export function createModels(
           connection,
           modelId: owned.modelId,
           handle: owned.handle,
+          ...((owned.cwd ?? request.cwd) ? { cwd: owned.cwd ?? request.cwd } : {}),
           credentials,
           instructions: request.instructions,
           signal: request.signal,
         });
+        const safeReason = result.reason ? redactInlineSecrets(result.reason, '[REDACTED]') : undefined;
         if (result.status === 'compacted' && result.updatedHandle && result.updatedHandle !== owned.handle) {
           const latestOwned = store.get<OwnedSession>(TABLE.session, request.harnessSessionKey);
           if (latestOwned && latestOwned.fingerprint === request.expectedFingerprint) {
             store.put<OwnedSession>(TABLE.session, { ...latestOwned, handle: result.updatedHandle });
           }
         }
-        return result;
+        return safeReason !== undefined ? { ...result, reason: safeReason } : result;
       } finally {
         activeExecutions = Math.max(0, activeExecutions - 1);
       }

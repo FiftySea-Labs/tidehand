@@ -12,6 +12,7 @@ import type { OwnedSession, Runtime, RuntimeCompactionInput, Secrets } from '../
 import { openWorkspace } from '../storage/sqlite';
 import { createBotAutoCompactor } from './bots/auto-compaction';
 import { computeBotContextFingerprint, type Bot, type Message, type Session } from './bots/types';
+import { appendContextFingerprintStamp, replayContextFingerprint } from './common';
 import { latestCompaction } from './context';
 
 function memorySecrets(): Secrets {
@@ -356,6 +357,214 @@ test('P1-A: claude runtime compactSession executes /compact via claude-sdk-worke
     assert.equal(result.summary, 'Compacted via /compact preserve release checklist');
   } finally {
     await processes.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('P1-A CR regressions: decorator stamps replay across compaction, Claude enforces cwd + compactBoundarySeen, and non-owner / concurrent mutations stay safe', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-p1a-cr-reg-'));
+  const processes = new ChildProcesses();
+  const store = openWorkspace(dir);
+  try {
+    // 1. Decorator stamp replay keeps Turn 2 contextFingerprint byte-identical to post-compaction harness_sessions.fingerprint
+    const bot: Bot = {
+      id: 'bot-cr-1',
+      version: 1,
+      name: 'Ops',
+      role: 'ops',
+      workspacePath: join(dir, 'project-ws'),
+      selection: { kind: 'direct', connectionId: 'conn-claude', modelId: 'claude-sonnet-5' },
+      historyEpoch: 0,
+      archived: false,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    const session: Session = {
+      id: 'sess-cr-1',
+      version: 1,
+      botId: bot.id,
+      title: 'Owner Chat',
+      purpose: 'chat',
+      ownerPrincipalId: 'owner',
+      archived: false,
+      createdAt: 1,
+      updatedAt: 1,
+      nextSeq: 10,
+      completedSeq: 9,
+    };
+    store.put('bots', bot);
+    store.put('bot_sessions', session);
+    store.put('model_connections', {
+      id: 'conn-claude',
+      version: 1,
+      name: 'Claude',
+      kind: 'claude',
+      enabled: true,
+      identityEpoch: 1,
+    });
+
+    const baseFp1 = computeBotContextFingerprint({
+      botId: bot.id,
+      version: bot.version,
+      historyEpoch: bot.historyEpoch,
+      sessionHistoryEpoch: 0,
+      compactionId: undefined,
+      planMode: false,
+    });
+    const turn1Prepared: { contextFingerprint?: string; metadata?: Record<string, unknown> } = {
+      contextFingerprint: baseFp1,
+      metadata: {},
+    };
+    appendContextFingerprintStamp(turn1Prepared, [['skill-a'], 'skill-digest-1']);
+    appendContextFingerprintStamp(turn1Prepared, [['read_file', 'write_file'], ['defer-1'], 'auth-1']);
+
+    const harnessKey = computeHarnessSessionKey(bot.id, session.id);
+    store.put<OwnedSession>('harness_sessions', {
+      id: harnessKey,
+      connectionId: 'conn-claude',
+      identityEpoch: 1,
+      modelId: 'claude-sonnet-5',
+      fingerprint: turn1Prepared.contextFingerprint!,
+      decoratorStamps: turn1Prepared.metadata?.contextFingerprintStamps as string[],
+      cwd: bot.workspacePath,
+      handle: 'claude-sess-cr-1',
+    });
+
+    let seenCwd: string | undefined;
+    const compactor = createBotAutoCompactor({
+      store,
+      memory: () => ({ items: [], essentialItems: [], epoch: 1, searchableCount: 0 }),
+      sessionMessages: (_b, sid) => makeMessages(bot.id, sid),
+      latestSessionReportedTokens: () => 850_000,
+      writeMessage: (sess, role, body) => ({
+        id: `sys-${sess.id}`,
+        botId: bot.id,
+        sessionId: sess.id,
+        seq: 99,
+        role,
+        text: body,
+        createdAt: 99,
+      }),
+      getCompactionSummarizer:
+        () =>
+        async ({ nativeTarget, onNativeCompacted }) => {
+          seenCwd = nativeTarget?.cwd;
+          onNativeCompacted?.({ usage: { inputTokens: 12_000, totalTokens: 12_500 } });
+          return 'Compacted in-place with usage.';
+        },
+    });
+
+    await compactor.runAutoCompactAsync(bot.id, session.id, { preExpiry: true });
+    assert.equal(seenCwd, bot.workspacePath, 'nativeTarget must carry persisted workspace cwd');
+
+    const latest = latestCompaction(store, bot.id, session.id);
+    assert.ok(latest);
+    assert.equal(latest.afterTokens, 12_000, 'native compaction must persist reported post-compaction token count');
+
+    // Simulate Turn 2 decorated identically with skills + tools
+    const baseFp2 = computeBotContextFingerprint({
+      botId: bot.id,
+      version: bot.version,
+      historyEpoch: bot.historyEpoch,
+      sessionHistoryEpoch: 0,
+      compactionId: latest.id,
+      planMode: false,
+    });
+    const turn2Prepared: { contextFingerprint?: string; metadata?: Record<string, unknown> } = {
+      contextFingerprint: baseFp2,
+      metadata: {},
+    };
+    appendContextFingerprintStamp(turn2Prepared, [['skill-a'], 'skill-digest-1']);
+    appendContextFingerprintStamp(turn2Prepared, [['read_file', 'write_file'], ['defer-1'], 'auth-1']);
+
+    const ownedAfter = store.get<OwnedSession>('harness_sessions', harnessKey);
+    assert.equal(
+      ownedAfter?.fingerprint,
+      turn2Prepared.contextFingerprint,
+      'post-compaction harness_sessions.fingerprint must match decorated Turn 2 contextFingerprint for resume_owned',
+    );
+    assert.equal(replayContextFingerprint(baseFp2, ownedAfter?.decoratorStamps), turn2Prepared.contextFingerprint);
+
+    // 2. Non-owner private session never receives nativeTarget
+    const guestSession: Session = {
+      ...session,
+      id: 'sess-guest-1',
+      ownerPrincipalId: 'member:alice',
+    };
+    store.put('bot_sessions', guestSession);
+    store.put<OwnedSession>('harness_sessions', {
+      id: computeHarnessSessionKey(bot.id, guestSession.id),
+      connectionId: 'conn-claude',
+      identityEpoch: 1,
+      modelId: 'claude-sonnet-5',
+      fingerprint: 'fp-guest',
+      handle: 'handle-guest',
+    });
+    let guestSawNativeTarget = false;
+    const guestCompactor = createBotAutoCompactor({
+      store,
+      memory: () => ({ items: [], essentialItems: [], epoch: 1, searchableCount: 0 }),
+      sessionMessages: (_b, sid) => makeMessages(bot.id, sid),
+      latestSessionReportedTokens: () => 850_000,
+      writeMessage: (sess, role, body) => ({
+        id: `sys-${sess.id}`,
+        botId: bot.id,
+        sessionId: sess.id,
+        seq: 99,
+        role,
+        text: body,
+        createdAt: 99,
+      }),
+      getCompactionSummarizer:
+        () =>
+        async ({ nativeTarget }) => {
+          if (nativeTarget) guestSawNativeTarget = true;
+          return 'Cold fallback for guest.';
+        },
+    });
+    await guestCompactor.runAutoCompactAsync(bot.id, guestSession.id, { preExpiry: true });
+    assert.equal(guestSawNativeTarget, false, 'non-owner private session must not invoke native compaction');
+
+    // 3. Claude worker passes cwd and rejects missing compact_boundary even when result.subtype === 'success'
+    const noBoundarySdk = join(dir, 'fake-claude-no-boundary.mjs');
+    const customCwd = join(dir, 'real-project-cwd');
+    writeFileSync(
+      noBoundarySdk,
+      [
+        'export async function* query({ options }) {',
+        `  if (options.cwd !== ${JSON.stringify(customCwd)}) throw new Error("cwd mismatch: " + options.cwd);`,
+        '  yield { type: "system", subtype: "init", session_id: "sess-no-boundary" };',
+        '  yield { type: "result", subtype: "success", is_error: false, result: "Normal reply without compacting" };',
+        '}',
+      ].join('\n'),
+      'utf8',
+    );
+    const claude = createClaude(processes, join(dir, 'profiles-nb'));
+    const nbResult = await claude.compactSession!({
+      connection: {
+        id: 'conn-c-nb',
+        version: 1,
+        name: 'Claude API',
+        kind: 'claude',
+        enabled: true,
+        identityEpoch: 1,
+        authMode: 'api-key',
+        executable: noBoundarySdk,
+        configStatus: 'passed',
+        catalogStatus: 'passed',
+        authStatus: 'passed',
+      },
+      modelId: 'claude-sonnet-5',
+      handle: 'sess-orig-nb',
+      cwd: customCwd,
+      credentials: { apiKey: 'sk-ant-test-key' },
+      signal: AbortSignal.timeout(15_000),
+    });
+    assert.equal(nbResult.status, 'failed');
+    assert.equal(nbResult.reason, 'compact_boundary_missing');
+  } finally {
+    await processes.close();
+    store.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });

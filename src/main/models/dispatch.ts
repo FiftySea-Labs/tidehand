@@ -945,12 +945,19 @@ export async function dispatch(
       if (!sent || !accepted) throw new HostError('MODEL_PROTOCOL_ERROR');
       execution.phase(attemptId, 'terminal', { accepted, output, effect });
       if (sessionId && run.request.origin?.switchOnce !== true) {
+        const decoratorStamps = Array.isArray(prepared.metadata?.contextFingerprintStamps)
+          ? (prepared.metadata.contextFingerprintStamps as unknown[]).filter(
+              (s): s is string => typeof s === 'string' && s.length > 0,
+            )
+          : undefined;
         store.put<OwnedSession>(TABLE.session, {
           id: sessionId,
           connectionId: connection.id,
           identityEpoch: connection.identityEpoch,
           modelId: model.modelId,
           fingerprint: prepared.contextFingerprint ?? '',
+          ...(decoratorStamps && decoratorStamps.length > 0 ? { decoratorStamps } : {}),
+          ...(executionProfile.workspacePath ? { cwd: executionProfile.workspacePath } : {}),
           handle: response.handle ?? '',
           ...(effort ? { effort } : {}),
           restrictHistory,

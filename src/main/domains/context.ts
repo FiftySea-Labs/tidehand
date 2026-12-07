@@ -95,6 +95,7 @@ export interface NativeCompactionTarget {
   readonly sessionRef: string;
   readonly contextFingerprint: string;
   readonly harnessSessionKey: string;
+  readonly cwd?: string;
 }
 
 export type CompactionSummarizer = (params: {
@@ -579,6 +580,7 @@ export function persistCompaction(
     minReductionRatio?: number;
     summaryOverride?: string;
     nativeInPlace?: boolean;
+    afterTokensOverride?: number;
   },
 ): SessionCompaction {
   const eligible = selectEligibleCompactionMessages(params.messages, params.keepRecent ?? 0);
@@ -600,7 +602,14 @@ export function persistCompaction(
     const reduction = (coveredTokens - summaryTokens) / coveredTokens;
     if (reduction < params.minReductionRatio) throw new HostError('COMPACTION_LOW_YIELD');
   }
-  const afterTokens = Math.max(summaryTokens, params.beforeTokens - Math.max(0, coveredTokens - summaryTokens));
+  const estimatedAfterTokens = Math.max(
+    summaryTokens,
+    params.beforeTokens - Math.max(0, coveredTokens - summaryTokens),
+  );
+  const afterTokens =
+    params.nativeInPlace && typeof params.afterTokensOverride === 'number' && params.afterTokensOverride > 0
+      ? Math.min(params.beforeTokens, Math.round(params.afterTokensOverride))
+      : estimatedAfterTokens;
   const sourceIds = [params.sessionId, ...eligible.map((m) => m.id)];
   return store.put<SessionCompaction>('session_compactions', {
     id: id(),

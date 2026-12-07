@@ -480,16 +480,22 @@ export function createClaude(processes: ChildProcesses, root?: string, localHome
             complete.touch();
             if (event.type === 'session') updatedHandle = str(event.id) ?? updatedHandle;
             if (event.type === 'completed') {
-              if (event.success === true) {
+              if (event.success === true && event.compactBoundarySeen === true) {
                 const reportedCost =
                   !subscription && typeof event.totalCostUsd === 'number' ? event.totalCostUsd : undefined;
-                const usage = normalizeAnthropicUsage(event.usage, reportedCost);
+                const parsedUsage = event.usage ? normalizeAnthropicUsage(event.usage, reportedCost) : undefined;
+                const usage =
+                  parsedUsage && typeof parsedUsage.totalTokens === 'number' && parsedUsage.totalTokens > 0
+                    ? (parsedUsage as Data)
+                    : undefined;
                 complete.resolve({
                   status: 'compacted',
                   summary: str(event.text),
                   ...(updatedHandle ? { updatedHandle } : {}),
-                  ...(usage ? { usage: usage as Data } : {}),
+                  ...(usage ? { usage } : {}),
                 });
+              } else if (event.success === true) {
+                complete.resolve({ status: 'failed', reason: 'compact_boundary_missing' });
               } else {
                 const detail = str(event.error) ?? str(event.text);
                 if (isRefusedSessionMessage(detail)) {
@@ -515,6 +521,7 @@ export function createClaude(processes: ChildProcesses, root?: string, localHome
             await client.call('compact', {
               resume: handle,
               model: input.modelId,
+              ...(input.cwd ? { cwd: input.cwd } : {}),
               ...(input.instructions ? { instructions: input.instructions } : {}),
             });
             return await complete.promise;
