@@ -539,3 +539,44 @@ test('accepted outbox entries are pruned after TTL or once older than loaded his
   });
   assert.equal((await reloaded.loadHost('host-1')).length, 0);
 });
+
+test('failed outbox entries (pending: false) never self-deduplicate across repeated merges, retryEntry, or reconcileSession', async () => {
+  const storage = createMemoryStorage();
+  const outbox = createDurableOutboxStore({ storage, now: () => 2_000 });
+  const entry = await outbox.enqueue({
+    hostId: 'host-1',
+    botId: 'b1',
+    sessionId: 's1',
+    text: 'Deterministic failure message',
+  });
+  const failed = (await outbox.markFailed(entry.id, 'Permission denied', 'ACL_FORBIDDEN'))!;
+  assert.equal(failed.status, 'failed');
+
+  const history: MobileChatMessage[] = [{ id: 'srv-0', seq: 1, role: 'assistant', text: 'Welcome', createdAt: 1_000 }];
+
+  // First merge renders the failed outbox row with `pending: false` and `outboxEntryId`.
+  const pass1 = mergeOutboxWithProjectedMessages(history, [failed]);
+  assert.equal(pass1.length, 2);
+  assert.equal(pass1[1]?.pending, false);
+  assert.equal(pass1[1]?.outboxEntryId, failed.id);
+  assert.equal(pass1[1]?.outboxStatus, 'failed');
+
+  // Repeated merge fed its own projected list MUST retain the failed row without self-deduplicating.
+  const pass2 = mergeOutboxWithProjectedMessages(pass1, [failed]);
+  assert.equal(pass2.length, 2);
+  assert.equal(pass2[1]?.outboxEntryId, failed.id);
+  assert.equal(pass2[1]?.outboxStatus, 'failed');
+
+  // reconcileSession fed a list containing the failed row's own `outboxEntryId` MUST NOT delete it.
+  const pruned = await outbox.reconcileSession('host-1', 's1', pass2);
+  assert.equal(pruned, false);
+  assert.equal(outbox.getEntry(failed.id)?.status, 'failed');
+
+  // After retryEntry transitions failed -> queued_offline, merging over pass2 retains the entry as queued_offline.
+  const retried = (await outbox.retryEntry(failed.id))!;
+  const pass3 = mergeOutboxWithProjectedMessages(pass2, [retried]);
+  assert.equal(pass3.length, 2);
+  assert.equal(pass3[1]?.pending, true);
+  assert.equal(pass3[1]?.outboxEntryId, failed.id);
+  assert.equal(pass3[1]?.outboxStatus, 'queued_offline');
+});

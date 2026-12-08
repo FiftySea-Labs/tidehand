@@ -234,7 +234,7 @@ export function mergeOutboxWithProjectedMessages(
   const projectedRequestIds = new Set<string>();
   const projectedIds = new Set<string>();
   for (const msg of projected) {
-    if (msg.pending) continue;
+    if (msg.pending || msg.outboxEntryId) continue;
     if (msg.id) projectedIds.add(msg.id);
     if (msg.requestId) projectedRequestIds.add(msg.requestId);
   }
@@ -613,7 +613,7 @@ export function createDurableOutboxStore(options: DurableOutboxStoreOptions) {
     const msgIds = new Set<string>();
     let oldestProjectedCreatedAt = Number.POSITIVE_INFINITY;
     for (const msg of projected) {
-      if (msg.pending) continue;
+      if (msg.pending || msg.outboxEntryId) continue;
       if (msg.requestId) reqIds.add(msg.requestId);
       if (msg.id) msgIds.add(msg.id);
       if (typeof msg.createdAt === 'number' && msg.createdAt < oldestProjectedCreatedAt) {
