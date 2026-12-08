@@ -36,6 +36,9 @@ export interface MobileBotSummary {
   groupId?: string;
   version?: number;
   updatedAt?: number;
+  lastActivityAt?: number;
+  lastMessagePreview?: string;
+  unreadCount?: number;
   permissionPolicy?: 'ask' | 'workspace_auto' | 'trusted';
   allowWebSearch?: boolean;
   allowShell?: boolean;

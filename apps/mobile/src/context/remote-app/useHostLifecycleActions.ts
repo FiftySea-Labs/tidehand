@@ -2,6 +2,7 @@ import type React from 'react';
 import { useCallback, useMemo } from 'react';
 import {
   RemoteProtocolError,
+  type ActiveEntityRunSummary,
   type PairUriPayload,
   type RelayEnvironment,
   type RemoteRpcClient,
@@ -43,7 +44,7 @@ import {
   saveMobileTestRelayEnv,
   type MobileRelayProbeResult,
 } from '../../features/testing/testEnvironment';
-import { useAttentionStore } from '../../stores/remoteStores';
+import { useAttentionStore, useRunStreamStore } from '../../stores/remoteStores';
 import type { ConnectedHostSession } from '../../transport/connectHost';
 import { resolveMobileDeviceIdentity } from '../../transport/deviceInfo';
 import { executePairingSubmission } from '../../transport/pairingClient';
@@ -417,6 +418,7 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
           schedules?: MobileScheduleSummary[];
           attentions?: MobileAttentionItem[];
           inboxSnapshot?: UnifiedInboxSnapshot;
+          activeEntityRuns?: ActiveEntityRunSummary[];
         }>('remote.syncSnapshot', {
           sinceRevision: prevCursor?.revision ?? 0,
           sinceAclVersion: prevCursor?.aclVersion ?? -1,
@@ -446,6 +448,9 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
             useAttentionStore.getState().syncUnifiedInbox(hostId, delta.inboxSnapshot, activeHostRef.current?.hostId);
           } else if (delta.inboxSnapshot === null) {
             useAttentionStore.getState().syncUnifiedInbox(hostId, null, activeHostRef.current?.hostId);
+          }
+          if (Array.isArray(delta.activeEntityRuns)) {
+            useRunStreamStore.getState().setActiveEntityRuns(delta.activeEntityRuns);
           }
           return;
         }

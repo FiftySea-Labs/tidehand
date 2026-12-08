@@ -4,6 +4,7 @@ import {
   type AvatarRunSnapshot,
   resolveEntityAvatarState,
 } from '@tidehand/avatar-kit';
+import type { EntityAttentionEntry } from '@tidehand/remote-protocol';
 import type { Run } from '../../../shared/host';
 
 const RECENT_TERMINAL_WINDOW_MS = 10 * 60 * 1000;
@@ -33,14 +34,15 @@ export function runToAvatarSnapshot(
 
 /**
  * Computes live 7-state avatar statuses for all visible BOTs, Flows, and Group Chats
- * from the active run list, pending attention keys, and availability flags.
+ * from active runs, structured entity attention (`decide` vs `fix`), and availability flags.
  */
 export function computeEntityAvatarStates(input: {
   runs: readonly Run[];
   waitingKeys: ReadonlySet<string>;
+  attentionMap?: ReadonlyMap<string, EntityAttentionEntry>;
   bots: readonly { id: string; archived?: boolean; unreadCount?: number }[];
-  flows: readonly { id: string; archived?: boolean; paused?: boolean }[];
-  groupChats?: readonly { id: string; archived?: boolean; memberBotIds: readonly string[] }[];
+  flows: readonly { id: string; archived?: boolean; paused?: boolean; activeRunStatus?: string }[];
+  groupChats?: readonly { id: string; archived?: boolean; unreadCount?: number; memberBotIds: readonly string[] }[];
   selectedKey?: string;
   seenAtByKey?: ReadonlyMap<string, number>;
   hostOnline?: boolean;
@@ -72,6 +74,20 @@ export function computeEntityAvatarStates(input: {
     }
   }
 
+  const resolveAttentionFlags = (key: string) => {
+    const att = input.attentionMap?.get(key);
+    if (att) {
+      return {
+        hasWaitingDecision: att.decideCount > 0,
+        hasActionableError: att.fixCount > 0,
+      };
+    }
+    return {
+      hasWaitingDecision: input.waitingKeys.has(key),
+      hasActionableError: false,
+    };
+  };
+
   const states = new Map<string, AvatarLiveState>();
 
   for (const bot of input.bots) {
@@ -81,11 +97,13 @@ export function computeEntityAvatarStates(input: {
     const effectiveRuns = hasPersistentUnread
       ? [...baseRuns, { status: 'succeeded', hasActiveToolStep: false, unreadError: false, unreadDone: true }]
       : baseRuns;
+    const flags = resolveAttentionFlags(key);
     states.set(
       key,
       resolveEntityAvatarState({
         runs: effectiveRuns,
-        hasPendingAttention: input.waitingKeys.has(key),
+        hasWaitingDecision: flags.hasWaitingDecision,
+        hasActionableError: flags.hasActionableError,
         archived: bot.archived,
         hostOnline: input.hostOnline,
       }),
@@ -94,11 +112,18 @@ export function computeEntityAvatarStates(input: {
 
   for (const flow of input.flows) {
     const key = `flow:${flow.id}`;
+    const baseRuns = runsByKey.get(key) ?? [];
+    const effectiveRuns =
+      baseRuns.length === 0 && flow.activeRunStatus
+        ? [{ status: flow.activeRunStatus, hasActiveToolStep: flow.activeRunStatus === 'running' }]
+        : baseRuns;
+    const flags = resolveAttentionFlags(key);
     states.set(
       key,
       resolveEntityAvatarState({
-        runs: runsByKey.get(key),
-        hasPendingAttention: input.waitingKeys.has(key),
+        runs: effectiveRuns,
+        hasWaitingDecision: flags.hasWaitingDecision,
+        hasActionableError: flags.hasActionableError,
         archived: flow.archived,
         paused: flow.paused,
         hostOnline: input.hostOnline,
@@ -108,9 +133,16 @@ export function computeEntityAvatarStates(input: {
 
   for (const gc of input.groupChats ?? []) {
     const key = `group:${gc.id}`;
+    const baseRuns = runsByKey.get(key) ?? [];
+    const hasPersistentUnread = typeof gc.unreadCount === 'number' && gc.unreadCount > 0 && input.selectedKey !== key;
+    const effectiveRuns = hasPersistentUnread
+      ? [...baseRuns, { status: 'succeeded', hasActiveToolStep: false, unreadError: false, unreadDone: true }]
+      : baseRuns;
+    const flags = resolveAttentionFlags(key);
     const directState = resolveEntityAvatarState({
-      runs: runsByKey.get(key),
-      hasPendingAttention: input.waitingKeys.has(key),
+      runs: effectiveRuns,
+      hasWaitingDecision: flags.hasWaitingDecision,
+      hasActionableError: flags.hasActionableError,
       archived: gc.archived,
       hostOnline: input.hostOnline,
     });

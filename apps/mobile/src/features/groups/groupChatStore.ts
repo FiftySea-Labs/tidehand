@@ -37,6 +37,8 @@ export interface MobileGroupChat {
   instructions?: string;
   archived?: boolean;
   lastActivityAt?: number;
+  lastMessagePreview?: string;
+  unreadCount?: number;
   updatedAt?: number;
   remoteGrantMode?: 'read_only' | 'chat_isolated' | 'chat_shared';
 }

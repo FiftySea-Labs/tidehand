@@ -81,6 +81,9 @@ export function buildWorkspaceMetaPatch(source: LiveWorkspaceMetaSource): Worksp
       ...(b.avatarColor ? { avatarColor: b.avatarColor } : {}),
       ...(b.avatar ? { avatar: b.avatar } : {}),
       ...(typeof b.updatedAt === 'number' ? { updatedAt: b.updatedAt } : {}),
+      ...(typeof b.lastActivityAt === 'number' ? { lastActivityAt: b.lastActivityAt } : {}),
+      ...(b.lastMessagePreview ? { lastMessagePreview: b.lastMessagePreview } : {}),
+      ...(typeof b.unreadCount === 'number' ? { unreadCount: b.unreadCount } : {}),
       ...(b.groupId ? { groupId: b.groupId } : {}),
       ...(typeof b.archived === 'boolean' ? { archived: b.archived } : {}),
       ...(b.permissionPolicy ? { permissionPolicy: b.permissionPolicy } : {}),
@@ -121,6 +124,8 @@ export function buildWorkspaceMetaPatch(source: LiveWorkspaceMetaSource): Worksp
       defaultResponder: gc.defaultResponder,
       ...(typeof gc.archived === 'boolean' ? { archived: gc.archived } : {}),
       ...(typeof gc.lastActivityAt === 'number' ? { lastActivityAt: gc.lastActivityAt } : {}),
+      ...(gc.lastMessagePreview ? { lastMessagePreview: gc.lastMessagePreview } : {}),
+      ...(typeof gc.unreadCount === 'number' ? { unreadCount: gc.unreadCount } : {}),
       ...(typeof gc.updatedAt === 'number' ? { updatedAt: gc.updatedAt } : {}),
     })),
     flows: source.flows.map((f) => ({
@@ -140,6 +145,8 @@ export function buildWorkspaceMetaPatch(source: LiveWorkspaceMetaSource): Worksp
       f.latestRunStatus !== 'queued'
         ? { latestRunStatus: f.latestRunStatus }
         : {}),
+      ...(typeof f.latestRunAt === 'number' ? { latestRunAt: f.latestRunAt } : {}),
+      ...(f.latestRunId ? { latestRunId: f.latestRunId } : {}),
       ...(typeof f.version === 'number' ? { version: f.version } : {}),
     })),
     schedules: source.schedules.map((s) => ({
@@ -190,6 +197,9 @@ export function projectMetaSnapshotToMobileState(meta: WorkspaceMetaSnapshot): H
     avatarColor: b.avatarColor,
     avatar: b.avatar,
     updatedAt: b.updatedAt,
+    lastActivityAt: b.lastActivityAt,
+    lastMessagePreview: b.lastMessagePreview,
+    unreadCount: b.unreadCount,
     groupId: b.groupId,
     archived: b.archived,
     permissionPolicy: b.permissionPolicy,
@@ -234,6 +244,8 @@ export function projectMetaSnapshotToMobileState(meta: WorkspaceMetaSnapshot): H
     defaultResponder: gc.defaultResponder,
     archived: gc.archived,
     lastActivityAt: gc.lastActivityAt,
+    lastMessagePreview: gc.lastMessagePreview,
+    unreadCount: gc.unreadCount,
     updatedAt: gc.updatedAt,
   }));
 
@@ -255,6 +267,8 @@ export function projectMetaSnapshotToMobileState(meta: WorkspaceMetaSnapshot): H
       f.latestRunStatus !== 'queued'
         ? f.latestRunStatus
         : undefined,
+    latestRunAt: f.latestRunAt,
+    latestRunId: f.latestRunId,
   }));
 
   const schedules: MobileScheduleSummary[] = meta.schedules.map((s) => ({

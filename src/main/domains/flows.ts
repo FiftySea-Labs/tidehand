@@ -19,6 +19,7 @@ import {
 } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import type { Attachments } from './attachments';
+import { enrichFlowsList } from './entity-list-enrichment';
 import {
   canWriteGroupSession,
   canWriteSession,
@@ -257,10 +258,13 @@ export function createFlows(
   const handlers: Handlers = {
     'flows.templates': () => BUILTIN_FLOW_TEMPLATES,
     'flows.list': (input) =>
-      store
-        .list<Flow>('flows')
-        .filter((item) => input.includeArchived === true || !item.archived)
-        .sort((a, b) => b.updatedAt - a.updatedAt),
+      enrichFlowsList(
+        store,
+        store
+          .list<Flow>('flows')
+          .filter((item) => input.includeArchived === true || !item.archived)
+          .sort((a, b) => b.updatedAt - a.updatedAt),
+      ),
     'flows.get': (input) => get(text(input.id ?? input.flowId, 'flowId', 200)),
     'flows.save': (input) => save(input),
     'flows.rollbackVersion': (input) => {

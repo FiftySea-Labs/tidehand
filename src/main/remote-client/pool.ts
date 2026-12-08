@@ -38,6 +38,7 @@ import {
   type DiscoveredLanHost,
   type MdnsLanBrowser,
 } from './mdns-browser';
+import { createHostActionableCountSync } from './pool-inbox-sync';
 import type { DesktopRemoteClientStorage, RemoteStartupTarget, StoredRemoteHostIndexEntry } from './storage';
 
 const poolLog = createLogger('remote-client:pool');
@@ -283,6 +284,7 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
   const connectedHostsSeen = new Set<string>();
   const aclByHost = new Map<string, EffectiveAclView>();
   const buildInfoByHost = new Map<string, { hostVersion?: string; hostCommit?: string }>();
+  const actionableSync = createHostActionableCountSync({ sessions, emit });
   const warmSnapshotByHost = new Map<string, { fetchedAt: number; data: Record<string, unknown> }>();
   const cacheEpochByHost = new Map<string, number>();
   const conversationEtagCache = createRemoteConversationEtagCache(now);
@@ -392,12 +394,15 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
         emit();
       }
       if (event.topic === 'attention:inbox' || event.type.startsWith('attention.')) {
+        actionableSync.refresh(hostId, session);
         void session.rpc
           .invoke<RemoteAttentionSummary[]>('attention.list', { status: 'pending' })
           .then((items) => {
             if (Array.isArray(items)) pool.updateHostAttentions(hostId, items);
           })
-          .catch(() => {});
+          .catch(() => {
+            // Best-effort pending refresh.
+          });
       }
       if (event.type !== 'run.delta' && event.type !== 'run.reasoning' && event.type !== 'run.step') {
         warmSnapshotByHost.delete(hostId);
@@ -543,6 +548,7 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
         warmSnapshotByHost.set(hostId, { fetchedAt: now(), data: snapshot });
         const attentions = Array.isArray(snapshot.attentions) ? (snapshot.attentions as RemoteAttentionSummary[]) : [];
         pool.updateHostAttentions(hostId, attentions);
+        actionableSync.setFromSnapshot(hostId, snapshot);
         if (snapshot.hostSummary && typeof snapshot.hostSummary === 'object') {
           const hs = snapshot.hostSummary as {
             hostVersion?: unknown;
@@ -624,6 +630,7 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
       const reconciled = await reconcileReconnectedHost({ rpc: session.rpc });
       if (sessions.get(hostId) !== session) return;
       pool.updateHostAttentions(hostId, reconciled.pendingAttentions);
+      actionableSync.refresh(hostId, session);
       if (reconciled.acl) {
         applyEffectiveAcl(hostId, reconciled.acl, true);
       }
@@ -1241,7 +1248,7 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
           connectionState,
           route,
           subscriptionMode: snap?.subscriptionMode ?? 'disconnected',
-          pendingAttentionCount: snap?.pendingAttentionCount ?? 0,
+          pendingAttentionCount: actionableSync.get(entry.hostId) ?? snap?.pendingAttentionCount ?? 0,
           effectiveAcl: aclByHost.get(entry.hostId),
           ...(sessions.get(entry.hostId)?.ready.capabilities
             ? { capabilities: [...sessions.get(entry.hostId)!.ready.capabilities!] }

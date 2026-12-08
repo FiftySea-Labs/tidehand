@@ -1,4 +1,4 @@
-import { isActiveRunStatus, type RemoteTopic } from '@tidehand/remote-protocol';
+import { type ActiveEntityRunSummary, isActiveRunStatus, type RemoteTopic } from '@tidehand/remote-protocol';
 import type { HostResponse } from '../../../shared/host';
 import { isOwnerPolicy } from '../acl';
 import { projectRemoteResult } from '../projector';
@@ -232,6 +232,7 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
     const safeInvoke = (act: string, payload: Record<string, unknown> = {}): Promise<HostResponse> =>
       ctx.invokeHostAction(act, payload).catch(() => ({ ok: false as const, error: { code: 'APPLICATION_ERROR' } }));
 
+    const authoritativeOrigin = ctx.buildAuthoritativeOrigin(device, policy);
     const [
       botsRes,
       flowsRes,
@@ -242,24 +243,24 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
       groupChatsRes,
       flowGroupsRes,
       inboxRes,
+      runsRes,
     ] = await Promise.all([
-      safeInvoke('bots.list'),
+      safeInvoke('bots.list', { origin: authoritativeOrigin }),
       safeInvoke('flows.list'),
       safeInvoke('schedules.list'),
       safeInvoke('attention.list'),
       includeBotGroups ? safeInvoke('botGroups.list') : skipped(),
-      includeBotGroups
-        ? safeInvoke('sidebarPrefs.get', { origin: ctx.buildAuthoritativeOrigin(device, policy) })
-        : skipped(),
-      includeGroupChats ? safeInvoke('groupChats.list') : skipped(),
+      includeBotGroups ? safeInvoke('sidebarPrefs.get', { origin: authoritativeOrigin }) : skipped(),
+      includeGroupChats ? safeInvoke('groupChats.list', { origin: authoritativeOrigin }) : skipped(),
       includeFlowGroups ? safeInvoke('flowGroups.list') : skipped(),
       includeUnifiedInbox
         ? safeInvoke('inbox.snapshot', {
             includeResolved: false,
             limit: 80,
-            origin: ctx.buildAuthoritativeOrigin(device, policy),
+            origin: authoritativeOrigin,
           })
         : skipped(),
+      safeInvoke('runs.list', { limit: 40 }),
     ]);
 
     const scopeAndProject = (act: string, res: HostResponse) => {
@@ -278,6 +279,92 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
       return [];
     };
 
+    const projectedFlows = scopeAndProject('flows.list', flowsRes);
+    const flowStepsById = new Map<string, number>();
+    for (const rawFlow of projectedFlows) {
+      if (rawFlow && typeof rawFlow === 'object') {
+        const f = rawFlow as { id?: unknown; steps?: unknown };
+        if (typeof f.id === 'string' && Array.isArray(f.steps)) {
+          flowStepsById.set(f.id, f.steps.length);
+        }
+      }
+    }
+
+    const activeEntityRuns: ActiveEntityRunSummary[] = [];
+    for (const rawRun of scopeAndProject('runs.list', runsRes)) {
+      if (!rawRun || typeof rawRun !== 'object') continue;
+      const run = rawRun as {
+        id?: unknown;
+        status?: unknown;
+        createdAt?: unknown;
+        updatedAt?: unknown;
+        steps?: Array<{ status?: string; name?: string }>;
+        request?: {
+          trigger?: string;
+          executor?: { kind?: string; id?: string };
+          target?: Record<string, unknown>;
+        };
+      };
+      if (typeof run.id !== 'string' || typeof run.status !== 'string' || !isActiveRunStatus(run.status)) continue;
+      const steps = Array.isArray(run.steps) ? run.steps : [];
+      const runningStep = steps.find((s) => s?.status === 'running');
+      const hasActiveToolStep = Boolean(runningStep);
+      const activeToolLabel = typeof runningStep?.name === 'string' ? runningStep.name.slice(0, 60) : undefined;
+      const updatedAt =
+        typeof run.updatedAt === 'number'
+          ? run.updatedAt
+          : typeof run.createdAt === 'number'
+            ? run.createdAt
+            : undefined;
+      if (run.request?.trigger === 'group_message' && typeof run.request.target?.groupChatId === 'string') {
+        activeEntityRuns.push({
+          entityKind: 'group',
+          entityId: run.request.target.groupChatId,
+          runId: run.id,
+          status: run.status,
+          hasActiveToolStep,
+          ...(activeToolLabel ? { activeToolLabel } : {}),
+          ...(typeof run.request.target.groupSessionId === 'string'
+            ? { sessionId: run.request.target.groupSessionId }
+            : {}),
+          ...(updatedAt ? { updatedAt } : {}),
+        });
+      } else if (run.request?.executor?.kind === 'bot' && typeof run.request.executor.id === 'string') {
+        activeEntityRuns.push({
+          entityKind: 'bot',
+          entityId: run.request.executor.id,
+          runId: run.id,
+          status: run.status,
+          hasActiveToolStep,
+          ...(activeToolLabel ? { activeToolLabel } : {}),
+          ...(typeof run.request.target?.sessionId === 'string' ? { sessionId: run.request.target.sessionId } : {}),
+          ...(updatedAt ? { updatedAt } : {}),
+        });
+      } else if (run.request?.executor?.kind === 'flow' && typeof run.request.executor.id === 'string') {
+        const stepCount = flowStepsById.get(run.request.executor.id) ?? steps.length;
+        const completed = steps.filter(
+          (s) =>
+            s?.status === 'confirmed' ||
+            s?.status === 'completed' ||
+            s?.status === 'succeeded' ||
+            s?.status === 'skipped',
+        ).length;
+        const stepIndex =
+          stepCount > 0 ? Math.min(stepCount, Math.max(1, completed + (hasActiveToolStep ? 1 : 0))) : undefined;
+        activeEntityRuns.push({
+          entityKind: 'flow',
+          entityId: run.request.executor.id,
+          runId: run.id,
+          status: run.status,
+          hasActiveToolStep,
+          ...(activeToolLabel ? { activeToolLabel } : {}),
+          ...(typeof stepIndex === 'number' ? { stepIndex } : {}),
+          ...(stepCount > 0 ? { stepCount } : {}),
+          ...(updatedAt ? { updatedAt } : {}),
+        });
+      }
+    }
+
     return {
       ok: true,
       value: {
@@ -286,9 +373,10 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
         aclVersion: policy.version,
         hostSummary: ctx.buildEnrichedHostSummary(policy),
         bots: scopeAndProject('bots.list', botsRes),
-        flows: scopeAndProject('flows.list', flowsRes),
+        flows: projectedFlows,
         schedules: scopeAndProject('schedules.list', schedulesRes),
         attentions: scopeAndProject('attention.list', attRes),
+        activeEntityRuns,
         ...(includeBotGroups
           ? {
               botGroups: scopeAndProject('botGroups.list', botGroupsRes),

@@ -24,12 +24,12 @@ export interface RemoteRendererDispatch {
 const STREAMING_RUN_EVENT_TYPES: ReadonlySet<string> = new Set([
   'run.delta',
   'run.reasoning',
-  'run.step',
   'run.dagSteps',
   'run.uiBlock',
   'run.steer',
-  'run.status',
 ]);
+
+const SIDEBAR_RUN_LIFECYCLE_TYPES: ReadonlySet<string> = new Set(['run.status', 'run.step']);
 
 /**
  * Maps an incoming remote host `topic.event` into minimal scoped renderer
@@ -42,6 +42,20 @@ export function mapRemoteTopicEventToRendererDispatch(
 ): RemoteRendererDispatch {
   if (STREAMING_RUN_EVENT_TYPES.has(event.type)) {
     return {
+      runtime: {
+        kind: 'remote_run_event',
+        hostId,
+        topic: event.topic,
+        seq: event.seq,
+        type: event.type,
+        payload: event.payload,
+      },
+    };
+  }
+
+  if (SIDEBAR_RUN_LIFECYCLE_TYPES.has(event.type)) {
+    return {
+      scopes: ['runs'],
       runtime: {
         kind: 'remote_run_event',
         hostId,

@@ -101,6 +101,12 @@ export interface Flow {
   groupId?: string;
   formatVersion?: number;
   archived: boolean;
+  updatedAt?: number;
+  latestRunStatus?: string;
+  latestRunAt?: number;
+  latestRunId?: string;
+  activeRunStatus?: string;
+  activeStepProgress?: string;
 }
 
 export interface FlowGroup {

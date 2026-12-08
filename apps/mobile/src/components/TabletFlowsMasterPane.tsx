@@ -10,12 +10,18 @@ import {
   type ListRenderItemInfo,
 } from 'react-native';
 import type { AvatarLiveState } from '@tidehand/avatar-kit';
+import { deriveEntityAttentionMap, type EntityAttentionEntry } from '@tidehand/remote-protocol';
 import * as Haptics from 'expo-haptics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
 import { useRemoteActions } from '../context/RemoteAppContext';
-import { resolveFlowEntityStatus } from '../features/flows/flow-detail-helpers';
 import type { MobileFlowSummary } from '../features/flows/flowStore';
+import {
+  indexActiveEntityRuns,
+  resolveMobileFlowAvatarState,
+  resolveMobileFlowSubtitle,
+} from '../features/groups/mobileListPresentation';
+import { partitionMobileFlows } from '../features/groups/rosterLayout';
 import { useRosterPrefsStore } from '../features/groups/rosterPrefsStore';
 import {
   canGlobalSearchOnHost,
@@ -24,12 +30,21 @@ import {
   isOwnerAcl,
 } from '../features/security/aclPermissions';
 import { tMobile, translateMobile } from '../i18n';
-import { useFlowStore, useHostSessionStore, useRosterStore } from '../stores/remoteStores';
+import {
+  useAttentionStore,
+  useFlowStore,
+  useHostSessionStore,
+  useRosterStore,
+  useRunStreamStore,
+} from '../stores/remoteStores';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { MobileFlowAvatar } from './EntityAvatar';
+import { MobileAttentionSectionHeader, MobileCollapsibleChevron, MobileWaitChip } from './MobileRosterRows';
 import { Reicon } from './Reicon';
+import { TactilePressable } from './TactilePressable';
 
 type FlowMasterRow =
+  | { kind: 'attentionHeader'; key: string; label: string; count: number; hasDecide: boolean }
   | { kind: 'sectionLabel'; key: string; label: string }
   | { kind: 'groupHeader'; key: string; groupId: string; title: string; count: number; collapsed: boolean }
   | {
@@ -39,6 +54,9 @@ type FlowMasterRow =
       needsInput: boolean;
       runnable: boolean;
       avatarState: AvatarLiveState;
+      attention?: EntityAttentionEntry;
+      pinnedMark: boolean;
+      subtitle: string;
     };
 
 const rowKeyExtractor = (row: FlowMasterRow) => row.key;
@@ -70,20 +88,26 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
   } = props;
   const insets = useSafeAreaInsets();
   const { theme } = useMobileTheme();
-  const { language, effectiveAcl, hostCapabilities } = useHostSessionStore(
+  const { language, connectionState, effectiveAcl, hostCapabilities } = useHostSessionStore(
     useShallow((s) => ({
       language: s.language,
+      connectionState: s.connectionState,
       effectiveAcl: s.effectiveAcl,
       hostCapabilities: s.hostCapabilities,
     })),
   );
-  const { flows, flowGroups } = useFlowStore(
+  const { flows, flowGroups, schedules } = useFlowStore(
     useShallow((s) => ({
       flows: s.flows,
       flowGroups: s.flowGroups,
+      schedules: s.schedules,
     })),
   );
   const sidebarPrefs = useRosterStore((s) => s.sidebarPrefs);
+  const unifiedInbox = useAttentionStore((s) => s.unifiedInbox);
+  const attentions = useAttentionStore((s) => s.attentions);
+  const activeEntityRuns = useRunStreamStore((s) => s.activeEntityRuns);
+  const activeRunByFlow = useRunStreamStore((s) => s.activeRunByFlow);
   const { refreshWorkspace, startFlow } = useRemoteActions();
 
   const [refreshing, setRefreshing] = useState(false);
@@ -93,6 +117,7 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
   const ownerAccess = isOwnerAcl(effectiveAcl);
   const allowCreateFlow = canManageFlowsOnHost(effectiveAcl, hostCapabilities);
   const allowGlobalSearch = canGlobalSearchOnHost(hostCapabilities);
+  const hostOnline = connectionState.kind === 'online';
 
   const activeFlows = useMemo(() => flows.filter((f) => !f.archived), [flows]);
   const pinnedFlowIds = useMemo(() => {
@@ -102,9 +127,47 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
     }
     return set;
   }, [sidebarPrefs]);
+  const scheduleCountByFlow = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const rule of Array.isArray(schedules) ? schedules : []) {
+      if (rule.mode === 'flow' && rule.targetId) {
+        map.set(rule.targetId, (map.get(rule.targetId) ?? 0) + 1);
+      }
+    }
+    return map;
+  }, [schedules]);
+
+  const attentionMap = useMemo(
+    () =>
+      deriveEntityAttentionMap({
+        inbox: unifiedInbox,
+        attentions,
+        includeFixTier: true,
+      }),
+    [attentions, unifiedInbox],
+  );
+  const activeRunsByKey = useMemo(() => indexActiveEntityRuns(activeEntityRuns), [activeEntityRuns]);
 
   const rows = useMemo<FlowMasterRow[]>(() => {
-    const toFlowRow = (flow: MobileFlowSummary, keyPrefix: string): FlowMasterRow => {
+    const toFlowRow = (flow: MobileFlowSummary, keyPrefix: string, inAttentionSection: boolean): FlowMasterRow => {
+      const attention = attentionMap.get(`flow:${flow.id}`);
+      const activeRun = activeRunsByKey.get(`flow:${flow.id}`);
+      const liveFlowStream = activeRunByFlow[flow.id];
+      const avatarState = resolveMobileFlowAvatarState({
+        flow,
+        attention,
+        activeRun,
+        liveFlowStream,
+        hostOnline,
+      });
+      const subtitle = resolveMobileFlowSubtitle({
+        flow,
+        attention,
+        avatarState,
+        activeRun,
+        scheduleCount: scheduleCountByFlow.get(flow.id) ?? 0,
+        language,
+      });
       return {
         kind: 'flow',
         key: `${keyPrefix}:flow:${flow.id}`,
@@ -113,76 +176,92 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
           (flow.inputFields?.length ?? 0) > 0 || (flow.inputPresets?.length ?? 0) > 0 || flow.cachedHasInputs,
         ),
         runnable: canRunFlow(effectiveAcl, flow.id),
-        avatarState: resolveFlowEntityStatus(flow),
+        avatarState,
+        attention,
+        pinnedMark: inAttentionSection && pinnedFlowIds.has(flow.id),
+        subtitle,
       };
     };
 
     const safeGroups = Array.isArray(flowGroups) ? flowGroups : [];
-    if (safeGroups.length === 0 && pinnedFlowIds.size === 0) {
-      return activeFlows.map((flow) => toFlowRow(flow, 'flat'));
-    }
+    const partition = partitionMobileFlows({
+      flows: activeFlows,
+      flowGroups: safeGroups,
+      sidebarPrefs,
+      attentionMap,
+      ownerAccess,
+    });
 
     const list: FlowMasterRow[] = [];
-    const pinned = activeFlows.filter((f) => pinnedFlowIds.has(f.id));
-    const regular = activeFlows.filter((f) => !pinnedFlowIds.has(f.id));
+    if (partition.pendingFlows.length > 0) {
+      const hasDecide = partition.pendingFlows.some((f) => attentionMap.get(`flow:${f.id}`)?.tier === 'decide');
+      list.push({
+        kind: 'attentionHeader',
+        key: 'sec:attention',
+        label: tMobile(language, 'common.list.needsAttention'),
+        count: partition.pendingFlows.length,
+        hasDecide,
+      });
+      for (const flow of partition.pendingFlows) list.push(toFlowRow(flow, 'attention', true));
+    }
 
-    if (pinned.length > 0) {
+    if (partition.pinnedFlows.length > 0) {
       list.push({
         kind: 'sectionLabel',
         key: 'sec:pinned',
         label: tMobile(language, 'mobile.bots.pinned'),
       });
-      for (const flow of pinned) list.push(toFlowRow(flow, 'pinned'));
+      for (const flow of partition.pinnedFlows) list.push(toFlowRow(flow, 'pinned', false));
     }
 
-    if (safeGroups.length === 0) {
-      for (const flow of regular) list.push(toFlowRow(flow, 'regular'));
+    if (!partition.hasGroups) {
+      for (const flow of partition.regularFlows) list.push(toFlowRow(flow, 'regular', false));
     } else {
-      const knownIds = new Set(safeGroups.map((g) => g.id));
-      const groupedMap = new Map<string, MobileFlowSummary[]>();
-      const ungrouped: MobileFlowSummary[] = [];
-      for (const flow of regular) {
-        if (flow.groupId && knownIds.has(flow.groupId)) {
-          const items = groupedMap.get(flow.groupId) ?? [];
-          items.push(flow);
-          groupedMap.set(flow.groupId, items);
-        } else {
-          ungrouped.push(flow);
-        }
-      }
-      for (const group of safeGroups) {
-        const members = groupedMap.get(group.id) ?? [];
-        if (members.length === 0 && !ownerAccess) continue;
+      for (const { group, items } of partition.groupedSections) {
         const collapsed = Boolean(collapsedGroups[group.id]);
         list.push({
           kind: 'groupHeader',
           key: `fgh:${group.id}`,
           groupId: group.id,
           title: group.name,
-          count: members.length,
+          count: items.length,
           collapsed,
         });
         if (!collapsed) {
-          for (const flow of members) list.push(toFlowRow(flow, `grp:${group.id}`));
+          for (const flow of items) list.push(toFlowRow(flow, `grp:${group.id}`, false));
         }
       }
-      if (ungrouped.length > 0) {
+      if (partition.ungroupedFlows.length > 0) {
         const collapsed = Boolean(collapsedGroups.__ungrouped__);
         list.push({
           kind: 'groupHeader',
           key: 'fgh:__ungrouped__',
           groupId: '__ungrouped__',
           title: tMobile(language, 'mobile.bots.ungrouped'),
-          count: ungrouped.length,
+          count: partition.ungroupedFlows.length,
           collapsed,
         });
         if (!collapsed) {
-          for (const flow of ungrouped) list.push(toFlowRow(flow, 'ungrouped'));
+          for (const flow of partition.ungroupedFlows) list.push(toFlowRow(flow, 'ungrouped', false));
         }
       }
     }
     return list;
-  }, [activeFlows, collapsedGroups, effectiveAcl, flowGroups, language, ownerAccess, pinnedFlowIds]);
+  }, [
+    activeFlows,
+    activeRunByFlow,
+    activeRunsByKey,
+    attentionMap,
+    collapsedGroups,
+    effectiveAcl,
+    flowGroups,
+    hostOnline,
+    language,
+    ownerAccess,
+    pinnedFlowIds,
+    scheduleCountByFlow,
+    sidebarPrefs,
+  ]);
 
   const handleRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -213,6 +292,17 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
 
   const renderRow = useCallback(
     ({ item }: ListRenderItemInfo<FlowMasterRow>) => {
+      if (item.kind === 'attentionHeader') {
+        return (
+          <MobileAttentionSectionHeader
+            label={item.label}
+            count={item.count}
+            hasDecide={item.hasDecide}
+            theme={theme}
+            compact
+          />
+        );
+      }
       if (item.kind === 'sectionLabel') {
         return (
           <Text style={[styles.sectionLabel, { color: theme.colors.muted }]} numberOfLines={1}>
@@ -223,11 +313,11 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
       if (item.kind === 'groupHeader') {
         return (
           <Pressable onPress={() => toggleFlowGroupCollapsed(item.groupId)} style={styles.groupHeader}>
-            <Reicon
-              name={item.collapsed ? 'chevronRight' : 'chevronDown'}
+            <MobileCollapsibleChevron
+              collapsed={item.collapsed}
               color={theme.colors.muted}
               size={13}
-              boxSize={16}
+              reduceMotion={theme.reduceMotion}
             />
             <Text style={[styles.groupHeaderTitle, { color: theme.colors.muted }]} numberOfLines={1}>
               {item.title}
@@ -237,9 +327,9 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
         );
       }
 
-      const { flow, needsInput, runnable, avatarState } = item;
+      const { flow, needsInput, runnable, avatarState, attention, pinnedMark, subtitle } = item;
       const selected = activeFlowId === flow.id;
-      const stepCount = flow.steps && flow.steps.length > 0 ? flow.steps.length : (flow.cachedStepCount ?? 0);
+      const isLiveRunning = avatarState === 'working' || avatarState === 'thinking';
 
       return (
         <Pressable
@@ -247,6 +337,10 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
           onPress={() => {
             if (Platform.OS === 'ios') {
               void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+            }
+            if (attention?.runId) {
+              onOpenFlowRun(flow.id, attention.runId);
+              return;
             }
             onSelectFlow(flow.id);
           }}
@@ -259,31 +353,60 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
           ]}
         >
           <View style={[styles.activeDot, { backgroundColor: selected ? theme.colors.accent : 'transparent' }]} />
-          <MobileFlowAvatar flow={flow} size={32} state={avatarState} />
+          <MobileFlowAvatar
+            flow={flow}
+            size={32}
+            state={avatarState}
+            cutoutColor={selected ? theme.colors.selected : theme.colors.surface}
+          />
           <View style={styles.rowBody}>
-            <Text
-              style={[styles.rowTitle, { color: theme.colors.text, fontWeight: selected ? '600' : '500' }]}
-              numberOfLines={1}
-            >
-              {flow.name}
-            </Text>
-            <Text style={[styles.rowSub, { color: theme.colors.muted }]} numberOfLines={1}>
-              {`v${flow.version} · ${tMobile(language, 'mobile.flows.stepsShort', { count: stepCount })}`}
-            </Text>
+            <View style={styles.rowTitleLine}>
+              <Text
+                style={[styles.rowTitle, { color: theme.colors.text, fontWeight: selected ? '600' : '500' }]}
+                numberOfLines={1}
+              >
+                {flow.name}
+              </Text>
+              {pinnedMark ? <Reicon name="pin" color={theme.colors.muted} size={11} boxSize={13} /> : null}
+              {attention ? (
+                <View style={styles.rowTrailing}>
+                  <MobileWaitChip attention={attention} language={language} theme={theme} />
+                </View>
+              ) : null}
+            </View>
+            {subtitle ? (
+              <Text
+                style={[styles.rowSub, { color: attention ? theme.colors.textSecondary : theme.colors.muted }]}
+                numberOfLines={1}
+              >
+                {subtitle}
+              </Text>
+            ) : null}
           </View>
-          {runnable ? (
-            <Pressable
-              onPress={() => void handleQuickRun(flow, needsInput)}
+          {attention ? (
+            <Reicon name="chevronRight" color={theme.colors.muted} size={13} boxSize={16} />
+          ) : runnable ? (
+            <TactilePressable
+              scaleTo={0.94}
+              onPress={() => {
+                if (isLiveRunning && flow.latestRunId) {
+                  onOpenFlowRun(flow.id, flow.latestRunId);
+                  return;
+                }
+                void handleQuickRun(flow, needsInput);
+              }}
               hitSlop={6}
               accessibilityRole="button"
               accessibilityLabel={tMobile(language, 'mobile.flows.run')}
-              style={({ pressed }) => [
-                styles.runMiniBtn,
-                { backgroundColor: pressed ? theme.colors.border : theme.colors.quiet },
-              ]}
+              style={[styles.runMiniBtn, { backgroundColor: isLiveRunning ? theme.colors.action : theme.colors.quiet }]}
             >
-              <Reicon name="play" color={theme.colors.accent} size={13} boxSize={16} />
-            </Pressable>
+              <Reicon
+                name="play"
+                color={isLiveRunning ? theme.colors.onAction : theme.colors.accent}
+                size={13}
+                boxSize={16}
+              />
+            </TactilePressable>
           ) : null}
         </Pressable>
       );
@@ -293,13 +416,9 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
       handleQuickRun,
       language,
       onOpenFlowActions,
+      onOpenFlowRun,
       onSelectFlow,
-      theme.colors.accent,
-      theme.colors.border,
-      theme.colors.muted,
-      theme.colors.quiet,
-      theme.colors.selected,
-      theme.colors.text,
+      theme,
       toggleFlowGroupCollapsed,
     ],
   );
@@ -466,8 +585,21 @@ const styles = StyleSheet.create({
     minWidth: 0,
     gap: 2,
   },
+  rowTitleLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    minWidth: 0,
+  },
   rowTitle: {
     fontSize: 14,
+    flexShrink: 1,
+  },
+  rowTrailing: {
+    marginLeft: 'auto',
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexShrink: 0,
   },
   rowSub: {
     fontSize: 12,

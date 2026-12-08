@@ -18,6 +18,7 @@ import type { Attachments } from './attachments';
 import { revokeExecutorRulesOnTightening } from './approval-rules';
 import { ensureDefaultBotWorkspace, isDefaultBotWorkspace, rollbackCreatedBotWorkspace } from './bot-workspace';
 import { setEphemeralRunClientContext } from './device-location-tool';
+import { enrichBotsList, resolveCallerPrincipalId } from './entity-list-enrichment';
 import {
   canAccessBotMemory,
   canCallerMutateBotMemory,
@@ -657,20 +658,15 @@ export function createBots(
   };
 
   const handlers: Handlers = {
-    'bots.list': (input) => {
-      const unreadByBot = new Map<string, number>();
-      for (const sess of store.list<Session>('bot_sessions')) {
-        if (sess.archived || sess.purpose !== 'chat') continue;
-        if (sess.lastAssistantMessageAt && (!sess.lastReadAt || sess.lastAssistantMessageAt > sess.lastReadAt)) {
-          unreadByBot.set(sess.botId, (unreadByBot.get(sess.botId) ?? 0) + 1);
-        }
-      }
-      return store
-        .list<Bot>('bots')
-        .filter((row) => input.includeArchived === true || !row.archived)
-        .sort((a, b) => b.updatedAt - a.updatedAt)
-        .map((row) => ({ ...row, unreadCount: unreadByBot.get(row.id) ?? 0 }));
-    },
+    'bots.list': (input) =>
+      enrichBotsList(
+        store,
+        store
+          .list<Bot>('bots')
+          .filter((row) => input.includeArchived === true || !row.archived)
+          .sort((a, b) => b.updatedAt - a.updatedAt),
+        resolveCallerPrincipalId(input),
+      ),
     'bots.get': (input) => {
       const bot = get(text(input.id ?? input.botId, 'botId', 200));
       return { ...bot, unreadCount: countUnreadForBot(bot.id) };

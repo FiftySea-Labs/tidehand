@@ -320,3 +320,10 @@
     --duration-panel: 0ms;
   }
 }
+
+/* Global GPU/CPU animation freeze when the desktop window is hidden or minimized */
+:root[data-app-hidden="true"] *,
+:root[data-app-hidden="true"] *::before,
+:root[data-app-hidden="true"] *::after {
+  animation-play-state: paused !important;
+}

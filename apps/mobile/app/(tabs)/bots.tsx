@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   FlatList,
@@ -15,11 +15,21 @@ import { type Href, useRouter } from 'expo-router';
 import { useIsFocused } from '@react-navigation/native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
-import { resolveClientConnectionIndicator } from '@tidehand/remote-protocol';
+import type { AvatarLiveState } from '@tidehand/avatar-kit';
+import {
+  deriveEntityAttentionMap,
+  resolveClientConnectionIndicator,
+  type EntityAttentionEntry,
+} from '@tidehand/remote-protocol';
 import { useTabletShell } from '../../src/components/AdaptiveTabletShell';
 import { BotEditorModal } from '../../src/components/BotEditorModal';
 import { ConnectionDot } from '../../src/components/ConnectionDot';
-import { MobileBotAvatar, MobileGroupAvatar } from '../../src/components/EntityAvatar';
+import {
+  MobileAttentionSectionHeader,
+  MobileCollapsibleChevron,
+  PhoneBotRosterRow,
+  PhoneGroupRosterRow,
+} from '../../src/components/MobileRosterRows';
 import { FLOATING_TAB_BAR_CLEARANCE } from '../../src/components/FloatingGlassTabBar';
 import { GlobalSearchModal } from '../../src/components/GlobalSearchModal';
 import { GroupCreateModal } from '../../src/components/GroupChatModals';
@@ -43,6 +53,13 @@ import type { MobileModelReadinessSummary } from '../../src/features/onboarding/
 import { useRemoteActions } from '../../src/context/RemoteAppContext';
 import type { MobileBotSummary } from '../../src/features/bots/botChatStore';
 import type { MobileGroupChat } from '../../src/features/groups/groupChatStore';
+import {
+  formatMobileListTime,
+  indexActiveEntityRuns,
+  resolveMobileBotAvatarState,
+  resolveMobileBotSubtitle,
+  resolveMobileGroupAvatarState,
+} from '../../src/features/groups/mobileListPresentation';
 import { partitionMobileRoster, type MobileRosterEntry } from '../../src/features/groups/rosterLayout';
 import { useRosterPrefsStore } from '../../src/features/groups/rosterPrefsStore';
 import { createModalTransitionController } from '../../src/features/ui/modalTransition';
@@ -55,7 +72,7 @@ import {
   getGroupAclMode,
   isOwnerAcl,
 } from '../../src/features/security/aclPermissions';
-import { tMobile, translateMobile, type MobileLanguage } from '../../src/i18n';
+import { tMobile, translateMobile } from '../../src/i18n';
 import {
   useAttentionStore,
   useHostSessionStore,
@@ -63,7 +80,6 @@ import {
   useRunStreamStore,
 } from '../../src/stores/remoteStores';
 import { useMobileTheme } from '../../src/theme/ThemeProvider';
-import type { MobileTheme } from '../../src/theme/tokens';
 
 type RosterEntry = MobileRosterEntry;
 
@@ -79,6 +95,7 @@ function displayHostName(raw?: string): string {
 }
 
 type RosterFlatRow =
+  | { key: string; kind: 'attentionHeader'; label: string; count: number; hasDecide: boolean }
   | { key: string; kind: 'sectionLabel'; label: string }
   | {
       key: string;
@@ -93,22 +110,27 @@ type RosterFlatRow =
       key: string;
       kind: 'bot';
       entry: Extract<RosterEntry, { kind: 'bot' }>;
-      cardIndex: number;
       isFirst: boolean;
       isLast: boolean;
-      isRunning: boolean;
-      hasPendingAttention: boolean;
+      avatarState: AvatarLiveState;
+      attention?: EntityAttentionEntry;
+      subtitle: string;
+      timeLabel: string;
+      pinnedMark: boolean;
       readOnly: boolean;
     }
   | {
       key: string;
       kind: 'groupChat';
       entry: Extract<RosterEntry, { kind: 'group' }>;
-      cardIndex: number;
       isFirst: boolean;
       isLast: boolean;
       members: readonly MobileBotSummary[];
+      avatarState: AvatarLiveState;
+      attention?: EntityAttentionEntry;
       subtitle: string;
+      timeLabel: string;
+      pinnedMark: boolean;
       readOnly: boolean;
     }
   | {
@@ -123,159 +145,6 @@ type RosterFlatRow =
   | { key: string; kind: 'archivedGroup'; groupChat: MobileGroupChat };
 
 const flatRowKeyExtractor = (row: RosterFlatRow) => row.key;
-
-const BotRosterRow = React.memo(function BotRosterRow(props: {
-  entry: Extract<RosterEntry, { kind: 'bot' }>;
-  cardIndex: number;
-  isFirst: boolean;
-  isLast: boolean;
-  isRunning: boolean;
-  hasPendingAttention: boolean;
-  readOnly: boolean;
-  language: MobileLanguage;
-  theme: MobileTheme;
-  onPressBot: (botId: string) => void;
-  onLongPressEntry: (entry: RosterEntry) => void;
-}) {
-  const { entry, isFirst, isLast, isRunning, hasPendingAttention, readOnly, language, theme } = props;
-  const bot = entry.bot;
-  const liveState = bot.archived ? 'offline' : hasPendingAttention ? 'waiting' : isRunning ? 'working' : 'idle';
-
-  return (
-    <Pressable
-      onPress={() => props.onPressBot(bot.id)}
-      onLongPress={() => props.onLongPressEntry(entry)}
-      style={({ pressed }) => [
-        styles.botRow,
-        styles.cardRowFrame,
-        {
-          backgroundColor: pressed ? theme.colors.selected : theme.colors.surface,
-          borderColor: theme.colors.border,
-          borderTopWidth: isFirst ? StyleSheet.hairlineWidth : StyleSheet.hairlineWidth,
-          borderBottomWidth: isLast ? StyleSheet.hairlineWidth : 0,
-          borderTopLeftRadius: isFirst ? 22 : 0,
-          borderTopRightRadius: isFirst ? 22 : 0,
-          borderBottomLeftRadius: isLast ? 22 : 0,
-          borderBottomRightRadius: isLast ? 22 : 0,
-          marginBottom: isLast ? 14 : 0,
-        },
-      ]}
-    >
-      <MobileBotAvatar bot={bot} size={42} state={liveState} cutoutColor={theme.colors.surface} />
-
-      <View style={styles.botCopy}>
-        <View style={styles.botTitleLine}>
-          <Text
-            style={{
-              color: theme.colors.text,
-              fontSize: theme.typography.base + 1.5,
-              fontWeight: '600',
-              flexShrink: 1,
-            }}
-            numberOfLines={1}
-          >
-            {bot.name}
-          </Text>
-          {readOnly ? (
-            <Text style={{ color: theme.colors.muted, fontSize: 11, fontWeight: '600' }}>
-              {tMobile(language, 'common.state.readOnly')}
-            </Text>
-          ) : null}
-        </View>
-        <Text
-          style={{
-            color: theme.colors.muted,
-            fontSize: theme.typography.base - 0.5,
-            lineHeight: 19,
-            marginTop: 3,
-          }}
-          numberOfLines={1}
-        >
-          {bot.summary ?? bot.role ?? ''}
-        </Text>
-      </View>
-
-      <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
-    </Pressable>
-  );
-});
-
-const GroupRosterRow = React.memo(function GroupRosterRow(props: {
-  entry: Extract<RosterEntry, { kind: 'group' }>;
-  isFirst: boolean;
-  isLast: boolean;
-  members: readonly MobileBotSummary[];
-  subtitle: string;
-  readOnly: boolean;
-  language: MobileLanguage;
-  theme: MobileTheme;
-  onPressGroup: (groupId: string) => void;
-  onLongPressEntry: (entry: RosterEntry) => void;
-}) {
-  const { entry, isFirst, isLast, members, subtitle, readOnly, language, theme } = props;
-  const gc = entry.groupChat;
-
-  return (
-    <Pressable
-      onPress={() => props.onPressGroup(gc.id)}
-      onLongPress={() => props.onLongPressEntry(entry)}
-      style={({ pressed }) => [
-        styles.botRow,
-        styles.cardRowFrame,
-        {
-          backgroundColor: pressed ? theme.colors.selected : theme.colors.surface,
-          borderColor: theme.colors.border,
-          borderTopWidth: StyleSheet.hairlineWidth,
-          borderBottomWidth: isLast ? StyleSheet.hairlineWidth : 0,
-          borderTopLeftRadius: isFirst ? 22 : 0,
-          borderTopRightRadius: isFirst ? 22 : 0,
-          borderBottomLeftRadius: isLast ? 22 : 0,
-          borderBottomRightRadius: isLast ? 22 : 0,
-          marginBottom: isLast ? 14 : 0,
-        },
-      ]}
-    >
-      <MobileGroupAvatar members={members} fallbackId={gc.id} fallbackName={gc.name} size={42} />
-
-      <View style={styles.botCopy}>
-        <View style={styles.botTitleLine}>
-          <Text
-            style={{
-              color: theme.colors.text,
-              fontSize: theme.typography.base + 1.5,
-              fontWeight: '600',
-              flexShrink: 1,
-            }}
-            numberOfLines={1}
-          >
-            {gc.name}
-          </Text>
-          <Text style={{ color: theme.colors.muted, fontSize: 11.5, fontWeight: '600' }}>
-            {tMobile(language, 'mobile.bots.bots', { count: gc.memberBotIds.length })}
-          </Text>
-          {readOnly ? (
-            <Text style={{ color: theme.colors.muted, fontSize: 11, fontWeight: '600' }}>
-              {tMobile(language, 'common.state.readOnly')}
-            </Text>
-          ) : null}
-        </View>
-        <Text
-          style={{
-            color: theme.colors.muted,
-            fontSize: theme.typography.base - 0.5,
-            lineHeight: 19,
-            marginTop: 3,
-          }}
-          numberOfLines={1}
-        >
-          {subtitle}
-        </Text>
-      </View>
-
-      <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
-    </Pressable>
-  );
-});
 
 export default function BotsTab() {
   const router = useRouter();
@@ -303,8 +172,18 @@ export default function BotsTab() {
       groupChats: s.groupChats,
     })),
   );
-  const activeBotIds = useRunStreamStore((s) => s.activeBotIds);
-  const attentions = useAttentionStore((s) => s.attentions);
+  const { activeBotIds, activeEntityRuns } = useRunStreamStore(
+    useShallow((s) => ({
+      activeBotIds: s.activeBotIds,
+      activeEntityRuns: s.activeEntityRuns,
+    })),
+  );
+  const { attentions, unifiedInbox } = useAttentionStore(
+    useShallow((s) => ({
+      attentions: s.attentions,
+      unifiedInbox: s.unifiedInbox,
+    })),
+  );
   const {
     switchHost,
     renameHost,
@@ -455,15 +334,16 @@ export default function BotsTab() {
 
   const botsById = useMemo(() => new Map(bots.map((b) => [b.id, b])), [bots]);
   const pinSet = useMemo(() => new Set((sidebarPrefs?.pins ?? []).map((p) => `${p.kind}:${p.id}`)), [sidebarPrefs]);
-  const pendingBotIds = useMemo(() => {
-    const set = new Set<string>();
-    for (const item of attentions) {
-      if (item.status === 'pending' && typeof item.details?.botId === 'string') {
-        set.add(item.details.botId);
-      }
-    }
-    return set;
-  }, [attentions]);
+  const activeRunMap = useMemo(() => indexActiveEntityRuns(activeEntityRuns), [activeEntityRuns]);
+  const attentionMap = useMemo(
+    () =>
+      deriveEntityAttentionMap({
+        inbox: unifiedInbox,
+        attentions,
+        includeFixTier: true,
+      }),
+    [attentions, unifiedInbox],
+  );
 
   const roster = useMemo(
     () =>
@@ -472,9 +352,10 @@ export default function BotsTab() {
         groupChats,
         botGroups,
         sidebarPrefs,
+        attentionMap,
         ownerAccess,
       }),
-    [bots, groupChats, botGroups, sidebarPrefs, ownerAccess],
+    [attentionMap, bots, groupChats, botGroups, sidebarPrefs, ownerAccess],
   );
 
   const handleRefresh = useCallback(async () => {
@@ -494,9 +375,15 @@ export default function BotsTab() {
   }, []);
 
   const handlePressBot = useCallback(
-    (botId: string) => {
+    (botId: string, sessionId?: string) => {
       if (Platform.OS === 'ios') {
-        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {
+          // Best-effort haptics.
+        });
+      }
+      if (sessionId) {
+        router.push(`/bots/${encodeURIComponent(botId)}?sessionId=${encodeURIComponent(sessionId)}` as Href);
+        return;
       }
       router.push(`/bots/${encodeURIComponent(botId)}`);
     },
@@ -515,51 +402,111 @@ export default function BotsTab() {
 
   const flatRows = useMemo<RosterFlatRow[]>(() => {
     const rows: RosterFlatRow[] = [];
-    const appendEntries = (entries: readonly RosterEntry[], sectionKey: string) => {
+    const appendEntries = (entries: readonly RosterEntry[], sectionKey: string, inAttention = false) => {
       const len = entries.length;
       for (let idx = 0; idx < len; idx++) {
         const entry = entries[idx]!;
         const isFirst = idx === 0;
         const isLast = idx === len - 1;
+        const entityKey = `${entry.kind}:${entry.id}`;
+        const attention = inAttention ? attentionMap.get(entityKey) : undefined;
+        const activeRun = activeRunMap.get(entityKey);
+        const pinnedMark = inAttention && pinSet.has(entityKey);
+
         if (entry.kind === 'group') {
           const gc = entry.groupChat;
           const members = gc.memberBotIds
             .map((id) => botsById.get(id))
             .filter((b): b is MobileBotSummary => Boolean(b));
-          const subtitle =
+          const memberFallback =
             members.length > 0
               ? members
                   .slice(0, 3)
                   .map((m) => m.name)
                   .join(' · ')
               : tMobile(language, 'mobile.bots.groupChat');
+          const avatarState = resolveMobileGroupAvatarState({
+            groupChat: gc,
+            attention,
+            activeRun,
+            hostOnline: isOnline,
+          });
+          const subtitle =
+            resolveMobileBotSubtitle({
+              attention,
+              avatarState,
+              activeRun,
+              lastMessagePreview: gc.lastMessagePreview || memberFallback,
+              language,
+            }) || memberFallback;
+          const timeLabel =
+            attention || avatarState === 'working' || avatarState === 'thinking'
+              ? ''
+              : formatMobileListTime(gc.lastActivityAt ?? gc.updatedAt, language);
           rows.push({
             key: `${sectionKey}:group:${gc.id}`,
             kind: 'groupChat',
             entry,
-            cardIndex: idx,
             isFirst,
             isLast,
             members,
+            avatarState,
+            attention,
             subtitle,
+            timeLabel,
+            pinnedMark,
             readOnly: getGroupAclMode(effectiveAcl, gc.id) === 'read_only',
           });
         } else {
           const bot = entry.bot;
+          const avatarState = resolveMobileBotAvatarState({
+            bot,
+            attention,
+            activeRun,
+            isStreamingActive: activeBotIds.has(bot.id),
+            hostOnline: isOnline,
+          });
+          const subtitle = resolveMobileBotSubtitle({
+            attention,
+            avatarState,
+            activeRun,
+            lastMessagePreview: bot.lastMessagePreview,
+            language,
+          });
+          const timeLabel =
+            attention || avatarState === 'working' || avatarState === 'thinking'
+              ? ''
+              : formatMobileListTime(bot.lastActivityAt ?? bot.updatedAt, language);
           rows.push({
             key: `${sectionKey}:bot:${bot.id}`,
             kind: 'bot',
             entry,
-            cardIndex: idx,
             isFirst,
             isLast,
-            isRunning: activeBotIds.has(bot.id),
-            hasPendingAttention: pendingBotIds.has(bot.id),
+            avatarState,
+            attention,
+            subtitle,
+            timeLabel,
+            pinnedMark,
             readOnly: getBotAclMode(effectiveAcl, bot.id) === 'read_only',
           });
         }
       }
     };
+
+    if (roster.pendingEntries.length > 0) {
+      const hasDecide = roster.pendingEntries.some(
+        (entry) => attentionMap.get(`${entry.kind}:${entry.id}`)?.tier === 'decide',
+      );
+      rows.push({
+        key: 'sec:attention',
+        kind: 'attentionHeader',
+        label: tMobile(language, 'common.list.needsAttention'),
+        count: roster.pendingEntries.length,
+        hasDecide,
+      });
+      appendEntries(roster.pendingEntries, 'attention', true);
+    }
 
     if (roster.pinnedEntries.length > 0) {
       rows.push({
@@ -641,23 +588,34 @@ export default function BotsTab() {
     return rows;
   }, [
     activeBotIds,
+    activeRunMap,
     archivedBots,
     archivedGroups,
     archivedLoading,
     archivedOpen,
+    attentionMap,
     botsById,
     collapsedGroups,
     effectiveAcl,
     isOnline,
     language,
     ownerAccess,
-    pendingBotIds,
+    pinSet,
     roster,
   ]);
 
   const renderItem = useCallback(
     ({ item }: ListRenderItemInfo<RosterFlatRow>) => {
       switch (item.kind) {
+        case 'attentionHeader':
+          return (
+            <MobileAttentionSectionHeader
+              label={item.label}
+              count={item.count}
+              hasDecide={item.hasDecide}
+              theme={theme}
+            />
+          );
         case 'sectionLabel':
           return (
             <Text style={[styles.sectionTitle, styles.sectionTitleSpacing, { color: theme.colors.muted }]}>
@@ -668,11 +626,11 @@ export default function BotsTab() {
           return (
             <View style={[styles.sectionHeaderRow, styles.sectionTitleSpacing]}>
               <Pressable onPress={() => toggleGroupCollapsed(item.groupId)} style={[styles.sectionHeader, { flex: 1 }]}>
-                <Reicon
-                  name={item.collapsed ? 'chevronRight' : 'chevronDown'}
+                <MobileCollapsibleChevron
+                  collapsed={item.collapsed}
                   color={theme.colors.muted}
                   size={14}
-                  boxSize={16}
+                  reduceMotion={theme.reduceMotion}
                 />
                 <Text style={[styles.sectionTitle, { color: theme.colors.muted }]} numberOfLines={1}>
                   {item.title}
@@ -688,13 +646,15 @@ export default function BotsTab() {
           );
         case 'bot':
           return (
-            <BotRosterRow
+            <PhoneBotRosterRow
               entry={item.entry}
-              cardIndex={item.cardIndex}
               isFirst={item.isFirst}
               isLast={item.isLast}
-              isRunning={item.isRunning}
-              hasPendingAttention={item.hasPendingAttention}
+              avatarState={item.avatarState}
+              attention={item.attention}
+              subtitle={item.subtitle}
+              timeLabel={item.timeLabel}
+              pinnedMark={item.pinnedMark}
               readOnly={item.readOnly}
               language={language}
               theme={theme}
@@ -704,12 +664,16 @@ export default function BotsTab() {
           );
         case 'groupChat':
           return (
-            <GroupRosterRow
+            <PhoneGroupRosterRow
               entry={item.entry}
               isFirst={item.isFirst}
               isLast={item.isLast}
               members={item.members}
+              avatarState={item.avatarState}
+              attention={item.attention}
               subtitle={item.subtitle}
+              timeLabel={item.timeLabel}
+              pinnedMark={item.pinnedMark}
               readOnly={item.readOnly}
               language={language}
               theme={theme}
@@ -1314,59 +1278,5 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 6,
     borderRadius: 999,
-  },
-  cardRowFrame: {
-    borderLeftWidth: StyleSheet.hairlineWidth,
-    borderRightWidth: StyleSheet.hairlineWidth,
-    borderCurve: 'continuous',
-    paddingHorizontal: 16,
-    paddingVertical: 15,
-  },
-  botRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 14,
-  },
-  avatar: {
-    width: 44,
-    height: 44,
-    borderRadius: 14,
-    borderCurve: 'continuous',
-    alignItems: 'center',
-    justifyContent: 'center',
-    position: 'relative',
-  },
-  groupAvatarGrid: {
-    width: 44,
-    height: 44,
-    borderRadius: 14,
-    borderWidth: StyleSheet.hairlineWidth,
-    padding: 2,
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 2,
-    overflow: 'hidden',
-  },
-  groupAvatarCell: {
-    width: 18,
-    height: 18,
-    borderRadius: 5,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  liveDot: {
-    position: 'absolute',
-    right: -2,
-    bottom: -2,
-    width: 11,
-    height: 11,
-    borderRadius: 6,
-    borderWidth: 2,
-  },
-  botCopy: { flex: 1, minWidth: 0 },
-  botTitleLine: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
   },
 });

@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import {
   isActiveRunStatus,
   isSameMessageTriggerMeta,
+  type ActiveEntityRunSummary,
   type ConnectionState,
   type EffectiveAclView,
   type RelayEnvironment,
@@ -88,6 +89,7 @@ export const EMPTY_QUEUED: readonly RemoteQueuedSessionRun[] = Object.freeze([])
 export const EMPTY_GROUP_SESSIONS: readonly MobileGroupSession[] = Object.freeze([]);
 export const EMPTY_GROUP_MESSAGES: readonly MobileGroupMessage[] = Object.freeze([]);
 export const EMPTY_GROUP_RUNS: readonly RemoteActiveGroupRunEntry[] = Object.freeze([]);
+export const EMPTY_ACTIVE_ENTITY_RUNS: readonly ActiveEntityRunSummary[] = Object.freeze([]);
 
 export function isRunStatusActive(status: string | undefined): boolean {
   return isActiveRunStatus(status);
@@ -373,9 +375,11 @@ export const useChatStore = create<ChatStoreState>((set) => ({
 export interface RunStreamStoreState extends DerivedRunIndexes {
   activeRuns: Record<string, MobileActiveRunStream>;
   runTargets: Record<string, RemoteRunTarget>;
+  activeEntityRuns: readonly ActiveEntityRunSummary[];
   failedRunBySession: Record<string, MobileFailedRunSummary>;
   dismissedFailedRunIds: ReadonlySet<string>;
   syncRuns: (activeRuns: Record<string, MobileActiveRunStream>, runTargets: Record<string, RemoteRunTarget>) => void;
+  setActiveEntityRuns: (runs: readonly ActiveEntityRunSummary[]) => void;
   updateActiveRuns: (
     updater: (prev: Record<string, MobileActiveRunStream>) => Record<string, MobileActiveRunStream>,
   ) => void;
@@ -393,8 +397,10 @@ export const useRunStreamStore = create<RunStreamStoreState>((set) => ({
   activeRunsByGroupSession: {},
   activeRunByFlow: {},
   activeBotIds: new Set<string>(),
+  activeEntityRuns: EMPTY_ACTIVE_ENTITY_RUNS,
   failedRunBySession: {},
   dismissedFailedRunIds: new Set<string>(),
+  setActiveEntityRuns: (runs) => set({ activeEntityRuns: runs.length > 0 ? runs : EMPTY_ACTIVE_ENTITY_RUNS }),
   syncRuns: (activeRuns, runTargets) =>
     set((state) => {
       if (state.activeRuns === activeRuns && state.runTargets === runTargets) return state;
@@ -437,6 +443,7 @@ export const useRunStreamStore = create<RunStreamStoreState>((set) => ({
         activeRunsByGroupSession: {},
         activeRunByFlow: {},
         activeBotIds: new Set<string>(),
+        activeEntityRuns: EMPTY_ACTIVE_ENTITY_RUNS,
       };
     }),
   setSessionFailedRun: (sessionId, failed) =>
@@ -679,6 +686,7 @@ export function resetAllRemoteStores(): void {
     activeRunsByGroupSession: {},
     activeRunByFlow: {},
     activeBotIds: new Set<string>(),
+    activeEntityRuns: EMPTY_ACTIVE_ENTITY_RUNS,
     failedRunBySession: {},
     dismissedFailedRunIds: new Set<string>(),
   });

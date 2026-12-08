@@ -1,4 +1,6 @@
+import { compareEntityAttention, type EntityAttentionEntry } from '@tidehand/remote-protocol';
 import type { MobileBotSummary } from '../bots/botChatStore';
+import type { MobileFlowGroup, MobileFlowSummary } from '../flows/flowStore';
 import type { MobileBotGroup, MobileGroupChat, MobileSidebarItemRef, MobileSidebarPrefs } from './groupChatStore';
 
 export type MobileRosterEntry =
@@ -24,10 +26,25 @@ export interface MobileGroupedSection {
 
 export interface MobileRosterPartition {
   allEntries: MobileRosterEntry[];
+  pendingEntries: MobileRosterEntry[];
   pinnedEntries: MobileRosterEntry[];
   regularEntries: MobileRosterEntry[];
   groupedSections: MobileGroupedSection[];
   ungroupedEntries: MobileRosterEntry[];
+  hasGroups: boolean;
+}
+
+export interface MobileFlowGroupedSection {
+  group: MobileFlowGroup;
+  items: MobileFlowSummary[];
+}
+
+export interface MobileFlowPartition {
+  pendingFlows: MobileFlowSummary[];
+  pinnedFlows: MobileFlowSummary[];
+  regularFlows: MobileFlowSummary[];
+  groupedSections: MobileFlowGroupedSection[];
+  ungroupedFlows: MobileFlowSummary[];
   hasGroups: boolean;
 }
 
@@ -59,23 +76,25 @@ export function sortMobileRosterEntries(
 }
 
 /**
- * Partitions BOTs and active Group Chats into Pinned, Grouped sections (sorted by
- * `botGroups.order`), and Ungrouped entries, mirroring Desktop Sidebar semantics.
+ * Partitions BOTs and active Group Chats into Needs Attention (above Pinned,
+ * single-instance deduplicated), Pinned, Grouped sections (sorted by `botGroups.order`),
+ * and Ungrouped entries, mirroring Desktop Sidebar semantics.
  */
 export function partitionMobileRoster(params: {
   bots: readonly MobileBotSummary[];
   groupChats: readonly MobileGroupChat[];
   botGroups: readonly MobileBotGroup[];
   sidebarPrefs?: MobileSidebarPrefs | null;
+  attentionMap?: ReadonlyMap<string, EntityAttentionEntry>;
   ownerAccess?: boolean;
 }): MobileRosterPartition {
-  const { bots, groupChats, botGroups, sidebarPrefs, ownerAccess = true } = params;
+  const { bots, groupChats, botGroups, sidebarPrefs, attentionMap, ownerAccess = true } = params;
 
   const botEntries: MobileRosterEntry[] = bots.map((bot) => ({
     kind: 'bot',
     id: bot.id,
     groupId: bot.groupId,
-    updatedAt: bot.updatedAt ?? 0,
+    updatedAt: bot.lastActivityAt ?? bot.updatedAt ?? 0,
     bot,
   }));
   const groupEntries: MobileRosterEntry[] = groupChats
@@ -89,13 +108,22 @@ export function partitionMobileRoster(params: {
     }));
   const allEntries = [...botEntries, ...groupEntries];
 
+  const isPending = (entry: MobileRosterEntry) => Boolean(attentionMap?.has(`${entry.kind}:${entry.id}`));
+
+  const pendingEntries = allEntries.filter(isPending).sort((a, b) => {
+    const ea = attentionMap?.get(`${a.kind}:${a.id}`);
+    const eb = attentionMap?.get(`${b.kind}:${b.id}`);
+    if (ea && eb) return compareEntityAttention(ea, eb);
+    return b.updatedAt - a.updatedAt;
+  });
+
   const pinRank = new Map<string, number>();
   (sidebarPrefs?.pins ?? []).forEach((ref, idx) => {
     pinRank.set(`${ref.kind}:${ref.id}`, idx);
   });
 
   const pinnedEntries = allEntries
-    .filter((entry) => pinRank.has(`${entry.kind}:${entry.id}`))
+    .filter((entry) => !isPending(entry) && pinRank.has(`${entry.kind}:${entry.id}`))
     .sort((a, b) => {
       const ra = pinRank.get(`${a.kind}:${a.id}`) ?? Number.MAX_SAFE_INTEGER;
       const rb = pinRank.get(`${b.kind}:${b.id}`) ?? Number.MAX_SAFE_INTEGER;
@@ -103,7 +131,7 @@ export function partitionMobileRoster(params: {
     });
 
   const regularEntries = sortMobileRosterEntries(
-    allEntries.filter((entry) => !pinRank.has(`${entry.kind}:${entry.id}`)),
+    allEntries.filter((entry) => !isPending(entry) && !pinRank.has(`${entry.kind}:${entry.id}`)),
     sidebarPrefs,
   );
 
@@ -122,10 +150,72 @@ export function partitionMobileRoster(params: {
 
   return {
     allEntries,
+    pendingEntries,
     pinnedEntries,
     regularEntries,
     groupedSections,
     ungroupedEntries,
+    hasGroups,
+  };
+}
+
+/**
+ * Partitions active Flows into Needs Attention (above Pinned, single-instance deduplicated),
+ * Pinned (sorted by `sidebarPrefs.pins` rank), Grouped sections (sorted by `flowGroups.order`),
+ * and Ungrouped flows. Shared identically between Phone and Tablet Flows lists.
+ */
+export function partitionMobileFlows(params: {
+  flows: readonly MobileFlowSummary[];
+  flowGroups: readonly MobileFlowGroup[];
+  sidebarPrefs?: MobileSidebarPrefs | null;
+  attentionMap?: ReadonlyMap<string, EntityAttentionEntry>;
+  ownerAccess?: boolean;
+}): MobileFlowPartition {
+  const { flows, flowGroups, sidebarPrefs, attentionMap, ownerAccess = true } = params;
+
+  const isPending = (flow: MobileFlowSummary) => Boolean(attentionMap?.has(`flow:${flow.id}`));
+
+  const pendingFlows = flows.filter(isPending).sort((a, b) => {
+    const ea = attentionMap?.get(`flow:${a.id}`);
+    const eb = attentionMap?.get(`flow:${b.id}`);
+    if (ea && eb) return compareEntityAttention(ea, eb);
+    return (b.updatedAt ?? 0) - (a.updatedAt ?? 0);
+  });
+
+  const pinRank = new Map<string, number>();
+  (sidebarPrefs?.pins ?? []).forEach((ref, idx) => {
+    if (ref.kind === 'flow') pinRank.set(ref.id, idx);
+  });
+
+  const pinnedFlows = flows
+    .filter((f) => !isPending(f) && pinRank.has(f.id))
+    .sort((a, b) => {
+      const ra = pinRank.get(a.id) ?? Number.MAX_SAFE_INTEGER;
+      const rb = pinRank.get(b.id) ?? Number.MAX_SAFE_INTEGER;
+      return ra - rb || (b.updatedAt ?? 0) - (a.updatedAt ?? 0);
+    });
+
+  const regularFlows = flows.filter((f) => !isPending(f) && !pinRank.has(f.id));
+
+  const orderedGroups = [...flowGroups].sort((a, b) => a.order - b.order);
+  const validGroupIds = new Set(orderedGroups.map((g) => g.id));
+  const hasGroups = orderedGroups.length > 0;
+
+  const groupedSections: MobileFlowGroupedSection[] = [];
+  for (const group of orderedGroups) {
+    const items = regularFlows.filter((f) => f.groupId === group.id);
+    if (items.length === 0 && !ownerAccess) continue;
+    groupedSections.push({ group, items });
+  }
+
+  const ungroupedFlows = regularFlows.filter((f) => !f.groupId || !validGroupIds.has(f.groupId));
+
+  return {
+    pendingFlows,
+    pinnedFlows,
+    regularFlows,
+    groupedSections,
+    ungroupedFlows,
     hasGroups,
   };
 }

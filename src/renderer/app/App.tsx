@@ -54,7 +54,7 @@ import {
 import { matchesAppShortcut, syncShortcutOverrides } from './shortcuts';
 import { Sidebar } from './Sidebar';
 import { createSidebarMutations } from './sidebar-mutations';
-import { computeWaitingEntityKeys } from './waiting-keys';
+import { computeEntityAttentionMap } from './waiting-keys';
 import { useWorkspacePanels } from './workspace/useWorkspacePanels';
 import './app.css';
 
@@ -110,7 +110,7 @@ export function App() {
   const previewLightClient = previewParams.get('previewLightClient') === '1';
   const [showExamples, setExamples] = createSignal(!desktop && !previewLightClient);
   const examples = () => !desktop && showExamples();
-  const liveBots = createHostQuery<Bot[]>('bots.list', () => (desktop ? { includeArchived: true } : undefined));
+  const liveBots = createHostQuery<Bot[]>('bots.list', () => (desktop ? { includeArchived: true } : undefined), true);
   const liveBotGroups = createHostQuery<BotGroup[]>('botGroups.list', () => (desktop ? {} : undefined), true);
   const liveFlowGroups = createHostQuery<FlowGroup[]>('flowGroups.list', () => (desktop ? {} : undefined), true);
   const liveGroupChats = createHostQuery<GroupChat[]>(
@@ -123,7 +123,11 @@ export function App() {
     () => (desktop ? {} : undefined),
     true,
   );
-  const liveFlows = createHostQuery<Flow[]>('flows.list', () => (desktop ? { includeArchived: true } : undefined));
+  const liveFlows = createHostQuery<Flow[]>(
+    'flows.list',
+    () => (desktop ? { includeArchived: true } : undefined),
+    true,
+  );
   const liveAttention = createHostQuery<AttentionItem[]>('attention.list', () => (desktop ? {} : undefined), true);
   const liveInbox = createHostQuery<UnifiedInboxSnapshot>(
     'inbox.snapshot',
@@ -352,16 +356,20 @@ export function App() {
           .map((item) => ({
             id: item.id,
             name: item.name,
-            title: item.summary || item.role,
+            title: item.lastMessagePreview || '',
+            lastMessagePreview: item.lastMessagePreview,
+            lastActivityAt: item.lastActivityAt ?? item.updatedAt,
+            unreadCount: item.unreadCount ?? 0,
             avatarColor: item.avatarColor,
             avatar: item.avatar,
             groupId: item.groupId,
-            updatedAt: item.updatedAt,
+            updatedAt: item.lastActivityAt ?? item.updatedAt,
           }))
       : bots().map((item) => ({
           id: item.id,
           name: t(item.name),
           title: t(item.reply),
+          lastMessagePreview: t(item.reply),
           groupId:
             previewParams.get('previewGroups') === '1'
               ? item.id === 'harbor' || item.id === 'atlas'
@@ -424,8 +432,14 @@ export function App() {
     return navigationFlows().map((item) => {
       const latest = latestRuns.get(item.id);
       const example = 'lastRun' in item ? runs().find((run) => run.id === item.lastRun) : undefined;
-      const title = latest
-        ? statusLabel(latest.status, language())
+      const hostLatestStatus = 'latestRunStatus' in item ? item.latestRunStatus : undefined;
+      const hostLatestAt = 'latestRunAt' in item ? item.latestRunAt : undefined;
+      const latestRunStatus = latest?.status ?? hostLatestStatus;
+      const latestRunAt = latest ? (latest.endedAt ?? latest.createdAt) : hostLatestAt;
+      const activeStepProgress =
+        'activeStepProgress' in item && item.activeStepProgress ? item.activeStepProgress : undefined;
+      const title = latestRunStatus
+        ? statusLabel(latestRunStatus, language())
         : example
           ? t(`desktop.base.${example.status}`)
           : t('desktop.base.noRecentRun');
@@ -433,6 +447,9 @@ export function App() {
         id: item.id,
         name: item.name,
         title,
+        ...(latestRunStatus ? { latestRunStatus } : {}),
+        ...(typeof latestRunAt === 'number' ? { latestRunAt } : {}),
+        ...(activeStepProgress ? { activeStepProgress } : {}),
         ...('avatar' in item && item.avatar ? { avatar: item.avatar } : {}),
         ...('groupId' in item && item.groupId ? { groupId: item.groupId } : {}),
         ...('updatedAt' in item && typeof item.updatedAt === 'number' ? { updatedAt: item.updatedAt } : {}),
@@ -456,8 +473,8 @@ export function App() {
     if (inboxData) return inboxData.counts.actionable;
     return liveAttention.data()?.filter(isPending).length ?? 0;
   };
-  const waitingKeys = createMemo<ReadonlySet<string>>(() =>
-    computeWaitingEntityKeys({
+  const attentionMap = createMemo(() =>
+    computeEntityAttentionMap({
       desktop: Boolean(desktop),
       inbox: liveInbox.data(),
       attentions: liveAttention.data() ?? [],
@@ -465,6 +482,21 @@ export function App() {
       isPendingAttention: isPending,
     }),
   );
+  const waitingKeys = createMemo<ReadonlySet<string>>(() => new Set(attentionMap().keys()));
+  const activeToolByEntity = createMemo<ReadonlyMap<string, string>>(() => {
+    const map = new Map<string, string>();
+    for (const run of liveRuns.data() ?? []) {
+      if (run.status !== 'running') continue;
+      const runningStep = (run.steps ?? []).find((s) => s.status === 'running');
+      if (!runningStep?.name) continue;
+      const key =
+        run.request.trigger === 'group_message' && typeof run.request.target.groupChatId === 'string'
+          ? `group:${run.request.target.groupChatId}`
+          : `${run.request.executor.kind}:${run.request.executor.id}`;
+      if (!map.has(key)) map.set(key, runningStep.name);
+    }
+    return map;
+  });
   const [seenAtByKey, setSeenAtByKey] = createSignal<ReadonlyMap<string, number>>(readPersistedAvatarSeenAt());
   const selectedEntityKey = createMemo(() =>
     selectedBot()
@@ -528,6 +560,7 @@ export function App() {
     return computeEntityAvatarStates({
       runs: liveRuns.data() ?? [],
       waitingKeys: waitingKeys(),
+      attentionMap: attentionMap(),
       bots: liveBots.data() ?? [],
       flows: liveFlows.data() ?? [],
       groupChats: activeGroupChats(),
@@ -565,9 +598,15 @@ export function App() {
     };
     window.addEventListener('pointerdown', onUserInteraction, { passive: true });
     window.addEventListener('keydown', onUserInteraction, { passive: true });
+    const syncVisibilityAttr = () => {
+      document.documentElement.dataset.appHidden = document.hidden ? 'true' : 'false';
+    };
+    syncVisibilityAttr();
+    document.addEventListener('visibilitychange', syncVisibilityAttr);
     onCleanup(() => {
       window.removeEventListener('pointerdown', onUserInteraction);
       window.removeEventListener('keydown', onUserInteraction);
+      document.removeEventListener('visibilitychange', syncVisibilityAttr);
     });
   }
 
@@ -746,6 +785,8 @@ export function App() {
             selectedFlow={selectedFlow()}
             pinnedKeys={pinnedKeys()}
             waitingKeys={waitingKeys()}
+            attentionMap={attentionMap()}
+            activeToolByEntity={activeToolByEntity()}
             entityStates={entityStates()}
             pinOrder={liveSidebarPrefs.data()?.pins}
             itemOrder={liveSidebarPrefs.data()?.itemOrder}

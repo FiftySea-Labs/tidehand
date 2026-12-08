@@ -22,7 +22,12 @@ export interface AvatarRunSnapshot {
 
 export interface ResolveAvatarStateInput {
   runs?: readonly AvatarRunSnapshot[];
+  /** Legacy alias for `hasWaitingDecision` (blocking human decision such as approval/input). */
   hasPendingAttention?: boolean;
+  /** True when the entity has a blocking decision waiting on the user (`waiting`). */
+  hasWaitingDecision?: boolean;
+  /** True when the entity has an actionable failure or paused automation needing a fix (`error`). */
+  hasActionableError?: boolean;
   archived?: boolean;
   paused?: boolean;
   hostOnline?: boolean;
@@ -34,7 +39,7 @@ const ERROR_RUN_STATUSES = new Set(['failed', 'interrupted']);
 
 /**
  * Resolves a single entity's highest-priority live avatar state from its
- * active/recent runs, pending attention items, and availability flags.
+ * active/recent runs, pending decision/error flags, and availability flags.
  */
 export function resolveEntityAvatarState(input: ResolveAvatarStateInput): AvatarLiveState {
   if (input.archived || input.paused || input.hostOnline === false) {
@@ -43,11 +48,15 @@ export function resolveEntityAvatarState(input: ResolveAvatarStateInput): Avatar
 
   const runs = input.runs ?? [];
 
-  if (input.hasPendingAttention || runs.some((run) => WAITING_RUN_STATUSES.has(run.status))) {
+  if (
+    input.hasWaitingDecision ||
+    input.hasPendingAttention ||
+    runs.some((run) => WAITING_RUN_STATUSES.has(run.status))
+  ) {
     return 'waiting';
   }
 
-  if (runs.some((run) => run.unreadError && ERROR_RUN_STATUSES.has(run.status))) {
+  if (input.hasActionableError || runs.some((run) => run.unreadError && ERROR_RUN_STATUSES.has(run.status))) {
     return 'error';
   }
 

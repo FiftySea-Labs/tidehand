@@ -9,6 +9,7 @@ import {
   type MobileNetworkKind,
   type RelayEnvironment,
   type RemoteRpcClient,
+  type UnifiedInboxSnapshot,
   type WorkspaceFrameCache,
 } from '@tidehand/remote-protocol';
 import { clearAttachmentThumbnailCache } from '../../components/ChatAttachmentGallery';
@@ -310,13 +311,23 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
           // Full mode subscribes & hydrates via `remote.syncSnapshot` in parallel without redundant presence RPCs.
           void hydrateActiveHostFull(profile.hostId, conn.rpc);
         } else {
-          const [, attList] = await Promise.all([
-            conn.rpc.subscribe(['host:status', 'attention:inbox']).catch(() => {}),
+          const [, attList, presenceInbox] = await Promise.all([
+            conn.rpc.subscribe(['host:status', 'attention:inbox']).catch(() => {
+              // Best-effort presence topic subscription.
+            }),
             conn.rpc.invoke<MobileAttentionItem[]>('attention.list', {}).catch(() => [] as MobileAttentionItem[]),
+            conn.rpc.hasNegotiatedCapability('unified-inbox-v1')
+              ? conn.rpc
+                  .invoke<UnifiedInboxSnapshot>('inbox.snapshot', { includeResolved: false, limit: 1 })
+                  .catch(() => null)
+              : Promise.resolve(null),
           ]);
           attCtrl.hydrate(attList);
           reconcileAttentionNotifications(profile.hostId, attList);
           poolInstance.updateHostAttentions(profile.hostId, attList);
+          if (presenceInbox && typeof presenceInbox === 'object') {
+            useAttentionStore.getState().syncUnifiedInbox(profile.hostId, presenceInbox, activeHostRef.current?.hostId);
+          }
         }
 
         const handle: HostPoolConnectionHandle = {

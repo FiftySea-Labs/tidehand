@@ -762,7 +762,7 @@ export function createCoreHost(
       }
     } else if (
       run.request.executor.kind === 'flow' &&
-      (event.type === 'preparing' || event.type === 'started' || event.type === 'settled')
+      ['preparing', 'started', 'waiting', 'resumed', 'settled'].includes(event.type)
     ) {
       remoteEventBus.emitFlowsOverview('flow.run.changed', {
         flowId: run.request.executor.id,
