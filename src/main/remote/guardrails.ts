@@ -3,7 +3,6 @@ import type { Data, Item, Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { normalizeExecutorPermissionPolicy, permissionPolicyRank } from '../policy/trusted-policy';
 import { OWNER_PRINCIPAL_ID, type PrincipalAclPolicy } from './acl/types';
-import { REMOTE_SETTINGS_ID, REMOTE_SETTINGS_TABLE } from './devices';
 import type { RemoteDeviceContext } from './gateway';
 
 export { isHighRiskAttentionDetails };
@@ -41,8 +40,8 @@ const VALID_PERMISSION_POLICIES = new Set(['ask', 'workspace_auto', 'trusted']);
  */
 export function isRemotePrivilegeElevationAllowed(store: Store): boolean {
   const remoteSettings = store.get<Item & { allowRemotePrivilegeElevation?: boolean }>(
-    REMOTE_SETTINGS_TABLE,
-    REMOTE_SETTINGS_ID,
+    STORE_TABLES.remote_settings,
+    'remote-mobile',
   );
   if (remoteSettings?.allowRemotePrivilegeElevation === false) return false;
   const desktopSettings = store.get<Item & { behavior?: { allowRemotePrivilegeElevation?: boolean } }>(

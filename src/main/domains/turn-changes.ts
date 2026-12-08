@@ -490,7 +490,7 @@ export function createTurnChanges(
     // 2. Asynchronously merge L2 Git shadow savepoint diffs for opaque external edits so the
     //    main thread and terminal settlement transaction are never blocked on Git I/O.
     if ((pending.gitBefore || pending.gitBeforePromise) && !pending.incompleteReasons.has('concurrent-workspace')) {
-      trackGitTask(
+      void trackGitTask(
         (async () => {
           try {
             if (pending.gitBeforePromise) {

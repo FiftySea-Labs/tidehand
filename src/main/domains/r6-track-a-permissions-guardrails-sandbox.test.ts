@@ -9,7 +9,7 @@ import { deflateSync } from 'node:zlib';
 import { zipSync } from 'fflate';
 import { REMOTE_PRIVILEGE_ELEVATE_CAPABILITY } from '@tidehand/remote-protocol';
 import { normalizeTurnExcerpt, stripInlineMarkdownForOutline } from '@tidehand/composer-kit';
-import { HostError, type Data, type HostResponse, type Item, type Run } from '../../shared/host';
+import { HostError, type Data, type HostResponse, type Run } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { createCoreSettings } from '../core/settings';
 import {
@@ -62,7 +62,12 @@ function setupGatewayHarness() {
   const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dir });
   const flows = createFlows(store, runtime.runs, undefined, undefined, undefined, dir);
   const scheduler = createScheduler(store, runtime, domains);
-  const settings = createCoreSettings(dir, store, () => false, () => {});
+  const settings = createCoreSettings(
+    dir,
+    store,
+    () => false,
+    () => {},
+  );
   const audit = createRemoteAuditStore(store);
   const hostNotices: RemotePrivilegeElevationEvent[] = [];
 
@@ -461,7 +466,14 @@ test('R6-29: evaluateScheduleReadiness flags approval steps, MCP grant/health/dr
       workspacePath: wsWithSkills,
       steps: [
         { id: 's-approve', title: 'Manual gate', kind: 'approval', instruction: 'Approve release', required: true },
-        { id: 's-sync', title: 'Sync items', kind: 'tool', toolName: 'mcp_ops_sync_items', instruction: 'Sync', required: true },
+        {
+          id: 's-sync',
+          title: 'Sync items',
+          kind: 'tool',
+          toolName: 'mcp_ops_sync_items',
+          instruction: 'Sync',
+          required: true,
+        },
         {
           id: 's-del',
           title: 'Delete records',
@@ -645,7 +657,9 @@ test('R6-05: acp-registry rejects high-ratio ZIP bombs via extractBoundedZip and
       // 4. Normal small FlateDecode PDF still extracts text cleanly.
       const normalStream = deflateSync(Buffer.from('BT /F1 12 Tf (Hello Bounded PDF) Tj ET', 'latin1'));
       const normalPdf = Buffer.concat([
-        Buffer.from(`%PDF-1.4\n1 0 obj\n<< /Type /Page /Filter /FlateDecode /Length ${normalStream.length} >>\nstream\n`),
+        Buffer.from(
+          `%PDF-1.4\n1 0 obj\n<< /Type /Page /Filter /FlateDecode /Length ${normalStream.length} >>\nstream\n`,
+        ),
         normalStream,
         Buffer.from('\nendstream\nendobj\n%%EOF\n'),
       ]);
@@ -711,9 +725,13 @@ test('R6-06: async createGitShadowSavepoint re-enumerates .git/config before eve
     assert.equal(abortedSnap.savepoint, undefined);
 
     // Also verify diffGitSavepoints respects AbortSignal.
-    const diff = await diffGitSavepoints(snap.savepoint!, { ...snap.savepoint!, tree: 'different-tree' }, {
-      signal: abortCtrl.signal,
-    });
+    const diff = await diffGitSavepoints(
+      snap.savepoint!,
+      { ...snap.savepoint!, tree: 'different-tree' },
+      {
+        signal: abortCtrl.signal,
+      },
+    );
     assert.deepEqual(diff, { unifiedDiff: '', files: [] });
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -923,13 +941,9 @@ test('R6-30: flows.rollbackVersion & flows.setAllowShell revoke approval rules o
     // 3. group-chats.ts validateActiveSecurity re-verifies effective guest ACL mid-flight.
     const aclStore = createRemoteAclStore(ctx.store);
     const runtime = createRuntime(ctx.store);
-    const groupChats = createGroupChats(
-      ctx.store,
-      runtime.runs,
-      () => ({ epoch: 1, items: [] }),
-      undefined,
-      { aclStore },
-    );
+    const groupChats = createGroupChats(ctx.store, runtime.runs, () => ({ epoch: 1, items: [] }), undefined, {
+      aclStore,
+    });
     const bot = ctx.domains.handlers['bots.save']!({ name: 'Group Bot', role: 'Helper' }) as { id: string };
     const gc = groupChats.handlers['groupChats.save']!({
       name: 'Team Room',

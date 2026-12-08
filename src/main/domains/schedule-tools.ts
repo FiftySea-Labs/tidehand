@@ -27,11 +27,7 @@ import {
   type PrincipalAclPolicy,
 } from '../remote/acl';
 import { type Frequency, nextPoint, readTiming, type TimePoint, type Timing } from '../schedules/calendar';
-import {
-  evaluateToolApprovalPolicy,
-  fromApprovalDecision,
-  shouldRequireToolApproval,
-} from '../tools/approval-middleware';
+import { evaluateToolApprovalPolicy, fromApprovalDecision } from '../tools/approval-middleware';
 import type { Flows } from './flows';
 import {
   ALL_SCHEDULE_SPECS,

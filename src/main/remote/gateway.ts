@@ -515,7 +515,10 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
                 fields: privilegeElevation.fields,
                 summary: privilegeElevation.summary,
               };
-              const desktopLang = deps.store.get<Item & { language?: string }>(STORE_TABLES.settings, 'desktop')?.language;
+              const desktopLang = deps.store.get<Item & { language?: string }>(
+                STORE_TABLES.settings,
+                'desktop',
+              )?.language;
               const alert = persistPrivilegeElevationAlert(deps.store, noticeEvent, desktopLang ?? 'en', now());
               deps.onPrivilegeElevated?.({ ...noticeEvent, alertId: alert.id });
             } catch {

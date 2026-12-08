@@ -20,16 +20,15 @@ import { STORE_TABLES } from '../../shared/store-tables';
 import {
   filterAuthorizedGroupMembers,
   getGroupGrantMode,
-  isGroupWritable,
   isOwnerPolicy,
   isRunMemoryAllowed,
   OWNER_PRINCIPAL_ID,
-  resolveEffectiveRunPolicy,
   type PrincipalAclPolicy,
   type RemoteAclStore,
 } from '../remote/acl';
 import type { Attachments } from './attachments';
 import { consumeRunDeliverableAttachments } from './attach-file-tool';
+import { assertGuestGroupWriteAccess } from './group-chat-security';
 import { evaluateRunCapabilities, type RunCapabilityProbes } from '../capabilities/evaluate-run';
 import { assembleGroupSystemContext } from '../context/assemblers';
 import { toPromptMemories, type MemorySnapshot } from '../context/memory-helpers';
@@ -436,14 +435,13 @@ export function createGroupChats(
       throw new HostError('BOT_NOT_IN_GROUP');
     }
 
-    const callerPolicy = resolveEffectiveRunPolicy(extras?.aclStore, run);
+    const callerPolicy = assertGuestGroupWriteAccess({
+      aclStore: extras?.aclStore,
+      run,
+      groupChat,
+      botId: bot.id,
+    });
     const nonOwnerRun = Boolean(callerPolicy && !isOwnerPolicy(callerPolicy));
-    if (callerPolicy && !isOwnerPolicy(callerPolicy)) {
-      const allowedMembers = filterAuthorizedGroupMembers(callerPolicy, groupChat.memberBotIds, true);
-      if (!allowedMembers.includes(bot.id) || !isGroupWritable(getGroupGrantMode(callerPolicy, groupChatId))) {
-        throw new HostError('ACL_FORBIDDEN');
-      }
-    }
 
     const visibleMemberBots = eligibleMembersForPrincipal(groupChat, callerPolicy, false);
     const rosterLines = buildGroupRosterLines({
@@ -716,13 +714,7 @@ export function createGroupChats(
     getGroupSession(gid, gsid, true);
     const groupChat = getActiveGroupChat(gid);
     if (!groupChat.memberBotIds.includes(bot.id)) throw new HostError('BOT_NOT_IN_GROUP');
-    const callerPolicy = resolveEffectiveRunPolicy(extras?.aclStore, run);
-    if (callerPolicy && !isOwnerPolicy(callerPolicy)) {
-      const allowedMembers = filterAuthorizedGroupMembers(callerPolicy, groupChat.memberBotIds, true);
-      if (!allowedMembers.includes(bot.id) || !isGroupWritable(getGroupGrantMode(callerPolicy, gid))) {
-        throw new HostError('ACL_FORBIDDEN');
-      }
-    }
+    assertGuestGroupWriteAccess({ aclStore: extras?.aclStore, run, groupChat, botId: bot.id });
     return bot;
   }
 

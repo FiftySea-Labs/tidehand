@@ -287,11 +287,7 @@ export default function FlowRunDetailScreen() {
   const canManageFlows = canManageFlowsOnHost(effectiveAcl, hostCapabilities);
   const canElevate = canElevateRemotePrivilege(effectiveAcl, hostCapabilities);
   const canTrustFlow = Boolean(
-    flow &&
-      !flow.archived &&
-      canManageFlows &&
-      canElevate &&
-      (flow.permissionPolicy ?? 'ask') !== 'trusted',
+    flow && !flow.archived && canManageFlows && canElevate && (flow.permissionPolicy ?? 'ask') !== 'trusted',
   );
   const unattendedBlocked = useMemo(
     () => extractUnattendedBlocked(historyRun?.result as Record<string, unknown> | undefined),

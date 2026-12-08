@@ -111,7 +111,12 @@ function isReadableContentType(contentType: string, bodySample: string): boolean
 
 const MAX_HTML_STRIP_PASSES = 8;
 
-function stripPatternFixedPoint(input: string, pattern: RegExp, replacement: string, maxPasses = MAX_HTML_STRIP_PASSES): string {
+function stripPatternFixedPoint(
+  input: string,
+  pattern: RegExp,
+  replacement: string,
+  maxPasses = MAX_HTML_STRIP_PASSES,
+): string {
   let current = input;
   for (let pass = 0; pass < maxPasses; pass += 1) {
     const next = current.replace(pattern, replacement);
@@ -154,9 +159,7 @@ export function htmlToMarkdown(rawHtml: string, baseUrl: string): { title: strin
 
   // Headings h1-h6
   text = text.replace(/<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>/giu, (_m, level: string, inner: string) => {
-    const content = decodeHtmlEntities(stripHtmlTagsFixedPoint(inner, ''))
-      .replace(/\s+/gu, ' ')
-      .trim();
+    const content = decodeHtmlEntities(stripHtmlTagsFixedPoint(inner, '')).replace(/\s+/gu, ' ').trim();
     return content ? `\n\n${'#'.repeat(Number(level))} ${content}\n\n` : '\n';
   });
 
@@ -165,9 +168,7 @@ export function htmlToMarkdown(rawHtml: string, baseUrl: string): { title: strin
     /<a\b[^>]*href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>([\s\S]*?)<\/a>/giu,
     (_m, q1: string, q2: string, q3: string, inner: string) => {
       const rawHref = q1 ?? q2 ?? q3 ?? '';
-      const label = decodeHtmlEntities(stripHtmlTagsFixedPoint(inner, ''))
-        .replace(/\s+/gu, ' ')
-        .trim();
+      const label = decodeHtmlEntities(stripHtmlTagsFixedPoint(inner, '')).replace(/\s+/gu, ' ').trim();
       const safeUrl = resolveSafeHref(rawHref, baseUrl);
       if (!label && !safeUrl) return '';
       if (!safeUrl) return label;

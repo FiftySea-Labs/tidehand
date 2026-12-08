@@ -35,7 +35,6 @@ import { assembleFlowSystemContext } from '../context/assemblers';
 import { renderSystemSegments } from '../context/segments';
 import { SECRET_CREDENTIAL_RE } from '../policy/redact';
 import { consumeRunDeliverableAttachments } from './attach-file-tool';
-import { revokeExecutorRulesOnTightening } from './approval-rules';
 import { consumeRunGuardrailNotices } from '../policy/run-guardrails';
 import { allocateFlowRunOutputDir, cleanupFlowRunOutputDir, collectFallbackFlowRunOutputs } from './flow-run-sandbox';
 import { digest, object, optionalText, read, requestId, selection, terminal, text, version } from './common';
@@ -63,7 +62,7 @@ import {
 } from './flows/schema';
 import { markFlowEarlyExit, recordFlowStep } from './flows/step-outcome';
 import { computeFlowInputDigest, isBareNoUpdateText, stripInternalRunResult } from './flows/dag-checkpoint';
-import { persistFlowSave } from './flows/persistence';
+import { persistFlowAllowShell, persistFlowRollback, persistFlowSave } from './flows/persistence';
 import {
   NO_UPDATE_MARKER,
   type FieldType,
@@ -141,55 +140,11 @@ export function createFlows(
     expectedVersion?: unknown;
     origin?: Data;
   }): Flow {
-    return store.transaction(() => {
-      const flow = active(input.flowId);
-      if (input.expectedVersion !== undefined) version(flow, input.expectedVersion);
-      if (!Number.isInteger(input.targetVersion) || input.targetVersion < 1 || input.targetVersion >= flow.version) {
-        throw new HostError('INVALID_FIELD', {
-          field: 'targetVersion',
-          reason: 'Target version must be an earlier integer version.',
-        });
-      }
-      const snapshot = read<FlowVersion>(
-        store,
-        STORE_TABLES.flow_definition_versions,
-        `${flow.id}:${input.targetVersion}`,
-        'FLOW_VERSION_NOT_FOUND',
-      ).definition;
-      const now = Date.now();
-      const restored: Flow = {
-        ...snapshot,
-        id: flow.id,
-        version: flow.version + 1,
-        archived: false,
-        createdAt: flow.createdAt,
-        updatedAt: now,
-        ...(input.origin ? { origin: input.origin } : { origin: flow.origin }),
-      };
-      if (flow.groupId !== undefined) restored.groupId = flow.groupId;
-      else delete restored.groupId;
-      store.put<FlowVersion>('flow_definition_versions', {
-        id: `${restored.id}:${restored.version}`,
-        flowId: restored.id,
-        definition: restored,
-      });
-      const saved = store.put<Flow>('flows', restored);
-      revokeExecutorRulesOnTightening(
-        store,
-        { kind: 'flow', id: saved.id },
-        {
-          permissionPolicy: flow.permissionPolicy,
-          workspacePath: flow.workspacePath,
-          allowShell: flow.allowShell,
-        },
-        {
-          permissionPolicy: saved.permissionPolicy,
-          workspacePath: saved.workspacePath,
-          allowShell: saved.allowShell,
-        },
-      );
-      extras?.onVersionChanged?.(saved.id, saved.version, { archived: false });
-      return saved;
+    return persistFlowRollback({
+      store,
+      getActiveFlow: active,
+      onVersionChanged: extras?.onVersionChanged,
+      ...input,
     });
   }
   function saveSkillRefs(flowId: string, skillRefs: FlowSkill[]) {
@@ -326,35 +281,13 @@ export function createFlows(
       return flow;
     },
     'flows.setAllowShell': (input) =>
-      store.transaction(() => {
-        const flow = active(text(input.id ?? input.flowId, 'flowId', 200));
-        if (input.expectedVersion !== undefined) version(flow, input.expectedVersion);
-        const allowShell = input.allowShell === true;
-        const next: Flow = { ...flow, version: flow.version + 1, updatedAt: Date.now() };
-        if (allowShell) next.allowShell = true;
-        else delete next.allowShell;
-        store.put<FlowVersion>('flow_definition_versions', {
-          id: next.id + ':' + next.version,
-          flowId: next.id,
-          definition: next,
-        });
-        const saved = store.put<Flow>('flows', next);
-        revokeExecutorRulesOnTightening(
-          store,
-          { kind: 'flow', id: saved.id },
-          {
-            permissionPolicy: flow.permissionPolicy,
-            workspacePath: flow.workspacePath,
-            allowShell: flow.allowShell,
-          },
-          {
-            permissionPolicy: saved.permissionPolicy,
-            workspacePath: saved.workspacePath,
-            allowShell: saved.allowShell,
-          },
-        );
-        extras?.onVersionChanged?.(saved.id, saved.version, { archived: saved.archived });
-        return saved;
+      persistFlowAllowShell({
+        store,
+        getActiveFlow: active,
+        onVersionChanged: extras?.onVersionChanged,
+        flowId: text(input.id ?? input.flowId, 'flowId', 200),
+        allowShell: input.allowShell === true,
+        expectedVersion: input.expectedVersion,
       }),
     'flows.archive': (input) => changeStatus(input, true),
     'flows.restore': (input) => changeStatus(input, false),
@@ -439,20 +372,6 @@ export function createFlows(
           definition: next,
         });
         const saved = store.put<Flow>('flows', next);
-        revokeExecutorRulesOnTightening(
-          store,
-          { kind: 'flow', id: saved.id },
-          {
-            permissionPolicy: flow.permissionPolicy,
-            workspacePath: flow.workspacePath,
-            allowShell: flow.allowShell,
-          },
-          {
-            permissionPolicy: saved.permissionPolicy,
-            workspacePath: saved.workspacePath,
-            allowShell: saved.allowShell,
-          },
-        );
         extras?.onVersionChanged?.(saved.id, saved.version, { archived: saved.archived });
         return saved;
       }),

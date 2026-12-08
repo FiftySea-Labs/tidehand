@@ -1421,10 +1421,10 @@ test('R5-32: Seatbelt denies reading .env/.env.*/.npmrc while allowing dotenv te
     assert.ok(profile.includes('(deny file-read* (regex #"/\\.[eE][nN][vV]($|\\.)"))'));
     assert.ok(profile.includes('(deny file-read* (regex #"/\\.[nN][pP][mM][rR][cC]$"))'));
     assert.ok(
-    profile.includes(
-      '(deny file-write* (regex #"/\\.[gG][iI][tT]/(([mM][oO][dD][uU][lL][eE][sS]|[wW][oO][rR][kK][tT][rR][eE][eE][sS])/.+/)?[hH][oO][oO][kK][sS]($|/)"))',
-    ),
-  );
+      profile.includes(
+        '(deny file-write* (regex #"/\\.[gG][iI][tT]/(([mM][oO][dD][uU][lL][eE][sS]|[wW][oO][rR][kK][tT][rR][eE][eE][sS])/.+/)?[hH][oO][oO][kK][sS]($|/)"))',
+      ),
+    );
     assert.ok(
       profile.includes(
         '(deny file-write* (regex #"/\\.[gG][iI][tT]/(([mM][oO][dD][uU][lL][eE][sS]|[wW][oO][rR][kK][tT][rR][eE][eE][sS])/.+/)?[cC][oO][nN][fF][iI][gG]$"))',

@@ -312,7 +312,11 @@ export const ENTITY_MUTATION_HANDLERS: Readonly<Record<string, GatewayNativeActi
       if (requested !== 'ask' && requested !== 'workspace_auto' && requested !== 'trusted') {
         return { ok: false, error: { code: 'REMOTE_PRIVILEGE_REQUIRED', details: { field: 'permissionPolicy' } } };
       }
-      if (!owner && existing && permissionPolicyRank(requested, 'flow') > permissionPolicyRank(nextPermissionPolicy, 'flow')) {
+      if (
+        !owner &&
+        existing &&
+        permissionPolicyRank(requested, 'flow') > permissionPolicyRank(nextPermissionPolicy, 'flow')
+      ) {
         return { ok: false, error: { code: 'REMOTE_PRIVILEGE_REQUIRED', details: { field: 'permissionPolicy' } } };
       }
       nextPermissionPolicy = requested;

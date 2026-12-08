@@ -74,8 +74,7 @@ export function extractUnattendedBlocked(
   const toolName = typeof obj.toolName === 'string' && obj.toolName.trim() ? obj.toolName.trim() : null;
   if (!toolName) return null;
   const domain = typeof obj.domain === 'string' && obj.domain.trim() ? obj.domain.trim() : undefined;
-  const canUpgradeToTrusted =
-    typeof obj.canUpgradeToTrusted === 'boolean' ? obj.canUpgradeToTrusted : undefined;
+  const canUpgradeToTrusted = typeof obj.canUpgradeToTrusted === 'boolean' ? obj.canUpgradeToTrusted : undefined;
   let executor: MobileUnattendedBlockedExecutor | undefined;
   if (obj.executor && typeof obj.executor === 'object' && !Array.isArray(obj.executor)) {
     const execObj = obj.executor as Record<string, unknown>;

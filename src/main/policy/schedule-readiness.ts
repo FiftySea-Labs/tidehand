@@ -2,7 +2,6 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Data, ExecutorPermissionPolicy, Item, ObjectRef, Store, ToolAnnotations } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
-import { isWorkspaceSkillPathTrusted } from '../domains/skill-learning-tools';
 import { hasFlowExternalDirectoryBinding } from './flow-directory-scope';
 import { isWithinWorkspace, resolveRealOrParent } from './sensitive-paths';
 import { isShellAllowed } from './shell-policy';
@@ -153,10 +152,20 @@ function hasWorkspaceSkillDirectory(workspacePath: string | undefined): boolean 
   const trimmed = typeof workspacePath === 'string' ? workspacePath.trim() : '';
   if (!trimmed) return false;
   try {
-    return (
-      existsSync(join(trimmed, '.agents', 'skills')) ||
-      existsSync(join(trimmed, '.claude', 'skills'))
-    );
+    return existsSync(join(trimmed, '.agents', 'skills')) || existsSync(join(trimmed, '.claude', 'skills'));
+  } catch {
+    return false;
+  }
+}
+
+function isWorkspaceSkillsPathTrusted(store: Store, workspacePath: string | undefined): boolean {
+  const trimmed = typeof workspacePath === 'string' ? workspacePath.trim() : '';
+  if (!trimmed) return false;
+  try {
+    const normalized = resolveRealOrParent(trimmed);
+    const row = store.get<Item & { trustedWorkspaceSkillRoots?: unknown }>(SKILL_SETTINGS_TABLE, 'default');
+    const roots = Array.isArray(row?.trustedWorkspaceSkillRoots) ? row.trustedWorkspaceSkillRoots : [];
+    return roots.some((entry) => typeof entry === 'string' && entry.trim() === normalized);
   } catch {
     return false;
   }
@@ -166,7 +175,7 @@ function isMcpServerUnhealthy(server: StoredMcpServerLike): boolean {
   if (server.enabled === false) return true;
   if (typeof server.status === 'string' && UNHEALTHY_MCP_STATUSES.has(server.status)) return true;
   if (server.oauthStatus === 'expired' || server.oauthStatus === 'error') return true;
-  if (Boolean(server.mcpAuthRequired)) return true;
+  if (server.mcpAuthRequired) return true;
   return false;
 }
 
@@ -369,7 +378,7 @@ export function evaluateScheduleReadiness(store: Store, target: ObjectRef): Sche
     workspacePath: string | undefined,
   ) {
     if (!hasWorkspaceSkillDirectory(workspacePath)) return;
-    if (isWorkspaceSkillPathTrusted(store, SKILL_SETTINGS_TABLE, workspacePath)) return;
+    if (isWorkspaceSkillsPathTrusted(store, workspacePath)) return;
     pushBlocker({
       code: 'WORKSPACE_SKILLS_UNTRUSTED',
       severity: 'warning',
@@ -511,7 +520,9 @@ export function evaluateScheduleReadiness(store: Store, target: ObjectRef): Sche
       }
       const { server, tool } = resolved;
       const toolDisabled =
-        typeof tool.name === 'string' && Array.isArray(server.disabledTools) && server.disabledTools.includes(tool.name);
+        typeof tool.name === 'string' &&
+        Array.isArray(server.disabledTools) &&
+        server.disabledTools.includes(tool.name);
       if (isMcpServerUnhealthy(server) || toolDisabled) {
         pushBlocker({
           code: 'FLOW_MCP_SERVER_UNHEALTHY',
@@ -527,7 +538,9 @@ export function evaluateScheduleReadiness(store: Store, target: ObjectRef): Sche
           ...(opts.stepTitle ? { stepTitle: opts.stepTitle } : {}),
         });
       }
-      const schemaDrifted = Boolean(grant?.schemaDigest && tool.schemaDigest && grant.schemaDigest !== tool.schemaDigest);
+      const schemaDrifted = Boolean(
+        grant?.schemaDigest && tool.schemaDigest && grant.schemaDigest !== tool.schemaDigest,
+      );
       if (tool.riskEscalated === true || schemaDrifted) {
         pushBlocker({
           code: 'FLOW_MCP_DRIFT_DETECTED',
