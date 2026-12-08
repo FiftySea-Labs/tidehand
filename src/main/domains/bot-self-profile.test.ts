@@ -226,7 +226,7 @@ describe('Bot self-profile editing (avatar, tiered direct-apply, undo, security)
         (err: unknown) => err instanceof HostError,
       );
 
-      // 8. P1-1: Even under trustedAutoApprove: true, editing own `role` and cross-bot profile MUST still require confirmation
+      // 8. Under trustedAutoApprove: true, non-privilege-widening role and cross-bot profile edits auto-apply
       const approvalsBeforeTrusted = approveCalls;
       await executeBotLifecycleTool({
         ...baseDeps,
@@ -240,7 +240,7 @@ describe('Bot self-profile editing (avatar, tiered direct-apply, undo, security)
         name: 'update_bot',
         input: { botId: otherBot.id, summary: 'Cross-bot edit under trusted' },
       });
-      assert.equal(approveCalls, approvalsBeforeTrusted + 2);
+      assert.equal(approveCalls, approvalsBeforeTrusted);
 
       // 9. P0-1: Default-avatar BOT (no prior explicit avatar/avatarColor) reverts cleanly to undefined on Undo
       const defaultAvatarBot = bots.handlers['bots.save']({

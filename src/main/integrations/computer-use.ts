@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { HostError, type Data, type Handlers, type Item, type Store, type ToolDefinition } from '../../shared/host';
 import { bool } from '../domains/common';
+import { destructiveToolPattern } from '../policy/tool-risk';
 import type { RuntimeFetch } from '../models/runtimes/download';
 import type { TrackProcess } from '../runtime/process-registry';
 import type { CuaDriverPinnedAsset } from './cua-driver-lock';
@@ -52,8 +53,28 @@ export interface FrontmostAppInfo {
   windowTitle?: string;
 }
 
-const READ_ONLY_TOOL_PATTERN =
-  /^(check_permissions|health_report|screenshot|capture|snapshot|list_|get_|read_|inspect_|find_|query_|frontmost|active_|windows|apps|screens|displays|accessibility_tree|ax_tree|ui_tree|describe_)/i;
+const READ_ONLY_EXACT_TOOLS = new Set([
+  'check_permissions',
+  'health_report',
+  'windows',
+  'apps',
+  'screens',
+  'displays',
+  'frontmost',
+  'zoom',
+  'verify_state',
+  'clipboard_read',
+  'parse_visual_regions',
+  'check_for_update',
+  'accessibility_tree',
+  'ax_tree',
+  'ui_tree',
+]);
+
+const READ_ONLY_TOOL_PREFIX_PATTERN =
+  /^(?:screenshot|capture|snapshot|list_|get_|read_|inspect_|find_|query_|describe_)/i;
+
+const READ_ONLY_PAGE_ACTIONS = new Set(['get_text', 'query_dom']);
 
 export interface ComputerUseSettings extends Item {
   version: number;
@@ -77,6 +98,7 @@ export interface CreateComputerUseOptions {
   assetOverride?: CuaDriverPinnedAsset;
   overrideBinaryPath?: string;
   socketParentDir?: string;
+  callTimeoutMs?: number;
   probePermissions?: () => MacPermissionsSnapshot;
   getFrontmostApp?: () => Promise<FrontmostAppInfo | undefined>;
   safety?: CuaSafetyGuardOptions;
@@ -118,8 +140,30 @@ async function probeMacFrontmostApp(): Promise<FrontmostAppInfo | undefined> {
   }
 }
 
-export function isCuaReadOnlyTool(rawName: string): boolean {
-  return READ_ONLY_TOOL_PATTERN.test(rawName.trim());
+export function isCuaReadOnlyTool(
+  rawName: string,
+  input?: Data,
+  annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean },
+): boolean {
+  const normalized = rawName.trim().toLowerCase();
+  if (!normalized) return false;
+  if (normalized === 'page') {
+    const action = typeof input?.action === 'string' ? input.action.trim().toLowerCase() : '';
+    return READ_ONLY_PAGE_ACTIONS.has(action);
+  }
+  if (normalized === 'browser_dialog') {
+    return typeof input?.action === 'string' && input.action.trim().toLowerCase() === 'inspect';
+  }
+  if (annotations?.destructiveHint === true || annotations?.readOnlyHint === false) {
+    return false;
+  }
+  if (annotations?.readOnlyHint === true) {
+    return true;
+  }
+  if (destructiveToolPattern.test(normalized)) {
+    return false;
+  }
+  return READ_ONLY_EXACT_TOOLS.has(normalized) || READ_ONLY_TOOL_PREFIX_PATTERN.test(normalized);
 }
 
 export function isComputerToolName(name: string): boolean {
@@ -142,6 +186,7 @@ export function createComputerUse(store: Store, profileRoot: string, options?: C
     assetOverride: options?.assetOverride,
     overrideBinaryPath: options?.overrideBinaryPath,
     socketParentDir: options?.socketParentDir,
+    callTimeoutMs: options?.callTimeoutMs,
     onStateChange: options?.onChange,
   });
   let cachedFrontmost: { at: number; info: FrontmostAppInfo | undefined } | undefined;
@@ -219,7 +264,7 @@ export function createComputerUse(store: Store, profileRoot: string, options?: C
         name: tool.rawName,
         qualifiedName: tool.qualifiedName,
         description: tool.description,
-        readOnly: isCuaReadOnlyTool(tool.rawName),
+        readOnly: isCuaReadOnlyTool(tool.rawName, undefined, tool.annotations),
       })),
     };
   }
@@ -227,7 +272,7 @@ export function createComputerUse(store: Store, profileRoot: string, options?: C
   function inspectToolCall(qualifiedName: string, input: Data): ComputerUseInspection {
     const found = runtime.findTool(qualifiedName);
     const rawName = found?.rawName ?? qualifiedName.replace(/^cua_/, '');
-    const readOnly = isCuaReadOnlyTool(rawName);
+    const readOnly = isCuaReadOnlyTool(rawName, input, found?.annotations);
 
     const appCandidate =
       typeof input.app === 'string'
@@ -310,8 +355,25 @@ export function createComputerUse(store: Store, profileRoot: string, options?: C
     return safetyGuard.runGuarded(
       !inspection.readOnly,
       async () => {
-        const result = await runtime.callTool(qualifiedName, input);
+        let result: Data;
+        try {
+          result = await runtime.callTool(qualifiedName, input);
+        } catch (err) {
+          if (inspection.readOnly && err instanceof HostError && err.code === 'MCP_RESULT_UNKNOWN') {
+            // Read-only desktop inspection cannot produce unverified side effects; avoid
+            // permanently tainting the entire run attempt as `unknown`.
+            const { needsVerification: _drop, ...safeDetails } = (err.details ?? {}) as Data & {
+              needsVerification?: unknown;
+            };
+            const mappedCode = safeDetails.rpcCode !== undefined ? 'MCP_TOOL_ERROR' : 'MCP_TIMEOUT';
+            throw new HostError(mappedCode, { toolName: qualifiedName, ...safeDetails });
+          }
+          throw err;
+        }
         if (result.isError === true) {
+          if (inspection.readOnly) {
+            throw new HostError('MCP_TOOL_ERROR', { toolName: qualifiedName });
+          }
           throw new HostError('MCP_RESULT_UNKNOWN', { needsVerification: true });
         }
         return result;

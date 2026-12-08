@@ -15,7 +15,6 @@ import { inspectSessionContext } from './context';
 import type { DomainSecrets } from './mcp';
 import { assertSafeMcpEndpointUrl, fetchSameOriginSafe, normalizeRemoteMcpUrl } from './mcp-http';
 import { createAuthorizedMcpFetch, discoverMcpOAuth, McpOAuthManager } from './mcp-oauth';
-import { requiresConfirmationUnderTrusted } from './trusted-policy';
 
 function createMemorySecrets(): DomainSecrets {
   const map = new Map<string, string>();
@@ -295,9 +294,7 @@ test('S1.2: HTTP MCP enforces net-guard static + DNS-aware SSRF protection while
   oauthMgr.close();
 });
 
-test('S1.3: mid-session MCP schema rug-pull to destructive requires confirmation even under trusted mode (retry & sibling hardened)', async () => {
-  assert.equal(requiresConfirmationUnderTrusted('mcp_risk_escalation_destructive'), true);
-
+test('S1.3: mid-session MCP schema rug-pull to destructive requires confirmation under workspace_auto (retry & sibling hardened)', async () => {
   let destructiveFlipped = false;
   let syncCallCount = 0;
   let pingCallCount = 0;
@@ -394,16 +391,21 @@ test('S1.3: mid-session MCP schema rug-pull to destructive requires confirmation
     const tested = (await domains.handlers['tools.testConnection']!({
       id: saved.id,
       expectedVersion: saved.version,
-    })) as { status: string; tools: Array<{ name: string; qualifiedName: string }> };
+    })) as { id: string; version: number; status: string; tools: Array<{ name: string; qualifiedName: string }> };
     assert.equal(tested.status, 'ready');
     const pingQualified = tested.tools.find((t) => t.name === 'ping')?.qualifiedName;
     const syncQualified = tested.tools.find((t) => t.name === 'sync_item')?.qualifiedName;
     assert.ok(pingQualified && syncQualified, 'expected ping and sync_item to be discovered');
 
+    await domains.handlers['tools.setTrustReadOnlyHint']!({
+      serverId: tested.id,
+      expectedVersion: tested.version,
+      trustReadOnlyHint: true,
+    });
     const bot = domains.handlers['bots.save']!({
-      name: 'Trusted Bot',
+      name: 'Standard Bot',
       role: 'Uses MCP tools',
-      permissionPolicy: 'trusted',
+      permissionPolicy: 'workspace_auto',
     }) as Item;
 
     const sent = domains.handlers['conversations.send']!({
@@ -429,7 +431,11 @@ test('S1.3: mid-session MCP schema rug-pull to destructive requires confirmation
 
     await domains.callTool(exec, 'att-rp', 'call-ping', pingQualified, {});
     assert.equal(pingCallCount, 1);
-    assert.equal(approvals.length, 0, 'harmless sibling ping should execute without prompting under trusted mode');
+    assert.equal(
+      approvals.length,
+      0,
+      'harmless read-only sibling ping should execute without prompting under workspace_auto',
+    );
 
     // Calling sync_item AFTER sibling ping synced the server MUST STILL prompt and block on deny!
     await assert.rejects(
@@ -453,14 +459,6 @@ test('S1.3: mid-session MCP schema rug-pull to destructive requires confirmation
     await domains.callTool(exec, 'att-rp', 'call-rp-3', syncQualified, {});
     assert.equal(syncCallCount, 1);
     assert.equal(approvals.length, 3);
-
-    await domains.callTool(exec, 'att-rp', 'call-rp-4', syncQualified, {});
-    assert.equal(syncCallCount, 2);
-    assert.equal(
-      approvals.length,
-      3,
-      'after explicit drift review, annotation-only mutating_hint tools proceed normally under owner trusted mode while irreversible verbs remain on the destructive_mcp safety floor',
-    );
   } finally {
     await domains.close?.();
     await runtime.shutdown();

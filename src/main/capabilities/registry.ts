@@ -400,7 +400,11 @@ function evalOne(spec: CapabilitySpec, ctx: CapabilityEvaluationContext): Capabi
           section: 'capabilities',
         });
       }
-      if (ctx.executorKind === 'flow' && !probe.hasExplicitFlowGrant) {
+      if (
+        ctx.executorKind === 'flow' &&
+        !probe.hasExplicitFlowGrant &&
+        (!ctx.trustedEffective || probe.optedOutForExecutor)
+      ) {
         return blocked('opted_out_for_executor', 'Computer Use is not granted to this Flow.', {
           scope: 'executor_inspector',
           section: 'capabilities',

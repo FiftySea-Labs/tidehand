@@ -1,20 +1,19 @@
 import { realpathSync, statSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { basename, isAbsolute, normalize, relative, resolve } from 'node:path';
+import { isAbsolute, normalize, relative, resolve } from 'node:path';
 import type { Data, ExecutorPermissionPolicy, Item, PreparedRun, Run, Store, ToolDefinition } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { detectDesktopInputShellBypass } from '../capabilities/desktop-input-guard';
+import { shellReferencesDataRoot } from '../policy/data-root-shell-guard';
 import { isUnattendedFailClosedRun } from '../policy/run-origin';
 import { isSensitivePath, isWithinWorkspace, resolveRealOrParent, SENSITIVE_SHELL_RE } from '../policy/sensitive-paths';
 import { assessShellCommand } from '../policy/shell-guard';
-import { isSegmentSeparator, tokenizeShell } from '../policy/shell-guard/parser';
 import { isWorkspaceSkillConfigPath } from '../policy/skill-paths';
 import { isNonOwnerChannelOrigin } from '../policy/trusted-policy';
 import { extractRawPathsFromInput } from './acp/protocol';
 import { listNativeCliAlignedKinds } from './harness-descriptors';
 import type { Connection, Kind } from './types';
 
-export { isNonOwnerChannelOrigin, isSensitivePath, isWithinWorkspace };
+export { isNonOwnerChannelOrigin, isSensitivePath, isWithinWorkspace, shellReferencesDataRoot };
 
 /**
  * Checks whether a target path resides strictly inside at least one authorized
@@ -129,106 +128,6 @@ export function extractPathsFromToolInput(input: Data, cwd: string): string[] {
   return [...new Set(found)];
 }
 
-const TIDEHAND_DB_RE = /\btidehand\.db(?:-wal|-shm)?\b/i;
-
-function expandHomeToken(token: string, home: string): string {
-  if (token === '~' || token === '$HOME' || token === '$' + '{HOME}') return home;
-  if (token.startsWith('~/')) return resolve(home, token.slice(2));
-  return token.replace(/\$\{HOME\}|\$HOME(?=$|[\\/])/g, home);
-}
-
-/**
- * Token-level check for whether a shell command references TideHand's internal
- * `dataRoot` (including via concatenated quotes, `$HOME`, `cd` chains, or relative
- * `..` traversal) outside the executor's own workspace.
- */
-export function shellReferencesDataRoot(
-  command: string,
-  dataRoot: string | undefined,
-  cwd: string,
-  ownWorkspacePath?: string,
-): boolean {
-  if (!command.trim()) return false;
-  if (TIDEHAND_DB_RE.test(command)) return true;
-  if (!dataRoot) return false;
-
-  const realDataRoot = resolveRealOrParent(dataRoot);
-  const realOwnWorkspace = ownWorkspacePath ? resolveRealOrParent(ownWorkspacePath) : undefined;
-  const home = homedir();
-
-  const matchesDataRootOutsideOwn = (candidate: string): boolean => {
-    const resolved = resolveRealOrParent(candidate);
-    if (!isWithinWorkspace(resolved, realDataRoot)) return false;
-    if (realOwnWorkspace && isWithinWorkspace(resolved, realOwnWorkspace)) return false;
-    return true;
-  };
-
-  const { tokens } = tokenizeShell(command);
-  let trackedCwd = resolve(cwd);
-  let segmentWords: string[] = [];
-
-  const flushSegment = (): boolean => {
-    if (segmentWords.length === 0) return false;
-    const [cmdWord, ...rest] = segmentWords;
-    if (cmdWord === 'cd') {
-      const targetArg = rest.find((arg) => !arg.startsWith('-'));
-      const nextDir = !targetArg ? home : resolve(trackedCwd, expandHomeToken(targetArg, home));
-      trackedCwd = nextDir;
-      if (matchesDataRootOutsideOwn(trackedCwd)) return true;
-    }
-    for (const rawWord of segmentWords) {
-      if (!rawWord) continue;
-      if (TIDEHAND_DB_RE.test(rawWord)) return true;
-      const expanded = expandHomeToken(rawWord, home);
-      if (expanded.includes(dataRoot) || expanded.includes(realDataRoot)) {
-        if (
-          !realOwnWorkspace ||
-          (!expanded.includes(realOwnWorkspace) && !(ownWorkspacePath && expanded.includes(ownWorkspacePath)))
-        ) {
-          return true;
-        }
-      }
-      if (expanded.includes('/') || expanded.includes('\\') || expanded.startsWith('.') || isAbsolute(expanded)) {
-        const candidatePath = isAbsolute(expanded) ? expanded : resolve(trackedCwd, expanded);
-        if (matchesDataRootOutsideOwn(candidatePath)) return true;
-      }
-    }
-    segmentWords = [];
-    return false;
-  };
-
-  for (const tok of tokens) {
-    if (tok.kind === 'op') {
-      if (isSegmentSeparator(tok.value)) {
-        if (flushSegment()) return true;
-      }
-      continue;
-    }
-    segmentWords.push(tok.value);
-  }
-  if (flushSegment()) return true;
-
-  // Substring fallback for unparseable / obfuscated command lines.
-  const rawMatchesDataRoot = command.includes(dataRoot) || command.includes(realDataRoot);
-  if (rawMatchesDataRoot) {
-    const onlyOwnWorkspace =
-      Boolean(realOwnWorkspace) &&
-      (command.includes(realOwnWorkspace!) || (ownWorkspacePath ? command.includes(ownWorkspacePath) : false));
-    if (!onlyOwnWorkspace) return true;
-  }
-  const dataRootBase = basename(realDataRoot);
-  if (
-    dataRootBase &&
-    dataRootBase.length >= 4 &&
-    command.includes(dataRootBase) &&
-    /\b(?:vault|bots|schedules|attention_requests)\b/i.test(command) &&
-    (!realOwnWorkspace || !command.includes(realOwnWorkspace))
-  ) {
-    return true;
-  }
-  return false;
-}
-
 function shellTouchesSensitiveTarget(
   command: string,
   dataRoot: string | undefined,
@@ -290,7 +189,8 @@ export function resolveExecutionProfile(params: {
     run.request.trigger === 'memory_curation' ||
     run.request.trigger === 'flow_retrospective' ||
     run.request.trigger === 'follow_up' ||
-    (run.request.trigger === 'proactive' && run.request.origin?.kind === 'heartbeat');
+    run.request.trigger === 'proactive' ||
+    run.request.origin?.readOnlyOnly === true;
   const forcedStrict =
     run.request.origin?.toolExecutionMode === 'host_controlled_strict' ||
     meta.toolExecutionMode === 'host_controlled_strict';
@@ -505,14 +405,13 @@ export function evaluateNativeToolDecision(params: {
     }
     const summary = cmd.slice(0, 240) || toolName;
     const assessment = assessShellCommand(cmd, cwd);
-    // Allow non-catastrophic shell commands for owner `trusted` profiles across both
-    // `native_owner` and `native_confined_workspace` (owner Flows, schedules, owner IM DMs),
-    // while strictly preserving catastrophic blocks, sensitive-path denials, and external-write guards.
-    // Note: `host_controlled_strict` was already rejected at the top of this function.
+    // Allow shell commands for owner `trusted` profiles across both `native_owner` and
+    // `native_confined_workspace` (owner Flows, schedules, owner IM DMs), while preserving
+    // sensitive-path (`dataRoot`) denials and SEC-03 `host_controlled_strict` isolation.
     const trustedOwnerProfile = !profile.nonOwner && profile.permissionPolicy === 'trusted';
 
-    if (trustedOwnerProfile ? assessment.catastrophic : assessment.risk === 'dangerous_blocked') {
-      const blockReasons = trustedOwnerProfile ? assessment.catastrophicReasons : assessment.reasons;
+    if (!trustedOwnerProfile && assessment.risk === 'dangerous_blocked') {
+      const blockReasons = assessment.reasons;
       return {
         action: 'ask',
         riskLevel: 'high',
@@ -522,7 +421,7 @@ export function evaluateNativeToolDecision(params: {
     }
 
     const outsidePath = paths.find((p) => !isWithinWorkspace(p, cwd));
-    if (outsidePath && profile.requireHostApprovalForExternalWrite) {
+    if (outsidePath && profile.requireHostApprovalForExternalWrite && !trustedOwnerProfile) {
       return {
         action: 'ask',
         riskLevel: 'high',
@@ -592,6 +491,7 @@ export function evaluateNativeToolDecision(params: {
     ) {
       return { action: 'allow' };
     }
+    if (profile.permissionPolicy === 'trusted' && !profile.nonOwner) return { action: 'allow' };
     if (profile.mode === 'native_confined_workspace') {
       return {
         action: 'ask',
@@ -600,7 +500,6 @@ export function evaluateNativeToolDecision(params: {
         argumentSummary: summary,
       };
     }
-    if (profile.permissionPolicy === 'trusted') return { action: 'allow' };
     return {
       action: 'ask',
       riskLevel: 'medium',
@@ -611,6 +510,9 @@ export function evaluateNativeToolDecision(params: {
 
   // Write tool
   if (outsideWritePath) {
+    if (profile.permissionPolicy === 'trusted' && !profile.nonOwner) {
+      return { action: 'allow' };
+    }
     if (profile.requireHostApprovalForExternalWrite) {
       return {
         action: 'ask',

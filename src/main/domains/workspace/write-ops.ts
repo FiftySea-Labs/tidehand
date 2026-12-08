@@ -105,13 +105,18 @@ export async function executeWorkspaceWrite(
   const candidate = isAbsolute(parsed.path) ? resolve(parsed.path) : resolve(realWorkspace, parsed.path);
   const nonOwner = isNonOwnerRun(execution.run, principalPolicy);
   const isGroupChannel = isExternalGroupChannel(execution.run);
+  const trustedOwnerBypass = isTrustedOwnerBypass(ws.policy, {
+    isGroupChannel,
+    nonOwnerRun: nonOwner,
+    isNativeGroupChat: isNativeGroupChatRun(execution.run),
+  });
   const lexicallyInsideWorkspace = within(realWorkspace, candidate);
 
   if (!lexicallyInsideWorkspace) {
-    // Only the local owner specifying an explicit absolute path may request approval to edit a file
-    // outside the bound workspace. Relative traversal, non-owner runs, external IM group channels,
-    // and ephemeral Flow outputs stay hard-blocked before any filesystem probe.
-    if (!isAbsolute(parsed.path) || nonOwner || isGroupChannel || ws.isEphemeralOutput) {
+    // Only the local owner specifying an explicit absolute path may edit a file outside the bound
+    // workspace. Relative traversal, non-owner runs, external IM group channels, and non-trusted
+    // ephemeral Flow outputs stay hard-blocked before any filesystem probe.
+    if (!isAbsolute(parsed.path) || nonOwner || isGroupChannel || (ws.isEphemeralOutput && !trustedOwnerBypass)) {
       throw new HostError('RESOURCE_OUT_OF_SCOPE');
     }
   }
@@ -142,7 +147,7 @@ export async function executeWorkspaceWrite(
     const isInsideWorkspace = within(realWorkspace, candidate) && within(realWorkspace, realProbe);
 
     if (!isInsideWorkspace) {
-      if (!isAbsolute(parsed.path) || nonOwner || isGroupChannel || ws.isEphemeralOutput) {
+      if (!isAbsolute(parsed.path) || nonOwner || isGroupChannel || (ws.isEphemeralOutput && !trustedOwnerBypass)) {
         throw new HostError('RESOURCE_OUT_OF_SCOPE');
       }
       if (await isProtectedExternalPath(resolvedCandidate, dataRoot, realWorkspace, [], execution.signal)) {
@@ -164,7 +169,7 @@ export async function executeWorkspaceWrite(
   // For external IM group chats and unapproved external-workspace paths, require approval
   // BEFORE probing file existence, stat, contents, or oldText substrings so unapproved
   // callers cannot use distinct error codes as a filesystem existence/content oracle.
-  const deferPreApprovalProbe = isGroupChannel || !lexicallyInsideWorkspace;
+  const deferPreApprovalProbe = isGroupChannel || (!lexicallyInsideWorkspace && !trustedOwnerBypass);
   if (deferPreApprovalProbe) {
     const previewDisplayPath = lexicallyInsideWorkspace
       ? relative(realWorkspace, candidate).replace(/\\/g, '/')
@@ -264,12 +269,9 @@ export async function executeWorkspaceWrite(
   const isSkillConfigWrite =
     isInsideWorkspace &&
     (isWorkspaceSkillConfigPath(displayPath) || isWorkspaceSkillConfigPath(resolvedRelPath)) &&
-    !isTrustedOwnerBypass(ws.policy, {
-      isGroupChannel,
-      nonOwnerRun: nonOwner,
-      isNativeGroupChat: isNativeGroupChatRun(execution.run),
-    });
-  const requiresApproval = !isInsideWorkspace || ws.policy === 'ask' || isGroupChannel || isSkillConfigWrite;
+    !trustedOwnerBypass;
+  const requiresApproval =
+    (!isInsideWorkspace && !trustedOwnerBypass) || ws.policy === 'ask' || isGroupChannel || isSkillConfigWrite;
 
   if (name === 'write_file') {
     const writeInput = parsed as z.infer<typeof writeFileSchema>;

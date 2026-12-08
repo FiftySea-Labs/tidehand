@@ -43,6 +43,10 @@ export interface CuaDiscoveredTool {
   qualifiedName: string;
   description?: string;
   inputSchema: Data;
+  annotations?: {
+    readOnlyHint?: boolean;
+    destructiveHint?: boolean;
+  };
 }
 
 export interface CuaDriverRuntimeOptions {
@@ -52,6 +56,7 @@ export interface CuaDriverRuntimeOptions {
   assetOverride?: CuaDriverPinnedAsset;
   overrideBinaryPath?: string;
   socketParentDir?: string;
+  callTimeoutMs?: number;
   onStateChange?: () => void;
 }
 
@@ -206,6 +211,7 @@ export class CuaDriverRuntime {
   private readonly pinned: CuaDriverPinnedAsset | null;
   private readonly overrideBinaryPath?: string;
   private readonly socketParentDir: string;
+  private readonly callTimeoutMs: number;
   private readonly onStateChange?: () => void;
 
   private daemon: ChildProcess | undefined;
@@ -231,6 +237,7 @@ export class CuaDriverRuntime {
     this.pinned = options.assetOverride ?? pinnedCuaDriverAsset();
     this.overrideBinaryPath = options.overrideBinaryPath;
     this.socketParentDir = options.socketParentDir ?? tmpdir();
+    this.callTimeoutMs = options.callTimeoutMs ?? 30_000;
     this.onStateChange = options.onStateChange;
 
     if (this.resolveBinary()) {
@@ -250,7 +257,7 @@ export class CuaDriverRuntime {
     const effectiveStatus: CuaDriverStatus =
       this.status === 'downloading'
         ? 'downloading'
-        : this.daemon && this.daemon.exitCode === null && this.mcp
+        : this.daemon && this.daemon.exitCode === null && this.mcp?.isAlive
           ? 'running'
           : this.status === 'starting' || this.status === 'error'
             ? this.status
@@ -292,7 +299,7 @@ export class CuaDriverRuntime {
   }
 
   isRunning(): boolean {
-    return Boolean(this.daemon && this.daemon.exitCode === null && this.mcp);
+    return Boolean(this.daemon && this.daemon.exitCode === null && this.mcp?.isAlive);
   }
 
   /**
@@ -444,8 +451,12 @@ export class CuaDriverRuntime {
     if (this.isRunning()) return this.snapshot();
     if (this.startPromise) return this.startPromise;
 
-    const myEpoch = this.epoch;
+    let myEpoch = this.epoch;
     const boot = async (): Promise<CuaDriverSnapshot> => {
+      if (this.daemon || this.mcp) {
+        await this.stopInternal({ clearStartPromise: false });
+      }
+      myEpoch = this.epoch;
       const resolved = this.resolveBinary();
       if (!resolved) {
         this.status = 'not_installed';
@@ -549,11 +560,22 @@ export class CuaDriverRuntime {
             entry.inputSchema && typeof entry.inputSchema === 'object' && !Array.isArray(entry.inputSchema)
               ? (entry.inputSchema as Data)
               : { type: 'object', properties: {} };
+          const rawAnn =
+            entry.annotations && typeof entry.annotations === 'object' && !Array.isArray(entry.annotations)
+              ? (entry.annotations as Data)
+              : undefined;
+          const annotations = rawAnn
+            ? {
+                ...(typeof rawAnn.readOnlyHint === 'boolean' ? { readOnlyHint: rawAnn.readOnlyHint } : {}),
+                ...(typeof rawAnn.destructiveHint === 'boolean' ? { destructiveHint: rawAnn.destructiveHint } : {}),
+              }
+            : undefined;
           discovered.push({
             rawName,
             qualifiedName,
             description: typeof entry.description === 'string' ? entry.description : undefined,
             inputSchema,
+            ...(annotations && Object.keys(annotations).length > 0 ? { annotations } : {}),
           });
         }
         cursor = typeof listed.nextCursor === 'string' && listed.nextCursor ? listed.nextCursor : undefined;
@@ -579,21 +601,26 @@ export class CuaDriverRuntime {
       return this.snapshot();
     };
 
-    this.startPromise = boot()
+    const promise = boot()
       .catch(async (error) => {
-        await this.stop();
-        this.status = 'error';
-        this.lastError = error instanceof HostError ? error.code : 'COMPUTER_DRIVER_START_FAILED';
-        this.onStateChange?.();
+        if (this.epoch === myEpoch) {
+          await this.stopInternal({ clearStartPromise: false });
+          this.status = 'error';
+          this.lastError = error instanceof HostError ? error.code : 'COMPUTER_DRIVER_START_FAILED';
+          this.onStateChange?.();
+        }
         throw error instanceof HostError ? error : new HostError('COMPUTER_DRIVER_START_FAILED');
       })
       .finally(() => {
-        this.startPromise = undefined;
+        if (this.startPromise === promise) {
+          this.startPromise = undefined;
+        }
       });
-    return this.startPromise;
+    this.startPromise = promise;
+    return promise;
   }
 
-  async callTool(qualifiedName: string, args: Data, timeoutMs = 30_000): Promise<Data> {
+  async callTool(qualifiedName: string, args: Data, timeoutMs = this.callTimeoutMs): Promise<Data> {
     if (!this.isRunning()) {
       await this.ensureRunning();
     }
@@ -603,8 +630,14 @@ export class CuaDriverRuntime {
   }
 
   async stop(): Promise<void> {
+    await this.stopInternal({ clearStartPromise: true });
+  }
+
+  private async stopInternal(options: { clearStartPromise: boolean }): Promise<void> {
     this.epoch++;
-    this.startPromise = undefined;
+    if (options.clearStartPromise) {
+      this.startPromise = undefined;
+    }
     const conn = this.mcp;
     this.mcp = undefined;
     conn?.stop('COMPUTER_DRIVER_STOPPED');

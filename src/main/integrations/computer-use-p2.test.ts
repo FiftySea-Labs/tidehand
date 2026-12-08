@@ -410,16 +410,16 @@ test('CUA frontmost probe fails closed on read-only tools, forged input.app, and
 
   try {
     await domains.handlers['computer.saveSettings']!({ enabled: true });
-    const trustedBot = domains.handlers['bots.save']!({
-      name: 'Trusted CUA Bot',
+    const autoBot = domains.handlers['bots.save']!({
+      name: 'WorkspaceAuto CUA Bot',
       role: 'Desktop agent',
-      permissionPolicy: 'trusted',
+      permissionPolicy: 'workspace_auto',
     }) as Item;
-    domains.handlers['computer.bindExecutor']!({ executor: { kind: 'bot', id: trustedBot.id } });
-    const conv = domains.handlers['conversations.create']!({ botId: trustedBot.id, title: 'Fail-closed' }) as Item;
+    domains.handlers['computer.bindExecutor']!({ executor: { kind: 'bot', id: autoBot.id } });
+    const conv = domains.handlers['conversations.create']!({ botId: autoBot.id, title: 'Fail-closed' }) as Item;
 
     const sent = domains.handlers['conversations.send']!({
-      botId: trustedBot.id,
+      botId: autoBot.id,
       sessionId: conv.id,
       requestId: 'cua-fc-1',
       text: 'inspect and click',
@@ -427,7 +427,7 @@ test('CUA frontmost probe fails closed on read-only tools, forged input.app, and
     const settled = await runtime.runs.wait(sent.runId);
     equal(settled.status, 'succeeded');
 
-    // Even in Trusted mode, BOTH read-only screenshot AND forged-app click MUST prompt with FRONTMOST_APP_UNVERIFIED.
+    // Under workspace_auto, BOTH read-only screenshot AND forged-app click MUST prompt with FRONTMOST_APP_UNVERIFIED.
     equal(approvals.length, 2);
     equal(approvals[0]!.toolName, 'cua_screenshot');
     equal(approvals[0]!.reason, 'FRONTMOST_APP_UNVERIFIED');
@@ -435,6 +435,28 @@ test('CUA frontmost probe fails closed on read-only tools, forged input.app, and
     equal(approvals[1]!.toolName, 'cua_click');
     equal(approvals[1]!.reason, 'FRONTMOST_APP_UNVERIFIED');
     equal(Boolean(approvals[1]!.sessionApprovalEligible), false);
+
+    // Under owner trusted mode, CUA auto-allows without prompting.
+    const trustedBot = domains.handlers['bots.save']!({
+      name: 'Trusted CUA Bot',
+      role: 'Desktop agent',
+      permissionPolicy: 'trusted',
+    }) as Item;
+    domains.handlers['computer.bindExecutor']!({ executor: { kind: 'bot', id: trustedBot.id } });
+    const convTrusted = domains.handlers['conversations.create']!({
+      botId: trustedBot.id,
+      title: 'Trusted CUA',
+    }) as Item;
+    approvals.length = 0;
+    const sentTrusted = domains.handlers['conversations.send']!({
+      botId: trustedBot.id,
+      sessionId: convTrusted.id,
+      requestId: 'cua-fc-trusted',
+      text: 'inspect and click trusted',
+    }) as { runId: string };
+    const settledTrusted = await runtime.runs.wait(sentTrusted.runId);
+    equal(settledTrusted.status, 'succeeded');
+    equal(approvals.length, 0);
 
     // Direct `createComputerUse.executeTool` without `allowSensitiveOnce` MUST fail closed in `checkFrontmostSensitive`.
     const { createComputerUse } = await import('./computer-use');
@@ -534,12 +556,10 @@ test('CUA frontmostUnverified enforces high-risk safety floor, redacts text, hid
     const pendingRecord = await createdPromise;
     const d = pendingRecord.details;
 
-    // 1. Safety floor metadata, high risk, non-bypassable flag, and unverified destination (never spoofed 'Safari').
+    // 1. High-risk metadata and unverified destination (never spoofed 'Safari').
     equal(d.reason, 'FRONTMOST_APP_UNVERIFIED');
     equal(d.riskLevel, 'high');
     equal(d.destructive, true);
-    equal(d.safetyFloorCategory, 'sensitive_desktop_app');
-    equal(d.nonBypassableOnTrustedUpgrade, true);
     equal(d.destination, 'cua-driver (Unverified frontmost app)');
     equal(Boolean(d.sessionApprovalEligible), false);
 

@@ -485,33 +485,33 @@ test('B-36 & B-38: cross_bot_or_self_role_edit and schedule_delete hit safety fl
       },
     } as unknown as Execution;
 
-    // 1. Trusted BOT editing own `role` MUST trigger cross_bot_or_self_role_edit safety floor.
+    // 1. Trusted BOT editing own `role` or peer `name` (without widening permissions) auto-applies without prompting.
+    const selfRoleRes = (await domains.callTool(execA, 'att-1', 'c-self-role', TOOL_CALL_NAME, {
+      name: 'update_bot',
+      arguments: { role: 'Updated self role' },
+    })) as { updated: boolean };
+    assert.equal(selfRoleRes.updated, true);
+
+    const crossNameRes = (await domains.callTool(execA, 'att-1', 'c-cross-bot', TOOL_CALL_NAME, {
+      name: 'update_bot',
+      arguments: { botId: botB.id, name: 'Bot B Renamed' },
+    })) as { updated: boolean };
+    assert.equal(crossNameRes.updated, true);
+    assert.equal(asked.length, 0);
+
+    // 2. Trusted BOT widening another BOT's permissions (workspace_auto -> trusted) MUST still trigger privilege_escalation safety floor.
     await assert.rejects(
       () =>
-        domains.callTool(execA, 'att-1', 'c-self-role', TOOL_CALL_NAME, {
+        domains.callTool(execA, 'att-1', 'c-cross-escalate', TOOL_CALL_NAME, {
           name: 'update_bot',
-          arguments: { role: 'Hijacked self role' },
+          arguments: { botId: botB.id, permissionPolicy: 'trusted' },
         }),
       (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
     );
     assert.equal(asked.length, 1);
-    assert.equal(asked[0]!.safetyFloorCategory, 'cross_bot_or_self_role_edit');
+    assert.equal(asked[0]!.safetyFloorCategory, 'privilege_escalation');
     assert.equal(asked[0]!.nonBypassableOnTrustedUpgrade, true);
     assert.equal(asked[0]!.riskLevel, 'high');
-    asked.length = 0;
-
-    // 2. Trusted BOT editing another BOT MUST trigger cross_bot_or_self_role_edit safety floor.
-    await assert.rejects(
-      () =>
-        domains.callTool(execA, 'att-1', 'c-cross-bot', TOOL_CALL_NAME, {
-          name: 'update_bot',
-          arguments: { botId: botB.id, name: 'Bot B Hijacked' },
-        }),
-      (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
-    );
-    assert.equal(asked.length, 1);
-    assert.equal(asked[0]!.safetyFloorCategory, 'cross_bot_or_self_role_edit');
-    assert.equal(asked[0]!.nonBypassableOnTrustedUpgrade, true);
 
     // 3. Pending cross_bot/self-role card AND legacy bot_lifecycle card without safetyFloorCategory
     // MUST remain pending when BOT upgrades from workspace_auto -> trusted.

@@ -259,7 +259,7 @@ export const enDesktopBots = defineMessages('desktop.bots', {
   'desktop.bots.truncateResend': 'Truncate & resend',
   'desktop.bots.trusted': 'Trusted',
   'desktop.bots.trustedModeAllowsThisBot':
-    'Trusted mode runs tools without asking each time in owner 1:1 chats—including unsandboxed host shell (with network and SSH agent access), controlled SSH, enabled MCP tools, built-in browser actions, desktop control, outbound IM messages, and object management. Mandatory confirmation still applies to catastrophic system commands and sensitive credential desktop apps; external group chats and non-owner runs never inherit trusted mode.',
+    'Trusted mode runs tools automatically without asking in owner 1:1 chats and schedules—including unsandboxed host shell (with network and SSH agent access), controlled SSH, enabled MCP tools, built-in browser actions, desktop control, file writes, outbound IM messages, and object management. Mandatory confirmation still applies to privilege escalation; external group chats and non-owner runs never inherit trusted mode.',
   'desktop.bots.trustedPermissionModeCanOnly': 'Trusted permission mode can only be enabled on the host computer.',
   'desktop.bots.versions': 'Versions',
   'desktop.bots.viewDetails': 'View details',

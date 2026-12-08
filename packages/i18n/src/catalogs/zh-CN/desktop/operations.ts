@@ -360,7 +360,7 @@ export const zhCNDesktopOperations = defineTranslation(enDesktopOperations, {
   'desktop.operations.noMatchingSchedules': '没有符合条件的定时任务。',
   'desktop.operations.enableTrustedAndRerun': '设为高信任并重跑',
   'desktop.operations.enableTrustedAndRerunConfirm':
-    '将「{name}」设为高信任模式并立即重跑？常规工具将自动放行，破坏性操作仍需确认。',
+    '将「{name}」设为高信任模式并立即重跑？已启用工具将自动放行，不再暂停审批；仅流程显式审批节点与权限提升仍需确认。',
   'desktop.operations.calendarAllEntities': '全部',
   'desktop.operations.calendarFilterByEntity': '按助手或流程筛选日历',
   'desktop.operations.calendarLegendMore': '展开 +{count}',

@@ -400,29 +400,14 @@ test('Issue #10 & #6166: uploaded attachments are readable/copyable in all modes
       (err: unknown) => err instanceof HostError && err.code === 'SENSITIVE_PATH_BLOCKED',
     );
 
-    // 4. Editing non-workspace file prompts for approval even in trusted mode:
-    // Denied -> TOOL_APPROVAL_DENIED, file not created.
-    nextDecision = 'deny';
-    await assert.rejects(
-      domains.callTool(exec2, 'att-2', 'tc-write-ext-deny', 'write_file', {
-        path: externalWriteFile,
-        content: 'should not write',
-      }),
-      (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
-    );
-    assert.equal(approvals.length, 1);
-    assert.equal(approvals[0]!.externalFile, true);
-    assert.equal(approvals[0]!.sessionScopeKey, undefined);
-    assert.equal(existsSync(externalWriteFile), false);
-
-    // Approved -> writes external file cleanly!
-    nextDecision = 'allow';
-    const writeExtOk = (await domains.callTool(exec2, 'att-2', 'tc-write-ext-ok', 'write_file', {
+    // 4. Editing non-workspace absolute path auto-allows under owner trusted mode (while dataRoot & relative traversal stay blocked).
+    const writeExtTrusted = (await domains.callTool(exec2, 'att-2', 'tc-write-ext-ok', 'write_file', {
       path: externalWriteFile,
       content: 'EXTERNAL_APPROVED_CONTENT',
     })) as { ok: boolean; external?: boolean };
-    assert.equal(writeExtOk.ok, true);
-    assert.equal(writeExtOk.external, true);
+    assert.equal(writeExtTrusted.ok, true);
+    assert.equal(writeExtTrusted.external, true);
+    assert.equal(approvals.length, 0);
     assert.equal(readFileSync(externalWriteFile, 'utf8'), 'EXTERNAL_APPROVED_CONTENT');
 
     // Relative path traversal outside workspace MUST still hard-fail with RESOURCE_OUT_OF_SCOPE.
@@ -433,6 +418,29 @@ test('Issue #10 & #6166: uploaded attachments are readable/copyable in all modes
       }),
       (err: unknown) => err instanceof HostError && err.code === 'RESOURCE_OUT_OF_SCOPE',
     );
+
+    // 5. Under workspace_auto, writing an external absolute path still prompts for approval!
+    domains.handlers['bots.save']!({
+      id: botA.id,
+      expectedVersion: updatedBotA.version,
+      name: 'Bot A',
+      role: 'Assistant',
+      workspacePath: botA.workspacePath,
+      permissionPolicy: 'workspace_auto',
+    });
+    const externalWriteFile2 = join(externalDir, 'created-auto.txt');
+    nextDecision = 'deny';
+    await assert.rejects(
+      domains.callTool(exec2, 'att-2', 'tc-write-ext-auto-deny', 'write_file', {
+        path: externalWriteFile2,
+        content: 'should not write',
+      }),
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
+    );
+    assert.equal(approvals.length, 1);
+    assert.equal(approvals[0]!.externalFile, true);
+    assert.equal(approvals[0]!.sessionScopeKey, undefined);
+    assert.equal(existsSync(externalWriteFile2), false);
   } finally {
     await domains.close?.();
     await runtime.shutdown();

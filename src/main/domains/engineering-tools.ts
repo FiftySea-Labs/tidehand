@@ -892,7 +892,6 @@ export async function executeEngineeringTool(deps: {
         approvalTier: sshShellAssessment.catastrophic ? 'L3_destructive' : SSH_EXEC_SPEC.approvalTier,
         trustedAutoApprove,
         destructive: sshShellAssessment.catastrophic,
-        ...(sshShellAssessment.catastrophic ? { safetyFloorCategory: 'catastrophic_shell' as const } : {}),
       })
     ) {
       await approve(
@@ -910,9 +909,6 @@ export async function executeEngineeringTool(deps: {
           destructive: sshShellAssessment.catastrophic,
           riskLevel: 'high',
           approvalType: 'engineering_ssh',
-          ...(sshShellAssessment.catastrophic
-            ? { safetyFloorCategory: 'catastrophic_shell' as const, nonBypassableOnTrustedUpgrade: true }
-            : {}),
         },
       );
     }

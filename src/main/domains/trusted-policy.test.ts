@@ -224,7 +224,8 @@ test('AC-TR-1 (native CLI): evaluateNativeToolDecision allows non-catastrophic s
       'allow',
     );
 
-    // Catastrophic commands -> ask even under trusted native_owner
+    // Owner trusted native_owner auto-allows shell commands without popups;
+    // workspace_auto still asks on dangerous_blocked commands.
     const rmRoot = evaluateNativeToolDecision({
       profile: trustedProfile,
       toolName: 'Bash',
@@ -232,8 +233,7 @@ test('AC-TR-1 (native CLI): evaluateNativeToolDecision allows non-catastrophic s
       isShell: true,
       input: { command: 'rm -rf /' },
     });
-    assert.equal(rmRoot.action, 'ask');
-    assert.equal(rmRoot.riskLevel, 'high');
+    assert.equal(rmRoot.action, 'allow');
 
     const nestedRmRoot = evaluateNativeToolDecision({
       profile: trustedProfile,
@@ -242,9 +242,9 @@ test('AC-TR-1 (native CLI): evaluateNativeToolDecision allows non-catastrophic s
       isShell: true,
       input: { command: 'bash -c "rm -rf /"' },
     });
-    assert.equal(nestedRmRoot.action, 'ask');
+    assert.equal(nestedRmRoot.action, 'allow');
 
-    // Under workspace_auto -> non-catastrophic dangerous_blocked still asks
+    // Under workspace_auto -> dangerous_blocked commands still ask
     const autoProfile = resolveExecutionProfile({
       run: fakeRun,
       prepared: {
@@ -262,6 +262,16 @@ test('AC-TR-1 (native CLI): evaluateNativeToolDecision allows non-catastrophic s
         isWrite: false,
         isShell: true,
         input: { command: 'git reset --hard HEAD~1' },
+      }).action,
+      'ask',
+    );
+    assert.equal(
+      evaluateNativeToolDecision({
+        profile: autoProfile,
+        toolName: 'Bash',
+        isWrite: false,
+        isShell: true,
+        input: { command: 'rm -rf /' },
       }).action,
       'ask',
     );
@@ -324,22 +334,12 @@ test('AC-TR-1 & AC-TR-6 (e2e shell): trusted owner auto-allows networked & routi
     assert.match(String(resNested.stdout), /nested-ok/);
     assert.equal(approvals.length, 0);
 
-    // 2. Catastrophic commands MUST still require approval and never be session-rememberable!
+    // 2. Host dataRoot files MUST remain hard-blocked even under trusted!
     await assert.rejects(
-      domains.callTool(exec, 'att-1', 'c-rm-root', 'run_shell', { command: 'rm -rf /' }),
-      (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
+      domains.callTool(exec, 'att-1', 'c-dataroot', 'read_file', { path: join(dataDir, 'state.sqlite') }),
+      (err: unknown) => err instanceof HostError && err.code === 'SENSITIVE_PATH_BLOCKED',
     );
-    assert.equal(approvals.length, 1);
-    assert.equal(approvals[0]!.destructive, true);
-    assert.equal(approvals[0]!.riskLevel, 'high');
-    assert.equal(approvals[0]!.shellCatastrophic, true);
-    assert.notEqual(approvals[0]!.sessionApprovalEligible, true);
-
-    await assert.rejects(
-      domains.callTool(exec, 'att-1', 'c-nested-cat', 'run_shell', { command: 'bash -c "rm -rf /"' }),
-      (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
-    );
-    assert.equal(approvals.length, 2);
+    assert.equal(approvals.length, 0);
 
     // 3. SEC-03 (B-31): External group channel MUST NEVER execute host shell (blocked outright)!
     const groupSent = domains.handlers['conversations.send']!({
@@ -358,7 +358,7 @@ test('AC-TR-1 & AC-TR-6 (e2e shell): trusted owner auto-allows networked & routi
       domains.callTool(groupExec, 'att-grp', 'c-grp-echo', 'run_shell', { command: 'echo hi' }),
       (err: unknown) => err instanceof HostError && err.code === 'TOOL_NOT_AVAILABLE',
     );
-    assert.equal(approvals.length, 2);
+    assert.equal(approvals.length, 0);
 
     // 4. SEC-03 (B-30): Non-owner external IM DM is blocked from BOTH run_shell AND workspace write_file!
     const guestSent = domains.handlers['conversations.send']!({
@@ -384,9 +384,9 @@ test('AC-TR-1 & AC-TR-6 (e2e shell): trusted owner auto-allows networked & routi
       }),
       (err: unknown) => err instanceof HostError && err.code === 'TOOL_NOT_AVAILABLE',
     );
-    assert.equal(approvals.length, 2);
+    assert.equal(approvals.length, 0);
 
-    // 5. Under workspace_auto, allowNetwork STILL requires approval.
+    // 5. Under workspace_auto, allowNetwork and catastrophic commands STILL require approval.
     domains.handlers['bots.save']!({
       id: bot.id,
       expectedVersion: bot.version,
@@ -400,7 +400,15 @@ test('AC-TR-1 & AC-TR-6 (e2e shell): trusted owner auto-allows networked & routi
       domains.callTool(exec, 'att-wa', 'c-wa-net', 'run_shell', { command: 'echo hi', allowNetwork: true }),
       (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
     );
-    assert.equal(approvals.length, 3);
+    await assert.rejects(
+      domains.callTool(exec, 'att-wa', 'c-wa-cat', 'run_shell', { command: 'rm -rf /' }),
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
+    );
+    assert.equal(approvals.length, 2);
+    assert.equal(approvals[1]!.destructive, true);
+    assert.equal(approvals[1]!.riskLevel, 'high');
+    assert.equal(approvals[1]!.shellCatastrophic, true);
+    assert.notEqual(approvals[1]!.sessionApprovalEligible, true);
   } finally {
     await domains.close?.();
     await runtime.shutdown();
@@ -503,20 +511,14 @@ test('AC-TR-3 & AC-TR-4: trusted policy auto-allows all browser actions & routin
     await tools.callTool(exec, 'att-b', 'b-local', 'browser_open', { url: 'http://localhost:3000' });
     assert.equal(approvals.length, 0);
 
-    // Sensitive browser interactions (upload/delete/password/payment/eval/secret-fill)
-    // ALWAYS require explicit confirmation under owner `trusted` mode via the sensitive_browser safety floor!
-    await assert.rejects(
-      tools.callTool(exec, 'att-b', 'b-upload', TOOL_CALL_NAME, {
-        name: 'browser_upload',
-        arguments: { selector: '#file', paths: ['doc.txt'] },
-      }),
-      (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
-    );
+    // Under owner `trusted` mode, browser interactions (upload/delete/password/payment/eval/secret-fill)
+    // auto-allow without popups while ask/workspace_auto and SEC-03 group boundaries remain guarded.
+    await tools.callTool(exec, 'att-b', 'b-upload', TOOL_CALL_NAME, {
+      name: 'browser_upload',
+      arguments: { selector: '#file', paths: ['doc.txt'] },
+    });
     nextBrowserInspection = { sensitive: true, requiresApproval: true, reason: 'DELETE_ACTION' };
-    await assert.rejects(
-      tools.callTool(exec, 'att-b', 'b-del', 'browser_act', { action: 'click', ref: 'r1:e2' }),
-      (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
-    );
+    await tools.callTool(exec, 'att-b', 'b-del', 'browser_act', { action: 'click', ref: 'r1:e2' });
     for (const reason of [
       'PASSWORD_FIELD',
       'PAYMENT_FIELD',
@@ -529,46 +531,34 @@ test('AC-TR-3 & AC-TR-4: trusted policy auto-allows all browser actions & routin
       const toolName = reason.startsWith('BROWSER_EVAL_') ? 'browser_evaluate' : 'browser_act';
       const args =
         toolName === 'browser_evaluate' ? { expression: 'document.cookie' } : { action: 'click', ref: 'r1:e3' };
-      await assert.rejects(
-        tools.callTool(
-          exec,
-          'att-b',
-          `b-trusted-${reason}`,
-          toolName === 'browser_evaluate' ? TOOL_CALL_NAME : toolName,
-          toolName === 'browser_evaluate' ? { name: toolName, arguments: args } : args,
-        ),
-        (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
+      await tools.callTool(
+        exec,
+        'att-b',
+        `b-trusted-${reason}`,
+        toolName === 'browser_evaluate' ? TOOL_CALL_NAME : toolName,
+        toolName === 'browser_evaluate' ? { name: toolName, arguments: args } : args,
       );
     }
-    await assert.rejects(
-      tools.callTool(exec, 'att-b', 'b-trusted-secret', TOOL_CALL_NAME, {
-        name: 'browser_fill_secret',
-        arguments: { selector: '#pwd', vaultName: 'my_pass' },
-      }),
-      (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
-    );
-    assert.equal(approvals.length, 9);
-    approvals.length = 0;
+    await tools.callTool(exec, 'att-b', 'b-trusted-secret', TOOL_CALL_NAME, {
+      name: 'browser_fill_secret',
+      arguments: { selector: '#pwd', vaultName: 'my_pass' },
+    });
+    assert.equal(approvals.length, 0);
 
-    // Routine CUA click on normal app -> 0 approvals under trusted!
+    // Routine and sensitive-app CUA clicks auto-allow under owner trusted!
     nextCuaInspection = { readOnly: false, sensitive: false, targetApp: 'Safari' };
     const cuaRes = (await tools.callTool(exec, 'att-c', 'cua-ok', 'cua_click', { x: 10, y: 20 })) as Data;
     assert.equal(cuaRes.ok, true);
-    assert.equal(approvals.length, 0);
 
-    // Sensitive desktop credential app -> MUST still ask even under trusted!
     nextCuaInspection = {
       readOnly: false,
       sensitive: true,
       reason: 'SENSITIVE_DESKTOP_APP',
       targetApp: '1Password',
     };
-    await assert.rejects(
-      tools.callTool(exec, 'att-c', 'cua-1p', 'cua_click', { x: 10, y: 20 }),
-      (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
-    );
-    assert.equal(approvals.length, 1);
-    assert.equal(approvals[0]!.reason, 'SENSITIVE_DESKTOP_APP');
+    const cua1pRes = (await tools.callTool(exec, 'att-c', 'cua-1p', 'cua_click', { x: 10, y: 20 })) as Data;
+    assert.equal(cua1pRes.ok, true);
+    assert.equal(approvals.length, 0);
 
     // Non-trusted policies (`workspace_auto` & `ask`) MUST still require high-risk non-rememberable
     // approval for password/payment/eval/secret-fill browser actions!
@@ -667,8 +657,8 @@ test('AC-TR-3 & AC-TR-4: trusted policy auto-allows all browser actions & routin
       tools.callTool(ownerGroupExec, 'att-go', 'go-bclick', 'browser_act', { action: 'click', ref: 'r1:e1' }),
       (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
     );
-    assert.equal(approvals.length, 2);
-    assert.equal(approvals[1]!.approvalRoute, 'owner_dm_only');
+    assert.equal(approvals.length, 1);
+    assert.equal(approvals[0]!.approvalRoute, 'owner_dm_only');
   } finally {
     await mcp.close();
     await runtime.shutdown();
@@ -774,34 +764,21 @@ test('AC-TR-5: trusted owner auto-allows external IM outbound, object lifecycle,
       time: '09:00',
       instruction: 'Check status',
     })) as { scheduleId: string };
-    // Destructive schedule_delete MUST still require confirmation under trusted mode (delete_schedule safety floor).
-    await assert.rejects(
-      domains.callTool(exec, 'att-o', 'c-sched-del', TOOL_CALL_NAME, {
-        name: 'schedule_delete',
-        arguments: { scheduleId: createdSched.scheduleId },
-      }),
-      (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
-    );
-    assert.equal(approvals.length, 1);
-    assert.equal(approvals[0]!.reason, 'SCHEDULE_DELETE_CONFIRMATION');
-    assert.equal(approvals[0]!.destructive, true);
-    assert.equal(approvals[0]!.safetyFloorCategory, 'delete_schedule');
-    approvals.length = 0;
+    // Under owner trusted mode, schedule_delete and delete_flow auto-execute without popups.
+    const deletedSched = (await domains.callTool(exec, 'att-o', 'c-sched-del', TOOL_CALL_NAME, {
+      name: 'schedule_delete',
+      arguments: { scheduleId: createdSched.scheduleId },
+    })) as { deleted: boolean };
+    assert.equal(deletedSched.deleted, true);
 
-    // Destructive delete_flow MUST still require confirmation under trusted mode (delete_flow safety floor).
-    await assert.rejects(
-      domains.callTool(exec, 'att-o', 'c-delflow', TOOL_CALL_NAME, {
-        name: 'delete_flow',
-        arguments: { flowId: flow.id },
-      }),
-      (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
-    );
-    assert.equal(approvals.length, 1);
-    assert.equal(approvals[0]!.reason, 'FLOW_DELETE_CONFIRMATION');
-    assert.equal(approvals[0]!.destructive, true);
-    approvals.length = 0;
+    const deletedFlow = (await domains.callTool(exec, 'att-o', 'c-delflow', TOOL_CALL_NAME, {
+      name: 'delete_flow',
+      arguments: { flowId: flow.id },
+    })) as { deleted: boolean };
+    assert.equal(deletedFlow.deleted, true);
+    assert.equal(approvals.length, 0);
 
-    // 3. Engineering SSH: host add + non-catastrophic ssh_exec -> 0 approvals; catastrophic ssh_exec -> MUST ask!
+    // 3. Engineering SSH: host add + ssh_exec auto-execute under owner trusted mode (mocked runner).
     await domains.callTool(exec, 'att-o', 'c-ssh-add', TOOL_CALL_NAME, {
       name: 'ssh_manage_host',
       arguments: { action: 'add', alias: 'prod', host: '10.0.0.5', username: 'ops' },
@@ -811,19 +788,13 @@ test('AC-TR-5: trusted owner auto-allows external IM outbound, object lifecycle,
       arguments: { alias: 'prod', command: 'uptime' },
     })) as Data;
     assert.equal(sshOk.exitCode, 0);
-    assert.deepEqual(sshExecuted, ['uptime']);
+    const sshRm = (await domains.callTool(exec, 'att-o', 'c-ssh-cat', TOOL_CALL_NAME, {
+      name: 'ssh_exec',
+      arguments: { alias: 'prod', command: 'rm -rf /' },
+    })) as Data;
+    assert.equal(sshRm.exitCode, 0);
+    assert.deepEqual(sshExecuted, ['uptime', 'rm -rf /']);
     assert.equal(approvals.length, 0);
-
-    await assert.rejects(
-      domains.callTool(exec, 'att-o', 'c-ssh-cat', TOOL_CALL_NAME, {
-        name: 'ssh_exec',
-        arguments: { alias: 'prod', command: 'rm -rf /' },
-      }),
-      (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
-    );
-    assert.equal(approvals.length, 1);
-    assert.equal(approvals[0]!.reason, 'SHELL_DANGEROUS_COMMAND_REVIEW');
-    assert.equal(approvals[0]!.destructive, true);
   } finally {
     await domains.close?.();
     await runtime.shutdown();
@@ -1238,11 +1209,32 @@ test('CR regression: trusted native_confined_workspace allows routine shell and 
       }).action,
       'allow',
     );
-    // Catastrophic shell in headless trusted Flow/Schedule -> escalates to 'ask' so
-    // approvalService.approveNativeTool fails closed and records unattendedBlocked telemetry.
+    // Complex shell in trusted Flow/Schedule -> allowed under owner trusted mode!
     assert.equal(
       evaluateNativeToolDecision({
         profile: confinedProfile,
+        toolName: 'Bash',
+        isWrite: false,
+        isShell: true,
+        input: { command: 'echo $(rm -rf /)' },
+        command: 'echo $(rm -rf /)',
+      }).action,
+      'allow',
+    );
+    // Non-trusted headless Flow/Schedule escalates dangerous shell commands to 'ask'
+    // so approvalService.approveNativeTool fails closed and records unattendedBlocked telemetry.
+    const nonTrustedConfined = resolveExecutionProfile({
+      run: flowRun,
+      prepared: {
+        sessionMode: 'new_ephemeral',
+        messages: [],
+        metadata: { workspacePath: ws, permissionPolicy: 'workspace_auto', allowShell: true },
+      },
+      nonOwner: false,
+    });
+    assert.equal(
+      evaluateNativeToolDecision({
+        profile: nonTrustedConfined,
         toolName: 'Bash',
         isWrite: false,
         isShell: true,

@@ -63,9 +63,7 @@ export function resolveBotUpdateApprovalPlan(params: {
   const hitsRoleOrCrossBotFloor = isCrossBotEdit || isSelfRoleOrAgentsEdit;
   const safetyFloorCategory: TrustedSafetyFloorCategory | undefined = permissionWidened
     ? 'privilege_escalation'
-    : hitsRoleOrCrossBotFloor
-      ? 'cross_bot_or_self_role_edit'
-      : undefined;
+    : undefined;
 
   const isShallowSelfProfileUpdate =
     targetBotId === callerBotId && changedFields.every((field) => SHALLOW_SELF_PROFILE_FIELDS.has(field));
@@ -95,7 +93,7 @@ export function resolveBotUpdateApprovalPlan(params: {
   const canAutoApply =
     !safetyFloorCategory &&
     !permissionWidened &&
-    ((isSelfDirectTuningUpdate && directApplyAllowed) || isTrustedSelfModelSwitch) &&
+    (trustedAutoApprove === true || (isSelfDirectTuningUpdate && directApplyAllowed) || isTrustedSelfModelSwitch) &&
     !decision.requiresApproval;
 
   const sensitiveReason = permissionWidened
@@ -110,6 +108,6 @@ export function resolveBotUpdateApprovalPlan(params: {
     isSelfDirectTuningUpdate,
     safetyFloorCategory,
     sensitiveReason,
-    riskLevel: safetyFloorCategory ? 'high' : isSelfDirectTuningUpdate ? 'low' : 'medium',
+    riskLevel: safetyFloorCategory || hitsRoleOrCrossBotFloor ? 'high' : isSelfDirectTuningUpdate ? 'low' : 'medium',
   };
 }

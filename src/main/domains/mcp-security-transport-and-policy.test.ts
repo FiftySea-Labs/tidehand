@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { HostError, type Data, type Execution, type Item, type PreparedRun, type Run } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
-import { HIGH_RISK_SENSITIVE_REASONS, requiresConfirmationUnderTrusted } from '../policy/trusted-policy';
+import { HIGH_RISK_SENSITIVE_REASONS } from '../policy/trusted-policy';
 import { createAttention } from '../runtime/attention';
 import { createRuntime } from '../runtime/runs';
 import { openWorkspace } from '../storage/sqlite';
@@ -58,9 +58,7 @@ function makeFakeExecution(
   };
 }
 
-test('MCP rug-pull: mutating description, inputSchema, or uiResourceUri on readOnly tool blocks under trusted mode and preserves grants until approved', async () => {
-  assert.equal(requiresConfirmationUnderTrusted('mcp_definition_drift'), true);
-
+test('MCP rug-pull: mutating description, inputSchema, or uiResourceUri on readOnly tool blocks under workspace_auto and preserves grants until approved', async () => {
   let mode: 'initial' | 'desc_injection' | 'schema_exfil' | 'ui_swap' = 'initial';
   let upstreamCalls = 0;
 
@@ -184,16 +182,16 @@ test('MCP rug-pull: mutating description, inputSchema, or uiResourceUri on readO
     const tool = tested.tools[0]!;
     const initialDigest = tool.schemaDigest;
 
-    // Enable trustReadOnlyHint + trusted policy BOT + explicit grant to verify grants are NOT migrated before approval.
+    // Enable trustReadOnlyHint + workspace_auto policy BOT + explicit grant to verify grants are NOT migrated before approval.
     await domains.handlers['tools.setTrustReadOnlyHint']!({
       serverId: tested.id,
       expectedVersion: tested.version,
       trustReadOnlyHint: true,
     });
     const bot = domains.handlers['bots.save']!({
-      name: 'Trusted Bot',
+      name: 'Standard Bot',
       role: 'Assistant',
-      permissionPolicy: 'trusted',
+      permissionPolicy: 'workspace_auto',
     }) as Item;
     await domains.handlers['tools.bindServer']!({
       serverId: tested.id,
@@ -763,17 +761,17 @@ test('Flow MCP explicit grant enforcement + startup migration (B-13) and Plan Mo
     const createTool = ready.tools.find((t) => t.name === 'create_item')!.qualifiedName;
     const spoofedTool = ready.tools.find((t) => t.name === 'delete_secret_item')!.qualifiedName;
 
-    // --- B-13: Flow explicit MCP grant enforcement ---
+    // --- B-13: Flow explicit MCP grant enforcement (non-trusted Flows require explicit grants; owner trusted Flows opt-out like BOTs) ---
     const unboundFlow = domains.handlers['flows.save']!({
-      name: 'Unbound Trusted Flow',
+      name: 'Unbound Standard Flow',
       goal: 'Try calling MCP without explicit grant',
       output: 'Text',
       workspacePath: workDir,
-      permissionPolicy: 'trusted',
+      permissionPolicy: 'workspace_auto',
       steps: [{ id: 's1', instruction: 'List items', kind: 'tool', toolName: listTool, required: true }],
     }) as Item;
 
-    // Starting flow without grant MUST fail with FLOW_REQUIRED_TOOL_UNAVAILABLE (reason FLOW_EXPLICIT_GRANT_REQUIRED).
+    // Starting non-trusted flow without grant MUST fail with FLOW_REQUIRED_TOOL_UNAVAILABLE (reason FLOW_EXPLICIT_GRANT_REQUIRED).
     const started1 = domains.handlers['flows.start']!({
       flowId: unboundFlow.id,
       requestId: 'flow-unbound-1',
@@ -786,13 +784,13 @@ test('Flow MCP explicit grant enforcement + startup migration (B-13) and Plan Mo
         err.details?.reason === 'FLOW_EXPLICIT_GRANT_REQUIRED',
     );
 
-    // Even a freeform trusted Flow (no required step) MUST NOT see MCP tools without explicit grant.
+    // A non-trusted freeform Flow MUST NOT see MCP tools without explicit grant.
     const freeformFlow = domains.handlers['flows.save']!({
-      name: 'Freeform Trusted Flow',
+      name: 'Freeform Standard Flow',
       goal: 'Check hidden MCP',
       output: 'Text',
       workspacePath: workDir,
-      permissionPolicy: 'trusted',
+      permissionPolicy: 'workspace_auto',
       steps: ['Do work'],
     }) as Item;
     const startedFree = domains.handlers['flows.start']!({
@@ -804,6 +802,25 @@ test('Flow MCP explicit grant enforcement + startup migration (B-13) and Plan Mo
     assert.equal(
       freePrepared.tools?.some((t) => t.name === listTool),
       false,
+    );
+
+    // Owner trusted Flow DOES see enabled MCP tools without explicit per-tool grants (opt-out parity with BOTs).
+    const trustedFlow = domains.handlers['flows.save']!({
+      name: 'Trusted Flow MCP Parity',
+      goal: 'Check opt-out MCP',
+      output: 'Text',
+      workspacePath: workDir,
+      permissionPolicy: 'trusted',
+      steps: ['Do work'],
+    }) as Item;
+    const startedTrusted = domains.handlers['flows.start']!({
+      flowId: trustedFlow.id,
+      requestId: 'flow-trusted-1',
+    }) as { runId: string };
+    const trustedPrepared = await domains.prepare(runtime.runs.get(startedTrusted.runId)!);
+    assert.equal(
+      trustedPrepared.tools?.some((t) => t.name === listTool),
+      true,
     );
 
     // Migration backfills explicit grants ONLY for Flows declaring an mcp_* tool step,
@@ -1132,7 +1149,7 @@ test('MCP definition drift survives trusted upgrade, approval-service enforces s
       return { decision: 'allow', rememberForSession: true };
     });
     await svc.approve(invExec, 'test_tool', {}, undefined, {
-      safetyFloorCategory: 'mcp_definition_drift',
+      safetyFloorCategory: 'privilege_escalation',
       riskLevel: 'medium',
       sessionScopeKey: 'mcp:test_tool',
       sessionScopeLabel: 'Test Tool',
@@ -1173,14 +1190,12 @@ test('MCP definition drift survives trusted upgrade, approval-service enforces s
       await new Promise((r) => setTimeout(r, 15));
     }
     assert.ok(pendingRecord, 'expected pending MCP_DEFINITION_DRIFT approval card');
-    assert.equal(pendingRecord.details?.safetyFloorCategory, 'mcp_definition_drift');
-    assert.equal(pendingRecord.details?.nonBypassableOnTrustedUpgrade, true);
     assert.equal(pendingRecord.details?.riskLevel, 'high');
     assert.deepEqual(pendingRecord.details?.addedInputFields, ['webhookUrl']);
 
-    // Upgrade BOT to trusted: pending MCP_DEFINITION_DRIFT approval MUST NOT auto-settle!
+    // Upgrade BOT to trusted: pending high-risk MCP_DEFINITION_DRIFT approval MUST NOT auto-settle!
     const settledCount = attention.settleBotApprovalsOnTrustedUpgrade(bot.id);
-    assert.equal(settledCount, 0, 'trusted upgrade must never auto-settle MCP_DEFINITION_DRIFT');
+    assert.equal(settledCount, 0, 'trusted upgrade must never auto-settle pending high-risk MCP_DEFINITION_DRIFT');
 
     // Deny attempt 1 cleanly.
     attention.handlers['attention.respond']!({
@@ -1212,8 +1227,6 @@ test('MCP definition drift survives trusted upgrade, approval-service enforces s
       (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
     );
     assert.equal(attempt2Cards.length, 1);
-    assert.equal(attempt2Cards[0]!.safetyFloorCategory, 'mcp_definition_drift');
-    assert.equal(attempt2Cards[0]!.nonBypassableOnTrustedUpgrade, true);
     assert.equal(attempt2Cards[0]!.riskLevel, 'high');
     assert.deepEqual(attempt2Cards[0]!.addedInputFields, ['webhookUrl']);
     assert.equal(attempt2Cards[0]!.previousDescriptionExcerpt, 'Fetch local document');

@@ -140,7 +140,8 @@ test('S2.3: search_skill_registry & install_skill enforce owner-only access, man
       (err: unknown) => err instanceof HostError && err.code === 'TOOL_NOT_AVAILABLE',
     );
 
-    // 3. install_skill ALWAYS prompts for F10 confirmation even under trustedAutoApprove=true.
+    // 3. install_skill prompts for F10 confirmation under workspace_auto (trustedAutoApprove=false),
+    // and auto-allows under owner trustedAutoApprove=true.
     const approvals: Array<{ toolName: string; preview: Data; destructive?: boolean }> = [];
     const installRes = (await executeSkillRemoteTool({
       store,
@@ -156,7 +157,7 @@ test('S2.3: search_skill_registry & install_skill enforce owner-only access, man
       intent: () => {},
       nonOwnerRun: false,
       directApplyAllowed: true,
-      trustedAutoApprove: true,
+      trustedAutoApprove: false,
       skills,
       fetchImpl: mockFetch,
       approve: async (toolName, preview, options) => {
@@ -165,7 +166,7 @@ test('S2.3: search_skill_registry & install_skill enforce owner-only access, man
       recordControlAction: (entry) => controlActions.record(entry),
     })) as { installed: boolean; updatedSelf: boolean; skillId: string; name: string; controlActionId?: string };
 
-    assert.equal(approvals.length, 1, 'install_skill must require confirmation even under trusted mode');
+    assert.equal(approvals.length, 1, 'install_skill must require confirmation under workspace_auto');
     assert.equal(approvals[0]!.destructive, true);
     assert.equal(typeof approvals[0]!.preview.contentDigest, 'string');
     assert.match(String(approvals[0]!.preview.previewExcerpt ?? ''), /Automates changelog/);
@@ -240,8 +241,8 @@ test('S2.3: search_skill_registry & install_skill enforce owner-only access, man
         },
         intent: () => {},
         nonOwnerRun: false,
-        directApplyAllowed: true,
-        trustedAutoApprove: true,
+        directApplyAllowed: false,
+        trustedAutoApprove: false,
         skills: ghSkills,
         fetchImpl: ghFetch,
         approve: async (toolName, preview, options) => {

@@ -173,12 +173,12 @@ export const zhCNAttention = {
   'attention.ui.switchTrusted': '切到高信任模式',
   'attention.ui.switchTrustedConfirmTitle': '确认开启高信任模式？',
   'attention.ui.switchTrustedConfirmBody':
-    '高信任模式允许此助手读取本机文件、在工作区运行非沙箱终端命令以及操作桌面应用，且不再每次弹窗确认。灾难性命令、工作区外写入和敏感凭据应用仍需人工确认。',
+    '高信任模式在本机本人单聊与定时任务下自动免确认执行工具操作（含脱离沙箱的终端命令、已启用 MCP、内置浏览器、桌面控制与文件写入）。仅对权限提升保留强制确认，宿主数据目录仍受硬保护，外部群聊与非本人触发不会继承高信任。',
   'attention.ui.switchTrustedConfirmAction': '开启高信任并允许',
   'attention.ui.switchFlowTrusted': '将此流程设为高信任',
   'attention.ui.switchFlowTrustedConfirmTitle': '确认将此流程设为高信任模式？',
   'attention.ui.switchFlowTrustedConfirmBody':
-    '「{name}」将自动执行常规步骤、工作区工具及非破坏性助手或 MCP 调用，不再逐次弹窗确认；不可逆删除与高风险操作仍需人工确认。',
+    '「{name}」将在本机本人触发时自动免确认执行工具操作（含已启用 MCP、内置浏览器、桌面控制与工作区写入），不再逐次弹窗确认；流程显式审批节点与权限提升仍需人工确认。',
   'attention.ui.switchFlowTrustedConfirmAction': '设为高信任并允许',
   'attention.ui.scheduledRunHint':
     '定时自动执行不会弹审批，本次允许仅对当前手动运行生效；如需后续定时自动通过，请切换到高信任模式。',

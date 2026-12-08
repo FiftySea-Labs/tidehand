@@ -698,8 +698,10 @@ test('P0-3 & P1-1: shared sessions are excluded from Initiative & loop_capture h
       return JSON.stringify({ add: [], resolve: [], summary: 'Zero-tool check' });
     });
     h.domains.tick?.(fakeNow);
-    await h.waitForLatestRun((r) => r.request.origin?.kind === 'loop_capture');
-    assert.match(toolBlockedError, /PROACTIVE_READ_ONLY_BLOCKED|TOOL_GRANT_CHANGED/);
+    const loopCaptureRun = await h.waitForLatestRun((r) => r.request.origin?.kind === 'loop_capture');
+    const settledLoopCapture = await h.runtime.runs.wait(loopCaptureRun.id);
+    assert.equal(settledLoopCapture.status, 'succeeded');
+    assert.match(toolBlockedError, /PROACTIVE_READ_ONLY_BLOCKED|TOOL_NOT_AVAILABLE/);
   } finally {
     await h.cleanup();
   }

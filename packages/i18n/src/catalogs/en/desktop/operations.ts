@@ -369,7 +369,7 @@ export const enDesktopOperations = defineMessages('desktop.operations', {
   'desktop.operations.noMatchingSchedules': 'No matching schedules.',
   'desktop.operations.enableTrustedAndRerun': 'Trust & rerun',
   'desktop.operations.enableTrustedAndRerunConfirm':
-    'Switch "{name}" to Trusted mode and rerun now? Standard tools will run without pausing for approval; destructive actions still require confirmation.',
+    'Switch "{name}" to Trusted mode and rerun now? Enabled tools will run automatically without pausing for approval; explicit Flow approval steps and privilege escalation still require confirmation.',
   'desktop.operations.calendarAllEntities': 'All',
   'desktop.operations.calendarFilterByEntity': 'Filter calendar by BOT or Flow',
   'desktop.operations.calendarLegendMore': '+{count} more',

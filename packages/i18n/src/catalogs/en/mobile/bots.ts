@@ -58,7 +58,7 @@ export const enMobileBots = defineMessages('mobile.bots', {
   'mobile.bots.createBotGroupChatOr': 'Create BOT, group chat, or manage groups',
   'mobile.bots.csvCopied': 'CSV copied',
   'mobile.bots.currentlyTrustedTightenHint':
-    'Currently Trusted (default auto-allow with a narrow safety floor; Mac-only to enable). Turn on the switch above to tighten to Ask.',
+    'Currently Trusted (auto-allows tools for owner runs; only privilege escalation requires confirmation; Mac-only to enable). Turn on the switch above to tighten to Ask.',
   'mobile.bots.currentlyUsing': 'Currently using',
   'mobile.bots.dailyTokens': 'Daily Tokens',
   'mobile.bots.default': 'Default',
@@ -415,9 +415,9 @@ export const enMobileBots = defineMessages('mobile.bots', {
   'mobile.bots.upgradeHostToElevatePrivilege': 'Upgrade TideHand on your Mac host to elevate permissions remotely.',
   'mobile.bots.enableTrustedTitle': 'Enable Trusted mode?',
   'mobile.bots.enableTrustedMessageBot':
-    'Trusted mode allows this BOT to run tools on your Mac without asking each time, and approves eligible pending requests. Destructive commands and sensitive desktop apps still require confirmation.',
+    'Trusted mode allows this BOT to run enabled tools on your Mac automatically without asking each time, and approves eligible pending requests. Privilege escalation still requires confirmation, and external groups or non-owner runs never inherit trusted mode.',
   'mobile.bots.enableTrustedMessageFlow':
-    'Trusted mode allows this Flow to run tools on your Mac without asking each time, and approves eligible pending requests. Destructive commands and sensitive desktop apps still require confirmation.',
+    'Trusted mode allows this Flow to run enabled tools on your Mac automatically without asking each time, and approves eligible pending requests. Explicit Flow approval steps and privilege escalation still require confirmation.',
   'mobile.bots.enableTrustedConfirm': 'Enable Trusted',
   'mobile.bots.enableShellTitle': 'Allow terminal commands?',
   'mobile.bots.enableShellMessage':

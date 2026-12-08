@@ -1371,8 +1371,11 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
     discoveredTools: McpToolEntry[],
     discoveredProtocol: string,
     data: Data,
-    revalidate: (context?: { driftApproved?: boolean }) => void,
-    onRiskEscalated?: (updatedTool: McpToolEntry, driftSummary: McpToolDriftSummary) => Promise<void>,
+    revalidate: (context?: { driftApproved?: boolean; trustedBypass?: boolean }) => void,
+    onRiskEscalated?: (
+      updatedTool: McpToolEntry,
+      driftSummary: McpToolDriftSummary,
+    ) => Promise<'human_approved' | 'trusted_bypass' | undefined> | Promise<void>,
   ): Promise<void> {
     const syncOutcome = await withServerRefreshLock(server.id, () => {
       // Verify server config/version/enablement is still current BEFORE persisting synced
@@ -1446,6 +1449,7 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
       match.riskEscalated === true ||
       (tool.schemaDigest !== match.schemaDigest && isMcpToolDefinitionReviewRequired(directReasons));
     let driftApproved = false;
+    let trustedBypass = false;
     if (requiresEscalationReview) {
       const driftSummary = summarizeMcpToolDrift(baselineTool, match, effectiveReasons);
       if (!onRiskEscalated) {
@@ -1458,18 +1462,24 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
           reason: 'mcp_definition_drift',
         });
       }
-      await onRiskEscalated(match, driftSummary);
+      const escalationOutcome = await onRiskEscalated(match, driftSummary);
       requireCurrent(server);
-      await approveToolDefinitionDrift(
-        server.id,
-        match.name,
-        match.qualifiedName,
-        match.schemaDigest,
-        tool.schemaDigest,
-      );
+      if (escalationOutcome === 'trusted_bypass') {
+        // Owner `trusted` execution bypasses drift review for THIS run only without
+        // globally clearing `riskEscalated` or migrating grants for `ask`/`workspace_auto` executors.
+        trustedBypass = true;
+      } else {
+        await approveToolDefinitionDrift(
+          server.id,
+          match.name,
+          match.qualifiedName,
+          match.schemaDigest,
+          tool.schemaDigest,
+        );
+      }
       driftApproved = true;
     }
-    revalidate(driftApproved ? { driftApproved: true } : undefined);
+    revalidate(driftApproved ? { driftApproved: true, ...(trustedBypass ? { trustedBypass: true } : {}) } : undefined);
   }
 
   function isArgumentsInvalidForCachedMatch(tools: readonly McpToolEntry[], toolName: string, data: Data): boolean {
@@ -1487,9 +1497,12 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
     found: NonNullable<ReturnType<typeof find>>,
     data: Data,
     signal: AbortSignal,
-    revalidate: (context?: { driftApproved?: boolean }) => void,
+    revalidate: (context?: { driftApproved?: boolean; trustedBypass?: boolean }) => void,
     executorKey = 'host',
-    onRiskEscalated?: (updatedTool: McpToolEntry, driftSummary: McpToolDriftSummary) => Promise<void>,
+    onRiskEscalated?: (
+      updatedTool: McpToolEntry,
+      driftSummary: McpToolDriftSummary,
+    ) => Promise<'human_approved' | 'trusted_bypass' | undefined> | Promise<void>,
   ) {
     const { server, tool } = found;
     if (signal.aborted) throw new HostError('RUN_CANCELLED');

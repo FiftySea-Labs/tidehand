@@ -814,7 +814,8 @@ test('Approval safety-floor non-downgrade, 5 high-risk callers, external-write a
     attention.invalidateRun(waitingRun.id);
     await pendingPromise.catch(() => {});
 
-    // 4. executeDeleteFlow, install_skill, and catastrophic ssh_exec pass safetyFloorCategory & nonBypassableOnTrustedUpgrade.
+    // 4. executeDeleteFlow, install_skill, and catastrophic ssh_exec require high-risk approval under workspace_auto
+    //    and auto-allow without prompting under owner trusted mode.
     const flows = createFlows(
       store,
       {
@@ -837,6 +838,37 @@ test('Approval safety-floor non-downgrade, 5 high-risk callers, external-write a
       },
     });
     let deleteOpts: Data | undefined;
+    await assert.rejects(
+      () =>
+        executeDeleteFlow({
+          store,
+          execution: exec,
+          ctx: {
+            run: baseRun,
+            permissionPolicy: 'workspace_auto',
+            workspace: { workspacePath: dir, policy: 'workspace_auto', allowWorkspaceWrite: true },
+            allowHostMcpAndCua: true,
+            trustedAutoApprove: false,
+            directApplyAllowed: false,
+            nonOwnerRun: false,
+            isGroupChannel: false,
+            isNativeGroupChat: false,
+            isReadOnlyHeartbeat: false,
+          },
+          input: { flowId: flowToDelete.id },
+          intent: () => {},
+          flows: () => flows,
+          approve: async (_e, _n, _p, _t, opts) => {
+            deleteOpts = opts as Data;
+            throw new HostError('TOOL_APPROVAL_DENIED');
+          },
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
+    );
+    assert.equal(deleteOpts?.destructive, true);
+    assert.equal(deleteOpts?.riskLevel, 'high');
+
+    let trustedDeletePrompted = false;
     await executeDeleteFlow({
       store,
       execution: exec,
@@ -855,12 +887,11 @@ test('Approval safety-floor non-downgrade, 5 high-risk callers, external-write a
       input: { flowId: flowToDelete.id },
       intent: () => {},
       flows: () => flows,
-      approve: async (_e, _n, _p, _t, opts) => {
-        deleteOpts = opts as Data;
+      approve: async () => {
+        trustedDeletePrompted = true;
       },
     });
-    assert.equal(deleteOpts?.safetyFloorCategory, 'delete_flow');
-    assert.equal(deleteOpts?.nonBypassableOnTrustedUpgrade, true);
+    assert.equal(trustedDeletePrompted, false);
 
     const skills = createSkills(store, flows, { dataRoot: dir });
     let remoteSkillOpts: Data | undefined;
@@ -881,8 +912,8 @@ test('Approval safety-floor non-downgrade, 5 high-risk callers, external-write a
           input: { sourceKind: 'github', source: 'acme/demo-skill' },
           intent: () => {},
           nonOwnerRun: false,
-          directApplyAllowed: true,
-          trustedAutoApprove: true,
+          directApplyAllowed: false,
+          trustedAutoApprove: false,
           skills,
           fetchImpl: mockFetch,
           approve: async (_n, _p, opts) => {
@@ -892,8 +923,8 @@ test('Approval safety-floor non-downgrade, 5 high-risk callers, external-write a
         }),
       (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
     );
-    assert.equal(remoteSkillOpts?.safetyFloorCategory, 'executable_skill');
-    assert.equal(remoteSkillOpts?.nonBypassableOnTrustedUpgrade, true);
+    assert.equal(remoteSkillOpts?.destructive, true);
+    assert.equal(remoteSkillOpts?.riskLevel, 'high');
 
     store.put('ssh_hosts', {
       id: 'ssh-1',
@@ -915,7 +946,7 @@ test('Approval safety-floor non-downgrade, 5 high-risk callers, external-write a
           input: { alias: 'prod', command: 'rm -rf /' },
           intent: () => {},
           nonOwnerRun: false,
-          trustedAutoApprove: true,
+          trustedAutoApprove: false,
           capabilities: { ssh: true, android: false },
           approve: async (_n, _p, opts) => {
             sshOpts = opts as Data;
@@ -924,8 +955,8 @@ test('Approval safety-floor non-downgrade, 5 high-risk callers, external-write a
         }),
       (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
     );
-    assert.equal(sshOpts?.safetyFloorCategory, 'catastrophic_shell');
-    assert.equal(sshOpts?.nonBypassableOnTrustedUpgrade, true);
+    assert.equal(sshOpts?.destructive, true);
+    assert.equal(sshOpts?.riskLevel, 'high');
 
     // 5. reconcileDirectFlowToolSuccess skips DAG flows (executionMode === 'dag').
     const dagFlowRun: Run = {

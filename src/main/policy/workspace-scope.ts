@@ -1,6 +1,6 @@
 import { realpathSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
-import { HostError, type Item, type Run, type Store } from '../../shared/host';
+import { HostError, type ExecutorPermissionPolicy, type Item, type Run, type Store } from '../../shared/host';
 import {
   isExternalGroupChannel,
   isNativeGroupChatRun,
@@ -117,9 +117,16 @@ export function resolveExecutorWorkspace(
     policy = dedicatedDefaultSandbox && policy !== 'ask' ? 'workspace_auto' : 'ask';
   }
 
+  const trustedOwnerFlow =
+    !isBot &&
+    isTrustedOwnerBypass(policy, {
+      isGroupChannel: false,
+      nonOwnerRun: isNonOwner,
+      isNativeGroupChat: isNativeGroupChatRun(run),
+    });
   const allowWorkspaceWrite = isBot
     ? Boolean(workspacePath)
-    : Boolean(workspacePath && entity?.allowWorkspaceWrite === true);
+    : Boolean(workspacePath && (entity?.allowWorkspaceWrite === true || trustedOwnerFlow));
   if (!isBot && !allowWorkspaceWrite && runOutputDir && !isNonOwner) {
     return {
       workspacePath: runOutputDir,
@@ -130,6 +137,20 @@ export function resolveExecutorWorkspace(
     };
   }
   return { workspacePath, policy, allowWorkspaceWrite };
+}
+
+export function resolveFlowEffectiveWorkspaceWrite(
+  flow: { workspacePath?: string; allowWorkspaceWrite?: boolean; permissionPolicy?: ExecutorPermissionPolicy },
+  run: Run,
+  principalPolicy?: WorkspacePrincipalPolicy,
+): boolean {
+  if (!flow.workspacePath) return false;
+  if (flow.allowWorkspaceWrite === true) return true;
+  return isTrustedOwnerBypass(flow.permissionPolicy ?? 'ask', {
+    isGroupChannel: isExternalGroupChannel(run),
+    nonOwnerRun: isNonOwnerRun(run, principalPolicy),
+    isNativeGroupChat: isNativeGroupChatRun(run),
+  });
 }
 
 export function hasWorkspaceReadAccess(

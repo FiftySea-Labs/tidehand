@@ -20,6 +20,7 @@ import {
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { z } from 'zod';
+import { STORE_TABLES } from '../../shared/store-tables';
 import { shouldRequireToolApproval } from '../tools/approval-middleware';
 import type { TrustedSafetyFloorCategory } from '../policy/trusted-policy';
 import { resolveBotUpdateApprovalPlan } from './bots/update-approval';
@@ -982,8 +983,21 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
     const nextPolicy: ExecutorPermissionPolicy = parsed.permissionPolicy ?? currentPolicy;
     const currentAllowShell = isShellAllowed('bot', existing);
     const nextAllowShell = parsed.allowShell !== undefined ? parsed.allowShell : currentAllowShell;
-    const permissionWidened =
+    const directPermissionWidened =
       POLICY_RANK[nextPolicy] > POLICY_RANK[currentPolicy] || (nextAllowShell === true && !currentAllowShell);
+    // Editing instructions (`role` / `workspaceAgentsMd`) on a peer BOT that holds broader
+    // privileges (higher policy, shell access, or another workspace) than the caller is a
+    // privilege-escalation vector and must remain gated even under `trusted` mode.
+    const callerBot = existing.id !== callerBotId ? store.get<Bot>(STORE_TABLES.bots, callerBotId) : undefined;
+    const callerPolicy: ExecutorPermissionPolicy = callerBot?.permissionPolicy ?? 'workspace_auto';
+    const callerAllowShell = callerBot ? isShellAllowed('bot', callerBot) : false;
+    const crossBotInstructionEscalation =
+      existing.id !== callerBotId &&
+      (parsed.role !== undefined || parsed.workspaceAgentsMd !== undefined) &&
+      (POLICY_RANK[currentPolicy] > POLICY_RANK[callerPolicy] ||
+        (currentAllowShell && !callerAllowShell) ||
+        Boolean(existing.workspacePath && existing.workspacePath !== callerBot?.workspacePath));
+    const permissionWidened = directPermissionWidened || crossBotInstructionEscalation;
 
     // One-way anti-self-escalation ratchet:
     // a BOT may never widen its own permissionPolicy or enable allowShell for itself.
@@ -1278,7 +1292,6 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
         approvalTier: ARCHIVE_BOT_SPEC.approvalTier,
         trustedAutoApprove,
         destructive: true,
-        safetyFloorCategory: 'archive_bot',
       })
     ) {
       await approve(
@@ -1296,8 +1309,6 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
           destructive: true,
           riskLevel: 'high',
           approvalType: 'bot_lifecycle',
-          safetyFloorCategory: 'archive_bot',
-          nonBypassableOnTrustedUpgrade: true,
         },
       );
     }

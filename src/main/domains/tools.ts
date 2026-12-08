@@ -547,9 +547,6 @@ export function createTools(
                 : `Workspace Shell (${req.cwd} · Unsandboxed)`,
               destructive: isDangerous,
               riskLevel: shellRiskLevel,
-              ...(req.assessment.catastrophic
-                ? { safetyFloorCategory: 'catastrophic_shell' as const, nonBypassableOnTrustedUpgrade: true }
-                : {}),
               sensitiveReason:
                 req.assessment.risk === 'dangerous_blocked'
                   ? 'SHELL_DANGEROUS_COMMAND_REVIEW'
@@ -583,7 +580,7 @@ export function createTools(
             !ctx.isReadOnlyHeartbeat &&
             Boolean(
               computer?.isReady() &&
-                (execution.run.request.executor.kind === 'bot'
+                (execution.run.request.executor.kind === 'bot' || ctx.trustedAutoApprove
                   ? !isComputerUseOptedOut(execution.run.request.executor)
                   : grants(execution.run).some((grant) => grant.toolName === COMPUTER_USE_GRANT_NAME)),
             ),
@@ -642,7 +639,7 @@ export function createTools(
             destinationOverride: isExternalWrite ? `External file (${relPath})` : `Workspace (${relPath})`,
             riskLevel: isExternalWrite ? 'high' : 'low',
             ...(isExternalWrite
-              ? { sensitiveReason: 'EXTERNAL_FILE_WRITE_REVIEW', nonBypassableOnTrustedUpgrade: true }
+              ? { sensitiveReason: 'EXTERNAL_FILE_WRITE_REVIEW' }
               : {
                   sessionScopeKey: 'workspace:edit',
                   sessionScopeLabel: 'Edit workspace files',

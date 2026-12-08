@@ -94,14 +94,6 @@ export function evaluateToolApprovalPolicy(input: ToolApprovalPolicyInput): Tool
   }
 
   if (ctx.trustedAutoApprove) {
-    if (destructive) {
-      return {
-        requiresApproval: true,
-        destructive: true,
-        riskLevel: 'high',
-        sessionApprovalEligible: false,
-      };
-    }
     return {
       requiresApproval: false,
       destructive: false,

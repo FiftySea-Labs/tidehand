@@ -24,7 +24,9 @@ import {
   canResolveUnattendedBlockViaTrustedUpgrade,
   HIGH_RISK_SENSITIVE_REASONS,
   isExternalGroupChannel,
+  isNativeGroupChatRun,
   isNonOwnerRun,
+  isTrustedOwnerBypass,
   isUnattendedFailClosedRun,
   permissionPolicyRank,
 } from '../policy/trusted-policy';
@@ -126,6 +128,14 @@ export function captureApprovalSecuritySnapshot(
   const kind = run.request.executor.kind;
   if (kind !== 'bot' && kind !== 'flow') return undefined;
   const entity = readExecutorRecord(store, run.request.executor);
+  const effectivePolicy = normalizedExecutorPolicy(kind, entity?.permissionPolicy);
+  const trustedOwnerFlow =
+    kind === 'flow' &&
+    isTrustedOwnerBypass(effectivePolicy, {
+      isGroupChannel: isExternalGroupChannel(run),
+      nonOwnerRun: isNonOwnerRun(run, resolveRunPolicy(run)),
+      isNativeGroupChat: isNativeGroupChatRun(run),
+    });
   return {
     executorKind: kind,
     executorId: run.request.executor.id,
@@ -133,7 +143,7 @@ export function captureApprovalSecuritySnapshot(
     archived: entity?.archived === true,
     policyRank: permissionPolicyRank(entity?.permissionPolicy, kind),
     shellAllowed: isShellAllowed(kind, entity),
-    allowWorkspaceWrite: kind === 'flow' ? entity?.allowWorkspaceWrite === true : true,
+    allowWorkspaceWrite: kind === 'flow' ? entity?.allowWorkspaceWrite === true || trustedOwnerFlow : true,
     workspacePath: entity?.workspacePath ?? '',
     planMode: readRunPlanMode(store, run),
     aclVersion: resolveRunPolicy(run)?.version,

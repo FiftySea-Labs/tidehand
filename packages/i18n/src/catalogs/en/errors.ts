@@ -69,6 +69,8 @@ export const enErrors = defineMessages('errors', {
     'The service did not return this model or a model directory. Check the address or enter the model ID.',
   'errors.host.MODEL_PROTOCOL_UNAVAILABLE': 'This model requires an API format TideHand does not support.',
   'errors.host.MODEL_PROTOCOL_ERROR': 'The model provider returned a protocol error. Retry or check provider logs.',
+  'errors.host.EXECUTION_UNKNOWN':
+    'One or more external actions could not be verified before this turn ended. Check whether the action already took effect before retrying.',
   'errors.host.MODEL_OUTPUT_TRUNCATED':
     'The model hit its output token limit before generating a final reply. Retry or switch to a model with a higher output limit.',
   'errors.host.MODEL_PROTOCOL_TIMEOUT': 'Timed out waiting for the model provider response. Please retry.',

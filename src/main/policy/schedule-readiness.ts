@@ -509,7 +509,10 @@ export function evaluateScheduleReadiness(store: Store, target: ObjectRef): Sche
       const grant = flowGrantsByTool.get(qualifiedName);
       const resolved = mcpToolLookup.get(qualifiedName);
       const serverName = resolved ? readEntityName(resolved.server, resolved.server.id) : undefined;
-      if (opts.requireGrant && !grant) {
+      const serverOptedOut = Boolean(
+        resolved && store.get(STORE_TABLES.mcp_server_optouts, `flow:${flow.id}:${resolved.server.id}`),
+      );
+      if ((opts.requireGrant && !grant) || (policy === 'trusted' && serverOptedOut)) {
         pushBlocker({
           code: 'FLOW_MCP_GRANT_MISSING',
           severity: 'blocking',
@@ -563,7 +566,7 @@ export function evaluateScheduleReadiness(store: Store, target: ObjectRef): Sche
       const schemaDrifted = Boolean(
         grant?.schemaDigest && tool.schemaDigest && grant.schemaDigest !== tool.schemaDigest,
       );
-      if (tool.riskEscalated === true || schemaDrifted) {
+      if (policy !== 'trusted' && (tool.riskEscalated === true || schemaDrifted)) {
         pushBlocker({
           code: 'FLOW_MCP_DRIFT_DETECTED',
           severity: 'blocking',
@@ -579,6 +582,7 @@ export function evaluateScheduleReadiness(store: Store, target: ObjectRef): Sche
         });
       }
       if (
+        policy !== 'trusted' &&
         opts.checkIrreversible &&
         (isIrreversibleMcpTool(tool.name ?? qualifiedName, tool.annotations) ||
           isIrreversibleMcpTool(qualifiedName, tool.annotations))
@@ -620,8 +624,8 @@ export function evaluateScheduleReadiness(store: Store, target: ObjectRef): Sche
         if (toolName.startsWith('mcp_')) {
           inspectedMcpTools.add(toolName);
           inspectMcpToolReference(toolName, {
-            requireGrant: true,
-            checkIrreversible: true,
+            requireGrant: policy !== 'trusted',
+            checkIrreversible: policy !== 'trusted',
             stepId,
             stepTitle,
           });
