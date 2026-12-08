@@ -337,7 +337,11 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
     ignoreFollowUp,
     closeFollowUp,
     getProactiveConfig,
+    listProactiveAuditLogs,
     saveProactiveConfig,
+    bootstrapProactive,
+    runProactiveCheckNow,
+    manageProactiveLoop,
     listBotWaits,
     closeBotWait,
     setBotNotificationLevel,
@@ -652,11 +656,16 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
         onRespondFollowUp={respondFollowUp}
         onIgnoreFollowUp={ignoreFollowUp}
         onCloseFollowUp={closeFollowUp}
-        proactiveSupported={hostCapabilities.has('proactive-v1')}
+        proactiveSupported={Boolean(ownerAccess && hostCapabilities.has('proactive-v1'))}
+        proactivePresenceSupported={Boolean(ownerAccess && hostCapabilities.has('proactive-presence-v1'))}
         ownerAccess={ownerAccess}
         webhooksSupported={hostCapabilities.has('webhook-remote-v1')}
         onLoadProactiveConfig={getProactiveConfig}
+        onLoadProactiveAuditLogs={listProactiveAuditLogs}
         onSaveProactiveConfig={saveProactiveConfig}
+        onBootstrapProactive={bootstrapProactive}
+        onRunProactiveCheckNow={runProactiveCheckNow}
+        onManageProactiveLoop={manageProactiveLoop}
         onLoadWaits={listBotWaits}
         onCloseWait={closeBotWait}
         onSetBotNotificationLevel={setBotNotificationLevel}

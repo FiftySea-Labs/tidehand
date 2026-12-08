@@ -1,11 +1,13 @@
 import { useMemo } from 'react';
 import { Pressable, SectionList, Switch, Text, TextInput, View } from 'react-native';
 import {
+  cadenceToRhythm,
   formatRemoteScheduleHuman,
   type BotEventWaitPublic,
   type BotNotificationLevel,
   type InboundWebhookSummary,
   type ProactiveConfigPublic,
+  type ProactiveRhythm,
   type WebhookRelayStatusSummary,
 } from '@tidehand/remote-protocol';
 import {
@@ -43,7 +45,12 @@ export function BotInspectorActivityTab(props: {
   onChangeReplyDraft: (text: string) => void;
   onStartReply: (followUpId: string) => void;
   onCancelReply: () => void;
+  onOpenProactiveDetail?: () => void;
   onToggleProactive?: (nextEnabled: boolean) => void;
+  onChangeProactiveRhythm?: (rhythm: ProactiveRhythm) => void;
+  onBootstrapProactive?: () => void;
+  onRunProactiveCheckNow?: () => void;
+  onDismissProactiveLoop?: (loopId: string) => void;
   onChangeBotNotifyLevel?: (level: BotNotificationLevel | 'inherit') => void;
   onToggleWebhookEnabled?: (id: string, enabled: boolean) => Promise<void>;
   onRotateWebhookUrl?: (id: string) => Promise<void>;
@@ -110,8 +117,40 @@ export function BotInspectorActivityTab(props: {
       )}
       renderItem={({ item: entry }) => {
         if (entry.kind === 'proactive') {
-          const enabled = Boolean(props.proactiveConfig?.enabled);
-          const cadence = props.proactiveConfig?.cadence ?? '2h';
+          const cfg = props.proactiveConfig;
+          const enabled = Boolean(cfg?.enabled);
+          const rhythm: ProactiveRhythm = cfg?.rhythm ?? cadenceToRhythm(cfg?.cadence);
+          const activeFocusItems = (cfg?.checklistItems ?? []).filter((item) => item.enabled);
+          const openLoops = (cfg?.openLoops ?? []).filter((loop) => loop.status === 'open');
+          const totalFocus = activeFocusItems.length + openLoops.length;
+          const readiness = cfg?.readinessState;
+          const isBootstrapping = readiness === 'bootstrapping' || cfg?.bootstrapStatus === 'running';
+
+          const rhythmLabel = (r: ProactiveRhythm) =>
+            r === 'light'
+              ? tMobile(props.language, 'mobile.bots.proactiveRhythmLight')
+              : r === 'frequent'
+                ? tMobile(props.language, 'mobile.bots.proactiveRhythmFrequent')
+                : tMobile(props.language, 'mobile.bots.proactiveRhythmBalanced');
+
+          const statusHeadline = !enabled
+            ? tMobile(props.language, 'mobile.bots.proactiveOff')
+            : isBootstrapping
+              ? tMobile(props.language, 'mobile.bots.proactiveBootstrapping')
+              : readiness === 'waiting_for_focus' || totalFocus === 0
+                ? tMobile(props.language, 'mobile.bots.proactiveWaitingForFocus')
+                : readiness === 'paused_budget' || readiness === 'paused_cap'
+                  ? tMobile(props.language, 'mobile.bots.proactivePausedLimit')
+                  : readiness === 'quiet_hours'
+                    ? `${tMobile(props.language, 'mobile.bots.proactiveQuietHours')} · ${rhythmLabel(rhythm)}`
+                    : `${rhythmLabel(rhythm)} · ${tMobile(props.language, 'mobile.bots.proactiveFocusCount', { count: totalFocus })}`;
+
+          const statusColor = !enabled
+            ? theme.colors.text
+            : readiness === 'waiting_for_focus' || (enabled && !isBootstrapping && totalFocus === 0)
+              ? theme.colors.warning
+              : theme.colors.text;
+
           return (
             <View
               style={[
@@ -120,11 +159,7 @@ export function BotInspectorActivityTab(props: {
               ]}
             >
               <View style={styles.rowBetween}>
-                <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '600' }}>
-                  {enabled
-                    ? `${tMobile(props.language, 'mobile.bots.proactiveOn')} · ${cadence}`
-                    : tMobile(props.language, 'mobile.bots.proactiveOff')}
-                </Text>
+                <Text style={{ color: statusColor, fontSize: 13.5, fontWeight: '600', flex: 1 }}>{statusHeadline}</Text>
                 {props.canEditBot && props.onToggleProactive ? (
                   <Pressable
                     disabled={props.busy}
@@ -149,6 +184,130 @@ export function BotInspectorActivityTab(props: {
                   </Pressable>
                 ) : null}
               </View>
+
+              {props.canEditBot && props.onChangeProactiveRhythm ? (
+                <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                  {(['light', 'balanced', 'frequent'] as const).map((r) => {
+                    const active = rhythm === r;
+                    return (
+                      <Pressable
+                        key={r}
+                        disabled={props.busy}
+                        onPress={() => props.onChangeProactiveRhythm?.(r)}
+                        style={[
+                          styles.pillBtn,
+                          {
+                            backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
+                            borderColor: active ? theme.colors.accent : theme.colors.border,
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={{
+                            color: active ? theme.colors.accent : theme.colors.textSecondary,
+                            fontSize: 11.5,
+                            fontWeight: active ? '600' : '500',
+                          }}
+                        >
+                          {rhythmLabel(r)}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                  {totalFocus === 0 && props.onBootstrapProactive ? (
+                    <Pressable
+                      disabled={props.busy || isBootstrapping}
+                      onPress={props.onBootstrapProactive}
+                      style={[
+                        styles.pillBtn,
+                        {
+                          backgroundColor: theme.colors.ctaNeutral,
+                          borderColor: theme.colors.ctaNeutral,
+                        },
+                      ]}
+                    >
+                      <Text style={{ color: theme.colors.onCtaNeutral, fontSize: 11.5, fontWeight: '600' }}>
+                        {tMobile(props.language, 'mobile.bots.proactiveSuggestFocus')}
+                      </Text>
+                    </Pressable>
+                  ) : totalFocus > 0 && props.onRunProactiveCheckNow ? (
+                    <Pressable
+                      disabled={props.busy || isBootstrapping}
+                      onPress={props.onRunProactiveCheckNow}
+                      style={[
+                        styles.pillBtn,
+                        {
+                          backgroundColor: theme.colors.quiet,
+                          borderColor: theme.colors.border,
+                        },
+                      ]}
+                    >
+                      <Text style={{ color: theme.colors.text, fontSize: 11.5, fontWeight: '500' }}>
+                        {tMobile(props.language, 'mobile.bots.proactiveRunNow')}
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                  {props.onOpenProactiveDetail ? (
+                    <Pressable
+                      disabled={props.busy}
+                      onPress={props.onOpenProactiveDetail}
+                      style={[
+                        styles.pillBtn,
+                        {
+                          backgroundColor: theme.colors.quiet,
+                          borderColor: theme.colors.border,
+                          marginLeft: 'auto',
+                        },
+                      ]}
+                    >
+                      <Text style={{ color: theme.colors.accent, fontSize: 11.5, fontWeight: '600' }}>
+                        {tMobile(props.language, 'mobile.bots.proactiveManage')} ›
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+              ) : null}
+
+              {activeFocusItems.length > 0 ? (
+                <View style={{ gap: 4 }}>
+                  <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>
+                    {tMobile(props.language, 'mobile.bots.proactiveFocusItems')}
+                  </Text>
+                  {activeFocusItems.slice(0, 4).map((item) => (
+                    <Text key={item.id} numberOfLines={2} style={{ color: theme.colors.textSecondary, fontSize: 12.5 }}>
+                      · {item.text}
+                      {item.origin === 'bootstrap'
+                        ? ` (${tMobile(props.language, 'mobile.bots.proactiveSuggestedTag')})`
+                        : ''}
+                    </Text>
+                  ))}
+                </View>
+              ) : null}
+
+              {openLoops.length > 0 ? (
+                <View style={{ gap: 4 }}>
+                  <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>
+                    {tMobile(props.language, 'mobile.bots.proactiveOpenLoops')}
+                  </Text>
+                  {openLoops.slice(0, 4).map((loop) => (
+                    <View key={loop.id} style={styles.rowBetween}>
+                      <Text
+                        numberOfLines={1}
+                        style={{ color: theme.colors.textSecondary, fontSize: 12.5, flex: 1, marginRight: 8 }}
+                      >
+                        · {loop.title}
+                      </Text>
+                      {props.canEditBot && props.onDismissProactiveLoop ? (
+                        <Pressable disabled={props.busy} onPress={() => props.onDismissProactiveLoop?.(loop.id)}>
+                          <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>
+                            {tMobile(props.language, 'mobile.bots.proactiveDismiss')}
+                          </Text>
+                        </Pressable>
+                      ) : null}
+                    </View>
+                  ))}
+                </View>
+              ) : null}
               {props.canEditBot && props.onChangeBotNotifyLevel ? (
                 <View style={{ gap: 6 }}>
                   <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>

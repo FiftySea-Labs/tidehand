@@ -147,6 +147,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
     'composer-ux-v1',
     'library-v1',
     'proactive-v1',
+    'proactive-presence-v1',
     'webhook-remote-v1',
     'memory-lifecycle-v1',
     'unified-inbox-v1',
@@ -610,6 +611,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
             action === 'schedules.runNow' ||
             action === 'memory.curateNow' ||
             action === 'proactive.runCheckNow' ||
+            action === 'proactive.bootstrapNow' ||
             action === 'remote.switchOfferRespond' ||
             action === 'inbox.batchAction')
         ) {

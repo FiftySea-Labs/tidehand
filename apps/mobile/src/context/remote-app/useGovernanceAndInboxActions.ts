@@ -4,6 +4,7 @@ import {
   buildLegacyInboxSnapshot,
   parseRemoteSettingsOverview,
   RemoteProtocolError,
+  rhythmToCadence,
   unwrapQuietHoursResponse,
   type BotEventWaitPublic,
   type BotNotificationLevel,
@@ -120,7 +121,26 @@ export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
       try {
         return await rpc.invoke<ProactiveConfigPublic>('proactive.getConfig', { botId });
       } catch {
+        // Best-effort read; older hosts without proactive-v1 return null.
         return null;
+      }
+    },
+    [getActiveRpc],
+  );
+
+  const listProactiveAuditLogs = useCallback(
+    async (botId: string, limit = 25): Promise<import('@tidehand/remote-protocol').ProactiveAuditLogPublic[]> => {
+      const rpc = getActiveRpc();
+      if (!rpc) return [];
+      try {
+        const res = await rpc.invoke<import('@tidehand/remote-protocol').ProactiveAuditLogPublic[]>(
+          'proactive.listAuditLogs',
+          { botId, limit },
+        );
+        return Array.isArray(res) ? res : [];
+      } catch {
+        // Best-effort read; return empty list if unsupported or offline.
+        return [];
       }
     },
     [getActiveRpc],
@@ -129,8 +149,11 @@ export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
   const saveProactiveConfig = useCallback(
     async (input: {
       botId: string;
+      expectedVersion?: number;
       enabled?: boolean;
+      rhythm?: ProactiveConfigPublic['rhythm'];
       cadence?: ProactiveConfigPublic['cadence'];
+      autoCaptureLoops?: boolean;
       checklistItems?: ProactiveConfigPublic['checklistItems'];
       dailyTokenBudget?: number;
       dailyNotificationCap?: number;
@@ -138,7 +161,43 @@ export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
     }): Promise<ProactiveConfigPublic | null> => {
       const rpc = getActiveRpc();
       if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
-      return rpc.invoke<ProactiveConfigPublic>('proactive.saveConfig', input);
+      const payload =
+        input.rhythm !== undefined && input.cadence === undefined
+          ? { ...input, cadence: rhythmToCadence(input.rhythm) }
+          : input;
+      return rpc.invoke<ProactiveConfigPublic>('proactive.saveConfig', payload);
+    },
+    [getActiveRpc],
+  );
+
+  const bootstrapProactive = useCallback(
+    async (botId: string): Promise<void> => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      await rpc.invoke('proactive.bootstrapNow', { botId });
+    },
+    [getActiveRpc],
+  );
+
+  const runProactiveCheckNow = useCallback(
+    async (botId: string): Promise<void> => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      await rpc.invoke('proactive.runCheckNow', { botId });
+    },
+    [getActiveRpc],
+  );
+
+  const manageProactiveLoop = useCallback(
+    async (input: {
+      botId: string;
+      expectedVersion?: number;
+      loopId: string;
+      action: 'dismiss' | 'resolve' | 'promote';
+    }): Promise<ProactiveConfigPublic | null> => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      return rpc.invoke<ProactiveConfigPublic>('proactive.manageLoop', input);
     },
     [getActiveRpc],
   );
@@ -564,7 +623,11 @@ export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
       getSettingsOverview,
       setQuietHours,
       getProactiveConfig,
+      listProactiveAuditLogs,
       saveProactiveConfig,
+      bootstrapProactive,
+      runProactiveCheckNow,
+      manageProactiveLoop,
       sendProactiveFeedbackAction,
       fetchUnifiedInbox,
       dismissInboxItems,
@@ -600,7 +663,11 @@ export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
       getSettingsOverview,
       setQuietHours,
       getProactiveConfig,
+      listProactiveAuditLogs,
       saveProactiveConfig,
+      bootstrapProactive,
+      runProactiveCheckNow,
+      manageProactiveLoop,
       sendProactiveFeedbackAction,
       fetchUnifiedInbox,
       dismissInboxItems,

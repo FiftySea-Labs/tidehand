@@ -4,6 +4,7 @@ import type {
   BotEventWaitPublic,
   BotNotificationLevel,
   InboundWebhookSummary,
+  ProactiveAuditLogPublic,
   ProactiveConfigPublic,
   WebhookRelayStatusSummary,
 } from '@tidehand/remote-protocol';
@@ -25,6 +26,7 @@ import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { BotInspectorActivityTab } from './bot-inspector/BotInspectorActivityTab';
 import { BotInspectorOverviewTab, type BotInspectorActionRow } from './bot-inspector/BotInspectorOverviewTab';
+import { BotInspectorProactiveView } from './bot-inspector/BotInspectorProactiveView';
 import { botInspectorStyles as styles } from './bot-inspector/botInspectorStyles';
 import { KeyboardAwareBottomSheet } from './KeyboardAwareBottomSheet';
 import { Reicon } from './Reicon';
@@ -99,13 +101,29 @@ export function BotInspectorModal(props: {
   onIgnoreFollowUp: (botId: string, followUp: MobileFollowUpRecord) => Promise<void>;
   onCloseFollowUp: (botId: string, followUp: MobileFollowUpRecord) => Promise<void>;
   proactiveSupported?: boolean;
+  proactivePresenceSupported?: boolean;
   ownerAccess?: boolean;
   webhooksSupported?: boolean;
   onLoadProactiveConfig?: (botId: string) => Promise<ProactiveConfigPublic | null>;
+  onLoadProactiveAuditLogs?: (botId: string, limit?: number) => Promise<ProactiveAuditLogPublic[]>;
   onSaveProactiveConfig?: (input: {
     botId: string;
+    expectedVersion?: number;
     enabled?: boolean;
+    rhythm?: ProactiveConfigPublic['rhythm'];
     cadence?: ProactiveConfigPublic['cadence'];
+    autoCaptureLoops?: boolean;
+    checklistItems?: ProactiveConfigPublic['checklistItems'];
+    dailyTokenBudget?: number;
+    dailyNotificationCap?: number;
+  }) => Promise<ProactiveConfigPublic | null>;
+  onBootstrapProactive?: (botId: string) => Promise<void>;
+  onRunProactiveCheckNow?: (botId: string) => Promise<void>;
+  onManageProactiveLoop?: (input: {
+    botId: string;
+    expectedVersion?: number;
+    loopId: string;
+    action: 'dismiss' | 'resolve' | 'promote';
   }) => Promise<ProactiveConfigPublic | null>;
   onLoadWaits?: (botId: string) => Promise<BotEventWaitPublic[]>;
   onCloseWait?: (waitId: string) => Promise<void>;
@@ -139,6 +157,8 @@ export function BotInspectorModal(props: {
   const [memoryError, setMemoryError] = useState<string | null>(null);
   const [followUps, setFollowUps] = useState<MobileFollowUpRecord[]>([]);
   const [proactiveConfig, setProactiveConfig] = useState<ProactiveConfigPublic | null>(null);
+  const [proactiveAuditLogs, setProactiveAuditLogs] = useState<ProactiveAuditLogPublic[]>([]);
+  const [proactiveSubpageOpen, setProactiveSubpageOpen] = useState(false);
   const [activeWaits, setActiveWaits] = useState<BotEventWaitPublic[]>([]);
   const [allWebhooks, setAllWebhooks] = useState<InboundWebhookSummary[]>([]);
   const [webhookRelayStatus, setWebhookRelayStatus] = useState<WebhookRelayStatusSummary | null>(null);
@@ -153,7 +173,19 @@ export function BotInspectorModal(props: {
   const bot = props.bot;
   const botId = bot?.id;
   const memoryReqSeqRef = useRef(0);
+  const proactiveReqSeqRef = useRef(0);
   const memorySearchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const canUseProactive = Boolean(props.ownerAccess && props.proactiveSupported);
+  const canUseProactivePresence = Boolean(canUseProactive && props.proactivePresenceSupported);
+  const activeProactiveConfig = proactiveConfig && proactiveConfig.botId === botId ? proactiveConfig : null;
+
+  // Reset per-BOT Initiative state immediately when switching BOTs to avoid cross-BOT overwrites.
+  useEffect(() => {
+    proactiveReqSeqRef.current += 1;
+    setProactiveConfig(null);
+    setProactiveAuditLogs([]);
+    setProactiveSubpageOpen(false);
+  }, [botId]);
 
   useEffect(() => {
     return () => {
@@ -199,7 +231,10 @@ export function BotInspectorModal(props: {
   );
 
   useEffect(() => {
-    if (!props.visible || !botId) return;
+    if (!props.visible || !botId) {
+      setProactiveSubpageOpen(false);
+      return;
+    }
     setNotice(null);
     setMemoryError(null);
     if (tab === 'overview') {
@@ -225,17 +260,43 @@ export function BotInspectorModal(props: {
         .onLoadFollowUps(botId)
         .then(setFollowUps)
         .catch(() => setFollowUps([]));
-      if (props.proactiveSupported && props.onLoadProactiveConfig) {
+      if (canUseProactive && props.onLoadProactiveConfig) {
+        const seq = ++proactiveReqSeqRef.current;
         void props
           .onLoadProactiveConfig(botId)
-          .then(setProactiveConfig)
-          .catch(() => setProactiveConfig(null));
+          .then((cfg) => {
+            if (proactiveReqSeqRef.current !== seq) return;
+            setProactiveConfig(cfg);
+          })
+          .catch(() => {
+            if (proactiveReqSeqRef.current !== seq) return;
+            setProactiveConfig(null);
+          });
+      } else {
+        setProactiveConfig(null);
       }
-      if (props.proactiveSupported && props.onLoadWaits) {
+      if (canUseProactive && props.onLoadProactiveAuditLogs) {
+        const seq = proactiveReqSeqRef.current;
+        void props
+          .onLoadProactiveAuditLogs(botId, 25)
+          .then((logs) => {
+            if (proactiveReqSeqRef.current !== seq) return;
+            setProactiveAuditLogs(logs);
+          })
+          .catch(() => {
+            if (proactiveReqSeqRef.current !== seq) return;
+            setProactiveAuditLogs([]);
+          });
+      } else {
+        setProactiveAuditLogs([]);
+      }
+      if (canUseProactive && props.onLoadWaits) {
         void props
           .onLoadWaits(botId)
           .then(setActiveWaits)
           .catch(() => setActiveWaits([]));
+      } else {
+        setActiveWaits([]);
       }
       if (props.ownerAccess && props.webhooksSupported && props.onLoadWebhooks) {
         void props
@@ -253,7 +314,51 @@ export function BotInspectorModal(props: {
         setWebhookRelayStatus(null);
       }
     }
-  }, [props.visible, tab, botId, props.sessionId, props.ownerAccess, props.webhooksSupported]);
+  }, [props.visible, tab, botId, props.sessionId, props.ownerAccess, props.webhooksSupported, canUseProactive]);
+
+  // Poll gently while warm bootstrap is running so generated focus items appear automatically on Mobile.
+  useEffect(() => {
+    if (!props.visible || !botId || !canUseProactive) return;
+    const running =
+      activeProactiveConfig?.readinessState === 'bootstrapping' || activeProactiveConfig?.bootstrapStatus === 'running';
+    if (!running) return;
+    let cancelled = false;
+    let ticks = 0;
+    const seq = proactiveReqSeqRef.current;
+    const timer = setInterval(() => {
+      if (cancelled || proactiveReqSeqRef.current !== seq) return;
+      ticks += 1;
+      if (props.onLoadProactiveConfig) {
+        void props
+          .onLoadProactiveConfig(botId)
+          .then((next) => {
+            if (!cancelled && proactiveReqSeqRef.current === seq && next) setProactiveConfig(next);
+          })
+          .catch(() => undefined);
+      }
+      if (props.onLoadProactiveAuditLogs) {
+        void props
+          .onLoadProactiveAuditLogs(botId, 25)
+          .then((logs) => {
+            if (!cancelled && proactiveReqSeqRef.current === seq && logs) setProactiveAuditLogs(logs);
+          })
+          .catch(() => undefined);
+      }
+      if (ticks >= 15) {
+        clearInterval(timer);
+      }
+    }, 2500);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [
+    props.visible,
+    botId,
+    canUseProactive,
+    activeProactiveConfig?.readinessState,
+    activeProactiveConfig?.bootstrapStatus,
+  ]);
 
   const botSchedules = useMemo(
     () => props.schedules.filter((s) => s.mode === 'bot' && s.targetId === botId),
@@ -360,56 +465,71 @@ export function BotInspectorModal(props: {
       testID="botInspector.sheet"
     >
       <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
-        <View style={{ flex: 1 }}>
-          <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700' }} numberOfLines={1}>
-            {bot?.name ?? 'BOT'}
-          </Text>
-          {bot?.summary ? (
-            <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
-              {bot.summary}
+        {proactiveSubpageOpen ? (
+          <Pressable
+            onPress={() => setProactiveSubpageOpen(false)}
+            hitSlop={8}
+            style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 6 }}
+          >
+            <Reicon name="back" color={theme.colors.text} size={18} />
+            <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700' }} numberOfLines={1}>
+              {tMobile(props.language, 'mobile.bots.proactiveCheckin')}
             </Text>
-          ) : null}
-        </View>
+          </Pressable>
+        ) : (
+          <View style={{ flex: 1 }}>
+            <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700' }} numberOfLines={1}>
+              {bot?.name ?? 'BOT'}
+            </Text>
+            {bot?.summary ? (
+              <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
+                {bot.summary}
+              </Text>
+            ) : null}
+          </View>
+        )}
         <Pressable onPress={props.onClose} hitSlop={8}>
           <Reicon name="x" color={theme.colors.muted} size={17} />
         </Pressable>
       </View>
 
-      <View style={{ paddingHorizontal: 16, paddingTop: 12 }}>
-        <View style={[styles.segTrack, { backgroundColor: theme.colors.quiet }]}>
-          {(
-            [
-              ['overview', tMobile(props.language, 'mobile.bots.overview')],
-              ['memory', tMobile(props.language, 'mobile.bots.memory')],
+      {!proactiveSubpageOpen ? (
+        <View style={{ paddingHorizontal: 16, paddingTop: 12 }}>
+          <View style={[styles.segTrack, { backgroundColor: theme.colors.quiet }]}>
+            {(
               [
-                'activity',
-                openFollowUps.length > 0
-                  ? tMobile(props.language, 'mobile.bots.activity', { count: openFollowUps.length })
-                  : tMobile(props.language, 'mobile.bots.activity2'),
-              ],
-            ] as const
-          ).map(([key, label]) => {
-            const active = tab === key;
-            return (
-              <Pressable
-                key={key}
-                onPress={() => setTab(key)}
-                style={[styles.segBtn, { backgroundColor: active ? theme.colors.surface : 'transparent' }]}
-              >
-                <Text
-                  style={{
-                    color: active ? theme.colors.text : theme.colors.muted,
-                    fontSize: 12.5,
-                    fontWeight: active ? '600' : '500',
-                  }}
+                ['overview', tMobile(props.language, 'mobile.bots.overview')],
+                ['memory', tMobile(props.language, 'mobile.bots.memory')],
+                [
+                  'activity',
+                  openFollowUps.length > 0
+                    ? tMobile(props.language, 'mobile.bots.activity', { count: openFollowUps.length })
+                    : tMobile(props.language, 'mobile.bots.activity2'),
+                ],
+              ] as const
+            ).map(([key, label]) => {
+              const active = tab === key;
+              return (
+                <Pressable
+                  key={key}
+                  onPress={() => setTab(key)}
+                  style={[styles.segBtn, { backgroundColor: active ? theme.colors.surface : 'transparent' }]}
                 >
-                  {label}
-                </Text>
-              </Pressable>
-            );
-          })}
+                  <Text
+                    style={{
+                      color: active ? theme.colors.text : theme.colors.muted,
+                      fontSize: 12.5,
+                      fontWeight: active ? '600' : '500',
+                    }}
+                  >
+                    {label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
         </View>
-      </View>
+      ) : null}
 
       {notice ? (
         <View style={[styles.noticeBar, { backgroundColor: theme.colors.quiet }]}>
@@ -417,7 +537,84 @@ export function BotInspectorModal(props: {
         </View>
       ) : null}
 
-      {bot && tab === 'overview' ? (
+      {bot && proactiveSubpageOpen && canUseProactive ? (
+        <BotInspectorProactiveView
+          language={props.language}
+          busy={busy}
+          canEditBot={props.canEditBot}
+          proactiveConfig={activeProactiveConfig}
+          auditLogs={proactiveAuditLogs}
+          botNotifyLevel={botNotifyLevel}
+          onSaveConfig={
+            props.onSaveProactiveConfig && activeProactiveConfig
+              ? (patch) =>
+                  void run(async () => {
+                    const updated = await props.onSaveProactiveConfig!({
+                      botId: bot.id,
+                      expectedVersion: activeProactiveConfig.version,
+                      ...patch,
+                    });
+                    if (updated) setProactiveConfig(updated);
+                    const logs = await props.onLoadProactiveAuditLogs?.(bot.id, 25);
+                    if (logs) setProactiveAuditLogs(logs);
+                  })
+              : undefined
+          }
+          onBootstrap={
+            canUseProactivePresence && props.onBootstrapProactive
+              ? () =>
+                  void run(async () => {
+                    await props.onBootstrapProactive!(bot.id);
+                    const [refreshed, logs] = await Promise.all([
+                      props.onLoadProactiveConfig?.(bot.id),
+                      props.onLoadProactiveAuditLogs?.(bot.id, 25),
+                    ]);
+                    if (refreshed) setProactiveConfig(refreshed);
+                    if (logs) setProactiveAuditLogs(logs);
+                  })
+              : undefined
+          }
+          onRunCheckNow={
+            props.onRunProactiveCheckNow
+              ? () =>
+                  void run(async () => {
+                    await props.onRunProactiveCheckNow!(bot.id);
+                    const [refreshed, logs] = await Promise.all([
+                      props.onLoadProactiveConfig?.(bot.id),
+                      props.onLoadProactiveAuditLogs?.(bot.id, 25),
+                    ]);
+                    if (refreshed) setProactiveConfig(refreshed);
+                    if (logs) setProactiveAuditLogs(logs);
+                  })
+              : undefined
+          }
+          onManageLoop={
+            canUseProactivePresence && props.onManageProactiveLoop && activeProactiveConfig
+              ? (loopId, action) =>
+                  void run(async () => {
+                    const updated = await props.onManageProactiveLoop!({
+                      botId: bot.id,
+                      expectedVersion: activeProactiveConfig.version,
+                      loopId,
+                      action,
+                    });
+                    if (updated) setProactiveConfig(updated);
+                  })
+              : undefined
+          }
+          onChangeBotNotifyLevel={
+            props.onSetBotNotificationLevel
+              ? (lvl) =>
+                  void run(async () => {
+                    await props.onSetBotNotificationLevel!(bot.id, lvl === 'inherit' ? null : lvl);
+                    setBotNotifyLevel(lvl);
+                  })
+              : undefined
+          }
+        />
+      ) : null}
+
+      {bot && !proactiveSubpageOpen && tab === 'overview' ? (
         <BotInspectorOverviewTab
           language={props.language}
           sessionId={props.sessionId}
@@ -479,7 +676,7 @@ export function BotInspectorModal(props: {
         />
       ) : null}
 
-      {bot && tab === 'memory' ? (
+      {bot && !proactiveSubpageOpen && tab === 'memory' ? (
         <MobileMemoryTab
           language={props.language}
           botId={bot.id}
@@ -525,7 +722,7 @@ export function BotInspectorModal(props: {
         />
       ) : null}
 
-      {bot && tab === 'activity' ? (
+      {bot && !proactiveSubpageOpen && tab === 'activity' ? (
         <BotInspectorActivityTab
           language={props.language}
           busy={busy}
@@ -533,8 +730,8 @@ export function BotInspectorModal(props: {
           canEditBot={props.canEditBot}
           canCreateSchedule={props.canCreateSchedule}
           canManageSchedules={props.canManageSchedules}
-          proactiveSupported={props.proactiveSupported}
-          proactiveConfig={proactiveConfig}
+          proactiveSupported={canUseProactive}
+          proactiveConfig={activeProactiveConfig}
           botNotifyLevel={botNotifyLevel}
           botWebhooks={botWebhooks}
           webhookRelayStatus={webhookRelayStatus}
@@ -555,13 +752,70 @@ export function BotInspectorModal(props: {
             setReplyTargetId(null);
             setReplyDraft('');
           }}
+          onOpenProactiveDetail={() => {
+            setProactiveSubpageOpen(true);
+            if (props.onLoadProactiveAuditLogs) {
+              void props
+                .onLoadProactiveAuditLogs(bot.id, 25)
+                .then(setProactiveAuditLogs)
+                .catch(() => setProactiveAuditLogs([]));
+            }
+          }}
           onToggleProactive={
-            props.onSaveProactiveConfig
+            canUseProactive && props.onSaveProactiveConfig && activeProactiveConfig
               ? (nextEnabled) =>
                   void run(async () => {
                     const updated = await props.onSaveProactiveConfig!({
                       botId: bot.id,
+                      expectedVersion: activeProactiveConfig.version,
                       enabled: nextEnabled,
+                    });
+                    if (updated) setProactiveConfig(updated);
+                  })
+              : undefined
+          }
+          onChangeProactiveRhythm={
+            canUseProactive && props.onSaveProactiveConfig && activeProactiveConfig
+              ? (rhythm) =>
+                  void run(async () => {
+                    const updated = await props.onSaveProactiveConfig!({
+                      botId: bot.id,
+                      expectedVersion: activeProactiveConfig.version,
+                      rhythm,
+                    });
+                    if (updated) setProactiveConfig(updated);
+                  })
+              : undefined
+          }
+          onBootstrapProactive={
+            canUseProactivePresence && props.onBootstrapProactive
+              ? () =>
+                  void run(async () => {
+                    await props.onBootstrapProactive!(bot.id);
+                    const refreshed = await props.onLoadProactiveConfig?.(bot.id);
+                    if (refreshed) setProactiveConfig(refreshed);
+                  })
+              : undefined
+          }
+          onRunProactiveCheckNow={
+            canUseProactive && props.onRunProactiveCheckNow
+              ? () =>
+                  void run(async () => {
+                    await props.onRunProactiveCheckNow!(bot.id);
+                    const refreshed = await props.onLoadProactiveConfig?.(bot.id);
+                    if (refreshed) setProactiveConfig(refreshed);
+                  })
+              : undefined
+          }
+          onDismissProactiveLoop={
+            canUseProactivePresence && props.onManageProactiveLoop && activeProactiveConfig
+              ? (loopId) =>
+                  void run(async () => {
+                    const updated = await props.onManageProactiveLoop!({
+                      botId: bot.id,
+                      expectedVersion: activeProactiveConfig.version,
+                      loopId,
+                      action: 'dismiss',
                     });
                     if (updated) setProactiveConfig(updated);
                   })

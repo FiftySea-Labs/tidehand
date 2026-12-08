@@ -278,17 +278,49 @@ export function EntityAutomationSection(props: {
 
   const relatedWatchers = () => (isBot() ? (watchers.data() ?? []) : []);
   const relatedWaits = () => (isBot() ? (waits.data() ?? []) : []);
-  const proactiveSummaryLabel = () => {
+  const proactiveSummary = () => {
     const cfg = proactiveConfig.data();
-    if (!cfg || !cfg.enabled) return t('desktop.operations.proactiveOff');
-    const cadenceMap: Record<string, string> = {
-      '1h': t('desktop.operations.proactiveCadence1h'),
-      '2h': t('desktop.operations.proactiveCadence2h'),
-      '4h': t('desktop.operations.proactiveCadence4h'),
-      twice_daily: t('desktop.operations.proactiveCadenceTwiceDaily'),
+    if (!cfg?.enabled) {
+      return { label: t('desktop.operations.proactiveOff'), tone: 'muted' as const };
+    }
+    const state = cfg.readinessState;
+    if (state === 'bootstrapping' || cfg.bootstrapStatus === 'running') {
+      return { label: t('desktop.operations.proactiveSuggesting'), tone: 'muted' as const };
+    }
+    if (state === 'waiting_for_focus') {
+      return { label: t('desktop.operations.proactiveWaitingForFocus'), tone: 'warning' as const };
+    }
+    if (state === 'paused_budget') {
+      return { label: t('desktop.operations.proactivePausedBudget'), tone: 'muted' as const };
+    }
+    if (state === 'paused_cap') {
+      return { label: t('desktop.operations.proactivePausedCap'), tone: 'muted' as const };
+    }
+    if (state === 'quiet_hours') {
+      return { label: t('desktop.operations.proactiveQuietHoursState'), tone: 'muted' as const };
+    }
+    const rhythm =
+      cfg.rhythm ??
+      (cfg.cadence === '1h' || cfg.cadence === '2h'
+        ? 'frequent'
+        : cfg.cadence === 'twice_daily'
+          ? 'light'
+          : 'balanced');
+    const rhythmMap: Record<string, string> = {
+      light: t('desktop.operations.proactiveRhythmLight'),
+      balanced: t('desktop.operations.proactiveRhythmBalanced'),
+      frequent: t('desktop.operations.proactiveRhythmFrequent'),
     };
-    const activeItems = cfg.checklistItems.filter((i) => i.enabled).length;
-    return `${cadenceMap[cfg.cadence] ?? cfg.cadence}${activeItems > 0 ? ` · ${activeItems}` : ''}`;
+    const activeCount =
+      (cfg.activeFocusCount ?? cfg.checklistItems.filter((i) => i.enabled).length) +
+      (cfg.openLoopCount ?? (cfg.openLoops ?? []).filter((l) => l.status === 'open').length);
+    if (activeCount === 0) {
+      return { label: t('desktop.operations.proactiveWaitingForFocus'), tone: 'warning' as const };
+    }
+    return {
+      label: `${rhythmMap[rhythm] ?? rhythm} · ${t('desktop.operations.proactiveFocusCount', { count: activeCount })}`,
+      tone: 'active' as const,
+    };
   };
 
   const hasAny = () =>
@@ -365,7 +397,7 @@ export function EntityAutomationSection(props: {
                       <span>{t('desktop.operations.newWatcher')}</span>
                     </button>
                   </Show>
-                  <Show when={isBot() && props.onOpenProactive}>
+                  <Show when={isBot() && props.onOpenProactive && canQueryProactive()}>
                     <button
                       type="button"
                       class="nav-link"
@@ -392,15 +424,23 @@ export function EntityAutomationSection(props: {
         />
 
         <div class="inspector-calm-list">
-          <Show when={isBot() && props.onOpenProactive}>
+          <Show when={isBot() && props.onOpenProactive && canQueryProactive()}>
             <button type="button" class="inspector-summary-link-row" onClick={() => props.onOpenProactive?.()}>
               <span class="inspector-group-label">
                 <Icon name="sparkles" />
                 <span>{t('desktop.operations.proactiveCheckin')}</span>
               </span>
               <span class="inspector-summary-trailing">
-                <span class={proactiveConfig.data()?.enabled ? 'proactive-summary-active' : 'muted'}>
-                  {proactiveSummaryLabel()}
+                <span
+                  class={
+                    proactiveSummary().tone === 'active'
+                      ? 'proactive-summary-active'
+                      : proactiveSummary().tone === 'warning'
+                        ? 'proactive-summary-warning'
+                        : 'muted'
+                  }
+                >
+                  {proactiveSummary().label}
                 </span>
                 <Icon name="next" />
               </span>

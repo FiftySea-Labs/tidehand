@@ -55,7 +55,11 @@ import { executeHttpRequest, HTTP_REQUEST_SPEC } from './http-request-tool';
 import type { createMcp } from './mcp';
 import type { createReviews } from './memory-reviews';
 import { type createCalls, DELEGATE_TO_BOT_SPEC } from './object-calls';
-import { PROACTIVE_EMIT_FEEDBACK_SPEC, PROACTIVE_STAY_SILENT_SPEC } from './proactive-tools';
+import {
+  PROACTIVE_EMIT_FEEDBACK_SPEC,
+  PROACTIVE_QUEUE_BRIEFING_SPEC,
+  PROACTIVE_STAY_SILENT_SPEC,
+} from './proactive-tools';
 import { executeRunShell, RUN_SHELL_SPEC } from './shell-tool';
 import { checkExecutor } from './skills';
 import {
@@ -318,6 +322,14 @@ export function createTools(
       }
     }
 
+    // Open-loop capture reflection runs must execute with zero tool access.
+    if (execution.run.request.trigger === 'proactive' && execution.run.request.origin?.kind === 'loop_capture') {
+      throw new HostError('PROACTIVE_READ_ONLY_BLOCKED', {
+        toolName: name,
+        reason: 'Open loop reflection runs without tool access.',
+      });
+    }
+
     // Read-Only-First Heartbeat hard allowlist / default-deny guard
     if (execution.run.request.trigger === 'proactive' && execution.run.request.origin?.readOnlyOnly === true) {
       const spec = getPreparedToolIndex(execution)?.byName.get(name);
@@ -325,6 +337,7 @@ export function createTools(
       const isReadOnlyHeartbeatAllowed =
         DISCOVERY_TOOL_NAMES.has(name) ||
         name === PROACTIVE_EMIT_FEEDBACK_SPEC.name ||
+        name === PROACTIVE_QUEUE_BRIEFING_SPEC.name ||
         name === PROACTIVE_STAY_SILENT_SPEC.name ||
         (mcpFound !== undefined && isReadOnlySafeMcpTool(mcpFound.tool.name, mcpFound.tool.annotations)) ||
         (spec !== undefined &&

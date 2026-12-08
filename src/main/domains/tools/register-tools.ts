@@ -80,6 +80,7 @@ import {
 import {
   isBackgroundProactiveEligibleRun,
   PROACTIVE_EMIT_FEEDBACK_SPEC,
+  PROACTIVE_QUEUE_BRIEFING_SPEC,
   PROACTIVE_STAY_SILENT_SPEC,
 } from '../proactive-tools';
 import { scheduleSpecsForRun } from '../schedule-tools';
@@ -157,6 +158,20 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
     buildAuthorizationMetadata,
     mcpServerSecurityStamp,
   } = deps;
+
+  // Post-conversation open-loop capture is pure JSON reflection with zero tool access
+  // to prevent untrusted conversation excerpts from triggering external reads or exfiltration.
+  if (run.request.trigger === 'proactive' && run.request.origin?.kind === 'loop_capture') {
+    const emptyIndex: PreparedToolIndex = {
+      all: [],
+      deferred: [],
+      byName: new Map(),
+    };
+    prepared.tools = [];
+    preparedIndices.set(prepared, emptyIndex);
+    deps.preparedIndicesByRunId?.set(run.id, emptyIndex);
+    return;
+  }
 
   const policy = resolveRunPolicy(run);
   const nonOwner = isNonOwnerRun(run, policy);
@@ -344,6 +359,7 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
       }
       if (extras?.proactive && isBackgroundProactiveEligibleRun(run)) {
         registerSpec(PROACTIVE_EMIT_FEEDBACK_SPEC);
+        registerSpec(PROACTIVE_QUEUE_BRIEFING_SPEC);
         registerSpec(PROACTIVE_STAY_SILENT_SPEC);
       }
       if (run.request.trigger === 'schedule' || run.request.trigger === 'schedule_trial') {

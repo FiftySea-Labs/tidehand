@@ -125,7 +125,7 @@ export function createBots(
     onScheduleChanged?: (scheduleId: string) => void;
     getCompactionSummarizer?: () => CompactionSummarizer | undefined;
     getUserProfile?: () => { version: number; displayName?: string; text: string };
-    onTurnSettled?: (botId: string, sessionId: string) => void;
+    onTurnSettled?: (botId: string, sessionId: string, meta?: { isOwnerPrivateInteractive?: boolean }) => void;
     onPreCompaction?: (botId: string) => void;
     onSessionBoundary?: (botId: string) => void;
     onProactiveSettle?: (run: Run) => {

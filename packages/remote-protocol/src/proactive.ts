@@ -4,7 +4,22 @@
  * Event Waits, and Proactive Feedback proposal cards).
  */
 
+export const PROACTIVE_PRESENCE_CAPABILITY = 'proactive-presence-v1' as const;
+
 export type ProactiveCadence = '1h' | '2h' | '4h' | 'twice_daily';
+export type ProactiveRhythm = 'light' | 'balanced' | 'frequent';
+export type ProactiveReadinessState =
+  | 'off'
+  | 'bootstrapping'
+  | 'active'
+  | 'waiting_for_focus'
+  | 'paused_budget'
+  | 'paused_cap'
+  | 'quiet_hours';
+export type ProactiveFocusOrigin = 'user' | 'bootstrap' | 'promoted';
+export type ProactiveOpenLoopOrigin = 'conversation' | 'bootstrap' | 'heartbeat' | 'schedule_event';
+export type ProactiveOpenLoopStatus = 'open' | 'resolved' | 'dismissed' | 'expired';
+export type ProactiveReachOutIntent = 'alert' | 'follow_up' | 'insight' | 'check_in';
 export type BotNotificationLevel = 'all' | 'needs_me' | 'muted';
 
 export type ProactiveTriggerKind = 'heartbeat' | 'schedule' | 'webhook' | 'watcher' | 'wait_wake' | 'briefing';
@@ -22,6 +37,7 @@ export interface ProactiveFeedbackUiBlock {
   sourceKind: ProactiveTriggerKind;
   sourceKey: string;
   sourceLabel: string;
+  intent?: ProactiveReachOutIntent;
   reason?: string;
   dataSources: string[];
   actions: ProactiveProposalAction[];
@@ -46,8 +62,25 @@ export interface ProactiveChecklistItem {
   id: string;
   text: string;
   enabled: boolean;
+  origin?: ProactiveFocusOrigin;
   ignoredStreak?: number;
   pausedReason?: string;
+  lastMatchedAt?: number;
+  createdAt?: number;
+  updatedAt: number;
+}
+
+export interface ProactiveOpenLoop {
+  id: string;
+  title: string;
+  context: string;
+  origin: ProactiveOpenLoopOrigin;
+  sourceSessionId?: string;
+  revisitAt: number;
+  expiresAt: number;
+  status: ProactiveOpenLoopStatus;
+  resolvedReason?: string;
+  createdAt: number;
   updatedAt: number;
 }
 
@@ -56,22 +89,42 @@ export interface ProactiveConfigPublic {
   version: number;
   botId: string;
   enabled: boolean;
+  rhythm?: ProactiveRhythm;
   cadence: ProactiveCadence;
+  autoCaptureLoops?: boolean;
   checklistItems: ProactiveChecklistItem[];
+  openLoops?: ProactiveOpenLoop[];
+  innerJournal?: string;
   modelOverride?: Record<string, unknown>;
   activeHoursOverride?: QuietHoursConfig;
   dailyNotificationCap: number;
   dailyTokenBudget: number;
+  chatCooldownMinutes?: number;
+  bootstrappedAt?: number;
+  bootstrapStatus?: 'idle' | 'running' | 'ready' | 'failed';
+  bootstrapError?: string;
   lastCheckAt?: number;
+  lastReachOutAt?: number;
   lastCheckDigest?: string;
   nextCheckAt?: number;
   budgetPausedDate?: string;
+  consecutiveFailures?: number;
   updatedAt: number;
+  /** Derived live state hydrated by proactive.getConfig. */
+  readinessState?: ProactiveReadinessState;
+  activeFocusCount?: number;
+  openLoopCount?: number;
+  dailyTokensUsed?: number;
+  todayNotificationCount?: number;
+  effectiveQuietHours?: QuietHoursConfig;
+  bootstrapTriggered?: boolean;
 }
 
 export type ProactiveAuditOutcome =
   | 'silent'
   | 'emitted'
+  | 'queued_briefing'
+  | 'bootstrapped'
   | 'deferred_quiet_hours'
   | 'skipped_guard'
   | 'skipped_budget'
@@ -85,6 +138,8 @@ export interface ProactiveAuditLogPublic {
   triggerKind: Exclude<ProactiveTriggerKind, 'briefing'>;
   sourceLabel: string;
   outcome: ProactiveAuditOutcome;
+  intent?: ProactiveReachOutIntent;
+  innerNote?: string;
   reason?: string;
   toolsUsed: string[];
   dataSources: string[];
@@ -156,6 +211,138 @@ export const DEFAULT_QUIET_HOURS: Readonly<QuietHoursConfig> = {
 };
 
 export const PROACTIVE_CADENCE_ORDER: readonly ProactiveCadence[] = ['1h', '2h', '4h', 'twice_daily'];
+export const PROACTIVE_RHYTHM_ORDER: readonly ProactiveRhythm[] = ['frequent', 'balanced', 'light'];
+
+export function cadenceToRhythm(cadence: ProactiveCadence | undefined): ProactiveRhythm {
+  switch (cadence) {
+    case '1h':
+    case '2h':
+      return 'frequent';
+    case '4h':
+      return 'balanced';
+    case 'twice_daily':
+      return 'light';
+    default:
+      return 'balanced';
+  }
+}
+
+export function rhythmToCadence(rhythm: ProactiveRhythm | undefined): ProactiveCadence {
+  switch (rhythm) {
+    case 'frequent':
+      return '2h';
+    case 'balanced':
+      return '4h';
+    case 'light':
+      return 'twice_daily';
+    default:
+      return '4h';
+  }
+}
+
+export function stepDownRhythm(rhythm: ProactiveRhythm): ProactiveRhythm {
+  const idx = PROACTIVE_RHYTHM_ORDER.indexOf(rhythm);
+  if (idx < 0 || idx >= PROACTIVE_RHYTHM_ORDER.length - 1) return 'light';
+  return PROACTIVE_RHYTHM_ORDER[idx + 1]!;
+}
+
+/**
+ * Computes a deterministic jitter offset in milliseconds within [-maxJitterMin, +maxJitterMin]
+ * derived from an integer seed so repeated wakes avoid robotic top-of-the-hour cadence.
+ */
+function deterministicJitterMs(seed: number, maxJitterMinutes: number): number {
+  if (maxJitterMinutes <= 0) return 0;
+  const x = Math.sin(seed * 12.9898 + 78.233) * 43758.5453;
+  const frac = x - Math.floor(x); // [0, 1)
+  return Math.round((frac * 2 - 1) * maxJitterMinutes) * 60_000;
+}
+
+/**
+ * Computes the next natural wake timestamp (ms) aligned to human rhythm presets,
+ * respecting Quiet Hours and pulling forward when an Open Loop revisitAt is due sooner.
+ */
+export function computeNextRhythmWakeMs(params: {
+  nowMs: number;
+  rhythm: ProactiveRhythm;
+  quietHours?: QuietHoursConfig;
+  earliestLoopRevisitAt?: number;
+  jitterSeed?: number;
+}): number {
+  const { nowMs, rhythm, quietHours, earliestLoopRevisitAt } = params;
+  const seed = params.jitterSeed ?? Math.floor(nowMs / 60_000);
+  const { minutes } = resolveLocalClockMinutes(nowMs, quietHours?.timeZone);
+  const baseMinMs = Math.floor(nowMs / 60_000) * 60_000;
+
+  let candidateMs: number;
+  if (rhythm === 'frequent') {
+    // Every ~1.75h with ±10m natural jitter
+    const intervalMs = 105 * 60_000;
+    candidateMs = baseMinMs + intervalMs + deterministicJitterMs(seed, 10);
+  } else if (rhythm === 'balanced') {
+    // Natural human rhythm windows: ~09:00, ~14:00, ~18:30 local time with ±15m jitter
+    const windows = [9 * 60, 14 * 60, 18 * 60 + 30];
+    const nextWindowMin = windows.find((w) => w > minutes + 25);
+    const deltaMin = nextWindowMin !== undefined ? nextWindowMin - minutes : 24 * 60 - minutes + windows[0]!;
+    candidateMs = baseMinMs + deltaMin * 60_000 + deterministicJitterMs(seed, 15);
+  } else {
+    // Light: once daily around 09:00 (or 30m after quiet hours end) with ±15m jitter
+    const quietEnd = quietHours?.enabled ? parseClockMinutes(quietHours.end) : undefined;
+    const anchorMin = quietEnd !== undefined ? (quietEnd + 30) % (24 * 60) : 9 * 60;
+    const deltaMin = anchorMin > minutes + 30 ? anchorMin - minutes : 24 * 60 - minutes + anchorMin;
+    candidateMs = baseMinMs + deltaMin * 60_000 + deterministicJitterMs(seed, 15);
+  }
+
+  // Pull forward if an open loop wants an earlier future revisit (never re-trigger on already-overdue loops).
+  if (
+    typeof earliestLoopRevisitAt === 'number' &&
+    Number.isFinite(earliestLoopRevisitAt) &&
+    earliestLoopRevisitAt > nowMs
+  ) {
+    const loopTarget = Math.max(nowMs + 5 * 60_000, earliestLoopRevisitAt);
+    if (loopTarget < candidateMs) {
+      candidateMs = loopTarget;
+    }
+  }
+
+  // Ensure the scheduled wake never lands inside Quiet Hours.
+  if (quietHours?.enabled && isInQuietHours(candidateMs, quietHours)) {
+    const endMs = nextQuietWindowEndMs(candidateMs, quietHours);
+    const jittered = endMs + Math.abs(deterministicJitterMs(seed + 1, 10));
+    candidateMs = isInQuietHours(jittered, quietHours) ? endMs : jittered;
+  }
+
+  return Math.max(nowMs + 60_000, candidateMs);
+}
+
+/**
+ * Computes the first active window on the NEXT local calendar day after `nowMs`,
+ * respecting Quiet Hours so daily budget/cap pauses defer cleanly until tomorrow
+ * instead of re-firing and logging every few minutes on the same day.
+ */
+export function nextDayActiveWindowMs(nowMs: number, quietHours?: QuietHoursConfig): number {
+  const { minutes, dateKey } = resolveLocalClockMinutes(nowMs, quietHours?.timeZone);
+  const baseMinMs = Math.floor(nowMs / 60_000) * 60_000;
+  // Jump to local midnight of the next day (at least 1 minute into tomorrow).
+  const minsUntilMidnight = Math.max(1, 24 * 60 - minutes);
+  let targetMs = baseMinMs + minsUntilMidnight * 60_000;
+
+  // Guard against DST transitions where 24*60 - minutes might still land on the same dateKey.
+  for (let i = 0; i < 4; i++) {
+    if (resolveLocalClockMinutes(targetMs, quietHours?.timeZone).dateKey !== dateKey) break;
+    targetMs += 60 * 60_000;
+  }
+
+  if (quietHours?.enabled && isInQuietHours(targetMs, quietHours)) {
+    targetMs = nextQuietWindowEndMs(targetMs, quietHours) + 5 * 60_000;
+  } else if (!quietHours?.enabled) {
+    // Without Quiet Hours configured, defer to a calm morning window (~09:00 local tomorrow).
+    const tomorrowClock = resolveLocalClockMinutes(targetMs, quietHours?.timeZone);
+    if (tomorrowClock.minutes < 9 * 60) {
+      targetMs += (9 * 60 - tomorrowClock.minutes) * 60_000;
+    }
+  }
+  return Math.max(nowMs + 60_000, targetMs);
+}
 
 const CLOCK_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
@@ -245,7 +432,35 @@ export function nextQuietWindowEndMs(nowMs: number, config: QuietHoursConfig | u
   const deltaMin = endMin > minutes ? endMin - minutes : 24 * 60 - minutes + endMin;
   // Round to the start of that target minute to keep morning delivery crisp.
   const base = Math.floor(nowMs / 60_000) * 60_000;
-  return base + Math.max(1, deltaMin) * 60_000;
+  let target = base + Math.max(1, deltaMin) * 60_000;
+
+  // Adjust for DST transitions (Fall-Back 25h night or Spring-Forward 23h night)
+  // so the returned timestamp lands accurately on local `endMin` and never inside Quiet Hours.
+  for (let pass = 0; pass < 3; pass++) {
+    const clock = resolveLocalClockMinutes(target, config.timeZone);
+    let diff = endMin - clock.minutes;
+    if (diff > 12 * 60) diff -= 24 * 60;
+    else if (diff < -12 * 60) diff += 24 * 60;
+    if (diff === 0 && !isInQuietHours(target, config)) break;
+    if (diff !== 0) {
+      const candidate = target + diff * 60_000;
+      if (candidate > nowMs && !isInQuietHours(candidate, config)) {
+        target = candidate;
+        continue;
+      }
+      // If `endMin` itself falls inside a Spring-Forward gap or still lands inside Quiet Hours, advance forward.
+      if (diff > 0) {
+        target = candidate;
+        continue;
+      }
+    }
+    if (isInQuietHours(target, config)) {
+      target += 60 * 60_000;
+    } else {
+      break;
+    }
+  }
+  return Math.max(nowMs + 60_000, target);
 }
 
 export function cadenceToIntervalMs(cadence: ProactiveCadence): number {
@@ -318,12 +533,17 @@ export function normalizeProactiveFeedbackBlock(raw: unknown): ProactiveFeedback
     obj.feedbackState === 'paused'
       ? obj.feedbackState
       : 'active';
+  const intent =
+    obj.intent === 'alert' || obj.intent === 'follow_up' || obj.intent === 'insight' || obj.intent === 'check_in'
+      ? obj.intent
+      : undefined;
   return {
     id,
     kind: 'proactive_feedback',
     sourceKind,
     sourceKey,
     sourceLabel,
+    ...(intent ? { intent } : {}),
     ...(typeof obj.reason === 'string' && obj.reason.trim() ? { reason: obj.reason.trim().slice(0, 240) } : {}),
     dataSources,
     actions,

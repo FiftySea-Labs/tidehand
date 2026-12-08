@@ -89,7 +89,7 @@ export interface BotRunLifecycleDeps {
   dataRoot?: string;
   aclStore?: RemoteAclStore;
   getUserProfile?: () => { version: number; displayName?: string; text: string };
-  onTurnSettled?: (botId: string, sessionId: string) => void;
+  onTurnSettled?: (botId: string, sessionId: string, meta?: { isOwnerPrivateInteractive?: boolean }) => void;
   onProactiveSettle?: (run: Run) => {
     suppressChatMessage?: boolean;
     deferredToBriefing?: boolean;
@@ -824,7 +824,9 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     pendingTurnContextCommits.delete(run.id);
     const guardrailNotices = consumeRunGuardrailNotices(store, run.id);
     const hasGuardrailNotice = Boolean(guardrailNotices.unattendedBlocked || guardrailNotices.browserAuthRequired);
-    const noUpdateStage = store.get<Item & { reason?: string; nextDigest?: string }>('flow_no_update_stage', run.id);
+    const noUpdateStage = store.get<
+      Item & { reason?: string; nextDigest?: string; innerJournal?: string; loopUpdates?: unknown[] }
+    >('flow_no_update_stage', run.id);
     if (noUpdateStage) {
       store.remove('flow_no_update_stage', run.id);
     }
@@ -867,6 +869,10 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
           noUpdate: true,
           ...(noUpdateStage?.reason ? { noUpdateReason: noUpdateStage.reason } : {}),
           ...(noUpdateStage?.nextDigest ? { nextDigest: noUpdateStage.nextDigest } : {}),
+          ...(noUpdateStage?.innerJournal ? { proactiveInnerJournal: noUpdateStage.innerJournal } : {}),
+          ...(Array.isArray(noUpdateStage?.loopUpdates) && noUpdateStage.loopUpdates.length > 0
+            ? { proactiveLoopUpdates: noUpdateStage.loopUpdates }
+            : {}),
         },
       });
       onProactiveSettle?.(run);
@@ -888,13 +894,16 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       return;
     }
 
+    const isInternalProactiveReflection =
+      run.request.trigger === 'proactive' &&
+      (run.request.origin?.kind === 'heartbeat_bootstrap' || run.request.origin?.kind === 'loop_capture');
     const proactiveOutcome = onProactiveSettle?.(run);
-    if (!hasGuardrailNotice && proactiveOutcome?.suppressChatMessage) {
+    if (isInternalProactiveReflection || (!hasGuardrailNotice && proactiveOutcome?.suppressChatMessage)) {
       store.put<Run>('runs', {
         ...run,
         result: {
           ...(run.result ?? {}),
-          ...(proactiveOutcome.deferredToBriefing ? { deferredToBriefing: true } : { noUpdate: true }),
+          ...(proactiveOutcome?.deferredToBriefing ? { deferredToBriefing: true } : { noUpdate: true }),
         },
       });
       return;
@@ -1128,7 +1137,17 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
             autoCompactor.maybeAutoCompact(bot, freshSession, run);
           }
           autoCompactor.sessionIdle(bot.id, freshSession.id);
-          onTurnSettled?.(bot.id, freshSession.id);
+          const settlePolicy = resolveEffectiveRunPolicy(aclStore, run);
+          const isOwnerPrivateInteractive =
+            !isDelegationWakeup &&
+            !isWaitWake &&
+            !isNonOwnerRun(run, settlePolicy) &&
+            !isExternalGroupChannel(run) &&
+            !isNativeGroupChatRun(run) &&
+            !isNonOwnerChannelOrigin(run.request.origin) &&
+            freshSession.purpose === 'chat' &&
+            freshSession.visibility !== 'shared';
+          onTurnSettled?.(bot.id, freshSession.id, { isOwnerPrivateInteractive });
         }
       }
     }

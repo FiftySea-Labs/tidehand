@@ -616,14 +616,29 @@ export interface RemoteAppContextValue {
   setQuietHours: (patch: Partial<QuietHoursConfig>) => Promise<QuietHoursConfig | null>;
   getSettingsOverview: (includeUsage7d?: boolean) => Promise<RemoteSettingsOverviewSnapshot | null>;
   getProactiveConfig: (botId: string) => Promise<ProactiveConfigPublic | null>;
+  listProactiveAuditLogs: (
+    botId: string,
+    limit?: number,
+  ) => Promise<import('@tidehand/remote-protocol').ProactiveAuditLogPublic[]>;
   saveProactiveConfig: (input: {
     botId: string;
+    expectedVersion?: number;
     enabled?: boolean;
+    rhythm?: ProactiveConfigPublic['rhythm'];
     cadence?: ProactiveConfigPublic['cadence'];
+    autoCaptureLoops?: boolean;
     checklistItems?: ProactiveConfigPublic['checklistItems'];
     dailyTokenBudget?: number;
     dailyNotificationCap?: number;
     activeHoursOverride?: ProactiveConfigPublic['activeHoursOverride'];
+  }) => Promise<ProactiveConfigPublic | null>;
+  bootstrapProactive: (botId: string) => Promise<void>;
+  runProactiveCheckNow: (botId: string) => Promise<void>;
+  manageProactiveLoop: (input: {
+    botId: string;
+    expectedVersion?: number;
+    loopId: string;
+    action: 'dismiss' | 'resolve' | 'promote';
   }) => Promise<ProactiveConfigPublic | null>;
   sendProactiveFeedbackAction: (input: {
     botId: string;

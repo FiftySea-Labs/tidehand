@@ -1,19 +1,19 @@
 import {
-  cadenceToIntervalMs,
+  cadenceToRhythm,
+  computeNextRhythmWakeMs,
   DEFAULT_QUIET_HOURS,
   isInQuietHours,
+  nextDayActiveWindowMs,
   nextQuietWindowEndMs,
-  normalizeProactiveFeedbackBlock,
   normalizeQuietHours,
   resolveLocalClockMinutes,
-  stepDownCadence,
+  rhythmToCadence,
   type PendingBriefingPublic,
   type ProactiveAuditLogPublic,
   type ProactiveCadence,
-  type ProactiveChecklistItem,
-  type ProactiveConfigPublic,
-  type ProactiveFeedbackUiBlock,
   type ProactiveProposalAction,
+  type ProactiveReachOutIntent,
+  type ProactiveRhythm,
   type ProactiveTriggerKind,
   type QuietHoursConfig,
 } from '@tidehand/remote-protocol';
@@ -28,24 +28,50 @@ import {
   type Store,
   type UiBlock,
 } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
 import type { Bots, Bot, Message, Session } from './bots';
 import { bool, id, optionalText, text, version } from './common';
+import { flushDuePendingBriefings } from './proactive/briefings';
+import { handleProactiveFeedbackAction } from './proactive/feedback-actions';
+import { startProactiveBootstrap, startProactiveLoopCapture } from './proactive/run-starters';
+import { settleProactiveRun } from './proactive/settlement';
+import {
+  buildHeartbeatInstruction,
+  buildProactiveContextPacket,
+  computeFailureBackoffMs,
+  DEFAULT_CHAT_COOLDOWN_MINUTES,
+  earliestOpenLoopRevisitAt,
+  getActiveOpenLoops,
+  hasActiveFocusOrLoop,
+  hasUnreadProactiveMessage,
+  isInChatCooldown,
+  isOwnerPrivateChatSession,
+  MAX_CHECKLIST_ITEMS,
+  normalizeCadence,
+  normalizeChecklist,
+  normalizeOpenLoops,
+  normalizeRhythm,
+  pruneOpenLoops,
+  resolvePrimaryChatSession,
+  resolveReadinessState,
+} from './proactive/helpers';
 
 export const PROACTIVE_CONFIGS_TABLE = 'proactive_configs';
 export const PROACTIVE_AUDIT_LOGS_TABLE = 'proactive_audit_logs';
 export const PENDING_BRIEFINGS_TABLE = 'pending_briefings';
 export const PROACTIVE_FEEDBACK_STATS_TABLE = 'proactive_feedback_stats';
 export const PROACTIVE_FEEDBACK_STAGE_TABLE = 'proactive_feedback_stage';
+export const PROACTIVE_BRIEFING_STAGE_TABLE = 'proactive_briefing_stage';
+export const PROACTIVE_LOOP_CAPTURE_STATE_TABLE = 'proactive_loop_capture_state';
 
-const MAX_CHECKLIST_ITEMS = 20;
 const MAX_AUDIT_LOGS_PER_BOT = 200;
 const AUDIT_RETENTION_MS = 7 * 24 * 60 * 60_000;
 const BRIEFING_RETENTION_MS = 7 * 24 * 60 * 60_000;
-const IGNORE_STREAK_THRESHOLD = 3;
 const DEFAULT_DAILY_NOTIFICATION_CAP = 5;
 const DEFAULT_DAILY_TOKEN_BUDGET = 200_000;
+const DEFAULT_LOOP_CAPTURE_IDLE_MS = 10 * 60_000;
 
-export type ProactiveConfigRecord = Item & ProactiveConfigPublic;
+export type ProactiveConfigRecord = Item & import('@tidehand/remote-protocol').ProactiveConfigPublic;
 export type ProactiveAuditLogRecord = Item & ProactiveAuditLogPublic;
 export type PendingBriefingRecord = Item & PendingBriefingPublic;
 
@@ -61,7 +87,32 @@ export type ProactiveFeedbackStatsRecord = Item & {
   updatedAt: number;
 };
 
+export interface ProactiveLoopUpdate {
+  id: string;
+  status: 'resolved' | 'dismissed';
+  reason?: string;
+}
+
 export type StagedProactiveFeedback = Item & {
+  id: string; // runId
+  botId: string;
+  sourceKind: Exclude<ProactiveTriggerKind, 'briefing'>;
+  sourceKey: string;
+  sourceLabel: string;
+  intent?: ProactiveReachOutIntent;
+  title: string;
+  summary: string;
+  reason?: string;
+  dataSources: string[];
+  actions: ProactiveProposalAction[];
+  urgent?: boolean;
+  nextDigest?: string;
+  innerJournal?: string;
+  loopUpdates?: ProactiveLoopUpdate[];
+  stagedAt: number;
+};
+
+export type StagedBriefingQueueItem = Item & {
   id: string; // runId
   botId: string;
   sourceKind: Exclude<ProactiveTriggerKind, 'briefing'>;
@@ -72,9 +123,17 @@ export type StagedProactiveFeedback = Item & {
   reason?: string;
   dataSources: string[];
   actions: ProactiveProposalAction[];
-  urgent?: boolean;
-  nextDigest?: string;
+  innerJournal?: string;
+  loopUpdates?: ProactiveLoopUpdate[];
   stagedAt: number;
+};
+
+export type LoopCaptureStateRecord = Item & {
+  id: string; // botId
+  botId: string;
+  pendingSessionId?: string;
+  lastTurnAt: number;
+  lastCapturedAt: number;
 };
 
 type UsageLedgerRow = Item & {
@@ -88,47 +147,11 @@ type UsageLedgerRow = Item & {
   recordedAt?: number;
 };
 
-const VALID_CADENCES = new Set<ProactiveCadence>(['1h', '2h', '4h', 'twice_daily']);
-
-function normalizeCadence(raw: unknown, fallback: ProactiveCadence = '2h'): ProactiveCadence {
-  if (typeof raw === 'string' && VALID_CADENCES.has(raw as ProactiveCadence)) {
-    return raw as ProactiveCadence;
-  }
-  return fallback;
-}
-
-function normalizeChecklist(raw: unknown): ProactiveChecklistItem[] {
-  if (!Array.isArray(raw)) return [];
-  const out: ProactiveChecklistItem[] = [];
-  const seen = new Set<string>();
-  const now = Date.now();
-  for (const entry of raw.slice(0, MAX_CHECKLIST_ITEMS)) {
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
-    const rec = entry as Record<string, unknown>;
-    const textVal = typeof rec.text === 'string' ? rec.text.trim().slice(0, 400) : '';
-    if (!textVal) continue;
-    const itemId =
-      typeof rec.id === 'string' && rec.id.trim() && !seen.has(rec.id.trim()) ? rec.id.trim().slice(0, 80) : id();
-    seen.add(itemId);
-    out.push({
-      id: itemId,
-      text: textVal,
-      enabled: rec.enabled !== false,
-      ...(typeof rec.ignoredStreak === 'number' && rec.ignoredStreak > 0
-        ? { ignoredStreak: Math.min(99, Math.floor(rec.ignoredStreak)) }
-        : {}),
-      ...(typeof rec.pausedReason === 'string' && rec.pausedReason.trim()
-        ? { pausedReason: rec.pausedReason.trim().slice(0, 160) }
-        : {}),
-      updatedAt: typeof rec.updatedAt === 'number' && Number.isFinite(rec.updatedAt) ? rec.updatedAt : now,
-    });
-  }
-  return out;
-}
-
 export interface ProactiveDomainOptions {
   getGlobalQuietHours?: () => QuietHoursConfig;
   now?: () => number;
+  /** Idle duration after an interactive turn before open-loop capture runs (default 10m). */
+  loopCaptureIdleMs?: number;
   onBriefingDelivered?: (params: {
     botId: string;
     botName: string;
@@ -144,6 +167,7 @@ export interface ProactiveDomainOptions {
 
 export function createProactiveDomain(store: Store, runs: Runs, bots: Bots, options: ProactiveDomainOptions = {}) {
   const nowFn = options.now ?? Date.now;
+  const loopCaptureIdleMs = options.loopCaptureIdleMs ?? DEFAULT_LOOP_CAPTURE_IDLE_MS;
   const globalQuietHours = (): QuietHoursConfig => options.getGlobalQuietHours?.() ?? DEFAULT_QUIET_HOURS;
 
   function defaultConfig(botId: string): ProactiveConfigRecord {
@@ -152,16 +176,43 @@ export function createProactiveDomain(store: Store, runs: Runs, bots: Bots, opti
       version: 0,
       botId,
       enabled: false,
-      cadence: '2h',
+      rhythm: 'balanced',
+      cadence: '4h',
+      autoCaptureLoops: true,
       checklistItems: [],
+      openLoops: [],
       dailyNotificationCap: DEFAULT_DAILY_NOTIFICATION_CAP,
       dailyTokenBudget: DEFAULT_DAILY_TOKEN_BUDGET,
+      chatCooldownMinutes: DEFAULT_CHAT_COOLDOWN_MINUTES,
       updatedAt: 0,
     };
   }
 
+  function hydrateRecord(raw: ProactiveConfigRecord): ProactiveConfigRecord {
+    const cadence = normalizeCadence(raw.cadence, '4h');
+    const rhythm = normalizeRhythm(raw.rhythm, cadence);
+    return {
+      ...raw,
+      cadence,
+      rhythm,
+      autoCaptureLoops: raw.autoCaptureLoops !== false,
+      checklistItems: Array.isArray(raw.checklistItems) ? raw.checklistItems : [],
+      openLoops: Array.isArray(raw.openLoops) ? raw.openLoops : [],
+      chatCooldownMinutes:
+        typeof raw.chatCooldownMinutes === 'number' && Number.isFinite(raw.chatCooldownMinutes)
+          ? raw.chatCooldownMinutes
+          : DEFAULT_CHAT_COOLDOWN_MINUTES,
+      ...(raw.innerJournal
+        ? { innerJournal: raw.innerJournal }
+        : raw.lastCheckDigest
+          ? { innerJournal: raw.lastCheckDigest }
+          : {}),
+    };
+  }
+
   function getConfig(botId: string): ProactiveConfigRecord {
-    return store.get<ProactiveConfigRecord>(PROACTIVE_CONFIGS_TABLE, botId) ?? defaultConfig(botId);
+    const stored = store.get<ProactiveConfigRecord>(PROACTIVE_CONFIGS_TABLE, botId);
+    return stored ? hydrateRecord(stored) : defaultConfig(botId);
   }
 
   function effectiveQuietHours(botId: string): QuietHoursConfig {
@@ -172,19 +223,10 @@ export function createProactiveDomain(store: Store, runs: Runs, bots: Bots, opti
     return globalQuietHours();
   }
 
-  function resolvePrimaryChatSession(botId: string): Session | undefined {
-    const sessions = store
-      .list<Session>('bot_sessions')
-      .filter((s) => s.botId === botId && !s.archived && s.purpose === 'chat')
-      .sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || b.updatedAt - a.updatedAt);
-    return sessions[0];
-  }
-
   function ensurePrimaryChatSession(botId: string): Session {
-    const existing = resolvePrimaryChatSession(botId);
+    const existing = resolvePrimaryChatSession(store, botId);
     if (existing) return existing;
-    const created = bots.handlers['conversations.create']({ botId, title: 'New conversation' }) as Session;
-    return created;
+    return bots.handlers['conversations.create']({ botId, title: 'New conversation' }) as Session;
   }
 
   function todayDateKey(botId: string, nowMs = nowFn()): string {
@@ -197,7 +239,7 @@ export function createProactiveDomain(store: Store, runs: Runs, bots: Bots, opti
     const tz = effectiveQuietHours(botId).timeZone;
     const countedRunIds = new Set<string>();
     let total = 0;
-    for (const row of store.list<UsageLedgerRow & { runId?: string }>('usage_ledger')) {
+    for (const row of store.list<UsageLedgerRow & { runId?: string }>(STORE_TABLES.usage_ledger)) {
       if (row.executorKind !== 'bot' || row.executorId !== botId) continue;
       const trig = row.trigger;
       if (trig !== 'proactive' && trig !== 'schedule') continue;
@@ -214,7 +256,6 @@ export function createProactiveDomain(store: Store, runs: Runs, bots: Bots, opti
       total += Math.max(0, rowTotal);
       if (typeof row.runId === 'string' && row.runId) countedRunIds.add(row.runId);
     }
-    // Always include audit-log recorded tokens (covers webhooks and lightweight/test providers) without double-counting ledger runs.
     for (const log of store.list<ProactiveAuditLogRecord>(PROACTIVE_AUDIT_LOGS_TABLE)) {
       if (log.botId !== botId || log.tokensUsed <= 0) continue;
       if (log.runId && countedRunIds.has(log.runId)) continue;
@@ -226,11 +267,12 @@ export function createProactiveDomain(store: Store, runs: Runs, bots: Bots, opti
 
   function countTodayEmittedProactive(botId: string, nowMs = nowFn()): number {
     const dateKey = todayDateKey(botId, nowMs);
+    const tz = effectiveQuietHours(botId).timeZone;
     let count = 0;
     for (const log of store.list<ProactiveAuditLogRecord>(PROACTIVE_AUDIT_LOGS_TABLE)) {
       if (log.botId !== botId) continue;
       if (log.outcome !== 'emitted' && log.outcome !== 'deferred_quiet_hours') continue;
-      const logDate = resolveLocalClockMinutes(log.createdAt, effectiveQuietHours(botId).timeZone).dateKey;
+      const logDate = resolveLocalClockMinutes(log.createdAt, tz).dateKey;
       if (logDate === dateKey) count += 1;
     }
     return count;
@@ -275,12 +317,22 @@ export function createProactiveDomain(store: Store, runs: Runs, bots: Bots, opti
     return row;
   }
 
+  function stageBriefingQueue(staged: StagedBriefingQueueItem): void {
+    store.put<StagedBriefingQueueItem>(PROACTIVE_BRIEFING_STAGE_TABLE, staged);
+  }
+
+  function consumeStagedBriefingQueue(runId: string): StagedBriefingQueueItem | undefined {
+    const row = store.get<StagedBriefingQueueItem>(PROACTIVE_BRIEFING_STAGE_TABLE, runId);
+    if (row) store.remove(PROACTIVE_BRIEFING_STAGE_TABLE, runId);
+    return row;
+  }
+
   function appendSystemChatNotice(botId: string, sessionId: string, messageText: string, uiBlocks?: UiBlock[]): void {
-    const session = store.get<Session>('bot_sessions', sessionId);
+    const session = store.get<Session>(STORE_TABLES.bot_sessions, sessionId);
     if (!session || session.botId !== botId) return;
     const nowMs = nowFn();
     const nextSeq = session.nextSeq + 1;
-    store.put<Message>('messages', {
+    store.put<Message>(STORE_TABLES.messages, {
       id: `proactive:${id()}`,
       botId,
       sessionId,
@@ -291,11 +343,45 @@ export function createProactiveDomain(store: Store, runs: Runs, bots: Bots, opti
       trigger: { kind: 'proactive_notice' },
       ...(uiBlocks?.length ? { uiBlocks } : {}),
     });
-    store.put<Session>('bot_sessions', {
+    store.put<Session>(STORE_TABLES.bot_sessions, {
       ...session,
       nextSeq,
       updatedAt: nowMs,
       lastAssistantMessageAt: nowMs,
+    });
+  }
+
+  function hasActiveProactiveRun(botId: string): boolean {
+    return store
+      .list<Run>(STORE_TABLES.runs)
+      .some(
+        (r) =>
+          r.request.executor.kind === 'bot' &&
+          r.request.executor.id === botId &&
+          r.request.trigger === 'proactive' &&
+          (r.request.origin?.kind === 'heartbeat' ||
+            r.request.origin?.kind === 'heartbeat_bootstrap' ||
+            r.request.origin?.kind === 'loop_capture') &&
+          r.status !== 'succeeded' &&
+          r.status !== 'partial' &&
+          r.status !== 'failed' &&
+          r.status !== 'cancelled' &&
+          r.status !== 'interrupted',
+      );
+  }
+
+  function computeNextWake(cfg: ProactiveConfigRecord, nowMs: number): number | undefined {
+    if (!cfg.enabled) return undefined;
+    if (!hasActiveFocusOrLoop(cfg, nowMs)) return undefined;
+    const qh = effectiveQuietHours(cfg.botId);
+    const rhythm = normalizeRhythm(cfg.rhythm, cfg.cadence);
+    const earliestLoop = earliestOpenLoopRevisitAt(cfg, nowMs);
+    return computeNextRhythmWakeMs({
+      nowMs,
+      rhythm,
+      quietHours: qh,
+      earliestLoopRevisitAt: earliestLoop,
+      jitterSeed: Math.floor(nowMs / 60_000) + cfg.version,
     });
   }
 
@@ -321,12 +407,12 @@ export function createProactiveDomain(store: Store, runs: Runs, bots: Bots, opti
           budgetPausedDate: dateKey,
           updatedAt: nowMs,
         });
-        const session = resolvePrimaryChatSession(botId);
+        const session = resolvePrimaryChatSession(store, botId);
         if (session) {
           appendSystemChatNotice(
             botId,
             session.id,
-            `Proactive checks for today paused after reaching the daily token budget (${usedTokens.toLocaleString()} / ${cfg.dailyTokenBudget.toLocaleString()} tokens). Manual conversations remain unaffected and checks resume tomorrow.`,
+            `Initiative wakeups for today paused after reaching the daily token budget (${usedTokens.toLocaleString()} / ${cfg.dailyTokenBudget.toLocaleString()} tokens). Manual conversations remain unaffected and wakeups resume tomorrow.`,
           );
         }
       }
@@ -388,81 +474,139 @@ export function createProactiveDomain(store: Store, runs: Runs, bots: Bots, opti
   }
 
   function flushDueBriefings(nowMs = nowFn()): number {
-    const cutoff = nowMs - BRIEFING_RETENTION_MS;
-    const pendingByTarget = new Map<string, PendingBriefingRecord[]>();
-    for (const row of store.list<PendingBriefingRecord>(PENDING_BRIEFINGS_TABLE)) {
-      if (row.deliveredAt) {
-        if (row.deliveredAt < cutoff) store.remove(PENDING_BRIEFINGS_TABLE, row.id);
-        continue;
-      }
-      if (row.deliverAfterMs > nowMs) continue;
-      // Double-check the BOT is no longer inside Quiet Hours before delivering.
-      const qh = effectiveQuietHours(row.botId);
-      if (isInQuietHours(nowMs, qh)) continue;
-      const key = `${row.botId}:${row.sessionId}`;
-      const bucket = pendingByTarget.get(key) ?? [];
-      bucket.push(row);
-      pendingByTarget.set(key, bucket);
-    }
+    return flushDuePendingBriefings(
+      {
+        store,
+        pendingBriefingsTable: PENDING_BRIEFINGS_TABLE,
+        briefingRetentionMs: BRIEFING_RETENTION_MS,
+        getConfig,
+        effectiveQuietHours,
+        ensurePrimaryChatSession,
+        appendSystemChatNotice,
+        onBriefingDelivered: options.onBriefingDelivered,
+      },
+      nowMs,
+    );
+  }
 
-    let deliveredBatches = 0;
-    for (const items of pendingByTarget.values()) {
-      items.sort((a, b) => a.createdAt - b.createdAt);
-      const first = items[0]!;
-      const bot = store.get<Bot>('bots', first.botId);
-      if (!bot || bot.archived) {
-        for (const item of items) store.remove(PENDING_BRIEFINGS_TABLE, item.id);
-        continue;
-      }
-      const lines = items.map((item, idx) => `${idx + 1}. **${item.title}** _(${item.sourceLabel})_\n${item.summary}`);
-      const body =
-        items.length === 1
-          ? `**${first.title}**\n\n${first.summary}`
-          : `**Morning briefing · ${items.length} updates collected during quiet hours**\n\n${lines.join('\n\n')}`;
-      const dataSources = [...new Set(items.flatMap((i) => i.dataSources))].slice(0, 8);
-      const actions = items.flatMap((i) => i.actions ?? []).slice(0, 4);
-      const block: ProactiveFeedbackUiBlock = {
-        id: `proactive-briefing:${id()}`,
-        kind: 'proactive_feedback',
-        sourceKind: 'briefing',
-        sourceKey: `briefing:${first.botId}`,
-        sourceLabel: items.length === 1 ? first.sourceLabel : `Briefing (${items.length})`,
-        reason: 'Collected during quiet hours',
-        dataSources,
-        actions,
-        feedbackState: 'active',
-        createdAt: nowMs,
+  /**
+   * Self-heals stale `bootstrapStatus: 'running'` left behind by an unclean process exit
+   * when no proactive run is actually active and more than 2 minutes have elapsed.
+   */
+  function healStuckBootstrapIfNeeded(botId: string, nowMs: number): ProactiveConfigRecord {
+    const cfg = getConfig(botId);
+    if (cfg.bootstrapStatus !== 'running') return cfg;
+    if (hasActiveProactiveRun(botId)) return cfg;
+    if (nowMs - cfg.updatedAt <= 2 * 60_000) return cfg;
+    return store.transaction(() => {
+      const fresh = getConfig(botId);
+      if (fresh.bootstrapStatus !== 'running' || hasActiveProactiveRun(botId)) return fresh;
+      const next: ProactiveConfigRecord = {
+        ...fresh,
+        version: fresh.version + 1,
+        bootstrapStatus: hasActiveFocusOrLoop(fresh, nowMs) ? 'ready' : 'failed',
+        bootstrapError: hasActiveFocusOrLoop(fresh, nowMs) ? undefined : 'Bootstrap interrupted',
+        nextCheckAt: hasActiveFocusOrLoop(fresh, nowMs) ? computeNextWake(fresh, nowMs) : undefined,
+        updatedAt: nowMs,
       };
-      const targetSession =
-        store.get<Session>('bot_sessions', first.sessionId) ?? ensurePrimaryChatSession(first.botId);
-      appendSystemChatNotice(first.botId, targetSession.id, body, [block]);
-      for (const item of items) {
-        store.put<PendingBriefingRecord>(PENDING_BRIEFINGS_TABLE, { ...item, deliveredAt: nowMs });
-      }
-      options.onBriefingDelivered?.({
-        botId: first.botId,
-        botName: bot.name,
-        sessionId: targetSession.id,
-        count: items.length,
-        title: items.length === 1 ? first.title : `Morning briefing (${items.length})`,
-        summary:
-          items.length === 1 ? first.summary.slice(0, 180) : `${items.length} updates collected during quiet hours`,
-        botNotificationLevel: bot.notificationLevel,
-      });
-      deliveredBatches += 1;
-    }
-    return deliveredBatches;
+      return store.put<ProactiveConfigRecord>(PROACTIVE_CONFIGS_TABLE, next);
+    });
+  }
+
+  function settleRun(run: Run) {
+    return settleProactiveRun(
+      {
+        store,
+        nowFn,
+        proactiveConfigsTable: PROACTIVE_CONFIGS_TABLE,
+        getConfig,
+        effectiveQuietHours,
+        ensurePrimaryChatSession,
+        computeNextWake,
+        recordAudit,
+        consumeStagedFeedback,
+        consumeStagedBriefingQueue,
+        deferToBriefing,
+      },
+      run,
+    );
+  }
+
+  const runStarterDeps = {
+    store,
+    runs,
+    nowFn,
+    proactiveConfigsTable: PROACTIVE_CONFIGS_TABLE,
+    loopCaptureStateTable: PROACTIVE_LOOP_CAPTURE_STATE_TABLE,
+    getConfig,
+    effectiveQuietHours,
+    ensurePrimaryChatSession,
+    hasActiveProactiveRun,
+    computeNextWake,
+    computeDailyProactiveTokens,
+    countTodayEmittedProactive,
+    recordAudit,
+  };
+
+  function startBootstrap(botId: string, manual = false): { started: boolean; runId?: string; reason?: string } {
+    return startProactiveBootstrap(runStarterDeps, botId, manual);
+  }
+
+  function startLoopCapture(botId: string, sessionId: string): { started: boolean; runId?: string } {
+    return startProactiveLoopCapture(runStarterDeps, botId, sessionId);
+  }
+
+  function onInteractiveTurnSettled(botId: string, sessionId?: string): void {
+    const cfg = getConfig(botId);
+    if (!cfg.enabled || cfg.autoCaptureLoops === false) return;
+    const nowMs = nowFn();
+    const candidateSession = sessionId
+      ? store.get<Session>(STORE_TABLES.bot_sessions, sessionId)
+      : resolvePrimaryChatSession(store, botId);
+    if (!isOwnerPrivateChatSession(candidateSession) || candidateSession.botId !== botId) return;
+    const prev = store.get<LoopCaptureStateRecord>(PROACTIVE_LOOP_CAPTURE_STATE_TABLE, botId);
+    store.put<LoopCaptureStateRecord>(PROACTIVE_LOOP_CAPTURE_STATE_TABLE, {
+      id: botId,
+      botId,
+      pendingSessionId: candidateSession.id,
+      lastTurnAt: nowMs,
+      lastCapturedAt: prev?.lastCapturedAt ?? 0,
+    });
   }
 
   function startHeartbeatCheck(botId: string, manual = false): { started: boolean; runId?: string; reason?: string } {
-    const bot = store.get<Bot>('bots', botId);
+    const bot = store.get<Bot>(STORE_TABLES.bots, botId);
     if (!bot || bot.archived) return { started: false, reason: 'BOT_UNAVAILABLE' };
-    const cfg = getConfig(botId);
+    const nowMs = nowFn();
+    let cfg = getConfig(botId);
+
+    // Expire stale open loops first so empty-ledger detection is accurate.
+    const prunedLoops = pruneOpenLoops(cfg.openLoops ?? [], nowMs);
+    if (prunedLoops.length !== (cfg.openLoops ?? []).length) {
+      cfg = store.put<ProactiveConfigRecord>(PROACTIVE_CONFIGS_TABLE, {
+        ...cfg,
+        openLoops: prunedLoops,
+        updatedAt: nowMs,
+      });
+    }
+
     const activeItems = cfg.checklistItems.filter((item) => item.enabled);
-    if (activeItems.length === 0) {
+    const activeLoops = getActiveOpenLoops(cfg, nowMs);
+    if (activeItems.length === 0 && activeLoops.length === 0) {
+      if (manual) {
+        return startBootstrap(botId, true);
+      }
+      // Clear nextCheckAt so tick() stops spinning every 30s on an empty ledger.
+      if (cfg.nextCheckAt !== undefined) {
+        store.put<ProactiveConfigRecord>(PROACTIVE_CONFIGS_TABLE, {
+          ...cfg,
+          nextCheckAt: undefined,
+          updatedAt: nowMs,
+        });
+      }
       return { started: false, reason: 'EMPTY_CHECKLIST' };
     }
-    const nowMs = nowFn();
+
     const qh = effectiveQuietHours(botId);
     if (!manual && isInQuietHours(nowMs, qh)) {
       const nextAt = nextQuietWindowEndMs(nowMs, qh);
@@ -470,21 +614,14 @@ export function createProactiveDomain(store: Store, runs: Runs, bots: Bots, opti
       return { started: false, reason: 'QUIET_HOURS' };
     }
 
-    const activeHeartbeat = store
-      .list<Run>('runs')
-      .some(
-        (r) =>
-          r.request.executor.kind === 'bot' &&
-          r.request.executor.id === botId &&
-          r.request.trigger === 'proactive' &&
-          r.request.origin?.kind === 'heartbeat' &&
-          r.status !== 'succeeded' &&
-          r.status !== 'partial' &&
-          r.status !== 'failed' &&
-          r.status !== 'cancelled' &&
-          r.status !== 'interrupted',
-      );
-    if (activeHeartbeat) return { started: false, reason: 'PREVIOUS_CHECK_ACTIVE' };
+    const cooldown = isInChatCooldown(store, botId, nowMs, cfg.chatCooldownMinutes ?? DEFAULT_CHAT_COOLDOWN_MINUTES);
+    if (!manual && cooldown.inCooldown) {
+      const nextAt = Math.max(nowMs + 5 * 60_000, cooldown.resumeAtMs ?? nowMs + 15 * 60_000);
+      store.put<ProactiveConfigRecord>(PROACTIVE_CONFIGS_TABLE, { ...cfg, nextCheckAt: nextAt, updatedAt: nowMs });
+      return { started: false, reason: 'CHAT_COOLDOWN' };
+    }
+
+    if (hasActiveProactiveRun(botId)) return { started: false, reason: 'PREVIOUS_CHECK_ACTIVE' };
 
     if (!manual) {
       const gate = checkBudgetAndCap(botId, nowMs);
@@ -492,7 +629,7 @@ export function createProactiveDomain(store: Store, runs: Runs, bots: Bots, opti
         recordAudit({
           botId,
           triggerKind: 'heartbeat',
-          sourceLabel: 'Proactive check-in',
+          sourceLabel: 'Initiative',
           outcome: gate.reason ?? 'skipped_budget',
           reason:
             gate.reason === 'skipped_budget'
@@ -502,314 +639,187 @@ export function createProactiveDomain(store: Store, runs: Runs, bots: Bots, opti
           dataSources: [],
           tokensUsed: 0,
         });
-        store.put<ProactiveConfigRecord>(PROACTIVE_CONFIGS_TABLE, {
-          ...cfg,
-          nextCheckAt: nowMs + cadenceToIntervalMs(cfg.cadence),
-          updatedAt: nowMs,
+        store.transaction(() => {
+          const fresh = getConfig(botId);
+          store.put<ProactiveConfigRecord>(PROACTIVE_CONFIGS_TABLE, {
+            ...fresh,
+            version: fresh.version + 1,
+            // Jump directly to tomorrow's first active window so daily cap/budget pause never spams logs today.
+            nextCheckAt: nextDayActiveWindowMs(nowMs, qh),
+            updatedAt: nowMs,
+          });
         });
         return { started: false, reason: gate.reason };
       }
     }
 
     const session = ensurePrimaryChatSession(botId);
-    const checklistBlock = activeItems.map((item, i) => `${i + 1}. [id:${item.id}] ${item.text}`).join('\n');
-    const digestNote = cfg.lastCheckDigest ? `\nPrevious check digest:\n${cfg.lastCheckDigest}\n` : '';
-    const instruction = [
-      'You are performing a scheduled read-only Proactive Check-in (Heartbeat) for your owner.',
-      'Rules:',
-      '- Read-only observation ONLY. Do NOT mutate files, run destructive shell commands, or send external messages.',
-      '- Inspect the checklist items below using available read-only tools and memory.',
-      "- Silent is the default: if nothing substantive changed or requires the owner's attention, call `proactive_stay_silent` with a concise reason and `nextDigest` for the next check.",
-      '- Only if there is a genuine, actionable update, call `proactive_emit_feedback` with a concise title, summary, transparent `dataSources` list, and 1-3 optional one-click proposal `actions` (prompts the owner can click to execute interactively).',
-      '',
-      'Checklist items:',
-      checklistBlock,
-      digestNote,
-    ]
-      .filter(Boolean)
-      .join('\n');
-
-    const run = runs.start({
-      requestId: `heartbeat:${botId}:${nowMs}:${id().slice(0, 8)}`,
-      trigger: 'proactive',
-      executor: { kind: 'bot', id: botId },
-      target: { sessionId: session.id },
-      input: {
-        instruction,
-        historyScope: 'none',
-        silentByDefault: !manual,
-      },
-      origin: {
-        kind: 'heartbeat',
-        unattended: true,
-        readOnlyOnly: true,
-        manual,
-        sourceLabel: 'Proactive check-in',
-      },
-      ...(cfg.modelOverride ? { modelOverride: cfg.modelOverride as ModelSelection } : {}),
+    const unreadProactive = hasUnreadProactiveMessage(store, botId);
+    const contextPacket = buildProactiveContextPacket({
+      store,
+      bot,
+      nowMs,
+      todayReachOuts: countTodayEmittedProactive(botId, nowMs),
+      dailyCap: cfg.dailyNotificationCap,
+      lastUserMessageAt: cooldown.lastUserMessageAt,
+      hasUnreadProactive: unreadProactive,
+      timeZone: qh.timeZone,
+    });
+    const instruction = buildHeartbeatInstruction({
+      bot,
+      activeItems,
+      activeLoops,
+      innerJournal: cfg.innerJournal ?? cfg.lastCheckDigest,
+      contextPacket,
     });
 
-    store.put<ProactiveConfigRecord>(PROACTIVE_CONFIGS_TABLE, {
-      ...cfg,
-      lastCheckAt: nowMs,
-      nextCheckAt: nowMs + cadenceToIntervalMs(cfg.cadence),
-      updatedAt: nowMs,
-    });
-
-    return { started: true, runId: run.id };
-  }
-
-  function settleRun(run: Run): {
-    suppressChatMessage?: boolean;
-    deferredToBriefing?: boolean;
-    feedbackBlock?: ProactiveFeedbackUiBlock;
-    urgent?: boolean;
-    nextDigest?: string;
-  } {
-    if (run.request.executor.kind !== 'bot') return {};
-    const botId = run.request.executor.id;
-    const isHeartbeat = run.request.trigger === 'proactive' && run.request.origin?.kind === 'heartbeat';
-    const isWatcher = run.request.trigger === 'proactive' && run.request.origin?.kind === 'watcher';
-    const isWebhook = run.request.origin?.kind === 'webhook';
-    const isSchedule = run.request.trigger === 'schedule';
-    const isWaitWake = run.request.origin?.kind === 'wait_wake';
-    if (!isHeartbeat && !isWatcher && !isWebhook && !isSchedule && !isWaitWake) return {};
-
-    const triggerKind: Exclude<ProactiveTriggerKind, 'briefing'> = isHeartbeat
-      ? 'heartbeat'
-      : isWatcher
-        ? 'watcher'
-        : isWebhook
-          ? 'webhook'
-          : isWaitWake
-            ? 'wait_wake'
-            : 'schedule';
-    const sourceLabel =
-      typeof run.request.origin?.sourceLabel === 'string' && run.request.origin.sourceLabel.trim()
-        ? run.request.origin.sourceLabel.trim()
-        : isHeartbeat
-          ? 'Proactive check-in'
-          : isWatcher
-            ? 'Workspace watcher'
-            : isWebhook
-              ? 'Webhook'
-              : isWaitWake
-                ? 'Event wake'
-                : 'Schedule';
-
-    const staged = consumeStagedFeedback(run.id);
-    const toolsUsed = (run.steps ?? [])
-      .filter((s) => s.kind === 'tool')
-      .map((s) => s.name)
-      .filter(Boolean);
-    const tokensUsed =
-      typeof run.usage?.totalTokens === 'number'
-        ? run.usage.totalTokens
-        : (run.usage?.inputTokens ?? 0) + (run.usage?.outputTokens ?? 0);
-    const hasGuardrailAlert = Boolean(run.result?.unattendedBlocked || run.result?.browserAuthRequired);
-    const failed = run.status !== 'succeeded' && run.status !== 'partial';
-    const silentByDefault = run.request.input?.silentByDefault === true;
-    const noUpdate = run.result?.noUpdate === true;
-    const nowMs = nowFn();
-
-    // Persist digest if heartbeat or staged provided one.
-    const nextDigest =
-      staged?.nextDigest ?? (typeof run.result?.nextDigest === 'string' ? run.result.nextDigest : undefined);
-    if (isHeartbeat && nextDigest) {
-      const cfg = getConfig(botId);
-      store.put<ProactiveConfigRecord>(PROACTIVE_CONFIGS_TABLE, {
-        ...cfg,
-        lastCheckDigest: nextDigest.slice(0, 1500),
-        updatedAt: nowMs,
+    try {
+      const run = runs.start({
+        requestId: `heartbeat:${botId}:${nowMs}:${id().slice(0, 8)}`,
+        trigger: 'proactive',
+        executor: { kind: 'bot', id: botId },
+        target: { sessionId: session.id },
+        input: {
+          instruction,
+          historyScope: 'none',
+          silentByDefault: !manual,
+        },
+        origin: {
+          kind: 'heartbeat',
+          unattended: true,
+          readOnlyOnly: true,
+          manual,
+          hasUnreadProactive: unreadProactive,
+          sourceLabel: 'Initiative',
+        },
+        ...(cfg.modelOverride ? { modelOverride: cfg.modelOverride as ModelSelection } : {}),
       });
-    }
 
-    if (failed || hasGuardrailAlert) {
-      recordAudit({
-        botId,
-        runId: run.id,
-        triggerKind,
-        sourceLabel,
-        outcome: 'failed',
-        reason: run.error || (hasGuardrailAlert ? 'Unattended guardrail alert' : 'Run failed'),
-        toolsUsed,
-        dataSources: staged?.dataSources ?? [],
-        tokensUsed,
+      store.transaction(() => {
+        const fresh = getConfig(botId);
+        store.put<ProactiveConfigRecord>(PROACTIVE_CONFIGS_TABLE, {
+          ...fresh,
+          version: fresh.version + 1,
+          lastCheckAt: nowMs,
+          nextCheckAt: computeNextWake(fresh, nowMs),
+          updatedAt: nowMs,
+        });
       });
-      return { urgent: true };
-    }
 
-    // Silent suppression: explicit noUpdate, OR silentByDefault without explicit proactive_emit_feedback.
-    if (noUpdate || (silentByDefault && !staged)) {
-      recordAudit({
-        botId,
-        runId: run.id,
-        triggerKind,
-        sourceLabel,
-        outcome: 'silent',
-        reason:
-          typeof run.result?.noUpdateReason === 'string'
-            ? run.result.noUpdateReason
-            : silentByDefault
-              ? 'No substantive update emitted'
-              : 'Reported no update',
-        toolsUsed,
-        dataSources: staged?.dataSources ?? [],
-        tokensUsed,
-      });
-      return { suppressChatMessage: true };
-    }
-
-    const qh = effectiveQuietHours(botId);
-    const urgent = staged?.urgent === true || run.request.origin?.urgent === true;
-    const sessionId = run.request.target.sessionId ?? ensurePrimaryChatSession(botId).id;
-
-    if (isInQuietHours(nowMs, qh) && !(qh.allowUrgent && urgent)) {
-      const deliverAfterMs = nextQuietWindowEndMs(nowMs, qh);
-      deferToBriefing({
-        botId,
-        sessionId,
-        sourceKind: triggerKind,
-        sourceKey: staged?.sourceKey ?? `${triggerKind}:${botId}`,
-        sourceLabel: staged?.sourceLabel ?? sourceLabel,
-        title: staged?.title ?? sourceLabel,
-        summary: staged?.summary ?? run.text.trim().slice(0, 1500),
-        dataSources: staged?.dataSources ?? toolsUsed.slice(0, 6),
-        actions: staged?.actions,
-        deliverAfterMs,
-      });
-      recordAudit({
-        botId,
-        runId: run.id,
-        triggerKind,
-        sourceLabel: staged?.sourceLabel ?? sourceLabel,
-        outcome: 'deferred_quiet_hours',
-        reason: `Deferred until ${qh.end}`,
-        toolsUsed,
-        dataSources: staged?.dataSources ?? [],
-        tokensUsed,
-      });
-      return { suppressChatMessage: true, deferredToBriefing: true };
-    }
-
-    const originSourceKey =
-      typeof run.request.origin?.sourceKey === 'string' && run.request.origin.sourceKey.trim()
-        ? run.request.origin.sourceKey.trim()
-        : isWatcher && typeof run.request.origin?.watcherId === 'string'
-          ? `watcher:${run.request.origin.watcherId}`
-          : isWebhook && typeof run.request.origin?.webhookId === 'string'
-            ? `webhook:${run.request.origin.webhookId}`
-            : isSchedule && typeof run.request.origin?.scheduleId === 'string'
-              ? `schedule:${run.request.origin.scheduleId}`
-              : `${triggerKind}:${botId}`;
-
-    const feedbackBlock: ProactiveFeedbackUiBlock | undefined = staged
-      ? {
-          id: `proactive:${run.id}`,
-          kind: 'proactive_feedback',
-          sourceKind: staged.sourceKind,
-          sourceKey:
-            staged.sourceKind === 'watcher' || staged.sourceKind === 'webhook' || staged.sourceKind === 'schedule'
-              ? originSourceKey
-              : staged.sourceKey,
-          sourceLabel: staged.sourceLabel,
-          ...(staged.reason ? { reason: staged.reason } : {}),
-          dataSources: staged.dataSources.length > 0 ? staged.dataSources : toolsUsed.slice(0, 5),
-          actions: staged.actions,
-          feedbackState: 'active',
-          createdAt: nowMs,
+      return { started: true, runId: run.id };
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'PROACTIVE_START_FAILED';
+      store.transaction(() => {
+        const fresh = getConfig(botId);
+        const failures = (fresh.consecutiveFailures ?? 0) + 1;
+        let backoffTarget = nowMs + computeFailureBackoffMs(failures);
+        if (qh.enabled && isInQuietHours(backoffTarget, qh)) {
+          backoffTarget = nextQuietWindowEndMs(backoffTarget, qh) + 5 * 60_000;
         }
-      : isHeartbeat || isWatcher || isWebhook
-        ? {
-            id: `proactive:${run.id}`,
-            kind: 'proactive_feedback',
-            sourceKind: triggerKind,
-            sourceKey: originSourceKey,
-            sourceLabel,
-            dataSources: toolsUsed.slice(0, 5),
-            actions: [],
-            feedbackState: 'active',
-            createdAt: nowMs,
-          }
-        : undefined;
-
-    recordAudit({
-      botId,
-      runId: run.id,
-      triggerKind,
-      sourceLabel: staged?.sourceLabel ?? sourceLabel,
-      outcome: 'emitted',
-      ...(staged?.reason ? { reason: staged.reason } : {}),
-      toolsUsed,
-      dataSources: feedbackBlock?.dataSources ?? [],
-      tokensUsed,
-    });
-
-    return {
-      feedbackBlock,
-      urgent,
-    };
+        store.put<ProactiveConfigRecord>(PROACTIVE_CONFIGS_TABLE, {
+          ...fresh,
+          version: fresh.version + 1,
+          consecutiveFailures: failures,
+          nextCheckAt: backoffTarget,
+          updatedAt: nowMs,
+        });
+      });
+      recordAudit({
+        botId,
+        triggerKind: 'heartbeat',
+        sourceLabel: 'Initiative',
+        outcome: 'failed',
+        reason: msg.slice(0, 200),
+        toolsUsed: [],
+        dataSources: [],
+        tokensUsed: 0,
+      });
+      return { started: false, reason: msg };
+    }
   }
 
   function tick(nowMs = nowFn()): void {
-    flushDueBriefings(nowMs);
-    for (const cfg of store.list<ProactiveConfigRecord>(PROACTIVE_CONFIGS_TABLE)) {
+    try {
+      flushDueBriefings(nowMs);
+    } catch {
+      // Isolate briefing flush failures so scheduled heartbeats still advance.
+    }
+
+    // 1. Trigger post-chat idle open-loop capture for bots with pending interactive turns.
+    for (const state of store.list<LoopCaptureStateRecord>(PROACTIVE_LOOP_CAPTURE_STATE_TABLE)) {
+      if (!state.pendingSessionId) continue;
+      if (nowMs - state.lastTurnAt < loopCaptureIdleMs) continue;
+      try {
+        startLoopCapture(state.botId, state.pendingSessionId);
+      } catch {
+        // Isolate per-BOT loop capture errors so other BOTs remain unaffected.
+      }
+    }
+
+    // 2. Wake due Initiative bots without spinning on empty ledgers.
+    for (const rawCfg of store.list<ProactiveConfigRecord>(PROACTIVE_CONFIGS_TABLE)) {
+      let cfg = hydrateRecord(rawCfg);
       if (!cfg.enabled) continue;
+      if (cfg.bootstrapStatus === 'running') {
+        cfg = healStuckBootstrapIfNeeded(cfg.botId, nowMs);
+        if (cfg.bootstrapStatus === 'running') continue;
+      }
+      if (!hasActiveFocusOrLoop(cfg, nowMs)) {
+        // Ensure stale nextCheckAt is cleared once instead of spinning every 30s.
+        if (cfg.nextCheckAt !== undefined) {
+          store.put<ProactiveConfigRecord>(PROACTIVE_CONFIGS_TABLE, {
+            ...cfg,
+            nextCheckAt: undefined,
+            updatedAt: nowMs,
+          });
+        }
+        continue;
+      }
       if (cfg.nextCheckAt && cfg.nextCheckAt > nowMs) continue;
-      startHeartbeatCheck(cfg.botId, false);
+      try {
+        startHeartbeatCheck(cfg.botId, false);
+      } catch {
+        // Isolate per-BOT heartbeat start errors so remaining BOTs are never starved.
+      }
     }
   }
 
-  function updateMessageBlockState(
-    botId: string,
-    sessionId: string,
-    messageId: string,
-    blockId: string,
-    nextState: ProactiveFeedbackUiBlock['feedbackState'],
-    actedActionId?: string,
-  ): ProactiveFeedbackUiBlock | undefined {
-    const msg = store.get<Message>('messages', messageId);
-    if (!msg || msg.botId !== botId || msg.sessionId !== sessionId || !Array.isArray(msg.uiBlocks)) {
-      return undefined;
-    }
-    let updatedBlock: ProactiveFeedbackUiBlock | undefined;
-    const nextBlocks = msg.uiBlocks.map((block) => {
-      if (block.kind === 'proactive_feedback' && block.id === blockId) {
-        const normalized = normalizeProactiveFeedbackBlock({
-          ...block,
-          feedbackState: nextState,
-          ...(actedActionId ? { actedActionId } : {}),
-        });
-        if (normalized) {
-          updatedBlock = normalized;
-          return normalized;
-        }
-      }
-      return block;
+  function buildConfigView(botId: string, nowMs = nowFn()) {
+    const cfg = healStuckBootstrapIfNeeded(botId, nowMs);
+    const quietHours = effectiveQuietHours(botId);
+    const dailyTokensUsed = computeDailyProactiveTokens(botId, nowMs);
+    const todayNotificationCount = countTodayEmittedProactive(botId, nowMs);
+    const activeFocusCount = cfg.checklistItems.filter((item) => item.enabled).length;
+    const openLoopCount = getActiveOpenLoops(cfg, nowMs).length;
+    const readinessState = resolveReadinessState({
+      cfg,
+      nowMs,
+      quietHours,
+      dailyTokensUsed,
+      todayNotificationCount,
     });
-    if (updatedBlock) {
-      store.put<Message>('messages', { ...msg, uiBlocks: nextBlocks });
-    }
-    return updatedBlock;
+    return {
+      ...cfg,
+      readinessState,
+      activeFocusCount,
+      openLoopCount,
+      dailyTokensUsed,
+      todayNotificationCount,
+      effectiveQuietHours: quietHours,
+    };
   }
 
   const handlers: Handlers = {
     'proactive.getConfig': (input) => {
       const botId = text(input.botId ?? input.id, 'botId', 200);
       bots.get(botId);
-      const cfg = getConfig(botId);
-      const nowMs = nowFn();
-      return {
-        ...cfg,
-        dailyTokensUsed: computeDailyProactiveTokens(botId, nowMs),
-        todayNotificationCount: countTodayEmittedProactive(botId, nowMs),
-        effectiveQuietHours: effectiveQuietHours(botId),
-      };
+      return buildConfigView(botId);
     },
 
-    'proactive.saveConfig': (input) =>
-      store.transaction(() => {
-        const botId = text(input.botId ?? input.id, 'botId', 200);
+    'proactive.saveConfig': (input) => {
+      const botId = text(input.botId ?? input.id, 'botId', 200);
+      let shouldBootstrap = false;
+      const saved = store.transaction(() => {
         bots.active(botId);
         const prev = getConfig(botId);
         if (prev.version > 0 && input.expectedVersion !== undefined) {
@@ -817,9 +827,34 @@ export function createProactiveDomain(store: Store, runs: Runs, bots: Bots, opti
         }
         const nowMs = nowFn();
         const enabled = input.enabled === undefined ? prev.enabled : bool(input.enabled, 'enabled');
-        const cadence = normalizeCadence(input.cadence, prev.cadence);
+
+        // Keep rhythm and legacy cadence synchronized regardless of which field the caller sent.
+        let rhythm: ProactiveRhythm;
+        let cadence: ProactiveCadence;
+        if (input.rhythm !== undefined) {
+          rhythm = normalizeRhythm(input.rhythm, prev.cadence);
+          cadence =
+            input.cadence !== undefined
+              ? normalizeCadence(input.cadence, rhythmToCadence(rhythm))
+              : rhythmToCadence(rhythm);
+        } else if (input.cadence !== undefined) {
+          cadence = normalizeCadence(input.cadence, prev.cadence);
+          rhythm = cadenceToRhythm(cadence);
+        } else {
+          cadence = prev.cadence;
+          rhythm = normalizeRhythm(prev.rhythm, cadence);
+        }
+
+        const autoCaptureLoops =
+          input.autoCaptureLoops === undefined
+            ? prev.autoCaptureLoops !== false
+            : bool(input.autoCaptureLoops, 'autoCaptureLoops');
         const checklistItems =
-          input.checklistItems !== undefined ? normalizeChecklist(input.checklistItems) : prev.checklistItems;
+          input.checklistItems !== undefined ? normalizeChecklist(input.checklistItems, nowMs) : prev.checklistItems;
+        const openLoops =
+          input.openLoops !== undefined
+            ? normalizeOpenLoops(input.openLoops, nowMs)
+            : pruneOpenLoops(prev.openLoops ?? [], nowMs);
         const dailyNotificationCap =
           typeof input.dailyNotificationCap === 'number' && Number.isFinite(input.dailyNotificationCap)
             ? Math.max(1, Math.min(50, Math.floor(input.dailyNotificationCap)))
@@ -828,6 +863,10 @@ export function createProactiveDomain(store: Store, runs: Runs, bots: Bots, opti
           typeof input.dailyTokenBudget === 'number' && Number.isFinite(input.dailyTokenBudget)
             ? Math.max(10_000, Math.min(10_000_000, Math.floor(input.dailyTokenBudget)))
             : prev.dailyTokenBudget;
+        const chatCooldownMinutes =
+          typeof input.chatCooldownMinutes === 'number' && Number.isFinite(input.chatCooldownMinutes)
+            ? Math.max(0, Math.min(240, Math.floor(input.chatCooldownMinutes)))
+            : (prev.chatCooldownMinutes ?? DEFAULT_CHAT_COOLDOWN_MINUTES);
         const activeHoursOverride =
           input.activeHoursOverride === null
             ? undefined
@@ -841,29 +880,164 @@ export function createProactiveDomain(store: Store, runs: Runs, bots: Bots, opti
               ? (input.modelOverride as Data)
               : prev.modelOverride;
 
-        const nextCheckAt = enabled
-          ? prev.enabled && prev.nextCheckAt && prev.nextCheckAt > nowMs && cadence === prev.cadence
-            ? prev.nextCheckAt
-            : nowMs + cadenceToIntervalMs(cadence)
-          : undefined;
+        const hasFocusNow = hasActiveFocusOrLoop({ checklistItems, openLoops }, nowMs);
+        const cadenceChanged = cadence !== prev.cadence || rhythm !== prev.rhythm;
 
-        const saved: ProactiveConfigRecord = {
+        // Warm-bootstrap automatically when turning Initiative ON for the first time with an empty ledger.
+        shouldBootstrap = Boolean(enabled && !prev.enabled && !hasFocusNow && !prev.bootstrappedAt);
+
+        const effectiveQh = activeHoursOverride ?? globalQuietHours();
+        const earliestLoop = earliestOpenLoopRevisitAt({ openLoops }, nowMs);
+        const usedTokensToday = computeDailyProactiveTokens(botId, nowMs);
+        const emittedToday = countTodayEmittedProactive(botId, nowMs);
+        const budgetLifted = dailyTokenBudget > prev.dailyTokenBudget && usedTokensToday < dailyTokenBudget;
+        const capLifted = dailyNotificationCap > prev.dailyNotificationCap && emittedToday < dailyNotificationCap;
+        const nextBudgetPausedDate =
+          prev.budgetPausedDate && usedTokensToday >= dailyTokenBudget ? prev.budgetPausedDate : undefined;
+
+        const computedWake = computeNextRhythmWakeMs({
+          nowMs,
+          rhythm,
+          quietHours: effectiveQh,
+          earliestLoopRevisitAt: earliestLoop,
+          jitterSeed: Math.floor(nowMs / 60_000) + prev.version + 1,
+        });
+        const nextCheckAt =
+          !enabled || !hasFocusNow
+            ? undefined
+            : prev.enabled &&
+                prev.nextCheckAt &&
+                prev.nextCheckAt > nowMs &&
+                !cadenceChanged &&
+                !budgetLifted &&
+                !capLifted
+              ? earliestLoop !== undefined && computedWake < prev.nextCheckAt
+                ? computedWake
+                : prev.nextCheckAt
+              : computedWake;
+
+        // Clear stale bootstrap failure when disabling Initiative or once the user manually adds focus.
+        const nextBootstrapStatus = !enabled
+          ? 'idle'
+          : hasFocusNow && prev.bootstrapStatus === 'failed'
+            ? 'ready'
+            : prev.bootstrapStatus;
+        const nextBootstrapError =
+          !enabled || (hasFocusNow && prev.bootstrapStatus === 'failed') ? undefined : prev.bootstrapError;
+
+        const nextRecord: ProactiveConfigRecord = {
           id: botId,
           version: prev.version + 1,
           botId,
           enabled,
+          rhythm,
           cadence,
+          autoCaptureLoops,
           checklistItems,
+          openLoops,
           dailyNotificationCap,
           dailyTokenBudget,
+          chatCooldownMinutes,
           ...(modelOverride ? { modelOverride } : {}),
           ...(activeHoursOverride ? { activeHoursOverride } : {}),
+          ...(prev.innerJournal ? { innerJournal: prev.innerJournal } : {}),
           ...(prev.lastCheckAt ? { lastCheckAt: prev.lastCheckAt } : {}),
+          ...(prev.lastReachOutAt ? { lastReachOutAt: prev.lastReachOutAt } : {}),
           ...(prev.lastCheckDigest ? { lastCheckDigest: prev.lastCheckDigest } : {}),
+          ...(prev.bootstrappedAt ? { bootstrappedAt: prev.bootstrappedAt } : {}),
+          ...(nextBootstrapStatus ? { bootstrapStatus: nextBootstrapStatus } : {}),
+          ...(nextBootstrapError ? { bootstrapError: nextBootstrapError } : {}),
+          ...(nextBudgetPausedDate ? { budgetPausedDate: nextBudgetPausedDate } : {}),
+          ...(prev.consecutiveFailures ? { consecutiveFailures: prev.consecutiveFailures } : {}),
           ...(nextCheckAt ? { nextCheckAt } : {}),
           updatedAt: nowMs,
         };
-        return store.put<ProactiveConfigRecord>(PROACTIVE_CONFIGS_TABLE, saved);
+        return store.put<ProactiveConfigRecord>(PROACTIVE_CONFIGS_TABLE, nextRecord);
+      });
+
+      let bootstrapTriggered = false;
+      if (shouldBootstrap) {
+        const boot = startBootstrap(botId, false);
+        bootstrapTriggered = boot.started;
+      }
+
+      return {
+        ...buildConfigView(botId),
+        version: store.get<ProactiveConfigRecord>(PROACTIVE_CONFIGS_TABLE, botId)?.version ?? saved.version,
+        bootstrapTriggered,
+      };
+    },
+
+    'proactive.bootstrapNow': (input) => {
+      const botId = text(input.botId ?? input.id, 'botId', 200);
+      bots.active(botId);
+      const res = startBootstrap(botId, true);
+      if (!res.started) {
+        throw new HostError(res.reason || 'PROACTIVE_BOOTSTRAP_UNAVAILABLE');
+      }
+      return res;
+    },
+
+    'proactive.manageLoop': (input) =>
+      store.transaction(() => {
+        const botId = text(input.botId ?? input.id, 'botId', 200);
+        const loopId = text(input.loopId, 'loopId', 80);
+        const action = text(input.action, 'action', 40);
+        bots.active(botId);
+        const cfg = getConfig(botId);
+        if (cfg.version > 0 && input.expectedVersion !== undefined) {
+          version(cfg, input.expectedVersion);
+        }
+        const nowMs = nowFn();
+        const target = (cfg.openLoops ?? []).find((l) => l.id === loopId);
+        if (!target) throw new HostError('PROACTIVE_LOOP_NOT_FOUND');
+
+        const nextItems = [...cfg.checklistItems];
+        let nextLoops = [...(cfg.openLoops ?? [])];
+
+        if (action === 'dismiss' || action === 'resolve') {
+          nextLoops = nextLoops.map((l) =>
+            l.id === loopId
+              ? {
+                  ...l,
+                  status: action === 'dismiss' ? ('dismissed' as const) : ('resolved' as const),
+                  updatedAt: nowMs,
+                }
+              : l,
+          );
+        } else if (action === 'promote') {
+          if (nextItems.length >= MAX_CHECKLIST_ITEMS) throw new HostError('PROACTIVE_CHECKLIST_LIMIT');
+          const alreadyExists = nextItems.some(
+            (i) => i.text.trim().toLowerCase() === target.title.trim().toLowerCase(),
+          );
+          if (!alreadyExists) {
+            nextItems.push({
+              id: id(),
+              text: target.title,
+              enabled: true,
+              origin: 'promoted',
+              createdAt: nowMs,
+              updatedAt: nowMs,
+            });
+          }
+          nextLoops = nextLoops.map((l) =>
+            l.id === loopId ? { ...l, status: 'resolved' as const, updatedAt: nowMs } : l,
+          );
+        } else {
+          throw new HostError('INVALID_FIELD', { field: 'action' });
+        }
+
+        const pruned = pruneOpenLoops(nextLoops, nowMs);
+        const updated: ProactiveConfigRecord = {
+          ...cfg,
+          version: cfg.version + 1,
+          checklistItems: nextItems,
+          openLoops: pruned,
+          updatedAt: nowMs,
+        };
+        updated.nextCheckAt = computeNextWake(updated, nowMs);
+        store.put<ProactiveConfigRecord>(PROACTIVE_CONFIGS_TABLE, updated);
+        return buildConfigView(botId, nowMs);
       }),
 
     'proactive.listAuditLogs': (input) => {
@@ -898,250 +1072,22 @@ export function createProactiveDomain(store: Store, runs: Runs, bots: Bots, opti
       return res;
     },
 
-    'proactive.feedbackAction': (input) => {
-      const botId = text(input.botId, 'botId', 200);
-      const sessionId = text(input.sessionId, 'sessionId', 200);
-      const messageId = text(input.messageId, 'messageId', 200);
-      const blockId = text(input.blockId, 'blockId', 200);
-      const action = text(input.action, 'action', 40);
-      bots.active(botId);
-      bots.getSession(botId, sessionId, true);
-
-      const msg = store.get<Message>('messages', messageId);
-      if (!msg || msg.botId !== botId || msg.sessionId !== sessionId) {
-        throw new HostError('PROACTIVE_FEEDBACK_NOT_FOUND');
-      }
-      const targetBlock = msg.uiBlocks?.find(
-        (b): b is ProactiveFeedbackUiBlock => b.kind === 'proactive_feedback' && b.id === blockId,
-      );
-      if (!targetBlock) throw new HostError('PROACTIVE_FEEDBACK_NOT_FOUND');
-
-      const statsKey = `${botId}:${targetBlock.sourceKey}`;
-      const nowMs = nowFn();
-      const prevStats = store.get<ProactiveFeedbackStatsRecord>(PROACTIVE_FEEDBACK_STATS_TABLE, statsKey);
-
-      const parseRuleId = (prefix: string): string | undefined => {
-        if (!targetBlock.sourceKey.startsWith(`${prefix}:`)) return undefined;
-        const rest = targetBlock.sourceKey.slice(prefix.length + 1).trim();
-        return rest || undefined;
-      };
-
-      const applyThrottleForSource = (): { adjusted: 'throttled' | 'paused' | undefined; detail?: string } => {
-        if (targetBlock.sourceKind === 'heartbeat') {
-          const cfg = getConfig(botId);
-          const nextCadence = stepDownCadence(cfg.cadence);
-          if (nextCadence !== cfg.cadence) {
-            store.put<ProactiveConfigRecord>(PROACTIVE_CONFIGS_TABLE, {
-              ...cfg,
-              cadence: nextCadence,
-              version: cfg.version + 1,
-              nextCheckAt: nowMs + cadenceToIntervalMs(nextCadence),
-              updatedAt: nowMs,
-            });
-            return { adjusted: 'throttled', detail: nextCadence };
-          }
-          return { adjusted: undefined };
-        }
-        if (targetBlock.sourceKind === 'watcher') {
-          const watcherId = parseRuleId('watcher');
-          const watcher = watcherId
-            ? store.get<Item & { botId: string; cooldownSeconds: number; version: number; enabled: boolean }>(
-                'workspace_watchers',
-                watcherId,
-              )
-            : undefined;
-          if (watcher && watcher.botId === botId && watcher.cooldownSeconds < 86_400) {
-            const nextCooldown = Math.min(86_400, Math.max(60, watcher.cooldownSeconds * 2));
-            store.put('workspace_watchers', {
-              ...watcher,
-              cooldownSeconds: nextCooldown,
-              version: watcher.version + 1,
-              updatedAt: nowMs,
-            });
-            return { adjusted: 'throttled', detail: `${nextCooldown}s cooldown` };
-          }
-          return { adjusted: undefined };
-        }
-        if (targetBlock.sourceKind === 'webhook') {
-          const webhookId = parseRuleId('webhook');
-          const hook = webhookId
-            ? store.get<
-                Item & {
-                  target?: { kind?: string; id?: string };
-                  cooldownSeconds?: number;
-                  version: number;
-                  enabled: boolean;
-                }
-              >('inbound_webhooks', webhookId)
-            : undefined;
-          if (hook && hook.target?.kind === 'bot' && hook.target.id === botId) {
-            const currentCooldown = hook.cooldownSeconds ?? 300;
-            if (currentCooldown < 86_400) {
-              const nextCooldown = Math.min(86_400, Math.max(60, currentCooldown * 2));
-              store.put('inbound_webhooks', {
-                ...hook,
-                cooldownSeconds: nextCooldown,
-                version: hook.version + 1,
-                updatedAt: nowMs,
-              });
-              return { adjusted: 'throttled', detail: `${nextCooldown}s cooldown` };
-            }
-          }
-          return { adjusted: undefined };
-        }
-        return { adjusted: undefined };
-      };
-
-      const applyPauseForSource = (): boolean => {
-        if (targetBlock.sourceKind === 'heartbeat') {
-          const cfg = getConfig(botId);
-          store.put<ProactiveConfigRecord>(PROACTIVE_CONFIGS_TABLE, {
-            ...cfg,
-            enabled: false,
-            version: cfg.version + 1,
-            nextCheckAt: undefined,
-            updatedAt: nowMs,
-          });
-          return true;
-        }
-        if (targetBlock.sourceKind === 'watcher') {
-          const watcherId = parseRuleId('watcher');
-          const watcher = watcherId
-            ? store.get<Item & { botId: string; version: number; enabled: boolean }>('workspace_watchers', watcherId)
-            : undefined;
-          if (watcher && watcher.botId === botId) {
-            store.put('workspace_watchers', {
-              ...watcher,
-              enabled: false,
-              pausedReason: 'USER_PAUSED',
-              version: watcher.version + 1,
-              updatedAt: nowMs,
-            });
-            options.onWatcherToggled?.(watcher.id, false);
-            return true;
-          }
-          return false;
-        }
-        if (targetBlock.sourceKind === 'webhook') {
-          const webhookId = parseRuleId('webhook');
-          const hook = webhookId
-            ? store.get<Item & { target?: { kind?: string; id?: string }; version: number; enabled: boolean }>(
-                'inbound_webhooks',
-                webhookId,
-              )
-            : undefined;
-          if (hook && hook.target?.kind === 'bot' && hook.target.id === botId) {
-            store.put('inbound_webhooks', {
-              ...hook,
-              enabled: false,
-              pausedReason: 'USER_PAUSED',
-              version: hook.version + 1,
-              updatedAt: nowMs,
-            });
-            return true;
-          }
-          return false;
-        }
-        if (targetBlock.sourceKind === 'schedule') {
-          const scheduleId = parseRuleId('schedule');
-          const rule = scheduleId
-            ? store.get<Item & { mode?: string; targetId?: string; version: number; enabled: boolean }>(
-                'schedules',
-                scheduleId,
-              )
-            : undefined;
-          if (rule && rule.mode === 'bot' && rule.targetId === botId) {
-            store.put('schedules', {
-              ...rule,
-              enabled: false,
-              version: rule.version + 1,
-              updatedAt: nowMs,
-            });
-            options.onScheduleChanged?.(rule.id);
-            return true;
-          }
-          return false;
-        }
-        return false;
-      };
-
-      if (action === 'act') {
-        const proposalActionId = text(input.actionId, 'actionId', 80);
-        const proposal = targetBlock.actions.find((a) => a.id === proposalActionId);
-        if (!proposal) throw new HostError('PROACTIVE_ACTION_NOT_FOUND');
-        updateMessageBlockState(botId, sessionId, messageId, blockId, 'acted', proposal.id);
-        store.put<ProactiveFeedbackStatsRecord>(PROACTIVE_FEEDBACK_STATS_TABLE, {
-          id: statsKey,
-          botId,
-          sourceKey: targetBlock.sourceKey,
-          consecutiveIgnores: 0,
-          lastEmittedAt: prevStats?.lastEmittedAt ?? targetBlock.createdAt,
-          lastInteractedAt: nowMs,
-          updatedAt: nowMs,
-        });
-        const sent = bots.submit({
-          botId,
-          sessionId,
-          requestId: `proactive-act:${blockId}:${proposal.id}:${nowMs}`,
-          text: proposal.prompt,
-        });
-        return { ok: true, action: 'act', ...sent };
-      }
-
-      if (action === 'dismiss') {
-        const streak = (prevStats?.consecutiveIgnores ?? 0) + 1;
-        updateMessageBlockState(botId, sessionId, messageId, blockId, 'dismissed');
-        let autoAdjusted: 'throttled' | 'paused' | undefined;
-        let adjustDetail: string | undefined;
-        if (streak >= IGNORE_STREAK_THRESHOLD) {
-          const throttled = applyThrottleForSource();
-          if (throttled.adjusted === 'throttled') {
-            autoAdjusted = 'throttled';
-            adjustDetail = throttled.detail;
-          } else if (applyPauseForSource()) {
-            autoAdjusted = 'paused';
-          }
-          if (autoAdjusted) {
-            appendSystemChatNotice(
-              botId,
-              sessionId,
-              autoAdjusted === 'throttled'
-                ? `You dismissed "${targetBlock.sourceLabel}" ${streak} times in a row, so I reduced its trigger frequency (${adjustDetail ?? 'lower cadence'}). You can adjust it anytime in Automation.`
-                : `You dismissed "${targetBlock.sourceLabel}" ${streak} times in a row, so I paused "${targetBlock.sourceLabel}". Re-enable anytime in Automation.`,
-            );
-          }
-        }
-        store.put<ProactiveFeedbackStatsRecord>(PROACTIVE_FEEDBACK_STATS_TABLE, {
-          id: statsKey,
-          botId,
-          sourceKey: targetBlock.sourceKey,
-          consecutiveIgnores: streak,
-          lastEmittedAt: prevStats?.lastEmittedAt ?? targetBlock.createdAt,
-          autoThrottled: autoAdjusted === 'throttled' || prevStats?.autoThrottled,
-          autoPaused: autoAdjusted === 'paused' || prevStats?.autoPaused,
-          updatedAt: nowMs,
-        });
-        return { ok: true, action: 'dismiss', consecutiveIgnores: streak, autoAdjusted };
-      }
-
-      if (action === 'throttle') {
-        const result = applyThrottleForSource();
-        if (result.adjusted === 'throttled') {
-          updateMessageBlockState(botId, sessionId, messageId, blockId, 'throttled');
-        }
-        return { ok: true, action: 'throttle', applied: result.adjusted === 'throttled', detail: result.detail };
-      }
-
-      if (action === 'pause') {
-        const paused = applyPauseForSource();
-        if (paused) {
-          updateMessageBlockState(botId, sessionId, messageId, blockId, 'paused');
-        }
-        return { ok: true, action: 'pause', applied: paused };
-      }
-
-      throw new HostError('INVALID_FIELD', { field: 'action' });
-    },
+    'proactive.feedbackAction': (input) =>
+      handleProactiveFeedbackAction(
+        {
+          store,
+          bots,
+          nowFn,
+          proactiveConfigsTable: PROACTIVE_CONFIGS_TABLE,
+          feedbackStatsTable: PROACTIVE_FEEDBACK_STATS_TABLE,
+          getConfig,
+          computeNextWake,
+          appendSystemChatNotice,
+          onWatcherToggled: options.onWatcherToggled,
+          onScheduleChanged: options.onScheduleChanged,
+        },
+        input,
+      ),
   };
 
   return {
@@ -1151,8 +1097,11 @@ export function createProactiveDomain(store: Store, runs: Runs, bots: Bots, opti
     checkBudgetAndCap,
     recordAudit,
     stageFeedback,
+    stageBriefingQueue,
     settleRun,
+    startBootstrap,
     startHeartbeatCheck,
+    onInteractiveTurnSettled,
     flushDueBriefings,
     tick,
     computeDailyProactiveTokens,

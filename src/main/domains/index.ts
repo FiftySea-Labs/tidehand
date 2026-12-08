@@ -236,8 +236,11 @@ export function createDomains(
       onScheduleChanged: (scheduleId) => bridges.scheduleChange?.(scheduleId),
       getCompactionSummarizer: () => bridges.compactionSummarizer,
       getUserProfile: () => memory.getUserProfile(),
-      onTurnSettled: (botId) => {
+      onTurnSettled: (botId, sessionId, meta) => {
         reviews.maybeTriggerEventReview(botId, 'turn_milestone');
+        if (meta?.isOwnerPrivateInteractive) {
+          proactive?.onInteractiveTurnSettled(botId, sessionId);
+        }
       },
       onPreCompaction: (botId) => {
         reviews.maybeTriggerEventReview(botId, 'pre_compaction');

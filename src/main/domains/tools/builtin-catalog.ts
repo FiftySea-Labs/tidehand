@@ -34,7 +34,11 @@ import {
   DOCS_MAKE_XLSX_SPEC,
   DOCS_READ_SHEET_SPEC,
 } from '../office-docs-tools';
-import { PROACTIVE_EMIT_FEEDBACK_SPEC, PROACTIVE_STAY_SILENT_SPEC } from '../proactive-tools';
+import {
+  PROACTIVE_EMIT_FEEDBACK_SPEC,
+  PROACTIVE_QUEUE_BRIEFING_SPEC,
+  PROACTIVE_STAY_SILENT_SPEC,
+} from '../proactive-tools';
 import { ALL_SCHEDULE_SPECS } from '../schedule-tools';
 import { REQUEST_MCP_SETUP_SPEC, REQUEST_SECRET_HANDOFF_SPEC, VAULT_LIST_SPEC } from '../secret-handoff-tools';
 import { SESSION_LIFECYCLE_TOOL_SPECS } from '../session-tools';
@@ -147,6 +151,7 @@ function collectAllBuiltinSpecs(): readonly BuiltinToolSpec[] {
     SCHEDULE_NO_UPDATE_SPEC,
     SCHEDULE_OPEN_ITEM_SPEC,
     PROACTIVE_EMIT_FEEDBACK_SPEC,
+    PROACTIVE_QUEUE_BRIEFING_SPEC,
     PROACTIVE_STAY_SILENT_SPEC,
     // External Channels
     CHANNEL_LIST_TARGETS_SPEC,

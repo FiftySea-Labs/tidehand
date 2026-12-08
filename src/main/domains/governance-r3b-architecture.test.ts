@@ -90,10 +90,10 @@ test('R3b.1: allowlist derives 100% from REMOTE_ACTION_CONTRACTS with bit-for-bi
   const allCapsHash = computeAllowlistHash(allCaps);
 
   assert.equal(baseHash, '9e9ea2b4');
-  assert.equal(allCapsHash, 'fe42c3bf');
+  assert.equal(allCapsHash, '493ec826');
   assert.equal(REMOTE_READ_ACTIONS.length, 40);
   assert.equal(REMOTE_WRITE_ACTIONS.length, 34);
-  assert.equal(Object.keys(REMOTE_CAPABILITY_ACTIONS).length, 171);
+  assert.equal(Object.keys(REMOTE_CAPABILITY_ACTIONS).length, 173);
   assert.equal(COALESCABLE_READ_ACTIONS.size, 33);
   assert.equal(Object.keys(REMOTE_ACTION_TIMEOUT_MS).length, 23);
 

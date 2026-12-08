@@ -874,6 +874,86 @@
   font-weight: 500;
 }
 
+.proactive-summary-warning {
+  color: var(--status-warning);
+  font-weight: 500;
+}
+
+.proactive-status-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.proactive-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--muted);
+}
+
+.proactive-status-dot[data-tone="active"] {
+  background: var(--status-success);
+}
+
+.proactive-status-dot[data-tone="warning"] {
+  background: var(--status-warning);
+}
+
+.proactive-status-text {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.proactive-status-sep,
+.proactive-status-next {
+  color: var(--muted);
+}
+
+.proactive-notice-card {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--surface-l2);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.proactive-notice-copy {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.proactive-notice-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: var(--radius-pill);
+  border: none;
+  background: var(--cta-neutral);
+  color: var(--on-cta-neutral);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.proactive-notice-action:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
 .proactive-subpage {
   display: flex;
   flex-direction: column;
@@ -963,6 +1043,88 @@
 .proactive-checklist-toggle span.is-disabled {
   color: var(--muted);
   text-decoration: line-through;
+}
+
+.proactive-checklist-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.proactive-origin-meta {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.proactive-loops-block {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.proactive-subhead {
+  margin: 0 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.proactive-loop-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 0;
+}
+
+.proactive-loop-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.proactive-loop-title {
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--text);
+}
+
+.proactive-loop-meta {
+  font-size: 11.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.proactive-loop-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  opacity: 0;
+  transition: opacity var(--motion-fast) var(--ease-out);
+}
+
+.proactive-loop-row:hover .proactive-loop-actions,
+.proactive-loop-row:focus-within .proactive-loop-actions {
+  opacity: 1;
+}
+
+.proactive-loop-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.proactive-loop-btn:hover:not(:disabled) {
+  background: var(--quiet);
+  color: var(--text);
 }
 
 .proactive-row-remove {
@@ -1059,6 +1221,15 @@
 .proactive-audit-time {
   color: var(--muted);
   font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.proactive-audit-row[data-outcome="bootstrapped"] .proactive-audit-outcome {
+  color: var(--status-info);
+}
+
+.proactive-audit-row[data-outcome="queued_briefing"] .proactive-audit-outcome {
+  color: var(--text-secondary);
 }
 
 .proactive-audit-reason {
