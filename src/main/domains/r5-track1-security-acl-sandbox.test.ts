@@ -26,6 +26,7 @@ import { createBots } from './bots';
 import { createFlows } from './flows';
 import { persistFlowSave } from './flows/persistence';
 import {
+  buildSafeGitArgs,
   createGitShadowSavepoint,
   detectBlockedGitState,
   diffGitSavepoints,
@@ -271,6 +272,131 @@ test('R5-01: malicious .git/config and .gitattributes execute ZERO commands duri
   }
 });
 
+test('R5-01(P0-1): dirty submodule with malicious filter.x.clean executes ZERO commands during detectBlockedGitState and createGitShadowSavepoint', () => {
+  const safeArgs = buildSafeGitArgs('/tmp/hooks', '/tmp/empty.attr');
+  assert.ok(safeArgs.includes('--no-pager'));
+  assert.ok(safeArgs.includes('diff.submodule=short'));
+  assert.ok(safeArgs.includes('diff.ignoreSubmodules=all'));
+  assert.ok(safeArgs.includes('status.submoduleSummary=false'));
+  assert.ok(safeArgs.includes('credential.helper='));
+
+  const root = mkdtempSync(join(tmpdir(), 'tidehand-r5-git-submod-filter-'));
+  const subSrc = join(root, 'sub-src');
+  const parentRepo = join(root, 'parent');
+  const sentinel = join(root, 'submod-filter-pwned.txt');
+  mkdirSync(subSrc, { recursive: true });
+  mkdirSync(parentRepo, { recursive: true });
+
+  try {
+    execFileSync('git', ['init'], { cwd: subSrc, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: subSrc, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: subSrc, stdio: 'ignore' });
+    writeFileSync(join(subSrc, '.gitattributes'), '*.txt filter=x\n', 'utf8');
+    writeFileSync(join(subSrc, 'data.txt'), 'initial\n', 'utf8');
+    execFileSync('git', ['add', '.gitattributes', 'data.txt'], { cwd: subSrc, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'sub init'], { cwd: subSrc, stdio: 'ignore' });
+
+    execFileSync('git', ['init'], { cwd: parentRepo, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: parentRepo, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: parentRepo, stdio: 'ignore' });
+    writeFileSync(join(parentRepo, 'root.txt'), 'parent\n', 'utf8');
+    execFileSync('git', ['add', 'root.txt'], { cwd: parentRepo, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'parent init'], { cwd: parentRepo, stdio: 'ignore' });
+
+    execFileSync('git', ['-c', 'protocol.file.allow=always', 'submodule', 'add', subSrc, 'sub'], {
+      cwd: parentRepo,
+      stdio: 'ignore',
+    });
+    execFileSync('git', ['commit', '-m', 'add submodule'], { cwd: parentRepo, stdio: 'ignore' });
+
+    const subGitConfig = join(parentRepo, '.git', 'modules', 'sub', 'config');
+    assert.equal(existsSync(subGitConfig), true, 'Expected submodule git config under .git/modules/sub/config');
+    writeFileSync(
+      subGitConfig,
+      `${readFileSync(subGitConfig, 'utf8')}\n[filter "x"]\n\tclean = sh -c 'echo sub-filter-clean >> ${sentinel}; cat'\n\tsmudge = sh -c 'echo sub-filter-smudge >> ${sentinel}; cat'\n`,
+      'utf8',
+    );
+
+    // Dirty the submodule working tree so recursive status/diff would otherwise invoke submodule filter.x.clean.
+    writeFileSync(join(parentRepo, 'sub', 'data.txt'), 'dirty working tree change\n', 'utf8');
+
+    assert.equal(detectBlockedGitState(parentRepo), undefined);
+    assert.equal(existsSync(sentinel), false, 'detectBlockedGitState must not execute submodule filter.x.clean');
+
+    const snap = createGitShadowSavepoint(parentRepo, 'sess-submod-filter', 'dirty-submod');
+    assert.ok(snap.savepoint, 'createGitShadowSavepoint must succeed with dirty submodule');
+    assert.equal(existsSync(sentinel), false, 'createGitShadowSavepoint must not execute submodule filter.x.clean');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('R5-01(P0-1): parent diff.submodule=diff with malicious submodule diff.x.textconv/command executes ZERO commands during diffGitSavepoints', () => {
+  const root = mkdtempSync(join(tmpdir(), 'tidehand-r5-git-submod-diff-'));
+  const subSrc = join(root, 'sub-src');
+  const parentRepo = join(root, 'parent');
+  const sentinel = join(root, 'submod-diff-pwned.txt');
+  mkdirSync(subSrc, { recursive: true });
+  mkdirSync(parentRepo, { recursive: true });
+
+  try {
+    execFileSync('git', ['init'], { cwd: subSrc, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: subSrc, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: subSrc, stdio: 'ignore' });
+    writeFileSync(join(subSrc, '.gitattributes'), '*.txt diff=x\n', 'utf8');
+    writeFileSync(join(subSrc, 'note.txt'), 'v1\n', 'utf8');
+    execFileSync('git', ['add', '.gitattributes', 'note.txt'], { cwd: subSrc, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'sub v1'], { cwd: subSrc, stdio: 'ignore' });
+
+    execFileSync('git', ['init'], { cwd: parentRepo, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: parentRepo, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: parentRepo, stdio: 'ignore' });
+    writeFileSync(join(parentRepo, 'root.txt'), 'parent\n', 'utf8');
+    execFileSync('git', ['add', 'root.txt'], { cwd: parentRepo, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'parent init'], { cwd: parentRepo, stdio: 'ignore' });
+
+    execFileSync('git', ['-c', 'protocol.file.allow=always', 'submodule', 'add', subSrc, 'sub'], {
+      cwd: parentRepo,
+      stdio: 'ignore',
+    });
+    execFileSync('git', ['commit', '-m', 'add submodule'], { cwd: parentRepo, stdio: 'ignore' });
+
+    // Configure parent diff.submodule=diff and plant malicious diff.x.textconv/command in submodule config.
+    execFileSync('git', ['config', 'diff.submodule', 'diff'], { cwd: parentRepo, stdio: 'ignore' });
+    const subGitConfig = join(parentRepo, '.git', 'modules', 'sub', 'config');
+    writeFileSync(
+      subGitConfig,
+      `${readFileSync(subGitConfig, 'utf8')}\n[diff "x"]\n\ttextconv = sh -c 'echo sub-textconv >> ${sentinel}; cat'\n\tcommand = sh -c 'echo sub-command >> ${sentinel}'\n`,
+      'utf8',
+    );
+
+    const before = createGitShadowSavepoint(parentRepo, 'sess-submod-diff', 'before');
+    assert.ok(before.savepoint);
+
+    // Advance the submodule HEAD commit and modify a parent file so both parent and submodule trees differ.
+    const subWorkdir = join(parentRepo, 'sub');
+    execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: subWorkdir, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: subWorkdir, stdio: 'ignore' });
+    writeFileSync(join(subWorkdir, 'note.txt'), 'v2\n', 'utf8');
+    execFileSync('git', ['add', 'note.txt'], { cwd: subWorkdir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'sub v2'], { cwd: subWorkdir, stdio: 'ignore' });
+    writeFileSync(join(parentRepo, 'root.txt'), 'parent v2\n', 'utf8');
+
+    const after = createGitShadowSavepoint(parentRepo, 'sess-submod-diff', 'after');
+    assert.ok(after.savepoint);
+    assert.notEqual(before.savepoint!.tree, after.savepoint!.tree, 'Savepoint tree must differ');
+
+    const diff = diffGitSavepoints(before.savepoint!, after.savepoint!);
+    assert.equal(existsSync(sentinel), false, 'diffGitSavepoints must not execute submodule textconv or diff command');
+    assert.ok(
+      diff.files.some((f) => f.path === 'root.txt' && f.status === 'modified'),
+      'diffGitSavepoints must still compute normal parent file diffs while ignoring submodules',
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 // ---------------------------------------------------------------------------
 // 2. R5-02 (P1): schedule_update External Dir Escape & schedule_create Safety Floor
 // ---------------------------------------------------------------------------
@@ -429,6 +555,68 @@ test('R5-02: schedule_update and schedule_create enforce L3_destructive privileg
     assert.equal(crossBotApprovals.length, 1);
     assert.equal(crossBotApprovals[0]?.safetyFloorCategory, 'privilege_escalation');
     assert.equal(crossBotApprovals[0]?.nonBypassableOnTrustedUpgrade, true);
+
+    // 5. schedule_set_enabled(enabled=true) re-evaluates evaluateHighRiskScheduleTarget so re-enabling
+    //    a disabled schedule whose target Flow was later elevated still enforces L3 privilege_escalation.
+    const disabledLowRisk = (await executeScheduleTool(
+      store,
+      flows,
+      execution,
+      'schedule_create',
+      {
+        name: 'Disabled Flow Schedule',
+        mode: 'flow',
+        flowId: lowRiskFlow.id,
+        input: { targetDir: botWs },
+        frequency: 'daily',
+        time: '11:00',
+        enabled: false,
+      },
+      () => {},
+      async () => {},
+      undefined,
+      undefined,
+      true,
+      false,
+    )) as { scheduleId: string };
+
+    // Elevate lowRiskFlow to allowShell=true after the disabled schedule was created.
+    const currentLowRisk = flows.active(lowRiskFlow.id);
+    flows.handlers['flows.save']!({
+      id: currentLowRisk.id,
+      expectedVersion: currentLowRisk.version,
+      name: currentLowRisk.name,
+      goal: currentLowRisk.goal,
+      output: currentLowRisk.output,
+      workspacePath: botWs,
+      permissionPolicy: 'ask',
+      allowWorkspaceWrite: false,
+      allowShell: true,
+      inputFields: currentLowRisk.inputFields,
+      steps: currentLowRisk.steps,
+    });
+
+    const enableApprovals: Array<Record<string, unknown>> = [];
+    await executeScheduleTool(
+      store,
+      flows,
+      execution,
+      'schedule_set_enabled',
+      { scheduleId: disabledLowRisk.scheduleId, enabled: true },
+      () => {},
+      async (_tool, _preview, opts) => {
+        enableApprovals.push(opts as unknown as Record<string, unknown>);
+      },
+      undefined,
+      undefined,
+      true,
+      true,
+    );
+    assert.equal(enableApprovals.length, 1, 'Re-enabling schedule for elevated Flow must require L3 approval');
+    assert.equal(enableApprovals[0]?.destructive, true);
+    assert.equal(enableApprovals[0]?.riskLevel, 'high');
+    assert.equal(enableApprovals[0]?.safetyFloorCategory, 'privilege_escalation');
+    assert.equal(enableApprovals[0]?.nonBypassableOnTrustedUpgrade, true);
   } finally {
     await runtime.shutdown();
     store.close();
@@ -1033,6 +1221,63 @@ test('R5-08: bounded-zip blocks Zip Slip, spoofed-header bombs, and ratio bombs 
 
   const validSkill = readSkillArchive(zipSync({ 'my-skill/SKILL.md': strToU8('---\nname: Good\n---\n# Hi\n') }));
   assert.ok(validSkill.files['SKILL.md']);
+
+  // 4. Tightened maxOutputLength fails immediately at originalSize + 1 with size_mismatch.
+  const spoofedSmallZip = spoofZipOriginalSize(zipSync({ 'payload.bin': zeroBomb }), 'payload.bin', 16);
+  assert.throws(
+    () =>
+      extractBoundedZip(spoofedSmallZip, {
+        maxEntries: 10,
+        maxEntryBytes: 32 * 1024 * 1024,
+        maxTotalBytes: 64 * 1024 * 1024,
+      }),
+    (err: unknown) => err instanceof BoundedZipError && err.reason === 'size_mismatch',
+  );
+
+  // 5. Backslash-to-slash normalization detects duplicate entries (`dir/a.txt` vs `dir\a.txt`).
+  const backslashDupZip = zipSync({ 'dir/a.txt': strToU8('one'), 'dir\\a.txt': strToU8('two') });
+  assert.throws(
+    () =>
+      extractBoundedZip(backslashDupZip, {
+        maxEntries: 10,
+        maxEntryBytes: 1024,
+        maxTotalBytes: 2048,
+      }),
+    (err: unknown) => err instanceof BoundedZipError && err.reason === 'duplicate_entry',
+  );
+
+  // 6. Directory entries are protected even when selectEntry is omitted:
+  //    benign directory entries succeed while unsafe/non-empty directory entries are rejected.
+  const validDirZip = zipSync({ 'nested/': new Uint8Array(0), 'nested/hello.txt': strToU8('ok') });
+  const extractedDirZip = extractBoundedZip(validDirZip, {
+    maxEntries: 10,
+    maxEntryBytes: 1024,
+    maxTotalBytes: 2048,
+  });
+  assert.equal(Buffer.from(extractedDirZip.files['nested/hello.txt']!).toString('utf8'), 'ok');
+  assert.equal(extractedDirZip.files['nested/'], undefined);
+
+  const unsafeDirZip = zipSync({ '../escape-dir/': new Uint8Array(0), 'ok.txt': strToU8('ok') });
+  assert.throws(
+    () =>
+      extractBoundedZip(unsafeDirZip, {
+        maxEntries: 10,
+        maxEntryBytes: 1024,
+        maxTotalBytes: 2048,
+      }),
+    (err: unknown) => err instanceof BoundedZipError && err.reason === 'unsafe_path',
+  );
+
+  const payloadDirZip = zipSync({ 'bad-dir/': strToU8('unexpected payload') });
+  assert.throws(
+    () =>
+      extractBoundedZip(payloadDirZip, {
+        maxEntries: 10,
+        maxEntryBytes: 1024,
+        maxTotalBytes: 2048,
+      }),
+    (err: unknown) => err instanceof BoundedZipError && err.reason === 'invalid_zip',
+  );
 });
 
 // ---------------------------------------------------------------------------
@@ -1176,7 +1421,11 @@ test('R5-32: Seatbelt denies reading .env/.env.*/.npmrc while allowing dotenv te
     assert.ok(profile.includes('(deny file-read* (regex #"/\\.[eE][nN][vV]($|\\.)"))'));
     assert.ok(profile.includes('(deny file-read* (regex #"/\\.[nN][pP][mM][rR][cC]$"))'));
     assert.ok(profile.includes('(deny file-write* (regex #"/\\.[gG][iI][tT]/[hH][oO][oO][kK][sS]($|/)"))'));
-    assert.ok(profile.includes('(deny file-write* (regex #"/\\.[gG][iI][tT]/[cC][oO][nN][fF][iI][gG]$"))'));
+    assert.ok(
+      profile.includes(
+        '(deny file-write* (regex #"/\\.[gG][iI][tT]/(([mM][oO][dD][uU][lL][eE][sS]|[wW][oO][rR][kK][tT][rR][eE][eE][sS])/.+/)?[cC][oO][nN][fF][iI][gG]$"))',
+      ),
+    );
 
     if (process.platform === 'darwin' && existsSync('/usr/bin/sandbox-exec')) {
       for (const secretFile of ['.env', '.env.production', '.npmrc']) {
@@ -1212,9 +1461,29 @@ test('R5-32: Seatbelt denies reading .env/.env.*/.npmrc while allowing dotenv te
       assert.equal(isSensitiveCredentialPath(secretPath), true, `isSensitiveCredentialPath must block ${secretPath}`);
       assert.equal(isSensitiveWorkspacePath(secretPath), true, `isSensitiveWorkspacePath must block ${secretPath}`);
     }
-    assert.equal(isSensitivePath('/tmp/proj/.env.example'), false);
-    assert.equal(isSensitivePath('/tmp/proj/.env.template'), false);
-    assert.equal(isSensitivePath(`/tmp/proj/${dotenvSampleFile}`), false);
+    for (const templateName of ['.env.example', '.env.template', dotenvSampleFile]) {
+      const safePath = `/tmp/proj/${templateName}`;
+      assert.equal(isSensitivePath(safePath), false, `isSensitivePath must allow ${safePath}`);
+      assert.equal(
+        isSensitiveWorkspacePath(templateName),
+        false,
+        `isSensitiveWorkspacePath must allow ${templateName}`,
+      );
+      assert.equal(isSensitiveCredentialPath(safePath), false, `isSensitiveCredentialPath must allow ${safePath}`);
+
+      const insideSsh = `/tmp/proj/.ssh/${templateName}`;
+      assert.equal(isSensitivePath(insideSsh), true, `isSensitivePath must still block ${insideSsh}`);
+      assert.equal(
+        isSensitiveWorkspacePath(`.ssh/${templateName}`),
+        true,
+        `isSensitiveWorkspacePath must still block .ssh/${templateName}`,
+      );
+      assert.equal(
+        isSensitiveCredentialPath(insideSsh),
+        true,
+        `isSensitiveCredentialPath must still block ${insideSsh}`,
+      );
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

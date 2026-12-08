@@ -90,10 +90,12 @@ function driverOverrideValue(key: string): string {
 
 /**
  * Builds static Git `-c` isolation arguments that disable repository hooks,
- * filesystem monitors, external attributes/diff/pager/SSH helpers, and LFS filters.
+ * filesystem monitors, external attributes/diff/pager/SSH/credential helpers,
+ * submodule recursion, and LFS filters.
  */
 export function buildSafeGitArgs(hooksDir: string, emptyAttributesFile: string): string[] {
   return [
+    '--no-pager',
     '-c',
     `core.hooksPath=${toGitConfigPath(hooksDir)}`,
     '-c',
@@ -108,6 +110,14 @@ export function buildSafeGitArgs(hooksDir: string, emptyAttributesFile: string):
     'core.sshCommand=false',
     '-c',
     'protocol.ext.allow=never',
+    '-c',
+    'diff.submodule=short',
+    '-c',
+    'diff.ignoreSubmodules=all',
+    '-c',
+    'status.submoduleSummary=false',
+    '-c',
+    'credential.helper=',
     ...STATIC_ISOLATION_DRIVER_OVERRIDES.flatMap(([key, value]) => ['-c', `${key}=${value}`]),
   ];
 }
@@ -179,6 +189,7 @@ function withDisabledExternalDiffHelpers(args: readonly string[]): string[] {
   const extra: string[] = [];
   if (!args.includes('--no-ext-diff')) extra.push('--no-ext-diff');
   if (!args.includes('--no-textconv')) extra.push('--no-textconv');
+  if (!args.some((arg) => arg === '--submodule' || arg.startsWith('--submodule='))) extra.push('--submodule=short');
   if (extra.length === 0) return [...args];
   return ['diff', ...extra, ...args.slice(1)];
 }
@@ -225,6 +236,7 @@ interface IsolationScratch {
   hooksDir: string;
   emptyAttributesFile: string;
   staticArgs: string[];
+  driverArgs?: string[];
   env: Record<string, string>;
 }
 
@@ -271,8 +283,8 @@ function enumerateDriverIsolationArgs(
 }
 
 /**
- * Executes a Git command with full fail-closed isolation: static hook/fsmonitor/attributes/LFS
- * overrides plus freshly enumerated per-call executable driver overrides.
+ * Executes a Git command with full fail-closed isolation: static hook/fsmonitor/attributes/submodule/LFS
+ * overrides plus executable driver overrides cached once per isolation scratch session.
  */
 function runIsolatedGit(
   repoRoot: string,
@@ -281,8 +293,10 @@ function runIsolatedGit(
   options?: { useTempIndex?: boolean; deadlineAtMs?: number },
 ): string {
   const command = withDisabledExternalDiffHelpers(args);
-  const driverArgs = enumerateDriverIsolationArgs(repoRoot, scratch.staticArgs, options?.deadlineAtMs);
-  return runGitText(repoRoot, [...scratch.staticArgs, ...driverArgs, ...command], {
+  if (scratch.driverArgs === undefined) {
+    scratch.driverArgs = enumerateDriverIsolationArgs(repoRoot, scratch.staticArgs, options?.deadlineAtMs);
+  }
+  return runGitText(repoRoot, [...scratch.staticArgs, ...scratch.driverArgs, ...command], {
     extraEnv: options?.useTempIndex ? scratch.env : undefined,
     deadlineAtMs: options?.deadlineAtMs,
   });
@@ -309,31 +323,42 @@ export function detectGitRepoRoot(workspacePath: string): string | undefined {
   }
 }
 
+function detectBlockedGitStateWithScratch(
+  repoRoot: string,
+  scratch: IsolationScratch,
+  deadlineAtMs?: number,
+): BlockedGitStateReason | undefined {
+  for (const { marker, reason } of BLOCKED_MARKERS) {
+    const resolved = runGitText(repoRoot, [...scratch.staticArgs, 'rev-parse', '--git-path', marker], {
+      deadlineAtMs,
+    }).trim();
+    if (!resolved) continue;
+    const fullPath = resolve(repoRoot, resolved);
+    if (existsSync(fullPath)) return reason;
+  }
+  const status = runIsolatedGit(
+    repoRoot,
+    scratch,
+    ['status', '--porcelain=v1', '--untracked-files=no', '--ignore-submodules=all'],
+    {
+      deadlineAtMs,
+    },
+  );
+  for (const line of status.split(/\r?\n/)) {
+    if (line.length < 2) continue;
+    const xy = line.slice(0, 2);
+    if (xy.includes('U') || xy === 'AA' || xy === 'DD') return 'conflict';
+  }
+  return undefined;
+}
+
 /**
  * Checks whether the Git repository is in an in-progress merge, rebase, cherry-pick, revert, or conflicted state.
  * Automatic shadow savepoints must never run while these states are active.
  */
 export function detectBlockedGitState(repoRoot: string, deadlineAtMs?: number): BlockedGitStateReason | undefined {
   try {
-    return withIsolationScratch((scratch) => {
-      for (const { marker, reason } of BLOCKED_MARKERS) {
-        const resolved = runGitText(repoRoot, [...scratch.staticArgs, 'rev-parse', '--git-path', marker], {
-          deadlineAtMs,
-        }).trim();
-        if (!resolved) continue;
-        const fullPath = resolve(repoRoot, resolved);
-        if (existsSync(fullPath)) return reason;
-      }
-      const status = runIsolatedGit(repoRoot, scratch, ['status', '--porcelain=v1', '--untracked-files=no'], {
-        deadlineAtMs,
-      });
-      for (const line of status.split(/\r?\n/)) {
-        if (line.length < 2) continue;
-        const xy = line.slice(0, 2);
-        if (xy.includes('U') || xy === 'AA' || xy === 'DD') return 'conflict';
-      }
-      return undefined;
-    });
+    return withIsolationScratch((scratch) => detectBlockedGitStateWithScratch(repoRoot, scratch, deadlineAtMs));
   } catch {
     return 'conflict';
   }
@@ -368,12 +393,13 @@ export function createGitShadowSavepoint(
   const deadlineAtMs = Date.now() + GIT_SAVEPOINT_DEADLINE_MS;
   const repoRoot = detectGitRepoRoot(workspacePath);
   if (!repoRoot) return { notGit: true };
-  const blocked = detectBlockedGitState(repoRoot, deadlineAtMs);
-  if (blocked) return { blockedReason: blocked };
 
   const refName = `refs/tidehand/savepoints/${sanitizeRefSegment(sessionId)}`;
   try {
     return withIsolationScratch((scratch) => {
+      const blocked = detectBlockedGitStateWithScratch(repoRoot, scratch, deadlineAtMs);
+      if (blocked) return { blockedReason: blocked };
+
       const head = readRefCommit(repoRoot, scratch, 'HEAD', deadlineAtMs);
       if (head) {
         runIsolatedGit(repoRoot, scratch, ['read-tree', head], { useTempIndex: true, deadlineAtMs });
@@ -407,7 +433,7 @@ export function createGitShadowSavepoint(
 
 /**
  * Computes a unified diff and per-file stats between two captured Git savepoint trees
- * under full fail-closed driver, hook, and textconv isolation.
+ * under full fail-closed driver, hook, submodule, and textconv isolation.
  */
 export function diffGitSavepoints(before: GitSavepoint, after: GitSavepoint): GitTreeDiff {
   if (before.tree === after.tree) return { unifiedDiff: '', files: [] };
@@ -417,19 +443,46 @@ export function diffGitSavepoints(before: GitSavepoint, after: GitSavepoint): Gi
       const nameStatusRaw = runIsolatedGit(
         before.repoRoot,
         scratch,
-        ['diff', '--no-ext-diff', '--no-textconv', '--name-status', '--no-renames', before.tree, after.tree],
+        [
+          'diff',
+          '--no-ext-diff',
+          '--no-textconv',
+          '--submodule=short',
+          '--name-status',
+          '--no-renames',
+          before.tree,
+          after.tree,
+        ],
         { deadlineAtMs },
       );
       const numstatRaw = runIsolatedGit(
         before.repoRoot,
         scratch,
-        ['diff', '--no-ext-diff', '--no-textconv', '--numstat', '--no-renames', before.tree, after.tree],
+        [
+          'diff',
+          '--no-ext-diff',
+          '--no-textconv',
+          '--submodule=short',
+          '--numstat',
+          '--no-renames',
+          before.tree,
+          after.tree,
+        ],
         { deadlineAtMs },
       );
       const unifiedDiff = runIsolatedGit(
         before.repoRoot,
         scratch,
-        ['diff', '--no-ext-diff', '--no-textconv', '--unified=3', '--no-renames', before.tree, after.tree],
+        [
+          'diff',
+          '--no-ext-diff',
+          '--no-textconv',
+          '--submodule=short',
+          '--unified=3',
+          '--no-renames',
+          before.tree,
+          after.tree,
+        ],
         { deadlineAtMs },
       );
 

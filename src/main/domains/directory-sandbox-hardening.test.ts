@@ -525,7 +525,9 @@ test('Seatbelt profile filters symlink extraWritableRoots out of dataRoot read c
     // alongside unconditional `.env`, `.env.*`, and `.npmrc` write/read protections.
     assert.ok(
       freshProfile.includes('(deny file-write* (regex #"/\\.[gG][iI][tT]/[hH][oO][oO][kK][sS]($|/)"))') &&
-        freshProfile.includes('(deny file-write* (regex #"/\\.[gG][iI][tT]/[cC][oO][nN][fF][iI][gG]$"))'),
+        freshProfile.includes(
+          '(deny file-write* (regex #"/\\.[gG][iI][tT]/(([mM][oO][dD][uU][lL][eE][sS]|[wW][oO][rR][kK][tT][rR][eE][eE][sS])/.+/)?[cC][oO][nN][fF][iI][gG]$"))',
+        ),
       'Fresh workspace must unconditionally deny case-insensitive .git/hooks and .git/config writes',
     );
     assert.ok(
@@ -561,6 +563,8 @@ if (process.platform === 'darwin' && existsSync('/usr/bin/sandbox-exec')) {
     const freshWs = join(root, 'fresh-ws');
     mkdirSync(dataRoot, { recursive: true });
     mkdirSync(join(freshWs, 'subrepo', '.git', 'hooks'), { recursive: true });
+    mkdirSync(join(freshWs, 'subrepo', '.git', 'modules', 'nested-sub'), { recursive: true });
+    mkdirSync(join(freshWs, 'subrepo', '.git', 'worktrees', 'wt1'), { recursive: true });
 
     try {
       const freshProfile = buildMacosSeatbeltProfile({
@@ -590,6 +594,20 @@ if (process.platform === 'darwin' && existsSync('/usr/bin/sandbox-exec')) {
         { cwd: freshWs, encoding: 'utf8' },
       );
       assert.notEqual(nestedConfigRes.status, 0, 'Writing nested subrepo/.Git/Config must be denied');
+
+      const submoduleConfigRes = spawnSync(
+        '/usr/bin/sandbox-exec',
+        ['-p', freshProfile, '/bin/sh', '-c', 'echo "[filter]" > subrepo/.git/MODULES/nested-sub/Config'],
+        { cwd: freshWs, encoding: 'utf8' },
+      );
+      assert.notEqual(submoduleConfigRes.status, 0, 'Writing .git/modules/*/config must be denied');
+
+      const worktreeConfigRes = spawnSync(
+        '/usr/bin/sandbox-exec',
+        ['-p', freshProfile, '/bin/sh', '-c', 'echo "[core]" > subrepo/.git/Worktrees/wt1/CONFIG'],
+        { cwd: freshWs, encoding: 'utf8' },
+      );
+      assert.notEqual(worktreeConfigRes.status, 0, 'Writing .git/worktrees/*/config must be denied');
 
       // 1c. Even in a fresh workspace, writing `.env`, `.env.local`, or `.npmrc` stays denied.
       const envWriteRes = spawnSync(

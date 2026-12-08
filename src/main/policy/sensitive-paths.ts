@@ -35,7 +35,7 @@ const SSH_PRIVATE_KEY_BASENAME_RE =
   /^(?:id_rsa|id_ed25519|id_ecdsa|id_dsa|id_ecdsa_sk|id_ed25519_sk|authorized_keys|environment|rc)(?:\..+)?$/i;
 const SSH_PRIVATE_KEY_EXT_RE = /\.(?:pem|key|p12|pfx|keystore|jks)$/i;
 
-const SENSITIVE_CREDENTIAL_PATTERNS: readonly RegExp[] = [
+const SENSITIVE_CREDENTIAL_DIR_AND_DB_PATTERNS: readonly RegExp[] = [
   /(^|[\\/])\.ssh([\\/]|$)/i,
   /(^|[\\/])\.aws([\\/]|$)/i,
   /(^|[\\/])\.azure([\\/]|$)/i,
@@ -45,7 +45,6 @@ const SENSITIVE_CREDENTIAL_PATTERNS: readonly RegExp[] = [
   /(^|[\\/])\.docker[\\/]config\.json$/i,
   /(^|[\\/])tidehand\.db(-wal|-shm)?$/i,
   /(^|[\\/])Library[\\/]Keychains([\\/]|$)/i,
-  SENSITIVE_FILE_PATTERN,
 ];
 
 export const SENSITIVE_SHELL_RE =
@@ -64,6 +63,8 @@ export function isSensitiveWorkspacePath(relPath: string): boolean {
     if (SENSITIVE_WORKSPACE_DIR_SEGMENTS.has(lowerSeg)) return true;
     if (lowerSeg === '.config' && (lowerNext === 'gh' || lowerNext === 'gcloud')) return true;
   }
+  const lowerBase = (segments[segments.length - 1] ?? '').toLowerCase();
+  if (isSafeDotenvTemplateBasename(lowerBase)) return false;
   return SENSITIVE_FILE_PATTERN.test(normalized);
 }
 
@@ -72,7 +73,12 @@ export function isSensitiveWorkspacePath(relPath: string): boolean {
  * (used by ACP directory guards and sandbox checks).
  */
 export function isSensitiveCredentialPath(filePath: string): boolean {
-  return SENSITIVE_CREDENTIAL_PATTERNS.some((re) => re.test(filePath));
+  if (SENSITIVE_CREDENTIAL_DIR_AND_DB_PATTERNS.some((re) => re.test(filePath))) return true;
+  const normalized = filePath.replace(/\\/g, '/');
+  const segments = normalized.split('/').filter(Boolean);
+  const lowerBase = (segments[segments.length - 1] ?? '').toLowerCase();
+  if (isSafeDotenvTemplateBasename(lowerBase)) return false;
+  return SENSITIVE_FILE_PATTERN.test(filePath);
 }
 
 /**

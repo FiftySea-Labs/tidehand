@@ -204,6 +204,7 @@ export function extractBoundedZip(input: Uint8Array | Buffer, options: BoundedZi
   let declaredExpandedBytes = 0;
   let selectedCount = 0;
   const selectedEntries = new Map<string, ZipCdEntry>();
+  const seenNormalizedNames = new Set<string>();
   const executable = new Set<string>();
   const symlinks = new Set<string>();
 
@@ -252,10 +253,29 @@ export function extractBoundedZip(input: Uint8Array | Buffer, options: BoundedZi
       }
     }
 
-    const selected = options.selectEntry ? options.selectEntry(name) : true;
-    if (checkUnselectedLimits || selected) {
+    const normalizedName = name.replaceAll('\\', '/');
+    const isDirectoryEntry = normalizedName.endsWith('/');
+    const selected = options.selectEntry ? options.selectEntry(name) : !isDirectoryEntry;
+    if (checkUnselectedLimits || selected || (isDirectoryEntry && !options.selectEntry)) {
       declaredExpandedBytes += originalSize;
       checkDeclaredBounds(name, compression, compressedSize, originalSize, declaredExpandedBytes, limits);
+    }
+
+    if (isDirectoryEntry && !options.selectEntry) {
+      if (rejectSymlinks && isSymlink) {
+        throw new BoundedZipError('symlink_entry', `Symbolic link entry "${name}" is not permitted.`, name);
+      }
+      if (rejectUnsafePaths && isUnsafeZipEntryPath(normalizedName.slice(0, -1))) {
+        throw new BoundedZipError('unsafe_path', `Unsafe ZIP entry path "${name}".`, name);
+      }
+      if (originalSize > 0) {
+        throw new BoundedZipError('invalid_zip', `ZIP directory entry "${name}" must not contain payload data.`, name);
+      }
+      if (seenNormalizedNames.has(normalizedName)) {
+        throw new BoundedZipError('duplicate_entry', `Duplicate ZIP entry "${name}".`, name);
+      }
+      seenNormalizedNames.add(normalizedName);
+      continue;
     }
 
     if (!selected) continue;
@@ -267,17 +287,21 @@ export function extractBoundedZip(input: Uint8Array | Buffer, options: BoundedZi
     if (rejectSymlinks && isSymlink) {
       throw new BoundedZipError('symlink_entry', `Symbolic link entry "${name}" is not permitted.`, name);
     }
-    if (rejectUnsafePaths && isUnsafeZipEntryPath(name)) {
-      throw new BoundedZipError('unsafe_path', `Unsafe ZIP entry path "${name}".`, name);
+    if (rejectUnsafePaths) {
+      const pathToCheck = isDirectoryEntry ? normalizedName.slice(0, -1) : normalizedName;
+      if (isUnsafeZipEntryPath(pathToCheck)) {
+        throw new BoundedZipError('unsafe_path', `Unsafe ZIP entry path "${name}".`, name);
+      }
     }
-    if (selectedEntries.has(name)) {
+    if (seenNormalizedNames.has(normalizedName)) {
       throw new BoundedZipError('duplicate_entry', `Duplicate ZIP entry "${name}".`, name);
     }
+    seenNormalizedNames.add(normalizedName);
     if (compression !== 0 && compression !== 8) {
       throw new BoundedZipError('invalid_zip', `Unsupported ZIP compression method ${compression}.`, name);
     }
 
-    selectedEntries.set(name, {
+    selectedEntries.set(normalizedName, {
       name,
       flags,
       compression,
@@ -322,12 +346,20 @@ export function extractBoundedZip(input: Uint8Array | Buffer, options: BoundedZi
           entry.name,
         );
       }
-      const maxOutputLength = Math.max(1, Math.min(options.maxEntryBytes, remainingBudget));
+      const declaredCap = entry.originalSize + 1;
+      const maxOutputLength = Math.max(1, Math.min(declaredCap, options.maxEntryBytes, remainingBudget));
       try {
         const out = inflateRawSync(compressedSlice, { maxOutputLength });
         inflated = new Uint8Array(out.buffer, out.byteOffset, out.byteLength);
       } catch (err) {
         if (isBufferTooLargeError(err)) {
+          if (declaredCap <= options.maxEntryBytes && declaredCap <= remainingBudget) {
+            throw new BoundedZipError(
+              'size_mismatch',
+              `ZIP entry "${entry.name}" inflated size does not match header.`,
+              entry.name,
+            );
+          }
           if (remainingBudget < options.maxEntryBytes) {
             throw new BoundedZipError(
               'expanded_size_exceeded',
