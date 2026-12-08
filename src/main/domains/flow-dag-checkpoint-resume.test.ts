@@ -6,6 +6,8 @@ import test from 'node:test';
 import type { FlowStepExecutionState } from '../../shared/flow-graph';
 import type { Data, Execution, Models, Run } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
+import { recordRunUnattendedBlock } from '../policy/run-guardrails';
+import { projectRunDetail, projectRunSummary } from '../remote/projector';
 import { createRuntime } from '../runtime/runs';
 import { openWorkspace } from '../storage/sqlite';
 import { executeDagFlow, type FlowDagCheckpoint } from './flow-dag-runner';
@@ -13,9 +15,11 @@ import { formatBoundedFlowValues, MAX_FLOW_VALUES_PROMPT_CHARS } from './flow-da
 import {
   boundDagCheckpoint,
   computeFlowInputDigest,
+  isBareNoUpdateText,
   MAX_CHECKPOINT_STEP_OUTPUT_CHARS,
   MAX_CHECKPOINT_TOTAL_CHARS,
   readRunDagCheckpoint,
+  safeSliceUtf16,
 } from './flows/dag-checkpoint';
 import { NO_UPDATE_MARKER } from './flows/types';
 import { createDomains } from './index';
@@ -112,7 +116,11 @@ test('Mid-flight DAG step checkpoints persist to SQLite before settlement and re
     let midFlightRunStatus: string | undefined;
 
     h.setModel(async (execution) => {
-      const stepId = String(execution.prepared.metadata?.activeDagStepId ?? '') as keyof typeof counts;
+      const rawStepId = String(execution.prepared.metadata?.activeDagStepId ?? '');
+      if (!Object.hasOwn(counts, rawStepId)) {
+        return { text: 'ok' };
+      }
+      const stepId = rawStepId as keyof typeof counts;
       counts[stepId] += 1;
       if (stepId === 'fetch') {
         return { text: '{"fetchedKey": "alpha-1"}' };
@@ -267,7 +275,11 @@ test('Strict checkpoint invalidation rejects mismatched definitionVersion, flowI
     let s1Suffix = 'v1';
 
     h.setModel(async (execution) => {
-      const stepId = String(execution.prepared.metadata?.activeDagStepId ?? '') as keyof typeof counts;
+      const rawStepId = String(execution.prepared.metadata?.activeDagStepId ?? '');
+      if (!Object.hasOwn(counts, rawStepId)) {
+        return { text: 'ok' };
+      }
+      const stepId = rawStepId as keyof typeof counts;
       counts[stepId] += 1;
       if (stepId === 's1') return { text: `s1-${s1Suffix}` };
       if (stepId === 's2') {
@@ -888,6 +900,417 @@ test('Multi-leaf DAG normalizes bare [[no-update]] cleanly when silentWhenNoUpda
     assert.equal(loudRun.result?.noUpdate, undefined);
     assert.ok(loudRun.text.includes('### A'));
     assert.ok(loudRun.text.includes('### B'));
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('Truncated checkpoints fail closed, huge typedAnswer stays <= 128 KB, and 2-hop retries preserve untruncated 20 KB outputs', async () => {
+  const h = createHarness();
+  try {
+    // 1. >128 KB typedAnswer is strictly bounded and stepId is marked in truncatedStepIds.
+    const hugeTypedCheckpoint: FlowDagCheckpoint = {
+      version: 1,
+      runId: 'run-huge-typed',
+      flowId: 'flow-huge-typed',
+      definitionVersion: 1,
+      inputDigest: 'digest-1',
+      seq: 2,
+      stepResults: {
+        step_big_typed: {
+          status: 'succeeded',
+          required: true,
+          output: 'compact summary',
+          typedAnswer: { massiveBlob: 'T'.repeat(200_000) },
+          fingerprint: 'fp-big',
+        },
+      },
+      values: { massiveBlob: 'T'.repeat(200_000) },
+      stepMeta: { step_big_typed: { seq: 1, iterations: 1 } },
+      updatedAt: Date.now(),
+    };
+    const boundedTyped = boundDagCheckpoint(hugeTypedCheckpoint);
+    assert.ok(
+      JSON.stringify(boundedTyped).length <= MAX_CHECKPOINT_TOTAL_CHARS,
+      `bounded checkpoint with >128 KB typedAnswer must stay <= ${MAX_CHECKPOINT_TOTAL_CHARS}`,
+    );
+    assert.equal(boundedTyped.stepResults.step_big_typed?.typedAnswer, undefined);
+    assert.deepEqual(boundedTyped.truncatedStepIds, ['step_big_typed']);
+
+    // 2. 2-hop retry with 20 KB step A output + fail-closed on checkpoint-only truncated run!
+    const flow = h.domains.handlers['flows.save']!({
+      name: 'Two-Hop Large Output Resume DAG',
+      goal: 'Preserve 20 KB step A output across 2 retries and fail closed if only truncated checkpoint exists.',
+      output: 'Final',
+      executionMode: 'dag',
+      steps: [
+        { id: 'step_a', title: 'Step A', kind: 'instruction', instruction: 'Generate 20KB payload', required: true },
+        { id: 'step_b', title: 'Step B', kind: 'instruction', instruction: 'Process payload', required: true },
+        { id: 'step_c', title: 'Step C', kind: 'instruction', instruction: 'Finalize', required: true },
+      ],
+      edges: [
+        { from: 'step_a', to: 'step_b' },
+        { from: 'step_b', to: 'step_c' },
+      ],
+    }) as { id: string; version: number };
+
+    const full20Kb = `HEADER-${'A'.repeat(20_000)}-TAIL_MARKER`;
+    const counts = { step_a: 0, step_b: 0, step_c: 0 };
+    let failB = true;
+    let failC = true;
+    let stepBReceivedTail = false;
+
+    h.setModel(async (execution) => {
+      const rawStepId = String(execution.prepared.metadata?.activeDagStepId ?? '');
+      if (!Object.hasOwn(counts, rawStepId)) {
+        return { text: 'ok' };
+      }
+      const stepId = rawStepId as keyof typeof counts;
+      counts[stepId] += 1;
+      if (stepId === 'step_a') {
+        return { text: full20Kb };
+      }
+      if (stepId === 'step_b') {
+        const prompt = execution.prepared.messages[execution.prepared.messages.length - 1]!.content;
+        stepBReceivedTail = prompt.includes('-TAIL_MARKER');
+        if (failB) return { text: '', status: 'failed', error: 'B_FAIL_1' };
+        return { text: 'b-processed-full-20kb' };
+      }
+      if (failC) return { text: '', status: 'failed', error: 'C_FAIL_2' };
+      return { text: 'c-final-ok' };
+    });
+
+    // Run 1: A succeeds with 20 KB (> 16 KB checkpoint cap), B fails.
+    const r1 = await h.waitRun(
+      (h.domains.handlers['flows.start']!({ flowId: flow.id, requestId: 'req-2hop-1' }) as { runId: string }).runId,
+    );
+    assert.equal(r1.status, 'failed');
+    assert.deepEqual(counts, { step_a: 1, step_b: 1, step_c: 0 });
+    const cp1 = readRunDagCheckpoint(r1)!;
+    assert.ok(cp1.truncatedStepIds?.includes('step_a'), 'checkpoint must record step_a as truncated (>16 KB)');
+    const r1Steps = r1.result?.stepResults as Record<string, FlowStepExecutionState> | undefined;
+    assert.equal(r1Steps?.step_a?.output, full20Kb);
+
+    // Run 2 (Hop 1): A hydrates as 'cached' recovering full 20 KB from live stepResults, B succeeds, C fails.
+    failB = false;
+    const r2 = await h.waitRun(
+      (
+        h.domains.handlers['flows.rerun']!({
+          runId: r1.id,
+          reuseInput: true,
+          requestId: 'req-2hop-2',
+        }) as { runId: string }
+      ).runId,
+    );
+    assert.equal(r2.status, 'failed');
+    assert.deepEqual(counts, { step_a: 1, step_b: 2, step_c: 1 });
+    assert.equal(stepBReceivedTail, true, 'Run 2 step B must receive untruncated 20 KB output from step A');
+    const r2Steps = r2.result?.stepResults as Record<string, FlowStepExecutionState>;
+    assert.equal(r2Steps.step_a?.status, 'cached');
+    assert.equal(r2Steps.step_a?.output, full20Kb);
+
+    // Run 3 (Hop 2): A ('cached' in Run 2) AND B ('succeeded' in Run 2) MUST BOTH hydrate cleanly; only C runs!
+    failC = false;
+    const r3 = await h.waitRun(
+      (
+        h.domains.handlers['flows.rerun']!({
+          runId: r2.id,
+          reuseInput: true,
+          requestId: 'req-2hop-3',
+        }) as { runId: string }
+      ).runId,
+    );
+    assert.equal(r3.status, 'succeeded');
+    assert.equal(r3.text, 'c-final-ok');
+    assert.deepEqual(
+      counts,
+      { step_a: 1, step_b: 2, step_c: 2 },
+      '2-hop retry must preserve cached 20 KB step A and succeeded step B without re-running either',
+    );
+
+    // 3. Fail-closed: if a run ONLY has a truncated dagCheckpoint (no untruncated live stepResults),
+    //    resuming MUST NOT hydrate the truncated step_a and must recompute it fresh!
+    const truncatedOnlyRunId = 'run-truncated-only';
+    h.store.put<Run>(STORE_TABLES.runs, {
+      id: truncatedOnlyRunId,
+      request: {
+        requestId: 'req-trunc-only',
+        trigger: 'flow_manual',
+        executor: { kind: 'flow', id: flow.id },
+        target: { flowId: flow.id },
+        input: {},
+      },
+      status: 'interrupted',
+      lastSeq: 1,
+      createdAt: Date.now() + 5000,
+      text: '',
+      result: {
+        dagCheckpoint: { ...cp1, runId: truncatedOnlyRunId },
+      },
+    });
+    const r4 = await h.waitRun(
+      (
+        h.domains.handlers['flows.rerun']!({
+          runId: truncatedOnlyRunId,
+          reuseInput: true,
+          requestId: 'req-trunc-rerun',
+        }) as { runId: string }
+      ).runId,
+    );
+    assert.equal(r4.status, 'succeeded');
+    assert.equal(counts.step_a, 2, 'truncated-only checkpoint must fail closed and re-execute step_a');
+    assert.equal(stepBReceivedTail, true, 'recomputed step_a must deliver full 20 KB output to step_b');
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('Partial and guardrail-blocked DAG runs never leak noUpdate: true, and case-insensitive bare [[NO-UPDATE]] works cleanly', async () => {
+  assert.equal(isBareNoUpdateText('[[no-update]]'), true);
+  assert.equal(isBareNoUpdateText('  [[NO-UPDATE]]\n'), true);
+  assert.equal(isBareNoUpdateText('[[No-Update]]\n[[no-update]]'), true);
+  assert.equal(isBareNoUpdateText('Return `[[no-update]]` when idle'), false);
+
+  const h = createHarness();
+  try {
+    // 1. Case-insensitive [[NO-UPDATE]] vs prose mentioning [[no-update]]
+    const caseFlow = h.domains.handlers['flows.save']!({
+      name: 'Case Insensitive Quiet DAG',
+      goal: 'Check case-insensitive no-update normalization.',
+      output: 'Digest',
+      executionMode: 'dag',
+      silentWhenNoUpdate: true,
+      steps: [
+        { id: 'leaf_a', title: 'Leaf A', kind: 'instruction', instruction: 'Check A', required: true },
+        { id: 'leaf_b', title: 'Leaf B', kind: 'instruction', instruction: 'Check B', required: true },
+      ],
+      edges: [],
+    }) as { id: string };
+
+    h.setModel(async (execution) => {
+      const stepId = String(execution.prepared.metadata?.activeDagStepId ?? '');
+      return { text: stepId === 'leaf_a' ? '[[NO-UPDATE]]' : '  [[No-Update]]\n' };
+    });
+    const upperRun = await h.waitRun(
+      (h.domains.handlers['flows.start']!({ flowId: caseFlow.id, requestId: 'req-ci-upper' }) as { runId: string })
+        .runId,
+    );
+    assert.equal(upperRun.status, 'succeeded');
+    assert.equal(upperRun.text, NO_UPDATE_MARKER);
+    assert.equal(upperRun.result?.noUpdate, true);
+
+    // Prose containing [[no-update]] must be preserved verbatim (not suppressed!)
+    h.setModel(async (execution) => {
+      const stepId = String(execution.prepared.metadata?.activeDagStepId ?? '');
+      return { text: stepId === 'leaf_a' ? 'Return `[[no-update]]` when idle' : '[[NO-UPDATE]]' };
+    });
+    const proseRun = await h.waitRun(
+      (h.domains.handlers['flows.start']!({ flowId: caseFlow.id, requestId: 'req-ci-prose' }) as { runId: string })
+        .runId,
+    );
+    assert.equal(proseRun.status, 'succeeded');
+    assert.equal(proseRun.text, 'Return `[[no-update]]` when idle');
+    assert.equal(proseRun.result?.noUpdate, undefined);
+
+    // 2. Partial run (optional leaf fails + sibling leaf returns [[no-update]]) must NEVER leak noUpdate: true!
+    const partialFlow = h.domains.handlers['flows.save']!({
+      name: 'Partial Leaf Quiet DAG',
+      goal: 'Optional failure must prevent noUpdate suppression.',
+      output: 'Digest',
+      executionMode: 'dag',
+      silentWhenNoUpdate: true,
+      steps: [
+        { id: 'opt_leaf', title: 'Optional Leaf', kind: 'instruction', instruction: 'Optional', required: false },
+        { id: 'req_leaf', title: 'Required Leaf', kind: 'instruction', instruction: 'Required', required: true },
+      ],
+      edges: [],
+    }) as { id: string };
+
+    h.setModel(async (execution) => {
+      const stepId = String(execution.prepared.metadata?.activeDagStepId ?? '');
+      if (stepId === 'opt_leaf') return { text: '', status: 'failed', error: 'OPTIONAL_SOURCE_DOWN' };
+      return { text: NO_UPDATE_MARKER };
+    });
+    const partialRun = await h.waitRun(
+      (
+        h.domains.handlers['flows.start']!({ flowId: partialFlow.id, requestId: 'req-partial-noupdate' }) as {
+          runId: string;
+        }
+      ).runId,
+    );
+    assert.equal(partialRun.status, 'partial');
+    assert.equal(partialRun.result?.noUpdate, undefined, 'partial run must never set run.result.noUpdate = true');
+
+    // 3. Guardrail-blocked run returning [[no-update]] must NEVER leak run.result.noUpdate = true!
+    h.setModel(async (execution) => {
+      recordRunUnattendedBlock(h.store, execution.run.id, {
+        toolName: 'browser_click',
+        reason: 'approval_required',
+        blockedAt: Date.now(),
+      });
+      return { text: NO_UPDATE_MARKER };
+    });
+    const guardrailRun = await h.waitRun(
+      (
+        h.domains.handlers['flows.start']!({ flowId: caseFlow.id, requestId: 'req-guardrail-noupdate' }) as {
+          runId: string;
+        }
+      ).runId,
+    );
+    assert.equal(guardrailRun.status, 'succeeded');
+    assert.ok(guardrailRun.result?.unattendedBlocked, 'guardrail notice must be persisted');
+    assert.equal(
+      guardrailRun.result?.noUpdate,
+      undefined,
+      'guardrail-blocked run must never leak run.result.noUpdate = true',
+    );
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('formatBoundedFlowValues handles shared non-circular refs, circular refs, throwing getters/toJSON, UTF-16 surrogates, and exact counts', () => {
+  // 1. Shared non-circular references serialize cleanly without false [Circular]
+  const shared = { x: 1, label: 'ok' };
+  const formattedShared = formatBoundedFlowValues({ a: shared, b: shared }, 4_000);
+  assert.equal(
+    formattedShared.includes('[Circular]'),
+    false,
+    'shared non-circular object must not be marked [Circular]',
+  );
+  const parsedShared = JSON.parse(formattedShared) as { a: { x: number }; b: { x: number } };
+  assert.deepEqual(parsedShared.a, shared);
+  assert.deepEqual(parsedShared.b, shared);
+
+  // 2. True circular reference produces [Circular] cleanly
+  const circular: Record<string, unknown> = { name: 'root' };
+  circular.self = circular;
+  const formattedCircular = formatBoundedFlowValues(circular, 4_000);
+  assert.ok(formattedCircular.includes('[Circular]'));
+
+  // 3. Throwing getter & throwing toJSON never crash formatting
+  const hostile: Record<string, unknown> = {
+    safe: 'still-here',
+    badToJson: {
+      toJSON() {
+        throw new Error('toJSON exploded');
+      },
+    },
+  };
+  Object.defineProperty(hostile, 'explodingGetter', {
+    enumerable: true,
+    get() {
+      throw new Error('getter exploded');
+    },
+  });
+  const formattedHostile = formatBoundedFlowValues(hostile, 4_000);
+  assert.ok(formattedHostile.includes('still-here'));
+  assert.ok(formattedHostile.includes('[Unreadable]'));
+  assert.ok(formattedHostile.includes('[Unserializable]'));
+
+  // 4. UTF-16 surrogate-pair safety (no lone high surrogates at slice boundaries)
+  const emojiText = '🚀'.repeat(300); // 600 UTF-16 code units, every odd boundary splits a surrogate pair
+  const slicedOdd = safeSliceUtf16(emojiText, 11);
+  assert.equal(slicedOdd.length, 10, 'odd slice inside surrogate pairs must back off by 1');
+  assert.equal(slicedOdd, '🚀'.repeat(5));
+  const formattedEmoji = formatBoundedFlowValues({ emoji: emojiText }, 320);
+  assert.ok(formattedEmoji.length <= 320);
+  for (let i = 0; i < formattedEmoji.length; i++) {
+    const code = formattedEmoji.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = formattedEmoji.charCodeAt(i + 1);
+      assert.ok(next >= 0xdc00 && next <= 0xdfff, 'must never leave a lone high surrogate');
+    }
+  }
+
+  // 5. Exact omitted-char count in per-field truncation indicator
+  const rawStr = 'Z'.repeat(2_000);
+  const formattedExact = formatBoundedFlowValues({ longField: rawStr, sibling: 'ok' }, 600);
+  const parsedExact = JSON.parse(formattedExact) as { longField: string; sibling: string };
+  assert.equal(parsedExact.sibling, 'ok');
+  const match = /^(Z*)\.\.\. \[truncated (\d+) chars\]$/.exec(parsedExact.longField);
+  assert.ok(match, `unexpected truncation format: ${parsedExact.longField}`);
+  assert.equal(
+    match![1]!.length + Number(match![2]),
+    rawStr.length,
+    'kept + truncated count must equal original length',
+  );
+});
+
+test('Host-internal dagCheckpoint is stripped from remote run projections, Markdown export, and BOT handoff', async () => {
+  const h = createHarness();
+  try {
+    const bot = h.domains.handlers['bots.save']!({
+      name: 'Helper BOT',
+      role: 'Reviews Flow runs',
+    }) as { id: string };
+    const flow = h.domains.handlers['flows.save']!({
+      name: 'Checkpoint Redaction Flow',
+      goal: 'Keep internal state hidden from projections and exports.',
+      output: 'Result',
+      executionMode: 'dag',
+      steps: [{ id: 's1', title: 'Step 1', kind: 'instruction', instruction: 'Run', required: true }],
+    }) as { id: string; version: number };
+
+    const sampleRun: Run = {
+      id: 'run-internal-ckpt-check',
+      request: {
+        requestId: 'req-internal-ckpt',
+        trigger: 'flow_manual',
+        executor: { kind: 'flow', id: flow.id },
+        target: { flowId: flow.id },
+        input: {},
+      },
+      status: 'running',
+      lastSeq: 2,
+      createdAt: Date.now(),
+      text: '',
+      result: {
+        definitionVersion: flow.version,
+        stepResults: { s1: { status: 'succeeded', required: true, output: 'visible' } },
+        dagCheckpoint: {
+          version: 1,
+          runId: 'run-internal-ckpt-check',
+          flowId: flow.id,
+          definitionVersion: flow.version,
+          inputDigest: 'secret-internal-digest',
+          seq: 1,
+          stepResults: { s1: { status: 'succeeded', required: true, output: 'internal-checkpoint-blob' } },
+          values: { internalVal: 'hidden-checkpoint-val' },
+          updatedAt: Date.now(),
+        },
+      },
+    };
+    h.store.put<Run>(STORE_TABLES.runs, sampleRun);
+
+    // 1. projectRunSummary (active running run AND settled failed run) strips dagCheckpoint
+    const activeSummary = projectRunSummary(sampleRun) as { result?: Record<string, unknown> };
+    assert.equal(activeSummary.result?.dagCheckpoint, undefined, 'active projectRunSummary must strip dagCheckpoint');
+    assert.ok(activeSummary.result?.stepResults, 'active projectRunSummary must keep stepResults');
+
+    const failedSummary = projectRunSummary({ ...sampleRun, status: 'failed' }) as { result?: Record<string, unknown> };
+    assert.equal(failedSummary.result?.dagCheckpoint, undefined, 'settled projectRunSummary must strip dagCheckpoint');
+
+    // 2. projectRunDetail strips dagCheckpoint even for small payloads
+    const detail = projectRunDetail(sampleRun) as { result?: Record<string, unknown> };
+    assert.equal(detail.result?.dagCheckpoint, undefined, 'projectRunDetail must strip dagCheckpoint');
+    assert.ok(detail.result?.stepResults, 'projectRunDetail must keep stepResults');
+
+    // 3. flows.exportMarkdown omits dagCheckpoint when run.text is empty
+    const exported = h.domains.handlers['flows.exportMarkdown']!({ runId: sampleRun.id }) as { markdown: string };
+    assert.equal(exported.markdown.includes('dagCheckpoint'), false, 'exportMarkdown must strip dagCheckpoint');
+    assert.equal(exported.markdown.includes('hidden-checkpoint-val'), false);
+
+    // 4. flows.handoffToBot omits dagCheckpoint when run.text is empty
+    const handoff = h.domains.handlers['flows.handoffToBot']!({
+      runId: sampleRun.id,
+      botId: bot.id,
+      requestId: 'req-handoff-no-ckpt',
+    }) as { sessionId: string; runId: string };
+    const handoffRun = h.runtime.runs.get(handoff.runId);
+    const handoffText = String(handoffRun?.request.input?.text ?? '');
+    assert.equal(handoffText.includes('dagCheckpoint'), false, 'handoffToBot must strip dagCheckpoint');
+    assert.equal(handoffText.includes('hidden-checkpoint-val'), false);
   } finally {
     await h.cleanup();
   }

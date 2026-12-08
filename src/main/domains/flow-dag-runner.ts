@@ -53,16 +53,21 @@ import {
   computeFlowInputDigest,
   createRunDagCheckpointHooks,
   extractResumableCheckpointFromRun,
+  isBareNoUpdateText,
   loadPriorStepCandidates,
   type FlowDagCheckpoint,
-  type FlowDagCheckpointEntry,
   type FlowDagCheckpointHooks,
+  type FlowDagCheckpointStepMeta,
 } from './flows/dag-checkpoint';
 import { isScheduledOrWebhookFlowRun } from './flows/schema';
 import { NO_UPDATE_MARKER, type Flow } from './flows/types';
 
 export type { FlowDagStepStreamEvent, FlowDagStreamHooks, ModelStepExecutor } from './flow-dag-step-executor';
-export type { FlowDagCheckpoint, FlowDagCheckpointEntry, FlowDagCheckpointHooks } from './flows/dag-checkpoint';
+export type {
+  FlowDagCheckpoint,
+  FlowDagCheckpointHooks,
+  FlowDagCheckpointStepMeta,
+} from './flows/dag-checkpoint';
 
 const MAX_DAG_TICKS = 120;
 
@@ -273,10 +278,10 @@ export async function executeDagFlow(params: {
 
   const buildCheckpointSnapshot = (suspendedAtStepId?: string): FlowDagCheckpoint => {
     const stepResults: Record<string, FlowStepExecutionState> = {};
-    const entryMap: Record<string, FlowDagCheckpointEntry> = {};
+    const stepMeta: Record<string, FlowDagCheckpointStepMeta> = {};
     for (const [stepId, entry] of entries.entries()) {
       stepResults[stepId] = entry.state;
-      entryMap[stepId] = { state: entry.state, seq: entry.seq, iterations: entry.iterations };
+      stepMeta[stepId] = { seq: entry.seq, iterations: entry.iterations };
     }
     const nowMs = Date.now();
     const accumulatedUsage = usageAccumulator.getRunUsage();
@@ -289,7 +294,7 @@ export async function executeDagFlow(params: {
       seq,
       stepResults,
       values: buildCheckpointValues(flowInput, entries),
-      entries: entryMap,
+      stepMeta,
       ...(accumulatedUsage ? { accumulatedUsage } : {}),
       ...(suspendedAtStepId ? { suspendedAtStepId } : {}),
       updatedAt: nowMs,
@@ -350,8 +355,11 @@ export async function executeDagFlow(params: {
     activeInitialCheckpoint.definitionVersion === definitionVersion &&
     activeInitialCheckpoint.inputDigest === inputDigest
   ) {
+    const truncatedStepIds = new Set<string>(activeInitialCheckpoint.truncatedStepIds ?? []);
     for (const id of topoOrder) {
       if (fromStepId && !reusableUpstream.has(id)) continue;
+      // Fail closed on steps whose persisted checkpoint payload was truncated and not recovered from live stepResults.
+      if (truncatedStepIds.has(id)) continue;
       const step = stepMap.get(id)!;
       const prior = activeInitialCheckpoint.stepResults[id];
       if (!prior || (prior.status !== 'succeeded' && prior.status !== 'cached')) continue;
@@ -363,7 +371,7 @@ export async function executeDagFlow(params: {
       seq += 1;
       resumedFromCheckpoint = true;
       const { usage: _priorUsage, modelCalls: _priorCalls, childRunId: _priorChildRunId, ...priorRest } = prior;
-      const priorIterations = activeInitialCheckpoint.entries?.[id]?.iterations ?? prior.iteration ?? 1;
+      const priorIterations = activeInitialCheckpoint.stepMeta?.[id]?.iterations ?? prior.iteration ?? 1;
       entries.set(id, {
         state: {
           ...priorRest,
@@ -963,7 +971,7 @@ export async function executeDagFlow(params: {
   // Synthesize final run output from leaf/final executed steps with bare [[no-update]] normalization.
   const silentWhenNoUpdate = meta.silentWhenNoUpdate === true;
   const isBareNoUpdateOutput = (output: string | undefined): boolean =>
-    silentWhenNoUpdate && (output ?? '').trim() === NO_UPDATE_MARKER;
+    silentWhenNoUpdate && isBareNoUpdateText(output);
 
   const executedEntries = [...entries.entries()]
     .filter(
@@ -1068,7 +1076,7 @@ export async function executeDagFlow(params: {
         ? { status: 'partial', error: anyOptionalFailed.state.error ?? 'FLOW_STEP_FAILED' }
         : undefined;
 
-  const dagNoUpdate = allLeavesNoUpdate && !fatalRequiredFailure;
+  const dagNoUpdate = allLeavesNoUpdate && !fatalRequiredFailure && !anyOptionalFailed;
   execution.prepared.metadata = {
     ...execution.prepared.metadata,
     stepOutcome,

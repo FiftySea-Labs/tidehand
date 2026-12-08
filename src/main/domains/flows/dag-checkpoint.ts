@@ -13,15 +13,16 @@ import { STORE_TABLES } from '../../../shared/store-tables';
 import { digest, terminal } from '../common';
 
 export const MAX_CHECKPOINT_STEP_OUTPUT_CHARS = 16_000;
+export const MAX_CHECKPOINT_TYPED_ANSWER_CHARS = 16_000;
 export const MAX_CHECKPOINT_VALUE_STRING_CHARS = 4_000;
 export const MAX_CHECKPOINT_VALUES_CHARS = 16_000;
 export const MAX_CHECKPOINT_TOTAL_CHARS = 128_000;
 
 const TRUNCATION_SUFFIX = '\n... [truncated]';
 const MAX_PRIOR_RUN_SCAN = 15;
+const BARE_NO_UPDATE_RE = /^(?:\s*\[\[no-update\]\]\s*)+$/i;
 
-export interface FlowDagCheckpointEntry {
-  state: FlowStepExecutionState;
+export interface FlowDagCheckpointStepMeta {
   seq: number;
   iterations: number;
 }
@@ -39,7 +40,10 @@ export interface FlowDagCheckpoint {
   seq: number;
   stepResults: Record<string, FlowStepExecutionState>;
   values: Record<string, unknown>;
-  entries?: Record<string, FlowDagCheckpointEntry>;
+  /** Compact per-step runtime metadata (`seq`, `iterations`) without duplicating `stepResults`. */
+  stepMeta?: Record<string, FlowDagCheckpointStepMeta>;
+  /** Step IDs whose persisted `output` or `typedAnswer` was truncated/stripped to stay within budget. */
+  truncatedStepIds?: string[];
   accumulatedUsage?: RunUsage;
   suspendedAtStepId?: string;
   attentionRequestId?: string;
@@ -65,41 +69,117 @@ export interface PriorStepCandidate {
   iterations?: number;
 }
 
+/**
+ * Slices a JS string without splitting a UTF-16 surrogate pair at the boundary.
+ */
+export function safeSliceUtf16(str: string, maxLen: number): string {
+  if (maxLen <= 0) return '';
+  if (str.length <= maxLen) return str;
+  const code = str.charCodeAt(maxLen - 1);
+  if (code >= 0xd800 && code <= 0xdbff) {
+    return str.slice(0, maxLen - 1);
+  }
+  return str.slice(0, maxLen);
+}
+
+/**
+ * Returns true when `raw` consists exclusively of one or more `[[no-update]]`
+ * sentinel tokens (case-insensitive, surrounding whitespace ignored).
+ */
+export function isBareNoUpdateText(raw: string | undefined): boolean {
+  return typeof raw === 'string' && BARE_NO_UPDATE_RE.test(raw);
+}
+
+/**
+ * Strips host-internal `dagCheckpoint` data from `run.result` before rendering
+ * user-facing exports, handoffs, or remote projections.
+ */
+export function stripInternalRunResult(result: Data | undefined): Data | undefined {
+  if (!result || !Object.hasOwn(result, 'dagCheckpoint')) return result;
+  const { dagCheckpoint: _internalCheckpoint, ...visible } = result;
+  return Object.keys(visible).length > 0 ? visible : undefined;
+}
+
 export function computeFlowInputDigest(flowInput: Data | undefined): string {
   return digest(flowInput ?? {});
 }
 
-function truncateString(raw: string, maxChars: number): string {
-  if (raw.length <= maxChars) return raw;
-  if (maxChars <= TRUNCATION_SUFFIX.length) return raw.slice(0, Math.max(0, maxChars));
-  return `${raw.slice(0, maxChars - TRUNCATION_SUFFIX.length)}${TRUNCATION_SUFFIX}`;
+function isStepDoneStatus(status: FlowStepExecutionState['status'] | undefined): boolean {
+  return status === 'succeeded' || status === 'cached';
 }
 
-function sanitizeJsonValue(value: unknown, maxStringChars: number, depth = 0): unknown {
+function truncateString(raw: string, maxChars: number): string {
+  if (raw.length <= maxChars) return raw;
+  if (maxChars <= TRUNCATION_SUFFIX.length) return safeSliceUtf16(raw, Math.max(0, maxChars));
+  return `${safeSliceUtf16(raw, maxChars - TRUNCATION_SUFFIX.length)}${TRUNCATION_SUFFIX}`;
+}
+
+function sanitizeJsonValue(value: unknown, maxStringChars: number, ancestors: Set<object>, depth = 0): unknown {
   if (value === null || value === undefined) return value;
   if (typeof value === 'string') return truncateString(value, maxStringChars);
   if (typeof value === 'number' || typeof value === 'boolean') return value;
   if (typeof value === 'bigint') return value.toString();
+  if (typeof value === 'function' || typeof value === 'symbol') return undefined;
+  if (typeof value !== 'object') return String(value);
+
+  const obj = value as object;
+  if (ancestors.has(obj)) return '[Circular]';
   if (depth >= 4) return '[nested]';
-  if (Array.isArray(value)) {
-    const limit = Math.min(value.length, 50);
-    const out: unknown[] = [];
-    for (let i = 0; i < limit; i++) {
-      out.push(sanitizeJsonValue(value[i], maxStringChars, depth + 1));
+
+  ancestors.add(obj);
+  try {
+    const maybeToJson = (obj as { toJSON?: unknown }).toJSON;
+    if (typeof maybeToJson === 'function') {
+      try {
+        const converted = (maybeToJson as () => unknown).call(obj);
+        if (converted !== obj) {
+          return sanitizeJsonValue(converted, maxStringChars, ancestors, depth + 1);
+        }
+      } catch {
+        return '[Unserializable]';
+      }
     }
-    if (value.length > limit) out.push(`... [+${value.length - limit} items]`);
-    return out;
-  }
-  if (typeof value === 'object') {
-    const entries = Object.entries(value as Record<string, unknown>).slice(0, 50);
+
+    if (Array.isArray(obj)) {
+      const limit = Math.min(obj.length, 50);
+      const out: unknown[] = [];
+      for (let i = 0; i < limit; i++) {
+        let item: unknown;
+        try {
+          item = obj[i];
+        } catch {
+          item = '[Unreadable]';
+        }
+        const sanitized = sanitizeJsonValue(item, maxStringChars, ancestors, depth + 1);
+        out.push(sanitized === undefined ? null : sanitized);
+      }
+      if (obj.length > limit) out.push(`... [+${obj.length - limit} items]`);
+      return out;
+    }
+
+    let keys: string[];
+    try {
+      keys = Object.keys(obj).slice(0, 50);
+    } catch {
+      return '[Unreadable]';
+    }
     const out: Record<string, unknown> = {};
-    for (const [k, v] of entries) {
-      if (v === undefined) continue;
-      out[k] = sanitizeJsonValue(v, maxStringChars, depth + 1);
+    for (const k of keys) {
+      let propVal: unknown;
+      try {
+        propVal = (obj as Record<string, unknown>)[k];
+      } catch {
+        propVal = '[Unreadable]';
+      }
+      const sanitized = sanitizeJsonValue(propVal, maxStringChars, ancestors, depth + 1);
+      if (sanitized !== undefined) {
+        out[k] = sanitized;
+      }
     }
     return out;
+  } finally {
+    ancestors.delete(obj);
   }
-  return String(value);
 }
 
 /**
@@ -112,9 +192,7 @@ export function buildCheckpointValues(
 ): Record<string, unknown> {
   const values: Record<string, unknown> = { ...flowInput };
   const completed = [...entries.values()]
-    .filter(
-      (entry) => (entry.state.status === 'succeeded' || entry.state.status === 'cached') && entry.state.typedAnswer,
-    )
+    .filter((entry) => isStepDoneStatus(entry.state.status) && entry.state.typedAnswer)
     .sort((a, b) => a.seq - b.seq);
   for (const entry of completed) {
     if (entry.state.typedAnswer) {
@@ -140,9 +218,15 @@ export function boundCheckpointValues(
   let truncatedAny = false;
 
   for (const key of keys) {
-    const rawVal = values[key];
+    let rawVal: unknown;
+    try {
+      rawVal = values[key];
+    } catch {
+      rawVal = '[Unreadable]';
+    }
     if (rawVal === undefined) continue;
-    const sanitized = sanitizeJsonValue(rawVal, MAX_CHECKPOINT_VALUE_STRING_CHARS);
+    const sanitized = sanitizeJsonValue(rawVal, MAX_CHECKPOINT_VALUE_STRING_CHARS, new Set<object>());
+    if (sanitized === undefined) continue;
     const serialized = JSON.stringify(sanitized);
     if (serialized === undefined) continue;
     const entryCost = key.length + 4 + serialized.length;
@@ -160,72 +244,133 @@ export function boundCheckpointValues(
   return out;
 }
 
-function boundStepState(state: FlowStepExecutionState, maxOutputChars: number): FlowStepExecutionState {
-  const boundedOutput =
-    typeof state.output === 'string' && state.output.length > maxOutputChars
-      ? truncateString(state.output, maxOutputChars)
-      : state.output;
-  return {
-    ...state,
+function boundStepState(
+  state: FlowStepExecutionState,
+  maxOutputChars: number,
+  maxTypedAnswerChars: number,
+): { state: FlowStepExecutionState; truncated: boolean } {
+  let truncated = false;
+  let boundedOutput = state.output;
+  if (typeof state.output === 'string' && state.output.length > maxOutputChars) {
+    boundedOutput = truncateString(state.output, maxOutputChars);
+    truncated = true;
+  }
+
+  let keepTypedAnswer = state.typedAnswer !== undefined;
+  if (state.typedAnswer !== undefined) {
+    const serializedTyped = JSON.stringify(state.typedAnswer);
+    if (maxTypedAnswerChars <= 0 || serializedTyped.length > maxTypedAnswerChars) {
+      keepTypedAnswer = false;
+      truncated = true;
+    }
+  }
+
+  const { typedAnswer: _omitTyped, output: _omitOutput, ...rest } = state;
+  const next: FlowStepExecutionState = {
+    ...rest,
     ...(boundedOutput !== undefined ? { output: boundedOutput } : {}),
+    ...(keepTypedAnswer && state.typedAnswer !== undefined ? { typedAnswer: state.typedAnswer } : {}),
+  };
+  return { state: next, truncated };
+}
+
+function finalizeCheckpointWithTruncated(
+  base: FlowDagCheckpoint,
+  truncatedSet: ReadonlySet<string>,
+): FlowDagCheckpoint {
+  const { truncatedStepIds: _prev, ...rest } = base;
+  if (truncatedSet.size === 0) return rest;
+  return {
+    ...rest,
+    truncatedStepIds: [...truncatedSet].sort(),
   };
 }
 
 /**
  * Returns a size-bounded clone of a `FlowDagCheckpoint` so incremental SQLite
- * writes never cause row bloat even for large multi-step DAGs.
+ * writes never cause row bloat even for large multi-step DAGs or huge typed
+ * answers. Every step whose `output` or `typedAnswer` is truncated/stripped is
+ * recorded in `truncatedStepIds` so hydration fails closed unless untruncated
+ * state is recovered from `run.result.stepResults`.
  */
 export function boundDagCheckpoint(checkpoint: FlowDagCheckpoint): FlowDagCheckpoint {
+  const truncatedSet = new Set<string>(checkpoint.truncatedStepIds ?? []);
   const boundedStepResults: Record<string, FlowStepExecutionState> = {};
   for (const [stepId, state] of Object.entries(checkpoint.stepResults)) {
-    boundedStepResults[stepId] = boundStepState(state, MAX_CHECKPOINT_STEP_OUTPUT_CHARS);
+    const res = boundStepState(state, MAX_CHECKPOINT_STEP_OUTPUT_CHARS, MAX_CHECKPOINT_TYPED_ANSWER_CHARS);
+    boundedStepResults[stepId] = res.state;
+    if (res.truncated) truncatedSet.add(stepId);
   }
 
-  let boundedEntries: Record<string, FlowDagCheckpointEntry> | undefined;
-  if (checkpoint.entries) {
-    boundedEntries = {};
-    for (const [stepId, entry] of Object.entries(checkpoint.entries)) {
-      boundedEntries[stepId] = {
-        state: boundedStepResults[stepId] ?? boundStepState(entry.state, MAX_CHECKPOINT_STEP_OUTPUT_CHARS),
-        seq: entry.seq,
-        iterations: entry.iterations,
-      };
-    }
-  }
-
-  let result: FlowDagCheckpoint = {
-    ...checkpoint,
-    stepResults: boundedStepResults,
-    values: boundCheckpointValues(checkpoint.values ?? {}),
-    ...(boundedEntries ? { entries: boundedEntries } : {}),
-  };
-
+  let result: FlowDagCheckpoint = finalizeCheckpointWithTruncated(
+    {
+      ...checkpoint,
+      stepResults: boundedStepResults,
+      values: boundCheckpointValues(checkpoint.values ?? {}),
+    },
+    truncatedSet,
+  );
   if (JSON.stringify(result).length <= MAX_CHECKPOINT_TOTAL_CHARS) {
     return result;
   }
 
-  // First trim `entries` (redundant with `stepResults`) and shrink `values` to stay within budget.
-  const { entries: _droppedEntries, ...withoutEntries } = result;
-  result = {
-    ...withoutEntries,
-    values: boundCheckpointValues(checkpoint.values ?? {}, 4_000),
-  };
+  // Pass 2: shrink `values` first before touching step outputs or typed answers.
+  result = finalizeCheckpointWithTruncated(
+    {
+      ...result,
+      values: boundCheckpointValues(checkpoint.values ?? {}, 4_000),
+    },
+    truncatedSet,
+  );
   if (JSON.stringify(result).length <= MAX_CHECKPOINT_TOTAL_CHARS) {
     return result;
   }
 
-  // Final safeguard: drop `values` and cap step outputs aggressively.
+  // Pass 3: drop `values` & `stepMeta` and enforce per-step output/typedAnswer budgets.
   const stepIds = Object.keys(result.stepResults);
-  const perStepBudget = Math.max(512, Math.floor((MAX_CHECKPOINT_TOTAL_CHARS - 4_096) / Math.max(1, stepIds.length)));
+  const perStepBudget = Math.max(256, Math.floor((MAX_CHECKPOINT_TOTAL_CHARS - 8_192) / Math.max(1, stepIds.length)));
   const compactSteps: Record<string, FlowStepExecutionState> = {};
   for (const stepId of stepIds) {
-    compactSteps[stepId] = boundStepState(result.stepResults[stepId]!, perStepBudget);
+    const res = boundStepState(
+      result.stepResults[stepId]!,
+      Math.max(128, Math.floor(perStepBudget * 0.7)),
+      Math.max(0, Math.floor(perStepBudget * 0.3)),
+    );
+    compactSteps[stepId] = res.state;
+    if (res.truncated) truncatedSet.add(stepId);
   }
-  return {
-    ...result,
-    stepResults: compactSteps,
-    values: {},
-  };
+  const { stepMeta: _droppedMeta, ...withoutMeta } = result;
+  result = finalizeCheckpointWithTruncated(
+    {
+      ...withoutMeta,
+      stepResults: compactSteps,
+      values: {},
+    },
+    truncatedSet,
+  );
+  if (JSON.stringify(result).length <= MAX_CHECKPOINT_TOTAL_CHARS) {
+    return result;
+  }
+
+  // Final hard safeguard: strip typedAnswer and cap outputs aggressively to guarantee <= MAX_CHECKPOINT_TOTAL_CHARS.
+  const minimalSteps: Record<string, FlowStepExecutionState> = {};
+  const minimalOutputBudget = Math.max(
+    64,
+    Math.floor((MAX_CHECKPOINT_TOTAL_CHARS - 8_192) / Math.max(1, stepIds.length)),
+  );
+  for (const stepId of stepIds) {
+    const res = boundStepState(result.stepResults[stepId]!, minimalOutputBudget, 0);
+    minimalSteps[stepId] = res.state;
+    if (res.truncated) truncatedSet.add(stepId);
+  }
+  return finalizeCheckpointWithTruncated(
+    {
+      ...withoutMeta,
+      stepResults: minimalSteps,
+      values: {},
+    },
+    truncatedSet,
+  );
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -271,24 +416,27 @@ export function readRunDagCheckpoint(run: Run | undefined): FlowDagCheckpoint | 
   const seq = typeof raw.seq === 'number' && Number.isFinite(raw.seq) ? raw.seq : 0;
   const values = isPlainRecord(raw.values) ? raw.values : {};
 
-  let entries: Record<string, FlowDagCheckpointEntry> | undefined;
-  if (isPlainRecord(raw.entries)) {
-    entries = {};
-    for (const [stepId, entryRaw] of Object.entries(raw.entries)) {
-      if (
-        isPlainRecord(entryRaw) &&
-        isValidStepState(entryRaw.state) &&
-        typeof entryRaw.seq === 'number' &&
-        typeof entryRaw.iterations === 'number'
-      ) {
-        entries[stepId] = {
-          state: entryRaw.state,
+  let stepMeta: Record<string, FlowDagCheckpointStepMeta> | undefined;
+  const rawMetaSource = isPlainRecord(raw.stepMeta)
+    ? raw.stepMeta
+    : isPlainRecord(raw.entries)
+      ? raw.entries
+      : undefined;
+  if (rawMetaSource) {
+    stepMeta = {};
+    for (const [stepId, entryRaw] of Object.entries(rawMetaSource)) {
+      if (isPlainRecord(entryRaw) && typeof entryRaw.seq === 'number' && typeof entryRaw.iterations === 'number') {
+        stepMeta[stepId] = {
           seq: entryRaw.seq,
           iterations: entryRaw.iterations,
         };
       }
     }
   }
+
+  const truncatedStepIds = Array.isArray(raw.truncatedStepIds)
+    ? raw.truncatedStepIds.filter((item): item is string => typeof item === 'string' && item.length > 0)
+    : undefined;
 
   return {
     version: 1,
@@ -299,7 +447,8 @@ export function readRunDagCheckpoint(run: Run | undefined): FlowDagCheckpoint | 
     seq,
     stepResults,
     values,
-    ...(entries ? { entries } : {}),
+    ...(stepMeta && Object.keys(stepMeta).length > 0 ? { stepMeta } : {}),
+    ...(truncatedStepIds && truncatedStepIds.length > 0 ? { truncatedStepIds } : {}),
     ...(isPlainRecord(raw.accumulatedUsage) ? { accumulatedUsage: raw.accumulatedUsage as RunUsage } : {}),
     ...(typeof raw.suspendedAtStepId === 'string' ? { suspendedAtStepId: raw.suspendedAtStepId } : {}),
     ...(typeof raw.attentionRequestId === 'string' ? { attentionRequestId: raw.attentionRequestId } : {}),
@@ -310,33 +459,61 @@ export function readRunDagCheckpoint(run: Run | undefined): FlowDagCheckpoint | 
 
 /**
  * Merges checkpoint step results with the run's full `result.stepResults`,
- * preferring untruncated output when both records refer to the exact same
- * succeeded step execution (`fingerprint` matches).
+ * accepting both `'succeeded'` and `'cached'` done states (for multi-hop retry
+ * preservation) and restoring untruncated `output` / `typedAnswer` when
+ * `fingerprint` matches. Any `stepId` still truncated after merge remains in
+ * `truncatedStepIds` so hydration fails closed.
  */
 function mergeRunStepResults(
   checkpointSteps: Record<string, FlowStepExecutionState> | undefined,
   liveSteps: Record<string, FlowStepExecutionState> | undefined,
-): Record<string, FlowStepExecutionState> {
+  initialTruncatedStepIds?: readonly string[],
+): {
+  stepResults: Record<string, FlowStepExecutionState>;
+  truncatedStepIds: Set<string>;
+} {
   const merged: Record<string, FlowStepExecutionState> = { ...(liveSteps ?? {}) };
-  if (!checkpointSteps) return merged;
+  const remainingTruncated = new Set<string>(initialTruncatedStepIds ?? []);
+  if (!checkpointSteps) {
+    return { stepResults: merged, truncatedStepIds: remainingTruncated };
+  }
   for (const [stepId, cpState] of Object.entries(checkpointSteps)) {
     const live = merged[stepId];
-    if (
+    const sameDoneExecution = Boolean(
       live &&
-      cpState.status === 'succeeded' &&
-      live.status === 'succeeded' &&
-      cpState.fingerprint &&
-      live.fingerprint === cpState.fingerprint &&
-      typeof live.output === 'string' &&
-      typeof cpState.output === 'string' &&
-      live.output.length > cpState.output.length
-    ) {
-      merged[stepId] = { ...cpState, output: live.output };
+        isStepDoneStatus(cpState.status) &&
+        isStepDoneStatus(live.status) &&
+        cpState.fingerprint &&
+        live.fingerprint === cpState.fingerprint,
+    );
+    if (sameDoneExecution && live) {
+      const outputWasTruncated = typeof cpState.output === 'string' && cpState.output.endsWith(TRUNCATION_SUFFIX);
+      const recoveredOutput =
+        typeof live.output === 'string' &&
+        (cpState.output === undefined || live.output.length > cpState.output.length || !outputWasTruncated)
+          ? live.output
+          : cpState.output;
+      const recoveredTypedAnswer = live.typedAnswer !== undefined ? live.typedAnswer : cpState.typedAnswer;
+      const recoveredFromLive =
+        (!outputWasTruncated ||
+          (typeof live.output === 'string' &&
+            !live.output.endsWith(TRUNCATION_SUFFIX) &&
+            live.output.length > (cpState.output?.length ?? 0))) &&
+        (cpState.typedAnswer !== undefined || live.typedAnswer !== undefined || outputWasTruncated);
+
+      merged[stepId] = {
+        ...cpState,
+        ...(recoveredOutput !== undefined ? { output: recoveredOutput } : {}),
+        ...(recoveredTypedAnswer !== undefined ? { typedAnswer: recoveredTypedAnswer } : {}),
+      };
+      if (remainingTruncated.has(stepId) && recoveredFromLive) {
+        remainingTruncated.delete(stepId);
+      }
     } else {
       merged[stepId] = cpState;
     }
   }
-  return merged;
+  return { stepResults: merged, truncatedStepIds: remainingTruncated };
 }
 
 /**
@@ -355,10 +532,18 @@ export function extractResumableCheckpointFromRun(
   const checkpoint = readRunDagCheckpoint(run);
   if (checkpoint) {
     if (checkpoint.flowId !== expectedFlowId) return undefined;
-    return {
-      ...checkpoint,
-      stepResults: mergeRunStepResults(checkpoint.stepResults, liveSteps),
-    };
+    const { stepResults, truncatedStepIds } = mergeRunStepResults(
+      checkpoint.stepResults,
+      liveSteps,
+      checkpoint.truncatedStepIds,
+    );
+    return finalizeCheckpointWithTruncated(
+      {
+        ...checkpoint,
+        stepResults,
+      },
+      truncatedStepIds,
+    );
   }
   if (!liveSteps || typeof run.result?.definitionVersion !== 'number') {
     return undefined;
@@ -385,10 +570,10 @@ export function extractResumableCheckpointFromRun(
  * `onlyStepId` runs, including durable checkpoints from runs that crashed
  * mid-flight before `flows.settle()` ran.
  *
- * - `strict`: only includes candidates whose `definitionVersion` and
- *   `inputDigest` match the current run and whose step `status === 'succeeded'`.
- * - `anyVersion`: includes the newest `status === 'succeeded'` candidate across
- *   any version/input for solo debugging (`onlyStepId`) with `staleAncestors`.
+ * - `strict`: only includes non-truncated candidates whose `definitionVersion`
+ *   and `inputDigest` match the current run and whose step `status === 'succeeded'`.
+ * - `anyVersion`: includes the newest non-truncated `status === 'succeeded'`
+ *   candidate across any version/input for solo debugging (`onlyStepId`).
  */
 export function loadPriorStepCandidates(params: {
   store: Store;
@@ -422,7 +607,11 @@ export function loadPriorStepCandidates(params: {
   const anyVersion: Record<string, PriorStepCandidate> = {};
 
   for (const { run, checkpoint, liveSteps } of candidates.slice(0, MAX_PRIOR_RUN_SCAN)) {
-    const mergedSteps = mergeRunStepResults(checkpoint?.stepResults, liveSteps);
+    const { stepResults: mergedSteps, truncatedStepIds } = mergeRunStepResults(
+      checkpoint?.stepResults,
+      liveSteps,
+      checkpoint?.truncatedStepIds,
+    );
     const runDefVersion =
       checkpoint?.definitionVersion ??
       (typeof run.result?.definitionVersion === 'number' ? run.result.definitionVersion : undefined);
@@ -436,7 +625,9 @@ export function loadPriorStepCandidates(params: {
 
     for (const [stepId, state] of Object.entries(mergedSteps)) {
       if (state?.status !== 'succeeded') continue;
-      const iterations = checkpoint?.entries?.[stepId]?.iterations ?? state.iteration;
+      // Fail closed on truncated checkpoint entries whose untruncated live state was not recovered.
+      if (truncatedStepIds.has(stepId)) continue;
+      const iterations = checkpoint?.stepMeta?.[stepId]?.iterations ?? state.iteration;
       const candidate: PriorStepCandidate = {
         state,
         definitionVersion: runDefVersion,
