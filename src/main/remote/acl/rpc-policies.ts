@@ -26,6 +26,7 @@ import {
   evalGroupSendPolicy,
   evalGroupSessionCreatePolicy,
   evalGroupSessionDeletePolicy,
+  evalGroupSessionOwnerWritePolicy,
   evalSteerActivePolicy,
   evalSwitchOfferRespondPolicy,
   evalTransferInitPolicy,
@@ -164,12 +165,22 @@ const evalAttentionRespond: RpcAclEvaluator = (ctx, policy, input) => {
     return { allowed: false, code: 'APPROVAL_OWNER_REQUIRED', details: { reason: 'MUTATION_NOT_ALLOWED' } };
   }
 
+  const nonOwner = !isOwnerPolicy(policy);
+  const isOwnRun = resolveRunPrincipalId(run) === policy.id;
+
   if (record.kind === 'input') {
     if (!access.writable) return { allowed: false, code: 'ACL_FORBIDDEN' };
+    if (nonOwner && !isOwnRun) {
+      return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'CROSS_PRINCIPAL_INPUT' } };
+    }
     return { allowed: true };
   }
 
-  if (!access.writable || !canApproveAttention(policy, record)) {
+  if (
+    !access.writable ||
+    !canApproveAttention(policy, record) ||
+    (nonOwner && policy.capabilities.approvalAuthority === 'low_risk_self_only' && !isOwnRun)
+  ) {
     return {
       allowed: false,
       code: 'APPROVAL_OWNER_REQUIRED',
@@ -396,15 +407,10 @@ const evalFollowUpWrite: RpcAclEvaluator = (ctx, policy, input, action) => {
   const row = followUpId
     ? ctx.store.get<Item & { botId?: string; sessionId?: string }>('follow_ups', followUpId)
     : undefined;
-  if (!row?.botId) return { allowed: false, code: 'FOLLOW_UP_NOT_FOUND' };
-  if (row.sessionId) {
-    const access = ctx.checkSessionAccess(policy, row.botId, row.sessionId, true);
-    if (!access.allowed) return access;
-  } else {
-    const mode = getBotGrantMode(policy, row.botId);
-    if (!isBotReadable(mode)) return { allowed: false, code: 'FOLLOW_UP_NOT_FOUND' };
-    if (!isBotWritable(mode)) return { allowed: false, code: 'ACL_FORBIDDEN' };
-  }
+  const sessionId = typeof row?.sessionId === 'string' ? row.sessionId.trim() : '';
+  if (!row?.botId || !sessionId) return { allowed: false, code: 'FOLLOW_UP_NOT_FOUND' };
+  const access = ctx.checkSessionAccess(policy, row.botId, sessionId, true);
+  if (!access.allowed) return access;
   return action === 'followUps.respond' ? ctx.checkQuota(policy) : { allowed: true };
 };
 
@@ -643,8 +649,14 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
     'conversations.markRead': { kind: 'session', requireWrite: false },
     'conversations.delete': { kind: 'custom', evaluate: evalConversationDeletePolicy },
     'conversations.deleteMessage': { kind: 'custom', evaluate: evalConversationDeleteMessagePolicy },
-    'conversations.setPinned': { kind: 'session', requireWrite: true },
-    'conversations.rename': { kind: 'session', requireWrite: true, allowIdAlias: true },
+    'conversations.setPinned': {
+      kind: 'custom',
+      evaluate: createSessionOwnerWriteEvaluator(),
+    },
+    'conversations.rename': {
+      kind: 'custom',
+      evaluate: createSessionOwnerWriteEvaluator({ allowIdAlias: true }),
+    },
     'conversations.archive': {
       kind: 'custom',
       evaluate: createSessionOwnerWriteEvaluator({ allowIdAlias: true }),
@@ -667,10 +679,10 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
     'groupChats.sessions.list': { kind: 'group_read' },
     'groupChats.messages.page': { kind: 'group_session', requireWrite: false },
     'groupChats.sessions.markRead': { kind: 'group_session', requireWrite: false },
-    'groupChats.sessions.rename': { kind: 'group_session', requireWrite: true },
-    'groupChats.sessions.setPinned': { kind: 'group_session', requireWrite: true },
-    'groupChats.sessions.archive': { kind: 'group_session', requireWrite: true },
-    'groupChats.sessions.restore': { kind: 'group_session', requireWrite: true },
+    'groupChats.sessions.rename': { kind: 'custom', evaluate: evalGroupSessionOwnerWritePolicy },
+    'groupChats.sessions.setPinned': { kind: 'custom', evaluate: evalGroupSessionOwnerWritePolicy },
+    'groupChats.sessions.archive': { kind: 'custom', evaluate: evalGroupSessionOwnerWritePolicy },
+    'groupChats.sessions.restore': { kind: 'custom', evaluate: evalGroupSessionOwnerWritePolicy },
     'groupChats.sessions.delete': { kind: 'custom', evaluate: evalGroupSessionDeletePolicy },
 
     // Flows read / run

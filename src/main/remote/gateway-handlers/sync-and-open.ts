@@ -104,12 +104,10 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
             error: { code: 'APPLICATION_ERROR' },
           }))
         : Promise.resolve({ ok: true as const, value: null }),
-      ctx
-        .invokeHostAction('runs.list', { botId, limit: 30, origin: { principalId: policy.principalId } })
-        .catch(() => ({
-          ok: false as const,
-          error: { code: 'APPLICATION_ERROR' },
-        })),
+      ctx.invokeHostAction('runs.list', { botId, limit: 30, origin: { principalId: policy.id } }).catch(() => ({
+        ok: false as const,
+        error: { code: 'APPLICATION_ERROR' },
+      })),
       activeSessionId && (isOwnerPolicy(policy) || policy.capabilities.workspaceBrowseAndDiff)
         ? ctx.invokeHostAction('turnChanges.list', { botId, sessionId: activeSessionId }).catch(() => ({
             ok: false as const,

@@ -487,7 +487,7 @@ export const evalGroupSessionCreatePolicy: RpcAclEvaluator = (ctx, policy, input
   return { allowed: true };
 };
 
-export const evalGroupSessionDeletePolicy: RpcAclEvaluator = (ctx, policy, input) => {
+export const evalGroupSessionOwnerWritePolicy: RpcAclEvaluator = (ctx, policy, input) => {
   const groupChatId = ctx.readGroupChatId(input);
   const groupSessionId = readGroupSessionId(input);
   if (!groupChatId || !groupSessionId) return { allowed: false, code: 'CONVERSATION_NOT_FOUND' };
@@ -503,6 +503,8 @@ export const evalGroupSessionDeletePolicy: RpcAclEvaluator = (ctx, policy, input
   }
   return { allowed: true };
 };
+
+export const evalGroupSessionDeletePolicy: RpcAclEvaluator = evalGroupSessionOwnerWritePolicy;
 
 export const evalGroupSendPolicy: RpcAclEvaluator = (ctx, policy, input) => {
   const groupChatId = ctx.readGroupChatId(input);

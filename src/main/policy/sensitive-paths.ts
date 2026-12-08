@@ -42,16 +42,10 @@ const SENSITIVE_CREDENTIAL_PATTERNS: readonly RegExp[] = [
   /(^|[\\/])\.gnupg([\\/]|$)/i,
   /(^|[\\/])\.kube([\\/]|$)/i,
   /(^|[\\/])\.config[\\/](?:gh|gcloud)([\\/]|$)/i,
-  /(^|[\\/])\.netrc$/i,
-  /(^|[\\/])\.npmrc$/i,
-  /(^|[\\/])\.pypirc$/i,
-  /(^|[\\/])\.env(\.[^\\/]+)?$/i,
-  /(^|[\\/])id_(rsa|ed25519|ecdsa|dsa)(\.pub)?$/i,
-  /(^|[\\/])credentials\.json$/i,
-  /(^|[\\/])application_default_credentials\.json$/i,
+  /(^|[\\/])\.docker[\\/]config\.json$/i,
   /(^|[\\/])tidehand\.db(-wal|-shm)?$/i,
-  /\.(?:pem|key|p12|pfx|keystore|jks)$/i,
   /(^|[\\/])Library[\\/]Keychains([\\/]|$)/i,
+  SENSITIVE_FILE_PATTERN,
 ];
 
 export const SENSITIVE_SHELL_RE =
@@ -131,6 +125,11 @@ const SENSITIVE_BASENAMES = new Set([
   '.npmrc',
   '.netrc',
   '.pypirc',
+  '.git-credentials',
+  '.htpasswd',
+  'credentials.json',
+  'application_default_credentials.json',
+  'kubeconfig',
   'id_rsa',
   'id_dsa',
   'id_ecdsa',
@@ -139,6 +138,14 @@ const SENSITIVE_BASENAMES = new Set([
   'tidehand.db-wal',
   'tidehand.db-shm',
 ]);
+
+const SAFE_DOTENV_TEMPLATE_SUFFIXES = ['example', 'template', 'sample'] as const;
+
+function isSafeDotenvTemplateBasename(lowerBase: string): boolean {
+  return (
+    lowerBase.startsWith('.env.') && SAFE_DOTENV_TEMPLATE_SUFFIXES.some((suffix) => lowerBase.endsWith(`.${suffix}`))
+  );
+}
 
 export function resolveRealOrParent(targetPath: string): string {
   const normalized = normalize(resolve(targetPath));
@@ -207,17 +214,7 @@ export function isSensitivePath(
   const lowerBase = base.toLowerCase();
 
   if (SENSITIVE_BASENAMES.has(lowerBase)) return true;
-  if (lowerBase.startsWith('.env.') && !lowerBase.endsWith('.example') && !lowerBase.endsWith('.template')) {
-    return true;
-  }
-  if (
-    lowerBase.endsWith('.pem') ||
-    lowerBase.endsWith('.key') ||
-    lowerBase.endsWith('.p12') ||
-    lowerBase.endsWith('.pfx') ||
-    lowerBase.endsWith('.keystore') ||
-    lowerBase.endsWith('.jks')
-  ) {
+  if (!isSafeDotenvTemplateBasename(lowerBase) && SENSITIVE_FILE_PATTERN.test(resolved)) {
     return true;
   }
 

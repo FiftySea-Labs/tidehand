@@ -1346,12 +1346,12 @@ export function createRemoteService(options: RemoteServiceOptions) {
     'remote.revokeDevice': async (input) => {
       if (typeof input.deviceId !== 'string') throw new HostError('INVALID_INPUT');
       const updated = devices.revokeDevice(input.deviceId, readOptionalVersion(input));
+      options.gateway.disconnectDevice(input.deviceId);
       lanServer?.disconnectDevice(input.deviceId, RELAY_CLOSE_DEVICE_REMOVED, 'DEVICE_REVOKED');
       if (relayClient) {
         await relayClient.revokeDevice(input.deviceId);
       }
       await options.pushService?.unregister(input.deviceId).catch(() => {});
-      options.gateway.disconnectDevice(input.deviceId);
       audit.record({
         deviceId: updated.id,
         deviceName: updated.name,

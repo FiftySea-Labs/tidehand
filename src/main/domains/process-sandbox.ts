@@ -86,6 +86,12 @@ const EXTRA_SENSITIVE_SEGMENTS = new Set(['.terraform.d', '.vault-token', '.pgpa
 
 const NESTED_DOTENV_WRITE_DENY_RULE = '(deny file-write* (regex #"/\\.[eE][nN][vV]($|\\.)"))';
 const NESTED_NPMRC_WRITE_DENY_RULE = '(deny file-write* (regex #"/\\.[nN][pP][mM][rR][cC]$"))';
+const NESTED_GIT_HOOKS_WRITE_DENY_RULE = '(deny file-write* (regex #"/\\.[gG][iI][tT]/[hH][oO][oO][kK][sS]($|/)"))';
+const NESTED_GIT_CONFIG_WRITE_DENY_RULE = '(deny file-write* (regex #"/\\.[gG][iI][tT]/[cC][oO][nN][fF][iI][gG]$"))';
+const NESTED_DOTENV_READ_DENY_RULE = '(deny file-read* (regex #"/\\.[eE][nN][vV]($|\\.)"))';
+const NESTED_NPMRC_READ_DENY_RULE = '(deny file-read* (regex #"/\\.[nN][pP][mM][rR][cC]$"))';
+const SAFE_DOTENV_TEMPLATE_REGEX =
+  '/\\.[eE][nN][vV]\\.([eE][xX][aA][mM][pP][lL][eE]|[tT][eE][mM][pP][lL][aA][tT][eE]|[sS][aA][mM][pP][lL][eE])$';
 
 const PROTECTED_WORKSPACE_GIT_REL_PATHS = ['.git/hooks', '.git/config'] as const;
 
@@ -407,6 +413,10 @@ export function buildMacosSeatbeltProfile(options: ProcessSandboxOptions): strin
     .map((p) => `(literal ${sbplString(p)})`)
     .join(' ');
 
+  const safeDotenvTemplateAllowExprs = protectedRootVariants
+    .map((root) => `(require-all (subpath ${sbplString(root)}) (regex ${sbplRegex(SAFE_DOTENV_TEMPLATE_REGEX)}))`)
+    .join(' ');
+
   const lines = [
     '(version 1)',
     '(allow default)',
@@ -416,11 +426,16 @@ export function buildMacosSeatbeltProfile(options: ProcessSandboxOptions): strin
     ...(deniedWriteExprs ? [`(deny file-write* ${deniedWriteExprs})`] : []),
     NESTED_DOTENV_WRITE_DENY_RULE,
     NESTED_NPMRC_WRITE_DENY_RULE,
+    NESTED_GIT_HOOKS_WRITE_DENY_RULE,
+    NESTED_GIT_CONFIG_WRITE_DENY_RULE,
     ...(deniedHolderFolderExprs ? [`(deny file-write-unlink file-write-create ${deniedHolderFolderExprs})`] : []),
     ...(deniedReadExprs ? [`(deny file-read* ${deniedReadExprs})`] : []),
     ...(carvedMetadataExprs ? [`(allow file-read-metadata ${carvedMetadataExprs})`] : []),
     ...(carvedReadSubpaths ? [`(allow file-read* ${carvedReadSubpaths})`] : []),
     ...(carvedReadFileLiterals ? [`(allow file-read* ${carvedReadFileLiterals})`] : []),
+    NESTED_DOTENV_READ_DENY_RULE,
+    NESTED_NPMRC_READ_DENY_RULE,
+    ...(safeDotenvTemplateAllowExprs ? [`(allow file-read* ${safeDotenvTemplateAllowExprs})`] : []),
     ...(options.allowNetwork === true ? [] : ['(deny network*)']),
     '',
   ];

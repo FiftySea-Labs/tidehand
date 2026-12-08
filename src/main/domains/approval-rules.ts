@@ -112,7 +112,7 @@ export function revokeExecutorRulesOnTightening(
     bumpExecutorAllTightenEpoch(store, executor);
     return revokeApprovalRulesForExecutor(store, executor);
   }
-  if (previous.allowShell !== false && next.allowShell === false) {
+  if (isShellAllowed(kind, previous) && !isShellAllowed(kind, next)) {
     bumpExecutorShellTightenEpoch(store, executor);
     return revokeApprovalRulesForExecutor(store, executor, { scopePrefixes: SHELL_SCOPE_PREFIXES });
   }

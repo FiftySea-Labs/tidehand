@@ -11,9 +11,10 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { realpath, stat } from 'node:fs/promises';
 import { dirname, extname, isAbsolute, relative, resolve } from 'node:path';
-import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
+import { strFromU8, strToU8, zipSync } from 'fflate';
 import { z } from 'zod';
 import { HostError, type Data, type Execution, type Store } from '../../shared/host';
+import { BoundedZipError, extractBoundedZip } from '../policy/bounded-zip';
 import type { PrincipalAclPolicy } from '../remote/acl';
 import { DEFAULT_FS_READ_TIMEOUT_MS, withFsTimeout } from './fs-async-guard';
 import { extractPdfText } from './pdf-extract';
@@ -124,9 +125,49 @@ function parseCsvRows(text: string, delimiter = ','): string[][] {
   return rows;
 }
 
-const MAX_XLSX_ZIP_ENTRIES = 2_000;
-const MAX_XLSX_ENTRY_BYTES = 32 * 1024 * 1024;
-const MAX_XLSX_TOTAL_UNCOMPRESSED_BYTES = 64 * 1024 * 1024;
+const MAX_OFFICE_ZIP_ENTRIES = 2_000;
+const MAX_OFFICE_ENTRY_BYTES = 32 * 1024 * 1024;
+const MAX_OFFICE_TOTAL_UNCOMPRESSED_BYTES = 64 * 1024 * 1024;
+const MAX_OFFICE_COMPRESSION_RATIO = 100;
+
+function extractOfficeZip(
+  buffer: Uint8Array,
+  formatLabel: 'XLSX' | 'DOCX' | 'PPTX',
+  selectEntry: (name: string) => boolean,
+): Record<string, Uint8Array> {
+  try {
+    return extractBoundedZip(buffer, {
+      maxEntries: MAX_OFFICE_ZIP_ENTRIES,
+      maxTotalCdEntries: MAX_OFFICE_ZIP_ENTRIES,
+      maxEntryBytes: MAX_OFFICE_ENTRY_BYTES,
+      maxTotalBytes: MAX_OFFICE_TOTAL_UNCOMPRESSED_BYTES,
+      maxCompressionRatio: MAX_OFFICE_COMPRESSION_RATIO,
+      selectEntry,
+      checkUnselectedLimits: false,
+      rejectUnsafePaths: true,
+    }).files;
+  } catch (err) {
+    if (err instanceof BoundedZipError) {
+      if (
+        err.reason === 'too_many_entries' ||
+        err.reason === 'entry_too_large' ||
+        err.reason === 'expanded_size_exceeded' ||
+        err.reason === 'compression_ratio_exceeded' ||
+        err.reason === 'size_mismatch'
+      ) {
+        throw new HostError('DOCUMENT_TOO_LARGE', {
+          reason: `${formatLabel} archive rejected: ${err.message}`,
+          zipReason: err.reason,
+        });
+      }
+      throw new HostError('INVALID_DOCUMENT', {
+        reason: `${formatLabel} archive is invalid: ${err.message}`,
+        zipReason: err.reason,
+      });
+    }
+    throw new HostError('INVALID_DOCUMENT', { reason: `Failed to read ${formatLabel} archive.` });
+  }
+}
 
 function isRelevantXlsxEntry(name: string): boolean {
   return (
@@ -145,36 +186,7 @@ function readXlsxWorkbook(
   activeSheet: string;
   rows: string[][];
 } {
-  let entryCount = 0;
-  let declaredTotalBytes = 0;
-  const files = unzipSync(buffer, {
-    filter(file) {
-      entryCount += 1;
-      if (entryCount > MAX_XLSX_ZIP_ENTRIES) {
-        throw new HostError('DOCUMENT_TOO_LARGE', { reason: 'XLSX archive exceeds maximum entry limit.' });
-      }
-      if (!isRelevantXlsxEntry(file.name)) return false;
-      const size = typeof file.originalSize === 'number' && Number.isFinite(file.originalSize) ? file.originalSize : 0;
-      if (size > MAX_XLSX_ENTRY_BYTES) {
-        throw new HostError('DOCUMENT_TOO_LARGE', { reason: `XLSX entry ${file.name} exceeds size limit.` });
-      }
-      declaredTotalBytes += size;
-      if (declaredTotalBytes > MAX_XLSX_TOTAL_UNCOMPRESSED_BYTES) {
-        throw new HostError('DOCUMENT_TOO_LARGE', { reason: 'XLSX archive exceeds uncompressed size limit.' });
-      }
-      return true;
-    },
-  });
-  let actualTotalBytes = 0;
-  for (const [name, content] of Object.entries(files)) {
-    if (content.byteLength > MAX_XLSX_ENTRY_BYTES) {
-      throw new HostError('DOCUMENT_TOO_LARGE', { reason: `XLSX entry ${name} exceeds size limit.` });
-    }
-    actualTotalBytes += content.byteLength;
-    if (actualTotalBytes > MAX_XLSX_TOTAL_UNCOMPRESSED_BYTES) {
-      throw new HostError('DOCUMENT_TOO_LARGE', { reason: 'XLSX archive exceeds uncompressed size limit.' });
-    }
-  }
+  const files = extractOfficeZip(buffer, 'XLSX', isRelevantXlsxEntry);
   const sharedStrings: string[] = [];
   if (files['xl/sharedStrings.xml']) {
     const sstXml = strFromU8(files['xl/sharedStrings.xml']);
@@ -511,32 +523,10 @@ export function previewDocxBuffer(
   buffer: Uint8Array,
   maxParagraphs = 120,
 ): { paragraphs: string[]; truncated: boolean } {
-  let entryCount = 0;
-  let declaredTotalBytes = 0;
-  const files = unzipSync(buffer, {
-    filter(file) {
-      entryCount += 1;
-      if (entryCount > MAX_XLSX_ZIP_ENTRIES) {
-        throw new HostError('DOCUMENT_TOO_LARGE', { reason: 'DOCX archive exceeds maximum entry limit.' });
-      }
-      if (file.name !== 'word/document.xml') return false;
-      const size = typeof file.originalSize === 'number' && Number.isFinite(file.originalSize) ? file.originalSize : 0;
-      if (size > MAX_XLSX_ENTRY_BYTES) {
-        throw new HostError('DOCUMENT_TOO_LARGE', { reason: 'DOCX document XML exceeds size limit.' });
-      }
-      declaredTotalBytes += size;
-      if (declaredTotalBytes > MAX_XLSX_TOTAL_UNCOMPRESSED_BYTES) {
-        throw new HostError('DOCUMENT_TOO_LARGE', { reason: 'DOCX archive exceeds uncompressed size limit.' });
-      }
-      return true;
-    },
-  });
+  const files = extractOfficeZip(buffer, 'DOCX', (name) => name === 'word/document.xml');
   const docBuf = files['word/document.xml'];
   if (!docBuf) {
     throw new HostError('INVALID_DOCUMENT', { reason: 'DOCX archive is missing word/document.xml.' });
-  }
-  if (docBuf.byteLength > MAX_XLSX_ENTRY_BYTES) {
-    throw new HostError('DOCUMENT_TOO_LARGE', { reason: 'DOCX document XML exceeds size limit.' });
   }
   const xml = strFromU8(docBuf);
   const paragraphs: string[] = [];
@@ -561,36 +551,7 @@ export function previewPptxBuffer(
   buffer: Uint8Array,
   maxSlides = 40,
 ): { slides: Array<{ index: number; title: string; lines: string[] }>; truncated: boolean } {
-  let entryCount = 0;
-  let declaredTotalBytes = 0;
-  const files = unzipSync(buffer, {
-    filter(file) {
-      entryCount += 1;
-      if (entryCount > MAX_XLSX_ZIP_ENTRIES) {
-        throw new HostError('DOCUMENT_TOO_LARGE', { reason: 'PPTX archive exceeds maximum entry limit.' });
-      }
-      if (!/^ppt\/slides\/slide\d+\.xml$/i.test(file.name)) return false;
-      const size = typeof file.originalSize === 'number' && Number.isFinite(file.originalSize) ? file.originalSize : 0;
-      if (size > MAX_XLSX_ENTRY_BYTES) {
-        throw new HostError('DOCUMENT_TOO_LARGE', { reason: `PPTX entry ${file.name} exceeds size limit.` });
-      }
-      declaredTotalBytes += size;
-      if (declaredTotalBytes > MAX_XLSX_TOTAL_UNCOMPRESSED_BYTES) {
-        throw new HostError('DOCUMENT_TOO_LARGE', { reason: 'PPTX archive exceeds uncompressed size limit.' });
-      }
-      return true;
-    },
-  });
-  let actualTotalBytes = 0;
-  for (const [name, content] of Object.entries(files)) {
-    if (content.byteLength > MAX_XLSX_ENTRY_BYTES) {
-      throw new HostError('DOCUMENT_TOO_LARGE', { reason: `PPTX entry ${name} exceeds size limit.` });
-    }
-    actualTotalBytes += content.byteLength;
-    if (actualTotalBytes > MAX_XLSX_TOTAL_UNCOMPRESSED_BYTES) {
-      throw new HostError('DOCUMENT_TOO_LARGE', { reason: 'PPTX archive exceeds uncompressed size limit.' });
-    }
-  }
+  const files = extractOfficeZip(buffer, 'PPTX', (name) => /^ppt\/slides\/slide\d+\.xml$/i.test(name));
   const slideEntries = Object.entries(files)
     .map(([name, bytes]) => {
       const m = /slide(\d+)\.xml$/i.exec(name);

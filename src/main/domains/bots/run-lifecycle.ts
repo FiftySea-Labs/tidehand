@@ -30,7 +30,12 @@ import {
 } from '../../context/turn-context';
 import { resolveFrozenWorkspaceInstructions } from '../../context/workspace-instructions-snapshot';
 import { isOwnerPolicy, isRunMemoryAllowed, resolveEffectiveRunPolicy, type RemoteAclStore } from '../../remote/acl';
-import { isExternalGroupChannel, isNativeGroupChatRun, isNonOwnerRun } from '../trusted-policy';
+import {
+  isExternalGroupChannel,
+  isNativeGroupChatRun,
+  isNonOwnerChannelOrigin,
+  isNonOwnerRun,
+} from '../trusted-policy';
 import { consumeRunDeliverableAttachments } from '../attach-file-tool';
 import type { Attachments } from '../attachments';
 import { ensureDefaultBotWorkspace, isDefaultBotWorkspace } from '../bot-workspace';
@@ -422,7 +427,11 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         ((watermark.compactionId ?? 'root') === compactionKey ||
           (preserveNativeWarmPrefix && watermarkAnchorKey === snapshotAnchorKey)),
     );
-    const frozenWorkspaceDoc = isGroupChannel
+    const suppressWorkspacePromptDetails =
+      isGroupChannel ||
+      isNonOwnerChannelOrigin(run.request.origin) ||
+      (nonOwnerRun && callerPolicy?.capabilities.workspaceBrowseAndDiff !== true);
+    const frozenWorkspaceDoc = suppressWorkspacePromptDetails
       ? { frozenDoc: undefined, deltaLines: undefined, currentDigest: undefined }
       : resolveFrozenWorkspaceInstructions({
           store,
@@ -465,9 +474,9 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       trigger: run.request.trigger,
       planMode: session.planMode === true,
       snapshot: capabilitySnapshot,
-      workspacePath: isGroupChannel ? undefined : bot.workspacePath,
+      workspacePath: suppressWorkspacePromptDetails ? undefined : bot.workspacePath,
       isGroupChannel,
-      hasRestrictedWorkspace: isGroupChannel && Boolean(bot.workspacePath),
+      hasRestrictedWorkspace: suppressWorkspacePromptDetails && Boolean(bot.workspacePath),
       authorizedReadDirs: uniqueReadGrantDirs,
       workspaceDoc,
       runtimeEnvLines,

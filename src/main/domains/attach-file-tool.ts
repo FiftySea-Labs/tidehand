@@ -15,9 +15,15 @@ import { MAX_ATTACHMENT_BYTES } from './attachments';
 import { DEFAULT_FS_READ_TIMEOUT_MS, withFsTimeout } from './fs-async-guard';
 import { within } from './skills';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
-import { isExternalGroupChannel } from './trusted-policy';
+import { isExternalGroupChannel, isNonOwnerRun } from './trusted-policy';
 import { isSensitiveWorkspacePath } from './turn-changes';
-import { resolveAuthorizedReadRoots, resolveExecutorWorkspace, type ReadGrantRow } from './workspace-tools';
+import {
+  isProtectedExternalPath,
+  resolveAuthorizedReadRoots,
+  resolveExecutorWorkspace,
+  type ReadGrantRow,
+} from './workspace-tools';
+import { getTrustedDefaultDirectoryPaths } from './workspace/path-policy';
 import { formatPreApprovalReadTarget, isAbsolutePathOutsideRoots } from './workspace/read-ops';
 
 export const RUN_ATTACHMENTS_STAGE_TABLE = 'run_attachments_stage';
@@ -100,7 +106,13 @@ export async function resolveAuthorizedFileForExport(
   const runDirs = Array.isArray(execution.prepared.metadata?.runDirectoryPaths)
     ? (execution.prepared.metadata.runDirectoryPaths as string[])
     : [];
-  const roots = await resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs, execution.signal);
+  const nonOwner = isNonOwnerRun(execution.run, principalPolicy);
+  const trustedDefaultDirs = getTrustedDefaultDirectoryPaths(execution);
+  const roots = await resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs, execution.signal, {
+    dataRoot,
+    nonOwner,
+    trustedDefaultDirs,
+  });
 
   let candidate: string;
   if (isAbsolute(requestedPath)) {
@@ -166,7 +178,12 @@ export async function resolveAuthorizedFileForExport(
   }
 
   const relPath = relative(matchedRoot.root, realPath).replace(/\\/g, '/');
-  if (!relPath || relPath.startsWith('..') || isSensitiveWorkspacePath(relPath)) {
+  if (
+    !relPath ||
+    relPath.startsWith('..') ||
+    isSensitiveWorkspacePath(relPath) ||
+    (await isProtectedExternalPath(realPath, dataRoot, ws.workspacePath, [], execution.signal))
+  ) {
     throw new HostError('SENSITIVE_PATH_BLOCKED');
   }
 
