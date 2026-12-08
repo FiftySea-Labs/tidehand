@@ -14,9 +14,9 @@
  *   Tier 1 Direct-Apply + Undo for tightening (`bound: false`).
  */
 
-import { existsSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { access, readFile, realpath, stat } from 'node:fs/promises';
-import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { z } from 'zod';
 import {
   HostError,
@@ -78,7 +78,6 @@ import {
   listSkillCompanionFiles,
   readBoundedSkillCompanionFile,
 } from './skill-files';
-import { markSkillLearningSuggestionsStaleForSkill } from './skill-learning-suggestions';
 import { checkExecutor, type createSkills } from './skills';
 import { isSystemSkillId } from './system-skills';
 import {
@@ -480,12 +479,23 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
       ...(parsed.startLine !== undefined ? { startLine: parsed.startLine } : {}),
       ...(parsed.endLine !== undefined ? { endLine: parsed.endLine } : {}),
     });
+    const text =
+      resolved.origin === 'workspace'
+        ? frameUntrustedWorkspaceSkill({
+            id: resolved.id,
+            name: resolved.name,
+            content: readResult.text,
+            sourceLabel: resolved.sourceLabel,
+            path: readResult.path,
+          })
+        : readResult.text;
     intent();
     return {
       skillId: resolved.id,
       skillName: resolved.name,
       origin: resolved.origin,
       ...readResult,
+      text,
     };
   }
 
@@ -1127,69 +1137,4 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
   };
 }
 
-/**
- * Restores `skill_create` or `skill_update` during `controlActions.undo`.
- */
-export function restoreSkillLifecycleControlAction(deps: {
-  store: Store;
-  skills: ReturnType<typeof createSkills>;
-  kind: 'skill_create' | 'skill_update';
-  targetId: string;
-  beforeSnapshot?: Data;
-  afterVersion: number;
-  dataRoot?: string;
-}): void {
-  const { store, skills, kind, targetId, beforeSnapshot, afterVersion, dataRoot } = deps;
-  const skill = store.get<StoredSkill>('skills', targetId);
-  if (!skill || skill.status === 'removed') {
-    throw new HostError('CONTROL_ACTION_STALE', { reason: 'This Skill no longer exists.' });
-  }
-  if (skill.version !== afterVersion) {
-    throw new HostError('CONTROL_ACTION_STALE', { reason: 'This Skill was modified again and cannot be undone here.' });
-  }
-
-  if (kind === 'skill_create') {
-    const bindings = store.list<StoredBinding>('capability_refs').filter((row) => row.skillId === skill.id);
-    for (const ref of bindings) {
-      try {
-        void skills.handlers['skills.unbind']({ skillId: skill.id, executor: ref.executor });
-      } catch {
-        // Ignore if executor was already archived.
-      }
-    }
-    void skills.handlers['skills.remove']({ id: skill.id, expectedVersion: skill.version });
-    if (dataRoot && isManagedSkillPath(skill.path, dataRoot)) {
-      try {
-        const realBase = realpathSync(resolve(dataRoot, 'skills'));
-        const realSkillDir = dirname(realpathSync(skill.path));
-        if (within(realBase, realSkillDir) && realSkillDir !== realBase) {
-          rmSync(realSkillDir, { recursive: true, force: true });
-        }
-      } catch {
-        // Best-effort managed directory cleanup during skill_create Undo.
-      }
-    }
-    return;
-  }
-
-  // kind === 'skill_update'
-  if (!beforeSnapshot || typeof beforeSnapshot.previousContent !== 'string') {
-    throw new HostError('CONTROL_ACTION_STALE', { reason: 'Missing previous Skill content snapshot.' });
-  }
-  if (!isManagedSkillPath(skill.path, dataRoot)) {
-    throw new HostError('CONTROL_ACTION_UNSUPPORTED');
-  }
-  writeFileSync(skill.path, beforeSnapshot.previousContent, 'utf8');
-  const refreshed = skills.handlers['skills.refresh']({ id: skill.id, expectedVersion: skill.version }) as StoredSkill;
-  let finalUpdatedAt = refreshed.updatedAt ?? Date.now();
-  if (typeof beforeSnapshot.previousName === 'string' && beforeSnapshot.previousName !== refreshed.name) {
-    const saved = store.put<StoredSkill>('skills', {
-      ...refreshed,
-      name: beforeSnapshot.previousName,
-      version: refreshed.version + 1,
-      updatedAt: Date.now(),
-    });
-    finalUpdatedAt = saved.updatedAt ?? finalUpdatedAt;
-  }
-  markSkillLearningSuggestionsStaleForSkill(store, skill.id, finalUpdatedAt);
-}
+export { restoreSkillLifecycleControlAction } from './skill-learning-tools';

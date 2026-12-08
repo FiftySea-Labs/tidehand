@@ -217,7 +217,10 @@ export function createAntigravity(
   ) {
     const binary = await resolveBinary(connection, signal);
     signal?.throwIfAborted();
-    const state = await profiles.prepare(connection, { isolatedTargetDir: join(dir, 'gemini-local') });
+    const state = await profiles.prepare(connection, {
+      isolatedTargetDir: join(dir, 'gemini-local'),
+      ephemeralHomeDir: dir,
+    });
     const proxyEnv = await buildModelProxyEnv({ targetUrl: 'https://accounts.google.com/o/oauth2/v2/auth' });
     const isApiKey = connection.authMode === 'api-key' || (!connection.authMode && !!credentials.apiKey);
     const isIsolatedSubscription = connection.authMode === 'subscription';
@@ -294,7 +297,9 @@ export function createAntigravity(
         const meta = record(session._meta);
         const plan = str(meta.planName) ?? str(record(meta.account).plan);
         const email = token?.email ?? state.email ?? str(record(meta.account).email);
-        const seed = email ?? `${connection.authMode ?? 'subscription'}:${state.geminiDir}:${plan ?? 'antigravity'}`;
+        const seed =
+          email ??
+          `${connection.authMode ?? 'subscription'}:${state.sourceGeminiDir ?? state.geminiDir}:${plan ?? 'antigravity'}`;
         const fingerprint = profiles.fingerprintFromState(seed);
         if (connection.accountFingerprint && connection.accountFingerprint !== fingerprint) {
           throw new HostError('MODEL_ACCOUNT_CHANGED');
@@ -738,6 +743,7 @@ export function createAntigravity(
             input.signal.throwIfAborted();
             preparedState = await profiles.prepare(input.connection, {
               isolatedTargetDir: join(dir, 'gemini-local'),
+              ephemeralHomeDir: dir,
             });
             const proxyEnv = await buildModelProxyEnv({ targetUrl: 'https://accounts.google.com/o/oauth2/v2/auth' });
             const isIsolatedSubscription = input.connection.authMode === 'subscription';

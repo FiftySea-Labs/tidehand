@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import { HostError, type Data } from '../../../shared/host';
 import { normalizeGenericUsage } from '../../../shared/usage-normalize';
 import { record, str, type ListedModel } from '../types';
@@ -270,7 +271,7 @@ export function extractAcpToolName(params: Data): string | undefined {
   );
 }
 
-const ACP_PATH_INPUT_KEYS = new Set([
+export const ACP_PATH_INPUT_KEYS = new Set([
   'path',
   'file_path',
   'filepath',
@@ -290,7 +291,87 @@ const ACP_PATH_INPUT_KEYS = new Set([
   'dir',
   'target',
   'cwd',
+  'uri',
+  'file_uri',
+  'fileuri',
 ]);
+
+export const ACP_PATH_COLLECTION_KEYS = new Set(['paths', 'files', 'targets', 'changes', 'edits']);
+
+const MAX_PATH_EXTRACT_DEPTH = 4;
+
+function normalizeExtractedPathScalar(raw: string, keyLower?: string): string | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (/^file:\/\//iu.test(trimmed)) {
+    try {
+      return fileURLToPath(trimmed);
+    } catch {
+      return trimmed;
+    }
+  }
+  if (keyLower === 'uri' && /^https?:\/\//iu.test(trimmed)) {
+    return undefined;
+  }
+  return trimmed;
+}
+
+/**
+ * Case-insensitively extracts path targets from a tool input record with bounded recursion
+ * (`depth <= 4`), covering scalar path keys (`TargetFile`, `AbsolutePath`, `path`, `file_path`,
+ * `filePath`, `uri`, etc.) as well as array/object collections (`paths`, `files`, `targets`,
+ * `changes`, `edits`).
+ */
+export function extractRawPathsFromInput(input: Data, maxDepth = MAX_PATH_EXTRACT_DEPTH): string[] {
+  const found = new Set<string>();
+  const seen = new WeakSet<object>();
+
+  const addScalar = (value: unknown, keyLower?: string) => {
+    if (typeof value !== 'string') return;
+    const normalized = normalizeExtractedPathScalar(value, keyLower);
+    if (normalized) found.add(normalized);
+  };
+
+  const visit = (node: unknown, depth: number, allowDirectStrings: boolean, keyLower?: string) => {
+    if (depth > maxDepth || node === null || node === undefined) return;
+    if (typeof node === 'string') {
+      if (allowDirectStrings) addScalar(node, keyLower);
+      return;
+    }
+    if (typeof node !== 'object') return;
+    if (seen.has(node)) return;
+    seen.add(node);
+
+    if (Array.isArray(node)) {
+      for (const item of node) {
+        visit(item, depth + 1, allowDirectStrings, keyLower);
+      }
+      return;
+    }
+
+    const obj = node as Data;
+    for (const [key, value] of Object.entries(obj)) {
+      const lower = key.toLowerCase();
+      if (ACP_PATH_INPUT_KEYS.has(lower)) {
+        if (typeof value === 'string') {
+          addScalar(value, lower);
+        } else {
+          visit(value, depth + 1, true, lower);
+        }
+      } else if (ACP_PATH_COLLECTION_KEYS.has(lower)) {
+        visit(value, depth + 1, true, lower);
+      } else if (depth > 0 && value && typeof value === 'object') {
+        if (key.startsWith('/') || key.startsWith('~/') || /^file:\/\//iu.test(key) || /^[A-Za-z]:[\\/]/u.test(key)) {
+          addScalar(key);
+        }
+        visit(value, depth + 1, false);
+      }
+    }
+  };
+
+  visit(input, 0, false);
+  return [...found];
+}
 
 /**
  * Extracts file path targets referenced by an ACP `tool_call` or `session/request_permission` payload.
@@ -298,31 +379,20 @@ const ACP_PATH_INPUT_KEYS = new Set([
 export function extractAcpToolPaths(params: Data): string[] {
   const toolCall = record(params.toolCall);
   const paths = new Set<string>();
-  const addPath = (value: unknown) => {
-    const p = str(value);
-    if (p) paths.add(p);
+  const addPath = (value: unknown, keyLower?: string) => {
+    const raw = str(value);
+    if (!raw) return;
+    const normalized = normalizeExtractedPathScalar(raw, keyLower);
+    if (normalized) paths.add(normalized);
   };
   const locations = Array.isArray(toolCall.locations) ? toolCall.locations : [];
   for (const loc of locations) {
-    addPath(record(loc).path);
+    const locObj = record(loc);
+    addPath(locObj.path, 'path');
+    addPath(locObj.uri, 'uri');
   }
-  const rawInput = record(toolCall.rawInput);
-  for (const [key, value] of Object.entries(rawInput)) {
-    const lower = key.toLowerCase();
-    if (ACP_PATH_INPUT_KEYS.has(lower)) {
-      addPath(value);
-    } else if (lower === 'paths' && Array.isArray(value)) {
-      for (const item of value) addPath(item);
-    } else if (lower === 'changes' && Array.isArray(value)) {
-      for (const change of value) {
-        const rec = record(change);
-        for (const [ck, cv] of Object.entries(rec)) {
-          if (ACP_PATH_INPUT_KEYS.has(ck.toLowerCase())) {
-            addPath(cv);
-          }
-        }
-      }
-    }
+  for (const p of extractRawPathsFromInput(record(toolCall.rawInput))) {
+    paths.add(p);
   }
   return [...paths];
 }

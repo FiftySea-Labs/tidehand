@@ -10,6 +10,7 @@ import { assessShellCommand } from '../policy/shell-guard';
 import { isSegmentSeparator, tokenizeShell } from '../policy/shell-guard/parser';
 import { isWorkspaceSkillConfigPath } from '../policy/skill-paths';
 import { isNonOwnerChannelOrigin } from '../policy/trusted-policy';
+import { extractRawPathsFromInput } from './acp/protocol';
 import { listNativeCliAlignedKinds } from './harness-descriptors';
 import type { Connection, Kind } from './types';
 
@@ -84,59 +85,17 @@ export function trustedSshAgentEnv(profile?: ToolExecutionProfile): Record<strin
   return sock ? { SSH_AUTH_SOCK: sock } : {};
 }
 
-const TOOL_INPUT_PATH_KEYS = new Set([
-  'file_path',
-  'filepath',
-  'path',
-  'targetpath',
-  'target_path',
-  'targetfile',
-  'target_file',
-  'absolutepath',
-  'absolute_path',
-  'directorypath',
-  'directory_path',
-  'searchpath',
-  'search_path',
-  'notebook_path',
-  'notebookpath',
-  'directory',
-  'dir',
-  'target',
-  'cwd',
-]);
-
 /**
- * Extracts file or directory paths referenced in native tool arguments and
- * resolves relative paths against the workspace working directory.
+ * Extracts file or directory paths referenced in native tool arguments (case-insensitive,
+ * bounded recursion across scalar path keys and `paths`/`files`/`targets`/`changes`/`edits`)
+ * and resolves relative paths against the workspace working directory.
  */
 export function extractPathsFromToolInput(input: Data, cwd: string): string[] {
   const found: string[] = [];
-  const pushString = (val: unknown) => {
-    if (typeof val !== 'string') return;
-    const trimmed = val.trim();
-    if (!trimmed) return;
+  for (const rawPath of extractRawPathsFromInput(input)) {
+    const trimmed = rawPath.trim();
+    if (!trimmed) continue;
     found.push(isAbsolute(trimmed) ? normalize(trimmed) : resolve(cwd, trimmed));
-  };
-
-  for (const [key, value] of Object.entries(input)) {
-    const lower = key.toLowerCase();
-    if (TOOL_INPUT_PATH_KEYS.has(lower)) {
-      pushString(value);
-    } else if (lower === 'paths' && Array.isArray(value)) {
-      for (const item of value) pushString(item);
-    } else if (lower === 'changes' && Array.isArray(value)) {
-      for (const change of value) {
-        if (change && typeof change === 'object') {
-          const rec = change as Data;
-          for (const [ck, cv] of Object.entries(rec)) {
-            if (TOOL_INPUT_PATH_KEYS.has(ck.toLowerCase())) {
-              pushString(cv);
-            }
-          }
-        }
-      }
-    }
   }
   return [...new Set(found)];
 }
@@ -349,8 +308,10 @@ export function resolveExecutionProfile(params: {
         (p): p is string => typeof p === 'string' && p.trim().length > 0,
       )
     : [];
-  const readOnlyDirs = [...new Set([...(params.readOnlyDirs ?? []), ...metaReadOnlyDirs])];
   const writableDirs = [...new Set([...(params.writableDirs ?? []), ...metaWritableDirs])];
+  const readOnlyDirs = [...new Set([...(params.readOnlyDirs ?? []), ...metaReadOnlyDirs])].filter(
+    (ro) => !isWithinWorkspace(ro, workspacePath) && !writableDirs.some((w) => isWithinWorkspace(ro, w)),
+  );
 
   if (isHeadlessOrBackground) {
     return {
@@ -689,7 +650,7 @@ const REVOKED_CONNECTION_ERROR_CODES = new Set(['MODEL_ACCESS_REVOKED', 'DEVICE_
 
 /**
  * Computes live offline/unavailable and access-revoked connection ID sets from
- * persisted connection metadata, remote device revocation records, run metadata,
+ * persisted connection state (`enabled`, `authStatus`, `error`), run metadata,
  * and optional runtime availability hooks so `routes.resolve(...)` failover runs
  * against authoritative production state.
  */
@@ -704,50 +665,15 @@ export function collectConnectionAvailabilityState(
   const unavailableConnectionIds = new Set<string>(runtimeUnavailable);
   const revokedConnectionIds = new Set<string>(runtimeRevoked);
 
-  const revokedDeviceIds = new Set<string>();
-  for (const device of store.list<Item & { status?: string; revokedAt?: number; revoked?: boolean }>(
-    STORE_TABLES.remote_devices,
-  )) {
-    if (device.status === 'revoked' || device.revoked === true || typeof device.revokedAt === 'number') {
-      revokedDeviceIds.add(device.id);
-    }
-  }
-
-  for (const conn of store.list<
-    Connection & {
-      offline?: boolean;
-      revoked?: boolean;
-      accessRevoked?: boolean;
-      hostStatus?: string;
-      availability?: string;
-      hostDeviceId?: string;
-      peerDeviceId?: string;
-    }
-  >(connectionTable)) {
-    if (conn.removed) continue;
+  for (const conn of store.list<Connection>(connectionTable)) {
+    if (conn.removed || conn.enabled === false) continue;
     const errCode = typeof conn.error === 'string' ? conn.error.trim() : '';
-    const linkedDeviceId =
-      typeof conn.hostDeviceId === 'string' && conn.hostDeviceId.trim()
-        ? conn.hostDeviceId.trim()
-        : typeof conn.peerDeviceId === 'string' && conn.peerDeviceId.trim()
-          ? conn.peerDeviceId.trim()
-          : undefined;
-    if (
-      conn.revoked === true ||
-      conn.accessRevoked === true ||
-      conn.hostStatus === 'revoked' ||
-      REVOKED_CONNECTION_ERROR_CODES.has(errCode) ||
-      (linkedDeviceId !== undefined && revokedDeviceIds.has(linkedDeviceId))
-    ) {
+    if (!errCode) continue;
+    if (REVOKED_CONNECTION_ERROR_CODES.has(errCode)) {
       revokedConnectionIds.add(conn.id);
       continue;
     }
-    if (
-      conn.offline === true ||
-      conn.hostStatus === 'offline' ||
-      conn.availability === 'offline' ||
-      OFFLINE_CONNECTION_ERROR_CODES.has(errCode)
-    ) {
+    if (OFFLINE_CONNECTION_ERROR_CODES.has(errCode)) {
       unavailableConnectionIds.add(conn.id);
     }
   }
@@ -778,14 +704,16 @@ export function collectConnectionAvailabilityState(
 /**
  * Projects active non-rule directory grants for an executor into read-only and
  * writable directory lists after verifying realpath and `dev:ino` `resourceIdentity`.
+ * Any read-only directory already covered by a writable grant or `workspacePath` is excluded.
  */
 export function collectVerifiedGrantedDirs(
   store: Store,
   executor: { kind: string; id: string },
   nowMs = Date.now(),
+  workspacePath?: string,
 ): { readOnlyDirs: string[]; writableDirs: string[] } {
-  const readOnlyDirs: string[] = [];
-  const writableDirs: string[] = [];
+  const rawReadOnlyDirs = new Set<string>();
+  const writableDirsSet = new Set<string>();
   for (const grant of store.list<
     Item & {
       executor?: { kind?: string; id?: string };
@@ -817,10 +745,15 @@ export function collectVerifiedGrantedDirs(
       continue;
     }
     if (grant.toolName === 'write_file' && grant.access === 'write') {
-      writableDirs.push(realDir);
+      writableDirsSet.add(realDir);
     } else if (grant.toolName === 'read_file' || grant.access === 'read') {
-      readOnlyDirs.push(realDir);
+      rawReadOnlyDirs.add(realDir);
     }
   }
+  const writableDirs = [...writableDirsSet];
+  const readOnlyDirs = [...rawReadOnlyDirs].filter(
+    (ro) =>
+      (!workspacePath || !isWithinWorkspace(ro, workspacePath)) && !writableDirs.some((w) => isWithinWorkspace(ro, w)),
+  );
   return { readOnlyDirs, writableDirs };
 }

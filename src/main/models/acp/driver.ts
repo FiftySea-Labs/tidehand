@@ -12,6 +12,7 @@ import {
   type CapabilityConflictDomain,
 } from '../../policy/capability-routing';
 import { wrapPromptEnvelope } from '../acp-bridge';
+import { isWithinWorkspace } from '../execution-profile';
 import { defaultInlineImagePreprocessor } from '../inline-image-preprocessor';
 import {
   completion,
@@ -547,9 +548,13 @@ export async function executeAcpTurn(
       ...new Set([...routingDecision.suppressedExternalMcps, ...(profile.extraSuppressedExternalMcps ?? [])]),
     ];
 
-    type SignalAwarePrompt = (details: Data, options?: { signal?: AbortSignal }) => Promise<Data>;
-    const signalAwareAskApproval = input.askApproval as SignalAwarePrompt | undefined;
-    const signalAwareAsk = input.ask as SignalAwarePrompt;
+    const gateWritableDirs = input.executionProfile?.writableDirs ? [...input.executionProfile.writableDirs] : [];
+    const gateReadOnlyDirs = (input.executionProfile?.readOnlyDirs ?? []).filter(
+      (ro) =>
+        !isWithinWorkspace(ro, sessionCwd) &&
+        (!input.executionProfile?.workspacePath || !isWithinWorkspace(ro, input.executionProfile.workspacePath)) &&
+        !gateWritableDirs.some((w) => isWithinWorkspace(ro, w)),
+    );
 
     const permissionGate = createAcpPermissionGate({
       sessionId: activeSessionId,
@@ -562,16 +567,14 @@ export async function executeAcpTurn(
       suppressedExternalMcpPatterns,
       executionProfile: input.executionProfile,
       dataRoot: input.dataRoot,
-      readOnlyDirs: input.executionProfile?.readOnlyDirs ? [...input.executionProfile.readOnlyDirs] : undefined,
-      writableDirs: input.executionProfile?.writableDirs ? [...input.executionProfile.writableDirs] : undefined,
-      askApproval: signalAwareAskApproval
-        ? (details, askOptions) => signalAwareAskApproval(details, askOptions)
-        : undefined,
+      readOnlyDirs: gateReadOnlyDirs.length > 0 ? gateReadOnlyDirs : undefined,
+      writableDirs: gateWritableDirs.length > 0 ? gateWritableDirs : undefined,
+      askApproval: input.askApproval ? (details, askOptions) => input.askApproval!(details, askOptions) : undefined,
       onRejected: () => {
         bridgeCallsSinceLastRejection = 0;
       },
       holdIdle: () => holdTurnWait(),
-      ask: (details, askOptions) => signalAwareAsk(details, askOptions),
+      ask: (details, askOptions) => input.ask(details, askOptions),
     });
 
     const translator = new AcpUpdateTranslator(

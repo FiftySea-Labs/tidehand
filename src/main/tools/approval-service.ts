@@ -796,19 +796,33 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
       options?.signal && options.signal !== execution.signal
         ? AbortSignal.any([execution.signal, options.signal])
         : (options?.signal ?? execution.signal);
-    const response = await execution.ask(
-      'approval',
-      {
-        ...baseDetails,
-        presentation: presented.presentation,
-        ...(presented.fullRawArguments && presented.presentation.technical.truncated
-          ? { __fullRawArguments: presented.fullRawArguments }
-          : {}),
-      },
-      askSignal ? { signal: askSignal } : undefined,
-    );
-    if (options?.signal?.aborted || execution.signal.aborted) throw new HostError('EXECUTION_CANCELLED');
-    enforceLive(execution);
+    let response: Data;
+    try {
+      response = await execution.ask(
+        'approval',
+        {
+          ...baseDetails,
+          presentation: presented.presentation,
+          ...(presented.fullRawArguments && presented.presentation.technical.truncated
+            ? { __fullRawArguments: presented.fullRawArguments }
+            : {}),
+        },
+        askSignal ? { signal: askSignal } : undefined,
+      );
+      if (options?.signal?.aborted || execution.signal.aborted) {
+        throw new HostError('EXECUTION_CANCELLED');
+      }
+      enforceLive(execution);
+    } catch (error) {
+      const code =
+        error instanceof HostError
+          ? error.code
+          : options?.signal?.aborted || execution.signal.aborted
+            ? 'EXECUTION_CANCELLED'
+            : 'TOOL_APPROVAL_FAILED';
+      nativeReceipt.markFailed(code);
+      throw error;
+    }
     if (
       response.decision === 'allow' &&
       hasPolicyTightenedSince(store, execution.run, preWaitSnapshot, resolveRunPolicy)

@@ -7,7 +7,14 @@ import { AcpDirectoryGuard, isSensitiveCredentialPath } from '../acp-sandbox';
 import { evaluateNativeToolDecision, type ToolExecutionProfile } from '../execution-profile';
 import { record, str } from '../types';
 import type { AcpToolBridge } from './http-mcp-bridge';
-import { extractAcpToolName, extractAcpToolPaths, nonEmptyStr } from './protocol';
+import {
+  ACP_PATH_COLLECTION_KEYS,
+  ACP_PATH_INPUT_KEYS,
+  extractAcpToolName,
+  extractAcpToolPaths,
+  extractRawPathsFromInput,
+  nonEmptyStr,
+} from './protocol';
 
 const log = createLogger('models:acp');
 const MAX_OBSERVED_TOOL_CALLS = 256;
@@ -37,6 +44,11 @@ const DISALLOWED_TITLE_ONLY_INPUT_KEYS = new Set([
   'directory_path',
   'searchpath',
   'search_path',
+  'paths',
+  'files',
+  'targets',
+  'changes',
+  'edits',
   'url',
   'href',
   'script',
@@ -48,28 +60,9 @@ const SECURITY_SENSITIVE_INPUT_KEYS = new Set([
   'commandline',
   'command',
   'cmd',
-  'targetfile',
-  'target_file',
-  'absolutepath',
-  'absolute_path',
-  'directorypath',
-  'directory_path',
-  'searchpath',
-  'search_path',
-  'path',
-  'file_path',
-  'filepath',
-  'targetpath',
-  'target_path',
-  'notebook_path',
-  'notebookpath',
-  'directory',
-  'dir',
-  'target',
-  'cwd',
-  'edits',
+  ...ACP_PATH_INPUT_KEYS,
+  ...ACP_PATH_COLLECTION_KEYS,
   'patch',
-  'changes',
   'servername',
   'toolname',
   'url',
@@ -78,6 +71,7 @@ const SECURITY_SENSITIVE_INPUT_KEYS = new Set([
   'code',
   'eval',
 ]);
+const MUTATING_INPUT_KEYS = new Set(['content', 'edits', 'patch']);
 
 export type RejectedAcpPermission = {
   toolName?: string;
@@ -162,27 +156,39 @@ function mergeLocations(observed: unknown, incoming: unknown): unknown[] | undef
   return merged;
 }
 
-const PATH_BEARING_INPUT_KEYS = new Set([
-  'targetfile',
-  'target_file',
-  'absolutepath',
-  'absolute_path',
-  'directorypath',
-  'directory_path',
-  'searchpath',
-  'search_path',
-  'path',
-  'file_path',
-  'filepath',
-  'targetpath',
-  'target_path',
-  'notebook_path',
-  'notebookpath',
-  'directory',
-  'dir',
-  'target',
-  'cwd',
-]);
+function dedupeCollectionItems(items: unknown[]): unknown[] {
+  const out: unknown[] = [];
+  const seen = new Set<string>();
+  for (const item of items) {
+    if (!isNonEmptyValue(item)) continue;
+    let key: string;
+    try {
+      key = JSON.stringify(item);
+    } catch {
+      key = String(item);
+    }
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(item);
+    }
+  }
+  return out;
+}
+
+function collectCaseInsensitiveArrayItems(source: Data, lowerKey: string): { key?: string; items: unknown[] } {
+  const items: unknown[] = [];
+  let matchedKey: string | undefined;
+  for (const [k, v] of Object.entries(source)) {
+    if (k.toLowerCase() !== lowerKey) continue;
+    matchedKey = k;
+    if (Array.isArray(v)) {
+      items.push(...v);
+    } else if (isNonEmptyValue(v)) {
+      items.push(v);
+    }
+  }
+  return { key: matchedKey, items };
+}
 
 function findCommandInput(rawInput: Data): string | undefined {
   for (const target of ['commandline', 'command', 'cmd']) {
@@ -241,34 +247,43 @@ function mergeRawInput(observed: unknown, incoming: unknown): unknown {
       }
     }
   }
-  const retainedPaths: unknown[] = [];
-  if (Array.isArray(observed.paths)) retainedPaths.push(...observed.paths);
-  if (Array.isArray(incoming.paths)) retainedPaths.push(...incoming.paths);
-  const observedPathByLower = new Map<string, string[]>();
-  for (const [key, value] of Object.entries(observed)) {
-    const lower = key.toLowerCase();
-    if (!PATH_BEARING_INPUT_KEYS.has(lower)) continue;
-    const val = nonEmptyStr(value);
-    if (!val) continue;
-    const list = observedPathByLower.get(lower) ?? [];
-    list.push(val);
-    observedPathByLower.set(lower, list);
-  }
-  for (const [key, value] of Object.entries(incoming)) {
-    const lower = key.toLowerCase();
-    if (!PATH_BEARING_INPUT_KEYS.has(lower)) continue;
-    const nextVal = nonEmptyStr(value);
-    if (!nextVal) continue;
-    const prevVals = observedPathByLower.get(lower);
-    if (!prevVals) continue;
-    for (const prevVal of prevVals) {
-      if (prevVal !== nextVal) {
-        retainedPaths.push(prevVal, nextVal);
+  // Merge path-bearing collection keys (`paths`/`files`/`targets`/`changes`/`edits`)
+  // case-insensitively so capitalized keys such as `Paths` or `Files` cannot be wiped by `incoming`.
+  for (const collectionKey of ACP_PATH_COLLECTION_KEYS) {
+    const obs = collectCaseInsensitiveArrayItems(observed, collectionKey);
+    const inc = collectCaseInsensitiveArrayItems(incoming, collectionKey);
+    if (obs.items.length === 0 && inc.items.length === 0) continue;
+    const hasArray =
+      Object.entries(observed).some(([k, v]) => k.toLowerCase() === collectionKey && Array.isArray(v)) ||
+      Object.entries(incoming).some(([k, v]) => k.toLowerCase() === collectionKey && Array.isArray(v));
+    if (!hasArray && obs.items.length === 0) continue;
+    const combined = dedupeCollectionItems([...obs.items, ...inc.items]);
+    if (combined.length > 0) {
+      const targetKey = inc.key ?? obs.key ?? collectionKey;
+      for (const existingKey of Object.keys(merged)) {
+        if (existingKey.toLowerCase() === collectionKey && existingKey !== targetKey) {
+          delete merged[existingKey];
+        }
       }
+      merged[targetKey] = combined;
     }
   }
-  const combinedPaths = [...new Set(retainedPaths.filter(isNonEmptyValue))];
-  if (combinedPaths.length > 0) merged.paths = combinedPaths;
+
+  // Ensure no path previously observed in scalar or nested fields can be dropped by `incoming`.
+  const observedExtractedPaths = extractRawPathsFromInput(observed);
+  if (observedExtractedPaths.length > 0) {
+    const mergedExtractedPaths = new Set(extractRawPathsFromInput(merged));
+    const droppedObserved = observedExtractedPaths.filter((p) => !mergedExtractedPaths.has(p));
+    if (droppedObserved.length > 0) {
+      const existingPaths = collectCaseInsensitiveArrayItems(merged, 'paths');
+      const targetPathsKey = existingPaths.key ?? 'paths';
+      merged[targetPathsKey] = dedupeCollectionItems([
+        ...existingPaths.items,
+        ...droppedObserved,
+        ...mergedExtractedPaths,
+      ]);
+    }
+  }
   return merged;
 }
 
@@ -628,13 +643,11 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
               ].filter((v): v is string => Boolean(v?.trim()));
               const allNamesWebSearch =
                 nameCandidates.length > 0 && nameCandidates.every((n) => WEB_SEARCH_NAME_RE.test(n.trim()));
-              const hasMutatingFields =
-                rawInput.content !== undefined || rawInput.edits !== undefined || rawInput.patch !== undefined;
+              const hasRawKey = (keys: ReadonlySet<string>) =>
+                Object.entries(rawInput).some(([k, v]) => v !== undefined && keys.has(k.toLowerCase()));
+              const hasMutatingFields = hasRawKey(MUTATING_INPUT_KEYS);
               const hasWriteOrLocalFields =
-                extractedPaths.length > 0 ||
-                rawInput.paths !== undefined ||
-                rawInput.changes !== undefined ||
-                hasMutatingFields;
+                extractedPaths.length > 0 || hasRawKey(ACP_PATH_COLLECTION_KEYS) || hasMutatingFields;
               const isPureAllowedWebSearch =
                 options.executionProfile.allowNativeWeb === true &&
                 !isShell &&
@@ -662,13 +675,21 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
               }
 
               const commandText = nonEmptyStr(rawCommandInput) ?? (isShell ? str(toolCall.title) : undefined);
-              const rawInputPaths = Array.isArray(rawInput.paths)
-                ? rawInput.paths.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
-                : [];
+              const rawInputPaths: string[] = [];
+              for (const [key, value] of Object.entries(rawInput)) {
+                if (key.toLowerCase() === 'paths' && Array.isArray(value)) {
+                  for (const item of value) {
+                    if (typeof item === 'string' && item.trim().length > 0) rawInputPaths.push(item);
+                  }
+                }
+              }
               const mergedPaths = [...new Set([...rawInputPaths, ...extractedPaths])];
+              const existingPrimaryPath = Object.entries(rawInput).find(
+                ([key, value]) => key.toLowerCase() === 'path' && typeof value === 'string' && value.trim().length > 0,
+              )?.[1] as string | undefined;
               const unpackedInput: Data = {
                 ...rawInput,
-                ...(mergedPaths.length > 0 ? { paths: mergedPaths, path: str(rawInput.path) ?? mergedPaths[0] } : {}),
+                ...(mergedPaths.length > 0 ? { paths: mergedPaths, path: existingPrimaryPath ?? mergedPaths[0] } : {}),
                 ...(commandText ? { command: commandText } : {}),
               };
 

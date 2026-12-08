@@ -554,9 +554,15 @@ export async function dispatch(
       overflowCandidateWindow = model.contextWindow;
     }
     const allowWebSearch = execution.prepared.metadata?.allowWebSearch === true;
+    const workspacePathHint =
+      typeof prepared.metadata?.workspacePath === 'string' && prepared.metadata.workspacePath.trim()
+        ? prepared.metadata.workspacePath.trim()
+        : undefined;
     const { readOnlyDirs: grantedReadOnlyDirs, writableDirs: grantedWritableDirs } = collectVerifiedGrantedDirs(
       store,
       run.request.executor,
+      undefined,
+      workspacePathHint,
     );
     const executionProfile = resolveExecutionProfile({
       run,

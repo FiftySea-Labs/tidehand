@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { constants } from 'node:fs';
+import { constants, existsSync, lstatSync, mkdirSync, symlinkSync } from 'node:fs';
 import { mkdir, mkdtemp, open, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
@@ -57,7 +57,45 @@ export type AntigravityTokenInfo = {
 export type AntigravityProfileOptions = {
   /** Override macOS Keychain metadata existence probe (for deterministic unit tests). */
   checkKeychain?: () => Promise<boolean>;
+  /** Override host home directory used when symlinking macOS Keychains (for deterministic unit tests). */
+  hostHomeDir?: string;
+  /** Override platform check for macOS Keychain symlinking (for deterministic unit tests). */
+  platform?: NodeJS.Platform;
 };
+
+/**
+ * Symlinks `<hostHomeDir>/Library/Keychains` into an ephemeral `HOME` directory on macOS
+ * so local Keychain-backed Antigravity CLI accounts can authenticate while keeping
+ * `HOME`, `GEMINI_HOME`, and `--gemini-dir` isolated from `~/.gemini/skills` and `settings.json`.
+ * Removing the ephemeral directory via `rm(dir, { recursive: true })` unlinks only this symlink.
+ */
+export function linkMacKeychainsForEphemeralHome(
+  ephemeralHomeDir: string,
+  hostHomeDir = homedir(),
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (platform !== 'darwin') return false;
+  const sourceKeychains = join(hostHomeDir, 'Library', 'Keychains');
+  try {
+    if (!existsSync(sourceKeychains)) return false;
+    const libDir = join(ephemeralHomeDir, 'Library');
+    mkdirSync(libDir, { recursive: true, mode: 0o700 });
+    const targetKeychains = join(libDir, 'Keychains');
+    let alreadyExists = false;
+    try {
+      lstatSync(targetKeychains);
+      alreadyExists = true;
+    } catch {
+      alreadyExists = false;
+    }
+    if (!alreadyExists) {
+      symlinkSync(sourceKeychains, targetKeychains, 'dir');
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 async function defaultCheckMacKeychain(): Promise<boolean> {
   if (process.platform !== 'darwin') return false;
@@ -182,7 +220,7 @@ export function antigravityProfiles(root: string, localHome?: string, options?: 
 
   async function prepare(
     connection: Connection,
-    prepareOptions?: { isolatedTargetDir?: string },
+    prepareOptions?: { isolatedTargetDir?: string; ephemeralHomeDir?: string },
   ): Promise<PreparedAntigravityState> {
     if (connection.authMode === 'local') {
       const sourceGeminiDir = localGeminiHome();
@@ -192,6 +230,13 @@ export function antigravityProfiles(root: string, localHome?: string, options?: 
         token.appDataDir,
         prepareOptions?.isolatedTargetDir,
       );
+      if (token.keychain === true) {
+        linkMacKeychainsForEphemeralHome(
+          prepareOptions?.ephemeralHomeDir ?? staged.geminiDir,
+          options?.hostHomeDir,
+          options?.platform,
+        );
+      }
       return {
         geminiDir: staged.geminiDir,
         appDataDir: token.appDataDir,
