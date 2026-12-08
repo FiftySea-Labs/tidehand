@@ -15,6 +15,7 @@ import {
   extractRawPathsFromInput,
   nonEmptyStr,
 } from './protocol';
+import { isAuthorizedSpilloverReadPermission, type SpilloverReadOnlyRoot } from './spillover-guard';
 
 const log = createLogger('models:acp');
 const MAX_OBSERVED_TOOL_CALLS = 256;
@@ -85,6 +86,7 @@ type ObservedAcpToolCall = {
   title?: string;
   kind?: string;
   rawInput?: unknown;
+  args?: unknown;
   locations?: unknown[];
   _meta?: unknown;
 };
@@ -109,6 +111,8 @@ export type AcpPermissionGateOptions = {
   readOnlyDirs?: string[];
   /** Optional writable extra directory grants for AcpDirectoryGuard. */
   writableDirs?: string[];
+  /** Optional session-scoped read-only directories where the ACP runtime spills oversized tool outputs. */
+  spilloverReadOnlyDirs?: readonly SpilloverReadOnlyRoot[];
   /** Optional callback invoked whenever a permission request is rejected by the gate. */
   onRejected?(entry: RejectedAcpPermission): void;
   holdIdle(): () => void;
@@ -354,6 +358,7 @@ function mergeWithObservedToolCall(params: Data, observedById: Map<string, Obser
   const title = nonEmptyStr(toolCall.title) ?? observed.title;
   const kind = nonEmptyStr(toolCall.kind) ?? observed.kind;
   const rawInput = mergeRawInput(observed.rawInput, toolCall.rawInput);
+  const args = mergeRawInput(observed.args, toolCall.args);
   const locations = mergeLocations(observed.locations, toolCall.locations);
   const meta = mergeMeta(observed._meta, toolCall._meta);
   const mergedToolCall: Data = {
@@ -362,6 +367,7 @@ function mergeWithObservedToolCall(params: Data, observedById: Map<string, Obser
     ...(title ? { title } : {}),
     ...(kind ? { kind } : {}),
     ...(rawInput !== undefined ? { rawInput } : {}),
+    ...(args !== undefined ? { args } : {}),
     ...(locations !== undefined ? { locations } : {}),
     ...(meta !== undefined ? { _meta: meta } : {}),
   };
@@ -640,6 +646,7 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
         title: nonEmptyStr(update.title) ?? existing?.title,
         kind: nonEmptyStr(update.kind) ?? existing?.kind,
         rawInput: mergeRawInput(existing?.rawInput, update.rawInput),
+        args: mergeRawInput(existing?.args, update.args),
         locations: mergeLocations(existing?.locations, update.locations),
         _meta: mergeMeta(existing?._meta, update._meta),
       });
@@ -677,6 +684,13 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
           }
 
           if (isAuthorizedBridgePermission(resolvedParams, options.bridge)) {
+            return selectAllowOption(resolvedParams);
+          }
+
+          if (
+            options.spilloverReadOnlyDirs?.length &&
+            isAuthorizedSpilloverReadPermission(resolvedParams, options.spilloverReadOnlyDirs, options.cwd)
+          ) {
             return selectAllowOption(resolvedParams);
           }
 

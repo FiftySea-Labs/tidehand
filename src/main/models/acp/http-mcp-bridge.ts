@@ -15,6 +15,7 @@ import { loadModelShim } from '../shims/loader';
 import { formatMcpBridgeContent } from '../mcp-result-format';
 import { record, str } from '../types';
 import {
+  buildMergedHybridDescribePayload,
   DESCRIBE_TOOL_NAME,
   formatBridgeErrorText,
   matchesBackfillToolName,
@@ -586,8 +587,8 @@ export async function createAcpToolBridge(
             else remainingNames.push(reqName);
           }
           if (bridgeHitByRequest.size > 0) {
-            const hostToolsByName = new Map<string, Data>();
-            const hostNotFound = new Set<string>();
+            let hostOk = false;
+            let hostResult: unknown;
             if (remainingNames.length > 0) {
               const callId = id !== undefined ? String(id) : randomUUID();
               const hostOutcome = await invokeBoundTool(
@@ -599,23 +600,16 @@ export async function createAcpToolBridge(
                   signal: requestSignal,
                 },
               );
-              if (hostOutcome.ok && hostOutcome.result && typeof hostOutcome.result === 'object') {
-                const resObj = hostOutcome.result as Data;
-                if (Array.isArray(resObj.tools)) {
-                  for (const item of resObj.tools) {
-                    if (item && typeof item === 'object' && typeof (item as Data).name === 'string') {
-                      hostToolsByName.set((item as Data).name as string, item as Data);
-                    }
-                  }
-                }
-                if (Array.isArray(resObj.notFound)) {
-                  for (const nf of resObj.notFound) {
-                    if (typeof nf === 'string') hostNotFound.add(nf);
-                  }
-                }
-              } else {
-                for (const nf of remainingNames) hostNotFound.add(nf);
+              if (!hostOutcome.ok && hostOutcome.status === 409) {
+                const errText = str(hostOutcome.payload.error) ?? 'EXECUTION_CANCELLED';
+                return {
+                  jsonrpc: '2.0',
+                  id,
+                  result: { isError: true, content: [{ type: 'text', text: errText }] },
+                };
               }
+              hostOk = hostOutcome.ok;
+              hostResult = hostOutcome.ok ? hostOutcome.result : undefined;
             }
 
             if (requestedList.length === 1 && remainingNames.length === 0) {
@@ -647,55 +641,21 @@ export async function createAcpToolBridge(
               };
             }
 
-            const mergedTools: Data[] = [];
-            const notFound: string[] = [];
-            const seen = new Set<string>();
-            for (const reqName of requestedList) {
-              const bridgeEntry = bridgeHitByRequest.get(reqName);
-              if (bridgeEntry) {
-                if (!seen.has(bridgeEntry.originalName)) {
-                  seen.add(bridgeEntry.originalName);
-                  mergedTools.push({
-                    name: bridgeEntry.originalName,
-                    exposedName: bridgeEntry.name,
-                    description: bridgeEntry.description,
-                    inputSchema: bridgeEntry.inputSchema,
-                  });
-                }
-                continue;
-              }
-              const hostEntry = hostToolsByName.get(reqName);
-              if (hostEntry) {
-                const hostKey = String(hostEntry.name ?? reqName);
-                if (!seen.has(hostKey)) {
-                  seen.add(hostKey);
-                  mergedTools.push(hostEntry);
-                }
-              } else if (hostNotFound.has(reqName) || !hostToolsByName.size) {
-                notFound.push(reqName);
-              }
-            }
-            for (const [hostName, hostEntry] of hostToolsByName.entries()) {
-              if (!seen.has(hostName)) {
-                seen.add(hostName);
-                mergedTools.push(hostEntry);
-              }
-            }
-            const mergedText = JSON.stringify({
-              tools: mergedTools,
-              ...(notFound.length > 0 ? { notFound } : {}),
-            });
+            const mergedText = JSON.stringify(
+              buildMergedHybridDescribePayload({
+                requestedList,
+                remainingNames,
+                bridgeHitByRequest,
+                hostResult,
+                hostOk,
+              }),
+            );
             recordBackfill('tool_describe', mergedText, false);
             return {
               jsonrpc: '2.0',
               id,
               result: {
-                content: [
-                  {
-                    type: 'text',
-                    text: mergedText,
-                  },
-                ],
+                content: [{ type: 'text', text: mergedText }],
               },
             };
           }

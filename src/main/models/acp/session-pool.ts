@@ -2,6 +2,7 @@ import { shouldKeepAcpRuntimeWarm } from '../acp-sandbox';
 import type { ProtocolClient } from '../process';
 import type { AcpToolBridge } from './http-mcp-bridge';
 import type { AcpAgentCapabilities } from './protocol';
+import type { SpilloverReadOnlyRoot } from './spillover-guard';
 
 export type WarmAcpSession = {
   key: string;
@@ -9,6 +10,7 @@ export type WarmAcpSession = {
   identityEpoch: number;
   sessionId: string;
   sessionCwd: string;
+  resolveSpilloverReadOnlyDirs?: (sessionId: string) => SpilloverReadOnlyRoot[];
   accountFingerprint?: string;
   client: ProtocolClient;
   bridge?: AcpToolBridge;

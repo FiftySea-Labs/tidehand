@@ -92,6 +92,7 @@ const SPILL_ELIGIBLE_TOOLS = new Set([
   'search_files',
   'docs_inspect_pdf',
   'docs_read_sheet',
+  'tool_describe',
 ]);
 
 function isSpillEligibleTool(toolName: string, spillEligible?: boolean): boolean {

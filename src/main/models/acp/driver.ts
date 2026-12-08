@@ -38,7 +38,7 @@ import {
   type AcpMcpBridgeOptions,
   type AcpToolBridge,
 } from './http-mcp-bridge';
-import { createAcpPermissionGate } from './permission-gate';
+import { createAcpPermissionGate, type RejectedAcpPermission } from './permission-gate';
 import {
   ACP_CLIENT_CAPABILITIES,
   ACP_CLIENT_INFO,
@@ -50,6 +50,7 @@ import {
   type AcpAgentCapabilities,
 } from './protocol';
 import type { AcpSessionPool, WarmAcpSession } from './session-pool';
+import type { SpilloverReadOnlyRoot } from './spillover-guard';
 import { AcpUpdateTranslator } from './translator';
 
 export type AcpSpawnSpec = {
@@ -61,6 +62,8 @@ export type AcpSpawnSpec = {
   newSessionParams?: Data;
   /** Optional extra parameters merged into `session/prompt` (e.g., `_meta`). */
   promptExtraParams?: Data;
+  /** Optional resolver returning session-scoped read-only spillover directories preserved across warm pool reuses. */
+  resolveSpilloverReadOnlyDirs?: (sessionId: string) => SpilloverReadOnlyRoot[];
 };
 
 export type AcpTurnProfile = {
@@ -178,6 +181,18 @@ export async function discoverAcpCatalog(options: AcpCatalogOptions): Promise<Li
   }
 }
 
+function formatRejectedPermissionsMessage(rejected: readonly RejectedAcpPermission[]): string {
+  const items = rejected
+    .slice(0, 5)
+    .map((entry) => {
+      const name = entry.toolName?.trim() || 'unknown_tool';
+      return `${name} (${entry.reason})`;
+    })
+    .filter(Boolean);
+  if (items.length === 0) return 'ACP_PERMISSION_REJECTED';
+  return redactText(`ACP_PERMISSION_REJECTED: ${items.join(', ')}`, { maxLength: 512 });
+}
+
 function defaultClassifyPromptError(error: unknown): RunError {
   if (error instanceof RunError) return error;
   if (error instanceof ProtocolError) {
@@ -252,6 +267,7 @@ export async function executeAcpTurn(
   let currentEffort: string | undefined;
   let resumed = false;
   let sessionCwd = '';
+  let resolveSpilloverReadOnlyDirs: ((sessionId: string) => SpilloverReadOnlyRoot[]) | undefined;
   let warmAccountFingerprint: string | undefined;
   let promptExtraParams: Data | undefined = profile.promptExtraParams;
   let handoffToPool = false;
@@ -351,6 +367,7 @@ export async function executeAcpTurn(
       currentEffort = warmEntry.currentEffort;
       resumed = true;
       sessionCwd = warmEntry.sessionCwd;
+      resolveSpilloverReadOnlyDirs = warmEntry.resolveSpilloverReadOnlyDirs;
       warmAccountFingerprint = warmEntry.accountFingerprint;
       if (bridge) {
         bridge.bindTurn(boundTurn);
@@ -360,6 +377,7 @@ export async function executeAcpTurn(
       await mkdir(join(tempDir, 'work'), { recursive: true, mode: 0o700 });
       const spawnSpec = await profile.prepareSpawn(tempDir);
       sessionCwd = spawnSpec.cwd;
+      resolveSpilloverReadOnlyDirs = spawnSpec.resolveSpilloverReadOnlyDirs;
       if (profile.promptExtraParams || spawnSpec.promptExtraParams) {
         promptExtraParams = { ...(profile.promptExtraParams ?? {}), ...(spawnSpec.promptExtraParams ?? {}) };
       }
@@ -556,6 +574,8 @@ export async function executeAcpTurn(
         !gateWritableDirs.some((w) => isWithinWorkspace(ro, w)),
     );
 
+    const spilloverReadOnlyDirs = resolveSpilloverReadOnlyDirs?.(activeSessionId) ?? [];
+
     const permissionGate = createAcpPermissionGate({
       sessionId: activeSessionId,
       cwd: sessionCwd,
@@ -569,6 +589,7 @@ export async function executeAcpTurn(
       dataRoot: input.dataRoot,
       readOnlyDirs: gateReadOnlyDirs.length > 0 ? gateReadOnlyDirs : undefined,
       writableDirs: gateWritableDirs.length > 0 ? gateWritableDirs : undefined,
+      spilloverReadOnlyDirs: spilloverReadOnlyDirs.length > 0 ? spilloverReadOnlyDirs : undefined,
       askApproval: input.askApproval ? (details, askOptions) => input.askApproval!(details, askOptions) : undefined,
       onRejected: () => {
         bridgeCallsSinceLastRejection = 0;
@@ -689,6 +710,7 @@ export async function executeAcpTurn(
                 complete.reject(
                   new RunError('MODEL_TOOL_DENIED', 'failed', false, {
                     reason: 'ACP_PERMISSION_REJECTED',
+                    protocolMessage: formatRejectedPermissionsMessage(rejectedPermissions),
                     rejectedTools: rejectedPermissions.slice(0, 5),
                   }),
                 );
@@ -706,6 +728,7 @@ export async function executeAcpTurn(
               complete.reject(
                 new RunError('MODEL_TOOL_DENIED', 'failed', false, {
                   reason: 'ACP_PERMISSION_REJECTED',
+                  protocolMessage: formatRejectedPermissionsMessage(rejectedPermissions),
                   rejectedTools: rejectedPermissions.slice(0, 5),
                 }),
               );
@@ -753,6 +776,7 @@ export async function executeAcpTurn(
           identityEpoch: input.connection.identityEpoch,
           sessionId: result.handle,
           sessionCwd,
+          ...(resolveSpilloverReadOnlyDirs ? { resolveSpilloverReadOnlyDirs } : {}),
           ...(result.accountFingerprint ? { accountFingerprint: result.accountFingerprint } : {}),
           client: activeClient,
           bridge,
