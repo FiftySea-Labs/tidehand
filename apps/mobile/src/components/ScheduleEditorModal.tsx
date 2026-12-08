@@ -9,6 +9,7 @@ import {
   isScheduleDeliverySubmittable,
   mergeBotConversations,
   resolveAutoSelectedSessionId,
+  resolveHydratedScheduleTarget,
   resolveSavedScheduleSessionId,
   shouldPreserveExistingBoundSession,
 } from '../features/schedules/scheduleDelivery';
@@ -82,11 +83,13 @@ export function ScheduleEditorModal(props: {
   const [busy, setBusy] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [fetchedSessionsByBot, setFetchedSessionsByBot] = useState<Record<string, MobileConversationItem[]>>({});
+  const [loadedSessionBots, setLoadedSessionBots] = useState<Record<string, true>>({});
   const [loadingSessionsBotId, setLoadingSessionsBotId] = useState<string | null>(null);
   const [sessionsErrorByBot, setSessionsErrorByBot] = useState<Record<string, string>>({});
   const [sessionRetryNonce, setSessionRetryNonce] = useState(0);
   const [readyInitKey, setReadyInitKey] = useState<string | null>(null);
   const initializedKeyRef = useRef<string | null>(null);
+  const userTouchedModeRef = useRef(false);
   const loadedBotsRef = useRef<Set<string>>(new Set());
   const sessionLoadSeqRef = useRef(0);
   const { onLoadBotSessions } = props;
@@ -103,18 +106,21 @@ export function ScheduleEditorModal(props: {
   useEffect(() => {
     if (!expectedInitKey) {
       initializedKeyRef.current = null;
+      userTouchedModeRef.current = false;
       loadedBotsRef.current.clear();
       sessionLoadSeqRef.current += 1;
       setReadyInitKey(null);
       setTargetId('');
       setSessionId('');
       setFetchedSessionsByBot({});
+      setLoadedSessionBots({});
       setLoadingSessionsBotId(null);
       setSessionsErrorByBot({});
       return;
     }
     if (initializedKeyRef.current === expectedInitKey) return;
     initializedKeyRef.current = expectedInitKey;
+    userTouchedModeRef.current = false;
     setErrorText(null);
     setConfirmDelete(false);
     setPreviewTimes([]);
@@ -244,8 +250,30 @@ export function ScheduleEditorModal(props: {
   );
   const isLoadingTargetSessions = loadingSessionsBotId === targetId;
   const targetSessionsError = targetId ? sessionsErrorByBot[targetId] : undefined;
+  const targetSessionsLoaded = Boolean(
+    targetId &&
+      !isLoadingTargetSessions &&
+      !targetSessionsError &&
+      (loadedSessionBots[targetId] || (!onLoadBotSessions && Array.isArray(props.sessions))),
+  );
 
   const isFormReady = Boolean(expectedInitKey) && readyInitKey === expectedInitKey;
+
+  useEffect(() => {
+    if (!isFormReady || isEdit || targetId.trim()) return;
+    const hydrated = resolveHydratedScheduleTarget({
+      isEdit,
+      mode,
+      targetId,
+      defaultTarget: props.defaultTarget,
+      creatableBots,
+      creatableFlows,
+      allowModeFallback: !userTouchedModeRef.current,
+    });
+    if (!hydrated) return;
+    if (hydrated.mode !== mode) setMode(hydrated.mode);
+    setTargetId(hydrated.targetId);
+  }, [creatableBots, creatableFlows, isEdit, isFormReady, mode, props.defaultTarget, targetId]);
 
   useEffect(() => {
     if (!isFormReady || mode !== 'bot' || !targetId || !onLoadBotSessions) {
@@ -273,6 +301,7 @@ export function ScheduleEditorModal(props: {
         if (cancelled) return;
         const normalized = Array.isArray(list) ? list : [];
         loadedBotsRef.current.add(botId);
+        setLoadedSessionBots((prev) => (prev[botId] ? prev : { ...prev, [botId]: true }));
         setFetchedSessionsByBot((prev) => ({ ...prev, [botId]: normalized }));
         if (sessionLoadSeqRef.current === seq) {
           setLoadingSessionsBotId(null);
@@ -321,6 +350,8 @@ export function ScheduleEditorModal(props: {
     activeChatSessions,
     isEdit,
     existingRule: props.rule,
+    sessionsLoaded: targetSessionsLoaded,
+    hasSessionsError: Boolean(targetSessionsError),
   });
 
   const canSubmit =
@@ -343,6 +374,8 @@ export function ScheduleEditorModal(props: {
         activeChatSessions,
         isEdit,
         existingRule: props.rule,
+        sessionsLoaded: targetSessionsLoaded,
+        hasSessionsError: Boolean(targetSessionsError),
       });
       const payload: Record<string, unknown> = {
         ...(props.rule ? { id: props.rule.id, expectedVersion: props.rule.version } : {}),
@@ -389,6 +422,7 @@ export function ScheduleEditorModal(props: {
   const targets = mode === 'flow' ? creatableFlows : creatableBots;
 
   function selectModeAndTarget(nextMode: 'bot' | 'flow', nextTargetId: string) {
+    userTouchedModeRef.current = true;
     setMode(nextMode);
     setTargetId(nextTargetId);
     if (nextMode !== 'bot') {
@@ -613,6 +647,8 @@ export function ScheduleEditorModal(props: {
                               existingRule: props.rule,
                               targetId,
                               sessionId,
+                              sessionsLoaded: targetSessionsLoaded,
+                              hasSessionsError: Boolean(targetSessionsError),
                             })
                           ) {
                             setSessionId(resolveAutoSelectedSessionId(activeChatSessions, '', props.defaultSessionId));
@@ -730,6 +766,12 @@ export function ScheduleEditorModal(props: {
                           <Pressable
                             onPress={() => {
                               loadedBotsRef.current.delete(targetId);
+                              setLoadedSessionBots((prev) => {
+                                if (!(targetId in prev)) return prev;
+                                const next = { ...prev };
+                                delete next[targetId];
+                                return next;
+                              });
                               setSessionRetryNonce((n) => n + 1);
                             }}
                             hitSlop={8}

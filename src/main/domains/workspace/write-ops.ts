@@ -104,53 +104,163 @@ export async function executeWorkspaceWrite(
 
   const candidate = isAbsolute(parsed.path) ? resolve(parsed.path) : resolve(realWorkspace, parsed.path);
   const nonOwner = isNonOwnerRun(execution.run, principalPolicy);
-
-  // Verify nearest existing ancestor realpath (blocks symlink escape for new files too).
-  let probe = (await pathExists(candidate, execution.signal)) ? candidate : dirname(candidate);
-  while (!(await pathExists(probe, execution.signal))) {
-    const parent = dirname(probe);
-    if (parent === probe) break;
-    probe = parent;
-  }
-  let realProbe: string;
-  try {
-    realProbe = await withFsTimeout(() => realpath(probe), {
-      targetPath: probe,
-      timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
-      signal: execution.signal,
-    });
-  } catch (err) {
-    if (err instanceof HostError && (err.code === 'FS_PERMISSION_TIMEOUT' || err.code === 'EXECUTION_CANCELLED')) {
-      throw err;
-    }
-    throw new HostError('RESOURCE_OUT_OF_SCOPE');
-  }
-  const resolvedTail = relative(probe, candidate);
-  const resolvedCandidate = resolvedTail ? resolve(realProbe, resolvedTail) : realProbe;
-  const isInsideWorkspace = within(realWorkspace, candidate) && within(realWorkspace, realProbe);
-
   const isGroupChannel = isExternalGroupChannel(execution.run);
-  if (!isInsideWorkspace) {
+  const lexicallyInsideWorkspace = within(realWorkspace, candidate);
+
+  if (!lexicallyInsideWorkspace) {
     // Only the local owner specifying an explicit absolute path may request approval to edit a file
     // outside the bound workspace. Relative traversal, non-owner runs, external IM group channels,
-    // and ephemeral Flow outputs stay hard-blocked.
+    // and ephemeral Flow outputs stay hard-blocked before any filesystem probe.
     if (!isAbsolute(parsed.path) || nonOwner || isGroupChannel || ws.isEphemeralOutput) {
       throw new HostError('RESOURCE_OUT_OF_SCOPE');
     }
-    if (await isProtectedExternalPath(resolvedCandidate, dataRoot, realWorkspace, [], execution.signal)) {
+  }
+
+  const resolveWriteTarget = async () => {
+    // Verify nearest existing ancestor realpath (blocks symlink escape for new files too).
+    let probe = (await pathExists(candidate, execution.signal)) ? candidate : dirname(candidate);
+    while (!(await pathExists(probe, execution.signal))) {
+      const parent = dirname(probe);
+      if (parent === probe) break;
+      probe = parent;
+    }
+    let realProbe: string;
+    try {
+      realProbe = await withFsTimeout(() => realpath(probe), {
+        targetPath: probe,
+        timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+        signal: execution.signal,
+      });
+    } catch (err) {
+      if (err instanceof HostError && (err.code === 'FS_PERMISSION_TIMEOUT' || err.code === 'EXECUTION_CANCELLED')) {
+        throw err;
+      }
+      throw new HostError('RESOURCE_OUT_OF_SCOPE');
+    }
+    const resolvedTail = relative(probe, candidate);
+    const resolvedCandidate = resolvedTail ? resolve(realProbe, resolvedTail) : realProbe;
+    const isInsideWorkspace = within(realWorkspace, candidate) && within(realWorkspace, realProbe);
+
+    if (!isInsideWorkspace) {
+      if (!isAbsolute(parsed.path) || nonOwner || isGroupChannel || ws.isEphemeralOutput) {
+        throw new HostError('RESOURCE_OUT_OF_SCOPE');
+      }
+      if (await isProtectedExternalPath(resolvedCandidate, dataRoot, realWorkspace, [], execution.signal)) {
+        throw new HostError('SENSITIVE_PATH_BLOCKED');
+      }
+    }
+
+    const displayPath = isInsideWorkspace ? relative(realWorkspace, candidate).replace(/\\/g, '/') : resolvedCandidate;
+    const resolvedRelPath = isInsideWorkspace ? relative(realWorkspace, resolvedCandidate).replace(/\\/g, '/') : '';
+    if (
+      !displayPath ||
+      (isInsideWorkspace && (isSensitiveWorkspacePath(displayPath) || isSensitiveWorkspacePath(resolvedRelPath)))
+    ) {
       throw new HostError('SENSITIVE_PATH_BLOCKED');
     }
+    return { isInsideWorkspace, displayPath, resolvedRelPath };
+  };
+
+  // For external IM group chats and unapproved external-workspace paths, require approval
+  // BEFORE probing file existence, stat, contents, or oldText substrings so unapproved
+  // callers cannot use distinct error codes as a filesystem existence/content oracle.
+  const deferPreApprovalProbe = isGroupChannel || !lexicallyInsideWorkspace;
+  if (deferPreApprovalProbe) {
+    const previewDisplayPath = lexicallyInsideWorkspace
+      ? relative(realWorkspace, candidate).replace(/\\/g, '/')
+      : candidate;
+    if (!previewDisplayPath) {
+      throw new HostError('SENSITIVE_PATH_BLOCKED');
+    }
+    if (!lexicallyInsideWorkspace) {
+      // Check ancestor-based external path protection without probing the leaf candidate itself.
+      let ancestorProbe = dirname(candidate);
+      while (!(await pathExists(ancestorProbe, execution.signal))) {
+        const parent = dirname(ancestorProbe);
+        if (parent === ancestorProbe) break;
+        ancestorProbe = parent;
+      }
+      let realAncestor = ancestorProbe;
+      try {
+        realAncestor = await withFsTimeout(() => realpath(ancestorProbe), {
+          targetPath: ancestorProbe,
+          timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+          signal: execution.signal,
+        });
+      } catch (err) {
+        if (err instanceof HostError && (err.code === 'FS_PERMISSION_TIMEOUT' || err.code === 'EXECUTION_CANCELLED')) {
+          throw err;
+        }
+      }
+      const ancestorTail = relative(ancestorProbe, candidate);
+      const lexicalResolved = ancestorTail ? resolve(realAncestor, ancestorTail) : realAncestor;
+      if (await isProtectedExternalPath(lexicalResolved, dataRoot, realWorkspace, [], execution.signal)) {
+        throw new HostError('SENSITIVE_PATH_BLOCKED');
+      }
+    }
+
+    if (name === 'write_file') {
+      const writeInput = parsed as z.infer<typeof writeFileSchema>;
+      const bytes = Buffer.byteLength(writeInput.content, 'utf8');
+      if (bytes > MAX_CONTROLLED_WRITE_BYTES) {
+        throw new HostError('FILE_TOO_LARGE', { maxBytes: MAX_CONTROLLED_WRITE_BYTES });
+      }
+      await approveWrite(previewDisplayPath, {
+        operation: 'create',
+        fileExists: false,
+        fileBytes: bytes,
+        ...(!lexicallyInsideWorkspace ? { external: true } : {}),
+      });
+      const { isInsideWorkspace, displayPath } = await resolveWriteTarget();
+      intent();
+      if (isInsideWorkspace && !ws.isEphemeralOutput) turnChanges?.capturePreimage(execution.run.id, candidate);
+      await withFsTimeout(() => mkdir(dirname(candidate), { recursive: true }), {
+        targetPath: dirname(candidate),
+        timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+        signal: execution.signal,
+      });
+      await withFsTimeout(() => writeFile(candidate, writeInput.content, 'utf8'), {
+        targetPath: candidate,
+        timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+        signal: execution.signal,
+      });
+      return { ok: true, path: displayPath, bytes, ...(!isInsideWorkspace ? { external: true } : {}) };
+    }
+
+    const editInput = parsed as z.infer<typeof editFileSchema>;
+    await approveWrite(previewDisplayPath, {
+      operation: 'edit',
+      fileExists: true,
+      fileBytes: Buffer.byteLength(editInput.newText, 'utf8'),
+      ...(!lexicallyInsideWorkspace ? { external: true } : {}),
+    });
+    const { isInsideWorkspace, displayPath } = await resolveWriteTarget();
+    if (!(await pathExists(candidate, execution.signal))) throw new HostError('RESOURCE_UNREADABLE');
+    const current = await withFsTimeout(() => readFile(candidate, 'utf8'), {
+      targetPath: candidate,
+      timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+      signal: execution.signal,
+    });
+    if (!current.includes(editInput.oldText)) throw new HostError('EDIT_TARGET_NOT_FOUND');
+    const next =
+      editInput.replaceAll === true
+        ? current.split(editInput.oldText).join(editInput.newText)
+        : current.replace(editInput.oldText, () => editInput.newText);
+    const bytes = Buffer.byteLength(next, 'utf8');
+    if (bytes > MAX_CONTROLLED_WRITE_BYTES) {
+      throw new HostError('FILE_TOO_LARGE', { maxBytes: MAX_CONTROLLED_WRITE_BYTES });
+    }
+    intent();
+    if (isInsideWorkspace && !ws.isEphemeralOutput) turnChanges?.capturePreimage(execution.run.id, candidate);
+    await withFsTimeout(() => writeFile(candidate, next, 'utf8'), {
+      targetPath: candidate,
+      timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+      signal: execution.signal,
+    });
+    return { ok: true, path: displayPath, bytes, ...(!isInsideWorkspace ? { external: true } : {}) };
   }
 
-  const displayPath = isInsideWorkspace ? relative(realWorkspace, candidate).replace(/\\/g, '/') : resolvedCandidate;
-  const resolvedRelPath = isInsideWorkspace ? relative(realWorkspace, resolvedCandidate).replace(/\\/g, '/') : '';
-  if (
-    !displayPath ||
-    (isInsideWorkspace && (isSensitiveWorkspacePath(displayPath) || isSensitiveWorkspacePath(resolvedRelPath)))
-  ) {
-    throw new HostError('SENSITIVE_PATH_BLOCKED');
-  }
-
+  const { isInsideWorkspace, displayPath, resolvedRelPath } = await resolveWriteTarget();
   const isSkillConfigWrite =
     isInsideWorkspace &&
     (isWorkspaceSkillConfigPath(displayPath) || isWorkspaceSkillConfigPath(resolvedRelPath)) &&

@@ -1591,7 +1591,7 @@ rl.on('line', (line) => {
   }
 });
 
-test('Claude subscription non-owner strict run reuses owner configDir while keeping persistSession=false and strict isolation', async () => {
+test('Claude subscription non-owner strict run isolates configDir to credential-only dir while keeping persistSession=false and strict isolation', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-claude-shared-sub-'));
   const ws = join(dir, 'ws');
   mkdirSync(ws, { recursive: true });
@@ -1599,12 +1599,24 @@ test('Claude subscription non-owner strict run reuses owner configDir while keep
   const fakeSdk = join(dir, 'fake-claude-sdk.mjs');
   const processes = new ChildProcesses();
   try {
+    const profilesRoot = join(dir, 'profiles');
+    const ownerProfileDir = join(profilesRoot, '33333333-3333-4333-8333-333333333333');
+    mkdirSync(join(ownerProfileDir, 'projects'), { recursive: true });
+    writeFileSync(
+      join(ownerProfileDir, '.credentials.json'),
+      JSON.stringify({ claudeAiOauth: { accessToken: 'sub-owner-tok' } }),
+      'utf8',
+    );
+    writeFileSync(join(ownerProfileDir, 'projects', 'owner-private.jsonl'), '{"secret":"owner-only"}\n', 'utf8');
+
     writeFileSync(
       fakeSdk,
-      `import { writeFileSync } from 'node:fs';
+      `import { existsSync, readdirSync, writeFileSync } from 'node:fs';
 export async function* query({ options }) {
+  const cfgDir = options.env?.CLAUDE_CONFIG_DIR ?? null;
   writeFileSync(${JSON.stringify(logPath)}, JSON.stringify({
-    claudeConfigDir: options.env?.CLAUDE_CONFIG_DIR ?? null,
+    claudeConfigDir: cfgDir,
+    configEntries: cfgDir && existsSync(cfgDir) ? readdirSync(cfgDir).sort() : [],
     persistSession: options.persistSession,
     resume: options.resume ?? null,
     settingSources: options.settingSources,
@@ -1618,7 +1630,6 @@ export async function* query({ options }) {
 `,
     );
 
-    const profilesRoot = join(dir, 'profiles');
     const claude = createClaude(processes, profilesRoot);
     const nonOwnerProfile = resolveExecutionProfile({
       run: {
@@ -1681,10 +1692,14 @@ export async function* query({ options }) {
     assert.equal(out.handle, undefined, 'non-owner run must never persist or return a session handle');
     const recorded = JSON.parse(readFileSync(logPath, 'utf8'));
     assert.ok(
-      typeof recorded.claudeConfigDir === 'string' && recorded.claudeConfigDir.startsWith(profilesRoot),
-      `expected owner profile configDir under ${profilesRoot}, got ${recorded.claudeConfigDir}`,
+      typeof recorded.claudeConfigDir === 'string' && !recorded.claudeConfigDir.startsWith(profilesRoot),
+      `non-owner subscription run must NOT mount owner profile dir ${profilesRoot}, got ${recorded.claudeConfigDir}`,
     );
-    assert.equal(recorded.claudeConfigDir.includes('guest-claude-config'), false);
+    assert.deepEqual(
+      recorded.configEntries,
+      ['.credentials.json'],
+      'isolated subscription configDir must contain ONLY .credentials.json without Owner projects/*.jsonl',
+    );
     assert.equal(recorded.persistSession, false);
     assert.equal(recorded.resume, null);
     assert.deepEqual(recorded.settingSources, []);

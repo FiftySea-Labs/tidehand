@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto';
 import type { Stats } from 'node:fs';
 import { open, readFile, realpath, stat } from 'node:fs/promises';
-import { basename, extname, isAbsolute, relative, resolve } from 'node:path';
+import { basename, dirname, extname, isAbsolute, relative, resolve } from 'node:path';
 import { HostError, type Data, type Execution, type Store } from '../../../shared/host';
 import type { PrincipalAclPolicy } from '../../remote/acl';
 import { DEFAULT_FS_READ_TIMEOUT_MS, readBoundedFileAsync, withFsTimeout } from '../fs-async-guard';
 import { extractPdfText } from '../pdf-extract';
+import { within } from '../skills';
 import { parseToolArguments } from '../tool-registry';
 import { isExternalGroupChannel, isNativeGroupChatRun, isNonOwnerRun, isTrustedOwnerBypass } from '../trusted-policy';
 import { isSafeSshConfigOrPublicKeyPath, isSensitiveWorkspacePath } from '../turn-changes';
@@ -181,6 +182,109 @@ export interface WorkspaceReadOpsOptions {
   onIntent?: () => void;
 }
 
+/**
+ * Derives a human-readable approval target purely lexically (zero filesystem probes)
+ * so unapproved callers cannot use pre-approval errors as an existence oracle.
+ */
+export function formatPreApprovalReadTarget(requestedPath: string, workspacePath?: string): string {
+  if (!isAbsolute(requestedPath)) {
+    return requestedPath.replace(/\\/g, '/').replace(/^\.\//, '') || requestedPath;
+  }
+  const normalizedTarget = resolve(requestedPath);
+  if (workspacePath) {
+    const normalizedWs = resolve(workspacePath);
+    if (within(normalizedWs, normalizedTarget)) {
+      const rel = relative(normalizedWs, normalizedTarget).replace(/\\/g, '/');
+      if (rel && !rel.startsWith('..')) return rel;
+    }
+  }
+  return basename(normalizedTarget) || requestedPath;
+}
+
+/**
+ * Checks whether an unresolvable absolute path's nearest existing ancestor lies outside
+ * all authorized read roots without probing the leaf target itself.
+ */
+export async function isAbsolutePathOutsideRoots(
+  requestedPath: string,
+  roots: ReadonlyArray<{ root: string }>,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  if (!isAbsolute(requestedPath)) return false;
+  let probe = dirname(resolve(requestedPath));
+  while (true) {
+    try {
+      const realProbe = await withFsTimeout(() => realpath(probe), {
+        targetPath: probe,
+        timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+        signal,
+      });
+      return !roots.some((entry) => within(entry.root, realProbe));
+    } catch (err) {
+      if (err instanceof HostError && (err.code === 'FS_PERMISSION_TIMEOUT' || err.code === 'EXECUTION_CANCELLED')) {
+        throw err;
+      }
+      const parent = dirname(probe);
+      if (parent === probe) return true;
+      probe = parent;
+    }
+  }
+}
+
+export function throwExternalReadPermissionRequired(): never {
+  throw new HostError('TOOL_PERMISSION_REQUIRED', {
+    reason:
+      'Reading an absolute path outside the bound workspace requires Trusted mode or an authorized read-only folder.',
+    requiredState: { permissionPolicy: 'trusted', alternative: 'authorize read-only folder or copy into workspace' },
+    next: 'Call open_settings_link({ scope: "executor_inspector", section: "permissions" }) to guide the user to Permissions or Workspace & Folders.',
+    suggestedLink: {
+      scope: 'executor_inspector',
+      section: 'permissions',
+      reason: 'Adjust permission policy or authorized folders in the inspector.',
+    },
+  });
+}
+
+/**
+ * Lexically checks whether an untrusted absolute `requestedPath` matches any trusted
+ * pre-authorized file path (resolving `realpath` ONLY on trusted allowlist entries, never
+ * on untrusted `requestedPath`) so unapproved paths in external IM group chats never
+ * trigger `realpath` / macOS TCC probes prior to `approveRead`.
+ */
+async function matchesTrustedFilePathWithoutProbingInput(
+  requestedPath: string,
+  allowedPaths: readonly string[],
+  signal?: AbortSignal,
+): Promise<boolean> {
+  if (!allowedPaths.length || !isAbsolute(requestedPath)) return false;
+  const resolvedInput = resolve(requestedPath);
+  const inputVariants = new Set<string>([resolvedInput]);
+  if (
+    process.platform === 'darwin' &&
+    (resolvedInput.startsWith('/var/') || resolvedInput.startsWith('/tmp/') || resolvedInput.startsWith('/etc/'))
+  ) {
+    inputVariants.add(`/private${resolvedInput}`);
+  }
+  for (const allowed of allowedPaths) {
+    const resolvedAllowed = resolve(allowed);
+    if (inputVariants.has(resolvedAllowed)) return true;
+    try {
+      const realAllowed = await withFsTimeout(() => realpath(resolvedAllowed), {
+        targetPath: resolvedAllowed,
+        timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+        signal,
+      });
+      if (inputVariants.has(realAllowed)) return true;
+    } catch (err) {
+      if (err instanceof HostError && (err.code === 'FS_PERMISSION_TIMEOUT' || err.code === 'EXECUTION_CANCELLED')) {
+        throw err;
+      }
+      // Ignore stale/missing allowlist entries.
+    }
+  }
+  return false;
+}
+
 export async function executeReadFile(
   store: Store,
   execution: Execution,
@@ -224,40 +328,77 @@ export async function executeReadFile(
     nonOwnerRun: nonOwner,
     isNativeGroupChat: isNativeGroupChatRun(execution.run),
   });
-  try {
-    target = await resolveScopedTarget(input.path, ws, roots, execution.signal);
-  } catch (error) {
-    if (error instanceof HostError && error.code === 'TOOL_PERMISSION_REQUIRED') {
-      const attachmentTarget = await resolveRunReadFileTarget(input.path, runReadFilePaths, execution.signal);
-      if (attachmentTarget) {
-        target = attachmentTarget;
-        isAttachmentRead = true;
-      } else {
-        const trustedTarget = await resolveTrustedExternalReadTarget(
-          input.path,
-          ws,
-          execution.run,
-          principalPolicy,
-          dataRoot,
-          runReadFilePaths,
-          execution.signal,
-          { allowSafeSshConfig: true },
-        );
-        if (trustedTarget) {
-          target = trustedTarget;
+  const preMatchedAttachment =
+    isGroupChannel && (await matchesTrustedFilePathWithoutProbingInput(input.path, runReadFilePaths, execution.signal))
+      ? await resolveRunReadFileTarget(input.path, runReadFilePaths, execution.signal)
+      : undefined;
+  if (isGroupChannel && !preMatchedAttachment) {
+    if (!options?.approveRead) {
+      throw new HostError('TOOL_APPROVAL_REQUIRED', {
+        toolName: READ_FILE_SPEC.name,
+        reason: 'EXTERNAL_GROUP_WORKSPACE_READ',
+      });
+    }
+    const previewTarget = formatPreApprovalReadTarget(input.path, ws.workspacePath);
+    await options.approveRead({
+      toolName: READ_FILE_SPEC.name,
+      target: previewTarget,
+      previewInput: {
+        path: previewTarget,
+        ...(input.startLine !== undefined ? { startLine: input.startLine } : {}),
+        ...(input.endLine !== undefined ? { endLine: input.endLine } : {}),
+      },
+    });
+  }
+  if (preMatchedAttachment) {
+    target = preMatchedAttachment;
+    isAttachmentRead = true;
+  } else {
+    try {
+      target = await resolveScopedTarget(input.path, ws, roots, execution.signal);
+    } catch (error) {
+      if (error instanceof HostError && error.code === 'TOOL_PERMISSION_REQUIRED') {
+        const attachmentTarget = await resolveRunReadFileTarget(input.path, runReadFilePaths, execution.signal);
+        if (attachmentTarget) {
+          target = attachmentTarget;
+          isAttachmentRead = true;
         } else {
-          // SEC-03: Non-owner runs and external IM group channels must never read host system skill files.
-          const codexSkillTarget =
-            !nonOwner && !isGroupChannel
-              ? await resolveCodexSystemSkillTarget(input.path, dataRoot, execution.signal)
-              : undefined;
-          if (!codexSkillTarget) throw error;
-          target = codexSkillTarget;
-          isCodexSystemSkillRead = true;
+          const trustedTarget = await resolveTrustedExternalReadTarget(
+            input.path,
+            ws,
+            execution.run,
+            principalPolicy,
+            dataRoot,
+            runReadFilePaths,
+            execution.signal,
+            { allowSafeSshConfig: true },
+          );
+          if (trustedTarget) {
+            target = trustedTarget;
+          } else {
+            // SEC-03: Non-owner runs and external IM group channels must never read host system skill files.
+            const codexSkillTarget =
+              !nonOwner && !isGroupChannel
+                ? await resolveCodexSystemSkillTarget(input.path, dataRoot, execution.signal)
+                : undefined;
+            if (!codexSkillTarget) throw error;
+            target = codexSkillTarget;
+            isCodexSystemSkillRead = true;
+          }
         }
+      } else if (
+        error instanceof HostError &&
+        error.code === 'RESOURCE_UNREADABLE' &&
+        isAbsolute(input.path) &&
+        !trustedOwnerBypass
+      ) {
+        if (await isAbsolutePathOutsideRoots(input.path, roots, execution.signal)) {
+          throwExternalReadPermissionRequired();
+        }
+        throw error;
+      } else {
+        throw error;
       }
-    } else {
-      throw error;
     }
   }
   const { realPath, matchedRoot } = target;
@@ -278,24 +419,6 @@ export async function executeReadFile(
       (await isProtectedExternalPath(realPath, dataRoot, ws.workspacePath, runReadFilePaths, execution.signal)))
   ) {
     throwSensitivePathBlocked(realPath);
-  }
-
-  if (isGroupChannel && !isAttachmentRead) {
-    if (!options?.approveRead) {
-      throw new HostError('TOOL_APPROVAL_REQUIRED', {
-        toolName: READ_FILE_SPEC.name,
-        reason: 'EXTERNAL_GROUP_WORKSPACE_READ',
-      });
-    }
-    await options.approveRead({
-      toolName: READ_FILE_SPEC.name,
-      target: rel,
-      previewInput: {
-        path: rel,
-        ...(input.startLine !== undefined ? { startLine: input.startLine } : {}),
-        ...(input.endLine !== undefined ? { endLine: input.endLine } : {}),
-      },
-    });
   }
   options?.onIntent?.();
 
@@ -360,10 +483,19 @@ export async function executeReadImage(
   const runReadFilePaths = getRunReadFilePaths(execution);
   const directAllowedFiles = [...allowedScreenshotPaths, ...runReadFilePaths];
 
+  const isGroupChannel = isExternalGroupChannel(execution.run);
+
   // Also allow inspecting exact managed browser screenshots captured during THIS run
   // and user-uploaded attachments bound to THIS run/session only.
+  // For external IM group chats, verify lexical match against trusted allowlist entries
+  // BEFORE calling `realpath` on untrusted `input.path` to avoid pre-approval fs/TCC probes.
   let matchedDirectFileRealPath: string | undefined;
-  if (directAllowedFiles.length > 0 && isAbsolute(input.path)) {
+  const shouldProbeDirectFile =
+    directAllowedFiles.length > 0 &&
+    isAbsolute(input.path) &&
+    (!isGroupChannel ||
+      (await matchesTrustedFilePathWithoutProbingInput(input.path, directAllowedFiles, execution.signal)));
+  if (shouldProbeDirectFile) {
     try {
       const candidateReal = await withFsTimeout(() => realpath(resolve(input.path)), {
         targetPath: input.path,
@@ -388,6 +520,21 @@ export async function executeReadImage(
     }
   }
 
+  if (isGroupChannel && !matchedDirectFileRealPath) {
+    if (!options?.approveRead) {
+      throw new HostError('TOOL_APPROVAL_REQUIRED', {
+        toolName: READ_IMAGE_SPEC.name,
+        reason: 'EXTERNAL_GROUP_WORKSPACE_READ',
+      });
+    }
+    const previewTarget = formatPreApprovalReadTarget(input.path, ws.workspacePath);
+    await options.approveRead({
+      toolName: READ_IMAGE_SPEC.name,
+      target: previewTarget,
+      previewInput: { path: previewTarget },
+    });
+  }
+
   let realPath: string;
   let rel: string;
   if (matchedDirectFileRealPath) {
@@ -398,6 +545,11 @@ export async function executeReadImage(
     }
   } else {
     const nonOwner = isNonOwnerRun(execution.run, principalPolicy);
+    const trustedOwnerBypass = isTrustedOwnerBypass(ws.policy, {
+      isGroupChannel,
+      nonOwnerRun: nonOwner,
+      isNativeGroupChat: isNativeGroupChatRun(execution.run),
+    });
     const trustedDefaultDirs = getTrustedDefaultDirectoryPaths(execution);
     const roots = await resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs, execution.signal, {
       dataRoot,
@@ -408,20 +560,31 @@ export async function executeReadImage(
     try {
       scoped = await resolveScopedTarget(input.path, ws, roots, execution.signal);
     } catch (error) {
-      const trustedTarget =
-        error instanceof HostError && error.code === 'TOOL_PERMISSION_REQUIRED'
-          ? await resolveTrustedExternalReadTarget(
-              input.path,
-              ws,
-              execution.run,
-              principalPolicy,
-              dataRoot,
-              runReadFilePaths,
-              execution.signal,
-            )
-          : undefined;
-      if (!trustedTarget) throw error;
-      scoped = trustedTarget;
+      if (error instanceof HostError && error.code === 'TOOL_PERMISSION_REQUIRED') {
+        const trustedTarget = await resolveTrustedExternalReadTarget(
+          input.path,
+          ws,
+          execution.run,
+          principalPolicy,
+          dataRoot,
+          runReadFilePaths,
+          execution.signal,
+        );
+        if (!trustedTarget) throw error;
+        scoped = trustedTarget;
+      } else if (
+        error instanceof HostError &&
+        error.code === 'RESOURCE_UNREADABLE' &&
+        isAbsolute(input.path) &&
+        !trustedOwnerBypass
+      ) {
+        if (await isAbsolutePathOutsideRoots(input.path, roots, execution.signal)) {
+          throwExternalReadPermissionRequired();
+        }
+        throw error;
+      } else {
+        throw error;
+      }
     }
     realPath = scoped.realPath;
     rel = relative(scoped.matchedRoot.root, realPath).replace(/\\/g, '/');
@@ -433,20 +596,6 @@ export async function executeReadImage(
     ) {
       throwSensitivePathBlocked(realPath);
     }
-  }
-
-  if (isExternalGroupChannel(execution.run) && !matchedDirectFileRealPath) {
-    if (!options?.approveRead) {
-      throw new HostError('TOOL_APPROVAL_REQUIRED', {
-        toolName: READ_IMAGE_SPEC.name,
-        reason: 'EXTERNAL_GROUP_WORKSPACE_READ',
-      });
-    }
-    await options.approveRead({
-      toolName: READ_IMAGE_SPEC.name,
-      target: rel,
-      previewInput: { path: rel },
-    });
   }
   options?.onIntent?.();
 

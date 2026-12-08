@@ -13,12 +13,46 @@ export function filterInlineBotAttentions(params: {
   for (const msg of params.messages) {
     if (msg.runId) knownRunIds.add(msg.runId);
   }
-  return params.attentions.filter(
-    (item) =>
-      item.status === 'pending' &&
-      (attentionMatchesScopedRuns(item, knownRunIds, { botId: params.botId, sessionId: params.sessionId }) ||
-        item.details?.botId === params.botId),
-  );
+  const activeSessionId = params.sessionId?.trim() || undefined;
+  return params.attentions.filter((item) => {
+    if (item.status !== 'pending') return false;
+    if (attentionMatchesScopedRuns(item, knownRunIds, { botId: params.botId, sessionId: activeSessionId })) {
+      return true;
+    }
+    const details = item.details;
+    if (!details) return false;
+    // Delegated child/grandchild attentions match strictly through run/root lineage above
+    // so they never bleed into unrelated sessions of a delegated target BOT.
+    const hasNonEmptyStr = (value: unknown): boolean => typeof value === 'string' && value.trim().length > 0;
+    const hasAncestorRunIds =
+      Array.isArray(details.ancestorRunIds) && details.ancestorRunIds.some((id) => hasNonEmptyStr(id));
+    if (
+      hasAncestorRunIds ||
+      hasNonEmptyStr(details.parentRunId) ||
+      hasNonEmptyStr(details.rootRunId) ||
+      hasNonEmptyStr(details.rootBotId) ||
+      hasNonEmptyStr(details.rootSessionId)
+    ) {
+      return false;
+    }
+    const executorObj =
+      details.executor && typeof details.executor === 'object'
+        ? (details.executor as Record<string, unknown>)
+        : undefined;
+    const itemBotId =
+      typeof details.botId === 'string'
+        ? details.botId
+        : executorObj?.kind === 'bot' && typeof executorObj.id === 'string'
+          ? executorObj.id
+          : undefined;
+    if (itemBotId !== params.botId) return false;
+    const itemSessionId =
+      typeof details.sessionId === 'string' && details.sessionId.trim() ? details.sessionId.trim() : undefined;
+    if (activeSessionId) {
+      return itemSessionId === activeSessionId;
+    }
+    return true;
+  });
 }
 
 export function resolveMobileAttentionActorSubtitle(

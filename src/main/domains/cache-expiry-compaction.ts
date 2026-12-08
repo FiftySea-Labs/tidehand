@@ -10,6 +10,7 @@ export interface CacheExpiryCompactionOptions {
   enabled: () => boolean;
   isSessionBusy: (sessionId: string) => boolean;
   getSessionBudget: (botId: string, sessionId: string) => { usedTokens: number; windowTokens: number } | undefined;
+  getBotSessionIds?: (botId: string) => Iterable<string>;
   onCompact: (botId: string, sessionId: string) => void;
   now?: () => number;
   setTimer?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
@@ -52,6 +53,8 @@ export function cacheExpiryMinTokens(windowTokens: number): number {
 export class CacheExpiryCompactionScheduler {
   readonly #options: CacheExpiryCompactionOptions;
   readonly #observedTtlMs = new Map<string, number>();
+  readonly #sessionBot = new Map<string, string>();
+  readonly #sessionSelectionKey = new Map<string, string>();
   readonly #armed = new Map<string, ArmedExpiryTimer>();
   readonly #now: () => number;
   readonly #setTimer: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
@@ -64,14 +67,25 @@ export class CacheExpiryCompactionScheduler {
     this.#clearTimer = options.clearTimer ?? ((timer) => clearTimeout(timer));
   }
 
-  observeUsage(sessionId: string, usage: RunUsage | undefined): void {
+  observeUsage(sessionId: string, usage: RunUsage | undefined, botId?: string, selectionKey?: string): void {
+    if (botId) {
+      this.#sessionBot.set(sessionId, botId);
+    }
+    if (selectionKey !== undefined) {
+      const prevSelectionKey = this.#sessionSelectionKey.get(sessionId);
+      if (prevSelectionKey !== undefined && prevSelectionKey !== selectionKey) {
+        this.#observedTtlMs.delete(sessionId);
+        this.#disarm(sessionId);
+      }
+      this.#sessionSelectionKey.set(sessionId, selectionKey);
+    }
     const ttlMs = resolveObservedCacheTtlMs(usage);
     if (ttlMs === null) return;
     if (ttlMs >= CACHE_EXPIRY_COMPACTION_MIN_TTL_MS) {
       this.#observedTtlMs.set(sessionId, ttlMs);
     } else {
       this.#observedTtlMs.delete(sessionId);
-      this.cancel(sessionId);
+      this.#disarm(sessionId);
     }
   }
 
@@ -80,11 +94,12 @@ export class CacheExpiryCompactionScheduler {
   }
 
   beginTurn(sessionId: string): void {
-    this.cancel(sessionId);
+    this.#disarm(sessionId);
   }
 
   sessionIdle(botId: string, sessionId: string): void {
-    this.cancel(sessionId);
+    this.#disarm(sessionId);
+    this.#sessionBot.set(sessionId, botId);
     if (!this.#options.enabled()) return;
     const ttlMs = this.#observedTtlMs.get(sessionId) ?? null;
     if (ttlMs === null || ttlMs < CACHE_EXPIRY_COMPACTION_MIN_TTL_MS) return;
@@ -96,15 +111,27 @@ export class CacheExpiryCompactionScheduler {
   }
 
   cancel(sessionId: string): void {
-    const entry = this.#armed.get(sessionId);
-    if (!entry) return;
-    this.#clearTimer(entry.timer);
-    this.#armed.delete(sessionId);
+    this.#disarm(sessionId);
+    this.#observedTtlMs.delete(sessionId);
+    this.#sessionBot.delete(sessionId);
+    this.#sessionSelectionKey.delete(sessionId);
   }
 
   forgetBot(botId: string): void {
+    const sessionIds = new Set<string>();
     for (const [sessionId, entry] of this.#armed) {
-      if (entry.botId === botId) this.cancel(sessionId);
+      if (entry.botId === botId) sessionIds.add(sessionId);
+    }
+    for (const [sessionId, mappedBotId] of this.#sessionBot) {
+      if (mappedBotId === botId) sessionIds.add(sessionId);
+    }
+    if (this.#options.getBotSessionIds) {
+      for (const sessionId of this.#options.getBotSessionIds(botId)) {
+        sessionIds.add(sessionId);
+      }
+    }
+    for (const sessionId of sessionIds) {
+      this.cancel(sessionId);
     }
   }
 
@@ -114,6 +141,15 @@ export class CacheExpiryCompactionScheduler {
     }
     this.#armed.clear();
     this.#observedTtlMs.clear();
+    this.#sessionBot.clear();
+    this.#sessionSelectionKey.clear();
+  }
+
+  #disarm(sessionId: string): void {
+    const entry = this.#armed.get(sessionId);
+    if (!entry) return;
+    this.#clearTimer(entry.timer);
+    this.#armed.delete(sessionId);
   }
 
   #fire(botId: string, sessionId: string, dueAt: number): void {

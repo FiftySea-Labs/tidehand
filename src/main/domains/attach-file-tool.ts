@@ -18,6 +18,7 @@ import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './t
 import { isExternalGroupChannel } from './trusted-policy';
 import { isSensitiveWorkspacePath } from './turn-changes';
 import { resolveAuthorizedReadRoots, resolveExecutorWorkspace, type ReadGrantRow } from './workspace-tools';
+import { formatPreApprovalReadTarget, isAbsolutePathOutsideRoots } from './workspace/read-ops';
 
 export const RUN_ATTACHMENTS_STAGE_TABLE = 'run_attachments_stage';
 const MAX_STAGED_DELIVERABLES_PER_RUN = 10;
@@ -134,6 +135,18 @@ export async function resolveAuthorizedFileForExport(
     if (err instanceof HostError && (err.code === 'FS_PERMISSION_TIMEOUT' || err.code === 'EXECUTION_CANCELLED')) {
       throw err;
     }
+    if (isAbsolute(requestedPath) && (await isAbsolutePathOutsideRoots(requestedPath, roots, execution.signal))) {
+      throw new HostError('TOOL_PERMISSION_REQUIRED', {
+        reason: 'Attaching a file outside the bound workspace requires Trusted mode or an authorized folder.',
+        requiredState: { permissionPolicy: 'trusted', alternative: 'place file inside workspace' },
+        next: 'Call open_settings_link({ scope: "executor_inspector", section: "permissions" }) to guide the user.',
+        suggestedLink: {
+          scope: 'executor_inspector',
+          section: 'permissions',
+          reason: 'Adjust permission policy in the inspector.',
+        },
+      });
+    }
     throw new HostError('RESOURCE_UNREADABLE');
   }
 
@@ -214,14 +227,6 @@ export async function executeAttachFile(deps: {
     throw new HostError('TOO_MANY_ATTACHMENTS', { max: MAX_STAGED_DELIVERABLES_PER_RUN });
   }
 
-  const { realPath, relPath } = await resolveAuthorizedFileForExport(
-    store,
-    execution,
-    activeGrants,
-    input.path,
-    principalPolicy,
-    dataRoot,
-  );
   if (isExternalGroupChannel(execution.run)) {
     if (!approveRead) {
       throw new HostError('TOOL_APPROVAL_REQUIRED', {
@@ -229,16 +234,30 @@ export async function executeAttachFile(deps: {
         reason: 'EXTERNAL_GROUP_WORKSPACE_READ',
       });
     }
+    const runOutputDir =
+      typeof execution.prepared.metadata?.runOutputDir === 'string'
+        ? execution.prepared.metadata.runOutputDir
+        : undefined;
+    const ws = resolveExecutorWorkspace(store, execution.run, principalPolicy, dataRoot, runOutputDir);
+    const previewTarget = formatPreApprovalReadTarget(input.path, ws.workspacePath);
     await approveRead({
       toolName: ATTACH_FILE_SPEC.name,
-      target: relPath,
+      target: previewTarget,
       previewInput: {
-        path: relPath,
+        path: previewTarget,
         ...(input.name ? { name: input.name } : {}),
         ...(input.caption ? { caption: input.caption } : {}),
       },
     });
   }
+  const { realPath } = await resolveAuthorizedFileForExport(
+    store,
+    execution,
+    activeGrants,
+    input.path,
+    principalPolicy,
+    dataRoot,
+  );
   onIntent?.();
   const bytes = await withFsTimeout(() => readFile(realPath), {
     targetPath: realPath,

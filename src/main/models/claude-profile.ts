@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { access, mkdir, rm } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { access, mkdir, open, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -11,6 +12,7 @@ import { buildModelProxyEnv } from './proxy-env';
 import { record, str, type Connection } from './types';
 
 const execute = promisify(execFile);
+const MAX_ISOLATED_CREDENTIALS_BYTES = 256 * 1024;
 
 export type ClaudeLoginStatus = {
   loggedIn: boolean;
@@ -123,6 +125,56 @@ export function claudeProfiles(root: string, localHome?: string) {
     return dir;
   }
 
+  /**
+   * Stages an ephemeral, credential-only Claude config directory for non-owner shared runs
+   * so Owner's `~/.claude` or subscription profile (projects, history, plugins, CLAUDE.md,
+   * settings) is never exposed. Rejects symlinks, non-regular files, and oversized files.
+   */
+  async function prepareIsolatedConfigDir(
+    connection: Connection,
+    targetDir: string,
+    options?: { readKeychainCredentials?: () => Promise<string | undefined> },
+  ): Promise<string> {
+    await mkdir(targetDir, { recursive: true, mode: 0o700 });
+    const sourceDir = profileDir(connection);
+    const credPath = join(sourceDir, '.credentials.json');
+    let credentialsRaw: string | undefined;
+    try {
+      const fd = await open(credPath, constants.O_RDONLY | constants.O_NOFOLLOW);
+      try {
+        const st = await fd.stat();
+        if (st.isFile() && st.size > 0 && st.size <= MAX_ISOLATED_CREDENTIALS_BYTES) {
+          const content = await fd.readFile({ encoding: 'utf8' });
+          if (content.trim().length > 0) {
+            credentialsRaw = content;
+          }
+        }
+      } finally {
+        await fd.close();
+      }
+    } catch {
+      // Source .credentials.json absent, symlinked, or unreadable; check local keychain fallback below.
+    }
+    if (!credentialsRaw && connection.authMode === 'local' && options?.readKeychainCredentials) {
+      try {
+        const keychainRaw = await options.readKeychainCredentials();
+        if (
+          keychainRaw &&
+          keychainRaw.trim().length > 0 &&
+          Buffer.byteLength(keychainRaw, 'utf8') <= MAX_ISOLATED_CREDENTIALS_BYTES
+        ) {
+          credentialsRaw = keychainRaw;
+        }
+      } catch {
+        // Keychain entry unavailable.
+      }
+    }
+    if (credentialsRaw) {
+      await writeFile(join(targetDir, '.credentials.json'), credentialsRaw, { mode: 0o600 });
+    }
+    return targetDir;
+  }
+
   async function forget(connection: Connection): Promise<void> {
     if (connection.authMode === 'local') return;
     const id = connection.profileId;
@@ -188,6 +240,7 @@ export function claudeProfiles(root: string, localHome?: string) {
     readCliStatus,
     inspectLocal,
     prepare,
+    prepareIsolatedConfigDir,
     forget,
     fingerprintFromStatus,
     startCliLogin,

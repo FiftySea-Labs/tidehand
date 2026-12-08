@@ -23,6 +23,7 @@ import {
   type WorkspaceDocSnapshotRecord,
 } from '../../context/workspace-instructions-snapshot';
 import type { HarnessCompactionOwnership } from '../../models/harness-descriptors';
+import { defaultSelection } from '../../models/settings';
 import type { NativeMidTurnCompaction } from '../../models/types';
 import { CacheExpiryCompactionScheduler } from '../cache-expiry-compaction';
 import { OWNER_PRINCIPAL_ID } from '../../remote/acl/types';
@@ -95,7 +96,8 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
   }
 
   function getLiveWarmPrefix(sessionId: string, compactionKey: string, selectionUsed?: ModelSelection) {
-    return warmPrefixStore.lookup(sessionId, compactionKey, selectionUsed);
+    const effectiveSelection = selectionUsed ?? defaultSelection(deps.store, 'bot');
+    return warmPrefixStore.lookup(sessionId, compactionKey, effectiveSelection);
   }
 
   function invalidateBotWarmPrefixes(botId: string): void {
@@ -144,6 +146,11 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
         windowTokens: resolveEffectiveAutoCompactWindow(breakdown.windowTokens, bot.allowExtendedContextWindow),
       };
     },
+    getBotSessionIds: (botId) =>
+      deps.store
+        .list<Session>(STORE_TABLES.bot_sessions)
+        .filter((s) => s.botId === botId)
+        .map((s) => s.id),
     onCompact: (botId, sessionId) => {
       void runAutoCompactAsync(botId, sessionId, { preExpiry: true });
     },
@@ -1033,7 +1040,8 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
     recordWarmPrefixSnapshot,
     invalidateBotWarmPrefixes,
     beginTurn: (sessionId: string) => cacheExpiryCompaction.beginTurn(sessionId),
-    observeUsage: (sessionId: string, usage?: Data) => cacheExpiryCompaction.observeUsage(sessionId, usage),
+    observeUsage: (sessionId: string, usage?: Data, botId?: string, selectionKey?: string) =>
+      cacheExpiryCompaction.observeUsage(sessionId, usage, botId, selectionKey),
     sessionIdle: (botId: string, sessionId: string) => cacheExpiryCompaction.sessionIdle(botId, sessionId),
     forgetBot: (botId: string) => cacheExpiryCompaction.forgetBot(botId),
     dispose: () => cacheExpiryCompaction.dispose(),
