@@ -30,6 +30,7 @@ import { createElectronUpdaterBackend } from './desktop/electron-updater-adapter
 import { armPosixExitWatchdog, runBoundedShutdown } from './desktop/exit-watchdog';
 import { createDesktopHost } from './desktop/host';
 import { createHostRouter, type HostRouter } from './desktop/host-router';
+import { registerDesktopRendererEventBridges } from './desktop/network-bridge';
 import { mapRemoteTopicEventToRendererDispatch } from './desktop/remote-event-router';
 import { resolveSystemProxyForUrl } from './remote/proxy-agent';
 import { resolveMainBuildCommit } from './core/build-info';
@@ -69,7 +70,6 @@ import { registerModelNetworkFetch, registerModelProxyResolver } from './models/
 import { fetchRuntimeAsset } from './models/runtimes/electron-download';
 import { HostError } from '../shared/host';
 import type { SystemAppearanceState } from '../shared/appearance';
-import type { RendererLogEntry } from '../shared/diagnostics';
 
 const mainLog = createLogger('lifecycle');
 const processLog = createLogger('process');
@@ -638,11 +638,8 @@ function createWindow(options: { initialRoute?: string } = {}) {
 }
 
 ipcMain.on('appearance:bootstrap', (event) => {
-  if (!allowedSender(event) || !appearance) {
-    event.returnValue = undefined;
-    return;
-  }
-  event.returnValue = appearance.getBootstrapSnapshot(readSystemAppearanceState());
+  event.returnValue =
+    allowedSender(event) && appearance ? appearance.getBootstrapSnapshot(readSystemAppearanceState()) : undefined;
 });
 
 ipcMain.on('presentation:set', (event, language: unknown, theme: unknown) => {
@@ -688,9 +685,12 @@ ipcMain.handle('tidehand:invoke', async (event, action, input) => {
   return host.invoke(action, input);
 });
 
-ipcMain.on('tidehand:log', (event, entries: unknown) => {
-  if (!allowedSender(event) || !host || !Array.isArray(entries)) return;
-  host.diagnostics.logger.ingestRendererLogs(entries as RendererLogEntry[]);
+registerDesktopRendererEventBridges({
+  ipcMain,
+  allowedSender,
+  onLogs: (entries) => host?.diagnostics.logger.ingestRendererLogs(entries),
+  onNetworkChange: (kind) => remoteClients?.onNetworkChange(kind),
+  onOnlineResume: () => host?.onChannelsSystemResume(),
 });
 
 async function startDesktopApp() {

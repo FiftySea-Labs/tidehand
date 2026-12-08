@@ -1,5 +1,5 @@
-import { realpathSync, statSync } from 'node:fs';
-import { access, realpath, stat } from 'node:fs/promises';
+import { statSync } from 'node:fs';
+import { access, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { HostError, type Execution, type Run } from '../../../shared/host';
@@ -11,6 +11,7 @@ import {
 } from '../../policy/workspace-scope';
 import type { PrincipalAclPolicy } from '../../remote/acl';
 import { DEFAULT_FS_READ_TIMEOUT_MS, withFsTimeout } from '../fs-async-guard';
+import { safeRealpath, safeRealpathSync } from '../safe-realpath';
 import { within } from '../skills';
 import {
   isExternalGroupChannel,
@@ -130,7 +131,7 @@ export function assertSafeDirectoryRootSync(rawPath: string, options: DirectoryB
   }
   let real: string;
   try {
-    real = realpathSync(trimmed);
+    real = safeRealpathSync(trimmed);
     if (!statSync(real).isDirectory()) {
       throw new HostError('INVALID_DIRECTORY', options.field ? { field: options.field } : undefined);
     }
@@ -220,7 +221,7 @@ export async function isProtectedExternalPath(
 ): Promise<boolean> {
   for (const allowed of allowedReadFilePaths) {
     try {
-      const allowedReal = await withFsTimeout(() => realpath(resolve(allowed)), {
+      const allowedReal = await withFsTimeout(() => safeRealpath(resolve(allowed)), {
         targetPath: allowed,
         timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
         signal,
@@ -232,12 +233,12 @@ export async function isProtectedExternalPath(
   }
   if (dataRoot) {
     try {
-      const realDataRoot = await realpath(dataRoot);
+      const realDataRoot = await safeRealpath(dataRoot);
       if (within(realDataRoot, realPath)) {
         let inOwnWorkspace = false;
         if (ownWorkspacePath) {
           try {
-            inOwnWorkspace = within(await realpath(ownWorkspacePath), realPath);
+            inOwnWorkspace = within(await safeRealpath(ownWorkspacePath), realPath);
           } catch {
             // Fall through to block.
           }
@@ -269,7 +270,7 @@ export async function resolveRunReadFileTarget(
   if (!runReadFilePaths.length || !isAbsolute(requested)) return undefined;
   let candidateReal: string;
   try {
-    candidateReal = await withFsTimeout(() => realpath(resolve(requested)), {
+    candidateReal = await withFsTimeout(() => safeRealpath(resolve(requested)), {
       targetPath: requested,
       timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
       signal,
@@ -282,7 +283,7 @@ export async function resolveRunReadFileTarget(
   }
   for (const allowed of runReadFilePaths) {
     try {
-      const allowedReal = await withFsTimeout(() => realpath(resolve(allowed)), {
+      const allowedReal = await withFsTimeout(() => safeRealpath(resolve(allowed)), {
         targetPath: allowed,
         timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
         signal,
@@ -314,7 +315,7 @@ export async function resolveTrustedExternalReadTarget(
   if (!isTrustedOwnerBypass(ws.policy, { isGroupChannel, nonOwnerRun: nonOwner, isNativeGroupChat })) return undefined;
   let realPath: string;
   try {
-    realPath = await withFsTimeout(() => realpath(resolve(requested)), {
+    realPath = await withFsTimeout(() => safeRealpath(resolve(requested)), {
       targetPath: requested,
       timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
       signal,
@@ -353,7 +354,7 @@ export async function resolveAuthorizedReadRoots(
   for (const dir of options?.trustedDefaultDirs ?? []) {
     try {
       trustedDefaultRealSet.add(
-        await withFsTimeout(() => realpath(dir), {
+        await withFsTimeout(() => safeRealpath(dir), {
           targetPath: dir,
           timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
           signal,
@@ -371,7 +372,7 @@ export async function resolveAuthorizedReadRoots(
   ) => {
     if (!candidate) return;
     try {
-      const real = await withFsTimeout(() => realpath(candidate), {
+      const real = await withFsTimeout(() => safeRealpath(candidate), {
         targetPath: candidate,
         timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
         signal,
@@ -436,7 +437,7 @@ export async function resolveScopedTarget(
     if (!ws.workspacePath) throw new HostError('RESOURCE_OUT_OF_SCOPE');
     let realWorkspace: string;
     try {
-      realWorkspace = await withFsTimeout(() => realpath(ws.workspacePath!), {
+      realWorkspace = await withFsTimeout(() => safeRealpath(ws.workspacePath!), {
         targetPath: ws.workspacePath,
         timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
         signal,
@@ -453,7 +454,7 @@ export async function resolveScopedTarget(
 
   let realPath: string;
   try {
-    realPath = await withFsTimeout(() => realpath(candidatePath), {
+    realPath = await withFsTimeout(() => safeRealpath(candidatePath), {
       targetPath: candidatePath,
       timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
       signal,
@@ -502,12 +503,12 @@ export async function resolveCodexSystemSkillTarget(
   let codexBase: string;
   let realPath: string;
   try {
-    codexBase = await withFsTimeout(() => realpath(join(dataRoot, 'model-runtimes', 'codex')), {
+    codexBase = await withFsTimeout(() => safeRealpath(join(dataRoot, 'model-runtimes', 'codex')), {
       targetPath: dataRoot,
       timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
       signal,
     });
-    realPath = await withFsTimeout(() => realpath(resolve(requested)), {
+    realPath = await withFsTimeout(() => safeRealpath(resolve(requested)), {
       targetPath: requested,
       timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
       signal,
@@ -523,7 +524,7 @@ export async function resolveCodexSystemSkillTarget(
   }
   const systemRoot = join(codexBase, parts[0]!, 'skills', '.system');
   try {
-    const realSystemRoot = await realpath(systemRoot);
+    const realSystemRoot = await safeRealpath(systemRoot);
     if (!within(realSystemRoot, realPath)) return undefined;
     return { realPath, matchedRoot: { root: realSystemRoot, label: 'codex-system-skills' } };
   } catch {

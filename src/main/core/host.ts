@@ -876,7 +876,7 @@ export function createCoreHost(
   }, models.handlers['models.saveConnection']);
 
   const shutdownAbort = new AbortController();
-  const scheduler = createScheduler(store, runtime, domains);
+  const scheduler = createScheduler(store, runtime, domains, Date.now, remoteEventBus);
   const shutdownSignal = shutdownAbort.signal;
   domains.bindRuntimePorts?.({
     compactionSummarizer: createHostCompactionSummarizer(models),

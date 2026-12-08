@@ -117,6 +117,7 @@ export interface MobileActiveGroupRunEntry {
 export interface QueuedSessionRun {
   runId: string;
   text: string;
+  restorePaused?: boolean;
 }
 
 export interface PairingProgressState {
@@ -266,6 +267,7 @@ export interface RemoteAppContextValue {
   updateQueuedMessage: (sessionId: string, runId: string, text: string) => Promise<void>;
   reorderQueuedMessages: (botId: string, sessionId: string, runIds: string[]) => Promise<void>;
   promoteQueuedToSteer: (sessionId: string, runId: string) => Promise<void>;
+  resumePausedQueue: (sessionId: string, runId: string) => Promise<void>;
   cancelRun: (runId: string) => Promise<void>;
   toggleSidebarPin: (kind: 'bot' | 'group' | 'flow', id: string) => Promise<void>;
   assignBotGroup: (ref: { kind: 'bot' | 'group'; id: string }, groupId: string | null) => Promise<void>;

@@ -278,6 +278,10 @@ export function FlowPage(props: {
     void quickAction.execute(() => invoke('runs.cancel', { runId }), refreshHostViews);
   }
 
+  function resumeQueuedRun(runId: string) {
+    void quickAction.execute(() => invoke('runs.resumePausedQueue', { runId }), refreshHostViews);
+  }
+
   const stepResults = () => selected()?.result?.stepResults as Record<string, FlowStepExecutionState> | undefined;
 
   function handleSelectStep(stepId: string | undefined) {
@@ -609,6 +613,7 @@ export function FlowPage(props: {
                       runs={list()}
                       selectedId={selected()?.id}
                       onSelect={openRunInRunsPane}
+                      onResumeQueued={resumeQueuedRun}
                       onCancelQueued={cancelRun}
                     />
                   )}

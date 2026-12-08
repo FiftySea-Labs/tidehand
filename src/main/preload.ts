@@ -31,6 +31,7 @@ const bridge: TideHandBridge = {
   invoke: ((action: string, input?: Data) =>
     ipcRenderer.invoke('tidehand:invoke', action, input)) as TideHandBridge['invoke'],
   logBatch: (entries) => ipcRenderer.send('tidehand:log', entries),
+  notifyNetworkChange: (online) => ipcRenderer.send('tidehand:network-change', online),
   subscribe(listener) {
     listeners.add(listener);
     if (!ipcAttached) {

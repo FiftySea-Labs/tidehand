@@ -15,17 +15,26 @@ import {
 import { evaluatePopupRequest, selectNextActiveTabAfterClose } from './popup-policy';
 import {
   buildTabWebPreferences,
+  createProfileTabCapGuard,
   escapeBrowserChromeHtml as escapeHtml,
   isAllowedBrowserPermission,
   isAllowedBrowserViewUrl,
   isBrowserWindowWatched,
+  pickEvictableTabWithDraftProbe,
   probeWebContentsHasUnsentDraft,
   resolveBrowserPagePreloadPath,
   shouldActivateNewBrowserTab,
+  UNSENT_DRAFT_PROBE_TIMEOUT_MS,
   UNSENT_FORM_DRAFT_PROBE_SCRIPT,
 } from './tab-guards';
 
-export { probeWebContentsHasUnsentDraft, shouldActivateNewBrowserTab, UNSENT_FORM_DRAFT_PROBE_SCRIPT };
+export {
+  pickEvictableTabWithDraftProbe,
+  probeWebContentsHasUnsentDraft,
+  shouldActivateNewBrowserTab,
+  UNSENT_DRAFT_PROBE_TIMEOUT_MS,
+  UNSENT_FORM_DRAFT_PROBE_SCRIPT,
+};
 
 const LOOPBACK_PEERS = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 const CHROME_TOOLBAR_HEIGHT = 50;
@@ -590,14 +599,15 @@ export function createElectronBrowserController(options?: {
   const isProfileWindowWatched = (profileKey: string): boolean =>
     isBrowserWindowWatched(visibleWindow, visibleProfileKey, profileKey);
 
-  function evictOneIdleProfileTab(profileKey: string): boolean {
-    const oldest = profileViews(profileKey)
-      .filter((v) => v.sessions.size === 0 && v.tabId !== activeTabByProfile.get(profileKey) && !v.hasUnsentDraft)
-      .sort((a, b) => a.lastUsedSeq - b.lastUsedSeq)[0];
-    if (!oldest) return false;
-    closeTab(oldest.tabId);
-    return true;
-  }
+  const profileCapGuard = createProfileTabCapGuard({
+    maxTabs: MAX_TABS_PER_PROFILE,
+    isDisposed: () => disposed,
+    getTabCount: profileTabCount,
+    getViews: profileViews,
+    hasView: (id) => views.has(id),
+    getActiveTabId: (profileKey) => activeTabByProfile.get(profileKey),
+    closeTab,
+  });
 
   function createTab(
     profile: ResolvedBrowserProfile,
@@ -606,9 +616,6 @@ export function createElectronBrowserController(options?: {
     popup?: PopupAdoptOptions,
   ): LiveViewEntry {
     profilesByKey.set(profile.key, profile);
-    if (profileTabCount(profile.key) >= MAX_TABS_PER_PROFILE) {
-      evictOneIdleProfileTab(profile.key);
-    }
 
     const tabId = randomUUID();
     const tabSession = electronSession.fromPartition(profile.partition, { cache: profile.persistent });
@@ -686,13 +693,10 @@ export function createElectronBrowserController(options?: {
     });
     wc.setWindowOpenHandler(({ url: target, referrer, postBody, disposition }) => {
       if (disposed || !views.has(tabId)) return { action: 'deny' };
-      if (profileTabCount(profile.key) >= MAX_TABS_PER_PROFILE) {
-        evictOneIdleProfileTab(profile.key);
-      }
       const decision = evaluatePopupRequest({
         disposition,
         url: target,
-        currentTabCount: profileTabCount(profile.key),
+        currentTabCount: profileCapGuard.effectiveTabCountForPopup(profile.key, tabId),
         maxTabs: MAX_TABS_PER_PROFILE,
         isUrlAllowed: isAllowedBrowserViewUrl,
       });
@@ -753,6 +757,7 @@ export function createElectronBrowserController(options?: {
       if (client.autoAttach) client.attach(entry);
     }
 
+    if (profileTabCount(profile.key) > MAX_TABS_PER_PROFILE) void profileCapGuard.evictExcess(profile.key, tabId);
     void evictOverflow(tabId);
     if (visibleProfileKey === profile.key) syncVisibleWindowLayout();
     options?.onStateChanged?.();

@@ -391,6 +391,16 @@ export function ScheduleEditor(props: {
           <Show when={boundSessionConfirmedUnavailable() && isAutoCreateSelected()}>
             <p class="muted">{t('desktop.operations.unavailableConversationAutoCreate')}</p>
           </Show>
+          <Show
+            when={
+              boundSessionConfirmedUnavailable() &&
+              !isAutoCreateSelected() &&
+              sessionId() === existingBoundSessionId() &&
+              activeChatSessions().length > 0
+            }
+          >
+            <p class="muted">{t('desktop.operations.unavailableConversationPickAnother')}</p>
+          </Show>
         </Show>
         <ErrorNotice error={sessions.error()} onRetry={sessions.refresh} />
         <Field

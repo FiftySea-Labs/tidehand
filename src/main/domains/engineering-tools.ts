@@ -14,7 +14,7 @@
 
 import { execFile } from 'node:child_process';
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { readdir, readFile, realpath, stat } from 'node:fs/promises';
+import { readdir, readFile, stat } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -30,6 +30,7 @@ import {
   withFsTimeout,
   yieldEventLoop,
 } from './fs-async-guard';
+import { safeRealpath } from './safe-realpath';
 import { assertNoSecretFields, assertOwnerSettingsWrite } from './settings-tools';
 import { assessShellCommand } from '../policy/shell-guard';
 import type { TrustedSafetyFloorCategory } from '../policy/trusted-policy';
@@ -530,7 +531,7 @@ export async function executeEngineeringTool(deps: {
     const candidate = isAbsolute(parsed.path)
       ? resolve(parsed.path)
       : resolve(
-          await withFsTimeout(() => realpath(baseRoot), {
+          await withFsTimeout(() => safeRealpath(baseRoot), {
             targetPath: baseRoot,
             timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
             signal: execution.signal,
@@ -539,7 +540,7 @@ export async function executeEngineeringTool(deps: {
         );
     let realPath: string;
     try {
-      realPath = await withFsTimeout(() => realpath(candidate), {
+      realPath = await withFsTimeout(() => safeRealpath(candidate), {
         targetPath: candidate,
         timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
         signal: execution.signal,
@@ -589,14 +590,14 @@ export async function executeEngineeringTool(deps: {
       const candidate = isAbsolute(parsed.path)
         ? resolve(parsed.path)
         : resolve(
-            await withFsTimeout(() => realpath(baseRoot), {
+            await withFsTimeout(() => safeRealpath(baseRoot), {
               targetPath: baseRoot,
               timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
               signal: execution.signal,
             }),
             parsed.path,
           );
-      const realStart = await withFsTimeout(() => realpath(candidate), {
+      const realStart = await withFsTimeout(() => safeRealpath(candidate), {
         targetPath: candidate,
         timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
         signal: execution.signal,
@@ -688,7 +689,7 @@ export async function executeEngineeringTool(deps: {
         const nextPath = join(current, ent.name);
         let realNext: string;
         try {
-          realNext = await withFsTimeout(() => realpath(nextPath), {
+          realNext = await withFsTimeout(() => safeRealpath(nextPath), {
             targetPath: nextPath,
             timeoutMs: remainingMs(),
             signal: execution.signal,

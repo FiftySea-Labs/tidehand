@@ -20,6 +20,7 @@ import { seedMobileAvatarCache } from '../../features/media/avatarCache';
 import { uint8ArrayToBase64 } from '../../features/media/binaryUtils';
 import { getHostArtifactsDir } from '../../features/media/hostMediaCache';
 import { uploadAttachmentChunked } from '../../features/media/transferClient';
+import { useHostSessionStore } from '../../stores/remoteStores';
 import type { PairedHostCredential } from '../../transport/secureStore';
 import type { UploadedMobileAttachment } from './types';
 
@@ -50,11 +51,14 @@ export function useFilesAndBotLifecycleActions(deps: FilesAndBotLifecycleActionD
     ): Promise<UploadedMobileAttachment> => {
       const rpc = getActiveRpc();
       if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      const connState = useHostSessionStore.getState().connectionState;
+      const transport = connState.kind === 'online' ? connState.route : undefined;
       const result = await uploadAttachmentChunked(rpc, {
         owner,
         name: file.name,
         mimeType: file.mimeType,
         bytes: file.bytes,
+        transport,
         signal: options?.signal,
         onProgress: options?.onProgress,
       });
@@ -134,9 +138,12 @@ export function useFilesAndBotLifecycleActions(deps: FilesAndBotLifecycleActionD
     async (runId: string, artifactId: string, onProgress?: (percent: number) => void) => {
       const rpc = getActiveRpc();
       if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      const connState = useHostSessionStore.getState().connectionState;
+      const transport = connState.kind === 'online' ? connState.route : undefined;
       return downloadArtifactChunked(rpc, {
         runId,
         artifactId,
+        transport,
         onProgress: onProgress ? (pct) => onProgress(pct) : undefined,
       });
     },
@@ -151,9 +158,12 @@ export function useFilesAndBotLifecycleActions(deps: FilesAndBotLifecycleActionD
     ) => {
       const rpc = getActiveRpc();
       if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      const connState = useHostSessionStore.getState().connectionState;
+      const transport = connState.kind === 'online' ? connState.route : undefined;
       const res = await downloadAttachmentChunked(rpc, {
         attachmentId,
         owner,
+        transport,
         onProgress: onProgress ? (pct) => onProgress(pct) : undefined,
       });
       let localUri: string | undefined;

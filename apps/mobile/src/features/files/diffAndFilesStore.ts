@@ -1,5 +1,6 @@
-import { RemoteProtocolError, type RemoteRpcClient } from '@tidehand/remote-protocol';
+import { RemoteProtocolError, type RemoteRpcClient, type TransportMode } from '@tidehand/remote-protocol';
 import { mobileCryptoProvider } from '../../transport/mobileCrypto';
+import { resolveMobileTransferConcurrency } from '../media/transferClient';
 
 export interface UnifiedDiffLine {
   kind: 'context' | 'add' | 'del' | 'hunk';
@@ -81,6 +82,7 @@ export async function downloadArtifactChunked(
     runId: string;
     artifactId: string;
     chunkSize?: number;
+    transport?: TransportMode | string;
     onProgress?: (percent: number, receivedChunks: number, totalChunks: number) => void;
   },
 ): Promise<{ name: string; mimeType: string; bytes: Uint8Array; sha256: string }> {
@@ -104,7 +106,7 @@ export async function downloadArtifactChunked(
   let totalLen = 0;
   let completed = 0;
   let nextIdx = 0;
-  const concurrency = Math.min(4, Math.max(1, init.totalChunks));
+  const concurrency = Math.min(resolveMobileTransferConcurrency(params.transport), Math.max(1, init.totalChunks));
 
   const worker = async () => {
     while (nextIdx < init.totalChunks) {
@@ -162,6 +164,7 @@ export async function downloadAttachmentChunked(
     attachmentId: string;
     owner?: { kind: 'bot' | 'flow'; id: string };
     chunkSize?: number;
+    transport?: TransportMode | string;
     onProgress?: (percent: number, receivedChunks: number, totalChunks: number) => void;
   },
 ): Promise<{ name: string; mimeType: string; bytes: Uint8Array; sha256: string }> {
@@ -185,7 +188,7 @@ export async function downloadAttachmentChunked(
   let totalLen = 0;
   let completed = 0;
   let nextIdx = 0;
-  const concurrency = Math.min(4, Math.max(1, init.totalChunks));
+  const concurrency = Math.min(resolveMobileTransferConcurrency(params.transport), Math.max(1, init.totalChunks));
 
   const worker = async () => {
     while (nextIdx < init.totalChunks) {

@@ -16,6 +16,14 @@ interface TelegramMessage {
   text?: string;
   caption?: string;
   reply_to_message?: { from?: TelegramUser };
+  photo?: unknown[];
+  document?: unknown;
+  voice?: unknown;
+  video?: unknown;
+  video_note?: unknown;
+  audio?: unknown;
+  sticker?: unknown;
+  animation?: unknown;
 }
 
 interface TelegramCallbackQuery {
@@ -64,7 +72,9 @@ export class TelegramChannelDriver implements ChannelDriver {
   private bot?: ChannelBotIdentity;
   private offset = 0;
   private running = false;
+  private reconnectRequested = false;
   private pollController?: AbortController;
+  private wakeRetryWait?: () => void;
   private callbacks?: ChannelDriverCallbacks;
   private readonly channelId: string;
 
@@ -173,6 +183,11 @@ export class TelegramChannelDriver implements ChannelDriver {
         }
       } catch (error) {
         if (!this.running) break;
+        if (this.reconnectRequested) {
+          this.reconnectRequested = false;
+          this.retry.reset();
+          continue;
+        }
         const code = error instanceof HostError ? error.code : 'CHANNEL_NETWORK_ERROR';
         if (code === 'CHANNEL_STOPPED') break;
         if (code === 'CHANNEL_INVALID_TOKEN') {
@@ -191,7 +206,12 @@ export class TelegramChannelDriver implements ChannelDriver {
             : undefined;
         this.callbacks?.onStatus('error', code);
         await new Promise<void>((resolve) => {
-          if (this.retry.schedule(() => resolve(), retryAfterMs) === null) resolve();
+          const done = () => {
+            if (this.wakeRetryWait === done) this.wakeRetryWait = undefined;
+            resolve();
+          };
+          this.wakeRetryWait = done;
+          if (this.retry.schedule(done, retryAfterMs) === null) done();
         });
       }
     }
@@ -224,14 +244,22 @@ export class TelegramChannelDriver implements ChannelDriver {
     const msg = update.message;
     if (!msg || !msg.from) return;
     const rawText = (msg.text ?? msg.caption ?? '').trim();
-    if (!rawText) return;
+    const unsupportedMediaKinds: Array<'image' | 'file' | 'video' | 'voice'> = [];
+    if (!rawText) {
+      if (Array.isArray(msg.photo) && msg.photo.length > 0) unsupportedMediaKinds.push('image');
+      if (msg.sticker) unsupportedMediaKinds.push('image');
+      if (msg.document) unsupportedMediaKinds.push('file');
+      if (msg.voice || msg.audio) unsupportedMediaKinds.push('voice');
+      if (msg.video || msg.video_note || msg.animation) unsupportedMediaKinds.push('video');
+      if (unsupportedMediaKinds.length === 0) return;
+    }
     const isGroup = msg.chat.type === 'group' || msg.chat.type === 'supergroup';
     const username = this.bot?.username?.toLowerCase();
     const mentionTag = username ? `@${username}` : '';
     const mentionedBot = !isGroup || (Boolean(mentionTag) && rawText.toLowerCase().includes(mentionTag));
     const replyToBot = Boolean(msg.reply_to_message?.from && String(msg.reply_to_message.from.id) === this.bot?.id);
     const cleanedText = mentionTag ? rawText.replace(new RegExp(`@${this.bot!.username}`, 'gi'), '').trim() : rawText;
-    if (!cleanedText) return;
+    if (!cleanedText && unsupportedMediaKinds.length === 0) return;
 
     await this.callbacks?.onMessage({
       channelId: this.channelId,
@@ -245,12 +273,33 @@ export class TelegramChannelDriver implements ChannelDriver {
       text: cleanedText,
       mentionedBot,
       replyToBot,
+      ...(unsupportedMediaKinds.length > 0 ? { unsupportedMediaKinds } : {}),
     });
+  }
+
+  triggerReconnect(): void {
+    if (!this.running) return;
+    this.reconnectRequested = true;
+    this.retry.reset();
+    if (this.wakeRetryWait) {
+      this.retry.cancel();
+      this.retry.arm();
+      const wake = this.wakeRetryWait;
+      this.wakeRetryWait = undefined;
+      wake();
+    }
+    this.pollController?.abort();
   }
 
   async stop(): Promise<void> {
     this.running = false;
+    this.reconnectRequested = false;
     this.retry.cancel();
+    if (this.wakeRetryWait) {
+      const wake = this.wakeRetryWait;
+      this.wakeRetryWait = undefined;
+      wake();
+    }
     this.pollController?.abort();
     this.pollController = undefined;
   }

@@ -36,6 +36,9 @@ import {
   type RunPriority,
 } from './run-parking';
 import { createRunSteerAndQueueHandlers } from './run-steer-handlers';
+import { recoverRunsOnBoot, STALE_RESTORE_QUEUE_MS } from './run-recovery';
+
+export { STALE_RESTORE_QUEUE_MS };
 
 const runLog = createLogger('runtime:runs');
 
@@ -405,6 +408,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
           break;
         }
         if (active.has(run.id)) continue;
+        if (run.restorePaused === true) continue;
         const priority = runPriority(run);
         const key = targetKey(run.request);
         const editLocked = isEditLocked(run);
@@ -1195,6 +1199,19 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       publish();
       return get(runId)!;
     },
+    resumePausedQueue(id) {
+      const current = get(id);
+      if (!current) throw new HostError('NOT_FOUND');
+      if (current.status !== 'queued' || active.has(id)) throw new HostError('RUN_NOT_QUEUED');
+      if (promotingRuns.has(id)) throw new HostError('QUEUED_RUN_EDIT_LOCKED', { runId: id });
+      if (!current.restorePaused) return current;
+      const updated = update(id, 'restore_resumed', {
+        restorePaused: undefined,
+        restorePauseReason: undefined,
+      });
+      publish();
+      return updated;
+    },
     settleBotApprovalsOnTrustedUpgrade(botId) {
       const settled = attention.settleBotApprovalsOnTrustedUpgrade(botId);
       if (settled > 0) publish();
@@ -1367,7 +1384,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
     isBusy(request: RunRequest) {
       return (
         Array.from(active.values()).some((item) => item.key === targetKey(request)) ||
-        queryQueuedRuns(store).some((r) => targetKey(r.request) === targetKey(request))
+        queryQueuedRuns(store).some((r) => !r.restorePaused && targetKey(r.request) === targetKey(request))
       );
     },
     invalidateSchedule(id: string, exemptRunId?: string) {
@@ -1376,31 +1393,18 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
     },
     recover() {
       attention.recover();
-      const queuedLocked: Run[] = [];
-      for (const run of store.list<Run>('runs')) {
-        if (terminal(run.status)) continue;
-        if (run.status === 'queued') {
-          if (run.editLockedAt !== undefined) queuedLocked.push(run);
-          continue;
-        }
-        if (run.status === 'preparing' && !attempts(run.id).some((a) => a.sent))
-          update(run.id, 'requeued', { status: 'queued' });
-        else
-          finish(run.id, undefined, 'interrupted', {
-            error: 'APP_INTERRUPTED',
-            needsVerification: thisRunInDoubt(run.id) || undefined,
-          });
-      }
-      if (queuedLocked.length > 0) {
-        store.transaction(() => {
-          for (const run of queuedLocked) {
-            const latest = get(run.id);
-            if (latest && latest.status === 'queued' && latest.editLockedAt !== undefined) {
-              store.put<Run>('runs', { ...latest, editLockedAt: undefined });
-            }
-          }
-        });
-      }
+      recoverRunsOnBoot({
+        store,
+        now,
+        get,
+        terminal,
+        targetKey,
+        hasSentAttempt: (id) => attempts(id).some((a) => a.sent),
+        isInDoubt: thisRunInDoubt,
+        update,
+        finishInterrupted: (id, needsVerification) =>
+          finish(id, undefined, 'interrupted', { error: 'APP_INTERRUPTED', needsVerification }),
+      });
     },
     expire() {
       attention.expire();

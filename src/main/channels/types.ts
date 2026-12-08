@@ -50,6 +50,9 @@ export interface InboundChannelMediaRef {
   encryptedQuery?: string;
   aesKeyBase64?: string;
   aesKeyHex?: string;
+  messageId?: string;
+  fileKey?: string;
+  resourceType?: 'image' | 'file';
   fileName?: string;
   byteLength?: number;
   encryptedByteLength?: number;
@@ -134,14 +137,24 @@ export interface ChannelDriverCallbacks {
 
 export interface ChannelDriver {
   readonly supportsInteractiveCards?: boolean;
+  readonly maxOutboundMediaBytes?: number;
   start(
     credentials: Record<string, string>,
     config: ChannelDriverConfig,
     callbacks: ChannelDriverCallbacks,
   ): Promise<{ botIdentity?: ChannelBotIdentity }>;
   stop(): Promise<void>;
-  sendText(chatId: string, text: string, replyToMessageId?: string): Promise<{ messageId?: string }>;
-  sendMedia?(chatId: string, media: OutboundChannelMedia): Promise<{ messageId?: string }>;
+  sendText(
+    chatId: string,
+    text: string,
+    replyToMessageId?: string,
+    options?: { threadId?: string },
+  ): Promise<{ messageId?: string }>;
+  sendMedia?(
+    chatId: string,
+    media: OutboundChannelMedia,
+    options?: { replyToMessageId?: string; threadId?: string },
+  ): Promise<{ messageId?: string }>;
   downloadInboundMedia?(refs: InboundChannelMediaRef[]): Promise<DownloadedInboundMediaResult[]>;
   sendApprovalCard(chatId: string, spec: ApprovalCardSpec): Promise<{ messageId?: string }>;
   updateApprovalResult?(chatId: string, messageId: string, resolved: 'approved' | 'denied' | 'expired'): Promise<void>;

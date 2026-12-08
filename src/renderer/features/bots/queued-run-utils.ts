@@ -17,6 +17,19 @@ export function formatInlinePreviewText(raw: string): string {
 }
 
 /**
+ * Selects the currently executing active run for a BOT session.
+ * Prefers non-queued in-flight runs and never selects `restorePaused` queued runs
+ * so post-restart paused turns stay in `ComposerQueueCollar` with Resume/Cancel controls
+ * instead of locking the session composer in `inProgress` state.
+ */
+export function selectActiveSessionRun(runs: readonly Run[], activeStatuses: ReadonlySet<string>): Run | undefined {
+  return (
+    runs.find((r) => activeStatuses.has(r.status) && r.status !== 'queued') ??
+    runs.find((r) => activeStatuses.has(r.status) && r.restorePaused !== true)
+  );
+}
+
+/**
  * Returns true only for user-authored queued chat messages that belong in the
  * editable/reorderable composer queue collar. Internal system wakeups
  * (`delegationWakeup`, `wait_wake`) and scheduled/proactive runs execute

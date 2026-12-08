@@ -700,6 +700,7 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
     'flows.exportMarkdown': { kind: 'run_read' },
     'runs.cancel': { kind: 'run_write' },
     'runs.updateQueued': { kind: 'run_write' },
+    'runs.resumePausedQueue': { kind: 'run_write' },
     'runs.lockQueuedEdit': { kind: 'run_write' },
     'runs.promoteQueuedToSteer': { kind: 'run_write' },
     'remote.switchOfferRespond': { kind: 'custom', evaluate: evalSwitchOfferRespondPolicy },

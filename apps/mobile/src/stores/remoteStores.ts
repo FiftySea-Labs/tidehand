@@ -44,6 +44,7 @@ export interface RemoteActiveGroupRunEntry {
 export interface RemoteQueuedSessionRun {
   runId: string;
   text: string;
+  restorePaused?: boolean;
 }
 
 export interface RemotePairingProgressState {

@@ -1,0 +1,96 @@
+import type { Data, Run, RunRequest } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
+import type { WorkspaceStore } from '../storage/sqlite';
+
+export const STALE_RESTORE_QUEUE_MS = 60 * 60_000;
+
+export function isUserOriginatedQueuedRun(run: Run): boolean {
+  const { trigger, origin } = run.request;
+  // Exclude `group_message`: Group Chat has no queued-message collar UI for manual Resume.
+  if (trigger === 'flow_manual') return true;
+  if (trigger === 'bot_message') {
+    return origin?.kind !== 'webhook' && origin?.delegationWakeup !== true && origin?.kind !== 'wait_wake';
+  }
+  return false;
+}
+
+/**
+ * Recovers non-terminal runs on boot:
+ * - Requeues unsent `preparing` runs and marks in-flight runs `interrupted`.
+ * - Pauses user-originated queued runs that are older than `STALE_RESTORE_QUEUE_MS`
+ *   or queued behind an interrupted run on the same target so `pump()` waits for
+ *   explicit user Resume or Cancel.
+ * - Releases stale edit locks on fresh unaffected queued runs.
+ */
+export function recoverRunsOnBoot(deps: {
+  store: WorkspaceStore;
+  now: () => number;
+  get: (id: string) => Run | undefined;
+  terminal: (status: Run['status']) => boolean;
+  targetKey: (request: RunRequest) => string;
+  hasSentAttempt: (id: string) => boolean;
+  isInDoubt: (id: string) => boolean;
+  update: (id: string, type: string, patch: Partial<Run>, payload?: Data) => Run;
+  finishInterrupted: (id: string, needsVerification: boolean | undefined) => void;
+}): void {
+  const { store, now, get, terminal, targetKey, hasSentAttempt, isInDoubt, update, finishInterrupted } = deps;
+  const queuedIds: string[] = [];
+  const interruptedTargets = new Set<string>();
+  for (const run of store.list<Run>(STORE_TABLES.runs)) {
+    if (terminal(run.status)) continue;
+    if (run.status === 'queued') {
+      queuedIds.push(run.id);
+      continue;
+    }
+    if (run.status === 'preparing' && !hasSentAttempt(run.id)) {
+      update(run.id, 'requeued', { status: 'queued' });
+      queuedIds.push(run.id);
+    } else {
+      interruptedTargets.add(targetKey(run.request));
+      finishInterrupted(run.id, isInDoubt(run.id) || undefined);
+    }
+  }
+  const nowMs = now();
+  const unlockEditIds: string[] = [];
+  for (const id of queuedIds) {
+    const latest = get(id);
+    if (!latest || latest.status !== 'queued') continue;
+    if (isUserOriginatedQueuedRun(latest)) {
+      const hadInterruptedPredecessor = interruptedTargets.has(targetKey(latest.request));
+      const isStale = nowMs - latest.createdAt > STALE_RESTORE_QUEUE_MS;
+      if (hadInterruptedPredecessor || isStale) {
+        const reason = hadInterruptedPredecessor ? 'interrupted_predecessor' : 'stale';
+        if (
+          latest.restorePaused !== true ||
+          latest.restorePauseReason !== reason ||
+          latest.editLockedAt !== undefined
+        ) {
+          update(
+            latest.id,
+            'restore_paused',
+            {
+              restorePaused: true,
+              restorePauseReason: reason,
+              editLockedAt: undefined,
+            },
+            { reason },
+          );
+        }
+        continue;
+      }
+    }
+    if (latest.editLockedAt !== undefined) {
+      unlockEditIds.push(latest.id);
+    }
+  }
+  if (unlockEditIds.length > 0) {
+    store.transaction(() => {
+      for (const id of unlockEditIds) {
+        const latest = get(id);
+        if (latest && latest.status === 'queued' && latest.editLockedAt !== undefined) {
+          store.put<Run>(STORE_TABLES.runs, { ...latest, editLockedAt: undefined });
+        }
+      }
+    });
+  }
+}

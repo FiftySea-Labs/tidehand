@@ -430,7 +430,7 @@ export function createHostRouter(options: HostRouterOptions) {
       if (!filePath) return { ok: false, error: { code: 'INVALID_INPUT', details: { field: 'path' } } };
       try {
         const owner = parseAttachmentOwner(input);
-        const staged = await uploadFilePathToRemoteHost(session.rpc, { owner, filePath });
+        const staged = await uploadFilePathToRemoteHost(session.rpc, { owner, filePath, transport: session.route });
         return { ok: true, value: staged };
       } catch (error) {
         return mapError(error);
@@ -447,7 +447,13 @@ export function createHostRouter(options: HostRouterOptions) {
       try {
         const owner = parseAttachmentOwner(input);
         const bytes = Buffer.from(base64, 'base64');
-        const staged = await uploadBufferToRemoteHost(session.rpc, { owner, name, mimeType, bytes });
+        const staged = await uploadBufferToRemoteHost(session.rpc, {
+          owner,
+          name,
+          mimeType,
+          bytes,
+          transport: session.route,
+        });
         return { ok: true, value: staged };
       } catch (error) {
         return mapError(error);
@@ -462,7 +468,11 @@ export function createHostRouter(options: HostRouterOptions) {
       const artifactId = typeof input.artifactId === 'string' ? input.artifactId.trim() : '';
       if (!runId || !artifactId) return { ok: false, error: { code: 'INVALID_INPUT' } };
       try {
-        const downloaded = await downloadArtifactFromRemoteHost(session.rpc, { runId, artifactId });
+        const downloaded = await downloadArtifactFromRemoteHost(session.rpc, {
+          runId,
+          artifactId,
+          transport: session.route,
+        });
         const safeName = downloaded.name.replace(/[/\\\0]/g, '_') || 'artifact';
         const outputPath = await options.pickSaveFile(safeName);
         if (!outputPath) return { ok: true, value: false };
@@ -480,7 +490,11 @@ export function createHostRouter(options: HostRouterOptions) {
       const artifactId = typeof input.artifactId === 'string' ? input.artifactId.trim() : '';
       if (!runId || !artifactId) return { ok: false, error: { code: 'INVALID_INPUT' } };
       try {
-        const downloaded = await downloadArtifactFromRemoteHost(session.rpc, { runId, artifactId });
+        const downloaded = await downloadArtifactFromRemoteHost(session.rpc, {
+          runId,
+          artifactId,
+          transport: session.route,
+        });
         const { kind, mimeType, dangerous } = classifyAttachment(downloaded.name, downloaded.mimeType);
         const meta = {
           id: artifactId,

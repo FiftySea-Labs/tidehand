@@ -1,9 +1,10 @@
 import { constants as fsConstants } from 'node:fs';
-import { open, realpath } from 'node:fs/promises';
+import { open } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { HostError } from '../../shared/host';
 import { within } from '../platform/safe-fs';
+import { safeRealpath } from './safe-realpath';
 
 export const DEFAULT_FS_READ_TIMEOUT_MS = 10_000;
 export const DEFAULT_FS_SCAN_TIMEOUT_MS = 15_000;
@@ -190,8 +191,8 @@ export async function readBoundedFileAsync(
 ): Promise<string> {
   return withFsTimeout(
     async () => {
-      const resolvedRoot = await realpath(rootDir);
-      const resolvedFile = await realpath(filePath);
+      const resolvedRoot = await safeRealpath(rootDir);
+      const resolvedFile = await safeRealpath(filePath);
       if (!within(resolvedRoot, resolvedFile)) {
         throw new HostError('RESOURCE_OUT_OF_SCOPE');
       }

@@ -1,10 +1,16 @@
-import { RemoteProtocolError, type RemoteRpcClient } from '@tidehand/remote-protocol';
+import { RemoteProtocolError, type RemoteRpcClient, type TransportMode } from '@tidehand/remote-protocol';
 import { mobileCryptoProvider } from '../../transport/mobileCrypto';
 
 export const MOBILE_MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 export const MOBILE_DEFAULT_CHUNK_SIZE = 256 * 1024;
-export const MOBILE_BULK_WINDOW_SIZE = 4;
+export const MOBILE_DIRECT_BULK_WINDOW_SIZE = 4;
+export const MOBILE_RELAY_BULK_WINDOW_SIZE = 2;
+export const MOBILE_BULK_WINDOW_SIZE = MOBILE_DIRECT_BULK_WINDOW_SIZE;
 export const MOBILE_MAX_ATTACHMENTS_PER_MESSAGE = 10;
+
+export function resolveMobileTransferConcurrency(transport?: TransportMode | string): number {
+  return transport === 'relay' ? MOBILE_RELAY_BULK_WINDOW_SIZE : MOBILE_DIRECT_BULK_WINDOW_SIZE;
+}
 
 export interface MobileUploadParams {
   owner: { kind: 'bot' | 'flow'; id: string };
@@ -12,6 +18,8 @@ export interface MobileUploadParams {
   mimeType: string;
   bytes: Uint8Array;
   chunkSize?: number;
+  transport?: TransportMode | string;
+  maxInFlight?: number;
   resumeTransferId?: string;
   signal?: AbortSignal;
   onProgress?: (progress: { sentChunks: number; totalChunks: number; percent: number; transferId: string }) => void;
@@ -113,6 +121,7 @@ export async function uploadAttachmentChunked(
   }
 
   const { transferId, chunkSize, totalChunks, resumeFromIndex } = initRes;
+  const maxInFlight = Math.max(1, params.maxInFlight ?? resolveMobileTransferConcurrency(params.transport));
   let nextToSend = resumeFromIndex;
   let ackedCount = resumeFromIndex;
   let aborted = false;
@@ -148,7 +157,7 @@ export async function uploadAttachmentChunked(
         finish();
         return;
       }
-      while (inFlight.size < MOBILE_BULK_WINDOW_SIZE && nextToSend < totalChunks) {
+      while (inFlight.size < maxInFlight && nextToSend < totalChunks) {
         const index = nextToSend++;
         const start = index * chunkSize;
         const slice = params.bytes.subarray(start, Math.min(start + chunkSize, params.bytes.byteLength));

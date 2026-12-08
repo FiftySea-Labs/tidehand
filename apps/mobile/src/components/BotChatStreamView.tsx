@@ -9,7 +9,7 @@ import {
 import * as Haptics from 'expo-haptics';
 import { LegendList } from '@legendapp/list';
 import type { A2uiSurfaceActionInput, MobileAttentionItem } from '../features/attention/attentionStore';
-import { matchesAttentionUpgradeTarget } from '../features/attention/trustUpgradeEligibility';
+import { resolveBotAttentionUpgradeTargetId } from '../features/attention/trustUpgradeEligibility';
 import type { MobileChatAttachment, MobileChatMessage, MobileFailedRunSummary } from '../features/bots/botChatStore';
 import type { MobileControlActionRecord } from '../features/bots/controlAndInsightsStore';
 import type { MobileStreamingMode } from '../features/bots/modelSelection';
@@ -17,7 +17,13 @@ import type { MobileChatNavController } from '../features/bots/useMobileChatNavi
 import type { MobileArtifactRecord, MobileTurnChangeSetSummary } from '../features/files/diffAndFilesStore';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, translateMobile, type MobileLanguage } from '../i18n';
-import { useFlowStore, useSessionFailedRun, useSessionQueued, useSessionStream } from '../stores/remoteStores';
+import {
+  useFlowStore,
+  useRosterStore,
+  useSessionFailedRun,
+  useSessionQueued,
+  useSessionStream,
+} from '../stores/remoteStores';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { useAdaptiveLayout } from './ResponsiveLayout';
 import { AppliedActionList, type MobileExecutorInspectorTarget } from './AppliedActionList';
@@ -452,7 +458,7 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
     decision: 'allow' | 'deny',
     options?: { answer?: string; confirmedHighRisk?: boolean; rememberForSession?: boolean },
   ) => Promise<void>;
-  onUpgradeTrusted?: (attentionId: string) => Promise<void>;
+  onUpgradeTrusted?: (attentionId: string, targetBotId?: string) => Promise<void>;
   onLoadAttentionFullPayload?: (attentionId: string) => Promise<{
     attentionId: string;
     rawArguments: string;
@@ -463,6 +469,7 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
   onRespondSwitchOffer: (params: { runId: string; accept: boolean; candidateIndex?: number }) => Promise<void>;
   onUpdateQueuedMessage: (sessionId: string, runId: string, text: string) => Promise<void>;
   onPromoteQueuedToSteer: (sessionId: string, runId: string) => Promise<void>;
+  onResumePausedQueue?: (sessionId: string, runId: string) => Promise<void>;
   onReorderQueuedMessages: (sessionId: string, runIds: string[]) => Promise<void>;
   onCancelRun: (runId: string) => Promise<void>;
   retryingFailedRunId?: string | null;
@@ -475,6 +482,7 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
   navController?: MobileChatNavController;
 }) {
   const { theme } = useMobileTheme();
+  const rosterBots = useRosterStore((s) => s.bots);
   const sessionStream = useSessionStream(props.sessionId);
   const failedRun = useSessionFailedRun(props.sessionId);
   const queuedItems = useSessionQueued(props.sessionId);
@@ -671,24 +679,40 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
             </Text>
           </Pressable>
 
-          {!attentionsCollapsed && activeAttention ? (
-            <AttentionCard
-              key={activeAttention.id}
-              item={activeAttention}
-              language={props.language}
-              compact
-              omitThroughRunIds={props.inlineAttentionOmitThroughRunIds}
-              onRespond={props.onRespondAttention}
-              onUpgradeTrusted={
-                props.onUpgradeTrusted &&
-                matchesAttentionUpgradeTarget(activeAttention.details, { kind: 'bot', id: props.botId })
-                  ? () => props.onUpgradeTrusted!(activeAttention.id)
-                  : undefined
-              }
-              onLoadFullPayload={props.onLoadAttentionFullPayload}
-              onRespondSwitchOffer={props.onRespondSwitchOffer}
-            />
-          ) : null}
+          {!attentionsCollapsed && activeAttention
+            ? (() => {
+                const upgradeTargetBotId = resolveBotAttentionUpgradeTargetId(activeAttention.details, props.botId);
+                const targetBot = upgradeTargetBotId
+                  ? rosterBots.find((candidate) => candidate.id === upgradeTargetBotId)
+                  : undefined;
+                const canUpgradeTargetBot = Boolean(
+                  props.onUpgradeTrusted &&
+                    upgradeTargetBotId &&
+                    (!targetBot ||
+                      (!targetBot.archived &&
+                        typeof targetBot.version === 'number' &&
+                        targetBot.permissionPolicy !== 'trusted')) &&
+                    (upgradeTargetBotId === props.botId || Boolean(targetBot)),
+                );
+                return (
+                  <AttentionCard
+                    key={activeAttention.id}
+                    item={activeAttention}
+                    language={props.language}
+                    compact
+                    omitThroughRunIds={props.inlineAttentionOmitThroughRunIds}
+                    onRespond={props.onRespondAttention}
+                    onUpgradeTrusted={
+                      canUpgradeTargetBot
+                        ? () => props.onUpgradeTrusted!(activeAttention.id, upgradeTargetBotId)
+                        : undefined
+                    }
+                    onLoadFullPayload={props.onLoadAttentionFullPayload}
+                    onRespondSwitchOffer={props.onRespondSwitchOffer}
+                  />
+                );
+              })()
+            : null}
         </View>
       ) : null}
 
@@ -755,7 +779,20 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
                       </Text>
                     </Pressable>
                   ) : null}
-                  {props.sessionId ? (
+                  {props.sessionId && q.restorePaused && props.onResumePausedQueue ? (
+                    <Pressable
+                      onPress={() =>
+                        void props.onResumePausedQueue!(props.sessionId!, q.runId).catch((err) =>
+                          props.onNotice(formatRemoteErrorMessage(err, props.language)),
+                        )
+                      }
+                      hitSlop={6}
+                    >
+                      <Text style={{ color: theme.colors.accent, fontSize: 11.5, fontWeight: '600' }}>
+                        {tMobile(props.language, 'common.action.resume')}
+                      </Text>
+                    </Pressable>
+                  ) : props.sessionId ? (
                     <Pressable
                       onPress={() =>
                         void props
@@ -1007,6 +1044,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
           onRespondSwitchOffer={props.onRespondSwitchOffer}
           onUpdateQueuedMessage={props.onUpdateQueuedMessage}
           onPromoteQueuedToSteer={props.onPromoteQueuedToSteer}
+          onResumePausedQueue={props.onResumePausedQueue}
           onReorderQueuedMessages={props.onReorderQueuedMessages}
           onCancelRun={props.onCancelRun}
           retryingFailedRunId={props.retryingFailedRunId}
@@ -1036,6 +1074,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
       props.onNotice,
       props.onOpenTriggerDetail,
       props.onPromoteQueuedToSteer,
+      props.onResumePausedQueue,
       props.onReorderQueuedMessages,
       props.onRespondAttention,
       props.onRespondSwitchOffer,

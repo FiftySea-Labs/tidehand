@@ -211,6 +211,8 @@ export const enDesktopOperations = defineMessages('desktop.operations', {
   'desktop.operations.unavailableConversation': 'Unavailable conversation',
   'desktop.operations.unavailableConversationAutoCreate':
     'Previous conversation is unavailable. A new one will be created on save.',
+  'desktop.operations.unavailableConversationPickAnother':
+    'Previous conversation is unavailable. Choose another conversation or auto-create a new one.',
   'desktop.operations.usage': 'Usage',
   'desktop.operations.viewChildRun': 'Inspect',
   'desktop.operations.viewCorrelatedLogs': 'View logs ({total})',

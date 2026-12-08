@@ -47,7 +47,7 @@ import {
   hasScopedPendingAttention,
   resolveSessionDisplayActiveRun,
 } from './page/session-attention-state';
-import { isUserQueuedMessageRun } from './queued-run-utils';
+import { isUserQueuedMessageRun, selectActiveSessionRun } from './queued-run-utils';
 import { fileToBase64 } from './file-helpers';
 import { BotDelegationsStrip } from './page/BotDelegationsStrip';
 import { BotFindBar } from './page/BotFindBar';
@@ -302,9 +302,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
   const runsById = createMemo(() => new Map(sessionRuns().map((r) => [r.id, r])));
   const changeSetsByRunId = createMemo(() => new Map((turnChanges.data() ?? []).map((cs) => [cs.runId, cs])));
   const controlActionsByRunId = createMemo(() => groupControlActionsByRunId(controlActions.data()));
-  const activeRun = () =>
-    sessionRuns().find((r) => activeRunStatuses.has(r.status) && r.status !== 'queued') ??
-    sessionRuns().find((r) => activeRunStatuses.has(r.status));
+  const activeRun = () => selectActiveSessionRun(sessionRuns(), activeRunStatuses);
   const displayActiveRun = createMemo(() => {
     const scope = { botId: props.bot.id, sessionId: selected() };
     return resolveSessionDisplayActiveRun(activeRun(), sessionRuns(), liveAttentions.data(), scope);

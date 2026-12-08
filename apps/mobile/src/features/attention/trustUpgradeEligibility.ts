@@ -59,6 +59,35 @@ export function matchesAttentionUpgradeTarget(
 }
 
 /**
+ * Resolves the concrete BOT id that should be elevated for a BOT-chat approval card,
+ * supporting both direct approvals for `fallbackBotId` and delegated child-BOT approvals
+ * (matching Desktop InlineAttentionCard) while excluding Flow-owned approvals.
+ */
+export function resolveBotAttentionUpgradeTargetId(
+  details: Record<string, unknown> | undefined,
+  fallbackBotId: string,
+): string | undefined {
+  if (!fallbackBotId) return undefined;
+  if (!details) return fallbackBotId;
+  const executor =
+    details.executor && typeof details.executor === 'object' && !Array.isArray(details.executor)
+      ? (details.executor as Record<string, unknown>)
+      : undefined;
+  if (
+    executor &&
+    (executor.kind === 'bot' || executor.kind === 'flow') &&
+    typeof executor.id === 'string' &&
+    executor.id.trim()
+  ) {
+    return executor.kind === 'bot' ? executor.id.trim() : undefined;
+  }
+  const detailFlowId = typeof details.flowId === 'string' && details.flowId.trim() ? details.flowId.trim() : undefined;
+  if (detailFlowId) return undefined;
+  const detailBotId = typeof details.botId === 'string' && details.botId.trim() ? details.botId.trim() : undefined;
+  return detailBotId ?? fallbackBotId;
+}
+
+/**
  * Determines whether a pending approval card may offer a one-tap "Trust & allow"
  * quick-elevation action, mirroring the desktop InlineAttentionCard safety floor.
  */

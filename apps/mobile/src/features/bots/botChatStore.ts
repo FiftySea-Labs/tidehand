@@ -220,88 +220,14 @@ export interface MobileActiveRunStream {
 
 export interface MobileHydratedActiveRun extends MobileActiveRunStream {
   sessionId?: string;
+  restorePaused?: boolean;
+  queuedText?: string;
 }
+
+import { normalizeActiveBotRuns } from './normalizeActiveBotRuns';
+export { normalizeActiveBotRuns };
 
 const ACTIVE_BOT_RUN_STATUSES: ReadonlySet<string> = ACTIVE_RUN_STATUSES;
-
-/**
- * Normalizes active runs returned by `conversations.openBot` into mobile live stream
- * snapshots so opening a BOT conversation immediately binds to in-flight runs started
- * via Flow handoff, Desktop, or schedules.
- */
-export function normalizeActiveBotRuns(rawActiveRuns: unknown): MobileHydratedActiveRun[] {
-  if (!Array.isArray(rawActiveRuns)) return [];
-  const out: MobileHydratedActiveRun[] = [];
-  for (const item of rawActiveRuns) {
-    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-    const obj = item as Record<string, unknown>;
-    const runId = typeof obj.id === 'string' ? obj.id.trim() : typeof obj.runId === 'string' ? obj.runId.trim() : '';
-    const status = typeof obj.status === 'string' ? obj.status : '';
-    if (!runId || !ACTIVE_BOT_RUN_STATUSES.has(status)) continue;
-    const req =
-      obj.request && typeof obj.request === 'object' && !Array.isArray(obj.request)
-        ? (obj.request as Record<string, unknown>)
-        : undefined;
-    const target =
-      req?.target && typeof req.target === 'object' && !Array.isArray(req.target)
-        ? (req.target as Record<string, unknown>)
-        : undefined;
-    const sessionId =
-      typeof target?.sessionId === 'string' && target.sessionId.trim()
-        ? target.sessionId.trim()
-        : typeof obj.sessionId === 'string' && obj.sessionId.trim()
-          ? obj.sessionId.trim()
-          : undefined;
-    const rawSteps = Array.isArray(obj.steps) ? obj.steps : [];
-    const steps: Array<{ id: string; title: string; status: string; summary?: string }> = [];
-    for (let i = 0; i < rawSteps.length; i += 1) {
-      const s = rawSteps[i];
-      if (!s || typeof s !== 'object' || Array.isArray(s)) continue;
-      const row = s as Record<string, unknown>;
-      const id = typeof row.id === 'string' && row.id.trim() ? row.id.trim() : `step-${i}`;
-      const title =
-        typeof row.label === 'string' && row.label.trim()
-          ? row.label.trim()
-          : typeof row.title === 'string' && row.title.trim()
-            ? row.title.trim()
-            : typeof row.name === 'string' && row.name.trim()
-              ? row.name.trim()
-              : 'Step';
-      const stepStatus = typeof row.status === 'string' && row.status.trim() ? row.status.trim() : 'running';
-      const summary = typeof row.summary === 'string' && row.summary.trim() ? row.summary : undefined;
-      steps.push({ id, title, status: stepStatus, ...(summary ? { summary } : {}) });
-    }
-    const uiBlocks = Array.isArray(obj.uiBlocks)
-      ? obj.uiBlocks.filter((b): b is Record<string, unknown> =>
-          Boolean(b && typeof b === 'object' && !Array.isArray(b)),
-        )
-      : undefined;
-    const text = typeof obj.text === 'string' ? obj.text : '';
-    const reasoningText =
-      typeof obj.reasoning === 'string'
-        ? obj.reasoning
-        : typeof obj.reasoningText === 'string'
-          ? obj.reasoningText
-          : '';
-    const lastSeq = typeof obj.lastSeq === 'number' && Number.isFinite(obj.lastSeq) ? obj.lastSeq : 0;
-    const detail = asErrorDetail(obj.errorDetail);
-    out.push({
-      runId,
-      ...(sessionId ? { sessionId } : {}),
-      status,
-      text,
-      reasoningText,
-      steps,
-      ...(uiBlocks && uiBlocks.length > 0 ? { uiBlocks } : {}),
-      ...extractRunTriggerMetadata(obj),
-      ...(typeof obj.error === 'string' && obj.error.trim() ? { error: obj.error.trim() } : {}),
-      ...(detail ? { errorDetail: detail } : {}),
-      ...(typeof obj.endedAt === 'number' ? { endedAt: obj.endedAt } : {}),
-      lastSeq,
-    });
-  }
-  return out;
-}
 
 function asErrorDetail(raw: unknown): MobileRunErrorDetail | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
@@ -1208,6 +1134,10 @@ export function createBotChatController(
 
     async promoteQueuedToSteer(runId: string): Promise<unknown> {
       return client.invoke('runs.promoteQueuedToSteer', { runId });
+    },
+
+    async resumePausedQueue(runId: string): Promise<unknown> {
+      return client.invoke('runs.resumePausedQueue', { runId });
     },
 
     async renameConversation(
