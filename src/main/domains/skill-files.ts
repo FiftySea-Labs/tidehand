@@ -376,6 +376,20 @@ export function invalidateWorkspaceSkillCache(workspacePath?: string): void {
   }
 }
 
+const SKILL_MANIFEST_FILENAMES = ['SKILL.md', 'skill.md'] as const;
+
+function findSkillManifestPath(folder: string): string | undefined {
+  try {
+    const entries = readdirSync(folder);
+    const exact = SKILL_MANIFEST_FILENAMES.find((name) => entries.includes(name));
+    if (!exact) return undefined;
+    const candidate = join(folder, exact);
+    return statSync(candidate).isFile() ? candidate : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function directoryMtimeSignature(workspaceRoot: string): string {
   const parts: string[] = [];
   for (const src of WORKSPACE_SKILL_SOURCES) {
@@ -383,14 +397,32 @@ function directoryMtimeSignature(workspaceRoot: string): string {
     try {
       const st = statSync(dir);
       if (st.isDirectory()) {
-        const children = readdirSync(dir);
+        const children = readdirSync(dir).sort();
         let childSig = `${st.mtimeMs}:${children.length}`;
         for (const child of children.slice(0, 60)) {
+          if (child.startsWith('.')) continue;
+          const childDir = join(dir, child);
           try {
-            const manifestStat = statSync(join(dir, child, 'SKILL.md'));
-            childSig += `|${child}:${manifestStat.mtimeMs}:${manifestStat.size}`;
+            const manifestPath = findSkillManifestPath(childDir);
+            if (manifestPath) {
+              const manifestStat = statSync(manifestPath);
+              childSig += `|${child}:${basename(manifestPath)}:${manifestStat.mtimeMs}:${manifestStat.size}`;
+            } else {
+              const childStat = statSync(childDir);
+              if (childStat.isDirectory()) {
+                const nested = readdirSync(childDir).sort();
+                childSig += `|${child}@${childStat.mtimeMs}:${nested.length}`;
+                for (const sub of nested.slice(0, 60)) {
+                  if (sub.startsWith('.')) continue;
+                  const subManifest = findSkillManifestPath(join(childDir, sub));
+                  if (!subManifest) continue;
+                  const subStat = statSync(subManifest);
+                  childSig += `|${child}/${sub}:${basename(subManifest)}:${subStat.mtimeMs}:${subStat.size}`;
+                }
+              }
+            }
           } catch {
-            // Skip folders without SKILL.md.
+            // Skip unreadable folders.
           }
         }
         parts.push(`${src.sourceLabel}=${childSig}`);
@@ -448,6 +480,47 @@ export function discoverWorkspaceSkills(workspacePath: string | undefined): Work
       continue;
     }
 
+    const collectWorkspaceSkillFolder = (
+      realFolder: string,
+      manifestPath: string,
+      rawSlugHint: string,
+      sourceLabel: WorkspaceSkillEntry['sourceLabel'],
+    ): void => {
+      const realManifest = realpathSync(manifestPath);
+      if (!within(realFolder, realManifest)) return;
+      if (seenManifestPaths.has(realManifest)) return;
+
+      const { text: content } = readBoundedUtf8File(realManifest, realFolder, MAX_SKILL_MANIFEST_BYTES, {
+        includeLimitDetails: true,
+      });
+      if (!content.trim()) return;
+      const meta = extractSkillMetadata(content, realFolder);
+      const slug = slugifySkillName(rawSlugHint || meta.name);
+      if (seenSlugs.has(slug)) return;
+
+      seenManifestPaths.add(realManifest);
+      seenSlugs.add(slug);
+
+      const idHash = createHash('sha256').update(realManifest).digest('hex').slice(0, 12);
+      const contentDigest = createHash('sha256').update(content).digest('hex');
+      const manifestStat = statSync(realManifest);
+      const companionFiles = listSkillCompanionFiles(realFolder);
+
+      discovered.push({
+        id: `${WORKSPACE_SKILL_ID_PREFIX}${idHash}`,
+        slug,
+        name: meta.name,
+        ...(meta.description ? { description: meta.description } : {}),
+        path: realManifest,
+        root: realFolder,
+        origin: 'workspace',
+        sourceLabel,
+        contentDigest,
+        fileCount: companionFiles.length + 1,
+        updatedAt: Math.round(manifestStat.mtimeMs),
+      });
+    };
+
     for (const child of children) {
       if (discovered.length >= MAX_WORKSPACE_SKILLS) break;
       if (child.name.startsWith('.')) continue;
@@ -458,40 +531,31 @@ export function discoverWorkspaceSkills(workspacePath: string | undefined): Work
         if (!statSync(realFolder).isDirectory()) continue;
         // Never allow workspace skill symlinks to escape the bound workspace.
         if (!within(realWorkspace, realFolder)) continue;
-        const manifestPath = join(realFolder, 'SKILL.md');
-        const realManifest = realpathSync(manifestPath);
-        if (!within(realFolder, realManifest)) continue;
-        if (seenManifestPaths.has(realManifest)) continue;
-
-        const { text: content } = readBoundedUtf8File(realManifest, realFolder, MAX_SKILL_MANIFEST_BYTES, {
-          includeLimitDetails: true,
-        });
-        if (!content.trim()) continue;
-        const meta = extractSkillMetadata(content, realFolder);
-        const slug = slugifySkillName(child.name || meta.name);
-        if (seenSlugs.has(slug)) continue;
-
-        seenManifestPaths.add(realManifest);
-        seenSlugs.add(slug);
-
-        const idHash = createHash('sha256').update(realManifest).digest('hex').slice(0, 12);
-        const contentDigest = createHash('sha256').update(content).digest('hex');
-        const manifestStat = statSync(realManifest);
-        const companionFiles = listSkillCompanionFiles(realFolder);
-
-        discovered.push({
-          id: `${WORKSPACE_SKILL_ID_PREFIX}${idHash}`,
-          slug,
-          name: meta.name,
-          ...(meta.description ? { description: meta.description } : {}),
-          path: realManifest,
-          root: realFolder,
-          origin: 'workspace',
-          sourceLabel: src.sourceLabel,
-          contentDigest,
-          fileCount: companionFiles.length + 1,
-          updatedAt: Math.round(manifestStat.mtimeMs),
-        });
+        const manifestPath = findSkillManifestPath(realFolder);
+        if (manifestPath) {
+          collectWorkspaceSkillFolder(realFolder, manifestPath, child.name, src.sourceLabel);
+          continue;
+        }
+        // Support 1-level namespaced subdirectories (<skills>/<namespace>/<skill>/SKILL.md or skill.md)
+        // when the top-level directory itself does not contain a skill manifest.
+        const nestedChildren = readdirSync(realFolder, { withFileTypes: true }).sort((a, b) =>
+          a.name.localeCompare(b.name),
+        );
+        for (const nested of nestedChildren) {
+          if (discovered.length >= MAX_WORKSPACE_SKILLS) break;
+          if (nested.name.startsWith('.')) continue;
+          if (!nested.isDirectory() && !nested.isSymbolicLink()) continue;
+          try {
+            const realNested = realpathSync(join(realFolder, nested.name));
+            if (!statSync(realNested).isDirectory()) continue;
+            if (!within(realWorkspace, realNested)) continue;
+            const nestedManifest = findSkillManifestPath(realNested);
+            if (!nestedManifest) continue;
+            collectWorkspaceSkillFolder(realNested, nestedManifest, `${child.name}-${nested.name}`, src.sourceLabel);
+          } catch {
+            // Ignore unreadable or non-conforming nested folders.
+          }
+        }
       } catch {
         // Ignore unreadable or non-conforming folders.
       }
@@ -568,7 +632,7 @@ export function exportSkillDirectoryToSharedHome(params: {
     }
   }
 
-  const manifestSource = join(realSourceRoot, 'SKILL.md');
+  const manifestSource = findSkillManifestPath(realSourceRoot) ?? join(realSourceRoot, 'SKILL.md');
   const { text: manifestText } = readBoundedUtf8File(manifestSource, realSourceRoot, MAX_SKILL_MANIFEST_BYTES, {
     includeLimitDetails: true,
   });
@@ -873,8 +937,27 @@ export function discoverLocalSkills(
     ...extraDirs.map((dir) => ({ source: dir, dir })),
   ];
   const seenRoots = new Set<string>();
+  const seenManifestPaths = new Set<string>();
   const discovered: Array<{ name: string; description?: string; path: string; source: string; alreadyAdded: boolean }> =
     [];
+  const collectImportableSkill = (realFolder: string, manifestPath: string, source: string): void => {
+    const content = readBoundedFile(manifestPath, realFolder, MAX_SKILL_MANIFEST_BYTES);
+    if (!content.trim()) return;
+    const realManifest = realpathSync(manifestPath);
+    if (seenManifestPaths.has(realManifest)) return;
+    seenManifestPaths.add(realManifest);
+    const parsedName =
+      parseSkillFrontmatter(content, { fallbackName: basename(realFolder), maxNameChars: 120 }).name ??
+      basename(realFolder);
+    const parsedDescription = parseSkillFrontmatter(content, { maxDescriptionChars: 160 }).description;
+    discovered.push({
+      name: parsedName,
+      description: parsedDescription,
+      path: realManifest,
+      source,
+      alreadyAdded: existingPaths.has(realManifest),
+    });
+  };
   for (const entry of sources) {
     if (!isAbsolute(entry.dir)) continue;
     let base: string;
@@ -888,7 +971,7 @@ export function discoverLocalSkills(
     seenRoots.add(base);
     let children;
     try {
-      children = readdirSync(base, { withFileTypes: true });
+      children = readdirSync(base, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
     } catch {
       continue;
     }
@@ -900,23 +983,32 @@ export function discoverLocalSkills(
       try {
         const realFolder = realpathSync(folder);
         if (!statSync(realFolder).isDirectory()) continue;
-        const manifestPath = join(realFolder, 'SKILL.md');
-        const content = readBoundedFile(manifestPath, realFolder, MAX_SKILL_MANIFEST_BYTES);
-        if (!content.trim()) continue;
-        const realManifest = realpathSync(manifestPath);
-        const parsedName =
-          parseSkillFrontmatter(content, { fallbackName: basename(realFolder), maxNameChars: 120 }).name ??
-          basename(realFolder);
-        const parsedDescription = parseSkillFrontmatter(content, { maxDescriptionChars: 160 }).description;
-        discovered.push({
-          name: parsedName,
-          description: parsedDescription,
-          path: realManifest,
-          source: entry.source,
-          alreadyAdded: existingPaths.has(realManifest),
-        });
+        const manifestPath = findSkillManifestPath(realFolder);
+        if (manifestPath) {
+          collectImportableSkill(realFolder, manifestPath, entry.source);
+          continue;
+        }
+        // Support 1-level namespaced subdirectories (<dir>/<namespace>/<skill>/SKILL.md or skill.md)
+        // when the top-level folder has no manifest of its own.
+        const nestedChildren = readdirSync(realFolder, { withFileTypes: true }).sort((a, b) =>
+          a.name.localeCompare(b.name),
+        );
+        for (const nested of nestedChildren) {
+          if (discovered.length >= 120) break;
+          if (nested.name.startsWith('.')) continue;
+          if (!nested.isDirectory() && !nested.isSymbolicLink()) continue;
+          try {
+            const realNested = realpathSync(join(realFolder, nested.name));
+            if (!statSync(realNested).isDirectory()) continue;
+            const nestedManifest = findSkillManifestPath(realNested);
+            if (!nestedManifest) continue;
+            collectImportableSkill(realNested, nestedManifest, entry.source);
+          } catch {
+            // Ignore unreadable or non-conforming nested folders.
+          }
+        }
       } catch {
-        // Ignore folders without a readable SKILL.md manifest.
+        // Ignore folders without a readable SKILL.md/skill.md manifest.
       }
     }
   }

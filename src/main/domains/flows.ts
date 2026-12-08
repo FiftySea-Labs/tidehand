@@ -320,7 +320,15 @@ export function createFlows(
             store.remove('schedules', sched.id);
           }
         }
-        for (const tableName of ['grants', 'skill_bindings', 'mcp_bindings', 'watchers', 'webhooks'] as const) {
+        for (const tableName of [
+          'grants',
+          'capability_refs',
+          'skill_optouts',
+          'mcp_server_optouts',
+          'computer_use_optouts',
+          'watchers',
+          'webhooks',
+        ] as const) {
           for (const row of store.list<
             Item & { executor?: { kind?: string; id?: string }; owner?: { kind?: string; id?: string } }
           >(tableName)) {

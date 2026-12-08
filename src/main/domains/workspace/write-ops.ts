@@ -9,7 +9,7 @@ import { DEFAULT_FS_READ_TIMEOUT_MS, withFsTimeout } from '../fs-async-guard';
 import { isWorkspaceSkillConfigPath } from '../skill-files';
 import { within } from '../skills';
 import { parseToolArguments } from '../tool-registry';
-import { isExternalGroupChannel, isNonOwnerRun } from '../trusted-policy';
+import { isExternalGroupChannel, isNativeGroupChatRun, isNonOwnerRun, isTrustedOwnerBypass } from '../trusted-policy';
 import { isSensitiveWorkspacePath, type TurnChanges } from '../turn-changes';
 import { isProtectedExternalPath, pathExists, resolveExecutorWorkspace } from './path-policy';
 import {
@@ -264,7 +264,11 @@ export async function executeWorkspaceWrite(
   const isSkillConfigWrite =
     isInsideWorkspace &&
     (isWorkspaceSkillConfigPath(displayPath) || isWorkspaceSkillConfigPath(resolvedRelPath)) &&
-    ws.policy !== 'trusted';
+    !isTrustedOwnerBypass(ws.policy, {
+      isGroupChannel,
+      nonOwnerRun: nonOwner,
+      isNativeGroupChat: isNativeGroupChatRun(execution.run),
+    });
   const requiresApproval = !isInsideWorkspace || ws.policy === 'ask' || isGroupChannel || isSkillConfigWrite;
 
   if (name === 'write_file') {

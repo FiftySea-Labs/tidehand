@@ -597,7 +597,7 @@ export function evaluateStageAFastPath(
             },
           ],
           repairContext: {
-            settingsRoute: 'settings/capabilities',
+            settingsRoute: 'settings/mcp',
           },
         };
       }

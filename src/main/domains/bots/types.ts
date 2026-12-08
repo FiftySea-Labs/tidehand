@@ -86,6 +86,7 @@ export type Session = Item & {
   syncWatermark?: SessionSyncWatermark;
   archived: boolean;
   historyEpoch?: number;
+  historyResetAt?: number;
   createdAt: number;
   updatedAt: number;
   nextSeq: number;

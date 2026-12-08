@@ -38,7 +38,8 @@ export interface ConversationOpsDeps {
   turnChanges?: TurnChanges;
   aclStore?: RemoteAclStore;
   getUserProfile?: () => { version: number; displayName?: string; text: string };
-  onSessionReset?: (sessionId: string) => void;
+  onSessionReset?: (sessionId: string, botId?: string) => void;
+  now?: () => number;
 }
 
 export function resolveCallerOriginAndPolicy(
@@ -57,11 +58,12 @@ export function resolveCallerOriginAndPolicy(
   return { origin, principalId, policy };
 }
 
-export function bumpSessionHistoryEpoch(store: Store, session: Session): Session {
+export function bumpSessionHistoryEpoch(store: Store, session: Session, nowMs = Date.now()): Session {
   return store.put<Session>(STORE_TABLES.bot_sessions, {
     ...session,
     historyEpoch: (session.historyEpoch ?? 0) + 1,
-    updatedAt: Date.now(),
+    historyResetAt: nowMs,
+    updatedAt: nowMs,
   });
 }
 
@@ -392,14 +394,16 @@ export async function commitBotConversationRewind(deps: ConversationOpsDeps, inp
     const remaining = currentMessages.filter((msg) => msg.seq < target.seq);
     const maxSeq = remaining.at(-1)?.seq ?? 0;
     const maxCompleted = remaining.reduce((max, msg) => Math.max(max, msg.completedSeq ?? 0), 0);
+    const resetAt = deps.now?.() ?? Date.now();
     store.put<Session>(STORE_TABLES.bot_sessions, {
       ...session,
       nextSeq: maxSeq + 1,
       completedSeq: maxCompleted,
       historyEpoch: (session.historyEpoch ?? 0) + 1,
-      updatedAt: Date.now(),
+      historyResetAt: resetAt,
+      updatedAt: resetAt,
     });
-    deps.onSessionReset?.(sessionId);
+    deps.onSessionReset?.(sessionId, botId);
 
     return {
       sessionId,
@@ -566,8 +570,8 @@ export function editAndResendBotConversation(deps: ConversationOpsDeps, input: D
       delete nextTargetUser.attachments;
     }
     store.put<Message>(STORE_TABLES.messages, nextTargetUser);
-    bumpSessionHistoryEpoch(store, session);
-    deps.onSessionReset?.(sessionId);
+    bumpSessionHistoryEpoch(store, session, deps.now?.() ?? Date.now());
+    deps.onSessionReset?.(sessionId, botId);
     const output = { sessionId, messageId, runId: run.id, truncatedCount: toRemove.length };
     store.put<ConversationRequest & { truncatedCount: number }>(STORE_TABLES.conversation_requests, {
       id: receiptId,

@@ -243,7 +243,11 @@ export function settleProactiveRun(
 
     const parsed = parseLoopCaptureOutput(run.text || '');
     const sourceSessionId =
-      typeof run.request.origin?.sourceSessionId === 'string' ? run.request.origin.sourceSessionId : undefined;
+      typeof run.request.origin?.sourceSessionId === 'string'
+        ? run.request.origin.sourceSessionId
+        : typeof run.request.input?.sessionId === 'string'
+          ? run.request.input.sessionId
+          : undefined;
 
     let addedCount = 0;
     store.transaction(() => {
@@ -438,7 +442,10 @@ export function settleProactiveRun(
     return { urgent: true };
   }
 
-  const sessionId = run.request.target.sessionId ?? ensurePrimaryChatSession(botId).id;
+  const sessionId =
+    run.request.target.sessionId ??
+    (typeof run.request.input?.sessionId === 'string' ? run.request.input.sessionId : undefined) ??
+    ensurePrimaryChatSession(botId).id;
   const qh = effectiveQuietHours(botId);
 
   // Explicit briefing queue from proactive_queue_briefing tool.

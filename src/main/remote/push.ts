@@ -380,7 +380,7 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
         }
         return `tidehand://host/${encodedHost}/flows/${encodedFlow}`;
       }
-      return `tidehand://host/${encodedHost}/settings/capabilities`;
+      return `tidehand://host/${encodedHost}/settings/mcp`;
     })();
 
     return sendSealedToEligible((_reg, policy) => isOwnerPolicy(policy), {

@@ -30,6 +30,7 @@ import {
 import type { Attachments } from './attachments';
 import { consumeRunDeliverableAttachments } from './attach-file-tool';
 import { listEnrichedGroupChats, resolveCallerPrincipalId } from './entity-list-enrichment';
+import { selectLatestGroupRoundMemberRuns } from './inbox-group-and-flow-failures';
 import { assertGuestGroupWriteAccess } from './group-chat-security';
 import { evaluateRunCapabilities, type RunCapabilityProbes } from '../capabilities/evaluate-run';
 import { assembleGroupSystemContext } from '../context/assemblers';
@@ -1215,7 +1216,7 @@ export function createGroupChats(
         .list<GroupSession>(GROUP_SESSIONS_TABLE)
         .filter((s) => s.groupChatId === groupChatId && (input.includeArchived === true || !s.archived))
         .map((s) => {
-          const sRuns = (runsBySession.get(s.id) ?? []).sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
+          const sRuns = runsBySession.get(s.id) ?? [];
           const activeRuns = sRuns.filter((r) => !terminal.has(r.status));
           const queuedCount = activeRuns.filter((r) => r.status === 'queued').length;
           const isRunning = activeRuns.length > 0;
@@ -1225,14 +1226,16 @@ export function createGroupChats(
             const waitingFallback = r.status === 'waiting_approval' || r.status === 'waiting_input' ? 1 : 0;
             pendingAttentionCount += Math.max(mapped, waitingFallback);
           }
-          const latestRun = sRuns[0];
           const principalLastReadAt =
             callerPrincipalId === OWNER_PRINCIPAL_ID
               ? Math.max(s.lastReadAt ?? 0, s.readByPrincipal?.[OWNER_PRINCIPAL_ID] ?? 0)
               : (s.readByPrincipal?.[callerPrincipalId] ?? 0);
-          const hasRecentError =
-            Boolean(latestRun && latestRun.status === 'failed') &&
-            (latestRun?.endedAt ?? latestRun?.createdAt ?? 0) > principalLastReadAt;
+          const recentFailedRun = selectLatestGroupRoundMemberRuns(sRuns).runs.find(
+            (r) =>
+              (r.status === 'failed' || r.status === 'interrupted') &&
+              (r.endedAt ?? r.createdAt ?? 0) > principalLastReadAt,
+          );
+          const hasRecentError = Boolean(recentFailedRun);
           const unreadDone =
             !isRunning && typeof s.lastBotMessageAt === 'number' && s.lastBotMessageAt > principalLastReadAt;
           const runtimeSummary: ConversationRuntimeSummary = {
@@ -1246,7 +1249,7 @@ export function createGroupChats(
             pendingAttentionCount,
             unreadDone,
             ...(s.pinned ? { pinned: true } : {}),
-            ...(hasRecentError && latestRun?.error ? { lastError: latestRun.error } : {}),
+            ...(hasRecentError && recentFailedRun?.error ? { lastError: recentFailedRun.error } : {}),
           };
           return { ...stripInternalGroupSessionFields(s), runtimeSummary };
         })

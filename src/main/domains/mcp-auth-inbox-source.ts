@@ -176,7 +176,7 @@ export const mcpAuthRequiredSourceProvider: InboxSourceProvider = {
           code: cand.code,
           detectedAt: cand.detectedAt,
           ...(linkedRun?.id ? { runId: linkedRun.id } : cand.runId ? { runId: cand.runId } : {}),
-          settingsRoute: 'settings/capabilities',
+          settingsRoute: 'settings/mcp',
         },
       });
     }

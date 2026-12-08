@@ -495,29 +495,33 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
         const shouldDefer = mode === 'always' || (mode !== 'never' && autoDeferMcp);
         const destructive = isDestructiveMcpTool(item.tool.name, item.tool.annotations);
         const irreversible = isIrreversibleMcpTool(item.tool.name, item.tool.annotations);
+        const formattedDescription = `[${item.server.name} · ${item.tool.name}] ${item.tool.description ?? item.tool.name}`;
+        const mcpSpec: BuiltinToolSpec = {
+          name: item.tool.qualifiedName,
+          domain: 'mcp',
+          description: formattedDescription,
+          guidance: shouldDefer
+            ? `MCP app "${item.server.name}" tool "${item.tool.name}". Invoke via ${TOOL_CALL_NAME}({ name: "${item.tool.qualifiedName}", arguments: ... }).`
+            : `MCP app "${item.server.name}" tool "${item.tool.name}". Call "${item.tool.qualifiedName}" directly (or via ${TOOL_CALL_NAME}).`,
+          searchAlias: `${item.server.name} ${item.tool.name}`,
+          schema: z.record(z.string(), z.unknown()),
+          inputSchema: item.tool.inputSchema ?? { type: 'object', properties: {} },
+          annotations: item.tool.annotations ?? {
+            readOnlyHint: false,
+            destructiveHint: destructive,
+            openWorldHint: true,
+          },
+          approvalTier: irreversible ? 'L3_destructive' : 'L2_confirm',
+          exposure: shouldDefer ? 'deferred' : 'direct',
+          spillEligible: true,
+        };
         if (shouldDefer) {
-          const mcpSpec: BuiltinToolSpec = {
-            name: item.tool.qualifiedName,
-            domain: 'mcp',
-            description: `[${item.server.name} · ${item.tool.name}] ${item.tool.description ?? item.tool.name}`,
-            guidance: `MCP app "${item.server.name}" tool "${item.tool.name}". Invoke via ${TOOL_CALL_NAME}({ name: "${item.tool.qualifiedName}", arguments: ... }).`,
-            searchAlias: `${item.server.name} ${item.tool.name}`,
-            schema: z.record(z.string(), z.unknown()),
-            inputSchema: item.tool.inputSchema ?? { type: 'object', properties: {} },
-            annotations: item.tool.annotations ?? {
-              readOnlyHint: false,
-              destructiveHint: destructive,
-              openWorldHint: true,
-            },
-            approvalTier: irreversible ? 'L3_destructive' : 'L2_confirm',
-            exposure: 'deferred',
-            spillEligible: true,
-          };
           registerSpec(mcpSpec);
         } else {
+          allBuiltinSpecs.push(mcpSpec);
           tools.push({
             name: item.tool.qualifiedName,
-            description: item.tool.description,
+            description: formattedDescription,
             inputSchema: item.tool.inputSchema,
             ...(item.tool.annotations ? { annotations: item.tool.annotations } : {}),
           });

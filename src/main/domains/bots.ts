@@ -60,6 +60,7 @@ import {
 } from '@tidehand/composer-kit';
 import type { RunCapabilityProbes } from '../capabilities/evaluate-run';
 import type { MemorySnapshot } from '../context/memory-helpers';
+import { computeHarnessSessionKey } from '../context/session-keys';
 import { createTurnContextSessionStore } from '../context/turn-context';
 import { removeSessionMemorySnapshots } from './memory-prompt';
 import {
@@ -81,7 +82,7 @@ import {
   previewBotConversationRewind,
   resolveCallerOriginAndPolicy,
 } from './bots/conversation-ops';
-import { createBotRunLifecycle } from './bots/run-lifecycle';
+import { createBotRunLifecycle, isInternalProactiveReflectionRun, resolveBotRunSessionId } from './bots/run-lifecycle';
 import { createScheduleDigestStore } from './bots/schedule-digests';
 import { resolveLatestSettledSessionTokens, resolveSessionReportedContext } from './bots/session-context-usage';
 import { hydrateLegacyMessageTriggers, readBotSessionHistory, searchBotSessionHistory } from './bots/session-history';
@@ -609,6 +610,11 @@ export function createBots(
     onSessionDeleted: (sessionId: string) => turnContextSessions.delete(sessionId),
     onScheduleChanged: extras?.onScheduleChanged,
   };
+  const resetSessionRuntimeState = (botId: string, sessionId: string) => {
+    turnContextSessions.reset(sessionId);
+    autoCompactor.resetSessionFailures(sessionId);
+    store.remove(STORE_TABLES.harness_sessions, computeHarnessSessionKey(botId, sessionId));
+  };
   const conversationOpsDeps = {
     store,
     runs,
@@ -623,7 +629,16 @@ export function createBots(
     turnChanges: extras?.turnChanges,
     aclStore: extras?.aclStore,
     getUserProfile: extras?.getUserProfile,
-    onSessionReset: (sessionId: string) => turnContextSessions.reset(sessionId),
+    onSessionReset: (sessionId: string, botId?: string) => {
+      const resolvedBotId = botId ?? store.get<Session>('bot_sessions', sessionId)?.botId;
+      if (resolvedBotId) {
+        resetSessionRuntimeState(resolvedBotId, sessionId);
+      } else {
+        turnContextSessions.reset(sessionId);
+        autoCompactor.resetSessionFailures(sessionId);
+      }
+    },
+    now: nowMs,
   };
 
   const handlers: Handlers = {
@@ -834,6 +849,7 @@ export function createBots(
       const botRuns = queryRunsForBot(store, botId);
       const runsBySession = new Map<string, Run[]>();
       for (const run of botRuns) {
+        if (isInternalProactiveReflectionRun(run)) continue;
         const sid = run.request.target.sessionId;
         if (!sid) continue;
         const list = runsBySession.get(sid);
@@ -1014,6 +1030,7 @@ export function createBots(
             text: '',
             reasoning: undefined,
             steps: undefined,
+            stepNotes: undefined,
             result: undefined,
           });
           (store as Store & { redactRunEvents?(runId: string): void }).redactRunEvents?.(run.id);
@@ -1061,8 +1078,8 @@ export function createBots(
         }
         invalidateCompactions(store, botId, [messageId]);
         store.remove('messages', messageId);
-        bumpSessionHistoryEpoch(store, session);
-        turnContextSessions.reset(sessionId);
+        bumpSessionHistoryEpoch(store, session, nowMs());
+        resetSessionRuntimeState(botId, sessionId);
         return { messageId };
       }),
     'conversations.editAndResend': (input) => editAndResendBotConversation(conversationOpsDeps, input),
@@ -1172,14 +1189,15 @@ export function createBots(
 
   function validatePrepared(run: Run, prepared: PreparedRun) {
     const bot = active(run.request.executor.id);
-    const sessionId = text(run.request.target.sessionId, 'sessionId', 200);
+    const sessionId = text(resolveBotRunSessionId(run), 'sessionId', 200);
     assertPreparedBotSessionValid(store, bot, getSession(bot.id, sessionId, true), prepared);
   }
 
   function validateActiveSecurity(run: Run) {
     const bot = active(run.request.executor.id);
-    if (typeof run.request.target.sessionId === 'string' && run.request.target.sessionId.trim()) {
-      getSession(bot.id, run.request.target.sessionId, true);
+    const sessionId = resolveBotRunSessionId(run);
+    if (sessionId) {
+      getSession(bot.id, sessionId, true);
     }
   }
 

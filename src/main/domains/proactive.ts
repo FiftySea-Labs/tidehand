@@ -328,26 +328,28 @@ export function createProactiveDomain(store: Store, runs: Runs, bots: Bots, opti
   }
 
   function appendSystemChatNotice(botId: string, sessionId: string, messageText: string, uiBlocks?: UiBlock[]): void {
-    const session = store.get<Session>(STORE_TABLES.bot_sessions, sessionId);
-    if (!session || session.botId !== botId) return;
-    const nowMs = nowFn();
-    const nextSeq = session.nextSeq + 1;
-    store.put<Message>(STORE_TABLES.messages, {
-      id: `proactive:${id()}`,
-      botId,
-      sessionId,
-      role: 'assistant',
-      text: messageText,
-      seq: nextSeq,
-      createdAt: nowMs,
-      trigger: { kind: 'proactive_notice' },
-      ...(uiBlocks?.length ? { uiBlocks } : {}),
-    });
-    store.put<Session>(STORE_TABLES.bot_sessions, {
-      ...session,
-      nextSeq,
-      updatedAt: nowMs,
-      lastAssistantMessageAt: nowMs,
+    store.transaction(() => {
+      const session = store.get<Session>(STORE_TABLES.bot_sessions, sessionId);
+      if (!session || session.botId !== botId) return;
+      const nowMs = nowFn();
+      const seq = session.nextSeq;
+      store.put<Message>(STORE_TABLES.messages, {
+        id: `proactive:${id()}`,
+        botId,
+        sessionId,
+        role: 'assistant',
+        text: messageText,
+        seq,
+        createdAt: nowMs,
+        trigger: { kind: 'proactive_notice' },
+        ...(uiBlocks?.length ? { uiBlocks } : {}),
+      });
+      store.put<Session>(STORE_TABLES.bot_sessions, {
+        ...session,
+        nextSeq: seq + 1,
+        updatedAt: nowMs,
+        lastAssistantMessageAt: nowMs,
+      });
     });
   }
 

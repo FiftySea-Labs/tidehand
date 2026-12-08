@@ -346,5 +346,14 @@ export function collectActiveEntityRuns(store: Store): ActiveEntityRunSummary[] 
   for (const flow of store.list<Item & { steps?: readonly unknown[] }>(STORE_TABLES.flows)) {
     if (Array.isArray(flow.steps)) flowStepCounts.set(flow.id, flow.steps.length);
   }
-  return collectActiveEntityRunsFromList(store.list<Run>(STORE_TABLES.runs), flowStepCounts);
+  const visibleRuns = store
+    .list<Run>(STORE_TABLES.runs)
+    .filter(
+      (run) =>
+        !(
+          run.request.trigger === 'proactive' &&
+          (run.request.origin?.kind === 'heartbeat_bootstrap' || run.request.origin?.kind === 'loop_capture')
+        ),
+    );
+  return collectActiveEntityRunsFromList(visibleRuns, flowStepCounts);
 }
