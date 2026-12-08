@@ -4,6 +4,9 @@ import {
   cadenceToRhythm,
   computeNextRhythmWakeMs,
   isInQuietHours,
+  nextDayActiveWindowMs,
+  PROACTIVE_PRESENCE_CAPABILITY,
+  REMOTE_ACTION_CONTRACTS,
   rhythmToCadence,
   stepDownRhythm,
   unwrapQuietHoursResponse,
@@ -80,4 +83,27 @@ test('Mobile Initiative: bilingual zh-CN and en strings cover full parity contro
   assert.equal(tMobile('zh-CN', 'mobile.bots.proactivePromoteLoop'), '转为固定');
   assert.equal(tMobile('zh-CN', 'mobile.bots.proactiveAuditBootstrapped'), '初次梳理');
   assert.equal(tMobile('zh-CN', 'mobile.bots.proactiveAuditQueuedBriefing'), '攒进简报');
+});
+
+test('Mobile Initiative: nextDayActiveWindowMs defers to tomorrow and presence actions require proactive-presence-v1', () => {
+  const qh = { enabled: true, start: '22:30', end: '08:00', timeZone: 'UTC', allowUrgent: true };
+  const now = Date.parse('2026-12-08T10:30:00Z');
+  const tomorrow = nextDayActiveWindowMs(now, qh);
+  assert.ok(tomorrow > Date.parse('2026-12-09T08:00:00Z'));
+  assert.equal(isInQuietHours(tomorrow, qh), false);
+
+  // Overdue open loop must not pull next wake into a 5-minute loop
+  const nextWake = computeNextRhythmWakeMs({
+    nowMs: now,
+    rhythm: 'balanced',
+    quietHours: qh,
+    earliestLoopRevisitAt: now - 60_000,
+    jitterSeed: 5,
+  });
+  assert.ok(nextWake >= now + 60 * 60_000);
+
+  // Capability gating protects older hosts
+  assert.equal(REMOTE_ACTION_CONTRACTS['proactive.bootstrapNow']?.capability, PROACTIVE_PRESENCE_CAPABILITY);
+  assert.equal(REMOTE_ACTION_CONTRACTS['proactive.manageLoop']?.capability, PROACTIVE_PRESENCE_CAPABILITY);
+  assert.equal(REMOTE_ACTION_CONTRACTS['proactive.getConfig']?.capability, 'proactive-v1');
 });

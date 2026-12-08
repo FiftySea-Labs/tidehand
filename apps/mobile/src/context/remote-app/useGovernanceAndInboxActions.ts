@@ -186,6 +186,7 @@ export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
   const manageProactiveLoop = useCallback(
     async (input: {
       botId: string;
+      expectedVersion?: number;
       loopId: string;
       action: 'dismiss' | 'resolve' | 'promote';
     }): Promise<ProactiveConfigPublic | null> => {

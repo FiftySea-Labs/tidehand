@@ -3,6 +3,7 @@ import {
   computeNextRhythmWakeMs,
   DEFAULT_QUIET_HOURS,
   isInQuietHours,
+  nextDayActiveWindowMs,
   nextQuietWindowEndMs,
   normalizeQuietHours,
   resolveLocalClockMinutes,
@@ -10,7 +11,6 @@ import {
   type PendingBriefingPublic,
   type ProactiveAuditLogPublic,
   type ProactiveCadence,
-  type ProactiveFeedbackUiBlock,
   type ProactiveProposalAction,
   type ProactiveReachOutIntent,
   type ProactiveRhythm,
@@ -31,19 +31,21 @@ import {
 import { STORE_TABLES } from '../../shared/store-tables';
 import type { Bots, Bot, Message, Session } from './bots';
 import { bool, id, optionalText, text, version } from './common';
+import { flushDuePendingBriefings } from './proactive/briefings';
 import { handleProactiveFeedbackAction } from './proactive/feedback-actions';
+import { startProactiveBootstrap, startProactiveLoopCapture } from './proactive/run-starters';
 import { settleProactiveRun } from './proactive/settlement';
 import {
-  buildBootstrapInstruction,
   buildHeartbeatInstruction,
-  buildLoopCaptureInstruction,
   buildProactiveContextPacket,
+  computeFailureBackoffMs,
   DEFAULT_CHAT_COOLDOWN_MINUTES,
   earliestOpenLoopRevisitAt,
   getActiveOpenLoops,
   hasActiveFocusOrLoop,
   hasUnreadProactiveMessage,
   isInChatCooldown,
+  isOwnerPrivateChatSession,
   MAX_CHECKLIST_ITEMS,
   normalizeCadence,
   normalizeChecklist,
@@ -126,7 +128,7 @@ export type StagedBriefingQueueItem = Item & {
   stagedAt: number;
 };
 
-type LoopCaptureStateRecord = Item & {
+export type LoopCaptureStateRecord = Item & {
   id: string; // botId
   botId: string;
   pendingSessionId?: string;
@@ -472,69 +474,43 @@ export function createProactiveDomain(store: Store, runs: Runs, bots: Bots, opti
   }
 
   function flushDueBriefings(nowMs = nowFn()): number {
-    const cutoff = nowMs - BRIEFING_RETENTION_MS;
-    const pendingByTarget = new Map<string, PendingBriefingRecord[]>();
-    for (const row of store.list<PendingBriefingRecord>(PENDING_BRIEFINGS_TABLE)) {
-      if (row.deliveredAt) {
-        if (row.deliveredAt < cutoff) store.remove(PENDING_BRIEFINGS_TABLE, row.id);
-        continue;
-      }
-      if (row.deliverAfterMs > nowMs) continue;
-      const qh = effectiveQuietHours(row.botId);
-      if (isInQuietHours(nowMs, qh)) continue;
-      const key = `${row.botId}:${row.sessionId}`;
-      const bucket = pendingByTarget.get(key) ?? [];
-      bucket.push(row);
-      pendingByTarget.set(key, bucket);
-    }
+    return flushDuePendingBriefings(
+      {
+        store,
+        pendingBriefingsTable: PENDING_BRIEFINGS_TABLE,
+        briefingRetentionMs: BRIEFING_RETENTION_MS,
+        getConfig,
+        effectiveQuietHours,
+        ensurePrimaryChatSession,
+        appendSystemChatNotice,
+        onBriefingDelivered: options.onBriefingDelivered,
+      },
+      nowMs,
+    );
+  }
 
-    let deliveredBatches = 0;
-    for (const items of pendingByTarget.values()) {
-      items.sort((a, b) => a.createdAt - b.createdAt);
-      const first = items[0]!;
-      const bot = store.get<Bot>(STORE_TABLES.bots, first.botId);
-      if (!bot || bot.archived) {
-        for (const item of items) store.remove(PENDING_BRIEFINGS_TABLE, item.id);
-        continue;
-      }
-      const lines = items.map((item, idx) => `${idx + 1}. **${item.title}** _(${item.sourceLabel})_\n${item.summary}`);
-      const body =
-        items.length === 1
-          ? `**${first.title}**\n\n${first.summary}`
-          : `**Briefing · ${items.length} updates collected while you were away**\n\n${lines.join('\n\n')}`;
-      const dataSources = [...new Set(items.flatMap((i) => i.dataSources))].slice(0, 8);
-      const actions = items.flatMap((i) => i.actions ?? []).slice(0, 4);
-      const block: ProactiveFeedbackUiBlock = {
-        id: `proactive-briefing:${id()}`,
-        kind: 'proactive_feedback',
-        sourceKind: 'briefing',
-        sourceKey: `briefing:${first.botId}`,
-        sourceLabel: items.length === 1 ? first.sourceLabel : `Briefing (${items.length})`,
-        reason: 'Bundled for a calm moment',
-        dataSources,
-        actions,
-        feedbackState: 'active',
-        createdAt: nowMs,
+  /**
+   * Self-heals stale `bootstrapStatus: 'running'` left behind by an unclean process exit
+   * when no proactive run is actually active and more than 2 minutes have elapsed.
+   */
+  function healStuckBootstrapIfNeeded(botId: string, nowMs: number): ProactiveConfigRecord {
+    const cfg = getConfig(botId);
+    if (cfg.bootstrapStatus !== 'running') return cfg;
+    if (hasActiveProactiveRun(botId)) return cfg;
+    if (nowMs - cfg.updatedAt <= 2 * 60_000) return cfg;
+    return store.transaction(() => {
+      const fresh = getConfig(botId);
+      if (fresh.bootstrapStatus !== 'running' || hasActiveProactiveRun(botId)) return fresh;
+      const next: ProactiveConfigRecord = {
+        ...fresh,
+        version: fresh.version + 1,
+        bootstrapStatus: hasActiveFocusOrLoop(fresh, nowMs) ? 'ready' : 'failed',
+        bootstrapError: hasActiveFocusOrLoop(fresh, nowMs) ? undefined : 'Bootstrap interrupted',
+        nextCheckAt: hasActiveFocusOrLoop(fresh, nowMs) ? computeNextWake(fresh, nowMs) : undefined,
+        updatedAt: nowMs,
       };
-      const targetSession =
-        store.get<Session>(STORE_TABLES.bot_sessions, first.sessionId) ?? ensurePrimaryChatSession(first.botId);
-      appendSystemChatNotice(first.botId, targetSession.id, body, [block]);
-      for (const item of items) {
-        store.put<PendingBriefingRecord>(PENDING_BRIEFINGS_TABLE, { ...item, deliveredAt: nowMs });
-      }
-      options.onBriefingDelivered?.({
-        botId: first.botId,
-        botName: bot.name,
-        sessionId: targetSession.id,
-        count: items.length,
-        title: items.length === 1 ? first.title : `Briefing (${items.length})`,
-        summary:
-          items.length === 1 ? first.summary.slice(0, 180) : `${items.length} updates collected while you were away`,
-        botNotificationLevel: bot.notificationLevel,
-      });
-      deliveredBatches += 1;
-    }
-    return deliveredBatches;
+      return store.put<ProactiveConfigRecord>(PROACTIVE_CONFIGS_TABLE, next);
+    });
   }
 
   function settleRun(run: Run) {
@@ -556,174 +532,43 @@ export function createProactiveDomain(store: Store, runs: Runs, bots: Bots, opti
     );
   }
 
+  const runStarterDeps = {
+    store,
+    runs,
+    nowFn,
+    proactiveConfigsTable: PROACTIVE_CONFIGS_TABLE,
+    loopCaptureStateTable: PROACTIVE_LOOP_CAPTURE_STATE_TABLE,
+    getConfig,
+    effectiveQuietHours,
+    ensurePrimaryChatSession,
+    hasActiveProactiveRun,
+    computeNextWake,
+    computeDailyProactiveTokens,
+    countTodayEmittedProactive,
+    recordAudit,
+  };
+
   function startBootstrap(botId: string, manual = false): { started: boolean; runId?: string; reason?: string } {
-    const bot = store.get<Bot>(STORE_TABLES.bots, botId);
-    if (!bot || bot.archived) return { started: false, reason: 'BOT_UNAVAILABLE' };
-    if (hasActiveProactiveRun(botId)) return { started: false, reason: 'PREVIOUS_CHECK_ACTIVE' };
-
-    const nowMs = nowFn();
-    const cfg = getConfig(botId);
-    const session = ensurePrimaryChatSession(botId);
-    const cooldown = isInChatCooldown(store, botId, nowMs, 0);
-    const contextPacket = buildProactiveContextPacket({
-      store,
-      bot,
-      nowMs,
-      todayReachOuts: countTodayEmittedProactive(botId, nowMs),
-      dailyCap: cfg.dailyNotificationCap,
-      lastUserMessageAt: cooldown.lastUserMessageAt,
-      hasUnreadProactive: hasUnreadProactiveMessage(store, botId),
-    });
-    const instruction = buildBootstrapInstruction({
-      bot,
-      contextPacket,
-      existingFocusTexts: cfg.checklistItems.map((i) => i.text),
-    });
-
-    store.put<ProactiveConfigRecord>(PROACTIVE_CONFIGS_TABLE, {
-      ...cfg,
-      bootstrapStatus: 'running',
-      bootstrapError: undefined,
-      updatedAt: nowMs,
-    });
-
-    try {
-      const run = runs.start({
-        requestId: `heartbeat-bootstrap:${botId}:${nowMs}:${id().slice(0, 8)}`,
-        trigger: 'proactive',
-        executor: { kind: 'bot', id: botId },
-        target: { sessionId: session.id },
-        input: {
-          instruction,
-          historyScope: 'none',
-          silentByDefault: true,
-        },
-        origin: {
-          kind: 'heartbeat_bootstrap',
-          unattended: true,
-          readOnlyOnly: true,
-          manual,
-          sourceLabel: 'Initiative setup',
-        },
-        ...(cfg.modelOverride ? { modelOverride: cfg.modelOverride as ModelSelection } : {}),
-      });
-      return { started: true, runId: run.id };
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : 'BOOTSTRAP_FAILED';
-      store.put<ProactiveConfigRecord>(PROACTIVE_CONFIGS_TABLE, {
-        ...cfg,
-        bootstrapStatus: 'failed',
-        bootstrapError: msg.slice(0, 200),
-        nextCheckAt: undefined,
-        updatedAt: nowMs,
-      });
-      recordAudit({
-        botId,
-        triggerKind: 'heartbeat',
-        sourceLabel: 'Initiative setup',
-        outcome: 'failed',
-        reason: msg.slice(0, 200),
-        toolsUsed: [],
-        dataSources: [],
-        tokensUsed: 0,
-      });
-      return { started: false, reason: msg };
-    }
+    return startProactiveBootstrap(runStarterDeps, botId, manual);
   }
 
   function startLoopCapture(botId: string, sessionId: string): { started: boolean; runId?: string } {
-    const bot = store.get<Bot>(STORE_TABLES.bots, botId);
-    if (!bot || bot.archived) return { started: false };
-    const cfg = getConfig(botId);
-    if (!cfg.enabled || cfg.autoCaptureLoops === false) return { started: false };
-    if (hasActiveProactiveRun(botId)) return { started: false };
-
-    const nowMs = nowFn();
-    const qh = effectiveQuietHours(botId);
-    if (isInQuietHours(nowMs, qh)) return { started: false };
-    const gate = checkBudgetAndCap(botId, nowMs);
-    if (!gate.allowed) return { started: false };
-
-    const state = store.get<LoopCaptureStateRecord>(PROACTIVE_LOOP_CAPTURE_STATE_TABLE, botId);
-    const since = state?.lastCapturedAt ?? 0;
-    const deltaMsgs = store
-      .list<Message>(STORE_TABLES.messages)
-      .filter(
-        (m) =>
-          m.botId === botId &&
-          m.sessionId === sessionId &&
-          (m.role === 'user' || m.role === 'assistant') &&
-          m.createdAt > since &&
-          typeof m.text === 'string' &&
-          m.text.trim().length > 0,
-      )
-      .sort((a, b) => a.seq - b.seq)
-      .slice(-10);
-    if (deltaMsgs.length < 2) {
-      store.put<LoopCaptureStateRecord>(PROACTIVE_LOOP_CAPTURE_STATE_TABLE, {
-        id: botId,
-        botId,
-        lastTurnAt: state?.lastTurnAt ?? nowMs,
-        lastCapturedAt: nowMs,
-      });
-      return { started: false };
-    }
-
-    const recentTurnsBlock = `Recent conversation turns:\n${deltaMsgs
-      .map((m) => `- [${m.role === 'user' ? 'User' : bot.name}]: ${m.text.replace(/\s+/g, ' ').trim().slice(0, 320)}`)
-      .join('\n')}`;
-    const instruction = buildLoopCaptureInstruction({
-      bot,
-      recentTurnsBlock,
-      existingOpenLoops: getActiveOpenLoops(cfg, nowMs),
-    });
-
-    store.put<LoopCaptureStateRecord>(PROACTIVE_LOOP_CAPTURE_STATE_TABLE, {
-      id: botId,
-      botId,
-      pendingSessionId: undefined,
-      lastTurnAt: state?.lastTurnAt ?? nowMs,
-      lastCapturedAt: nowMs,
-    });
-
-    try {
-      const run = runs.start({
-        requestId: `loop-capture:${botId}:${nowMs}:${id().slice(0, 8)}`,
-        trigger: 'proactive',
-        executor: { kind: 'bot', id: botId },
-        target: { sessionId },
-        input: {
-          instruction,
-          historyScope: 'none',
-          silentByDefault: true,
-        },
-        origin: {
-          kind: 'loop_capture',
-          unattended: true,
-          readOnlyOnly: true,
-          sourceSessionId: sessionId,
-          sourceLabel: 'Open loop reflection',
-        },
-        ...(cfg.modelOverride ? { modelOverride: cfg.modelOverride as ModelSelection } : {}),
-      });
-      return { started: true, runId: run.id };
-    } catch {
-      // Best-effort background reflection; never interrupt normal chat flow.
-      return { started: false };
-    }
+    return startProactiveLoopCapture(runStarterDeps, botId, sessionId);
   }
 
   function onInteractiveTurnSettled(botId: string, sessionId?: string): void {
     const cfg = getConfig(botId);
     if (!cfg.enabled || cfg.autoCaptureLoops === false) return;
     const nowMs = nowFn();
-    const targetSessionId = sessionId || resolvePrimaryChatSession(store, botId)?.id;
-    if (!targetSessionId) return;
+    const candidateSession = sessionId
+      ? store.get<Session>(STORE_TABLES.bot_sessions, sessionId)
+      : resolvePrimaryChatSession(store, botId);
+    if (!isOwnerPrivateChatSession(candidateSession) || candidateSession.botId !== botId) return;
     const prev = store.get<LoopCaptureStateRecord>(PROACTIVE_LOOP_CAPTURE_STATE_TABLE, botId);
     store.put<LoopCaptureStateRecord>(PROACTIVE_LOOP_CAPTURE_STATE_TABLE, {
       id: botId,
       botId,
-      pendingSessionId: targetSessionId,
+      pendingSessionId: candidateSession.id,
       lastTurnAt: nowMs,
       lastCapturedAt: prev?.lastCapturedAt ?? 0,
     });
@@ -794,10 +639,15 @@ export function createProactiveDomain(store: Store, runs: Runs, bots: Bots, opti
           dataSources: [],
           tokensUsed: 0,
         });
-        store.put<ProactiveConfigRecord>(PROACTIVE_CONFIGS_TABLE, {
-          ...cfg,
-          nextCheckAt: computeNextWake(cfg, nowMs),
-          updatedAt: nowMs,
+        store.transaction(() => {
+          const fresh = getConfig(botId);
+          store.put<ProactiveConfigRecord>(PROACTIVE_CONFIGS_TABLE, {
+            ...fresh,
+            version: fresh.version + 1,
+            // Jump directly to tomorrow's first active window so daily cap/budget pause never spams logs today.
+            nextCheckAt: nextDayActiveWindowMs(nowMs, qh),
+            updatedAt: nowMs,
+          });
         });
         return { started: false, reason: gate.reason };
       }
@@ -822,52 +672,97 @@ export function createProactiveDomain(store: Store, runs: Runs, bots: Bots, opti
       contextPacket,
     });
 
-    const run = runs.start({
-      requestId: `heartbeat:${botId}:${nowMs}:${id().slice(0, 8)}`,
-      trigger: 'proactive',
-      executor: { kind: 'bot', id: botId },
-      target: { sessionId: session.id },
-      input: {
-        instruction,
-        historyScope: 'none',
-        silentByDefault: !manual,
-      },
-      origin: {
-        kind: 'heartbeat',
-        unattended: true,
-        readOnlyOnly: true,
-        manual,
-        hasUnreadProactive: unreadProactive,
+    try {
+      const run = runs.start({
+        requestId: `heartbeat:${botId}:${nowMs}:${id().slice(0, 8)}`,
+        trigger: 'proactive',
+        executor: { kind: 'bot', id: botId },
+        target: { sessionId: session.id },
+        input: {
+          instruction,
+          historyScope: 'none',
+          silentByDefault: !manual,
+        },
+        origin: {
+          kind: 'heartbeat',
+          unattended: true,
+          readOnlyOnly: true,
+          manual,
+          hasUnreadProactive: unreadProactive,
+          sourceLabel: 'Initiative',
+        },
+        ...(cfg.modelOverride ? { modelOverride: cfg.modelOverride as ModelSelection } : {}),
+      });
+
+      store.transaction(() => {
+        const fresh = getConfig(botId);
+        store.put<ProactiveConfigRecord>(PROACTIVE_CONFIGS_TABLE, {
+          ...fresh,
+          version: fresh.version + 1,
+          lastCheckAt: nowMs,
+          nextCheckAt: computeNextWake(fresh, nowMs),
+          updatedAt: nowMs,
+        });
+      });
+
+      return { started: true, runId: run.id };
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'PROACTIVE_START_FAILED';
+      store.transaction(() => {
+        const fresh = getConfig(botId);
+        const failures = (fresh.consecutiveFailures ?? 0) + 1;
+        let backoffTarget = nowMs + computeFailureBackoffMs(failures);
+        if (qh.enabled && isInQuietHours(backoffTarget, qh)) {
+          backoffTarget = nextQuietWindowEndMs(backoffTarget, qh) + 5 * 60_000;
+        }
+        store.put<ProactiveConfigRecord>(PROACTIVE_CONFIGS_TABLE, {
+          ...fresh,
+          version: fresh.version + 1,
+          consecutiveFailures: failures,
+          nextCheckAt: backoffTarget,
+          updatedAt: nowMs,
+        });
+      });
+      recordAudit({
+        botId,
+        triggerKind: 'heartbeat',
         sourceLabel: 'Initiative',
-      },
-      ...(cfg.modelOverride ? { modelOverride: cfg.modelOverride as ModelSelection } : {}),
-    });
-
-    store.put<ProactiveConfigRecord>(PROACTIVE_CONFIGS_TABLE, {
-      ...cfg,
-      lastCheckAt: nowMs,
-      nextCheckAt: computeNextWake(cfg, nowMs),
-      updatedAt: nowMs,
-    });
-
-    return { started: true, runId: run.id };
+        outcome: 'failed',
+        reason: msg.slice(0, 200),
+        toolsUsed: [],
+        dataSources: [],
+        tokensUsed: 0,
+      });
+      return { started: false, reason: msg };
+    }
   }
 
   function tick(nowMs = nowFn()): void {
-    flushDueBriefings(nowMs);
+    try {
+      flushDueBriefings(nowMs);
+    } catch {
+      // Isolate briefing flush failures so scheduled heartbeats still advance.
+    }
 
     // 1. Trigger post-chat idle open-loop capture for bots with pending interactive turns.
     for (const state of store.list<LoopCaptureStateRecord>(PROACTIVE_LOOP_CAPTURE_STATE_TABLE)) {
       if (!state.pendingSessionId) continue;
       if (nowMs - state.lastTurnAt < loopCaptureIdleMs) continue;
-      startLoopCapture(state.botId, state.pendingSessionId);
+      try {
+        startLoopCapture(state.botId, state.pendingSessionId);
+      } catch {
+        // Isolate per-BOT loop capture errors so other BOTs remain unaffected.
+      }
     }
 
     // 2. Wake due Initiative bots without spinning on empty ledgers.
     for (const rawCfg of store.list<ProactiveConfigRecord>(PROACTIVE_CONFIGS_TABLE)) {
-      const cfg = hydrateRecord(rawCfg);
+      let cfg = hydrateRecord(rawCfg);
       if (!cfg.enabled) continue;
-      if (cfg.bootstrapStatus === 'running') continue;
+      if (cfg.bootstrapStatus === 'running') {
+        cfg = healStuckBootstrapIfNeeded(cfg.botId, nowMs);
+        if (cfg.bootstrapStatus === 'running') continue;
+      }
       if (!hasActiveFocusOrLoop(cfg, nowMs)) {
         // Ensure stale nextCheckAt is cleared once instead of spinning every 30s.
         if (cfg.nextCheckAt !== undefined) {
@@ -880,12 +775,16 @@ export function createProactiveDomain(store: Store, runs: Runs, bots: Bots, opti
         continue;
       }
       if (cfg.nextCheckAt && cfg.nextCheckAt > nowMs) continue;
-      startHeartbeatCheck(cfg.botId, false);
+      try {
+        startHeartbeatCheck(cfg.botId, false);
+      } catch {
+        // Isolate per-BOT heartbeat start errors so remaining BOTs are never starved.
+      }
     }
   }
 
   function buildConfigView(botId: string, nowMs = nowFn()) {
-    const cfg = getConfig(botId);
+    const cfg = healStuckBootstrapIfNeeded(botId, nowMs);
     const quietHours = effectiveQuietHours(botId);
     const dailyTokensUsed = computeDailyProactiveTokens(botId, nowMs);
     const todayNotificationCount = countTodayEmittedProactive(botId, nowMs);
@@ -986,18 +885,32 @@ export function createProactiveDomain(store: Store, runs: Runs, bots: Bots, opti
         // Warm-bootstrap automatically when turning Initiative ON for the first time with an empty ledger.
         shouldBootstrap = Boolean(enabled && !prev.enabled && !hasFocusNow && !prev.bootstrappedAt);
 
+        const effectiveQh = activeHoursOverride ?? globalQuietHours();
+        const earliestLoop = earliestOpenLoopRevisitAt({ openLoops }, nowMs);
+        const computedWake = computeNextRhythmWakeMs({
+          nowMs,
+          rhythm,
+          quietHours: effectiveQh,
+          earliestLoopRevisitAt: earliestLoop,
+          jitterSeed: Math.floor(nowMs / 60_000) + prev.version + 1,
+        });
         const nextCheckAt =
           !enabled || !hasFocusNow
             ? undefined
             : prev.enabled && prev.nextCheckAt && prev.nextCheckAt > nowMs && !cadenceChanged
-              ? prev.nextCheckAt
-              : computeNextRhythmWakeMs({
-                  nowMs,
-                  rhythm,
-                  quietHours: activeHoursOverride ?? globalQuietHours(),
-                  earliestLoopRevisitAt: earliestOpenLoopRevisitAt({ openLoops }, nowMs),
-                  jitterSeed: Math.floor(nowMs / 60_000) + prev.version + 1,
-                });
+              ? earliestLoop !== undefined && computedWake < prev.nextCheckAt
+                ? computedWake
+                : prev.nextCheckAt
+              : computedWake;
+
+        // Clear stale bootstrap failure when disabling Initiative or once the user manually adds focus.
+        const nextBootstrapStatus = !enabled
+          ? 'idle'
+          : hasFocusNow && prev.bootstrapStatus === 'failed'
+            ? 'ready'
+            : prev.bootstrapStatus;
+        const nextBootstrapError =
+          !enabled || (hasFocusNow && prev.bootstrapStatus === 'failed') ? undefined : prev.bootstrapError;
 
         const nextRecord: ProactiveConfigRecord = {
           id: botId,
@@ -1019,12 +932,9 @@ export function createProactiveDomain(store: Store, runs: Runs, bots: Bots, opti
           ...(prev.lastReachOutAt ? { lastReachOutAt: prev.lastReachOutAt } : {}),
           ...(prev.lastCheckDigest ? { lastCheckDigest: prev.lastCheckDigest } : {}),
           ...(prev.bootstrappedAt ? { bootstrappedAt: prev.bootstrappedAt } : {}),
-          ...(prev.bootstrapStatus ? { bootstrapStatus: prev.bootstrapStatus } : {}),
-          ...(prev.bootstrapError && !enabled
-            ? {}
-            : prev.bootstrapError
-              ? { bootstrapError: prev.bootstrapError }
-              : {}),
+          ...(nextBootstrapStatus ? { bootstrapStatus: nextBootstrapStatus } : {}),
+          ...(nextBootstrapError ? { bootstrapError: nextBootstrapError } : {}),
+          ...(prev.consecutiveFailures ? { consecutiveFailures: prev.consecutiveFailures } : {}),
           ...(nextCheckAt ? { nextCheckAt } : {}),
           updatedAt: nowMs,
         };
@@ -1061,6 +971,9 @@ export function createProactiveDomain(store: Store, runs: Runs, bots: Bots, opti
         const action = text(input.action, 'action', 40);
         bots.active(botId);
         const cfg = getConfig(botId);
+        if (cfg.version > 0 && input.expectedVersion !== undefined) {
+          version(cfg, input.expectedVersion);
+        }
         const nowMs = nowFn();
         const target = (cfg.openLoops ?? []).find((l) => l.id === loopId);
         if (!target) throw new HostError('PROACTIVE_LOOP_NOT_FOUND');

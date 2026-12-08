@@ -1,6 +1,5 @@
 import { z } from 'zod';
 import {
-  cadenceToIntervalMs,
   cadenceToRhythm,
   computeNextRhythmWakeMs,
   rhythmToCadence,
@@ -20,7 +19,13 @@ import {
   type ProactiveDomain,
   type ProactiveLoopUpdate,
 } from './proactive';
-import { DEFAULT_OPEN_LOOP_TTL_MS, MAX_CHECKLIST_ITEMS, normalizeRhythm, pruneOpenLoops } from './proactive/helpers';
+import {
+  DEFAULT_OPEN_LOOP_TTL_MS,
+  earliestOpenLoopRevisitAt,
+  MAX_CHECKLIST_ITEMS,
+  normalizeRhythm,
+  pruneOpenLoops,
+} from './proactive/helpers';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
 import { isInteractiveOwnerTurn, isNonOwnerRun } from './trusted-policy';
 import type { PrincipalAclPolicy } from '../remote/acl';
@@ -428,12 +433,15 @@ export async function executeProactiveTool(deps: {
       stagedAt: Date.now(),
     });
     if (journalText && run.request.origin?.kind === 'heartbeat') {
-      const cfg = proactive.getConfig(botId);
-      store.put<ProactiveConfigRecord>(PROACTIVE_CONFIGS_TABLE, {
-        ...cfg,
-        innerJournal: journalText.slice(0, 1500),
-        lastCheckDigest: journalText.slice(0, 1500),
-        updatedAt: Date.now(),
+      store.transaction(() => {
+        const cfg = proactive.getConfig(botId);
+        store.put<ProactiveConfigRecord>(PROACTIVE_CONFIGS_TABLE, {
+          ...cfg,
+          version: cfg.version + 1,
+          innerJournal: journalText.slice(0, 1500),
+          lastCheckDigest: journalText.slice(0, 1500),
+          updatedAt: Date.now(),
+        });
       });
     }
     return { silent: true, reason: parsed.reason };
@@ -511,6 +519,7 @@ export async function executeProactiveTool(deps: {
   }
 
   intent();
+  let shouldBootstrap = false;
   const saved = store.transaction(() => {
     const freshCfg = proactive.getConfig(botId);
     const nowMs = Date.now();
@@ -568,15 +577,18 @@ export async function executeProactiveTool(deps: {
       if (!parsed.itemId) throw new HostError('INVALID_FIELD', { field: 'itemId' });
       const target = nextLoops.find((l) => l.id === parsed.itemId);
       if (!target) throw new HostError('PROACTIVE_LOOP_NOT_FOUND');
-      if (nextItems.length >= MAX_CHECKLIST_ITEMS) throw new HostError('PROACTIVE_CHECKLIST_LIMIT');
-      nextItems.push({
-        id: id(),
-        text: target.title,
-        enabled: true,
-        origin: 'promoted',
-        createdAt: nowMs,
-        updatedAt: nowMs,
-      });
+      const alreadyExists = nextItems.some((i) => i.text.trim().toLowerCase() === target.title.trim().toLowerCase());
+      if (!alreadyExists) {
+        if (nextItems.length >= MAX_CHECKLIST_ITEMS) throw new HostError('PROACTIVE_CHECKLIST_LIMIT');
+        nextItems.push({
+          id: id(),
+          text: target.title,
+          enabled: true,
+          origin: 'promoted',
+          createdAt: nowMs,
+          updatedAt: nowMs,
+        });
+      }
       nextLoops = nextLoops.map((l) =>
         l.id === parsed.itemId ? { ...l, status: 'resolved' as const, updatedAt: nowMs } : l,
       );
@@ -584,16 +596,23 @@ export async function executeProactiveTool(deps: {
 
     const prunedLoops = pruneOpenLoops(nextLoops, nowMs);
     const hasFocus = nextItems.some((i) => i.enabled) || prunedLoops.some((l) => l.status === 'open');
+    shouldBootstrap = Boolean(nextEnabled && !freshCfg.enabled && !hasFocus && !freshCfg.bootstrappedAt);
     const nextCheckAt =
       nextEnabled && hasFocus
         ? computeNextRhythmWakeMs({
             nowMs,
             rhythm: nextRhythm,
             quietHours: proactive.effectiveQuietHours(botId),
+            earliestLoopRevisitAt: earliestOpenLoopRevisitAt({ openLoops: prunedLoops }, nowMs),
           })
-        : nextEnabled && parsed.action === 'set_cadence'
-          ? nowMs + cadenceToIntervalMs(nextCadence)
-          : undefined;
+        : undefined;
+    const nextBootstrapStatus = !nextEnabled
+      ? 'idle'
+      : hasFocus && freshCfg.bootstrapStatus === 'failed'
+        ? 'ready'
+        : freshCfg.bootstrapStatus;
+    const nextBootstrapError =
+      !nextEnabled || (hasFocus && freshCfg.bootstrapStatus === 'failed') ? undefined : freshCfg.bootstrapError;
 
     return store.put<ProactiveConfigRecord>(PROACTIVE_CONFIGS_TABLE, {
       ...freshCfg,
@@ -603,10 +622,16 @@ export async function executeProactiveTool(deps: {
       cadence: nextCadence,
       checklistItems: nextItems,
       openLoops: prunedLoops,
+      ...(nextBootstrapStatus ? { bootstrapStatus: nextBootstrapStatus } : {}),
+      bootstrapError: nextBootstrapError,
       ...(nextCheckAt ? { nextCheckAt } : { nextCheckAt: undefined }),
       updatedAt: nowMs,
     });
   });
+
+  if (shouldBootstrap) {
+    proactive.startBootstrap(botId, false);
+  }
 
   return {
     saved: true,

@@ -101,6 +101,7 @@ export function BotInspectorModal(props: {
   onIgnoreFollowUp: (botId: string, followUp: MobileFollowUpRecord) => Promise<void>;
   onCloseFollowUp: (botId: string, followUp: MobileFollowUpRecord) => Promise<void>;
   proactiveSupported?: boolean;
+  proactivePresenceSupported?: boolean;
   ownerAccess?: boolean;
   webhooksSupported?: boolean;
   onLoadProactiveConfig?: (botId: string) => Promise<ProactiveConfigPublic | null>;
@@ -120,6 +121,7 @@ export function BotInspectorModal(props: {
   onRunProactiveCheckNow?: (botId: string) => Promise<void>;
   onManageProactiveLoop?: (input: {
     botId: string;
+    expectedVersion?: number;
     loopId: string;
     action: 'dismiss' | 'resolve' | 'promote';
   }) => Promise<ProactiveConfigPublic | null>;
@@ -281,6 +283,49 @@ export function BotInspectorModal(props: {
       }
     }
   }, [props.visible, tab, botId, props.sessionId, props.ownerAccess, props.webhooksSupported]);
+
+  // Poll gently while warm bootstrap is running so generated focus items appear automatically on Mobile.
+  useEffect(() => {
+    if (!props.visible || !botId || !props.proactiveSupported) return;
+    const running =
+      proactiveConfig?.readinessState === 'bootstrapping' || proactiveConfig?.bootstrapStatus === 'running';
+    if (!running) return;
+    let cancelled = false;
+    let ticks = 0;
+    const timer = setInterval(() => {
+      if (cancelled) return;
+      ticks += 1;
+      if (props.onLoadProactiveConfig) {
+        void props
+          .onLoadProactiveConfig(botId)
+          .then((next) => {
+            if (!cancelled && next) setProactiveConfig(next);
+          })
+          .catch(() => undefined);
+      }
+      if (props.onLoadProactiveAuditLogs) {
+        void props
+          .onLoadProactiveAuditLogs(botId, 25)
+          .then((logs) => {
+            if (!cancelled && logs) setProactiveAuditLogs(logs);
+          })
+          .catch(() => undefined);
+      }
+      if (ticks >= 15) {
+        clearInterval(timer);
+      }
+    }, 2500);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [
+    props.visible,
+    botId,
+    props.proactiveSupported,
+    proactiveConfig?.readinessState,
+    proactiveConfig?.bootstrapStatus,
+  ]);
 
   const botSchedules = useMemo(
     () => props.schedules.filter((s) => s.mode === 'bot' && s.targetId === botId),
@@ -483,7 +528,7 @@ export function BotInspectorModal(props: {
               : undefined
           }
           onBootstrap={
-            props.onBootstrapProactive
+            props.proactivePresenceSupported && props.onBootstrapProactive
               ? () =>
                   void run(async () => {
                     await props.onBootstrapProactive!(bot.id);
@@ -511,11 +556,12 @@ export function BotInspectorModal(props: {
               : undefined
           }
           onManageLoop={
-            props.onManageProactiveLoop
+            props.proactivePresenceSupported && props.onManageProactiveLoop
               ? (loopId, action) =>
                   void run(async () => {
                     const updated = await props.onManageProactiveLoop!({
                       botId: bot.id,
+                      ...(proactiveConfig?.version !== undefined ? { expectedVersion: proactiveConfig.version } : {}),
                       loopId,
                       action,
                     });
@@ -688,6 +734,7 @@ export function BotInspectorModal(props: {
                   void run(async () => {
                     const updated = await props.onSaveProactiveConfig!({
                       botId: bot.id,
+                      ...(proactiveConfig?.version !== undefined ? { expectedVersion: proactiveConfig.version } : {}),
                       enabled: nextEnabled,
                     });
                     if (updated) setProactiveConfig(updated);
@@ -700,6 +747,7 @@ export function BotInspectorModal(props: {
                   void run(async () => {
                     const updated = await props.onSaveProactiveConfig!({
                       botId: bot.id,
+                      ...(proactiveConfig?.version !== undefined ? { expectedVersion: proactiveConfig.version } : {}),
                       rhythm,
                     });
                     if (updated) setProactiveConfig(updated);
@@ -707,7 +755,7 @@ export function BotInspectorModal(props: {
               : undefined
           }
           onBootstrapProactive={
-            props.onBootstrapProactive
+            props.proactivePresenceSupported && props.onBootstrapProactive
               ? () =>
                   void run(async () => {
                     await props.onBootstrapProactive!(bot.id);
@@ -727,11 +775,12 @@ export function BotInspectorModal(props: {
               : undefined
           }
           onDismissProactiveLoop={
-            props.onManageProactiveLoop
+            props.proactivePresenceSupported && props.onManageProactiveLoop
               ? (loopId) =>
                   void run(async () => {
                     const updated = await props.onManageProactiveLoop!({
                       botId: bot.id,
+                      ...(proactiveConfig?.version !== undefined ? { expectedVersion: proactiveConfig.version } : {}),
                       loopId,
                       action: 'dismiss',
                     });

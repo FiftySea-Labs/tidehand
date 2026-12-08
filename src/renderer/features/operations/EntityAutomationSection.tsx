@@ -318,7 +318,7 @@ export function EntityAutomationSection(props: {
       return { label: t('desktop.operations.proactiveWaitingForFocus'), tone: 'warning' as const };
     }
     return {
-      label: `${rhythmMap[rhythm] ?? rhythm} · ${activeCount}`,
+      label: `${rhythmMap[rhythm] ?? rhythm} · ${t('desktop.operations.proactiveFocusCount', { count: activeCount })}`,
       tone: 'active' as const,
     };
   };

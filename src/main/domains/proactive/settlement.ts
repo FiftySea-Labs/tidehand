@@ -31,6 +31,7 @@ import {
   hasActiveFocusOrLoop,
   hasUnreadProactiveMessage,
   MAX_CHECKLIST_ITEMS,
+  normalizeRhythm,
   parseBootstrapOutput,
   parseLoopCaptureOutput,
   pruneOpenLoops,
@@ -122,14 +123,17 @@ export function settleProactiveRun(
   // 1. Warm Bootstrap settlement (never posts raw JSON into chat)
   if (run.request.trigger === 'proactive' && originKind === 'heartbeat_bootstrap') {
     const bot = store.get<Bot>(STORE_TABLES.bots, botId);
-    const cfg = getConfig(botId);
     if (failed || !bot) {
-      store.put<ProactiveConfigRecord>(proactiveConfigsTable, {
-        ...cfg,
-        bootstrapStatus: 'failed',
-        bootstrapError: (run.error || 'Bootstrap failed').slice(0, 200),
-        nextCheckAt: hasActiveFocusOrLoop(cfg, nowMs) ? computeNextWake(cfg, nowMs) : undefined,
-        updatedAt: nowMs,
+      store.transaction(() => {
+        const cfg = getConfig(botId);
+        store.put<ProactiveConfigRecord>(proactiveConfigsTable, {
+          ...cfg,
+          version: cfg.version + 1,
+          bootstrapStatus: 'failed',
+          bootstrapError: (run.error || 'Bootstrap failed').slice(0, 200),
+          nextCheckAt: hasActiveFocusOrLoop(cfg, nowMs) ? computeNextWake(cfg, nowMs) : undefined,
+          updatedAt: nowMs,
+        });
       });
       recordAudit({
         botId,
@@ -146,54 +150,58 @@ export function settleProactiveRun(
     }
 
     const parsed = parseBootstrapOutput(run.text || '', bot);
-    const existingNormalized = new Set(cfg.checklistItems.map((i) => i.text.trim().toLowerCase()));
-    const nextItems = [...cfg.checklistItems];
-    for (const item of parsed.focusItems) {
-      if (nextItems.length >= MAX_CHECKLIST_ITEMS) break;
-      if (existingNormalized.has(item.text.trim().toLowerCase())) continue;
-      existingNormalized.add(item.text.trim().toLowerCase());
-      nextItems.push({
-        id: id(),
-        text: item.text,
-        enabled: true,
-        origin: 'bootstrap',
-        createdAt: nowMs,
-        updatedAt: nowMs,
-      });
-    }
+    store.transaction(() => {
+      const cfg = getConfig(botId);
+      const existingNormalized = new Set(cfg.checklistItems.map((i) => i.text.trim().toLowerCase()));
+      const nextItems = [...cfg.checklistItems];
+      for (const item of parsed.focusItems) {
+        if (nextItems.length >= MAX_CHECKLIST_ITEMS) break;
+        if (existingNormalized.has(item.text.trim().toLowerCase())) continue;
+        existingNormalized.add(item.text.trim().toLowerCase());
+        nextItems.push({
+          id: id(),
+          text: item.text,
+          enabled: true,
+          origin: 'bootstrap',
+          createdAt: nowMs,
+          updatedAt: nowMs,
+        });
+      }
 
-    const existingLoopTitles = new Set((cfg.openLoops ?? []).map((l) => l.title.trim().toLowerCase()));
-    const nextLoops = [...(cfg.openLoops ?? [])];
-    for (const loop of parsed.openLoops) {
-      if (existingLoopTitles.has(loop.title.trim().toLowerCase())) continue;
-      existingLoopTitles.add(loop.title.trim().toLowerCase());
-      const revisitMs = (loop.revisitHours ?? 12) * 3_600_000;
-      nextLoops.push({
-        id: id(),
-        title: loop.title,
-        context: loop.context,
-        origin: 'bootstrap',
-        revisitAt: nowMs + revisitMs,
-        expiresAt: nowMs + DEFAULT_OPEN_LOOP_TTL_MS,
-        status: 'open',
-        createdAt: nowMs,
-        updatedAt: nowMs,
-      });
-    }
+      const existingLoopTitles = new Set((cfg.openLoops ?? []).map((l) => l.title.trim().toLowerCase()));
+      const nextLoops = [...(cfg.openLoops ?? [])];
+      for (const loop of parsed.openLoops) {
+        if (existingLoopTitles.has(loop.title.trim().toLowerCase())) continue;
+        existingLoopTitles.add(loop.title.trim().toLowerCase());
+        const revisitMs = (loop.revisitHours ?? 12) * 3_600_000;
+        nextLoops.push({
+          id: id(),
+          title: loop.title,
+          context: loop.context,
+          origin: 'bootstrap',
+          revisitAt: nowMs + revisitMs,
+          expiresAt: nowMs + DEFAULT_OPEN_LOOP_TTL_MS,
+          status: 'open',
+          createdAt: nowMs,
+          updatedAt: nowMs,
+        });
+      }
 
-    const prunedLoops = pruneOpenLoops(nextLoops, nowMs);
-    const updatedCfg: ProactiveConfigRecord = {
-      ...cfg,
-      version: cfg.version + 1,
-      checklistItems: nextItems,
-      openLoops: prunedLoops,
-      bootstrapStatus: 'ready',
-      bootstrapError: undefined,
-      bootstrappedAt: nowMs,
-      updatedAt: nowMs,
-    };
-    updatedCfg.nextCheckAt = computeNextWake(updatedCfg, nowMs);
-    store.put<ProactiveConfigRecord>(proactiveConfigsTable, updatedCfg);
+      const prunedLoops = pruneOpenLoops(nextLoops, nowMs);
+      const updatedCfg: ProactiveConfigRecord = {
+        ...cfg,
+        version: cfg.version + 1,
+        checklistItems: nextItems,
+        openLoops: prunedLoops,
+        bootstrapStatus: 'ready',
+        bootstrapError: undefined,
+        bootstrappedAt: nowMs,
+        consecutiveFailures: 0,
+        updatedAt: nowMs,
+      };
+      updatedCfg.nextCheckAt = computeNextWake(updatedCfg, nowMs);
+      store.put<ProactiveConfigRecord>(proactiveConfigsTable, updatedCfg);
+    });
 
     recordAudit({
       botId,
@@ -228,50 +236,52 @@ export function settleProactiveRun(
     }
 
     const parsed = parseLoopCaptureOutput(run.text || '');
-    const cfg = getConfig(botId);
     const sourceSessionId =
       typeof run.request.origin?.sourceSessionId === 'string' ? run.request.origin.sourceSessionId : undefined;
 
-    let loops = applyOpenLoopUpdates(
-      cfg.openLoops ?? [],
-      parsed.resolve.map((r) => ({ id: r.id, status: 'resolved' as const, reason: r.reason })),
-      nowMs,
-    );
-    const existingOpenTitles = new Set(
-      loops.filter((l) => l.status === 'open').map((l) => l.title.trim().toLowerCase()),
-    );
     let addedCount = 0;
-    for (const item of parsed.add) {
-      if (existingOpenTitles.has(item.title.trim().toLowerCase())) continue;
-      existingOpenTitles.add(item.title.trim().toLowerCase());
-      const ttlMs = (item.ttlDays ?? 5) * 24 * 3_600_000;
-      const revisitMs = (item.revisitHours ?? 6) * 3_600_000;
-      loops.push({
-        id: id(),
-        title: item.title,
-        context: item.context,
-        origin: 'conversation',
-        ...(sourceSessionId ? { sourceSessionId } : {}),
-        revisitAt: nowMs + Math.min(ttlMs, revisitMs),
-        expiresAt: nowMs + ttlMs,
-        status: 'open',
-        createdAt: nowMs,
-        updatedAt: nowMs,
-      });
-      addedCount += 1;
-    }
-    loops = pruneOpenLoops(loops, nowMs);
+    store.transaction(() => {
+      const cfg = getConfig(botId);
+      let loops = applyOpenLoopUpdates(
+        cfg.openLoops ?? [],
+        parsed.resolve.map((r) => ({ id: r.id, status: 'resolved' as const, reason: r.reason })),
+        nowMs,
+      );
+      const existingOpenTitles = new Set(
+        loops.filter((l) => l.status === 'open').map((l) => l.title.trim().toLowerCase()),
+      );
+      for (const item of parsed.add) {
+        if (existingOpenTitles.has(item.title.trim().toLowerCase())) continue;
+        existingOpenTitles.add(item.title.trim().toLowerCase());
+        const ttlMs = (item.ttlDays ?? 5) * 24 * 3_600_000;
+        const revisitMs = (item.revisitHours ?? 6) * 3_600_000;
+        loops.push({
+          id: id(),
+          title: item.title,
+          context: item.context,
+          origin: 'conversation',
+          ...(sourceSessionId ? { sourceSessionId } : {}),
+          revisitAt: nowMs + Math.min(ttlMs, revisitMs),
+          expiresAt: nowMs + ttlMs,
+          status: 'open',
+          createdAt: nowMs,
+          updatedAt: nowMs,
+        });
+        addedCount += 1;
+      }
+      loops = pruneOpenLoops(loops, nowMs);
 
-    if (addedCount > 0 || parsed.resolve.length > 0) {
-      const updatedCfg: ProactiveConfigRecord = {
-        ...cfg,
-        version: cfg.version + 1,
-        openLoops: loops,
-        updatedAt: nowMs,
-      };
-      updatedCfg.nextCheckAt = computeNextWake(updatedCfg, nowMs);
-      store.put<ProactiveConfigRecord>(proactiveConfigsTable, updatedCfg);
-    }
+      if (addedCount > 0 || parsed.resolve.length > 0) {
+        const updatedCfg: ProactiveConfigRecord = {
+          ...cfg,
+          version: cfg.version + 1,
+          openLoops: loops,
+          updatedAt: nowMs,
+        };
+        updatedCfg.nextCheckAt = computeNextWake(updatedCfg, nowMs);
+        store.put<ProactiveConfigRecord>(proactiveConfigsTable, updatedCfg);
+      }
+    });
 
     const innerNote =
       parsed.summary ||
@@ -331,7 +341,8 @@ export function settleProactiveRun(
   const silentByDefault = run.request.input?.silentByDefault === true;
   const noUpdate = run.result?.noUpdate === true;
 
-  // Persist innerJournal / lastCheckDigest and loopUpdates for heartbeat runs.
+  // Persist innerJournal / lastCheckDigest, loopUpdates, and advance checked overdue open loops
+  // so remaining open loops follow natural rhythm instead of re-triggering every 5 minutes.
   const nextJournal =
     staged?.innerJournal ??
     staged?.nextDigest ??
@@ -340,19 +351,49 @@ export function settleProactiveRun(
     silentStage?.nextDigest ??
     (typeof run.result?.nextDigest === 'string' ? run.result.nextDigest : undefined);
   const loopUpdates = staged?.loopUpdates ?? queuedBriefing?.loopUpdates ?? silentStage?.loopUpdates;
-  if (isHeartbeat && (nextJournal || loopUpdates?.length)) {
-    const cfg = getConfig(botId);
-    const nextLoops = applyOpenLoopUpdates(cfg.openLoops ?? [], loopUpdates, nowMs);
-    const updatedCfg: ProactiveConfigRecord = {
-      ...cfg,
-      ...(nextJournal ? { innerJournal: nextJournal.slice(0, 1500), lastCheckDigest: nextJournal.slice(0, 1500) } : {}),
-      openLoops: nextLoops,
-      updatedAt: nowMs,
-    };
-    if (loopUpdates?.length) {
-      updatedCfg.nextCheckAt = computeNextWake(updatedCfg, nowMs);
-    }
-    store.put<ProactiveConfigRecord>(proactiveConfigsTable, updatedCfg);
+  if (isHeartbeat) {
+    store.transaction(() => {
+      const cfg = getConfig(botId);
+      const qh = effectiveQuietHours(botId);
+      const nextNaturalWake = computeNextRhythmWakeMs({
+        nowMs,
+        rhythm: normalizeRhythm(cfg.rhythm, cfg.cadence),
+        quietHours: qh,
+        jitterSeed: Math.floor(nowMs / 60_000) + cfg.version + 1,
+      });
+      let nextLoops = applyOpenLoopUpdates(cfg.openLoops ?? [], loopUpdates, nowMs);
+      let advancedOverdue = false;
+      if (!failed) {
+        nextLoops = nextLoops.map((loop) => {
+          if (loop.status === 'open' && loop.revisitAt <= nowMs) {
+            advancedOverdue = true;
+            return {
+              ...loop,
+              revisitAt: Math.min(loop.expiresAt, nextNaturalWake),
+              updatedAt: nowMs,
+            };
+          }
+          return loop;
+        });
+      }
+      const needsResetFailures = !failed && (cfg.consecutiveFailures ?? 0) > 0;
+      if (nextJournal || loopUpdates?.length || advancedOverdue || needsResetFailures) {
+        const updatedCfg: ProactiveConfigRecord = {
+          ...cfg,
+          version: cfg.version + 1,
+          ...(nextJournal
+            ? { innerJournal: nextJournal.slice(0, 1500), lastCheckDigest: nextJournal.slice(0, 1500) }
+            : {}),
+          openLoops: nextLoops,
+          ...(!failed ? { consecutiveFailures: 0 } : {}),
+          updatedAt: nowMs,
+        };
+        if (loopUpdates?.length || advancedOverdue) {
+          updatedCfg.nextCheckAt = computeNextWake(updatedCfg, nowMs);
+        }
+        store.put<ProactiveConfigRecord>(proactiveConfigsTable, updatedCfg);
+      }
+    });
   }
 
   if (failed || hasGuardrailAlert) {
@@ -538,11 +579,15 @@ export function settleProactiveRun(
       : undefined;
 
   if (isHeartbeat) {
-    const cfg = getConfig(botId);
-    store.put<ProactiveConfigRecord>(proactiveConfigsTable, {
-      ...cfg,
-      lastReachOutAt: nowMs,
-      updatedAt: nowMs,
+    store.transaction(() => {
+      const cfg = getConfig(botId);
+      store.put<ProactiveConfigRecord>(proactiveConfigsTable, {
+        ...cfg,
+        version: cfg.version + 1,
+        lastReachOutAt: nowMs,
+        consecutiveFailures: 0,
+        updatedAt: nowMs,
+      });
     });
   }
 

@@ -5,7 +5,6 @@
  */
 
 import {
-  cadenceToIntervalMs,
   normalizeProactiveFeedbackBlock,
   stepDownCadence,
   stepDownRhythm,
@@ -98,23 +97,25 @@ export function handleProactiveFeedbackAction(deps: FeedbackActionDeps, input: D
 
   const applyThrottleForSource = (): { adjusted: 'throttled' | 'paused' | undefined; detail?: string } => {
     if (targetBlock.sourceKind === 'heartbeat') {
-      const cfg = getConfig(botId);
-      const nextCadence = stepDownCadence(cfg.cadence);
-      const currentRhythm = normalizeRhythm(cfg.rhythm, cfg.cadence);
-      const nextRhythm = stepDownRhythm(currentRhythm);
-      if (nextCadence !== cfg.cadence || nextRhythm !== currentRhythm) {
-        const nextRec: ProactiveConfigRecord = {
-          ...cfg,
-          cadence: nextCadence,
-          rhythm: nextRhythm,
-          version: cfg.version + 1,
-          nextCheckAt: nowMs + cadenceToIntervalMs(nextCadence),
-          updatedAt: nowMs,
-        };
-        store.put<ProactiveConfigRecord>(proactiveConfigsTable, nextRec);
-        return { adjusted: 'throttled', detail: nextCadence };
-      }
-      return { adjusted: undefined };
+      return store.transaction(() => {
+        const cfg = getConfig(botId);
+        const nextCadence = stepDownCadence(cfg.cadence);
+        const currentRhythm = normalizeRhythm(cfg.rhythm, cfg.cadence);
+        const nextRhythm = stepDownRhythm(currentRhythm);
+        if (nextCadence !== cfg.cadence || nextRhythm !== currentRhythm) {
+          const nextRec: ProactiveConfigRecord = {
+            ...cfg,
+            cadence: nextCadence,
+            rhythm: nextRhythm,
+            version: cfg.version + 1,
+            updatedAt: nowMs,
+          };
+          nextRec.nextCheckAt = computeNextWake(nextRec, nowMs);
+          store.put<ProactiveConfigRecord>(proactiveConfigsTable, nextRec);
+          return { adjusted: 'throttled' as const, detail: nextCadence };
+        }
+        return { adjusted: undefined };
+      });
     }
     if (targetBlock.sourceKind === 'watcher') {
       const watcherId = parseRuleId('watcher');
@@ -168,49 +169,53 @@ export function handleProactiveFeedbackAction(deps: FeedbackActionDeps, input: D
 
   const applyPauseForSource = (): boolean => {
     if (targetBlock.sourceKind === 'heartbeat') {
-      const cfg = getConfig(botId);
-      const focusId =
-        parseRuleId('focus') ??
-        (cfg.checklistItems.some((i) => i.id === targetBlock.sourceKey) ? targetBlock.sourceKey : undefined);
-      if (focusId) {
-        const nextItems = cfg.checklistItems.map((i) =>
-          i.id === focusId ? { ...i, enabled: false, pausedReason: 'USER_PAUSED', updatedAt: nowMs } : i,
-        );
-        const updated: ProactiveConfigRecord = {
+      return store.transaction(() => {
+        const cfg = getConfig(botId);
+        const focusId =
+          parseRuleId('focus') ??
+          (cfg.checklistItems.some((i) => i.id === targetBlock.sourceKey) ? targetBlock.sourceKey : undefined);
+        if (focusId) {
+          const nextItems = cfg.checklistItems.map((i) =>
+            i.id === focusId ? { ...i, enabled: false, pausedReason: 'USER_PAUSED', updatedAt: nowMs } : i,
+          );
+          const updated: ProactiveConfigRecord = {
+            ...cfg,
+            checklistItems: nextItems,
+            version: cfg.version + 1,
+            updatedAt: nowMs,
+          };
+          updated.nextCheckAt = computeNextWake(updated, nowMs);
+          store.put<ProactiveConfigRecord>(proactiveConfigsTable, updated);
+          return true;
+        }
+        const loopId =
+          parseRuleId('loop') ??
+          ((cfg.openLoops ?? []).some((l) => l.id === targetBlock.sourceKey) ? targetBlock.sourceKey : undefined);
+        if (loopId) {
+          const nextLoops = (cfg.openLoops ?? []).map((l) =>
+            l.id === loopId ? { ...l, status: 'dismissed' as const, updatedAt: nowMs } : l,
+          );
+          const updated: ProactiveConfigRecord = {
+            ...cfg,
+            openLoops: pruneOpenLoops(nextLoops, nowMs),
+            version: cfg.version + 1,
+            updatedAt: nowMs,
+          };
+          updated.nextCheckAt = computeNextWake(updated, nowMs);
+          store.put<ProactiveConfigRecord>(proactiveConfigsTable, updated);
+          return true;
+        }
+        store.put<ProactiveConfigRecord>(proactiveConfigsTable, {
           ...cfg,
-          checklistItems: nextItems,
+          enabled: false,
+          bootstrapStatus: 'idle',
+          bootstrapError: undefined,
           version: cfg.version + 1,
+          nextCheckAt: undefined,
           updatedAt: nowMs,
-        };
-        updated.nextCheckAt = computeNextWake(updated, nowMs);
-        store.put<ProactiveConfigRecord>(proactiveConfigsTable, updated);
+        });
         return true;
-      }
-      const loopId =
-        parseRuleId('loop') ??
-        ((cfg.openLoops ?? []).some((l) => l.id === targetBlock.sourceKey) ? targetBlock.sourceKey : undefined);
-      if (loopId) {
-        const nextLoops = (cfg.openLoops ?? []).map((l) =>
-          l.id === loopId ? { ...l, status: 'dismissed' as const, updatedAt: nowMs } : l,
-        );
-        const updated: ProactiveConfigRecord = {
-          ...cfg,
-          openLoops: pruneOpenLoops(nextLoops, nowMs),
-          version: cfg.version + 1,
-          updatedAt: nowMs,
-        };
-        updated.nextCheckAt = computeNextWake(updated, nowMs);
-        store.put<ProactiveConfigRecord>(proactiveConfigsTable, updated);
-        return true;
-      }
-      store.put<ProactiveConfigRecord>(proactiveConfigsTable, {
-        ...cfg,
-        enabled: false,
-        version: cfg.version + 1,
-        nextCheckAt: undefined,
-        updatedAt: nowMs,
       });
-      return true;
     }
     if (targetBlock.sourceKind === 'watcher') {
       const watcherId = parseRuleId('watcher');

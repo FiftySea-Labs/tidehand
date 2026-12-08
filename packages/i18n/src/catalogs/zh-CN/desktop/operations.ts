@@ -274,7 +274,7 @@ export const zhCNDesktopOperations = defineTranslation(enDesktopOperations, {
   'desktop.operations.proactiveAuditDeferred': '免打扰延后',
   'desktop.operations.proactiveAuditSkipped': '护栏跳过',
   'desktop.operations.proactiveAuditFailed': '异常告警',
-  'desktop.operations.proactiveFeedbackEyebrow': '主动反馈',
+  'desktop.operations.proactiveFeedbackEyebrow': '主动留心',
   'desktop.operations.proactiveSourcesLabel': '数据源',
   'desktop.operations.proactiveThrottle': '降低频率',
   'desktop.operations.proactivePause': '暂停此类',

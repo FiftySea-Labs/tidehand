@@ -283,7 +283,7 @@ export const enDesktopOperations = defineMessages('desktop.operations', {
   'desktop.operations.proactiveAuditDeferred': 'Quiet hours',
   'desktop.operations.proactiveAuditSkipped': 'Guardrail skip',
   'desktop.operations.proactiveAuditFailed': 'Alert',
-  'desktop.operations.proactiveFeedbackEyebrow': 'Proactive feedback',
+  'desktop.operations.proactiveFeedbackEyebrow': 'Initiative',
   'desktop.operations.proactiveSourcesLabel': 'Sources',
   'desktop.operations.proactiveThrottle': 'Less often',
   'desktop.operations.proactivePause': 'Pause',

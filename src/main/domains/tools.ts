@@ -322,6 +322,14 @@ export function createTools(
       }
     }
 
+    // Open-loop capture reflection runs must execute with zero tool access.
+    if (execution.run.request.trigger === 'proactive' && execution.run.request.origin?.kind === 'loop_capture') {
+      throw new HostError('PROACTIVE_READ_ONLY_BLOCKED', {
+        toolName: name,
+        reason: 'Open loop reflection runs without tool access.',
+      });
+    }
+
     // Read-Only-First Heartbeat hard allowlist / default-deny guard
     if (execution.run.request.trigger === 'proactive' && execution.run.request.origin?.readOnlyOnly === true) {
       const spec = getPreparedToolIndex(execution)?.byName.get(name);

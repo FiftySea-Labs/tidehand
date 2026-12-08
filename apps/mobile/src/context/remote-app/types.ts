@@ -636,6 +636,7 @@ export interface RemoteAppContextValue {
   runProactiveCheckNow: (botId: string) => Promise<void>;
   manageProactiveLoop: (input: {
     botId: string;
+    expectedVersion?: number;
     loopId: string;
     action: 'dismiss' | 'resolve' | 'promote';
   }) => Promise<ProactiveConfigPublic | null>;

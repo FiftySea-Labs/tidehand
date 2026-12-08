@@ -137,6 +137,59 @@ describe('ProactiveCheckinSubpage (Initiative UX)', () => {
     expect(loopBtns.length).toBe(2);
     loopBtns[0]!.click();
     await flushUi();
-    expect(manageLoopSpy).toHaveBeenCalledWith({ botId: 'bot-adou', loopId: 'loop-1', action: 'promote' });
+    expect(manageLoopSpy).toHaveBeenCalledWith({
+      botId: 'bot-adou',
+      expectedVersion: 5,
+      loopId: 'loop-1',
+      action: 'promote',
+    });
+  });
+
+  it('hides bootstrap failure banner and keeps Check in now visible when manual focus items exist (P0-4)', async () => {
+    const runNowSpy = vi.fn(() => ({ started: true, runId: 'hb-1' }));
+    const now = Date.now();
+    const recoveredCfg: ProactiveConfigPublic = {
+      id: 'bot-adou',
+      version: 6,
+      botId: 'bot-adou',
+      enabled: true,
+      rhythm: 'balanced',
+      cadence: '4h',
+      autoCaptureLoops: true,
+      bootstrapStatus: 'failed',
+      checklistItems: [
+        {
+          id: 'manual-1',
+          text: 'Watch release pipeline',
+          enabled: true,
+          origin: 'user',
+          updatedAt: now,
+        },
+      ],
+      openLoops: [],
+      dailyNotificationCap: 5,
+      dailyTokenBudget: 200_000,
+      nextCheckAt: now + 7_200_000,
+      updatedAt: now,
+      readinessState: 'active',
+      activeFocusCount: 1,
+      openLoopCount: 0,
+    };
+
+    view = renderWithProviders(() => <ProactiveCheckinSubpage botId="bot-adou" archived={false} />, {
+      handlers: {
+        'proactive.getConfig': () => recoveredCfg,
+        'proactive.listAuditLogs': () => [],
+        'proactive.runCheckNow': runNowSpy,
+      },
+    });
+    await flushUi();
+
+    expect(view.container.querySelector('.proactive-notice-card')).toBeNull();
+    const runNowBtn = view.container.querySelector<HTMLButtonElement>('button.proactive-run-now-btn');
+    expect(runNowBtn).not.toBeNull();
+    runNowBtn!.click();
+    await flushUi();
+    expect(runNowSpy).toHaveBeenCalledWith({ botId: 'bot-adou' });
   });
 });

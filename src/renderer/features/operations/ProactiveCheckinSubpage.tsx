@@ -6,8 +6,9 @@ import {
   type ProactiveOpenLoop,
   type ProactiveRhythm,
 } from '@tidehand/remote-protocol';
-import { createSignal, For, Show } from 'solid-js';
+import { createEffect, createSignal, For, onCleanup, Show } from 'solid-js';
 import { createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
+import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';
 import { ErrorNotice, Loading, SwitchControl, timestamp } from '../../ui/live';
@@ -24,6 +25,7 @@ export function ProactiveCheckinSubpage(props: {
   notificationLevel?: BotNotificationLevel;
 }) {
   const { t, language } = usePreferences();
+  const remote = useRemoteContext();
   const config = createHostQuery<ProactiveConfigPublic>('proactive.getConfig', () => ({ botId: props.botId }), true);
   const audits = createHostQuery<ProactiveAuditLogPublic[]>(
     'proactive.listAuditLogs',
@@ -32,6 +34,33 @@ export function ProactiveCheckinSubpage(props: {
   );
   const action = createHostAction();
   const [newItemText, setNewItemText] = createSignal('');
+
+  const presenceActionsSupported = () => {
+    if (!remote.isRemote()) return true;
+    const host = remote.activeHost() as { capabilities?: readonly string[] } | undefined;
+    return Array.isArray(host?.capabilities) && host.capabilities.includes('proactive-presence-v1');
+  };
+
+  // Poll gently while warm bootstrap is running so generated suggestions appear automatically.
+  createEffect(
+    () => {
+      const cfg = config.data();
+      return Boolean(cfg && (cfg.readinessState === 'bootstrapping' || cfg.bootstrapStatus === 'running'));
+    },
+    (running) => {
+      if (!running) return;
+      let ticks = 0;
+      const timer = window.setInterval(() => {
+        ticks += 1;
+        config.refresh();
+        audits.refresh();
+        if (ticks >= 15) {
+          window.clearInterval(timer);
+        }
+      }, 2500);
+      onCleanup(() => window.clearInterval(timer));
+    },
+  );
 
   function refreshAll() {
     config.refresh();
@@ -84,11 +113,13 @@ export function ProactiveCheckinSubpage(props: {
   }
 
   function manageLoop(loopId: string, loopAction: 'dismiss' | 'promote') {
-    if (props.archived || action.pending()) return;
+    const current = config.data();
+    if (props.archived || action.pending() || !presenceActionsSupported()) return;
     void action.execute(
       () =>
         invoke('proactive.manageLoop', {
           botId: props.botId,
+          ...(current ? { expectedVersion: current.version } : {}),
           loopId,
           action: loopAction,
         }),
@@ -114,7 +145,7 @@ export function ProactiveCheckinSubpage(props: {
   }
 
   function triggerBootstrap() {
-    if (props.archived || action.pending()) return;
+    if (props.archived || action.pending() || !presenceActionsSupported()) return;
     void action.execute(() => invoke('proactive.bootstrapNow', { botId: props.botId }), refreshAll);
   }
 
@@ -183,14 +214,20 @@ export function ProactiveCheckinSubpage(props: {
           const openLoops = () => activeOpenLoops(cfg());
           const statusInfo = () => readinessLabel(cfg());
           const showWaitingNotice = () => cfg().enabled && !isBootstrapping() && !hasAnyFocus(cfg());
-          const showBootstrapFailed = () => cfg().enabled && cfg().bootstrapStatus === 'failed';
+          const showBootstrapFailed = () => cfg().enabled && cfg().bootstrapStatus === 'failed' && !hasAnyFocus(cfg());
 
           return (
             <>
               <section class="detail-section inspector-calm-section">
                 <div class="detail-section-head">
                   <h3>{t('desktop.operations.proactiveCheckin')}</h3>
-                  <Show when={!props.archived && !(showWaitingNotice() || showBootstrapFailed())}>
+                  <Show
+                    when={
+                      !props.archived &&
+                      !(showWaitingNotice() || showBootstrapFailed()) &&
+                      (hasAnyFocus(cfg()) || presenceActionsSupported())
+                    }
+                  >
                     <button
                       type="button"
                       class="proactive-run-now-btn"
@@ -264,7 +301,7 @@ export function ProactiveCheckinSubpage(props: {
                         ? t('desktop.operations.proactiveBootstrapFailedNote')
                         : t('desktop.operations.proactiveWaitingForFocusNote')}
                     </p>
-                    <Show when={!props.archived}>
+                    <Show when={!props.archived && presenceActionsSupported()}>
                       <button
                         type="button"
                         class="proactive-notice-action"
@@ -286,7 +323,7 @@ export function ProactiveCheckinSubpage(props: {
               <section class="detail-section inspector-calm-section">
                 <div class="detail-section-head">
                   <h3>{t('desktop.operations.proactiveChecklist')}</h3>
-                  <Show when={!props.archived && hasAnyFocus(cfg())}>
+                  <Show when={!props.archived && hasAnyFocus(cfg()) && presenceActionsSupported()}>
                     <button
                       type="button"
                       class="proactive-run-now-btn"
@@ -373,7 +410,7 @@ export function ProactiveCheckinSubpage(props: {
                                 })}
                               </span>
                             </div>
-                            <Show when={!props.archived}>
+                            <Show when={!props.archived && presenceActionsSupported()}>
                               <div class="proactive-loop-actions">
                                 <button
                                   type="button"

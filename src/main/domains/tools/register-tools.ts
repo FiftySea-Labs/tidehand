@@ -159,6 +159,20 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
     mcpServerSecurityStamp,
   } = deps;
 
+  // Post-conversation open-loop capture is pure JSON reflection with zero tool access
+  // to prevent untrusted conversation excerpts from triggering external reads or exfiltration.
+  if (run.request.trigger === 'proactive' && run.request.origin?.kind === 'loop_capture') {
+    const emptyIndex: PreparedToolIndex = {
+      all: [],
+      deferred: [],
+      byName: new Map(),
+    };
+    prepared.tools = [];
+    preparedIndices.set(prepared, emptyIndex);
+    deps.preparedIndicesByRunId?.set(run.id, emptyIndex);
+    return;
+  }
+
   const policy = resolveRunPolicy(run);
   const nonOwner = isNonOwnerRun(run, policy);
   const isGroupChannel = isExternalGroupChannel(run);

@@ -4,6 +4,8 @@
  * Event Waits, and Proactive Feedback proposal cards).
  */
 
+export const PROACTIVE_PRESENCE_CAPABILITY = 'proactive-presence-v1' as const;
+
 export type ProactiveCadence = '1h' | '2h' | '4h' | 'twice_daily';
 export type ProactiveRhythm = 'light' | 'balanced' | 'frequent';
 export type ProactiveReadinessState =
@@ -106,6 +108,7 @@ export interface ProactiveConfigPublic {
   lastCheckDigest?: string;
   nextCheckAt?: number;
   budgetPausedDate?: string;
+  consecutiveFailures?: number;
   updatedAt: number;
   /** Derived live state hydrated by proactive.getConfig. */
   readinessState?: ProactiveReadinessState;
@@ -289,8 +292,12 @@ export function computeNextRhythmWakeMs(params: {
     candidateMs = baseMinMs + deltaMin * 60_000 + deterministicJitterMs(seed, 15);
   }
 
-  // Pull forward if an open loop wants an earlier revisit (at least 5m from now).
-  if (typeof earliestLoopRevisitAt === 'number' && Number.isFinite(earliestLoopRevisitAt)) {
+  // Pull forward if an open loop wants an earlier future revisit (never re-trigger on already-overdue loops).
+  if (
+    typeof earliestLoopRevisitAt === 'number' &&
+    Number.isFinite(earliestLoopRevisitAt) &&
+    earliestLoopRevisitAt > nowMs
+  ) {
     const loopTarget = Math.max(nowMs + 5 * 60_000, earliestLoopRevisitAt);
     if (loopTarget < candidateMs) {
       candidateMs = loopTarget;
@@ -303,6 +310,36 @@ export function computeNextRhythmWakeMs(params: {
   }
 
   return Math.max(nowMs + 60_000, candidateMs);
+}
+
+/**
+ * Computes the first active window on the NEXT local calendar day after `nowMs`,
+ * respecting Quiet Hours so daily budget/cap pauses defer cleanly until tomorrow
+ * instead of re-firing and logging every few minutes on the same day.
+ */
+export function nextDayActiveWindowMs(nowMs: number, quietHours?: QuietHoursConfig): number {
+  const { minutes, dateKey } = resolveLocalClockMinutes(nowMs, quietHours?.timeZone);
+  const baseMinMs = Math.floor(nowMs / 60_000) * 60_000;
+  // Jump to local midnight of the next day (at least 1 minute into tomorrow).
+  const minsUntilMidnight = Math.max(1, 24 * 60 - minutes);
+  let targetMs = baseMinMs + minsUntilMidnight * 60_000;
+
+  // Guard against DST transitions where 24*60 - minutes might still land on the same dateKey.
+  for (let i = 0; i < 4; i++) {
+    if (resolveLocalClockMinutes(targetMs, quietHours?.timeZone).dateKey !== dateKey) break;
+    targetMs += 60 * 60_000;
+  }
+
+  if (quietHours?.enabled && isInQuietHours(targetMs, quietHours)) {
+    targetMs = nextQuietWindowEndMs(targetMs, quietHours) + 5 * 60_000;
+  } else if (!quietHours?.enabled) {
+    // Without Quiet Hours configured, defer to a calm morning window (~09:00 local tomorrow).
+    const tomorrowClock = resolveLocalClockMinutes(targetMs, quietHours?.timeZone);
+    if (tomorrowClock.minutes < 9 * 60) {
+      targetMs += (9 * 60 - tomorrowClock.minutes) * 60_000;
+    }
+  }
+  return Math.max(nowMs + 60_000, targetMs);
 }
 
 const CLOCK_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;

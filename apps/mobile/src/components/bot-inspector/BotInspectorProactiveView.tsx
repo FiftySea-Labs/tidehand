@@ -63,7 +63,7 @@ export function BotInspectorProactiveView(props: {
   const openLoops: ProactiveOpenLoop[] = (cfg?.openLoops ?? []).filter((loop) => loop.status === 'open');
   const hasAnyFocus = checklistItems.some((item) => item.enabled) || openLoops.length > 0;
   const isBootstrapping = cfg?.readinessState === 'bootstrapping' || cfg?.bootstrapStatus === 'running';
-  const showBootstrapFailed = enabled && cfg?.bootstrapStatus === 'failed';
+  const showBootstrapFailed = enabled && cfg?.bootstrapStatus === 'failed' && !hasAnyFocus;
   const showWaitingNotice = enabled && !isBootstrapping && !hasAnyFocus;
   const editable = Boolean(props.canEditBot && props.onSaveConfig);
 
