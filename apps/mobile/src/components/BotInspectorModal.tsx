@@ -105,7 +105,16 @@ export function BotInspectorModal(props: {
   onSaveProactiveConfig?: (input: {
     botId: string;
     enabled?: boolean;
+    rhythm?: ProactiveConfigPublic['rhythm'];
     cadence?: ProactiveConfigPublic['cadence'];
+    checklistItems?: ProactiveConfigPublic['checklistItems'];
+  }) => Promise<ProactiveConfigPublic | null>;
+  onBootstrapProactive?: (botId: string) => Promise<void>;
+  onRunProactiveCheckNow?: (botId: string) => Promise<void>;
+  onManageProactiveLoop?: (input: {
+    botId: string;
+    loopId: string;
+    action: 'dismiss' | 'resolve' | 'promote';
   }) => Promise<ProactiveConfigPublic | null>;
   onLoadWaits?: (botId: string) => Promise<BotEventWaitPublic[]>;
   onCloseWait?: (waitId: string) => Promise<void>;
@@ -562,6 +571,51 @@ export function BotInspectorModal(props: {
                     const updated = await props.onSaveProactiveConfig!({
                       botId: bot.id,
                       enabled: nextEnabled,
+                    });
+                    if (updated) setProactiveConfig(updated);
+                  })
+              : undefined
+          }
+          onChangeProactiveRhythm={
+            props.onSaveProactiveConfig
+              ? (rhythm) =>
+                  void run(async () => {
+                    const updated = await props.onSaveProactiveConfig!({
+                      botId: bot.id,
+                      rhythm,
+                    });
+                    if (updated) setProactiveConfig(updated);
+                  })
+              : undefined
+          }
+          onBootstrapProactive={
+            props.onBootstrapProactive
+              ? () =>
+                  void run(async () => {
+                    await props.onBootstrapProactive!(bot.id);
+                    const refreshed = await props.onLoadProactiveConfig?.(bot.id);
+                    if (refreshed) setProactiveConfig(refreshed);
+                  })
+              : undefined
+          }
+          onRunProactiveCheckNow={
+            props.onRunProactiveCheckNow
+              ? () =>
+                  void run(async () => {
+                    await props.onRunProactiveCheckNow!(bot.id);
+                    const refreshed = await props.onLoadProactiveConfig?.(bot.id);
+                    if (refreshed) setProactiveConfig(refreshed);
+                  })
+              : undefined
+          }
+          onDismissProactiveLoop={
+            props.onManageProactiveLoop
+              ? (loopId) =>
+                  void run(async () => {
+                    const updated = await props.onManageProactiveLoop!({
+                      botId: bot.id,
+                      loopId,
+                      action: 'dismiss',
                     });
                     if (updated) setProactiveConfig(updated);
                   })

@@ -238,6 +238,7 @@ export function createDomains(
       getUserProfile: () => memory.getUserProfile(),
       onTurnSettled: (botId) => {
         reviews.maybeTriggerEventReview(botId, 'turn_milestone');
+        proactive?.onInteractiveTurnSettled(botId);
       },
       onPreCompaction: (botId) => {
         reviews.maybeTriggerEventReview(botId, 'pre_compaction');

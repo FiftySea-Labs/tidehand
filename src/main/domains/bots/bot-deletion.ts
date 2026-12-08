@@ -36,6 +36,8 @@ const BOT_OWNED_TABLES = [
   'proactive_audit_logs',
   'pending_briefings',
   'proactive_feedback_stats',
+  'proactive_feedback_stage',
+  'proactive_briefing_stage',
   'bot_event_waits',
   'workspace_watchers',
   STORE_TABLES.skill_learning_suggestions,
@@ -49,6 +51,7 @@ const BOT_KEYED_TABLES = [
   'memory_curation_state',
   'follow_up_settings',
   'proactive_configs',
+  'proactive_loop_capture_state',
 ] as const;
 
 const BOT_EXECUTOR_TABLES = ['capability_refs', 'mcp_server_optouts', 'grants', 'approval_rules'] as const;

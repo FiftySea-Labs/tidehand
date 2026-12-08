@@ -590,6 +590,8 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
       'usage.dashboard',
       'proactive.getConfig',
       'proactive.saveConfig',
+      'proactive.bootstrapNow',
+      'proactive.manageLoop',
       'proactive.listAuditLogs',
       'proactive.listBriefings',
       'proactive.feedbackAction',

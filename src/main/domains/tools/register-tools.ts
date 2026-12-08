@@ -80,6 +80,7 @@ import {
 import {
   isBackgroundProactiveEligibleRun,
   PROACTIVE_EMIT_FEEDBACK_SPEC,
+  PROACTIVE_QUEUE_BRIEFING_SPEC,
   PROACTIVE_STAY_SILENT_SPEC,
 } from '../proactive-tools';
 import { scheduleSpecsForRun } from '../schedule-tools';
@@ -344,6 +345,7 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
       }
       if (extras?.proactive && isBackgroundProactiveEligibleRun(run)) {
         registerSpec(PROACTIVE_EMIT_FEEDBACK_SPEC);
+        registerSpec(PROACTIVE_QUEUE_BRIEFING_SPEC);
         registerSpec(PROACTIVE_STAY_SILENT_SPEC);
       }
       if (run.request.trigger === 'schedule' || run.request.trigger === 'schedule_trial') {

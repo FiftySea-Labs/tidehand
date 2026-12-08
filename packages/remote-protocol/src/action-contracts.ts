@@ -312,6 +312,8 @@ const REMOTE_ACTION_SPECS = {
   // Proactive BOT check-ins, Quiet Hours, watchers, waits & feedback actions (proactive-v1)
   'proactive.getConfig': capRead('proactive-v1'),
   'proactive.saveConfig': capWrite('proactive-v1'),
+  'proactive.bootstrapNow': capWrite('proactive-v1'),
+  'proactive.manageLoop': capWrite('proactive-v1'),
   'proactive.listAuditLogs': capRead('proactive-v1'),
   'proactive.listBriefings': capRead('proactive-v1'),
   'proactive.feedbackAction': capWrite('proactive-v1'),

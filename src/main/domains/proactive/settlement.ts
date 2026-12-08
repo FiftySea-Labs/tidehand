@@ -1,0 +1,566 @@
+/**
+ * Run settlement logic for TideHand Proactive Presence ("Initiative"):
+ * settles warm-bootstrap setup runs, post-chat idle open-loop capture runs,
+ * explicit briefing queues, silent reflections, Quiet Hours deferrals,
+ * and Unread Cap = 1 anti-double-pinging protection.
+ */
+
+import {
+  computeNextRhythmWakeMs,
+  isInQuietHours,
+  nextQuietWindowEndMs,
+  type ProactiveAuditLogPublic,
+  type ProactiveFeedbackUiBlock,
+  type ProactiveOpenLoop,
+  type ProactiveProposalAction,
+  type ProactiveTriggerKind,
+  type QuietHoursConfig,
+} from '@tidehand/remote-protocol';
+import type { Item, Run, Store } from '../../../shared/host';
+import { STORE_TABLES } from '../../../shared/store-tables';
+import type { Bot, Session } from '../bots';
+import { id } from '../common';
+import type {
+  ProactiveConfigRecord,
+  ProactiveLoopUpdate,
+  StagedBriefingQueueItem,
+  StagedProactiveFeedback,
+} from '../proactive';
+import {
+  DEFAULT_OPEN_LOOP_TTL_MS,
+  hasActiveFocusOrLoop,
+  hasUnreadProactiveMessage,
+  MAX_CHECKLIST_ITEMS,
+  parseBootstrapOutput,
+  parseLoopCaptureOutput,
+  pruneOpenLoops,
+} from './helpers';
+
+export interface SettlementDeps {
+  store: Store;
+  nowFn: () => number;
+  proactiveConfigsTable: string;
+  getConfig: (botId: string) => ProactiveConfigRecord;
+  effectiveQuietHours: (botId: string) => QuietHoursConfig;
+  ensurePrimaryChatSession: (botId: string) => Session;
+  computeNextWake: (cfg: ProactiveConfigRecord, nowMs: number) => number | undefined;
+  recordAudit: (entry: Omit<ProactiveAuditLogPublic, 'id' | 'createdAt'> & { createdAt?: number }) => void;
+  consumeStagedFeedback: (runId: string) => StagedProactiveFeedback | undefined;
+  consumeStagedBriefingQueue: (runId: string) => StagedBriefingQueueItem | undefined;
+  deferToBriefing: (params: {
+    botId: string;
+    sessionId: string;
+    sourceKind: Exclude<ProactiveTriggerKind, 'briefing'>;
+    sourceKey: string;
+    sourceLabel: string;
+    title: string;
+    summary: string;
+    dataSources: string[];
+    actions?: ProactiveProposalAction[];
+    deliverAfterMs: number;
+  }) => void;
+}
+
+export function applyOpenLoopUpdates(
+  existing: ProactiveOpenLoop[],
+  updates: ProactiveLoopUpdate[] | undefined,
+  nowMs: number,
+): ProactiveOpenLoop[] {
+  if (!updates?.length) return pruneOpenLoops(existing, nowMs);
+  const byId = new Map(updates.map((u) => [u.id, u]));
+  const updated = existing.map((loop) => {
+    const hit = byId.get(loop.id);
+    if (!hit || loop.status !== 'open') return loop;
+    return {
+      ...loop,
+      status: hit.status,
+      ...(hit.reason ? { resolvedReason: hit.reason.slice(0, 200) } : {}),
+      updatedAt: nowMs,
+    };
+  });
+  return pruneOpenLoops(updated, nowMs);
+}
+
+export function settleProactiveRun(
+  deps: SettlementDeps,
+  run: Run,
+): {
+  suppressChatMessage?: boolean;
+  deferredToBriefing?: boolean;
+  feedbackBlock?: ProactiveFeedbackUiBlock;
+  urgent?: boolean;
+  nextDigest?: string;
+} {
+  const {
+    store,
+    nowFn,
+    proactiveConfigsTable,
+    getConfig,
+    effectiveQuietHours,
+    ensurePrimaryChatSession,
+    computeNextWake,
+    recordAudit,
+    consumeStagedFeedback,
+    consumeStagedBriefingQueue,
+    deferToBriefing,
+  } = deps;
+
+  if (run.request.executor.kind !== 'bot') return {};
+  const botId = run.request.executor.id;
+  const originKind = run.request.origin?.kind;
+  const nowMs = nowFn();
+  const toolsUsed = (run.steps ?? [])
+    .filter((s) => s.kind === 'tool')
+    .map((s) => s.name)
+    .filter(Boolean);
+  const tokensUsed =
+    typeof run.usage?.totalTokens === 'number'
+      ? run.usage.totalTokens
+      : (run.usage?.inputTokens ?? 0) + (run.usage?.outputTokens ?? 0);
+  const failed = run.status !== 'succeeded' && run.status !== 'partial';
+
+  // 1. Warm Bootstrap settlement (never posts raw JSON into chat)
+  if (run.request.trigger === 'proactive' && originKind === 'heartbeat_bootstrap') {
+    const bot = store.get<Bot>(STORE_TABLES.bots, botId);
+    const cfg = getConfig(botId);
+    if (failed || !bot) {
+      store.put<ProactiveConfigRecord>(proactiveConfigsTable, {
+        ...cfg,
+        bootstrapStatus: 'failed',
+        bootstrapError: (run.error || 'Bootstrap failed').slice(0, 200),
+        nextCheckAt: hasActiveFocusOrLoop(cfg, nowMs) ? computeNextWake(cfg, nowMs) : undefined,
+        updatedAt: nowMs,
+      });
+      recordAudit({
+        botId,
+        runId: run.id,
+        triggerKind: 'heartbeat',
+        sourceLabel: 'Initiative setup',
+        outcome: 'failed',
+        reason: run.error || 'Bootstrap failed',
+        toolsUsed,
+        dataSources: [],
+        tokensUsed,
+      });
+      return { suppressChatMessage: true };
+    }
+
+    const parsed = parseBootstrapOutput(run.text || '', bot);
+    const existingNormalized = new Set(cfg.checklistItems.map((i) => i.text.trim().toLowerCase()));
+    const nextItems = [...cfg.checklistItems];
+    for (const item of parsed.focusItems) {
+      if (nextItems.length >= MAX_CHECKLIST_ITEMS) break;
+      if (existingNormalized.has(item.text.trim().toLowerCase())) continue;
+      existingNormalized.add(item.text.trim().toLowerCase());
+      nextItems.push({
+        id: id(),
+        text: item.text,
+        enabled: true,
+        origin: 'bootstrap',
+        createdAt: nowMs,
+        updatedAt: nowMs,
+      });
+    }
+
+    const existingLoopTitles = new Set((cfg.openLoops ?? []).map((l) => l.title.trim().toLowerCase()));
+    const nextLoops = [...(cfg.openLoops ?? [])];
+    for (const loop of parsed.openLoops) {
+      if (existingLoopTitles.has(loop.title.trim().toLowerCase())) continue;
+      existingLoopTitles.add(loop.title.trim().toLowerCase());
+      const revisitMs = (loop.revisitHours ?? 12) * 3_600_000;
+      nextLoops.push({
+        id: id(),
+        title: loop.title,
+        context: loop.context,
+        origin: 'bootstrap',
+        revisitAt: nowMs + revisitMs,
+        expiresAt: nowMs + DEFAULT_OPEN_LOOP_TTL_MS,
+        status: 'open',
+        createdAt: nowMs,
+        updatedAt: nowMs,
+      });
+    }
+
+    const prunedLoops = pruneOpenLoops(nextLoops, nowMs);
+    const updatedCfg: ProactiveConfigRecord = {
+      ...cfg,
+      version: cfg.version + 1,
+      checklistItems: nextItems,
+      openLoops: prunedLoops,
+      bootstrapStatus: 'ready',
+      bootstrapError: undefined,
+      bootstrappedAt: nowMs,
+      updatedAt: nowMs,
+    };
+    updatedCfg.nextCheckAt = computeNextWake(updatedCfg, nowMs);
+    store.put<ProactiveConfigRecord>(proactiveConfigsTable, updatedCfg);
+
+    recordAudit({
+      botId,
+      runId: run.id,
+      triggerKind: 'heartbeat',
+      sourceLabel: 'Initiative setup',
+      outcome: 'bootstrapped',
+      innerNote: parsed.innerNote,
+      reason: parsed.innerNote,
+      toolsUsed,
+      dataSources: ['Role', 'Memory', 'Recent chat'],
+      tokensUsed,
+    });
+    return { suppressChatMessage: true };
+  }
+
+  // 2. Post-conversation Idle Open-Loop Capture settlement (always silent in chat)
+  if (run.request.trigger === 'proactive' && originKind === 'loop_capture') {
+    if (failed) {
+      recordAudit({
+        botId,
+        runId: run.id,
+        triggerKind: 'heartbeat',
+        sourceLabel: 'Open loop reflection',
+        outcome: 'failed',
+        reason: run.error || 'Open loop reflection failed',
+        toolsUsed,
+        dataSources: ['Recent chat'],
+        tokensUsed,
+      });
+      return { suppressChatMessage: true };
+    }
+
+    const parsed = parseLoopCaptureOutput(run.text || '');
+    const cfg = getConfig(botId);
+    const sourceSessionId =
+      typeof run.request.origin?.sourceSessionId === 'string' ? run.request.origin.sourceSessionId : undefined;
+
+    let loops = applyOpenLoopUpdates(
+      cfg.openLoops ?? [],
+      parsed.resolve.map((r) => ({ id: r.id, status: 'resolved' as const, reason: r.reason })),
+      nowMs,
+    );
+    const existingOpenTitles = new Set(
+      loops.filter((l) => l.status === 'open').map((l) => l.title.trim().toLowerCase()),
+    );
+    let addedCount = 0;
+    for (const item of parsed.add) {
+      if (existingOpenTitles.has(item.title.trim().toLowerCase())) continue;
+      existingOpenTitles.add(item.title.trim().toLowerCase());
+      const ttlMs = (item.ttlDays ?? 5) * 24 * 3_600_000;
+      const revisitMs = (item.revisitHours ?? 6) * 3_600_000;
+      loops.push({
+        id: id(),
+        title: item.title,
+        context: item.context,
+        origin: 'conversation',
+        ...(sourceSessionId ? { sourceSessionId } : {}),
+        revisitAt: nowMs + Math.min(ttlMs, revisitMs),
+        expiresAt: nowMs + ttlMs,
+        status: 'open',
+        createdAt: nowMs,
+        updatedAt: nowMs,
+      });
+      addedCount += 1;
+    }
+    loops = pruneOpenLoops(loops, nowMs);
+
+    if (addedCount > 0 || parsed.resolve.length > 0) {
+      const updatedCfg: ProactiveConfigRecord = {
+        ...cfg,
+        version: cfg.version + 1,
+        openLoops: loops,
+        updatedAt: nowMs,
+      };
+      updatedCfg.nextCheckAt = computeNextWake(updatedCfg, nowMs);
+      store.put<ProactiveConfigRecord>(proactiveConfigsTable, updatedCfg);
+    }
+
+    const innerNote =
+      parsed.summary ||
+      (addedCount > 0 || parsed.resolve.length > 0
+        ? `Remembered ${addedCount} open loop${addedCount === 1 ? '' : 's'}, resolved ${parsed.resolve.length}.`
+        : 'Reflected on recent chat; no new open loops.');
+    recordAudit({
+      botId,
+      runId: run.id,
+      triggerKind: 'heartbeat',
+      sourceLabel: 'Open loop reflection',
+      outcome: 'silent',
+      innerNote,
+      reason: innerNote,
+      toolsUsed,
+      dataSources: ['Recent chat'],
+      tokensUsed,
+    });
+    return { suppressChatMessage: true };
+  }
+
+  const isHeartbeat = run.request.trigger === 'proactive' && originKind === 'heartbeat';
+  const isWatcher = run.request.trigger === 'proactive' && originKind === 'watcher';
+  const isWebhook = originKind === 'webhook';
+  const isSchedule = run.request.trigger === 'schedule';
+  const isWaitWake = originKind === 'wait_wake';
+  if (!isHeartbeat && !isWatcher && !isWebhook && !isSchedule && !isWaitWake) return {};
+
+  const triggerKind: Exclude<ProactiveTriggerKind, 'briefing'> = isHeartbeat
+    ? 'heartbeat'
+    : isWatcher
+      ? 'watcher'
+      : isWebhook
+        ? 'webhook'
+        : isWaitWake
+          ? 'wait_wake'
+          : 'schedule';
+  const sourceLabel =
+    typeof run.request.origin?.sourceLabel === 'string' && run.request.origin.sourceLabel.trim()
+      ? run.request.origin.sourceLabel.trim()
+      : isHeartbeat
+        ? 'Initiative'
+        : isWatcher
+          ? 'Workspace watcher'
+          : isWebhook
+            ? 'Webhook'
+            : isWaitWake
+              ? 'Event wake'
+              : 'Schedule';
+
+  const staged = consumeStagedFeedback(run.id);
+  const queuedBriefing = consumeStagedBriefingQueue(run.id);
+  const silentStage = store.get<
+    Item & { reason?: string; nextDigest?: string; innerJournal?: string; loopUpdates?: ProactiveLoopUpdate[] }
+  >(STORE_TABLES.flow_no_update_stage, run.id);
+  const hasGuardrailAlert = Boolean(run.result?.unattendedBlocked || run.result?.browserAuthRequired);
+  const silentByDefault = run.request.input?.silentByDefault === true;
+  const noUpdate = run.result?.noUpdate === true;
+
+  // Persist innerJournal / lastCheckDigest and loopUpdates for heartbeat runs.
+  const nextJournal =
+    staged?.innerJournal ??
+    staged?.nextDigest ??
+    queuedBriefing?.innerJournal ??
+    silentStage?.innerJournal ??
+    silentStage?.nextDigest ??
+    (typeof run.result?.nextDigest === 'string' ? run.result.nextDigest : undefined);
+  const loopUpdates = staged?.loopUpdates ?? queuedBriefing?.loopUpdates ?? silentStage?.loopUpdates;
+  if (isHeartbeat && (nextJournal || loopUpdates?.length)) {
+    const cfg = getConfig(botId);
+    const nextLoops = applyOpenLoopUpdates(cfg.openLoops ?? [], loopUpdates, nowMs);
+    const updatedCfg: ProactiveConfigRecord = {
+      ...cfg,
+      ...(nextJournal ? { innerJournal: nextJournal.slice(0, 1500), lastCheckDigest: nextJournal.slice(0, 1500) } : {}),
+      openLoops: nextLoops,
+      updatedAt: nowMs,
+    };
+    if (loopUpdates?.length) {
+      updatedCfg.nextCheckAt = computeNextWake(updatedCfg, nowMs);
+    }
+    store.put<ProactiveConfigRecord>(proactiveConfigsTable, updatedCfg);
+  }
+
+  if (failed || hasGuardrailAlert) {
+    recordAudit({
+      botId,
+      runId: run.id,
+      triggerKind,
+      sourceLabel,
+      outcome: 'failed',
+      reason: run.error || (hasGuardrailAlert ? 'Unattended guardrail alert' : 'Run failed'),
+      toolsUsed,
+      dataSources: staged?.dataSources ?? [],
+      tokensUsed,
+    });
+    return { urgent: true };
+  }
+
+  const sessionId = run.request.target.sessionId ?? ensurePrimaryChatSession(botId).id;
+  const qh = effectiveQuietHours(botId);
+
+  // Explicit briefing queue from proactive_queue_briefing tool.
+  if (queuedBriefing && !staged) {
+    const deliverAfterMs = isInQuietHours(nowMs, qh)
+      ? nextQuietWindowEndMs(nowMs, qh)
+      : computeNextRhythmWakeMs({ nowMs, rhythm: 'light', quietHours: qh });
+    deferToBriefing({
+      botId,
+      sessionId,
+      sourceKind: triggerKind,
+      sourceKey: queuedBriefing.sourceKey,
+      sourceLabel: queuedBriefing.sourceLabel,
+      title: queuedBriefing.title,
+      summary: queuedBriefing.summary,
+      dataSources: queuedBriefing.dataSources,
+      actions: queuedBriefing.actions,
+      deliverAfterMs,
+    });
+    recordAudit({
+      botId,
+      runId: run.id,
+      triggerKind,
+      sourceLabel: queuedBriefing.sourceLabel,
+      outcome: 'queued_briefing',
+      innerNote: queuedBriefing.reason || queuedBriefing.title,
+      reason: queuedBriefing.reason || `Queued for briefing: ${queuedBriefing.title}`,
+      toolsUsed,
+      dataSources: queuedBriefing.dataSources,
+      tokensUsed,
+    });
+    return { suppressChatMessage: true, deferredToBriefing: true };
+  }
+
+  // Silent suppression: explicit noUpdate, OR silentByDefault without explicit proactive_emit_feedback.
+  if (noUpdate || (silentByDefault && !staged)) {
+    const reason =
+      typeof run.result?.noUpdateReason === 'string'
+        ? run.result.noUpdateReason
+        : silentStage?.reason
+          ? silentStage.reason
+          : silentByDefault
+            ? 'Checked quietly; nothing worth interrupting for right now'
+            : 'Reported no update';
+    recordAudit({
+      botId,
+      runId: run.id,
+      triggerKind,
+      sourceLabel,
+      outcome: 'silent',
+      innerNote: reason,
+      reason,
+      toolsUsed,
+      dataSources: staged?.dataSources ?? [],
+      tokensUsed,
+    });
+    return { suppressChatMessage: true };
+  }
+
+  const urgent = staged?.urgent === true || run.request.origin?.urgent === true;
+  const isManual = run.request.origin?.manual === true;
+
+  // Quiet Hours gate: defer non-urgent reach-out to briefing.
+  if (isInQuietHours(nowMs, qh) && !(qh.allowUrgent && urgent)) {
+    const deliverAfterMs = nextQuietWindowEndMs(nowMs, qh);
+    deferToBriefing({
+      botId,
+      sessionId,
+      sourceKind: triggerKind,
+      sourceKey: staged?.sourceKey ?? `${triggerKind}:${botId}`,
+      sourceLabel: staged?.sourceLabel ?? sourceLabel,
+      title: staged?.title ?? sourceLabel,
+      summary: staged?.summary ?? run.text.trim().slice(0, 1500),
+      dataSources: staged?.dataSources ?? toolsUsed.slice(0, 6),
+      actions: staged?.actions,
+      deliverAfterMs,
+    });
+    recordAudit({
+      botId,
+      runId: run.id,
+      triggerKind,
+      sourceLabel: staged?.sourceLabel ?? sourceLabel,
+      outcome: 'deferred_quiet_hours',
+      ...(staged?.intent ? { intent: staged.intent } : {}),
+      innerNote: `Deferred until ${qh.end}`,
+      reason: `Deferred until ${qh.end}`,
+      toolsUsed,
+      dataSources: staged?.dataSources ?? [],
+      tokensUsed,
+    });
+    return { suppressChatMessage: true, deferredToBriefing: true };
+  }
+
+  // Social Unread Cap = 1: never send a second non-urgent heartbeat while the user hasn't read the first.
+  if (isHeartbeat && !isManual && !urgent && hasUnreadProactiveMessage(store, botId)) {
+    const deliverAfterMs = computeNextRhythmWakeMs({ nowMs, rhythm: 'light', quietHours: qh });
+    deferToBriefing({
+      botId,
+      sessionId,
+      sourceKind: triggerKind,
+      sourceKey: staged?.sourceKey ?? `${triggerKind}:${botId}`,
+      sourceLabel: staged?.sourceLabel ?? sourceLabel,
+      title: staged?.title ?? sourceLabel,
+      summary: staged?.summary ?? run.text.trim().slice(0, 1500),
+      dataSources: staged?.dataSources ?? toolsUsed.slice(0, 6),
+      actions: staged?.actions,
+      deliverAfterMs,
+    });
+    recordAudit({
+      botId,
+      runId: run.id,
+      triggerKind,
+      sourceLabel: staged?.sourceLabel ?? sourceLabel,
+      outcome: 'queued_briefing',
+      ...(staged?.intent ? { intent: staged.intent } : {}),
+      innerNote: 'Previous proactive note is still unread; queued instead of double-pinging.',
+      reason: 'Deferred to briefing (previous proactive message unread)',
+      toolsUsed,
+      dataSources: staged?.dataSources ?? [],
+      tokensUsed,
+    });
+    return { suppressChatMessage: true, deferredToBriefing: true };
+  }
+
+  const originSourceKey =
+    typeof run.request.origin?.sourceKey === 'string' && run.request.origin.sourceKey.trim()
+      ? run.request.origin.sourceKey.trim()
+      : isWatcher && typeof run.request.origin?.watcherId === 'string'
+        ? `watcher:${run.request.origin.watcherId}`
+        : isWebhook && typeof run.request.origin?.webhookId === 'string'
+          ? `webhook:${run.request.origin.webhookId}`
+          : isSchedule && typeof run.request.origin?.scheduleId === 'string'
+            ? `schedule:${run.request.origin.scheduleId}`
+            : `${triggerKind}:${botId}`;
+
+  const feedbackBlock: ProactiveFeedbackUiBlock | undefined = staged
+    ? {
+        id: `proactive:${run.id}`,
+        kind: 'proactive_feedback',
+        sourceKind: staged.sourceKind,
+        sourceKey:
+          staged.sourceKind === 'watcher' || staged.sourceKind === 'webhook' || staged.sourceKind === 'schedule'
+            ? originSourceKey
+            : staged.sourceKey,
+        sourceLabel: staged.sourceLabel,
+        ...(staged.intent ? { intent: staged.intent } : {}),
+        ...(staged.reason ? { reason: staged.reason } : {}),
+        dataSources: staged.dataSources.length > 0 ? staged.dataSources : toolsUsed.slice(0, 5),
+        actions: staged.actions,
+        feedbackState: 'active',
+        createdAt: nowMs,
+      }
+    : isHeartbeat || isWatcher || isWebhook
+      ? {
+          id: `proactive:${run.id}`,
+          kind: 'proactive_feedback',
+          sourceKind: triggerKind,
+          sourceKey: originSourceKey,
+          sourceLabel,
+          dataSources: toolsUsed.slice(0, 5),
+          actions: [],
+          feedbackState: 'active',
+          createdAt: nowMs,
+        }
+      : undefined;
+
+  if (isHeartbeat) {
+    const cfg = getConfig(botId);
+    store.put<ProactiveConfigRecord>(proactiveConfigsTable, {
+      ...cfg,
+      lastReachOutAt: nowMs,
+      updatedAt: nowMs,
+    });
+  }
+
+  recordAudit({
+    botId,
+    runId: run.id,
+    triggerKind,
+    sourceLabel: staged?.sourceLabel ?? sourceLabel,
+    outcome: 'emitted',
+    ...(staged?.intent ? { intent: staged.intent } : {}),
+    ...(staged?.reason ? { innerNote: staged.reason, reason: staged.reason } : {}),
+    toolsUsed,
+    dataSources: feedbackBlock?.dataSources ?? [],
+    tokensUsed,
+  });
+
+  return {
+    feedbackBlock,
+    urgent,
+  };
+}

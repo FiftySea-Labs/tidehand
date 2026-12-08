@@ -606,6 +606,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
             action === 'schedules.runNow' ||
             action === 'memory.curateNow' ||
             action === 'proactive.runCheckNow' ||
+            action === 'proactive.bootstrapNow' ||
             action === 'remote.switchOfferRespond' ||
             action === 'inbox.batchAction')
         ) {

@@ -130,7 +130,9 @@ export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
     async (input: {
       botId: string;
       enabled?: boolean;
+      rhythm?: ProactiveConfigPublic['rhythm'];
       cadence?: ProactiveConfigPublic['cadence'];
+      autoCaptureLoops?: boolean;
       checklistItems?: ProactiveConfigPublic['checklistItems'];
       dailyTokenBudget?: number;
       dailyNotificationCap?: number;
@@ -139,6 +141,37 @@ export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
       const rpc = getActiveRpc();
       if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
       return rpc.invoke<ProactiveConfigPublic>('proactive.saveConfig', input);
+    },
+    [getActiveRpc],
+  );
+
+  const bootstrapProactive = useCallback(
+    async (botId: string): Promise<void> => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      await rpc.invoke('proactive.bootstrapNow', { botId });
+    },
+    [getActiveRpc],
+  );
+
+  const runProactiveCheckNow = useCallback(
+    async (botId: string): Promise<void> => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      await rpc.invoke('proactive.runCheckNow', { botId });
+    },
+    [getActiveRpc],
+  );
+
+  const manageProactiveLoop = useCallback(
+    async (input: {
+      botId: string;
+      loopId: string;
+      action: 'dismiss' | 'resolve' | 'promote';
+    }): Promise<ProactiveConfigPublic | null> => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      return rpc.invoke<ProactiveConfigPublic>('proactive.manageLoop', input);
     },
     [getActiveRpc],
   );
@@ -565,6 +598,9 @@ export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
       setQuietHours,
       getProactiveConfig,
       saveProactiveConfig,
+      bootstrapProactive,
+      runProactiveCheckNow,
+      manageProactiveLoop,
       sendProactiveFeedbackAction,
       fetchUnifiedInbox,
       dismissInboxItems,
@@ -601,6 +637,9 @@ export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
       setQuietHours,
       getProactiveConfig,
       saveProactiveConfig,
+      bootstrapProactive,
+      runProactiveCheckNow,
+      manageProactiveLoop,
       sendProactiveFeedbackAction,
       fetchUnifiedInbox,
       dismissInboxItems,

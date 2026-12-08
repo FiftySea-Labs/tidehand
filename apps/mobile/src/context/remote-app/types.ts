@@ -619,11 +619,20 @@ export interface RemoteAppContextValue {
   saveProactiveConfig: (input: {
     botId: string;
     enabled?: boolean;
+    rhythm?: ProactiveConfigPublic['rhythm'];
     cadence?: ProactiveConfigPublic['cadence'];
+    autoCaptureLoops?: boolean;
     checklistItems?: ProactiveConfigPublic['checklistItems'];
     dailyTokenBudget?: number;
     dailyNotificationCap?: number;
     activeHoursOverride?: ProactiveConfigPublic['activeHoursOverride'];
+  }) => Promise<ProactiveConfigPublic | null>;
+  bootstrapProactive: (botId: string) => Promise<void>;
+  runProactiveCheckNow: (botId: string) => Promise<void>;
+  manageProactiveLoop: (input: {
+    botId: string;
+    loopId: string;
+    action: 'dismiss' | 'resolve' | 'promote';
   }) => Promise<ProactiveConfigPublic | null>;
   sendProactiveFeedbackAction: (input: {
     botId: string;
