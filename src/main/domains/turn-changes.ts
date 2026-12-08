@@ -305,12 +305,9 @@ export function createTurnChanges(
     const incompleteReasons = new Set<TurnChangeIncompleteReason>();
     if (priorActive > 0) {
       incompleteReasons.add('concurrent-workspace');
-      // Also taint any other concurrent pending turn or in-flight savepoint sharing this workspace.
+      // Also taint any other concurrent active pending turn sharing this workspace.
       for (const other of pendingByRun.values()) {
         if (other.cwd === realCwd) other.incompleteReasons.add('concurrent-workspace');
-      }
-      for (const inflight of inFlightFinalizations.values()) {
-        if (inflight.cwd === realCwd) inflight.concurrentTainted = true;
       }
     }
 
@@ -367,6 +364,12 @@ export function createTurnChanges(
     if (!within(pending.cwd, normalized)) {
       pending.incompleteReasons.add('outside-workspace');
       return;
+    }
+    // If an earlier turn still has an in-flight background L2 Git finalization on this workspace,
+    // mark that earlier finalization tainted so it does not absorb this turn's disk edits,
+    // without tainting the current sequential turn.
+    for (const inflight of inFlightFinalizations.values()) {
+      if (inflight.cwd === pending.cwd) inflight.concurrentTainted = true;
     }
     const relPath = relative(pending.cwd, normalized).replace(/\\/g, '/');
     if (pending.captured.has(relPath)) return;
@@ -433,6 +436,10 @@ export function createTurnChanges(
       if (nextCount === 0) activeCountByWorkspace.delete(pending.cwd);
       else activeCountByWorkspace.set(pending.cwd, nextCount);
     };
+    // Release active workspace occupancy synchronously once the turn finishes executing so
+    // immediate sequential turns are never misclassified as concurrent. Git shadow savepoints
+    // remain strictly FIFO-serialized per workspace via `enqueueGitOp(pending.cwd, ...)`.
+    releaseWorkspace();
 
     const fileSnapshots: PersistedFileSnapshot[] = [];
     const seenPaths = new Set<string>();
@@ -547,18 +554,16 @@ export function createTurnChanges(
     const initialSummary = persistChangeSet(false, 'applied');
 
     // 2. Asynchronously merge L2 Git shadow savepoint diffs for opaque external edits on the
-    //    per-cwd serial Git queue so the terminal settlement transaction never blocks on Git I/O,
-    //    while holding `activeCountByWorkspace` until savepoint capture finishes.
+    //    per-cwd serial Git queue so the terminal settlement transaction never blocks on Git I/O.
     const needsAsyncGit =
       (Boolean(pending.gitBefore) || (Boolean(pending.gitBeforePromise) && !pending.gitBeforeSettled)) &&
       !pending.incompleteReasons.has('concurrent-workspace');
 
     if (!needsAsyncGit) {
       if (pending.gitBeforePromise && !pending.gitBeforeSettled) {
-        const releasePromise = trackGitTask(pending.gitBeforePromise.finally(releaseWorkspace)).then(() => undefined);
-        return { initialSummary, completionPromise: releasePromise };
+        const waitPromise = trackGitTask(pending.gitBeforePromise).then(() => undefined);
+        return { initialSummary, completionPromise: waitPromise };
       }
-      releaseWorkspace();
       return { initialSummary };
     }
 
@@ -632,6 +637,7 @@ export function createTurnChanges(
         }
         if (inflight.concurrentTainted) {
           pending.incompleteReasons.add('concurrent-workspace');
+          return undefined;
         }
 
         const persisted = persistChangeSet(usedGit, liveSummary?.workspaceState ?? 'applied');
@@ -645,7 +651,6 @@ export function createTurnChanges(
         return undefined;
       } finally {
         inFlightFinalizations.delete(pending.id);
-        releaseWorkspace();
       }
     });
 
