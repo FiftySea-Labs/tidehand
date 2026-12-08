@@ -366,7 +366,9 @@ function projectRunResultForList(result: unknown, isActive: boolean): unknown {
   }
   const raw = result as Record<string, unknown>;
   if (isActive) {
-    return sanitizeGenericValue(raw);
+    if (!Object.hasOwn(raw, 'dagCheckpoint')) return sanitizeGenericValue(raw);
+    const { dagCheckpoint: _internalCheckpoint, ...visible } = raw;
+    return sanitizeGenericValue(visible);
   }
   const compact: Record<string, unknown> = {};
   if (typeof raw.definitionVersion === 'number') compact.definitionVersion = raw.definitionVersion;
@@ -541,6 +543,15 @@ function projectRunStepMetadataOnly(step: unknown): unknown {
 export function projectRunDetail(raw: unknown): unknown {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return sanitizeGenericValue(raw);
   const projected = sanitizeGenericValue(raw) as Record<string, unknown>;
+  if (
+    projected.result &&
+    typeof projected.result === 'object' &&
+    !Array.isArray(projected.result) &&
+    Object.hasOwn(projected.result as Record<string, unknown>, 'dagCheckpoint')
+  ) {
+    const { dagCheckpoint: _internalCheckpoint, ...visibleResult } = projected.result as Record<string, unknown>;
+    projected.result = visibleResult;
+  }
   const measure = () => Buffer.byteLength(JSON.stringify(projected), 'utf8');
   if (measure() <= RUN_DETAIL_SOFT_MAX_BYTES) return projected;
 

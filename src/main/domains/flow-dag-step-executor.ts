@@ -20,6 +20,7 @@ import {
   type FlowEdge,
   type FlowGraphStep,
   type FlowStepExecutionState,
+  type FlowStepUsageSummary,
 } from '../../shared/flow-graph';
 import type {
   ChildRunSummary,
@@ -35,6 +36,7 @@ import { createSystemSegments, promptBlock, renderSystemSegments } from '../cont
 import { redactInlineSecrets } from '../policy/redact';
 import { resolveStepAttachmentPayload, type FlowPreparedAttachments } from './flow-dag-attachments';
 import { extractUsageFromResult } from './flow-dag-usage';
+import { safeSliceUtf16 } from './flows/dag-checkpoint';
 
 export type ModelStepExecutor = (execution: Execution) => Promise<ExecutionResult>;
 
@@ -61,6 +63,9 @@ export interface StepRuntimeEntry {
   state: FlowStepExecutionState;
   seq: number;
   iterations: number;
+  /** Cumulative billing from earlier loop iterations preserved outside reset pending state. */
+  priorUsage?: FlowStepUsageSummary;
+  priorModelCalls?: number;
 }
 
 export type StepExecutionOutcome = {
@@ -73,7 +78,129 @@ export type StepExecutionOutcome = {
 };
 
 export const MAX_STEP_OUTPUT_CHARS = 32_000;
+export const MAX_FLOW_VALUES_PROMPT_CHARS = MAX_STEP_OUTPUT_CHARS;
 const OBJECT_CALLS_TABLE = 'object_calls';
+
+function truncateStringWithCount(value: string, maxStringChars: number): string {
+  if (value.length <= maxStringChars) return value;
+  let headLen = Math.max(0, maxStringChars - 24);
+  let head = safeSliceUtf16(value, headLen);
+  let suffix = `... [truncated ${value.length - head.length} chars]`;
+  if (head.length + suffix.length > maxStringChars) {
+    headLen = Math.max(0, maxStringChars - suffix.length);
+    head = safeSliceUtf16(value, headLen);
+    suffix = `... [truncated ${value.length - head.length} chars]`;
+  }
+  if (head.length + suffix.length > maxStringChars) {
+    return safeSliceUtf16(value, maxStringChars);
+  }
+  return `${head}${suffix}`;
+}
+
+function sanitizeValueForPromptJson(
+  value: unknown,
+  ancestors: Set<object>,
+  maxStringChars?: number,
+  depth = 0,
+): unknown {
+  if (value === null || value === undefined) return value;
+  if (typeof value === 'string') {
+    return maxStringChars === undefined ? value : truncateStringWithCount(value, maxStringChars);
+  }
+  if (typeof value === 'number' || typeof value === 'boolean') return value;
+  if (typeof value === 'bigint') return value.toString();
+  if (typeof value === 'function' || typeof value === 'symbol') return undefined;
+  if (typeof value !== 'object') return String(value);
+
+  const obj = value as object;
+  if (ancestors.has(obj)) return '[Circular]';
+  if (depth >= 12) return '[Nested]';
+
+  ancestors.add(obj);
+  try {
+    const maybeToJson = (obj as { toJSON?: unknown }).toJSON;
+    if (typeof maybeToJson === 'function') {
+      try {
+        const converted = (maybeToJson as () => unknown).call(obj);
+        if (converted !== obj) {
+          return sanitizeValueForPromptJson(converted, ancestors, maxStringChars, depth + 1);
+        }
+      } catch {
+        return '[Unserializable]';
+      }
+    }
+
+    if (Array.isArray(obj)) {
+      const out: unknown[] = [];
+      for (let i = 0; i < obj.length; i++) {
+        let item: unknown;
+        try {
+          item = obj[i];
+        } catch {
+          item = '[Unreadable]';
+        }
+        const sanitized = sanitizeValueForPromptJson(item, ancestors, maxStringChars, depth + 1);
+        out.push(sanitized === undefined ? null : sanitized);
+      }
+      return out;
+    }
+
+    let keys: string[];
+    try {
+      keys = Object.keys(obj);
+    } catch {
+      return '[Unreadable]';
+    }
+    const out: Record<string, unknown> = {};
+    for (const key of keys) {
+      let propVal: unknown;
+      try {
+        propVal = (obj as Record<string, unknown>)[key];
+      } catch {
+        propVal = '[Unreadable]';
+      }
+      const sanitized = sanitizeValueForPromptJson(propVal, ancestors, maxStringChars, depth + 1);
+      if (sanitized !== undefined) {
+        out[key] = sanitized;
+      }
+    }
+    return out;
+  } finally {
+    ancestors.delete(obj);
+  }
+}
+
+function safeStringifyJson(value: unknown, maxStringChars?: number): string {
+  const sanitized = sanitizeValueForPromptJson(value, new Set<object>(), maxStringChars);
+  return JSON.stringify(sanitized, null, 2) ?? '{}';
+}
+
+/**
+ * Deterministically formats structured Flow `values` for LLM prompts with a
+ * strict character cap so oversized upstream JSON payloads never overflow
+ * the model context window.
+ */
+export function formatBoundedFlowValues(
+  values: Record<string, unknown>,
+  maxChars = MAX_FLOW_VALUES_PROMPT_CHARS,
+): string {
+  const budget = Math.max(1, Math.floor(maxChars));
+  const raw = safeStringifyJson(values);
+  if (raw.length <= budget) return raw;
+
+  const keyCount = Math.max(1, Object.keys(values).length);
+  const perFieldStringBudget = Math.max(256, Math.min(4_096, Math.floor(budget / keyCount)));
+  const fieldBounded = safeStringifyJson(values, perFieldStringBudget);
+  if (fieldBounded.length <= budget) {
+    return fieldBounded;
+  }
+
+  const suffix = `\n... [truncated: ${raw.length} chars total, limit ${budget} chars]`;
+  if (budget <= suffix.length) {
+    return safeSliceUtf16(fieldBounded, budget);
+  }
+  return `${safeSliceUtf16(fieldBounded, budget - suffix.length)}${suffix}`;
+}
 
 export function redactErrorText(raw: string | undefined): string {
   if (!raw) return 'Step failed';
@@ -337,7 +464,7 @@ export async function executeStepNode(params: {
       `Condition rule: ${expr || renderedInstruction.text}`,
       ...(stepAttachments.textSummary ? [stepAttachments.textSummary] : []),
       ...(upstreamText ? [`Upstream context:\n${upstreamText}`] : []),
-      ...(Object.keys(values).length > 0 ? [`Structured fields:\n${JSON.stringify(values, null, 2)}`] : []),
+      ...(Object.keys(values).length > 0 ? [`Structured fields:\n${formatBoundedFlowValues(values)}`] : []),
     ].join('\n\n');
 
     const conditionUserMessage: PromptMessage =
@@ -572,7 +699,7 @@ export async function executeStepNode(params: {
       : []),
     ...(stepAttachments.textSummary ? [stepAttachments.textSummary] : []),
     ...(upstreamText ? [`Upstream input:\n${upstreamText}`] : []),
-    ...(Object.keys(values).length > 0 ? [`Available input & typed fields:\n${JSON.stringify(values, null, 2)}`] : []),
+    ...(Object.keys(values).length > 0 ? [`Available input & typed fields:\n${formatBoundedFlowValues(values)}`] : []),
     ...(answerSpec.fields.length > 0
       ? [
           `REQUIRED STRUCTURED OUTPUT: End your response with a valid JSON object matching these exact fields:`,

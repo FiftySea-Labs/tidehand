@@ -61,6 +61,7 @@ import {
   validateFlowDefinition,
 } from './flows/schema';
 import { markFlowEarlyExit, recordFlowStep } from './flows/step-outcome';
+import { computeFlowInputDigest, isBareNoUpdateText, stripInternalRunResult } from './flows/dag-checkpoint';
 import { persistFlowSave } from './flows/persistence';
 import {
   NO_UPDATE_MARKER,
@@ -831,10 +832,11 @@ export function createFlows(
         }
       }
       lines.push('## Result', '');
+      const visibleResult = stripInternalRunResult(run.result);
       if (run.text?.trim()) {
         lines.push(run.text.trim());
-      } else if (run.result) {
-        lines.push('```json', JSON.stringify(run.result, null, 2), '```');
+      } else if (visibleResult) {
+        lines.push('```json', JSON.stringify(visibleResult, null, 2), '```');
       } else if (run.error) {
         lines.push(`Error: ${run.error}`);
       } else {
@@ -866,9 +868,10 @@ export function createFlows(
       const defVer = typeof run.result?.definitionVersion === 'number' ? run.result.definitionVersion : flow.version;
       const versioned = store.get<FlowVersion>('flow_definition_versions', `${flow.id}:${defVer}`)?.definition ?? flow;
       const redactedInput = redactFlowInput(run.request.input);
+      const visibleResult = stripInternalRunResult(run.result);
       const rawOutput =
         run.text?.trim() ||
-        (run.result ? JSON.stringify(run.result, null, 2) : '') ||
+        (visibleResult ? JSON.stringify(visibleResult, null, 2) : '') ||
         (run.error ? `Error: ${run.error}` : '(No output)');
       const clippedOutput =
         rawOutput.length > 12_000 ? `${rawOutput.slice(0, 12_000)}\n\n…(truncated for handoff)` : rawOutput;
@@ -1304,8 +1307,11 @@ export function createFlows(
     const guardrailNotices = consumeRunGuardrailNotices(store, run.id);
     const hasGuardrailNotice = Boolean(guardrailNotices.unattendedBlocked || guardrailNotices.browserAuthRequired);
     const stepResults = prepared?.metadata?.stepResults;
-    const noUpdateStage = store.get<Item & { reason?: string }>('flow_no_update_stage', run.id);
-    const quietMarker = prepared?.metadata?.silentWhenNoUpdate === true && run.text.trim() === NO_UPDATE_MARKER;
+    const inputDigest = computeFlowInputDigest(run.request.input ?? {});
+    const noUpdateStage = store.get<Item & { reason?: string }>(STORE_TABLES.flow_no_update_stage, run.id);
+    const quietMarker =
+      prepared?.metadata?.silentWhenNoUpdate === true &&
+      (isBareNoUpdateText(run.text) || prepared?.metadata?.dagNoUpdate === true);
     const noUpdate = !hasGuardrailNotice && run.status === 'succeeded' && (!!noUpdateStage || quietMarker);
     const outputMode = prepared?.metadata?.outputMode as FlowOutputMode | undefined;
     const wantsStructured = outputMode === 'json' || outputMode === 'table' || /^\s*(?:```json|[[{])/i.test(run.text);
@@ -1353,12 +1359,19 @@ export function createFlows(
       cleanupFlowRunOutputDir(dataRoot, run.id);
     }
 
-    store.put<Run>('runs', {
+    const { dagCheckpoint: priorCheckpoint, noUpdate: _priorNoUpdate, ...baseResult } = (run.result ?? {}) as Data;
+    const preservedCheckpoint =
+      run.status !== 'succeeded' ? (prepared?.metadata?.dagCheckpoint ?? priorCheckpoint) : undefined;
+    store.put<Run>(STORE_TABLES.runs, {
       ...run,
       result: {
-        ...run.result,
+        ...baseResult,
         definitionVersion,
+        inputDigest,
         ...(stepResults && typeof stepResults === 'object' ? { stepResults } : {}),
+        ...(preservedCheckpoint && typeof preservedCheckpoint === 'object'
+          ? { dagCheckpoint: preservedCheckpoint }
+          : {}),
         ...(structured !== undefined ? { structured } : {}),
         ...(changeSet ? { changeSetId: changeSet.id } : {}),
         ...(stagedAttachments.length ? { attachments: stagedAttachments } : {}),

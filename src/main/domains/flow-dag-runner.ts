@@ -48,37 +48,26 @@ import {
   type StepRuntimeEntry,
 } from './flow-dag-step-executor';
 import { createDagUsageAccumulator, mergeRunUsage, toStepUsageSummary } from './flow-dag-usage';
+import {
+  buildCheckpointValues,
+  computeFlowInputDigest,
+  createRunDagCheckpointHooks,
+  extractResumableCheckpointFromRun,
+  isBareNoUpdateText,
+  loadPriorStepCandidates,
+  type FlowDagCheckpoint,
+  type FlowDagCheckpointHooks,
+  type FlowDagCheckpointStepMeta,
+} from './flows/dag-checkpoint';
 import { isScheduledOrWebhookFlowRun } from './flows/schema';
-import type { Flow } from './flows/types';
+import { NO_UPDATE_MARKER, type Flow } from './flows/types';
 
 export type { FlowDagStepStreamEvent, FlowDagStreamHooks, ModelStepExecutor } from './flow-dag-step-executor';
-
-/**
- * Serializable DAG execution checkpoint snapshot reserved for crash-recoverable
- * approval pause/resume persistence.
- */
-export interface FlowDagCheckpoint {
-  version: 1;
-  runId: string;
-  flowId: string;
-  definitionVersion: number;
-  seq: number;
-  entries: Record<string, { state: FlowStepExecutionState; seq: number; iterations: number }>;
-  accumulatedUsage?: RunUsage;
-  suspendedAtStepId: string;
-  attentionRequestId?: string;
-  savedAt: number;
-}
-
-/**
- * Optional checkpoint hook contract reserved for durable DAG resume across
- * host restarts.
- */
-export interface FlowDagCheckpointHooks {
-  initialCheckpoint?: FlowDagCheckpoint;
-  saveCheckpoint?: (checkpoint: FlowDagCheckpoint) => void;
-  clearCheckpoint?: (runId: string) => void;
-}
+export type {
+  FlowDagCheckpoint,
+  FlowDagCheckpointHooks,
+  FlowDagCheckpointStepMeta,
+} from './flows/dag-checkpoint';
 
 const MAX_DAG_TICKS = 120;
 
@@ -130,39 +119,6 @@ function computeStepFingerprint(
     upstreamDeps,
     flowInput,
   ]);
-}
-
-function loadLatestPriorStepResults(
-  store: Store,
-  flowId: string,
-  currentRunId: string,
-): Record<string, FlowStepExecutionState> {
-  const candidates = store
-    .list<Run>(STORE_TABLES.runs)
-    .filter(
-      (r) =>
-        r.id !== currentRunId &&
-        r.request.executor.kind === 'flow' &&
-        r.request.executor.id === flowId &&
-        terminal.has(r.status) &&
-        r.result?.stepResults &&
-        typeof r.result.stepResults === 'object',
-    )
-    .sort((a, b) => (b.endedAt ?? b.createdAt) - (a.endedAt ?? a.createdAt));
-
-  const merged: Record<string, FlowStepExecutionState> = {};
-  // Walk newest-first and pick the most recent succeeded/cached record for each step ID.
-  for (const run of candidates.slice(0, 10)) {
-    const raw = run.result?.stepResults as Record<string, FlowStepExecutionState> | undefined;
-    if (!raw) continue;
-    for (const [stepId, state] of Object.entries(raw)) {
-      if (merged[stepId]) continue;
-      if (state && (state.status === 'succeeded' || state.status === 'cached')) {
-        merged[stepId] = state;
-      }
-    }
-  }
-  return merged;
 }
 
 function reachableFrom(startId: string, outgoing: ReadonlyMap<string, readonly FlowEdge[]>): Set<string> {
@@ -250,6 +206,15 @@ export async function executeDagFlow(params: {
   const flowInput = execution.run.request.input ?? {};
   const fromStepId = typeof meta.fromStepId === 'string' ? meta.fromStepId : undefined;
   const onlyStepId = typeof meta.onlyStepId === 'string' ? meta.onlyStepId : undefined;
+  const definitionVersion =
+    typeof meta.definitionVersion === 'number' ? meta.definitionVersion : (storedFlow?.version ?? 0);
+  const inputDigest = computeFlowInputDigest(flowInput);
+  const defaultCheckpointHooks = createRunDagCheckpointHooks({ store, runs, execution });
+  const checkpointHooks: FlowDagCheckpointHooks = {
+    initialCheckpoint: params.checkpoint?.initialCheckpoint,
+    saveCheckpoint: params.checkpoint?.saveCheckpoint ?? defaultCheckpointHooks.saveCheckpoint,
+    clearCheckpoint: params.checkpoint?.clearCheckpoint ?? defaultCheckpointHooks.clearCheckpoint,
+  };
 
   const stepMap = new Map(steps.map((s) => [s.id, s]));
   const incomingAll = new Map<string, FlowEdge[]>();
@@ -301,8 +266,6 @@ export async function executeDagFlow(params: {
     for (const s of steps) scope.add(s.id);
   }
 
-  const priorResults = reusableUpstream.size > 0 ? loadLatestPriorStepResults(store, flowId, execution.run.id) : {};
-
   let seq = 0;
   const entries = new Map<string, StepRuntimeEntry>();
   for (const s of steps) {
@@ -312,6 +275,36 @@ export async function executeDagFlow(params: {
       iterations: 0,
     });
   }
+
+  const buildCheckpointSnapshot = (suspendedAtStepId?: string): FlowDagCheckpoint => {
+    const stepResults: Record<string, FlowStepExecutionState> = {};
+    const stepMeta: Record<string, FlowDagCheckpointStepMeta> = {};
+    for (const [stepId, entry] of entries.entries()) {
+      stepResults[stepId] = entry.state;
+      stepMeta[stepId] = { seq: entry.seq, iterations: entry.iterations };
+    }
+    const nowMs = Date.now();
+    const accumulatedUsage = usageAccumulator.getRunUsage();
+    return {
+      version: 1,
+      runId: execution.run.id,
+      flowId,
+      definitionVersion,
+      inputDigest,
+      seq,
+      stepResults,
+      values: buildCheckpointValues(flowInput, entries),
+      stepMeta,
+      ...(accumulatedUsage ? { accumulatedUsage } : {}),
+      ...(suspendedAtStepId ? { suspendedAtStepId } : {}),
+      updatedAt: nowMs,
+      savedAt: nowMs,
+    };
+  };
+
+  const persistCheckpoint = (suspendedAtStepId?: string) => {
+    checkpointHooks.saveCheckpoint?.(buildCheckpointSnapshot(suspendedAtStepId));
+  };
 
   // Topological sort of forward edges inside scope to evaluate cache reuse cleanly.
   const inDeg = new Map<string, number>();
@@ -334,21 +327,99 @@ export async function executeDagFlow(params: {
     if (!topoOrder.includes(id)) topoOrder.push(id);
   }
 
-  // Hydrate reusable upstream ancestors from prior runs when input + output fingerprints still match.
-  // For solo debugging (`onlyStepId`), reuse prior ancestor outputs even when stale and surface `staleAncestors`.
+  // Resolve resume checkpoint when explicitly supplied OR when retrying an incomplete/failed/interrupted run.
+  let activeInitialCheckpoint = checkpointHooks.initialCheckpoint;
+  if (!activeInitialCheckpoint && !fromStepId && !onlyStepId) {
+    const origin = execution.run.request.origin;
+    const sourceRunId =
+      typeof meta.resumeFromRunId === 'string'
+        ? meta.resumeFromRunId
+        : typeof origin?.resumeFromRunId === 'string'
+          ? origin.resumeFromRunId
+          : typeof origin?.rerunOf === 'string'
+            ? origin.rerunOf
+            : undefined;
+    if (sourceRunId && sourceRunId !== execution.run.id) {
+      const prevRun = store.get<Run>(STORE_TABLES.runs, sourceRunId);
+      if (prevRun && prevRun.status !== 'succeeded') {
+        activeInitialCheckpoint = extractResumableCheckpointFromRun(prevRun, flowId);
+      }
+    }
+  }
+
+  let resumedFromCheckpoint = false;
+  if (
+    activeInitialCheckpoint &&
+    !onlyStepId &&
+    activeInitialCheckpoint.flowId === flowId &&
+    activeInitialCheckpoint.definitionVersion === definitionVersion &&
+    activeInitialCheckpoint.inputDigest === inputDigest
+  ) {
+    const truncatedStepIds = new Set<string>(activeInitialCheckpoint.truncatedStepIds ?? []);
+    for (const id of topoOrder) {
+      if (fromStepId && !reusableUpstream.has(id)) continue;
+      // Fail closed on steps whose persisted checkpoint payload was truncated and not recovered from live stepResults.
+      if (truncatedStepIds.has(id)) continue;
+      const step = stepMap.get(id)!;
+      const prior = activeInitialCheckpoint.stepResults[id];
+      if (!prior || (prior.status !== 'succeeded' && prior.status !== 'cached')) continue;
+      const fwdEdges = (forwardIn.get(id) ?? []).filter((e) => scope.has(e.from));
+      const allForwardUpstreamsDone = fwdEdges.every((e) => isStepDone(entries.get(e.from)?.state.status));
+      if (!allForwardUpstreamsDone) continue;
+      const expectedFp = computeStepFingerprint(step, fwdEdges, entries, flowInput, flowContext);
+      if (!prior.fingerprint || prior.fingerprint !== expectedFp) continue;
+      seq += 1;
+      resumedFromCheckpoint = true;
+      const { usage: _priorUsage, modelCalls: _priorCalls, childRunId: _priorChildRunId, ...priorRest } = prior;
+      const priorIterations = activeInitialCheckpoint.stepMeta?.[id]?.iterations ?? prior.iteration ?? 1;
+      entries.set(id, {
+        state: {
+          ...priorRest,
+          status: 'cached',
+          cached: true,
+          fingerprint: expectedFp,
+        },
+        seq,
+        iterations: Math.max(1, priorIterations),
+      });
+    }
+  }
+
+  // Hydrate reusable upstream ancestors for `fromStepId` / `onlyStepId` from prior runs & durable checkpoints.
+  // Strict mode (`fromStepId`) requires matching definitionVersion, inputDigest, status === 'succeeded', and fingerprint.
+  // Solo debugging (`onlyStepId`) reuses prior succeeded ancestor outputs even when stale and surfaces `staleAncestors`.
+  const priorCandidates =
+    reusableUpstream.size > 0
+      ? loadPriorStepCandidates({ store, flowId, currentRunId: execution.run.id, definitionVersion, inputDigest })
+      : { strict: {}, anyVersion: {} };
+
   const staleAncestors: string[] = [];
   const staleAncestorSet = new Set<string>();
   for (const id of topoOrder) {
     if (!reusableUpstream.has(id)) continue;
+    if (entries.get(id)?.state.status === 'cached') continue;
     const step = stepMap.get(id)!;
-    const prior = priorResults[id];
-    if (!prior) continue;
+    const candidate = onlyStepId
+      ? (priorCandidates.strict[id] ?? priorCandidates.anyVersion[id])
+      : priorCandidates.strict[id];
+    if (!candidate) continue;
+    const prior = candidate.state;
+    const versionMatches =
+      definitionVersion === 0
+        ? (candidate.definitionVersion ?? 0) === 0
+        : candidate.definitionVersion === definitionVersion;
+    const inputMatches = candidate.inputDigest === inputDigest;
     const fwdEdges = (forwardIn.get(id) ?? []).filter((e) => scope.has(e.from));
     const allForwardUpstreamsCached = fwdEdges.every((e) => isStepDone(entries.get(e.from)?.state.status));
     const hasStaleUpstream = fwdEdges.some((e) => staleAncestorSet.has(e.from));
     const expectedFp = computeStepFingerprint(step, fwdEdges, entries, flowInput, flowContext);
     const fingerprintMatches =
-      allForwardUpstreamsCached && !hasStaleUpstream && Boolean(prior.fingerprint) && prior.fingerprint === expectedFp;
+      versionMatches &&
+      inputMatches &&
+      allForwardUpstreamsCached &&
+      !hasStaleUpstream &&
+      Boolean(prior.fingerprint) &&
+      prior.fingerprint === expectedFp;
     if (onlyStepId || fingerprintMatches) {
       if (onlyStepId && !fingerprintMatches) {
         staleAncestors.push(id);
@@ -366,7 +437,7 @@ export async function executeDagFlow(params: {
           fingerprint: fingerprintMatches ? expectedFp : prior.fingerprint,
         },
         seq,
-        iterations: 1,
+        iterations: Math.max(1, candidate.iterations ?? 1),
       });
     }
   }
@@ -379,11 +450,18 @@ export async function executeDagFlow(params: {
   }
 
   persistLiveStepResults(store, runs, execution, entries);
+  if (resumedFromCheckpoint) {
+    persistCheckpoint();
+  }
 
-  const preservedStepBilling = (state: FlowStepExecutionState) => ({
-    ...(state.usage ? { usage: state.usage } : {}),
-    ...(state.modelCalls && state.modelCalls > 0 ? { modelCalls: state.modelCalls } : {}),
-  });
+  const preservedStepBilling = (entry: StepRuntimeEntry) => {
+    const usage = entry.state.usage ?? entry.priorUsage;
+    const modelCalls = entry.state.modelCalls ?? entry.priorModelCalls;
+    return {
+      ...(usage ? { usage } : {}),
+      ...(modelCalls && modelCalls > 0 ? { modelCalls } : {}),
+    };
+  };
 
   const reconcileCancelledNodes = () => {
     const nowMs = Date.now();
@@ -395,7 +473,7 @@ export async function executeDagFlow(params: {
           state: {
             status: 'skipped',
             required: entry.state.required,
-            ...preservedStepBilling(entry.state),
+            ...preservedStepBilling(entry),
           },
           seq,
         });
@@ -405,6 +483,7 @@ export async function executeDagFlow(params: {
           ...entry,
           state: {
             ...entry.state,
+            ...preservedStepBilling(entry),
             status: 'cancelled',
             error: undefined,
             endedAt: nowMs,
@@ -415,6 +494,7 @@ export async function executeDagFlow(params: {
       }
     }
     persistLiveStepResults(store, runs, execution, entries);
+    persistCheckpoint();
   };
 
   // Main DAG Walker Loop
@@ -462,9 +542,17 @@ export async function executeDagFlow(params: {
         if (!scope.has(nodeId)) continue;
         if (nodeId === id || backAncestors.has(nodeId)) {
           const prev = entries.get(nodeId)!;
+          const priorUsage = prev.state.usage ?? prev.priorUsage;
+          const priorModelCalls = prev.state.modelCalls ?? prev.priorModelCalls;
           entries.set(nodeId, {
-            ...prev,
-            state: { ...prev.state, status: 'pending', error: undefined },
+            seq: prev.seq,
+            iterations: prev.iterations,
+            state: {
+              status: 'pending',
+              required: prev.state.required,
+            },
+            ...(priorUsage ? { priorUsage } : {}),
+            ...(priorModelCalls && priorModelCalls > 0 ? { priorModelCalls } : {}),
           });
         }
       }
@@ -499,7 +587,7 @@ export async function executeDagFlow(params: {
           state: {
             status: 'skipped',
             required: entry.state.required,
-            ...preservedStepBilling(entry.state),
+            ...preservedStepBilling(entry),
           },
           seq,
         });
@@ -579,6 +667,7 @@ export async function executeDagFlow(params: {
                 state: { ...cur.state, status: 'waiting_approval' },
               });
               persistLiveStepResults(store, runs, execution, entries);
+              persistCheckpoint(step.id);
             },
           });
           const outcome: StepExecutionOutcome =
@@ -661,8 +750,8 @@ export async function executeDagFlow(params: {
       for (const { step, iteration, startedAt, endedAt, outcome, iterUsage, iterModelCalls, pausedError } of outcomes) {
         seq += 1;
         const prev = entries.get(step.id);
-        const cumulativeUsage = mergeRunUsage(prev?.state.usage, iterUsage);
-        const cumulativeModelCalls = (prev?.state.modelCalls ?? 0) + iterModelCalls;
+        const cumulativeUsage = mergeRunUsage(prev?.state.usage ?? prev?.priorUsage, iterUsage);
+        const cumulativeModelCalls = (prev?.state.modelCalls ?? prev?.priorModelCalls ?? 0) + iterModelCalls;
         const usageSummary = toStepUsageSummary(cumulativeUsage);
         const stepRecordKind = step.kind === 'object_call' || step.kind === 'flow_call' ? 'child_run' : 'tool';
         if (pausedError) {
@@ -749,8 +838,8 @@ export async function executeDagFlow(params: {
         flowInput,
         flowContext,
       );
-      const cumulativeUsage = mergeRunUsage(prev?.state.usage, iterUsage);
-      const cumulativeModelCalls = (prev?.state.modelCalls ?? 0) + iterModelCalls;
+      const cumulativeUsage = mergeRunUsage(prev?.state.usage ?? prev?.priorUsage, iterUsage);
+      const cumulativeModelCalls = (prev?.state.modelCalls ?? prev?.priorModelCalls ?? 0) + iterModelCalls;
       const usageSummary = toStepUsageSummary(cumulativeUsage);
       const nextState: FlowStepExecutionState = {
         status: outcome.status,
@@ -800,6 +889,7 @@ export async function executeDagFlow(params: {
     }
 
     persistLiveStepResults(store, runs, execution, entries);
+    persistCheckpoint();
     if (execution.signal.aborted) {
       reconcileCancelledNodes();
       break;
@@ -813,13 +903,14 @@ export async function executeDagFlow(params: {
             state: {
               status: 'skipped',
               required: entry.state.required,
-              ...preservedStepBilling(entry.state),
+              ...preservedStepBilling(entry),
             },
             seq,
           });
         }
       }
       persistLiveStepResults(store, runs, execution, entries);
+      persistCheckpoint();
       break;
     }
     // Stop advancing downstream DAG waves once a step records a legitimate business early-exit
@@ -837,7 +928,7 @@ export async function executeDagFlow(params: {
             state: {
               status: 'skipped',
               required: entry.state.required,
-              ...preservedStepBilling(entry.state),
+              ...preservedStepBilling(entry),
               ...(earlyReason ? { error: earlyReason } : {}),
             },
             seq,
@@ -845,6 +936,7 @@ export async function executeDagFlow(params: {
         }
       }
       persistLiveStepResults(store, runs, execution, entries);
+      persistCheckpoint();
       break;
     }
   }
@@ -862,12 +954,13 @@ export async function executeDagFlow(params: {
         state: {
           status: 'skipped',
           required: entry.state.required,
-          ...preservedStepBilling(entry.state),
+          ...preservedStepBilling(entry),
         },
         seq,
       });
     }
     persistLiveStepResults(store, runs, execution, entries);
+    persistCheckpoint();
     throw new HostError('FLOW_DAG_STALLED', {
       flowId,
       pendingStepIds: stalledPendingIds,
@@ -875,7 +968,11 @@ export async function executeDagFlow(params: {
     });
   }
 
-  // Synthesize final run output from leaf/final executed steps.
+  // Synthesize final run output from leaf/final executed steps with bare [[no-update]] normalization.
+  const silentWhenNoUpdate = meta.silentWhenNoUpdate === true;
+  const isBareNoUpdateOutput = (output: string | undefined): boolean =>
+    silentWhenNoUpdate && isBareNoUpdateText(output);
+
   const executedEntries = [...entries.entries()]
     .filter(
       ([id, e]) =>
@@ -885,7 +982,7 @@ export async function executeDagFlow(params: {
     )
     .sort((a, b) => a[1].seq - b[1].seq);
 
-  const leafExecuted = executedEntries.filter(([id]) => {
+  const isActiveLeaf = (id: string): boolean => {
     const fwd = (forwardOut.get(id) ?? []).filter((e) => scope.has(e.to));
     return (
       fwd.length === 0 ||
@@ -896,19 +993,47 @@ export async function executeDagFlow(params: {
         );
       })
     );
-  });
+  };
 
-  const finalNodes = leafExecuted.length > 0 ? leafExecuted : executedEntries.slice(-1);
-  const finalText =
-    finalNodes.length === 1
-      ? (finalNodes[0]![1].state.output ?? '')
-      : finalNodes.map(([id, e]) => `### ${stepMap.get(id)?.title || id}\n\n${e.state.output ?? ''}`).join('\n\n');
+  const leafPool =
+    resumedFromCheckpoint && !fatalRequiredFailure && !execution.signal.aborted
+      ? [...entries.entries()]
+          .filter(
+            ([id, e]) =>
+              (!onlyStepId || id === onlyStepId) &&
+              isStepDone(e.state.status) &&
+              (e.state.output ?? '').trim().length > 0,
+          )
+          .sort((a, b) => a[1].seq - b[1].seq)
+      : executedEntries;
+
+  const leafExecuted = leafPool.filter(([id]) => isActiveLeaf(id));
+  const rawFinalNodes = leafExecuted.length > 0 ? leafExecuted : executedEntries.slice(-1);
+
+  const allLeavesNoUpdate =
+    silentWhenNoUpdate &&
+    rawFinalNodes.length > 0 &&
+    rawFinalNodes.every(([, e]) => isBareNoUpdateOutput(e.state.output));
+
+  const finalNodes = allLeavesNoUpdate
+    ? rawFinalNodes
+    : silentWhenNoUpdate
+      ? rawFinalNodes.filter(([, e]) => !isBareNoUpdateOutput(e.state.output))
+      : rawFinalNodes;
+
+  const finalText = allLeavesNoUpdate
+    ? NO_UPDATE_MARKER
+    : finalNodes.length === 0
+      ? ''
+      : finalNodes.length === 1
+        ? (finalNodes[0]![1].state.output ?? '')
+        : finalNodes.map(([id, e]) => `### ${stepMap.get(id)?.title || id}\n\n${e.state.output ?? ''}`).join('\n\n');
 
   const hasStreamedAny = streamHooks?.hasStreamedToExecution?.() === true;
   if (finalText) {
     if (!hasStreamedAny) {
       execution.delta(finalText);
-    } else {
+    } else if (!allLeavesNoUpdate) {
       const unstreamedFinalNodes = finalNodes.filter(([id]) => streamHooks?.hasStreamedToExecution?.(id) !== true);
       if (unstreamedFinalNodes.length > 0) {
         const trailing = unstreamedFinalNodes
@@ -931,6 +1056,7 @@ export async function executeDagFlow(params: {
       stepOutcome: undefined,
     };
     persistLiveStepResults(store, runs, execution, entries);
+    persistCheckpoint();
     return {
       text: finalText,
       ...(Object.keys(baseData).length > 0 ? { data: baseData } : {}),
@@ -950,15 +1076,23 @@ export async function executeDagFlow(params: {
         ? { status: 'partial', error: anyOptionalFailed.state.error ?? 'FLOW_STEP_FAILED' }
         : undefined;
 
+  const dagNoUpdate = allLeavesNoUpdate && !fatalRequiredFailure && !anyOptionalFailed;
   execution.prepared.metadata = {
     ...execution.prepared.metadata,
     stepOutcome,
+    ...(dagNoUpdate ? { dagNoUpdate: true } : {}),
   };
   persistLiveStepResults(store, runs, execution, entries);
+  if (stepOutcome?.status === 'failed' || stepOutcome?.status === 'partial') {
+    persistCheckpoint();
+  } else {
+    checkpointHooks.clearCheckpoint?.(execution.run.id);
+  }
 
   const resultData: Data = {
     ...baseData,
     ...(earlyExitRecorded && !fatalRequiredFailure ? { earlyExit: true } : {}),
+    ...(dagNoUpdate ? { noUpdate: true } : {}),
   };
 
   return {
