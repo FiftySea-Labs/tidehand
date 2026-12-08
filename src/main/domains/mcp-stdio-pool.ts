@@ -422,6 +422,7 @@ export function createStdioPool(deps: CreateStdioPoolDeps) {
     for (const key of new Set([...pending.keys(), ...pool.keys()])) {
       evict(key, 'MCP_SERVER_CHANGED');
     }
+    cooldowns.clear();
   }
 
   return { acquire, release, evict, orphanPendingBoot, withPooled, closeAll };

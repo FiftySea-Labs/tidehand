@@ -536,12 +536,16 @@ export function createPi(
               proxy.setMidTurnCompacting(false);
               return;
             }
+            const endMessage = event.type === 'message_end' ? record(event.message) : undefined;
             if (
               directSdkMode &&
               !directAccepted &&
               (event.type === 'message_update' ||
                 event.type === 'tool_execution_start' ||
-                (event.type === 'message_end' && record(event.message).stopReason !== 'error'))
+                (endMessage !== undefined &&
+                  endMessage.role === 'assistant' &&
+                  endMessage.stopReason !== 'error' &&
+                  endMessage.stopReason !== 'aborted'))
             ) {
               markDirectAccepted();
             }
@@ -598,18 +602,7 @@ export function createPi(
                   complete.reject(new RunError(code, 'failed', false, errorDetails));
                 }
               } else if (!proxy.started()) {
-                if (directSdkMode) {
-                  markDirectAccepted();
-                  const usage = proxy.usage() ?? fallbackUsage;
-                  complete.resolve({
-                    text,
-                    handle,
-                    ...(usage ? { usage } : {}),
-                    ...(nativeCompactions.length > 0 ? { nativeCompactions } : {}),
-                  });
-                } else {
-                  complete.reject(new RunError('MODEL_PROMPT_NOT_STARTED', 'unexecuted', true));
-                }
+                complete.reject(new RunError('MODEL_PROMPT_NOT_STARTED', 'unexecuted', true));
               } else {
                 const usage = proxy.usage() ?? fallbackUsage;
                 complete.resolve({

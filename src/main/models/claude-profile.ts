@@ -176,7 +176,6 @@ export async function inspectAndRepairClaudeSessionJsonl(params: {
 
     const pendingToolUses = new Map<string, { line: number; messageId?: string }>();
     const resolvedToolUses = new Map<string, { useLine: number; resultLine: number }>();
-    let sawInterveningHumanUser = false;
     for (let i = trailingTurnStart; i < effectiveEnd; i += 1) {
       const parsed = parsedLines.get(i);
       if (!parsed || parsed.isSidechain === true) continue;
@@ -200,23 +199,16 @@ export async function inspectAndRepairClaudeSessionJsonl(params: {
           }
         }
         // Only clear pending tool_use entries when a genuinely distinct subsequent assistant
-        // message (different message.id) or a response after an intervening human user turn
-        // emits no tool_use; sibling streaming lines sharing message.id must not clear them.
+        // message (different message.id) emits no tool_use; sibling streaming lines sharing
+        // message.id must not clear them.
         if (!sawToolUse) {
           for (const [toolId, entry] of pendingToolUses.entries()) {
-            const distinctMessage =
-              Boolean(messageId && entry.messageId && messageId !== entry.messageId) || sawInterveningHumanUser;
-            if (distinctMessage) {
+            if (Boolean(messageId && entry.messageId && messageId !== entry.messageId)) {
               pendingToolUses.delete(toolId);
             }
           }
         }
-        sawInterveningHumanUser = false;
         continue;
-      }
-
-      if (i > trailingTurnStart && isHumanUserTurnLine(parsed, message)) {
-        sawInterveningHumanUser = true;
       }
 
       if (!Array.isArray(content)) continue;

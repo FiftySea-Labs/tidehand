@@ -449,6 +449,13 @@ rl.on('line', (line) => {
     process.stdout.write(JSON.stringify({ type: 'response', id: req.id, command: req.type, success: true }) + '\\n');
   } else if (req.type === 'prompt') {
     process.stdout.write(JSON.stringify({ type: 'response', id: req.id, command: 'prompt', success: true, data: { disposition: 'queued' } }) + '\\n');
+    // Real pi-agent-core always emits message_start/message_end for the initial user prompt before calling the model.
+    process.stdout.write(JSON.stringify({ type: 'message_start', message: { role: 'user', content: req.message } }) + '\\n');
+    process.stdout.write(JSON.stringify({ type: 'message_end', message: { role: 'user', content: req.message } }) + '\\n');
+    if (mode === 'silent_empty') {
+      process.stdout.write(JSON.stringify({ type: 'agent_settled' }) + '\\n');
+      return;
+    }
     if (mode === 'mid_stream_error') {
       process.stdout.write(JSON.stringify({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'partial' } }) + '\\n');
       process.stdout.write(JSON.stringify({ type: 'message_end', message: { role: 'assistant', stopReason: 'error', errorMessage: '503 Service Unavailable' } }) + '\\n');
@@ -518,6 +525,31 @@ rl.on('line', (line) => {
       assert.equal(sentCalls, 0, `${mode} pre-exec failure must not call sent()`);
       assert.equal(acceptedCalls, 0, `${mode} pre-exec failure must not call accepted()`);
     }
+
+    // 1b. Silent empty agent_settled (only user message_end emitted, no assistant event) -> MODEL_PROMPT_NOT_STARTED (retryable)
+    await assert.rejects(
+      () =>
+        pi.run({
+          connection: bedrockConn,
+          credentials: { apiKey: 'br-key', envVars: { TEST_DIRECT_MODE: 'silent_empty' } },
+          modelId: 'anthropic.claude-sonnet-4-5',
+          protocol: 'bedrock-converse-stream',
+          sessionMode: 'new_ephemeral',
+          messages: [{ role: 'user', content: 'hi' }],
+          tools: [],
+          signal: new AbortController().signal,
+          sent: () => {},
+          accepted: () => {},
+          delta: () => {},
+          callTool: async () => ({}),
+          ask: async () => ({}),
+        }),
+      (err: unknown) =>
+        err instanceof RunError &&
+        err.code === 'MODEL_PROMPT_NOT_STARTED' &&
+        err.outcome === 'unexecuted' &&
+        err.retryable === true,
+    );
 
     // 2. Context overflow before acceptance -> unexecuted + retryable: false
     await assert.rejects(

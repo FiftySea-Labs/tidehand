@@ -209,16 +209,14 @@ function hasRemoteFlowDirectoryBindingMutation(store: Store, input: Data): boole
   const prev = extractFlowDirectoryBindings(existing);
   const next = extractFlowDirectoryBindings({
     inputFields: Object.hasOwn(input, 'inputFields') ? input.inputFields : existing?.inputFields,
-    inputPresets: Object.hasOwn(input, 'inputPresets') ? input.inputPresets : undefined,
+    inputPresets: Object.hasOwn(input, 'inputPresets') ? input.inputPresets : existing?.inputPresets,
   });
   if (next.hasUnnamedDefault) return true;
   for (const [fieldName, value] of next.fieldDefaults.entries()) {
     if (prev.fieldDefaults.get(fieldName) !== value) return true;
   }
-  if (Object.hasOwn(input, 'inputPresets')) {
-    for (const [presetFieldKey, value] of next.presetDirValues.entries()) {
-      if (prev.presetDirValues.get(presetFieldKey) !== value) return true;
-    }
+  for (const [presetFieldKey, value] of next.presetDirValues.entries()) {
+    if (prev.presetDirValues.get(presetFieldKey) !== value) return true;
   }
   return false;
 }

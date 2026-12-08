@@ -223,6 +223,37 @@ test('R7-12: remote guardrails block adding/modifying Flow directory inputFields
     );
     assert.equal(mutatedPreset.allowed, false);
 
+    // Two-step text -> directory field type switch while omitting inputPresets -> BLOCKED!
+    store.put(STORE_TABLES.flows, {
+      id: 'flow-two-step',
+      version: 1,
+      name: 'Two Step Flow',
+      goal: 'goal',
+      steps: [],
+      inputFields: [{ name: 'repo', type: 'text', required: false }],
+      inputPresets: [{ id: 'p-text', name: 'P1', values: { repo: '/Users/me/.ssh' } }],
+      output: '',
+      completion: '',
+      createdAt: 1,
+      updatedAt: 1,
+    });
+    const twoStepUpgrade = evaluateRemoteGuardrail(
+      store,
+      'remote.flowSave',
+      {
+        id: 'flow-two-step',
+        name: 'Two Step Flow',
+        inputFields: [{ name: 'repo', type: 'directory', required: false }],
+      },
+      device,
+      ownerPolicy,
+    );
+    assert.equal(twoStepUpgrade.allowed, false);
+    if (!twoStepUpgrade.allowed) {
+      assert.equal(twoStepUpgrade.code, 'REMOTE_PRIVILEGE_REQUIRED');
+      assert.equal(twoStepUpgrade.details?.field, 'workspacePath');
+    }
+
     // 3. flows.rollbackVersion & flows.retrospective.rollback changing directory default/preset -> BLOCKED!
     store.put(STORE_TABLES.flow_definition_versions, {
       id: 'flow-existing:1',
