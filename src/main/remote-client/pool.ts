@@ -30,6 +30,7 @@ import {
   type WebSocketLike,
 } from '@tidehand/remote-client';
 import { DESKTOP_REMOTE_CAPABILITY_LIST } from './capabilities';
+import { createRemoteConversationEtagCache, persistRemoteCacheSlice } from './conversation-cache';
 import {
   computeHostPubKeyFingerprint,
   createMdnsLanBrowser,
@@ -283,6 +284,7 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
   const aclByHost = new Map<string, EffectiveAclView>();
   const buildInfoByHost = new Map<string, { hostVersion?: string; hostCommit?: string }>();
   const warmSnapshotByHost = new Map<string, { fetchedAt: number; data: Record<string, unknown> }>();
+  const conversationEtagCache = createRemoteConversationEtagCache(now);
   const viewedTopics = new Set<RemoteTopic>();
   const subscribedViewedByHost = new Map<string, Set<RemoteTopic>>();
   const upgradingLanHosts = new Set<string>();
@@ -354,6 +356,7 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
       ) {
         const nextAcl = event.payload.effectiveAcl as EffectiveAclView;
         aclByHost.set(hostId, nextAcl);
+        conversationEtagCache.clearHost(hostId);
         const entry = indexByHost.get(hostId);
         if (entry) {
           entry.lastEffectiveAcl = nextAcl;
@@ -738,6 +741,8 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
     indexByHost.delete(hostId);
     aclByHost.delete(hostId);
     buildInfoByHost.delete(hostId);
+    warmSnapshotByHost.delete(hostId);
+    conversationEtagCache.clearHost(hostId);
     await options.storage.deleteCredential(hostId);
     await options.storage.workspaceCache.wipeHost(hostId);
 
@@ -1153,85 +1158,49 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
       !action.endsWith('.list') &&
       !action.endsWith('.get') &&
       !action.endsWith('.page') &&
+      action !== 'conversations.openBot' &&
       action !== 'remote.hostSummary'
     ) {
       warmSnapshotByHost.delete(hostId);
     }
-    const result = await session.rpc.invoke<T>(action, input);
+    const prepared = conversationEtagCache.prepareInvoke(hostId, action, input);
+    const rawResult = await session.rpc.invoke<T>(action, prepared.outgoingInput);
+    const reconciled = conversationEtagCache.reconcileResult(hostId, action, input, rawResult, prepared);
+    let result: unknown = reconciled.value;
+    if (reconciled.needsFullPageFallback) {
+      const fb = reconciled.needsFullPageFallback;
+      const freshPage = await session.rpc.invoke<Record<string, unknown>>('conversations.page', {
+        botId: fb.botId,
+        sessionId: fb.sessionId,
+        limit: fb.limit,
+      });
+      if (action === 'conversations.page') {
+        result = freshPage;
+      } else if (action === 'conversations.openBot' && result && typeof result === 'object') {
+        result = { ...(result as Record<string, unknown>), page: freshPage, pageUnchanged: false };
+      }
+      // Record the freshly fetched page ETag so subsequent calls hit 304 cleanly.
+      conversationEtagCache.reconcileResult(
+        hostId,
+        'conversations.page',
+        { botId: fb.botId, sessionId: fb.sessionId, limit: fb.limit },
+        freshPage,
+        { outgoingInput: {}, injectedEtag: false, limit: fb.limit },
+      );
+    }
 
-    // Opportunistically update offline read-only skeleton cache for key reads.
+    // Opportunistically update offline read-only skeleton & page cache for key reads.
     if (
       action === 'bots.list' ||
       action === 'flows.list' ||
       action === 'conversations.list' ||
-      action === 'conversations.page'
+      action === 'conversations.page' ||
+      action === 'conversations.openBot' ||
+      action === 'groupChats.messages.page'
     ) {
-      void updateOfflineCacheSlice(hostId, action, input, result);
+      void persistRemoteCacheSlice(options.storage.workspaceCache, hostId, action, input, result, now);
     }
-    return result;
-  }
-
-  async function updateOfflineCacheSlice(
-    hostId: string,
-    action: string,
-    input: Record<string, unknown>,
-    result: unknown,
-  ): Promise<void> {
-    try {
-      if (action === 'bots.list' && Array.isArray(result)) {
-        const bots: CachedBotSkeleton[] = (result as Array<Record<string, unknown>>)
-          .filter((b) => typeof b.id === 'string' && typeof b.name === 'string')
-          .map((b) => ({
-            id: String(b.id),
-            name: String(b.name),
-            ...(typeof b.role === 'string' ? { role: b.role } : {}),
-            ...(typeof b.avatarColor === 'string' ? { avatarColor: b.avatarColor } : {}),
-            ...(typeof b.groupId === 'string' && b.groupId ? { groupId: b.groupId } : {}),
-            ...(typeof b.archived === 'boolean' ? { archived: b.archived } : {}),
-            ...(typeof b.updatedAt === 'number' ? { updatedAt: b.updatedAt } : {}),
-          }));
-        await options.storage.workspaceCache.saveSkeleton(hostId, { bots });
-      } else if (action === 'flows.list' && Array.isArray(result)) {
-        const flows: CachedFlowSkeleton[] = (result as Array<Record<string, unknown>>)
-          .filter((t) => typeof t.id === 'string' && typeof t.name === 'string')
-          .map((t) => ({
-            id: String(t.id),
-            name: String(t.name),
-            ...(typeof t.goal === 'string' ? { goal: t.goal } : {}),
-            ...(typeof t.groupId === 'string' && t.groupId ? { groupId: t.groupId } : {}),
-            ...(typeof t.archived === 'boolean' ? { archived: t.archived } : {}),
-            ...(typeof t.paused === 'boolean' ? { paused: t.paused } : {}),
-            ...(typeof t.updatedAt === 'number' ? { updatedAt: t.updatedAt } : {}),
-          }));
-        await options.storage.workspaceCache.saveSkeleton(hostId, { flows });
-      } else if (
-        action === 'conversations.page' &&
-        typeof input.sessionId === 'string' &&
-        result &&
-        typeof result === 'object'
-      ) {
-        const items = (result as { items?: unknown }).items;
-        if (Array.isArray(items)) {
-          const messages = (items as Array<Record<string, unknown>>)
-            .filter((m) => (m.role === 'user' || m.role === 'assistant') && typeof m.text === 'string')
-            .map((m) => ({
-              id: typeof m.id === 'string' ? m.id : '',
-              role: m.role as 'user' | 'assistant',
-              text: String(m.text),
-              createdAt: typeof m.createdAt === 'number' ? m.createdAt : now(),
-            }));
-          await options.storage.workspaceCache.saveSessionSnapshot(hostId, {
-            botId: typeof input.botId === 'string' ? input.botId : '',
-            sessionId: input.sessionId,
-            lastSeq: messages.length,
-            updatedAt: now(),
-            messages,
-          });
-        }
-      }
-    } catch {
-      // Ignore cache write errors.
-    }
+    return result as T;
   }
 
   async function readOfflineCache(hostId: string): Promise<WorkspaceFrameDocument | null> {

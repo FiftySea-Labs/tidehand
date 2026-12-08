@@ -217,3 +217,66 @@ export function createHostAccessRevisionTracker(now: () => number = Date.now) {
 }
 
 export type HostAccessRevisionTracker = ReturnType<typeof createHostAccessRevisionTracker>;
+
+/**
+ * Resolves the ETag conditional-fetch parameters for `conversations.openBot`
+ * only when the candidate session already has projected messages in memory.
+ */
+export function resolveOpenBotEtagOptions(params: {
+  requestedSessionId?: string;
+  activeSessionId?: string;
+  sessions: readonly { id: string; archived?: boolean; purpose?: string }[];
+  pageEtags: ReadonlyMap<string, string>;
+  messagesBySession: Readonly<Record<string, readonly unknown[] | undefined>>;
+}): { ifNoneMatch: string; ifNoneMatchSessionId: string } | undefined {
+  const candidateSessionId =
+    params.requestedSessionId ??
+    params.activeSessionId ??
+    params.sessions.find((c) => !c.archived && (!c.purpose || c.purpose === 'chat'))?.id ??
+    params.sessions.find((c) => !c.archived)?.id ??
+    params.sessions[0]?.id;
+  if (!candidateSessionId) return undefined;
+  if ((params.messagesBySession[candidateSessionId]?.length ?? 0) === 0) return undefined;
+  const etag = params.pageEtags.get(candidateSessionId);
+  return etag ? { ifNoneMatch: etag, ifNoneMatchSessionId: candidateSessionId } : undefined;
+}
+
+export function persistOpenedBotSnapshots(params: {
+  hostId?: string;
+  botId: string;
+  convs: readonly { id: string; title?: string; updatedAt?: number; pinned?: boolean; archived?: boolean }[];
+  targetId?: string;
+  messages?: readonly MobileChatMessage[];
+  runPageCacheWrite: (hostId: string, op: () => Promise<void>) => void;
+  saveBotConversations: (hostId: string) => Promise<void>;
+  saveSessionSnapshot: (
+    hostId: string,
+    snap: {
+      botId: string;
+      sessionId: string;
+      title?: string;
+      lastSeq: number;
+      updatedAt: number;
+      messages: ReturnType<typeof toCacheableMessages>;
+    },
+  ) => Promise<void>;
+}): void {
+  const { hostId, botId, convs, targetId, messages, runPageCacheWrite } = params;
+  if (!hostId) return;
+  if (convs.length > 0) {
+    runPageCacheWrite(hostId, () => params.saveBotConversations(hostId));
+  }
+  if (targetId && messages) {
+    const target = convs.find((c) => c.id === targetId);
+    runPageCacheWrite(hostId, () =>
+      params.saveSessionSnapshot(hostId, {
+        botId,
+        sessionId: targetId,
+        title: target?.title,
+        lastSeq: messages.at(-1)?.seq ?? 0,
+        updatedAt: Date.now(),
+        messages: toCacheableMessages(messages),
+      }),
+    );
+  }
+}

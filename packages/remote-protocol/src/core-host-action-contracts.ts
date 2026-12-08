@@ -236,7 +236,14 @@ export interface CoreHostActionSchemaMap {
     output: ConversationSessionDto[];
   };
   'conversations.page': {
-    input: { botId: string; sessionId: string; beforeSeq?: number; limit?: number; origin?: Record<string, unknown> };
+    input: {
+      botId: string;
+      sessionId: string;
+      beforeSeq?: number;
+      limit?: number;
+      ifNoneMatch?: string;
+      origin?: Record<string, unknown>;
+    };
     output: ConversationPageDto;
   };
   'conversations.search': {
@@ -383,11 +390,19 @@ export interface CoreHostActionSchemaMap {
     };
   };
   'conversations.openBot': {
-    input: { botId: string; sessionId?: string; limit?: number };
+    input: {
+      botId: string;
+      sessionId?: string;
+      limit?: number;
+      includeArchived?: boolean;
+      ifNoneMatch?: string;
+      ifNoneMatchSessionId?: string;
+    };
     output: {
       sessions: ConversationSessionDto[];
       activeSessionId: string | null;
       page: ConversationPageDto | null;
+      pageUnchanged?: boolean;
       etag?: string;
       activeRuns: RunSummaryDto[];
       latestFailedRun: RunSummaryDto | null;

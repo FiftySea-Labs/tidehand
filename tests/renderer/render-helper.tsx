@@ -3,6 +3,7 @@ import type { JSX } from '@solidjs/web';
 import { AppearanceProvider } from '../../src/renderer/theme/context';
 import { PreferencesProvider } from '../../src/renderer/i18n/preferences';
 import { RemoteContextProvider } from '../../src/renderer/app/remote-context';
+import { clearAllQueryCache, setQueryCacheHostScope } from '../../src/renderer/app/query-cache';
 import type { RemoteHostPublicEntry } from '../../src/renderer/features/remote/remote-clients-types';
 import { DEFAULT_APPEARANCE_PREFERENCE, listAllThemeSummaries } from '../../src/shared/appearance';
 import type { Data, HostResponse, TideHandBridge } from '../../src/shared/host';
@@ -77,6 +78,7 @@ export function installMockBridge(options?: {
   onInvoke?: BridgeInvokeHandler;
 }): MockBridgeController {
   ensureDomPolyfills();
+  clearAllQueryCache();
   const previousBridge = window.tidehand;
   const previousPrefs = localStorage.getItem('tidehand.preferences');
   const previousLang = document.documentElement.lang;
@@ -98,6 +100,10 @@ export function installMockBridge(options?: {
       system: { dark: false, highContrast: false, reduceMotion: false },
     }),
     'attention.sessionApprovals': () => ({ scopes: [] }),
+    'dictation.getState': () => ({
+      config: { enabled: false, mode: 'local', language: 'auto', localModel: 'base' },
+      availability: { supported: false, localModelDownloaded: false },
+    }),
   };
 
   const bridge: TideHandBridge = {
@@ -142,6 +148,7 @@ export function installMockBridge(options?: {
     },
     restore() {
       listeners.clear();
+      clearAllQueryCache();
       if (previousBridge === undefined) {
         delete window.tidehand;
       } else {
@@ -188,6 +195,9 @@ export function renderWithProviders(
     handlers: options?.handlers,
     onInvoke: options?.onInvoke,
   });
+  if (options?.remoteHost?.hostId) {
+    setQueryCacheHostScope(options.remoteHost.hostId);
+  }
 
   const container = document.createElement('div');
   document.body.appendChild(container);

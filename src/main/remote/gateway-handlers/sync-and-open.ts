@@ -69,29 +69,33 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
         : 50;
     const requestedSessionId =
       typeof input.sessionId === 'string' && input.sessionId.trim() ? input.sessionId.trim() : undefined;
+    const includeArchived = input.includeArchived === true;
+    const ifNoneMatch =
+      typeof input.ifNoneMatch === 'string' && input.ifNoneMatch.trim() ? input.ifNoneMatch.trim() : undefined;
+    const ifNoneMatchSessionId =
+      typeof input.ifNoneMatchSessionId === 'string' && input.ifNoneMatchSessionId.trim()
+        ? input.ifNoneMatchSessionId.trim()
+        : undefined;
 
-    const sessionsRes = await ctx.invokeHostAction('conversations.list', { botId }).catch(() => ({
-      ok: false as const,
-      error: { code: 'APPLICATION_ERROR' },
-    }));
+    const sessionsRes = await ctx
+      .invokeHostAction('conversations.list', includeArchived ? { botId, includeArchived: true } : { botId })
+      .catch(() => ({
+        ok: false as const,
+        error: { code: 'APPLICATION_ERROR' },
+      }));
     if (!sessionsRes.ok) return sessionsRes;
     const scopedSessions = ctx.aclEnforcer.filterRpcResult(policy, 'conversations.list', { botId }, sessionsRes.value);
     const sessions = Array.isArray(scopedSessions) ? scopedSessions : [];
-    const accessibleIds = new Set(
-      sessions
-        .map((item) =>
-          item && typeof item === 'object' && typeof (item as { id?: unknown }).id === 'string'
-            ? (item as { id: string }).id
-            : '',
-        )
-        .filter(Boolean),
+    const sessionObjects = sessions.filter((item): item is { id: string; archived?: unknown; purpose?: unknown } =>
+      Boolean(item && typeof item === 'object' && typeof (item as { id?: unknown }).id === 'string'),
     );
+    const accessibleIds = new Set(sessionObjects.map((item) => item.id).filter(Boolean));
+    const defaultSession =
+      sessionObjects.find((item) => item.archived !== true && (!item.purpose || item.purpose === 'chat')) ??
+      sessionObjects.find((item) => item.archived !== true) ??
+      sessionObjects[0];
     const activeSessionId =
-      requestedSessionId && accessibleIds.has(requestedSessionId)
-        ? requestedSessionId
-        : sessions[0] && typeof sessions[0] === 'object' && typeof (sessions[0] as { id?: unknown }).id === 'string'
-          ? (sessions[0] as { id: string }).id
-          : null;
+      requestedSessionId && accessibleIds.has(requestedSessionId) ? requestedSessionId : (defaultSession?.id ?? null);
 
     // Flush any buffered run deltas for this device before snapshotting `runs.list`
     // so coalesced stream frames never overlap with the returned `activeRuns` cursor.
@@ -170,6 +174,13 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
     const rawPage = pageRes.ok ? pageRes.value : null;
     const projectedPageForEtag = rawPage ? projectRemoteResult('conversations.page', rawPage) : null;
     const etag = projectedPageForEtag ? ctx.computePayloadEtag(projectedPageForEtag) : undefined;
+    const pageUnchanged = Boolean(
+      activeSessionId &&
+        etag &&
+        ifNoneMatch &&
+        ifNoneMatch === etag &&
+        (!ifNoneMatchSessionId || ifNoneMatchSessionId === activeSessionId),
+    );
 
     // Auto-subscribe to this BOT's session stream and any currently active runs.
     const autoTopics: RemoteTopic[] = [`bot:${botId}:sessions`];
@@ -185,7 +196,8 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
       value: {
         sessions,
         activeSessionId,
-        page: rawPage,
+        page: pageUnchanged ? null : rawPage,
+        ...(pageUnchanged ? { pageUnchanged: true } : {}),
         ...(etag ? { etag } : {}),
         activeRuns,
         latestFailedRun,

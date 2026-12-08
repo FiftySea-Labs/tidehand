@@ -199,6 +199,15 @@ export function createHostRouter(options: HostRouterOptions) {
           return { ok: true, value: await remoteClients.setViewedTopics(topics) };
         }
 
+        case 'remoteClients.getOfflineCache': {
+          const requestedHostId =
+            typeof input.hostId === 'string' && input.hostId.trim() ? input.hostId.trim() : remoteClients.activeHostId;
+          if (!requestedHostId || requestedHostId === 'local') {
+            return { ok: true, value: null };
+          }
+          return { ok: true, value: await remoteClients.readOfflineCache(requestedHostId) };
+        }
+
         default:
           return { ok: false, error: { code: 'ACTION_UNAVAILABLE' } };
       }
@@ -254,22 +263,81 @@ export function createHostRouter(options: HostRouterOptions) {
         };
       case 'conversations.list': {
         const botId = typeof input.botId === 'string' ? input.botId : '';
-        const sessions = (cache?.recentSessions ?? [])
-          .filter((s) => !botId || s.botId === botId)
-          .map((s) => ({
-            id: s.sessionId,
+        const includeArchived = input.includeArchived === true;
+        const byId = new Map<
+          string,
+          {
+            id: string;
+            version: number;
+            botId: string;
+            title: string;
+            purpose: 'chat';
+            archived: boolean;
+            pinned?: boolean;
+            updatedAt: number;
+          }
+        >();
+        const cachedList = botId
+          ? (cache?.conversationsByBot?.[botId] ?? [])
+          : Object.values(cache?.conversationsByBot ?? {}).flat();
+        for (const c of cachedList) {
+          if (!includeArchived && c.archived) continue;
+          byId.set(c.id, {
+            id: c.id,
             version: 0,
-            botId: s.botId,
-            title: s.title ?? '',
-            purpose: 'chat' as const,
-            archived: false,
-            updatedAt: s.updatedAt,
-          }));
+            botId: c.botId,
+            title: c.title ?? '',
+            purpose: 'chat',
+            archived: Boolean(c.archived),
+            ...(c.pinned ? { pinned: true } : {}),
+            updatedAt: c.updatedAt ?? 0,
+          });
+        }
+        for (const s of cache?.recentSessions ?? []) {
+          if (botId && s.botId !== botId) continue;
+          if (!byId.has(s.sessionId)) {
+            byId.set(s.sessionId, {
+              id: s.sessionId,
+              version: 0,
+              botId: s.botId,
+              title: s.title ?? '',
+              purpose: 'chat',
+              archived: false,
+              updatedAt: s.updatedAt,
+            });
+          }
+        }
+        const sessions = [...byId.values()].sort(
+          (a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || b.updatedAt - a.updatedAt,
+        );
         return { ok: true, value: sessions };
       }
       case 'conversations.page': {
         const sessionId = typeof input.sessionId === 'string' ? input.sessionId : '';
         const found = (cache?.recentSessions ?? []).find((s) => s.sessionId === sessionId);
+        const items = (found?.messages ?? []).map((m, idx) => ({
+          ...m,
+          seq: idx + 1,
+        }));
+        return { ok: true, value: { items, hasMore: false } };
+      }
+      case 'groupChats.sessions.list': {
+        const groupChatId = typeof input.groupChatId === 'string' ? input.groupChatId : '';
+        const sessions = (cache?.recentGroupSessions ?? [])
+          .filter((s) => !groupChatId || s.groupChatId === groupChatId)
+          .map((s) => ({
+            id: s.sessionId,
+            version: 0,
+            groupChatId: s.groupChatId,
+            title: s.title ?? '',
+            archived: false,
+            updatedAt: s.updatedAt,
+          }));
+        return { ok: true, value: sessions };
+      }
+      case 'groupChats.messages.page': {
+        const sessionId = typeof input.groupSessionId === 'string' ? input.groupSessionId : '';
+        const found = (cache?.recentGroupSessions ?? []).find((s) => s.sessionId === sessionId);
         return { ok: true, value: { items: found?.messages ?? [], hasMore: false } };
       }
       case 'attention.list':

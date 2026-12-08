@@ -13,6 +13,7 @@ import {
   type RemoteRpcClient,
   type SteerFallbackReason,
 } from '@tidehand/remote-protocol';
+import { normalizeOpenBotResponse, type RawOpenBotPayload } from './bot-chat-helpers';
 import { resolveMobileSettingsTarget } from './controlAndInsightsStore';
 import { normalizeSteerDeliveryResult, type NormalizedSteerDelivery } from './durableOutbox';
 import { applyRunEventToStream as reduceRunEventToStream } from './run-event-reducer';
@@ -1090,11 +1091,14 @@ export function createBotChatController(
       botId: string,
       sessionId?: string,
       limit = 30,
+      options?: { ifNoneMatch?: string; ifNoneMatchSessionId?: string },
     ): Promise<{
       sessions: MobileConversationItem[];
       activeSessionId?: string;
       activeRuns?: MobileHydratedActiveRun[];
       latestFailedRun?: MobileFailedRunSummary | null;
+      pageUnchanged?: boolean;
+      etag?: string;
       page?: {
         messages: MobileChatMessage[];
         nextBeforeSeq?: number;
@@ -1104,58 +1108,24 @@ export function createBotChatController(
     }> {
       if (client.hasNegotiatedCapability('delta-sync-v1')) {
         try {
-          const raw = await client.invoke<{
-            sessions?: MobileConversationItem[];
-            activeSessionId?: string | null;
-            activeRuns?: unknown;
-            etag?: string;
-            latestFailedRun?: unknown;
-            page?: {
-              items?: MobileChatMessage[];
-              messages?: MobileChatMessage[];
-              nextBeforeSeq?: number;
-              hasMore?: boolean;
-            } | null;
-          }>('conversations.openBot', {
-            botId,
-            ...(sessionId ? { sessionId } : {}),
-            limit,
-          });
-          const sessions = Array.isArray(raw?.sessions) ? raw.sessions : [];
-          const activeSessionId =
-            typeof raw?.activeSessionId === 'string' && raw.activeSessionId ? raw.activeSessionId : undefined;
-          const activeRuns = normalizeActiveBotRuns(raw?.activeRuns);
-          const hasLatestFailedField = Boolean(raw && typeof raw === 'object' && 'latestFailedRun' in raw);
-          const latestFailedRun = hasLatestFailedField
-            ? normalizeMobileFailedRunSummary(raw?.latestFailedRun)
-            : undefined;
-          const rawPage = raw?.page;
-          if (!activeSessionId || !rawPage) {
-            return {
-              sessions,
-              activeSessionId,
-              ...(activeRuns.length > 0 ? { activeRuns } : {}),
-              ...(hasLatestFailedField ? { latestFailedRun } : {}),
-            };
-          }
-          const messages = Array.isArray(rawPage.items)
-            ? rawPage.items
-            : Array.isArray(rawPage.messages)
-              ? rawPage.messages
-              : [];
-          const nextBeforeSeq = typeof rawPage.nextBeforeSeq === 'number' ? rawPage.nextBeforeSeq : undefined;
-          return {
-            sessions,
-            activeSessionId,
-            ...(activeRuns.length > 0 ? { activeRuns } : {}),
-            ...(hasLatestFailedField ? { latestFailedRun } : {}),
-            page: {
-              messages,
-              nextBeforeSeq,
-              hasMore: Boolean(rawPage.hasMore || nextBeforeSeq !== undefined),
-              ...(typeof raw?.etag === 'string' ? { etag: raw.etag } : {}),
+          const raw = await client.invoke<RawOpenBotPayload<MobileConversationItem, MobileChatMessage>>(
+            'conversations.openBot',
+            {
+              botId,
+              ...(sessionId ? { sessionId } : {}),
+              limit,
+              ...(options?.ifNoneMatch ? { ifNoneMatch: options.ifNoneMatch } : {}),
+              ...(options?.ifNoneMatch && options?.ifNoneMatchSessionId
+                ? { ifNoneMatchSessionId: options.ifNoneMatchSessionId }
+                : {}),
             },
-          };
+          );
+          return normalizeOpenBotResponse(
+            raw,
+            options?.ifNoneMatch,
+            normalizeActiveBotRuns,
+            normalizeMobileFailedRunSummary,
+          );
         } catch {
           // Graceful fallback to legacy 2-step load below.
         }

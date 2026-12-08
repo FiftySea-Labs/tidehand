@@ -39,6 +39,7 @@ import {
   resetAllRemoteStores,
   shouldApplyRunSnapshot,
   useAttentionStore,
+  useChatStore,
   useRunStreamStore,
   type WorkspaceHydrationState,
 } from '../stores/remoteStores';
@@ -84,6 +85,8 @@ import {
   isActiveStatus,
   LANGUAGE_STORAGE_KEY,
   mergeOlderMessages,
+  persistOpenedBotSnapshots,
+  resolveOpenBotEtagOptions,
   toCacheableMessages,
 } from './remote-app/helpers';
 import type {
@@ -1059,50 +1062,46 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
 
       const listSeq = (convListSeqByBotRef.current.get(botId) ?? 0) + 1;
       convListSeqByBotRef.current.set(botId, listSeq);
-      const opened = await ctrl.openBot(botId, requestedSessionId);
+      const etagOpts = resolveOpenBotEtagOptions({
+        requestedSessionId,
+        activeSessionId: activeBotSessionRef.current.get(botId),
+        sessions: conversationsByBotRef.current[botId] ?? [],
+        pageEtags: pageEtagBySessionRef.current,
+        messagesBySession: useChatStore.getState().messagesBySession,
+      });
+      const opened = await ctrl.openBot(botId, requestedSessionId, 30, etagOpts);
       const convs = opened.sessions;
-      // Only commit the latest list response for this BOT to prevent out-of-order overwrites.
-      if (convListSeqByBotRef.current.get(botId) === listSeq) {
-        setProjectedBotConversations(botId, convs);
-      }
+      if (convListSeqByBotRef.current.get(botId) === listSeq) setProjectedBotConversations(botId, convs);
       const targetId = opened.activeSessionId;
-      if (targetId) {
-        activeBotSessionRef.current.set(botId, targetId);
-      }
-      if (opened.activeRuns?.length) {
-        hydrateBotActiveRuns(botId, opened.activeRuns, targetId);
-      }
-      if (!targetId || !opened.page) return targetId;
-      const target = convs.find((c) => c.id === targetId);
-      const page = opened.page;
-      if (page.etag) pageEtagBySessionRef.current.set(targetId, page.etag);
-      nextBeforeSeqRef.current[targetId] = page.nextBeforeSeq;
-      setHasMoreBySession((prev) => ({ ...prev, [targetId]: page.hasMore }));
-      setProjectedSessionMessages(targetId, page.messages);
-      if (opened.latestFailedRun !== undefined) {
+      if (targetId) activeBotSessionRef.current.set(botId, targetId);
+      if (opened.activeRuns?.length) hydrateBotActiveRuns(botId, opened.activeRuns, targetId);
+      if (targetId && opened.latestFailedRun !== undefined) {
         useRunStreamStore.getState().setSessionFailedRun(targetId, opened.latestFailedRun);
       }
-
-      if (activeHostRef.current) {
-        const currentHostId = activeHostRef.current.hostId;
-        if (convs.length > 0) {
-          runPageCacheWrite(currentHostId, () =>
-            workspaceCache.saveBotConversations(currentHostId, {
-              [botId]: toCacheableConversations(botId, convs),
-            }),
-          );
-        }
-        runPageCacheWrite(currentHostId, () =>
-          workspaceCache.saveSessionSnapshot(currentHostId, {
-            botId,
-            sessionId: targetId,
-            title: target?.title,
-            lastSeq: page.messages.at(-1)?.seq ?? 0,
-            updatedAt: Date.now(),
-            messages: toCacheableMessages(page.messages),
-          }),
-        );
+      const hostId = activeHostRef.current?.hostId;
+      const saveConvs = (hid: string) =>
+        workspaceCache.saveBotConversations(hid, { [botId]: toCacheableConversations(botId, convs) });
+      const saveSnap = (hid: string, snap: Parameters<typeof workspaceCache.saveSessionSnapshot>[1]) =>
+        workspaceCache.saveSessionSnapshot(hid, snap);
+      if (targetId && opened.pageUnchanged) {
+        if (opened.etag) pageEtagBySessionRef.current.set(targetId, opened.etag);
+      } else if (targetId && opened.page) {
+        const page = opened.page;
+        if (page.etag) pageEtagBySessionRef.current.set(targetId, page.etag);
+        nextBeforeSeqRef.current[targetId] = page.nextBeforeSeq;
+        setHasMoreBySession((prev) => ({ ...prev, [targetId]: page.hasMore }));
+        setProjectedSessionMessages(targetId, page.messages);
       }
+      persistOpenedBotSnapshots({
+        hostId,
+        botId,
+        convs,
+        targetId,
+        messages: opened.pageUnchanged ? undefined : opened.page?.messages,
+        runPageCacheWrite,
+        saveBotConversations: saveConvs,
+        saveSessionSnapshot: saveSnap,
+      });
       return targetId;
     },
     [hydrateBotActiveRuns, runPageCacheWrite, setProjectedBotConversations, setProjectedSessionMessages],

@@ -58,3 +58,73 @@ export function computeBotHeaderRunSummary(
   }
   return { runningCount, hasAwaiting, hasErr };
 }
+
+export interface RawOpenBotPayload<TSession, TMessage> {
+  sessions?: TSession[];
+  activeSessionId?: string | null;
+  activeRuns?: unknown;
+  etag?: string;
+  pageUnchanged?: boolean;
+  latestFailedRun?: unknown;
+  page?: {
+    items?: TMessage[];
+    messages?: TMessage[];
+    nextBeforeSeq?: number;
+    hasMore?: boolean;
+  } | null;
+}
+
+export function normalizeOpenBotResponse<TSession, TMessage, TRun, TFailed>(
+  raw: RawOpenBotPayload<TSession, TMessage> | null | undefined,
+  fallbackEtag: string | undefined,
+  normalizeRuns: (rawRuns: unknown) => TRun[],
+  normalizeFailed: (rawFailed: unknown) => TFailed | null,
+): {
+  sessions: TSession[];
+  activeSessionId?: string;
+  activeRuns?: TRun[];
+  latestFailedRun?: TFailed | null;
+  pageUnchanged?: boolean;
+  etag?: string;
+  page?: {
+    messages: TMessage[];
+    nextBeforeSeq?: number;
+    hasMore: boolean;
+    etag?: string;
+  };
+} {
+  const sessions = Array.isArray(raw?.sessions) ? raw.sessions : [];
+  const activeSessionId =
+    typeof raw?.activeSessionId === 'string' && raw.activeSessionId ? raw.activeSessionId : undefined;
+  const activeRuns = normalizeRuns(raw?.activeRuns);
+  const hasLatestFailedField = Boolean(raw && typeof raw === 'object' && 'latestFailedRun' in raw);
+  const latestFailedRun = hasLatestFailedField ? normalizeFailed(raw?.latestFailedRun) : undefined;
+  const etag = typeof raw?.etag === 'string' ? raw.etag : fallbackEtag;
+  const common = {
+    sessions,
+    activeSessionId,
+    ...(etag ? { etag } : {}),
+    ...(activeRuns.length > 0 ? { activeRuns } : {}),
+    ...(hasLatestFailedField ? { latestFailedRun } : {}),
+  };
+  if (raw?.pageUnchanged === true && activeSessionId) {
+    return { ...common, pageUnchanged: true };
+  }
+  const rawPage = raw?.page;
+  if (!activeSessionId || !rawPage) return common;
+  const messages = Array.isArray(rawPage.items)
+    ? rawPage.items
+    : Array.isArray(rawPage.messages)
+      ? rawPage.messages
+      : [];
+  const nextBeforeSeq = typeof rawPage.nextBeforeSeq === 'number' ? rawPage.nextBeforeSeq : undefined;
+  return {
+    ...common,
+    page: {
+      messages,
+      nextBeforeSeq,
+      hasMore: Boolean(rawPage.hasMore || nextBeforeSeq !== undefined),
+      ...(typeof raw?.etag === 'string' ? { etag: raw.etag } : {}),
+    },
+  };
+}

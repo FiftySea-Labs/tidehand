@@ -664,6 +664,7 @@ export function projectRemoteResult(action: string, value: unknown, options?: Pr
         activeSessionId: obj.activeSessionId,
         etag: obj.etag,
       }) as Record<string, unknown>),
+      ...(obj.pageUnchanged === true ? { pageUnchanged: true } : {}),
       sessions: projectRemoteResult('conversations.list', obj.sessions ?? []),
       page: obj.page ? projectRemoteResult('conversations.page', obj.page) : null,
       activeRuns: Array.isArray(obj.activeRuns) ? obj.activeRuns.map((item) => projectRunSummary(item)) : [],

@@ -1246,3 +1246,141 @@ test('runs.get trims oversized html uiBlocks below 700 KiB relay ceiling', () =>
   assert.equal(projected.uiBlocksTruncated, true);
   assert.equal(projected.text, 'Completed visual report.');
 });
+
+test('conversations.openBot supports includeArchived, non-archived default chat selection, and ifNoneMatch 304', async () => {
+  const store = createMemoryStore();
+  const eventBus = createRemoteEventBus({ store });
+  let messagesBySession: Record<
+    string,
+    Array<{ id: string; seq: number; role: string; text: string; createdAt: number }>
+  > = {
+    's-active': [{ id: 'm1', seq: 1, role: 'user', text: 'active chat', createdAt: 200 }],
+    's-archived': [{ id: 'm0', seq: 1, role: 'user', text: 'archived chat', createdAt: 100 }],
+  };
+
+  const gateway = createRemoteGateway({
+    store,
+    eventBus,
+    hostVersion: '0.2.0',
+    getHostIdentity: async () => ({ hostId: 'host-open-304', hostName: 'Host 304' }),
+    isEnabled: () => true,
+    invokeHostAction: async (action, input = {}) => {
+      if (action === 'conversations.list') {
+        const rows = [
+          {
+            id: 's-archived',
+            botId: input.botId,
+            title: 'Old Archived',
+            purpose: 'chat',
+            archived: true,
+            updatedAt: 300,
+          },
+          {
+            id: 's-active',
+            botId: input.botId,
+            title: 'Active Chat',
+            purpose: 'chat',
+            archived: false,
+            updatedAt: 200,
+          },
+        ];
+        return { ok: true, value: input.includeArchived ? rows : rows.filter((r) => !r.archived) };
+      }
+      if (action === 'conversations.page') {
+        const sid = String(input.sessionId ?? '');
+        return { ok: true, value: { items: messagesBySession[sid] ?? [], hasMore: false } };
+      }
+      if (action === 'runs.list' || action === 'turnChanges.list' || action === 'controlActions.list') {
+        return { ok: true, value: [] };
+      }
+      return { ok: true, value: {} };
+    },
+  });
+
+  const device = {
+    deviceId: 'desk-open-304',
+    deviceName: 'Desktop Client',
+    platform: 'macos',
+    clientKind: 'desktop' as const,
+    principalId: 'owner',
+    transportMode: 'relay' as const,
+    capabilities: new Set(['delta-sync-v1', 'sync-v1']),
+  };
+
+  // 1. includeArchived:true returns both sessions while selecting the active non-archived chat as activeSessionId.
+  const first = await gateway.dispatchInvoke(device, 'conversations.openBot', {
+    botId: 'bot-1',
+    includeArchived: true,
+    limit: 50,
+  });
+  assert.equal(first.ok, true);
+  const firstVal = first.value as {
+    sessions: Array<{ id: string; archived?: boolean }>;
+    activeSessionId: string;
+    etag: string;
+    pageUnchanged?: boolean;
+    page: { items: unknown[] } | null;
+  };
+  assert.equal(firstVal.sessions.length, 2);
+  assert.equal(firstVal.activeSessionId, 's-active');
+  assert.equal(firstVal.page?.items.length, 1);
+  assert.equal(firstVal.pageUnchanged, undefined);
+  assert.ok(firstVal.etag);
+
+  // 2. Reopening with matching ifNoneMatch + ifNoneMatchSessionId returns 304 (page:null, pageUnchanged:true).
+  const unchanged = await gateway.dispatchInvoke(device, 'conversations.openBot', {
+    botId: 'bot-1',
+    includeArchived: true,
+    limit: 50,
+    ifNoneMatch: firstVal.etag,
+    ifNoneMatchSessionId: 's-active',
+  });
+  assert.equal(unchanged.ok, true);
+  const unchangedVal = unchanged.value as {
+    sessions: unknown[];
+    activeSessionId: string;
+    page: unknown;
+    pageUnchanged?: boolean;
+    etag?: string;
+  };
+  assert.equal(unchangedVal.sessions.length, 2);
+  assert.equal(unchangedVal.activeSessionId, 's-active');
+  assert.equal(unchangedVal.page, null);
+  assert.equal(unchangedVal.pageUnchanged, true);
+  assert.equal(unchangedVal.etag, firstVal.etag);
+
+  // 3. Mismatched ifNoneMatchSessionId forces full page return.
+  const mismatchedSession = await gateway.dispatchInvoke(device, 'conversations.openBot', {
+    botId: 'bot-1',
+    includeArchived: true,
+    limit: 50,
+    ifNoneMatch: firstVal.etag,
+    ifNoneMatchSessionId: 's-archived',
+  });
+  assert.equal(mismatchedSession.ok, true);
+  assert.equal((mismatchedSession.value as { pageUnchanged?: boolean }).pageUnchanged, undefined);
+  assert.equal((mismatchedSession.value as { page: { items: unknown[] } | null }).page?.items.length, 1);
+
+  // 4. After messages mutate, ETag changes and full page returns.
+  messagesBySession = {
+    ...messagesBySession,
+    's-active': [
+      ...messagesBySession['s-active']!,
+      { id: 'm2', seq: 2, role: 'assistant', text: 'new reply', createdAt: 250 },
+    ],
+  };
+  const updated = await gateway.dispatchInvoke(device, 'conversations.openBot', {
+    botId: 'bot-1',
+    includeArchived: true,
+    limit: 50,
+    ifNoneMatch: firstVal.etag,
+    ifNoneMatchSessionId: 's-active',
+  });
+  assert.equal(updated.ok, true);
+  const updatedVal = updated.value as { page: { items: unknown[] } | null; pageUnchanged?: boolean; etag?: string };
+  assert.equal(updatedVal.pageUnchanged, undefined);
+  assert.equal(updatedVal.page?.items.length, 2);
+  assert.notEqual(updatedVal.etag, firstVal.etag);
+
+  gateway.close();
+});
