@@ -336,6 +336,7 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
     ignoreFollowUp,
     closeFollowUp,
     getProactiveConfig,
+    listProactiveAuditLogs,
     saveProactiveConfig,
     bootstrapProactive,
     runProactiveCheckNow,
@@ -658,6 +659,7 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
         ownerAccess={ownerAccess}
         webhooksSupported={hostCapabilities.has('webhook-remote-v1')}
         onLoadProactiveConfig={getProactiveConfig}
+        onLoadProactiveAuditLogs={listProactiveAuditLogs}
         onSaveProactiveConfig={saveProactiveConfig}
         onBootstrapProactive={bootstrapProactive}
         onRunProactiveCheckNow={runProactiveCheckNow}

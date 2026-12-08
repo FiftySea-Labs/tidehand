@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { unwrapQuietHoursResponse } from '@tidehand/remote-protocol';
+import {
+  cadenceToRhythm,
+  computeNextRhythmWakeMs,
+  isInQuietHours,
+  rhythmToCadence,
+  stepDownRhythm,
+  unwrapQuietHoursResponse,
+} from '@tidehand/remote-protocol';
+import { tMobile } from './i18n';
 import { interceptIncomingDeepLink } from './transport/pairIntentStore';
 
 test('Mobile Proactive: unwraps host { quietHours, version } RPC envelope cleanly', () => {
@@ -36,4 +44,40 @@ test('Mobile Proactive: parses multi-host group chat notification deep links', (
 
   const withoutSession = interceptIncomingDeepLink('tidehand://host/host-1/groups/grp-42');
   assert.equal(withoutSession, '/groups/grp-42');
+});
+
+test('Mobile Initiative: rhythm helpers map cadences, step down cleanly, and respect Quiet Hours', () => {
+  assert.equal(cadenceToRhythm('1h'), 'frequent');
+  assert.equal(cadenceToRhythm('2h'), 'frequent');
+  assert.equal(cadenceToRhythm('4h'), 'balanced');
+  assert.equal(cadenceToRhythm('twice_daily'), 'light');
+
+  assert.equal(rhythmToCadence('frequent'), '2h');
+  assert.equal(rhythmToCadence('balanced'), '4h');
+  assert.equal(rhythmToCadence('light'), 'twice_daily');
+
+  assert.equal(stepDownRhythm('frequent'), 'balanced');
+  assert.equal(stepDownRhythm('balanced'), 'light');
+  assert.equal(stepDownRhythm('light'), 'light');
+
+  const qh = { enabled: true, start: '22:30', end: '08:00', timeZone: 'UTC', allowUrgent: true };
+  const wake = computeNextRhythmWakeMs({
+    nowMs: Date.parse('2026-12-08T23:15:00Z'),
+    rhythm: 'balanced',
+    quietHours: qh,
+    jitterSeed: 12,
+  });
+  assert.equal(isInQuietHours(wake, qh), false);
+});
+
+test('Mobile Initiative: bilingual zh-CN and en strings cover full parity controls and 7-day log outcomes', () => {
+  assert.equal(tMobile('zh-CN', 'mobile.bots.proactiveCheckin'), '主动留心');
+  assert.equal(tMobile('en', 'mobile.bots.proactiveCheckin'), 'Initiative');
+  assert.equal(tMobile('zh-CN', 'mobile.bots.proactiveAuditLogs'), '留心记录（近 7 天）');
+  assert.equal(tMobile('en', 'mobile.bots.proactiveAuditLogs'), 'Initiative log (7d)');
+  assert.equal(tMobile('zh-CN', 'mobile.bots.proactiveFocusItems'), '它现在惦记的事');
+  assert.equal(tMobile('zh-CN', 'mobile.bots.proactiveOpenLoops'), '近期挂念');
+  assert.equal(tMobile('zh-CN', 'mobile.bots.proactivePromoteLoop'), '转为固定');
+  assert.equal(tMobile('zh-CN', 'mobile.bots.proactiveAuditBootstrapped'), '初次梳理');
+  assert.equal(tMobile('zh-CN', 'mobile.bots.proactiveAuditQueuedBriefing'), '攒进简报');
 });

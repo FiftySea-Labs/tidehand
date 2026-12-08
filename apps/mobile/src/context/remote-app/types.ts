@@ -616,8 +616,13 @@ export interface RemoteAppContextValue {
   setQuietHours: (patch: Partial<QuietHoursConfig>) => Promise<QuietHoursConfig | null>;
   getSettingsOverview: (includeUsage7d?: boolean) => Promise<RemoteSettingsOverviewSnapshot | null>;
   getProactiveConfig: (botId: string) => Promise<ProactiveConfigPublic | null>;
+  listProactiveAuditLogs: (
+    botId: string,
+    limit?: number,
+  ) => Promise<import('@tidehand/remote-protocol').ProactiveAuditLogPublic[]>;
   saveProactiveConfig: (input: {
     botId: string;
+    expectedVersion?: number;
     enabled?: boolean;
     rhythm?: ProactiveConfigPublic['rhythm'];
     cadence?: ProactiveConfigPublic['cadence'];

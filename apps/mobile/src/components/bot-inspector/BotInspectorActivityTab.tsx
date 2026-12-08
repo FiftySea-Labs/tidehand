@@ -45,6 +45,7 @@ export function BotInspectorActivityTab(props: {
   onChangeReplyDraft: (text: string) => void;
   onStartReply: (followUpId: string) => void;
   onCancelReply: () => void;
+  onOpenProactiveDetail?: () => void;
   onToggleProactive?: (nextEnabled: boolean) => void;
   onChangeProactiveRhythm?: (rhythm: ProactiveRhythm) => void;
   onBootstrapProactive?: () => void;
@@ -243,6 +244,24 @@ export function BotInspectorActivityTab(props: {
                     >
                       <Text style={{ color: theme.colors.text, fontSize: 11.5, fontWeight: '500' }}>
                         {tMobile(props.language, 'mobile.bots.proactiveRunNow')}
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                  {props.onOpenProactiveDetail ? (
+                    <Pressable
+                      disabled={props.busy}
+                      onPress={props.onOpenProactiveDetail}
+                      style={[
+                        styles.pillBtn,
+                        {
+                          backgroundColor: theme.colors.quiet,
+                          borderColor: theme.colors.border,
+                          marginLeft: 'auto',
+                        },
+                      ]}
+                    >
+                      <Text style={{ color: theme.colors.accent, fontSize: 11.5, fontWeight: '600' }}>
+                        {tMobile(props.language, 'mobile.bots.proactiveManage')} ›
                       </Text>
                     </Pressable>
                   ) : null}

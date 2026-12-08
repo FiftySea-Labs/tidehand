@@ -120,7 +120,26 @@ export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
       try {
         return await rpc.invoke<ProactiveConfigPublic>('proactive.getConfig', { botId });
       } catch {
+        // Best-effort read; older hosts without proactive-v1 return null.
         return null;
+      }
+    },
+    [getActiveRpc],
+  );
+
+  const listProactiveAuditLogs = useCallback(
+    async (botId: string, limit = 25): Promise<import('@tidehand/remote-protocol').ProactiveAuditLogPublic[]> => {
+      const rpc = getActiveRpc();
+      if (!rpc) return [];
+      try {
+        const res = await rpc.invoke<import('@tidehand/remote-protocol').ProactiveAuditLogPublic[]>(
+          'proactive.listAuditLogs',
+          { botId, limit },
+        );
+        return Array.isArray(res) ? res : [];
+      } catch {
+        // Best-effort read; return empty list if unsupported or offline.
+        return [];
       }
     },
     [getActiveRpc],
@@ -129,6 +148,7 @@ export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
   const saveProactiveConfig = useCallback(
     async (input: {
       botId: string;
+      expectedVersion?: number;
       enabled?: boolean;
       rhythm?: ProactiveConfigPublic['rhythm'];
       cadence?: ProactiveConfigPublic['cadence'];
@@ -597,6 +617,7 @@ export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
       getSettingsOverview,
       setQuietHours,
       getProactiveConfig,
+      listProactiveAuditLogs,
       saveProactiveConfig,
       bootstrapProactive,
       runProactiveCheckNow,
@@ -636,6 +657,7 @@ export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
       getSettingsOverview,
       setQuietHours,
       getProactiveConfig,
+      listProactiveAuditLogs,
       saveProactiveConfig,
       bootstrapProactive,
       runProactiveCheckNow,
