@@ -214,20 +214,20 @@ export function projectToolsWithinBudget(
 
     if (deferred.length > 0) {
       applyCanonicalSummary(MAX_DEFERRED_SUMMARY_NAMES);
-      if (maxEagerBytes) {
-        while (eagerItems.length > 0 && currentEagerBytes() > maxEagerBytes) {
-          const evicted = eagerItems.pop()!;
-          deferred.unshift(evicted.deferredEntry);
-          applyCanonicalSummary(MAX_DEFERRED_SUMMARY_NAMES);
-        }
-        if (currentEagerBytes() > maxEagerBytes) {
-          fitSummaryNamesToBudget(
-            Math.min(MAX_DEFERRED_SUMMARY_NAMES, deferred.length),
-            applyCanonicalSummary,
-            currentEagerBytes,
-            maxEagerBytes,
-          );
-        }
+    }
+    if (maxEagerBytes) {
+      while (eagerItems.length > 0 && currentEagerBytes() > maxEagerBytes) {
+        const evicted = eagerItems.pop()!;
+        deferred.unshift(evicted.deferredEntry);
+        applyCanonicalSummary(MAX_DEFERRED_SUMMARY_NAMES);
+      }
+      if (deferred.length > 0 && currentEagerBytes() > maxEagerBytes) {
+        fitSummaryNamesToBudget(
+          Math.min(MAX_DEFERRED_SUMMARY_NAMES, deferred.length),
+          applyCanonicalSummary,
+          currentEagerBytes,
+          maxEagerBytes,
+        );
       }
     }
     return { eager: [...eagerItems.map((i) => i.spec), ...reservedSpecs], deferred, usesCanonicalDiscovery: true };
@@ -311,25 +311,31 @@ export function projectToolsWithinBudget(
     const more = deferred.length > shown.length ? ` (+${deferred.length - shown.length} more)` : '';
     describeTool.description = `Inspect schema of deferred TideHand tools (${deferred.length} available: ${indexSummary}${more}). Use tool_search to query the full catalog.`;
   };
-  const currentEagerBytes = () => serializedEagerBytes([...eagerItems.map((i) => i.spec), ...reservedAllSpecs]);
+  const currentEagerBytes = () =>
+    serializedEagerBytes([
+      ...eagerItems.map((i) => i.spec),
+      ...(deferred.length > 0 ? reservedAllSpecs : reservedCoreSpecs),
+    ]);
 
   if (deferred.length > 0) {
     applyNonCanonicalSummary(MAX_DEFERRED_SUMMARY_NAMES);
-    if (maxEagerBytes) {
-      while (eagerItems.length > 0 && currentEagerBytes() > maxEagerBytes) {
-        const evicted = eagerItems.pop()!;
-        deferred.unshift(evicted.deferredEntry);
-        applyNonCanonicalSummary(MAX_DEFERRED_SUMMARY_NAMES);
-      }
-      if (currentEagerBytes() > maxEagerBytes) {
-        fitSummaryNamesToBudget(
-          Math.min(MAX_DEFERRED_SUMMARY_NAMES, deferred.length),
-          applyNonCanonicalSummary,
-          currentEagerBytes,
-          maxEagerBytes,
-        );
-      }
+  }
+  if (maxEagerBytes) {
+    while (eagerItems.length > 0 && currentEagerBytes() > maxEagerBytes) {
+      const evicted = eagerItems.pop()!;
+      deferred.unshift(evicted.deferredEntry);
+      applyNonCanonicalSummary(MAX_DEFERRED_SUMMARY_NAMES);
     }
+    if (deferred.length > 0 && currentEagerBytes() > maxEagerBytes) {
+      fitSummaryNamesToBudget(
+        Math.min(MAX_DEFERRED_SUMMARY_NAMES, deferred.length),
+        applyNonCanonicalSummary,
+        currentEagerBytes,
+        maxEagerBytes,
+      );
+    }
+  }
+  if (deferred.length > 0) {
     return { eager: [...eagerItems.map((i) => i.spec), ...reservedAllSpecs], deferred, usesCanonicalDiscovery: false };
   }
   return { eager: [...eagerItems.map((i) => i.spec), ...reservedCoreSpecs], deferred, usesCanonicalDiscovery: false };

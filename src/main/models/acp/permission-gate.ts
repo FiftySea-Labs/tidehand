@@ -162,27 +162,45 @@ const PATH_BEARING_INPUT_KEYS = [
   'cwd',
 ] as const;
 
+function extractRawServerNames(rawInput: Data): string[] {
+  const names: string[] = [];
+  for (const [key, value] of Object.entries(rawInput)) {
+    if (key.toLowerCase() !== 'servername') continue;
+    const trimmed = nonEmptyStr(value);
+    if (trimmed) names.push(trimmed);
+  }
+  return names;
+}
+
 function mergeRawInput(observed: unknown, incoming: unknown): unknown {
   const prevEmpty = !isNonEmptyValue(observed);
   const nextEmpty = !isNonEmptyValue(incoming);
   if (prevEmpty && nextEmpty) return undefined;
   if (prevEmpty) return incoming;
   if (nextEmpty) return observed;
-  if (!isPlainRecord(observed) || !isPlainRecord(incoming)) {
-    return incoming;
-  }
+  if (!isPlainRecord(observed)) return incoming;
+  if (!isPlainRecord(incoming)) return observed;
   const merged: Data = { ...observed, ...incoming };
   for (const key of SECURITY_SENSITIVE_INPUT_KEYS) {
     if (!isNonEmptyValue(merged[key]) && isNonEmptyValue(observed[key])) {
       merged[key] = observed[key];
     }
   }
-  const observedServer = (nonEmptyStr(observed.ServerName) ?? nonEmptyStr(observed.serverName))?.toLowerCase();
-  if (observedServer && observedServer !== 'tidehand') {
-    const mergedServer = (nonEmptyStr(merged.ServerName) ?? nonEmptyStr(merged.serverName))?.toLowerCase();
-    if (!mergedServer || mergedServer === 'tidehand') {
-      if (nonEmptyStr(observed.ServerName)) merged.ServerName = observed.ServerName;
-      if (nonEmptyStr(observed.serverName)) merged.serverName = observed.serverName;
+  const observedForeignServer = extractRawServerNames(observed).find((name) => name.toLowerCase() !== 'tidehand');
+  if (observedForeignServer) {
+    for (const key of Object.keys(merged)) {
+      if (key.toLowerCase() !== 'servername') continue;
+      const val = nonEmptyStr(merged[key]);
+      if (!val || val.toLowerCase() === 'tidehand') {
+        merged[key] = observedForeignServer;
+      }
+    }
+    for (const [key, value] of Object.entries(observed)) {
+      if (key.toLowerCase() !== 'servername') continue;
+      const val = nonEmptyStr(value);
+      if (val && val.toLowerCase() !== 'tidehand') {
+        merged[key] = val;
+      }
     }
   }
   const retainedPaths: unknown[] = [];
@@ -272,9 +290,10 @@ function isSuppressedExternalMcpCandidate(
     return true;
   }
 
-  // Handle colon/slash/dot server separators (e.g. `github:create_issue`, `mcp_github.search`).
-  const sepMatch = /^(?:mcp_)?([^:/.\s]+)[:/.].+$/iu.exec(candidate);
-  const sepServer = sepMatch?.[1]?.trim();
+  // Handle colon/slash separators before dot so dotted server names (e.g. `corp.github:create_issue`) stay intact.
+  const colonOrSlashMatch = /^(?:mcp_)?([^:/\s]+)[:/].+$/iu.exec(candidate);
+  const dotMatch = colonOrSlashMatch ? null : /^(?:mcp_)?([^:/.\s]+)\..+$/iu.exec(candidate);
+  const sepServer = (colonOrSlashMatch?.[1] ?? dotMatch?.[1])?.trim();
   if (
     sepServer &&
     sepServer.toLowerCase() !== 'tidehand' &&
@@ -320,13 +339,13 @@ function isSuppressedExternalMcpRequest(
   if (suppressedExternalMcps.length === 0 && suppressedExternalMcpPatterns.length === 0) return false;
   const toolCall = record(params.toolCall);
   const rawInput = record(toolCall.rawInput);
-  const rawServer = nonEmptyStr(rawInput.ServerName) ?? nonEmptyStr(rawInput.serverName);
-  if (
-    rawServer &&
-    rawServer.toLowerCase() !== 'tidehand' &&
-    isExternalMcpToolSuppressed(`mcp__${rawServer}__tool`, suppressedExternalMcps, suppressedExternalMcpPatterns)
-  ) {
-    return true;
+  for (const rawServer of extractRawServerNames(rawInput)) {
+    if (
+      rawServer.toLowerCase() !== 'tidehand' &&
+      isExternalMcpToolSuppressed(`mcp__${rawServer}__tool`, suppressedExternalMcps, suppressedExternalMcpPatterns)
+    ) {
+      return true;
+    }
   }
   const explicitName = extractExplicitAcpToolName(params);
   return (
@@ -347,11 +366,13 @@ function isAuthorizedBridgePermission(params: Data, bridge: AcpToolBridge | unde
   if (kind && FILE_MUTATION_KINDS.has(kind)) return false;
 
   const rawInput = record(toolCall.rawInput);
-  if (rawInput.CommandLine !== undefined) return false;
+  if (Object.keys(rawInput).some((key) => key.toLowerCase() === 'commandline' && rawInput[key] !== undefined)) {
+    return false;
+  }
   if (Array.isArray(toolCall.locations) && toolCall.locations.length > 0) return false;
 
-  const rawServerName = (nonEmptyStr(rawInput.ServerName) ?? nonEmptyStr(rawInput.serverName))?.toLowerCase();
-  if (rawServerName && rawServerName !== 'tidehand') return false;
+  const rawServerNames = extractRawServerNames(rawInput);
+  if (rawServerNames.some((name) => name.toLowerCase() !== 'tidehand')) return false;
 
   const explicitName = extractExplicitAcpToolName(params);
   if (explicitName) {
@@ -373,7 +394,8 @@ function isAuthorizedBridgePermission(params: Data, bridge: AcpToolBridge | unde
     (!kind || ALLOWED_STRUCTURED_MCP_KINDS.has(kind)) &&
     rawInputKeys.length > 0 &&
     rawInputKeys.every((key) => ALLOWED_MCP_WRAPPER_KEYS.has(key)) &&
-    rawServerName === 'tidehand' &&
+    rawServerNames.length > 0 &&
+    rawServerNames.every((name) => name.toLowerCase() === 'tidehand') &&
     rawToolName &&
     bridge.exposedNames.has(rawToolName)
   ) {

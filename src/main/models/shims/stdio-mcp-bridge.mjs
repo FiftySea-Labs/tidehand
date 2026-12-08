@@ -30,6 +30,7 @@ const DEFERRED = new Map(DEFERRED_LIST.map((item) => [item.name, item]));
 const DEFERRED_BY_ORIGINAL = new Map(DEFERRED_LIST.map((item) => [item.originalName, item]));
 
 const inFlightRequests = new Map();
+const activeHttpReqs = new Set();
 let stdinClosed = false;
 
 function isPlainRecord(value) {
@@ -145,6 +146,7 @@ function postLoopbackTool(requestKey, payload) {
     const finish = (err, value) => {
       if (settled) return;
       settled = true;
+      activeHttpReqs.delete(req);
       if (requestKey !== undefined) inFlightRequests.delete(requestKey);
       if (err) reject(err);
       else resolve(value);
@@ -181,6 +183,7 @@ function postLoopbackTool(requestKey, payload) {
       },
     );
     req.setTimeout(0);
+    activeHttpReqs.add(req);
     if (requestKey !== undefined) {
       inFlightRequests.set(requestKey, req);
     }
@@ -198,9 +201,10 @@ function formatErrorText(body) {
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
 rl.on('close', () => {
   stdinClosed = true;
-  for (const req of inFlightRequests.values()) {
+  for (const req of activeHttpReqs) {
     req.destroy(new Error('Parent stdin closed'));
   }
+  activeHttpReqs.clear();
   inFlightRequests.clear();
 });
 rl.on('line', async (line) => {
@@ -233,6 +237,9 @@ rl.on('line', async (line) => {
       const activeReq = inFlightRequests.get(key);
       if (activeReq) {
         inFlightRequests.delete(key);
+        // Destroys the loopback HTTP request so the bridge aborts the tool call;
+        // the catch block emits a prompt `{ isError: true }` cancellation reply
+        // as required by TideHand's stdio bridge cancellation contract.
         activeReq.destroy(new Error('Request cancelled'));
       }
     }

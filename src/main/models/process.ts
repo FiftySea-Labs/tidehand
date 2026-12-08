@@ -785,6 +785,7 @@ export function completion<T>(
   let resolve!: (value: T) => void;
   let reject!: (error: unknown) => void;
   let settled = false;
+  let aborting = false;
   let holdCount = 0;
   let remainingTotalMs = maxTimeout;
   let totalArmedAt: number | undefined;
@@ -837,7 +838,7 @@ export function completion<T>(
       clearTimeout(idleTimer);
       idleTimer = undefined;
     }
-    if (settled || holdCount > 0) return;
+    if (settled || aborting || holdCount > 0) return;
     idleTimer = setTimeout(() => triggerTimeout('idle', timeout), timeout);
   };
 
@@ -847,7 +848,7 @@ export function completion<T>(
       totalTimer = undefined;
     }
     totalArmedAt = undefined;
-    if (settled || holdCount > 0) return;
+    if (settled || aborting || holdCount > 0) return;
     if (remainingTotalMs <= 0) {
       triggerTimeout('total', maxTimeout);
       return;
@@ -869,7 +870,8 @@ export function completion<T>(
   };
 
   const abort = () => {
-    if (settled) return;
+    if (settled || aborting) return;
+    aborting = true;
     if (idleTimer) {
       clearTimeout(idleTimer);
       idleTimer = undefined;
@@ -887,13 +889,13 @@ export function completion<T>(
     }
   };
 
-  armIdleTimer();
-  armTotalTimer();
   const promise = new Promise<T>((good, bad) => {
     resolve = good;
     reject = bad;
   });
   void promise.catch(() => {});
+  armIdleTimer();
+  armTotalTimer();
   signal.addEventListener('abort', abort, { once: true });
   if (signal.aborted) abort();
   return {

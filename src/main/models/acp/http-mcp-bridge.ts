@@ -269,7 +269,7 @@ export async function createAcpToolBridge(
     callId: string,
     exposedName: string | undefined,
     toolInput: Data,
-    invokeOptions?: { skipSuccessBackfill?: boolean; signal?: AbortSignal },
+    invokeOptions?: { skipSuccessBackfill?: boolean; skipBackfill?: boolean; signal?: AbortSignal },
   ): Promise<InvokeOutcome> {
     const turn = activeTurn;
     if (!turn) {
@@ -286,12 +286,14 @@ export async function createAcpToolBridge(
     const handoffKey = `${exposedName!}:${stableJson(toolInput)}`;
     let entry = toolCallDeadlineMs > 0 ? takePendingHandoff(handoffKey) : undefined;
     if (entry?.settled) {
-      if (entry.settled.ok) {
-        if (!invokeOptions?.skipSuccessBackfill) {
-          recordBackfill(exposedName!, JSON.stringify(entry.settled.result ?? null), false);
+      if (!invokeOptions?.skipBackfill) {
+        if (entry.settled.ok) {
+          if (!invokeOptions?.skipSuccessBackfill) {
+            recordBackfill(exposedName!, JSON.stringify(entry.settled.result ?? null), false);
+          }
+        } else if (entry.settled.status !== 409) {
+          recordBackfill(exposedName!, JSON.stringify(entry.settled.payload), true);
         }
-      } else if (entry.settled.status !== 409) {
-        recordBackfill(exposedName!, JSON.stringify(entry.settled.payload), true);
       }
       return entry.settled;
     }
@@ -396,12 +398,14 @@ export async function createAcpToolBridge(
           },
         };
       }
-      if (winner.ok) {
-        if (!invokeOptions?.skipSuccessBackfill) {
-          recordBackfill(exposedName!, JSON.stringify(winner.result ?? null), false);
+      if (!invokeOptions?.skipBackfill) {
+        if (winner.ok) {
+          if (!invokeOptions?.skipSuccessBackfill) {
+            recordBackfill(exposedName!, JSON.stringify(winner.result ?? null), false);
+          }
+        } else if (winner.status !== 409) {
+          recordBackfill(exposedName!, JSON.stringify(winner.payload), true);
         }
-      } else if (winner.status !== 409) {
-        recordBackfill(exposedName!, JSON.stringify(winner.payload), true);
       }
       return winner;
     } finally {
@@ -590,7 +594,7 @@ export async function createAcpToolBridge(
                 canonicalDescribeExposed,
                 { names: remainingNames },
                 {
-                  skipSuccessBackfill: true,
+                  skipBackfill: true,
                   signal: requestSignal,
                 },
               );

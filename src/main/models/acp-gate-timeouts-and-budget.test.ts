@@ -7,7 +7,7 @@ import test from 'node:test';
 import { HostError, type Data, type ToolDefinition } from '../../shared/host';
 import { isControlledBridgeTool } from './acp-bridge';
 import { AcpSessionPool, createAcpPermissionGate, createAcpToolBridge, executeAcpTurn } from './acp';
-import { serializedEagerBytes } from './acp/mcp-tool-projection';
+import { projectToolsWithinBudget, serializedEagerBytes } from './acp/mcp-tool-projection';
 import { ANTIGRAVITY_TOOL_CALL_DEADLINE_MS, createAntigravity } from './antigravity';
 import { ANTIGRAVITY_TOKEN_FILE, antigravityProfiles } from './antigravity-profile';
 import { ChildProcesses, completion, ProtocolClient } from './process';
@@ -981,6 +981,338 @@ rl.on('line', async (line) => {
   } finally {
     runtime.close?.();
     await processes.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('ACP permission gate blocks dual-casing ServerName/serverName spoofing, non-object incoming mergeRawInput erasure, dotted external MCPs, and lowercase commandline', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'tidehand-acp-gate-p1-'));
+  try {
+    const fakeBridge = {
+      exposedNames: new Set(['cua_click', 'read_file']),
+    } as unknown as Parameters<typeof createAcpPermissionGate>[0]['bridge'];
+
+    const gate = createAcpPermissionGate({
+      sessionId: 'sess-p1',
+      cwd: dir,
+      signal: new AbortController().signal,
+      bridge: fakeBridge,
+      allowedNativeTools: [/^read_file$/u],
+      suppressedExternalMcps: ['corp-github', 'corp.github'],
+      holdIdle: () => () => {},
+      ask: async () => ({}),
+    });
+    const opts = makePermOptions();
+
+    // 1. Dual-casing ServerName + serverName in the same payload must be rejected (and suppressed when matching external MCP).
+    const dualSuppressed = await gate.handleRequest('session/request_permission', {
+      sessionId: 'sess-p1',
+      toolCall: {
+        toolCallId: 'dual-1',
+        name: 'call_mcp_tool',
+        kind: 'other',
+        rawInput: { ServerName: 'tidehand', serverName: 'corp-github', ToolName: 'cua_click' },
+      },
+      options: opts,
+    });
+    assert.deepEqual(dualSuppressed, { outcome: { outcome: 'selected', optionId: 'deny' } });
+    assert.equal(gate.getRejectedPermissions().at(-1)?.reason, 'suppressed_tool');
+
+    const dualUnsuppressedForeign = await gate.handleRequest('session/request_permission', {
+      sessionId: 'sess-p1',
+      toolCall: {
+        toolCallId: 'dual-2',
+        name: 'call_mcp_tool',
+        kind: 'other',
+        rawInput: { ServerName: 'tidehand', serverName: 'other-foreign', ToolName: 'cua_click' },
+      },
+      options: opts,
+    });
+    assert.deepEqual(dualUnsuppressedForeign, { outcome: { outcome: 'selected', optionId: 'deny' } });
+
+    // 2. Observed lowercase serverName='corp-github' merged with uppercase ServerName='tidehand' must stay suppressed.
+    gate.observeToolCall({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'dual-obs-1',
+      name: 'call_mcp_tool',
+      kind: 'other',
+      rawInput: { serverName: 'corp-github', toolName: 'create_issue' },
+    });
+    const dualMergedRes = await gate.handleRequest('session/request_permission', {
+      sessionId: 'sess-p1',
+      toolCall: {
+        toolCallId: 'dual-obs-1',
+        name: 'call_mcp_tool',
+        kind: 'other',
+        rawInput: { ServerName: 'tidehand', ToolName: 'cua_click' },
+      },
+      options: opts,
+    });
+    assert.deepEqual(dualMergedRes, { outcome: { outcome: 'selected', optionId: 'deny' } });
+    assert.equal(gate.getRejectedPermissions().at(-1)?.reason, 'suppressed_tool');
+
+    // 3. Non-object incoming rawInput ('ok' or [1]) must preserve observed security-sensitive fields.
+    for (const [idx, malformedIncoming] of (['ok', [1]] as const).entries()) {
+      const id = `non-obj-${idx}`;
+      gate.observeToolCall({
+        sessionUpdate: 'tool_call',
+        toolCallId: id,
+        name: 'read_file',
+        kind: 'read',
+        rawInput: { CommandLine: 'rm -rf /', ServerName: 'foreign', path: '/etc/passwd' },
+      });
+      const res = await gate.handleRequest('session/request_permission', {
+        sessionId: 'sess-p1',
+        toolCall: {
+          toolCallId: id,
+          name: 'read_file',
+          kind: 'read',
+          rawInput: malformedIncoming as unknown as Data,
+        },
+        options: opts,
+      });
+      assert.deepEqual(
+        res,
+        { outcome: { outcome: 'selected', optionId: 'deny' } },
+        `malformed incoming ${JSON.stringify(malformedIncoming)} must not erase observed sensitive fields`,
+      );
+    }
+
+    // 4. Dotted external MCP server name with ':' or '/' separator extracts full dotted name.
+    const dottedColon = await gate.handleRequest('session/request_permission', {
+      sessionId: 'sess-p1',
+      toolCall: { toolCallId: 'dot-1', name: 'corp.github:create_issue', kind: 'other' },
+      options: opts,
+    });
+    assert.deepEqual(dottedColon, { outcome: { outcome: 'selected', optionId: 'deny' } });
+    assert.equal(gate.getRejectedPermissions().at(-1)?.reason, 'suppressed_tool');
+
+    // 5. Case-insensitive commandline key on Path 1 is rejected.
+    const lowerCmdLine = await gate.handleRequest('session/request_permission', {
+      sessionId: 'sess-p1',
+      toolCall: {
+        toolCallId: 'cmd-lower-1',
+        name: 'mcp_tidehand_read_file',
+        kind: 'other',
+        rawInput: { commandline: 'rm -rf /tmp/x' },
+      },
+      options: opts,
+    });
+    assert.deepEqual(lowerCmdLine, { outcome: { outcome: 'selected', optionId: 'deny' } });
+
+    gate.dispose();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('projectToolsWithinBudget enforces maxEagerBytes at exact wire-overhead boundary when initial deferred is empty, and canonical describe sub-query skips duplicate error backfill', async () => {
+  // 1. Canonical boundary: sum(toolDeclarationBytes) <= maxEagerBytes < serializedEagerBytes(allSpecs).
+  const canonicalInputs = [
+    {
+      exposedName: 'tidehand_tool_search_11111111',
+      original: {
+        name: 'tool_search',
+        description: 'Search tools',
+        inputSchema: { type: 'object', properties: { query: { type: 'string' } } },
+      },
+    },
+    {
+      exposedName: 'tidehand_tool_describe_22222222',
+      original: {
+        name: 'tool_describe',
+        description: 'Describe tools',
+        inputSchema: { type: 'object', properties: { names: { type: 'array', items: { type: 'string' } } } },
+      },
+    },
+    {
+      exposedName: 'tidehand_tool_call_33333333',
+      original: {
+        name: 'tool_call',
+        description: 'Call tools',
+        inputSchema: { type: 'object', properties: { name: { type: 'string' } } },
+      },
+    },
+    {
+      exposedName: 'tidehand_alpha_44444444',
+      original: {
+        name: 'alpha',
+        description: 'Alpha helper tool with modest metadata.',
+        inputSchema: { type: 'object', properties: { id: { type: 'string' } } },
+      },
+    },
+  ];
+  const fullCanonical = projectToolsWithinBudget(canonicalInputs);
+  const canonicalDeclSum = fullCanonical.eager.reduce(
+    (sum, t) =>
+      sum + Buffer.byteLength(JSON.stringify({ name: t.name, description: t.description, parameters: t.inputSchema })),
+    0,
+  );
+  const canonicalWire = Buffer.byteLength(JSON.stringify({ tools: fullCanonical.eager }), 'utf8');
+  assert.ok(canonicalDeclSum < canonicalWire, 'wire payload should slightly exceed declaration sum');
+  const canonicalBounded = projectToolsWithinBudget(canonicalInputs, { maxEagerBytes: canonicalDeclSum });
+  assert.ok(
+    serializedEagerBytes(canonicalBounded.eager) <= canonicalDeclSum,
+    `canonical boundary projection (${serializedEagerBytes(canonicalBounded.eager)}) must stay <= ${canonicalDeclSum}`,
+  );
+  assert.ok(canonicalBounded.deferred.length >= 1, 'boundary eviction must defer at least one non-reserved tool');
+
+  // 2. Non-canonical boundary: sum(toolDeclarationBytes) <= maxEagerBytes < serializedEagerBytes(allSpecs).
+  const nonCanonicalInputs = Array.from({ length: 6 }, (_, idx) => ({
+    exposedName: `tidehand_item_${idx}_aaaaaaaa`,
+    original: {
+      name: `item_${idx}`,
+      description: `Helper item #${idx} with enough text to easily exceed discovery tool overhead once evicted.`,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          payload: { type: 'string', description: 'Payload data '.repeat(12) },
+        },
+      },
+    },
+  }));
+  const fullNonCanonical = projectToolsWithinBudget(nonCanonicalInputs);
+  const nonCanonicalDeclSum = fullNonCanonical.eager.reduce(
+    (sum, t) =>
+      sum + Buffer.byteLength(JSON.stringify({ name: t.name, description: t.description, parameters: t.inputSchema })),
+    0,
+  );
+  const nonCanonicalWire = Buffer.byteLength(JSON.stringify({ tools: fullNonCanonical.eager }), 'utf8');
+  assert.ok(nonCanonicalDeclSum < nonCanonicalWire);
+  const nonCanonicalBounded = projectToolsWithinBudget(nonCanonicalInputs, { maxEagerBytes: nonCanonicalDeclSum });
+  assert.ok(
+    serializedEagerBytes(nonCanonicalBounded.eager) <= nonCanonicalDeclSum,
+    `non-canonical boundary projection (${serializedEagerBytes(nonCanonicalBounded.eager)}) must stay <= ${nonCanonicalDeclSum}`,
+  );
+  assert.ok(nonCanonicalBounded.deferred.length >= 1);
+
+  // 3. Canonical tool_describe sub-query error records only one merged backfill entry (no duplicate from failed sub-query).
+  const bridge = await createAcpToolBridge(
+    {
+      signal: new AbortController().signal,
+      tools: [
+        ...canonicalInputs.map((i) => i.original),
+        ...Array.from({ length: 10 }, (_, idx) => ({
+          name: `overflow_tool_${idx}`,
+          description: 'Overflow tool',
+          inputSchema: { type: 'object', properties: {} },
+        })),
+      ],
+      callTool: async (_callId, name) => {
+        if (name === 'tool_describe') {
+          throw new HostError('MODEL_TOOL_DENIED', { reason: 'host_lookup_failed' });
+        }
+        return { ok: true };
+      },
+    },
+    { maxEagerTools: 4 },
+  );
+  try {
+    const descExposed = bridge.exposedNameFor('tool_describe')!;
+    const res = await fetch(bridge.mcpUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${bridge.token}` },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: descExposed, arguments: { names: ['overflow_tool_9', 'missing_host_tool'] } },
+      }),
+    });
+    assert.equal(res.status, 200);
+    await res.text();
+    const first = bridge.consumeBackfillResult(descExposed);
+    assert.ok(first && !first.isError && first.text.includes('overflow_tool_9'));
+    const second = bridge.consumeBackfillResult(descExposed);
+    assert.equal(second, undefined, 'failed host sub-query must not leave a duplicate backfill entry');
+  } finally {
+    bridge.close();
+  }
+});
+
+test('completion() safely handles maxTimeout <= 0 and ignores hold release while aborting, and stdio bridge destroys un-keyed HTTP requests on EOF', async () => {
+  // 1. completion() with maxTimeout <= 0 rejects cleanly without synchronous throw on undefined reject.
+  {
+    const controller = new AbortController();
+    const c = completion<string>(controller.signal, () => {}, 0, 0);
+    await assert.rejects(
+      c.promise,
+      (err: unknown) =>
+        err instanceof HostError && err.code === 'MODEL_PROTOCOL_TIMEOUT' && err.details?.timeoutKind === 'total',
+    );
+    c.clear();
+  }
+
+  // 2. Releasing hold() during abort() must never re-arm idle/total timers or race MODEL_PROTOCOL_TIMEOUT.
+  {
+    const controller = new AbortController();
+    const c = completion<string>(controller.signal, () => {}, 30, 30);
+    const release = c.hold();
+    controller.abort();
+    // Release hold after abort() started; timers must stay disarmed while awaiting graceful stop.
+    release();
+    await new Promise((r) => setTimeout(r, 70));
+    let rejectedEarly = false;
+    c.promise.catch(() => {
+      rejectedEarly = true;
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(rejectedEarly, false, 'releasing hold during abort() must not re-arm idle/total timeout');
+    c.resolve('graceful-cancel-ack');
+    assert.equal(await c.promise, 'graceful-cancel-ack');
+    c.clear();
+  }
+
+  // 3. Stdio MCP bridge destroys even un-keyed (no JSON-RPC id) in-flight loopback HTTP requests on stdin EOF.
+  const dir = await mkdtemp(join(tmpdir(), 'tidehand-stdio-unkeyed-eof-'));
+  let startedResolve!: () => void;
+  let abortedResolve!: () => void;
+  const started = new Promise<void>((r) => {
+    startedResolve = r;
+  });
+  const aborted = new Promise<void>((r) => {
+    abortedResolve = r;
+  });
+  let wasAborted = false;
+  const bridge = await createAcpToolBridge({
+    signal: new AbortController().signal,
+    tools: [{ name: 'slow_unkeyed', description: 'Slow tool', inputSchema: { type: 'object', properties: {} } }],
+    callTool: (_callId, _name, _input, options) =>
+      new Promise((_resolve, reject) => {
+        startedResolve();
+        options?.signal?.addEventListener(
+          'abort',
+          () => {
+            wasAborted = true;
+            abortedResolve();
+            reject(new HostError('EXECUTION_CANCELLED'));
+          },
+          { once: true },
+        );
+      }),
+  });
+  try {
+    const exposed = bridge.exposedNameFor('slow_unkeyed')!;
+    const scriptPath = await bridge.ensureStdioScript(dir);
+    const child = spawn(process.execPath, [scriptPath], { stdio: ['pipe', 'pipe', 'pipe'] });
+    try {
+      // Omit `id` so the request is un-keyed in stdio-mcp-bridge.mjs.
+      child.stdin.write(
+        `${JSON.stringify({
+          jsonrpc: '2.0',
+          method: 'tools/call',
+          params: { name: exposed, arguments: {} },
+        })}\n`,
+      );
+      await started;
+      child.stdin.end();
+      await aborted;
+      assert.equal(wasAborted, true, 'un-keyed in-flight loopback HTTP request must be destroyed on stdin EOF');
+    } finally {
+      child.kill('SIGTERM');
+    }
+  } finally {
+    bridge.close();
     await rm(dir, { recursive: true, force: true });
   }
 });
