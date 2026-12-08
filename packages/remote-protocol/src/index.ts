@@ -6,6 +6,7 @@ export * from './attention-lineage';
 export * from './inbox';
 export * from './version';
 export * from './messages';
+export * from './message-trigger';
 export * from './allowlist';
 export * from './action-contracts';
 export * from './transport';

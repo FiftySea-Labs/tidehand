@@ -1,0 +1,78 @@
+import type { MessageTriggerKind, MessageTriggerMeta } from '@tidehand/remote-protocol';
+import { Show } from 'solid-js';
+import { href } from '../../app/navigation';
+import { usePreferences } from '../../i18n/preferences';
+import { Icon, type IconName } from '../../ui/icons';
+
+const TRIGGER_KIND_I18N = {
+  schedule: 'common.trigger.schedule',
+  schedule_trial: 'common.trigger.scheduleTrial',
+  proactive_heartbeat: 'common.trigger.proactiveHeartbeat',
+  proactive_watcher: 'common.trigger.proactiveWatcher',
+  proactive_notice: 'common.trigger.proactiveNotice',
+  follow_up: 'common.trigger.followUp',
+  delegation_wakeup: 'common.trigger.delegationWakeup',
+} as const satisfies Record<MessageTriggerKind, string>;
+
+const TRIGGER_KIND_ICON: Readonly<Record<MessageTriggerKind, IconName>> = {
+  schedule: 'clock',
+  schedule_trial: 'play',
+  proactive_heartbeat: 'sparkles',
+  proactive_watcher: 'folder',
+  proactive_notice: 'sparkles',
+  follow_up: 'refresh',
+  delegation_wakeup: 'bot',
+};
+
+/**
+ * Quiet inline dot-separated trigger attribution displayed inside Desktop
+ * `.message-author` rows for automated assistant turns.
+ */
+export function MessageTriggerAttribution(props: { trigger?: MessageTriggerMeta; runId?: string }) {
+  const { t } = usePreferences();
+
+  return (
+    <Show when={props.trigger}>
+      {(meta) => {
+        const kindLabel = () => t(TRIGGER_KIND_I18N[meta().kind]);
+        const fullLabel = () => (meta().label ? `${kindLabel()} · ${meta().label}` : kindLabel());
+        const targetHref = () => {
+          if (props.runId) return href(`runs/${props.runId}`);
+          if ((meta().kind === 'schedule' || meta().kind === 'schedule_trial') && meta().sourceId) {
+            return href('schedules');
+          }
+          return undefined;
+        };
+
+        return (
+          <>
+            <span class="message-author-sep" aria-hidden="true">
+              ·
+            </span>
+            <Show
+              when={targetHref()}
+              fallback={
+                <span class="message-trigger-meta" data-trigger-kind={meta().kind} title={fullLabel()}>
+                  <Icon name={TRIGGER_KIND_ICON[meta().kind]} size="xs" />
+                  <span class="message-trigger-label">{fullLabel()}</span>
+                </span>
+              }
+            >
+              {(url) => (
+                <a
+                  class="message-trigger-meta is-link"
+                  href={url()}
+                  data-trigger-kind={meta().kind}
+                  title={fullLabel()}
+                >
+                  <Icon name={TRIGGER_KIND_ICON[meta().kind]} size="xs" />
+                  <span class="message-trigger-label">{fullLabel()}</span>
+                </a>
+              )}
+            </Show>
+          </>
+        );
+      }}
+    </Show>
+  );
+}

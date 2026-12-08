@@ -1,5 +1,6 @@
 import type { AvatarLiveState } from '@tidehand/avatar-kit';
-import { For, Show } from 'solid-js';
+import { deriveMessageTriggerMeta } from '@tidehand/remote-protocol';
+import { createMemo, For, Show } from 'solid-js';
 import type { Run } from '../../../../shared/host';
 import { href } from '../../../app/navigation';
 import { usePreferences } from '../../../i18n/preferences';
@@ -14,6 +15,7 @@ import { ProactiveFeedbackCard } from '../../../shared/execution/ProactiveFeedba
 import { Status } from '../../../ui/live';
 import { StreamingIndicator } from '../../../ui/StreamingIndicator';
 import { Avatar } from '../Avatar';
+import { MessageTriggerAttribution } from '../MessageTriggerAttribution';
 import type { AttachmentMeta, Bot } from '../live-types';
 
 export interface BotStreamingTurnProps {
@@ -31,13 +33,15 @@ export interface BotStreamingTurnProps {
 
 export function BotStreamingTurn(props: BotStreamingTurnProps) {
   const { t } = usePreferences();
+  const triggerMeta = createMemo(() => deriveMessageTriggerMeta(props.activeRun?.request));
 
   return (
-    <article class="message-bot is-streaming">
+    <article class={['message-bot is-streaming', { 'has-trigger-boundary': Boolean(triggerMeta()) }]}>
       <div class="message-copy">
         <div class="message-author">
           <Avatar bot={props.bot} size="small" state={props.botLiveState} />
           <strong>{props.bot.name}</strong>
+          <MessageTriggerAttribution trigger={triggerMeta()} runId={props.activeRun?.id} />
           <Show when={props.activeRun}>{(value) => <Status value={value().status} />}</Show>
         </div>
         <MessageSteps run={props.activeRun} active hasFinalText={Boolean(props.interim.trim())} />

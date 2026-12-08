@@ -1,6 +1,7 @@
 import { isAbsolute } from 'node:path';
 import { type EntityAvatarConfig, normalizeAvatarTone, normalizeEntityAvatarConfig } from '@tidehand/avatar-kit';
 import type { StructuredContextRef } from '@tidehand/composer-kit';
+import type { MessageTriggerMeta } from '@tidehand/remote-protocol';
 import type { BrowserProfileBinding } from '../../../shared/browser';
 import {
   HostError,
@@ -122,6 +123,7 @@ export type Message = Item & {
   kind?: 'compaction' | 'delegation_result' | 'handoff';
   compaction?: { beforeTokens: number; afterTokens: number; coveredUntilSeq: number; auto?: boolean };
   delegation?: DelegationResultMeta;
+  trigger?: MessageTriggerMeta;
 };
 
 export type ConversationRequest = Item & {

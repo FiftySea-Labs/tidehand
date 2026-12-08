@@ -199,6 +199,7 @@ export function useOfflineCacheHydration(deps: OfflineCacheHydrationDeps) {
                     role: m.role,
                     text: m.text,
                     createdAt: m.createdAt,
+                    ...(m.trigger ? { trigger: m.trigger } : {}),
                   }));
                   const pending = outboxBySession.get(snap.sessionId);
                   next[snap.sessionId] = pending ? mergeOutboxWithProjectedMessages(base, pending) : base;

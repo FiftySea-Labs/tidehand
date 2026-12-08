@@ -288,6 +288,7 @@ export function createProactiveDomain(store: Store, runs: Runs, bots: Bots, opti
       text: messageText,
       seq: nextSeq,
       createdAt: nowMs,
+      trigger: { kind: 'proactive_notice' },
       ...(uiBlocks?.length ? { uiBlocks } : {}),
     });
     store.put<Session>('bot_sessions', {

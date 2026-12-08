@@ -271,9 +271,7 @@ export default function BotChatScreen() {
   const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const searchSeqRef = useRef(0);
   const sessionGuardRef = useRef<SessionSwitchGuard | null>(null);
-  if (!sessionGuardRef.current) {
-    sessionGuardRef.current = createSessionSwitchGuard();
-  }
+  sessionGuardRef.current ??= createSessionSwitchGuard();
   const modalTransitionRef = useRef(createModalTransitionController());
   const [retainedActionMenuMsg, clearRetainedActionMenuMsg] = useRetainedModalValue(actionMenuMsg);
   const [retainedSideQuestionAnchor, clearRetainedSideQuestionAnchor] = useRetainedModalValue(sideQuestionAnchor);
@@ -618,6 +616,7 @@ export default function BotChatScreen() {
     handleUndoControlAction,
     handleOpenInspector,
     handleInspectRun,
+    handleOpenTriggerDetail,
     changesByMessageId,
     handleOpenDiff,
     handleUndoDiff,
@@ -664,6 +663,7 @@ export default function BotChatScreen() {
     applyTurnChangeAction,
     listRunArtifacts,
     downloadArtifact,
+    onOpenScheduleEditor: allowCreateSchedule ? setEditingSchedule : undefined,
   });
 
   const openInspectorSection = useCallback(
@@ -1084,6 +1084,7 @@ export default function BotChatScreen() {
             onEditLastMessage={canChat ? handleEditLastUserMessage : undefined}
             onInspectFailedRun={handleInspectFailedRun}
             onDismissFailedRun={handleDismissFailedRun}
+            onOpenTriggerDetail={handleOpenTriggerDetail}
             onNotice={flashNotice}
             navController={chatNav}
           />

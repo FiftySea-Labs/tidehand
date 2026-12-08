@@ -1,4 +1,6 @@
-import { HostError, type Store } from '../../../shared/host';
+import { deriveMessageTriggerMeta } from '@tidehand/remote-protocol';
+import { HostError, type Run, type Store } from '../../../shared/host';
+import { STORE_TABLES } from '../../../shared/store-tables';
 import { canAccessSession, getBotGrantMode, type PrincipalAclPolicy } from '../../remote/acl';
 import { lookupText } from '../common';
 import { parseHistoryAfterBound, redactSecretTokens, type Message, type Session } from './types';
@@ -152,4 +154,22 @@ export function readBotSessionHistory(
     hasMore,
     messages,
   };
+}
+
+/**
+ * Hydrates `Message.trigger` for legacy automated assistant messages persisted
+ * prior to trigger-metadata storage without requiring a schema migration.
+ */
+export function hydrateLegacyMessageTriggers(store: Store, items: readonly Message[]): Message[] {
+  return items.map((msg) => {
+    if (msg.role !== 'assistant' || msg.trigger || msg.userMessageId) {
+      return msg;
+    }
+    if (!msg.runId) {
+      return msg.id.startsWith('proactive:') ? { ...msg, trigger: { kind: 'proactive_notice' as const } } : msg;
+    }
+    const run = store.get<Run>(STORE_TABLES.runs, msg.runId);
+    const derived = run ? deriveMessageTriggerMeta(run.request) : undefined;
+    return derived ? { ...msg, trigger: derived } : msg;
+  });
 }

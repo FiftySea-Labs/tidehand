@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { renderMentionDisplayText } from '@tidehand/composer-kit';
-import type { ProactiveFeedbackUiBlock } from '@tidehand/remote-protocol';
+import { deriveMessageTriggerMeta, type ProactiveFeedbackUiBlock } from '@tidehand/remote-protocol';
 import type {
   Data,
   Item,
@@ -960,6 +960,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         });
       }
     }
+    const triggerMeta = deriveMessageTriggerMeta(run.request);
     const writtenAssistant = writeMessage(session, 'assistant', run.text, {
       id: assistantMessageId,
       runId: run.id,
@@ -967,6 +968,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       completedSeq: completed ? session.completedSeq + 1 : undefined,
       ...(run.uiBlocks?.length ? { uiBlocks: run.uiBlocks } : {}),
       ...(stagedAttachments.length ? { attachments: stagedAttachments } : {}),
+      ...(triggerMeta ? { trigger: triggerMeta } : {}),
     });
     if (completed || shouldMarkSessionUnread) {
       const freshSession = store.get<Session>('bot_sessions', session.id) ?? session;
