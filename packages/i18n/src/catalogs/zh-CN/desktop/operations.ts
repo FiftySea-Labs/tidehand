@@ -336,4 +336,17 @@ export const zhCNDesktopOperations = defineTranslation(enDesktopOperations, {
   'desktop.operations.enableTrustedAndRerun': '设为高信任并重跑',
   'desktop.operations.enableTrustedAndRerunConfirm':
     '将「{name}」设为高信任模式并立即重跑？常规工具将自动放行，破坏性操作仍需确认。',
+  'desktop.operations.calendarAllEntities': '全部',
+  'desktop.operations.calendarFilterByEntity': '按助手或流程筛选日历',
+  'desktop.operations.calendarLegendMore': '展开 +{count}',
+  'desktop.operations.calendarLegendLess': '收起',
+  'desktop.operations.calendarDayTasksCount': '{count} 条定时',
+  'desktop.operations.calendarAddOnDate': '在 {date} 新建定时',
+  'desktop.operations.calendarShowMoreTasks': '查看 {date} 其余 {count} 条',
+  'desktop.operations.calendarOnceBadge': '单次',
+  'desktop.operations.calendarCloseDayPopover': '关闭当日定时列表',
+  'desktop.operations.calendarTimeHourly': '每时',
+  'desktop.operations.calendarTimeEveryHours': '每{count}时',
+  'desktop.operations.calendarTimeEveryMinutes': '每{count}分',
+  'desktop.operations.calendarTimeMulti': '多时段',
 });

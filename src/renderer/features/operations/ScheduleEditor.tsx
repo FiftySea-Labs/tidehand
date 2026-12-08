@@ -30,6 +30,8 @@ export function ScheduleEditor(props: {
   existing?: Schedule;
   owner?: ObjectRef;
   defaultSessionId?: string;
+  defaultDate?: string;
+  defaultFrequency?: ScheduleFrequency;
   lockOwner?: boolean;
   onSave: (rule: Schedule) => void;
   onDelete?: (rule: Schedule) => void;
@@ -56,8 +58,10 @@ export function ScheduleEditor(props: {
   const [values, setValues] = createSignal<Record<string, string>>(
     Object.fromEntries(Object.entries(props.existing?.input ?? {}).map(([key, value]) => [key, encodeInput(value)])),
   );
-  const [frequency, setFrequency] = createSignal<ScheduleFrequency>(props.existing?.frequency ?? 'weekdays');
-  const [date, setDate] = createSignal(props.existing?.date ?? todayLocal());
+  const [frequency, setFrequency] = createSignal<ScheduleFrequency>(
+    props.existing?.frequency ?? props.defaultFrequency ?? (props.defaultDate ? 'once' : 'weekdays'),
+  );
+  const [date, setDate] = createSignal(props.existing?.date ?? props.defaultDate ?? todayLocal());
   const [time, setTime] = createSignal(props.existing?.time ?? '09:00');
   const [weekday, setWeekday] = createSignal(String(props.existing?.weekday ?? 1));
   const [minute, setMinute] = createSignal(String(props.existing?.minute ?? 0));
