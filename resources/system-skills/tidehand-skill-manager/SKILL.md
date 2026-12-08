@@ -21,10 +21,12 @@ Use this Skill whenever the user asks to install, inspect, create, update, bind,
 
 3. **Author or update a managed Skill inline**
    - Call `create_skill({ slug, name, content, files?, bindTo? })` to create a new managed Skill with optional pure-text companion reference files (`.md`, `.txt`, `.json`, `.yaml`, etc.).
-   - Call `update_skill({ skillId, content, files? })` to update an existing managed Skill. Built-in `system:*` Skills are read-only and cannot be edited or deleted.
+   - Call `update_skill({ skillId, content, name?, expectedRevision? })` to update an existing managed Skill. Built-in `system:*` Skills are read-only and cannot be edited or deleted.
 
-4. **Online registries, GitHub installs, or deletions**
-   - For GitHub URLs, marketplace browsing, or deleting Skills, call `open_settings_link({ scope: "settings", page: "skills" })` so the user can complete the action directly in **Settings → Skills**.
+4. **Search and install Skills from GitHub or remote registries**
+   - For online Skill registries (`skills.sh`, `clawhub`, `curated`), call `search_skill_registry({ query, source?, limit? })` first to discover matching candidates.
+   - To install from GitHub or a registry candidate, call `install_skill({ sourceKind, source, skillId?, slug?, name?, bindToCurrentBot? })`. TideHand runs a pre-flight preview, presents an explicit owner confirmation card, and supports one-click Undo.
+   - For deleting Skills or visual browsing/bulk management, call `open_settings_link({ scope: "settings", page: "skills" })` so the user can complete the action directly in **Settings → Skills**.
 
 5. **Per-BOT / Flow opt-out and bindings**
    - Enabled Skills apply to all BOTs by default (opt-out model). Use `bind_skill({ skillId, bound: false, target? })` to opt out on a specific BOT/Flow, or `bound: true` to re-enable.

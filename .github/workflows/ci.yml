@@ -76,6 +76,9 @@ jobs:
           while IFS= read -r file; do
             [ -z "$file" ] && continue
             case "$file" in
+              resources/system-skills/*)
+                code=true
+                ;;
               *.md|.github/ISSUE_TEMPLATE/*|.github/PULL_REQUEST_TEMPLATE.md|.github/CODEOWNERS|.github/dependabot.yml|.github/release.yml|.git-blame-ignore-revs|LICENSE|NOTICE)
                 ;;
               *)
@@ -152,6 +155,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Setup pnpm
@@ -192,6 +196,11 @@ jobs:
 
       - name: Agent context determinism & byte-budget guard
         run: pnpm check:agent-context
+
+      - name: Built-in System Skills contract & drift guard
+        env:
+          SYSTEM_SKILLS_BASE_REF: ${{ github.event.pull_request.base.sha }}
+        run: pnpm check:system-skills
 
       - name: E2E script anti-rot guard
         run: pnpm check:e2e
