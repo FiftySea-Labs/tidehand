@@ -18,6 +18,7 @@ export type ProviderOAuthDescriptor = {
   subscriptionBaseUrl?: string;
   subscriptionProtocol?: ModelProtocol;
   allowedAuthHosts: readonly string[];
+  allowedTokenRedirectHosts?: readonly string[];
   labelKey: SharedStaticKey;
 };
 
@@ -38,6 +39,7 @@ export const providerOAuthDescriptors: Readonly<Record<string, ProviderOAuthDesc
     subscriptionBaseUrl: 'https://api.x.ai/v1',
     subscriptionProtocol: 'openai-responses',
     allowedAuthHosts: ['auth.x.ai', 'accounts.x.ai'],
+    allowedTokenRedirectHosts: ['auth.x.ai', 'accounts.x.ai'],
     labelKey: 'presets.oauth.xai',
   },
   openrouter: {
@@ -79,6 +81,7 @@ export const providerOAuthDescriptors: Readonly<Record<string, ProviderOAuthDesc
     subscriptionBaseUrl: 'https://api.minimax.io/anthropic',
     subscriptionProtocol: 'anthropic-messages',
     allowedAuthHosts: ['api.minimax.io', 'minimax.io', 'platform.minimax.io', 'account.minimax.io'],
+    allowedTokenRedirectHosts: ['api.minimax.io', 'account.minimax.io'],
     labelKey: 'presets.oauth.minimaxGlobal',
   },
   'minimax-cn': {
@@ -93,6 +96,7 @@ export const providerOAuthDescriptors: Readonly<Record<string, ProviderOAuthDesc
     subscriptionBaseUrl: 'https://api.minimaxi.com/anthropic',
     subscriptionProtocol: 'anthropic-messages',
     allowedAuthHosts: ['api.minimaxi.com', 'minimaxi.com', 'platform.minimaxi.com', 'account.minimaxi.com'],
+    allowedTokenRedirectHosts: ['api.minimaxi.com', 'account.minimaxi.com'],
     labelKey: 'presets.oauth.minimaxCn',
   },
   'moonshot-kimi-code': {
@@ -126,6 +130,22 @@ export const providerOAuthDescriptors: Readonly<Record<string, ProviderOAuthDesc
 
 export function providerOAuthDescriptor(presetId?: string): ProviderOAuthDescriptor | undefined {
   return presetId ? providerOAuthDescriptors[presetId] : undefined;
+}
+
+/**
+ * Returns the strict host allowlist permitted to receive backend OAuth API
+ * requests (device-code start, token exchange, and token refresh), excluding
+ * web/console origins that should only be opened in the user's browser.
+ */
+export function oauthApiRedirectHosts(descriptor: ProviderOAuthDescriptor, endpointUrl: string): readonly string[] {
+  if (descriptor.allowedTokenRedirectHosts && descriptor.allowedTokenRedirectHosts.length > 0) {
+    return descriptor.allowedTokenRedirectHosts;
+  }
+  try {
+    return [new URL(endpointUrl).hostname];
+  } catch {
+    return [];
+  }
 }
 
 export function isMiniMaxOAuthDescriptor(descriptor: ProviderOAuthDescriptor): boolean {

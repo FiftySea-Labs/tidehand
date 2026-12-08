@@ -3,13 +3,17 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { HostError, type Data } from '../../shared/host';
 import {
   isMiniMaxOAuthDescriptor,
+  oauthApiRedirectHosts,
   providerOAuthDescriptor,
   type OAuthSessionStatus,
   type ProviderOAuthDescriptor,
 } from '../../shared/provider-oauth';
+import { createLogger } from '../diagnostics/logger';
 import { COPILOT_CLIENT_HEADERS, resolveCopilotAccountUrl } from './network';
 import { getModelNetworkFetch } from './proxy-env';
 import { record, str, type Credentials, type Secrets } from './types';
+
+const log = createLogger('models:oauth');
 
 export type OAuthTokenBlob = {
   access_token: string;
@@ -61,6 +65,17 @@ const COPILOT_REFRESH_MARGIN_MS = 5 * 60_000;
 const DEFAULT_COPILOT_TOKEN_URL = 'https://api.github.com/copilot_internal/v2/token';
 const DEFAULT_COPILOT_API_BASE = 'https://api.individual.githubcopilot.com';
 const FETCH_TIMEOUT_MS = 15_000;
+const MAX_OAUTH_REDIRECTS = 3;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+function normalizeHeaders(headers: HeadersInit | undefined): Record<string, string> {
+  const result: Record<string, string> = {};
+  if (!headers) return result;
+  for (const [key, value] of new Headers(headers).entries()) {
+    result[key] = value;
+  }
+  return result;
+}
 
 function safeEqualString(a: string, b: string): boolean {
   const bufA = Buffer.from(a, 'utf8');
@@ -162,6 +177,109 @@ function readJwtSub(idToken: string | undefined): string | undefined {
 }
 
 /**
+ * Executes an OAuth HTTP request with `redirect: 'manual'` and `credentials: 'omit'`
+ * on every hop, validating the initial URL and only following HTTPS redirects whose
+ * target host is explicitly listed in `allowedHosts`. Preserves method/body on
+ * 307/308, converts 303 and POST-on-301/302 to GET, and strips sensitive headers
+ * across origin changes.
+ */
+export async function fetchWithAllowedRedirects(
+  fetchImpl: typeof fetch,
+  initialUrl: string,
+  init: Omit<RequestInit, 'redirect' | 'credentials'>,
+  allowedHosts: readonly string[],
+  meta: { presetId: string; stage: string },
+): Promise<Response> {
+  if (!isAllowedOAuthUrl(initialUrl, allowedHosts)) {
+    log.warn('Blocked OAuth request to disallowed initial URL', {
+      presetId: meta.presetId,
+      stage: meta.stage,
+    });
+    throw new HostError('MODEL_AUTH_URL_INVALID');
+  }
+
+  let currentUrl = initialUrl;
+  let currentMethod = (init.method ?? 'GET').toUpperCase();
+  let currentBody = init.body;
+  let currentHeaders = normalizeHeaders(init.headers);
+
+  for (let hop = 0; hop <= MAX_OAUTH_REDIRECTS; hop++) {
+    const res = await fetchImpl(currentUrl, {
+      ...init,
+      method: currentMethod,
+      body: currentBody,
+      headers: currentHeaders,
+      redirect: 'manual',
+      credentials: 'omit',
+    });
+    if (!REDIRECT_STATUSES.has(res.status)) {
+      return res;
+    }
+    await res.body?.cancel().catch(() => {
+      // Best-effort cleanup of intermediate redirect response streams.
+    });
+    const location = res.headers.get('location');
+    if (!location) {
+      log.warn('OAuth redirect missing Location header', {
+        presetId: meta.presetId,
+        stage: meta.stage,
+        httpStatus: res.status,
+        hop,
+      });
+      throw new HostError('MODEL_AUTH_FAILED');
+    }
+    if (hop === MAX_OAUTH_REDIRECTS) {
+      log.warn('OAuth redirect hop limit exceeded', {
+        presetId: meta.presetId,
+        stage: meta.stage,
+        httpStatus: res.status,
+        hop,
+      });
+      throw new HostError('MODEL_AUTH_FAILED');
+    }
+    let nextUrl: URL;
+    try {
+      nextUrl = new URL(location, currentUrl);
+    } catch {
+      log.warn('OAuth redirect Location is invalid', {
+        presetId: meta.presetId,
+        stage: meta.stage,
+        httpStatus: res.status,
+      });
+      throw new HostError('MODEL_AUTH_URL_INVALID');
+    }
+    if (!isAllowedOAuthUrl(nextUrl.href, allowedHosts)) {
+      log.warn('Blocked OAuth redirect to disallowed target', {
+        presetId: meta.presetId,
+        stage: meta.stage,
+        httpStatus: res.status,
+        targetHost: nextUrl.hostname,
+        targetProtocol: nextUrl.protocol,
+      });
+      throw new HostError('MODEL_AUTH_URL_INVALID');
+    }
+    if (nextUrl.origin !== new URL(currentUrl).origin) {
+      const nextHeaders = { ...currentHeaders };
+      delete nextHeaders.authorization;
+      delete nextHeaders['x-nous-refresh-token'];
+      delete nextHeaders.cookie;
+      delete nextHeaders['proxy-authorization'];
+      currentHeaders = nextHeaders;
+    }
+    if (res.status === 303 || ((res.status === 301 || res.status === 302) && currentMethod === 'POST')) {
+      currentMethod = 'GET';
+      currentBody = undefined;
+      const nextHeaders = { ...currentHeaders };
+      delete nextHeaders['content-type'];
+      delete nextHeaders['content-length'];
+      currentHeaders = nextHeaders;
+    }
+    currentUrl = nextUrl.href;
+  }
+  throw new HostError('MODEL_AUTH_FAILED');
+}
+
+/**
  * Unified OAuth & Device Code runner supporting:
  * - xAI SuperGrok browser OAuth (OIDC discovery + fixed port 56121 + CORS/PNA + PKCE)
  * - OpenRouter PKCE browser OAuth
@@ -176,6 +294,13 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
   const inflightRefresh = new Map<string, Promise<Credentials>>();
   const copilotSessionCache = new Map<string, { token: string; expiresAt: number; baseUrl: string }>();
   const copilotTokenUrl = options.copilotTokenUrl ?? DEFAULT_COPILOT_TOKEN_URL;
+
+  const fetchOAuth = (
+    initialUrl: string,
+    init: Omit<RequestInit, 'redirect' | 'credentials'>,
+    allowedHosts: readonly string[],
+    meta: { presetId: string; stage: string },
+  ) => fetchWithAllowedRedirects(fetchImpl, initialUrl, init, allowedHosts, meta);
 
   async function exchangeCopilotToken(
     ghoToken: string,
@@ -219,10 +344,15 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
     let tokenUrl = descriptor.tokenUrl;
     if (descriptor.oidcDiscoveryUrl) {
       try {
-        const res = await fetchImpl(descriptor.oidcDiscoveryUrl, {
-          redirect: 'manual',
-          signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]),
-        });
+        const res = await fetchOAuth(
+          descriptor.oidcDiscoveryUrl,
+          {
+            method: 'GET',
+            signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]),
+          },
+          [...ALLOWED_XAI_HOSTS],
+          { presetId: descriptor.presetId, stage: 'oidc_discovery' },
+        );
         if (res.ok) {
           const doc = record(await res.json());
           const discoveredAuth = str(doc.authorization_endpoint);
@@ -425,14 +555,19 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
       if (abort.signal.aborted) throw new HostError('MODEL_LOGIN_CANCELLED');
 
       let res: Response;
+      const tokenRedirectHosts = oauthApiRedirectHosts(descriptor, endpoints.tokenUrl);
       if (descriptor.presetId === 'openrouter') {
-        res = await fetchImpl(endpoints.tokenUrl, {
-          method: 'POST',
-          redirect: 'manual',
-          headers: { 'content-type': 'application/json', accept: 'application/json' },
-          body: JSON.stringify({ code: delivery.code, code_verifier: verifier, code_challenge_method: 'S256' }),
-          signal: AbortSignal.any([abort.signal, AbortSignal.timeout(FETCH_TIMEOUT_MS)]),
-        });
+        res = await fetchOAuth(
+          endpoints.tokenUrl,
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', accept: 'application/json' },
+            body: JSON.stringify({ code: delivery.code, code_verifier: verifier, code_challenge_method: 'S256' }),
+            signal: AbortSignal.any([abort.signal, AbortSignal.timeout(FETCH_TIMEOUT_MS)]),
+          },
+          tokenRedirectHosts,
+          { presetId: descriptor.presetId, stage: 'token_exchange' },
+        );
       } else {
         const form = new URLSearchParams({
           grant_type: 'authorization_code',
@@ -442,15 +577,26 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
           code_verifier: verifier,
           ...(isGrok ? { code_challenge: challenge, code_challenge_method: 'S256' } : {}),
         });
-        res = await fetchImpl(endpoints.tokenUrl, {
-          method: 'POST',
-          redirect: 'manual',
-          headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
-          body: form.toString(),
-          signal: AbortSignal.any([abort.signal, AbortSignal.timeout(FETCH_TIMEOUT_MS)]),
-        });
+        res = await fetchOAuth(
+          endpoints.tokenUrl,
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
+            body: form.toString(),
+            signal: AbortSignal.any([abort.signal, AbortSignal.timeout(FETCH_TIMEOUT_MS)]),
+          },
+          tokenRedirectHosts,
+          { presetId: descriptor.presetId, stage: 'token_exchange' },
+        );
       }
-      if (!res.ok) throw new HostError('MODEL_AUTH_FAILED');
+      if (!res.ok) {
+        log.warn('OAuth browser PKCE token exchange failed', {
+          presetId: descriptor.presetId,
+          stage: 'token_exchange',
+          httpStatus: res.status,
+        });
+        throw new HostError('MODEL_AUTH_FAILED');
+      }
       const body = record(await res.json());
       const idToken = str(body.id_token);
       if (isGrok && nonce && idToken) {
@@ -505,14 +651,25 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
     }
     form.set('client_id', descriptor.clientId);
     if (descriptor.scopes) form.set('scope', descriptor.scopes);
-    const startRes = await fetchImpl(descriptor.deviceAuthorizationUrl!, {
-      method: 'POST',
-      redirect: 'manual',
-      headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
-      body: form.toString(),
-      signal: AbortSignal.any([abort.signal, AbortSignal.timeout(FETCH_TIMEOUT_MS)]),
-    });
-    if (!startRes.ok) throw new HostError('MODEL_AUTH_FAILED');
+    const startRes = await fetchOAuth(
+      descriptor.deviceAuthorizationUrl!,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
+        body: form.toString(),
+        signal: AbortSignal.any([abort.signal, AbortSignal.timeout(FETCH_TIMEOUT_MS)]),
+      },
+      oauthApiRedirectHosts(descriptor, descriptor.deviceAuthorizationUrl!),
+      { presetId: descriptor.presetId, stage: 'device_code_start' },
+    );
+    if (!startRes.ok) {
+      log.warn('OAuth device-code start returned non-OK status', {
+        presetId: descriptor.presetId,
+        stage: 'device_code_start',
+        httpStatus: startRes.status,
+      });
+      throw new HostError('MODEL_AUTH_FAILED');
+    }
     const started = record(await startRes.json());
     const userCode = str(started.user_code);
     const deviceCode = str(started.device_code) ?? (isMiniMax ? userCode : undefined);
@@ -567,13 +724,17 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
               client_id: descriptor.clientId,
             },
       );
-      const pollRes = await fetchImpl(descriptor.tokenUrl, {
-        method: 'POST',
-        redirect: 'manual',
-        headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
-        body: pollBody.toString(),
-        signal: AbortSignal.any([abort.signal, AbortSignal.timeout(FETCH_TIMEOUT_MS)]),
-      });
+      const pollRes = await fetchOAuth(
+        descriptor.tokenUrl,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
+          body: pollBody.toString(),
+          signal: AbortSignal.any([abort.signal, AbortSignal.timeout(FETCH_TIMEOUT_MS)]),
+        },
+        oauthApiRedirectHosts(descriptor, descriptor.tokenUrl),
+        { presetId: descriptor.presetId, stage: 'device_code_poll' },
+      );
       const body = record(await pollRes.json().catch(() => ({})));
       const accessToken = str(body.access_token);
       if (pollRes.ok && accessToken) {
@@ -610,7 +771,14 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
       const miniMaxStatus = isMiniMax ? str(body.status)?.toLowerCase() : undefined;
       if (pollRes.ok && miniMaxStatus === 'pending') continue;
       if (pollRes.ok && miniMaxStatus === 'expired') throw new HostError('MODEL_OAUTH_EXPIRED');
-      if (pollRes.ok && miniMaxStatus === 'error') throw new HostError('MODEL_AUTH_FAILED');
+      if (pollRes.ok && miniMaxStatus === 'error') {
+        log.warn('OAuth device-code poll returned error status', {
+          presetId: descriptor.presetId,
+          stage: 'device_code_poll',
+          httpStatus: pollRes.status,
+        });
+        throw new HostError('MODEL_AUTH_FAILED');
+      }
       const errCode = str(body.error);
       if (errCode === 'authorization_pending') continue;
       if (errCode === 'slow_down') {
@@ -618,8 +786,22 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
         continue;
       }
       if (errCode === 'expired_token') throw new HostError('MODEL_OAUTH_EXPIRED');
-      if (errCode === 'access_denied') throw new HostError('MODEL_AUTH_FAILED');
-      if (!pollRes.ok || errCode) throw new HostError('MODEL_AUTH_FAILED');
+      if (errCode === 'access_denied') {
+        log.warn('OAuth device-code authorization denied', {
+          presetId: descriptor.presetId,
+          stage: 'device_code_poll',
+          httpStatus: pollRes.status,
+        });
+        throw new HostError('MODEL_AUTH_FAILED');
+      }
+      if (!pollRes.ok || errCode) {
+        log.warn('OAuth device-code poll failed', {
+          presetId: descriptor.presetId,
+          stage: 'device_code_poll',
+          httpStatus: pollRes.status,
+        });
+        throw new HostError('MODEL_AUTH_FAILED');
+      }
     }
     throw new HostError(abort.signal.aborted ? 'MODEL_LOGIN_CANCELLED' : 'MODEL_OAUTH_EXPIRED');
   }
@@ -669,6 +851,15 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
     void runner
       .catch((error) => {
         const code = error instanceof HostError ? error.code : 'MODEL_AUTH_FAILED';
+        if (code !== 'MODEL_LOGIN_CANCELLED') {
+          log.warn('OAuth sign-in session failed', {
+            presetId,
+            flow: descriptor.flow,
+            stage: 'session',
+            errorCode: code,
+            errorName: error instanceof Error ? error.name : typeof error,
+          });
+        }
         session.status = {
           ...session.status,
           phase: code === 'MODEL_LOGIN_CANCELLED' ? 'cancelled' : 'failed',
@@ -839,7 +1030,8 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
       return { apiKey: accessToken };
     }
     const descriptor = providerOAuthDescriptor(presetId);
-    if (!descriptor || !isAllowedOAuthUrl(tokenUrl, descriptor.allowedAuthHosts)) {
+    const refreshRedirectHosts = descriptor ? oauthApiRedirectHosts(descriptor, descriptor.tokenUrl) : [];
+    if (!descriptor || !isAllowedOAuthUrl(tokenUrl, refreshRedirectHosts)) {
       throw new HostError('MODEL_AUTH_URL_INVALID');
     }
     let flight = inflightRefresh.get(secretId);
@@ -856,14 +1048,23 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
           client_id: clientId,
           ...(isNousRefresh ? {} : { refresh_token: refreshToken }),
         });
-        const res = await fetchImpl(tokenUrl, {
-          method: 'POST',
-          redirect: 'manual',
-          headers: refreshHeaders,
-          body: refreshParams.toString(),
-          signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-        });
+        const res = await fetchOAuth(
+          tokenUrl,
+          {
+            method: 'POST',
+            headers: refreshHeaders,
+            body: refreshParams.toString(),
+            signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+          },
+          refreshRedirectHosts,
+          { presetId: presetId ?? 'unknown', stage: 'token_refresh' },
+        );
         if (!res.ok) {
+          log.warn('OAuth token refresh returned non-OK status', {
+            presetId: presetId ?? 'unknown',
+            stage: 'token_refresh',
+            httpStatus: res.status,
+          });
           if (res.status === 400 || res.status === 401) throw new HostError('MODEL_AUTH_REQUIRED');
           return { apiKey: accessToken };
         }

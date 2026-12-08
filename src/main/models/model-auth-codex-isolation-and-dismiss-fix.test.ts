@@ -10,6 +10,7 @@ import { isManagedRuntime } from '../../shared/model-runtimes';
 import { providerPreset } from '../../shared/provider-presets';
 import { createHostModelAndAuthWrappers } from '../core/host/model-auth-wrappers';
 import { createUnifiedInbox } from '../domains/inbox';
+import { getGlobalDiagnosticsLogger } from '../diagnostics/logger';
 import { createRuntime } from '../runtime/runs';
 import { openWorkspace } from '../storage/sqlite';
 import { createClaude } from './claude';
@@ -17,7 +18,7 @@ import { assertCodexThreadPermissions, codexThreadPermissions } from './codex-pe
 import type { ToolExecutionProfile } from './execution-profile';
 import { createModels } from './index';
 import { endpoint, resolveCopilotAccountUrl } from './network';
-import { createOAuthService } from './oauth';
+import { createOAuthService, fetchWithAllowedRedirects } from './oauth';
 import { createPi } from './pi';
 import { ChildProcesses } from './process';
 import { registerModelNetworkFetch } from './proxy-env';
@@ -782,4 +783,410 @@ test('External pi providers report reportsQuota=true and match moonshot-kimi-cod
     store.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('MiniMax CN and Global OAuth follow allowlisted HTTP 307 redirects across code, poll, and refresh with manual redirect per hop', async () => {
+  for (const variant of [
+    {
+      presetId: 'minimax-cn',
+      apiHost: 'api.minimaxi.com',
+      accountHost: 'account.minimaxi.com',
+      platformHost: 'platform.minimaxi.com',
+    },
+    {
+      presetId: 'minimax-global',
+      apiHost: 'api.minimax.io',
+      accountHost: 'account.minimax.io',
+      platformHost: 'platform.minimax.io',
+    },
+  ]) {
+    const secrets = makeMemorySecrets();
+    let clock = 1_796_716_900_000;
+    const seenUrls: string[] = [];
+    let pollCount = 0;
+
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = String(input);
+      seenUrls.push(url);
+      // Every hop must explicitly keep redirect: 'manual' and credentials: 'omit'.
+      assert.equal(init?.redirect, 'manual');
+      assert.equal(init?.credentials, 'omit');
+      assert.equal(init?.method, 'POST');
+      const params = new URLSearchParams(String(init?.body ?? ''));
+
+      if (url === `https://${variant.apiHost}/oauth/code`) {
+        return new Response(null, {
+          status: 307,
+          headers: { location: `https://${variant.accountHost}/oauth2/device/code` },
+        });
+      }
+      if (url === `https://${variant.accountHost}/oauth2/device/code`) {
+        assert.equal(params.get('response_type'), 'code');
+        assert.equal(params.get('code_challenge_method'), 'S256');
+        assert.equal(params.get('client_id'), '78257093-7e40-4613-99e0-527b14b39113');
+        return new Response(
+          JSON.stringify({
+            base_resp: { status_code: 0, status_msg: 'success' },
+            user_code: 'V7UY-2YWV',
+            verification_uri: `https://${variant.platformHost}/oauth-authorize?user_code=V7UY-2YWV`,
+            expired_in: clock + 300_000,
+            interval: 3000,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url === `https://${variant.apiHost}/oauth/token`) {
+        return new Response(null, {
+          status: 307,
+          headers: { location: `https://${variant.accountHost}/oauth2/token` },
+        });
+      }
+      if (url === `https://${variant.accountHost}/oauth2/token`) {
+        const grantType = params.get('grant_type');
+        if (grantType === 'refresh_token') {
+          assert.equal(params.get('refresh_token'), 'mm-refresh-307');
+          return new Response(
+            JSON.stringify({
+              access_token: 'mm-access-refreshed-307',
+              refresh_token: 'mm-refresh-307-v2',
+              expired_in: clock + 7_200_000,
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        assert.equal(grantType, 'urn:ietf:params:oauth:grant-type:user_code');
+        assert.equal(params.get('user_code'), 'V7UY-2YWV');
+        assert.ok((params.get('code_verifier') ?? '').length >= 32);
+        pollCount += 1;
+        if (pollCount === 1) {
+          return new Response(JSON.stringify({ status: 'pending' }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            access_token: 'mm-access-307',
+            refresh_token: 'mm-refresh-307',
+            expired_in: clock + 3_600_000,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    };
+
+    const oauth = createOAuthService(secrets, {
+      fetchImpl,
+      now: () => clock,
+      sleep: async (ms) => {
+        clock += ms;
+      },
+    });
+
+    try {
+      const started = await oauth.start(variant.presetId);
+      assert.equal(started.phase, 'authorized');
+      assert.equal(started.userCode, 'V7UY-2YWV');
+      assert.equal(started.verificationUrl, `https://${variant.platformHost}/oauth-authorize?user_code=V7UY-2YWV`);
+
+      const authorized = oauth.consumeAuthorized(started.sessionId);
+      assert.equal(authorized.blob.access_token, 'mm-access-307');
+
+      await secrets.set('mm-307', JSON.stringify({ apiKey: authorized.blob.access_token, oauth: authorized.blob }));
+      clock = (authorized.blob.expires_at ?? clock) - 30_000;
+      const refreshed = await oauth.resolveCredentials('mm-307');
+      assert.equal(refreshed?.apiKey, 'mm-access-refreshed-307');
+
+      assert.deepEqual(seenUrls, [
+        `https://${variant.apiHost}/oauth/code`,
+        `https://${variant.accountHost}/oauth2/device/code`,
+        `https://${variant.apiHost}/oauth/token`,
+        `https://${variant.accountHost}/oauth2/token`,
+        `https://${variant.apiHost}/oauth/token`,
+        `https://${variant.accountHost}/oauth2/token`,
+        `https://${variant.apiHost}/oauth/token`,
+        `https://${variant.accountHost}/oauth2/token`,
+      ]);
+    } finally {
+      oauth.close();
+    }
+  }
+});
+
+test('OAuth allowlisted redirect follower rejects untrusted hosts, HTTP downgrades, custom ports, missing Location, and hop loops fail-closed', async () => {
+  const cases: Array<{
+    name: string;
+    location?: string;
+    expectedError: string;
+    maxCalls: number;
+  }> = [
+    {
+      name: 'untrusted external host',
+      location: 'https://evil.example.com/oauth2/device/code',
+      expectedError: 'MODEL_AUTH_URL_INVALID',
+      maxCalls: 1,
+    },
+    {
+      name: 'HTTP scheme downgrade',
+      location: 'http://account.minimaxi.com/oauth2/device/code',
+      expectedError: 'MODEL_AUTH_URL_INVALID',
+      maxCalls: 1,
+    },
+    {
+      name: 'custom port on allowlisted host',
+      location: 'https://account.minimaxi.com:8443/oauth2/device/code',
+      expectedError: 'MODEL_AUTH_URL_INVALID',
+      maxCalls: 1,
+    },
+    {
+      name: 'embedded credentials on allowlisted host',
+      location: 'https://user:pass@account.minimaxi.com/oauth2/device/code',
+      expectedError: 'MODEL_AUTH_URL_INVALID',
+      maxCalls: 1,
+    },
+    {
+      name: 'protocol-relative external host',
+      location: '//evil.example.com/oauth2/device/code',
+      expectedError: 'MODEL_AUTH_URL_INVALID',
+      maxCalls: 1,
+    },
+    {
+      name: 'non-API browser host rejected for token/code POST redirect',
+      location: 'https://platform.minimaxi.com/oauth2/device/code',
+      expectedError: 'MODEL_AUTH_URL_INVALID',
+      maxCalls: 1,
+    },
+    {
+      name: 'missing Location header',
+      location: undefined,
+      expectedError: 'MODEL_AUTH_FAILED',
+      maxCalls: 1,
+    },
+    {
+      name: 'redirect loop exceeding hop limit',
+      location: 'https://account.minimaxi.com/oauth2/device/code',
+      expectedError: 'MODEL_AUTH_FAILED',
+      maxCalls: 4,
+    },
+  ];
+
+  for (const tc of cases) {
+    const secrets = makeMemorySecrets();
+    const called: string[] = [];
+    const oauth = createOAuthService(secrets, {
+      fetchImpl: async (input) => {
+        const url = String(input);
+        called.push(url);
+        return new Response(null, {
+          status: 307,
+          headers: tc.location ? { location: tc.location } : {},
+        });
+      },
+    });
+    try {
+      const started = await oauth.start('minimax-cn');
+      assert.equal(started.phase, 'failed', tc.name);
+      assert.equal(started.error, tc.expectedError, tc.name);
+      assert.equal(called.length, tc.maxCalls, tc.name);
+      assert.ok(
+        called.every((u) => !u.includes('evil.example.com') && !u.startsWith('http://')),
+        tc.name,
+      );
+    } finally {
+      oauth.close();
+    }
+  }
+
+  // Token refresh must also refuse redirects to non-allowlisted hosts before sending credentials there.
+  const secrets = makeMemorySecrets();
+  const refreshCalled: string[] = [];
+  await secrets.set(
+    'mm-evil-refresh',
+    JSON.stringify({
+      apiKey: 'expired-tok',
+      oauth: {
+        access_token: 'expired-tok',
+        refresh_token: 'secret-refresh-tok',
+        expires_at: 1_000,
+        obtained_at: 0,
+        presetId: 'minimax-cn',
+        tokenUrl: 'https://api.minimaxi.com/oauth/token',
+        clientId: '78257093-7e40-4613-99e0-527b14b39113',
+      },
+    }),
+  );
+  const oauth = createOAuthService(secrets, {
+    now: () => 500_000,
+    fetchImpl: async (input) => {
+      refreshCalled.push(String(input));
+      return new Response(null, {
+        status: 307,
+        headers: { location: 'https://evil.example.com/steal-token' },
+      });
+    },
+  });
+  try {
+    await assert.rejects(() => oauth.resolveCredentials('mm-evil-refresh'), { code: 'MODEL_AUTH_URL_INVALID' });
+    assert.deepEqual(refreshCalled, ['https://api.minimaxi.com/oauth/token']);
+  } finally {
+    oauth.close();
+  }
+});
+
+test('fetchWithAllowedRedirects strips sensitive headers cross-origin, downgrades POST on 301/302/303, preserves POST on 308, rejects bad initialUrl, and logs sanitized runtime warnings', async () => {
+  // 1. Disallowed initialUrl is rejected before invoking fetchImpl.
+  let initialCalled = false;
+  await assert.rejects(
+    () =>
+      fetchWithAllowedRedirects(
+        async () => {
+          initialCalled = true;
+          return new Response('ok', { status: 200 });
+        },
+        'https://evil.example.com/oauth/token',
+        { method: 'POST', body: 'a=1' },
+        ['api.minimaxi.com', 'account.minimaxi.com'],
+        { presetId: 'minimax-cn', stage: 'token_refresh' },
+      ),
+    { code: 'MODEL_AUTH_URL_INVALID' },
+  );
+  assert.equal(initialCalled, false);
+
+  // 2. Cross-origin 308 preserves POST + body while stripping authorization, x-nous-refresh-token, cookie, and proxy-authorization.
+  const hop2Snapshot: { method?: string; body?: unknown; headers?: Headers; credentials?: RequestCredentials } = {};
+  const res308 = await fetchWithAllowedRedirects(
+    async (input, init) => {
+      const url = String(input);
+      assert.equal(init?.redirect, 'manual');
+      assert.equal(init?.credentials, 'omit');
+      if (url === 'https://api.minimaxi.com/oauth/token') {
+        return new Response(null, {
+          status: 308,
+          headers: { location: 'https://account.minimaxi.com/oauth2/token' },
+        });
+      }
+      hop2Snapshot.method = init?.method;
+      hop2Snapshot.body = init?.body;
+      hop2Snapshot.headers = new Headers(init?.headers);
+      hop2Snapshot.credentials = init?.credentials;
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    },
+    'https://api.minimaxi.com/oauth/token',
+    {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        authorization: 'Bearer secret-bearer-token',
+        'x-nous-refresh-token': 'secret-nous-refresh',
+        cookie: 'session=secret-cookie',
+        'proxy-authorization': 'Basic secret-proxy',
+        accept: 'application/json',
+      },
+      body: 'grant_type=refresh_token&refresh_token=secret-rt-999',
+    },
+    ['api.minimaxi.com', 'account.minimaxi.com'],
+    { presetId: 'minimax-cn', stage: 'token_refresh' },
+  );
+  assert.equal(res308.status, 200);
+  assert.equal(hop2Snapshot.method, 'POST');
+  assert.equal(hop2Snapshot.body, 'grant_type=refresh_token&refresh_token=secret-rt-999');
+  assert.equal(hop2Snapshot.headers?.get('content-type'), 'application/x-www-form-urlencoded');
+  assert.equal(hop2Snapshot.headers?.get('accept'), 'application/json');
+  assert.equal(hop2Snapshot.headers?.get('authorization'), null);
+  assert.equal(hop2Snapshot.headers?.get('x-nous-refresh-token'), null);
+  assert.equal(hop2Snapshot.headers?.get('cookie'), null);
+  assert.equal(hop2Snapshot.headers?.get('proxy-authorization'), null);
+
+  // 3. 301, 302, and 303 convert POST to GET and drop body, content-type, and content-length.
+  for (const status of [301, 302, 303] as const) {
+    let secondMethod: string | undefined;
+    let secondBody: unknown = 'unchanged';
+    let secondHeaders: Headers | undefined;
+    const res = await fetchWithAllowedRedirects(
+      async (input, init) => {
+        if (String(input) === 'https://api.minimaxi.com/oauth/code') {
+          return new Response(null, {
+            status,
+            headers: { location: 'https://account.minimaxi.com/oauth2/device/code' },
+          });
+        }
+        secondMethod = init?.method;
+        secondBody = init?.body;
+        secondHeaders = new Headers(init?.headers);
+        return new Response('ok', { status: 200 });
+      },
+      'https://api.minimaxi.com/oauth/code',
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/x-www-form-urlencoded',
+          'content-length': '12',
+          accept: 'application/json',
+        },
+        body: 'client_id=ab',
+      },
+      ['api.minimaxi.com', 'account.minimaxi.com'],
+      { presetId: 'minimax-cn', stage: 'device_code_start' },
+    );
+    assert.equal(res.status, 200);
+    assert.equal(secondMethod, 'GET', `status ${status}`);
+    assert.equal(secondBody, undefined, `status ${status}`);
+    assert.equal(secondHeaders?.get('content-type'), null, `status ${status}`);
+    assert.equal(secondHeaders?.get('content-length'), null, `status ${status}`);
+  }
+
+  // 4. Non-API browser host (www.kimi.com) is rejected on Kimi Code device-code redirect.
+  const kimiSecrets = makeMemorySecrets();
+  const kimiOAuth = createOAuthService(kimiSecrets, {
+    fetchImpl: async () =>
+      new Response(null, { status: 307, headers: { location: 'https://www.kimi.com/oauth/device' } }),
+  });
+  try {
+    const kimiStarted = await kimiOAuth.start('moonshot-kimi-code');
+    assert.equal(kimiStarted.phase, 'failed');
+    assert.equal(kimiStarted.error, 'MODEL_AUTH_URL_INVALID');
+  } finally {
+    kimiOAuth.close();
+  }
+
+  // 5. Sanitized models:oauth runtime warning logs capture failure metadata without leaking secrets or response bodies.
+  const logSecrets = makeMemorySecrets();
+  const logOAuth = createOAuthService(logSecrets, {
+    fetchImpl: async () =>
+      new Response(JSON.stringify({ error: 'invalid_client', raw_secret_body: 'LEAK_CHECK_998877' }), {
+        status: 401,
+        headers: { 'content-type': 'application/json' },
+      }),
+  });
+  try {
+    const failed = await logOAuth.start('minimax-cn');
+    assert.equal(failed.phase, 'failed');
+    assert.equal(failed.error, 'MODEL_AUTH_FAILED');
+  } finally {
+    logOAuth.close();
+  }
+  const logEntries = getGlobalDiagnosticsLogger().tail({ scope: 'models:oauth', limit: 20 }).records;
+  const startWarn = logEntries.find(
+    (entry) =>
+      entry.stream === 'runtime' &&
+      entry.level === 'warn' &&
+      entry.data?.presetId === 'minimax-cn' &&
+      entry.data?.stage === 'device_code_start' &&
+      entry.data?.httpStatus === 401,
+  );
+  assert.ok(startWarn, 'Expected sanitized models:oauth runtime warning log for device_code_start 401');
+  const sessionWarn = logEntries.find(
+    (entry) =>
+      entry.stream === 'runtime' &&
+      entry.level === 'warn' &&
+      entry.data?.presetId === 'minimax-cn' &&
+      entry.data?.stage === 'session' &&
+      entry.data?.errorCode === 'MODEL_AUTH_FAILED',
+  );
+  assert.ok(sessionWarn, 'Expected sanitized models:oauth runtime warning log for session failure');
+  const serializedLogs = JSON.stringify(logEntries);
+  assert.ok(!serializedLogs.includes('LEAK_CHECK_998877'), 'Raw response body must never appear in logs');
+  assert.ok(!serializedLogs.includes('secret-rt-999'), 'Refresh token must never appear in logs');
+  assert.ok(!serializedLogs.includes('secret-bearer-token'), 'Bearer token must never appear in logs');
 });
