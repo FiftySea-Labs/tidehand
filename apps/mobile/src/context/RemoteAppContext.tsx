@@ -89,13 +89,11 @@ import {
 import type {
   CrossHostAttentionItem,
   HostSummarySnapshot,
-  MobileActiveGroupRunEntry,
   MobileConnectionSecurityEvent,
   PairingProgressState,
   QueuedSessionRun,
   RemoteAppActionsValue,
   RunTarget,
-  UploadedMobileAttachment,
 } from './remote-app/types';
 import { useBotMemoryAndFollowUpActions } from './remote-app/useBotMemoryAndFollowUpActions';
 import { useCapabilitiesAndOnboardingActions } from './remote-app/useCapabilitiesAndOnboardingActions';
@@ -129,7 +127,7 @@ export type {
   RemoteAppActionsValue,
   RunTarget,
   UploadedMobileAttachment,
-};
+} from './remote-app/types';
 
 const RemoteActionsContext = createContext<RemoteAppActionsValue | null>(null);
 
@@ -155,11 +153,7 @@ const metaPersister = createDebouncedMetaPersister(workspaceCache, 1_000);
 const hostManager = createMobileHostManager({
   secrets: secretStorage,
   workspaceCache,
-  mediaCache: {
-    async wipeHostMedia(hostId: string) {
-      await wipeHostMediaDir(hostId);
-    },
-  },
+  mediaCache: { wipeHostMedia: (hostId: string) => wipeHostMediaDir(hostId) },
 });
 
 export function RemoteAppProvider(props: { children: React.ReactNode }) {
@@ -520,6 +514,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
   const { runPageCacheWrite, hydrateOfflinePagesLazy, hydrateOfflineSkeleton } = useOfflineCacheHydration({
     workspaceCache,
     draftStore,
+    durableOutbox,
     activeHostRef,
     hostSwitchEpochRef,
     hydrationStateRef,
@@ -648,6 +643,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         pageEtagBySessionRef,
         nextBeforeSeqRef,
         workspaceCache,
+        ...resilienceDeps,
         setEffectiveAcl,
         setConversationsByBot,
         setBots,
@@ -849,6 +845,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         );
       }
 
+      await durableOutbox.loadHost(hostId).catch(() => []);
       await commitHostSnapshotAndOpenFirstBot({
         hostId,
         rpc,

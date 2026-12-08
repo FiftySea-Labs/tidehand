@@ -1412,7 +1412,7 @@ export function createBotChatController(
           steerOutbox.set(steerKey, reqId);
         }
         const res = await client.invoke<{
-          delivery?: 'steered' | 'queued';
+          delivery?: 'steered' | 'queued' | 'answered_input';
           runId?: string;
           reason?: SteerFallbackReason | string;
         }>('runs.steerActive', {
@@ -1424,10 +1424,12 @@ export function createBotChatController(
         });
         steerOutbox.delete(steerKey);
         if (res?.runId && !client.hasNegotiatedCapability('delta-sync-v1')) {
-          void client.subscribe([`run:${res.runId}`]).catch(() => {});
+          void client.subscribe([`run:${res.runId}`]).catch(() => {
+            // Best-effort run topic subscription for legacy hosts.
+          });
         }
         return {
-          delivery: res?.delivery === 'steered' ? 'steered' : 'queued',
+          delivery: res?.delivery === 'steered' || res?.delivery === 'answered_input' ? 'steered' : 'queued',
           runId: res?.runId,
           ...(res?.reason ? { reason: res.reason } : {}),
         };

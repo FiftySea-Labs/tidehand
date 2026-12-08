@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { KeyValueStorage } from '@tidehand/remote-protocol';
-import { createHostAccessRevisionTracker } from '../../context/remote-app/helpers';
+import { createHostAccessRevisionTracker, DEFAULT_MODEL_CATALOG_CACHE_TTL_MS } from '../../context/remote-app/helpers';
 import type { MobileChatMessage, MobileModelCatalog } from './botChatStore';
 import {
   createDurableOutboxStore,
@@ -11,6 +11,7 @@ import {
   projectSessionMessagesWithOutbox,
   type DurableOutboxEntry,
 } from './durableOutbox';
+import { projectStreamMessages } from './streamProjection';
 
 function createMemoryStorage(): KeyValueStorage & { dump: () => Map<string, string> } {
   const backing = new Map<string, string>();
@@ -322,4 +323,219 @@ test('host removal/revocation clears pending outbox entries and bumps mobile hos
   tracker.bumpHost('host-healthy');
   assert.equal(catalogCache.get('host-healthy'), undefined);
   assert.equal(catalogCache.set('host-healthy', sampleCatalog, revHealthy), false);
+});
+
+test('serialized persistHost/clearHost and clearEpochByHost prevent lost parallel writes and post-clear resurrection', async () => {
+  const backing = new Map<string, string>();
+  let releaseDelayedGet: (() => void) | undefined;
+  let onDelayedGetEntered: (() => void) | undefined;
+  let delayNextGet = false;
+  let releaseDelayedSet: (() => void) | undefined;
+  let onDelayedSetEntered: (() => void) | undefined;
+  let delayNextSet = false;
+
+  const storage: KeyValueStorage = {
+    async getItem(key) {
+      if (delayNextGet) {
+        delayNextGet = false;
+        const wait = new Promise<void>((r) => {
+          releaseDelayedGet = r;
+        });
+        onDelayedGetEntered?.();
+        await wait;
+      }
+      return backing.get(key) ?? null;
+    },
+    async setItem(key, value) {
+      if (delayNextSet) {
+        delayNextSet = false;
+        const wait = new Promise<void>((r) => {
+          releaseDelayedSet = r;
+        });
+        onDelayedSetEntered?.();
+        await wait;
+      }
+      backing.set(key, value);
+    },
+    async removeItem(key) {
+      backing.delete(key);
+    },
+  };
+
+  // 1. Rapid parallel enqueues serialize cleanly with zero lost writes and strictly monotonic seq.
+  const outbox = createDurableOutboxStore({ storage, now: () => 1_000 });
+  const [e1, e2, e3] = await Promise.all([
+    outbox.enqueue({ hostId: 'host-par', botId: 'b1', sessionId: 's1', text: 'A' }),
+    outbox.enqueue({ hostId: 'host-par', botId: 'b1', sessionId: 's1', text: 'B' }),
+    outbox.enqueue({ hostId: 'host-par', botId: 'b1', sessionId: 's1', text: 'C' }),
+  ]);
+  assert.deepEqual([e1.seq, e2.seq, e3.seq], [1, 2, 3]);
+  const reloaded = createDurableOutboxStore({ storage, now: () => 2_000 });
+  assert.deepEqual(
+    (await reloaded.loadHost('host-par')).map((e) => e.text),
+    ['A', 'B', 'C'],
+  );
+
+  // 2. clearHost racing with an in-flight loadHost discards stale persisted payload (no resurrection).
+  const storeRaceLoad = createDurableOutboxStore({ storage, now: () => 3_000 });
+  delayNextGet = true;
+  const getEntered = new Promise<void>((r) => {
+    onDelayedGetEntered = r;
+  });
+  const inflightLoad = storeRaceLoad.loadHost('host-par');
+  await getEntered;
+  const clearPromise = storeRaceLoad.clearHost('host-par');
+  releaseDelayedGet?.();
+  await Promise.all([inflightLoad, clearPromise]);
+  assert.equal(storeRaceLoad.listHost('host-par').length, 0);
+  assert.equal(backing.get('tidehand:durable-outbox:v1:host-par'), undefined);
+
+  // 3. clearHost racing with an in-flight persistHost leaves storage cleanly deleted.
+  const storeRaceWrite = createDurableOutboxStore({ storage, now: () => 4_000 });
+  delayNextSet = true;
+  const setEntered = new Promise<void>((r) => {
+    onDelayedSetEntered = r;
+  });
+  const inflightEnqueue = storeRaceWrite.enqueue({
+    hostId: 'host-write-race',
+    botId: 'b1',
+    sessionId: 's1',
+    text: 'Stale write',
+  });
+  await setEntered;
+  const clearAfterEnqueue = storeRaceWrite.clearHost('host-write-race');
+  releaseDelayedSet?.();
+  await Promise.all([inflightEnqueue, clearAfterEnqueue]);
+  assert.equal(storeRaceWrite.listHost('host-write-race').length, 0);
+  assert.equal(backing.get('tidehand:durable-outbox:v1:host-write-race'), undefined);
+});
+
+test('reconnect flushHost adopts fresh sendFn during a dying pass without spinning and preserves session FIFO guard', async () => {
+  const storage = createMemoryStorage();
+  const outbox = createDurableOutboxStore({ storage, now: () => 1_000 });
+  const msg1 = await outbox.enqueue({ hostId: 'host-1', botId: 'b1', sessionId: 's1', text: 'First' });
+  assert.equal(outbox.hasPendingSessionEntries('host-1', 'b1', 's1'), true);
+
+  let releaseDyingSend!: () => void;
+  let dyingCalls = 0;
+  let freshCalls = 0;
+  const dyingFlush = outbox.flushHost('host-1', async () => {
+    dyingCalls += 1;
+    await new Promise<void>((r) => {
+      releaseDyingSend = r;
+    });
+    throw Object.assign(new Error('Old socket closed'), { code: 'TRANSPORT_CLOSED' });
+  });
+
+  // Wait until the dying sendFn is actively in flight.
+  await new Promise<void>((r) => setImmediate(r));
+  assert.equal(dyingCalls, 1);
+
+  // Reconnect triggers a new flushHost with a healthy sendFn while the dying pass is still running!
+  const reconnectFlush = outbox.flushHost('host-1', async (entry) => {
+    freshCalls += 1;
+    return { messageId: `srv-${entry.seq}`, runId: `run-${entry.seq}`, requestId: entry.clientRequestId };
+  });
+
+  // Complete the dying pass -> must automatically trigger ONE follow-up pass with the fresh sendFn!
+  releaseDyingSend();
+  const result = await Promise.all([dyingFlush, reconnectFlush]);
+  assert.equal(dyingCalls, 1);
+  assert.equal(freshCalls, 1);
+  assert.deepEqual(result[0], { sent: 1, failed: 0, deferred: 1 });
+  assert.ok(outbox.getEntry(msg1.id)?.deliveryAcceptedAt !== undefined);
+  assert.equal(outbox.hasPendingSessionEntries('host-1', 'b1', 's1'), false);
+
+  // Standalone dying flush with NO reconnect caller runs once and exits cleanly without spinning.
+  const msg2 = await outbox.enqueue({ hostId: 'host-1', botId: 'b1', sessionId: 's1', text: 'Second' });
+  let soloCalls = 0;
+  const soloRes = await outbox.flushHost('host-1', async () => {
+    soloCalls += 1;
+    throw Object.assign(new Error('Still offline'), { code: 'HOST_OFFLINE' });
+  });
+  assert.equal(soloCalls, 1);
+  assert.deepEqual(soloRes, { sent: 0, failed: 0, deferred: 1 });
+  assert.equal(outbox.getEntry(msg2.id)?.status, 'queued_offline');
+});
+
+test('HostAccessRevisionCache enforces bounded 45s TTL and projectStreamMessages propagates outbox status updates', () => {
+  let clock = 10_000;
+  const tracker = createHostAccessRevisionTracker(() => clock);
+  const cache = tracker.createCatalogCache<MobileModelCatalog>();
+  const rev = tracker.getRevision('host-ttl');
+  const catalog: MobileModelCatalog = {
+    connections: [{ id: 'c1', name: 'Primary', enabled: true }],
+    models: [{ id: 'm1', modelId: 'gpt-5', connectionId: 'c1', available: true }],
+    routes: [],
+  };
+
+  assert.equal(cache.set('host-ttl', catalog, rev), true);
+  assert.deepEqual(cache.get('host-ttl'), catalog);
+
+  clock += DEFAULT_MODEL_CATALOG_CACHE_TTL_MS - 1;
+  assert.deepEqual(cache.get('host-ttl'), catalog);
+
+  clock += 1;
+  assert.equal(cache.get('host-ttl'), undefined);
+
+  // projectStreamMessages preserves untouched rows while updating outboxStatus/outboxError/pending changes.
+  const untouched: MobileChatMessage = { id: 'h-1', role: 'assistant', text: 'Hi', createdAt: 100 };
+  const queued: MobileChatMessage = {
+    id: 'outbox-1',
+    role: 'user',
+    text: 'Hello',
+    createdAt: 200,
+    pending: true,
+    outboxEntryId: '1',
+    outboxStatus: 'queued_offline',
+  };
+  const sending: MobileChatMessage = { ...queued, outboxStatus: 'sending' };
+  const failed: MobileChatMessage = {
+    ...queued,
+    pending: false,
+    outboxStatus: 'failed',
+    outboxError: 'Permission denied',
+  };
+
+  const step1 = projectStreamMessages([untouched, queued], [untouched, sending]);
+  assert.equal(step1[0], untouched);
+  assert.equal(step1[1]?.outboxStatus, 'sending');
+
+  const step2 = projectStreamMessages(step1, [untouched, failed]);
+  assert.equal(step2[0], untouched);
+  assert.equal(step2[1]?.outboxStatus, 'failed');
+  assert.equal(step2[1]?.outboxError, 'Permission denied');
+  assert.equal(step2[1]?.pending, false);
+});
+
+test('accepted outbox entries are pruned after TTL or once older than loaded history page', async () => {
+  let clock = 1_000;
+  const storage = createMemoryStorage();
+  const outbox = createDurableOutboxStore({
+    storage,
+    now: () => clock,
+    acceptedEntryTtlMs: 60_000,
+  });
+
+  const entry = await outbox.enqueue({ hostId: 'host-1', botId: 'b1', sessionId: 's1', text: 'Old accepted' });
+  await outbox.markAccepted(entry.id, { messageId: 'srv-old' });
+  assert.equal(outbox.listHost('host-1').length, 1);
+
+  // Older than oldest history message -> pruned cleanly even if server deleted/trimmed it.
+  const prunedByAge = await outbox.reconcileSession('host-1', 's1', [
+    { id: 'srv-newer', seq: 10, role: 'user', text: 'Newer turn', createdAt: 5_000 },
+  ]);
+  assert.equal(prunedByAge, true);
+  assert.equal(outbox.listHost('host-1').length, 0);
+
+  // Accepted entry exceeding TTL -> pruned on reload.
+  const entry2 = await outbox.enqueue({ hostId: 'host-1', botId: 'b1', sessionId: 's1', text: 'Expired accepted' });
+  await outbox.markAccepted(entry2.id, { messageId: 'srv-exp' });
+  clock += 60_001;
+  const reloaded = createDurableOutboxStore({
+    storage,
+    now: () => clock,
+    acceptedEntryTtlMs: 60_000,
+  });
+  assert.equal((await reloaded.loadHost('host-1')).length, 0);
 });

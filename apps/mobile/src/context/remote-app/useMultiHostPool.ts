@@ -141,9 +141,11 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
     async (preferredHostId?: string) => {
       const buildEpoch = ++poolBuildEpochRef.current;
       poolRef.current?.stopAll();
-      for (const conn of connectionsByHostRef.current.values()) {
+      for (const [prevHostId, conn] of connectionsByHostRef.current.entries()) {
+        hostAccessRevisions.bumpHost(prevHostId);
         conn.close(1000, 'pool_restart');
       }
+      modelCatalogCache.clear();
       connectionsByHostRef.current.clear();
       for (const att of attentionCtrlsByHostRef.current.values()) {
         att.dispose();
@@ -393,6 +395,8 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
             },
             onClosed: (code, reason) => {
               if (lanConnRef && connectionsByHostRef.current.get(hostId) === lanConnRef) {
+                hostAccessRevisions.bumpHost(hostId);
+                modelCatalogCache.invalidateHost(hostId);
                 connectionsByHostRef.current.delete(hostId);
                 poolInstance.reportHostClosed(hostId, code, reason);
               }
@@ -448,6 +452,8 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
             },
             onClosed: (code, reason) => {
               if (overlayConnRef && connectionsByHostRef.current.get(hostId) === overlayConnRef) {
+                hostAccessRevisions.bumpHost(hostId);
+                modelCatalogCache.invalidateHost(hostId);
                 connectionsByHostRef.current.delete(hostId);
                 poolInstance.reportHostClosed(hostId, code, reason);
               }

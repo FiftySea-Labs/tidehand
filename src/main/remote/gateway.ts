@@ -798,6 +798,13 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
     transferManager.cancelDeviceTransfers(deviceId);
   }
 
+  function disconnectAllDevices(): void {
+    accessRevisions.bumpGlobal();
+    for (const deviceId of eventBus.connectedDeviceIds()) {
+      disconnectDevice(deviceId);
+    }
+  }
+
   function close(): void {
     deviceCapabilities.clear();
     inflightReads.clear();
@@ -816,6 +823,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
     notifyAclChanged,
     notifyDeviceAclChanged,
     disconnectDevice,
+    disconnectAllDevices,
     close,
   };
 }

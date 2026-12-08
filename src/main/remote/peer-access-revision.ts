@@ -24,6 +24,8 @@ export interface RevisionedReadResult<T> {
 
 export class AccessRevisionTracker {
   private globalRevision = 1;
+  /** Bumped exclusively on host-wide ACL/disconnect-all invalidations so Peer B revocation never fails Peer A RPCs. */
+  private globalAclRevision = 1;
   private readonly peers = new Map<string, PeerAccessState>();
   private readonly now: () => number;
 
@@ -34,17 +36,21 @@ export class AccessRevisionTracker {
   /**
    * Returns a deterministic cache partition token.
    * When `peerId` is omitted, returns the monotonic global revision.
-   * When `peerId` is supplied, encodes both global and peer-specific revisions plus status.
+   * When `peerId` is supplied, encodes `globalAclRevision`, peer revision, and status.
    */
   getRevision(peerId?: string): string {
     if (!peerId) return String(this.globalRevision);
     const entry = this.peers.get(peerId);
-    if (!entry) return `0:active`;
-    return `${entry.revision}:${entry.status}`;
+    if (!entry) return `${this.globalAclRevision}:0:active`;
+    return `${this.globalAclRevision}:${entry.revision}:${entry.status}`;
   }
 
   getGlobalRevision(): number {
     return this.globalRevision;
+  }
+
+  getGlobalAclRevision(): number {
+    return this.globalAclRevision;
   }
 
   getPeerState(peerId: string): Readonly<PeerAccessState> | undefined {
@@ -79,6 +85,7 @@ export class AccessRevisionTracker {
 
   bumpGlobal(): number {
     this.globalRevision += 1;
+    this.globalAclRevision += 1;
     return this.globalRevision;
   }
 

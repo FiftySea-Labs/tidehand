@@ -93,36 +93,65 @@ const CATEGORY_TO_MESSAGE_KEY: Record<ImFailureCategory, MainStaticKey> = {
   generic: 'main.im.error.generic',
 };
 
-const EMBEDDED_CODE_RE = /\[?([A-Z][A-Z0-9_]{3,})\]?/;
+const KNOWN_ERROR_CODE_SETS: ReadonlyArray<{ codes: ReadonlySet<string>; category: ImFailureCategory }> = [
+  { codes: HOST_OFFLINE_CODES, category: 'host_offline' },
+  { codes: CONNECTION_DISABLED_CODES, category: 'connection_disabled' },
+  { codes: AUTH_REQUIRED_CODES, category: 'auth_required' },
+  { codes: RATE_LIMITED_CODES, category: 'rate_limited' },
+  { codes: TIMEOUT_CODES, category: 'timeout' },
+  { codes: MODEL_UNAVAILABLE_CODES, category: 'model_unavailable' },
+  { codes: PROVIDER_FAILED_CODES, category: 'provider_failed' },
+];
+
+function isKnownImErrorCode(code: string): boolean {
+  return KNOWN_ERROR_CODE_SETS.some((entry) => entry.codes.has(code));
+}
+
+const EMBEDDED_CODE_RE = /\b([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)\b/g;
+
+function extractCodeFromString(raw: string): string | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (/^[A-Z][A-Z0-9_]{2,}$/.test(trimmed)) return trimmed;
+  let firstMatch: string | undefined;
+  for (const match of trimmed.matchAll(EMBEDDED_CODE_RE)) {
+    const token = match[1];
+    if (!token) continue;
+    if (!firstMatch) firstMatch = token;
+    if (isKnownImErrorCode(token)) return token;
+  }
+  return firstMatch;
+}
 
 /**
  * Extracts a normalized uppercase internal error code from a string, HostError,
- * or unknown thrown error without leaking raw details back to external IM users.
+ * nested `{ error: { code } }`, or unknown thrown error without leaking raw details.
  */
-export function extractImErrorCode(error: unknown): string | undefined {
+export function extractImErrorCode(error: unknown, depth = 0): string | undefined {
+  if (depth > 4) return undefined;
   if (error instanceof HostError && typeof error.code === 'string' && error.code.trim()) {
     return error.code.trim().toUpperCase();
   }
   if (error && typeof error === 'object') {
-    const record = error as { code?: unknown; error?: unknown; message?: unknown };
+    const record = error as { code?: unknown; error?: unknown; message?: unknown; cause?: unknown };
     if (typeof record.code === 'string' && record.code.trim()) {
       return record.code.trim().toUpperCase();
     }
-    if (typeof record.error === 'string' && record.error.trim()) {
-      const fromError = extractImErrorCode(record.error);
+    if (record.error !== undefined) {
+      const fromError = extractImErrorCode(record.error, depth + 1);
       if (fromError) return fromError;
     }
     if (typeof record.message === 'string' && record.message.trim()) {
-      return extractImErrorCode(record.message);
+      const fromMessage = extractCodeFromString(record.message);
+      if (fromMessage) return fromMessage;
+    }
+    if (record.cause !== undefined) {
+      return extractImErrorCode(record.cause, depth + 1);
     }
     return undefined;
   }
   if (typeof error !== 'string') return undefined;
-  const trimmed = error.trim();
-  if (!trimmed) return undefined;
-  if (/^[A-Z][A-Z0-9_]{2,}$/.test(trimmed)) return trimmed;
-  const match = EMBEDDED_CODE_RE.exec(trimmed);
-  return match?.[1];
+  return extractCodeFromString(error);
 }
 
 /**

@@ -108,6 +108,13 @@ test('formatImFailureNotice translates raw technical error codes into concise lo
 
   assert.equal(extractImErrorCode(new HostError('HOST_OFFLINE')), 'HOST_OFFLINE');
   assert.equal(extractImErrorCode('[MODEL_PROTOCOL_TIMEOUT] upstream timed out'), 'MODEL_PROTOCOL_TIMEOUT');
+  assert.equal(extractImErrorCode('ERROR: HOST_OFFLINE'), 'HOST_OFFLINE');
+  assert.equal(extractImErrorCode('HTTP 503 [MODEL_PROVIDER_FAILED]'), 'MODEL_PROVIDER_FAILED');
+  assert.equal(extractImErrorCode('GATEWAY_WRAPPER caused MODEL_RATE_LIMITED'), 'MODEL_RATE_LIMITED');
+  assert.equal(extractImErrorCode({ error: { code: 'CONNECTION_AUTH_REQUIRED' } }), 'CONNECTION_AUTH_REQUIRED');
+  assert.equal(classifyImFailure('ERROR: HOST_OFFLINE'), 'host_offline');
+  assert.equal(classifyImFailure('HTTP 503 [MODEL_PROVIDER_FAILED]'), 'provider_failed');
+  assert.equal(classifyImFailure({ error: { code: 'CONNECTION_AUTH_REQUIRED' } }), 'auth_required');
   assert.equal(classifyImFailure('MODEL_RATE_LIMITED'), 'rate_limited');
   assert.equal(classifyImFailure('CONNECTION_AUTH_REQUIRED'), 'auth_required');
   assert.equal(classifyImFailure('CONNECTION_DISABLED'), 'connection_disabled');
@@ -342,6 +349,21 @@ test('smart routes skip offline/revoked/disabled candidates and fail over while 
   );
   assert.equal(pinnedRevoked.picked, undefined);
   assert.equal(pinnedRevoked.candidates[0]!.reason, 'MODEL_ACCESS_REVOKED');
+
+  // 4. strict_always_ask and allowFreshRoute: false MUST NEVER be bypassed when primary is unavailable!
+  const strictOfflineRes = resolve(
+    store,
+    { kind: 'modelRoute', routeId: 'route-smart' },
+    { unavailableConnectionIds: new Set(['conn-primary']), handoffPolicy: 'strict_always_ask' },
+  );
+  assert.equal(strictOfflineRes.candidates.find((c) => c.connectionId === 'conn-backup')?.status, 'needs_handoff');
+
+  const disallowFreshRes = resolve(
+    store,
+    { kind: 'modelRoute', routeId: 'route-smart' },
+    { unavailableConnectionIds: new Set(['conn-primary']), allowFreshRoute: false },
+  );
+  assert.equal(disallowFreshRes.candidates.find((c) => c.connectionId === 'conn-backup')?.status, 'needs_handoff');
 });
 
 test('AccessRevisionTracker invalidates cache and discards stale in-flight models.list on peer revocation', async () => {
@@ -439,4 +461,19 @@ test('AccessRevisionTracker invalidates cache and discards stale in-flight model
     assert.equal(afterRes.error.code, 'DEVICE_REVOKED');
   }
   assert.equal(invokeCount, countBefore);
+
+  // Revoking Peer B must NOT invalidate Peer A's unrelated in-flight RPC, while global ACL/disconnectAll DOES.
+  devices.admitDevice({ deviceId: 'peer-a', name: 'Phone A', platform: 'ios', publicKey: 'pk-a' });
+  devices.admitDevice({ deviceId: 'peer-b', name: 'Phone B', platform: 'ios', publicKey: 'pk-b' });
+  const revABefore = accessRevisions.getRevision('peer-a');
+  devices.revokeDevice('peer-b');
+  assert.equal(accessRevisions.getRevision('peer-a'), revABefore);
+  assert.equal(accessRevisions.isCurrent('peer-a', revABefore), true);
+
+  // Global ACL change (`notifyAclChanged`) or `disconnectAllDevices` bumps globalAclRevision and invalidates Peer A.
+  gateway.notifyAclChanged('member-deleted');
+  assert.equal(accessRevisions.isCurrent('peer-a', revABefore), false);
+  const revAAfterAcl = accessRevisions.getRevision('peer-a');
+  gateway.disconnectAllDevices();
+  assert.equal(accessRevisions.isCurrent('peer-a', revAAfterAcl), false);
 });

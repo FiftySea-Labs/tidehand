@@ -2,6 +2,11 @@ import type React from 'react';
 import { useCallback } from 'react';
 import type { EffectiveAclView, WorkspaceFrameCache } from '@tidehand/remote-protocol';
 import type { MobileBotSummary, MobileChatMessage, MobileConversationItem } from '../../features/bots/botChatStore';
+import {
+  mergeOutboxWithProjectedMessages,
+  type DurableOutboxEntry,
+  type DurableOutboxStore,
+} from '../../features/bots/durableOutbox';
 import { projectMetaSnapshotToMobileState } from '../../features/cache/workspaceCacheBridge';
 import type { bindSharedMobileDraftStore } from '../../features/composer/draftStore';
 import type { MobileFlowGroup, MobileFlowSummary, MobileScheduleSummary } from '../../features/flows/flowStore';
@@ -21,6 +26,7 @@ import type { HostSummarySnapshot } from './types';
 export interface OfflineCacheHydrationDeps {
   workspaceCache: WorkspaceFrameCache;
   draftStore: ReturnType<typeof bindSharedMobileDraftStore>;
+  durableOutbox: DurableOutboxStore;
   activeHostRef: React.MutableRefObject<PairedHostCredential | null>;
   hostSwitchEpochRef: React.MutableRefObject<number>;
   hydrationStateRef: React.MutableRefObject<WorkspaceHydrationState>;
@@ -48,6 +54,7 @@ export function useOfflineCacheHydration(deps: OfflineCacheHydrationDeps) {
   const {
     workspaceCache,
     draftStore,
+    durableOutbox,
     activeHostRef,
     hostSwitchEpochRef,
     hydrationStateRef,
@@ -137,10 +144,20 @@ export function useOfflineCacheHydration(deps: OfflineCacheHydrationDeps) {
     async (hostId: string, epoch: number) => {
       pageRestoreLockRef.current.set(hostId, (pageRestoreLockRef.current.get(hostId) ?? 0) + 1);
       try {
-        const pages = await workspaceCache.readPages(hostId).catch(() => null);
-        if (!pages || activeHostRef.current?.hostId !== hostId || hostSwitchEpochRef.current !== epoch) return;
+        const [pages, outboxEntries] = await Promise.all([
+          workspaceCache.readPages(hostId).catch(() => null),
+          durableOutbox.loadHost(hostId).catch(() => [] as DurableOutboxEntry[]),
+        ]);
+        if (activeHostRef.current?.hostId !== hostId || hostSwitchEpochRef.current !== epoch) return;
 
-        if (Object.keys(pages.conversationsByBot).length > 0 || pages.recentSessions.length > 0) {
+        const outboxBySession = new Map<string, DurableOutboxEntry[]>();
+        for (const entry of outboxEntries) {
+          const list = outboxBySession.get(entry.sessionId);
+          if (list) list.push(entry);
+          else outboxBySession.set(entry.sessionId, [entry]);
+        }
+
+        if (pages && (Object.keys(pages.conversationsByBot).length > 0 || pages.recentSessions.length > 0)) {
           setConversationsByBot((prev) => {
             const next = { ...prev };
             for (const [botId, list] of Object.entries(pages.conversationsByBot)) {
@@ -171,24 +188,31 @@ export function useOfflineCacheHydration(deps: OfflineCacheHydrationDeps) {
           });
         }
 
-        if (pages.recentSessions.length > 0) {
+        if ((pages && pages.recentSessions.length > 0) || outboxBySession.size > 0) {
           setMessagesBySession((prev) => {
             const next = { ...prev };
-            for (const snap of pages.recentSessions) {
-              if (!next[snap.sessionId]?.length) {
-                next[snap.sessionId] = snap.messages.map((m) => ({
-                  id: m.id,
-                  role: m.role,
-                  text: m.text,
-                  createdAt: m.createdAt,
-                }));
+            if (pages) {
+              for (const snap of pages.recentSessions) {
+                if (!next[snap.sessionId]?.length) {
+                  const base: MobileChatMessage[] = snap.messages.map((m) => ({
+                    id: m.id,
+                    role: m.role,
+                    text: m.text,
+                    createdAt: m.createdAt,
+                  }));
+                  const pending = outboxBySession.get(snap.sessionId);
+                  next[snap.sessionId] = pending ? mergeOutboxWithProjectedMessages(base, pending) : base;
+                }
               }
+            }
+            for (const [sid, entries] of outboxBySession.entries()) {
+              next[sid] = mergeOutboxWithProjectedMessages(next[sid] ?? [], entries);
             }
             return next;
           });
         }
 
-        if (pages.recentGroupSessions.length > 0) {
+        if (pages && pages.recentGroupSessions.length > 0) {
           setGroupSessionsByChat((prev) => {
             const next = { ...prev };
             for (const snap of pages.recentGroupSessions) {
@@ -240,6 +264,7 @@ export function useOfflineCacheHydration(deps: OfflineCacheHydrationDeps) {
     [
       activeHostRef,
       deferredPageWritesRef,
+      durableOutbox,
       hostSwitchEpochRef,
       pageRestoreLockRef,
       setConversationsByBot,

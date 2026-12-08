@@ -102,6 +102,8 @@ export function areGroupSessionsEqual(
   );
 }
 
+export const DEFAULT_MODEL_CATALOG_CACHE_TTL_MS = 45_000;
+
 export interface HostAccessRevisionCache<TValue> {
   get(hostId: string): TValue | undefined;
   set(hostId: string, value: TValue, capturedRevision: string): boolean;
@@ -111,11 +113,11 @@ export interface HostAccessRevisionCache<TValue> {
 
 /**
  * Monotonic per-host access-revision tracker for Mobile.
- * Bumping immediately on host revocation, removal, disconnect, or host switch ensures
- * cached model catalogs are partitioned by generation and stale in-flight fetches
- * never resurrect data for a revoked or switched host.
+ * Bumping immediately on host revocation, removal, disconnect, ACL change, or host switch
+ * ensures cached model catalogs are partitioned by generation, bounded by TTL, and stale
+ * in-flight fetches never resurrect data for a revoked or switched host.
  */
-export function createHostAccessRevisionTracker() {
+export function createHostAccessRevisionTracker(now: () => number = Date.now) {
   let globalRevision = 1;
   const hostState = new Map<string, { revision: number; revoked: boolean }>();
 
@@ -167,8 +169,10 @@ export function createHostAccessRevisionTracker() {
     return getRevision(hostId);
   }
 
-  function createCatalogCache<TValue>(): HostAccessRevisionCache<TValue> {
-    const cache = new Map<string, { revision: string; value: TValue }>();
+  function createCatalogCache<TValue>(
+    ttlMs: number = DEFAULT_MODEL_CATALOG_CACHE_TTL_MS,
+  ): HostAccessRevisionCache<TValue> {
+    const cache = new Map<string, { revision: string; value: TValue; storedAt: number }>();
     return {
       get(hostId: string): TValue | undefined {
         if (!hostId || isRevoked(hostId)) {
@@ -177,7 +181,7 @@ export function createHostAccessRevisionTracker() {
         }
         const row = cache.get(hostId);
         if (!row) return undefined;
-        if (row.revision !== getRevision(hostId)) {
+        if (row.revision !== getRevision(hostId) || now() - row.storedAt >= ttlMs) {
           cache.delete(hostId);
           return undefined;
         }
@@ -188,7 +192,7 @@ export function createHostAccessRevisionTracker() {
           cache.delete(hostId);
           return false;
         }
-        cache.set(hostId, { revision: capturedRevision, value });
+        cache.set(hostId, { revision: capturedRevision, value, storedAt: now() });
         return true;
       },
       invalidateHost(hostId: string): void {

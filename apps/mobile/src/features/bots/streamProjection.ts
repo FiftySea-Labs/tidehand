@@ -5,6 +5,9 @@ export interface StreamProjectedMessage {
   seq?: number;
   createdAt?: number;
   streaming?: boolean;
+  pending?: boolean;
+  outboxStatus?: string;
+  outboxError?: string;
 }
 
 /**
@@ -29,7 +32,10 @@ export function projectStreamMessages<T extends StreamProjectedMessage>(
           prev.role === next.role &&
           prev.text === next.text &&
           prev.seq === next.seq &&
-          prev.streaming === next.streaming);
+          prev.streaming === next.streaming &&
+          prev.pending === next.pending &&
+          prev.outboxStatus === next.outboxStatus &&
+          prev.outboxError === next.outboxError);
       if (!same) {
         if (changedIdx >= 0) {
           multipleChanges = true;
@@ -54,7 +60,10 @@ export function projectStreamMessages<T extends StreamProjectedMessage>(
       prev.role === next.role &&
       prev.text === next.text &&
       prev.seq === next.seq &&
-      prev.streaming === next.streaming
+      prev.streaming === next.streaming &&
+      prev.pending === next.pending &&
+      prev.outboxStatus === next.outboxStatus &&
+      prev.outboxError === next.outboxError
     ) {
       return prev;
     }

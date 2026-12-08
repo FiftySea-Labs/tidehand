@@ -4,6 +4,7 @@ import { tMobile, type MobileLanguage } from '../../i18n';
 import type { MobileChatAttachment, MobileChatMessage } from './botChatStore';
 
 export const DURABLE_OUTBOX_KEY_PREFIX = 'tidehand:durable-outbox:v1:';
+export const ACCEPTED_OUTBOX_ENTRY_TTL_MS = 10 * 60_000;
 const MAX_ENTRIES_PER_HOST = 200;
 
 export type DurableOutboxStatus = 'queued_offline' | 'sending' | 'failed';
@@ -60,6 +61,13 @@ interface PersistedHostOutbox {
   version: 1;
   nextSeq: number;
   entries: DurableOutboxEntry[];
+}
+
+interface ActiveHostFlush {
+  promise: Promise<DurableOutboxFlushResult>;
+  sendFn: (entry: DurableOutboxEntry) => Promise<DurableOutboxSendAck>;
+  language: MobileLanguage;
+  reFlushRequested: boolean;
 }
 
 const DETERMINISTIC_OUTBOX_ERROR_CODES = new Set([
@@ -125,6 +133,14 @@ function outboxStorageKey(hostId: string): string {
 
 function makeClientId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/**
+ * Returns true if an outbox entry has not yet been acknowledged by the host and is
+ * still waiting to be sent (queued or in-flight), so newer sends must wait behind it.
+ */
+export function isPendingUnacceptedOutboxEntry(entry: DurableOutboxEntry): boolean {
+  return entry.status === 'queued_offline' || (entry.status === 'sending' && entry.deliveryAcceptedAt === undefined);
 }
 
 /**
@@ -218,6 +234,7 @@ export function mergeOutboxWithProjectedMessages(
   const projectedRequestIds = new Set<string>();
   const projectedIds = new Set<string>();
   for (const msg of projected) {
+    if (msg.pending) continue;
     if (msg.id) projectedIds.add(msg.id);
     if (msg.requestId) projectedRequestIds.add(msg.requestId);
   }
@@ -293,7 +310,7 @@ function isValidEntry(raw: unknown): raw is DurableOutboxEntry {
   );
 }
 
-function parsePersistedHostOutbox(raw: string | null): PersistedHostOutbox {
+function parsePersistedHostOutbox(raw: string | null, nowMs: number, acceptedTtlMs: number): PersistedHostOutbox {
   if (!raw) return { version: 1, nextSeq: 1, entries: [] };
   try {
     const parsed = JSON.parse(raw) as Partial<PersistedHostOutbox> | null;
@@ -305,6 +322,9 @@ function parsePersistedHostOutbox(raw: string | null): PersistedHostOutbox {
     for (const item of parsed.entries) {
       if (!isValidEntry(item)) continue;
       if (item.seq > maxSeq) maxSeq = item.seq;
+      if (item.deliveryAcceptedAt !== undefined && nowMs - item.deliveryAcceptedAt >= acceptedTtlMs) {
+        continue;
+      }
       // Recover any mid-flight `'sending'` entries from a prior process kill back to `'queued_offline'`.
       const recoveredStatus: DurableOutboxStatus =
         item.status === 'sending' && item.deliveryAcceptedAt === undefined ? 'queued_offline' : item.status;
@@ -329,6 +349,7 @@ export interface DurableOutboxStoreOptions {
   now?: () => number;
   makeRequestId?: () => string;
   makeEntryId?: () => string;
+  acceptedEntryTtlMs?: number;
 }
 
 /**
@@ -340,11 +361,14 @@ export function createDurableOutboxStore(options: DurableOutboxStoreOptions) {
   const now = options.now ?? Date.now;
   const makeRequestId = options.makeRequestId ?? (() => makeClientId('req'));
   const makeEntryId = options.makeEntryId ?? (() => makeClientId('obx'));
+  const acceptedEntryTtlMs = options.acceptedEntryTtlMs ?? ACCEPTED_OUTBOX_ENTRY_TTL_MS;
 
   const hostStates = new Map<string, PersistedHostOutbox>();
   const loadedHosts = new Set<string>();
-  const flushingHosts = new Map<string, Promise<DurableOutboxFlushResult>>();
-  const flushAgainHosts = new Set<string>();
+  const loadingHosts = new Map<string, Promise<DurableOutboxEntry[]>>();
+  const persistChains = new Map<string, Promise<void>>();
+  const clearEpochByHost = new Map<string, number>();
+  const flushingHosts = new Map<string, ActiveHostFlush>();
   const listeners = new Set<(hostId: string) => void>();
 
   function emit(hostId: string): void {
@@ -362,47 +386,82 @@ export function createDurableOutboxStore(options: DurableOutboxStoreOptions) {
     return state;
   }
 
-  async function persistHost(hostId: string): Promise<void> {
-    const state = hostStates.get(hostId);
-    const key = outboxStorageKey(hostId);
-    if (!state || state.entries.length === 0) {
-      await storage.removeItem(key);
-      return;
-    }
-    await storage.setItem(key, JSON.stringify(state));
+  /**
+   * Serializes all storage mutations (`setItem` / `removeItem`) per host so rapid
+   * concurrent enqueues and `clearHost` calls never reorder or resurrect cleared state.
+   */
+  function persistHost(hostId: string): Promise<void> {
+    const prev = persistChains.get(hostId) ?? Promise.resolve();
+    const run = prev
+      .catch(() => {
+        // Previous write error must not wedge subsequent serialized outbox writes.
+      })
+      .then(async () => {
+        const key = outboxStorageKey(hostId);
+        const latest = hostStates.get(hostId);
+        if (!latest || latest.entries.length === 0) {
+          await storage.removeItem(key);
+          return;
+        }
+        await storage.setItem(key, JSON.stringify(latest));
+      });
+    const tracked = run.finally(() => {
+      if (persistChains.get(hostId) === tracked) {
+        persistChains.delete(hostId);
+      }
+    });
+    persistChains.set(hostId, tracked);
+    return tracked;
   }
 
-  async function loadHost(hostId: string): Promise<DurableOutboxEntry[]> {
-    if (!hostId) return [];
+  function loadHost(hostId: string): Promise<DurableOutboxEntry[]> {
+    if (!hostId) return Promise.resolve([]);
     if (loadedHosts.has(hostId)) {
-      return [...ensureHostState(hostId).entries];
+      return Promise.resolve([...ensureHostState(hostId).entries]);
     }
-    const raw = await storage.getItem(outboxStorageKey(hostId));
-    const parsed = parsePersistedHostOutbox(raw);
-    const existing = hostStates.get(hostId);
-    if (existing && existing.entries.length > 0) {
-      const seenIds = new Set(parsed.entries.map((e) => e.id));
-      const merged = [...parsed.entries];
-      let nextSeq = parsed.nextSeq;
-      for (const item of existing.entries) {
-        if (!seenIds.has(item.id)) {
-          const seq = Math.max(item.seq, nextSeq);
-          nextSeq = Math.max(nextSeq, seq + 1);
-          merged.push({ ...item, seq });
-        }
+    const inflight = loadingHosts.get(hostId);
+    if (inflight) return inflight;
+
+    const capturedClearEpoch = clearEpochByHost.get(hostId) ?? 0;
+    const task = (async () => {
+      const raw = await storage.getItem(outboxStorageKey(hostId));
+      // If `clearHost` ran while storage read was in flight, discard stale persisted rows.
+      if ((clearEpochByHost.get(hostId) ?? 0) !== capturedClearEpoch) {
+        loadedHosts.add(hostId);
+        return listHost(hostId);
       }
-      merged.sort((a, b) => a.seq - b.seq);
-      hostStates.set(hostId, {
-        version: 1,
-        nextSeq: Math.max(nextSeq, existing.nextSeq),
-        entries: merged.slice(-MAX_ENTRIES_PER_HOST),
-      });
-    } else {
-      hostStates.set(hostId, parsed);
-    }
-    loadedHosts.add(hostId);
-    emit(hostId);
-    return [...ensureHostState(hostId).entries];
+      const parsed = parsePersistedHostOutbox(raw, now(), acceptedEntryTtlMs);
+      const existing = hostStates.get(hostId);
+      if (existing && existing.entries.length > 0) {
+        const seenIds = new Set(parsed.entries.map((e) => e.id));
+        const merged = [...parsed.entries];
+        let nextSeq = parsed.nextSeq;
+        for (const item of existing.entries) {
+          if (!seenIds.has(item.id)) {
+            const seq = Math.max(item.seq, nextSeq);
+            nextSeq = Math.max(nextSeq, seq + 1);
+            merged.push({ ...item, seq });
+          }
+        }
+        merged.sort((a, b) => a.seq - b.seq);
+        hostStates.set(hostId, {
+          version: 1,
+          nextSeq: Math.max(nextSeq, existing.nextSeq),
+          entries: merged.slice(-MAX_ENTRIES_PER_HOST),
+        });
+      } else {
+        hostStates.set(hostId, parsed);
+      }
+      loadedHosts.add(hostId);
+      emit(hostId);
+      return [...ensureHostState(hostId).entries];
+    })().finally(() => {
+      if (loadingHosts.get(hostId) === task) {
+        loadingHosts.delete(hostId);
+      }
+    });
+    loadingHosts.set(hostId, task);
+    return task;
   }
 
   function listHost(hostId: string): DurableOutboxEntry[] {
@@ -413,6 +472,10 @@ export function createDurableOutboxStore(options: DurableOutboxStoreOptions) {
   function listSession(hostId: string, botId: string, sessionId: string): DurableOutboxEntry[] {
     if (!hostId || !botId || !sessionId) return [];
     return listHost(hostId).filter((e) => e.botId === botId && e.sessionId === sessionId);
+  }
+
+  function hasPendingSessionEntries(hostId: string, botId: string, sessionId: string): boolean {
+    return listSession(hostId, botId, sessionId).some(isPendingUnacceptedOutboxEntry);
   }
 
   function findEntryLocation(id: string): { hostId: string; index: number; state: PersistedHostOutbox } | undefined {
@@ -548,16 +611,31 @@ export function createDurableOutboxStore(options: DurableOutboxStoreOptions) {
     if (!state || state.entries.length === 0) return false;
     const reqIds = new Set<string>();
     const msgIds = new Set<string>();
+    let oldestProjectedCreatedAt = Number.POSITIVE_INFINITY;
     for (const msg of projected) {
       if (msg.pending) continue;
       if (msg.requestId) reqIds.add(msg.requestId);
       if (msg.id) msgIds.add(msg.id);
+      if (typeof msg.createdAt === 'number' && msg.createdAt < oldestProjectedCreatedAt) {
+        oldestProjectedCreatedAt = msg.createdAt;
+      }
     }
+    const nowMs = now();
     const beforeLen = state.entries.length;
     state.entries = state.entries.filter((entry) => {
+      if (entry.deliveryAcceptedAt !== undefined && nowMs - entry.deliveryAcceptedAt >= acceptedEntryTtlMs) {
+        return false;
+      }
       if (entry.sessionId !== sessionId) return true;
       if (reqIds.has(entry.clientRequestId)) return false;
       if (entry.acceptedMessageId && msgIds.has(entry.acceptedMessageId)) return false;
+      if (
+        entry.deliveryAcceptedAt !== undefined &&
+        Number.isFinite(oldestProjectedCreatedAt) &&
+        entry.createdAt < oldestProjectedCreatedAt
+      ) {
+        return false;
+      }
       return true;
     });
     if (state.entries.length === beforeLen) return false;
@@ -577,17 +655,19 @@ export function createDurableOutboxStore(options: DurableOutboxStoreOptions) {
 
   async function clearHost(hostId: string): Promise<void> {
     if (!hostId) return;
-    flushAgainHosts.delete(hostId);
+    clearEpochByHost.set(hostId, (clearEpochByHost.get(hostId) ?? 0) + 1);
+    const activeFlush = flushingHosts.get(hostId);
+    if (activeFlush) activeFlush.reFlushRequested = false;
     hostStates.delete(hostId);
     loadedHosts.add(hostId);
-    await storage.removeItem(outboxStorageKey(hostId));
     emit(hostId);
+    await persistHost(hostId);
   }
 
   async function runFlushPass(
     hostId: string,
     sendFn: (entry: DurableOutboxEntry) => Promise<DurableOutboxSendAck>,
-    language: 'en' | 'zh-CN',
+    language: MobileLanguage,
   ): Promise<DurableOutboxFlushResult> {
     await loadHost(hostId);
     const snapshot = listHost(hostId).filter(
@@ -650,33 +730,44 @@ export function createDurableOutboxStore(options: DurableOutboxStoreOptions) {
   async function flushHost(
     hostId: string,
     sendFn: (entry: DurableOutboxEntry) => Promise<DurableOutboxSendAck>,
-    flushOptions?: { language?: 'en' | 'zh-CN' },
+    flushOptions?: { language?: MobileLanguage },
   ): Promise<DurableOutboxFlushResult> {
     if (!hostId) return { sent: 0, failed: 0, deferred: 0 };
+    const language = flushOptions?.language ?? 'en';
     const active = flushingHosts.get(hostId);
     if (active) {
-      flushAgainHosts.add(hostId);
-      return active;
+      // Adopt the latest caller's `sendFn`/`language` and schedule one fresh follow-up pass.
+      active.sendFn = sendFn;
+      active.language = language;
+      active.reFlushRequested = true;
+      return active.promise;
     }
-    const language = flushOptions?.language ?? 'en';
+
+    const flushState: ActiveHostFlush = {
+      promise: Promise.resolve({ sent: 0, failed: 0, deferred: 0 }),
+      sendFn,
+      language,
+      reFlushRequested: false,
+    };
+
     const task = (async () => {
       const total: DurableOutboxFlushResult = { sent: 0, failed: 0, deferred: 0 };
-      let shouldRun = true;
-      while (shouldRun) {
-        flushAgainHosts.delete(hostId);
-        const pass = await runFlushPass(hostId, sendFn, language);
+      do {
+        flushState.reFlushRequested = false;
+        const pass = await runFlushPass(hostId, flushState.sendFn, flushState.language);
         total.sent += pass.sent;
         total.failed += pass.failed;
         total.deferred += pass.deferred;
-        shouldRun = flushAgainHosts.has(hostId) && pass.deferred === 0;
-      }
+      } while (flushState.reFlushRequested);
       return total;
     })().finally(() => {
-      if (flushingHosts.get(hostId) === task) {
+      if (flushingHosts.get(hostId) === flushState) {
         flushingHosts.delete(hostId);
       }
     });
-    flushingHosts.set(hostId, task);
+
+    flushState.promise = task;
+    flushingHosts.set(hostId, flushState);
     return task;
   }
 
@@ -684,6 +775,7 @@ export function createDurableOutboxStore(options: DurableOutboxStoreOptions) {
     loadHost,
     listHost,
     listSession,
+    hasPendingSessionEntries,
     getEntry,
     enqueue,
     markSending,

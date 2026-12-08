@@ -391,6 +391,10 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
 
   const refreshWorkspace = useCallback(async () => {
     const hostId = activeHostRef.current?.hostId;
+    if (hostId) {
+      hostAccessRevisions.bumpHost(hostId);
+      modelCatalogCache.invalidateHost(hostId);
+    }
     const rpc = getActiveRpc();
     const chatCtrl = chatCtrlRef.current;
     const attCtrl = hostId ? attentionCtrlsByHostRef.current.get(hostId) : undefined;
@@ -473,6 +477,8 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
     chatCtrlRef,
     flowCtrlRef,
     getActiveRpc,
+    hostAccessRevisions,
+    modelCatalogCache,
     poolRef,
     rebuildMultiHostPool,
     reconcileAttentionNotifications,
@@ -557,9 +563,11 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
     const knownHostIds = new Set<string>(credsByHostRef.current.keys());
     if (activeHostRef.current?.hostId) knownHostIds.add(activeHostRef.current.hostId);
     for (const hid of knownHostIds) {
+      hostAccessRevisions.bumpHost(hid);
       metaPersister.cancelHost(hid);
       deferredPageWritesRef.current.delete(hid);
     }
+    modelCatalogCache.clear();
     metaPersister.resetSignatures();
     await Promise.all([
       ...[...knownHostIds].map((hid) => workspaceCache.wipeHost(hid).catch(() => {})),
@@ -590,7 +598,9 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
     credsByHostRef,
     deferredPageWritesRef,
     draftStore,
+    hostAccessRevisions,
     metaPersister,
+    modelCatalogCache,
     refreshWorkspace,
     syncCursorByHostRef,
     workspaceCache,

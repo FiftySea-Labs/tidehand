@@ -393,12 +393,14 @@ export function resolve(store: Store, selection: ModelSelection, options: Resolv
   const account = choice?.picked ? allocation.accounts.get(choice.picked) : undefined;
   const picked = owned?.key ?? account?.picked ?? choice?.picked ?? (route ? undefined : available[0]?.key);
   const first = candidates.find((candidate) => candidate.key === picked);
-  const primaryCandidate = primary
-    ? candidates.find((candidate) => candidate.connectionId === primary.connectionId)
-    : undefined;
+  const handoffPolicy: CrossProviderHandoffPolicy = options.handoffPolicy ?? 'ask_on_cross_provider';
+  const primaryKey = primary ? JSON.stringify([primary.connectionId, primary.modelId ?? null]) : undefined;
+  const primaryCandidate = primaryKey ? candidates.find((candidate) => candidate.key === primaryKey) : undefined;
   const primaryUnavailableOnFreshRoute = Boolean(
     !previous &&
       selection.kind !== 'direct' &&
+      options.allowFreshRoute !== false &&
+      handoffPolicy !== 'strict_always_ask' &&
       (route?.autoFallback || route?.automatic) &&
       primaryCandidate &&
       primaryCandidate.status === 'ineligible' &&
@@ -419,7 +421,6 @@ export function resolve(store: Store, selection: ModelSelection, options: Resolv
         : undefined));
   const anchorConnectionId = previous ? previous.connectionId : anchor ? anchor.split(':')[0] : primary?.connectionId;
   const anchorConnection = anchorConnectionId ? store.get<Connection>(TABLE.connection, anchorConnectionId) : undefined;
-  const handoffPolicy: CrossProviderHandoffPolicy = options.handoffPolicy ?? 'ask_on_cross_provider';
   if (selection.kind !== 'direct' || previous) {
     for (const candidate of selectable) {
       if (!candidate.connection) continue;

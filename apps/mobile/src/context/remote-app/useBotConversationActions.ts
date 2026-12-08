@@ -1,5 +1,5 @@
 import type React from 'react';
-import { useCallback, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { Platform } from 'react-native';
 import * as Localization from 'expo-localization';
 import type { MentionCandidate, StructuredContextRef } from '@tidehand/composer-kit';
@@ -437,6 +437,30 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
     [activeHostRef, durableOutbox, setMessagesBySession],
   );
 
+  // Subscribe to outbox state transitions so `'queued_offline' -> 'sending' -> 'failed'` updates render live.
+  useEffect(() => {
+    return durableOutbox.subscribe((changedHostId) => {
+      if (activeHostRef.current?.hostId !== changedHostId) return;
+      const entriesBySession = new Map<string, ReturnType<typeof durableOutbox.listHost>>();
+      for (const entry of durableOutbox.listHost(changedHostId)) {
+        const list = entriesBySession.get(entry.sessionId);
+        if (list) list.push(entry);
+        else entriesBySession.set(entry.sessionId, [entry]);
+      }
+      if (entriesBySession.size === 0) return;
+      setMessagesBySession((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const [sid, list] of entriesBySession) {
+          const merged = mergeOutboxWithProjectedMessages(prev[sid] ?? [], list);
+          next[sid] = merged;
+          changed = true;
+        }
+        return changed ? next : prev;
+      });
+    });
+  }, [activeHostRef, durableOutbox, setMessagesBySession]);
+
   const registerSentRunAndRefresh = useCallback(
     (
       ctrl: ReturnType<typeof createBotChatController>,
@@ -485,7 +509,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
                       : m,
                   )
                 : page.messages;
-            void durableOutbox.reconcileWithHistory(hostId, botId, sessionId, hydratedMessages);
+            // `setProjectedSessionMessages` reconciles confirmed outbox entries via `projectSessionMessagesWithOutbox`.
             setProjectedSessionMessages(sessionId, hydratedMessages);
           })
           .catch(() => {
@@ -493,25 +517,18 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
           });
       }, 350);
     },
-    [
-      activeHostRef,
-      durableOutbox,
-      nextBeforeSeqRef,
-      registerRunTarget,
-      setHasMoreBySession,
-      setProjectedSessionMessages,
-    ],
+    [activeHostRef, nextBeforeSeqRef, registerRunTarget, setHasMoreBySession, setProjectedSessionMessages],
   );
 
   const flushHostOutbox = useCallback(
     async (hostId: string) => {
       const ctrl = chatCtrlRef.current;
-      if (!ctrl || !hostId || activeHostRef.current?.hostId !== hostId) return;
+      if (!ctrl || !getActiveRpc() || !hostId || activeHostRef.current?.hostId !== hostId) return;
       await durableOutbox.flushHost(
         hostId,
         async (entry) => {
           const activeCtrl = chatCtrlRef.current;
-          if (!activeCtrl || activeHostRef.current?.hostId !== hostId) {
+          if (!activeCtrl || !getActiveRpc() || activeHostRef.current?.hostId !== hostId) {
             throw Object.assign(new Error('Host disconnected'), { code: 'NOT_CONNECTED' });
           }
           const ack = await activeCtrl.sendMessage({
@@ -522,7 +539,22 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
             contextRefs: entry.contextRefs,
             requestId: entry.clientRequestId,
           });
-          registerSentRunAndRefresh(activeCtrl, hostId, entry.botId, entry.sessionId, ack);
+          // Skip run registration / refresh if the entry was cancelled or host cleared mid-flight.
+          if (durableOutbox.getEntry(entry.id)) {
+            const localUriById = new Map(
+              (entry.attachmentPreviews ?? [])
+                .filter((a) => Boolean(a.id && a.localUri))
+                .map((a) => [a.id, a.localUri!]),
+            );
+            registerSentRunAndRefresh(
+              activeCtrl,
+              hostId,
+              entry.botId,
+              entry.sessionId,
+              ack,
+              localUriById.size > 0 ? localUriById : undefined,
+            );
+          }
           return ack;
         },
         { language: languageRef.current },
@@ -534,7 +566,15 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
         if (botId && sessionId) syncSessionOutboxMessages(hostId, botId, sessionId);
       }
     },
-    [activeHostRef, chatCtrlRef, durableOutbox, languageRef, registerSentRunAndRefresh, syncSessionOutboxMessages],
+    [
+      activeHostRef,
+      chatCtrlRef,
+      durableOutbox,
+      getActiveRpc,
+      languageRef,
+      registerSentRunAndRefresh,
+      syncSessionOutboxMessages,
+    ],
   );
 
   const sendBotMessage = useCallback(
@@ -548,10 +588,11 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
       contextRefs?: StructuredContextRef[],
     ) => {
       const ctrl = chatCtrlRef.current;
+      const activeRpc = getActiveRpc();
       const hostId = activeHostRef.current?.hostId;
       const trimmed = text.trim();
       if (!trimmed && !attachmentIds?.length && !contextRefs?.length) return;
-      if (!ctrl) {
+      if (!ctrl || !activeRpc) {
         if (!hostId) return;
         await durableOutbox.enqueue({
           hostId,
@@ -563,6 +604,22 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
           contextRefs,
         });
         syncSessionOutboxMessages(hostId, botId, sessionId);
+        return;
+      }
+      // Preserve strict FIFO ordering: if earlier outbox entries for this session are still pending/sending,
+      // append to the durable outbox behind them and trigger a flush rather than jumping the queue.
+      if (hostId && durableOutbox.hasPendingSessionEntries(hostId, botId, sessionId)) {
+        await durableOutbox.enqueue({
+          hostId,
+          botId,
+          sessionId,
+          text: trimmed,
+          attachmentIds,
+          attachmentPreviews,
+          contextRefs,
+        });
+        syncSessionOutboxMessages(hostId, botId, sessionId);
+        void flushHostOutbox(hostId);
         return;
       }
       useRunStreamStore.getState().setSessionFailedRun(sessionId, null);
@@ -640,6 +697,8 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
       activeHostRef,
       chatCtrlRef,
       durableOutbox,
+      flushHostOutbox,
+      getActiveRpc,
       registerSentRunAndRefresh,
       setMessagesBySession,
       syncSessionOutboxMessages,
@@ -774,10 +833,15 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
       if (!chatCtrlRef.current) return;
       const bot = botsRef.current.find((b) => b.id === botId);
       await chatCtrlRef.current.selectModel(botId, selection, bot?.version);
+      const hostId = activeHostRef.current?.hostId;
+      if (hostId) {
+        hostAccessRevisions.bumpHost(hostId);
+        modelCatalogCache.invalidateHost(hostId);
+      }
       const updated = await chatCtrlRef.current.listBots().catch(() => null);
       if (updated) setBots(updated);
     },
-    [botsRef, chatCtrlRef, setBots],
+    [activeHostRef, botsRef, chatCtrlRef, hostAccessRevisions, modelCatalogCache, setBots],
   );
 
   return useMemo(
