@@ -1,10 +1,14 @@
 import { createSignal, Match, Switch } from 'solid-js';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { WorkspaceFrameDocument } from '@tidehand/remote-protocol';
+import { refreshHostViews } from '../../src/renderer/app/host';
 import {
   clearAllQueryCache,
+  getQueryCacheEntry,
   hydrateQueryCacheFromOfflineDocument,
+  setQueryCacheEntry,
   setQueryCacheHostScope,
+  stableQueryKey,
 } from '../../src/renderer/app/query-cache';
 import { BotPage } from '../../src/renderer/features/bots/BotPage';
 import type { Bot } from '../../src/renderer/features/bots/live-types';
@@ -297,5 +301,169 @@ describe('Desktop remote BOT switching SWR cache & 1-RTT conversations.openBot',
     releaseOpenBot?.();
     await flushUi(6);
     expect(view.container.textContent).toContain('Live synced message');
+  });
+
+  it('discards stale in-flight composite hydration after refreshHostViews so newly sent messages are never rolled back', async () => {
+    const botA = makeBot('bot-race', 'Race Bot');
+    const remoteHost = makeRemoteHost('host-race-1');
+    let releaseStaleComposite: (() => void) | undefined;
+
+    view = renderWithProviders(() => <BotPage bot={botA} panel={dummyPanel} />, {
+      language: 'zh-CN',
+      remoteHost,
+      handlers: {
+        'conversations.openBot': async () => {
+          await new Promise<void>((resolve) => {
+            releaseStaleComposite = resolve;
+          });
+          // Stale snapshot taken before the user sent a new message.
+          return {
+            sessions: [
+              { id: 'sess-race', botId: 'bot-race', title: 'Race', purpose: 'chat', archived: false, updatedAt: 100 },
+            ],
+            activeSessionId: 'sess-race',
+            etag: 'etag-stale',
+            page: {
+              items: [{ id: 'm1', seq: 1, role: 'user', text: 'Cached initial prompt', createdAt: 100 }],
+              hasMore: false,
+            },
+            activeRuns: [],
+            latestFailedRun: null,
+            turnChanges: [],
+            controlActions: [],
+          };
+        },
+        'conversations.list': () => [
+          { id: 'sess-race', botId: 'bot-race', title: 'Race', purpose: 'chat', archived: false, updatedAt: 200 },
+        ],
+        'conversations.page': () => ({
+          items: [
+            { id: 'm1', seq: 1, role: 'user', text: 'Cached initial prompt', createdAt: 100 },
+            { id: 'm2', seq: 2, role: 'user', text: 'Brand new sent message', createdAt: 200 },
+          ],
+          hasMore: false,
+        }),
+        'turnChanges.list': () => [],
+        'controlActions.list': () => [],
+        'runs.list': () => [],
+        'botTasks.list': () => [],
+        'attention.list': () => [],
+        'models.list': () => ({ connections: [], models: [], routes: [], pickerPrefs: { pinned: [], recent: [] } }),
+        'bots.list': () => [botA],
+        'botGroups.list': () => [],
+        'remoteClients.setViewedTopics': () => ({ topics: [] }),
+      },
+    });
+
+    // Seed SWR cache as if returning to a previously visited BOT.
+    setQueryCacheEntry(
+      'conversations.list',
+      stableQueryKey({ botId: 'bot-race', includeArchived: true }),
+      [{ id: 'sess-race', botId: 'bot-race', title: 'Race', purpose: 'chat', archived: false, updatedAt: 100 }],
+      { hostScope: 'host-race-1', notify: true },
+    );
+    setQueryCacheEntry(
+      'conversations.page',
+      stableQueryKey({ botId: 'bot-race', sessionId: 'sess-race', limit: 50 }),
+      { items: [{ id: 'm1', seq: 1, role: 'user', text: 'Cached initial prompt', createdAt: 100 }], hasMore: false },
+      { hostScope: 'host-race-1', notify: true },
+    );
+    await flushUi(3);
+    expect(view.container.textContent).toContain('Cached initial prompt');
+
+    // Simulate user sending a message (triggers refreshHostViews while composite fetch is still pending).
+    refreshHostViews();
+    await flushUi(5);
+    expect(view.container.textContent).toContain('Brand new sent message');
+
+    // Late arrival of the stale composite hydration must NOT overwrite the newer transcript!
+    releaseStaleComposite?.();
+    await flushUi(5);
+    expect(view.container.textContent).toContain('Brand new sent message');
+  });
+
+  it('purges cached transcript from view and query-cache when background revalidation fails with ACL_FORBIDDEN', async () => {
+    const botA = makeBot('bot-acl', 'ACL Bot');
+    const remoteHost = makeRemoteHost('host-acl-1');
+    remoteHost.capabilities = ['sync-v1']; // Legacy host path without composite hydration to test createHostQuery directly.
+    let rejectWithAcl: (() => void) | undefined;
+
+    view = renderWithProviders(() => <BotPage bot={botA} sessionId="sess-acl" panel={dummyPanel} />, {
+      language: 'zh-CN',
+      remoteHost,
+      onInvoke: async (action) => {
+        if (action === 'conversations.list') {
+          return {
+            ok: true,
+            value: [
+              {
+                id: 'sess-acl',
+                botId: 'bot-acl',
+                title: 'Secret Chat',
+                purpose: 'chat',
+                archived: false,
+                updatedAt: 100,
+              },
+            ],
+          };
+        }
+        if (action === 'conversations.page') {
+          await new Promise<void>((resolve) => {
+            rejectWithAcl = resolve;
+          });
+          return { ok: false, error: { code: 'ACL_FORBIDDEN' } };
+        }
+        if (action === 'models.list') {
+          return {
+            ok: true,
+            value: { connections: [], models: [], routes: [], pickerPrefs: { pinned: [], recent: [] } },
+          };
+        }
+        if (action === 'dictation.getState') {
+          return {
+            ok: true,
+            value: {
+              config: { enabled: false, mode: 'local', language: 'auto', localModel: 'base' },
+              availability: { supported: false, localModelDownloaded: false },
+            },
+          };
+        }
+        if (action === 'settings.get') {
+          return { ok: true, value: { language: 'zh-CN', behavior: { remoteChatContentEnabled: false } } };
+        }
+        if (action === 'appearance.get') {
+          return {
+            ok: true,
+            value: {
+              preference: { mode: 'light', themeId: 'stone', accentId: 'coral', fontSize: 14, density: 'standard' },
+              themes: [],
+              customThemes: [],
+              supportsVibrancy: false,
+              fonts: { interfaceFonts: ['Geist'], codeFonts: ['Menlo'] },
+              system: { dark: false, highContrast: false, reduceMotion: false },
+            },
+          };
+        }
+        return { ok: true, value: [] };
+      },
+    });
+
+    const pageKey = stableQueryKey({ botId: 'bot-acl', sessionId: 'sess-acl', limit: 50 });
+    setQueryCacheEntry(
+      'conversations.page',
+      pageKey,
+      {
+        items: [{ id: 'secret-1', seq: 1, role: 'assistant', text: 'Revoked secret content', createdAt: 100 }],
+        hasMore: false,
+      },
+      { hostScope: 'host-acl-1', notify: true },
+    );
+    await flushUi(3);
+    expect(view.container.textContent).toContain('Revoked secret content');
+
+    rejectWithAcl?.();
+    await flushUi(5);
+    expect(view.container.textContent).not.toContain('Revoked secret content');
+    expect(getQueryCacheEntry('conversations.page', pageKey, 'host-acl-1')).toBeUndefined();
   });
 });

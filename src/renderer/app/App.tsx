@@ -153,24 +153,38 @@ export function App() {
     activeHostId() === 'local' ? undefined : remoteHosts().find((h) => h.hostId === activeHostId());
   const hydratedOfflineHosts = new Set<string>();
   let knownRemoteHostIds = new Set<string>();
+  const aclSignatureByHost = new Map<string, string>();
   createEffect(
     () => ({
       hostId: activeHostId(),
-      hostIds: remoteHosts().map((h) => h.hostId),
+      hostSignatures: remoteHosts().map((h) => ({
+        hostId: h.hostId,
+        aclSig: `${h.effectiveAcl?.aclVersion ?? -1}:${h.effectiveAcl?.preset ?? ''}:${h.effectiveAcl?.isOwner ? '1' : '0'}`,
+      })),
       revokedHostId: remoteClientsState()?.lastRevokedHostId,
     }),
-    ({ hostId, hostIds, revokedHostId }) => {
+    ({ hostId, hostSignatures, revokedHostId }) => {
       setQueryCacheHostScope(hostId);
-      const nextSet = new Set(hostIds);
+      const nextSet = new Set(hostSignatures.map((item) => item.hostId));
       for (const prevId of knownRemoteHostIds) {
         if (!nextSet.has(prevId)) {
           clearQueryCacheForHost(prevId);
           hydratedOfflineHosts.delete(prevId);
+          aclSignatureByHost.delete(prevId);
         }
       }
-      if (revokedHostId) {
+      for (const { hostId: id, aclSig } of hostSignatures) {
+        const prevSig = aclSignatureByHost.get(id);
+        if (prevSig !== undefined && prevSig !== aclSig) {
+          clearQueryCacheForHost(id);
+          hydratedOfflineHosts.delete(id);
+        }
+        aclSignatureByHost.set(id, aclSig);
+      }
+      if (revokedHostId && !nextSet.has(revokedHostId)) {
         clearQueryCacheForHost(revokedHostId);
         hydratedOfflineHosts.delete(revokedHostId);
+        aclSignatureByHost.delete(revokedHostId);
       }
       knownRemoteHostIds = nextSet;
       if (desktop && hostId !== 'local' && !hydratedOfflineHosts.has(hostId)) {

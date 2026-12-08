@@ -1,12 +1,14 @@
 import { createEffect, createSignal, onCleanup } from 'solid-js';
 import type { ControlActionRecord } from '../../../../shared/host';
-import { createHostQuery, desktopBridge, invoke } from '../../../app/host';
+import { createHostQuery, desktopBridge, invoke, subscribeHostInvalidation } from '../../../app/host';
 import { getQueryCacheHostScope, setQueryCacheEntry, stableQueryKey } from '../../../app/query-cache';
+import { shouldRefreshForScopes } from '../../../app/query-stabilizer';
 import type { RemoteContextValue } from '../../../app/remote-context';
 import type { Conversation, ConversationPage, TurnChangeSetSummary } from '../live-types';
 
 const OPEN_BOT_FRESH_WINDOW_MS = 1_500;
 const DEFAULT_OPEN_BOT_LIMIT = 50;
+const OPEN_BOT_INVALIDATION_SCOPES = ['messages', 'bot_sessions'] as const;
 
 interface OpenBotResponse {
   sessions?: unknown[];
@@ -40,9 +42,28 @@ export interface RemoteBotOpenOptions {
 export function createRemoteBotOpenHydrator(options: RemoteBotOpenOptions) {
   const [settledKey, setSettledKey] = createSignal<string | undefined>(undefined);
   let lastRequestVersion = 0;
+  let activeInFlightKey: string | undefined;
+
+  const cancelInFlightHydration = () => {
+    if (!activeInFlightKey) return;
+    ++lastRequestVersion;
+    const cancelledKey = activeInFlightKey;
+    activeInFlightKey = undefined;
+    setSettledKey(cancelledKey);
+  };
+
+  const unsubInvalidation = subscribeHostInvalidation(cancelInFlightHydration);
+  const unsubBridge = desktopBridge()?.subscribe((event) => {
+    if (shouldRefreshForScopes(OPEN_BOT_INVALIDATION_SCOPES, event)) {
+      cancelInFlightHydration();
+    }
+  });
 
   onCleanup(() => {
     ++lastRequestVersion;
+    activeInFlightKey = undefined;
+    unsubInvalidation();
+    unsubBridge?.();
   });
 
   const targetKey = () => {
@@ -65,12 +86,17 @@ export function createRemoteBotOpenHydrator(options: RemoteBotOpenOptions) {
     () => targetKey(),
     (key) => {
       const version = ++lastRequestVersion;
-      if (!key) return;
+      if (!key) {
+        activeInFlightKey = undefined;
+        return;
+      }
       const [hostId, botId, sessionPart] = key.split('\u0000');
       if (!hostId || !botId) {
+        activeInFlightKey = undefined;
         setSettledKey(key);
         return;
       }
+      activeInFlightKey = key;
       const sessionId = sessionPart || undefined;
 
       const input = {
@@ -128,6 +154,7 @@ export function createRemoteBotOpenHydrator(options: RemoteBotOpenOptions) {
         })
         .finally(() => {
           if (version === lastRequestVersion) {
+            activeInFlightKey = undefined;
             setSettledKey(key);
           }
         });

@@ -2,6 +2,7 @@ import { createEffect, createSignal, onCleanup } from 'solid-js';
 import { ACTIVE_RUN_STATUSES, type CoreHostActionName, type CoreHostActionSchemaMap } from '@tidehand/remote-protocol';
 import type { Data } from '../../shared/host';
 import {
+  deleteQueryCacheEntry,
   getQueryCacheEntry,
   getQueryCacheHostScope,
   isSwrCacheableAction,
@@ -19,6 +20,22 @@ import {
 
 const invalidation = new EventTarget();
 const inflightInvokes = new Map<string, Promise<unknown>>();
+const CACHE_PURGE_ERROR_CODES = new Set([
+  'ACL_FORBIDDEN',
+  'DEVICE_REVOKED',
+  'HOST_REVOKED',
+  'NOT_FOUND',
+  'BOT_NOT_FOUND',
+  'CONVERSATION_NOT_FOUND',
+  'GROUP_NOT_FOUND',
+]);
+
+export function subscribeHostInvalidation(listener: () => void): () => void {
+  invalidation.addEventListener('refresh', listener);
+  return () => {
+    invalidation.removeEventListener('refresh', listener);
+  };
+}
 
 export function desktopBridge() {
   const bridge = window.tidehand;
@@ -231,9 +248,13 @@ export function createHostQuery<T>(
         },
         (error: unknown) => {
           if (version !== lastVersion) return;
+          const shouldPurgeCached = error instanceof HostFailure && CACHE_PURGE_ERROR_CODES.has(error.code);
+          if (shouldPurgeCached && swrEnabled) {
+            deleteQueryCacheEntry(action, paramsKey, scope);
+          }
           setState((prev) => ({
             key: scopedKey,
-            ...(prev.key === scopedKey && prev.data !== undefined ? { data: prev.data } : {}),
+            ...(!shouldPurgeCached && prev.key === scopedKey && prev.data !== undefined ? { data: prev.data } : {}),
             error,
             loading: false,
           }));

@@ -1,9 +1,10 @@
-import type {
-  CachedBotSkeleton,
-  CachedConversationMeta,
-  CachedFlowSkeleton,
-  CachedGroupSessionSnapshot,
-  WorkspaceFrameCache,
+import {
+  RemoteProtocolError,
+  type CachedBotSkeleton,
+  type CachedConversationMeta,
+  type CachedFlowSkeleton,
+  type CachedGroupSessionSnapshot,
+  type WorkspaceFrameCache,
 } from '@tidehand/remote-protocol';
 
 const MAX_PAGE_CACHE_ENTRIES_PER_HOST = 64;
@@ -23,6 +24,7 @@ export interface PreparedEtagInvoke {
 
 export interface ReconciledEtagInvoke<T> {
   value: T;
+  hydratedFrom304?: boolean;
   needsFullPageFallback?: {
     botId: string;
     sessionId: string;
@@ -170,7 +172,7 @@ export function createRemoteConversationEtagCache(now: () => number = Date.now) 
         }
         const cached = touchPageEntry(hostId, key);
         if (cached) {
-          return { value: cached.page as T };
+          return { value: cached.page as T, hydratedFrom304: true };
         }
         return {
           value: result,
@@ -202,8 +204,10 @@ export function createRemoteConversationEtagCache(now: () => number = Date.now) 
           return {
             value: {
               ...result,
+              etag: cached.etag,
               page: cached.page,
             } as T,
+            hydratedFrom304: true,
           };
         }
         return {
@@ -319,6 +323,7 @@ export async function persistRemoteCacheSlice(
   input: Record<string, unknown>,
   result: unknown,
   now: () => number = Date.now,
+  persistOptions?: { skipSessionSnapshot?: boolean },
 ): Promise<void> {
   try {
     if (action === 'bots.list' && Array.isArray(result)) {
@@ -389,8 +394,11 @@ export async function persistRemoteCacheSlice(
     ) {
       const botId = input.botId.trim();
       const conversations = toCachedConversationList(botId, result.sessions);
-      if (conversations.length > 0) {
+      if (Array.isArray(result.sessions)) {
         await workspaceCache.saveBotConversations(hostId, { [botId]: conversations });
+      }
+      if (persistOptions?.skipSessionSnapshot) {
+        return;
       }
       const activeSessionId =
         typeof result.activeSessionId === 'string' && result.activeSessionId.trim()
@@ -434,4 +442,83 @@ export async function persistRemoteCacheSlice(
   } catch {
     // Ignore non-fatal cache write errors.
   }
+}
+
+export type RemoteConversationEtagCache = ReturnType<typeof createRemoteConversationEtagCache>;
+
+const CACHE_PERSISTED_ACTIONS = new Set([
+  'bots.list',
+  'flows.list',
+  'conversations.list',
+  'conversations.page',
+  'conversations.openBot',
+  'groupChats.messages.page',
+]);
+
+/**
+ * Executes a remote host RPC with transparent ETag 304 negotiation, epoch/session
+ * cache fencing (preventing in-flight responses from resurrecting wiped or stale-ACL
+ * caches), and opportunistic encrypted disk persistence.
+ */
+export async function invokeHostWithConversationCache<T>(params: {
+  hostId: string;
+  action: string;
+  input: Record<string, unknown>;
+  invokeRpc: (action: string, input: Record<string, unknown>) => Promise<unknown>;
+  etagCache: RemoteConversationEtagCache;
+  workspaceCache: WorkspaceFrameCache;
+  isHostRegistered: () => boolean;
+  isFenceIntact: () => boolean;
+  now?: () => number;
+}): Promise<T> {
+  const { hostId, action, input, invokeRpc, etagCache, workspaceCache, isHostRegistered, isFenceIntact } = params;
+  const now = params.now ?? Date.now;
+  const prepared = etagCache.prepareInvoke(hostId, action, input);
+  const rawResult = (await invokeRpc(action, prepared.outgoingInput)) as T;
+  if (!isHostRegistered()) {
+    throw new RemoteProtocolError('HOST_OFFLINE', { hostId });
+  }
+  if (!isFenceIntact()) {
+    return rawResult;
+  }
+
+  const reconciled = etagCache.reconcileResult(hostId, action, input, rawResult, prepared);
+  let result: unknown = reconciled.value;
+  let skipSessionSnapshot = Boolean(reconciled.hydratedFrom304);
+  if (reconciled.needsFullPageFallback) {
+    const fb = reconciled.needsFullPageFallback;
+    const freshPage = (await invokeRpc('conversations.page', {
+      botId: fb.botId,
+      sessionId: fb.sessionId,
+      limit: fb.limit,
+    })) as Record<string, unknown>;
+    if (!isHostRegistered()) {
+      throw new RemoteProtocolError('HOST_OFFLINE', { hostId });
+    }
+    if (action === 'conversations.page') {
+      result = freshPage;
+    } else if (action === 'conversations.openBot' && isPlainRecord(result)) {
+      result = { ...result, page: freshPage, pageUnchanged: false };
+    }
+    if (!isFenceIntact()) {
+      return result as T;
+    }
+    skipSessionSnapshot = false;
+    etagCache.reconcileResult(
+      hostId,
+      'conversations.page',
+      { botId: fb.botId, sessionId: fb.sessionId, limit: fb.limit },
+      freshPage,
+      { outgoingInput: {}, injectedEtag: false, limit: fb.limit },
+    );
+  }
+
+  if (
+    isFenceIntact() &&
+    !(action === 'conversations.page' && skipSessionSnapshot) &&
+    CACHE_PERSISTED_ACTIONS.has(action)
+  ) {
+    void persistRemoteCacheSlice(workspaceCache, hostId, action, input, result, now, { skipSessionSnapshot });
+  }
+  return result as T;
 }

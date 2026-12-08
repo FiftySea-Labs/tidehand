@@ -313,8 +313,14 @@ export function createHostRouter(options: HostRouterOptions) {
         return { ok: true, value: sessions };
       }
       case 'conversations.page': {
+        if (input.beforeSeq !== undefined) {
+          return { ok: true, value: { items: [], hasMore: false } };
+        }
+        const botId = typeof input.botId === 'string' ? input.botId : '';
         const sessionId = typeof input.sessionId === 'string' ? input.sessionId : '';
-        const found = (cache?.recentSessions ?? []).find((s) => s.sessionId === sessionId);
+        const found = (cache?.recentSessions ?? []).find(
+          (s) => s.sessionId === sessionId && (!botId || s.botId === botId),
+        );
         const items = (found?.messages ?? []).map((m, idx) => ({
           ...m,
           seq: idx + 1,

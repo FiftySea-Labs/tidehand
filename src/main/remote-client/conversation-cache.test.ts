@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { WorkspaceFrameCache, type KeyValueStorage } from '@tidehand/remote-protocol';
-import { createRemoteConversationEtagCache, persistRemoteCacheSlice } from './conversation-cache';
+import { RemoteProtocolError, WorkspaceFrameCache, type KeyValueStorage } from '@tidehand/remote-protocol';
+import {
+  createRemoteConversationEtagCache,
+  invokeHostWithConversationCache,
+  persistRemoteCacheSlice,
+} from './conversation-cache';
 import {
   createDesktopRemoteClientStorage,
   createMemoryRemoteClientSecretVault,
@@ -110,6 +114,8 @@ test('createRemoteConversationEtagCache negotiates transparent 304 for conversat
   };
   const rec2 = cache.reconcileResult('host-a', 'conversations.openBot', openInput, notModified, prep2);
   assert.equal(rec2.needsFullPageFallback, undefined);
+  assert.equal(rec2.hydratedFrom304, true);
+  assert.equal((rec2.value as unknown as { etag?: string }).etag, 'etag-open-1');
   assert.deepEqual((rec2.value as unknown as { page: { items: unknown[] } }).page.items, fullOpen.page.items);
 
   // If cache was cleared mid-flight before a 304 arrived, reconcile signals needsFullPageFallback.
@@ -208,7 +214,7 @@ test('createDesktopRemoteClientStorage encrypts workspace cache at rest with AES
     assert.equal(doc?.bots[0]?.name, 'SecretBot');
     assert.equal(doc?.recentSessions[0]?.messages[0]?.text, 'super-confidential-message-payload');
 
-    // Legacy plaintext file remains readable and upgrades on write.
+    // Legacy plaintext file remains readable and upgrades to AES-256-GCM ciphertext on next write.
     const legacyPath = storage.cacheFilePath('host-legacy');
     mkdirSync(dirname(legacyPath), { recursive: true });
     writeFileSync(
@@ -233,6 +239,57 @@ test('createDesktopRemoteClientStorage encrypts workspace cache at rest with AES
     );
     const legacyDoc = await storage.workspaceCache.read('host-legacy');
     assert.equal(legacyDoc?.bots[0]?.name, 'LegacyBot');
+    await storage.workspaceCache.saveSkeleton('host-legacy', {
+      bots: [{ id: 'bot-old', name: 'UpgradedBot' }],
+    });
+    const upgradedRaw = readFileSync(legacyPath, 'utf8');
+    assert.ok(upgradedRaw.includes('"enc":"aes-256-gcm"'));
+    assert.equal(upgradedRaw.includes('UpgradedBot'), false);
+
+    // Cross-host AAD transplant must fail decryption and self-heal by deleting the transplanted file.
+    const transplantedPath = join(storage.cacheDir, 'host-other.pages.json');
+    writeFileSync(transplantedPath, pagesRaw, 'utf8');
+    const transplantedDoc = await storage.workspaceCache.readPages('host-other');
+    assert.equal(transplantedDoc, null);
+    assert.equal(existsSync(transplantedPath), false);
+
+    // Corrupted/tampered encrypted envelope (even with pretty-printed whitespace) must self-heal.
+    const corruptPath = join(storage.cacheDir, 'host-corrupt.pages.json');
+    writeFileSync(corruptPath, '{ "v": 2, "enc": "aes-256-gcm", "iv": "bad", "ct": "broken" }', 'utf8');
+    assert.equal(await storage.workspaceCache.readPages('host-corrupt'), null);
+    assert.equal(existsSync(corruptPath), false);
+
+    // Transiently locked keychain must preserve intact ciphertext on disk and recover after unlock.
+    let locked = false;
+    const toggleVault: RemoteClientSecretVault = {
+      async get(id) {
+        if (locked) throw new Error('KEYCHAIN_LOCKED');
+        return secrets.get(id);
+      },
+      async set(id, value) {
+        if (locked) throw new Error('KEYCHAIN_LOCKED');
+        return secrets.set(id, value);
+      },
+      async remove(id) {
+        return secrets.remove(id);
+      },
+    };
+    const lockableDir = join(dir, 'lockable');
+    const lockableStorage = createDesktopRemoteClientStorage({ userDataDir: lockableDir, secrets: toggleVault });
+    await lockableStorage.workspaceCache.saveSkeleton('host-lock', {
+      bots: [{ id: 'b1', name: 'ProtectedBot' }],
+    });
+    const lockFile = lockableStorage.cacheFilePath('host-lock');
+    assert.equal(existsSync(lockFile), true);
+
+    locked = true;
+    // New storage instance simulates fresh launch while keychain is locked.
+    const lockedReader = createDesktopRemoteClientStorage({ userDataDir: lockableDir, secrets: toggleVault });
+    assert.equal(await lockedReader.workspaceCache.read('host-lock'), null);
+    assert.equal(existsSync(lockFile), true, 'intact ciphertext must not be deleted when keychain is locked');
+
+    locked = false;
+    assert.equal((await lockedReader.workspaceCache.read('host-lock'))?.bots[0]?.name, 'ProtectedBot');
 
     // Unavailable keychain fails closed (never writes plaintext cache to disk).
     const brokenVault: RemoteClientSecretVault = {
@@ -255,4 +312,150 @@ test('createDesktopRemoteClientStorage encrypts workspace cache at rest with AES
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('invokeHostWithConversationCache fences in-flight RPCs across host wipe/ACL bump and clears empty sessions on disk', async () => {
+  const kv = createMemoryKv();
+  let pageWriteCount = 0;
+  const countedKv: KeyValueStorage = {
+    getItem: (k) => kv.getItem(k),
+    setItem: (k, v) => {
+      if (k.includes('workspace-pages')) pageWriteCount += 1;
+      kv.setItem(k, v);
+    },
+    removeItem: (k) => kv.removeItem(k),
+  };
+  const workspaceCache = new WorkspaceFrameCache(countedKv, () => 1_760_000_000_000);
+  const etagCache = createRemoteConversationEtagCache(() => 1_760_000_000_000);
+  await workspaceCache.saveSkeleton('host-1', { bots: [{ id: 'bot-1', name: 'Helper' }] });
+
+  // 1. Seed initial conversations.openBot, then verify 304 skips redundant page snapshot write.
+  const fullOpen = {
+    sessions: [{ id: 'sess-1', botId: 'bot-1', title: 'Main', updatedAt: 100 }],
+    activeSessionId: 'sess-1',
+    etag: 'etag-1',
+    page: { items: [{ id: 'm1', seq: 1, role: 'user', text: 'hello', createdAt: 100 }], hasMore: false },
+    activeRuns: [],
+    latestFailedRun: null,
+    turnChanges: [],
+    controlActions: [],
+  };
+  await invokeHostWithConversationCache({
+    hostId: 'host-1',
+    action: 'conversations.openBot',
+    input: { botId: 'bot-1', includeArchived: true, limit: 50 },
+    invokeRpc: async () => fullOpen,
+    etagCache,
+    workspaceCache,
+    isHostRegistered: () => true,
+    isFenceIntact: () => true,
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  const writesAfterCold = pageWriteCount;
+
+  await invokeHostWithConversationCache({
+    hostId: 'host-1',
+    action: 'conversations.openBot',
+    input: { botId: 'bot-1', includeArchived: true, limit: 50 },
+    invokeRpc: async () => ({
+      sessions: fullOpen.sessions,
+      activeSessionId: 'sess-1',
+      page: null,
+      pageUnchanged: true,
+      etag: 'etag-1',
+      activeRuns: [],
+      latestFailedRun: null,
+      turnChanges: [],
+      controlActions: [],
+    }),
+    etagCache,
+    workspaceCache,
+    isHostRegistered: () => true,
+    isFenceIntact: () => true,
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  // Only conversationsByBot save runs (1 write), NOT an extra saveSessionSnapshot (would be +2 writes).
+  assert.equal(pageWriteCount - writesAfterCold, 1);
+
+  // 2. Empty sessions list from conversations.openBot must clear stale conversationsByBot[bot-1].
+  await persistRemoteCacheSlice(
+    workspaceCache,
+    'host-1',
+    'conversations.openBot',
+    { botId: 'bot-1', includeArchived: true, limit: 50 },
+    { sessions: [], activeSessionId: null, page: null },
+  );
+  const afterEmpty = await workspaceCache.readPages('host-1');
+  assert.equal(afterEmpty?.conversationsByBot['bot-1']?.length ?? 0, 0);
+
+  // 3. In-flight RPC returning AFTER wipeHost/revocation must reject with HOST_OFFLINE and never resurrect disk cache.
+  let releaseRevokedRpc: (() => void) | undefined;
+  let registered = true;
+  let fenceIntact = true;
+  const inflight = invokeHostWithConversationCache({
+    hostId: 'host-1',
+    action: 'conversations.page',
+    input: { botId: 'bot-1', sessionId: 'sess-1', limit: 50 },
+    invokeRpc: async () => {
+      await new Promise<void>((resolve) => {
+        releaseRevokedRpc = resolve;
+      });
+      return {
+        items: [{ id: 'revoked-m1', seq: 1, role: 'assistant', text: 'must not resurrect', createdAt: 300 }],
+        etag: 'etag-revoked',
+      };
+    },
+    etagCache,
+    workspaceCache,
+    isHostRegistered: () => registered,
+    isFenceIntact: () => fenceIntact,
+  });
+
+  // Wipe host mid-flight.
+  registered = false;
+  fenceIntact = false;
+  etagCache.clearHost('host-1');
+  await workspaceCache.wipeHost('host-1');
+
+  releaseRevokedRpc?.();
+  await assert.rejects(inflight, (err: unknown) => err instanceof RemoteProtocolError && err.code === 'HOST_OFFLINE');
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(await workspaceCache.readPages('host-1'), null);
+
+  // 4. In-flight RPC returning AFTER ACL epoch bump must not pollute ETag or disk cache.
+  let releaseAclRpc: (() => void) | undefined;
+  registered = true;
+  fenceIntact = true;
+  const aclInflight = invokeHostWithConversationCache({
+    hostId: 'host-1',
+    action: 'conversations.page',
+    input: { botId: 'bot-1', sessionId: 'sess-1', limit: 50 },
+    invokeRpc: async () => {
+      await new Promise<void>((resolve) => {
+        releaseAclRpc = resolve;
+      });
+      return {
+        items: [{ id: 'stale-acl-m1', seq: 1, role: 'assistant', text: 'old acl payload', createdAt: 400 }],
+        etag: 'etag-stale-acl',
+      };
+    },
+    etagCache,
+    workspaceCache,
+    isHostRegistered: () => registered,
+    isFenceIntact: () => fenceIntact,
+  });
+
+  fenceIntact = false;
+  etagCache.clearHost('host-1');
+  await workspaceCache.wipeHost('host-1');
+
+  releaseAclRpc?.();
+  await aclInflight;
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(await workspaceCache.readPages('host-1'), null);
+  assert.equal(
+    etagCache.prepareInvoke('host-1', 'conversations.page', { botId: 'bot-1', sessionId: 'sess-1', limit: 50 })
+      .injectedEtag,
+    false,
+  );
 });

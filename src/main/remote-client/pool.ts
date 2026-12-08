@@ -30,7 +30,7 @@ import {
   type WebSocketLike,
 } from '@tidehand/remote-client';
 import { DESKTOP_REMOTE_CAPABILITY_LIST } from './capabilities';
-import { createRemoteConversationEtagCache, persistRemoteCacheSlice } from './conversation-cache';
+import { createRemoteConversationEtagCache, invokeHostWithConversationCache } from './conversation-cache';
 import {
   computeHostPubKeyFingerprint,
   createMdnsLanBrowser,
@@ -284,7 +284,41 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
   const aclByHost = new Map<string, EffectiveAclView>();
   const buildInfoByHost = new Map<string, { hostVersion?: string; hostCommit?: string }>();
   const warmSnapshotByHost = new Map<string, { fetchedAt: number; data: Record<string, unknown> }>();
+  const cacheEpochByHost = new Map<string, number>();
   const conversationEtagCache = createRemoteConversationEtagCache(now);
+
+  function getHostCacheEpoch(hostId: string): number {
+    return cacheEpochByHost.get(hostId) ?? 0;
+  }
+
+  function bumpHostCacheEpoch(hostId: string): number {
+    const next = getHostCacheEpoch(hostId) + 1;
+    cacheEpochByHost.set(hostId, next);
+    return next;
+  }
+
+  function hasEffectiveAclChanged(prev: EffectiveAclView | undefined, next: EffectiveAclView): boolean {
+    if (!prev) return false;
+    if (prev.aclVersion !== next.aclVersion) return true;
+    return JSON.stringify(prev) !== JSON.stringify(next);
+  }
+
+  function applyEffectiveAcl(hostId: string, nextAcl: EffectiveAclView, persistIndex: boolean): void {
+    const entry = indexByHost.get(hostId);
+    const prevAcl = aclByHost.get(hostId) ?? entry?.lastEffectiveAcl;
+    const changed = hasEffectiveAclChanged(prevAcl, nextAcl);
+    aclByHost.set(hostId, nextAcl);
+    if (entry) {
+      entry.lastEffectiveAcl = nextAcl;
+      if (persistIndex) saveIndexState();
+    }
+    if (changed) {
+      bumpHostCacheEpoch(hostId);
+      warmSnapshotByHost.delete(hostId);
+      conversationEtagCache.clearHost(hostId);
+      void options.storage.workspaceCache.wipeHost(hostId).catch(() => {});
+    }
+  }
   const viewedTopics = new Set<RemoteTopic>();
   const subscribedViewedByHost = new Map<string, Set<RemoteTopic>>();
   const upgradingLanHosts = new Set<string>();
@@ -338,14 +372,13 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
         metaChanged = true;
       }
       if (session.ready.effectiveAcl) {
-        aclByHost.set(hostId, session.ready.effectiveAcl);
-        entryForMeta.lastEffectiveAcl = session.ready.effectiveAcl;
+        applyEffectiveAcl(hostId, session.ready.effectiveAcl, false);
         metaChanged = true;
       }
       entryForMeta.lastConnectedAt = now();
       if (metaChanged) saveIndexState();
     } else if (session.ready.effectiveAcl) {
-      aclByHost.set(hostId, session.ready.effectiveAcl);
+      applyEffectiveAcl(hostId, session.ready.effectiveAcl, false);
     }
 
     const offTopic = session.rpc.onTopicEvent((event) => {
@@ -355,13 +388,7 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
         typeof event.payload.effectiveAcl === 'object'
       ) {
         const nextAcl = event.payload.effectiveAcl as EffectiveAclView;
-        aclByHost.set(hostId, nextAcl);
-        conversationEtagCache.clearHost(hostId);
-        const entry = indexByHost.get(hostId);
-        if (entry) {
-          entry.lastEffectiveAcl = nextAcl;
-          saveIndexState();
-        }
+        applyEffectiveAcl(hostId, nextAcl, true);
         emit();
       }
       if (event.topic === 'attention:inbox' || event.type.startsWith('attention.')) {
@@ -522,7 +549,7 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
             hostCommit?: unknown;
             effectiveAcl?: EffectiveAclView;
           };
-          if (hs.effectiveAcl) aclByHost.set(hostId, hs.effectiveAcl);
+          if (hs.effectiveAcl) applyEffectiveAcl(hostId, hs.effectiveAcl, true);
           const prevBuild = buildInfoByHost.get(hostId);
           buildInfoByHost.set(hostId, {
             hostVersion: typeof hs.hostVersion === 'string' && hs.hostVersion ? hs.hostVersion : prevBuild?.hostVersion,
@@ -547,7 +574,7 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
     if (sessions.get(hostId) !== session) return;
     pool.updateHostAttentions(hostId, reconciled.pendingAttentions);
     if (reconciled.acl) {
-      aclByHost.set(hostId, reconciled.acl);
+      applyEffectiveAcl(hostId, reconciled.acl, true);
     }
     if (reconciled.hostSummary && typeof reconciled.hostSummary === 'object') {
       const hs = reconciled.hostSummary as { hostVersion?: unknown; hostCommit?: unknown };
@@ -598,7 +625,7 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
       if (sessions.get(hostId) !== session) return;
       pool.updateHostAttentions(hostId, reconciled.pendingAttentions);
       if (reconciled.acl) {
-        aclByHost.set(hostId, reconciled.acl);
+        applyEffectiveAcl(hostId, reconciled.acl, true);
       }
     } catch (err) {
       poolLog.warn('Failed to sync presence session state for remote host', {
@@ -742,6 +769,7 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
     aclByHost.delete(hostId);
     buildInfoByHost.delete(hostId);
     warmSnapshotByHost.delete(hostId);
+    bumpHostCacheEpoch(hostId);
     conversationEtagCache.clearHost(hostId);
     await options.storage.deleteCredential(hostId);
     await options.storage.workspaceCache.wipeHost(hostId);
@@ -992,6 +1020,11 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
         order,
       };
       await options.storage.saveCredential(cred);
+      bumpHostCacheEpoch(cred.hostId);
+      conversationEtagCache.clearHost(cred.hostId);
+      if (lastRevokedHostId === cred.hostId) {
+        lastRevokedHostId = undefined;
+      }
       indexByHost.set(cred.hostId, entry);
       if (input.setAsStartupTarget) {
         startupTarget = { mode: 'host', hostId: cred.hostId };
@@ -1163,44 +1196,19 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
     ) {
       warmSnapshotByHost.delete(hostId);
     }
-    const prepared = conversationEtagCache.prepareInvoke(hostId, action, input);
-    const rawResult = await session.rpc.invoke<T>(action, prepared.outgoingInput);
-    const reconciled = conversationEtagCache.reconcileResult(hostId, action, input, rawResult, prepared);
-    let result: unknown = reconciled.value;
-    if (reconciled.needsFullPageFallback) {
-      const fb = reconciled.needsFullPageFallback;
-      const freshPage = await session.rpc.invoke<Record<string, unknown>>('conversations.page', {
-        botId: fb.botId,
-        sessionId: fb.sessionId,
-        limit: fb.limit,
-      });
-      if (action === 'conversations.page') {
-        result = freshPage;
-      } else if (action === 'conversations.openBot' && result && typeof result === 'object') {
-        result = { ...(result as Record<string, unknown>), page: freshPage, pageUnchanged: false };
-      }
-      // Record the freshly fetched page ETag so subsequent calls hit 304 cleanly.
-      conversationEtagCache.reconcileResult(
-        hostId,
-        'conversations.page',
-        { botId: fb.botId, sessionId: fb.sessionId, limit: fb.limit },
-        freshPage,
-        { outgoingInput: {}, injectedEtag: false, limit: fb.limit },
-      );
-    }
-
-    // Opportunistically update offline read-only skeleton & page cache for key reads.
-    if (
-      action === 'bots.list' ||
-      action === 'flows.list' ||
-      action === 'conversations.list' ||
-      action === 'conversations.page' ||
-      action === 'conversations.openBot' ||
-      action === 'groupChats.messages.page'
-    ) {
-      void persistRemoteCacheSlice(options.storage.workspaceCache, hostId, action, input, result, now);
-    }
-    return result as T;
+    const capturedEpoch = getHostCacheEpoch(hostId);
+    return invokeHostWithConversationCache<T>({
+      hostId,
+      action,
+      input,
+      invokeRpc: (rpcAction, rpcInput) => session.rpc.invoke(rpcAction, rpcInput),
+      etagCache: conversationEtagCache,
+      workspaceCache: options.storage.workspaceCache,
+      isHostRegistered: () => indexByHost.has(hostId),
+      isFenceIntact: () =>
+        sessions.get(hostId) === session && indexByHost.has(hostId) && getHostCacheEpoch(hostId) === capturedEpoch,
+      now,
+    });
   }
 
   async function readOfflineCache(hostId: string): Promise<WorkspaceFrameDocument | null> {

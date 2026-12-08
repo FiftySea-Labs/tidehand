@@ -183,6 +183,12 @@ export function clearQueryCacheForHost(hostId: string): void {
   entriesByHost.delete(hostId);
 }
 
+export function deleteQueryCacheEntry(action: string, paramsKey: string, hostScope: string = activeHostScope): void {
+  const map = entriesByHost.get(hostScope);
+  if (!map) return;
+  map.delete(makeActionKey(action, paramsKey));
+}
+
 export function clearAllQueryCache(): void {
   entriesByHost.clear();
   activeHostScope = 'local';

@@ -1062,6 +1062,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
 
       const listSeq = (convListSeqByBotRef.current.get(botId) ?? 0) + 1;
       convListSeqByBotRef.current.set(botId, listSeq);
+      const capturedHostId = activeHostRef.current?.hostId;
       const etagOpts = resolveOpenBotEtagOptions({
         requestedSessionId,
         activeSessionId: activeBotSessionRef.current.get(botId),
@@ -1070,6 +1071,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         messagesBySession: useChatStore.getState().messagesBySession,
       });
       const opened = await ctrl.openBot(botId, requestedSessionId, 30, etagOpts);
+      if (capturedHostId && activeHostRef.current?.hostId !== capturedHostId) return opened.activeSessionId;
       const convs = opened.sessions;
       if (convListSeqByBotRef.current.get(botId) === listSeq) setProjectedBotConversations(botId, convs);
       const targetId = opened.activeSessionId;
@@ -1078,11 +1080,6 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       if (targetId && opened.latestFailedRun !== undefined) {
         useRunStreamStore.getState().setSessionFailedRun(targetId, opened.latestFailedRun);
       }
-      const hostId = activeHostRef.current?.hostId;
-      const saveConvs = (hid: string) =>
-        workspaceCache.saveBotConversations(hid, { [botId]: toCacheableConversations(botId, convs) });
-      const saveSnap = (hid: string, snap: Parameters<typeof workspaceCache.saveSessionSnapshot>[1]) =>
-        workspaceCache.saveSessionSnapshot(hid, snap);
       if (targetId && opened.pageUnchanged) {
         if (opened.etag) pageEtagBySessionRef.current.set(targetId, opened.etag);
       } else if (targetId && opened.page) {
@@ -1093,14 +1090,15 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         setProjectedSessionMessages(targetId, page.messages);
       }
       persistOpenedBotSnapshots({
-        hostId,
+        hostId: capturedHostId,
         botId,
         convs,
         targetId,
         messages: opened.pageUnchanged ? undefined : opened.page?.messages,
         runPageCacheWrite,
-        saveBotConversations: saveConvs,
-        saveSessionSnapshot: saveSnap,
+        saveBotConversations: (hid) =>
+          workspaceCache.saveBotConversations(hid, { [botId]: toCacheableConversations(botId, convs) }),
+        saveSessionSnapshot: (hid, snap) => workspaceCache.saveSessionSnapshot(hid, snap),
       });
       return targetId;
     },

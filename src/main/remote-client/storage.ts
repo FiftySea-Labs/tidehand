@@ -13,6 +13,12 @@ import type { SecretBackend } from '../desktop/secret-cache';
 
 export const REMOTE_CLIENT_SECRET_PREFIX = 'remote-client-host-';
 const DESKTOP_CACHE_KEY_SECRET_ID = 'remote-client-cache-key-v1';
+const ENCRYPTED_ENVELOPE_MARKER_RE = /["']enc["']\s*:\s*["']aes-256-gcm["']/;
+let tempFileSeq = 0;
+
+function nextTempFilePath(target: string): string {
+  return `${target}.${process.pid}.${Date.now()}.${++tempFileSeq}.tmp`;
+}
 
 interface EncryptedDiskCacheEnvelope {
   v: 2;
@@ -97,7 +103,7 @@ function createDesktopEncryptedKeyValueStorage(
       } catch {
         // Corrupt or key-mismatched encrypted envelope: self-heal below.
       }
-      if (raw.includes('"enc":"aes-256-gcm"')) {
+      if (ENCRYPTED_ENVELOPE_MARKER_RE.test(raw)) {
         await Promise.resolve(inner.removeItem(key)).catch(() => {});
         return null;
       }
@@ -164,7 +170,7 @@ export interface RemoteClientSecretVault {
 
 function atomicWriteJson(path: string, data: unknown): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
+  const tmp = nextTempFilePath(path);
   writeFileSync(tmp, JSON.stringify(data, null, 2), { encoding: 'utf8', mode: 0o600 });
   renameSync(tmp, path);
 }
@@ -345,7 +351,7 @@ export function createDesktopRemoteClientStorage(
     setItem(key: string, value: string): void {
       const target = keyToFilePath(key);
       mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
-      const tmp = `${target}.${process.pid}.${Date.now()}.tmp`;
+      const tmp = nextTempFilePath(target);
       writeFileSync(tmp, value, { encoding: 'utf8', mode: 0o600 });
       renameSync(tmp, target);
     },
