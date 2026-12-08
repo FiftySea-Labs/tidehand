@@ -499,7 +499,8 @@ export function evaluateRemoteGuardrail(
     action === 'tools.unbindServer' ||
     action === 'skills.setEnabled' ||
     action === 'skills.bind' ||
-    action === 'skills.unbind'
+    action === 'skills.unbind' ||
+    action === 'skills.trustWorkspace'
   ) {
     if (input.confirmedHighRisk !== true) {
       return {
@@ -514,7 +515,8 @@ export function evaluateRemoteGuardrail(
       action === 'tools.unbindServer' ||
       action === 'skills.setEnabled' ||
       action === 'skills.bind' ||
-      action === 'skills.unbind'
+      action === 'skills.unbind' ||
+      action === 'skills.trustWorkspace'
     ) {
       const { confirmedHighRisk: _stripped, ...rest } = input;
       return { allowed: true, normalizedInput: rest };

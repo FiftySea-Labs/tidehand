@@ -340,6 +340,12 @@ export const enMobileBots = defineMessages('mobile.bots', {
   'mobile.bots.memoryRetiredReasonObsolete': 'Archived',
   'mobile.bots.workspaceSkills': 'Workspace skills',
   'mobile.bots.workspaceSkillBadge': 'Workspace',
+  'mobile.bots.trustWorkspaceSkillsTitle': 'Trust workspace skills',
+  'mobile.bots.trustWorkspaceSkillsTrusted': 'Allowed without per-read confirmation',
+  'mobile.bots.trustWorkspaceSkillsUntrusted': 'Requires confirmation before reading repo skills',
+  'mobile.bots.trustWorkspaceSkillsConfirmTitle': 'Trust workspace skills?',
+  'mobile.bots.trustWorkspaceSkillsConfirmBody':
+    'Allow this workspace repository to load skills without per-read confirmation.',
   'mobile.bots.systemSkills': 'Built-in system skills',
   'mobile.bots.systemSkillBadge': 'Built-in',
   'mobile.bots.readOnly': 'Read-only',

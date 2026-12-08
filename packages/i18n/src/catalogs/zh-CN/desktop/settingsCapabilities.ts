@@ -299,4 +299,8 @@ export const zhCNDesktopSettingsCapabilities = defineTranslation(enDesktopSettin
   'desktop.settingsCapabilities.skillLearningAutoSuggestTitle': '自动沉淀 Skill 改进建议',
   'desktop.settingsCapabilities.skillLearningAutoSuggestHint':
     '一对一对话中出现纠偏或工具排障恢复后，在待处理中生成可选 Skill 修订草案供你审阅采纳。',
+  'desktop.settingsCapabilities.trustedWorkspacesTitle': '已信任的工作区技能目录',
+  'desktop.settingsCapabilities.trustedWorkspacesHint':
+    '已授权无需逐次确认即可加载 .agents/skills 与 .claude/skills 的工作区仓库。',
+  'desktop.settingsCapabilities.revokeWorkspaceTrust': '取消信任',
 });

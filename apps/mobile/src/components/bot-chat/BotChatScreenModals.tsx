@@ -370,6 +370,7 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
     setSkillEnabled,
     bindSkillToBot,
     unbindSkillFromBot,
+    trustWorkspaceSkills,
   } = useRemoteActions();
 
   const sessionsByBot = useChatStore((s) => s.conversationsByBot);
@@ -752,6 +753,7 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
         onSetSkillEnabled={setSkillEnabled}
         onBindSkillToBot={bindSkillToBot}
         onUnbindSkillFromBot={unbindSkillFromBot}
+        onTrustWorkspaceSkills={trustWorkspaceSkills}
         onClose={() => {
           setShowCapabilities(false);
           setCapabilitiesInitialTab(undefined);

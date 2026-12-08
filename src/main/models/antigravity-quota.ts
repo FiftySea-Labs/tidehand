@@ -19,7 +19,11 @@ import { homedir, tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { HostError } from '../../shared/host';
 import type { RateWindow, RouteQuota } from '../../shared/model-routing';
-import { ANTIGRAVITY_TOKEN_FILE, type antigravityProfiles } from './antigravity-profile';
+import {
+  ANTIGRAVITY_TOKEN_FILE,
+  linkMacKeychainsForEphemeralHome,
+  type antigravityProfiles,
+} from './antigravity-profile';
 import { processEnv, terminate, type ChildProcesses } from './process';
 import { record, str, type Connection } from './types';
 
@@ -459,6 +463,10 @@ export interface AntigravityQuotaReaderOptions {
   resolveBinary: (connection: Connection, signal?: AbortSignal) => Promise<string>;
   localHome?: string;
   timeoutMs?: number;
+  /** Override host home directory used when symlinking macOS Keychains (for deterministic unit tests). */
+  hostHomeDir?: string;
+  /** Override platform check for macOS Keychain symlinking (for deterministic unit tests). */
+  platform?: NodeJS.Platform;
 }
 
 /**
@@ -493,12 +501,22 @@ export function createAntigravityQuotaReader(options: AntigravityQuotaReaderOpti
         homeDir = join(scratchDir, 'home');
         const geminiDir = join(homeDir, '.gemini');
         await mkdir(geminiDir, { recursive: true, mode: 0o700 });
+        await writeFile(join(geminiDir, 'settings.json'), '{}\n', { mode: 0o600 });
         await symlink(target.appDataSourceDir, join(geminiDir, 'antigravity-cli'), 'dir');
         extraEnv.HOME = homeDir;
+        extraEnv.GEMINI_HOME = geminiDir;
         extraEnv.WSL_DISTRO_NAME = ANTIGRAVITY_WSL_ENV_VALUE;
       } else {
-        homeDir = target.homeDir;
+        // Isolate HOME and GEMINI_HOME in a clean temp directory while symlinking only
+        // macOS `Library/Keychains` so local Keychain lookup works without inheriting
+        // `~/.gemini/skills`, hooks, extensions, or arbitrary `settings.json` entries.
+        homeDir = join(scratchDir, 'home');
+        const geminiDir = join(homeDir, '.gemini');
+        await mkdir(geminiDir, { recursive: true, mode: 0o700 });
+        await writeFile(join(geminiDir, 'settings.json'), '{}\n', { mode: 0o600 });
+        linkMacKeychainsForEphemeralHome(homeDir, options.hostHomeDir ?? target.homeDir, options.platform);
         extraEnv.HOME = homeDir;
+        extraEnv.GEMINI_HOME = geminiDir;
         // Explicitly clear WSL_DISTRO_NAME so macOS default local accounts can read Keychain.
         delete extraEnv.WSL_DISTRO_NAME;
       }

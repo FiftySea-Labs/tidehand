@@ -28,6 +28,7 @@ import {
   type ObjectRef,
   type Store,
 } from '../../shared/host';
+import { isUnattendedFailClosedRun } from '../policy/run-origin';
 import { isSensitivePath } from '../policy/sensitive-paths';
 import { isNativeGroupChatRun, isTrustedOwnerBypass, type TrustedSafetyFloorCategory } from '../policy/trusted-policy';
 import {
@@ -286,8 +287,12 @@ export interface ExecuteSkillLifecycleDeps {
       approvalType?: string;
       safetyFloorCategory?: TrustedSafetyFloorCategory;
       nonBypassableOnTrustedUpgrade?: boolean;
+      sessionScopeKey?: string;
+      sessionScopeLabel?: string;
+      extraDetails?: Data;
+      onApproved?: (response: Data) => void;
     },
-  ) => Promise<void>;
+  ) => Promise<unknown>;
   recordControlAction?: (entry: {
     runId: string;
     botId: string;
@@ -359,12 +364,23 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
       }
       const isWorkspace = resolved.origin === 'workspace';
       if (isWorkspace && !skills.isExecutorWorkspaceSkillTrusted(run.request.executor)) {
+        const workspacePath = skills.resolveExecutorWorkspacePath(run.request.executor);
+        const allowTrustWorkspace = !nonOwnerRun && !isExternalGroupChannel(run) && !isUnattendedFailClosedRun(run);
         await requireUntrustedWorkspaceSkillApproval({
           toolName: name,
           skillId: resolved.id,
           skillName: resolved.name,
           origin: resolved.origin,
           sourceLabel: resolved.sourceLabel,
+          workspacePath,
+          allowTrustWorkspace,
+          ...(workspacePath && allowTrustWorkspace
+            ? {
+                onTrustWorkspace: () => {
+                  skills.trustWorkspace(workspacePath, true);
+                },
+              }
+            : {}),
           approve,
         });
       }
@@ -466,12 +482,24 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
       throw new HostError('SKILL_UNAVAILABLE', { skillId: resolved.id, reason: 'SKILL_OPTED_OUT' });
     }
     if (resolved.origin === 'workspace' && !skills.isExecutorWorkspaceSkillTrusted(run.request.executor)) {
+      const workspacePath = skills.resolveExecutorWorkspacePath(run.request.executor);
+      const allowTrustWorkspace = !nonOwnerRun && !isExternalGroupChannel(run) && !isUnattendedFailClosedRun(run);
       await requireUntrustedWorkspaceSkillApproval({
         toolName: name,
         skillId: resolved.id,
         skillName: resolved.name,
         origin: resolved.origin,
+        sourceLabel: resolved.sourceLabel,
         filePath: parsed.path,
+        workspacePath,
+        allowTrustWorkspace,
+        ...(workspacePath && allowTrustWorkspace
+          ? {
+              onTrustWorkspace: () => {
+                skills.trustWorkspace(workspacePath, true);
+              },
+            }
+          : {}),
         approve,
       });
     }

@@ -71,6 +71,7 @@ export function SkillSettings() {
   const [exportOverwriteTarget, setExportOverwriteTarget] = createSignal<{ skill: Skill; targetPath?: string }>();
   const [exportedId, setExportedId] = createSignal('');
   const [syncBusy, setSyncBusy] = createSignal(false);
+  const [revokingRoot, setRevokingRoot] = createSignal('');
   const [learningBusy, setLearningBusy] = createSignal(false);
   const [busyIds, setBusyIds] = createSignal<ReadonlySet<string>>(new Set());
   const [actionError, setActionError] = createSignal<unknown>();
@@ -91,6 +92,21 @@ export function SkillSettings() {
       setActionError(err);
     } finally {
       setSyncBusy(false);
+    }
+  }
+
+  async function revokeTrustedWorkspaceRoot(workspacePath: string) {
+    if (revokingRoot()) return;
+    setRevokingRoot(workspacePath);
+    setActionError(undefined);
+    try {
+      await invoke('skills.trustWorkspace', { workspacePath, trusted: false, confirmedHighRisk: true });
+      syncSettings.refresh();
+      refreshHostViews();
+    } catch (err) {
+      setActionError(err);
+    } finally {
+      setRevokingRoot('');
     }
   }
 
@@ -270,6 +286,46 @@ export function SkillSettings() {
             />
           </div>
         )}
+      </Show>
+      <Show when={!remote.isRemote() && (syncSettings.data()?.trustedWorkspaceSkillRoots?.length ?? 0) > 0}>
+        <div class="skill-sync-strip" data-testid="trusted-workspace-skills-roots">
+          <div class="skill-sync-copy" style={{ flex: '1 1 auto', 'min-width': '0' }}>
+            <span class="skill-sync-title">{t('desktop.settingsCapabilities.trustedWorkspacesTitle')}</span>
+            <span class="muted skill-sync-meta">{t('desktop.settingsCapabilities.trustedWorkspacesHint')}</span>
+            <For each={syncSettings.data()?.trustedWorkspaceSkillRoots ?? []}>
+              {(rootPath) => (
+                <div
+                  style={{
+                    display: 'flex',
+                    'align-items': 'center',
+                    'justify-content': 'space-between',
+                    gap: '12px',
+                    'margin-top': '8px',
+                  }}
+                >
+                  <span
+                    class="muted skill-sync-meta"
+                    style={{
+                      overflow: 'hidden',
+                      'text-overflow': 'ellipsis',
+                      'white-space': 'nowrap',
+                      'min-width': '0',
+                    }}
+                    title={rootPath}
+                  >
+                    {rootPath}
+                  </span>
+                  <Action
+                    disabled={revokingRoot() === rootPath}
+                    onClick={() => void revokeTrustedWorkspaceRoot(rootPath)}
+                  >
+                    {t('desktop.settingsCapabilities.revokeWorkspaceTrust')}
+                  </Action>
+                </div>
+              )}
+            </For>
+          </div>
+        </div>
       </Show>
       <Loading active={skills.loading()} />
       <ErrorNotice error={skills.error() ?? actionError()} onRetry={skills.refresh} />

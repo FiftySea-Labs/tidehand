@@ -57,10 +57,13 @@ import {
 import { parseGitHubSkillSource, type ParsedGitHubSkillSource } from './skill-github-source';
 import { markSkillLearningSuggestionsStaleForSkill } from './skill-learning-suggestions';
 import {
+  buildSkillSyncSettingsPayload,
   escapeXmlText,
   frameUntrustedWorkspaceSkill,
   isWorkspaceSkillPathTrusted,
   readSkillSettingsRow,
+  resolveExecutorWorkspacePathFromStore,
+  resolveTrustWorkspaceTargetPath,
   type SkillSettingsRow,
   updateWorkspaceSkillTrust,
 } from './skill-learning-tools';
@@ -204,12 +207,7 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
     return 'linked';
   }
 
-  function resolveExecutorWorkspacePath(executor: ObjectRef): string | undefined {
-    const tableName = executor.kind === 'bot' ? 'bots' : 'flows';
-    const row = store.get<Item & { workspacePath?: string }>(tableName, executor.id);
-    if (!row || typeof row.workspacePath !== 'string' || !row.workspacePath.trim()) return undefined;
-    return row.workspacePath.trim();
-  }
+  const resolveExecutorWorkspacePath = (executor: ObjectRef) => resolveExecutorWorkspacePathFromStore(store, executor);
 
   function workspaceSkillsFor(executor: ObjectRef): WorkspaceSkillEntry[] {
     const wsPath = resolveExecutorWorkspacePath(executor);
@@ -888,6 +886,7 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
           ...formatSkillRow(skill, bindings, optOuts),
           active: !isOptedOut(executor, skill.id),
         }));
+      const workspacePath = resolveExecutorWorkspacePath(executor);
       const workspaceSkills = workspaceSkillsFor(executor).map((entry) => ({
         ...entry,
         enabled: true,
@@ -900,7 +899,14 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
         version: 1,
         active: !isOptedOut(executor, entry.id),
       }));
-      return { globalSkills, workspaceSkills, systemSkills: resolvedSystemSkills };
+      return {
+        globalSkills,
+        workspaceSkills,
+        systemSkills: resolvedSystemSkills,
+        workspaceTrusted: isWorkspaceSkillTrusted(workspacePath),
+        ...(workspacePath ? { workspacePath } : {}),
+        workspaceSkillCount: workspaceSkills.length,
+      };
     },
     'skills.inspect': (input) => {
       const skillId = text(input.id ?? input.skillId, 'skillId', 200);
@@ -909,43 +915,30 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
       if (!resolved) throw new HostError('SKILL_NOT_FOUND');
       return resolved;
     },
-    'skills.getSyncSettings': () => {
-      const current = readSettingsRow();
-      const sharedHomeSync = current.sharedHomeSync === true;
-      const syncedCount = store
-        .list<Skill>(skills)
-        .filter((row) => row.origin === 'shared_home' && row.status !== 'removed').length;
-      return {
-        sharedHomeSync,
+    'skills.getSyncSettings': () =>
+      buildSkillSyncSettingsPayload({
+        store,
+        skillsTable: skills,
+        settingsRow: readSettingsRow(),
         sharedHomeDir,
-        syncedCount,
-        trustedWorkspaceSkillRoots: [...(current.trustedWorkspaceSkillRoots ?? [])],
-      };
-    },
+      }),
     'skills.setSyncSettings': (input) => {
       const sharedHomeSync = bool(input.sharedHomeSync, 'sharedHomeSync');
       const current = readSettingsRow();
-      store.put<SkillSettingsRow>(settingsTable, {
-        ...current,
-        id: 'default',
-        sharedHomeSync,
-        updatedAt: Date.now(),
-      });
+      const nextRow: SkillSettingsRow = { ...current, id: 'default', sharedHomeSync, updatedAt: Date.now() };
+      store.put<SkillSettingsRow>(settingsTable, nextRow);
       reconcileSharedHomeSkills();
-      const syncedCount = store
-        .list<Skill>(skills)
-        .filter((row) => row.origin === 'shared_home' && row.status !== 'removed').length;
-      return {
-        sharedHomeSync,
-        sharedHomeDir,
-        syncedCount,
-        trustedWorkspaceSkillRoots: [...(current.trustedWorkspaceSkillRoots ?? [])],
-      };
+      return buildSkillSyncSettingsPayload({ store, skillsTable: skills, settingsRow: nextRow, sharedHomeDir });
     },
     'skills.trustWorkspace': (input) => {
-      const workspacePath = text(input.workspacePath, 'workspacePath', 4096);
-      const trusted = input.trusted === undefined ? true : bool(input.trusted, 'trusted');
-      return trustWorkspace(workspacePath, trusted);
+      const workspacePath = resolveTrustWorkspaceTargetPath({
+        store,
+        input,
+        parseOptionalText: optionalText,
+        parseExecutorRef: executorRef,
+        assertExecutor: checkExecutor,
+      });
+      return trustWorkspace(workspacePath, input.trusted === undefined ? true : bool(input.trusted, 'trusted'));
     },
     'skills.exportToSharedHome': (input) => {
       const requestedId = text(input.id ?? input.skillId, 'skillId', 200);
@@ -1624,6 +1617,7 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
     readActiveSkillContent,
     resolveSkillTarget,
     resolveSkillForExecutor,
+    resolveExecutorWorkspacePath,
     systemSkillsFor,
     activeSystemSkillsFor,
     workspaceSkillsFor,

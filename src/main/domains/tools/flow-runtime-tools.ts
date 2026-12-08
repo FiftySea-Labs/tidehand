@@ -8,20 +8,11 @@ import {
   type Store,
   type ToolDefinition,
 } from '../../../shared/host';
-import {
-  BROWSER_OPEN_SPEC,
-  BROWSER_READ_SPEC,
-  BROWSER_SCREENSHOT_SPEC,
-  BROWSER_SNAPSHOT_SPEC,
-  isAnyBrowserToolName,
-  LEGACY_BROWSER_TOOL_NAMES,
-} from '../../integrations/browser';
+import { BROWSER_OPEN_SPEC, LEGACY_BROWSER_TOOL_NAMES } from '../../integrations/browser';
 import { evaluateToolApprovalPolicy } from '../../tools/approval-middleware';
-import { isComputerToolName } from '../../integrations/computer-use';
 import { digest, object, text } from '../common';
 import type { ControlActions } from '../control-actions';
 import { markFlowEarlyExit, recordFlowStep, type Flows, type FlowStep } from '../flows';
-import { HTTP_REQUEST_SPEC } from '../http-request-tool';
 import type { createMcp } from '../mcp';
 import {
   DELETE_FLOW_SPEC,
@@ -30,17 +21,10 @@ import {
   flowRequestApprovalSchema,
 } from '../object-calls';
 import type { ScheduleToolHooks } from '../schedule-tools';
-import { VAULT_LIST_SPEC } from '../secret-handoff-tools';
-import { RUN_SHELL_SPEC } from '../shell-tool';
 import { defineBuiltinTool, normalizeDomainPrefixedToolName, parseToolArguments } from '../tool-registry';
-import { WEB_FETCH_SPEC } from '../web-fetch';
-import { WEB_SEARCH_SPEC } from '../web-search';
-import { WORKSPACE_READ_SPECS, WORKSPACE_WRITE_SPECS } from '../workspace-tools';
 import { isDestructiveMcpTool } from '../../policy/tool-risk';
 import type { ApproveToolFn, ToolExecutionContext } from '../../tools/types';
-
-const workspaceReadTools = new Set(WORKSPACE_READ_SPECS.map((spec) => spec.name));
-const workspaceWriteTools = new Set(WORKSPACE_WRITE_SPECS.map((spec) => spec.name));
+import { isAllowedFlowToolStepName, isReadOnlyFlowToolStepTarget } from './tool-allowlists';
 
 const RETRYABLE_PRE_INTENT_VALIDATION_ERRORS = new Set([
   'INVALID_TOOL_ARGUMENTS',
@@ -243,16 +227,7 @@ export async function executeInvokeFlowTool(params: ExecuteInvokeFlowToolParams)
   if (
     !step ||
     (step.toolName && step.toolName !== target) ||
-    (!workspaceReadTools.has(target) &&
-      !workspaceWriteTools.has(target) &&
-      target !== RUN_SHELL_SPEC.name &&
-      target !== WEB_SEARCH_SPEC.name &&
-      target !== WEB_FETCH_SPEC.name &&
-      target !== HTTP_REQUEST_SPEC.name &&
-      target !== VAULT_LIST_SPEC.name &&
-      !mcp.find(target) &&
-      !isAnyBrowserToolName(target) &&
-      !isComputerToolName(target)) ||
+    !isAllowedFlowToolStepName(target, { hasMcpTool: (name) => Boolean(mcp.find(name)) }) ||
     !targetAvailable
   ) {
     throw new HostError('FLOW_STEP_NOT_ALLOWED', { stepId });
@@ -262,15 +237,8 @@ export async function executeInvokeFlowTool(params: ExecuteInvokeFlowToolParams)
   const targetMcpDestructive =
     targetMcp !== undefined && isDestructiveMcpTool(targetMcp.tool.name, targetMcp.tool.annotations);
   const isReadOnlyTarget =
-    workspaceReadTools.has(target) ||
-    target === WEB_FETCH_SPEC.name ||
-    target === WEB_SEARCH_SPEC.name ||
-    target === VAULT_LIST_SPEC.name ||
-    (targetMcp?.tool.annotations?.readOnlyHint === true && !targetMcpDestructive) ||
-    target === BROWSER_OPEN_SPEC.name ||
-    target === BROWSER_SNAPSHOT_SPEC.name ||
-    target === BROWSER_READ_SPEC.name ||
-    target === BROWSER_SCREENSHOT_SPEC.name;
+    isReadOnlyFlowToolStepTarget(target) ||
+    (targetMcp?.tool.annotations?.readOnlyHint === true && !targetMcpDestructive);
   const allowRepeat = isDagExecution || step.repeatable === true || isReadOnlyTarget;
   const stepKey = allowRepeat ? digest([execution.run.id, stepId, key]) : digest([execution.run.id, stepId]);
   if (store.get('flow_tool_steps', stepKey)) throw new HostError('FLOW_STEP_ALREADY_STARTED', { stepId });

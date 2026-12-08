@@ -244,10 +244,14 @@ export function useCapabilitiesAndOnboardingActions(deps: CapabilitiesAndOnboard
         });
         if (res && typeof res === 'object' && 'globalSkills' in res) {
           const payload = res as Partial<MobileExecutorSkillsPayload>;
+          const workspaceSkills = Array.isArray(payload.workspaceSkills) ? payload.workspaceSkills : [];
           return {
             globalSkills: Array.isArray(payload.globalSkills) ? payload.globalSkills : [],
-            workspaceSkills: Array.isArray(payload.workspaceSkills) ? payload.workspaceSkills : [],
+            workspaceSkills,
             systemSkills: Array.isArray(payload.systemSkills) ? payload.systemSkills : [],
+            workspaceTrusted: payload.workspaceTrusted === true,
+            workspaceSkillCount:
+              typeof payload.workspaceSkillCount === 'number' ? payload.workspaceSkillCount : workspaceSkills.length,
           };
         }
       } catch {
@@ -315,6 +319,20 @@ export function useCapabilitiesAndOnboardingActions(deps: CapabilitiesAndOnboard
         executor: { kind: 'bot', id: botId },
         confirmedHighRisk: true,
       });
+    },
+    [getActiveRpc],
+  );
+
+  const trustWorkspaceSkills = useCallback(
+    async (botId: string, trusted: boolean): Promise<{ trusted: boolean }> => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      const res = await rpc.invoke<{ trusted?: boolean }>('skills.trustWorkspace', {
+        executor: { kind: 'bot', id: botId },
+        trusted,
+        confirmedHighRisk: true,
+      });
+      return { trusted: res?.trusted === true };
     },
     [getActiveRpc],
   );
@@ -507,6 +525,7 @@ export function useCapabilitiesAndOnboardingActions(deps: CapabilitiesAndOnboard
       setSkillEnabled,
       bindSkillToBot,
       unbindSkillFromBot,
+      trustWorkspaceSkills,
       getSkillLearningSettings,
       saveSkillLearningSettings,
       listWorkspaceTree,
@@ -544,6 +563,7 @@ export function useCapabilitiesAndOnboardingActions(deps: CapabilitiesAndOnboard
       setSkillEnabled,
       bindSkillToBot,
       unbindSkillFromBot,
+      trustWorkspaceSkills,
       getSkillLearningSettings,
       saveSkillLearningSettings,
       listWorkspaceTree,

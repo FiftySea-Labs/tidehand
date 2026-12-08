@@ -775,12 +775,28 @@ export interface CoreHostActionSchemaMap {
       globalSkills: SkillSummaryDto[];
       workspaceSkills: SkillSummaryDto[];
       systemSkills: SkillSummaryDto[];
+      workspaceTrusted?: boolean;
+      workspacePath?: string;
+      workspaceSkillCount?: number;
     };
   };
   'skills.inspect': { input: { id?: string; skillId?: string }; output: SkillSummaryDto };
   'skills.listOptOuts': { input: { executor?: { kind: 'bot' | 'flow'; id: string } }; output: SkillOptOutDto[] };
   'skills.clearOptOuts': { input: { executor: { kind: 'bot' | 'flow'; id: string } }; output: { cleared: number } };
   'skills.setEnabled': { input: { id?: string; skillId?: string; enabled: boolean }; output: SkillSummaryDto };
+  'skills.trustWorkspace': {
+    input: {
+      workspacePath?: string;
+      executor?: { kind: 'bot' | 'flow'; id: string };
+      trusted?: boolean;
+      confirmedHighRisk?: boolean;
+    };
+    output: {
+      workspacePath?: string;
+      trusted: boolean;
+      trustedWorkspaceSkillRoots?: string[];
+    };
+  };
   'skills.bind': {
     input: { executor: { kind: 'bot' | 'flow'; id: string }; skillId: string; required?: boolean };
     output: { id: string; definitionVersion?: number };

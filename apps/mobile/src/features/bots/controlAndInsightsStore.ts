@@ -340,6 +340,8 @@ export interface MobileExecutorSkillsPayload {
   globalSkills: MobileSkillSummary[];
   workspaceSkills: MobileSkillSummary[];
   systemSkills: MobileSkillSummary[];
+  workspaceTrusted?: boolean;
+  workspaceSkillCount?: number;
 }
 
 export interface MobileWorkspaceTreeEntry {

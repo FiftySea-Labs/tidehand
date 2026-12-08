@@ -10,7 +10,12 @@ import {
   type ToolDefinition,
 } from '../../shared/host';
 import { redactOutboundText } from '../diagnostics/redact';
-import { recordRunUnattendedBlock, type RunUnattendedBlockRecord } from '../policy/run-guardrails';
+import {
+  recordRunMcpAuthRequired,
+  recordRunUnattendedBlock,
+  type RunMcpAuthRequiredRecord,
+  type RunUnattendedBlockRecord,
+} from '../policy/run-guardrails';
 import {
   getBotGrantMode,
   getFlowGrantMode,
@@ -880,6 +885,24 @@ export function createCalls(store: Store, runs: Runs, bots: Bots, flows: Flows, 
       !Array.isArray(childUnattendedBlocked)
     ) {
       recordRunUnattendedBlock(store, execution.run.id, childUnattendedBlocked as RunUnattendedBlockRecord);
+    }
+    const childMcpAuthRequired = childRun.result?.mcpAuthRequired;
+    if (
+      childMcpAuthRequired &&
+      typeof childMcpAuthRequired === 'object' &&
+      !Array.isArray(childMcpAuthRequired) &&
+      typeof (childMcpAuthRequired as Partial<RunMcpAuthRequiredRecord>).serverId === 'string' &&
+      typeof (childMcpAuthRequired as Partial<RunMcpAuthRequiredRecord>).serverName === 'string' &&
+      ((childMcpAuthRequired as Partial<RunMcpAuthRequiredRecord>).code === 'MCP_AUTH_REQUIRED' ||
+        (childMcpAuthRequired as Partial<RunMcpAuthRequiredRecord>).code === 'MCP_AUTH_EXPIRED')
+    ) {
+      const authRecord = childMcpAuthRequired as RunMcpAuthRequiredRecord;
+      recordRunMcpAuthRequired(store, execution.run.id, {
+        serverId: authRecord.serverId,
+        serverName: authRecord.serverName,
+        code: authRecord.code,
+        detectedAt: typeof authRecord.detectedAt === 'number' ? authRecord.detectedAt : Date.now(),
+      });
     }
     const row = store.get<Call>(table, key);
     if (row)

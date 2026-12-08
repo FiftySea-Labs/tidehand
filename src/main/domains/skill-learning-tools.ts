@@ -98,6 +98,53 @@ export function readSkillSettingsRow(store: Store, settingsTable: string): Skill
   };
 }
 
+export function buildSkillSyncSettingsPayload(params: {
+  store: Store;
+  skillsTable: string;
+  settingsRow: SkillSettingsRow;
+  sharedHomeDir: string;
+}): {
+  sharedHomeSync: boolean;
+  sharedHomeDir: string;
+  syncedCount: number;
+  trustedWorkspaceSkillRoots: string[];
+} {
+  const syncedCount = params.store
+    .list<Item & { origin?: string; status?: string }>(params.skillsTable)
+    .filter((row) => row.origin === 'shared_home' && row.status !== 'removed').length;
+  return {
+    sharedHomeSync: params.settingsRow.sharedHomeSync === true,
+    sharedHomeDir: params.sharedHomeDir,
+    syncedCount,
+    trustedWorkspaceSkillRoots: [...(params.settingsRow.trustedWorkspaceSkillRoots ?? [])],
+  };
+}
+
+export function resolveExecutorWorkspacePathFromStore(store: Store, executor: ObjectRef): string | undefined {
+  const tableName = executor.kind === 'bot' ? 'bots' : 'flows';
+  const row = store.get<Item & { workspacePath?: string }>(tableName, executor.id);
+  if (!row || typeof row.workspacePath !== 'string' || !row.workspacePath.trim()) return undefined;
+  return row.workspacePath.trim();
+}
+
+export function resolveTrustWorkspaceTargetPath(params: {
+  store: Store;
+  input: Data;
+  parseOptionalText: (value: unknown, field: string, maxLen?: number) => string | undefined;
+  parseExecutorRef: (value: unknown) => ObjectRef;
+  assertExecutor: (store: Store, executor: ObjectRef) => void;
+}): string {
+  const explicitPath = params.parseOptionalText(params.input.workspacePath, 'workspacePath', 4096);
+  if (explicitPath) return explicitPath;
+  if (params.input.executor && typeof params.input.executor === 'object') {
+    const executor = params.parseExecutorRef(params.input.executor);
+    params.assertExecutor(params.store, executor);
+    const resolved = resolveExecutorWorkspacePathFromStore(params.store, executor);
+    if (resolved) return resolved;
+  }
+  throw new HostError('INVALID_INPUT', { field: 'workspacePath' });
+}
+
 export function updateWorkspaceSkillTrust(
   store: Store,
   settingsTable: string,
@@ -139,6 +186,9 @@ export async function requireUntrustedWorkspaceSkillApproval(params: {
   origin: string;
   sourceLabel?: string;
   filePath?: string;
+  workspacePath?: string;
+  allowTrustWorkspace?: boolean;
+  onTrustWorkspace?: () => void;
   approve: (
     toolName: string,
     previewPayload: Data,
@@ -147,10 +197,28 @@ export async function requireUntrustedWorkspaceSkillApproval(params: {
       sensitiveReason?: string;
       riskLevel?: 'low' | 'medium' | 'high';
       approvalType?: string;
+      sessionScopeKey?: string;
+      sessionScopeLabel?: string;
+      extraDetails?: Data;
+      onApproved?: (response: Data) => void;
     },
-  ) => Promise<void>;
+  ) => Promise<unknown>;
 }): Promise<void> {
-  await params.approve(
+  const scopeDigest = params.workspacePath
+    ? createHash('sha256').update(canonicalWorkspaceTrustRoot(params.workspacePath)).digest('hex').slice(0, 16)
+    : params.skillId;
+  const sessionScopeKey = `workspace_skill:${scopeDigest}`;
+  let trustApplied = false;
+  const maybeApplyTrust = (response: unknown) => {
+    if (trustApplied || !params.allowTrustWorkspace || !params.onTrustWorkspace) return;
+    if (!response || typeof response !== 'object' || Array.isArray(response)) return;
+    const record = response as Data;
+    if (record.trustWorkspace === true || record.rememberRule === true) {
+      trustApplied = true;
+      params.onTrustWorkspace();
+    }
+  };
+  const directResponse = await params.approve(
     params.toolName,
     {
       skillId: params.skillId,
@@ -166,8 +234,15 @@ export async function requireUntrustedWorkspaceSkillApproval(params: {
       sensitiveReason: 'UNTRUSTED_WORKSPACE_SKILL_READ',
       riskLevel: 'medium',
       approvalType: 'tool_approval',
+      sessionScopeKey,
+      sessionScopeLabel: 'Read workspace skills',
+      ...(params.allowTrustWorkspace && params.workspacePath
+        ? { extraDetails: { workspaceSkillTrustEligible: true } }
+        : {}),
+      onApproved: maybeApplyTrust,
     },
   );
+  maybeApplyTrust(directResponse);
 }
 
 export async function stageAndSwapManagedSkillPackage(params: {
@@ -416,7 +491,7 @@ export async function executeSkillUpdateOrLearning(deps: {
       riskLevel?: 'low' | 'medium' | 'high';
       approvalType?: string;
     },
-  ) => Promise<void>;
+  ) => Promise<unknown>;
   recordControlAction?: (entry: {
     runId: string;
     botId: string;

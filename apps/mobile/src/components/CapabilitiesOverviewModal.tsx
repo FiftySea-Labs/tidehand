@@ -67,6 +67,7 @@ export interface CapabilitiesOverviewContentProps {
   ) => Promise<MobileSkillSummary | undefined>;
   onBindSkillToBot?: (botId: string, skillId: string) => Promise<void>;
   onUnbindSkillFromBot?: (botId: string, skillId: string) => Promise<void>;
+  onTrustWorkspaceSkills?: (botId: string, trusted: boolean) => Promise<{ trusted: boolean }>;
   onGetSkillLearningSettings?: () => Promise<{ enabled: boolean; version: number } | null>;
   onSaveSkillLearningSettings?: (
     enabled: boolean,
@@ -89,6 +90,8 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
   const [optOuts, setOptOuts] = useState<MobileMcpOptOut[]>([]);
   const [skills, setSkills] = useState<MobileSkillSummary[]>([]);
   const [workspaceSkills, setWorkspaceSkills] = useState<MobileSkillSummary[]>([]);
+  const [workspaceTrusted, setWorkspaceTrusted] = useState(false);
+  const [workspaceSkillCount, setWorkspaceSkillCount] = useState(0);
   const [systemSkills, setSystemSkills] = useState<MobileSkillSummary[]>([]);
   const [systemSkillsExpanded, setSystemSkillsExpanded] = useState(false);
   const [expandedSkillId, setExpandedSkillId] = useState<string | null>(null);
@@ -128,10 +131,22 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
           props.botId ? props.onListMcpOptOuts(props.botId) : Promise.resolve([]),
           props.onListSkills(),
           props.botId && props.onListExecutorSkills
-            ? props
-                .onListExecutorSkills(props.botId)
-                .catch(() => ({ globalSkills: [], workspaceSkills: [], systemSkills: [] }))
-            : Promise.resolve({ globalSkills: [], workspaceSkills: [], systemSkills: [] }),
+            ? props.onListExecutorSkills(props.botId).catch(
+                (): MobileExecutorSkillsPayload => ({
+                  globalSkills: [],
+                  workspaceSkills: [],
+                  systemSkills: [],
+                  workspaceTrusted: false,
+                  workspaceSkillCount: 0,
+                }),
+              )
+            : Promise.resolve<MobileExecutorSkillsPayload>({
+                globalSkills: [],
+                workspaceSkills: [],
+                systemSkills: [],
+                workspaceTrusted: false,
+                workspaceSkillCount: 0,
+              }),
           !props.botId && props.onListSystemSkills ? props.onListSystemSkills().catch(() => []) : Promise.resolve([]),
           !props.botId && props.onGetSkillLearningSettings
             ? props.onGetSkillLearningSettings().catch(() => null)
@@ -142,6 +157,12 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
         setOptOuts(optOutList);
         setSkills(globalSkillList);
         setWorkspaceSkills(executorSkillPayload.workspaceSkills);
+        setWorkspaceTrusted(executorSkillPayload.workspaceTrusted === true);
+        setWorkspaceSkillCount(
+          typeof executorSkillPayload.workspaceSkillCount === 'number'
+            ? executorSkillPayload.workspaceSkillCount
+            : executorSkillPayload.workspaceSkills.length,
+        );
         setSystemSkills(props.botId ? executorSkillPayload.systemSkills : globalSystemSkills);
         setSkillLearningSettings(nextSkillLearningSettings);
       } catch (err) {
@@ -178,6 +199,8 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
       setOptOuts([]);
       setSkills([]);
       setWorkspaceSkills([]);
+      setWorkspaceTrusted(false);
+      setWorkspaceSkillCount(0);
       setSystemSkills([]);
       setSystemSkillsExpanded(false);
       setExpandedSkillId(null);
@@ -292,6 +315,34 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
     } finally {
       setBusyKey(null);
     }
+  }
+
+  async function executeToggleWorkspaceTrust(nextTrusted: boolean) {
+    if (!props.botId || !props.onTrustWorkspaceSkills) return;
+    setBusyKey('workspace-trust');
+    setNotice(null);
+    try {
+      const updated = await props.onTrustWorkspaceSkills(props.botId, nextTrusted);
+      setWorkspaceTrusted(updated.trusted);
+      await reload();
+    } catch (err) {
+      setNotice({ kind: 'error', text: formatRemoteErrorMessage(err, props.language) });
+      await reload({ keepNotice: true });
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  function handleToggleWorkspaceTrust(nextTrusted: boolean) {
+    if (nextTrusted) {
+      confirmL1Action(
+        tMobile(props.language, 'mobile.bots.trustWorkspaceSkillsConfirmTitle'),
+        tMobile(props.language, 'mobile.bots.trustWorkspaceSkillsConfirmBody'),
+        () => executeToggleWorkspaceTrust(true),
+      );
+      return;
+    }
+    void executeToggleWorkspaceTrust(false);
   }
 
   async function handleToggleSkillBinding(skill: MobileSkillSummary, currentlyBound: boolean) {
@@ -539,16 +590,42 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
                 {tMobile(props.language, 'mobile.bots.workspaceSkills')}
               </Text>
               <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+                {workspaceSkillCount > 0 && props.canManage && props.botId && props.onTrustWorkspaceSkills ? (
+                  <View style={styles.itemRow} testID="capabilities.workspaceTrustRow">
+                    <View style={{ flex: 1, gap: 4 }}>
+                      <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600' }} numberOfLines={1}>
+                        {tMobile(props.language, 'mobile.bots.trustWorkspaceSkillsTitle')}
+                      </Text>
+                      <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={2}>
+                        {workspaceTrusted
+                          ? tMobile(props.language, 'mobile.bots.trustWorkspaceSkillsTrusted')
+                          : tMobile(props.language, 'mobile.bots.trustWorkspaceSkillsUntrusted')}
+                      </Text>
+                    </View>
+                    <Switch
+                      value={workspaceTrusted}
+                      disabled={busyKey === 'workspace-trust'}
+                      onValueChange={(val) => handleToggleWorkspaceTrust(val)}
+                      trackColor={{ false: theme.colors.quiet, true: theme.colors.accent }}
+                    />
+                  </View>
+                ) : null}
                 {workspaceSkills.map((skill, idx) => {
                   const activeOnBot = skill.active !== false;
                   const rowBusy = busyKey === `skill-bind:${skill.id}`;
+                  const showTopBorder =
+                    idx > 0 ||
+                    (workspaceSkillCount > 0 &&
+                      props.canManage &&
+                      Boolean(props.botId) &&
+                      Boolean(props.onTrustWorkspaceSkills));
                   return (
                     <View
                       key={skill.id}
                       style={[
                         styles.itemRow,
                         {
-                          borderTopWidth: idx === 0 ? 0 : StyleSheet.hairlineWidth,
+                          borderTopWidth: showTopBorder ? StyleSheet.hairlineWidth : 0,
                           borderTopColor: theme.colors.border,
                         },
                       ]}
@@ -873,6 +950,7 @@ export function CapabilitiesOverviewModal(props: {
   ) => Promise<MobileSkillSummary | undefined>;
   onBindSkillToBot?: (botId: string, skillId: string) => Promise<void>;
   onUnbindSkillFromBot?: (botId: string, skillId: string) => Promise<void>;
+  onTrustWorkspaceSkills?: (botId: string, trusted: boolean) => Promise<{ trusted: boolean }>;
   onClose: () => void;
 }) {
   const { theme } = useMobileTheme();
@@ -922,6 +1000,7 @@ export function CapabilitiesOverviewModal(props: {
           onSetSkillEnabled={props.onSetSkillEnabled}
           onBindSkillToBot={props.onBindSkillToBot}
           onUnbindSkillFromBot={props.onUnbindSkillFromBot}
+          onTrustWorkspaceSkills={props.onTrustWorkspaceSkills}
         />
       </ScrollView>
     </AdaptiveSheetModal>

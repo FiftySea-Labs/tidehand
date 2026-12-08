@@ -18,29 +18,13 @@ import { digest } from '../common';
 import { ANDROID_TOOL_SPECS, SSH_TOOL_SPECS, type EngineeringCapabilities } from '../engineering-tools';
 import type { createMcp, McpServerRecord } from '../mcp';
 import { isShellAllowed, RUN_SHELL_SPEC } from '../shell-tool';
-import { normalizeDomainPrefixedToolName, TOOL_CALL_NAME } from '../tool-registry';
+import { normalizeDomainPrefixedToolName, TOOL_CALL_NAME, type BuiltinToolSpec } from '../tool-registry';
 import { INVOKE_FLOW_TOOL_DEF } from './flow-runtime-tools';
 import { isComputerUseOptedOut, isMcpServerOptedOut, listRunGrants } from './grant-handlers';
+import { isPlanModeReadOnlyTool } from './tool-allowlists';
 
 const SSH_TOOL_NAMES = new Set(SSH_TOOL_SPECS.map((spec) => spec.name));
 const ANDROID_TOOL_NAMES = new Set(ANDROID_TOOL_SPECS.map((spec) => spec.name));
-const PLAN_MODE_SAFE_READONLY_TOOLS = new Set([
-  'read_file',
-  'read_image',
-  'list_files',
-  'search_files',
-  'list_bots',
-  'get_bot',
-  'list_flows',
-  'get_flow',
-  'schedule_list',
-  'memory_search',
-  'tool_search',
-  'web_search',
-  'session_list',
-  'session_read',
-  'session_search',
-]);
 
 export type CapabilityStamps = {
   permissionPolicy: ExecutorPermissionPolicy;
@@ -62,6 +46,7 @@ export interface SecurityStampDeps {
   browser?: ReturnType<typeof createControlledBrowser>;
   resolveRunPolicy: (run: Run) => PrincipalAclPolicy | undefined;
   getEngineeringCapabilities?: () => EngineeringCapabilities | undefined;
+  getToolSpec?: (run: Run, prepared: PreparedRun, toolName: string) => BuiltinToolSpec | undefined;
 }
 
 /**
@@ -69,7 +54,7 @@ export interface SecurityStampDeps {
  * calculation and drift validation (`TOOL_GRANT_CHANGED` / `TOOL_POLICY_TIGHTENED`).
  */
 export function createSecurityStampValidator(deps: SecurityStampDeps) {
-  const { store, mcp, browser, resolveRunPolicy, getEngineeringCapabilities } = deps;
+  const { store, mcp, browser, resolveRunPolicy, getEngineeringCapabilities, getToolSpec } = deps;
 
   function coreGrantStamp(run: Run) {
     const policy = resolveRunPolicy(run);
@@ -153,7 +138,13 @@ export function createSecurityStampValidator(deps: SecurityStampDeps) {
     }
   }
 
-  function validateGlobalPolicyStamps(run: Run, prepared: PreparedRun, targetName?: string, details?: Data) {
+  function validateGlobalPolicyStamps(
+    run: Run,
+    prepared: PreparedRun,
+    targetName?: string,
+    details?: Data,
+    targetInput?: Data,
+  ) {
     const rawStamps = prepared.metadata?.capabilityStamps;
     if (!rawStamps || typeof rawStamps !== 'object' || Array.isArray(rawStamps)) return;
     const stamped = rawStamps as Partial<CapabilityStamps>;
@@ -176,7 +167,17 @@ export function createSecurityStampValidator(deps: SecurityStampDeps) {
       throw new HostError('TOOL_POLICY_TIGHTENED', { ...details, reason: 'workspace_write_revoked' });
     }
     if (stamped.planMode === false && current.planMode === true) {
-      if (!targetName || !PLAN_MODE_SAFE_READONLY_TOOLS.has(targetName)) {
+      const spec = targetName
+        ? (getToolSpec?.(run, prepared, targetName) ?? prepared.tools?.find((tool) => tool.name === targetName))
+        : undefined;
+      const mcpFound = targetName?.startsWith('mcp_') ? mcp.find(targetName) : undefined;
+      if (
+        !targetName ||
+        !isPlanModeReadOnlyTool(targetName, spec, {
+          input: targetInput,
+          mcpTool: mcpFound?.tool,
+        })
+      ) {
         throw new HostError('PLAN_MODE_READ_ONLY', { ...details, reason: 'plan_mode_enabled' });
       }
     }
@@ -322,14 +323,33 @@ export function createSecurityStampValidator(deps: SecurityStampDeps) {
     }
   }
 
+  function resolveTargetToolInput(prepared: PreparedRun, toolName?: string, input?: Data): Data | undefined {
+    if (!toolName || !input) return input;
+    const availableNames = new Set([
+      ...(prepared.tools ?? []).map((tool) => tool.name),
+      ...(Array.isArray(prepared.metadata?.deferredToolNames) ? (prepared.metadata.deferredToolNames as string[]) : []),
+    ]);
+    const normalizedOuter = normalizeDomainPrefixedToolName(toolName, availableNames);
+    if (
+      normalizedOuter === TOOL_CALL_NAME &&
+      input.arguments &&
+      typeof input.arguments === 'object' &&
+      !Array.isArray(input.arguments)
+    ) {
+      return input.arguments as Data;
+    }
+    return input;
+  }
+
   function validatePrepared(run: Run, prepared: PreparedRun, context?: ValidatePreparedContext) {
     const targetName = resolveTargetToolName(prepared, context?.toolName, context?.input);
+    const targetInput = resolveTargetToolInput(prepared, context?.toolName, context?.input);
     const grantDetails = targetName ? { toolName: targetName } : undefined;
     if (prepared.metadata?.authorizationStamp !== coreGrantStamp(run)) {
       throw new HostError('TOOL_GRANT_CHANGED', grantDetails);
     }
     validateNonMcpGrantsPrepared(run, prepared, grantDetails);
-    validateGlobalPolicyStamps(run, prepared, targetName, grantDetails);
+    validateGlobalPolicyStamps(run, prepared, targetName, grantDetails, targetInput);
     if (targetName) {
       validateCapabilityTargetPrepared(run, prepared, targetName);
       validateMcpTargetPrepared(run, prepared, targetName);

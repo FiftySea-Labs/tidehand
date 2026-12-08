@@ -602,6 +602,7 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
     if (hasPolicyTightenedSince(store, execution.run, preWaitSnapshot, resolveRunPolicy)) {
       throw new HostError('TOOL_POLICY_TIGHTENED');
     }
+    options?.onApproved?.(response);
     if (sessionApprovalEligible && options?.sessionScopeKey) {
       const label = options.sessionScopeLabel ?? name;
       if (response.rememberForSession === true) {

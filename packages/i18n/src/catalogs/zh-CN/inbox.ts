@@ -38,6 +38,7 @@ export const zhCNInbox = defineTranslation(enInbox, {
   'inbox.action.rerun': '重跑',
   'inbox.action.signInAndRetry': '去登录并重试',
   'inbox.action.reauthorize': '重新授权',
+  'inbox.action.updateCredentials': '更新凭据',
   'inbox.action.editResend': '编辑重发',
   'inbox.action.dismiss': '忽略',
   'inbox.action.restore': '恢复',

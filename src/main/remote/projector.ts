@@ -835,6 +835,14 @@ export function projectRemoteResult(action: string, value: unknown, options?: Pr
       globalSkills: Array.isArray(obj.globalSkills) ? obj.globalSkills.map(projectSkill) : [],
       workspaceSkills: Array.isArray(obj.workspaceSkills) ? obj.workspaceSkills.map(projectSkill) : [],
       ...(Array.isArray(obj.systemSkills) ? { systemSkills: obj.systemSkills.map(projectSkill) } : {}),
+      ...(typeof obj.workspaceTrusted === 'boolean' ? { workspaceTrusted: obj.workspaceTrusted } : {}),
+      ...(typeof obj.workspaceSkillCount === 'number' ? { workspaceSkillCount: obj.workspaceSkillCount } : {}),
+    };
+  }
+  if (action === 'skills.trustWorkspace' && value && typeof value === 'object' && !Array.isArray(value)) {
+    const obj = value as Record<string, unknown>;
+    return {
+      trusted: obj.trusted === true,
     };
   }
   if (action === 'skills.inspect' && value && typeof value === 'object' && !Array.isArray(value)) {

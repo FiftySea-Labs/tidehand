@@ -18,6 +18,7 @@ export interface ToolApprovalOptions {
   sessionScopeLabel?: string;
   extraDetails?: Data;
   presenterRawInput?: Data;
+  onApproved?: (response: Data) => void;
 }
 
 export type ApproveToolFn = (
