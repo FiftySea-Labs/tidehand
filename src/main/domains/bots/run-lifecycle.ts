@@ -19,6 +19,7 @@ import { toPromptMemories, type MemorySnapshot } from '../../context/memory-help
 import { appendSystemBlocks, promptBlock, renderSystemSegments } from '../../context/segments';
 import { computeHarnessSessionKey } from '../../context/session-keys';
 import { HARNESS_DESCRIPTORS } from '../../models/harness-descriptors';
+import { defaultSelection } from '../../models/settings';
 import type { Kind } from '../../models/types';
 import {
   createTurnContextSessionStore,
@@ -279,7 +280,11 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     const windowTokens = resolveContextWindow(store, activeSelection);
     const compaction = historyScope === 'none' ? undefined : latestCompaction(store, bot.id, session.id);
     const sessionMode =
-      isSchedule || run.request.trigger === 'follow_up' || run.request.trigger === 'proactive'
+      nonOwnerRun ||
+      isGroupChannel ||
+      isSchedule ||
+      run.request.trigger === 'follow_up' ||
+      run.request.trigger === 'proactive'
         ? 'new_ephemeral'
         : 'resume_owned';
     const localToday = localDateString(attemptTime);
@@ -1027,7 +1032,9 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
             });
           }
           const observedUsage = run.usage ?? (run.result?.usage as Data | undefined);
-          autoCompactor.observeUsage(freshSession.id, observedUsage, bot.id);
+          const effectiveSelection = run.request.modelOverride ?? bot.selection ?? defaultSelection(store, 'bot');
+          const selectionKey = effectiveSelection ? JSON.stringify(effectiveSelection) : undefined;
+          autoCompactor.observeUsage(freshSession.id, observedUsage, bot.id, selectionKey);
           autoCompactor.reconcileObservedUsage(bot, freshSession, run);
           const rawNativeCompactions = run.result?.nativeCompactions;
           let midTurnOutcome: { recorded: boolean; needsFollowUpCheck: boolean } = {

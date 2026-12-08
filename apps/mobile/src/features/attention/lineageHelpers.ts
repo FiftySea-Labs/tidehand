@@ -23,11 +23,15 @@ export function filterInlineBotAttentions(params: {
     if (!details) return false;
     // Delegated child/grandchild attentions match strictly through run/root lineage above
     // so they never bleed into unrelated sessions of a delegated target BOT.
+    const hasNonEmptyStr = (value: unknown): boolean => typeof value === 'string' && value.trim().length > 0;
+    const hasAncestorRunIds =
+      Array.isArray(details.ancestorRunIds) && details.ancestorRunIds.some((id) => hasNonEmptyStr(id));
     if (
-      typeof details.parentRunId === 'string' ||
-      typeof details.rootRunId === 'string' ||
-      typeof details.rootBotId === 'string' ||
-      typeof details.rootSessionId === 'string'
+      hasAncestorRunIds ||
+      hasNonEmptyStr(details.parentRunId) ||
+      hasNonEmptyStr(details.rootRunId) ||
+      hasNonEmptyStr(details.rootBotId) ||
+      hasNonEmptyStr(details.rootSessionId)
     ) {
       return false;
     }

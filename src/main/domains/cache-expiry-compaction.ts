@@ -54,6 +54,7 @@ export class CacheExpiryCompactionScheduler {
   readonly #options: CacheExpiryCompactionOptions;
   readonly #observedTtlMs = new Map<string, number>();
   readonly #sessionBot = new Map<string, string>();
+  readonly #sessionSelectionKey = new Map<string, string>();
   readonly #armed = new Map<string, ArmedExpiryTimer>();
   readonly #now: () => number;
   readonly #setTimer: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
@@ -66,9 +67,17 @@ export class CacheExpiryCompactionScheduler {
     this.#clearTimer = options.clearTimer ?? ((timer) => clearTimeout(timer));
   }
 
-  observeUsage(sessionId: string, usage: RunUsage | undefined, botId?: string): void {
+  observeUsage(sessionId: string, usage: RunUsage | undefined, botId?: string, selectionKey?: string): void {
     if (botId) {
       this.#sessionBot.set(sessionId, botId);
+    }
+    if (selectionKey !== undefined) {
+      const prevSelectionKey = this.#sessionSelectionKey.get(sessionId);
+      if (prevSelectionKey !== undefined && prevSelectionKey !== selectionKey) {
+        this.#observedTtlMs.delete(sessionId);
+        this.#disarm(sessionId);
+      }
+      this.#sessionSelectionKey.set(sessionId, selectionKey);
     }
     const ttlMs = resolveObservedCacheTtlMs(usage);
     if (ttlMs === null) return;
@@ -105,6 +114,7 @@ export class CacheExpiryCompactionScheduler {
     this.#disarm(sessionId);
     this.#observedTtlMs.delete(sessionId);
     this.#sessionBot.delete(sessionId);
+    this.#sessionSelectionKey.delete(sessionId);
   }
 
   forgetBot(botId: string): void {
@@ -132,6 +142,7 @@ export class CacheExpiryCompactionScheduler {
     this.#armed.clear();
     this.#observedTtlMs.clear();
     this.#sessionBot.clear();
+    this.#sessionSelectionKey.clear();
   }
 
   #disarm(sessionId: string): void {

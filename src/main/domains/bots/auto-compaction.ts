@@ -1040,8 +1040,8 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
     recordWarmPrefixSnapshot,
     invalidateBotWarmPrefixes,
     beginTurn: (sessionId: string) => cacheExpiryCompaction.beginTurn(sessionId),
-    observeUsage: (sessionId: string, usage?: Data, botId?: string) =>
-      cacheExpiryCompaction.observeUsage(sessionId, usage, botId),
+    observeUsage: (sessionId: string, usage?: Data, botId?: string, selectionKey?: string) =>
+      cacheExpiryCompaction.observeUsage(sessionId, usage, botId, selectionKey),
     sessionIdle: (botId: string, sessionId: string) => cacheExpiryCompaction.sessionIdle(botId, sessionId),
     forgetBot: (botId: string) => cacheExpiryCompaction.forgetBot(botId),
     dispose: () => cacheExpiryCompaction.dispose(),

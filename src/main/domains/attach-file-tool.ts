@@ -234,7 +234,12 @@ export async function executeAttachFile(deps: {
         reason: 'EXTERNAL_GROUP_WORKSPACE_READ',
       });
     }
-    const previewTarget = formatPreApprovalReadTarget(input.path);
+    const runOutputDir =
+      typeof execution.prepared.metadata?.runOutputDir === 'string'
+        ? execution.prepared.metadata.runOutputDir
+        : undefined;
+    const ws = resolveExecutorWorkspace(store, execution.run, principalPolicy, dataRoot, runOutputDir);
+    const previewTarget = formatPreApprovalReadTarget(input.path, ws.workspacePath);
     await approveRead({
       toolName: ATTACH_FILE_SPEC.name,
       target: previewTarget,

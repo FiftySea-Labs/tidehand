@@ -245,6 +245,46 @@ export function throwExternalReadPermissionRequired(): never {
   });
 }
 
+/**
+ * Lexically checks whether an untrusted absolute `requestedPath` matches any trusted
+ * pre-authorized file path (resolving `realpath` ONLY on trusted allowlist entries, never
+ * on untrusted `requestedPath`) so unapproved paths in external IM group chats never
+ * trigger `realpath` / macOS TCC probes prior to `approveRead`.
+ */
+async function matchesTrustedFilePathWithoutProbingInput(
+  requestedPath: string,
+  allowedPaths: readonly string[],
+  signal?: AbortSignal,
+): Promise<boolean> {
+  if (!allowedPaths.length || !isAbsolute(requestedPath)) return false;
+  const resolvedInput = resolve(requestedPath);
+  const inputVariants = new Set<string>([resolvedInput]);
+  if (
+    process.platform === 'darwin' &&
+    (resolvedInput.startsWith('/var/') || resolvedInput.startsWith('/tmp/') || resolvedInput.startsWith('/etc/'))
+  ) {
+    inputVariants.add(`/private${resolvedInput}`);
+  }
+  for (const allowed of allowedPaths) {
+    const resolvedAllowed = resolve(allowed);
+    if (inputVariants.has(resolvedAllowed)) return true;
+    try {
+      const realAllowed = await withFsTimeout(() => realpath(resolvedAllowed), {
+        targetPath: resolvedAllowed,
+        timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+        signal,
+      });
+      if (inputVariants.has(realAllowed)) return true;
+    } catch (err) {
+      if (err instanceof HostError && (err.code === 'FS_PERMISSION_TIMEOUT' || err.code === 'EXECUTION_CANCELLED')) {
+        throw err;
+      }
+      // Ignore stale/missing allowlist entries.
+    }
+  }
+  return false;
+}
+
 export async function executeReadFile(
   store: Store,
   execution: Execution,
@@ -289,7 +329,7 @@ export async function executeReadFile(
     isNativeGroupChat: isNativeGroupChatRun(execution.run),
   });
   const preMatchedAttachment =
-    isGroupChannel && runReadFilePaths.length > 0 && isAbsolute(input.path)
+    isGroupChannel && (await matchesTrustedFilePathWithoutProbingInput(input.path, runReadFilePaths, execution.signal))
       ? await resolveRunReadFileTarget(input.path, runReadFilePaths, execution.signal)
       : undefined;
   if (isGroupChannel && !preMatchedAttachment) {
@@ -443,10 +483,19 @@ export async function executeReadImage(
   const runReadFilePaths = getRunReadFilePaths(execution);
   const directAllowedFiles = [...allowedScreenshotPaths, ...runReadFilePaths];
 
+  const isGroupChannel = isExternalGroupChannel(execution.run);
+
   // Also allow inspecting exact managed browser screenshots captured during THIS run
   // and user-uploaded attachments bound to THIS run/session only.
+  // For external IM group chats, verify lexical match against trusted allowlist entries
+  // BEFORE calling `realpath` on untrusted `input.path` to avoid pre-approval fs/TCC probes.
   let matchedDirectFileRealPath: string | undefined;
-  if (directAllowedFiles.length > 0 && isAbsolute(input.path)) {
+  const shouldProbeDirectFile =
+    directAllowedFiles.length > 0 &&
+    isAbsolute(input.path) &&
+    (!isGroupChannel ||
+      (await matchesTrustedFilePathWithoutProbingInput(input.path, directAllowedFiles, execution.signal)));
+  if (shouldProbeDirectFile) {
     try {
       const candidateReal = await withFsTimeout(() => realpath(resolve(input.path)), {
         targetPath: input.path,
@@ -471,7 +520,6 @@ export async function executeReadImage(
     }
   }
 
-  const isGroupChannel = isExternalGroupChannel(execution.run);
   if (isGroupChannel && !matchedDirectFileRealPath) {
     if (!options?.approveRead) {
       throw new HostError('TOOL_APPROVAL_REQUIRED', {

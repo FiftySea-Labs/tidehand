@@ -207,6 +207,8 @@ export function isScheduleDeliverySubmittable(params: {
 /**
  * Resolves an initial target when `creatableBots` / `creatableFlows` hydrate after the
  * schedule editor modal has already opened in `new` mode with an empty `targetId`.
+ * When `allowModeFallback` is `false` (user manually switched mode tabs), never snap
+ * across modes or redirect via a cross-mode `defaultTarget`.
  */
 export function resolveHydratedScheduleTarget(params: {
   isEdit: boolean;
@@ -215,11 +217,12 @@ export function resolveHydratedScheduleTarget(params: {
   defaultTarget?: { mode: 'bot' | 'flow'; targetId: string };
   creatableBots: readonly { id: string }[];
   creatableFlows: readonly { id: string }[];
+  allowModeFallback?: boolean;
 }): { mode: 'bot' | 'flow'; targetId: string } | null {
-  const { isEdit, mode, targetId, defaultTarget, creatableBots, creatableFlows } = params;
+  const { isEdit, mode, targetId, defaultTarget, creatableBots, creatableFlows, allowModeFallback = true } = params;
   if (isEdit || targetId.trim().length > 0) return null;
 
-  if (defaultTarget?.targetId) {
+  if (defaultTarget?.targetId && (allowModeFallback || defaultTarget.mode === mode)) {
     if (defaultTarget.mode === 'flow' && creatableFlows.some((f) => f.id === defaultTarget.targetId)) {
       return { mode: 'flow', targetId: defaultTarget.targetId };
     }
@@ -235,7 +238,7 @@ export function resolveHydratedScheduleTarget(params: {
     return { mode: 'bot', targetId: creatableBots[0].id };
   }
 
-  if (!defaultTarget?.mode) {
+  if (allowModeFallback && !defaultTarget?.mode) {
     if (creatableFlows[0]?.id) return { mode: 'flow', targetId: creatableFlows[0].id };
     if (creatableBots[0]?.id) return { mode: 'bot', targetId: creatableBots[0].id };
   }

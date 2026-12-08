@@ -170,4 +170,32 @@ test('resolveHydratedScheduleTarget auto-picks first available target in new mod
     }),
     { mode: 'flow', targetId: 'flow-1' },
   );
+
+  // After user manually switches mode tab (allowModeFallback: false), NEVER snap back to another mode
+  // or redirect via a cross-mode defaultTarget when the selected mode has an empty target list.
+  assert.equal(
+    resolveHydratedScheduleTarget({
+      isEdit: false,
+      mode: 'flow',
+      targetId: '',
+      defaultTarget: { mode: 'bot', targetId: 'bot-1' },
+      creatableBots: [{ id: 'bot-1' }],
+      creatableFlows: [],
+      allowModeFallback: false,
+    }),
+    null,
+  );
+  // If a target later arrives in the user's manually selected mode, still hydrate it cleanly.
+  assert.deepEqual(
+    resolveHydratedScheduleTarget({
+      isEdit: false,
+      mode: 'flow',
+      targetId: '',
+      defaultTarget: { mode: 'bot', targetId: 'bot-1' },
+      creatableBots: [{ id: 'bot-1' }],
+      creatableFlows: [{ id: 'flow-arrived' }],
+      allowModeFallback: false,
+    }),
+    { mode: 'flow', targetId: 'flow-arrived' },
+  );
 });

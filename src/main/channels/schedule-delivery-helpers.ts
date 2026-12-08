@@ -66,12 +66,57 @@ export function hasScheduledRunAncestor(runs: Runs, run: Run, details?: Data): b
   return false;
 }
 
+const STANDALONE_NO_UPDATE_RE = /^(?:\s*\[\[no-update\]\]\s*)+$/i;
+const INLINE_NO_UPDATE_RE = /(?<!`)\[\[no-update\]\](?!`)/gi;
+
 /**
- * Normalizes outbound scheduled/follow-up text by stripping bare or inline `[[no-update]]` markers.
+ * Normalizes outbound scheduled/follow-up text:
+ * - Returns `''` when `noUpdate` or `deferredToBriefing` is set, or when the trimmed text
+ *   consists solely of `[[no-update]]` markers/whitespace.
+ * - Otherwise strips standalone `[[no-update]]` lines and unquoted/non-backticked inline markers
+ *   while preserving backticked code references (e.g., `` `[[no-update]]` ``) and fenced blocks,
+ *   and collapses stray double spaces and excess blank lines cleanly.
  */
 export function sanitizeScheduledPushText(run: Run): string {
   if (run.result?.noUpdate === true || run.result?.deferredToBriefing === true) return '';
-  return run.text.replace(/\[\[no-update\]\]/gi, '').trim();
+  const trimmed = run.text.trim();
+  if (!trimmed || STANDALONE_NO_UPDATE_RE.test(trimmed)) return '';
+
+  let inFence = false;
+  const cleanedLines: string[] = [];
+  for (const line of run.text.split(/\r?\n/)) {
+    const lineTrim = line.trim();
+    if (/^(?:```|~~~)/u.test(lineTrim)) {
+      inFence = !inFence;
+      cleanedLines.push(line);
+      continue;
+    }
+    if (inFence) {
+      cleanedLines.push(line);
+      continue;
+    }
+    if (STANDALONE_NO_UPDATE_RE.test(line)) {
+      continue;
+    }
+    if (INLINE_NO_UPDATE_RE.test(line)) {
+      INLINE_NO_UPDATE_RE.lastIndex = 0;
+      const match = line.match(/^([ \t]*)(.*)$/);
+      const indent = match?.[1] ?? '';
+      const rest = (match?.[2] ?? line)
+        .replace(INLINE_NO_UPDATE_RE, '')
+        .replace(/[ \t]{2,}/g, ' ')
+        .trim();
+      if (rest) {
+        cleanedLines.push(`${indent}${rest}`);
+      }
+      continue;
+    }
+    cleanedLines.push(line);
+  }
+  return cleanedLines
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
 }
 
 export interface ScheduledPushDeliveryTracker {

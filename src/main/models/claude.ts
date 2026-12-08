@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -401,11 +401,13 @@ export function createClaude(
         };
         const isNonOwner = input.executionProfile?.nonOwner === true;
         if (subscription) {
-          if (isNonOwner && input.connection.authMode === 'local') {
+          if (isNonOwner) {
             const isolatedConfigDir = await profiles.prepareIsolatedConfigDir(
               input.connection,
               join(dir, 'claude-isolated-config'),
-              { readKeychainCredentials: readLocalKeychainCredentials },
+              input.connection.authMode === 'local'
+                ? { readKeychainCredentials: readLocalKeychainCredentials }
+                : undefined,
             );
             extraEnv = { ...extraEnv, CLAUDE_CONFIG_DIR: isolatedConfigDir };
           } else {
@@ -417,6 +419,10 @@ export function createClaude(
               extraEnv = { ...extraEnv, CLAUDE_CONFIG_DIR: configDir };
             }
           }
+        } else if (isNonOwner) {
+          const isolatedConfigDir = join(dir, 'claude-isolated-config');
+          await mkdir(isolatedConfigDir, { recursive: true, mode: 0o700 });
+          extraEnv = { ...extraEnv, ANTHROPIC_API_KEY: input.credentials.apiKey, CLAUDE_CONFIG_DIR: isolatedConfigDir };
         } else {
           extraEnv = { ...extraEnv, ANTHROPIC_API_KEY: input.credentials.apiKey };
         }
@@ -594,20 +600,23 @@ export function createClaude(
               } else if (!stopRequested) {
                 const errorDetail = str(event.error);
                 const textDetail = str(event.text);
-                const overflowDetail =
-                  (isContextOverflowErrorMessage(errorDetail) ? errorDetail : undefined) ??
-                  (isContextOverflowErrorMessage(textDetail) ? textDetail : undefined);
-                const refusedDetail =
-                  (isRefusedSessionMessage(errorDetail) ? errorDetail : undefined) ??
-                  (isRefusedSessionMessage(textDetail) ? textDetail : undefined);
-                if (overflowDetail) {
+                if (isContextOverflowErrorMessage(errorDetail)) {
                   complete.reject(
                     new RunError('MODEL_CONTEXT_OVERFLOW', 'unexecuted', true, {
                       reason: 'CONTEXT_LENGTH_EXCEEDED',
-                      protocolMessage: redactText(overflowDetail, { maxLength: 512 }),
+                      protocolMessage: redactText(errorDetail!, { maxLength: 512 }),
                     }),
                   );
-                } else if (refusedDetail) {
+                } else if (isRefusedSessionMessage(errorDetail)) {
+                  complete.reject(new RunError('MODEL_SESSION_REFUSED', 'unexecuted', true));
+                } else if (isContextOverflowErrorMessage(textDetail)) {
+                  complete.reject(
+                    new RunError('MODEL_CONTEXT_OVERFLOW', 'unexecuted', true, {
+                      reason: 'CONTEXT_LENGTH_EXCEEDED',
+                      protocolMessage: redactText(textDetail!, { maxLength: 512 }),
+                    }),
+                  );
+                } else if (isRefusedSessionMessage(textDetail)) {
                   complete.reject(new RunError('MODEL_SESSION_REFUSED', 'unexecuted', true));
                 } else {
                   complete.reject(new RunError('MODEL_PROVIDER_FAILED', 'failed'));

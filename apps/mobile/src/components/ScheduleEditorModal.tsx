@@ -89,6 +89,7 @@ export function ScheduleEditorModal(props: {
   const [sessionRetryNonce, setSessionRetryNonce] = useState(0);
   const [readyInitKey, setReadyInitKey] = useState<string | null>(null);
   const initializedKeyRef = useRef<string | null>(null);
+  const userTouchedModeRef = useRef(false);
   const loadedBotsRef = useRef<Set<string>>(new Set());
   const sessionLoadSeqRef = useRef(0);
   const { onLoadBotSessions } = props;
@@ -105,6 +106,7 @@ export function ScheduleEditorModal(props: {
   useEffect(() => {
     if (!expectedInitKey) {
       initializedKeyRef.current = null;
+      userTouchedModeRef.current = false;
       loadedBotsRef.current.clear();
       sessionLoadSeqRef.current += 1;
       setReadyInitKey(null);
@@ -118,6 +120,7 @@ export function ScheduleEditorModal(props: {
     }
     if (initializedKeyRef.current === expectedInitKey) return;
     initializedKeyRef.current = expectedInitKey;
+    userTouchedModeRef.current = false;
     setErrorText(null);
     setConfirmDelete(false);
     setPreviewTimes([]);
@@ -248,7 +251,10 @@ export function ScheduleEditorModal(props: {
   const isLoadingTargetSessions = loadingSessionsBotId === targetId;
   const targetSessionsError = targetId ? sessionsErrorByBot[targetId] : undefined;
   const targetSessionsLoaded = Boolean(
-    targetId && loadedSessionBots[targetId] && !isLoadingTargetSessions && !targetSessionsError,
+    targetId &&
+      !isLoadingTargetSessions &&
+      !targetSessionsError &&
+      (loadedSessionBots[targetId] || (!onLoadBotSessions && Array.isArray(props.sessions))),
   );
 
   const isFormReady = Boolean(expectedInitKey) && readyInitKey === expectedInitKey;
@@ -262,6 +268,7 @@ export function ScheduleEditorModal(props: {
       defaultTarget: props.defaultTarget,
       creatableBots,
       creatableFlows,
+      allowModeFallback: !userTouchedModeRef.current,
     });
     if (!hydrated) return;
     if (hydrated.mode !== mode) setMode(hydrated.mode);
@@ -415,6 +422,7 @@ export function ScheduleEditorModal(props: {
   const targets = mode === 'flow' ? creatableFlows : creatableBots;
 
   function selectModeAndTarget(nextMode: 'bot' | 'flow', nextTargetId: string) {
+    userTouchedModeRef.current = true;
     setMode(nextMode);
     setTargetId(nextTargetId);
     if (nextMode !== 'bot') {

@@ -7,6 +7,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -15,7 +16,9 @@ import test from 'node:test';
 import { HostError, type Data, type Execution, type Run, type RunUsage } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { createChannels } from '../channels';
+import { sanitizeScheduledPushText } from '../channels/schedule-delivery-helpers';
 import { createClaude } from '../models/claude';
+import { claudeProfiles } from '../models/claude-profile';
 import { resolveExecutionProfile } from '../models/execution-profile';
 import { ChildProcesses } from '../models/process';
 import { isContextOverflowErrorMessage, RunError } from '../models/types';
@@ -102,13 +105,30 @@ test('CacheExpiryCompactionScheduler clears observed TTL on forgetBot and cancel
   assert.equal(timers.size, 0);
 
   // 3. Explicit cancel(sessionId) clears both timer and observedTtlMs.
-  scheduler.observeUsage('sess-2', usage1h, 'bot-2');
+  scheduler.observeUsage('sess-2', usage1h, 'bot-2', 'sel-anth');
   scheduler.sessionIdle('bot-2', 'sess-2');
   assert.equal(timers.size, 1);
   scheduler.cancel('sess-2');
   assert.equal(timers.size, 0);
   assert.equal(scheduler.observedTtlMs('sess-2'), null);
   scheduler.sessionIdle('bot-2', 'sess-2');
+  assert.equal(timers.size, 0);
+
+  // 4. Changing effective selectionKey (e.g. global default switched without touching BOT record)
+  //    clears observed 1h TTL and disarms any pending timer immediately.
+  scheduler.observeUsage('sess-3', usage1h, 'bot-3', 'direct:conn-anth:claude-sonnet-4-5');
+  scheduler.sessionIdle('bot-3', 'sess-3');
+  assert.equal(timers.size, 1);
+  assert.equal(scheduler.observedTtlMs('sess-3'), 60 * 60_000);
+  scheduler.observeUsage(
+    'sess-3',
+    { inputTokens: 150_000, outputTokens: 200 } as RunUsage,
+    'bot-3',
+    'direct:conn-oai:gpt-5',
+  );
+  assert.equal(timers.size, 0);
+  assert.equal(scheduler.observedTtlMs('sess-3'), null);
+  scheduler.sessionIdle('bot-3', 'sess-3');
   assert.equal(timers.size, 0);
 
   scheduler.dispose();
@@ -504,6 +524,60 @@ rl.once('line', () => {
       (err: unknown) => err instanceof RunError && err.code === 'MODEL_CONTEXT_OVERFLOW',
       'non-empty event.text must not mask context overflow in event.error',
     );
+
+    // Error classification priority: explicit event.error takes precedence over unrelated prose in event.text!
+    const fakeCliRefused = join(dir, 'fake-claude-refused');
+    writeFileSync(
+      fakeCliRefused,
+      `#!/usr/bin/env node
+const readline = require('node:readline');
+const rl = readline.createInterface({ input: process.stdin });
+rl.once('line', () => {
+  console.log(JSON.stringify({
+    type: 'result',
+    subtype: 'error_during_execution',
+    is_error: true,
+    result: 'Warning: prompt is too long in user notes',
+    errors: ['invalid session id: sess-expired'],
+  }));
+  process.exit(0);
+});
+`,
+      'utf8',
+    );
+    chmodSync(fakeCliRefused, 0o755);
+
+    await assert.rejects(
+      () =>
+        claude.run({
+          connection: {
+            id: 'c-claude-refused',
+            version: 1,
+            name: 'Claude API',
+            kind: 'claude',
+            authMode: 'api-key',
+            executable: fakeCliRefused,
+            enabled: true,
+            configStatus: 'passed',
+            catalogStatus: 'passed',
+            authStatus: 'passed',
+            identityEpoch: 1,
+          },
+          credentials: { apiKey: 'sk-ant-test' },
+          modelId: 'claude-sonnet-5',
+          tools: [],
+          messages: [{ role: 'user', content: 'Hi' }],
+          sessionMode: 'new_ephemeral',
+          signal: new AbortController().signal,
+          sent() {},
+          accepted() {},
+          delta() {},
+          callTool: async () => ({}),
+          ask: async () => ({ decision: 'deny' }),
+        }),
+      (err: unknown) => err instanceof RunError && err.code === 'MODEL_SESSION_REFUSED',
+      'explicit event.error classification must take priority over partial prose in event.text',
+    );
   } finally {
     processes.close();
     rmSync(dir, { recursive: true, force: true });
@@ -614,10 +688,132 @@ rl.once('line', () => {
     assert.ok(report.creds?.includes('tok-local-test'));
     assert.equal(existsSync(report.cfgDir), false, 'ephemeral isolated config dir must be cleaned up after run');
     assert.ok(readdirSync(fakeLocalHome).includes('CLAUDE.md'), 'Owner ~/.claude must remain untouched');
+
+    // Non-owner authMode=api-key must ALSO receive an empty isolated CLAUDE_CONFIG_DIR (cleaned up on exit).
+    const apiOut = await claude.run({
+      connection: {
+        id: 'c-claude-apikey',
+        version: 1,
+        name: 'API Key Claude',
+        kind: 'claude',
+        authMode: 'api-key',
+        executable: fakeCli,
+        enabled: true,
+        configStatus: 'passed',
+        catalogStatus: 'passed',
+        authStatus: 'passed',
+        identityEpoch: 1,
+      },
+      credentials: { apiKey: 'sk-ant-non-owner' },
+      modelId: 'claude-sonnet-5',
+      executionProfile: nonOwnerProfile,
+      tools: [],
+      messages: [{ role: 'user', content: 'Hello api-key guest' }],
+      sessionMode: 'resume_owned',
+      signal: new AbortController().signal,
+      sent() {},
+      accepted() {},
+      delta() {},
+      callTool: async () => ({}),
+      ask: async () => ({ decision: 'deny' }),
+    });
+    assert.equal(apiOut.text, 'Isolated OK');
+    const apiReport = JSON.parse(readFileSync(reportPath, 'utf8')) as {
+      cfgDir: string;
+      entries: string[];
+      creds: string | null;
+    };
+    assert.ok(
+      apiReport.cfgDir && apiReport.cfgDir !== fakeLocalHome,
+      'non-owner api-key run must isolate CLAUDE_CONFIG_DIR',
+    );
+    assert.deepEqual(apiReport.entries, [], 'non-owner api-key isolated config dir must be empty');
+    assert.equal(existsSync(apiReport.cfgDir), false, 'ephemeral api-key isolated config dir must be cleaned up');
+
+    // prepareIsolatedConfigDir rejects symlinked and oversized .credentials.json via O_NOFOLLOW + fstat.
+    const symlinkHome = join(dir, 'symlink-claude-home');
+    const secretTarget = join(dir, 'outside-secret.txt');
+    mkdirSync(symlinkHome, { recursive: true });
+    writeFileSync(secretTarget, '{"secret":"must-never-be-copied"}', 'utf8');
+    symlinkSync(secretTarget, join(symlinkHome, '.credentials.json'));
+    const profiles = claudeProfiles(join(dir, 'profiles-sym'), symlinkHome);
+    const symDest = join(dir, 'sym-dest');
+    await profiles.prepareIsolatedConfigDir(
+      {
+        id: 'c-sym',
+        version: 1,
+        name: 'Symlink Local',
+        kind: 'claude',
+        authMode: 'local',
+        enabled: true,
+        configStatus: 'passed',
+        catalogStatus: 'passed',
+        authStatus: 'passed',
+        identityEpoch: 1,
+      },
+      symDest,
+    );
+    assert.deepEqual(readdirSync(symDest), [], 'symlinked .credentials.json must never be followed or copied');
+
+    const bigHome = join(dir, 'big-claude-home');
+    mkdirSync(bigHome, { recursive: true });
+    writeFileSync(join(bigHome, '.credentials.json'), 'x'.repeat(300 * 1024), 'utf8');
+    const bigProfiles = claudeProfiles(join(dir, 'profiles-big'), bigHome);
+    const bigDest = join(dir, 'big-dest');
+    await bigProfiles.prepareIsolatedConfigDir(
+      {
+        id: 'c-big',
+        version: 1,
+        name: 'Big Local',
+        kind: 'claude',
+        authMode: 'local',
+        enabled: true,
+        configStatus: 'passed',
+        catalogStatus: 'passed',
+        authStatus: 'passed',
+        identityEpoch: 1,
+      },
+      bigDest,
+    );
+    assert.deepEqual(readdirSync(bigDest), [], 'oversized (>256 KiB) .credentials.json must be rejected');
   } finally {
     processes.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('sanitizeScheduledPushText preserves backticked code references while stripping bare/unquoted [[no-update]] markers cleanly', () => {
+  const mkRun = (text: string, result?: Data): Run => ({
+    id: 'r-san',
+    request: {
+      requestId: 'req-san',
+      trigger: 'schedule',
+      executor: { kind: 'bot', id: 'bot-1' },
+      target: { sessionId: 's1' },
+      input: {},
+    },
+    status: 'succeeded',
+    lastSeq: 1,
+    text,
+    ...(result ? { result } : {}),
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  });
+
+  assert.equal(sanitizeScheduledPushText(mkRun('[[no-update]]')), '');
+  assert.equal(sanitizeScheduledPushText(mkRun('  [[no-update]] \n [[no-update]]  ')), '');
+  assert.equal(sanitizeScheduledPushText(mkRun('Normal report', { noUpdate: true })), '');
+  assert.equal(sanitizeScheduledPushText(mkRun('Normal report', { deferredToBriefing: true })), '');
+  assert.equal(sanitizeScheduledPushText(mkRun('Daily summary [[no-update]] ready.')), 'Daily summary ready.');
+  assert.equal(
+    sanitizeScheduledPushText(mkRun('Return `[[no-update]]` when idle')),
+    'Return `[[no-update]]` when idle',
+  );
+  assert.equal(sanitizeScheduledPushText(mkRun('Line 1\n\n[[no-update]]\n\n\nLine 2')), 'Line 1\n\nLine 2');
+  assert.equal(
+    sanitizeScheduledPushText(mkRun('Example:\n```\n[[no-update]]\n```')),
+    'Example:\n```\n[[no-update]]\n```',
+  );
 });
 
 test('channels onRunSettled skips noUpdate/deferredToBriefing/[[no-update]] and rolls back failed schedule pushes, while onAttentionCreated resolves Flow names and scheduled child approvals', async () => {
@@ -824,7 +1020,7 @@ test('N-22: isGroupChannel and nonOwnerRun never inject priorSessionViews, raw h
   const store = openWorkspace(root);
   const aclStore = createRemoteAclStore(store);
   const runtime = createRuntime(store);
-  const capturedPrepared: Array<{ prompt: string; runReadFilePaths: unknown }> = [];
+  const capturedPrepared: Array<{ prompt: string; runReadFilePaths: unknown; sessionMode: string }> = [];
 
   const domains = createDomains(store, runtime.runs, undefined, undefined, { root, aclStore });
   runtime.configure(domains, {
@@ -834,6 +1030,7 @@ test('N-22: isGroupChannel and nonOwnerRun never inject priorSessionViews, raw h
       capturedPrepared.push({
         prompt: userMsgs.map((m) => m.content).join('\n'),
         runReadFilePaths: execution.prepared.metadata?.runReadFilePaths,
+        sessionMode: execution.prepared.sessionMode,
       });
       const attemptId = execution.attempt({ modelId: 'fake' });
       execution.phase(attemptId, 'send_intent');
@@ -908,6 +1105,7 @@ test('N-22: isGroupChannel and nonOwnerRun never inject priorSessionViews, raw h
       ['nonOwnerRun', capturedPrepared[1]!],
       ['isGroupChannel', capturedPrepared[2]!],
     ] as const) {
+      assert.equal(cap.sessionMode, 'new_ephemeral', `${label} must use new_ephemeral sessionMode`);
       assert.equal(cap.runReadFilePaths, undefined, `${label} must not receive prior session runReadFilePaths`);
       assert.doesNotMatch(
         cap.prompt,

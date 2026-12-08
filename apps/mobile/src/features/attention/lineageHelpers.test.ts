@@ -78,4 +78,36 @@ test('filterInlineBotAttentions isolates Session 1 vs Session 2 on the same BOT 
     inSess1Hydrated.map((a) => a.id),
     ['att-s1-direct', 'att-s1-untagged', 'att-s1-delegated'],
   );
+
+  // Delegated attention with only ancestorRunIds (no parentRunId/rootRunId) must not bleed via details.botId.
+  const ancestorOnlyDelegated = makeAttention('att-s1-ancestor-only', 'run-child-2', {
+    botId: 'bot-a',
+    sessionId: 'sess-2',
+    ancestorRunIds: ['run-other-root'],
+  });
+  assert.deepEqual(
+    filterInlineBotAttentions({
+      attentions: [ancestorOnlyDelegated],
+      botId: 'bot-a',
+      sessionId: 'sess-2',
+      messages: [{ runId: 'run-s2' }],
+    }),
+    [],
+  );
+
+  // Whitespace-only parentRunId does not falsely suppress a matching direct attention for this session.
+  const whitespaceParentDirect = makeAttention('att-s2-ws-parent', 'run-s2-ws', {
+    botId: 'bot-a',
+    sessionId: 'sess-2',
+    parentRunId: '   ',
+  });
+  assert.deepEqual(
+    filterInlineBotAttentions({
+      attentions: [whitespaceParentDirect],
+      botId: 'bot-a',
+      sessionId: 'sess-2',
+      messages: [],
+    }).map((a) => a.id),
+    ['att-s2-ws-parent'],
+  );
 });
