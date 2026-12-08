@@ -613,7 +613,9 @@ async function streamTranslatedToAnthropicSse(
               str(fc.thoughtSignature) ??
               str(fc.thought_signature);
             if (thoughtSig && options.geminiThoughtSignatures) {
-              if (options.geminiThoughtSignatures.size >= 256) {
+              if (options.geminiThoughtSignatures.has(callId)) {
+                options.geminiThoughtSignatures.delete(callId);
+              } else if (options.geminiThoughtSignatures.size >= 256) {
                 const oldest = options.geminiThoughtSignatures.keys().next().value;
                 if (oldest !== undefined) options.geminiThoughtSignatures.delete(oldest);
               }

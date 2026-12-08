@@ -20,6 +20,7 @@ import { classifyAntigravityError, createAntigravity } from './antigravity';
 import { startAnthropicCompatBridge } from './bridges/anthropic-compat-bridge';
 import { startCodexCompatBridge } from './bridges/codex-compat-bridge';
 import {
+  compactWithExecutionHarnessBridge,
   executionHarnessField,
   isExecutionHarnessSupportedForProtocol,
   runWithExecutionHarnessBridge,
@@ -27,12 +28,19 @@ import {
 import { createClaude } from './claude';
 import { inspectAndRepairClaudeSessionJsonl } from './claude-profile';
 import { codexQuota } from './codex';
-import { createModels } from './index';
+import { bindHostModelAvailability, createModels } from './index';
 import { endpoint } from './network';
 import { createPi } from './pi';
 import { piProxy } from './pi-proxy';
 import { ChildProcesses } from './process';
-import { TABLE } from './routes';
+import { createProviderImport } from './provider-import';
+import {
+  parseClaudeOAuthUsage,
+  parseDeepSeekBalance,
+  parseKimiCodeUsage,
+  parseOpenRouterCredits,
+} from './quota-providers';
+import { resolve as resolveRoute, TABLE } from './routes';
 import { quotaMetrics } from './strategy';
 import { RunError, validModelId, type Connection, type Kind, type Model, type Runtime, type Secrets } from './types';
 
@@ -106,14 +114,58 @@ test('R6-08: Codex spendControlReached and credits_depleted hard blocks persist 
   assert.equal(creditsDepleted.accountBlocked, true);
   assert.equal(quotaMetrics(creditsDepleted, now, 'gpt-5.4').blocked, true);
 
-  // Even an unscoped legacy snapshot without accountBlocked must not clear blocked on window reset.
-  const legacyUnscopedBlocked = {
+  // Timeless balance exhaustion (OpenRouter / DeepSeek) sets accountBlocked and stays blocked.
+  const openRouterZero = parseOpenRouterCredits({ data: { total_credits: 10, total_usage: 10 } }, now);
+  assert.ok(openRouterZero);
+  assert.equal(openRouterZero.accountBlocked, true);
+  assert.equal(quotaMetrics(openRouterZero, now, 'openai/gpt-5.4').blocked, true);
+
+  const deepSeekZero = parseDeepSeekBalance(
+    { is_available: false, balance_infos: [{ currency: 'USD', total_balance: '0' }] },
+    now,
+  );
+  assert.ok(deepSeekZero);
+  assert.equal(deepSeekZero.accountBlocked, true);
+  assert.equal(quotaMetrics(deepSeekZero, now, 'deepseek-chat').blocked, true);
+
+  // Legacy unscoped snapshot with blocked=true and non-exhausted active windows stays blocked.
+  const legacyHealthyWindowHardBlock = {
     observedAt: now - 300_000,
     credits: false,
     blocked: true,
-    windows: [{ remaining: 0, resetsAt: past, minutes: 300 }],
+    windows: [{ remaining: 50, resetsAt: future, minutes: 300 }],
   };
-  assert.equal(quotaMetrics(legacyUnscopedBlocked, now, 'gpt-5.4').blocked, true);
+  assert.equal(quotaMetrics(legacyHealthyWindowHardBlock, now, 'gpt-5.4').blocked, true);
+
+  // Claude OAuth & Kimi normal window exhaustion recovers automatically once the reset window expires.
+  const claudeQuota = parseClaudeOAuthUsage(
+    {
+      five_hour: { utilization: 100, resets_at: new Date(past).toISOString() },
+      seven_day: { utilization: 35, resets_at: new Date(future).toISOString() },
+    },
+    now - 300_000,
+  );
+  assert.ok(claudeQuota);
+  assert.equal(claudeQuota.accountBlocked, undefined);
+  assert.equal(claudeQuota.blocked, true);
+  // Before reset: blocked
+  assert.equal(quotaMetrics(claudeQuota, past - 1_000, 'claude-sonnet-4-5').blocked, true);
+  // After 5h window reset (7d window still has 65% remaining): automatically recovered!
+  assert.equal(quotaMetrics(claudeQuota, now, 'claude-sonnet-4-5').blocked, false);
+  assert.equal(quotaMetrics(claudeQuota, now).blocked, false);
+
+  const kimiQuota = parseKimiCodeUsage(
+    {
+      usage: { limit: 100, remaining: 40, resetTime: future },
+      limits: [{ detail: { limit: 100, remaining: 0, resetTime: past }, window: { duration: 5, timeUnit: 'HOUR' } }],
+    },
+    now - 300_000,
+  );
+  assert.ok(kimiQuota);
+  assert.equal(kimiQuota.accountBlocked, undefined);
+  assert.equal(quotaMetrics(kimiQuota, past - 1_000, 'kimi-k2').blocked, true);
+  assert.equal(quotaMetrics(kimiQuota, now, 'kimi-k2').blocked, false);
+  assert.equal(quotaMetrics(kimiQuota, now).blocked, false);
 
   // Explicit accountBlocked also dominates even when scoped windows are healthy.
   const scopedWithAccountBlock = {
@@ -176,9 +228,9 @@ rl.on('line', (line) => {
   } else if (req.type === 'set_auto_retry' || req.type === 'set_auto_compaction' || req.type === 'set_thinking_level') {
     process.stdout.write(JSON.stringify({ type: 'response', id: req.id, command: req.type, success: true }) + '\\n');
   } else if (req.type === 'prompt') {
-    fs.appendFileSync(${JSON.stringify(capturePath)}, JSON.stringify({ mode: 'prompt', argv, sessionDir, sessionId }) + '\\n');
+    fs.appendFileSync(${JSON.stringify(capturePath)}, JSON.stringify({ mode: 'prompt', argv, sessionDir, sessionId, message: req.message }) + '\\n');
     if (sessionDir && sessionId) {
-      fs.writeFileSync(path.join(sessionDir, sessionId + '.jsonl'), JSON.stringify({ role: 'user', content: req.message }) + '\\n');
+      fs.appendFileSync(path.join(sessionDir, sessionId + '.jsonl'), JSON.stringify({ role: 'user', content: req.message }) + '\\n');
     }
     process.stdout.write(JSON.stringify({ type: 'response', id: req.id, command: 'prompt', success: true, data: { disposition: 'queued' } }) + '\\n');
     process.stdout.write(JSON.stringify({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'done' } }) + '\\n');
@@ -210,7 +262,10 @@ rl.on('line', (line) => {
       modelId: 'anthropic.claude-sonnet-4-5',
       protocol: 'bedrock-converse-stream',
       sessionMode: 'new_owned',
-      messages: [{ role: 'user', content: 'Hello Bedrock' }],
+      messages: [
+        { role: 'system', content: 'System instructions' },
+        { role: 'user', content: 'Hello Bedrock Turn 1' },
+      ],
       tools: [],
       signal: new AbortController().signal,
       sent: () => {},
@@ -224,6 +279,55 @@ rl.on('line', (line) => {
 
     const historyFile = join(dir, connId, '1', out.handle!, 'history', `${out.handle!}.jsonl`);
     assert.equal(existsSync(historyFile), true, 'Bedrock owned session must persist .jsonl history');
+
+    // 1b. Turn 2 resume_owned with existing .jsonl sends ONLY the latest turn (no duplicated prior history)
+    const out2 = await pi.run({
+      connection: bedrockConn,
+      credentials: { apiKey: 'bedrock-token' },
+      modelId: 'anthropic.claude-sonnet-4-5',
+      protocol: 'bedrock-converse-stream',
+      sessionMode: 'resume_owned',
+      handle: out.handle!,
+      messages: [
+        { role: 'system', content: 'System instructions' },
+        { role: 'user', content: 'Hello Bedrock Turn 1' },
+        { role: 'assistant', content: 'Reply to Turn 1' },
+        { role: 'user', content: 'Follow-up Turn 2' },
+      ],
+      tools: [],
+      signal: new AbortController().signal,
+      sent: () => {},
+      accepted: () => {},
+      delta: () => {},
+      callTool: async () => ({}),
+      ask: async () => ({}),
+    });
+    assert.equal(out2.text, 'done');
+    assert.equal(out2.handle, out.handle);
+
+    // 1c. resume_owned when .jsonl is missing falls back to sending full message history
+    const missingHandle = '99999999-9999-4999-8999-999999999999';
+    await pi.run({
+      connection: bedrockConn,
+      credentials: { apiKey: 'bedrock-token' },
+      modelId: 'anthropic.claude-sonnet-4-5',
+      protocol: 'bedrock-converse-stream',
+      sessionMode: 'resume_owned',
+      handle: missingHandle,
+      messages: [
+        { role: 'system', content: 'System instructions' },
+        { role: 'user', content: 'Prior turn missing jsonl' },
+        { role: 'assistant', content: 'Prior reply' },
+        { role: 'user', content: 'Latest turn' },
+      ],
+      tools: [],
+      signal: new AbortController().signal,
+      sent: () => {},
+      accepted: () => {},
+      delta: () => {},
+      callTool: async () => ({}),
+      ask: async () => ({}),
+    });
 
     // 2. compactSession() finds the persisted .jsonl and succeeds
     const compactRes = await pi.compactSession!({
@@ -274,12 +378,27 @@ rl.on('line', (line) => {
     const lines = readFileSync(capturePath, 'utf8')
       .trim()
       .split('\n')
-      .map((line) => JSON.parse(line) as { mode: string; argv: string[]; sessionDir: string | null });
+      .map((line) => JSON.parse(line) as { mode: string; argv: string[]; sessionDir: string | null; message?: string });
     assert.equal(lines[0]!.argv.includes('--no-session'), false);
     assert.equal(lines[0]!.argv.includes('--session-dir'), true);
-    assert.equal(lines[1]!.mode, 'compact');
-    assert.equal(lines[2]!.argv.includes('--no-session'), true);
-    assert.equal(lines[3]!.argv.includes('--no-session'), true);
+    assert.ok(lines[0]!.message?.includes('System instructions'));
+    assert.ok(lines[0]!.message?.includes('Hello Bedrock Turn 1'));
+
+    // Turn 2 resume_owned with existing .jsonl must NOT re-send prior turns or system prompt
+    assert.equal(lines[1]!.mode, 'prompt');
+    assert.equal(lines[1]!.message, 'Follow-up Turn 2');
+    assert.equal(lines[1]!.message?.includes('Hello Bedrock Turn 1'), false);
+    assert.equal(lines[1]!.message?.includes('Reply to Turn 1'), false);
+    assert.equal(lines[1]!.message?.includes('System instructions'), false);
+
+    // resume_owned without existing .jsonl falls back to full messages
+    assert.equal(lines[2]!.mode, 'prompt');
+    assert.ok(lines[2]!.message?.includes('Prior turn missing jsonl'));
+    assert.ok(lines[2]!.message?.includes('Latest turn'));
+
+    assert.equal(lines[3]!.mode, 'compact');
+    assert.equal(lines[4]!.argv.includes('--no-session'), true);
+    assert.equal(lines[5]!.argv.includes('--no-session'), true);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -546,6 +665,147 @@ test('R6-10: ChatGPT SIWC normalization in compat bridges and unsupported (proto
   // Changing protocol to google-vertex without requesting harness gracefully resets previous claude harness to pi ({})
   assert.deepEqual(executionHarnessField('pi', undefined, 'claude', 'google-vertex'), {});
 
+  // 1b. Runtime entry guard rejects legacy DB rows with invalid (protocol, executionHarness) combos cleanly
+  const stubRuntime: Runtime = {
+    tools: true,
+    async run() {
+      return { text: 'unexpected' };
+    },
+    async compactSession() {
+      return { status: 'compacted', summary: 'unexpected' };
+    },
+  };
+  const stubRuntimes: Record<Kind, Runtime> = {
+    pi: stubRuntime,
+    claude: stubRuntime,
+    codex: stubRuntime,
+    opencode: stubRuntime,
+    antigravity: stubRuntime,
+    'acp-plugin': stubRuntime,
+  };
+  await assert.rejects(
+    () =>
+      runWithExecutionHarnessBridge(stubRuntimes, {
+        connection: makeConnection({
+          kind: 'pi',
+          executionHarness: 'claude',
+          protocol: 'bedrock-converse-stream',
+          baseUrl: 'https://bedrock-runtime.us-east-1.amazonaws.com',
+        }),
+        credentials: { apiKey: 'k' },
+        modelId: 'anthropic.claude-sonnet-4-5',
+        protocol: 'bedrock-converse-stream',
+        sessionMode: 'new_ephemeral',
+        messages: [{ role: 'user', content: 'hi' }],
+        tools: [],
+        signal: new AbortController().signal,
+        sent: () => {},
+        accepted: () => {},
+        delta: () => {},
+        callTool: async () => ({}),
+        ask: async () => ({}),
+      }),
+    (err: unknown) => err instanceof HostError && err.code === 'MODEL_PROTOCOL_UNAVAILABLE',
+  );
+  await assert.rejects(
+    () =>
+      runWithExecutionHarnessBridge(stubRuntimes, {
+        connection: makeConnection({
+          kind: 'pi',
+          executionHarness: 'codex',
+          protocol: 'google-generative-ai',
+          baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+        }),
+        credentials: { apiKey: 'k' },
+        modelId: 'gemini-2.5-pro',
+        protocol: 'google-generative-ai',
+        sessionMode: 'new_ephemeral',
+        messages: [{ role: 'user', content: 'hi' }],
+        tools: [],
+        signal: new AbortController().signal,
+        sent: () => {},
+        accepted: () => {},
+        delta: () => {},
+        callTool: async () => ({}),
+        ask: async () => ({}),
+      }),
+    (err: unknown) => err instanceof HostError && err.code === 'MODEL_PROTOCOL_UNAVAILABLE',
+  );
+  await assert.rejects(
+    () =>
+      compactWithExecutionHarnessBridge(stubRuntimes, {
+        connection: makeConnection({
+          kind: 'pi',
+          executionHarness: 'codex',
+          protocol: 'google-generative-ai',
+          baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+        }),
+        credentials: { apiKey: 'k' },
+        modelId: 'gemini-2.5-pro',
+        protocol: 'google-generative-ai',
+        handle: 'legacy-handle',
+        signal: new AbortController().signal,
+      }),
+    (err: unknown) => err instanceof HostError && err.code === 'MODEL_PROTOCOL_UNAVAILABLE',
+  );
+
+  // 1c. Gemini thoughtSignature LRU map at capacity (256) does not evict oldest unrelated entry when updating existing callId
+  const lruSignatures = new Map<string, string>();
+  for (let i = 0; i < 256; i += 1) {
+    lruSignatures.set(`call_${i}`, `sig_${i}`);
+  }
+  const lruUpstream = createServer(async (req, res) => {
+    for await (const _chunk of req) {
+      // drain
+    }
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    res.end(
+      `data: ${JSON.stringify({
+        candidates: [
+          {
+            content: {
+              role: 'model',
+              parts: [
+                {
+                  functionCall: { id: 'call_5', name: 'lookup', args: {} },
+                  thoughtSignature: 'sig_5_updated',
+                },
+              ],
+            },
+          },
+        ],
+      })}\n\n`,
+    );
+  });
+  await new Promise<void>((resolve) => lruUpstream.listen(0, '127.0.0.1', resolve));
+  const lruPort = (lruUpstream.address() as { port: number }).port;
+  const lruBridge = await startAnthropicCompatBridge({
+    connection: makeConnection({ baseUrl: `http://127.0.0.1:${lruPort}/v1beta`, protocol: 'google-generative-ai' }),
+    credentials: { apiKey: 'gem-key' },
+    modelId: 'gemini-2.5-pro',
+    geminiThoughtSignatures: lruSignatures,
+    signal: new AbortController().signal,
+  });
+  try {
+    const resp = await fetch(`${lruBridge.baseUrl}/v1/messages`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-api-key': lruBridge.token },
+      body: JSON.stringify({ model: 'gemini-2.5-pro', messages: [{ role: 'user', content: 'hi' }], stream: false }),
+    });
+    assert.equal(resp.status, 200);
+    await resp.json();
+    assert.equal(lruSignatures.size, 256);
+    assert.equal(
+      lruSignatures.get('call_0'),
+      'sig_0',
+      'oldest unrelated key must not be evicted on existing key update',
+    );
+    assert.equal(lruSignatures.get('call_5'), 'sig_5_updated');
+  } finally {
+    await lruBridge.close();
+    lruUpstream.close();
+  }
+
   // 2. ChatGPT SIWC request normalization & SSE tool namespace unwrapping through codex-compat-bridge
   let capturedSiwcBody: Data | undefined;
   const siwcUpstream = createServer(async (req, res) => {
@@ -679,6 +939,53 @@ test('R6-11: validModelId allows internal ASCII spaces while rejecting leading/t
     const listed = (await models.handlers['models.refreshCatalog']!({ connectionId: saved.id })) as Array<Data>;
     assert.equal(listed.length, 2);
     assert.deepEqual(listed.map((m) => m.id).sort(), ['Claude 3.7 Sonnet', 'GPT 5.4 Fast']);
+
+    // provider-import.ts accepts internal ASCII spaces via validModelId() and rejects leading/trailing spaces
+    const importOkPath = join(dir, 'import-ok.json');
+    writeFileSync(
+      importOkPath,
+      JSON.stringify({
+        providers: [
+          {
+            name: 'Space Gateway',
+            kind: 'pi',
+            baseUrl: 'https://gateway.example.com/v1',
+            protocol: 'openai-chat',
+            apiKey: 'gw-key',
+            models: ['GPT 5.4 Fast', { modelId: 'Claude 3.7 Sonnet', name: 'Claude 3.7 Sonnet' }],
+          },
+          {
+            name: 'Bad Space Gateway',
+            kind: 'pi',
+            baseUrl: 'https://gateway.example.com/v1',
+            protocol: 'openai-chat',
+            apiKey: 'gw-key',
+            models: [' leading-invalid'],
+          },
+        ],
+      }),
+    );
+    const savedConfigs: Data[] = [];
+    const importer = createProviderImport(
+      async () => importOkPath,
+      async (cfg) => {
+        savedConfigs.push(cfg);
+        return {};
+      },
+    );
+    const preview = (await importer.preview()) as {
+      id: string;
+      rows: Array<{ id: number; modelCount: number; error?: string }>;
+    };
+    assert.equal(preview.rows.length, 2);
+    assert.equal(preview.rows[0]!.error, undefined);
+    assert.equal(preview.rows[0]!.modelCount, 2);
+    assert.equal(preview.rows[1]!.error, 'INVALID_MODEL_ID');
+    await importer.save({ id: preview.id, rows: [preview.rows[0]!.id] });
+    assert.deepEqual(
+      ((savedConfigs[0]?.models as Array<{ modelId: string }>) ?? []).map((m) => m.modelId),
+      ['GPT 5.4 Fast', 'Claude 3.7 Sonnet'],
+    );
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });
@@ -922,6 +1229,36 @@ test('R6-13: createModels forwards availability provider into dispatch so offlin
     const res2 = await models.execute(makeExec('run-2'));
     assert.equal(res2.text, `reply-from-${connPrimary.id}`);
     assert.deepEqual(executedConnectionIds, [connBackup.id, connPrimary.id]);
+
+    // bindHostModelAvailability must NOT map conn.disconnected to HOST_OFFLINE; it must report MODEL_AUTH_REQUIRED
+    const connDisconnected = makeConnection({
+      id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+      name: 'Disconnected OAuth',
+      disconnected: true,
+    });
+    store.put(TABLE.connection, connDisconnected);
+    store.put(TABLE.model, {
+      ...modelPrimary,
+      id: `${connDisconnected.id}:m1`,
+      connectionId: connDisconnected.id,
+    });
+    const hostAvailability = bindHostModelAvailability(models, store);
+    assert.equal(
+      hostAvailability.getUnavailableConnectionIds?.()
+        ? [...hostAvailability.getUnavailableConnectionIds()].includes(connDisconnected.id)
+        : false,
+      false,
+      'conn.disconnected must not be placed in unavailableConnectionIds',
+    );
+    const resolvedDisconnected = resolveRoute(
+      store,
+      { kind: 'direct', connectionId: connDisconnected.id, modelId: 'm1' },
+      {
+        unavailableConnectionIds: new Set(hostAvailability.getUnavailableConnectionIds?.() ?? []),
+        revokedConnectionIds: new Set(hostAvailability.getRevokedConnectionIds?.() ?? []),
+      },
+    );
+    assert.equal(resolvedDisconnected.candidates[0]?.reason, 'MODEL_AUTH_REQUIRED');
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });
@@ -933,8 +1270,11 @@ test('R6-13: createModels forwards availability provider into dispatch so offlin
 // Side Question Redaction, Group Compaction Segment Reset, Parallel No-Update
 // ============================================================================
 
-test('R6-23a: network.ts endpoint() applies headers-only timeout and allows slow streaming body beyond headersTimeoutMs', async () => {
+test('R6-23a: network.ts endpoint() applies headers timeout, streaming idle watchdog, and full body timeout for non-streaming GET', async () => {
+  const openSockets = new Set<import('node:http').ServerResponse>();
   const server = createServer((req, res) => {
+    openSockets.add(res);
+    res.on('close', () => openSockets.delete(res));
     if (req.url?.includes('slow-headers')) {
       setTimeout(() => {
         if (!res.writableEnded) {
@@ -944,15 +1284,32 @@ test('R6-23a: network.ts endpoint() applies headers-only timeout and allows slow
       }, 90);
       return;
     }
-    // Immediate headers, slow body chunks exceeding headersTimeoutMs (30ms)
+    if (req.url?.includes('stall-get-body')) {
+      // Immediate headers, stalled non-streaming GET body
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.write('{"data":[');
+      return;
+    }
+    if (req.url?.includes('stall-stream')) {
+      // Immediate SSE headers + first chunk, then indefinite stall
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.write('data: first\n\n');
+      return;
+    }
+    // Immediate SSE headers, slow flowing chunks exceeding headersTimeoutMs (30ms) but within streamIdleTimeoutMs (200ms)
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
     res.write('data: chunk-1\n\n');
     setTimeout(() => {
       if (!res.writableEnded) {
         res.write('data: chunk-2\n\n');
-        res.end();
+        setTimeout(() => {
+          if (!res.writableEnded) {
+            res.write('data: chunk-3\n\n');
+            res.end();
+          }
+        }, 45);
       }
-    }, 80);
+    }, 45);
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const port = (server.address() as { port: number }).port;
@@ -964,18 +1321,48 @@ test('R6-23a: network.ts endpoint() applies headers-only timeout and allows slow
       (err: unknown) => err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError'),
     );
 
-    // 2. Fast headers + slow body streaming past headersTimeoutMs completes cleanly
+    // 2. Streaming SSE response lasting > headersTimeoutMs succeeds while chunks keep flowing within streamIdleTimeoutMs
     const res = await endpoint(
       `http://127.0.0.1:${port}/v1`,
       'chat/completions',
       {},
-      { body: '{}', headersTimeoutMs: 30 },
+      { body: '{}', headersTimeoutMs: 30, streamIdleTimeoutMs: 200 },
     );
     assert.equal(res.status, 200);
     const fullText = await res.text();
     assert.ok(fullText.includes('chunk-1'));
     assert.ok(fullText.includes('chunk-2'));
+    assert.ok(fullText.includes('chunk-3'));
+
+    // 3. Stalled SSE stream with no bytes trips streamIdleTimeoutMs watchdog
+    const stalledStreamRes = await endpoint(
+      `http://127.0.0.1:${port}/v1`,
+      'responses?stall-stream=1',
+      {},
+      { body: '{}', headersTimeoutMs: 100, streamIdleTimeoutMs: 45 },
+    );
+    assert.equal(stalledStreamRes.status, 200);
+    await assert.rejects(
+      () => stalledStreamRes.text(),
+      (err: unknown) => err instanceof Error && err.name === 'TimeoutError',
+    );
+
+    // 4. Non-streaming GET body stall trips full request+body timeout
+    const stalledGetRes = await endpoint(
+      `http://127.0.0.1:${port}/v1`,
+      'models?stall-get-body=1',
+      {},
+      { headersTimeoutMs: 45 },
+    );
+    assert.equal(stalledGetRes.status, 200);
+    await assert.rejects(
+      () => stalledGetRes.text(),
+      (err: unknown) => err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError'),
+    );
   } finally {
+    for (const r of openSockets) {
+      r.destroy();
+    }
     server.close();
   }
 });
@@ -1194,6 +1581,75 @@ test('R6-23d: group-chat-history resets turn-context watermarks when harnessEpoc
     });
     // Because sameCompactionSegment is false after compaction, resumed-only deltas are suppressed cleanly (reset segment)
     assert.equal(postCompactSections.sections.length, 0);
+
+    // Failed turn after compaction must NOT advance lastEpochByStateKey before commit, so retry still sees sameCompactionSegment=false
+    const legacyCursorEpoch0: GroupBotCursor = {
+      lastDeliveredSeq: 2,
+      summaryVersion: 0,
+      harnessEpoch: 0,
+      rosterFingerprint: 'r-legacy',
+    };
+    manager.prepare('run-legacy-1', {
+      botId: 'bot-b',
+      groupChatId: 'grp-2',
+      groupSessionId: 'gs-2',
+      cursor: legacyCursorEpoch0,
+      currentMemoryEpoch: 1,
+      localToday: '2026-12-08',
+      essentialPool: [],
+      searchableCount: 0,
+      memoryAllowed: false,
+      nowMs: Date.now(),
+      rosterLines: ['Alice', 'Bob'],
+      rosterFingerprint: 'r-legacy-v2',
+      capabilitySnapshot: capSnap,
+      workspaceInstructionsDeltaLines: [],
+    });
+    manager.settle('run-legacy-1', 'succeeded');
+
+    // Compaction bumps harnessEpoch to 1 (without turnContextHarnessEpoch); first attempt fails
+    const legacyCompactedCursor: GroupBotCursor = { ...legacyCursorEpoch0, harnessEpoch: 1 };
+    const failedPostCompact = manager.prepare('run-legacy-fail', {
+      botId: 'bot-b',
+      groupChatId: 'grp-2',
+      groupSessionId: 'gs-2',
+      cursor: legacyCompactedCursor,
+      currentMemoryEpoch: 1,
+      localToday: '2026-12-08',
+      essentialPool: [],
+      searchableCount: 0,
+      memoryAllowed: false,
+      nowMs: Date.now(),
+      rosterLines: ['Alice', 'Bob', 'Charlie'],
+      rosterFingerprint: 'r-legacy-v3',
+      capabilitySnapshot: capSnap,
+      workspaceInstructionsDeltaLines: [],
+    });
+    assert.equal(failedPostCompact.length, 0);
+    manager.settle('run-legacy-fail', 'failed');
+
+    // Retry after failed post-compaction turn must STILL see sameCompactionSegment=false (suppressing resumed-only roster_delta)
+    const retryPostCompact = manager.prepare('run-legacy-retry', {
+      botId: 'bot-b',
+      groupChatId: 'grp-2',
+      groupSessionId: 'gs-2',
+      cursor: legacyCompactedCursor,
+      currentMemoryEpoch: 1,
+      localToday: '2026-12-08',
+      essentialPool: [],
+      searchableCount: 0,
+      memoryAllowed: false,
+      nowMs: Date.now(),
+      rosterLines: ['Alice', 'Bob', 'Charlie'],
+      rosterFingerprint: 'r-legacy-v3',
+      capabilitySnapshot: capSnap,
+      workspaceInstructionsDeltaLines: [],
+    });
+    assert.equal(
+      retryPostCompact.some((s) => s.kind === 'roster_delta'),
+      false,
+      'failed post-compaction turn must not advance lastEpochByStateKey before commit',
+    );
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });
@@ -1354,6 +1810,70 @@ test('R6-24: inspectAndRepairClaudeSessionJsonl repairs dangling tool_use with .
     // Re-running on repaired file reports clean
     const clean = await inspectAndRepairClaudeSessionJsonl({ configDir, sessionId, cwd: '/tmp/work' });
     assert.equal(clean.status, 'clean');
+
+    // Historical isSidechain=true unmatched tool_use & earlier cancelled turn followed by healthy turns are NOT truncated
+    const historySessionId = 'sess-historical-and-sidechain';
+    const historyJsonlPath = join(projectDir, `${historySessionId}.jsonl`);
+    const historyContent = `${[
+      JSON.stringify({ type: 'user', message: { role: 'user', content: 'Old cancelled turn' } }),
+      JSON.stringify({
+        type: 'assistant',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'tool_use', id: 'tu_old_cancelled', name: 'Bash', input: {} }],
+        },
+      }),
+      JSON.stringify({
+        type: 'assistant',
+        isSidechain: true,
+        message: { role: 'assistant', content: [{ type: 'tool_use', id: 'tu_sidechain', name: 'Read', input: {} }] },
+      }),
+      JSON.stringify({ type: 'user', message: { role: 'user', content: 'Healthy Turn 2' } }),
+      JSON.stringify({
+        type: 'assistant',
+        message: { role: 'assistant', content: [{ type: 'text', text: 'Healthy Reply 2' }] },
+      }),
+      JSON.stringify({
+        type: 'assistant',
+        isSidechain: true,
+        message: {
+          role: 'assistant',
+          content: [{ type: 'tool_use', id: 'tu_sidechain_tail', name: 'Glob', input: {} }],
+        },
+      }),
+    ].join('\n')}\n`;
+    writeFileSync(historyJsonlPath, historyContent, 'utf8');
+    const historyCheck = await inspectAndRepairClaudeSessionJsonl({
+      configDir,
+      sessionId: historySessionId,
+      cwd: '/tmp/work',
+    });
+    assert.equal(historyCheck.status, 'clean');
+    assert.equal(readFileSync(historyJsonlPath, 'utf8'), historyContent);
+
+    // Write failure before rename (e.g. backupPath occupied by a directory) preserves original .jsonl intact
+    const failWriteId = 'sess-write-failure';
+    const failWritePath = join(projectDir, `${failWriteId}.jsonl`);
+    writeFileSync(failWritePath, originalContent, 'utf8');
+    mkdirSync(`${failWritePath}.bak`, { recursive: true });
+    const failedRepair = await inspectAndRepairClaudeSessionJsonl({
+      configDir,
+      sessionId: failWriteId,
+      cwd: '/tmp/work',
+    });
+    assert.equal(failedRepair.status, 'failed');
+    assert.equal(readFileSync(failWritePath, 'utf8'), originalContent);
+
+    // Concurrent repairs on the same .jsonl serialize cleanly without corruption
+    const concurrentId = 'sess-concurrent-repair';
+    const concurrentPath = join(projectDir, `${concurrentId}.jsonl`);
+    writeFileSync(concurrentPath, originalContent, 'utf8');
+    const [rA, rB] = await Promise.all([
+      inspectAndRepairClaudeSessionJsonl({ configDir, sessionId: concurrentId, cwd: '/tmp/work' }),
+      inspectAndRepairClaudeSessionJsonl({ configDir, sessionId: concurrentId, cwd: '/tmp/work' }),
+    ]);
+    assert.deepEqual([rA.status, rB.status].sort(), ['clean', 'repaired']);
+    assert.equal(readFileSync(concurrentPath, 'utf8').includes('tu_dangling'), false);
 
     // File with ONLY a dangling turn at line 0 returns unrepairable and leaves file intact
     const unrepairableId = 'sess-unrepairable';

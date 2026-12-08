@@ -4,7 +4,7 @@ import { open } from 'node:fs/promises';
 import { HostError, type Data, type Handler } from '../../shared/host';
 import { modelProtocols, providerPreset } from '../../shared/provider-presets';
 import { normalizeBase, readCredentials } from './network';
-import { asText, failureCode, record } from './types';
+import { asText, failureCode, record, validModelId } from './types';
 
 const byteLimit = 4 * 1024 * 1024;
 const draftLifetime = 5 * 60_000;
@@ -51,8 +51,8 @@ function importedEndpoint(name: string, raw: unknown, auth: Data = {}, presetId?
     ...new Map(
       models.map((value) => {
         const model = record(value);
-        const id = asText(typeof value === 'string' ? value : (model.modelId ?? model.id), 256);
-        if (/\s/u.test(id)) throw new HostError('INVALID_MODEL_ID');
+        const rawId = typeof value === 'string' ? value : (model.modelId ?? model.id);
+        const id = validModelId(rawId);
         return [id, { modelId: id, name: asText(model.name ?? id, 256) }];
       }),
     ).values(),

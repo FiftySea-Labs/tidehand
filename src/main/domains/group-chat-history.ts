@@ -478,24 +478,32 @@ export function createGroupTurnContextManager(store: Store) {
         (params.cursor.turnContextHarnessEpoch !== undefined
           ? params.cursor.turnContextHarnessEpoch === params.cursor.harnessEpoch
           : priorTrackedEpoch === undefined || priorTrackedEpoch === params.cursor.harnessEpoch);
-      if (stateKey) {
-        if (lastEpochByStateKey.size >= MAX_PENDING_GROUP_TURN_COMMITS && !lastEpochByStateKey.has(stateKey)) {
-          const oldest = lastEpochByStateKey.keys().next().value;
-          if (oldest !== undefined) lastEpochByStateKey.delete(oldest);
-        }
-        lastEpochByStateKey.set(stateKey, params.cursor.harnessEpoch);
-      }
       const prepared = buildGroupResumedTurnContextSections({
         ...params,
         sameCompactionSegment: effectiveSameSegment,
         store,
         turnContextStore,
       });
-      if (pendingCommits.size >= MAX_PENDING_GROUP_TURN_COMMITS) {
+      const committedEpoch = params.cursor.harnessEpoch;
+      const commitWithEpoch = () => {
+        prepared.commit();
+        if (stateKey) {
+          if (lastEpochByStateKey.has(stateKey)) {
+            lastEpochByStateKey.delete(stateKey);
+          } else if (lastEpochByStateKey.size >= MAX_PENDING_GROUP_TURN_COMMITS) {
+            const oldest = lastEpochByStateKey.keys().next().value;
+            if (oldest !== undefined) lastEpochByStateKey.delete(oldest);
+          }
+          lastEpochByStateKey.set(stateKey, committedEpoch);
+        }
+      };
+      if (pendingCommits.has(runId)) {
+        pendingCommits.delete(runId);
+      } else if (pendingCommits.size >= MAX_PENDING_GROUP_TURN_COMMITS) {
         const oldestRunId = pendingCommits.keys().next().value;
         if (oldestRunId !== undefined) pendingCommits.delete(oldestRunId);
       }
-      pendingCommits.set(runId, prepared.commit);
+      pendingCommits.set(runId, commitWithEpoch);
       return prepared.sections;
     },
     settle(runId: string, status: string): void {

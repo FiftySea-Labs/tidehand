@@ -216,8 +216,12 @@ export async function endpoint(
     sessionId?: string;
     initiator?: 'user' | 'agent';
     forCatalog?: boolean;
-    /** Optional connect/response-headers timeout override (ms); cleared as soon as headers arrive. */
+    /** Optional connect/response-headers timeout override (ms). Also bounds body reading on non-streaming requests. */
     headersTimeoutMs?: number;
+    /** Opt into streaming idle-watchdog mode (defaults to auto-detection for non-GET SSE/NDJSON responses). */
+    streaming?: boolean;
+    /** Optional per-chunk idle activity timeout (ms) for streaming responses. Defaults to 120_000 ms. */
+    streamIdleTimeoutMs?: number;
   } = {},
 ): Promise<Response> {
   const effectiveBase = resolveEffectiveEndpointBase(base, credentials, input.presetId);
@@ -302,16 +306,21 @@ export async function endpoint(
   }
 
   if (input.body !== undefined) headers.set('Content-Type', 'application/json');
+  const method = input.body === undefined ? 'GET' : 'POST';
   const headersTimeoutMs =
     typeof input.headersTimeoutMs === 'number' && Number.isFinite(input.headersTimeoutMs) && input.headersTimeoutMs > 0
       ? Math.floor(input.headersTimeoutMs)
-      : input.body === undefined
+      : method === 'GET'
         ? 15_000
         : 300_000;
-  const headerTimeoutController = new AbortController();
-  const signal = input.signal
-    ? AbortSignal.any([headerTimeoutController.signal, input.signal])
-    : headerTimeoutController.signal;
+  const streamIdleTimeoutMs =
+    typeof input.streamIdleTimeoutMs === 'number' &&
+    Number.isFinite(input.streamIdleTimeoutMs) &&
+    input.streamIdleTimeoutMs > 0
+      ? Math.floor(input.streamIdleTimeoutMs)
+      : 120_000;
+  const timeoutController = new AbortController();
+  const signal = input.signal ? AbortSignal.any([timeoutController.signal, input.signal]) : timeoutController.signal;
   const normalizedPath = path.startsWith('v1/') && effectiveBase.endsWith('/v1') ? path.slice('v1/'.length) : path;
   const baseUrlObj = new URL(effectiveBase);
   const targetUrl = new URL(`${effectiveBase}/${normalizedPath}`);
@@ -324,21 +333,240 @@ export async function endpoint(
     throw new HostError('INVALID_MODEL_DESTINATION');
   }
   const fetchImpl = getModelNetworkFetch();
-  const headerTimer = setTimeout(() => {
-    headerTimeoutController.abort(new DOMException('Headers timeout', 'TimeoutError'));
+  const requestTimer = setTimeout(() => {
+    timeoutController.abort(new DOMException('Request timeout', 'TimeoutError'));
   }, headersTimeoutMs);
-  headerTimer.unref?.();
+  requestTimer.unref?.();
+  let response: Response;
   try {
-    return await fetchImpl(targetUrl.href, {
+    response = await fetchImpl(targetUrl.href, {
       redirect: 'manual',
       signal,
       headers,
-      method: input.body === undefined ? 'GET' : 'POST',
+      method,
       body: input.body,
     });
-  } finally {
-    clearTimeout(headerTimer);
+  } catch (err) {
+    clearTimeout(requestTimer);
+    throw err;
   }
+
+  const hasReadableBody =
+    response.body !== null &&
+    typeof response.body.getReader === 'function' &&
+    response.status !== 101 &&
+    response.status !== 204 &&
+    response.status !== 205 &&
+    response.status !== 304;
+  if (!hasReadableBody || !response.body) {
+    clearTimeout(requestTimer);
+    return response;
+  }
+
+  const contentType = response.headers?.get('content-type')?.toLowerCase() ?? '';
+  const isStreamContentType = contentType.includes('text/event-stream') || contentType.includes('application/x-ndjson');
+  const isStreaming =
+    input.streaming === true || (input.streaming !== false && method !== 'GET' && isStreamContentType);
+
+  if (isStreaming) {
+    clearTimeout(requestTimer);
+    const watchedBody = wrapStreamWithIdleWatchdog(response.body, {
+      idleTimeoutMs: streamIdleTimeoutMs,
+      signal: input.signal,
+      onTimeout: () => {
+        timeoutController.abort(new DOMException('Stream idle timeout', 'TimeoutError'));
+      },
+    });
+    return new Response(watchedBody, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    });
+  }
+
+  // Non-streaming / GET requests retain the full request+body timeout until the body completes or cancels.
+  const guardedBody = wrapBodyWithRequestTimer(response.body, requestTimer, timeoutController.signal, input.signal);
+  return new Response(guardedBody, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  });
+}
+
+function wrapStreamWithIdleWatchdog(
+  source: ReadableStream<Uint8Array>,
+  options: {
+    idleTimeoutMs: number;
+    signal?: AbortSignal;
+    onTimeout: () => void;
+  },
+): ReadableStream<Uint8Array> {
+  const reader = source.getReader();
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  let settled = false;
+  let onCallerAbort: (() => void) | undefined;
+
+  const clearTimer = () => {
+    if (idleTimer !== undefined) {
+      clearTimeout(idleTimer);
+      idleTimer = undefined;
+    }
+  };
+
+  const cleanup = () => {
+    clearTimer();
+    if (onCallerAbort && options.signal) {
+      options.signal.removeEventListener('abort', onCallerAbort);
+      onCallerAbort = undefined;
+    }
+  };
+
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      if (options.signal) {
+        onCallerAbort = () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          const reason = options.signal?.reason ?? new DOMException('Aborted', 'AbortError');
+          void reader.cancel(reason).catch(() => {});
+          try {
+            controller.error(reason);
+          } catch {
+            // Stream already closed or errored.
+          }
+        };
+        if (options.signal.aborted) {
+          onCallerAbort();
+        } else {
+          options.signal.addEventListener('abort', onCallerAbort, { once: true });
+        }
+      }
+    },
+    async pull(controller) {
+      if (settled) return;
+      clearTimer();
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        idleTimer = setTimeout(() => {
+          options.onTimeout();
+          reject(new DOMException('Stream idle timeout', 'TimeoutError'));
+        }, options.idleTimeoutMs);
+        idleTimer.unref?.();
+      });
+      const readPromise = reader.read();
+      readPromise.catch(() => {});
+      try {
+        const result = await Promise.race([readPromise, timeoutPromise]);
+        clearTimer();
+        if (settled) return;
+        if (result.done) {
+          settled = true;
+          cleanup();
+          controller.close();
+          return;
+        }
+        controller.enqueue(result.value);
+      } catch (err) {
+        if (!settled) {
+          settled = true;
+          cleanup();
+          void reader.cancel(err).catch(() => {});
+          controller.error(err);
+        }
+      }
+    },
+    async cancel(reason) {
+      settled = true;
+      cleanup();
+      await reader.cancel(reason).catch(() => {});
+    },
+  });
+}
+
+function wrapBodyWithRequestTimer(
+  source: ReadableStream<Uint8Array>,
+  requestTimer: ReturnType<typeof setTimeout>,
+  timeoutSignal: AbortSignal,
+  callerSignal?: AbortSignal,
+): ReadableStream<Uint8Array> {
+  const reader = source.getReader();
+  let settled = false;
+  let onTimeoutAbort: (() => void) | undefined;
+  let onCallerAbort: (() => void) | undefined;
+
+  const cleanup = () => {
+    clearTimeout(requestTimer);
+    if (onTimeoutAbort) {
+      timeoutSignal.removeEventListener('abort', onTimeoutAbort);
+      onTimeoutAbort = undefined;
+    }
+    if (onCallerAbort && callerSignal) {
+      callerSignal.removeEventListener('abort', onCallerAbort);
+      onCallerAbort = undefined;
+    }
+  };
+
+  const failStream = (controller: ReadableStreamDefaultController<Uint8Array>, reason: unknown) => {
+    if (settled) return;
+    settled = true;
+    cleanup();
+    void reader.cancel(reason).catch(() => {});
+    try {
+      controller.error(reason);
+    } catch {
+      // Stream already closed or errored.
+    }
+  };
+
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      onTimeoutAbort = () => {
+        failStream(controller, timeoutSignal.reason ?? new DOMException('Request timeout', 'TimeoutError'));
+      };
+      if (timeoutSignal.aborted) {
+        onTimeoutAbort();
+        return;
+      }
+      timeoutSignal.addEventListener('abort', onTimeoutAbort, { once: true });
+
+      if (callerSignal) {
+        onCallerAbort = () => {
+          failStream(controller, callerSignal.reason ?? new DOMException('Aborted', 'AbortError'));
+        };
+        if (callerSignal.aborted) {
+          onCallerAbort();
+        } else {
+          callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+        }
+      }
+    },
+    async pull(controller) {
+      if (settled) return;
+      try {
+        const result = await reader.read();
+        if (settled) return;
+        if (result.done) {
+          settled = true;
+          cleanup();
+          controller.close();
+          return;
+        }
+        controller.enqueue(result.value);
+      } catch (err) {
+        if (!settled) {
+          settled = true;
+          cleanup();
+          void reader.cancel(err).catch(() => {});
+          controller.error(err);
+        }
+      }
+    },
+    async cancel(reason) {
+      settled = true;
+      cleanup();
+      await reader.cancel(reason).catch(() => {});
+    },
+  });
 }
 
 export function assertEndpointStatus(response: Response): void {

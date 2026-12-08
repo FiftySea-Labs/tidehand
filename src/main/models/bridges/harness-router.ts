@@ -122,6 +122,12 @@ export async function runWithExecutionHarnessBridge(
         isMagpie && rawBaseUrl ? resolveMagpieProtocolBaseUrl(rawBaseUrl, 'anthropic-messages') : input.endpoint;
       const protocolOverride = isMagpie ? 'anthropic-messages' : input.protocol;
       const resolvedProtocol = modelProtocol(protocolOverride ?? input.connection.protocol);
+      if (!isExecutionHarnessSupportedForProtocol(targetHarness, resolvedProtocol)) {
+        throw new HostError('MODEL_PROTOCOL_UNAVAILABLE', {
+          executionHarness: targetHarness,
+          protocol: resolvedProtocol,
+        });
+      }
       const geminiThoughtSignatures =
         resolvedProtocol === 'google-generative-ai'
           ? getGeminiThoughtSignatures(input.connection.id, input.handle)
@@ -161,6 +167,13 @@ export async function runWithExecutionHarnessBridge(
     const endpointOverride =
       isMagpie && rawBaseUrl ? resolveMagpieProtocolBaseUrl(rawBaseUrl, 'openai-responses') : input.endpoint;
     const protocolOverride = isMagpie ? 'openai-responses' : input.protocol;
+    const resolvedProtocol = modelProtocol(protocolOverride ?? input.connection.protocol);
+    if (!isExecutionHarnessSupportedForProtocol(targetHarness, resolvedProtocol)) {
+      throw new HostError('MODEL_PROTOCOL_UNAVAILABLE', {
+        executionHarness: targetHarness,
+        protocol: resolvedProtocol,
+      });
+    }
     bridge = await startCodexCompatBridge({
       connection: input.connection,
       credentials: input.credentials,
@@ -221,6 +234,12 @@ export async function compactWithExecutionHarnessBridge(
         isMagpie && rawBaseUrl ? resolveMagpieProtocolBaseUrl(rawBaseUrl, 'anthropic-messages') : input.endpoint;
       const protocolOverride = isMagpie ? 'anthropic-messages' : input.protocol;
       const resolvedProtocol = modelProtocol(protocolOverride ?? input.connection.protocol);
+      if (!isExecutionHarnessSupportedForProtocol(targetHarness, resolvedProtocol)) {
+        throw new HostError('MODEL_PROTOCOL_UNAVAILABLE', {
+          executionHarness: targetHarness,
+          protocol: resolvedProtocol,
+        });
+      }
       const geminiThoughtSignatures =
         resolvedProtocol === 'google-generative-ai'
           ? getGeminiThoughtSignatures(input.connection.id, input.handle)
@@ -260,6 +279,13 @@ export async function compactWithExecutionHarnessBridge(
     const endpointOverride =
       isMagpie && rawBaseUrl ? resolveMagpieProtocolBaseUrl(rawBaseUrl, 'openai-responses') : input.endpoint;
     const protocolOverride = isMagpie ? 'openai-responses' : input.protocol;
+    const resolvedProtocol = modelProtocol(protocolOverride ?? input.connection.protocol);
+    if (!isExecutionHarnessSupportedForProtocol(targetHarness, resolvedProtocol)) {
+      throw new HostError('MODEL_PROTOCOL_UNAVAILABLE', {
+        executionHarness: targetHarness,
+        protocol: resolvedProtocol,
+      });
+    }
     bridge = await startCodexCompatBridge({
       connection: input.connection,
       credentials: input.credentials,

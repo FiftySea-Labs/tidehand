@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { access, mkdir, open, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -85,12 +85,42 @@ async function locateClaudeSessionJsonl(
   return undefined;
 }
 
+const sessionRepairLocks = new Map<string, Promise<void>>();
+
+async function withSessionRepairLock<T>(filePath: string, fn: () => Promise<T>): Promise<T> {
+  const previous = sessionRepairLocks.get(filePath) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const chained = previous.then(() => current);
+  sessionRepairLocks.set(filePath, chained);
+  await previous;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (sessionRepairLocks.get(filePath) === chained) {
+      sessionRepairLocks.delete(filePath);
+    }
+  }
+}
+
+function isHumanUserTurnLine(parsed: Record<string, unknown>, message: Record<string, unknown>): boolean {
+  const role = str(message.role) ?? str(parsed.type);
+  if (role !== 'user') return false;
+  const content = message.content;
+  if (typeof content === 'string') return content.trim().length > 0;
+  if (!Array.isArray(content) || content.length === 0) return false;
+  return content.some((rawBlock) => str(record(rawBlock).type) !== 'tool_result');
+}
+
 /**
  * Inspects a persisted Claude CLI `.jsonl` transcript before resuming or compacting.
  * When an interrupted run leaves trailing orphaned `tool_use` blocks without matching
- * `tool_result` entries (or a truncated trailing JSON line), writes a `.bak` backup and
- * repairs the file in place so the warm session KV cache can resume cleanly instead of
- * failing with a refused-session error and cold-rotating.
+ * `tool_result` entries in the trailing non-sidechain active turn (or a truncated trailing
+ * JSON line), writes a `.bak` backup and atomically repairs the file in place so the warm
+ * session KV cache can resume cleanly instead of failing with a refused-session error.
  */
 export async function inspectAndRepairClaudeSessionJsonl(params: {
   configDir: string;
@@ -100,97 +130,155 @@ export async function inspectAndRepairClaudeSessionJsonl(params: {
   const located = await locateClaudeSessionJsonl(params.configDir, params.sessionId, params.cwd);
   if (!located) return { status: 'not_found' };
 
-  const { filePath, raw } = located;
-  const lines = raw.split(/\r?\n/u);
-  while (lines.length > 0 && lines[lines.length - 1]!.trim() === '') {
-    lines.pop();
-  }
-  if (lines.length === 0) return { status: 'clean', filePath };
+  const { filePath } = located;
+  return withSessionRepairLock(filePath, async () => {
+    const raw = await readRegularFileLimited(filePath, MAX_SESSION_JSONL_BYTES);
+    if (raw === undefined) return { status: 'not_found' };
 
-  const pendingToolUses = new Map<string, number>();
-  let trailingCorruptStart: number | undefined;
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i]!.trim();
-    if (!line) continue;
-    let parsed: Record<string, unknown>;
-    try {
-      const value = JSON.parse(line);
-      if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    const lines = raw.split(/\r?\n/u);
+    while (lines.length > 0 && lines[lines.length - 1]!.trim() === '') {
+      lines.pop();
+    }
+    if (lines.length === 0) return { status: 'clean', filePath };
+
+    const parsedLines = new Map<number, Record<string, unknown>>();
+    let trailingCorruptStart: number | undefined;
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i]!.trim();
+      if (!line) continue;
+      try {
+        const value = JSON.parse(line);
+        if (!value || typeof value !== 'object' || Array.isArray(value)) {
+          if (trailingCorruptStart === undefined) trailingCorruptStart = i;
+          continue;
+        }
+        parsedLines.set(i, value as Record<string, unknown>);
+        trailingCorruptStart = undefined;
+      } catch {
         if (trailingCorruptStart === undefined) trailingCorruptStart = i;
+      }
+    }
+
+    const effectiveEnd = trailingCorruptStart ?? lines.length;
+
+    // Scope dangling tool_use inspection strictly to the trailing non-sidechain active turn
+    // so historical cancelled turns and sidechain transcripts are never truncated.
+    let trailingTurnStart = 0;
+    for (let i = effectiveEnd - 1; i >= 0; i -= 1) {
+      const parsed = parsedLines.get(i);
+      if (!parsed || parsed.isSidechain === true) continue;
+      const message = record(parsed.message ?? parsed);
+      if (isHumanUserTurnLine(parsed, message)) {
+        trailingTurnStart = i;
+        break;
+      }
+    }
+
+    const pendingToolUses = new Map<string, number>();
+    const resolvedToolUses = new Map<string, { useLine: number; resultLine: number }>();
+    for (let i = trailingTurnStart; i < effectiveEnd; i += 1) {
+      const parsed = parsedLines.get(i);
+      if (!parsed || parsed.isSidechain === true) continue;
+      const message = record(parsed.message ?? parsed);
+      const role = str(message.role) ?? str(parsed.type);
+      const content = message.content;
+
+      if (role === 'assistant') {
+        let sawToolUse = false;
+        if (Array.isArray(content)) {
+          for (const rawBlock of content) {
+            const block = record(rawBlock);
+            if (str(block.type) === 'tool_use') {
+              sawToolUse = true;
+              const toolId = str(block.id);
+              if (toolId && !pendingToolUses.has(toolId)) {
+                pendingToolUses.set(toolId, i);
+              }
+            }
+          }
+        }
+        // A subsequent assistant response with no tool_use settles any earlier cancelled tool calls.
+        if (!sawToolUse) {
+          pendingToolUses.clear();
+        }
         continue;
       }
-      parsed = value as Record<string, unknown>;
-      trailingCorruptStart = undefined;
-    } catch {
-      if (trailingCorruptStart === undefined) trailingCorruptStart = i;
-      continue;
-    }
 
-    const message = record(parsed.message ?? parsed);
-    const content = message.content;
-    if (!Array.isArray(content)) continue;
-    for (const rawBlock of content) {
-      const block = record(rawBlock);
-      const blockType = str(block.type);
-      if (blockType === 'tool_use') {
-        const toolId = str(block.id);
-        if (toolId && !pendingToolUses.has(toolId)) {
-          pendingToolUses.set(toolId, i);
-        }
-      } else if (blockType === 'tool_result') {
-        const toolUseId = str(block.tool_use_id);
-        if (toolUseId) {
-          pendingToolUses.delete(toolUseId);
+      if (!Array.isArray(content)) continue;
+      for (const rawBlock of content) {
+        const block = record(rawBlock);
+        const blockType = str(block.type);
+        if (blockType === 'tool_result') {
+          const toolUseId = str(block.tool_use_id);
+          if (toolUseId) {
+            const useLine = pendingToolUses.get(toolUseId);
+            if (useLine !== undefined) {
+              pendingToolUses.delete(toolUseId);
+              resolvedToolUses.set(toolUseId, { useLine, resultLine: i });
+            }
+          }
         }
       }
     }
-  }
 
-  if (pendingToolUses.size === 0 && trailingCorruptStart === undefined) {
-    return { status: 'clean', filePath };
-  }
-
-  let truncateAt = lines.length;
-  for (const lineIdx of pendingToolUses.values()) {
-    if (lineIdx < truncateAt) truncateAt = lineIdx;
-  }
-  if (trailingCorruptStart !== undefined && trailingCorruptStart < truncateAt) {
-    truncateAt = trailingCorruptStart;
-  }
-
-  const danglingToolUseIds = [...pendingToolUses.keys()];
-  if (truncateAt <= 0) {
-    return { status: 'unrepairable', filePath, danglingToolUseIds };
-  }
-
-  const backupPath = `${filePath}.bak`;
-  const repairedContent = `${lines.slice(0, truncateAt).join('\n')}\n`;
-  const tmpPath = `${filePath}.repair.${process.pid}.${Date.now()}.tmp`;
-  try {
-    await writeFile(backupPath, raw, { encoding: 'utf8', mode: 0o600 });
-    await writeFile(tmpPath, repairedContent, { encoding: 'utf8', mode: 0o600 });
-    await rename(tmpPath, filePath);
-    return {
-      status: 'repaired',
-      filePath,
-      backupPath,
-      removedLines: lines.length - truncateAt,
-      danglingToolUseIds,
-    };
-  } catch (error) {
-    await rm(tmpPath, { force: true }).catch(() => {});
-    // Roll back original transcript from backup if available.
-    const backupRaw = await readRegularFileLimited(backupPath, MAX_SESSION_JSONL_BYTES);
-    if (backupRaw !== undefined) {
-      await writeFile(filePath, backupRaw, { encoding: 'utf8', mode: 0o600 }).catch(() => {});
+    if (pendingToolUses.size === 0 && trailingCorruptStart === undefined) {
+      return { status: 'clean', filePath };
     }
-    return {
-      status: 'failed',
-      filePath,
-      backupPath,
-      error: error instanceof Error ? error.message : String(error),
-    };
-  }
+
+    let truncateAt = trailingCorruptStart ?? lines.length;
+    const danglingIds = new Set<string>(pendingToolUses.keys());
+    for (const lineIdx of pendingToolUses.values()) {
+      if (lineIdx < truncateAt) truncateAt = lineIdx;
+    }
+    // Pull truncateAt back if slicing would orphan a resolved tool_use whose tool_result lies after truncateAt.
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const [toolId, span] of resolvedToolUses.entries()) {
+        if (span.resultLine >= truncateAt && span.useLine < truncateAt) {
+          truncateAt = span.useLine;
+          danglingIds.add(toolId);
+          changed = true;
+        }
+      }
+    }
+
+    const danglingToolUseIds = [...danglingIds];
+    if (truncateAt <= 0) {
+      return { status: 'unrepairable', filePath, danglingToolUseIds };
+    }
+
+    const backupPath = `${filePath}.bak`;
+    const repairedContent = `${lines.slice(0, truncateAt).join('\n')}\n`;
+    const tmpPath = `${filePath}.tmp-${randomUUID()}`;
+    let renamed = false;
+    try {
+      await writeFile(backupPath, raw, { encoding: 'utf8', mode: 0o600 });
+      await writeFile(tmpPath, repairedContent, { encoding: 'utf8', mode: 0o600 });
+      await rename(tmpPath, filePath);
+      renamed = true;
+      return {
+        status: 'repaired',
+        filePath,
+        backupPath,
+        removedLines: lines.length - truncateAt,
+        danglingToolUseIds,
+      };
+    } catch (error) {
+      // Leave the original file untouched if backup/temp write or rename fails;
+      // never overwrite the live transcript with a non-atomic writeFile fallback.
+      return {
+        status: 'failed',
+        filePath,
+        backupPath,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    } finally {
+      if (!renamed) {
+        await rm(tmpPath, { force: true }).catch(() => {});
+      }
+    }
+  });
 }
 
 export type ClaudeLoginStatus = {
