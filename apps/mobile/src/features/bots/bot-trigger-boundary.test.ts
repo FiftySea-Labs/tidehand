@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { RemoteRpcClient } from '@tidehand/remote-protocol';
 import { toCacheableMessages } from '../../context/remote-app/helpers';
+import { shouldApplyRunSnapshot } from '../../stores/remoteStores';
 import { createBotChatController, normalizeActiveBotRuns, type MobileChatMessage } from './botChatStore';
+import { projectStreamMessages } from './streamProjection';
 
 test('normalizeActiveBotRuns extracts automated trigger metadata and startedAt while ignoring regular turns', () => {
   const normalized = normalizeActiveBotRuns([
@@ -81,6 +83,18 @@ test('seedActiveRun and reconcileRunSnapshot preserve trigger metadata even when
   assert.deepEqual(enriched.trigger, { kind: 'proactive_watcher', label: 'Watch repo', sourceId: 'w-1' });
   assert.equal(enriched.startedAt, 1700000020000);
 
+  // CR P0-1 regression: shouldApplyRunSnapshot must accept same-seq updates that enrich trigger or startedAt.
+  const prevSnapshot = {
+    runId: 'run-auto-1',
+    status: 'running',
+    text: 'Working on step 1…',
+    reasoningText: '',
+    steps: [],
+    lastSeq: 10,
+  };
+  assert.equal(shouldApplyRunSnapshot(prevSnapshot, enriched), true);
+  assert.equal(shouldApplyRunSnapshot(enriched, { ...enriched, trigger: { ...enriched.trigger! } }), false);
+
   // Reconcile from runs.get derives trigger when missing.
   const reconciled = ctrl.reconcileRunSnapshot('run-auto-2', {
     id: 'run-auto-2',
@@ -121,4 +135,27 @@ test('toCacheableMessages preserves valid trigger metadata on automated messages
       trigger: { kind: 'schedule', label: 'Daily sync', sourceId: 's1' },
     },
   ]);
+});
+
+test('projectStreamMessages updates message references when trigger or runId changes on same seq', () => {
+  const prev: MobileChatMessage[] = [{ id: 'm1', seq: 1, role: 'assistant', text: 'Daily report', createdAt: 100 }];
+  const enriched: MobileChatMessage[] = [
+    {
+      id: 'm1',
+      seq: 1,
+      role: 'assistant',
+      text: 'Daily report',
+      runId: 'run-1',
+      trigger: { kind: 'schedule', label: 'Morning report', sourceId: 's1' },
+      createdAt: 100,
+    },
+  ];
+  const projected = projectStreamMessages(prev, enriched);
+  assert.notEqual(projected[0], prev[0]);
+  assert.deepEqual(projected[0]?.trigger, { kind: 'schedule', label: 'Morning report', sourceId: 's1' });
+  assert.equal(projected[0]?.runId, 'run-1');
+
+  // Unchanged trigger & runId preserve exact object reference.
+  const sameRef = projectStreamMessages(projected, [{ ...enriched[0]!, trigger: { ...enriched[0]!.trigger! } }]);
+  assert.equal(sameRef, projected);
 });

@@ -17,7 +17,7 @@ import type { MobileChatNavController } from '../features/bots/useMobileChatNavi
 import type { MobileArtifactRecord, MobileTurnChangeSetSummary } from '../features/files/diffAndFilesStore';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, translateMobile, type MobileLanguage } from '../i18n';
-import { useSessionFailedRun, useSessionQueued, useSessionStream } from '../stores/remoteStores';
+import { useFlowStore, useSessionFailedRun, useSessionQueued, useSessionStream } from '../stores/remoteStores';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { useAdaptiveLayout } from './ResponsiveLayout';
 import { AppliedActionList, type MobileExecutorInspectorTarget } from './AppliedActionList';
@@ -51,6 +51,7 @@ const BotChatMessageRow = React.memo(function BotChatMessageRow(props: {
   language: MobileLanguage;
   ownerAccess: boolean;
   allowDownloadAttach: boolean;
+  editableScheduleIds?: ReadonlySet<string>;
   artifacts: readonly MobileArtifactRecord[] | undefined;
   changes: readonly MobileTurnChangeSetSummary[] | undefined;
   actions: readonly MobileControlActionRecord[] | undefined;
@@ -254,7 +255,8 @@ const BotChatMessageRow = React.memo(function BotChatMessageRow(props: {
       normalizedTrigger &&
       (msg.runId ||
         ((normalizedTrigger.kind === 'schedule' || normalizedTrigger.kind === 'schedule_trial') &&
-          normalizedTrigger.sourceId)),
+          normalizedTrigger.sourceId &&
+          props.editableScheduleIds?.has(normalizedTrigger.sourceId))),
   );
 
   return (
@@ -530,8 +532,11 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
   const isDuplicateSettledTail = Boolean(
     sessionStream && props.lastMessage?.role === 'assistant' && props.lastMessage.runId === sessionStream.runId,
   );
+  const showLiveTriggerHeaderOnly = Boolean(
+    isStreaming && !showStreamingWait && !hasLiveBody && sessionStream && liveTrigger && !isDuplicateSettledTail,
+  );
   const liveBoundary =
-    (showStreamingWait || hasLiveBody) && sessionStream && !isDuplicateSettledTail
+    (showStreamingWait || hasLiveBody || showLiveTriggerHeaderOnly) && sessionStream && !isDuplicateSettledTail
       ? resolveAssistantTurnBoundary({
           prevMessage: props.lastMessage,
           trigger: liveTrigger,
@@ -543,6 +548,7 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
   if (
     !hasLiveBody &&
     !showStreamingWait &&
+    !showLiveTriggerHeaderOnly &&
     !showFailedCard &&
     props.inlineAttentions.length === 0 &&
     queuedItems.length === 0
@@ -552,7 +558,7 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
 
   return (
     <View style={{ gap: 14, marginTop: 4 }}>
-      {showStreamingWait || hasLiveBody ? (
+      {showStreamingWait || hasLiveBody || showLiveTriggerHeaderOnly ? (
         <View style={styles.assistantFlow}>
           {liveBoundary?.showBoundary ? (
             <BotChatTriggerBoundary
@@ -803,6 +809,11 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
   const adaptive = useAdaptiveLayout();
   const { height: windowHeight } = useWindowDimensions();
   const drawDistance = Math.max(480, Math.round(windowHeight * 1.2));
+  const schedules = useFlowStore((s) => s.schedules);
+  const editableScheduleIds = useMemo(
+    () => (props.allowEditSchedule ? new Set(schedules.map((s) => s.id)) : undefined),
+    [props.allowEditSchedule, schedules],
+  );
 
   const contentContainerStyle = useMemo(
     () => ({
@@ -857,6 +868,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
             language={props.language}
             ownerAccess={props.ownerAccess}
             allowDownloadAttach={props.allowDownloadAttach}
+            editableScheduleIds={editableScheduleIds}
             artifacts={msgArtifacts}
             changes={props.changesByMessageId.get(msg.id)}
             actions={msg.runId ? props.actionsByRunId.get(msg.runId) : undefined}
@@ -890,6 +902,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
       adaptive.isWide,
       adaptive.userBubbleMaxWidth,
       centeredColumnStyle,
+      editableScheduleIds,
       navController,
       props.actionsByRunId,
       props.allowDownloadAttach,

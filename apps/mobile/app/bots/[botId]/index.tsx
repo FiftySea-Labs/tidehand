@@ -607,6 +607,26 @@ export default function BotChatScreen() {
     };
   }, [botId, initialSessionParam, loadBotConversation]);
 
+  const openInspectorSection = useCallback(
+    (section: string) => {
+      if (section === 'shell') {
+        flashNotice(tMobile(language, 'mobile.bots.hostOnlySettingOpenSettings'));
+        return;
+      }
+      if (section === 'capabilities') {
+        if (canInspectCapabilitiesOnHost(effectiveAcl, hostCapabilities)) {
+          setCapabilitiesInitialTab('skills');
+          setShowCapabilities(true);
+        } else {
+          setShowInspector(true);
+        }
+        return;
+      }
+      setShowInspector(true);
+    },
+    [effectiveAcl, flashNotice, hostCapabilities, language],
+  );
+
   const {
     handleListWorkspaceFiles,
     handleReadWorkspaceFile,
@@ -615,6 +635,7 @@ export default function BotChatScreen() {
     actionsByRunId,
     handleUndoControlAction,
     handleOpenInspector,
+    handleOpenExecutorInspector,
     handleInspectRun,
     handleOpenTriggerDetail,
     changesByMessageId,
@@ -643,6 +664,8 @@ export default function BotChatScreen() {
     setArtifactPreview,
     setArtifactDownloadProgress,
     setShowInspector,
+    openInspectorSection,
+    navigateToRoute: (route) => router.push(route as never),
     setArchivedConversations,
     setShowRunDetail,
     setLoadingRunDetail,
@@ -663,45 +686,13 @@ export default function BotChatScreen() {
     applyTurnChangeAction,
     listRunArtifacts,
     downloadArtifact,
-    onOpenScheduleEditor: allowCreateSchedule ? setEditingSchedule : undefined,
-  });
-
-  const openInspectorSection = useCallback(
-    (section: string) => {
-      if (section === 'shell') {
-        flashNotice(tMobile(language, 'mobile.bots.hostOnlySettingOpenSettings'));
-        return;
-      }
-      if (section === 'capabilities') {
-        if (canInspectCapabilitiesOnHost(effectiveAcl, hostCapabilities)) {
-          setCapabilitiesInitialTab('skills');
-          setShowCapabilities(true);
-        } else {
-          setShowInspector(true);
+    onOpenScheduleEditor: allowCreateSchedule
+      ? (rule) => {
+          setEditingSchedule(rule);
+          setShowAddSchedule(true);
         }
-        return;
-      }
-      setShowInspector(true);
-    },
-    [effectiveAcl, flashNotice, hostCapabilities, language],
-  );
-
-  const handleOpenExecutorInspector = useCallback(
-    (target: { entityKind: 'bot' | 'flow'; entityId: string; section: string }) => {
-      if (target.entityKind === 'bot' && target.entityId === botId) {
-        openInspectorSection(target.section);
-        return;
-      }
-      if (target.entityKind === 'bot') {
-        router.push(
-          `/bots/${encodeURIComponent(target.entityId)}?inspector=${encodeURIComponent(target.section)}` as never,
-        );
-      } else {
-        router.push(`/flows/${encodeURIComponent(target.entityId)}` as never);
-      }
-    },
-    [botId, openInspectorSection, router],
-  );
+      : undefined,
+  });
 
   useEffect(() => {
     if (!inspectorParam) return;
@@ -1036,6 +1027,7 @@ export default function BotChatScreen() {
             streamingMode={resolvedModelSelection.streamingMode}
             ownerAccess={ownerAccess}
             allowDownloadAttach={allowDownloadAttach}
+            allowEditSchedule={allowCreateSchedule}
             topPadding={topChromeHeight + 12}
             bottomPadding={bottomComposerClearance}
             artifactsByRun={artifactsByRun}

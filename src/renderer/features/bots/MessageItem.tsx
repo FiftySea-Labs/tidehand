@@ -5,7 +5,7 @@ import {
   renderMentionDisplayText,
   shouldAutoCollapseUserMessage,
 } from '@tidehand/composer-kit';
-import { deriveMessageTriggerMeta } from '@tidehand/remote-protocol';
+import { deriveMessageTriggerMeta, normalizeMessageTriggerMeta } from '@tidehand/remote-protocol';
 import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import type { ControlActionRecord, Run } from '../../../shared/host';
 import { href } from '../../app/navigation';
@@ -446,7 +446,9 @@ export function MessageItem(props: {
   const isSpeakingThis = () => speechState().messageId === props.message.id && speechState().status !== 'idle';
   const isPausedThis = () => isSpeakingThis() && speechState().status === 'paused';
   const mountedFresh = Date.now() - (props.message.createdAt ?? 0) < 6_000;
-  const triggerMeta = createMemo(() => props.message.trigger ?? deriveMessageTriggerMeta(props.run?.request));
+  const triggerMeta = createMemo(
+    () => normalizeMessageTriggerMeta(props.message.trigger) ?? deriveMessageTriggerMeta(props.run?.request),
+  );
 
   return (
     <article
@@ -531,6 +533,10 @@ export function MessageItem(props: {
                         blocks: summary().codeBlockCount,
                       })
                     : t('common.longMsg.foldedMeta', { chars: summary().charCount.toLocaleString() })}
+                  <Show when={triggerMeta()}>
+                    {' '}
+                    <MessageTriggerAttribution trigger={triggerMeta()} runId={props.message.runId} stopPropagation />
+                  </Show>
                   <Show when={isSpeakingThis()}>
                     {' · '}
                     <span class={['msg-speaking-badge', { 'is-paused': isPausedThis() }]} role="status">

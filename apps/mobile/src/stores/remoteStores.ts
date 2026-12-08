@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import {
   isActiveRunStatus,
+  isSameMessageTriggerMeta,
   type ConnectionState,
   type EffectiveAclView,
   type RelayEnvironment,
@@ -220,7 +221,9 @@ export function shouldApplyRunSnapshot(prev: MobileActiveRunStream | undefined, 
     prev.status === next.status &&
     prev.text === next.text &&
     prev.reasoningText === next.reasoningText &&
-    prev.steps.length === next.steps.length
+    prev.steps.length === next.steps.length &&
+    prev.startedAt === next.startedAt &&
+    isSameMessageTriggerMeta(prev.trigger, next.trigger)
   ) {
     return false;
   }

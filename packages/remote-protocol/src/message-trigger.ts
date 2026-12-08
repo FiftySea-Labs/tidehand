@@ -46,6 +46,18 @@ export function isValidMessageTriggerKind(value: unknown): value is MessageTrigg
 }
 
 /**
+ * Shallow structural equality check for optional `MessageTriggerMeta` values.
+ */
+export function isSameMessageTriggerMeta(
+  a: MessageTriggerMeta | undefined,
+  b: MessageTriggerMeta | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.kind === b.kind && a.label === b.label && a.sourceId === b.sourceId && a.scheduledAt === b.scheduledAt;
+}
+
+/**
  * Validates and normalizes a persisted or wire `MessageTriggerMeta` object.
  */
 export function normalizeMessageTriggerMeta(raw: unknown): MessageTriggerMeta | undefined {
@@ -89,7 +101,9 @@ export function deriveMessageTriggerMeta(request: unknown): MessageTriggerMeta |
     const label = cleanString(origin?.sourceLabel, MAX_TRIGGER_LABEL_CHARS);
     const sourceId = cleanString(origin?.scheduleId, MAX_TRIGGER_SOURCE_ID_CHARS);
     const scheduledAt =
-      typeof origin?.scheduledForUtc === 'number' && Number.isFinite(origin.scheduledForUtc)
+      typeof origin?.scheduledForUtc === 'number' &&
+      Number.isFinite(origin.scheduledForUtc) &&
+      origin.scheduledForUtc > 0
         ? origin.scheduledForUtc
         : undefined;
     return {

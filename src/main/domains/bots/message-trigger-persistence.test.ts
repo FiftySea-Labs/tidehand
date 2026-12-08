@@ -150,6 +150,35 @@ test('settle persists trigger metadata and conversations.page hydrates legacy sc
       kind: 'proactive_notice',
     });
     assert.equal(byId.get('run:run-normal-1')?.trigger, undefined);
+
+    // 3. CR P1-4 regression: forking a conversation preserves both persisted and legacy run-derived triggers.
+    const forked = domains.handlers['conversations.fork']!({
+      botId: bot.id,
+      sessionId: session.id,
+      fromMessageId: 'run:run-normal-1',
+      title: 'Forked Holdings',
+    }) as Session;
+    const forkedPage = domains.handlers['conversations.page']!({
+      botId: bot.id,
+      sessionId: forked.id,
+      limit: 20,
+    }) as { items: Message[] };
+    const forkedByText = new Map(forkedPage.items.map((m) => [m.text, m]));
+    assert.deepEqual(forkedByText.get('Scheduled holdings sync completed cleanly.')?.trigger, {
+      kind: 'schedule',
+      label: 'Daily Holdings Sync',
+      sourceId: 'sched-holdings',
+      scheduledAt: 1700000000000,
+    });
+    assert.deepEqual(forkedByText.get('Legacy scheduled run output.')?.trigger, {
+      kind: 'schedule_trial',
+      label: 'Dry Run Check',
+      sourceId: 'sched-trial-1',
+    });
+    assert.deepEqual(forkedByText.get('Proactive checks paused for today.')?.trigger, {
+      kind: 'proactive_notice',
+    });
+    assert.equal(forkedByText.get('All good.')?.trigger, undefined);
   } finally {
     await domains.close();
     await runtime.shutdown();

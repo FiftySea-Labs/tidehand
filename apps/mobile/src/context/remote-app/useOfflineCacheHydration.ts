@@ -1,6 +1,10 @@
 import type React from 'react';
 import { useCallback } from 'react';
-import type { EffectiveAclView, WorkspaceFrameCache } from '@tidehand/remote-protocol';
+import {
+  normalizeMessageTriggerMeta,
+  type EffectiveAclView,
+  type WorkspaceFrameCache,
+} from '@tidehand/remote-protocol';
 import type { MobileBotSummary, MobileChatMessage, MobileConversationItem } from '../../features/bots/botChatStore';
 import {
   mergeOutboxWithProjectedMessages,
@@ -194,13 +198,16 @@ export function useOfflineCacheHydration(deps: OfflineCacheHydrationDeps) {
             if (pages) {
               for (const snap of pages.recentSessions) {
                 if (!next[snap.sessionId]?.length) {
-                  const base: MobileChatMessage[] = snap.messages.map((m) => ({
-                    id: m.id,
-                    role: m.role,
-                    text: m.text,
-                    createdAt: m.createdAt,
-                    ...(m.trigger ? { trigger: m.trigger } : {}),
-                  }));
+                  const base: MobileChatMessage[] = snap.messages.map((m) => {
+                    const trigger = normalizeMessageTriggerMeta(m.trigger);
+                    return {
+                      id: m.id,
+                      role: m.role,
+                      text: m.text,
+                      createdAt: m.createdAt,
+                      ...(trigger ? { trigger } : {}),
+                    };
+                  });
                   const pending = outboxBySession.get(snap.sessionId);
                   next[snap.sessionId] = pending ? mergeOutboxWithProjectedMessages(base, pending) : base;
                 }

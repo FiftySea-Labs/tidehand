@@ -157,19 +157,29 @@ export function readBotSessionHistory(
 }
 
 /**
+ * Resolves `Message.trigger` for a stored message, falling back to deriving
+ * trigger metadata from the associated `Run` record for legacy rows.
+ */
+export function resolveLegacyMessageTrigger(store: Store, msg: Message): Message['trigger'] {
+  if (msg.trigger) return msg.trigger;
+  if (msg.role !== 'assistant' || msg.userMessageId || Boolean(msg.kind)) {
+    return undefined;
+  }
+  if (!msg.runId) {
+    return msg.id.startsWith('proactive:') ? { kind: 'proactive_notice' } : undefined;
+  }
+  const run = store.get<Run>(STORE_TABLES.runs, msg.runId);
+  return run ? deriveMessageTriggerMeta(run.request) : undefined;
+}
+
+/**
  * Hydrates `Message.trigger` for legacy automated assistant messages persisted
  * prior to trigger-metadata storage without requiring a schema migration.
  */
 export function hydrateLegacyMessageTriggers(store: Store, items: readonly Message[]): Message[] {
   return items.map((msg) => {
-    if (msg.role !== 'assistant' || msg.trigger || msg.userMessageId) {
-      return msg;
-    }
-    if (!msg.runId) {
-      return msg.id.startsWith('proactive:') ? { ...msg, trigger: { kind: 'proactive_notice' as const } } : msg;
-    }
-    const run = store.get<Run>(STORE_TABLES.runs, msg.runId);
-    const derived = run ? deriveMessageTriggerMeta(run.request) : undefined;
+    if (msg.trigger) return msg;
+    const derived = resolveLegacyMessageTrigger(store, msg);
     return derived ? { ...msg, trigger: derived } : msg;
   });
 }

@@ -1,5 +1,9 @@
-import type { MessageTriggerKind, MessageTriggerMeta } from '@tidehand/remote-protocol';
-import { Show } from 'solid-js';
+import {
+  normalizeMessageTriggerMeta,
+  type MessageTriggerKind,
+  type MessageTriggerMeta,
+} from '@tidehand/remote-protocol';
+import { createMemo, Show } from 'solid-js';
 import { href } from '../../app/navigation';
 import { usePreferences } from '../../i18n/preferences';
 import { Icon, type IconName } from '../../ui/icons';
@@ -26,13 +30,18 @@ const TRIGGER_KIND_ICON: Readonly<Record<MessageTriggerKind, IconName>> = {
 
 /**
  * Quiet inline dot-separated trigger attribution displayed inside Desktop
- * `.message-author` rows for automated assistant turns.
+ * `.message-author` rows (and folded assistant cards) for automated turns.
  */
-export function MessageTriggerAttribution(props: { trigger?: MessageTriggerMeta; runId?: string }) {
+export function MessageTriggerAttribution(props: {
+  trigger?: MessageTriggerMeta;
+  runId?: string;
+  stopPropagation?: boolean;
+}) {
   const { t } = usePreferences();
+  const safeTrigger = createMemo(() => normalizeMessageTriggerMeta(props.trigger));
 
   return (
-    <Show when={props.trigger}>
+    <Show when={safeTrigger()}>
       {(meta) => {
         const kindLabel = () => t(TRIGGER_KIND_I18N[meta().kind]);
         const fullLabel = () => (meta().label ? `${kindLabel()} · ${meta().label}` : kindLabel());
@@ -64,6 +73,9 @@ export function MessageTriggerAttribution(props: { trigger?: MessageTriggerMeta;
                   href={url()}
                   data-trigger-kind={meta().kind}
                   title={fullLabel()}
+                  onClick={(e) => {
+                    if (props.stopPropagation) e.stopPropagation();
+                  }}
                 >
                   <Icon name={TRIGGER_KIND_ICON[meta().kind]} size="xs" />
                   <span class="message-trigger-label">{fullLabel()}</span>

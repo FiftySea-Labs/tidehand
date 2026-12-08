@@ -161,6 +161,7 @@ export function SecondarySessionPane(props: {
   const activeRun = () =>
     sessionRuns().find((r) => activeRunStatuses.has(r.status) && r.status !== 'queued') ??
     sessionRuns().find((r) => activeRunStatuses.has(r.status));
+  const activeRunTrigger = createMemo(() => deriveMessageTriggerMeta(activeRun()?.request));
   const displayActiveRun = createMemo(() =>
     resolveSessionDisplayActiveRun(activeRun(), sessionRuns(), liveAttentions.data(), {
       botId: props.bot.id,
@@ -552,20 +553,12 @@ export function SecondarySessionPane(props: {
               </For>
 
               <Show when={interim() || inProgress()}>
-                <article
-                  class={[
-                    'message-bot is-streaming',
-                    { 'has-trigger-boundary': Boolean(deriveMessageTriggerMeta(activeRun()?.request)) },
-                  ]}
-                >
+                <article class={['message-bot is-streaming', { 'has-trigger-boundary': Boolean(activeRunTrigger()) }]}>
                   <div class="message-copy">
                     <div class="message-author">
                       <Avatar bot={props.bot} size="small" />
                       <strong>{props.bot.name}</strong>
-                      <MessageTriggerAttribution
-                        trigger={deriveMessageTriggerMeta(activeRun()?.request)}
-                        runId={activeRun()?.id}
-                      />
+                      <MessageTriggerAttribution trigger={activeRunTrigger()} runId={activeRun()?.id} />
                       <Show when={displayActiveRun()}>{(v) => <Status value={v().status} />}</Show>
                     </div>
                     <MessageSteps run={activeRun()} active hasFinalText={Boolean(interim().trim())} />

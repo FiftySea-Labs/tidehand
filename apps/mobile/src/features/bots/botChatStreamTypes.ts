@@ -24,6 +24,7 @@ export interface BotChatMessageListProps {
   streamingMode?: MobileStreamingMode;
   ownerAccess: boolean;
   allowDownloadAttach: boolean;
+  allowEditSchedule?: boolean;
   topPadding: number;
   bottomPadding: number;
   artifactsByRun: Record<string, MobileArtifactRecord[]>;

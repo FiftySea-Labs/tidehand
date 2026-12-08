@@ -71,7 +71,7 @@
 .message-bot + .message-bot {
   margin-top: 16px;
 }
-.transcript > :not(.message-date) + .message-bot.has-trigger-boundary {
+.transcript > :not(.message-date):not(.action) + .message-bot.has-trigger-boundary {
   margin-top: 16px;
   padding-top: 14px;
   border-top: 1px solid var(--line);

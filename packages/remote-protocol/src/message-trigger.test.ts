@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   deriveMessageTriggerMeta,
   formatCompactTurnTime,
+  isSameMessageTriggerMeta,
   normalizeMessageTriggerMeta,
   resolveAssistantTurnBoundary,
 } from './message-trigger';
@@ -90,6 +91,26 @@ test('deriveMessageTriggerMeta maps all automated trigger kinds and ignores stan
       sourceId: 'run-child-9',
     },
   );
+
+  // Non-positive scheduledForUtc is omitted consistently with normalizeMessageTriggerMeta.
+  assert.deepEqual(
+    deriveMessageTriggerMeta({
+      trigger: 'schedule',
+      origin: { scheduleId: 'sched-zero', sourceLabel: 'Zero ts', scheduledForUtc: 0 },
+    }),
+    { kind: 'schedule', label: 'Zero ts', sourceId: 'sched-zero' },
+  );
+
+  assert.equal(isSameMessageTriggerMeta(undefined, undefined), true);
+  assert.equal(
+    isSameMessageTriggerMeta(
+      { kind: 'schedule', label: 'A', sourceId: 's1' },
+      { kind: 'schedule', label: 'A', sourceId: 's1' },
+    ),
+    true,
+  );
+  assert.equal(isSameMessageTriggerMeta({ kind: 'schedule', label: 'A' }, { kind: 'schedule', label: 'B' }), false);
+  assert.equal(isSameMessageTriggerMeta(undefined, { kind: 'schedule' }), false);
 
   // Regular interactive user turn returns undefined.
   assert.equal(deriveMessageTriggerMeta({ trigger: 'bot_message', origin: { kind: 'remote_mobile' } }), undefined);

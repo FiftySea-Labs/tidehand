@@ -1,13 +1,33 @@
+import { isSameMessageTriggerMeta, type MessageTriggerMeta } from '@tidehand/remote-protocol';
+
 export interface StreamProjectedMessage {
   id: string;
   role: 'user' | 'assistant' | 'system';
   text: string;
   seq?: number;
+  runId?: string;
+  trigger?: MessageTriggerMeta;
   createdAt?: number;
   streaming?: boolean;
   pending?: boolean;
   outboxStatus?: string;
   outboxError?: string;
+}
+
+function isSameProjectedMessage<T extends StreamProjectedMessage>(prev: T, next: T): boolean {
+  return (
+    prev === next ||
+    (prev.id === next.id &&
+      prev.role === next.role &&
+      prev.text === next.text &&
+      prev.seq === next.seq &&
+      prev.runId === next.runId &&
+      prev.streaming === next.streaming &&
+      prev.pending === next.pending &&
+      prev.outboxStatus === next.outboxStatus &&
+      prev.outboxError === next.outboxError &&
+      isSameMessageTriggerMeta(prev.trigger, next.trigger))
+  );
 }
 
 /**
@@ -26,17 +46,7 @@ export function projectStreamMessages<T extends StreamProjectedMessage>(
     for (let i = 0; i < incoming.length; i++) {
       const prev = previous[i]!;
       const next = incoming[i]!;
-      const same =
-        prev === next ||
-        (prev.id === next.id &&
-          prev.role === next.role &&
-          prev.text === next.text &&
-          prev.seq === next.seq &&
-          prev.streaming === next.streaming &&
-          prev.pending === next.pending &&
-          prev.outboxStatus === next.outboxStatus &&
-          prev.outboxError === next.outboxError);
-      if (!same) {
+      if (!isSameProjectedMessage(prev, next)) {
         if (changedIdx >= 0) {
           multipleChanges = true;
           break;
@@ -55,19 +65,7 @@ export function projectStreamMessages<T extends StreamProjectedMessage>(
   const prevById = new Map(previous.map((row) => [row.id, row]));
   return incoming.map((next) => {
     const prev = prevById.get(next.id);
-    if (
-      prev &&
-      prev.role === next.role &&
-      prev.text === next.text &&
-      prev.seq === next.seq &&
-      prev.streaming === next.streaming &&
-      prev.pending === next.pending &&
-      prev.outboxStatus === next.outboxStatus &&
-      prev.outboxError === next.outboxError
-    ) {
-      return prev;
-    }
-    return next;
+    return prev && isSameProjectedMessage(prev, next) ? prev : next;
   });
 }
 
