@@ -741,7 +741,18 @@ export function createTools(
     });
   }
 
-  async function callTool(execution: Execution, attemptId: string, callId: string, rawName: string, input: Data) {
+  async function callTool(
+    execution: Execution,
+    attemptId: string,
+    callId: string,
+    rawName: string,
+    input: Data,
+    options?: { signal?: AbortSignal },
+  ) {
+    const callSignal = options?.signal;
+    if (callSignal?.aborted) {
+      throw new HostError('EXECUTION_CANCELLED');
+    }
     const directNames = new Set((execution.prepared.tools ?? []).map((tool) => tool.name));
     const deferredList = Array.isArray(execution.prepared.metadata?.deferredToolNames)
       ? (execution.prepared.metadata.deferredToolNames as string[])
@@ -806,11 +817,28 @@ export function createTools(
     };
     receipt.markWaiting();
     execution.recordStep?.({ ...baseStep, status: 'running' });
+    const scopedSignal =
+      callSignal && callSignal !== execution.signal
+        ? AbortSignal.any([execution.signal, callSignal])
+        : execution.signal;
+    const scopedExecution: Execution = callSignal
+      ? {
+          ...execution,
+          signal: scopedSignal,
+          ask: (kind, details, askOptions) => {
+            const mergedSignal =
+              askOptions?.signal && askOptions.signal !== scopedSignal
+                ? AbortSignal.any([scopedSignal, askOptions.signal])
+                : scopedSignal;
+            return execution.ask(kind, details, { ...askOptions, signal: mergedSignal });
+          },
+        }
+      : execution;
     const work = (async (): Promise<Outcome> => {
       try {
-        const rawResult = await perform(execution, key, name, input, () => receipt.markIntent());
+        const rawResult = await perform(scopedExecution, key, name, input, () => receipt.markIntent());
         if (name !== INVOKE_FLOW_TOOL_DEF.name) {
-          reconcileDirectFlowToolSuccess(execution, effectiveName, availableNames);
+          reconcileDirectFlowToolSuccess(scopedExecution, effectiveName, availableNames);
         }
         const result = toolResultCache.spillIfNeeded(
           execution.run.id,
@@ -823,7 +851,13 @@ export function createTools(
         execution.recordStep?.({ ...baseStep, ...outputMeta, status: 'confirmed', endedAt: Date.now() });
         return remember(key, { ok: true, result });
       } catch (cause) {
-        const error = cause instanceof HostError ? cause : new HostError('TOOL_EXECUTION_FAILED');
+        const normalizedCause =
+          callSignal?.aborted &&
+          !execution.signal.aborted &&
+          (!(cause instanceof HostError) || cause.code === 'RUN_CANCELLED')
+            ? new HostError('EXECUTION_CANCELLED')
+            : cause;
+        const error = normalizedCause instanceof HostError ? normalizedCause : new HostError('TOOL_EXECUTION_FAILED');
         const errorDetail = formatToolStepErrorDetail(error);
         if (error.details?.needsVerification === true) {
           receipt.markUnknown(error.code);

@@ -373,10 +373,10 @@ export function createClaude(
         let activeComplete: ReturnType<typeof completion<RuntimeOutput>> | undefined;
         const bridgedInput: typeof input = {
           ...input,
-          async callTool(callId, name, args) {
+          async callTool(callId, name, args, callOptions) {
             const releaseIdle = activeComplete?.hold();
             try {
-              return await input.callTool(callId, name, args);
+              return await input.callTool(callId, name, args, callOptions);
             } finally {
               releaseIdle?.();
             }

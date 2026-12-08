@@ -293,7 +293,7 @@ export async function executeAcpTurn(
         throw new HostError('EXECUTION_CANCELLED');
       }
       const releaseHold = holdTurnWait();
-      const invoke = () => input.callTool(callId, name, args);
+      const invoke = () => input.callTool(callId, name, args, callSignal ? { signal: callSignal } : undefined);
       let onAbort: (() => void) | undefined;
       try {
         const workPromise = turnLogContext ? withLogContext(turnLogContext, invoke) : withoutLogContext(invoke);

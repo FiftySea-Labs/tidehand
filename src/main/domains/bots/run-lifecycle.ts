@@ -737,6 +737,18 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         sessionHistoryEpoch: session.historyEpoch ?? 0,
         compactionId: compaction?.id,
         planMode: session.planMode === true,
+        nonOwner: nonOwnerRun || isGroupChannel,
+        principalScope: isGroupChannel
+          ? 'group'
+          : callerPolicy?.id && callerPolicy.id !== 'owner'
+            ? callerPolicy.id
+            : nonOwnerRun
+              ? typeof run.request.origin?.principalId === 'string' &&
+                run.request.origin.principalId.trim() &&
+                run.request.origin.principalId.trim() !== 'owner'
+                ? run.request.origin.principalId.trim()
+                : 'non_owner'
+              : undefined,
       }),
       metadata: {
         botId: bot.id,
@@ -807,6 +819,15 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     if (noUpdateStage) {
       store.remove('flow_no_update_stage', run.id);
     }
+    const stagedAttachments = consumeRunDeliverableAttachments(store, run.id);
+    const isManualTestRun = run.request.trigger === 'schedule_trial' || run.request.origin?.manualTest === true;
+    const isBareNoUpdate =
+      run.status === 'succeeded' &&
+      !hasGuardrailNotice &&
+      !isManualTestRun &&
+      !run.uiBlocks?.length &&
+      !stagedAttachments.length &&
+      /^(?:\s*\[\[no-update\]\]\s*)+$/i.test(run.text ?? '');
     if (hasGuardrailNotice) {
       run = store.put<Run>('runs', {
         ...run,
@@ -819,22 +840,42 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         },
       });
     } else if (
-      noUpdateStage &&
-      (run.request.trigger === 'schedule' ||
-        run.request.trigger === 'proactive' ||
-        run.request.origin?.kind === 'webhook') &&
-      run.status === 'succeeded'
+      run.status === 'succeeded' &&
+      ((noUpdateStage &&
+        (run.request.trigger === 'schedule' ||
+          run.request.trigger === 'proactive' ||
+          run.request.origin?.kind === 'webhook')) ||
+        (isBareNoUpdate &&
+          (run.request.trigger === 'bot_message' ||
+            run.request.trigger === 'schedule' ||
+            run.request.trigger === 'proactive' ||
+            run.request.origin?.kind === 'webhook')))
     ) {
       run = store.put<Run>('runs', {
         ...run,
         result: {
           ...(run.result ?? {}),
           noUpdate: true,
-          ...(noUpdateStage.reason ? { noUpdateReason: noUpdateStage.reason } : {}),
-          ...(noUpdateStage.nextDigest ? { nextDigest: noUpdateStage.nextDigest } : {}),
+          ...(noUpdateStage?.reason ? { noUpdateReason: noUpdateStage.reason } : {}),
+          ...(noUpdateStage?.nextDigest ? { nextDigest: noUpdateStage.nextDigest } : {}),
         },
       });
       onProactiveSettle?.(run);
+      if (
+        run.request.trigger === 'schedule' &&
+        typeof run.request.origin?.scheduleId === 'string' &&
+        typeof run.request.origin?.preRunGuardFingerprint === 'string'
+      ) {
+        recordGuardBaseline(
+          store,
+          `schedule:${run.request.origin.scheduleId}`,
+          run.request.origin.preRunGuardFingerprint,
+        );
+      }
+      const silentSessionId = run.request.target.sessionId;
+      if (silentSessionId) {
+        autoCompactor.sessionIdle(run.request.executor.id, silentSessionId);
+      }
       return;
     }
 
@@ -877,7 +918,6 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     }
     const sessionId = run.request.target.sessionId;
     const session = sessionId ? store.get<Session>('bot_sessions', sessionId) : undefined;
-    const stagedAttachments = consumeRunDeliverableAttachments(store, run.id);
     if (
       !session ||
       session.botId !== run.request.executor.id ||

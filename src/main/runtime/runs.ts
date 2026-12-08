@@ -531,7 +531,12 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
     let askParkSeq = 0;
     let preAskStage: 'preparing' | 'running' = 'running';
 
-    async function ask(kind: 'input' | 'approval', details: Data): Promise<Data> {
+    async function ask(kind: 'input' | 'approval', details: Data, options?: { signal?: AbortSignal }): Promise<Data> {
+      const callSignal = options?.signal;
+      if (signal.aborted || callSignal?.aborted) {
+        throw new HostError('EXECUTION_CANCELLED');
+      }
+      const effectiveSignal = callSignal && callSignal !== signal ? AbortSignal.any([signal, callSignal]) : signal;
       if (activeAskCount === 0) {
         const currentStatus = get(run.id)?.status;
         preAskStage = currentStatus === 'running' || currentStatus === 'dispatching' ? 'running' : 'preparing';
@@ -551,7 +556,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       publish();
 
       try {
-        return await attention.ask(run, kind, details, signal);
+        return await attention.ask(run, kind, details, effectiveSignal);
       } finally {
         activeAskCount = Math.max(0, activeAskCount - 1);
         if (kind === 'approval') activeApprovalCount = Math.max(0, activeApprovalCount - 1);
@@ -585,6 +590,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
             const afterUnpark = get(run.id);
             if (
               !signal.aborted &&
+              activeAskCount === 0 &&
               afterUnpark &&
               (afterUnpark.status === 'waiting_approval' || afterUnpark.status === 'waiting_input')
             ) {
@@ -814,8 +820,9 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         ask,
         approveNativeTool: domains.approveNativeTool ? (d) => domains.approveNativeTool!(execution, d) : undefined,
         trackWorkBranch: (fn) => coordinator.trackWorkBranch(run.id, item, fn, publish),
-        callTool(attemptId, callId, name, input) {
-          if (signal.aborted || paused || ending) throw new HostError('EXECUTION_CANCELLED');
+        callTool(attemptId, callId, name, input, options) {
+          if (signal.aborted || options?.signal?.aborted || paused || ending)
+            throw new HostError('EXECUTION_CANCELLED');
           validateRule(run.request, run.id);
           try {
             domains.validatePrepared?.(get(run.id)!, execution.prepared, { toolName: name, input });
@@ -850,7 +857,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
             throw cause;
           }
           if (catchUp && name !== 'read_file') throw new HostError('READ_ONLY_TOOL_REQUIRED');
-          return domains.callTool(execution, attemptId, callId, name, input);
+          return domains.callTool(execution, attemptId, callId, name, input, options);
         },
       };
       const allowAutoContinue =
@@ -862,9 +869,9 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       const continuationTracker = allowAutoContinue ? new PlanContinuationTracker() : undefined;
       let turnToolCalls = 0;
       const origCallTool = execution.callTool;
-      execution.callTool = (attemptId, callId, name, input) => {
+      execution.callTool = (attemptId, callId, name, input, options) => {
         turnToolCalls += 1;
-        return origCallTool(attemptId, callId, name, input);
+        return origCallTool(attemptId, callId, name, input, options);
       };
 
       const useDagRunner =

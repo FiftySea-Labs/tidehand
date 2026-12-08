@@ -885,16 +885,19 @@ export async function dispatch(
         },
         stageGeneratedImage: execution.stageGeneratedImage,
         onSteerReady,
-        callTool(callId, name, input) {
+        callTool(callId, name, input, callOptions) {
           if (!sent || execution.signal.aborted || !tools.some((tool) => tool.name === name)) {
             throw new HostError('MODEL_TOOL_DENIED');
+          }
+          if (callOptions?.signal?.aborted) {
+            throw new HostError('EXECUTION_CANCELLED');
           }
           const destinationNow = store.get<Connection>(TABLE.connection, connection.id);
           if (!destinationNow?.enabled || destinationNow.identityEpoch !== connection.identityEpoch) {
             throw new HostError('MODEL_TOOL_DENIED');
           }
           effect = true;
-          return execution.callTool(attemptId, callId, name, input);
+          return execution.callTool(attemptId, callId, name, input, callOptions);
         },
         ask(details) {
           // Unattended scheduled/trial/webhook/child runs auto-dismiss interactive model questions instead of hanging 24h.

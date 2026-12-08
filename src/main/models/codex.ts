@@ -518,6 +518,7 @@ export function createCodex(
           let currentSegmentOrder: string[] = [];
           const committedSegments: string[] = [];
           const committedItemLengths = new Map<string, number>();
+          const staleRetryItemIds = new Set<string>();
           let retrySeenSinceLastAnswer = false;
           let fallbackItemSeq = 0;
           let activeFallbackItemId: string | undefined;
@@ -525,6 +526,8 @@ export function createCodex(
           let codexTotal: TokenCounterSnapshot | undefined;
           let codexLast: TokenCounterSnapshot | undefined;
           const earlyEvents: Data[] = [];
+          const isStaleRetryItem = (rawItemId: string | undefined): boolean =>
+            rawItemId !== undefined && staleRetryItemIds.has(rawItemId);
           const resetRetriedAttempt = () => {
             for (const staleId of currentSegmentOrder) itemBuffers.delete(staleId);
             currentSegmentOrder = [];
@@ -676,14 +679,18 @@ export function createCodex(
             if (!turnId || (eventTurn !== turnId && !(isRetryEvent && !eventTurn))) return;
             complete.touch();
             if (isRetryEvent) {
-              if (currentSegmentOrder.some((bucketId) => (itemBuffers.get(bucketId) ?? '').length > 0)) {
+              for (const bucketId of currentSegmentOrder) {
+                staleRetryItemIds.add(bucketId);
+              }
+              if (currentSegmentOrder.length > 0) {
                 retrySeenSinceLastAnswer = true;
               }
               return;
             }
             if (frame.method === 'item/agentMessage/delta' && typeof params.delta === 'string') {
-              input.accepted({ threadId, turnId });
               const rawItemId = str(params.itemId) ?? str(record(params.item).id);
+              if (isStaleRetryItem(rawItemId)) return;
+              input.accepted({ threadId, turnId });
               const bucketId = ensureAnswerBucket(rawItemId);
               itemBuffers.set(bucketId, (itemBuffers.get(bucketId) ?? '') + params.delta);
               input.delta(params.delta);
@@ -700,33 +707,72 @@ export function createCodex(
               if (str(rawItem.type) === 'agentMessage') {
                 const rawItemId = str(rawItem.id) ?? str(params.itemId);
                 if (frame.method === 'item/started') {
-                  if (rawItemId) ensureAnswerBucket(rawItemId);
+                  if (rawItemId && !isStaleRetryItem(rawItemId)) ensureAnswerBucket(rawItemId);
                 } else {
                   const completedText = str(rawItem.text);
-                  if (completedText !== undefined) {
-                    input.accepted({ threadId, turnId });
-                    const committedLen = rawItemId ? committedItemLengths.get(rawItemId) : undefined;
-                    if (committedLen !== undefined) {
-                      const alreadyCaptured = committedLen + (itemBuffers.get(rawItemId!)?.length ?? 0);
-                      if (completedText.length > alreadyCaptured) {
-                        const bucketId = ensureAnswerBucket(rawItemId);
-                        itemBuffers.set(
-                          bucketId,
-                          (itemBuffers.get(bucketId) ?? '') + completedText.slice(alreadyCaptured),
-                        );
-                      }
-                    } else {
-                      const bucketId = ensureAnswerBucket(rawItemId);
-                      const existing = itemBuffers.get(bucketId) ?? '';
+                  const staleFallbackId = (() => {
+                    if (
+                      rawItemId !== undefined ||
+                      activeFallbackItemId === undefined ||
+                      !staleRetryItemIds.has(activeFallbackItemId)
+                    ) {
+                      return undefined;
+                    }
+                    const existing = itemBuffers.get(activeFallbackItemId) ?? '';
+                    if (
+                      completedText === undefined ||
+                      !existing.length ||
+                      completedText.startsWith(existing) ||
+                      existing.startsWith(completedText)
+                    ) {
+                      return activeFallbackItemId;
+                    }
+                    return undefined;
+                  })();
+                  const staleId = isStaleRetryItem(rawItemId) ? rawItemId : staleFallbackId;
+                  if (staleId !== undefined) {
+                    // Out-of-order completion for a pre-retry attempt: keep retrySeenSinceLastAnswer armed
+                    // so only a fresh retried item resets and replaces the stale attempt cleanly.
+                    if (completedText !== undefined && retrySeenSinceLastAnswer && itemBuffers.has(staleId)) {
+                      const existing = itemBuffers.get(staleId) ?? '';
                       if (
                         !existing.length ||
                         (completedText.length > existing.length && completedText.startsWith(existing))
                       ) {
-                        itemBuffers.set(bucketId, completedText);
+                        itemBuffers.set(staleId, completedText);
                       }
                     }
+                    if (staleFallbackId !== undefined) {
+                      activeFallbackItemId = undefined;
+                    }
+                  } else {
+                    if (completedText !== undefined) {
+                      input.accepted({ threadId, turnId });
+                      const committedLen = rawItemId ? committedItemLengths.get(rawItemId) : undefined;
+                      if (committedLen !== undefined) {
+                        const alreadyCaptured = committedLen + (itemBuffers.get(rawItemId!)?.length ?? 0);
+                        if (completedText.length > alreadyCaptured) {
+                          const bucketId = ensureAnswerBucket(rawItemId);
+                          itemBuffers.set(
+                            bucketId,
+                            (itemBuffers.get(bucketId) ?? '') + completedText.slice(alreadyCaptured),
+                          );
+                        }
+                      } else {
+                        const bucketId = ensureAnswerBucket(rawItemId);
+                        const existing = itemBuffers.get(bucketId) ?? '';
+                        if (
+                          !existing.length ||
+                          (completedText.length > existing.length && completedText.startsWith(existing))
+                        ) {
+                          itemBuffers.set(bucketId, completedText);
+                        }
+                      }
+                    }
+                    if (rawItemId === undefined) {
+                      activeFallbackItemId = undefined;
+                    }
                   }
-                  activeFallbackItemId = undefined;
                 }
               }
               const parsed = parseCodexImageGenerationItem(rawItem);
@@ -942,13 +988,16 @@ export function createCodex(
                   input: steerInput,
                 });
                 // Commit pre-steer answer segments so subsequent post-steer replies append
-                // cleanly rather than being mistaken for a retry duplicate.
+                // cleanly rather than being mistaken for a retry duplicate, while dropping
+                // stale pre-retry buckets if a steer races a retry.
                 if (currentSegmentOrder.length > 0) {
                   for (const bucketId of currentSegmentOrder) {
-                    const chunk = itemBuffers.get(bucketId) ?? '';
-                    if (chunk) {
-                      committedSegments.push(chunk);
-                      committedItemLengths.set(bucketId, (committedItemLengths.get(bucketId) ?? 0) + chunk.length);
+                    if (!retrySeenSinceLastAnswer && !staleRetryItemIds.has(bucketId)) {
+                      const chunk = itemBuffers.get(bucketId) ?? '';
+                      if (chunk) {
+                        committedSegments.push(chunk);
+                        committedItemLengths.set(bucketId, (committedItemLengths.get(bucketId) ?? 0) + chunk.length);
+                      }
                     }
                     itemBuffers.delete(bucketId);
                   }
