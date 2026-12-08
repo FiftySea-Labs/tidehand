@@ -2,6 +2,7 @@ import { existsSync, lstatSync, mkdirSync, readlinkSync, realpathSync } from 'no
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { HostError } from '../../shared/host';
+import { isSensitiveCredentialPath, isSensitiveWorkspacePath } from '../policy/sensitive-paths';
 
 export const MACOS_SANDBOX_EXEC = '/usr/bin/sandbox-exec';
 
@@ -34,9 +35,57 @@ export interface SandboxedSpawnPlan {
   profile?: string;
 }
 
-const SENSITIVE_HOME_DIRS = ['.ssh', '.aws', '.gnupg', '.kube', '.claude', '.codex', 'Library/Keychains'] as const;
+const SENSITIVE_HOME_DIRS = [
+  '.ssh',
+  '.aws',
+  '.azure',
+  '.gnupg',
+  '.kube',
+  '.config/gcloud',
+  '.config/gh',
+  '.claude',
+  '.codex',
+  '.cursor',
+  '.gemini',
+  '.terraform.d',
+  'Library/Keychains',
+] as const;
 
-const SENSITIVE_HOME_FILES = ['.npmrc', '.pypirc', '.netrc', '.git-credentials', '.docker/config.json'] as const;
+const SENSITIVE_HOME_FILES = [
+  '.npmrc',
+  '.pypirc',
+  '.netrc',
+  '.git-credentials',
+  '.docker/config.json',
+  '.vault-token',
+  '.pgpass',
+  '.my.cnf',
+] as const;
+
+const SENSITIVE_HOME_LIBRARY_SUBTREE_DIRS = [
+  'Library/LaunchAgents',
+  'Library/Preferences',
+  'Library/Cookies',
+  'Library/Application Support',
+] as const;
+
+const BROAD_EXACT_ROOTS = new Set(['/', '/users', '/home', '/private', '/var', '/private/var']);
+
+const FIXED_SYSTEM_SUBTREE_ROOTS = [
+  '/etc',
+  '/private/etc',
+  '/system',
+  '/library',
+  '/usr',
+  '/bin',
+  '/sbin',
+  '/applications',
+] as const;
+
+const EXTRA_SENSITIVE_SEGMENTS = new Set(['.terraform.d', '.vault-token', '.pgpass', '.my.cnf']);
+
+const NESTED_DOTENV_WRITE_DENY_RULE = '(deny file-write* (regex #"/\\.[eE][nN][vV]($|\\.)"))';
+const NESTED_NPMRC_WRITE_DENY_RULE = '(deny file-write* (regex #"/\\.[nN][pP][mM][rR][cC]$"))';
 
 const PROTECTED_WORKSPACE_GIT_REL_PATHS = ['.git/hooks', '.git/config'] as const;
 
@@ -173,6 +222,81 @@ function sbplRegex(pattern: string): string {
   return `#"${pattern.replace(/"/g, '\\"')}"`;
 }
 
+function normalizeForRootCheck(target: string): string {
+  return target.replace(/\\/g, '/').replace(/\/+$/, '') || '/';
+}
+
+function isPathInsideCaseInsensitive(parent: string, child: string): boolean {
+  const normParent = normalizeForRootCheck(resolve(parent)).toLowerCase();
+  const normChild = normalizeForRootCheck(resolve(child)).toLowerCase();
+  if (normParent === '/') return true;
+  return normChild === normParent || normChild.startsWith(`${normParent}/`);
+}
+
+function isUnsafeExtraWritableRoot(
+  candidate: string,
+  context: { home: string; dataRoot?: string; workspacePath: string },
+): boolean {
+  if (!candidate || !isAbsolute(candidate)) return true;
+  const candidateVariants = expandPathVariants(candidate);
+  const homeVariants = unique([...expandPathVariants(context.home), ...expandPathVariants(homedir())]);
+  const dataRootReal = context.dataRoot ? resolveExisting(resolve(context.dataRoot)) : undefined;
+  const workspaceReal = resolveExisting(resolve(context.workspacePath));
+
+  for (const variant of candidateVariants) {
+    const norm = normalizeForRootCheck(variant);
+    const lower = norm.toLowerCase();
+    if (dirname(variant) === variant || BROAD_EXACT_ROOTS.has(lower)) {
+      return true;
+    }
+    if (FIXED_SYSTEM_SUBTREE_ROOTS.some((sysRoot) => isPathInsideCaseInsensitive(sysRoot, variant))) {
+      return true;
+    }
+    for (const homeVariant of homeVariants) {
+      // Reject `$HOME` itself and any ancestor directory of `$HOME`.
+      if (isPathInsideCaseInsensitive(variant, homeVariant)) {
+        return true;
+      }
+      // Reject both descendants and ancestors of sensitive home dirs/files (blocks `~/.config`, `~/.docker`, `~/Library`, etc.).
+      for (const rel of SENSITIVE_HOME_DIRS) {
+        const target = join(homeVariant, rel);
+        if (isPathInsideCaseInsensitive(target, variant) || isPathInsideCaseInsensitive(variant, target)) {
+          return true;
+        }
+      }
+      for (const rel of SENSITIVE_HOME_FILES) {
+        const target = join(homeVariant, rel);
+        if (isPathInsideCaseInsensitive(target, variant) || isPathInsideCaseInsensitive(variant, target)) {
+          return true;
+        }
+      }
+      for (const rel of SENSITIVE_HOME_LIBRARY_SUBTREE_DIRS) {
+        const target = join(homeVariant, rel);
+        if (isPathInsideCaseInsensitive(target, variant) || isPathInsideCaseInsensitive(variant, target)) {
+          return true;
+        }
+      }
+    }
+    if (isSensitiveCredentialPath(norm) || isSensitiveWorkspacePath(norm)) {
+      return true;
+    }
+    const lowerSegments = lower.split('/').filter(Boolean);
+    if (lowerSegments.some((seg) => EXTRA_SENSITIVE_SEGMENTS.has(seg))) {
+      return true;
+    }
+    if (dataRootReal) {
+      const variantReal = resolveExisting(resolve(variant));
+      if (variantReal === dataRootReal || isPathInside(variantReal, dataRootReal)) {
+        return true;
+      }
+      if (isPathInside(dataRootReal, variantReal) && !isPathInside(workspaceReal, variantReal)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 /**
  * Generates a macOS Seatbelt (SBPL) process-confinement profile
  * hardened with credential-read denial and
@@ -184,8 +308,12 @@ export function buildMacosSeatbeltProfile(options: ProcessSandboxOptions): strin
   const baseWriteRoots = [options.workspacePath, sandboxTmp];
   const safeExtraWritableRoots: string[] = [];
   for (const extra of options.extraWritableRoots ?? []) {
+    if (typeof extra !== 'string' || !extra.trim() || !isAbsolute(extra)) continue;
     try {
       const safe = resolveWriteAreaSafePath(extra, [options.workspacePath, ...safeExtraWritableRoots]);
+      if (isUnsafeExtraWritableRoot(safe, { home, dataRoot: options.dataRoot, workspacePath: options.workspacePath })) {
+        continue;
+      }
       safeExtraWritableRoots.push(safe);
     } catch {
       // Fail-closed: refuse extra writable root that traverses a symlink inside a writable area.
@@ -195,11 +323,11 @@ export function buildMacosSeatbeltProfile(options: ProcessSandboxOptions): strin
   const writableReal = unique(writableCandidates.flatMap(expandPathVariants));
   const allowedWriteSubpaths = writableReal.map((p) => `(subpath ${sbplString(p)})`).join(' ');
 
-  const workspaceVariants = expandPathVariants(options.workspacePath);
-  // Protect `.env`, `.env.*`, and `.npmrc` unconditionally, while only protecting `.git/hooks`
-  // and `.git/config` once `.git` already exists so fresh workspaces can run `git init` cleanly.
+  const protectedRootVariants = unique([options.workspacePath, ...safeExtraWritableRoots].flatMap(expandPathVariants));
+  // Protect `.env`, `.env.*`, and `.npmrc` unconditionally across every writable root, while only
+  // protecting `.git/hooks` and `.git/config` once `.git` already exists so fresh workspaces can run `git init`.
   const protectedWorkspacePaths = unique(
-    workspaceVariants.flatMap((root) => {
+    protectedRootVariants.flatMap((root) => {
       const always = PROTECTED_WORKSPACE_ALWAYS_REL_PATHS.map((rel) => join(root, rel));
       const gitProtected = existsSync(join(root, '.git'))
         ? PROTECTED_WORKSPACE_GIT_REL_PATHS.map((rel) => join(root, rel))
@@ -207,7 +335,7 @@ export function buildMacosSeatbeltProfile(options: ProcessSandboxOptions): strin
       return [...always, ...gitProtected];
     }),
   );
-  const protectedEnvDotRegexExprs = workspaceVariants.map(
+  const protectedEnvDotRegexExprs = protectedRootVariants.map(
     (root) => `(regex ${sbplRegex(`^${escapeSbplRegex(root)}/\\.env\\.`)})`,
   );
   const deniedWriteExprs = [
@@ -219,7 +347,7 @@ export function buildMacosSeatbeltProfile(options: ProcessSandboxOptions): strin
   // Only deny creation/unlink on holder folders that already exist on disk so fresh workspaces
   // without `.git` can still initialize repositories (`git init`).
   const holderFolderPaths = unique(
-    workspaceVariants.flatMap((root) =>
+    protectedRootVariants.flatMap((root) =>
       PROTECTED_WORKSPACE_REL_PATHS.flatMap((rel) => holderFoldersBetween(root, join(root, rel))),
     ),
   ).filter((holder) => existsSync(holder));
@@ -286,6 +414,8 @@ export function buildMacosSeatbeltProfile(options: ProcessSandboxOptions): strin
     `(allow file-write* ${allowedWriteSubpaths})`,
     '(allow file-write* (literal "/dev/null") (literal "/dev/zero") (literal "/dev/tty") (literal "/dev/ptmx") (literal "/dev/dtracehelper") (regex #"^/dev/ttys[0-9]+$") (regex #"^/dev/fd/"))',
     ...(deniedWriteExprs ? [`(deny file-write* ${deniedWriteExprs})`] : []),
+    NESTED_DOTENV_WRITE_DENY_RULE,
+    NESTED_NPMRC_WRITE_DENY_RULE,
     ...(deniedHolderFolderExprs ? [`(deny file-write-unlink file-write-create ${deniedHolderFolderExprs})`] : []),
     ...(deniedReadExprs ? [`(deny file-read* ${deniedReadExprs})`] : []),
     ...(carvedMetadataExprs ? [`(allow file-read-metadata ${carvedMetadataExprs})`] : []),

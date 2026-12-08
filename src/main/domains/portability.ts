@@ -1,4 +1,5 @@
-import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
+import { inflateRawSync } from 'node:zlib';
+import { strFromU8, strToU8, zipSync } from 'fflate';
 import { HostError, type Data, type Handlers, type Store } from '../../shared/host';
 import type { Bot, Bots } from './bots';
 import { text } from './common';
@@ -10,8 +11,224 @@ import {
 
 const PORTABLE_FORMAT = 'tidehand-portable-v1';
 const MAX_IMPORT_ZIP_BYTES = 2 * 1024 * 1024;
+const MAX_IMPORT_ZIP_ENTRIES = 64;
+const MAX_IMPORT_ENTRY_BYTES = 4 * 1024 * 1024;
+const MAX_IMPORT_EXPANDED_BYTES = 8 * 1024 * 1024;
+const MAX_IMPORT_COMPRESSION_RATIO = 100;
+const MIN_RATIO_CHECK_UNCOMPRESSED_BYTES = 64 * 1024;
+const PORTABLE_REQUIRED_ENTRIES = new Set(['manifest.json', 'entity.json']);
 const SECRET_PATTERN =
   /\b(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_[a-zA-Z0-9]{20,}|xox[baprs]-[a-zA-Z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|Bearer\s+[a-zA-Z0-9._-]{16,})\b/g;
+
+interface ZipCdEntry {
+  name: string;
+  flags: number;
+  compression: number;
+  compressedSize: number;
+  originalSize: number;
+  localHeaderOffset: number;
+}
+
+function readU16LE(bytes: Uint8Array, at: number): number {
+  return (bytes[at] ?? 0) | ((bytes[at + 1] ?? 0) << 8);
+}
+
+function readU32LE(bytes: Uint8Array, at: number): number {
+  return (readU16LE(bytes, at) | (readU16LE(bytes, at + 2) << 16)) >>> 0;
+}
+
+function isZipMagic(bytes: Uint8Array): boolean {
+  return (
+    bytes.byteLength >= 4 &&
+    bytes[0] === 0x50 &&
+    bytes[1] === 0x4b &&
+    ((bytes[2] === 0x03 && bytes[3] === 0x04) ||
+      (bytes[2] === 0x05 && bytes[3] === 0x06) ||
+      (bytes[2] === 0x07 && bytes[3] === 0x08))
+  );
+}
+
+function isBufferTooLargeError(err: unknown): boolean {
+  return typeof err === 'object' && err !== null && 'code' in err && err.code === 'ERR_BUFFER_TOO_LARGE';
+}
+
+/**
+ * Parses the ZIP Central Directory directly, enforces entry count, duplicate-entry,
+ * per-entry/total size, and compression-ratio bounds up front, and inflates ONLY
+ * `manifest.json` and `entity.json` using Node's bounded `zlib.inflateRawSync`
+ * with strict header-vs-actual output size verification.
+ */
+function extractPortableZip(rawBuf: Buffer): Record<string, Uint8Array> {
+  const bytes = new Uint8Array(rawBuf.buffer, rawBuf.byteOffset, rawBuf.byteLength);
+  if (bytes.byteLength < 22 || !isZipMagic(bytes)) {
+    throw new HostError('INVALID_PORTABLE_PACKAGE', { reason: 'invalid_zip' });
+  }
+
+  // Locate End of Central Directory (EOCD) record (max comment length = 65535 bytes).
+  const minEocdOffset = Math.max(0, bytes.byteLength - 22 - 0xffff);
+  let eocdOffset = -1;
+  for (let pos = bytes.byteLength - 22; pos >= minEocdOffset; pos -= 1) {
+    if (readU32LE(bytes, pos) === 0x06054b50) {
+      const commentLen = readU16LE(bytes, pos + 20);
+      if (pos + 22 + commentLen === bytes.byteLength) {
+        eocdOffset = pos;
+        break;
+      }
+    }
+  }
+  if (eocdOffset < 0) {
+    throw new HostError('INVALID_PORTABLE_PACKAGE', { reason: 'invalid_zip' });
+  }
+
+  const diskNumber = readU16LE(bytes, eocdOffset + 4);
+  const cdStartDisk = readU16LE(bytes, eocdOffset + 6);
+  const diskEntryCount = readU16LE(bytes, eocdOffset + 8);
+  const entryCount = readU16LE(bytes, eocdOffset + 10);
+  const cdSize = readU32LE(bytes, eocdOffset + 12);
+  const cdOffset = readU32LE(bytes, eocdOffset + 16);
+
+  if (
+    diskNumber !== 0 ||
+    cdStartDisk !== 0 ||
+    diskEntryCount !== entryCount ||
+    entryCount === 0xffff ||
+    cdSize === 0xffffffff ||
+    cdOffset === 0xffffffff
+  ) {
+    throw new HostError('INVALID_PORTABLE_PACKAGE', { reason: 'invalid_zip' });
+  }
+  if (entryCount > MAX_IMPORT_ZIP_ENTRIES) {
+    throw new HostError('INVALID_PORTABLE_PACKAGE', { reason: 'too_many_entries' });
+  }
+  if (cdOffset + cdSize > eocdOffset) {
+    throw new HostError('INVALID_PORTABLE_PACKAGE', { reason: 'invalid_zip' });
+  }
+
+  let cursor = cdOffset;
+  const cdEnd = cdOffset + cdSize;
+  let declaredExpandedBytes = 0;
+  const selectedEntries = new Map<string, ZipCdEntry>();
+
+  for (let i = 0; i < entryCount; i += 1) {
+    if (cursor + 46 > cdEnd || readU32LE(bytes, cursor) !== 0x02014b50) {
+      throw new HostError('INVALID_PORTABLE_PACKAGE', { reason: 'invalid_zip' });
+    }
+    const flags = readU16LE(bytes, cursor + 8);
+    const compression = readU16LE(bytes, cursor + 10);
+    const compressedSize = readU32LE(bytes, cursor + 20);
+    const originalSize = readU32LE(bytes, cursor + 24);
+    const nameLen = readU16LE(bytes, cursor + 28);
+    const extraLen = readU16LE(bytes, cursor + 30);
+    const commentLen = readU16LE(bytes, cursor + 32);
+    const localHeaderOffset = readU32LE(bytes, cursor + 42);
+    const nextCursor = cursor + 46 + nameLen + extraLen + commentLen;
+    if (nextCursor > cdEnd || (flags & 0x01) !== 0) {
+      throw new HostError('INVALID_PORTABLE_PACKAGE', { reason: 'invalid_zip' });
+    }
+    const name = strFromU8(bytes.subarray(cursor + 46, cursor + 46 + nameLen), !(flags & 0x800));
+    cursor = nextCursor;
+
+    if (compressedSize > bytes.byteLength || localHeaderOffset + 30 > cdOffset) {
+      throw new HostError('INVALID_PORTABLE_PACKAGE', { reason: 'invalid_zip' });
+    }
+    if (originalSize > MAX_IMPORT_ENTRY_BYTES) {
+      throw new HostError('INVALID_PORTABLE_PACKAGE', { reason: 'entry_too_large' });
+    }
+    declaredExpandedBytes += originalSize;
+    if (declaredExpandedBytes > MAX_IMPORT_EXPANDED_BYTES) {
+      throw new HostError('INVALID_PORTABLE_PACKAGE', { reason: 'expanded_size_exceeded' });
+    }
+    if (compression === 0) {
+      if (compressedSize !== originalSize) {
+        throw new HostError('INVALID_PORTABLE_PACKAGE', { reason: 'invalid_zip' });
+      }
+    } else {
+      if (compressedSize === 0 && originalSize > 0) {
+        throw new HostError('INVALID_PORTABLE_PACKAGE', { reason: 'compression_ratio_exceeded' });
+      }
+      if (
+        originalSize > MIN_RATIO_CHECK_UNCOMPRESSED_BYTES &&
+        originalSize / compressedSize > MAX_IMPORT_COMPRESSION_RATIO
+      ) {
+        throw new HostError('INVALID_PORTABLE_PACKAGE', { reason: 'compression_ratio_exceeded' });
+      }
+    }
+
+    if (PORTABLE_REQUIRED_ENTRIES.has(name)) {
+      if (selectedEntries.has(name)) {
+        throw new HostError('INVALID_PORTABLE_PACKAGE', { reason: 'duplicate_entry' });
+      }
+      if (compression !== 0 && compression !== 8) {
+        throw new HostError('INVALID_PORTABLE_PACKAGE', { reason: 'invalid_zip' });
+      }
+      selectedEntries.set(name, {
+        name,
+        flags,
+        compression,
+        compressedSize,
+        originalSize,
+        localHeaderOffset,
+      });
+    }
+  }
+
+  const files: Record<string, Uint8Array> = {};
+  let actualExpandedBytes = 0;
+
+  for (const entry of selectedEntries.values()) {
+    const lh = entry.localHeaderOffset;
+    if (lh + 30 > cdOffset || readU32LE(bytes, lh) !== 0x04034b50) {
+      throw new HostError('INVALID_PORTABLE_PACKAGE', { reason: 'invalid_zip' });
+    }
+    const lfNameLen = readU16LE(bytes, lh + 26);
+    const lfExtraLen = readU16LE(bytes, lh + 28);
+    const dataStart = lh + 30 + lfNameLen + lfExtraLen;
+    const dataEnd = dataStart + entry.compressedSize;
+    if (dataStart > cdOffset || dataEnd > cdOffset) {
+      throw new HostError('INVALID_PORTABLE_PACKAGE', { reason: 'invalid_zip' });
+    }
+    const localName = strFromU8(bytes.subarray(lh + 30, lh + 30 + lfNameLen), !(entry.flags & 0x800));
+    if (localName !== entry.name) {
+      throw new HostError('INVALID_PORTABLE_PACKAGE', { reason: 'invalid_zip' });
+    }
+
+    const compressedSlice = bytes.subarray(dataStart, dataEnd);
+    let inflated: Uint8Array;
+    if (entry.compression === 0) {
+      inflated = compressedSlice;
+    } else {
+      try {
+        const out = inflateRawSync(compressedSlice, { maxOutputLength: MAX_IMPORT_ENTRY_BYTES });
+        inflated = new Uint8Array(out.buffer, out.byteOffset, out.byteLength);
+      } catch (err) {
+        if (isBufferTooLargeError(err)) {
+          throw new HostError('INVALID_PORTABLE_PACKAGE', { reason: 'entry_too_large' });
+        }
+        throw new HostError('INVALID_PORTABLE_PACKAGE', { reason: 'invalid_zip' });
+      }
+    }
+
+    // Reject any header-vs-actual size mismatch (prevents spoofed-small originalSize ZIP bombs).
+    if (inflated.byteLength !== entry.originalSize) {
+      throw new HostError('INVALID_PORTABLE_PACKAGE', { reason: 'size_mismatch' });
+    }
+    if (inflated.byteLength > MAX_IMPORT_ENTRY_BYTES) {
+      throw new HostError('INVALID_PORTABLE_PACKAGE', { reason: 'entry_too_large' });
+    }
+    actualExpandedBytes += inflated.byteLength;
+    if (actualExpandedBytes > MAX_IMPORT_EXPANDED_BYTES) {
+      throw new HostError('INVALID_PORTABLE_PACKAGE', { reason: 'expanded_size_exceeded' });
+    }
+    if (entry.compression !== 0 && inflated.byteLength > MIN_RATIO_CHECK_UNCOMPRESSED_BYTES) {
+      if (entry.compressedSize === 0 || inflated.byteLength / entry.compressedSize > MAX_IMPORT_COMPRESSION_RATIO) {
+        throw new HostError('INVALID_PORTABLE_PACKAGE', { reason: 'compression_ratio_exceeded' });
+      }
+    }
+    files[entry.name] = inflated;
+  }
+
+  return files;
+}
 
 function sanitizeText(value: string): string {
   return value.replace(SECRET_PATTERN, '[REDACTED]');
@@ -190,12 +407,7 @@ export function createPortability(store: Store, bots: Bots, flows: Flows) {
         throw new HostError('INVALID_PORTABLE_PACKAGE', { reason: 'size_out_of_bounds' });
       }
 
-      let files: Record<string, Uint8Array>;
-      try {
-        files = unzipSync(new Uint8Array(rawBuf.buffer, rawBuf.byteOffset, rawBuf.byteLength));
-      } catch {
-        throw new HostError('INVALID_PORTABLE_PACKAGE', { reason: 'invalid_zip' });
-      }
+      const files = extractPortableZip(rawBuf);
 
       const manifestBytes = files['manifest.json'];
       const entityBytes = files['entity.json'];
