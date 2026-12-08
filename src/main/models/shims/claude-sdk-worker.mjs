@@ -87,11 +87,15 @@ async function runCliSession(frame, opts) {
   if (nativeToolsEnabled && disallowedTools.length > 0) {
     args.push('--disallowedTools', disallowedTools.join(','));
   }
+  const settingsPayload = {};
   if (deniedMcpServers.length > 0) {
-    args.push(
-      '--settings',
-      JSON.stringify({ deniedMcpServers: deniedMcpServers.map((serverName) => ({ serverName })) }),
-    );
+    settingsPayload.deniedMcpServers = deniedMcpServers.map((serverName) => ({ serverName }));
+  }
+  if (!isCompact && frame.sandbox && typeof frame.sandbox === 'object' && !Array.isArray(frame.sandbox)) {
+    settingsPayload.sandbox = frame.sandbox;
+  }
+  if (Object.keys(settingsPayload).length > 0) {
+    args.push('--settings', JSON.stringify(settingsPayload));
   }
   if (!isCompact && typeof frame.mcpScript === 'string' && frame.mcpScript.trim()) {
     tempDir = mkdtempSync(join(tmpdir(), 'tidehand-claude-mcp-'));
@@ -193,7 +197,12 @@ async function runCliSession(frame, opts) {
       emit({ type: 'delta', text: message.event.delta.text });
     } else if (message.type === 'stream_event' && message.event?.delta?.type === 'thinking_delta') {
       emit({ type: 'reasoning', text: message.event.delta.thinking });
-    } else if (message.type === 'assistant' && message.message?.usage) {
+    } else if (
+      message.type === 'assistant' &&
+      !message.parent_tool_use_id &&
+      message.message?.model !== '<synthetic>' &&
+      message.message?.usage
+    ) {
       emit({ type: 'usage', usage: message.message.usage });
     } else if (message.type === 'result') {
       resultEmitted = true;
@@ -295,9 +304,9 @@ lines.on('line', async (line) => {
     return;
   }
   if (frame.type === 'steer') {
-    if (!running || !pushSteer || typeof frame.prompt !== 'string') return reply(false, {});
+    if (!running || !pushSteer || typeof frame.prompt !== 'string') return reply(false, { ok: false });
     pushSteer(frame.prompt);
-    return reply(true, {});
+    return reply(true, { ok: true });
   }
   if (frame.type === 'compact') {
     if (running || typeof frame.resume !== 'string' || !frame.resume.trim()) return reply(false, {});
@@ -467,6 +476,14 @@ lines.on('line', async (line) => {
         }
       : undefined;
 
+    const sdkSettings = {};
+    if (deniedMcpServers.length > 0) {
+      sdkSettings.deniedMcpServers = deniedMcpServers.map((serverName) => ({ serverName }));
+    }
+    if (frame.sandbox && typeof frame.sandbox === 'object' && !Array.isArray(frame.sandbox)) {
+      sdkSettings.sandbox = frame.sandbox;
+    }
+
     query = sdk.query({
       prompt: prompt(),
       options: {
@@ -485,9 +502,7 @@ lines.on('line', async (line) => {
         strictMcpConfig: true,
         tools: nativeToolsEnabled ? { type: 'preset', preset: 'claude_code' } : allowWebSearch ? ['WebSearch'] : [],
         ...(nativeToolsEnabled && disallowedTools.length > 0 ? { disallowedTools } : {}),
-        ...(deniedMcpServers.length > 0
-          ? { settings: { deniedMcpServers: deniedMcpServers.map((serverName) => ({ serverName })) } }
-          : {}),
+        ...(Object.keys(sdkSettings).length > 0 ? { settings: sdkSettings } : {}),
         ...(hooks ? { hooks } : {}),
         mcpServers,
         permissionMode: nativeToolsEnabled ? 'default' : 'dontAsk',
@@ -515,7 +530,12 @@ lines.on('line', async (line) => {
         emit({ type: 'delta', text: message.event.delta.text });
       } else if (message.type === 'stream_event' && message.event?.delta?.type === 'thinking_delta') {
         emit({ type: 'reasoning', text: message.event.delta.thinking });
-      } else if (message.type === 'assistant' && message.message?.usage) {
+      } else if (
+        message.type === 'assistant' &&
+        !message.parent_tool_use_id &&
+        message.message?.model !== '<synthetic>' &&
+        message.message?.usage
+      ) {
         emit({ type: 'usage', usage: message.message.usage });
       } else if (message.type === 'result') {
         closePrompt?.();

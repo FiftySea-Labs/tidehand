@@ -19,7 +19,12 @@ import { normalizeAnthropicUsage } from '../../shared/usage-normalize';
 import { createControlledToolBridge, wrapPromptEnvelope } from './acp-bridge';
 import { createNativeClaudeClient, type ClaudeControlClient } from './claude-native-client';
 import { claudeProfiles, inspectAndRepairClaudeSessionJsonl } from './claude-profile';
-import { evaluateNativeToolDecision, trustedSshAgentEnv } from './execution-profile';
+import {
+  evaluateNativeToolDecision,
+  isSensitivePath,
+  trustedSshAgentEnv,
+  type ToolExecutionProfile,
+} from './execution-profile';
 import { defaultInlineImagePreprocessor } from './inline-image-preprocessor';
 import { encodeToolWireName } from './tool-wire-names';
 import { completion, executablePath, processEnv, ProtocolClient, workspace, type ChildProcesses } from './process';
@@ -77,6 +82,54 @@ const CLAUDE_ALWAYS_DISALLOWED = [
   'Workflow',
   'WebFetch',
 ];
+
+/**
+ * Builds Claude Code's native OS sandbox settings for non-trusted native shell sessions.
+ * Keeps `autoAllowBashIfSandboxed: false` so TideHand's permission policy remains authoritative.
+ */
+export function buildClaudeSandboxSettings(
+  profile: ToolExecutionProfile | undefined,
+  options?: { platform?: NodeJS.Platform; dataRoot?: string },
+): Data | undefined {
+  if (
+    !profile ||
+    profile.nonOwner ||
+    profile.mode === 'host_controlled_strict' ||
+    !profile.allowNativeFileTools ||
+    !profile.allowNativeShell ||
+    !profile.workspacePath
+  ) {
+    return undefined;
+  }
+  if (profile.mode === 'native_owner' && profile.permissionPolicy === 'trusted') {
+    return undefined;
+  }
+  const cwd = profile.workspacePath;
+  const effectiveDataRoot = options?.dataRoot ?? profile.dataRoot;
+  const allowWrite: string[] = [];
+  if (profile.allowNativeFileWrites !== false) {
+    const seen = new Set<string>();
+    const addPath = (raw: string | undefined) => {
+      const trimmed = raw?.trim();
+      if (!trimmed || seen.has(trimmed)) return;
+      if (trimmed !== cwd && (!isAbsolute(trimmed) || isSensitivePath(trimmed, effectiveDataRoot, cwd))) return;
+      seen.add(trimmed);
+      allowWrite.push(trimmed);
+    };
+    addPath(cwd);
+    for (const dir of profile.writableDirs ?? []) addPath(dir);
+  }
+  const platform = options?.platform ?? process.platform;
+  return {
+    enabled: true,
+    autoAllowBashIfSandboxed: false,
+    allowUnsandboxedCommands: false,
+    failIfUnavailable: platform === 'darwin',
+    filesystem: {
+      allowWrite,
+    },
+  };
+}
 
 const DEFAULT_CLAUDE_MODELS: ListedModel[] = [
   {
@@ -473,9 +526,17 @@ export function createClaude(
             ? input.executionProfile.allowNativeWeb && input.allowWebSearch !== false
             : input.allowWebSearch === true;
           await client.call('ready');
+          const allowedTools = [
+            ...(bridge
+              ? [...bridge.exposedNames].flatMap((name) => [name, encodeToolWireName(name, 'claude_mcp')])
+              : []),
+            ...(effectiveAllowWebSearch ? ['WebSearch'] : []),
+          ];
+          const allowedToolsSet = new Set(allowedTools);
           let text = '';
           let lastArchivedText = '';
           let handle: string | undefined;
+          let lastStepContextTokens: number | undefined;
           const archiveClaudeInterim = () => {
             if (text.trim().length === 0) return;
             lastArchivedText = text;
@@ -517,7 +578,7 @@ export function createClaude(
                   });
                   return;
                 }
-                if (toolName === 'WebSearch' && effectiveAllowWebSearch) {
+                if (allowedToolsSet.has(toolName)) {
                   client.tell('can_use_tool_result', { requestId, behavior: 'allow' });
                   return;
                 }
@@ -604,14 +665,23 @@ export function createClaude(
             }
             if (event.type === 'usage' && event.usage) {
               const stepUsage = normalizeAnthropicUsage(event.usage);
-              if (stepUsage) input.reportUsage?.(stepUsage);
+              if (stepUsage) {
+                if (typeof stepUsage.contextTokens === 'number' && stepUsage.contextTokens > 0) {
+                  lastStepContextTokens = stepUsage.contextTokens;
+                }
+                input.reportUsage?.(stepUsage);
+              }
             }
             if (event.type === 'completed') {
               if (event.success === true) {
                 input.accepted();
                 const reportedCost =
                   !subscription && typeof event.totalCostUsd === 'number' ? event.totalCostUsd : undefined;
-                const usage = normalizeAnthropicUsage(event.usage, reportedCost);
+                const rawUsage = normalizeAnthropicUsage(event.usage, reportedCost);
+                const usage =
+                  rawUsage && lastStepContextTokens !== undefined
+                    ? { ...rawUsage, contextTokens: lastStepContextTokens }
+                    : rawUsage;
                 const resolvedText = text.trim().length > 0 ? text : (str(event.text) ?? lastArchivedText);
                 complete.resolve({
                   text: resolvedText,
@@ -663,12 +733,6 @@ export function createClaude(
           };
           try {
             if (input.signal.aborted) throw new RunError('EXECUTION_CANCELLED', 'cancelled');
-            const allowedTools = [
-              ...(bridge
-                ? [...bridge.exposedNames].flatMap((name) => [name, encodeToolWireName(name, 'claude_mcp')])
-                : []),
-              ...(effectiveAllowWebSearch ? ['WebSearch'] : []),
-            ];
             const resume =
               !isNonOwner && input.sessionMode === 'resume_owned' && input.handle ? input.handle : undefined;
             if (resume && resolvedConfigDir) {
@@ -695,15 +759,6 @@ export function createClaude(
               }
             }
             input.sent();
-            input.onSteerReady?.(async (steered) => {
-              if (input.signal.aborted || stopRequested) return false;
-              try {
-                await client.call('steer', { prompt: steered.content });
-                return true;
-              } catch {
-                return false;
-              }
-            });
             const systemPrompt =
               input.messages
                 .filter((message) => message.role === 'system')
@@ -730,11 +785,16 @@ export function createClaude(
                     ...CLAUDE_ALWAYS_DISALLOWED,
                     ...routingDecision.disallowedNativeTools,
                     ...(!input.executionProfile?.allowNativeShell ? ['Bash', 'PowerShell'] : []),
-                    ...(input.executionProfile?.planMode ? ['Write', 'Edit', 'MultiEdit'] : []),
+                    ...(input.executionProfile?.planMode || input.executionProfile?.allowNativeFileWrites === false
+                      ? ['Write', 'Edit', 'MultiEdit', 'NotebookEdit']
+                      : []),
                     ...(!effectiveAllowWebSearch ? ['WebSearch', 'WebFetch'] : []),
                   ]),
                 )
               : [];
+            const claudeSandbox = nativeToolsEnabled
+              ? buildClaudeSandboxSettings(input.executionProfile, { dataRoot: input.dataRoot })
+              : undefined;
             const envelopePrompt = wrapPromptEnvelope(promptMessages);
             const contentBlocks = await buildClaudeContentBlocks(promptMessages, envelopePrompt, input.signal);
             await client.call('start', {
@@ -748,10 +808,20 @@ export function createClaude(
               allowWebSearch: effectiveAllowWebSearch,
               nativeToolsEnabled,
               ...(nativeToolsEnabled ? { cwd: input.executionProfile!.workspacePath, disallowedTools } : {}),
+              ...(claudeSandbox ? { sandbox: claudeSandbox } : {}),
               deniedMcpServers: routingDecision.suppressedExternalMcps,
               mcpScript: bridge?.scriptPath,
               ...(bridge?.httpServer ? { mcpHttp: bridge.httpServer } : {}),
               allowedTools,
+            });
+            input.onSteerReady?.(async (steered) => {
+              if (input.signal.aborted || stopRequested) return false;
+              try {
+                const res = await client.call('steer', { prompt: steered.content });
+                return Boolean(res?.ok);
+              } catch {
+                return false;
+              }
             });
             return await complete.promise;
           } finally {
@@ -832,9 +902,15 @@ export function createClaude(
                 const reportedCost =
                   !subscription && typeof event.totalCostUsd === 'number' ? event.totalCostUsd : undefined;
                 const parsedUsage = event.usage ? normalizeAnthropicUsage(event.usage, reportedCost) : undefined;
+                const billingUsage = parsedUsage
+                  ? (() => {
+                      const { contextTokens: _omit, ...rest } = parsedUsage;
+                      return rest;
+                    })()
+                  : undefined;
                 const usage =
-                  parsedUsage && typeof parsedUsage.totalTokens === 'number' && parsedUsage.totalTokens > 0
-                    ? (parsedUsage as Data)
+                  billingUsage && typeof billingUsage.totalTokens === 'number' && billingUsage.totalTokens > 0
+                    ? (billingUsage as Data)
                     : undefined;
                 complete.resolve({
                   status: 'compacted',

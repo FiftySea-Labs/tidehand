@@ -344,7 +344,9 @@ test('writing into .agents/skills or .claude/skills requires approval under work
     isShell: false,
     input: { path: '.claude/skills/injected/SKILL.md' },
   });
-  assert.equal(skillEditFailClosed.action, 'deny');
+  // Unattended fail-closed enforcement is centralized in approvalService.approveNativeTool
+  // so unattendedBlocked telemetry and recovery links are recorded consistently.
+  assert.equal(skillEditFailClosed.action, 'ask');
 });
 
 // ---------------------------------------------------------------------------

@@ -155,7 +155,8 @@ test('R6-19: isWithinAnyDir & evaluateNativeToolDecision honor readOnlyDirs and 
       'allow',
     );
 
-    // 3. Writes in writableDirs succeed; writes in readOnlyDirs or nested lockedSubDir are denied.
+    // 3. Writes in writableDirs succeed; writes in readOnlyDirs or nested lockedSubDir escalate to
+    //    'ask' (high risk) so approvalService.approveNativeTool fails closed and records telemetry.
     assert.equal(
       evaluateNativeToolDecision({
         profile: confinedProfile,
@@ -174,7 +175,7 @@ test('R6-19: isWithinAnyDir & evaluateNativeToolDecision honor readOnlyDirs and 
         isShell: false,
         input: { file_path: roFile },
       }).action,
-      'deny',
+      'ask',
     );
     assert.equal(
       evaluateNativeToolDecision({
@@ -184,7 +185,7 @@ test('R6-19: isWithinAnyDir & evaluateNativeToolDecision honor readOnlyDirs and 
         isShell: false,
         input: { file_path: lockedFile },
       }).action,
-      'deny',
+      'ask',
     );
 
     // 4. Interactive owner profile asks (never silently allows) on writes into readOnlyDirs,

@@ -1238,7 +1238,8 @@ test('CR regression: trusted native_confined_workspace allows routine shell and 
       }).action,
       'allow',
     );
-    // Catastrophic shell in headless trusted Flow/Schedule -> still hard denied!
+    // Catastrophic shell in headless trusted Flow/Schedule -> escalates to 'ask' so
+    // approvalService.approveNativeTool fails closed and records unattendedBlocked telemetry.
     assert.equal(
       evaluateNativeToolDecision({
         profile: confinedProfile,
@@ -1248,7 +1249,7 @@ test('CR regression: trusted native_confined_workspace allows routine shell and 
         input: { command: 'echo $(rm -rf /)' },
         command: 'echo $(rm -rf /)',
       }).action,
-      'deny',
+      'ask',
     );
 
     // browser_evaluate sensitivity classification (used for ask / workspace_auto / SEC-03)

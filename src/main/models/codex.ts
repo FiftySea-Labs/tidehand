@@ -32,6 +32,7 @@ import { codexProfiles } from './codex-profile';
 import { assertCodexThreadPermissions, codexThreadPermissions } from './codex-permissions';
 import { evaluateNativeToolDecision, trustedSshAgentEnv } from './execution-profile';
 import { parseCodexImageGenerationItem, resolveCodexGeneratedImage } from './image-generation';
+import { formatCodexToolContentItems } from './mcp-result-format';
 import type { ResolveRuntime } from './runtimes/manager';
 import {
   completion,
@@ -598,7 +599,7 @@ export function createCodex(
                 const result = await input.callTool(callId, target.name, record(params.arguments));
                 return {
                   success: true,
-                  contentItems: [{ type: 'inputText', text: JSON.stringify(result ?? null) }],
+                  contentItems: formatCodexToolContentItems(result),
                 };
               } catch (error) {
                 const code = failureCode(error, 'MODEL_TOOL_DENIED');
@@ -1085,7 +1086,10 @@ export function createCodex(
                 last: codexLast,
                 resumedWithoutCheckpoint: true,
               });
-              if (preview.usage) usage = preview.usage as Data;
+              if (preview.usage) {
+                const { contextTokens: _omit, ...billingUsage } = preview.usage;
+                usage = billingUsage as Data;
+              }
             }
             if (frame.method === 'item/agentMessage/delta' && typeof params.delta === 'string') {
               summaryText += params.delta;

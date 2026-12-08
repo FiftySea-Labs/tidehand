@@ -7,6 +7,7 @@ import {
   isNonOwnerChannelOrigin,
   isNonOwnerRun,
   isTrustedOwnerBypass,
+  normalizeExecutorPermissionPolicy,
 } from './trusted-policy';
 
 export interface WorkspacePrincipalPolicy {
@@ -84,10 +85,10 @@ export function resolveExecutorWorkspace(
       allowWorkspaceWrite?: boolean;
     }
   >(table, run.request.executor.id);
-  let policy: WorkspacePolicyInfo['policy'] =
-    entity?.permissionPolicy === 'workspace_auto' || entity?.permissionPolicy === 'trusted'
-      ? entity.permissionPolicy
-      : 'ask';
+  let policy: WorkspacePolicyInfo['policy'] = normalizeExecutorPermissionPolicy(
+    isBot ? 'bot' : 'flow',
+    entity?.permissionPolicy,
+  );
   const workspacePath =
     typeof entity?.workspacePath === 'string' && entity.workspacePath.trim() ? entity.workspacePath : undefined;
   const isNonOwner = isNonOwnerRun(run, principalPolicy);

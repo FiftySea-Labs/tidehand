@@ -796,7 +796,7 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
               };
               if (decision.action === 'allow') return selectAllowOption(resolvedParams);
               if (decision.action === 'deny') return selectRejectOption(resolvedParams, 'policy_denied', requestedTool);
-              if (!options.askApproval || options.executionProfile.failClosedOnApproval) {
+              if (!options.askApproval) {
                 return selectRejectOption(resolvedParams, 'approval_unavailable', requestedTool);
               }
               const releaseIdle = options.holdIdle();
