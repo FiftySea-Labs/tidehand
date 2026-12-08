@@ -1,3 +1,4 @@
+export * from './chat-math';
 export * from './draft-state';
 export * from './file-presentation';
 export * from './inline-links';

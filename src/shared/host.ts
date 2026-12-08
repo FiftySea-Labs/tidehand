@@ -408,6 +408,14 @@ export type RunStep = {
   errorDetail?: string;
 };
 
+export type RunStepNote = {
+  id: string;
+  text: string;
+  createdAt: number;
+  /** Number of `steps` already recorded when this intermediate narration was archived. */
+  afterStepCount: number;
+};
+
 export type ChildRunSummary = Item & {
   rootRunId: string;
   parentRunId: string;
@@ -539,6 +547,7 @@ export type Run = Item & {
   text: string;
   reasoning?: string;
   steps?: RunStep[];
+  stepNotes?: RunStepNote[];
   uiBlocks?: UiBlock[];
   steeredInputs?: Array<{ id: string; text: string; createdAt: number }>;
   usage?: RunUsage;
@@ -706,6 +715,7 @@ export interface Execution {
   delta(text: string): void;
   reasoningDelta?(text: string): void;
   reportUsage?(usage: RunUsage): void;
+  archiveInterimText?(explicitText?: string): void;
   recordStep?(step: RunStep): void;
   recordDagSteps?(stepResults: Data): void;
   recordUiBlock?(block: UiBlock): void;

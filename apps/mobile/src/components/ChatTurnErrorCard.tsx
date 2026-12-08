@@ -73,7 +73,9 @@ export const ChatTurnErrorCard = React.memo(function ChatTurnErrorCard(props: {
     return lines;
   }, [failedRun, formatted.message, language]);
 
-  const hasPriorActivity = Boolean(failedRun.reasoningText?.trim() || (failedRun.steps?.length ?? 0) > 0);
+  const hasPriorActivity = Boolean(
+    failedRun.reasoningText?.trim() || (failedRun.steps?.length ?? 0) > 0 || (failedRun.stepNotes?.length ?? 0) > 0,
+  );
   const isRemoteRestricted =
     failedRun.error === 'REMOTE_HOST_ACTION_LOCAL_ONLY' || failedRun.error === 'REMOTE_PRIVILEGE_REQUIRED';
   const canOfferRetry = Boolean(props.onRetry && !isRemoteRestricted && failedRun.retryable !== false);
@@ -97,6 +99,7 @@ export const ChatTurnErrorCard = React.memo(function ChatTurnErrorCard(props: {
           language={language}
           reasoningText={failedRun.reasoningText ?? ''}
           steps={failedRun.steps ?? []}
+          stepNotes={failedRun.stepNotes}
           runId={failedRun.runId}
         />
       ) : null}

@@ -220,6 +220,7 @@ export function handleSettledRunTargetRefresh(params: {
         endedAt: snap?.endedAt ?? Date.now(),
         ...(snap?.reasoningText ? { reasoningText: snap.reasoningText } : {}),
         ...(snap?.steps?.length ? { steps: snap.steps } : {}),
+        ...(snap?.stepNotes?.length ? { stepNotes: snap.stepNotes } : {}),
         retryable: true,
         source: 'live',
       });

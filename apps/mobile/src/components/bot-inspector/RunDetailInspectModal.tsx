@@ -62,8 +62,13 @@ export function RunDetailInspectModal(props: {
               </Text>
             ) : null}
 
-            {props.detail.reasoning || steps.length > 0 ? (
-              <RunActivityPanel language={props.language} reasoningText={props.detail.reasoning ?? ''} steps={steps} />
+            {props.detail.reasoning || steps.length > 0 || (props.detail.stepNotes?.length ?? 0) > 0 ? (
+              <RunActivityPanel
+                language={props.language}
+                reasoningText={props.detail.reasoning ?? ''}
+                steps={steps}
+                stepNotes={props.detail.stepNotes}
+              />
             ) : (
               <Text style={{ color: theme.colors.muted, fontSize: 13.5 }}>
                 {tMobile(props.language, 'mobile.bots.noToolCallsOrReasoning')}

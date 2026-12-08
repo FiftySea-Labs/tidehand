@@ -22,6 +22,44 @@ export interface RunActivityStep {
   summary?: string;
 }
 
+export interface RunActivityStepNote {
+  id: string;
+  text: string;
+  createdAt: number;
+  afterStepCount: number;
+}
+
+type MobileStepTimelineEntry =
+  | { kind: 'note'; id: string; text: string }
+  | { kind: 'step'; id: string; step: RunActivityStep };
+
+function interleaveMobileStepsAndNotes(
+  steps: readonly RunActivityStep[],
+  notes: readonly RunActivityStepNote[],
+): MobileStepTimelineEntry[] {
+  if (notes.length === 0) {
+    return steps.map((step) => ({ kind: 'step', id: `step:${step.id}`, step }));
+  }
+  const sorted = [...notes].sort((a, b) => a.afterStepCount - b.afterStepCount || a.createdAt - b.createdAt);
+  const out: MobileStepTimelineEntry[] = [];
+  let noteIdx = 0;
+  for (let i = 0; i < steps.length; i += 1) {
+    while (noteIdx < sorted.length && sorted[noteIdx]!.afterStepCount <= i) {
+      const n = sorted[noteIdx++]!;
+      const text = n.text.trim();
+      if (text) out.push({ kind: 'note', id: `note:${n.id}`, text });
+    }
+    const step = steps[i]!;
+    out.push({ kind: 'step', id: `step:${step.id}`, step });
+  }
+  while (noteIdx < sorted.length) {
+    const n = sorted[noteIdx++]!;
+    const text = n.text.trim();
+    if (text) out.push({ kind: 'note', id: `note:${n.id}`, text });
+  }
+  return out;
+}
+
 /**
  * Collapsible reasoning & tool-step activity panel for active & completed BOT/Flow runs.
  * Automatically opens a compact rolling reasoning viewport (`120pt`) while actively thinking
@@ -32,6 +70,7 @@ export const RunActivityPanel = React.memo(function RunActivityPanel(props: {
   language: MobileLanguage;
   reasoningText?: string;
   steps: readonly RunActivityStep[];
+  stepNotes?: readonly RunActivityStepNote[];
   active?: boolean;
   hasFinalText?: boolean;
   runId?: string;
@@ -45,6 +84,9 @@ export const RunActivityPanel = React.memo(function RunActivityPanel(props: {
   const trimmedReasoning = props.reasoningText?.trim() ?? '';
   const hasReasoning = trimmedReasoning.length > 0;
   const hasSteps = props.steps.length > 0;
+  const stepNotes = props.stepNotes ?? [];
+  const hasStepNotes = stepNotes.length > 0;
+  const timeline = interleaveMobileStepsAndNotes(props.steps, stepNotes);
   const isLiveThinking = Boolean(props.active) && hasReasoning && !props.hasFinalText;
 
   const expanded = userOverride === 'expanded' ? true : userOverride === 'collapsed' ? false : isLiveThinking;
@@ -104,7 +146,7 @@ export const RunActivityPanel = React.memo(function RunActivityPanel(props: {
     scrollRef.current?.scrollToEnd({ animated: !theme.reduceMotion });
   }, [theme.reduceMotion]);
 
-  if (!hasReasoning && !hasSteps) return null;
+  if (!hasReasoning && !hasSteps && !hasStepNotes) return null;
 
   const summaryLabel = hasSteps
     ? `${translateMobile(props.language, 'chatToolSteps')} (${props.steps.length})`
@@ -171,11 +213,19 @@ export const RunActivityPanel = React.memo(function RunActivityPanel(props: {
             </View>
           ) : null}
 
-          {props.steps.map((step) => {
-            const done = step.status === 'succeeded' || step.status === 'completed';
+          {timeline.map((entry) => {
+            if (entry.kind === 'note') {
+              return (
+                <Text key={entry.id} style={{ color: theme.colors.muted, fontSize: 12.5, lineHeight: 19 }}>
+                  {entry.text}
+                </Text>
+              );
+            }
+            const step = entry.step;
+            const done = step.status === 'succeeded' || step.status === 'completed' || step.status === 'confirmed';
             const failed = step.status === 'failed' || step.status === 'error';
             return (
-              <View key={step.id} style={styles.stepRow}>
+              <View key={entry.id} style={styles.stepRow}>
                 <View
                   style={[
                     styles.dot,

@@ -43,6 +43,7 @@ export const enDesktopCore = defineMessages('desktop', {
   'desktop.execution.thought': 'Thought',
   'desktop.execution.thoughtFor': 'Thought for {duration}',
   'desktop.execution.stepsCount': { one: '{count} step', other: '{count} steps' },
+  'desktop.execution.progressNotesCount': { one: '{count} progress note', other: '{count} progress notes' },
   'desktop.execution.plannedStepsCount': { one: '{count} planned step', other: '{count} planned steps' },
   'desktop.execution.filesChanged': { one: '{count} file changed', other: '{count} files changed' },
   'desktop.bots.tone.coral': 'Coral',

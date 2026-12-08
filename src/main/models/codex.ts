@@ -7,7 +7,6 @@ import {
   type Data,
   type ImageGenerationUiBlock,
   type NativeCompactionResult,
-  type PromptMessage,
   type ToolDefinition,
 } from '../../shared/host';
 import { formatToolErrorText } from '../../shared/tool-errors';
@@ -23,6 +22,12 @@ import {
   type CapabilityConflictDomain,
 } from '../policy/capability-routing';
 import { computeCodexTurnDelta, parseCodexCounter, type TokenCounterSnapshot } from '../../shared/usage-normalize';
+import {
+  buildCodexDeveloperInstructions,
+  formatCodexHandle,
+  formatCodexTurnText,
+  parseCodexHandle,
+} from './codex-prompt';
 import { codexProfiles } from './codex-profile';
 import { assertCodexThreadPermissions, codexThreadPermissions } from './codex-permissions';
 import { evaluateNativeToolDecision, trustedSshAgentEnv } from './execution-profile';
@@ -50,75 +55,6 @@ import {
   type Runtime,
   type RuntimeOutput,
 } from './types';
-
-// Version prefix invalidates legacy pre-developerInstructions Codex thread handles
-// so existing sessions cleanly rebuild with host developer instructions intact.
-const CODEX_HANDLE_VERSION = 'v2';
-
-function parseCodexHandle(identity: string, handle: string | undefined): string | undefined {
-  const prefix = `${identity}:${CODEX_HANDLE_VERSION}:`;
-  if (!handle || !handle.startsWith(prefix)) return undefined;
-  const threadId = handle.slice(prefix.length);
-  return threadId.length > 0 ? threadId : undefined;
-}
-
-function formatCodexHandle(identity: string, threadId: string): string {
-  return `${identity}:${CODEX_HANDLE_VERSION}:${threadId}`;
-}
-
-function buildCodexDeveloperInstructions(
-  messages: PromptMessage[],
-  tools: Array<{ exposedName: string; originalName: string }>,
-  nativeWorkspaceEnabled = false,
-): string | undefined {
-  const sections = messages
-    .filter((message) => message.role === 'system')
-    .map((message) => message.content.trim())
-    .filter(Boolean);
-  if (tools.length > 0) {
-    const names = tools
-      .map((tool) =>
-        tool.exposedName === tool.originalName ? tool.exposedName : `${tool.exposedName} (${tool.originalName})`,
-      )
-      .join(', ');
-    if (nativeWorkspaceEnabled) {
-      sections.push(
-        [
-          `TideHand host dynamic tools available in this turn: ${names}.`,
-          'Native workspace file and shell tools are enabled inside the bound BOT workspace; use TideHand dynamic tools for host capabilities such as memory, settings, browser automation, schedules, collaboration, and external MCP integrations.',
-        ].join('\n'),
-      );
-    } else {
-      sections.push(
-        [
-          `TideHand host dynamic tools available in this turn: ${names}.`,
-          'The Codex local runtime sandbox is intentionally restricted to read-only so direct shell and host filesystem access stay disabled; this does NOT make the BOT bound workspace read-only.',
-          'Whenever the user asks to read, create, or edit files in the bound workspace or invoke other host capabilities, call the corresponding TideHand dynamic tools directly (such as read_file, write_file, edit_file) instead of refusing due to the local sandbox read-only notice.',
-        ].join('\n'),
-      );
-    }
-  }
-  return sections.length > 0 ? sections.join('\n\n') : undefined;
-}
-
-function formatCodexTurnText(messages: PromptMessage[], resumed: boolean): string {
-  const conversation = messages.filter((message) => message.role !== 'system');
-  if (resumed) {
-    return conversation.at(-1)?.content ?? messages.at(-1)?.content ?? '';
-  }
-  if (conversation.length === 0) {
-    return messages.at(-1)?.content ?? '';
-  }
-  if (conversation.length === 1) {
-    return conversation[0]!.content;
-  }
-  const prior = conversation
-    .slice(0, -1)
-    .map((item) => `[${item.role}]\n${item.content}`)
-    .join('\n\n');
-  const latest = conversation.at(-1)!;
-  return `Prior conversation:\n${prior}\n\nCurrent ${latest.role} message:\n${latest.content}`;
-}
 
 export function codexQuota(value: unknown, observedAt = Date.now()): RouteQuota {
   const snapshot = record(value);
@@ -521,6 +457,7 @@ export function createCodex(
           const committedSegments: string[] = [];
           const committedItemLengths = new Map<string, number>();
           const staleRetryItemIds = new Set<string>();
+          let lastArchivedText = '';
           let retrySeenSinceLastAnswer = false;
           let fallbackItemSeq = 0;
           let activeFallbackItemId: string | undefined;
@@ -547,8 +484,32 @@ export function createCodex(
             }
             return bucketId;
           };
-          const finalizeText = (): string =>
-            [...committedSegments, ...currentSegmentOrder.map((bucketId) => itemBuffers.get(bucketId) ?? '')].join('');
+          const finalizeText = (): string => {
+            const currentParts = currentSegmentOrder.map((bucketId) => itemBuffers.get(bucketId) ?? '').filter(Boolean);
+            let joinedCurrent = '';
+            for (const part of currentParts) {
+              if (joinedCurrent && !/\s$/u.test(joinedCurrent) && !/^\s/u.test(part)) {
+                joinedCurrent += `\n\n${part}`;
+              } else {
+                joinedCurrent += part;
+              }
+            }
+            return [...committedSegments, ...(joinedCurrent ? [joinedCurrent] : [])].join('');
+          };
+          const archiveCodexInterim = () => {
+            const current = finalizeText();
+            if (!current.trim()) return;
+            lastArchivedText = current;
+            committedSegments.length = 0;
+            for (const bucketId of currentSegmentOrder) {
+              const len = itemBuffers.get(bucketId)?.length ?? 0;
+              if (len > 0) committedItemLengths.set(bucketId, (committedItemLengths.get(bucketId) ?? 0) + len);
+              itemBuffers.delete(bucketId);
+            }
+            currentSegmentOrder = [];
+            activeFallbackItemId = undefined;
+            input.archiveInterimText?.();
+          };
           const imageBlocks = new Map<string, ImageGenerationUiBlock>();
           const imageIdleHolds = new Map<string, () => void>();
           const releaseAllImageHolds = () => {
@@ -624,6 +585,7 @@ export function createCodex(
               if (params.threadId !== threadId || params.turnId !== turnId || input.signal.aborted) {
                 return { success: false, contentItems: [{ type: 'inputText', text: 'MODEL_TOOL_DENIED' }] };
               }
+              archiveCodexInterim();
               const requestedName = str(params.tool);
               const target = requestedName ? toolByExposedName.get(requestedName) : undefined;
               if (!target) {
@@ -693,9 +655,21 @@ export function createCodex(
               const rawItemId = str(params.itemId) ?? str(record(params.item).id);
               if (isStaleRetryItem(rawItemId)) return;
               input.accepted({ threadId, turnId });
+              const hadPriorText = currentSegmentOrder.some((id) => (itemBuffers.get(id)?.length ?? 0) > 0);
+              const isNewBucket = !rawItemId ? !activeFallbackItemId : !itemBuffers.has(rawItemId);
+              const prevBucketText =
+                hadPriorText && isNewBucket
+                  ? (itemBuffers.get(currentSegmentOrder[currentSegmentOrder.length - 1]!) ?? '')
+                  : '';
               const bucketId = ensureAnswerBucket(rawItemId);
+              const needsBreak =
+                isNewBucket &&
+                prevBucketText.length > 0 &&
+                !/\s$/u.test(prevBucketText) &&
+                params.delta.length > 0 &&
+                !/^\s/u.test(params.delta);
               itemBuffers.set(bucketId, (itemBuffers.get(bucketId) ?? '') + params.delta);
-              input.delta(params.delta);
+              input.delta(needsBreak ? `\n\n${params.delta}` : params.delta);
             }
             if (
               (frame.method === 'item/reasoning/summaryTextDelta' || frame.method === 'item/reasoning/textDelta') &&
@@ -706,7 +680,17 @@ export function createCodex(
             }
             if (frame.method === 'item/started' || frame.method === 'item/completed') {
               const rawItem = record(params.item);
-              if (str(rawItem.type) === 'agentMessage') {
+              const itemType = str(rawItem.type);
+              if (
+                frame.method === 'item/started' &&
+                itemType &&
+                itemType !== 'agentMessage' &&
+                itemType !== 'reasoning' &&
+                itemType !== 'userMessage'
+              ) {
+                archiveCodexInterim();
+              }
+              if (itemType === 'agentMessage') {
                 const rawItemId = str(rawItem.id) ?? str(params.itemId);
                 if (frame.method === 'item/started') {
                   if (rawItemId && !isStaleRetryItem(rawItemId)) ensureAnswerBucket(rawItemId);
@@ -902,9 +886,10 @@ export function createCodex(
                         codexResumed: resumed,
                       }
                     : undefined;
+                const settledText = finalizeText();
                 complete.resolve({
                   handle: formatCodexHandle(identity, threadId),
-                  text: finalizeText(),
+                  text: settledText.trim().length > 0 ? settledText : lastArchivedText,
                   usage,
                   ...(usageMeta ? { usageMeta } : {}),
                   accountFingerprint: identity,

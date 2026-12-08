@@ -142,6 +142,7 @@ const InlineMarkdownText = React.memo(function InlineMarkdownText(props: {
   lineHeight: number;
   color: string;
   fontWeight?: '400' | '500' | '600' | '700';
+  tabularNums?: boolean;
   blockKey?: string;
   copiedKey?: string | null;
   onCopyPath?: (key: string, path: string) => void;
@@ -157,6 +158,7 @@ const InlineMarkdownText = React.memo(function InlineMarkdownText(props: {
         fontSize: props.fontSize,
         lineHeight: props.lineHeight,
         fontWeight: props.fontWeight,
+        ...(props.tabularNums ? { fontVariant: ['tabular-nums' as const] } : {}),
       }}
     >
       {spans.map((span, idx) => {
@@ -528,6 +530,7 @@ const MarkdownTableBlock = React.memo(function MarkdownTableBlock(props: {
                     fontSize={12.5}
                     lineHeight={18}
                     color={theme.colors.textSecondary}
+                    tabularNums
                   />
                 </View>
               ))}

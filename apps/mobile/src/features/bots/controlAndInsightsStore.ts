@@ -397,6 +397,7 @@ export interface MobileRunInspectDetail {
   endedAt?: number;
   text?: string;
   reasoning?: string;
+  stepNotes?: Array<{ id: string; text: string; createdAt: number; afterStepCount: number }>;
   error?: string;
   errorDetail?: Record<string, unknown>;
   result?: Record<string, unknown>;

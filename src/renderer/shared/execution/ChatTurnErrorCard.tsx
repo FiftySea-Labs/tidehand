@@ -72,7 +72,10 @@ export function ChatTurnErrorCard(props: {
   const titleText = () =>
     props.run.status === 'interrupted' ? t('errors.turn.interruptedTitle') : t('errors.turn.title');
 
-  const hasPriorActivity = () => Boolean(props.run.reasoning?.trim() || (props.run.steps?.length ?? 0) > 0);
+  const hasPriorActivity = () =>
+    Boolean(
+      props.run.reasoning?.trim() || (props.run.steps?.length ?? 0) > 0 || (props.run.stepNotes?.length ?? 0) > 0,
+    );
 
   const modelSummary = () => {
     const m = props.run.actualModel;

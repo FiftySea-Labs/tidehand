@@ -2,7 +2,7 @@ import { formatCompactDuration } from '@tidehand/i18n';
 import type { DesktopTranslate } from '@tidehand/i18n/desktop';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { FlowStepKindShared } from '../../../shared/flow-graph';
-import type { Run, RunStep } from '../../../shared/host';
+import type { Run, RunStep, RunStepNote } from '../../../shared/host';
 import { href } from '../../app/navigation';
 import { usePreferences } from '../../i18n/preferences';
 import { Collapse } from '../../ui/Collapse';
@@ -27,6 +27,32 @@ export interface StepOutcomeRecord {
   status: string;
   required: boolean;
   error?: string;
+}
+
+type StepTimelineEntry = { kind: 'note'; id: string; text: string } | { kind: 'step'; id: string; step: RunStep };
+
+function buildStepTimeline(steps: readonly RunStep[], notes: readonly RunStepNote[]): StepTimelineEntry[] {
+  if (notes.length === 0) {
+    return steps.map((step) => ({ kind: 'step', id: `step:${step.id}`, step }));
+  }
+  const sortedNotes = [...notes].sort((a, b) => a.afterStepCount - b.afterStepCount || a.createdAt - b.createdAt);
+  const out: StepTimelineEntry[] = [];
+  let noteIdx = 0;
+  for (let i = 0; i < steps.length; i += 1) {
+    while (noteIdx < sortedNotes.length && sortedNotes[noteIdx]!.afterStepCount <= i) {
+      const note = sortedNotes[noteIdx++]!;
+      const text = note.text.trim();
+      if (text) out.push({ kind: 'note', id: `note:${note.id}`, text });
+    }
+    const step = steps[i]!;
+    out.push({ kind: 'step', id: `step:${step.id}`, step });
+  }
+  while (noteIdx < sortedNotes.length) {
+    const note = sortedNotes[noteIdx++]!;
+    const text = note.text.trim();
+    if (text) out.push({ kind: 'note', id: `note:${note.id}`, text });
+  }
+  return out;
 }
 
 const formatDuration = (startedAt?: number, endedAt?: number): string => formatCompactDuration(startedAt, endedAt);
@@ -117,8 +143,11 @@ export function MessageSteps(props: {
 
   const reasoning = () => props.run?.reasoning?.trim() ?? '';
   const steps = () => props.run?.steps ?? [];
+  const stepNotes = () => props.run?.stepNotes ?? [];
+  const timeline = createMemo(() => buildStepTimeline(steps(), stepNotes()));
   const declared = () => props.declaredSteps ?? [];
-  const hasContent = () => reasoning().length > 0 || steps().length > 0 || declared().length > 0;
+  const hasContent = () =>
+    reasoning().length > 0 || steps().length > 0 || stepNotes().length > 0 || declared().length > 0;
   const duration = () => formatDuration(props.run?.startedAt ?? props.run?.createdAt, props.run?.endedAt);
   const isLiveThinking = () => Boolean(props.active) && reasoning().length > 0 && !props.hasFinalText;
 
@@ -216,6 +245,12 @@ export function MessageSteps(props: {
       }
     } else if (declared().length > 0) {
       parts.push(t('desktop.execution.plannedStepsCount', { count: declared().length }));
+    } else if (stepNotes().length > 0 && parts.length === 0) {
+      parts.push(
+        props.active
+          ? t('desktop.execution.thinking')
+          : t('desktop.execution.progressNotesCount', { count: stepNotes().length }),
+      );
     }
     if (!reasoning() && !props.active && duration()) {
       parts.push(duration());
@@ -298,27 +333,48 @@ export function MessageSteps(props: {
                 </Show>
               </div>
             </Show>
-            <Show when={steps().length > 0}>
+            <Show when={timeline().length > 0}>
               <ul class="step-list">
-                <For each={steps()}>
-                  {(step) => (
-                    <li class={`step-row step-${step.status}`}>
-                      <span class={`step-status-dot ${runtimeStepDotClass(step)}`} aria-hidden="true" />
-                      <span class="step-copy">
-                        <span class="step-row-head">
-                          <strong>{step.label}</strong>
-                          <Show when={step.startedAt && step.endedAt}>
-                            <span class="step-duration">{formatDuration(step.startedAt, step.endedAt)}</span>
-                          </Show>
-                        </span>
-                        <Show when={step.summary}>
-                          <small class="muted">{step.summary}</small>
-                        </Show>
-                        <Show when={step.error}>
-                          <small class="step-error">{formatStepError(step.error, step.errorDetail, t)}</small>
-                        </Show>
-                      </span>
-                    </li>
+                <For each={timeline()} keyed={(entry) => entry.id}>
+                  {(entryAccessor) => (
+                    <Show
+                      when={entryAccessor().kind === 'step'}
+                      fallback={
+                        <li class="step-note-row">
+                          <p class="step-note-text">
+                            {(() => {
+                              const e = entryAccessor();
+                              return e.kind === 'note' ? e.text : '';
+                            })()}
+                          </p>
+                        </li>
+                      }
+                    >
+                      {(() => {
+                        const e = entryAccessor();
+                        const step = e.kind === 'step' ? e.step : undefined;
+                        if (!step) return null;
+                        return (
+                          <li class={`step-row step-${step.status}`}>
+                            <span class={`step-status-dot ${runtimeStepDotClass(step)}`} aria-hidden="true" />
+                            <span class="step-copy">
+                              <span class="step-row-head">
+                                <strong>{step.label}</strong>
+                                <Show when={step.startedAt && step.endedAt}>
+                                  <span class="step-duration">{formatDuration(step.startedAt, step.endedAt)}</span>
+                                </Show>
+                              </span>
+                              <Show when={step.summary}>
+                                <small class="muted">{step.summary}</small>
+                              </Show>
+                              <Show when={step.error}>
+                                <small class="step-error">{formatStepError(step.error, step.errorDetail, t)}</small>
+                              </Show>
+                            </span>
+                          </li>
+                        );
+                      })()}
+                    </Show>
                   )}
                 </For>
               </ul>

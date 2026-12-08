@@ -1,9 +1,5 @@
 import type { EntityAvatarConfig } from '@tidehand/avatar-kit';
-import {
-  trimBareUrlPunctuation,
-  type ConversationRuntimeSummary,
-  type StructuredContextRef,
-} from '@tidehand/composer-kit';
+import type { ConversationRuntimeSummary, StructuredContextRef } from '@tidehand/composer-kit';
 import {
   ACTIVE_RUN_STATUSES,
   isTerminalRunStatus,
@@ -19,8 +15,10 @@ import { resolveMobileSettingsTarget } from './controlAndInsightsStore';
 import { normalizeSteerDeliveryResult, type NormalizedSteerDelivery } from './durableOutbox';
 import {
   applyRunEventToStream as reduceRunEventToStream,
+  didStepNotesAdvance,
   extractRunTriggerMetadata,
   mergeHydratedActiveRunStream,
+  mergeMobileStepNotes,
 } from './run-event-reducer';
 
 export interface MobileBotSummary {
@@ -198,11 +196,19 @@ export interface MobileFailedRunSummary {
   modelLabel?: string;
   reasoningText?: string;
   steps?: Array<{ id: string; title: string; status: string; summary?: string }>;
+  stepNotes?: MobileRunStepNote[];
   userMessageId?: string;
   /** False for proactive/scheduled/webhook triggers that cannot be retried via conversations.retry. */
   retryable?: boolean;
   /** Distinguishes real-time failures from hydrated history to prevent spurious haptics on reopen. */
   source?: 'live' | 'hydrated';
+}
+
+export interface MobileRunStepNote {
+  id: string;
+  text: string;
+  createdAt: number;
+  afterStepCount: number;
 }
 
 export interface MobileActiveRunStream {
@@ -211,6 +217,7 @@ export interface MobileActiveRunStream {
   text: string;
   reasoningText: string;
   steps: Array<{ id: string; title: string; status: string; summary?: string }>;
+  stepNotes?: MobileRunStepNote[];
   stepResults?: Record<string, FlowStepExecutionState>;
   uiBlocks?: Array<Record<string, unknown>>;
   trigger?: MessageTriggerMeta;
@@ -301,6 +308,22 @@ export function normalizeMobileFailedRunSummary(raw: unknown): MobileFailedRunSu
           summary: typeof s.summary === 'string' ? s.summary : undefined,
         }))
     : undefined;
+  const stepNotes: MobileRunStepNote[] = [];
+  if (Array.isArray(obj.stepNotes)) {
+    for (let i = 0; i < obj.stepNotes.length; i += 1) {
+      const n = obj.stepNotes[i];
+      if (!n || typeof n !== 'object' || Array.isArray(n)) continue;
+      const row = n as Record<string, unknown>;
+      const noteText = typeof row.text === 'string' ? row.text.trim() : '';
+      if (!noteText) continue;
+      stepNotes.push({
+        id: typeof row.id === 'string' && row.id.trim() ? row.id.trim() : `note-${i}`,
+        text: noteText,
+        createdAt: typeof row.createdAt === 'number' ? row.createdAt : Date.now(),
+        afterStepCount: typeof row.afterStepCount === 'number' ? row.afterStepCount : 0,
+      });
+    }
+  }
   const trigger = typeof req?.trigger === 'string' ? req.trigger : undefined;
   const retryable = typeof obj.retryable === 'boolean' ? obj.retryable : trigger ? trigger === 'bot_message' : true;
   const source = obj.source === 'live' ? 'live' : 'hydrated';
@@ -314,20 +337,15 @@ export function normalizeMobileFailedRunSummary(raw: unknown): MobileFailedRunSu
     ...(modelLabel ? { modelLabel } : {}),
     ...(reasoningText ? { reasoningText } : {}),
     ...(steps && steps.length > 0 ? { steps } : {}),
+    ...(stepNotes.length > 0 ? { stepNotes } : {}),
     ...(userMessageId ? { userMessageId } : {}),
     retryable,
     source,
   };
 }
 
-export type InlineMarkdownSpan =
-  | { kind: 'text'; text: string }
-  | { kind: 'bold'; text: string }
-  | { kind: 'italic'; text: string }
-  | { kind: 'strike'; text: string }
-  | { kind: 'math'; text: string }
-  | { kind: 'code'; text: string }
-  | { kind: 'link'; label: string; url: string };
+import { parseInlineSpans, type InlineMarkdownSpan } from './inlineMarkdownSpans';
+export { parseInlineSpans, type InlineMarkdownSpan };
 
 export type RichContentBlock =
   | { kind: 'heading'; level: 1 | 2 | 3 | 4; text: string }
@@ -398,47 +416,6 @@ export function resolveMobileInternalRouteHref(internalRoute: string): string | 
   return null;
 }
 
-export function parseInlineSpans(input: string): InlineMarkdownSpan[] {
-  const spans: InlineMarkdownSpan[] = [];
-  const tokenRe =
-    /`([^`\n]+)`|\*\*([^*\n]+)\*\*|~~([^~\n]+)~~|\$([^$\n]+)\$|\*([^*\n]+)\*|\[([^\]\n]+)\]\(((?:[^\s()]|\([^\s()]*\))+)\)|(https?:\/\/[^\s<>[\]\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]+)/g;
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
-
-  while ((match = tokenRe.exec(input)) !== null) {
-    if (match.index > lastIndex) {
-      spans.push({ kind: 'text', text: input.slice(lastIndex, match.index) });
-    }
-    if (match[1] !== undefined) {
-      spans.push({ kind: 'code', text: match[1] });
-    } else if (match[2] !== undefined) {
-      spans.push({ kind: 'bold', text: match[2] });
-    } else if (match[3] !== undefined) {
-      spans.push({ kind: 'strike', text: match[3] });
-    } else if (match[4] !== undefined) {
-      spans.push({ kind: 'math', text: match[4] });
-    } else if (match[5] !== undefined) {
-      spans.push({ kind: 'italic', text: match[5] });
-    } else if (match[6] !== undefined && match[7] !== undefined) {
-      spans.push({ kind: 'link', label: match[6], url: match[7] });
-    } else if (match[8] !== undefined) {
-      const { url, trailing } = trimBareUrlPunctuation(match[8]);
-      if (url) {
-        spans.push({ kind: 'link', label: url, url });
-      }
-      if (trailing) {
-        spans.push({ kind: 'text', text: trailing });
-      }
-    }
-    lastIndex = match.index + match[0].length;
-  }
-
-  if (lastIndex < input.length) {
-    spans.push({ kind: 'text', text: input.slice(lastIndex) });
-  }
-  return spans.length > 0 ? spans : [{ kind: 'text', text: input }];
-}
-
 /**
  * Lightweight pure-TS rich block tokenizer for mobile Markdown streaming (M09 §3):
  * splits headings, fenced code blocks, Markdown tables, lists, blockquotes,
@@ -490,6 +467,25 @@ export function parseRichBlocks(markdown: string): RichContentBlock[] {
     const singleLineMath = /^\s*\$\$(.+)\$\$\s*$/.exec(line);
     if (singleLineMath) {
       blocks.push({ kind: 'math', expression: singleLineMath[1]!.trim() });
+      i++;
+      continue;
+    }
+
+    if (/^\s*\\\[\s*$/.test(line)) {
+      const mathLines: string[] = [];
+      i++;
+      while (i < lines.length && !/^\s*\\\]\s*$/.test(lines[i]!)) {
+        mathLines.push(lines[i]!);
+        i++;
+      }
+      if (i < lines.length) i++;
+      blocks.push({ kind: 'math', expression: mathLines.join('\n').trim() });
+      continue;
+    }
+
+    const singleLineBracketMath = /^\s*\\\[(.+)\\\]\s*$/.exec(line);
+    if (singleLineBracketMath) {
+      blocks.push({ kind: 'math', expression: singleLineBracketMath[1]!.trim() });
       i++;
       continue;
     }
@@ -575,6 +571,7 @@ export function parseRichBlocks(markdown: string): RichContentBlock[] {
       lines[i]!.trim().length > 0 &&
       !/^```/.test(lines[i]!) &&
       !/^\s*\$\$/.test(lines[i]!) &&
+      !/^\s*\\\[/.test(lines[i]!) &&
       !/^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(lines[i]!) &&
       !/^\s{0,3}#{1,4}\s+/.test(lines[i]!) &&
       !/^\s*>\s?/.test(lines[i]!) &&
@@ -700,6 +697,7 @@ export function createBotChatController(
     return {
       ...stream,
       steps: [...stream.steps],
+      ...(stream.stepNotes ? { stepNotes: [...stream.stepNotes] } : {}),
       ...(stream.uiBlocks ? { uiBlocks: [...stream.uiBlocks] } : {}),
     };
   }
@@ -725,10 +723,34 @@ export function createBotChatController(
     if (typeof raw.status === 'string' && raw.status.trim()) {
       next.status = raw.status.trim();
     }
-    if (typeof raw.lastSeq === 'number' && raw.lastSeq > next.lastSeq) {
-      next.lastSeq = raw.lastSeq;
+    const incomingLastSeq = typeof raw.lastSeq === 'number' ? raw.lastSeq : undefined;
+    const isNewerSnapshot = incomingLastSeq !== undefined && incomingLastSeq > next.lastSeq;
+    if (isNewerSnapshot) {
+      next.lastSeq = incomingLastSeq;
     }
-    if (typeof raw.text === 'string' && raw.text.length >= next.text.length) {
+    let normalizedNotes: MobileRunStepNote[] | undefined;
+    if (Array.isArray(raw.stepNotes)) {
+      const parsed: MobileRunStepNote[] = [];
+      for (let i = 0; i < raw.stepNotes.length; i += 1) {
+        const item = raw.stepNotes[i];
+        if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+        const row = item as Record<string, unknown>;
+        const text = typeof row.text === 'string' ? row.text.trim() : '';
+        if (!text) continue;
+        parsed.push({
+          id: typeof row.id === 'string' && row.id.trim() ? row.id.trim() : `note-${i}`,
+          text,
+          createdAt: typeof row.createdAt === 'number' ? row.createdAt : Date.now(),
+          afterStepCount: typeof row.afterStepCount === 'number' ? row.afterStepCount : 0,
+        });
+      }
+      if (parsed.length > 0) normalizedNotes = parsed;
+    }
+    const notesAdvanced = didStepNotesAdvance(next.stepNotes, normalizedNotes);
+    if (normalizedNotes && (notesAdvanced || normalizedNotes.length >= (next.stepNotes?.length ?? 0))) {
+      next.stepNotes = mergeMobileStepNotes(next.stepNotes, normalizedNotes);
+    }
+    if (typeof raw.text === 'string' && (raw.text.length >= next.text.length || (isNewerSnapshot && notesAdvanced))) {
       next.text = raw.text;
     }
     if (typeof raw.reasoning === 'string' && raw.reasoning.length >= next.reasoningText.length) {

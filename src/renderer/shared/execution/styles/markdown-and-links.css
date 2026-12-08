@@ -123,24 +123,37 @@
 .md-prose h4 {
   font-weight: 600;
   line-height: 1.35;
-  margin-top: 16px;
-  margin-bottom: 4px;
+  margin-top: 20px;
+  margin-bottom: 6px;
 }
 .md-prose h1 {
   font-size: 18px;
 }
 .md-prose h2 {
   font-size: 16px;
+  margin-top: 22px;
 }
 .md-prose h3 {
   font-size: 15px;
+  margin-top: 20px;
 }
 .md-prose ul,
 .md-prose ol {
   padding-left: 20px;
 }
 .md-prose li + li {
-  margin-top: 4px;
+  margin-top: 8px;
+}
+.md-prose .katex {
+  font-size: 1.06em;
+}
+.md-prose .md-math-block,
+.md-prose .katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  max-width: 100%;
+  margin: 12px 0;
+  padding: 2px 0;
 }
 .md-prose blockquote {
   margin: 8px 0;
@@ -325,30 +338,145 @@
   border-top: 1px solid var(--line);
   margin: 12px 0;
 }
+/* L2 editorial GFM table card with protected column sizing, horizontal scroll fades, and fullscreen modal */
+.md-table-card {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface-l2);
+  overflow: hidden;
+  max-width: 100%;
+  min-width: 0;
+}
+.md-table-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px 6px 14px;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  font-size: 12px;
+  color: var(--muted);
+}
+.md-table-meta {
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.md-table-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+.md-table-scroll-shell {
+  position: relative;
+  min-width: 0;
+  max-width: 100%;
+}
+.md-table-scroll-shell::before,
+.md-table-scroll-shell::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 24px;
+  pointer-events: none;
+  z-index: 2;
+  opacity: 0;
+  transition: opacity var(--motion-fast) var(--ease-out);
+}
+.md-table-scroll-shell::before {
+  left: 0;
+  background: linear-gradient(to right, var(--surface), transparent);
+}
+.md-table-scroll-shell::after {
+  right: 0;
+  background: linear-gradient(to left, var(--surface), transparent);
+}
+.md-table-scroll-shell.has-fade-left::before,
+.md-table-scroll-shell.has-fade-right::after {
+  opacity: 1;
+}
 .md-table-wrap {
   overflow-x: auto;
   max-width: 100%;
   border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--raised);
+  border-radius: 14px;
+  background: var(--surface-l2);
+}
+.md-table-card .md-table-wrap {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
 }
 .md-table {
   width: 100%;
   border-collapse: collapse;
   font-size: 13.5px;
+  line-height: 1.54;
+  font-variant-numeric: tabular-nums;
 }
 .md-table th,
 .md-table td {
-  padding: 8px 12px;
+  padding: 9px 12px;
   text-align: left;
+  vertical-align: top;
   border-bottom: 1px solid var(--line);
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+.md-table th.is-nowrap-head {
+  white-space: nowrap;
 }
 .md-table th {
   font-weight: 600;
+  color: var(--text);
   background: var(--quiet);
+}
+.md-table td {
+  background: var(--surface);
+}
+.md-table :is(th, td) :is(a, code) {
+  overflow-wrap: anywhere;
+}
+.md-table :is(th, td) code {
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--quiet);
+  color: var(--text);
+}
+.md-table :is(th, td) .katex {
+  font-size: 1.04em;
 }
 .md-table tr:last-child td {
   border-bottom: 0;
+}
+.md-table.is-sticky-head thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  box-shadow: inset 0 -1px 0 var(--line);
+}
+.modal-table-fullscreen {
+  width: min(94vw, 1240px);
+  max-width: 94vw;
+}
+.md-table-modal-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.md-table-modal-scroll {
+  overflow: auto;
+  max-height: min(74vh, 720px);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
 }
 .md-expand-btn {
   justify-self: start;

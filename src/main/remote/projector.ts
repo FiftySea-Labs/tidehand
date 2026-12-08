@@ -512,6 +512,9 @@ export function projectRunSummary(raw: unknown, options: { includeFailedDetail?:
     if (Array.isArray(run.steps)) {
       out.steps = run.steps.map(projectRunStepCompact);
     }
+    if (Array.isArray(run.stepNotes) && run.stepNotes.length > 0) {
+      out.stepNotes = projectRunStepNotes(run.stepNotes, 40, 600).notes;
+    }
   }
   if (isActive) {
     if (Array.isArray(run.uiBlocks)) {
@@ -534,10 +537,37 @@ export function projectRunSummary(raw: unknown, options: { includeFailedDetail?:
   return out;
 }
 
+function projectRunStepNotes(
+  rawNotes: readonly unknown[],
+  maxItems: number,
+  maxTextChars: number,
+): { notes: unknown[]; truncated: boolean } {
+  let truncated = rawNotes.length > maxItems;
+  const notes = rawNotes.slice(-maxItems).map((note) => {
+    if (!note || typeof note !== 'object' || Array.isArray(note)) return note;
+    const n = note as Record<string, unknown>;
+    let text: string | undefined;
+    if (typeof n.text === 'string') {
+      text = truncateSanitizedText(n.text, maxTextChars);
+      if (text.length < n.text.length) truncated = true;
+    }
+    return {
+      ...(n.id !== undefined ? { id: n.id } : {}),
+      ...(text !== undefined ? { text } : {}),
+      ...(n.createdAt !== undefined ? { createdAt: n.createdAt } : {}),
+      ...(n.afterStepCount !== undefined ? { afterStepCount: n.afterStepCount } : {}),
+    };
+  });
+  return { notes, truncated };
+}
 const RUN_DETAIL_SOFT_MAX_BYTES = 550 * 1024;
 const RUN_DETAIL_REASONING_TAIL_CHARS = 24 * 1024;
 const RUN_DETAIL_STEP_OUTPUT_FALLBACK_CHARS = 4 * 1024;
 const RUN_DETAIL_TEXT_HARD_FALLBACK_CHARS = 32 * 1024;
+const RUN_DETAIL_STEP_NOTES_TIER1_MAX_ITEMS = 40;
+const RUN_DETAIL_STEP_NOTES_TIER1_MAX_CHARS = 600;
+const RUN_DETAIL_STEP_NOTES_TIER2_MAX_ITEMS = 20;
+const RUN_DETAIL_STEP_NOTES_TIER2_MAX_CHARS = 240;
 
 function projectRunStepMetadataOnly(step: unknown): unknown {
   if (!step || typeof step !== 'object' || Array.isArray(step)) return step;
@@ -581,6 +611,17 @@ export function projectRunDetail(raw: unknown): unknown {
   }
   if (measure() <= RUN_DETAIL_SOFT_MAX_BYTES) return projected;
 
+  if (Array.isArray(projected.stepNotes) && projected.stepNotes.length > 0) {
+    const compacted = projectRunStepNotes(
+      projected.stepNotes,
+      RUN_DETAIL_STEP_NOTES_TIER1_MAX_ITEMS,
+      RUN_DETAIL_STEP_NOTES_TIER1_MAX_CHARS,
+    );
+    projected.stepNotes = compacted.notes;
+    if (compacted.truncated) projected.stepNotesTruncated = true;
+  }
+  if (measure() <= RUN_DETAIL_SOFT_MAX_BYTES) return projected;
+
   if (typeof projected.reasoning === 'string' && projected.reasoning.length > RUN_DETAIL_REASONING_TAIL_CHARS) {
     projected.reasoning = `…${projected.reasoning.slice(-RUN_DETAIL_REASONING_TAIL_CHARS)}`;
     projected.reasoningTruncated = true;
@@ -590,6 +631,17 @@ export function projectRunDetail(raw: unknown): unknown {
   if (Array.isArray(projected.steps)) {
     projected.steps = projected.steps.map(projectRunStepMetadataOnly);
     projected.stepsTruncated = true;
+  }
+  if (measure() <= RUN_DETAIL_SOFT_MAX_BYTES) return projected;
+
+  if (Array.isArray(projected.stepNotes) && projected.stepNotes.length > 0) {
+    const compacted = projectRunStepNotes(
+      projected.stepNotes,
+      RUN_DETAIL_STEP_NOTES_TIER2_MAX_ITEMS,
+      RUN_DETAIL_STEP_NOTES_TIER2_MAX_CHARS,
+    );
+    projected.stepNotes = compacted.notes;
+    projected.stepNotesTruncated = true;
   }
   if (measure() <= RUN_DETAIL_SOFT_MAX_BYTES) return projected;
 

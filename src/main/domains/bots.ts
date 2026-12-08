@@ -132,9 +132,11 @@ export function createBots(
     };
     onBotDeleted?: (botId: string) => void;
     getCapabilityProbes?: () => RunCapabilityProbes | undefined;
+    now?: () => number;
   },
 ) {
-  const scheduleDigests = createScheduleDigestStore(store);
+  const nowMs = extras?.now ?? Date.now;
+  const scheduleDigests = createScheduleDigestStore(store, nowMs);
   const { listUnreadScheduleDigests } = scheduleDigests;
   const get = (botId: string) => read<Bot>(store, STORE_TABLES.bots, botId, 'BOT_NOT_FOUND');
 
@@ -247,11 +249,12 @@ export function createBots(
 
   function writeMessage(session: Session, role: Message['role'], body: string, fields: Partial<Message> = {}) {
     const completedSeq = fields.completedSeq ?? session.completedSeq;
+    const ts = nowMs();
     store.put<Session>('bot_sessions', {
       ...session,
       nextSeq: session.nextSeq + 1,
       completedSeq,
-      updatedAt: Date.now(),
+      updatedAt: ts,
     });
     return store.put<Message>('messages', {
       ...fields,
@@ -261,7 +264,7 @@ export function createBots(
       seq: session.nextSeq,
       role,
       text: body,
-      createdAt: Date.now(),
+      createdAt: ts,
     });
   }
 

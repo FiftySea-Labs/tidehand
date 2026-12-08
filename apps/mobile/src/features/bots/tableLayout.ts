@@ -56,6 +56,17 @@ function estimateTextVisualWidth(raw: string): number {
   return Math.ceil(units);
 }
 
+function estimateMaxTokenPx(raw: string): number {
+  const clean = stripInlineMarkdown(raw);
+  let maxPx = 0;
+  for (const token of clean.split(/\s+/)) {
+    if (!token || !/^[!-~]+$/.test(token)) continue;
+    const px = estimateTextVisualWidth(token);
+    if (px > maxPx) maxPx = px;
+  }
+  return maxPx;
+}
+
 export function computeMarkdownTableLayout(
   headers: readonly string[],
   rows: readonly (readonly string[])[],
@@ -71,17 +82,22 @@ export function computeMarkdownTableLayout(
 
   for (let c = 0; c < colCount; c++) {
     let maxTextPx = estimateTextVisualWidth(headers[c] ?? '');
+    let maxTokenPx = estimateMaxTokenPx(headers[c] ?? '');
     let maxCleanLen = stripInlineMarkdown(headers[c] ?? '').length;
     for (let r = 0; r < rows.length; r++) {
       const cell = rows[r]?.[c] ?? '';
       const px = estimateTextVisualWidth(cell);
+      const tokenPx = estimateMaxTokenPx(cell);
       const len = stripInlineMarkdown(cell).length;
       if (px > maxTextPx) maxTextPx = px;
+      if (tokenPx > maxTokenPx) maxTokenPx = tokenPx;
       if (len > maxCleanLen) maxCleanLen = len;
     }
     const compact = maxCleanLen <= 3 && maxTextPx <= 32;
     isCompactIndexCol.push(compact);
-    const minW = compact ? MIN_NARROW_COL_WIDTH : MIN_TEXT_COL_WIDTH;
+    const minW = compact
+      ? MIN_NARROW_COL_WIDTH
+      : Math.max(MIN_TEXT_COL_WIDTH, Math.min(180, maxTokenPx + CELL_HORIZONTAL_PADDING));
     naturalWidths.push(Math.max(minW, Math.min(MAX_COL_WIDTH, maxTextPx + CELL_HORIZONTAL_PADDING)));
   }
 

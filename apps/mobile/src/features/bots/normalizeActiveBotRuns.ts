@@ -1,5 +1,5 @@
 import { ACTIVE_RUN_STATUSES } from '@tidehand/remote-protocol';
-import type { MobileHydratedActiveRun, MobileRunErrorDetail } from './botChatStore';
+import type { MobileHydratedActiveRun, MobileRunErrorDetail, MobileRunStepNote } from './botChatStore';
 import { extractRunTriggerMetadata } from './run-event-reducer';
 
 const ACTIVE_BOT_RUN_STATUSES: ReadonlySet<string> = ACTIVE_RUN_STATUSES;
@@ -57,6 +57,21 @@ export function normalizeActiveBotRuns(rawActiveRuns: unknown): MobileHydratedAc
       const summary = typeof row.summary === 'string' && row.summary.trim() ? row.summary : undefined;
       steps.push({ id, title, status: stepStatus, ...(summary ? { summary } : {}) });
     }
+    const rawStepNotes = Array.isArray(obj.stepNotes) ? obj.stepNotes : [];
+    const stepNotes: MobileRunStepNote[] = [];
+    for (let i = 0; i < rawStepNotes.length; i += 1) {
+      const n = rawStepNotes[i];
+      if (!n || typeof n !== 'object' || Array.isArray(n)) continue;
+      const row = n as Record<string, unknown>;
+      const noteText = typeof row.text === 'string' ? row.text.trim() : '';
+      if (!noteText) continue;
+      stepNotes.push({
+        id: typeof row.id === 'string' && row.id.trim() ? row.id.trim() : `note-${i}`,
+        text: noteText,
+        createdAt: typeof row.createdAt === 'number' ? row.createdAt : Date.now(),
+        afterStepCount: typeof row.afterStepCount === 'number' ? row.afterStepCount : 0,
+      });
+    }
     const uiBlocks = Array.isArray(obj.uiBlocks)
       ? obj.uiBlocks.filter((b): b is Record<string, unknown> =>
           Boolean(b && typeof b === 'object' && !Array.isArray(b)),
@@ -89,6 +104,7 @@ export function normalizeActiveBotRuns(rawActiveRuns: unknown): MobileHydratedAc
       text,
       reasoningText,
       steps,
+      ...(stepNotes.length > 0 ? { stepNotes } : {}),
       ...(restorePaused ? { restorePaused: true } : {}),
       ...(queuedText ? { queuedText } : {}),
       ...(uiBlocks && uiBlocks.length > 0 ? { uiBlocks } : {}),

@@ -512,6 +512,7 @@ export const useRunStreamStore = create<RunStreamStoreState>((set) => ({
               ? failed.reasoningText
               : (prev.reasoningText ?? failed.reasoningText),
           steps: failed.steps && failed.steps.length > 0 ? failed.steps : prev.steps,
+          stepNotes: failed.stepNotes && failed.stepNotes.length > 0 ? failed.stepNotes : prev.stepNotes,
           userMessageId: failed.userMessageId ?? prev.userMessageId,
           retryable: failed.retryable ?? prev.retryable,
           // Keep 'live' once marked live so a subsequent hydration does not re-trigger or lose semantics.
@@ -527,6 +528,8 @@ export const useRunStreamStore = create<RunStreamStoreState>((set) => ({
           prev.source === merged.source &&
           prev.reasoningText === merged.reasoningText &&
           (prev.steps?.length ?? 0) === (merged.steps?.length ?? 0) &&
+          (prev.stepNotes?.length ?? 0) === (merged.stepNotes?.length ?? 0) &&
+          prev.stepNotes?.at(-1)?.id === merged.stepNotes?.at(-1)?.id &&
           JSON.stringify(prev.errorDetail ?? null) === JSON.stringify(merged.errorDetail ?? null);
         if (unchanged) return state;
         return {

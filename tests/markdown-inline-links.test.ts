@@ -71,27 +71,15 @@ test('desktop formatted Markdown links unwrap inline syntax and preserve image b
   assert.equal(tokensContainImage(badge.tokens), true);
 });
 
-test('MarkdownContent.tsx routes ordinary external links via window.open and guards formatted/image links', () => {
+test('MarkdownContent.tsx routes ordinary external links via window.open and delegates parsing to markdown-parser', () => {
   const source = readFileSync(resolve(process.cwd(), 'src/renderer/shared/execution/MarkdownContent.tsx'), 'utf8');
-  assert.ok(source.includes('tokensContainImage(token.tokens)'));
-  assert.ok(source.includes('extractPlainLinkLabel(token.tokens'));
+  assert.ok(source.includes("from './markdown-parser'"));
   assert.ok(source.includes("window.open(safeUrl, '_blank', 'noopener,noreferrer')"));
   assert.equal(
     source.includes("invoke('links.open'"),
     false,
     'MarkdownContent must not route ordinary external links through OAuth-only links.open IPC',
   );
-  assert.ok(source.includes('inlineLinkVisualSvg(classified)'));
-  assert.ok(source.includes('renderMentionPlaceholders'));
-  // Mentions MUST be extracted before KaTeX math so paths with multiple `$` (e.g. `src/routes/$org/$id.tsx`)
-  // never break HTML attributes, and `[data-internal-route]` must match `<span>` chips as well as `<a>`.
-  const mentionIdx = source.indexOf(
-    'const { text: withMentions, tokens: mentionTokens } = renderMentionPlaceholders(text)',
-  );
-  const mathIdx = source.indexOf(
-    'const { text: withPlaceholders, tokens: mathTokens } = renderMathPlaceholders(withMentions)',
-  );
-  assert.ok(mentionIdx > 0 && mathIdx > mentionIdx, 'renderMentionPlaceholders must run before renderMathPlaceholders');
   assert.ok(source.includes("target?.closest<HTMLElement>('[data-internal-route]')"));
 });
 

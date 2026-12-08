@@ -474,7 +474,14 @@ export function createClaude(
             : input.allowWebSearch === true;
           await client.call('ready');
           let text = '';
+          let lastArchivedText = '';
           let handle: string | undefined;
+          const archiveClaudeInterim = () => {
+            if (text.trim().length === 0) return;
+            lastArchivedText = text;
+            text = '';
+            input.archiveInterimText?.();
+          };
           let stopRequested = false;
           const complete = completion<RuntimeOutput>(input.signal, () => {
             stopRequested = true;
@@ -581,6 +588,10 @@ export function createClaude(
               })();
               return;
             }
+            if (event.type === 'tool_boundary') {
+              archiveClaudeInterim();
+              return;
+            }
             if (event.type === 'session') handle = str(event.id);
             if (event.type === 'delta' && typeof event.text === 'string') {
               input.accepted();
@@ -601,8 +612,9 @@ export function createClaude(
                 const reportedCost =
                   !subscription && typeof event.totalCostUsd === 'number' ? event.totalCostUsd : undefined;
                 const usage = normalizeAnthropicUsage(event.usage, reportedCost);
+                const resolvedText = text.trim().length > 0 ? text : (str(event.text) ?? lastArchivedText);
                 complete.resolve({
-                  text: text || str(event.text),
+                  text: resolvedText,
                   handle: persist ? handle : undefined,
                   ...(usage ? { usage } : {}),
                   accountFingerprint: input.connection.accountFingerprint,

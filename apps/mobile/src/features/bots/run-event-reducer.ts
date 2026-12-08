@@ -6,7 +6,42 @@ import {
   type FlowStepExecutionState,
   type MessageTriggerMeta,
 } from '@tidehand/remote-protocol';
-import type { MobileActiveRunStream, MobileRunErrorDetail } from './botChatStore';
+import type { MobileActiveRunStream, MobileRunErrorDetail, MobileRunStepNote } from './botChatStore';
+
+/**
+ * Returns true when an incoming snapshot's `stepNotes` contains a newer archived note
+ * than `existingNotes`, including when both arrays sit at the 40-note summary projection cap.
+ */
+export function didStepNotesAdvance(
+  existingNotes: readonly MobileRunStepNote[] | undefined,
+  snapshotNotes: readonly MobileRunStepNote[] | undefined,
+): boolean {
+  const existingLen = existingNotes?.length ?? 0;
+  const snapshotLen = snapshotNotes?.length ?? 0;
+  if (snapshotLen === 0) return false;
+  if (snapshotLen > existingLen) return true;
+  const latestSnapshotId = snapshotNotes![snapshotLen - 1]?.id;
+  if (!latestSnapshotId) return false;
+  return !(existingNotes ?? []).some((note) => note.id === latestSnapshotId);
+}
+
+/**
+ * Merges incoming snapshot stepNotes onto existing local notes without dropping newer
+ * notes when the summary window is capped at 40 items.
+ */
+export function mergeMobileStepNotes(
+  existingNotes: readonly MobileRunStepNote[] | undefined,
+  snapshotNotes: readonly MobileRunStepNote[] | undefined,
+): MobileRunStepNote[] | undefined {
+  if (!snapshotNotes || snapshotNotes.length === 0) return existingNotes ? [...existingNotes] : undefined;
+  const merged = existingNotes ? [...existingNotes] : [];
+  for (const note of snapshotNotes) {
+    if (!merged.some((item) => item.id === note.id)) {
+      merged.push(note);
+    }
+  }
+  return merged.slice(-80);
+}
 
 /**
  * Extracts normalized automated-trigger provenance and start timestamp from
@@ -52,14 +87,21 @@ export function mergeHydratedActiveRunStream(
       changed: true,
     };
   }
+  const notesAdvanced =
+    didStepNotesAdvance(existing.stepNotes, snapshot.stepNotes) && snapshot.lastSeq > existing.lastSeq;
+  const mergedStepNotes =
+    snapshot.stepNotes && (notesAdvanced || snapshot.stepNotes.length >= (existing.stepNotes?.length ?? 0))
+      ? mergeMobileStepNotes(existing.stepNotes, snapshot.stepNotes)
+      : existing.stepNotes;
   return {
     merged: {
       ...clone(existing),
       status: snapshot.status,
-      text: snapshot.text.length > existing.text.length ? snapshot.text : existing.text,
+      text: snapshot.text.length > existing.text.length || notesAdvanced ? snapshot.text : existing.text,
       reasoningText:
         snapshot.reasoningText.length > existing.reasoningText.length ? snapshot.reasoningText : existing.reasoningText,
       steps: snapshot.steps.length >= existing.steps.length ? [...snapshot.steps] : [...existing.steps],
+      ...(mergedStepNotes && mergedStepNotes.length > 0 ? { stepNotes: mergedStepNotes } : {}),
       ...(snapshot.uiBlocks && snapshot.uiBlocks.length >= (existing.uiBlocks?.length ?? 0)
         ? { uiBlocks: [...snapshot.uiBlocks] }
         : {}),
@@ -93,6 +135,30 @@ export function applyRunEventToStream(
   } else if (type === 'reasoning_delta' || type === 'run.reasoning') {
     const reasoning = typeof payload.text === 'string' ? payload.text : '';
     if (reasoning) current.reasoningText += reasoning;
+  } else if (type === 'step_note' || type === 'run.stepNote') {
+    if (payload.resetText === true) {
+      current.text = '';
+    }
+    const rawNote = payload.note;
+    if (rawNote && typeof rawNote === 'object' && !Array.isArray(rawNote)) {
+      const row = rawNote as Record<string, unknown>;
+      const noteText = typeof row.text === 'string' ? row.text.trim() : '';
+      if (noteText) {
+        const noteId = typeof row.id === 'string' && row.id.trim() ? row.id.trim() : `note-${seq}`;
+        const existingNotes = current.stepNotes ?? [];
+        if (!existingNotes.some((n) => n.id === noteId)) {
+          current.stepNotes = [
+            ...existingNotes,
+            {
+              id: noteId,
+              text: noteText,
+              createdAt: typeof row.createdAt === 'number' ? row.createdAt : Date.now(),
+              afterStepCount: typeof row.afterStepCount === 'number' ? row.afterStepCount : current.steps.length,
+            },
+          ];
+        }
+      }
+    }
   } else if (type === 'step' || type === 'run.step' || type === 'tool_start' || type === 'tool_end') {
     const stepId =
       typeof payload.stepId === 'string' && payload.stepId.trim()

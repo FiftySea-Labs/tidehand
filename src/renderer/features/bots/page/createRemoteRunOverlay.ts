@@ -5,6 +5,7 @@ import type { Run } from '../../../../shared/host';
 import { activeRunStatuses, desktopBridge, invoke } from '../../../app/host';
 
 type RunStep = NonNullable<Run['steps']>[number];
+type RunStepNote = NonNullable<Run['stepNotes']>[number];
 type RunUiBlock = NonNullable<Run['uiBlocks']>[number];
 type RunSteeredInput = NonNullable<Run['steeredInputs']>[number];
 
@@ -12,9 +13,11 @@ export const SETTLED_OVERLAY_GRACE_MS = 3_000;
 
 export interface RemoteRunDeltaOverlay {
   text?: string;
+  textReset?: boolean;
   reasoning?: string;
   status?: Run['status'];
   steps?: RunStep[];
+  stepNotes?: RunStepNote[];
   uiBlocks?: RunUiBlock[];
   stepResults?: Record<string, FlowStepExecutionState>;
   steeredInputs?: RunSteeredInput[];
@@ -50,6 +53,31 @@ function mergeSteps(base: Run['steps'], overlay: RunStep[] | undefined): Run['st
     merged = upsertRunStep(merged, step);
   }
   return merged;
+}
+
+function mergeStepNotes(base: Run['stepNotes'], overlay: RunStepNote[] | undefined): Run['stepNotes'] {
+  if (!overlay || overlay.length === 0) return base;
+  const merged = Array.isArray(base) ? [...base] : [];
+  for (const note of overlay) {
+    if (!merged.some((item) => item.id === note.id)) {
+      merged.push(note);
+    }
+  }
+  return merged.slice(-80);
+}
+
+function parseOverlayStepNote(payload: Record<string, unknown>, seq?: number): RunStepNote | undefined {
+  const raw =
+    payload.note && typeof payload.note === 'object' && !Array.isArray(payload.note)
+      ? (payload.note as Record<string, unknown>)
+      : undefined;
+  if (!raw) return undefined;
+  const text = typeof raw.text === 'string' ? raw.text.trim() : '';
+  if (!text) return undefined;
+  const id = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : `note-${seq ?? Date.now()}`;
+  const createdAt = typeof raw.createdAt === 'number' ? raw.createdAt : Date.now();
+  const afterStepCount = typeof raw.afterStepCount === 'number' ? raw.afterStepCount : 0;
+  return { id, text, createdAt, afterStepCount };
 }
 
 function mergeUiBlocks(base: Run['uiBlocks'], overlay: RunUiBlock[] | undefined): Run['uiBlocks'] {
@@ -125,7 +153,14 @@ export function mergeRemoteRunOverlay(item: Run, overlay: RemoteRunDeltaOverlay 
   // Never regress an authoritative terminal run status back to an active status from a stale overlay.
   const overlayStatus =
     !itemTerminal && overlay.status && isValidRunStatus(overlay.status) ? overlay.status : undefined;
-  const mergedText = mergeStreamText(item.text, overlay.text);
+  const mergedStepNotes = mergeStepNotes(item.stepNotes, overlay.stepNotes);
+  const latestOverlayNoteId = overlay.stepNotes?.at(-1)?.id;
+  const itemCaughtUpToReset =
+    Boolean(latestOverlayNoteId) && Boolean(item.stepNotes?.some((note) => note.id === latestOverlayNoteId));
+  const mergedText =
+    !itemTerminal && overlay.textReset && !itemCaughtUpToReset
+      ? (overlay.text ?? '')
+      : mergeStreamText(item.text, overlay.text);
   const mergedReasoning = mergeStreamText(item.reasoning, overlay.reasoning);
   const mergedSteps = mergeSteps(item.steps, overlay.steps);
   const mergedUiBlocks = mergeUiBlocks(item.uiBlocks, overlay.uiBlocks);
@@ -137,9 +172,34 @@ export function mergeRemoteRunOverlay(item: Run, overlay: RemoteRunDeltaOverlay 
     text: mergedText ?? '',
     ...(mergedReasoning ? { reasoning: mergedReasoning } : {}),
     ...(mergedSteps ? { steps: mergedSteps } : {}),
+    ...(mergedStepNotes ? { stepNotes: mergedStepNotes } : {}),
     ...(mergedUiBlocks ? { uiBlocks: mergedUiBlocks } : {}),
     ...(mergedSteered ? { steeredInputs: mergedSteered } : {}),
     ...(mergedResult ? { result: mergedResult } : {}),
+  };
+}
+
+/**
+ * Applies a `run.stepNote` remote stream event onto the ephemeral overlay map,
+ * archiving the narration note and resetting pre-tool streaming text when requested.
+ */
+export function applyStepNoteOverlay(
+  current: Record<string, RemoteRunDeltaOverlay>,
+  runId: string,
+  payload: Record<string, unknown>,
+  seq?: number,
+): Record<string, RemoteRunDeltaOverlay> {
+  const note = parseOverlayStepNote(payload, seq);
+  const resetText = payload.resetText === true;
+  if (!note && !resetText) return current;
+  const cur = current[runId] ?? {};
+  return {
+    ...current,
+    [runId]: {
+      ...cur,
+      ...(resetText ? { text: '', textReset: true } : {}),
+      ...(note ? { stepNotes: mergeStepNotes(cur.stepNotes, [note]) } : {}),
+    },
   };
 }
 
@@ -350,6 +410,10 @@ export function createRemoteTopicRunOverlay(params: {
         const cur = prev[runId] ?? {};
         return { ...prev, [runId]: { ...cur, reasoning: (cur.reasoning ?? '') + deltaReasoning } };
       });
+      return;
+    }
+    if (rt.type === 'run.stepNote') {
+      setRemoteLiveByRun((prev) => applyStepNoteOverlay(prev, runId, payload, rt.seq));
       return;
     }
     if (rt.type === 'run.step') {
