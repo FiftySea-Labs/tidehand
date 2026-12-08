@@ -1471,7 +1471,7 @@ test('R8-P2-6 (Skills): discoverWorkspaceSkills & discoverImportableSkills suppo
     const sharedSkillsDir = join(homeDir, '.agents', 'skills');
     const store = openWorkspace(join(dir, 'skills-db'));
     try {
-      const skillsApi = createSkills(store, undefined, {
+      const skillsApi = createSkills(store, {} as never, {
         sharedHomeDir: sharedSkillsDir,
         homeDir,
         watchEnabled: false,
@@ -1488,7 +1488,10 @@ test('R8-P2-6 (Skills): discoverWorkspaceSkills & discoverImportableSkills suppo
       mkdirSync(folderImport, { recursive: true });
       const directFile = join(directFolder, 'skill.md');
       writeFileSync(directFile, '---\nname: Direct Lower\ndescription: Imported by file\n---\nBody\n');
-      writeFileSync(join(folderImport, 'skill.md'), '---\nname: Folder Lower\ndescription: Imported by folder\n---\nBody\n');
+      writeFileSync(
+        join(folderImport, 'skill.md'),
+        '---\nname: Folder Lower\ndescription: Imported by folder\n---\nBody\n',
+      );
 
       const addedDirect = (await skillsApi.handlers['skills.add']!({ path: directFile })) as { name: string };
       const addedFolder = (await skillsApi.handlers['skills.add']!({ path: folderImport })) as { name: string };

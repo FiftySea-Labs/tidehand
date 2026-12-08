@@ -4,7 +4,6 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
-  readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -52,6 +51,7 @@ import {
   isWorkspaceSkillId,
   listSkillCompanionFiles,
   resolveManagedSkillTargetDir,
+  scanSharedHomeSkillManifests,
   validateCompanionEntries,
   type SkillOrigin,
   type WorkspaceSkillEntry,
@@ -297,64 +297,20 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
       string,
       { name: string; description?: string; path: string; root: string; content: string }
     >();
-    try {
-      if (existsSync(sharedHomeDir)) {
-        const realBase = realpathSync(sharedHomeDir);
-        if (statSync(realBase).isDirectory()) {
-          const registerSharedFolder = (realFolder: string): boolean => {
-            const manifestPath = findSkillManifestPath(realFolder);
-            if (!manifestPath) return false;
-            try {
-              const content = readBoundedFile(manifestPath, realFolder, MAX_SKILL_BYTES);
-              if (!content.trim()) return false;
-              const realManifest = realpathSync(manifestPath);
-              foundByManifest.set(realManifest, {
-                name: title(content, realFolder),
-                description: description(content),
-                path: realManifest,
-                root: realFolder,
-                content,
-              });
-              return true;
-            } catch {
-              return false;
-            }
-          };
-
-          const children = readdirSync(realBase, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
-          for (const child of children) {
-            if (foundByManifest.size >= 120) break;
-            if (child.name.startsWith('.')) continue;
-            if (!child.isDirectory() && !child.isSymbolicLink()) continue;
-            const folder = join(realBase, child.name);
-            try {
-              const realFolder = realpathSync(folder);
-              if (!statSync(realFolder).isDirectory()) continue;
-              if (registerSharedFolder(realFolder)) continue;
-              // Support 1-level namespaced folders (e.g. ~/.agents/skills/<namespace>/<skill>/SKILL.md|skill.md).
-              const nestedChildren = readdirSync(realFolder, { withFileTypes: true }).sort((a, b) =>
-                a.name.localeCompare(b.name),
-              );
-              for (const nested of nestedChildren) {
-                if (foundByManifest.size >= 120) break;
-                if (nested.name.startsWith('.')) continue;
-                if (!nested.isDirectory() && !nested.isSymbolicLink()) continue;
-                try {
-                  const realNestedFolder = realpathSync(join(realFolder, nested.name));
-                  if (!statSync(realNestedFolder).isDirectory()) continue;
-                  registerSharedFolder(realNestedFolder);
-                } catch {
-                  // Ignore unreadable nested folders.
-                }
-              }
-            } catch {
-              // Ignore folders without a readable SKILL.md or skill.md manifest.
-            }
-          }
-        }
+    for (const entry of scanSharedHomeSkillManifests(sharedHomeDir, 120)) {
+      try {
+        const content = readBoundedFile(entry.manifestPath, entry.root, MAX_SKILL_BYTES);
+        if (!content.trim()) continue;
+        foundByManifest.set(entry.manifestPath, {
+          name: title(content, entry.root),
+          description: description(content),
+          path: entry.manifestPath,
+          root: entry.root,
+          content,
+        });
+      } catch {
+        // Ignore folders without a readable SKILL.md or skill.md manifest.
       }
-    } catch {
-      // Ignore missing or inaccessible shared home directory.
     }
 
     let changed = false;

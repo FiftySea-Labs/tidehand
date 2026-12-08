@@ -394,6 +394,64 @@ export function findSkillManifestPath(folder: string): string | undefined {
   }
 }
 
+/**
+ * Scans a shared home skills directory (top-level and 1-level namespaced folders)
+ * for readable `SKILL.md` / `skill.md` manifests, returning resolved manifest paths
+ * and folder roots bounded to `maxEntries`.
+ */
+export function scanSharedHomeSkillManifests(
+  sharedHomeDir: string,
+  maxEntries = 120,
+): Array<{ manifestPath: string; root: string }> {
+  const results: Array<{ manifestPath: string; root: string }> = [];
+  const seen = new Set<string>();
+  const recordFolder = (realFolder: string): boolean => {
+    const manifestPath = findSkillManifestPath(realFolder);
+    if (!manifestPath) return false;
+    try {
+      const realManifest = realpathSync(manifestPath);
+      if (!seen.has(realManifest)) {
+        seen.add(realManifest);
+        results.push({ manifestPath: realManifest, root: realFolder });
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  try {
+    const realBase = realpathSync(sharedHomeDir);
+    if (!statSync(realBase).isDirectory()) return results;
+    const children = readdirSync(realBase, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+    for (const child of children) {
+      if (results.length >= maxEntries) break;
+      if (child.name.startsWith('.') || (!child.isDirectory() && !child.isSymbolicLink())) continue;
+      try {
+        const realFolder = realpathSync(join(realBase, child.name));
+        if (!statSync(realFolder).isDirectory()) continue;
+        if (recordFolder(realFolder)) continue;
+        const nested = readdirSync(realFolder, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+        for (const sub of nested) {
+          if (results.length >= maxEntries) break;
+          if (sub.name.startsWith('.') || (!sub.isDirectory() && !sub.isSymbolicLink())) continue;
+          try {
+            const realSub = realpathSync(join(realFolder, sub.name));
+            if (!statSync(realSub).isDirectory()) continue;
+            recordFolder(realSub);
+          } catch {
+            // Ignore unreadable nested directories.
+          }
+        }
+      } catch {
+        // Ignore unreadable top-level directories.
+      }
+    }
+  } catch {
+    // Ignore missing or inaccessible shared home directory.
+  }
+  return results;
+}
+
 function directoryMtimeSignature(workspaceRoot: string): string {
   const parts: string[] = [];
   for (const src of WORKSPACE_SKILL_SOURCES) {
