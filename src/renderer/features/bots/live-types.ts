@@ -1,5 +1,6 @@
 import type { EntityAvatarConfig } from '@tidehand/avatar-kit';
 import type { ConversationRuntimeSummary } from '@tidehand/composer-kit';
+import type { MessageTriggerMeta } from '@tidehand/remote-protocol';
 import type { BrowserProfileBinding } from '../../../shared/browser';
 import type {
   A2uiSurfaceBlock,
@@ -128,6 +129,7 @@ export interface ConversationMessage {
     auto?: boolean;
   };
   delegation?: DelegationResultMeta;
+  trigger?: MessageTriggerMeta;
 }
 
 export type ConversationPage = { items: ConversationMessage[]; nextBeforeSeq?: number };

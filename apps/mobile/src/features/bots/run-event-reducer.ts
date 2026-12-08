@@ -1,5 +1,75 @@
-import { isTerminalRunStatus, isValidRunStatus, type FlowStepExecutionState } from '@tidehand/remote-protocol';
+import {
+  deriveMessageTriggerMeta,
+  isTerminalRunStatus,
+  isValidRunStatus,
+  normalizeMessageTriggerMeta,
+  type FlowStepExecutionState,
+  type MessageTriggerMeta,
+} from '@tidehand/remote-protocol';
 import type { MobileActiveRunStream, MobileRunErrorDetail } from './botChatStore';
+
+/**
+ * Extracts normalized automated-trigger provenance and start timestamp from
+ * a host Run DTO (`conversations.openBot` activeRuns or `runs.get` snapshots).
+ */
+export function extractRunTriggerMetadata(raw: Record<string, unknown>): {
+  trigger?: MessageTriggerMeta;
+  startedAt?: number;
+} {
+  const trigger = normalizeMessageTriggerMeta(raw.trigger) ?? deriveMessageTriggerMeta(raw.request);
+  const startedAt =
+    typeof raw.startedAt === 'number' && Number.isFinite(raw.startedAt)
+      ? raw.startedAt
+      : typeof raw.createdAt === 'number' && Number.isFinite(raw.createdAt)
+        ? raw.createdAt
+        : undefined;
+  return {
+    ...(trigger ? { trigger } : {}),
+    ...(startedAt !== undefined ? { startedAt } : {}),
+  };
+}
+
+/**
+ * Merges a host-hydrated active run snapshot into an existing local stream
+ * without rewinding `lastSeq`, while still enriching missing trigger/timing metadata.
+ */
+export function mergeHydratedActiveRunStream(
+  existing: MobileActiveRunStream | undefined,
+  snapshot: MobileActiveRunStream,
+  clone: (s: MobileActiveRunStream) => MobileActiveRunStream,
+): { merged: MobileActiveRunStream; changed: boolean } {
+  if (!existing) return { merged: clone(snapshot), changed: true };
+  if (existing.endedAt !== undefined || existing.lastSeq > snapshot.lastSeq) {
+    const needsTrigger = !existing.trigger && Boolean(snapshot.trigger);
+    const needsStartedAt = existing.startedAt === undefined && snapshot.startedAt !== undefined;
+    if (!needsTrigger && !needsStartedAt) return { merged: existing, changed: false };
+    return {
+      merged: {
+        ...clone(existing),
+        ...(needsTrigger ? { trigger: snapshot.trigger } : {}),
+        ...(needsStartedAt ? { startedAt: snapshot.startedAt } : {}),
+      },
+      changed: true,
+    };
+  }
+  return {
+    merged: {
+      ...clone(existing),
+      status: snapshot.status,
+      text: snapshot.text.length > existing.text.length ? snapshot.text : existing.text,
+      reasoningText:
+        snapshot.reasoningText.length > existing.reasoningText.length ? snapshot.reasoningText : existing.reasoningText,
+      steps: snapshot.steps.length >= existing.steps.length ? [...snapshot.steps] : [...existing.steps],
+      ...(snapshot.uiBlocks && snapshot.uiBlocks.length >= (existing.uiBlocks?.length ?? 0)
+        ? { uiBlocks: [...snapshot.uiBlocks] }
+        : {}),
+      ...(snapshot.trigger ? { trigger: snapshot.trigger } : {}),
+      ...(snapshot.startedAt !== undefined ? { startedAt: snapshot.startedAt } : {}),
+      lastSeq: Math.max(existing.lastSeq, snapshot.lastSeq),
+    },
+    changed: true,
+  };
+}
 
 /**
  * Pure reducer applying a single host run event (either live topic event or

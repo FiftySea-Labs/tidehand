@@ -21,6 +21,7 @@ import { digest, heading, id, optionalText, requestId, terminal, text } from '..
 import { invalidateCompactions, latestCompaction } from '../context';
 import type { TurnChanges } from '../turn-changes';
 import { isGenericOwnerPlaceholder, sanitizeMemberPromptDisplayName } from '../user-profile';
+import { resolveLegacyMessageTrigger } from './session-history';
 import type { Bot, ConversationRequest, Message, Session } from './types';
 
 export interface ConversationOpsDeps {
@@ -155,6 +156,7 @@ export function forkBotConversation(deps: ConversationOpsDeps, input: Data): Ses
           })())
         : undefined;
       const nextCompleted = msg.completedSeq !== undefined ? ++completedSeq : undefined;
+      const preservedTrigger = resolveLegacyMessageTrigger(store, msg);
       store.put<Message>(STORE_TABLES.messages, {
         id: clonedId,
         botId,
@@ -172,6 +174,7 @@ export function forkBotConversation(deps: ConversationOpsDeps, input: Data): Ses
         ...(mappedReplyTo ? { replyToMessageId: mappedReplyTo, replyPreview: msg.replyPreview } : {}),
         ...(msg.uiBlocks?.length ? { uiBlocks: msg.uiBlocks } : {}),
         ...(msg.kind ? { kind: msg.kind } : {}),
+        ...(preservedTrigger ? { trigger: preservedTrigger } : {}),
         ...(msg.compaction
           ? {
               compaction: {

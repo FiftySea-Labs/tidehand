@@ -208,6 +208,7 @@ export function createScheduler(store: Store, runtime: Runtime, domains: Domains
         scheduleId: rule.id,
         scheduleVersion: rule.version,
         occurrenceId: occurrence?.id,
+        ...(occurrence?.scheduledForUtc !== undefined ? { scheduledForUtc: occurrence.scheduledForUtc } : {}),
         creator: rule.createdBy ?? targetRef,
         readOnlyCatchUp,
         sourceLabel: rule.name,

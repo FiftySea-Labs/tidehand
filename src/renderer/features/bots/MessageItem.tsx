@@ -5,6 +5,7 @@ import {
   renderMentionDisplayText,
   shouldAutoCollapseUserMessage,
 } from '@tidehand/composer-kit';
+import { deriveMessageTriggerMeta, normalizeMessageTriggerMeta } from '@tidehand/remote-protocol';
 import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import type { ControlActionRecord, Run } from '../../../shared/host';
 import { href } from '../../app/navigation';
@@ -28,6 +29,7 @@ import { MarkdownContent } from '../../shared/execution/MarkdownContent';
 import { McpAppFrame } from '../../shared/execution/McpAppFrame';
 import { MessageSteps } from '../../shared/execution/MessageSteps';
 import { TurnChangesCard } from '../../shared/execution/TurnChangesCard';
+import { MessageTriggerAttribution } from './MessageTriggerAttribution';
 import {
   isSpeechTtsSupported,
   stopSpeechTts,
@@ -444,6 +446,9 @@ export function MessageItem(props: {
   const isSpeakingThis = () => speechState().messageId === props.message.id && speechState().status !== 'idle';
   const isPausedThis = () => isSpeakingThis() && speechState().status === 'paused';
   const mountedFresh = Date.now() - (props.message.createdAt ?? 0) < 6_000;
+  const triggerMeta = createMemo(
+    () => normalizeMessageTriggerMeta(props.message.trigger) ?? deriveMessageTriggerMeta(props.run?.request),
+  );
 
   return (
     <article
@@ -457,6 +462,7 @@ export function MessageItem(props: {
           'is-menu-open': moreOpen(),
           'is-folded': assistantFolded(),
           'is-speaking': isSpeakingThis(),
+          'has-trigger-boundary': Boolean(triggerMeta()),
         },
       ]}
     >
@@ -468,6 +474,7 @@ export function MessageItem(props: {
               <div class="message-author">
                 <Avatar bot={props.bot} size="small" />
                 <strong>{props.bot.name}</strong>
+                <MessageTriggerAttribution trigger={triggerMeta()} runId={props.message.runId} />
                 <time>{timestamp(props.message.createdAt, language())}</time>
                 <Show when={isSpeakingThis()}>
                   <span class={['msg-speaking-badge', { 'is-paused': isPausedThis() }]} role="status">
@@ -526,6 +533,10 @@ export function MessageItem(props: {
                         blocks: summary().codeBlockCount,
                       })
                     : t('common.longMsg.foldedMeta', { chars: summary().charCount.toLocaleString() })}
+                  <Show when={triggerMeta()}>
+                    {' '}
+                    <MessageTriggerAttribution trigger={triggerMeta()} runId={props.message.runId} stopPropagation />
+                  </Show>
                   <Show when={isSpeakingThis()}>
                     {' · '}
                     <span class={['msg-speaking-badge', { 'is-paused': isPausedThis() }]} role="status">

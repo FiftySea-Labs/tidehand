@@ -1,7 +1,7 @@
 import type React from 'react';
-import { useCallback, useEffect, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import * as FileSystem from 'expo-file-system';
-import type { EffectiveAclView } from '@tidehand/remote-protocol';
+import type { EffectiveAclView, MessageTriggerMeta } from '@tidehand/remote-protocol';
 import type { MobileArtifactPreviewPayload } from '../../components/ArtifactPreviewModal';
 import {
   cacheAttachmentThumbnailUri,
@@ -15,6 +15,8 @@ import { getHostArtifactsDir } from '../media/hostMediaCache';
 import { canBrowseWorkspaceTreeOnHost, formatRemoteErrorMessage } from '../security/aclPermissions';
 import type { MobileChatAttachment, MobileChatMessage, MobileConversationItem } from './botChatStore';
 import type { MobileControlActionRecord, MobileRunInspectDetail } from './controlAndInsightsStore';
+import { useFlowStore } from '../../stores/remoteStores';
+import type { MobileScheduleSummary } from '../flows/flowStore';
 import type {
   MobileArtifactRecord,
   MobileTurnChangeSetDetail,
@@ -42,6 +44,8 @@ export function useBotChatResourceActions(params: {
   setArtifactPreview: (v: MobileArtifactPreviewPayload | null) => void;
   setArtifactDownloadProgress: (v: { artifactId: string; percent: number } | null) => void;
   setShowInspector: (v: boolean) => void;
+  openInspectorSection: (section: string) => void;
+  navigateToRoute: (route: string) => void;
   setArchivedConversations: (v: MobileConversationItem[]) => void;
   setShowRunDetail: (v: boolean) => void;
   setLoadingRunDetail: (v: boolean) => void;
@@ -62,6 +66,7 @@ export function useBotChatResourceActions(params: {
   applyTurnChangeAction: RemoteAppActionsValue['applyTurnChangeAction'];
   listRunArtifacts: RemoteAppActionsValue['listRunArtifacts'];
   downloadArtifact: RemoteAppActionsValue['downloadArtifact'];
+  onOpenScheduleEditor?: (schedule: MobileScheduleSummary) => void;
 }) {
   const {
     botId,
@@ -84,6 +89,8 @@ export function useBotChatResourceActions(params: {
     setArtifactPreview,
     setArtifactDownloadProgress,
     setShowInspector,
+    openInspectorSection,
+    navigateToRoute,
     setArchivedConversations,
     setShowRunDetail,
     setLoadingRunDetail,
@@ -104,6 +111,7 @@ export function useBotChatResourceActions(params: {
     applyTurnChangeAction,
     listRunArtifacts,
     downloadArtifact,
+    onOpenScheduleEditor,
   } = params;
 
   const handleListWorkspaceFiles = useCallback(
@@ -374,6 +382,48 @@ export function useBotChatResourceActions(params: {
     [activeHostId, downloadArtifact, flashNotice, language, setArtifactDownloadProgress, setArtifactPreview],
   );
 
+  const navigateToRouteRef = useRef(navigateToRoute);
+  navigateToRouteRef.current = navigateToRoute;
+
+  const handleOpenExecutorInspector = useCallback(
+    (target: { entityKind: 'bot' | 'flow'; entityId: string; section: string }) => {
+      if (target.entityKind === 'bot' && target.entityId === botId) {
+        openInspectorSection(target.section);
+        return;
+      }
+      if (target.entityKind === 'bot') {
+        navigateToRouteRef.current(
+          `/bots/${encodeURIComponent(target.entityId)}?inspector=${encodeURIComponent(target.section)}`,
+        );
+      } else {
+        navigateToRouteRef.current(`/flows/${encodeURIComponent(target.entityId)}`);
+      }
+    },
+    [botId, openInspectorSection],
+  );
+
+  const onOpenScheduleEditorRef = useRef(onOpenScheduleEditor);
+  onOpenScheduleEditorRef.current = onOpenScheduleEditor;
+
+  const handleOpenTriggerDetail = useCallback(
+    (info: { trigger: MessageTriggerMeta; runId?: string }) => {
+      if (info.runId) {
+        void handleInspectRun(info.runId);
+        return;
+      }
+      const openEditor = onOpenScheduleEditorRef.current;
+      if (
+        openEditor &&
+        (info.trigger.kind === 'schedule' || info.trigger.kind === 'schedule_trial') &&
+        info.trigger.sourceId
+      ) {
+        const matched = useFlowStore.getState().schedules.find((s) => s.id === info.trigger.sourceId);
+        if (matched) openEditor(matched);
+      }
+    },
+    [handleInspectRun],
+  );
+
   return {
     handleListWorkspaceFiles,
     handleReadWorkspaceFile,
@@ -382,7 +432,9 @@ export function useBotChatResourceActions(params: {
     actionsByRunId,
     handleUndoControlAction,
     handleOpenInspector,
+    handleOpenExecutorInspector,
     handleInspectRun,
+    handleOpenTriggerDetail,
     changesByMessageId,
     handleOpenDiff,
     handleUndoDiff,

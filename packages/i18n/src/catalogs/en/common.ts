@@ -173,4 +173,12 @@ export const enCommon = defineMessages('common', {
   'common.session.actionDelete': 'Delete…',
   'common.session.planModeOn': 'Plan Mode enabled',
   'common.session.planModeOff': 'Plan Mode disabled',
+  // Automated assistant turn attribution (Desktop & Mobile)
+  'common.trigger.schedule': 'Scheduled',
+  'common.trigger.scheduleTrial': 'Test run',
+  'common.trigger.proactiveHeartbeat': 'Proactive check-in',
+  'common.trigger.proactiveWatcher': 'File watcher',
+  'common.trigger.proactiveNotice': 'System notice',
+  'common.trigger.followUp': 'Follow-up',
+  'common.trigger.delegationWakeup': 'Delegation update',
 });

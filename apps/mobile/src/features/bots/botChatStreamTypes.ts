@@ -1,6 +1,7 @@
 import type React from 'react';
 import type { NativeScrollEvent, NativeSyntheticEvent } from 'react-native';
 import type { LegendListRef } from '@legendapp/list';
+import type { MessageTriggerMeta } from '@tidehand/remote-protocol';
 import type { MobileExecutorInspectorTarget } from '../../components/AppliedActionList';
 import type { MobileLanguage } from '../../i18n';
 import type { A2uiSurfaceActionInput, MobileAttentionItem } from '../attention/attentionStore';
@@ -23,6 +24,7 @@ export interface BotChatMessageListProps {
   streamingMode?: MobileStreamingMode;
   ownerAccess: boolean;
   allowDownloadAttach: boolean;
+  allowEditSchedule?: boolean;
   topPadding: number;
   bottomPadding: number;
   artifactsByRun: Record<string, MobileArtifactRecord[]>;
@@ -80,6 +82,7 @@ export interface BotChatMessageListProps {
   onEditLastMessage?: () => void;
   onInspectFailedRun?: (runId: string) => void;
   onDismissFailedRun?: (runId: string) => void;
+  onOpenTriggerDetail?: (info: { trigger: MessageTriggerMeta; runId?: string }) => void;
   onNotice: (text: string) => void;
   navController?: MobileChatNavController;
 }

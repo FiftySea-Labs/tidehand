@@ -237,7 +237,12 @@ export function createFollowUps(store: Store, runs: Runs, bots: Bots) {
             instruction: 'Follow up on: ' + row.title + (row.reason ? '\nReason: ' + row.reason : ''),
             historyScope: 0,
           },
-          origin: { followUpId: row.id, sourceRunId: row.sourceRunId, sourceMessageId: row.sourceMessageId },
+          origin: {
+            followUpId: row.id,
+            sourceLabel: row.title,
+            sourceRunId: row.sourceRunId,
+            sourceMessageId: row.sourceMessageId,
+          },
         });
         store.put<FollowUp>(table, {
           ...latest,

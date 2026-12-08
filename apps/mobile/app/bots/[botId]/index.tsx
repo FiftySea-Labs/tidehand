@@ -271,9 +271,7 @@ export default function BotChatScreen() {
   const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const searchSeqRef = useRef(0);
   const sessionGuardRef = useRef<SessionSwitchGuard | null>(null);
-  if (!sessionGuardRef.current) {
-    sessionGuardRef.current = createSessionSwitchGuard();
-  }
+  sessionGuardRef.current ??= createSessionSwitchGuard();
   const modalTransitionRef = useRef(createModalTransitionController());
   const [retainedActionMenuMsg, clearRetainedActionMenuMsg] = useRetainedModalValue(actionMenuMsg);
   const [retainedSideQuestionAnchor, clearRetainedSideQuestionAnchor] = useRetainedModalValue(sideQuestionAnchor);
@@ -609,6 +607,26 @@ export default function BotChatScreen() {
     };
   }, [botId, initialSessionParam, loadBotConversation]);
 
+  const openInspectorSection = useCallback(
+    (section: string) => {
+      if (section === 'shell') {
+        flashNotice(tMobile(language, 'mobile.bots.hostOnlySettingOpenSettings'));
+        return;
+      }
+      if (section === 'capabilities') {
+        if (canInspectCapabilitiesOnHost(effectiveAcl, hostCapabilities)) {
+          setCapabilitiesInitialTab('skills');
+          setShowCapabilities(true);
+        } else {
+          setShowInspector(true);
+        }
+        return;
+      }
+      setShowInspector(true);
+    },
+    [effectiveAcl, flashNotice, hostCapabilities, language],
+  );
+
   const {
     handleListWorkspaceFiles,
     handleReadWorkspaceFile,
@@ -617,7 +635,9 @@ export default function BotChatScreen() {
     actionsByRunId,
     handleUndoControlAction,
     handleOpenInspector,
+    handleOpenExecutorInspector,
     handleInspectRun,
+    handleOpenTriggerDetail,
     changesByMessageId,
     handleOpenDiff,
     handleUndoDiff,
@@ -644,6 +664,8 @@ export default function BotChatScreen() {
     setArtifactPreview,
     setArtifactDownloadProgress,
     setShowInspector,
+    openInspectorSection,
+    navigateToRoute: (route) => router.push(route as never),
     setArchivedConversations,
     setShowRunDetail,
     setLoadingRunDetail,
@@ -664,44 +686,13 @@ export default function BotChatScreen() {
     applyTurnChangeAction,
     listRunArtifacts,
     downloadArtifact,
-  });
-
-  const openInspectorSection = useCallback(
-    (section: string) => {
-      if (section === 'shell') {
-        flashNotice(tMobile(language, 'mobile.bots.hostOnlySettingOpenSettings'));
-        return;
-      }
-      if (section === 'capabilities') {
-        if (canInspectCapabilitiesOnHost(effectiveAcl, hostCapabilities)) {
-          setCapabilitiesInitialTab('skills');
-          setShowCapabilities(true);
-        } else {
-          setShowInspector(true);
+    onOpenScheduleEditor: allowCreateSchedule
+      ? (rule) => {
+          setEditingSchedule(rule);
+          setShowAddSchedule(true);
         }
-        return;
-      }
-      setShowInspector(true);
-    },
-    [effectiveAcl, flashNotice, hostCapabilities, language],
-  );
-
-  const handleOpenExecutorInspector = useCallback(
-    (target: { entityKind: 'bot' | 'flow'; entityId: string; section: string }) => {
-      if (target.entityKind === 'bot' && target.entityId === botId) {
-        openInspectorSection(target.section);
-        return;
-      }
-      if (target.entityKind === 'bot') {
-        router.push(
-          `/bots/${encodeURIComponent(target.entityId)}?inspector=${encodeURIComponent(target.section)}` as never,
-        );
-      } else {
-        router.push(`/flows/${encodeURIComponent(target.entityId)}` as never);
-      }
-    },
-    [botId, openInspectorSection, router],
-  );
+      : undefined,
+  });
 
   useEffect(() => {
     if (!inspectorParam) return;
@@ -1036,6 +1027,7 @@ export default function BotChatScreen() {
             streamingMode={resolvedModelSelection.streamingMode}
             ownerAccess={ownerAccess}
             allowDownloadAttach={allowDownloadAttach}
+            allowEditSchedule={allowCreateSchedule}
             topPadding={topChromeHeight + 12}
             bottomPadding={bottomComposerClearance}
             artifactsByRun={artifactsByRun}
@@ -1084,6 +1076,7 @@ export default function BotChatScreen() {
             onEditLastMessage={canChat ? handleEditLastUserMessage : undefined}
             onInspectFailedRun={handleInspectFailedRun}
             onDismissFailedRun={handleDismissFailedRun}
+            onOpenTriggerDetail={handleOpenTriggerDetail}
             onNotice={flashNotice}
             navController={chatNav}
           />

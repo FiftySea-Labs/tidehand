@@ -560,18 +560,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       for (const item of runs) {
         const sid = item.sessionId ?? fallbackSessionId;
         if (!item.runId || !sid) continue;
-        const snapshot: MobileActiveRunStream = {
-          runId: item.runId,
-          status: item.status,
-          text: item.text,
-          reasoningText: item.reasoningText,
-          steps: item.steps,
-          ...(item.uiBlocks ? { uiBlocks: item.uiBlocks } : {}),
-          ...(item.error ? { error: item.error } : {}),
-          ...(item.errorDetail ? { errorDetail: item.errorDetail } : {}),
-          ...(item.endedAt !== undefined ? { endedAt: item.endedAt } : {}),
-          lastSeq: item.lastSeq,
-        };
+        const { sessionId: _omitSessionId, ...snapshot } = item;
         const merged = ctrl ? ctrl.seedActiveRun(snapshot) : snapshot;
         if (merged.endedAt !== undefined || !isRunStatusActive(merged.status)) {
           clearRunTarget(item.runId);

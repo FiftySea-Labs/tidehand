@@ -1,4 +1,5 @@
 import { deriveTurnNavEntries, type StructuredContextRef } from '@tidehand/composer-kit';
+import { deriveMessageTriggerMeta } from '@tidehand/remote-protocol';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { ControlActionRecord, Run } from '../../../shared/host';
 import { summarizeAnnotationRegions, type ImageAnnotationItem } from '../../../shared/image-annotation';
@@ -38,6 +39,7 @@ import type { ModelDirectory } from '../settings/model-types';
 import { Avatar } from './Avatar';
 import { BotComposer } from './BotComposer';
 import { formatCompactTokens } from './ContextGauge';
+import { MessageTriggerAttribution } from './MessageTriggerAttribution';
 import { MessageItem } from './MessageItem';
 import { isUserQueuedMessageRun } from './queued-run-utils';
 import { stopSpeechTts, useSpeechTtsState } from './useSpeechTts';
@@ -159,6 +161,7 @@ export function SecondarySessionPane(props: {
   const activeRun = () =>
     sessionRuns().find((r) => activeRunStatuses.has(r.status) && r.status !== 'queued') ??
     sessionRuns().find((r) => activeRunStatuses.has(r.status));
+  const activeRunTrigger = createMemo(() => deriveMessageTriggerMeta(activeRun()?.request));
   const displayActiveRun = createMemo(() =>
     resolveSessionDisplayActiveRun(activeRun(), sessionRuns(), liveAttentions.data(), {
       botId: props.bot.id,
@@ -550,11 +553,12 @@ export function SecondarySessionPane(props: {
               </For>
 
               <Show when={interim() || inProgress()}>
-                <article class="message-bot is-streaming">
+                <article class={['message-bot is-streaming', { 'has-trigger-boundary': Boolean(activeRunTrigger()) }]}>
                   <div class="message-copy">
                     <div class="message-author">
                       <Avatar bot={props.bot} size="small" />
                       <strong>{props.bot.name}</strong>
+                      <MessageTriggerAttribution trigger={activeRunTrigger()} runId={activeRun()?.id} />
                       <Show when={displayActiveRun()}>{(v) => <Status value={v().status} />}</Show>
                     </div>
                     <MessageSteps run={activeRun()} active hasFinalText={Boolean(interim().trim())} />

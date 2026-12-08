@@ -88,7 +88,7 @@ import {
 } from './bots/conversation-ops';
 import { createBotRunLifecycle } from './bots/run-lifecycle';
 import { createScheduleDigestStore } from './bots/schedule-digests';
-import { readBotSessionHistory, searchBotSessionHistory } from './bots/session-history';
+import { hydrateLegacyMessageTriggers, readBotSessionHistory, searchBotSessionHistory } from './bots/session-history';
 import {
   normalizeAutoCompactThreshold,
   normalizeAvatarColor,
@@ -930,7 +930,8 @@ export function createBots(
       const limit = input.limit === undefined ? 50 : integer(input.limit, 'limit', 1, 200);
       const beforeSeq =
         input.beforeSeq === undefined ? Infinity : integer(input.beforeSeq, 'beforeSeq', 1, Number.MAX_SAFE_INTEGER);
-      return querySessionMessagesPage<Message>(store, botId, sessionId, beforeSeq, limit);
+      const page = querySessionMessagesPage<Message>(store, botId, sessionId, beforeSeq, limit);
+      return { ...page, items: hydrateLegacyMessageTriggers(store, page.items) };
     },
     'conversations.create': (input) => {
       const botId = text(input.botId, 'botId', 200);

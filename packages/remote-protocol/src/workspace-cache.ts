@@ -15,6 +15,7 @@
 
 import type { EntityAvatarConfig } from '@tidehand/avatar-kit';
 import type { UnifiedInboxItem, UnifiedInboxSnapshot } from './inbox';
+import { normalizeMessageTriggerMeta, type MessageTriggerMeta } from './message-trigger';
 import type { RemoteScheduleFrequency } from './schedule-human';
 import type { EffectiveAclView } from './types';
 
@@ -189,7 +190,13 @@ export interface CachedSessionSnapshot {
   title?: string;
   lastSeq: number;
   updatedAt: number;
-  messages: Array<{ id: string; role: 'user' | 'assistant'; text: string; createdAt: number }>;
+  messages: Array<{
+    id: string;
+    role: 'user' | 'assistant';
+    text: string;
+    createdAt: number;
+    trigger?: MessageTriggerMeta;
+  }>;
 }
 
 export interface CachedGroupSessionSnapshot {
@@ -1030,12 +1037,16 @@ export class WorkspaceFrameCache {
         ...(snapshot.title ? { title: snapshot.title.slice(0, 120) } : {}),
         lastSeq: snapshot.lastSeq,
         updatedAt: snapshot.updatedAt,
-        messages: snapshot.messages.slice(-MAX_CACHED_MESSAGES_PER_SESSION).map((m) => ({
-          id: m.id,
-          role: m.role,
-          text: m.text.slice(0, 4_000),
-          createdAt: m.createdAt,
-        })),
+        messages: snapshot.messages.slice(-MAX_CACHED_MESSAGES_PER_SESSION).map((m) => {
+          const normalizedTrigger = normalizeMessageTriggerMeta(m.trigger);
+          return {
+            id: m.id,
+            role: m.role,
+            text: m.text.slice(0, 4_000),
+            createdAt: m.createdAt,
+            ...(normalizedTrigger ? { trigger: normalizedTrigger } : {}),
+          };
+        }),
       };
 
       const filtered = (existing?.recentSessions ?? []).filter((s) => s.sessionId !== trimmed.sessionId);

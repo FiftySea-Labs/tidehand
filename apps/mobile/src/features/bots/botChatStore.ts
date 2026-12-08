@@ -9,13 +9,18 @@ import {
   isTerminalRunStatus,
   MOBILE_CONTEXT_CAPABILITY,
   type FlowStepExecutionState,
+  type MessageTriggerMeta,
   type MobileClientContext,
   type RemoteRpcClient,
   type SteerFallbackReason,
 } from '@tidehand/remote-protocol';
 import { resolveMobileSettingsTarget } from './controlAndInsightsStore';
 import { normalizeSteerDeliveryResult, type NormalizedSteerDelivery } from './durableOutbox';
-import { applyRunEventToStream as reduceRunEventToStream } from './run-event-reducer';
+import {
+  applyRunEventToStream as reduceRunEventToStream,
+  extractRunTriggerMetadata,
+  mergeHydratedActiveRunStream,
+} from './run-event-reducer';
 
 export interface MobileBotSummary {
   id: string;
@@ -107,6 +112,7 @@ export interface MobileChatMessage {
   uiBlocks?: Array<Record<string, unknown>>;
   kind?: 'compaction' | 'delegation_result';
   delegation?: MobileDelegationResultMeta;
+  trigger?: MessageTriggerMeta;
   outboxEntryId?: string;
   outboxStatus?: 'queued_offline' | 'sending' | 'failed';
   outboxError?: string;
@@ -203,6 +209,8 @@ export interface MobileActiveRunStream {
   steps: Array<{ id: string; title: string; status: string; summary?: string }>;
   stepResults?: Record<string, FlowStepExecutionState>;
   uiBlocks?: Array<Record<string, unknown>>;
+  trigger?: MessageTriggerMeta;
+  startedAt?: number;
   error?: string;
   errorDetail?: MobileRunErrorDetail;
   endedAt?: number;
@@ -284,6 +292,7 @@ export function normalizeActiveBotRuns(rawActiveRuns: unknown): MobileHydratedAc
       reasoningText,
       steps,
       ...(uiBlocks && uiBlocks.length > 0 ? { uiBlocks } : {}),
+      ...extractRunTriggerMetadata(obj),
       ...(typeof obj.error === 'string' && obj.error.trim() ? { error: obj.error.trim() } : {}),
       ...(detail ? { errorDetail: detail } : {}),
       ...(typeof obj.endedAt === 'number' ? { endedAt: obj.endedAt } : {}),
@@ -830,6 +839,9 @@ export function createBotChatController(
     } else if (isTerminalStatus(next.status) && next.endedAt === undefined) {
       next.endedAt = Date.now();
     }
+    const meta = extractRunTriggerMetadata(raw);
+    if (!next.trigger && meta.trigger) next.trigger = meta.trigger;
+    if (next.startedAt === undefined && meta.startedAt !== undefined) next.startedAt = meta.startedAt;
     return next;
   }
 
@@ -951,28 +963,11 @@ export function createBotChatController(
      * stream cursor (`lastSeq`), mutating prior snapshots, or resurrecting settled runs.
      */
     seedActiveRun(snapshot: MobileActiveRunStream): MobileActiveRunStream {
-      const existing = activeRuns.get(snapshot.runId);
-      if (existing && (existing.endedAt !== undefined || existing.lastSeq > snapshot.lastSeq)) {
-        return existing;
+      const { merged, changed } = mergeHydratedActiveRunStream(activeRuns.get(snapshot.runId), snapshot, cloneStream);
+      if (changed) {
+        activeRuns.set(snapshot.runId, merged);
+        emit();
       }
-      const merged: MobileActiveRunStream = existing
-        ? {
-            ...cloneStream(existing),
-            status: snapshot.status,
-            text: snapshot.text.length > existing.text.length ? snapshot.text : existing.text,
-            reasoningText:
-              snapshot.reasoningText.length > existing.reasoningText.length
-                ? snapshot.reasoningText
-                : existing.reasoningText,
-            steps: snapshot.steps.length >= existing.steps.length ? [...snapshot.steps] : [...existing.steps],
-            ...(snapshot.uiBlocks && snapshot.uiBlocks.length >= (existing.uiBlocks?.length ?? 0)
-              ? { uiBlocks: [...snapshot.uiBlocks] }
-              : {}),
-            lastSeq: Math.max(existing.lastSeq, snapshot.lastSeq),
-          }
-        : cloneStream(snapshot);
-      activeRuns.set(snapshot.runId, merged);
-      emit();
       return merged;
     },
 

@@ -1,5 +1,10 @@
 import type { AppStateStatus } from 'react-native';
-import type { MobileAppState, MobileNetworkKind } from '@tidehand/remote-protocol';
+import {
+  normalizeMessageTriggerMeta,
+  type MessageTriggerMeta,
+  type MobileAppState,
+  type MobileNetworkKind,
+} from '@tidehand/remote-protocol';
 import type { MobileChatMessage, MobileConversationItem } from '../../features/bots/botChatStore';
 import type { MobileGroupSession } from '../../features/groups/groupChatStore';
 import type { HostPoolProfile } from '../../features/hosts/hostPool';
@@ -25,12 +30,25 @@ export function mapNetworkState(state: { isConnected?: boolean | null; type?: st
 
 export function toCacheableMessages(
   messages: readonly MobileChatMessage[],
-): Array<{ id: string; role: 'user' | 'assistant'; text: string; createdAt: number }> {
-  const out: Array<{ id: string; role: 'user' | 'assistant'; text: string; createdAt: number }> = [];
+): Array<{ id: string; role: 'user' | 'assistant'; text: string; createdAt: number; trigger?: MessageTriggerMeta }> {
+  const out: Array<{
+    id: string;
+    role: 'user' | 'assistant';
+    text: string;
+    createdAt: number;
+    trigger?: MessageTriggerMeta;
+  }> = [];
   for (const m of messages) {
     if (m.outboxEntryId) continue;
     if (m.role === 'user' || m.role === 'assistant') {
-      out.push({ id: m.id, role: m.role, text: m.text, createdAt: m.createdAt });
+      const normalizedTrigger = normalizeMessageTriggerMeta(m.trigger);
+      out.push({
+        id: m.id,
+        role: m.role,
+        text: m.text,
+        createdAt: m.createdAt,
+        ...(normalizedTrigger ? { trigger: normalizedTrigger } : {}),
+      });
     }
   }
   return out;
