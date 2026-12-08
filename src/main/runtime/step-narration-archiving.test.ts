@@ -6,6 +6,7 @@ import test from 'node:test';
 import { openWorkspace } from '../storage/sqlite';
 import { createRuntime } from './runs';
 import { AcpUpdateTranslator } from '../models/acp/translator';
+import { projectRunDetail } from '../remote/projector';
 import type { Domains, Models } from '../../shared/host';
 
 test('runs runtime archives pre-tool intermediate narration into stepNotes and keeps only final answer in run.text', async () => {
@@ -130,6 +131,11 @@ test('runs runtime falls back to last archived narration when a tool-only turn y
     const done = await runs.wait(run.id);
     assert.equal(done.status, 'succeeded');
     assert.equal(done.text, '已提交工具执行请求。');
+    assert.equal(
+      done.stepNotes?.length ?? 0,
+      0,
+      'duplicate trailing step note must be stripped when promoted to fallback final text',
+    );
   } finally {
     await runtime.shutdown();
     store.close();
@@ -157,4 +163,95 @@ test('AcpUpdateTranslator archives pre-tool narration on tool_call and preserves
 
   assert.equal(toolBoundaries, 1);
   assert.equal(translator.accumulatedText, '最终结论：配置正常。');
+});
+
+test('runs runtime archives prior turn narration before auto-continuation turn starts', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-step-narration-continue-'));
+  const store = openWorkspace(dir);
+  const runtime = createRuntime(store);
+  try {
+    const domains: Domains = {
+      handlers: {},
+      prepare: () => ({
+        messages: [{ role: 'user', content: 'Complete the 2-step plan' }],
+        sessionMode: 'new_ephemeral',
+      }),
+      settle: () => {},
+      callTool: async () => ({ ok: true }),
+      ensureSession: () => 'sess-cont',
+    };
+
+    let turn = 0;
+    const liveTexts: string[] = [];
+    const models: Models = {
+      handlers: {},
+      execute: async (execution) => {
+        turn += 1;
+        if (turn === 1) {
+          const attId = execution.attempt({ model: 'test' });
+          await execution.callTool(attId, 'call-1', 'read_file', { path: 'a.txt' });
+          execution.phase(attId, 'terminal');
+          execution.delta('Step 1 done. Next I will verify step 2.');
+          return { text: 'Step 1 done. Next I will verify step 2.' };
+        }
+        execution.delta('Final answer after continuation.');
+        liveTexts.push(runtime.runs.get(execution.run.id)?.text ?? '');
+        return { text: 'Final answer after continuation.' };
+      },
+    };
+
+    runtime.configure(domains, models);
+    runtime.resume();
+    const run = runtime.runs.start({
+      requestId: 'req-narration-continue',
+      trigger: 'bot_message',
+      executor: { kind: 'bot', id: 'bot-1' },
+      target: { sessionId: 'sess-cont' },
+      input: { text: 'Complete the 2-step plan' },
+      origin: { continueUntilDone: true },
+    });
+    const done = await runtime.runs.wait(run.id);
+    assert.equal(turn, 2);
+    assert.equal(done.status, 'succeeded');
+    assert.equal(done.text, 'Final answer after continuation.');
+    assert.equal(done.stepNotes?.length, 1);
+    assert.equal(done.stepNotes?.[0]?.text, 'Step 1 done. Next I will verify step 2.');
+    assert.equal(liveTexts[0], '', 'turn 2 live buffer must start clean without turn 1 text glued');
+  } finally {
+    await runtime.shutdown();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('projectRunDetail trims 80 full-size CJK stepNotes below the 550 KiB soft relay frame budget', () => {
+  const longCjkNote = '核查到期域名价格与历史存档进度记录。'.repeat(220); // ~3,960 CJK chars ≈ 11.8 KiB each
+  const stepNotes = Array.from({ length: 80 }, (_, idx) => ({
+    id: `note-${idx + 1}`,
+    text: longCjkNote,
+    createdAt: 1000 + idx,
+    afterStepCount: idx,
+  }));
+  const rawRun = {
+    id: 'run-cjk-heavy',
+    version: 1,
+    status: 'succeeded',
+    lastSeq: 120,
+    createdAt: 1000,
+    request: {
+      requestId: 'req-1',
+      trigger: 'bot_message',
+      executor: { kind: 'bot', id: 'bot-1' },
+      target: { sessionId: 'sess-1' },
+      input: { text: 'check domains' },
+    },
+    text: '查完了，共筛选出 5 个候选域名。',
+    stepNotes,
+  };
+
+  const projected = projectRunDetail(rawRun) as Record<string, unknown>;
+  const bytes = Buffer.byteLength(JSON.stringify(projected), 'utf8');
+  assert.ok(bytes <= 550 * 1024, `Expected projected bytes <= 550 KiB, got ${bytes}`);
+  assert.equal(projected.stepNotesTruncated, true);
+  assert.ok(Array.isArray(projected.stepNotes) && projected.stepNotes.length <= 40);
 });

@@ -37,6 +37,9 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
   let closed = false;
   let sessionId: string | undefined;
   let streamedText = '';
+  let turnStreamed = false;
+  let anyStreamed = false;
+  let needsTurnParagraphBreak = false;
   let completedEmitted = false;
   let compactBoundarySeen = false;
   let requestCounter = 0;
@@ -194,14 +197,30 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
       }
       if (msg.type === 'stream_event') {
         const event = record(msg.event);
+        if (event.type === 'message_start') {
+          if (turnStreamed && streamedText.length > 0 && !/\s$/u.test(streamedText)) {
+            needsTurnParagraphBreak = true;
+          }
+          turnStreamed = false;
+          return;
+        }
         if (event.type === 'content_block_start' && str(record(event.content_block).type) === 'tool_use') {
+          turnStreamed = false;
+          needsTurnParagraphBreak = false;
           client.notify?.({ type: 'tool_boundary' });
           return;
         }
         const delta = record(event.delta);
         if (delta.type === 'text_delta' && typeof delta.text === 'string') {
-          streamedText += delta.text;
-          client.notify?.({ type: 'delta', text: delta.text });
+          let chunk = delta.text;
+          if (needsTurnParagraphBreak && chunk.length > 0 && !/^\s/u.test(chunk)) {
+            chunk = `\n\n${chunk}`;
+          }
+          needsTurnParagraphBreak = false;
+          turnStreamed = true;
+          anyStreamed = true;
+          streamedText += chunk;
+          client.notify?.({ type: 'delta', text: chunk });
         } else if (delta.type === 'thinking_delta' && typeof delta.thinking === 'string') {
           client.notify?.({ type: 'reasoning', text: delta.thinking });
         }
@@ -211,16 +230,39 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
         const content = record(msg.message).content;
         if (Array.isArray(content)) {
           let sawToolUse = false;
+          const alreadyStreamedThisTurn = turnStreamed;
+          let emittedInThisMessage = false;
           for (const block of content) {
             const b = record(block);
             if (b.type === 'tool_use') sawToolUse = true;
-            if (!streamedText && b.type === 'text' && typeof b.text === 'string' && b.text) {
-              streamedText += b.text;
-              client.notify?.({ type: 'delta', text: b.text });
+            if (!alreadyStreamedThisTurn && b.type === 'text' && typeof b.text === 'string' && b.text) {
+              let chunk = b.text;
+              if (
+                (needsTurnParagraphBreak || emittedInThisMessage) &&
+                streamedText.length > 0 &&
+                !/\s$/u.test(streamedText) &&
+                !/^\s/u.test(chunk)
+              ) {
+                chunk = `\n\n${chunk}`;
+              }
+              needsTurnParagraphBreak = false;
+              emittedInThisMessage = true;
+              turnStreamed = true;
+              anyStreamed = true;
+              streamedText += chunk;
+              client.notify?.({ type: 'delta', text: chunk });
             }
           }
           if (sawToolUse) {
+            turnStreamed = false;
+            needsTurnParagraphBreak = false;
             client.notify?.({ type: 'tool_boundary' });
+          } else if (emittedInThisMessage) {
+            // Prepare for any subsequent non-tool assistant message in the same turn.
+            if (streamedText.length > 0 && !/\s$/u.test(streamedText)) {
+              needsTurnParagraphBreak = true;
+            }
+            turnStreamed = false;
           }
         }
         return;
@@ -229,7 +271,8 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
         completedEmitted = true;
         const isSuccess = msg.subtype === 'success' && msg.is_error !== true;
         const resultText = str(msg.result);
-        if (isSuccess && !streamedText && resultText) {
+        if (isSuccess && !anyStreamed && resultText) {
+          anyStreamed = true;
           streamedText = resultText;
           client.notify?.({ type: 'delta', text: resultText });
         }
@@ -278,6 +321,9 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
 
   async function startNativeTurn(params: Data) {
     streamedText = '';
+    turnStreamed = false;
+    anyStreamed = false;
+    needsTurnParagraphBreak = false;
     completedEmitted = false;
     compactBoundarySeen = false;
     sessionId = str(params.resume);
@@ -378,6 +424,9 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
 
   async function startNativeCompact(params: Data) {
     streamedText = '';
+    turnStreamed = false;
+    anyStreamed = false;
+    needsTurnParagraphBreak = false;
     completedEmitted = false;
     compactBoundarySeen = false;
     sessionId = str(params.resume);

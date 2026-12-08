@@ -245,6 +245,12 @@ export function MessageSteps(props: {
       }
     } else if (declared().length > 0) {
       parts.push(t('desktop.execution.plannedStepsCount', { count: declared().length }));
+    } else if (stepNotes().length > 0 && parts.length === 0) {
+      parts.push(
+        props.active
+          ? t('desktop.execution.thinking')
+          : t('desktop.execution.progressNotesCount', { count: stepNotes().length }),
+      );
     }
     if (!reasoning() && !props.active && duration()) {
       parts.push(duration());
@@ -329,18 +335,24 @@ export function MessageSteps(props: {
             </Show>
             <Show when={timeline().length > 0}>
               <ul class="step-list">
-                <For each={timeline()}>
-                  {(entry) => (
+                <For each={timeline()} keyed={(entry) => entry.id}>
+                  {(entryAccessor) => (
                     <Show
-                      when={entry.kind === 'step'}
+                      when={entryAccessor().kind === 'step'}
                       fallback={
                         <li class="step-note-row">
-                          <p class="step-note-text">{entry.kind === 'note' ? entry.text : ''}</p>
+                          <p class="step-note-text">
+                            {(() => {
+                              const e = entryAccessor();
+                              return e.kind === 'note' ? e.text : '';
+                            })()}
+                          </p>
                         </li>
                       }
                     >
                       {(() => {
-                        const step = entry.kind === 'step' ? entry.step : undefined;
+                        const e = entryAccessor();
+                        const step = e.kind === 'step' ? e.step : undefined;
                         if (!step) return null;
                         return (
                           <li class={`step-row step-${step.status}`}>

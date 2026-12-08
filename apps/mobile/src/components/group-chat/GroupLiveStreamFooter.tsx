@@ -100,6 +100,7 @@ export const GroupLiveStreamFooter = React.memo(function GroupLiveStreamFooter(p
               language={props.language}
               reasoningText={entry.stream.reasoningText}
               steps={entry.stream.steps}
+              stepNotes={entry.stream.stepNotes}
               active
               hasFinalText={Boolean(entry.stream.text?.trim())}
               runId={entry.stream.runId}

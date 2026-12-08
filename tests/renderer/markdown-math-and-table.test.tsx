@@ -1,5 +1,11 @@
+import { createSignal } from 'solid-js';
 import { describe, expect, it } from 'vitest';
+import {
+  applyStepNoteOverlay,
+  mergeRemoteRunOverlay,
+} from '../../src/renderer/features/bots/page/createRemoteRunOverlay';
 import { MarkdownContent } from '../../src/renderer/shared/execution/MarkdownContent';
+import { MessageSteps } from '../../src/renderer/shared/execution/MessageSteps';
 import {
   getMarkdownCacheStats,
   renderInlineCellHtml,
@@ -7,6 +13,7 @@ import {
   resetMarkdownParserCacheStats,
   splitMarkdownSegments,
 } from '../../src/renderer/shared/execution/markdown-parser';
+import type { Run } from '../../src/shared/host';
 import { flushUi, renderWithProviders } from './render-helper';
 
 describe('MarkdownContent math currency guard, remend streaming, and interactive wide tables', () => {
@@ -110,5 +117,97 @@ describe('MarkdownContent math currency guard, remend streaming, and interactive
     } finally {
       view.unmount();
     }
+  });
+
+  it('keeps MarkdownTableBlock mounted across streaming row updates and preserves cross-table reference links', async () => {
+    const row1 = '| Domain | Price |\n| --- | --- |\n| filmwits.com | $12.08 |';
+    const row2 = `${row1}\n| spotgy.com | $12.08 |`;
+    const [text, setText] = createSignal(row1);
+    const view = renderWithProviders(() => <MarkdownContent text={text()} streaming />, { language: 'en' });
+    try {
+      await flushUi();
+      const firstCard = view.container.querySelector('.md-table-card');
+      expect(firstCard).toBeTruthy();
+      setText(row2);
+      await flushUi();
+      const secondCard = view.container.querySelector('.md-table-card');
+      expect(secondCard).toBe(firstCard);
+      expect(secondCard?.querySelectorAll('tbody tr').length).toBe(2);
+    } finally {
+      view.unmount();
+    }
+
+    const refDoc = [
+      'See [Namecheap][nc] before checking the table:',
+      '',
+      '| Domain | Price |',
+      '| --- | --- |',
+      '| filmwits.com | $12.08 |',
+      '',
+      '[nc]: https://www.namecheap.com',
+    ].join('\n');
+    const segs = splitMarkdownSegments(refDoc);
+    expect(segs.some((s) => s.kind === 'table')).toBe(true);
+    const proseSeg = segs.find((s) => s.kind === 'markdown');
+    expect(proseSeg && proseSeg.kind === 'markdown').toBe(true);
+    if (proseSeg && proseSeg.kind === 'markdown') {
+      const html = renderProseHtml(proseSeg.text, false, 'Load');
+      expect(html).toContain('https://www.namecheap.com');
+    }
+  });
+
+  it('renders a non-empty summary label in MessageSteps when only stepNotes are present and merges remote run.stepNote overlay', async () => {
+    const notesOnlyRun: Run = {
+      id: 'run-notes-only',
+      version: 1,
+      status: 'running',
+      lastSeq: 2,
+      createdAt: 1000,
+      request: {
+        requestId: 'req-1',
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: 'bot-1' },
+        target: { sessionId: 'sess-1' },
+        input: { text: 'check' },
+      },
+      text: '',
+      stepNotes: [{ id: 'note-1', text: '先扫描清单。', createdAt: 1000, afterStepCount: 0 }],
+    };
+
+    const view = renderWithProviders(() => <MessageSteps run={notesOnlyRun} />, { language: 'zh-CN' });
+    try {
+      await flushUi();
+      const summary = view.container.querySelector('.message-steps-summary')?.textContent?.trim();
+      expect(summary).toContain('1 条进展记录');
+    } finally {
+      view.unmount();
+    }
+
+    // Remote desktop overlay resets pre-tool chatter on run.stepNote instead of concatenating onto stale item.text.
+    const staleAuthoritative: Run = {
+      ...notesOnlyRun,
+      text: '先扫描 12-08 已删除清单。',
+      stepNotes: undefined,
+    };
+    const afterNote = applyStepNoteOverlay(
+      { 'run-notes-only': { text: '先扫描 12-08 已删除清单。' } },
+      'run-notes-only',
+      {
+        resetText: true,
+        note: { id: 'note-1', text: '先扫描 12-08 已删除清单。', createdAt: 1000, afterStepCount: 0 },
+      },
+      2,
+    );
+    const afterFinalDelta = {
+      ...afterNote,
+      'run-notes-only': {
+        ...afterNote['run-notes-only'],
+        text: '最终回复：完成。',
+      },
+    };
+    const merged = mergeRemoteRunOverlay(staleAuthoritative, afterFinalDelta['run-notes-only']);
+    expect(merged.text).toBe('最终回复：完成。');
+    expect(merged.stepNotes?.length).toBe(1);
+    expect(merged.stepNotes?.[0]?.text).toBe('先扫描 12-08 已删除清单。');
   });
 });

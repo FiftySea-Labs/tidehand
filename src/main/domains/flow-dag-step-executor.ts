@@ -349,12 +349,15 @@ function makeSubExecution(
         });
       }
     },
-    archiveInterimText: () => {
+    archiveInterimText: (explicitText?: string) => {
+      const archived = (explicitText ?? stepText).trim();
       if (stepText.trim()) {
         lastStepText = stepText;
         stepText = '';
       }
-      parent.archiveInterimText?.();
+      if (archived) {
+        parent.archiveInterimText?.(archived);
+      }
     },
     ...(streamHooks?.onStepDelta
       ? {

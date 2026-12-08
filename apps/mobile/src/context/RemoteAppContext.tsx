@@ -408,6 +408,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
             endedAt: caught.endedAt ?? Date.now(),
             ...(caught.reasoningText ? { reasoningText: caught.reasoningText } : {}),
             ...(caught.steps.length > 0 ? { steps: caught.steps } : {}),
+            ...(caught.stepNotes?.length ? { stepNotes: caught.stepNotes } : {}),
             retryable: true,
             source: 'live',
           });

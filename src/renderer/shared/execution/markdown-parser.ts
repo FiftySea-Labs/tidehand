@@ -401,14 +401,26 @@ function pushProseOrTableSegments(segments: ContentSegment[], prose: string): vo
     segments.push({ key: `${segments.length}:markdown`, kind: 'markdown', text: prose });
     return;
   }
+  const defBlocks = tokens
+    .filter((tok) => tok.type === 'def')
+    .map((tok) => tok.raw.trimEnd())
+    .filter(Boolean);
+  const defsSuffix = defBlocks.length > 0 ? `\n\n${defBlocks.join('\n')}` : '';
   let proseBuffer = '';
   const flushProse = () => {
     if (proseBuffer.trim()) {
-      segments.push({ key: `${segments.length}:markdown`, kind: 'markdown', text: proseBuffer });
+      segments.push({
+        key: `${segments.length}:markdown`,
+        kind: 'markdown',
+        text: defsSuffix ? `${proseBuffer.trimEnd()}${defsSuffix}` : proseBuffer,
+      });
     }
     proseBuffer = '';
   };
   for (const tok of tokens) {
+    if (tok.type === 'def') {
+      continue;
+    }
     if (tok.type === 'table') {
       flushProse();
       const tbl = tok as Tokens.Table;

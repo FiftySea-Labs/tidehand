@@ -49,3 +49,10 @@ test('computeDesktopTableLayout keeps narrow tables below prose measure so width
   assert.equal(layout.columns.length, 2);
   assert.ok(layout.minTableWidth < 400);
 });
+
+test('serializeTableToCsv strips <br> tags and inline italic markers cleanly', () => {
+  const csv = serializeTableToCsv(['Name', 'Notes'], [['*filmwits.com*', 'Line 1<br>Line 2<br/>_emphasis_']]);
+  assert.ok(!csv.includes('<br'));
+  assert.ok(csv.includes('filmwits.com'));
+  assert.ok(csv.includes('Line 1 Line 2 emphasis'));
+});

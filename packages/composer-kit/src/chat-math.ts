@@ -30,7 +30,28 @@ const STRONG_MATH_SIGNAL_RE = /[\\^_{}=<>±×÷∑∫√∞≠≤≥≈]/u;
 const CURRENCY_PROSE_START_RE =
   /^\d[\d,]*(?:\.\d+)?(?:\s*[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]|\s+[A-Za-z]{2,}|\s*\/)/u;
 const TRAILING_PROSE_OR_PATH_RE = /[/:;,、，。！？]$/u;
-const ENV_VAR_SEGMENT_RE = /^[A-Z_][A-Z0-9_]*\/?$/u;
+const ENV_VAR_SEGMENT_RE = /^[A-Z_][A-Z0-9_]*[/:.\-]$/u;
+const DANGLING_OPEN_BRACKET_RE = /[([{]$/u;
+const NUMBER_DANGLING_OPERATOR_RE = /^\d[\d,]*(?:\.\d+)?\s*[+\-*/]$/u;
+
+function hasUnbalancedBrackets(tex: string): boolean {
+  let openRoundSquare = 0;
+  let closeRoundSquare = 0;
+  let openBraces = 0;
+  let closeBraces = 0;
+  for (let i = 0; i < tex.length; i += 1) {
+    const ch = tex[i];
+    if (ch === '\\') {
+      i += 1;
+      continue;
+    }
+    if (ch === '(' || ch === '[') openRoundSquare += 1;
+    else if (ch === ')' || ch === ']') closeRoundSquare += 1;
+    else if (ch === '{') openBraces += 1;
+    else if (ch === '}') closeBraces += 1;
+  }
+  return openRoundSquare !== closeRoundSquare || openBraces !== closeBraces;
+}
 
 function isEscapedAt(source: string, index: number): boolean {
   let backslashes = 0;
@@ -73,7 +94,10 @@ export function isLikelyCurrencyOrProseMath(tex: string): boolean {
   if (CJK_SENTENCE_PUNCT_RE.test(tex)) return true;
   if (CURRENCY_PROSE_START_RE.test(tex)) return true;
   if (TRAILING_PROSE_OR_PATH_RE.test(tex)) return true;
-  if (ENV_VAR_SEGMENT_RE.test(tex) && tex.endsWith('/')) return true;
+  if (ENV_VAR_SEGMENT_RE.test(tex)) return true;
+  if (DANGLING_OPEN_BRACKET_RE.test(tex)) return true;
+  if (NUMBER_DANGLING_OPERATOR_RE.test(tex)) return true;
+  if (hasUnbalancedBrackets(tex)) return true;
 
   const cjkMatches = tex.match(CJK_CHAR_RE);
   if (cjkMatches && cjkMatches.length >= 2 && !STRONG_MATH_SIGNAL_RE.test(tex)) {

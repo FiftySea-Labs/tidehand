@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseInlineSpans, parseRichBlocks, type MobileActiveRunStream } from './botChatStore';
+import {
+  normalizeMobileFailedRunSummary,
+  parseInlineSpans,
+  parseRichBlocks,
+  type MobileActiveRunStream,
+} from './botChatStore';
 import { applyRunEventToStream, mergeHydratedActiveRunStream } from './run-event-reducer';
 import { computeMarkdownTableLayout } from './tableLayout';
 
@@ -20,11 +25,25 @@ test('Mobile parseInlineSpans blocks currency dollar false positives and parses 
     false,
   );
 
-  const validMath = parseInlineSpans('公式 $E = mc^2$ 与 \\(a^2 + b^2\\)');
+  const validMath = parseInlineSpans('公式 $E = mc^2$ 与 \\(a^2 + b^2\\) 与 $a * b * c$');
   const mathSpans = validMath.filter((s) => s.kind === 'math');
   assert.deepEqual(
     mathSpans.map((s) => (s.kind === 'math' ? s.text : '')),
-    ['E = mc^2', 'a^2 + b^2'],
+    ['E = mc^2', 'a^2 + b^2', 'a * b * c'],
+  );
+
+  // Guard edge cases: parenthesized currency, env var hyphens, and currency + operator.
+  assert.equal(
+    parseInlineSpans('价格 $100 ($x)').some((s) => s.kind === 'math'),
+    false,
+  );
+  assert.equal(
+    parseInlineSpans('echo "$FOO-$BAR"').some((s) => s.kind === 'math'),
+    false,
+  );
+  assert.equal(
+    parseInlineSpans('总计 $100+$x 元').some((s) => s.kind === 'math'),
+    false,
   );
 });
 
@@ -88,6 +107,53 @@ test('Mobile run-event-reducer handles run.stepNote archiving and resets interim
   );
   assert.equal(merged.merged.text, 'short final');
   assert.equal(merged.merged.stepNotes?.length, 1);
+
+  // Sliding window at the 40-note projection cap: length stays 40, but trailing note ID advances -> text resets.
+  const existing40 = Array.from({ length: 40 }, (_, i) => ({
+    id: `n-${i + 1}`,
+    text: `step note ${i + 1}`,
+    createdAt: 1000 + i,
+    afterStepCount: i,
+  }));
+  const snapshot40Advanced = Array.from({ length: 40 }, (_, i) => ({
+    id: `n-${i + 2}`,
+    text: `step note ${i + 2}`,
+    createdAt: 1001 + i,
+    afterStepCount: i + 1,
+  }));
+  const mergedWindow = mergeHydratedActiveRunStream(
+    {
+      runId: 'run-40cap',
+      status: 'running',
+      text: 'stale long narration before note 41',
+      reasoningText: '',
+      steps: [],
+      stepNotes: existing40,
+      lastSeq: 50,
+    },
+    {
+      runId: 'run-40cap',
+      status: 'running',
+      text: 'fresh',
+      reasoningText: '',
+      steps: [],
+      stepNotes: snapshot40Advanced,
+      lastSeq: 55,
+    },
+    (s) => ({ ...s, steps: [...s.steps], ...(s.stepNotes ? { stepNotes: [...s.stepNotes] } : {}) }),
+  );
+  assert.equal(mergedWindow.merged.text, 'fresh');
+  assert.equal(mergedWindow.merged.stepNotes?.at(-1)?.id, 'n-41');
+
+  // normalizeMobileFailedRunSummary preserves stepNotes for failed-turn activity panels.
+  const failedSummary = normalizeMobileFailedRunSummary({
+    id: 'run-fail-1',
+    status: 'failed',
+    error: 'EXECUTION_FAILED',
+    stepNotes: [{ id: 'nf-1', text: '先查接口状态。', createdAt: 1000, afterStepCount: 0 }],
+  });
+  assert.equal(failedSummary?.stepNotes?.length, 1);
+  assert.equal(failedSummary?.stepNotes?.[0]?.text, '先查接口状态。');
 });
 
 test('Mobile tableLayout protects indivisible domain and price tokens', () => {

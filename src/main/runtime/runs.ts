@@ -15,7 +15,6 @@ import {
   type RunRequest,
   type Runs,
   type RunStatus,
-  type RunStepNote,
   type AttemptPhase,
 } from '../../shared/host';
 import type { WorkspaceStore } from '../storage/sqlite';
@@ -39,6 +38,7 @@ import {
 } from './run-parking';
 import { createRunSteerAndQueueHandlers } from './run-steer-handlers';
 import { recoverRunsOnBoot, STALE_RESTORE_QUEUE_MS } from './run-recovery';
+import { buildRunTiming, prepareStepNoteUpdate, resolveSettledTextAndStepNotes } from './step-notes';
 
 export { STALE_RESTORE_QUEUE_MS };
 
@@ -487,28 +487,8 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
     let timer: ReturnType<typeof setTimeout> | undefined;
     let sendIntentAt: number | undefined;
     let firstTokenAt: number | undefined;
-    function buildTiming(runNow: Run, endedAt: number, usage?: Run['usage']): Run['timing'] {
-      const started = runNow.startedAt ?? sendIntentAt ?? runNow.createdAt;
-      const queuedMs = runNow.startedAt !== undefined ? Math.max(0, runNow.startedAt - runNow.createdAt) : undefined;
-      const durationMs = Math.max(0, endedAt - started);
-      const ttftMs =
-        firstTokenAt !== undefined && sendIntentAt !== undefined && firstTokenAt >= sendIntentAt
-          ? firstTokenAt - sendIntentAt
-          : undefined;
-      const generationMs = firstTokenAt !== undefined && endedAt >= firstTokenAt ? endedAt - firstTokenAt : undefined;
-      const outTokens = (usage?.outputTokens ?? 0) + (usage?.reasoningTokens ?? 0);
-      const tokensPerSec =
-        generationMs !== undefined && generationMs >= 100 && outTokens > 0
-          ? Math.round((outTokens / (generationMs / 1000)) * 10) / 10
-          : undefined;
-      return {
-        ...(queuedMs !== undefined ? { queuedMs } : {}),
-        ...(ttftMs !== undefined ? { ttftMs } : {}),
-        durationMs,
-        ...(generationMs !== undefined ? { generationMs } : {}),
-        ...(tokensPerSec !== undefined ? { tokensPerSec } : {}),
-      };
-    }
+    const buildTiming = (runNow: Run, endedAt: number, usage?: Run['usage']) =>
+      buildRunTiming({ run: runNow, endedAt, sendIntentAt, firstTokenAt, usage });
     function flush() {
       if (timer) clearTimeout(timer);
       timer = undefined;
@@ -546,32 +526,24 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       coordinator.notifyChanged();
     }
 
-    function archiveInterimText() {
+    function archiveInterimText(explicitText?: string) {
       if (signal.aborted) return;
       const current = get(run.id);
-      if (!current || terminal(current.status)) {
-        buffer = '';
-        return;
-      }
-      const combined = (current.text + buffer).trim();
+      const pendingBuffer = buffer;
       buffer = '';
-      if (!combined) return;
-      const noteText = combined.slice(0, 4_000);
-      const note: RunStepNote = {
-        id: `note:${randomUUID()}`,
-        text: noteText,
+      if (!current || terminal(current.status)) return;
+      const next = prepareStepNoteUpdate({
+        currentText: current.text,
+        buffer: pendingBuffer,
+        explicitText,
+        existing: current.stepNotes,
+        stepCount: current.steps?.length ?? 0,
         createdAt: now(),
-        afterStepCount: current.steps?.length ?? 0,
-      };
-      const existingNotes = current.stepNotes ?? [];
-      const stepNotes = [...existingNotes.slice(-79), note];
-      lastArchivedNarration = combined;
-      update(
-        run.id,
-        'step_note',
-        { text: '', stepNotes },
-        run.request.trigger === 'follow_up' ? { resetText: true } : { note, resetText: true },
-      );
+        isFollowUp: run.request.trigger === 'follow_up',
+      });
+      if (!next) return;
+      if (next.shouldResetText || !lastArchivedNarration) lastArchivedNarration = next.combined;
+      update(run.id, 'step_note', next.patch, next.payload);
       publish();
     }
 
@@ -976,6 +948,9 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
           break;
         }
         turnToolCalls = 0;
+        // Archive previous turn's interim answer into stepNotes before starting the continuation turn
+        // so live streaming deltas never glue onto the prior turn and prior narration is preserved.
+        archiveInterimText(answerText);
         // Mutate messages in place so `execution.prepared` keeps its object identity for tool-index lookups.
         execution.prepared.messages = [
           ...execution.prepared.messages,
@@ -1010,10 +985,15 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
           usageRaw && typeof usageRaw === 'object' && !Array.isArray(usageRaw) ? (usageRaw as Run['usage']) : undefined;
         const currentRun = get(run.id)!;
         const endedAt = now();
-        const rawFinalText = result.text ?? currentRun.text;
-        const finalText = rawFinalText.trim().length > 0 ? rawFinalText : lastArchivedNarration;
+        const settled = resolveSettledTextAndStepNotes({
+          resultText: result.text,
+          runText: currentRun.text,
+          lastArchivedNarration,
+          stepNotes: currentRun.stepNotes,
+        });
         finish(run.id, execution.prepared, finalStatus, {
-          text: finalText,
+          text: settled.text,
+          ...(settled.stepNotes !== undefined ? { stepNotes: settled.stepNotes } : {}),
           result: result.data,
           endedAt,
           timing: buildTiming(currentRun, endedAt, usage),

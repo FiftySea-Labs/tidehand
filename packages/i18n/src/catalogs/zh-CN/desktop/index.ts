@@ -39,6 +39,7 @@ export const zhCNDesktopCore = defineTranslation(enDesktopCore, {
   'desktop.execution.thought': '思考过程',
   'desktop.execution.thoughtFor': '已思考 {duration}',
   'desktop.execution.stepsCount': { other: '{count} 个执行步骤' },
+  'desktop.execution.progressNotesCount': { other: '{count} 条进展记录' },
   'desktop.execution.plannedStepsCount': { other: '{count} 个计划步骤' },
   'desktop.execution.filesChanged': { other: '已修改 {count} 个文件' },
   'desktop.bots.tone.coral': '珊瑚',

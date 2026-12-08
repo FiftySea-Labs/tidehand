@@ -39,6 +39,9 @@ test('chat-math blocks currency false positives across CJK prose and parenthesiz
   assert.deepEqual(extractAllInlineMath('环境变量 $HOME/$USER 与 $PATH'), []);
   assert.deepEqual(extractAllInlineMath('100$ 和 200$ 对比'), []);
   assert.deepEqual(extractAllInlineMath('escaped \\$x^2$ should not trigger'), []);
+  assert.deepEqual(extractAllInlineMath('价格 $100 ($x)'), []);
+  assert.deepEqual(extractAllInlineMath('echo "$FOO-$BAR"'), []);
+  assert.deepEqual(extractAllInlineMath('总计 $100+$x 元'), []);
 });
 
 test('chat-math preserves genuine inline and display LaTeX expressions', () => {
@@ -63,6 +66,11 @@ test('chat-math preserves genuine inline and display LaTeX expressions', () => {
 
   assert.deepEqual(extractAllInlineMath('中文公式 $总价 = 单价 \\times 数量$ 生效'), [
     { raw: '$总价 = 单价 \\times 数量$', tex: '总价 = 单价 \\times 数量', display: false },
+  ]);
+
+  assert.deepEqual(extractAllInlineMath('半开区间 $[0, 1)$ 与乘积 $a * b * c$'), [
+    { raw: '$[0, 1)$', tex: '[0, 1)', display: false },
+    { raw: '$a * b * c$', tex: 'a * b * c', display: false },
   ]);
 });
 

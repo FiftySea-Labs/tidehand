@@ -1,5 +1,5 @@
 import { COLLAPSED_CODE_LINES, LONG_CODE_LINES } from '@tidehand/composer-kit';
-import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from 'solid-js';
 import 'katex/dist/katex.min.css';
 import remend from 'remend';
 import { highlightHTML } from '@speed-highlight/core';
@@ -478,53 +478,108 @@ export function MarkdownContent(props: {
     <div class={['md-content', { 'is-streaming': props.streaming }]}>
       <For each={segments()} keyed={(seg) => seg.key}>
         {(segAccessor, segIndex) => (
-          <Show
-            when={segAccessor().kind === 'markdown'}
-            fallback={(() => {
-              const segment = segAccessor();
-              if (segment.kind === 'table') {
-                return (
-                  <MarkdownTableBlock
-                    raw={segment.raw}
-                    headers={segment.headers}
-                    rows={segment.rows}
-                    align={segment.align}
-                    renderCellHtml={(cellText) =>
-                      renderInlineCellHtml(cellText, remoteChatContentEnabled(), t('desktop.execution.loadImage'))
-                    }
-                    onProseClick={handleProseClick}
-                    onProseKeyDown={handleProseKeyDown}
-                  />
-                );
-              }
-              if (segment.kind === 'mermaid') {
-                return <MermaidBlockView code={segment.code} streaming={props.streaming} />;
-              }
-              if (segment.kind === 'chart') {
+          <Switch>
+            <Match when={segAccessor().kind === 'markdown'}>
+              <div
+                class={['md-prose', { 'is-streaming-tail': props.streaming && segIndex() === segments().length - 1 }]}
+                onClick={handleProseClick}
+                onKeyDown={handleProseKeyDown}
+                innerHTML={renderProseHtml(
+                  (() => {
+                    const s = segAccessor();
+                    if (s.kind !== 'markdown') return '';
+                    const isTail = Boolean(props.streaming && segIndex() === segments().length - 1);
+                    return isTail ? remend(s.text, STREAMING_REMEND_OPTIONS) : s.text;
+                  })(),
+                  remoteChatContentEnabled(),
+                  t('desktop.execution.loadImage'),
+                )}
+              />
+            </Match>
+            <Match when={segAccessor().kind === 'table'}>
+              <MarkdownTableBlock
+                raw={
+                  segAccessor().kind === 'table'
+                    ? (segAccessor() as Extract<ContentSegment, { kind: 'table' }>).raw
+                    : ''
+                }
+                headers={
+                  segAccessor().kind === 'table'
+                    ? (segAccessor() as Extract<ContentSegment, { kind: 'table' }>).headers
+                    : []
+                }
+                rows={
+                  segAccessor().kind === 'table'
+                    ? (segAccessor() as Extract<ContentSegment, { kind: 'table' }>).rows
+                    : []
+                }
+                align={
+                  segAccessor().kind === 'table'
+                    ? (segAccessor() as Extract<ContentSegment, { kind: 'table' }>).align
+                    : []
+                }
+                renderCellHtml={(cellText) =>
+                  renderInlineCellHtml(cellText, remoteChatContentEnabled(), t('desktop.execution.loadImage'))
+                }
+                onProseClick={handleProseClick}
+                onProseKeyDown={handleProseKeyDown}
+              />
+            </Match>
+            <Match when={segAccessor().kind === 'mermaid'}>
+              <MermaidBlockView
+                code={
+                  segAccessor().kind === 'mermaid'
+                    ? (segAccessor() as Extract<ContentSegment, { kind: 'mermaid' }>).code
+                    : ''
+                }
+                streaming={props.streaming}
+              />
+            </Match>
+            <Match when={segAccessor().kind === 'chart'}>
+              {(() => {
+                const segment = segAccessor();
+                if (segment.kind !== 'chart') return null;
                 const parsed = props.streaming ? null : parseInlineChartSpec(segment.code);
                 return parsed ? (
                   <InlineChartBlock spec={parsed} raw={segment.code} />
                 ) : (
                   <CodeBlockView lang="json" code={segment.code} />
                 );
-              }
-              if (segment.kind === 'html_artifact') {
-                return (
-                  <HtmlArtifactFrame
-                    title={
-                      segment.lang === 'svg' ? t('desktop.execution.svgPreview') : t('desktop.execution.htmlPreview')
-                    }
-                    html={segment.code}
-                    lang={segment.lang}
-                    defaultView={segment.defaultView}
-                    streaming={props.streaming}
-                    onSendMessage={props.onArtifactMessage}
-                    onInsertDraft={props.onArtifactDraft}
-                    onNotice={props.onNotice}
-                  />
-                );
-              }
-              if (segment.kind === 'a2ui') {
+              })()}
+            </Match>
+            <Match when={segAccessor().kind === 'html_artifact'}>
+              <HtmlArtifactFrame
+                title={
+                  segAccessor().kind === 'html_artifact' &&
+                  (segAccessor() as Extract<ContentSegment, { kind: 'html_artifact' }>).lang === 'svg'
+                    ? t('desktop.execution.svgPreview')
+                    : t('desktop.execution.htmlPreview')
+                }
+                html={
+                  segAccessor().kind === 'html_artifact'
+                    ? (segAccessor() as Extract<ContentSegment, { kind: 'html_artifact' }>).code
+                    : ''
+                }
+                lang={
+                  segAccessor().kind === 'html_artifact'
+                    ? (segAccessor() as Extract<ContentSegment, { kind: 'html_artifact' }>).lang
+                    : 'html'
+                }
+                defaultView={
+                  segAccessor().kind === 'html_artifact'
+                    ? (segAccessor() as Extract<ContentSegment, { kind: 'html_artifact' }>).defaultView
+                    : 'preview'
+                }
+                streaming={props.streaming}
+                onSendMessage={props.onArtifactMessage}
+                onInsertDraft={props.onArtifactDraft}
+                onNotice={props.onNotice}
+              />
+            </Match>
+            <Match when={segAccessor().kind === 'a2ui'}>
+              {(() => {
+                const segment = segAccessor();
+                if (segment.kind !== 'a2ui') return null;
                 const parsed = parseA2uiText(segment.code);
                 return parsed.length > 0 ? (
                   <A2uiCard
@@ -541,32 +596,20 @@ export function MarkdownContent(props: {
                 ) : (
                   <CodeBlockView lang="json" code={segment.code} />
                 );
-              }
-              return (
-                <CodeBlockView
-                  lang={segment.kind === 'code' ? segment.lang : ''}
-                  code={segment.kind === 'code' ? segment.code : ''}
-                  streaming={props.streaming}
-                />
-              );
-            })()}
-          >
-            <div
-              class={['md-prose', { 'is-streaming-tail': props.streaming && segIndex() === segments().length - 1 }]}
-              onClick={handleProseClick}
-              onKeyDown={handleProseKeyDown}
-              innerHTML={renderProseHtml(
-                (() => {
-                  const s = segAccessor();
-                  if (s.kind !== 'markdown') return '';
-                  const isTail = Boolean(props.streaming && segIndex() === segments().length - 1);
-                  return isTail ? remend(s.text, STREAMING_REMEND_OPTIONS) : s.text;
-                })(),
-                remoteChatContentEnabled(),
-                t('desktop.execution.loadImage'),
-              )}
-            />
-          </Show>
+              })()}
+            </Match>
+            <Match when={segAccessor().kind === 'code'}>
+              <CodeBlockView
+                lang={
+                  segAccessor().kind === 'code' ? (segAccessor() as Extract<ContentSegment, { kind: 'code' }>).lang : ''
+                }
+                code={
+                  segAccessor().kind === 'code' ? (segAccessor() as Extract<ContentSegment, { kind: 'code' }>).code : ''
+                }
+                streaming={props.streaming}
+              />
+            </Match>
+          </Switch>
         )}
       </For>
       <Show when={isVeryLong()}>
