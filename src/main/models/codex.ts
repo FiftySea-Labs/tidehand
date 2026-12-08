@@ -710,20 +710,43 @@ export function createCodex(
                   if (rawItemId && !isStaleRetryItem(rawItemId)) ensureAnswerBucket(rawItemId);
                 } else {
                   const completedText = str(rawItem.text);
-                  if (completedText !== undefined) {
-                    if (isStaleRetryItem(rawItemId)) {
-                      // Out-of-order completion for a pre-retry attempt: keep retrySeenSinceLastAnswer armed
-                      // so only a fresh retried item resets and replaces the stale attempt cleanly.
-                      if (retrySeenSinceLastAnswer && rawItemId && itemBuffers.has(rawItemId)) {
-                        const existing = itemBuffers.get(rawItemId) ?? '';
-                        if (
-                          !existing.length ||
-                          (completedText.length > existing.length && completedText.startsWith(existing))
-                        ) {
-                          itemBuffers.set(rawItemId, completedText);
-                        }
+                  const staleFallbackId = (() => {
+                    if (
+                      rawItemId !== undefined ||
+                      activeFallbackItemId === undefined ||
+                      !staleRetryItemIds.has(activeFallbackItemId)
+                    ) {
+                      return undefined;
+                    }
+                    const existing = itemBuffers.get(activeFallbackItemId) ?? '';
+                    if (
+                      completedText === undefined ||
+                      !existing.length ||
+                      completedText.startsWith(existing) ||
+                      existing.startsWith(completedText)
+                    ) {
+                      return activeFallbackItemId;
+                    }
+                    return undefined;
+                  })();
+                  const staleId = isStaleRetryItem(rawItemId) ? rawItemId : staleFallbackId;
+                  if (staleId !== undefined) {
+                    // Out-of-order completion for a pre-retry attempt: keep retrySeenSinceLastAnswer armed
+                    // so only a fresh retried item resets and replaces the stale attempt cleanly.
+                    if (completedText !== undefined && retrySeenSinceLastAnswer && itemBuffers.has(staleId)) {
+                      const existing = itemBuffers.get(staleId) ?? '';
+                      if (
+                        !existing.length ||
+                        (completedText.length > existing.length && completedText.startsWith(existing))
+                      ) {
+                        itemBuffers.set(staleId, completedText);
                       }
-                    } else {
+                    }
+                    if (staleFallbackId !== undefined) {
+                      activeFallbackItemId = undefined;
+                    }
+                  } else {
+                    if (completedText !== undefined) {
                       input.accepted({ threadId, turnId });
                       const committedLen = rawItemId ? committedItemLengths.get(rawItemId) : undefined;
                       if (committedLen !== undefined) {
@@ -746,8 +769,10 @@ export function createCodex(
                         }
                       }
                     }
+                    if (rawItemId === undefined) {
+                      activeFallbackItemId = undefined;
+                    }
                   }
-                  activeFallbackItemId = undefined;
                 }
               }
               const parsed = parseCodexImageGenerationItem(rawItem);
@@ -963,13 +988,16 @@ export function createCodex(
                   input: steerInput,
                 });
                 // Commit pre-steer answer segments so subsequent post-steer replies append
-                // cleanly rather than being mistaken for a retry duplicate.
+                // cleanly rather than being mistaken for a retry duplicate, while dropping
+                // stale pre-retry buckets if a steer races a retry.
                 if (currentSegmentOrder.length > 0) {
                   for (const bucketId of currentSegmentOrder) {
-                    const chunk = itemBuffers.get(bucketId) ?? '';
-                    if (chunk) {
-                      committedSegments.push(chunk);
-                      committedItemLengths.set(bucketId, (committedItemLengths.get(bucketId) ?? 0) + chunk.length);
+                    if (!retrySeenSinceLastAnswer && !staleRetryItemIds.has(bucketId)) {
+                      const chunk = itemBuffers.get(bucketId) ?? '';
+                      if (chunk) {
+                        committedSegments.push(chunk);
+                        committedItemLengths.set(bucketId, (committedItemLengths.get(bucketId) ?? 0) + chunk.length);
+                      }
                     }
                     itemBuffers.delete(bucketId);
                   }

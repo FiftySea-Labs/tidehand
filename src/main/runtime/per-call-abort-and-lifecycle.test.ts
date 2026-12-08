@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { HostError, type Data, type Run, type Store } from '../../shared/host';
+import { HostError, type Data, type PromptMessage, type Run, type Store } from '../../shared/host';
 import { createDomains } from '../domains';
 import { createBots } from '../domains/bots';
 import { computeBotContextFingerprint, type Message, type Session } from '../domains/bots/types';
@@ -311,6 +312,23 @@ test('executeAcpTurn forwards per-call AbortSignal from HTTP MCP bridge into inp
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-acp-signal-forward-'));
   const fakeAgent = join(dir, 'fake-acp-agent.mjs');
   const processes = new ChildProcesses();
+  let resolveCallEntered!: () => void;
+  const callEnteredPromise = new Promise<void>((resolve) => {
+    resolveCallEntered = resolve;
+  });
+  const barrierServer = createServer((req, res) => {
+    if (req.url === '/wait-call-entered') {
+      void callEnteredPromise.then(() => {
+        res.writeHead(200, { 'content-type': 'text/plain' }).end('ok');
+      });
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise<void>((resolve) => barrierServer.listen(0, '127.0.0.1', () => resolve()));
+  const barrierAddr = barrierServer.address();
+  assert.ok(barrierAddr && typeof barrierAddr !== 'string');
+  const barrierUrl = `http://127.0.0.1:${barrierAddr.port}/wait-call-entered`;
   try {
     writeFileSync(
       fakeAgent,
@@ -369,8 +387,8 @@ rl.on('line', async (line) => {
       signal: reqAbort.signal,
     }).catch(() => {});
 
-    // Wait briefly for the server to register rpc-cancel-1, then send MCP notifications/cancelled.
-    await new Promise((r) => setTimeout(r, 40));
+    // Wait deterministically until host input.callTool has entered, then send MCP notifications/cancelled.
+    await fetch(${JSON.stringify(barrierUrl)});
     await fetch(mcpUrl, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: mcpAuth },
@@ -442,6 +460,7 @@ rl.on('line', async (line) => {
             };
             if (options.signal.aborted) onAbort();
             else options.signal.addEventListener('abort', onAbort, { once: true });
+            resolveCallEntered();
           });
         },
         ask: async () => ({ decision: 'deny' }),
@@ -465,6 +484,8 @@ rl.on('line', async (line) => {
     assert.equal(turnSignalAbortedAtCancel, false, 'Outer turn signal must remain un-aborted');
     assert.equal(output.text, 'Turn survived cancelled tool call.');
   } finally {
+    barrierServer.closeAllConnections?.();
+    barrierServer.close();
     processes.close();
     rmSync(dir, { recursive: true, force: true });
   }
@@ -697,21 +718,26 @@ test('run-lifecycle settle suppresses bare [[no-update]] on 1:1 BOT and automate
       assert.equal(listAssistantMessages().length, 0);
       assert.equal(store.get<Session>('bot_sessions', session.id)?.lastAssistantMessageAt, undefined);
 
-      const silentUpper = settleRun('r-bare-upper', 'bot_message', '[[NO-UPDATE]]');
+      const silentUpper = settleRun('r-bare-upper', 'bot_message', '[[NO-UPDATE]]\n  [[no-update]]  ');
       assert.equal(silentUpper.result?.noUpdate, true);
       assert.equal(listAssistantMessages().length, 0);
 
-      // 2. Automated schedule, proactive, and webhook runs with bare [[no-update]] are suppressed cleanly.
+      // 2. Automated schedule, proactive, and webhook runs with bare [[no-update]] are suppressed cleanly,
+      //    and scheduled silent runs still advance their pre-run guard baseline.
       const silentSchedule = settleRun('r-bare-sched', 'schedule', '[[no-update]]', {
         request: {
           requestId: 'req-r-bare-sched',
           trigger: 'schedule',
           executor: { kind: 'bot', id: bot.id },
           target: { sessionId: session.id },
-          origin: { kind: 'schedule', scheduleId: 'sched-1' },
+          origin: { kind: 'schedule', scheduleId: 'sched-1', preRunGuardFingerprint: 'fp-guard-42' },
         },
       });
       assert.equal(silentSchedule.result?.noUpdate, true);
+      assert.equal(
+        store.get<{ id: string; fingerprint: string }>('flow_guard_state', 'schedule:sched-1')?.fingerprint,
+        'fp-guard-42',
+      );
 
       const silentProactive = settleRun('r-bare-proactive', 'proactive', '[[no-update]]');
       assert.equal(silentProactive.result?.noUpdate, true);
@@ -832,7 +858,41 @@ rl.on('line', (line) => {
       send({ method: 'item/agentMessage/delta', params: { threadId: 'thr-ooo', turnId, itemId: 'msg-2', delta: 'Fresh attempt 2.' } });
       send({ method: 'item/completed', params: { threadId: 'thr-ooo', turnId, item: { id: 'msg-2', type: 'agentMessage', text: 'Fresh attempt 2.' } } });
       send({ method: 'turn/completed', params: { threadId: 'thr-ooo', turnId, turn: { id: turnId, status: 'completed' } } });
+    } else if (scenario === 'anon_ooo_completed_before_anon_retry') {
+      // Anonymous (itemId omitted) attempt 1 streams partial text, fails with willRetry=true, then sends stale completed before retry attempt 2.
+      send({ method: 'item/agentMessage/delta', params: { threadId: 'thr-ooo', turnId, delta: 'Stale anon partial.' } });
+      send({ method: 'error', params: { willRetry: true, error: { message: 'stream dropped' } } });
+      send({ method: 'item/completed', params: { threadId: 'thr-ooo', turnId, item: { type: 'agentMessage', text: 'Stale anon partial.' } } });
+      send({ method: 'item/agentMessage/delta', params: { threadId: 'thr-ooo', turnId, delta: 'Clean anonymous retry.' } });
+      send({ method: 'item/completed', params: { threadId: 'thr-ooo', turnId, item: { type: 'agentMessage', text: 'Clean anonymous retry.' } } });
+      send({ method: 'turn/completed', params: { threadId: 'thr-ooo', turnId, turn: { id: turnId, status: 'completed' } } });
+    } else if (scenario === 'anon_deltaless_retry_replaces_stale_anon') {
+      // Anonymous stale delta followed by willRetry=true, then delta-less retried anonymous item/completed with different text.
+      send({ method: 'item/agentMessage/delta', params: { threadId: 'thr-ooo', turnId, delta: 'Stale anon partial.' } });
+      send({ method: 'error', params: { willRetry: true, error: { message: 'stream dropped' } } });
+      send({ method: 'item/completed', params: { threadId: 'thr-ooo', turnId, item: { type: 'agentMessage', text: 'Brand new delta-less retry.' } } });
+      send({ method: 'turn/completed', params: { threadId: 'thr-ooo', turnId, turn: { id: turnId, status: 'completed' } } });
+    } else if (scenario === 'late_named_completed_mid_anon_retry') {
+      // Named msg-1 fails with willRetry=true; retried attempt streams anonymous deltas in two chunks with late named item/completed(msg-1) in between.
+      send({ method: 'item/started', params: { threadId: 'thr-ooo', turnId, item: { id: 'msg-1', type: 'agentMessage' } } });
+      send({ method: 'item/agentMessage/delta', params: { threadId: 'thr-ooo', turnId, itemId: 'msg-1', delta: 'Stale named.' } });
+      send({ method: 'error', params: { willRetry: true, error: { message: 'stream dropped' } } });
+      send({ method: 'item/agentMessage/delta', params: { threadId: 'thr-ooo', turnId, delta: 'Part A ' } });
+      send({ method: 'item/completed', params: { threadId: 'thr-ooo', turnId, item: { id: 'msg-1', type: 'agentMessage', text: 'Stale named.' } } });
+      send({ method: 'item/agentMessage/delta', params: { threadId: 'thr-ooo', turnId, delta: 'Part B.' } });
+      send({ method: 'item/completed', params: { threadId: 'thr-ooo', turnId, item: { type: 'agentMessage', text: 'Part A Part B.' } } });
+      send({ method: 'turn/completed', params: { threadId: 'thr-ooo', turnId, turn: { id: turnId, status: 'completed' } } });
+    } else if (scenario === 'steer_races_retry_drops_stale') {
+      send({ method: 'item/started', params: { threadId: 'thr-ooo', turnId, item: { id: 'msg-1', type: 'agentMessage' } } });
+      send({ method: 'item/agentMessage/delta', params: { threadId: 'thr-ooo', turnId, itemId: 'msg-1', delta: 'Stale pre-retry.' } });
+      send({ method: 'error', params: { willRetry: true, error: { message: 'stream dropped' } } });
     }
+  } else if (msg.method === 'turn/steer') {
+    send({ id: msg.id, result: {} });
+    send({ method: 'item/started', params: { threadId: 'thr-ooo', turnId: 'turn-ooo', item: { id: 'msg-2', type: 'agentMessage' } } });
+    send({ method: 'item/agentMessage/delta', params: { threadId: 'thr-ooo', turnId: 'turn-ooo', itemId: 'msg-2', delta: 'Post-steer answer.' } });
+    send({ method: 'item/completed', params: { threadId: 'thr-ooo', turnId: 'turn-ooo', item: { id: 'msg-2', type: 'agentMessage', text: 'Post-steer answer.' } } });
+    send({ method: 'turn/completed', params: { threadId: 'thr-ooo', turnId: 'turn-ooo', turn: { id: 'turn-ooo', status: 'completed' } } });
   }
 });
 `,
@@ -856,9 +916,11 @@ rl.on('line', (line) => {
       identityEpoch: 1,
     };
 
-    const runScenario = async (scenario: string) => {
+    const runScenario = async (scenario: string, triggerSteerOnDelta = false) => {
       writeFileSync(scenarioPath, scenario);
       const streamedDeltas: string[] = [];
+      let steerFn: ((msg: PromptMessage) => Promise<boolean>) | undefined;
+      let steered = false;
       const res = await codex.run({
         connection: conn,
         credentials: {},
@@ -871,6 +933,16 @@ rl.on('line', (line) => {
         accepted() {},
         delta(chunk) {
           streamedDeltas.push(chunk);
+          if (triggerSteerOnDelta && steerFn && !steered) {
+            steered = true;
+            // Let the immediately following error(willRetry: true) frame process on the same tick before steering.
+            setTimeout(() => {
+              void steerFn?.({ role: 'user', content: 'Steer now' });
+            }, 10);
+          }
+        },
+        onSteerReady(fn) {
+          steerFn = fn;
         },
         callTool: async () => ({}),
         ask: async () => ({ decision: 'deny' }),
@@ -887,6 +959,18 @@ rl.on('line', (line) => {
     const s3 = await runScenario('zero_delta_started_then_retry_then_ooo_completed');
     assert.equal(s3.res.text, 'Fresh attempt 2.');
     assert.deepEqual(s3.streamedDeltas, ['Fresh attempt 2.'], 'Late stale delta after willRetry must not stream');
+
+    const s4 = await runScenario('anon_ooo_completed_before_anon_retry');
+    assert.equal(s4.res.text, 'Clean anonymous retry.');
+
+    const s5 = await runScenario('anon_deltaless_retry_replaces_stale_anon');
+    assert.equal(s5.res.text, 'Brand new delta-less retry.');
+
+    const s6 = await runScenario('late_named_completed_mid_anon_retry');
+    assert.equal(s6.res.text, 'Part A Part B.');
+
+    const s7 = await runScenario('steer_races_retry_drops_stale', true);
+    assert.equal(s7.res.text, 'Post-steer answer.');
   } finally {
     processes.close();
     rmSync(dir, { recursive: true, force: true });

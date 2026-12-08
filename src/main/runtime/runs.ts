@@ -590,6 +590,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
             const afterUnpark = get(run.id);
             if (
               !signal.aborted &&
+              activeAskCount === 0 &&
               afterUnpark &&
               (afterUnpark.status === 'waiting_approval' || afterUnpark.status === 'waiting_input')
             ) {

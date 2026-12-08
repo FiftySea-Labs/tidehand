@@ -346,7 +346,7 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
     target?: ObjectRef,
     options?: ToolApprovalOptions & { signal?: AbortSignal },
   ) {
-    if (options?.signal?.aborted) throw new HostError('EXECUTION_CANCELLED');
+    if (options?.signal?.aborted || execution.signal.aborted) throw new HostError('EXECUTION_CANCELLED');
     const local = mcp.find(name);
     const isBrowser = isAnyBrowserToolName(name);
     const isComputer = isComputerToolName(name);
@@ -520,7 +520,7 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
       askSignal ? { signal: askSignal } : undefined,
     );
     if (response.decision !== 'allow') throw new HostError('TOOL_APPROVAL_DENIED');
-    if (options?.signal?.aborted) throw new HostError('EXECUTION_CANCELLED');
+    if (options?.signal?.aborted || execution.signal.aborted) throw new HostError('EXECUTION_CANCELLED');
     enforceLive(execution);
     if (hasPolicyTightenedSince(store, execution.run, preWaitSnapshot, resolveRunPolicy)) {
       throw new HostError('TOOL_POLICY_TIGHTENED');
@@ -558,7 +558,7 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
     details: Data,
     options?: { signal?: AbortSignal },
   ): Promise<Data> {
-    if (options?.signal?.aborted) throw new HostError('EXECUTION_CANCELLED');
+    if (options?.signal?.aborted || execution.signal.aborted) throw new HostError('EXECUTION_CANCELLED');
     const rawToolName =
       typeof details.toolName === 'string' && details.toolName.trim()
         ? details.toolName.trim()
@@ -717,7 +717,7 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
       },
       askSignal ? { signal: askSignal } : undefined,
     );
-    if (options?.signal?.aborted) throw new HostError('EXECUTION_CANCELLED');
+    if (options?.signal?.aborted || execution.signal.aborted) throw new HostError('EXECUTION_CANCELLED');
     enforceLive(execution);
     if (
       response.decision === 'allow' &&

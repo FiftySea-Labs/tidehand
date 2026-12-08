@@ -827,7 +827,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       !isManualTestRun &&
       !run.uiBlocks?.length &&
       !stagedAttachments.length &&
-      run.text.trim().toLowerCase() === '[[no-update]]';
+      /^(?:\s*\[\[no-update\]\]\s*)+$/i.test(run.text ?? '');
     if (hasGuardrailNotice) {
       run = store.put<Run>('runs', {
         ...run,
@@ -861,6 +861,17 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         },
       });
       onProactiveSettle?.(run);
+      if (
+        run.request.trigger === 'schedule' &&
+        typeof run.request.origin?.scheduleId === 'string' &&
+        typeof run.request.origin?.preRunGuardFingerprint === 'string'
+      ) {
+        recordGuardBaseline(
+          store,
+          `schedule:${run.request.origin.scheduleId}`,
+          run.request.origin.preRunGuardFingerprint,
+        );
+      }
       const silentSessionId = run.request.target.sessionId;
       if (silentSessionId) {
         autoCompactor.sessionIdle(run.request.executor.id, silentSessionId);
