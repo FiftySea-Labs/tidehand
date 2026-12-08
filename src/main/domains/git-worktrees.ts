@@ -71,7 +71,7 @@ export async function createSessionWorktreeFastPath(options: {
   if (timer) clearTimeout(timer);
   return outcome;
 }
-import { detectBlockedGitState, detectGitRepoRoot } from './git-savepoints';
+import { buildStaticSafeGitArgs, detectBlockedGitState, detectGitRepoRoot } from './git-savepoints';
 import { within } from './skills';
 
 const GIT_TIMEOUT_MS = 15_000;
@@ -87,7 +87,7 @@ export interface SessionWorktreeInfo {
 }
 
 function runGit(cwd: string, args: string[]): string {
-  return execFileSync('git', args, {
+  return execFileSync('git', [...buildStaticSafeGitArgs(), ...args], {
     cwd,
     encoding: 'utf8',
     timeout: GIT_TIMEOUT_MS,

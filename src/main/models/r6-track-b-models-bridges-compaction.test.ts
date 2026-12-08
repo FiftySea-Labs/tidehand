@@ -519,6 +519,7 @@ test('R6-10: anthropic-compat-bridge merges anthropic-beta, emits cache_read_inp
                   },
                 ],
               },
+              finishReason: 'STOP',
             },
           ],
           usageMetadata: { promptTokenCount: 500, candidatesTokenCount: 20, cachedContentTokenCount: 300 },
@@ -527,7 +528,7 @@ test('R6-10: anthropic-compat-bridge merges anthropic-beta, emits cache_read_inp
     } else {
       res.end(
         `data: ${JSON.stringify({
-          candidates: [{ content: { role: 'model', parts: [{ text: 'All good' }] } }],
+          candidates: [{ content: { role: 'model', parts: [{ text: 'All good' }] }, finishReason: 'STOP' }],
           usageMetadata: { promptTokenCount: 600, candidatesTokenCount: 15, cachedContentTokenCount: 400 },
         })}\n\n`,
       );
@@ -772,6 +773,7 @@ test('R6-10: ChatGPT SIWC normalization in compat bridges and unsupported (proto
                 },
               ],
             },
+            finishReason: 'STOP',
           },
         ],
       })}\n\n`,

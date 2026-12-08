@@ -96,6 +96,34 @@ function driverOverrideValue(key: string): string {
   return /\.required$/i.test(key) ? 'false' : '';
 }
 
+const INERT_HOOKS_PATH = process.platform === 'win32' ? 'NUL' : '/dev/null';
+
+/**
+ * Builds lightweight static Git `-c` isolation arguments requiring no temporary
+ * files, disabling repository hooks, filesystem monitors, external diff/pager,
+ * SSH/ext protocols, credential helpers, and LFS filters.
+ */
+export function buildStaticSafeGitArgs(): string[] {
+  return [
+    '--no-pager',
+    '-c',
+    `core.hooksPath=${INERT_HOOKS_PATH}`,
+    '-c',
+    'core.fsmonitor=false',
+    '-c',
+    'core.useBuiltinFSMonitor=false',
+    '-c',
+    'core.pager=cat',
+    '-c',
+    'core.sshCommand=false',
+    '-c',
+    'protocol.ext.allow=never',
+    '-c',
+    'credential.helper=',
+    ...STATIC_ISOLATION_DRIVER_OVERRIDES.flatMap(([key, value]) => ['-c', `${key}=${value}`]),
+  ];
+}
+
 /**
  * Builds static Git `-c` isolation arguments that disable repository hooks,
  * filesystem monitors, external attributes/diff/pager/SSH/credential helpers,

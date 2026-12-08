@@ -428,6 +428,8 @@ async function streamTranslatedToAnthropicSse(
   let inputTokens = 0;
   let cacheReadInputTokens = 0;
   let outputTokens = 0;
+  let sawTerminalEvent = false;
+  let upstreamStreamError: string | undefined;
 
   const closeOpenTextOrThinking = () => {
     if (thinkingBlockIndex !== undefined) {
@@ -519,7 +521,13 @@ async function streamTranslatedToAnthropicSse(
       const trimmed = line.trim();
       if (!trimmed.startsWith('data:')) return;
       const rawData = trimmed.slice(5).trim();
-      if (!rawData || rawData === '[DONE]') return;
+      if (!rawData) return;
+      if (rawData === '[DONE]') {
+        if (protocol === 'openai-chat' || protocol === 'mistral-conversations') {
+          sawTerminalEvent = true;
+        }
+        return;
+      }
       let parsed: Data;
       try {
         parsed = record(JSON.parse(rawData));
@@ -527,6 +535,10 @@ async function streamTranslatedToAnthropicSse(
         return;
       }
       if (protocol === 'openai-chat' || protocol === 'mistral-conversations') {
+        if (parsed.error) {
+          upstreamStreamError = str(record(parsed.error).message) ?? 'Upstream stream error';
+          return;
+        }
         const usage = record(parsed.usage);
         if (typeof usage.prompt_tokens === 'number') inputTokens = Math.round(usage.prompt_tokens);
         if (typeof usage.completion_tokens === 'number') outputTokens = Math.round(usage.completion_tokens);
@@ -554,8 +566,11 @@ async function streamTranslatedToAnthropicSse(
           }
         }
         const finish = str(choice.finish_reason);
-        if (finish === 'tool_calls') stopReason = 'tool_use';
-        else if (finish === 'length') stopReason = 'max_tokens';
+        if (finish) {
+          sawTerminalEvent = true;
+          if (finish === 'tool_calls') stopReason = 'tool_use';
+          else if (finish === 'length') stopReason = 'max_tokens';
+        }
       } else if (protocol === 'openai-responses' || protocol === 'azure-openai-responses') {
         const evType = str(parsed.type);
         if (evType === 'response.reasoning_summary_text.delta' || evType === 'response.reasoning_text.delta') {
@@ -579,7 +594,8 @@ async function streamTranslatedToAnthropicSse(
           if (typeof parsed.delta === 'string') {
             emitToolDelta(key, key, 'tool', parsed.delta);
           }
-        } else if (evType === 'response.completed') {
+        } else if (evType === 'response.completed' || evType === 'response.incomplete') {
+          sawTerminalEvent = true;
           const respObj = record(parsed.response);
           const usage = record(respObj.usage);
           if (typeof usage.input_tokens === 'number') inputTokens = Math.round(usage.input_tokens);
@@ -589,8 +605,16 @@ async function streamTranslatedToAnthropicSse(
             cacheReadInputTokens = Math.round(inputDetails.cached_tokens);
           }
           if (collectedTools.size > 0) stopReason = 'tool_use';
+          else if (evType === 'response.incomplete') stopReason = 'max_tokens';
+        } else if (evType === 'response.failed' || evType === 'error') {
+          const respErr = record(record(parsed.response).error);
+          upstreamStreamError = str(respErr.message) ?? str(record(parsed.error).message) ?? 'Upstream response failed';
         }
       } else if (protocol === 'google-generative-ai') {
+        if (parsed.error) {
+          upstreamStreamError = str(record(parsed.error).message) ?? 'Upstream Gemini stream error';
+          return;
+        }
         const meta = record(parsed.usageMetadata);
         if (typeof meta.promptTokenCount === 'number') inputTokens = Math.round(meta.promptTokenCount);
         if (typeof meta.candidatesTokenCount === 'number') outputTokens = Math.round(meta.candidatesTokenCount);
@@ -625,6 +649,13 @@ async function streamTranslatedToAnthropicSse(
             stopReason = 'tool_use';
           }
         }
+        const finishReason = str(first?.finishReason);
+        if (finishReason) {
+          sawTerminalEvent = true;
+          if (finishReason === 'MAX_TOKENS' && collectedTools.size === 0) {
+            stopReason = 'max_tokens';
+          }
+        }
       }
     };
     let finished = false;
@@ -657,6 +688,13 @@ async function streamTranslatedToAnthropicSse(
       }
       reader.releaseLock();
     }
+  }
+
+  if (upstreamStreamError) {
+    throw new Error(upstreamStreamError);
+  }
+  if (!sawTerminalEvent) {
+    throw new Error('Upstream SSE stream ended before terminal completion event');
   }
 
   const uncachedInputTokens = Math.max(0, inputTokens - cacheReadInputTokens);
@@ -917,8 +955,12 @@ export async function startAnthropicCompatBridge(params: {
             return;
           }
           const geminiBody = JSON.stringify(anthropicToGeminiPayload(incoming, geminiThoughtSignatures));
+          const normalizedDestination = destination.replace(/\/+$/u, '');
+          const geminiPath: `models/${string}` | `v1beta/models/${string}` = normalizedDestination.endsWith('/v1beta')
+            ? `models/${encodeURIComponent(params.modelId)}:streamGenerateContent?alt=sse`
+            : `v1beta/models/${encodeURIComponent(params.modelId)}:streamGenerateContent?alt=sse`;
           upstreamRes = await dispatchWithRefresh((creds) =>
-            endpoint(destination, `models/${encodeURIComponent(params.modelId)}:streamGenerateContent?alt=sse`, creds, {
+            endpoint(destination, geminiPath, creds, {
               signal,
               protocol,
               authMode: params.connection.authMode,
@@ -956,7 +998,7 @@ export async function startAnthropicCompatBridge(params: {
           res.writeHead(502, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ type: 'error', error: { type: 'api_error', message: msg } }));
         } else if (!res.writableEnded) {
-          res.end();
+          res.destroy();
         }
       }
     })();

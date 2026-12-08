@@ -17,7 +17,7 @@ import { registerModelNetworkFetch } from './proxy-env';
 import { resolve, TABLE } from './routes';
 import type { Connection, Model } from './types';
 
-test('pi.ts runs resume_owned with --session-dir/--session-id, compact sentinel prompt, compat/thinkingLevelMap, and accumulates fallbackUsage without double-subtracting cache', async () => {
+test('pi.ts runs proxied resume_owned without auto-compaction using --no-session, compact sentinel prompt, compat/thinkingLevelMap, and accumulates fallbackUsage without double-subtracting cache', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'th-phase2-pi-'));
   const capturePath = join(dir, 'captured.json');
   const fakePi = join(dir, 'fake-pi');
@@ -116,10 +116,9 @@ rl.on('line', async (line) => {
       modelsJson: { providers: { tidehand: { models: Array<Data> } } };
       prompts: string[];
     };
-    assert.equal(captured.argv.includes('--no-session'), false);
-    assert.ok(captured.argv.includes('--session-dir'));
-    assert.ok(captured.argv.includes('--session-id'));
-    assert.equal(captured.argv[captured.argv.indexOf('--session-id') + 1], handle);
+    assert.equal(captured.argv.includes('--no-session'), true);
+    assert.equal(captured.argv.includes('--session-dir'), false);
+    assert.equal(captured.argv.includes('--session-id'), false);
     assert.deepEqual(captured.prompts, ['[tidehand-turn]']);
 
     const modelEntry = captured.modelsJson.providers.tidehand.models[0]!;
@@ -216,8 +215,8 @@ test('openai-responses preserves include reasoning.encrypted_content, recovers f
         stream: false,
         tool_choice: 'auto',
         input: [
-          { type: 'reasoning', id: 'rs_stale_99', summary: [] },
           { type: 'message', role: 'user', content: [{ type: 'input_text', text: '[tidehand-turn]' }] },
+          { type: 'reasoning', id: 'rs_stale_99', summary: [] },
         ],
       }),
     });

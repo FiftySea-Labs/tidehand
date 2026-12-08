@@ -124,6 +124,37 @@ function parseCatalogEntries(raw: unknown): {
 
 const DIRECT_SDK_PROTOCOLS: ReadonlySet<ModelProtocol> = new Set(['bedrock-converse-stream', 'google-vertex']);
 
+function classifyDirectSdkErrorCode(message: string | undefined): string {
+  if (!message) return 'MODEL_PROVIDER_FAILED';
+  if (isContextOverflowErrorMessage(message)) return 'MODEL_CONTEXT_OVERFLOW';
+  if (/\b(timed?\s*out|timeout|headers\s*timeout)\b/iu.test(message)) return 'MODEL_PROTOCOL_TIMEOUT';
+  if (
+    /\b(401|403|unauthorized|unauthenticated|access\s*denied|invalid\s*(?:api\s*)?key|invalid\s*credentials|expired\s*token|security\s*token|permission\s*denied|forbidden)\b/iu.test(
+      message,
+    )
+  ) {
+    return 'MODEL_AUTH_FAILED';
+  }
+  if (
+    /\b(429|rate\s*limit(?:ed)?|too\s*many\s*requests|throttl(?:ed|ing)|quota\s*exceeded|resource_exhausted)\b/iu.test(
+      message,
+    )
+  ) {
+    return 'MODEL_RATE_LIMITED';
+  }
+  if (/\b(404|model\s*not\s*found|not\s*found|does\s*not\s*exist|unknown\s*model|resourcenotfound)\b/iu.test(message)) {
+    return 'MODEL_NOT_FOUND';
+  }
+  if (
+    /\b(502|503|504|529|service\s*unavailable|overloaded|temporarily\s*unavailable|internal\s*server\s*error|econnreset|etimedout|network\s*error|socket\s*hang\s*up)\b/iu.test(
+      message,
+    )
+  ) {
+    return 'MODEL_UPSTREAM_TEMPORARY';
+  }
+  return 'MODEL_PROVIDER_FAILED';
+}
+
 function extractBedrockRegionFromBaseUrl(baseUrl?: string): string | undefined {
   if (!baseUrl) return undefined;
   try {
@@ -309,14 +340,15 @@ export function createPi(
           const modelWindow = input.contextWindow ?? 128_000;
           const directSdkMode = DIRECT_SDK_PROTOCOLS.has(protocol);
           const effectiveBaseUrl = input.endpoint ?? input.connection.baseUrl;
-          const persistPiSession = input.sessionMode !== 'new_ephemeral' && !input.probe;
+          const isOwnedPersistent = input.sessionMode !== 'new_ephemeral' && !input.probe;
           const enableAutoCompaction =
             !directSdkMode &&
-            persistPiSession &&
+            isOwnedPersistent &&
             typeof input.autoCompactTargetTokens === 'number' &&
             Number.isFinite(input.autoCompactTargetTokens) &&
             input.autoCompactTargetTokens > 0 &&
             modelWindow > 1024;
+          const persistPiSession = isOwnedPersistent && (directSdkMode || enableAutoCompaction);
           const targetTrigger = enableAutoCompaction
             ? Math.min(modelWindow - 1, Math.max(1024, Math.floor(input.autoCompactTargetTokens!)))
             : undefined;
@@ -458,6 +490,17 @@ export function createPi(
           let fallbackUsage: RunUsage | undefined;
           const nativeCompactions: NativeMidTurnCompaction[] = [];
           let directAccepted = false;
+          const markDirectAccepted = () => {
+            if (!directSdkMode || directAccepted) return;
+            directAccepted = true;
+            proxy.markStarted();
+            try {
+              input.sent();
+              input.accepted();
+            } catch (err) {
+              complete.reject(err);
+            }
+          };
           client.notify = (event) => {
             complete.touch();
             if (event.type === 'compaction_start') {
@@ -497,10 +540,10 @@ export function createPi(
               directSdkMode &&
               !directAccepted &&
               (event.type === 'message_update' ||
+                event.type === 'tool_execution_start' ||
                 (event.type === 'message_end' && record(event.message).stopReason !== 'error'))
             ) {
-              directAccepted = true;
-              input.accepted();
+              markDirectAccepted();
             }
             const update = record(event.assistantMessageEvent);
             if (event.type === 'message_update' && update.type === 'text_delta' && typeof update.delta === 'string') {
@@ -541,15 +584,32 @@ export function createPi(
               } else if (proxy.error() || failed) {
                 const code =
                   proxy.error() ??
-                  (assistantErrorMessage && isContextOverflowErrorMessage(assistantErrorMessage)
-                    ? 'MODEL_CONTEXT_OVERFLOW'
-                    : assistantErrorMessage &&
-                        /\b(timed?\s*out|timeout|headers\s*timeout)\b/iu.test(assistantErrorMessage)
-                      ? 'MODEL_PROTOCOL_TIMEOUT'
-                      : 'MODEL_PROVIDER_FAILED');
-                complete.reject(new RunError(code, 'failed', false, errorDetails));
+                  (directSdkMode
+                    ? classifyDirectSdkErrorCode(assistantErrorMessage)
+                    : assistantErrorMessage && isContextOverflowErrorMessage(assistantErrorMessage)
+                      ? 'MODEL_CONTEXT_OVERFLOW'
+                      : assistantErrorMessage &&
+                          /\b(timed?\s*out|timeout|headers\s*timeout)\b/iu.test(assistantErrorMessage)
+                        ? 'MODEL_PROTOCOL_TIMEOUT'
+                        : 'MODEL_PROVIDER_FAILED');
+                if (directSdkMode && !directAccepted) {
+                  complete.reject(new RunError(code, 'unexecuted', code !== 'MODEL_CONTEXT_OVERFLOW', errorDetails));
+                } else {
+                  complete.reject(new RunError(code, 'failed', false, errorDetails));
+                }
               } else if (!proxy.started()) {
-                complete.reject(new RunError('MODEL_PROMPT_NOT_STARTED', 'unexecuted', true));
+                if (directSdkMode) {
+                  markDirectAccepted();
+                  const usage = proxy.usage() ?? fallbackUsage;
+                  complete.resolve({
+                    text,
+                    handle,
+                    ...(usage ? { usage } : {}),
+                    ...(nativeCompactions.length > 0 ? { nativeCompactions } : {}),
+                  });
+                } else {
+                  complete.reject(new RunError('MODEL_PROMPT_NOT_STARTED', 'unexecuted', true));
+                }
               } else {
                 const usage = proxy.usage() ?? fallbackUsage;
                 complete.resolve({
@@ -578,10 +638,6 @@ export function createPi(
             // TideHand's piProxy replaces Pi's placeholder prompt with input.messages for proxied
             // protocols; direct cloud SDK protocols (Bedrock / Vertex) receive the formatted prompt
             // directly while still bridging all host tools through piProxy's /tool endpoint.
-            if (directSdkMode) {
-              proxy.markStarted();
-              input.sent();
-            }
             const promptMessage = directSdkMode
               ? buildDirectSdkPrompt(input.messages, resumedPersistedSession)
               : '[tidehand-turn]';

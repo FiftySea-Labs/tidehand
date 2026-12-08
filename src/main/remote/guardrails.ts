@@ -124,15 +124,123 @@ function resolveRollbackTarget(
   return undefined;
 }
 
+type FlowBindingShape = {
+  workspacePath?: string;
+  inputFields?: unknown;
+  inputPresets?: unknown;
+};
+
+function canonicalizeDirectoryBindingValue(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed ? JSON.stringify(trimmed) : undefined;
+  }
+  if (Array.isArray(value)) {
+    const items = value
+      .map((entry) => (typeof entry === 'string' ? entry.trim() : JSON.stringify(entry)))
+      .filter((entry) => entry.length > 0);
+    return items.length > 0 ? JSON.stringify(items) : undefined;
+  }
+  return JSON.stringify(value);
+}
+
+function extractFlowDirectoryBindings(shape: FlowBindingShape | undefined): {
+  fieldDefaults: Map<string, string>;
+  presetDirValues: Map<string, string>;
+  hasUnnamedDefault: boolean;
+} {
+  const dirFieldNames = new Set<string>();
+  const fieldDefaults = new Map<string, string>();
+  const presetDirValues = new Map<string, string>();
+  let hasUnnamedDefault = false;
+  if (!shape) return { fieldDefaults, presetDirValues, hasUnnamedDefault };
+
+  if (Array.isArray(shape.inputFields)) {
+    for (const rawField of shape.inputFields) {
+      if (!rawField || typeof rawField !== 'object' || Array.isArray(rawField)) continue;
+      const field = rawField as Record<string, unknown>;
+      if (field.type !== 'directory') continue;
+      const name = readTrimmedString(field.name);
+      const canonical = canonicalizeDirectoryBindingValue(field.defaultValue);
+      if (!name) {
+        if (canonical !== undefined) hasUnnamedDefault = true;
+        continue;
+      }
+      dirFieldNames.add(name);
+      if (canonical !== undefined) {
+        fieldDefaults.set(name, canonical);
+      }
+    }
+  }
+
+  if (dirFieldNames.size > 0 && Array.isArray(shape.inputPresets)) {
+    for (let idx = 0; idx < shape.inputPresets.length; idx += 1) {
+      const rawPreset = shape.inputPresets[idx];
+      if (!rawPreset || typeof rawPreset !== 'object' || Array.isArray(rawPreset)) continue;
+      const preset = rawPreset as Record<string, unknown>;
+      const values = preset.values;
+      if (!values || typeof values !== 'object' || Array.isArray(values)) continue;
+      const presetKey = readTrimmedString(preset.id) ?? `__idx:${idx}`;
+      const valuesRec = values as Record<string, unknown>;
+      for (const fieldName of dirFieldNames) {
+        const canonical = canonicalizeDirectoryBindingValue(valuesRec[fieldName]);
+        if (canonical !== undefined) {
+          presetDirValues.set(`${presetKey}\0${fieldName}`, canonical);
+        }
+      }
+    }
+  }
+
+  return { fieldDefaults, presetDirValues, hasUnnamedDefault };
+}
+
+function mapsEqual(a: ReadonlyMap<string, string>, b: ReadonlyMap<string, string>): boolean {
+  if (a.size !== b.size) return false;
+  for (const [k, v] of a.entries()) {
+    if (b.get(k) !== v) return false;
+  }
+  return true;
+}
+
+function hasRemoteFlowDirectoryBindingMutation(store: Store, input: Data): boolean {
+  const { id: flowId } = resolveEntityIdStrict(input, 'id', 'flowId');
+  const existing = flowId ? store.get<Item & FlowBindingShape>(STORE_TABLES.flows, flowId) : undefined;
+  const prev = extractFlowDirectoryBindings(existing);
+  const next = extractFlowDirectoryBindings({
+    inputFields: Object.hasOwn(input, 'inputFields') ? input.inputFields : existing?.inputFields,
+    inputPresets: Object.hasOwn(input, 'inputPresets') ? input.inputPresets : undefined,
+  });
+  if (next.hasUnnamedDefault) return true;
+  for (const [fieldName, value] of next.fieldDefaults.entries()) {
+    if (prev.fieldDefaults.get(fieldName) !== value) return true;
+  }
+  if (Object.hasOwn(input, 'inputPresets')) {
+    for (const [presetFieldKey, value] of next.presetDirValues.entries()) {
+      if (prev.presetDirValues.get(presetFieldKey) !== value) return true;
+    }
+  }
+  return false;
+}
+
 function hasFlowVersionWorkspaceChange(store: Store, flowId: string, targetVersion: number): boolean {
-  const current = store.get<Item & { workspacePath?: string }>(STORE_TABLES.flows, flowId);
-  const snapshotRecord = store.get<Item & { definition?: { workspacePath?: string } }>(
+  const current = store.get<Item & FlowBindingShape>(STORE_TABLES.flows, flowId);
+  const snapshotRecord = store.get<Item & { definition?: FlowBindingShape }>(
     STORE_TABLES.flow_definition_versions,
     `${flowId}:${targetVersion}`,
   );
   const snapshot = snapshotRecord?.definition;
   if (!current || !snapshot) return false;
-  return (snapshot.workspacePath ?? '').trim() !== (current.workspacePath ?? '').trim();
+  if ((snapshot.workspacePath ?? '').trim() !== (current.workspacePath ?? '').trim()) {
+    return true;
+  }
+  const currentBindings = extractFlowDirectoryBindings(current);
+  const snapshotBindings = extractFlowDirectoryBindings(snapshot);
+  return (
+    snapshotBindings.hasUnnamedDefault ||
+    !mapsEqual(currentBindings.fieldDefaults, snapshotBindings.fieldDefaults) ||
+    !mapsEqual(currentBindings.presetDirValues, snapshotBindings.presetDirValues)
+  );
 }
 
 function inspectFlowVersionElevation(
@@ -364,7 +472,17 @@ export function evaluateRemoteGuardrail(
   const idConflict = checkConflictingEntityIds(action, input);
   if (idConflict) return idConflict;
 
-  // L0 Permanent Deny: remote rollback may never mutate a Flow's workspacePath binding.
+  // L0 Permanent Deny: remote callers may never inject or modify host directory bindings
+  // via Flow `inputFields[type=directory].defaultValue` or `inputPresets` directory values.
+  if (action === 'remote.flowSave' && hasRemoteFlowDirectoryBindingMutation(store, input)) {
+    return {
+      allowed: false,
+      code: 'REMOTE_PRIVILEGE_REQUIRED',
+      details: { field: 'workspacePath', action },
+    };
+  }
+
+  // L0 Permanent Deny: remote rollback may never mutate a Flow's workspacePath or directory bindings.
   if (action === 'flows.rollbackVersion' || action === 'flows.retrospective.rollback') {
     const rollbackTarget = resolveRollbackTarget(store, action, input);
     if (rollbackTarget && hasFlowVersionWorkspaceChange(store, rollbackTarget.flowId, rollbackTarget.targetVersion)) {
@@ -601,6 +719,33 @@ export function evaluateRemoteGuardrail(
       action === 'skills.trustWorkspace'
     ) {
       const { confirmedHighRisk: _stripped, ...rest } = input;
+      if (action === 'skills.trustWorkspace' && input.trusted !== false) {
+        const execRaw =
+          input.executor && typeof input.executor === 'object' && !Array.isArray(input.executor)
+            ? (input.executor as Record<string, unknown>)
+            : undefined;
+        const entityKind: 'bot' | 'flow' = execRaw?.kind === 'flow' ? 'flow' : 'bot';
+        const entityId = readTrimmedString(execRaw?.id);
+        const entityRow = entityId
+          ? store.get<Item & { name?: string }>(
+              entityKind === 'flow' ? STORE_TABLES.flows : STORE_TABLES.bots,
+              entityId,
+            )
+          : undefined;
+        const entityName = readTrimmedString(entityRow?.name);
+        return {
+          allowed: true,
+          normalizedInput: rest,
+          privilegeElevation: {
+            entityKind,
+            ...(entityId ? { entityId } : {}),
+            ...(entityName ? { entityName } : {}),
+            fields: ['trusted'],
+            summary: 'workspaceSkillsTrusted false -> true',
+            requiresHostNotice: true,
+          },
+        };
+      }
       return { allowed: true, normalizedInput: rest };
     }
   }

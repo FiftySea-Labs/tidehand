@@ -280,6 +280,8 @@ async function streamTranslatedToResponsesSse(
   let cachedInputTokens = 0;
   let cacheWriteInputTokens = 0;
   let outputTokens = 0;
+  let sawTerminalEvent = false;
+  let upstreamStreamError: string | undefined;
 
   const ensureReasoningItem = () => {
     if (reasoningOutputIndex !== undefined) return;
@@ -355,7 +357,13 @@ async function streamTranslatedToResponsesSse(
       const trimmed = line.trim();
       if (!trimmed.startsWith('data:')) return;
       const rawData = trimmed.slice(5).trim();
-      if (!rawData || rawData === '[DONE]') return;
+      if (!rawData) return;
+      if (rawData === '[DONE]') {
+        if (protocol === 'openai-chat' || protocol === 'mistral-conversations') {
+          sawTerminalEvent = true;
+        }
+        return;
+      }
       let parsed: Data;
       try {
         parsed = record(JSON.parse(rawData));
@@ -363,12 +371,18 @@ async function streamTranslatedToResponsesSse(
         return;
       }
       if (protocol === 'openai-chat' || protocol === 'mistral-conversations') {
+        if (parsed.error) {
+          upstreamStreamError = str(record(parsed.error).message) ?? 'Upstream stream error';
+          return;
+        }
         const usage = record(parsed.usage);
         if (typeof usage.prompt_tokens === 'number') inputTokens = Math.round(usage.prompt_tokens);
         if (typeof usage.completion_tokens === 'number') outputTokens = Math.round(usage.completion_tokens);
         const promptDetails = record(usage.prompt_tokens_details);
         if (typeof promptDetails.cached_tokens === 'number') {
           cachedInputTokens = Math.round(promptDetails.cached_tokens);
+        } else if (typeof usage.prompt_cache_hit_tokens === 'number') {
+          cachedInputTokens = Math.round(usage.prompt_cache_hit_tokens);
         }
         const choices = Array.isArray(parsed.choices) ? parsed.choices : [];
         const choice = choices.length > 0 ? record(choices[0]) : undefined;
@@ -388,6 +402,9 @@ async function streamTranslatedToResponsesSse(
               typeof fn.arguments === 'string' ? fn.arguments : '',
             );
           }
+        }
+        if (str(choice.finish_reason)) {
+          sawTerminalEvent = true;
         }
       } else if (protocol === 'anthropic-messages') {
         const type = str(parsed.type);
@@ -446,6 +463,10 @@ async function streamTranslatedToResponsesSse(
           if (touchedInput) {
             inputTokens = baseInputTokens + cachedInputTokens + cacheWriteInputTokens;
           }
+        } else if (type === 'message_stop') {
+          sawTerminalEvent = true;
+        } else if (type === 'error') {
+          upstreamStreamError = str(record(parsed.error).message) ?? 'Upstream Anthropic stream error';
         }
       }
     };
@@ -479,6 +500,13 @@ async function streamTranslatedToResponsesSse(
       }
       reader.releaseLock();
     }
+  }
+
+  if (upstreamStreamError) {
+    throw new Error(upstreamStreamError);
+  }
+  if (!sawTerminalEvent) {
+    throw new Error('Upstream SSE stream ended before terminal completion event');
   }
 
   const completedEntries: Array<{ outputIndex: number; item: Data }> = [];
@@ -754,7 +782,7 @@ export async function startCodexCompatBridge(params: {
           res.writeHead(502, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ error: { message: msg } }));
         } else if (!res.writableEnded) {
-          res.end();
+          res.destroy();
         }
       }
     })();

@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { HostError } from '../../shared/host';
+import { buildStaticSafeGitArgs } from './git-savepoints';
 
 const GIT_TIMEOUT_MS = 15_000;
 const MAX_REPORTED_CONFLICTS = 6;
@@ -22,7 +23,7 @@ export interface BranchSyncResult {
 }
 
 function runGit(cwd: string, args: string[], timeoutMs = GIT_TIMEOUT_MS): string {
-  return execFileSync('git', args, {
+  return execFileSync('git', [...buildStaticSafeGitArgs(), ...args], {
     cwd,
     encoding: 'utf8',
     timeout: timeoutMs,
@@ -113,7 +114,7 @@ export function isSafeAutomaticRebase(repoPath: string, localRef: string, target
 
   if (addedRemote.length > 0) {
     try {
-      const ignored = execFileSync('git', ['check-ignore', '--no-index', '--stdin'], {
+      const ignored = execFileSync('git', [...buildStaticSafeGitArgs(), 'check-ignore', '--no-index', '--stdin'], {
         cwd: repoPath,
         input: addedRemote.join('\n') + '\n',
         encoding: 'utf8',
