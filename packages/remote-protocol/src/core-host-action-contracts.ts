@@ -839,6 +839,33 @@ export interface CoreHostActionSchemaMap {
     input: Record<string, unknown>;
     output: { rules: ScheduleSummaryDto[]; occurrences: Array<Record<string, unknown>> };
   };
+  'schedules.readiness': {
+    input: {
+      scheduleId?: string;
+      id?: string;
+      target?: { kind: 'bot' | 'flow'; id: string };
+      kind?: 'bot' | 'flow';
+      targetId?: string;
+    };
+    output: {
+      ready: boolean;
+      target: { kind: 'bot' | 'flow'; id: string };
+      targetName: string;
+      blockers: Array<{
+        code: string;
+        severity: 'blocking' | 'warning';
+        executor: { kind: 'bot' | 'flow'; id: string };
+        executorName: string;
+        currentPolicy: 'ask' | 'workspace_auto' | 'trusted';
+        canUpgradeToTrusted: boolean;
+        stepId?: string;
+        stepTitle?: string;
+        toolName?: string;
+        serverId?: string;
+        serverName?: string;
+      }>;
+    };
+  };
   'models.list': {
     input: Record<string, unknown>;
     output: {

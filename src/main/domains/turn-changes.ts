@@ -16,6 +16,7 @@ import {
   type TurnChangeSetDetail,
   type TurnChangeSetSummary,
 } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
 import { text } from './common';
 import { queryTurnChangesForFlow, queryTurnChangesForSession } from '../storage/indexed-queries';
 import { createGitShadowSavepoint, diffGitSavepoints, type GitSavepoint } from './git-savepoints';
@@ -75,7 +76,24 @@ type PendingTurn = {
   capturedBytes: number;
   incompleteReasons: Set<TurnChangeIncompleteReason>;
   gitBefore?: GitSavepoint;
+  gitBeforePromise?: Promise<void>;
+  gitBeforeSettled?: boolean;
 };
+
+type InFlightFinalization = {
+  id: string;
+  botId: string;
+  sessionId: string;
+  anchorMessageId: string;
+  cwd: string;
+  cancelled: boolean;
+  mutated: boolean;
+  concurrentTainted: boolean;
+};
+
+export interface FinalizeTurnOptions {
+  onAsyncChangeSet?: (summary: TurnChangeSetSummary) => void;
+}
 
 function sha256Text(value: string): string {
   return createHash('sha256').update(value, 'utf8').digest('hex');
@@ -159,9 +177,44 @@ export function createTurnChanges(
   root?: string,
   assertSession?: (botId: string, sessionId: string) => void,
   assertFlow?: (flowId: string) => void,
+  options?: { onChange?: (summary: TurnChangeSetSummary) => void },
 ) {
   const pendingByRun = new Map<string, PendingTurn>();
   const activeCountByWorkspace = new Map<string, number>();
+  const pendingGitTasks = new Set<Promise<void>>();
+  const gitQueueByCwd = new Map<string, Promise<void>>();
+  const inFlightFinalizations = new Map<string, InFlightFinalization>();
+
+  function trackGitTask(task: Promise<void>): Promise<void> {
+    pendingGitTasks.add(task);
+    void task.finally(() => {
+      pendingGitTasks.delete(task);
+    });
+    return task;
+  }
+
+  function enqueueGitOp<T>(cwd: string, fn: () => Promise<T>): Promise<T> {
+    const prev = gitQueueByCwd.get(cwd) ?? Promise.resolve();
+    const run = prev.then(fn, fn);
+    const tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    gitQueueByCwd.set(cwd, tail);
+    void trackGitTask(tail);
+    void tail.finally(() => {
+      if (gitQueueByCwd.get(cwd) === tail) {
+        gitQueueByCwd.delete(cwd);
+      }
+    });
+    return run;
+  }
+
+  async function flushPendingGitTasks(): Promise<void> {
+    while (pendingGitTasks.size > 0) {
+      await Promise.allSettled([...pendingGitTasks]);
+    }
+  }
   const memoryDetails = new Map<string, PersistedTurnChangeDetail>();
   const dir = root ? join(root, 'turn-changes') : undefined;
   if (dir) mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -252,20 +305,13 @@ export function createTurnChanges(
     const incompleteReasons = new Set<TurnChangeIncompleteReason>();
     if (priorActive > 0) {
       incompleteReasons.add('concurrent-workspace');
-      // Also taint any other concurrent pending turn sharing this workspace.
+      // Also taint any other concurrent active pending turn sharing this workspace.
       for (const other of pendingByRun.values()) {
         if (other.cwd === realCwd) other.incompleteReasons.add('concurrent-workspace');
       }
     }
 
-    let gitBefore: GitSavepoint | undefined;
-    if (priorActive === 0) {
-      const snap = createGitShadowSavepoint(realCwd, params.sessionId, `before:${params.runId}`);
-      if (snap.savepoint) gitBefore = snap.savepoint;
-      else if (snap.blockedReason) incompleteReasons.add('git-state-blocked');
-    }
-
-    pendingByRun.set(params.runId, {
+    const pending: PendingTurn = {
       id: randomUUID(),
       botId: params.botId,
       sessionId: params.sessionId,
@@ -276,8 +322,25 @@ export function createTurnChanges(
       captured: new Map(),
       capturedBytes: 0,
       incompleteReasons,
-      gitBefore,
-    });
+      gitBeforeSettled: priorActive > 0,
+    };
+    pendingByRun.set(params.runId, pending);
+
+    if (priorActive === 0) {
+      pending.gitBeforePromise = enqueueGitOp(realCwd, async () => {
+        try {
+          const snap = await createGitShadowSavepoint(realCwd, params.sessionId, `before:${params.runId}`, {
+            refSuffix: params.runId,
+          });
+          if (snap.savepoint) pending.gitBefore = snap.savepoint;
+          else if (snap.blockedReason) pending.incompleteReasons.add('git-state-blocked');
+        } catch {
+          pending.incompleteReasons.add('git-state-blocked');
+        } finally {
+          pending.gitBeforeSettled = true;
+        }
+      });
+    }
   }
 
   function beginFlowRun(params: { flowId: string; runId: string; workspacePath?: string }): void {
@@ -301,6 +364,12 @@ export function createTurnChanges(
     if (!within(pending.cwd, normalized)) {
       pending.incompleteReasons.add('outside-workspace');
       return;
+    }
+    // If an earlier turn still has an in-flight background L2 Git finalization on this workspace,
+    // mark that earlier finalization tainted so it does not absorb this turn's disk edits,
+    // without tainting the current sequential turn.
+    for (const inflight of inFlightFinalizations.values()) {
+      if (inflight.cwd === pending.cwd) inflight.concurrentTainted = true;
     }
     const relPath = relative(pending.cwd, normalized).replace(/\\/g, '/');
     if (pending.captured.has(relPath)) return;
@@ -347,13 +416,30 @@ export function createTurnChanges(
     }
   }
 
-  function finalizeTurn(run: Run): TurnChangeSetSummary | undefined {
-    const pending = pendingByRun.get(run.id);
-    if (!pending) return undefined;
+  function finalizeTurnInternal(
+    run: Run,
+    finalizeOpts?: FinalizeTurnOptions,
+  ): {
+    initialSummary?: TurnChangeSetSummary;
+    completionPromise?: Promise<TurnChangeSetSummary | undefined>;
+  } {
+    const pendingEntry = pendingByRun.get(run.id);
+    if (!pendingEntry) return {};
+    const pending: PendingTurn = pendingEntry;
     pendingByRun.delete(run.id);
-    const nextCount = Math.max(0, (activeCountByWorkspace.get(pending.cwd) ?? 1) - 1);
-    if (nextCount === 0) activeCountByWorkspace.delete(pending.cwd);
-    else activeCountByWorkspace.set(pending.cwd, nextCount);
+
+    let workspaceReleased = false;
+    const releaseWorkspace = () => {
+      if (workspaceReleased) return;
+      workspaceReleased = true;
+      const nextCount = Math.max(0, (activeCountByWorkspace.get(pending.cwd) ?? 1) - 1);
+      if (nextCount === 0) activeCountByWorkspace.delete(pending.cwd);
+      else activeCountByWorkspace.set(pending.cwd, nextCount);
+    };
+    // Release active workspace occupancy synchronously once the turn finishes executing so
+    // immediate sequential turns are never misclassified as concurrent. Git shadow savepoints
+    // remain strictly FIFO-serialized per workspace via `enqueueGitOp(pending.cwd, ...)`.
+    releaseWorkspace();
 
     const fileSnapshots: PersistedFileSnapshot[] = [];
     const seenPaths = new Set<string>();
@@ -404,92 +490,185 @@ export function createTurnChanges(
       });
     }
 
-    // 2. Merge L2 Git shadow savepoint diffs for opaque external edits when available.
-    let usedGit = false;
-    if (pending.gitBefore && !pending.incompleteReasons.has('concurrent-workspace')) {
-      const afterSnap = createGitShadowSavepoint(pending.cwd, pending.sessionId, `after:${run.id}`);
-      if (afterSnap.blockedReason) {
-        pending.incompleteReasons.add('git-state-blocked');
-      } else if (afterSnap.savepoint) {
-        const gitDiff = diffGitSavepoints(pending.gitBefore, afterSnap.savepoint);
-        for (const gf of gitDiff.files) {
-          if (seenPaths.has(gf.path) || isSensitiveWorkspacePath(gf.path)) continue;
-          usedGit = true;
-          totalAdditions += gf.additions;
-          totalDeletions += gf.deletions;
-          // L2-only external diffs are reviewable; full text preimage for exact reversal is not guaranteed.
-          pending.incompleteReasons.add('opaque-tool');
-          fileSnapshots.push({
-            path: gf.path,
-            status: gf.status,
-            beforeExists: gf.status !== 'added',
-            beforeText: '',
-            afterExists: gf.status !== 'deleted',
-            afterText: '',
-            additions: gf.additions,
-            deletions: gf.deletions,
-            unifiedDiff: gitDiff.unifiedDiff,
-          });
-        }
-        if (usedGit && gitDiff.unifiedDiff) diffChunks.push(gitDiff.unifiedDiff);
+    function persistChangeSet(
+      usedGit: boolean,
+      workspaceState: 'applied' | 'undone' = 'applied',
+    ): TurnChangeSetSummary | undefined {
+      if (fileSnapshots.length === 0) return undefined;
+
+      const unifiedDiff = diffChunks.join('\n');
+      if (Buffer.byteLength(unifiedDiff, 'utf8') > MAX_CAPTURE_TOTAL_BYTES) {
+        pending.incompleteReasons.add('diff-too-large');
       }
+
+      const incompleteReasons = [...pending.incompleteReasons];
+      const isReversible =
+        !pending.incompleteReasons.has('concurrent-workspace') &&
+        !pending.incompleteReasons.has('opaque-tool') &&
+        !pending.incompleteReasons.has('diff-too-large') &&
+        fileSnapshots.every((f) => f.beforeExists || f.afterExists);
+
+      const summary: TurnChangeSetSummary = {
+        id: pending.id,
+        botId: pending.botId,
+        sessionId: pending.sessionId,
+        runId: pending.runId,
+        anchorMessageId: pending.anchorMessageId,
+        cwd: pending.cwd,
+        source: seenPaths.size > 0 && usedGit ? 'hybrid' : usedGit ? 'git-shadow' : 'controlled-cow',
+        state: incompleteReasons.length === 0 ? 'complete' : 'partial',
+        workspaceState,
+        isReversible,
+        incompleteReasons,
+        files: fileSnapshots.map<TurnChangeFileSummary>((f) => ({
+          path: f.path,
+          status: f.status,
+          additions: f.additions,
+          deletions: f.deletions,
+          beforeSha256: f.beforeSha256,
+          afterSha256: f.afterSha256,
+        })),
+        fileCount: fileSnapshots.length,
+        additions: totalAdditions,
+        deletions: totalDeletions,
+        createdAt: pending.createdAt,
+        completedAt: Date.now(),
+      };
+
+      writeDetail({
+        version: 1,
+        reversibleFormat: 'exact-text-v1',
+        id: summary.id,
+        botId: summary.botId,
+        sessionId: summary.sessionId,
+        runId: summary.runId,
+        anchorMessageId: summary.anchorMessageId,
+        cwd: summary.cwd,
+        unifiedDiff,
+        files: fileSnapshots,
+      });
+      store.put<TurnChangeSetSummary>('turn_change_sets', summary);
+      return summary;
     }
 
-    if (fileSnapshots.length === 0) return undefined;
+    const initialSummary = persistChangeSet(false, 'applied');
 
-    const unifiedDiff = diffChunks.join('\n');
-    if (Buffer.byteLength(unifiedDiff, 'utf8') > MAX_CAPTURE_TOTAL_BYTES) {
-      pending.incompleteReasons.add('diff-too-large');
+    // 2. Asynchronously merge L2 Git shadow savepoint diffs for opaque external edits on the
+    //    per-cwd serial Git queue so the terminal settlement transaction never blocks on Git I/O.
+    const needsAsyncGit =
+      (Boolean(pending.gitBefore) || (Boolean(pending.gitBeforePromise) && !pending.gitBeforeSettled)) &&
+      !pending.incompleteReasons.has('concurrent-workspace');
+
+    if (!needsAsyncGit) {
+      if (pending.gitBeforePromise && !pending.gitBeforeSettled) {
+        const waitPromise = trackGitTask(pending.gitBeforePromise).then(() => undefined);
+        return { initialSummary, completionPromise: waitPromise };
+      }
+      return { initialSummary };
     }
 
-    const incompleteReasons = [...pending.incompleteReasons];
-    const isReversible =
-      !pending.incompleteReasons.has('concurrent-workspace') &&
-      !pending.incompleteReasons.has('opaque-tool') &&
-      !pending.incompleteReasons.has('diff-too-large') &&
-      fileSnapshots.every((f) => f.beforeExists || f.afterExists);
-
-    const summary: TurnChangeSetSummary = {
+    const inflight: InFlightFinalization = {
       id: pending.id,
       botId: pending.botId,
       sessionId: pending.sessionId,
-      runId: pending.runId,
       anchorMessageId: pending.anchorMessageId,
       cwd: pending.cwd,
-      source: seenPaths.size > 0 && usedGit ? 'hybrid' : usedGit ? 'git-shadow' : 'controlled-cow',
-      state: incompleteReasons.length === 0 ? 'complete' : 'partial',
-      workspaceState: 'applied',
-      isReversible,
-      incompleteReasons,
-      files: fileSnapshots.map<TurnChangeFileSummary>((f) => ({
-        path: f.path,
-        status: f.status,
-        additions: f.additions,
-        deletions: f.deletions,
-        beforeSha256: f.beforeSha256,
-        afterSha256: f.afterSha256,
-      })),
-      fileCount: fileSnapshots.length,
-      additions: totalAdditions,
-      deletions: totalDeletions,
-      createdAt: pending.createdAt,
-      completedAt: Date.now(),
+      cancelled: false,
+      mutated: false,
+      concurrentTainted: false,
     };
+    inFlightFinalizations.set(pending.id, inflight);
 
-    writeDetail({
-      version: 1,
-      reversibleFormat: 'exact-text-v1',
-      id: summary.id,
-      botId: summary.botId,
-      sessionId: summary.sessionId,
-      runId: summary.runId,
-      anchorMessageId: summary.anchorMessageId,
-      cwd: summary.cwd,
-      unifiedDiff,
-      files: fileSnapshots,
+    const completionPromise = enqueueGitOp<TurnChangeSetSummary | undefined>(pending.cwd, async () => {
+      try {
+        if (inflight.cancelled || !pending.gitBefore) return undefined;
+        if (inflight.concurrentTainted) {
+          pending.incompleteReasons.add('concurrent-workspace');
+          return undefined;
+        }
+        const afterSnap = await createGitShadowSavepoint(pending.cwd, pending.sessionId, `after:${run.id}`, {
+          refSuffix: run.id,
+        });
+        let usedGit = false;
+        let changed = false;
+        if (afterSnap.blockedReason) {
+          if (!pending.incompleteReasons.has('git-state-blocked')) {
+            pending.incompleteReasons.add('git-state-blocked');
+            changed = true;
+          }
+        } else if (afterSnap.savepoint) {
+          const gitDiff = await diffGitSavepoints(pending.gitBefore, afterSnap.savepoint);
+          for (const gf of gitDiff.files) {
+            if (seenPaths.has(gf.path) || isSensitiveWorkspacePath(gf.path)) continue;
+            usedGit = true;
+            changed = true;
+            totalAdditions += gf.additions;
+            totalDeletions += gf.deletions;
+            // L2-only external diffs are reviewable; full text preimage for exact reversal is not guaranteed.
+            pending.incompleteReasons.add('opaque-tool');
+            fileSnapshots.push({
+              path: gf.path,
+              status: gf.status,
+              beforeExists: gf.status !== 'added',
+              beforeText: '',
+              afterExists: gf.status !== 'deleted',
+              afterText: '',
+              additions: gf.additions,
+              deletions: gf.deletions,
+              unifiedDiff: gitDiff.unifiedDiff,
+            });
+          }
+          if (usedGit && gitDiff.unifiedDiff) diffChunks.push(gitDiff.unifiedDiff);
+        }
+        if (!changed) return undefined;
+
+        // Re-verify that the session/turn was not deleted, rewound, or already undone while Git I/O ran.
+        if (inflight.cancelled) return undefined;
+        try {
+          if (pending.botId.startsWith('flow:')) assertFlow?.(pending.botId.slice(5));
+          else assertSession?.(pending.botId, pending.sessionId);
+        } catch {
+          return undefined;
+        }
+        const liveSummary = store.get<TurnChangeSetSummary>(STORE_TABLES.turn_change_sets, pending.id);
+        if (initialSummary && !liveSummary) return undefined;
+        if (inflight.mutated || (liveSummary && liveSummary.workspaceState !== 'applied')) {
+          return undefined;
+        }
+        if (inflight.concurrentTainted) {
+          pending.incompleteReasons.add('concurrent-workspace');
+          return undefined;
+        }
+
+        const persisted = persistChangeSet(usedGit, liveSummary?.workspaceState ?? 'applied');
+        if (persisted) {
+          finalizeOpts?.onAsyncChangeSet?.(persisted);
+          options?.onChange?.(persisted);
+        }
+        return persisted;
+      } catch {
+        // Best-effort async L2 Git diff enrichment; L1 exact-text snapshots remain authoritative.
+        return undefined;
+      } finally {
+        inFlightFinalizations.delete(pending.id);
+      }
     });
-    store.put<TurnChangeSetSummary>('turn_change_sets', summary);
-    return summary;
+
+    return { initialSummary, completionPromise };
+  }
+
+  function finalizeTurn(run: Run, finalizeOpts?: FinalizeTurnOptions): TurnChangeSetSummary | undefined {
+    return finalizeTurnInternal(run, finalizeOpts).initialSummary;
+  }
+
+  async function finalizeTurnAsync(
+    run: Run,
+    finalizeOpts?: FinalizeTurnOptions,
+  ): Promise<TurnChangeSetSummary | undefined> {
+    const { initialSummary, completionPromise } = finalizeTurnInternal(run, finalizeOpts);
+    if (!completionPromise) return initialSummary;
+    const asyncSummary = await completionPromise;
+    return asyncSummary ?? initialSummary;
   }
 
   function listForSession(botId: string, sessionId: string): TurnChangeSetSummary[] {
@@ -607,6 +786,8 @@ export function createTurnChanges(
       }
     }
 
+    const inflight = inFlightFinalizations.get(changeSetId);
+    if (inflight) inflight.mutated = true;
     const updated: TurnChangeSetSummary = { ...summary, workspaceState: desiredState };
     store.put<TurnChangeSetSummary>('turn_change_sets', updated);
     return { action, changed: true, summary: updated };
@@ -712,6 +893,8 @@ export function createTurnChanges(
         afterSha256: f.afterSha256,
       })),
     };
+    const inflight = inFlightFinalizations.get(changeSetId);
+    if (inflight) inflight.mutated = true;
     store.put<TurnChangeSetSummary>('turn_change_sets', nextSummary);
 
     return {
@@ -789,13 +972,14 @@ export function createTurnChanges(
 
   /**
    * Reverts workspace files for the specified rewound turns in reverse chronological order,
-   * creating a pre-rollback safety snapshot first so no user data is silently lost.
+   * awaiting a pre-rollback safety snapshot (L1 file + serialized L2 Git savepoint) first
+   * so no half-reverted disk state is ever captured and no user data is silently lost.
    */
-  function revertForRewind(
+  async function revertForRewind(
     botId: string,
     sessionId: string,
     removedMessageIds: Set<string>,
-  ): { revertedChangeSetCount: number; revertedFileCount: number; preRollbackSnapshotId?: string } {
+  ): Promise<{ revertedChangeSetCount: number; revertedFileCount: number; preRollbackSnapshotId?: string }> {
     const affected = listForSession(botId, sessionId).filter(
       (cs) => removedMessageIds.has(cs.anchorMessageId) && cs.workspaceState === 'applied',
     );
@@ -820,7 +1004,7 @@ export function createTurnChanges(
       }
     }
 
-    // Persist pre-rollback safety snapshot (L1 file + optional L2 Git shadow savepoint).
+    // Persist pre-rollback safety snapshot (L1 file + awaited L2 Git shadow savepoint before disk mutation).
     if (dir) {
       const safeSession = sessionId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80);
       const snapFile = join(dir, safeSession, `${preRollbackSnapshotId}.json`);
@@ -834,7 +1018,15 @@ export function createTurnChanges(
         },
       );
     }
-    createGitShadowSavepoint(cwd, sessionId, preRollbackSnapshotId);
+    try {
+      await enqueueGitOp(cwd, () =>
+        createGitShadowSavepoint(cwd, sessionId, preRollbackSnapshotId, {
+          refSuffix: preRollbackSnapshotId,
+        }),
+      );
+    } catch {
+      // Best-effort L2 Git savepoint; L1 pre-rollback JSON backup is already written to disk.
+    }
 
     // Apply undo in reverse chronological order; if a step fails mid-way, restore from preRollbackBackup.
     const revertedFiles = new Set<string>();
@@ -868,6 +1060,15 @@ export function createTurnChanges(
   }
 
   function removeForMessages(botId: string, sessionId: string, removedMessageIds: Set<string>): void {
+    for (const inflight of inFlightFinalizations.values()) {
+      if (
+        inflight.botId === botId &&
+        inflight.sessionId === sessionId &&
+        removedMessageIds.has(inflight.anchorMessageId)
+      ) {
+        inflight.cancelled = true;
+      }
+    }
     for (const cs of listForSession(botId, sessionId)) {
       if (removedMessageIds.has(cs.anchorMessageId)) {
         store.remove('turn_change_sets', cs.id);
@@ -877,6 +1078,11 @@ export function createTurnChanges(
   }
 
   function removeForSession(botId: string, sessionId: string): void {
+    for (const inflight of inFlightFinalizations.values()) {
+      if (inflight.botId === botId && inflight.sessionId === sessionId) {
+        inflight.cancelled = true;
+      }
+    }
     for (const cs of listForSession(botId, sessionId)) {
       store.remove('turn_change_sets', cs.id);
       removeDetail(sessionId, cs.id);
@@ -972,6 +1178,7 @@ export function createTurnChanges(
     beginFlowRun,
     capturePreimage,
     finalizeTurn,
+    finalizeTurnAsync,
     listForSession,
     listForFlow,
     revertHunk,
@@ -979,6 +1186,7 @@ export function createTurnChanges(
     revertForRewind,
     removeForMessages,
     removeForSession,
+    flushPendingGitTasks,
   };
 }
 

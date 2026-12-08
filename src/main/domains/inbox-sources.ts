@@ -12,6 +12,11 @@ import {
 import type { Data, Item, Run } from '../../shared/host';
 import { OWNER_PRINCIPAL_ID } from '../remote/acl';
 import {
+  HOST_SECURITY_ALERT_TTL_MS,
+  HOST_SECURITY_ALERTS_TABLE,
+  type HostSecurityAlertRecord,
+} from '../remote/privilege-notification';
+import {
   queryAttentionRecords,
   queryFlowOptimizationSuggestions,
   queryOpenFollowUps,
@@ -922,10 +927,61 @@ export const flowOptimizationSourceProvider: InboxSourceProvider = {
   },
 };
 
+/** Host-local durable alerts for committed remote privilege elevations (strictly host_local_only). */
+export const remotePrivilegeAlertsSourceProvider: InboxSourceProvider = {
+  name: 'remote_privilege_alerts',
+  kinds: ['remote_privilege_elevated'],
+  collect(ctx) {
+    if (ctx.principalId !== OWNER_PRINCIPAL_ID) return [];
+    const cutoff = ctx.nowMs - HOST_SECURITY_ALERT_TTL_MS;
+    const rows = ctx.store.list<HostSecurityAlertRecord>(HOST_SECURITY_ALERTS_TABLE);
+    const items: UnifiedInboxItem[] = [];
+    for (const row of rows) {
+      if (row.kind !== 'remote_privilege_elevated' || row.createdAt < cutoff) continue;
+      const entity: InboxEntityRef =
+        row.entityKind === 'bot' && row.entityId
+          ? { kind: 'bot', id: row.entityId, name: ctx.botNames.get(row.entityId) ?? row.entityName ?? row.entityId }
+          : row.entityKind === 'flow' && row.entityId
+            ? {
+                kind: 'flow',
+                id: row.entityId,
+                name: ctx.flowNames.get(row.entityId) ?? row.entityName ?? row.entityId,
+              }
+            : { kind: 'system', id: 'remote_security', name: row.deviceName || 'Remote device' };
+      items.push({
+        id: makeInboxItemId('remote_privilege_elevated', row.id),
+        kind: 'remote_privilege_elevated',
+        group: 'fix',
+        ref: row.id,
+        createdAt: row.createdAt,
+        updatedAt: row.createdAt,
+        fingerprint: `rpe:${row.id}`,
+        availability: 'host_local_only',
+        blocking: false,
+        batchActions: ['dismiss'],
+        entity,
+        title: clip(row.title, 160),
+        summary: clip(row.body || row.summary, 240),
+        payload: {
+          alertId: row.id,
+          deviceId: row.deviceId,
+          deviceName: row.deviceName,
+          action: row.action,
+          fields: row.fields,
+          summary: row.summary,
+          settingsRoute: 'settings/remote',
+        },
+      });
+    }
+    return items;
+  },
+};
+
 export const BUILTIN_INBOX_SOURCES: readonly InboxSourceProvider[] = [
   attentionSourceProvider,
   browserAndCuaSourceProvider,
   remotePairingSourceProvider,
+  remotePrivilegeAlertsSourceProvider,
   mcpAuthRequiredSourceProvider,
   runsAndFailuresSourceProvider,
   healthAlertsSourceProvider,

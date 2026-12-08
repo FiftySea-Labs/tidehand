@@ -22,6 +22,7 @@ export const enInbox = defineMessages('inbox', {
   'inbox.kind.model_auth_issue': 'Model setup',
   'inbox.kind.channel_error': 'IM channel',
   'inbox.kind.cua_permission_missing': 'System permission',
+  'inbox.kind.remote_privilege_elevated': 'Remote privilege',
   'inbox.kind.schedule_or_watcher_paused': 'Automation paused',
   'inbox.kind.memory_candidate': 'Memory suggestion',
   'inbox.kind.flow_optimization': 'Flow optimization',

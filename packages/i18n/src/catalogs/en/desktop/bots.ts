@@ -81,6 +81,8 @@ export const enDesktopBots = defineMessages('desktop.bots', {
   'desktop.bots.enableExperienceReview': 'Enable experience review',
   'desktop.bots.enableTrusted': 'Enable trusted',
   'desktop.bots.enableTrustedPolicy': 'Enable trusted policy?',
+  'desktop.bots.confirmPolicyElevationTitle': 'Confirm permission change?',
+  'desktop.bots.confirmPolicyElevationAction': 'Confirm change',
   'desktop.bots.end': 'End',
   'desktop.bots.engineDoesNotSupportMid': 'Engine does not support mid-turn steer — queued first for next turn',
   'desktop.bots.ephemeralNoTools': 'Ephemeral · No tools',

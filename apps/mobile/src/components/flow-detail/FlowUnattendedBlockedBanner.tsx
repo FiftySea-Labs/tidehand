@@ -34,7 +34,7 @@ export function FlowUnattendedBlockedBanner(props: {
                   tool: props.info.toolName,
                 })}
           </Text>
-          {props.canTrustAndRerun ? (
+          {props.canTrustAndRerun && props.info.canUpgradeToTrusted !== false ? (
             <Pressable
               disabled={props.busy}
               onPress={props.onTrustAndRerun}

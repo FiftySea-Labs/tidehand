@@ -198,7 +198,7 @@ test('forkBotConversation clones prefix messages and remaps session_compactions 
   assert.deepEqual(forkedCompaction.sourceIds, [forked.id, forkedMsgs[0]!.id, forkedMsgs[1]!.id]);
 });
 
-test('rewind rejects non-user targets and active runs, and reverts files before DB transaction', () => {
+test('rewind rejects non-user targets and active runs, and reverts files before DB transaction', async () => {
   const store = createMemoryStore();
   seedFixtures(store);
 
@@ -234,7 +234,7 @@ test('rewind rejects non-user targets and active runs, and reverts files before 
 
   const turnChanges = {
     previewRewindFiles: () => ({ affectedChangeSets: [], filesToRevert: [], hasConflicts: false }),
-    revertForRewind: () => {
+    revertForRewind: async () => {
       order.push('file_revert');
       return { revertedChangeSetCount: 1, revertedFileCount: 2, preRollbackSnapshotId: 'snap-1' };
     },
@@ -243,7 +243,7 @@ test('rewind rejects non-user targets and active runs, and reverts files before 
     },
   } as unknown as TurnChanges;
 
-  const result = commitBotConversationRewind(makeDeps(store, { turnChanges }), {
+  const result = await commitBotConversationRewind(makeDeps(store, { turnChanges }), {
     botId: 'bot-1',
     sessionId: 'sess-1',
     targetMessageId: 'm-3',

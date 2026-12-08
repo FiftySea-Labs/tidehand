@@ -116,6 +116,9 @@ export const enDesktopSettingsRemote = defineMessages('desktop.settingsRemote', 
   'desktop.settingsRemote.invalidEndpointFormatUseHost':
     'Invalid endpoint format. Use host:port (e.g. mac.tail.ts.net:49218) or wss:// URL.',
   'desktop.settingsRemote.keepMacAwakeWhileConnected': 'Keep Mac awake while connected',
+  'desktop.settingsRemote.allowRemotePrivilegeElevation': 'Allow remote privilege elevation',
+  'desktop.settingsRemote.allowRemotePrivilegeElevationDesc':
+    'Let paired owner devices raise BOT or Flow permission policies, shell access, or workspace writes with confirmation.',
   'desktop.settingsRemote.keepOffForFamilySharing':
     'Keep off for family sharing so members cannot access your logged-in browser or desktop.',
   'desktop.settingsRemote.lan': 'LAN {lanHint}',

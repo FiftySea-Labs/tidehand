@@ -27,11 +27,7 @@ import {
   type PrincipalAclPolicy,
 } from '../remote/acl';
 import { type Frequency, nextPoint, readTiming, type TimePoint, type Timing } from '../schedules/calendar';
-import {
-  evaluateToolApprovalPolicy,
-  fromApprovalDecision,
-  shouldRequireToolApproval,
-} from '../tools/approval-middleware';
+import { evaluateToolApprovalPolicy, fromApprovalDecision } from '../tools/approval-middleware';
 import type { Flows } from './flows';
 import {
   ALL_SCHEDULE_SPECS,
@@ -1043,7 +1039,38 @@ export async function executeScheduleTool(
       throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
     }
 
-    if (shouldRequireToolApproval({ approvalTier: SCHEDULE_RUN_NOW_SPEC.approvalTier, trustedAutoApprove })) {
+    let targetFlow: ReturnType<Flows['active']> | undefined;
+    if (existing.mode === 'flow') {
+      try {
+        targetFlow = flows.active(existing.targetId);
+      } catch {
+        targetFlow = undefined;
+      }
+    }
+    const callerBotId = run.request.executor.id;
+    const { record: callerBotRecord, workspacePath: callerWorkspace } = resolveCallerBot(store, callerBotId);
+    const highRiskRunNowTarget = evaluateHighRiskScheduleTarget({
+      store,
+      mode: existing.mode,
+      callerBotId,
+      callerBotRecord,
+      callerWorkspace,
+      targetId: existing.targetId,
+      targetFlow,
+      flowInput: existing.input,
+    });
+    const runNowApproval = resolveScheduleMutationApproval({
+      baseTier: SCHEDULE_RUN_NOW_SPEC.approvalTier,
+      highRisk: highRiskRunNowTarget,
+      trustedAutoApprove,
+      directApply,
+      nonOwner,
+      isGroupChannel: isExternalGroupChannel(run),
+      destinationOverride: `Schedule (${existing.name})`,
+      sensitiveReason: 'SCHEDULE_RUN_NOW_APPROVAL',
+    });
+
+    if (runNowApproval.requiresApproval) {
       await approveAction(
         name,
         {
@@ -1052,9 +1079,7 @@ export async function executeScheduleTool(
           mode: existing.mode,
           frequency: existing.frequency,
         },
-        {
-          destinationOverride: `Schedule (${existing.name})`,
-        },
+        runNowApproval.options,
       );
     }
 

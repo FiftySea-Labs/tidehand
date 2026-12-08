@@ -23,6 +23,7 @@ export type UnifiedInboxItemKind =
   | 'model_auth_issue'
   | 'channel_error'
   | 'cua_permission_missing'
+  | 'remote_privilege_elevated'
   | 'schedule_or_watcher_paused'
   | 'memory_candidate'
   | 'flow_optimization'
@@ -61,6 +62,7 @@ export const INBOX_GROUP_BY_KIND: Readonly<Record<UnifiedInboxItemKind, UnifiedI
   model_auth_issue: 'fix',
   channel_error: 'fix',
   cua_permission_missing: 'fix',
+  remote_privilege_elevated: 'fix',
   schedule_or_watcher_paused: 'fix',
   memory_candidate: 'suggest',
   flow_optimization: 'suggest',

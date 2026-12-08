@@ -68,6 +68,18 @@ export interface CapsulePlacement {
   readonly maxWidth: number;
 }
 
+const MAX_HTML_COMMENT_STRIP_PASSES = 8;
+
+function stripHtmlCommentsFixedPoint(raw: string): string {
+  let current = raw;
+  for (let pass = 0; pass < MAX_HTML_COMMENT_STRIP_PASSES; pass += 1) {
+    const next = current.replace(/<!--[\s\S]*?-->/g, '');
+    if (next === current) break;
+    current = next;
+  }
+  return current;
+}
+
 function collapseWhitespace(raw: string): string {
   return raw.replace(/\s+/g, ' ').trim();
 }
@@ -78,8 +90,7 @@ function collapseWhitespace(raw: string): string {
  */
 export function stripInlineMarkdownForOutline(raw: string): string {
   return collapseWhitespace(
-    raw
-      .replace(/<!--[\s\S]*?-->/g, '')
+    stripHtmlCommentsFixedPoint(raw)
       .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
       .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
       .replace(/`([^`]+)`/g, '$1')
@@ -282,8 +293,7 @@ export interface TurnNavEntry {
  */
 export function normalizeTurnExcerpt(raw: string, maxChars = TURN_NAV_EXCERPT_MAX_CHARS): string {
   if (!raw) return '';
-  const cleaned = raw
-    .replace(/<!--[\s\S]*?-->/g, '')
+  const cleaned = stripHtmlCommentsFixedPoint(raw)
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')

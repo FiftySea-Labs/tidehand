@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -16,6 +16,14 @@ export interface GitSavepoint {
 export interface GitTreeDiff {
   unifiedDiff: string;
   files: Array<{ path: string; status: 'added' | 'modified' | 'deleted'; additions: number; deletions: number }>;
+}
+
+export interface GitSavepointExecOptions {
+  signal?: AbortSignal;
+  /** Optional unique suffix appended to the savepoint ref to isolate concurrent/overlapping runs. */
+  refSuffix?: string;
+  /** Optional lifecycle hook invoked right before each isolated Git subcommand (primarily for TOCTOU tests). */
+  beforeGitCommand?: (subcommand: string) => void | Promise<void>;
 }
 
 export class GitSavepointIsolationError extends Error {
@@ -206,6 +214,70 @@ function remainingTimeoutMs(deadlineAtMs?: number): number {
 function runGitRaw(
   cwd: string,
   args: readonly string[],
+  options?: { extraEnv?: Record<string, string>; deadlineAtMs?: number; signal?: AbortSignal },
+): Promise<Buffer> {
+  if (options?.signal?.aborted) {
+    return Promise.reject(new GitSavepointIsolationError('Git savepoint operation aborted'));
+  }
+  const timeout = remainingTimeoutMs(options?.deadlineAtMs);
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    GIT_TERMINAL_PROMPT: '0',
+    ...(options?.extraEnv ?? {}),
+  };
+
+  return new Promise<Buffer>((resolveOut, rejectOut) => {
+    const controller = new AbortController();
+    let timedOut = false;
+    const onParentAbort = () => controller.abort();
+    options?.signal?.addEventListener('abort', onParentAbort, { once: true });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeout);
+
+    execFile(
+      'git',
+      [...args],
+      {
+        cwd,
+        maxBuffer: GIT_MAX_BUFFER,
+        encoding: 'buffer',
+        signal: controller.signal,
+        env,
+      },
+      (err, stdout) => {
+        clearTimeout(timer);
+        options?.signal?.removeEventListener('abort', onParentAbort);
+        if (err) {
+          if (timedOut) {
+            rejectOut(new GitSavepointIsolationError('Git savepoint command timed out', { cause: err }));
+            return;
+          }
+          if (options?.signal?.aborted) {
+            rejectOut(new GitSavepointIsolationError('Git savepoint operation aborted', { cause: err }));
+            return;
+          }
+          rejectOut(err);
+          return;
+        }
+        resolveOut(Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout ?? ''));
+      },
+    );
+  });
+}
+
+async function runGitText(
+  cwd: string,
+  args: readonly string[],
+  options?: { extraEnv?: Record<string, string>; deadlineAtMs?: number; signal?: AbortSignal },
+): Promise<string> {
+  return (await runGitRaw(cwd, args, options)).toString('utf8');
+}
+
+function runGitRawSync(
+  cwd: string,
+  args: readonly string[],
   options?: { extraEnv?: Record<string, string>; deadlineAtMs?: number },
 ): Buffer {
   const timeout = remainingTimeoutMs(options?.deadlineAtMs);
@@ -223,53 +295,80 @@ function runGitRaw(
   });
 }
 
-function runGitText(
-  cwd: string,
-  args: readonly string[],
-  options?: { extraEnv?: Record<string, string>; deadlineAtMs?: number },
-): string {
-  return runGitRaw(cwd, args, options).toString('utf8');
-}
-
 interface IsolationScratch {
   indexPath: string;
   hooksDir: string;
   emptyAttributesFile: string;
   staticArgs: string[];
-  driverArgs?: string[];
   env: Record<string, string>;
 }
 
-function withIsolationScratch<T>(fn: (scratch: IsolationScratch) => T): T {
+function createScratchDir(): { scratchDir: string; scratch: IsolationScratch } {
   const scratchDir = mkdtempSync(join(tmpdir(), 'tidehand-git-savepoint-'));
   const indexPath = join(scratchDir, 'index');
   const hooksDir = join(scratchDir, 'hooks');
   const emptyAttributesFile = join(scratchDir, 'empty.gitattributes');
+  mkdirSync(hooksDir, { recursive: true });
+  writeFileSync(emptyAttributesFile, '');
+  const staticArgs = buildSafeGitArgs(hooksDir, emptyAttributesFile);
+  const env: Record<string, string> = {
+    GIT_INDEX_FILE: indexPath,
+    GIT_AUTHOR_NAME: 'TideHand Savepoint',
+    GIT_AUTHOR_EMAIL: 'savepoint@tidehand.local',
+    GIT_COMMITTER_NAME: 'TideHand Savepoint',
+    GIT_COMMITTER_EMAIL: 'savepoint@tidehand.local',
+  };
+  return { scratchDir, scratch: { indexPath, hooksDir, emptyAttributesFile, staticArgs, env } };
+}
+
+async function withIsolationScratch<T>(fn: (scratch: IsolationScratch) => Promise<T>): Promise<T> {
+  const { scratchDir, scratch } = createScratchDir();
   try {
-    mkdirSync(hooksDir, { recursive: true });
-    writeFileSync(emptyAttributesFile, '');
-    const staticArgs = buildSafeGitArgs(hooksDir, emptyAttributesFile);
-    const env: Record<string, string> = {
-      GIT_INDEX_FILE: indexPath,
-      GIT_AUTHOR_NAME: 'TideHand Savepoint',
-      GIT_AUTHOR_EMAIL: 'savepoint@tidehand.local',
-      GIT_COMMITTER_NAME: 'TideHand Savepoint',
-      GIT_COMMITTER_EMAIL: 'savepoint@tidehand.local',
-    };
-    return fn({ indexPath, hooksDir, emptyAttributesFile, staticArgs, env });
+    return await fn(scratch);
   } finally {
     rmSync(scratchDir, { recursive: true, force: true });
   }
 }
 
-function enumerateDriverIsolationArgs(
+function withIsolationScratchSync<T>(fn: (scratch: IsolationScratch) => T): T {
+  const { scratchDir, scratch } = createScratchDir();
+  try {
+    return fn(scratch);
+  } finally {
+    rmSync(scratchDir, { recursive: true, force: true });
+  }
+}
+
+async function enumerateDriverIsolationArgs(
+  repoRoot: string,
+  staticArgs: readonly string[],
+  deadlineAtMs?: number,
+  signal?: AbortSignal,
+): Promise<string[]> {
+  let configKeysRaw: Buffer;
+  try {
+    configKeysRaw = await runGitRaw(repoRoot, [...staticArgs, 'config', '--null', '--name-only', '--list'], {
+      deadlineAtMs,
+      signal,
+    });
+  } catch (cause) {
+    if (cause instanceof GitSavepointIsolationError) throw cause;
+    throw new GitSavepointIsolationError(
+      'Git savepoint isolation failed to enumerate repository config; aborting fail-closed',
+      { cause },
+    );
+  }
+  return gitDriverIsolationArgs(configKeysRaw);
+}
+
+function enumerateDriverIsolationArgsSync(
   repoRoot: string,
   staticArgs: readonly string[],
   deadlineAtMs?: number,
 ): string[] {
   let configKeysRaw: Buffer;
   try {
-    configKeysRaw = runGitRaw(repoRoot, [...staticArgs, 'config', '--null', '--name-only', '--list'], {
+    configKeysRaw = runGitRawSync(repoRoot, [...staticArgs, 'config', '--null', '--name-only', '--list'], {
       deadlineAtMs,
     });
   } catch (cause) {
@@ -284,21 +383,33 @@ function enumerateDriverIsolationArgs(
 
 /**
  * Executes a Git command with full fail-closed isolation: static hook/fsmonitor/attributes/submodule/LFS
- * overrides plus executable driver overrides cached once per isolation scratch session.
+ * overrides plus fresh, uncached executable driver overrides enumerated immediately before execution.
  */
-function runIsolatedGit(
+async function runIsolatedGit(
   repoRoot: string,
   scratch: IsolationScratch,
   args: readonly string[],
-  options?: { useTempIndex?: boolean; deadlineAtMs?: number },
-): string {
+  options?: {
+    useTempIndex?: boolean;
+    deadlineAtMs?: number;
+    signal?: AbortSignal;
+    beforeGitCommand?: (subcommand: string) => void | Promise<void>;
+  },
+): Promise<string> {
   const command = withDisabledExternalDiffHelpers(args);
-  if (scratch.driverArgs === undefined) {
-    scratch.driverArgs = enumerateDriverIsolationArgs(repoRoot, scratch.staticArgs, options?.deadlineAtMs);
+  if (options?.beforeGitCommand && command[0]) {
+    await options.beforeGitCommand(command[0]);
   }
-  return runGitText(repoRoot, [...scratch.staticArgs, ...scratch.driverArgs, ...command], {
+  const driverArgs = await enumerateDriverIsolationArgs(
+    repoRoot,
+    scratch.staticArgs,
+    options?.deadlineAtMs,
+    options?.signal,
+  );
+  return runGitText(repoRoot, [...scratch.staticArgs, ...driverArgs, ...command], {
     extraEnv: options?.useTempIndex ? scratch.env : undefined,
     deadlineAtMs: options?.deadlineAtMs,
+    signal: options?.signal,
   });
 }
 
@@ -307,7 +418,7 @@ function runIsolatedGit(
  */
 export function detectGitRepoRoot(workspacePath: string): string | undefined {
   try {
-    const out = runGitText(workspacePath, [
+    const out = runGitRawSync(workspacePath, [
       '-c',
       'core.fsmonitor=false',
       '-c',
@@ -316,32 +427,68 @@ export function detectGitRepoRoot(workspacePath: string): string | undefined {
       'core.pager=cat',
       'rev-parse',
       '--show-toplevel',
-    ]).trim();
+    ])
+      .toString('utf8')
+      .trim();
     return out ? resolve(out) : undefined;
   } catch {
     return undefined;
   }
 }
 
-function detectBlockedGitStateWithScratch(
+async function detectGitRepoRootAsync(
+  workspacePath: string,
+  deadlineAtMs?: number,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  try {
+    const out = (
+      await runGitText(
+        workspacePath,
+        [
+          '-c',
+          'core.fsmonitor=false',
+          '-c',
+          'core.useBuiltinFSMonitor=false',
+          '-c',
+          'core.pager=cat',
+          'rev-parse',
+          '--show-toplevel',
+        ],
+        { deadlineAtMs, signal },
+      )
+    ).trim();
+    return out ? resolve(out) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function detectBlockedGitStateWithScratch(
   repoRoot: string,
   scratch: IsolationScratch,
   deadlineAtMs?: number,
-): BlockedGitStateReason | undefined {
+  options?: GitSavepointExecOptions,
+): Promise<BlockedGitStateReason | undefined> {
   for (const { marker, reason } of BLOCKED_MARKERS) {
-    const resolved = runGitText(repoRoot, [...scratch.staticArgs, 'rev-parse', '--git-path', marker], {
-      deadlineAtMs,
-    }).trim();
+    const resolved = (
+      await runGitText(repoRoot, [...scratch.staticArgs, 'rev-parse', '--git-path', marker], {
+        deadlineAtMs,
+        signal: options?.signal,
+      })
+    ).trim();
     if (!resolved) continue;
     const fullPath = resolve(repoRoot, resolved);
     if (existsSync(fullPath)) return reason;
   }
-  const status = runIsolatedGit(
+  const status = await runIsolatedGit(
     repoRoot,
     scratch,
     ['status', '--porcelain=v1', '--untracked-files=no', '--ignore-submodules=all'],
     {
       deadlineAtMs,
+      signal: options?.signal,
+      beforeGitCommand: options?.beforeGitCommand,
     },
   );
   for (const line of status.split(/\r?\n/)) {
@@ -353,27 +500,75 @@ function detectBlockedGitStateWithScratch(
 }
 
 /**
- * Checks whether the Git repository is in an in-progress merge, rebase, cherry-pick, revert, or conflicted state.
- * Automatic shadow savepoints must never run while these states are active.
+ * Synchronous check for in-progress merge, rebase, cherry-pick, revert, or conflicted state
+ * used by synchronous worktree creation guards. Enumerates driver isolation uncached before running Git.
  */
 export function detectBlockedGitState(repoRoot: string, deadlineAtMs?: number): BlockedGitStateReason | undefined {
   try {
-    return withIsolationScratch((scratch) => detectBlockedGitStateWithScratch(repoRoot, scratch, deadlineAtMs));
+    return withIsolationScratchSync((scratch) => {
+      for (const { marker, reason } of BLOCKED_MARKERS) {
+        const resolved = runGitRawSync(repoRoot, [...scratch.staticArgs, 'rev-parse', '--git-path', marker], {
+          deadlineAtMs,
+        })
+          .toString('utf8')
+          .trim();
+        if (!resolved) continue;
+        const fullPath = resolve(repoRoot, resolved);
+        if (existsSync(fullPath)) return reason;
+      }
+      const driverArgs = enumerateDriverIsolationArgsSync(repoRoot, scratch.staticArgs, deadlineAtMs);
+      const status = runGitRawSync(
+        repoRoot,
+        [
+          ...scratch.staticArgs,
+          ...driverArgs,
+          'status',
+          '--porcelain=v1',
+          '--untracked-files=no',
+          '--ignore-submodules=all',
+        ],
+        { deadlineAtMs },
+      ).toString('utf8');
+      for (const line of status.split(/\r?\n/)) {
+        if (line.length < 2) continue;
+        const xy = line.slice(0, 2);
+        if (xy.includes('U') || xy === 'AA' || xy === 'DD') return 'conflict';
+      }
+      return undefined;
+    });
   } catch {
     return 'conflict';
   }
 }
 
-function readRefCommit(
+export async function detectBlockedGitStateAsync(
+  repoRoot: string,
+  deadlineAtMs?: number,
+  options?: GitSavepointExecOptions,
+): Promise<BlockedGitStateReason | undefined> {
+  try {
+    return await withIsolationScratch((scratch) =>
+      detectBlockedGitStateWithScratch(repoRoot, scratch, deadlineAtMs, options),
+    );
+  } catch {
+    return 'conflict';
+  }
+}
+
+async function readRefCommit(
   repoRoot: string,
   scratch: IsolationScratch,
   refName: string,
   deadlineAtMs?: number,
-): string | undefined {
+  signal?: AbortSignal,
+): Promise<string | undefined> {
   try {
-    const sha = runGitText(repoRoot, [...scratch.staticArgs, 'rev-parse', '--verify', '--quiet', refName], {
-      deadlineAtMs,
-    }).trim();
+    const sha = (
+      await runGitText(repoRoot, [...scratch.staticArgs, 'rev-parse', '--verify', '--quiet', refName], {
+        deadlineAtMs,
+        signal,
+      })
+    ).trim();
     return sha || undefined;
   } catch {
     return undefined;
@@ -382,39 +577,72 @@ function readRefCommit(
 
 /**
  * Captures a hidden Git tree savepoint under `refs/tidehand/savepoints/<sessionId>` using an isolated
- * temporary index file, empty hooks directory, disabled fsmonitor/attributes, and fail-closed driver
- * overrides. Never modifies user HEAD, branch, index, or stash.
+ * temporary index file, empty hooks directory, disabled fsmonitor/attributes, and uncached per-call
+ * fail-closed driver overrides. Never modifies user HEAD, branch, index, or stash.
  */
-export function createGitShadowSavepoint(
+export async function createGitShadowSavepoint(
   workspacePath: string,
   sessionId: string,
   label: string,
-): { savepoint?: GitSavepoint; blockedReason?: BlockedGitStateReason; notGit?: boolean } {
+  options?: GitSavepointExecOptions,
+): Promise<{ savepoint?: GitSavepoint; blockedReason?: BlockedGitStateReason; notGit?: boolean }> {
+  if (options?.signal?.aborted) return { blockedReason: 'conflict' };
   const deadlineAtMs = Date.now() + GIT_SAVEPOINT_DEADLINE_MS;
-  const repoRoot = detectGitRepoRoot(workspacePath);
+  const repoRoot = await detectGitRepoRootAsync(workspacePath, deadlineAtMs, options?.signal);
   if (!repoRoot) return { notGit: true };
 
-  const refName = `refs/tidehand/savepoints/${sanitizeRefSegment(sessionId)}`;
+  const refName = options?.refSuffix
+    ? `refs/tidehand/savepoints/${sanitizeRefSegment(sessionId)}__${sanitizeRefSegment(options.refSuffix)}`
+    : `refs/tidehand/savepoints/${sanitizeRefSegment(sessionId)}`;
   try {
-    return withIsolationScratch((scratch) => {
-      const blocked = detectBlockedGitStateWithScratch(repoRoot, scratch, deadlineAtMs);
+    return await withIsolationScratch(async (scratch) => {
+      const blocked = await detectBlockedGitStateWithScratch(repoRoot, scratch, deadlineAtMs, options);
       if (blocked) return { blockedReason: blocked };
 
-      const head = readRefCommit(repoRoot, scratch, 'HEAD', deadlineAtMs);
+      const head = await readRefCommit(repoRoot, scratch, 'HEAD', deadlineAtMs, options?.signal);
       if (head) {
-        runIsolatedGit(repoRoot, scratch, ['read-tree', head], { useTempIndex: true, deadlineAtMs });
+        await runIsolatedGit(repoRoot, scratch, ['read-tree', head], {
+          useTempIndex: true,
+          deadlineAtMs,
+          signal: options?.signal,
+          beforeGitCommand: options?.beforeGitCommand,
+        });
       }
       // Stage current working tree state into the temporary index only (respecting .gitignore).
-      runIsolatedGit(repoRoot, scratch, ['add', '-A'], { useTempIndex: true, deadlineAtMs });
-      const tree = runIsolatedGit(repoRoot, scratch, ['write-tree'], { useTempIndex: true, deadlineAtMs }).trim();
+      await runIsolatedGit(repoRoot, scratch, ['add', '-A'], {
+        useTempIndex: true,
+        deadlineAtMs,
+        signal: options?.signal,
+        beforeGitCommand: options?.beforeGitCommand,
+      });
+      const tree = (
+        await runIsolatedGit(repoRoot, scratch, ['write-tree'], {
+          useTempIndex: true,
+          deadlineAtMs,
+          signal: options?.signal,
+          beforeGitCommand: options?.beforeGitCommand,
+        })
+      ).trim();
       if (!tree) return { blockedReason: 'conflict' as const };
 
-      const parent = readRefCommit(repoRoot, scratch, refName, deadlineAtMs) ?? head;
+      const parent = (await readRefCommit(repoRoot, scratch, refName, deadlineAtMs, options?.signal)) ?? head;
       const commitArgs = ['commit-tree', tree];
       if (parent) commitArgs.push('-p', parent);
       commitArgs.push('-m', `tidehand-savepoint: ${label}`);
-      const commit = runIsolatedGit(repoRoot, scratch, commitArgs, { useTempIndex: true, deadlineAtMs }).trim();
-      runIsolatedGit(repoRoot, scratch, ['update-ref', refName, commit], { useTempIndex: true, deadlineAtMs });
+      const commit = (
+        await runIsolatedGit(repoRoot, scratch, commitArgs, {
+          useTempIndex: true,
+          deadlineAtMs,
+          signal: options?.signal,
+          beforeGitCommand: options?.beforeGitCommand,
+        })
+      ).trim();
+      await runIsolatedGit(repoRoot, scratch, ['update-ref', refName, commit], {
+        useTempIndex: true,
+        deadlineAtMs,
+        signal: options?.signal,
+        beforeGitCommand: options?.beforeGitCommand,
+      });
 
       return {
         savepoint: {
@@ -433,14 +661,18 @@ export function createGitShadowSavepoint(
 
 /**
  * Computes a unified diff and per-file stats between two captured Git savepoint trees
- * under full fail-closed driver, hook, submodule, and textconv isolation.
+ * under full fail-closed, uncached per-call driver, hook, submodule, and textconv isolation.
  */
-export function diffGitSavepoints(before: GitSavepoint, after: GitSavepoint): GitTreeDiff {
-  if (before.tree === after.tree) return { unifiedDiff: '', files: [] };
+export async function diffGitSavepoints(
+  before: GitSavepoint,
+  after: GitSavepoint,
+  options?: GitSavepointExecOptions,
+): Promise<GitTreeDiff> {
+  if (before.tree === after.tree || options?.signal?.aborted) return { unifiedDiff: '', files: [] };
   const deadlineAtMs = Date.now() + GIT_SAVEPOINT_DEADLINE_MS;
   try {
-    return withIsolationScratch((scratch) => {
-      const nameStatusRaw = runIsolatedGit(
+    return await withIsolationScratch(async (scratch) => {
+      const nameStatusRaw = await runIsolatedGit(
         before.repoRoot,
         scratch,
         [
@@ -453,9 +685,9 @@ export function diffGitSavepoints(before: GitSavepoint, after: GitSavepoint): Gi
           before.tree,
           after.tree,
         ],
-        { deadlineAtMs },
+        { deadlineAtMs, signal: options?.signal, beforeGitCommand: options?.beforeGitCommand },
       );
-      const numstatRaw = runIsolatedGit(
+      const numstatRaw = await runIsolatedGit(
         before.repoRoot,
         scratch,
         [
@@ -468,9 +700,9 @@ export function diffGitSavepoints(before: GitSavepoint, after: GitSavepoint): Gi
           before.tree,
           after.tree,
         ],
-        { deadlineAtMs },
+        { deadlineAtMs, signal: options?.signal, beforeGitCommand: options?.beforeGitCommand },
       );
-      const unifiedDiff = runIsolatedGit(
+      const unifiedDiff = await runIsolatedGit(
         before.repoRoot,
         scratch,
         [
@@ -483,7 +715,7 @@ export function diffGitSavepoints(before: GitSavepoint, after: GitSavepoint): Gi
           before.tree,
           after.tree,
         ],
-        { deadlineAtMs },
+        { deadlineAtMs, signal: options?.signal, beforeGitCommand: options?.beforeGitCommand },
       );
 
       const statsByPath = new Map<string, { additions: number; deletions: number }>();

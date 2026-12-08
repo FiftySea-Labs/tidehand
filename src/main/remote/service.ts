@@ -937,34 +937,38 @@ export function createRemoteService(options: RemoteServiceOptions) {
     };
   }
 
+  const commitSettings = (patch: Parameters<typeof devices.updateSettings>[0], input: Data) => {
+    devices.updateSettings(patch, readOptionalVersion(input));
+    notifyChange();
+    return getState();
+  };
+
   const handlers: Record<string, Handler> = {
     'remote.getState': async () => getState(),
 
     'remote.setEnabled': async (input) => {
       if (typeof input.enabled !== 'boolean') throw new HostError('INVALID_INPUT');
       devices.updateSettings({ enabled: input.enabled }, readOptionalVersion(input));
-      if (input.enabled) {
-        await startListeners();
-      } else {
-        await stopListeners(1000, 'REMOTE_DISABLED');
-      }
+      if (input.enabled) await startListeners();
+      else await stopListeners(1000, 'REMOTE_DISABLED');
       notifyChange();
       return getState();
     },
 
     'remote.setKeepAwake': async (input) => {
       if (typeof input.enabled !== 'boolean') throw new HostError('INVALID_INPUT');
-      devices.updateSettings({ keepAwakeWhileConnected: input.enabled }, readOptionalVersion(input));
-      notifyChange();
-      return getState();
+      return commitSettings({ keepAwakeWhileConnected: input.enabled }, input);
+    },
+
+    'remote.setAllowPrivilegeElevation': async (input) => {
+      if (typeof input.enabled !== 'boolean') throw new HostError('INVALID_INPUT');
+      return commitSettings({ allowRemotePrivilegeElevation: input.enabled }, input);
     },
 
     'remote.setHostName': async (input) => {
       const raw = typeof input.hostName === 'string' ? input.hostName.trim().slice(0, 64) : '';
       if (!raw) throw new HostError('INVALID_INPUT');
-      devices.updateSettings({ hostName: raw }, readOptionalVersion(input));
-      notifyChange();
-      return getState();
+      return commitSettings({ hostName: raw }, input);
     },
 
     'remote.setRelayMode': async (input) => {
@@ -1062,9 +1066,7 @@ export function createRemoteService(options: RemoteServiceOptions) {
       if (mode !== 'auto' && mode !== 'official_blind_proxy' && mode !== 'disabled') {
         throw new HostError('INVALID_INPUT', { field: 'pushDeliveryMode' });
       }
-      devices.updateSettings({ pushDeliveryMode: mode as PushDeliveryMode }, readOptionalVersion(input));
-      notifyChange();
-      return getState();
+      return commitSettings({ pushDeliveryMode: mode as PushDeliveryMode }, input);
     },
 
     'remote.setPushNotificationLevel': async (input) => {
@@ -1072,9 +1074,7 @@ export function createRemoteService(options: RemoteServiceOptions) {
       if (level !== 'needs_me' && level !== 'all' && level !== 'off') {
         throw new HostError('INVALID_INPUT', { field: 'pushNotificationLevel' });
       }
-      devices.updateSettings({ pushNotificationLevel: level as PushNotificationLevel }, readOptionalVersion(input));
-      notifyChange();
-      return getState();
+      return commitSettings({ pushNotificationLevel: level as PushNotificationLevel }, input);
     },
 
     'remote.setRelayEnv': async (input) => {

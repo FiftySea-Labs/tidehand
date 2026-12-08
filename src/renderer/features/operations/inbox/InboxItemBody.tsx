@@ -98,12 +98,15 @@ export function InboxItemBody(props: {
       | undefined;
 
   const missingAreas = () => (payload().missingAreas as string[] | undefined) ?? [];
-  const targetSettingsRoute = () =>
-    item().kind === 'model_auth_issue'
-      ? 'settings/models'
-      : item().kind === 'channel_error'
-        ? 'settings/channels'
-        : 'settings/capabilities';
+  const targetSettingsRoute = () => {
+    const rawRoute = payload().settingsRoute;
+    const explicitRoute = typeof rawRoute === 'string' ? rawRoute.trim() : '';
+    if (explicitRoute) return explicitRoute;
+    if (item().kind === 'model_auth_issue') return 'settings/models';
+    if (item().kind === 'channel_error') return 'settings/channels';
+    if (item().kind === 'remote_privilege_elevated') return 'settings/remote';
+    return 'settings/capabilities';
+  };
 
   const memoryFullText = () => String(payload().text ?? item().summary);
   const memoryPreviousText = () => (typeof payload().previousText === 'string' ? payload().previousText : undefined);
@@ -327,12 +330,13 @@ export function InboxItemBody(props: {
         </Show>
       </Match>
 
-      {/* 6. Persistent health alerts */}
+      {/* 6. Persistent health & host security alerts */}
       <Match
         when={
           item().kind === 'model_auth_issue' ||
           item().kind === 'channel_error' ||
-          item().kind === 'cua_permission_missing'
+          item().kind === 'cua_permission_missing' ||
+          item().kind === 'remote_privilege_elevated'
         }
       >
         <div class="uinbox-inline-row">

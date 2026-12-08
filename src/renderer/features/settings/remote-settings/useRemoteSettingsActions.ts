@@ -114,6 +114,25 @@ export function createRemoteSettingsActions(deps: RemoteSettingsActionDeps) {
     );
   }
 
+  async function toggleAllowPrivilegeElevation(enabled: boolean) {
+    if (!desktop()) {
+      setPreviewState((prev) => ({
+        ...prev,
+        settings: { ...prev.settings, allowRemotePrivilegeElevation: enabled },
+      }));
+      return;
+    }
+    const version = state()?.settings.version;
+    await action.execute(
+      () =>
+        invoke('remote.setAllowPrivilegeElevation', {
+          enabled,
+          ...(version !== undefined ? { expectedVersion: version } : {}),
+        }),
+      () => refreshHostViews(),
+    );
+  }
+
   async function changeRelayMode(relayMode: RelayMode, explicitUrl?: string) {
     setRelayModeDraft(relayMode);
     setProbeFeedback(undefined);
@@ -626,6 +645,7 @@ export function createRemoteSettingsActions(deps: RemoteSettingsActionDeps) {
   return {
     toggleEnabled,
     toggleKeepAwake,
+    toggleAllowPrivilegeElevation,
     changeRelayMode,
     changeRelayProxyMode,
     changePushNotificationLevel,

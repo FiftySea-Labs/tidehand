@@ -231,6 +231,12 @@ export function formatRemoteErrorMessage(error: unknown, lang: MobileLanguage): 
         : error instanceof Error
           ? error.message
           : '';
+  const details =
+    error instanceof RemoteProtocolError
+      ? error.details
+      : error && typeof error === 'object' && 'details' in error
+        ? ((error as { details?: Record<string, unknown> }).details ?? undefined)
+        : undefined;
 
   switch (code) {
     case 'QUOTA_EXCEEDED':
@@ -242,6 +248,9 @@ export function formatRemoteErrorMessage(error: unknown, lang: MobileLanguage): 
     case 'HOST_OFFLINE':
       return tMobile(lang, 'mobile.settings.macHostIsCurrentlyOffline');
     case 'REMOTE_PRIVILEGE_REQUIRED':
+      if (details?.reason === 'HOST_REMOTE_ELEVATION_DISABLED') {
+        return tMobile(lang, 'mobile.settings.remotePrivilegeElevationDisabledOnHost');
+      }
       return tMobile(lang, 'mobile.settings.privilegeEscalationAndHostFolder');
     case 'VERSION_CONFLICT':
       return tMobile(lang, 'mobile.settings.updatedElsewhereRefreshAndTry');

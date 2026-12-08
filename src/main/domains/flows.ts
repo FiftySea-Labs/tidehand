@@ -62,7 +62,7 @@ import {
 } from './flows/schema';
 import { markFlowEarlyExit, recordFlowStep } from './flows/step-outcome';
 import { computeFlowInputDigest, isBareNoUpdateText, stripInternalRunResult } from './flows/dag-checkpoint';
-import { persistFlowSave } from './flows/persistence';
+import { persistFlowAllowShell, persistFlowRollback, persistFlowSave } from './flows/persistence';
 import {
   NO_UPDATE_MARKER,
   type FieldType,
@@ -140,41 +140,11 @@ export function createFlows(
     expectedVersion?: unknown;
     origin?: Data;
   }): Flow {
-    return store.transaction(() => {
-      const flow = active(input.flowId);
-      if (input.expectedVersion !== undefined) version(flow, input.expectedVersion);
-      if (!Number.isInteger(input.targetVersion) || input.targetVersion < 1 || input.targetVersion >= flow.version) {
-        throw new HostError('INVALID_FIELD', {
-          field: 'targetVersion',
-          reason: 'Target version must be an earlier integer version.',
-        });
-      }
-      const snapshot = read<FlowVersion>(
-        store,
-        STORE_TABLES.flow_definition_versions,
-        `${flow.id}:${input.targetVersion}`,
-        'FLOW_VERSION_NOT_FOUND',
-      ).definition;
-      const now = Date.now();
-      const restored: Flow = {
-        ...snapshot,
-        id: flow.id,
-        version: flow.version + 1,
-        archived: false,
-        createdAt: flow.createdAt,
-        updatedAt: now,
-        ...(input.origin ? { origin: input.origin } : { origin: flow.origin }),
-      };
-      if (flow.groupId !== undefined) restored.groupId = flow.groupId;
-      else delete restored.groupId;
-      store.put<FlowVersion>('flow_definition_versions', {
-        id: `${restored.id}:${restored.version}`,
-        flowId: restored.id,
-        definition: restored,
-      });
-      const saved = store.put<Flow>('flows', restored);
-      extras?.onVersionChanged?.(saved.id, saved.version, { archived: false });
-      return saved;
+    return persistFlowRollback({
+      store,
+      getActiveFlow: active,
+      onVersionChanged: extras?.onVersionChanged,
+      ...input,
     });
   }
   function saveSkillRefs(flowId: string, skillRefs: FlowSkill[]) {
@@ -311,21 +281,13 @@ export function createFlows(
       return flow;
     },
     'flows.setAllowShell': (input) =>
-      store.transaction(() => {
-        const flow = active(text(input.id ?? input.flowId, 'flowId', 200));
-        if (input.expectedVersion !== undefined) version(flow, input.expectedVersion);
-        const allowShell = input.allowShell === true;
-        const next: Flow = { ...flow, version: flow.version + 1, updatedAt: Date.now() };
-        if (allowShell) next.allowShell = true;
-        else delete next.allowShell;
-        store.put<FlowVersion>('flow_definition_versions', {
-          id: next.id + ':' + next.version,
-          flowId: next.id,
-          definition: next,
-        });
-        const saved = store.put<Flow>('flows', next);
-        extras?.onVersionChanged?.(saved.id, saved.version, { archived: saved.archived });
-        return saved;
+      persistFlowAllowShell({
+        store,
+        getActiveFlow: active,
+        onVersionChanged: extras?.onVersionChanged,
+        flowId: text(input.id ?? input.flowId, 'flowId', 200),
+        allowShell: input.allowShell === true,
+        expectedVersion: input.expectedVersion,
       }),
     'flows.archive': (input) => changeStatus(input, true),
     'flows.restore': (input) => changeStatus(input, false),
@@ -1284,8 +1246,40 @@ export function createFlows(
     };
   }
   function settle(run: Run, prepared: PreparedRun | undefined) {
-    const changeSet = turnChanges?.finalizeTurn(run);
     const definitionVersion = prepared?.metadata?.definitionVersion;
+    const changeSet = turnChanges?.finalizeTurn(run, {
+      onAsyncChangeSet: (asyncChangeSet) => {
+        if (typeof definitionVersion !== 'number') return;
+        const settledRun = store.get<Run>(STORE_TABLES.runs, run.id);
+        if (settledRun && settledRun.result?.changeSetId !== asyncChangeSet.id) {
+          store.put<Run>(STORE_TABLES.runs, {
+            ...settledRun,
+            result: {
+              ...(settledRun.result ?? {}),
+              changeSetId: asyncChangeSet.id,
+            },
+          });
+        }
+        if (
+          run.status === 'succeeded' &&
+          typeof prepared?.metadata?.guardFingerprint === 'string' &&
+          typeof prepared?.metadata?.flowId === 'string'
+        ) {
+          const flowId = prepared.metadata.flowId;
+          const flowRecord = store.get<Flow>('flows', flowId);
+          if (flowRecord?.workspacePath) {
+            const refreshed = evaluatePreRunGuard(
+              store,
+              flowId,
+              flowRecord.workspacePath,
+              { mode: 'workspace_changed', applyOnManual: true },
+              'schedule',
+            );
+            if (refreshed.fingerprint) recordGuardBaseline(store, flowId, refreshed.fingerprint);
+          }
+        }
+      },
+    });
     if (typeof definitionVersion !== 'number') return;
 
     const preRunSkip = prepared?.metadata?.preRunSkip as { mode?: string; reason?: string } | undefined;

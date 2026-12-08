@@ -35,7 +35,7 @@ export function BotEditor(props: { bot?: Bot; onSave: (bot: Bot) => void }) {
   const [permissionPolicy, setPermissionPolicy] = createSignal<BotPermissionPolicy>(
     props.bot?.permissionPolicy ?? 'workspace_auto',
   );
-  const [confirmTrusted, setConfirmTrusted] = createSignal(false);
+  const [pendingPolicy, setPendingPolicy] = createSignal<BotPermissionPolicy | undefined>(undefined);
   const [starterPrompts, setStarterPrompts] = createSignal<string[]>(props.bot?.starterPrompts ?? []);
 
   const policyRank = (p?: BotPermissionPolicy) => (p === 'trusted' ? 2 : p === 'workspace_auto' ? 1 : 0);
@@ -48,8 +48,8 @@ export function BotEditor(props: { bot?: Bot; onSave: (bot: Bot) => void }) {
       remote.notifyPrivilegeElevationUnavailable();
       return;
     }
-    if (next === 'trusted') {
-      setConfirmTrusted(true);
+    if (next === 'trusted' || (remote.isRemote() && isElevating)) {
+      setPendingPolicy(next);
       return;
     }
     setPermissionPolicy(next);
@@ -205,24 +205,40 @@ export function BotEditor(props: { bot?: Bot; onSave: (bot: Bot) => void }) {
           </div>
         </Show>
       </div>
-      <Show when={confirmTrusted()}>
-        <Modal title={t('desktop.bots.enableTrustedPolicy')} onClose={() => setConfirmTrusted(false)}>
-          <div class="live-stack">
-            <p>{t('desktop.bots.trustedModeAllowsThisBot')}</p>
-            <div class="dialog-footer-actions">
-              <Action onClick={() => setConfirmTrusted(false)}>{t('desktop.base.cancel')}</Action>
-              <Action
-                primary
-                onClick={() => {
-                  setConfirmTrusted(false);
-                  setPermissionPolicy('trusted');
-                }}
-              >
-                {t('desktop.bots.enableTrusted')}
-              </Action>
+      <Show when={pendingPolicy()}>
+        {(targetPolicy) => (
+          <Modal
+            title={
+              targetPolicy() === 'trusted'
+                ? t('desktop.bots.enableTrustedPolicy')
+                : t('desktop.bots.confirmPolicyElevationTitle')
+            }
+            onClose={() => setPendingPolicy(undefined)}
+          >
+            <div class="live-stack">
+              <p>
+                {targetPolicy() === 'trusted'
+                  ? t('desktop.bots.trustedModeAllowsThisBot')
+                  : t('desktop.execution.workspaceAutoElevationAllowsThisBot')}
+              </p>
+              <div class="dialog-footer-actions">
+                <Action onClick={() => setPendingPolicy(undefined)}>{t('desktop.base.cancel')}</Action>
+                <Action
+                  primary
+                  onClick={() => {
+                    const next = targetPolicy();
+                    setPendingPolicy(undefined);
+                    setPermissionPolicy(next);
+                  }}
+                >
+                  {targetPolicy() === 'trusted'
+                    ? t('desktop.bots.enableTrusted')
+                    : t('desktop.bots.confirmPolicyElevationAction')}
+                </Action>
+              </div>
             </div>
-          </div>
-        </Modal>
+          </Modal>
+        )}
       </Show>
     </LiveForm>
   );

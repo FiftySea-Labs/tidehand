@@ -3,10 +3,10 @@ import { constants } from 'node:fs';
 import { access, chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, normalize, relative, resolve } from 'node:path';
-import { unzip } from 'fflate';
 import * as tar from 'tar';
 import { HostError, type Data } from '../../../shared/host';
 import { compareSemver } from '../../../shared/model-runtimes';
+import { BoundedZipError, extractBoundedZip } from '../../policy/bounded-zip';
 import { discoverLocalCli } from '../acp-bridge';
 import { getModelNetworkFetch } from '../proxy-env';
 import { record, str, type Connection } from '../types';
@@ -383,42 +383,33 @@ function safeJoinWithin(root: string, entryPath: string): string {
   return target;
 }
 
-function unzipAsync(bytes: Uint8Array): Promise<Record<string, Uint8Array>> {
-  return new Promise((resolveZip, rejectZip) => {
-    unzip(bytes, (err, data) => {
-      if (err) rejectZip(err);
-      else resolveZip(data);
-    });
-  });
-}
-
 async function extractArchiveSafely(archiveBytes: Uint8Array, archiveUrl: string, destDir: string): Promise<void> {
   const parsedPath = new URL(archiveUrl).pathname;
   const lowerPath = parsedPath.toLowerCase();
 
   if (lowerPath.endsWith('.zip')) {
-    const entries = await unzipAsync(archiveBytes);
-    const names = Object.keys(entries);
-    if (names.length > MAX_EXTRACTED_FILES) {
+    let extracted: ReturnType<typeof extractBoundedZip>;
+    try {
+      extracted = extractBoundedZip(archiveBytes, {
+        maxEntries: MAX_EXTRACTED_FILES,
+        maxTotalBytes: MAX_EXTRACTED_BYTES,
+        maxEntryBytes: MAX_EXTRACTED_BYTES,
+        checkUnselectedLimits: true,
+        rejectUnsafePaths: true,
+        rejectSymlinks: true,
+      });
+    } catch (err) {
+      if (err instanceof BoundedZipError) {
+        throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED', { reason: err.reason });
+      }
       throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
     }
-    let totalBytes = 0;
-    for (const name of names) {
+    for (const [name, data] of Object.entries(extracted.files)) {
       const normalized = name.replace(/\\/gu, '/');
       if (normalized === '.' || normalized === './') continue;
-      if (normalized.endsWith('/')) {
-        const dirPath = safeJoinWithin(destDir, normalized.slice(0, -1));
-        await mkdir(dirPath, { recursive: true, mode: 0o700 });
-        continue;
-      }
-      const data = entries[name];
-      totalBytes += data.byteLength;
-      if (totalBytes > MAX_EXTRACTED_BYTES) {
-        throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
-      }
       const outPath = safeJoinWithin(destDir, normalized);
       await mkdir(dirname(outPath), { recursive: true, mode: 0o700 });
-      await writeFile(outPath, data);
+      await writeFile(outPath, data, extracted.executable.has(name) ? { mode: 0o755 } : undefined);
     }
     return;
   }

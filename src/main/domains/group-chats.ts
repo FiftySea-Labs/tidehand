@@ -20,16 +20,15 @@ import { STORE_TABLES } from '../../shared/store-tables';
 import {
   filterAuthorizedGroupMembers,
   getGroupGrantMode,
-  isGroupWritable,
   isOwnerPolicy,
   isRunMemoryAllowed,
   OWNER_PRINCIPAL_ID,
-  resolveEffectiveRunPolicy,
   type PrincipalAclPolicy,
   type RemoteAclStore,
 } from '../remote/acl';
 import type { Attachments } from './attachments';
 import { consumeRunDeliverableAttachments } from './attach-file-tool';
+import { assertGuestGroupWriteAccess } from './group-chat-security';
 import { evaluateRunCapabilities, type RunCapabilityProbes } from '../capabilities/evaluate-run';
 import { assembleGroupSystemContext } from '../context/assemblers';
 import { toPromptMemories, type MemorySnapshot } from '../context/memory-helpers';
@@ -436,14 +435,14 @@ export function createGroupChats(
       throw new HostError('BOT_NOT_IN_GROUP');
     }
 
-    const callerPolicy = resolveEffectiveRunPolicy(extras?.aclStore, run);
+    const callerPolicy = assertGuestGroupWriteAccess({
+      aclStore: extras?.aclStore,
+      run,
+      groupChat,
+      session,
+      botId: bot.id,
+    });
     const nonOwnerRun = Boolean(callerPolicy && !isOwnerPolicy(callerPolicy));
-    if (callerPolicy && !isOwnerPolicy(callerPolicy)) {
-      const allowedMembers = filterAuthorizedGroupMembers(callerPolicy, groupChat.memberBotIds, true);
-      if (!allowedMembers.includes(bot.id) || !isGroupWritable(getGroupGrantMode(callerPolicy, groupChatId))) {
-        throw new HostError('ACL_FORBIDDEN');
-      }
-    }
 
     const visibleMemberBots = eligibleMembersForPrincipal(groupChat, callerPolicy, false);
     const rosterLines = buildGroupRosterLines({
@@ -713,8 +712,10 @@ export function createGroupChats(
     const bot = getActiveBot(run.request.executor.id);
     const gid = text(run.request.target.groupChatId, 'groupChatId', 200);
     const gsid = text(run.request.target.groupSessionId ?? run.request.target.sessionId, 'groupSessionId', 200);
-    getGroupSession(gid, gsid, true);
-    if (!getActiveGroupChat(gid).memberBotIds.includes(bot.id)) throw new HostError('BOT_NOT_IN_GROUP');
+    const session = getGroupSession(gid, gsid, true);
+    const groupChat = getActiveGroupChat(gid);
+    if (!groupChat.memberBotIds.includes(bot.id)) throw new HostError('BOT_NOT_IN_GROUP');
+    assertGuestGroupWriteAccess({ aclStore: extras?.aclStore, run, groupChat, session, botId: bot.id });
     return bot;
   }
 

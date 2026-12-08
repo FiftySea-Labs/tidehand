@@ -535,6 +535,7 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
       'flowGroups.reorder',
       'flowGroups.assign',
       'flowGroups.delete',
+      'schedules.readiness',
       'groupChats.save',
       'groupChats.updateMembers',
       'groupChats.archive',

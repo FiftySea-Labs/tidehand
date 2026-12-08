@@ -35,6 +35,8 @@ export interface RemoteSettingsRecord extends Item {
   allowOverlayDirect?: boolean;
   /** Optional user-configured direct endpoints (e.g. Tailscale Serve `wss://...` or WireGuard `ip:port`, max 8). */
   customDirectEndpoints?: string[];
+  /** Controls whether paired Owner devices may elevate BOT/Flow privileges remotely (`true` default). */
+  allowRemotePrivilegeElevation?: boolean;
   hostName?: string;
   updatedAt: number;
 }
@@ -129,6 +131,7 @@ export function createRemoteDeviceStore(
         pushNotificationLevel: 'needs_me',
         allowOverlayDirect: true,
         customDirectEndpoints: [],
+        allowRemotePrivilegeElevation: true,
         updatedAt: 0,
       };
     }
@@ -139,6 +142,7 @@ export function createRemoteDeviceStore(
       pushNotificationLevel: stored.pushNotificationLevel ?? 'needs_me',
       allowOverlayDirect: stored.allowOverlayDirect ?? true,
       customDirectEndpoints: Array.isArray(stored.customDirectEndpoints) ? stored.customDirectEndpoints : [],
+      allowRemotePrivilegeElevation: stored.allowRemotePrivilegeElevation ?? true,
     };
   }
 
@@ -156,6 +160,7 @@ export function createRemoteDeviceStore(
         | 'customRelayUrl'
         | 'allowOverlayDirect'
         | 'customDirectEndpoints'
+        | 'allowRemotePrivilegeElevation'
         | 'hostName'
       >
     >,

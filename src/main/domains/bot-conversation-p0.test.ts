@@ -1026,7 +1026,7 @@ test('CR regression: manual compact does not swallow concurrent new turns and au
     await rewindStarted;
 
     // Rewind removes msg4 + turn 5 (bumping bot.historyEpoch).
-    h.domains.handlers['conversations.rewindCommit']({
+    await h.domains.handlers['conversations.rewindCommit']({
       botId: bot.id,
       sessionId: session.id,
       targetMessageId: concurrentTurn.messageId,
@@ -1119,7 +1119,7 @@ test('CR regression: manual compact does not swallow concurrent new turns and au
     await autoSumStartedP;
 
     // Rewind to message #2 while background auto-compaction is awaiting summarizer.
-    h.domains.handlers['conversations.rewindCommit']({
+    await h.domains.handlers['conversations.rewindCommit']({
       botId: autoBot.id,
       sessionId: autoSession.id,
       targetMessageId: sentMsgIds[1]!,

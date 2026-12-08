@@ -23,6 +23,7 @@ export const zhCNInbox = defineTranslation(enInbox, {
   'inbox.kind.model_auth_issue': '模型配置',
   'inbox.kind.channel_error': 'IM 通道',
   'inbox.kind.cua_permission_missing': '系统权限',
+  'inbox.kind.remote_privilege_elevated': '远程权限变更',
   'inbox.kind.schedule_or_watcher_paused': '自动化暂停',
   'inbox.kind.memory_candidate': '记忆建议',
   'inbox.kind.flow_optimization': '流程优化建议',

@@ -51,6 +51,7 @@ const LOCAL_ALWAYS_ACTIONS = new Set<string>([
   'remote.setEnabled',
   'remote.setHostName',
   'remote.setKeepAwake',
+  'remote.setAllowPrivilegeElevation',
   'remote.setRelayMode',
   'remote.setRelayProxyMode',
   'remote.setDirectAccess',

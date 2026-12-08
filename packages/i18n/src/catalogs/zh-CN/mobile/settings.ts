@@ -47,6 +47,8 @@ export const zhCNMobileSettings = defineTranslation(enMobileSettings, {
   'mobile.settings.plaintextSecretTokenDetectedIn':
     '检测到流程定义中包含疑似明文密钥或 Token，已阻止导出。请先移除敏感信息。',
   'mobile.settings.privilegeEscalationAndHostFolder': '高危提权或宿主机目录配置仅支持在 Mac 桌面端设置。',
+  'mobile.settings.remotePrivilegeElevationDisabledOnHost':
+    '该 Mac 已关闭“允许远程提升权限”。请在 Mac 桌面端的远程访问设置中开启，或直接在 Mac 上操作。',
   'mobile.settings.pushNotificationLevel': '推送触发级别',
   'mobile.settings.redactedDiagnosticsCopied': '已复制脱敏诊断报告',
   'mobile.settings.requestFailedPleaseTryAgain': '操作未能完成，请稍后重试。',

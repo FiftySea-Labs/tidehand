@@ -1,6 +1,7 @@
 import { isHighRiskAttentionDetails } from '@tidehand/remote-protocol';
 import type { Data, Item, Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
+import { normalizeExecutorPermissionPolicy, permissionPolicyRank } from '../policy/trusted-policy';
 import { OWNER_PRINCIPAL_ID, type PrincipalAclPolicy } from './acl/types';
 import type { RemoteDeviceContext } from './gateway';
 
@@ -32,8 +33,16 @@ const FORBIDDEN_PRIVILEGE_KEYS = [
 const POLICY_MANAGED_ACTIONS = new Set(['remote.botCreate', 'remote.botUpdate', 'remote.flowSave']);
 const VALID_PERMISSION_POLICIES = new Set(['ask', 'workspace_auto', 'trusted']);
 
-function policyRank(policy?: string): number {
-  return policy === 'trusted' ? 2 : policy === 'workspace_auto' ? 1 : 0;
+/**
+ * Checks whether the local host permits remote Owner devices to perform privilege
+ * elevation writes (`true` by default; controlled strictly by `remote_settings`).
+ */
+export function isRemotePrivilegeElevationAllowed(store: Store): boolean {
+  const remoteSettings = store.get<Item & { allowRemotePrivilegeElevation?: boolean }>(
+    STORE_TABLES.remote_settings,
+    'remote-mobile',
+  );
+  return remoteSettings?.allowRemotePrivilegeElevation !== false;
 }
 
 function readTrimmedString(value: unknown): string | undefined {
@@ -88,27 +97,77 @@ function checkConflictingEntityIds(action: string, input: Data): GuardrailResult
   return null;
 }
 
+function resolveRollbackTarget(
+  store: Store,
+  action: string,
+  input: Data,
+): { flowId: string; targetVersion: number } | undefined {
+  if (action === 'flows.rollbackVersion') {
+    const { id: flowId } = resolveEntityIdStrict(input, 'id', 'flowId');
+    const targetVersion =
+      typeof input.targetVersion === 'number' && Number.isInteger(input.targetVersion)
+        ? input.targetVersion
+        : undefined;
+    if (!flowId || targetVersion === undefined) return undefined;
+    return { flowId, targetVersion };
+  }
+  if (action === 'flows.retrospective.rollback') {
+    const { id: suggestionId } = resolveEntityIdStrict(input, 'suggestionId', 'id');
+    if (!suggestionId) return undefined;
+    const suggestion = store.get<Item & { flowId?: string; baseFlowVersion?: number }>(
+      STORE_TABLES.flow_optimization_suggestions,
+      suggestionId,
+    );
+    if (!suggestion?.flowId || typeof suggestion.baseFlowVersion !== 'number') return undefined;
+    return { flowId: suggestion.flowId, targetVersion: suggestion.baseFlowVersion };
+  }
+  return undefined;
+}
+
+function hasFlowVersionWorkspaceChange(store: Store, flowId: string, targetVersion: number): boolean {
+  const current = store.get<Item & { workspacePath?: string }>(STORE_TABLES.flows, flowId);
+  const snapshotRecord = store.get<Item & { definition?: { workspacePath?: string } }>(
+    STORE_TABLES.flow_definition_versions,
+    `${flowId}:${targetVersion}`,
+  );
+  const snapshot = snapshotRecord?.definition;
+  if (!current || !snapshot) return false;
+  return (snapshot.workspacePath ?? '').trim() !== (current.workspacePath ?? '').trim();
+}
+
 function inspectFlowVersionElevation(
   store: Store,
   flowId: string,
   targetVersion: number,
 ): RemotePrivilegeElevationChange | undefined {
   const current = store.get<
-    Item & { name?: string; permissionPolicy?: string; allowShell?: boolean; allowWorkspaceWrite?: boolean }
+    Item & {
+      name?: string;
+      permissionPolicy?: string;
+      allowShell?: boolean;
+      allowWorkspaceWrite?: boolean;
+      workspacePath?: string;
+    }
   >(STORE_TABLES.flows, flowId);
   const snapshotRecord = store.get<
     Item & {
-      definition?: { name?: string; permissionPolicy?: string; allowShell?: boolean; allowWorkspaceWrite?: boolean };
+      definition?: {
+        name?: string;
+        permissionPolicy?: string;
+        allowShell?: boolean;
+        allowWorkspaceWrite?: boolean;
+        workspacePath?: string;
+      };
     }
   >(STORE_TABLES.flow_definition_versions, `${flowId}:${targetVersion}`);
   const snapshot = snapshotRecord?.definition;
   if (!current || !snapshot) return undefined;
-  const currentPolicy = current.permissionPolicy ?? 'workspace_auto';
-  const targetPolicy = snapshot.permissionPolicy ?? 'workspace_auto';
+  const currentPolicy = normalizeExecutorPermissionPolicy('flow', current.permissionPolicy);
+  const targetPolicy = normalizeExecutorPermissionPolicy('flow', snapshot.permissionPolicy);
   const fields: string[] = [];
   const parts: string[] = [];
   let requiresHostNotice = false;
-  if (policyRank(targetPolicy) > policyRank(currentPolicy)) {
+  if (permissionPolicyRank(targetPolicy, 'flow') > permissionPolicyRank(currentPolicy, 'flow')) {
     fields.push('permissionPolicy');
     parts.push(`permissionPolicy ${currentPolicy} -> ${targetPolicy} (v${targetVersion})`);
     if (targetPolicy === 'trusted') requiresHostNotice = true;
@@ -169,12 +228,15 @@ function inspectPrivilegeElevation(
     const existing = botId
       ? store.get<Item & { name?: string; permissionPolicy?: string; allowShell?: boolean }>(STORE_TABLES.bots, botId)
       : undefined;
-    const currentPolicy = existing?.permissionPolicy ?? 'workspace_auto';
+    const currentPolicy = normalizeExecutorPermissionPolicy('bot', existing?.permissionPolicy);
     const currentShell = existing ? existing.allowShell !== false : false;
     const fields: string[] = [];
     const parts: string[] = [];
     let requiresHostNotice = false;
-    if (typeof input.permissionPolicy === 'string' && policyRank(input.permissionPolicy) > policyRank(currentPolicy)) {
+    if (
+      typeof input.permissionPolicy === 'string' &&
+      permissionPolicyRank(input.permissionPolicy, 'bot') > permissionPolicyRank(currentPolicy, 'bot')
+    ) {
       fields.push('permissionPolicy');
       parts.push(`permissionPolicy ${currentPolicy} -> ${input.permissionPolicy}`);
       if (input.permissionPolicy === 'trusted') requiresHostNotice = true;
@@ -224,10 +286,10 @@ function inspectPrivilegeElevation(
         requiresHostNotice = true;
       }
     } else {
-      const currentPolicy = existing.permissionPolicy ?? 'workspace_auto';
+      const currentPolicy = normalizeExecutorPermissionPolicy('flow', existing.permissionPolicy);
       if (
         typeof input.permissionPolicy === 'string' &&
-        policyRank(input.permissionPolicy) > policyRank(currentPolicy)
+        permissionPolicyRank(input.permissionPolicy, 'flow') > permissionPolicyRank(currentPolicy, 'flow')
       ) {
         fields.push('permissionPolicy');
         parts.push(`permissionPolicy ${currentPolicy} -> ${input.permissionPolicy}`);
@@ -257,25 +319,10 @@ function inspectPrivilegeElevation(
     };
   }
 
-  if (action === 'flows.rollbackVersion') {
-    const { id: flowId } = resolveEntityIdStrict(input, 'id', 'flowId');
-    const targetVersion =
-      typeof input.targetVersion === 'number' && Number.isInteger(input.targetVersion)
-        ? input.targetVersion
-        : undefined;
-    if (!flowId || targetVersion === undefined) return undefined;
-    return inspectFlowVersionElevation(store, flowId, targetVersion);
-  }
-
-  if (action === 'flows.retrospective.rollback') {
-    const { id: suggestionId } = resolveEntityIdStrict(input, 'suggestionId', 'id');
-    if (!suggestionId) return undefined;
-    const suggestion = store.get<Item & { flowId?: string; baseFlowVersion?: number }>(
-      STORE_TABLES.flow_optimization_suggestions,
-      suggestionId,
-    );
-    if (!suggestion?.flowId || typeof suggestion.baseFlowVersion !== 'number') return undefined;
-    return inspectFlowVersionElevation(store, suggestion.flowId, suggestion.baseFlowVersion);
+  if (action === 'flows.rollbackVersion' || action === 'flows.retrospective.rollback') {
+    const target = resolveRollbackTarget(store, action, input);
+    if (!target) return undefined;
+    return inspectFlowVersionElevation(store, target.flowId, target.targetVersion);
   }
 
   return undefined;
@@ -316,6 +363,18 @@ export function evaluateRemoteGuardrail(
   // before any privilege check so callers can never split guardrail inspection from execution.
   const idConflict = checkConflictingEntityIds(action, input);
   if (idConflict) return idConflict;
+
+  // L0 Permanent Deny: remote rollback may never mutate a Flow's workspacePath binding.
+  if (action === 'flows.rollbackVersion' || action === 'flows.retrospective.rollback') {
+    const rollbackTarget = resolveRollbackTarget(store, action, input);
+    if (rollbackTarget && hasFlowVersionWorkspaceChange(store, rollbackTarget.flowId, rollbackTarget.targetVersion)) {
+      return {
+        allowed: false,
+        code: 'REMOTE_PRIVILEGE_REQUIRED',
+        details: { field: 'workspacePath', action },
+      };
+    }
+  }
 
   // `permissionPolicy` is only accepted on managed BOT/Flow create/update RPCs with a valid tier.
   if (Object.hasOwn(input, 'permissionPolicy')) {
@@ -441,7 +500,7 @@ export function evaluateRemoteGuardrail(
     }
   }
 
-  // L1: Owner remote privilege elevations require explicit confirmation (`confirmedHighRisk: true`).
+  // L1: Owner remote privilege elevations require host opt-in and explicit confirmation (`confirmedHighRisk: true`).
   if (
     POLICY_MANAGED_ACTIONS.has(action) ||
     action === 'flows.rollbackVersion' ||
@@ -449,6 +508,18 @@ export function evaluateRemoteGuardrail(
   ) {
     const elevation = inspectPrivilegeElevation(store, action, input);
     if (elevation) {
+      if (!isRemotePrivilegeElevationAllowed(store)) {
+        return {
+          allowed: false,
+          code: 'REMOTE_PRIVILEGE_REQUIRED',
+          details: {
+            reason: 'HOST_REMOTE_ELEVATION_DISABLED',
+            field: elevation.fields[0] ?? 'permissionPolicy',
+            action,
+            fields: elevation.fields,
+          },
+        };
+      }
       if (input.confirmedHighRisk !== true) {
         return {
           allowed: false,
@@ -502,6 +573,17 @@ export function evaluateRemoteGuardrail(
     action === 'skills.unbind' ||
     action === 'skills.trustWorkspace'
   ) {
+    if (action === 'skills.trustWorkspace' && input.trusted !== false && !isRemotePrivilegeElevationAllowed(store)) {
+      return {
+        allowed: false,
+        code: 'REMOTE_PRIVILEGE_REQUIRED',
+        details: {
+          reason: 'HOST_REMOTE_ELEVATION_DISABLED',
+          field: 'trusted',
+          action,
+        },
+      };
+    }
     if (input.confirmedHighRisk !== true) {
       return {
         allowed: false,

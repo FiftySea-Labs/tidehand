@@ -279,6 +279,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
               onSaveHostName={() => void actions.saveHostName()}
               onToggleEnabled={(checked) => void actions.toggleEnabled(checked)}
               onToggleKeepAwake={(checked) => void actions.toggleKeepAwake(checked)}
+              onToggleAllowPrivilegeElevation={(checked) => void actions.toggleAllowPrivilegeElevation(checked)}
               relayModeDraft={relayModeDraft()}
               customRelayDraft={customRelayDraft()}
               probeFeedback={probeFeedback()}

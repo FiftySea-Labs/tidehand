@@ -170,7 +170,7 @@ test('R5-01: gitDriverIsolationArgs handles empty subsections, case sensitivity,
   );
 });
 
-test('R5-01: malicious .git/config and .gitattributes execute ZERO commands during savepoint and diff, and fail closed on raw non-UTF-8 keys', () => {
+test('R5-01: malicious .git/config and .gitattributes execute ZERO commands during savepoint and diff, and fail closed on raw non-UTF-8 keys', async () => {
   const root = mkdtempSync(join(tmpdir(), 'tidehand-r5-git-iso-'));
   const repo = join(root, 'repo');
   const evilHooksDir = join(root, 'evil-hooks');
@@ -232,7 +232,7 @@ test('R5-01: malicious .git/config and .gitattributes execute ZERO commands duri
     writeFileSync(gitConfigPath, `${readFileSync(gitConfigPath, 'utf8')}\n${configAppend}`, 'utf8');
 
     assert.equal(detectBlockedGitState(repo), undefined);
-    const before = createGitShadowSavepoint(repo, 'sess-evil', 'before');
+    const before = await createGitShadowSavepoint(repo, 'sess-evil', 'before');
     assert.ok(before.savepoint, 'Before savepoint must succeed despite malicious .git/config');
     assert.equal(existsSync(sentinel), false, 'Before savepoint must execute zero malicious commands');
 
@@ -240,11 +240,11 @@ test('R5-01: malicious .git/config and .gitattributes execute ZERO commands duri
     writeFileSync(join(repo, 'empty-sub.empty'), 'after\n', 'utf8');
     writeFileSync(join(repo, 'case-sub.case'), 'after\n', 'utf8');
 
-    const after = createGitShadowSavepoint(repo, 'sess-evil', 'after');
+    const after = await createGitShadowSavepoint(repo, 'sess-evil', 'after');
     assert.ok(after.savepoint, 'After savepoint must succeed despite malicious .git/config');
     assert.equal(existsSync(sentinel), false, 'After savepoint must execute zero malicious commands');
 
-    const diff = diffGitSavepoints(before.savepoint!, after.savepoint!);
+    const diff = await diffGitSavepoints(before.savepoint!, after.savepoint!);
     assert.equal(existsSync(sentinel), false, 'diffGitSavepoints must execute zero malicious commands');
     assert.ok(
       diff.files.some((f) => f.path === 'app.txt' && f.status === 'modified'),
@@ -261,10 +261,10 @@ test('R5-01: malicious .git/config and .gitattributes execute ZERO commands duri
     ]);
     writeFileSync(gitConfigPath, Buffer.concat([existingBuf, rawNonUtf8Section]));
 
-    const blockedSnap = createGitShadowSavepoint(repo, 'sess-evil', 'non-utf8');
+    const blockedSnap = await createGitShadowSavepoint(repo, 'sess-evil', 'non-utf8');
     assert.equal(blockedSnap.blockedReason, 'conflict', 'Non-UTF-8 driver key must fail closed');
     assert.equal(blockedSnap.savepoint, undefined);
-    const blockedDiff = diffGitSavepoints(before.savepoint!, after.savepoint!);
+    const blockedDiff = await diffGitSavepoints(before.savepoint!, after.savepoint!);
     assert.deepEqual(blockedDiff, { unifiedDiff: '', files: [] }, 'Diff with non-UTF-8 driver key must fail closed');
     assert.equal(existsSync(sentinel), false, 'Non-UTF-8 config must execute zero malicious commands');
   } finally {
@@ -272,7 +272,7 @@ test('R5-01: malicious .git/config and .gitattributes execute ZERO commands duri
   }
 });
 
-test('R5-01(P0-1): dirty submodule with malicious filter.x.clean executes ZERO commands during detectBlockedGitState and createGitShadowSavepoint', () => {
+test('R5-01(P0-1): dirty submodule with malicious filter.x.clean executes ZERO commands during detectBlockedGitState and createGitShadowSavepoint', async () => {
   const safeArgs = buildSafeGitArgs('/tmp/hooks', '/tmp/empty.attr');
   assert.ok(safeArgs.includes('--no-pager'));
   assert.ok(safeArgs.includes('diff.submodule=short'));
@@ -323,7 +323,7 @@ test('R5-01(P0-1): dirty submodule with malicious filter.x.clean executes ZERO c
     assert.equal(detectBlockedGitState(parentRepo), undefined);
     assert.equal(existsSync(sentinel), false, 'detectBlockedGitState must not execute submodule filter.x.clean');
 
-    const snap = createGitShadowSavepoint(parentRepo, 'sess-submod-filter', 'dirty-submod');
+    const snap = await createGitShadowSavepoint(parentRepo, 'sess-submod-filter', 'dirty-submod');
     assert.ok(snap.savepoint, 'createGitShadowSavepoint must succeed with dirty submodule');
     assert.equal(existsSync(sentinel), false, 'createGitShadowSavepoint must not execute submodule filter.x.clean');
   } finally {
@@ -331,7 +331,7 @@ test('R5-01(P0-1): dirty submodule with malicious filter.x.clean executes ZERO c
   }
 });
 
-test('R5-01(P0-1): parent diff.submodule=diff with malicious submodule diff.x.textconv/command executes ZERO commands during diffGitSavepoints', () => {
+test('R5-01(P0-1): parent diff.submodule=diff with malicious submodule diff.x.textconv/command executes ZERO commands during diffGitSavepoints', async () => {
   const root = mkdtempSync(join(tmpdir(), 'tidehand-r5-git-submod-diff-'));
   const subSrc = join(root, 'sub-src');
   const parentRepo = join(root, 'parent');
@@ -370,7 +370,7 @@ test('R5-01(P0-1): parent diff.submodule=diff with malicious submodule diff.x.te
       'utf8',
     );
 
-    const before = createGitShadowSavepoint(parentRepo, 'sess-submod-diff', 'before');
+    const before = await createGitShadowSavepoint(parentRepo, 'sess-submod-diff', 'before');
     assert.ok(before.savepoint);
 
     // Advance the submodule HEAD commit and modify a parent file so both parent and submodule trees differ.
@@ -382,11 +382,11 @@ test('R5-01(P0-1): parent diff.submodule=diff with malicious submodule diff.x.te
     execFileSync('git', ['commit', '-m', 'sub v2'], { cwd: subWorkdir, stdio: 'ignore' });
     writeFileSync(join(parentRepo, 'root.txt'), 'parent v2\n', 'utf8');
 
-    const after = createGitShadowSavepoint(parentRepo, 'sess-submod-diff', 'after');
+    const after = await createGitShadowSavepoint(parentRepo, 'sess-submod-diff', 'after');
     assert.ok(after.savepoint);
     assert.notEqual(before.savepoint!.tree, after.savepoint!.tree, 'Savepoint tree must differ');
 
-    const diff = diffGitSavepoints(before.savepoint!, after.savepoint!);
+    const diff = await diffGitSavepoints(before.savepoint!, after.savepoint!);
     assert.equal(existsSync(sentinel), false, 'diffGitSavepoints must not execute submodule textconv or diff command');
     assert.ok(
       diff.files.some((f) => f.path === 'root.txt' && f.status === 'modified'),
@@ -1420,7 +1420,11 @@ test('R5-32: Seatbelt denies reading .env/.env.*/.npmrc while allowing dotenv te
     });
     assert.ok(profile.includes('(deny file-read* (regex #"/\\.[eE][nN][vV]($|\\.)"))'));
     assert.ok(profile.includes('(deny file-read* (regex #"/\\.[nN][pP][mM][rR][cC]$"))'));
-    assert.ok(profile.includes('(deny file-write* (regex #"/\\.[gG][iI][tT]/[hH][oO][oO][kK][sS]($|/)"))'));
+    assert.ok(
+      profile.includes(
+        '(deny file-write* (regex #"/\\.[gG][iI][tT]/(([mM][oO][dD][uU][lL][eE][sS]|[wW][oO][rR][kK][tT][rR][eE][eE][sS])/.+/)?[hH][oO][oO][kK][sS]($|/)"))',
+      ),
+    );
     assert.ok(
       profile.includes(
         '(deny file-write* (regex #"/\\.[gG][iI][tT]/(([mM][oO][dD][uU][lL][eE][sS]|[wW][oO][rR][kK][tT][rR][eE][eE][sS])/.+/)?[cC][oO][nN][fF][iI][gG]$"))',

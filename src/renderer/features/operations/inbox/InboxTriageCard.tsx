@@ -7,6 +7,7 @@ import { timestamp } from '../../../ui/live';
 import { InboxItemBody, type InboxItemHandlers } from './InboxItemBody';
 
 function iconForEntity(item: UnifiedInboxItem): IconName {
+  if (item.kind === 'remote_privilege_elevated') return 'shield';
   if (item.entity.kind === 'flow') return 'checklist';
   if (item.entity.kind === 'group') return 'user';
   if (item.entity.kind === 'bot') return 'chat';
