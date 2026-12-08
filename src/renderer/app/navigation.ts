@@ -43,6 +43,19 @@ export const settingsGroups = [
 
 export type SettingsPage = 'overview' | (typeof settingsItems)[number]['key'] | 'routes' | 'runtimes';
 
+/**
+ * Resolves the active Desktop Settings page from hash route segments, aliasing
+ * legacy `settings/capabilities` routes directly to `mcp`.
+ */
+export function resolveDesktopSettingsPage(parts: readonly string[]): SettingsPage {
+  const section = parts[1];
+  if (section === 'overview') return 'overview';
+  if (section === 'capabilities') return 'mcp';
+  if (section === 'routes' || (section === 'models' && parts[2] === 'routes')) return 'routes';
+  if (section === 'runtimes' || (section === 'models' && parts[2] === 'runtimes')) return 'runtimes';
+  return settingsItems.find((item) => item.key === section)?.key ?? 'overview';
+}
+
 const STATIC_NAV_TARGETS = new Set(['home', 'inbox', 'runs', 'library', 'schedules', 'bots', 'flows']);
 const ENTITY_NAV_TARGET_RE = /^(?:bots|flows|groups|runs)\/[A-Za-z0-9._:-]{1,128}$/;
 const LIBRARY_NAV_TARGET_RE = /^library\/[A-Za-z0-9._:%-]{1,512}$/;
@@ -55,7 +68,12 @@ const LIBRARY_NAV_TARGET_RE = /^library\/[A-Za-z0-9._:%-]{1,512}$/;
 export function normalizeDesktopNavigationTarget(raw: string): string | undefined {
   const trimmed = raw.trim().replace(/^#\/?/, '').replace(/^\/+/, '');
   if (!trimmed || trimmed.length > 560) return undefined;
-  const normalized = trimmed === 'attention' ? 'inbox' : trimmed;
+  let normalized = trimmed === 'attention' ? 'inbox' : trimmed;
+  if (normalized === 'capabilities' || normalized.startsWith('capabilities?')) {
+    normalized = `settings/mcp${normalized.slice('capabilities'.length)}`;
+  } else if (normalized === 'settings/capabilities' || normalized.startsWith('settings/capabilities?')) {
+    normalized = `settings/mcp${normalized.slice('settings/capabilities'.length)}`;
+  }
   if (STATIC_NAV_TARGETS.has(normalized)) return normalized;
   if (isValidSettingsRoutePath(normalized)) return normalized;
   if (isValidExecutorInspectorRoutePath(normalized)) return normalized;

@@ -17,15 +17,28 @@ export function formatInlinePreviewText(raw: string): string {
 }
 
 /**
+ * Returns true for internal background proactive reflection runs (`heartbeat_bootstrap`,
+ * `loop_capture`) that emit machine-parsed JSON and must stay hidden from live chat
+ * streams, queued run lists, and BOT activity indicators.
+ */
+export function isInternalProactiveReflectionRun(run: Run): boolean {
+  if (run.request?.trigger !== 'proactive') return false;
+  const originKind = run.request.origin?.kind;
+  if (originKind === 'heartbeat_bootstrap' || originKind === 'loop_capture') return true;
+  const inputMode = (run.request.input as Record<string, unknown> | undefined)?.mode;
+  return inputMode === 'heartbeat_bootstrap' || inputMode === 'loop_capture';
+}
+
+/**
  * Selects the currently executing active run for a BOT session.
  * Prefers non-queued in-flight runs and never selects `restorePaused` queued runs
- * so post-restart paused turns stay in `ComposerQueueCollar` with Resume/Cancel controls
- * instead of locking the session composer in `inProgress` state.
+ * or internal proactive reflection runs so post-restart paused turns stay in
+ * `ComposerQueueCollar` and background reflection JSON never flashes in chat.
  */
 export function selectActiveSessionRun(runs: readonly Run[], activeStatuses: ReadonlySet<string>): Run | undefined {
   return (
-    runs.find((r) => activeStatuses.has(r.status) && r.status !== 'queued') ??
-    runs.find((r) => activeStatuses.has(r.status) && r.restorePaused !== true)
+    runs.find((r) => !isInternalProactiveReflectionRun(r) && activeStatuses.has(r.status) && r.status !== 'queued') ??
+    runs.find((r) => !isInternalProactiveReflectionRun(r) && activeStatuses.has(r.status) && r.restorePaused !== true)
   );
 }
 
@@ -36,6 +49,7 @@ export function selectActiveSessionRun(runs: readonly Run[], activeStatuses: Rea
  * automatically without polluting the user's message queue.
  */
 export function isUserQueuedMessageRun(run: Run): boolean {
+  if (isInternalProactiveReflectionRun(run)) return false;
   if (run.status !== 'queued') return false;
   if (run.request.trigger !== 'bot_message') return false;
   if (run.request.origin?.delegationWakeup === true) return false;

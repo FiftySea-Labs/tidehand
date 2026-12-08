@@ -47,7 +47,7 @@ import {
   hasScopedPendingAttention,
   resolveSessionDisplayActiveRun,
 } from './page/session-attention-state';
-import { isUserQueuedMessageRun, selectActiveSessionRun } from './queued-run-utils';
+import { isInternalProactiveReflectionRun, isUserQueuedMessageRun, selectActiveSessionRun } from './queued-run-utils';
 import { fileToBase64 } from './file-helpers';
 import { BotDelegationsStrip } from './page/BotDelegationsStrip';
 import { BotFindBar } from './page/BotFindBar';
@@ -246,7 +246,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
 
   const liveAttentions = createHostQuery<AttentionItem[]>('attention.list', () => ({}), true);
   const botLiveState = createMemo(() => {
-    const list = runs.data() ?? [];
+    const list = (runs.data() ?? []).filter((run) => !isInternalProactiveReflectionRun(run));
     if (!props.bot.archived && hasScopedPendingAttention(liveAttentions.data(), list, { botId: props.bot.id })) {
       return 'waiting' as const;
     }
@@ -291,6 +291,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
     return (runs.data() ?? [])
       .filter(
         (item) =>
+          !isInternalProactiveReflectionRun(item) &&
           item.request.executor.kind === 'bot' &&
           item.request.executor.id === props.bot.id &&
           item.request.target.sessionId === id,

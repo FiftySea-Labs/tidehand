@@ -6,6 +6,76 @@ import { formatEffortLabel, type ResolvedMobileModelSelection } from './modelSel
 
 export type ContextMeterTone = 'danger' | 'warning' | 'accent';
 
+export const LIVE_CONTEXT_REFRESH_THROTTLE_MS = 1_200;
+
+export interface ThrottledRefreshController {
+  /** Schedules or immediately runs the action respecting the minimum interval. */
+  trigger: () => void;
+  /** Marks an external immediate refresh as having just run and clears any pending trailing call. */
+  markInvoked: () => void;
+  /** Cancels any pending trailing timer. */
+  cancel: () => void;
+}
+
+type TimerHandle = ReturnType<typeof setTimeout> | number;
+
+/**
+ * Leading + trailing throttle controller used to coalesce high-frequency `run.usage`
+ * topic events into bounded `conversations.context` refreshes during long tool loops.
+ */
+export function createThrottledRefresh(
+  onRefresh: () => void,
+  intervalMs = LIVE_CONTEXT_REFRESH_THROTTLE_MS,
+  deps?: {
+    now?: () => number;
+    schedule?: (fn: () => void, delayMs: number) => TimerHandle;
+    clear?: (handle: TimerHandle) => void;
+  },
+): ThrottledRefreshController {
+  const now = deps?.now ?? Date.now;
+  const schedule: (fn: () => void, delayMs: number) => TimerHandle =
+    deps?.schedule ?? ((fn, delayMs) => setTimeout(fn, delayMs));
+  const clear: (handle: TimerHandle) => void =
+    deps?.clear ?? ((handle) => clearTimeout(handle as ReturnType<typeof setTimeout>));
+  let lastInvokedAt = -Infinity;
+  let pendingTimer: TimerHandle | null = null;
+
+  const cancel = () => {
+    if (pendingTimer !== null) {
+      clear(pendingTimer);
+      pendingTimer = null;
+    }
+  };
+
+  const runNow = () => {
+    cancel();
+    lastInvokedAt = now();
+    onRefresh();
+  };
+
+  return {
+    trigger() {
+      const elapsed = now() - lastInvokedAt;
+      if (elapsed >= intervalMs) {
+        runNow();
+        return;
+      }
+      if (pendingTimer !== null) return;
+      const delay = Math.max(0, intervalMs - elapsed);
+      pendingTimer = schedule(() => {
+        pendingTimer = null;
+        lastInvokedAt = now();
+        onRefresh();
+      }, delay);
+    },
+    markInvoked() {
+      cancel();
+      lastInvokedAt = now();
+    },
+    cancel,
+  };
+}
+
 export function computeContextMeter(percent?: number | null): { percent: number; tone: ContextMeterTone } {
   const clamped =
     typeof percent === 'number' && Number.isFinite(percent) ? Math.max(0, Math.min(100, Math.round(percent))) : 0;

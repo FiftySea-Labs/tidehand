@@ -372,12 +372,17 @@ export const useChatStore = create<ChatStoreState>((set) => ({
   patch: (partial) => set(partial),
 }));
 
+export function makeSessionUsageKey(hostId: string, sessionId: string): string {
+  return `${hostId}:${sessionId}`;
+}
+
 export interface RunStreamStoreState extends DerivedRunIndexes {
   activeRuns: Record<string, MobileActiveRunStream>;
   runTargets: Record<string, RemoteRunTarget>;
   activeEntityRuns: readonly ActiveEntityRunSummary[];
   failedRunBySession: Record<string, MobileFailedRunSummary>;
   dismissedFailedRunIds: ReadonlySet<string>;
+  usageTickBySession: Record<string, number>;
   syncRuns: (activeRuns: Record<string, MobileActiveRunStream>, runTargets: Record<string, RemoteRunTarget>) => void;
   setActiveEntityRuns: (runs: readonly ActiveEntityRunSummary[]) => void;
   removeActiveEntityRunByRunId: (runId: string) => void;
@@ -387,6 +392,7 @@ export interface RunStreamStoreState extends DerivedRunIndexes {
     updater: (prev: Record<string, MobileActiveRunStream>) => Record<string, MobileActiveRunStream>,
   ) => void;
   updateRunTargets: (updater: (prev: Record<string, RemoteRunTarget>) => Record<string, RemoteRunTarget>) => void;
+  bumpSessionUsageTick: (sessionKey: string) => void;
   clearActiveRuns: () => void;
   setSessionFailedRun: (sessionId: string, failed: MobileFailedRunSummary | null) => void;
   dismissSessionFailedRun: (sessionId: string, runId: string) => void;
@@ -403,6 +409,7 @@ export const useRunStreamStore = create<RunStreamStoreState>((set) => ({
   activeEntityRuns: EMPTY_ACTIVE_ENTITY_RUNS,
   failedRunBySession: {},
   dismissedFailedRunIds: new Set<string>(),
+  usageTickBySession: {},
   setActiveEntityRuns: (runs) => set({ activeEntityRuns: runs.length > 0 ? runs : EMPTY_ACTIVE_ENTITY_RUNS }),
   removeActiveEntityRunByRunId: (runId) =>
     set((state) => {
@@ -470,12 +477,23 @@ export const useRunStreamStore = create<RunStreamStoreState>((set) => ({
         ...derived,
       };
     }),
+  bumpSessionUsageTick: (sessionKey) =>
+    set((state) => {
+      if (!sessionKey) return state;
+      return {
+        usageTickBySession: {
+          ...state.usageTickBySession,
+          [sessionKey]: (state.usageTickBySession[sessionKey] ?? 0) + 1,
+        },
+      };
+    }),
   clearActiveRuns: () =>
     set((state) => {
       if (
         Object.keys(state.activeRuns).length === 0 &&
         Object.keys(state.runTargets).length === 0 &&
-        state.activeEntityRuns.length === 0
+        state.activeEntityRuns.length === 0 &&
+        Object.keys(state.usageTickBySession).length === 0
       ) {
         return state;
       }
@@ -487,6 +505,7 @@ export const useRunStreamStore = create<RunStreamStoreState>((set) => ({
         activeRunByFlow: {},
         activeBotIds: new Set<string>(),
         activeEntityRuns: EMPTY_ACTIVE_ENTITY_RUNS,
+        usageTickBySession: {},
       };
     }),
   setSessionFailedRun: (sessionId, failed) =>
@@ -676,6 +695,10 @@ export const useBotConversations = (botId: string | undefined): readonly MobileC
   useChatStore((s) => (botId ? (s.conversationsByBot[botId] ?? EMPTY_CONVERSATIONS) : EMPTY_CONVERSATIONS));
 export const useSessionStream = (sessionId: string | undefined): MobileActiveRunStream | undefined =>
   useRunStreamStore((s) => (sessionId ? s.activeRunsBySession[sessionId] : undefined));
+export const useSessionUsageTick = (hostId: string | undefined, sessionId: string | undefined): number =>
+  useRunStreamStore((s) =>
+    hostId && sessionId ? (s.usageTickBySession[makeSessionUsageKey(hostId, sessionId)] ?? 0) : 0,
+  );
 export const useSessionFailedRun = (sessionId: string | undefined): MobileFailedRunSummary | undefined =>
   useRunStreamStore((s) => (sessionId ? s.failedRunBySession[sessionId] : undefined));
 export const useGroupSessions = (groupChatId: string): readonly MobileGroupSession[] =>
@@ -735,6 +758,7 @@ export function resetAllRemoteStores(): void {
     activeEntityRuns: EMPTY_ACTIVE_ENTITY_RUNS,
     failedRunBySession: {},
     dismissedFailedRunIds: new Set<string>(),
+    usageTickBySession: {},
   });
   useFlowStore.setState({
     flows: [],

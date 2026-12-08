@@ -1,6 +1,6 @@
 import { formatLocalizedInboxTitle, type UnifiedInboxItem } from '@tidehand/remote-protocol';
 import { createSignal, Match, Show, Switch } from 'solid-js';
-import { go } from '../../../app/navigation';
+import { go, normalizeDesktopNavigationTarget } from '../../../app/navigation';
 import { usePreferences } from '../../../i18n/preferences';
 import { AttentionCardView } from '../../../shared/execution/AttentionCardView';
 import { Action } from '../../../ui/components';
@@ -101,11 +101,11 @@ export function InboxItemBody(props: {
   const targetSettingsRoute = () => {
     const rawRoute = payload().settingsRoute;
     const explicitRoute = typeof rawRoute === 'string' ? rawRoute.trim() : '';
-    if (explicitRoute) return explicitRoute;
+    if (explicitRoute) return normalizeDesktopNavigationTarget(explicitRoute) ?? explicitRoute;
     if (item().kind === 'model_auth_issue') return 'settings/models';
     if (item().kind === 'channel_error') return 'settings/channels';
     if (item().kind === 'remote_privilege_elevated') return 'settings/remote';
-    return 'settings/capabilities';
+    return 'settings/mcp';
   };
 
   const memoryFullText = () => String(payload().text ?? item().summary);
@@ -266,7 +266,15 @@ export function InboxItemBody(props: {
                 </span>
               }
             >
-              <Action primary onClick={() => go(String(payload().settingsRoute ?? 'settings/capabilities'))}>
+              <Action
+                primary
+                onClick={() =>
+                  go(
+                    normalizeDesktopNavigationTarget(String(payload().settingsRoute ?? 'settings/mcp')) ??
+                      'settings/mcp',
+                  )
+                }
+              >
                 {payload().authMode && payload().authMode !== 'oauth'
                   ? translate('inbox.action.updateCredentials')
                   : translate('inbox.action.reauthorize')}

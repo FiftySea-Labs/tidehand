@@ -28,7 +28,7 @@ import {
   createRoute,
   go,
   normalizeDesktopNavigationTarget,
-  settingsItems,
+  resolveDesktopSettingsPage,
   workspaceItems,
   type EntityKind,
 } from './navigation';
@@ -342,14 +342,7 @@ export function App() {
   const flow = () => (page() === 'flows' ? flows().find((item) => item.id === parts()[1]) : undefined);
   const schedule = () => schedules().find((item) => item.id === parts()[1]);
   const run = () => runs().find((item) => item.id === parts()[1]);
-  const setting = () =>
-    parts()[1] === 'overview'
-      ? 'overview'
-      : parts()[1] === 'routes' || (parts()[1] === 'models' && parts()[2] === 'routes')
-        ? 'routes'
-        : parts()[1] === 'runtimes' || (parts()[1] === 'models' && parts()[2] === 'runtimes')
-          ? 'runtimes'
-          : (settingsItems.find((item) => item.key === parts()[1])?.key ?? 'overview');
+  const setting = () => resolveDesktopSettingsPage(parts());
   function buildNavigationBots() {
     return desktop
       ? (liveBots.data() ?? [])

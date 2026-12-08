@@ -41,7 +41,7 @@ import { BotComposer } from './BotComposer';
 import { formatCompactTokens } from './ContextGauge';
 import { MessageTriggerAttribution } from './MessageTriggerAttribution';
 import { MessageItem } from './MessageItem';
-import { isUserQueuedMessageRun, selectActiveSessionRun } from './queued-run-utils';
+import { isInternalProactiveReflectionRun, isUserQueuedMessageRun, selectActiveSessionRun } from './queued-run-utils';
 import { stopSpeechTts, useSpeechTtsState } from './useSpeechTts';
 import type {
   AttachmentMeta,
@@ -140,6 +140,7 @@ export function SecondarySessionPane(props: {
     props.runs
       .filter(
         (r) =>
+          !isInternalProactiveReflectionRun(r) &&
           r.request.executor.kind === 'bot' &&
           r.request.executor.id === props.bot.id &&
           r.request.target.sessionId === props.sessionId,

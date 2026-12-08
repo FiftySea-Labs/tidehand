@@ -34,6 +34,7 @@ import {
   resolveMobileBotActiveStreamState,
 } from '../../../src/features/attention/lineageHelpers';
 import { resolveMobileContextGauge } from '../../../src/features/bots/bot-inspector-helpers';
+import { useBotSessionContextSnapshot } from '../../../src/features/bots/useBotSessionContextSnapshot';
 import { createInitialBottomScrollTracker } from '../../../src/features/bots/initialScrollBottom';
 import { useMobileChatNavigation } from '../../../src/features/bots/useMobileChatNavigation';
 import { MobileChatNavPill } from '../../../src/components/MobileChatNavPill';
@@ -71,7 +72,6 @@ import type {
   MobileControlActionRecord,
   MobileRewindPreview,
   MobileRunInspectDetail,
-  MobileSessionContextSnapshot,
 } from '../../../src/features/bots/controlAndInsightsStore';
 import { formatEffortLabel, resolveEffectiveModelSelection } from '../../../src/features/bots/modelSelection';
 import { createSessionSwitchGuard, type SessionSwitchGuard } from '../../../src/features/bots/sessionSwitchGuard';
@@ -239,7 +239,6 @@ export default function BotChatScreen() {
   const [showDiffModal, setShowDiffModal] = useState(false);
   const [loadingDiff, setLoadingDiff] = useState(false);
   const [modelCatalog, setModelCatalog] = useState<MobileModelCatalog | null>(null);
-  const [sessionContextSnap, setSessionContextSnap] = useState<MobileSessionContextSnapshot | null>(null);
   const [composerFocused, setComposerFocused] = useState(false);
   const composerInputMetrics = useMemo(
     () => resolveComposerInputMetrics(theme.typography.base, Platform.OS),
@@ -566,23 +565,17 @@ export default function BotChatScreen() {
     };
   }, [botId, connectionState.kind, listModels]);
 
-  // Load and refresh session context snapshot for the active composer strip and inspector.
+  // Load and refresh session context snapshot for the active composer strip and inspector,
+  // including live throttled (~1200ms) refreshes whenever `run.usage` arrives for this session.
   const ctxVersionKey = `${bot?.version ?? 0}:${messages.length}:${isStreaming ? 1 : 0}`;
-  useEffect(() => {
-    if (!botId || !resolvedSessionId || connectionState.kind !== 'online') {
-      setSessionContextSnap(null);
-      return;
-    }
-    let cancelled = false;
-    void getConversationContext(botId, resolvedSessionId)
-      .then((snap) => {
-        if (!cancelled) setSessionContextSnap(snap);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [botId, resolvedSessionId, connectionState.kind, ctxVersionKey, getConversationContext]);
+  const { sessionContextSnap, setSessionContextSnap } = useBotSessionContextSnapshot({
+    activeHostId,
+    botId,
+    sessionId: resolvedSessionId,
+    isOnline: connectionState.kind === 'online',
+    versionKey: ctxVersionKey,
+    getConversationContext,
+  });
 
   useEffect(() => {
     if (!botId) return;

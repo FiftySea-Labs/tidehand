@@ -47,6 +47,7 @@ export const zhCNMobileBots = defineTranslation(enMobileBots, {
   'mobile.bots.compact': '压缩',
   'mobile.bots.confirmConversationRewind': '时光回溯确认',
   'mobile.bots.confirmRewind': '确认回溯',
+  'mobile.bots.autoCompactedContext': '已自动压缩上下文',
   'mobile.bots.contextCompacted': '已压缩上下文',
   'mobile.bots.conversationCompacted': '已完成上下文压缩',
   'mobile.bots.conversationRestored': '已恢复对话',

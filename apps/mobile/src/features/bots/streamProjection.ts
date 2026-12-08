@@ -6,6 +6,8 @@ export interface StreamProjectedMessage {
   text: string;
   seq?: number;
   runId?: string;
+  kind?: string;
+  compaction?: { beforeTokens?: number; afterTokens?: number; auto?: boolean };
   trigger?: MessageTriggerMeta;
   createdAt?: number;
   streaming?: boolean;
@@ -22,6 +24,10 @@ function isSameProjectedMessage<T extends StreamProjectedMessage>(prev: T, next:
       prev.text === next.text &&
       prev.seq === next.seq &&
       prev.runId === next.runId &&
+      prev.kind === next.kind &&
+      prev.compaction?.beforeTokens === next.compaction?.beforeTokens &&
+      prev.compaction?.afterTokens === next.compaction?.afterTokens &&
+      prev.compaction?.auto === next.compaction?.auto &&
       prev.streaming === next.streaming &&
       prev.pending === next.pending &&
       prev.outboxStatus === next.outboxStatus &&

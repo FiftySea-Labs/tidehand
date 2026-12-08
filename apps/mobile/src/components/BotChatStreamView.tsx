@@ -34,6 +34,7 @@ import { RichMessageContent } from './RichMessageContent';
 import { RunActivityPanel } from './RunActivityPanel';
 import { StreamingIndicator } from './StreamingIndicator';
 import { TurnChangesCard } from './TurnChangesAndDiff';
+import { BotChatCompactionDivider } from './bot-chat/BotChatCompactionDivider';
 import { BotChatTriggerBoundary } from './bot-chat/BotChatTriggerBoundary';
 import { BotChatUserMessageRow } from './bot-chat/BotChatUserMessageRow';
 
@@ -41,7 +42,7 @@ const messageKeyExtractor = (item: MobileChatMessage) => item.id;
 
 const messageItemType = (item: MobileChatMessage): string => {
   if (item.kind === 'delegation_result') return 'delegation-result';
-  if (item.role === 'system') return 'system-marker';
+  if (item.kind === 'compaction' || item.role === 'system') return 'system-marker';
   if (item.role === 'user') {
     return item.attachments?.length ? 'user-media' : 'user-text';
   }
@@ -207,6 +208,10 @@ const BotChatMessageRow = React.memo(function BotChatMessageRow(props: {
     );
   }
 
+  if (msg.kind === 'compaction') {
+    return <BotChatCompactionDivider msg={msg} language={language} />;
+  }
+
   if (msg.role === 'system') {
     return (
       <View style={[styles.messageRow, { alignItems: 'center' }]}>
@@ -221,7 +226,7 @@ const BotChatMessageRow = React.memo(function BotChatMessageRow(props: {
           }}
         >
           <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
-            {msg.kind === 'compaction' ? tMobile(language, 'mobile.bots.contextCompacted') : msg.text}
+            {msg.text}
           </Text>
         </View>
       </View>
