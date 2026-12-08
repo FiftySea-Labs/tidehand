@@ -12,7 +12,12 @@ import { classifyChatGptUpstreamError, createChatGptSseUnwrapper } from './chatg
 import { appendSystemBlocks, promptBlock, renderSystemSegments } from '../context/segments';
 import { ContinuationCompactor } from './continuation-compactor';
 import { parseRetryAfterMs } from './model-compat';
-import { forwardPiCompactUpstream, MAX_COMPACT_BODY_BYTES, MAX_PI_COMPACT_REQUESTS } from './pi-compact-proxy';
+import {
+  forwardPiCompactUpstream,
+  MAX_COMPACT_BODY_BYTES,
+  MAX_PI_COMPACT_REQUESTS,
+  type PiCompactActionPath,
+} from './pi-compact-proxy';
 import {
   buildVerifiedAnthropicContinuation,
   createAuthorizedSteerLedger,
@@ -187,6 +192,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
   };
   const forwardIsolatedMidTurnCompact = async (
     content: Data,
+    effectiveCompactActionPath: PiCompactActionPath,
     request: IncomingMessage,
     response: ServerResponse,
   ): Promise<void> => {
@@ -198,7 +204,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       if (midTurnCompactCalls >= MAX_PI_COMPACT_REQUESTS) {
         throw new HostError('MODEL_DUPLICATE_DISPATCH', { reason: 'mid_turn_compaction_budget_exceeded' });
       }
-      if (actionPath !== 'chat/completions' && actionPath !== 'responses' && actionPath !== 'v1/messages') {
+      if (protocol === 'bedrock-converse-stream' || protocol === 'google-vertex') {
         throw new HostError('MODEL_PROTOCOL_UNSUPPORTED');
       }
       midTurnCompactCalls += 1;
@@ -207,7 +213,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         modelId: input.modelId,
         protocol,
         destination,
-        actionPath,
+        actionPath: effectiveCompactActionPath,
         isChatGptSiwc,
         content,
         incomingHeaders: request.headers as Record<string, string | string[] | undefined>,
@@ -374,6 +380,15 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
     if (!pathMatches || (!isGeminiProtocol && content.model !== input.modelId) || !destination) {
       throw new HostError('INVALID_MODEL_DESTINATION');
     }
+    const normalizedGeminiAction =
+      isGeminiProtocol && destination.endsWith('/v1beta') ? action.replace(/^v1beta\//u, '') : action;
+    const effectiveActionPath: PiCompactActionPath = isGeminiProtocol
+      ? (`${normalizedGeminiAction}${safeQuery ? `?${safeQuery}` : ''}` as
+          | `models/${string}`
+          | `v1beta/models/${string}`)
+      : protocol === 'azure-openai-responses' && safeQuery
+        ? (`responses?${safeQuery}` as `responses?${string}`)
+        : actionPath;
     const hasDeclaredTools =
       (Array.isArray(content.tools) && content.tools.length > 0) ||
       (Array.isArray(content.functions) && content.functions.length > 0);
@@ -383,25 +398,9 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       await waitForMidTurnStateChange(() => !midTurnCompacting);
     }
     if (midTurnCompacting) {
-      await forwardIsolatedMidTurnCompact(content, request, response);
+      await forwardIsolatedMidTurnCompact(content, effectiveActionPath, request, response);
       return;
     }
-    const normalizedGeminiAction =
-      isGeminiProtocol && destination.endsWith('/v1beta') ? action.replace(/^v1beta\//u, '') : action;
-    const effectiveActionPath:
-      | 'v1/messages'
-      | 'responses'
-      | `responses?${string}`
-      | 'chat/completions'
-      | 'v1/chat/completions'
-      | `models/${string}`
-      | `v1beta/models/${string}` = isGeminiProtocol
-      ? (`${normalizedGeminiAction}${safeQuery ? `?${safeQuery}` : ''}` as
-          | `models/${string}`
-          | `v1beta/models/${string}`)
-      : protocol === 'azure-openai-responses' && safeQuery
-        ? (`responses?${safeQuery}` as `responses?${string}`)
-        : actionPath;
     const upstreamMessages = Array.isArray(content.messages) ? content.messages.map(record) : [];
     const upstreamResponsesItems = isResponsesProtocol && Array.isArray(content.input) ? content.input.map(record) : [];
     const upstreamGeminiContents =
@@ -492,7 +491,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
           const fnId = str(fnResp.id);
           if (fnId && completedTools.has(fnId)) {
             returnedGeminiToolIds.push(fnId);
-          } else if (completedTools.size >= geminiRespSeq) {
+          } else if (!fnId && completedTools.size >= geminiRespSeq) {
             returnedGeminiToolIds.push(`gemini:${fnName}:${geminiRespSeq}`);
           }
         }
@@ -566,10 +565,16 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         recoveredToolCalls.size + totalLocalErrorCount > MAX_TOTAL_LOCAL_TOOL_RECOVERIES);
     const canRecoverLocalToolError = totalLocalErrorCount > 0 && !exceededRecoveryBudget;
     const steerMatch = started
-      ? steerLedger.matchContinuation({ protocol, upstreamMessages, upstreamResponsesItems })
+      ? steerLedger.matchContinuation({
+          protocol,
+          upstreamMessages,
+          upstreamResponsesItems,
+          upstreamGeminiContents,
+        })
       : undefined;
     const authorizedMessageSteerByIndex = steerMatch?.messageSteerByIndex ?? new Map<number, string>();
     const authorizedResponsesSteerByIndex = steerMatch?.responsesSteerByIndex ?? new Map<number, string>();
+    const authorizedGeminiSteerByIndex = steerMatch?.geminiSteerByIndex ?? new Map<number, string>();
     const hasAuthorizedSteer = steerMatch?.hasNewSteer === true;
     // If the previous stream already received its terminal sentinel (e.g. `data: [DONE]`) and the
     // child process synchronously fired a local-error continuation before the HTTP socket finished
@@ -602,7 +607,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
     ) {
       await waitForMidTurnStateChange(() => midTurnCompacting || midTurnCompactionResumePending);
       if (midTurnCompacting) {
-        await forwardIsolatedMidTurnCompact(content, request, response);
+        await forwardIsolatedMidTurnCompact(content, effectiveActionPath, request, response);
         return;
       }
     }
@@ -826,12 +831,67 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
             : `[${tool.name}] ${rawDescription}`;
         return [{ type: 'function', function: { name, description, parameters: tool.inputSchema } }];
       });
-      const geminiContinuation = isGeminiProtocol
-        ? upstreamGeminiContents.filter((item) => {
-            const parts = Array.isArray(item.parts) ? item.parts.map(record) : [];
-            return parts.some((part) => Boolean(part.functionCall || part.functionResponse));
-          })
-        : [];
+      const geminiContinuation: Data[] = [];
+      if (isGeminiProtocol) {
+        let geminiCallSeq = 0;
+        let geminiRespSeq = 0;
+        for (let idx = 0; idx < upstreamGeminiContents.length; idx += 1) {
+          const item = upstreamGeminiContents[idx]!;
+          const steerText = authorizedGeminiSteerByIndex.get(idx);
+          if (steerText !== undefined) {
+            geminiContinuation.push({ role: 'user', parts: [{ text: steerText }] });
+            continue;
+          }
+          const parts = Array.isArray(item.parts) ? item.parts.map(record) : [];
+          const hasFnCall = parts.some((part) => Boolean(part.functionCall));
+          const hasFnResp = parts.some((part) => Boolean(part.functionResponse));
+          if (hasFnCall) {
+            const verifiedParts: Data[] = [];
+            let verifiedCallCount = 0;
+            for (const part of parts) {
+              if (part.functionCall) {
+                geminiCallSeq += 1;
+                const fnCall = record(part.functionCall);
+                const fnId = str(fnCall.id);
+                const allowed = fnId ? allowedToolCallIds.has(fnId) : allowedToolCallIds.size >= geminiCallSeq;
+                if (allowed) {
+                  verifiedCallCount += 1;
+                  verifiedParts.push(part);
+                }
+              } else {
+                verifiedParts.push(part);
+              }
+            }
+            if (verifiedCallCount > 0) {
+              geminiContinuation.push({ ...item, parts: verifiedParts });
+            }
+          } else if (hasFnResp) {
+            const verifiedParts: Data[] = [];
+            let verifiedRespCount = 0;
+            for (const part of parts) {
+              if (part.functionResponse) {
+                geminiRespSeq += 1;
+                const fnResp = record(part.functionResponse);
+                const fnId = str(fnResp.id);
+                const allowed = fnId
+                  ? allowedToolCallIds.has(fnId)
+                  : completedTools.size >= geminiRespSeq && allowedToolCallIds.size >= geminiRespSeq;
+                if (allowed) {
+                  verifiedRespCount += 1;
+                  verifiedParts.push(part);
+                }
+              } else {
+                verifiedParts.push(part);
+              }
+            }
+            if (verifiedRespCount > 0) {
+              geminiContinuation.push({ ...item, parts: verifiedParts });
+            }
+          } else if (item.role === 'model' && authorizedGeminiSteerByIndex.has(idx + 1)) {
+            geminiContinuation.push(item);
+          }
+        }
+      }
       const dispatched = await dispatchPiProxyUpstream({
         input: effectiveInput,
         protocol,

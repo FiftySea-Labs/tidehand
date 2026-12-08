@@ -143,9 +143,9 @@
     "region": "global",
     "docsUrl": "https://ai.google.dev/gemini-api/docs",
     "local": false,
-    "baseUrl": "https://generativelanguage.googleapis.com/v1beta/openai",
+    "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
     "editable": false,
-    "protocol": "openai-chat",
+    "protocol": "google-generative-ai",
     "models": [
       {
         "modelId": "gemini-2.5-pro",

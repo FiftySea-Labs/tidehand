@@ -489,14 +489,6 @@ export function createClaude(
               const toolInput = record(event.input);
               const profile = input.executionProfile;
               void (async () => {
-                if (!profile || profile.mode === 'host_controlled_strict' || !profile.allowNativeFileTools) {
-                  client.tell('can_use_tool_result', {
-                    requestId,
-                    behavior: 'deny',
-                    message: 'Native tools disabled in host_controlled_strict mode.',
-                  });
-                  return;
-                }
                 if (
                   disallowedNativeLower.has(toolName.trim().toLowerCase()) ||
                   isExternalMcpToolSuppressed(
@@ -512,8 +504,16 @@ export function createClaude(
                   });
                   return;
                 }
-                if (toolName === 'WebSearch' && profile.allowNativeWeb) {
+                if (toolName === 'WebSearch' && (profile ? profile.allowNativeWeb : input.allowWebSearch === true)) {
                   client.tell('can_use_tool_result', { requestId, behavior: 'allow' });
+                  return;
+                }
+                if (!profile || profile.mode === 'host_controlled_strict' || !profile.allowNativeFileTools) {
+                  client.tell('can_use_tool_result', {
+                    requestId,
+                    behavior: 'deny',
+                    message: 'Native tools disabled in host_controlled_strict mode.',
+                  });
                   return;
                 }
                 const { isShell, isWrite, isUnknownTool } = classifyClaudeNativeTool(toolName);
@@ -641,9 +641,12 @@ export function createClaude(
           };
           try {
             if (input.signal.aborted) throw new RunError('EXECUTION_CANCELLED', 'cancelled');
-            const allowedTools = bridge
-              ? [...bridge.exposedNames].flatMap((name) => [name, encodeToolWireName(name, 'claude_mcp')])
-              : [];
+            const allowedTools = [
+              ...(bridge
+                ? [...bridge.exposedNames].flatMap((name) => [name, encodeToolWireName(name, 'claude_mcp')])
+                : []),
+              ...(input.allowWebSearch === true ? ['WebSearch'] : []),
+            ];
             const resume =
               !isNonOwner && input.sessionMode === 'resume_owned' && input.handle ? input.handle : undefined;
             input.sent();

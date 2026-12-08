@@ -304,7 +304,7 @@ export function resolve(store: Store, selection: ModelSelection, options: Resolv
       candidate.reason = 'MODEL_CONCURRENCY_LIMIT';
     else if (options.tools && !modelSupportsTools(connection, model)) candidate.reason = 'MODEL_TOOLS_UNVERIFIED';
     else {
-      const metrics = quotaMetrics(quota, now);
+      const metrics = quotaMetrics(quota, now, candidate.modelId);
       if (metrics.blocked) {
         candidate.reason = 'MODEL_QUOTA_EXHAUSTED';
         candidate.retryAt = metrics.retryAt;
@@ -350,6 +350,7 @@ export function resolve(store: Store, selection: ModelSelection, options: Resolv
     key: candidate.key,
     weight: candidate.weight,
     quota: candidate.quota,
+    modelId: candidate.modelId,
     running: candidate.connection ? running(store, destination(candidate.connection)) : 0,
     cost: candidate.model?.price ? candidate.model.price.input + candidate.model.price.output : undefined,
   });

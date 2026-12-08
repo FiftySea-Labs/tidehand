@@ -156,6 +156,32 @@ function buildDirectSdkPrompt(messages: readonly { role: string; content: string
   return sections.join('\n\n') || '[tidehand-turn]';
 }
 
+function buildCloudSdkEnv(
+  protocol: ModelProtocol,
+  effectiveBaseUrl: string | undefined,
+  credentials: { apiKey?: string; envVars?: Record<string, string> },
+): Record<string, string> {
+  const cloudSdkEnv: Record<string, string> = {};
+  if (protocol === 'bedrock-converse-stream') {
+    const derivedRegion = extractBedrockRegionFromBaseUrl(effectiveBaseUrl);
+    if (derivedRegion && !credentials.envVars?.AWS_REGION) {
+      cloudSdkEnv.AWS_REGION = derivedRegion;
+    }
+    if (credentials.apiKey && !credentials.envVars?.AWS_BEARER_TOKEN_BEDROCK) {
+      cloudSdkEnv.AWS_BEARER_TOKEN_BEDROCK = credentials.apiKey;
+    }
+  } else if (protocol === 'google-vertex') {
+    const derivedLocation = extractVertexLocationFromBaseUrl(effectiveBaseUrl);
+    if (derivedLocation && !credentials.envVars?.GOOGLE_CLOUD_LOCATION) {
+      cloudSdkEnv.GOOGLE_CLOUD_LOCATION = derivedLocation;
+    }
+    if (credentials.apiKey && !credentials.envVars?.GOOGLE_CLOUD_API_KEY) {
+      cloudSdkEnv.GOOGLE_CLOUD_API_KEY = credentials.apiKey;
+    }
+  }
+  return cloudSdkEnv;
+}
+
 export function createPi(
   processes: ChildProcesses,
   root: string,
@@ -280,6 +306,9 @@ export function createPi(
             modelId: input.modelId,
             protocol,
           });
+          const effectiveMaxTokens = compat.maxOutputTokensCap
+            ? Math.min(input.maxOutput ?? 16_384, compat.maxOutputTokensCap)
+            : (input.maxOutput ?? 16_384);
           await writeFile(
             join(config, 'models.json'),
             JSON.stringify({
@@ -296,7 +325,7 @@ export function createPi(
                       input: ['text', 'image'],
                       reasoning: !!input.effort,
                       contextWindow: modelWindow,
-                      maxTokens: input.maxOutput ?? 16_384,
+                      maxTokens: effectiveMaxTokens,
                       compat: {
                         maxTokensField: compat.maxTokensField,
                         supportsReasoningEffort: compat.supportsReasoningEffort,
@@ -368,24 +397,7 @@ export function createPi(
           const proxyEnv = await buildModelProxyEnv({
             targetUrl: effectiveBaseUrl ?? 'https://api.openai.com/v1',
           });
-          const cloudSdkEnv: Record<string, string> = {};
-          if (protocol === 'bedrock-converse-stream') {
-            const derivedRegion = extractBedrockRegionFromBaseUrl(effectiveBaseUrl);
-            if (derivedRegion && !input.credentials.envVars?.AWS_REGION) {
-              cloudSdkEnv.AWS_REGION = derivedRegion;
-            }
-            if (input.credentials.apiKey && !input.credentials.envVars?.AWS_BEARER_TOKEN_BEDROCK) {
-              cloudSdkEnv.AWS_BEARER_TOKEN_BEDROCK = input.credentials.apiKey;
-            }
-          } else if (protocol === 'google-vertex') {
-            const derivedLocation = extractVertexLocationFromBaseUrl(effectiveBaseUrl);
-            if (derivedLocation && !input.credentials.envVars?.GOOGLE_CLOUD_LOCATION) {
-              cloudSdkEnv.GOOGLE_CLOUD_LOCATION = derivedLocation;
-            }
-            if (input.credentials.apiKey && !input.credentials.envVars?.GOOGLE_CLOUD_API_KEY) {
-              cloudSdkEnv.GOOGLE_CLOUD_API_KEY = input.credentials.apiKey;
-            }
-          }
+          const cloudSdkEnv = buildCloudSdkEnv(protocol, effectiveBaseUrl, input.credentials);
           const client = new ProtocolClient(
             processes.start(
               executable,
@@ -579,6 +591,7 @@ export function createPi(
         return { status: 'session_missing', reason: 'pi_session_missing' };
       }
       const protocol = modelProtocol(input.protocol ?? input.connection.protocol);
+      const directSdkMode = DIRECT_SDK_PROTOCOLS.has(protocol);
       return workspace(async (dir) => {
         let compactProxy: Awaited<ReturnType<typeof createPiCompactProxy>> | undefined;
         let rpc: ProtocolClient | undefined;
@@ -587,23 +600,34 @@ export function createPi(
           const executable = await resolveExecutable(input.connection.executable, 'pi', input.signal);
           if (input.signal.aborted) return { status: 'failed', reason: 'aborted' };
           let lastActivityAt = Date.now();
-          compactProxy = await createPiCompactProxy(input, {
-            onActivity: () => {
-              lastActivityAt = Date.now();
-            },
-          });
+          if (!directSdkMode) {
+            compactProxy = await createPiCompactProxy(input, {
+              onActivity: () => {
+                lastActivityAt = Date.now();
+              },
+            });
+          }
           void lastActivityAt;
           const config = join(dir, 'pi');
           await mkdir(config, { mode: 0o700 });
           await mkdir(workDir, { recursive: true, mode: 0o700 });
+          const compat = resolveProviderCompat({
+            presetId: input.connection.presetId,
+            baseUrl: destination,
+            modelId: input.modelId,
+            protocol,
+          });
+          const effectiveMaxTokens = compat.maxOutputTokensCap
+            ? Math.min(input.maxOutput ?? 16_384, compat.maxOutputTokensCap)
+            : (input.maxOutput ?? 16_384);
           await writeFile(
             join(config, 'models.json'),
             JSON.stringify({
               providers: {
                 tidehand: {
-                  baseUrl: compactProxy.baseUrl,
+                  baseUrl: directSdkMode ? destination : compactProxy!.baseUrl,
                   api: protocol === 'openai-chat' ? 'openai-completions' : protocol,
-                  apiKey: 'tidehand-local-gateway',
+                  apiKey: directSdkMode ? 'tidehand-cloud-sdk' : 'tidehand-local-gateway',
                   models: [
                     {
                       id: input.modelId,
@@ -612,7 +636,13 @@ export function createPi(
                       input: ['text'],
                       reasoning: false,
                       contextWindow: input.contextWindow ?? 128_000,
-                      maxTokens: input.maxOutput ?? 16_384,
+                      maxTokens: effectiveMaxTokens,
+                      compat: {
+                        maxTokensField: compat.maxTokensField,
+                        supportsReasoningEffort: compat.supportsReasoningEffort,
+                        requiresReasoningContentOnAssistantMessages: compat.requiresReasoningContentOnAssistantMessages,
+                        ...(compat.forceAdaptiveThinking ? { forceAdaptiveThinking: true } : {}),
+                      },
                       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
                     },
                   ],
@@ -625,6 +655,7 @@ export function createPi(
           const proxyEnv = await buildModelProxyEnv({
             targetUrl: destination,
           });
+          const cloudSdkEnv = buildCloudSdkEnv(protocol, destination, input.credentials);
           const client = new ProtocolClient(
             processes.start(
               executable,
@@ -632,6 +663,7 @@ export function createPi(
               workDir,
               processEnv(dir, executable, {
                 ...proxyEnv,
+                ...cloudSdkEnv,
                 ...(input.credentials.envVars ?? {}),
                 PI_CODING_AGENT_DIR: config,
               }),

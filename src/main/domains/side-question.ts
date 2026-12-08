@@ -9,19 +9,23 @@ import {
   type PromptMessage,
   type Store,
 } from '../../shared/host';
+import { redactInlineSecrets } from '../policy/redact';
 import { id, optionalText, text } from './common';
+import { readWorkspaceInstructions } from './context';
 
 const MAX_CONTEXT_MESSAGES = 50;
 const MAX_CONTEXT_BYTES = 48 * 1024;
 const MAX_EARLIER_BYTES = 24 * 1024;
 const MAX_QUESTION_CHARS = 8_000;
 const MAX_QUOTE_CHARS = 4_000;
+const MAX_WORKSPACE_INSTRUCTIONS_CHARS = 4_000;
 
 type BotRecord = Item & {
   name: string;
   role: string;
   archived?: boolean;
   selection?: ModelSelection;
+  workspacePath?: string;
 };
 
 type SessionRecord = Item & {
@@ -119,7 +123,8 @@ export function createSideQuestion(store: Store, models: Models) {
       for (let i = messages.length - 1; i >= 0; i--) {
         const msg = messages[i]!;
         const speaker = msg.role === 'user' ? 'User' : bot.name;
-        const line = `${speaker}: ${msg.text.trim()}`;
+        const redactedText = redactInlineSecrets(msg.text.trim(), '[REDACTED]');
+        const line = `${speaker}: ${redactedText}`;
         const bytes = Buffer.byteLength(line, 'utf8') + 1;
         if (usedBytes + bytes > MAX_CONTEXT_BYTES) {
           if (!kept.length) kept.unshift(trimToBytes(line, MAX_CONTEXT_BYTES));
@@ -133,9 +138,19 @@ export function createSideQuestion(store: Store, models: Models) {
 
     const systemParts = [
       `You are answering an ephemeral, stateless side question alongside a conversation with BOT "${bot.name}".`,
-      `BOT role (read-only background): ${bot.role.slice(0, 1200)}`,
+      `BOT role (read-only background): ${redactInlineSecrets(bot.role.slice(0, 1200), '[REDACTED]')}`,
       'Rules: Answer directly and concisely. You have NO tools and cannot modify files, memories, or conversation state. Do not pretend to execute commands or edits.',
     ];
+    const workspaceDoc = bot.workspacePath ? readWorkspaceInstructions(bot.workspacePath) : undefined;
+    if (workspaceDoc?.content) {
+      const safeInstructions = redactInlineSecrets(workspaceDoc.content, '[REDACTED]').slice(
+        0,
+        MAX_WORKSPACE_INSTRUCTIONS_CHARS,
+      );
+      systemParts.push(
+        `Read-only workspace instructions (${workspaceDoc.fileName}):\n<workspace_instructions readonly="true">\n${safeInstructions}\n</workspace_instructions>`,
+      );
+    }
     if (transcriptLines.length) {
       systemParts.push(
         `Read-only excerpt of the current main conversation${sessionTitle ? ` ("${sessionTitle}")` : ''}:\n---\n${transcriptLines.join('\n')}\n---`,

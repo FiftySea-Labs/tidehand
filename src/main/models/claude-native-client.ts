@@ -293,7 +293,10 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
       ? params.deniedMcpServers.filter((v): v is string => typeof v === 'string' && v.length > 0)
       : [];
     if (deniedMcpServers.length > 0) {
-      args.push('--settings', JSON.stringify({ deniedMcpServers }));
+      args.push(
+        '--settings',
+        JSON.stringify({ deniedMcpServers: deniedMcpServers.map((serverName) => ({ serverName })) }),
+      );
     }
     const model = str(params.model);
     if (model) args.push('--model', model);

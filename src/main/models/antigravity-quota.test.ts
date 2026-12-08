@@ -119,7 +119,8 @@ test('parseAntigravityUsageOutput falls back to ANSI-stripped TSV text and handl
   assert.equal(stripAnsi('\x1b[31mhello\x1b[0m'), 'hello');
   const parsed = parseAntigravityUsageOutput(ansiTsv, 1_700_000_000_000);
   assert.ok(parsed);
-  assert.equal(parsed.blocked, true);
+  // Multi-pool quota stays unblocked at connection level while Claude/GPT still has remaining capacity.
+  assert.equal(parsed.blocked, false);
   assert.deepEqual(
     parsed.windows.map((w) => ({ label: w.label, remaining: w.remaining, minutes: w.minutes, resetsAt: w.resetsAt })),
     [
@@ -128,6 +129,16 @@ test('parseAntigravityUsageOutput falls back to ANSI-stripped TSV text and handl
       { label: 'Claude/GPT 5h', remaining: 100, minutes: 300, resetsAt: undefined },
     ],
   );
+
+  // When every pool is exhausted, the multi-pool account is marked blocked.
+  const allExhausted = parseAntigravityUsageOutput(
+    [
+      'Gemini Models\tFive Hour Limit Remaining\t0%\t2026-12-01T11:00:00Z',
+      'Claude and GPT models\tFive Hour Limit Remaining\t0%\t2026-12-01T11:00:00Z',
+    ].join('\n'),
+    1_700_000_000_000,
+  );
+  assert.equal(allExhausted?.blocked, true);
 
   // Single-group text omits redundant prefix.
   const singleGroup = parseAntigravityUsageText(

@@ -11,7 +11,6 @@ import {
   type Handlers,
   type Item,
   type PreparedRun,
-  type PromptPart,
   type Run,
   type Runs,
   type Store,
@@ -35,21 +34,19 @@ import { evaluateRunCapabilities, type RunCapabilityProbes } from '../capabiliti
 import { assembleGroupSystemContext } from '../context/assemblers';
 import { toPromptMemories, type MemorySnapshot } from '../context/memory-helpers';
 import { renderSystemSegments } from '../context/segments';
-import {
-  removeSessionWorkspaceDocSnapshots,
-  resolveFrozenWorkspaceInstructions,
-} from '../context/workspace-instructions-snapshot';
+import { removeSessionWorkspaceDocSnapshots } from '../context/workspace-instructions-snapshot';
 import {
   advanceGroupBotCursor,
   bindGroupMessageDeliverables,
   bindGroupUserAttachments,
   buildGroupHistoryTurns,
   buildGroupRosterLines,
-  composeGroupTurnUserMessage,
   createGroupTurnContextManager,
+  freezeGroupTurnSnapshots,
   isNoReplyText,
   normalizeDefaultResponder,
   parseGroupContextRefs,
+  renderGroupUserMessageWithAttachments,
   resolveGroupTurnAttachments,
   resolveGroupUserDisplayName,
   resolveOriginData,
@@ -66,7 +63,7 @@ import type { Bot, Message as BotMessage, Session as BotSession } from './bots';
 import { digest, heading, integer, optionalText, requestId, terminal, text, version } from './common';
 import { estimateTokens, readWorkspaceInstructions, resolveContextWindow, type CompactionSummarizer } from './context';
 import { localDateString } from './memory-model';
-import { getOrFreezeSessionMemorySnapshot, removeSessionMemorySnapshots } from './memory-prompt';
+import { removeSessionMemorySnapshots } from './memory-prompt';
 import {
   resolveConversationRuntimeState,
   type ConversationRuntimeSummary,
@@ -477,21 +474,6 @@ export function createGroupChats(
     });
     const liveWorkspaceDoc = readWorkspaceInstructions(bot.workspacePath);
     const nowMs = run.createdAt || Date.now();
-    const frozenWorkspaceDoc = resolveFrozenWorkspaceInstructions({
-      store,
-      scopeKind: 'group_chat',
-      botId: bot.id,
-      sessionId: groupSessionId,
-      compactionKey: String(cursor.harnessEpoch),
-      workspacePath: bot.workspacePath,
-      sessionMode: 'resume_owned',
-      hasWatermark: cursor.lastDeliveredSeq > 0,
-      watermarkDigest: cursor.workspaceDocDigest,
-      liveDoc: liveWorkspaceDoc,
-      nowMs,
-    });
-    const workspaceDoc = frozenWorkspaceDoc.frozenDoc;
-
     // Memory isolation: only owner runs may read this BOT's own essential memory.
     const localToday = localDateString(nowMs);
     const activeSelection = run.request.modelOverride ?? bot.selection;
@@ -507,24 +489,24 @@ export function createGroupChats(
       : [];
     const searchableCount = remembered.searchableCount ?? 0;
 
-    // Prefix-cache-friendly group memory injection: freeze per (groupSession, bot, harnessEpoch)
-    // and stream mid-session memory deltas in user turn context without resetting the harness handle.
-    const frozenGroupMemory = memoryAllowed
-      ? getOrFreezeSessionMemorySnapshot({
-          store,
-          scopeKind: 'group_chat',
-          botId: bot.id,
-          sessionId: groupSessionId,
-          compactionKey: String(cursor.harnessEpoch),
-          memoryEpoch: remembered.epoch,
-          activeEssentials: essentialPool,
-          searchableCount,
-          windowTokens,
-          memoryAllowed: true,
-          profileAllowed: false,
-          nowMs,
-        })
-      : undefined;
+    const freezeSnapshotsForCursor = (targetCursor: GroupBotCursor) =>
+      freezeGroupTurnSnapshots({
+        store,
+        botId: bot.id,
+        groupSessionId,
+        cursor: targetCursor,
+        workspacePath: bot.workspacePath,
+        liveWorkspaceDoc,
+        memoryAllowed,
+        memoryEpoch: remembered.epoch,
+        essentialPool,
+        searchableCount,
+        windowTokens,
+        nowMs,
+      });
+
+    let { frozenWorkspaceDoc, frozenGroupMemory } = freezeSnapshotsForCursor(cursor);
+    let workspaceDoc = frozenWorkspaceDoc.frozenDoc;
 
     const canUseSharedCompaction = !nonOwnerRun || visibleMemberBots.length >= groupChat.memberBotIds.length;
     const initialCompaction = canUseSharedCompaction ? session.botCompactions?.[bot.id] : undefined;
@@ -566,46 +548,48 @@ export function createGroupChats(
       maxChars: MAX_TRANSCRIPT_CHARS,
     });
 
-    const transcriptLines = windowed.map((m) => formatGroupTranscriptJsonlRow(m));
+    // Exclude the triggering message from `<group_transcript>` since it is rendered
+    // directly under `Latest request`, while keeping `windowed` intact for `deliveredSeqs`
+    // and cursor advancement.
+    const transcriptMessages = triggerMessage ? windowed.filter((m) => m.seq !== triggerMessage.seq) : windowed;
+    const transcriptLines = transcriptMessages.map((m) => formatGroupTranscriptJsonlRow(m));
     const rosterFingerprint = digest(rosterLines);
-    const turnContextSections = groupTurnCtx.prepare(run.id, {
-      botId: bot.id,
-      groupChatId,
-      groupSessionId,
-      cursor,
-      frozenSnapshot: frozenGroupMemory?.snapshot,
-      currentMemoryEpoch: remembered.epoch,
-      localToday,
-      essentialPool,
-      searchableCount,
-      memoryAllowed,
-      nowMs,
-      rosterLines,
-      rosterFingerprint,
-      capabilitySnapshot: groupCapabilitySnapshot,
-      workspaceInstructionsDeltaLines: frozenWorkspaceDoc.deltaLines,
-    });
     const rawInstruction =
       typeof run.request.input?.text === 'string' ? run.request.input.text : (triggerMessage?.text ?? '');
-    let current = composeGroupTurnUserMessage({
-      lastDeliveredSeq: cursor.lastDeliveredSeq,
-      transcriptLines,
-      siblingNames,
-      rawInstruction,
-      replyPreview: typeof run.request.input?.replyPreview === 'string' ? run.request.input.replyPreview : undefined,
-      referencedContextBlock: options?.referencedContextBlock,
-      turnContextSections,
-    });
     const { resolved: resolvedAttachments, runReadFilePaths } = resolveGroupTurnAttachments(
       attachments,
       { groupChatId, groupSessionId, botId: bot.id },
       run.request.inputRefs,
       triggerMessage,
     );
-    if (resolvedAttachments.textSummary) current = `${current}\n\n${resolvedAttachments.textSummary}`;
-    const currentParts: PromptPart[] | undefined = resolvedAttachments.parts.length
-      ? [{ type: 'text', text: current }, ...resolvedAttachments.parts]
-      : undefined;
+    const buildCurrentUserMessage = (targetCursor: GroupBotCursor) =>
+      renderGroupUserMessageWithAttachments({
+        lastDeliveredSeq: targetCursor.lastDeliveredSeq,
+        transcriptLines,
+        siblingNames,
+        rawInstruction,
+        replyPreview: typeof run.request.input?.replyPreview === 'string' ? run.request.input.replyPreview : undefined,
+        referencedContextBlock: options?.referencedContextBlock,
+        resolvedAttachments,
+        turnContextSections: groupTurnCtx.prepare(run.id, {
+          botId: bot.id,
+          groupChatId,
+          groupSessionId,
+          cursor: targetCursor,
+          frozenSnapshot: frozenGroupMemory?.snapshot,
+          currentMemoryEpoch: remembered.epoch,
+          localToday,
+          essentialPool,
+          searchableCount,
+          memoryAllowed,
+          nowMs,
+          rosterLines,
+          rosterFingerprint,
+          capabilitySnapshot: groupCapabilitySnapshot,
+          workspaceInstructionsDeltaLines: frozenWorkspaceDoc.deltaLines,
+        }),
+      });
+    let { current, currentParts } = buildCurrentUserMessage(cursor);
 
     const compactionCheck = canUseSharedCompaction
       ? await groupAutoCompactor.maybeCompactBeforeTurn({
@@ -635,10 +619,21 @@ export function createGroupChats(
     const activeCompaction = canUseSharedCompaction
       ? (compactionCheck.compaction ?? refreshedSession.botCompactions?.[bot.id])
       : undefined;
-    if (compactionChanged && activeCompaction?.summary) {
-      assembledGroup = buildGroupSystem(activeCompaction.summary);
-      systemSegments = assembledGroup.segments;
-      renderedSystem = renderSystemSegments(systemSegments);
+    if (compactionChanged) {
+      // Re-freeze memory and workspace snapshots under the updated harnessEpoch so the
+      // compaction turn and subsequent turns share an identical cacheable system prefix.
+      if (effectiveCursor.harnessEpoch !== cursor.harnessEpoch) {
+        const refrozen = freezeSnapshotsForCursor(effectiveCursor);
+        frozenWorkspaceDoc = refrozen.frozenWorkspaceDoc;
+        frozenGroupMemory = refrozen.frozenGroupMemory;
+        workspaceDoc = frozenWorkspaceDoc.frozenDoc;
+        ({ current, currentParts } = buildCurrentUserMessage(effectiveCursor));
+      }
+      if (activeCompaction?.summary || effectiveCursor.harnessEpoch !== cursor.harnessEpoch) {
+        assembledGroup = buildGroupSystem(activeCompaction?.summary);
+        systemSegments = assembledGroup.segments;
+        renderedSystem = renderSystemSegments(systemSegments);
+      }
     }
 
     const historyTurns = buildGroupHistoryTurns({
@@ -684,7 +679,6 @@ export function createGroupChats(
         triggerMessageId,
         nextCursorSeq,
         deliveredSeqs: windowed.map((m) => m.seq),
-        deliveredUserContent: current,
         ...(memoryAllowed ? { memoryEpoch: remembered.epoch, memoryDate: localToday } : {}),
         workspaceDocDigest: frozenWorkspaceDoc.currentDigest,
         ...(bot.workspacePath ? { workspacePath: bot.workspacePath } : {}),

@@ -209,9 +209,11 @@ async function runCliSession(frame, opts) {
   });
 
   writeLine({ type: 'control_request', request_id: 'th-init', request: { subtype: 'initialize' } });
+  const initialContent =
+    Array.isArray(frame.contentBlocks) && frame.contentBlocks.length > 0 ? frame.contentBlocks : frame.prompt;
   const initialPrompt = isCompact
     ? `/compact${typeof frame.instructions === 'string' && frame.instructions.trim() ? ` ${frame.instructions.trim()}` : ''}`
-    : frame.prompt;
+    : initialContent;
   writeLine({ type: 'user', message: { role: 'user', content: initialPrompt }, parent_tool_use_id: null });
   if (isCompact) closePrompt?.();
 
@@ -373,7 +375,9 @@ lines.on('line', async (line) => {
       ? frame.deniedMcpServers.filter((name) => typeof name === 'string' && name.trim().length > 0)
       : [];
     const mcpServers = frame.mcpScript ? { tidehand: { command: process.execPath, args: [frame.mcpScript] } } : {};
-    const pendingPrompts = [frame.prompt];
+    const initialContent =
+      Array.isArray(frame.contentBlocks) && frame.contentBlocks.length > 0 ? frame.contentBlocks : frame.prompt;
+    const pendingPrompts = [initialContent];
     let waitingResolve;
     let promptClosed = false;
 

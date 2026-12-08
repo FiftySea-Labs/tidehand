@@ -476,6 +476,7 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
           ...(exposedAnthropicTools.length > 0 ? { tools: exposedAnthropicTools } : {}),
         },
         compat,
+        input.effort,
       );
       nextAnthropicBasePayload = {
         ...nextNativePayloadFallbackBase,

@@ -24,8 +24,15 @@ export function resolveSessionCompactionOwnership(
 ): ResolvedCompactionOwnership {
   const resolveKindByConnectionId = (connectionId: string | undefined): Kind | undefined => {
     if (!connectionId) return undefined;
-    const conn = store.get<Item & { kind?: Kind }>(STORE_TABLES.model_connections, connectionId);
-    return conn?.kind;
+    const conn = store.get<Item & { kind?: Kind; executionHarness?: 'pi' | 'claude' | 'codex' }>(
+      STORE_TABLES.model_connections,
+      connectionId,
+    );
+    if (!conn?.kind) return undefined;
+    if (conn.kind === 'pi' && (conn.executionHarness === 'claude' || conn.executionHarness === 'codex')) {
+      return conn.executionHarness;
+    }
+    return conn.kind;
   };
   const canonicalKey = computeHarnessSessionKey(botId, sessionId);
   const canonicalOwned = store.get<Item & { connectionId?: string; fingerprint?: string; cwd?: string }>(
