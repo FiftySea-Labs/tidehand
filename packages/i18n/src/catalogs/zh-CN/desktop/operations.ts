@@ -135,6 +135,8 @@ export const zhCNDesktopOperations = defineTranslation(enDesktopOperations, {
     '「{name}」使用的 MCP 工具「{tool}」属于不可逆/破坏性操作，始终需要人工确认。',
   'desktop.operations.scheduleReadinessWorkspaceSkillsUntrusted':
     '「{name}」的工作区技能尚未受信任，加载前仍需在本机确认。',
+  'desktop.operations.scheduleReadinessNestingDepthExceeded':
+    '子流程「{name}」的嵌套层级超过最大安全检查深度，无法确认无人值守执行就绪。',
   'desktop.operations.scheduleReadinessUpgradeConfirmTitle': '将「{name}」切换为高信任模式？',
   'desktop.operations.scheduleReadinessUpgradeConfirmAction': '切换为高信任',
   'desktop.operations.scheduleReadinessUpgradeAndRetryConfirmAction': '切换为高信任并重试',

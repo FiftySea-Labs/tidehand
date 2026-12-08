@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { REMOTE_PRIVILEGE_ELEVATE_CAPABILITY, type EffectiveAclView } from '@tidehand/remote-protocol';
+import {
+  REMOTE_PRIVILEGE_ELEVATE_CAPABILITY,
+  RemoteProtocolError,
+  type EffectiveAclView,
+} from '@tidehand/remote-protocol';
 import {
   canUpgradeAttentionToTrusted,
   matchesAttentionUpgradeTarget,
@@ -11,7 +15,7 @@ import {
   resolveUnattendedBlockedUpgradeTarget,
 } from './features/flows/flowPrivilegeHelpers';
 import { normalizeMobileFlow } from './features/flows/flowStore';
-import { canElevateRemotePrivilege } from './features/security/aclPermissions';
+import { canElevateRemotePrivilege, formatRemoteErrorMessage } from './features/security/aclPermissions';
 import { MOBILE_REMOTE_CAPABILITIES } from './transport/connectHost';
 
 function makeAcl(isOwner: boolean): EffectiveAclView {
@@ -317,4 +321,19 @@ test('matchesAttentionUpgradeTarget blocks cross-entity delegations from elevati
     matchesAttentionUpgradeTarget({ botId: 'bot-sub', flowId: 'flow-x' }, { kind: 'flow', id: 'flow-x' }),
     false,
   );
+});
+
+test('formatRemoteErrorMessage maps HOST_REMOTE_ELEVATION_DISABLED to dedicated localized copy', () => {
+  const err = new RemoteProtocolError('REMOTE_PRIVILEGE_REQUIRED', {
+    reason: 'HOST_REMOTE_ELEVATION_DISABLED',
+  });
+  const genericEn = formatRemoteErrorMessage({ code: 'REMOTE_PRIVILEGE_REQUIRED' }, 'en');
+  const disabledEn = formatRemoteErrorMessage(err, 'en');
+  const genericZh = formatRemoteErrorMessage({ code: 'REMOTE_PRIVILEGE_REQUIRED' }, 'zh-CN');
+  const disabledZh = formatRemoteErrorMessage(err, 'zh-CN');
+
+  assert.notEqual(disabledEn, genericEn);
+  assert.ok(disabledEn.includes('Remote Access'));
+  assert.notEqual(disabledZh, genericZh);
+  assert.ok(disabledZh.includes('远程访问'));
 });

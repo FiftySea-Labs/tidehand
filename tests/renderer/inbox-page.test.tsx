@@ -172,4 +172,53 @@ describe('InboxPage', () => {
     await flushUi();
     expect(view.container.textContent).toContain('Previous deploy check');
   });
+
+  it('routes remote_privilege_elevated Open settings action to settings/remote', async () => {
+    const now = Date.now();
+    const rpeItem: UnifiedInboxItem = {
+      id: 'inbox-rpe-1',
+      kind: 'remote_privilege_elevated',
+      group: 'fix',
+      ref: 'alert-1',
+      title: 'Remote privilege elevated',
+      summary: 'Owner iPhone enabled Trusted mode on Ops BOT.',
+      createdAt: now - 1_000,
+      updatedAt: now - 1_000,
+      fingerprint: 'rpe:alert-1',
+      availability: 'host_local_only',
+      blocking: false,
+      entity: { kind: 'bot', id: 'bot-1', name: 'Ops BOT' },
+      batchActions: ['dismiss'],
+      payload: {
+        alertId: 'alert-1',
+        settingsRoute: 'settings/remote',
+      },
+    };
+    const snapshot: UnifiedInboxSnapshot = {
+      schemaVersion: 1,
+      revision: 2,
+      generatedAt: now,
+      items: [rpeItem],
+      unreadConversations: [],
+      resolved: [],
+      counts: { decide: 0, fix: 1, suggest: 0, actionable: 1, totalPending: 1, unread: 0 },
+    };
+    window.location.hash = '#/inbox';
+    view = renderWithProviders(() => <InboxPage />, {
+      handlers: {
+        'inbox.snapshot': () => snapshot,
+        'bots.list': () => [{ id: 'bot-1', name: 'Ops BOT', archived: false }],
+      },
+    });
+    await flushUi(5);
+
+    const card = view.container.querySelector('article.uinbox-card[data-item-id="inbox-rpe-1"]') as HTMLElement | null;
+    expect(card).not.toBeNull();
+    const buttons = Array.from(card!.querySelectorAll('.uinbox-inline-actions button')) as HTMLButtonElement[];
+    const openSettingsBtn = buttons.find((btn) => btn.textContent?.includes('Open settings'));
+    expect(openSettingsBtn).toBeDefined();
+    openSettingsBtn!.click();
+    await flushUi();
+    expect(window.location.hash).toBe('#/settings/remote');
+  });
 });

@@ -311,6 +311,8 @@ export const enErrors = defineMessages('errors', {
   'errors.host.REMOTE_HOST_ACTION_LOCAL_ONLY': 'Not editable over relay/remote mode. Change this on the host computer.',
   'errors.host.REMOTE_PRIVILEGE_REQUIRED':
     'Elevating host privileges or workspace paths requires direct access on the host computer.',
+  'errors.host.HOST_REMOTE_ELEVATION_DISABLED':
+    'Remote privilege elevation is disabled on the host computer. Enable it in Remote Access settings on the host or make this change locally.',
   'errors.host.HIGH_RISK_CONFIRMATION_REQUIRED':
     'This sensitive action requires explicit confirmation before running on the remote host.',
   'errors.host.HIGH_RISK_LOCKSCREEN_FORBIDDEN':

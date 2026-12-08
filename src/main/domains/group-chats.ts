@@ -439,6 +439,7 @@ export function createGroupChats(
       aclStore: extras?.aclStore,
       run,
       groupChat,
+      session,
       botId: bot.id,
     });
     const nonOwnerRun = Boolean(callerPolicy && !isOwnerPolicy(callerPolicy));
@@ -711,10 +712,10 @@ export function createGroupChats(
     const bot = getActiveBot(run.request.executor.id);
     const gid = text(run.request.target.groupChatId, 'groupChatId', 200);
     const gsid = text(run.request.target.groupSessionId ?? run.request.target.sessionId, 'groupSessionId', 200);
-    getGroupSession(gid, gsid, true);
+    const session = getGroupSession(gid, gsid, true);
     const groupChat = getActiveGroupChat(gid);
     if (!groupChat.memberBotIds.includes(bot.id)) throw new HostError('BOT_NOT_IN_GROUP');
-    assertGuestGroupWriteAccess({ aclStore: extras?.aclStore, run, groupChat, botId: bot.id });
+    assertGuestGroupWriteAccess({ aclStore: extras?.aclStore, run, groupChat, session, botId: bot.id });
     return bot;
   }
 

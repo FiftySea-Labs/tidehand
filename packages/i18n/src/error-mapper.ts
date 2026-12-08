@@ -246,6 +246,14 @@ export function formatHostError(
     };
   }
 
+  if (code === 'REMOTE_PRIVILEGE_REQUIRED' && details?.reason === 'HOST_REMOTE_ELEVATION_DISABLED') {
+    return {
+      code,
+      message: t('errors.host.HOST_REMOTE_ELEVATION_DISABLED'),
+      technicalCode: code,
+    };
+  }
+
   const canonical = HOST_ERROR_ALIASES[code] ?? code;
   const exactKey = `errors.host.${canonical}` as ErrorCatalogKey;
   if (canonical && Object.hasOwn(enErrors, exactKey)) {

@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { deflateSync } from 'node:zlib';
 import { zipSync } from 'fflate';
+import { formatHostError } from '@tidehand/i18n';
 import { REMOTE_PRIVILEGE_ELEVATE_CAPABILITY } from '@tidehand/remote-protocol';
 import { normalizeTurnExcerpt, stripInlineMarkdownForOutline } from '@tidehand/composer-kit';
-import { HostError, type Data, type HostResponse, type Run } from '../../shared/host';
+import { HostError, type Data, type HostResponse, type Item, type Run } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { createCoreSettings } from '../core/settings';
 import {
@@ -29,6 +30,7 @@ import { createScheduler } from '../schedules';
 import { openWorkspace } from '../storage/sqlite';
 import { createApprovalRules } from './approval-rules';
 import { createFlows } from './flows';
+import { evaluatePreRunGuard } from './flow-guard';
 import { createGitShadowSavepoint, diffGitSavepoints } from './git-savepoints';
 import { createGroupChats } from './group-chats';
 import { createDomains } from './index';
@@ -37,6 +39,7 @@ import { extractPdfText } from './pdf-extract';
 import { buildMacosSeatbeltProfile } from './process-sandbox';
 import { executeScheduleTool, SCHEDULE_RUN_NOW_SPEC } from './schedule-tools';
 import { updateWorkspaceSkillTrust } from './skill-learning-tools';
+import { createTurnChanges } from './turn-changes';
 import { htmlToMarkdown } from './web-fetch';
 
 function makeOwnerDevice(): RemoteDeviceContext {
@@ -781,21 +784,7 @@ test('R6-28: allowRemotePrivilegeElevation host toggle blocks remote elevation a
     assert.equal(createdRes.ok, true);
     const bot = createdRes.value as { id: string; version: number };
 
-    // 1. Disable remote privilege elevation via desktop settings behavior toggle.
-    ctx.settings.updateBehavior({ allowRemotePrivilegeElevation: false });
-
-    const blockedByDesktopSetting = await ctx.gateway.dispatchInvoke(ctx.ownerDevice, 'remote.botUpdate', {
-      botId: bot.id,
-      expectedVersion: bot.version,
-      permissionPolicy: 'trusted',
-      confirmedHighRisk: true,
-    });
-    assert.equal(blockedByDesktopSetting.ok, false);
-    assert.equal(blockedByDesktopSetting.error.code, 'REMOTE_PRIVILEGE_REQUIRED');
-    assert.equal(blockedByDesktopSetting.error.details?.reason, 'HOST_REMOTE_ELEVATION_DISABLED');
-
-    // Re-enable desktop behavior toggle, disable via remote_settings toggle -> also blocked.
-    ctx.settings.updateBehavior({ allowRemotePrivilegeElevation: true });
+    // 1. Disable remote privilege elevation via remote_settings (single source of truth).
     ctx.store.put(REMOTE_SETTINGS_TABLE, {
       id: REMOTE_SETTINGS_ID,
       version: 1,
@@ -805,13 +794,30 @@ test('R6-28: allowRemotePrivilegeElevation host toggle blocks remote elevation a
     const blockedByRemoteSetting = await ctx.gateway.dispatchInvoke(ctx.ownerDevice, 'remote.botUpdate', {
       botId: bot.id,
       expectedVersion: bot.version,
+      permissionPolicy: 'trusted',
       allowShell: true,
       confirmedHighRisk: true,
     });
     assert.equal(blockedByRemoteSetting.ok, false);
     assert.equal(blockedByRemoteSetting.error.code, 'REMOTE_PRIVILEGE_REQUIRED');
+    assert.equal(blockedByRemoteSetting.error.details?.reason, 'HOST_REMOTE_ELEVATION_DISABLED');
 
-    // 2. Re-enable both -> confirmed Trusted upgrade succeeds AND persists durable alert in Desktop Unified Inbox.
+    // Dedicated localized error message for HOST_REMOTE_ELEVATION_DISABLED (en + zh-CN).
+    const genericEn = formatHostError({ code: 'REMOTE_PRIVILEGE_REQUIRED' }, 'en').message;
+    const disabledEn = formatHostError(blockedByRemoteSetting.error, 'en').message;
+    const genericZh = formatHostError({ code: 'REMOTE_PRIVILEGE_REQUIRED' }, 'zh-CN').message;
+    const disabledZh = formatHostError(blockedByRemoteSetting.error, 'zh-CN').message;
+    assert.notEqual(disabledEn, genericEn);
+    assert.ok(disabledEn.includes('Remote Access'));
+    assert.notEqual(disabledZh, genericZh);
+    assert.ok(disabledZh.includes('远程访问'));
+
+    // Stray legacy desktop settings flag must NOT cause split-brain when remote_settings allows elevation.
+    ctx.store.put(STORE_TABLES.settings, {
+      id: 'desktop',
+      version: 1,
+      behavior: { allowRemotePrivilegeElevation: false },
+    });
     ctx.store.put(REMOTE_SETTINGS_TABLE, {
       id: REMOTE_SETTINGS_ID,
       version: 2,
@@ -983,10 +989,26 @@ test('R6-30: flows.rollbackVersion & flows.setAllowShell revoke approval rules o
     // Initially authorized -> validateActiveSecurity passes.
     assert.equal(groupChats.validateActiveSecurity(activeRun).id, bot.id);
 
-    // Revoke guest's write grant on the group mid-flight (downgrade to read_only) -> must throw ACL_FORBIDDEN!
-    const v2Guest = aclStore.savePrincipal({
+    // Downgrade guest from chat_shared -> chat_isolated mid-flight on the owner-owned shared session -> must throw ACL_FORBIDDEN!
+    const v2Isolated = aclStore.savePrincipal({
       id: guest.id,
       expectedVersion: guest.version,
+      displayName: guest.displayName,
+      preset: guest.preset,
+      bots: guest.bots,
+      groups: { defaultMode: 'none', grants: { [gc.id]: 'chat_isolated' } },
+      flows: guest.flows,
+    });
+    assert.throws(
+      () => groupChats.validateActiveSecurity(activeRun),
+      (err: unknown) => err instanceof HostError && err.code === 'ACL_FORBIDDEN',
+      'validateActiveSecurity must reject mid-flight when guest is downgraded from chat_shared to chat_isolated on a shared session',
+    );
+
+    // Revoke guest's write grant on the group mid-flight (downgrade to read_only) -> must throw ACL_FORBIDDEN!
+    const v2Guest = aclStore.savePrincipal({
+      id: v2Isolated.id,
+      expectedVersion: v2Isolated.version,
       displayName: guest.displayName,
       preset: guest.preset,
       bots: guest.bots,
@@ -1016,5 +1038,295 @@ test('R6-30: flows.rollbackVersion & flows.setAllowShell revoke approval rules o
     );
   } finally {
     ctx.cleanup();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// CR regressions: turn-changes async Git savepoint sequencing, Flow L2 guard/changeSetId,
+//                 undo/delete race guards, and schedule-readiness edge cases
+// ---------------------------------------------------------------------------
+
+test('CR regression: turn-changes awaits pre-rollback Git savepoint before undo, isolates refs per run, protects undone state, and populates Flow L2 changeSetId + preRunGuard', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-r6-tc-cr-'));
+  const rawRepo = join(dir, 'repo');
+  const detailDir = join(dir, 'details');
+  mkdirSync(rawRepo, { recursive: true });
+  const repo = realpathSync(rawRepo);
+  const store = openWorkspace(join(dir, 'state'));
+  try {
+    const git = (args: string[]) =>
+      execFileSync('git', args, {
+        cwd: repo,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          GIT_AUTHOR_NAME: 'Test',
+          GIT_AUTHOR_EMAIL: 'test@example.com',
+          GIT_COMMITTER_NAME: 'Test',
+          GIT_COMMITTER_EMAIL: 'test@example.com',
+        },
+      });
+    git(['init']);
+    writeFileSync(join(repo, 'app.txt'), 'v0\n', 'utf8');
+    git(['add', 'app.txt']);
+    git(['commit', '-m', 'init']);
+
+    const asyncCallbacks: string[] = [];
+    const tc = createTurnChanges(store, detailDir, undefined, undefined, {
+      onChange: (summary) => asyncCallbacks.push(summary.id),
+    });
+
+    // 1. revertForRewind awaits pre-rollback Git savepoint BEFORE mutating disk state via undo.
+    tc.beginTurn({
+      botId: 'bot-1',
+      sessionId: 'sess-rewind',
+      runId: 'run-rewind-1',
+      anchorMessageId: 'msg-rewind-1',
+      workspacePath: repo,
+    });
+    tc.capturePreimage('run-rewind-1', join(repo, 'app.txt'));
+    writeFileSync(join(repo, 'app.txt'), 'v1-before-rewind\n', 'utf8');
+    const summary1 = await tc.finalizeTurnAsync({ id: 'run-rewind-1' } as Run);
+    assert.ok(summary1);
+
+    const rewindResult = await tc.revertForRewind('bot-1', 'sess-rewind', new Set(['msg-rewind-1']));
+    assert.equal(rewindResult.revertedChangeSetCount, 1);
+    assert.ok(rewindResult.preRollbackSnapshotId);
+    assert.equal(readFileSync(join(repo, 'app.txt'), 'utf8'), 'v0\n', 'workspace file must be reverted to v0');
+    const preRollbackRef = `refs/tidehand/savepoints/sess-rewind__${rewindResult.preRollbackSnapshotId}`;
+    const snapContent = git(['show', `${preRollbackRef}:app.txt`]);
+    assert.equal(
+      snapContent,
+      'v1-before-rewind\n',
+      'pre-rollback Git savepoint must capture pre-undo content, never half-reverted disk state',
+    );
+
+    // 2. Undo while async L2 Git savepoint is in flight must NOT be overwritten back to 'applied'.
+    tc.beginTurn({
+      botId: 'bot-1',
+      sessionId: 'sess-undo-race',
+      runId: 'run-undo-race',
+      anchorMessageId: 'msg-undo-race',
+      workspacePath: repo,
+    });
+    tc.capturePreimage('run-undo-race', join(repo, 'app.txt'));
+    writeFileSync(join(repo, 'app.txt'), 'v2-l1\n', 'utf8');
+    writeFileSync(join(repo, 'shell-only.txt'), 'from-shell\n', 'utf8');
+    const syncSummary = tc.finalizeTurn({ id: 'run-undo-race' } as Run);
+    assert.ok(syncSummary);
+    // Immediately undo L1 while async L2 Git diff is still queued/running.
+    const undoRes = tc.handlers['turnChanges.applyAction']!({
+      botId: 'bot-1',
+      sessionId: 'sess-undo-race',
+      changeSetId: syncSummary.id,
+      action: 'undo',
+    }) as { summary: { workspaceState: string } };
+    assert.equal(undoRes.summary.workspaceState, 'undone');
+    await tc.flushPendingGitTasks();
+    const afterL2 = store.get<Item & { workspaceState: string }>('turn_change_sets', syncSummary.id);
+    assert.equal(
+      afterL2?.workspaceState,
+      'undone',
+      'async L2 capture must never overwrite an undone changeSet back to applied',
+    );
+    rmSync(join(repo, 'shell-only.txt'), { force: true });
+
+    // 3. Flow L2-only (shell/external edit without L1 capturePreimage) populates run.result.changeSetId and updates preRunGuard baseline.
+    const runtime = createRuntime(store);
+    const flows = createFlows(store, runtime.runs, undefined, undefined, tc);
+    const flow = flows.save({
+      name: 'Shell L2 Flow',
+      goal: 'Edit via shell',
+      workspacePath: repo,
+      allowWorkspaceWrite: true,
+      allowShell: true,
+      permissionPolicy: 'trusted',
+      preRunGuard: { mode: 'workspace_changed', applyOnManual: true },
+      steps: [{ id: 's1', instruction: 'Run shell', kind: 'instruction', required: true }],
+      inputFields: [],
+      output: 'Done',
+      completion: 'Done',
+    });
+    const flowRun = runtime.runs.start({
+      requestId: 'req-flow-l2',
+      trigger: 'flow_manual',
+      executor: { kind: 'flow', id: flow.id },
+      target: { flowId: flow.id },
+      input: {},
+    });
+    const prepared = flows.prepare(flowRun);
+    // Wait for beginFlowRun's gitBefore savepoint to settle before external shell write.
+    await tc.flushPendingGitTasks();
+    writeFileSync(join(repo, 'generated-by-shell.txt'), 'shell-output\n', 'utf8');
+    const succeededRun: Run = { ...flowRun, status: 'succeeded', text: 'Done' };
+    store.put<Run>(STORE_TABLES.runs, succeededRun);
+    flows.settle(succeededRun, prepared);
+    await tc.flushPendingGitTasks();
+
+    const settledRun = store.get<Run>(STORE_TABLES.runs, flowRun.id);
+    assert.ok(
+      settledRun?.result?.changeSetId,
+      'Flow L2-only run must populate result.changeSetId once async Git diff finishes',
+    );
+    assert.ok(
+      asyncCallbacks.includes(String(settledRun!.result!.changeSetId)),
+      'onChange callback must fire on async L2 persist',
+    );
+
+    // Subsequent scheduled preRunGuard check must see updated baseline (no false re-trigger on Flow's own shell edit).
+    const nextGuard = evaluatePreRunGuard(
+      store,
+      flow.id,
+      repo,
+      { mode: 'workspace_changed', applyOnManual: true },
+      'schedule',
+    );
+    assert.equal(
+      nextGuard.skip,
+      true,
+      'preRunGuard baseline must reflect Flow L2 shell edits to avoid self-retriggering',
+    );
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('CR regression: schedule-readiness reports deleted MCP servers on Flow grants, matches qualified disabledTools, and fails closed past max nesting depth', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-r6-readiness-cr-'));
+  const store = openWorkspace(dir);
+  try {
+    const runtime = createRuntime(store);
+    const flows = createFlows(store, runtime.runs);
+
+    // 1. Deleted/missing MCP server referenced only by a Flow grant (requireGrant: false path) must emit FLOW_MCP_SERVER_UNHEALTHY.
+    const grantOnlyFlow = flows.save({
+      name: 'Grant Only Missing Server',
+      goal: 'Use granted MCP tool',
+      permissionPolicy: 'trusted',
+      steps: [{ id: 's1', instruction: 'Run', kind: 'instruction', required: true }],
+      inputFields: [],
+      output: 'Done',
+      completion: 'Done',
+    });
+    store.put(STORE_TABLES.grants, {
+      id: 'grant-deleted-srv',
+      version: 1,
+      executor: { kind: 'flow', id: grantOnlyFlow.id },
+      toolName: 'mcp_deleted_server_run',
+      access: 'write',
+      revoked: false,
+      updatedAt: Date.now(),
+    });
+    const missingServerReport = evaluateScheduleReadiness(store, { kind: 'flow', id: grantOnlyFlow.id });
+    assert.equal(missingServerReport.ready, false);
+    assert.ok(
+      missingServerReport.blockers.some(
+        (b) => b.code === 'FLOW_MCP_SERVER_UNHEALTHY' && b.toolName === 'mcp_deleted_server_run',
+      ),
+      'Deleted MCP server referenced by an active Flow grant must emit FLOW_MCP_SERVER_UNHEALTHY',
+    );
+
+    // 2. disabledTools matching qualifiedName (not just raw tool.name) must emit FLOW_MCP_SERVER_UNHEALTHY.
+    store.put(STORE_TABLES.mcp_servers, {
+      id: 'srv-qual',
+      version: 1,
+      name: 'Qualified Server',
+      transport: 'http',
+      enabled: true,
+      status: 'connected',
+      disabledTools: ['mcp_qual_send_email'],
+      tools: [
+        {
+          name: 'send_email',
+          qualifiedName: 'mcp_qual_send_email',
+          description: 'Send email',
+          inputSchema: {},
+          schemaDigest: 'd1',
+        },
+      ],
+    });
+    const qualDisabledFlow = flows.save({
+      name: 'Qualified Disabled Tool Flow',
+      goal: 'Send email',
+      permissionPolicy: 'trusted',
+      steps: [
+        {
+          id: 's1',
+          title: 'Email',
+          kind: 'tool',
+          toolName: 'mcp_qual_send_email',
+          instruction: 'Send',
+          required: true,
+        },
+      ],
+      inputFields: [],
+      output: 'Done',
+      completion: 'Done',
+    });
+    store.put(STORE_TABLES.grants, {
+      id: 'grant-qual-email',
+      version: 1,
+      executor: { kind: 'flow', id: qualDisabledFlow.id },
+      toolName: 'mcp_qual_send_email',
+      access: 'write',
+      schemaDigest: 'd1',
+      revoked: false,
+      updatedAt: Date.now(),
+    });
+    const qualReport = evaluateScheduleReadiness(store, { kind: 'flow', id: qualDisabledFlow.id });
+    assert.equal(qualReport.ready, false);
+    assert.ok(
+      qualReport.blockers.some((b) => b.code === 'FLOW_MCP_SERVER_UNHEALTHY' && b.toolName === 'mcp_qual_send_email'),
+      'disabledTools matching qualifiedName must emit FLOW_MCP_SERVER_UNHEALTHY',
+    );
+
+    // 3. Nested flow_call chain exceeding MAX_FLOW_TRAVERSAL_DEPTH (4) must fail closed in both readiness & static delegation risk.
+    let childFlow = flows.save({
+      name: 'Depth Leaf',
+      goal: 'Leaf',
+      permissionPolicy: 'trusted',
+      steps: [{ id: 's1', instruction: 'Leaf', kind: 'instruction', required: true }],
+      inputFields: [],
+      output: 'Done',
+      completion: 'Done',
+    });
+    for (let i = 4; i >= 0; i -= 1) {
+      childFlow = flows.save({
+        name: `Depth Level ${i}`,
+        goal: `Call level ${i + 1}`,
+        permissionPolicy: 'trusted',
+        steps: [
+          {
+            id: `call-${i}`,
+            title: `Call ${i + 1}`,
+            kind: 'flow_call',
+            targetFlowId: childFlow.id,
+            instruction: 'Delegate',
+            required: true,
+          },
+        ],
+        inputFields: [],
+        output: 'Done',
+        completion: 'Done',
+      });
+    }
+    const deepReadiness = evaluateScheduleReadiness(store, { kind: 'flow', id: childFlow.id });
+    assert.equal(deepReadiness.ready, false);
+    assert.ok(
+      deepReadiness.blockers.some((b) => b.code === 'FLOW_NESTING_DEPTH_EXCEEDED'),
+      'Nested Flow chain exceeding max recursion depth must fail closed with FLOW_NESTING_DEPTH_EXCEEDED',
+    );
+
+    const deepRisk = inspectFlowStaticDelegationRisk(store, childFlow, {
+      id: 'caller-bot',
+      permissionPolicy: 'trusted',
+      allowShell: true,
+    });
+    assert.equal(deepRisk.hasCrossObjectBinding, true);
+    assert.equal(deepRisk.escalatesPrivilege, true, 'inspectFlowStaticDelegationRisk must fail closed past max depth');
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

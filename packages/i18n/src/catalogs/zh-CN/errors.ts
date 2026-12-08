@@ -256,6 +256,8 @@ export const zhCNErrors = defineTranslation(enErrors, {
   'errors.host.HOST_OFFLINE': '远程电脑暂时离线或正在重连，请稍候或切回本机。',
   'errors.host.REMOTE_HOST_ACTION_LOCAL_ONLY': '中继模式暂不支持修改，请在被控主机本机操作。',
   'errors.host.REMOTE_PRIVILEGE_REQUIRED': '涉及提高宿主机权限或修改工作区目录，请在被控主机本机操作。',
+  'errors.host.HOST_REMOTE_ELEVATION_DISABLED':
+    '被控主机已关闭“允许远程提升权限”。请在被控主机的远程访问设置中开启，或直接在主机本机操作。',
   'errors.host.HIGH_RISK_CONFIRMATION_REQUIRED':
     '远程主机要求对该高风险操作进行二次确认后才能执行，请重试或更新客户端。',
   'errors.host.HIGH_RISK_LOCKSCREEN_FORBIDDEN': '该高风险操作不可在锁屏通知中直接放行，请解锁并打开搭把手确认。',

@@ -20,6 +20,8 @@ export interface GitTreeDiff {
 
 export interface GitSavepointExecOptions {
   signal?: AbortSignal;
+  /** Optional unique suffix appended to the savepoint ref to isolate concurrent/overlapping runs. */
+  refSuffix?: string;
   /** Optional lifecycle hook invoked right before each isolated Git subcommand (primarily for TOCTOU tests). */
   beforeGitCommand?: (subcommand: string) => void | Promise<void>;
 }
@@ -589,7 +591,9 @@ export async function createGitShadowSavepoint(
   const repoRoot = await detectGitRepoRootAsync(workspacePath, deadlineAtMs, options?.signal);
   if (!repoRoot) return { notGit: true };
 
-  const refName = `refs/tidehand/savepoints/${sanitizeRefSegment(sessionId)}`;
+  const refName = options?.refSuffix
+    ? `refs/tidehand/savepoints/${sanitizeRefSegment(sessionId)}__${sanitizeRefSegment(options.refSuffix)}`
+    : `refs/tidehand/savepoints/${sanitizeRefSegment(sessionId)}`;
   try {
     return await withIsolationScratch(async (scratch) => {
       const blocked = await detectBlockedGitStateWithScratch(repoRoot, scratch, deadlineAtMs, options);

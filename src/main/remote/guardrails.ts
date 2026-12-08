@@ -35,21 +35,14 @@ const VALID_PERMISSION_POLICIES = new Set(['ask', 'workspace_auto', 'trusted']);
 
 /**
  * Checks whether the local host permits remote Owner devices to perform privilege
- * elevation writes (`true` by default; disabled when toggled off in either remote
- * settings or desktop behavior settings).
+ * elevation writes (`true` by default; controlled strictly by `remote_settings`).
  */
 export function isRemotePrivilegeElevationAllowed(store: Store): boolean {
   const remoteSettings = store.get<Item & { allowRemotePrivilegeElevation?: boolean }>(
     STORE_TABLES.remote_settings,
     'remote-mobile',
   );
-  if (remoteSettings?.allowRemotePrivilegeElevation === false) return false;
-  const desktopSettings = store.get<Item & { behavior?: { allowRemotePrivilegeElevation?: boolean } }>(
-    STORE_TABLES.settings,
-    'desktop',
-  );
-  if (desktopSettings?.behavior?.allowRemotePrivilegeElevation === false) return false;
-  return true;
+  return remoteSettings?.allowRemotePrivilegeElevation !== false;
 }
 
 function readTrimmedString(value: unknown): string | undefined {

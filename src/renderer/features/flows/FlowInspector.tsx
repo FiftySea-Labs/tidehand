@@ -244,7 +244,7 @@ export function FlowInspector(props: {
     const snap = historical.data();
     if (historical.loading() || !snap || snap.version !== targetVersion) return;
     const widensPrivilege =
-      policyRank(snap.permissionPolicy ?? 'workspace_auto') > policyRank(policy()) ||
+      policyRank(snap.permissionPolicy ?? 'ask') > policyRank(policy()) ||
       (snap.allowShell === true && props.flow.allowShell !== true) ||
       (snap.allowWorkspaceWrite === true && props.flow.allowWorkspaceWrite !== true);
     if (remote.isRemote() && widensPrivilege) {

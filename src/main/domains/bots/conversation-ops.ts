@@ -334,7 +334,7 @@ export function previewBotConversationRewind(deps: ConversationOpsDeps, input: D
   } satisfies RewindPreview;
 }
 
-export function commitBotConversationRewind(deps: ConversationOpsDeps, input: Data): RewindCommitResult {
+export async function commitBotConversationRewind(deps: ConversationOpsDeps, input: Data): Promise<RewindCommitResult> {
   const {
     store,
     getBot,
@@ -362,10 +362,10 @@ export function commitBotConversationRewind(deps: ConversationOpsDeps, input: Da
   const removedIds = toRemove.map((msg) => msg.id);
   const removedSet = new Set(removedIds);
 
-  // Revert workspace files first (outside SQLite transaction) with pre-rollback safety snapshot.
+  // Revert workspace files first (outside SQLite transaction) with awaited pre-rollback safety snapshot.
   const fileOutcome =
     restoreFiles && turnChanges
-      ? turnChanges.revertForRewind(botId, sessionId, removedSet)
+      ? await turnChanges.revertForRewind(botId, sessionId, removedSet)
       : { revertedChangeSetCount: 0, revertedFileCount: 0, preRollbackSnapshotId: undefined };
 
   return store.transaction(() => {

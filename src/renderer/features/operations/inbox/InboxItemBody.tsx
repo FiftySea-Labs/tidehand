@@ -98,12 +98,15 @@ export function InboxItemBody(props: {
       | undefined;
 
   const missingAreas = () => (payload().missingAreas as string[] | undefined) ?? [];
-  const targetSettingsRoute = () =>
-    item().kind === 'model_auth_issue'
-      ? 'settings/models'
-      : item().kind === 'channel_error'
-        ? 'settings/channels'
-        : 'settings/capabilities';
+  const targetSettingsRoute = () => {
+    const rawRoute = payload().settingsRoute;
+    const explicitRoute = typeof rawRoute === 'string' ? rawRoute.trim() : '';
+    if (explicitRoute) return explicitRoute;
+    if (item().kind === 'model_auth_issue') return 'settings/models';
+    if (item().kind === 'channel_error') return 'settings/channels';
+    if (item().kind === 'remote_privilege_elevated') return 'settings/remote';
+    return 'settings/capabilities';
+  };
 
   const memoryFullText = () => String(payload().text ?? item().summary);
   const memoryPreviousText = () => (typeof payload().previousText === 'string' ? payload().previousText : undefined);

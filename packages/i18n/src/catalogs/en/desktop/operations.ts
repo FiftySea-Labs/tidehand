@@ -137,6 +137,8 @@ export const enDesktopOperations = defineMessages('desktop.operations', {
     'MCP tool "{tool}" used by "{name}" is irreversible/destructive and always requires manual confirmation.',
   'desktop.operations.scheduleReadinessWorkspaceSkillsUntrusted':
     'Workspace skills for "{name}" are not yet trusted and will require host approval before loading.',
+  'desktop.operations.scheduleReadinessNestingDepthExceeded':
+    'Nested sub-flow chain at "{name}" exceeds the maximum inspection depth and cannot be verified for unattended execution.',
   'desktop.operations.scheduleReadinessUpgradeConfirmTitle': 'Enable Trusted mode for "{name}"?',
   'desktop.operations.scheduleReadinessUpgradeConfirmAction': 'Enable Trusted',
   'desktop.operations.scheduleReadinessUpgradeAndRetryConfirmAction': 'Enable Trusted & Retry',

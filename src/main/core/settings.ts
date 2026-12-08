@@ -106,8 +106,6 @@ export function createCoreSettings(
         remoteChatContentEnabled:
           stored?.behavior?.remoteChatContentEnabled ?? DEFAULT_DESKTOP_BEHAVIOR.remoteChatContentEnabled,
         sshEnabled: stored?.behavior?.sshEnabled ?? DEFAULT_DESKTOP_BEHAVIOR.sshEnabled,
-        allowRemotePrivilegeElevation:
-          stored?.behavior?.allowRemotePrivilegeElevation ?? DEFAULT_DESKTOP_BEHAVIOR.allowRemotePrivilegeElevation,
       },
       sidebarPins: Array.isArray(stored?.sidebarPins) ? stored.sidebarPins : [],
       shortcuts: stored?.shortcuts && typeof stored.shortcuts === 'object' ? stored.shortcuts : {},
@@ -212,10 +210,6 @@ export function createCoreSettings(
         typeof patch.sshEnabled === 'boolean'
           ? patch.sshEnabled
           : (currentBehavior.sshEnabled ?? DEFAULT_DESKTOP_BEHAVIOR.sshEnabled),
-      allowRemotePrivilegeElevation:
-        typeof patch.allowRemotePrivilegeElevation === 'boolean'
-          ? patch.allowRemotePrivilegeElevation
-          : (currentBehavior.allowRemotePrivilegeElevation ?? DEFAULT_DESKTOP_BEHAVIOR.allowRemotePrivilegeElevation),
     };
     store.put<Settings>('settings', {
       ...current,
@@ -320,8 +314,6 @@ export function createCoreSettings(
           remoteChatContentEnabled:
             typeof raw.remoteChatContentEnabled === 'boolean' ? raw.remoteChatContentEnabled : undefined,
           sshEnabled: typeof raw.sshEnabled === 'boolean' ? raw.sshEnabled : undefined,
-          allowRemotePrivilegeElevation:
-            typeof raw.allowRemotePrivilegeElevation === 'boolean' ? raw.allowRemotePrivilegeElevation : undefined,
         },
         typeof input.expectedVersion === 'number' ? input.expectedVersion : undefined,
       );

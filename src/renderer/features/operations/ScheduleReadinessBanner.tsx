@@ -22,7 +22,8 @@ export interface ScheduleReadinessBlockerView {
     | 'FLOW_MCP_SERVER_UNHEALTHY'
     | 'FLOW_MCP_DRIFT_DETECTED'
     | 'FLOW_MCP_IRREVERSIBLE_TOOL'
-    | 'WORKSPACE_SKILLS_UNTRUSTED';
+    | 'WORKSPACE_SKILLS_UNTRUSTED'
+    | 'FLOW_NESTING_DEPTH_EXCEEDED';
   severity: 'blocking' | 'warning';
   executor: ObjectRef;
   executorName: string;
@@ -127,6 +128,10 @@ export function ScheduleReadinessBanner(props: {
         });
       case 'WORKSPACE_SKILLS_UNTRUSTED':
         return t('desktop.operations.scheduleReadinessWorkspaceSkillsUntrusted', {
+          name: item.executorName,
+        });
+      case 'FLOW_NESTING_DEPTH_EXCEEDED':
+        return t('desktop.operations.scheduleReadinessNestingDepthExceeded', {
           name: item.executorName,
         });
       case 'EXECUTOR_ASK_POLICY':

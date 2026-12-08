@@ -47,6 +47,8 @@ export const enMobileSettings = defineMessages('mobile.settings', {
     'Plaintext secret/token detected in this Flow definition. Remove it before exporting.',
   'mobile.settings.privilegeEscalationAndHostFolder':
     'Privilege escalation and host folder paths can only be configured on Mac.',
+  'mobile.settings.remotePrivilegeElevationDisabledOnHost':
+    'Remote privilege elevation is disabled on this Mac. Enable it in Remote Access settings on Mac or make this change locally.',
   'mobile.settings.pushNotificationLevel': 'Push notification level',
   'mobile.settings.redactedDiagnosticsCopied': 'Redacted diagnostics copied',
   'mobile.settings.requestFailedPleaseTryAgain': 'Request failed. Please try again.',

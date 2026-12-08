@@ -20,7 +20,8 @@ export type ScheduleReadinessBlockerCode =
   | 'FLOW_MCP_SERVER_UNHEALTHY'
   | 'FLOW_MCP_DRIFT_DETECTED'
   | 'FLOW_MCP_IRREVERSIBLE_TOOL'
-  | 'WORKSPACE_SKILLS_UNTRUSTED';
+  | 'WORKSPACE_SKILLS_UNTRUSTED'
+  | 'FLOW_NESTING_DEPTH_EXCEEDED';
 
 export interface ScheduleReadinessBlocker {
   code: ScheduleReadinessBlockerCode;
@@ -228,7 +229,12 @@ export function inspectFlowStaticDelegationRisk(
   }
 
   function inspectSteps(rawSteps: unknown, depth: number) {
-    if (!Array.isArray(rawSteps) || depth > MAX_FLOW_TRAVERSAL_DEPTH) return;
+    if (depth > MAX_FLOW_TRAVERSAL_DEPTH) {
+      hasCrossObjectBinding = true;
+      escalatesPrivilege = true;
+      return;
+    }
+    if (!Array.isArray(rawSteps)) return;
     for (const rawStep of rawSteps) {
       if (!rawStep || typeof rawStep !== 'object') continue;
       const step = rawStep as StoredFlowStepLike;
@@ -357,7 +363,8 @@ export function evaluateScheduleReadiness(store: Store, target: ObjectRef): Sche
       blocker.code === 'FLOW_MCP_GRANT_MISSING' ||
       blocker.code === 'FLOW_MCP_SERVER_UNHEALTHY' ||
       blocker.code === 'FLOW_MCP_DRIFT_DETECTED' ||
-      blocker.code === 'FLOW_MCP_IRREVERSIBLE_TOOL'
+      blocker.code === 'FLOW_MCP_IRREVERSIBLE_TOOL' ||
+      blocker.code === 'FLOW_NESTING_DEPTH_EXCEEDED'
         ? `${blocker.executor.kind}:${blocker.executor.id}:${blocker.code}:${blocker.stepId ?? ''}:${blocker.toolName ?? ''}:${blocker.serverId ?? ''}`
         : `${blocker.executor.kind}:${blocker.executor.id}:${blocker.code}`;
     const existingIdx = blockerIndexByKey.get(key);
@@ -431,7 +438,21 @@ export function evaluateScheduleReadiness(store: Store, target: ObjectRef): Sche
     const flowName = readEntityName(rawFlow, flowId);
     if (!rawFlow || rawFlow.archived) return flowName;
     const flow: StoredFlowLike = rawFlow;
-    if (visitedFlows.has(flow.id) || depth > MAX_FLOW_TRAVERSAL_DEPTH) return flowName;
+    if (visitedFlows.has(flow.id)) return flowName;
+    if (depth > MAX_FLOW_TRAVERSAL_DEPTH) {
+      const exceededPolicy = normalizeExecutorPermissionPolicy('flow', flow.permissionPolicy);
+      pushBlocker({
+        code: 'FLOW_NESTING_DEPTH_EXCEEDED',
+        severity: 'blocking',
+        executor: { kind: 'flow', id: flow.id },
+        executorName: flowName,
+        currentPolicy: exceededPolicy,
+        canUpgradeToTrusted: false,
+        ...(context.stepId ? { stepId: context.stepId } : {}),
+        ...(context.stepTitle ? { stepTitle: context.stepTitle } : {}),
+      });
+      return flowName;
+    }
     visitedFlows.add(flow.id);
 
     const policy = normalizeExecutorPermissionPolicy('flow', flow.permissionPolicy);
@@ -503,7 +524,7 @@ export function evaluateScheduleReadiness(store: Store, target: ObjectRef): Sche
         });
       }
       if (!resolved) {
-        if (opts.requireGrant && grant) {
+        if (opts.requireGrant || grant) {
           pushBlocker({
             code: 'FLOW_MCP_SERVER_UNHEALTHY',
             severity: 'blocking',
@@ -519,10 +540,11 @@ export function evaluateScheduleReadiness(store: Store, target: ObjectRef): Sche
         return;
       }
       const { server, tool } = resolved;
+      const disabledTools = Array.isArray(server.disabledTools) ? server.disabledTools : [];
       const toolDisabled =
-        typeof tool.name === 'string' &&
-        Array.isArray(server.disabledTools) &&
-        server.disabledTools.includes(tool.name);
+        (typeof tool.name === 'string' && disabledTools.includes(tool.name)) ||
+        disabledTools.includes(qualifiedName) ||
+        (typeof tool.qualifiedName === 'string' && disabledTools.includes(tool.qualifiedName));
       if (isMcpServerUnhealthy(server) || toolDisabled) {
         pushBlocker({
           code: 'FLOW_MCP_SERVER_UNHEALTHY',

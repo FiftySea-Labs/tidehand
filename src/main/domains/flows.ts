@@ -1246,8 +1246,40 @@ export function createFlows(
     };
   }
   function settle(run: Run, prepared: PreparedRun | undefined) {
-    const changeSet = turnChanges?.finalizeTurn(run);
     const definitionVersion = prepared?.metadata?.definitionVersion;
+    const changeSet = turnChanges?.finalizeTurn(run, {
+      onAsyncChangeSet: (asyncChangeSet) => {
+        if (typeof definitionVersion !== 'number') return;
+        const settledRun = store.get<Run>(STORE_TABLES.runs, run.id);
+        if (settledRun && settledRun.result?.changeSetId !== asyncChangeSet.id) {
+          store.put<Run>(STORE_TABLES.runs, {
+            ...settledRun,
+            result: {
+              ...(settledRun.result ?? {}),
+              changeSetId: asyncChangeSet.id,
+            },
+          });
+        }
+        if (
+          run.status === 'succeeded' &&
+          typeof prepared?.metadata?.guardFingerprint === 'string' &&
+          typeof prepared?.metadata?.flowId === 'string'
+        ) {
+          const flowId = prepared.metadata.flowId;
+          const flowRecord = store.get<Flow>('flows', flowId);
+          if (flowRecord?.workspacePath) {
+            const refreshed = evaluatePreRunGuard(
+              store,
+              flowId,
+              flowRecord.workspacePath,
+              { mode: 'workspace_changed', applyOnManual: true },
+              'schedule',
+            );
+            if (refreshed.fingerprint) recordGuardBaseline(store, flowId, refreshed.fingerprint);
+          }
+        }
+      },
+    });
     if (typeof definitionVersion !== 'number') return;
 
     const preRunSkip = prepared?.metadata?.preRunSkip as { mode?: string; reason?: string } | undefined;

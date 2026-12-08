@@ -521,15 +521,23 @@ test('Seatbelt profile filters symlink extraWritableRoots out of dataRoot read c
       'Filtered symlink extraWritableRoot inside dataRoot must never receive a file-read carve-out',
     );
 
-    // 2. Fresh workspace enforces case-insensitive `.git/hooks` and `.git/config` write denials
-    // alongside unconditional `.env`, `.env.*`, and `.npmrc` write/read protections.
+    // 2. Fresh workspace enforces case-insensitive `.git/hooks` (including submodule/worktree hooks)
+    // and `.git/config` write denials alongside unconditional `.env`, `.env.*`, and `.npmrc` protections.
+    const expectedHooksDenyRule =
+      '(deny file-write* (regex #"/\\.[gG][iI][tT]/(([mM][oO][dD][uU][lL][eE][sS]|[wW][oO][rR][kK][tT][rR][eE][eE][sS])/.+/)?[hH][oO][oO][kK][sS]($|/)"))';
+    const expectedConfigDenyRule =
+      '(deny file-write* (regex #"/\\.[gG][iI][tT]/(([mM][oO][dD][uU][lL][eE][sS]|[wW][oO][rR][kK][tT][rR][eE][eE][sS])/.+/)?[cC][oO][nN][fF][iI][gG]$"))';
     assert.ok(
-      freshProfile.includes('(deny file-write* (regex #"/\\.[gG][iI][tT]/[hH][oO][oO][kK][sS]($|/)"))') &&
-        freshProfile.includes(
-          '(deny file-write* (regex #"/\\.[gG][iI][tT]/(([mM][oO][dD][uU][lL][eE][sS]|[wW][oO][rR][kK][tT][rR][eE][eE][sS])/.+/)?[cC][oO][nN][fF][iI][gG]$"))',
-        ),
-      'Fresh workspace must unconditionally deny case-insensitive .git/hooks and .git/config writes',
+      freshProfile.includes(expectedHooksDenyRule) && freshProfile.includes(expectedConfigDenyRule),
+      'Fresh workspace must unconditionally deny case-insensitive .git/hooks (including modules/worktrees) and .git/config writes',
     );
+    const hooksRegexMatch = expectedHooksDenyRule.match(/#"(.*)"/);
+    assert.ok(hooksRegexMatch?.[1]);
+    const hooksRegex = new RegExp(hooksRegexMatch![1]!);
+    assert.equal(hooksRegex.test(`${wsReal}/.git/hooks/pre-commit`), true);
+    assert.equal(hooksRegex.test(`${wsReal}/.git/modules/sub/hooks/pre-commit`), true);
+    assert.equal(hooksRegex.test(`${wsReal}/.git/worktrees/session-1/hooks/post-checkout`), true);
+    assert.equal(hooksRegex.test(`${wsReal}/src/hooks/useAuth.ts`), false);
     assert.ok(
       freshProfile.includes(JSON.stringify(join(wsReal, '.env'))) &&
         freshProfile.includes(JSON.stringify(join(wsReal, '.npmrc'))) &&
