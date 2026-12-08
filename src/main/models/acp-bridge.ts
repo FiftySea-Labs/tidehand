@@ -75,7 +75,8 @@ function matchesTidehandNamespace(candidate: string, exposedNames: ReadonlySet<s
       candidate === `mcp_tidehand.${name}` ||
       candidate === `tidehand:${name}` ||
       candidate === `tidehand__${name}` ||
-      candidate === `tidehand/${name}`
+      candidate === `tidehand/${name}` ||
+      candidate === `tidehand.${name}`
     ) {
       return true;
     }
@@ -86,11 +87,11 @@ function matchesTidehandNamespace(candidate: string, exposedNames: ReadonlySet<s
 /**
  * Checks whether a machine tool identifier requested via ACP or SDK permission
  * prompt belongs strictly to TideHand's controlled MCP bridge for the current run.
+ * Bare un-namespaced tool names are never accepted here.
  */
 export function isControlledBridgeTool(toolName: string | undefined, exposedNames: ReadonlySet<string>): boolean {
   const trimmed = toolName?.trim();
   if (!trimmed || exposedNames.size === 0) return false;
-  if (exposedNames.has(trimmed)) return true;
   return matchesTidehandNamespace(trimmed, exposedNames);
 }
 

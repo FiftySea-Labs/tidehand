@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { dirname, join } from 'node:path';
@@ -12,8 +12,22 @@ import { formatToolErrorPayload } from '../../../shared/tool-errors';
 import { createLogger, withoutLogContext } from '../../diagnostics/logger';
 import { executablePath, mergePathEnv } from '../process';
 import { loadModelShim } from '../shims/loader';
-import { encodeToolWireName } from '../tool-wire-names';
-import { record, str, type RuntimeInput } from '../types';
+import { record, str } from '../types';
+import {
+  DESCRIBE_TOOL_NAME,
+  formatBridgeErrorText,
+  matchesBackfillToolName,
+  parseArgumentsRecord,
+  projectToolsWithinBudget,
+  RUN_TOOL_NAME,
+  stableExposedToolName,
+  stableJson,
+  toolCatalogFingerprint,
+  type DeferredToolSpec,
+  type ExposedToolSpec,
+} from './mcp-tool-projection';
+
+export { stableExposedToolName, toolCatalogFingerprint };
 
 const bridgeLog = createLogger('models:acp-bridge');
 const DEFAULT_PROGRESS_KEEPALIVE_MS = 20_000;
@@ -42,12 +56,19 @@ export type AcpMcpBridgeOptions = {
    * Defaults to 20,000 ms; set `0` to disable.
    */
   progressKeepaliveMs?: number;
+  /**
+   * Optional per-call deadline (ms) before returning a structured pending-wait
+   * handoff response so upstream harnesses with hard MCP tool-call cutoffs (such
+   * as Antigravity's ~180s limit) stay alive across long approvals/inputs.
+   * Disabled by default (`0` / `undefined`).
+   */
+  toolCallDeadlineMs?: number;
 };
 
 export type ActiveToolTurn = {
   signal: AbortSignal;
   tools: ToolDefinition[];
-  callTool(callId: string, name: string, input: Data): Promise<unknown>;
+  callTool(callId: string, name: string, input: Data, options?: { signal?: AbortSignal }): Promise<unknown>;
 };
 
 export type McpBackfillEntry = {
@@ -103,214 +124,6 @@ export type AcpToolBridge = {
 const MAX_TOOL_BODY_BYTES = 1024 * 1024;
 const MAX_BACKFILL_ENTRIES = 64;
 const BACKFILL_TTL_MS = 5 * 60_000;
-const DESCRIBE_TOOL_NAME = 'tidehand_describe_tool';
-const RUN_TOOL_NAME = 'tidehand_run_tool';
-const CANONICAL_DISCOVERY_NAMES = new Set(['tool_search', 'tool_describe', 'tool_call']);
-
-type ExposedToolSpec = { name: string; description: string; inputSchema: Data };
-type DeferredToolSpec = { name: string; originalName: string; description: string; inputSchema: Data };
-
-/**
- * Maps an arbitrary TideHand tool name to a deterministic, provider-safe MCP
- * identifier (`<= 50` chars, `[a-z0-9_]+`). Unlike positional indices, this name
- * never shifts when tools are added, removed, or reordered between turns.
- */
-export function stableExposedToolName(originalName: string): string {
-  return encodeToolWireName(originalName, 'acp_hashed');
-}
-
-function stableJson(value: unknown): string {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value);
-  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
-  const entries = Object.entries(value as Record<string, unknown>)
-    .filter(([, v]) => v !== undefined)
-    .sort(([a], [b]) => a.localeCompare(b));
-  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableJson(v)}`).join(',')}}`;
-}
-
-/**
- * Computes a deterministic fingerprint over the authorized tool roster, schemas,
- * and MCP projection budgets so warm ACP pools never reuse a cached `tools/list`
- * across turns whose tool set or schema changed.
- */
-export function toolCatalogFingerprint(tools: ToolDefinition[], options: AcpMcpBridgeOptions = {}): string {
-  if (tools.length === 0) return 'notools';
-  const normalized = [...tools]
-    .sort((a, b) => a.name.localeCompare(b.name))
-    .map((tool) => ({
-      name: tool.name,
-      description: tool.description ?? '',
-      inputSchema: tool.inputSchema ?? {},
-    }));
-  const payload = stableJson({
-    maxEagerBytes: options.maxEagerBytes ?? null,
-    maxEagerTools: options.maxEagerTools ?? null,
-    namingMode: options.namingMode ?? 'stable',
-    tools: normalized,
-  });
-  return createHash('sha256').update(payload).digest('hex').slice(0, 16);
-}
-
-function toolDeclarationBytes(tool: ExposedToolSpec): number {
-  return Buffer.byteLength(
-    JSON.stringify({
-      name: tool.name,
-      description: tool.description,
-      parameters: tool.inputSchema,
-    }),
-    'utf8',
-  );
-}
-
-function projectToolsWithinBudget(
-  tools: Array<{ exposedName: string; original: ToolDefinition }>,
-  options: AcpMcpBridgeOptions = {},
-): { eager: ExposedToolSpec[]; deferred: DeferredToolSpec[]; usesCanonicalDiscovery: boolean } {
-  const { maxEagerBytes, maxEagerTools } = options;
-  const specs = tools.map(({ exposedName, original }) => {
-    const rawDescription = original.description || original.name;
-    const description = rawDescription.startsWith(`[${original.name}]`)
-      ? rawDescription
-      : `[${original.name}] ${rawDescription}`;
-    return {
-      exposedName,
-      original,
-      spec: {
-        name: exposedName,
-        description,
-        inputSchema: original.inputSchema,
-      } satisfies ExposedToolSpec,
-    };
-  });
-  const totalBytes = specs.reduce((sum, item) => sum + toolDeclarationBytes(item.spec), 0);
-  const withinBytes = !maxEagerBytes || totalBytes <= maxEagerBytes;
-  const withinCount = !maxEagerTools || specs.length <= maxEagerTools;
-  if (withinBytes && withinCount) {
-    return { eager: specs.map((item) => item.spec), deferred: [], usesCanonicalDiscovery: false };
-  }
-
-  const canonicalDescribe = specs.find((item) => item.original.name === 'tool_describe');
-  const canonicalCall = specs.find((item) => item.original.name === 'tool_call');
-  const usesCanonicalDiscovery = Boolean(canonicalDescribe && canonicalCall);
-
-  if (usesCanonicalDiscovery) {
-    const reserved = specs.filter((item) => CANONICAL_DISCOVERY_NAMES.has(item.original.name));
-    const others = specs.filter((item) => !CANONICAL_DISCOVERY_NAMES.has(item.original.name));
-    const reservedSpecs = reserved.map((item) => ({ ...item.spec }));
-    const reservedBytes = reservedSpecs.reduce((sum, s) => sum + toolDeclarationBytes(s), 0);
-    let remainingBytes = maxEagerBytes ? maxEagerBytes - reservedBytes : Number.POSITIVE_INFINITY;
-    const eagerSlotLimit = maxEagerTools ? Math.max(0, maxEagerTools - reservedSpecs.length) : Number.POSITIVE_INFINITY;
-    const eager: ExposedToolSpec[] = [];
-    const deferred: DeferredToolSpec[] = [];
-    for (const item of others) {
-      const size = toolDeclarationBytes(item.spec);
-      if (eager.length < eagerSlotLimit && size <= remainingBytes) {
-        eager.push(item.spec);
-        if (Number.isFinite(remainingBytes)) remainingBytes -= size;
-      } else {
-        deferred.push({
-          name: item.exposedName,
-          originalName: item.original.name,
-          description: item.spec.description,
-          inputSchema: item.spec.inputSchema,
-        });
-      }
-    }
-    if (deferred.length > 0) {
-      const describeEntry = reservedSpecs.find((s) => s.name === canonicalDescribe!.exposedName);
-      if (describeEntry) {
-        const indexSummary = deferred
-          .slice(0, 80)
-          .map((item) => `${item.originalName}`)
-          .join(', ');
-        const more = deferred.length > 80 ? ` (+${deferred.length - 80} more)` : '';
-        describeEntry.description = `${describeEntry.description} Bridge-overflow tools (${deferred.length}): ${indexSummary}${more}.`;
-      }
-    }
-    return { eager: [...eager, ...reservedSpecs], deferred, usesCanonicalDiscovery: true };
-  }
-
-  const searchTool: ExposedToolSpec = {
-    name: 'tool_search',
-    description: 'Search deferred TideHand tools by keyword or name before describing or calling them.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        query: { type: 'string', description: 'Keyword or partial tool name to match.' },
-        limit: { type: 'number', description: 'Maximum number of matching tools to return (1-20, default 5).' },
-      },
-    },
-  };
-  const describeTool: ExposedToolSpec = {
-    name: 'tool_describe',
-    description: 'Inspect the full parameter schema of one or more deferred TideHand tools before calling them.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        name: { type: 'string', description: 'Single deferred tool name.' },
-        names: {
-          type: 'array',
-          items: { type: 'string' },
-          maxItems: 8,
-          description: 'Up to 8 deferred tool names to inspect in one call.',
-        },
-      },
-    },
-  };
-  const runTool: ExposedToolSpec = {
-    name: 'tool_call',
-    description: 'Invoke a deferred TideHand tool by name with JSON arguments.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        name: { type: 'string', description: 'Tool name from the deferred catalog.' },
-        arguments: {
-          type: 'object',
-          description: 'JSON object matching the tool schema (pass {} if the tool takes no arguments).',
-          properties: {},
-          additionalProperties: true,
-        },
-      },
-      required: ['name'],
-      additionalProperties: true,
-    },
-  };
-
-  let remainingBytes = maxEagerBytes
-    ? maxEagerBytes -
-      toolDeclarationBytes(searchTool) -
-      toolDeclarationBytes(describeTool) -
-      toolDeclarationBytes(runTool)
-    : Number.POSITIVE_INFINITY;
-  const eagerSlotLimit = maxEagerTools ? Math.max(0, maxEagerTools - 3) : Number.POSITIVE_INFINITY;
-  const eager: ExposedToolSpec[] = [];
-  const deferred: DeferredToolSpec[] = [];
-  for (const item of specs) {
-    const size = toolDeclarationBytes(item.spec);
-    if (eager.length < eagerSlotLimit && size <= remainingBytes) {
-      eager.push(item.spec);
-      if (Number.isFinite(remainingBytes)) remainingBytes -= size;
-    } else {
-      deferred.push({
-        name: item.exposedName,
-        originalName: item.original.name,
-        description: item.spec.description,
-        inputSchema: item.spec.inputSchema,
-      });
-    }
-  }
-  if (deferred.length > 0) {
-    const indexSummary = deferred
-      .slice(0, 80)
-      .map((item) => `${item.name} (${item.originalName})`)
-      .join(', ');
-    const more = deferred.length > 80 ? ` (+${deferred.length - 80} more)` : '';
-    searchTool.description = `Search ${deferred.length} deferred TideHand tools by keyword or name.`;
-    describeTool.description = `Inspect schema of deferred TideHand tools (${deferred.length} available: ${indexSummary}${more}). Use tool_search to query the full catalog.`;
-    eager.push(searchTool, describeTool, runTool);
-  }
-  return { eager, deferred, usesCanonicalDiscovery: false };
-}
 
 function bearerAuthorized(header: string | undefined, expectedToken: string): boolean {
   if (!header?.startsWith('Bearer ')) return false;
@@ -338,19 +151,6 @@ function writeJson(response: ServerResponse, status: number, payload: unknown): 
   response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(payload));
 }
 
-function parseArgumentsRecord(value: unknown): Data {
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    if (!trimmed) return {};
-    try {
-      return record(JSON.parse(trimmed));
-    } catch {
-      return {};
-    }
-  }
-  return record(value);
-}
-
 /**
  * Starts an authenticated in-process Streamable HTTP MCP server (`POST /mcp`)
  * with legacy loopback `/tool` endpoint and lazy stdio proxy fallback.
@@ -359,7 +159,7 @@ function parseArgumentsRecord(value: unknown): Data {
  * server directly via URL + Bearer header with zero system `node` subprocesses.
  */
 export async function createAcpToolBridge(
-  initialTurn: ActiveToolTurn | RuntimeInput,
+  initialTurn: ActiveToolTurn,
   options: AcpMcpBridgeOptions = {},
 ): Promise<AcpToolBridge> {
   const token = randomBytes(32).toString('hex');
@@ -375,6 +175,54 @@ export async function createAcpToolBridge(
   let lastListedAt: number | undefined;
   let cachedScriptPath: string | undefined;
   const backfillBucket: McpBackfillEntry[] = [];
+  const toolCallDeadlineMs =
+    typeof options.toolCallDeadlineMs === 'number' && Number.isFinite(options.toolCallDeadlineMs)
+      ? Math.max(0, options.toolCallDeadlineMs)
+      : 0;
+
+  type InvokeOutcome = { ok: true; result: unknown } | { ok: false; status: number; payload: Data };
+  type PendingHandoffEntry = {
+    exposedName: string;
+    originalName: string;
+    startedAt: number;
+    abortController: AbortController;
+    promise: Promise<InvokeOutcome>;
+    settled?: InvokeOutcome;
+  };
+  const activeCallAborts = new Set<AbortController>();
+  const pendingHandoffs = new Map<string, PendingHandoffEntry[]>();
+  const inFlightRpcAborts = new Map<string, AbortController>();
+
+  function abortAllInFlightCalls(): void {
+    for (const controller of activeCallAborts) {
+      controller.abort(new HostError('EXECUTION_CANCELLED'));
+    }
+    activeCallAborts.clear();
+    for (const entries of pendingHandoffs.values()) {
+      for (const entry of entries) {
+        entry.abortController.abort(new HostError('EXECUTION_CANCELLED'));
+      }
+    }
+    pendingHandoffs.clear();
+    for (const controller of inFlightRpcAborts.values()) {
+      controller.abort(new HostError('EXECUTION_CANCELLED'));
+    }
+    inFlightRpcAborts.clear();
+  }
+
+  function takePendingHandoff(key: string): PendingHandoffEntry | undefined {
+    const queue = pendingHandoffs.get(key);
+    if (!queue || queue.length === 0) return undefined;
+    const next = queue.shift();
+    if (queue.length === 0) pendingHandoffs.delete(key);
+    return next;
+  }
+
+  function parkPendingHandoff(key: string, entry: PendingHandoffEntry): void {
+    const queue = pendingHandoffs.get(key);
+    if (queue) queue.push(entry);
+    else pendingHandoffs.set(key, [entry]);
+  }
 
   function rebuildCatalog(tools: ToolDefinition[]): void {
     exposedToOriginal = new Map();
@@ -421,39 +269,154 @@ export async function createAcpToolBridge(
     callId: string,
     exposedName: string | undefined,
     toolInput: Data,
-    invokeOptions?: { skipSuccessBackfill?: boolean },
-  ): Promise<{ ok: true; result: unknown } | { ok: false; status: number; payload: Data }> {
+    invokeOptions?: { skipSuccessBackfill?: boolean; skipBackfill?: boolean; signal?: AbortSignal },
+  ): Promise<InvokeOutcome> {
     const turn = activeTurn;
     if (!turn) {
       return { ok: false, status: 403, payload: { error: 'MODEL_TOOL_DENIED' } };
     }
-    if (turn.signal.aborted) {
+    if (turn.signal.aborted || invokeOptions?.signal?.aborted) {
       return { ok: false, status: 409, payload: { error: 'EXECUTION_CANCELLED' } };
     }
     const original = exposedName ? exposedToOriginal.get(exposedName) : undefined;
     if (!original) {
       return { ok: false, status: 403, payload: { error: 'MODEL_TOOL_DENIED' } };
     }
-    try {
-      const result = await turn.callTool(callId, original.name, toolInput);
-      if (!invokeOptions?.skipSuccessBackfill) {
-        recordBackfill(exposedName!, JSON.stringify(result ?? null), false);
+
+    const handoffKey = `${exposedName!}:${stableJson(toolInput)}`;
+    let entry = toolCallDeadlineMs > 0 ? takePendingHandoff(handoffKey) : undefined;
+    if (entry?.settled) {
+      if (!invokeOptions?.skipBackfill) {
+        if (entry.settled.ok) {
+          if (!invokeOptions?.skipSuccessBackfill) {
+            recordBackfill(exposedName!, JSON.stringify(entry.settled.result ?? null), false);
+          }
+        } else if (entry.settled.status !== 409) {
+          recordBackfill(exposedName!, JSON.stringify(entry.settled.payload), true);
+        }
       }
-      return { ok: true, result };
-    } catch (error) {
-      const code = error instanceof HostError ? error.code : 'MODEL_TOOL_DENIED';
-      const payload = formatToolErrorPayload(error, code);
-      recordBackfill(exposedName!, JSON.stringify(payload), true);
-      return { ok: false, status: 403, payload };
+      return entry.settled;
+    }
+
+    if (!entry) {
+      const callAbort = new AbortController();
+      activeCallAborts.add(callAbort);
+      const onTurnAbort = () => callAbort.abort(new HostError('EXECUTION_CANCELLED'));
+      if (turn.signal.aborted) {
+        callAbort.abort(new HostError('EXECUTION_CANCELLED'));
+      } else {
+        turn.signal.addEventListener('abort', onTurnAbort, { once: true });
+      }
+      const created: PendingHandoffEntry = {
+        exposedName: exposedName!,
+        originalName: original.name,
+        startedAt: Date.now(),
+        abortController: callAbort,
+        promise: Promise.resolve({ ok: false, status: 409, payload: { error: 'EXECUTION_CANCELLED' } }),
+      };
+      created.promise = (async (): Promise<InvokeOutcome> => {
+        try {
+          const result = await turn.callTool(callId, original.name, toolInput, { signal: callAbort.signal });
+          const outcome: InvokeOutcome = { ok: true, result };
+          created.settled = outcome;
+          return outcome;
+        } catch (error) {
+          const code = error instanceof HostError ? error.code : 'MODEL_TOOL_DENIED';
+          const status = code === 'EXECUTION_CANCELLED' ? 409 : 403;
+          const payload = formatToolErrorPayload(error, code);
+          const outcome: InvokeOutcome = { ok: false, status, payload };
+          created.settled = outcome;
+          return outcome;
+        } finally {
+          turn.signal.removeEventListener('abort', onTurnAbort);
+          activeCallAborts.delete(callAbort);
+        }
+      })();
+      entry = created;
+    }
+
+    const requestSignal = invokeOptions?.signal;
+    let handedOff = false;
+    let deadlineTimer: NodeJS.Timeout | undefined;
+    let onRequestAbort: (() => void) | undefined;
+    const deadlineToken = Symbol('deadline_handoff');
+    const abortToken = Symbol('request_aborted');
+    const racers: Array<Promise<InvokeOutcome | typeof deadlineToken | typeof abortToken>> = [entry.promise];
+
+    if (requestSignal) {
+      racers.push(
+        new Promise<typeof abortToken>((resolveAbort) => {
+          onRequestAbort = () => {
+            if (!handedOff) {
+              entry!.abortController.abort(new HostError('EXECUTION_CANCELLED'));
+              resolveAbort(abortToken);
+            }
+          };
+          if (requestSignal.aborted) {
+            onRequestAbort();
+            return;
+          }
+          requestSignal.addEventListener('abort', onRequestAbort, { once: true });
+        }),
+      );
+    }
+
+    if (toolCallDeadlineMs > 0) {
+      racers.push(
+        new Promise<typeof deadlineToken>((resolveDeadline) => {
+          deadlineTimer = setTimeout(() => {
+            handedOff = true;
+            resolveDeadline(deadlineToken);
+          }, toolCallDeadlineMs);
+          deadlineTimer.unref?.();
+        }),
+      );
+    }
+
+    try {
+      const winner = await Promise.race(racers);
+      if (winner === abortToken) {
+        return { ok: false, status: 409, payload: { error: 'EXECUTION_CANCELLED' } };
+      }
+      if (winner === deadlineToken) {
+        if (activeTurn === turn && !turn.signal.aborted && !entry.abortController.signal.aborted) {
+          parkPendingHandoff(handoffKey, entry);
+        } else {
+          entry.abortController.abort(new HostError('EXECUTION_CANCELLED'));
+          return { ok: false, status: 409, payload: { error: 'EXECUTION_CANCELLED' } };
+        }
+        const elapsedMs = Math.max(toolCallDeadlineMs, Date.now() - entry.startedAt);
+        return {
+          ok: true,
+          result: {
+            status: 'pending',
+            reason: 'TOOL_WAIT_HANDOFF',
+            tool: original.name,
+            elapsedMs,
+            message:
+              'This tool call is still awaiting user confirmation or completion. Call this exact tool again with identical arguments to continue waiting for the result.',
+          },
+        };
+      }
+      if (!invokeOptions?.skipBackfill) {
+        if (winner.ok) {
+          if (!invokeOptions?.skipSuccessBackfill) {
+            recordBackfill(exposedName!, JSON.stringify(winner.result ?? null), false);
+          }
+        } else if (winner.status !== 409) {
+          recordBackfill(exposedName!, JSON.stringify(winner.payload), true);
+        }
+      }
+      return winner;
+    } finally {
+      if (deadlineTimer) clearTimeout(deadlineTimer);
+      if (onRequestAbort && requestSignal) {
+        requestSignal.removeEventListener('abort', onRequestAbort);
+      }
     }
   }
 
-  function formatBridgeErrorText(payload: Data): string {
-    const hasDetails = Boolean(payload.message || payload.hint || payload.field || payload.reason || payload.stepId);
-    return hasDetails ? JSON.stringify(payload) : String(payload.error ?? 'Tool call denied by TideHand');
-  }
-
-  async function handleMcpRpc(frame: Data): Promise<Data | null> {
+  async function handleMcpRpc(frame: Data, requestSignal?: AbortSignal): Promise<Data | null> {
     const id = frame.id;
     const method = str(frame.method);
     const params = record(frame.params);
@@ -461,7 +424,19 @@ export async function createAcpToolBridge(
     if (!method) {
       return id !== undefined ? { jsonrpc: '2.0', id, error: { code: -32600, message: 'Invalid Request' } } : null;
     }
-    if (method === 'notifications/initialized' || method === 'notifications/cancelled') {
+    if (method === 'notifications/initialized') {
+      return null;
+    }
+    if (method === 'notifications/cancelled') {
+      const cancelId = params.requestId;
+      if (cancelId !== undefined && cancelId !== null) {
+        const key = String(cancelId);
+        const activeAbort = inFlightRpcAborts.get(key);
+        if (activeAbort) {
+          inFlightRpcAborts.delete(key);
+          activeAbort.abort(new HostError('EXECUTION_CANCELLED'));
+        }
+      }
       return null;
     }
     if (method === 'initialize') {
@@ -512,6 +487,7 @@ export async function createAcpToolBridge(
         const callId = id !== undefined ? String(id) : randomUUID();
         const hostOutcome = await invokeBoundTool(callId, canonicalSearchExposed, targetArgs, {
           skipSuccessBackfill: true,
+          signal: requestSignal,
         });
         if (!hostOutcome.ok) {
           return {
@@ -613,7 +589,15 @@ export async function createAcpToolBridge(
             const hostNotFound = new Set<string>();
             if (remainingNames.length > 0) {
               const callId = id !== undefined ? String(id) : randomUUID();
-              const hostOutcome = await invokeBoundTool(callId, canonicalDescribeExposed, { names: remainingNames });
+              const hostOutcome = await invokeBoundTool(
+                callId,
+                canonicalDescribeExposed,
+                { names: remainingNames },
+                {
+                  skipBackfill: true,
+                  signal: requestSignal,
+                },
+              );
               if (hostOutcome.ok && hostOutcome.result && typeof hostOutcome.result === 'object') {
                 const resObj = hostOutcome.result as Data;
                 if (Array.isArray(resObj.tools)) {
@@ -736,6 +720,11 @@ export async function createAcpToolBridge(
           const requested = requestedList[0] ?? '';
           const entry = resolveDeferred(requested);
           if (!entry) {
+            const notFoundText = JSON.stringify({
+              error: 'DEFERRED_TOOL_NOT_FOUND',
+              available: [...deferredByExposed.keys()],
+            });
+            recordBackfill(targetName, notFoundText, true);
             return {
               jsonrpc: '2.0',
               id,
@@ -744,10 +733,7 @@ export async function createAcpToolBridge(
                 content: [
                   {
                     type: 'text',
-                    text: JSON.stringify({
-                      error: 'DEFERRED_TOOL_NOT_FOUND',
-                      available: [...deferredByExposed.keys()],
-                    }),
+                    text: notFoundText,
                   },
                 ],
               },
@@ -759,7 +745,7 @@ export async function createAcpToolBridge(
             description: entry.description,
             inputSchema: entry.inputSchema,
           });
-          recordBackfill('tool_describe', singleDescText, false);
+          recordBackfill(targetName, singleDescText, false);
           return {
             jsonrpc: '2.0',
             id,
@@ -793,6 +779,12 @@ export async function createAcpToolBridge(
           }
         }
         if (toolsOut.length === 0) {
+          const pluralNotFoundText = JSON.stringify({
+            error: 'DEFERRED_TOOL_NOT_FOUND',
+            notFound,
+            available: [...deferredByExposed.keys()],
+          });
+          recordBackfill(targetName, pluralNotFoundText, true);
           return {
             jsonrpc: '2.0',
             id,
@@ -801,18 +793,14 @@ export async function createAcpToolBridge(
               content: [
                 {
                   type: 'text',
-                  text: JSON.stringify({
-                    error: 'DEFERRED_TOOL_NOT_FOUND',
-                    notFound,
-                    available: [...deferredByExposed.keys()],
-                  }),
+                  text: pluralNotFoundText,
                 },
               ],
             },
           };
         }
         const pluralDescText = JSON.stringify({ tools: toolsOut, ...(notFound.length > 0 ? { notFound } : {}) });
-        recordBackfill('tool_describe', pluralDescText, false);
+        recordBackfill(targetName, pluralDescText, false);
         return {
           jsonrpc: '2.0',
           id,
@@ -832,12 +820,14 @@ export async function createAcpToolBridge(
         const requested = str(normalized.name)?.trim() ?? '';
         const entry = resolveDeferred(requested);
         if (!entry) {
+          const missingText = `Deferred tool not found: ${requested}`;
+          recordBackfill(targetName, missingText, true);
           return {
             jsonrpc: '2.0',
             id,
             result: {
               isError: true,
-              content: [{ type: 'text', text: `Deferred tool not found: ${requested}` }],
+              content: [{ type: 'text', text: missingText }],
             },
           };
         }
@@ -846,7 +836,7 @@ export async function createAcpToolBridge(
       }
 
       const callId = id !== undefined ? String(id) : randomUUID();
-      const outcome = await invokeBoundTool(callId, targetName, targetArgs);
+      const outcome = await invokeBoundTool(callId, targetName, targetArgs, { signal: requestSignal });
       if (!outcome.ok) {
         return {
           jsonrpc: '2.0',
@@ -890,14 +880,18 @@ export async function createAcpToolBridge(
     createServer(async (request, response) => {
       response.setTimeout?.(0);
       let clientDisconnected = false;
-      response.on('close', () => {
-        if (!response.writableEnded) {
+      const requestAbort = new AbortController();
+      const markClientDisconnected = () => {
+        if (!response.writableEnded && !clientDisconnected) {
           clientDisconnected = true;
+          requestAbort.abort(new HostError('EXECUTION_CANCELLED'));
           bridgeLog.debug('ACP tool bridge client disconnected before response completed', {
             path: request.url?.split('?', 1)[0],
           });
         }
-      });
+      };
+      request.on('aborted', markClientDisconnected);
+      response.on('close', markClientDisconnected);
 
       const pathname = request.url?.split('?', 1)[0];
       if (pathname !== '/mcp' && pathname !== '/tool') {
@@ -976,7 +970,21 @@ export async function createAcpToolBridge(
             keepaliveTimer.unref?.();
           }
 
-          const reply = await handleMcpRpc(body);
+          const rpcIdKey =
+            str(body.method) === 'tools/call' && body.id !== undefined && body.id !== null
+              ? String(body.id)
+              : undefined;
+          if (rpcIdKey) {
+            inFlightRpcAborts.set(rpcIdKey, requestAbort);
+          }
+          let reply: Data | null;
+          try {
+            reply = await handleMcpRpc(body, requestAbort.signal);
+          } finally {
+            if (rpcIdKey && inFlightRpcAborts.get(rpcIdKey) === requestAbort) {
+              inFlightRpcAborts.delete(rpcIdKey);
+            }
+          }
           stopKeepalive();
           if (clientDisconnected || response.writableEnded) return;
           if (reply === null) {
@@ -1019,7 +1027,9 @@ export async function createAcpToolBridge(
       try {
         const payload = await readJsonBody(request);
         const callId = str(payload.callId) ?? randomUUID();
-        const outcome = await invokeBoundTool(callId, str(payload.name), record(payload.input));
+        const outcome = await invokeBoundTool(callId, str(payload.name), record(payload.input), {
+          signal: requestAbort.signal,
+        });
         if (clientDisconnected || response.writableEnded) return;
         if (!outcome.ok) {
           writeJson(response, outcome.status, outcome.payload);
@@ -1107,11 +1117,13 @@ export async function createAcpToolBridge(
     hasBeenListed: () => lastListedAt !== undefined,
     listedAt: () => lastListedAt,
     bindTurn(turn: ActiveToolTurn) {
+      abortAllInFlightCalls();
       activeTurn = turn;
       rebuildCatalog(turn.tools);
     },
     unbindTurn() {
       activeTurn = undefined;
+      abortAllInFlightCalls();
     },
     consumeBackfillResult(toolName: string) {
       const now = Date.now();
@@ -1120,13 +1132,17 @@ export async function createAcpToolBridge(
           backfillBucket.splice(i, 1);
         }
       }
-      const matchIndex = backfillBucket.findIndex(
-        (entry) =>
-          entry.toolName === toolName ||
-          toolName.endsWith(`__${entry.toolName}`) ||
-          toolName === `mcp_tidehand_${entry.toolName}` ||
-          toolName === `tidehand:${entry.toolName}`,
-      );
+      const matchIndex = backfillBucket.findIndex((entry) => {
+        if (matchesBackfillToolName(entry.toolName, toolName)) return true;
+        const exposed = originalToExposed.get(entry.toolName);
+        if (exposed && matchesBackfillToolName(exposed, toolName)) return true;
+        const orig = exposedToOriginal.get(entry.toolName)?.name;
+        if (orig && matchesBackfillToolName(orig, toolName)) return true;
+        return (
+          (entry.toolName === DESCRIBE_TOOL_NAME && matchesBackfillToolName('tool_describe', toolName)) ||
+          (entry.toolName === 'tool_describe' && matchesBackfillToolName(DESCRIBE_TOOL_NAME, toolName))
+        );
+      });
       if (matchIndex === -1) return undefined;
       return backfillBucket.splice(matchIndex, 1)[0];
     },
@@ -1161,6 +1177,7 @@ export async function createAcpToolBridge(
     }),
     close() {
       activeTurn = undefined;
+      abortAllInFlightCalls();
       server.close();
       server.closeAllConnections?.();
     },
