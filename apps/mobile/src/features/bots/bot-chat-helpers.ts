@@ -1,5 +1,42 @@
+import { tMobile, type MobileLanguage } from '../../i18n';
+import { formatCompactTokens } from './modelSelection';
+
 export const MAX_DRAFT_ATTACHMENTS = 8;
 export const ATTACHMENT_UPLOAD_CONCURRENCY = 2;
+
+export interface MobileCompactionDividerDisplay {
+  title: string;
+  delta?: string;
+  label: string;
+}
+
+/**
+ * Formats the localized compaction divider title and compact `before → after`
+ * token delta (matching Desktop `MessageItem.tsx` editorial grammar).
+ */
+export function formatMobileCompactionDivider(
+  language: MobileLanguage,
+  compaction?: { beforeTokens?: number; afterTokens?: number; auto?: boolean },
+): MobileCompactionDividerDisplay {
+  const title = compaction?.auto
+    ? tMobile(language, 'mobile.bots.autoCompactedContext')
+    : tMobile(language, 'mobile.bots.contextCompacted');
+  const hasDelta =
+    typeof compaction?.beforeTokens === 'number' &&
+    Number.isFinite(compaction.beforeTokens) &&
+    compaction.beforeTokens >= 0 &&
+    typeof compaction?.afterTokens === 'number' &&
+    Number.isFinite(compaction.afterTokens) &&
+    compaction.afterTokens >= 0;
+  const delta = hasDelta
+    ? `${formatCompactTokens(compaction!.beforeTokens)} → ${formatCompactTokens(compaction!.afterTokens)}`
+    : undefined;
+  return {
+    title,
+    ...(delta ? { delta } : {}),
+    label: delta ? `${title} · ${delta}` : title,
+  };
+}
 
 export function computeRemainingAttachmentSlots(currentCount: number, max = MAX_DRAFT_ATTACHMENTS): number {
   const safeCount = Number.isFinite(currentCount) ? Math.max(0, Math.floor(currentCount)) : 0;

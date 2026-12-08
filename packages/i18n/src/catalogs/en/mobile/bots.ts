@@ -47,6 +47,7 @@ export const enMobileBots = defineMessages('mobile.bots', {
   'mobile.bots.compact': 'Compact',
   'mobile.bots.confirmConversationRewind': 'Confirm conversation rewind',
   'mobile.bots.confirmRewind': 'Confirm rewind',
+  'mobile.bots.autoCompactedContext': 'Auto-compacted context',
   'mobile.bots.contextCompacted': 'Context compacted',
   'mobile.bots.conversationCompacted': 'Conversation compacted',
   'mobile.bots.conversationRestored': 'Conversation restored',

@@ -20,7 +20,7 @@ export interface FlowOptimizationPayloadView {
     browserProfileKey?: string;
     browserProfileName?: string;
     browserDomain?: string;
-    settingsRoute?: 'settings/models' | 'settings/capabilities';
+    settingsRoute?: 'settings/models' | 'settings/mcp' | 'settings/capabilities';
   };
 }
 

@@ -100,6 +100,12 @@ export interface MobileAsyncBotTask {
   error?: string;
 }
 
+export interface MobileCompactionMeta {
+  beforeTokens?: number;
+  afterTokens?: number;
+  auto?: boolean;
+}
+
 export interface MobileChatMessage {
   id: string;
   seq?: number;
@@ -113,11 +119,54 @@ export interface MobileChatMessage {
   attachments?: MobileChatAttachment[];
   uiBlocks?: Array<Record<string, unknown>>;
   kind?: 'compaction' | 'delegation_result';
+  compaction?: MobileCompactionMeta;
   delegation?: MobileDelegationResultMeta;
   trigger?: MessageTriggerMeta;
   outboxEntryId?: string;
   outboxStatus?: 'queued_offline' | 'sending' | 'failed';
   outboxError?: string;
+}
+
+/**
+ * Normalizes optional host compaction metadata onto `MobileChatMessage.compaction`,
+ * keeping only finite non-negative token counts and explicit `auto` flags.
+ */
+export function normalizeMobileCompactionMeta(raw: unknown): MobileCompactionMeta | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const beforeTokens =
+    typeof obj.beforeTokens === 'number' && Number.isFinite(obj.beforeTokens) && obj.beforeTokens >= 0
+      ? obj.beforeTokens
+      : undefined;
+  const afterTokens =
+    typeof obj.afterTokens === 'number' && Number.isFinite(obj.afterTokens) && obj.afterTokens >= 0
+      ? obj.afterTokens
+      : undefined;
+  const auto = typeof obj.auto === 'boolean' ? obj.auto : undefined;
+  if (beforeTokens === undefined && afterTokens === undefined && auto === undefined) return undefined;
+  return {
+    ...(beforeTokens !== undefined ? { beforeTokens } : {}),
+    ...(afterTokens !== undefined ? { afterTokens } : {}),
+    ...(auto !== undefined ? { auto } : {}),
+  };
+}
+
+/**
+ * Normalizes an incoming host conversation message so compaction metadata is
+ * preserved cleanly without leaking malformed fields.
+ */
+export function normalizeMobileChatMessage(raw: MobileChatMessage): MobileChatMessage {
+  if (!raw || typeof raw !== 'object') return raw;
+  const compaction = normalizeMobileCompactionMeta((raw as unknown as Record<string, unknown>).compaction);
+  if (compaction === undefined && raw.compaction === undefined) return raw;
+  return {
+    ...raw,
+    compaction,
+  };
+}
+
+export function normalizeMobileChatMessages(items: readonly MobileChatMessage[]): MobileChatMessage[] {
+  return items.map(normalizeMobileChatMessage);
 }
 
 export interface MobileModelPluginCapabilities {
@@ -864,6 +913,7 @@ export function createBotChatController(
 
   const unsubscribeEvents = client.onTopicEvent((ev) => {
     if (!ev.topic.startsWith('run:')) return;
+    if (ev.type === 'run.usage') return;
     const runId = ev.topic.slice(4);
     const existing = activeRuns.get(runId);
     if (existing && ev.seq > 0 && ev.seq <= existing.lastSeq) return;
@@ -1019,7 +1069,8 @@ export function createBotChatController(
           unchanged: true,
         };
       }
-      const messages = Array.isArray(raw?.items) ? raw.items : Array.isArray(raw?.messages) ? raw.messages : [];
+      const rawMessages = Array.isArray(raw?.items) ? raw.items : Array.isArray(raw?.messages) ? raw.messages : [];
+      const messages = normalizeMobileChatMessages(rawMessages);
       const nextBeforeSeq = typeof raw?.nextBeforeSeq === 'number' ? raw.nextBeforeSeq : undefined;
       return {
         messages,
@@ -1066,12 +1117,19 @@ export function createBotChatController(
                 : {}),
             },
           );
-          return normalizeOpenBotResponse(
+          const normalized = normalizeOpenBotResponse(
             raw,
             options?.ifNoneMatch,
             normalizeActiveBotRuns,
             normalizeMobileFailedRunSummary,
           );
+          if (normalized.page) {
+            normalized.page = {
+              ...normalized.page,
+              messages: normalizeMobileChatMessages(normalized.page.messages),
+            };
+          }
+          return normalized;
         } catch {
           // Graceful fallback to legacy 2-step load below.
         }

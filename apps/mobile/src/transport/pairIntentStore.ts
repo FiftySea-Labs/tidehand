@@ -122,6 +122,9 @@ export function interceptIncomingDeepLink(path: string): string {
     if (runMatch) {
       return `/(tabs)/flows?runId=${encodeURIComponent(runMatch[1]!)}`;
     }
+    if (/^settings\/(?:mcp|capabilities)$/i.test(subPath)) {
+      return '/settings/capabilities?tab=mcp';
+    }
     return '/(tabs)/bots';
   }
 

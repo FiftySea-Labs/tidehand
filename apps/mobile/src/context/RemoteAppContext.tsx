@@ -113,6 +113,7 @@ import { useRemoteStoreSync } from './remote-app/useRemoteStoreSync';
 import {
   handleGroupSessionsChangedTopicEvent,
   handleHostStatusTopicEvent,
+  handleRunUsageTopicEvent,
   handleSettledRunTargetRefresh,
   type HostTopicEventContext,
 } from './remote-app/hostTopicHandlers';
@@ -756,6 +757,15 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         }
         if (!ev.topic.startsWith('run:')) return;
         const runId = ev.topic.slice(4);
+        if (ev.type === 'run.usage') {
+          handleRunUsageTopicEvent({
+            hostId,
+            runId,
+            target: runTargetRef.current.get(runId),
+            payload: ev.payload,
+          });
+          return;
+        }
         const snap = chatCtrl.getActiveRun(runId);
         const isSettledEvent = ev.type === 'settled' || ev.type === 'run.settled';
         if (snap) {

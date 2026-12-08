@@ -24,7 +24,7 @@ import type {
   MobileSidebarPrefs,
 } from '../../features/groups/groupChatStore';
 import type { createMultiHostPool } from '../../features/hosts/hostPool';
-import { useRunStreamStore } from '../../stores/remoteStores';
+import { makeSessionUsageKey, useRunStreamStore } from '../../stores/remoteStores';
 import type { PairedHostCredential } from '../../transport/secureStore';
 import { toCacheableMessages, type HostAccessRevisionCache, type HostAccessRevisionTracker } from './helpers';
 import type { HostSummarySnapshot, RunTarget } from './types';
@@ -190,6 +190,30 @@ export function handleGroupSessionsChangedTopicEvent(
         .catch(() => {});
     }
   });
+}
+
+/**
+ * Records an incoming `run.usage` topic event as a reactive per-(host, session) tick
+ * so active BOT chat views can refresh `conversations.context` live without polling.
+ */
+export function handleRunUsageTopicEvent(params: {
+  hostId: string;
+  runId: string;
+  target?: RunTarget;
+  payload?: Record<string, unknown>;
+}): boolean {
+  const { hostId, runId, payload } = params;
+  if (!hostId || !runId) return false;
+  const resolvedTarget = params.target ?? useRunStreamStore.getState().runTargets[runId];
+  const sessionId =
+    resolvedTarget?.kind === 'bot'
+      ? resolvedTarget.sessionId
+      : typeof payload?.sessionId === 'string' && payload.sessionId.trim()
+        ? payload.sessionId.trim()
+        : undefined;
+  if (!sessionId) return false;
+  useRunStreamStore.getState().bumpSessionUsageTick(makeSessionUsageKey(hostId, sessionId));
+  return true;
 }
 
 export function handleSettledRunTargetRefresh(params: {

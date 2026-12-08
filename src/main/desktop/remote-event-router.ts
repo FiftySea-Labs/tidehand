@@ -25,6 +25,7 @@ const STREAMING_RUN_EVENT_TYPES: ReadonlySet<string> = new Set([
   'run.delta',
   'run.reasoning',
   'run.step',
+  'run.stepNote',
   'run.dagSteps',
   'run.uiBlock',
   'run.steer',

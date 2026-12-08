@@ -17,7 +17,7 @@ export interface MobileFlowOptimizationRepairContext {
   browserProfileKey?: string;
   browserProfileName?: string;
   browserDomain?: string;
-  settingsRoute?: 'settings/models' | 'settings/capabilities';
+  settingsRoute?: 'settings/models' | 'settings/capabilities' | 'settings/mcp';
 }
 
 export interface MobileFlowOptimizationView {
