@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Alert,
   FlatList,
@@ -14,20 +14,31 @@ import * as Haptics from 'expo-haptics';
 import { type Href, useLocalSearchParams, useRouter } from 'expo-router';
 import { useIsFocused } from '@react-navigation/native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { deriveEntityAttentionMap, type EntityAttentionEntry } from '@tidehand/remote-protocol';
+import type { AvatarLiveState } from '@tidehand/avatar-kit';
 import { useTabletShell } from '../../src/components/AdaptiveTabletShell';
-import { MobileFlowAvatar } from '../../src/components/EntityAvatar';
 import { FLOATING_TAB_BAR_CLEARANCE } from '../../src/components/FloatingGlassTabBar';
 import { FlowEditorModal } from '../../src/components/FlowEditorModal';
 import { FlowRunInputSheet } from '../../src/components/FlowRunInputSheet';
 import { GlobalSearchModal } from '../../src/components/GlobalSearchModal';
+import {
+  MobileAttentionSectionHeader,
+  MobileCollapsibleChevron,
+  PhoneFlowListRow,
+} from '../../src/components/MobileRosterRows';
 import { MobileWorkspaceToolsButton, MobileWorkspaceToolsMenu } from '../../src/components/MobileWorkspaceToolsMenu';
 import { Reicon } from '../../src/components/Reicon';
 import { useAdaptiveLayout } from '../../src/components/ResponsiveLayout';
 import { FlowRowActionSheet } from '../../src/components/RosterManagementModals';
 import { TabletEmptyDetailStage } from '../../src/components/TabletEmptyDetailStage';
 import { useRemoteActions } from '../../src/context/RemoteAppContext';
-import { resolveFlowEntityStatus } from '../../src/features/flows/flow-detail-helpers';
 import type { MobileFlowSummary } from '../../src/features/flows/flowStore';
+import {
+  indexActiveEntityRuns,
+  resolveMobileFlowAvatarState,
+  resolveMobileFlowSubtitle,
+} from '../../src/features/groups/mobileListPresentation';
+import { partitionMobileFlows } from '../../src/features/groups/rosterLayout';
 import { useRosterPrefsStore } from '../../src/features/groups/rosterPrefsStore';
 import { hasActiveModalKeyScope } from '../../src/features/keyboard/keyCommands';
 import { useKeyCommand } from '../../src/features/keyboard/useKeyCommand';
@@ -42,11 +53,18 @@ import {
   formatRemoteErrorMessage,
   isOwnerAcl,
 } from '../../src/features/security/aclPermissions';
-import { tMobile, translateMobile, type MobileLanguage } from '../../src/i18n';
-import { useFlowStore, useHostSessionStore, useRosterStore } from '../../src/stores/remoteStores';
+import { tMobile, translateMobile } from '../../src/i18n';
+import {
+  useAttentionStore,
+  useFlowStore,
+  useHostSessionStore,
+  useRosterStore,
+  useRunStreamStore,
+} from '../../src/stores/remoteStores';
 import { useMobileTheme } from '../../src/theme/ThemeProvider';
 
 type FlowsTabRow =
+  | { kind: 'attentionHeader'; key: string; label: string; count: number; hasDecide: boolean }
   | { kind: 'sectionLabel'; key: string; label: string }
   | { kind: 'groupHeader'; key: string; groupId: string; title: string; count: number; collapsed: boolean }
   | {
@@ -55,109 +73,13 @@ type FlowsTabRow =
       flow: MobileFlowSummary;
       needsInput: boolean;
       runnable: boolean;
-      metaSummary: string;
+      avatarState: AvatarLiveState;
+      attention?: EntityAttentionEntry;
+      pinnedMark: boolean;
+      subtitle: string;
       isFirst: boolean;
       isLast: boolean;
     };
-
-const FlowListRow = React.memo(function FlowListRow(props: {
-  flow: MobileFlowSummary;
-  needsInput: boolean;
-  runnable: boolean;
-  isRunning: boolean;
-  metaSummary: string;
-  isFirst: boolean;
-  isLast: boolean;
-  language: MobileLanguage;
-  onOpen: (flowId: string) => void;
-  onRun: (flow: MobileFlowSummary, needsInput: boolean) => void;
-  onLongPress?: (flow: MobileFlowSummary) => void;
-}) {
-  const { theme } = useMobileTheme();
-  const { flow, needsInput, runnable, isRunning, metaSummary, isFirst, isLast, language, onOpen, onRun, onLongPress } =
-    props;
-  const avatarState = resolveFlowEntityStatus(flow, isRunning);
-
-  return (
-    <Pressable
-      onPress={() => onOpen(flow.id)}
-      onLongPress={onLongPress ? () => onLongPress(flow) : undefined}
-      style={({ pressed }) => [
-        styles.row,
-        {
-          backgroundColor: pressed ? theme.colors.selected : theme.colors.surface,
-          paddingHorizontal: 18,
-          paddingVertical: 15,
-          borderLeftWidth: StyleSheet.hairlineWidth,
-          borderRightWidth: StyleSheet.hairlineWidth,
-          borderColor: theme.colors.border,
-          borderTopWidth: StyleSheet.hairlineWidth,
-          borderBottomWidth: isLast ? StyleSheet.hairlineWidth : 0,
-          borderTopLeftRadius: isFirst ? 22 : 0,
-          borderTopRightRadius: isFirst ? 22 : 0,
-          borderBottomLeftRadius: isLast ? 22 : 0,
-          borderBottomRightRadius: isLast ? 22 : 0,
-          borderCurve: 'continuous',
-        },
-      ]}
-    >
-      <MobileFlowAvatar flow={flow} size={40} state={avatarState} cutoutColor={theme.colors.surface} />
-
-      <View style={{ flex: 1, gap: 3 }}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-          <Text
-            style={{ color: theme.colors.text, fontSize: theme.typography.base + 1, fontWeight: '600', flexShrink: 1 }}
-            numberOfLines={1}
-          >
-            {flow.name}
-          </Text>
-          {flow.paused ? (
-            <Text style={{ color: theme.colors.warningFg, fontSize: 11, fontWeight: '600' }}>
-              {tMobile(language, 'common.state.paused')}
-            </Text>
-          ) : null}
-        </View>
-        {flow.goal ? (
-          <Text
-            style={{ color: theme.colors.muted, fontSize: theme.typography.base - 0.5, lineHeight: 18 }}
-            numberOfLines={1}
-          >
-            {flow.goal}
-          </Text>
-        ) : null}
-        {metaSummary ? (
-          <Text style={{ color: theme.colors.muted, fontSize: 11.5 }} numberOfLines={1}>
-            {metaSummary}
-          </Text>
-        ) : null}
-      </View>
-
-      {runnable ? (
-        <Pressable
-          onPress={(e) => {
-            e.stopPropagation();
-            onRun(flow, needsInput);
-          }}
-          accessibilityLabel={tMobile(language, 'mobile.flows.run')}
-          style={({ pressed }) => [
-            styles.runCircleBtn,
-            {
-              backgroundColor: isRunning ? theme.colors.action : theme.colors.quiet,
-              borderColor: isRunning ? theme.colors.action : theme.colors.border,
-              opacity: pressed ? 0.78 : 1,
-            },
-          ]}
-        >
-          <Reicon name="play" color={isRunning ? theme.colors.onAction : theme.colors.text} size={14} boxSize={18} />
-        </Pressable>
-      ) : (
-        <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '500' }}>
-          {tMobile(language, 'mobile.flows.viewOnly')}
-        </Text>
-      )}
-    </Pressable>
-  );
-});
 
 export default function FlowsTab() {
   const router = useRouter();
@@ -176,6 +98,14 @@ export default function FlowsTab() {
   const flows = useFlowStore((s) => s.flows);
   const flowGroups = useFlowStore((s) => s.flowGroups);
   const schedules = useFlowStore((s) => s.schedules);
+  const unifiedInbox = useAttentionStore((s) => s.unifiedInbox);
+  const attentions = useAttentionStore((s) => s.attentions);
+  const activeEntityRuns = useRunStreamStore((s) => s.activeEntityRuns);
+  const activeRunByFlow = useRunStreamStore((s) => s.activeRunByFlow);
+  const hostConnectionState = useHostSessionStore((s) => s.connectionState);
+  const hostOnline = hostConnectionState.kind === 'online';
+  const activeHostId = useHostSessionStore((s) => s.activeHost?.hostId);
+  const activeHostName = useHostSessionStore((s) => s.activeHost?.hostName);
   const {
     startFlow,
     listFlowTemplates,
@@ -263,15 +193,44 @@ export default function FlowsTab() {
     return set;
   }, [sidebarPrefs]);
 
+  const attentionMap = useMemo(
+    () =>
+      deriveEntityAttentionMap({
+        inbox: unifiedInbox,
+        attentions,
+        includeFixTier: true,
+      }),
+    [attentions, unifiedInbox],
+  );
+  const activeRunsByKey = useMemo(() => indexActiveEntityRuns(activeEntityRuns), [activeEntityRuns]);
+
   const listRows = useMemo<FlowsTabRow[]>(() => {
-    const toFlowRow = (flow: MobileFlowSummary, keyPrefix: string, idx: number, total: number): FlowsTabRow => {
-      const stepsCount = flow.steps?.length ?? flow.cachedStepCount ?? 0;
-      const schedCount = scheduleCountByFlow.get(flow.id) ?? 0;
-      const parts = [
-        stepsCount > 0 ? tMobile(language, 'mobile.flows.stepsShort', { count: stepsCount }) : null,
-        schedCount > 0 ? tMobile(language, 'mobile.flows.schedulesCount', { count: schedCount }) : null,
-        flow.latestRunStatus ? flow.latestRunStatus : null,
-      ].filter(Boolean);
+    const toFlowRow = (
+      flow: MobileFlowSummary,
+      keyPrefix: string,
+      idx: number,
+      total: number,
+      inAttentionSection: boolean,
+    ): FlowsTabRow => {
+      const attention = attentionMap.get(`flow:${flow.id}`);
+      const activeRun = activeRunsByKey.get(`flow:${flow.id}`);
+      const liveFlowStream = activeRunByFlow[flow.id];
+      const avatarState = resolveMobileFlowAvatarState({
+        flow,
+        attention,
+        activeRun,
+        liveFlowStream,
+        isStarting: runningId === flow.id,
+        hostOnline,
+      });
+      const subtitle = resolveMobileFlowSubtitle({
+        flow,
+        attention,
+        avatarState,
+        activeRun,
+        scheduleCount: scheduleCountByFlow.get(flow.id) ?? 0,
+        language,
+      });
       return {
         kind: 'flow',
         key: `${keyPrefix}:flow:${flow.id}`,
@@ -280,98 +239,118 @@ export default function FlowsTab() {
           (flow.inputFields?.length ?? 0) > 0 || (flow.inputPresets?.length ?? 0) > 0 || flow.cachedHasInputs,
         ),
         runnable: !flow.archived && canRunFlow(effectiveAcl, flow.id),
-        metaSummary: parts.join(' · '),
+        avatarState,
+        attention,
+        pinnedMark: inAttentionSection && pinnedFlowIds.has(flow.id),
+        subtitle,
         isFirst: idx === 0,
         isLast: idx === total - 1,
       };
     };
 
-    if (flowFilter === 'archived' || (safeFlowGroups.length === 0 && pinnedFlowIds.size === 0)) {
-      return visibleFlows.map((flow, idx) => toFlowRow(flow, 'flat', idx, visibleFlows.length));
+    if (flowFilter === 'archived') {
+      return visibleFlows.map((flow, idx) => toFlowRow(flow, 'archived', idx, visibleFlows.length, false));
     }
 
-    const rows: FlowsTabRow[] = [];
-    const pinnedFlows = visibleFlows.filter((f) => pinnedFlowIds.has(f.id));
-    const regularFlows = visibleFlows.filter((f) => !pinnedFlowIds.has(f.id));
+    const partition = partitionMobileFlows({
+      flows: visibleFlows,
+      flowGroups: safeFlowGroups,
+      sidebarPrefs,
+      attentionMap,
+      ownerAccess,
+    });
 
-    if (pinnedFlows.length > 0) {
+    const rows: FlowsTabRow[] = [];
+    if (partition.pendingFlows.length > 0) {
+      const hasDecide = partition.pendingFlows.some((f) => attentionMap.get(`flow:${f.id}`)?.tier === 'decide');
+      rows.push({
+        kind: 'attentionHeader',
+        key: 'sec:attention',
+        label: tMobile(language, 'common.list.needsAttention'),
+        count: partition.pendingFlows.length,
+        hasDecide,
+      });
+      for (let idx = 0; idx < partition.pendingFlows.length; idx++) {
+        rows.push(toFlowRow(partition.pendingFlows[idx]!, 'attention', idx, partition.pendingFlows.length, true));
+      }
+    }
+
+    if (partition.pinnedFlows.length > 0) {
       rows.push({
         kind: 'sectionLabel',
         key: 'sec:pinned',
         label: tMobile(language, 'mobile.bots.pinned'),
       });
-      for (let idx = 0; idx < pinnedFlows.length; idx++) {
-        rows.push(toFlowRow(pinnedFlows[idx]!, 'pinned', idx, pinnedFlows.length));
+      for (let idx = 0; idx < partition.pinnedFlows.length; idx++) {
+        rows.push(toFlowRow(partition.pinnedFlows[idx]!, 'pinned', idx, partition.pinnedFlows.length, false));
       }
     }
 
-    if (safeFlowGroups.length === 0) {
-      for (let idx = 0; idx < regularFlows.length; idx++) {
-        rows.push(toFlowRow(regularFlows[idx]!, 'regular', idx, regularFlows.length));
+    if (!partition.hasGroups) {
+      for (let idx = 0; idx < partition.regularFlows.length; idx++) {
+        rows.push(toFlowRow(partition.regularFlows[idx]!, 'regular', idx, partition.regularFlows.length, false));
       }
     } else {
-      const knownGroupIds = new Set(safeFlowGroups.map((g) => g.id));
-      const groupedMap = new Map<string, MobileFlowSummary[]>();
-      const ungrouped: MobileFlowSummary[] = [];
-      for (const flow of regularFlows) {
-        if (flow.groupId && knownGroupIds.has(flow.groupId)) {
-          const list = groupedMap.get(flow.groupId) ?? [];
-          list.push(flow);
-          groupedMap.set(flow.groupId, list);
-        } else {
-          ungrouped.push(flow);
-        }
-      }
-      for (const group of safeFlowGroups) {
-        const members = groupedMap.get(group.id) ?? [];
-        if (members.length === 0 && !ownerAccess) continue;
+      for (const { group, items } of partition.groupedSections) {
         const collapsed = Boolean(collapsedGroups[group.id]);
         rows.push({
           kind: 'groupHeader',
           key: `fgh:${group.id}`,
           groupId: group.id,
           title: group.name,
-          count: members.length,
+          count: items.length,
           collapsed,
         });
         if (!collapsed) {
-          for (let idx = 0; idx < members.length; idx++) {
-            rows.push(toFlowRow(members[idx]!, `grp:${group.id}`, idx, members.length));
+          for (let idx = 0; idx < items.length; idx++) {
+            rows.push(toFlowRow(items[idx]!, `grp:${group.id}`, idx, items.length, false));
           }
         }
       }
-      if (ungrouped.length > 0) {
+      if (partition.ungroupedFlows.length > 0) {
         const collapsed = Boolean(collapsedGroups.__ungrouped__);
         rows.push({
           kind: 'groupHeader',
           key: 'fgh:__ungrouped__',
           groupId: '__ungrouped__',
           title: tMobile(language, 'mobile.bots.ungrouped'),
-          count: ungrouped.length,
+          count: partition.ungroupedFlows.length,
           collapsed,
         });
         if (!collapsed) {
-          for (let idx = 0; idx < ungrouped.length; idx++) {
-            rows.push(toFlowRow(ungrouped[idx]!, 'ungrouped', idx, ungrouped.length));
+          for (let idx = 0; idx < partition.ungroupedFlows.length; idx++) {
+            rows.push(
+              toFlowRow(partition.ungroupedFlows[idx]!, 'ungrouped', idx, partition.ungroupedFlows.length, false),
+            );
           }
         }
       }
     }
     return rows;
   }, [
+    activeRunByFlow,
+    activeRunsByKey,
+    attentionMap,
     collapsedGroups,
     effectiveAcl,
     flowFilter,
+    hostOnline,
     language,
     ownerAccess,
     pinnedFlowIds,
+    runningId,
     safeFlowGroups,
     scheduleCountByFlow,
+    sidebarPrefs,
     visibleFlows,
   ]);
 
   const handleOpenFlow = useCallback(
-    (flowId: string) => {
+    (flowId: string, runId?: string) => {
+      if (runId) {
+        router.push(`/flows/${encodeURIComponent(flowId)}/runs/${encodeURIComponent(runId)}`);
+        return;
+      }
       router.push(`/flows/${encodeURIComponent(flowId)}`);
     },
     [router],
@@ -404,6 +383,16 @@ export default function FlowsTab() {
 
   const renderRow = useCallback(
     ({ item }: ListRenderItemInfo<FlowsTabRow>) => {
+      if (item.kind === 'attentionHeader') {
+        return (
+          <MobileAttentionSectionHeader
+            label={item.label}
+            count={item.count}
+            hasDecide={item.hasDecide}
+            theme={theme}
+          />
+        );
+      }
       if (item.kind === 'sectionLabel') {
         return (
           <View style={styles.sectionLabelRow}>
@@ -416,11 +405,11 @@ export default function FlowsTab() {
       if (item.kind === 'groupHeader') {
         return (
           <Pressable onPress={() => toggleFlowGroupCollapsed(item.groupId)} style={styles.groupHeaderRow}>
-            <Reicon
-              name={item.collapsed ? 'chevronRight' : 'chevronDown'}
+            <MobileCollapsibleChevron
+              collapsed={item.collapsed}
               color={theme.colors.muted}
               size={13}
-              boxSize={16}
+              reduceMotion={theme.reduceMotion}
             />
             <Text style={{ color: theme.colors.muted, fontSize: 12.5, fontWeight: '600', flex: 1 }} numberOfLines={1}>
               {item.title}
@@ -430,22 +419,26 @@ export default function FlowsTab() {
         );
       }
       return (
-        <FlowListRow
+        <PhoneFlowListRow
           flow={item.flow}
           needsInput={item.needsInput}
           runnable={item.runnable}
-          isRunning={runningId === item.flow.id}
-          metaSummary={item.metaSummary}
+          isStarting={runningId === item.flow.id}
+          avatarState={item.avatarState}
+          attention={item.attention}
+          pinnedMark={item.pinnedMark}
+          subtitle={item.subtitle}
           isFirst={item.isFirst}
           isLast={item.isLast}
           language={language}
+          theme={theme}
           onOpen={handleOpenFlow}
           onRun={(f, needs) => void handleRunFlow(f, needs)}
           onLongPress={!item.flow.archived ? setActionFlow : undefined}
         />
       );
     },
-    [handleOpenFlow, handleRunFlow, language, runningId, theme.colors.muted, toggleFlowGroupCollapsed],
+    [handleOpenFlow, handleRunFlow, language, runningId, theme, toggleFlowGroupCollapsed],
   );
 
   const keyExtractor = useCallback((item: FlowsTabRow) => item.key, []);
@@ -501,11 +494,6 @@ export default function FlowsTab() {
       </View>
     );
   }, [activeFlows.length, archivedFlows.length, errorBanner, flowFilter, language, theme]);
-
-  const hostConnectionState = useHostSessionStore((s) => s.connectionState);
-  const hostOnline = hostConnectionState.kind === 'online';
-  const activeHostId = useHostSessionStore((s) => s.activeHost?.hostId);
-  const activeHostName = useHostSessionStore((s) => s.activeHost?.hostName);
 
   useEffect(() => {
     setModelReadiness(null);
@@ -824,14 +812,5 @@ const styles = StyleSheet.create({
     paddingHorizontal: 6,
     paddingTop: 14,
     paddingBottom: 6,
-  },
-  row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 14 },
-  runCircleBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    borderWidth: StyleSheet.hairlineWidth,
-    alignItems: 'center',
-    justifyContent: 'center',
   },
 });

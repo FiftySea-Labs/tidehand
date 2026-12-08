@@ -1,0 +1,292 @@
+/**
+ * Supplemental Unified Inbox failure & switch-offer collectors covering Group Chat
+ * sessions, Flow model switch offers, and dedicated scheduled BOT sessions.
+ */
+
+import { makeInboxItemId, type UnifiedInboxItem } from '@tidehand/remote-protocol';
+import type { Item, Run } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
+import { clipInboxText as clip, type InboxSourceContext } from './inbox-types';
+
+type GroupSessionRow = Item & {
+  groupChatId: string;
+  title?: string;
+  archived?: boolean;
+};
+
+type ScheduleBotSessionRow = Item & {
+  botId: string;
+  title?: string;
+  purpose?: string;
+  archived?: boolean;
+};
+
+function formatSwitchOfferLabel(switchOffer: NonNullable<Run['switchOffer']>): string {
+  return (
+    switchOffer.candidate?.modelName || switchOffer.candidate?.modelId || switchOffer.routeName || 'Fallback model'
+  );
+}
+
+/**
+ * Collects actionable `switch_offer` and `failed_bot_turn` items for active Group Chat
+ * sessions and dedicated `purpose === 'schedule'` BOT sessions.
+ */
+export function collectGroupAndScheduleRunFailures(ctx: InboxSourceContext, runs: readonly Run[]): UnifiedInboxItem[] {
+  const items: UnifiedInboxItem[] = [];
+
+  const activeGroupSessions = new Map<string, GroupSessionRow>();
+  for (const sess of ctx.store.list<GroupSessionRow>(STORE_TABLES.group_sessions)) {
+    if (sess.archived || !ctx.activeGroupIds.has(sess.groupChatId)) continue;
+    activeGroupSessions.set(sess.id, sess);
+  }
+
+  const activeScheduleSessions = new Map<string, ScheduleBotSessionRow>();
+  for (const sess of ctx.store.list<ScheduleBotSessionRow>(STORE_TABLES.bot_sessions)) {
+    if (sess.archived || sess.purpose !== 'schedule' || !ctx.activeBotIds.has(sess.botId)) continue;
+    activeScheduleSessions.set(sess.id, sess);
+  }
+
+  const latestGroupRunBySession = new Map<string, Run>();
+  const latestScheduleRunBySession = new Map<string, Run>();
+
+  for (const run of runs) {
+    if (run.request.trigger === 'group_message') {
+      const groupSessionId =
+        typeof run.request.target.groupSessionId === 'string'
+          ? run.request.target.groupSessionId
+          : typeof run.request.target.sessionId === 'string'
+            ? run.request.target.sessionId
+            : '';
+      if (!groupSessionId || !activeGroupSessions.has(groupSessionId)) continue;
+      const prev = latestGroupRunBySession.get(groupSessionId);
+      if (!prev || run.createdAt > prev.createdAt || (run.createdAt === prev.createdAt && run.id > prev.id)) {
+        latestGroupRunBySession.set(groupSessionId, run);
+      }
+      continue;
+    }
+
+    if (run.request.executor.kind === 'bot') {
+      const sessionId = typeof run.request.target.sessionId === 'string' ? run.request.target.sessionId : '';
+      if (!sessionId || !activeScheduleSessions.has(sessionId)) continue;
+      const prev = latestScheduleRunBySession.get(sessionId);
+      if (!prev || run.createdAt > prev.createdAt || (run.createdAt === prev.createdAt && run.id > prev.id)) {
+        latestScheduleRunBySession.set(sessionId, run);
+      }
+    }
+  }
+
+  for (const [groupSessionId, run] of latestGroupRunBySession) {
+    const sess = activeGroupSessions.get(groupSessionId)!;
+    const groupChatId = sess.groupChatId;
+    const groupName = ctx.groupNames.get(groupChatId) ?? groupChatId;
+    const at = typeof run.endedAt === 'number' ? run.endedAt : run.createdAt;
+    const switchOffer = run.switchOffer;
+    const isFailure = run.status === 'failed' || run.status === 'interrupted' || run.status === 'partial';
+
+    if (switchOffer && !run.needsVerification && isFailure) {
+      items.push({
+        id: makeInboxItemId('switch_offer', run.id),
+        kind: 'switch_offer',
+        group: 'decide',
+        ref: run.id,
+        createdAt: at,
+        updatedAt: at,
+        fingerprint: `switch:${run.id}`,
+        availability: 'all',
+        blocking: true,
+        batchActions: [],
+        entity: {
+          kind: 'group',
+          id: groupChatId,
+          name: groupName,
+          sessionId: groupSessionId,
+          sessionTitle: sess.title,
+          runId: run.id,
+        },
+        title: `Switch to ${formatSwitchOfferLabel(switchOffer)}`,
+        summary: clip(
+          run.errorDetail?.protocolMessage ||
+            run.errorDetail?.reason ||
+            run.error ||
+            switchOffer.reason ||
+            `Fallback available for ${groupName}`,
+        ),
+        payload: {
+          runId: run.id,
+          groupChatId,
+          sessionId: groupSessionId,
+          switchOffer,
+          error: run.error,
+          errorDetail: run.errorDetail,
+        },
+      });
+      continue;
+    }
+
+    if (isFailure) {
+      const summary = clip(
+        run.errorDetail?.protocolMessage || run.errorDetail?.reason || run.error || `Run ${run.status}`,
+      );
+      items.push({
+        id: makeInboxItemId('failed_bot_turn', `group:${groupSessionId}`),
+        kind: 'failed_bot_turn',
+        group: 'fix',
+        ref: `group:${groupSessionId}`,
+        createdAt: run.createdAt,
+        updatedAt: at,
+        fingerprint: `grouprun:${run.id}:${run.status}`,
+        availability: 'all',
+        blocking: false,
+        batchActions: ['dismiss'],
+        entity: {
+          kind: 'group',
+          id: groupChatId,
+          name: groupName,
+          sessionId: groupSessionId,
+          sessionTitle: sess.title,
+          runId: run.id,
+        },
+        title: summary,
+        summary,
+        payload: {
+          runId: run.id,
+          groupChatId,
+          sessionId: groupSessionId,
+          status: run.status,
+          error: run.error,
+          errorDetail: run.errorDetail,
+        },
+      });
+    }
+  }
+
+  for (const [sessionId, run] of latestScheduleRunBySession) {
+    const sess = activeScheduleSessions.get(sessionId)!;
+    const botId = sess.botId;
+    const botName = ctx.botNames.get(botId) ?? botId;
+    const at = typeof run.endedAt === 'number' ? run.endedAt : run.createdAt;
+    const isFailure = run.status === 'failed' || run.status === 'interrupted' || run.status === 'partial';
+    if (!isFailure) continue;
+
+    if (run.switchOffer && !run.needsVerification) {
+      const switchOffer = run.switchOffer;
+      items.push({
+        id: makeInboxItemId('switch_offer', run.id),
+        kind: 'switch_offer',
+        group: 'decide',
+        ref: run.id,
+        createdAt: at,
+        updatedAt: at,
+        fingerprint: `switch:${run.id}`,
+        availability: 'all',
+        blocking: true,
+        batchActions: [],
+        entity: {
+          kind: 'bot',
+          id: botId,
+          name: botName,
+          sessionId,
+          sessionTitle: sess.title,
+          runId: run.id,
+        },
+        title: `Switch to ${formatSwitchOfferLabel(switchOffer)}`,
+        summary: clip(
+          run.errorDetail?.protocolMessage ||
+            run.errorDetail?.reason ||
+            run.error ||
+            switchOffer.reason ||
+            `Fallback available for ${botName}`,
+        ),
+        payload: {
+          runId: run.id,
+          botId,
+          sessionId,
+          switchOffer,
+          error: run.error,
+          errorDetail: run.errorDetail,
+        },
+      });
+      continue;
+    }
+
+    const summary = clip(
+      run.errorDetail?.protocolMessage || run.errorDetail?.reason || run.error || `Scheduled run ${run.status}`,
+    );
+    items.push({
+      id: makeInboxItemId('failed_bot_turn', sessionId),
+      kind: 'failed_bot_turn',
+      group: 'fix',
+      ref: sessionId,
+      createdAt: run.createdAt,
+      updatedAt: at,
+      fingerprint: `run:${run.id}:${run.status}`,
+      availability: 'all',
+      blocking: false,
+      batchActions: ['dismiss'],
+      entity: {
+        kind: 'bot',
+        id: botId,
+        name: botName,
+        sessionId,
+        sessionTitle: sess.title,
+        runId: run.id,
+      },
+      title: summary,
+      summary,
+      payload: {
+        runId: run.id,
+        botId,
+        sessionId,
+        status: run.status,
+        error: run.error,
+        errorDetail: run.errorDetail,
+      },
+    });
+  }
+
+  return items;
+}
+
+/**
+ * Builds a `decide`-tier `switch_offer` item for a failed Flow run when an active
+ * fallback model switch offer is available.
+ */
+export function buildFlowSwitchOfferItem(flowId: string, flowName: string, run: Run): UnifiedInboxItem | null {
+  const switchOffer = run.switchOffer;
+  const isFailure = run.status === 'failed' || run.status === 'interrupted' || run.status === 'partial';
+  if (!switchOffer || run.needsVerification || !isFailure) return null;
+  const at = typeof run.endedAt === 'number' ? run.endedAt : run.createdAt;
+  return {
+    id: makeInboxItemId('switch_offer', run.id),
+    kind: 'switch_offer',
+    group: 'decide',
+    ref: run.id,
+    createdAt: at,
+    updatedAt: at,
+    fingerprint: `switch:${run.id}`,
+    availability: 'all',
+    blocking: true,
+    batchActions: [],
+    entity: {
+      kind: 'flow',
+      id: flowId,
+      name: flowName,
+      runId: run.id,
+    },
+    title: `Switch to ${formatSwitchOfferLabel(switchOffer)}`,
+    summary: clip(
+      run.errorDetail?.protocolMessage ||
+        run.errorDetail?.reason ||
+        run.error ||
+        switchOffer.reason ||
+        `Fallback available for ${flowName}`,
+    ),
+    payload: {
+      runId: run.id,
+      flowId,
+      switchOffer,
+      error: run.error,
+      errorDetail: run.errorDetail,
+    },
+  };
+}

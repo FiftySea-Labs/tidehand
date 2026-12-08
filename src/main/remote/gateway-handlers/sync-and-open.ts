@@ -1,5 +1,7 @@
 import { isActiveRunStatus, type RemoteTopic } from '@tidehand/remote-protocol';
-import type { HostResponse } from '../../../shared/host';
+import { type ActiveEntityRunInput, collectActiveEntityRunsFromList } from '../../../shared/active-entity-runs';
+import type { HostResponse, Run } from '../../../shared/host';
+import { STORE_TABLES } from '../../../shared/store-tables';
 import { isOwnerPolicy } from '../acl';
 import { projectRemoteResult } from '../projector';
 import type { GatewayNativeActionHandler } from './types';
@@ -232,6 +234,7 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
     const safeInvoke = (act: string, payload: Record<string, unknown> = {}): Promise<HostResponse> =>
       ctx.invokeHostAction(act, payload).catch(() => ({ ok: false as const, error: { code: 'APPLICATION_ERROR' } }));
 
+    const authoritativeOrigin = ctx.buildAuthoritativeOrigin(device, policy);
     const [
       botsRes,
       flowsRes,
@@ -243,21 +246,19 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
       flowGroupsRes,
       inboxRes,
     ] = await Promise.all([
-      safeInvoke('bots.list'),
+      safeInvoke('bots.list', { origin: authoritativeOrigin }),
       safeInvoke('flows.list'),
       safeInvoke('schedules.list'),
       safeInvoke('attention.list'),
       includeBotGroups ? safeInvoke('botGroups.list') : skipped(),
-      includeBotGroups
-        ? safeInvoke('sidebarPrefs.get', { origin: ctx.buildAuthoritativeOrigin(device, policy) })
-        : skipped(),
-      includeGroupChats ? safeInvoke('groupChats.list') : skipped(),
+      includeBotGroups ? safeInvoke('sidebarPrefs.get', { origin: authoritativeOrigin }) : skipped(),
+      includeGroupChats ? safeInvoke('groupChats.list', { origin: authoritativeOrigin }) : skipped(),
       includeFlowGroups ? safeInvoke('flowGroups.list') : skipped(),
       includeUnifiedInbox
         ? safeInvoke('inbox.snapshot', {
             includeResolved: false,
             limit: 80,
-            origin: ctx.buildAuthoritativeOrigin(device, policy),
+            origin: authoritativeOrigin,
           })
         : skipped(),
     ]);
@@ -278,6 +279,24 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
       return [];
     };
 
+    const projectedFlows = scopeAndProject('flows.list', flowsRes);
+    const flowStepsById = new Map<string, number>();
+    for (const rawFlow of projectedFlows) {
+      if (rawFlow && typeof rawFlow === 'object') {
+        const f = rawFlow as { id?: unknown; steps?: unknown };
+        if (typeof f.id === 'string' && Array.isArray(f.steps)) {
+          flowStepsById.set(f.id, f.steps.length);
+        }
+      }
+    }
+
+    const rawActiveRuns = ctx.store.list<Run>(STORE_TABLES.runs).filter((run) => isActiveRunStatus(run.status));
+    const scopedActiveRuns = ctx.aclEnforcer.filterRpcResult(policy, 'runs.list', {}, rawActiveRuns);
+    const activeEntityRuns = collectActiveEntityRunsFromList(
+      Array.isArray(scopedActiveRuns) ? (scopedActiveRuns as ActiveEntityRunInput[]) : [],
+      flowStepsById,
+    );
+
     return {
       ok: true,
       value: {
@@ -286,9 +305,10 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
         aclVersion: policy.version,
         hostSummary: ctx.buildEnrichedHostSummary(policy),
         bots: scopeAndProject('bots.list', botsRes),
-        flows: scopeAndProject('flows.list', flowsRes),
+        flows: projectedFlows,
         schedules: scopeAndProject('schedules.list', schedulesRes),
         attentions: scopeAndProject('attention.list', attRes),
+        activeEntityRuns,
         ...(includeBotGroups
           ? {
               botGroups: scopeAndProject('botGroups.list', botGroupsRes),

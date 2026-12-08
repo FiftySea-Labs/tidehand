@@ -28,6 +28,7 @@ import {
 } from '../remote/acl';
 import type { Attachments } from './attachments';
 import { consumeRunDeliverableAttachments } from './attach-file-tool';
+import { listEnrichedGroupChats, resolveCallerPrincipalId } from './entity-list-enrichment';
 import { assertGuestGroupWriteAccess } from './group-chat-security';
 import { evaluateRunCapabilities, type RunCapabilityProbes } from '../capabilities/evaluate-run';
 import { assembleGroupSystemContext } from '../context/assemblers';
@@ -856,10 +857,7 @@ export function createGroupChats(
 
   const handlers: Handlers = {
     'groupChats.list': (input) =>
-      store
-        .list<GroupChat>(GROUP_CHATS_TABLE)
-        .filter((row) => input.includeArchived === true || !row.archived)
-        .sort((a, b) => (b.lastActivityAt || b.updatedAt) - (a.lastActivityAt || a.updatedAt)),
+      listEnrichedGroupChats<GroupChat>(store, input.includeArchived === true, resolveCallerPrincipalId(input)),
 
     'groupChats.get': (input) => getGroupChat(text(input.groupChatId ?? input.id, 'groupChatId', 200)),
 

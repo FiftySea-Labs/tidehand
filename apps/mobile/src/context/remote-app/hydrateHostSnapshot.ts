@@ -1,5 +1,6 @@
 import { reconcileReconnectedHost } from '@tidehand/remote-client';
 import type {
+  ActiveEntityRunSummary,
   RemoteRpcClient,
   RemoteTopic,
   UnifiedInboxSnapshot,
@@ -38,6 +39,7 @@ import {
   useFlowStore,
   useHostSessionStore,
   useRosterStore,
+  useRunStreamStore,
   type WorkspaceHydrationState,
 } from '../../stores/remoteStores';
 import { resolveMobileDeviceIdentity } from '../../transport/deviceInfo';
@@ -97,6 +99,7 @@ export async function fetchHostSnapshotOrLegacy(params: {
           schedules?: MobileScheduleSummary[];
           attentions?: MobileAttentionItem[];
           inboxSnapshot?: UnifiedInboxSnapshot;
+          activeEntityRuns?: ActiveEntityRunSummary[];
         }>('remote.syncSnapshot', { sinceRevision: 0, sinceAclVersion: -1 })
         .catch(() => null)
     : Promise.resolve(null);
@@ -125,6 +128,9 @@ export async function fetchHostSnapshotOrLegacy(params: {
       useAttentionStore.getState().syncUnifiedInbox(hostId, snapshot.inboxSnapshot, activeHostId());
     } else {
       useAttentionStore.getState().syncUnifiedInbox(hostId, null, activeHostId());
+    }
+    if (Array.isArray(snapshot.activeEntityRuns)) {
+      useRunStreamStore.getState().setActiveEntityRuns(snapshot.activeEntityRuns);
     }
   } else {
     const [reconciled, legacyBots, legacyOverview, legacyGroups, legacyPrefs, legacyGroupChats] = await Promise.all([

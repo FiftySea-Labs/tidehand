@@ -31,6 +31,7 @@ import {
 import { mcpAuthRequiredSourceProvider } from './mcp-auth-inbox-source';
 import { digest } from './common';
 import { resolveRunEntity } from './inbox-entity-resolver';
+import { buildFlowSwitchOfferItem, collectGroupAndScheduleRunFailures } from './inbox-group-and-flow-failures';
 import {
   CHANNEL_ERROR_HYSTERESIS_MS,
   clipInboxText as clip,
@@ -454,14 +455,19 @@ export const runsAndFailuresSourceProvider: InboxSourceProvider = {
       }
     }
 
-    // Active Flow failures, unattended blocks & browser auth walls
+    // Active Flow switch offers, failures, unattended blocks & browser auth walls
     for (const [flowId, run] of latestFlowRunByFlow) {
+      const flowName = ctx.flowNames.get(flowId) ?? flowId;
+      const flowSwitch = buildFlowSwitchOfferItem(flowId, flowName, run);
+      if (flowSwitch) {
+        items.push(flowSwitch);
+        continue;
+      }
       const hasUnattendedBlock = Boolean(run.result?.unattendedBlocked);
       const hasBrowserAuth = Boolean(run.result?.browserAuthRequired);
       const isFailure = run.status === 'failed' || run.status === 'interrupted' || run.status === 'partial';
       if (!isFailure && !hasUnattendedBlock && !hasBrowserAuth) continue;
 
-      const flowName = ctx.flowNames.get(flowId) ?? flowId;
       const at: number = typeof run.endedAt === 'number' ? run.endedAt : run.createdAt;
       const browserAuth = run.result?.browserAuthRequired as
         | { profileKey?: string; profileName?: string; domain?: string; url?: string }
@@ -518,6 +524,7 @@ export const runsAndFailuresSourceProvider: InboxSourceProvider = {
       });
     }
 
+    items.push(...collectGroupAndScheduleRunFailures(ctx, runs));
     return items;
   },
 };

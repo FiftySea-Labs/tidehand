@@ -3,7 +3,8 @@ import test from 'node:test';
 import type { UnifiedInboxSnapshot } from '@tidehand/remote-protocol';
 import type { Run } from '../../shared/host';
 import type { AttentionItem } from '../features/operations/live-types';
-import { computeWaitingEntityKeys } from './waiting-keys';
+import { computeEntityAvatarStates } from '../shared/avatar/live-state';
+import { computeEntityAttentionMap, computeWaitingEntityKeys } from './waiting-keys';
 
 test('computeWaitingEntityKeys prefers unified inbox blocking/fix items over fallback attention scan', () => {
   const inbox = {
@@ -102,4 +103,84 @@ test('computeWaitingEntityKeys bubbles delegated child/grandchild approvals to t
     isPendingAttention: (item) => item.status === 'pending',
   });
   assert.deepEqual([...keysFromFallback].sort(), ['bot:bot-grandchild', 'bot:bot-root']);
+});
+
+test('computeEntityAttentionMap distinguishes decide vs fix tiers and drives waiting vs error avatar states', () => {
+  const inbox = {
+    items: [
+      {
+        id: 'i1',
+        group: 'decide',
+        kind: 'attention_approval',
+        blocking: true,
+        title: 'Approve command',
+        summary: 'Run deploy script',
+        createdAt: 1000,
+        entity: { kind: 'bot', id: 'bot-decide' },
+        sessionId: 'sess-1',
+      },
+      {
+        id: 'i2',
+        group: 'fix',
+        kind: 'turn_failed',
+        blocking: false,
+        title: 'Turn failed',
+        summary: 'Provider rate limit',
+        createdAt: 2000,
+        entity: { kind: 'bot', id: 'bot-fix' },
+        sessionId: 'sess-2',
+      },
+      {
+        id: 'i3',
+        group: 'fix',
+        kind: 'flow_failed',
+        blocking: false,
+        title: 'Flow failed',
+        summary: 'Step 2 error',
+        createdAt: 3000,
+        entity: { kind: 'flow', id: 'flow-fix', runId: 'run-9' },
+      },
+      {
+        id: 'i4',
+        group: 'suggestion',
+        kind: 'followup',
+        blocking: false,
+        title: 'Optional check-in',
+        summary: 'Ignore in needs attention',
+        createdAt: 4000,
+        entity: { kind: 'bot', id: 'bot-suggestion' },
+      },
+    ],
+  } as unknown as UnifiedInboxSnapshot;
+
+  const map = computeEntityAttentionMap({
+    desktop: true,
+    inbox,
+    attentions: [],
+    runs: [],
+    isPendingAttention: () => true,
+  });
+
+  assert.equal(map.get('bot:bot-decide')?.tier, 'decide');
+  assert.equal(map.get('bot:bot-decide')?.chipKind, 'approval');
+  assert.equal(map.get('bot:bot-fix')?.tier, 'fix');
+  assert.equal(map.get('bot:bot-fix')?.chipKind, 'failed');
+  assert.equal(map.get('flow:flow-fix')?.tier, 'fix');
+  assert.equal(map.get('flow:flow-fix')?.runId, 'run-9');
+  assert.equal(map.has('bot:bot-suggestion'), false);
+
+  const states = computeEntityAvatarStates({
+    bots: [{ id: 'bot-decide' }, { id: 'bot-fix' }, { id: 'bot-idle' }],
+    flows: [{ id: 'flow-fix' }],
+    groupChats: [{ id: 'grp-done', unreadCount: 2, memberBotIds: [] }],
+    runs: [],
+    waitingKeys: new Set(['bot:bot-decide', 'bot:bot-fix', 'flow:flow-fix']),
+    attentionMap: map,
+  });
+
+  assert.equal(states.get('bot:bot-decide'), 'waiting');
+  assert.equal(states.get('bot:bot-fix'), 'error');
+  assert.equal(states.get('bot:bot-idle'), 'idle');
+  assert.equal(states.get('flow:flow-fix'), 'error');
+  assert.equal(states.get('group:grp-done'), 'done');
 });

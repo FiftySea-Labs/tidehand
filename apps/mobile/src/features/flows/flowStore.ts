@@ -120,6 +120,11 @@ export interface MobileFlowSummary {
   inputFields?: MobileFlowInputField[];
   inputPresets?: MobileFlowInputPreset[];
   latestRunStatus?: string;
+  latestRunAt?: number;
+  latestRunId?: string;
+  activeRunStatus?: string;
+  activeStepProgress?: string;
+  updatedAt?: number;
   /** Sanitized offline-cache fallback metadata used before live Flow detail loads. */
   cachedStepCount?: number;
   cachedHasInputs?: boolean;
@@ -275,6 +280,13 @@ export function normalizeMobileFlow(raw: unknown): MobileFlowSummary | null {
     inputFields,
     inputPresets,
     latestRunStatus: typeof obj.latestRunStatus === 'string' ? obj.latestRunStatus : undefined,
+    ...(typeof obj.latestRunAt === 'number' ? { latestRunAt: obj.latestRunAt } : {}),
+    ...(typeof obj.latestRunId === 'string' && obj.latestRunId ? { latestRunId: obj.latestRunId } : {}),
+    ...(typeof obj.activeRunStatus === 'string' && obj.activeRunStatus ? { activeRunStatus: obj.activeRunStatus } : {}),
+    ...(typeof obj.activeStepProgress === 'string' && obj.activeStepProgress
+      ? { activeStepProgress: obj.activeStepProgress }
+      : {}),
+    ...(typeof obj.updatedAt === 'number' ? { updatedAt: obj.updatedAt } : {}),
   };
 }
 

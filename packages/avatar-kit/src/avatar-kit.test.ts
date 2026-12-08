@@ -138,6 +138,20 @@ describe('@tidehand/avatar-kit', () => {
     );
     assert.equal(
       resolveEntityAvatarState({
+        hasActionableError: true,
+        runs: [{ status: 'running', hasActiveToolStep: true }],
+      }),
+      'error',
+    );
+    assert.equal(
+      resolveEntityAvatarState({
+        hasWaitingDecision: true,
+        hasActionableError: true,
+      }),
+      'waiting',
+    );
+    assert.equal(
+      resolveEntityAvatarState({
         runs: [{ status: 'running', hasActiveToolStep: true }, { status: 'queued' }],
       }),
       'working',

@@ -120,6 +120,11 @@ export function inferWatchedScopes(action: string): readonly string[] | null {
       'remote_devices',
       'browser_profiles',
       'computer_use_settings',
+      'mcp_servers',
+      'host_security_alerts',
+      'messages',
+      'schedules',
+      'skills',
     ];
   }
   if (action === 'conversations.page' || action === 'conversations.search') {

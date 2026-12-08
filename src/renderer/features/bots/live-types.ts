@@ -51,6 +51,8 @@ export interface Bot {
   allowShell?: boolean;
   notificationLevel?: 'all' | 'needs_me' | 'muted';
   unreadCount?: number;
+  lastActivityAt?: number;
+  lastMessagePreview?: string;
   browserProfile?: BrowserProfileBinding;
   autoCompactThreshold?: number;
   allowExtendedContextWindow?: boolean;

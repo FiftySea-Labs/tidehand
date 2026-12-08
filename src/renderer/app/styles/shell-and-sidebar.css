@@ -15,8 +15,8 @@
   overflow: clip;
   padding: 10px 10px 10px 0;
   transition:
-    grid-template-columns 260ms cubic-bezier(0.22, 1, 0.36, 1),
-    padding 260ms cubic-bezier(0.22, 1, 0.36, 1);
+    grid-template-columns var(--motion-enter) var(--ease-out),
+    padding var(--motion-enter) var(--ease-out);
 }
 .app-shell.is-resizing-sidebar {
   transition: none;
@@ -208,6 +208,8 @@
   scrollbar-width: thin;
   padding: 2px;
   margin: -2px;
+  container-type: inline-size;
+  container-name: sidebar;
 }
 .sidebar-row,
 .nav-link {
@@ -253,9 +255,16 @@
   font-variant-numeric: tabular-nums;
 }
 .sidebar-row {
-  min-height: 54px;
+  min-height: 52px;
   gap: 10px;
   position: relative;
+  transition:
+    background-color 0ms,
+    border-color 0ms,
+    padding-right var(--motion-fast) var(--ease-out);
+}
+.sidebar-row.is-single-line {
+  min-height: 44px;
 }
 .sidebar-row + .sidebar-row {
   margin-top: 2px;
@@ -277,7 +286,7 @@
   font-size: 14px;
   font-weight: 600;
 }
-.sidebar-row .entry-copy span {
+.sidebar-row .entry-copy > .sidebar-row-subtitle {
   font-size: 12.5px;
 }
 .sidebar-waiting-dot {
@@ -288,8 +297,126 @@
   background: var(--accent);
   flex: none;
 }
-.sidebar-group-label-waiting {
-  color: var(--accent);
+.sidebar-group-label-waiting,
+.sidebar-group-label-attention {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary);
+}
+.sidebar-attention-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+}
+.sidebar-attention-dot.is-decide {
+  background: var(--status-warning);
+}
+.sidebar-attention-dot.is-fix {
+  background: var(--status-danger);
+}
+.sidebar-attention-count {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.sidebar-pinned-mark {
+  display: inline-flex;
+  align-items: center;
+  color: var(--muted);
+  opacity: 0.72;
+  flex: none;
+}
+.sidebar-row .sidebar-row-time {
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-disabled);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex: none;
+  transition: opacity var(--motion-fast) var(--ease-out);
+}
+.sidebar-row .sidebar-wait-chip {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  flex: none;
+  transition: opacity var(--motion-fast) var(--ease-out);
+}
+.sidebar-wait-chip.is-decide {
+  background: var(--status-warning-bg);
+  color: var(--status-warning-fg);
+}
+.sidebar-wait-chip.is-fix {
+  background: var(--status-danger-bg);
+  color: var(--status-danger-fg);
+}
+.sidebar-wait-chip.is-handled {
+  background: var(--quiet);
+  color: var(--muted);
+}
+.sidebar-wait-chip-dot {
+  display: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+}
+.sidebar-row-wrap:has(.sidebar-row-actions):hover .sidebar-wait-chip,
+.sidebar-row-wrap:has(.sidebar-row-actions):focus-within .sidebar-wait-chip,
+.sidebar-row-wrap:has(.sidebar-row-actions).is-menu-open .sidebar-wait-chip,
+.sidebar-row-wrap:has(.sidebar-row-actions):hover .sidebar-row-time,
+.sidebar-row-wrap:has(.sidebar-row-actions):focus-within .sidebar-row-time,
+.sidebar-row-wrap:has(.sidebar-row-actions).is-menu-open .sidebar-row-time {
+  opacity: 0;
+}
+.sidebar-row-subtitle.is-attention {
+  color: var(--text-secondary);
+}
+.sidebar-row-wrap.is-attention-row {
+  animation: sidebarAttentionIn var(--motion-enter) var(--ease-out) both;
+}
+.sidebar-row-wrap.is-settled-grace {
+  opacity: 0.56;
+  transition: opacity var(--motion-exit) var(--ease-in);
+}
+@keyframes sidebarAttentionIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@container sidebar (max-width: 210px) {
+  .sidebar-row-time {
+    display: none;
+  }
+  .sidebar-wait-chip {
+    padding: 0 4px;
+    background: transparent;
+  }
+  .sidebar-wait-chip-label {
+    display: none;
+  }
+  .sidebar-wait-chip-dot {
+    display: inline-block;
+  }
 }
 .sidebar-empty {
   padding: 14px 10px;

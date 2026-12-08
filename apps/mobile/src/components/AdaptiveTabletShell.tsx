@@ -1,6 +1,7 @@
 import type React from 'react';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { BackHandler, PanResponder, Platform, Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
+import Animated, { FadeIn, FadeOut, SlideInLeft, SlideOutLeft } from 'react-native-reanimated';
 import { type Href, useNavigation, useNavigationContainerRef, usePathname, useRouter } from 'expo-router';
 import { SafeAreaInsetsContext, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
@@ -25,6 +26,7 @@ import {
 } from '../features/navigation/tabletShell';
 import { canViewLibraryOnHost } from '../features/security/aclPermissions';
 import { useHostSessionStore, usePendingAttentionCount } from '../stores/remoteStores';
+import { MOBILE_EASE_IN, MOBILE_EASE_OUT } from '../theme/motion';
 import { MOBILE_OVERLAY_COLORS } from '../theme/tokens';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { getSharedMobilePrefsStorage } from '../transport/persistentStorage';
@@ -442,8 +444,12 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
   );
 
   const handleSelectGroup = useCallback(
-    (groupId: string) => {
-      navigateEntity(`/groups/${encodeURIComponent(groupId)}` as Href);
+    (groupId: string, sessionId?: string) => {
+      const encoded = encodeURIComponent(groupId);
+      const href = (
+        sessionId ? `/groups/${encoded}?sessionId=${encodeURIComponent(sessionId)}` : `/groups/${encoded}`
+      ) as Href;
+      navigateEntity(href);
     },
     [navigateEntity],
   );
@@ -672,10 +678,17 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
         </View>
 
         {geometry.canUseOverlayDrawer && overlayDrawerOpen ? (
-          <View testID="tablet.overlayDrawerBackdrop" style={[styles.drawerOverlayRoot, { left: geometry.railWidth }]}>
+          <Animated.View
+            testID="tablet.overlayDrawerBackdrop"
+            entering={FadeIn.duration(theme.reduceMotion ? 0 : 180)}
+            exiting={FadeOut.duration(theme.reduceMotion ? 0 : 140)}
+            style={[styles.drawerOverlayRoot, { left: geometry.railWidth }]}
+          >
             <Pressable style={styles.drawerScrim} onPress={closeOverlayDrawer} />
-            <View
+            <Animated.View
               testID="tablet.overlayDrawer"
+              entering={SlideInLeft.duration(theme.reduceMotion ? 0 : 240).easing(MOBILE_EASE_OUT)}
+              exiting={SlideOutLeft.duration(theme.reduceMotion ? 0 : 160).easing(MOBILE_EASE_IN)}
               style={[
                 styles.drawerPanel,
                 {
@@ -723,8 +736,8 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
                   />
                 )}
               </PaneWidthProvider>
-            </View>
-          </View>
+            </Animated.View>
+          </Animated.View>
         ) : null}
       </View>
 

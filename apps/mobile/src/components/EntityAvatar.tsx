@@ -1,8 +1,10 @@
-import React, { useEffect } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useState } from 'react';
+import { AppState, StyleSheet, Text, View } from 'react-native';
 import { Image as ExpoImage } from 'expo-image';
 import Animated, {
+  cancelAnimation,
   Easing,
+  useAnimatedProps,
   useAnimatedStyle,
   useSharedValue,
   withRepeat,
@@ -10,6 +12,8 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 import Svg, { Circle, Ellipse, G, Line, Path, Rect } from 'react-native-svg';
+
+const AnimatedRect = Animated.createAnimatedComponent(Rect);
 import {
   type AvatarEntityKind,
   type AvatarLiveState,
@@ -210,8 +214,21 @@ const AnimatedStatusRing = React.memo(function AnimatedStatusRing(props: {
   const { entity, size, state, theme } = props;
   const ringSize = size + 6;
   const progress = useSharedValue(0);
+  const [appActive, setAppActive] = useState(() => AppState.currentState === 'active');
 
   useEffect(() => {
+    const sub = AppState.addEventListener('change', (nextState) => {
+      setAppActive(nextState === 'active');
+    });
+    return () => sub.remove();
+  }, []);
+
+  useEffect(() => {
+    if (!appActive) {
+      cancelAnimation(progress);
+      return;
+    }
+    progress.value = 0;
     if (state === 'working') {
       progress.value = withRepeat(withTiming(1, { duration: 1550, easing: Easing.linear }), -1, false);
     } else if (state === 'thinking') {
@@ -226,24 +243,31 @@ const AnimatedStatusRing = React.memo(function AnimatedStatusRing(props: {
     } else {
       progress.value = withRepeat(
         withSequence(
-          withTiming(1, { duration: 1100, easing: Easing.inOut(Easing.ease) }),
-          withTiming(0, { duration: 1100, easing: Easing.inOut(Easing.ease) }),
+          withTiming(1, { duration: 1400, easing: Easing.inOut(Easing.ease) }),
+          withTiming(0, { duration: 1400, easing: Easing.inOut(Easing.ease) }),
         ),
         -1,
         false,
       );
     }
-  }, [progress, state]);
+    return () => {
+      cancelAnimation(progress);
+    };
+  }, [appActive, progress, state]);
 
   const animatedStyle = useAnimatedStyle(() => {
     if (state === 'working' && entity === 'bot') {
       return { transform: [{ rotate: `${progress.value * 360}deg` }] };
     }
     if (state === 'working' && entity === 'flow') {
-      return { opacity: 0.55 + 0.45 * Math.sin(progress.value * Math.PI * 2) };
+      return { opacity: 1 };
     }
-    return { opacity: 0.42 + 0.58 * progress.value };
+    return { opacity: 0.44 + 0.52 * progress.value };
   });
+
+  const animatedFlowRectProps = useAnimatedProps(() => ({
+    strokeDashoffset: state === 'working' && entity === 'flow' ? 154 * (1 - progress.value) : 0,
+  }));
 
   const ringColor =
     state === 'working'
@@ -259,7 +283,7 @@ const AnimatedStatusRing = React.memo(function AnimatedStatusRing(props: {
     >
       <Svg width={ringSize} height={ringSize} viewBox="0 0 48 48">
         {entity === 'flow' ? (
-          <Rect
+          <AnimatedRect
             x={2}
             y={2}
             width={44}
@@ -268,8 +292,9 @@ const AnimatedStatusRing = React.memo(function AnimatedStatusRing(props: {
             fill="none"
             stroke={ringColor}
             strokeWidth={2}
-            strokeDasharray={state === 'working' ? '42 120' : undefined}
+            strokeDasharray={state === 'working' ? '42 112' : undefined}
             strokeLinecap="round"
+            animatedProps={animatedFlowRectProps}
           />
         ) : (
           <Circle
@@ -508,62 +533,107 @@ export const MobileGroupAvatar = React.memo(function MobileGroupAvatar(props: {
   fallbackId: string;
   fallbackName: string;
   size?: number;
+  state?: AvatarLiveState;
+  cutoutColor?: string;
 }) {
   const { theme } = useMobileTheme();
   const size = props.size ?? 42;
+  const state: AvatarLiveState = props.state ?? 'idle';
+  const cutoutColor = props.cutoutColor ?? theme.colors.surface;
   const items =
     props.members.length > 0 ? props.members.slice(0, 4) : [{ id: props.fallbackId, name: props.fallbackName }];
   const cellSize = Math.floor((size - 6) / 2);
+  const showAnimatedRing = isAnimatedAvatarState(state) && !theme.reduceMotion;
+  const showStaticRing = !showAnimatedRing && state !== 'idle' && state !== 'done' && state !== 'offline';
+  const badgeColor =
+    state === 'waiting'
+      ? theme.colors.warning
+      : state === 'error'
+        ? theme.colors.danger
+        : state === 'done'
+          ? theme.colors.success
+          : null;
+  const badgeSize = Math.max(10, Math.round(size * 0.27));
 
   return (
-    <View
-      style={[
-        styles.groupGrid,
-        {
-          width: size,
-          height: size,
-          borderRadius: Math.round(size * 0.3),
-          backgroundColor: theme.colors.quiet,
-          borderColor: theme.colors.border,
-        },
-      ]}
-    >
-      {items.map((member) => {
-        const config = resolveBotAvatar(member);
-        const palette = theme.avatarTones[config.tone] ?? theme.avatarTones.coral;
-        const svgSize = Math.max(11, Math.round(cellSize * 0.78));
-        return (
-          <View
-            key={member.id}
-            style={[
-              styles.groupCell,
-              {
-                width: cellSize,
-                height: cellSize,
-                backgroundColor: palette.bg,
-              },
-            ]}
-          >
-            {config.kind === 'tidekin' ? (
-              <Svg width={svgSize} height={svgSize} viewBox="0 0 48 48">
-                {(TIDEKIN_SHAPES[config.shape] ?? TIDEKIN_SHAPES.pebble).primitives.map((item, idx) =>
-                  renderPrimitive(item, idx, palette.fg, 'filled'),
-                )}
-              </Svg>
-            ) : config.kind === 'pixel' ? (
-              <Svg width={svgSize} height={svgSize} viewBox="0 0 16 16">
-                <Path d={(PIXEL_SHAPES[config.shape] ?? PIXEL_SHAPES['px-cat']).bodyPath} fill={palette.fg} />
-              </Svg>
-            ) : config.kind === 'emoji' ? (
-              <Text style={{ fontSize: 10 }}>{config.emoji}</Text>
-            ) : (
-              <Text style={{ color: palette.fg, fontSize: 10, fontWeight: '700' }}>
-                {entityInitial(member.name, 'B')}
-              </Text>
-            )}
-          </View>
-        );
-      })}
+    <View style={[styles.root, { width: size, height: size }]}>
+      {showAnimatedRing ? (
+        <AnimatedStatusRing
+          entity="flow"
+          size={size}
+          state={state as 'working' | 'thinking' | 'waiting'}
+          theme={theme}
+        />
+      ) : showStaticRing ? (
+        <StaticStatusRing entity="flow" size={size} state={state} theme={theme} />
+      ) : null}
+
+      <View
+        style={[
+          styles.groupGrid,
+          {
+            width: size,
+            height: size,
+            borderRadius: Math.round(size * 0.3),
+            backgroundColor: theme.colors.quiet,
+            borderColor: theme.colors.border,
+            opacity: state === 'offline' ? 0.56 : 1,
+          },
+        ]}
+      >
+        {items.map((member) => {
+          const config = resolveBotAvatar(member);
+          const palette = theme.avatarTones[config.tone] ?? theme.avatarTones.coral;
+          const svgSize = Math.max(11, Math.round(cellSize * 0.78));
+          return (
+            <View
+              key={member.id}
+              style={[
+                styles.groupCell,
+                {
+                  width: cellSize,
+                  height: cellSize,
+                  backgroundColor: palette.bg,
+                },
+              ]}
+            >
+              {config.kind === 'tidekin' ? (
+                <Svg width={svgSize} height={svgSize} viewBox="0 0 48 48">
+                  {(TIDEKIN_SHAPES[config.shape] ?? TIDEKIN_SHAPES.pebble).primitives.map((item, idx) =>
+                    renderPrimitive(item, idx, palette.fg, 'filled'),
+                  )}
+                </Svg>
+              ) : config.kind === 'pixel' ? (
+                <Svg width={svgSize} height={svgSize} viewBox="0 0 16 16">
+                  <Path d={(PIXEL_SHAPES[config.shape] ?? PIXEL_SHAPES['px-cat']).bodyPath} fill={palette.fg} />
+                </Svg>
+              ) : config.kind === 'emoji' ? (
+                <Text style={{ fontSize: 10 }}>{config.emoji}</Text>
+              ) : (
+                <Text style={{ color: palette.fg, fontSize: 10, fontWeight: '700' }}>
+                  {entityInitial(member.name, 'B')}
+                </Text>
+              )}
+            </View>
+          );
+        })}
+      </View>
+
+      {badgeColor ? (
+        <View
+          pointerEvents="none"
+          style={[
+            styles.badge,
+            {
+              width: badgeSize,
+              height: badgeSize,
+              borderRadius: badgeSize / 2,
+              backgroundColor: badgeColor,
+              borderColor: cutoutColor,
+            },
+          ]}
+        />
+      ) : null}
     </View>
   );
 });

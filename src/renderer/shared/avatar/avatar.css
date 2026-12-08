@@ -306,13 +306,24 @@
 }
 .entity-avatar[data-state="waiting"] .entity-avatar-badge-pulse {
   background: var(--status-warning);
-  animation: entity-av-dot-ripple 2.2s cubic-bezier(0.2, 0.7, 0.3, 1) infinite;
+  animation: entity-av-dot-ripple 2.8s cubic-bezier(0.2, 0.7, 0.3, 1) infinite;
 }
 .entity-avatar[data-state="waiting"] .tk-eyes {
   transform: translateY(-1.5px);
 }
-.entity-avatar[data-state="waiting"] .tk-body {
+.entity-avatar[data-state="waiting"].entity-avatar-lg .tk-body,
+.entity-avatar[data-state="waiting"].entity-avatar-xl .tk-body,
+.entity-avatar[data-state="waiting"].entity-avatar-large .tk-body {
   animation: entity-av-wait-perk 2.8s ease-in-out infinite;
+}
+/* Calm list-row motion: avoid vertical body bounce in compact sidebars and add 250ms hysteresis for transient runs */
+.sidebar-row .entity-avatar[data-state="working"] .tk-body {
+  animation: none;
+}
+.sidebar-row .entity-avatar[data-state="thinking"] .entity-avatar-ring-track,
+.sidebar-row .entity-avatar[data-state="thinking"] .entity-avatar-ring-arc,
+.sidebar-row .entity-avatar[data-state="working"] .entity-avatar-ring-arc {
+  animation-delay: 250ms;
 }
 
 /* STATE: DONE */
@@ -472,11 +483,11 @@
 @keyframes entity-av-dot-ripple {
   0% {
     transform: scale(0.9);
-    opacity: 0.7;
+    opacity: 0.36;
   }
   75%,
   100% {
-    transform: scale(2.1);
+    transform: scale(2);
     opacity: 0;
   }
 }

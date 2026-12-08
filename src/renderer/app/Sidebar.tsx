@@ -1,5 +1,5 @@
 import type { AvatarLiveState, EntityAvatarConfig } from '@tidehand/avatar-kit';
-import { resolveClientConnectionIndicator } from '@tidehand/remote-protocol';
+import { compareEntityAttention, type EntityAttentionEntry } from '@tidehand/remote-protocol';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import { Avatar } from '../features/bots/Avatar';
 import { FlowAvatar } from '../features/flows/FlowAvatar';
@@ -8,17 +8,31 @@ import { GroupAvatar } from '../features/groups/GroupAvatar';
 import type { BotGroup, GroupChat, SidebarItemRef, SidebarSortMode } from '../features/groups/live-types';
 import type { RemoteHostPublicEntry } from '../features/remote/remote-clients-types';
 import { usePreferences } from '../i18n/preferences';
+import { Collapse } from '../ui/Collapse';
 import { ChoiceGroup } from '../ui/components';
-import { ConnectionDot, connectionStatusLabel } from '../ui/ConnectionDot';
 import { Icon } from '../ui/icons';
 import { EntityActionMenu } from './EntityActionMenu';
-import { href, operationsItems, type EntityKind } from './navigation';
+import { SidebarFooter } from './SidebarFooter';
+import { href, type EntityKind } from './navigation';
+import {
+  formatAttentionChipLabel,
+  formatCompactListTime,
+  resolveBotRowSubtitle,
+  resolveFlowRowSubtitle,
+} from './sidebar-presentation';
+import { useAttentionGraceSettle } from './useAttentionGraceSettle';
 import '../features/groups/groups.css';
 
 type EntityRow = {
   id: string;
   name: string;
   title: string;
+  lastMessagePreview?: string;
+  lastActivityAt?: number;
+  unreadCount?: number;
+  latestRunStatus?: string;
+  latestRunAt?: number;
+  activeStepProgress?: string;
   avatarColor?: string;
   avatar?: EntityAvatarConfig;
   allowShell?: boolean;
@@ -83,6 +97,8 @@ export function Sidebar(props: {
   selectedFlow?: string;
   pinnedKeys?: ReadonlySet<string>;
   waitingKeys?: ReadonlySet<string>;
+  attentionMap?: ReadonlyMap<string, EntityAttentionEntry>;
+  activeToolByEntity?: ReadonlyMap<string, string>;
   entityStates?: ReadonlyMap<string, AvatarLiveState>;
   pinOrder?: readonly SidebarItemRef[];
   itemOrder?: readonly SidebarItemRef[];
@@ -117,13 +133,10 @@ export function Sidebar(props: {
   onToggleExamples: () => void;
   onNavigate: () => void;
 }) {
-  const { t } = usePreferences();
+  const { t, language } = usePreferences();
   const attention = () => props.attentionCount;
   const remoteHosts = () => props.remoteHosts ?? [];
   const activeHostId = () => props.activeHostId ?? 'local';
-  const activeRemoteHost = () =>
-    activeHostId() === 'local' ? undefined : remoteHosts().find((h) => h.hostId === activeHostId());
-  const totalRemotePending = () => remoteHosts().reduce((sum, h) => sum + (h.pendingAttentionCount || 0), 0);
   const canManageGroups = () => props.canCreate !== false && Boolean(props.onAssignGroup);
   const canManageFlowGroups = () => props.canCreate !== false && Boolean(props.onAssignFlowGroup);
   const sortMode = () => props.sortMode ?? 'recent';
@@ -170,10 +183,18 @@ export function Sidebar(props: {
     if (hoverExpandTimer) clearTimeout(hoverExpandTimer);
   });
 
+  const [attentionHovered, setAttentionHovered] = createSignal(false);
+  const { effectiveMap: effectiveAttentionMap, isSettledGrace } = useAttentionGraceSettle(
+    () => props.attentionMap,
+    attentionHovered,
+    () => props.activeHostId,
+  );
   const isPinned = (entityKind: 'bot' | 'group' | 'flow', id: string) =>
     Boolean(props.pinnedKeys?.has(`${entityKind}:${id}`));
+  const attentionFor = (entityKind: 'bot' | 'group' | 'flow', id: string) =>
+    effectiveAttentionMap().get(`${entityKind}:${id}`);
   const isWaiting = (entityKind: 'bot' | 'group' | 'flow', id: string) =>
-    Boolean(props.waitingKeys?.has(`${entityKind}:${id}`));
+    Boolean(effectiveAttentionMap().has(`${entityKind}:${id}`) || props.waitingKeys?.has(`${entityKind}:${id}`));
   const entityState = (entityKind: 'bot' | 'group' | 'flow', id: string): AvatarLiveState =>
     props.entityStates?.get(`${entityKind}:${id}`) ?? (isWaiting(entityKind, id) ? 'waiting' : 'idle');
 
@@ -238,7 +259,21 @@ export function Sidebar(props: {
     return list.sort((a, b) => b.updatedAt - a.updatedAt);
   }
 
-  const waitingRoster = createMemo(() => sortItems(allRosterItems().filter((item) => isWaiting(item.kind, item.id))));
+  const waitingRoster = createMemo(() =>
+    allRosterItems()
+      .filter((item) => isWaiting(item.kind, item.id))
+      .sort((a, b) => {
+        const ea = attentionFor(a.kind, a.id);
+        const eb = attentionFor(b.kind, b.id);
+        if (ea && eb) return compareEntityAttention(ea, eb);
+        if (ea) return -1;
+        if (eb) return 1;
+        return b.updatedAt - a.updatedAt;
+      }),
+  );
+  const waitingRosterHasDecide = createMemo(() =>
+    waitingRoster().some((item) => attentionFor(item.kind, item.id)?.tier === 'decide'),
+  );
 
   const pinnedRoster = createMemo(() => {
     const ranks = pinRank();
@@ -269,10 +304,31 @@ export function Sidebar(props: {
     regularRoster().filter((item) => !item.groupId || !validGroupIds().has(item.groupId)),
   );
 
-  const waitingFlows = createMemo(() => props.flows.filter((item) => isWaiting('flow', item.id)));
-  const pinnedFlows = createMemo(() =>
-    props.flows.filter((item) => isPinned('flow', item.id) && !isWaiting('flow', item.id)),
+  const waitingFlows = createMemo(() =>
+    props.flows
+      .filter((item) => isWaiting('flow', item.id))
+      .sort((a, b) => {
+        const ea = attentionFor('flow', a.id);
+        const eb = attentionFor('flow', b.id);
+        if (ea && eb) return compareEntityAttention(ea, eb);
+        if (ea) return -1;
+        if (eb) return 1;
+        return (b.updatedAt ?? 0) - (a.updatedAt ?? 0);
+      }),
   );
+  const waitingFlowsHasDecide = createMemo(() =>
+    waitingFlows().some((item) => attentionFor('flow', item.id)?.tier === 'decide'),
+  );
+  const pinnedFlows = createMemo(() => {
+    const ranks = pinRank();
+    return props.flows
+      .filter((item) => isPinned('flow', item.id) && !isWaiting('flow', item.id))
+      .sort((a, b) => {
+        const ra = ranks.get(`flow:${a.id}`) ?? Number.MAX_SAFE_INTEGER;
+        const rb = ranks.get(`flow:${b.id}`) ?? Number.MAX_SAFE_INTEGER;
+        return ra - rb || (b.updatedAt ?? 0) - (a.updatedAt ?? 0);
+      });
+  });
   const regularFlows = createMemo(() =>
     props.flows.filter((item) => !isPinned('flow', item.id) && !isWaiting('flow', item.id)),
   );
@@ -287,31 +343,6 @@ export function Sidebar(props: {
   const ungroupedFlows = createMemo(() =>
     regularFlows().filter((item) => !item.groupId || !validFlowGroupIds().has(item.groupId)),
   );
-
-  let menu!: HTMLDivElement;
-  let hostMenu!: HTMLDivElement;
-
-  function navigate() {
-    menu.hidePopover();
-    props.onNavigate();
-  }
-
-  function pickHost(hostId: string | 'local') {
-    hostMenu?.hidePopover();
-    props.onSelectHost?.(hostId);
-    props.onNavigate();
-  }
-
-  function roleTag(entry: RemoteHostPublicEntry): string {
-    const preset = entry.effectiveAcl?.preset;
-    if (preset === 'family') return t('desktop.nav.family');
-    if (preset === 'viewer') return t('common.state.readOnly');
-    return t('desktop.nav.owner');
-  }
-
-  function routeTag(entry: RemoteHostPublicEntry): string {
-    return connectionStatusLabel(resolveClientConnectionIndicator(entry.connectionState).status);
-  }
 
   function openRowMenu(event: MouseEvent, item: { kind: 'bot' | 'group' | 'flow'; id: string; groupId?: string }) {
     event.preventDefault();
@@ -359,8 +390,26 @@ export function Sidebar(props: {
   }
 
   function renderFlowRow(flow: () => EntityRow, waiting = false) {
+    const key = () => `flow:${flow().id}`;
     const isMenuOpen = () => contextMenu()?.item.kind === 'flow' && contextMenu()?.item.id === flow().id;
     const canOpenMenu = () => Boolean(props.onTogglePin) || canManageFlowGroups();
+    const att = () => attentionFor('flow', flow().id);
+    const settled = () => waiting && isSettledGrace(key());
+    const state = () => entityState('flow', flow().id);
+    const subtitle = () =>
+      settled()
+        ? `✓ ${t('common.list.handled')}`
+        : resolveFlowRowSubtitle({
+            attention: att(),
+            state: state(),
+            paused: flow().paused,
+            latestRunStatus: flow().latestRunStatus,
+            latestRunAt: flow().latestRunAt,
+            activeStepProgress: flow().activeStepProgress,
+            fallbackTitle: flow().title,
+            language: language(),
+            t,
+          });
     return (
       <div
         class={[
@@ -368,10 +417,13 @@ export function Sidebar(props: {
           {
             'is-dragging': draggingFlowId() === flow().id,
             'is-menu-open': isMenuOpen(),
+            'is-settled-grace': settled(),
+            'is-attention-row': waiting,
           },
         ]}
-        draggable={canManageFlowGroups() ? 'true' : 'false'}
+        draggable={!waiting && canManageFlowGroups() ? 'true' : 'false'}
         onDragStart={(e) => {
+          if (waiting) return;
           setDraggingFlowId(flow().id);
           e.dataTransfer?.setData('text/plain', `flow:${flow().id}`);
         }}
@@ -383,23 +435,38 @@ export function Sidebar(props: {
       >
         <a
           class="sidebar-row"
-          href={href(`flows/${flow().id}`)}
+          href={href(waiting && att()?.runId ? `flows/${flow().id}/runs/${att()!.runId}` : `flows/${flow().id}`)}
           aria-current={props.selectedFlow === flow().id ? 'page' : undefined}
           onClick={props.onNavigate}
         >
-          <FlowAvatar flow={flow()} size="small" state={entityState('flow', flow().id)} />
+          <FlowAvatar flow={flow()} size="small" state={state()} />
           <span class="entry-copy">
-            <Show when={waiting} fallback={<strong>{flow().name}</strong>}>
-              <span class="sidebar-entry-title-row">
-                <strong>{flow().name}</strong>
-                <span
-                  class="sidebar-waiting-dot"
-                  title={t('desktop.nav.waitingForYou')}
-                  aria-label={t('desktop.nav.waitingForYou')}
-                />
+            <span class="sidebar-entry-title-row">
+              <strong>{flow().name}</strong>
+              <Show when={waiting && isPinned('flow', flow().id)}>
+                <span class="sidebar-pinned-mark" title={t('common.list.pinned')} aria-label={t('common.list.pinned')}>
+                  <Icon name="pin" size="xs" />
+                </span>
+              </Show>
+              <Show when={waiting && att()}>
+                {(entry) => (
+                  <span
+                    class={['sidebar-wait-chip', settled() ? 'is-handled' : `is-${entry().tier}`]}
+                    title={entry().summary || entry().title}
+                  >
+                    <span class="sidebar-wait-chip-dot" aria-hidden="true" />
+                    <span class="sidebar-wait-chip-label">
+                      {settled() ? t('common.list.handled') : formatAttentionChipLabel(entry(), t)}
+                    </span>
+                  </span>
+                )}
+              </Show>
+            </span>
+            <Show when={subtitle()}>
+              <span class={['sidebar-row-subtitle', { 'is-attention': Boolean(waiting && att() && !settled()) }]}>
+                {subtitle()}
               </span>
             </Show>
-            <span>{flow().title}</span>
           </span>
         </a>
         <Show when={canOpenMenu()}>
@@ -471,7 +538,7 @@ export function Sidebar(props: {
     }
   }
 
-  function renderRosterRow(item: () => UnifiedRosterItem) {
+  function renderRosterRow(item: () => UnifiedRosterItem, inAttention = false) {
     const key = () => `${item().kind}:${item().id}`;
     const isSelected = () => {
       const current = item();
@@ -481,9 +548,47 @@ export function Sidebar(props: {
       const current = item();
       return contextMenu()?.item.kind === current.kind && contextMenu()?.item.id === current.id;
     };
+    const att = () => attentionFor(item().kind, item().id);
     const linkHref = () => {
       const current = item();
-      return current.kind === 'bot' ? href(`bots/${current.id}`) : href(`groups/${current.id}`);
+      const targetSessionId = inAttention ? att()?.sessionId : undefined;
+      if (current.kind === 'bot') {
+        return href(targetSessionId ? `bots/${current.id}/${targetSessionId}` : `bots/${current.id}`);
+      }
+      return href(`groups/${current.id}`);
+    };
+    const settled = () => inAttention && isSettledGrace(key());
+    const state = () => entityState(item().kind, item().id);
+    const subtitle = () => {
+      if (settled()) return `✓ ${t('common.list.handled')}`;
+      const current = item();
+      const activeToolLabel = props.activeToolByEntity?.get(key());
+      if (current.kind === 'bot') {
+        return resolveBotRowSubtitle({
+          attention: att(),
+          state: state(),
+          activeToolLabel,
+          lastMessagePreview: current.bot.lastMessagePreview,
+          t,
+        });
+      }
+      const groupPreview = current.groupChat.lastMessagePreview;
+      return (
+        resolveBotRowSubtitle({
+          attention: att(),
+          state: state(),
+          activeToolLabel,
+          lastMessagePreview: groupPreview || current.title,
+          t,
+        }) || current.title
+      );
+    };
+    const timeLabel = () => {
+      const current = item();
+      const s = state();
+      if (inAttention || s === 'working' || s === 'thinking') return '';
+      const ts = current.kind === 'bot' ? current.bot.lastActivityAt : current.updatedAt;
+      return formatCompactListTime(ts, language(), t);
     };
 
     return (
@@ -494,16 +599,19 @@ export function Sidebar(props: {
             'is-dragging': draggingItem()?.kind === item().kind && draggingItem()?.id === item().id,
             'is-drop-before': dropBeforeKey() === key(),
             'is-menu-open': isMenuOpen(),
+            'is-settled-grace': settled(),
+            'is-attention-row': inAttention,
           },
         ]}
-        draggable={canManageGroups() || props.onReorderItems ? 'true' : 'false'}
+        draggable={!inAttention && (canManageGroups() || props.onReorderItems) ? 'true' : 'false'}
         onDragStart={(e) => {
+          if (inAttention) return;
           const current = item();
           setDraggingItem({ kind: current.kind, id: current.id });
           e.dataTransfer?.setData('text/plain', `${current.kind}:${current.id}`);
         }}
         onDragOver={(e) => {
-          if (!draggingItem()) return;
+          if (inAttention || !draggingItem()) return;
           e.preventDefault();
           setDropBeforeKey(key());
         }}
@@ -511,6 +619,7 @@ export function Sidebar(props: {
           if (dropBeforeKey() === key()) setDropBeforeKey(undefined);
         }}
         onDrop={(e) => {
+          if (inAttention) return;
           e.preventDefault();
           handleDropBeforeItem(item());
         }}
@@ -520,7 +629,7 @@ export function Sidebar(props: {
         }}
       >
         <a
-          class="sidebar-row"
+          class={['sidebar-row', { 'is-single-line': !subtitle() }]}
           href={linkHref()}
           aria-current={isSelected() ? 'page' : undefined}
           onClick={props.onNavigate}
@@ -531,33 +640,51 @@ export function Sidebar(props: {
               <GroupAvatar
                 members={(item() as Extract<UnifiedRosterItem, { kind: 'group' }>).memberBots}
                 size="small"
-                state={entityState('group', item().id)}
+                state={state()}
               />
             }
           >
-            <Avatar
-              bot={(item() as Extract<UnifiedRosterItem, { kind: 'bot' }>).bot}
-              size="small"
-              state={entityState('bot', item().id)}
-            />
+            <Avatar bot={(item() as Extract<UnifiedRosterItem, { kind: 'bot' }>).bot} size="small" state={state()} />
           </Show>
           <span class="entry-copy">
             <span class="sidebar-entry-title-row">
               <strong>{item().name}</strong>
-              <Show when={isWaiting(item().kind, item().id)}>
-                <span
-                  class="sidebar-waiting-dot"
-                  title={t('desktop.nav.waitingForYou')}
-                  aria-label={t('desktop.nav.waitingForYou')}
-                />
+              <Show when={inAttention && isPinned(item().kind, item().id)}>
+                <span class="sidebar-pinned-mark" title={t('common.list.pinned')} aria-label={t('common.list.pinned')}>
+                  <Icon name="pin" size="xs" />
+                </span>
               </Show>
               <Show when={item().kind === 'group'}>
                 <span class="sidebar-group-badge">
                   {(item() as Extract<UnifiedRosterItem, { kind: 'group' }>).groupChat.memberBotIds.length}
                 </span>
               </Show>
+              <Show
+                when={inAttention && att()}
+                fallback={
+                  <Show when={timeLabel()}>
+                    <span class="sidebar-row-time">{timeLabel()}</span>
+                  </Show>
+                }
+              >
+                {(entry) => (
+                  <span
+                    class={['sidebar-wait-chip', settled() ? 'is-handled' : `is-${entry().tier}`]}
+                    title={entry().summary || entry().title}
+                  >
+                    <span class="sidebar-wait-chip-dot" aria-hidden="true" />
+                    <span class="sidebar-wait-chip-label">
+                      {settled() ? t('common.list.handled') : formatAttentionChipLabel(entry(), t)}
+                    </span>
+                  </span>
+                )}
+              </Show>
             </span>
-            <span>{item().title}</span>
+            <Show when={subtitle()}>
+              <span class={['sidebar-row-subtitle', { 'is-attention': Boolean(inAttention && att() && !settled()) }]}>
+                {subtitle()}
+              </span>
+            </Show>
           </span>
         </a>
 
@@ -676,12 +803,23 @@ export function Sidebar(props: {
               fallback={<p class="sidebar-empty">{t('desktop.base.noFlows')}</p>}
             >
               <Show when={waitingFlows().length > 0}>
-                <div class="sidebar-group-label sidebar-group-label-waiting">
-                  {t('desktop.nav.waitingForYou2', { count: waitingFlows().length })}
+                <div
+                  class="sidebar-attention-section"
+                  onPointerEnter={() => setAttentionHovered(true)}
+                  onPointerLeave={() => setAttentionHovered(false)}
+                >
+                  <div class="sidebar-group-label sidebar-group-label-attention">
+                    <span
+                      class={['sidebar-attention-dot', waitingFlowsHasDecide() ? 'is-decide' : 'is-fix']}
+                      aria-hidden="true"
+                    />
+                    <span>{t('common.list.needsAttention')}</span>
+                    <span class="sidebar-attention-count">{waitingFlows().length}</span>
+                  </div>
+                  <For each={waitingFlows()} keyed={(flow) => flow.id}>
+                    {(flow) => renderFlowRow(flow, true)}
+                  </For>
                 </div>
-                <For each={waitingFlows()} keyed={(flow) => flow.id}>
-                  {(flow) => renderFlowRow(flow, true)}
-                </For>
                 <Show when={pinnedFlows().length === 0 && !hasFlowGroups() && regularFlows().length > 0}>
                   <div class="sidebar-group-label">{t('desktop.nav.allFlows')}</div>
                 </Show>
@@ -746,7 +884,9 @@ export function Sidebar(props: {
                             aria-expanded={!isCollapsed() ? 'true' : 'false'}
                             onClick={() => toggleCollapsed(collapseKey())}
                           >
-                            <Icon name={isCollapsed() ? 'next' : 'down'} size="xs" />
+                            <span class={['sidebar-folder-chevron', { 'is-open': !isCollapsed() }]}>
+                              <Icon name="next" size="xs" />
+                            </span>
                             <span class="sidebar-folder-name">{section().group.name}</span>
                             <span class="sidebar-folder-count">{section().items.length}</span>
                           </button>
@@ -771,11 +911,11 @@ export function Sidebar(props: {
                             </div>
                           </Show>
                         </div>
-                        <Show when={!isCollapsed()}>
+                        <Collapse open={!isCollapsed()}>
                           <For each={section().items} keyed={(flow) => flow.id}>
                             {(flow) => renderFlowRow(flow)}
                           </For>
-                        </Show>
+                        </Collapse>
                       </div>
                     );
                   }}
@@ -804,18 +944,36 @@ export function Sidebar(props: {
                         aria-expanded={!collapsedIds().has('__ungrouped_flows__') ? 'true' : 'false'}
                         onClick={() => toggleCollapsed('__ungrouped_flows__')}
                       >
-                        <Icon name={collapsedIds().has('__ungrouped_flows__') ? 'next' : 'down'} size="xs" />
+                        <span
+                          class={['sidebar-folder-chevron', { 'is-open': !collapsedIds().has('__ungrouped_flows__') }]}
+                        >
+                          <Icon name="next" size="xs" />
+                        </span>
                         <span class="sidebar-folder-name">{t('desktop.nav.ungrouped')}</span>
                         <span class="sidebar-folder-count">{ungroupedFlows().length}</span>
                       </button>
                     </div>
-                    <Show when={!collapsedIds().has('__ungrouped_flows__')}>
+                    <Collapse open={!collapsedIds().has('__ungrouped_flows__')}>
                       <For each={ungroupedFlows()} keyed={(flow) => flow.id}>
                         {(flow) => renderFlowRow(flow)}
                       </For>
-                    </Show>
+                    </Collapse>
                   </div>
                 </Show>
+              </Show>
+              <Show when={(props.archivedFlowsCount ?? 0) > 0}>
+                <div class="sidebar-folder-section" data-testid="sidebar-archived-flows-entry">
+                  <a
+                    class="nav-link"
+                    href={href('flows/archived')}
+                    aria-current={props.page === 'flows' && !props.selectedFlow ? 'page' : undefined}
+                    onClick={props.onNavigate}
+                  >
+                    <Icon name="history" />
+                    <span>{t('common.list.archivedFlows')}</span>
+                    <span class="sidebar-folder-count">{props.archivedFlowsCount}</span>
+                  </a>
+                </div>
               </Show>
             </Show>
           }
@@ -824,14 +982,25 @@ export function Sidebar(props: {
             when={allRosterItems().length > 0 || hasGroups()}
             fallback={<p class="sidebar-empty">{t('desktop.base.noBots')}</p>}
           >
-            {/* Waiting for user section */}
+            {/* Needs attention section above Pinned */}
             <Show when={waitingRoster().length > 0}>
-              <div class="sidebar-group-label sidebar-group-label-waiting">
-                {t('desktop.nav.waitingForYou2', { count: waitingRoster().length })}
+              <div
+                class="sidebar-attention-section"
+                onPointerEnter={() => setAttentionHovered(true)}
+                onPointerLeave={() => setAttentionHovered(false)}
+              >
+                <div class="sidebar-group-label sidebar-group-label-attention">
+                  <span
+                    class={['sidebar-attention-dot', waitingRosterHasDecide() ? 'is-decide' : 'is-fix']}
+                    aria-hidden="true"
+                  />
+                  <span>{t('common.list.needsAttention')}</span>
+                  <span class="sidebar-attention-count">{waitingRoster().length}</span>
+                </div>
+                <For each={waitingRoster()} keyed={(item) => `${item.kind}:${item.id}`}>
+                  {(item) => renderRosterRow(item, true)}
+                </For>
               </div>
-              <For each={waitingRoster()} keyed={(item) => `${item.kind}:${item.id}`}>
-                {(item) => renderRosterRow(item)}
-              </For>
               <Show when={pinnedRoster().length === 0 && !hasGroups() && regularRoster().length > 0}>
                 <div class="sidebar-group-label">{t('desktop.nav.allBots')}</div>
               </Show>
@@ -902,7 +1071,9 @@ export function Sidebar(props: {
                           aria-expanded={!isCollapsed() ? 'true' : 'false'}
                           onClick={() => toggleCollapsed(section().group.id)}
                         >
-                          <Icon name={isCollapsed() ? 'next' : 'down'} size="xs" />
+                          <span class={['sidebar-folder-chevron', { 'is-open': !isCollapsed() }]}>
+                            <Icon name="next" size="xs" />
+                          </span>
                           <span class="sidebar-folder-name">{section().group.name}</span>
                           <span class="sidebar-folder-count">{section().items.length}</span>
                         </button>
@@ -927,11 +1098,11 @@ export function Sidebar(props: {
                           </div>
                         </Show>
                       </div>
-                      <Show when={!isCollapsed()}>
+                      <Collapse open={!isCollapsed()}>
                         <For each={section().items} keyed={(item) => `${item.kind}:${item.id}`}>
                           {(item) => renderRosterRow(item)}
                         </For>
-                      </Show>
+                      </Collapse>
                     </div>
                   );
                 }}
@@ -961,16 +1132,18 @@ export function Sidebar(props: {
                       aria-expanded={!collapsedIds().has('__ungrouped__') ? 'true' : 'false'}
                       onClick={() => toggleCollapsed('__ungrouped__')}
                     >
-                      <Icon name={collapsedIds().has('__ungrouped__') ? 'next' : 'down'} size="xs" />
+                      <span class={['sidebar-folder-chevron', { 'is-open': !collapsedIds().has('__ungrouped__') }]}>
+                        <Icon name="next" size="xs" />
+                      </span>
                       <span class="sidebar-folder-name">{t('desktop.nav.ungrouped')}</span>
                       <span class="sidebar-folder-count">{ungroupedItems().length}</span>
                     </button>
                   </div>
-                  <Show when={!collapsedIds().has('__ungrouped__')}>
+                  <Collapse open={!collapsedIds().has('__ungrouped__')}>
                     <For each={ungroupedItems()} keyed={(item) => `${item.kind}:${item.id}`}>
                       {(item) => renderRosterRow(item)}
                     </For>
-                  </Show>
+                  </Collapse>
                 </div>
               </Show>
             </Show>
@@ -1003,159 +1176,20 @@ export function Sidebar(props: {
         )}
       </Show>
 
-      {/* Host switcher capsule — shown ONLY when >= 1 remote host is paired (AC-M19-6) */}
-      <Show when={remoteHosts().length > 0}>
-        <div class="sidebar-host-switcher">
-          <button
-            id="host-switcher-trigger"
-            class="host-switcher-pill"
-            data-testid="sidebar-host-switcher"
-            type="button"
-            popovertarget="host-switcher-popover"
-            aria-keyshortcuts="Meta+Shift+H Control+Shift+H"
-            title={t('desktop.nav.switchComputerH')}
-          >
-            <Show when={activeRemoteHost()} fallback={<span class="host-dot host-dot-local" aria-hidden="true" />}>
-              {(entry) => <ConnectionDot status={resolveClientConnectionIndicator(entry().connectionState).status} />}
-            </Show>
-            <span class="host-switcher-label">{activeRemoteHost()?.alias ?? t('desktop.nav.thisMac')}</span>
-            <Show when={activeRemoteHost() && activeRemoteHost()!.connectionState.kind !== 'online'}>
-              <span class="host-switcher-state">{routeTag(activeRemoteHost()!)}</span>
-            </Show>
-            <Show when={totalRemotePending() > 0 && activeHostId() === 'local'}>
-              <span class="nav-count">{totalRemotePending()}</span>
-            </Show>
-            <Icon name="down" size="xs" />
-          </button>
-          <div ref={hostMenu} class="action-popover host-switcher-menu" id="host-switcher-popover" popover="auto">
-            <button
-              type="button"
-              class="nav-link host-option"
-              data-testid="host-option-local"
-              aria-current={activeHostId() === 'local' ? 'true' : undefined}
-              onClick={() => pickHost('local')}
-            >
-              <span class="host-dot host-dot-local" aria-hidden="true" />
-              <span class="host-option-copy">
-                <strong>{t('desktop.nav.thisMac')}</strong>
-                <span>{t('desktop.nav.localWorkspace')}</span>
-              </span>
-              <Show when={activeHostId() === 'local'}>
-                <Icon name="check" />
-              </Show>
-            </button>
-            <For each={remoteHosts()}>
-              {(host) => (
-                <button
-                  type="button"
-                  class="nav-link host-option"
-                  aria-current={activeHostId() === host.hostId ? 'true' : undefined}
-                  onClick={() => pickHost(host.hostId)}
-                >
-                  <ConnectionDot status={resolveClientConnectionIndicator(host.connectionState).status} />
-                  <span class="host-option-copy">
-                    <strong>{host.alias}</strong>
-                    <span>
-                      {routeTag(host)} · {roleTag(host)}
-                    </span>
-                  </span>
-                  <Show when={host.pendingAttentionCount > 0}>
-                    <span class="nav-count">{host.pendingAttentionCount}</span>
-                  </Show>
-                  <Show when={activeHostId() === host.hostId}>
-                    <Icon name="check" />
-                  </Show>
-                </button>
-              )}
-            </For>
-            <div class="host-switcher-divider" role="separator" />
-            <button
-              type="button"
-              class="nav-link"
-              onClick={() => {
-                hostMenu?.hidePopover();
-                props.onConnectRemoteHost?.();
-              }}
-            >
-              <Icon name="plus" />
-              <span>{t('desktop.nav.connectRemoteComputer')}</span>
-            </button>
-          </div>
-        </div>
-      </Show>
-
-      <div class="sidebar-footer">
-        <a
-          class="icon-button outlined"
-          href={href('settings/overview')}
-          aria-label={t('desktop.base.settings')}
-          title={t('desktop.base.settings')}
-          aria-current={props.page === 'settings' ? 'page' : undefined}
-          onClick={props.onNavigate}
-        >
-          <Icon name="settings" />
-        </a>
-        <button class="sidebar-menu-trigger" type="button" popovertarget="workspace-actions">
-          <Icon name="layers" />
-          <span>{t('desktop.base.workspaceMenu')}</span>
-          <Show when={attention()}>
-            <span class="nav-count" aria-label={`${t('desktop.base.inbox')} ${attention()}`}>
-              {attention()}
-            </span>
-          </Show>
-          <Icon name="down" />
-        </button>
-        <div ref={menu} class="action-popover workspace-menu" id="workspace-actions" popover="auto">
-          <For each={operationsItems}>
-            {(item) => (
-              <a
-                class="nav-link"
-                href={href(item.key)}
-                aria-current={props.page === item.key ? 'page' : undefined}
-                onClick={navigate}
-              >
-                <Icon name={item.icon} />
-                <span>{t(`desktop.base.${item.key}`)}</span>
-                <Show when={item.key === 'inbox' && attention()}>
-                  <span class="nav-count">{attention()}</span>
-                </Show>
-              </a>
-            )}
-          </For>
-          <a class="nav-link" href={href(props.kind)} onClick={navigate}>
-            <Icon name={props.kind === 'bots' ? 'chat' : 'checklist'} />
-            <span>{t(props.kind === 'bots' ? 'desktop.base.allBots' : 'desktop.base.allFlows')}</span>
-          </a>
-          <Show when={props.desktop && props.onNewWindow}>
-            <button
-              class="nav-link"
-              type="button"
-              onClick={() => {
-                menu.hidePopover();
-                props.onNewWindow?.();
-              }}
-            >
-              <Icon name="split" />
-              <span>{t('desktop.nav.newWindow')}</span>
-            </button>
-          </Show>
-          <Show when={!props.desktop}>
-            <button
-              class="nav-link"
-              type="button"
-              onClick={() => {
-                menu.hidePopover();
-                props.onToggleExamples();
-              }}
-            >
-              <span class="icon">
-                <span class={['indicator', { 'indicator-on': props.examples }]} />
-              </span>
-              <span>{t(props.examples ? 'desktop.base.hideExamples' : 'desktop.base.showExamples')}</span>
-            </button>
-          </Show>
-        </div>
-      </div>
+      <SidebarFooter
+        page={props.page}
+        kind={props.kind}
+        desktop={props.desktop}
+        examples={props.examples}
+        attentionCount={attention()}
+        activeHostId={activeHostId()}
+        remoteHosts={remoteHosts()}
+        onSelectHost={props.onSelectHost}
+        onConnectRemoteHost={props.onConnectRemoteHost}
+        onNewWindow={props.onNewWindow}
+        onToggleExamples={props.onToggleExamples}
+        onNavigate={props.onNavigate}
+      />
     </aside>
   );
 }

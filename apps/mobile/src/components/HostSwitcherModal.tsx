@@ -4,6 +4,7 @@ import * as Haptics from 'expo-haptics';
 import { resolveClientConnectionIndicator } from '@tidehand/remote-protocol';
 import type { HostPoolEntryState } from '../features/hosts/hostPool';
 import { translateMobile, type MobileLanguage } from '../i18n';
+import { useAttentionStore } from '../stores/remoteStores';
 import { MOBILE_OVERLAY_COLORS } from '../theme/tokens';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { ConnectionDot, mobileConnectionStatusLabel } from './ConnectionDot';
@@ -27,6 +28,7 @@ export function HostSwitcherModal(props: {
   onClose: () => void;
 }) {
   const { theme } = useMobileTheme();
+  const unifiedInboxByHost = useAttentionStore((s) => s.unifiedInboxByHost);
   const [editingHostId, setEditingHostId] = useState<string | null>(null);
   const [aliasDraft, setAliasDraft] = useState('');
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
@@ -130,13 +132,17 @@ export function HostSwitcherModal(props: {
                     </Text>
                   </View>
 
-                  {entry.pendingAttentionCount > 0 ? (
-                    <View style={[styles.badge, { backgroundColor: theme.colors.action }]}>
-                      <Text style={{ color: theme.colors.onAction, fontSize: 11, fontWeight: '700' }}>
-                        {entry.pendingAttentionCount}
-                      </Text>
-                    </View>
-                  ) : null}
+                  {(() => {
+                    const actionableCount =
+                      unifiedInboxByHost[entry.profile.hostId]?.counts.actionable ?? entry.pendingAttentionCount;
+                    return actionableCount > 0 ? (
+                      <View style={[styles.badge, { backgroundColor: theme.colors.action }]}>
+                        <Text style={{ color: theme.colors.onAction, fontSize: 11, fontWeight: '700' }}>
+                          {actionableCount}
+                        </Text>
+                      </View>
+                    ) : null;
+                  })()}
 
                   {active ? <Reicon name="check" color={theme.colors.accent} size={16} boxSize={18} /> : null}
 

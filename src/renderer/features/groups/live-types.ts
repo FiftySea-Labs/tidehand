@@ -52,6 +52,8 @@ export interface GroupChat {
   createdAt: number;
   updatedAt: number;
   lastActivityAt: number;
+  lastMessagePreview?: string;
+  unreadCount?: number;
   remoteGrantMode?: 'read_only' | 'chat_isolated' | 'chat_shared';
 }
 

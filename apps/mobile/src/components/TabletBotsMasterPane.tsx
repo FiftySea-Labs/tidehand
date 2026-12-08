@@ -12,8 +12,21 @@ import {
 import * as Haptics from 'expo-haptics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
+import type { AvatarLiveState } from '@tidehand/avatar-kit';
+import {
+  deriveEntityAttentionMap,
+  resolveClientConnectionIndicator,
+  type EntityAttentionEntry,
+} from '@tidehand/remote-protocol';
 import { useRemoteActions } from '../context/RemoteAppContext';
 import type { MobileBotSummary } from '../features/bots/botChatStore';
+import {
+  formatMobileListTime,
+  indexActiveEntityRuns,
+  resolveMobileBotAvatarState,
+  resolveMobileBotSubtitle,
+  resolveMobileGroupAvatarState,
+} from '../features/groups/mobileListPresentation';
 import { partitionMobileRoster, type MobileRosterEntry } from '../features/groups/rosterLayout';
 import { useRosterPrefsStore } from '../features/groups/rosterPrefsStore';
 import {
@@ -25,10 +38,10 @@ import {
 } from '../features/security/aclPermissions';
 import { tMobile, translateMobile } from '../i18n';
 import { useAttentionStore, useHostSessionStore, useRosterStore, useRunStreamStore } from '../stores/remoteStores';
-import { resolveClientConnectionIndicator } from '@tidehand/remote-protocol';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { ConnectionDot } from './ConnectionDot';
 import { MobileBotAvatar, MobileGroupAvatar } from './EntityAvatar';
+import { MobileAttentionSectionHeader, MobileCollapsibleChevron, MobileWaitChip } from './MobileRosterRows';
 import { Reicon } from './Reicon';
 
 function formatHostPillLabel(raw?: string): string {
@@ -43,14 +56,18 @@ function formatHostPillLabel(raw?: string): string {
 }
 
 type MasterRow =
+  | { key: string; kind: 'attentionHeader'; label: string; count: number; hasDecide: boolean }
   | { key: string; kind: 'sectionLabel'; label: string }
   | { key: string; kind: 'groupHeader'; groupId: string; title: string; count: number; collapsed: boolean }
   | {
       key: string;
       kind: 'bot';
       entry: Extract<MobileRosterEntry, { kind: 'bot' }>;
-      isRunning: boolean;
-      hasPendingAttention: boolean;
+      avatarState: AvatarLiveState;
+      attention?: EntityAttentionEntry;
+      subtitle: string;
+      timeLabel: string;
+      pinnedMark: boolean;
       readOnly: boolean;
     }
   | {
@@ -58,7 +75,11 @@ type MasterRow =
       kind: 'groupChat';
       entry: Extract<MobileRosterEntry, { kind: 'group' }>;
       members: readonly MobileBotSummary[];
+      avatarState: AvatarLiveState;
+      attention?: EntityAttentionEntry;
       subtitle: string;
+      timeLabel: string;
+      pinnedMark: boolean;
       readOnly: boolean;
     };
 
@@ -75,7 +96,7 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
   activeEntityKind: 'bot' | 'group' | 'flow' | null;
   activeEntityId: string | null;
   onSelectBot: (botId: string, sessionId?: string) => void;
-  onSelectGroup: (groupId: string) => void;
+  onSelectGroup: (groupId: string, sessionId?: string) => void;
   onOpenHostSwitcher: () => void;
   onOpenSearch: () => void;
   onOpenCreate: () => void;
@@ -113,6 +134,8 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
     })),
   );
   const activeBotSet = useRunStreamStore((s) => s.activeBotIds);
+  const activeEntityRuns = useRunStreamStore((s) => s.activeEntityRuns);
+  const unifiedInbox = useAttentionStore((s) => s.unifiedInbox);
   const attentions = useAttentionStore((s) => s.attentions);
   const { refreshWorkspace } = useRemoteActions();
 
@@ -124,16 +147,25 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
   const allowCreateBot = canCreateBotOnHost(effectiveAcl, hostCapabilities);
   const allowGlobalSearch = canGlobalSearchOnHost(hostCapabilities);
   const showPlusAction = ownerAccess || allowCreateBot;
+  const hostOnline = connectionState.kind === 'online';
 
-  const pendingBotSet = useMemo(() => {
-    const ids = new Set<string>();
-    for (const item of attentions) {
-      if (item.status === 'pending' && typeof item.details?.botId === 'string') {
-        ids.add(item.details.botId);
-      }
+  const attentionMap = useMemo(
+    () =>
+      deriveEntityAttentionMap({
+        inbox: unifiedInbox,
+        attentions,
+        includeFixTier: true,
+      }),
+    [attentions, unifiedInbox],
+  );
+  const activeRunsByKey = useMemo(() => indexActiveEntityRuns(activeEntityRuns), [activeEntityRuns]);
+  const pinnedKeySet = useMemo(() => {
+    const set = new Set<string>();
+    for (const pin of sidebarPrefs?.pins ?? []) {
+      set.add(`${pin.kind}:${pin.id}`);
     }
-    return ids;
-  }, [attentions]);
+    return set;
+  }, [sidebarPrefs]);
   const botsById = useMemo(() => new Map(bots.map((b) => [b.id, b])), [bots]);
 
   const roster = useMemo(
@@ -143,48 +175,110 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
         groupChats,
         botGroups,
         sidebarPrefs,
+        attentionMap,
         ownerAccess,
       }),
-    [botGroups, bots, groupChats, ownerAccess, sidebarPrefs],
+    [attentionMap, botGroups, bots, groupChats, ownerAccess, sidebarPrefs],
   );
 
   const flatRows = useMemo<MasterRow[]>(() => {
     const rows: MasterRow[] = [];
-    const appendEntries = (entries: readonly MobileRosterEntry[], sectionKey: string) => {
+    const appendEntries = (entries: readonly MobileRosterEntry[], sectionKey: string, inAttentionSection: boolean) => {
       for (const entry of entries) {
         if (entry.kind === 'group') {
           const gc = entry.groupChat;
+          const attention = attentionMap.get(`group:${gc.id}`);
+          const activeRun = activeRunsByKey.get(`group:${gc.id}`);
           const members = gc.memberBotIds
             .map((id) => botsById.get(id))
             .filter((b): b is MobileBotSummary => Boolean(b));
-          const subtitle =
+          const membersFallback =
             members.length > 0
               ? members
                   .slice(0, 3)
                   .map((m) => m.name)
                   .join(' · ')
               : tMobile(language, 'mobile.bots.groupChat');
+          const avatarState = resolveMobileGroupAvatarState({
+            groupChat: gc,
+            attention,
+            activeRun,
+            hostOnline,
+          });
+          const subtitle =
+            resolveMobileBotSubtitle({
+              attention,
+              avatarState,
+              activeRun,
+              lastMessagePreview: gc.lastMessagePreview || membersFallback,
+              language,
+            }) || membersFallback;
+          const timeLabel =
+            attention || avatarState === 'working' || avatarState === 'thinking'
+              ? ''
+              : formatMobileListTime(gc.lastActivityAt ?? gc.updatedAt, language);
           rows.push({
             key: `${sectionKey}:group:${gc.id}`,
             kind: 'groupChat',
             entry,
             members,
+            avatarState,
+            attention,
             subtitle,
+            timeLabel,
+            pinnedMark: inAttentionSection && pinnedKeySet.has(`group:${gc.id}`),
             readOnly: getGroupAclMode(effectiveAcl, gc.id) === 'read_only',
           });
         } else {
           const bot = entry.bot;
+          const attention = attentionMap.get(`bot:${bot.id}`);
+          const activeRun = activeRunsByKey.get(`bot:${bot.id}`);
+          const avatarState = resolveMobileBotAvatarState({
+            bot,
+            attention,
+            activeRun,
+            isStreamingActive: activeBotSet.has(bot.id),
+            hostOnline,
+          });
+          const subtitle = resolveMobileBotSubtitle({
+            attention,
+            avatarState,
+            activeRun,
+            lastMessagePreview: bot.lastMessagePreview,
+            language,
+          });
+          const timeLabel =
+            attention || avatarState === 'working' || avatarState === 'thinking'
+              ? ''
+              : formatMobileListTime(bot.lastActivityAt ?? bot.updatedAt, language);
           rows.push({
             key: `${sectionKey}:bot:${bot.id}`,
             kind: 'bot',
             entry,
-            isRunning: activeBotSet.has(bot.id),
-            hasPendingAttention: pendingBotSet.has(bot.id),
+            avatarState,
+            attention,
+            subtitle,
+            timeLabel,
+            pinnedMark: inAttentionSection && pinnedKeySet.has(`bot:${bot.id}`),
             readOnly: getBotAclMode(effectiveAcl, bot.id) === 'read_only',
           });
         }
       }
     };
+
+    if (roster.pendingEntries.length > 0) {
+      const hasDecide = roster.pendingEntries.some(
+        (entry) => attentionMap.get(`${entry.kind}:${entry.id}`)?.tier === 'decide',
+      );
+      rows.push({
+        key: 'sec:attention',
+        kind: 'attentionHeader',
+        label: tMobile(language, 'common.list.needsAttention'),
+        count: roster.pendingEntries.length,
+        hasDecide,
+      });
+      appendEntries(roster.pendingEntries, 'attention', true);
+    }
 
     if (roster.pinnedEntries.length > 0) {
       rows.push({
@@ -192,11 +286,11 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
         kind: 'sectionLabel',
         label: tMobile(language, 'mobile.bots.pinned'),
       });
-      appendEntries(roster.pinnedEntries, 'pinned');
+      appendEntries(roster.pinnedEntries, 'pinned', false);
     }
 
     if (!roster.hasGroups) {
-      appendEntries(roster.regularEntries, 'regular');
+      appendEntries(roster.regularEntries, 'regular', false);
     } else {
       for (const { group, items } of roster.groupedSections) {
         const collapsed = Boolean(collapsedGroups[group.id]);
@@ -208,7 +302,7 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
           count: items.length,
           collapsed,
         });
-        if (!collapsed) appendEntries(items, `grp:${group.id}`);
+        if (!collapsed) appendEntries(items, `grp:${group.id}`, false);
       }
       if (roster.ungroupedEntries.length > 0) {
         const collapsed = Boolean(collapsedGroups.__ungrouped__);
@@ -220,11 +314,22 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
           count: roster.ungroupedEntries.length,
           collapsed,
         });
-        if (!collapsed) appendEntries(roster.ungroupedEntries, 'ungrouped');
+        if (!collapsed) appendEntries(roster.ungroupedEntries, 'ungrouped', false);
       }
     }
     return rows;
-  }, [activeBotSet, botsById, collapsedGroups, effectiveAcl, language, pendingBotSet, roster]);
+  }, [
+    activeBotSet,
+    activeRunsByKey,
+    attentionMap,
+    botsById,
+    collapsedGroups,
+    effectiveAcl,
+    hostOnline,
+    language,
+    pinnedKeySet,
+    roster,
+  ]);
 
   const handleRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -237,6 +342,17 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
 
   const renderRow = useCallback(
     ({ item }: ListRenderItemInfo<MasterRow>) => {
+      if (item.kind === 'attentionHeader') {
+        return (
+          <MobileAttentionSectionHeader
+            label={item.label}
+            count={item.count}
+            hasDecide={item.hasDecide}
+            theme={theme}
+            compact
+          />
+        );
+      }
       if (item.kind === 'sectionLabel') {
         return (
           <Text style={[styles.sectionLabel, { color: theme.colors.muted }]} numberOfLines={1}>
@@ -247,11 +363,11 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
       if (item.kind === 'groupHeader') {
         return (
           <Pressable onPress={() => toggleBotGroupCollapsed(item.groupId)} style={styles.groupHeader}>
-            <Reicon
-              name={item.collapsed ? 'chevronRight' : 'chevronDown'}
+            <MobileCollapsibleChevron
+              collapsed={item.collapsed}
               color={theme.colors.muted}
               size={13}
-              boxSize={16}
+              reduceMotion={theme.reduceMotion}
             />
             <Text style={[styles.groupHeaderTitle, { color: theme.colors.muted }]} numberOfLines={1}>
               {item.title}
@@ -269,9 +385,11 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
             testID={`tabletMaster.group.${gc.id}`}
             onPress={() => {
               if (Platform.OS === 'ios') {
-                void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {
+                  // Best-effort haptics.
+                });
               }
-              onSelectGroup(gc.id);
+              onSelectGroup(gc.id, item.attention?.sessionId);
             }}
             onLongPress={() => onOpenEntryActions(item.entry)}
             style={({ pressed }) => [
@@ -282,15 +400,35 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
             ]}
           >
             <View style={[styles.activeDot, { backgroundColor: selected ? theme.colors.accent : 'transparent' }]} />
-            <MobileGroupAvatar members={item.members} fallbackId={gc.id} fallbackName={gc.name} size={34} />
+            <MobileGroupAvatar
+              members={item.members}
+              fallbackId={gc.id}
+              fallbackName={gc.name}
+              size={34}
+              state={item.avatarState}
+              cutoutColor={selected ? theme.colors.selected : theme.colors.surface}
+            />
             <View style={styles.rowBody}>
+              <View style={styles.rowTitleLine}>
+                <Text
+                  style={[styles.rowTitle, { color: theme.colors.text, fontWeight: selected ? '600' : '500' }]}
+                  numberOfLines={1}
+                >
+                  {gc.name}
+                </Text>
+                {item.pinnedMark ? <Reicon name="pin" color={theme.colors.muted} size={11} boxSize={13} /> : null}
+                <View style={styles.rowTrailing}>
+                  {item.attention ? (
+                    <MobileWaitChip attention={item.attention} language={language} theme={theme} />
+                  ) : item.timeLabel ? (
+                    <Text style={[styles.rowTime, { color: theme.colors.muted }]}>{item.timeLabel}</Text>
+                  ) : null}
+                </View>
+              </View>
               <Text
-                style={[styles.rowTitle, { color: theme.colors.text, fontWeight: selected ? '600' : '500' }]}
+                style={[styles.rowSub, { color: item.attention ? theme.colors.textSecondary : theme.colors.muted }]}
                 numberOfLines={1}
               >
-                {gc.name}
-              </Text>
-              <Text style={[styles.rowSub, { color: theme.colors.muted }]} numberOfLines={1}>
                 {item.subtitle}
               </Text>
             </View>
@@ -300,7 +438,6 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
 
       const bot = item.entry.bot;
       const selected = activeEntityKind === 'bot' && activeEntityId === bot.id;
-      const avatarState = item.hasPendingAttention ? 'waiting' : item.isRunning ? 'working' : 'idle';
 
       return (
         <Pressable
@@ -309,7 +446,7 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
             if (Platform.OS === 'ios') {
               void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
             }
-            onSelectBot(bot.id);
+            onSelectBot(bot.id, item.attention?.sessionId);
           }}
           onLongPress={() => onOpenEntryActions(item.entry)}
           style={({ pressed }) => [
@@ -320,7 +457,12 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
           ]}
         >
           <View style={[styles.activeDot, { backgroundColor: selected ? theme.colors.accent : 'transparent' }]} />
-          <MobileBotAvatar bot={bot} size={34} state={avatarState} />
+          <MobileBotAvatar
+            bot={bot}
+            size={34}
+            state={item.avatarState}
+            cutoutColor={selected ? theme.colors.selected : theme.colors.surface}
+          />
           <View style={styles.rowBody}>
             <View style={styles.rowTitleLine}>
               <Text
@@ -329,15 +471,23 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
               >
                 {bot.name}
               </Text>
-              {item.hasPendingAttention ? (
-                <View style={[styles.statusBadgeDot, { backgroundColor: theme.colors.warningFg }]} />
-              ) : item.isRunning ? (
-                <View style={[styles.statusBadgeDot, { backgroundColor: theme.colors.accent }]} />
-              ) : null}
+              {item.pinnedMark ? <Reicon name="pin" color={theme.colors.muted} size={11} boxSize={13} /> : null}
+              <View style={styles.rowTrailing}>
+                {item.attention ? (
+                  <MobileWaitChip attention={item.attention} language={language} theme={theme} />
+                ) : item.timeLabel ? (
+                  <Text style={[styles.rowTime, { color: theme.colors.muted }]}>{item.timeLabel}</Text>
+                ) : null}
+              </View>
             </View>
-            <Text style={[styles.rowSub, { color: theme.colors.muted }]} numberOfLines={1}>
-              {bot.summary || bot.role || translateMobile(language, 'tabBots')}
-            </Text>
+            {item.subtitle ? (
+              <Text
+                style={[styles.rowSub, { color: item.attention ? theme.colors.textSecondary : theme.colors.muted }]}
+                numberOfLines={1}
+              >
+                {item.subtitle}
+              </Text>
+            ) : null}
           </View>
         </Pressable>
       );
@@ -349,12 +499,8 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
       onOpenEntryActions,
       onSelectBot,
       onSelectGroup,
-      theme.colors.accent,
-      theme.colors.muted,
-      theme.colors.quiet,
-      theme.colors.selected,
-      theme.colors.text,
-      theme.colors.warningFg,
+      theme,
+      toggleBotGroupCollapsed,
     ],
   );
 
@@ -552,17 +698,23 @@ const styles = StyleSheet.create({
   rowTitleLine: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 5,
+    minWidth: 0,
   },
   rowTitle: {
     fontSize: 14,
     flexShrink: 1,
   },
-  statusBadgeDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
+  rowTrailing: {
+    marginLeft: 'auto',
+    flexDirection: 'row',
+    alignItems: 'center',
     flexShrink: 0,
+  },
+  rowTime: {
+    fontSize: 11,
+    fontWeight: '500',
+    fontVariant: ['tabular-nums'],
   },
   rowSub: {
     fontSize: 12,
