@@ -357,12 +357,12 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
     const isSafetyFloor = Boolean(options?.safetyFloorCategory);
     const hasHighRiskReason =
       typeof options?.sensitiveReason === 'string' && HIGH_RISK_SENSITIVE_REASONS.has(options.sensitiveReason);
-    // Invariant: any safety-floor category is always high risk, non-bypassable on trusted
-    // upgrade, and ineligible for session/rule auto-remembering regardless of caller options.
-    const riskLevel: 'low' | 'medium' | 'high' = isSafetyFloor
-      ? 'high'
-      : (options?.riskLevel ?? (options?.destructive || isGroupChannel || hasHighRiskReason ? 'high' : 'medium'));
-    const isHighRisk = riskLevel === 'high' || options?.destructive === true || isSafetyFloor || hasHighRiskReason;
+    // Invariant: safety-floor, destructive, group-channel, and high-risk-reason calls
+    // must NEVER be downgraded below 'high' by caller options, and safety-floor calls are
+    // always non-bypassable on trusted upgrade and ineligible for session/rule auto-remembering.
+    const forceHighRisk = isSafetyFloor || options?.destructive === true || isGroupChannel || hasHighRiskReason;
+    const riskLevel: 'low' | 'medium' | 'high' = forceHighRisk ? 'high' : (options?.riskLevel ?? 'medium');
+    const isHighRisk = riskLevel === 'high' || forceHighRisk;
     const nonBypassableOnTrustedUpgrade = Boolean(options?.nonBypassableOnTrustedUpgrade || isSafetyFloor);
 
     // Unattended fail-closed ALWAYS precedes session memory and persistent approval rules.
@@ -553,23 +553,20 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
     const rawReason = typeof details.reason === 'string' ? details.reason : undefined;
     const isSafetyFloor =
       typeof details.safetyFloorCategory === 'string' && details.safetyFloorCategory.trim().length > 0;
+    const hasHighRiskReason = rawReason !== undefined && HIGH_RISK_SENSITIVE_REASONS.has(rawReason);
     const isDestructive =
-      details.destructive === true ||
-      details.riskLevel === 'high' ||
-      isSafetyFloor ||
-      (rawReason !== undefined && HIGH_RISK_SENSITIVE_REASONS.has(rawReason));
+      details.destructive === true || details.riskLevel === 'high' || isSafetyFloor || hasHighRiskReason;
     const isGroupChannel = isExternalGroupChannel(execution.run);
     const isRemoteOrigin =
       execution.run.request.origin?.kind === 'remote' || execution.run.request.origin?.kind === 'remote_mobile';
     const runPolicy = resolveRunPolicy(execution.run);
     const nonOwner = isNonOwnerRun(execution.run, runPolicy);
-    const riskLevel: 'low' | 'medium' | 'high' = isSafetyFloor
+    const forceHighRisk = isSafetyFloor || isDestructive || isGroupChannel || hasHighRiskReason;
+    const riskLevel: 'low' | 'medium' | 'high' = forceHighRisk
       ? 'high'
       : details.riskLevel === 'low' || details.riskLevel === 'medium' || details.riskLevel === 'high'
         ? details.riskLevel
-        : isDestructive || isGroupChannel
-          ? 'high'
-          : 'medium';
+        : 'medium';
     const failClosed = details.failClosedOnApproval === true || isUnattendedFailClosedRun(execution.run);
     if (failClosed) {
       const effectiveReason = rawReason ?? (isGroupChannel ? 'GROUP_CHAT_MUTATION_APPROVAL' : 'TOOL_APPROVAL_REQUIRED');

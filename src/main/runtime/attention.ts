@@ -275,7 +275,7 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
       if (typeof d.safetyFloorCategory === 'string' && d.safetyFloorCategory.length > 0) continue;
       if (d.nonBypassableOnTrustedUpgrade === true) continue;
       if (d.riskLevel === 'high' || d.destructive === true || d.shellCatastrophic === true) continue;
-      if (d.external === true) continue;
+      if (d.external === true || d.externalFile === true || d.outsideWorkspace === true) continue;
       if (d.approvalRoute === 'owner_dm_only' || d.ownerDmOnly === true || d.requesterOnly === true) continue;
       const approvalKind =
         typeof d.type === 'string' ? d.type : typeof d.approvalType === 'string' ? d.approvalType : undefined;

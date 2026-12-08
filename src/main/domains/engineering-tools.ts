@@ -32,6 +32,7 @@ import {
 } from './fs-async-guard';
 import { assertNoSecretFields, assertOwnerSettingsWrite } from './settings-tools';
 import { assessShellCommand } from '../policy/shell-guard';
+import type { TrustedSafetyFloorCategory } from '../policy/trusted-policy';
 import { discoverLocalSshConfigHosts, type DiscoveredSshConfigHost } from './ssh-config-discovery';
 import { within } from './skills';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
@@ -490,6 +491,8 @@ export async function executeEngineeringTool(deps: {
       destructive?: boolean;
       riskLevel?: 'low' | 'medium' | 'high';
       approvalType?: string;
+      safetyFloorCategory?: TrustedSafetyFloorCategory;
+      nonBypassableOnTrustedUpgrade?: boolean;
     },
   ) => Promise<void>;
 }): Promise<Data> {
@@ -906,6 +909,9 @@ export async function executeEngineeringTool(deps: {
           destructive: sshShellAssessment.catastrophic,
           riskLevel: 'high',
           approvalType: 'engineering_ssh',
+          ...(sshShellAssessment.catastrophic
+            ? { safetyFloorCategory: 'catastrophic_shell' as const, nonBypassableOnTrustedUpgrade: true }
+            : {}),
         },
       );
     }

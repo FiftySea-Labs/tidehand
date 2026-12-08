@@ -584,7 +584,7 @@ test('group channel and non-owner remote runs are blocked from mutating product 
     });
     const settled = await waitForRunSettled(harness.runtime, submitted.runId);
     assert.equal(settled.status, 'succeeded');
-    assert.equal(groupErrorCode, 'SETTINGS_GROUP_FORBIDDEN');
+    assert.equal(groupErrorCode, 'TOOL_NOT_AVAILABLE');
     assert.equal(harness.appearance.getPreference().mode, 'auto');
   } finally {
     await harness.cleanup();

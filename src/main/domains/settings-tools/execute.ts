@@ -1,5 +1,5 @@
 import type { Data } from '../../../shared/host';
-import { executeAppCapabilities, executeOpenSettingsLink } from './capabilities-and-links';
+import { assertOwnerControlScope, executeAppCapabilities, executeOpenSettingsLink } from './capabilities-and-links';
 import { executeAppSettingsReset, executeAppSettingsUpdate } from './mutations';
 import {
   APP_CAPABILITIES_SPEC,
@@ -12,6 +12,11 @@ export type { ExecuteSettingsToolDeps };
 
 export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promise<Data> {
   if (deps.name === APP_CAPABILITIES_SPEC.name) {
+    const rawScope = deps.input?.scope;
+    const rawSection = deps.input?.section;
+    if (rawScope === 'control' || (rawScope === undefined && typeof rawSection === 'string' && rawSection.trim())) {
+      assertOwnerControlScope(deps.execution.run, deps.nonOwnerRun);
+    }
     return executeAppCapabilities(deps);
   }
   if (deps.name === OPEN_SETTINGS_LINK_SPEC.name) {

@@ -481,7 +481,10 @@ export function createCodex(
               inputSchema: tool.inputSchema,
             };
           });
-          const handle = input.sessionMode === 'resume_owned' ? parseCodexHandle(identity, input.handle) : undefined;
+          const handle =
+            input.sessionMode === 'resume_owned' && execProfile?.nonOwner !== true
+              ? parseCodexHandle(identity, input.handle)
+              : undefined;
           const resumed = !!handle;
           const developerInstructions = buildCodexDeveloperInstructions(
             input.messages,
@@ -495,17 +498,18 @@ export function createCodex(
             ...threadPerms,
             ...(developerInstructions ? { developerInstructions } : {}),
           };
+          const requireEphemeral = input.sessionMode === 'new_ephemeral' || execProfile?.nonOwner === true;
           const opened = handle
             ? await client.call('thread/resume', { ...setup, threadId: handle, excludeTurns: true })
             : await client.call('thread/start', {
                 ...setup,
-                ephemeral: input.sessionMode === 'new_ephemeral',
+                ephemeral: requireEphemeral,
                 ...(dynamicTools.length ? { dynamicTools } : {}),
               });
           const thread = record(opened.thread);
           const rawThreadId = str(thread.id);
           assertCodexThreadPermissions(opened, execProfile, cwd);
-          if (!rawThreadId || (input.sessionMode === 'new_ephemeral' && thread.ephemeral !== true)) {
+          if (!rawThreadId || (requireEphemeral && thread.ephemeral !== true)) {
             throw new HostError('MODEL_SESSION_ISOLATION_UNVERIFIED');
           }
           const threadId: string = rawThreadId;

@@ -269,9 +269,8 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
         if (!isExternalChannel) {
           registerSpec(OFFER_MOBILE_ACTIONS_SPEC);
         }
-        if (capSnapshot.byId.app_control.ready || interactiveBotMessage) {
-          // Product introspection (`app_capabilities` / `open_settings_link`) remains available
-          // to interactive BOT turns; mutation tools self-guard on owner 1:1 provenance.
+        if (!nonOwner && !isGroupChannel && (capSnapshot.byId.app_control.ready || interactiveBotMessage)) {
+          // Product introspection & settings tools are strictly restricted to owner 1:1 turns.
           for (const spec of SETTINGS_TOOL_SPECS) registerSpec(spec);
         }
         if (!isGroupChannel && !isNativeGroupChat) {

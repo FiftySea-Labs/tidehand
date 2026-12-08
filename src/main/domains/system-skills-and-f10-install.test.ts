@@ -485,7 +485,8 @@ test('Non-trusted external local-path skill install succeeds via F10 confirmatio
       false,
     );
 
-    // 3. External .zip with scripts in `ask` mode flags SKILL_PACKAGE_CONTAINS_SCRIPTS and respects deny
+    // 3. External .zip with scripts in `ask` mode prompts SKILL_EXTERNAL_LOCAL_INSTALL BEFORE reading the file,
+    //    then prompts SKILL_PACKAGE_CONTAINS_SCRIPTS after inspection and respects deny on either gate.
     h.domains.handlers['bots.save']({
       id: bot.id,
       expectedVersion: bot.version,
@@ -513,12 +514,16 @@ test('Non-trusted external local-path skill install succeeds via F10 confirmatio
     }) as { runId: string };
     await h.runtime.runs.wait(runZipDeny.runId);
     assert.equal(deniedErr?.code, 'TOOL_APPROVAL_DENIED');
-    const zipPrompt = h.createdAttentions.at(-1);
-    assert.equal(zipPrompt?.details?.reason, 'SKILL_PACKAGE_CONTAINS_SCRIPTS');
-    assert.ok(String(zipPrompt?.details?.argumentSummary ?? '').includes('externalSource'));
+    const preReadPrompt = h.createdAttentions.at(-1);
+    assert.equal(preReadPrompt?.details?.reason, 'SKILL_EXTERNAL_LOCAL_INSTALL');
+    assert.equal(preReadPrompt?.details?.riskLevel, 'high');
+    assert.equal(preReadPrompt?.details?.safetyFloorCategory, 'executable_skill');
+    assert.equal(preReadPrompt?.details?.nonBypassableOnTrustedUpgrade, true);
+    assert.ok(String(preReadPrompt?.details?.argumentSummary ?? '').includes('externalSource'));
 
-    // Allow external .zip in `ask` mode -> succeeds
+    // Allow external .zip in `ask` mode -> prompts SKILL_EXTERNAL_LOCAL_INSTALL then SKILL_PACKAGE_CONTAINS_SCRIPTS -> succeeds
     denyNext = false;
+    const promptsBeforeAllow = h.createdAttentions.length;
     let zipInstallRes: Data | undefined;
     h.setOnExecute(async (execution, attemptId) => {
       zipInstallRes = (await execution.callTool(attemptId, 'tc-ext-zip-allow', 'tool_call', {
@@ -533,6 +538,12 @@ test('Non-trusted external local-path skill install succeeds via F10 confirmatio
     }) as { runId: string };
     await h.runtime.runs.wait(runZipAllow.runId);
     assert.equal(zipInstallRes?.created, true);
+    const zipPrompts = h.createdAttentions.slice(promptsBeforeAllow);
+    assert.equal(zipPrompts.length, 2, 'External zip with scripts must require pre-read + script confirmation');
+    assert.equal(zipPrompts[0]?.details?.reason, 'SKILL_EXTERNAL_LOCAL_INSTALL');
+    assert.equal(zipPrompts[1]?.details?.reason, 'SKILL_PACKAGE_CONTAINS_SCRIPTS');
+    assert.equal(zipPrompts[1]?.details?.safetyFloorCategory, 'executable_skill');
+    assert.equal(zipPrompts[1]?.details?.nonBypassableOnTrustedUpgrade, true);
     const afterZip = h.domains.handlers['skills.list']({}) as Array<{ name: string }>;
     assert.ok(afterZip.some((s) => s.name === 'External Zip Helper'));
   } finally {

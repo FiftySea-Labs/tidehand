@@ -8,7 +8,13 @@ import type { Data, HostResponse, Run } from '../../../shared/host';
 import { openWorkspace } from '../../storage/sqlite';
 import { createRemoteEventBus } from '../event-bus';
 import { createRemoteGateway, type RemoteDeviceContext } from '../gateway';
-import { createRemoteAclEnforcer, createRemoteAclStore, OWNER_PRINCIPAL_ID, RPC_ACL_POLICIES } from '../acl';
+import {
+  createRemoteAclEnforcer,
+  createRemoteAclStore,
+  OWNER_PRINCIPAL_ID,
+  REGISTERED_RPC_RESULT_FILTER_ACTIONS,
+  RPC_ACL_POLICIES,
+} from '../acl';
 
 /**
  * Non-owner write actions that create or trigger runs or invoke LLM calls.
@@ -101,6 +107,103 @@ const NON_LLM_WRITE_ACTIONS = new Set<string>([
   'inbox.undo',
 ]);
 
+/**
+ * Non-owner-accessible read actions whose results MUST pass through an explicit
+ * entry in `RPC_RESULT_FILTERS` (`result-filters.ts`) to strip unauthorized rows/fields.
+ */
+const RESULT_FILTERED_READ_ACTIONS = new Set<string>([
+  'bots.list',
+  'bots.get',
+  'botGroups.list',
+  'flowGroups.list',
+  'groupChats.list',
+  'groupChats.get',
+  'groupChats.sessions.list',
+  'groupChats.messages.page',
+  'groupChats.rounds.get',
+  'conversations.list',
+  'conversations.search',
+  'conversations.context',
+  'conversations.deletePreview',
+  'conversations.rewindPreview',
+  'flows.list',
+  'grants.list',
+  'schedules.list',
+  'runs.list',
+  'runs.children',
+  'attention.list',
+  'followUps.list',
+  'botTasks.list',
+  'attachments.list',
+  'turnChanges.list',
+  'turnChanges.get',
+  'controlActions.list',
+  'inbox.snapshot',
+  'models.list',
+  'usage.summary',
+  'usage.breakdown',
+]);
+
+/**
+ * Non-owner-accessible read actions whose scoping is enforced inside the remote gateway
+ * handler itself (returning per-principal filtered projections or host summaries).
+ */
+const GATEWAY_SCOPED_READ_ACTIONS = new Set<string>([
+  'remote.hostSummary',
+  'remote.syncSnapshot',
+  'search.global',
+  'library.list',
+  'library.get',
+  'library.preview',
+  'remote.transferPullChunk',
+  'composer.mentionCatalog',
+  'conversations.openBot',
+  'usage.quotas',
+]);
+
+/**
+ * Non-owner-accessible read actions strictly gated by a single-resource or capability
+ * policy evaluator (`bot_read`, `session`, `flow_read`, `run_read`, `memory_read`,
+ * `workspace_bot_read`, `custom`) returning data exclusively within that authorized resource.
+ */
+const POLICY_GATED_SCOPED_READ_ACTIONS = new Set<string>([
+  'conversations.page',
+  'conversations.exportMarkdown',
+  'memory.list',
+  'memory.search',
+  'memory.budget',
+  'memory.curationHistory',
+  'memory.previewUndoCurationBatch',
+  'memory.curationSettings',
+  'flows.get',
+  'flows.history',
+  'flows.version',
+  'flows.exportMarkdown',
+  'schedules.occurrences',
+  'schedules.preview',
+  'runs.get',
+  'runs.events',
+  'runs.steerCapability',
+  'artifacts.list',
+  'attention.getFullPayload',
+  'workspace.listFiles',
+  'workspace.tree',
+  'remote.workspaceReadFile',
+]);
+
+/**
+ * Non-owner-accessible read actions returning static/per-principal UI metadata with no
+ * cross-principal secrets or host-private state.
+ */
+const SAFE_PUBLIC_METADATA_READ_ACTIONS = new Set<string>([
+  'appearance.get',
+  'avatars.get',
+  'sidebarPrefs.get',
+  'models.readinessSummary',
+  'onboarding.probe',
+  'onboarding.templates',
+]);
+
 function createRatchetEnv() {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-acl-ratchet-'));
   const store = openWorkspace(dir);
@@ -173,6 +276,24 @@ function createRatchetEnv() {
       memoryAccess: 'none',
     },
     quota: { dailyTokenLimit: 1_000 },
+  });
+
+  store.put('bot_sessions', {
+    id: 'sess-member',
+    botId: 'bot-1',
+    title: 'Member Session',
+    ownerPrincipalId: member.id,
+    visibility: 'private',
+  });
+  store.put('messages', {
+    id: 'm1',
+    botId: 'bot-1',
+    sessionId: 'sess-shared',
+    seq: 1,
+    role: 'user',
+    text: 'Member message',
+    runId: 'run-member-bot',
+    createdAt: 1003,
   });
 
   const ownerQueuedRun: Run = {
@@ -355,7 +476,7 @@ test('ACL ratchet: every non-owner write action is classified and all run/LLM tr
       'conversations.send': { botId: 'bot-1', sessionId: 'sess-shared', text: 'hello' },
       'conversations.retry': { botId: 'bot-1', runId: env.memberBotRun.id },
       'conversations.editAndResend': { botId: 'bot-1', sessionId: 'sess-shared', messageId: 'm1', text: 'edited' },
-      'conversations.compact': { botId: 'bot-1', sessionId: 'sess-shared' },
+      'conversations.compact': { botId: 'bot-1', sessionId: 'sess-member' },
       'conversations.askSideQuestion': { botId: 'bot-1', sessionId: 'sess-shared', text: 'quick question' },
       'runs.steerActive': { botId: 'bot-1', sessionId: 'sess-shared', text: 'pivot' },
       'followUps.respond': { id: 'fu-1', botId: 'bot-1', requestId: 'req-fu', text: 'reply' },
@@ -725,6 +846,123 @@ test('ACL ratchet: single-run mutations block cross-principal queued and running
         `Expected delta-sync-v1 auto-subscription for topic run:${autoRunId}`,
       );
     }
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('ACL ratchet: every non-owner read/custom action is classified, result-filter coverage holds, and compound selectors fail closed', () => {
+  const env = createRatchetEnv();
+  try {
+    const nonOwnerReadActions = Object.entries(REMOTE_ACTION_CONTRACTS)
+      .filter(([action, spec]) => spec.kind === 'read' && RPC_ACL_POLICIES[action]?.kind !== 'owner_only')
+      .map(([action]) => action);
+
+    const allReadSets = [
+      RESULT_FILTERED_READ_ACTIONS,
+      GATEWAY_SCOPED_READ_ACTIONS,
+      POLICY_GATED_SCOPED_READ_ACTIONS,
+      SAFE_PUBLIC_METADATA_READ_ACTIONS,
+    ];
+
+    const unclassified = nonOwnerReadActions.filter((action) => !allReadSets.some((set) => set.has(action)));
+    assert.deepEqual(
+      unclassified,
+      [],
+      `Unclassified non-owner read actions require ACL & result-filter audit: ${unclassified.join(', ')}`,
+    );
+
+    const seen = new Set<string>();
+    const duplicates: string[] = [];
+    for (const set of allReadSets) {
+      for (const action of set) {
+        if (seen.has(action)) duplicates.push(action);
+        seen.add(action);
+      }
+    }
+    assert.deepEqual(duplicates, [], `Read actions cannot appear in multiple ratchet sets: ${duplicates.join(', ')}`);
+
+    const stale = [...seen].filter((action) => !nonOwnerReadActions.includes(action));
+    assert.deepEqual(stale, [], `Stale read actions in ratchet classification: ${stale.join(', ')}`);
+
+    const missingResultFilters = [...RESULT_FILTERED_READ_ACTIONS].filter(
+      (action) => !REGISTERED_RPC_RESULT_FILTER_ACTIONS.has(action),
+    );
+    assert.deepEqual(
+      missingResultFilters,
+      [],
+      `Read actions requiring result-filters are missing entries in RPC_RESULT_FILTERS: ${missingResultFilters.join(', ')}`,
+    );
+
+    // Compound selector safety on turnChanges.list / get / applyAction and controlActions.list.
+    env.store.put('flows', { id: 'flow-secret', name: 'Private Flow', archived: false });
+    env.store.put('bots', { id: 'bot-secret', name: 'Private Bot', role: 'Secret', archived: false });
+    env.store.put('bot_sessions', {
+      id: 'sess-owner-private',
+      botId: 'bot-1',
+      title: 'Owner Private',
+      ownerPrincipalId: OWNER_PRINCIPAL_ID,
+      visibility: 'private',
+    });
+    env.store.put('runs', {
+      id: 'run-secret-flow',
+      status: 'succeeded',
+      lastSeq: 1,
+      createdAt: 1006,
+      text: '',
+      request: {
+        requestId: 'req-secret-flow',
+        trigger: 'flow_manual',
+        executor: { kind: 'flow', id: 'flow-secret' },
+        target: {},
+        origin: { kind: 'desktop', principalId: OWNER_PRINCIPAL_ID },
+      },
+    } satisfies Run);
+    env.store.put('turn_change_sets', {
+      id: 'cs-secret-flow',
+      botId: 'flow:flow-secret',
+      sessionId: 'flow-run-1',
+      runId: 'run-secret-flow',
+    });
+
+    // Mixing botId + flowId on turnChanges.list/get MUST fail closed (no parameter shadowing).
+    assert.equal(
+      env.enforcer.authorizeRpc(env.member, 'turnChanges.list', { botId: 'bot-1', flowId: 'flow-secret' }).allowed,
+      false,
+    );
+    assert.equal(
+      env.enforcer.authorizeRpc(env.member, 'turnChanges.get', {
+        botId: 'bot-1',
+        flowId: 'flow-secret',
+        changeSetId: 'cs-secret-flow',
+      }).allowed,
+      false,
+    );
+    // Unauthorized flowId without botId MUST return FLOW_NOT_FOUND.
+    const unauthFlowChanges = env.enforcer.authorizeRpc(env.member, 'turnChanges.list', { flowId: 'flow-secret' });
+    assert.equal(unauthFlowChanges.allowed, false);
+    assert.equal(unauthFlowChanges.code, 'FLOW_NOT_FOUND');
+
+    // controlActions.list: passing authorized botId alongside unauthorized runId MUST NOT short-circuit.
+    const shadowedControl = env.enforcer.authorizeRpc(env.member, 'controlActions.list', {
+      botId: 'bot-1',
+      runId: 'run-secret-flow',
+    });
+    assert.equal(shadowedControl.allowed, false);
+    assert.equal(shadowedControl.code, 'RUN_NOT_FOUND');
+
+    // controlActions.list: bare botId without sessionId or runId is forbidden for non-owners.
+    const bareBotControl = env.enforcer.authorizeRpc(env.member, 'controlActions.list', { botId: 'bot-1' });
+    assert.equal(bareBotControl.allowed, false);
+    assert.equal(bareBotControl.code, 'ACL_FORBIDDEN');
+
+    // followUps.list: unauthorized and nonexistent bots return uniform BOT_NOT_FOUND (no existence oracle).
+    const unauthFu = env.enforcer.authorizeRpc(env.member, 'followUps.list', { botId: 'bot-secret' });
+    const missingFu = env.enforcer.authorizeRpc(env.member, 'followUps.list', { botId: 'bot-does-not-exist' });
+    assert.equal(unauthFu.allowed, false);
+    assert.equal(unauthFu.code, 'BOT_NOT_FOUND');
+    assert.equal(missingFu.allowed, false);
+    assert.equal(missingFu.code, 'BOT_NOT_FOUND');
   } finally {
     env.cleanup();
   }

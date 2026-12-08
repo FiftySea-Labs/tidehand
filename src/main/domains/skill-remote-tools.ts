@@ -287,6 +287,8 @@ export async function executeSkillRemoteTool(deps: ExecuteSkillRemoteToolDeps): 
           destructive: approvalDecision.destructive,
           riskLevel: approvalDecision.riskLevel,
           approvalType: 'skill_lifecycle',
+          safetyFloorCategory: 'executable_skill',
+          nonBypassableOnTrustedUpgrade: true,
         },
       );
     }

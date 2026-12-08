@@ -244,24 +244,29 @@ export async function dispatch(
   const baseSelection = parseSelection(configured);
   const hostedRole = roleRoute(store, baseSelection, execution);
   const selection = hostedRole ? { kind: 'modelRoute' as const, routeId: hostedRole.id } : baseSelection;
-  const isOwned =
-    run.request.executor.kind === 'bot' && prepared.sessionMode !== 'new_ephemeral' && !!prepared.sessionRef;
-  const sessionId = isOwned ? computeHarnessSessionKey(run.request.executor.id, prepared.sessionRef!) : undefined;
-  const rawSessionId = run.request.target.sessionId ?? prepared.sessionRef;
-  const previous = sessionId ? store.get<OwnedSession>(TABLE.session, sessionId) : undefined;
-  const preferred =
-    prepared.sessionMode === 'resume_owned' &&
-    prepared.contextFingerprint &&
-    prepared.contextFingerprint === previous?.fingerprint
-      ? previous
-      : undefined;
-  const handoffPolicy = readCrossProviderHandoffPolicy(store);
   const nonOwnerOrigin =
     (typeof run.request.origin?.principalId === 'string' &&
       run.request.origin.principalId.trim().length > 0 &&
       run.request.origin.principalId.trim() !== 'owner') ||
     isNonOwnerChannelOrigin(run.request.origin);
   const isGroupChannel = run.request.origin?.kind === 'channel' && run.request.origin?.chatType === 'group';
+  const isolatedPrincipalSession = nonOwnerOrigin || isGroupChannel || prepared.metadata?.nonOwner === true;
+  const isOwned =
+    !isolatedPrincipalSession &&
+    run.request.executor.kind === 'bot' &&
+    prepared.sessionMode !== 'new_ephemeral' &&
+    !!prepared.sessionRef;
+  const sessionId = isOwned ? computeHarnessSessionKey(run.request.executor.id, prepared.sessionRef!) : undefined;
+  const rawSessionId = run.request.target.sessionId ?? prepared.sessionRef;
+  const previous = sessionId ? store.get<OwnedSession>(TABLE.session, sessionId) : undefined;
+  const preferred =
+    !isolatedPrincipalSession &&
+    prepared.sessionMode === 'resume_owned' &&
+    prepared.contextFingerprint &&
+    prepared.contextFingerprint === previous?.fingerprint
+      ? previous
+      : undefined;
+  const handoffPolicy = readCrossProviderHandoffPolicy(store);
   const explicitSwitch = Boolean(
     !nonOwnerOrigin &&
       !isGroupChannel &&
@@ -953,7 +958,7 @@ export async function dispatch(
           },
         };
       }
-      if (sessionId && run.request.origin?.switchOnce !== true) {
+      if (sessionId && !isolatedPrincipalSession && run.request.origin?.switchOnce !== true) {
         const decoratorStamps = Array.isArray(prepared.metadata?.contextFingerprintStamps)
           ? (prepared.metadata.contextFingerprintStamps as unknown[]).filter(
               (s): s is string => typeof s === 'string' && s.length > 0,
@@ -1035,13 +1040,9 @@ export async function dispatch(
           continue;
         }
       }
+      const isSessionRefused = code === 'MODEL_SESSION_REFUSED' || isRefusedSessionMessage(rawErrorText);
       const refusedStaleSession =
-        wantOwned &&
-        !rotatedStaleSession &&
-        !output &&
-        !effect &&
-        Boolean(sessionId) &&
-        (code === 'MODEL_SESSION_REFUSED' || isRefusedSessionMessage(rawErrorText));
+        wantOwned && !rotatedStaleSession && !output && !effect && Boolean(sessionId) && isSessionRefused;
       if (refusedStaleSession && sessionId) {
         rotatedStaleSession = true;
         forceFreshSession = true;
@@ -1055,7 +1056,11 @@ export async function dispatch(
         retry = next;
         continue;
       }
-      const effectiveCode = isContextOverflow ? 'MODEL_CONTEXT_OVERFLOW' : code;
+      const effectiveCode = isContextOverflow
+        ? 'MODEL_CONTEXT_OVERFLOW'
+        : isSessionRefused
+          ? 'MODEL_SESSION_REFUSED'
+          : code;
       const effectiveDiagDetails = isContextOverflow
         ? {
             ...(diagDetails ?? {}),
@@ -1108,7 +1113,11 @@ export async function dispatch(
         }
         continue;
       }
-      if (outcome === 'failed') {
+      if (
+        outcome === 'failed' ||
+        effectiveCode === 'MODEL_CONTEXT_OVERFLOW' ||
+        effectiveCode === 'MODEL_SESSION_REFUSED'
+      ) {
         execution.phase(attemptId, 'terminal', { code: effectiveCode, accepted, output, effect });
         throw new HostError(effectiveCode, effectiveDiagDetails);
       }
