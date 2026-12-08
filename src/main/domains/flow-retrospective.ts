@@ -632,24 +632,38 @@ export function createFlowRetrospective(deps: FlowRetrospectiveDeps) {
   function settle(run: Run, prepared: PreparedRun | undefined): void {
     const flowId = run.request.executor.id;
     const nowMs = clock();
+    const origin = run.request.origin as Data | undefined;
+    const baseFlowVersion =
+      typeof prepared?.metadata?.baseFlowVersion === 'number'
+        ? prepared.metadata.baseFlowVersion
+        : typeof origin?.baseFlowVersion === 'number'
+          ? origin.baseFlowVersion
+          : undefined;
+    const flow = store.get<Flow>('flows', flowId);
+    if (!flow || flow.archived || (baseFlowVersion !== undefined && flow.version !== baseFlowVersion)) {
+      return;
+    }
+    if (run.status === 'cancelled') {
+      return;
+    }
+
     const state = getState(flowId);
 
     const recordDiagnosticFailure = (reason: FlowRetrospectiveFailureReason, detail?: string) => {
-      const flow = store.get<Flow>('flows', flowId);
       const nextFailures = state.consecutiveDiagFailures + 1;
       const backoffUntil = nowMs + retrospectiveBackoffMs(nextFailures);
       const safeDetail = detail ? redactText(detail, 240) : undefined;
       saveState({
         ...state,
         version: state.version + 1,
-        ...(flow ? { lastAnalyzedVersion: flow.version } : {}),
+        lastAnalyzedVersion: flow.version,
         consecutiveDiagFailures: nextFailures,
         backoffUntil,
         lastDiagFailedAt: nowMs,
         lastDiagFailureReason: reason,
         lastDiagFailureDetail: safeDetail,
         lastDiagRunId: run.id,
-        lastDiagFlowVersion: flow?.version,
+        lastDiagFlowVersion: flow.version,
         updatedAt: nowMs,
       });
       retroLog.warn('Flow retrospective diagnosis failed', {
@@ -671,13 +685,6 @@ export function createFlowRetrospective(deps: FlowRetrospectiveDeps) {
         run.error ||
         `Run ended with status ${run.status}`;
       recordDiagnosticFailure('run_failed', runDetail);
-      return;
-    }
-
-    const flow = store.get<Flow>('flows', flowId);
-    const baseFlowVersion =
-      typeof prepared.metadata.baseFlowVersion === 'number' ? prepared.metadata.baseFlowVersion : undefined;
-    if (!flow || flow.archived || (baseFlowVersion !== undefined && flow.version !== baseFlowVersion)) {
       return;
     }
 

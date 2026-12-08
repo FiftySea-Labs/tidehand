@@ -184,8 +184,12 @@ export default function FlowDetailScreen() {
   const retroSupported = ownerAccess && hostCapabilities.has('unified-inbox-v1') && !isArchived;
   const [pendingSuggestion, setPendingSuggestion] = useState<MobileFlowOptimizationView | null>(null);
   const [retroRunning, setRetroRunning] = useState(false);
+  const [retroPollingActive, setRetroPollingActive] = useState(false);
   const [lastRetroFailure, setLastRetroFailure] = useState<MobileFlowRetrospectiveFailure | null>(null);
   const retroSeqRef = useRef(0);
+  const triggerInFlightRef = useRef(false);
+  const pollErrorCountRef = useRef(0);
+  const lastInboxGeneratedAtRef = useRef<number | undefined>(unifiedInboxGeneratedAt);
   const [showSuggestionSheet, setShowSuggestionSheet] = useState(false);
   const [retroToast, setRetroToast] = useState<FlowRetroToastState | null>(null);
   const retroToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -228,21 +232,41 @@ export default function FlowDetailScreen() {
   const flowNameRef = useRef<string | undefined>(flow?.name);
   flowNameRef.current = flow?.name;
 
+  // Reset retrospective state immediately when switching between Flows (e.g. iPad split detail).
+  useEffect(() => {
+    retroSeqRef.current += 1;
+    triggerInFlightRef.current = false;
+    pollErrorCountRef.current = 0;
+    setPendingSuggestion(null);
+    setRetroRunning(false);
+    setRetroPollingActive(false);
+    setLastRetroFailure(null);
+  }, [flowId]);
+
   const refreshRetrospective = useCallback(
-    async (overrideFlowName?: string) => {
+    async (overrideFlowName?: string, opts?: { fromPoll?: boolean }) => {
       if (!flowId || !retroSupported) {
         setPendingSuggestion(null);
         setRetroRunning(false);
+        setRetroPollingActive(false);
         setLastRetroFailure(null);
         return;
       }
       const seq = ++retroSeqRef.current;
-      const retro = await listFlowRetrospective(flowId).catch(() => ({
-        items: [],
-        inFlight: false,
-        lastFailure: undefined,
-      }));
+      const retro = await listFlowRetrospective(flowId);
       if (unmountedRef.current || retroSeqRef.current !== seq) return;
+      if (retro.fetchFailed) {
+        if (opts?.fromPoll) {
+          pollErrorCountRef.current += 1;
+          if (pollErrorCountRef.current >= 5) {
+            pollErrorCountRef.current = 0;
+            setRetroRunning(false);
+            setRetroPollingActive(false);
+          }
+        }
+        return;
+      }
+      pollErrorCountRef.current = 0;
       const latestPending = retro.items.find((s) => s.status === 'pending');
       setPendingSuggestion(
         latestPending
@@ -251,7 +275,9 @@ export default function FlowDetailScreen() {
             })
           : null,
       );
-      setRetroRunning(Boolean(retro.inFlight));
+      const inFlight = Boolean(retro.inFlight);
+      setRetroRunning(inFlight);
+      setRetroPollingActive(inFlight);
       setLastRetroFailure(!latestPending && retro.lastFailure ? retro.lastFailure : null);
     },
     [flowId, listFlowRetrospective, retroSupported],
@@ -355,7 +381,9 @@ export default function FlowDetailScreen() {
   );
 
   const handleTriggerRetrospective = useCallback(async () => {
-    if (!flowId || retroRunning) return;
+    if (!flowId || retroRunning || triggerInFlightRef.current) return;
+    triggerInFlightRef.current = true;
+    pollErrorCountRef.current = 0;
     setLastRetroFailure(null);
     setRetroRunning(true);
     setActiveTab('runs');
@@ -366,28 +394,38 @@ export default function FlowDetailScreen() {
       }
       if (res.kind === 'stage_a') {
         setRetroRunning(false);
+        setRetroPollingActive(false);
+      } else if (res.kind === 'queued') {
+        setRetroPollingActive(true);
       }
       await refreshRetrospective();
     } catch (err) {
       setRetroRunning(false);
+      setRetroPollingActive(false);
       setErrorBanner(formatRemoteErrorMessage(err, language));
+    } finally {
+      triggerInFlightRef.current = false;
     }
   }, [flowId, language, refreshRetrospective, retroRunning, showRetroToast, triggerFlowRetrospective]);
 
-  // Poll lightweight retrospective status while an analysis run is in flight.
+  // Poll lightweight retrospective status while an analysis run is confirmed in flight.
   useEffect(() => {
-    if (!retroRunning || !retroSupported || !flowId) return;
+    if (!retroPollingActive || !retroSupported || !flowId) return;
     const timer = setInterval(() => {
-      void refreshRetrospective();
+      if (triggerInFlightRef.current) return;
+      void refreshRetrospective(undefined, { fromPoll: true });
     }, 2_500);
     return () => clearInterval(timer);
-  }, [flowId, refreshRetrospective, retroRunning, retroSupported]);
+  }, [flowId, refreshRetrospective, retroPollingActive, retroSupported]);
 
-  // Refresh immediately when Unified Inbox push arrives while analysis is running.
+  // Refresh immediately when a *new* Unified Inbox snapshot arrives while analysis is running.
   useEffect(() => {
-    if (!retroRunning || !retroSupported || !flowId || !unifiedInboxGeneratedAt) return;
-    void refreshRetrospective();
-  }, [flowId, refreshRetrospective, retroRunning, retroSupported, unifiedInboxGeneratedAt]);
+    const prev = lastInboxGeneratedAtRef.current;
+    lastInboxGeneratedAtRef.current = unifiedInboxGeneratedAt;
+    if (!retroPollingActive || !retroSupported || !flowId || triggerInFlightRef.current) return;
+    if (!unifiedInboxGeneratedAt || unifiedInboxGeneratedAt === prev) return;
+    void refreshRetrospective(undefined, { fromPoll: true });
+  }, [flowId, refreshRetrospective, retroPollingActive, retroSupported, unifiedInboxGeneratedAt]);
 
   useEffect(() => {
     if (liveRun && !isLiveActive) {

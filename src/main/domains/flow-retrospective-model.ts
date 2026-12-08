@@ -135,8 +135,7 @@ export type FlowRetrospectiveFailureReason =
   | 'run_failed'
   | 'empty_output'
   | 'invalid_json'
-  | 'schema_validation_failed'
-  | 'flow_changed';
+  | 'schema_validation_failed';
 
 export interface FlowRetrospectiveLastFailure {
   at: number;
@@ -246,6 +245,12 @@ const patchOpSchema = z
   })
   .passthrough();
 
+const proposedPatchSchema = z.object({
+  summary: z.string().trim().min(1),
+  definitionPatch: z.record(z.string(), z.unknown()).nullish(),
+  ops: z.array(patchOpSchema).nullish(),
+});
+
 const rawOutputSchema = z.object({
   rootCauseCategory: categoryEnum,
   secondaryCategories: z.array(categoryEnum).nullish(),
@@ -270,13 +275,8 @@ const rawOutputSchema = z.object({
       }),
     )
     .min(1),
-  proposedPatch: z
-    .object({
-      summary: z.string().trim().min(1),
-      definitionPatch: z.record(z.string(), z.unknown()).nullish(),
-      ops: z.array(patchOpSchema).nullish(),
-    })
-    .nullish(),
+  // Validated separately so an empty `{}` or malformed patch degrades gracefully to advisory-only.
+  proposedPatch: z.unknown().optional(),
 });
 
 /** Computes a compact deterministic signature for a set of failure traits on a Flow version. */
@@ -333,24 +333,36 @@ export function parseRetrospectiveOutputWithDiagnostics(rawText: string): Retros
     return { ok: false, reason: 'empty_output', detail: 'Model returned an empty diagnostic response.' };
   }
 
-  let candidate = trimmed;
-  const fence = /```(?:json)?\s*([\s\S]*?)```/i.exec(trimmed);
-  if (fence?.[1]) {
-    candidate = fence[1].trim();
-  } else {
-    const start = trimmed.indexOf('{');
-    const end = trimmed.lastIndexOf('}');
-    if (start !== -1 && end > start) {
-      candidate = trimmed.slice(start, end + 1);
+  let parsed: unknown;
+  let parsedDirectly = false;
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    try {
+      parsed = JSON.parse(trimmed);
+      parsedDirectly = true;
+    } catch {
+      // Fall back to fence / brace extraction below.
     }
   }
 
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(candidate);
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : 'JSON parse error';
-    return { ok: false, reason: 'invalid_json', detail: softTruncate(`Invalid diagnostic JSON: ${msg}`, 200) };
+  if (!parsedDirectly) {
+    let candidate = trimmed;
+    const fence = /```(?:json)?\s*([\s\S]*?)```/i.exec(trimmed);
+    if (fence?.[1]) {
+      candidate = fence[1].trim();
+    } else {
+      const start = trimmed.indexOf('{');
+      const end = trimmed.lastIndexOf('}');
+      if (start !== -1 && end > start) {
+        candidate = trimmed.slice(start, end + 1);
+      }
+    }
+
+    try {
+      parsed = JSON.parse(candidate);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'JSON parse error';
+      return { ok: false, reason: 'invalid_json', detail: softTruncate(`Invalid diagnostic JSON: ${msg}`, 200) };
+    }
   }
 
   const checked = rawOutputSchema.safeParse(parsed);
@@ -380,8 +392,13 @@ export function parseRetrospectiveOutputWithDiagnostics(rawText: string): Retros
     detail: softTruncate(r.detail, 360),
     ...(r.actionHint ? { actionHint: r.actionHint } : {}),
   }));
-  const normalizedOps = data.proposedPatch?.ops
-    ? data.proposedPatch.ops.slice(0, 20).map((op) => stripNullFields(op as Record<string, unknown>) as FlowGraphOp)
+  const parsedPatch =
+    data.proposedPatch && typeof data.proposedPatch === 'object'
+      ? proposedPatchSchema.safeParse(data.proposedPatch)
+      : undefined;
+  const validPatch = parsedPatch?.success ? parsedPatch.data : undefined;
+  const normalizedOps = validPatch?.ops
+    ? validPatch.ops.slice(0, 20).map((op) => stripNullFields(op as Record<string, unknown>) as FlowGraphOp)
     : undefined;
 
   return {
@@ -394,11 +411,11 @@ export function parseRetrospectiveOutputWithDiagnostics(rawText: string): Retros
       summary: softTruncate(data.summary, 500),
       evidence,
       recommendations,
-      ...(data.proposedPatch
+      ...(validPatch
         ? {
             proposedPatch: {
-              summary: softTruncate(data.proposedPatch.summary, 240),
-              ...(data.proposedPatch.definitionPatch ? { definitionPatch: data.proposedPatch.definitionPatch } : {}),
+              summary: softTruncate(validPatch.summary, 240),
+              ...(validPatch.definitionPatch ? { definitionPatch: validPatch.definitionPatch } : {}),
               ...(normalizedOps ? { ops: normalizedOps } : {}),
             },
           }

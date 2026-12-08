@@ -80,6 +80,7 @@ export interface MobileFlowRetrospectiveListResponse {
   cooldownUntil?: number;
   backoffUntil?: number;
   lastFailure?: MobileFlowRetrospectiveFailure;
+  fetchFailed?: boolean;
 }
 
 function normalizeCategory(raw: unknown): FlowOptimizationRootCauseCategory {

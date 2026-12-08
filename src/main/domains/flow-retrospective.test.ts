@@ -1252,6 +1252,36 @@ test('AC-13: parseRetrospectiveOutput tolerates null proposedPatch, overlong pro
   if (!emptyRes.ok) {
     assert.equal(emptyRes.reason, 'empty_output');
   }
+
+  // Empty proposedPatch `{}` / empty summary / malformed op degrade gracefully to advisory-only instead of rejecting diagnosis.
+  for (const badPatch of [{}, { summary: '' }, { summary: 'Invalid op', ops: [{ op: 'not_a_real_op' }] }]) {
+    const degraded = parseRetrospectiveOutput(
+      JSON.stringify({
+        rootCauseCategory: 'external_dependency',
+        confidence: 'medium',
+        title: 'External block',
+        summary: 'Requires approval',
+        evidence: [],
+        recommendations: [{ title: 'Check policy', detail: 'Review unattended rules' }],
+        proposedPatch: badPatch,
+      }),
+    );
+    assert.ok(degraded, 'Empty or malformed proposedPatch must degrade to advisory-only');
+    assert.equal(degraded.proposedPatch, undefined);
+  }
+
+  // Direct raw JSON containing triple backticks inside prose strings must parse directly without fence truncation.
+  const jsonWithBackticks = JSON.stringify({
+    rootCauseCategory: 'definition_design',
+    confidence: 'high',
+    title: 'Shell command formatting error',
+    summary: 'Step failed when running:\n```bash\n./backup.sh --automatic\n```\nFix quoting.',
+    evidence: [{ runId: 'run-1', stepId: 's3', detail: 'Exit code 2' }],
+    recommendations: [{ title: 'Fix script args', detail: 'Quote path safely' }],
+  });
+  const parsedWithBackticks = parseRetrospectiveOutput(jsonWithBackticks);
+  assert.ok(parsedWithBackticks, 'Raw JSON with embedded markdown fences must parse directly');
+  assert.ok(parsedWithBackticks.summary.includes('./backup.sh --automatic'));
 });
 
 test('AC-14 & AC-15: resolveLanguage reads settings/desktop zh-CN and list exposes/clears lastFailure across failures, retries, and version bumps', () => {
@@ -1376,6 +1406,44 @@ test('AC-14 & AC-15: resolveLanguage reads settings/desktop zh-CN and list expos
       lastFailure?: FlowRetrospectiveLastFailure;
     };
     assert.equal(listedAfterBump.lastFailure, undefined, 'Version bump must clear stale lastFailure');
+
+    // CR regression: settling a cancelled or stale-version retrospective run after v2 -> v3 bump must NEVER write lastFailure/backoff onto v3.
+    const v2Flow = flows.get(flow.id);
+    putFlowRun(store, v2Flow, {
+      id: 'run-fail-v2',
+      status: 'failed',
+      error: 'TOOL_APPROVAL_UNATTENDED_BLOCKED',
+      createdAt: nowMs + 1_000,
+    });
+    const staleQueued = retro.handlers['flows.retrospective.trigger']({ flowId: flow.id }) as {
+      kind: 'queued';
+      run: Run;
+    };
+    const stalePrepared = retro.prepare(staleQueued.run);
+
+    // User saves v3 while v2 retrospective run is in flight -> cancels old run and resets state.
+    flows.handlers['flows.save']({
+      id: flow.id,
+      expectedVersion: v2Flow.version,
+      name: v2Flow.name,
+      goal: 'v3 goal',
+      output: v2Flow.output,
+      steps: v2Flow.steps,
+    });
+
+    // Runtime subsequently settles the cancelled v2 run (both with prepared and without prepared, e.g. FLOW_DEFINITION_CHANGED).
+    const cancelledStaleRun: Run = { ...staleQueued.run, status: 'cancelled', error: 'EXECUTION_CANCELLED' };
+    store.put('runs', cancelledStaleRun);
+    retro.settle(cancelledStaleRun, stalePrepared);
+    retro.settle({ ...staleQueued.run, status: 'failed', error: 'FLOW_DEFINITION_CHANGED' }, undefined);
+
+    const listedV3 = retro.handlers['flows.retrospective.list']({ flowId: flow.id }) as {
+      lastFailure?: FlowRetrospectiveLastFailure;
+      backoffUntil?: number;
+    };
+    assert.equal(listedV3.lastFailure, undefined, 'Settling stale v2 diagnostic run must not pollute v3 lastFailure');
+    assert.equal(listedV3.backoffUntil, undefined, 'Settling stale v2 diagnostic run must not set backoff on v3');
+    assert.equal(retro.getState(flow.id).consecutiveDiagFailures, 0);
   } finally {
     cleanup();
   }

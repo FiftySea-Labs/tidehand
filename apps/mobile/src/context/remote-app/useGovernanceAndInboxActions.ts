@@ -251,7 +251,7 @@ export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
       targetHostId?: string,
     ): Promise<MobileFlowRetrospectiveListResponse> => {
       const resolved = resolveHostRpc(targetHostId);
-      if (!resolved) return { items: [], inFlight: false };
+      if (!resolved) return { items: [], inFlight: false, fetchFailed: true };
       try {
         const res = await resolved.rpc.invoke<MobileFlowRetrospectiveListResponse>('flows.retrospective.list', {
           flowId,
@@ -266,7 +266,7 @@ export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
           lastFailure: res?.lastFailure,
         };
       } catch {
-        return { items: [], inFlight: false };
+        return { items: [], inFlight: false, fetchFailed: true };
       }
     },
     [resolveHostRpc],
