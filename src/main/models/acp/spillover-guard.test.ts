@@ -3,10 +3,10 @@ import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import type { Data, ToolDefinition } from '../../../shared/host';
+import { type Data, HostError, type ToolDefinition } from '../../../shared/host';
 import { createToolResultCache } from '../../domains/tool-result-cache';
-import { createAntigravity } from '../antigravity';
-import { ANTIGRAVITY_TOKEN_FILE } from '../antigravity-profile';
+import { buildAntigravitySpilloverRoots, createAntigravity } from '../antigravity';
+import { ANTIGRAVITY_APP_DATA, ANTIGRAVITY_TOKEN_FILE } from '../antigravity-profile';
 import type { ToolExecutionProfile } from '../execution-profile';
 import { ChildProcesses, processEnv } from '../process';
 import type { Connection } from '../types';
@@ -14,7 +14,7 @@ import { executeAcpTurn } from './driver';
 import { createAcpToolBridge } from './http-mcp-bridge';
 import { createAcpPermissionGate } from './permission-gate';
 import { AcpSessionPool } from './session-pool';
-import { isAuthorizedSpilloverReadPermission } from './spillover-guard';
+import { isAuthorizedSpilloverReadPermission, type SpilloverReadOnlyRoot } from './spillover-guard';
 
 const PERM_OPTIONS = [
   { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
@@ -41,23 +41,30 @@ test('isAuthorizedSpilloverReadPermission allows strictly scoped session spillov
     await mkdir(otherStepsDir, { recursive: true });
 
     const validOutput = join(step8Dir, 'output.txt');
+    const dotDotPrefixedOutput = join(step8Dir, '..output.txt');
     const otherOutput = join(otherStepsDir, 'output.txt');
     const transcriptFile = join(logsDir, 'transcript.jsonl');
     const tokenFile = join(appDir, ANTIGRAVITY_TOKEN_FILE);
+    const tokenInSteps = join(step8Dir, ANTIGRAVITY_TOKEN_FILE);
+    const acpTokenInSteps = join(step8Dir, 'acp_token.json');
     const dotenvInSteps = join(step8Dir, '.env');
     const escapingLink = join(step8Dir, 'escape.txt');
 
     await writeFile(validOutput, 'full tool output\n', 'utf8');
+    await writeFile(dotDotPrefixedOutput, 'leading double-dot filename\n', 'utf8');
     await writeFile(otherOutput, 'other session output\n', 'utf8');
     await writeFile(transcriptFile, '{}\n', 'utf8');
     await writeFile(tokenFile, '{"token":"secret"}\n', 'utf8');
+    await writeFile(tokenInSteps, '{"token":"secret"}\n', 'utf8');
+    await writeFile(acpTokenInSteps, '{"refresh_token":"secret"}\n', 'utf8');
     await writeFile(dotenvInSteps, 'SECRET=1\n', 'utf8');
     await writeFile(outsideSecret, 'top secret\n', 'utf8');
     await symlink(outsideSecret, escapingLink);
 
+    const spilloverRoots = buildAntigravitySpilloverRoots(geminiDir, 'antigravity-cli', sid);
     const relValid = `../gemini-local/antigravity-cli/brain/${sid}/.system_generated/steps/8/output.txt`;
 
-    // 1. Valid forms: locations, rawInput.Path, args.Path, and title-only fallback.
+    // 1. Valid forms: locations, rawInput.Path, args.Path, title-only fallback, standard ACP v1 omitted name, and `..` filename.
     assert.equal(
       isAuthorizedSpilloverReadPermission(
         {
@@ -67,7 +74,7 @@ test('isAuthorizedSpilloverReadPermission allows strictly scoped session spillov
             locations: [{ path: relValid }],
           },
         },
-        [stepsDir],
+        spilloverRoots,
         cwd,
       ),
       true,
@@ -78,10 +85,10 @@ test('isAuthorizedSpilloverReadPermission allows strictly scoped session spillov
           toolCall: {
             name: 'read_file',
             kind: 'read',
-            rawInput: { Path: relValid, StartLine: 1, EndLine: 200 },
+            rawInput: { Path: relValid, StartLine: 1, EndLine: 200, ByteOffset: 0 },
           },
         },
-        [stepsDir],
+        spilloverRoots,
         cwd,
       ),
       true,
@@ -95,7 +102,7 @@ test('isAuthorizedSpilloverReadPermission allows strictly scoped session spillov
             args: { Path: validOutput },
           },
         },
-        [stepsDir],
+        spilloverRoots,
         cwd,
       ),
       true,
@@ -109,17 +116,64 @@ test('isAuthorizedSpilloverReadPermission allows strictly scoped session spillov
             title: `File ${relValid}`,
           },
         },
-        [stepsDir],
+        spilloverRoots,
+        cwd,
+      ),
+      true,
+    );
+    // Standard ACP v1 allows omitting `toolCall.name` when `kind === 'read'` and `title` is read-like / `File <path>`.
+    assert.equal(
+      isAuthorizedSpilloverReadPermission(
+        {
+          toolCall: {
+            kind: 'read',
+            title: `File ${relValid}`,
+            locations: [{ path: relValid }],
+          },
+        },
+        spilloverRoots,
+        cwd,
+      ),
+      true,
+    );
+    // Omitted `toolCall.name` with a non-read title must still be rejected.
+    assert.equal(
+      isAuthorizedSpilloverReadPermission(
+        {
+          toolCall: {
+            kind: 'read',
+            title: 'Delete output file',
+            locations: [{ path: relValid }],
+          },
+        },
+        spilloverRoots,
+        cwd,
+      ),
+      false,
+    );
+    // Legitimate filename starting with `..` inside steps/ is allowed (not treated as parent traversal).
+    assert.equal(
+      isAuthorizedSpilloverReadPermission(
+        {
+          toolCall: {
+            name: 'read_file',
+            kind: 'read',
+            rawInput: { Path: dotDotPrefixedOutput },
+          },
+        },
+        spilloverRoots,
         cwd,
       ),
       true,
     );
 
-    // 2. Rejects sibling session, credential token, transcript logs, directory, symlink escape, and sensitive basename.
+    // 2. Rejects sibling session, credential tokens, transcript logs, directory, symlink escape, and sensitive basenames.
     const rejectedTargets = [
       otherOutput,
       transcriptFile,
       tokenFile,
+      tokenInSteps,
+      acpTokenInSteps,
       step8Dir,
       stepsDir,
       escapingLink,
@@ -136,7 +190,7 @@ test('isAuthorizedSpilloverReadPermission allows strictly scoped session spillov
               rawInput: { Path: badTarget },
             },
           },
-          [stepsDir],
+          spilloverRoots,
           cwd,
         ),
         false,
@@ -144,11 +198,11 @@ test('isAuthorizedSpilloverReadPermission allows strictly scoped session spillov
       );
     }
 
-    // 3. Rejects non-read kinds, non-read tool names, shell/mutating/MCP fields, and title fallback when path keys exist.
+    // 3. Rejects non-read kinds, non-read tool names, conflicting explicit names, and non-allowlisted rawInput/args.
     assert.equal(
       isAuthorizedSpilloverReadPermission(
         { toolCall: { name: 'read_file', kind: 'edit', rawInput: { Path: relValid } } },
-        [stepsDir],
+        spilloverRoots,
         cwd,
       ),
       false,
@@ -156,43 +210,171 @@ test('isAuthorizedSpilloverReadPermission allows strictly scoped session spillov
     assert.equal(
       isAuthorizedSpilloverReadPermission(
         { toolCall: { name: 'write_file', kind: 'read', rawInput: { Path: relValid } } },
-        [stepsDir],
+        spilloverRoots,
+        cwd,
+      ),
+      false,
+    );
+    // Conflicting explicit tool names: _meta.deepseekHarness.toolName cannot shadow a non-read toolCall.name or params.toolName.
+    assert.equal(
+      isAuthorizedSpilloverReadPermission(
+        {
+          toolCall: {
+            name: 'write_file',
+            kind: 'read',
+            _meta: { deepseekHarness: { toolName: 'read_file' } },
+            rawInput: { Path: relValid },
+          },
+        },
+        spilloverRoots,
         cwd,
       ),
       false,
     );
     assert.equal(
       isAuthorizedSpilloverReadPermission(
-        { toolCall: { name: 'read_file', kind: 'read', rawInput: { Path: relValid, command: 'cat /etc/passwd' } } },
-        [stepsDir],
+        {
+          toolName: 'run_shell',
+          toolCall: {
+            name: 'read_file',
+            kind: 'read',
+            rawInput: { Path: relValid },
+          },
+        },
+        spilloverRoots,
+        cwd,
+      ),
+      false,
+    );
+    // Non-object rawInput / args and unknown keys (e.g., file, params.path, new_string) must fail closed even with valid title/locations.
+    const invalidInputs: unknown[] = [
+      '/etc/passwd',
+      ['/etc/passwd'],
+      null,
+      42,
+      { file: '/etc/passwd' },
+      { params: { path: '/etc/passwd' } },
+      { new_string: 'x', old_string: 'y', file: '/etc/passwd' },
+      { Path: relValid, command: 'cat /etc/passwd' },
+      { Path: relValid, edits: [] },
+      { Path: relValid, ServerName: 'external' },
+      { Path: '' },
+    ];
+    for (const badInput of invalidInputs) {
+      assert.equal(
+        isAuthorizedSpilloverReadPermission(
+          {
+            toolCall: {
+              name: 'read_file',
+              kind: 'read',
+              title: `File ${relValid}`,
+              locations: [{ path: relValid }],
+              rawInput: badInput,
+            },
+          },
+          spilloverRoots,
+          cwd,
+        ),
+        false,
+        `must reject rawInput=${JSON.stringify(badInput)}`,
+      );
+      assert.equal(
+        isAuthorizedSpilloverReadPermission(
+          {
+            toolCall: {
+              name: 'read_file',
+              kind: 'read',
+              title: `File ${relValid}`,
+              locations: [{ path: relValid }],
+              args: badInput,
+            },
+          },
+          spilloverRoots,
+          cwd,
+        ),
+        false,
+        `must reject args=${JSON.stringify(badInput)}`,
+      );
+    }
+
+    // 4. Rejects symlinked `steps` root or symlinked `.system_generated` parent (anchored baseDir check).
+    const hijackSid = 'sess-hijack-3333';
+    const hijackSysGen = join(appDir, 'brain', hijackSid, '.system_generated');
+    await mkdir(hijackSysGen, { recursive: true });
+    await symlink(appDir, join(hijackSysGen, 'steps'));
+    const hijackRoots = buildAntigravitySpilloverRoots(geminiDir, 'antigravity-cli', hijackSid);
+    await writeFile(join(appDir, 'plain.txt'), 'not a step output\n', 'utf8');
+    assert.equal(
+      isAuthorizedSpilloverReadPermission(
+        {
+          toolCall: {
+            name: 'read_file',
+            kind: 'read',
+            rawInput: { Path: join(hijackSysGen, 'steps', ANTIGRAVITY_TOKEN_FILE) },
+          },
+        },
+        hijackRoots,
         cwd,
       ),
       false,
     );
     assert.equal(
       isAuthorizedSpilloverReadPermission(
-        { toolCall: { name: 'read_file', kind: 'read', rawInput: { Path: relValid, edits: [] } } },
-        [stepsDir],
+        {
+          toolCall: {
+            name: 'read_file',
+            kind: 'read',
+            rawInput: { Path: join(hijackSysGen, 'steps', 'plain.txt') },
+          },
+        },
+        hijackRoots,
         cwd,
       ),
       false,
     );
+
+    const hijackParentSid = 'sess-hijack-parent-4444';
+    const hijackParentBrain = join(appDir, 'brain', hijackParentSid);
+    const redirectedSysGen = join(root, 'redirected-sysgen');
+    await mkdir(hijackParentBrain, { recursive: true });
+    await mkdir(join(redirectedSysGen, 'steps', '1'), { recursive: true });
+    await writeFile(join(redirectedSysGen, 'steps', '1', 'output.txt'), 'redirected\n', 'utf8');
+    await symlink(redirectedSysGen, join(hijackParentBrain, '.system_generated'));
+    const hijackParentRoots = buildAntigravitySpilloverRoots(geminiDir, 'antigravity-cli', hijackParentSid);
     assert.equal(
       isAuthorizedSpilloverReadPermission(
-        { toolCall: { name: 'read_file', kind: 'read', rawInput: { Path: relValid, ServerName: 'external' } } },
-        [stepsDir],
+        {
+          toolCall: {
+            name: 'read_file',
+            kind: 'read',
+            rawInput: { Path: join(hijackParentBrain, '.system_generated', 'steps', '1', 'output.txt') },
+          },
+        },
+        hijackParentRoots,
         cwd,
       ),
       false,
     );
-    assert.equal(
-      isAuthorizedSpilloverReadPermission(
-        { toolCall: { name: 'read_file', kind: 'read', title: `File ${relValid}`, rawInput: { Path: '' } } },
-        [stepsDir],
-        cwd,
-      ),
-      false,
-    );
+
+    // 5. buildAntigravitySpilloverRoots rejects `.`, `..`, traversal, whitespace, and non-safe session IDs.
+    for (const badSessionId of [
+      '',
+      '   ',
+      '.',
+      '..',
+      'a..b',
+      '../other',
+      'a/b',
+      'a\\b',
+      'sess with space',
+      'bad\0id',
+    ]) {
+      assert.deepEqual(
+        buildAntigravitySpilloverRoots(geminiDir, 'antigravity-cli', badSessionId),
+        [],
+        `must reject sessionId=${JSON.stringify(badSessionId)}`,
+      );
+    }
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -202,7 +384,8 @@ test('createAcpPermissionGate allows session spillover reads even in strict/plan
   const root = await mkdtemp(join(tmpdir(), 'tidehand-spillover-gate-'));
   try {
     const cwd = join(root, 'work');
-    const stepsDir = join(root, 'gemini-local', 'antigravity-cli', 'brain', 'sid-1', '.system_generated', 'steps');
+    const geminiDir = join(root, 'gemini-local');
+    const stepsDir = join(geminiDir, 'antigravity-cli', 'brain', 'sid-1', '.system_generated', 'steps');
     const stepFile = join(stepsDir, '8', 'output.txt');
     const hostFile = join(root, 'unrelated.txt');
     await mkdir(cwd, { recursive: true });
@@ -224,12 +407,17 @@ test('createAcpPermissionGate allows session spillover reads even in strict/plan
       failClosedOnApproval: true,
     };
 
+    const spilloverRoots: SpilloverReadOnlyRoot[] = buildAntigravitySpilloverRoots(
+      geminiDir,
+      'antigravity-cli',
+      'sid-1',
+    );
     const gate = createAcpPermissionGate({
       sessionId: 'sid-1',
       cwd,
       signal: new AbortController().signal,
       executionProfile: strictProfile,
-      spilloverReadOnlyDirs: [stepsDir],
+      spilloverReadOnlyDirs: spilloverRoots,
       holdIdle: () => () => {},
       ask: async () => ({}),
     });
@@ -429,9 +617,7 @@ rl.on('line', async (line) => {
               args: [fakeScript],
               cwd: join(tempDir, 'work'),
               env: processEnv(tempDir, process.execPath, { GEMINI_HOME: geminiDir }),
-              resolveSpilloverReadOnlyDirs: (sid) => [
-                join(geminiDir, 'antigravity-cli', 'brain', sid, '.system_generated', 'steps'),
-              ],
+              resolveSpilloverReadOnlyDirs: (sid) => buildAntigravitySpilloverRoots(geminiDir, 'antigravity-cli', sid),
             };
           },
         },
@@ -470,7 +656,7 @@ rl.on('line', async (line) => {
   }
 });
 
-test('createAntigravity wires resolveSpilloverReadOnlyDirs end-to-end for local auth sessions', async () => {
+test('createAntigravity wires resolveSpilloverReadOnlyDirs end-to-end for local and warm-pooled subscription sessions', async () => {
   const root = await mkdtemp(join(tmpdir(), 'tidehand-agy-spillover-e2e-'));
   const localHome = join(root, 'local-gemini');
   const profileRoot = join(root, 'profiles');
@@ -487,6 +673,7 @@ const geminiDir = args.find((a) => a.startsWith('--gemini-dir='))?.slice('--gemi
 const appDataDir = args.find((a) => a.startsWith('--app-data-dir='))?.slice('--app-data-dir='.length) ?? 'antigravity-cli';
 const send = (f) => process.stdout.write(JSON.stringify(f) + '\\n');
 let reqId = 100;
+let turnCount = 0;
 const pending = new Map();
 const ask = (method, params) => new Promise((resolve) => {
   const id = ++reqId;
@@ -506,7 +693,14 @@ rl.on('line', async (line) => {
   }
   const { id, method } = frame;
   if (method === 'initialize') {
-    send({ jsonrpc: '2.0', id, result: { protocolVersion: 1, agentCapabilities: {} } });
+    send({
+      jsonrpc: '2.0',
+      id,
+      result: {
+        protocolVersion: 1,
+        agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } },
+      },
+    });
     return;
   }
   if (method === 'session/new') {
@@ -521,16 +715,18 @@ rl.on('line', async (line) => {
     return;
   }
   if (method === 'session/prompt') {
-    const stepDir = join(geminiDir, appDataDir, 'brain', sid, '.system_generated', 'steps', '8');
+    turnCount += 1;
+    const stepDir = join(geminiDir, appDataDir, 'brain', sid, '.system_generated', 'steps', String(turnCount + 7));
     mkdirSync(stepDir, { recursive: true });
-    writeFileSync(join(stepDir, 'output.txt'), 'huge tool schema output', 'utf8');
+    const outFile = join(stepDir, 'output.txt');
+    writeFileSync(outFile, 'huge tool schema output ' + turnCount, 'utf8');
     const reply = await ask('session/request_permission', {
       sessionId: sid,
       toolCall: {
-        toolCallId: 'call_agy_spill_8',
+        toolCallId: 'call_agy_spill_' + turnCount,
         name: 'read_file',
         kind: 'read',
-        title: 'File ../gemini-local/' + appDataDir + '/brain/' + sid + '/.system_generated/steps/8/output.txt',
+        rawInput: { Path: outFile },
       },
       options: [
         { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
@@ -541,7 +737,7 @@ rl.on('line', async (line) => {
       send({
         jsonrpc: '2.0',
         method: 'session/update',
-        params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'SPILLOVER_ALLOWED' } } },
+        params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'SPILLOVER_ALLOWED_' + turnCount } } },
       });
     }
     send({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } });
@@ -556,12 +752,20 @@ rl.on('line', async (line) => {
       JSON.stringify({ id_token_email: 'tester@example.com' }),
       'utf8',
     );
+    const subProfileId = '11111111-2222-3333-4444-555555555555';
+    await mkdir(join(profileRoot, subProfileId, ANTIGRAVITY_APP_DATA), { recursive: true });
+    await writeFile(
+      join(profileRoot, subProfileId, ANTIGRAVITY_APP_DATA, ANTIGRAVITY_TOKEN_FILE),
+      JSON.stringify({ id_token_email: 'sub@example.com' }),
+      'utf8',
+    );
     await writeFile(fakeAgy, fakeSource, 'utf8');
     await chmod(fakeAgy, 0o755);
 
     const runtime = createAntigravity(processes, profileRoot, localHome, async () => fakeAgy);
     try {
-      const result = await runtime.run({
+      // 1. Local authMode cold turn.
+      const localResult = await runtime.run({
         connection: {
           id: 'conn-agy-local',
           version: 1,
@@ -587,7 +791,56 @@ rl.on('line', async (line) => {
         callTool: async () => ({}),
         ask: async () => ({}),
       });
-      assert.equal(result.text, 'SPILLOVER_ALLOWED');
+      assert.equal(localResult.text, 'SPILLOVER_ALLOWED_1');
+
+      // 2. Subscription authMode cold Turn 1 + warm-pooled Turn 2.
+      const subConn: Connection = {
+        id: 'conn-agy-sub',
+        version: 1,
+        kind: 'antigravity',
+        authMode: 'subscription',
+        profileId: subProfileId,
+        name: 'Google · Antigravity Sub',
+        enabled: true,
+        identityEpoch: 1,
+        configStatus: 'passed',
+        catalogStatus: 'passed',
+        authStatus: 'passed',
+        createdAt: Date.now(),
+      };
+      const sub1 = await runtime.run({
+        connection: subConn,
+        modelId: 'gemini-3-pro-high',
+        credentials: {},
+        messages: [{ role: 'user', content: 'turn 1' }],
+        tools: [],
+        sessionMode: 'new_owned',
+        signal: new AbortController().signal,
+        sent() {},
+        accepted() {},
+        delta() {},
+        callTool: async () => ({}),
+        ask: async () => ({}),
+      });
+      assert.equal(sub1.text, 'SPILLOVER_ALLOWED_1');
+      assert.equal(sub1.handle, 'agy-e2e-sess-1');
+
+      const sub2 = await runtime.run({
+        connection: subConn,
+        modelId: 'gemini-3-pro-high',
+        credentials: {},
+        messages: [{ role: 'user', content: 'turn 2' }],
+        tools: [],
+        sessionMode: 'resume_owned',
+        handle: sub1.handle,
+        signal: new AbortController().signal,
+        sent() {},
+        accepted() {},
+        delta() {},
+        callTool: async () => ({}),
+        ask: async () => ({}),
+      });
+      assert.equal(sub2.text, 'SPILLOVER_ALLOWED_2');
     } finally {
       runtime.close?.();
     }
@@ -597,7 +850,7 @@ rl.on('line', async (line) => {
   }
 });
 
-test('tool_describe spills oversized schemas to toolResultCache and hybrid bridge preserves host overflow metadata', async () => {
+test('tool_describe spills oversized schemas, hybrid bridge preserves host overflow, and propagates 409 cancellation', async () => {
   const cache = createToolResultCache();
   const largeDescription = 'Schema documentation '.repeat(1600);
   const rawDescribe = {
@@ -621,7 +874,7 @@ test('tool_describe spills oversized schemas to toolResultCache and hybrid bridg
   assert.ok(typeof page.content === 'string' && page.content.length > 0);
   cache.clearRun('run-describe-1');
 
-  // Verify http-mcp-bridge hybrid tool_describe preserves host overflow instead of marking remainingNames as notFound.
+  // Verify http-mcp-bridge hybrid tool_describe preserves host overflow and propagates 409 cancellation.
   const hugeToolDefs: ToolDefinition[] = [
     {
       name: 'tool_search',
@@ -645,12 +898,18 @@ test('tool_describe spills oversized schemas to toolResultCache and hybrid bridg
     },
   ];
 
+  const turnAbort = new AbortController();
+  let mode: 'overflow' | 'cancel' = 'overflow';
   const bridge = await createAcpToolBridge(
     {
-      signal: new AbortController().signal,
+      signal: turnAbort.signal,
       tools: hugeToolDefs,
       callTool: async (_callId, name) => {
         if (name === 'tool_describe') {
+          if (mode === 'cancel') {
+            turnAbort.abort();
+            throw new HostError('EXECUTION_CANCELLED');
+          }
           return {
             overflowTruncated: true,
             resultId: 'res_host123',
@@ -692,6 +951,31 @@ test('tool_describe spills oversized schemas to toolResultCache and hybrid bridg
     assert.equal((parsed.tools as Data[])[0]?.name, 'bridge_overflow_tool');
     assert.equal(parsed.notFound, undefined);
     assert.equal((parsed.hostDescribeOverflow as Data | undefined)?.resultId, 'res_host123');
+
+    // When host tool_describe cancels (409), hybrid describe returns isError: true with EXECUTION_CANCELLED.
+    mode = 'cancel';
+    const cancelResponse = await fetch(bridge.mcpUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${bridge.token}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: {
+          name: describeExposed,
+          arguments: { names: ['bridge_overflow_tool', 'mcp_host_deferred_tool'] },
+        },
+      }),
+    });
+    assert.equal(cancelResponse.status, 200);
+    const cancelPayload = (await cancelResponse.json()) as {
+      result: { isError?: boolean; content: Array<{ text: string }> };
+    };
+    assert.equal(cancelPayload.result.isError, true);
+    assert.equal(cancelPayload.result.content[0]?.text, 'EXECUTION_CANCELLED');
   } finally {
     bridge.close();
   }

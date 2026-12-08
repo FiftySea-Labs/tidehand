@@ -4,6 +4,7 @@ import { delimiter, dirname, join } from 'node:path';
 import { HostError, type Data } from '../../shared/host';
 import { redactText } from '../diagnostics/redact';
 import { AcpSessionPool, executeAcpTurn, parseAcpSessionOptions } from './acp';
+import type { SpilloverReadOnlyRoot } from './acp/spillover-guard';
 import { getHarnessDescriptor } from './harness-descriptors';
 import { antigravityProfiles, ANTIGRAVITY_APP_DATA, type AntigravityProfileOptions } from './antigravity-profile';
 import { ANTIGRAVITY_WSL_ENV_VALUE, createAntigravityQuotaReader, stripAnsi } from './antigravity-quota';
@@ -189,6 +190,25 @@ export function classifyAntigravityError(message: string, code?: number): string
 
 function buildAcpArgs(geminiDir: string, appDataDir: string): string[] {
   return ['acp', `--gemini-dir=${geminiDir}`, `--app-data-dir=${appDataDir}`];
+}
+
+const SAFE_SESSION_ID_SEGMENT_RE = /^[A-Za-z0-9._-]+$/u;
+
+export function buildAntigravitySpilloverRoots(
+  geminiDir: string,
+  appDataDir: string,
+  activeSessionId: string,
+): SpilloverReadOnlyRoot[] {
+  const trimmed = activeSessionId.trim();
+  if (!trimmed || trimmed === '.' || trimmed.includes('..') || !SAFE_SESSION_ID_SEGMENT_RE.test(trimmed)) {
+    return [];
+  }
+  return [
+    {
+      baseDir: geminiDir,
+      relativeDir: join(appDataDir, 'brain', trimmed, '.system_generated', 'steps'),
+    },
+  ];
 }
 
 /**
@@ -791,19 +811,8 @@ export function createAntigravity(
               newSessionParams: {
                 _meta: { antigravity: { disabledTools } },
               },
-              resolveSpilloverReadOnlyDirs: (activeSessionId: string) => {
-                const trimmed = activeSessionId.trim();
-                if (
-                  !trimmed ||
-                  trimmed.includes('/') ||
-                  trimmed.includes('\\') ||
-                  trimmed.includes('..') ||
-                  trimmed.includes('\0')
-                ) {
-                  return [];
-                }
-                return [join(geminiDir, appDataDir, 'brain', trimmed, '.system_generated', 'steps')];
-              },
+              resolveSpilloverReadOnlyDirs: (activeSessionId: string) =>
+                buildAntigravitySpilloverRoots(geminiDir, appDataDir, activeSessionId),
             };
           },
           onDispose: async () => {

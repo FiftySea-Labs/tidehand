@@ -50,6 +50,7 @@ import {
   type AcpAgentCapabilities,
 } from './protocol';
 import type { AcpSessionPool, WarmAcpSession } from './session-pool';
+import type { SpilloverReadOnlyRoot } from './spillover-guard';
 import { AcpUpdateTranslator } from './translator';
 
 export type AcpSpawnSpec = {
@@ -62,7 +63,7 @@ export type AcpSpawnSpec = {
   /** Optional extra parameters merged into `session/prompt` (e.g., `_meta`). */
   promptExtraParams?: Data;
   /** Optional resolver returning session-scoped read-only spillover directories preserved across warm pool reuses. */
-  resolveSpilloverReadOnlyDirs?: (sessionId: string) => string[];
+  resolveSpilloverReadOnlyDirs?: (sessionId: string) => SpilloverReadOnlyRoot[];
 };
 
 export type AcpTurnProfile = {
@@ -266,7 +267,7 @@ export async function executeAcpTurn(
   let currentEffort: string | undefined;
   let resumed = false;
   let sessionCwd = '';
-  let resolveSpilloverReadOnlyDirs: ((sessionId: string) => string[]) | undefined;
+  let resolveSpilloverReadOnlyDirs: ((sessionId: string) => SpilloverReadOnlyRoot[]) | undefined;
   let warmAccountFingerprint: string | undefined;
   let promptExtraParams: Data | undefined = profile.promptExtraParams;
   let handoffToPool = false;

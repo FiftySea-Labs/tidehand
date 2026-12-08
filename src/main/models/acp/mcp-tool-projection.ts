@@ -340,3 +340,90 @@ export function projectToolsWithinBudget(
   }
   return { eager: [...eagerItems.map((i) => i.spec), ...reservedCoreSpecs], deferred, usesCanonicalDiscovery: false };
 }
+
+/**
+ * Merges bridge-overflow `tool_describe` hits with host-deferred `tool_describe` results,
+ * preserving host overflow pagination metadata so spilled host schemas are never reported as `notFound`.
+ */
+export function buildMergedHybridDescribePayload(params: {
+  requestedList: readonly string[];
+  remainingNames: readonly string[];
+  bridgeHitByRequest: ReadonlyMap<string, DeferredToolSpec>;
+  hostResult: unknown;
+  hostOk: boolean;
+}): Data {
+  const { requestedList, remainingNames, bridgeHitByRequest, hostResult, hostOk } = params;
+  const hostToolsByName = new Map<string, Data>();
+  const hostNotFound = new Set<string>();
+  let hostOverflowMeta: Data | undefined;
+
+  if (remainingNames.length > 0) {
+    if (hostOk && hostResult && typeof hostResult === 'object') {
+      const resObj = hostResult as Data;
+      if (resObj.overflowTruncated === true) {
+        hostOverflowMeta = {
+          overflowTruncated: true,
+          ...(typeof resObj.resultId === 'string' ? { resultId: resObj.resultId } : {}),
+          ...(typeof resObj.totalChars === 'number' ? { totalChars: resObj.totalChars } : {}),
+          ...(typeof resObj.preview === 'string' ? { preview: resObj.preview } : {}),
+          ...(typeof resObj.nextOffset === 'number' ? { nextOffset: resObj.nextOffset } : {}),
+          ...(typeof resObj.hint === 'string' ? { hint: resObj.hint } : {}),
+        };
+      }
+      if (Array.isArray(resObj.tools)) {
+        for (const item of resObj.tools) {
+          if (item && typeof item === 'object' && typeof (item as Data).name === 'string') {
+            hostToolsByName.set((item as Data).name as string, item as Data);
+          }
+        }
+      }
+      if (Array.isArray(resObj.notFound)) {
+        for (const nf of resObj.notFound) {
+          if (typeof nf === 'string') hostNotFound.add(nf);
+        }
+      }
+    } else {
+      for (const nf of remainingNames) hostNotFound.add(nf);
+    }
+  }
+
+  const mergedTools: Data[] = [];
+  const notFound: string[] = [];
+  const seen = new Set<string>();
+  for (const reqName of requestedList) {
+    const bridgeEntry = bridgeHitByRequest.get(reqName);
+    if (bridgeEntry) {
+      if (!seen.has(bridgeEntry.originalName)) {
+        seen.add(bridgeEntry.originalName);
+        mergedTools.push({
+          name: bridgeEntry.originalName,
+          exposedName: bridgeEntry.name,
+          description: bridgeEntry.description,
+          inputSchema: bridgeEntry.inputSchema,
+        });
+      }
+      continue;
+    }
+    const hostEntry = hostToolsByName.get(reqName);
+    if (hostEntry) {
+      const hostKey = String(hostEntry.name ?? reqName);
+      if (!seen.has(hostKey)) {
+        seen.add(hostKey);
+        mergedTools.push(hostEntry);
+      }
+    } else if (hostNotFound.has(reqName) || (!hostToolsByName.size && !hostOverflowMeta)) {
+      notFound.push(reqName);
+    }
+  }
+  for (const [hostName, hostEntry] of hostToolsByName.entries()) {
+    if (!seen.has(hostName)) {
+      seen.add(hostName);
+      mergedTools.push(hostEntry);
+    }
+  }
+  return {
+    tools: mergedTools,
+    ...(hostOverflowMeta ? { hostDescribeOverflow: hostOverflowMeta } : {}),
+    ...(notFound.length > 0 ? { notFound } : {}),
+  };
+}

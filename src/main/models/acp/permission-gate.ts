@@ -15,7 +15,7 @@ import {
   extractRawPathsFromInput,
   nonEmptyStr,
 } from './protocol';
-import { isAuthorizedSpilloverReadPermission } from './spillover-guard';
+import { isAuthorizedSpilloverReadPermission, type SpilloverReadOnlyRoot } from './spillover-guard';
 
 const log = createLogger('models:acp');
 const MAX_OBSERVED_TOOL_CALLS = 256;
@@ -112,7 +112,7 @@ export type AcpPermissionGateOptions = {
   /** Optional writable extra directory grants for AcpDirectoryGuard. */
   writableDirs?: string[];
   /** Optional session-scoped read-only directories where the ACP runtime spills oversized tool outputs. */
-  spilloverReadOnlyDirs?: string[];
+  spilloverReadOnlyDirs?: readonly SpilloverReadOnlyRoot[];
   /** Optional callback invoked whenever a permission request is rejected by the gate. */
   onRejected?(entry: RejectedAcpPermission): void;
   holdIdle(): () => void;
