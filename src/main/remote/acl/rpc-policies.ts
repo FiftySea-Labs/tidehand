@@ -796,7 +796,6 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
           ? { allowed: true }
           : { allowed: false, code: 'ACL_FORBIDDEN', details: { capability: 'canToggleSchedules' } },
     },
-    'schedules.readiness': OWNER_ONLY,
     'schedules.occurrences': {
       kind: 'custom',
       evaluate: (ctx, policy, input) => {

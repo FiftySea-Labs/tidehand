@@ -53,7 +53,10 @@ export async function executeCrossObjectTool(params: {
       createFlowDef?.allowShell === true ||
       createFlowDef?.allowWorkspaceWrite === true ||
       createFlowWorkspaceWidened);
-  const declaredPinnedFlowStep = calls.isPinnedFlowStepTarget(execution, name, input, child);
+  const declaredPinnedFlowStep =
+    typeof calls.isPinnedFlowStepTarget === 'function'
+      ? calls.isPinnedFlowStepTarget(execution, name, input, child)
+      : false;
   const crossDecision = evaluateToolApprovalPolicy({
     approvalTier: createFlowHighRisk ? 'L3_destructive' : declaredPinnedFlowStep ? 'L1_policy' : 'L2_confirm',
     ctx,
