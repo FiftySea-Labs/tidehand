@@ -18,6 +18,7 @@ import {
   reconcileMessagesBySessionWithOutbox,
   type DurableOutboxStore,
 } from '../../features/bots/durableOutbox';
+import { requireOnlineHandle } from '../../features/groups/groupSendHelper';
 import { buildMobileClientContext } from '../../features/location/locationClient';
 import type { MobileLanguage } from '../../i18n';
 import { isRunStatusActive, useFlowStore, useRosterStore, useRunStreamStore } from '../../stores/remoteStores';
@@ -880,8 +881,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
 
   const resumePausedQueue = useCallback(
     async (sessionId: string, runId: string) => {
-      const ctrl = chatCtrlRef.current;
-      if (!ctrl) return;
+      const ctrl = requireOnlineHandle(chatCtrlRef.current);
       await ctrl.resumePausedQueue(runId);
       setQueuedBySession((prev) => ({
         ...prev,

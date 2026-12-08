@@ -827,7 +827,7 @@ export interface Models {
 }
 
 export type TypedHostResponse<T = unknown> =
-  | { ok: true; value: T }
+  | { ok: true; value: T; offlineFallback?: boolean }
   | { ok: false; error: { code: string; details?: Data } };
 export type HostResponse = TypedHostResponse<unknown>;
 

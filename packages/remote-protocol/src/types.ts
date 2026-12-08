@@ -123,6 +123,8 @@ export interface EffectiveAclView {
   preset: PrincipalRolePreset;
   aclVersion: number;
   isOwner: boolean;
+  /** Host-level toggle controlling whether remote Owner devices may elevate privileges (`true` when omitted by older hosts). */
+  allowRemotePrivilegeElevation?: boolean;
   /** Authorized BOT modes visible to this principal (never leaks unauthorized botIds). */
   botModes: Record<string, Exclude<BotGrantMode, 'none'>>;
   /** Authorized Group Chat modes visible to this principal (never leaks unauthorized groupChatIds). */

@@ -596,7 +596,7 @@ export function createChannels(
         }
 
         let mediaDelivered = 0;
-        if (deliverables.length > 0 && activeDriver.sendMedia && hooks.readAttachmentBytes) {
+        if (textDelivered && deliverables.length > 0 && activeDriver.sendMedia && hooks.readAttachmentBytes) {
           const maxOutboundBytes = resolveOutboundMediaLimitBytes(channel.platform, activeDriver);
           const oversizedNames: string[] = [];
           const blockedSensitiveNames: string[] = [];

@@ -1,9 +1,11 @@
 import {
+  normalizeMessageTriggerMeta,
   RemoteProtocolError,
   type CachedBotSkeleton,
   type CachedConversationMeta,
   type CachedFlowSkeleton,
   type CachedGroupSessionSnapshot,
+  type MessageTriggerMeta,
   type WorkspaceFrameCache,
 } from '@tidehand/remote-protocol';
 
@@ -258,11 +260,23 @@ function extractSessionMessagesForCache(
   items: unknown,
   fallbackTimestamp: number,
 ): {
-  messages: Array<{ id: string; role: 'user' | 'assistant'; text: string; createdAt: number }>;
+  messages: Array<{
+    id: string;
+    role: 'user' | 'assistant';
+    text: string;
+    createdAt: number;
+    trigger?: MessageTriggerMeta;
+  }>;
   lastSeq: number;
 } {
   if (!Array.isArray(items)) return { messages: [], lastSeq: 0 };
-  const messages: Array<{ id: string; role: 'user' | 'assistant'; text: string; createdAt: number }> = [];
+  const messages: Array<{
+    id: string;
+    role: 'user' | 'assistant';
+    text: string;
+    createdAt: number;
+    trigger?: MessageTriggerMeta;
+  }> = [];
   let maxSeq = 0;
   for (const raw of items) {
     if (!isPlainRecord(raw)) continue;
@@ -270,12 +284,14 @@ function extractSessionMessagesForCache(
       maxSeq = raw.seq;
     }
     if ((raw.role === 'user' || raw.role === 'assistant') && typeof raw.text === 'string') {
+      const trigger = normalizeMessageTriggerMeta(raw.trigger);
       messages.push({
         id: typeof raw.id === 'string' ? raw.id : '',
         role: raw.role,
         text: raw.text,
         createdAt:
           typeof raw.createdAt === 'number' && Number.isFinite(raw.createdAt) ? raw.createdAt : fallbackTimestamp,
+        ...(trigger ? { trigger } : {}),
       });
     }
   }

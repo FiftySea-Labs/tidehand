@@ -30,6 +30,7 @@ import {
   canInspectCapabilitiesOnHost,
   canManageCapabilitiesOnHost,
   canManageSchedules,
+  canEnableWorkspaceSkillTrustOnHost,
   canTrustWorkspaceSkillsOnHost,
   formatRemoteErrorMessage,
 } from '../../features/security/aclPermissions';
@@ -741,6 +742,7 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
         initialTab={capabilitiesInitialTab}
         canManage={canManageCapabilitiesOnHost(effectiveAcl, hostCapabilities)}
         canTrustWorkspace={canTrustWorkspaceSkillsOnHost(effectiveAcl, hostCapabilities)}
+        canEnableWorkspaceTrust={canEnableWorkspaceSkillTrustOnHost(effectiveAcl, hostCapabilities)}
         hostKey={hostKey}
         isOnline={isOnline}
         onListMcpServers={listMcpServers}

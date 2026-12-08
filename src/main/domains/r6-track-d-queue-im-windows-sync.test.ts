@@ -524,6 +524,7 @@ test('R6-17 & R6-26: IM delivery does not mark delivered when main text fails, p
   const sentMediaCalls: Array<{ chatId: string; fileName: string; threadId?: string }> = [];
   let failMainText = true;
   let failSecondAttachment = false;
+  let mainTextAttempts = 0;
   let callbacksRef: ChannelDriverCallbacks | undefined;
 
   const fakeDriver: ChannelDriver = {
@@ -535,6 +536,9 @@ test('R6-17 & R6-26: IM delivery does not mark delivered when main text fails, p
     },
     async stop() {},
     async sendText(chatId, body, _replyTo, options) {
+      if (body === 'Main answer text') {
+        mainTextAttempts += 1;
+      }
       if (failMainText && body === 'Main answer text') {
         throw new Error('transient_send_error');
       }
@@ -628,7 +632,7 @@ test('R6-17 & R6-26: IM delivery does not mark delivered when main text fails, p
     assert.equal(sentTexts.at(-1)?.text, 'No active task to stop.');
     assert.equal(sentTexts.at(-1)?.threadId, 'thr-stop');
 
-    // 2b. Main text fails while attachment succeeds -> must NOT mark delivered, allowing retry!
+    // 2b. Main text fails -> must NOT send media prematurely and must NOT mark delivered, allowing clean retry without duplicate attachments!
     await callbacksRef!.onMessage({
       channelId: saved.id,
       platform: 'feishu',
@@ -640,9 +644,12 @@ test('R6-17 & R6-26: IM delivery does not mark delivered when main text fails, p
       text: 'Generate report',
       mentionedBot: true,
     });
-    await waitForCondition(() => sentMediaCalls.some((m) => m.fileName === 'ok.txt' && m.threadId === 'thr-1'));
+    await waitForCondition(() => mainTextAttempts >= 1);
+    // Allow delivery rollback microtasks to finish before asserting zero premature media sends.
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    assert.equal(sentMediaCalls.length, 0);
 
-    // Retry same inbound message with main text succeeding & second attachment failing -> delivers main text + concise failed-attachment notice in thread
+    // Retry same inbound message with main text succeeding & second attachment failing -> delivers main text + ok.txt once + concise failed-attachment notice in thread
     failMainText = false;
     failSecondAttachment = true;
     await callbacksRef!.onMessage({
@@ -659,7 +666,13 @@ test('R6-17 & R6-26: IM delivery does not mark delivered when main text fails, p
     await waitForCondition(
       () =>
         sentTexts.some((t) => t.text === 'Main answer text' && t.threadId === 'thr-1') &&
+        sentMediaCalls.some((m) => m.fileName === 'ok.txt' && m.threadId === 'thr-1') &&
         sentTexts.some((t) => t.text.includes('broken.txt') && t.threadId === 'thr-1'),
+    );
+    assert.equal(
+      sentMediaCalls.filter((m) => m.fileName === 'ok.txt').length,
+      1,
+      'ok.txt must be delivered exactly once after retry',
     );
 
     // 2c. clearOwner clears active channel state cleanly

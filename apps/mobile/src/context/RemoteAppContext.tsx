@@ -558,8 +558,17 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       runs: readonly MobileHydratedActiveRun[] | undefined,
       fallbackSessionId?: string,
       rpcOverride?: RemoteRpcClient | null,
+      options?: { reconcilePausedQueue?: boolean },
     ) => {
-      if (!runs || runs.length === 0) return;
+      if (!runs) return;
+      const shouldReconcilePaused = options?.reconcilePausedQueue !== false;
+      const reconciled = fallbackSessionId ? [fallbackSessionId] : undefined;
+      if (runs.length === 0) {
+        if (shouldReconcilePaused && reconciled) {
+          setQueuedBySession((prev) => mergeHydratedPausedQueuedRuns(prev, new Map(), reconciled));
+        }
+        return;
+      }
       const ctrl = chatCtrlRef.current;
       const rpc = rpcOverride ?? getActiveRpc();
       const { seeded, pausedQueuedBySession, topicsToSubscribe, topicsToUnsubscribe } = partitionHydratedBotRuns(
@@ -571,8 +580,8 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         clearRunTarget,
         isRunStatusActive,
       );
-      if (pausedQueuedBySession.size > 0) {
-        setQueuedBySession((prev) => mergeHydratedPausedQueuedRuns(prev, pausedQueuedBySession));
+      if (shouldReconcilePaused && (pausedQueuedBySession.size > 0 || reconciled)) {
+        setQueuedBySession((prev) => mergeHydratedPausedQueuedRuns(prev, pausedQueuedBySession, reconciled));
       }
       if (seeded.length > 0) {
         useRunStreamStore.getState().updateActiveRuns((prev) => {
@@ -708,7 +717,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
                     .openBot(payloadBotId, sid)
                     .then((opened) => {
                       if (activeHostRef.current?.hostId !== hostId) return;
-                      if (opened.activeRuns?.length) {
+                      if (opened.activeRuns) {
                         hydrateBotActiveRuns(payloadBotId, opened.activeRuns, sid, rpc);
                       }
                       if (opened.latestFailedRun !== undefined) {
@@ -1075,7 +1084,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       if (convListSeqByBotRef.current.get(botId) === listSeq) setProjectedBotConversations(botId, convs);
       const targetId = opened.activeSessionId;
       if (targetId) activeBotSessionRef.current.set(botId, targetId);
-      if (opened.activeRuns?.length) hydrateBotActiveRuns(botId, opened.activeRuns, targetId);
+      if (opened.activeRuns) hydrateBotActiveRuns(botId, opened.activeRuns, targetId);
       if (targetId && opened.latestFailedRun !== undefined) {
         useRunStreamStore.getState().setSessionFailedRun(targetId, opened.latestFailedRun);
       }
@@ -1246,6 +1255,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
             ],
             targetSessionId,
             rpc,
+            { reconcilePausedQueue: false },
           );
         }
         if (rpc) {

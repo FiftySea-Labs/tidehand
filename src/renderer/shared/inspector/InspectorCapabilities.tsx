@@ -797,7 +797,9 @@ export function InspectorCapabilitiesSubpage(props: InspectorCapabilitiesProps) 
                   disabled={
                     props.archived ||
                     busyKey() === 'workspace-trust' ||
-                    (model.remote.isRemote() && !model.remote.canManageWorkspaceSkillTrust())
+                    (model.remote.isRemote() &&
+                      (!model.remote.canManageWorkspaceSkillTrust() ||
+                        (!model.workspaceTrusted() && !model.remote.canEnableWorkspaceSkillTrust())))
                   }
                   onChange={(checked) => handleToggleWorkspaceTrust(checked)}
                 />
