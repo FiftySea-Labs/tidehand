@@ -15,6 +15,7 @@ import {
   HostError,
   type ControlActionKind,
   type ControlActionRecord,
+  type ControlActionSummaryMeta,
   type Data,
   type Item,
   type ObjectRef,
@@ -226,6 +227,7 @@ export interface ExecuteCapabilitySettingsParams extends CapabilityControlDeps {
     targetId: string;
     targetName: string;
     summary: string;
+    summaryMeta?: ControlActionSummaryMeta;
     settingsPath?: string;
     beforeSnapshot?: Data;
     afterSnapshot?: Data;
@@ -392,6 +394,7 @@ export async function executeMcpSettingsUpdate(params: ExecuteCapabilitySettings
       targetId: server.id,
       targetName: server.name,
       summary: nextEnabled ? `Enabled MCP server "${server.name}"` : `Disabled MCP server "${server.name}"`,
+      summaryMeta: { op: nextEnabled ? 'enabled' : 'disabled', enabled: nextEnabled },
       settingsPath: 'settings/mcp',
       beforeSnapshot: { operation: 'set_enabled', enabled: previousEnabled },
       afterVersion: updated.version,
@@ -557,6 +560,7 @@ export async function executeMcpSettingsUpdate(params: ExecuteCapabilitySettings
         targetId: server.id,
         targetName: server.name,
         summary: `Bound MCP server "${server.name}" to current BOT`,
+        summaryMeta: { op: 'bind' },
         settingsPath: 'settings/mcp',
         beforeSnapshot: { operation: 'bind', botId, access },
         afterVersion: getRawServer(store, server.id).version,
@@ -583,6 +587,7 @@ export async function executeMcpSettingsUpdate(params: ExecuteCapabilitySettings
       targetId: server.id,
       targetName: server.name,
       summary: `Unbound MCP server "${server.name}" from current BOT`,
+      summaryMeta: { op: 'unbind' },
       settingsPath: 'settings/mcp',
       beforeSnapshot: { operation: 'unbind', botId, access: 'write' },
       afterVersion: server.version,
@@ -704,6 +709,7 @@ export async function executeSkillSettingsUpdate(params: ExecuteCapabilitySettin
       targetId: skill.id,
       targetName: skill.name,
       summary: nextEnabled ? `Enabled skill "${skill.name}"` : `Disabled skill "${skill.name}"`,
+      summaryMeta: { op: nextEnabled ? 'enabled' : 'disabled', enabled: nextEnabled },
       settingsPath: 'settings/skills',
       beforeSnapshot: { operation: 'set_enabled', enabled: prevEnabled },
       afterVersion: saved.version,

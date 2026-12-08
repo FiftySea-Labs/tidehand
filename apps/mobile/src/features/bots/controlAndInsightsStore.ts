@@ -8,6 +8,8 @@
  * - Historical Run step & reasoning inspection (`runs.get`)
  */
 
+import type { ControlActionSummaryMeta } from '@tidehand/i18n';
+
 export interface MobileControlActionRecord {
   id: string;
   version: number;
@@ -18,6 +20,7 @@ export interface MobileControlActionRecord {
   targetId: string;
   targetName: string;
   summary: string;
+  summaryMeta?: ControlActionSummaryMeta;
   settingsPath?: string;
   targetRoute?: string;
   afterVersion: number;

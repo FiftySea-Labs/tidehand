@@ -1,3 +1,4 @@
+import type { ControlActionSummaryMeta } from '@tidehand/i18n';
 import type {
   CoreHostActionName,
   HostActionInput,
@@ -129,6 +130,8 @@ export type ControlActionKind =
   | 'proactive_config_update'
   | 'settings_link';
 
+export type { ControlActionSummaryMeta } from '@tidehand/i18n';
+
 export type ControlActionRecord = Item & {
   id: string;
   version: number;
@@ -139,6 +142,7 @@ export type ControlActionRecord = Item & {
   targetId: string;
   targetName: string;
   summary: string;
+  summaryMeta?: ControlActionSummaryMeta;
   settingsPath?: string;
   targetRoute?: string;
   beforeSnapshot?: Data;

@@ -15,6 +15,7 @@ import {
   HostError,
   type ControlActionKind,
   type ControlActionRecord,
+  type ControlActionSummaryMeta,
   type Data,
   type Execution,
   type ExecutorPermissionPolicy,
@@ -306,6 +307,7 @@ export interface ExecuteFlowLifecycleDeps {
     targetId: string;
     targetName: string;
     summary: string;
+    summaryMeta?: ControlActionSummaryMeta;
     settingsPath?: string;
     targetRoute?: string;
     beforeSnapshot?: Data;
@@ -587,6 +589,10 @@ export async function executeFlowLifecycleTool(deps: ExecuteFlowLifecycleDeps): 
     targetId: saved.id,
     targetName: saved.name,
     summary: `Updated Flow "${saved.name}" (${patchKeys.length > 0 ? patchKeys.join(', ') : 'skills'})`,
+    summaryMeta: {
+      op: 'updated',
+      fields: patchKeys.length > 0 ? patchKeys : ['skills'],
+    },
     targetRoute: `flows/${saved.id}`,
     beforeSnapshot,
     afterVersion: saved.version,

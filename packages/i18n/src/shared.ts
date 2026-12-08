@@ -1,5 +1,6 @@
 import { enAttention } from './catalogs/en/attention';
 import { enCommon } from './catalogs/en/common';
+import { enControlActions } from './catalogs/en/control-actions';
 import { enDomain } from './catalogs/en/domain';
 import { enErrors } from './catalogs/en/errors';
 import { enFormat } from './catalogs/en/format';
@@ -9,6 +10,7 @@ import { enPresets } from './catalogs/en/presets';
 import { enSchedule } from './catalogs/en/schedule';
 import { zhCNAttention } from './catalogs/zh-CN/attention';
 import { zhCNCommon } from './catalogs/zh-CN/common';
+import { zhCNControlActions } from './catalogs/zh-CN/control-actions';
 import { zhCNDomain } from './catalogs/zh-CN/domain';
 import { zhCNErrors } from './catalogs/zh-CN/errors';
 import { zhCNFormat } from './catalogs/zh-CN/format';
@@ -22,6 +24,7 @@ import { createTranslate, type NoParamKey, type Translate } from './message';
 export const enSharedCatalog = {
   ...enCommon,
   ...enAttention,
+  ...enControlActions,
   ...enDomain,
   ...enPresets,
   ...enErrors,
@@ -34,6 +37,7 @@ export const enSharedCatalog = {
 export const zhCNSharedCatalog = {
   ...zhCNCommon,
   ...zhCNAttention,
+  ...zhCNControlActions,
   ...zhCNDomain,
   ...zhCNPresets,
   ...zhCNErrors,

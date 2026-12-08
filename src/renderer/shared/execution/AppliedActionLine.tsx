@@ -1,3 +1,11 @@
+import {
+  type ControlActionDomain,
+  formatControlActionGroupSummary,
+  formatControlActionSummary,
+  partitionControlActions,
+  resolveControlActionDomain,
+  resolveControlActionUndoStates,
+} from '@tidehand/i18n';
 import type { DesktopStaticKey } from '@tidehand/i18n/desktop';
 import { createMemo, createSignal, For, Show } from 'solid-js';
 import type { ControlActionRecord, ControlActionUndoResult, ExecutorPermissionPolicy } from '../../../shared/host';
@@ -11,11 +19,13 @@ import { go } from '../../app/navigation';
 import { useRemoteContext } from '../../app/remote-context';
 import type { Bot } from '../../features/bots/live-types';
 import type { BrowserSettingsState, ComputerUseSettingsState } from '../../features/settings/capability-types';
-import { usePreferences } from '../../i18n/preferences';
-import { Icon } from '../../ui/icons';
+import { useI18n } from '../../i18n/preferences';
+import { Collapse } from '../../ui/Collapse';
+import { Icon, type IconName } from '../../ui/icons';
 import { ErrorNotice } from '../../ui/live';
 
 const ENTITY_ROUTE_RE = /^(?:bots|flows)\/[A-Za-z0-9._-]+$/;
+const LONG_LIST_COLLAPSE_THRESHOLD = 6;
 
 const POLICY_RANK: Record<ExecutorPermissionPolicy, number> = {
   ask: 0,
@@ -28,6 +38,25 @@ type WatchCondition =
   | { kind: 'shell_enabled'; executorKind: 'bot' | 'flow'; executorId: string }
   | { kind: 'workspace_bound'; executorKind: 'bot' | 'flow'; executorId: string }
   | { kind: 'capability_ready'; capabilityId: string; executorKind?: 'bot' | 'flow'; executorId?: string };
+
+function domainIconName(domain: ControlActionDomain): IconName {
+  switch (domain) {
+    case 'schedule':
+      return 'clock';
+    case 'memory':
+      return 'sparkles';
+    case 'flow':
+      return 'flow';
+    case 'bot':
+      return 'bot';
+    case 'skill':
+      return 'layers';
+    case 'session':
+      return 'chat';
+    case 'settings':
+      return 'settings';
+  }
+}
 
 function extractWatchCondition(item: ControlActionRecord): WatchCondition | undefined {
   if (item.kind !== 'settings_link') return undefined;
@@ -68,10 +97,9 @@ function resolveActionNavigation(item: ControlActionRecord): { path: string; lab
 }
 
 /**
- * Minimalist one-line receipt with conflict-checked Undo for control-plane
- * actions (BOTs, Skills, Flows, schedules, memories, product settings),
- * clickable deep-link rows for Settings or executor inspectors, and automatic
- * "Ready · Continue" continuation once a linked host switch becomes ready.
+ * Calm L1 control-plane receipt list with conflict-checked Undo, localized
+ * summaries, domain icons, and automatic disclosure folding for multi-action
+ * turns while keeping `settings_link` and "Ready · Continue" rows visible.
  */
 export function AppliedActionList(props: {
   actions: ControlActionRecord[];
@@ -80,17 +108,26 @@ export function AppliedActionList(props: {
   isLatestAssistant?: boolean;
   onReadyContinue?: (promptText: string) => void;
 }) {
-  const { t } = usePreferences();
+  const { t, language } = useI18n();
   const remote = useRemoteContext();
   const undoAction = createHostAction();
+  const [expanded, setExpanded] = createSignal(false);
+  const [pendingActionId, setPendingActionId] = createSignal<string | null>(null);
   const [continuedIds, setContinuedIds] = createSignal<ReadonlySet<string>>(new Set());
+
+  const partitioned = createMemo(() => partitionControlActions(props.actions));
+  const changeActions = () => partitioned().changeActions;
+  const singleChangeAction = createMemo(() => (changeActions().length === 1 ? changeActions()[0] : undefined));
+  const linkActions = () => partitioned().linkActions;
+  const undoStates = createMemo(() => resolveControlActionUndoStates(changeActions()));
+  const groupSummary = createMemo(() => formatControlActionGroupSummary(changeActions(), language()));
 
   const watchActive = createMemo(() => Boolean(props.isLatestAssistant && !props.disabled && props.onReadyContinue));
   const watchesComputer = createMemo(
     () =>
       watchActive() &&
       !remote.isRemote() &&
-      props.actions.some((item) => {
+      linkActions().some((item) => {
         const cond = extractWatchCondition(item);
         return cond?.kind === 'capability_ready' && cond.capabilityId === 'computer_use';
       }),
@@ -99,7 +136,7 @@ export function AppliedActionList(props: {
     () =>
       watchActive() &&
       !remote.isRemote() &&
-      props.actions.some((item) => {
+      linkActions().some((item) => {
         const cond = extractWatchCondition(item);
         return cond?.kind === 'capability_ready' && cond.capabilityId === 'browser';
       }),
@@ -159,11 +196,25 @@ export function AppliedActionList(props: {
   }
 
   function handleUndo(item: ControlActionRecord) {
-    if (props.disabled || item.undone || item.kind === 'settings_link' || undoAction.pending()) return;
-    void undoAction.execute(
-      () => invoke<ControlActionUndoResult>('controlActions.undo', { actionId: item.id }),
-      () => refreshHostViews(),
-    );
+    const state = undoStates().get(item.id);
+    if (
+      props.disabled ||
+      item.undone ||
+      item.kind === 'settings_link' ||
+      state?.status === 'blocked_by_newer' ||
+      undoAction.pending()
+    ) {
+      return;
+    }
+    setPendingActionId(item.id);
+    void undoAction
+      .execute(
+        () => invoke<ControlActionUndoResult>('controlActions.undo', { actionId: item.id }),
+        () => refreshHostViews(),
+      )
+      .finally(() => {
+        setPendingActionId((cur) => (cur === item.id ? null : cur));
+      });
   }
 
   function handleNavigate(path?: string) {
@@ -174,76 +225,160 @@ export function AppliedActionList(props: {
     go(path);
   }
 
+  function renderChangeRow(getItem: () => ControlActionRecord, single: boolean) {
+    const navTarget = () => (!getItem().undone ? resolveActionNavigation(getItem()) : undefined);
+    const domain = () => resolveControlActionDomain(getItem().kind);
+    const iconName = () => (getItem().undone ? 'undo' : domainIconName(domain()));
+    const summaryText = () => formatControlActionSummary(getItem(), language());
+    const undoState = () => undoStates().get(getItem().id);
+    const blockedByNewer = () => undoState()?.status === 'blocked_by_newer';
+    const isRowPending = () => undoAction.pending() && pendingActionId() === getItem().id;
+
+    return (
+      <div
+        class={[
+          'applied-action-line',
+          {
+            'is-single': single,
+            'is-undone': getItem().undone,
+            'is-blocked': blockedByNewer(),
+          },
+        ]}
+      >
+        <span class="applied-action-icon" aria-hidden="true">
+          <Icon name={iconName()} size="sm" />
+        </span>
+        <span class={['applied-action-summary', { 'is-clamped': !single }]} title={summaryText()}>
+          {summaryText()}
+        </span>
+        <div class="applied-action-controls">
+          <Show when={navTarget()}>
+            {(target) => (
+              <button type="button" class="applied-action-link-btn" onClick={() => handleNavigate(target().path)}>
+                {t(target().labelKey)}
+              </button>
+            )}
+          </Show>
+          <Show
+            when={!getItem().undone}
+            fallback={<span class="applied-action-status-text">{t('desktop.execution.undone')}</span>}
+          >
+            <Show when={!props.disabled}>
+              <Show
+                when={!blockedByNewer()}
+                fallback={
+                  <button
+                    type="button"
+                    class="applied-action-undo-btn is-blocked"
+                    disabled
+                    aria-disabled="true"
+                    title={t('controlActions.undoBlockedByNewer')}
+                  >
+                    {t('desktop.flows.undo')}
+                  </button>
+                }
+              >
+                <button
+                  type="button"
+                  class="applied-action-undo-btn"
+                  disabled={undoAction.pending()}
+                  aria-busy={isRowPending() ? 'true' : undefined}
+                  onClick={() => handleUndo(getItem())}
+                >
+                  {t('desktop.flows.undo')}
+                </button>
+              </Show>
+            </Show>
+          </Show>
+        </div>
+      </div>
+    );
+  }
+
+  function renderLinkRow(item: ControlActionRecord) {
+    const navTarget = () => resolveActionNavigation(item);
+    const readyToContinue = () => isWatchReady(item);
+    const summaryText = () => formatControlActionSummary(item, language());
+
+    return (
+      <div class={['applied-action-line is-link', { 'is-ready': readyToContinue() }]}>
+        <span class="applied-action-icon" aria-hidden="true">
+          <Icon name="settings" size="sm" />
+        </span>
+        <span class="applied-action-summary" title={summaryText()}>
+          {summaryText()}
+        </span>
+        <div class="applied-action-controls">
+          <Show
+            when={readyToContinue()}
+            fallback={
+              <Show when={navTarget()}>
+                {(target) => (
+                  <button
+                    type="button"
+                    class="applied-action-link-btn is-primary"
+                    onClick={() => handleNavigate(target().path)}
+                  >
+                    {t(target().labelKey)}
+                  </button>
+                )}
+              </Show>
+            }
+          >
+            <button
+              type="button"
+              class="applied-action-link-btn is-ready-continue"
+              disabled={props.disabled}
+              onClick={() => handleReadyContinue(item)}
+            >
+              <span class="applied-action-ready-dot" aria-hidden="true" />
+              <span>{t('desktop.execution.action.readyContinue')}</span>
+            </button>
+          </Show>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <Show when={props.actions.length > 0}>
-      <div class="applied-action-list" role="region" aria-label={t('desktop.execution.appliedActions')}>
-        <For each={props.actions}>
-          {(item) => {
-            const isLinkOnly = () => item.kind === 'settings_link';
-            const navTarget = () => (!item.undone || isLinkOnly() ? resolveActionNavigation(item) : undefined);
-            const readyToContinue = () => isWatchReady(item);
-            return (
-              <div
-                class={[
-                  'applied-action-line',
-                  { 'is-undone': item.undone, 'is-link': isLinkOnly(), 'is-ready': readyToContinue() },
-                ]}
-              >
-                <span class="applied-action-icon">
-                  <Icon name={isLinkOnly() ? 'settings' : item.undone ? 'refresh' : 'check'} />
-                </span>
-                <span class="applied-action-summary" title={item.summary}>
-                  {item.summary}
-                </span>
-                <div class="applied-action-controls">
-                  <Show
-                    when={readyToContinue()}
-                    fallback={
-                      <Show when={navTarget()}>
-                        {(target) => (
-                          <button
-                            type="button"
-                            class={isLinkOnly() ? 'applied-action-link-btn is-primary' : 'applied-action-link-btn'}
-                            onClick={() => handleNavigate(target().path)}
-                          >
-                            {t(target().labelKey)}
-                          </button>
-                        )}
-                      </Show>
-                    }
-                  >
-                    <button
-                      type="button"
-                      class="applied-action-link-btn is-ready-continue"
-                      disabled={props.disabled}
-                      onClick={() => handleReadyContinue(item)}
-                    >
-                      <span class="applied-action-ready-dot" aria-hidden="true" />
-                      <span>{t('desktop.execution.action.readyContinue')}</span>
-                    </button>
-                  </Show>
-                  <Show when={!isLinkOnly()}>
-                    <Show
-                      when={!item.undone}
-                      fallback={<span class="applied-action-badge">{t('desktop.execution.undone')}</span>}
-                    >
-                      <Show when={!props.disabled}>
-                        <button
-                          type="button"
-                          class="applied-action-undo-btn"
-                          disabled={undoAction.pending()}
-                          onClick={() => handleUndo(item)}
-                        >
-                          {t('desktop.flows.undo')}
-                        </button>
-                      </Show>
-                    </Show>
-                  </Show>
-                </div>
+      <div
+        class={['applied-action-list', { 'is-open': expanded() }]}
+        role="region"
+        aria-label={t('desktop.execution.appliedActions')}
+      >
+        <Show when={singleChangeAction()}>{(item) => renderChangeRow(item, true)}</Show>
+
+        <Show when={changeActions().length >= 2}>
+          <div class={['applied-action-group', { 'is-open': expanded(), 'is-all-undone': groupSummary().allUndone }]}>
+            <button
+              type="button"
+              class="applied-action-toggle"
+              aria-expanded={expanded() ? 'true' : 'false'}
+              onClick={() => setExpanded((prev) => !prev)}
+            >
+              <span class="applied-action-chevron" aria-hidden="true">
+                <Icon name="next" size="xs" />
+              </span>
+              <span class={['applied-action-dot', { 'is-undone': groupSummary().allUndone }]} aria-hidden="true" />
+              <span class="applied-action-toggle-label">{groupSummary().title}</span>
+            </button>
+
+            <Collapse open={expanded()}>
+              <div class="applied-action-rail">
+                <For each={changeActions()}>{(item) => renderChangeRow(() => item, false)}</For>
+                <Show when={changeActions().length > LONG_LIST_COLLAPSE_THRESHOLD}>
+                  <button type="button" class="applied-action-collapse-btn" onClick={() => setExpanded(false)}>
+                    {t('controlActions.collapse')}
+                  </button>
+                </Show>
               </div>
-            );
-          }}
-        </For>
+            </Collapse>
+          </div>
+        </Show>
+
+        <For each={linkActions()}>{(item) => renderLinkRow(item)}</For>
+
         <ErrorNotice error={undoAction.error()} />
       </div>
     </Show>
