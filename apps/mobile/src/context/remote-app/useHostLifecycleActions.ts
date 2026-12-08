@@ -50,7 +50,7 @@ import { resolveMobileDeviceIdentity } from '../../transport/deviceInfo';
 import { executePairingSubmission } from '../../transport/pairingClient';
 import type { createMobileSecretStorage, getSharedMobilePrefsStorage } from '../../transport/persistentStorage';
 import type { PairedHostCredential } from '../../transport/secureStore';
-import type { HostAccessRevisionCache, HostAccessRevisionTracker } from './helpers';
+import { detachActiveHostConnection, type HostAccessRevisionCache, type HostAccessRevisionTracker } from './helpers';
 import type { HostSummarySnapshot, PairingProgressState } from './types';
 
 export interface HostLifecycleActionDeps {
@@ -321,15 +321,24 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
       workspaceCache.invalidateHost(hostId);
       deferredPageWritesRef.current.delete(hostId);
       clearSessionLocationGrantsForHost(hostId);
-      const conn = connectionsByHostRef.current.get(hostId);
+      const connBeforeUnregister = connectionsByHostRef.current.get(hostId);
       await unregisterHostSealedPush({
         hostId,
-        rpc: conn?.rpc,
+        rpc: connBeforeUnregister?.rpc,
         secrets: secretStorage,
         nativeSealSync: nativePushSealBridge,
       });
-      conn?.close(1000, 'user_unpair');
-      connectionsByHostRef.current.delete(hostId);
+      const currentConn = connectionsByHostRef.current.get(hostId);
+      detachActiveHostConnection({
+        hostId,
+        connectionsByHost: connectionsByHostRef.current,
+        hostAccessRevisions,
+        modelCatalogCache,
+        reason: 'user_unpair',
+      });
+      if (connBeforeUnregister && connBeforeUnregister !== currentConn) {
+        connBeforeUnregister.close(1000, 'user_unpair');
+      }
       attentionCtrlsByHostRef.current.get(hostId)?.dispose();
       attentionCtrlsByHostRef.current.delete(hostId);
       syncCursorByHostRef.current.delete(hostId);

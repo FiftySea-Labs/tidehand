@@ -35,6 +35,7 @@ import type { createMobileSecretStorage, getSharedMobilePrefsStorage } from '../
 import type { PairedHostCredential } from '../../transport/secureStore';
 import {
   credToProfile,
+  detachActiveHostConnection,
   mapNetworkState,
   type HostAccessRevisionCache,
   type HostAccessRevisionTracker,
@@ -142,12 +143,13 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
     async (preferredHostId?: string) => {
       const buildEpoch = ++poolBuildEpochRef.current;
       poolRef.current?.stopAll();
-      for (const [prevHostId, conn] of connectionsByHostRef.current.entries()) {
+      const prevConnections = [...connectionsByHostRef.current.entries()];
+      connectionsByHostRef.current.clear();
+      for (const [prevHostId, conn] of prevConnections) {
         hostAccessRevisions.bumpHost(prevHostId);
         conn.close(1000, 'pool_restart');
       }
       modelCatalogCache.clear();
-      connectionsByHostRef.current.clear();
       for (const att of attentionCtrlsByHostRef.current.values()) {
         att.dispose();
       }
@@ -283,6 +285,14 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
             /^\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?$/.test(cred.hostName.trim()))
         ) {
           const renamed = await hostManager.renameHost(cred.hostId, conn.ready.hostName).catch(() => null);
+          if (
+            poolRef.current !== poolInstance ||
+            signal?.aborted ||
+            connectionsByHostRef.current.get(profile.hostId) !== conn
+          ) {
+            conn.close(1000, 'attach_aborted');
+            throw new Error('TRANSPORT_ABORTED');
+          }
           if (renamed) {
             credsByHostRef.current.set(cred.hostId, renamed);
             profile.alias = renamed.hostName;
@@ -347,6 +357,23 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
                   .catch(() => null)
               : Promise.resolve(null),
           ]);
+          if (
+            poolRef.current !== poolInstance ||
+            signal?.aborted ||
+            connectionsByHostRef.current.get(profile.hostId) !== conn
+          ) {
+            offPresenceInbox();
+            if (presenceInboxRefreshTimer) {
+              clearTimeout(presenceInboxRefreshTimer);
+              presenceInboxRefreshTimer = null;
+            }
+            if (attentionCtrlsByHostRef.current.get(profile.hostId) === attCtrl) {
+              attCtrl.dispose();
+              attentionCtrlsByHostRef.current.delete(profile.hostId);
+            }
+            conn.close(1000, 'attach_aborted');
+            throw new Error('TRANSPORT_ABORTED');
+          }
           attCtrl.hydrate(attList);
           reconcileAttentionNotifications(profile.hostId, attList);
           poolInstance.updateHostAttentions(profile.hostId, attList);
@@ -377,7 +404,18 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
               clearTimeout(presenceInboxRefreshTimer);
               presenceInboxRefreshTimer = null;
             }
-            conn.close(1000, reason ?? 'pool_close');
+            const closeReason = reason ?? 'pool_close';
+            const detached = detachActiveHostConnection({
+              hostId: profile.hostId,
+              connectionsByHost: connectionsByHostRef.current,
+              expectedConn: conn,
+              hostAccessRevisions,
+              modelCatalogCache,
+              reason: closeReason,
+            });
+            if (!detached) {
+              conn.close(1000, closeReason);
+            }
           },
         };
         appendSecurityEvent(profile.hostId, conn.route, `connected:${mode}`);
@@ -424,6 +462,7 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
             relayUrl: resolveMobileEffectiveRelayUrl(cred.relayUrl, testEntryEnabled, relayEnvRef.current),
           };
           let lanConnRef: ConnectedHostSession | undefined;
+          let lanClosedBeforeBind = false;
           const lanConn = await connectPairedHost({
             cred: effectiveCred,
             dynamicLanHint: primaryHint,
@@ -437,7 +476,11 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
               if (lanConnRef) probeHostResponsivenessAfterTimeout(hostId, lanConnRef);
             },
             onClosed: (code, reason) => {
-              if (lanConnRef && connectionsByHostRef.current.get(hostId) === lanConnRef) {
+              if (!lanConnRef) {
+                lanClosedBeforeBind = true;
+                return;
+              }
+              if (connectionsByHostRef.current.get(hostId) === lanConnRef) {
                 hostAccessRevisions.bumpHost(hostId);
                 modelCatalogCache.invalidateHost(hostId);
                 connectionsByHostRef.current.delete(hostId);
@@ -446,12 +489,31 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
             },
           });
           lanConnRef = lanConn;
-          if (poolRef.current !== poolInstance || connectionsByHostRef.current.get(hostId) !== currentConn) {
-            lanConn.close(1000, 'upgrade_superseded');
+          if (
+            lanClosedBeforeBind ||
+            poolRef.current !== poolInstance ||
+            connectionsByHostRef.current.get(hostId) !== currentConn
+          ) {
+            lanConn.close(1000, lanClosedBeforeBind ? 'upgrade_closed_before_bind' : 'upgrade_superseded');
             return;
           }
           const mode: 'full' | 'presence' = poolInstance.activeHostId === hostId ? 'full' : 'presence';
-          const upgradedHandle = await attachConnectedSession(poolInstance, entry.profile, lanConn, mode);
+          let upgradedHandle: HostPoolConnectionHandle;
+          try {
+            upgradedHandle = await attachConnectedSession(poolInstance, entry.profile, lanConn, mode);
+          } catch (attachErr) {
+            if (connectionsByHostRef.current.get(hostId) !== currentConn) {
+              currentConn.close(1000, 'upgrade_failed_cleanup');
+            }
+            throw attachErr;
+          }
+          if (poolRef.current !== poolInstance || connectionsByHostRef.current.get(hostId) !== lanConn) {
+            upgradedHandle.close('upgrade_closed_during_attach');
+            if (connectionsByHostRef.current.get(hostId) !== currentConn) {
+              currentConn.close(1000, 'upgrade_failed_cleanup');
+            }
+            return;
+          }
           poolInstance.replaceHostHandle(hostId, upgradedHandle);
           syncPoolView();
         } catch {
@@ -481,6 +543,7 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
             relayUrl: resolveMobileEffectiveRelayUrl(cred.relayUrl, testEntryEnabled, relayEnvRef.current),
           };
           let overlayConnRef: ConnectedHostSession | undefined;
+          let overlayClosedBeforeBind = false;
           const overlayConn = await connectPairedHost({
             cred: effectiveCred,
             dynamicOverlayHints,
@@ -494,7 +557,11 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
               if (overlayConnRef) probeHostResponsivenessAfterTimeout(hostId, overlayConnRef);
             },
             onClosed: (code, reason) => {
-              if (overlayConnRef && connectionsByHostRef.current.get(hostId) === overlayConnRef) {
+              if (!overlayConnRef) {
+                overlayClosedBeforeBind = true;
+                return;
+              }
+              if (connectionsByHostRef.current.get(hostId) === overlayConnRef) {
                 hostAccessRevisions.bumpHost(hostId);
                 modelCatalogCache.invalidateHost(hostId);
                 connectionsByHostRef.current.delete(hostId);
@@ -503,12 +570,31 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
             },
           });
           overlayConnRef = overlayConn;
-          if (poolRef.current !== poolInstance || connectionsByHostRef.current.get(hostId) !== currentConn) {
-            overlayConn.close(1000, 'upgrade_superseded');
+          if (
+            overlayClosedBeforeBind ||
+            poolRef.current !== poolInstance ||
+            connectionsByHostRef.current.get(hostId) !== currentConn
+          ) {
+            overlayConn.close(1000, overlayClosedBeforeBind ? 'upgrade_closed_before_bind' : 'upgrade_superseded');
             return;
           }
           const mode: 'full' | 'presence' = poolInstance.activeHostId === hostId ? 'full' : 'presence';
-          const upgradedHandle = await attachConnectedSession(poolInstance, entry.profile, overlayConn, mode);
+          let upgradedHandle: HostPoolConnectionHandle;
+          try {
+            upgradedHandle = await attachConnectedSession(poolInstance, entry.profile, overlayConn, mode);
+          } catch (attachErr) {
+            if (connectionsByHostRef.current.get(hostId) !== currentConn) {
+              currentConn.close(1000, 'upgrade_failed_cleanup');
+            }
+            throw attachErr;
+          }
+          if (poolRef.current !== poolInstance || connectionsByHostRef.current.get(hostId) !== overlayConn) {
+            upgradedHandle.close('upgrade_closed_during_attach');
+            if (connectionsByHostRef.current.get(hostId) !== currentConn) {
+              currentConn.close(1000, 'upgrade_failed_cleanup');
+            }
+            return;
+          }
           poolInstance.replaceHostHandle(hostId, upgradedHandle);
           syncPoolView();
         } catch {
@@ -527,8 +613,9 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
           metaPersister.cancelHost(revokedHostId);
           workspaceCache.invalidateHost(revokedHostId);
           deferredPageWritesRef.current.delete(revokedHostId);
-          connectionsByHostRef.current.get(revokedHostId)?.close(1000, 'revoked');
+          const revokedConn = connectionsByHostRef.current.get(revokedHostId);
           connectionsByHostRef.current.delete(revokedHostId);
+          revokedConn?.close(1000, 'revoked');
           attentionCtrlsByHostRef.current.get(revokedHostId)?.dispose();
           attentionCtrlsByHostRef.current.delete(revokedHostId);
           credsByHostRef.current.delete(revokedHostId);
@@ -580,8 +667,15 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
           const knownLanHints = lanHintsByHostRef.current.get(profile.hostId);
           const knownOverlayHints = overlayHintsByHostRef.current.get(profile.hostId);
 
-          connectionsByHostRef.current.get(profile.hostId)?.close(1000, 'replacing');
+          detachActiveHostConnection({
+            hostId: profile.hostId,
+            connectionsByHost: connectionsByHostRef.current,
+            hostAccessRevisions,
+            modelCatalogCache,
+            reason: 'replacing',
+          });
           let connRef: ConnectedHostSession | undefined;
+          let closedBeforeBind = false;
           const conn = await connectPairedHost({
             cred: effectiveCred,
             dynamicLanHint: profile.dynamicLanHint,
@@ -604,7 +698,11 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
               }
             },
             onClosed: (code, reason) => {
-              if (connRef && connectionsByHostRef.current.get(profile.hostId) === connRef) {
+              if (!connRef) {
+                closedBeforeBind = true;
+                return;
+              }
+              if (connectionsByHostRef.current.get(profile.hostId) === connRef) {
                 hostAccessRevisions.bumpHost(profile.hostId);
                 modelCatalogCache.invalidateHost(profile.hostId);
                 connectionsByHostRef.current.delete(profile.hostId);
@@ -614,6 +712,10 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
             },
           });
           connRef = conn;
+          if (closedBeforeBind) {
+            conn.close(1000, 'closed_before_bind');
+            throw new RemoteProtocolError('TRANSPORT_CLOSED');
+          }
           if (poolRef.current !== pool || signal?.aborted) {
             conn.close(1000, 'connect_aborted');
             throw new Error('TRANSPORT_ABORTED');
@@ -623,6 +725,10 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
           if (poolRef.current !== pool || signal?.aborted) {
             handle.close('connect_aborted');
             throw new Error('TRANSPORT_ABORTED');
+          }
+          if (connectionsByHostRef.current.get(profile.hostId) !== conn) {
+            handle.close('closed_during_attach');
+            throw new RemoteProtocolError('TRANSPORT_CLOSED');
           }
 
           // If we connected over relay while on Wi-Fi and learned a fresh LAN address, silently upgrade to LAN (P7).

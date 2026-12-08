@@ -45,7 +45,7 @@ import {
 import { resolveMobileDeviceIdentity } from '../../transport/deviceInfo';
 import type { createMobileSecretStorage } from '../../transport/persistentStorage';
 import type { PairedHostCredential } from '../../transport/secureStore';
-import { toCacheableMessages } from './helpers';
+import { toCacheableMessages, tryLoadFirstBotSnapshot } from './helpers';
 import type { HostSummarySnapshot } from './types';
 
 export interface FetchedHostSnapshot {
@@ -281,13 +281,8 @@ export async function commitHostSnapshotAndOpenFirstBot(params: {
 
   if (botList?.[0]) {
     const firstBotId = botList[0].id;
-    const opened = await chatCtrl.openBot(firstBotId).catch(() => ({
-      sessions: [] as MobileConversationItem[],
-      activeSessionId: undefined,
-      activeRuns: undefined,
-      page: undefined,
-    }));
-    if (params.activeHostRef.current?.hostId !== hostId) return;
+    const opened = await tryLoadFirstBotSnapshot((id) => chatCtrl.openBot(id), firstBotId);
+    if (!opened || params.activeHostRef.current?.hostId !== hostId) return;
     params.setConversationsByBot((prev) => ({ ...prev, [firstBotId]: opened.sessions }));
     if (opened.sessions.length > 0) {
       params.runPageCacheWrite(hostId, () =>

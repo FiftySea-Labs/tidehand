@@ -29,9 +29,9 @@ function createMemoryKv() {
 }
 
 test('AC-M15-1 & AC-M15-2: Wi-Fi <-> 5G rapid switches, <25s foreground probe reuse vs >=25s rebuild, and 3-beat reconciliation', async () => {
-  let wall = 1_760_000_000_000;
+  const wall = 1_760_000_000_000;
   let mono = 10_000;
-  let connectReasons: string[] = [];
+  const connectReasons: string[] = [];
   let probeCalls = 0;
   const states: ConnectionState[] = [];
 
@@ -185,7 +185,7 @@ test('AC-M15-3 & AC-M15-4: distinguishes all 5 failure states, resists wall-cloc
 });
 
 test('AC-CF-GOV-1 & AC-CF-GOV-2: host_offline standby avoids polling wakeups, wakes on notifyHostOnline, and uses 5m fallback backoff', async () => {
-  let wall = 1_760_000_000_000;
+  const wall = 1_760_000_000_000;
   let mono = 10_000;
   let connectAttempts = 0;
   let hostIsOnline = false;
@@ -273,8 +273,8 @@ test('AC-CF-GOV-1 & AC-CF-GOV-2: host_offline standby avoids polling wakeups, wa
 });
 
 test('AC-M15-5: same-kind Wi-Fi -> Wi-Fi switch probes liveness, rebuilds immediately if stale, and cuts backoff short when reconnecting', async () => {
-  let wall = 1_760_000_000_000;
-  let mono = 10_000;
+  const wall = 1_760_000_000_000;
+  const mono = 10_000;
   let probeAliveResult = true;
   let probeCalls = 0;
   let shouldFailConnect = false;
@@ -328,5 +328,242 @@ test('AC-M15-5: same-kind Wi-Fi -> Wi-Fi switch probes liveness, rebuilds immedi
   assert.equal((controller.currentState as ConnectionState).kind, 'online');
   assert.equal(connectReasons.at(-1), 'network_moved');
 
+  controller.stop();
+});
+
+test('AC-M15-6: synchronous onTransportClosed during local disconnect or connect replacement never triggers self-sustaining reconnect oscillation', async () => {
+  const wall = 1_760_000_000_000;
+  let mono = 10_000;
+  let connectCount = 0;
+  const scheduledRetryCallbacks: Array<() => void> = [];
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  const activeTimers = new Set<object>();
+
+  (globalThis as unknown as { setTimeout: typeof setTimeout }).setTimeout = ((
+    fn: (...args: unknown[]) => void,
+    delay?: number,
+    ...args: unknown[]
+  ) => {
+    if (typeof delay === 'number' && delay >= 500) {
+      const token = { unref() {} };
+      activeTimers.add(token);
+      scheduledRetryCallbacks.push(() => {
+        if (activeTimers.has(token)) {
+          activeTimers.delete(token);
+          fn(...args);
+        }
+      });
+      return token as unknown as ReturnType<typeof setTimeout>;
+    }
+    return origSetTimeout(fn, delay, ...args);
+  }) as typeof setTimeout;
+  (globalThis as unknown as { clearTimeout: typeof clearTimeout }).clearTimeout = ((id: unknown) => {
+    if (id && typeof id === 'object' && activeTimers.has(id)) {
+      activeTimers.delete(id);
+      return;
+    }
+    origClearTimeout(id as ReturnType<typeof setTimeout>);
+  }) as typeof clearTimeout;
+
+  try {
+    let controller!: ConnectionRecoveryController;
+    controller = new ConnectionRecoveryController({
+      connect: async () => {
+        connectCount++;
+        // Simulate a client pool closing a previous socket synchronously inside connect().
+        if (connectCount > 1) {
+          controller.onTransportClosed(1000, 'replacing');
+        }
+        return { route: 'lan' };
+      },
+      disconnect: (reason) => {
+        // Simulate RemoteRpcClient.close() synchronously invoking onClosed -> onTransportClosed.
+        controller.onTransportClosed(1000, reason);
+      },
+      probeAlive: async () => false,
+      now: () => wall,
+      monotonicNow: () => mono,
+      random: () => 0.5,
+    });
+
+    controller.start();
+    await new Promise((r) => origSetTimeout(r, 10));
+    assert.equal(controller.currentState.kind, 'online');
+    assert.equal(connectCount, 1);
+    assert.equal(activeTimers.size, 0);
+
+    // 1. Background -> foreground rebuild (calls disconnect('foreground_rebuild') then runConnect).
+    await controller.onAppStateChange('background');
+    mono += APP_BACKGROUND_KEEP_MS + 5_000;
+    await controller.onAppStateChange('active');
+    assert.equal(controller.currentState.kind, 'online');
+    assert.equal(connectCount, 2);
+    assert.equal(activeTimers.size, 0, 'foreground rebuild must leave zero active retry timers');
+
+    // 2. Network transitions (calls disconnect('network_moved') then runConnect).
+    await controller.onNetworkChange('cellular');
+    assert.equal(controller.currentState.kind, 'online');
+    assert.equal(connectCount, 3);
+    assert.equal(activeTimers.size, 0, 'network switch must leave zero active retry timers');
+
+    // 3. Same-kind Wi-Fi switch with stale probe (calls disconnect('network_moved') then runConnect).
+    await controller.onNetworkChange('cellular');
+    assert.equal(controller.currentState.kind, 'online');
+    assert.equal(connectCount, 4);
+    assert.equal(activeTimers.size, 0, 'same-kind stale probe rebuild must leave zero active retry timers');
+
+    // Even if any stale callback were invoked while already online, retry must be a no-op.
+    for (const cb of scheduledRetryCallbacks) cb();
+    await new Promise((r) => origSetTimeout(r, 10));
+    assert.equal(connectCount, 4);
+    assert.equal(controller.currentState.kind, 'online');
+
+    // 4. Genuine unexpected drop while online still schedules exactly one retry and recovers cleanly.
+    controller.onTransportClosed(1006, 'eof');
+    assert.equal((controller.currentState as ConnectionState).kind, 'reconnecting');
+    assert.equal(activeTimers.size, 1);
+    const pendingRetry = scheduledRetryCallbacks.at(-1);
+    assert.ok(pendingRetry);
+    pendingRetry();
+    await new Promise((r) => origSetTimeout(r, 10));
+    assert.equal(connectCount, 5);
+    assert.equal(controller.currentState.kind, 'online');
+    assert.equal(activeTimers.size, 0);
+
+    controller.stop();
+  } finally {
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
+  }
+});
+
+test('AC-M15-6b: terminal revocation arriving mid-connect still aborts in-flight connect and enters revoked state', async () => {
+  let aborted = false;
+  let revokedCount = 0;
+  let releaseConnect!: () => void;
+  const controller = new ConnectionRecoveryController({
+    connect: async (_reason, signal) => {
+      signal?.addEventListener('abort', () => {
+        aborted = true;
+      });
+      await new Promise<void>((resolve) => {
+        releaseConnect = resolve;
+      });
+      return { route: 'lan' };
+    },
+    disconnect: () => {},
+    onRevoked: () => {
+      revokedCount++;
+    },
+  });
+
+  controller.start();
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(controller.currentState.kind, 'connecting');
+
+  controller.onTransportClosed(RELAY_CLOSE_DEVICE_REMOVED, 'DEVICE_REVOKED');
+  assert.equal(aborted, true);
+  assert.equal((controller.currentState as ConnectionState).kind, 'revoked');
+  assert.equal(revokedCount, 1);
+
+  releaseConnect();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal((controller.currentState as ConnectionState).kind, 'revoked');
+});
+
+test('AC-M15-6c: synchronous onTransportClosed inside online state listener is not swallowed and stale connect does not tear down a newer online session', async () => {
+  // Part 1: onStateChange('online') synchronously observing a transport drop must transition to reconnecting.
+  let droppedOnce = false;
+  let ctrl1!: ConnectionRecoveryController;
+  ctrl1 = new ConnectionRecoveryController({
+    connect: async () => ({ route: 'lan' }),
+    disconnect: () => {},
+    onStateChange: (state) => {
+      if (state.kind === 'online' && !droppedOnce) {
+        droppedOnce = true;
+        ctrl1.onTransportClosed(1006, 'immediate_drop');
+      }
+    },
+  });
+  ctrl1.start();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(ctrl1.currentState.kind, 'reconnecting');
+  ctrl1.stop();
+
+  // Part 2: A slow superseded connect resolving after a newer connect is online must not call disconnect('stale_connect').
+  let releaseFirstConnect!: () => void;
+  let connectCall = 0;
+  const disconnectReasons: string[] = [];
+  const ctrl2 = new ConnectionRecoveryController({
+    connect: async () => {
+      connectCall++;
+      if (connectCall === 1) {
+        await new Promise<void>((resolve) => {
+          releaseFirstConnect = resolve;
+        });
+      }
+      return { route: 'lan' };
+    },
+    disconnect: (reason) => {
+      disconnectReasons.push(reason);
+    },
+  });
+  ctrl2.start();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(connectCall, 1);
+
+  await ctrl2.onNetworkChange('cellular');
+  assert.equal(connectCall, 2);
+  assert.equal(ctrl2.currentState.kind, 'online');
+  const disconnectsBeforeLateResolve = disconnectReasons.length;
+
+  releaseFirstConnect();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(ctrl2.currentState.kind, 'online');
+  assert.equal(disconnectReasons.length, disconnectsBeforeLateResolve);
+  ctrl2.stop();
+});
+
+test('AC-M15-6d: concurrent foreground and same-kind network probes do not double-rebuild after first rebuild succeeds', async () => {
+  let mono = 10_000;
+  let connectCalls = 0;
+  const probeResolvers: Array<(alive: boolean) => void> = [];
+  const controller = new ConnectionRecoveryController({
+    connect: async () => {
+      connectCalls++;
+      return { route: 'lan' };
+    },
+    disconnect: () => {},
+    probeAlive: () =>
+      new Promise<boolean>((resolve) => {
+        probeResolvers.push(resolve);
+      }),
+    monotonicNow: () => mono,
+  });
+
+  controller.start();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(connectCalls, 1);
+  assert.equal(controller.currentState.kind, 'online');
+
+  await controller.onAppStateChange('background');
+  mono += 5_000;
+  const fgPromise = controller.onAppStateChange('active');
+  const netPromise = controller.onNetworkChange('wifi');
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(probeResolvers.length, 2);
+
+  // First probe fails and rebuilds a fresh connection.
+  probeResolvers[0]!(false);
+  await fgPromise;
+  assert.equal(connectCalls, 2);
+  assert.equal(controller.currentState.kind, 'online');
+
+  // Second stale probe times out later and must ignore the stale failure instead of killing the new connection.
+  probeResolvers[1]!(false);
+  await netPromise;
+  assert.equal(connectCalls, 2);
+  assert.equal(controller.currentState.kind, 'online');
   controller.stop();
 });

@@ -70,6 +70,29 @@ export function buildQuotedMessagePrefix(
   return '';
 }
 
+export interface SessionContextSyncPlan {
+  reset: boolean;
+  fetch: boolean;
+}
+
+/**
+ * Decides whether the active session context meter should reset, fetch fresh
+ * usage from the host, or retain the last known snapshot across brief reconnects.
+ */
+export function resolveSessionContextSyncPlan(params: {
+  scopeChanged: boolean;
+  hasTarget: boolean;
+  connectionKind: string;
+}): SessionContextSyncPlan {
+  if (params.connectionKind === 'revoked' || params.connectionKind === 'unpaired' || !params.hasTarget) {
+    return { reset: true, fetch: false };
+  }
+  if (params.connectionKind !== 'online') {
+    return { reset: params.scopeChanged, fetch: false };
+  }
+  return { reset: params.scopeChanged, fetch: true };
+}
+
 export interface BotHeaderRunSummary {
   runningCount: number;
   hasAwaiting: boolean;
