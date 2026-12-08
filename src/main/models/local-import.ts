@@ -221,7 +221,13 @@ function parseModelsList(raw: unknown): Array<{ modelId: string; name: string }>
       return parseModelsList(JSON.parse(raw));
     } catch {
       const trimmed = raw.trim();
-      return trimmed && !/\s/u.test(trimmed) ? [{ modelId: trimmed, name: trimmed }] : [];
+      if (!trimmed) return [];
+      try {
+        const cleanId = validModelId(trimmed);
+        return [{ modelId: cleanId, name: cleanId }];
+      } catch {
+        return [];
+      }
     }
   }
   const pairs: Array<[string, Data]> = Array.isArray(raw)
@@ -229,7 +235,7 @@ function parseModelsList(raw: unknown): Array<{ modelId: string; name: string }>
     : Object.entries(record(raw)).map(([id, value]) => [id, record(value)]);
   const unique = new Map<string, { modelId: string; name: string }>();
   for (const [id, info] of pairs) {
-    if (!id || /\s/u.test(id) || id.length > 256) continue;
+    if (!id || id.length > 256) continue;
     try {
       const cleanId = validModelId(id);
       const name = str(info.name)?.trim() || cleanId;

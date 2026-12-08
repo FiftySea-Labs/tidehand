@@ -677,9 +677,12 @@ export async function executeDagFlow(params: {
     persistLiveStepResults(store, runs, execution, entries);
 
     // 4. Execute all ready steps concurrently (true parallel fan-out!).
-    // During parallel waves (`toRun.length > 1`), buffer per-step deltas and flush them
-    // sequentially in wave order upon completion so concurrent steps never interleave text.
+    // During parallel waves (`toRun.length > 1`) or `silentWhenNoUpdate` runs, buffer per-step
+    // deltas and flush them on completion so concurrent steps never interleave text and bare
+    // `[[no-update]]` steps never leak headers/markers into live deltas before suppression.
     const isParallelWave = toRun.length > 1;
+    const silentWhenNoUpdateWave = meta.silentWhenNoUpdate === true;
+    const shouldBufferWaveDeltas = isParallelWave || silentWhenNoUpdateWave;
     const bufferedWaveEvents = new Map<string, import('./flow-dag-step-executor').FlowDagStepStreamEvent[]>();
     const outcomes = await Promise.all(
       toRun.map(async (step) => {
@@ -694,7 +697,7 @@ export async function executeDagFlow(params: {
           usageAccumulator.recordDirectModelCall(callUsage);
         };
         const stepStreamHooks: FlowDagStreamHooks | undefined =
-          isParallelWave && streamHooks?.onStepDelta
+          shouldBufferWaveDeltas && streamHooks?.onStepDelta
             ? {
                 onStepDelta(event) {
                   let list = bufferedWaveEvents.get(step.id);
@@ -891,11 +894,15 @@ export async function executeDagFlow(params: {
       throw pausedOutcome.pausedError;
     }
 
-    // 5. Commit outcomes for this batch and flush buffered parallel-wave deltas in step order.
-    const silentWhenNoUpdateWave = meta.silentWhenNoUpdate === true;
+    // 5. Commit outcomes for this batch and flush buffered deltas in step order.
     for (const { step, iteration, startedAt, endedAt, outcome, iterUsage, iterModelCalls } of outcomes) {
       const suppressNoUpdateStep = silentWhenNoUpdateWave && isBareNoUpdateText(outcome.output);
-      if (isParallelWave && streamHooks?.onStepDelta && outcome.status === 'succeeded' && !suppressNoUpdateStep) {
+      if (
+        shouldBufferWaveDeltas &&
+        streamHooks?.onStepDelta &&
+        outcome.status === 'succeeded' &&
+        !suppressNoUpdateStep
+      ) {
         const events = bufferedWaveEvents.get(step.id);
         if (events) {
           for (const ev of events) streamHooks.onStepDelta(ev);

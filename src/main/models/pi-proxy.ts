@@ -22,6 +22,7 @@ import {
   buildVerifiedAnthropicContinuation,
   createAuthorizedSteerLedger,
   normalizePiToolCallId,
+  sliceAfterLastTurnBoundary,
 } from './pi-proxy-continuation';
 import {
   buildVerifiedGeminiContinuation,
@@ -406,10 +407,22 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       await forwardIsolatedMidTurnCompact(content, effectiveActionPath, request, response);
       return;
     }
-    const upstreamMessages = Array.isArray(content.messages) ? content.messages.map(record) : [];
-    const upstreamResponsesItems = isResponsesProtocol && Array.isArray(content.input) ? content.input.map(record) : [];
-    const upstreamGeminiContents =
+    const rawUpstreamMessages = Array.isArray(content.messages) ? content.messages.map(record) : [];
+    const rawUpstreamResponsesItems =
+      isResponsesProtocol && Array.isArray(content.input) ? content.input.map(record) : [];
+    const rawUpstreamGeminiContents =
       isGeminiProtocol && Array.isArray(content.contents) ? content.contents.map(record) : [];
+    const slicedMessages = sliceAfterLastTurnBoundary(rawUpstreamMessages, 'chat');
+    const slicedResponses = sliceAfterLastTurnBoundary(rawUpstreamResponsesItems, 'responses');
+    const slicedGemini = sliceAfterLastTurnBoundary(rawUpstreamGeminiContents, 'gemini');
+    const upstreamMessages = slicedMessages.items;
+    const upstreamResponsesItems = slicedResponses.items;
+    const upstreamGeminiContents = slicedGemini.items;
+    const slicedAfterTurnBoundary = isResponsesProtocol
+      ? slicedResponses.sliced
+      : isGeminiProtocol
+        ? slicedGemini.sliced
+        : slicedMessages.sliced;
     const declared = isGeminiProtocol
       ? Array.isArray(content.tools)
         ? content.tools.flatMap((entry) => {
@@ -583,6 +596,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
           upstreamMessages,
           upstreamResponsesItems,
           upstreamGeminiContents,
+          slicedAfterTurnBoundary,
         })
       : undefined;
     const authorizedMessageSteerByIndex = steerMatch?.messageSteerByIndex ?? new Map<number, string>();

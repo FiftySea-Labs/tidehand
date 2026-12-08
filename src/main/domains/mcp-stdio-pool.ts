@@ -36,12 +36,33 @@ interface PendingStdioBoot {
 export interface CreateStdioPoolDeps {
   stdioIdleMs: number;
   track?: TrackProcess;
+  now?: () => number;
   buildStdioEnv: (server: McpServerRecord, allowDisabled?: boolean) => Promise<NodeJS.ProcessEnv>;
   discover: (
     connection: StdioConnection,
     serverId: string,
   ) => Promise<{ tools: McpToolEntry[]; protocol: string; hasToolsCapability: boolean }>;
   requireCurrent: (server: McpServerRecord, allowDisabled?: boolean) => void;
+}
+
+const BASE_BOOT_COOLDOWN_MS = 1_000;
+const MAX_BOOT_COOLDOWN_MS = 8_000;
+
+interface BootCooldownState {
+  version: number;
+  environmentIdentity: string;
+  commandFingerprint: string;
+  consecutiveFailures: number;
+  nextAllowedAt: number;
+}
+
+function serverMatchesCooldown(server: McpServerRecord, state: BootCooldownState | undefined): boolean {
+  return Boolean(
+    state &&
+      state.version === server.version &&
+      state.environmentIdentity === server.environmentIdentity &&
+      state.commandFingerprint === server.commandFingerprint,
+  );
 }
 
 function serverMatchesSession(server: McpServerRecord, entry: PooledStdioSession | undefined): boolean {
@@ -75,9 +96,10 @@ function serverMatchesBoot(server: McpServerRecord, boot: PendingStdioBoot | und
  *   request timeouts, without terminating active sibling requests in flight.
  */
 export function createStdioPool(deps: CreateStdioPoolDeps) {
-  const { stdioIdleMs, track, buildStdioEnv, discover, requireCurrent } = deps;
+  const { stdioIdleMs, track, now = Date.now, buildStdioEnv, discover, requireCurrent } = deps;
   const pool = new Map<string, PooledStdioSession>();
   const pending = new Map<string, PendingStdioBoot>();
+  const cooldowns = new Map<string, BootCooldownState>();
 
   function orphanPendingBoot(serverId: string, reason = 'MCP_SERVER_CHANGED'): void {
     const boot = pending.get(serverId);
@@ -105,6 +127,7 @@ export function createStdioPool(deps: CreateStdioPoolDeps) {
 
   function evict(serverId: string, reason = 'MCP_SERVER_CHANGED'): void {
     orphanPendingBoot(serverId, reason);
+    cooldowns.delete(serverId);
     const entry = pool.get(serverId);
     if (!entry) return;
     entry.retired = true;
@@ -217,6 +240,22 @@ export function createStdioPool(deps: CreateStdioPoolDeps) {
         continue;
       }
 
+      const cooldown = cooldowns.get(server.id);
+      if (cooldown) {
+        if (!serverMatchesCooldown(server, cooldown)) {
+          cooldowns.delete(server.id);
+        } else {
+          const remainingMs = cooldown.nextAllowedAt - now();
+          if (remainingMs > 0) {
+            throw new HostError('MCP_DISCONNECTED', {
+              serverId: server.id,
+              cooldownMs: remainingMs,
+              consecutiveFailures: cooldown.consecutiveFailures,
+            });
+          }
+        }
+      }
+
       const boot: PendingStdioBoot = {
         version: server.version,
         environmentIdentity: server.environmentIdentity,
@@ -272,10 +311,23 @@ export function createStdioPool(deps: CreateStdioPoolDeps) {
             retireOrStop(previous, 'MCP_SERVER_CHANGED');
           }
           boot.completed = true;
+          cooldowns.delete(server.id);
           pool.set(server.id, session);
           scheduleIdleEviction(session);
           return session;
         } catch (error) {
+          if (!boot.orphaned) {
+            const prev = cooldowns.get(server.id);
+            const consecutiveFailures = serverMatchesCooldown(server, prev) ? prev!.consecutiveFailures + 1 : 1;
+            const delayMs = Math.min(MAX_BOOT_COOLDOWN_MS, BASE_BOOT_COOLDOWN_MS * 2 ** (consecutiveFailures - 1));
+            cooldowns.set(server.id, {
+              version: server.version,
+              environmentIdentity: server.environmentIdentity,
+              commandFingerprint: server.commandFingerprint,
+              consecutiveFailures,
+              nextAllowedAt: now() + delayMs,
+            });
+          }
           connection.stop(boot.orphaned ? (boot.orphanReason ?? 'RUN_CANCELLED') : undefined);
           throw error;
         } finally {
@@ -370,6 +422,7 @@ export function createStdioPool(deps: CreateStdioPoolDeps) {
     for (const key of new Set([...pending.keys(), ...pool.keys()])) {
       evict(key, 'MCP_SERVER_CHANGED');
     }
+    cooldowns.clear();
   }
 
   return { acquire, release, evict, orphanPendingBoot, withPooled, closeAll };

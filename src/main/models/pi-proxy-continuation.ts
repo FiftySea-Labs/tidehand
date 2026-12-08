@@ -3,6 +3,35 @@ import type { Data } from '../../shared/host';
 import { record, str } from './types';
 
 const MAX_AUTHORIZED_STEERS = 32;
+const TURN_BOUNDARY_MARKER = '[tidehand-turn]';
+
+function isTurnBoundaryItem(item: Data, kind: 'chat' | 'responses' | 'gemini'): boolean {
+  if (item.role !== 'user') return false;
+  if (kind === 'responses' && item.type !== undefined && item.type !== 'message') return false;
+  if (kind === 'gemini') {
+    const text = extractPureGeminiUserText(item);
+    return text !== undefined && text.trim() === TURN_BOUNDARY_MARKER;
+  }
+  const text = extractPureUserMessageText(item);
+  return text !== undefined && text.trim() === TURN_BOUNDARY_MARKER;
+}
+
+/**
+ * Slices Pi's replayed conversation array strictly to items after the last
+ * `[tidehand-turn]` user boundary so persisted prior-turn `.jsonl` entries
+ * can never bleed into current-turn continuations or sequence counters.
+ */
+export function sliceAfterLastTurnBoundary(
+  items: readonly Data[],
+  kind: 'chat' | 'responses' | 'gemini',
+): { items: Data[]; sliced: boolean } {
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    if (isTurnBoundaryItem(items[i]!, kind)) {
+      return { items: items.slice(i + 1), sliced: true };
+    }
+  }
+  return { items: [...items], sliced: false };
+}
 
 interface AuthorizedSteerEntry {
   readonly text: string;
@@ -31,6 +60,7 @@ export interface AuthorizedSteerLedger {
     upstreamMessages: readonly Data[];
     upstreamResponsesItems: readonly Data[];
     upstreamGeminiContents?: readonly Data[];
+    slicedAfterTurnBoundary?: boolean;
   }): AuthorizedSteerMatch;
 }
 
@@ -134,6 +164,7 @@ export function createAuthorizedSteerLedger(initialPromptPlaceholder: string): A
       upstreamMessages,
       upstreamResponsesItems,
       upstreamGeminiContents = [],
+      slicedAfterTurnBoundary = false,
     }): AuthorizedSteerMatch {
       const messageSteerByIndex = new Map<number, string>();
       const responsesSteerByIndex = new Map<number, string>();
@@ -186,11 +217,13 @@ export function createAuthorizedSteerLedger(initialPromptPlaceholder: string): A
           return undefined;
         };
         if (isResponsesProtocol(protocol)) {
-          const firstUserIdx = upstreamResponsesItems.findIndex(
-            (item) => item.role === 'user' && (item.type === undefined || item.type === 'message'),
-          );
-          if (firstUserIdx >= 0) {
-            for (let idx = firstUserIdx + 1; idx < upstreamResponsesItems.length; idx += 1) {
+          const startIdx = slicedAfterTurnBoundary
+            ? 0
+            : upstreamResponsesItems.findIndex(
+                (item) => item.role === 'user' && (item.type === undefined || item.type === 'message'),
+              ) + 1;
+          if (slicedAfterTurnBoundary || startIdx > 0) {
+            for (let idx = startIdx; idx < upstreamResponsesItems.length; idx += 1) {
               const text = extractPureResponsesUserText(upstreamResponsesItems[idx]!);
               if (text === undefined) continue;
               const matched = matchNext(text);
@@ -198,9 +231,11 @@ export function createAuthorizedSteerLedger(initialPromptPlaceholder: string): A
             }
           }
         } else if (protocol === 'google-generative-ai') {
-          const firstUserIdx = upstreamGeminiContents.findIndex((item) => item.role === 'user');
-          if (firstUserIdx >= 0) {
-            for (let idx = firstUserIdx + 1; idx < upstreamGeminiContents.length; idx += 1) {
+          const startIdx = slicedAfterTurnBoundary
+            ? 0
+            : upstreamGeminiContents.findIndex((item) => item.role === 'user') + 1;
+          if (slicedAfterTurnBoundary || startIdx > 0) {
+            for (let idx = startIdx; idx < upstreamGeminiContents.length; idx += 1) {
               const text = extractPureGeminiUserText(upstreamGeminiContents[idx]!);
               if (text === undefined) continue;
               const matched = matchNext(text);
@@ -208,9 +243,11 @@ export function createAuthorizedSteerLedger(initialPromptPlaceholder: string): A
             }
           }
         } else {
-          const firstUserIdx = upstreamMessages.findIndex((message) => message.role === 'user');
-          if (firstUserIdx >= 0) {
-            for (let idx = firstUserIdx + 1; idx < upstreamMessages.length; idx += 1) {
+          const startIdx = slicedAfterTurnBoundary
+            ? 0
+            : upstreamMessages.findIndex((message) => message.role === 'user') + 1;
+          if (slicedAfterTurnBoundary || startIdx > 0) {
+            for (let idx = startIdx; idx < upstreamMessages.length; idx += 1) {
               const message = upstreamMessages[idx]!;
               const pureText = extractPureUserMessageText(message);
               if (pureText !== undefined) {

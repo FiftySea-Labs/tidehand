@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { HostError, type Item, type RunRequest, type Store } from '../../shared/host';
+import { buildStaticSafeGitArgs } from './git-savepoints';
 import { within } from './skills';
 import { isSensitiveWorkspacePath } from './turn-changes';
 
@@ -72,7 +73,7 @@ export function normalizePreRunGuard(value: unknown): FlowPreRunGuard | undefine
 
 function runGitReadOnly(cwd: string, args: string[]): string | undefined {
   try {
-    return execFileSync('git', ['-C', cwd, ...args], {
+    return execFileSync('git', [...buildStaticSafeGitArgs(), '-C', cwd, ...args], {
       encoding: 'utf8',
       timeout: 2_000,
       maxBuffer: 2 * 1024 * 1024,

@@ -174,7 +174,7 @@ export async function inspectAndRepairClaudeSessionJsonl(params: {
       }
     }
 
-    const pendingToolUses = new Map<string, number>();
+    const pendingToolUses = new Map<string, { line: number; messageId?: string }>();
     const resolvedToolUses = new Map<string, { useLine: number; resultLine: number }>();
     for (let i = trailingTurnStart; i < effectiveEnd; i += 1) {
       const parsed = parsedLines.get(i);
@@ -184,6 +184,7 @@ export async function inspectAndRepairClaudeSessionJsonl(params: {
       const content = message.content;
 
       if (role === 'assistant') {
+        const messageId = str(message.id);
         let sawToolUse = false;
         if (Array.isArray(content)) {
           for (const rawBlock of content) {
@@ -192,14 +193,20 @@ export async function inspectAndRepairClaudeSessionJsonl(params: {
               sawToolUse = true;
               const toolId = str(block.id);
               if (toolId && !pendingToolUses.has(toolId)) {
-                pendingToolUses.set(toolId, i);
+                pendingToolUses.set(toolId, { line: i, messageId });
               }
             }
           }
         }
-        // A subsequent assistant response with no tool_use settles any earlier cancelled tool calls.
+        // Only clear pending tool_use entries when a genuinely distinct subsequent assistant
+        // message (different message.id) emits no tool_use; sibling streaming lines sharing
+        // message.id must not clear them.
         if (!sawToolUse) {
-          pendingToolUses.clear();
+          for (const [toolId, entry] of pendingToolUses.entries()) {
+            if (Boolean(messageId && entry.messageId && messageId !== entry.messageId)) {
+              pendingToolUses.delete(toolId);
+            }
+          }
         }
         continue;
       }
@@ -211,10 +218,10 @@ export async function inspectAndRepairClaudeSessionJsonl(params: {
         if (blockType === 'tool_result') {
           const toolUseId = str(block.tool_use_id);
           if (toolUseId) {
-            const useLine = pendingToolUses.get(toolUseId);
-            if (useLine !== undefined) {
+            const pending = pendingToolUses.get(toolUseId);
+            if (pending !== undefined) {
               pendingToolUses.delete(toolUseId);
-              resolvedToolUses.set(toolUseId, { useLine, resultLine: i });
+              resolvedToolUses.set(toolUseId, { useLine: pending.line, resultLine: i });
             }
           }
         }
@@ -227,8 +234,8 @@ export async function inspectAndRepairClaudeSessionJsonl(params: {
 
     let truncateAt = trailingCorruptStart ?? lines.length;
     const danglingIds = new Set<string>(pendingToolUses.keys());
-    for (const lineIdx of pendingToolUses.values()) {
-      if (lineIdx < truncateAt) truncateAt = lineIdx;
+    for (const pending of pendingToolUses.values()) {
+      if (pending.line < truncateAt) truncateAt = pending.line;
     }
     // Pull truncateAt back if slicing would orphan a resolved tool_use whose tool_result lies after truncateAt.
     let changed = true;

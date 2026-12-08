@@ -709,6 +709,7 @@ test('R5-14: compat bridges sum Anthropic cached tokens, separate reasoning outp
         `data: ${JSON.stringify({ type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'pondering' } })}`,
         `data: ${JSON.stringify({ type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: 'final answer' } })}`,
         `data: ${JSON.stringify({ type: 'message_delta', usage: { output_tokens: 42 } })}`,
+        `data: ${JSON.stringify({ type: 'message_stop' })}`,
       ].join('\n'),
     );
   });
@@ -790,6 +791,7 @@ test('R5-14: compat bridges sum Anthropic cached tokens, separate reasoning outp
                   },
                 ],
               },
+              finishReason: 'STOP',
             },
           ],
           usageMetadata: { promptTokenCount: 55, candidatesTokenCount: 12 },
@@ -799,7 +801,7 @@ test('R5-14: compat bridges sum Anthropic cached tokens, separate reasoning outp
     }
     res.end(
       `data: ${JSON.stringify({
-        candidates: [{ content: { role: 'model', parts: [{ text: 'done reading' }] } }],
+        candidates: [{ content: { role: 'model', parts: [{ text: 'done reading' }] }, finishReason: 'STOP' }],
         usageMetadata: { promptTokenCount: 70, candidatesTokenCount: 9 },
       })}`,
     );
@@ -1255,7 +1257,7 @@ test('R5-CR-P1-4, P2-1, P2-2: bridges preserve Anthropic cacheWrite tokens, dedu
     assert.equal(seenAnthropicPayloads[0]?.max_tokens, MINIMAX_M4_CN_MAX_TOKENS_CAP);
     assert.deepEqual(seenAnthropicPayloads[0]?.thinking, { type: 'adaptive' });
 
-    // 3. P2-1: SSE buffer overflow cleans up reader cleanly without hanging
+    // 3. P2-1 & R7-08: SSE buffer overflow cleans up reader without hanging and destroys downstream stream
     overflowMode = true;
     const ovRes = await fetch(`${codexBridge.baseUrl}/responses`, {
       method: 'POST',
@@ -1263,7 +1265,7 @@ test('R5-CR-P1-4, P2-1, P2-2: bridges preserve Anthropic cacheWrite tokens, dedu
       body: JSON.stringify({ input: [{ role: 'user', content: 'overflow' }] }),
     });
     assert.equal(ovRes.status, 200);
-    await ovRes.text();
+    await assert.rejects(() => ovRes.text());
   } finally {
     await codexBridge.close();
     await antBridge.close();
