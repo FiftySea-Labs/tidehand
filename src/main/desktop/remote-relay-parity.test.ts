@@ -521,3 +521,81 @@ test('Desktop Relay HostRouter degrades composer.mentionCatalog cleanly on legac
     ['bot:bot-2', 'flow:flow-1', 'session:sess-1'],
   );
 });
+
+test('schedules.save remote bridge passes autoCreateSession to capable hosts and falls back to conversations.create on legacy hosts', async () => {
+  const calls: Array<{ action: string; input: Record<string, unknown> }> = [];
+  let hostCapabilities: string[] = ['mobile-manage-v1', 'schedule-auto-session-v1'];
+
+  const fakeRemoteClients = {
+    get activeHostId() {
+      return 'host-sched';
+    },
+    listHosts: () => [{ hostId: 'host-sched', capabilities: hostCapabilities }],
+    getSession: (id: string) =>
+      id === 'host-sched'
+        ? {
+            rpc: {
+              hasNegotiatedCapability: (cap: string) => hostCapabilities.includes(cap),
+            },
+          }
+        : undefined,
+    invokeHost: async (_hostId: string, action: string, input?: Record<string, unknown>) => {
+      const payload = input ?? {};
+      calls.push({ action, input: payload });
+      if (action === 'conversations.create') {
+        return { id: 'sess-legacy-created', botId: payload.botId, title: payload.title };
+      }
+      if (action === 'remote.scheduleSave') {
+        return {
+          id: 'sched-1',
+          version: 1,
+          ...payload,
+          sessionId: payload.sessionId ?? (payload.autoCreateSession ? 'sess-atomic-created' : undefined),
+        };
+      }
+      throw new Error(`Unexpected action ${action}`);
+    },
+  } as unknown as Parameters<typeof createHostRouter>[0]['remoteClients'];
+
+  const router = createHostRouter({
+    localInvoke: async () => ({ ok: false, error: { code: 'SHOULD_NOT_CALL_LOCAL' } }),
+    remoteClients: fakeRemoteClients,
+  });
+
+  // 1. Modern remote host supporting schedule-auto-session-v1 receives autoCreateSession directly.
+  const modernRes = await router.invoke('schedules.save', {
+    name: 'Daily Reading',
+    mode: 'bot',
+    targetId: 'bot-1',
+    autoCreateSession: true,
+    instruction: 'Read a chapter',
+  });
+  assert.equal(modernRes.ok, true);
+  assert.equal((modernRes.value as { sessionId?: string }).sessionId, 'sess-atomic-created');
+  assert.deepEqual(
+    calls.map((c) => c.action),
+    ['remote.scheduleSave'],
+  );
+  assert.equal(calls[0]?.input.autoCreateSession, true);
+
+  // 2. Legacy remote host without schedule-auto-session-v1 creates the chat first, strips autoCreateSession, and binds sessionId.
+  calls.length = 0;
+  hostCapabilities = ['mobile-manage-v1'];
+  const legacyRes = await router.invoke('schedules.save', {
+    name: 'Daily Reading',
+    mode: 'bot',
+    targetId: 'bot-1',
+    autoCreateSession: true,
+    instruction: 'Read a chapter',
+  });
+  assert.equal(legacyRes.ok, true);
+  assert.equal((legacyRes.value as { sessionId?: string }).sessionId, 'sess-legacy-created');
+  assert.deepEqual(
+    calls.map((c) => c.action),
+    ['conversations.create', 'remote.scheduleSave'],
+  );
+  assert.equal(calls[0]?.input.botId, 'bot-1');
+  assert.equal(calls[0]?.input.title, 'Daily Reading');
+  assert.equal(calls[1]?.input.sessionId, 'sess-legacy-created');
+  assert.equal('autoCreateSession' in (calls[1]?.input ?? {}), false);
+});

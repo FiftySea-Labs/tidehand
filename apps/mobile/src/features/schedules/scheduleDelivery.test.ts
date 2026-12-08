@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { SCHEDULE_AUTO_SESSION_CAPABILITY } from '@tidehand/remote-protocol';
+import { resolveRemoteScheduleSavePayload } from '../../context/remote-app/useFlowAndScheduleActions';
 import type { MobileConversationItem } from '../bots/botChatStore';
 import {
+  AUTO_CREATE_SCHEDULE_SESSION,
   buildVisibleDeliverySessions,
   isScheduleDeliverySubmittable,
+  resolveAutoSelectedSessionId,
   resolveHydratedScheduleTarget,
+  resolveSavedScheduleDelivery,
   resolveSavedScheduleSessionId,
 } from './scheduleDelivery';
 
@@ -198,4 +203,138 @@ test('resolveHydratedScheduleTarget auto-picks first available target in new mod
     }),
     { mode: 'flow', targetId: 'flow-arrived' },
   );
+});
+
+test('auto-create conversation sentinel enables zero-friction saving when BOT has no active chats and never leaks as a raw sessionId', () => {
+  // Empty active list once cleanly loaded -> auto-selects AUTO_CREATE_SCHEDULE_SESSION.
+  assert.equal(
+    resolveAutoSelectedSessionId([], '', undefined, { sessionsLoaded: true, hasSessionsError: false }),
+    AUTO_CREATE_SCHEDULE_SESSION,
+  );
+  // While loading or errored, do not misclassify empty cache as zero sessions.
+  assert.equal(resolveAutoSelectedSessionId([], '', undefined, { sessionsLoaded: false, hasSessionsError: false }), '');
+  assert.equal(resolveAutoSelectedSessionId([], '', undefined, { sessionsLoaded: true, hasSessionsError: true }), '');
+
+  // Confirmed unavailable bound session when BOT has 0 active chats -> auto-transitions to AUTO_CREATE_SCHEDULE_SESSION.
+  assert.equal(
+    resolveAutoSelectedSessionId([], 'sess-deleted', undefined, {
+      sessionsLoaded: true,
+      hasSessionsError: false,
+      replaceUnavailableWhenEmpty: true,
+    }),
+    AUTO_CREATE_SCHEDULE_SESSION,
+  );
+
+  // Confirmed unavailable bound session when BOT has other active chats -> preserves dead id until user picks active or auto-create.
+  const active: MobileConversationItem[] = [{ id: 'sess-1', botId: 'bot-1', title: 'Main Chat' }];
+  assert.equal(
+    resolveAutoSelectedSessionId(active, 'sess-deleted', undefined, {
+      sessionsLoaded: true,
+      hasSessionsError: false,
+      replaceUnavailableWhenEmpty: true,
+    }),
+    'sess-deleted',
+  );
+
+  // Visible options append auto_create chip cleanly and never classify the sentinel as unavailable.
+  const visibleEmpty = buildVisibleDeliverySessions({
+    activeChatSessions: [],
+    allTargetSessions: [],
+    selectedSessionId: AUTO_CREATE_SCHEDULE_SESSION,
+    isLoading: false,
+    hasError: false,
+    includeAutoCreate: true,
+  });
+  assert.deepEqual(visibleEmpty, [{ id: AUTO_CREATE_SCHEDULE_SESSION, kind: 'auto_create' }]);
+
+  const visibleWithActive = buildVisibleDeliverySessions({
+    activeChatSessions: active,
+    allTargetSessions: active,
+    selectedSessionId: 'sess-1',
+    isLoading: false,
+    hasError: false,
+    includeAutoCreate: true,
+  });
+  assert.deepEqual(
+    visibleWithActive.map((opt) => ({ id: opt.id, kind: opt.kind })),
+    [
+      { id: 'sess-1', kind: 'active' },
+      { id: AUTO_CREATE_SCHEDULE_SESSION, kind: 'auto_create' },
+    ],
+  );
+
+  // Delivery validation and payload resolution: submittable = true, sessionId = undefined, autoCreateSession = true.
+  const params = {
+    mode: 'bot' as const,
+    deliveryMode: 'conversation' as const,
+    sessionId: AUTO_CREATE_SCHEDULE_SESSION,
+    targetId: 'bot-1',
+    activeChatSessions: [],
+    isEdit: false,
+    sessionsLoaded: true,
+    hasSessionsError: false,
+  };
+  assert.equal(isScheduleDeliverySubmittable(params), true);
+  assert.equal(resolveSavedScheduleSessionId(params), undefined);
+  assert.deepEqual(resolveSavedScheduleDelivery(params), { autoCreateSession: true });
+
+  // Flow schedules never emit autoCreateSession.
+  assert.deepEqual(resolveSavedScheduleDelivery({ ...params, mode: 'flow' }), {});
+});
+
+test('resolveRemoteScheduleSavePayload passes autoCreateSession to capable hosts and creates conversation on legacy hosts', async () => {
+  const createdCalls: Array<{ botId: string; title?: string }> = [];
+  const createBotConversation = async (botId: string, title?: string): Promise<MobileConversationItem> => {
+    createdCalls.push({ botId, title });
+    return { id: 'sess-legacy-mobile', botId, title: title ?? 'New conversation' };
+  };
+
+  const baseInput = {
+    name: 'Daily Reading',
+    mode: 'bot',
+    targetId: 'bot-1',
+    autoCreateSession: true,
+    instruction: 'Read a poem',
+  };
+
+  // 1. Modern host with SCHEDULE_AUTO_SESSION_CAPABILITY -> single atomic RPC with autoCreateSession: true.
+  const modernPayload = await resolveRemoteScheduleSavePayload({
+    input: baseInput,
+    hostCapabilities: new Set(['mobile-manage-v1', SCHEDULE_AUTO_SESSION_CAPABILITY]),
+    createBotConversation,
+  });
+  assert.equal(modernPayload.autoCreateSession, true);
+  assert.equal(modernPayload.sessionId, undefined);
+  assert.equal(createdCalls.length, 0);
+
+  // 2. Legacy host without capability -> creates conversation first, strips autoCreateSession, attaches sessionId.
+  const legacyPayload = await resolveRemoteScheduleSavePayload({
+    input: baseInput,
+    hostCapabilities: new Set(['mobile-manage-v1']),
+    createBotConversation,
+  });
+  assert.equal(legacyPayload.sessionId, 'sess-legacy-mobile');
+  assert.equal('autoCreateSession' in legacyPayload, false);
+  assert.deepEqual(createdCalls, [{ botId: 'bot-1', title: 'Daily Reading' }]);
+
+  // 3. Explicit active-RPC supportsAutoSession takes precedence over stale cached hostCapabilities.
+  createdCalls.length = 0;
+  const activeRpcFalse = await resolveRemoteScheduleSavePayload({
+    input: baseInput,
+    supportsAutoSession: false,
+    hostCapabilities: new Set(['mobile-manage-v1', SCHEDULE_AUTO_SESSION_CAPABILITY]),
+    createBotConversation,
+  });
+  assert.equal(activeRpcFalse.sessionId, 'sess-legacy-mobile');
+  assert.equal(createdCalls.length, 1);
+
+  createdCalls.length = 0;
+  const activeRpcTrue = await resolveRemoteScheduleSavePayload({
+    input: baseInput,
+    supportsAutoSession: true,
+    hostCapabilities: new Set(['mobile-manage-v1']),
+    createBotConversation,
+  });
+  assert.equal(activeRpcTrue.autoCreateSession, true);
+  assert.equal(createdCalls.length, 0);
 });

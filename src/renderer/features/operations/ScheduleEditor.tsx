@@ -1,4 +1,5 @@
 import { createEffect, createSignal, For, Show } from 'solid-js';
+import { AUTO_CREATE_SCHEDULE_SESSION, isAutoCreateScheduleSession } from '@tidehand/remote-protocol';
 import type { ModelSelection, ObjectRef } from '../../../shared/host';
 import { formatScheduleHuman, type ScheduleFrequency } from '../../../shared/schedule-human';
 import { createHostAction, createHostQuery, invoke } from '../../app/host';
@@ -81,14 +82,46 @@ export function ScheduleEditor(props: {
   const sessions = createHostQuery<Conversation[]>('conversations.list', () =>
     mode() === 'bot' && botOwner() ? { botId: botOwner()!.id } : undefined,
   );
-  const activeChatSessions = () =>
-    (sessions.data() ?? []).filter((s) => !s.archived && (!s.purpose || s.purpose === 'chat'));
+  const activeChatSessions = () => {
+    const botId = targetId();
+    return (sessions.data() ?? []).filter(
+      (s) => (!s.botId || s.botId === botId) && !s.archived && (!s.purpose || s.purpose === 'chat'),
+    );
+  };
+  const sessionsLoaded = () => Array.isArray(sessions.data()) && !sessions.loading() && !sessions.error();
+  const isAutoCreateSelected = () => isAutoCreateScheduleSession(sessionId());
+  const existingBoundSessionId = () =>
+    props.existing && props.existing.mode === 'bot' && props.existing.targetId === targetId()
+      ? (props.existing.sessionId ?? '')
+      : '';
+  const boundSessionConfirmedUnavailable = () =>
+    Boolean(
+      existingBoundSessionId() &&
+        sessionsLoaded() &&
+        !activeChatSessions().some((session) => session.id === existingBoundSessionId()),
+    );
 
   createEffect(
-    () =>
-      mode() === 'bot' && deliveryMode() === 'conversation' && !sessionId() ? activeChatSessions()[0]?.id : undefined,
-    (fallback) => {
-      if (fallback) setSessionId(fallback);
+    () => {
+      if (mode() !== 'bot' || deliveryMode() !== 'conversation') return undefined;
+      const active = activeChatSessions();
+      const current = sessionId();
+      if (!current) {
+        if (props.defaultSessionId && active.some((session) => session.id === props.defaultSessionId)) {
+          return props.defaultSessionId;
+        }
+        if (active[0]?.id) return active[0].id;
+        return sessionsLoaded() ? AUTO_CREATE_SCHEDULE_SESSION : undefined;
+      }
+      if (boundSessionConfirmedUnavailable() && current === existingBoundSessionId() && active.length === 0) {
+        return AUTO_CREATE_SCHEDULE_SESSION;
+      }
+      return undefined;
+    },
+    (nextSessionId) => {
+      if (nextSessionId) {
+        setSessionId(nextSessionId);
+      }
     },
   );
 
@@ -159,6 +192,14 @@ export function ScheduleEditor(props: {
 
   const empty = () => ({ value: '', label: '—' });
   const needsClock = () => ['once', 'daily', 'weekdays', 'weekly', 'monthly'].includes(frequency());
+  const hasValidConversationSelection = () => {
+    if (mode() !== 'bot' || deliveryMode() !== 'conversation') return true;
+    if (isAutoCreateSelected()) return true;
+    const current = sessionId().trim();
+    if (!current) return false;
+    if (activeChatSessions().some((session) => session.id === current)) return true;
+    return current === existingBoundSessionId() && !sessionsLoaded();
+  };
   const ready = () =>
     !!name().trim() &&
     !!owner() &&
@@ -167,12 +208,14 @@ export function ScheduleEditor(props: {
     (!needsClock() || !!time()) &&
     (frequency() !== 'once' || !!date()) &&
     (frequency() !== 'cron' || cronExpr().trim().split(/\s+/).length === 5) &&
-    (mode() !== 'bot' || (!!instruction().trim() && (deliveryMode() !== 'conversation' || !!sessionId())));
+    (mode() !== 'bot' || (!!instruction().trim() && hasValidConversationSelection()));
 
   function changeOwner(key: string) {
     setOwnerKey(key);
     setSessionId('');
-    setDeliveryMode('background');
+    if (!key.startsWith('bot:')) {
+      setDeliveryMode('background');
+    }
     setValues({});
   }
 
@@ -241,7 +284,12 @@ export function ScheduleEditor(props: {
           owner: owner(),
           mode: mode(),
           targetId: targetId(),
-          sessionId: mode() === 'bot' && deliveryMode() === 'conversation' ? sessionId() || undefined : undefined,
+          sessionId:
+            mode() === 'bot' && deliveryMode() === 'conversation' && !isAutoCreateSelected()
+              ? sessionId() || undefined
+              : undefined,
+          autoCreateSession:
+            mode() === 'bot' && deliveryMode() === 'conversation' && isAutoCreateSelected() ? true : undefined,
           instruction: mode() === 'bot' ? instruction().trim() : undefined,
           enabled: enabled(),
           ...timeData(),
@@ -289,7 +337,12 @@ export function ScheduleEditor(props: {
           onChange={(next) => {
             setDeliveryMode(next);
             if (next === 'conversation' && !sessionId()) {
-              const fallback = props.defaultSessionId || activeChatSessions()[0]?.id || '';
+              const active = activeChatSessions();
+              const defaultMatch =
+                props.defaultSessionId && active.some((session) => session.id === props.defaultSessionId)
+                  ? props.defaultSessionId
+                  : '';
+              const fallback = defaultMatch || active[0]?.id || (sessionsLoaded() ? AUTO_CREATE_SCHEDULE_SESSION : '');
               setSessionId(fallback);
             }
           }}
@@ -301,25 +354,42 @@ export function ScheduleEditor(props: {
             value={sessionId()}
             onChange={setSessionId}
             items={[
-              ...(activeChatSessions().length === 0 && !sessionId()
-                ? [{ value: '', label: t('desktop.operations.noActiveConversationYet') }]
-                : []),
+              ...(sessions.loading() && !sessionId() && activeChatSessions().length === 0
+                ? [{ value: '', label: t('desktop.operations.loadingConversations') }]
+                : !sessionId() && activeChatSessions().length === 0 && sessions.error()
+                  ? [empty()]
+                  : []),
               ...activeChatSessions().map((session) => ({
                 value: session.id,
                 label: session.title,
               })),
-              ...(sessionId() && !activeChatSessions().some((session) => session.id === sessionId())
+              ...(sessionId() &&
+              !isAutoCreateSelected() &&
+              !activeChatSessions().some((session) => session.id === sessionId())
                 ? [
                     {
                       value: sessionId(),
-                      label:
-                        sessions.data()?.find((session) => session.id === sessionId())?.title ??
-                        t('desktop.operations.unavailableConversation'),
+                      label: (() => {
+                        const matched = sessions.data()?.find((session) => session.id === sessionId());
+                        if (matched?.title) {
+                          return sessionsLoaded()
+                            ? `${matched.title} · ${t('desktop.operations.unavailableConversation')}`
+                            : matched.title;
+                        }
+                        return t('desktop.operations.unavailableConversation');
+                      })(),
                     },
                   ]
                 : []),
+              {
+                value: AUTO_CREATE_SCHEDULE_SESSION,
+                label: t('desktop.operations.autoCreateConversation'),
+              },
             ]}
           />
+          <Show when={boundSessionConfirmedUnavailable() && isAutoCreateSelected()}>
+            <p class="muted">{t('desktop.operations.unavailableConversationAutoCreate')}</p>
+          </Show>
         </Show>
         <ErrorNotice error={sessions.error()} onRetry={sessions.refresh} />
         <Field

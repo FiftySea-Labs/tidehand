@@ -582,15 +582,20 @@ test('Schedules result delivery (regression): auto-select, submit validation, an
 
 test('Schedules result delivery (regression): editor always shows delivery section, loads BOT sessions on demand, and every caller wires sessions + onLoadBotSessions', () => {
   const editorSrc = readMobileSource('src/components/ScheduleEditorModal.tsx');
+  const deliverySectionSrc = readMobileSource('src/components/schedules/ScheduleDeliverySection.tsx');
   const detailViewSrc = readMobileSource('src/components/ScheduleDetailView.tsx');
   const botConvActionsSrc = readMobileSource('src/context/remote-app/useBotConversationActions.ts');
 
-  // Editor must never hide Result delivery behind cached sessions length, and must load on demand with race guards
+  // Editor must never hide Result delivery behind cached sessions length, must load on demand with race guards,
+  // and must support auto-creating a conversation without blocking submission when no active chats exist
   assert.doesNotMatch(editorSrc, /targetChatSessions\.length\s*>\s*0/);
-  assert.match(editorSrc, /testID="scheduleEditor\.resultDeliverySection"/);
-  assert.match(editorSrc, /testID="scheduleEditor\.sessionsLoading"/);
-  assert.match(editorSrc, /testID="scheduleEditor\.sessionsEmptyHint"/);
-  assert.match(editorSrc, /testID="scheduleEditor\.sessionsErrorRow"/);
+  assert.match(editorSrc, /<ScheduleDeliverySection/);
+  assert.match(editorSrc, /resolveSavedScheduleDelivery/);
+  assert.match(deliverySectionSrc, /testID="scheduleEditor\.resultDeliverySection"/);
+  assert.match(deliverySectionSrc, /testID="scheduleEditor\.sessionsLoading"/);
+  assert.match(deliverySectionSrc, /testID="scheduleEditor\.sessionsEmptyHint"/);
+  assert.match(deliverySectionSrc, /scheduleEditor\.autoCreateConversationChip/);
+  assert.match(deliverySectionSrc, /testID="scheduleEditor\.sessionsErrorRow"/);
   assert.match(editorSrc, /loadedBotsRef/);
   assert.match(editorSrc, /sessionLoadSeqRef/);
   assert.match(editorSrc, /readyInitKey/);

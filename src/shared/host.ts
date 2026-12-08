@@ -756,6 +756,11 @@ export interface Domains {
     title?: string,
     ownership?: { ownerPrincipalId?: string; visibility?: 'private' | 'shared' },
   ): string;
+  createChatSession?(
+    botId: string,
+    title?: string,
+    ownership?: { ownerPrincipalId?: string; visibility?: 'private' | 'shared' },
+  ): string;
   appendSteeredMessage?(botId: string, sessionId: string, runId: string, text: string, attachmentIds?: string[]): Item;
   resolveSteerContext?(run: Run, text: string): Promise<string | undefined> | string | undefined;
   tick?(now: number): void;
