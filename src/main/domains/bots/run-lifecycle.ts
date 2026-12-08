@@ -939,13 +939,15 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       (run.request.origin?.kind === 'heartbeat_bootstrap' || run.request.origin?.kind === 'loop_capture');
     const proactiveOutcome = onProactiveSettle?.(run);
     if (isInternalProactiveReflection || (!hasGuardrailNotice && proactiveOutcome?.suppressChatMessage)) {
-      store.put<Run>('runs', {
-        ...run,
-        result: {
-          ...(run.result ?? {}),
-          ...(proactiveOutcome?.deferredToBriefing ? { deferredToBriefing: true } : { noUpdate: true }),
-        },
-      });
+      if (run.status === 'succeeded') {
+        store.put<Run>('runs', {
+          ...run,
+          result: {
+            ...(run.result ?? {}),
+            ...(proactiveOutcome?.deferredToBriefing ? { deferredToBriefing: true } : { noUpdate: true }),
+          },
+        });
+      }
       return;
     }
     if (proactiveOutcome?.feedbackBlock || proactiveOutcome?.urgent) {

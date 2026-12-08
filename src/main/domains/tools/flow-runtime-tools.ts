@@ -363,7 +363,6 @@ export async function executeDeleteFlow(params: {
     approvalTier: DELETE_FLOW_SPEC.approvalTier,
     ctx,
     destructive: true,
-    safetyFloorCategory: 'delete_flow',
   });
   if (deleteDecision.requiresApproval) {
     await approve(
@@ -382,8 +381,6 @@ export async function executeDeleteFlow(params: {
         sensitiveReason: 'FLOW_DELETE_CONFIRMATION',
         destructive: true,
         riskLevel: 'high',
-        safetyFloorCategory: 'delete_flow',
-        nonBypassableOnTrustedUpgrade: true,
       },
     );
   }

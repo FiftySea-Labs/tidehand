@@ -106,6 +106,7 @@ import {
   isNativeGroupChatRun,
   isNonOwnerChannelOrigin,
   isNonOwnerRun,
+  isTrustedOwnerBypass,
   isUnattendedFailClosedRun,
 } from '../trusted-policy';
 import { WEB_FETCH_SPEC } from '../web-fetch';
@@ -167,7 +168,26 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
       deferred: [],
       byName: new Map(),
     };
+    const authMeta = buildAuthorizationMetadata(run);
     prepared.tools = [];
+    prepared.metadata = {
+      ...prepared.metadata,
+      ...authMeta,
+      mcpServerStamps: {},
+      mcpToolServerMap: {},
+      deferredToolNames: [],
+      computerUseEnabled: false,
+      allowWebSearch: false,
+      toolExecutionMode: 'host_controlled_strict',
+    };
+    appendContextFingerprintStamp(prepared, [
+      [],
+      [],
+      authMeta.authorizationStamp,
+      Object.entries(authMeta.nonMcpGrantsSnapshot).sort(),
+      authMeta.capabilityStamps.browserProfileDigest,
+      {},
+    ]);
     preparedIndices.set(prepared, emptyIndex);
     deps.preparedIndicesByRunId?.set(run.id, emptyIndex);
     return;
@@ -468,12 +488,19 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
       }
     }
     if (allowHostMcpAndCua) {
+      const trustedFlowOptOut =
+        run.request.executor.kind === 'flow' &&
+        isTrustedOwnerBypass(ws.policy, {
+          isGroupChannel,
+          nonOwnerRun: nonOwner,
+          isNativeGroupChat: isNativeGroupChatRun(run),
+        });
       if (computer && capSnapshot.byId.computer_use.ready) {
         const hasWildcard = used.has(COMPUTER_USE_GRANT_NAME);
-        const botDefaultComputerUse =
-          run.request.executor.kind === 'bot' && !isComputerUseOptedOut(run.request.executor);
+        const defaultOptOutComputerUse =
+          (run.request.executor.kind === 'bot' || trustedFlowOptOut) && !isComputerUseOptedOut(run.request.executor);
         for (const item of computer.listToolDefinitions()) {
-          if (botDefaultComputerUse || hasWildcard || used.has(item.name)) tools.push(item);
+          if (defaultOptOutComputerUse || hasWildcard || used.has(item.name)) tools.push(item);
         }
       }
       const isFlowExecutor = run.request.executor.kind === 'flow';
@@ -482,7 +509,7 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
         .filter(
           (item) =>
             !isMcpServerOptedOut(run.request.executor, item.server.id) &&
-            (!isFlowExecutor || hasExplicitMcpGrant(store, run, item)) &&
+            (!isFlowExecutor || trustedFlowOptOut || hasExplicitMcpGrant(store, run, item)) &&
             (!isReadOnlyHeartbeat || isReadOnlySafeMcpTool(item.tool.name, item.tool.annotations)),
         );
       const autoDeferMcp = authorizedMcp.length > MCP_PROGRESSIVE_DISCOVERY_THRESHOLD;
@@ -566,8 +593,14 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
           if (ownerServer) {
             const matchedTool = ownerServer.tools.find((tool) => tool.qualifiedName === missing.toolName);
             const label = matchedTool ? `"${matchedTool.name}" from "${ownerServer.name}"` : `"${ownerServer.name}"`;
+            const flowWs = resolveExecutorWorkspace(store, run, policy, extras?.dataRoot, runOutputDir);
             const needsExplicitFlowGrant =
               run.request.executor.kind === 'flow' &&
+              !isTrustedOwnerBypass(flowWs.policy, {
+                isGroupChannel,
+                nonOwnerRun: nonOwner,
+                isNativeGroupChat: isNativeGroupChatRun(run),
+              }) &&
               ownerServer.enabled &&
               ownerServer.status === 'ready' &&
               !isMcpServerOptedOut(run.request.executor, ownerServer.id) &&

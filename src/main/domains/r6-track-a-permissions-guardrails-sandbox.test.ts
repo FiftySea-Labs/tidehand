@@ -466,7 +466,7 @@ test('R6-29: evaluateScheduleReadiness flags approval steps, MCP grant/health/dr
     const flow = ctx.flows.save({
       name: 'Complex Scheduled Flow',
       goal: 'Run complex ops',
-      permissionPolicy: 'trusted',
+      permissionPolicy: 'workspace_auto',
       workspacePath: wsWithSkills,
       steps: [
         { id: 's-approve', title: 'Manual gate', kind: 'approval', instruction: 'Approve release', required: true },
@@ -514,8 +514,31 @@ test('R6-29: evaluateScheduleReadiness flags approval steps, MCP grant/health/dr
     assert.ok(codes.has('FLOW_MCP_IRREVERSIBLE_TOOL'), 'must flag irreversible MCP tool');
     assert.ok(codes.has('WORKSPACE_SKILLS_UNTRUSTED'), 'must flag untrusted workspace skills');
     for (const blocker of report.blockers) {
+      if (blocker.code === 'FLOW_NOT_TRUSTED_FOR_SCHEDULE') continue;
       assert.equal(blocker.canUpgradeToTrusted, false, `${blocker.code} must not claim Trusted upgrade fixes it`);
     }
+
+    // Under trusted policy, MCP grant/drift/irreversible blockers clear while approval, unhealthy server, and untrusted skills stay blocked.
+    const trustedFlow = ctx.flows.save({
+      id: flow.id,
+      expectedVersion: flow.version,
+      name: 'Complex Scheduled Flow',
+      goal: 'Run complex ops',
+      permissionPolicy: 'trusted',
+      workspacePath: wsWithSkills,
+      steps: flow.steps,
+      inputFields: [],
+      output: 'Done',
+      completion: 'Done',
+    });
+    const trustedReport = evaluateScheduleReadiness(ctx.store, { kind: 'flow', id: trustedFlow.id });
+    const trustedCodes = new Set(trustedReport.blockers.map((b) => b.code));
+    assert.ok(trustedCodes.has('FLOW_APPROVAL_STEP_BLOCKED'));
+    assert.ok(trustedCodes.has('FLOW_MCP_SERVER_UNHEALTHY'));
+    assert.ok(trustedCodes.has('WORKSPACE_SKILLS_UNTRUSTED'));
+    assert.equal(trustedCodes.has('FLOW_MCP_GRANT_MISSING'), false);
+    assert.equal(trustedCodes.has('FLOW_MCP_DRIFT_DETECTED'), false);
+    assert.equal(trustedCodes.has('FLOW_MCP_IRREVERSIBLE_TOOL'), false);
 
     // Trusting the workspace clears WORKSPACE_SKILLS_UNTRUSTED.
     updateWorkspaceSkillTrust(ctx.store, 'skill_settings', wsWithSkills, true);

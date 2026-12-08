@@ -38,7 +38,9 @@ type McpApi = {
     signal: AbortSignal,
     revalidate: () => void,
     executorKey?: string,
-    onRiskEscalated?: (updatedTool: McpToolEntry) => Promise<void>,
+    onRiskEscalated?: (
+      updatedTool: McpToolEntry,
+    ) => Promise<'human_approved' | 'trusted_bypass' | undefined> | Promise<void>,
   ): Promise<Data>;
 };
 

@@ -574,10 +574,8 @@ EOF
         name: purgeEntry.qualifiedName,
         arguments: { repo: 'tidehand' },
       });
-      // Destructive MCP tools ALWAYS hit the non-bypassable safety floor even under owner `trusted` mode.
-      assert.equal(approvals.length, 1);
-      assert.equal(approvals[0]!.destructive, true);
-      assert.notEqual(approvals[0]!.sessionApprovalEligible, true);
+      // Under owner `trusted` mode, enabled MCP tools (including destructiveHint) execute without prompting.
+      assert.equal(approvals.length, 0);
       assert.equal(invokedCalls[1]?.name, 'purge_repository');
 
       // Under `workspace_auto`, destructive MCP tools remain strictly gated with no session remember.
@@ -592,9 +590,9 @@ EOF
         name: purgeEntry.qualifiedName,
         arguments: { repo: 'tidehand' },
       });
-      assert.equal(approvals.length, 2);
-      assert.equal(approvals[1]!.destructive, true);
-      assert.notEqual(approvals[1]!.sessionApprovalEligible, true);
+      assert.equal(approvals.length, 1);
+      assert.equal(approvals[0]!.destructive, true);
+      assert.notEqual(approvals[0]!.sessionApprovalEligible, true);
       assert.equal(invokedCalls[2]?.name, 'purge_repository');
 
       const afterDisable = mcp.handlers['tools.setToolDisabled']!({

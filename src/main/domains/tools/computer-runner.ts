@@ -30,10 +30,11 @@ export async function executeComputerUseTool(params: {
       },
     });
   }
-  const botDefaultComputerUse =
-    execution.run.request.executor.kind === 'bot' && !isComputerUseOptedOut(store, execution.run.request.executor);
+  const defaultOptOutComputerUse =
+    (execution.run.request.executor.kind === 'bot' || ctx.trustedAutoApprove) &&
+    !isComputerUseOptedOut(store, execution.run.request.executor);
   const hasGrant =
-    botDefaultComputerUse ||
+    defaultOptOutComputerUse ||
     listRunGrants(store, execution.run).some(
       (grant) => grant.toolName === COMPUTER_USE_GRANT_NAME || grant.toolName === name,
     );
@@ -61,9 +62,9 @@ export async function executeComputerUseTool(params: {
     ctx,
     destructive: highRiskCua,
     policyAllowsAuto: inspection.readOnly && !inspection.frontmostUnverified && ctx.permissionPolicy !== 'ask',
-    ...(highRiskCua ? { safetyFloorCategory: 'sensitive_desktop_app' as const } : {}),
   });
-  const requiresApproval = cuaDecision.requiresApproval || inspection.frontmostUnverified === true;
+  const requiresApproval =
+    cuaDecision.requiresApproval || (!ctx.trustedAutoApprove && inspection.frontmostUnverified === true);
   if (requiresApproval) {
     const canRememberCuaApp =
       !highRiskCua && typeof inspection.targetApp === 'string' && inspection.targetApp.trim().length > 0;
@@ -73,12 +74,6 @@ export async function executeComputerUseTool(params: {
       redactText: highRiskCua,
       destructive: highRiskCua,
       riskLevel: highRiskCua ? 'high' : 'medium',
-      ...(highRiskCua
-        ? {
-            safetyFloorCategory: 'sensitive_desktop_app' as const,
-            nonBypassableOnTrustedUpgrade: true,
-          }
-        : {}),
       destinationOverride: inspection.frontmostUnverified
         ? 'cua-driver (Unverified frontmost app)'
         : inspection.targetApp

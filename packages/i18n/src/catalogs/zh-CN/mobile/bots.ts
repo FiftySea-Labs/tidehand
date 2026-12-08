@@ -58,7 +58,7 @@ export const zhCNMobileBots = defineTranslation(enMobileBots, {
   'mobile.bots.createBotGroupChatOr': '新建助手、群聊或管理分组',
   'mobile.bots.csvCopied': '已复制 CSV',
   'mobile.bots.currentlyTrustedTightenHint':
-    '当前为高信任模式（默认免确认，仅守极窄安全底线；仅限 Mac 端开启）。可开启上方开关收紧为「每次询问审批」。',
+    '当前为高信任模式（本机本人运行默认免确认，仅权限提升需确认；仅限 Mac 端开启）。可开启上方开关收紧为「每次询问审批」。',
   'mobile.bots.currentlyUsing': '当前使用',
   'mobile.bots.dailyTokens': '今日 Token',
   'mobile.bots.default': '跟随默认',
@@ -407,9 +407,9 @@ export const zhCNMobileBots = defineTranslation(enMobileBots, {
   'mobile.bots.upgradeHostToElevatePrivilege': '请升级 Mac 端搭把手后，再远程提高权限。',
   'mobile.bots.enableTrustedTitle': '启用高信任模式？',
   'mobile.bots.enableTrustedMessageBot':
-    '高信任模式允许该助手在 Mac 主机上自动执行常规工具，并自动放行当前挂起的常规审批。破坏性命令与敏感桌面应用仍会要求确认。',
+    '高信任模式允许该助手在 Mac 主机上自动免确认执行已启用工具，并放行当前挂起的常规审批。仅权限提升仍需确认，外部群聊与非本人运行不会继承高信任。',
   'mobile.bots.enableTrustedMessageFlow':
-    '高信任模式允许该流程在 Mac 主机上自动执行常规工具，并自动放行当前挂起的常规审批。破坏性命令与敏感桌面应用仍会要求确认。',
+    '高信任模式允许该流程在 Mac 主机上自动免确认执行已启用工具，并放行当前挂起的常规审批。仅流程显式审批节点与权限提升仍需确认。',
   'mobile.bots.enableTrustedConfirm': '启用高信任',
   'mobile.bots.enableShellTitle': '允许运行终端命令？',
   'mobile.bots.enableShellMessage': '开启后可在 Mac 主机工作区内运行终端命令，破坏性命令仍会要求确认。',

@@ -435,7 +435,7 @@ test('AC-6: MCP 3-tier destructiveness allows annotation-only mutating tools und
     const updateTool = tested.tools.find((t) => t.name === 'notion-update-page')!.qualifiedName;
     const deleteTool = tested.tools.find((t) => t.name === 'notion-delete-pages')!.qualifiedName;
 
-    // 1. Trusted BOT: notion-update-page auto-executes; notion-delete-pages still hits destructive_mcp floor.
+    // 1. Trusted BOT: both notion-update-page and notion-delete-pages auto-execute without popups.
     const trustedBot = domains.handlers['bots.save']!({
       name: 'Trusted Reader',
       role: 'Updates Notion',
@@ -456,20 +456,12 @@ test('AC-6: MCP 3-tier destructiveness allows annotation-only mutating tools und
     });
 
     await domains.callTool(trustedExec, 'att-1', 'c-upd-1', updateTool, { page_id: 'p1' });
+    await domains.callTool(trustedExec, 'att-1', 'c-del-1', deleteTool, { page_id: 'p1' });
     assert.equal(updateCalls, 1);
-    assert.equal(trustedApprovals.length, 0, 'mutating_hint MCP tool should auto-run under owner trusted mode');
+    assert.equal(deleteCalls, 1);
+    assert.equal(trustedApprovals.length, 0, 'MCP tools should auto-run under owner trusted mode');
 
-    await assert.rejects(
-      domains.callTool(trustedExec, 'att-1', 'c-del-1', deleteTool, { page_id: 'p1' }),
-      (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
-    );
-    assert.equal(deleteCalls, 0);
-    assert.equal(trustedApprovals.length, 1);
-    assert.equal(trustedApprovals[0]!.safetyFloorCategory, 'destructive_mcp');
-    assert.equal(trustedApprovals[0]!.nonBypassableOnTrustedUpgrade, true);
-    assert.equal(trustedApprovals[0]!.sessionApprovalEligible, undefined);
-
-    // 2. Unattended scheduled run under trusted BOT: notion-update-page succeeds, notion-delete-pages fails closed.
+    // 2. Unattended scheduled run under trusted BOT: both update and delete auto-execute without blocking.
     const unattendedRun: Run = {
       ...trustedRun,
       id: 'run-unattended-trusted',
@@ -484,15 +476,12 @@ test('AC-6: MCP 3-tier destructiveness allows annotation-only mutating tools und
       throw new Error('should never prompt interactively in unattended mode');
     });
     await domains.callTool(unattendedExec, 'att-2', 'c-upd-unattended', updateTool, { page_id: 'p2' });
+    await domains.callTool(unattendedExec, 'att-2', 'c-del-unattended', deleteTool, { page_id: 'p2' });
     assert.equal(updateCalls, 2);
+    assert.equal(deleteCalls, 2);
 
-    await assert.rejects(
-      domains.callTool(unattendedExec, 'att-2', 'c-del-unattended', deleteTool, { page_id: 'p2' }),
-      (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_UNATTENDED_BLOCKED',
-    );
-    assert.equal(deleteCalls, 0);
-
-    // 3. Workspace-auto BOT: notion-update-page prompts once and supports session remembering for subsequent updates.
+    // 3. Workspace-auto BOT: notion-update-page prompts once (session-rememberable),
+    //    while notion-delete-pages prompts as high-risk destructive without session remembering.
     const autoBot = domains.handlers['bots.save']!({
       name: 'Auto Reader',
       role: 'Updates Notion cautiously',
@@ -508,7 +497,7 @@ test('AC-6: MCP 3-tier destructiveness allows annotation-only mutating tools und
     const autoApprovals: Data[] = [];
     const autoExec = makeFakeExecution(autoRun, autoPrepared, async (_kind, details) => {
       autoApprovals.push(details);
-      return { decision: 'allow', rememberForSession: true };
+      return details.destructive === true ? { decision: 'deny' } : { decision: 'allow', rememberForSession: true };
     });
 
     await domains.callTool(autoExec, 'att-3', 'c-auto-upd-1', updateTool, { page_id: 'p3' });
@@ -517,6 +506,15 @@ test('AC-6: MCP 3-tier destructiveness allows annotation-only mutating tools und
     assert.equal(autoApprovals.length, 1, 'rememberForSession should suppress repeated prompts for mutating_hint MCP');
     assert.equal(autoApprovals[0]!.sessionApprovalEligible, true);
     assert.equal(autoApprovals[0]!.riskLevel, 'medium');
+
+    await assert.rejects(
+      domains.callTool(autoExec, 'att-3', 'c-auto-del-1', deleteTool, { page_id: 'p4' }),
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
+    );
+    assert.equal(deleteCalls, 2);
+    assert.equal(autoApprovals.length, 2);
+    assert.equal(autoApprovals[1]!.destructive, true);
+    assert.equal(autoApprovals[1]!.sessionApprovalEligible, undefined);
   } finally {
     await domains.close?.();
     await runtime.shutdown();

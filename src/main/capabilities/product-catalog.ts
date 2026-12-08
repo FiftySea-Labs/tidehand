@@ -33,7 +33,7 @@ export const PRODUCT_CAPABILITIES: readonly ProductCapabilityEntry[] = [
     oneLiner:
       'Three tiers per BOT/Flow (ask, workspace_auto, trusted); AI can tighten permissions but only the local desktop owner can widen them.',
     detail:
-      'Each BOT or Flow runs under ask (confirm writes/shell), workspace_auto (default: auto-allow inside bound workspace, confirm outside or non-readonly shell), or trusted (high-trust: auto-allow routine local tools and external read-only paths for local 1:1 owner sessions). AI tools enforce a one-way ratchet and can never widen permissions; external group chats and non-owner sessions never inherit trusted mode. Use open_settings_link({ scope: "executor_inspector", section: "permissions" }) to direct the owner to switch policies.',
+      'Each BOT or Flow runs under ask (confirm writes/shell), workspace_auto (default: auto-allow inside bound workspace, confirm outside or non-readonly shell), or trusted (high-trust: auto-allow enabled local tools, unsandboxed shell, MCP apps, browser, desktop control, and file writes for owner 1:1 BOT and Flow runs; only privilege escalation and explicit Flow approval checkpoints require confirmation, while protected host data paths stay hard-blocked). AI tools enforce a one-way ratchet and can never widen permissions; external group chats and non-owner sessions never inherit trusted mode. Use open_settings_link({ scope: "executor_inspector", section: "permissions" }) to direct the owner to switch policies.',
   },
   {
     key: 'computer-use',
@@ -41,7 +41,7 @@ export const PRODUCT_CAPABILITIES: readonly ProductCapabilityEntry[] = [
     oneLiner:
       'Controlled macOS desktop automation via cua-driver (cua_* tools), opt-in globally in Settings -> Apps -> Local.',
     detail:
-      'Computer Use enables desktop window inspection, accessibility-tree queries, clicks, typing, and hotkeys on macOS via cua-driver. It is disabled by default at machine scope and requires both enabling the toggle in Settings -> Apps -> Local and granting macOS Accessibility and Screen Recording permissions. Sensitive apps (Keychain, password managers, System Settings) remain gated even in trusted mode, and shell GUI-input workarounds (osascript keystroke/click, cliclick) are blocked while Computer Use is off. Always check app_capabilities({ scope: "runtime", capabilityId: "computer_use" }) before assuming availability.',
+      'Computer Use enables desktop window inspection, accessibility-tree queries, clicks, typing, and hotkeys on macOS via cua-driver. It is disabled by default at machine scope and requires both enabling the toggle in Settings -> Apps -> Local and granting macOS Accessibility and Screen Recording permissions. Under ask and workspace_auto modes, mutating actions and sensitive apps (Keychain, password managers, System Settings) require explicit confirmation; under owner trusted mode, enabled BOTs and Flows operate Computer Use without routine popups. Shell GUI-input workarounds (osascript keystroke/click, cliclick) are blocked while Computer Use is off. Always check app_capabilities({ scope: "runtime", capabilityId: "computer_use" }) before assuming availability.',
   },
   {
     key: 'built-in-browser',
@@ -81,7 +81,7 @@ export const PRODUCT_CAPABILITIES: readonly ProductCapabilityEntry[] = [
     oneLiner:
       'Inspect runtime readiness and control options via app_capabilities, apply safe reversible edits with Undo, and deep-link owner-only switches.',
     detail:
-      'Safe preference changes (appearance, language, notifications, shortcuts, global user profile, current BOT profile/one-way tightening) apply directly with persistent SQLite Undo under Standard/Trusted mode. Higher-impact changes (desktop behavior, model switch, enabling/binding MCP or Skills) require confirmation. Owner-only settings (API keys, Computer Use, Browser, remote pairing, permission widening) are surfaced via clickable open_settings_link rows.',
+      'Safe preference changes (appearance, language, notifications, shortcuts, global user profile, current BOT profile/one-way tightening) apply directly with persistent SQLite Undo under Standard/Trusted mode. Higher-impact changes (desktop behavior, model switch, enabling/binding MCP or Skills) require confirmation under ask/workspace_auto and auto-apply under owner trusted mode (while privilege escalation still requires confirmation). Owner-only settings (API keys, Computer Use, Browser, remote pairing, permission widening) are surfaced via clickable open_settings_link rows.',
   },
 ];
 
@@ -97,7 +97,7 @@ export const PRODUCT_HELP_DOCS: readonly ProductHelpEntry[] = [
     aliases: ['permission', 'trusted', 'ask', 'shell', '权限', '高信任', '命令行'],
     content: [
       '1. Click the permission pill in the bottom toolbar of the BOT chat composer, or open the right-hand BOT Inspector (Cmd+I / Ctrl+I) -> Runtime -> Permission Policy.',
-      '2. Selecting Trusted opens an explicit confirmation dialog because it auto-allows routine local actions and external read-only paths on this Mac/PC.',
+      '2. Selecting Trusted opens an explicit confirmation dialog because it auto-allows enabled tools—including unsandboxed shell, MCP apps, browser, desktop control, and file writes—for owner runs (keeping privilege-escalation confirmation, protected host data path guards, and group/non-owner isolation).',
       '3. To toggle controlled shell execution, open BOT Inspector -> Capabilities -> Allow Shell (or use the Capabilities subpage).',
       'Note: High-Trust mode can only be enabled directly on the local desktop host by the owner; mobile and remote sessions can only tighten permissions.',
     ].join('\n'),

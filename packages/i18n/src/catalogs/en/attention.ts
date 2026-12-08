@@ -182,12 +182,12 @@ export const enAttention = {
   'attention.ui.switchTrusted': 'Switch to Trusted',
   'attention.ui.switchTrustedConfirmTitle': 'Enable Trusted mode?',
   'attention.ui.switchTrustedConfirmBody':
-    'Trusted mode allows this BOT to read files across this Mac, run unsandboxed workspace shell commands, and operate desktop apps without routine prompts. Catastrophic commands, external file edits, and sensitive credential apps still require confirmation.',
+    'Trusted mode runs local tools automatically for owner 1:1 chats and schedules—including unsandboxed shell, enabled MCP apps, built-in browser, desktop control, and file writes—without routine prompts. Privilege escalation still requires confirmation, protected host data paths remain blocked, and external group chats or non-owner runs never inherit trusted mode.',
   'attention.ui.switchTrustedConfirmAction': 'Enable Trusted & Allow',
   'attention.ui.switchFlowTrusted': 'Switch Flow to Trusted',
   'attention.ui.switchFlowTrustedConfirmTitle': 'Enable Trusted mode for this Flow?',
   'attention.ui.switchFlowTrustedConfirmBody':
-    '"{name}" will run routine steps, workspace tools, and non-destructive BOT or MCP calls without routine confirmation prompts. Irreversible deletes and high-risk actions will still require confirmation.',
+    '"{name}" will run tools automatically for owner-triggered runs—including enabled MCP apps, built-in browser, desktop control, and workspace writes—without routine confirmation prompts. Explicit Flow approval steps and privilege escalation still require confirmation.',
   'attention.ui.switchFlowTrustedConfirmAction': 'Enable Trusted & Allow',
   'attention.ui.scheduledRunHint':
     'Scheduled runs do not pause for approval. Allowing once only covers this manual run; switch to Trusted for unattended runs.',

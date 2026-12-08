@@ -11,6 +11,7 @@ import {
 import type { PrincipalAclPolicy } from '../remote/acl';
 import { DEFAULT_FS_READ_TIMEOUT_MS, withFsTimeout } from './fs-async-guard';
 import { resolveSandboxTempDir, wrapWithProcessSandbox, type SandboxedSpawnPlan } from './process-sandbox';
+import { shellReferencesDataRoot } from '../policy/data-root-shell-guard';
 import { assessShellCommand, type ShellRiskAssessment } from '../policy/shell-guard';
 import { within } from './skills';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
@@ -249,8 +250,8 @@ export async function executeRunShell(
     : undefined;
 
   // Under owner 1:1 `trusted` mode, run directly in the host environment without process sandboxing
-  // so host SSH config/agent, git, rsync, and local ops scripts work seamlessly while still keeping
-  // the catastrophic command confirmation floor and SEC-03 group/non-owner isolation intact.
+  // so host SSH config/agent, git, rsync, and local ops scripts work seamlessly while preserving
+  // SEC-03 group/non-owner isolation.
   const plan: SandboxedSpawnPlan = trustedOwnerBypass
     ? { command: shellBin, args: shellArgs, sandboxed: false, engine: 'none' }
     : wrapWithProcessSandbox(shellBin, shellArgs, {
@@ -259,6 +260,14 @@ export async function executeRunShell(
         allowNetwork,
         dataRoot,
       });
+
+  // Hard self-protection invariant: unsandboxed shell commands (including owner `trusted` mode)
+  // may never access TideHand's internal dataRoot / SQLite database files.
+  if (!plan.sandboxed && shellReferencesDataRoot(parsed.command, dataRoot, realCwd, realWorkspace, runReadFilePaths)) {
+    throw new HostError('SENSITIVE_PATH_BLOCKED', {
+      reason: 'Shell commands cannot access TideHand internal data storage or database files.',
+    });
+  }
 
   const rawVaultEnv = (parsed.vaultEnv ?? []).map((item) => item.trim());
   if (rawVaultEnv.length > 16) {
@@ -291,12 +300,12 @@ export async function executeRunShell(
     }
   }
 
-  // Under owner `trusted` mode, allow regular, networked, and Vault-injected shell commands without confirmation,
-  // preserving only the narrow catastrophic system-command floor and SEC-03 group/non-owner isolation.
+  // Under owner `trusted` mode, run shell commands without interactive approval,
+  // while preserving SEC-03 external group and non-owner isolation.
   const mustApprove = isGroupChannel
     ? true
     : trustedOwnerBypass
-      ? assessment.catastrophic
+      ? false
       : assessment.risk === 'dangerous_blocked' ||
         allowNetwork ||
         requestedVaultEnv.length > 0 ||

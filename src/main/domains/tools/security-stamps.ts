@@ -12,7 +12,13 @@ import {
 import { STORE_TABLES } from '../../../shared/store-tables';
 import { isAnyBrowserToolName, type createControlledBrowser } from '../../integrations/browser';
 import { isComputerToolName } from '../../integrations/computer-use';
-import { permissionPolicyRank } from '../../policy/trusted-policy';
+import {
+  isExternalGroupChannel,
+  isNativeGroupChatRun,
+  isNonOwnerRun,
+  isTrustedOwnerBypass,
+  permissionPolicyRank,
+} from '../../policy/trusted-policy';
 import type { PrincipalAclPolicy } from '../../remote/acl';
 import { digest } from '../common';
 import { ANDROID_TOOL_SPECS, SSH_TOOL_SPECS, type EngineeringCapabilities } from '../engineering-tools';
@@ -108,10 +114,17 @@ export function createSecurityStampValidator(deps: SecurityStampDeps) {
       executorKind === 'bot' && sessionId
         ? store.get<Item & { planMode?: boolean }>(STORE_TABLES.bot_sessions, sessionId)?.planMode === true
         : false;
+    const trustedOwnerFlow =
+      executorKind === 'flow' &&
+      isTrustedOwnerBypass(permissionPolicy, {
+        isGroupChannel: isExternalGroupChannel(run),
+        nonOwnerRun: isNonOwnerRun(run, resolveRunPolicy(run)),
+        isNativeGroupChat: isNativeGroupChatRun(run),
+      });
     return {
       permissionPolicy,
       workspacePath: entity?.workspacePath ?? '',
-      allowWorkspaceWrite: executorKind === 'flow' ? entity?.allowWorkspaceWrite === true : true,
+      allowWorkspaceWrite: executorKind === 'flow' ? entity?.allowWorkspaceWrite === true || trustedOwnerFlow : true,
       planMode,
       archived: !entity || entity.archived === true,
       shellAllowed: isShellAllowed(executorKind, entity),

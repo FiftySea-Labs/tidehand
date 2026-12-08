@@ -517,8 +517,7 @@ test('Non-trusted external local-path skill install succeeds via F10 confirmatio
     const preReadPrompt = h.createdAttentions.at(-1);
     assert.equal(preReadPrompt?.details?.reason, 'SKILL_EXTERNAL_LOCAL_INSTALL');
     assert.equal(preReadPrompt?.details?.riskLevel, 'high');
-    assert.equal(preReadPrompt?.details?.safetyFloorCategory, 'executable_skill');
-    assert.equal(preReadPrompt?.details?.nonBypassableOnTrustedUpgrade, true);
+    assert.equal(preReadPrompt?.details?.destructive, true);
     assert.ok(String(preReadPrompt?.details?.argumentSummary ?? '').includes('externalSource'));
 
     // Allow external .zip in `ask` mode -> prompts SKILL_EXTERNAL_LOCAL_INSTALL then SKILL_PACKAGE_CONTAINS_SCRIPTS -> succeeds
@@ -542,8 +541,8 @@ test('Non-trusted external local-path skill install succeeds via F10 confirmatio
     assert.equal(zipPrompts.length, 2, 'External zip with scripts must require pre-read + script confirmation');
     assert.equal(zipPrompts[0]?.details?.reason, 'SKILL_EXTERNAL_LOCAL_INSTALL');
     assert.equal(zipPrompts[1]?.details?.reason, 'SKILL_PACKAGE_CONTAINS_SCRIPTS');
-    assert.equal(zipPrompts[1]?.details?.safetyFloorCategory, 'executable_skill');
-    assert.equal(zipPrompts[1]?.details?.nonBypassableOnTrustedUpgrade, true);
+    assert.equal(zipPrompts[1]?.details?.riskLevel, 'high');
+    assert.equal(zipPrompts[1]?.details?.destructive, true);
     const afterZip = h.domains.handlers['skills.list']({}) as Array<{ name: string }>;
     assert.ok(afterZip.some((s) => s.name === 'External Zip Helper'));
   } finally {

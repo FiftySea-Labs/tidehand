@@ -35,6 +35,7 @@ import { evaluateRunCapabilities, type RunCapabilityProbes } from '../capabiliti
 import { assembleFlowSystemContext } from '../context/assemblers';
 import { renderSystemSegments } from '../context/segments';
 import { SECRET_CREDENTIAL_RE } from '../policy/redact';
+import { resolveFlowEffectiveWorkspaceWrite } from '../policy/workspace-scope';
 import { consumeRunDeliverableAttachments } from './attach-file-tool';
 import { consumeRunGuardrailNotices } from '../policy/run-guardrails';
 import { allocateFlowRunOutputDir, cleanupFlowRunOutputDir, collectFallbackFlowRunOutputs } from './flow-run-sandbox';
@@ -1059,7 +1060,9 @@ export function createFlows(
       };
     }
 
-    if (flow.workspacePath && flow.allowWorkspaceWrite === true) {
+    const callerPolicy = resolveEffectiveRunPolicy(extras?.aclStore, run);
+    const effectiveAllowWorkspaceWrite = resolveFlowEffectiveWorkspaceWrite(flow, run, callerPolicy);
+    if (flow.workspacePath && effectiveAllowWorkspaceWrite) {
       turnChanges?.beginFlowRun({ flowId: flow.id, runId: run.id, workspacePath: flow.workspacePath });
     }
     const runOutputDir = !flow.workspacePath ? allocateFlowRunOutputDir(dataRoot, run.id) : undefined;
@@ -1153,7 +1156,6 @@ export function createFlows(
       : undefined;
 
     const stepLines = formatFlowStepLines(activeSteps);
-    const callerPolicy = resolveEffectiveRunPolicy(extras?.aclStore, run);
     const flowCapabilitySnapshot = evaluateRunCapabilities({
       store,
       run,
@@ -1181,7 +1183,7 @@ export function createFlows(
       fromStepId,
       outputGuidance,
       quietGuidance,
-      allowWorkspaceWrite: flow.allowWorkspaceWrite === true,
+      allowWorkspaceWrite: effectiveAllowWorkspaceWrite,
       hasChannelBridge: extras?.hasChannelBridge?.(),
     });
 
@@ -1226,7 +1228,7 @@ export function createFlows(
         ...(conditionalEffectGroups.length ? { conditionalEffectGroups } : {}),
         outputMode: flow.outputMode ?? 'markdown',
         silentWhenNoUpdate: flow.silentWhenNoUpdate === true,
-        allowWorkspaceWrite: flow.allowWorkspaceWrite === true,
+        allowWorkspaceWrite: effectiveAllowWorkspaceWrite,
         ...(flow.workspacePath ? { workspacePath: flow.workspacePath } : {}),
         ...(workspaceDoc
           ? {

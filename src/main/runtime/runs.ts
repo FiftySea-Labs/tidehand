@@ -37,7 +37,7 @@ import {
   type RunPriority,
 } from './run-parking';
 import { createRunSteerAndQueueHandlers } from './run-steer-handlers';
-import { recoverRunsOnBoot, STALE_RESTORE_QUEUE_MS } from './run-recovery';
+import { buildInDoubtSettlementPatch, recoverRunsOnBoot, STALE_RESTORE_QUEUE_MS } from './run-recovery';
 import { buildRunTiming, prepareStepNoteUpdate, resolveSettledTextAndStepNotes } from './step-notes';
 
 export { STALE_RESTORE_QUEUE_MS };
@@ -971,7 +971,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       }
       flush();
       if (thisRunInDoubt(run.id)) {
-        finish(run.id, execution.prepared, 'interrupted', { error: 'EXECUTION_UNKNOWN', needsVerification: true });
+        finish(run.id, execution.prepared, 'interrupted', buildInDoubtSettlementPatch(get(run.id), now(), buildTiming));
       } else {
         const outcome = execution.prepared.metadata?.stepOutcome as Data | undefined;
         const outcomeStatus = outcome?.status;

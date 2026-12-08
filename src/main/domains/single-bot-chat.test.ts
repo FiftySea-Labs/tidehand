@@ -346,15 +346,11 @@ test('Trusted BOT policy skips approval for enabled MCP tools in owner 1:1 while
       },
     };
 
-    // Under owner 1:1 trusted policy, non-destructive enabled MCP tools execute without asking,
-    // while destructive MCP tools (delete_note) ALWAYS hit the non-bypassable safety floor.
+    // Under owner 1:1 trusted policy, enabled MCP tools (including destructiveHint) execute without asking.
     await domains.callTool(execution, 'att-tr', 'call-safe', safeTool, {});
     equal(approvalsRequested, 0);
-    await rejects(
-      domains.callTool(execution, 'att-tr', 'call-del', dangerousTool, {}),
-      isHostError('TOOL_APPROVAL_DENIED'),
-    );
-    equal(approvalsRequested, 1);
+    await domains.callTool(execution, 'att-tr', 'call-del', dangerousTool, {});
+    equal(approvalsRequested, 0);
 
     // External group channels block Host MCP outright (B-31 / SEC-03).
     const groupExec: Execution = {
@@ -371,7 +367,7 @@ test('Trusted BOT policy skips approval for enabled MCP tools in owner 1:1 while
       domains.callTool(groupExec, 'att-tr-grp', 'call-del-grp', dangerousTool, {}),
       isHostError('TOOL_NOT_AVAILABLE'),
     );
-    equal(approvalsRequested, 1);
+    equal(approvalsRequested, 0);
 
     // Under workspace_auto, destructive MCP tools still require approval.
     await invoke('bots.save', {
@@ -385,7 +381,7 @@ test('Trusted BOT policy skips approval for enabled MCP tools in owner 1:1 while
       domains.callTool(execution, 'att-tr-wa', 'call-del-wa', dangerousTool, {}),
       isHostError('TOOL_APPROVAL_DENIED'),
     );
-    equal(approvalsRequested, 2);
+    equal(approvalsRequested, 1);
     domains.close?.();
   } finally {
     rmSync(dir, { recursive: true, force: true });

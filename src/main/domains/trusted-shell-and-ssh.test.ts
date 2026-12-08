@@ -119,14 +119,16 @@ test('AC-1 & AC-2: owner trusted run_shell runs unsandboxed with SSH_AUTH_SOCK a
     assert.ok(!String(resTrusted.stdout).includes('super-secret-deploy-token-9999'));
     assert.equal(trustedApprovals.length, 0);
 
-    // Catastrophic command still requires approval under trusted.
+    // Host dataRoot files remain hard-blocked even under trusted.
     await assert.rejects(
-      domains.callTool(trustedExec, 'att-1', 'c-cat', 'run_shell', { command: 'rm -rf /' }),
-      (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
+      domains.callTool(trustedExec, 'att-1', 'c-dataroot', 'read_file', {
+        path: join(dataDir, 'state.sqlite'),
+      }),
+      (err: unknown) => err instanceof HostError && err.code === 'SENSITIVE_PATH_BLOCKED',
     );
-    assert.equal(trustedApprovals.length, 1);
+    assert.equal(trustedApprovals.length, 0);
 
-    // 2. Non-trusted workspace_auto run_shell -> stays sandboxed on macOS and strips SSH_AUTH_SOCK.
+    // 2. Non-trusted workspace_auto run_shell -> stays sandboxed on macOS, strips SSH_AUTH_SOCK, and gates catastrophic commands.
     const sentAuto = domains.handlers['conversations.send']!({
       botId: autoBot.id,
       requestId: 'req-auto-sandboxed',
@@ -134,7 +136,11 @@ test('AC-1 & AC-2: owner trusted run_shell runs unsandboxed with SSH_AUTH_SOCK a
     }) as { runId: string };
     const autoRun = runtime.runs.get(sentAuto.runId)!;
     const autoPrepared = await domains.prepare(autoRun);
-    const autoExec = makeFakeExecution(autoRun, autoPrepared, async () => ({ decision: 'allow' }));
+    const autoApprovals: Data[] = [];
+    const autoExec = makeFakeExecution(autoRun, autoPrepared, async (_kind, details) => {
+      autoApprovals.push(details);
+      return details.shellCatastrophic === true ? { decision: 'deny' } : { decision: 'allow' };
+    });
     const resAuto = (await domains.callTool(autoExec, 'att-2', 'c-auto', 'run_shell', {
       command: 'printf "SOCK=%s\\n" "$SSH_AUTH_SOCK"',
     })) as Data;
@@ -144,6 +150,12 @@ test('AC-1 & AC-2: owner trusted run_shell runs unsandboxed with SSH_AUTH_SOCK a
       assert.equal(resAuto.sandboxed, true);
       assert.equal(resAuto.sandboxEngine, 'macos-seatbelt');
     }
+    const approvalsBeforeCat = autoApprovals.length;
+    await assert.rejects(
+      domains.callTool(autoExec, 'att-2', 'c-auto-cat', 'run_shell', { command: 'rm -rf /' }),
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
+    );
+    assert.equal(autoApprovals.length, approvalsBeforeCat + 1);
 
     // 3. External group channel on trusted BOT -> blocks run_shell outright (B-31).
     const groupSession = domains.handlers['conversations.create']!({

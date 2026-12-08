@@ -424,7 +424,7 @@ test('AC-1/AC-2/AC-3/AC-4: pinned Flow steps auto-allow under workspace_auto, re
         destructive: false,
         isGroupChannel: false,
         nonOwnerRun: false,
-        sensitiveReason: 'MCP_DEFINITION_DRIFT',
+        sensitiveReason: 'BOT_PERMISSION_WIDEN_CONFIRMATION',
       }),
       false,
     );
@@ -438,7 +438,7 @@ test('AC-1/AC-2/AC-3/AC-4: pinned Flow steps auto-allow under workspace_auto, re
         nonOwnerRun: false,
         sensitiveReason: 'SHELL_DANGEROUS_COMMAND_REVIEW',
       }),
-      false,
+      true,
     );
 
     // 7. CR P1 #4: Legacy Flow missing permissionPolicy defaults to 'ask' (matches runtime)

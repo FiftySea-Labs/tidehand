@@ -631,7 +631,8 @@ test('attachments materialize named .zip views, run_shell can unzip inside sandb
       '{"version":4}',
     );
 
-    // Also install from an extracted workspace skill folder via create_skill({ sourcePath }) with scripts -> forces high-risk approval even under trustedAutoApprove.
+    // Also install from an extracted workspace skill folder via create_skill({ sourcePath }) with scripts:
+    // under workspace_auto (trustedAutoApprove: false) it requires high-risk approval; under trustedAutoApprove it auto-allows.
     const folderSkillDir = join(botWorkspace, 'my-folder-skill');
     mkdirSync(join(folderSkillDir, 'scripts'), { recursive: true });
     writeFileSync(
@@ -649,7 +650,7 @@ test('attachments materialize named .zip views, run_shell can unzip inside sandb
       intent: () => {},
       nonOwnerRun: false,
       directApplyAllowed: true,
-      trustedAutoApprove: true,
+      trustedAutoApprove: false,
       dataRoot,
       skills,
       approve: async (_tool, _payload, opts) => {
@@ -658,7 +659,11 @@ test('attachments materialize named .zip views, run_shell can unzip inside sandb
     })) as { created: boolean; slug: string; files: string[] };
     assert.equal(installedFromFolder.created, true);
     assert.equal(installedFromFolder.slug, 'folder-helper');
-    assert.equal(capturedApprovalRisk, 'high', 'skill package with scripts must require high-risk approval');
+    assert.equal(
+      capturedApprovalRisk,
+      'high',
+      'skill package with scripts must require high-risk approval under workspace_auto',
+    );
 
     // Sensitive workspace sourcePath (.git/...) must be blocked.
     const sensitiveDir = join(botWorkspace, '.git', 'secret-skill');

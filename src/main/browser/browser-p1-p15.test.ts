@@ -665,17 +665,17 @@ test('Real Playwright P1 & P1.5 e2e through full Tools & F10 stack: upload, Vaul
     equal(handoffRes.resumed, true);
     equal((domains.handlers['browser.settings']!({}) as Data).humanTakeover, false);
 
-    // Under the hardened sensitive_browser safety floor, browser_upload and browser_fill_secret
-    // ALWAYS require explicit owner confirmation even under `trusted` mode, alongside browser_handoff.
+    // Under owner `trusted` mode, browser_upload and browser_fill_secret execute without approval popups
+    // (while SecretTaint hard isolation remains enforced), whereas explicit browser_handoff still triggers F10 handoff.
     equal(
       approvalReasons.includes('BROWSER_FILE_UPLOAD'),
-      true,
-      'browser_upload must require confirmation under sensitive_browser safety floor',
+      false,
+      'browser_upload should auto-allow under owner trusted mode',
     );
     equal(
       approvalReasons.includes('VAULT_SECRET_FILL'),
-      true,
-      'browser_fill_secret must require confirmation under sensitive_browser safety floor',
+      false,
+      'browser_fill_secret should auto-allow under owner trusted mode',
     );
     ok(approvalReasons.includes('BROWSER_HANDOFF_REQUEST'), 'browser_handoff must trigger F10 handoff card');
   } finally {

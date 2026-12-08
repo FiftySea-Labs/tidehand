@@ -255,8 +255,6 @@ export async function executeSkillRemoteTool(deps: ExecuteSkillRemoteToolDeps): 
     const companionFilePaths = companions.map((item) => item.relPath);
     const bindToCurrentBot = parsed.bindToCurrentBot !== false;
 
-    // All external remote Skill installs belong to the narrow safety floor and ALWAYS require
-    // explicit owner confirmation, even under `trusted` mode.
     const approvalDecision = evaluateToolApprovalPolicy({
       approvalTier: INSTALL_SKILL_SPEC.approvalTier,
       ctx: {
@@ -265,7 +263,7 @@ export async function executeSkillRemoteTool(deps: ExecuteSkillRemoteToolDeps): 
         nonOwnerRun,
         isGroupChannel: isExternalGroupChannel(execution.run),
       },
-      safetyFloorCategory: 'executable_skill',
+      destructive: true,
     });
     if (approvalDecision.requiresApproval) {
       await approve(
@@ -287,8 +285,6 @@ export async function executeSkillRemoteTool(deps: ExecuteSkillRemoteToolDeps): 
           destructive: approvalDecision.destructive,
           riskLevel: approvalDecision.riskLevel,
           approvalType: 'skill_lifecycle',
-          safetyFloorCategory: 'executable_skill',
-          nonBypassableOnTrustedUpgrade: true,
         },
       );
     }

@@ -436,10 +436,13 @@ test('R8-P1-8/R8-P1-10b/R8-P2-4: single fail-closed gate, unified shell prefix s
       store.close();
     }
 
-    // `LOCALHOST_ACCESS_REVIEW` is upgradeable to trusted, while `PRIVATE_NETWORK_REVIEW` and `OAUTH_AUTHORIZE_PAGE` stay blocked.
+    // `LOCALHOST_ACCESS_REVIEW`, `PRIVATE_NETWORK_REVIEW`, and `OAUTH_AUTHORIZE_PAGE` are upgradeable to trusted,
+    // while privilege-escalation and group-isolation reasons remain non-upgradeable.
     assert.equal(NON_TRUSTED_UPGRADEABLE_BLOCK_REASONS.has('LOCALHOST_ACCESS_REVIEW'), false);
-    assert.equal(NON_TRUSTED_UPGRADEABLE_BLOCK_REASONS.has('PRIVATE_NETWORK_REVIEW'), true);
-    assert.equal(NON_TRUSTED_UPGRADEABLE_BLOCK_REASONS.has('OAUTH_AUTHORIZE_PAGE'), true);
+    assert.equal(NON_TRUSTED_UPGRADEABLE_BLOCK_REASONS.has('PRIVATE_NETWORK_REVIEW'), false);
+    assert.equal(NON_TRUSTED_UPGRADEABLE_BLOCK_REASONS.has('OAUTH_AUTHORIZE_PAGE'), false);
+    assert.equal(NON_TRUSTED_UPGRADEABLE_BLOCK_REASONS.has('BOT_PERMISSION_WIDEN_CONFIRMATION'), true);
+    assert.equal(NON_TRUSTED_UPGRADEABLE_BLOCK_REASONS.has('GROUP_CHAT_MUTATION_APPROVAL'), true);
     assert.equal(
       canResolveUnattendedBlockViaTrustedUpgrade({
         currentPolicy: 'workspace_auto',
@@ -460,7 +463,7 @@ test('R8-P1-8/R8-P1-10b/R8-P2-4: single fail-closed gate, unified shell prefix s
         destructive: false,
         isGroupChannel: false,
         nonOwnerRun: false,
-        sensitiveReason: 'PRIVATE_NETWORK_REVIEW',
+        sensitiveReason: 'BOT_PERMISSION_WIDEN_CONFIRMATION',
       }),
       false,
     );

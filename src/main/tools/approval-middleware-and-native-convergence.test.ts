@@ -84,18 +84,15 @@ test('S2.1a: evaluateToolApprovalPolicy enforces approvalTier and narrow trusted
   );
   assert.equal(evaluateToolApprovalPolicy({ approvalTier: 'L3_destructive', ctx: stdCtx }).requiresApproval, true);
   assert.equal(evaluateToolApprovalPolicy({ approvalTier: 'L2_confirm', ctx: trustedCtx }).requiresApproval, false);
-  // L3_destructive ALWAYS requires confirmation even under trusted mode (no silent bypass).
+  // Non-safety-floor L3_destructive tools auto-allow under owner trusted mode.
   const trustedDestructive = evaluateToolApprovalPolicy({ approvalTier: 'L3_destructive', ctx: trustedCtx });
-  assert.equal(trustedDestructive.requiresApproval, true);
-  assert.equal(trustedDestructive.destructive, true);
-  assert.equal(trustedDestructive.riskLevel, 'high');
-  assert.equal(trustedDestructive.sessionApprovalEligible, false);
+  assert.equal(trustedDestructive.requiresApproval, false);
 
   // Safety floor ALWAYS requires high-risk non-rememberable confirmation even under trusted mode.
   const floor = evaluateToolApprovalPolicy({
     approvalTier: 'L2_confirm',
     ctx: trustedCtx,
-    safetyFloorCategory: 'executable_skill',
+    safetyFloorCategory: 'privilege_escalation',
   });
   assert.equal(floor.requiresApproval, true);
   assert.equal(floor.destructive, true);

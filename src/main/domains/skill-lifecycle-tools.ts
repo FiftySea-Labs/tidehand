@@ -633,8 +633,6 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
             destructive: true,
             riskLevel: 'high',
             approvalType: 'settings_action',
-            safetyFloorCategory: 'executable_skill',
-            nonBypassableOnTrustedUpgrade: true,
           },
         );
         preApprovedExternalSource = true;
@@ -788,7 +786,6 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
             approvalTier: hasScripts || externalUnboundSource ? 'L3_destructive' : CREATE_SKILL_SPEC.approvalTier,
             trustedAutoApprove,
             destructive: hasScripts || externalUnboundSource,
-            ...(hasScripts || externalUnboundSource ? { safetyFloorCategory: 'executable_skill' as const } : {}),
           });
       if (requiresPostInspectApproval) {
         const isHighRiskInstall = hasScripts || externalUnboundSource;
@@ -818,9 +815,6 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
             destructive: isHighRiskInstall,
             riskLevel: isHighRiskInstall ? 'high' : 'medium',
             approvalType: 'settings_action',
-            ...(isHighRiskInstall
-              ? { safetyFloorCategory: 'executable_skill' as const, nonBypassableOnTrustedUpgrade: true }
-              : {}),
           },
         );
       }

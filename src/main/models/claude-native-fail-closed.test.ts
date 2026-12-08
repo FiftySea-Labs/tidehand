@@ -187,7 +187,7 @@ test('B-42: CUA detects live frontmost sensitive app (EN & ZH), refuses cua:desk
     assert.equal(ins2.sensitive, true);
     assert.equal(ins2.reason, 'SENSITIVE_DESKTOP_APP');
 
-    // 3. Unverified frontmost app produces NO cua:desktop wildcard sessionScopeKey and still requires confirmation under trusted.
+    // 3. Unverified frontmost app produces NO cua:desktop wildcard sessionScopeKey and requires confirmation under workspace_auto.
     frontmost = undefined;
     const capturedOpts: Data[] = [];
     const exec = {
@@ -217,10 +217,10 @@ test('B-42: CUA detects live frontmost sensitive app (EN & ZH), refuses cua:desk
             isNativeGroupChat: false,
             isReadOnlyHeartbeat: false,
             allowHostMcpAndCua: true,
-            workspace: { policy: 'trusted', workspacePath: root, allowWorkspaceWrite: true },
-            permissionPolicy: 'trusted',
-            trustedAutoApprove: true,
-            directApplyAllowed: true,
+            workspace: { policy: 'workspace_auto', workspacePath: root, allowWorkspaceWrite: true },
+            permissionPolicy: 'workspace_auto',
+            trustedAutoApprove: false,
+            directApplyAllowed: false,
           },
           name: 'cua_click',
           input: { x: 50, y: 50 },

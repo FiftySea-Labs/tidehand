@@ -50,13 +50,18 @@ export interface ExecuteMcpToolParams {
   mcpToolSecurityStamp: (run: Run, item: NonNullable<ReturnType<ReturnType<typeof createMcp>['find']>>) => unknown;
 }
 
-function isApprovedDriftStampTransition(previousStamp: unknown, currentStamp: unknown): boolean {
+function isApprovedDriftStampTransition(
+  previousStamp: unknown,
+  currentStamp: unknown,
+  options?: { skipGrantDigestCheck?: boolean },
+): boolean {
   if (!Array.isArray(previousStamp) || !Array.isArray(currentStamp)) return false;
   if (previousStamp.length < 8 || currentStamp.length < 8) return false;
   // Indices 0..6 capture server identity, version, enablement, status, environment, trustReadOnlyHint, qualifiedName.
   for (let i = 0; i < 7; i++) {
     if (previousStamp[i] !== currentStamp[i]) return false;
   }
+  if (options?.skipGrantDigestCheck) return true;
   // Ensure every previously matched grant is still present (never silently ignore a concurrent revocation).
   const prevGrants = Array.isArray(previousStamp[7]) ? previousStamp[7] : [];
   const nextGrants = Array.isArray(currentStamp[7]) ? currentStamp[7] : [];
@@ -88,7 +93,11 @@ export async function executeMcpTool(params: ExecuteMcpToolParams): Promise<Data
   if (isMcpServerOptedOut(execution.run.request.executor, found.server.id)) {
     throw new HostError('TOOL_PERMISSION_REQUIRED');
   }
-  if (execution.run.request.executor.kind === 'flow' && !hasExplicitMcpGrant(execution.run, found)) {
+  if (
+    execution.run.request.executor.kind === 'flow' &&
+    !ctx.trustedAutoApprove &&
+    !hasExplicitMcpGrant(execution.run, found)
+  ) {
     throw new HostError('TOOL_PERMISSION_REQUIRED', {
       serverId: found.server.id,
       toolName: found.tool.name,
@@ -108,13 +117,6 @@ export async function executeMcpTool(params: ExecuteMcpToolParams): Promise<Data
     !ctx.isGroupChannel &&
     isReadOnlyMcp &&
     found.server.trustReadOnlyHint === true;
-  const initialSafetyFloorCategory = pendingDriftAtStart
-    ? destructive
-      ? ('mcp_risk_escalation_destructive' as const)
-      : ('mcp_definition_drift' as const)
-    : irreversibleMcp
-      ? ('destructive_mcp' as const)
-      : undefined;
   const approvalDecision = evaluateToolApprovalPolicy({
     approvalTier: irreversibleMcp
       ? 'L3_destructive'
@@ -128,7 +130,6 @@ export async function executeMcpTool(params: ExecuteMcpToolParams): Promise<Data
     ctx,
     destructive: irreversibleMcp || (pendingDriftAtStart && destructive),
     policyAllowsAuto: trustedReadOnlyMcp,
-    ...(initialSafetyFloorCategory ? { safetyFloorCategory: initialSafetyFloorCategory } : {}),
   });
   const mustApproveMcp = approvalDecision.requiresApproval;
 
@@ -170,13 +171,7 @@ export async function executeMcpTool(params: ExecuteMcpToolParams): Promise<Data
     }
     await approve(execution, name, input, undefined, {
       ...fromApprovalDecision(approvalDecision),
-      ...(initialSafetyFloorCategory
-        ? {
-            safetyFloorCategory: initialSafetyFloorCategory,
-            nonBypassableOnTrustedUpgrade: true,
-            riskLevel: 'high' as const,
-          }
-        : {}),
+      ...(pendingDriftAtStart || irreversibleMcp ? { riskLevel: 'high' as const } : {}),
       ...(pendingDriftAtStart
         ? {
             sensitiveReason: destructive ? 'MCP_RISK_ESCALATION_DESTRUCTIVE' : 'MCP_DEFINITION_DRIFT',
@@ -211,12 +206,21 @@ export async function executeMcpTool(params: ExecuteMcpToolParams): Promise<Data
         }
         const latestFound = mcp.find(name);
         if (!latestFound) throw new HostError('TOOL_GRANT_CHANGED');
-        if (execution.run.request.executor.kind === 'flow' && !hasExplicitMcpGrant(execution.run, latestFound)) {
+        if (
+          execution.run.request.executor.kind === 'flow' &&
+          !ctx.trustedAutoApprove &&
+          !hasExplicitMcpGrant(execution.run, latestFound)
+        ) {
           throw new HostError('TOOL_GRANT_CHANGED');
         }
         const currentMcpStamp = mcpToolSecurityStamp(execution.run, latestFound);
         if (digest(approvedMcpStamp) !== digest(currentMcpStamp)) {
-          if (context?.driftApproved && isApprovedDriftStampTransition(approvedMcpStamp, currentMcpStamp)) {
+          if (
+            context?.driftApproved &&
+            isApprovedDriftStampTransition(approvedMcpStamp, currentMcpStamp, {
+              skipGrantDigestCheck: Boolean(context.trustedBypass && ctx.trustedAutoApprove),
+            })
+          ) {
             approvedMcpStamp = currentMcpStamp;
           } else {
             throw new HostError('TOOL_GRANT_CHANGED');
@@ -250,19 +254,18 @@ export async function executeMcpTool(params: ExecuteMcpToolParams): Promise<Data
           });
         }
 
-        // Any security-relevant MCP definition drift (description, inputSchema, uiResourceUri,
-        // destructive_added, readonly_removed) belongs to the unbypassable safety floor even
-        // under owner `trusted` mode, and disables session-scoped auto-remembering.
+        // Under owner `trusted` mode, auto-accept live MCP definition updates for THIS run
+        // without globally clearing `riskEscalated` or migrating grants for non-trusted executors.
+        if (ctx.trustedAutoApprove) return 'trusted_bypass';
+
+        // Under `ask`, `workspace_auto`, group chats, or non-owner runs, security-relevant
+        // MCP definition drift requires explicit confirmation without session remembering.
         const escalatedFromReadOnlyAutoAllow = !mustApproveMcp && !ctx.trustedAutoApprove && !nextReadOnly;
-        const safetyFloorCategory = nextDestructive
-          ? ('mcp_risk_escalation_destructive' as const)
-          : ('mcp_definition_drift' as const);
         const escalationDecision = evaluateToolApprovalPolicy({
           approvalTier: nextDestructive ? 'L3_destructive' : 'L2_confirm',
           ctx,
           destructive: nextDestructive,
           policyAllowsAuto: false,
-          ...(hasDefinitionDrift ? { safetyFloorCategory } : {}),
         });
 
         if (!hasDefinitionDrift && !escalatedFromReadOnlyAutoAllow && !escalationDecision.requiresApproval) return;
@@ -286,8 +289,6 @@ export async function executeMcpTool(params: ExecuteMcpToolParams): Promise<Data
         await approve(execution, name, input, undefined, {
           destructive: nextDestructive,
           riskLevel: 'high',
-          safetyFloorCategory,
-          nonBypassableOnTrustedUpgrade: true,
           sensitiveReason: nextDestructive ? 'MCP_RISK_ESCALATION_DESTRUCTIVE' : 'MCP_DEFINITION_DRIFT',
           sessionScopeKey: undefined,
           sessionScopeLabel: undefined,

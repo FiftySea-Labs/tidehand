@@ -695,10 +695,167 @@ export function fingerprintMcpTools(tools: readonly ReconcilableMcpTool[]): stri
   );
 }
 
+const MAX_DRIFT_CANONICAL_NODES = 12_000;
+const MAX_DRIFT_CANONICAL_DEPTH = 32;
+const MAX_DRIFT_CANONICAL_CHARS = 512_000;
+
+function defineSafeProp(target: Data, key: string, value: unknown): void {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
+/**
+ * Expands acyclic internal JSON Pointer `$ref` definitions (`$defs` / `definitions`)
+ * so semantically equivalent refactors (such as hoisting repeated sub-objects into
+ * `$defs`) do not trigger false-positive `input_schema_changed` drift alerts.
+ * Falls back conservatively to the original schema if the schema contains cycles,
+ * colliding `$ref` sibling keywords, or exceeds node/depth/character budgets.
+ */
+function canonicalizeSchemaForDrift(schema: unknown): unknown {
+  if (!isSchemaObject(schema)) return schema ?? null;
+  if (classifySchemaLoop(schema) !== 'none') return schema;
+
+  let nodes = 0;
+  let chars = 0;
+  let aborted = false;
+
+  const charge = (delta: number): boolean => {
+    chars += delta;
+    if (chars > MAX_DRIFT_CANONICAL_CHARS) {
+      aborted = true;
+      return true;
+    }
+    return false;
+  };
+
+  const cloneLiteralData = (value: unknown, depth: number): unknown => {
+    if (aborted) return value;
+    if (depth > MAX_DRIFT_CANONICAL_DEPTH || ++nodes > MAX_DRIFT_CANONICAL_NODES) {
+      aborted = true;
+      return value;
+    }
+    if (typeof value === 'string') {
+      charge(value.length + 2);
+      return value;
+    }
+    if (Array.isArray(value)) {
+      charge(2);
+      return value.map((item) => cloneLiteralData(item, depth + 1));
+    }
+    if (!isSchemaObject(value)) {
+      charge(8);
+      return value;
+    }
+    charge(2);
+    const copy = Object.create(null) as Data;
+    for (const [key, entryVal] of Object.entries(value)) {
+      if (charge(key.length + 3)) return value;
+      defineSafeProp(copy, key, cloneLiteralData(entryVal, depth + 1));
+      if (aborted) return value;
+    }
+    return copy;
+  };
+
+  const visit = (
+    node: unknown,
+    depth: number,
+    activeRefs: Set<string>,
+    isRoot: boolean,
+    isSchemaMap: boolean,
+  ): unknown => {
+    if (aborted) return node;
+    if (depth > MAX_DRIFT_CANONICAL_DEPTH || ++nodes > MAX_DRIFT_CANONICAL_NODES) {
+      aborted = true;
+      return node;
+    }
+    if (typeof node === 'string') {
+      charge(node.length + 2);
+      return node;
+    }
+    if (Array.isArray(node)) {
+      charge(2);
+      return node.map((item) => visit(item, depth + 1, activeRefs, false, false));
+    }
+    if (!isSchemaObject(node)) {
+      charge(8);
+      return node;
+    }
+    charge(2);
+
+    if (isSchemaMap) {
+      const mapOut = Object.create(null) as Data;
+      for (const [propName, propSchema] of Object.entries(node)) {
+        if (charge(propName.length + 3)) return node;
+        defineSafeProp(mapOut, propName, visit(propSchema, depth + 1, activeRefs, false, false));
+        if (aborted) return node;
+      }
+      return mapOut;
+    }
+
+    const ref = typeof node.$ref === 'string' ? node.$ref : undefined;
+    if (ref?.startsWith('#/')) {
+      if (activeRefs.has(ref)) {
+        aborted = true;
+        return node;
+      }
+      const target = resolveJsonPointerObject(schema, ref);
+      if (!target) {
+        aborted = true;
+        return node;
+      }
+      activeRefs.add(ref);
+      const resolvedTarget = visit(target, depth + 1, activeRefs, false, false);
+      activeRefs.delete(ref);
+      if (aborted || !isSchemaObject(resolvedTarget)) return node;
+      const merged = Object.create(null) as Data;
+      for (const [tKey, tVal] of Object.entries(resolvedTarget)) {
+        defineSafeProp(merged, tKey, tVal);
+      }
+      for (const [key, value] of Object.entries(node)) {
+        if (key === '$ref') continue;
+        if (isRoot && (key === '$defs' || key === 'definitions')) continue;
+        if (Object.hasOwn(merged, key)) {
+          // Conservatively fall back to raw comparison rather than clobbering colliding
+          // JSON Schema 2020-12 sibling keywords alongside `$ref`.
+          aborted = true;
+          return node;
+        }
+        if (charge(key.length + 3)) return node;
+        const nextVal = SCHEMA_DATA_KEYS.has(key)
+          ? cloneLiteralData(value, depth + 1)
+          : visit(value, depth + 1, activeRefs, false, SCHEMA_MAP_KEYS.has(key));
+        defineSafeProp(merged, key, nextVal);
+        if (aborted) return node;
+      }
+      return merged;
+    }
+
+    const out = Object.create(null) as Data;
+    for (const [key, value] of Object.entries(node)) {
+      if (isRoot && (key === '$defs' || key === 'definitions')) continue;
+      if (charge(key.length + 3)) return node;
+      const nextVal = SCHEMA_DATA_KEYS.has(key)
+        ? cloneLiteralData(value, depth + 1)
+        : visit(value, depth + 1, activeRefs, false, SCHEMA_MAP_KEYS.has(key));
+      defineSafeProp(out, key, nextVal);
+      if (aborted) return node;
+    }
+    return out;
+  };
+
+  const canonical = visit(schema, 0, new Set<string>(), true, false);
+  return aborted ? schema : canonical;
+}
+
 /**
  * Classifies semantic definition drift between a persisted baseline MCP tool and
  * a freshly discovered upstream definition. Description comparison collapses
- * benign whitespace noise and JSON Schema comparison is key-order-independent.
+ * benign whitespace noise and JSON Schema comparison is key-order-independent
+ * and invariant to acyclic `$defs`/`$ref` extraction.
  */
 export function classifyMcpToolDrift(previous: ReconcilableMcpTool, next: ReconcilableMcpTool): McpToolDriftReason[] {
   const reasons: McpToolDriftReason[] = [];
@@ -714,10 +871,14 @@ export function classifyMcpToolDrift(previous: ReconcilableMcpTool, next: Reconc
   if (normalizeDescriptionForDrift(previous.description) !== normalizeDescriptionForDrift(next.description)) {
     reasons.push('description_changed');
   }
-  if (digest(previous.inputSchema ?? null) !== digest(next.inputSchema ?? null)) {
+  if (
+    digest(canonicalizeSchemaForDrift(previous.inputSchema)) !== digest(canonicalizeSchemaForDrift(next.inputSchema))
+  ) {
     reasons.push('input_schema_changed');
   }
-  if (digest(previous.outputSchema ?? null) !== digest(next.outputSchema ?? null)) {
+  if (
+    digest(canonicalizeSchemaForDrift(previous.outputSchema)) !== digest(canonicalizeSchemaForDrift(next.outputSchema))
+  ) {
     reasons.push('output_schema_changed');
   }
   if ((previous.uiResourceUri ?? null) !== (next.uiResourceUri ?? null)) {

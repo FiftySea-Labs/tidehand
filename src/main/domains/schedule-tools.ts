@@ -1023,7 +1023,6 @@ export async function executeScheduleTool(
         isGroupChannel: isExternalGroupChannel(run),
       },
       destructive: true,
-      safetyFloorCategory: 'delete_schedule',
     });
     if (deleteDecision.requiresApproval) {
       await approveAction(
@@ -1041,8 +1040,6 @@ export async function executeScheduleTool(
           destructive: true,
           riskLevel: 'high',
           approvalType: 'schedule_lifecycle',
-          safetyFloorCategory: 'delete_schedule',
-          nonBypassableOnTrustedUpgrade: true,
         },
       );
     }

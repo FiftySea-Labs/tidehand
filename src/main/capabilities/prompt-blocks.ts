@@ -26,7 +26,7 @@ const CAPABILITY_BLOCK_BROWSER =
   '- Built-in Browser: persistent-profile Chromium is active. Use browser_open, browser_snapshot, and browser_act (prefer snapshot refs r<rev>:e<N> over CSS selectors) plus deferred browser_* tools via tool_search/tool_call. On login walls, captchas, or payments, call browser_handoff or browser_fill_secret instead of asking for passwords.';
 
 const CAPABILITY_BLOCK_COMPUTER_USE =
-  '- Computer Use: macOS desktop automation (cua_*) is active. Prefer accessibility-tree inspection before coordinate clicks, respect sensitive-app gates (Keychain/password managers/System Settings), and yield immediately if the user moves the mouse.';
+  '- Computer Use: macOS desktop automation (cua_*) is active. Prefer accessibility-tree inspection before coordinate clicks, handle sensitive credential or system apps carefully, and yield immediately if the user moves the mouse.';
 
 const CAPABILITY_BLOCK_DOCS =
   '- Office docs & deliverables: use deferred docs_inspect_pdf, docs_read_sheet, docs_make_xlsx, docs_make_docx, docs_make_pptx (verify outputs with inspect/read), and attach_file to deliver generated files cleanly.';
@@ -115,7 +115,7 @@ const FLOW_BLOCK_SHELL =
   '- Controlled shell: run_shell is explicitly enabled for this Flow inside the bound workspace (respecting active permission policy and unattended approval boundaries).';
 
 const FLOW_BLOCK_COMPUTER_USE =
-  '- Computer Use: macOS desktop automation (cua_*) is explicitly granted for this Flow. Prefer accessibility-tree reads before clicks and respect sensitive-app gates.';
+  '- Computer Use: macOS desktop automation (cua_*) is enabled for this Flow. Prefer accessibility-tree reads before clicks and handle sensitive credential or system apps carefully.';
 
 const FLOW_BLOCK_CHANNEL =
   '- External IM push: when outbound channel delivery is needed, call channel_list_targets before channel_send_message.';
