@@ -1045,7 +1045,10 @@ test('CR PoC-4: read_image respects Flow browserProfile disabled mode and isolat
     await assert.rejects(
       () => domains.callTool(bExec, 'att-1', 'c-read-other', 'read_image', { path: otherSessionShot }),
       (err: unknown) =>
-        err instanceof HostError && (err.code === 'RESOURCE_OUT_OF_SCOPE' || err.code === 'TOOL_PERMISSION_REQUIRED'),
+        err instanceof HostError &&
+        (err.code === 'RESOURCE_OUT_OF_SCOPE' ||
+          err.code === 'TOOL_PERMISSION_REQUIRED' ||
+          err.code === 'SENSITIVE_PATH_BLOCKED'),
     );
 
     store.close();

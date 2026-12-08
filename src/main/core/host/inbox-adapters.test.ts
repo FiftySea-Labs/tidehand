@@ -11,7 +11,8 @@ function makeItem(overrides: Partial<UnifiedInboxItem> = {}): UnifiedInboxItem {
     severity: 'warning',
     availability: 'everywhere',
     title: 'Failed turn',
-    entity: { kind: 'bot', id: 'bot-1', sessionId: 'sess-1' },
+    entity: { kind: 'bot', id: 'bot-1', sessionId: 'sess-1', runId: 'run-1' },
+    payload: { runId: 'run-1' },
     createdAt: 1000,
     updatedAt: 1000,
     ...overrides,
@@ -42,6 +43,30 @@ describe('createHostInboxAdapters M18 authorization matrix', () => {
       [
         'bot_sessions:sess-owner',
         { id: 'sess-owner', botId: 'bot-1', ownerPrincipalId: OWNER_PRINCIPAL_ID, visibility: 'private' },
+      ],
+      [
+        'runs:run-1',
+        {
+          id: 'run-1',
+          status: 'failed',
+          request: {
+            executor: { kind: 'bot', id: 'bot-1' },
+            target: { sessionId: 'sess-1' },
+            origin: { kind: 'remote_mobile', principalId: 'member:alice' },
+          },
+        },
+      ],
+      [
+        'runs:run-owner',
+        {
+          id: 'run-owner',
+          status: 'failed',
+          request: {
+            executor: { kind: 'bot', id: 'bot-1' },
+            target: { sessionId: 'sess-1' },
+            origin: { kind: 'desktop', principalId: OWNER_PRINCIPAL_ID },
+          },
+        },
       ],
     ]);
 
@@ -94,6 +119,17 @@ describe('createHostInboxAdapters M18 authorization matrix', () => {
 
     // Actions via destructured canActOnItem
     assert.equal(canActOnItem('member:alice', 'retry_run', makeItem()), true);
+    assert.equal(
+      canActOnItem(
+        'member:alice',
+        'retry_run',
+        makeItem({
+          entity: { kind: 'bot', id: 'bot-1', name: 'Bot', sessionId: 'sess-1', runId: 'run-owner' },
+          payload: { runId: 'run-owner' },
+        }),
+      ),
+      false,
+    );
     assert.equal(canActOnItem('member:alice', 'apply_memory', makeItem()), false);
     assert.equal(
       canActOnItem(

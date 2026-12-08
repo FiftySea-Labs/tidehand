@@ -211,10 +211,13 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
       const filteredResolved = (Array.isArray(snapshot.resolved) ? snapshot.resolved : []).filter((entry) => {
         if (
           !owner &&
-          (entry.kind === 'memory_candidate' ||
+          (entry.kind === 'mcp_auth_required' ||
+            entry.kind === 'memory_candidate' ||
             entry.kind === 'flow_optimization' ||
             entry.kind === 'skill_learning_suggestion' ||
-            entry.kind === 'proactive_feedback')
+            entry.kind === 'proactive_feedback' ||
+            (entry.kind === 'follow_up' && (!entry.entity.sessionId || !entry.entity.sessionId.trim())) ||
+            (entry.kind === 'switch_offer' && !policy.capabilities.canSelectBotModel))
         ) {
           return false;
         }

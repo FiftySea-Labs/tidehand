@@ -1,5 +1,6 @@
 import { mkdirSync, realpathSync } from 'node:fs';
-import { extname, isAbsolute, join, resolve } from 'node:path';
+import { homedir } from 'node:os';
+import { extname, isAbsolute, join, parse, resolve } from 'node:path';
 import { HostError } from '../../shared/host';
 import { within } from '../platform/safe-fs';
 import { isSensitiveCredentialPath } from '../policy/sensitive-paths';
@@ -89,10 +90,25 @@ export function isLexicallyWithinAuthorizedScope(
   return false;
 }
 
+const BROAD_SYSTEM_ROOTS = new Set([
+  '/etc',
+  '/system',
+  '/usr',
+  '/var',
+  '/private/etc',
+  '/private/var',
+  '/bin',
+  '/sbin',
+  '/library',
+  '/applications',
+  '/users',
+  '/home',
+]);
+
 /**
  * Purely lexical sensitivity check for unbound external skill paths so credential directories,
- * secret filenames, and internal TideHand dataRoot paths are rejected before any filesystem
- * probing or owner approval prompt.
+ * secret filenames, filesystem/home/system roots, and internal TideHand dataRoot paths are
+ * rejected before any filesystem probing or owner approval prompt.
  */
 export function isLexicallySensitiveExternalPath(
   candidatePath: string,
@@ -100,6 +116,23 @@ export function isLexicallySensitiveExternalPath(
   ownWorkspacePath?: string,
 ): boolean {
   const norm = resolve(candidatePath);
+  if (norm === parse(norm).root) return true;
+  const trimmed = norm.replace(/\\/g, '/').replace(/\/+$/u, '') || '/';
+  const lowerTrimmed = trimmed.toLowerCase();
+  if (
+    BROAD_SYSTEM_ROOTS.has(lowerTrimmed) ||
+    lowerTrimmed.startsWith('/etc/') ||
+    lowerTrimmed.startsWith('/private/etc/')
+  ) {
+    return true;
+  }
+  const homeResolved = resolve(homedir());
+  const homeAliases = [homeResolved, stripDarwinPrivatePrefix(homeResolved)].map(
+    (h) => h.replace(/\\/g, '/').replace(/\/+$/u, '') || '/',
+  );
+  if (homeAliases.includes(trimmed) || homeAliases.includes(stripDarwinPrivatePrefix(trimmed))) {
+    return true;
+  }
   if (isSensitiveCredentialPath(norm) || isSensitiveWorkspacePath(norm)) return true;
   if (dataRoot) {
     const dataCandidates = [resolve(dataRoot)];

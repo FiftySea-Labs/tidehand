@@ -93,6 +93,49 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
     }
   }
 
+  /**
+   * Rotate `targetRunId` to the head of `principalId`'s existing queue slots in `scopeKey`
+   * without ever decrementing `queueOrder` below that principal's earliest slot.
+   * This prevents a non-owner from repeatedly promoting two of their own queued runs
+   * to decrement `queueOrder` past an earlier run from another principal.
+   */
+  function rotateSamePrincipalQueuedRunToHead(
+    scopeKey: string,
+    targetRunId: string,
+    principalId: string,
+    clearEditLock: boolean,
+  ): boolean {
+    const samePrincipalRuns = queryQueuedRuns(store)
+      .filter((r) => targetKey(r.request) === scopeKey && resolveRunPrincipalId(r) === principalId)
+      .sort((a, b) => queueOrderOf(a) - queueOrderOf(b) || a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+    const targetIdx = samePrincipalRuns.findIndex((r) => r.id === targetRunId);
+    if (targetIdx < 0) return false;
+    if (targetIdx === 0) {
+      const head = samePrincipalRuns[0];
+      if (clearEditLock && head.editLockedAt !== undefined) {
+        store.put<Run>(STORE_TABLES.runs, { ...head, editLockedAt: undefined });
+        return true;
+      }
+      return false;
+    }
+    const prefix = samePrincipalRuns.slice(0, targetIdx + 1);
+    const slots = prefix.map(queueOrderOf);
+    const target = prefix[targetIdx];
+    store.put<Run>(STORE_TABLES.runs, {
+      ...target,
+      ...(clearEditLock ? { editLockedAt: undefined } : {}),
+      queueOrder: slots[0],
+    });
+    for (let i = 0; i < targetIdx; i += 1) {
+      const shifted = prefix[i];
+      const nextSlot = slots[i + 1];
+      if (queueOrderOf(shifted) !== nextSlot) {
+        store.put<Run>(STORE_TABLES.runs, { ...shifted, queueOrder: nextSlot });
+      }
+    }
+    return true;
+  }
+
   return {
     'runs.updateQueued': (input) => {
       const id = runId(input);
@@ -283,25 +326,28 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
         ...(explicitOrigin ? { origin: explicitOrigin } : {}),
       })) as { sessionId: string; messageId: string; runId: string };
       let reordered = false;
-      store.transaction(() => {
-        const created = get(submitted.runId);
-        if (created && created.status === 'queued') {
-          const queuedOthers = queryQueuedRuns(store).filter(
-            (r) =>
-              r.id !== submitted.runId &&
-              targetKey(r.request) === scopeKey &&
-              (callerPrincipalId === OWNER_PRINCIPAL_ID || resolveRunPrincipalId(r) === callerPrincipalId),
-          );
-          if (queuedOthers.length > 0) {
-            const currentOrder = queueOrderOf(created);
-            const nextOrder = Math.min(currentOrder, Math.min(...queuedOthers.map(queueOrderOf)) - 1);
-            if (nextOrder < currentOrder) {
-              store.put<Run>(STORE_TABLES.runs, { ...created, queueOrder: nextOrder });
-              reordered = true;
+      if (fallbackReason !== 'CROSS_PRINCIPAL_ACTIVE_TURN') {
+        store.transaction(() => {
+          const created = get(submitted.runId);
+          if (created && created.status === 'queued') {
+            if (callerPrincipalId === OWNER_PRINCIPAL_ID) {
+              const queuedOthers = queryQueuedRuns(store).filter(
+                (r) => r.id !== submitted.runId && targetKey(r.request) === scopeKey,
+              );
+              if (queuedOthers.length > 0) {
+                const currentOrder = queueOrderOf(created);
+                const nextOrder = Math.min(currentOrder, Math.min(...queuedOthers.map(queueOrderOf)) - 1);
+                if (nextOrder < currentOrder) {
+                  store.put<Run>(STORE_TABLES.runs, { ...created, queueOrder: nextOrder });
+                  reordered = true;
+                }
+              }
+            } else {
+              reordered = rotateSamePrincipalQueuedRunToHead(scopeKey, submitted.runId, callerPrincipalId, false);
             }
           }
-        }
-      });
+        });
+      }
       if (reordered) publish();
       return {
         delivery: 'queued',
@@ -402,19 +448,22 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
                 const stillQueued = get(id);
                 if (stillQueued && stillQueued.status === 'queued') {
                   const queuedPrincipal = resolveRunPrincipalId(stillQueued);
-                  const queuedOthersSamePrincipal = queryQueuedRuns(store).filter(
-                    (r) =>
-                      r.id !== id && targetKey(r.request) === scopeKey && resolveRunPrincipalId(r) === queuedPrincipal,
-                  );
-                  const currentOrder = queueOrderOf(stillQueued);
-                  const nextOrder = queuedOthersSamePrincipal.length
-                    ? Math.min(currentOrder, Math.min(...queuedOthersSamePrincipal.map(queueOrderOf)) - 1)
-                    : currentOrder;
-                  store.put<Run>(STORE_TABLES.runs, {
-                    ...stillQueued,
-                    editLockedAt: undefined,
-                    queueOrder: nextOrder,
-                  });
+                  if (callerPrincipalId === OWNER_PRINCIPAL_ID) {
+                    const queuedOthers = queryQueuedRuns(store).filter(
+                      (r) => r.id !== id && targetKey(r.request) === scopeKey,
+                    );
+                    const currentOrder = queueOrderOf(stillQueued);
+                    const nextOrder = queuedOthers.length
+                      ? Math.min(currentOrder, Math.min(...queuedOthers.map(queueOrderOf)) - 1)
+                      : currentOrder;
+                    store.put<Run>(STORE_TABLES.runs, {
+                      ...stillQueued,
+                      editLockedAt: undefined,
+                      queueOrder: nextOrder,
+                    });
+                  } else {
+                    rotateSamePrincipalQueuedRunToHead(scopeKey, id, queuedPrincipal, true);
+                  }
                 }
                 return;
               }
@@ -486,18 +535,23 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
       store.transaction(() => {
         const stillQueued = get(id);
         if (stillQueued && stillQueued.status === 'queued') {
+          if (fallbackReason === 'CROSS_PRINCIPAL_ACTIVE_TURN') {
+            if (stillQueued.editLockedAt !== undefined) {
+              store.put<Run>(STORE_TABLES.runs, { ...stillQueued, editLockedAt: undefined });
+            }
+            return;
+          }
           const queuedPrincipal = resolveRunPrincipalId(stillQueued);
-          const queuedOthers = queryQueuedRuns(store).filter(
-            (r) =>
-              r.id !== id &&
-              targetKey(r.request) === scopeKey &&
-              (callerPrincipalId === OWNER_PRINCIPAL_ID || resolveRunPrincipalId(r) === queuedPrincipal),
-          );
-          const currentOrder = queueOrderOf(stillQueued);
-          const nextOrder = queuedOthers.length
-            ? Math.min(currentOrder, Math.min(...queuedOthers.map(queueOrderOf)) - 1)
-            : currentOrder;
-          store.put<Run>(STORE_TABLES.runs, { ...stillQueued, editLockedAt: undefined, queueOrder: nextOrder });
+          if (callerPrincipalId === OWNER_PRINCIPAL_ID) {
+            const queuedOthers = queryQueuedRuns(store).filter((r) => r.id !== id && targetKey(r.request) === scopeKey);
+            const currentOrder = queueOrderOf(stillQueued);
+            const nextOrder = queuedOthers.length
+              ? Math.min(currentOrder, Math.min(...queuedOthers.map(queueOrderOf)) - 1)
+              : currentOrder;
+            store.put<Run>(STORE_TABLES.runs, { ...stillQueued, editLockedAt: undefined, queueOrder: nextOrder });
+          } else {
+            rotateSamePrincipalQueuedRunToHead(scopeKey, id, queuedPrincipal, true);
+          }
         }
       });
       publish();

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { evaluateToolApprovalPolicy, shouldRequireToolApproval } from '../tools/approval-middleware';
-import { isWithinWorkspace, resolveRealOrParent } from '../policy/sensitive-paths';
+import { hasFlowExternalDirectoryBinding } from '../policy/flow-directory-scope';
 import type { TrustedSafetyFloorCategory } from '../policy/trusted-policy';
 import {
   HostError,
@@ -696,12 +696,7 @@ export async function executeScheduleTool(
       validatedInput = flows.prepareInput(flow, input.input ?? {});
       targetId = flow.id;
       targetLabel = `Flow · ${flow.name}`;
-      const flowWs = typeof flow.workspacePath === 'string' ? flow.workspacePath.trim() : '';
-      const flowExternalWs =
-        Boolean(flowWs) &&
-        (!callerWorkspace ||
-          !isWithinWorkspace(flowWs, callerWorkspace) ||
-          resolveRealOrParent(flowWs) !== resolveRealOrParent(callerWorkspace));
+      const flowExternalWs = hasFlowExternalDirectoryBinding(flow, callerWorkspace, validatedInput);
       if (
         flow.allowWorkspaceWrite === true ||
         flow.allowShell === true ||

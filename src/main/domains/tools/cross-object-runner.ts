@@ -4,7 +4,7 @@ import { digest } from '../common';
 import type { ControlActions } from '../control-actions';
 import { DELEGATE_TO_BOT_SPEC, type createCalls } from '../object-calls';
 import type { createSkills } from '../skills';
-import { isWithinWorkspace, resolveRealOrParent } from '../../policy/sensitive-paths';
+import { hasFlowExternalDirectoryBinding } from '../../policy/flow-directory-scope';
 import { evaluateToolApprovalPolicy } from '../../tools/approval-middleware';
 import type { ApproveToolFn, ToolExecutionContext } from '../../tools/types';
 import { isNonOwnerChannelOrigin } from '../trusted-policy';
@@ -46,15 +46,7 @@ export async function executeCrossObjectTool(params: {
     typeof callerBotRecord?.workspacePath === 'string' && callerBotRecord.workspacePath.trim()
       ? callerBotRecord.workspacePath.trim()
       : undefined;
-  const requestedFlowWorkspace =
-    typeof createFlowDef?.workspacePath === 'string' && createFlowDef.workspacePath.trim()
-      ? createFlowDef.workspacePath.trim()
-      : undefined;
-  const createFlowWorkspaceWidened =
-    Boolean(requestedFlowWorkspace) &&
-    (!callerWorkspace ||
-      !isWithinWorkspace(requestedFlowWorkspace!, callerWorkspace) ||
-      resolveRealOrParent(requestedFlowWorkspace!) !== resolveRealOrParent(callerWorkspace));
+  const createFlowWorkspaceWidened = hasFlowExternalDirectoryBinding(createFlowDef, callerWorkspace);
   const createFlowHighRisk =
     name === 'create_flow' &&
     (createFlowDef?.permissionPolicy === 'trusted' ||

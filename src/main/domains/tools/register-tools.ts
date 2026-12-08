@@ -269,7 +269,12 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
         if (!isExternalChannel) {
           registerSpec(OFFER_MOBILE_ACTIONS_SPEC);
         }
-        if (!nonOwner && !isGroupChannel && (capSnapshot.byId.app_control.ready || interactiveBotMessage)) {
+        if (
+          !nonOwner &&
+          !isGroupChannel &&
+          !isNativeGroupChat &&
+          (capSnapshot.byId.app_control.ready || interactiveBotMessage)
+        ) {
           // Product introspection & settings tools are strictly restricted to owner 1:1 turns.
           for (const spec of SETTINGS_TOOL_SPECS) registerSpec(spec);
         }

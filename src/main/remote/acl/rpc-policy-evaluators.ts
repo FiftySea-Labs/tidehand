@@ -157,17 +157,22 @@ function resolveSessionOwnerPrincipalId(session: { ownerPrincipalId?: string } |
 function resolveMessagePrincipalId(
   store: { get<T extends Item>(table: string, id: string): T | undefined },
   session: { ownerPrincipalId?: string } | undefined,
-  message: { runId?: string; userMessageId?: string },
+  message: { role?: string; runId?: string; userMessageId?: string },
 ): string {
+  if (message.role === 'system') return OWNER_PRINCIPAL_ID;
   if (typeof message.runId === 'string' && message.runId.trim()) {
     const run = store.get<Run>(STORE_TABLES.runs, message.runId.trim());
-    if (run) return resolveRunPrincipalId(run);
+    return run ? resolveRunPrincipalId(run) : OWNER_PRINCIPAL_ID;
   }
   if (typeof message.userMessageId === 'string' && message.userMessageId.trim()) {
-    const userMsg = store.get<Item & { runId?: string }>(STORE_TABLES.messages, message.userMessageId.trim());
-    if (typeof userMsg?.runId === 'string' && userMsg.runId.trim()) {
+    const userMsg = store.get<Item & { role?: string; runId?: string }>(
+      STORE_TABLES.messages,
+      message.userMessageId.trim(),
+    );
+    if (!userMsg || userMsg.role === 'system') return OWNER_PRINCIPAL_ID;
+    if (typeof userMsg.runId === 'string' && userMsg.runId.trim()) {
       const run = store.get<Run>(STORE_TABLES.runs, userMsg.runId.trim());
-      if (run) return resolveRunPrincipalId(run);
+      return run ? resolveRunPrincipalId(run) : OWNER_PRINCIPAL_ID;
     }
   }
   return resolveSessionOwnerPrincipalId(session);
@@ -209,10 +214,9 @@ export const evalConversationDeleteMessagePolicy: RpcAclEvaluator = (ctx, policy
   if (!check.allowed) return check;
   const session = ctx.store.get<Item & { ownerPrincipalId?: string }>(STORE_TABLES.bot_sessions, sessionId);
   const target = messageId
-    ? ctx.store.get<Item & { botId?: string; sessionId?: string; runId?: string; userMessageId?: string }>(
-        STORE_TABLES.messages,
-        messageId,
-      )
+    ? ctx.store.get<
+        Item & { botId?: string; sessionId?: string; role?: string; runId?: string; userMessageId?: string }
+      >(STORE_TABLES.messages, messageId)
     : undefined;
   if (!target || target.botId !== botId || target.sessionId !== sessionId) {
     return { allowed: false, code: 'MESSAGE_NOT_FOUND' };
@@ -232,7 +236,14 @@ export const evalConversationEditAndResendPolicy: RpcAclEvaluator = (ctx, policy
   const session = ctx.store.get<Item & { ownerPrincipalId?: string }>(STORE_TABLES.bot_sessions, sessionId);
   const target = messageId
     ? ctx.store.get<
-        Item & { botId?: string; sessionId?: string; seq?: number; runId?: string; userMessageId?: string }
+        Item & {
+          botId?: string;
+          sessionId?: string;
+          seq?: number;
+          role?: string;
+          runId?: string;
+          userMessageId?: string;
+        }
       >(STORE_TABLES.messages, messageId)
     : undefined;
   if (!target || target.botId !== botId || target.sessionId !== sessionId) {
@@ -243,9 +254,9 @@ export const evalConversationEditAndResendPolicy: RpcAclEvaluator = (ctx, policy
   }
   const targetSeq = typeof target.seq === 'number' ? target.seq : -1;
   const subsequent = ctx.store
-    .list<Item & { botId?: string; sessionId?: string; seq?: number; runId?: string; userMessageId?: string }>(
-      STORE_TABLES.messages,
-    )
+    .list<
+      Item & { botId?: string; sessionId?: string; seq?: number; role?: string; runId?: string; userMessageId?: string }
+    >(STORE_TABLES.messages)
     .filter((m) => m.botId === botId && m.sessionId === sessionId && typeof m.seq === 'number' && m.seq > targetSeq);
   for (const msg of subsequent) {
     if (resolveMessagePrincipalId(ctx.store, session, msg) !== policy.id) {

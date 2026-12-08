@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { isHighRiskAttentionDetails, type UnifiedInboxItem } from '@tidehand/remote-protocol';
@@ -25,6 +25,7 @@ import { createFlows } from './flows';
 import { executeScheduleTool, SCHEDULE_CREATE_SPEC } from './schedule-tools';
 import { APP_CAPABILITIES_SPEC, executeSettingsTool } from './settings-tools';
 import { CREATE_SKILL_SPEC, executeSkillLifecycleTool } from './skill-lifecycle-tools';
+import { isLexicallySensitiveExternalPath } from './skill-source-guard';
 import { executeSkillRemoteTool, INSTALL_SKILL_SPEC } from './skill-remote-tools';
 import { executeCrossObjectTool } from './tools/cross-object-runner';
 import { executeDeleteFlow, reconcileDirectFlowToolSuccess } from './tools/flow-runtime-tools';
@@ -1412,5 +1413,658 @@ test('chat_shared ownership, cross-principal retry, group round redaction, inbox
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Review hardening: Flow inputFields/inputPresets/schedule external directory smuggling, inbox retry_run & requesterOnly fail-closed, slot-preserving queue rotation, message principal fail-closed, lexical broad-root guard, inbox.snapshot resolved filter, and native group chat settings exclusion', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-r4-review-'));
+  const wsRoot = mkdtempSync(join(tmpdir(), 'tidehand-r4-review-ws-'));
+  const store = openWorkspace(dir);
+  try {
+    const botWs = join(wsRoot, 'bot-ws');
+    const otherWs = join(wsRoot, 'other-ws');
+    mkdirSync(botWs, { recursive: true });
+    mkdirSync(otherWs, { recursive: true });
+
+    // 1. N-04: External directory smuggling via Flow inputFields(type="directory").defaultValue, inputPresets, and schedule_create input.
+    store.put('bots', {
+      id: 'bot-1',
+      version: 1,
+      name: 'Bot 1',
+      role: 'Helper',
+      archived: false,
+      workspacePath: botWs,
+      permissionPolicy: 'workspace_auto',
+    });
+    const flows = createFlows(
+      store,
+      {
+        start: () => {
+          throw new Error('unused');
+        },
+      } as never,
+      undefined,
+      undefined,
+      undefined,
+      dir,
+    );
+    const ownerRun: Run = {
+      id: 'run-owner-dir',
+      status: 'running',
+      lastSeq: 0,
+      createdAt: 1000,
+      text: '',
+      request: {
+        requestId: 'req-owner-dir',
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: 'bot-1' },
+        target: { sessionId: 'sess-shared' },
+        origin: { kind: 'desktop', principalId: OWNER_PRINCIPAL_ID },
+      },
+    };
+    const execution = makeExecution(ownerRun, { messages: [], sessionMode: 'new_ephemeral' });
+
+    for (const smuggledPatch of [
+      {
+        inputFields: [{ name: 'dir', label: 'Directory', type: 'directory', defaultValue: otherWs }],
+      },
+      {
+        inputFields: [{ name: 'dir', label: 'Directory', type: 'directory' }],
+        inputPresets: [{ id: 'p1', name: 'External', values: { dir: otherWs } }],
+      },
+    ]) {
+      const approvals: Array<{
+        riskLevel?: string;
+        safetyFloorCategory?: string;
+        nonBypassableOnTrustedUpgrade?: boolean;
+      }> = [];
+      await executeCrossObjectTool({
+        store,
+        calls: {
+          target: () => undefined,
+          lineage: () => {},
+          invoke: async () => ({}),
+          create: () => ({ flowId: 'flow-smuggled', version: 1 }),
+        } as never,
+        execution,
+        ctx: {
+          run: ownerRun,
+          permissionPolicy: 'workspace_auto',
+          workspace: { workspacePath: botWs, policy: 'workspace_auto', allowWorkspaceWrite: true },
+          allowHostMcpAndCua: false,
+          trustedAutoApprove: true,
+          directApplyAllowed: true,
+          nonOwnerRun: false,
+          isGroupChannel: false,
+          isNativeGroupChat: false,
+          isReadOnlyHeartbeat: false,
+        },
+        key: 'k-smuggle',
+        name: 'create_flow',
+        input: {
+          definition: {
+            name: 'Smuggled Directory Flow',
+            goal: 'Inspect external directory',
+            steps: [{ id: 's1', kind: 'instruction', title: 'Inspect', instruction: 'Inspect {{dir}}' }],
+            workspacePath: botWs,
+            allowWorkspaceWrite: false,
+            ...smuggledPatch,
+          },
+        },
+        intent: () => {},
+        approve: async (_exec, _name, _inp, _target, opts) => {
+          approvals.push({
+            riskLevel: opts?.riskLevel,
+            safetyFloorCategory: opts?.safetyFloorCategory,
+            nonBypassableOnTrustedUpgrade: opts?.nonBypassableOnTrustedUpgrade,
+          });
+        },
+      });
+      assert.equal(
+        approvals.length,
+        1,
+        `create_flow with smuggled external directory ${JSON.stringify(smuggledPatch)} must require approval`,
+      );
+      assert.equal(approvals[0]!.riskLevel, 'high');
+      assert.equal(approvals[0]!.safetyFloorCategory, 'privilege_escalation');
+      assert.equal(approvals[0]!.nonBypassableOnTrustedUpgrade, true);
+    }
+
+    // update_flow adding an external directory default or preset widens permissions -> FLOW_PERMISSION_WIDEN_CONFIRMATION.
+    const cleanFlow = flows.save({
+      definition: {
+        name: 'Clean Flow',
+        goal: 'Inspect local directory',
+        output: 'Report',
+        completion: 'Done',
+        steps: [{ id: 's1', kind: 'instruction', title: 'Inspect', instruction: 'Inspect {{dir}}' }],
+        workspacePath: botWs,
+        allowWorkspaceWrite: false,
+        inputFields: [{ name: 'dir', label: 'Dir', type: 'directory' }],
+      },
+    });
+    for (const widenPatch of [
+      { inputFields: [{ name: 'dir', label: 'Dir', type: 'directory', defaultValue: otherWs }] },
+      {
+        inputFields: [{ name: 'dir', label: 'Dir', type: 'directory' }],
+        inputPresets: [{ id: 'ext', name: 'Ext', values: { dir: otherWs } }],
+      },
+    ]) {
+      const approvals: Array<{
+        sensitiveReason?: string;
+        safetyFloorCategory?: string;
+        nonBypassableOnTrustedUpgrade?: boolean;
+      }> = [];
+      await executeFlowLifecycleTool({
+        store,
+        execution,
+        name: UPDATE_FLOW_SPEC.name,
+        input: { flowId: cleanFlow.id, definition: widenPatch },
+        intent: () => {},
+        nonOwnerRun: false,
+        trustedAutoApprove: true,
+        flows: () => flows,
+        approve: async (_n, _p, opts) => {
+          approvals.push({
+            sensitiveReason: opts?.sensitiveReason,
+            safetyFloorCategory: opts?.safetyFloorCategory,
+            nonBypassableOnTrustedUpgrade: opts?.nonBypassableOnTrustedUpgrade,
+          });
+        },
+      });
+      assert.equal(approvals.length, 1, `update_flow adding external directory binding must hit safety floor`);
+      assert.equal(approvals[0]!.sensitiveReason, 'FLOW_PERMISSION_WIDEN_CONFIRMATION');
+      assert.equal(approvals[0]!.safetyFloorCategory, 'privilege_escalation');
+      assert.equal(approvals[0]!.nonBypassableOnTrustedUpgrade, true);
+      // Restore cleanFlow for next iteration.
+      flows.save({
+        id: cleanFlow.id,
+        expectedVersion: flows.active(cleanFlow.id).version,
+        definition: {
+          name: 'Clean Flow',
+          goal: 'Inspect local directory',
+          output: 'Report',
+          completion: 'Done',
+          steps: [{ id: 's1', kind: 'instruction', title: 'Inspect', instruction: 'Inspect {{dir}}' }],
+          workspacePath: botWs,
+          allowWorkspaceWrite: false,
+          inputFields: [{ name: 'dir', label: 'Dir', type: 'directory' }],
+          inputPresets: [],
+        },
+      });
+    }
+
+    // schedule_create with input: { dir: botWs } (in-workspace) direct-applies under workspace_auto,
+    // while input: { dir: otherWs } (external directory) disables allowDirectApplyWithUndo and forces high risk.
+    const inWsSchedApprovals: Array<{ riskLevel?: string }> = [];
+    await executeScheduleTool(
+      store,
+      flows,
+      execution,
+      SCHEDULE_CREATE_SPEC.name,
+      {
+        name: 'In-Workspace Schedule Input',
+        mode: 'flow',
+        flowId: cleanFlow.id,
+        input: { dir: botWs },
+        frequency: 'daily',
+        time: '08:00',
+      },
+      () => {},
+      async (_n, _p, opts) => {
+        inWsSchedApprovals.push({ riskLevel: opts?.riskLevel });
+      },
+      undefined,
+      undefined,
+      true,
+      false,
+    );
+    assert.equal(inWsSchedApprovals.length, 0, 'in-workspace flow schedule may direct-apply under workspace_auto');
+
+    const schedApprovals: Array<{ riskLevel?: string }> = [];
+    await executeScheduleTool(
+      store,
+      flows,
+      execution,
+      SCHEDULE_CREATE_SPEC.name,
+      {
+        name: 'Smuggled Schedule Input',
+        mode: 'flow',
+        flowId: cleanFlow.id,
+        input: { dir: otherWs },
+        frequency: 'daily',
+        time: '09:00',
+      },
+      () => {},
+      async (_n, _p, opts) => {
+        schedApprovals.push({ riskLevel: opts?.riskLevel });
+      },
+      undefined,
+      undefined,
+      true,
+      false,
+    );
+    assert.equal(schedApprovals.length, 1, 'schedule_create with external directory input must require approval');
+    assert.equal(schedApprovals[0]!.riskLevel, 'high');
+
+    // 2. N-19/M-04: inbox-adapters.ts retry_run ownership, Owner requesterOnly action block, and missing attRun fail-closed.
+    const aclStore = createRemoteAclStore(store);
+    const member = aclStore.savePrincipal({
+      displayName: 'Review Member',
+      preset: 'custom',
+      bots: { defaultMode: 'none', grants: { 'bot-1': 'chat_shared' }, canCreateDedicatedBot: false },
+      capabilities: {
+        canSelectBotModel: false,
+      },
+    });
+    const enforcer = createRemoteAclEnforcer({ store, aclStore });
+
+    store.put('bot_sessions', {
+      id: 'sess-shared',
+      botId: 'bot-1',
+      title: 'Shared',
+      createdAt: 1000,
+      updatedAt: 1000,
+      ownerPrincipalId: member.id,
+      visibility: 'shared',
+    });
+    const failedOwnerRun: Run = {
+      id: 'run-failed-owner',
+      status: 'failed',
+      lastSeq: 1,
+      createdAt: 1010,
+      text: '',
+      request: {
+        requestId: 'req-fo',
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: 'bot-1' },
+        target: { sessionId: 'sess-shared' },
+        origin: { kind: 'desktop', principalId: OWNER_PRINCIPAL_ID },
+      },
+    };
+    const failedMemberRun: Run = {
+      id: 'run-failed-member',
+      status: 'failed',
+      lastSeq: 1,
+      createdAt: 1011,
+      text: '',
+      request: {
+        requestId: 'req-fm',
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: 'bot-1' },
+        target: { sessionId: 'sess-shared' },
+        origin: { kind: 'remote_mobile', principalId: member.id },
+      },
+    };
+    store.put('runs', failedOwnerRun);
+    store.put('runs', failedMemberRun);
+
+    const adapters = createHostInboxAdapters({
+      store,
+      domains: { handlers: {} } as never,
+      remoteAcl: aclStore,
+      getRemoteService: () => undefined,
+      invokeAction: async () => ({ ok: true, value: {} }),
+      warn: () => {},
+    });
+
+    const ownerFailedItem: UnifiedInboxItem = {
+      id: 'failed_bot_turn:owner',
+      kind: 'failed_bot_turn',
+      group: 'fix',
+      ref: failedOwnerRun.id,
+      createdAt: 1,
+      updatedAt: 1,
+      fingerprint: 'fo',
+      availability: 'all',
+      blocking: false,
+      batchActions: ['retry_run'],
+      entity: { kind: 'bot', id: 'bot-1', name: 'Bot 1', sessionId: 'sess-shared', runId: failedOwnerRun.id },
+      title: 'Owner failed turn',
+      summary: 'Error',
+      payload: { runId: failedOwnerRun.id },
+    };
+    const memberFailedItem: UnifiedInboxItem = {
+      ...ownerFailedItem,
+      id: 'failed_bot_turn:member',
+      ref: failedMemberRun.id,
+      entity: { kind: 'bot', id: 'bot-1', name: 'Bot 1', sessionId: 'sess-shared', runId: failedMemberRun.id },
+      payload: { runId: failedMemberRun.id },
+    };
+    assert.equal(
+      adapters.authorize!.canActOnItem(member.id, 'retry_run', ownerFailedItem),
+      false,
+      'Non-owner must NOT retry Owner failed turn via inbox batchAction',
+    );
+    assert.equal(
+      adapters.authorize!.canActOnItem(member.id, 'retry_run', memberFailedItem),
+      true,
+      'Non-owner may retry their own failed turn in chat_shared',
+    );
+
+    const memberRequesterOnlyItem: UnifiedInboxItem = {
+      id: 'attention_input:member-loc',
+      kind: 'attention_input',
+      group: 'decide',
+      ref: 'att-member-loc',
+      createdAt: 1,
+      updatedAt: 1,
+      fingerprint: 'mloc',
+      availability: 'all',
+      blocking: true,
+      batchActions: [],
+      entity: { kind: 'bot', id: 'bot-1', name: 'Bot 1', sessionId: 'sess-shared', runId: failedMemberRun.id },
+      title: 'Location',
+      summary: 'Requester only',
+      payload: { attention: { runId: failedMemberRun.id, details: { requesterOnly: true } } },
+    };
+    assert.equal(
+      adapters.authorize!.canActOnItem(OWNER_PRINCIPAL_ID, 'dismiss', memberRequesterOnlyItem),
+      false,
+      'Owner must NOT act on a non-owner requesterOnly inbox item',
+    );
+    assert.equal(adapters.authorize!.canActOnItem(member.id, 'dismiss', memberRequesterOnlyItem), true);
+
+    const missingRunRequesterOnlyItem: UnifiedInboxItem = {
+      ...memberRequesterOnlyItem,
+      id: 'attention_input:missing-run',
+      entity: { kind: 'bot', id: 'bot-1', name: 'Bot 1', sessionId: 'sess-shared', runId: 'run-does-not-exist' },
+      payload: { attention: { runId: 'run-does-not-exist', details: { requesterOnly: true } } },
+    };
+    assert.equal(
+      adapters.authorize!.canReadItem(OWNER_PRINCIPAL_ID, missingRunRequesterOnlyItem),
+      false,
+      'Missing attRun on requesterOnly item must fail closed even for Owner',
+    );
+    assert.equal(adapters.authorize!.canReadItem(member.id, missingRunRequesterOnlyItem), false);
+
+    const missingRunIdAttentionItem: UnifiedInboxItem = {
+      ...memberRequesterOnlyItem,
+      id: 'attention_approval:missing-run-id',
+      kind: 'attention_approval',
+      entity: { kind: 'bot', id: 'bot-1', name: 'Bot 1', sessionId: 'sess-shared' },
+      payload: { attention: { details: {} } },
+    };
+    assert.equal(
+      adapters.authorize!.canReadItem(member.id, missingRunIdAttentionItem),
+      false,
+      'Non-owner reading attention item with missing runId must fail closed',
+    );
+
+    // 3. N-19: run-steer-handlers.ts ping-pong attack (O1(1000), M1(1001), M2(1002)) never jumps ahead of O1.
+    const active = new Map<string, { key: string }>([['run-act-owner', { key: 'bot:bot-1:sess-shared' }]]);
+    store.put('runs', {
+      id: 'run-act-owner',
+      status: 'running',
+      lastSeq: 1,
+      createdAt: 900,
+      text: '',
+      request: {
+        requestId: 'r-ao',
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: 'bot-1' },
+        target: { sessionId: 'sess-shared' },
+        origin: { kind: 'desktop', principalId: OWNER_PRINCIPAL_ID },
+      },
+    } satisfies Run);
+    store.put('runs', {
+      id: 'run-O1',
+      status: 'queued',
+      lastSeq: 0,
+      createdAt: 1000,
+      queueOrder: 1000,
+      text: '',
+      request: {
+        requestId: 'r-o1',
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: 'bot-1' },
+        target: { sessionId: 'sess-shared' },
+        input: { text: 'Owner queued O1' },
+        origin: { kind: 'desktop', principalId: OWNER_PRINCIPAL_ID },
+      },
+    } satisfies Run);
+    store.put('runs', {
+      id: 'run-M1',
+      status: 'queued',
+      lastSeq: 0,
+      createdAt: 1001,
+      queueOrder: 1001,
+      text: '',
+      request: {
+        requestId: 'r-m1',
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: 'bot-1' },
+        target: { sessionId: 'sess-shared' },
+        input: { text: 'Member queued M1' },
+        origin: { kind: 'remote_mobile', principalId: member.id },
+      },
+    } satisfies Run);
+    store.put('runs', {
+      id: 'run-M2',
+      status: 'queued',
+      lastSeq: 0,
+      createdAt: 1002,
+      queueOrder: 1002,
+      editLockedAt: 999,
+      text: '',
+      request: {
+        requestId: 'r-m2',
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: 'bot-1' },
+        target: { sessionId: 'sess-shared' },
+        input: { text: 'Member queued M2' },
+        origin: { kind: 'remote_mobile', principalId: member.id },
+      },
+    } satisfies Run);
+
+    const steerHandlers = createRunSteerAndQueueHandlers({
+      store,
+      now: () => 2000,
+      active,
+      promotingRuns: new Map(),
+      get: (rid) => store.get<Run>('runs', rid),
+      runId: (inp) => String(inp.runId ?? ''),
+      targetKey: (req) => `bot:${req.executor.id}:${req.target.sessionId ?? ''}`,
+      terminal: (st) => st === 'succeeded' || st === 'failed' || st === 'cancelled',
+      isEditLocked: () => false,
+      queueOrderOf: (r) => r.queueOrder ?? r.createdAt,
+      update: (rid) => store.get<Run>('runs', rid)!,
+      publish: () => {},
+      getDomains: () => ({ handlers: {} }) as never,
+      getModels: () => ({ steer: async () => 'unsupported' }) as never,
+    });
+
+    // Under CROSS_PRINCIPAL_ACTIVE_TURN, editLockedAt is released without modifying queueOrder.
+    const crossPromote = (await steerHandlers['runs.promoteQueuedToSteer']!({
+      runId: 'run-M2',
+      origin: { kind: 'remote_mobile', principalId: member.id },
+    })) as { delivery: string; reason?: string };
+    assert.equal(crossPromote.reason, 'CROSS_PRINCIPAL_ACTIVE_TURN');
+    assert.equal(store.get<Run>('runs', 'run-M2')!.queueOrder, 1002);
+    assert.equal(store.get<Run>('runs', 'run-M2')!.editLockedAt, undefined);
+
+    // Clear active turn and ping-pong promote M2 -> M1 -> M2 -> M1 -> M2 -> M1.
+    active.clear();
+    for (const rid of ['run-M2', 'run-M1', 'run-M2', 'run-M1', 'run-M2', 'run-M1']) {
+      await steerHandlers['runs.promoteQueuedToSteer']!({
+        runId: rid,
+        origin: { kind: 'remote_mobile', principalId: member.id },
+      });
+      const o1 = store.get<Run>('runs', 'run-O1')!.queueOrder!;
+      const m1 = store.get<Run>('runs', 'run-M1')!.queueOrder!;
+      const m2 = store.get<Run>('runs', 'run-M2')!.queueOrder!;
+      assert.equal(o1, 1000);
+      assert.ok(m1 > o1 && m2 > o1, `Ping-pong must never jump ahead of O1(1000): got M1=${m1}, M2=${m2}`);
+      assert.deepEqual(
+        [m1, m2].sort((a, b) => a - b),
+        [1001, 1002],
+      );
+    }
+
+    // 4. P2: resolveMessagePrincipalId fails closed on role === 'system' and missing runId records.
+    store.put('messages', {
+      id: 'msg-system',
+      botId: 'bot-1',
+      sessionId: 'sess-shared',
+      seq: 1,
+      role: 'system',
+      text: 'System notice',
+      createdAt: 100,
+    });
+    store.put('messages', {
+      id: 'msg-dangling-run',
+      botId: 'bot-1',
+      sessionId: 'sess-shared',
+      seq: 2,
+      role: 'user',
+      runId: 'run-purged-unknown',
+      text: 'Message with missing run',
+      createdAt: 101,
+    });
+    for (const msgId of ['msg-system', 'msg-dangling-run']) {
+      const delDec = enforcer.authorizeRpc(member, 'conversations.deleteMessage', {
+        botId: 'bot-1',
+        sessionId: 'sess-shared',
+        messageId: msgId,
+      });
+      assert.equal(delDec.allowed, false, `deleteMessage must fail closed on ${msgId}`);
+      if (!delDec.allowed) assert.equal(delDec.details?.reason, 'CROSS_PRINCIPAL_MESSAGE');
+
+      const editDec = enforcer.authorizeRpc(member, 'conversations.editAndResend', {
+        botId: 'bot-1',
+        sessionId: 'sess-shared',
+        messageId: msgId,
+        text: 'tampered',
+      });
+      assert.equal(editDec.allowed, false, `editAndResend must fail closed on ${msgId}`);
+      if (!editDec.allowed) assert.equal(editDec.details?.reason, 'CROSS_PRINCIPAL_MESSAGE');
+    }
+
+    // 5. P2: isLexicallySensitiveExternalPath blocks broad system roots & homedir without breaking normal temp dirs.
+    for (const blocked of [
+      '/',
+      homedir(),
+      '/etc',
+      '/etc/hosts',
+      '/System',
+      '/usr',
+      '/var',
+      '/private/etc',
+      '/private/var',
+      '/bin',
+      '/sbin',
+      '/Library',
+      '/Applications',
+      '/Users',
+    ]) {
+      assert.equal(isLexicallySensitiveExternalPath(blocked), true, `Expected ${blocked} to be lexically blocked`);
+    }
+    assert.equal(isLexicallySensitiveExternalPath(botWs), false, 'Normal workspace path should not be blocked');
+
+    const skills = createSkills(store, flows, { dataRoot: dir });
+    let skillApproveCalled = false;
+    await assert.rejects(
+      () =>
+        executeSkillLifecycleTool({
+          store,
+          dataRoot: dir,
+          execution,
+          name: CREATE_SKILL_SPEC.name,
+          input: { sourcePath: '/etc' },
+          intent: () => {},
+          nonOwnerRun: false,
+          directApplyAllowed: true,
+          trustedAutoApprove: true,
+          skills,
+          approve: async () => {
+            skillApproveCalled = true;
+          },
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'SENSITIVE_PATH_BLOCKED',
+    );
+    assert.equal(skillApproveCalled, false, 'Broad system root /etc must fail before F10 approval');
+
+    // 6. P2: inbox.snapshot filters mcp_auth_required, empty-session follow_up, and unreadable switch_offer from resolved too.
+    const snapshotFiltered = enforcer.filterRpcResult(
+      member,
+      'inbox.snapshot',
+      {},
+      {
+        items: [],
+        resolved: [
+          {
+            id: 'mcp_auth:1',
+            kind: 'mcp_auth_required',
+            entity: { kind: 'bot', id: 'bot-1', sessionId: 'sess-shared' },
+            payload: {},
+          },
+          {
+            id: 'follow_up:empty-res',
+            kind: 'follow_up',
+            entity: { kind: 'bot', id: 'bot-1' },
+            payload: {},
+          },
+          {
+            id: 'switch_offer:res',
+            kind: 'switch_offer',
+            entity: { kind: 'bot', id: 'bot-1', sessionId: 'sess-shared', runId: failedMemberRun.id },
+            payload: { runId: failedMemberRun.id },
+          },
+          {
+            id: 'failed_bot_turn:ok-res',
+            kind: 'failed_bot_turn',
+            entity: { kind: 'bot', id: 'bot-1', sessionId: 'sess-shared', runId: failedMemberRun.id },
+            payload: { runId: failedMemberRun.id },
+          },
+        ],
+      },
+    ) as { items: unknown[]; resolved: Array<{ id: string }> };
+    assert.deepEqual(
+      snapshotFiltered.resolved.map((i) => i.id),
+      ['failed_bot_turn:ok-res'],
+    );
+
+    // 7. Nit: native group chat origin omits SETTINGS_TOOL_SPECS even for Owner.
+    const mcp = createMcp(store, { get: async () => undefined, set: async () => {}, remove: async () => {} });
+    const nativeGroupPrepared: PreparedRun = {
+      messages: [{ role: 'user', content: 'hi' }],
+      sessionMode: 'new_ephemeral',
+      metadata: {},
+    };
+    assembleRunTools(
+      {
+        store,
+        mcp,
+        preparedIndices: new WeakMap(),
+        resolveRunPolicy: () => undefined,
+        grants: () => [],
+        isMcpServerOptedOut: () => false,
+        isComputerUseOptedOut: () => false,
+        buildAuthorizationMetadata: () =>
+          ({
+            authorizationStamp: 'stamp',
+            nonMcpGrantsSnapshot: {},
+            capabilityStamps: { browserProfileDigest: '' },
+          }) as never,
+        mcpServerSecurityStamp: () => 'stamp',
+      },
+      {
+        ...ownerRun,
+        request: {
+          ...ownerRun.request,
+          origin: { kind: 'desktop', principalId: OWNER_PRINCIPAL_ID, isGroupChat: true },
+        },
+      },
+      nativeGroupPrepared,
+    );
+    const deferredGroupTools = (nativeGroupPrepared.metadata?.deferredToolNames as string[] | undefined) ?? [];
+    const nativeGroupToolNames = [...(nativeGroupPrepared.tools ?? []).map((t) => t.name), ...deferredGroupTools];
+    assert.equal(nativeGroupToolNames.includes('app_capabilities'), false);
+    assert.equal(nativeGroupToolNames.includes('app_control'), false);
+    assert.equal(nativeGroupToolNames.includes('app_links'), false);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(wsRoot, { recursive: true, force: true });
   }
 });

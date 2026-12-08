@@ -6,6 +6,7 @@
 
 import { z } from 'zod';
 import { shouldRequireToolApproval } from '../tools/approval-middleware';
+import { hasFlowDirectoryBindingWidened } from '../policy/flow-directory-scope';
 import { resolveRealOrParent } from '../policy/sensitive-paths';
 import type { TrustedSafetyFloorCategory } from '../policy/trusted-policy';
 import {
@@ -469,6 +470,7 @@ export async function executeFlowLifecycleTool(deps: ExecuteFlowLifecycleDeps): 
   const workspacePathWidened =
     Boolean(nextWorkspace) &&
     (!existingWorkspace || resolveRealOrParent(nextWorkspace) !== resolveRealOrParent(existingWorkspace));
+  const inputDirectoryWidened = hasFlowDirectoryBindingWidened(existing, mergedDefinition);
   const existingGuard = existing.preRunGuard;
   const nextGuard =
     mergedDefinition.preRunGuard && typeof mergedDefinition.preRunGuard === 'object'
@@ -486,6 +488,7 @@ export async function executeFlowLifecycleTool(deps: ExecuteFlowLifecycleDeps): 
     (nextFlowAllowShell && existing.allowShell !== true) ||
     (nextFlowAllowWorkspaceWrite && existing.allowWorkspaceWrite !== true) ||
     workspacePathWidened ||
+    inputDirectoryWidened ||
     preRunGuardWeakened;
 
   if (
