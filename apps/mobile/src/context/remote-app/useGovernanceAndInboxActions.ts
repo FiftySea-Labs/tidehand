@@ -263,6 +263,7 @@ export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
           inFlight: Boolean(res?.inFlight),
           cooldownUntil: res?.cooldownUntil,
           backoffUntil: res?.backoffUntil,
+          lastFailure: res?.lastFailure,
         };
       } catch {
         return { items: [], inFlight: false };

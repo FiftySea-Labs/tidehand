@@ -65,12 +65,21 @@ export interface MobileFlowRetrospectiveListItem {
   updatedAt?: number;
 }
 
+export interface MobileFlowRetrospectiveFailure {
+  at: number;
+  reason: string;
+  detail?: string;
+  runId?: string;
+  flowVersion: number;
+}
+
 export interface MobileFlowRetrospectiveListResponse {
   flowId?: string;
   items: MobileFlowRetrospectiveListItem[];
   inFlight: boolean;
   cooldownUntil?: number;
   backoffUntil?: number;
+  lastFailure?: MobileFlowRetrospectiveFailure;
 }
 
 function normalizeCategory(raw: unknown): FlowOptimizationRootCauseCategory {

@@ -177,6 +177,8 @@ export const zhCNMobileFlows = defineTranslation(enMobileFlows, {
   'mobile.flows.analyzeFailures': '分析失败原因',
   'mobile.flows.analyzingFailures': '正在分析失败原因…',
   'mobile.flows.analysisQueued': '已触发失败回溯分析',
+  'mobile.flows.analysisFailed': '上次失败分析未完成',
+  'mobile.flows.retryAnalysis': '重试',
   'mobile.flows.desktopRepairHint': '需在桌面端完成登录或本地环境修复',
   'mobile.flows.proposedChangesTitle': '建议变更 ({count})',
   'mobile.flows.restoreVersionAs': '恢复为 v{version}',

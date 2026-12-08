@@ -110,7 +110,9 @@ export function mapRemoteTopicEventToRendererDispatch(
   }
 
   if (event.type === 'flow.run.changed' || event.type === 'schedule.changed') {
-    return { scopes: ['flows', 'schedules', 'runs'] };
+    return {
+      scopes: ['flows', 'schedules', 'runs', 'flow_retrospective_state', 'flow_optimization_suggestions'],
+    };
   }
 
   if (event.type === 'acl.updated') {

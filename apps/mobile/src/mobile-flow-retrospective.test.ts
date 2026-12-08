@@ -93,6 +93,7 @@ test('Mobile Phase 3: RemoteAppContext, Inbox, FlowSuggestionReviewSheet, Flow D
   const flowDefModal = readFileSync(join(root, 'src/components/FlowStructuredResult.tsx'), 'utf8');
 
   assert.ok(remoteCtx.includes("'flows.retrospective.list'"));
+  assert.ok(remoteCtx.includes('lastFailure: res?.lastFailure'));
   assert.ok(remoteCtx.includes("'flows.retrospective.trigger'"));
   assert.ok(remoteCtx.includes("'flows.retrospective.apply'"));
   assert.ok(remoteCtx.includes("'flows.retrospective.rollback'"));
@@ -122,6 +123,11 @@ test('Mobile Phase 3: RemoteAppContext, Inbox, FlowSuggestionReviewSheet, Flow D
 
   assert.ok(flowDetail.includes('listFlowRetrospective'));
   assert.ok(flowDetail.includes('triggerFlowRetrospective'));
+  assert.ok(flowDetail.includes('refreshRetrospective'));
+  assert.ok(flowDetail.includes("setActiveTab('runs')"));
+  assert.ok(flowDetail.includes('setInterval'));
+  assert.ok(flowDetail.includes('lastRetroFailure'));
+  assert.ok(flowDetail.includes('onRetryRetrospective'));
   assert.ok(flowDetail.includes('FlowSuggestionReviewSheet'));
   assert.ok(flowDetail.includes('rollbackFlowVersion'));
   assert.ok(flowDetail.includes('browserAuthRequired'));

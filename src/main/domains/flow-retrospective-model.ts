@@ -131,6 +131,21 @@ export interface FlowOptimizationSuggestion extends Item {
   expiresAt: number;
 }
 
+export type FlowRetrospectiveFailureReason =
+  | 'run_failed'
+  | 'empty_output'
+  | 'invalid_json'
+  | 'schema_validation_failed'
+  | 'flow_changed';
+
+export interface FlowRetrospectiveLastFailure {
+  at: number;
+  reason: FlowRetrospectiveFailureReason;
+  detail?: string;
+  runId?: string;
+  flowVersion: number;
+}
+
 export interface FlowRetrospectiveState extends Item {
   id: string; // flowId
   flowId: string;
@@ -145,6 +160,11 @@ export interface FlowRetrospectiveState extends Item {
   dismissedSignatures?: Record<string, number>;
   consecutiveDiagFailures: number;
   backoffUntil?: number;
+  lastDiagFailedAt?: number;
+  lastDiagFailureReason?: FlowRetrospectiveFailureReason;
+  lastDiagFailureDetail?: string;
+  lastDiagRunId?: string;
+  lastDiagFlowVersion?: number;
   autoRunsTodayDate?: string;
   autoRunsTodayCount?: number;
   updatedAt: number;
@@ -183,65 +203,80 @@ const actionHintEnum = z.enum([
   'handoff_bot',
 ]);
 
+const optionalNonEmptyString = z.preprocess(
+  (value) => (typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined),
+  z.string().min(1).optional(),
+);
+
+const optionalActionHint = z.preprocess((value) => {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return actionHintEnum.safeParse(trimmed).success ? trimmed : undefined;
+}, actionHintEnum.optional());
+
+function softTruncate(value: string, maxChars: number): string {
+  const trimmed = value.trim();
+  if (trimmed.length <= maxChars) return trimmed;
+  return `${trimmed.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
+}
+
 const patchOpSchema = z
   .object({
     op: z.enum(['add', 'update', 'remove', 'connect', 'disconnect', 'tidy']),
-    ref: z.string().trim().min(1).max(120).optional(),
-    id: z.string().trim().min(1).max(120).optional(),
-    stepId: z.string().trim().min(1).max(120).optional(),
-    kind: z.enum(['instruction', 'object_call', 'tool', 'condition', 'approval', 'flow_call']).optional(),
-    title: z.string().trim().min(1).max(120).optional(),
-    instruction: z.string().trim().min(1).max(4000).optional(),
-    required: z.boolean().optional(),
-    targetBotId: z.string().trim().min(1).max(200).optional(),
-    targetFlowId: z.string().trim().min(1).max(200).optional(),
-    toolName: z.string().trim().min(1).max(200).optional(),
-    repeatable: z.boolean().optional(),
-    conditionExpr: z.string().trim().min(1).max(1000).optional(),
-    approvalPrompt: z.string().trim().min(1).max(1000).optional(),
-    answerSpec: z.string().trim().min(1).max(2000).optional(),
-    maxIterations: z.number().int().min(1).max(10).optional(),
-    patch: z.record(z.string(), z.unknown()).optional(),
-    edgeId: z.string().trim().min(1).max(180).optional(),
-    from: z.string().trim().min(1).max(120).optional(),
-    to: z.string().trim().min(1).max(120).optional(),
-    branch: z.enum(['yes', 'no']).optional(),
+    ref: z.string().trim().min(1).max(120).nullish(),
+    id: z.string().trim().min(1).max(120).nullish(),
+    stepId: z.string().trim().min(1).max(120).nullish(),
+    kind: z.enum(['instruction', 'object_call', 'tool', 'condition', 'approval', 'flow_call']).nullish(),
+    title: z.string().trim().min(1).max(120).nullish(),
+    instruction: z.string().trim().min(1).max(4000).nullish(),
+    required: z.boolean().nullish(),
+    targetBotId: z.string().trim().min(1).max(200).nullish(),
+    targetFlowId: z.string().trim().min(1).max(200).nullish(),
+    toolName: z.string().trim().min(1).max(200).nullish(),
+    repeatable: z.boolean().nullish(),
+    conditionExpr: z.string().trim().min(1).max(1000).nullish(),
+    approvalPrompt: z.string().trim().min(1).max(1000).nullish(),
+    answerSpec: z.string().trim().min(1).max(2000).nullish(),
+    maxIterations: z.number().int().min(1).max(10).nullish(),
+    patch: z.record(z.string(), z.unknown()).nullish(),
+    edgeId: z.string().trim().min(1).max(180).nullish(),
+    from: z.string().trim().min(1).max(120).nullish(),
+    to: z.string().trim().min(1).max(120).nullish(),
+    branch: z.enum(['yes', 'no']).nullish(),
   })
   .passthrough();
 
 const rawOutputSchema = z.object({
   rootCauseCategory: categoryEnum,
-  secondaryCategories: z.array(categoryEnum).max(2).optional(),
-  confidence: confidenceEnum.default('medium'),
-  title: z.string().trim().min(1).max(180),
-  summary: z.string().trim().min(1).max(800),
+  secondaryCategories: z.array(categoryEnum).nullish(),
+  confidence: z.preprocess((value) => (value == null ? undefined : value), confidenceEnum.default('medium')),
+  title: z.string().trim().min(1),
+  summary: z.string().trim().min(1),
   evidence: z
     .array(
       z.object({
         runId: z.string().trim().min(1).max(200),
-        stepId: z.string().trim().min(1).max(120).optional(),
-        detail: z.string().trim().min(1).max(240),
+        stepId: optionalNonEmptyString,
+        detail: z.string().trim().min(1),
       }),
     )
-    .max(6)
-    .default([]),
+    .nullish(),
   recommendations: z
     .array(
       z.object({
-        title: z.string().trim().min(1).max(160),
-        detail: z.string().trim().min(1).max(400),
-        actionHint: actionHintEnum.optional(),
+        title: z.string().trim().min(1),
+        detail: z.string().trim().min(1),
+        actionHint: optionalActionHint,
       }),
     )
-    .min(1)
-    .max(4),
+    .min(1),
   proposedPatch: z
     .object({
-      summary: z.string().trim().min(1).max(280),
-      definitionPatch: z.record(z.string(), z.unknown()).optional(),
-      ops: z.array(patchOpSchema).max(20).optional(),
+      summary: z.string().trim().min(1),
+      definitionPatch: z.record(z.string(), z.unknown()).nullish(),
+      ops: z.array(patchOpSchema).nullish(),
     })
-    .optional(),
+    .nullish(),
 });
 
 /** Computes a compact deterministic signature for a set of failure traits on a Flow version. */
@@ -272,13 +307,31 @@ export function retrospectiveBackoffMs(consecutiveFailures: number): number {
   return RETRO_FAILURE_BACKOFF_MS[idx] ?? RETRO_FAILURE_BACKOFF_MS[RETRO_FAILURE_BACKOFF_MS.length - 1];
 }
 
+export type RetrospectiveParseResult =
+  | { ok: true; data: RawRetrospectiveOutput }
+  | {
+      ok: false;
+      reason: 'empty_output' | 'invalid_json' | 'schema_validation_failed';
+      detail: string;
+    };
+
+function stripNullFields(record: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(record)) {
+    if (v !== null && v !== undefined) out[k] = v;
+  }
+  return out;
+}
+
 /**
- * Extracts and validates the structured JSON object from a single-shot diagnostic LLM response.
- * Returns undefined when the response cannot be parsed or fails schema validation.
+ * Extracts and validates the structured JSON object from a single-shot diagnostic LLM response,
+ * returning structured failure reasons for host logging and UI feedback when parsing fails.
  */
-export function parseRetrospectiveOutput(rawText: string): RawRetrospectiveOutput | undefined {
+export function parseRetrospectiveOutputWithDiagnostics(rawText: string): RetrospectiveParseResult {
   const trimmed = rawText.trim();
-  if (!trimmed) return undefined;
+  if (!trimmed) {
+    return { ok: false, reason: 'empty_output', detail: 'Model returned an empty diagnostic response.' };
+  }
 
   let candidate = trimmed;
   const fence = /```(?:json)?\s*([\s\S]*?)```/i.exec(trimmed);
@@ -295,39 +348,70 @@ export function parseRetrospectiveOutput(rawText: string): RawRetrospectiveOutpu
   let parsed: unknown;
   try {
     parsed = JSON.parse(candidate);
-  } catch {
-    return undefined;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'JSON parse error';
+    return { ok: false, reason: 'invalid_json', detail: softTruncate(`Invalid diagnostic JSON: ${msg}`, 200) };
   }
 
   const checked = rawOutputSchema.safeParse(parsed);
-  if (!checked.success) return undefined;
+  if (!checked.success) {
+    const summaryIssues = checked.error.issues
+      .slice(0, 3)
+      .map((issue) => `${issue.path.join('.') || 'root'}: ${issue.message}`)
+      .join('; ');
+    return {
+      ok: false,
+      reason: 'schema_validation_failed',
+      detail: softTruncate(`Schema validation failed: ${summaryIssues || 'unexpected output shape'}`, 220),
+    };
+  }
 
   const data = checked.data;
-  const secondaryCategories = data.secondaryCategories?.filter((c) => c !== data.rootCauseCategory);
+  const secondaryCategories = [
+    ...new Set((data.secondaryCategories ?? []).filter((c) => c !== data.rootCauseCategory)),
+  ].slice(0, 2);
+  const evidence = (data.evidence ?? []).slice(0, 6).map((e) => ({
+    runId: e.runId,
+    ...(e.stepId ? { stepId: softTruncate(e.stepId, 120) } : {}),
+    detail: softTruncate(e.detail, 240),
+  }));
+  const recommendations = data.recommendations.slice(0, 4).map((r) => ({
+    title: softTruncate(r.title, 140),
+    detail: softTruncate(r.detail, 360),
+    ...(r.actionHint ? { actionHint: r.actionHint } : {}),
+  }));
+  const normalizedOps = data.proposedPatch?.ops
+    ? data.proposedPatch.ops.slice(0, 20).map((op) => stripNullFields(op as Record<string, unknown>) as FlowGraphOp)
+    : undefined;
+
   return {
-    rootCauseCategory: data.rootCauseCategory,
-    ...(secondaryCategories && secondaryCategories.length > 0 ? { secondaryCategories } : {}),
-    confidence: data.confidence,
-    title: data.title.slice(0, 140),
-    summary: data.summary.slice(0, 500),
-    evidence: data.evidence.map((e) => ({
-      runId: e.runId,
-      ...(e.stepId ? { stepId: e.stepId } : {}),
-      detail: e.detail.slice(0, 200),
-    })),
-    recommendations: data.recommendations.map((r) => ({
-      title: r.title.slice(0, 140),
-      detail: r.detail.slice(0, 320),
-      ...(r.actionHint ? { actionHint: r.actionHint } : {}),
-    })),
-    ...(data.proposedPatch
-      ? {
-          proposedPatch: {
-            summary: data.proposedPatch.summary.slice(0, 240),
-            ...(data.proposedPatch.definitionPatch ? { definitionPatch: data.proposedPatch.definitionPatch } : {}),
-            ...(data.proposedPatch.ops ? { ops: data.proposedPatch.ops as FlowGraphOp[] } : {}),
-          },
-        }
-      : {}),
+    ok: true,
+    data: {
+      rootCauseCategory: data.rootCauseCategory,
+      ...(secondaryCategories.length > 0 ? { secondaryCategories } : {}),
+      confidence: data.confidence,
+      title: softTruncate(data.title, 140),
+      summary: softTruncate(data.summary, 500),
+      evidence,
+      recommendations,
+      ...(data.proposedPatch
+        ? {
+            proposedPatch: {
+              summary: softTruncate(data.proposedPatch.summary, 240),
+              ...(data.proposedPatch.definitionPatch ? { definitionPatch: data.proposedPatch.definitionPatch } : {}),
+              ...(normalizedOps ? { ops: normalizedOps } : {}),
+            },
+          }
+        : {}),
+    },
   };
+}
+
+/**
+ * Extracts and validates the structured JSON object from a single-shot diagnostic LLM response.
+ * Returns undefined when the response cannot be parsed or fails schema validation.
+ */
+export function parseRetrospectiveOutput(rawText: string): RawRetrospectiveOutput | undefined {
+  const result = parseRetrospectiveOutputWithDiagnostics(rawText);
+  return result.ok ? result.data : undefined;
 }

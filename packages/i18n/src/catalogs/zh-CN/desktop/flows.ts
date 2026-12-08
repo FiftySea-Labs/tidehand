@@ -232,6 +232,8 @@ export const zhCNDesktopFlows = defineTranslation(enDesktopFlows, {
   'desktop.flows.analyzeFailures': '分析失败原因',
   'desktop.flows.analyzingFailures': '正在分析…',
   'desktop.flows.analysisQueued': '已启动后台失败回溯',
+  'desktop.flows.analysisFailed': '上次失败分析未完成',
+  'desktop.flows.retryAnalysis': '重新分析',
   'desktop.flows.suggestionStrip': 'v{version} 检测到累计失败',
   'desktop.flows.reviewSuggestion': '查看优化建议',
   'desktop.flows.hideSuggestion': '收起',

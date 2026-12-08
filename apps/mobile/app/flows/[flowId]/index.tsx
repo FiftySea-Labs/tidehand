@@ -45,6 +45,7 @@ import {
 import {
   parseMobileFlowOptimizationFromRecord,
   type MobileFlowOptimizationView,
+  type MobileFlowRetrospectiveFailure,
 } from '../../../src/features/flows/flowRetrospective';
 import type {
   MobileFlowRunRecord,
@@ -97,6 +98,7 @@ export default function FlowDetailScreen() {
   const sessionsByBot = useChatStore((s) => s.conversationsByBot);
   const liveRun = useFlowLiveRun(flowId);
   const attentions = useAttentionStore((s) => s.attentions);
+  const unifiedInboxGeneratedAt = useAttentionStore((s) => s.unifiedInbox?.generatedAt);
   const {
     getFlowDetail,
     getFlowVersion,
@@ -182,6 +184,8 @@ export default function FlowDetailScreen() {
   const retroSupported = ownerAccess && hostCapabilities.has('unified-inbox-v1') && !isArchived;
   const [pendingSuggestion, setPendingSuggestion] = useState<MobileFlowOptimizationView | null>(null);
   const [retroRunning, setRetroRunning] = useState(false);
+  const [lastRetroFailure, setLastRetroFailure] = useState<MobileFlowRetrospectiveFailure | null>(null);
+  const retroSeqRef = useRef(0);
   const [showSuggestionSheet, setShowSuggestionSheet] = useState(false);
   const [retroToast, setRetroToast] = useState<FlowRetroToastState | null>(null);
   const retroToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -224,6 +228,35 @@ export default function FlowDetailScreen() {
   const flowNameRef = useRef<string | undefined>(flow?.name);
   flowNameRef.current = flow?.name;
 
+  const refreshRetrospective = useCallback(
+    async (overrideFlowName?: string) => {
+      if (!flowId || !retroSupported) {
+        setPendingSuggestion(null);
+        setRetroRunning(false);
+        setLastRetroFailure(null);
+        return;
+      }
+      const seq = ++retroSeqRef.current;
+      const retro = await listFlowRetrospective(flowId).catch(() => ({
+        items: [],
+        inFlight: false,
+        lastFailure: undefined,
+      }));
+      if (unmountedRef.current || retroSeqRef.current !== seq) return;
+      const latestPending = retro.items.find((s) => s.status === 'pending');
+      setPendingSuggestion(
+        latestPending
+          ? parseMobileFlowOptimizationFromRecord(latestPending, {
+              flowName: overrideFlowName ?? flowNameRef.current ?? '',
+            })
+          : null,
+      );
+      setRetroRunning(Boolean(retro.inFlight));
+      setLastRetroFailure(!latestPending && retro.lastFailure ? retro.lastFailure : null);
+    },
+    [flowId, listFlowRetrospective, retroSupported],
+  );
+
   const loadDetail = useCallback(async () => {
     if (!flowId) return;
     const seq = ++loadSeqRef.current;
@@ -261,22 +294,7 @@ export default function FlowDetailScreen() {
         setFlowWebhooks([]);
         setWebhookRelayStatus(null);
       }
-      if (retroSupported) {
-        const retro = await listFlowRetrospective(flowId).catch(() => ({ items: [], inFlight: false }));
-        if (!isCurrent()) return;
-        const latestPending = retro.items.find((s) => s.status === 'pending');
-        setPendingSuggestion(
-          latestPending
-            ? parseMobileFlowOptimizationFromRecord(latestPending, {
-                flowName: detail?.flow.name ?? flowNameRef.current ?? '',
-              })
-            : null,
-        );
-        setRetroRunning(Boolean(retro.inFlight));
-      } else {
-        setPendingSuggestion(null);
-        setRetroRunning(false);
-      }
+      await refreshRetrospective(detail?.flow.name);
     } catch (err) {
       if (!isCurrent()) return;
       setHistoryError(formatRemoteErrorMessage(err, language));
@@ -292,8 +310,7 @@ export default function FlowDetailScreen() {
     webhooksSupported,
     listWebhooks,
     getWebhookRelayStatus,
-    retroSupported,
-    listFlowRetrospective,
+    refreshRetrospective,
   ]);
 
   useEffect(() => {
@@ -339,7 +356,9 @@ export default function FlowDetailScreen() {
 
   const handleTriggerRetrospective = useCallback(async () => {
     if (!flowId || retroRunning) return;
+    setLastRetroFailure(null);
     setRetroRunning(true);
+    setActiveTab('runs');
     try {
       const res = await triggerFlowRetrospective(flowId);
       if (res.kind === 'queued' || res.kind === 'stage_a') {
@@ -348,12 +367,27 @@ export default function FlowDetailScreen() {
       if (res.kind === 'stage_a') {
         setRetroRunning(false);
       }
-      await loadDetail();
+      await refreshRetrospective();
     } catch (err) {
       setRetroRunning(false);
       setErrorBanner(formatRemoteErrorMessage(err, language));
     }
-  }, [flowId, language, loadDetail, retroRunning, showRetroToast, triggerFlowRetrospective]);
+  }, [flowId, language, refreshRetrospective, retroRunning, showRetroToast, triggerFlowRetrospective]);
+
+  // Poll lightweight retrospective status while an analysis run is in flight.
+  useEffect(() => {
+    if (!retroRunning || !retroSupported || !flowId) return;
+    const timer = setInterval(() => {
+      void refreshRetrospective();
+    }, 2_500);
+    return () => clearInterval(timer);
+  }, [flowId, refreshRetrospective, retroRunning, retroSupported]);
+
+  // Refresh immediately when Unified Inbox push arrives while analysis is running.
+  useEffect(() => {
+    if (!retroRunning || !retroSupported || !flowId || !unifiedInboxGeneratedAt) return;
+    void refreshRetrospective();
+  }, [flowId, refreshRetrospective, retroRunning, retroSupported, unifiedInboxGeneratedAt]);
 
   useEffect(() => {
     if (liveRun && !isLiveActive) {
@@ -640,14 +674,24 @@ export default function FlowDetailScreen() {
         >
           {(['flow', 'runs'] as const).map((tab) => {
             const active = activeTab === tab;
-            const showLiveDot = tab === 'runs' && (isLiveActive || pendingFlowAttentions.length > 0);
+            const showLiveDot =
+              tab === 'runs' &&
+              (isLiveActive ||
+                pendingFlowAttentions.length > 0 ||
+                retroRunning ||
+                Boolean(pendingSuggestion) ||
+                Boolean(lastRetroFailure));
             return (
               <Pressable
                 key={tab}
                 onPress={() => {
                   setActiveTab(tab);
-                  if (tab === 'runs' && (historyError || history.length === 0)) {
-                    void loadDetail();
+                  if (tab === 'runs') {
+                    if (historyError || history.length === 0) {
+                      void loadDetail();
+                    } else if (retroSupported) {
+                      void refreshRetrospective();
+                    }
                   }
                 }}
                 style={[styles.segmentedBtn, active ? { backgroundColor: theme.colors.surface } : null]}
@@ -795,7 +839,9 @@ export default function FlowDetailScreen() {
           onChangeRunFilter={setRunFilter}
           pendingSuggestion={pendingSuggestion}
           retroRunning={retroRunning}
+          lastRetroFailure={lastRetroFailure}
           onOpenSuggestionSheet={() => setShowSuggestionSheet(true)}
+          onRetryRetrospective={() => void handleTriggerRetrospective()}
           historyError={historyError}
           refreshing={refreshing}
           onRefresh={() => void loadDetail()}
