@@ -554,17 +554,20 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     }
     current = prependTurnContext(current, renderTurnContextBlock(turnContextSections));
 
+    const allowHostAttachmentPaths = !isGroupChannel && !nonOwnerRun;
     const attachmentIds = run.request.inputRefs ?? ownMessage?.attachments?.map((a) => a.id) ?? [];
     const sessionAttachmentIds: string[] = [...attachmentIds];
-    const seenSessionAttIds = new Set(sessionAttachmentIds);
-    for (let i = messages.length - 1; i >= 0 && sessionAttachmentIds.length < 24; i--) {
-      const msgAtts = messages[i]?.attachments;
-      if (!msgAtts?.length) continue;
-      for (const att of msgAtts) {
-        if (att?.id && !seenSessionAttIds.has(att.id)) {
-          seenSessionAttIds.add(att.id);
-          sessionAttachmentIds.push(att.id);
-          if (sessionAttachmentIds.length >= 24) break;
+    if (allowHostAttachmentPaths) {
+      const seenSessionAttIds = new Set(sessionAttachmentIds);
+      for (let i = messages.length - 1; i >= 0 && sessionAttachmentIds.length < 24; i--) {
+        const msgAtts = messages[i]?.attachments;
+        if (!msgAtts?.length) continue;
+        for (const att of msgAtts) {
+          if (att?.id && !seenSessionAttIds.has(att.id)) {
+            seenSessionAttIds.add(att.id);
+            sessionAttachmentIds.push(att.id);
+            if (sessionAttachmentIds.length >= 24) break;
+          }
         }
       }
     }
@@ -599,11 +602,14 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
             .resolveForPrompt(bot.id, trailingSteerImageIds)
             .parts.filter((part: PromptPart) => part.type === 'image')
         : [];
-    const runReadFilePaths = attachments ? attachments.resolveFilePaths(bot.id, sessionAttachmentIds) : [];
+    const runReadFilePaths =
+      allowHostAttachmentPaths && attachments ? attachments.resolveFilePaths(bot.id, sessionAttachmentIds) : [];
     const currentAttachmentIdSet = new Set([...attachmentIds, ...priorRunImageIds, ...trailingSteerImageIds]);
-    const priorSessionAttachmentIds = sessionAttachmentIds.filter((attId) => !currentAttachmentIdSet.has(attId));
+    const priorSessionAttachmentIds = allowHostAttachmentPaths
+      ? sessionAttachmentIds.filter((attId) => !currentAttachmentIdSet.has(attId))
+      : [];
     const priorSessionViews =
-      attachments && priorSessionAttachmentIds.length
+      allowHostAttachmentPaths && attachments && priorSessionAttachmentIds.length
         ? attachments.resolveSessionAttachmentViews(bot.id, priorSessionAttachmentIds.slice(0, 12))
         : [];
     if (priorSessionViews.length > 0) {
@@ -616,7 +622,13 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       current = `${current}\n\nEarlier attachments in this session (read-only paths):\n${priorLines.join('\n')}`;
     }
     if (resolvedAttachments.textSummary) {
-      current = `${current}\n\n${resolvedAttachments.textSummary}`;
+      const attachmentSummary = allowHostAttachmentPaths
+        ? resolvedAttachments.textSummary
+        : resolvedAttachments.textSummary
+            .split('\n')
+            .map((line) => (line.startsWith('- [File] ') ? line.replace(/, read-only path: .+(?=\)$)/, '') : line))
+            .join('\n');
+      current = `${current}\n\n${attachmentSummary}`;
     }
     const mergedCurrentParts: PromptPart[] = [
       ...resolvedPriorRunImages,
@@ -1015,7 +1027,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
             });
           }
           const observedUsage = run.usage ?? (run.result?.usage as Data | undefined);
-          autoCompactor.observeUsage(freshSession.id, observedUsage);
+          autoCompactor.observeUsage(freshSession.id, observedUsage, bot.id);
           autoCompactor.reconcileObservedUsage(bot, freshSession, run);
           const rawNativeCompactions = run.result?.nativeCompactions;
           let midTurnOutcome: { recorded: boolean; needsFollowUpCheck: boolean } = {

@@ -37,6 +37,11 @@ import {
 } from './numeric-interactions';
 import { redactOutboundText } from './redact';
 import { SameOriginOutboundGuard } from './same-origin-guard';
+import {
+  fanOutScheduledChannelPushes,
+  hasScheduledRunAncestor,
+  resolveChannelExecutorDisplayName,
+} from './schedule-delivery-helpers';
 import type {
   ChannelDriver,
   ChannelGroupPolicy,
@@ -716,8 +721,7 @@ export function createChannels(
           : channel.ownerDmChatId;
       if (!targetChatId) return;
 
-      const bot = store.get('bots', run.request.executor.id);
-      const executorName = typeof bot?.name === 'string' ? bot.name : run.request.executor.id;
+      const executorName = resolveChannelExecutorDisplayName(store, run.request.executor);
 
       // Hard security boundary: never collect secrets or ephemeral privacy values over IM.
       if (isSensitiveAttentionForIm(record.details ?? {})) {
@@ -772,9 +776,8 @@ export function createChannels(
         : 'Approval required before execution.';
 
     if (run.request.origin?.kind !== 'channel') {
-      if (run.request.trigger !== 'schedule') return;
-      const entity = store.get(run.request.executor.kind === 'bot' ? 'bots' : 'flows', run.request.executor.id);
-      const executorName = typeof entity?.name === 'string' ? entity.name : run.request.executor.id;
+      if (!hasScheduledRunAncestor(runs, run, record.details)) return;
+      const executorName = resolveChannelExecutorDisplayName(store, run.request.executor);
       for (const channel of store.list<ChannelRecord>(table)) {
         if (!channel.enabled || channel.pushScheduleApprovals !== true || !channel.ownerDmChatId) continue;
         const driver = liveDrivers.get(channel.id);
@@ -842,8 +845,7 @@ export function createChannels(
       : channel.ownerDmChatId;
     if (!targetChatId) return;
 
-    const bot = store.get('bots', run.request.executor.id);
-    const executorName = typeof bot?.name === 'string' ? bot.name : run.request.executor.id;
+    const executorName = resolveChannelExecutorDisplayName(store, run.request.executor);
     const canRememberForSession = Boolean(
       isOwnerDm && record.details.sessionApprovalEligible === true && record.details.destructive !== true,
     );
@@ -968,31 +970,14 @@ export function createChannels(
       });
       return;
     }
-    const isSchedule = run.request.trigger === 'schedule';
-    const isFollowUp = run.request.trigger === 'follow_up' && run.result?.followUpPublished !== false;
-    if (!isSchedule && !isFollowUp) return;
-    if (run.status !== 'succeeded' && run.status !== 'partial') return;
-    const textBody = run.text.trim();
-    if (!textBody) return;
-
-    const botId = run.request.executor.kind === 'bot' ? run.request.executor.id : undefined;
-    if (!botId) return;
-    const bot = store.get('bots', botId);
-    const botName = typeof bot?.name === 'string' ? bot.name : 'BOT';
-
-    for (const channel of store.list<ChannelRecord>(table)) {
-      if (!channel.enabled || channel.defaultBotId !== botId || !channel.ownerDmChatId) continue;
-      if (isSchedule && !channel.pushSchedules) continue;
-      if (isFollowUp && !channel.pushFollowUps) continue;
-      const driver = liveDrivers.get(channel.id);
-      if (!driver) continue;
-      const deliveryKey = `${run.id}:${channel.id}`;
-      if (store.get(deliveriesTable, deliveryKey)) continue;
-      store.put(deliveriesTable, { id: deliveryKey, runId: run.id, channelId: channel.id, sentAt: Date.now() });
-      const prefix = isSchedule ? `[Scheduled · ${botName}]` : `[Follow-up · ${botName}]`;
-      const payload = redactForChannel(channel.id, `${prefix}\n${textBody.slice(0, 1800)}`);
-      void driver.sendText(channel.ownerDmChatId, payload).catch(() => {});
-    }
+    fanOutScheduledChannelPushes({
+      store,
+      run,
+      channels: store.list<ChannelRecord>(table),
+      getDriver: (channelId) => liveDrivers.get(channelId),
+      redactForChannel,
+      tracker: deliveryTracker,
+    });
   }
 
   const requested = (input: Data) => {

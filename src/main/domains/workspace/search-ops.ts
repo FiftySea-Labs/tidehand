@@ -28,8 +28,13 @@ import {
   resolveTrustedExternalReadTarget,
   type ReadGrantRow,
 } from './path-policy';
-import { isExternalGroupChannel, isNonOwnerRun } from '../trusted-policy';
-import type { WorkspaceReadOpsOptions } from './read-ops';
+import { isExternalGroupChannel, isNativeGroupChatRun, isNonOwnerRun, isTrustedOwnerBypass } from '../trusted-policy';
+import {
+  formatPreApprovalReadTarget,
+  isAbsolutePathOutsideRoots,
+  throwExternalReadPermissionRequired,
+  type WorkspaceReadOpsOptions,
+} from './read-ops';
 import {
   IGNORED_DIRS,
   LIST_FILES_SPEC,
@@ -67,9 +72,16 @@ export async function executeListFiles(
   const runDirs = Array.isArray(execution.prepared.metadata?.runDirectoryPaths)
     ? (execution.prepared.metadata.runDirectoryPaths as string[])
     : [];
+  const nonOwner = isNonOwnerRun(execution.run, principalPolicy);
+  const isGroupChannel = isExternalGroupChannel(execution.run);
+  const trustedOwnerBypass = isTrustedOwnerBypass(ws.policy, {
+    isGroupChannel,
+    nonOwnerRun: nonOwner,
+    isNativeGroupChat: isNativeGroupChatRun(execution.run),
+  });
   const allRoots = await resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs, execution.signal, {
     dataRoot,
-    nonOwner: isNonOwnerRun(execution.run, principalPolicy),
+    nonOwner,
     trustedDefaultDirs: getTrustedDefaultDirectoryPaths(execution),
   });
   const runReadFilePaths = getRunReadFilePaths(execution);
@@ -78,26 +90,59 @@ export async function executeListFiles(
     return { roots: [], entries: [], truncated: false };
   }
 
+  if (isGroupChannel) {
+    if (!options?.approveRead) {
+      throw new HostError('TOOL_APPROVAL_REQUIRED', {
+        toolName: LIST_FILES_SPEC.name,
+        reason: 'EXTERNAL_GROUP_WORKSPACE_READ',
+      });
+    }
+    const targetLabel = input.directory
+      ? formatPreApprovalReadTarget(input.directory, ws.workspacePath)
+      : allRoots.map((r) => r.label).join(', ') || 'workspace';
+    await options.approveRead({
+      toolName: LIST_FILES_SPEC.name,
+      target: targetLabel,
+      previewInput: {
+        ...(input.directory ? { directory: targetLabel } : {}),
+        ...(input.query ? { query: input.query } : {}),
+        ...(input.maxDepth !== undefined ? { maxDepth: input.maxDepth } : {}),
+        ...(input.limit !== undefined ? { limit: input.limit } : {}),
+      },
+    });
+  }
+
   let scanRoots = allRoots;
   if (input.directory) {
     let resolvedDir: { realPath: string; matchedRoot: { root: string; label: string } };
     try {
       resolvedDir = await resolveScopedTarget(input.directory, ws, allRoots, execution.signal);
     } catch (error) {
-      const trustedTarget =
-        error instanceof HostError && error.code === 'TOOL_PERMISSION_REQUIRED'
-          ? await resolveTrustedExternalReadTarget(
-              input.directory,
-              ws,
-              execution.run,
-              principalPolicy,
-              dataRoot,
-              runReadFilePaths,
-              execution.signal,
-            )
-          : undefined;
-      if (!trustedTarget) throw error;
-      resolvedDir = trustedTarget;
+      if (error instanceof HostError && error.code === 'TOOL_PERMISSION_REQUIRED') {
+        const trustedTarget = await resolveTrustedExternalReadTarget(
+          input.directory,
+          ws,
+          execution.run,
+          principalPolicy,
+          dataRoot,
+          runReadFilePaths,
+          execution.signal,
+        );
+        if (!trustedTarget) throw error;
+        resolvedDir = trustedTarget;
+      } else if (
+        error instanceof HostError &&
+        error.code === 'RESOURCE_UNREADABLE' &&
+        isAbsolute(input.directory) &&
+        !trustedOwnerBypass
+      ) {
+        if (await isAbsolutePathOutsideRoots(input.directory, allRoots, execution.signal)) {
+          throwExternalReadPermissionRequired();
+        }
+        throw error;
+      } else {
+        throw error;
+      }
     }
     const { realPath, matchedRoot } = resolvedDir;
     const dirInfo = await withFsTimeout(() => stat(realPath), {
@@ -109,26 +154,6 @@ export async function executeListFiles(
       throw new HostError('INVALID_DIRECTORY', { field: 'directory' });
     }
     scanRoots = [{ root: realPath, label: matchedRoot.label }];
-  }
-
-  if (isExternalGroupChannel(execution.run)) {
-    if (!options?.approveRead) {
-      throw new HostError('TOOL_APPROVAL_REQUIRED', {
-        toolName: LIST_FILES_SPEC.name,
-        reason: 'EXTERNAL_GROUP_WORKSPACE_READ',
-      });
-    }
-    const targetLabel = input.directory ?? (scanRoots.map((r) => r.label).join(', ') || 'workspace');
-    await options.approveRead({
-      toolName: LIST_FILES_SPEC.name,
-      target: targetLabel,
-      previewInput: {
-        ...(input.directory ? { directory: input.directory } : {}),
-        ...(input.query ? { query: input.query } : {}),
-        ...(input.maxDepth !== undefined ? { maxDepth: input.maxDepth } : {}),
-        ...(input.limit !== undefined ? { limit: input.limit } : {}),
-      },
-    });
   }
   options?.onIntent?.();
 
@@ -385,9 +410,16 @@ export async function executeSearchFiles(
   const runDirs = Array.isArray(execution.prepared.metadata?.runDirectoryPaths)
     ? (execution.prepared.metadata.runDirectoryPaths as string[])
     : [];
+  const nonOwner = isNonOwnerRun(execution.run, principalPolicy);
+  const isGroupChannel = isExternalGroupChannel(execution.run);
+  const trustedOwnerBypass = isTrustedOwnerBypass(ws.policy, {
+    isGroupChannel,
+    nonOwnerRun: nonOwner,
+    isNativeGroupChat: isNativeGroupChatRun(execution.run),
+  });
   const allRoots = await resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs, execution.signal, {
     dataRoot,
-    nonOwner: isNonOwnerRun(execution.run, principalPolicy),
+    nonOwner,
     trustedDefaultDirs: getTrustedDefaultDirectoryPaths(execution),
   });
   const runReadFilePaths = getRunReadFilePaths(execution);
@@ -396,26 +428,59 @@ export async function executeSearchFiles(
     return { matches: [], truncated: false, engine: 'node' };
   }
 
+  if (isGroupChannel) {
+    if (!options?.approveRead) {
+      throw new HostError('TOOL_APPROVAL_REQUIRED', {
+        toolName: SEARCH_FILES_SPEC.name,
+        reason: 'EXTERNAL_GROUP_WORKSPACE_READ',
+      });
+    }
+    const targetLabel = input.path
+      ? formatPreApprovalReadTarget(input.path, ws.workspacePath)
+      : allRoots.map((r) => r.label).join(', ') || 'workspace';
+    await options.approveRead({
+      toolName: SEARCH_FILES_SPEC.name,
+      target: targetLabel,
+      previewInput: {
+        query: input.query,
+        ...(input.path ? { path: targetLabel } : {}),
+        ...(input.regex === true ? { regex: true } : {}),
+        ...(input.limit !== undefined ? { limit: input.limit } : {}),
+      },
+    });
+  }
+
   const targets: Array<{ root: string; label: string; startPath: string }> = [];
   if (input.path) {
     let resolvedTarget: { realPath: string; matchedRoot: { root: string; label: string } };
     try {
       resolvedTarget = await resolveScopedTarget(input.path, ws, allRoots, execution.signal);
     } catch (error) {
-      const trustedTarget =
-        error instanceof HostError && error.code === 'TOOL_PERMISSION_REQUIRED'
-          ? await resolveTrustedExternalReadTarget(
-              input.path,
-              ws,
-              execution.run,
-              principalPolicy,
-              dataRoot,
-              runReadFilePaths,
-              execution.signal,
-            )
-          : undefined;
-      if (!trustedTarget) throw error;
-      resolvedTarget = trustedTarget;
+      if (error instanceof HostError && error.code === 'TOOL_PERMISSION_REQUIRED') {
+        const trustedTarget = await resolveTrustedExternalReadTarget(
+          input.path,
+          ws,
+          execution.run,
+          principalPolicy,
+          dataRoot,
+          runReadFilePaths,
+          execution.signal,
+        );
+        if (!trustedTarget) throw error;
+        resolvedTarget = trustedTarget;
+      } else if (
+        error instanceof HostError &&
+        error.code === 'RESOURCE_UNREADABLE' &&
+        isAbsolute(input.path) &&
+        !trustedOwnerBypass
+      ) {
+        if (await isAbsolutePathOutsideRoots(input.path, allRoots, execution.signal)) {
+          throwExternalReadPermissionRequired();
+        }
+        throw error;
+      } else {
+        throw error;
+      }
     }
     const { realPath, matchedRoot } = resolvedTarget;
     targets.push({ root: matchedRoot.root, label: matchedRoot.label, startPath: realPath });
@@ -423,26 +488,6 @@ export async function executeSearchFiles(
     for (const root of allRoots) {
       targets.push({ root: root.root, label: root.label, startPath: root.root });
     }
-  }
-
-  if (isExternalGroupChannel(execution.run)) {
-    if (!options?.approveRead) {
-      throw new HostError('TOOL_APPROVAL_REQUIRED', {
-        toolName: SEARCH_FILES_SPEC.name,
-        reason: 'EXTERNAL_GROUP_WORKSPACE_READ',
-      });
-    }
-    const targetLabel = input.path ?? (targets.map((t) => t.label).join(', ') || 'workspace');
-    await options.approveRead({
-      toolName: SEARCH_FILES_SPEC.name,
-      target: targetLabel,
-      previewInput: {
-        query: input.query,
-        ...(input.path ? { path: input.path } : {}),
-        ...(input.regex === true ? { regex: true } : {}),
-        ...(input.limit !== undefined ? { limit: input.limit } : {}),
-      },
-    });
   }
   options?.onIntent?.();
 

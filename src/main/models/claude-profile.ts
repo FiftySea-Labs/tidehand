@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { access, mkdir, rm } from 'node:fs/promises';
+import { access, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -123,6 +123,42 @@ export function claudeProfiles(root: string, localHome?: string) {
     return dir;
   }
 
+  /**
+   * Stages an ephemeral, credential-only Claude config directory for non-owner shared runs
+   * so Owner's `~/.claude` (projects, history, plugins, CLAUDE.md, settings) is never exposed.
+   */
+  async function prepareIsolatedConfigDir(
+    connection: Connection,
+    targetDir: string,
+    options?: { readKeychainCredentials?: () => Promise<string | undefined> },
+  ): Promise<string> {
+    await mkdir(targetDir, { recursive: true, mode: 0o700 });
+    const sourceDir = profileDir(connection);
+    let credentialsRaw: string | undefined;
+    try {
+      const content = await readFile(join(sourceDir, '.credentials.json'), 'utf8');
+      if (content.trim().length > 0) {
+        credentialsRaw = content;
+      }
+    } catch {
+      // Source .credentials.json absent or unreadable; check local keychain fallback below.
+    }
+    if (!credentialsRaw && connection.authMode === 'local' && options?.readKeychainCredentials) {
+      try {
+        const keychainRaw = await options.readKeychainCredentials();
+        if (keychainRaw && keychainRaw.trim().length > 0) {
+          credentialsRaw = keychainRaw;
+        }
+      } catch {
+        // Keychain entry unavailable.
+      }
+    }
+    if (credentialsRaw) {
+      await writeFile(join(targetDir, '.credentials.json'), credentialsRaw, { mode: 0o600 });
+    }
+    return targetDir;
+  }
+
   async function forget(connection: Connection): Promise<void> {
     if (connection.authMode === 'local') return;
     const id = connection.profileId;
@@ -188,6 +224,7 @@ export function claudeProfiles(root: string, localHome?: string) {
     readCliStatus,
     inspectLocal,
     prepare,
+    prepareIsolatedConfigDir,
     forget,
     fingerprintFromStatus,
     startCliLogin,

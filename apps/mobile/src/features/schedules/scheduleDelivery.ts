@@ -117,15 +117,21 @@ export function resolveAutoSelectedSessionId(
 
 /**
  * Determines whether the currently selected sessionId matches the rule's persisted binding
- * on the same target BOT, allowing edits to preserve it even before sessions finish loading.
+ * on the same target BOT, allowing edits to preserve it ONLY while sessions have not yet
+ * finished loading cleanly (cold cache, in-flight load, or fetch error). Once loading
+ * completes without error and confirms the session is absent/archived, return false so
+ * callers cannot silently submit a dead sessionId.
  */
 export function shouldPreserveExistingBoundSession(params: {
   isEdit: boolean;
   existingRule?: Pick<MobileScheduleSummary, 'targetId' | 'sessionId'> | null;
   targetId: string;
   sessionId: string;
+  sessionsLoaded?: boolean;
+  hasSessionsError?: boolean;
 }): boolean {
-  const { isEdit, existingRule, targetId, sessionId } = params;
+  const { isEdit, existingRule, targetId, sessionId, sessionsLoaded, hasSessionsError } = params;
+  if (sessionsLoaded === true && !hasSessionsError) return false;
   const existingRuleSessionId = existingRule?.sessionId?.trim();
   return Boolean(
     isEdit &&
@@ -146,13 +152,34 @@ export function resolveSavedScheduleSessionId(params: {
   activeChatSessions: readonly MobileConversationItem[];
   isEdit: boolean;
   existingRule?: Pick<MobileScheduleSummary, 'targetId' | 'sessionId'> | null;
+  sessionsLoaded?: boolean;
+  hasSessionsError?: boolean;
 }): string | undefined {
-  const { mode, deliveryMode, sessionId, targetId, activeChatSessions, isEdit, existingRule } = params;
+  const {
+    mode,
+    deliveryMode,
+    sessionId,
+    targetId,
+    activeChatSessions,
+    isEdit,
+    existingRule,
+    sessionsLoaded,
+    hasSessionsError,
+  } = params;
   if (mode !== 'bot' || deliveryMode !== 'conversation') return undefined;
   const trimmed = sessionId.trim();
   if (!trimmed) return undefined;
   if (activeChatSessions.some((s) => s.id === trimmed)) return trimmed;
-  if (shouldPreserveExistingBoundSession({ isEdit, existingRule, targetId, sessionId: trimmed })) {
+  if (
+    shouldPreserveExistingBoundSession({
+      isEdit,
+      existingRule,
+      targetId,
+      sessionId: trimmed,
+      sessionsLoaded,
+      hasSessionsError,
+    })
+  ) {
     return trimmed;
   }
   return undefined;
@@ -160,7 +187,7 @@ export function resolveSavedScheduleSessionId(params: {
 
 /**
  * Validates whether the BOT result delivery configuration is ready for submission.
- * Mirrors Desktop `ScheduleEditor.tsx` so conversation delivery always requires a target session.
+ * Mirrors Desktop `ScheduleEditor.tsx` so conversation delivery always requires a valid target session.
  */
 export function isScheduleDeliverySubmittable(params: {
   mode: 'bot' | 'flow';
@@ -170,7 +197,47 @@ export function isScheduleDeliverySubmittable(params: {
   activeChatSessions: readonly MobileConversationItem[];
   isEdit: boolean;
   existingRule?: Pick<MobileScheduleSummary, 'targetId' | 'sessionId'> | null;
+  sessionsLoaded?: boolean;
+  hasSessionsError?: boolean;
 }): boolean {
   if (params.mode !== 'bot' || params.deliveryMode !== 'conversation') return true;
   return Boolean(resolveSavedScheduleSessionId(params));
+}
+
+/**
+ * Resolves an initial target when `creatableBots` / `creatableFlows` hydrate after the
+ * schedule editor modal has already opened in `new` mode with an empty `targetId`.
+ */
+export function resolveHydratedScheduleTarget(params: {
+  isEdit: boolean;
+  mode: 'bot' | 'flow';
+  targetId: string;
+  defaultTarget?: { mode: 'bot' | 'flow'; targetId: string };
+  creatableBots: readonly { id: string }[];
+  creatableFlows: readonly { id: string }[];
+}): { mode: 'bot' | 'flow'; targetId: string } | null {
+  const { isEdit, mode, targetId, defaultTarget, creatableBots, creatableFlows } = params;
+  if (isEdit || targetId.trim().length > 0) return null;
+
+  if (defaultTarget?.targetId) {
+    if (defaultTarget.mode === 'flow' && creatableFlows.some((f) => f.id === defaultTarget.targetId)) {
+      return { mode: 'flow', targetId: defaultTarget.targetId };
+    }
+    if (defaultTarget.mode === 'bot' && creatableBots.some((b) => b.id === defaultTarget.targetId)) {
+      return { mode: 'bot', targetId: defaultTarget.targetId };
+    }
+  }
+
+  if (mode === 'flow' && creatableFlows[0]?.id) {
+    return { mode: 'flow', targetId: creatableFlows[0].id };
+  }
+  if (mode === 'bot' && creatableBots[0]?.id) {
+    return { mode: 'bot', targetId: creatableBots[0].id };
+  }
+
+  if (!defaultTarget?.mode) {
+    if (creatableFlows[0]?.id) return { mode: 'flow', targetId: creatableFlows[0].id };
+    if (creatableBots[0]?.id) return { mode: 'bot', targetId: creatableBots[0].id };
+  }
+  return null;
 }

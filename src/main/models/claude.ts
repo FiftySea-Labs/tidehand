@@ -235,6 +235,22 @@ export function createClaude(
 
   const execFileAsync = promisify(execFile);
 
+  async function readLocalKeychainCredentials(): Promise<string | undefined> {
+    if (process.platform !== 'darwin') return undefined;
+    try {
+      const { stdout } = await execFileAsync(
+        '/usr/bin/security',
+        ['find-generic-password', '-s', 'Claude Code-credentials', '-w'],
+        { timeout: 2_000, maxBuffer: 64 * 1024, env: { PATH: '/usr/bin:/bin' } },
+      );
+      const trimmed = stdout.trim();
+      return trimmed || undefined;
+    } catch {
+      // Keychain entry absent or unavailable.
+      return undefined;
+    }
+  }
+
   async function readClaudeOAuthAccessToken(configDir: string, isLocal: boolean): Promise<string | undefined> {
     const candidates = [
       join(configDir, '.credentials.json'),
@@ -250,25 +266,16 @@ export function createClaude(
         // Try next location.
       }
     }
-    if (isLocal && process.platform === 'darwin') {
-      try {
-        const { stdout } = await execFileAsync(
-          '/usr/bin/security',
-          ['find-generic-password', '-s', 'Claude Code-credentials', '-w'],
-          { timeout: 2_000, maxBuffer: 64 * 1024, env: { PATH: '/usr/bin:/bin' } },
-        );
-        const trimmed = stdout.trim();
-        if (trimmed) {
-          try {
-            const parsed = record(JSON.parse(trimmed));
-            const token = str(record(parsed.claudeAiOauth).accessToken) ?? str(parsed.accessToken);
-            if (token) return token;
-          } catch {
-            return trimmed;
-          }
+    if (isLocal) {
+      const trimmed = await readLocalKeychainCredentials();
+      if (trimmed) {
+        try {
+          const parsed = record(JSON.parse(trimmed));
+          const token = str(record(parsed.claudeAiOauth).accessToken) ?? str(parsed.accessToken);
+          if (token) return token;
+        } catch {
+          return trimmed;
         }
-      } catch {
-        // Keychain entry absent or unavailable.
       }
     }
     return undefined;
@@ -392,13 +399,23 @@ export function createClaude(
           ...(terminalMcpTools.length > 0 ? { CLAUDE_CODE_TERMINAL_MCP_TOOLS: terminalMcpTools.join(',') } : {}),
           ...trustedSshAgentEnv(input.executionProfile),
         };
+        const isNonOwner = input.executionProfile?.nonOwner === true;
         if (subscription) {
-          const configDir = await profiles.prepare(input.connection);
-          const shouldSetConfigDir =
-            input.connection.authMode !== 'local' ||
-            Boolean(process.env.CLAUDE_CONFIG_DIR && isAbsolute(process.env.CLAUDE_CONFIG_DIR));
-          if (shouldSetConfigDir) {
-            extraEnv = { ...extraEnv, CLAUDE_CONFIG_DIR: configDir };
+          if (isNonOwner && input.connection.authMode === 'local') {
+            const isolatedConfigDir = await profiles.prepareIsolatedConfigDir(
+              input.connection,
+              join(dir, 'claude-isolated-config'),
+              { readKeychainCredentials: readLocalKeychainCredentials },
+            );
+            extraEnv = { ...extraEnv, CLAUDE_CONFIG_DIR: isolatedConfigDir };
+          } else {
+            const configDir = await profiles.prepare(input.connection);
+            const shouldSetConfigDir =
+              input.connection.authMode !== 'local' ||
+              Boolean(process.env.CLAUDE_CONFIG_DIR && isAbsolute(process.env.CLAUDE_CONFIG_DIR));
+            if (shouldSetConfigDir) {
+              extraEnv = { ...extraEnv, CLAUDE_CONFIG_DIR: configDir };
+            }
           }
         } else {
           extraEnv = { ...extraEnv, ANTHROPIC_API_KEY: input.credentials.apiKey };
@@ -442,7 +459,6 @@ export function createClaude(
             disallowedNativeTools: routingDecision.disallowedNativeTools,
             appliedRuleIds: routingDecision.appliedRuleIds,
           });
-          const isNonOwner = input.executionProfile?.nonOwner === true;
           const persist = !isNonOwner && input.sessionMode !== 'new_ephemeral';
           await client.call('ready');
           let text = '';
@@ -576,15 +592,22 @@ export function createClaude(
                   accountFingerprint: input.connection.accountFingerprint,
                 });
               } else if (!stopRequested) {
-                const detail = str(event.text) ?? str(event.error);
-                if (isContextOverflowErrorMessage(detail)) {
+                const errorDetail = str(event.error);
+                const textDetail = str(event.text);
+                const overflowDetail =
+                  (isContextOverflowErrorMessage(errorDetail) ? errorDetail : undefined) ??
+                  (isContextOverflowErrorMessage(textDetail) ? textDetail : undefined);
+                const refusedDetail =
+                  (isRefusedSessionMessage(errorDetail) ? errorDetail : undefined) ??
+                  (isRefusedSessionMessage(textDetail) ? textDetail : undefined);
+                if (overflowDetail) {
                   complete.reject(
                     new RunError('MODEL_CONTEXT_OVERFLOW', 'unexecuted', true, {
                       reason: 'CONTEXT_LENGTH_EXCEEDED',
-                      ...(detail ? { protocolMessage: redactText(detail, { maxLength: 512 }) } : {}),
+                      protocolMessage: redactText(overflowDetail, { maxLength: 512 }),
                     }),
                   );
-                } else if (isRefusedSessionMessage(detail)) {
+                } else if (refusedDetail) {
                   complete.reject(new RunError('MODEL_SESSION_REFUSED', 'unexecuted', true));
                 } else {
                   complete.reject(new RunError('MODEL_PROVIDER_FAILED', 'failed'));
@@ -755,8 +778,10 @@ export function createClaude(
               } else if (event.success === true) {
                 complete.resolve({ status: 'failed', reason: 'compact_boundary_missing' });
               } else {
-                const detail = str(event.error) ?? str(event.text);
-                if (isRefusedSessionMessage(detail)) {
+                const errorDetail = str(event.error);
+                const textDetail = str(event.text);
+                const detail = errorDetail ?? textDetail;
+                if (isRefusedSessionMessage(errorDetail) || isRefusedSessionMessage(textDetail)) {
                   complete.resolve({ status: 'session_missing', reason: 'session_refused' });
                 } else {
                   complete.resolve({ status: 'failed', reason: detail ?? 'compact_failed' });

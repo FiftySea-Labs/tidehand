@@ -489,16 +489,14 @@ export function editAndResendBotConversation(deps: ConversationOpsDeps, input: D
         .filter((msg) => msg.role === 'assistant' && typeof msg.userMessageId === 'string')
         .map((msg) => msg.userMessageId!),
     );
-    const orphanedSteerPredecessors =
-      targetUser.steered === true
-        ? messages.filter(
-            (msg) =>
-              msg.role === 'user' &&
-              msg.seq < targetUser.seq &&
-              ((targetUser.runId !== undefined && msg.runId === targetUser.runId) ||
-                removedAssistantUserIds.has(msg.id)),
-          )
-        : [];
+    const orphanedSteerPredecessors = messages.filter(
+      (msg) =>
+        msg.role === 'user' &&
+        msg.seq < targetUser.seq &&
+        !messages.some((other) => other.role === 'assistant' && other.seq > msg.seq && other.seq < targetUser.seq) &&
+        ((targetUser.runId !== undefined && msg.runId === targetUser.runId) ||
+          (targetUser.steered === true && removedAssistantUserIds.has(msg.id))),
+    );
     const invalidated = [messageId, ...toRemove.map((msg) => msg.id)];
     if (canCallerMutateBotMemory(editPolicy, botId)) {
       invalidateSources(botId, invalidated);
