@@ -5,7 +5,7 @@ import { pipeline } from 'node:stream/promises';
 import { modelProtocol, type ModelProtocol } from '../../../shared/provider-presets';
 import type { Data } from '../../../shared/host';
 import { redactText } from '../../diagnostics/redact';
-import { applyOpenAiChatCompat, resolveProviderCompat } from '../model-compat';
+import { applyAnthropicCompat, applyOpenAiChatCompat, resolveProviderCompat } from '../model-compat';
 import { endpoint, readLimited } from '../network';
 import { sanitizeProxyQuery } from '../pi-proxy-helpers';
 import { record, str, type Connection, type Credentials } from '../types';
@@ -569,10 +569,12 @@ async function streamTranslatedToAnthropicSse(
         }
       }
     };
+    let finished = false;
     try {
       for (;;) {
         const { done, value } = await reader.read();
         if (done) {
+          finished = true;
           buf += decoder.decode();
           break;
         }
@@ -592,6 +594,9 @@ async function streamTranslatedToAnthropicSse(
         }
       }
     } finally {
+      if (!finished) {
+        await reader.cancel().catch(() => {});
+      }
       reader.releaseLock();
     }
   }
@@ -692,24 +697,31 @@ export async function startAnthropicCompatBridge(params: {
     if (!inflightRefresh) {
       inflightRefresh = params
         .refreshCredentials()
+        .then((refreshed) => {
+          if (refreshed) {
+            activeCredentials = { ...activeCredentials, ...refreshed };
+          }
+          return refreshed;
+        })
         .catch(() => undefined)
         .finally(() => {
           inflightRefresh = undefined;
         });
     }
-    const refreshed = await inflightRefresh;
-    if (refreshed) {
-      activeCredentials = { ...activeCredentials, ...refreshed };
-    }
-    return refreshed;
+    return await inflightRefresh;
   };
   const dispatchWithRefresh = async (send: (creds: Credentials) => Promise<Response>): Promise<Response> => {
-    let upstream = await send(activeCredentials);
+    const usedCreds = activeCredentials;
+    let upstream = await send(usedCreds);
     if (upstream.status === 401 && params.refreshCredentials) {
       void upstream.body?.cancel().catch(() => {});
-      const refreshed = await refreshOnce();
-      if (refreshed) {
+      if (usedCreds !== activeCredentials) {
         upstream = await send(activeCredentials);
+      } else {
+        const refreshed = await refreshOnce();
+        if (refreshed) {
+          upstream = await send(activeCredentials);
+        }
       }
     }
     return upstream;
@@ -748,7 +760,16 @@ export async function startAnthropicCompatBridge(params: {
         const signal = AbortSignal.any([bridgeAbort.signal, params.signal, reqAbort.signal]);
         if (protocol === 'anthropic-messages') {
           const upstreamPath = destination.endsWith('/v1') ? 'messages' : 'v1/messages';
-          const passthroughBody = JSON.stringify({ ...incoming, model: params.modelId });
+          const compat = resolveProviderCompat({
+            presetId: params.connection.presetId,
+            baseUrl: destination,
+            modelId: params.modelId,
+            protocol,
+          });
+          const effort = str(record(incoming.output_config).effort);
+          const passthroughBody = JSON.stringify(
+            applyAnthropicCompat({ ...incoming, model: params.modelId }, compat, effort),
+          );
           const upstream = await dispatchWithRefresh((creds) =>
             endpoint(destination, upstreamPath, creds, {
               signal,

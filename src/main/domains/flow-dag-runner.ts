@@ -424,6 +424,18 @@ export async function executeDagFlow(params: {
     );
     const hasActiveForwardIncoming =
       fwdEdges.length === 0 || fwdEdges.some((e) => isEdgeActive(e, entries.get(e.from)?.state));
+    // Deterministically mark currently-inactive branches as skipped before consulting historical
+    // candidates (for `fromStepId`), matching checkpoint hydration so an older run that took the
+    // opposite branch never blocks downstream join-node hydration.
+    if (!onlyStepId && fwdEdges.length > 0 && allForwardUpstreamsResolved && !hasActiveForwardIncoming) {
+      seq += 1;
+      entries.set(id, {
+        ...entries.get(id)!,
+        state: { status: 'skipped', required: step.required },
+        seq,
+      });
+      continue;
+    }
     const candidate = onlyStepId
       ? (priorCandidates.strict[id] ?? priorCandidates.anyVersion[id])
       : priorCandidates.strict[id];

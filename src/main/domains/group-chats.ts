@@ -679,6 +679,7 @@ export function createGroupChats(
         triggerMessageId,
         nextCursorSeq,
         deliveredSeqs: windowed.map((m) => m.seq),
+        deliveredUserContent: current,
         ...(memoryAllowed ? { memoryEpoch: remembered.epoch, memoryDate: localToday } : {}),
         workspaceDocDigest: frozenWorkspaceDoc.currentDigest,
         ...(bot.workspacePath ? { workspacePath: bot.workspacePath } : {}),

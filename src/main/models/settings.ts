@@ -198,24 +198,36 @@ export function modelSettings(
     store.put(TABLE.connection, { ...current, ...changes });
   }
   function storedPreset(connection: Connection) {
-    const preset = connection.presetId ? providerPreset(connection.presetId) : undefined;
-    if (!preset || preset.protocol !== connection.protocol) return undefined;
-    return preset.baseUrl === connection.baseUrl || isTrustedCloudPresetHost(preset.id, connection.baseUrl)
-      ? preset
-      : undefined;
+    const base = connection.baseUrl ? connection.baseUrl.replace(/\/+$/u, '').toLowerCase() : '';
+    const isLegacyGemini =
+      connection.protocol === 'openai-chat' &&
+      (base === 'https://generativelanguage.googleapis.com/v1beta/openai' ||
+        base === 'https://generativelanguage.googleapis.com/v1beta');
+    const preset = connection.presetId
+      ? providerPreset(connection.presetId)
+      : isLegacyGemini
+        ? providerPreset('google-gemini-api')
+        : undefined;
+    if (!preset) return undefined;
+    if (preset.protocol === connection.protocol) {
+      return preset.baseUrl === connection.baseUrl || isTrustedCloudPresetHost(preset.id, connection.baseUrl)
+        ? preset
+        : undefined;
+    }
+    return preset.id === 'google-gemini-api' && isLegacyGemini ? preset : undefined;
   }
   function modelFacts(connection: Connection, entry: ListedModel): ListedModel {
     const preset = storedPreset(connection);
     const declared = preset?.models.find((item) => item.modelId === entry.modelId && item.available);
-    const endpoint = declared?.endpoint;
-    const baseUrl = preset?.baseUrl;
-    const sameOrigin = endpoint && baseUrl && new URL(endpoint).origin === new URL(baseUrl).origin;
+    const sameProtocol = preset?.protocol === connection.protocol;
+    const endpoint = sameProtocol ? declared?.endpoint : undefined;
+    const sameOrigin = endpoint && preset?.baseUrl && new URL(endpoint).origin === new URL(preset.baseUrl).origin;
     return {
       ...entry,
       ...declared,
       name: entry.name,
       endpoint: sameOrigin ? normalizeBase(endpoint) : undefined,
-      protocol: declared?.protocol,
+      protocol: sameProtocol ? declared?.protocol : undefined,
     };
   }
   function storeCatalog(connection: Connection, models: ListedModel[], fingerprint?: string) {

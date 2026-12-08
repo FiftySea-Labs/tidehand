@@ -10,6 +10,8 @@ import {
   type Store,
 } from '../../shared/host';
 import { redactInlineSecrets } from '../policy/redact';
+import { isNonOwnerChannelOrigin } from '../policy/trusted-policy';
+import { createRemoteAclStore, isOwnerPolicy, OWNER_PRINCIPAL_ID, type RemoteAclStore } from '../remote/acl';
 import { id, optionalText, text } from './common';
 import { readWorkspaceInstructions } from './context';
 
@@ -88,13 +90,32 @@ function sanitizeEarlier(raw: unknown): SideQuestionTurn[] {
  * (up to 50 plain messages / 48 KB + ephemeral side history / 24 KB) with ZERO tools,
  * ZERO database persistence, ZERO native handle mutation, and ZERO memory/compaction side effects.
  */
-export function createSideQuestion(store: Store, models: Models) {
+export function createSideQuestion(store: Store, models: Models, extras?: { aclStore?: RemoteAclStore }) {
+  const aclStore = extras?.aclStore ?? createRemoteAclStore(store);
+
   async function ask(input: Data): Promise<SideQuestionResult> {
     const botId = text(input.botId, 'botId', 200);
     const sessionId = optionalText(input.sessionId, 'sessionId', 200);
     const question = text(input.question, 'question', MAX_QUESTION_CHARS);
     const quote = optionalText(input.quote, 'quote', MAX_QUOTE_CHARS);
     const earlier = sanitizeEarlier(input.earlier);
+    const origin =
+      input.origin && typeof input.origin === 'object' && !Array.isArray(input.origin)
+        ? (input.origin as Data)
+        : undefined;
+    const isExternalGroup = origin?.kind === 'channel' && origin.chatType === 'group';
+    const isNonOwnerChannel = isNonOwnerChannelOrigin(origin);
+    const principalId =
+      typeof origin?.principalId === 'string' && origin.principalId.trim()
+        ? origin.principalId.trim()
+        : OWNER_PRINCIPAL_ID;
+    const callerPolicy = principalId !== OWNER_PRINCIPAL_ID ? aclStore.resolvePolicy(principalId) : undefined;
+    const isNonOwnerPrincipal = Boolean(callerPolicy && !isOwnerPolicy(callerPolicy));
+    const isNonOwner = isNonOwnerPrincipal || isNonOwnerChannel;
+    const workspaceAllowed =
+      !isExternalGroup &&
+      !isNonOwnerChannel &&
+      (!isNonOwnerPrincipal || callerPolicy?.capabilities.workspaceBrowseAndDiff === true);
 
     const bot = store.get<BotRecord>('bots', botId);
     if (!bot || bot.archived) throw new HostError('BOT_NOT_FOUND');
@@ -141,7 +162,8 @@ export function createSideQuestion(store: Store, models: Models) {
       `BOT role (read-only background): ${redactInlineSecrets(bot.role.slice(0, 1200), '[REDACTED]')}`,
       'Rules: Answer directly and concisely. You have NO tools and cannot modify files, memories, or conversation state. Do not pretend to execute commands or edits.',
     ];
-    const workspaceDoc = bot.workspacePath ? readWorkspaceInstructions(bot.workspacePath) : undefined;
+    const workspaceDoc =
+      workspaceAllowed && bot.workspacePath ? readWorkspaceInstructions(bot.workspacePath) : undefined;
     if (workspaceDoc?.content) {
       const safeInstructions = redactInlineSecrets(workspaceDoc.content, '[REDACTED]').slice(
         0,
@@ -181,6 +203,7 @@ export function createSideQuestion(store: Store, models: Models) {
           executor: { kind: 'bot', id: botId },
           target: {},
           input: { text: finalQuestion },
+          ...(origin ? { origin } : {}),
         },
         status: 'running',
         lastSeq: 0,
@@ -193,7 +216,7 @@ export function createSideQuestion(store: Store, models: Models) {
         messages: promptMessages,
         tools: [],
         sessionMode: 'new_ephemeral',
-        metadata: { statelessSideQuestion: true },
+        metadata: { statelessSideQuestion: true, ...(isNonOwner ? { nonOwner: true } : {}) },
       },
       signal: controller.signal,
       attempt: () => `attempt:${ephemeralRunId}`,

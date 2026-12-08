@@ -32,11 +32,18 @@ export interface ResolvedMcpToolInfo {
 
 function summarizeStepResultsForEvidence(raw: unknown): Record<string, unknown> | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
-  const entries = Object.entries(raw as Record<string, unknown>);
+  const entries = Object.entries(raw as Record<string, unknown>).filter(([, val]) =>
+    Boolean(val && typeof val === 'object' && !Array.isArray(val)),
+  );
   if (entries.length === 0) return undefined;
+  const isFailureEntry = ([, val]: [string, unknown]): boolean => {
+    const status =
+      typeof (val as Record<string, unknown>).status === 'string' ? (val as Record<string, unknown>).status : 'unknown';
+    return status === 'failed' || status === 'unknown';
+  };
+  const prioritized = [...entries.filter(isFailureEntry), ...entries.filter((entry) => !isFailureEntry(entry))];
   const summary: Record<string, unknown> = {};
-  for (const [stepId, val] of entries.slice(0, 20)) {
-    if (!val || typeof val !== 'object' || Array.isArray(val)) continue;
+  for (const [stepId, val] of prioritized.slice(0, 20)) {
     const rec = val as Record<string, unknown>;
     const status = typeof rec.status === 'string' ? rec.status : 'unknown';
     const isFailed = status === 'failed' || status === 'unknown';

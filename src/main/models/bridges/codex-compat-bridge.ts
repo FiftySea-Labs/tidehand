@@ -5,7 +5,7 @@ import { pipeline } from 'node:stream/promises';
 import { modelProtocol, type ModelProtocol } from '../../../shared/provider-presets';
 import type { Data } from '../../../shared/host';
 import { redactText } from '../../diagnostics/redact';
-import { applyOpenAiChatCompat, resolveProviderCompat } from '../model-compat';
+import { applyAnthropicCompat, applyOpenAiChatCompat, resolveProviderCompat } from '../model-compat';
 import { endpoint, readLimited } from '../network';
 import { sanitizeProxyQuery } from '../pi-proxy-helpers';
 import { record, str, type Connection, type Credentials } from '../types';
@@ -274,7 +274,9 @@ async function streamTranslatedToResponsesSse(
   let accumulatedText = '';
   const toolCalls = new Map<string, { id: string; callId: string; name: string; args: string; outputIndex: number }>();
   let inputTokens = 0;
+  let baseInputTokens = 0;
   let cachedInputTokens = 0;
+  let cacheWriteInputTokens = 0;
   let outputTokens = 0;
 
   const ensureReasoningItem = () => {
@@ -389,14 +391,22 @@ async function streamTranslatedToResponsesSse(
         const type = str(parsed.type);
         if (type === 'message_start') {
           const u = record(record(parsed.message).usage);
-          const baseInput = typeof u.input_tokens === 'number' ? Math.round(u.input_tokens) : 0;
-          const cacheRead = typeof u.cache_read_input_tokens === 'number' ? Math.round(u.cache_read_input_tokens) : 0;
-          const cacheWrite =
-            typeof u.cache_creation_input_tokens === 'number' ? Math.round(u.cache_creation_input_tokens) : 0;
-          if (typeof u.input_tokens === 'number' || cacheRead > 0 || cacheWrite > 0) {
-            inputTokens = baseInput + cacheRead + cacheWrite;
+          let touchedInput = false;
+          if (typeof u.input_tokens === 'number') {
+            baseInputTokens = Math.round(u.input_tokens);
+            touchedInput = true;
           }
-          if (cacheRead > 0) cachedInputTokens = cacheRead;
+          if (typeof u.cache_read_input_tokens === 'number') {
+            cachedInputTokens = Math.round(u.cache_read_input_tokens);
+            touchedInput = true;
+          }
+          if (typeof u.cache_creation_input_tokens === 'number') {
+            cacheWriteInputTokens = Math.round(u.cache_creation_input_tokens);
+            touchedInput = true;
+          }
+          if (touchedInput) {
+            inputTokens = baseInputTokens + cachedInputTokens + cacheWriteInputTokens;
+          }
         } else if (type === 'content_block_start') {
           const cb = record(parsed.content_block);
           const idx = typeof parsed.index === 'number' ? parsed.index : 0;
@@ -418,23 +428,31 @@ async function streamTranslatedToResponsesSse(
         } else if (type === 'message_delta') {
           const u = record(parsed.usage);
           if (typeof u.output_tokens === 'number') outputTokens = Math.round(u.output_tokens);
-          const deltaCacheRead =
-            typeof u.cache_read_input_tokens === 'number' ? Math.round(u.cache_read_input_tokens) : undefined;
-          const deltaCacheWrite =
-            typeof u.cache_creation_input_tokens === 'number' ? Math.round(u.cache_creation_input_tokens) : undefined;
+          let touchedInput = false;
           if (typeof u.input_tokens === 'number') {
-            inputTokens = Math.round(u.input_tokens) + (deltaCacheRead ?? cachedInputTokens) + (deltaCacheWrite ?? 0);
+            baseInputTokens = Math.round(u.input_tokens);
+            touchedInput = true;
           }
-          if (deltaCacheRead !== undefined && deltaCacheRead > 0) {
-            cachedInputTokens = deltaCacheRead;
+          if (typeof u.cache_read_input_tokens === 'number') {
+            cachedInputTokens = Math.round(u.cache_read_input_tokens);
+            touchedInput = true;
+          }
+          if (typeof u.cache_creation_input_tokens === 'number') {
+            cacheWriteInputTokens = Math.round(u.cache_creation_input_tokens);
+            touchedInput = true;
+          }
+          if (touchedInput) {
+            inputTokens = baseInputTokens + cachedInputTokens + cacheWriteInputTokens;
           }
         }
       }
     };
+    let finished = false;
     try {
       for (;;) {
         const { done, value } = await reader.read();
         if (done) {
+          finished = true;
           buf += decoder.decode();
           break;
         }
@@ -454,6 +472,9 @@ async function streamTranslatedToResponsesSse(
         }
       }
     } finally {
+      if (!finished) {
+        await reader.cancel().catch(() => {});
+      }
       reader.releaseLock();
     }
   }
@@ -571,24 +592,31 @@ export async function startCodexCompatBridge(params: {
     if (!inflightRefresh) {
       inflightRefresh = params
         .refreshCredentials()
+        .then((refreshed) => {
+          if (refreshed) {
+            activeCredentials = { ...activeCredentials, ...refreshed };
+          }
+          return refreshed;
+        })
         .catch(() => undefined)
         .finally(() => {
           inflightRefresh = undefined;
         });
     }
-    const refreshed = await inflightRefresh;
-    if (refreshed) {
-      activeCredentials = { ...activeCredentials, ...refreshed };
-    }
-    return refreshed;
+    return await inflightRefresh;
   };
   const dispatchWithRefresh = async (send: (creds: Credentials) => Promise<Response>): Promise<Response> => {
-    let upstream = await send(activeCredentials);
+    const usedCreds = activeCredentials;
+    let upstream = await send(usedCreds);
     if (upstream.status === 401 && params.refreshCredentials) {
       void upstream.body?.cancel().catch(() => {});
-      const refreshed = await refreshOnce();
-      if (refreshed) {
+      if (usedCreds !== activeCredentials) {
         upstream = await send(activeCredentials);
+      } else {
+        const refreshed = await refreshOnce();
+        if (refreshed) {
+          upstream = await send(activeCredentials);
+        }
       }
     }
     return upstream;
@@ -663,7 +691,16 @@ export async function startCodexCompatBridge(params: {
           );
         } else if (protocol === 'anthropic-messages') {
           const upstreamPath = destination.endsWith('/v1') ? 'messages' : 'v1/messages';
-          const anthropicBody = JSON.stringify(responsesToAnthropicPayload(incoming, params.modelId));
+          const compat = resolveProviderCompat({
+            presetId: params.connection.presetId,
+            baseUrl: destination,
+            modelId: params.modelId,
+            protocol,
+          });
+          const effort = str(record(incoming.reasoning).effort);
+          const anthropicBody = JSON.stringify(
+            applyAnthropicCompat(responsesToAnthropicPayload(incoming, params.modelId), compat, effort),
+          );
           upstreamRes = await dispatchWithRefresh((creds) =>
             endpoint(destination, upstreamPath, creds, {
               signal,

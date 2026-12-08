@@ -22,7 +22,8 @@ import { piProxy } from './pi-proxy';
 import { createAuthorizedSteerLedger, normalizePiToolCallId } from './pi-proxy-continuation';
 import { createUsageTap } from './pi-proxy-usage-tap';
 import { ChildProcesses } from './process';
-import type { Connection, Kind, Runtime } from './types';
+import { modelSettings } from './settings';
+import type { Connection, Kind, Model, Runtime, Secrets } from './types';
 
 function makeConnection(overrides: Partial<Connection> = {}): Connection {
   return {
@@ -1089,4 +1090,355 @@ test('R5-25 & R5-34(MiniMax): Gemini emits contextTokens, blocks forged function
   const patchedGlobal = applyAnthropicCompat({ model: 'MiniMax-M4', max_tokens: 512_000 }, globalCompat, 'max');
   assert.deepEqual(patchedGlobal.thinking, { type: 'adaptive' });
   assert.equal(patchedGlobal.max_tokens, 512_000);
+});
+
+test('R5-CR-P1-4, P2-1, P2-2: bridges preserve Anthropic cacheWrite tokens, dedupe 401 refresh when already rotated, cancel SSE reader on buffer overflow, and apply Anthropic compat', async () => {
+  const seenAnthropicPayloads: Data[] = [];
+  const seenAuthHeaders: string[] = [];
+  let overflowMode = false;
+  const force401Token = 'stale-tok';
+  const upstream = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
+    const apiKey = String(req.headers['x-api-key'] ?? req.headers.authorization ?? '');
+    seenAuthHeaders.push(apiKey);
+    if (apiKey === force401Token || apiKey === `Bearer ${force401Token}`) {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'expired' } }));
+      return;
+    }
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Data;
+    seenAnthropicPayloads.push(body);
+    if (overflowMode) {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      // Exceed MAX_SSE_BUFFER_BYTES (4 MiB) without a newline so reader throws and cancels cleanly
+      res.write(`data: ${'x'.repeat(4 * 1024 * 1024 + 128)}`);
+      res.end();
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    res.end(
+      [
+        `event: message_start\ndata: ${JSON.stringify({
+          type: 'message_start',
+          message: {
+            usage: {
+              input_tokens: 100,
+              cache_read_input_tokens: 200,
+              cache_creation_input_tokens: 50,
+            },
+          },
+        })}\n\n`,
+        `event: content_block_delta\ndata: ${JSON.stringify({
+          type: 'content_block_delta',
+          index: 0,
+          delta: { type: 'text_delta', text: 'bridge ok' },
+        })}\n\n`,
+        // message_delta omits cache_creation_input_tokens -> must NOT zero out 50!
+        `event: message_delta\ndata: ${JSON.stringify({
+          type: 'message_delta',
+          delta: { stop_reason: 'end_turn' },
+          usage: { input_tokens: 100, output_tokens: 40 },
+        })}\n\n`,
+        `event: message_stop\ndata: ${JSON.stringify({ type: 'message_stop' })}\n\n`,
+      ].join(''),
+    );
+  });
+  await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+  const port = (upstream.address() as { port: number }).port;
+
+  let codexRefreshCount = 0;
+  let antRefreshCount = 0;
+  const codexBridge = await startCodexCompatBridge({
+    connection: makeConnection({
+      presetId: 'minimax-cn',
+      baseUrl: `http://127.0.0.1:${port}/anthropic`,
+      protocol: 'anthropic-messages',
+    }),
+    credentials: { apiKey: 'stale-tok' },
+    refreshCredentials: async () => {
+      codexRefreshCount += 1;
+      return { apiKey: 'fresh-tok' };
+    },
+    modelId: 'MiniMax-M4',
+    signal: new AbortController().signal,
+  });
+  const antBridge = await startAnthropicCompatBridge({
+    connection: makeConnection({
+      presetId: 'minimax-cn',
+      baseUrl: `http://127.0.0.1:${port}/anthropic`,
+      protocol: 'anthropic-messages',
+    }),
+    credentials: { apiKey: 'stale-tok' },
+    refreshCredentials: async () => {
+      antRefreshCount += 1;
+      return { apiKey: 'fresh-tok' };
+    },
+    modelId: 'MiniMax-M4',
+    signal: new AbortController().signal,
+  });
+  try {
+    // 1. P1-4 + P2-1 + P2-2 on codex-compat-bridge: concurrent 401 refreshes ONCE, preserves cacheWrite=50 -> input_tokens=350, applies MiniMax M4 compat
+    const [cRes1, cRes2] = await Promise.all([
+      fetch(`${codexBridge.baseUrl}/responses`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${codexBridge.token}` },
+        body: JSON.stringify({
+          input: [{ role: 'user', content: 'hi' }],
+          max_output_tokens: 512_000,
+          reasoning: { effort: 'high' },
+        }),
+      }),
+      fetch(`${codexBridge.baseUrl}/responses`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${codexBridge.token}` },
+        body: JSON.stringify({
+          input: [{ role: 'user', content: 'hi 2' }],
+          max_output_tokens: 512_000,
+          reasoning: { effort: 'high' },
+        }),
+      }),
+    ]);
+    assert.equal(cRes1.status, 200);
+    assert.equal(cRes2.status, 200);
+    const sse1 = await cRes1.text();
+    await cRes2.text();
+    assert.equal(codexRefreshCount, 1, 'concurrent/rotated 401s must invoke refreshCredentials only once');
+    const completedLine = sse1
+      .split('\n')
+      .find((line) => line.startsWith('data:') && line.includes('"response.completed"'));
+    assert.ok(completedLine, 'expected response.completed SSE event');
+    const completedPayload = JSON.parse(completedLine.slice(5).trim()) as {
+      response: {
+        usage: { input_tokens: number; output_tokens: number; input_tokens_details?: { cached_tokens: number } };
+      };
+    };
+    assert.equal(completedPayload.response.usage.input_tokens, 350);
+    assert.equal(completedPayload.response.usage.input_tokens_details?.cached_tokens, 200);
+    assert.equal(completedPayload.response.usage.output_tokens, 40);
+    // P2-2: MiniMax M4 CN compat applied on codex-compat-bridge
+    assert.equal(seenAnthropicPayloads[0]?.max_tokens, MINIMAX_M4_CN_MAX_TOKENS_CAP);
+    assert.deepEqual(seenAnthropicPayloads[0]?.thinking, { type: 'adaptive' });
+    assert.deepEqual(seenAnthropicPayloads[0]?.output_config, { effort: 'high' });
+
+    // 2. P2-1 + P2-2 on anthropic-compat-bridge: concurrent 401 refreshes ONCE and applies MiniMax M4 compat
+    seenAnthropicPayloads.length = 0;
+    const [aRes1, aRes2] = await Promise.all([
+      fetch(`${antBridge.baseUrl}/v1/messages`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-api-key': antBridge.token },
+        body: JSON.stringify({
+          messages: [{ role: 'user', content: 'hello' }],
+          max_tokens: 512_000,
+          thinking: { type: 'enabled', budget_tokens: 2048, display: 'omitted' },
+        }),
+      }),
+      fetch(`${antBridge.baseUrl}/v1/messages`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-api-key': antBridge.token },
+        body: JSON.stringify({
+          messages: [{ role: 'user', content: 'hello 2' }],
+          max_tokens: 512_000,
+          thinking: { type: 'enabled', budget_tokens: 2048, display: 'omitted' },
+        }),
+      }),
+    ]);
+    assert.equal(aRes1.status, 200);
+    assert.equal(aRes2.status, 200);
+    await aRes1.text();
+    await aRes2.text();
+    assert.equal(
+      antRefreshCount,
+      1,
+      'anthropic bridge concurrent/rotated 401s must invoke refreshCredentials only once',
+    );
+    assert.equal(seenAnthropicPayloads[0]?.max_tokens, MINIMAX_M4_CN_MAX_TOKENS_CAP);
+    assert.deepEqual(seenAnthropicPayloads[0]?.thinking, { type: 'adaptive' });
+
+    // 3. P2-1: SSE buffer overflow cleans up reader cleanly without hanging
+    overflowMode = true;
+    const ovRes = await fetch(`${codexBridge.baseUrl}/responses`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${codexBridge.token}` },
+      body: JSON.stringify({ input: [{ role: 'user', content: 'overflow' }] }),
+    });
+    assert.equal(ovRes.status, 200);
+    await ovRes.text();
+  } finally {
+    await codexBridge.close();
+    await antBridge.close();
+    upstream.close();
+  }
+});
+
+test('R5-CR-P2-3 & P2-5: claude.ts uses single effectiveAllowWebSearch flag and settings.ts enriches legacy Gemini openai-chat connections with google-gemini-api modelFacts', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'th-r5-cr-p2-3-5-'));
+  const processes = new ChildProcesses();
+  const store = openWorkspace(dir);
+  try {
+    // 1. P2-3: executionProfile.allowNativeWeb === false overrides allowWebSearch: true consistently
+    const capturePath = join(dir, 'claude-deny-websearch.json');
+    const fakeClaudeDeny = join(dir, 'fake-claude-deny-websearch');
+    writeFileSync(
+      fakeClaudeDeny,
+      `#!/usr/bin/env node
+const fs = require('node:fs');
+const readline = require('node:readline');
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const frame = JSON.parse(line);
+  if (frame.type === 'user') {
+    process.stdout.write(JSON.stringify({
+      type: 'control_request',
+      request_id: 'ws-deny-1',
+      request: { subtype: 'can_use_tool', tool_name: 'WebSearch', input: { query: 'blocked' } },
+    }) + '\\n');
+  } else if (frame.type === 'control_response' && frame.response?.request_id === 'ws-deny-1') {
+    fs.writeFileSync(${JSON.stringify(capturePath)}, JSON.stringify({ argv: process.argv.slice(2), decision: frame.response.response }));
+    process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'denied ok' }) + '\\n');
+    process.exit(0);
+  }
+});
+`,
+    );
+    chmodSync(fakeClaudeDeny, 0o755);
+
+    const claude = createClaude(processes, join(dir, 'claude-profiles'), undefined, async () => fakeClaudeDeny);
+    const out = await claude.run({
+      connection: makeConnection({
+        id: '77777777-7777-4777-8777-777777777777',
+        kind: 'claude',
+        authMode: 'api-key',
+        executable: fakeClaudeDeny,
+      }),
+      credentials: { apiKey: 'sk-ant-test' },
+      modelId: 'claude-sonnet-4-6',
+      allowWebSearch: true,
+      executionProfile: {
+        mode: 'host_controlled_strict',
+        allowNativeFileTools: false,
+        allowNativeShell: false,
+        allowNativeWeb: false,
+        readOnlyDirs: [],
+        writableDirs: [],
+        permissionPolicy: 'workspace_auto',
+        nonOwner: false,
+        planMode: false,
+        denySensitivePaths: true,
+        requireHostApprovalForExternalWrite: true,
+        failClosedOnApproval: true,
+      },
+      messages: [{ role: 'user', content: 'try websearch' }],
+      tools: [],
+      sessionMode: 'new_ephemeral',
+      signal: new AbortController().signal,
+      sent: () => {},
+      accepted: () => {},
+      delta: () => {},
+      callTool: async () => ({}),
+      ask: async () => ({}),
+    });
+    assert.equal(out.text, 'denied ok');
+    const captured = JSON.parse(readFileSync(capturePath, 'utf8')) as {
+      argv: string[];
+      decision: { behavior: string };
+    };
+    assert.equal(captured.decision.behavior, 'deny');
+    const toolsIdx = captured.argv.indexOf('--tools');
+    assert.equal(toolsIdx >= 0 ? captured.argv[toolsIdx + 1] : undefined, '');
+
+    // 2. P2-5: legacy google-gemini-api connection stored with protocol: 'openai-chat' & /v1beta/openai gets modelFacts enrichment
+    const secretMap = new Map<string, string>([['sec-gem-legacy', JSON.stringify({ apiKey: 'gm-legacy-key' })]]);
+    const secrets: Secrets = {
+      get: async (id) => secretMap.get(id),
+      set: async (id, value) => {
+        secretMap.set(id, value);
+      },
+      remove: async (id) => {
+        secretMap.delete(id);
+      },
+    };
+    const fakeListed = [
+      {
+        modelId: 'gemini-2.5-pro',
+        name: 'Gemini 2.5 Pro',
+        available: true,
+        tools: true,
+        images: true,
+        efforts: [],
+      },
+    ];
+    const fakePiRuntime: Runtime = {
+      tools: true,
+      catalog: async () => fakeListed,
+      run: async () => ({ text: 'ok' }),
+    };
+    const runtimeMap = {
+      pi: fakePiRuntime,
+      codex: fakePiRuntime,
+      claude: fakePiRuntime,
+      opencode: fakePiRuntime,
+      antigravity: fakePiRuntime,
+      'acp-plugin': fakePiRuntime,
+    } as Record<Kind, Runtime>;
+    const legacyConnId = '88888888-8888-4888-8888-888888888888';
+    store.put(STORE_TABLES.model_connections, {
+      id: legacyConnId,
+      version: 1,
+      name: 'Legacy Gemini OpenAI',
+      kind: 'pi',
+      presetId: 'google-gemini-api',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+      protocol: 'openai-chat',
+      secretId: 'sec-gem-legacy',
+      enabled: true,
+      identityEpoch: 1,
+      configStatus: 'passed',
+      catalogStatus: 'unverified',
+      authStatus: 'unverified',
+    });
+    const handlers = modelSettings(store, secrets, runtimeMap);
+    await handlers['models.refreshCatalog']!({ connectionId: legacyConnId });
+    const storedModels = store
+      .list<Model>(STORE_TABLES.models)
+      .filter((m) => m.connectionId === legacyConnId && m.modelId === 'gemini-2.5-pro');
+    assert.equal(storedModels.length, 1);
+    assert.equal(storedModels[0]?.contextWindow, 1048576);
+    assert.equal(storedModels[0]?.maxOutput, 65536);
+    assert.equal(
+      storedModels[0]?.protocol,
+      undefined,
+      'legacy openai-chat connection must not override model protocol',
+    );
+
+    // Also verify a legacy Gemini openai-chat connection without presetId (matched by /v1beta/openai baseUrl)
+    const legacyNoPresetId = '99999999-9999-4999-8999-999999999999';
+    store.put(STORE_TABLES.model_connections, {
+      id: legacyNoPresetId,
+      version: 1,
+      name: 'Legacy Gemini OpenAI No Preset',
+      kind: 'pi',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+      protocol: 'openai-chat',
+      secretId: 'sec-gem-legacy',
+      enabled: true,
+      identityEpoch: 1,
+      configStatus: 'passed',
+      catalogStatus: 'unverified',
+      authStatus: 'unverified',
+    });
+    await handlers['models.refreshCatalog']!({ connectionId: legacyNoPresetId });
+    const storedModelsNoPreset = store
+      .list<Model>(STORE_TABLES.models)
+      .filter((m) => m.connectionId === legacyNoPresetId && m.modelId === 'gemini-2.5-pro');
+    assert.equal(storedModelsNoPreset.length, 1);
+    assert.equal(storedModelsNoPreset[0]?.contextWindow, 1048576);
+    assert.equal(storedModelsNoPreset[0]?.maxOutput, 65536);
+    assert.equal(storedModelsNoPreset[0]?.protocol, undefined);
+  } finally {
+    await processes.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

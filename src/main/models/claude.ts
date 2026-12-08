@@ -466,6 +466,9 @@ export function createClaude(
             appliedRuleIds: routingDecision.appliedRuleIds,
           });
           const persist = !isNonOwner && input.sessionMode !== 'new_ephemeral';
+          const effectiveAllowWebSearch = input.executionProfile
+            ? input.executionProfile.allowNativeWeb && input.allowWebSearch !== false
+            : input.allowWebSearch === true;
           await client.call('ready');
           let text = '';
           let handle: string | undefined;
@@ -504,7 +507,7 @@ export function createClaude(
                   });
                   return;
                 }
-                if (toolName === 'WebSearch' && (profile ? profile.allowNativeWeb : input.allowWebSearch === true)) {
+                if (toolName === 'WebSearch' && effectiveAllowWebSearch) {
                   client.tell('can_use_tool_result', { requestId, behavior: 'allow' });
                   return;
                 }
@@ -645,7 +648,7 @@ export function createClaude(
               ...(bridge
                 ? [...bridge.exposedNames].flatMap((name) => [name, encodeToolWireName(name, 'claude_mcp')])
                 : []),
-              ...(input.allowWebSearch === true ? ['WebSearch'] : []),
+              ...(effectiveAllowWebSearch ? ['WebSearch'] : []),
             ];
             const resume =
               !isNonOwner && input.sessionMode === 'resume_owned' && input.handle ? input.handle : undefined;
@@ -686,7 +689,7 @@ export function createClaude(
                     ...routingDecision.disallowedNativeTools,
                     ...(!input.executionProfile?.allowNativeShell ? ['Bash', 'PowerShell'] : []),
                     ...(input.executionProfile?.planMode ? ['Write', 'Edit', 'MultiEdit'] : []),
-                    ...(input.allowWebSearch !== true ? ['WebSearch', 'WebFetch'] : []),
+                    ...(!effectiveAllowWebSearch ? ['WebSearch', 'WebFetch'] : []),
                   ]),
                 )
               : [];
@@ -700,7 +703,7 @@ export function createClaude(
               effort: input.effort,
               persist,
               resume,
-              allowWebSearch: input.allowWebSearch === true,
+              allowWebSearch: effectiveAllowWebSearch,
               nativeToolsEnabled,
               ...(nativeToolsEnabled ? { cwd: input.executionProfile!.workspacePath, disallowedTools } : {}),
               deniedMcpServers: routingDecision.suppressedExternalMcps,

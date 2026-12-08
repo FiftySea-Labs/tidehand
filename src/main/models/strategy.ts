@@ -138,11 +138,18 @@ function inferPoolFromText(raw?: string): 'gemini' | 'claude_gpt' | undefined {
   return undefined;
 }
 
+const SCOPED_MODEL_PREFIX_RE = /^(?:antigravity|google|models|anthropic|openai|vertex|publishers\/google\/models)\//u;
+
+function normalizeScopedModelId(raw: string): string {
+  let norm = raw.trim().toLowerCase();
+  while (SCOPED_MODEL_PREFIX_RE.test(norm)) {
+    norm = norm.replace(SCOPED_MODEL_PREFIX_RE, '');
+  }
+  return norm;
+}
+
 function inferModelPool(modelId: string): 'gemini' | 'claude_gpt' | undefined {
-  const norm = modelId
-    .trim()
-    .toLowerCase()
-    .replace(/^antigravity\//u, '');
+  const norm = normalizeScopedModelId(modelId);
   if (!norm) return undefined;
   if (/(?:^|[/\-_.])gemini(?:$|[/\-_.0-9])/u.test(norm) || norm.startsWith('gemini')) return 'gemini';
   if (
@@ -155,38 +162,55 @@ function inferModelPool(modelId: string): 'gemini' | 'claude_gpt' | undefined {
   return undefined;
 }
 
-function matchesWindowModelScope(window: ScopedQuotaWindow, modelId: string): boolean {
-  const normModel = modelId
-    .trim()
-    .toLowerCase()
-    .replace(/^antigravity\//u, '');
-  if (!normModel) return true;
-  if (Array.isArray(window.models) && window.models.length > 0) {
-    return window.models.some((entry) => {
-      const normEntry = entry
-        .trim()
-        .toLowerCase()
-        .replace(/^antigravity\//u, '');
-      return normEntry === normModel || normModel.startsWith(`${normEntry}-`) || normEntry.startsWith(`${normModel}-`);
-    });
+function isScopedWindow(window: ScopedQuotaWindow): boolean {
+  return Boolean(
+    (Array.isArray(window.models) && window.models.length > 0) || window.pool || inferPoolFromText(window.label),
+  );
+}
+
+function matchesExplicitWindowModels(window: ScopedQuotaWindow, normModel: string): boolean {
+  if (!Array.isArray(window.models) || window.models.length === 0) return false;
+  return window.models.some((entry) => {
+    const normEntry = normalizeScopedModelId(entry);
+    if (!normEntry) return false;
+    return normEntry === normModel || normModel.startsWith(`${normEntry}-`) || normEntry.startsWith(`${normModel}-`);
+  });
+}
+
+function selectWindowsForModel(allWindows: readonly ScopedQuotaWindow[], modelId: string): ScopedQuotaWindow[] {
+  const normModel = normalizeScopedModelId(modelId);
+  if (!normModel) return [...allWindows];
+  // Stage 1: match explicit `window.models` entries after stripping provider prefixes.
+  const explicitMatches = allWindows.filter((window) => matchesExplicitWindowModels(window, normModel));
+  if (explicitMatches.length > 0) {
+    const unscoped = allWindows.filter((window) => !isScopedWindow(window));
+    return [...explicitMatches, ...unscoped];
   }
-  const winPool = window.pool ?? inferPoolFromText(window.label);
-  if (!winPool) return true;
+  // Stage 2: fall back to matching `window.pool` (or label-inferred pool) against `inferModelPool(modelId)`.
   const candidatePool = inferModelPool(normModel);
-  if (!candidatePool) return true;
-  return winPool === candidatePool;
+  if (!candidatePool) return [...allWindows];
+  return allWindows.filter((window) => {
+    const winPool = window.pool ?? inferPoolFromText(window.label);
+    return !winPool || winPool === candidatePool;
+  });
 }
 
 export function quotaMetrics(quota: RouteQuota | undefined, now: number, modelId?: string) {
-  const activeWindows = (quota?.windows ?? []).filter((window) => !window.resetsAt || window.resetsAt > now);
-  const windows = modelId
-    ? activeWindows.filter((window) => matchesWindowModelScope(window as ScopedQuotaWindow, modelId))
-    : activeWindows;
-  const scopedMultiPool = Boolean(modelId && windows.length > 0 && windows.length < activeWindows.length);
+  const allWindows = (quota?.windows ?? []) as ScopedQuotaWindow[];
+  const hasScopedWindows = allWindows.some(isScopedWindow);
+  const matchedAllWindows = modelId ? selectWindowsForModel(allWindows, modelId) : allWindows;
+  const windows = matchedAllWindows.filter((window) => !window.resetsAt || window.resetsAt > now);
   const resetTimes = windows.filter((window) => window.remaining <= 0).map((window) => window.resetsAt);
   const exhausted = windows.some((window) => window.remaining <= 0);
   const spent = exhausted && quota?.credits === true;
-  const effectiveQuotaBlocked = scopedMultiPool ? false : quota?.blocked === true;
+  // When a model is scoped against explicit quota windows and every matching window has either
+  // already reset (`resetsAt <= now`) or retains positive remaining quota, do not inherit a
+  // stale connection-level `quota.blocked = true` flag.
+  const allMatchingWindowsReset = matchedAllWindows.length > 0 && windows.length === 0;
+  const ignoreStaleConnectionBlocked = Boolean(
+    modelId && allWindows.length > 0 && (hasScopedWindows || allMatchingWindowsReset),
+  );
+  const effectiveQuotaBlocked = ignoreStaleConnectionBlocked ? false : quota?.blocked === true;
   const fiveHour = windows.find((window) => window.minutes === 300);
   const urgency = windows.flatMap((window) =>
     window.resetsAt && window.minutes && window.remaining > 0

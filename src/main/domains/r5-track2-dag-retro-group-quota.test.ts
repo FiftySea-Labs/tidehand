@@ -9,11 +9,17 @@ import { STORE_TABLES } from '../../shared/store-tables';
 import { parseAntigravityUsageOutput } from '../models/antigravity-quota';
 import { resolve as resolveRoute, TABLE as MODEL_TABLE, writeQuota } from '../models/routes';
 import { quotaMetrics } from '../models/strategy';
+import { createRemoteAclStore } from '../remote/acl';
 import { openWorkspace } from '../storage/sqlite';
 import { createAttachments } from './attachments';
 import { executeDagFlow, type FlowDagStepStreamEvent } from './flow-dag-runner';
 import { buildRetrospectivePreparedRun } from './flow-retrospective-evidence';
-import { boundDagCheckpoint, extractResumableCheckpointFromRun, type FlowDagCheckpoint } from './flows/dag-checkpoint';
+import {
+  boundDagCheckpoint,
+  extractResumableCheckpointFromRun,
+  loadPriorStepCandidates,
+  type FlowDagCheckpoint,
+} from './flows/dag-checkpoint';
 import type { Flow } from './flows/types';
 import { advanceGroupBotCursor } from './group-chat-history';
 import { createGroupChats } from './group-chats';
@@ -688,7 +694,7 @@ test('R5-26: group chat omits duplicate triggerMessage from <group_transcript>, 
     assert.equal(occurrences, 1, 'triggerMessage must not be duplicated in <group_transcript> and Latest request');
     assert.deepEqual(prep1.metadata?.deliveredSeqs, [1, 2]);
     assert.equal(prep1.metadata?.nextCursorSeq, 2);
-    assert.equal(prep1.metadata?.deliveredUserContent, undefined);
+    assert.equal(prep1.metadata?.deliveredUserContent, userPrompt1);
 
     // Advance cursor and verify renderedUserContent is not stored
     const nextCursor = advanceGroupBotCursor(
@@ -817,6 +823,454 @@ test('R5-26: group chat omits duplicate triggerMessage from <group_transcript>, 
       sysCompacted,
       'post-compaction turn must preserve byte-identical system prefix',
     );
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('R5-CR-P0-2: side-question gates AGENTS.md strictly to Owner or workspaceBrowseAndDiff principals and propagates authoritative origin', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'th-r5-cr-p0-2-'));
+  const store = openWorkspace(dir);
+  try {
+    const wsDir = join(dir, 'ws');
+    const { mkdirSync } = await import('node:fs');
+    mkdirSync(wsDir, { recursive: true });
+    writeFileSync(join(wsDir, 'AGENTS.md'), 'OWNER_ONLY_WORKSPACE_GUIDELINE_XYZ\n');
+    store.put('bots', {
+      id: 'bot-sq-acl',
+      name: 'Helper',
+      role: 'Assistant',
+      workspacePath: wsDir,
+    });
+    store.put('bot_sessions', { id: 'sess-sq-acl', botId: 'bot-sq-acl', title: 'Shared Chat' });
+
+    const aclStore = createRemoteAclStore(store);
+    const restrictedMember = aclStore.savePrincipal({
+      displayName: 'Guest Viewer',
+      preset: 'family',
+      capabilities: { workspaceBrowseAndDiff: false },
+    });
+    const workspaceMember = aclStore.savePrincipal({
+      displayName: 'Trusted Collaborator',
+      preset: 'custom',
+      capabilities: { workspaceBrowseAndDiff: true },
+    });
+
+    const captured: Array<{ system: string; origin?: Data; nonOwner?: unknown }> = [];
+    const fakeModels = {
+      execute: async (exec: Execution) => {
+        captured.push({
+          system: exec.prepared.messages[0]?.content ?? '',
+          origin: exec.run.request.origin,
+          nonOwner: exec.prepared.metadata?.nonOwner,
+        });
+        return { status: 'succeeded', text: 'ok' };
+      },
+    } as unknown as Models;
+    const sideQ = createSideQuestion(store, fakeModels);
+
+    // 1. Local Owner (no origin) -> receives AGENTS.md
+    await sideQ.ask({ botId: 'bot-sq-acl', sessionId: 'sess-sq-acl', question: 'q1' });
+    assert.ok(captured[0]?.system.includes('OWNER_ONLY_WORKSPACE_GUIDELINE_XYZ'));
+    assert.equal(captured[0]?.nonOwner, undefined);
+
+    // 2. Remote non-owner without workspaceBrowseAndDiff -> MUST NOT receive AGENTS.md, propagates origin
+    const restrictedOrigin = { kind: 'remote_mobile', principalId: restrictedMember.id };
+    await sideQ.ask({
+      botId: 'bot-sq-acl',
+      sessionId: 'sess-sq-acl',
+      question: 'q2',
+      origin: restrictedOrigin,
+    });
+    assert.equal(captured[1]?.system.includes('OWNER_ONLY_WORKSPACE_GUIDELINE_XYZ'), false);
+    assert.deepEqual(captured[1]?.origin, restrictedOrigin);
+    assert.equal(captured[1]?.nonOwner, true);
+
+    // 3. Remote non-owner WITH workspaceBrowseAndDiff: true -> receives AGENTS.md, propagates origin
+    const collabOrigin = { kind: 'remote_mobile', principalId: workspaceMember.id };
+    await sideQ.ask({
+      botId: 'bot-sq-acl',
+      sessionId: 'sess-sq-acl',
+      question: 'q3',
+      origin: collabOrigin,
+    });
+    assert.ok(captured[2]?.system.includes('OWNER_ONLY_WORKSPACE_GUIDELINE_XYZ'));
+    assert.deepEqual(captured[2]?.origin, collabOrigin);
+    assert.equal(captured[2]?.nonOwner, true);
+
+    // 4. Unknown remote principal (fail-closed) -> MUST NOT receive AGENTS.md
+    await sideQ.ask({
+      botId: 'bot-sq-acl',
+      sessionId: 'sess-sq-acl',
+      question: 'q4',
+      origin: { kind: 'remote_mobile', principalId: 'principal-does-not-exist' },
+    });
+    assert.equal(captured[3]?.system.includes('OWNER_ONLY_WORKSPACE_GUIDELINE_XYZ'), false);
+    assert.equal(captured[3]?.nonOwner, true);
+
+    // 5. External IM group (even with isOwner: true) -> MUST NOT receive AGENTS.md
+    const extGroupOrigin = { kind: 'channel', channelId: 'ch-1', chatType: 'group', isOwner: true };
+    await sideQ.ask({
+      botId: 'bot-sq-acl',
+      sessionId: 'sess-sq-acl',
+      question: 'q5',
+      origin: extGroupOrigin,
+    });
+    assert.equal(captured[4]?.system.includes('OWNER_ONLY_WORKSPACE_GUIDELINE_XYZ'), false);
+    assert.deepEqual(captured[4]?.origin, extGroupOrigin);
+
+    // 6. External IM non-owner DM -> MUST NOT receive AGENTS.md
+    const extDmOrigin = { kind: 'channel', channelId: 'ch-1', chatType: 'dm', isOwner: false };
+    await sideQ.ask({
+      botId: 'bot-sq-acl',
+      sessionId: 'sess-sq-acl',
+      question: 'q6',
+      origin: extDmOrigin,
+    });
+    assert.equal(captured[5]?.system.includes('OWNER_ONLY_WORKSPACE_GUIDELINE_XYZ'), false);
+    assert.deepEqual(captured[5]?.origin, extDmOrigin);
+    assert.equal(captured[5]?.nonOwner, true);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('R5-CR-P1-1 & P1-2: fromStepId skips inactive branch despite historical candidate on opposite branch, and loadPriorStepCandidates enforces typedAnswerStrippedStepIds fail-closed', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'th-r5-cr-p1-1-2-'));
+  const store = openWorkspace(dir);
+  try {
+    const runs = makeFakeRuns(store);
+    const steps: FlowGraphStep[] = [
+      {
+        id: 'check',
+        title: 'Check',
+        kind: 'condition',
+        instruction: 'flag == "yes"',
+        conditionExpr: 'flag == "yes"',
+        required: true,
+      },
+      { id: 'yesBranch', title: 'Yes Branch', kind: 'instruction', instruction: 'Do yes work', required: true },
+      { id: 'noBranch', title: 'No Branch', kind: 'instruction', instruction: 'Do no work', required: true },
+      { id: 'join', title: 'Join', kind: 'instruction', instruction: 'Join outputs', required: true },
+      { id: 'tail', title: 'Tail', kind: 'instruction', instruction: 'Final step', required: true },
+    ];
+    const edges: FlowEdge[] = [
+      { id: 'e1', from: 'check', to: 'yesBranch', branch: 'yes' },
+      { id: 'e2', from: 'check', to: 'noBranch', branch: 'no' },
+      { id: 'e3', from: 'yesBranch', to: 'join' },
+      { id: 'e4', from: 'noBranch', to: 'join' },
+      { id: 'e5', from: 'join', to: 'tail' },
+    ];
+
+    // Historical older run #1 (same defVersion & inputDigest) where `noBranch` had succeeded
+    const execHist = makeDagExecution({
+      runId: 'run-hist-no',
+      flowId: 'flow-branch-switch',
+      steps,
+      edges,
+      flowInput: { flag: 'yes' },
+    });
+    // First run the real yes-path to get real fingerprints & inputDigest
+    store.put(STORE_TABLES.runs, execHist.run);
+    const resYes = await executeDagFlow({
+      store,
+      runs,
+      execution: execHist,
+      executeModelStep: async (sub) => {
+        const sid = String(sub.prepared.metadata?.activeDagStepId);
+        if (sid === 'tail') return { status: 'failed', error: 'TAIL_FAIL' };
+        return { status: 'succeeded', text: `yes-path-${sid}` };
+      },
+    });
+    const yesRunStored = store.get<Run>(STORE_TABLES.runs, 'run-hist-no')!;
+    const realDigest = String(resYes.data?.inputDigest ?? '');
+    const now = Date.now();
+    // Seed an older historical run (createdAt = now - 10_000) where noBranch had status: 'succeeded'
+    store.put<Run>(STORE_TABLES.runs, {
+      id: 'run-older-opposite',
+      request: {
+        requestId: 'run-older-opposite',
+        trigger: 'flow_manual',
+        executor: { kind: 'flow', id: 'flow-branch-switch' },
+        target: {},
+        input: { flag: 'yes' },
+      },
+      status: 'succeeded',
+      lastSeq: 1,
+      text: 'old-no-path',
+      createdAt: now - 10_000,
+      endedAt: now - 9_000,
+      updatedAt: now - 9_000,
+      result: {
+        definitionVersion: 1,
+        inputDigest: realDigest,
+        stepResults: {
+          noBranch: { status: 'succeeded', required: true, output: 'old-no-output', fingerprint: 'old-fp-no' },
+        },
+      },
+    });
+    // Save the newer yes-path run (endedAt = now)
+    store.put<Run>(STORE_TABLES.runs, {
+      ...yesRunStored,
+      status: 'failed',
+      endedAt: now,
+      updatedAt: now,
+      result: { ...yesRunStored.result, ...(resYes.data ?? {}) },
+    });
+
+    // Now rerun `fromStepId: 'tail'` -> noBranch MUST be deterministically skipped despite run-older-opposite
+    // having `noBranch: succeeded`, allowing `join` to hydrate as cached so ONLY `tail` runs!
+    const rerunExecuted: string[] = [];
+    const execRerun = makeDagExecution({
+      runId: 'run-from-tail-switch',
+      flowId: 'flow-branch-switch',
+      steps,
+      edges,
+      flowInput: { flag: 'yes' },
+      fromStepId: 'tail',
+    });
+    store.put(STORE_TABLES.runs, execRerun.run);
+    const resRerun = await executeDagFlow({
+      store,
+      runs,
+      execution: execRerun,
+      executeModelStep: async (sub) => {
+        const sid = String(sub.prepared.metadata?.activeDagStepId);
+        rerunExecuted.push(sid);
+        return { status: 'succeeded', text: `rerun-${sid}` };
+      },
+    });
+    assert.equal(resRerun.status, 'succeeded');
+    assert.deepEqual(rerunExecuted, ['tail']);
+    const rerunSteps = (execRerun.prepared.metadata?.stepResults ?? {}) as Record<string, { status: string }>;
+    assert.equal(rerunSteps.yesBranch?.status, 'cached');
+    assert.equal(rerunSteps.noBranch?.status, 'skipped');
+    assert.equal(rerunSteps.join?.status, 'cached');
+
+    // P1-2: loadPriorStepCandidates passes checkpoint.typedAnswerStrippedStepIds to mergeRunStepResults
+    const cpWithBoth = boundDagCheckpoint({
+      version: 1,
+      runId: 'run-typed-strip',
+      flowId: 'flow-typed-strip',
+      definitionVersion: 1,
+      inputDigest: 'digest-ts',
+      seq: 1,
+      stepResults: {
+        s1: {
+          status: 'succeeded',
+          required: true,
+          fingerprint: 'fp-s1',
+          output: 'A'.repeat(20_000),
+          typedAnswer: { huge: 'B'.repeat(200_000) },
+        },
+      },
+      values: {},
+      updatedAt: now,
+    });
+    assert.ok(cpWithBoth.truncatedStepIds?.includes('s1'));
+    assert.ok(cpWithBoth.typedAnswerStrippedStepIds?.includes('s1'));
+
+    // Live stepResults recovers full output ONLY (missing typedAnswer) -> MUST fail closed!
+    store.put<Run>(STORE_TABLES.runs, {
+      id: 'run-typed-strip',
+      request: {
+        requestId: 'run-typed-strip',
+        trigger: 'flow_manual',
+        executor: { kind: 'flow', id: 'flow-typed-strip' },
+        target: {},
+        input: {},
+      },
+      status: 'failed',
+      lastSeq: 1,
+      text: '',
+      createdAt: now,
+      updatedAt: now,
+      result: {
+        definitionVersion: 1,
+        inputDigest: 'digest-ts',
+        dagCheckpoint: cpWithBoth,
+        stepResults: {
+          s1: {
+            status: 'succeeded',
+            required: true,
+            fingerprint: 'fp-s1',
+            output: 'A'.repeat(20_000),
+          },
+        },
+      },
+    });
+    const failedClosed = loadPriorStepCandidates({
+      store,
+      flowId: 'flow-typed-strip',
+      currentRunId: 'run-next',
+      definitionVersion: 1,
+      inputDigest: 'digest-ts',
+    });
+    assert.equal(failedClosed.strict.s1, undefined);
+    assert.equal(failedClosed.anyVersion.s1, undefined);
+
+    // Once live stepResults recovers BOTH output and typedAnswer -> s1 is recovered cleanly!
+    store.put<Run>(STORE_TABLES.runs, {
+      ...store.get<Run>(STORE_TABLES.runs, 'run-typed-strip')!,
+      result: {
+        definitionVersion: 1,
+        inputDigest: 'digest-ts',
+        dagCheckpoint: cpWithBoth,
+        stepResults: {
+          s1: {
+            status: 'succeeded',
+            required: true,
+            fingerprint: 'fp-s1',
+            output: 'A'.repeat(20_000),
+            typedAnswer: { huge: 'recovered' },
+          },
+        },
+      },
+    });
+    const recovered = loadPriorStepCandidates({
+      store,
+      flowId: 'flow-typed-strip',
+      currentRunId: 'run-next',
+      definitionVersion: 1,
+      inputDigest: 'digest-ts',
+    });
+    assert.deepEqual(recovered.strict.s1?.state.typedAnswer, { huge: 'recovered' });
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('R5-CR-P1-3 & P2-4: quotaMetrics two-stage prefix/pool matching + stale blocked reset clearing, and retrospective evidence prioritizes failed steps beyond 20', () => {
+  const now = 2_000_000_000_000;
+  const future = now + 3_600_000;
+  const past = now - 60_000;
+
+  // 1. Two-stage model scope matching with provider prefixes (`google/`, `models/`, `anthropic/`, `openai/`) + pool fallback
+  const multiPoolQuota = {
+    observedAt: now,
+    credits: false,
+    blocked: true,
+    windows: [
+      { label: 'Gemini 5h', pool: 'gemini' as const, models: ['gemini-2.5-pro'], remaining: 0, resetsAt: future },
+      {
+        label: 'Claude/GPT 5h',
+        pool: 'claude_gpt' as const,
+        models: ['claude-sonnet-4-5'],
+        remaining: 75,
+        resetsAt: future,
+      },
+    ],
+  };
+  // Stage 1 prefix strip matches explicit window.models
+  assert.equal(quotaMetrics(multiPoolQuota, now, 'google/gemini-2.5-pro').blocked, true);
+  assert.equal(quotaMetrics(multiPoolQuota, now, 'models/gemini-2.5-pro').blocked, true);
+  assert.equal(quotaMetrics(multiPoolQuota, now, 'anthropic/claude-sonnet-4-5').blocked, false);
+  assert.equal(quotaMetrics(multiPoolQuota, now, 'anthropic/claude-sonnet-4-5').headroom, 75);
+  // Stage 2 fallback to window.pool when modelId is not explicitly listed in window.models
+  assert.equal(quotaMetrics(multiPoolQuota, now, 'gemini-2.5-flash').blocked, true);
+  assert.equal(quotaMetrics(multiPoolQuota, now, 'openai/gpt-5').blocked, false);
+  assert.equal(quotaMetrics(multiPoolQuota, now, 'openai/gpt-5').headroom, 75);
+
+  // 2. Stale connection-level quota.blocked = true must NOT block models when matching windows have reset or have remaining > 0
+  const postResetQuota = {
+    observedAt: now - 300_000,
+    credits: false,
+    blocked: true,
+    windows: [
+      { label: 'Gemini 5h', pool: 'gemini' as const, models: ['gemini-2.5-pro'], remaining: 0, resetsAt: past },
+      {
+        label: 'Claude/GPT 5h',
+        pool: 'claude_gpt' as const,
+        models: ['claude-sonnet-4-5'],
+        remaining: 75,
+        resetsAt: future,
+      },
+    ],
+  };
+  assert.equal(quotaMetrics(postResetQuota, now, 'claude-sonnet-4-5').blocked, false);
+  assert.equal(quotaMetrics(postResetQuota, now, 'gemini-2.5-pro').blocked, false);
+
+  // Unscoped spend-control connection block with active window still blocks
+  const codexSpendBlock = {
+    observedAt: now,
+    credits: false,
+    blocked: true,
+    windows: [{ remaining: 50, resetsAt: future, minutes: 300 }],
+  };
+  assert.equal(quotaMetrics(codexSpendBlock, now, 'gpt-5.4').blocked, true);
+
+  // 3. P2-4: Retrospective evidence retains failed/unknown steps beyond the first 20 steps
+  const dir = mkdtempSync(join(tmpdir(), 'th-r5-cr-p2-4-'));
+  const store = openWorkspace(dir);
+  try {
+    const stepResults: Record<string, unknown> = {};
+    for (let i = 1; i <= 24; i++) {
+      stepResults[`step-${i}`] = { status: 'succeeded', output: `ok-${i}` };
+    }
+    stepResults['step-25'] = { status: 'failed', error: 'STEP_25_BOOM', output: 'fatal details' };
+    const flow: Flow = {
+      id: 'flow-25-steps',
+      version: 1,
+      name: 'Large Flow',
+      goal: 'Run 25 steps',
+      inputFields: [],
+      output: 'Report',
+      completion: 'Done',
+      executionMode: 'dag',
+      steps: [],
+      definitionVersion: 1,
+      archived: false,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const failedRun: Run = {
+      id: 'run-25-fail',
+      request: {
+        requestId: 'run-25-fail',
+        trigger: 'flow_manual',
+        executor: { kind: 'flow', id: flow.id },
+        target: {},
+        input: {},
+      },
+      status: 'failed',
+      lastSeq: 1,
+      text: '',
+      error: 'STEP_25_BOOM',
+      createdAt: now,
+      endedAt: now + 1000,
+      updatedAt: now + 1000,
+      result: { definitionVersion: 1, stepResults },
+    };
+    store.put(STORE_TABLES.runs, failedRun);
+    const retroRun: Run = {
+      id: 'retro-run-25',
+      request: {
+        requestId: 'retro-run-25',
+        trigger: 'flow_manual',
+        executor: { kind: 'flow', id: flow.id },
+        target: {},
+        origin: { triggeringRunIds: ['run-25-fail'], triggerReason: 'consecutive_failures' },
+      },
+      status: 'running',
+      lastSeq: 0,
+      text: '',
+      createdAt: now + 2000,
+      updatedAt: now + 2000,
+    };
+    const prepared = buildRetrospectivePreparedRun({
+      store,
+      run: retroRun,
+      flow,
+      language: 'en',
+      resolveMcpTool: () => ({ found: false }),
+      nowMs: now + 2000,
+    });
+    const promptBody = prepared.messages.map((m) => m.content).join('\n');
+    assert.ok(promptBody.includes('step-25'), 'failed step #25 must be prioritized ahead of succeeded steps');
+    assert.ok(promptBody.includes('STEP_25_BOOM'));
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });

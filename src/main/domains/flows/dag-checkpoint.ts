@@ -650,6 +650,7 @@ export function loadPriorStepCandidates(params: {
       checkpoint?.stepResults,
       liveSteps,
       checkpoint?.truncatedStepIds,
+      checkpoint?.typedAnswerStrippedStepIds,
     );
     const runDefVersion =
       checkpoint?.definitionVersion ??
