@@ -116,12 +116,8 @@ import {
   handleSettledRunTargetRefresh,
   type HostTopicEventContext,
 } from './remote-app/hostTopicHandlers';
-import {
-  commitHostSnapshotAndOpenFirstBot,
-  fetchHostSnapshotOrLegacy,
-  mergeHydratedPausedQueuedRuns,
-  partitionHydratedBotRuns,
-} from './remote-app/hydrateHostSnapshot';
+import { commitHostSnapshotAndOpenFirstBot, fetchHostSnapshotOrLegacy } from './remote-app/hydrateHostSnapshot';
+import { applyHydratedBotActiveRuns, type HydrateBotActiveRunsOptions } from './remote-app/hydrateBotActiveRuns';
 import { useOsAndPushLifecycle } from './remote-app/useOsAndPushLifecycle';
 import { useRunStreamControllers } from './remote-app/useRunStreamControllers';
 
@@ -558,51 +554,21 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       runs: readonly MobileHydratedActiveRun[] | undefined,
       fallbackSessionId?: string,
       rpcOverride?: RemoteRpcClient | null,
-      options?: { reconcilePausedQueue?: boolean },
+      options?: HydrateBotActiveRunsOptions,
     ) => {
-      if (!runs) return;
-      const shouldReconcilePaused = options?.reconcilePausedQueue !== false;
-      const reconciled = fallbackSessionId ? [fallbackSessionId] : undefined;
-      if (runs.length === 0) {
-        if (shouldReconcilePaused && reconciled) {
-          setQueuedBySession((prev) => mergeHydratedPausedQueuedRuns(prev, new Map(), reconciled));
-        }
-        return;
-      }
-      const ctrl = chatCtrlRef.current;
-      const rpc = rpcOverride ?? getActiveRpc();
-      const { seeded, pausedQueuedBySession, topicsToSubscribe, topicsToUnsubscribe } = partitionHydratedBotRuns(
+      applyHydratedBotActiveRuns(
+        {
+          ctrl: chatCtrlRef.current,
+          rpc: rpcOverride ?? getActiveRpc(),
+          registerRunTarget,
+          clearRunTarget,
+          setQueuedBySession,
+        },
         botId,
         runs,
         fallbackSessionId,
-        ctrl,
-        registerRunTarget,
-        clearRunTarget,
-        isRunStatusActive,
+        options,
       );
-      if (shouldReconcilePaused && (pausedQueuedBySession.size > 0 || reconciled)) {
-        setQueuedBySession((prev) => mergeHydratedPausedQueuedRuns(prev, pausedQueuedBySession, reconciled));
-      }
-      if (seeded.length > 0) {
-        useRunStreamStore.getState().updateActiveRuns((prev) => {
-          let changed = false;
-          const next = { ...prev };
-          for (const snap of seeded) {
-            const existing = next[snap.runId];
-            if (!existing || shouldApplyRunSnapshot(existing, snap)) {
-              next[snap.runId] = snap;
-              changed = true;
-            }
-          }
-          return changed ? next : prev;
-        });
-      }
-      if (rpc && topicsToUnsubscribe.length > 0) {
-        void rpc.unsubscribe(topicsToUnsubscribe).catch(() => {});
-      }
-      if (rpc && topicsToSubscribe.length > 0) {
-        void rpc.subscribe(topicsToSubscribe).catch(() => {});
-      }
     },
     [clearRunTarget, getActiveRpc, registerRunTarget],
   );
