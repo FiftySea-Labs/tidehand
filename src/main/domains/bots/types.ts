@@ -114,6 +114,7 @@ export type Message = Item & {
   completedSeq?: number;
   userMessageId?: string;
   steered?: boolean;
+  answeredAttentionId?: string;
   attachments?: AttachmentMeta[];
   replyToMessageId?: string;
   replyPreview?: string;
@@ -123,7 +124,13 @@ export type Message = Item & {
   delegation?: DelegationResultMeta;
 };
 
-export type ConversationRequest = Item & { fingerprint: string; sessionId: string; messageId: string; runId: string };
+export type ConversationRequest = Item & {
+  fingerprint: string;
+  sessionId: string;
+  messageId: string;
+  runId: string;
+  resolvedAttentionId?: string;
+};
 
 export function sanitizeContextRefsInput(raw: unknown): StructuredContextRef[] {
   if (!Array.isArray(raw)) return [];

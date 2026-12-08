@@ -165,6 +165,7 @@ export function forkBotConversation(deps: ConversationOpsDeps, input: Data): Ses
         createdAt: msg.createdAt,
         ...(mappedRunId ? { runId: mappedRunId } : {}),
         ...(msg.steered ? { steered: true } : {}),
+        ...(msg.answeredAttentionId ? { answeredAttentionId: msg.answeredAttentionId } : {}),
         ...(nextCompleted !== undefined ? { completedSeq: nextCompleted } : {}),
         ...(mappedUserMsg ? { userMessageId: mappedUserMsg } : {}),
         ...(msg.attachments?.length ? { attachments: msg.attachments } : {}),
@@ -539,6 +540,7 @@ export function editAndResendBotConversation(deps: ConversationOpsDeps, input: D
       runId: run.id,
     };
     delete nextTargetUser.steered;
+    delete nextTargetUser.answeredAttentionId;
     if (boundAttachments.length) {
       nextTargetUser.attachments = boundAttachments;
     } else {

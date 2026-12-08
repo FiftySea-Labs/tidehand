@@ -30,7 +30,7 @@ import { HtmlArtifactFrame } from '../../shared/execution/HtmlArtifactFrame';
 import { ImageGenerationBlock } from '../../shared/execution/ImageGenerationBlock';
 import { InlineAttentionCard } from '../../shared/execution/InlineAttentionCard';
 import type { AttentionItem } from '../operations/live-types';
-import { resolveSessionDisplayActiveRun } from './page/session-attention-state';
+import { hasScopedPendingAskUser, resolveSessionDisplayActiveRun } from './page/session-attention-state';
 import { MarkdownContent } from '../../shared/execution/MarkdownContent';
 import { McpAppFrame } from '../../shared/execution/McpAppFrame';
 import { MessageSteps } from '../../shared/execution/MessageSteps';
@@ -161,6 +161,12 @@ export function SecondarySessionPane(props: {
     sessionRuns().find((r) => activeRunStatuses.has(r.status));
   const displayActiveRun = createMemo(() =>
     resolveSessionDisplayActiveRun(activeRun(), sessionRuns(), liveAttentions.data(), {
+      botId: props.bot.id,
+      sessionId: props.sessionId,
+    }),
+  );
+  const hasPendingAskUser = createMemo(() =>
+    hasScopedPendingAskUser(liveAttentions.data(), sessionRuns(), {
       botId: props.bot.id,
       sessionId: props.sessionId,
     }),
@@ -368,9 +374,11 @@ export function SecondarySessionPane(props: {
         setReplyTo(undefined);
         scrollController.pinToBottom();
         refreshHostViews();
-        props.onNotice(
-          res.delivery === 'steered' ? t('desktop.bots.steeredActiveTurn2') : t('desktop.bots.queuedFirstForNextTurn'),
-        );
+        if (res.delivery === 'steered') {
+          props.onNotice(t('desktop.bots.steeredActiveTurn2'));
+        } else if (res.delivery === 'queued') {
+          props.onNotice(t('desktop.bots.queuedFirstForNextTurn'));
+        }
       },
     );
   }
@@ -661,6 +669,7 @@ export function SecondarySessionPane(props: {
         showSpeechCollar={false}
         models={props.models}
         activeRun={activeRun()}
+        pendingAskUser={hasPendingAskUser()}
         queuedRuns={queuedRuns()}
         userHistory={userHistory()}
         draft={draft()}

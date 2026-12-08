@@ -60,6 +60,35 @@ export const ASK_USER_SPEC: BuiltinToolSpec = defineBuiltinTool({
   exposure: 'direct',
 });
 
+const DIRECT_CHAT_REPLY_NOTE =
+  'The user answered directly in the chat message box. Treat their reply as the answer to your question(s) and continue without reopening the same ask_user card.';
+
+function extractDirectChatReply(response: Data): { text: string; rawText?: string; messageId?: string } | undefined {
+  const answerObj =
+    response.answer && typeof response.answer === 'object' && !Array.isArray(response.answer)
+      ? (response.answer as Data)
+      : undefined;
+  if (answerObj?.answeredViaChatMessage === true) {
+    const text = typeof answerObj.text === 'string' ? answerObj.text.trim() : '';
+    if (!text) return undefined;
+    const rawText = typeof answerObj.rawText === 'string' ? answerObj.rawText.trim() : undefined;
+    const messageId =
+      typeof answerObj.messageId === 'string' && answerObj.messageId.trim() ? answerObj.messageId.trim() : undefined;
+    return { text, ...(rawText ? { rawText } : {}), ...(messageId ? { messageId } : {}) };
+  }
+  if (response.answeredViaChatMessage === true) {
+    const textCandidate =
+      typeof response.text === 'string' ? response.text : typeof response.answer === 'string' ? response.answer : '';
+    const text = textCandidate.trim();
+    if (!text) return undefined;
+    const rawText = typeof response.rawText === 'string' ? response.rawText.trim() : undefined;
+    const messageId =
+      typeof response.messageId === 'string' && response.messageId.trim() ? response.messageId.trim() : undefined;
+    return { text, ...(rawText ? { rawText } : {}), ...(messageId ? { messageId } : {}) };
+  }
+  return undefined;
+}
+
 export async function executeAskUser(deps: { execution: Execution; input: Data; intent: () => void }): Promise<Data> {
   const { execution, input, intent } = deps;
   const run = execution.run;
@@ -116,6 +145,36 @@ export async function executeAskUser(deps: { execution: Execution; input: Data; 
 
   if (response.decision !== 'allow') {
     return { status: 'cancelled', answers: {} };
+  }
+
+  const directReply = extractDirectChatReply(response);
+  if (directReply) {
+    const answers: Record<string, unknown> =
+      normalizedQuestions.length === 1
+        ? { [normalizedQuestions[0]!.id]: directReply.text }
+        : {
+            directReply: directReply.text,
+            questionIds: normalizedQuestions.map((q) => q.id),
+          };
+    return {
+      status: 'answered',
+      answered: true,
+      answeredViaChatMessage: true,
+      replyText: directReply.text,
+      ...(directReply.rawText && directReply.rawText !== directReply.text ? { rawReplyText: directReply.rawText } : {}),
+      ...(directReply.messageId ? { messageId: directReply.messageId } : {}),
+      answers,
+      ...(normalizedQuestions.length > 1
+        ? {
+            questions: normalizedQuestions.map((q) => ({
+              id: q.id,
+              ...(q.header ? { header: q.header } : {}),
+              question: q.question,
+            })),
+          }
+        : {}),
+      note: DIRECT_CHAT_REPLY_NOTE,
+    };
   }
 
   const rawAnswer = typeof response.answer === 'string' ? response.answer.trim() : '';

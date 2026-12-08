@@ -19,6 +19,9 @@ import { resolveRunPrincipalId } from '../remote/acl/grants';
 import { OWNER_PRINCIPAL_ID } from '../remote/acl/types';
 import { queryQueuedRuns } from '../storage/indexed-queries';
 import type { WorkspaceStore } from '../storage/sqlite';
+import { findEligibleAskUserForMessage } from './attention';
+
+const MAX_DIRECT_REPLY_CHARS = 16_000;
 
 const steerLog = createLogger('runtime:steer');
 
@@ -265,8 +268,41 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
       let fallbackReason: SteerFallbackReason = 'NO_ACTIVE_TURN';
       const models = getModels();
       const domains = getDomains();
+      const clientReqId =
+        typeof input.requestId === 'string' && input.requestId.trim()
+          ? input.requestId.trim().slice(0, 120)
+          : randomUUID();
+      const fallbackRequestId = `steer-fallback:${clientReqId}`;
 
-      if (activeEntry) {
+      // If this exact client request already resolved a pending ask_user card, delegate straight
+      // to `conversations.send` so fingerprint validation and idempotent replay stay authoritative.
+      const priorRecord =
+        typeof input.requestId === 'string' && input.requestId.trim().length > 0
+          ? (store.get(STORE_TABLES.conversation_requests, `${botId}:${fallbackRequestId}`) as
+              | (Item & { resolvedAttentionId?: string })
+              | undefined)
+          : undefined;
+      const hasPriorDirectReply = Boolean(priorRecord?.resolvedAttentionId);
+
+      const renderedDirectReply = attachmentIds.length === 0 ? renderMentionDisplayText(steerText).trim() : '';
+      const canResolveAskUserDirectly =
+        hasPriorDirectReply ||
+        (renderedDirectReply.length > 0 &&
+          renderedDirectReply.length <= MAX_DIRECT_REPLY_CHARS &&
+          Boolean(
+            findEligibleAskUserForMessage(store, {
+              botId,
+              sessionId,
+              callerPrincipalId,
+              callerOrigin: explicitOrigin,
+            }),
+          ));
+
+      if (canResolveAskUserDirectly) {
+        fallbackReason = activeEntry ? 'INPUT_BOUNDARY_BUSY' : 'NO_ACTIVE_TURN';
+      }
+
+      if (activeEntry && !canResolveAskUserDirectly) {
         const [activeRunId] = activeEntry;
         const currentRun = get(activeRunId);
         if (currentRun && (currentRun.status === 'running' || currentRun.status === 'dispatching')) {
@@ -313,18 +349,22 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
 
       const sendHandler = domains?.handlers['conversations.send'];
       if (!sendHandler) throw new HostError('ACTION_UNAVAILABLE');
-      const clientReqId =
-        typeof input.requestId === 'string' && input.requestId.trim()
-          ? input.requestId.trim().slice(0, 120)
-          : randomUUID();
       const submitted = (await sendHandler({
         botId,
         sessionId,
-        requestId: `steer-fallback:${clientReqId}`,
+        requestId: fallbackRequestId,
         text: steerText,
         ...(attachmentIds.length ? { attachmentIds } : {}),
         ...(explicitOrigin ? { origin: explicitOrigin } : {}),
-      })) as { sessionId: string; messageId: string; runId: string };
+      })) as { sessionId: string; messageId: string; runId: string; resolvedAttentionId?: string };
+      if (submitted.resolvedAttentionId) {
+        return {
+          delivery: 'answered_input',
+          runId: submitted.runId,
+          messageId: submitted.messageId,
+          resolvedAttentionId: submitted.resolvedAttentionId,
+        } satisfies SteerDeliveryResult;
+      }
       let reordered = false;
       if (fallbackReason !== 'CROSS_PRINCIPAL_ACTIVE_TURN') {
         store.transaction(() => {

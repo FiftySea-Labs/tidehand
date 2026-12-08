@@ -24,6 +24,7 @@ import {
   getBotGrantMode,
   isOwnerPolicy,
   OWNER_PRINCIPAL_ID,
+  resolveOriginPrincipalId,
   type PrincipalAclPolicy,
   type RemoteAclStore,
 } from '../remote/acl';
@@ -66,6 +67,7 @@ import type { RunCapabilityProbes } from '../capabilities/evaluate-run';
 import type { MemorySnapshot } from '../context/memory-helpers';
 import { createTurnContextSessionStore } from '../context/turn-context';
 import { removeSessionMemorySnapshots } from './memory-prompt';
+import { isEligibleDirectReplyPayload, tryResolvePendingAskUserByMessage } from './bots/ask-user-direct-reply';
 import { createBotAutoCompactor } from './bots/auto-compaction';
 import { deleteBotCascade, previewBotDeletion } from './bots/bot-deletion';
 import {
@@ -332,7 +334,12 @@ export function createBots(
       const previous = store.get<ConversationRequest>('conversation_requests', botId + ':' + key);
       if (previous) {
         if (previous.fingerprint !== fingerprint) throw new HostError('REQUEST_CONFLICT');
-        return { sessionId: previous.sessionId, messageId: previous.messageId, runId: previous.runId };
+        return {
+          sessionId: previous.sessionId,
+          messageId: previous.messageId,
+          runId: previous.runId,
+          ...(previous.resolvedAttentionId ? { resolvedAttentionId: previous.resolvedAttentionId } : {}),
+        };
       }
       active(botId);
       const session = requestedSession
@@ -345,6 +352,46 @@ export function createBots(
             undefined,
             { ownerPrincipalId: callerPrincipalId, visibility: requestedVisibility },
           );
+      if (
+        requestedSession &&
+        isEligibleDirectReplyPayload({
+          rawText,
+          hasAttachments: rawAttachments.length > 0,
+          hasReplyToMessageId: Boolean(replyToMessageId),
+          hasModelOverride: Boolean(modelOverride),
+          isRetry: Boolean(retry),
+        })
+      ) {
+        const directMessageId = id();
+        const resolved = tryResolvePendingAskUserByMessage(store, {
+          botId,
+          sessionId: session.id,
+          requestId: key,
+          messageId: directMessageId,
+          rawText: messageText,
+          callerPrincipalId,
+          callerOrigin: explicitOrigin,
+        });
+        if (resolved) {
+          writeMessage(session, 'user', messageText, {
+            id: directMessageId,
+            runId: resolved.sessionRunId,
+            answeredAttentionId: resolved.attentionId,
+          });
+          const result = {
+            sessionId: session.id,
+            messageId: directMessageId,
+            runId: resolved.waitingRunId,
+            resolvedAttentionId: resolved.attentionId,
+          };
+          store.put<ConversationRequest>(STORE_TABLES.conversation_requests, {
+            id: botId + ':' + key,
+            fingerprint,
+            ...result,
+          });
+          return result;
+        }
+      }
       const oldMessageId = retry?.request.input?.messageId;
       if (
         retry &&
@@ -461,7 +508,49 @@ export function createBots(
       const previous = store.get<ConversationRequest>('conversation_requests', key);
       if (previous) {
         if (previous.fingerprint !== fingerprint) throw new HostError('REQUEST_CONFLICT');
-        return { sessionId: previous.sessionId, messageId: previous.messageId, runId: previous.runId, deduped: true };
+        return {
+          sessionId: previous.sessionId,
+          messageId: previous.messageId,
+          runId: previous.runId,
+          ...(previous.resolvedAttentionId ? { resolvedAttentionId: previous.resolvedAttentionId } : {}),
+          deduped: true,
+        };
+      }
+      const isDirectChannelDm = params.origin?.chatType !== 'group';
+      if (
+        isDirectChannelDm &&
+        existing &&
+        isEligibleDirectReplyPayload({
+          rawText,
+          hasAttachments: rawAttachments.length > 0,
+        })
+      ) {
+        const callerPrincipalId = resolveOriginPrincipalId(params.origin);
+        const directMessageId = id();
+        const resolved = tryResolvePendingAskUserByMessage(store, {
+          botId: params.botId,
+          sessionId: session.id,
+          requestId: params.requestId,
+          messageId: directMessageId,
+          rawText: messageText,
+          callerPrincipalId,
+          callerOrigin: params.origin,
+        });
+        if (resolved) {
+          writeMessage(session, 'user', messageText, {
+            id: directMessageId,
+            runId: resolved.sessionRunId,
+            answeredAttentionId: resolved.attentionId,
+          });
+          const result = {
+            sessionId: session.id,
+            messageId: directMessageId,
+            runId: resolved.sessionRunId,
+            resolvedAttentionId: resolved.attentionId,
+          };
+          store.put<ConversationRequest>(STORE_TABLES.conversation_requests, { id: key, fingerprint, ...result });
+          return { ...result, deduped: true };
+        }
       }
       const boundAttachments =
         rawAttachments.length && attachments ? attachments.bindToSession(params.botId, session.id, rawAttachments) : [];

@@ -1,12 +1,97 @@
 import { randomUUID } from 'node:crypto';
 import { extractAttentionPresentation, isTerminalRunStatus } from '@tidehand/remote-protocol';
 import { HostError, type Data, type Handlers, type Item, type Run, type Store } from '../../shared/host';
-import { HIGH_RISK_SENSITIVE_REASONS, isUnattendedFailClosedRun } from '../policy/trusted-policy';
+import { STORE_TABLES } from '../../shared/store-tables';
+import {
+  HIGH_RISK_SENSITIVE_REASONS,
+  isNonOwnerChannelOrigin,
+  isUnattendedFailClosedRun,
+} from '../policy/trusted-policy';
+import { resolveOriginPrincipalId, resolveRunPrincipalId } from '../remote/acl/grants';
 import { resolveAttentionRunLineage } from './attention-lineage';
 import { buildAttentionPresentation, truncateUtf8Safe } from './attention-presenter';
 import { queryAttentionRecords, queryPendingAttentionRecords } from '../storage/indexed-queries';
 
 const MAX_FULL_PAYLOAD_RPC_BYTES = 512 * 1024;
+const MAX_DIRECT_REPLY_CHARS = 16_000;
+
+export interface AskUserDirectReplyQuery {
+  botId: string;
+  sessionId: string;
+  callerPrincipalId: string;
+  callerOrigin?: Data;
+}
+
+export interface AskUserDirectReplyTarget {
+  record: AttentionRecord;
+  waitingRun: Run;
+  sessionRunId: string;
+  isDirectSessionMatch: boolean;
+}
+
+export interface AskUserDirectReplyParams extends AskUserDirectReplyQuery {
+  requestId: string;
+  messageId: string;
+  renderedText: string;
+  rawText: string;
+}
+
+export interface AskUserDirectReplyResolution {
+  attentionId: string;
+  version: number;
+  waitingRunId: string;
+  sessionRunId: string;
+}
+
+interface AskUserDirectReplyPort {
+  findEligibleAskUser(query: AskUserDirectReplyQuery): AskUserDirectReplyTarget | undefined;
+  resolveAskUserByMessage(params: AskUserDirectReplyParams): AskUserDirectReplyResolution | undefined;
+}
+
+const directReplyPortsByStore = new WeakMap<Store, Set<AskUserDirectReplyPort>>();
+
+function registerDirectReplyPort(store: Store, port: AskUserDirectReplyPort): void {
+  let ports = directReplyPortsByStore.get(store);
+  if (!ports) {
+    ports = new Set();
+    directReplyPortsByStore.set(store, ports);
+  }
+  ports.add(port);
+}
+
+/**
+ * Finds the active eligible pending `ask_user` attention card for `(botId, sessionId)`
+ * owned by a live `createAttention` instance bound to `store`.
+ */
+export function findEligibleAskUserForMessage(
+  store: Store,
+  query: AskUserDirectReplyQuery,
+): AskUserDirectReplyTarget | undefined {
+  const ports = directReplyPortsByStore.get(store);
+  if (!ports) return undefined;
+  for (const port of ports) {
+    const match = port.findEligibleAskUser(query);
+    if (match) return match;
+  }
+  return undefined;
+}
+
+/**
+ * Atomically resolves a matching pending `ask_user` attention card bound to `store`
+ * using the user's direct chat reply. Returns `undefined` when no eligible card exists.
+ */
+export function resolveAskUserByMessageForStore(
+  store: Store,
+  params: AskUserDirectReplyParams,
+): AskUserDirectReplyResolution | undefined {
+  const ports = directReplyPortsByStore.get(store);
+  if (!ports) return undefined;
+  for (const port of ports) {
+    const resolved = port.resolveAskUserByMessage(params);
+    if (resolved) return resolved;
+  }
+  return undefined;
+}
 
 export type AttentionRecord = Item & {
   version: number;
@@ -29,18 +114,25 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
   const listeners = new Set<AttentionListener>();
 
   function close(record: AttentionRecord, status: string, value?: Data) {
-    fullPayloads.delete(record.id);
-    const updated = store.put<AttentionRecord>('attention_requests', {
+    const updated = store.put<AttentionRecord>(STORE_TABLES.attention_requests, {
       ...record,
       status,
       version: record.version + 1,
     });
-    for (const listener of listeners) {
-      try {
-        listener.onSettled?.(updated);
-      } catch {
-        /* ignore listener errors */
+    const notifySettled = () => {
+      fullPayloads.delete(record.id);
+      for (const listener of listeners) {
+        try {
+          listener.onSettled?.(updated);
+        } catch {
+          /* ignore listener errors */
+        }
       }
+    };
+    if (typeof store.afterCommit === 'function') {
+      store.afterCommit(notifySettled);
+    } else {
+      notifySettled();
     }
     return { updated, value };
   }
@@ -298,8 +390,256 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
     return settled;
   }
 
+  function isGroupRun(run: Run): boolean {
+    return (
+      run.request.trigger === 'group_message' ||
+      run.request.origin?.isGroupChat === true ||
+      Boolean(run.request.target.groupChatId) ||
+      (run.request.origin?.kind === 'channel' && run.request.origin?.chatType === 'group')
+    );
+  }
+
+  function findEligibleAskUser(query: AskUserDirectReplyQuery): AskUserDirectReplyTarget | undefined {
+    const botId = query.botId.trim();
+    const sessionId = query.sessionId.trim();
+    if (!botId || !sessionId) return undefined;
+    if (query.callerOrigin?.kind === 'channel' && query.callerOrigin.chatType === 'group') {
+      return undefined;
+    }
+    // Defense-in-depth: non-owner channel origins must ALWAYS resolve to their channel_guest principal,
+    // never to `owner`, regardless of what callerPrincipalId was passed.
+    const callerPrincipalId = isNonOwnerChannelOrigin(query.callerOrigin)
+      ? resolveOriginPrincipalId(query.callerOrigin)
+      : query.callerPrincipalId.trim() || resolveOriginPrincipalId(query.callerOrigin);
+    const pendingRecords = queryPendingAttentionRecords<AttentionRecord>(store);
+    if (pendingRecords.length === 0) return undefined;
+
+    const pendingByRun = new Map<string, AttentionRecord[]>();
+    for (const item of pendingRecords) {
+      if (item.status !== 'pending') continue;
+      const list = pendingByRun.get(item.runId);
+      if (list) list.push(item);
+      else pendingByRun.set(item.runId, [item]);
+    }
+
+    const nowMs = now();
+    const candidates: AskUserDirectReplyTarget[] = [];
+    for (const record of pendingRecords) {
+      if (record.status !== 'pending' || record.kind !== 'input') continue;
+      if (!answers.has(record.id)) continue;
+      if (record.expiresAt !== undefined && nowMs >= record.expiresAt) continue;
+
+      const d = record.details ?? {};
+      // Explicit allowlist: ONLY `ask_user` cards may ever be resolved by a direct chat reply.
+      if (d.type !== 'ask_user') continue;
+      if (
+        d.secretHandoff === true ||
+        d.ephemeralPrivacy === true ||
+        d.requesterOnly === true ||
+        d.ownerDmOnly === true ||
+        d.approvalRoute === 'owner_dm_only' ||
+        d.nonBypassableOnTrustedUpgrade === true
+      ) {
+        continue;
+      }
+
+      const waitingRun = getRun(record.runId);
+      if (waitingRun?.status !== 'waiting_input') continue;
+      if (isGroupRun(waitingRun)) continue;
+
+      // Never resolve while a sibling approval or non-ask_user input card is simultaneously pending on the same run.
+      const siblingPending = pendingByRun.get(waitingRun.id) ?? [];
+      if (
+        siblingPending.some(
+          (other) => other.id !== record.id && (other.kind !== 'input' || other.details?.type !== 'ask_user'),
+        )
+      ) {
+        continue;
+      }
+
+      const isDirectSessionMatch =
+        waitingRun.request.executor.kind === 'bot' &&
+        waitingRun.request.executor.id === botId &&
+        waitingRun.request.target.sessionId === sessionId;
+
+      let rootRun: Run | undefined;
+      if (!isDirectSessionMatch) {
+        if (d.rootBotId !== botId || d.rootSessionId !== sessionId) continue;
+        if (typeof d.rootGroupChatId === 'string' && d.rootGroupChatId.trim().length > 0) continue;
+        if (typeof d.rootGroupSessionId === 'string' && d.rootGroupSessionId.trim().length > 0) continue;
+        if (waitingRun.request.detachFromParent === true || waitingRun.request.origin?.asyncTask === true) {
+          continue;
+        }
+        const rootRunId =
+          typeof d.rootRunId === 'string' && d.rootRunId.trim().length > 0 ? d.rootRunId.trim() : undefined;
+        // Fail closed: delegated child cards must trace back to a live non-detached root run.
+        if (!rootRunId) continue;
+        rootRun = getRun(rootRunId);
+        if (
+          !rootRun ||
+          isTerminalRunStatus(rootRun.status) ||
+          isGroupRun(rootRun) ||
+          rootRun.request.detachFromParent === true ||
+          rootRun.request.origin?.asyncTask === true
+        ) {
+          continue;
+        }
+        if (Array.isArray(d.ancestorRunIds)) {
+          let detachedAncestor = false;
+          for (const ancestorId of d.ancestorRunIds) {
+            if (typeof ancestorId !== 'string' || !ancestorId.trim()) continue;
+            const ancestorRun = getRun(ancestorId.trim());
+            if (
+              ancestorRun &&
+              (ancestorRun.request.detachFromParent === true ||
+                ancestorRun.request.origin?.asyncTask === true ||
+                isGroupRun(ancestorRun))
+            ) {
+              detachedAncestor = true;
+              break;
+            }
+          }
+          if (detachedAncestor) continue;
+        }
+      }
+
+      const effectiveOwnerRun = isDirectSessionMatch ? waitingRun : (rootRun ?? waitingRun);
+      const effectivePrincipalId = resolveRunPrincipalId(effectiveOwnerRun);
+      if (callerPrincipalId !== effectivePrincipalId) continue;
+      if (!isDirectSessionMatch) {
+        const explicitChildPrincipal =
+          typeof waitingRun.request.origin?.principalId === 'string' && waitingRun.request.origin.principalId.trim()
+            ? waitingRun.request.origin.principalId.trim()
+            : undefined;
+        if (explicitChildPrincipal && explicitChildPrincipal !== callerPrincipalId) continue;
+      }
+
+      const runOrigin = effectiveOwnerRun.request.origin;
+      const callerOrigin = query.callerOrigin;
+      if (runOrigin?.kind === 'channel' && callerOrigin?.kind === 'channel') {
+        const runChannelId = typeof runOrigin.channelId === 'string' ? runOrigin.channelId.trim() : '';
+        const callerChannelId = typeof callerOrigin.channelId === 'string' ? callerOrigin.channelId.trim() : '';
+        const runSenderId = typeof runOrigin.senderId === 'string' ? runOrigin.senderId.trim() : '';
+        const callerSenderId = typeof callerOrigin.senderId === 'string' ? callerOrigin.senderId.trim() : '';
+        // Fail closed when either channel message is missing channelId/senderId or disagrees on ownership.
+        if (!runChannelId || !callerChannelId || runChannelId !== callerChannelId) {
+          continue;
+        }
+        if (!runSenderId || !callerSenderId || runSenderId !== callerSenderId) {
+          continue;
+        }
+        if (Boolean(runOrigin.isOwner) !== Boolean(callerOrigin.isOwner)) {
+          continue;
+        }
+      }
+
+      candidates.push({
+        record,
+        waitingRun,
+        sessionRunId: isDirectSessionMatch ? waitingRun.id : (rootRun?.id ?? waitingRun.id),
+        isDirectSessionMatch,
+      });
+    }
+
+    if (candidates.length === 0) return undefined;
+    candidates.sort(
+      (a, b) =>
+        (a.isDirectSessionMatch === b.isDirectSessionMatch ? 0 : a.isDirectSessionMatch ? -1 : 1) ||
+        a.record.createdAt - b.record.createdAt ||
+        a.record.id.localeCompare(b.record.id),
+    );
+    return candidates[0];
+  }
+
+  function resolveAskUserByMessage(params: AskUserDirectReplyParams): AskUserDirectReplyResolution | undefined {
+    const cleanRendered = params.renderedText.trim();
+    if (!cleanRendered || cleanRendered.length > MAX_DIRECT_REPLY_CHARS) return undefined;
+
+    let pendingWakeup: (() => void) | undefined;
+    const resolution = store.transaction(() => {
+      const target = findEligibleAskUser(params);
+      if (!target) return undefined;
+      const { record, waitingRun, sessionRunId } = target;
+      const ruleId = waitingRun.request.origin?.scheduleId;
+      const rule = typeof ruleId === 'string' ? store.get(STORE_TABLES.schedules, ruleId) : undefined;
+      if (
+        typeof ruleId === 'string' &&
+        (!rule ||
+          rule.version !== waitingRun.request.origin?.scheduleVersion ||
+          (waitingRun.request.trigger === 'schedule' && rule.enabled !== true))
+      ) {
+        invalidate((item) => item.id === record.id, 'revoked');
+        return undefined;
+      }
+      if (record.expiresAt !== undefined && now() >= record.expiresAt) {
+        invalidate((item) => item.id === record.id, 'expired');
+        return undefined;
+      }
+
+      const recordWithMeta: AttentionRecord = {
+        ...record,
+        details: {
+          ...record.details,
+          resolvedViaChatMessage: true,
+          resolvedByMessageId: params.messageId,
+        },
+      };
+      const { updated } = close(recordWithMeta, 'approved');
+      store.put(STORE_TABLES.attention_responses, {
+        id: params.requestId,
+        attentionId: record.id,
+        intent: 'allow',
+        answer: cleanRendered,
+        resolvedViaChatMessage: true,
+        messageId: params.messageId,
+        responseVersion: updated.version,
+      });
+
+      const directPayload: Data = {
+        answeredViaChatMessage: true,
+        text: cleanRendered,
+        rawText: params.rawText,
+        messageId: params.messageId,
+      };
+      const value: Data = {
+        decision: 'allow',
+        answeredViaChatMessage: true,
+        answer: directPayload,
+        text: cleanRendered,
+        rawText: params.rawText,
+        messageId: params.messageId,
+      };
+      const resolveCallback = () => {
+        answers.get(record.id)?.(value);
+      };
+      if (typeof store.afterCommit === 'function') {
+        store.afterCommit(resolveCallback);
+      } else {
+        pendingWakeup = resolveCallback;
+      }
+      return {
+        attentionId: record.id,
+        version: updated.version,
+        waitingRunId: waitingRun.id,
+        sessionRunId,
+      };
+    });
+
+    if (pendingWakeup) {
+      pendingWakeup();
+    }
+    return resolution;
+  }
+
+  registerDirectReplyPort(store, {
+    findEligibleAskUser,
+    resolveAskUserByMessage,
+  });
+
   return {
     handlers,
+    findEligibleAskUser,
+    resolveAskUserByMessage,
     get(attentionId: string) {
       return store.get<AttentionRecord>('attention_requests', attentionId);
     },
