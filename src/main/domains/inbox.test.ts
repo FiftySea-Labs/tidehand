@@ -998,17 +998,17 @@ test('Unified Inbox matches real host schemas, action contracts, degradation rec
   }
 });
 
-test('AC-UX-9: Unified Inbox localizes pending and resolved attention titles to host locale and preserves titleLocalized for clients', () => {
+test('AC-UX-9: Unified Inbox localizes pending and resolved attention titles to host locale, clips titleTarget, and supports legacy fallbacks', () => {
   const { store, cleanup } = makeTempStore();
   try {
     const now = Date.now();
     store.put('settings', { id: 'desktop', language: 'zh-CN' });
-    store.put('bots', { id: 'bot-adou', name: '阿斗', archived: false, updatedAt: now });
+    store.put('bots', { id: 'bot-default', name: '默认助手', archived: false, updatedAt: now });
     store.put('runs', {
       id: 'run-handoff',
       status: 'succeeded',
       request: {
-        executor: { kind: 'bot', id: 'bot-adou' },
+        executor: { kind: 'bot', id: 'bot-default' },
         target: { sessionId: 'sess-main' },
       },
       createdAt: now - 2_000,
@@ -1025,7 +1025,7 @@ test('AC-UX-9: Unified Inbox localizes pending and resolved attention titles to 
         data: { messages: 2, categories: ['bot_identity', 'current_input'] },
       },
       'approval',
-      { executor: { kind: 'bot', id: 'bot-adou' } },
+      { executor: { kind: 'bot', id: 'bot-default' } },
     );
     const providerPres = buildAttentionPresentation(
       {
@@ -1034,11 +1034,11 @@ test('AC-UX-9: Unified Inbox localizes pending and resolved attention titles to 
         handoffReason: 'provider_change',
         from: 'conn-ds',
         fromName: 'DeepSeek',
-        destination: { name: 'MiniMax (CN)', modelId: 'MiniMax-M3.1-Flash' },
+        destination: { name: 'MiniMax (CN)', modelId: `MiniMax-${'x'.repeat(160)}` },
         data: { messages: 2, categories: ['bot_identity', 'current_input'] },
       },
       'approval',
-      { executor: { kind: 'bot', id: 'bot-adou' } },
+      { executor: { kind: 'bot', id: 'bot-default' } },
     );
 
     store.put('attention_requests', {
@@ -1066,15 +1066,24 @@ test('AC-UX-9: Unified Inbox localizes pending and resolved attention titles to 
       },
       createdAt: now - 5_000,
     });
+    store.put('attention_requests', {
+      id: 'att-legacy-bare',
+      version: 1,
+      runId: 'run-handoff',
+      kind: 'approval',
+      status: 'approved',
+      details: {},
+      createdAt: now - 6_000,
+    });
 
     const inbox = createUnifiedInbox({ store, now: () => now });
     const snap = inbox.collectSnapshot();
 
     const pendingItem = snap.items.find((i) => i.ref === 'att-pending-switch');
     assert.ok(pendingItem);
-    assert.equal(pendingItem.title, '切换模型供应商 · MiniMax (CN) · MiniMax-M3.1-Flash');
+    assert.ok(pendingItem.title.startsWith('切换模型供应商 · MiniMax (CN) · MiniMax-'));
     assert.equal(pendingItem.titleLocalized?.key, 'attention.intent.modelProviderSwitch');
-    assert.equal(pendingItem.titleTarget, 'MiniMax (CN) · MiniMax-M3.1-Flash');
+    assert.ok(pendingItem.titleTarget && pendingItem.titleTarget.length <= 120);
 
     const resolvedItem = snap.resolved.find((r) => r.ref === 'att-resolved-fallback');
     assert.ok(resolvedItem);
@@ -1082,12 +1091,49 @@ test('AC-UX-9: Unified Inbox localizes pending and resolved attention titles to 
     assert.equal(resolvedItem.titleLocalized?.key, 'attention.intent.modelHandoff');
     assert.equal(resolvedItem.titleTarget, 'MiniMax (CN) · MiniMax-M3.1-Flash');
 
+    const bareLegacyItem = snap.resolved.find((r) => r.ref === 'att-legacy-bare');
+    assert.ok(bareLegacyItem);
+    assert.equal(bareLegacyItem.title, '确认执行操作');
+    assert.equal(bareLegacyItem.titleLocalized?.key, 'attention.intent.genericApproval');
+
     // Clients with a different active UI locale can dynamically re-localize via formatLocalizedInboxTitle.
     const tEn = translateForMain('en');
-    const enTitle = formatLocalizedInboxTitle(resolvedItem, (k, p) =>
-      (tEn as (key: string, params?: Record<string, string | number>) => string)(k, p),
+    const enTranslate = (k: string, p?: Record<string, string | number>) =>
+      (tEn as (key: string, params?: Record<string, string | number>) => string)(k, p);
+    assert.equal(
+      formatLocalizedInboxTitle(resolvedItem, enTranslate),
+      'Switch to fallback model · MiniMax (CN) · MiniMax-M3.1-Flash',
     );
-    assert.equal(enTitle, 'Switch to fallback model · MiniMax (CN) · MiniMax-M3.1-Flash');
+    assert.equal(formatLocalizedInboxTitle(bareLegacyItem, enTranslate), 'Approve action');
+
+    // Legacy host fallback snapshot preserves titleLocalized and clips titleTarget for client re-localization.
+    const legacySnap = buildLegacyInboxSnapshot({
+      nowMs: now,
+      botNames: new Map([['bot-default', '默认助手']]),
+      attentions: [
+        {
+          id: 'att-legacy-snap',
+          version: 1,
+          runId: 'run-handoff',
+          kind: 'approval',
+          status: 'approved',
+          createdAt: now - 3_000,
+          details: {
+            botId: 'bot-default',
+            presentation: providerPres.presentation,
+          },
+        },
+      ],
+    });
+    const legacyResolved = legacySnap.resolved.find((r) => r.ref === 'att-legacy-snap');
+    assert.ok(legacyResolved);
+    assert.equal(legacyResolved.titleLocalized?.key, 'attention.intent.modelProviderSwitch');
+    assert.ok(legacyResolved.titleTarget && legacyResolved.titleTarget.length <= 120);
+    const tZh = translateForMain('zh-CN');
+    const zhTitle = formatLocalizedInboxTitle(legacyResolved, (k, p) =>
+      (tZh as (key: string, params?: Record<string, string | number>) => string)(k, p),
+    );
+    assert.ok(zhTitle.startsWith('切换模型供应商 · MiniMax (CN) · MiniMax-'));
   } finally {
     cleanup();
   }

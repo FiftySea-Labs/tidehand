@@ -416,10 +416,16 @@ export function buildLegacyInboxSnapshot(params: {
             };
 
     const pres = extractAttentionPresentation(details);
+    const trimmedTarget = pres?.targetLabel?.trim();
+    const clippedTarget = trimmedTarget
+      ? trimmedTarget.length > 120
+        ? `${trimmedTarget.slice(0, 119)}…`
+        : trimmedTarget
+      : undefined;
     const summary =
       (pres
-        ? pres.targetLabel
-          ? `${pres.intentTitle.fallback} · ${pres.targetLabel}`
+        ? clippedTarget
+          ? `${pres.intentTitle.fallback} · ${clippedTarget}`
           : pres.intentTitle.fallback
         : undefined) ||
       (typeof details.summary === 'string' && details.summary.trim()) ||
@@ -429,7 +435,7 @@ export function buildLegacyInboxSnapshot(params: {
     const titleMeta = pres
       ? {
           titleLocalized: pres.intentTitle,
-          ...(pres.targetLabel ? { titleTarget: pres.targetLabel } : {}),
+          ...(clippedTarget ? { titleTarget: clippedTarget } : {}),
         }
       : {};
 

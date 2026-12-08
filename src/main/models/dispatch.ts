@@ -273,8 +273,8 @@ export async function dispatch(
       : undefined;
   const handoffPolicy = readCrossProviderHandoffPolicy(store);
   const explicitSwitch = Boolean(
-    !nonOwnerOrigin &&
-      !isGroupChannel &&
+    !isolatedPrincipalSession &&
+      !isUnattendedFailClosedRun(run) &&
       run.request.trigger !== 'memory_review' &&
       run.request.trigger !== 'memory_curation' &&
       run.request.trigger !== 'flow_retrospective' &&
@@ -640,6 +640,7 @@ export async function dispatch(
         attemptedCount: attempted.size,
         selectionKind: selection.kind,
         effectiveCandidates: snapshot.effective?.candidates,
+        snapshotCandidates: snapshot.candidates,
         targetConnectionId: connection.id,
       });
       const handoff = await execution.ask(

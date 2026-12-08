@@ -34,19 +34,24 @@ export function summarizeAttention(
   const pres = extractAttentionPresentation(att.details);
   if (pres) {
     const intent = resolveLocalizedText(pres.intentTitle, translateAny);
-    const target = pres.targetLabel ? ` · ${pres.targetLabel}` : '';
+    const clippedTarget = pres.targetLabel ? clip(pres.targetLabel, 120) : '';
+    const target = clippedTarget ? ` · ${clippedTarget}` : '';
     const body = pres.notification?.body ? resolveLocalizedText(pres.notification.body, translateAny) : '';
     return {
       title: clip(`${intent}${target}`, 160),
       summary: clip(body || `${intent}${target}`, 240),
       titleLocalized: pres.intentTitle,
-      ...(pres.targetLabel ? { titleTarget: pres.targetLabel } : {}),
+      ...(clippedTarget ? { titleTarget: clippedTarget } : {}),
     };
   }
-  const fallback =
-    clip(att.details.summary, 180) ||
-    clip(att.details.title, 180) ||
-    clip(att.details.toolName, 120) ||
-    (att.kind === 'approval' ? 'Tool approval requested' : 'Input requested');
-  return { title: fallback, summary: fallback };
+  const rawFallback = clip(att.details.summary, 180) || clip(att.details.title, 180) || clip(att.details.toolName, 120);
+  if (rawFallback) {
+    return { title: rawFallback, summary: rawFallback };
+  }
+  const genericLocalized: LocalizedText =
+    att.kind === 'approval'
+      ? { key: 'attention.intent.genericApproval', fallback: 'Approve action' }
+      : { key: 'attention.intent.genericInput', fallback: 'Input needed' };
+  const resolved = clip(resolveLocalizedText(genericLocalized, translateAny), 160);
+  return { title: resolved, summary: resolved, titleLocalized: genericLocalized };
 }

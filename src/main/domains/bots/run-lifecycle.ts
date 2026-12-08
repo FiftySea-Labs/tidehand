@@ -19,8 +19,9 @@ import { toPromptMemories, type MemorySnapshot } from '../../context/memory-help
 import { appendSystemBlocks, promptBlock, renderSystemSegments } from '../../context/segments';
 import { computeHarnessSessionKey } from '../../context/session-keys';
 import { HARNESS_DESCRIPTORS } from '../../models/harness-descriptors';
-import { defaultSelection } from '../../models/settings';
+import { defaultSelection, savedDefaultSelection } from '../../models/settings';
 import type { Kind } from '../../models/types';
+import { isInteractiveBotMessage } from '../../policy/run-origin';
 import {
   createTurnContextSessionStore,
   prependTurnContext,
@@ -282,7 +283,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     const profileAllowed = isOwnerInteractive1on1 && run.request.trigger !== 'follow_up';
     const userProfile = profileAllowed ? getUserProfile?.() : undefined;
     const activeSelection = run.request.modelOverride ?? bot.selection;
-    const effectiveSelection = activeSelection ?? defaultSelection(store, 'bot');
+    const explicitSelection = activeSelection ?? savedDefaultSelection(store, 'bot');
     const windowTokens = resolveContextWindow(store, activeSelection);
     const compaction = historyScope === 'none' ? undefined : latestCompaction(store, bot.id, session.id);
     const sessionMode =
@@ -810,7 +811,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         // Web search is a foundational default-on capability for normal BOT runs
         // and disabled only for non-interactive follow-up evaluations.
         ...(run.request.trigger !== 'follow_up' ? { allowWebSearch: true } : {}),
-        ...(run.request.trigger === 'bot_message' && effectiveSelection?.kind === 'direct'
+        ...(isInteractiveBotMessage(run) && !nonOwnerRun && !isGroupChannel && explicitSelection?.kind === 'direct'
           ? { explicitModelSwitch: true }
           : {}),
         ...(hasImages ? { hasImages: true } : {}),

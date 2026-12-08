@@ -1,4 +1,4 @@
-import type { UnifiedInboxItem } from '@tidehand/remote-protocol';
+import { formatLocalizedInboxTitle, type UnifiedInboxItem } from '@tidehand/remote-protocol';
 import { createSignal, Match, Show, Switch } from 'solid-js';
 import { go } from '../../../app/navigation';
 import { usePreferences } from '../../../i18n/preferences';
@@ -117,7 +117,7 @@ export function InboxItemBody(props: {
       fallback={
         <div class="uinbox-inline-row">
           <div class="uinbox-inline-copy">
-            <p class="uinbox-inline-title">{item().title}</p>
+            <p class="uinbox-inline-title">{formatLocalizedInboxTitle(item(), translate)}</p>
             <Show when={item().summary && item().summary !== item().title}>
               <p class="uinbox-inline-sub">{item().summary}</p>
             </Show>
@@ -523,7 +523,7 @@ export function InboxItemBody(props: {
       <Match when={item().kind === 'follow_up'}>
         <div class="uinbox-inline-row">
           <div class="uinbox-inline-copy">
-            <p class="uinbox-inline-title">{item().title}</p>
+            <p class="uinbox-inline-title">{formatLocalizedInboxTitle(item(), translate)}</p>
             <Show when={item().summary && item().summary !== item().title}>
               <p class="uinbox-inline-sub">{item().summary}</p>
             </Show>

@@ -1,26 +1,32 @@
 import { createHash } from 'node:crypto';
 import type { Data, ModelSelection, PromptMessage, Run, ToolDefinition } from '../../shared/host';
+import type { Candidate } from './routes';
 import type { CandidateConfig, Connection, Model } from './types';
 
 export type ModelHandoffReason = 'fallback' | 'provider_change';
 
 /**
- * Classifies whether a model handoff approval represents a genuine fallback away from the
- * primary route candidate (runtime failover or preflight skip) vs. a direct provider switch.
+ * Classifies whether a model handoff approval represents a genuine fallback away from an
+ * unavailable primary route candidate (runtime failover or preflight ineligibility) vs.
+ * a healthy cross-provider switch (direct change or healthy non-order routing strategy).
  */
 export function classifyModelHandoffReason(params: {
   attemptedCount: number;
   selectionKind: ModelSelection['kind'];
   effectiveCandidates?: readonly CandidateConfig[];
+  snapshotCandidates?: readonly Candidate[];
   targetConnectionId: string;
 }): ModelHandoffReason {
-  const primaryConfiguredConnectionId = params.effectiveCandidates?.find((item) => item.enabled)?.connectionId;
-  const isFallbackHandoff =
-    params.attemptedCount > 1 ||
-    (params.selectionKind !== 'direct' &&
-      Boolean(primaryConfiguredConnectionId) &&
-      params.targetConnectionId !== primaryConfiguredConnectionId);
-  return isFallbackHandoff ? 'fallback' : 'provider_change';
+  if (params.attemptedCount > 1) return 'fallback';
+  if (params.selectionKind !== 'direct') {
+    const primaryConfig = params.effectiveCandidates?.find((item) => item.enabled);
+    if (primaryConfig && params.targetConnectionId !== primaryConfig.connectionId) {
+      const primaryKey = JSON.stringify([primaryConfig.connectionId, primaryConfig.modelId ?? null]);
+      const primaryCandidate = params.snapshotCandidates?.find((candidate) => candidate.key === primaryKey);
+      if (primaryCandidate?.status === 'ineligible') return 'fallback';
+    }
+  }
+  return 'provider_change';
 }
 
 /** Builds the structured `model_handoff` approval request payload for `execution.ask`. */

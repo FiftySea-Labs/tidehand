@@ -42,7 +42,7 @@ import {
   providerFamily,
   providerIdentity,
 } from './provider-pools';
-import { HANDOFF_POLICIES, readCrossProviderHandoffPolicy } from './handoff-policy';
+import { HANDOFF_POLICIES, readCrossProviderHandoffPolicy, savedDefaultSelection } from './handoff-policy';
 import { routeSettings } from './route-settings';
 import { isTrustedCloudPresetHost, normalizeBase, readCredentials } from './network';
 import { modelSupportsTools, parseSelection, readQuota, resolve, writeQuota, TABLE } from './routes';
@@ -118,7 +118,7 @@ function selected(store: Store, scope: DefaultScope = 'flow'): ModelSelection | 
   const bot = store.get(TABLE.settings, 'bot-default');
   return bot ? (bot.selection as ModelSelection | undefined) : flow;
 }
-export { readCrossProviderHandoffPolicy, selected as defaultSelection };
+export { readCrossProviderHandoffPolicy, savedDefaultSelection, selected as defaultSelection };
 
 function canonicalKey(connection: Connection, id: string, supplied?: string): string {
   if (supplied) return supplied;
