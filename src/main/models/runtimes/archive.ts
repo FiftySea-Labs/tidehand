@@ -112,7 +112,7 @@ async function unpackZipRuntime(file: string, destination: string, asset: Runtim
     if (trimmed.startsWith('l')) {
       throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
     }
-    const match = trimmed.match(/^[d\-][rwxstST\-]{9}\s+\S+\s+\S+\s+(\d+)\s+\S+\s+\S+\s+\S+\s+\S+\s+(.+)$/u);
+    const match = trimmed.match(/^[d-][rwxstST-]{9}\s+\S+\s+\S+\s+(\d+)\s+\S+\s+\S+\s+\S+\s+\S+\s+(.+)$/u);
     if (!match) {
       throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
     }

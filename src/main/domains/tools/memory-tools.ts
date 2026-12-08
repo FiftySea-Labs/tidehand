@@ -220,6 +220,7 @@ export async function executeMemoryOrHistoryTool(params: ExecuteMemoryToolParams
             summary: saved.created
               ? `Saved memory "${saved.memory.text.slice(0, 60)}"`
               : `Updated memory "${saved.memory.text.slice(0, 60)}"`,
+            summaryMeta: { op: saved.created ? 'created' : 'updated' },
             ...(saved.beforeSnapshot ? { beforeSnapshot: saved.beforeSnapshot } : {}),
             afterSnapshot: {
               id: saved.memory.id,
@@ -301,6 +302,7 @@ export async function executeMemoryOrHistoryTool(params: ExecuteMemoryToolParams
             targetId: existing.id,
             targetName: existing.text.slice(0, 60),
             summary: `Disabled memory "${existing.text.slice(0, 60)}"`,
+            summaryMeta: { op: 'forgotten' },
             beforeSnapshot: { enabled: existing.enabled },
             afterVersion: revoked.version,
           })

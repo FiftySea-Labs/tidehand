@@ -38,6 +38,18 @@ export {
 } from './error-mapper';
 export { formatStatusLabel } from './status-format';
 export {
+  type ControlActionDomain,
+  type ControlActionFormattable,
+  type ControlActionGroupSummary,
+  type ControlActionSummaryMeta,
+  type ControlActionUndoState,
+  formatControlActionGroupSummary,
+  formatControlActionSummary,
+  partitionControlActions,
+  resolveControlActionDomain,
+  resolveControlActionUndoStates,
+} from './control-action-format';
+export {
   formatCronHuman,
   formatScheduleHuman,
   type ScheduleFrequency,

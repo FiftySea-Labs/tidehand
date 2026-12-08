@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { ControlActionSummaryMeta } from '@tidehand/i18n';
 import {
   type Data,
   type Execution,
@@ -120,6 +121,7 @@ export interface ScheduleToolHooks {
     targetId: string;
     targetName: string;
     summary: string;
+    summaryMeta?: ControlActionSummaryMeta;
     beforeSnapshot?: Data;
     afterVersion: number;
   }): { id: string };
@@ -656,6 +658,19 @@ export async function executeScheduleTool(
           targetId: saved.id,
           targetName: saved.name,
           summary: `Created schedule "${saved.name}" (${saved.frequency}${saved.time ? ` ${saved.time}` : ''})`,
+          summaryMeta: {
+            op: 'created',
+            schedule: {
+              frequency: saved.frequency,
+              ...(saved.date ? { date: saved.date } : {}),
+              ...(saved.time ? { time: saved.time } : {}),
+              ...(typeof saved.weekday === 'number' ? { weekday: saved.weekday } : {}),
+              ...(typeof saved.minute === 'number' ? { minute: saved.minute } : {}),
+              ...(typeof saved.dayOfMonth === 'number' ? { dayOfMonth: saved.dayOfMonth } : {}),
+              ...(typeof saved.intervalMinutes === 'number' ? { intervalMinutes: saved.intervalMinutes } : {}),
+              ...(saved.cronExpr ? { cronExpr: saved.cronExpr } : {}),
+            },
+          },
           afterVersion: saved.version,
         })
       : undefined;
@@ -824,6 +839,19 @@ export async function executeScheduleTool(
           targetId: saved.id,
           targetName: saved.name,
           summary: `Updated schedule "${saved.name}" (${saved.frequency}${saved.time ? ` ${saved.time}` : ''})`,
+          summaryMeta: {
+            op: 'updated',
+            schedule: {
+              frequency: saved.frequency,
+              ...(saved.date ? { date: saved.date } : {}),
+              ...(saved.time ? { time: saved.time } : {}),
+              ...(typeof saved.weekday === 'number' ? { weekday: saved.weekday } : {}),
+              ...(typeof saved.minute === 'number' ? { minute: saved.minute } : {}),
+              ...(typeof saved.dayOfMonth === 'number' ? { dayOfMonth: saved.dayOfMonth } : {}),
+              ...(typeof saved.intervalMinutes === 'number' ? { intervalMinutes: saved.intervalMinutes } : {}),
+              ...(saved.cronExpr ? { cronExpr: saved.cronExpr } : {}),
+            },
+          },
           beforeSnapshot: latest as unknown as Data,
           afterVersion: saved.version,
         })
@@ -952,6 +980,10 @@ export async function executeScheduleTool(
           targetId: saved.id,
           targetName: saved.name,
           summary: `${saved.enabled ? 'Resumed' : 'Paused'} schedule "${saved.name}"`,
+          summaryMeta: {
+            op: saved.enabled ? 'resumed' : 'paused',
+            enabled: saved.enabled,
+          },
           beforeSnapshot: { enabled: latest.enabled },
           afterVersion: saved.version,
         })

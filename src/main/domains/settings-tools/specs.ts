@@ -4,6 +4,7 @@ import type { BrowserSettingsState } from '../../../shared/browser';
 import type {
   ControlActionKind,
   ControlActionRecord,
+  ControlActionSummaryMeta,
   Data,
   Execution,
   ExecutorPermissionPolicy,
@@ -152,6 +153,7 @@ export interface ExecuteSettingsToolDeps {
     targetId: string;
     targetName: string;
     summary: string;
+    summaryMeta?: ControlActionSummaryMeta;
     settingsPath?: string;
     beforeSnapshot?: Data;
     afterSnapshot?: Data;

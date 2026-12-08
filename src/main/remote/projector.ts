@@ -1,6 +1,7 @@
 import { basename } from 'node:path';
 import { ACTIVE_RUN_STATUSES } from '@tidehand/remote-protocol';
 import { redactOutboundText } from '../channels/redact';
+import { projectRemoteControlActionRow } from './control-action-projection';
 
 /**
  * Keys that must never leave the Mac host over the remote protocol because they
@@ -676,6 +677,16 @@ export function projectRemoteResult(action: string, value: unknown, options?: Pr
       turnChanges: projectRemoteResult('turnChanges.list', obj.turnChanges ?? []),
       controlActions: projectRemoteResult('controlActions.list', obj.controlActions ?? []),
     };
+  }
+
+  if (action === 'controlActions.list' && Array.isArray(value)) {
+    return value.map((item) => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
+      const projected = projectRemoteControlActionRow(item as Record<string, unknown>, {
+        includeSettingsLinkWatch: true,
+      });
+      return sanitizeGenericValue(projected);
+    });
   }
 
   if (action === 'bots.list' && Array.isArray(value)) {

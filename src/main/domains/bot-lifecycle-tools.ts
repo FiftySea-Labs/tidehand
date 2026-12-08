@@ -27,6 +27,7 @@ import {
   HostError,
   type ControlActionKind,
   type ControlActionRecord,
+  type ControlActionSummaryMeta,
   type Data,
   type Execution,
   type ExecutorPermissionPolicy,
@@ -630,6 +631,7 @@ export interface ExecuteBotLifecycleDeps {
     targetId: string;
     targetName: string;
     summary: string;
+    summaryMeta?: ControlActionSummaryMeta;
     settingsPath?: string;
     targetRoute?: string;
     beforeSnapshot?: Data;
@@ -1220,6 +1222,7 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
       targetId: saved.id,
       targetName: saved.name,
       summary: `Updated BOT "${saved.name}" (${changedFields.join(', ')})`,
+      summaryMeta: { op: 'updated', fields: changedFields },
       targetRoute: `bots/${saved.id}`,
       beforeSnapshot,
       afterSnapshot: {
@@ -1389,6 +1392,7 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
       targetId: created.id,
       targetName: created.name,
       summary: `Created BOT group "${created.name}"`,
+      summaryMeta: { op: 'create' },
       beforeSnapshot: { operation: 'create' },
       afterVersion: created.version,
     });
@@ -1430,6 +1434,7 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
       targetId: updated.id,
       targetName: updated.name,
       summary: `Renamed BOT group "${existing.name}" to "${updated.name}"`,
+      summaryMeta: { op: 'rename', secondaryName: existing.name },
       beforeSnapshot: { operation: 'rename', previousName: existing.name },
       afterVersion: updated.version,
     });
@@ -1491,6 +1496,7 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
       summary: targetGroupId
         ? `Moved "${refreshed?.name ?? entityId}" to group "${targetGroupName}"`
         : `Ungrouped "${refreshed?.name ?? entityId}"`,
+      summaryMeta: targetGroupId ? { op: 'move', secondaryName: targetGroupName } : { op: 'remove' },
       beforeSnapshot: { operation: 'assign', kind: refKind, entityId, previousGroupId },
       afterVersion: refreshed?.version ?? 1,
     });
@@ -1541,6 +1547,7 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
     targetId: latest.id,
     targetName: latest.name,
     summary: `Deleted BOT group "${latest.name}"`,
+    summaryMeta: { op: 'delete' },
     beforeSnapshot: {
       operation: 'delete',
       group: latest,

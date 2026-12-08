@@ -6,6 +6,7 @@ import {
 } from '@tidehand/remote-protocol';
 import type { Data, Item, Run, Store } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
+import { projectRemoteControlActionRow } from '../control-action-projection';
 import {
   canAccessBotMemory,
   canAccessGroupSession,
@@ -694,8 +695,7 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
           verified = true;
         }
         if (!verified) continue;
-        const { beforeSnapshot: _dropBefore, afterSnapshot: _dropAfter, ...safeRow } = row;
-        out.push(safeRow);
+        out.push(projectRemoteControlActionRow(row, { includeSettingsLinkWatch: false }));
       }
       return out;
     },

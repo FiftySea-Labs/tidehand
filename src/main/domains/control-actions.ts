@@ -4,6 +4,7 @@ import {
   HostError,
   type ControlActionKind,
   type ControlActionRecord,
+  type ControlActionSummaryMeta,
   type ControlActionUndoResult,
   type Data,
   type Handlers,
@@ -78,6 +79,7 @@ export function createControlActions(store: Store, hooks?: ControlActionHooks) {
     targetId: string;
     targetName: string;
     summary: string;
+    summaryMeta?: ControlActionSummaryMeta;
     settingsPath?: string;
     targetRoute?: string;
     beforeSnapshot?: Data;
@@ -94,6 +96,7 @@ export function createControlActions(store: Store, hooks?: ControlActionHooks) {
       targetId: params.targetId,
       targetName: params.targetName,
       summary: params.summary,
+      ...(params.summaryMeta ? { summaryMeta: params.summaryMeta } : {}),
       ...(params.settingsPath ? { settingsPath: params.settingsPath } : {}),
       ...(params.targetRoute ? { targetRoute: params.targetRoute } : {}),
       ...(params.beforeSnapshot ? { beforeSnapshot: params.beforeSnapshot } : {}),
