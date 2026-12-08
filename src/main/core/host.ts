@@ -894,9 +894,7 @@ export function createCoreHost(
       });
       adapters.onBehaviorChange?.(behavior);
     },
-    onLanguageChange(language) {
-      adapters.onLanguageChange?.(language);
-    },
+    onLanguageChange: (language) => adapters.onLanguageChange?.(language),
     ...platform.settingsHooks,
   });
   getLanguageForTelemetry = () => settings.getLanguage();
