@@ -349,4 +349,22 @@ export const zhCNMobileBots = defineTranslation(enMobileBots, {
   'mobile.bots.outboxConversationUnavailable': '目标会话已不存在或已归档。',
   'mobile.bots.outboxValidationFailed': '消息格式无效，无法发送。',
   'mobile.bots.outboxSendFailed': '发送失败，请重试或删除该消息。',
+  'mobile.bots.permissionPolicy': '权限策略',
+  'mobile.bots.policyAsk': '每次询问',
+  'mobile.bots.policyWorkspaceAuto': '工作区自动',
+  'mobile.bots.policyTrusted': '高信任',
+  'mobile.bots.allowShell': '允许终端命令（Shell）',
+  'mobile.bots.upgradeHostToElevatePrivilege': '请升级 Mac 端搭把手后，再远程提高权限。',
+  'mobile.bots.enableTrustedTitle': '启用高信任模式？',
+  'mobile.bots.enableTrustedMessageBot':
+    '高信任模式允许该助手在 Mac 主机上自动执行常规工具，并自动放行当前挂起的常规审批。破坏性命令与敏感桌面应用仍会要求确认。',
+  'mobile.bots.enableTrustedMessageFlow':
+    '高信任模式允许该流程在 Mac 主机上自动执行常规工具，并自动放行当前挂起的常规审批。破坏性命令与敏感桌面应用仍会要求确认。',
+  'mobile.bots.enableTrustedConfirm': '启用高信任',
+  'mobile.bots.enableShellTitle': '允许运行终端命令？',
+  'mobile.bots.enableShellMessage': '开启后可在 Mac 主机工作区内运行终端命令，破坏性命令仍会要求确认。',
+  'mobile.bots.enableWorkspaceWriteTitle': '允许写入工作区文件？',
+  'mobile.bots.enableWorkspaceWriteMessage': '开启后该流程可在 Mac 主机工作区内新建和修改文件。',
+  'mobile.bots.enableConfirm': '开启',
+  'mobile.bots.trustAndAllow': '设为高信任并允许',
 });

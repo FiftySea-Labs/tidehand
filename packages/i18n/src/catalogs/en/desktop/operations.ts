@@ -303,4 +303,7 @@ export const enDesktopOperations = defineMessages('desktop.operations', {
   'desktop.operations.scheduleLastBlocked': 'Last run blocked',
   'desktop.operations.scheduleLastSkipped': 'Last run skipped',
   'desktop.operations.noMatchingSchedules': 'No matching schedules.',
+  'desktop.operations.enableTrustedAndRerun': 'Trust & rerun',
+  'desktop.operations.enableTrustedAndRerunConfirm':
+    'Switch "{name}" to Trusted mode and rerun now? Standard tools will run without pausing for approval; destructive actions still require confirmation.',
 });

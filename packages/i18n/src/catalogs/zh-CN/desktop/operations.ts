@@ -299,4 +299,7 @@ export const zhCNDesktopOperations = defineTranslation(enDesktopOperations, {
   'desktop.operations.scheduleLastBlocked': '最近受阻',
   'desktop.operations.scheduleLastSkipped': '最近已跳过',
   'desktop.operations.noMatchingSchedules': '没有符合条件的定时任务。',
+  'desktop.operations.enableTrustedAndRerun': '设为高信任并重跑',
+  'desktop.operations.enableTrustedAndRerunConfirm':
+    '将「{name}」设为高信任模式并立即重跑？常规工具将自动放行，破坏性操作仍需确认。',
 });

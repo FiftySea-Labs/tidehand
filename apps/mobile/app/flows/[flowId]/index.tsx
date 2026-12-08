@@ -26,6 +26,7 @@ import { FlowRunInputSheet } from '../../../src/components/FlowRunInputSheet';
 import { FlowDefinitionModal } from '../../../src/components/FlowStructuredResult';
 import { FlowSuggestionReviewSheet } from '../../../src/components/FlowSuggestionReviewSheet';
 import { FlowVerticalPipeline } from '../../../src/components/FlowVerticalPipeline';
+import { FlowPermissionSheet } from '../../../src/components/flow-detail/FlowPermissionSheet';
 import { Reicon } from '../../../src/components/Reicon';
 import { useAdaptiveLayout } from '../../../src/components/ResponsiveLayout';
 import { ScheduleEditorModal } from '../../../src/components/ScheduleEditorModal';
@@ -43,6 +44,10 @@ import {
   type RunFilter,
 } from '../../../src/features/flows/flow-detail-helpers';
 import {
+  runFlowRollbackWithConfirmation,
+  runFlowUpgradeTrustedAndAllow,
+} from '../../../src/features/flows/flowPrivilegeActions';
+import {
   parseMobileFlowOptimizationFromRecord,
   type MobileFlowOptimizationView,
   type MobileFlowRetrospectiveFailure,
@@ -54,6 +59,7 @@ import type {
 } from '../../../src/features/flows/flowStore';
 import {
   canEditSchedulesOnHost,
+  canElevateRemotePrivilege,
   canManageFlowsOnHost,
   canManageSchedules,
   canRunFlow,
@@ -154,6 +160,7 @@ export default function FlowDetailScreen() {
   const [webhookRelayStatus, setWebhookRelayStatus] = useState<WebhookRelayStatusSummary | null>(null);
   const canExecuteFlow = canRunFlow(effectiveAcl, flowId) && !isArchived;
   const allowManageFlow = canManageFlowsOnHost(effectiveAcl, hostCapabilities) && !isArchived;
+  const allowElevatePrivilege = canElevateRemotePrivilege(effectiveAcl, hostCapabilities) && !isArchived;
   const allowEditSchedule = canEditSchedulesOnHost(effectiveAcl, hostCapabilities) && !isArchived;
   const allowToggleSchedule = canManageSchedules(effectiveAcl) && !isArchived;
   const [history, setHistory] = useState<MobileFlowRunRecord[]>([]);
@@ -174,6 +181,7 @@ export default function FlowDetailScreen() {
   const [showMoreMenu, setShowMoreMenu] = useState(false);
   const [showDefinitionModal, setShowDefinitionModal] = useState(false);
   const [showEditFlow, setShowEditFlow] = useState(false);
+  const [showPermissionSheet, setShowPermissionSheet] = useState(false);
   const [showFlowSchedules, setShowFlowSchedules] = useState(false);
   const [showScheduleEditor, setShowScheduleEditor] = useState(false);
   const [editingSchedule, setEditingSchedule] = useState<MobileScheduleSummary | null>(null);
@@ -806,6 +814,22 @@ export default function FlowDetailScreen() {
                 onRespond={respondAttention}
                 onLoadFullPayload={getAttentionFullPayload}
                 onRespondSwitchOffer={respondSwitchOffer}
+                onUpgradeTrusted={
+                  allowManageFlow &&
+                  allowElevatePrivilege &&
+                  flow &&
+                  (flow.permissionPolicy ?? 'workspace_auto') !== 'trusted'
+                    ? () =>
+                        runFlowUpgradeTrustedAndAllow({
+                          flow,
+                          attentionId: item.id,
+                          language,
+                          saveFlow,
+                          respondAttention,
+                          onUpdatedFlow: setFlow,
+                        }).then(() => {})
+                    : undefined
+                }
               />
             ))}
 
@@ -831,6 +855,8 @@ export default function FlowDetailScreen() {
               inputCount={inputCount}
               scheduleCount={flowSchedules.length}
               outputMode={flow?.outputMode}
+              permissionPolicy={flow?.permissionPolicy ?? 'workspace_auto'}
+              canChangePermission={allowManageFlow}
               stepCount={stepCount}
               webhooks={flowWebhooks}
               webhookRelayStatus={webhookRelayStatus}
@@ -840,6 +866,7 @@ export default function FlowDetailScreen() {
                 else setShowDefinitionModal(true);
               }}
               onPressSchedules={() => setShowFlowSchedules(true)}
+              onPressPermission={() => setShowPermissionSheet(true)}
               onPressViewGraph={() => setDiagramMode('graph')}
               onToggleWebhookEnabled={async (id, enabled) => {
                 const updated = await setWebhookEnabled(id, enabled);
@@ -1009,11 +1036,13 @@ export default function FlowDetailScreen() {
         onRollbackVersion={
           allowManageFlow && flow
             ? async (targetVersion) => {
-                const updated = await rollbackFlowVersion({
-                  flowId: flow.id,
+                const updated = await runFlowRollbackWithConfirmation({
+                  flow,
                   targetVersion,
-                  expectedVersion: flow.version,
+                  language,
+                  rollbackFlowVersion,
                 });
+                if (!updated) return;
                 setFlow(updated);
                 showRetroToast(tMobile(language, 'mobile.flows.restoredVersionToast', { version: updated.version }));
                 void loadDetail();
@@ -1123,6 +1152,17 @@ export default function FlowDetailScreen() {
         onArchived={() => router.back()}
         onDeleted={() => router.back()}
         onClose={() => setShowEditFlow(false)}
+      />
+
+      <FlowPermissionSheet
+        visible={showPermissionSheet}
+        language={language}
+        flow={flow}
+        canElevate={allowElevatePrivilege}
+        canEdit={allowManageFlow}
+        saveFlow={saveFlow}
+        onUpdated={setFlow}
+        onClose={() => setShowPermissionSheet(false)}
       />
 
       <ScheduleEditorModal

@@ -90,6 +90,10 @@ export function InlineAttentionCard(props: {
   }
 
   function upgradeToWorkspaceAutoAndAllow(item: AttentionItem) {
+    if (!remote.canElevatePrivilege()) {
+      remote.notifyPrivilegeElevationUnavailable();
+      return;
+    }
     const targetExec = resolveAttentionExecutor(item);
     const bot = props.bot;
     if (!bot || bot.archived || action.pending()) return;
@@ -99,9 +103,9 @@ export function InlineAttentionCard(props: {
         await invoke('bots.save', {
           id: bot.id,
           expectedVersion: bot.version,
-          name: bot.name,
-          role: bot.role,
+          ...(remote.isRemote() ? {} : { name: bot.name, role: bot.role }),
           permissionPolicy: 'workspace_auto',
+          confirmedHighRisk: true,
         });
         await invoke('attention.respond', {
           attentionId: item.id,
@@ -117,7 +121,11 @@ export function InlineAttentionCard(props: {
   }
 
   function upgradeToTrustedAndAllow(item: AttentionItem) {
-    if (remote.isRemote() || action.pending()) return;
+    if (action.pending()) return;
+    if (!remote.canElevatePrivilege()) {
+      remote.notifyPrivilegeElevationUnavailable();
+      return;
+    }
     const targetExec = resolveAttentionExecutor(item);
     if (targetExec?.kind === 'flow') {
       void action.execute(
@@ -139,6 +147,7 @@ export function InlineAttentionCard(props: {
             output: latestFlow.output,
             completion: latestFlow.completion,
             permissionPolicy: 'trusted',
+            confirmedHighRisk: true,
           });
           // Host auto-settles eligible pending non-high-risk Flow approvals on trusted upgrade;
           // respond explicitly as a fallback in case the item remained pending.
@@ -168,9 +177,9 @@ export function InlineAttentionCard(props: {
         await invoke('bots.save', {
           id: bot.id,
           expectedVersion: bot.version,
-          name: bot.name,
-          role: bot.role,
+          ...(remote.isRemote() ? {} : { name: bot.name, role: bot.role }),
           permissionPolicy: 'trusted',
+          confirmedHighRisk: true,
         });
         // Host auto-settles eligible pending non-high-risk approvals on trusted upgrade;
         // respond explicitly as a fallback in case the item remained pending.
@@ -303,8 +312,8 @@ export function InlineAttentionCard(props: {
             actionPending={action.pending()}
             error={action.error()}
             onRespond={respond}
-            onUpgradeWorkspaceAuto={upgradeToWorkspaceAutoAndAllow}
-            onUpgradeTrusted={remote.isRemote() ? undefined : upgradeToTrustedAndAllow}
+            onUpgradeWorkspaceAuto={remote.canElevatePrivilege() ? upgradeToWorkspaceAutoAndAllow : undefined}
+            onUpgradeTrusted={remote.canElevatePrivilege() ? upgradeToTrustedAndAllow : undefined}
           />
         </div>
       )}

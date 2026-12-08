@@ -254,4 +254,5 @@ export const zhCNDesktopSettingsRemote = defineTranslation(enDesktopSettingsRemo
   'desktop.settingsRemote.zeroNetworkRequestsToTidehand':
     '当前对 *.tidehand.app 严格零网络请求；离线提醒可改用飞书 / Telegram 渠道或手机前台查看。',
   'desktop.settingsRemote.zeroRequestsAreSentTo': '启用自建中继后，桌面端与手机端对官方中继零请求。',
+  'desktop.settingsRemote.auditPrivilegeElevated': '远程提权',
 });

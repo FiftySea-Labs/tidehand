@@ -235,4 +235,15 @@ export const enDesktopExecution = defineMessages('desktop.execution', {
   'desktop.execution.openGlobalCapabilities': 'Global capability settings',
   'desktop.execution.yourAnswer': 'Your answer',
   'desktop.execution.zoomDiagram': 'Zoom diagram',
+  'desktop.execution.upgradeHostToElevatePrivilege':
+    'Upgrade TideHand on the host Mac to elevate permissions remotely.',
+  'desktop.execution.enableShellConfirmTitle': 'Allow terminal commands?',
+  'desktop.execution.enableShellConfirmBody':
+    'This lets the executor run shell commands inside its workspace on the host computer. Destructive commands still require confirmation.',
+  'desktop.execution.enableWorkspaceWriteConfirmTitle': 'Allow workspace file writes?',
+  'desktop.execution.enableWorkspaceWriteConfirmBody':
+    'This lets the Flow create and modify files inside its workspace on the host computer.',
+  'desktop.execution.rollbackElevateConfirmTitle': 'Restore higher-permission version?',
+  'desktop.execution.rollbackElevateConfirmBody':
+    'Restoring v{version} raises this Flow’s permissions on the host computer. Confirm to continue.',
 });

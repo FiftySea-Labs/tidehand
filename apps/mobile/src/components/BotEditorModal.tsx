@@ -2,6 +2,7 @@ import { type AvatarToneId, type EntityAvatarConfig, resolveBotAvatar } from '@t
 import { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { useRemoteActions } from '../context/RemoteAppContext';
+import { useHostSessionStore } from '../stores/remoteStores';
 import type { MobileBotSummary } from '../features/bots/botChatStore';
 import type { MobileBotGroup } from '../features/groups/groupChatStore';
 import {
@@ -9,13 +10,19 @@ import {
   fallbackMobileBotTemplates,
   type MobileBotTemplate,
 } from '../features/onboarding/onboardingTypes';
-import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
+import { canElevateRemotePrivilege, formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { MOBILE_OVERLAY_COLORS } from '../theme/tokens';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { AvatarPickerSheet } from './AvatarPickerSheet';
 import { MobileBotAvatar } from './EntityAvatar';
 import { KeyboardAwareBottomSheet } from './KeyboardAwareBottomSheet';
+import {
+  confirmMobileCapabilityEnable,
+  mobilePolicyRank,
+  PermissionPolicyPicker,
+  type MobilePermissionPolicy,
+} from './PermissionPolicyPicker';
 import { Reicon } from './Reicon';
 
 const AVATAR_COLOR_PRESETS = [
@@ -52,7 +59,9 @@ export function BotEditorModal(props: {
     starterPrompts?: string[];
     groupId?: string;
     allowWebSearch?: boolean;
-    permissionPolicy?: 'ask' | 'workspace_auto';
+    allowShell?: boolean;
+    permissionPolicy?: MobilePermissionPolicy;
+    confirmedHighRisk?: boolean;
   }) => Promise<MobileBotSummary | undefined>;
   onSaveUpdate?: (
     botId: string,
@@ -66,8 +75,9 @@ export function BotEditorModal(props: {
       starterPrompts?: string[];
       groupId?: string | null;
       allowWebSearch?: boolean;
-      allowShell?: false;
-      permissionPolicy?: 'ask' | 'workspace_auto';
+      allowShell?: boolean;
+      permissionPolicy?: MobilePermissionPolicy;
+      confirmedHighRisk?: boolean;
     },
   ) => Promise<MobileBotSummary | undefined>;
   onArchive?: (botId: string, expectedVersion: number) => Promise<void>;
@@ -77,6 +87,9 @@ export function BotEditorModal(props: {
 }) {
   const { theme } = useMobileTheme();
   const { uploadAvatar } = useRemoteActions();
+  const effectiveAcl = useHostSessionStore((s) => s.effectiveAcl);
+  const hostCapabilities = useHostSessionStore((s) => s.hostCapabilities);
+  const canElevate = props.ownerAccess && canElevateRemotePrivilege(effectiveAcl, hostCapabilities);
   const isEdit = props.mode === 'edit' && Boolean(props.bot);
   const [name, setName] = useState('');
   const [role, setRole] = useState('');
@@ -86,8 +99,8 @@ export function BotEditorModal(props: {
   const avatarColor: AvatarToneId = avatar.tone;
   const [groupId, setGroupId] = useState<string>('');
   const [startersText, setStartersText] = useState('');
-  const [tightenToAsk, setTightenToAsk] = useState(false);
-  const [disableShell, setDisableShell] = useState(false);
+  const [permissionPolicy, setPermissionPolicy] = useState<MobilePermissionPolicy>('workspace_auto');
+  const [allowShell, setAllowShell] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [confirmArchive, setConfirmArchive] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -109,8 +122,8 @@ export function BotEditorModal(props: {
       setAvatar(resolveBotAvatar(props.bot));
       setGroupId(props.bot.groupId ?? '');
       setStartersText((props.bot.starterPrompts ?? []).join('\n'));
-      setTightenToAsk(props.bot.permissionPolicy === 'ask');
-      setDisableShell(false);
+      setPermissionPolicy(props.bot.permissionPolicy ?? 'workspace_auto');
+      setAllowShell(props.bot.allowShell !== false);
     } else {
       setName('');
       setRole('');
@@ -118,8 +131,8 @@ export function BotEditorModal(props: {
       setAvatar(resolveBotAvatar({ id: 'new-bot', avatarColor: 'coral' }));
       setGroupId('');
       setStartersText('');
-      setTightenToAsk(!props.ownerAccess);
-      setDisableShell(false);
+      setPermissionPolicy(props.ownerAccess ? 'workspace_auto' : 'ask');
+      setAllowShell(false);
     }
   }, [props.visible, isEdit, props.bot, props.ownerAccess]);
 
@@ -147,6 +160,8 @@ export function BotEditorModal(props: {
     try {
       let result: MobileBotSummary | undefined;
       if (isEdit && props.bot && props.onSaveUpdate) {
+        const baselinePolicy: MobilePermissionPolicy = props.bot.permissionPolicy ?? 'workspace_auto';
+        const baselineShell = props.bot.allowShell !== false;
         const patch: Parameters<NonNullable<typeof props.onSaveUpdate>>[2] = {
           name: name.trim(),
           role: effectiveRole,
@@ -155,17 +170,37 @@ export function BotEditorModal(props: {
           avatar,
           starterPrompts,
         };
+        let isElevating = false;
         if (props.ownerAccess) {
           patch.groupId = groupId || null;
+          if (permissionPolicy !== baselinePolicy) {
+            patch.permissionPolicy = permissionPolicy;
+            if (mobilePolicyRank(permissionPolicy) > mobilePolicyRank(baselinePolicy)) {
+              isElevating = true;
+            }
+          }
+          if (allowShell !== baselineShell) {
+            patch.allowShell = allowShell;
+            if (allowShell && !baselineShell) {
+              isElevating = true;
+            }
+          }
+        } else {
+          if (permissionPolicy === 'ask' && baselinePolicy !== 'ask') {
+            patch.permissionPolicy = 'ask';
+          }
+          if (!allowShell && baselineShell) {
+            patch.allowShell = false;
+          }
         }
-        if (tightenToAsk && props.bot.permissionPolicy !== 'ask') {
-          patch.permissionPolicy = 'ask';
-        }
-        if (disableShell && props.bot.allowShell !== false) {
-          patch.allowShell = false;
+        if (isElevating) {
+          patch.confirmedHighRisk = true;
         }
         result = await props.onSaveUpdate(props.bot.id, props.bot.version ?? 1, patch);
       } else {
+        const nextPolicy: MobilePermissionPolicy = props.ownerAccess ? permissionPolicy : 'ask';
+        const nextShell = props.ownerAccess ? allowShell : false;
+        const isElevating = nextPolicy === 'trusted' || nextShell;
         result = await props.onSaveCreate({
           name: name.trim(),
           role: effectiveRole,
@@ -174,7 +209,9 @@ export function BotEditorModal(props: {
           avatar,
           starterPrompts: starterPrompts.length > 0 ? starterPrompts : undefined,
           groupId: props.ownerAccess && groupId ? groupId : undefined,
-          permissionPolicy: props.ownerAccess ? (tightenToAsk ? 'ask' : 'workspace_auto') : 'ask',
+          permissionPolicy: nextPolicy,
+          ...(props.ownerAccess ? { allowShell: nextShell } : {}),
+          ...(isElevating ? { confirmedHighRisk: true } : {}),
         });
       }
       props.onClose();
@@ -462,38 +499,42 @@ export function BotEditorModal(props: {
             </View>
 
             {props.ownerAccess ? (
-              <View style={styles.rowBetween}>
-                <Text style={{ color: theme.colors.text, fontSize: 14, flex: 1 }}>
-                  {isEdit
-                    ? tMobile(props.language, 'mobile.bots.tightenToAskBeforeTools')
-                    : tMobile(props.language, 'mobile.bots.askBeforeRunningTools')}
-                </Text>
-                <Switch
-                  value={tightenToAsk}
-                  disabled={isEdit && props.bot?.permissionPolicy === 'ask'}
-                  onValueChange={setTightenToAsk}
-                  trackColor={{ false: theme.colors.quiet, true: theme.colors.action }}
+              <>
+                <PermissionPolicyPicker
+                  language={props.language}
+                  entityKind="bot"
+                  value={permissionPolicy}
+                  baselinePolicy={isEdit ? (props.bot?.permissionPolicy ?? 'workspace_auto') : 'workspace_auto'}
+                  canElevate={canElevate}
+                  disabled={busy}
+                  onChange={setPermissionPolicy}
                 />
-              </View>
-            ) : null}
 
-            {isEdit && props.bot?.allowShell !== false ? (
-              <View style={styles.rowBetween}>
-                <Text style={{ color: theme.colors.text, fontSize: 14, flex: 1 }}>
-                  {tMobile(props.language, 'mobile.bots.disableShellExecution')}
-                </Text>
-                <Switch
-                  value={disableShell}
-                  onValueChange={setDisableShell}
-                  trackColor={{ false: theme.colors.quiet, true: theme.colors.action }}
-                />
-              </View>
-            ) : null}
-
-            {isEdit && props.ownerAccess && props.bot?.permissionPolicy === 'trusted' && !tightenToAsk ? (
-              <Text style={{ color: theme.colors.muted, fontSize: 11.5, lineHeight: 16 }}>
-                {tMobile(props.language, 'mobile.bots.currentlyTrustedTightenHint')}
-              </Text>
+                <View style={styles.rowBetween}>
+                  <Text style={{ color: theme.colors.text, fontSize: 14, flex: 1 }}>
+                    {tMobile(props.language, 'mobile.bots.allowShell')}
+                  </Text>
+                  <Switch
+                    value={allowShell}
+                    disabled={busy || (!(isEdit && props.bot?.allowShell !== false) && !canElevate)}
+                    onValueChange={(next) => {
+                      const baselineShell = isEdit ? props.bot?.allowShell !== false : false;
+                      if (next && !baselineShell) {
+                        if (!canElevate) {
+                          setErrorText(tMobile(props.language, 'mobile.bots.upgradeHostToElevatePrivilege'));
+                          return;
+                        }
+                        void confirmMobileCapabilityEnable('shell', props.language).then((ok) => {
+                          if (ok) setAllowShell(true);
+                        });
+                        return;
+                      }
+                      setAllowShell(next);
+                    }}
+                    trackColor={{ false: theme.colors.quiet, true: theme.colors.action }}
+                  />
+                </View>
+              </>
             ) : null}
 
             <Text style={{ color: theme.colors.muted, fontSize: 11.5, lineHeight: 16 }}>

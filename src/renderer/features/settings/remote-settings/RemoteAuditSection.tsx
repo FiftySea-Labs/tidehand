@@ -29,7 +29,17 @@ export function RemoteAuditSection(props: { rows: RemoteAuditRow[]; locale: stri
                     <div class="remote-device-title">
                       <span class={row.outcome === 'ok' ? 'status-dot active' : 'status-dot warn'} />
                       <strong>{row.deviceName}</strong>
-                      <span class={row.outcome === 'denied' ? 'status-chip warn' : 'status-chip'}>{row.event}</span>
+                      <span
+                        class={
+                          row.outcome === 'denied' || row.event === 'privilege.elevated'
+                            ? 'status-chip warn'
+                            : 'status-chip'
+                        }
+                      >
+                        {row.event === 'privilege.elevated'
+                          ? t('desktop.settingsRemote.auditPrivilegeElevated')
+                          : row.event}
+                      </span>
                     </div>
                     <p class="muted remote-device-meta">{row.summary}</p>
                   </div>

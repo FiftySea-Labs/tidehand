@@ -1,0 +1,138 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { REMOTE_PRIVILEGE_ELEVATE_CAPABILITY, type EffectiveAclView } from '@tidehand/remote-protocol';
+import { canUpgradeAttentionToTrusted } from './features/attention/trustUpgradeEligibility';
+import { buildFlowPrivilegeSaveInput, extractUnattendedBlocked } from './features/flows/flowPrivilegeHelpers';
+import { normalizeMobileFlow } from './features/flows/flowStore';
+import { canElevateRemotePrivilege } from './features/security/aclPermissions';
+import { MOBILE_REMOTE_CAPABILITIES } from './transport/connectHost';
+
+function makeAcl(isOwner: boolean): EffectiveAclView {
+  return {
+    principalId: isOwner ? 'owner' : 'member:family-1',
+    displayName: isOwner ? 'Owner' : 'Family',
+    preset: isOwner ? 'owner' : 'family',
+    aclVersion: 1,
+    isOwner,
+    botModes: {},
+    flowModes: {},
+    capabilities: {
+      canApproveTools: isOwner ? 'full' : 'delegate_to_owner',
+      workspaceBrowseAndDiff: isOwner,
+      workspaceApplyUndo: isOwner,
+      artifactDownload: true,
+      attachmentUpload: true,
+      canSelectBotModel: isOwner,
+      canToggleSchedules: isOwner,
+    },
+  };
+}
+
+test('MOBILE_REMOTE_CAPABILITIES advertises remote-privilege-elevate-v1', () => {
+  const caps = new Set<string>(MOBILE_REMOTE_CAPABILITIES);
+  assert.equal(caps.has(REMOTE_PRIVILEGE_ELEVATE_CAPABILITY), true);
+});
+
+test('canElevateRemotePrivilege requires both Owner ACL and host capability negotiation', () => {
+  const withCap = new Set<string>(['mobile-manage-v1', REMOTE_PRIVILEGE_ELEVATE_CAPABILITY]);
+  const legacyCaps = new Set<string>(['mobile-manage-v1']);
+
+  assert.equal(canElevateRemotePrivilege(makeAcl(true), withCap), true);
+  assert.equal(canElevateRemotePrivilege(makeAcl(true), legacyCaps), false);
+  assert.equal(canElevateRemotePrivilege(makeAcl(false), withCap), false);
+  assert.equal(canElevateRemotePrivilege(makeAcl(false), legacyCaps), false);
+  assert.equal(canElevateRemotePrivilege(null, withCap), false);
+});
+
+test('normalizeMobileFlow preserves Flow permissionPolicy, allowShell, and allowWorkspaceWrite', () => {
+  const trustedFlow = normalizeMobileFlow({
+    id: 'flow-trusted',
+    version: 3,
+    name: 'Nightly deploy',
+    permissionPolicy: 'trusted',
+    allowShell: true,
+    allowWorkspaceWrite: true,
+  });
+  assert.ok(trustedFlow);
+  assert.equal(trustedFlow.permissionPolicy, 'trusted');
+  assert.equal(trustedFlow.allowShell, true);
+  assert.equal(trustedFlow.allowWorkspaceWrite, true);
+
+  const askFlow = normalizeMobileFlow({
+    id: 'flow-ask',
+    version: 1,
+    name: 'Review flow',
+    permissionPolicy: 'ask',
+    allowShell: false,
+    allowWorkspaceWrite: false,
+  });
+  assert.ok(askFlow);
+  assert.equal(askFlow.permissionPolicy, 'ask');
+  assert.equal(askFlow.allowShell, undefined);
+  assert.equal(askFlow.allowWorkspaceWrite, undefined);
+
+  const invalidPolicyFlow = normalizeMobileFlow({
+    id: 'flow-invalid',
+    version: 1,
+    name: 'Invalid policy flow',
+    permissionPolicy: 'superuser',
+  });
+  assert.ok(invalidPolicyFlow);
+  assert.equal(invalidPolicyFlow.permissionPolicy, undefined);
+});
+
+test('buildFlowPrivilegeSaveInput preserves Flow fields and attaches confirmedHighRisk', () => {
+  const flow = normalizeMobileFlow({
+    id: 'flow-1',
+    version: 4,
+    name: 'Daily sync',
+    goal: 'Sync metrics',
+    steps: [{ id: 's1', instruction: 'Fetch data' }],
+    outputMode: 'markdown',
+    permissionPolicy: 'workspace_auto',
+  });
+  assert.ok(flow);
+  const input = buildFlowPrivilegeSaveInput(flow, {
+    permissionPolicy: 'trusted',
+    allowShell: true,
+    allowWorkspaceWrite: true,
+    confirmedHighRisk: true,
+  });
+  assert.equal(input.id, 'flow-1');
+  assert.equal(input.expectedVersion, 4);
+  assert.equal(input.permissionPolicy, 'trusted');
+  assert.equal(input.allowShell, true);
+  assert.equal(input.allowWorkspaceWrite, true);
+  assert.equal(input.confirmedHighRisk, true);
+});
+
+test('extractUnattendedBlocked parses toolName and optional domain', () => {
+  assert.deepEqual(extractUnattendedBlocked({ unattendedBlocked: { toolName: 'run_shell', domain: 'github.com' } }), {
+    toolName: 'run_shell',
+    domain: 'github.com',
+  });
+  assert.deepEqual(extractUnattendedBlocked({ unattendedBlocked: { toolName: 'write_file' } }), {
+    toolName: 'write_file',
+    domain: undefined,
+  });
+  assert.equal(extractUnattendedBlocked({}), null);
+});
+
+test('canUpgradeAttentionToTrusted honors safety floors and allows eligible tool approvals', () => {
+  const base = {
+    hasUpgradeHandler: true,
+    kind: 'approval',
+    highRisk: false,
+    isSwitchOffer: false,
+    isLocationRequest: false,
+    delegatedToOwner: false,
+    category: 'tool_approval',
+    details: { toolName: 'write_file' },
+  };
+  assert.equal(canUpgradeAttentionToTrusted(base), true);
+  assert.equal(canUpgradeAttentionToTrusted({ ...base, highRisk: true }), false);
+  assert.equal(canUpgradeAttentionToTrusted({ ...base, details: { destructive: true } }), false);
+  assert.equal(canUpgradeAttentionToTrusted({ ...base, details: { type: 'computer_use' } }), false);
+  assert.equal(canUpgradeAttentionToTrusted({ ...base, details: { safetyFloorCategory: 'sensitive_app' } }), false);
+  assert.equal(canUpgradeAttentionToTrusted({ ...base, delegatedToOwner: true }), false);
+});

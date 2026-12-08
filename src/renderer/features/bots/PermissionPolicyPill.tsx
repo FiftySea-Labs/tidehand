@@ -56,17 +56,20 @@ export function PermissionPolicyPill(props: { bot: Bot; sessionId?: string; disa
     }
   };
 
+  const policyRank = (p: ExecutorPermissionPolicy) => (p === 'trusted' ? 2 : p === 'workspace_auto' ? 1 : 0);
+
   function commitPolicy(next: ExecutorPermissionPolicy) {
     setOpen(false);
     if (props.disabled || next === currentPolicy()) return;
+    const isElevating = policyRank(next) > policyRank(currentPolicy());
     void action.execute(
       () =>
         invoke('bots.save', {
           id: props.bot.id,
           expectedVersion: props.bot.version,
-          name: props.bot.name,
-          role: props.bot.role,
+          ...(remote.isRemote() ? {} : { name: props.bot.name, role: props.bot.role }),
           permissionPolicy: next,
+          ...(isElevating ? { confirmedHighRisk: true } : {}),
         }),
       () => refreshHostViews(),
     );
@@ -77,12 +80,14 @@ export function PermissionPolicyPill(props: { bot: Bot; sessionId?: string; disa
       setOpen(false);
       return;
     }
-    if (next === 'trusted') {
-      if (remote.isRemote()) {
+    if (remote.isRemote() && (next === 'trusted' || policyRank(next) > policyRank(currentPolicy()))) {
+      if (!remote.canElevatePrivilege()) {
         setOpen(false);
-        remote.notifyRemoteReadOnly(t('desktop.bots.trustedPermissionModeCanOnly'));
+        remote.notifyPrivilegeElevationUnavailable();
         return;
       }
+    }
+    if (next === 'trusted') {
       setOpen(false);
       setConfirmTrusted(true);
       return;

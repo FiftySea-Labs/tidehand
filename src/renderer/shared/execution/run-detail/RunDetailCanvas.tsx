@@ -20,6 +20,7 @@ import type { Bot } from '../../../features/bots/live-types';
 import type { Flow } from '../../../features/flows/live-types';
 import { formatCompactTokens } from '../../../features/usage/usage-format';
 import { useI18n } from '../../../i18n/preferences';
+import { Action, Modal } from '../../../ui/components';
 import { Icon } from '../../../ui/icons';
 import { ErrorNotice, Status, timestamp } from '../../../ui/live';
 import { EntityAvatar } from '../../avatar/EntityAvatar';
@@ -88,6 +89,7 @@ export function RunDetailCanvas(props: {
   const [diagBundleOpen, setDiagBundleOpen] = createSignal(false);
   const [diagnoseModalOpen, setDiagnoseModalOpen] = createSignal(false);
   const [handoffModalOpen, setHandoffModalOpen] = createSignal(false);
+  const [confirmTrustAndRerun, setConfirmTrustAndRerun] = createSignal(false);
   const [timelineOverride, setTimelineOverride] = createSignal<boolean | undefined>(undefined);
   const [auditOpen, setAuditOpen] = createSignal(false);
   const [logFilter, setLogFilter] = createSignal<'all' | 'errors'>('all');
@@ -679,34 +681,63 @@ export function RunDetailCanvas(props: {
 
         {/* Unattended fast-fail approval block banner */}
         <Show when={!isActive() && unattendedBlocked()}>
-          {(blocked) => (
-            <div class="run-quiet-banner is-warning is-actionable" role="status">
-              <div class="run-quiet-banner-copy">
-                <Icon name="shield" />
-                <span>
-                  {blocked().domain
-                    ? t('desktop.operations.unattendedApprovalBlockedNoticeWithDomain', {
-                        tool: blocked().toolName,
-                        domain: blocked().domain!,
-                      })
-                    : t('desktop.operations.unattendedApprovalBlockedNotice', { tool: blocked().toolName })}
-                </span>
-              </div>
-              <Show
-                when={!remote.isRemote() && blocked().profileKey && blocked().profileName && !browserAuthRequired()}
-              >
-                <button
-                  type="button"
-                  class="run-diag-pill-link"
-                  disabled={action.pending()}
-                  onClick={() => handleOpenBrowserForSignIn(blocked().profileKey!, blocked().profileName!)}
+          {(blocked) => {
+            const canTrustAndRerun = () => {
+              if (!remote.canElevatePrivilege()) return false;
+              if (
+                props.flow &&
+                !props.flow.archived &&
+                (props.flow.permissionPolicy ?? 'workspace_auto') !== 'trusted'
+              ) {
+                return true;
+              }
+              if (props.bot && !props.bot.archived && (props.bot.permissionPolicy ?? 'workspace_auto') !== 'trusted') {
+                return true;
+              }
+              return false;
+            };
+            return (
+              <div class="run-quiet-banner is-warning is-actionable" role="status">
+                <div class="run-quiet-banner-copy">
+                  <Icon name="shield" />
+                  <span>
+                    {blocked().domain
+                      ? t('desktop.operations.unattendedApprovalBlockedNoticeWithDomain', {
+                          tool: blocked().toolName,
+                          domain: blocked().domain!,
+                        })
+                      : t('desktop.operations.unattendedApprovalBlockedNotice', { tool: blocked().toolName })}
+                  </span>
+                </div>
+                <Show when={canTrustAndRerun()}>
+                  <button
+                    type="button"
+                    class="run-diag-pill-link"
+                    disabled={action.pending()}
+                    onClick={() => setConfirmTrustAndRerun(true)}
+                  >
+                    <Icon name="shield" />
+                    <span>{t('desktop.operations.enableTrustedAndRerun')}</span>
+                  </button>
+                </Show>
+                <Show
+                  when={!remote.isRemote() && blocked().profileKey && blocked().profileName && !browserAuthRequired()}
                 >
-                  <Icon name="globe" />
-                  <span>{t('desktop.operations.openBrowserProfileToSignIn', { profile: blocked().profileName! })}</span>
-                </button>
-              </Show>
-            </div>
-          )}
+                  <button
+                    type="button"
+                    class="run-diag-pill-link"
+                    disabled={action.pending()}
+                    onClick={() => handleOpenBrowserForSignIn(blocked().profileKey!, blocked().profileName!)}
+                  >
+                    <Icon name="globe" />
+                    <span>
+                      {t('desktop.operations.openBrowserProfileToSignIn', { profile: blocked().profileName! })}
+                    </span>
+                  </button>
+                </Show>
+              </div>
+            );
+          }}
         </Show>
 
         {/* Quiet 0-Token skip / No-update banner */}
@@ -823,6 +854,68 @@ export function RunDetailCanvas(props: {
             <ReplyReadingCapsule guide={readingGuide} variant="report" />
           </Portal>
         )}
+      </Show>
+
+      <Show when={confirmTrustAndRerun()}>
+        <Modal title={t('desktop.bots.enableTrustedPolicy')} onClose={() => setConfirmTrustAndRerun(false)}>
+          <div class="live-stack">
+            <p>{t('desktop.operations.enableTrustedAndRerunConfirm', { name: props.executorName })}</p>
+            <div class="dialog-footer-actions">
+              <Action onClick={() => setConfirmTrustAndRerun(false)}>{t('desktop.base.cancel')}</Action>
+              <Action
+                primary
+                disabled={action.pending()}
+                onClick={() => {
+                  setConfirmTrustAndRerun(false);
+                  void action.execute(
+                    async () => {
+                      if (props.flow && !props.flow.archived) {
+                        const latestFlow = await invoke<Flow>('flows.get', { flowId: props.flow.id });
+                        if (latestFlow && !latestFlow.archived) {
+                          await invoke('flows.save', {
+                            id: latestFlow.id,
+                            expectedVersion: latestFlow.version,
+                            name: latestFlow.name,
+                            goal: latestFlow.goal,
+                            steps: latestFlow.steps,
+                            edges: latestFlow.edges,
+                            layout: latestFlow.layout,
+                            executionMode: latestFlow.executionMode,
+                            paused: latestFlow.paused,
+                            ...(latestFlow.avatar !== undefined ? { avatar: latestFlow.avatar } : {}),
+                            inputFields: latestFlow.inputFields,
+                            output: latestFlow.output,
+                            completion: latestFlow.completion,
+                            permissionPolicy: 'trusted',
+                            confirmedHighRisk: true,
+                          });
+                        }
+                      } else if (props.bot && !props.bot.archived) {
+                        await invoke('bots.save', {
+                          id: props.bot.id,
+                          expectedVersion: props.bot.version,
+                          ...(remote.isRemote() ? {} : { name: props.bot.name, role: props.bot.role }),
+                          permissionPolicy: 'trusted',
+                          confirmedHighRisk: true,
+                        });
+                      }
+                      refreshHostViews();
+                      if (props.onRerun) {
+                        props.onRerun(props.run);
+                      } else if (isFlowRun()) {
+                        await invoke('flows.rerun', { runId: props.run.id });
+                        refreshHostViews();
+                      }
+                    },
+                    () => refreshHostViews(),
+                  );
+                }}
+              >
+                {t('desktop.operations.enableTrustedAndRerun')}
+              </Action>
+            </div>
+          </div>
+        </Modal>
       </Show>
 
       <RunDetailModals

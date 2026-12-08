@@ -1,14 +1,25 @@
 import { isHighRiskAttentionDetails } from '@tidehand/remote-protocol';
 import type { Data, Item, Store } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
+import { OWNER_PRINCIPAL_ID, type PrincipalAclPolicy } from './acl/types';
 import type { RemoteDeviceContext } from './gateway';
 
 export { isHighRiskAttentionDetails };
 
+export interface RemotePrivilegeElevationChange {
+  entityKind: 'bot' | 'flow';
+  entityId?: string;
+  entityName?: string;
+  fields: string[];
+  summary: string;
+  requiresHostNotice: boolean;
+}
+
 export type GuardrailResult =
-  | { allowed: true; normalizedInput: Data }
+  | { allowed: true; normalizedInput: Data; privilegeElevation?: RemotePrivilegeElevationChange }
   | { allowed: false; code: 'REMOTE_PRIVILEGE_REQUIRED' | 'HIGH_RISK_CONFIRMATION_REQUIRED'; details?: Data };
 
-/** Keys that mobile clients may NEVER pass in any remote write payload (L0 deny). */
+/** Keys that remote clients may NEVER pass in any remote write payload (L0 deny). */
 const FORBIDDEN_PRIVILEGE_KEYS = [
   'workspacePath',
   'grantPermanent',
@@ -18,23 +29,215 @@ const FORBIDDEN_PRIVILEGE_KEYS = [
   'rememberRule',
 ] as const;
 
-const POLICY_TIGHTENING_ACTIONS = new Set(['remote.botCreate', 'remote.botUpdate', 'remote.flowSave']);
+const POLICY_MANAGED_ACTIONS = new Set(['remote.botCreate', 'remote.botUpdate', 'remote.flowSave']);
+const VALID_PERMISSION_POLICIES = new Set(['ask', 'workspace_auto', 'trusted']);
+
+function policyRank(policy?: string): number {
+  return policy === 'trusted' ? 2 : policy === 'workspace_auto' ? 1 : 0;
+}
+
+function readEntityId(input: Data, primaryKey: 'botId' | 'flowId'): string | undefined {
+  const primary = typeof input[primaryKey] === 'string' ? input[primaryKey].trim() : '';
+  if (primary) return primary;
+  const fallback = typeof input.id === 'string' ? input.id.trim() : '';
+  return fallback || undefined;
+}
+
+function inspectPrivilegeElevation(
+  store: Store,
+  action: string,
+  input: Data,
+): RemotePrivilegeElevationChange | undefined {
+  if (action === 'remote.botCreate') {
+    const fields: string[] = [];
+    const parts: string[] = [];
+    let requiresHostNotice = false;
+    if (input.permissionPolicy === 'trusted') {
+      fields.push('permissionPolicy');
+      parts.push('permissionPolicy -> trusted');
+      requiresHostNotice = true;
+    }
+    if (input.allowShell === true) {
+      fields.push('allowShell');
+      parts.push('allowShell -> true');
+      requiresHostNotice = true;
+    }
+    if (fields.length === 0) return undefined;
+    const entityName = typeof input.name === 'string' && input.name.trim() ? input.name.trim() : undefined;
+    return {
+      entityKind: 'bot',
+      ...(entityName ? { entityName } : {}),
+      fields,
+      summary: parts.join(', '),
+      requiresHostNotice,
+    };
+  }
+
+  if (action === 'remote.botUpdate') {
+    const botId = readEntityId(input, 'botId');
+    const existing = botId
+      ? store.get<Item & { name?: string; permissionPolicy?: string; allowShell?: boolean }>(STORE_TABLES.bots, botId)
+      : undefined;
+    const currentPolicy = existing?.permissionPolicy ?? 'workspace_auto';
+    const currentShell = existing ? existing.allowShell !== false : false;
+    const fields: string[] = [];
+    const parts: string[] = [];
+    let requiresHostNotice = false;
+    if (typeof input.permissionPolicy === 'string' && policyRank(input.permissionPolicy) > policyRank(currentPolicy)) {
+      fields.push('permissionPolicy');
+      parts.push(`permissionPolicy ${currentPolicy} -> ${input.permissionPolicy}`);
+      if (input.permissionPolicy === 'trusted') requiresHostNotice = true;
+    }
+    if (input.allowShell === true && !currentShell) {
+      fields.push('allowShell');
+      parts.push('allowShell false -> true');
+      requiresHostNotice = true;
+    }
+    if (fields.length === 0) return undefined;
+    const entityName =
+      (typeof input.name === 'string' && input.name.trim() ? input.name.trim() : undefined) ?? existing?.name;
+    return {
+      entityKind: 'bot',
+      ...(botId ? { entityId: botId } : {}),
+      ...(entityName ? { entityName } : {}),
+      fields,
+      summary: parts.join(', '),
+      requiresHostNotice,
+    };
+  }
+
+  if (action === 'remote.flowSave') {
+    const flowId = readEntityId(input, 'flowId');
+    const existing = flowId
+      ? store.get<
+          Item & { name?: string; permissionPolicy?: string; allowShell?: boolean; allowWorkspaceWrite?: boolean }
+        >(STORE_TABLES.flows, flowId)
+      : undefined;
+    const fields: string[] = [];
+    const parts: string[] = [];
+    let requiresHostNotice = false;
+    if (!existing) {
+      if (input.permissionPolicy === 'trusted') {
+        fields.push('permissionPolicy');
+        parts.push('permissionPolicy -> trusted');
+        requiresHostNotice = true;
+      }
+      if (input.allowShell === true) {
+        fields.push('allowShell');
+        parts.push('allowShell -> true');
+        requiresHostNotice = true;
+      }
+      if (input.allowWorkspaceWrite === true) {
+        fields.push('allowWorkspaceWrite');
+        parts.push('allowWorkspaceWrite -> true');
+        requiresHostNotice = true;
+      }
+    } else {
+      const currentPolicy = existing.permissionPolicy ?? 'workspace_auto';
+      if (
+        typeof input.permissionPolicy === 'string' &&
+        policyRank(input.permissionPolicy) > policyRank(currentPolicy)
+      ) {
+        fields.push('permissionPolicy');
+        parts.push(`permissionPolicy ${currentPolicy} -> ${input.permissionPolicy}`);
+        if (input.permissionPolicy === 'trusted') requiresHostNotice = true;
+      }
+      if (input.allowShell === true && existing.allowShell !== true) {
+        fields.push('allowShell');
+        parts.push('allowShell false -> true');
+        requiresHostNotice = true;
+      }
+      if (input.allowWorkspaceWrite === true && existing.allowWorkspaceWrite !== true) {
+        fields.push('allowWorkspaceWrite');
+        parts.push('allowWorkspaceWrite false -> true');
+        requiresHostNotice = true;
+      }
+    }
+    if (fields.length === 0) return undefined;
+    const entityName =
+      (typeof input.name === 'string' && input.name.trim() ? input.name.trim() : undefined) ?? existing?.name;
+    return {
+      entityKind: 'flow',
+      ...(flowId ? { entityId: flowId } : {}),
+      ...(entityName ? { entityName } : {}),
+      fields,
+      summary: parts.join(', '),
+      requiresHostNotice,
+    };
+  }
+
+  if (action === 'flows.rollbackVersion') {
+    const flowId = readEntityId(input, 'flowId');
+    const targetVersion =
+      typeof input.targetVersion === 'number' && Number.isInteger(input.targetVersion)
+        ? input.targetVersion
+        : undefined;
+    if (!flowId || targetVersion === undefined) return undefined;
+    const current = store.get<
+      Item & { name?: string; permissionPolicy?: string; allowShell?: boolean; allowWorkspaceWrite?: boolean }
+    >(STORE_TABLES.flows, flowId);
+    const snapshotRecord = store.get<
+      Item & {
+        definition?: { name?: string; permissionPolicy?: string; allowShell?: boolean; allowWorkspaceWrite?: boolean };
+      }
+    >(STORE_TABLES.flow_definition_versions, `${flowId}:${targetVersion}`);
+    const snapshot = snapshotRecord?.definition;
+    if (!current || !snapshot) return undefined;
+    const currentPolicy = current.permissionPolicy ?? 'workspace_auto';
+    const targetPolicy = snapshot.permissionPolicy ?? 'workspace_auto';
+    const fields: string[] = [];
+    const parts: string[] = [];
+    let requiresHostNotice = false;
+    if (policyRank(targetPolicy) > policyRank(currentPolicy)) {
+      fields.push('permissionPolicy');
+      parts.push(`permissionPolicy ${currentPolicy} -> ${targetPolicy} (v${targetVersion})`);
+      if (targetPolicy === 'trusted') requiresHostNotice = true;
+    }
+    if (snapshot.allowShell === true && current.allowShell !== true) {
+      fields.push('allowShell');
+      parts.push(`allowShell false -> true (v${targetVersion})`);
+      requiresHostNotice = true;
+    }
+    if (snapshot.allowWorkspaceWrite === true && current.allowWorkspaceWrite !== true) {
+      fields.push('allowWorkspaceWrite');
+      parts.push(`allowWorkspaceWrite false -> true (v${targetVersion})`);
+      requiresHostNotice = true;
+    }
+    if (fields.length === 0) return undefined;
+    return {
+      entityKind: 'flow',
+      entityId: flowId,
+      ...(current.name ? { entityName: current.name } : {}),
+      fields,
+      summary: parts.join(', '),
+      requiresHostNotice,
+    };
+  }
+
+  return undefined;
+}
 
 /**
  * Authoritative host-side remote privilege and anti-misclick guardrail (M16 §2).
  *
- * - L0 Permanent Deny: blocks permissionPolicy/workspacePath/permanent-grant escalations.
- * - L1 High-Risk Second Confirmation: requires `confirmedHighRisk: true` on high-risk
- *   F10 approvals, conversation deletions, and destructive turn rewinds; enforces
- *   single-use (`once`) semantics for remote approvals.
- * - L2 Controlled Write: passes through for origin tagging.
+ * - L0 Permanent Deny: blocks workspacePath, permanent-grant flags, onboarding privilege
+ *   smuggling, and any privilege elevation attempted by non-owner principals.
+ * - L1 High-Risk Second Confirmation: requires `confirmedHighRisk: true` on owner remote
+ *   privilege elevations (permissionPolicy increases, trusted mode, allowShell,
+ *   allowWorkspaceWrite, and privilege-widening Flow rollbacks), high-risk F10 approvals,
+ *   conversation deletions, destructive turn rewinds, and capability toggles.
+ * - L2 Controlled Write: passes through for authoritative origin tagging, including
+ *   monotonic permission tightening.
  */
 export function evaluateRemoteGuardrail(
   store: Store,
   action: string,
   input: Data,
   _device: RemoteDeviceContext,
+  policy?: PrincipalAclPolicy,
 ): GuardrailResult {
+  const owner = Boolean(policy && (policy.id === OWNER_PRINCIPAL_ID || policy.preset === 'owner'));
+
   for (const key of FORBIDDEN_PRIVILEGE_KEYS) {
     if (Object.hasOwn(input, key)) {
       return {
@@ -45,11 +248,13 @@ export function evaluateRemoteGuardrail(
     }
   }
 
-  // `permissionPolicy` is blocked everywhere except explicit monotonic tightening on managed create/update RPCs,
-  // and may never be set to `'trusted'` from mobile.
+  // `permissionPolicy` is only accepted on managed BOT/Flow create/update RPCs with a valid tier.
   if (Object.hasOwn(input, 'permissionPolicy')) {
     const val = input.permissionPolicy;
-    if (!POLICY_TIGHTENING_ACTIONS.has(action) || (val !== undefined && val !== 'ask' && val !== 'workspace_auto')) {
+    if (
+      !POLICY_MANAGED_ACTIONS.has(action) ||
+      (val !== undefined && (typeof val !== 'string' || !VALID_PERMISSION_POLICIES.has(val)))
+    ) {
       return {
         allowed: false,
         code: 'REMOTE_PRIVILEGE_REQUIRED',
@@ -58,24 +263,44 @@ export function evaluateRemoteGuardrail(
     }
   }
 
-  // Mobile may never enable Shell execution or Flow workspace writes remotely.
-  if (POLICY_TIGHTENING_ACTIONS.has(action) && Object.hasOwn(input, 'allowShell') && input.allowShell === true) {
-    return {
-      allowed: false,
-      code: 'REMOTE_PRIVILEGE_REQUIRED',
-      details: { field: 'allowShell', action },
-    };
-  }
-  if (
-    action === 'remote.flowSave' &&
-    Object.hasOwn(input, 'allowWorkspaceWrite') &&
-    input.allowWorkspaceWrite === true
-  ) {
-    return {
-      allowed: false,
-      code: 'REMOTE_PRIVILEGE_REQUIRED',
-      details: { field: 'allowWorkspaceWrite', action },
-    };
+  // Non-owner principals may never enable trusted policy, Shell execution, Flow workspace writes,
+  // or widen permissionPolicy remotely.
+  if (!owner) {
+    if (POLICY_MANAGED_ACTIONS.has(action)) {
+      if (input.permissionPolicy === 'trusted') {
+        return {
+          allowed: false,
+          code: 'REMOTE_PRIVILEGE_REQUIRED',
+          details: { field: 'permissionPolicy', action },
+        };
+      }
+      if (Object.hasOwn(input, 'allowShell') && input.allowShell === true) {
+        return {
+          allowed: false,
+          code: 'REMOTE_PRIVILEGE_REQUIRED',
+          details: { field: 'allowShell', action },
+        };
+      }
+      if (
+        action === 'remote.flowSave' &&
+        Object.hasOwn(input, 'allowWorkspaceWrite') &&
+        input.allowWorkspaceWrite === true
+      ) {
+        return {
+          allowed: false,
+          code: 'REMOTE_PRIVILEGE_REQUIRED',
+          details: { field: 'allowWorkspaceWrite', action },
+        };
+      }
+    }
+    const nonOwnerElevation = inspectPrivilegeElevation(store, action, input);
+    if (nonOwnerElevation) {
+      return {
+        allowed: false,
+        code: 'REMOTE_PRIVILEGE_REQUIRED',
+        details: { field: nonOwnerElevation.fields[0] ?? 'permissionPolicy', action },
+      };
+    }
   }
 
   // L0: Remote guided onboarding may never smuggle nested privilege escalations (allowShell, trusted policy, workspacePath).
@@ -137,11 +362,34 @@ export function evaluateRemoteGuardrail(
     }
   }
 
+  // L1: Owner remote privilege elevations require explicit confirmation (`confirmedHighRisk: true`).
+  if (POLICY_MANAGED_ACTIONS.has(action) || action === 'flows.rollbackVersion') {
+    const elevation = inspectPrivilegeElevation(store, action, input);
+    if (elevation) {
+      if (input.confirmedHighRisk !== true) {
+        return {
+          allowed: false,
+          code: 'HIGH_RISK_CONFIRMATION_REQUIRED',
+          details: { action, fields: elevation.fields },
+        };
+      }
+      const { confirmedHighRisk: _stripped, ...rest } = input;
+      return { allowed: true, normalizedInput: rest, privilegeElevation: elevation };
+    }
+    if (Object.hasOwn(input, 'confirmedHighRisk')) {
+      const { confirmedHighRisk: _stripped, ...rest } = input;
+      return { allowed: true, normalizedInput: rest };
+    }
+  }
+
   // L1: High-risk F10 tool approval requires explicit second confirmation and is always single-use.
   if (action === 'attention.respond') {
     const decision = input.decision === 'approve' ? 'allow' : input.decision;
     if (decision === 'allow' && typeof input.attentionId === 'string') {
-      const record = store.get<Item & { kind?: string; details?: Data }>('attention_requests', input.attentionId);
+      const record = store.get<Item & { kind?: string; details?: Data }>(
+        STORE_TABLES.attention_requests,
+        input.attentionId,
+      );
       if (record?.kind === 'approval' && isHighRiskAttentionDetails(record.details)) {
         if (input.confirmedHighRisk !== true) {
           return {

@@ -117,6 +117,7 @@ export function BotInspectorModal(props: {
   onOpenModelPicker: () => void;
   onOpenWorkspaceFiles: () => void;
   onOpenCapabilities?: () => void;
+  onOpenPermissionSheet?: () => void;
   onEditBot?: () => void;
   onCreateSchedule?: () => void;
   onToggleSchedule?: (rule: MobileScheduleSummary) => Promise<void>;
@@ -425,6 +426,16 @@ export function BotInspectorModal(props: {
           canSwitchModel={props.canSwitchModel}
           canChat={props.canChat}
           canEditBot={props.canEditBot}
+          permissionPolicy={bot.permissionPolicy ?? 'workspace_auto'}
+          canEditPermission={Boolean(props.ownerAccess && props.canEditBot && props.onOpenPermissionSheet)}
+          onOpenPermissionSheet={
+            props.onOpenPermissionSheet
+              ? () => {
+                  props.onClose();
+                  props.onOpenPermissionSheet?.();
+                }
+              : undefined
+          }
           allowExtendedContextWindow={bot.allowExtendedContextWindow === true}
           busy={busy}
           actionRows={actionRows}

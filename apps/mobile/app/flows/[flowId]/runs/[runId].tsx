@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { attentionMatchesScopedRuns, type FlowStepExecutionState } from '@tidehand/remote-protocol';
+import {
+  attentionMatchesScopedRuns,
+  RemoteProtocolError,
+  type FlowStepExecutionState,
+} from '@tidehand/remote-protocol';
 import * as FileSystem from 'expo-file-system';
 import * as Haptics from 'expo-haptics';
 import { useLocalSearchParams, useRouter } from 'expo-router';
@@ -10,8 +14,10 @@ import {
   type MobileArtifactPreviewPayload,
 } from '../../../../src/components/ArtifactPreviewModal';
 import { AttentionCard, InteractiveUiBlockCard } from '../../../../src/components/AttentionCard';
+import { FlowUnattendedBlockedBanner } from '../../../../src/components/flow-detail/FlowUnattendedBlockedBanner';
 import { FlowStructuredResultView } from '../../../../src/components/FlowStructuredResult';
 import { KeyboardAwareBottomSheet } from '../../../../src/components/KeyboardAwareBottomSheet';
+import { confirmMobileTrustedMode } from '../../../../src/components/PermissionPolicyPicker';
 import { Reicon } from '../../../../src/components/Reicon';
 import { useAdaptiveLayout } from '../../../../src/components/ResponsiveLayout';
 import { RunActivityPanel, type RunActivityStep } from '../../../../src/components/RunActivityPanel';
@@ -33,6 +39,11 @@ import {
   redactFlowRunInput,
   resolveFlowRunDisplayError,
 } from '../../../../src/features/flows/flowRunDetailHelpers';
+import {
+  buildFlowPrivilegeSaveInput,
+  extractUnattendedBlocked,
+} from '../../../../src/features/flows/flowPrivilegeHelpers';
+import { flowRunDetailStyles as styles } from '../../../../src/features/flows/flowRunDetailStyles';
 import type {
   MobileFlowHandoffLink,
   MobileFlowRunRecord,
@@ -40,7 +51,12 @@ import type {
 } from '../../../../src/features/flows/flowStore';
 import { classifyArtifactPreviewKind, uint8ArrayToBase64 } from '../../../../src/features/media/binaryUtils';
 import { getHostArtifactsDir } from '../../../../src/features/media/hostMediaCache';
-import { canRunFlow, formatRemoteErrorMessage } from '../../../../src/features/security/aclPermissions';
+import {
+  canElevateRemotePrivilege,
+  canManageFlowsOnHost,
+  canRunFlow,
+  formatRemoteErrorMessage,
+} from '../../../../src/features/security/aclPermissions';
 import { tMobile, translateMobile } from '../../../../src/i18n';
 import {
   isRunStatusActive,
@@ -50,7 +66,6 @@ import {
   useHostSessionStore,
   useRosterStore,
 } from '../../../../src/stores/remoteStores';
-import { MOBILE_OVERLAY_COLORS } from '../../../../src/theme/tokens';
 import { useMobileTheme } from '../../../../src/theme/ThemeProvider';
 
 /**
@@ -67,6 +82,7 @@ export default function FlowRunDetailScreen() {
   const language = useHostSessionStore((s) => s.language);
   const activeHostId = useHostSessionStore((s) => s.activeHost?.hostId);
   const effectiveAcl = useHostSessionStore((s) => s.effectiveAcl);
+  const hostCapabilities = useHostSessionStore((s) => s.hostCapabilities);
   const bots = useRosterStore((s) => s.bots);
   const groupChats = useRosterStore((s) => s.groupChats);
   const flows = useFlowStore((s) => s.flows);
@@ -75,6 +91,7 @@ export default function FlowRunDetailScreen() {
   const {
     getFlow,
     getFlowVersion,
+    saveFlow,
     inspectRunDetail,
     attachFlowRun,
     reconcileTerminalRun,
@@ -264,6 +281,43 @@ export default function FlowRunDetailScreen() {
 
   const declaredSteps = (historicalFlowDef ?? flow)?.steps ?? [];
   const canExecuteFlow = Boolean(flowId && canRunFlow(effectiveAcl, flowId) && !flow?.archived);
+  const canTrustFlow = Boolean(
+    flow &&
+      !flow.archived &&
+      canManageFlowsOnHost(effectiveAcl, hostCapabilities) &&
+      canElevateRemotePrivilege(effectiveAcl, hostCapabilities) &&
+      (flow.permissionPolicy ?? 'workspace_auto') !== 'trusted',
+  );
+  const unattendedBlocked = useMemo(
+    () => extractUnattendedBlocked(historyRun?.result as Record<string, unknown> | undefined),
+    [historyRun?.result],
+  );
+
+  async function upgradeFlowToTrusted(): Promise<boolean> {
+    if (!flow || flow.archived || !(await confirmMobileTrustedMode('flow', language))) return false;
+    const updated = await saveFlow(
+      buildFlowPrivilegeSaveInput(flow, { permissionPolicy: 'trusted', confirmedHighRisk: true }),
+    );
+    if (updated) setFlow(updated);
+    return true;
+  }
+
+  async function handleTrustAndRerun() {
+    if (actionBusy || !canTrustFlow) return;
+    setActionBusy(true);
+    setErrorBanner(null);
+    try {
+      if (!(await upgradeFlowToTrusted())) return;
+      if (canExecuteFlow && flowId && runId) {
+        const nextRunId = await rerunFlow(runId, flowId);
+        if (nextRunId) router.replace(`/flows/${encodeURIComponent(flowId)}/runs/${encodeURIComponent(nextRunId)}`);
+      }
+    } catch (err) {
+      setErrorBanner(formatRemoteErrorMessage(err, language));
+    } finally {
+      setActionBusy(false);
+    }
+  }
   const doneStepsCount = useMemo(() => {
     let count = 0;
     for (const st of Object.values(stepResults)) {
@@ -566,6 +620,16 @@ export default function FlowRunDetailScreen() {
           </View>
         ) : null}
 
+        {!isActive && unattendedBlocked ? (
+          <FlowUnattendedBlockedBanner
+            language={language}
+            info={unattendedBlocked}
+            canTrustAndRerun={canTrustFlow && canExecuteFlow}
+            busy={actionBusy}
+            onTrustAndRerun={() => void handleTrustAndRerun()}
+          />
+        ) : null}
+
         {pendingAttentions.map((item) => (
           <AttentionCard
             key={item.id}
@@ -575,6 +639,21 @@ export default function FlowRunDetailScreen() {
             onRespond={respondAttention}
             onLoadFullPayload={getAttentionFullPayload}
             onRespondSwitchOffer={respondSwitchOffer}
+            onUpgradeTrusted={
+              canTrustFlow
+                ? async () => {
+                    const upgraded = await upgradeFlowToTrusted();
+                    if (!upgraded) return;
+                    try {
+                      await respondAttention(item.id, 'allow', { confirmedHighRisk: true });
+                    } catch (err) {
+                      if (!(err instanceof RemoteProtocolError && err.code === 'ATTENTION_INACTIVE')) {
+                        throw err;
+                      }
+                    }
+                  }
+                : undefined
+            }
           />
         ))}
 
@@ -1021,145 +1100,3 @@ export default function FlowRunDetailScreen() {
     </SafeAreaView>
   );
 }
-
-const styles = StyleSheet.create({
-  screen: { flex: 1 },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 16,
-    paddingVertical: 11,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    gap: 10,
-  },
-  iconBtn: {
-    width: 34,
-    height: 34,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  headerTextBtn: {
-    paddingHorizontal: 6,
-    paddingVertical: 6,
-  },
-  scrollBody: {
-    padding: 18,
-    gap: 14,
-    paddingBottom: 28,
-  },
-  rowBetween: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 10,
-  },
-  statusPill: {
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 999,
-  },
-  card: {
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 18,
-    borderCurve: 'continuous',
-    padding: 15,
-    gap: 11,
-  },
-  codeBox: {
-    padding: 12,
-    borderRadius: 10,
-  },
-  chipRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  chip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  footer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingHorizontal: 16,
-    paddingTop: 12,
-    paddingBottom: 24,
-    borderTopWidth: StyleSheet.hairlineWidth,
-  },
-  footerPrimaryBtn: {
-    flex: 1,
-    height: 44,
-    borderRadius: 999,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-  },
-  footerSoftBtn: {
-    flex: 1,
-    height: 44,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  backdrop: {
-    flex: 1,
-    backgroundColor: MOBILE_OVERLAY_COLORS.scrim,
-    justifyContent: 'flex-end',
-    padding: 16,
-  },
-  sheet: {
-    borderRadius: 22,
-    borderCurve: 'continuous',
-    borderWidth: StyleSheet.hairlineWidth,
-    overflow: 'hidden',
-  },
-  sheetHead: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 18,
-    paddingVertical: 14,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  sheetRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 18,
-    paddingVertical: 15,
-  },
-  segTrack: {
-    flexDirection: 'row',
-    padding: 3,
-    borderRadius: 10,
-    gap: 2,
-  },
-  segItem: {
-    flex: 1,
-    alignItems: 'center',
-    paddingVertical: 7,
-    borderRadius: 8,
-  },
-  noteInput: {
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    fontSize: 13.5,
-  },
-  retryChip: {
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 999,
-    paddingHorizontal: 12,
-    paddingVertical: 5,
-  },
-});

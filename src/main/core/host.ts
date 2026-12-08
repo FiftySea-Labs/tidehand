@@ -46,6 +46,7 @@ import { createProviderImport } from '../models/provider-import';
 import { createUsageService } from '../usage';
 import {
   createRemoteAclStore,
+  dispatchPrivilegeElevationNotification,
   createRemoteAuditStore,
   createRemoteEventBus,
   createRemoteGateway,
@@ -585,6 +586,7 @@ export function createCoreHost(
     stagingRoot: root,
     pushService: remotePush,
     audit: remoteAudit,
+    onPrivilegeElevated: (event) => dispatchPrivilegeElevationNotification(event, settings, onChange),
     readArtifactBytes: (runId, artifactId) => {
       const { artifact, bytes } = artifacts.read(artifactId, runId);
       const { mimeType } = classifyAttachment(artifact.name);

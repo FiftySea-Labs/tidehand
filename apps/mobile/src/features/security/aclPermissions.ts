@@ -1,4 +1,8 @@
-import { RemoteProtocolError, type EffectiveAclView } from '@tidehand/remote-protocol';
+import {
+  REMOTE_PRIVILEGE_ELEVATE_CAPABILITY,
+  RemoteProtocolError,
+  type EffectiveAclView,
+} from '@tidehand/remote-protocol';
 import { tMobile, type MobileLanguage } from '../../i18n';
 
 export type MobileBotAclMode = 'none' | 'read_only' | 'chat_isolated' | 'chat_shared' | 'dedicated';
@@ -118,6 +122,13 @@ export function canManageFlowsOnHost(
   hostCapabilities: ReadonlySet<string>,
 ): boolean {
   return hostCapabilities.has('mobile-manage-v1') && isOwnerAcl(acl);
+}
+
+export function canElevateRemotePrivilege(
+  acl: EffectiveAclView | null | undefined,
+  hostCapabilities: ReadonlySet<string>,
+): boolean {
+  return Boolean(acl?.isOwner) && hostCapabilities.has(REMOTE_PRIVILEGE_ELEVATE_CAPABILITY);
 }
 
 export function canEditSchedulesOnHost(

@@ -31,6 +31,8 @@ import {
   resolveMobileAttentionHeaderTitle,
   resolveMobileAttentionSourceIds,
 } from '../features/attention/lineageHelpers';
+import { canUpgradeAttentionToTrusted } from '../features/attention/trustUpgradeEligibility';
+import { AttentionSecondaryApprovalPills } from './attention/AttentionTrustUpgradeButton';
 import { readCurrentDeviceLocation } from '../features/location/locationClient';
 import {
   isSessionCityLocationAllowed,
@@ -69,6 +71,7 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
     capped?: boolean;
   } | null>;
   onOpenSource?: (botId?: string, flowId?: string, sessionId?: string) => void;
+  onUpgradeTrusted?: () => Promise<void>;
 }) {
   const { theme } = useMobileTheme();
   const { item, language } = props;
@@ -317,6 +320,17 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
     autoSharedRef.current = item.id;
     void handleShareLocation('city', true);
   }, [handleShareLocation, isLocationRequest, item.id, locationPrefs.enabled, sourceBotId, sourceSessionId]);
+
+  const canUpgradeTrusted = canUpgradeAttentionToTrusted({
+    hasUpgradeHandler: Boolean(props.onUpgradeTrusted),
+    kind: item.kind,
+    highRisk,
+    isSwitchOffer,
+    isLocationRequest,
+    delegatedToOwner,
+    category: presentation.category,
+    details,
+  });
 
   async function handleApproval(decision: 'allow' | 'deny', rememberForSession = false) {
     if (submitting) return;
@@ -1465,27 +1479,20 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
               </Pressable>
             </View>
 
-            {canRememberForSession && !isTruncatedLocked ? (
-              <Pressable
+            {!isTruncatedLocked && (canRememberForSession || canUpgradeTrusted) ? (
+              <AttentionSecondaryApprovalPills
+                language={language}
                 disabled={submitting}
-                onPress={() => void handleApproval('allow', true)}
-                style={[
-                  styles.sessionScopedBtn,
-                  {
-                    borderColor: theme.colors.fieldBorder,
-                    borderRadius: theme.radius.pill,
-                  },
-                ]}
-              >
-                <Text
-                  style={{ color: theme.colors.textSecondary, fontSize: 12.5, fontWeight: '500' }}
-                  numberOfLines={1}
-                >
-                  {sessionScope
-                    ? translateAny('attention.ui.allowSessionScoped', { scope: trLoc(sessionScope.label) })
-                    : tMobile(language, 'mobile.inbox.forSession')}
-                </Text>
-              </Pressable>
+                sessionRememberLabel={
+                  canRememberForSession
+                    ? sessionScope
+                      ? translateAny('attention.ui.allowSessionScoped', { scope: trLoc(sessionScope.label) })
+                      : tMobile(language, 'mobile.inbox.forSession')
+                    : undefined
+                }
+                onRememberForSession={canRememberForSession ? () => void handleApproval('allow', true) : undefined}
+                onUpgradeTrusted={canUpgradeTrusted ? props.onUpgradeTrusted : undefined}
+              />
             ) : null}
           </View>
         )}

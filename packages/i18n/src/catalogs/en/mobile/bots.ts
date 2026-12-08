@@ -355,4 +355,24 @@ export const enMobileBots = defineMessages('mobile.bots', {
   'mobile.bots.outboxConversationUnavailable': 'This conversation is no longer available.',
   'mobile.bots.outboxValidationFailed': 'Message could not be validated by the host.',
   'mobile.bots.outboxSendFailed': 'Message failed to send. Retry or cancel it.',
+  'mobile.bots.permissionPolicy': 'Permission policy',
+  'mobile.bots.policyAsk': 'Ask',
+  'mobile.bots.policyWorkspaceAuto': 'Workspace auto',
+  'mobile.bots.policyTrusted': 'Trusted',
+  'mobile.bots.allowShell': 'Allow terminal commands (Shell)',
+  'mobile.bots.upgradeHostToElevatePrivilege': 'Upgrade TideHand on your Mac host to elevate permissions remotely.',
+  'mobile.bots.enableTrustedTitle': 'Enable Trusted mode?',
+  'mobile.bots.enableTrustedMessageBot':
+    'Trusted mode allows this BOT to run tools on your Mac without asking each time, and approves eligible pending requests. Destructive commands and sensitive desktop apps still require confirmation.',
+  'mobile.bots.enableTrustedMessageFlow':
+    'Trusted mode allows this Flow to run tools on your Mac without asking each time, and approves eligible pending requests. Destructive commands and sensitive desktop apps still require confirmation.',
+  'mobile.bots.enableTrustedConfirm': 'Enable Trusted',
+  'mobile.bots.enableShellTitle': 'Allow terminal commands?',
+  'mobile.bots.enableShellMessage':
+    'Allows running shell commands inside the workspace on your Mac host. Destructive commands still require confirmation.',
+  'mobile.bots.enableWorkspaceWriteTitle': 'Allow workspace file writes?',
+  'mobile.bots.enableWorkspaceWriteMessage':
+    'Allows this Flow to create and modify files inside its workspace on your Mac host.',
+  'mobile.bots.enableConfirm': 'Enable',
+  'mobile.bots.trustAndAllow': 'Trust & allow',
 });

@@ -74,14 +74,15 @@ function setupPhase1Host() {
   };
 }
 
-test('AC-P1-1: security redlines block workspacePath, allowShell:true, allowWorkspaceWrite:true, trusted, and relaxation', async () => {
+test('AC-P1-1: security redlines keep workspacePath L0-blocked and enforce L1 confirmation for owner privilege elevation', async () => {
   const ctx = setupPhase1Host();
   try {
-    // 1. Block workspacePath, allowShell: true, trusted on remote.botCreate
+    // 1. workspacePath stays L0-blocked; unconfirmed allowShell:true / trusted require L1 confirmation
     const badPath = await ctx.gateway.dispatchInvoke(ctx.ownerDevice, 'remote.botCreate', {
       name: 'Unsafe',
       role: 'Test',
       workspacePath: '/etc',
+      confirmedHighRisk: true,
     });
     assert.equal(badPath.ok, false);
     assert.equal(badPath.error.code, 'REMOTE_PRIVILEGE_REQUIRED');
@@ -92,7 +93,7 @@ test('AC-P1-1: security redlines block workspacePath, allowShell:true, allowWork
       allowShell: true,
     });
     assert.equal(badShell.ok, false);
-    assert.equal(badShell.error.code, 'REMOTE_PRIVILEGE_REQUIRED');
+    assert.equal(badShell.error.code, 'HIGH_RISK_CONFIRMATION_REQUIRED');
 
     const badPolicy = await ctx.gateway.dispatchInvoke(ctx.ownerDevice, 'remote.botCreate', {
       name: 'Unsafe',
@@ -100,7 +101,7 @@ test('AC-P1-1: security redlines block workspacePath, allowShell:true, allowWork
       permissionPolicy: 'trusted',
     });
     assert.equal(badPolicy.ok, false);
-    assert.equal(badPolicy.error.code, 'REMOTE_PRIVILEGE_REQUIRED');
+    assert.equal(badPolicy.error.code, 'HIGH_RISK_CONFIRMATION_REQUIRED');
 
     // 2. Valid create provisions isolated workspace and never leaks workspacePath in projected DTO
     const created = await ctx.gateway.dispatchInvoke(ctx.ownerDevice, 'remote.botCreate', {
@@ -115,7 +116,7 @@ test('AC-P1-1: security redlines block workspacePath, allowShell:true, allowWork
     assert.equal(Object.hasOwn(botDto, 'workspacePath'), false);
     assert.equal(botDto.permissionPolicy, 'workspace_auto');
 
-    // 3. Monotonic tightening on remote.botUpdate: workspace_auto -> ask succeeds; ask -> workspace_auto rejected!
+    // 3. Monotonic tightening succeeds without confirmation; owner relaxation requires confirmedHighRisk: true
     const tightened = await ctx.gateway.dispatchInvoke(ctx.ownerDevice, 'remote.botUpdate', {
       botId: botDto.id,
       expectedVersion: botDto.version,
@@ -131,7 +132,7 @@ test('AC-P1-1: security redlines block workspacePath, allowShell:true, allowWork
       permissionPolicy: 'workspace_auto',
     });
     assert.equal(relaxed.ok, false);
-    assert.equal(relaxed.error.code, 'REMOTE_PRIVILEGE_REQUIRED');
+    assert.equal(relaxed.error.code, 'HIGH_RISK_CONFIRMATION_REQUIRED');
 
     // 3b. allowExtendedContextWindow toggles cleanly and is preserved on unrelated updates.
     const extendedOn = await ctx.gateway.dispatchInvoke(ctx.ownerDevice, 'remote.botUpdate', {
@@ -162,7 +163,7 @@ test('AC-P1-1: security redlines block workspacePath, allowShell:true, allowWork
     const extendedOffDto = extendedOff.value as Record<string, unknown>;
     assert.equal(extendedOffDto.allowExtendedContextWindow, undefined);
 
-    // 4. Flow security redlines: allowWorkspaceWrite:true / allowShell:true / workspacePath rejected
+    // 4. Flow privilege elevations require explicit confirmation; workspacePath remains L0-blocked
     const badFlow = await ctx.gateway.dispatchInvoke(ctx.ownerDevice, 'remote.flowSave', {
       name: 'Bad Flow',
       goal: 'Write disk',
@@ -173,7 +174,7 @@ test('AC-P1-1: security redlines block workspacePath, allowShell:true, allowWork
       allowWorkspaceWrite: true,
     });
     assert.equal(badFlow.ok, false);
-    assert.equal(badFlow.error.code, 'REMOTE_PRIVILEGE_REQUIRED');
+    assert.equal(badFlow.error.code, 'HIGH_RISK_CONFIRMATION_REQUIRED');
   } finally {
     ctx.cleanup();
   }

@@ -1,3 +1,4 @@
+import { REMOTE_PRIVILEGE_ELEVATE_CAPABILITY } from '@tidehand/remote-protocol';
 import { createContext, createSignal, onCleanup, Show, useContext, type ParentProps } from 'solid-js';
 import type { RemoteHostPublicEntry } from '../features/remote/remote-clients-types';
 import { usePreferences } from '../i18n/preferences';
@@ -8,8 +9,10 @@ export interface RemoteContextValue {
   activeHost: () => RemoteHostPublicEntry | undefined;
   hostAlias: () => string;
   canManage: () => boolean;
+  canElevatePrivilege: () => boolean;
   switchToLocal: () => Promise<void>;
   notifyRemoteReadOnly: (reason?: string) => void;
+  notifyPrivilegeElevationUnavailable: () => void;
 }
 
 const DEFAULT_REMOTE_CONTEXT: RemoteContextValue = {
@@ -17,8 +20,10 @@ const DEFAULT_REMOTE_CONTEXT: RemoteContextValue = {
   activeHost: () => undefined,
   hostAlias: () => '',
   canManage: () => true,
+  canElevatePrivilege: () => true,
   switchToLocal: async () => {},
   notifyRemoteReadOnly: () => {},
+  notifyPrivilegeElevationUnavailable: () => {},
 };
 
 const RemoteContext = createContext<RemoteContextValue>(DEFAULT_REMOTE_CONTEXT);
@@ -53,8 +58,20 @@ export function RemoteContextProvider(
     activeHost: props.activeHost,
     hostAlias: () => props.activeHost()?.alias ?? '',
     canManage: props.canManage,
+    canElevatePrivilege: () => {
+      const host = props.activeHost();
+      if (!host) return true;
+      return props.canManage() && Boolean(host.capabilities?.includes(REMOTE_PRIVILEGE_ELEVATE_CAPABILITY));
+    },
     switchToLocal: props.onSwitchToLocal,
     notifyRemoteReadOnly,
+    notifyPrivilegeElevationUnavailable: () => {
+      if (!props.canManage()) {
+        notifyRemoteReadOnly(t('desktop.execution.elevatingPermissionPolicyCanOnly'));
+        return;
+      }
+      notifyRemoteReadOnly(t('desktop.execution.upgradeHostToElevatePrivilege'));
+    },
   };
 
   return (
