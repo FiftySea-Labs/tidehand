@@ -512,6 +512,18 @@ export function projectRunSummary(raw: unknown, options: { includeFailedDetail?:
     if (Array.isArray(run.steps)) {
       out.steps = run.steps.map(projectRunStepCompact);
     }
+    if (Array.isArray(run.stepNotes) && run.stepNotes.length > 0) {
+      out.stepNotes = run.stepNotes.slice(-40).map((note) => {
+        if (!note || typeof note !== 'object' || Array.isArray(note)) return note;
+        const n = note as Record<string, unknown>;
+        return {
+          ...(n.id !== undefined ? { id: n.id } : {}),
+          ...(typeof n.text === 'string' ? { text: truncateSanitizedText(n.text, 600) } : {}),
+          ...(n.createdAt !== undefined ? { createdAt: n.createdAt } : {}),
+          ...(n.afterStepCount !== undefined ? { afterStepCount: n.afterStepCount } : {}),
+        };
+      });
+    }
   }
   if (isActive) {
     if (Array.isArray(run.uiBlocks)) {

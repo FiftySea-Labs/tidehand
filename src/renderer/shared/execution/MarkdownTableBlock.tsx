@@ -1,0 +1,181 @@
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
+import { usePreferences } from '../../i18n/preferences';
+import { IconButton, Modal } from '../../ui/components';
+import { Icon } from '../../ui/icons';
+import { computeDesktopTableLayout, serializeTableToCsv, type TableAlign } from './markdown-table-layout';
+
+export type { DesktopTableColumnSpec, DesktopTableLayoutPlan, TableAlign } from './markdown-table-layout';
+export { computeDesktopTableLayout, serializeTableToCsv } from './markdown-table-layout';
+
+/**
+ * L2 editorial GFM table container with protected column sizing, horizontal scroll edge fades,
+ * one-click CSV/Markdown copy, and a fullscreen sticky-header inspection modal.
+ */
+export function MarkdownTableBlock(props: {
+  raw: string;
+  headers: readonly string[];
+  rows: readonly (readonly string[])[];
+  align: readonly TableAlign[];
+  renderCellHtml: (text: string) => string;
+  onProseClick: (event: MouseEvent) => void;
+  onProseKeyDown: (event: KeyboardEvent) => void;
+}) {
+  const { t } = usePreferences();
+  const [copiedKind, setCopiedKind] = createSignal<'csv' | 'md' | null>(null);
+  const [expanded, setExpanded] = createSignal(false);
+  const [fadeLeft, setFadeLeft] = createSignal(false);
+  const [fadeRight, setFadeRight] = createSignal(false);
+  let scrollEl: HTMLDivElement | undefined;
+  let copyTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const layout = createMemo(() => computeDesktopTableLayout(props.headers, props.rows));
+
+  function updateScrollFades() {
+    const el = scrollEl;
+    if (!el) return;
+    const maxScroll = el.scrollWidth - el.clientWidth;
+    if (maxScroll <= 2) {
+      setFadeLeft(false);
+      setFadeRight(false);
+      return;
+    }
+    setFadeLeft(el.scrollLeft > 4);
+    setFadeRight(el.scrollLeft < maxScroll - 4);
+  }
+
+  createEffect(
+    () => ({ minW: layout().minTableWidth, rowCount: props.rows.length }),
+    () => {
+      const el = scrollEl;
+      if (!el) return;
+      const raf = requestAnimationFrame(updateScrollFades);
+      const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateScrollFades) : undefined;
+      ro?.observe(el);
+      return () => {
+        cancelAnimationFrame(raf);
+        ro?.disconnect();
+      };
+    },
+  );
+
+  onCleanup(() => {
+    if (copyTimer) clearTimeout(copyTimer);
+  });
+
+  async function handleCopy(kind: 'csv' | 'md') {
+    const payload = kind === 'csv' ? serializeTableToCsv(props.headers, props.rows) : props.raw.trim();
+    try {
+      await navigator.clipboard.writeText(payload);
+      setCopiedKind(kind);
+      if (copyTimer) clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => setCopiedKind(null), 1500);
+    } catch {
+      // Clipboard write may fail if window loses focus.
+    }
+  }
+
+  const renderSemanticTable = (stickyHeader: boolean) => (
+    <table
+      class={['md-table', { 'is-sticky-head': stickyHeader }]}
+      style={{ 'min-width': `${layout().minTableWidth}px` }}
+      onClick={props.onProseClick}
+      onKeyDown={props.onProseKeyDown}
+    >
+      <colgroup>
+        <For each={layout().columns}>
+          {(col) => <col style={{ 'min-width': `${col.minWidth}px`, width: `${col.minWidth}px` }} />}
+        </For>
+      </colgroup>
+      <thead>
+        <tr>
+          <For each={props.headers}>
+            {(header, idx) => (
+              <th
+                class={{ 'is-nowrap-head': layout().columns[idx()]?.nowrapHeader }}
+                style={props.align[idx()] ? { 'text-align': props.align[idx()]! } : undefined}
+                innerHTML={props.renderCellHtml(header)}
+              />
+            )}
+          </For>
+        </tr>
+      </thead>
+      <tbody>
+        <For each={props.rows}>
+          {(row) => (
+            <tr>
+              <For each={props.headers}>
+                {(_, cIdx) => (
+                  <td
+                    style={props.align[cIdx()] ? { 'text-align': props.align[cIdx()]! } : undefined}
+                    innerHTML={props.renderCellHtml(row[cIdx()] ?? '')}
+                  />
+                )}
+              </For>
+            </tr>
+          )}
+        </For>
+      </tbody>
+    </table>
+  );
+
+  return (
+    <div class="md-table-card">
+      <div class="md-table-head">
+        <span class="md-table-meta">
+          {t('desktop.execution.tableSummary', {
+            rows: props.rows.length,
+            cols: props.headers.length,
+          })}
+        </span>
+        <div class="md-table-actions">
+          <button type="button" class="md-code-copy" onClick={() => void handleCopy('csv')}>
+            <Icon name={copiedKind() === 'csv' ? 'check' : 'copy'} />
+            <span>{copiedKind() === 'csv' ? t('common.action.copied') : t('desktop.execution.copyCsv')}</span>
+          </button>
+          <button type="button" class="md-code-copy" onClick={() => void handleCopy('md')}>
+            <Icon name={copiedKind() === 'md' ? 'check' : 'copy'} />
+            <span>{copiedKind() === 'md' ? t('common.action.copied') : t('desktop.execution.copyMarkdown')}</span>
+          </button>
+          <IconButton icon="expand" label={t('desktop.execution.expandTable')} onClick={() => setExpanded(true)} />
+        </div>
+      </div>
+
+      <div
+        class={[
+          'md-table-scroll-shell',
+          {
+            'has-fade-left': fadeLeft(),
+            'has-fade-right': fadeRight(),
+          },
+        ]}
+      >
+        <div ref={scrollEl} class="md-table-wrap" onScroll={updateScrollFades}>
+          {renderSemanticTable(false)}
+        </div>
+      </div>
+
+      <Show when={expanded()}>
+        <Modal
+          title={t('desktop.execution.tableModalTitle', {
+            rows: props.rows.length,
+            cols: props.headers.length,
+          })}
+          class="modal-table-fullscreen"
+          onClose={() => setExpanded(false)}
+        >
+          <div class="md-table-modal-bar">
+            <button type="button" class="md-code-copy" onClick={() => void handleCopy('csv')}>
+              <Icon name={copiedKind() === 'csv' ? 'check' : 'copy'} />
+              <span>{copiedKind() === 'csv' ? t('common.action.copied') : t('desktop.execution.copyCsv')}</span>
+            </button>
+            <button type="button" class="md-code-copy" onClick={() => void handleCopy('md')}>
+              <Icon name={copiedKind() === 'md' ? 'check' : 'copy'} />
+              <span>{copiedKind() === 'md' ? t('common.action.copied') : t('desktop.execution.copyMarkdown')}</span>
+            </button>
+          </div>
+          <div class="md-table-modal-scroll">{renderSemanticTable(true)}</div>
+        </Modal>
+      </Show>
+    </div>
+  );
+}

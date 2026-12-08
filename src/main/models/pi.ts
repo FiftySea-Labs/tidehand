@@ -485,6 +485,8 @@ export function createPi(
           activeComplete = complete;
           client.disconnect = complete.reject;
           let text = '';
+          let lastArchivedText = '';
+          let needsParagraphBreak = false;
           let failed = false;
           let assistantErrorMessage: string | undefined;
           let lastAssistantStopReason: string | undefined;
@@ -560,6 +562,9 @@ export function createPi(
             if (event.type === 'message_start') {
               const startMessage = record(event.message);
               if (!startMessage.role || startMessage.role === 'assistant') {
+                if (text.trim().length > 0) {
+                  needsParagraphBreak = true;
+                }
                 lastAssistantStopReason = undefined;
                 finalTurnHasThinking = false;
                 finalTurnHasToolCall = false;
@@ -568,12 +573,25 @@ export function createPi(
             }
             if (event.type === 'tool_execution_start') {
               finalTurnHasToolCall = true;
+              if (text.trim().length > 0) {
+                lastArchivedText = text;
+                text = '';
+                needsParagraphBreak = false;
+                input.archiveInterimText?.();
+              }
             }
             const update = record(event.assistantMessageEvent);
             if (event.type === 'message_update' && update.type === 'text_delta' && typeof update.delta === 'string') {
-              text += update.delta;
+              let chunk = update.delta;
+              if (needsParagraphBreak && chunk.length > 0) {
+                if (!text.endsWith('\n') && !chunk.startsWith('\n')) {
+                  chunk = `\n\n${chunk}`;
+                }
+                needsParagraphBreak = false;
+              }
+              text += chunk;
               if (update.delta.trim().length > 0) finalTurnHasText = true;
-              input.delta(update.delta);
+              input.delta(chunk);
             }
             if (
               event.type === 'message_update' &&
@@ -686,7 +704,7 @@ export function createPi(
               } else {
                 const usage = proxy.usage() ?? fallbackUsage;
                 complete.resolve({
-                  text,
+                  text: text.trim().length > 0 ? text : lastArchivedText,
                   handle,
                   ...(usage ? { usage } : {}),
                   ...(nativeCompactions.length > 0 ? { nativeCompactions } : {}),

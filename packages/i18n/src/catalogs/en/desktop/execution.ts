@@ -245,6 +245,11 @@ export const enDesktopExecution = defineMessages('desktop.execution', {
   'desktop.execution.openGlobalCapabilities': 'Global capability settings',
   'desktop.execution.yourAnswer': 'Your answer',
   'desktop.execution.zoomDiagram': 'Zoom diagram',
+  'desktop.execution.tableSummary': 'Table · {rows} rows · {cols} cols',
+  'desktop.execution.copyCsv': 'CSV',
+  'desktop.execution.copyMarkdown': 'Markdown',
+  'desktop.execution.expandTable': 'Expand table',
+  'desktop.execution.tableModalTitle': 'Table ({rows} × {cols})',
   'desktop.execution.upgradeHostToElevatePrivilege':
     'Upgrade TideHand on the host Mac to elevate permissions remotely.',
   'desktop.execution.enableShellConfirmTitle': 'Allow terminal commands?',

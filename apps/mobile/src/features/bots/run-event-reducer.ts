@@ -52,14 +52,18 @@ export function mergeHydratedActiveRunStream(
       changed: true,
     };
   }
+  const snapshotNotesLen = snapshot.stepNotes?.length ?? 0;
+  const existingNotesLen = existing.stepNotes?.length ?? 0;
+  const notesAdvanced = snapshotNotesLen > existingNotesLen && snapshot.lastSeq > existing.lastSeq;
   return {
     merged: {
       ...clone(existing),
       status: snapshot.status,
-      text: snapshot.text.length > existing.text.length ? snapshot.text : existing.text,
+      text: snapshot.text.length > existing.text.length || notesAdvanced ? snapshot.text : existing.text,
       reasoningText:
         snapshot.reasoningText.length > existing.reasoningText.length ? snapshot.reasoningText : existing.reasoningText,
       steps: snapshot.steps.length >= existing.steps.length ? [...snapshot.steps] : [...existing.steps],
+      ...(snapshot.stepNotes && snapshotNotesLen >= existingNotesLen ? { stepNotes: [...snapshot.stepNotes] } : {}),
       ...(snapshot.uiBlocks && snapshot.uiBlocks.length >= (existing.uiBlocks?.length ?? 0)
         ? { uiBlocks: [...snapshot.uiBlocks] }
         : {}),
@@ -93,6 +97,30 @@ export function applyRunEventToStream(
   } else if (type === 'reasoning_delta' || type === 'run.reasoning') {
     const reasoning = typeof payload.text === 'string' ? payload.text : '';
     if (reasoning) current.reasoningText += reasoning;
+  } else if (type === 'step_note' || type === 'run.stepNote') {
+    if (payload.resetText === true) {
+      current.text = '';
+    }
+    const rawNote = payload.note;
+    if (rawNote && typeof rawNote === 'object' && !Array.isArray(rawNote)) {
+      const row = rawNote as Record<string, unknown>;
+      const noteText = typeof row.text === 'string' ? row.text.trim() : '';
+      if (noteText) {
+        const noteId = typeof row.id === 'string' && row.id.trim() ? row.id.trim() : `note-${seq}`;
+        const existingNotes = current.stepNotes ?? [];
+        if (!existingNotes.some((n) => n.id === noteId)) {
+          current.stepNotes = [
+            ...existingNotes,
+            {
+              id: noteId,
+              text: noteText,
+              createdAt: typeof row.createdAt === 'number' ? row.createdAt : Date.now(),
+              afterStepCount: typeof row.afterStepCount === 'number' ? row.afterStepCount : current.steps.length,
+            },
+          ];
+        }
+      }
+    }
   } else if (type === 'step' || type === 'run.step' || type === 'tool_start' || type === 'tool_end') {
     const stepId =
       typeof payload.stepId === 'string' && payload.stepId.trim()

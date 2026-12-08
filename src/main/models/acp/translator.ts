@@ -85,6 +85,7 @@ export type AcpUpdateTranslatorCallbacks = {
   onAccepted(): void;
   onDelta(text: string): void;
   onReasoningDelta(text: string): void;
+  onToolCallStart?(): void;
   onUsage(usage: Data): void;
   onLoopDetected(error: RunError): void;
   onCustomUpdate?(update: Data): void;
@@ -107,6 +108,7 @@ export class AcpUpdateTranslator {
   private lastFailureSignature?: string;
   private consecutiveFailures = 0;
   private text = '';
+  private lastArchivedText = '';
   private usage?: Data;
   private toolCallsCount = 0;
 
@@ -119,7 +121,7 @@ export class AcpUpdateTranslator {
   ) {}
 
   get accumulatedText(): string {
-    return this.text;
+    return this.text.trim().length > 0 ? this.text : this.lastArchivedText;
   }
 
   get latestUsage(): Data | undefined {
@@ -173,6 +175,11 @@ export class AcpUpdateTranslator {
     }
 
     if (kind === 'tool_call') {
+      if (this.text.trim().length > 0) {
+        this.lastArchivedText = this.text;
+        this.text = '';
+        this.callbacks.onToolCallStart?.();
+      }
       this.toolCallsCount += 1;
       const toolCallId = nonEmptyStr(update.toolCallId) ?? `call-${this.toolCallsCount}`;
       const title = nonEmptyStr(update.name) ?? nonEmptyStr(update.title) ?? 'tool';

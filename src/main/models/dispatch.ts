@@ -886,6 +886,9 @@ export async function dispatch(
           if (!usage || execution.signal.aborted) return;
           execution.reportUsage?.(usage);
         },
+        archiveInterimText(explicitText) {
+          execution.archiveInterimText?.(explicitText);
+        },
         recordUiBlock(block) {
           accept();
           output = true;

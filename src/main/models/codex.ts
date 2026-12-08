@@ -521,6 +521,7 @@ export function createCodex(
           const committedSegments: string[] = [];
           const committedItemLengths = new Map<string, number>();
           const staleRetryItemIds = new Set<string>();
+          let lastArchivedText = '';
           let retrySeenSinceLastAnswer = false;
           let fallbackItemSeq = 0;
           let activeFallbackItemId: string | undefined;
@@ -549,6 +550,20 @@ export function createCodex(
           };
           const finalizeText = (): string =>
             [...committedSegments, ...currentSegmentOrder.map((bucketId) => itemBuffers.get(bucketId) ?? '')].join('');
+          const archiveCodexInterim = () => {
+            const current = finalizeText();
+            if (!current.trim()) return;
+            lastArchivedText = current;
+            committedSegments.length = 0;
+            for (const bucketId of currentSegmentOrder) {
+              const len = itemBuffers.get(bucketId)?.length ?? 0;
+              if (len > 0) committedItemLengths.set(bucketId, (committedItemLengths.get(bucketId) ?? 0) + len);
+              itemBuffers.delete(bucketId);
+            }
+            currentSegmentOrder = [];
+            activeFallbackItemId = undefined;
+            input.archiveInterimText?.();
+          };
           const imageBlocks = new Map<string, ImageGenerationUiBlock>();
           const imageIdleHolds = new Map<string, () => void>();
           const releaseAllImageHolds = () => {
@@ -624,6 +639,7 @@ export function createCodex(
               if (params.threadId !== threadId || params.turnId !== turnId || input.signal.aborted) {
                 return { success: false, contentItems: [{ type: 'inputText', text: 'MODEL_TOOL_DENIED' }] };
               }
+              archiveCodexInterim();
               const requestedName = str(params.tool);
               const target = requestedName ? toolByExposedName.get(requestedName) : undefined;
               if (!target) {
@@ -706,7 +722,17 @@ export function createCodex(
             }
             if (frame.method === 'item/started' || frame.method === 'item/completed') {
               const rawItem = record(params.item);
-              if (str(rawItem.type) === 'agentMessage') {
+              const itemType = str(rawItem.type);
+              if (
+                frame.method === 'item/started' &&
+                itemType &&
+                itemType !== 'agentMessage' &&
+                itemType !== 'reasoning' &&
+                itemType !== 'userMessage'
+              ) {
+                archiveCodexInterim();
+              }
+              if (itemType === 'agentMessage') {
                 const rawItemId = str(rawItem.id) ?? str(params.itemId);
                 if (frame.method === 'item/started') {
                   if (rawItemId && !isStaleRetryItem(rawItemId)) ensureAnswerBucket(rawItemId);
@@ -902,9 +928,10 @@ export function createCodex(
                         codexResumed: resumed,
                       }
                     : undefined;
+                const settledText = finalizeText();
                 complete.resolve({
                   handle: formatCodexHandle(identity, threadId),
-                  text: finalizeText(),
+                  text: settledText.trim().length > 0 ? settledText : lastArchivedText,
                   usage,
                   ...(usageMeta ? { usageMeta } : {}),
                   accountFingerprint: identity,

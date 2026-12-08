@@ -15,6 +15,7 @@ import {
   type RunRequest,
   type Runs,
   type RunStatus,
+  type RunStepNote,
   type AttemptPhase,
 } from '../../shared/host';
 import type { WorkspaceStore } from '../storage/sqlite';
@@ -482,6 +483,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
     let prepared: PreparedRun | undefined;
     let buffer = '';
     let reasoningBuffer = '';
+    let lastArchivedNarration = '';
     let timer: ReturnType<typeof setTimeout> | undefined;
     let sendIntentAt: number | undefined;
     let firstTokenAt: number | undefined;
@@ -542,6 +544,35 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       }
       // Deltas never change concurrency slots or queued state, so skip `pump()`.
       coordinator.notifyChanged();
+    }
+
+    function archiveInterimText() {
+      if (signal.aborted) return;
+      const current = get(run.id);
+      if (!current || terminal(current.status)) {
+        buffer = '';
+        return;
+      }
+      const combined = (current.text + buffer).trim();
+      buffer = '';
+      if (!combined) return;
+      const noteText = combined.slice(0, 4_000);
+      const note: RunStepNote = {
+        id: `note:${randomUUID()}`,
+        text: noteText,
+        createdAt: now(),
+        afterStepCount: current.steps?.length ?? 0,
+      };
+      const existingNotes = current.stepNotes ?? [];
+      const stepNotes = [...existingNotes.slice(-79), note];
+      lastArchivedNarration = combined;
+      update(
+        run.id,
+        'step_note',
+        { text: '', stepNotes },
+        run.request.trigger === 'follow_up' ? { resetText: true } : { note, resetText: true },
+      );
+      publish();
     }
 
     // Reference-count concurrent `ask()` calls (e.g. parallel tool approvals in one turn)
@@ -771,7 +802,11 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
           if (signal.aborted || !usage) return;
           liveUsage.record(run.id, usage);
         },
+        archiveInterimText,
         recordStep(step) {
+          if (step.status === 'running') {
+            archiveInterimText();
+          }
           const current = get(run.id);
           if (!current || terminal(current.status)) return;
           const existing = current.steps ?? [];
@@ -851,6 +886,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         callTool(attemptId, callId, name, input, options) {
           if (signal.aborted || options?.signal?.aborted || paused || ending)
             throw new HostError('EXECUTION_CANCELLED');
+          archiveInterimText();
           validateRule(run.request, run.id);
           try {
             domains.validatePrepared?.(get(run.id)!, execution.prepared, { toolName: name, input });
@@ -974,8 +1010,10 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
           usageRaw && typeof usageRaw === 'object' && !Array.isArray(usageRaw) ? (usageRaw as Run['usage']) : undefined;
         const currentRun = get(run.id)!;
         const endedAt = now();
+        const rawFinalText = result.text ?? currentRun.text;
+        const finalText = rawFinalText.trim().length > 0 ? rawFinalText : lastArchivedNarration;
         finish(run.id, execution.prepared, finalStatus, {
-          text: result.text ?? currentRun.text,
+          text: finalText,
           result: result.data,
           endedAt,
           timing: buildTiming(currentRun, endedAt, usage),

@@ -206,6 +206,7 @@ export type RuntimeInput = {
   delta(text: string): void;
   reasoningDelta?(text: string): void;
   reportUsage?(usage: RunUsage): void;
+  archiveInterimText?(explicitText?: string): void;
   recordUiBlock?(block: UiBlock): void;
   stageGeneratedImage?(params: { name: string; mimeType?: string; bytes: Buffer }): AttachmentMeta;
   onSteerReady?(handler: ((message: PromptMessage) => Promise<boolean>) | undefined): void;

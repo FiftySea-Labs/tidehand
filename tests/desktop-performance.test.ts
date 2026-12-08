@@ -335,7 +335,7 @@ test('Desktop Perf-6: Structural performance contracts stay wired across preload
   assert.match(runs, /STREAM_DB_CHECKPOINT_MS/, 'runs.ts must checkpoint SQLite periodically');
 
   const md = readFileSync(join(repoRoot, 'src/renderer/shared/execution/MarkdownContent.tsx'), 'utf8');
-  assert.match(md, /proseHtmlCache/);
+  assert.match(md, /renderProseHtml/);
   assert.match(md, /codeHighlightCache/);
   assert.match(md, /reconcileSegments/);
   assert.match(md, /keyed=\{\(seg\) => seg\.key\}/);

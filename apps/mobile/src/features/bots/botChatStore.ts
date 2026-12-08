@@ -1,5 +1,7 @@
 import type { EntityAvatarConfig } from '@tidehand/avatar-kit';
 import {
+  chatMathStart,
+  inlineChatMath,
   trimBareUrlPunctuation,
   type ConversationRuntimeSummary,
   type StructuredContextRef,
@@ -205,12 +207,20 @@ export interface MobileFailedRunSummary {
   source?: 'live' | 'hydrated';
 }
 
+export interface MobileRunStepNote {
+  id: string;
+  text: string;
+  createdAt: number;
+  afterStepCount: number;
+}
+
 export interface MobileActiveRunStream {
   runId: string;
   status: string;
   text: string;
   reasoningText: string;
   steps: Array<{ id: string; title: string; status: string; summary?: string }>;
+  stepNotes?: MobileRunStepNote[];
   stepResults?: Record<string, FlowStepExecutionState>;
   uiBlocks?: Array<Record<string, unknown>>;
   trigger?: MessageTriggerMeta;
@@ -398,16 +408,42 @@ export function resolveMobileInternalRouteHref(internalRoute: string): string | 
   return null;
 }
 
+function parseInlinePlainWithMath(segment: string, out: InlineMarkdownSpan[]): void {
+  if (!segment) return;
+  let cursor = 0;
+  while (cursor < segment.length) {
+    const rel = chatMathStart(segment.slice(cursor));
+    if (rel === undefined) break;
+    const absIdx = cursor + rel;
+    const prev = absIdx > 0 ? segment[absIdx - 1] : undefined;
+    const found = inlineChatMath(segment.slice(absIdx), prev);
+    if (found) {
+      if (absIdx > cursor) {
+        out.push({ kind: 'text', text: segment.slice(cursor, absIdx) });
+      }
+      out.push({ kind: 'math', text: found.tex });
+      cursor = absIdx + found.raw.length;
+    } else {
+      const next = absIdx + 1;
+      out.push({ kind: 'text', text: segment.slice(cursor, next) });
+      cursor = next;
+    }
+  }
+  if (cursor < segment.length) {
+    out.push({ kind: 'text', text: segment.slice(cursor) });
+  }
+}
+
 export function parseInlineSpans(input: string): InlineMarkdownSpan[] {
   const spans: InlineMarkdownSpan[] = [];
   const tokenRe =
-    /`([^`\n]+)`|\*\*([^*\n]+)\*\*|~~([^~\n]+)~~|\$([^$\n]+)\$|\*([^*\n]+)\*|\[([^\]\n]+)\]\(((?:[^\s()]|\([^\s()]*\))+)\)|(https?:\/\/[^\s<>[\]\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]+)/g;
+    /`([^`\n]+)`|\*\*([^*\n]+)\*\*|~~([^~\n]+)~~|\*([^*\n]+)\*|\[([^\]\n]+)\]\(((?:[^\s()]|\([^\s()]*\))+)\)|(https?:\/\/[^\s<>[\]\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]+)/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
 
   while ((match = tokenRe.exec(input)) !== null) {
     if (match.index > lastIndex) {
-      spans.push({ kind: 'text', text: input.slice(lastIndex, match.index) });
+      parseInlinePlainWithMath(input.slice(lastIndex, match.index), spans);
     }
     if (match[1] !== undefined) {
       spans.push({ kind: 'code', text: match[1] });
@@ -416,25 +452,23 @@ export function parseInlineSpans(input: string): InlineMarkdownSpan[] {
     } else if (match[3] !== undefined) {
       spans.push({ kind: 'strike', text: match[3] });
     } else if (match[4] !== undefined) {
-      spans.push({ kind: 'math', text: match[4] });
-    } else if (match[5] !== undefined) {
-      spans.push({ kind: 'italic', text: match[5] });
-    } else if (match[6] !== undefined && match[7] !== undefined) {
-      spans.push({ kind: 'link', label: match[6], url: match[7] });
-    } else if (match[8] !== undefined) {
-      const { url, trailing } = trimBareUrlPunctuation(match[8]);
+      spans.push({ kind: 'italic', text: match[4] });
+    } else if (match[5] !== undefined && match[6] !== undefined) {
+      spans.push({ kind: 'link', label: match[5], url: match[6] });
+    } else if (match[7] !== undefined) {
+      const { url, trailing } = trimBareUrlPunctuation(match[7]);
       if (url) {
         spans.push({ kind: 'link', label: url, url });
       }
       if (trailing) {
-        spans.push({ kind: 'text', text: trailing });
+        parseInlinePlainWithMath(trailing, spans);
       }
     }
     lastIndex = match.index + match[0].length;
   }
 
   if (lastIndex < input.length) {
-    spans.push({ kind: 'text', text: input.slice(lastIndex) });
+    parseInlinePlainWithMath(input.slice(lastIndex), spans);
   }
   return spans.length > 0 ? spans : [{ kind: 'text', text: input }];
 }
@@ -490,6 +524,25 @@ export function parseRichBlocks(markdown: string): RichContentBlock[] {
     const singleLineMath = /^\s*\$\$(.+)\$\$\s*$/.exec(line);
     if (singleLineMath) {
       blocks.push({ kind: 'math', expression: singleLineMath[1]!.trim() });
+      i++;
+      continue;
+    }
+
+    if (/^\s*\\\[\s*$/.test(line)) {
+      const mathLines: string[] = [];
+      i++;
+      while (i < lines.length && !/^\s*\\\]\s*$/.test(lines[i]!)) {
+        mathLines.push(lines[i]!);
+        i++;
+      }
+      if (i < lines.length) i++;
+      blocks.push({ kind: 'math', expression: mathLines.join('\n').trim() });
+      continue;
+    }
+
+    const singleLineBracketMath = /^\s*\\\[(.+)\\\]\s*$/.exec(line);
+    if (singleLineBracketMath) {
+      blocks.push({ kind: 'math', expression: singleLineBracketMath[1]!.trim() });
       i++;
       continue;
     }
@@ -575,6 +628,7 @@ export function parseRichBlocks(markdown: string): RichContentBlock[] {
       lines[i]!.trim().length > 0 &&
       !/^```/.test(lines[i]!) &&
       !/^\s*\$\$/.test(lines[i]!) &&
+      !/^\s*\\\[/.test(lines[i]!) &&
       !/^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(lines[i]!) &&
       !/^\s{0,3}#{1,4}\s+/.test(lines[i]!) &&
       !/^\s*>\s?/.test(lines[i]!) &&
@@ -700,6 +754,7 @@ export function createBotChatController(
     return {
       ...stream,
       steps: [...stream.steps],
+      ...(stream.stepNotes ? { stepNotes: [...stream.stepNotes] } : {}),
       ...(stream.uiBlocks ? { uiBlocks: [...stream.uiBlocks] } : {}),
     };
   }
@@ -725,10 +780,31 @@ export function createBotChatController(
     if (typeof raw.status === 'string' && raw.status.trim()) {
       next.status = raw.status.trim();
     }
-    if (typeof raw.lastSeq === 'number' && raw.lastSeq > next.lastSeq) {
-      next.lastSeq = raw.lastSeq;
+    const incomingLastSeq = typeof raw.lastSeq === 'number' ? raw.lastSeq : undefined;
+    const isNewerSnapshot = incomingLastSeq !== undefined && incomingLastSeq > next.lastSeq;
+    if (isNewerSnapshot) {
+      next.lastSeq = incomingLastSeq;
     }
-    if (typeof raw.text === 'string' && raw.text.length >= next.text.length) {
+    const prevNotesLen = next.stepNotes?.length ?? 0;
+    if (Array.isArray(raw.stepNotes) && raw.stepNotes.length >= prevNotesLen) {
+      const normalizedNotes: MobileRunStepNote[] = [];
+      for (let i = 0; i < raw.stepNotes.length; i += 1) {
+        const item = raw.stepNotes[i];
+        if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+        const row = item as Record<string, unknown>;
+        const text = typeof row.text === 'string' ? row.text.trim() : '';
+        if (!text) continue;
+        normalizedNotes.push({
+          id: typeof row.id === 'string' && row.id.trim() ? row.id.trim() : `note-${i}`,
+          text,
+          createdAt: typeof row.createdAt === 'number' ? row.createdAt : Date.now(),
+          afterStepCount: typeof row.afterStepCount === 'number' ? row.afterStepCount : 0,
+        });
+      }
+      if (normalizedNotes.length > 0) next.stepNotes = normalizedNotes;
+    }
+    const notesAdvanced = (next.stepNotes?.length ?? 0) > prevNotesLen;
+    if (typeof raw.text === 'string' && (raw.text.length >= next.text.length || (isNewerSnapshot && notesAdvanced))) {
       next.text = raw.text;
     }
     if (typeof raw.reasoning === 'string' && raw.reasoning.length >= next.reasoningText.length) {

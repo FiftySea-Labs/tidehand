@@ -194,6 +194,10 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
       }
       if (msg.type === 'stream_event') {
         const event = record(msg.event);
+        if (event.type === 'content_block_start' && str(record(event.content_block).type) === 'tool_use') {
+          client.notify?.({ type: 'tool_boundary' });
+          return;
+        }
         const delta = record(event.delta);
         if (delta.type === 'text_delta' && typeof delta.text === 'string') {
           streamedText += delta.text;
@@ -205,13 +209,18 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
       }
       if (msg.type === 'assistant') {
         const content = record(msg.message).content;
-        if (!streamedText && Array.isArray(content)) {
+        if (Array.isArray(content)) {
+          let sawToolUse = false;
           for (const block of content) {
             const b = record(block);
-            if (b.type === 'text' && typeof b.text === 'string' && b.text) {
+            if (b.type === 'tool_use') sawToolUse = true;
+            if (!streamedText && b.type === 'text' && typeof b.text === 'string' && b.text) {
               streamedText += b.text;
               client.notify?.({ type: 'delta', text: b.text });
             }
+          }
+          if (sawToolUse) {
+            client.notify?.({ type: 'tool_boundary' });
           }
         }
         return;

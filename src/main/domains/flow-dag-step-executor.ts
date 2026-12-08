@@ -330,6 +330,7 @@ function makeSubExecution(
   streamHooks?: FlowDagStreamHooks,
 ): Execution & { getCapturedText(): string } {
   let stepText = '';
+  let lastStepText = '';
   let streamSeq = 0;
   return {
     ...parent,
@@ -347,6 +348,13 @@ function makeSubExecution(
           seq: streamSeq,
         });
       }
+    },
+    archiveInterimText: () => {
+      if (stepText.trim()) {
+        lastStepText = stepText;
+        stepText = '';
+      }
+      parent.archiveInterimText?.();
     },
     ...(streamHooks?.onStepDelta
       ? {
@@ -371,7 +379,7 @@ function makeSubExecution(
     phase: parent.phase,
     signal: parent.signal,
     trackWorkBranch: parent.trackWorkBranch,
-    getCapturedText: () => stepText,
+    getCapturedText: () => (stepText.trim() ? stepText : lastStepText),
   } as Execution & { getCapturedText(): string };
 }
 

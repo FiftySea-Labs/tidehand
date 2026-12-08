@@ -586,6 +586,7 @@ export async function executeAcpTurn(
         },
         onDelta: (chunk) => input.delta(chunk),
         onReasoningDelta: (chunk) => input.reasoningDelta?.(chunk),
+        onToolCallStart: () => input.archiveInterimText?.(),
         onUsage: (usage) => {
           promptUsage = { ...(promptUsage ?? {}), ...usage };
           input.reportUsage?.(promptUsage as Parameters<NonNullable<typeof input.reportUsage>>[0]);

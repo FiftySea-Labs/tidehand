@@ -531,6 +531,7 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
       (sessionStream.text ||
         sessionStream.reasoningText ||
         sessionStream.steps.length > 0 ||
+        (sessionStream.stepNotes?.length ?? 0) > 0 ||
         sessionStream.uiBlocks?.length),
   );
 
@@ -598,6 +599,7 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
                 language={props.language}
                 reasoningText={sessionStream.reasoningText}
                 steps={sessionStream.steps}
+                stepNotes={sessionStream.stepNotes}
                 active={isStreaming}
                 hasFinalText={Boolean(sessionStream.text?.trim())}
                 runId={sessionStream.runId}

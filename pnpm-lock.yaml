@@ -77,6 +77,9 @@ importers:
       reicon:
         specifier: 1.2.5
         version: 1.2.5
+      remend:
+        specifier: ^1.5.1
+        version: 1.5.1
       solid-js:
         specifier: 2.0.4
         version: 2.0.4
@@ -2633,6 +2636,9 @@ packages:
 
   reicon@1.2.5:
     resolution: {integrity: sha512-2I7zqhdNftyIO4FFv8Txy168gFIvy5qOO56zHlLNl1cyBmt6fy41LM8k+566epgcJN2pJd1Wk9TA+CXUZszUNA==}
+
+  remend@1.5.1:
+    resolution: {integrity: sha512-Mvum2BFoAlLukpqIb5bCzzvjdNQk4w9OasdKEUuVkXTEPlWpiN3pRCbbSgOXWZIxbQFB16YL/s4D7PMnQ3oU5Q==}
 
   require-directory@2.1.1:
     resolution: {integrity: sha512-fGxEI7+wsG9xrvdjsrlmL22OMTTiHRwAMroiEeMgq8gzoLC/PQr7RsRDSTLUg/bZAZtF+TVIkHc6/4RIKrui+Q==}
@@ -5784,6 +5790,8 @@ snapshots:
       util-deprecate: 1.0.2
 
   reicon@1.2.5: {}
+
+  remend@1.5.1: {}
 
   require-directory@2.1.1: {}
 
