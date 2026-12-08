@@ -1,14 +1,11 @@
-import {
-  formatControlActionGroupSummary,
-  formatControlActionSummary,
-  partitionControlActions,
-  resolveControlActionDomain,
-  resolveControlActionUndoStates,
-} from '@tidehand/i18n';
-import { useMemo, useState } from 'react';
+import { formatControlActionSummary, resolveControlActionDomain } from '@tidehand/i18n';
+import { useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { usePathname, useRouter } from 'expo-router';
-import { resolveMobileControlActionIcon } from '../features/bots/appliedActionPresentation';
+import {
+  projectMobileAppliedActions,
+  resolveMobileControlActionIcon,
+} from '../features/bots/appliedActionPresentation';
 import {
   resolveMobileSettingsTarget,
   type MobileControlActionRecord,
@@ -26,8 +23,8 @@ import { Reicon } from './Reicon';
  * Calm L1 control-plane receipt list aligned with Desktop `AppliedActionList`:
  * - Single change renders inline with domain icon and 2-line legibility.
  * - Multi-change turns fold into one compact L1 summary trigger that opens a
- *   bottom sheet (`AppliedActionsSheet`) with full multi-line details and safe
- *   per-item Undo.
+ *   permanently-mounted bottom sheet (`AppliedActionsSheet`) with full multi-line
+ *   details and safe per-item Undo.
  * - `settings_link` rows always remain uncollapsed outside the fold.
  */
 export interface MobileExecutorInspectorTarget {
@@ -51,15 +48,26 @@ export function AppliedActionList(props: {
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [sheetFeedback, setSheetFeedback] = useState<{ text: string; tone: 'info' | 'error' } | null>(null);
+  const pendingNavRef = useRef<(() => void) | null>(null);
 
-  const { changeActions, linkActions } = useMemo(() => partitionControlActions(props.actions), [props.actions]);
-  const undoStates = useMemo(() => resolveControlActionUndoStates(changeActions), [changeActions]);
-  const groupSummary = useMemo(
-    () => formatControlActionGroupSummary(changeActions, props.language),
-    [changeActions, props.language],
+  const projected = useMemo(
+    () => projectMobileAppliedActions(props.actions, props.language),
+    [props.actions, props.language],
   );
+  const { mode, changeActions, linkActions, undoStates, groupSummary, items } = projected;
 
   if (!props.actions.length) return null;
+
+  function scheduleNavigateAfterDismiss(run: () => void) {
+    pendingNavRef.current = run;
+    setSheetOpen(false);
+  }
+
+  function handleSheetDismiss() {
+    const queued = pendingNavRef.current;
+    pendingNavRef.current = null;
+    queued?.();
+  }
 
   async function handleUndo(action: MobileControlActionRecord) {
     const state = undoStates.get(action.id);
@@ -206,6 +214,7 @@ export function AppliedActionList(props: {
           {nav ? (
             <Pressable
               onPress={nav.onPress}
+              accessibilityRole="button"
               style={[styles.pill, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
               hitSlop={6}
             >
@@ -217,6 +226,8 @@ export function AppliedActionList(props: {
             <Pressable
               disabled={busy}
               onPress={() => void handleUndo(action)}
+              accessibilityRole="button"
+              accessibilityState={{ disabled: busy }}
               style={[
                 styles.ghostBtn,
                 {
@@ -243,61 +254,60 @@ export function AppliedActionList(props: {
 
   return (
     <View style={styles.wrap}>
-      {changeActions.length === 1 ? renderSingleRow(changeActions[0]!) : null}
+      {mode === 'single' && changeActions[0] ? renderSingleRow(changeActions[0]) : null}
 
-      {changeActions.length >= 2 ? (
-        <>
-          <Pressable
-            onPress={() => {
-              setSheetFeedback(null);
-              setSheetOpen(true);
-            }}
-            accessibilityRole="button"
-            accessibilityLabel={groupSummary.title}
-            testID="appliedActionsSummaryTrigger"
-            style={({ pressed }) => [
-              styles.summaryTrigger,
-              {
-                backgroundColor: pressed ? theme.colors.quiet : 'transparent',
-              },
+      {mode === 'sheet' ? (
+        <Pressable
+          onPress={() => {
+            setSheetFeedback(null);
+            setSheetOpen(true);
+          }}
+          accessibilityRole="button"
+          accessibilityLabel={groupSummary.title}
+          testID="appliedActionsSummaryTrigger"
+          style={({ pressed }) => [
+            styles.summaryTrigger,
+            {
+              backgroundColor: pressed ? theme.colors.quiet : 'transparent',
+            },
+          ]}
+        >
+          <View
+            style={[
+              styles.statusDot,
+              { backgroundColor: groupSummary.allUndone ? theme.colors.muted : theme.colors.success },
             ]}
-          >
-            <View
-              style={[
-                styles.statusDot,
-                { backgroundColor: groupSummary.allUndone ? theme.colors.muted : theme.colors.success },
-              ]}
-            />
-            <Text
-              style={[
-                styles.summaryTriggerText,
-                { color: groupSummary.allUndone ? theme.colors.muted : theme.colors.textSecondary },
-              ]}
-              numberOfLines={1}
-              ellipsizeMode="tail"
-            >
-              {groupSummary.title}
-            </Text>
-            <Reicon name="chevronRight" color={theme.colors.muted} size={14} boxSize={16} />
-          </Pressable>
-
-          <AppliedActionsSheet
-            visible={sheetOpen}
-            onClose={() => setSheetOpen(false)}
-            actions={changeActions}
-            groupSummary={groupSummary}
-            undoStates={undoStates}
-            language={props.language}
-            canUndo={props.canUndo}
-            pendingId={pendingId}
-            feedback={sheetFeedback}
-            resolveNavigation={resolveNavigation}
-            onUndo={handleUndo}
           />
-        </>
+          <Text
+            style={[
+              styles.summaryTriggerText,
+              { color: groupSummary.allUndone ? theme.colors.muted : theme.colors.textSecondary },
+            ]}
+            numberOfLines={1}
+            ellipsizeMode="tail"
+          >
+            {groupSummary.title}
+          </Text>
+          <Reicon name="chevronRight" color={theme.colors.muted} size={14} boxSize={16} />
+        </Pressable>
       ) : null}
 
       {linkActions.map((action) => renderSingleRow(action))}
+
+      <AppliedActionsSheet
+        visible={sheetOpen && mode === 'sheet'}
+        onClose={() => setSheetOpen(false)}
+        onDismiss={handleSheetDismiss}
+        items={items}
+        groupSummary={groupSummary}
+        language={props.language}
+        canUndo={props.canUndo}
+        pendingId={pendingId}
+        feedback={sheetFeedback}
+        resolveNavigation={resolveNavigation}
+        onScheduleNavigate={scheduleNavigateAfterDismiss}
+        onUndo={handleUndo}
+      />
     </View>
   );
 }

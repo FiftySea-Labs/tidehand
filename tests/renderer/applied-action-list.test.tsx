@@ -115,13 +115,16 @@ describe('AppliedActionList (Desktop L1 receipts)', () => {
     });
     await flushUi();
 
-    // Collapsed by default: summary toggle visible, detail rail unmounted, settings_link visible outside!
+    // Collapsed by default: summary toggle visible with title tooltip, detail rail unmounted, settings_link localized outside!
     const toggle = view.container.querySelector<HTMLButtonElement>('.applied-action-toggle');
     expect(toggle).not.toBeNull();
     expect(toggle?.getAttribute('aria-expanded')).toBe('false');
     expect(toggle?.textContent).toContain('已完成 4 项变更 · 3 项定时任务 · 1 条记忆');
+    expect(toggle?.title).toBe('已完成 4 项变更 · 3 项定时任务 · 1 条记忆');
     expect(view.container.querySelector('.applied-action-rail')).toBeNull();
-    expect(view.container.querySelector('.applied-action-line.is-link')).not.toBeNull();
+    const linkRow = view.container.querySelector('.applied-action-line.is-link');
+    expect(linkRow).not.toBeNull();
+    expect(linkRow?.textContent).toContain('打开设置 · 浏览器');
 
     // Expand rail
     toggle?.click();

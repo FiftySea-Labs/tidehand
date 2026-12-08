@@ -1,5 +1,6 @@
 import {
   type ControlActionDomain,
+  type ControlActionUndoState,
   formatControlActionGroupSummary,
   formatControlActionSummary,
   partitionControlActions,
@@ -9,6 +10,14 @@ import {
 import type { ReiconName } from '../../components/Reicon';
 import type { MobileLanguage } from '../../i18n';
 import type { MobileControlActionRecord } from './controlAndInsightsStore';
+
+export interface MobileProjectedAppliedActionItem {
+  action: MobileControlActionRecord;
+  domain: ControlActionDomain;
+  icon: ReiconName;
+  summaryText: string;
+  undoState: ControlActionUndoState;
+}
 
 /**
  * Resolves the mobile Reicon glyph for a control-plane action receipt.

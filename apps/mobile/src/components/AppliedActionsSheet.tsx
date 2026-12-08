@@ -1,12 +1,7 @@
-import {
-  type ControlActionGroupSummary,
-  type ControlActionUndoState,
-  formatControlActionSummary,
-  resolveControlActionDomain,
-} from '@tidehand/i18n';
+import type { ControlActionGroupSummary } from '@tidehand/i18n';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { resolveMobileControlActionIcon } from '../features/bots/appliedActionPresentation';
+import type { MobileProjectedAppliedActionItem } from '../features/bots/appliedActionPresentation';
 import type { MobileControlActionRecord } from '../features/bots/controlAndInsightsStore';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
@@ -21,18 +16,23 @@ export interface AppliedActionNavigationInfo {
 /**
  * Bottom sheet displaying full multi-line details and comfortable per-item
  * Undo / navigation actions for a turn's collapsed control-plane receipts.
+ *
+ * Kept permanently mounted by `AppliedActionList` to uphold `SafeModal`'s
+ * keep-mounted invariant, and queues navigation actions until `onDismiss`
+ * completes so iOS never presents two native modals concurrently.
  */
 export function AppliedActionsSheet(props: {
   visible: boolean;
   onClose: () => void;
-  actions: readonly MobileControlActionRecord[];
+  onDismiss?: () => void;
+  items: readonly MobileProjectedAppliedActionItem[];
   groupSummary: ControlActionGroupSummary;
-  undoStates: ReadonlyMap<string, ControlActionUndoState>;
   language: MobileLanguage;
   canUndo: boolean;
   pendingId: string | null;
   feedback?: { text: string; tone: 'info' | 'error' } | null;
   resolveNavigation: (action: MobileControlActionRecord) => AppliedActionNavigationInfo | null;
+  onScheduleNavigate: (run: () => void) => void;
   onUndo: (action: MobileControlActionRecord) => Promise<void>;
 }) {
   const { theme } = useMobileTheme();
@@ -42,6 +42,7 @@ export function AppliedActionsSheet(props: {
     <KeyboardAwareBottomSheet
       visible={props.visible}
       onClose={props.onClose}
+      onDismiss={props.onDismiss}
       maxHeightRatio={0.74}
       maxWidth={560}
       testID="appliedActionsSheet"
@@ -98,12 +99,9 @@ export function AppliedActionsSheet(props: {
           contentContainerStyle={[styles.scrollContent, { paddingBottom: Math.max(20, insets.bottom + 12) }]}
           showsVerticalScrollIndicator={false}
         >
-          {props.actions.map((action, index) => {
-            const domain = resolveControlActionDomain(action.kind);
-            const iconName = resolveMobileControlActionIcon(domain, action.undone);
-            const summaryText = formatControlActionSummary(action, props.language);
-            const undoState = props.undoStates.get(action.id);
-            const blockedByNewer = undoState?.status === 'blocked_by_newer';
+          {props.items.map((item, index) => {
+            const { action, icon, summaryText, undoState } = item;
+            const blockedByNewer = undoState.status === 'blocked_by_newer';
             const nav = !action.undone ? props.resolveNavigation(action) : null;
             const busy = props.pendingId === action.id;
             const anyPending = props.pendingId !== null;
@@ -119,7 +117,7 @@ export function AppliedActionsSheet(props: {
               >
                 <View style={styles.itemIconWrap}>
                   <Reicon
-                    name={iconName}
+                    name={icon}
                     color={action.undone ? theme.colors.muted : theme.colors.textSecondary}
                     size={16}
                     boxSize={20}
@@ -149,10 +147,8 @@ export function AppliedActionsSheet(props: {
                   <View style={styles.itemActions}>
                     {nav ? (
                       <Pressable
-                        onPress={() => {
-                          props.onClose();
-                          nav.onPress();
-                        }}
+                        onPress={() => props.onScheduleNavigate(nav.onPress)}
+                        accessibilityRole="button"
                         style={[
                           styles.actionChip,
                           { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
@@ -171,6 +167,7 @@ export function AppliedActionsSheet(props: {
                       <Pressable
                         disabled={anyPending || blockedByNewer}
                         onPress={() => void props.onUndo(action)}
+                        accessibilityRole="button"
                         accessibilityState={{ disabled: anyPending || blockedByNewer }}
                         style={[
                           styles.actionChip,

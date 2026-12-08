@@ -162,7 +162,7 @@ export function readBotSessionHistory(
  */
 export function resolveLegacyMessageTrigger(store: Store, msg: Message): Message['trigger'] {
   if (msg.trigger) return msg.trigger;
-  if (msg.role !== 'assistant' || msg.userMessageId || Boolean(msg.kind)) {
+  if (msg.role !== 'assistant' || msg.userMessageId || msg.kind) {
     return undefined;
   }
   if (!msg.runId) {

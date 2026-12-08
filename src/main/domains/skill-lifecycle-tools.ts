@@ -22,6 +22,7 @@ import {
   HostError,
   type ControlActionKind,
   type ControlActionRecord,
+  type ControlActionSummaryMeta,
   type Data,
   type Execution,
   type Item,
@@ -301,6 +302,7 @@ export interface ExecuteSkillLifecycleDeps {
     targetId: string;
     targetName: string;
     summary: string;
+    summaryMeta?: ControlActionSummaryMeta;
     settingsPath?: string;
     targetRoute?: string;
     beforeSnapshot?: Data;
@@ -1079,6 +1081,7 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
       targetId: skill.id,
       targetName: skill.name,
       summary: `Bound skill "${skill.name}" to ${targetRef.kind === 'bot' ? 'BOT' : 'Flow'} "${targetName}"`,
+      summaryMeta: { op: 'bind', secondaryName: targetName },
       settingsPath: 'settings/skills',
       targetRoute: targetRef.kind === 'bot' ? `bots/${targetRef.id}` : `flows/${targetRef.id}`,
       beforeSnapshot: {
@@ -1142,6 +1145,7 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
     targetId: skill.id,
     targetName: skill.name,
     summary: `Unbound skill "${skill.name}" from ${targetRef.kind === 'bot' ? 'BOT' : 'Flow'} "${targetName}"`,
+    summaryMeta: { op: 'unbind', secondaryName: targetName },
     settingsPath: 'settings/skills',
     targetRoute: targetRef.kind === 'bot' ? `bots/${targetRef.id}` : `flows/${targetRef.id}`,
     beforeSnapshot: {

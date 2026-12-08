@@ -276,6 +276,11 @@ export function executeOpenSettingsLink(deps: ExecuteSettingsToolDeps): Data {
             targetId: `inspector:${parsed.section}`,
             targetName: `${executorLabel} · ${sectionTitle}`,
             summary,
+            summaryMeta: {
+              op: 'executor_inspector',
+              fields: [executorKind, parsed.section],
+              ...(parsed.reason ? { secondaryName: parsed.reason } : {}),
+            },
             settingsPath: routePath,
             afterSnapshot: {
               scope: 'executor_inspector',
@@ -328,6 +333,11 @@ export function executeOpenSettingsLink(deps: ExecuteSettingsToolDeps): Data {
           targetId: place.id,
           targetName: placeEn.title,
           summary,
+          summaryMeta: {
+            op: 'settings_page',
+            fields: [place.id],
+            ...(parsed.reason ? { secondaryName: parsed.reason } : {}),
+          },
           settingsPath,
           ...(watchCondition ? { afterSnapshot: { scope: 'settings', watchCondition } } : {}),
           afterVersion: 1,

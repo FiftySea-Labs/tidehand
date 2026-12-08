@@ -355,6 +355,7 @@ export function AppliedActionList(props: {
               type="button"
               class="applied-action-toggle"
               aria-expanded={expanded() ? 'true' : 'false'}
+              title={groupSummary().title}
               onClick={() => setExpanded((prev) => !prev)}
             >
               <span class="applied-action-chevron" aria-hidden="true">

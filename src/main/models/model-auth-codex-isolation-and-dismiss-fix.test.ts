@@ -604,7 +604,7 @@ test('Copilot entitlement check + Nous x-nous-refresh-token + xAI nonce/stray-ca
   assert.ok((providerPreset('opencode-go')?.models.length ?? 0) > 0);
 
   const secrets = makeMemorySecrets();
-  let nowMs = 1_800_000_000_000;
+  const nowMs = 1_800_000_000_000;
   let nousRefreshHeader = '';
   let nousRefreshForm = '';
 

@@ -474,6 +474,7 @@ export async function executeMcpSettingsUpdate(params: ExecuteCapabilitySettings
       summary: patch.disabled
         ? `Disabled MCP tool "${canonicalName}" on "${server.name}"`
         : `Enabled MCP tool "${canonicalName}" on "${server.name}"`,
+      summaryMeta: { op: patch.disabled ? 'tool_disabled' : 'tool_enabled', enabled: !patch.disabled },
       settingsPath: 'settings/mcp',
       beforeSnapshot: { operation: 'set_tool_disabled', toolName: canonicalName, disabled: prevDisabled },
       afterVersion: updated.version,

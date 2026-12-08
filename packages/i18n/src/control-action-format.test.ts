@@ -177,3 +177,116 @@ test('formatControlActionGroupSummary formats multi-domain, single-domain, parti
   assert.equal(formatControlActionGroupSummary(singleDomain, 'zh-CN').title, '已完成 3 项定时任务变更');
   assert.equal(formatControlActionGroupSummary(singleDomain, 'en').title, '3 schedule changes applied');
 });
+
+test('CR P0-1 & P1-1: skill bind/unbind, MCP tool toggle, desktop_behavior, rename fallback, fields, and settings_link localize accurately', () => {
+  // P0-1: bind_skill / unbind_skill must never invert into Disabled skill
+  const legacyBound = makeAction({
+    kind: 'skill_settings_update',
+    targetId: 'skill-1',
+    targetName: 'GitHelper',
+    summary: 'Bound skill "GitHelper" to BOT "Dev"',
+    summaryMeta: undefined,
+  });
+  assert.equal(formatControlActionSummary(legacyBound, 'en'), 'Bound skill "GitHelper" to "Dev"');
+  assert.equal(formatControlActionSummary(legacyBound, 'zh-CN'), '将技能「GitHelper」绑定到「Dev」');
+
+  const metaUnbound = makeAction({
+    kind: 'skill_settings_update',
+    targetId: 'skill-1',
+    targetName: 'GitHelper',
+    summary: 'Unbound skill "GitHelper" from BOT "Dev"',
+    summaryMeta: { op: 'unbind', secondaryName: 'Dev' },
+  });
+  assert.equal(formatControlActionSummary(metaUnbound, 'en'), 'Unbound skill "GitHelper" from "Dev"');
+  assert.equal(formatControlActionSummary(metaUnbound, 'zh-CN'), '将技能「GitHelper」从「Dev」解绑');
+
+  // P1-1: desktop_behavior section
+  const desktopBehavior = makeAction({
+    kind: 'app_settings_update',
+    targetId: 'desktop_behavior',
+    targetName: 'Desktop Behavior',
+    summary: 'Updated desktop behavior',
+  });
+  assert.equal(formatControlActionSummary(desktopBehavior, 'zh-CN'), '更新设置 · 桌面行为');
+
+  // P1-1: MCP tool toggle
+  const mcpToolOff = makeAction({
+    kind: 'mcp_settings_update',
+    targetId: 'mcp-1',
+    targetName: 'Notion · write_page',
+    summary: 'Disabled MCP tool "write_page" on "Notion"',
+    summaryMeta: { op: 'tool_disabled', enabled: false },
+  });
+  assert.equal(formatControlActionSummary(mcpToolOff, 'zh-CN'), '停用 MCP 工具「Notion · write_page」');
+  assert.equal(formatControlActionSummary(mcpToolOff, 'en'), 'Disabled MCP tool "Notion · write_page"');
+
+  // P1-1: bot_group_manage rename without `from` uses botGroupRenamedTo (not botGroupCreated)
+  const renameNoFrom = makeAction({
+    kind: 'bot_group_manage',
+    targetId: 'grp-1',
+    targetName: 'Research',
+    summary: 'Renamed BOT group',
+    summaryMeta: { op: 'rename' },
+  });
+  assert.equal(formatControlActionSummary(renameNoFrom, 'zh-CN'), '将助手分组重命名为「Research」');
+  assert.equal(formatControlActionSummary(renameNoFrom, 'en'), 'Renamed BOT group to "Research"');
+
+  // P1-1: bot_update field localization
+  const botUpdate = makeAction({
+    kind: 'bot_update',
+    targetId: 'bot-1',
+    targetName: '助手A',
+    summary: 'Updated BOT "助手A" (name, role)',
+    summaryMeta: { op: 'updated', fields: ['name', 'role'] },
+  });
+  assert.equal(formatControlActionSummary(botUpdate, 'zh-CN'), '更新助手「助手A」· 名称、职责');
+
+  // P1-1: settings_link localization (page & executor inspector, structured & legacy)
+  const browserLink = makeAction({
+    kind: 'settings_link',
+    targetId: 'browser',
+    targetName: 'Browser',
+    summary: 'Open Settings · Browser',
+  });
+  assert.equal(formatControlActionSummary(browserLink, 'zh-CN'), '打开设置 · 浏览器');
+
+  const inspectorLink = makeAction({
+    kind: 'settings_link',
+    targetId: 'inspector:permissions',
+    targetName: 'BOT · Permissions & Safety',
+    summary: 'Open BOT Inspector · Permissions & Safety',
+    summaryMeta: { op: 'executor_inspector', fields: ['bot', 'permissions'] },
+  });
+  assert.equal(formatControlActionSummary(inspectorLink, 'zh-CN'), '打开助手设置 · 权限与安全');
+});
+
+test('CR P0-2: resolveControlActionUndoStates handles shared locks (bot+group_move, desktop_settings) and unsorted createdAt', () => {
+  // 1. bot_update + bot_group_manage(move) share bots.version on targetId='bot-1'
+  const botUpd = makeAction({
+    id: 'b1',
+    kind: 'bot_update',
+    targetId: 'bot-1',
+    createdAt: 1000,
+  });
+  const botMove = makeAction({
+    id: 'b2',
+    kind: 'bot_group_manage',
+    targetId: 'bot-1',
+    summary: 'Moved "Dev" to group "Core"',
+    summaryMeta: { op: 'move', secondaryName: 'Core' },
+    createdAt: 2000,
+  });
+  // Intentionally pass in descending order to verify createdAt ASC sorting!
+  const botStates = resolveControlActionUndoStates([botMove, botUpd]);
+  assert.deepEqual(botStates.get('b1'), { status: 'blocked_by_newer', blockingActionId: 'b2' });
+  assert.deepEqual(botStates.get('b2'), { status: 'undoable' });
+
+  // 2. Non-appearance app_settings share desktop_settings:global version lock, while appearance is independent
+  const langUpd = makeAction({ id: 's1', kind: 'app_settings_update', targetId: 'language', createdAt: 1000 });
+  const appUpd = makeAction({ id: 's2', kind: 'app_settings_update', targetId: 'appearance', createdAt: 1500 });
+  const notifUpd = makeAction({ id: 's3', kind: 'app_settings_update', targetId: 'notifications', createdAt: 2000 });
+  const settingsStates = resolveControlActionUndoStates([notifUpd, appUpd, langUpd]);
+  assert.deepEqual(settingsStates.get('s1'), { status: 'blocked_by_newer', blockingActionId: 's3' });
+  assert.deepEqual(settingsStates.get('s2'), { status: 'undoable' });
+  assert.deepEqual(settingsStates.get('s3'), { status: 'undoable' });
+});

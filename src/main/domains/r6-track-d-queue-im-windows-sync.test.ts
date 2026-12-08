@@ -81,7 +81,7 @@ function createBotHarness(options: { execute: Models['execute']; now?: () => num
 
 test('R6-14: recover() pauses stale (>1h) and post-interruption user queued runs while pumping fresh unaffected queues, and resumePausedQueue resumes manually', async () => {
   const baseNow = 1_750_000_000_000;
-  let clock = baseNow;
+  const clock = baseNow;
   const executedRunIds: string[] = [];
   const root = mkdtempSync(join(tmpdir(), 'tidehand-r6-14-'));
   const store = openWorkspace(root);

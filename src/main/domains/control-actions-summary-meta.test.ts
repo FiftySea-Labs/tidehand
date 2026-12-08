@@ -4,6 +4,7 @@ import type { ControlActionRecord, Data, Item, Run, Store } from '../../shared/h
 import { STORE_TABLES } from '../../shared/store-tables';
 import { createControlActions } from './control-actions';
 import { applyRpcResultFilter } from '../remote/acl/result-filters';
+import { projectRemoteResult } from '../remote/projector';
 import type { PrincipalAclPolicy } from '../remote/acl/types';
 
 function createMemoryStore(): Store {
@@ -122,5 +123,57 @@ test('controlActions.record persists summaryMeta and ACL filter strips snapshots
   assert.deepEqual(projected[0]?.summaryMeta, {
     op: 'created',
     schedule: { frequency: 'daily', time: '02:00' },
+  });
+
+  // Owner remote projection via projector.ts must ALSO strip large beforeSnapshot/afterSnapshot
+  // and unknown summaryMeta fields, while preserving allowlisted watchCondition on settings_link.
+  const settingsLink = controlActions.record({
+    runId: 'run-1',
+    botId: 'bot-1',
+    sessionId: 'sess-1',
+    kind: 'settings_link',
+    targetId: 'browser',
+    targetName: 'Browser',
+    summary: 'Open Settings · Browser',
+    summaryMeta: {
+      op: 'settings_page',
+      fields: ['browser'],
+      ...({ extraUnbounded: 'x'.repeat(2000) } as Record<string, unknown>),
+    },
+    beforeSnapshot: { previousAgentsMd: 'huge-blob' },
+    afterSnapshot: {
+      scope: 'settings',
+      watchCondition: {
+        kind: 'capability_ready',
+        capabilityId: 'browser',
+        executorKind: 'bot',
+        executorId: 'bot-1',
+        secretExtra: 'drop-me',
+      },
+      extraBlob: 'drop-me-too',
+    },
+    afterVersion: 1,
+  });
+
+  const ownerProjected = projectRemoteResult('controlActions.list', [saved, settingsLink]) as ControlActionRecord[];
+  assert.equal(ownerProjected.length, 2);
+  assert.equal(ownerProjected[0]?.beforeSnapshot, undefined);
+  assert.equal(ownerProjected[0]?.afterSnapshot, undefined);
+  assert.deepEqual(ownerProjected[0]?.summaryMeta, {
+    op: 'created',
+    schedule: { frequency: 'daily', time: '02:00' },
+  });
+  assert.equal(ownerProjected[1]?.beforeSnapshot, undefined);
+  assert.deepEqual(ownerProjected[1]?.summaryMeta, {
+    op: 'settings_page',
+    fields: ['browser'],
+  });
+  assert.deepEqual(ownerProjected[1]?.afterSnapshot, {
+    watchCondition: {
+      kind: 'capability_ready',
+      capabilityId: 'browser',
+      executorKind: 'bot',
+      executorId: 'bot-1',
+    },
   });
 });

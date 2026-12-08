@@ -6,6 +6,7 @@ import {
 } from '@tidehand/remote-protocol';
 import type { Data, Item, Run, Store } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
+import { projectRemoteControlActionRow } from '../control-action-projection';
 import {
   canAccessBotMemory,
   canAccessGroupSession,
@@ -38,45 +39,6 @@ export interface RpcResultFilterSpec {
   /** When true, runs even for Owner policies (e.g. requesterOnly privacy & host_local_only stripping). */
   applyToOwner?: boolean;
   filter: (ctx: RpcResultFilterContext, policy: PrincipalAclPolicy, input: Data, value: unknown) => unknown;
-}
-
-function sanitizeControlActionSummaryMeta(raw: unknown): Record<string, unknown> | undefined {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
-  const src = raw as Record<string, unknown>;
-  const out: Record<string, unknown> = {};
-  if (typeof src.op === 'string' && src.op.trim()) out.op = src.op.trim().slice(0, 64);
-  if (typeof src.secondaryName === 'string' && src.secondaryName.trim()) {
-    out.secondaryName = src.secondaryName.trim().slice(0, 200);
-  }
-  if (typeof src.enabled === 'boolean') out.enabled = src.enabled;
-  if (Array.isArray(src.fields)) {
-    const fields = src.fields
-      .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
-      .slice(0, 12)
-      .map((v) => v.trim().slice(0, 64));
-    if (fields.length > 0) out.fields = fields;
-  }
-  if (src.schedule && typeof src.schedule === 'object' && !Array.isArray(src.schedule)) {
-    const sched = src.schedule as Record<string, unknown>;
-    if (typeof sched.frequency === 'string' && sched.frequency.trim()) {
-      const safeSched: Record<string, unknown> = { frequency: sched.frequency.trim().slice(0, 32) };
-      if (typeof sched.date === 'string' && sched.date.trim()) safeSched.date = sched.date.trim().slice(0, 32);
-      if (typeof sched.time === 'string' && sched.time.trim()) safeSched.time = sched.time.trim().slice(0, 16);
-      if (typeof sched.weekday === 'number' && Number.isFinite(sched.weekday)) safeSched.weekday = sched.weekday;
-      if (typeof sched.minute === 'number' && Number.isFinite(sched.minute)) safeSched.minute = sched.minute;
-      if (typeof sched.dayOfMonth === 'number' && Number.isFinite(sched.dayOfMonth)) {
-        safeSched.dayOfMonth = sched.dayOfMonth;
-      }
-      if (typeof sched.intervalMinutes === 'number' && Number.isFinite(sched.intervalMinutes)) {
-        safeSched.intervalMinutes = sched.intervalMinutes;
-      }
-      if (typeof sched.cronExpr === 'string' && sched.cronExpr.trim()) {
-        safeSched.cronExpr = sched.cronExpr.trim().slice(0, 64);
-      }
-      out.schedule = safeSched;
-    }
-  }
-  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 function isTurnChangeSetReadable(
@@ -733,9 +695,7 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
           verified = true;
         }
         if (!verified) continue;
-        const { beforeSnapshot: _dropBefore, afterSnapshot: _dropAfter, summaryMeta: rawMeta, ...safeRow } = row;
-        const safeMeta = sanitizeControlActionSummaryMeta(rawMeta);
-        out.push(safeMeta ? { ...safeRow, summaryMeta: safeMeta } : safeRow);
+        out.push(projectRemoteControlActionRow(row, { includeSettingsLinkWatch: false }));
       }
       return out;
     },
