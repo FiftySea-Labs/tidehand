@@ -64,6 +64,7 @@ export const zhCNErrors = defineTranslation(enErrors, {
   'errors.host.MODEL_NOT_FOUND': '服务未返回该模型或目录。请检查地址，或手动添加模型 ID。',
   'errors.host.MODEL_PROTOCOL_UNAVAILABLE': '该模型要求的接口格式暂不可用。',
   'errors.host.MODEL_PROTOCOL_ERROR': '模型服务端返回协议错误，请重试或查看诊断日志。',
+  'errors.host.MODEL_OUTPUT_TRUNCATED': '模型在生成最终回复前触及输出上限而被截断，请重试或切换到输出上限更高的模型。',
   'errors.host.MODEL_PROTOCOL_TIMEOUT': '等待模型响应超时，请稍后重试。',
   'errors.host.MODEL_ENDPOINT_FAILED': '无法连接模型服务。请检查地址后重试。',
   'errors.host.MODEL_DUPLICATE_DISPATCH': '模型运行时在缺少有效工具结果时重复发起了续轮，请点击重试重新发起本轮。',

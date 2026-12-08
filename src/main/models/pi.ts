@@ -487,6 +487,10 @@ export function createPi(
           let text = '';
           let failed = false;
           let assistantErrorMessage: string | undefined;
+          let lastAssistantStopReason: string | undefined;
+          let finalTurnHasThinking = false;
+          let finalTurnHasToolCall = false;
+          let finalTurnHasText = false;
           let fallbackUsage: RunUsage | undefined;
           const nativeCompactions: NativeMidTurnCompaction[] = [];
           let directAccepted = false;
@@ -529,6 +533,10 @@ export function createPi(
                   if (recoveringOverflow) {
                     failed = false;
                     assistantErrorMessage = undefined;
+                    lastAssistantStopReason = undefined;
+                    finalTurnHasThinking = false;
+                    finalTurnHasToolCall = false;
+                    finalTurnHasText = false;
                   }
                   proxy.applyMidTurnCompaction(summary, { clearOverflowError: recoveringOverflow });
                 }
@@ -549,9 +557,22 @@ export function createPi(
             ) {
               markDirectAccepted();
             }
+            if (event.type === 'message_start') {
+              const startMessage = record(event.message);
+              if (!startMessage.role || startMessage.role === 'assistant') {
+                lastAssistantStopReason = undefined;
+                finalTurnHasThinking = false;
+                finalTurnHasToolCall = false;
+                finalTurnHasText = false;
+              }
+            }
+            if (event.type === 'tool_execution_start') {
+              finalTurnHasToolCall = true;
+            }
             const update = record(event.assistantMessageEvent);
             if (event.type === 'message_update' && update.type === 'text_delta' && typeof update.delta === 'string') {
               text += update.delta;
+              if (update.delta.trim().length > 0) finalTurnHasText = true;
               input.delta(update.delta);
             }
             if (
@@ -559,15 +580,27 @@ export function createPi(
               update.type === 'thinking_delta' &&
               typeof update.delta === 'string'
             ) {
+              if (update.delta.length > 0) finalTurnHasThinking = true;
               input.reasoningDelta?.(update.delta);
             }
             if (event.type === 'message_end') {
               const message = record(event.message);
-              if (message.role === 'assistant' && message.stopReason === 'error') {
-                failed = true;
-                const rawErr = str(message.errorMessage);
-                if (rawErr) {
-                  assistantErrorMessage = redactText(rawErr, { maxLength: 512 });
+              if (message.role === 'assistant') {
+                const stopReason = str(message.stopReason);
+                lastAssistantStopReason = stopReason;
+                if (stopReason === 'error') {
+                  failed = true;
+                }
+                if (
+                  stopReason === 'error' ||
+                  stopReason === 'aborted' ||
+                  stopReason === 'length' ||
+                  stopReason === 'max_tokens'
+                ) {
+                  const rawErr = str(message.errorMessage);
+                  if (rawErr) {
+                    assistantErrorMessage = redactText(rawErr, { maxLength: 512 });
+                  }
                 }
               }
               if (message.usage) {
@@ -603,6 +636,50 @@ export function createPi(
                 }
               } else if (!proxy.started()) {
                 complete.reject(new RunError('MODEL_PROMPT_NOT_STARTED', 'unexecuted', true));
+              } else if (
+                (lastAssistantStopReason === 'length' || lastAssistantStopReason === 'max_tokens') &&
+                !finalTurnHasText
+              ) {
+                complete.reject(
+                  new RunError(
+                    'MODEL_OUTPUT_TRUNCATED',
+                    'failed',
+                    false,
+                    mergePiErrorDetails(
+                      proxy.errorDetail(),
+                      assistantErrorMessage ?? 'Model reached max output tokens before generating a visible reply',
+                    ),
+                  ),
+                );
+              } else if (lastAssistantStopReason === 'aborted' && !input.signal.aborted) {
+                complete.reject(
+                  new RunError(
+                    'MODEL_PROVIDER_FAILED',
+                    'failed',
+                    false,
+                    mergePiErrorDetails(
+                      proxy.errorDetail(),
+                      assistantErrorMessage ?? 'Model response stream aborted unexpectedly',
+                    ),
+                  ),
+                );
+              } else if (
+                lastAssistantStopReason === undefined &&
+                finalTurnHasThinking &&
+                !finalTurnHasToolCall &&
+                !finalTurnHasText
+              ) {
+                complete.reject(
+                  new RunError(
+                    'MODEL_OUTPUT_TRUNCATED',
+                    'failed',
+                    false,
+                    mergePiErrorDetails(
+                      proxy.errorDetail(),
+                      assistantErrorMessage ?? 'Model stream ended during reasoning without producing a reply',
+                    ),
+                  ),
+                );
               } else {
                 const usage = proxy.usage() ?? fallbackUsage;
                 complete.resolve({

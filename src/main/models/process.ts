@@ -6,6 +6,7 @@ import { homedir, tmpdir } from 'node:os';
 import { promisify } from 'node:util';
 import type { LogCorrelationContext } from '../../shared/diagnostics';
 import { HostError, type Data } from '../../shared/host';
+import { safeJsonStringify } from '../../shared/json-surrogate-sanitizer';
 import { buildErrorRef } from '../diagnostics/error-ref';
 import {
   createLogger,
@@ -689,7 +690,7 @@ export class ProtocolClient {
 
   private write(frame: Data): void {
     if (this.failure) throw this.failure;
-    const line = JSON.stringify(frame) + '\n';
+    const line = safeJsonStringify(frame) + '\n';
     const bytes = Buffer.byteLength(line);
     if (bytes > this.maxOutboundFrame) {
       throw new HostError('MODEL_FRAME_TOO_LARGE', { actualBytes: bytes, maxBytes: this.maxOutboundFrame });

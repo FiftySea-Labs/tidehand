@@ -88,7 +88,11 @@ export interface CreateDomainsOptions {
 
 export interface DomainRuntimePorts {
   scheduleChangeHook?: (scheduleId: string, exemptRunId?: string) => void;
-  scheduleRunNowHook?: (scheduleId: string, requestId: string) => { id?: string; runId?: string };
+  scheduleRunNowHook?: (
+    scheduleId: string,
+    requestId: string,
+    options?: { expectedVersion?: number; origin?: Data },
+  ) => { id?: string; runId?: string };
   codexSearchDelegate?: CodexSearchDelegate;
   settingsBridge?: SettingsBridge;
   channelBridge?: ChannelBridge;
@@ -174,7 +178,11 @@ export function createDomains(
       onPublicEndpointDeleted: (endpointId: string) => void;
     };
     scheduleChange?: (scheduleId: string, exemptRunId?: string) => void;
-    scheduleRunNow?: (scheduleId: string, requestId: string) => { id?: string; runId?: string };
+    scheduleRunNow?: (
+      scheduleId: string,
+      requestId: string,
+      options?: { expectedVersion?: number; origin?: Data },
+    ) => { id?: string; runId?: string };
     codexSearchDelegate?: CodexSearchDelegate;
     settings?: SettingsBridge;
     channel?: ChannelBridge;
@@ -464,9 +472,9 @@ export function createDomains(
     }),
     scheduleHooks: {
       onScheduleChanged: (scheduleId, exemptRunId) => bridges.scheduleChange?.(scheduleId, exemptRunId),
-      onRunNow: (scheduleId, requestId) => {
+      onRunNow: (scheduleId, requestId, options) => {
         if (!bridges.scheduleRunNow) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: 'schedule_run_now' });
-        return bridges.scheduleRunNow(scheduleId, requestId);
+        return bridges.scheduleRunNow(scheduleId, requestId, options);
       },
     },
     proactive,

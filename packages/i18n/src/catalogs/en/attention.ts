@@ -18,6 +18,9 @@ export const enAttention = {
   'attention.intent.browserUpload': 'Upload local file in browser',
   'attention.intent.browserFillSecret': 'Fill vault credential in browser',
   'attention.intent.browserScript': 'Run browser script',
+  'attention.intent.browserScriptCredentials': 'Read browser cookies or credentials via script',
+  'attention.intent.browserScriptPayment': 'Access payment fields via browser script',
+  'attention.intent.browserScriptPaymentPage': 'Run browser script on payment page',
   'attention.intent.browserExportPdf': 'Export browser page to PDF',
   'attention.intent.browserHandoff': 'Complete action in built-in browser',
   'attention.intent.computerUse': 'Control desktop application',
@@ -76,7 +79,7 @@ export const enAttention = {
   'attention.reason.privateNetwork': 'Requests access to an internal or private network address.',
   'attention.reason.passwordField': 'Target field is a password input. Verify the domain before proceeding.',
   'attention.reason.browserEvalPasswordAccess':
-    'Script references password inputs or credential data. Review the domain and script carefully.',
+    'Script references password inputs, cookies, or credential data. Review the domain and script carefully.',
   'attention.reason.browserEvalPaymentAccess':
     'Script references payment or card fields. Review the domain and script carefully.',
   'attention.reason.browserEvalPaymentPage':

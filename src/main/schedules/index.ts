@@ -535,6 +535,13 @@ export function createScheduler(
   return {
     handlers,
     reconcile,
+    runNow(
+      id: string,
+      requestId: string,
+      options?: { expectedVersion?: number; origin?: Data },
+    ): { id?: string; runId?: string } {
+      return handlers['schedules.runNow']({ id, requestId, ...options }) as { id?: string; runId?: string };
+    },
     onExternalChange(scheduleId: string, exemptRunId?: string) {
       runtime.invalidateSchedule(scheduleId, exemptRunId);
       plan();
