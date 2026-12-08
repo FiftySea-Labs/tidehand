@@ -64,7 +64,7 @@ export interface BotChatMessageListProps {
     decision: 'allow' | 'deny',
     options?: { answer?: string; confirmedHighRisk?: boolean; rememberForSession?: boolean },
   ) => Promise<void>;
-  onUpgradeTrusted?: (attentionId: string) => Promise<void>;
+  onUpgradeTrusted?: (attentionId: string, targetBotId?: string) => Promise<void>;
   onLoadAttentionFullPayload?: (attentionId: string) => Promise<{
     attentionId: string;
     rawArguments: string;

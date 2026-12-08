@@ -695,6 +695,7 @@ export interface CoreHostActionSchemaMap {
   };
   'runs.cancel': { input: { id?: string; runId?: string }; output: RunSummaryDto };
   'runs.updateQueued': { input: { id?: string; runId?: string; text: string }; output: RunSummaryDto };
+  'runs.resumePausedQueue': { input: { id?: string; runId?: string }; output: RunSummaryDto };
   'runs.lockQueuedEdit': {
     input: { id?: string; runId?: string; locked: boolean };
     output: { runId: string; locked: boolean };

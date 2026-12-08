@@ -328,7 +328,9 @@ export function useGroupChatAndRosterActions(deps: GroupChatAndRosterActionDeps)
       contextRefs?: StructuredContextRef[],
     ) => {
       const rpc = getActiveRpc();
-      if (!rpc) return;
+      if (!rpc) {
+        throw new RemoteProtocolError('HOST_OFFLINE');
+      }
       const reqId = `mob_grp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
       const res = await rpc.invoke<{ groupSessionId: string; roundId?: string; runIds?: string[] }>('groupChats.send', {
         groupChatId,

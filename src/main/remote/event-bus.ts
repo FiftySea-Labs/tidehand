@@ -644,6 +644,11 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
     return count;
   }
 
+  function emitScheduleSelfHealed(info: { scheduleId: string; botId: string; sessionId: string }): void {
+    emitBotSessionsChanged(info.botId, info.sessionId);
+    emitFlowsOverview('schedule.changed', { scheduleId: info.scheduleId });
+  }
+
   return {
     registerSink,
     setDeviceCapabilities,
@@ -662,6 +667,7 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
     emitGroupSessionsChanged,
     emitSidebarChanged,
     emitFlowsOverview,
+    emitScheduleSelfHealed,
     emitHostStatus,
     subscriberCount,
     close,

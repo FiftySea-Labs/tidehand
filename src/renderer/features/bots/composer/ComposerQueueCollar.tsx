@@ -133,6 +133,16 @@ export function ComposerQueueCollar(props: ComposerQueueCollarProps) {
     );
   }
 
+  function resumePausedQueue(runId: string) {
+    void queueAction.execute(
+      () => invoke('runs.resumePausedQueue', { runId }),
+      () => {
+        refreshHostViews();
+        props.onNotice?.(t('desktop.bots.resumedQueuedMessage'));
+      },
+    );
+  }
+
   return (
     <Show when={props.queuedRuns.length > 0}>
       <div class="queue-strip" role="region" aria-label={t('desktop.bots.queuedMessages')}>
@@ -151,6 +161,7 @@ export function ComposerQueueCollar(props: ComposerQueueCollarProps) {
               const qText = () => String(qRun.request.input?.text ?? '');
               const qPreview = () => formatQueuedRunPreview(qRun);
               const isLocked = () => props.editingRunId === qRun.id;
+              const isRestorePaused = () => qRun.restorePaused === true;
               return (
                 <li
                   data-queue-run-id={qRun.id}
@@ -163,6 +174,7 @@ export function ComposerQueueCollar(props: ComposerQueueCollarProps) {
                         dragOverRunId() === qRun.id && draggingRunId() && draggingRunId() !== qRun.id,
                       ),
                       'is-editing-locked': isLocked(),
+                      'is-restore-paused': isRestorePaused(),
                     },
                   ]}
                   onKeyDown={(e) => {
@@ -189,8 +201,25 @@ export function ComposerQueueCollar(props: ComposerQueueCollarProps) {
                   <span class="queue-item-text" title={qPreview()}>
                     {qPreview()}
                   </span>
+                  <Show when={isRestorePaused()}>
+                    <span class="queue-item-paused-state" title={t('desktop.bots.pausedAfterRestart')}>
+                      <span class="queue-item-paused-dot" aria-hidden="true" />
+                      <span>{t('desktop.bots.pausedAfterRestartShort')}</span>
+                    </span>
+                  </Show>
                   <div class="queue-item-actions">
-                    <Show when={props.inProgress}>
+                    <Show when={isRestorePaused()}>
+                      <button
+                        type="button"
+                        class="mini-icon-btn"
+                        aria-label={t('desktop.bots.resumeQueuedMessage')}
+                        title={t('desktop.bots.resumeQueuedMessage')}
+                        onClick={() => resumePausedQueue(qRun.id)}
+                      >
+                        <Icon name="play" />
+                      </button>
+                    </Show>
+                    <Show when={props.inProgress && !isRestorePaused()}>
                       <button
                         type="button"
                         class="mini-icon-btn"

@@ -528,6 +528,8 @@ export type Run = Item & {
   createdAt: number;
   queueOrder?: number;
   editLockedAt?: number;
+  restorePaused?: boolean;
+  restorePauseReason?: 'stale' | 'interrupted_predecessor';
   startedAt?: number;
   endedAt?: number;
   text: string;
@@ -554,6 +556,7 @@ export interface Runs {
   events(runId: string, afterSeq: number, limit?: number): RunEvent[];
   wait(runId: string, signal?: AbortSignal): Promise<Run>;
   cancel(runId: string): Run;
+  resumePausedQueue?(runId: string): Run;
   settleBotApprovalsOnTrustedUpgrade?(botId: string): number;
   settleFlowApprovalsOnTrustedUpgrade?(flowId: string): number;
 }
@@ -833,6 +836,7 @@ export interface TideHandBridge {
   ): Promise<TypedHostResponse<HostActionOutput<K>>>;
   invoke(action: string, input?: Data): Promise<HostResponse>;
   logBatch?(entries: import('./diagnostics').RendererLogEntry[]): void;
+  notifyNetworkChange?(online: boolean): void;
   subscribe(
     listener: (event: {
       runId?: string;

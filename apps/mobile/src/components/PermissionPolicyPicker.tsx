@@ -4,7 +4,7 @@ import { Alert, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 import { useRemoteActions } from '../context/RemoteAppContext';
 import { canElevateRemotePrivilege, formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../i18n';
-import { useHostSessionStore } from '../stores/remoteStores';
+import { useHostSessionStore, useRosterStore } from '../stores/remoteStores';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { KeyboardAwareBottomSheet } from './KeyboardAwareBottomSheet';
 import { Reicon } from './Reicon';
@@ -52,18 +52,32 @@ export function confirmMobileTrustedMode(entityKind: 'bot' | 'flow', language: M
 
 export function useBotTrustUpgradeHandler(
   bot: { id: string; version?: number; permissionPolicy?: string; archived?: boolean } | undefined,
-): ((attentionId: string) => Promise<void>) | undefined {
+): ((attentionId: string, targetBotId?: string) => Promise<void>) | undefined {
   const language = useHostSessionStore((s) => s.language);
   const effectiveAcl = useHostSessionStore((s) => s.effectiveAcl);
   const hostCapabilities = useHostSessionStore((s) => s.hostCapabilities);
+  const rosterBots = useRosterStore((s) => s.bots);
   const { updateBot, respondAttention } = useRemoteActions();
-  if (!bot || bot.archived || typeof bot.version !== 'number' || bot.permissionPolicy === 'trusted') return undefined;
   if (!canElevateRemotePrivilege(effectiveAcl, hostCapabilities)) return undefined;
-  const botVersion = bot.version;
-  return async (attentionId) => {
+  const isUpgradeable = (
+    candidate: { id: string; version?: number; permissionPolicy?: string; archived?: boolean } | undefined,
+  ): candidate is { id: string; version: number; permissionPolicy?: string; archived?: boolean } =>
+    Boolean(
+      candidate &&
+        !candidate.archived &&
+        typeof candidate.version === 'number' &&
+        candidate.permissionPolicy !== 'trusted',
+    );
+  const hasAnyUpgradeableBot = isUpgradeable(bot) || rosterBots.some((candidate) => isUpgradeable(candidate));
+  if (!hasAnyUpgradeableBot) return undefined;
+  return async (attentionId, targetBotId) => {
+    const resolvedId = targetBotId?.trim() || bot?.id;
+    const targetBot =
+      resolvedId && resolvedId !== bot?.id ? rosterBots.find((candidate) => candidate.id === resolvedId) : bot;
+    if (!isUpgradeable(targetBot)) return;
     await upgradeBotToTrustedAndAllow({
-      botId: bot.id,
-      botVersion,
+      botId: targetBot.id,
+      botVersion: targetBot.version,
       attentionId,
       language,
       updateBot,

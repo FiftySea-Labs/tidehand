@@ -130,6 +130,22 @@
   flex: 1;
   min-width: 0;
 }
+.queue-item-paused-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--muted);
+  flex: none;
+  white-space: nowrap;
+}
+.queue-item-paused-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--status-warning);
+  flex: none;
+}
 .queue-item-actions {
   display: flex;
   align-items: center;

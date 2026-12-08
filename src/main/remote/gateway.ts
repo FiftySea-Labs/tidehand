@@ -594,6 +594,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
             action === 'conversations.editAndResend' ||
             action === 'runs.steerActive' ||
             action === 'runs.promoteQueuedToSteer' ||
+            action === 'runs.resumePausedQueue' ||
             action === 'followUps.respond' ||
             action === 'flows.start' ||
             action === 'flows.rerun' ||

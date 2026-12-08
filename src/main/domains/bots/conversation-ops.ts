@@ -22,7 +22,7 @@ import { invalidateCompactions, latestCompaction } from '../context';
 import type { TurnChanges } from '../turn-changes';
 import { isGenericOwnerPlaceholder, sanitizeMemberPromptDisplayName } from '../user-profile';
 import { resolveLegacyMessageTrigger } from './session-history';
-import type { Bot, ConversationRequest, Message, Session } from './types';
+import { sanitizeContextRefsInput, type Bot, type ConversationRequest, type Message, type Session } from './types';
 
 export interface ConversationOpsDeps {
   store: Store;
@@ -453,17 +453,20 @@ export function editAndResendBotConversation(deps: ConversationOpsDeps, input: D
     const botId = text(input.botId, 'botId', 200);
     const sessionId = text(input.sessionId, 'sessionId', 200);
     const messageId = text(input.messageId, 'messageId', 200);
-    const nextText = text(input.text, 'text');
+    const rawNextText = optionalText(input.text, 'text');
     const key = requestId(input);
     const receiptId = `edit:${botId}:${key}`;
     const normalizedAttachmentIds = Array.isArray(input.attachmentIds)
       ? input.attachmentIds.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
       : undefined;
+    const hasExplicitContextRefs = Object.hasOwn(input, 'contextRefs');
+    const explicitContextRefs = hasExplicitContextRefs ? sanitizeContextRefsInput(input.contextRefs) : undefined;
     const fingerprint = digest({
       sessionId,
       messageId,
-      nextText,
+      nextText: rawNextText ?? null,
       attachmentIds: normalizedAttachmentIds ?? null,
+      ...(hasExplicitContextRefs ? { contextRefs: explicitContextRefs } : {}),
     });
     const previous = store.get<ConversationRequest & { truncatedCount?: number }>(
       STORE_TABLES.conversation_requests,
@@ -485,6 +488,19 @@ export function editAndResendBotConversation(deps: ConversationOpsDeps, input: D
     const messages = sessionMessages(botId, sessionId);
     const targetUser = messages.find((msg) => msg.id === messageId && msg.role === 'user');
     if (!targetUser) throw new HostError('MESSAGE_NOT_FOUND');
+
+    const previousRun = targetUser.runId ? runs.get(targetUser.runId) : undefined;
+    const effectiveContextRefs =
+      explicitContextRefs !== undefined
+        ? explicitContextRefs
+        : sanitizeContextRefsInput(previousRun?.request.input?.contextRefs);
+    const attachmentIds = normalizedAttachmentIds ?? targetUser.attachments?.map((a) => a.id) ?? [];
+    if (!rawNextText && !attachmentIds.length && !effectiveContextRefs.length) {
+      throw new HostError('INVALID_FIELD', { field: 'text' });
+    }
+    const nextText =
+      rawNextText ??
+      (attachmentIds.length ? 'Please inspect the attached files.' : 'Please inspect the referenced context.');
 
     const { origin: editOrigin, policy: editPolicy } = resolveCallerOriginAndPolicy(input, deps.aclStore);
     const toRemove = messages.filter((msg) => msg.seq > targetUser.seq);
@@ -508,7 +524,6 @@ export function editAndResendBotConversation(deps: ConversationOpsDeps, input: D
     invalidateCompactions(store, botId, invalidated);
     for (const msg of toRemove) store.remove(STORE_TABLES.messages, msg.id);
 
-    const attachmentIds = normalizedAttachmentIds ?? targetUser.attachments?.map((a) => a.id) ?? [];
     const boundAttachments =
       attachmentIds.length && deps.attachments
         ? deps.attachments.bindToSession(botId, sessionId, attachmentIds)
@@ -524,6 +539,7 @@ export function editAndResendBotConversation(deps: ConversationOpsDeps, input: D
       input: {
         text: nextText,
         messageId,
+        ...(effectiveContextRefs.length ? { contextRefs: effectiveContextRefs } : {}),
         ...(targetUser.replyToMessageId
           ? { replyToMessageId: targetUser.replyToMessageId, replyPreview: targetUser.replyPreview }
           : {}),

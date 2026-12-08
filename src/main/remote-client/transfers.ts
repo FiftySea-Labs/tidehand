@@ -1,13 +1,18 @@
 import { createHash } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import { basename } from 'node:path';
-import type { RemoteRpcClient } from '@tidehand/remote-protocol';
+import type { RemoteRpcClient, TransportMode } from '@tidehand/remote-protocol';
 import { HostError, type AttachmentMeta, type ObjectRef } from '../../shared/host';
 import { classifyAttachment } from '../domains/attachments';
 import { DEFAULT_REMOTE_CHUNK_SIZE, MAX_REMOTE_UPLOAD_BYTES } from '../remote/transfer';
 
-const MAX_INFLIGHT_BULK_CHUNKS = 4;
+export const DIRECT_TRANSFER_CONCURRENCY = 4;
+export const RELAY_TRANSFER_CONCURRENCY = 2;
 const CHUNK_ACK_TIMEOUT_MS = 20_000;
+
+export function resolveTransferConcurrency(transport?: TransportMode | string): number {
+  return transport === 'relay' ? RELAY_TRANSFER_CONCURRENCY : DIRECT_TRANSFER_CONCURRENCY;
+}
 
 interface TransferInitUploadResult {
   transferId: string;
@@ -49,6 +54,8 @@ export async function uploadBufferToRemoteHost(
     name: string;
     mimeType?: string;
     bytes: Buffer;
+    transport?: TransportMode | string;
+    maxInFlight?: number;
   },
 ): Promise<AttachmentMeta> {
   if (input.bytes.byteLength <= 0) {
@@ -77,6 +84,7 @@ export async function uploadBufferToRemoteHost(
   const chunkSize = init.chunkSize || DEFAULT_REMOTE_CHUNK_SIZE;
   const totalChunks = init.totalChunks;
   const transferId = init.transferId;
+  const maxInFlight = Math.max(1, input.maxInFlight ?? resolveTransferConcurrency(input.transport));
 
   try {
     await new Promise<void>((resolve, reject) => {
@@ -109,7 +117,7 @@ export async function uploadBufferToRemoteHost(
           finish();
           return;
         }
-        while (nextToSend < totalChunks && inflight.size < MAX_INFLIGHT_BULK_CHUNKS) {
+        while (nextToSend < totalChunks && inflight.size < maxInFlight) {
           const index = nextToSend++;
           const start = index * chunkSize;
           const slice = input.bytes.subarray(start, Math.min(start + chunkSize, input.bytes.byteLength));
@@ -170,6 +178,8 @@ export async function uploadFilePathToRemoteHost(
   input: {
     owner: ObjectRef;
     filePath: string;
+    transport?: TransportMode | string;
+    maxInFlight?: number;
   },
 ): Promise<AttachmentMeta> {
   const info = await stat(input.filePath);
@@ -187,6 +197,8 @@ export async function uploadFilePathToRemoteHost(
     owner: input.owner,
     name: basename(input.filePath) || 'attachment',
     bytes,
+    transport: input.transport,
+    maxInFlight: input.maxInFlight,
   });
 }
 
@@ -200,7 +212,7 @@ export interface DownloadedRemoteArtifact {
 async function pullDownloadChunksConcurrently(
   rpc: RemoteRpcClient,
   init: TransferInitDownloadResult,
-  concurrency = MAX_INFLIGHT_BULK_CHUNKS,
+  concurrency = DIRECT_TRANSFER_CONCURRENCY,
 ): Promise<DownloadedRemoteArtifact> {
   const totalChunks = Math.max(0, init.totalChunks);
   const chunks = new Array<Buffer>(totalChunks);
@@ -257,7 +269,7 @@ async function pullDownloadChunksConcurrently(
  */
 export async function downloadArtifactFromRemoteHost(
   rpc: RemoteRpcClient,
-  input: { runId: string; artifactId: string },
+  input: { runId: string; artifactId: string; transport?: TransportMode | string; concurrency?: number },
 ): Promise<DownloadedRemoteArtifact> {
   const init = await rpc.invoke<TransferInitDownloadResult>('remote.transferInit', {
     direction: 'download',
@@ -265,16 +277,16 @@ export async function downloadArtifactFromRemoteHost(
     runId: input.runId,
     artifactId: input.artifactId,
   });
-  return pullDownloadChunksConcurrently(rpc, init);
+  return pullDownloadChunksConcurrently(rpc, init, input.concurrency ?? resolveTransferConcurrency(input.transport));
 }
 
 /**
  * Pulls a staged or message attachment from the remote Host over E2EE chunked
- * download (`attachment-download-v1`, 4-chunk concurrency) with SHA-256 verification.
+ * download (`attachment-download-v1`, dynamic concurrency) with SHA-256 verification.
  */
 export async function downloadAttachmentFromRemoteHost(
   rpc: RemoteRpcClient,
-  input: { attachmentId: string; owner?: ObjectRef },
+  input: { attachmentId: string; owner?: ObjectRef; transport?: TransportMode | string; concurrency?: number },
 ): Promise<DownloadedRemoteArtifact> {
   const init = await rpc.invoke<TransferInitDownloadResult>('remote.transferInit', {
     direction: 'download',
@@ -282,5 +294,5 @@ export async function downloadAttachmentFromRemoteHost(
     attachmentId: input.attachmentId,
     ...(input.owner ? { owner: input.owner } : {}),
   });
-  return pullDownloadChunksConcurrently(rpc, init);
+  return pullDownloadChunksConcurrently(rpc, init, input.concurrency ?? resolveTransferConcurrency(input.transport));
 }

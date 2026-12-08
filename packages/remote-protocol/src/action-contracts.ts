@@ -138,6 +138,7 @@ const REMOTE_ACTION_SPECS = {
   'conversations.fork': write(),
   'runs.cancel': write(),
   'runs.updateQueued': write(),
+  'runs.resumePausedQueue': write(),
   'runs.lockQueuedEdit': write(),
   'runs.reorderQueued': write(),
   'runs.steerActive': write(),

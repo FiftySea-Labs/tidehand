@@ -58,6 +58,7 @@ const NON_LLM_WRITE_ACTIONS = new Set<string>([
   'conversations.rewindCommit',
   'runs.cancel',
   'runs.updateQueued',
+  'runs.resumePausedQueue',
   'runs.lockQueuedEdit',
   'runs.reorderQueued',
   'runs.promoteQueuedToSteer',
@@ -523,6 +524,7 @@ test('ACL ratchet: single-run mutations block cross-principal queued and running
     const singleRunWriteActions = [
       'runs.cancel',
       'runs.updateQueued',
+      'runs.resumePausedQueue',
       'runs.lockQueuedEdit',
       'runs.promoteQueuedToSteer',
     ];

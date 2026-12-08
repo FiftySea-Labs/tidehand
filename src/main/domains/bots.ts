@@ -316,8 +316,11 @@ export function createBots(
       ? sanitizeContextRefsInput(retry.request.input?.contextRefs)
       : sanitizeContextRefsInput(input.contextRefs);
     const rawText = retry ? optionalText(retry.request.input?.text, 'text') : optionalText(input.text, 'text');
-    if (!rawText && !rawAttachments.length) throw new HostError('INVALID_FIELD', { field: 'text' });
-    const messageText = rawText ?? (rawAttachments.length ? 'Please inspect the attached files.' : '');
+    if (!rawText && !rawAttachments.length && !contextRefs.length)
+      throw new HostError('INVALID_FIELD', { field: 'text' });
+    const messageText =
+      rawText ??
+      (rawAttachments.length ? 'Please inspect the attached files.' : 'Please inspect the referenced context.');
     const requestedSession = optionalText(input.sessionId, 'sessionId', 200);
     const replyToMessageId = retry
       ? optionalText(retry.request.input?.replyToMessageId, 'replyToMessageId', 200)
@@ -392,11 +395,16 @@ export function createBots(
       ) {
         throw new HostError('MESSAGE_NOT_FOUND');
       }
+      let effectiveReplyToMessageId = replyToMessageId;
       let replyPreview: string | undefined;
-      if (replyToMessageId) {
-        const target = sessionMessages(botId, session.id).find((msg) => msg.id === replyToMessageId);
-        if (!target) throw new HostError('MESSAGE_NOT_FOUND');
-        replyPreview = renderMentionDisplayText(target.text).replace(/\s+/g, ' ').trim().slice(0, 180);
+      if (effectiveReplyToMessageId) {
+        const target = sessionMessages(botId, session.id).find((msg) => msg.id === effectiveReplyToMessageId);
+        if (!target) {
+          if (retry) effectiveReplyToMessageId = undefined;
+          else throw new HostError('MESSAGE_NOT_FOUND');
+        } else {
+          replyPreview = renderMentionDisplayText(target.text).replace(/\s+/g, ' ').trim().slice(0, 180);
+        }
       }
       const boundAttachments =
         rawAttachments.length && attachments ? attachments.bindToSession(botId, session.id, rawAttachments) : [];
@@ -425,7 +433,7 @@ export function createBots(
           text: messageText,
           messageId,
           ...(contextRefs.length ? { contextRefs } : {}),
-          ...(replyToMessageId ? { replyToMessageId, replyPreview } : {}),
+          ...(effectiveReplyToMessageId ? { replyToMessageId: effectiveReplyToMessageId, replyPreview } : {}),
         },
         ...(boundAttachments.length ? { inputRefs: boundAttachments.map((item) => item.id) } : {}),
         ...(modelOverride ? { modelOverride } : {}),
@@ -440,7 +448,7 @@ export function createBots(
           id: messageId,
           runId: run.id,
           ...(boundAttachments.length ? { attachments: boundAttachments } : {}),
-          ...(replyToMessageId ? { replyToMessageId, replyPreview } : {}),
+          ...(effectiveReplyToMessageId ? { replyToMessageId: effectiveReplyToMessageId, replyPreview } : {}),
         });
       } else {
         // Re-bind persisted steered user messages (and any companion user messages) from the failed

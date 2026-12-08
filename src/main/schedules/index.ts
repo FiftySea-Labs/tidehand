@@ -65,7 +65,18 @@ function identifier(value: unknown) {
   return value;
 }
 
-export function createScheduler(store: Store, runtime: Runtime, domains: Domains, now = Date.now) {
+export interface SchedulerOptions {
+  onSelfHealSession?: (info: { scheduleId: string; botId: string; sessionId: string; version: number }) => void;
+  emitScheduleSelfHealed?: (info: { scheduleId: string; botId: string; sessionId: string; version: number }) => void;
+}
+
+export function createScheduler(
+  store: Store,
+  runtime: Runtime,
+  domains: Domains,
+  now = Date.now,
+  options?: SchedulerOptions,
+) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let enabled = false;
   function requireObject(ref: ObjectRef) {
@@ -224,17 +235,34 @@ export function createScheduler(store: Store, runtime: Runtime, domains: Domains
       ? { ownerPrincipalId: callerPrincipalId, visibility: 'private' as const }
       : undefined;
     let sessionId: string;
+    let effectiveVersion = rule.version;
     if (rule.sessionId) {
       if (isSessionAvailable(rule.targetId, rule.sessionId)) {
         sessionId = rule.sessionId;
       } else if (isNonOwnerCaller) {
         throw new HostError('SCHEDULE_SESSION_UNAVAILABLE');
       } else {
-        // Self-heal a deleted or archived bound conversation for owner/automated triggers
-        // and persist the new binding so subsequent runs continue posting in the same chat.
+        // Self-heal a deleted or archived bound conversation for owner/automated triggers,
+        // bump schedule version, persist the new binding, and notify subscribers after commit.
         sessionId = createAutoChatSession(rule.targetId, trimmedName || 'Schedule run');
         const latest = store.get<Rule>(STORE_TABLES.schedules, rule.id) ?? rule;
-        store.put<Rule>(STORE_TABLES.schedules, { ...latest, sessionId });
+        const nextVersion = latest.version + 1;
+        store.put<Rule>(STORE_TABLES.schedules, { ...latest, sessionId, version: nextVersion });
+        effectiveVersion = nextVersion;
+        const notifySelfHeal = () => {
+          const hook = options?.onSelfHealSession ?? options?.emitScheduleSelfHealed;
+          hook?.({
+            scheduleId: rule.id,
+            botId: rule.targetId,
+            sessionId,
+            version: nextVersion,
+          });
+        };
+        if (typeof store.afterCommit === 'function') {
+          store.afterCommit(notifySelfHeal);
+        } else {
+          notifySelfHeal();
+        }
       }
     } else {
       sessionId = domains.ensureSession(
@@ -248,6 +276,10 @@ export function createScheduler(store: Store, runtime: Runtime, domains: Domains
     }
     return {
       ...base,
+      origin: {
+        ...base.origin,
+        scheduleVersion: effectiveVersion,
+      },
       target: { sessionId },
       input: {
         instruction: rule.instruction,
@@ -474,11 +506,28 @@ export function createScheduler(store: Store, runtime: Runtime, domains: Domains
       return value;
     },
     'schedules.runNow': (input) => {
-      const rule = current(input);
+      const scheduleId = identifier(input.id);
+      const reqId = identifier(input.requestId);
       const callerOrigin = object(input.origin);
-      return store.transaction(() =>
-        runtime.runs.start(request(rule, identifier(input.requestId), undefined, false, undefined, callerOrigin)),
-      );
+      return store.transaction(() => {
+        const rule = store.get<Rule>(STORE_TABLES.schedules, scheduleId);
+        if (!rule || rule.deleted) throw new HostError('NOT_FOUND');
+        const existingReq = store.get(STORE_TABLES.run_requests, reqId);
+        if (existingReq && typeof existingReq.runId === 'string') {
+          const existingRun = runtime.runs.get(existingReq.runId);
+          if (existingRun) {
+            if (
+              existingRun.request.trigger !== 'schedule_trial' ||
+              existingRun.request.origin?.scheduleId !== rule.id
+            ) {
+              throw new HostError('REQUEST_CONFLICT');
+            }
+            return existingRun;
+          }
+        }
+        if (input.expectedVersion !== rule.version) throw new HostError('VERSION_CONFLICT');
+        return runtime.runs.start(request(rule, reqId, undefined, false, undefined, callerOrigin));
+      });
     },
   };
   return {

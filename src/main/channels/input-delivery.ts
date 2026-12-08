@@ -8,13 +8,19 @@ import {
   type NumericInteractionRouter,
 } from './numeric-interactions';
 import { resolveChannelExecutorDisplayName } from './schedule-delivery-helpers';
-import type { ChannelDriver, ChannelRecord } from './types';
+import type { ChannelDriver, ChannelRecord, OutboundChannelMedia } from './types';
 
 type ThreadAwareSendText = (
   chatId: string,
   text: string,
   replyToMessageId?: string,
   options?: { threadId?: string },
+) => Promise<{ messageId?: string }>;
+
+type ThreadAwareSendMedia = (
+  chatId: string,
+  media: OutboundChannelMedia,
+  options?: { replyToMessageId?: string; threadId?: string },
 ) => Promise<{ messageId?: string }>;
 
 type InputCardCapableDriver = ChannelDriver & {
@@ -45,6 +51,26 @@ export function sendChannelText(
     return (driver.sendText as ThreadAwareSendText)(chatId, text, replyToMessageId, { threadId: cleanThreadId });
   }
   return driver.sendText(chatId, text, replyToMessageId);
+}
+
+export function sendChannelMedia(
+  driver: ChannelDriver,
+  chatId: string,
+  media: OutboundChannelMedia,
+  replyToMessageId?: string,
+  threadId?: string,
+): Promise<{ messageId?: string }> {
+  if (!driver.sendMedia) {
+    return Promise.reject(new Error('CHANNEL_MEDIA_UNSUPPORTED'));
+  }
+  const cleanThreadId = typeof threadId === 'string' && threadId.trim() ? threadId.trim() : undefined;
+  if (cleanThreadId || replyToMessageId) {
+    return (driver.sendMedia as ThreadAwareSendMedia)(chatId, media, {
+      ...(replyToMessageId ? { replyToMessageId } : {}),
+      ...(cleanThreadId ? { threadId: cleanThreadId } : {}),
+    });
+  }
+  return driver.sendMedia(chatId, media);
 }
 
 /**
@@ -117,6 +143,7 @@ export function deliverImInputAttention(params: {
       attentionId: record.id,
       channelId: channel.id,
       chatId: targetChatId,
+      ...(targetThreadId ? { threadId: targetThreadId } : {}),
       title: spec.question.slice(0, 60),
       ...(spec.questionId ? { questionId: spec.questionId } : {}),
       options: spec.options,

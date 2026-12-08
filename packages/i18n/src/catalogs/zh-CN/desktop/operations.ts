@@ -205,6 +205,7 @@ export const zhCNDesktopOperations = defineTranslation(enDesktopOperations, {
   'desktop.operations.typedAnswer': '结构化结果',
   'desktop.operations.unavailableConversation': '对话已不可用',
   'desktop.operations.unavailableConversationAutoCreate': '原绑定对话已不可用，保存时将自动新建对话。',
+  'desktop.operations.unavailableConversationPickAnother': '原绑定对话已不可用，请选择其他对话或自动新建。',
   'desktop.operations.usage': 'Token 用量',
   'desktop.operations.viewChildRun': '查看详情',
   'desktop.operations.viewCorrelatedLogs': '查看关联日志（{total}）',

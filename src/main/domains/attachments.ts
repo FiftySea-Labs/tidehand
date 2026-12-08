@@ -10,7 +10,6 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
-  realpathSync,
   renameSync,
   rmSync,
   statSync,
@@ -37,6 +36,7 @@ import {
 import { STORE_TABLES } from '../../shared/store-tables';
 import { object, optionalText, text } from './common';
 import { parseImageDimensions } from './image-dimensions';
+import { safeRealpathSync } from './safe-realpath';
 
 import { MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS_PER_MESSAGE } from '../../shared/attachments';
 export { MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS_PER_MESSAGE };
@@ -245,7 +245,7 @@ export function createAttachments(store: Store, root?: string, assertOwner?: (ow
     const dest = join(itemDir, safeName);
     try {
       if (existsSync(dest) && statSync(dest).size === meta.bytes) {
-        return realpathSync(dest);
+        return safeRealpathSync(dest);
       }
       mkdirSync(itemDir, { recursive: true, mode: 0o700 });
       try {
@@ -256,7 +256,7 @@ export function createAttachments(store: Store, root?: string, assertOwner?: (ow
         copyFileSync(blob, tmp);
         renameSync(tmp, dest);
       }
-      return realpathSync(dest);
+      return safeRealpathSync(dest);
     } catch {
       return blob;
     }
@@ -637,7 +637,7 @@ export function createAttachments(store: Store, root?: string, assertOwner?: (ow
     const pushReal = (candidate: string | undefined) => {
       if (!candidate) return;
       try {
-        const real = realpathSync(candidate);
+        const real = safeRealpathSync(candidate);
         if (!statSync(real).isFile() || seen.has(real)) return;
         seen.add(real);
         paths.push(real);
@@ -684,7 +684,7 @@ export function createAttachments(store: Store, root?: string, assertOwner?: (ow
       if (!isAbsolute(requested)) throw new HostError('INVALID_FIELD', { field: 'path' });
       let real: string;
       try {
-        real = realpathSync(requested);
+        real = safeRealpathSync(requested);
         const info = statSync(real);
         if (!info.isFile()) throw new HostError('RESOURCE_UNREADABLE');
         if (info.size > MAX_ATTACHMENT_BYTES)

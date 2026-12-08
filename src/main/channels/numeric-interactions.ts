@@ -5,6 +5,7 @@ export interface PendingNumericApproval {
   attentionId: string;
   channelId: string;
   chatId: string;
+  threadId?: string;
   title: string;
   sessionApprovalEligible: boolean;
   groupOrigin: boolean;
@@ -22,6 +23,7 @@ export interface PendingNumericInput {
   attentionId: string;
   channelId: string;
   chatId: string;
+  threadId?: string;
   title: string;
   questionId?: string;
   options: NumericInputOption[];
@@ -243,12 +245,13 @@ export class NumericInteractionRouter {
   private readonly byChat = new Map<string, PendingNumericInteraction>();
   private readonly byAttention = new Map<string, string>();
 
-  private chatKey(channelId: string, chatId: string): string {
-    return `${channelId}\0${chatId}`;
+  private chatKey(channelId: string, chatId: string, threadId?: string): string {
+    const normalizedThread = typeof threadId === 'string' && threadId.trim() ? threadId.trim() : '';
+    return `${channelId}\0${chatId}\0${normalizedThread}`;
   }
 
   register(entry: PendingNumericInteraction): void {
-    const key = this.chatKey(entry.channelId, entry.chatId);
+    const key = this.chatKey(entry.channelId, entry.chatId, entry.threadId);
     const prev = this.byChat.get(key);
     if (prev) {
       this.byAttention.delete(prev.attentionId);
@@ -274,18 +277,27 @@ export class NumericInteractionRouter {
     return entry;
   }
 
-  clearChannel(channelId: string): void {
+  clearChannel(channelId: string): string[] {
     const prefix = `${channelId}\0`;
+    const clearedAttentionIds: string[] = [];
     for (const [key, entry] of this.byChat.entries()) {
       if (key.startsWith(prefix)) {
         this.byChat.delete(key);
         this.byAttention.delete(entry.attentionId);
+        clearedAttentionIds.push(entry.attentionId);
       }
     }
+    return clearedAttentionIds;
   }
 
-  tryParseReply(channelId: string, chatId: string, rawText: string, now = Date.now()): ParsedNumericReply {
-    const key = this.chatKey(channelId, chatId);
+  tryParseReply(
+    channelId: string,
+    chatId: string,
+    rawText: string,
+    now = Date.now(),
+    threadId?: string,
+  ): ParsedNumericReply {
+    const key = this.chatKey(channelId, chatId, threadId);
     const entry = this.byChat.get(key);
     if (!entry) return { matched: false };
 

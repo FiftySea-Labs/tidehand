@@ -27,7 +27,7 @@ import {
   pruneChannelOutboundDeliveries,
 } from './delivery-ledger';
 import { FeishuQrRegistrationManager } from './feishu-registration';
-import { deliverImInputAttention, sendChannelText } from './input-delivery';
+import { deliverImInputAttention, sendChannelMedia, sendChannelText } from './input-delivery';
 import { isSensitiveAttentionForIm, NumericInteractionRouter } from './numeric-interactions';
 import { formatImFailureNotice } from './offline-error-helpers';
 import { redactOutboundText } from './redact';
@@ -92,7 +92,7 @@ export function createChannels(
   const activeRunsByChat = new Map<string, Set<string>>();
   const stopHandledRuns = new Set<string>();
   const numericInteractions = new NumericInteractionRouter();
-  const pendingInputThreads = new Map<string, string>();
+  const pendingInputThreads = new Map<string, { channelId: string; threadId: string }>();
   const sameOriginGuard = new SameOriginOutboundGuard();
   const deliveryTracker = createInboundDeliveryTracker(store);
   const weixinRuntimeStore = new WeixinRuntimeStore(store);
@@ -157,9 +157,22 @@ export function createChannels(
     return redactOutboundText(content, secretCache.get(channelId) ?? []);
   }
 
+  function clearChannelInteractions(channelId: string): void {
+    const clearedAttentionIds = numericInteractions.clearChannel(channelId);
+    for (const attentionId of clearedAttentionIds) {
+      pendingInputThreads.delete(attentionId);
+    }
+    for (const [attentionId, entry] of pendingInputThreads.entries()) {
+      if (entry.channelId === channelId) {
+        pendingInputThreads.delete(attentionId);
+      }
+    }
+  }
+
   async function stopDriver(channelId: string): Promise<void> {
     const driver = liveDrivers.get(channelId);
     liveDrivers.delete(channelId);
+    clearChannelInteractions(channelId);
     if (driver) await driver.stop().catch(() => {});
   }
 
@@ -271,15 +284,16 @@ export function createChannels(
     driver.onAuthorizedInbound?.(message.chatId, message.weixinContextToken);
 
     const hasInboundMedia = Boolean(message.mediaRefs?.length);
+    const groupReplyId = message.chatType === 'group' ? message.messageId : undefined;
     if (!message.text.trim() && !hasInboundMedia) {
       if (message.unsupportedMediaKinds?.length) {
-        await driver
-          .sendText(
-            message.chatId,
-            'This message type is not supported yet. Please send text, voice, image, or file messages.',
-            message.chatType === 'group' ? message.messageId : undefined,
-          )
-          .catch(() => {});
+        await sendChannelText(
+          driver,
+          message.chatId,
+          'This message type is not supported yet. Please send text, voice, image, or file messages.',
+          groupReplyId,
+          message.threadId,
+        ).catch(() => {});
       }
       return;
     }
@@ -297,21 +311,13 @@ export function createChannels(
           stopHandledRuns.add(runId);
           runs.cancel(runId);
         }
-        await driver
-          .sendText(
-            message.chatId,
-            'Stopped active task.',
-            message.chatType === 'group' ? message.messageId : undefined,
-          )
-          .catch(() => {});
+        await sendChannelText(driver, message.chatId, 'Stopped active task.', groupReplyId, message.threadId).catch(
+          () => {},
+        );
       } else {
-        await driver
-          .sendText(
-            message.chatId,
-            'No active task to stop.',
-            message.chatType === 'group' ? message.messageId : undefined,
-          )
-          .catch(() => {});
+        await sendChannelText(driver, message.chatId, 'No active task to stop.', groupReplyId, message.threadId).catch(
+          () => {},
+        );
       }
       return;
     }
@@ -319,7 +325,7 @@ export function createChannels(
     // 4. Buttonless numeric interaction reply routing (immune to quote context).
     const parsedInteraction = hasInboundMedia
       ? ({ matched: false } as const)
-      : numericInteractions.tryParseReply(channel.id, message.chatId, message.text);
+      : numericInteractions.tryParseReply(channel.id, message.chatId, message.text, undefined, message.threadId);
     if (parsedInteraction.matched) {
       const liveAttention = hooks.getAttention(parsedInteraction.attentionId);
       if (!liveAttention || liveAttention.status !== 'pending') {
@@ -363,13 +369,13 @@ export function createChannels(
     const botId =
       (message.chatType === 'group' ? latest.groupBotOverrides?.[message.chatId] : undefined) ?? latest.defaultBotId;
     if (!botId) {
-      await driver
-        .sendText(
-          message.chatId,
-          'No BOT is bound to this channel yet. Choose a default BOT in TideHand Settings -> Channels.',
-          message.chatType === 'group' ? message.messageId : undefined,
-        )
-        .catch(() => {});
+      await sendChannelText(
+        driver,
+        message.chatId,
+        'No BOT is bound to this channel yet. Choose a default BOT in TideHand Settings -> Channels.',
+        groupReplyId,
+        message.threadId,
+      ).catch(() => {});
       return;
     }
 
@@ -408,24 +414,28 @@ export function createChannels(
       }
 
       if (!message.text.trim() && stagedAttachmentIds.length === 0) {
-        const failureNotice = failedMediaCodes.includes('WEIXIN_MEDIA_TOO_LARGE')
-          ? 'That image or file exceeds the 5 MB limit and could not be received.'
+        const isTooLarge =
+          failedMediaCodes.includes('WEIXIN_MEDIA_TOO_LARGE') || failedMediaCodes.includes('FEISHU_MEDIA_TOO_LARGE');
+        const failureNotice = isTooLarge
+          ? failedMediaCodes.includes('WEIXIN_MEDIA_TOO_LARGE')
+            ? 'That image or file exceeds the 5 MB limit and could not be received.'
+            : 'That image or file exceeds the size limit and could not be received.'
           : failedMediaCodes.length > 0
             ? 'Could not receive that image or file safely (verification failed). Please try sending it again.'
             : 'This message type is not supported yet. Please send text, voice, image, or file messages.';
-        await driver
-          .sendText(message.chatId, failureNotice, message.chatType === 'group' ? message.messageId : undefined)
-          .catch(() => {});
+        await sendChannelText(driver, message.chatId, failureNotice, groupReplyId, message.threadId).catch(() => {});
         return;
       }
 
       if (failedMediaCodes.length > 0) {
-        const partialNotice = failedMediaCodes.includes('WEIXIN_MEDIA_TOO_LARGE')
-          ? 'Note: one or more attached files exceeded the 5 MB limit and were skipped.'
+        const isTooLarge =
+          failedMediaCodes.includes('WEIXIN_MEDIA_TOO_LARGE') || failedMediaCodes.includes('FEISHU_MEDIA_TOO_LARGE');
+        const partialNotice = isTooLarge
+          ? failedMediaCodes.includes('WEIXIN_MEDIA_TOO_LARGE')
+            ? 'Note: one or more attached files exceeded the 5 MB limit and were skipped.'
+            : 'Note: one or more attached files exceeded the size limit and were skipped.'
           : 'Note: one or more attached files failed verification and were skipped.';
-        await driver
-          .sendText(message.chatId, partialNotice, message.chatType === 'group' ? message.messageId : undefined)
-          .catch(() => {});
+        await sendChannelText(driver, message.chatId, partialNotice, groupReplyId, message.threadId).catch(() => {});
       }
 
       const isOwner = message.senderId === latest.ownerUserId;
@@ -460,13 +470,13 @@ export function createChannels(
         });
       } catch (startErr) {
         cleanupStagedInboundAttachments(store, hooks, botId, stagedAttachmentIds);
-        await driver
-          .sendText(
-            message.chatId,
-            formatImFailureNotice({ error: startErr, store, phase: 'start' }),
-            message.chatType === 'group' ? message.messageId : undefined,
-          )
-          .catch(() => {});
+        await sendChannelText(
+          driver,
+          message.chatId,
+          formatImFailureNotice({ error: startErr, store, phase: 'start' }),
+          groupReplyId,
+          message.threadId,
+        ).catch(() => {});
         return;
       }
     }
@@ -588,6 +598,7 @@ export function createChannels(
         if (deliverables.length > 0 && activeDriver.sendMedia && hooks.readAttachmentBytes) {
           const oversizedNames: string[] = [];
           const blockedSensitiveNames: string[] = [];
+          const failedMediaNames: string[] = [];
           for (const att of deliverables) {
             if (isSensitiveWorkspacePath(att.name)) {
               blockedSensitiveNames.push(att.name);
@@ -597,9 +608,10 @@ export function createChannels(
               oversizedNames.push(att.name);
               continue;
             }
+            let outboundName = att.name;
             try {
               const payload = hooks.readAttachmentBytes(att.id, settledRun.request.executor.id);
-              const outboundName = payload.name || att.name;
+              outboundName = payload.name || att.name;
               if (isSensitiveWorkspacePath(outboundName)) {
                 blockedSensitiveNames.push(outboundName);
                 continue;
@@ -608,39 +620,58 @@ export function createChannels(
                 oversizedNames.push(outboundName);
                 continue;
               }
-              await activeDriver.sendMedia(message.chatId, {
-                bytes: payload.bytes,
-                fileName: outboundName,
-                mimeType: payload.mimeType || att.mimeType,
-                kind: att.kind === 'image' ? 'image' : 'file',
-              });
+              await sendChannelMedia(
+                activeDriver,
+                message.chatId,
+                {
+                  bytes: payload.bytes,
+                  fileName: outboundName,
+                  mimeType: payload.mimeType || att.mimeType,
+                  kind: att.kind === 'image' ? 'image' : 'file',
+                },
+                groupReplyId,
+                message.threadId,
+              );
               mediaDelivered += 1;
             } catch {
-              // Best-effort per-attachment delivery; continue sending remaining deliverables.
+              // Best-effort per-attachment delivery; continue sending remaining deliverables and report concisely.
+              failedMediaNames.push(outboundName);
             }
           }
           if (blockedSensitiveNames.length > 0) {
             const label = blockedSensitiveNames.map((n) => `"${n}"`).join(', ');
-            await activeDriver
-              .sendText(
-                message.chatId,
-                `[Security Notice] Blocked outbound file ${label} because it matches a sensitive credential or key filename. Open TideHand Desktop to view it locally.`,
-              )
-              .catch(() => {});
+            await sendChannelText(
+              activeDriver,
+              message.chatId,
+              `[Security Notice] Blocked outbound file ${label} because it matches a sensitive credential or key filename. Open TideHand Desktop to view it locally.`,
+              groupReplyId,
+              message.threadId,
+            ).catch(() => {});
           }
           if (oversizedNames.length > 0) {
             const label = oversizedNames.map((n) => `"${n}"`).join(', ');
-            await activeDriver
-              .sendText(
-                message.chatId,
-                `${label} exceeded WeChat's 5 MB file limit. Open TideHand Desktop or Mobile to view it.`,
-              )
-              .catch(() => {});
+            await sendChannelText(
+              activeDriver,
+              message.chatId,
+              `${label} exceeded WeChat's 5 MB file limit. Open TideHand Desktop or Mobile to view it.`,
+              groupReplyId,
+              message.threadId,
+            ).catch(() => {});
+          }
+          if (failedMediaNames.length > 0) {
+            const label = failedMediaNames.map((n) => `"${n}"`).join(', ');
+            await sendChannelText(
+              activeDriver,
+              message.chatId,
+              `Note: failed to send attachment ${label}. Open TideHand Desktop or Mobile to view it.`,
+              groupReplyId,
+              message.threadId,
+            ).catch(() => {});
           }
         }
 
-        const deliveredAnything = (textToSend ? textDelivered : false) || mediaDelivered > 0;
-        if (!deliveredAnything) {
+        const deliveredSuccessfully = textToSend ? textDelivered : mediaDelivered > 0;
+        if (!deliveredSuccessfully) {
           deliveryTracker.rollback(settledRun.id, channel.id);
           seenInbound.delete(dedupKey);
         } else {
@@ -725,7 +756,7 @@ export function createChannels(
             const oldestKey = pendingInputThreads.keys().next().value;
             if (oldestKey) pendingInputThreads.delete(oldestKey);
           }
-          pendingInputThreads.set(attentionId, threadId);
+          pendingInputThreads.set(attentionId, { channelId: channel.id, threadId });
         },
       });
       return;
@@ -876,7 +907,7 @@ export function createChannels(
    */
   function onAttentionSettled(record: { id: string; status: string }) {
     const removedNumeric = numericInteractions.removeByAttention(record.id);
-    const inputThreadId = pendingInputThreads.get(record.id);
+    const inputThreadId = pendingInputThreads.get(record.id)?.threadId ?? removedNumeric?.threadId;
     pendingInputThreads.delete(record.id);
     const bindings = store.list<ApprovalCardBinding>(cardsTable).filter((row) => row.attentionId === record.id);
     const resolved = record.status === 'approved' ? 'approved' : record.status === 'denied' ? 'denied' : 'expired';
@@ -1164,6 +1195,7 @@ export function createChannels(
 
     'channels.clearOwner': (input) => {
       const channel = requested(input);
+      clearChannelInteractions(channel.id);
       if (channel.platform === 'weixin') {
         weixinRuntimeStore.deleteChannelState(channel.id);
         weixinMediaCache.purgeChannel(channel.id);

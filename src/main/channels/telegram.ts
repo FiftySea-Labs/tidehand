@@ -64,7 +64,9 @@ export class TelegramChannelDriver implements ChannelDriver {
   private bot?: ChannelBotIdentity;
   private offset = 0;
   private running = false;
+  private reconnectRequested = false;
   private pollController?: AbortController;
+  private wakeRetryWait?: () => void;
   private callbacks?: ChannelDriverCallbacks;
   private readonly channelId: string;
 
@@ -173,6 +175,11 @@ export class TelegramChannelDriver implements ChannelDriver {
         }
       } catch (error) {
         if (!this.running) break;
+        if (this.reconnectRequested) {
+          this.reconnectRequested = false;
+          this.retry.reset();
+          continue;
+        }
         const code = error instanceof HostError ? error.code : 'CHANNEL_NETWORK_ERROR';
         if (code === 'CHANNEL_STOPPED') break;
         if (code === 'CHANNEL_INVALID_TOKEN') {
@@ -191,7 +198,12 @@ export class TelegramChannelDriver implements ChannelDriver {
             : undefined;
         this.callbacks?.onStatus('error', code);
         await new Promise<void>((resolve) => {
-          if (this.retry.schedule(() => resolve(), retryAfterMs) === null) resolve();
+          const done = () => {
+            if (this.wakeRetryWait === done) this.wakeRetryWait = undefined;
+            resolve();
+          };
+          this.wakeRetryWait = done;
+          if (this.retry.schedule(done, retryAfterMs) === null) done();
         });
       }
     }
@@ -248,9 +260,29 @@ export class TelegramChannelDriver implements ChannelDriver {
     });
   }
 
+  triggerReconnect(): void {
+    if (!this.running) return;
+    this.reconnectRequested = true;
+    this.retry.reset();
+    if (this.wakeRetryWait) {
+      this.retry.cancel();
+      this.retry.arm();
+      const wake = this.wakeRetryWait;
+      this.wakeRetryWait = undefined;
+      wake();
+    }
+    this.pollController?.abort();
+  }
+
   async stop(): Promise<void> {
     this.running = false;
+    this.reconnectRequested = false;
     this.retry.cancel();
+    if (this.wakeRetryWait) {
+      const wake = this.wakeRetryWait;
+      this.wakeRetryWait = undefined;
+      wake();
+    }
     this.pollController?.abort();
     this.pollController = undefined;
   }

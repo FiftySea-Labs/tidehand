@@ -60,6 +60,7 @@ import {
   formatRemoteErrorMessage,
   isOwnerAcl,
 } from '../../../src/features/security/aclPermissions';
+import { sendGroupMessageWithRollback } from '../../../src/features/groups/groupSendHelper';
 import { createInitialBottomScrollTracker } from '../../../src/features/bots/initialScrollBottom';
 import { createSessionSwitchGuard, type SessionSwitchGuard } from '../../../src/features/bots/sessionSwitchGuard';
 import { useMobileChatNavigation } from '../../../src/features/bots/useMobileChatNavigation';
@@ -212,6 +213,8 @@ export default function GroupChatScreen() {
     [decodedId, activeSessionId],
   );
   const [draft, setDraft] = usePersistedDraft(activeHostId, draftKey);
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
   const activeSession = useMemo(() => sessions.find((s) => s.id === activeSessionId), [activeSessionId, sessions]);
   const messages = useGroupMessages(activeSessionId);
   // Select only the primitive roundId so token deltas never re-render GroupChatScreen.
@@ -318,19 +321,48 @@ export default function GroupChatScreen() {
     }
     const wire = wireText.trim();
     if (!wire && contextRefs.length === 0) return;
-    setSending(true);
-    setDraft('');
-    composerKit.clearComposerState();
+    const rollbackSnapshot = {
+      draft,
+      trackedMentions: [...composerKit.trackedMentions],
+      trayContextRefs: [...composerKit.trayContextRefs],
+      replyTo,
+    };
     const replyId = replyTo?.id;
-    setReplyTo(null);
+    setSending(true);
     try {
-      if (Platform.OS === 'ios') {
-        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+      const sent = await sendGroupMessageWithRollback({
+        snapshot: rollbackSnapshot,
+        clearComposer: () => {
+          setDraft('');
+          draftRef.current = '';
+          composerKit.clearComposerState();
+          setReplyTo(null);
+        },
+        getCurrentDraft: () => draftRef.current,
+        restoreComposer: (snap) => {
+          draftRef.current = snap.draft;
+          composerKit.restoreComposerState(snap.draft, snap.trackedMentions, snap.trayContextRefs);
+          setReplyTo(snap.replyTo);
+        },
+        dispatch: async () => {
+          if (Platform.OS === 'ios') {
+            void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+          }
+          await sendGroupMessage(
+            decodedId,
+            activeSessionId,
+            wire,
+            replyId,
+            contextRefs.length ? contextRefs : undefined,
+          );
+        },
+        onError: (err) => {
+          flashNotice(formatRemoteErrorMessage(err, language));
+        },
+      });
+      if (sent) {
+        setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 80);
       }
-      await sendGroupMessage(decodedId, activeSessionId, wire, replyId, contextRefs.length ? contextRefs : undefined);
-      setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 80);
-    } catch (err) {
-      flashNotice(formatRemoteErrorMessage(err, language));
     } finally {
       setSending(false);
     }

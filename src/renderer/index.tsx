@@ -12,6 +12,14 @@ import { AppearanceProvider, primeInitialAppearance } from './theme/context';
 primeInitialAppearance();
 installRendererDiagnostics();
 
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  const reportNetworkState = () => {
+    window.tidehand?.notifyNetworkChange?.(navigator.onLine !== false);
+  };
+  window.addEventListener('online', reportNetworkState);
+  window.addEventListener('offline', reportNetworkState);
+}
+
 render(
   () => (
     <AppearanceProvider>

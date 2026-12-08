@@ -91,7 +91,11 @@ export async function tryHandleDesktopRemoteBridgeAction(
     if (!attachmentId) return { ok: false, error: { code: 'INVALID_INPUT', details: { field: 'attachmentId' } } };
     const owner = tryParseOwner(input);
     try {
-      const downloaded = await downloadAttachmentFromRemoteHost(session.rpc, { attachmentId, owner });
+      const downloaded = await downloadAttachmentFromRemoteHost(session.rpc, {
+        attachmentId,
+        owner,
+        transport: session.route,
+      });
       const { kind, mimeType, dangerous } = classifyAttachment(downloaded.name, downloaded.mimeType);
       const meta = {
         id: attachmentId,
@@ -142,7 +146,11 @@ export async function tryHandleDesktopRemoteBridgeAction(
     if (!attachmentId) return { ok: false, error: { code: 'INVALID_INPUT', details: { field: 'attachmentId' } } };
     const owner = tryParseOwner(input);
     try {
-      const downloaded = await downloadAttachmentFromRemoteHost(session.rpc, { attachmentId, owner });
+      const downloaded = await downloadAttachmentFromRemoteHost(session.rpc, {
+        attachmentId,
+        owner,
+        transport: session.route,
+      });
       const safeName = downloaded.name.replace(/[/\\\0]/g, '_') || 'attachment';
       const outputPath = await pickSaveFile(safeName);
       if (!outputPath) return { ok: true, value: false };
@@ -183,13 +191,17 @@ export async function tryHandleDesktopRemoteBridgeAction(
         let downloadedBytes: Buffer | undefined;
         let downloadedMime: string | undefined;
         if (itemId.startsWith('att:')) {
-          const dl = await downloadAttachmentFromRemoteHost(session.rpc, { attachmentId: itemId.slice(4) });
+          const dl = await downloadAttachmentFromRemoteHost(session.rpc, {
+            attachmentId: itemId.slice(4),
+            transport: session.route,
+          });
           downloadedBytes = dl.bytes;
           downloadedMime = dl.mimeType;
         } else if (itemId.startsWith('art:') && preview.item?.provenance?.runId) {
           const dl = await downloadArtifactFromRemoteHost(session.rpc, {
             runId: preview.item.provenance.runId,
             artifactId: itemId.slice(4),
+            transport: session.route,
           });
           downloadedBytes = dl.bytes;
         }
@@ -230,7 +242,10 @@ export async function tryHandleDesktopRemoteBridgeAction(
     try {
       if (itemId.startsWith('att:')) {
         const attachmentId = itemId.slice(4);
-        const downloaded = await downloadAttachmentFromRemoteHost(session.rpc, { attachmentId });
+        const downloaded = await downloadAttachmentFromRemoteHost(session.rpc, {
+          attachmentId,
+          transport: session.route,
+        });
         const safeName = downloaded.name.replace(/[/\\\0]/g, '_') || 'document';
         const outputPath = await pickSaveFile(safeName);
         if (!outputPath) return { ok: true, value: { ok: false, cancelled: true } };
@@ -241,7 +256,11 @@ export async function tryHandleDesktopRemoteBridgeAction(
         const artifactId = itemId.slice(4);
         const runId = typeof input.runId === 'string' ? input.runId.trim() : '';
         if (!runId) return { ok: false, error: { code: 'INVALID_INPUT', details: { field: 'runId' } } };
-        const downloaded = await downloadArtifactFromRemoteHost(session.rpc, { runId, artifactId });
+        const downloaded = await downloadArtifactFromRemoteHost(session.rpc, {
+          runId,
+          artifactId,
+          transport: session.route,
+        });
         const safeName = downloaded.name.replace(/[/\\\0]/g, '_') || 'artifact';
         const outputPath = await pickSaveFile(safeName);
         if (!outputPath) return { ok: true, value: { ok: false, cancelled: true } };

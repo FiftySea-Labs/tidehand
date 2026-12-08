@@ -133,7 +133,9 @@ export function useFlowAndScheduleActions(deps: FlowAndScheduleActionDeps) {
       fields?: readonly MobileFlowInputField[],
       options?: { fromStepId?: string; onlyStepId?: string },
     ): Promise<string | undefined> => {
-      if (!flowCtrlRef.current) return undefined;
+      if (!flowCtrlRef.current) {
+        throw new RemoteProtocolError('HOST_OFFLINE');
+      }
       const res = await flowCtrlRef.current.startFlow({
         flowId,
         input,

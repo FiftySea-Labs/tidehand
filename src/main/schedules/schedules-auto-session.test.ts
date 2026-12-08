@@ -239,7 +239,7 @@ test('scheduled triggers and owner runNow self-heal deleted or archived bound co
 
     const updatedRule = h.store.get<Item & { sessionId?: string; version: number }>('schedules', rule.id)!;
     assert.equal(updatedRule.sessionId, healedSessionId);
-    assert.equal(updatedRule.version, rule.version, 'Silent self-healing preserves rule.version for active run checks');
+    assert.equal(updatedRule.version, rule.version + 1, 'Self-healing bumps rule.version when rebinding sessionId');
 
     // Mark the claimed run succeeded so subsequent runNow is not blocked by busy state.
     h.store.put<Run>('runs', { ...claimedRun, status: 'succeeded', endedAt: fakeNow });
@@ -272,9 +272,11 @@ test('scheduled triggers and owner runNow self-heal deleted or archived bound co
     const secondHealedId = String(trialRunAfterDelete.request.target.sessionId);
     assert.ok(secondHealedId && secondHealedId !== healedSessionId);
 
+    const afterSecondHeal = h.store.get<Item & { sessionId?: string; version: number }>('schedules', rule.id)!;
+    assert.equal(afterSecondHeal.version, updatedRule.version + 1);
     const paused = h.scheduler.handlers['schedules.setEnabled']!({
       id: rule.id,
-      expectedVersion: updatedRule.version,
+      expectedVersion: afterSecondHeal.version,
       enabled: false,
     }) as Item & { enabled: boolean; sessionId?: string };
     assert.equal(paused.enabled, false);

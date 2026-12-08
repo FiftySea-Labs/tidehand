@@ -168,6 +168,23 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
       });
     },
 
+    'runs.resumePausedQueue': (input) => {
+      const id = runId(input);
+      return store.transaction(() => {
+        const current = get(id);
+        if (!current || current.status !== 'queued' || active.has(id)) throw new HostError('RUN_NOT_QUEUED');
+        assertQueuedRunOwnership(current, input);
+        if (promotingRuns.has(id)) throw new HostError('QUEUED_RUN_EDIT_LOCKED', { runId: id });
+        if (!current.restorePaused) return current;
+        const updated = update(id, 'restore_resumed', {
+          restorePaused: undefined,
+          restorePauseReason: undefined,
+        });
+        publish();
+        return updated;
+      });
+    },
+
     'runs.lockQueuedEdit': (input) => {
       const id = runId(input);
       const locked =

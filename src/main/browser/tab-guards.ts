@@ -155,6 +155,141 @@ export async function probeWebContentsHasUnsentDraft(
   }
 }
 
+export interface EvictableTabCandidate {
+  tabId: string;
+  lastUsedSeq: number;
+  hasUnsentDraft?: boolean;
+  isEligible: () => boolean;
+  probeUnsentDraft: (timeoutMs: number) => Promise<boolean>;
+}
+
+/**
+ * Selects the oldest idle tab candidate that passes a live bounded unsent-draft probe,
+ * skipping any tab that currently holds unsent form input or became ineligible mid-probe.
+ */
+export async function pickEvictableTabWithDraftProbe<T extends EvictableTabCandidate>(
+  candidates: readonly T[],
+  timeoutMs = UNSENT_DRAFT_PROBE_TIMEOUT_MS,
+): Promise<T | undefined> {
+  const ordered = [...candidates].filter((c) => c.isEligible()).sort((a, b) => a.lastUsedSeq - b.lastUsedSeq);
+  for (const candidate of ordered) {
+    if (!candidate.isEligible()) continue;
+    const hasDraft = await candidate.probeUnsentDraft(timeoutMs);
+    candidate.hasUnsentDraft = hasDraft;
+    if (hasDraft || !candidate.isEligible()) continue;
+    return candidate;
+  }
+  return undefined;
+}
+
+export interface ProfileCapEvictionView {
+  tabId: string;
+  lastUsedSeq: number;
+  hasUnsentDraft?: boolean;
+  sessions: { size: number };
+  view: { webContents: Pick<Electron.WebContents, 'isDestroyed' | 'executeJavaScript'> };
+}
+
+/**
+ * Evicts excess idle tabs for a browser profile above `maxTabs`, probing live
+ * unsent form drafts with a bounded timeout before closing each victim.
+ */
+export async function evictExcessProfileTabsWithDraftProbe(params: {
+  profileKey: string;
+  keepTabId: string;
+  maxTabs: number;
+  inFlight: Set<string>;
+  isDisposed: () => boolean;
+  getTabCount: () => number;
+  getViews: () => ProfileCapEvictionView[];
+  hasView: (tabId: string) => boolean;
+  getActiveTabId: () => string | undefined;
+  closeTab: (tabId: string) => void;
+  timeoutMs?: number;
+}): Promise<void> {
+  const {
+    profileKey,
+    keepTabId,
+    maxTabs,
+    inFlight,
+    isDisposed,
+    getTabCount,
+    getViews,
+    hasView,
+    getActiveTabId,
+    closeTab,
+  } = params;
+  if (isDisposed() || inFlight.has(profileKey)) return;
+  inFlight.add(profileKey);
+  try {
+    while (!isDisposed() && getTabCount() > maxTabs) {
+      const candidates = getViews()
+        .filter((v) => v.tabId !== keepTabId)
+        .map((v) => ({
+          tabId: v.tabId,
+          lastUsedSeq: v.lastUsedSeq,
+          hasUnsentDraft: v.hasUnsentDraft,
+          isEligible: () => !isDisposed() && hasView(v.tabId) && v.sessions.size === 0 && v.tabId !== getActiveTabId(),
+          probeUnsentDraft: async (timeoutMs: number) => {
+            const hasDraft = await probeWebContentsHasUnsentDraft(v.view.webContents, timeoutMs);
+            v.hasUnsentDraft = hasDraft;
+            return hasDraft;
+          },
+        }));
+      const victim = await pickEvictableTabWithDraftProbe(
+        candidates,
+        params.timeoutMs ?? UNSENT_DRAFT_PROBE_TIMEOUT_MS,
+      );
+      if (!victim) break;
+      closeTab(victim.tabId);
+    }
+  } finally {
+    inFlight.delete(profileKey);
+  }
+}
+
+export function hasEvictableIdleProfileTab(
+  views: readonly Pick<ProfileCapEvictionView, 'tabId' | 'hasUnsentDraft' | 'sessions'>[],
+  activeTabId: string | undefined,
+): boolean {
+  return views.some((v) => v.sessions.size === 0 && v.tabId !== activeTabId && !v.hasUnsentDraft);
+}
+
+export function createProfileTabCapGuard(deps: {
+  maxTabs: number;
+  isDisposed: () => boolean;
+  getTabCount: (profileKey: string) => number;
+  getViews: (profileKey: string) => ProfileCapEvictionView[];
+  hasView: (tabId: string) => boolean;
+  getActiveTabId: (profileKey: string) => string | undefined;
+  closeTab: (tabId: string) => void;
+}) {
+  const inFlight = new Set<string>();
+  const evictExcess = (profileKey: string, keepTabId: string) =>
+    evictExcessProfileTabsWithDraftProbe({
+      profileKey,
+      keepTabId,
+      maxTabs: deps.maxTabs,
+      inFlight,
+      isDisposed: deps.isDisposed,
+      getTabCount: () => deps.getTabCount(profileKey),
+      getViews: () => deps.getViews(profileKey),
+      hasView: deps.hasView,
+      getActiveTabId: () => deps.getActiveTabId(profileKey),
+      closeTab: deps.closeTab,
+    });
+  return {
+    evictExcess,
+    effectiveTabCountForPopup(profileKey: string, openerTabId: string): number {
+      const count = deps.getTabCount(profileKey);
+      const canEvict =
+        count >= deps.maxTabs && hasEvictableIdleProfileTab(deps.getViews(profileKey), deps.getActiveTabId(profileKey));
+      if (canEvict) void evictExcess(profileKey, openerTabId);
+      return canEvict ? count - 1 : count;
+    },
+  };
+}
+
 /**
  * Returns true when the given browser profile's visible takeover window is currently
  * shown and not minimized, meaning background agent tabs should not steal focus.

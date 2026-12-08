@@ -1,4 +1,4 @@
-import { readFile, realpath, stat } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { basename, isAbsolute, relative, resolve } from 'node:path';
 import { z } from 'zod';
 import {
@@ -13,6 +13,7 @@ import {
 import type { PrincipalAclPolicy } from '../remote/acl';
 import { MAX_ATTACHMENT_BYTES } from './attachments';
 import { DEFAULT_FS_READ_TIMEOUT_MS, withFsTimeout } from './fs-async-guard';
+import { safeRealpath } from './safe-realpath';
 import { within } from './skills';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
 import { isExternalGroupChannel, isNonOwnerRun } from './trusted-policy';
@@ -121,7 +122,7 @@ export async function resolveAuthorizedFileForExport(
     if (!ws.workspacePath) throw new HostError('RESOURCE_OUT_OF_SCOPE');
     let realWs: string;
     try {
-      realWs = await withFsTimeout(() => realpath(ws.workspacePath!), {
+      realWs = await withFsTimeout(() => safeRealpath(ws.workspacePath!), {
         targetPath: ws.workspacePath,
         timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
         signal: execution.signal,
@@ -138,7 +139,7 @@ export async function resolveAuthorizedFileForExport(
 
   let realPath: string;
   try {
-    realPath = await withFsTimeout(() => realpath(candidate), {
+    realPath = await withFsTimeout(() => safeRealpath(candidate), {
       targetPath: candidate,
       timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
       signal: execution.signal,
