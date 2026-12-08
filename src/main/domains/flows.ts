@@ -61,6 +61,7 @@ import {
   validateFlowDefinition,
 } from './flows/schema';
 import { markFlowEarlyExit, recordFlowStep } from './flows/step-outcome';
+import { computeFlowInputDigest } from './flows/dag-checkpoint';
 import { persistFlowSave } from './flows/persistence';
 import {
   NO_UPDATE_MARKER,
@@ -1304,8 +1305,11 @@ export function createFlows(
     const guardrailNotices = consumeRunGuardrailNotices(store, run.id);
     const hasGuardrailNotice = Boolean(guardrailNotices.unattendedBlocked || guardrailNotices.browserAuthRequired);
     const stepResults = prepared?.metadata?.stepResults;
-    const noUpdateStage = store.get<Item & { reason?: string }>('flow_no_update_stage', run.id);
-    const quietMarker = prepared?.metadata?.silentWhenNoUpdate === true && run.text.trim() === NO_UPDATE_MARKER;
+    const inputDigest = computeFlowInputDigest(run.request.input ?? {});
+    const noUpdateStage = store.get<Item & { reason?: string }>(STORE_TABLES.flow_no_update_stage, run.id);
+    const quietMarker =
+      prepared?.metadata?.silentWhenNoUpdate === true &&
+      (run.text.trim() === NO_UPDATE_MARKER || prepared?.metadata?.dagNoUpdate === true);
     const noUpdate = !hasGuardrailNotice && run.status === 'succeeded' && (!!noUpdateStage || quietMarker);
     const outputMode = prepared?.metadata?.outputMode as FlowOutputMode | undefined;
     const wantsStructured = outputMode === 'json' || outputMode === 'table' || /^\s*(?:```json|[[{])/i.test(run.text);
@@ -1353,12 +1357,19 @@ export function createFlows(
       cleanupFlowRunOutputDir(dataRoot, run.id);
     }
 
-    store.put<Run>('runs', {
+    const { dagCheckpoint: priorCheckpoint, ...baseResult } = (run.result ?? {}) as Data;
+    const preservedCheckpoint =
+      run.status !== 'succeeded' ? (prepared?.metadata?.dagCheckpoint ?? priorCheckpoint) : undefined;
+    store.put<Run>(STORE_TABLES.runs, {
       ...run,
       result: {
-        ...run.result,
+        ...baseResult,
         definitionVersion,
+        inputDigest,
         ...(stepResults && typeof stepResults === 'object' ? { stepResults } : {}),
+        ...(preservedCheckpoint && typeof preservedCheckpoint === 'object'
+          ? { dagCheckpoint: preservedCheckpoint }
+          : {}),
         ...(structured !== undefined ? { structured } : {}),
         ...(changeSet ? { changeSetId: changeSet.id } : {}),
         ...(stagedAttachments.length ? { attachments: stagedAttachments } : {}),

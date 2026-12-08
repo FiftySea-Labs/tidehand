@@ -20,6 +20,7 @@ import {
   type FlowEdge,
   type FlowGraphStep,
   type FlowStepExecutionState,
+  type FlowStepUsageSummary,
 } from '../../shared/flow-graph';
 import type {
   ChildRunSummary,
@@ -61,6 +62,9 @@ export interface StepRuntimeEntry {
   state: FlowStepExecutionState;
   seq: number;
   iterations: number;
+  /** Cumulative billing from earlier loop iterations preserved outside reset pending state. */
+  priorUsage?: FlowStepUsageSummary;
+  priorModelCalls?: number;
 }
 
 export type StepExecutionOutcome = {
@@ -73,7 +77,71 @@ export type StepExecutionOutcome = {
 };
 
 export const MAX_STEP_OUTPUT_CHARS = 32_000;
+export const MAX_FLOW_VALUES_PROMPT_CHARS = MAX_STEP_OUTPUT_CHARS;
 const OBJECT_CALLS_TABLE = 'object_calls';
+
+function safeStringifyJson(value: unknown): string {
+  const seen = new WeakSet<object>();
+  return (
+    JSON.stringify(
+      value,
+      (_key, val: unknown) => {
+        if (typeof val === 'bigint') return val.toString();
+        if (val && typeof val === 'object') {
+          if (seen.has(val)) return '[Circular]';
+          seen.add(val);
+        }
+        return val;
+      },
+      2,
+    ) ?? '{}'
+  );
+}
+
+function capOversizedStringsInValue(value: unknown, maxStringChars: number, depth = 0): unknown {
+  if (typeof value === 'string') {
+    if (value.length <= maxStringChars) return value;
+    const suffix = `... [truncated ${value.length - maxStringChars} chars]`;
+    const headLen = Math.max(0, maxStringChars - suffix.length);
+    return headLen > 0 ? `${value.slice(0, headLen)}${suffix}` : value.slice(0, maxStringChars);
+  }
+  if (depth >= 4 || !value || typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    return value.map((item) => capOversizedStringsInValue(item, maxStringChars, depth + 1));
+  }
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    out[k] = capOversizedStringsInValue(v, maxStringChars, depth + 1);
+  }
+  return out;
+}
+
+/**
+ * Deterministically formats structured Flow `values` for LLM prompts with a
+ * strict character cap so oversized upstream JSON payloads never overflow
+ * the model context window.
+ */
+export function formatBoundedFlowValues(
+  values: Record<string, unknown>,
+  maxChars = MAX_FLOW_VALUES_PROMPT_CHARS,
+): string {
+  const budget = Math.max(1, Math.floor(maxChars));
+  const raw = safeStringifyJson(values);
+  if (raw.length <= budget) return raw;
+
+  const keyCount = Math.max(1, Object.keys(values).length);
+  const perFieldStringBudget = Math.max(256, Math.min(4_096, Math.floor(budget / keyCount)));
+  const fieldBounded = safeStringifyJson(capOversizedStringsInValue(values, perFieldStringBudget));
+  if (fieldBounded.length <= budget) {
+    return fieldBounded;
+  }
+
+  const suffix = `\n... [truncated: ${raw.length} chars total, limit ${budget} chars]`;
+  if (budget <= suffix.length) {
+    return fieldBounded.slice(0, budget);
+  }
+  return `${fieldBounded.slice(0, budget - suffix.length)}${suffix}`;
+}
 
 export function redactErrorText(raw: string | undefined): string {
   if (!raw) return 'Step failed';
@@ -337,7 +405,7 @@ export async function executeStepNode(params: {
       `Condition rule: ${expr || renderedInstruction.text}`,
       ...(stepAttachments.textSummary ? [stepAttachments.textSummary] : []),
       ...(upstreamText ? [`Upstream context:\n${upstreamText}`] : []),
-      ...(Object.keys(values).length > 0 ? [`Structured fields:\n${JSON.stringify(values, null, 2)}`] : []),
+      ...(Object.keys(values).length > 0 ? [`Structured fields:\n${formatBoundedFlowValues(values)}`] : []),
     ].join('\n\n');
 
     const conditionUserMessage: PromptMessage =
@@ -572,7 +640,7 @@ export async function executeStepNode(params: {
       : []),
     ...(stepAttachments.textSummary ? [stepAttachments.textSummary] : []),
     ...(upstreamText ? [`Upstream input:\n${upstreamText}`] : []),
-    ...(Object.keys(values).length > 0 ? [`Available input & typed fields:\n${JSON.stringify(values, null, 2)}`] : []),
+    ...(Object.keys(values).length > 0 ? [`Available input & typed fields:\n${formatBoundedFlowValues(values)}`] : []),
     ...(answerSpec.fields.length > 0
       ? [
           `REQUIRED STRUCTURED OUTPUT: End your response with a valid JSON object matching these exact fields:`,
