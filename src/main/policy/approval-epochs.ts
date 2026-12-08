@@ -20,6 +20,7 @@ type FlowVersionSnapshot = Item & {
 // across a downgrade -> re-upgrade cycle.
 const executorAllTightenEpochs = new WeakMap<Store, Map<string, number>>();
 const executorShellTightenEpochs = new WeakMap<Store, Map<string, number>>();
+const workspaceSkillTrustRevokeEpochs = new WeakMap<Store, Map<string, number>>();
 
 function executorEpochKey(executor: ObjectRef): string {
   return `${executor.kind}:${executor.id}`;
@@ -52,6 +53,19 @@ export function getExecutorSecurityEpochs(store: Store, executor: ObjectRef): { 
     allEpoch: readEpoch(executorAllTightenEpochs, store, executor),
     shellEpoch: readEpoch(executorShellTightenEpochs, store, executor),
   };
+}
+
+export function bumpWorkspaceSkillTrustRevokeEpoch(store: Store, scopeKey: string): void {
+  let map = workspaceSkillTrustRevokeEpochs.get(store);
+  if (!map) {
+    map = new Map<string, number>();
+    workspaceSkillTrustRevokeEpochs.set(store, map);
+  }
+  map.set(scopeKey, (map.get(scopeKey) ?? 0) + 1);
+}
+
+export function getWorkspaceSkillTrustRevokeEpoch(store: Store, scopeKey: string): number {
+  return workspaceSkillTrustRevokeEpochs.get(store)?.get(scopeKey) ?? 0;
 }
 
 /**

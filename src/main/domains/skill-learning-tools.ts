@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { chmod, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { z } from 'zod';
@@ -15,6 +15,7 @@ import {
 } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { readBoundedFile, within } from '../platform/safe-fs';
+import { bumpWorkspaceSkillTrustRevokeEpoch } from '../policy/approval-epochs';
 import { redactInlineSecrets } from '../policy/redact';
 import { shouldRequireToolApproval } from '../tools/approval-middleware';
 import { isBotMemoryTainted } from './settings-tools/guards';
@@ -35,6 +36,7 @@ export { MAX_SKILL_MD_BYTES };
 export type SkillSettingsRow = Item & {
   sharedHomeSync: boolean;
   trustedWorkspaceSkillRoots?: string[];
+  trustedWorkspaceSkillIdentities?: Record<string, string>;
   updatedAt: number;
 };
 
@@ -78,22 +80,73 @@ export function canonicalWorkspaceTrustRoot(rawPath: string): string {
   }
 }
 
+export function readWorkspaceResourceIdentity(rawPath: string): string | undefined {
+  try {
+    const info = statSync(rawPath);
+    if (!info.isDirectory()) return undefined;
+    return `${String(info.dev)}:${String(info.ino)}`;
+  } catch {
+    return undefined;
+  }
+}
+
+export function workspaceSkillSessionScopeKey(canonicalRoot: string): string {
+  const scopeDigest = createHash('sha256').update(canonicalRoot).digest('hex').slice(0, 16);
+  return `workspace_skill:${scopeDigest}`;
+}
+
+function sweepLegacyWorkspaceSkillApprovalRules(
+  store: Store,
+  candidatePaths: ReadonlySet<string>,
+  candidateScopeKeys: ReadonlySet<string>,
+): void {
+  const rows = store.list<Item & { scopeKey?: string; workspacePath?: string }>(STORE_TABLES.approval_rules);
+  for (const row of rows) {
+    if (typeof row.scopeKey !== 'string' || !row.scopeKey.startsWith('workspace_skill:')) continue;
+    let matchesRoot = candidateScopeKeys.has(row.scopeKey);
+    if (!matchesRoot && typeof row.workspacePath === 'string' && row.workspacePath.trim()) {
+      try {
+        const rowCanonical = canonicalWorkspaceTrustRoot(row.workspacePath);
+        matchesRoot = candidatePaths.has(rowCanonical) || candidatePaths.has(resolve(row.workspacePath.trim()));
+      } catch {
+        matchesRoot = candidatePaths.has(row.workspacePath.trim());
+      }
+    }
+    if (matchesRoot) {
+      store.remove(STORE_TABLES.approval_rules, row.id);
+    }
+  }
+}
+
 export function readSkillSettingsRow(store: Store, settingsTable: string): SkillSettingsRow {
   const existing = store.get<SkillSettingsRow>(settingsTable, 'default');
+  const roots = Array.isArray(existing?.trustedWorkspaceSkillRoots)
+    ? [
+        ...new Set(
+          existing.trustedWorkspaceSkillRoots.filter(
+            (entry): entry is string => typeof entry === 'string' && entry.trim().length > 0,
+          ),
+        ),
+      ].sort()
+    : undefined;
+  const identities: Record<string, string> = {};
+  if (
+    existing?.trustedWorkspaceSkillIdentities &&
+    typeof existing.trustedWorkspaceSkillIdentities === 'object' &&
+    !Array.isArray(existing.trustedWorkspaceSkillIdentities)
+  ) {
+    const rootSet = new Set(roots ?? []);
+    for (const [rootPath, identity] of Object.entries(existing.trustedWorkspaceSkillIdentities)) {
+      if (rootSet.has(rootPath) && typeof identity === 'string' && identity.trim().length > 0) {
+        identities[rootPath] = identity.trim();
+      }
+    }
+  }
   return {
     id: 'default',
     sharedHomeSync: existing?.sharedHomeSync === true,
-    ...(Array.isArray(existing?.trustedWorkspaceSkillRoots)
-      ? {
-          trustedWorkspaceSkillRoots: [
-            ...new Set(
-              existing.trustedWorkspaceSkillRoots.filter(
-                (entry): entry is string => typeof entry === 'string' && entry.trim().length > 0,
-              ),
-            ),
-          ].sort(),
-        }
-      : {}),
+    ...(roots ? { trustedWorkspaceSkillRoots: roots } : {}),
+    ...(Object.keys(identities).length > 0 ? { trustedWorkspaceSkillIdentities: identities } : {}),
     updatedAt: existing?.updatedAt ?? Date.now(),
   };
 }
@@ -150,19 +203,57 @@ export function updateWorkspaceSkillTrust(
   settingsTable: string,
   workspacePath: string,
   trusted = true,
-): { workspacePath: string; trusted: boolean; trustedWorkspaceSkillRoots: string[] } {
+): { workspacePath: string; trusted: boolean; trustedWorkspaceSkillRoots: string[]; resourceIdentity?: string } {
   const canonical = canonicalWorkspaceTrustRoot(workspacePath);
+  const resolvedRaw = resolve(workspacePath.trim());
   const current = readSkillSettingsRow(store, settingsTable);
   const roots = new Set(current.trustedWorkspaceSkillRoots ?? []);
-  if (trusted) roots.add(canonical);
-  else roots.delete(canonical);
+  const identities: Record<string, string> = { ...(current.trustedWorkspaceSkillIdentities ?? {}) };
+  let resourceIdentity: string | undefined;
+  if (trusted) {
+    roots.add(canonical);
+    resourceIdentity = readWorkspaceResourceIdentity(canonical);
+    if (resourceIdentity) {
+      identities[canonical] = resourceIdentity;
+    } else {
+      delete identities[canonical];
+    }
+  } else {
+    roots.delete(canonical);
+    delete identities[canonical];
+    if (resolvedRaw !== canonical) {
+      roots.delete(resolvedRaw);
+      delete identities[resolvedRaw];
+    }
+    const candidatePaths = new Set([canonical, resolvedRaw]);
+    const candidateScopeKeys = new Set([
+      workspaceSkillSessionScopeKey(canonical),
+      ...(resolvedRaw !== canonical ? [workspaceSkillSessionScopeKey(resolvedRaw)] : []),
+    ]);
+    for (const scopeKey of candidateScopeKeys) {
+      bumpWorkspaceSkillTrustRevokeEpoch(store, scopeKey);
+    }
+    sweepLegacyWorkspaceSkillApprovalRules(store, candidatePaths, candidateScopeKeys);
+  }
   const nextRoots = [...roots].sort();
-  store.put<SkillSettingsRow>(settingsTable, {
-    ...current,
+  const prunedIdentities: Record<string, string> = {};
+  for (const root of nextRoots) {
+    if (identities[root]) prunedIdentities[root] = identities[root];
+  }
+  const nextRow: SkillSettingsRow = {
+    id: 'default',
+    sharedHomeSync: current.sharedHomeSync,
     trustedWorkspaceSkillRoots: nextRoots,
+    ...(Object.keys(prunedIdentities).length > 0 ? { trustedWorkspaceSkillIdentities: prunedIdentities } : {}),
     updatedAt: Date.now(),
-  });
-  return { workspacePath: canonical, trusted, trustedWorkspaceSkillRoots: nextRoots };
+  };
+  store.put<SkillSettingsRow>(settingsTable, nextRow);
+  return {
+    workspacePath: canonical,
+    trusted,
+    trustedWorkspaceSkillRoots: nextRoots,
+    ...(trusted && resourceIdentity ? { resourceIdentity } : {}),
+  };
 }
 
 export function isWorkspaceSkillPathTrusted(
@@ -173,7 +264,15 @@ export function isWorkspaceSkillPathTrusted(
   if (!workspacePath?.trim()) return false;
   try {
     const normalized = canonicalWorkspaceTrustRoot(workspacePath);
-    return (readSkillSettingsRow(store, settingsTable).trustedWorkspaceSkillRoots ?? []).includes(normalized);
+    const row = readSkillSettingsRow(store, settingsTable);
+    if (!(row.trustedWorkspaceSkillRoots ?? []).includes(normalized)) return false;
+    const expectedIdentity = row.trustedWorkspaceSkillIdentities?.[normalized];
+    if (expectedIdentity !== undefined) {
+      const currentIdentity = readWorkspaceResourceIdentity(normalized);
+      return currentIdentity !== undefined && currentIdentity === expectedIdentity;
+    }
+    // Backward compatibility for legacy string-only entries stored prior to dev:ino binding.
+    return true;
   } catch {
     return false;
   }
@@ -199,15 +298,15 @@ export async function requireUntrustedWorkspaceSkillApproval(params: {
       approvalType?: string;
       sessionScopeKey?: string;
       sessionScopeLabel?: string;
+      disableRulePersistence?: boolean;
       extraDetails?: Data;
       onApproved?: (response: Data) => void;
     },
   ) => Promise<unknown>;
 }): Promise<void> {
-  const scopeDigest = params.workspacePath
-    ? createHash('sha256').update(canonicalWorkspaceTrustRoot(params.workspacePath)).digest('hex').slice(0, 16)
-    : params.skillId;
-  const sessionScopeKey = `workspace_skill:${scopeDigest}`;
+  const sessionScopeKey = params.workspacePath
+    ? workspaceSkillSessionScopeKey(canonicalWorkspaceTrustRoot(params.workspacePath))
+    : `workspace_skill:${params.skillId}`;
   let trustApplied = false;
   const maybeApplyTrust = (response: unknown) => {
     if (trustApplied || !params.allowTrustWorkspace || !params.onTrustWorkspace) return;
@@ -236,6 +335,7 @@ export async function requireUntrustedWorkspaceSkillApproval(params: {
       approvalType: 'tool_approval',
       sessionScopeKey,
       sessionScopeLabel: 'Read workspace skills',
+      disableRulePersistence: true,
       ...(params.allowTrustWorkspace && params.workspacePath
         ? { extraDetails: { workspaceSkillTrustEligible: true } }
         : {}),

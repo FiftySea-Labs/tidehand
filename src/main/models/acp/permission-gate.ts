@@ -480,7 +480,20 @@ function isAuthorizedBridgePermission(params: Data, bridge: AcpToolBridge | unde
   if (kind && FILE_MUTATION_KINDS.has(kind)) return false;
 
   const rawInput = record(toolCall.rawInput);
-  if (Object.keys(rawInput).some((key) => key.toLowerCase() === 'commandline' && rawInput[key] !== undefined)) {
+  const explicitName = extractExplicitAcpToolName(params);
+  const bridgeShellExposed =
+    typeof bridge.exposedNameFor === 'function' ? bridge.exposedNameFor('run_shell') : undefined;
+  const isExplicitControlledBridgeShell = Boolean(
+    explicitName && bridgeShellExposed && isControlledBridgeTool(explicitName, new Set([bridgeShellExposed])),
+  );
+  if (
+    Object.keys(rawInput).some(
+      (key) =>
+        COMMAND_ALIAS_KEYS.has(key.toLowerCase()) &&
+        rawInput[key] !== undefined &&
+        !(isExplicitControlledBridgeShell && key === 'command'),
+    )
+  ) {
     return false;
   }
   if (Array.isArray(toolCall.locations) && toolCall.locations.length > 0) return false;
@@ -488,7 +501,6 @@ function isAuthorizedBridgePermission(params: Data, bridge: AcpToolBridge | unde
   const rawServerNames = extractRawServerNames(rawInput);
   if (rawServerNames.some((name) => name.toLowerCase() !== 'tidehand')) return false;
 
-  const explicitName = extractExplicitAcpToolName(params);
   if (explicitName) {
     if (isControlledBridgeTool(explicitName, bridge.exposedNames)) {
       return true;

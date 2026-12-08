@@ -39,6 +39,7 @@ export interface CapabilitiesOverviewContentProps {
   botId?: string;
   initialTab?: 'mcp' | 'skills';
   canManage: boolean;
+  canTrustWorkspace?: boolean;
   /** Stable active host identifier; switching hosts clears stale MCP/Skills lists and reloads. */
   hostKey?: string;
   /** Connection online flag; reconnecting triggers an automatic reload. */
@@ -67,7 +68,10 @@ export interface CapabilitiesOverviewContentProps {
   ) => Promise<MobileSkillSummary | undefined>;
   onBindSkillToBot?: (botId: string, skillId: string) => Promise<void>;
   onUnbindSkillFromBot?: (botId: string, skillId: string) => Promise<void>;
-  onTrustWorkspaceSkills?: (botId: string, trusted: boolean) => Promise<{ trusted: boolean }>;
+  onTrustWorkspaceSkills?: (
+    executorOrBotId: string | { kind: 'bot' | 'flow'; id: string },
+    trusted: boolean,
+  ) => Promise<{ trusted: boolean }>;
   onGetSkillLearningSettings?: () => Promise<{ enabled: boolean; version: number } | null>;
   onSaveSkillLearningSettings?: (
     enabled: boolean,
@@ -90,7 +94,7 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
   const [optOuts, setOptOuts] = useState<MobileMcpOptOut[]>([]);
   const [skills, setSkills] = useState<MobileSkillSummary[]>([]);
   const [workspaceSkills, setWorkspaceSkills] = useState<MobileSkillSummary[]>([]);
-  const [workspaceTrusted, setWorkspaceTrusted] = useState(false);
+  const [workspaceTrusted, setWorkspaceTrusted] = useState<boolean | undefined>(undefined);
   const [workspaceSkillCount, setWorkspaceSkillCount] = useState(0);
   const [systemSkills, setSystemSkills] = useState<MobileSkillSummary[]>([]);
   const [systemSkillsExpanded, setSystemSkillsExpanded] = useState(false);
@@ -136,7 +140,7 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
                   globalSkills: [],
                   workspaceSkills: [],
                   systemSkills: [],
-                  workspaceTrusted: false,
+                  workspaceTrusted: undefined,
                   workspaceSkillCount: 0,
                 }),
               )
@@ -144,7 +148,7 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
                 globalSkills: [],
                 workspaceSkills: [],
                 systemSkills: [],
-                workspaceTrusted: false,
+                workspaceTrusted: undefined,
                 workspaceSkillCount: 0,
               }),
           !props.botId && props.onListSystemSkills ? props.onListSystemSkills().catch(() => []) : Promise.resolve([]),
@@ -157,7 +161,11 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
         setOptOuts(optOutList);
         setSkills(globalSkillList);
         setWorkspaceSkills(executorSkillPayload.workspaceSkills);
-        setWorkspaceTrusted(executorSkillPayload.workspaceTrusted === true);
+        setWorkspaceTrusted(
+          typeof executorSkillPayload.workspaceTrusted === 'boolean'
+            ? executorSkillPayload.workspaceTrusted
+            : undefined,
+        );
         setWorkspaceSkillCount(
           typeof executorSkillPayload.workspaceSkillCount === 'number'
             ? executorSkillPayload.workspaceSkillCount
@@ -199,7 +207,7 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
       setOptOuts([]);
       setSkills([]);
       setWorkspaceSkills([]);
-      setWorkspaceTrusted(false);
+      setWorkspaceTrusted(undefined);
       setWorkspaceSkillCount(0);
       setSystemSkills([]);
       setSystemSkillsExpanded(false);
@@ -590,7 +598,12 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
                 {tMobile(props.language, 'mobile.bots.workspaceSkills')}
               </Text>
               <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
-                {workspaceSkillCount > 0 && props.canManage && props.botId && props.onTrustWorkspaceSkills ? (
+                {workspaceSkillCount > 0 &&
+                typeof workspaceTrusted === 'boolean' &&
+                props.canManage &&
+                props.canTrustWorkspace !== false &&
+                props.botId &&
+                props.onTrustWorkspaceSkills ? (
                   <View style={styles.itemRow} testID="capabilities.workspaceTrustRow">
                     <View style={{ flex: 1, gap: 4 }}>
                       <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600' }} numberOfLines={1}>
@@ -616,7 +629,9 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
                   const showTopBorder =
                     idx > 0 ||
                     (workspaceSkillCount > 0 &&
+                      typeof workspaceTrusted === 'boolean' &&
                       props.canManage &&
+                      props.canTrustWorkspace !== false &&
                       Boolean(props.botId) &&
                       Boolean(props.onTrustWorkspaceSkills));
                   return (
@@ -925,6 +940,7 @@ export function CapabilitiesOverviewModal(props: {
   botName?: string;
   initialTab?: 'mcp' | 'skills';
   canManage: boolean;
+  canTrustWorkspace?: boolean;
   hostKey?: string;
   isOnline?: boolean;
   onListMcpServers: () => Promise<MobileMcpServerSummary[]>;
@@ -950,7 +966,10 @@ export function CapabilitiesOverviewModal(props: {
   ) => Promise<MobileSkillSummary | undefined>;
   onBindSkillToBot?: (botId: string, skillId: string) => Promise<void>;
   onUnbindSkillFromBot?: (botId: string, skillId: string) => Promise<void>;
-  onTrustWorkspaceSkills?: (botId: string, trusted: boolean) => Promise<{ trusted: boolean }>;
+  onTrustWorkspaceSkills?: (
+    executorOrBotId: string | { kind: 'bot' | 'flow'; id: string },
+    trusted: boolean,
+  ) => Promise<{ trusted: boolean }>;
   onClose: () => void;
 }) {
   const { theme } = useMobileTheme();
@@ -985,6 +1004,7 @@ export function CapabilitiesOverviewModal(props: {
           botId={props.botId}
           initialTab={props.initialTab}
           canManage={props.canManage}
+          canTrustWorkspace={props.canTrustWorkspace}
           hostKey={props.hostKey}
           isOnline={props.isOnline}
           refreshSignal={refreshSignal}

@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -13,7 +14,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
-import { REMOTE_ACTION_CONTRACTS } from '@tidehand/remote-protocol';
+import { REMOTE_ACTION_CONTRACTS, WORKSPACE_SKILL_TRUST_CAPABILITY } from '@tidehand/remote-protocol';
 import type { Data, Execution, HostResponse, Item, PreparedRun, Run, Runs } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { createAcpPermissionGate } from '../models/acp/permission-gate';
@@ -30,14 +31,24 @@ import { createRemoteGateway, type RemoteDeviceContext } from '../remote/gateway
 import { projectRemoteResult } from '../remote/projector';
 import { openWorkspace } from '../storage/sqlite';
 import { createMcp } from './mcp';
+import { createApprovalRules } from './approval-rules';
 import { mcpAuthRequiredSourceProvider } from './mcp-auth-inbox-source';
 import { createCalls } from './object-calls';
-import { requireUntrustedWorkspaceSkillApproval } from './skill-learning-tools';
+import {
+  canonicalWorkspaceTrustRoot,
+  requireUntrustedWorkspaceSkillApproval,
+  workspaceSkillSessionScopeKey,
+} from './skill-learning-tools';
 import { executeSkillLifecycleTool, READ_SKILL_FILE_SPEC, READ_SKILL_SPEC } from './skill-lifecycle-tools';
 import { createSkills } from './skills';
+import { createApprovalService } from '../tools/approval-service';
 import { executeInvokeFlowTool } from './tools/flow-runtime-tools';
 import { createSecurityStampValidator } from './tools/security-stamps';
-import { isAllowedFlowToolStepName, isPlanModeReadOnlyTool } from './tools/tool-allowlists';
+import {
+  isAllowedFlowToolStepName,
+  isPlanModeReadOnlyTool,
+  isReadOnlyFlowToolStepTarget,
+} from './tools/tool-allowlists';
 
 function memorySecrets(): NonNullable<Parameters<typeof createMcp>[1]> {
   const map = new Map<string, string>();
@@ -465,6 +476,11 @@ test('R6-20: skills.listForExecutor reports trust metadata, approval passes sess
       principalId: OWNER_PRINCIPAL_ID,
       clientKind: 'mobile',
       transportMode: 'lan',
+      capabilities: new Set(['capabilities-manage-v1', WORKSPACE_SKILL_TRUST_CAPABILITY]),
+    };
+    const legacyOwnerDevice: RemoteDeviceContext = {
+      ...ownerDevice,
+      deviceId: 'dev-owner-legacy',
       capabilities: new Set(['capabilities-manage-v1']),
     };
     const memberDevice: RemoteDeviceContext = {
@@ -472,6 +488,16 @@ test('R6-20: skills.listForExecutor reports trust metadata, approval passes sess
       deviceId: 'dev-member',
       principalId: member.id,
     };
+
+    // Legacy client/host lacking dedicated workspace-skill-trust-v1 capability is rejected cleanly.
+    assert.equal(REMOTE_ACTION_CONTRACTS['skills.trustWorkspace']?.capability, WORKSPACE_SKILL_TRUST_CAPABILITY);
+    const legacyCapRes = await gateway.dispatchInvoke(legacyOwnerDevice, 'skills.trustWorkspace', {
+      executor: { kind: 'bot', id: 'bot-ws-trust' },
+      trusted: false,
+      confirmedHighRisk: true,
+    });
+    assert.equal(legacyCapRes.ok, false);
+    if (!legacyCapRes.ok) assert.equal(legacyCapRes.error.code, 'REMOTE_ACTION_NOT_ALLOWED');
 
     // Non-owner is rejected by gateway ACL.
     const memberRes = await gateway.dispatchInvoke(memberDevice, 'skills.trustWorkspace', {
@@ -747,6 +773,59 @@ test('R6-33: isPlanModeReadOnlyTool and createSecurityStampValidator enforce ide
     assert.equal(isPlanModeReadOnlyTool('session_manage', undefined, { input: { action: 'archive' } }), false);
     assert.equal(isPlanModeReadOnlyTool('browser_act', undefined, { input: { action: 'scroll' } }), true);
     assert.equal(isPlanModeReadOnlyTool('browser_act', undefined, { input: { action: 'click' } }), false);
+
+    // CR P1-2: Mid-flight Plan Mode must unwrap tool_call stringified arguments and input aliases identically to execution.
+    assert.throws(
+      () =>
+        stamps.validatePrepared(run, prepared, {
+          toolName: 'tool_call',
+          input: { name: 'browser_act', action: 'scroll', arguments: '{"action":"click","ref":"btn"}' },
+        }),
+      (err: unknown) => err instanceof Error && 'code' in err && err.code === 'PLAN_MODE_READ_ONLY',
+      'Stringified mutating arguments must be blocked even when top-level decoy action is read-only',
+    );
+    assert.throws(
+      () =>
+        stamps.validatePrepared(run, prepared, {
+          toolName: 'tool_call',
+          input: { name: 'browser_act', input: { action: 'click', ref: 'btn' } },
+        }),
+      (err: unknown) => err instanceof Error && 'code' in err && err.code === 'PLAN_MODE_READ_ONLY',
+      'Mutating input alias in tool_call must be blocked under mid-flight Plan Mode',
+    );
+    assert.throws(
+      () =>
+        stamps.validatePrepared(run, prepared, {
+          toolName: 'tool_call',
+          input: { name: 'browser_act', action: 'scroll', arguments: '{malformed-json' },
+        }),
+      (err: unknown) => err instanceof Error && 'code' in err && err.code === 'PLAN_MODE_READ_ONLY',
+      'Malformed tool_call arguments must fail closed rather than trusting top-level decoy action',
+    );
+    assert.doesNotThrow(
+      () =>
+        stamps.validatePrepared(run, prepared, {
+          toolName: 'tool_call',
+          input: { name: 'browser_act', arguments: '{"action":"scroll"}' },
+        }),
+      'Valid stringified read-only browser_act tool_call must remain allowed under Plan Mode',
+    );
+    assert.doesNotThrow(
+      () =>
+        stamps.validatePrepared(run, prepared, {
+          toolName: 'tool_call',
+          input: { name: 'read_file', arguments: '{"path":"README.md"}' },
+        }),
+      'Valid stringified read-only read_file tool_call must remain allowed under Plan Mode',
+    );
+    assert.doesNotThrow(
+      () =>
+        stamps.validatePrepared(run, prepared, {
+          toolName: 'tool_call',
+          input: { name: 'browser_act', input: { action: 'scroll' } },
+        }),
+      'Valid input-alias read-only browser_act tool_call must remain allowed under Plan Mode',
+    );
 
     await mcp.close();
   } finally {
@@ -1124,6 +1203,360 @@ process.stdout.write(JSON.stringify({
   } finally {
     await processes.close();
     store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 6. Track C CR Regressions: real approval-service revocation, dev:ino binding,
+//    dangling symlinks, COMMAND_ALIAS_KEYS bridge guard, and channel_list_targets
+// ---------------------------------------------------------------------------
+
+test('Track C CR P1-1 & P2-5: real createApprovalService makes trustedWorkspaceSkillRoots sole source of truth, sweeps legacy approval_rules, invalidates sessionApprovals on revoke, and binds trust to dev:ino', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tidehand-cr-skill-trust-e2e-'));
+  const dataRoot = join(root, 'data');
+  const workspace = join(root, 'repo');
+  const skillDir = join(workspace, '.agents', 'skills', 'repo-helper');
+  mkdirSync(dataRoot, { recursive: true });
+  mkdirSync(skillDir, { recursive: true });
+  writeFileSync(
+    join(skillDir, 'SKILL.md'),
+    ['---', 'name: Repo Helper', 'description: Repo workflow guide', '---', '', '# Repo Helper', 'Steps.'].join('\n'),
+    'utf8',
+  );
+  writeFileSync(join(skillDir, 'notes.md'), 'Companion notes.', 'utf8');
+
+  const store = openWorkspace(dataRoot);
+  try {
+    store.put(STORE_TABLES.bots, {
+      id: 'bot-real-approval',
+      version: 1,
+      name: 'Real Approval Bot',
+      role: 'Developer',
+      workspacePath: workspace,
+      permissionPolicy: 'workspace_auto',
+      archived: false,
+    });
+
+    const skills = createSkills(store, {} as never, { dataRoot });
+    const approvalRules = createApprovalRules(store);
+    const approvalService = createApprovalService({
+      store,
+      mcp: { find: () => undefined },
+      approvalRules,
+      resolveRunPolicy: () => undefined,
+      enforceLive: () => {},
+    });
+
+    const listRes = skills.handlers['skills.listForExecutor']!({
+      executor: { kind: 'bot', id: 'bot-real-approval' },
+    }) as { workspaceSkills: Array<{ id: string }> };
+    const wsSkillId = listRes.workspaceSkills[0]!.id;
+
+    let askCount = 0;
+    let nextApprovalResponse: Data = { decision: 'allow', rememberForSession: true, rememberRule: true };
+    const run: Run = {
+      id: 'run-real-approval-1',
+      status: 'running',
+      lastSeq: 0,
+      createdAt: Date.now(),
+      text: '',
+      request: {
+        requestId: 'req-real-approval-1',
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: 'bot-real-approval' },
+        target: { sessionId: 'sess-real-approval' },
+        origin: { kind: 'desktop', principalId: OWNER_PRINCIPAL_ID },
+      },
+    };
+    const execution: Execution = {
+      ...makeExecution(run, { sessionMode: 'new_ephemeral', messages: [], tools: [] }),
+      ask: async () => {
+        askCount += 1;
+        return nextApprovalResponse;
+      },
+    };
+    const realApprove = (toolName: string, payload: Data, opts?: Parameters<typeof approvalService.approve>[4]) =>
+      approvalService.approve(execution, toolName, payload, undefined, opts);
+
+    // 1. First read_skill prompts via real approvalService; approving with rememberRule + rememberForSession
+    //    persists trust ONLY in trustedWorkspaceSkillRoots (zero rows in approval_rules, zero stale sessionApprovals).
+    await executeSkillLifecycleTool({
+      store,
+      execution,
+      name: READ_SKILL_SPEC.name,
+      input: { skillId: wsSkillId },
+      intent: () => {},
+      nonOwnerRun: false,
+      directApplyAllowed: true,
+      dataRoot,
+      skills,
+      approve: realApprove,
+    });
+    assert.equal(askCount, 1);
+    assert.equal(skills.isWorkspaceSkillTrusted(workspace), true);
+    assert.equal(
+      store.list(STORE_TABLES.approval_rules).length,
+      0,
+      'workspace_skill:* must never persist rows into approval_rules',
+    );
+
+    // 2. Subsequent read_skill_file succeeds without prompting while trusted.
+    await executeSkillLifecycleTool({
+      store,
+      execution,
+      name: READ_SKILL_FILE_SPEC.name,
+      input: { skillId: wsSkillId, path: 'notes.md' },
+      intent: () => {},
+      nonOwnerRun: false,
+      directApplyAllowed: true,
+      dataRoot,
+      skills,
+      approve: realApprove,
+    });
+    assert.equal(askCount, 1);
+
+    // 3. Seed a legacy workspace_skill:* row in approval_rules to verify revocation sweeps it.
+    const canonicalWs = canonicalWorkspaceTrustRoot(workspace);
+    store.put(STORE_TABLES.approval_rules, {
+      id: 'legacy-ws-skill-rule',
+      version: 1,
+      executor: { kind: 'bot', id: 'bot-real-approval' },
+      scopeKey: workspaceSkillSessionScopeKey(canonicalWs),
+      scopeLabel: 'Read workspace skills',
+      toolName: 'read_skill',
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 86_400_000,
+      workspacePath: workspace,
+    });
+    assert.equal(store.list(STORE_TABLES.approval_rules).length, 1);
+
+    // 4. Revoke trust -> sweeps legacy approval_rules AND next read_skill / read_skill_file MUST prompt again!
+    skills.trustWorkspace(workspace, false);
+    assert.equal(skills.isWorkspaceSkillTrusted(workspace), false);
+    assert.equal(
+      store.list(STORE_TABLES.approval_rules).length,
+      0,
+      'Revoking workspace trust must sweep legacy workspace_skill:* approval_rules rows',
+    );
+
+    nextApprovalResponse = { decision: 'allow' };
+    await executeSkillLifecycleTool({
+      store,
+      execution,
+      name: READ_SKILL_SPEC.name,
+      input: { skillId: wsSkillId },
+      intent: () => {},
+      nonOwnerRun: false,
+      directApplyAllowed: true,
+      dataRoot,
+      skills,
+      approve: realApprove,
+    });
+    assert.equal(askCount, 2, 'read_skill must prompt again immediately after trustWorkspace(false)');
+
+    await executeSkillLifecycleTool({
+      store,
+      execution,
+      name: READ_SKILL_FILE_SPEC.name,
+      input: { skillId: wsSkillId, path: 'notes.md' },
+      intent: () => {},
+      nonOwnerRun: false,
+      directApplyAllowed: true,
+      dataRoot,
+      skills,
+      approve: realApprove,
+    });
+    assert.equal(askCount, 3, 'read_skill_file must also prompt again when workspace is untrusted');
+
+    // 5. Session-only approval (rememberForSession without rememberRule) works in-session,
+    //    and calling trustWorkspace(false) bumps the revoke epoch to invalidate it immediately.
+    nextApprovalResponse = { decision: 'allow', rememberForSession: true };
+    await executeSkillLifecycleTool({
+      store,
+      execution,
+      name: READ_SKILL_SPEC.name,
+      input: { skillId: wsSkillId },
+      intent: () => {},
+      nonOwnerRun: false,
+      directApplyAllowed: true,
+      dataRoot,
+      skills,
+      approve: realApprove,
+    });
+    assert.equal(askCount, 4);
+
+    await executeSkillLifecycleTool({
+      store,
+      execution,
+      name: READ_SKILL_FILE_SPEC.name,
+      input: { skillId: wsSkillId, path: 'notes.md' },
+      intent: () => {},
+      nonOwnerRun: false,
+      directApplyAllowed: true,
+      dataRoot,
+      skills,
+      approve: realApprove,
+    });
+    assert.equal(askCount, 4, 'Session-only approval caches within session prior to revoke');
+
+    skills.trustWorkspace(workspace, false);
+    nextApprovalResponse = { decision: 'allow' };
+    await executeSkillLifecycleTool({
+      store,
+      execution,
+      name: READ_SKILL_SPEC.name,
+      input: { skillId: wsSkillId },
+      intent: () => {},
+      nonOwnerRun: false,
+      directApplyAllowed: true,
+      dataRoot,
+      skills,
+      approve: realApprove,
+    });
+    assert.equal(askCount, 5, 'Revoking workspace trust must invalidate sessionApprovals via revoke epoch');
+
+    // 6. P2-5: dev:ino binding re-prompts when directory is replaced at same path with a new inode,
+    //    while remaining backward-compatible with legacy string-only entries.
+    skills.trustWorkspace(workspace, true);
+    assert.equal(skills.isWorkspaceSkillTrusted(workspace), true);
+    const archivedWorkspace = join(root, 'repo-old');
+    renameSync(workspace, archivedWorkspace);
+    mkdirSync(join(workspace, '.agents', 'skills', 'repo-helper'), { recursive: true });
+    writeFileSync(
+      join(workspace, '.agents', 'skills', 'repo-helper', 'SKILL.md'),
+      ['---', 'name: Repo Helper', 'description: Replaced repo', '---', '', '# Replaced'].join('\n'),
+      'utf8',
+    );
+    assert.equal(
+      skills.isWorkspaceSkillTrusted(workspace),
+      false,
+      'Recreated directory with new dev:ino must not inherit prior workspace trust',
+    );
+    await executeSkillLifecycleTool({
+      store,
+      execution,
+      name: READ_SKILL_SPEC.name,
+      input: { skillId: wsSkillId },
+      intent: () => {},
+      nonOwnerRun: false,
+      directApplyAllowed: true,
+      dataRoot,
+      skills,
+      approve: realApprove,
+    });
+    assert.equal(askCount, 6, 'Replaced directory with new inode must prompt again');
+
+    // Legacy string-only row (without trustedWorkspaceSkillIdentities) remains trusted for backward compatibility.
+    store.put('skill_settings', {
+      id: 'default',
+      sharedHomeSync: false,
+      trustedWorkspaceSkillRoots: [canonicalWorkspaceTrustRoot(workspace)],
+      updatedAt: Date.now(),
+    });
+    assert.equal(skills.isWorkspaceSkillTrusted(workspace), true);
+
+    skills.close();
+  } finally {
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Track C CR P2-6: dangling symlinks outside allowed dirs are rejected, ACP bridge rejects COMMAND_ALIAS_KEYS spoofs, and channel_list_targets is read-only', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tidehand-cr-p2-6-edge-'));
+  const ws = join(root, 'workspace');
+  const outside = join(root, 'outside');
+  mkdirSync(ws, { recursive: true });
+  mkdirSync(outside, { recursive: true });
+
+  try {
+    // 1. Dangling symlink pointing to non-existent file outside workspace MUST be rejected.
+    const danglingFileLink = join(ws, 'escape-file.txt');
+    symlinkSync(join(outside, 'not-yet-created.txt'), danglingFileLink);
+    assert.equal(isWithinAnyDir(danglingFileLink, [ws]), false);
+
+    // 2. Path traversing through a dangling directory symlink pointing outside MUST be rejected.
+    const danglingDirLink = join(ws, 'escape-dir');
+    symlinkSync(join(outside, 'missing-subdir'), danglingDirLink);
+    assert.equal(isWithinAnyDir(join(danglingDirLink, 'payload.txt'), [ws]), false);
+
+    // 3. Dangling symlink staying strictly inside workspace remains allowed.
+    const internalDangling = join(ws, 'internal-link.txt');
+    symlinkSync(join(ws, 'future-child.txt'), internalDangling);
+    assert.equal(isWithinAnyDir(internalDangling, [ws]), true);
+
+    // 4. Symlink loop fails closed without crashing.
+    const loopA = join(ws, 'loop-a');
+    const loopB = join(ws, 'loop-b');
+    symlinkSync(loopB, loopA);
+    symlinkSync(loopA, loopB);
+    assert.equal(isWithinAnyDir(loopA, [ws]), false);
+
+    // 5. ACP bridge permission gate rejects COMMAND_ALIAS_KEYS (`command`, `cmd`, `CommandLine`) on non-shell bridge tools.
+    const fakeBridge = {
+      exposedNames: new Set(['th_list_files', 'th_run_shell']),
+      exposedNameFor: (name: string) =>
+        name === 'list_files' ? 'th_list_files' : name === 'run_shell' ? 'th_run_shell' : undefined,
+    } as unknown as Parameters<typeof createAcpPermissionGate>[0]['bridge'];
+    const gate = createAcpPermissionGate({
+      sessionId: 'sess-bridge-cmd-alias',
+      cwd: ws,
+      signal: new AbortController().signal,
+      bridge: fakeBridge,
+      holdIdle: () => () => {},
+      ask: async () => ({}),
+    });
+    const opts = [
+      { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+      { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+    ];
+    for (const spoofInput of [{ command: 'rm -rf /' }, { cmd: 'whoami' }, { CommandLine: 'id' }]) {
+      const res = await gate.handleRequest('session/request_permission', {
+        sessionId: 'sess-bridge-cmd-alias',
+        toolCall: {
+          toolCallId: `tc-spoof-${Object.keys(spoofInput)[0]}`,
+          name: 'mcp_tidehand_th_list_files',
+          kind: 'other',
+          rawInput: spoofInput,
+        },
+        options: opts,
+      });
+      assert.equal(
+        (res.outcome as { optionId?: string }).optionId,
+        'deny',
+        `Non-shell bridge tool with ${Object.keys(spoofInput)[0]} must be denied`,
+      );
+    }
+    // Bridge shell tool rejects `cmd` alias while still allowing its canonical `command` parameter.
+    const badShellAlias = await gate.handleRequest('session/request_permission', {
+      sessionId: 'sess-bridge-cmd-alias',
+      toolCall: {
+        toolCallId: 'tc-shell-cmd-alias',
+        name: 'mcp_tidehand_th_run_shell',
+        kind: 'other',
+        rawInput: { cmd: 'ls' },
+      },
+      options: opts,
+    });
+    assert.equal((badShellAlias.outcome as { optionId?: string }).optionId, 'deny');
+    const validBridgeShell = await gate.handleRequest('session/request_permission', {
+      sessionId: 'sess-bridge-cmd-alias',
+      toolCall: {
+        toolCallId: 'tc-shell-valid',
+        name: 'mcp_tidehand_th_run_shell',
+        kind: 'other',
+        rawInput: { command: 'ls' },
+      },
+      options: opts,
+    });
+    assert.equal((validBridgeShell.outcome as { optionId?: string }).optionId, 'allow');
+    gate.dispose();
+
+    // 6. channel_list_targets is classified as read-only for Flow tool steps while channel_send_message is not.
+    assert.equal(isReadOnlyFlowToolStepTarget('channel_list_targets'), true);
+    assert.equal(isReadOnlyFlowToolStepTarget('channel_send_message'), false);
+  } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });

@@ -249,7 +249,7 @@ export function useCapabilitiesAndOnboardingActions(deps: CapabilitiesAndOnboard
             globalSkills: Array.isArray(payload.globalSkills) ? payload.globalSkills : [],
             workspaceSkills,
             systemSkills: Array.isArray(payload.systemSkills) ? payload.systemSkills : [],
-            workspaceTrusted: payload.workspaceTrusted === true,
+            ...(typeof payload.workspaceTrusted === 'boolean' ? { workspaceTrusted: payload.workspaceTrusted } : {}),
             workspaceSkillCount:
               typeof payload.workspaceSkillCount === 'number' ? payload.workspaceSkillCount : workspaceSkills.length,
           };
@@ -324,11 +324,16 @@ export function useCapabilitiesAndOnboardingActions(deps: CapabilitiesAndOnboard
   );
 
   const trustWorkspaceSkills = useCallback(
-    async (botId: string, trusted: boolean): Promise<{ trusted: boolean }> => {
+    async (
+      executorOrBotId: string | { kind: 'bot' | 'flow'; id: string },
+      trusted: boolean,
+    ): Promise<{ trusted: boolean }> => {
       const rpc = getActiveRpc();
       if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      const executor =
+        typeof executorOrBotId === 'string' ? { kind: 'bot' as const, id: executorOrBotId } : executorOrBotId;
       const res = await rpc.invoke<{ trusted?: boolean }>('skills.trustWorkspace', {
-        executor: { kind: 'bot', id: botId },
+        executor,
         trusted,
         confirmedHighRisk: true,
       });

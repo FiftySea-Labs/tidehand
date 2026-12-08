@@ -88,8 +88,16 @@ function useCapabilitiesModel(props: InspectorCapabilitiesProps) {
     (skills.data() ?? []).filter((skill) => skill.enabled && skill.status === 'ready'),
   );
   const workspaceSkills = createMemo(() => executorSkills.data()?.workspaceSkills ?? []);
-  const workspaceTrusted = () => executorSkills.data()?.workspaceTrusted === true;
+  const workspaceTrustedState = (): boolean | undefined => {
+    const raw = executorSkills.data()?.workspaceTrusted;
+    return typeof raw === 'boolean' ? raw : undefined;
+  };
+  const workspaceTrusted = () => workspaceTrustedState() === true;
   const workspaceSkillCount = () => executorSkills.data()?.workspaceSkillCount ?? workspaceSkills().length;
+  const canShowWorkspaceTrustToggle = () =>
+    workspaceSkillCount() > 0 &&
+    workspaceTrustedState() !== undefined &&
+    (!remote.isRemote() || remote.canManageWorkspaceSkillTrust());
   const systemSkills = createMemo(() => executorSkills.data()?.systemSkills ?? []);
   const boundChannels = createMemo(() =>
     props.executor.kind === 'bot'
@@ -281,6 +289,7 @@ function useCapabilitiesModel(props: InspectorCapabilitiesProps) {
     workspaceSkills,
     workspaceTrusted,
     workspaceSkillCount,
+    canShowWorkspaceTrustToggle,
     systemSkills,
     executorSkills,
     boundChannels,
@@ -350,6 +359,7 @@ export function InspectorCapabilitiesSubpage(props: InspectorCapabilitiesProps) 
   const [busyKey, setBusyKey] = createSignal('');
   const [error, setError] = createSignal<unknown>();
   const [confirmEnableShell, setConfirmEnableShell] = createSignal(false);
+  const [confirmTrustWorkspace, setConfirmTrustWorkspace] = createSignal(false);
   const [mcpExpanded, setMcpExpanded] = createSignal(false);
   const [skillsExpanded, setSkillsExpanded] = createSignal(false);
   const [systemSkillsExpanded, setSystemSkillsExpanded] = createSignal(false);
@@ -477,6 +487,14 @@ export function InspectorCapabilitiesSubpage(props: InspectorCapabilitiesProps) 
     } finally {
       setBusyKey('');
     }
+  }
+
+  function handleToggleWorkspaceTrust(trusted: boolean) {
+    if (trusted && model.remote.isRemote()) {
+      setConfirmTrustWorkspace(true);
+      return;
+    }
+    void toggleWorkspaceTrust(trusted);
   }
 
   async function toggleWorkspaceTrust(trusted: boolean) {
@@ -757,7 +775,7 @@ export function InspectorCapabilitiesSubpage(props: InspectorCapabilitiesProps) 
             </span>
           </div>
           <div class="inspector-calm-list">
-            <Show when={model.workspaceSkillCount() > 0}>
+            <Show when={model.canShowWorkspaceTrustToggle()}>
               <div
                 class={['inspector-subpage-row', { 'is-off': !model.workspaceTrusted() }]}
                 data-testid="workspace-skills-trust-row"
@@ -779,9 +797,9 @@ export function InspectorCapabilitiesSubpage(props: InspectorCapabilitiesProps) 
                   disabled={
                     props.archived ||
                     busyKey() === 'workspace-trust' ||
-                    (model.remote.isRemote() && !model.remote.canManage())
+                    (model.remote.isRemote() && !model.remote.canManageWorkspaceSkillTrust())
                   }
-                  onChange={(checked) => void toggleWorkspaceTrust(checked)}
+                  onChange={(checked) => handleToggleWorkspaceTrust(checked)}
                 />
               </div>
             </Show>
@@ -939,6 +957,29 @@ export function InspectorCapabilitiesSubpage(props: InspectorCapabilitiesProps) 
             <Icon name="next" />
           </a>
         </section>
+      </Show>
+
+      <Show when={confirmTrustWorkspace()}>
+        <Modal
+          title={t('desktop.execution.trustWorkspaceSkillsConfirmTitle')}
+          onClose={() => setConfirmTrustWorkspace(false)}
+        >
+          <div class="live-stack">
+            <p>{t('desktop.execution.trustWorkspaceSkillsConfirmBody')}</p>
+            <div class="dialog-footer-actions">
+              <Action onClick={() => setConfirmTrustWorkspace(false)}>{t('desktop.base.cancel')}</Action>
+              <Action
+                primary
+                onClick={() => {
+                  setConfirmTrustWorkspace(false);
+                  void toggleWorkspaceTrust(true);
+                }}
+              >
+                {t('desktop.execution.enable')}
+              </Action>
+            </div>
+          </div>
+        </Modal>
       </Show>
 
       <Show when={confirmEnableShell()}>

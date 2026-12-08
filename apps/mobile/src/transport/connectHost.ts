@@ -5,6 +5,7 @@ import {
   REMOTE_PRIVILEGE_ELEVATE_CAPABILITY,
   SCHEDULE_AUTO_SESSION_CAPABILITY,
   SETTINGS_OVERVIEW_CAPABILITY,
+  WORKSPACE_SKILL_TRUST_CAPABILITY,
   type MobileNetworkKind,
 } from '@tidehand/remote-protocol';
 import { portableCompressionProvider } from '@tidehand/remote-protocol/noble';
@@ -54,6 +55,7 @@ export const MOBILE_REMOTE_CAPABILITIES = [
   MOBILE_ACTION_HANDOFF_CAPABILITY,
   SCHEDULE_AUTO_SESSION_CAPABILITY,
   REMOTE_PRIVILEGE_ELEVATE_CAPABILITY,
+  WORKSPACE_SKILL_TRUST_CAPABILITY,
 ] as const;
 
 export interface ConnectPairedHostOptions {

@@ -289,30 +289,13 @@ export function SkillSettings() {
       </Show>
       <Show when={!remote.isRemote() && (syncSettings.data()?.trustedWorkspaceSkillRoots?.length ?? 0) > 0}>
         <div class="skill-sync-strip" data-testid="trusted-workspace-skills-roots">
-          <div class="skill-sync-copy" style={{ flex: '1 1 auto', 'min-width': '0' }}>
+          <div class="skill-sync-copy skill-trusted-roots">
             <span class="skill-sync-title">{t('desktop.settingsCapabilities.trustedWorkspacesTitle')}</span>
             <span class="muted skill-sync-meta">{t('desktop.settingsCapabilities.trustedWorkspacesHint')}</span>
             <For each={syncSettings.data()?.trustedWorkspaceSkillRoots ?? []}>
               {(rootPath) => (
-                <div
-                  style={{
-                    display: 'flex',
-                    'align-items': 'center',
-                    'justify-content': 'space-between',
-                    gap: '12px',
-                    'margin-top': '8px',
-                  }}
-                >
-                  <span
-                    class="muted skill-sync-meta"
-                    style={{
-                      overflow: 'hidden',
-                      'text-overflow': 'ellipsis',
-                      'white-space': 'nowrap',
-                      'min-width': '0',
-                    }}
-                    title={rootPath}
-                  >
+                <div class="skill-trusted-root-row">
+                  <span class="muted skill-sync-meta skill-trusted-root-path" title={rootPath}>
                     {rootPath}
                   </span>
                   <Action

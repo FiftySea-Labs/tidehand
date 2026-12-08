@@ -30,6 +30,7 @@ import {
   canInspectCapabilitiesOnHost,
   canManageCapabilitiesOnHost,
   canManageSchedules,
+  canTrustWorkspaceSkillsOnHost,
   formatRemoteErrorMessage,
 } from '../../features/security/aclPermissions';
 import type { MobileLanguage } from '../../i18n';
@@ -739,6 +740,7 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
         botName={bot?.name}
         initialTab={capabilitiesInitialTab}
         canManage={canManageCapabilitiesOnHost(effectiveAcl, hostCapabilities)}
+        canTrustWorkspace={canTrustWorkspaceSkillsOnHost(effectiveAcl, hostCapabilities)}
         hostKey={hostKey}
         isOnline={isOnline}
         onListMcpServers={listMcpServers}

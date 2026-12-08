@@ -1,6 +1,7 @@
 import {
   REMOTE_PRIVILEGE_ELEVATE_CAPABILITY,
   RemoteProtocolError,
+  WORKSPACE_SKILL_TRUST_CAPABILITY,
   type EffectiveAclView,
 } from '@tidehand/remote-protocol';
 import { tMobile, type MobileLanguage } from '../../i18n';
@@ -180,6 +181,13 @@ export function canManageCapabilitiesOnHost(
   hostCapabilities: ReadonlySet<string>,
 ): boolean {
   return hostCapabilities.has('capabilities-manage-v1') && isOwnerAcl(acl);
+}
+
+export function canTrustWorkspaceSkillsOnHost(
+  acl: EffectiveAclView | null | undefined,
+  hostCapabilities: ReadonlySet<string>,
+): boolean {
+  return hostCapabilities.has(WORKSPACE_SKILL_TRUST_CAPABILITY) && isOwnerAcl(acl);
 }
 
 export function canBrowseWorkspaceTreeOnHost(

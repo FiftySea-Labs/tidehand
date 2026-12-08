@@ -10,7 +10,7 @@ import {
 import { isComputerToolName } from '../../integrations/computer-use';
 import { isReadOnlySafeMcpTool } from '../../policy/tool-risk';
 import { MANAGE_GROUP_CHAT_SPEC } from '../bot-collab-tools';
-import { CHANNEL_OUTBOUND_TOOL_NAMES } from '../channel-outbound-tools';
+import { CHANNEL_LIST_TARGETS_SPEC, CHANNEL_OUTBOUND_TOOL_NAMES } from '../channel-outbound-tools';
 import { OFFICE_DOCS_TOOL_NAMES, OFFICE_DOCS_TOOL_SPECS } from '../office-docs-tools';
 import { VAULT_LIST_SPEC } from '../secret-handoff-tools';
 import { SESSION_MANAGE_SPEC } from '../session-tools';
@@ -97,6 +97,7 @@ export function isReadOnlyFlowToolStepTarget(toolName: string): boolean {
     WORKSPACE_READ_TOOL_NAMES.has(toolName) ||
     CODE_NAV_TOOL_NAMES.has(toolName) ||
     READ_ONLY_OFFICE_DOCS_TOOL_NAMES.has(toolName) ||
+    toolName === CHANNEL_LIST_TARGETS_SPEC.name ||
     toolName === WEB_FETCH_SPEC.name ||
     toolName === WEB_SEARCH_SPEC.name ||
     toolName === VAULT_LIST_SPEC.name ||

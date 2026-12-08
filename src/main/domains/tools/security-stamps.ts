@@ -18,7 +18,12 @@ import { digest } from '../common';
 import { ANDROID_TOOL_SPECS, SSH_TOOL_SPECS, type EngineeringCapabilities } from '../engineering-tools';
 import type { createMcp, McpServerRecord } from '../mcp';
 import { isShellAllowed, RUN_SHELL_SPEC } from '../shell-tool';
-import { normalizeDomainPrefixedToolName, TOOL_CALL_NAME, type BuiltinToolSpec } from '../tool-registry';
+import {
+  normalizeDomainPrefixedToolName,
+  normalizeToolCallInput,
+  TOOL_CALL_NAME,
+  type BuiltinToolSpec,
+} from '../tool-registry';
 import { INVOKE_FLOW_TOOL_DEF } from './flow-runtime-tools';
 import { isComputerUseOptedOut, isMcpServerOptedOut, listRunGrants } from './grant-handlers';
 import { isPlanModeReadOnlyTool } from './tool-allowlists';
@@ -330,13 +335,21 @@ export function createSecurityStampValidator(deps: SecurityStampDeps) {
       ...(Array.isArray(prepared.metadata?.deferredToolNames) ? (prepared.metadata.deferredToolNames as string[]) : []),
     ]);
     const normalizedOuter = normalizeDomainPrefixedToolName(toolName, availableNames);
-    if (
-      normalizedOuter === TOOL_CALL_NAME &&
-      input.arguments &&
-      typeof input.arguments === 'object' &&
-      !Array.isArray(input.arguments)
-    ) {
-      return input.arguments as Data;
+    if (normalizedOuter === TOOL_CALL_NAME) {
+      const normalized = normalizeToolCallInput(input);
+      if (
+        normalized &&
+        typeof normalized === 'object' &&
+        !Array.isArray(normalized) &&
+        (normalized as Data).arguments &&
+        typeof (normalized as Data).arguments === 'object' &&
+        !Array.isArray((normalized as Data).arguments)
+      ) {
+        return (normalized as Data).arguments as Data;
+      }
+      // Fail closed when `tool_call` arguments are malformed or non-object so
+      // top-level decoy keys (e.g. `action: 'scroll'`) cannot bypass Plan Mode.
+      return {};
     }
     return input;
   }
