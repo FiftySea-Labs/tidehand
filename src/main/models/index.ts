@@ -15,6 +15,7 @@ import type { TrackProcess } from '../runtime/process-registry';
 import { redactInlineSecrets } from '../policy/redact';
 import { createAcpPluginRuntime } from './acp-plugins';
 import { createAntigravity } from './antigravity';
+import { compactWithExecutionHarnessBridge } from './bridges/harness-router';
 import { createChatGptSiwcService, type ChatGptSiwcOptions } from './chatgpt-siwc';
 import { createClaude } from './claude';
 import { createCodex } from './codex';
@@ -561,9 +562,13 @@ export function createModels(
       ) {
         return { status: 'session_missing', reason: 'connection_unavailable' };
       }
-      const runtime = runtimes[connection.kind];
-      if (!runtime?.compactSession) {
-        return { status: 'unsupported', reason: `runtime_${connection.kind}_no_native_compaction` };
+      const effectiveKind: Kind =
+        connection.kind === 'pi' &&
+        (connection.executionHarness === 'claude' || connection.executionHarness === 'codex')
+          ? connection.executionHarness
+          : connection.kind;
+      if (!runtimes[effectiveKind]?.compactSession) {
+        return { status: 'unsupported', reason: `runtime_${effectiveKind}_no_native_compaction` };
       }
       const credentials = await credentialsFor(secrets, connection, oauth, { chatGptSiwc });
       const catalogModel = store
@@ -578,7 +583,7 @@ export function createModels(
           : undefined;
       activeExecutions += 1;
       try {
-        const result = await runtime.compactSession({
+        const result = await compactWithExecutionHarnessBridge(runtimes, {
           connection,
           modelId: owned.modelId,
           handle: owned.handle,

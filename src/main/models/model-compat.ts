@@ -4,6 +4,8 @@ import { record } from './types';
 
 export type ThinkingPatchMode = 'none' | 'qwen_enable_thinking' | 'zhipu_thinking' | 'minimax_reasoning_split';
 
+export const MINIMAX_M4_CN_MAX_TOKENS_CAP = 262_144;
+
 export type ProviderCompatProfile = {
   maxTokensField: 'max_tokens' | 'max_completion_tokens';
   supportsReasoningEffort: boolean;
@@ -11,6 +13,7 @@ export type ProviderCompatProfile = {
   thinkingPatchMode: ThinkingPatchMode;
   stripAnthropicThinkingDisplay: boolean;
   forceAdaptiveThinking: boolean;
+  maxOutputTokensCap?: number;
 };
 
 function hostnameOf(rawUrl?: string): string {
@@ -51,7 +54,14 @@ export function resolveProviderCompat(input: {
     preset.includes('qwen') ||
     host.endsWith('.dashscope.aliyuncs.com') ||
     host === 'dashscope.aliyuncs.com';
-  const isMiniMax = preset.startsWith('minimax-') || host === 'api.minimax.io' || host === 'api.minimaxi.com';
+  const isMiniMaxCn =
+    preset === 'minimax-cn' ||
+    preset.startsWith('minimax-cn-') ||
+    host === 'api.minimaxi.com' ||
+    host.endsWith('.minimaxi.com');
+  const isMiniMax =
+    isMiniMaxCn || preset.startsWith('minimax-') || host === 'api.minimax.io' || host.endsWith('.minimax.io');
+  const isMiniMaxM4 = /(?:^|\/)minimax-m4(?:$|[.-])/u.test(model);
   const isXai = preset === 'xai-api' || host === 'api.x.ai';
   const isTogether = preset === 'together' || host === 'api.together.xyz';
   const isNvidia = preset === 'nvidia' || host === 'integrate.api.nvidia.com';
@@ -77,9 +87,13 @@ export function resolveProviderCompat(input: {
   else if (isMiniMax) thinkingPatchMode = 'minimax_reasoning_split';
 
   const forceAdaptiveThinking =
-    isOfficialAnthropic &&
     input.protocol === 'anthropic-messages' &&
-    (/claude-(?:opus|sonnet)-(?:4-[7-9]|5)/u.test(model) || /claude-(?:opus|sonnet)-4\.(?:[7-9])/u.test(model));
+    ((isOfficialAnthropic &&
+      (/claude-(?:opus|sonnet)-(?:4-[7-9]|5)/u.test(model) || /claude-(?:opus|sonnet)-4\.(?:[7-9])/u.test(model))) ||
+      (isMiniMax && isMiniMaxM4));
+
+  const maxOutputTokensCap =
+    isMiniMaxCn && isMiniMaxM4 && input.protocol === 'anthropic-messages' ? MINIMAX_M4_CN_MAX_TOKENS_CAP : undefined;
 
   return {
     maxTokensField: useLegacyMaxTokens ? 'max_tokens' : 'max_completion_tokens',
@@ -88,6 +102,7 @@ export function resolveProviderCompat(input: {
     thinkingPatchMode,
     stripAnthropicThinkingDisplay: input.protocol === 'anthropic-messages' && !isOfficialAnthropic,
     forceAdaptiveThinking,
+    ...(maxOutputTokensCap !== undefined ? { maxOutputTokensCap } : {}),
   };
 }
 
@@ -130,14 +145,54 @@ export function applyOpenAiChatCompat(payload: Data, compat: ProviderCompatProfi
   return next;
 }
 
-export function applyAnthropicCompat(payload: Data, compat: ProviderCompatProfile): Data {
-  if (!compat.stripAnthropicThinkingDisplay || !payload.thinking || typeof payload.thinking !== 'object') {
-    return payload;
+export function applyAnthropicCompat(payload: Data, compat: ProviderCompatProfile, effort?: string): Data {
+  let next: Data = payload;
+  let mutated = false;
+  const ensureCopy = () => {
+    if (!mutated) {
+      next = { ...payload };
+      mutated = true;
+    }
+  };
+
+  if (compat.forceAdaptiveThinking) {
+    const existingThinking = next.thinking && typeof next.thinking === 'object' ? record(next.thinking) : undefined;
+    if (existingThinking && existingThinking.type !== 'adaptive') {
+      ensureCopy();
+      next.thinking = { type: 'adaptive' };
+    } else if (!existingThinking && effort) {
+      ensureCopy();
+      next.thinking = { type: 'adaptive' };
+    }
+    if (effort) {
+      const existingOut =
+        next.output_config && typeof next.output_config === 'object' ? record(next.output_config) : undefined;
+      if (!existingOut?.effort) {
+        ensureCopy();
+        next.output_config = { ...(existingOut ?? {}), effort };
+      }
+    }
   }
-  const thinking = record(payload.thinking);
-  if (!('display' in thinking)) return payload;
-  const { display: _omitted, ...cleanThinking } = thinking;
-  return { ...payload, thinking: cleanThinking };
+
+  if (compat.stripAnthropicThinkingDisplay && next.thinking && typeof next.thinking === 'object') {
+    const thinking = record(next.thinking);
+    if ('display' in thinking) {
+      ensureCopy();
+      const { display: _omitted, ...cleanThinking } = thinking;
+      next.thinking = cleanThinking;
+    }
+  }
+
+  if (
+    compat.maxOutputTokensCap !== undefined &&
+    typeof next.max_tokens === 'number' &&
+    next.max_tokens > compat.maxOutputTokensCap
+  ) {
+    ensureCopy();
+    next.max_tokens = compat.maxOutputTokensCap;
+  }
+
+  return next;
 }
 
 export function isMissingReasoningItemError(status: number, errBody: string): boolean {

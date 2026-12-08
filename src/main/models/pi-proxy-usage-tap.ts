@@ -150,6 +150,7 @@ export function createUsageTap(
             ...(outputRaw !== undefined ? { outputTokens: outputRaw } : {}),
             ...(cacheRead > 0 ? { cacheReadTokens: cacheRead, cachedTokens: cacheRead } : {}),
             ...(thoughts > 0 ? { reasoningTokens: thoughts } : {}),
+            ...(promptRaw !== undefined ? { contextTokens: promptRaw } : {}),
             totalTokens,
           };
         }

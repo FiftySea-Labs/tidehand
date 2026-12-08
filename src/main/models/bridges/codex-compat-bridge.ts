@@ -5,8 +5,9 @@ import { pipeline } from 'node:stream/promises';
 import { modelProtocol, type ModelProtocol } from '../../../shared/provider-presets';
 import type { Data } from '../../../shared/host';
 import { redactText } from '../../diagnostics/redact';
-import { applyOpenAiChatCompat, resolveProviderCompat } from '../model-compat';
+import { applyAnthropicCompat, applyOpenAiChatCompat, resolveProviderCompat } from '../model-compat';
 import { endpoint, readLimited } from '../network';
+import { sanitizeProxyQuery } from '../pi-proxy-helpers';
 import { record, str, type Connection, type Credentials } from '../types';
 import type { LoopbackBridgeHandle } from './anthropic-compat-bridge';
 
@@ -266,12 +267,27 @@ async function streamTranslatedToResponsesSse(
   });
 
   let nextOutputIndex = 0;
+  let reasoningOutputIndex: number | undefined;
+  const reasoningItemId = `rs_${responseId.slice(5, 17)}`;
+  let accumulatedReasoning = '';
   let textOutputIndex: number | undefined;
   let accumulatedText = '';
   const toolCalls = new Map<string, { id: string; callId: string; name: string; args: string; outputIndex: number }>();
   let inputTokens = 0;
+  let baseInputTokens = 0;
+  let cachedInputTokens = 0;
+  let cacheWriteInputTokens = 0;
   let outputTokens = 0;
 
+  const ensureReasoningItem = () => {
+    if (reasoningOutputIndex !== undefined) return;
+    reasoningOutputIndex = nextOutputIndex++;
+    writeResponsesSse(res, 'response.output_item.added', {
+      type: 'response.output_item.added',
+      output_index: reasoningOutputIndex,
+      item: { id: reasoningItemId, type: 'reasoning', status: 'in_progress', summary: [] },
+    });
+  };
   const ensureTextItem = () => {
     if (textOutputIndex !== undefined) return;
     textOutputIndex = nextOutputIndex++;
@@ -295,10 +311,12 @@ async function streamTranslatedToResponsesSse(
   };
   const emitReasoning = (delta: string) => {
     if (!delta) return;
+    ensureReasoningItem();
+    accumulatedReasoning += delta;
     writeResponsesSse(res, 'response.reasoning_summary_text.delta', {
       type: 'response.reasoning_summary_text.delta',
-      item_id: `rs_${responseId.slice(5, 17)}`,
-      output_index: 0,
+      item_id: reasoningItemId,
+      output_index: reasoningOutputIndex,
       summary_index: 0,
       delta,
     });
@@ -331,10 +349,113 @@ async function streamTranslatedToResponsesSse(
     const decoder = new TextDecoder();
     let buf = '';
     const anthropicIndexToKey = new Map<number, string>();
+    const processSseLine = (line: string) => {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith('data:')) return;
+      const rawData = trimmed.slice(5).trim();
+      if (!rawData || rawData === '[DONE]') return;
+      let parsed: Data;
+      try {
+        parsed = record(JSON.parse(rawData));
+      } catch {
+        return;
+      }
+      if (protocol === 'openai-chat' || protocol === 'mistral-conversations') {
+        const usage = record(parsed.usage);
+        if (typeof usage.prompt_tokens === 'number') inputTokens = Math.round(usage.prompt_tokens);
+        if (typeof usage.completion_tokens === 'number') outputTokens = Math.round(usage.completion_tokens);
+        const promptDetails = record(usage.prompt_tokens_details);
+        if (typeof promptDetails.cached_tokens === 'number') {
+          cachedInputTokens = Math.round(promptDetails.cached_tokens);
+        }
+        const choices = Array.isArray(parsed.choices) ? parsed.choices : [];
+        const choice = choices.length > 0 ? record(choices[0]) : undefined;
+        if (!choice) return;
+        const delta = record(choice.delta);
+        if (typeof delta.reasoning_content === 'string') emitReasoning(delta.reasoning_content);
+        if (typeof delta.content === 'string') emitText(delta.content);
+        if (Array.isArray(delta.tool_calls)) {
+          for (const rawTc of delta.tool_calls) {
+            const tc = record(rawTc);
+            const fn = record(tc.function);
+            const key = String(tc.index ?? tc.id ?? '0');
+            emitToolDelta(
+              key,
+              str(tc.id) ?? `call_${key}`,
+              str(fn.name) ?? 'tool',
+              typeof fn.arguments === 'string' ? fn.arguments : '',
+            );
+          }
+        }
+      } else if (protocol === 'anthropic-messages') {
+        const type = str(parsed.type);
+        if (type === 'message_start') {
+          const u = record(record(parsed.message).usage);
+          let touchedInput = false;
+          if (typeof u.input_tokens === 'number') {
+            baseInputTokens = Math.round(u.input_tokens);
+            touchedInput = true;
+          }
+          if (typeof u.cache_read_input_tokens === 'number') {
+            cachedInputTokens = Math.round(u.cache_read_input_tokens);
+            touchedInput = true;
+          }
+          if (typeof u.cache_creation_input_tokens === 'number') {
+            cacheWriteInputTokens = Math.round(u.cache_creation_input_tokens);
+            touchedInput = true;
+          }
+          if (touchedInput) {
+            inputTokens = baseInputTokens + cachedInputTokens + cacheWriteInputTokens;
+          }
+        } else if (type === 'content_block_start') {
+          const cb = record(parsed.content_block);
+          const idx = typeof parsed.index === 'number' ? parsed.index : 0;
+          if (cb.type === 'tool_use') {
+            const cid = str(cb.id) ?? `call_${idx}`;
+            anthropicIndexToKey.set(idx, cid);
+            emitToolDelta(cid, cid, str(cb.name) ?? 'tool', '');
+          }
+        } else if (type === 'content_block_delta') {
+          const delta = record(parsed.delta);
+          const dType = str(delta.type);
+          const idx = typeof parsed.index === 'number' ? parsed.index : 0;
+          if (dType === 'text_delta' && typeof delta.text === 'string') emitText(delta.text);
+          else if (dType === 'thinking_delta' && typeof delta.thinking === 'string') emitReasoning(delta.thinking);
+          else if (dType === 'input_json_delta' && typeof delta.partial_json === 'string') {
+            const key = anthropicIndexToKey.get(idx) ?? `call_${idx}`;
+            emitToolDelta(key, key, 'tool', delta.partial_json);
+          }
+        } else if (type === 'message_delta') {
+          const u = record(parsed.usage);
+          if (typeof u.output_tokens === 'number') outputTokens = Math.round(u.output_tokens);
+          let touchedInput = false;
+          if (typeof u.input_tokens === 'number') {
+            baseInputTokens = Math.round(u.input_tokens);
+            touchedInput = true;
+          }
+          if (typeof u.cache_read_input_tokens === 'number') {
+            cachedInputTokens = Math.round(u.cache_read_input_tokens);
+            touchedInput = true;
+          }
+          if (typeof u.cache_creation_input_tokens === 'number') {
+            cacheWriteInputTokens = Math.round(u.cache_creation_input_tokens);
+            touchedInput = true;
+          }
+          if (touchedInput) {
+            inputTokens = baseInputTokens + cachedInputTokens + cacheWriteInputTokens;
+          }
+        }
+      }
+    };
+    let finished = false;
     try {
       for (;;) {
         const { done, value } = await reader.read();
-        if (done) break;
+        if (done) {
+          finished = true;
+          buf += decoder.decode();
+          break;
+        }
         buf += decoder.decode(value, { stream: true });
         if (buf.length > MAX_SSE_BUFFER_BYTES) {
           throw new Error('Upstream SSE event exceeded buffer limit');
@@ -342,75 +463,32 @@ async function streamTranslatedToResponsesSse(
         const lines = buf.split(/\r?\n/u);
         buf = lines.pop() ?? '';
         for (const line of lines) {
-          const trimmed = line.trim();
-          if (!trimmed.startsWith('data:')) continue;
-          const rawData = trimmed.slice(5).trim();
-          if (!rawData || rawData === '[DONE]') continue;
-          let parsed: Data;
-          try {
-            parsed = record(JSON.parse(rawData));
-          } catch {
-            continue;
-          }
-          if (protocol === 'openai-chat' || protocol === 'mistral-conversations') {
-            const usage = record(parsed.usage);
-            if (typeof usage.prompt_tokens === 'number') inputTokens = Math.round(usage.prompt_tokens);
-            if (typeof usage.completion_tokens === 'number') outputTokens = Math.round(usage.completion_tokens);
-            const choices = Array.isArray(parsed.choices) ? parsed.choices : [];
-            const choice = choices.length > 0 ? record(choices[0]) : undefined;
-            if (!choice) continue;
-            const delta = record(choice.delta);
-            if (typeof delta.reasoning_content === 'string') emitReasoning(delta.reasoning_content);
-            if (typeof delta.content === 'string') emitText(delta.content);
-            if (Array.isArray(delta.tool_calls)) {
-              for (const rawTc of delta.tool_calls) {
-                const tc = record(rawTc);
-                const fn = record(tc.function);
-                const key = String(tc.index ?? tc.id ?? '0');
-                emitToolDelta(
-                  key,
-                  str(tc.id) ?? `call_${key}`,
-                  str(fn.name) ?? 'tool',
-                  typeof fn.arguments === 'string' ? fn.arguments : '',
-                );
-              }
-            }
-          } else if (protocol === 'anthropic-messages') {
-            const type = str(parsed.type);
-            if (type === 'message_start') {
-              const u = record(record(parsed.message).usage);
-              if (typeof u.input_tokens === 'number') inputTokens = Math.round(u.input_tokens);
-            } else if (type === 'content_block_start') {
-              const cb = record(parsed.content_block);
-              const idx = typeof parsed.index === 'number' ? parsed.index : 0;
-              if (cb.type === 'tool_use') {
-                const cid = str(cb.id) ?? `call_${idx}`;
-                anthropicIndexToKey.set(idx, cid);
-                emitToolDelta(cid, cid, str(cb.name) ?? 'tool', '');
-              }
-            } else if (type === 'content_block_delta') {
-              const delta = record(parsed.delta);
-              const dType = str(delta.type);
-              const idx = typeof parsed.index === 'number' ? parsed.index : 0;
-              if (dType === 'text_delta' && typeof delta.text === 'string') emitText(delta.text);
-              else if (dType === 'thinking_delta' && typeof delta.thinking === 'string') emitReasoning(delta.thinking);
-              else if (dType === 'input_json_delta' && typeof delta.partial_json === 'string') {
-                const key = anthropicIndexToKey.get(idx) ?? `call_${idx}`;
-                emitToolDelta(key, key, 'tool', delta.partial_json);
-              }
-            } else if (type === 'message_delta') {
-              const u = record(parsed.usage);
-              if (typeof u.output_tokens === 'number') outputTokens = Math.round(u.output_tokens);
-            }
-          }
+          processSseLine(line);
+        }
+      }
+      if (buf.trim()) {
+        for (const line of buf.split(/\r?\n/u)) {
+          processSseLine(line);
         }
       }
     } finally {
+      if (!finished) {
+        await reader.cancel().catch(() => {});
+      }
       reader.releaseLock();
     }
   }
 
-  const outputItems: Data[] = [];
+  const completedEntries: Array<{ outputIndex: number; item: Data }> = [];
+  if (reasoningOutputIndex !== undefined) {
+    const reasoningItem = {
+      id: reasoningItemId,
+      type: 'reasoning',
+      status: 'completed',
+      summary: [{ type: 'summary_text', text: accumulatedReasoning }],
+    };
+    completedEntries.push({ outputIndex: reasoningOutputIndex, item: reasoningItem });
+  }
   if (textOutputIndex !== undefined) {
     const msgItem = {
       id: msgItemId,
@@ -419,12 +497,7 @@ async function streamTranslatedToResponsesSse(
       status: 'completed',
       content: [{ type: 'output_text', text: accumulatedText }],
     };
-    outputItems.push(msgItem);
-    writeResponsesSse(res, 'response.output_item.done', {
-      type: 'response.output_item.done',
-      output_index: textOutputIndex,
-      item: msgItem,
-    });
+    completedEntries.push({ outputIndex: textOutputIndex, item: msgItem });
   }
   for (const tc of toolCalls.values()) {
     const fcItem = {
@@ -435,11 +508,16 @@ async function streamTranslatedToResponsesSse(
       arguments: tc.args || '{}',
       status: 'completed',
     };
-    outputItems.push(fcItem);
+    completedEntries.push({ outputIndex: tc.outputIndex, item: fcItem });
+  }
+  completedEntries.sort((a, b) => a.outputIndex - b.outputIndex);
+  const outputItems: Data[] = [];
+  for (const entry of completedEntries) {
+    outputItems.push(entry.item);
     writeResponsesSse(res, 'response.output_item.done', {
       type: 'response.output_item.done',
-      output_index: tc.outputIndex,
-      item: fcItem,
+      output_index: entry.outputIndex,
+      item: entry.item,
     });
   }
   writeResponsesSse(res, 'response.completed', {
@@ -450,10 +528,42 @@ async function streamTranslatedToResponsesSse(
       status: 'completed',
       model: modelId,
       output: outputItems,
-      usage: { input_tokens: inputTokens, output_tokens: outputTokens, total_tokens: inputTokens + outputTokens },
+      usage: {
+        input_tokens: inputTokens,
+        ...(cachedInputTokens > 0 ? { input_tokens_details: { cached_tokens: cachedInputTokens } } : {}),
+        output_tokens: outputTokens,
+        total_tokens: inputTokens + outputTokens,
+      },
     },
   });
   res.end();
+}
+
+function resolveResponsesTarget(
+  destination: string,
+  rawQuery: string,
+  protocol: ModelProtocol,
+): { destination: string; path: 'responses' | `responses?${string}` } {
+  if (protocol !== 'azure-openai-responses') {
+    return { destination, path: 'responses' };
+  }
+  let cleanDestination = destination;
+  let baseQuery = '';
+  try {
+    const parsed = new URL(destination);
+    if (parsed.search) {
+      baseQuery = sanitizeProxyQuery(parsed.search.slice(1), protocol);
+      cleanDestination = `${parsed.origin}${parsed.pathname.replace(/\/+$/u, '')}`;
+    }
+  } catch {
+    // Keep original destination; endpoint() validates URLs.
+  }
+  const reqQuery = sanitizeProxyQuery(rawQuery, protocol);
+  const effectiveQuery = reqQuery || baseQuery;
+  return {
+    destination: cleanDestination,
+    path: effectiveQuery ? (`responses?${effectiveQuery}` as `responses?${string}`) : 'responses',
+  };
 }
 
 /**
@@ -463,6 +573,7 @@ async function streamTranslatedToResponsesSse(
 export async function startCodexCompatBridge(params: {
   connection: Connection;
   credentials: Credentials;
+  refreshCredentials?: () => Promise<Credentials | undefined>;
   modelId: string;
   endpointOverride?: string;
   protocolOverride?: ModelProtocol;
@@ -474,6 +585,43 @@ export async function startCodexCompatBridge(params: {
   if (!destination) {
     throw new Error('Bridge requires a configured upstream baseUrl');
   }
+  let activeCredentials = params.credentials;
+  let inflightRefresh: Promise<Credentials | undefined> | undefined;
+  const refreshOnce = async (): Promise<Credentials | undefined> => {
+    if (!params.refreshCredentials) return undefined;
+    if (!inflightRefresh) {
+      inflightRefresh = params
+        .refreshCredentials()
+        .then((refreshed) => {
+          if (refreshed) {
+            activeCredentials = { ...activeCredentials, ...refreshed };
+          }
+          return refreshed;
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          inflightRefresh = undefined;
+        });
+    }
+    return await inflightRefresh;
+  };
+  const dispatchWithRefresh = async (send: (creds: Credentials) => Promise<Response>): Promise<Response> => {
+    const usedCreds = activeCredentials;
+    let upstream = await send(usedCreds);
+    if (upstream.status === 401 && params.refreshCredentials) {
+      void upstream.body?.cancel().catch(() => {});
+      if (usedCreds !== activeCredentials) {
+        upstream = await send(activeCredentials);
+      } else {
+        const refreshed = await refreshOnce();
+        if (refreshed) {
+          upstream = await send(activeCredentials);
+        }
+      }
+    }
+    return upstream;
+  };
+
   const bridgeAbort = new AbortController();
   const onOuterAbort = () => bridgeAbort.abort();
   params.signal.addEventListener('abort', onOuterAbort, { once: true });
@@ -485,7 +633,10 @@ export async function startCodexCompatBridge(params: {
           res.writeHead(405).end();
           return;
         }
-        const pathOnly = (req.url ?? '').split('?', 1)[0];
+        const reqUrl = req.url ?? '';
+        const qIdx = reqUrl.indexOf('?');
+        const pathOnly = qIdx >= 0 ? reqUrl.slice(0, qIdx) : reqUrl;
+        const rawQuery = qIdx >= 0 ? reqUrl.slice(qIdx + 1) : '';
         if (pathOnly !== '/v1/responses' && pathOnly !== '/responses') {
           res.writeHead(404).end();
           return;
@@ -503,13 +654,16 @@ export async function startCodexCompatBridge(params: {
         });
         const signal = AbortSignal.any([bridgeAbort.signal, params.signal, reqAbort.signal]);
         if (protocol === 'openai-responses' || protocol === 'azure-openai-responses') {
-          const upstream = await endpoint(destination, 'responses', params.credentials, {
-            signal,
-            protocol,
-            authMode: params.connection.authMode,
-            presetId: params.connection.presetId,
-            body: JSON.stringify({ ...incoming, model: params.modelId }),
-          });
+          const target = resolveResponsesTarget(destination, rawQuery, protocol);
+          const upstream = await dispatchWithRefresh((creds) =>
+            endpoint(target.destination, target.path, creds, {
+              signal,
+              protocol,
+              authMode: params.connection.authMode,
+              presetId: params.connection.presetId,
+              body: JSON.stringify({ ...incoming, model: params.modelId }),
+            }),
+          );
           if (!upstream.ok || !upstream.body) {
             const errText = redactText(await readLimited(upstream.body, 16_384).catch(() => ''), { maxLength: 512 });
             res.writeHead(upstream.status || 502, { 'Content-Type': 'application/json' });
@@ -523,24 +677,39 @@ export async function startCodexCompatBridge(params: {
 
         let upstreamRes: Response;
         if (protocol === 'openai-chat' || protocol === 'mistral-conversations') {
-          upstreamRes = await endpoint(destination, 'chat/completions', params.credentials, {
-            signal,
-            protocol,
-            authMode: params.connection.authMode,
-            presetId: params.connection.presetId,
-            body: JSON.stringify(
-              responsesToOpenAiChatPayload(incoming, params.modelId, params.connection, destination, protocol),
-            ),
-          });
+          const chatBody = JSON.stringify(
+            responsesToOpenAiChatPayload(incoming, params.modelId, params.connection, destination, protocol),
+          );
+          upstreamRes = await dispatchWithRefresh((creds) =>
+            endpoint(destination, 'chat/completions', creds, {
+              signal,
+              protocol,
+              authMode: params.connection.authMode,
+              presetId: params.connection.presetId,
+              body: chatBody,
+            }),
+          );
         } else if (protocol === 'anthropic-messages') {
           const upstreamPath = destination.endsWith('/v1') ? 'messages' : 'v1/messages';
-          upstreamRes = await endpoint(destination, upstreamPath, params.credentials, {
-            signal,
-            protocol,
-            authMode: params.connection.authMode,
+          const compat = resolveProviderCompat({
             presetId: params.connection.presetId,
-            body: JSON.stringify(responsesToAnthropicPayload(incoming, params.modelId)),
+            baseUrl: destination,
+            modelId: params.modelId,
+            protocol,
           });
+          const effort = str(record(incoming.reasoning).effort);
+          const anthropicBody = JSON.stringify(
+            applyAnthropicCompat(responsesToAnthropicPayload(incoming, params.modelId), compat, effort),
+          );
+          upstreamRes = await dispatchWithRefresh((creds) =>
+            endpoint(destination, upstreamPath, creds, {
+              signal,
+              protocol,
+              authMode: params.connection.authMode,
+              presetId: params.connection.presetId,
+              body: anthropicBody,
+            }),
+          );
         } else {
           res.writeHead(400, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ error: { message: `Unsupported Codex bridge upstream protocol: ${protocol}` } }));
@@ -565,6 +734,8 @@ export async function startCodexCompatBridge(params: {
       }
     })();
   });
+  server.requestTimeout = 0;
+  server.headersTimeout = 0;
 
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);

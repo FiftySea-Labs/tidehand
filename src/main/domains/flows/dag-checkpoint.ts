@@ -44,6 +44,8 @@ export interface FlowDagCheckpoint {
   stepMeta?: Record<string, FlowDagCheckpointStepMeta>;
   /** Step IDs whose persisted `output` or `typedAnswer` was truncated/stripped to stay within budget. */
   truncatedStepIds?: string[];
+  /** Step IDs whose `typedAnswer` was stripped to stay within checkpoint budget (tracked independently from output truncation). */
+  typedAnswerStrippedStepIds?: string[];
   accumulatedUsage?: RunUsage;
   suspendedAtStepId?: string;
   attentionRequestId?: string;
@@ -248,12 +250,13 @@ function boundStepState(
   state: FlowStepExecutionState,
   maxOutputChars: number,
   maxTypedAnswerChars: number,
-): { state: FlowStepExecutionState; truncated: boolean } {
-  let truncated = false;
+): { state: FlowStepExecutionState; truncated: boolean; outputTruncated: boolean; typedAnswerStripped: boolean } {
+  let outputTruncated = false;
+  let typedAnswerStripped = false;
   let boundedOutput = state.output;
   if (typeof state.output === 'string' && state.output.length > maxOutputChars) {
     boundedOutput = truncateString(state.output, maxOutputChars);
-    truncated = true;
+    outputTruncated = true;
   }
 
   let keepTypedAnswer = state.typedAnswer !== undefined;
@@ -261,7 +264,7 @@ function boundStepState(
     const serializedTyped = JSON.stringify(state.typedAnswer);
     if (maxTypedAnswerChars <= 0 || serializedTyped.length > maxTypedAnswerChars) {
       keepTypedAnswer = false;
-      truncated = true;
+      typedAnswerStripped = true;
     }
   }
 
@@ -271,18 +274,21 @@ function boundStepState(
     ...(boundedOutput !== undefined ? { output: boundedOutput } : {}),
     ...(keepTypedAnswer && state.typedAnswer !== undefined ? { typedAnswer: state.typedAnswer } : {}),
   };
-  return { state: next, truncated };
+  return { state: next, truncated: outputTruncated || typedAnswerStripped, outputTruncated, typedAnswerStripped };
 }
 
 function finalizeCheckpointWithTruncated(
   base: FlowDagCheckpoint,
   truncatedSet: ReadonlySet<string>,
+  typedAnswerStrippedSet?: ReadonlySet<string>,
 ): FlowDagCheckpoint {
-  const { truncatedStepIds: _prev, ...rest } = base;
-  if (truncatedSet.size === 0) return rest;
+  const { truncatedStepIds: _prev, typedAnswerStrippedStepIds: _prevTyped, ...rest } = base;
   return {
     ...rest,
-    truncatedStepIds: [...truncatedSet].sort(),
+    ...(truncatedSet.size > 0 ? { truncatedStepIds: [...truncatedSet].sort() } : {}),
+    ...(typedAnswerStrippedSet && typedAnswerStrippedSet.size > 0
+      ? { typedAnswerStrippedStepIds: [...typedAnswerStrippedSet].sort() }
+      : {}),
   };
 }
 
@@ -290,16 +296,19 @@ function finalizeCheckpointWithTruncated(
  * Returns a size-bounded clone of a `FlowDagCheckpoint` so incremental SQLite
  * writes never cause row bloat even for large multi-step DAGs or huge typed
  * answers. Every step whose `output` or `typedAnswer` is truncated/stripped is
- * recorded in `truncatedStepIds` so hydration fails closed unless untruncated
- * state is recovered from `run.result.stepResults`.
+ * recorded in `truncatedStepIds` (with `typedAnswerStrippedStepIds` tracked
+ * independently) so hydration fails closed unless untruncated state is
+ * recovered from `run.result.stepResults`.
  */
 export function boundDagCheckpoint(checkpoint: FlowDagCheckpoint): FlowDagCheckpoint {
   const truncatedSet = new Set<string>(checkpoint.truncatedStepIds ?? []);
+  const typedAnswerStrippedSet = new Set<string>(checkpoint.typedAnswerStrippedStepIds ?? []);
   const boundedStepResults: Record<string, FlowStepExecutionState> = {};
   for (const [stepId, state] of Object.entries(checkpoint.stepResults)) {
     const res = boundStepState(state, MAX_CHECKPOINT_STEP_OUTPUT_CHARS, MAX_CHECKPOINT_TYPED_ANSWER_CHARS);
     boundedStepResults[stepId] = res.state;
     if (res.truncated) truncatedSet.add(stepId);
+    if (res.typedAnswerStripped) typedAnswerStrippedSet.add(stepId);
   }
 
   let result: FlowDagCheckpoint = finalizeCheckpointWithTruncated(
@@ -309,6 +318,7 @@ export function boundDagCheckpoint(checkpoint: FlowDagCheckpoint): FlowDagCheckp
       values: boundCheckpointValues(checkpoint.values ?? {}),
     },
     truncatedSet,
+    typedAnswerStrippedSet,
   );
   if (JSON.stringify(result).length <= MAX_CHECKPOINT_TOTAL_CHARS) {
     return result;
@@ -321,6 +331,7 @@ export function boundDagCheckpoint(checkpoint: FlowDagCheckpoint): FlowDagCheckp
       values: boundCheckpointValues(checkpoint.values ?? {}, 4_000),
     },
     truncatedSet,
+    typedAnswerStrippedSet,
   );
   if (JSON.stringify(result).length <= MAX_CHECKPOINT_TOTAL_CHARS) {
     return result;
@@ -338,6 +349,7 @@ export function boundDagCheckpoint(checkpoint: FlowDagCheckpoint): FlowDagCheckp
     );
     compactSteps[stepId] = res.state;
     if (res.truncated) truncatedSet.add(stepId);
+    if (res.typedAnswerStripped) typedAnswerStrippedSet.add(stepId);
   }
   const { stepMeta: _droppedMeta, ...withoutMeta } = result;
   result = finalizeCheckpointWithTruncated(
@@ -347,6 +359,7 @@ export function boundDagCheckpoint(checkpoint: FlowDagCheckpoint): FlowDagCheckp
       values: {},
     },
     truncatedSet,
+    typedAnswerStrippedSet,
   );
   if (JSON.stringify(result).length <= MAX_CHECKPOINT_TOTAL_CHARS) {
     return result;
@@ -362,6 +375,7 @@ export function boundDagCheckpoint(checkpoint: FlowDagCheckpoint): FlowDagCheckp
     const res = boundStepState(result.stepResults[stepId]!, minimalOutputBudget, 0);
     minimalSteps[stepId] = res.state;
     if (res.truncated) truncatedSet.add(stepId);
+    if (res.typedAnswerStripped) typedAnswerStrippedSet.add(stepId);
   }
   return finalizeCheckpointWithTruncated(
     {
@@ -370,6 +384,7 @@ export function boundDagCheckpoint(checkpoint: FlowDagCheckpoint): FlowDagCheckp
       values: {},
     },
     truncatedSet,
+    typedAnswerStrippedSet,
   );
 }
 
@@ -437,6 +452,9 @@ export function readRunDagCheckpoint(run: Run | undefined): FlowDagCheckpoint | 
   const truncatedStepIds = Array.isArray(raw.truncatedStepIds)
     ? raw.truncatedStepIds.filter((item): item is string => typeof item === 'string' && item.length > 0)
     : undefined;
+  const typedAnswerStrippedStepIds = Array.isArray(raw.typedAnswerStrippedStepIds)
+    ? raw.typedAnswerStrippedStepIds.filter((item): item is string => typeof item === 'string' && item.length > 0)
+    : undefined;
 
   return {
     version: 1,
@@ -449,6 +467,7 @@ export function readRunDagCheckpoint(run: Run | undefined): FlowDagCheckpoint | 
     values,
     ...(stepMeta && Object.keys(stepMeta).length > 0 ? { stepMeta } : {}),
     ...(truncatedStepIds && truncatedStepIds.length > 0 ? { truncatedStepIds } : {}),
+    ...(typedAnswerStrippedStepIds && typedAnswerStrippedStepIds.length > 0 ? { typedAnswerStrippedStepIds } : {}),
     ...(isPlainRecord(raw.accumulatedUsage) ? { accumulatedUsage: raw.accumulatedUsage as RunUsage } : {}),
     ...(typeof raw.suspendedAtStepId === 'string' ? { suspendedAtStepId: raw.suspendedAtStepId } : {}),
     ...(typeof raw.attentionRequestId === 'string' ? { attentionRequestId: raw.attentionRequestId } : {}),
@@ -468,14 +487,21 @@ function mergeRunStepResults(
   checkpointSteps: Record<string, FlowStepExecutionState> | undefined,
   liveSteps: Record<string, FlowStepExecutionState> | undefined,
   initialTruncatedStepIds?: readonly string[],
+  initialTypedAnswerStrippedStepIds?: readonly string[],
 ): {
   stepResults: Record<string, FlowStepExecutionState>;
   truncatedStepIds: Set<string>;
+  typedAnswerStrippedStepIds: Set<string>;
 } {
   const merged: Record<string, FlowStepExecutionState> = { ...(liveSteps ?? {}) };
   const remainingTruncated = new Set<string>(initialTruncatedStepIds ?? []);
+  const remainingTypedStripped = new Set<string>(initialTypedAnswerStrippedStepIds ?? []);
   if (!checkpointSteps) {
-    return { stepResults: merged, truncatedStepIds: remainingTruncated };
+    return {
+      stepResults: merged,
+      truncatedStepIds: remainingTruncated,
+      typedAnswerStrippedStepIds: remainingTypedStripped,
+    };
   }
   for (const [stepId, cpState] of Object.entries(checkpointSteps)) {
     const live = merged[stepId];
@@ -488,24 +514,31 @@ function mergeRunStepResults(
     );
     if (sameDoneExecution && live) {
       const outputWasTruncated = typeof cpState.output === 'string' && cpState.output.endsWith(TRUNCATION_SUFFIX);
+      const outputRecovered =
+        !outputWasTruncated ||
+        (typeof live.output === 'string' &&
+          !live.output.endsWith(TRUNCATION_SUFFIX) &&
+          live.output.length > (cpState.output?.length ?? 0));
+      const typedWasStripped =
+        remainingTypedStripped.has(stepId) ||
+        (remainingTruncated.has(stepId) && !outputWasTruncated && cpState.typedAnswer === undefined);
+      const typedRecovered = !typedWasStripped || live.typedAnswer !== undefined;
       const recoveredOutput =
         typeof live.output === 'string' &&
         (cpState.output === undefined || live.output.length > cpState.output.length || !outputWasTruncated)
           ? live.output
           : cpState.output;
       const recoveredTypedAnswer = live.typedAnswer !== undefined ? live.typedAnswer : cpState.typedAnswer;
-      const recoveredFromLive =
-        (!outputWasTruncated ||
-          (typeof live.output === 'string' &&
-            !live.output.endsWith(TRUNCATION_SUFFIX) &&
-            live.output.length > (cpState.output?.length ?? 0))) &&
-        (cpState.typedAnswer !== undefined || live.typedAnswer !== undefined || outputWasTruncated);
+      const recoveredFromLive = outputRecovered && typedRecovered;
 
       merged[stepId] = {
         ...cpState,
         ...(recoveredOutput !== undefined ? { output: recoveredOutput } : {}),
         ...(recoveredTypedAnswer !== undefined ? { typedAnswer: recoveredTypedAnswer } : {}),
       };
+      if (typedRecovered) {
+        remainingTypedStripped.delete(stepId);
+      }
       if (remainingTruncated.has(stepId) && recoveredFromLive) {
         remainingTruncated.delete(stepId);
       }
@@ -513,7 +546,11 @@ function mergeRunStepResults(
       merged[stepId] = cpState;
     }
   }
-  return { stepResults: merged, truncatedStepIds: remainingTruncated };
+  return {
+    stepResults: merged,
+    truncatedStepIds: remainingTruncated,
+    typedAnswerStrippedStepIds: remainingTypedStripped,
+  };
 }
 
 /**
@@ -532,10 +569,11 @@ export function extractResumableCheckpointFromRun(
   const checkpoint = readRunDagCheckpoint(run);
   if (checkpoint) {
     if (checkpoint.flowId !== expectedFlowId) return undefined;
-    const { stepResults, truncatedStepIds } = mergeRunStepResults(
+    const { stepResults, truncatedStepIds, typedAnswerStrippedStepIds } = mergeRunStepResults(
       checkpoint.stepResults,
       liveSteps,
       checkpoint.truncatedStepIds,
+      checkpoint.typedAnswerStrippedStepIds,
     );
     return finalizeCheckpointWithTruncated(
       {
@@ -543,6 +581,7 @@ export function extractResumableCheckpointFromRun(
         stepResults,
       },
       truncatedStepIds,
+      typedAnswerStrippedStepIds,
     );
   }
   if (!liveSteps || typeof run.result?.definitionVersion !== 'number') {
@@ -611,6 +650,7 @@ export function loadPriorStepCandidates(params: {
       checkpoint?.stepResults,
       liveSteps,
       checkpoint?.truncatedStepIds,
+      checkpoint?.typedAnswerStrippedStepIds,
     );
     const runDefVersion =
       checkpoint?.definitionVersion ??

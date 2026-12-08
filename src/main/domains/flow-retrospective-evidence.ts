@@ -30,6 +30,36 @@ export interface ResolvedMcpToolInfo {
   inputSchema?: Record<string, unknown>;
 }
 
+function summarizeStepResultsForEvidence(raw: unknown): Record<string, unknown> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const entries = Object.entries(raw as Record<string, unknown>).filter(([, val]) =>
+    Boolean(val && typeof val === 'object' && !Array.isArray(val)),
+  );
+  if (entries.length === 0) return undefined;
+  const isFailureEntry = ([, val]: [string, unknown]): boolean => {
+    const status =
+      typeof (val as Record<string, unknown>).status === 'string' ? (val as Record<string, unknown>).status : 'unknown';
+    return status === 'failed' || status === 'unknown';
+  };
+  const prioritized = [...entries.filter(isFailureEntry), ...entries.filter((entry) => !isFailureEntry(entry))];
+  const summary: Record<string, unknown> = {};
+  for (const [stepId, val] of prioritized.slice(0, 20)) {
+    const rec = val as Record<string, unknown>;
+    const status = typeof rec.status === 'string' ? rec.status : 'unknown';
+    const isFailed = status === 'failed' || status === 'unknown';
+    const rawError = typeof rec.error === 'string' ? rec.error : undefined;
+    const rawOutput = typeof rec.output === 'string' ? rec.output : undefined;
+    summary[stepId] = {
+      status,
+      ...(typeof rec.required === 'boolean' ? { required: rec.required } : {}),
+      ...(typeof rec.branch === 'string' ? { branch: rec.branch } : {}),
+      ...(rawError ? { error: redactText(rawError, 200) } : {}),
+      ...(isFailed && rawOutput?.trim() ? { outputExcerpt: redactText(rawOutput.trim(), 200) } : {}),
+    };
+  }
+  return Object.keys(summary).length > 0 ? summary : undefined;
+}
+
 function pruneRunForEvidence(r: Run, isBaseline: boolean): unknown {
   const steps = Array.isArray(r.steps) ? r.steps : [];
   const firstFailIdx = steps.findIndex((s) => s.status === 'failed' || s.status === 'unknown');
@@ -41,6 +71,7 @@ function pruneRunForEvidence(r: Run, isBaseline: boolean): unknown {
           s.status === 'unknown' ||
           (firstFailIdx >= 0 && idx >= Math.max(0, firstFailIdx - 2) && idx < firstFailIdx),
       );
+  const stepSummary = summarizeStepResultsForEvidence(r.result?.stepResults);
 
   const summaryObj = {
     runId: r.id,
@@ -57,7 +88,7 @@ function pruneRunForEvidence(r: Run, isBaseline: boolean): unknown {
           },
         }
       : {}),
-    ...(r.error ? { error: r.error } : {}),
+    ...(r.error ? { error: redactText(r.error, 200) } : {}),
     ...(r.errorDetail
       ? {
           errorDetail: {
@@ -75,16 +106,16 @@ function pruneRunForEvidence(r: Run, isBaseline: boolean): unknown {
       : {}),
     ...(r.result?.browserAuthRequired ? { browserAuthRequired: r.result.browserAuthRequired } : {}),
     ...(r.result?.unattendedBlocked ? { unattendedBlocked: r.result.unattendedBlocked } : {}),
-    ...(r.result?.stepResults ? { stepResults: r.result.stepResults } : {}),
     prunedSteps: selectedSteps.slice(0, 8).map((s) => ({
       name: s.name,
       label: redactText(s.label, 120),
       status: s.status,
-      ...(s.error ? { error: s.error } : {}),
+      ...(s.error ? { error: redactText(s.error, 200) } : {}),
       ...(s.errorDetail ? { errorDetail: redactText(s.errorDetail, 500) } : {}),
       ...(s.inputPreview ? { inputPreview: redactText(s.inputPreview, 300) } : {}),
       ...(s.outputPreview ? { outputPreview: redactText(s.outputPreview, 300) } : {}),
     })),
+    ...(stepSummary ? { stepResults: stepSummary } : {}),
     ...(r.text?.trim() ? { outputTail: redactText(r.text.slice(-500), 400) } : {}),
     ...(r.request.input && Object.keys(r.request.input).length > 0
       ? { inputPreview: redactObjectToJson(r.request.input, 300) }
@@ -203,7 +234,10 @@ export function buildRetrospectivePreparedRun(params: {
   for (const r of versionRuns) {
     statusCounts[r.status] = (statusCounts[r.status] ?? 0) + 1;
     const c = classifyFlowRun(r, new Set());
-    for (const code of c.errorCodes) errorCounts[code] = (errorCounts[code] ?? 0) + 1;
+    for (const code of c.errorCodes) {
+      const safeCode = redactText(code, 120);
+      errorCounts[safeCode] = (errorCounts[safeCode] ?? 0) + 1;
+    }
     for (const sid of c.failingStepIds) failingStepCounts[sid] = (failingStepCounts[sid] ?? 0) + 1;
   }
   const statsSection = clipSection(

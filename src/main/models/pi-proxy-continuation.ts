@@ -11,10 +11,15 @@ interface AuthorizedSteerEntry {
   revoked: boolean;
 }
 
+function isResponsesProtocol(protocol: ModelProtocol): boolean {
+  return protocol === 'openai-responses' || protocol === 'azure-openai-responses';
+}
+
 export interface AuthorizedSteerMatch {
   readonly messageSteerByIndex: ReadonlyMap<number, string>;
   readonly responsesSteerByIndex: ReadonlyMap<number, string>;
   readonly anthropicToolResultSteersByIndex: ReadonlyMap<number, readonly string[]>;
+  readonly geminiSteerByIndex: ReadonlyMap<number, string>;
   readonly hasNewSteer: boolean;
   markConsumed(): void;
 }
@@ -25,6 +30,7 @@ export interface AuthorizedSteerLedger {
     protocol: ModelProtocol;
     upstreamMessages: readonly Data[];
     upstreamResponsesItems: readonly Data[];
+    upstreamGeminiContents?: readonly Data[];
   }): AuthorizedSteerMatch;
 }
 
@@ -69,6 +75,26 @@ function extractPureResponsesUserText(item: Data): string | undefined {
   return extractPureUserMessageText(item);
 }
 
+function extractPureGeminiUserText(item: Data): string | undefined {
+  if (item.role !== 'user' || !Array.isArray(item.parts) || item.parts.length === 0) return undefined;
+  const texts: string[] = [];
+  for (const part of item.parts) {
+    const rec = record(part);
+    if (
+      typeof rec.text === 'string' &&
+      rec.functionCall === undefined &&
+      rec.functionResponse === undefined &&
+      rec.inlineData === undefined &&
+      rec.fileData === undefined
+    ) {
+      texts.push(rec.text);
+    } else {
+      return undefined;
+    }
+  }
+  return texts.join('\n');
+}
+
 /**
  * Tracks host-authorized mid-run steered user messages in FIFO order across all three
  * Pi proxy wire protocols while ensuring Pi's initial placeholder prompt is never matched.
@@ -103,10 +129,16 @@ export function createAuthorizedSteerLedger(initialPromptPlaceholder: string): A
         if (idx >= 0) entries.splice(idx, 1);
       };
     },
-    matchContinuation({ protocol, upstreamMessages, upstreamResponsesItems }): AuthorizedSteerMatch {
+    matchContinuation({
+      protocol,
+      upstreamMessages,
+      upstreamResponsesItems,
+      upstreamGeminiContents = [],
+    }): AuthorizedSteerMatch {
       const messageSteerByIndex = new Map<number, string>();
       const responsesSteerByIndex = new Map<number, string>();
       const anthropicToolResultSteersByIndex = new Map<number, readonly string[]>();
+      const geminiSteerByIndex = new Map<number, string>();
       const newlyMatched: AuthorizedSteerEntry[] = [];
       if (entries.length > 0) {
         let steerCursor = 0;
@@ -153,7 +185,7 @@ export function createAuthorizedSteerLedger(initialPromptPlaceholder: string): A
           }
           return undefined;
         };
-        if (protocol === 'openai-responses') {
+        if (isResponsesProtocol(protocol)) {
           const firstUserIdx = upstreamResponsesItems.findIndex(
             (item) => item.role === 'user' && (item.type === undefined || item.type === 'message'),
           );
@@ -163,6 +195,16 @@ export function createAuthorizedSteerLedger(initialPromptPlaceholder: string): A
               if (text === undefined) continue;
               const matched = matchNext(text);
               if (matched !== undefined) responsesSteerByIndex.set(idx, matched);
+            }
+          }
+        } else if (protocol === 'google-generative-ai') {
+          const firstUserIdx = upstreamGeminiContents.findIndex((item) => item.role === 'user');
+          if (firstUserIdx >= 0) {
+            for (let idx = firstUserIdx + 1; idx < upstreamGeminiContents.length; idx += 1) {
+              const text = extractPureGeminiUserText(upstreamGeminiContents[idx]!);
+              if (text === undefined) continue;
+              const matched = matchNext(text);
+              if (matched !== undefined) geminiSteerByIndex.set(idx, matched);
             }
           }
         } else {
@@ -194,6 +236,7 @@ export function createAuthorizedSteerLedger(initialPromptPlaceholder: string): A
         messageSteerByIndex,
         responsesSteerByIndex,
         anthropicToolResultSteersByIndex,
+        geminiSteerByIndex,
         hasNewSteer: newlyMatched.length > 0,
         markConsumed() {
           for (const entry of newlyMatched) {
@@ -207,11 +250,11 @@ export function createAuthorizedSteerLedger(initialPromptPlaceholder: string): A
 
 /**
  * Normalizes Pi tool call identifiers across wire protocols.
- * For `openai-responses`, Pi encodes composite `call_id|item_id` identifiers when
- * invoking `/tool`, while subsequent `function_call_output` items reference only `call_id`.
+ * For `openai-responses` and `azure-openai-responses`, Pi encodes composite `call_id|item_id`
+ * identifiers when invoking `/tool`, while subsequent `function_call_output` items reference only `call_id`.
  */
 export function normalizePiToolCallId(rawId: string, protocol: ModelProtocol): string {
-  if (protocol !== 'openai-responses') return rawId;
+  if (!isResponsesProtocol(protocol)) return rawId;
   const sep = rawId.indexOf('|');
   return sep > 0 ? rawId.slice(0, sep) : rawId;
 }

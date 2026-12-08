@@ -5,8 +5,9 @@ import { pipeline } from 'node:stream/promises';
 import { modelProtocol, type ModelProtocol } from '../../../shared/provider-presets';
 import type { Data } from '../../../shared/host';
 import { redactText } from '../../diagnostics/redact';
-import { applyOpenAiChatCompat, resolveProviderCompat } from '../model-compat';
+import { applyAnthropicCompat, applyOpenAiChatCompat, resolveProviderCompat } from '../model-compat';
 import { endpoint, readLimited } from '../network';
+import { sanitizeProxyQuery } from '../pi-proxy-helpers';
 import { record, str, type Connection, type Credentials } from '../types';
 
 const MAX_BRIDGE_BODY_BYTES = 16 * 1024 * 1024;
@@ -259,7 +260,7 @@ export function anthropicToResponsesPayload(body: Data, modelId: string): Data {
   };
 }
 
-export function anthropicToGeminiPayload(body: Data): Data {
+export function anthropicToGeminiPayload(body: Data, thoughtSignatures?: ReadonlyMap<string, string>): Data {
   const systemText = extractAnthropicSystemText(body.system);
   const contents: Data[] = [];
   const toolUseIdToName = new Map<string, string>();
@@ -283,7 +284,18 @@ export function anthropicToGeminiPayload(body: Data): Data {
           const toolId = str(block.id);
           const toolName = str(block.name) ?? 'tool';
           if (toolId) toolUseIdToName.set(toolId, toolName);
-          parts.push({ functionCall: { name: toolName, args: record(block.input) } });
+          const thoughtSignature =
+            str(block.thoughtSignature) ??
+            str(block.thought_signature) ??
+            (toolId ? thoughtSignatures?.get(toolId) : undefined);
+          parts.push({
+            functionCall: {
+              ...(toolId ? { id: toolId } : {}),
+              name: toolName,
+              args: record(block.input),
+            },
+            ...(thoughtSignature ? { thoughtSignature } : {}),
+          });
         } else if (type === 'tool_result') {
           const toolId = str(block.tool_use_id) ?? '';
           const toolName = toolUseIdToName.get(toolId) ?? 'tool';
@@ -298,6 +310,7 @@ export function anthropicToGeminiPayload(body: Data): Data {
                 : JSON.stringify(block.content ?? '');
           parts.push({
             functionResponse: {
+              ...(toolId ? { id: toolId } : {}),
               name: toolName,
               response: { result: resultText },
             },
@@ -339,26 +352,36 @@ async function streamTranslatedToAnthropicSse(
   protocol: ModelProtocol,
   modelId: string,
   res: ServerResponse,
+  options: {
+    nonStreaming?: boolean;
+    geminiThoughtSignatures?: Map<string, string>;
+  } = {},
 ): Promise<void> {
-  res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache' });
+  const nonStreaming = options.nonStreaming === true;
   const msgId = `msg_${randomUUID().replace(/-/gu, '').slice(0, 24)}`;
-  writeAnthropicSse(res, 'message_start', {
-    type: 'message_start',
-    message: {
-      id: msgId,
-      type: 'message',
-      role: 'assistant',
-      model: modelId,
-      content: [],
-      stop_reason: null,
-      stop_sequence: null,
-      usage: { input_tokens: 0, output_tokens: 0 },
-    },
-  });
+  if (!nonStreaming) {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache' });
+    writeAnthropicSse(res, 'message_start', {
+      type: 'message_start',
+      message: {
+        id: msgId,
+        type: 'message',
+        role: 'assistant',
+        model: modelId,
+        content: [],
+        stop_reason: null,
+        stop_sequence: null,
+        usage: { input_tokens: 0, output_tokens: 0 },
+      },
+    });
+  }
 
   let nextBlockIndex = 0;
   let thinkingBlockIndex: number | undefined;
   let textBlockIndex: number | undefined;
+  let collectedThinking = '';
+  let collectedText = '';
+  const collectedTools = new Map<string, { id: string; name: string; partialJson: string }>();
   const toolBlocksByKey = new Map<string, number>();
   const itemIdToCallId = new Map<string, string>();
   let stopReason = 'end_turn';
@@ -367,16 +390,22 @@ async function streamTranslatedToAnthropicSse(
 
   const closeOpenTextOrThinking = () => {
     if (thinkingBlockIndex !== undefined) {
-      writeAnthropicSse(res, 'content_block_stop', { type: 'content_block_stop', index: thinkingBlockIndex });
+      if (!nonStreaming) {
+        writeAnthropicSse(res, 'content_block_stop', { type: 'content_block_stop', index: thinkingBlockIndex });
+      }
       thinkingBlockIndex = undefined;
     }
     if (textBlockIndex !== undefined) {
-      writeAnthropicSse(res, 'content_block_stop', { type: 'content_block_stop', index: textBlockIndex });
+      if (!nonStreaming) {
+        writeAnthropicSse(res, 'content_block_stop', { type: 'content_block_stop', index: textBlockIndex });
+      }
       textBlockIndex = undefined;
     }
   };
   const emitThinking = (delta: string) => {
     if (!delta) return;
+    collectedThinking += delta;
+    if (nonStreaming) return;
     if (thinkingBlockIndex === undefined) {
       thinkingBlockIndex = nextBlockIndex++;
       writeAnthropicSse(res, 'content_block_start', {
@@ -393,6 +422,8 @@ async function streamTranslatedToAnthropicSse(
   };
   const emitText = (delta: string) => {
     if (!delta) return;
+    collectedText += delta;
+    if (nonStreaming) return;
     if (thinkingBlockIndex !== undefined) {
       writeAnthropicSse(res, 'content_block_stop', { type: 'content_block_stop', index: thinkingBlockIndex });
       thinkingBlockIndex = undefined;
@@ -412,6 +443,13 @@ async function streamTranslatedToAnthropicSse(
     });
   };
   const emitToolDelta = (key: string, id: string, name: string, partialJson: string) => {
+    let collected = collectedTools.get(key);
+    if (!collected) {
+      collected = { id, name, partialJson: '' };
+      collectedTools.set(key, collected);
+    }
+    if (partialJson) collected.partialJson += partialJson;
+    if (nonStreaming) return;
     closeOpenTextOrThinking();
     let idx = toolBlocksByKey.get(key);
     if (idx === undefined) {
@@ -436,10 +474,110 @@ async function streamTranslatedToAnthropicSse(
     const reader = upstream.body.getReader();
     const decoder = new TextDecoder();
     let buf = '';
+    const processSseLine = (line: string) => {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith('data:')) return;
+      const rawData = trimmed.slice(5).trim();
+      if (!rawData || rawData === '[DONE]') return;
+      let parsed: Data;
+      try {
+        parsed = record(JSON.parse(rawData));
+      } catch {
+        return;
+      }
+      if (protocol === 'openai-chat' || protocol === 'mistral-conversations') {
+        const usage = record(parsed.usage);
+        if (typeof usage.prompt_tokens === 'number') inputTokens = Math.round(usage.prompt_tokens);
+        if (typeof usage.completion_tokens === 'number') outputTokens = Math.round(usage.completion_tokens);
+        const choices = Array.isArray(parsed.choices) ? parsed.choices : [];
+        const choice = choices.length > 0 ? record(choices[0]) : undefined;
+        if (!choice) return;
+        const delta = record(choice.delta);
+        if (typeof delta.reasoning_content === 'string') emitThinking(delta.reasoning_content);
+        if (typeof delta.content === 'string') emitText(delta.content);
+        if (Array.isArray(delta.tool_calls)) {
+          for (const rawTc of delta.tool_calls) {
+            const tc = record(rawTc);
+            const fn = record(tc.function);
+            const key = String(tc.index ?? tc.id ?? '0');
+            const tcId = str(tc.id) ?? `toolu_${key}`;
+            const tcName = str(fn.name) ?? 'tool';
+            const tcArgs = typeof fn.arguments === 'string' ? fn.arguments : '';
+            emitToolDelta(key, tcId, tcName, tcArgs);
+          }
+        }
+        const finish = str(choice.finish_reason);
+        if (finish === 'tool_calls') stopReason = 'tool_use';
+        else if (finish === 'length') stopReason = 'max_tokens';
+      } else if (protocol === 'openai-responses' || protocol === 'azure-openai-responses') {
+        const evType = str(parsed.type);
+        if (evType === 'response.reasoning_summary_text.delta' || evType === 'response.reasoning_text.delta') {
+          if (typeof parsed.delta === 'string') emitThinking(parsed.delta);
+        } else if (evType === 'response.output_text.delta') {
+          if (typeof parsed.delta === 'string') emitText(parsed.delta);
+        } else if (evType === 'response.output_item.added') {
+          const item = record(parsed.item);
+          if (item.type === 'function_call') {
+            const callId = str(item.call_id) ?? str(item.id) ?? `toolu_${nextBlockIndex}`;
+            const itemId = str(item.id);
+            if (itemId) itemIdToCallId.set(itemId, callId);
+            emitToolDelta(callId, callId, str(item.name) ?? 'tool', '');
+          }
+        } else if (evType === 'response.function_call_arguments.delta') {
+          const rawItemId = str(parsed.item_id);
+          const key =
+            str(parsed.call_id) ?? (rawItemId ? itemIdToCallId.get(rawItemId) : undefined) ?? rawItemId ?? '0';
+          if (typeof parsed.delta === 'string') {
+            emitToolDelta(key, key, 'tool', parsed.delta);
+          }
+        } else if (evType === 'response.completed') {
+          const respObj = record(parsed.response);
+          const usage = record(respObj.usage);
+          if (typeof usage.input_tokens === 'number') inputTokens = Math.round(usage.input_tokens);
+          if (typeof usage.output_tokens === 'number') outputTokens = Math.round(usage.output_tokens);
+          if (collectedTools.size > 0) stopReason = 'tool_use';
+        }
+      } else if (protocol === 'google-generative-ai') {
+        const meta = record(parsed.usageMetadata);
+        if (typeof meta.promptTokenCount === 'number') inputTokens = Math.round(meta.promptTokenCount);
+        if (typeof meta.candidatesTokenCount === 'number') outputTokens = Math.round(meta.candidatesTokenCount);
+        const candidates = Array.isArray(parsed.candidates) ? parsed.candidates : [];
+        const first = candidates.length > 0 ? record(candidates[0]) : undefined;
+        const parts = Array.isArray(record(first?.content).parts) ? (record(first?.content).parts as Data[]) : [];
+        for (const rawPart of parts) {
+          const part = record(rawPart);
+          if (part.thought === true && typeof part.text === 'string') emitThinking(part.text);
+          else if (typeof part.text === 'string') emitText(part.text);
+          else if (part.functionCall && typeof part.functionCall === 'object') {
+            const fc = record(part.functionCall);
+            const callId = str(fc.id) ?? `toolu_${randomUUID().slice(0, 8)}`;
+            const thoughtSig =
+              str(part.thoughtSignature) ??
+              str(part.thought_signature) ??
+              str(fc.thoughtSignature) ??
+              str(fc.thought_signature);
+            if (thoughtSig && options.geminiThoughtSignatures) {
+              if (options.geminiThoughtSignatures.size >= 256) {
+                const oldest = options.geminiThoughtSignatures.keys().next().value;
+                if (oldest !== undefined) options.geminiThoughtSignatures.delete(oldest);
+              }
+              options.geminiThoughtSignatures.set(callId, thoughtSig);
+            }
+            emitToolDelta(callId, callId, str(fc.name) ?? 'tool', JSON.stringify(fc.args ?? {}));
+            stopReason = 'tool_use';
+          }
+        }
+      }
+    };
+    let finished = false;
     try {
       for (;;) {
         const { done, value } = await reader.read();
-        if (done) break;
+        if (done) {
+          finished = true;
+          buf += decoder.decode();
+          break;
+        }
         buf += decoder.decode(value, { stream: true });
         if (buf.length > MAX_SSE_BUFFER_BYTES) {
           throw new Error('Upstream SSE event exceeded buffer limit');
@@ -447,92 +585,49 @@ async function streamTranslatedToAnthropicSse(
         const lines = buf.split(/\r?\n/u);
         buf = lines.pop() ?? '';
         for (const line of lines) {
-          const trimmed = line.trim();
-          if (!trimmed.startsWith('data:')) continue;
-          const rawData = trimmed.slice(5).trim();
-          if (!rawData || rawData === '[DONE]') continue;
-          let parsed: Data;
-          try {
-            parsed = record(JSON.parse(rawData));
-          } catch {
-            continue;
-          }
-          if (protocol === 'openai-chat' || protocol === 'mistral-conversations') {
-            const usage = record(parsed.usage);
-            if (typeof usage.prompt_tokens === 'number') inputTokens = Math.round(usage.prompt_tokens);
-            if (typeof usage.completion_tokens === 'number') outputTokens = Math.round(usage.completion_tokens);
-            const choices = Array.isArray(parsed.choices) ? parsed.choices : [];
-            const choice = choices.length > 0 ? record(choices[0]) : undefined;
-            if (!choice) continue;
-            const delta = record(choice.delta);
-            if (typeof delta.reasoning_content === 'string') emitThinking(delta.reasoning_content);
-            if (typeof delta.content === 'string') emitText(delta.content);
-            if (Array.isArray(delta.tool_calls)) {
-              for (const rawTc of delta.tool_calls) {
-                const tc = record(rawTc);
-                const fn = record(tc.function);
-                const key = String(tc.index ?? tc.id ?? '0');
-                const tcId = str(tc.id) ?? `toolu_${key}`;
-                const tcName = str(fn.name) ?? 'tool';
-                const tcArgs = typeof fn.arguments === 'string' ? fn.arguments : '';
-                emitToolDelta(key, tcId, tcName, tcArgs);
-              }
-            }
-            const finish = str(choice.finish_reason);
-            if (finish === 'tool_calls') stopReason = 'tool_use';
-            else if (finish === 'length') stopReason = 'max_tokens';
-          } else if (protocol === 'openai-responses' || protocol === 'azure-openai-responses') {
-            const evType = str(parsed.type);
-            if (evType === 'response.reasoning_summary_text.delta' || evType === 'response.reasoning_text.delta') {
-              if (typeof parsed.delta === 'string') emitThinking(parsed.delta);
-            } else if (evType === 'response.output_text.delta') {
-              if (typeof parsed.delta === 'string') emitText(parsed.delta);
-            } else if (evType === 'response.output_item.added') {
-              const item = record(parsed.item);
-              if (item.type === 'function_call') {
-                const callId = str(item.call_id) ?? str(item.id) ?? `toolu_${nextBlockIndex}`;
-                const itemId = str(item.id);
-                if (itemId) itemIdToCallId.set(itemId, callId);
-                emitToolDelta(callId, callId, str(item.name) ?? 'tool', '');
-              }
-            } else if (evType === 'response.function_call_arguments.delta') {
-              const rawItemId = str(parsed.item_id);
-              const key =
-                str(parsed.call_id) ?? (rawItemId ? itemIdToCallId.get(rawItemId) : undefined) ?? rawItemId ?? '0';
-              if (typeof parsed.delta === 'string') {
-                emitToolDelta(key, key, 'tool', parsed.delta);
-              }
-            } else if (evType === 'response.completed') {
-              const respObj = record(parsed.response);
-              const usage = record(respObj.usage);
-              if (typeof usage.input_tokens === 'number') inputTokens = Math.round(usage.input_tokens);
-              if (typeof usage.output_tokens === 'number') outputTokens = Math.round(usage.output_tokens);
-              if (toolBlocksByKey.size > 0) stopReason = 'tool_use';
-            }
-          } else if (protocol === 'google-generative-ai') {
-            const meta = record(parsed.usageMetadata);
-            if (typeof meta.promptTokenCount === 'number') inputTokens = Math.round(meta.promptTokenCount);
-            if (typeof meta.candidatesTokenCount === 'number') outputTokens = Math.round(meta.candidatesTokenCount);
-            const candidates = Array.isArray(parsed.candidates) ? parsed.candidates : [];
-            const first = candidates.length > 0 ? record(candidates[0]) : undefined;
-            const parts = Array.isArray(record(first?.content).parts) ? (record(first?.content).parts as Data[]) : [];
-            for (const rawPart of parts) {
-              const part = record(rawPart);
-              if (part.thought === true && typeof part.text === 'string') emitThinking(part.text);
-              else if (typeof part.text === 'string') emitText(part.text);
-              else if (part.functionCall && typeof part.functionCall === 'object') {
-                const fc = record(part.functionCall);
-                const callId = `toolu_${randomUUID().slice(0, 8)}`;
-                emitToolDelta(callId, callId, str(fc.name) ?? 'tool', JSON.stringify(fc.args ?? {}));
-                stopReason = 'tool_use';
-              }
-            }
-          }
+          processSseLine(line);
+        }
+      }
+      if (buf.trim()) {
+        for (const line of buf.split(/\r?\n/u)) {
+          processSseLine(line);
         }
       }
     } finally {
+      if (!finished) {
+        await reader.cancel().catch(() => {});
+      }
       reader.releaseLock();
     }
+  }
+
+  if (nonStreaming) {
+    const content: Data[] = [];
+    if (collectedThinking) content.push({ type: 'thinking', thinking: collectedThinking });
+    if (collectedText) content.push({ type: 'text', text: collectedText });
+    for (const tool of collectedTools.values()) {
+      let parsedInput: Data = {};
+      try {
+        parsedInput = tool.partialJson.trim() ? record(JSON.parse(tool.partialJson)) : {};
+      } catch {
+        parsedInput = {};
+      }
+      content.push({ type: 'tool_use', id: tool.id, name: tool.name, input: parsedInput });
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(
+      JSON.stringify({
+        id: msgId,
+        type: 'message',
+        role: 'assistant',
+        model: modelId,
+        content,
+        stop_reason: stopReason,
+        stop_sequence: null,
+        usage: { input_tokens: inputTokens, output_tokens: outputTokens },
+      }),
+    );
+    return;
   }
 
   closeOpenTextOrThinking();
@@ -548,6 +643,33 @@ async function streamTranslatedToAnthropicSse(
   res.end();
 }
 
+function resolveAzureResponsesTarget(
+  destination: string,
+  rawQuery: string,
+  protocol: ModelProtocol,
+): { destination: string; path: 'responses' | `responses?${string}` } {
+  if (protocol !== 'azure-openai-responses') {
+    return { destination, path: 'responses' };
+  }
+  let cleanDestination = destination;
+  let baseQuery = '';
+  try {
+    const parsed = new URL(destination);
+    if (parsed.search) {
+      baseQuery = sanitizeProxyQuery(parsed.search.slice(1), protocol);
+      cleanDestination = `${parsed.origin}${parsed.pathname.replace(/\/+$/u, '')}`;
+    }
+  } catch {
+    // Keep original destination; endpoint() validates URLs.
+  }
+  const reqQuery = sanitizeProxyQuery(rawQuery, protocol);
+  const effectiveQuery = reqQuery || baseQuery;
+  return {
+    destination: cleanDestination,
+    path: effectiveQuery ? (`responses?${effectiveQuery}` as `responses?${string}`) : 'responses',
+  };
+}
+
 /**
  * Starts an ephemeral 127.0.0.1 Anthropic Messages compatibility bridge so Claude Code CLI
  * can execute turns against any third-party API or OAuth provider without exposing credentials.
@@ -555,6 +677,7 @@ async function streamTranslatedToAnthropicSse(
 export async function startAnthropicCompatBridge(params: {
   connection: Connection;
   credentials: Credentials;
+  refreshCredentials?: () => Promise<Credentials | undefined>;
   modelId: string;
   endpointOverride?: string;
   protocolOverride?: ModelProtocol;
@@ -566,6 +689,44 @@ export async function startAnthropicCompatBridge(params: {
   if (!destination) {
     throw new Error('Bridge requires a configured upstream baseUrl');
   }
+  let activeCredentials = params.credentials;
+  let inflightRefresh: Promise<Credentials | undefined> | undefined;
+  const geminiThoughtSignatures = new Map<string, string>();
+  const refreshOnce = async (): Promise<Credentials | undefined> => {
+    if (!params.refreshCredentials) return undefined;
+    if (!inflightRefresh) {
+      inflightRefresh = params
+        .refreshCredentials()
+        .then((refreshed) => {
+          if (refreshed) {
+            activeCredentials = { ...activeCredentials, ...refreshed };
+          }
+          return refreshed;
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          inflightRefresh = undefined;
+        });
+    }
+    return await inflightRefresh;
+  };
+  const dispatchWithRefresh = async (send: (creds: Credentials) => Promise<Response>): Promise<Response> => {
+    const usedCreds = activeCredentials;
+    let upstream = await send(usedCreds);
+    if (upstream.status === 401 && params.refreshCredentials) {
+      void upstream.body?.cancel().catch(() => {});
+      if (usedCreds !== activeCredentials) {
+        upstream = await send(activeCredentials);
+      } else {
+        const refreshed = await refreshOnce();
+        if (refreshed) {
+          upstream = await send(activeCredentials);
+        }
+      }
+    }
+    return upstream;
+  };
+
   const bridgeAbort = new AbortController();
   const onOuterAbort = () => bridgeAbort.abort();
   params.signal.addEventListener('abort', onOuterAbort, { once: true });
@@ -577,7 +738,10 @@ export async function startAnthropicCompatBridge(params: {
           res.writeHead(405).end();
           return;
         }
-        const pathOnly = (req.url ?? '').split('?', 1)[0];
+        const reqUrl = req.url ?? '';
+        const qIdx = reqUrl.indexOf('?');
+        const pathOnly = qIdx >= 0 ? reqUrl.slice(0, qIdx) : reqUrl;
+        const rawQuery = qIdx >= 0 ? reqUrl.slice(qIdx + 1) : '';
         if (pathOnly !== '/v1/messages' && pathOnly !== '/messages') {
           res.writeHead(404).end();
           return;
@@ -588,6 +752,7 @@ export async function startAnthropicCompatBridge(params: {
           return;
         }
         const incoming = await readJsonBody(req);
+        const nonStreaming = incoming.stream === false;
         const reqAbort = new AbortController();
         res.once('close', () => {
           if (!res.writableEnded) reqAbort.abort();
@@ -595,13 +760,25 @@ export async function startAnthropicCompatBridge(params: {
         const signal = AbortSignal.any([bridgeAbort.signal, params.signal, reqAbort.signal]);
         if (protocol === 'anthropic-messages') {
           const upstreamPath = destination.endsWith('/v1') ? 'messages' : 'v1/messages';
-          const upstream = await endpoint(destination, upstreamPath, params.credentials, {
-            signal,
-            protocol,
-            authMode: params.connection.authMode,
+          const compat = resolveProviderCompat({
             presetId: params.connection.presetId,
-            body: JSON.stringify({ ...incoming, model: params.modelId }),
+            baseUrl: destination,
+            modelId: params.modelId,
+            protocol,
           });
+          const effort = str(record(incoming.output_config).effort);
+          const passthroughBody = JSON.stringify(
+            applyAnthropicCompat({ ...incoming, model: params.modelId }, compat, effort),
+          );
+          const upstream = await dispatchWithRefresh((creds) =>
+            endpoint(destination, upstreamPath, creds, {
+              signal,
+              protocol,
+              authMode: params.connection.authMode,
+              presetId: params.connection.presetId,
+              body: passthroughBody,
+            }),
+          );
           if (!upstream.ok || !upstream.body) {
             const errText = redactText(await readLimited(upstream.body, 16_384).catch(() => ''), { maxLength: 512 });
             res.writeHead(upstream.status || 502, { 'Content-Type': 'application/json' });
@@ -617,23 +794,30 @@ export async function startAnthropicCompatBridge(params: {
 
         let upstreamRes: Response;
         if (protocol === 'openai-chat' || protocol === 'mistral-conversations') {
-          upstreamRes = await endpoint(destination, 'chat/completions', params.credentials, {
-            signal,
-            protocol,
-            authMode: params.connection.authMode,
-            presetId: params.connection.presetId,
-            body: JSON.stringify(
-              anthropicToOpenAiChatPayload(incoming, params.modelId, params.connection, destination, protocol),
-            ),
-          });
+          const chatBody = JSON.stringify(
+            anthropicToOpenAiChatPayload(incoming, params.modelId, params.connection, destination, protocol),
+          );
+          upstreamRes = await dispatchWithRefresh((creds) =>
+            endpoint(destination, 'chat/completions', creds, {
+              signal,
+              protocol,
+              authMode: params.connection.authMode,
+              presetId: params.connection.presetId,
+              body: chatBody,
+            }),
+          );
         } else if (protocol === 'openai-responses' || protocol === 'azure-openai-responses') {
-          upstreamRes = await endpoint(destination, 'responses', params.credentials, {
-            signal,
-            protocol,
-            authMode: params.connection.authMode,
-            presetId: params.connection.presetId,
-            body: JSON.stringify(anthropicToResponsesPayload(incoming, params.modelId)),
-          });
+          const target = resolveAzureResponsesTarget(destination, rawQuery, protocol);
+          const responsesBody = JSON.stringify(anthropicToResponsesPayload(incoming, params.modelId));
+          upstreamRes = await dispatchWithRefresh((creds) =>
+            endpoint(target.destination, target.path, creds, {
+              signal,
+              protocol,
+              authMode: params.connection.authMode,
+              presetId: params.connection.presetId,
+              body: responsesBody,
+            }),
+          );
         } else if (protocol === 'google-generative-ai') {
           if (!SAFE_GEMINI_MODEL_ID_RE.test(params.modelId) || params.modelId.includes('..')) {
             res.writeHead(400, { 'Content-Type': 'application/json' });
@@ -642,17 +826,15 @@ export async function startAnthropicCompatBridge(params: {
             );
             return;
           }
-          upstreamRes = await endpoint(
-            destination,
-            `models/${params.modelId}:streamGenerateContent?alt=sse`,
-            params.credentials,
-            {
+          const geminiBody = JSON.stringify(anthropicToGeminiPayload(incoming, geminiThoughtSignatures));
+          upstreamRes = await dispatchWithRefresh((creds) =>
+            endpoint(destination, `models/${params.modelId}:streamGenerateContent?alt=sse`, creds, {
               signal,
               protocol,
               authMode: params.connection.authMode,
               presetId: params.connection.presetId,
-              body: JSON.stringify(anthropicToGeminiPayload(incoming)),
-            },
+              body: geminiBody,
+            }),
           );
         } else {
           res.writeHead(400, { 'Content-Type': 'application/json' });
@@ -673,7 +855,10 @@ export async function startAnthropicCompatBridge(params: {
           );
           return;
         }
-        await streamTranslatedToAnthropicSse(upstreamRes, protocol, params.modelId, res);
+        await streamTranslatedToAnthropicSse(upstreamRes, protocol, params.modelId, res, {
+          nonStreaming,
+          geminiThoughtSignatures,
+        });
       } catch (err) {
         if (!res.headersSent) {
           const msg = redactText(err instanceof Error ? err.message : 'Bridge error', { maxLength: 512 });
@@ -685,6 +870,8 @@ export async function startAnthropicCompatBridge(params: {
       }
     })();
   });
+  server.requestTimeout = 0;
+  server.headersTimeout = 0;
 
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);

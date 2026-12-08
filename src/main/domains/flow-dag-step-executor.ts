@@ -717,6 +717,7 @@ export async function executeStepNode(params: {
   const messages: PreparedRun['messages'] = [{ role: 'system', content: baseSystem }, userMessage];
 
   return runInWorkBranch(async (): Promise<StepExecutionOutcome> => {
+    const requiresAnswerValidation = answerSpec.fields.length > 0;
     for (let tryNum = 0; tryNum < 2; tryNum++) {
       const subPrepared: PreparedRun = {
         ...execution.prepared,
@@ -728,7 +729,19 @@ export async function executeStepNode(params: {
           activeDagIteration: iteration,
         },
       };
-      const subExec = makeSubExecution(execution, subPrepared, step.id, iteration, streamHooks);
+      // Buffer raw streaming deltas during typed-answer validation so rejected draft attempts
+      // never leak invalid JSON into the live transcript; flush cleanly only once validated.
+      const bufferedAttemptEvents: FlowDagStepStreamEvent[] = [];
+      const attemptStreamHooks: FlowDagStreamHooks | undefined =
+        requiresAnswerValidation && streamHooks?.onStepDelta
+          ? {
+              onStepDelta(event) {
+                bufferedAttemptEvents.push(event);
+              },
+              hasStreamedToExecution: streamHooks.hasStreamedToExecution,
+            }
+          : streamHooks;
+      const subExec = makeSubExecution(execution, subPrepared, step.id, iteration, attemptStreamHooks);
       const res = await executeModelStep(subExec);
       onDirectModelUsage(extractUsageFromResult(res.data));
       if (execution.signal.aborted) {
@@ -739,13 +752,16 @@ export async function executeStepNode(params: {
       }
       const textOut = (res.text ?? subExec.getCapturedText() ?? '').trim();
 
-      if (answerSpec.fields.length === 0) {
+      if (!requiresAnswerValidation) {
         return { status: 'succeeded', output: textOut };
       }
 
       const parsedJson = extractLastJsonObject(textOut);
       const validated = validateFlowAnswer(answerSpec, parsedJson);
       if (validated.ok) {
+        if (streamHooks?.onStepDelta) {
+          for (const ev of bufferedAttemptEvents) streamHooks.onStepDelta(ev);
+        }
         return {
           status: 'succeeded',
           output: textOut || JSON.stringify(validated.value),

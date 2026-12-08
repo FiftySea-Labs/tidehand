@@ -117,6 +117,42 @@ function shortWindowLabel(minutes?: number): string {
   return `${Math.round(minutes / 1_440)}d`;
 }
 
+export type AntigravityQuotaPool = 'gemini' | 'claude_gpt';
+
+export type ScopedRateWindow = RateWindow & {
+  pool?: AntigravityQuotaPool;
+  models?: string[];
+};
+
+function inferPoolFromGroupName(groupName?: string): AntigravityQuotaPool | undefined {
+  const lower = groupName?.trim().toLowerCase();
+  if (!lower) return undefined;
+  if (lower.includes('gemini')) return 'gemini';
+  if (
+    lower.includes('claude') ||
+    lower.includes('gpt') ||
+    lower.includes('openai') ||
+    lower.includes('anthropic') ||
+    lower.includes('3p') ||
+    lower.includes('third-party') ||
+    lower.includes('third party')
+  ) {
+    return 'claude_gpt';
+  }
+  return undefined;
+}
+
+function sanitizeWindowModels(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const dedup = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (trimmed) dedup.add(trimmed);
+  }
+  return dedup.size > 0 ? [...dedup] : undefined;
+}
+
 function normalizeGroupPrefix(groupName?: string): string | undefined {
   const trimmed = groupName?.trim();
   if (!trimmed) return undefined;
@@ -132,7 +168,8 @@ function normalizeGroupPrefix(groupName?: string): string | undefined {
 type ParsedBucket = {
   groupOrder: number;
   groupPrefix?: string;
-  window: RateWindow;
+  pool?: AntigravityQuotaPool;
+  window: ScopedRateWindow;
 };
 
 function finalizeBuckets(buckets: ParsedBucket[], observedAt: number): RouteQuota | null {
@@ -145,20 +182,30 @@ function finalizeBuckets(buckets: ParsedBucket[], observedAt: number): RouteQuot
       (a.window.minutes ?? Number.MAX_SAFE_INTEGER) - (b.window.minutes ?? Number.MAX_SAFE_INTEGER),
   );
 
-  const windows: RateWindow[] = buckets.map(({ groupPrefix, window }) => {
+  const windows: ScopedRateWindow[] = buckets.map(({ groupPrefix, pool, window }) => {
     const duration = shortWindowLabel(window.minutes);
     const label = includePrefix && groupPrefix ? `${groupPrefix} ${duration}` : duration;
     return {
       ...window,
       label,
+      ...(pool ? { pool } : {}),
     };
   });
+
+  // For multi-pool accounts (e.g. Gemini + Claude/GPT), only mark the whole connection
+  // blocked when EVERY distinct pool is exhausted so exhausting one pool never blocks
+  // healthy models in another pool.
+  const distinctPools = new Set(buckets.map((b) => b.pool).filter((p): p is AntigravityQuotaPool => Boolean(p)));
+  const blocked =
+    distinctPools.size > 1
+      ? [...distinctPools].every((pool) => buckets.filter((b) => b.pool === pool).some((b) => b.window.remaining <= 0))
+      : windows.some((w) => w.remaining <= 0);
 
   return {
     windows,
     observedAt,
     credits: false,
-    blocked: windows.some((w) => w.remaining <= 0),
+    blocked,
   };
 }
 
@@ -216,12 +263,14 @@ export function parseAntigravityUsageText(rawText: string, observedAt = Date.now
       .find((v) => v !== undefined);
 
     const groupPrefix = normalizeGroupPrefix(groupName);
+    const pool = inferPoolFromGroupName(groupName);
     const groupKey = groupPrefix ?? '__default__';
     if (!groupIndex.has(groupKey)) groupIndex.set(groupKey, groupIndex.size);
 
     buckets.push({
       groupOrder: groupIndex.get(groupKey)!,
       groupPrefix,
+      pool,
       window: {
         remaining,
         ...(minutes ? { minutes } : {}),
@@ -282,7 +331,10 @@ export function parseAntigravityUsageOutput(stdout: string, observedAt = Date.no
       const buckets: ParsedBucket[] = [];
       groups.forEach((rawGroup, groupOrder) => {
         const group = record(rawGroup);
-        const groupPrefix = normalizeGroupPrefix(str(group.name));
+        const rawGroupName = str(group.name);
+        const groupPrefix = normalizeGroupPrefix(rawGroupName);
+        const pool = inferPoolFromGroupName(rawGroupName);
+        const groupModels = sanitizeWindowModels(group.models);
         const rawBuckets = Array.isArray(group.buckets) ? group.buckets : [];
         for (const rawBucket of rawBuckets) {
           const bucket = record(rawBucket);
@@ -301,13 +353,16 @@ export function parseAntigravityUsageOutput(stdout: string, observedAt = Date.no
           const hint = [str(bucket.window), str(bucket.id), str(bucket.name)].filter(Boolean).join(' ');
           const minutes = inferWindowMinutes(hint);
           const resetsAt = parseResetTimeMs(bucket.reset_time ?? bucket.resets_at ?? bucket.resetsAt);
+          const bucketModels = sanitizeWindowModels(bucket.models) ?? groupModels;
           buckets.push({
             groupOrder,
             groupPrefix,
+            pool,
             window: {
               remaining,
               ...(minutes ? { minutes } : {}),
               ...(resetsAt ? { resetsAt } : {}),
+              ...(bucketModels ? { models: bucketModels } : {}),
             },
           });
         }

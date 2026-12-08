@@ -6,7 +6,9 @@ import { CHATGPT_SIWC_PRESET_ID } from '../../shared/chatgpt-siwc';
 import { HostError, type Data } from '../../shared/host';
 import { modelProtocol, type ModelProtocol } from '../../shared/provider-presets';
 import { createChatGptSseUnwrapper, normalizeChatGptResponsesRequest } from './chatgpt-siwc-adapter';
+import { applyAnthropicCompat, applyOpenAiChatCompat, resolveProviderCompat } from './model-compat';
 import { endpoint } from './network';
+import { SAFE_GEMINI_MODEL_ID, sanitizeProxyQuery } from './pi-proxy-helpers';
 import { safeCancelBody } from './pi-proxy-outbound';
 import { record, type Connection, type Credentials, type RuntimeCompactionInput } from './types';
 
@@ -35,12 +37,21 @@ async function readJsonBody(request: IncomingMessage, limit = MAX_COMPACT_BODY_B
   return record(JSON.parse(Buffer.concat(parts).toString('utf8')));
 }
 
+export type PiCompactActionPath =
+  | 'v1/messages'
+  | 'responses'
+  | `responses?${string}`
+  | 'chat/completions'
+  | 'v1/chat/completions'
+  | `models/${string}`
+  | `v1beta/models/${string}`;
+
 export interface PiCompactForwardParams {
   readonly connection: Connection;
   readonly modelId: string;
   readonly protocol: ModelProtocol;
   readonly destination: string;
-  readonly actionPath: 'v1/messages' | 'responses' | 'chat/completions';
+  readonly actionPath: PiCompactActionPath;
   readonly isChatGptSiwc: boolean;
   readonly content: Data;
   readonly incomingHeaders: Record<string, string | string[] | undefined>;
@@ -77,7 +88,7 @@ export async function forwardPiCompactUpstream(params: PiCompactForwardParams): 
     isClosed,
     onActivity,
   } = params;
-  if (content.model !== modelId) {
+  if (protocol !== 'google-generative-ai' && content.model !== modelId) {
     throw new HostError('INVALID_MODEL_DESTINATION');
   }
   if (
@@ -88,11 +99,23 @@ export async function forwardPiCompactUpstream(params: PiCompactForwardParams): 
   }
 
   let activeCredentials = params.activeCredentials;
-  const sanitizedPayload: Data = { ...content };
+  let sanitizedPayload: Data = { ...content };
   delete sanitizedPayload.tools;
   delete sanitizedPayload.tool_choice;
   delete sanitizedPayload.functions;
   delete sanitizedPayload.function_call;
+
+  const compat = resolveProviderCompat({
+    presetId: params.connection.presetId,
+    baseUrl: destination,
+    modelId,
+    protocol,
+  });
+  if (protocol === 'openai-chat' || protocol === 'mistral-conversations') {
+    sanitizedPayload = applyOpenAiChatCompat(sanitizedPayload, compat);
+  } else if (protocol === 'anthropic-messages') {
+    sanitizedPayload = applyAnthropicCompat(sanitizedPayload, compat);
+  }
 
   let outboundBody: string;
   let extraHeaders: Record<string, string> | undefined;
@@ -108,7 +131,14 @@ export async function forwardPiCompactUpstream(params: PiCompactForwardParams): 
     outboundBody = JSON.stringify(sanitizedPayload);
   }
 
-  const upstreamPath = protocol === 'anthropic-messages' && destination.endsWith('/v1') ? 'messages' : actionPath;
+  const upstreamPath: PiCompactActionPath | 'messages' =
+    protocol === 'anthropic-messages' && destination.endsWith('/v1')
+      ? 'messages'
+      : protocol === 'mistral-conversations'
+        ? 'chat/completions'
+        : protocol === 'google-generative-ai' && destination.endsWith('/v1beta')
+          ? (actionPath.replace(/^v1beta\//u, '') as `models/${string}`)
+          : actionPath;
   const sendUpstream = (creds: Credentials) =>
     endpoint(destination, upstreamPath, creds, {
       protocol,
@@ -189,15 +219,23 @@ export async function createPiCompactProxy(
   const token = randomUUID();
   const protocol = modelProtocol(input.protocol ?? input.connection.protocol);
   const destination = input.endpoint ?? input.connection.baseUrl;
+  const isResponsesProtocol = protocol === 'openai-responses' || protocol === 'azure-openai-responses';
+  const isGeminiProtocol = protocol === 'google-generative-ai';
+  const isMistralProtocol = protocol === 'mistral-conversations';
+  if (isGeminiProtocol && (!SAFE_GEMINI_MODEL_ID.test(input.modelId) || input.modelId.includes('..'))) {
+    throw new HostError('INVALID_MODEL_DESTINATION');
+  }
   const isChatGptSiwc =
     protocol === 'openai-responses' &&
     (input.connection.presetId === CHATGPT_SIWC_PRESET_ID || isChatGptCodexDestination(destination));
-  const actionPath =
+  const actionPath: PiCompactActionPath =
     protocol === 'anthropic-messages'
       ? 'v1/messages'
-      : protocol === 'openai-responses'
+      : isResponsesProtocol
         ? 'responses'
-        : 'chat/completions';
+        : isGeminiProtocol
+          ? (`models/${input.modelId}:streamGenerateContent` as `models/${string}`)
+          : 'chat/completions';
 
   let activeCredentials = input.credentials;
   let requestsHandled = 0;
@@ -226,15 +264,25 @@ export async function createPiCompactProxy(
       }
     });
   });
+  server.requestTimeout = 0;
+  server.headersTimeout = 0;
 
   async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    const pathname = new URL(request.url ?? '/', 'http://127.0.0.1').pathname;
+    const parsedUrl = new URL(request.url ?? '/', 'http://127.0.0.1');
+    const pathname = parsedUrl.pathname;
     if (request.method !== 'POST' || !pathname.startsWith(`/${token}/`)) {
       response.writeHead(404).end();
       return;
     }
     const action = pathname.slice(token.length + 2);
-    const validAction = action === actionPath || (protocol === 'anthropic-messages' && action === 'messages');
+    const validAction = isGeminiProtocol
+      ? action === `models/${input.modelId}:streamGenerateContent` ||
+        action === `models/${input.modelId}:generateContent` ||
+        action === `v1beta/models/${input.modelId}:streamGenerateContent` ||
+        action === `v1beta/models/${input.modelId}:generateContent`
+      : isMistralProtocol
+        ? action === 'chat/completions' || action === 'v1/chat/completions'
+        : action === actionPath || (protocol === 'anthropic-messages' && action === 'messages');
     if (!validAction || !destination) {
       throw new HostError('INVALID_MODEL_DESTINATION');
     }
@@ -243,13 +291,21 @@ export async function createPiCompactProxy(
     }
     requestsHandled += 1;
 
+    const rawQuery = parsedUrl.search.startsWith('?') ? parsedUrl.search.slice(1) : '';
+    const safeQuery = sanitizeProxyQuery(rawQuery, protocol);
+    const effectiveActionPath: PiCompactActionPath = isGeminiProtocol
+      ? (`${action}${safeQuery ? `?${safeQuery}` : ''}` as `models/${string}` | `v1beta/models/${string}`)
+      : protocol === 'azure-openai-responses' && safeQuery
+        ? (`responses?${safeQuery}` as `responses?${string}`)
+        : actionPath;
+
     const content = await readJsonBody(request);
     const result = await forwardPiCompactUpstream({
       connection: input.connection,
       modelId: input.modelId,
       protocol,
       destination,
-      actionPath,
+      actionPath: effectiveActionPath,
       isChatGptSiwc,
       content,
       incomingHeaders: request.headers as Record<string, string | string[] | undefined>,

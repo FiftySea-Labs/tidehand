@@ -1033,11 +1033,15 @@ export function createCodex(
           allowWebSearch: false,
           allowNativeShell: false,
           cwd,
-          extraEnv: input.credentials.envVars,
+          extraEnv: input.loopbackBridge ? undefined : input.credentials.envVars,
+          loopbackBridge: input.loopbackBridge,
         });
+        const isBridge = Boolean(
+          input.loopbackBridge?.baseUrl && /^http:\/\/127\.0\.0\.1:\d+\/v1$/u.test(input.loopbackBridge.baseUrl),
+        );
         try {
-          const identity = await account(client);
-          if (input.connection.accountFingerprint && input.connection.accountFingerprint !== identity) {
+          const identity = isBridge ? `bridge:${input.connection.id}` : await account(client);
+          if (!isBridge && input.connection.accountFingerprint && input.connection.accountFingerprint !== identity) {
             return { status: 'session_missing', reason: 'account_changed' };
           }
           const threadId = parseCodexHandle(identity, input.handle);

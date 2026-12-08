@@ -347,6 +347,9 @@ export async function executeDagFlow(params: {
     }
   }
 
+  const isHydratedUpstreamResolved = (status: FlowStepExecutionState['status'] | undefined): boolean =>
+    isStepDone(status) || status === 'skipped';
+
   let resumedFromCheckpoint = false;
   if (
     activeInitialCheckpoint &&
@@ -358,14 +361,29 @@ export async function executeDagFlow(params: {
     const truncatedStepIds = new Set<string>(activeInitialCheckpoint.truncatedStepIds ?? []);
     for (const id of topoOrder) {
       if (fromStepId && !reusableUpstream.has(id)) continue;
+      const step = stepMap.get(id)!;
+      const fwdEdges = (forwardIn.get(id) ?? []).filter((e) => scope.has(e.from));
+      const allForwardUpstreamsResolved = fwdEdges.every((e) =>
+        isHydratedUpstreamResolved(entries.get(e.from)?.state.status),
+      );
+      const hasActiveForwardIncoming =
+        fwdEdges.length === 0 || fwdEdges.some((e) => isEdgeActive(e, entries.get(e.from)?.state));
+      // Deterministically hydrate unreached/skipped branches whose incoming edges from
+      // already-hydrated ancestors are all inactive so downstream join nodes can hydrate cleanly.
+      if (fwdEdges.length > 0 && allForwardUpstreamsResolved && !hasActiveForwardIncoming) {
+        seq += 1;
+        entries.set(id, {
+          ...entries.get(id)!,
+          state: { status: 'skipped', required: step.required },
+          seq,
+        });
+        continue;
+      }
       // Fail closed on steps whose persisted checkpoint payload was truncated and not recovered from live stepResults.
       if (truncatedStepIds.has(id)) continue;
-      const step = stepMap.get(id)!;
       const prior = activeInitialCheckpoint.stepResults[id];
       if (!prior || (prior.status !== 'succeeded' && prior.status !== 'cached')) continue;
-      const fwdEdges = (forwardIn.get(id) ?? []).filter((e) => scope.has(e.from));
-      const allForwardUpstreamsDone = fwdEdges.every((e) => isStepDone(entries.get(e.from)?.state.status));
-      if (!allForwardUpstreamsDone) continue;
+      if (!allForwardUpstreamsResolved || !hasActiveForwardIncoming) continue;
       const expectedFp = computeStepFingerprint(step, fwdEdges, entries, flowInput, flowContext);
       if (!prior.fingerprint || prior.fingerprint !== expectedFp) continue;
       seq += 1;
@@ -397,20 +415,48 @@ export async function executeDagFlow(params: {
   const staleAncestorSet = new Set<string>();
   for (const id of topoOrder) {
     if (!reusableUpstream.has(id)) continue;
-    if (entries.get(id)?.state.status === 'cached') continue;
+    const currentStatus = entries.get(id)?.state.status;
+    if (currentStatus === 'cached' || currentStatus === 'skipped') continue;
     const step = stepMap.get(id)!;
+    const fwdEdges = (forwardIn.get(id) ?? []).filter((e) => scope.has(e.from));
+    const allForwardUpstreamsResolved = fwdEdges.every((e) =>
+      isHydratedUpstreamResolved(entries.get(e.from)?.state.status),
+    );
+    const hasActiveForwardIncoming =
+      fwdEdges.length === 0 || fwdEdges.some((e) => isEdgeActive(e, entries.get(e.from)?.state));
+    // Deterministically mark currently-inactive branches as skipped before consulting historical
+    // candidates (for `fromStepId`), matching checkpoint hydration so an older run that took the
+    // opposite branch never blocks downstream join-node hydration.
+    if (!onlyStepId && fwdEdges.length > 0 && allForwardUpstreamsResolved && !hasActiveForwardIncoming) {
+      seq += 1;
+      entries.set(id, {
+        ...entries.get(id)!,
+        state: { status: 'skipped', required: step.required },
+        seq,
+      });
+      continue;
+    }
     const candidate = onlyStepId
       ? (priorCandidates.strict[id] ?? priorCandidates.anyVersion[id])
       : priorCandidates.strict[id];
-    if (!candidate) continue;
+    if (!candidate) {
+      if (fwdEdges.length > 0 && allForwardUpstreamsResolved && !hasActiveForwardIncoming) {
+        seq += 1;
+        entries.set(id, {
+          ...entries.get(id)!,
+          state: { status: 'skipped', required: step.required },
+          seq,
+        });
+      }
+      continue;
+    }
     const prior = candidate.state;
     const versionMatches =
       definitionVersion === 0
         ? (candidate.definitionVersion ?? 0) === 0
         : candidate.definitionVersion === definitionVersion;
     const inputMatches = candidate.inputDigest === inputDigest;
-    const fwdEdges = (forwardIn.get(id) ?? []).filter((e) => scope.has(e.from));
-    const allForwardUpstreamsCached = fwdEdges.every((e) => isStepDone(entries.get(e.from)?.state.status));
+    const allForwardUpstreamsCached = allForwardUpstreamsResolved && hasActiveForwardIncoming;
     const hasStaleUpstream = fwdEdges.some((e) => staleAncestorSet.has(e.from));
     const expectedFp = computeStepFingerprint(step, fwdEdges, entries, flowInput, flowContext);
     const fingerprintMatches =
@@ -631,6 +677,10 @@ export async function executeDagFlow(params: {
     persistLiveStepResults(store, runs, execution, entries);
 
     // 4. Execute all ready steps concurrently (true parallel fan-out!).
+    // During parallel waves (`toRun.length > 1`), buffer per-step deltas and flush them
+    // sequentially in wave order upon completion so concurrent steps never interleave text.
+    const isParallelWave = toRun.length > 1;
+    const bufferedWaveEvents = new Map<string, import('./flow-dag-step-executor').FlowDagStepStreamEvent[]>();
     const outcomes = await Promise.all(
       toRun.map(async (step) => {
         const prev = entries.get(step.id)!;
@@ -643,6 +693,20 @@ export async function executeDagFlow(params: {
           iterUsage = mergeRunUsage(iterUsage, callUsage);
           usageAccumulator.recordDirectModelCall(callUsage);
         };
+        const stepStreamHooks: FlowDagStreamHooks | undefined =
+          isParallelWave && streamHooks?.onStepDelta
+            ? {
+                onStepDelta(event) {
+                  let list = bufferedWaveEvents.get(step.id);
+                  if (!list) {
+                    list = [];
+                    bufferedWaveEvents.set(step.id, list);
+                  }
+                  list.push(event);
+                },
+                hasStreamedToExecution: streamHooks.hasStreamedToExecution,
+              }
+            : streamHooks;
         try {
           const rawOutcome = await executeStepNode({
             store,
@@ -658,7 +722,7 @@ export async function executeDagFlow(params: {
             onlyStepId,
             execution,
             executeModelStep,
-            streamHooks,
+            streamHooks: stepStreamHooks,
             onDirectModelUsage: recordDirectUsage,
             onWaitingApproval: () => {
               const cur = entries.get(step.id)!;
@@ -827,8 +891,14 @@ export async function executeDagFlow(params: {
       throw pausedOutcome.pausedError;
     }
 
-    // 5. Commit outcomes for this batch.
+    // 5. Commit outcomes for this batch and flush buffered parallel-wave deltas in step order.
     for (const { step, iteration, startedAt, endedAt, outcome, iterUsage, iterModelCalls } of outcomes) {
+      if (isParallelWave && streamHooks?.onStepDelta && outcome.status === 'succeeded') {
+        const events = bufferedWaveEvents.get(step.id);
+        if (events) {
+          for (const ev of events) streamHooks.onStepDelta(ev);
+        }
+      }
       seq += 1;
       const prev = entries.get(step.id);
       const fp = computeStepFingerprint(

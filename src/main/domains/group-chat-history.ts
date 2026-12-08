@@ -12,9 +12,10 @@ import {
   type TurnContextSection,
   type TurnContextSessionStore,
 } from '../context/turn-context';
+import { resolveFrozenWorkspaceInstructions } from '../context/workspace-instructions-snapshot';
 import { isOwnerPolicy, OWNER_PRINCIPAL_ID, type PrincipalAclPolicy } from '../remote/acl';
 import type { Memory, MemorySessionSnapshot } from './memory-model';
-import { computeMemoryTurnDelta, touchMemorySnapshotDelta } from './memory-prompt';
+import { computeMemoryTurnDelta, getOrFreezeSessionMemorySnapshot, touchMemorySnapshotDelta } from './memory-prompt';
 import { formatGroupTranscriptJsonlRow } from './group-mentions';
 import type { Attachments, GroupAttachmentScope } from './attachments';
 import type { GroupDefaultResponder, GroupMessage } from './group-chats';
@@ -55,8 +56,6 @@ export interface GroupBotCursor {
 }
 
 const MAX_DELIVERED_TURNS_HISTORY = 60;
-const MAX_DELIVERED_TURN_CONTENT_BYTES = 16_384;
-const MAX_TOTAL_DELIVERED_CONTENT_BYTES = 64_000;
 
 export type PublicGroupSession<T extends { botCursors?: unknown; botCompactions?: unknown }> = {
   [K in keyof T as K extends 'botCursors' | 'botCompactions' ? never : K]: T[K];
@@ -297,42 +296,19 @@ export function advanceGroupBotCursor(
   const deliveredSeqs = Array.isArray(metadata?.deliveredSeqs)
     ? (metadata.deliveredSeqs as unknown[]).filter((n): n is number => typeof n === 'number' && Number.isFinite(n))
     : [];
-  const rawDeliveredUserContent =
-    typeof metadata?.deliveredUserContent === 'string' && metadata.deliveredUserContent.length > 0
-      ? metadata.deliveredUserContent
-      : undefined;
-  const deliveredUserContent =
-    rawDeliveredUserContent && Buffer.byteLength(rawDeliveredUserContent, 'utf8') <= MAX_DELIVERED_TURN_CONTENT_BYTES
-      ? rawDeliveredUserContent
-      : undefined;
-  const priorTurns = base.deliveredTurns ?? [];
-  let nextDeliveredTurns: GroupDeliveredTurn[] | undefined =
+  const priorTurns = (base.deliveredTurns ?? []).map(({ renderedUserContent: _legacy, ...rest }) => rest);
+  const nextDeliveredTurns: GroupDeliveredTurn[] | undefined =
     deliveredSeqs.length > 0 || writtenReplySeq !== undefined
       ? [
           ...priorTurns,
           {
             messageSeqs: deliveredSeqs,
             ...(writtenReplySeq !== undefined ? { replySeq: writtenReplySeq } : {}),
-            ...(deliveredUserContent ? { renderedUserContent: deliveredUserContent } : {}),
           },
         ].slice(-MAX_DELIVERED_TURNS_HISTORY)
       : priorTurns.length > 0
         ? priorTurns
         : undefined;
-  if (nextDeliveredTurns) {
-    let totalBytes = nextDeliveredTurns.reduce(
-      (sum, entry) => sum + (entry.renderedUserContent ? Buffer.byteLength(entry.renderedUserContent, 'utf8') : 0),
-      0,
-    );
-    if (totalBytes > MAX_TOTAL_DELIVERED_CONTENT_BYTES) {
-      nextDeliveredTurns = nextDeliveredTurns.map((entry) => {
-        if (totalBytes <= MAX_TOTAL_DELIVERED_CONTENT_BYTES || !entry.renderedUserContent) return entry;
-        totalBytes -= Buffer.byteLength(entry.renderedUserContent, 'utf8');
-        const { renderedUserContent: _trimmed, ...rest } = entry;
-        return rest;
-      });
-    }
-  }
   return {
     ...base,
     lastDeliveredSeq: deliveredFloor,
@@ -345,6 +321,72 @@ export function advanceGroupBotCursor(
       : {}),
     ...(typeof metadata?.rosterFingerprint === 'string' ? { rosterFingerprint: metadata.rosterFingerprint } : {}),
   };
+}
+
+export function freezeGroupTurnSnapshots(params: {
+  store: Store;
+  botId: string;
+  groupSessionId: string;
+  cursor: GroupBotCursor;
+  workspacePath?: string;
+  liveWorkspaceDoc?: { fileName: string; content: string; realPath?: string; digest: string };
+  memoryAllowed: boolean;
+  memoryEpoch: number;
+  essentialPool: Memory[];
+  searchableCount: number;
+  windowTokens: number;
+  nowMs: number;
+}) {
+  const frozenWorkspaceDoc = resolveFrozenWorkspaceInstructions({
+    store: params.store,
+    scopeKind: 'group_chat',
+    botId: params.botId,
+    sessionId: params.groupSessionId,
+    compactionKey: String(params.cursor.harnessEpoch),
+    workspacePath: params.workspacePath,
+    sessionMode: 'resume_owned',
+    hasWatermark: params.cursor.lastDeliveredSeq > 0,
+    watermarkDigest: params.cursor.workspaceDocDigest,
+    liveDoc: params.liveWorkspaceDoc,
+    nowMs: params.nowMs,
+  });
+  const frozenGroupMemory = params.memoryAllowed
+    ? getOrFreezeSessionMemorySnapshot({
+        store: params.store,
+        scopeKind: 'group_chat',
+        botId: params.botId,
+        sessionId: params.groupSessionId,
+        compactionKey: String(params.cursor.harnessEpoch),
+        memoryEpoch: params.memoryEpoch,
+        activeEssentials: params.essentialPool,
+        searchableCount: params.searchableCount,
+        windowTokens: params.windowTokens,
+        memoryAllowed: true,
+        profileAllowed: false,
+        nowMs: params.nowMs,
+      })
+    : undefined;
+  return { frozenWorkspaceDoc, frozenGroupMemory };
+}
+
+export function renderGroupUserMessageWithAttachments(params: {
+  lastDeliveredSeq: number;
+  transcriptLines: string[];
+  siblingNames: string[];
+  rawInstruction: string;
+  replyPreview?: string;
+  referencedContextBlock?: string;
+  turnContextSections: TurnContextSection[];
+  resolvedAttachments: { textSummary?: string; parts: PromptPart[] };
+}): { current: string; currentParts: PromptPart[] | undefined } {
+  let current = composeGroupTurnUserMessage(params);
+  if (params.resolvedAttachments.textSummary) {
+    current = `${current}\n\n${params.resolvedAttachments.textSummary}`;
+  }
+  const currentParts: PromptPart[] | undefined = params.resolvedAttachments.parts.length
+    ? [{ type: 'text', text: current }, ...params.resolvedAttachments.parts]
+    : undefined;
+  return { current, currentParts };
 }
 
 export function groupTurnContextKey(groupChatId: string, groupSessionId: string, botId: string): string {
