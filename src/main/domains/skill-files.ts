@@ -378,7 +378,11 @@ export function invalidateWorkspaceSkillCache(workspacePath?: string): void {
 
 const SKILL_MANIFEST_FILENAMES = ['SKILL.md', 'skill.md'] as const;
 
-function findSkillManifestPath(folder: string): string | undefined {
+export function isSkillManifestFilename(filename: string): boolean {
+  return (SKILL_MANIFEST_FILENAMES as readonly string[]).includes(filename);
+}
+
+export function findSkillManifestPath(folder: string): string | undefined {
   try {
     const entries = readdirSync(folder);
     const exact = SKILL_MANIFEST_FILENAMES.find((name) => entries.includes(name));

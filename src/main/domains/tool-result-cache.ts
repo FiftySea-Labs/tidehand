@@ -134,6 +134,18 @@ function serializeForSpill(result: unknown): string {
   }
 }
 
+function isMcpImageContentItem(item: unknown): item is { type: 'image'; data: string; mimeType: string } {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
+  const record = item as Record<string, unknown>;
+  return (
+    record.type === 'image' &&
+    typeof record.data === 'string' &&
+    record.data.length > 0 &&
+    typeof record.mimeType === 'string' &&
+    record.mimeType.startsWith('image/')
+  );
+}
+
 /**
  * Per-run bounded overflow cache preventing large browser snapshots, web fetches,
  * and external MCP payloads from blowing up model context windows while preserving
@@ -142,20 +154,7 @@ function serializeForSpill(result: unknown): string {
 export function createToolResultCache() {
   const byRun = new Map<string, Map<string, CachedToolResult>>();
 
-  function spillIfNeeded(runId: string, toolName: string, result: unknown, spillEligible?: boolean): unknown {
-    if (!isSpillEligibleTool(toolName, spillEligible)) return result;
-    if (result === null || result === undefined) return result;
-    let serialized: string;
-    try {
-      serialized = typeof result === 'string' ? result : JSON.stringify(result);
-    } catch {
-      return result;
-    }
-    if (Buffer.byteLength(serialized, 'utf8') <= TOOL_RESULT_OVERFLOW_BYTES) {
-      return result;
-    }
-
-    const fullText = serializeForSpill(result).slice(0, MAX_CACHED_RESULT_CHARS);
+  function storeSpillEntry(runId: string, toolName: string, fullText: string): string {
     let bucket = byRun.get(runId);
     if (!bucket) {
       bucket = new Map();
@@ -172,6 +171,58 @@ export function createToolResultCache() {
       text: fullText,
       createdAt: Date.now(),
     });
+    return resultId;
+  }
+
+  function spillIfNeeded(runId: string, toolName: string, result: unknown, spillEligible?: boolean): unknown {
+    if (!isSpillEligibleTool(toolName, spillEligible)) return result;
+    if (result === null || result === undefined) return result;
+
+    // Preserve structured MCP image content items (e.g. screenshots > 24 KiB base64) so
+    // native multimodal bridges can forward them directly instead of destroying result.content.
+    if (result && typeof result === 'object' && !Array.isArray(result)) {
+      const record = result as Data;
+      if (Array.isArray(record.content) && record.content.some(isMcpImageContentItem)) {
+        const imageItems = record.content.filter(isMcpImageContentItem);
+        const nonImageItems = record.content.filter((item) => !isMcpImageContentItem(item));
+        let nonImageBytes = 0;
+        try {
+          nonImageBytes = Buffer.byteLength(JSON.stringify(nonImageItems), 'utf8');
+        } catch {
+          return result;
+        }
+        if (nonImageBytes <= TOOL_RESULT_OVERFLOW_BYTES) {
+          return result;
+        }
+        const fullText = serializeForSpill(nonImageItems).slice(0, MAX_CACHED_RESULT_CHARS);
+        const resultId = storeSpillEntry(runId, toolName, fullText);
+        const preview = fullText.slice(0, OVERFLOW_PREVIEW_CHARS);
+        const totalChars = fullText.length;
+        return {
+          ...record,
+          content: [
+            {
+              type: 'text',
+              text: `${preview}\n\n[Output (${totalChars} chars) exceeded the inline budget and was cached. Call read_tool_result({ resultId: "${resultId}", offset: ${preview.length}, maxChars: 12000 }) via tool_call to read more.]`,
+            },
+            ...imageItems,
+          ],
+        };
+      }
+    }
+
+    let serialized: string;
+    try {
+      serialized = typeof result === 'string' ? result : JSON.stringify(result);
+    } catch {
+      return result;
+    }
+    if (Buffer.byteLength(serialized, 'utf8') <= TOOL_RESULT_OVERFLOW_BYTES) {
+      return result;
+    }
+
+    const fullText = serializeForSpill(result).slice(0, MAX_CACHED_RESULT_CHARS);
+    const resultId = storeSpillEntry(runId, toolName, fullText);
 
     const meta: Data = {};
     if (result && typeof result === 'object' && !Array.isArray(result)) {

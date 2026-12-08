@@ -47,6 +47,8 @@ import {
   discoverLocalSkills,
   discoverWorkspaceSkills,
   exportSkillDirectoryToSharedHome,
+  findSkillManifestPath,
+  isSkillManifestFilename,
   isWorkspaceSkillId,
   listSkillCompanionFiles,
   resolveManagedSkillTargetDir,
@@ -129,8 +131,8 @@ function selectedFile(value: unknown) {
   if (!isAbsolute(requested)) throw new HostError('INVALID_FIELD', { field: 'path' });
   try {
     const base = realpathSync(requested);
-    const path = lstatSync(base).isDirectory() ? join(base, 'SKILL.md') : base;
-    if (basename(path) !== 'SKILL.md') throw new HostError('SKILL_MANIFEST_REQUIRED');
+    const path = lstatSync(base).isDirectory() ? (findSkillManifestPath(base) ?? join(base, 'SKILL.md')) : base;
+    if (!isSkillManifestFilename(basename(path))) throw new HostError('SKILL_MANIFEST_REQUIRED');
     const root = dirname(path);
     const content = readBoundedFile(path, root, MAX_SKILL_BYTES);
     if (!content.trim()) throw new HostError('SKILL_MANIFEST_REQUIRED');
@@ -299,18 +301,12 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
       if (existsSync(sharedHomeDir)) {
         const realBase = realpathSync(sharedHomeDir);
         if (statSync(realBase).isDirectory()) {
-          const children = readdirSync(realBase, { withFileTypes: true });
-          for (const child of children) {
-            if (foundByManifest.size >= 120) break;
-            if (child.name.startsWith('.')) continue;
-            if (!child.isDirectory() && !child.isSymbolicLink()) continue;
-            const folder = join(realBase, child.name);
+          const registerSharedFolder = (realFolder: string): boolean => {
+            const manifestPath = findSkillManifestPath(realFolder);
+            if (!manifestPath) return false;
             try {
-              const realFolder = realpathSync(folder);
-              if (!statSync(realFolder).isDirectory()) continue;
-              const manifestPath = join(realFolder, 'SKILL.md');
               const content = readBoundedFile(manifestPath, realFolder, MAX_SKILL_BYTES);
-              if (!content.trim()) continue;
+              if (!content.trim()) return false;
               const realManifest = realpathSync(manifestPath);
               foundByManifest.set(realManifest, {
                 name: title(content, realFolder),
@@ -319,8 +315,40 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
                 root: realFolder,
                 content,
               });
+              return true;
             } catch {
-              // Ignore folders without a readable SKILL.md manifest.
+              return false;
+            }
+          };
+
+          const children = readdirSync(realBase, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+          for (const child of children) {
+            if (foundByManifest.size >= 120) break;
+            if (child.name.startsWith('.')) continue;
+            if (!child.isDirectory() && !child.isSymbolicLink()) continue;
+            const folder = join(realBase, child.name);
+            try {
+              const realFolder = realpathSync(folder);
+              if (!statSync(realFolder).isDirectory()) continue;
+              if (registerSharedFolder(realFolder)) continue;
+              // Support 1-level namespaced folders (e.g. ~/.agents/skills/<namespace>/<skill>/SKILL.md|skill.md).
+              const nestedChildren = readdirSync(realFolder, { withFileTypes: true }).sort((a, b) =>
+                a.name.localeCompare(b.name),
+              );
+              for (const nested of nestedChildren) {
+                if (foundByManifest.size >= 120) break;
+                if (nested.name.startsWith('.')) continue;
+                if (!nested.isDirectory() && !nested.isSymbolicLink()) continue;
+                try {
+                  const realNestedFolder = realpathSync(join(realFolder, nested.name));
+                  if (!statSync(realNestedFolder).isDirectory()) continue;
+                  registerSharedFolder(realNestedFolder);
+                } catch {
+                  // Ignore unreadable nested folders.
+                }
+              }
+            } catch {
+              // Ignore folders without a readable SKILL.md or skill.md manifest.
             }
           }
         }

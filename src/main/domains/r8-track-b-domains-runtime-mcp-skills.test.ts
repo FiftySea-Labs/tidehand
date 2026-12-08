@@ -48,6 +48,8 @@ import { runsAndFailuresSourceProvider } from './inbox-sources';
 import type { InboxSourceContext } from './inbox-types';
 import { createDomains } from './index';
 import { mcpAuthRequiredSourceProvider } from './mcp-auth-inbox-source';
+import { createSkills } from './skills';
+import { createToolResultCache } from './tool-result-cache';
 import { clearWorkspaceSkillCache, discoverLocalSkills, discoverWorkspaceSkills } from './skill-files';
 import { TOOL_CALL_NAME, TOOL_DESCRIBE_NAME } from './tool-registry';
 import { executeWorkspaceWrite } from './workspace/write-ops';
@@ -1407,7 +1409,7 @@ test('R8-P1-14: flows.delete and bots.delete clean up capability_refs, skill_opt
   }
 });
 
-test('R8-P2-6 (Skills): discoverWorkspaceSkills & discoverImportableSkills support lowercase skill.md and 1-level namespaced folders with mtime cache invalidation', () => {
+test('R8-P2-6 (Skills): discoverWorkspaceSkills & discoverImportableSkills support lowercase skill.md and 1-level namespaced folders with mtime cache invalidation', async () => {
   const dir = makeTempDir('tidehand-r8-p2-6-skills-');
   const wsDir = join(dir, 'workspace');
   const homeDir = join(dir, 'home');
@@ -1464,8 +1466,71 @@ test('R8-P2-6 (Skills): discoverWorkspaceSkills & discoverImportableSkills suppo
     const importable = discoverLocalSkills([], new Set(), undefined, homeDir);
     const names = importable.map((s) => s.name).sort();
     assert.deepEqual(names, ['Cloud DNS', 'Quick Note']);
+
+    // End-to-end skills.discover -> skills.add and skills.list shared-home auto-sync
+    const sharedSkillsDir = join(homeDir, '.agents', 'skills');
+    const store = openWorkspace(join(dir, 'skills-db'));
+    try {
+      const skillsApi = createSkills(store, undefined, {
+        sharedHomeDir: sharedSkillsDir,
+        homeDir,
+        watchEnabled: false,
+      });
+      await skillsApi.handlers['skills.setSyncSettings']!({ sharedHomeSync: true });
+      // Auto-sync via skills.list picks up both top-level lowercase skill.md and 1-level namespaced skill.md
+      const listed = (await skillsApi.handlers['skills.list']!({})) as Array<{ name: string; path: string }>;
+      assert.deepEqual(listed.map((s) => s.name).sort(), ['Cloud DNS', 'Quick Note']);
+
+      // Explicit skills.add accepts a direct lowercase skill.md file AND a folder containing lowercase skill.md
+      const directFolder = join(dir, 'manual-import-lower');
+      const folderImport = join(dir, 'manual-import-dir');
+      mkdirSync(directFolder, { recursive: true });
+      mkdirSync(folderImport, { recursive: true });
+      const directFile = join(directFolder, 'skill.md');
+      writeFileSync(directFile, '---\nname: Direct Lower\ndescription: Imported by file\n---\nBody\n');
+      writeFileSync(join(folderImport, 'skill.md'), '---\nname: Folder Lower\ndescription: Imported by folder\n---\nBody\n');
+
+      const addedDirect = (await skillsApi.handlers['skills.add']!({ path: directFile })) as { name: string };
+      const addedFolder = (await skillsApi.handlers['skills.add']!({ path: folderImport })) as { name: string };
+      assert.equal(addedDirect.name, 'Direct Lower');
+      assert.equal(addedFolder.name, 'Folder Lower');
+    } finally {
+      store.close();
+    }
   } finally {
     clearWorkspaceSkillCache();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('CR regression: toolResultCache.spillIfNeeded preserves >24 KiB MCP image items intact and only spills oversized text', () => {
+  const cache = createToolResultCache();
+  const largePngBase64 = Buffer.alloc(32 * 1024, 0x41).toString('base64');
+
+  // 1. Pure image + short text (>32 KiB total due to base64 image) -> returned intact without overflowTruncated wrapper
+  const imagePayload = {
+    content: [
+      { type: 'text', text: 'Captured browser screenshot' },
+      { type: 'image', data: largePngBase64, mimeType: 'image/png' },
+    ],
+  };
+  const preserved = cache.spillIfNeeded('run-img-1', 'mcp_0123456789abcdef0123456789abcdef', imagePayload, true);
+  assert.deepEqual(preserved, imagePayload);
+
+  // 2. Oversized text (>24 KiB) + large image -> spills only text while preserving the image content item
+  const hugeLog = 'L'.repeat(30_000);
+  const mixedPayload = {
+    content: [
+      { type: 'text', text: hugeLog },
+      { type: 'image', data: largePngBase64, mimeType: 'image/png' },
+    ],
+  };
+  const mixedOut = cache.spillIfNeeded('run-img-1', 'mcp_0123456789abcdef0123456789abcdef', mixedPayload, true) as {
+    content?: Array<Record<string, unknown>>;
+  };
+  assert.ok(Array.isArray(mixedOut.content));
+  assert.equal(mixedOut.content.length, 2);
+  assert.equal(mixedOut.content[0]?.type, 'text');
+  assert.match(String(mixedOut.content[0]?.text ?? ''), /read_tool_result/);
+  assert.deepEqual(mixedOut.content[1], { type: 'image', data: largePngBase64, mimeType: 'image/png' });
 });
