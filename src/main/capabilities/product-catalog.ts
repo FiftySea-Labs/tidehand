@@ -41,7 +41,7 @@ export const PRODUCT_CAPABILITIES: readonly ProductCapabilityEntry[] = [
     oneLiner:
       'Controlled macOS desktop automation via cua-driver (cua_* tools), opt-in globally in Settings -> Apps -> Local.',
     detail:
-      'Computer Use enables desktop window inspection, accessibility-tree queries, clicks, typing, and hotkeys on macOS via cua-driver. It is disabled by default at machine scope and requires both enabling the toggle in Settings -> Apps -> Local and granting macOS Accessibility and Screen Recording permissions. Sensitive apps (Keychain, password managers, System Settings) remain gated even in trusted mode, and shell GUI-input workarounds (osascript keystroke/click, cliclick) are blocked while Computer Use is off. Always check app_capabilities({ scope: "runtime", id: "computer_use" }) before assuming availability.',
+      'Computer Use enables desktop window inspection, accessibility-tree queries, clicks, typing, and hotkeys on macOS via cua-driver. It is disabled by default at machine scope and requires both enabling the toggle in Settings -> Apps -> Local and granting macOS Accessibility and Screen Recording permissions. Sensitive apps (Keychain, password managers, System Settings) remain gated even in trusted mode, and shell GUI-input workarounds (osascript keystroke/click, cliclick) are blocked while Computer Use is off. Always check app_capabilities({ scope: "runtime", capabilityId: "computer_use" }) before assuming availability.',
   },
   {
     key: 'built-in-browser',
@@ -57,7 +57,7 @@ export const PRODUCT_CAPABILITIES: readonly ProductCapabilityEntry[] = [
     oneLiner:
       'Reusable SKILL.md instruction folders active by default (opt-out per BOT/Flow), readable progressively via read_skill and read_skill_file.',
     detail:
-      'Skills are folders containing SKILL.md and optional companion reference files. Workspace skills (.agents/skills or .claude/skills) and enabled global skills are exposed as a compact catalog index and loaded on demand via read_skill / read_skill_file. Use create_skill / update_skill / bind_skill for managed local Skills, or direct the owner to Settings -> Skills via open_settings_link({ scope: "settings", page: "skills" }) for registry installs or deletions.',
+      'Skills are folders containing SKILL.md and optional companion reference files. Workspace skills (.agents/skills or .claude/skills) and enabled global skills are exposed as a compact catalog index and loaded on demand via read_skill / read_skill_file. Use create_skill / update_skill / bind_skill for local managed Skills, search_skill_registry / install_skill for GitHub and online registries (with preview, owner confirmation, and Undo), or open_settings_link({ scope: "settings", page: "skills" }) for deletions or visual browsing.',
   },
   {
     key: 'flows-vs-schedules',
