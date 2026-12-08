@@ -187,6 +187,7 @@ export function Sidebar(props: {
   const { effectiveMap: effectiveAttentionMap, isSettledGrace } = useAttentionGraceSettle(
     () => props.attentionMap,
     attentionHovered,
+    () => props.activeHostId,
   );
   const isPinned = (entityKind: 'bot' | 'group' | 'flow', id: string) =>
     Boolean(props.pinnedKeys?.has(`${entityKind}:${id}`));
@@ -434,7 +435,7 @@ export function Sidebar(props: {
       >
         <a
           class="sidebar-row"
-          href={href(`flows/${flow().id}`)}
+          href={href(waiting && att()?.runId ? `flows/${flow().id}/runs/${att()!.runId}` : `flows/${flow().id}`)}
           aria-current={props.selectedFlow === flow().id ? 'page' : undefined}
           onClick={props.onNavigate}
         >
@@ -547,11 +548,15 @@ export function Sidebar(props: {
       const current = item();
       return contextMenu()?.item.kind === current.kind && contextMenu()?.item.id === current.id;
     };
+    const att = () => attentionFor(item().kind, item().id);
     const linkHref = () => {
       const current = item();
-      return current.kind === 'bot' ? href(`bots/${current.id}`) : href(`groups/${current.id}`);
+      const targetSessionId = inAttention ? att()?.sessionId : undefined;
+      if (current.kind === 'bot') {
+        return href(targetSessionId ? `bots/${current.id}/${targetSessionId}` : `bots/${current.id}`);
+      }
+      return href(`groups/${current.id}`);
     };
-    const att = () => attentionFor(item().kind, item().id);
     const settled = () => inAttention && isSettledGrace(key());
     const state = () => entityState(item().kind, item().id);
     const subtitle = () => {

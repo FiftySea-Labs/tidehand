@@ -689,6 +689,12 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
               if (activeHostRef.current?.hostId !== hostId) return;
               const list = Array.isArray(nextSessions) ? nextSessions : [];
               setProjectedBotConversations(payloadBotId, list);
+              const anySessionRunning = list.some(
+                (s) => s.runtimeSummary?.state === 'running' || s.runtimeSummary?.state === 'awaiting',
+              );
+              if (!anySessionRunning) {
+                useRunStreamStore.getState().removeActiveEntityRunByEntity('bot', payloadBotId);
+              }
               if (sessionIdsToReload.size === 0 && list[0]) {
                 sessionIdsToReload.add(list[0].id);
               }
@@ -765,8 +771,11 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
             .then((overview) => {
               setFlows(overview.flows);
               setSchedules(overview.schedules);
+              useRunStreamStore.getState().reconcileActiveFlowRuns(overview.flows);
             })
-            .catch(() => {});
+            .catch(() => {
+              // Best-effort flows overview refresh.
+            });
           return;
         }
         if (!ev.topic.startsWith('run:')) return;
@@ -777,6 +786,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
           streamBatcherRef.current?.enqueue(runId, snap, isSettledEvent);
         }
         if (isSettledEvent) {
+          useRunStreamStore.getState().removeActiveEntityRunByRunId(runId);
           removeQueuedRun(runId);
           void rpc.unsubscribe([`run:${runId}` as RemoteTopic]).catch(() => {});
           const target = runTargetRef.current.get(runId);

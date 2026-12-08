@@ -155,6 +155,11 @@ export function handleGroupSessionsChangedTopicEvent(
     if (Array.isArray(nextGroupChats)) ctx.setGroupChats(nextGroupChats);
     if (Array.isArray(nextSessions)) {
       ctx.setProjectedGroupSessions(payloadGroupId, nextSessions);
+      const activeByGroupSession = useRunStreamStore.getState().activeRunsByGroupSession;
+      const hasActiveGroupRun = nextSessions.some((s) => (activeByGroupSession[s.id]?.length ?? 0) > 0);
+      if (!hasActiveGroupRun) {
+        useRunStreamStore.getState().removeActiveEntityRunByEntity('group', payloadGroupId);
+      }
       if (sessionIdsToReload.size === 0 && nextSessions[0]) {
         sessionIdsToReload.add(nextSessions[0].id);
       }

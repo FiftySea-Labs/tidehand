@@ -1,5 +1,7 @@
-import { type ActiveEntityRunSummary, isActiveRunStatus, type RemoteTopic } from '@tidehand/remote-protocol';
-import type { HostResponse } from '../../../shared/host';
+import { isActiveRunStatus, type RemoteTopic } from '@tidehand/remote-protocol';
+import { type ActiveEntityRunInput, collectActiveEntityRunsFromList } from '../../../shared/active-entity-runs';
+import type { HostResponse, Run } from '../../../shared/host';
+import { STORE_TABLES } from '../../../shared/store-tables';
 import { isOwnerPolicy } from '../acl';
 import { projectRemoteResult } from '../projector';
 import type { GatewayNativeActionHandler } from './types';
@@ -243,7 +245,6 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
       groupChatsRes,
       flowGroupsRes,
       inboxRes,
-      runsRes,
     ] = await Promise.all([
       safeInvoke('bots.list', { origin: authoritativeOrigin }),
       safeInvoke('flows.list'),
@@ -260,7 +261,6 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
             origin: authoritativeOrigin,
           })
         : skipped(),
-      safeInvoke('runs.list', { limit: 40 }),
     ]);
 
     const scopeAndProject = (act: string, res: HostResponse) => {
@@ -290,80 +290,12 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
       }
     }
 
-    const activeEntityRuns: ActiveEntityRunSummary[] = [];
-    for (const rawRun of scopeAndProject('runs.list', runsRes)) {
-      if (!rawRun || typeof rawRun !== 'object') continue;
-      const run = rawRun as {
-        id?: unknown;
-        status?: unknown;
-        createdAt?: unknown;
-        updatedAt?: unknown;
-        steps?: Array<{ status?: string; name?: string }>;
-        request?: {
-          trigger?: string;
-          executor?: { kind?: string; id?: string };
-          target?: Record<string, unknown>;
-        };
-      };
-      if (typeof run.id !== 'string' || typeof run.status !== 'string' || !isActiveRunStatus(run.status)) continue;
-      const steps = Array.isArray(run.steps) ? run.steps : [];
-      const runningStep = steps.find((s) => s?.status === 'running');
-      const hasActiveToolStep = Boolean(runningStep);
-      const activeToolLabel = typeof runningStep?.name === 'string' ? runningStep.name.slice(0, 60) : undefined;
-      const updatedAt =
-        typeof run.updatedAt === 'number'
-          ? run.updatedAt
-          : typeof run.createdAt === 'number'
-            ? run.createdAt
-            : undefined;
-      if (run.request?.trigger === 'group_message' && typeof run.request.target?.groupChatId === 'string') {
-        activeEntityRuns.push({
-          entityKind: 'group',
-          entityId: run.request.target.groupChatId,
-          runId: run.id,
-          status: run.status,
-          hasActiveToolStep,
-          ...(activeToolLabel ? { activeToolLabel } : {}),
-          ...(typeof run.request.target.groupSessionId === 'string'
-            ? { sessionId: run.request.target.groupSessionId }
-            : {}),
-          ...(updatedAt ? { updatedAt } : {}),
-        });
-      } else if (run.request?.executor?.kind === 'bot' && typeof run.request.executor.id === 'string') {
-        activeEntityRuns.push({
-          entityKind: 'bot',
-          entityId: run.request.executor.id,
-          runId: run.id,
-          status: run.status,
-          hasActiveToolStep,
-          ...(activeToolLabel ? { activeToolLabel } : {}),
-          ...(typeof run.request.target?.sessionId === 'string' ? { sessionId: run.request.target.sessionId } : {}),
-          ...(updatedAt ? { updatedAt } : {}),
-        });
-      } else if (run.request?.executor?.kind === 'flow' && typeof run.request.executor.id === 'string') {
-        const stepCount = flowStepsById.get(run.request.executor.id) ?? steps.length;
-        const completed = steps.filter(
-          (s) =>
-            s?.status === 'confirmed' ||
-            s?.status === 'completed' ||
-            s?.status === 'succeeded' ||
-            s?.status === 'skipped',
-        ).length;
-        const stepIndex =
-          stepCount > 0 ? Math.min(stepCount, Math.max(1, completed + (hasActiveToolStep ? 1 : 0))) : undefined;
-        activeEntityRuns.push({
-          entityKind: 'flow',
-          entityId: run.request.executor.id,
-          runId: run.id,
-          status: run.status,
-          hasActiveToolStep,
-          ...(activeToolLabel ? { activeToolLabel } : {}),
-          ...(typeof stepIndex === 'number' ? { stepIndex } : {}),
-          ...(stepCount > 0 ? { stepCount } : {}),
-          ...(updatedAt ? { updatedAt } : {}),
-        });
-      }
-    }
+    const rawActiveRuns = ctx.store.list<Run>(STORE_TABLES.runs).filter((run) => isActiveRunStatus(run.status));
+    const scopedActiveRuns = ctx.aclEnforcer.filterRpcResult(policy, 'runs.list', {}, rawActiveRuns);
+    const activeEntityRuns = collectActiveEntityRunsFromList(
+      Array.isArray(scopedActiveRuns) ? (scopedActiveRuns as ActiveEntityRunInput[]) : [],
+      flowStepsById,
+    );
 
     return {
       ok: true,

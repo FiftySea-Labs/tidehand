@@ -131,7 +131,7 @@ export function resolveMobileGroupAvatarState(input: {
 }
 
 export function resolveMobileFlowAvatarState(input: {
-  flow: Pick<MobileFlowSummary, 'archived' | 'paused' | 'latestRunStatus' | 'activeRunStatus'>;
+  flow: Pick<MobileFlowSummary, 'archived' | 'paused' | 'latestRunStatus' | 'latestRunId' | 'activeRunStatus'>;
   attention?: EntityAttentionEntry;
   activeRun?: ActiveEntityRunSummary;
   liveFlowStream?: MobileActiveRunStream;
@@ -139,10 +139,15 @@ export function resolveMobileFlowAvatarState(input: {
   hostOnline?: boolean;
 }): AvatarLiveState {
   const runs: Array<{ status: string; hasActiveToolStep?: boolean }> = [];
+  const activeRunStaleForFlow =
+    Boolean(input.activeRun) &&
+    !isActiveRunStatus(input.flow.activeRunStatus) &&
+    Boolean(input.flow.latestRunStatus && !isActiveRunStatus(input.flow.latestRunStatus)) &&
+    (!input.flow.latestRunId || input.flow.latestRunId === input.activeRun?.runId);
   if (input.liveFlowStream && isActiveRunStatus(input.liveFlowStream.status)) {
     const hasRunningStep = (input.liveFlowStream.steps ?? []).some((s) => s.status === 'running');
     runs.push({ status: input.liveFlowStream.status, hasActiveToolStep: hasRunningStep });
-  } else if (input.activeRun) {
+  } else if (input.activeRun && !activeRunStaleForFlow) {
     runs.push({ status: input.activeRun.status, hasActiveToolStep: input.activeRun.hasActiveToolStep });
   } else if (input.isStarting) {
     runs.push({ status: 'preparing', hasActiveToolStep: false });

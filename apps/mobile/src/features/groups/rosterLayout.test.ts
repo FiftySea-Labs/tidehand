@@ -11,6 +11,7 @@ import {
   resolveMobileFlowAvatarState,
   resolveMobileFlowSubtitle,
 } from './mobileListPresentation';
+import { useRunStreamStore } from '../../stores/remoteStores';
 import { partitionMobileFlows, partitionMobileRoster } from './rosterLayout';
 
 function makeBot(overrides: Partial<MobileBotSummary> & { id: string; name: string }): MobileBotSummary {
@@ -268,4 +269,44 @@ test('mobileListPresentation omits static bot bio and maps waiting/error/working
   const flowState = resolveMobileFlowAvatarState({ flow, hostOnline: true });
   assert.equal(flowState, 'working');
   assert.equal(resolveMobileFlowSubtitle({ flow, avatarState: flowState, language: 'en' }), 'Running · 2/5');
+});
+
+test('activeEntityRuns clears on run settlement / flow overview reconciliation and ignores stale activeRun on settled flows', () => {
+  const store = useRunStreamStore.getState();
+  store.setActiveEntityRuns([
+    { entityKind: 'bot', entityId: 'b1', runId: 'run-b1', status: 'running', hasActiveToolStep: true },
+    { entityKind: 'flow', entityId: 'f1', runId: 'run-f1', status: 'running', hasActiveToolStep: true },
+    { entityKind: 'group', entityId: 'g1', runId: 'run-g1', status: 'running', hasActiveToolStep: true },
+  ]);
+
+  useRunStreamStore.getState().removeActiveEntityRunByRunId('run-b1');
+  assert.deepEqual(
+    useRunStreamStore.getState().activeEntityRuns.map((r) => r.runId),
+    ['run-f1', 'run-g1'],
+  );
+
+  useRunStreamStore.getState().reconcileActiveFlowRuns([{ id: 'f1', activeRunStatus: undefined }]);
+  assert.deepEqual(
+    useRunStreamStore.getState().activeEntityRuns.map((r) => r.runId),
+    ['run-g1'],
+  );
+
+  useRunStreamStore.getState().removeActiveEntityRunByEntity('group', 'g1');
+  assert.equal(useRunStreamStore.getState().activeEntityRuns.length, 0);
+
+  const settledFlow = makeFlow({
+    id: 'f1',
+    name: 'Daily Sync',
+    latestRunId: 'run-f1',
+    latestRunStatus: 'succeeded',
+    activeRunStatus: undefined,
+  });
+  assert.equal(
+    resolveMobileFlowAvatarState({
+      flow: settledFlow,
+      activeRun: { entityKind: 'flow', entityId: 'f1', runId: 'run-f1', status: 'running', hasActiveToolStep: true },
+      hostOnline: true,
+    }),
+    'idle',
+  );
 });

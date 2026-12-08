@@ -96,7 +96,7 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
   activeEntityKind: 'bot' | 'group' | 'flow' | null;
   activeEntityId: string | null;
   onSelectBot: (botId: string, sessionId?: string) => void;
-  onSelectGroup: (groupId: string) => void;
+  onSelectGroup: (groupId: string, sessionId?: string) => void;
   onOpenHostSwitcher: () => void;
   onOpenSearch: () => void;
   onOpenCreate: () => void;
@@ -205,9 +205,18 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
             activeRun,
             hostOnline,
           });
-          const subtitle = attention
-            ? attention.title || attention.summary
-            : gc.lastMessagePreview?.trim() || membersFallback;
+          const subtitle =
+            resolveMobileBotSubtitle({
+              attention,
+              avatarState,
+              activeRun,
+              lastMessagePreview: gc.lastMessagePreview || membersFallback,
+              language,
+            }) || membersFallback;
+          const timeLabel =
+            attention || avatarState === 'working' || avatarState === 'thinking'
+              ? ''
+              : formatMobileListTime(gc.lastActivityAt ?? gc.updatedAt, language);
           rows.push({
             key: `${sectionKey}:group:${gc.id}`,
             kind: 'groupChat',
@@ -216,7 +225,7 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
             avatarState,
             attention,
             subtitle,
-            timeLabel: formatMobileListTime(gc.lastActivityAt ?? gc.updatedAt, language),
+            timeLabel,
             pinnedMark: inAttentionSection && pinnedKeySet.has(`group:${gc.id}`),
             readOnly: getGroupAclMode(effectiveAcl, gc.id) === 'read_only',
           });
@@ -238,6 +247,10 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
             lastMessagePreview: bot.lastMessagePreview,
             language,
           });
+          const timeLabel =
+            attention || avatarState === 'working' || avatarState === 'thinking'
+              ? ''
+              : formatMobileListTime(bot.lastActivityAt ?? bot.updatedAt, language);
           rows.push({
             key: `${sectionKey}:bot:${bot.id}`,
             kind: 'bot',
@@ -245,7 +258,7 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
             avatarState,
             attention,
             subtitle,
-            timeLabel: formatMobileListTime(bot.lastActivityAt, language),
+            timeLabel,
             pinnedMark: inAttentionSection && pinnedKeySet.has(`bot:${bot.id}`),
             readOnly: getBotAclMode(effectiveAcl, bot.id) === 'read_only',
           });
@@ -372,9 +385,11 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
             testID={`tabletMaster.group.${gc.id}`}
             onPress={() => {
               if (Platform.OS === 'ios') {
-                void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {
+                  // Best-effort haptics.
+                });
               }
-              onSelectGroup(gc.id);
+              onSelectGroup(gc.id, item.attention?.sessionId);
             }}
             onLongPress={() => onOpenEntryActions(item.entry)}
             style={({ pressed }) => [

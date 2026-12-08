@@ -375,12 +375,12 @@
   background: currentColor;
   flex: none;
 }
-.sidebar-row-wrap:hover .sidebar-wait-chip,
-.sidebar-row-wrap:focus-within .sidebar-wait-chip,
-.sidebar-row-wrap.is-menu-open .sidebar-wait-chip,
-.sidebar-row-wrap:hover .sidebar-row-time,
-.sidebar-row-wrap:focus-within .sidebar-row-time,
-.sidebar-row-wrap.is-menu-open .sidebar-row-time {
+.sidebar-row-wrap:has(.sidebar-row-actions):hover .sidebar-wait-chip,
+.sidebar-row-wrap:has(.sidebar-row-actions):focus-within .sidebar-wait-chip,
+.sidebar-row-wrap:has(.sidebar-row-actions).is-menu-open .sidebar-wait-chip,
+.sidebar-row-wrap:has(.sidebar-row-actions):hover .sidebar-row-time,
+.sidebar-row-wrap:has(.sidebar-row-actions):focus-within .sidebar-row-time,
+.sidebar-row-wrap:has(.sidebar-row-actions).is-menu-open .sidebar-row-time {
   opacity: 0;
 }
 .sidebar-row-subtitle.is-attention {

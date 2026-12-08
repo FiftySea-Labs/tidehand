@@ -197,7 +197,7 @@ export const PhoneGroupRosterRow = React.memo(function PhoneGroupRosterRow(props
   readOnly: boolean;
   language: MobileLanguage;
   theme: MobileTheme;
-  onPressGroup: (groupId: string) => void;
+  onPressGroup: (groupId: string, sessionId?: string) => void;
   onLongPressEntry: (entry: MobileRosterEntry) => void;
 }) {
   const {
@@ -218,7 +218,7 @@ export const PhoneGroupRosterRow = React.memo(function PhoneGroupRosterRow(props
 
   return (
     <Pressable
-      onPress={() => props.onPressGroup(gc.id)}
+      onPress={() => props.onPressGroup(gc.id, attention?.sessionId)}
       onLongPress={() => props.onLongPressEntry(entry)}
       style={({ pressed }) => [
         styles.phoneRow,

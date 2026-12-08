@@ -460,6 +460,7 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
         offTopic();
         subscribedViewedByHost.delete(hostId);
         warmSnapshotByHost.delete(hostId);
+        actionableSync.clear(hostId);
         if (sessions.get(hostId) === session) {
           sessions.delete(hostId);
         }
@@ -776,6 +777,7 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
     aclByHost.delete(hostId);
     buildInfoByHost.delete(hostId);
     warmSnapshotByHost.delete(hostId);
+    actionableSync.clear(hostId);
     bumpHostCacheEpoch(hostId);
     conversationEtagCache.clearHost(hostId);
     await options.storage.deleteCredential(hostId);

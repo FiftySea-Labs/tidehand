@@ -338,6 +338,18 @@ export function deriveEntityAttentionMap(input: DeriveEntityAttentionInput): Map
       if (!isDecide && !isFix) {
         continue;
       }
+      const attPayload = item.payload?.attention as
+        | { expiresAt?: unknown; details?: Record<string, unknown> }
+        | undefined;
+      const effectiveExpiresAt =
+        typeof item.expiresAt === 'number'
+          ? item.expiresAt
+          : typeof attPayload?.expiresAt === 'number'
+            ? attPayload.expiresAt
+            : undefined;
+      if (typeof effectiveExpiresAt === 'number' && effectiveExpiresAt <= nowMs) {
+        continue;
+      }
       const tier: EntityAttentionTier = isDecide ? 'decide' : 'fix';
       const chipKind = classifyInboxItemChip(item);
       const batchActions = Array.isArray(item.batchActions) ? item.batchActions : [];
@@ -350,7 +362,7 @@ export function deriveEntityAttentionMap(input: DeriveEntityAttentionInput): Map
         runId: item.entity?.runId,
         createdAt: typeof item.createdAt === 'number' ? item.createdAt : nowMs,
         updatedAt: typeof item.updatedAt === 'number' ? item.updatedAt : nowMs,
-        expiresAt: item.expiresAt,
+        expiresAt: effectiveExpiresAt,
         dismissItemId: tier === 'fix' && batchActions.includes('dismiss') ? item.id : undefined,
       };
 
@@ -365,12 +377,8 @@ export function deriveEntityAttentionMap(input: DeriveEntityAttentionInput): Map
         targets.set(`${primary.entityKind}:${primary.entityId}`, primary);
       }
 
-      const attPayload = item.payload?.attention;
       if (attPayload && typeof attPayload === 'object' && 'details' in attPayload) {
-        const lineageTargets = collectLineageTargets(
-          (attPayload as { details?: Record<string, unknown> }).details,
-          item.entity.runId,
-        );
+        const lineageTargets = collectLineageTargets(attPayload.details, item.entity.runId);
         for (const t of lineageTargets) {
           const k = `${t.entityKind}:${t.entityId}`;
           if (!targets.has(k)) targets.set(k, t);
@@ -496,8 +504,10 @@ export function stripMarkdownPreview(raw: string | null | undefined, maxLen = 12
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
     // Strip heading / blockquote / list prefixes at line starts
     .replace(/(^|\n)\s*(?:#{1,6}\s+|>\s+|[-*+]\s+|\d+\.\s+)/g, ' ')
-    // Strip inline formatting delimiters
-    .replace(/[`*_~]+/g, '')
+    // Strip inline emphasis underscores only at word/punctuation boundaries so code identifiers like `run_shell` stay intact
+    .replace(/(^|[\s([{"'])(_{1,2})(?=\S)(.+?)(?<=\S)\2(?=$|[\s)\]}"'.,!?;:])/g, '$1$3')
+    // Strip remaining inline formatting delimiters (backticks, asterisks, strikethrough)
+    .replace(/[`*~]+/g, '')
     // Collapse all whitespace including zero-width characters
     .replace(/[\s\u200B-\u200D\u2060\uFEFF]+/g, ' ')
     .trim();

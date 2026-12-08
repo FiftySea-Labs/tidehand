@@ -266,7 +266,7 @@ const AnimatedStatusRing = React.memo(function AnimatedStatusRing(props: {
   });
 
   const animatedFlowRectProps = useAnimatedProps(() => ({
-    strokeDashoffset: state === 'working' && entity === 'flow' ? 162 * (1 - progress.value) : 0,
+    strokeDashoffset: state === 'working' && entity === 'flow' ? 154 * (1 - progress.value) : 0,
   }));
 
   const ringColor =
@@ -292,7 +292,7 @@ const AnimatedStatusRing = React.memo(function AnimatedStatusRing(props: {
             fill="none"
             stroke={ringColor}
             strokeWidth={2}
-            strokeDasharray={state === 'working' ? '44 118' : undefined}
+            strokeDasharray={state === 'working' ? '42 112' : undefined}
             strokeLinecap="round"
             animatedProps={animatedFlowRectProps}
           />

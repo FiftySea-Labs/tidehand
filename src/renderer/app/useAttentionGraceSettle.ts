@@ -11,10 +11,18 @@ const GRACE_SETTLE_MS = 900;
 export function useAttentionGraceSettle(
   attentionMap: () => ReadonlyMap<string, EntityAttentionEntry> | undefined,
   isHovered: () => boolean,
+  hostId?: () => string | undefined,
 ) {
   const [leaving, setLeaving] = createSignal<ReadonlyMap<string, EntityAttentionEntry>>(new Map());
   let prevMap: ReadonlyMap<string, EntityAttentionEntry> = new Map();
+  let lastHostId: string | undefined = hostId?.();
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  function clearAllPending() {
+    for (const timer of timers.values()) clearTimeout(timer);
+    timers.clear();
+    if (leaving().size > 0) setLeaving(new Map());
+  }
 
   function scheduleClear(key: string) {
     const existing = timers.get(key);
@@ -36,8 +44,14 @@ export function useAttentionGraceSettle(
   }
 
   createEffect(
-    () => attentionMap() ?? new Map<string, EntityAttentionEntry>(),
-    (current) => {
+    () => ({ map: attentionMap() ?? new Map<string, EntityAttentionEntry>(), host: hostId?.() }),
+    ({ map: current, host }) => {
+      if (host !== lastHostId) {
+        lastHostId = host;
+        prevMap = current;
+        clearAllPending();
+        return;
+      }
       const removed: Array<[string, EntityAttentionEntry]> = [];
       for (const [key, entry] of prevMap) {
         if (!current.has(key)) {

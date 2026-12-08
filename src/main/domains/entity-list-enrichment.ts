@@ -7,9 +7,23 @@
  */
 
 import { type ActiveEntityRunSummary, isActiveRunStatus, stripMarkdownPreview } from '@tidehand/remote-protocol';
+import {
+  type ActiveEntityRunInput,
+  collectActiveEntityRunsFromList,
+  computeFlowStepProgress,
+} from '../../shared/active-entity-runs';
 import type { Data, Item, Run, Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
-import { OWNER_PRINCIPAL_ID } from '../remote/acl';
+import {
+  canAccessGroupSession,
+  canAccessSession,
+  createRemoteAclStore,
+  getBotGrantMode,
+  getGroupGrantMode,
+  isBotReadable,
+  OWNER_PRINCIPAL_ID,
+  type PrincipalAclPolicy,
+} from '../remote/acl';
 
 export interface EnrichedBotFields {
   unreadCount: number;
@@ -65,7 +79,7 @@ type GroupSessionLike = Item & {
 type GroupMessageLike = Item & {
   groupChatId?: string;
   groupSessionId?: string;
-  sender?: { kind?: string; displayName?: string };
+  sender?: { kind?: string; botId?: string; displayName?: string };
   hiddenNoReply?: boolean;
   text?: string;
   createdAt?: number;
@@ -80,13 +94,9 @@ export function resolveCallerPrincipalId(input: Data | undefined): string {
   return raw || OWNER_PRINCIPAL_ID;
 }
 
-function isSessionVisibleToPrincipal(
-  sess: { ownerPrincipalId?: string; visibility?: 'private' | 'shared' },
-  principalId: string,
-): boolean {
-  if (principalId === OWNER_PRINCIPAL_ID) return true;
-  if (sess.visibility === 'shared') return true;
-  return Boolean(sess.ownerPrincipalId && sess.ownerPrincipalId === principalId);
+function resolveNonOwnerPolicy(store: Store, principalId: string): PrincipalAclPolicy | null {
+  if (principalId === OWNER_PRINCIPAL_ID) return null;
+  return createRemoteAclStore(store).resolvePolicy(principalId);
 }
 
 function resolveSessionReadCursor(
@@ -102,8 +112,30 @@ function resolveSessionReadCursor(
 }
 
 /**
+ * Counts unread chat sessions for a single BOT under strict M18 principal/session ACL rules.
+ */
+export function countUnreadForBotPrincipal(
+  store: Store,
+  botId: string,
+  principalId: string = OWNER_PRINCIPAL_ID,
+): number {
+  const policy = resolveNonOwnerPolicy(store, principalId);
+  const botMode = policy ? getBotGrantMode(policy, botId) : null;
+  let unread = 0;
+  for (const sess of store.list<SessionLike>(STORE_TABLES.bot_sessions)) {
+    if (sess.archived || sess.purpose !== 'chat' || sess.botId !== botId) continue;
+    if (policy && botMode && !canAccessSession(policy, botMode, sess)) continue;
+    const readCursor = resolveSessionReadCursor(sess, principalId);
+    if (sess.lastAssistantMessageAt && sess.lastAssistantMessageAt > readCursor) {
+      unread += 1;
+    }
+  }
+  return unread;
+}
+
+/**
  * Enriches BOT list items with principal-scoped `unreadCount`, `lastActivityAt`,
- * and clean single-line `lastMessagePreview` without exposing private sessions.
+ * and clean single-line `lastMessagePreview` while strictly enforcing M18 ACL session isolation.
  */
 export function enrichBotsList<T extends { id: string; updatedAt: number }>(
   store: Store,
@@ -112,6 +144,7 @@ export function enrichBotsList<T extends { id: string; updatedAt: number }>(
 ): Array<T & EnrichedBotFields> {
   if (bots.length === 0) return [];
 
+  const policy = resolveNonOwnerPolicy(store, principalId);
   const botIdSet = new Set(bots.map((b) => b.id));
   const unreadByBot = new Map<string, number>();
   const latestActivityByBot = new Map<string, number>();
@@ -119,7 +152,7 @@ export function enrichBotsList<T extends { id: string; updatedAt: number }>(
 
   for (const sess of store.list<SessionLike>(STORE_TABLES.bot_sessions)) {
     if (sess.archived || sess.purpose !== 'chat' || !botIdSet.has(sess.botId)) continue;
-    if (!isSessionVisibleToPrincipal(sess, principalId)) continue;
+    if (policy && !canAccessSession(policy, getBotGrantMode(policy, sess.botId), sess)) continue;
     visibleSessionToBot.set(sess.id, sess.botId);
 
     const readCursor = resolveSessionReadCursor(sess, principalId);
@@ -139,13 +172,13 @@ export function enrichBotsList<T extends { id: string; updatedAt: number }>(
       const botId = visibleSessionToBot.get(msg.sessionId);
       if (!botId) continue;
       if (msg.role !== 'assistant' && msg.role !== 'user') continue;
-      const preview = stripMarkdownPreview(msg.text, 120);
-      if (!preview) continue;
+      if (typeof msg.text !== 'string' || !msg.text.trim()) continue;
       const createdAt = typeof msg.createdAt === 'number' ? msg.createdAt : 0;
       const prev = latestMsgByBot.get(botId);
-      if (!prev || createdAt >= prev.createdAt) {
-        latestMsgByBot.set(botId, { createdAt, text: preview });
-      }
+      if (prev && createdAt < prev.createdAt) continue;
+      const preview = stripMarkdownPreview(msg.text, 120);
+      if (!preview) continue;
+      latestMsgByBot.set(botId, { createdAt, text: preview });
     }
   }
 
@@ -177,7 +210,8 @@ export function listEnrichedGroupChats<
 
 /**
  * Enriches Group Chat list items with principal-scoped `unreadCount`,
- * `lastMessagePreview`, and accurate `lastActivityAt`.
+ * `lastMessagePreview`, and accurate `lastActivityAt` while enforcing M18 group-session
+ * and authorized-member-BOT isolation.
  */
 export function enrichGroupChatsList<T extends { id: string; updatedAt: number; lastActivityAt?: number }>(
   store: Store,
@@ -186,6 +220,7 @@ export function enrichGroupChatsList<T extends { id: string; updatedAt: number; 
 ): Array<T & EnrichedGroupChatFields> {
   if (groupChats.length === 0) return [];
 
+  const policy = resolveNonOwnerPolicy(store, principalId);
   const groupIdSet = new Set(groupChats.map((g) => g.id));
   const unreadByGroup = new Map<string, number>();
   const latestActivityByGroup = new Map<string, number>();
@@ -193,7 +228,7 @@ export function enrichGroupChatsList<T extends { id: string; updatedAt: number; 
 
   for (const sess of store.list<GroupSessionLike>(STORE_TABLES.group_sessions)) {
     if (sess.archived || !groupIdSet.has(sess.groupChatId)) continue;
-    if (!isSessionVisibleToPrincipal(sess, principalId)) continue;
+    if (policy && !canAccessGroupSession(policy, getGroupGrantMode(policy, sess.groupChatId), sess)) continue;
     visibleSessionToGroup.set(sess.id, sess.groupChatId);
 
     const readCursor = resolveSessionReadCursor(sess, principalId);
@@ -213,16 +248,19 @@ export function enrichGroupChatsList<T extends { id: string; updatedAt: number; 
       const groupId = visibleSessionToGroup.get(msg.groupSessionId);
       if (!groupId) continue;
       if (msg.sender?.kind !== 'bot' && msg.sender?.kind !== 'user') continue;
+      if (policy && msg.sender?.kind === 'bot' && msg.sender.botId) {
+        if (!isBotReadable(getBotGrantMode(policy, msg.sender.botId))) continue;
+      }
+      if (typeof msg.text !== 'string' || !msg.text.trim()) continue;
+      const createdAt = typeof msg.createdAt === 'number' ? msg.createdAt : 0;
+      const prev = latestMsgByGroup.get(groupId);
+      if (prev && createdAt < prev.createdAt) continue;
       const body = stripMarkdownPreview(msg.text, 100);
       if (!body) continue;
       const prefix =
         msg.sender?.kind === 'bot' && msg.sender.displayName?.trim() ? `${msg.sender.displayName.trim()}: ` : '';
       const preview = `${prefix}${body}`.slice(0, 120);
-      const createdAt = typeof msg.createdAt === 'number' ? msg.createdAt : 0;
-      const prev = latestMsgByGroup.get(groupId);
-      if (!prev || createdAt >= prev.createdAt) {
-        latestMsgByGroup.set(groupId, { createdAt, text: preview });
-      }
+      latestMsgByGroup.set(groupId, { createdAt, text: preview });
     }
   }
 
@@ -243,15 +281,7 @@ export function enrichGroupChatsList<T extends { id: string; updatedAt: number; 
   });
 }
 
-function computeFlowStepProgress(run: Run, declaredStepCount: number): string | undefined {
-  const steps = run.steps ?? [];
-  const total = declaredStepCount > 0 ? declaredStepCount : steps.length;
-  if (total <= 0) return undefined;
-  const completed = steps.filter((s) => s.status === 'confirmed').length;
-  const active = steps.some((s) => s.status === 'running') ? 1 : 0;
-  const current = Math.min(total, Math.max(1, completed + active));
-  return `${current}/${total}`;
-}
+export { type ActiveEntityRunInput, collectActiveEntityRunsFromList };
 
 /**
  * Enriches Flow list items with authoritative `latestRunStatus`, `latestRunAt`,
@@ -316,63 +346,5 @@ export function collectActiveEntityRuns(store: Store): ActiveEntityRunSummary[] 
   for (const flow of store.list<Item & { steps?: readonly unknown[] }>(STORE_TABLES.flows)) {
     if (Array.isArray(flow.steps)) flowStepCounts.set(flow.id, flow.steps.length);
   }
-
-  const out: ActiveEntityRunSummary[] = [];
-  for (const run of store.list<Run>(STORE_TABLES.runs)) {
-    if (!isActiveRunStatus(run.status)) continue;
-    const steps = run.steps ?? [];
-    const runningStep = steps.find((s) => s.status === 'running');
-    const hasActiveToolStep = Boolean(runningStep);
-    const activeToolLabel = runningStep?.name ? runningStep.name.slice(0, 60) : undefined;
-    const updatedAt: number = typeof run.updatedAt === 'number' ? run.updatedAt : run.createdAt;
-
-    if (run.request.trigger === 'group_message' && typeof run.request.target.groupChatId === 'string') {
-      out.push({
-        entityKind: 'group',
-        entityId: run.request.target.groupChatId,
-        runId: run.id,
-        status: run.status,
-        hasActiveToolStep,
-        ...(activeToolLabel ? { activeToolLabel } : {}),
-        ...(typeof run.request.target.groupSessionId === 'string'
-          ? { sessionId: run.request.target.groupSessionId }
-          : {}),
-        updatedAt,
-      });
-      continue;
-    }
-
-    if (run.request.executor.kind === 'bot') {
-      out.push({
-        entityKind: 'bot',
-        entityId: run.request.executor.id,
-        runId: run.id,
-        status: run.status,
-        hasActiveToolStep,
-        ...(activeToolLabel ? { activeToolLabel } : {}),
-        ...(typeof run.request.target.sessionId === 'string' ? { sessionId: run.request.target.sessionId } : {}),
-        updatedAt,
-      });
-      continue;
-    }
-
-    if (run.request.executor.kind === 'flow') {
-      const stepCount = flowStepCounts.get(run.request.executor.id) ?? steps.length;
-      const completed = steps.filter((s) => s.status === 'confirmed').length;
-      const stepIndex =
-        stepCount > 0 ? Math.min(stepCount, Math.max(1, completed + (hasActiveToolStep ? 1 : 0))) : undefined;
-      out.push({
-        entityKind: 'flow',
-        entityId: run.request.executor.id,
-        runId: run.id,
-        status: run.status,
-        hasActiveToolStep,
-        ...(activeToolLabel ? { activeToolLabel } : {}),
-        ...(typeof stepIndex === 'number' ? { stepIndex } : {}),
-        ...(stepCount > 0 ? { stepCount } : {}),
-        updatedAt,
-      });
-    }
-  }
-  return out;
+  return collectActiveEntityRunsFromList(store.list<Run>(STORE_TABLES.runs), flowStepCounts);
 }

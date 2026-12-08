@@ -168,6 +168,47 @@ export function collectGroupAndScheduleRunFailures(ctx: InboxSourceContext, runs
     const isFailure = run.status === 'failed' || run.status === 'interrupted' || run.status === 'partial';
     if (!isFailure) continue;
 
+    if (run.switchOffer && !run.needsVerification) {
+      const switchOffer = run.switchOffer;
+      items.push({
+        id: makeInboxItemId('switch_offer', run.id),
+        kind: 'switch_offer',
+        group: 'decide',
+        ref: run.id,
+        createdAt: at,
+        updatedAt: at,
+        fingerprint: `switch:${run.id}`,
+        availability: 'all',
+        blocking: true,
+        batchActions: [],
+        entity: {
+          kind: 'bot',
+          id: botId,
+          name: botName,
+          sessionId,
+          sessionTitle: sess.title,
+          runId: run.id,
+        },
+        title: `Switch to ${formatSwitchOfferLabel(switchOffer)}`,
+        summary: clip(
+          run.errorDetail?.protocolMessage ||
+            run.errorDetail?.reason ||
+            run.error ||
+            switchOffer.reason ||
+            `Fallback available for ${botName}`,
+        ),
+        payload: {
+          runId: run.id,
+          botId,
+          sessionId,
+          switchOffer,
+          error: run.error,
+          errorDetail: run.errorDetail,
+        },
+      });
+      continue;
+    }
+
     const summary = clip(
       run.errorDetail?.protocolMessage || run.errorDetail?.reason || run.error || `Scheduled run ${run.status}`,
     );

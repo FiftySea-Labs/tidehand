@@ -444,8 +444,12 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
   );
 
   const handleSelectGroup = useCallback(
-    (groupId: string) => {
-      navigateEntity(`/groups/${encodeURIComponent(groupId)}` as Href);
+    (groupId: string, sessionId?: string) => {
+      const encoded = encodeURIComponent(groupId);
+      const href = (
+        sessionId ? `/groups/${encoded}?sessionId=${encodeURIComponent(sessionId)}` : `/groups/${encoded}`
+      ) as Href;
+      navigateEntity(href);
     },
     [navigateEntity],
   );

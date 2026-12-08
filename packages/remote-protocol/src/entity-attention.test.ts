@@ -192,10 +192,34 @@ describe('deriveEntityAttentionMap', () => {
     );
   });
 
-  it('strips markdown cleanly for single-line message previews', () => {
+  it('skips expired inbox items and strips markdown while preserving in-word underscores', () => {
+    const snap = makeSnapshot([
+      makeInboxItem({
+        id: 'attention_approval:expired',
+        kind: 'attention_approval',
+        group: 'decide',
+        entity: { kind: 'bot', id: 'bot-expired', name: 'Expired' },
+        expiresAt: 4_000,
+      }),
+      makeInboxItem({
+        id: 'attention_approval:live',
+        kind: 'attention_approval',
+        group: 'decide',
+        entity: { kind: 'bot', id: 'bot-live', name: 'Live' },
+        expiresAt: 15_000,
+      }),
+    ]);
+    const map = deriveEntityAttentionMap({ inbox: snap, nowMs: 10_000 });
+    assert.equal(map.has('bot:bot-expired'), false);
+    assert.equal(map.has('bot:bot-live'), true);
+
     assert.equal(
       stripMarkdownPreview('## Summary\n- Checked **[PR #42](https://example.com)**\n```ts\nconst x = 1;\n```', 80),
       'Summary Checked PR #42 const x = 1;',
+    );
+    assert.equal(
+      stripMarkdownPreview('Ran `run_shell` on _my_file.ts_ and __bold__'),
+      'Ran run_shell on my_file.ts and bold',
     );
     assert.equal(stripMarkdownPreview('   \u200B  '), '');
   });

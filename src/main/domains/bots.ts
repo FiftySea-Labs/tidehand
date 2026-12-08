@@ -18,7 +18,7 @@ import type { Attachments } from './attachments';
 import { revokeExecutorRulesOnTightening } from './approval-rules';
 import { ensureDefaultBotWorkspace, isDefaultBotWorkspace, rollbackCreatedBotWorkspace } from './bot-workspace';
 import { setEphemeralRunClientContext } from './device-location-tool';
-import { enrichBotsList, resolveCallerPrincipalId } from './entity-list-enrichment';
+import { countUnreadForBotPrincipal, enrichBotsList, resolveCallerPrincipalId } from './entity-list-enrichment';
 import {
   canAccessBotMemory,
   canCallerMutateBotMemory,
@@ -669,7 +669,7 @@ export function createBots(
       ),
     'bots.get': (input) => {
       const bot = get(text(input.id ?? input.botId, 'botId', 200));
-      return { ...bot, unreadCount: countUnreadForBot(bot.id) };
+      return { ...bot, unreadCount: countUnreadForBotPrincipal(store, bot.id, resolveCallerPrincipalId(input)) };
     },
     'bots.save': (input) => {
       let createdDefaultDir: string | undefined;

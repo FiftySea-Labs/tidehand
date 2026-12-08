@@ -291,6 +291,31 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
           }
         }
 
+        let presenceInboxRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+        const schedulePresenceInboxRefresh = () => {
+          if (currentMode !== 'presence' || !conn.rpc.hasNegotiatedCapability('unified-inbox-v1')) return;
+          if (presenceInboxRefreshTimer) return;
+          presenceInboxRefreshTimer = setTimeout(() => {
+            presenceInboxRefreshTimer = null;
+            if (connectionsByHostRef.current.get(profile.hostId) !== conn) return;
+            void conn.rpc
+              .invoke<UnifiedInboxSnapshot>('inbox.snapshot', { includeResolved: false, limit: 1 })
+              .then((snap) => {
+                if (snap && typeof snap === 'object' && connectionsByHostRef.current.get(profile.hostId) === conn) {
+                  useAttentionStore.getState().syncUnifiedInbox(profile.hostId, snap, activeHostRef.current?.hostId);
+                }
+              })
+              .catch(() => {
+                // Best-effort presence inbox badge sync.
+              });
+          }, 300);
+        };
+        const offPresenceInbox = conn.rpc.onTopicEvent((ev) => {
+          if (ev.topic === 'attention:inbox' && (ev.type === 'inbox.changed' || ev.type.startsWith('attention.'))) {
+            schedulePresenceInboxRefresh();
+          }
+        });
+
         // Every online host maintains lightweight attention listener for presence badges & cross-host inbox.
         attentionCtrlsByHostRef.current.get(profile.hostId)?.dispose();
         const attCtrl = createAttentionController(conn.rpc);
@@ -347,6 +372,11 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
             currentMode = 'presence';
           },
           close(reason) {
+            offPresenceInbox();
+            if (presenceInboxRefreshTimer) {
+              clearTimeout(presenceInboxRefreshTimer);
+              presenceInboxRefreshTimer = null;
+            }
             conn.close(1000, reason ?? 'pool_close');
           },
         };

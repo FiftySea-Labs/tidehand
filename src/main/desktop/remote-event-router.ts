@@ -24,12 +24,13 @@ export interface RemoteRendererDispatch {
 const STREAMING_RUN_EVENT_TYPES: ReadonlySet<string> = new Set([
   'run.delta',
   'run.reasoning',
+  'run.step',
   'run.dagSteps',
   'run.uiBlock',
   'run.steer',
 ]);
 
-const SIDEBAR_RUN_LIFECYCLE_TYPES: ReadonlySet<string> = new Set(['run.status', 'run.step']);
+const SIDEBAR_RUN_LIFECYCLE_TYPES: ReadonlySet<string> = new Set(['run.status']);
 
 /**
  * Maps an incoming remote host `topic.event` into minimal scoped renderer

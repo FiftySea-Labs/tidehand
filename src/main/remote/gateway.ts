@@ -423,6 +423,10 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
       } else {
         const forwardedInput: Data =
           kind === 'write' ||
+          action === 'bots.list' ||
+          action === 'bots.get' ||
+          action === 'groupChats.list' ||
+          action === 'groupChats.get' ||
           action === 'sidebarPrefs.get' ||
           action === 'conversations.list' ||
           action === 'conversations.context' ||

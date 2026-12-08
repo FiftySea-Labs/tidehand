@@ -178,10 +178,11 @@ export default function BotsTab() {
       activeEntityRuns: s.activeEntityRuns,
     })),
   );
-  const { attentions, unifiedInbox } = useAttentionStore(
+  const { attentions, unifiedInbox, unifiedInboxByHost } = useAttentionStore(
     useShallow((s) => ({
       attentions: s.attentions,
       unifiedInbox: s.unifiedInbox,
+      unifiedInboxByHost: s.unifiedInboxByHost,
     })),
   );
   const {
@@ -328,8 +329,12 @@ export default function BotsTab() {
   }, []);
   const otherHostPending = useMemo(
     () =>
-      hostPoolEntries.some((entry) => entry.profile.hostId !== activeHost?.hostId && entry.pendingAttentionCount > 0),
-    [activeHost?.hostId, hostPoolEntries],
+      hostPoolEntries.some(
+        (entry) =>
+          entry.profile.hostId !== activeHost?.hostId &&
+          (unifiedInboxByHost[entry.profile.hostId]?.counts.actionable ?? entry.pendingAttentionCount) > 0,
+      ),
+    [activeHost?.hostId, hostPoolEntries, unifiedInboxByHost],
   );
 
   const botsById = useMemo(() => new Map(bots.map((b) => [b.id, b])), [bots]);
@@ -391,9 +396,15 @@ export default function BotsTab() {
   );
 
   const handlePressGroup = useCallback(
-    (groupId: string) => {
+    (groupId: string, sessionId?: string) => {
       if (Platform.OS === 'ios') {
-        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {
+          // Best-effort haptics.
+        });
+      }
+      if (sessionId) {
+        router.push(`/groups/${encodeURIComponent(groupId)}?sessionId=${encodeURIComponent(sessionId)}` as Href);
+        return;
       }
       router.push(`/groups/${encodeURIComponent(groupId)}` as Href);
     },
