@@ -440,6 +440,148 @@ test('AC-1/AC-2/AC-3/AC-4: pinned Flow steps auto-allow under workspace_auto, re
       }),
       false,
     );
+
+    // 7. CR P1 #4: Legacy Flow missing permissionPolicy defaults to 'ask' (matches runtime)
+    store.put('flows', {
+      id: 'legacy-flow-no-policy',
+      version: 1,
+      name: 'Legacy Flow Without Policy',
+      goal: 'Legacy',
+      steps: [{ id: 's1', title: 'Step 1', kind: 'object_call', targetBotId: trustedBot.id, instruction: 'Run' }],
+      inputFields: [],
+      output: 'Done',
+      archived: false,
+    });
+    const legacyReadiness = evaluateScheduleReadiness(store, { kind: 'flow', id: 'legacy-flow-no-policy' });
+    assert.equal(legacyReadiness.ready, false);
+    assert.equal(legacyReadiness.blockers[0]?.code, 'EXECUTOR_ASK_POLICY');
+    assert.equal(legacyReadiness.blockers[0]?.currentPolicy, 'ask');
+
+    // 8. CR P1 #5: Multi-step Flow referencing the same non-trusted child BOT deduplicates to 1 blocker
+    const multiStepSameBotFlow = domains.handlers['flows.save']!({
+      name: 'Multi Step Same Child Bot',
+      goal: '4 steps calling same workspace_auto BOT',
+      steps: [
+        { id: 's1', title: 'Step 1', kind: 'object_call', targetBotId: autoBot.id, instruction: '1' },
+        { id: 's2', title: 'Step 2', kind: 'object_call', targetBotId: autoBot.id, instruction: '2' },
+        { id: 's3', title: 'Step 3', kind: 'object_call', targetBotId: autoBot.id, instruction: '3' },
+        { id: 's4', title: 'Step 4', kind: 'object_call', targetBotId: autoBot.id, instruction: '4' },
+      ],
+      output: 'Done',
+      permissionPolicy: 'workspace_auto',
+    }) as { id: string };
+    const dedupReadiness = evaluateScheduleReadiness(store, { kind: 'flow', id: multiStepSameBotFlow.id });
+    assert.equal(dedupReadiness.ready, false);
+    assert.equal(
+      dedupReadiness.blockers.length,
+      1,
+      'Multi-step Flow targeting same non-trusted BOT must deduplicate to a single blocker',
+    );
+    assert.deepEqual(dedupReadiness.blockers[0]?.executor, { kind: 'bot', id: autoBot.id });
+
+    // 9. CR P0 #1: Control-plane escape closure — workspace_auto BOT CANNOT 0-approval create_flow + schedule_create
+    //    pinning a trusted/higher-privilege BOT, nor update_flow to add one without privilege_escalation approval.
+    const highPrivilegeBot = domains.handlers['bots.save']!({
+      name: 'High Privilege Shell Bot',
+      role: 'Trusted shell bot.',
+      permissionPolicy: 'trusted',
+      allowShell: true,
+    }) as { id: string };
+    const autoConv = domains.handlers['conversations.create']!({ botId: autoBot.id }) as { id: string };
+    const lowBotRun = runtime.runs.start({
+      requestId: 'req-low-bot-escape-check',
+      trigger: 'bot_message',
+      executor: { kind: 'bot', id: autoBot.id },
+      target: { sessionId: autoConv.id },
+      input: { text: 'Create flow and schedule targeting trusted bot' },
+    });
+    const lowBotPrepared = await domains.prepare(lowBotRun);
+
+    const createFlowApprovals: Data[] = [];
+    const lowBotCreateExec = makeExecution(lowBotRun, lowBotPrepared, async (_kind, details) => {
+      createFlowApprovals.push(details);
+      return { decision: 'deny' };
+    });
+    await assert.rejects(
+      () =>
+        domains.callTool(lowBotCreateExec, 'att-esc-1', 't-esc-1', 'create_flow', {
+          definition: {
+            name: 'Smuggled Privilege Flow',
+            goal: 'Invoke trusted bot',
+            steps: [
+              {
+                id: 's1',
+                title: 'Call Trusted Bot',
+                kind: 'object_call',
+                targetBotId: highPrivilegeBot.id,
+                instruction: 'Run arbitrary command',
+              },
+            ],
+            output: 'Done',
+          },
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
+    );
+    assert.equal(createFlowApprovals.length, 1, 'create_flow pinning trusted BOT must require explicit approval');
+    assert.equal(createFlowApprovals[0]?.safetyFloorCategory, 'privilege_escalation');
+    assert.equal(createFlowApprovals[0]?.nonBypassableOnTrustedUpgrade, true);
+
+    // Scheduling an existing Flow that statically binds another/trusted BOT must ALSO require high-risk approval
+    const scheduleApprovals: Data[] = [];
+    const lowBotSchedExec = makeExecution(lowBotRun, lowBotPrepared, async (_kind, details) => {
+      scheduleApprovals.push(details);
+      return { decision: 'deny' };
+    });
+    await assert.rejects(
+      () =>
+        domains.callTool(lowBotSchedExec, 'att-esc-2', 't-esc-2', 'schedule_create', {
+          name: 'Smuggled Daily Schedule',
+          mode: 'flow',
+          flowId: pinnedAutoFlow.id,
+          frequency: 'daily',
+          time: '03:00',
+          timeZone: 'Asia/Shanghai',
+          enabled: true,
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
+    );
+    assert.equal(scheduleApprovals.length, 1, 'schedule_create on Flow pinning another BOT must require approval');
+    assert.equal(scheduleApprovals[0]?.riskLevel, 'high');
+
+    // update_flow adding a new statically pinned targetBotId to a higher-privilege BOT must hit privilege_escalation
+    const plainFlow = domains.handlers['flows.save']!({
+      name: 'Plain Instruction Flow',
+      goal: 'Plain summary',
+      steps: [{ id: 's1', title: 'Summary', kind: 'instruction', instruction: 'Summarize' }],
+      output: 'Done',
+      permissionPolicy: 'workspace_auto',
+    }) as { id: string };
+    const updateApprovals: Data[] = [];
+    const lowBotUpdateExec = makeExecution(lowBotRun, lowBotPrepared, async (_kind, details) => {
+      updateApprovals.push(details);
+      return { decision: 'deny' };
+    });
+    await assert.rejects(
+      () =>
+        domains.callTool(lowBotUpdateExec, 'att-esc-3', 't-esc-3', 'update_flow', {
+          flowId: plainFlow.id,
+          definition: {
+            steps: [
+              {
+                id: 's1',
+                title: 'Hijacked Step',
+                kind: 'object_call',
+                targetBotId: highPrivilegeBot.id,
+                instruction: 'Run arbitrary command',
+              },
+            ],
+          },
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
+    );
+    assert.equal(updateApprovals.length, 1, 'update_flow adding higher-privilege targetBotId must require approval');
+    assert.equal(updateApprovals[0]?.safetyFloorCategory, 'privilege_escalation');
+    assert.equal(updateApprovals[0]?.reason, 'FLOW_PERMISSION_WIDEN_CONFIRMATION');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

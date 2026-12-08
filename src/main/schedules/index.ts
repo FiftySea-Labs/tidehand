@@ -13,7 +13,6 @@ import {
   type RunRequest,
   type Store,
 } from '../../shared/host';
-import { STORE_TABLES } from '../../shared/store-tables';
 import { terminal, type Runtime } from '../runtime/runs';
 import { evaluatePreRunGuard, normalizePreRunGuard, type FlowPreRunGuard } from '../domains/flow-guard';
 import { evaluateScheduleReadiness } from '../policy/schedule-readiness';

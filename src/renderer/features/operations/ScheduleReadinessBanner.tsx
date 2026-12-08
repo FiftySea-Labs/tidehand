@@ -55,7 +55,7 @@ export function ScheduleReadinessBanner(props: {
 
   const blockers = () => {
     const report = readiness.data();
-    if (!report || report.ready) return [];
+    if (!report || report.ready || !Array.isArray(report.blockers)) return [];
     // Deduplicate by target executor so each non-trusted BOT/Flow appears once.
     const byExecutor = new Map<string, ScheduleReadinessBlockerView>();
     for (const item of report.blockers) {

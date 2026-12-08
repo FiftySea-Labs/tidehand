@@ -778,7 +778,11 @@ export function RunDetailCanvas(props: {
                 ) {
                   return { executor: { kind: 'flow', id: props.flow.id }, executorName: props.flow.name };
                 }
-                if (props.bot && !props.bot.archived && (props.bot.permissionPolicy ?? 'workspace_auto') !== 'trusted') {
+                if (
+                  props.bot &&
+                  !props.bot.archived &&
+                  (props.bot.permissionPolicy ?? 'workspace_auto') !== 'trusted'
+                ) {
                   return { executor: { kind: 'bot', id: props.bot.id }, executorName: props.bot.name };
                 }
               }

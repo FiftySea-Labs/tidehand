@@ -109,4 +109,65 @@ describe('Scheduled permission readiness UI', () => {
       ),
     ).toBe(true);
   });
+
+  it('handles malformed or empty schedules.readiness payloads without throwing', async () => {
+    view = renderWithProviders(() => <ScheduleReadinessBanner target={{ kind: 'bot', id: 'bot-1' }} active={true} />, {
+      handlers: {
+        'schedules.readiness': () => ({}),
+      },
+    });
+    await flushUi();
+
+    expect(view.container.querySelector('.schedule-readiness-stack')).toBeNull();
+  });
+
+  it('surfaces an error notice instead of succeeding when the target BOT was archived', async () => {
+    view = renderWithProviders(
+      () => <ScheduleReadinessBanner target={{ kind: 'flow', id: 'flow-daily' }} active={true} />,
+      {
+        handlers: {
+          'schedules.readiness': () => ({
+            ready: false,
+            target: { kind: 'flow', id: 'flow-daily' },
+            targetName: 'Daily Sync',
+            blockers: [
+              {
+                code: 'FLOW_CHILD_BOT_NOT_TRUSTED',
+                severity: 'warning',
+                executor: { kind: 'bot', id: 'bot-archived' },
+                executorName: 'Archived Bot',
+                currentPolicy: 'workspace_auto',
+                canUpgradeToTrusted: true,
+              },
+            ],
+          }),
+          'bots.list': () => [
+            {
+              id: 'bot-archived',
+              version: 2,
+              name: 'Archived Bot',
+              role: 'Archived',
+              archived: true,
+              permissionPolicy: 'workspace_auto',
+            },
+          ],
+        },
+      },
+    );
+    await flushUi();
+
+    const trigger = view.container.querySelector('button.run-diag-pill-link') as HTMLButtonElement | null;
+    trigger?.click();
+    await flushUi();
+
+    const confirmBtns = Array.from(document.querySelectorAll('.dialog-footer-actions button')) as HTMLButtonElement[];
+    confirmBtns.at(-1)?.click();
+    await flushUi();
+    await flushUi();
+
+    expect(view.bridge.calls.some((c) => c.action === 'bots.save')).toBe(false);
+    const alert = view.container.querySelector('[role="alert"]');
+    expect(alert).not.toBeNull();
+    expect(alert?.textContent).toContain('BOT_ARCHIVED');
+  });
 });

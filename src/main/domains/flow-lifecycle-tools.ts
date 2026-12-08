@@ -7,7 +7,9 @@
 import { z } from 'zod';
 import { shouldRequireToolApproval } from '../tools/approval-middleware';
 import { hasFlowDirectoryBindingWidened } from '../policy/flow-directory-scope';
+import { hasFlowStaticDelegationWidened } from '../policy/schedule-readiness';
 import { resolveRealOrParent } from '../policy/sensitive-paths';
+import { STORE_TABLES } from '../../shared/store-tables';
 import type { TrustedSafetyFloorCategory } from '../policy/trusted-policy';
 import {
   HostError,
@@ -483,13 +485,25 @@ export async function executeFlowLifecycleTool(deps: ExecuteFlowLifecycleDeps): 
       nextGuard.mode !== existingGuard!.mode ||
       (existingGuard!.path ?? '') !== (typeof nextGuard.path === 'string' ? nextGuard.path : '') ||
       (existingGuard!.applyOnManual === true && nextGuard.applyOnManual !== true));
+  const callerBotRecord =
+    execution.run.request.executor.kind === 'bot'
+      ? store.get<
+          Item & {
+            workspacePath?: string;
+            permissionPolicy?: ExecutorPermissionPolicy;
+            allowShell?: boolean;
+          }
+        >(STORE_TABLES.bots, execution.run.request.executor.id)
+      : undefined;
+  const staticDelegationWidened = hasFlowStaticDelegationWidened(store, existing, mergedDefinition, callerBotRecord);
   const flowPermissionWidened =
     FLOW_POLICY_RANK[nextFlowPolicy] > FLOW_POLICY_RANK[currentFlowPolicy] ||
     (nextFlowAllowShell && existing.allowShell !== true) ||
     (nextFlowAllowWorkspaceWrite && existing.allowWorkspaceWrite !== true) ||
     workspacePathWidened ||
     inputDirectoryWidened ||
-    preRunGuardWeakened;
+    preRunGuardWeakened ||
+    staticDelegationWidened;
 
   if (
     shouldRequireToolApproval({
