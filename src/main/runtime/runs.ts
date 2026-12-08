@@ -818,7 +818,9 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
           ? (p) => domains.stageRunAttachment!(get(run.id) ?? run, p)
           : undefined,
         ask,
-        approveNativeTool: domains.approveNativeTool ? (d) => domains.approveNativeTool!(execution, d) : undefined,
+        approveNativeTool: domains.approveNativeTool
+          ? (d, opts) => domains.approveNativeTool!(execution, d, opts)
+          : undefined,
         trackWorkBranch: (fn) => coordinator.trackWorkBranch(run.id, item, fn, publish),
         callTool(attemptId, callId, name, input, options) {
           if (signal.aborted || options?.signal?.aborted || paused || ending)

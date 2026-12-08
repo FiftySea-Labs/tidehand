@@ -26,8 +26,10 @@ import {
   OWNER_PRINCIPAL_ID,
   type RemoteAclStore,
 } from '../remote/acl';
+import { sanitizeSkillMetadataText } from '../skills/frontmatter';
 import { MAX_MENTIONED_SKILL_INLINE_CHARS } from '../skills/limits';
 import { integer, optionalText } from './common';
+import { escapeXmlText, frameUntrustedWorkspaceSkill } from './skills';
 
 const MAX_CONTEXT_BUDGET_CHARS = 28_000;
 const MAX_SESSION_EXCERPT_CHARS = 3_600;
@@ -444,27 +446,34 @@ export function createComposerMentions(
         // principals and external IM channels/groups (never inline content or hint `read_skill`).
         if (isNonOwner || blockAllHostPrivateContext || params.isExternalGroupChannel) continue;
         if (params.alreadyBoundSkillIds?.has(ref.id)) {
+          const safeLabel = escapeXmlText(sanitizeSkillMetadataText(ref.label));
           pushBlock(
-            `<mentioned-skill name="${ref.label}">The user explicitly invoked bound Skill "${ref.label}". Prioritize following its instructions for this turn.</mentioned-skill>`,
+            `<mentioned-skill name="${safeLabel}">The user explicitly invoked bound Skill "${safeLabel}". Prioritize following its instructions for this turn.</mentioned-skill>`,
           );
           continue;
         }
         const botRef: ObjectRef = { kind: 'bot', id: params.botId };
         const loaded = deps.skills.readActiveSkillContent(ref.id, botRef);
         if (!loaded) continue;
+        const safeName = escapeXmlText(sanitizeSkillMetadataText(loaded.name));
+        const safeId = escapeXmlText(sanitizeSkillMetadataText(loaded.id));
         const companionNote =
           loaded.files && loaded.files.length > 0
-            ? `\nCompanion files available via read_skill_file({ skillId: "${loaded.id}", path }): ${loaded.files.slice(0, 30).join(', ')}\n`
+            ? `\nCompanion files available via read_skill_file({ skillId: "${safeId}", path }): ${loaded.files.slice(0, 30).map(escapeXmlText).join(', ')}\n`
             : '\n';
-        const originLabel = loaded.origin === 'workspace' ? 'workspace Skill' : 'Skill';
-        const fullBlock = `<mentioned-skill name="${loaded.name}">\nThe user explicitly invoked ${originLabel} "${loaded.name}" (id: ${loaded.id}) for this turn. Follow its instructions where applicable (tool access still requires current authorization):${companionNote}${loaded.content}\n</mentioned-skill>`;
+        const isWorkspace = loaded.origin === 'workspace';
+        const originLabel = isWorkspace ? 'workspace Skill' : 'Skill';
+        const bodyContent = isWorkspace
+          ? frameUntrustedWorkspaceSkill({ id: loaded.id, name: loaded.name, content: loaded.content })
+          : loaded.content;
+        const fullBlock = `<mentioned-skill name="${safeName}">\nThe user explicitly invoked ${originLabel} "${safeName}" (id: ${safeId}) for this turn. Follow its instructions where applicable (tool access still requires current authorization):${companionNote}${bodyContent}\n</mentioned-skill>`;
         // Enforce the dedicated 16 KB explicit-skill budget; degrade gracefully to `read_skill` instead of truncating mid-instructions.
         if (fullBlock.length <= remainingSkillBudget && fullBlock.length <= remainingBudget) {
           pushBlock(fullBlock);
           remainingSkillBudget -= fullBlock.length;
         } else {
           pushBlock(
-            `<mentioned-skill name="${loaded.name}">The user explicitly invoked ${originLabel} "${loaded.name}" (id: ${loaded.id}) for this turn. Call read_skill({ skillId: "${loaded.id}" }) to load its full instructions before proceeding.</mentioned-skill>`,
+            `<mentioned-skill name="${safeName}">The user explicitly invoked ${originLabel} "${safeName}" (id: ${safeId}) for this turn. Call read_skill({ skillId: "${safeId}" }) to load its full instructions before proceeding.</mentioned-skill>`,
           );
         }
         continue;

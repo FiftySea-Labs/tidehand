@@ -887,6 +887,9 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
           if (previous.oauthRef && (authKind !== 'oauth' || urlChanged)) {
             await oauth.signOut(previous.id, previous.oauthRef);
           }
+          if (urlChanged) {
+            await oauth.clearDcrClient(previous.id);
+          }
         }
         return publicView(saved);
       }

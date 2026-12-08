@@ -1,4 +1,4 @@
-import type { Data } from '../../../shared/host';
+import { HostError, type Data } from '../../../shared/host';
 import { normalizeGenericUsage } from '../../../shared/usage-normalize';
 import { record, str, type ListedModel } from '../types';
 
@@ -270,6 +270,28 @@ export function extractAcpToolName(params: Data): string | undefined {
   );
 }
 
+const ACP_PATH_INPUT_KEYS = new Set([
+  'path',
+  'file_path',
+  'filepath',
+  'targetpath',
+  'target_path',
+  'targetfile',
+  'target_file',
+  'absolutepath',
+  'absolute_path',
+  'directorypath',
+  'directory_path',
+  'searchpath',
+  'search_path',
+  'notebook_path',
+  'notebookpath',
+  'directory',
+  'dir',
+  'target',
+  'cwd',
+]);
+
 /**
  * Extracts file path targets referenced by an ACP `tool_call` or `session/request_permission` payload.
  */
@@ -285,28 +307,96 @@ export function extractAcpToolPaths(params: Data): string[] {
     addPath(record(loc).path);
   }
   const rawInput = record(toolCall.rawInput);
-  for (const key of [
-    'path',
-    'file_path',
-    'filePath',
-    'targetPath',
-    'target_path',
-    'notebook_path',
-    'directory',
-    'dir',
-    'target',
-    'cwd',
-  ]) {
-    addPath(rawInput[key]);
-  }
-  if (Array.isArray(rawInput.paths)) {
-    for (const item of rawInput.paths) addPath(item);
-  }
-  if (Array.isArray(rawInput.changes)) {
-    for (const change of rawInput.changes) {
-      const rec = record(change);
-      addPath(rec.path ?? rec.file_path ?? rec.filePath);
+  for (const [key, value] of Object.entries(rawInput)) {
+    const lower = key.toLowerCase();
+    if (ACP_PATH_INPUT_KEYS.has(lower)) {
+      addPath(value);
+    } else if (lower === 'paths' && Array.isArray(value)) {
+      for (const item of value) addPath(item);
+    } else if (lower === 'changes' && Array.isArray(value)) {
+      for (const change of value) {
+        const rec = record(change);
+        for (const [ck, cv] of Object.entries(rec)) {
+          if (ACP_PATH_INPUT_KEYS.has(ck.toLowerCase())) {
+            addPath(cv);
+          }
+        }
+      }
     }
   }
   return [...paths];
+}
+
+export const DEFAULT_PARKED_HANDOFF_TTL_MS = 5 * 60_000;
+
+export type PendingHandoffEntry<TOutcome> = {
+  exposedName: string;
+  originalName: string;
+  startedAt: number;
+  abortController: AbortController;
+  promise: Promise<TOutcome>;
+  settled?: TOutcome;
+  parkedTimer?: NodeJS.Timeout;
+};
+
+/**
+ * Tracks parked `TOOL_WAIT_HANDOFF` tool calls across agent retries with bounded
+ * TTL expiry so orphaned background tool calls and approvals abort cleanly.
+ */
+export function createPendingHandoffStore<TOutcome>(
+  ttlMs: number,
+  onExpired?: (entry: PendingHandoffEntry<TOutcome>) => void,
+) {
+  const entries = new Map<string, PendingHandoffEntry<TOutcome>[]>();
+
+  function clearTimer(entry: PendingHandoffEntry<TOutcome>): void {
+    if (entry.parkedTimer) {
+      clearTimeout(entry.parkedTimer);
+      entry.parkedTimer = undefined;
+    }
+  }
+
+  function remove(key: string, entry: PendingHandoffEntry<TOutcome>): void {
+    clearTimer(entry);
+    const queue = entries.get(key);
+    if (!queue) return;
+    const idx = queue.indexOf(entry);
+    if (idx >= 0) queue.splice(idx, 1);
+    if (queue.length === 0) entries.delete(key);
+  }
+
+  return {
+    take(key: string): PendingHandoffEntry<TOutcome> | undefined {
+      const queue = entries.get(key);
+      if (!queue || queue.length === 0) return undefined;
+      const next = queue.shift();
+      if (next) clearTimer(next);
+      if (queue.length === 0) entries.delete(key);
+      return next;
+    },
+    park(key: string, entry: PendingHandoffEntry<TOutcome>): void {
+      clearTimer(entry);
+      const queue = entries.get(key);
+      if (queue) queue.push(entry);
+      else entries.set(key, [entry]);
+      entry.parkedTimer = setTimeout(() => {
+        entry.parkedTimer = undefined;
+        remove(key, entry);
+        if (!entry.settled && !entry.abortController.signal.aborted) {
+          onExpired?.(entry);
+          entry.abortController.abort(new HostError('EXECUTION_CANCELLED'));
+        }
+      }, ttlMs);
+      entry.parkedTimer.unref?.();
+    },
+    abortAll(): void {
+      for (const list of entries.values()) {
+        for (const entry of list) {
+          clearTimer(entry);
+          entry.abortController.abort(new HostError('EXECUTION_CANCELLED'));
+        }
+      }
+      entries.clear();
+    },
+  };
 }

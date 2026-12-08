@@ -636,7 +636,7 @@ export function createDomains(
       webhooks.close();
       skills.close();
       mcp.close();
-      await Promise.allSettled([browser.close(), computer.close()]);
+      await Promise.allSettled([skillLearningSuggestions.close(), browser.close(), computer.close()]);
     },
     attachmentPath(ownerOrBotId, attachmentId) {
       const { meta, path } = attachments.readAttachmentFilePath(ownerOrBotId, attachmentId);

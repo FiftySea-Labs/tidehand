@@ -1,6 +1,8 @@
+import { realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, isAbsolute, normalize, relative, resolve } from 'node:path';
-import type { Data, ExecutorPermissionPolicy, PreparedRun, Run, ToolDefinition } from '../../shared/host';
+import type { Data, ExecutorPermissionPolicy, Item, PreparedRun, Run, Store, ToolDefinition } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
 import { detectDesktopInputShellBypass } from '../capabilities/desktop-input-guard';
 import { isUnattendedFailClosedRun } from '../policy/run-origin';
 import { isSensitivePath, isWithinWorkspace, resolveRealOrParent, SENSITIVE_SHELL_RE } from '../policy/sensitive-paths';
@@ -9,7 +11,7 @@ import { isSegmentSeparator, tokenizeShell } from '../policy/shell-guard/parser'
 import { isWorkspaceSkillConfigPath } from '../policy/skill-paths';
 import { isNonOwnerChannelOrigin } from '../policy/trusted-policy';
 import { listNativeCliAlignedKinds } from './harness-descriptors';
-import type { Kind } from './types';
+import type { Connection, Kind } from './types';
 
 export { isNonOwnerChannelOrigin, isSensitivePath, isWithinWorkspace };
 
@@ -28,6 +30,7 @@ export interface ToolExecutionProfile {
   requireHostApprovalForExternalWrite: boolean;
   failClosedOnApproval: boolean;
   computerUseEnabled?: boolean;
+  dataRoot?: string;
   allowedReadFiles?: readonly string[];
   readOnlyDirs?: readonly string[];
   writableDirs?: readonly string[];
@@ -81,6 +84,28 @@ export function trustedSshAgentEnv(profile?: ToolExecutionProfile): Record<strin
   return sock ? { SSH_AUTH_SOCK: sock } : {};
 }
 
+const TOOL_INPUT_PATH_KEYS = new Set([
+  'file_path',
+  'filepath',
+  'path',
+  'targetpath',
+  'target_path',
+  'targetfile',
+  'target_file',
+  'absolutepath',
+  'absolute_path',
+  'directorypath',
+  'directory_path',
+  'searchpath',
+  'search_path',
+  'notebook_path',
+  'notebookpath',
+  'directory',
+  'dir',
+  'target',
+  'cwd',
+]);
+
 /**
  * Extracts file or directory paths referenced in native tool arguments and
  * resolves relative paths against the workspace working directory.
@@ -94,17 +119,22 @@ export function extractPathsFromToolInput(input: Data, cwd: string): string[] {
     found.push(isAbsolute(trimmed) ? normalize(trimmed) : resolve(cwd, trimmed));
   };
 
-  for (const key of ['file_path', 'filePath', 'path', 'notebook_path', 'directory', 'dir', 'target', 'cwd']) {
-    pushString(input[key]);
-  }
-  if (Array.isArray(input.paths)) {
-    for (const item of input.paths) pushString(item);
-  }
-  if (Array.isArray(input.changes)) {
-    for (const change of input.changes) {
-      if (change && typeof change === 'object') {
-        const rec = change as Data;
-        pushString(rec.path ?? rec.file_path ?? rec.filePath);
+  for (const [key, value] of Object.entries(input)) {
+    const lower = key.toLowerCase();
+    if (TOOL_INPUT_PATH_KEYS.has(lower)) {
+      pushString(value);
+    } else if (lower === 'paths' && Array.isArray(value)) {
+      for (const item of value) pushString(item);
+    } else if (lower === 'changes' && Array.isArray(value)) {
+      for (const change of value) {
+        if (change && typeof change === 'object') {
+          const rec = change as Data;
+          for (const [ck, cv] of Object.entries(rec)) {
+            if (TOOL_INPUT_PATH_KEYS.has(ck.toLowerCase())) {
+              pushString(cv);
+            }
+          }
+        }
       }
     }
   }
@@ -257,6 +287,8 @@ export function resolveExecutionProfile(params: {
     typeof meta.workspacePath === 'string' && meta.workspacePath.trim().length > 0
       ? meta.workspacePath.trim()
       : undefined;
+  const dataRoot =
+    typeof meta.dataRoot === 'string' && meta.dataRoot.trim().length > 0 ? meta.dataRoot.trim() : undefined;
 
   const isNonOwnerChannel = isNonOwnerChannelOrigin(run.request.origin);
   const effectiveNonOwner = nonOwner || isNonOwnerChannel;
@@ -288,6 +320,7 @@ export function resolveExecutionProfile(params: {
       requireHostApprovalForExternalWrite: true,
       failClosedOnApproval: true,
       computerUseEnabled,
+      ...(dataRoot ? { dataRoot } : {}),
     };
   }
 
@@ -333,6 +366,7 @@ export function resolveExecutionProfile(params: {
       requireHostApprovalForExternalWrite: true,
       failClosedOnApproval: true,
       computerUseEnabled,
+      ...(dataRoot ? { dataRoot } : {}),
       ...(allowedReadFiles?.length ? { allowedReadFiles } : {}),
       ...(readOnlyDirs.length ? { readOnlyDirs } : {}),
       ...(writableDirs.length ? { writableDirs } : {}),
@@ -353,6 +387,7 @@ export function resolveExecutionProfile(params: {
       requireHostApprovalForExternalWrite: true,
       failClosedOnApproval: false,
       computerUseEnabled,
+      ...(dataRoot ? { dataRoot } : {}),
       ...(allowedReadFiles?.length ? { allowedReadFiles } : {}),
       ...(readOnlyDirs.length ? { readOnlyDirs } : {}),
       ...(writableDirs.length ? { writableDirs } : {}),
@@ -372,6 +407,7 @@ export function resolveExecutionProfile(params: {
     requireHostApprovalForExternalWrite: true,
     failClosedOnApproval: false,
     computerUseEnabled,
+    ...(dataRoot ? { dataRoot } : {}),
     ...(allowedReadFiles?.length ? { allowedReadFiles } : {}),
     ...(readOnlyDirs.length ? { readOnlyDirs } : {}),
     ...(writableDirs.length ? { writableDirs } : {}),
@@ -641,4 +677,150 @@ export function filterRedundantHostTools(
     if (profile.allowNativeShell && NATIVE_REDUNDANT_SHELL_TOOLS.has(tool.name)) return false;
     return true;
   });
+}
+
+export interface DispatchConnectionAvailability {
+  getUnavailableConnectionIds?: () => Iterable<string>;
+  getRevokedConnectionIds?: () => Iterable<string>;
+}
+
+const OFFLINE_CONNECTION_ERROR_CODES = new Set(['HOST_OFFLINE', 'PEER_OFFLINE', 'MODEL_HOST_OFFLINE']);
+const REVOKED_CONNECTION_ERROR_CODES = new Set(['MODEL_ACCESS_REVOKED', 'DEVICE_REVOKED', 'ACCESS_REVOKED']);
+
+/**
+ * Computes live offline/unavailable and access-revoked connection ID sets from
+ * persisted connection metadata, remote device revocation records, run metadata,
+ * and optional runtime availability hooks so `routes.resolve(...)` failover runs
+ * against authoritative production state.
+ */
+export function collectConnectionAvailabilityState(
+  store: Store,
+  preparedMetadata?: Data,
+  availability?: DispatchConnectionAvailability,
+  runtimeUnavailable?: ReadonlySet<string>,
+  runtimeRevoked?: ReadonlySet<string>,
+  connectionTable = 'model_connections',
+): { unavailableConnectionIds: Set<string>; revokedConnectionIds: Set<string> } {
+  const unavailableConnectionIds = new Set<string>(runtimeUnavailable);
+  const revokedConnectionIds = new Set<string>(runtimeRevoked);
+
+  const revokedDeviceIds = new Set<string>();
+  for (const device of store.list<Item & { status?: string; revokedAt?: number; revoked?: boolean }>(
+    STORE_TABLES.remote_devices,
+  )) {
+    if (device.status === 'revoked' || device.revoked === true || typeof device.revokedAt === 'number') {
+      revokedDeviceIds.add(device.id);
+    }
+  }
+
+  for (const conn of store.list<
+    Connection & {
+      offline?: boolean;
+      revoked?: boolean;
+      accessRevoked?: boolean;
+      hostStatus?: string;
+      availability?: string;
+      hostDeviceId?: string;
+      peerDeviceId?: string;
+    }
+  >(connectionTable)) {
+    if (conn.removed) continue;
+    const errCode = typeof conn.error === 'string' ? conn.error.trim() : '';
+    const linkedDeviceId =
+      typeof conn.hostDeviceId === 'string' && conn.hostDeviceId.trim()
+        ? conn.hostDeviceId.trim()
+        : typeof conn.peerDeviceId === 'string' && conn.peerDeviceId.trim()
+          ? conn.peerDeviceId.trim()
+          : undefined;
+    if (
+      conn.revoked === true ||
+      conn.accessRevoked === true ||
+      conn.hostStatus === 'revoked' ||
+      REVOKED_CONNECTION_ERROR_CODES.has(errCode) ||
+      (linkedDeviceId !== undefined && revokedDeviceIds.has(linkedDeviceId))
+    ) {
+      revokedConnectionIds.add(conn.id);
+      continue;
+    }
+    if (
+      conn.offline === true ||
+      conn.hostStatus === 'offline' ||
+      conn.availability === 'offline' ||
+      OFFLINE_CONNECTION_ERROR_CODES.has(errCode)
+    ) {
+      unavailableConnectionIds.add(conn.id);
+    }
+  }
+
+  for (const [list, target] of [
+    [preparedMetadata?.unavailableConnectionIds, unavailableConnectionIds],
+    [preparedMetadata?.revokedConnectionIds, revokedConnectionIds],
+  ] as const) {
+    if (Array.isArray(list)) {
+      for (const id of list) {
+        if (typeof id === 'string' && id.trim()) target.add(id.trim());
+      }
+    }
+  }
+  if (availability?.getUnavailableConnectionIds) {
+    for (const id of availability.getUnavailableConnectionIds()) {
+      if (typeof id === 'string' && id.trim()) unavailableConnectionIds.add(id.trim());
+    }
+  }
+  if (availability?.getRevokedConnectionIds) {
+    for (const id of availability.getRevokedConnectionIds()) {
+      if (typeof id === 'string' && id.trim()) revokedConnectionIds.add(id.trim());
+    }
+  }
+  return { unavailableConnectionIds, revokedConnectionIds };
+}
+
+/**
+ * Projects active non-rule directory grants for an executor into read-only and
+ * writable directory lists after verifying realpath and `dev:ino` `resourceIdentity`.
+ */
+export function collectVerifiedGrantedDirs(
+  store: Store,
+  executor: { kind: string; id: string },
+  nowMs = Date.now(),
+): { readOnlyDirs: string[]; writableDirs: string[] } {
+  const readOnlyDirs: string[] = [];
+  const writableDirs: string[] = [];
+  for (const grant of store.list<
+    Item & {
+      executor?: { kind?: string; id?: string };
+      toolName?: string;
+      resourcePath?: string;
+      resourceIdentity?: string;
+      access?: string;
+      ruleId?: string;
+      purpose?: string;
+      revoked?: boolean;
+      expiresAt?: number;
+    }
+  >(STORE_TABLES.grants)) {
+    if (grant.revoked === true) continue;
+    if (typeof grant.expiresAt === 'number' && grant.expiresAt <= nowMs) continue;
+    if (grant.ruleId || grant.purpose) continue;
+    if (grant.executor?.kind !== executor.kind || grant.executor?.id !== executor.id) continue;
+    const dir = typeof grant.resourcePath === 'string' ? grant.resourcePath.trim() : '';
+    if (!dir) continue;
+    let realDir: string;
+    try {
+      realDir = realpathSync(dir);
+      const st = statSync(realDir, { bigint: true });
+      if (!st.isDirectory()) continue;
+      if (typeof grant.resourceIdentity === 'string' && grant.resourceIdentity.trim()) {
+        if (`${String(st.dev)}:${String(st.ino)}` !== grant.resourceIdentity.trim()) continue;
+      }
+    } catch {
+      continue;
+    }
+    if (grant.toolName === 'write_file' && grant.access === 'write') {
+      writableDirs.push(realDir);
+    } else if (grant.toolName === 'read_file' || grant.access === 'read') {
+      readOnlyDirs.push(realDir);
+    }
+  }
+  return { readOnlyDirs, writableDirs };
 }

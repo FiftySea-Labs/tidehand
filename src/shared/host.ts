@@ -706,7 +706,7 @@ export interface Execution {
     options?: { signal?: AbortSignal },
   ): Promise<unknown>;
   ask(kind: 'input' | 'approval', details: Data, options?: { signal?: AbortSignal }): Promise<Data>;
-  approveNativeTool?(details: Data): Promise<Data>;
+  approveNativeTool?(details: Data, options?: { signal?: AbortSignal }): Promise<Data>;
   trackWorkBranch?<T>(fn: () => Promise<T>): Promise<T>;
 }
 export type ExecutionResult = {
@@ -734,7 +734,7 @@ export interface Domains {
     input: Data,
     options?: { signal?: AbortSignal },
   ): Promise<unknown>;
-  approveNativeTool?(execution: Execution, details: Data): Promise<Data>;
+  approveNativeTool?(execution: Execution, details: Data, options?: { signal?: AbortSignal }): Promise<Data>;
   executeDagFlow?(
     execution: Execution,
     executeModelStep: (execution: Execution) => Promise<ExecutionResult>,

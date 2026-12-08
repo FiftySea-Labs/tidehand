@@ -102,11 +102,13 @@ export function createHostSkillLearningSynthesizer(deps: {
   store: Store;
   models: Models;
   dataRoot?: string;
+  shutdownSignal?: AbortSignal;
 }): SkillLearningSynthesizer {
-  const { store, models, dataRoot } = deps;
+  const { store, models, dataRoot, shutdownSignal } = deps;
   const inFlightByBot = new Set<string>();
 
-  return async ({ botId, sessionId, signals }): Promise<SkillLearningDraftProposal | null> => {
+  return async ({ botId, sessionId, signals, signal }): Promise<SkillLearningDraftProposal | null> => {
+    if (signal?.aborted || shutdownSignal?.aborted) return null;
     if (inFlightByBot.has(botId)) return null;
     inFlightByBot.add(botId);
     try {
@@ -222,11 +224,17 @@ export function createHostSkillLearningSynthesizer(deps: {
         metadata: { skillLearningSynthesis: true },
       };
 
+      const activeSignals: AbortSignal[] = [AbortSignal.timeout(SYNTHESIS_TIMEOUT_MS)];
+      if (signal) activeSignals.push(signal);
+      if (shutdownSignal) activeSignals.push(shutdownSignal);
+      const effectiveSignal = activeSignals.length === 1 ? activeSignals[0]! : AbortSignal.any(activeSignals);
+      if (effectiveSignal.aborted) return null;
+
       let streamed = '';
       const result = await models.execute({
         run: buildSynthesisRun(ephemeralId, botId, sessionId),
         prepared,
-        signal: AbortSignal.timeout(SYNTHESIS_TIMEOUT_MS),
+        signal: effectiveSignal,
         attempt: () => `attempt:${ephemeralId}`,
         delta: (chunk) => {
           streamed += chunk;
@@ -239,6 +247,8 @@ export function createHostSkillLearningSynthesizer(deps: {
           throw new HostError('SKILL_SYNTHESIS_INTERACTION_DISABLED');
         },
       });
+
+      if (signal?.aborted || shutdownSignal?.aborted || effectiveSignal.aborted) return null;
 
       const rawText = (result.text ?? streamed).trim();
       if (!rawText) return null;
@@ -270,6 +280,9 @@ export function createHostSkillLearningSynthesizer(deps: {
       const { baseRevision: _ignored, ...createDraft } = parsed.data;
       return createDraft;
     } catch (err) {
+      if (signal?.aborted || shutdownSignal?.aborted) {
+        return null;
+      }
       log.warn('Host skill learning synthesizer failed silently', {
         botId,
         sessionId,

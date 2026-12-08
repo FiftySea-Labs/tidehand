@@ -721,6 +721,7 @@ export class McpOAuthManager {
     oauthRef: string | undefined,
     forceRefresh = false,
     allowLoopbackOverride?: boolean,
+    failedAccessToken?: string,
   ): Promise<string> {
     if (!this.secrets || !oauthRef) throw new HostError('MCP_AUTH_REQUIRED');
     const raw = await this.secrets.get(oauthRef);
@@ -732,6 +733,11 @@ export class McpOAuthManager {
       throw new HostError('MCP_AUTH_REQUIRED');
     }
     const isFresh = !grant.expiresAt || grant.expiresAt - TOKEN_SKEW_MS > Date.now();
+    // Skip redundant refresh when another concurrent request already rotated the stored token
+    // past the stale `failedAccessToken` that triggered this 401 retry.
+    if (forceRefresh && failedAccessToken && grant.accessToken && grant.accessToken !== failedAccessToken && isFresh) {
+      return grant.accessToken;
+    }
     if (!forceRefresh && isFresh && grant.accessToken) {
       return grant.accessToken;
     }
@@ -885,7 +891,8 @@ export function createAuthorizedMcpFetch(
     };
     const callerHandlesRedirects = init?.redirect === 'manual';
 
-    const sendOnce = async (forceRefresh: boolean): Promise<Response> => {
+    let lastAccessToken: string | undefined;
+    const sendOnce = async (forceRefresh: boolean, failedAccessToken?: string): Promise<Response> => {
       const mergedHeaders = new Headers(input instanceof Request ? input.headers : undefined);
       if (init?.headers) {
         new Headers(init.headers).forEach((value, key) => {
@@ -896,7 +903,14 @@ export function createAuthorizedMcpFetch(
         mergedHeaders.set(key, value);
       }
       if (target.authKind === 'oauth') {
-        const token = await oauth.getValidAccessToken(target.serverId, target.oauthRef, forceRefresh, allowLoopback);
+        const token = await oauth.getValidAccessToken(
+          target.serverId,
+          target.oauthRef,
+          forceRefresh,
+          allowLoopback,
+          failedAccessToken,
+        );
+        lastAccessToken = token;
         mergedHeaders.set('Authorization', `Bearer ${token}`);
       }
       const nextInit: RequestInit = {
@@ -911,8 +925,9 @@ export function createAuthorizedMcpFetch(
 
     let response = await sendOnce(false);
     if (response.status === 401 && target.authKind === 'oauth') {
+      const failedToken = lastAccessToken;
       await response.body?.cancel().catch(() => {});
-      response = await sendOnce(true);
+      response = await sendOnce(true, failedToken);
     }
     return response;
   };

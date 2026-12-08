@@ -14,9 +14,8 @@
  *   Tier 1 Direct-Apply + Undo for tightening (`bound: false`).
  */
 
-import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { access, chmod, mkdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { existsSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { access, readFile, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { z } from 'zod';
 import {
@@ -43,10 +42,13 @@ import { DEFAULT_FS_READ_TIMEOUT_MS, withFsTimeout } from './fs-async-guard';
 import { assertNoSecretFields, assertOwnerSettingsWrite } from './settings-tools';
 import {
   executeSkillUpdateOrLearning,
+  frameUntrustedWorkspaceSkill,
   isManagedSkillPath,
   MAX_SKILL_MD_BYTES,
   PROPOSE_SKILL_LEARNING_SPEC,
   proposeSkillLearningSchema,
+  requireUntrustedWorkspaceSkillApproval,
+  stageAndSwapManagedSkillPackage,
   type StoredSkill,
   UPDATE_SKILL_SPEC,
   updateSkillSchema,
@@ -69,7 +71,13 @@ import {
   type SkillPackageContent,
 } from './skill-package';
 import { readBoundedFile, within } from '../platform/safe-fs';
-import { isWorkspaceSkillId, listSkillCompanionFiles, readBoundedSkillCompanionFile } from './skill-files';
+import { verifyManagedTargetDir } from '../skills/atomic-swap';
+import {
+  commitManagedSkillAtomically,
+  isWorkspaceSkillId,
+  listSkillCompanionFiles,
+  readBoundedSkillCompanionFile,
+} from './skill-files';
 import { markSkillLearningSuggestionsStaleForSkill } from './skill-learning-suggestions';
 import { checkExecutor, type createSkills } from './skills';
 import { isSystemSkillId } from './system-skills';
@@ -350,6 +358,25 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
           ...(optedOut ? { reason: 'SKILL_OPTED_OUT' } : {}),
         });
       }
+      const isWorkspace = resolved.origin === 'workspace';
+      if (isWorkspace && !skills.isExecutorWorkspaceSkillTrusted(run.request.executor)) {
+        await requireUntrustedWorkspaceSkillApproval({
+          toolName: name,
+          skillId: resolved.id,
+          skillName: resolved.name,
+          origin: resolved.origin,
+          sourceLabel: resolved.sourceLabel,
+          approve,
+        });
+      }
+      const content = isWorkspace
+        ? frameUntrustedWorkspaceSkill({
+            id: resolved.id,
+            name: resolved.name,
+            content: resolved.content,
+            sourceLabel: resolved.sourceLabel,
+          })
+        : resolved.content;
       intent();
       return {
         skill: {
@@ -367,7 +394,7 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
           ...(resolved.files.length > 0
             ? { companionHint: 'Use read_skill_file({ skillId, path }) to inspect companion files listed in `files`.' }
             : {}),
-          content: resolved.content,
+          content,
         },
       };
     }
@@ -438,6 +465,16 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
     }
     if (!isInteractiveOwnerBot && (!resolved.enabled || skills.isOptedOut(run.request.executor, resolved.id))) {
       throw new HostError('SKILL_UNAVAILABLE', { skillId: resolved.id, reason: 'SKILL_OPTED_OUT' });
+    }
+    if (resolved.origin === 'workspace' && !skills.isExecutorWorkspaceSkillTrusted(run.request.executor)) {
+      await requireUntrustedWorkspaceSkillApproval({
+        toolName: name,
+        skillId: resolved.id,
+        skillName: resolved.name,
+        origin: resolved.origin,
+        filePath: parsed.path,
+        approve,
+      });
     }
     const readResult = readBoundedSkillCompanionFile(resolved.root, parsed.path, {
       ...(parsed.startLine !== undefined ? { startLine: parsed.startLine } : {}),
@@ -749,38 +786,13 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
       }
 
       intent();
-      // Stage into a fresh sibling directory first, then swap atomically into `targetDir`
-      // so stale/unowned files or partial extraction failures never corrupt `<dataRoot>/skills/<slug>`.
-      const stagingDir = join(baseDir, `.staging-${slug}-${randomUUID()}`);
-      let realTargetDir: string;
-      try {
-        await mkdir(stagingDir, { recursive: true, mode: 0o700 });
-        const realStagingDir = await realpath(stagingDir);
-        if (!within(baseDir, realStagingDir)) {
-          throw new HostError('SKILL_FILE_FORBIDDEN', { slug });
-        }
-        for (const [relPath, fileBytes] of Object.entries(pkg.files)) {
-          const dest = resolve(realStagingDir, relPath);
-          if (!within(realStagingDir, dest)) {
-            throw new HostError('SKILL_FILE_FORBIDDEN', { path: relPath });
-          }
-          await mkdir(dirname(dest), { recursive: true, mode: 0o700 });
-          const realParent = await realpath(dirname(dest));
-          if (!within(realStagingDir, realParent)) {
-            throw new HostError('SKILL_FILE_FORBIDDEN', { path: relPath });
-          }
-          await writeFile(dest, fileBytes);
-          if (pkg.executable.has(relPath)) {
-            await chmod(dest, 0o755).catch(() => {});
-          }
-        }
-        await rm(targetDir, { recursive: true, force: true });
-        await rename(realStagingDir, targetDir);
-        realTargetDir = await realpath(targetDir);
-      } catch (err) {
-        await rm(stagingDir, { recursive: true, force: true }).catch(() => {});
-        throw err;
-      }
+      const realTargetDir = await stageAndSwapManagedSkillPackage({
+        baseDir,
+        targetDir,
+        slug,
+        files: pkg.files,
+        executable: pkg.executable,
+      });
 
       const registered = skills.handlers['skills.add']({
         path: join(realTargetDir, 'SKILL.md'),
@@ -895,25 +907,12 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
     }
 
     intent();
-    mkdirSync(targetDir, { recursive: true, mode: 0o700 });
-    const realTargetDir = realpathSync(targetDir);
-    if (!within(baseDir, realTargetDir)) {
-      throw new HostError('SKILL_FILE_FORBIDDEN', { slug });
-    }
-    writeFileSync(join(realTargetDir, 'SKILL.md'), contentText, 'utf8');
-
-    for (const file of validatedFiles) {
-      const dest = resolve(realTargetDir, file.relPath);
-      if (!within(realTargetDir, dest)) {
-        throw new HostError('SKILL_FILE_FORBIDDEN', { path: file.relPath });
-      }
-      mkdirSync(dirname(dest), { recursive: true, mode: 0o700 });
-      const realParent = realpathSync(dirname(dest));
-      if (!within(realTargetDir, realParent)) {
-        throw new HostError('SKILL_FILE_FORBIDDEN', { path: file.relPath });
-      }
-      writeFileSync(dest, file.content, 'utf8');
-    }
+    verifyManagedTargetDir(targetDir, slug);
+    const committed = commitManagedSkillAtomically(targetDir, [
+      { relPath: 'SKILL.md', content: contentText },
+      ...validatedFiles.map((file) => ({ relPath: file.relPath, content: file.content })),
+    ]);
+    const realTargetDir = committed.targetDir;
 
     const registered = skills.handlers['skills.add']({
       path: join(realTargetDir, 'SKILL.md'),

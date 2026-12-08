@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto';
-import { statSync } from 'node:fs';
 import {
   HostError,
   type Data,
@@ -14,7 +13,6 @@ import {
   type SystemSegments,
 } from '../../shared/host';
 import { routeStrategy } from '../../shared/model-routing';
-import { STORE_TABLES } from '../../shared/store-tables';
 import { isUnattendedFailClosedRun } from '../policy/run-origin';
 import { refreshRoutingQuota } from './account-quota';
 import { runWithExecutionHarnessBridge } from './bridges/harness-router';
@@ -51,11 +49,16 @@ import { estimateTokens } from '../context/tokens';
 import { isWorkspaceInstructionsReadByCli } from '../context/workspace-instructions-snapshot';
 import { applyNoUiToolsFallback, HARNESS_NO_UI_TOOLS_FALLBACK_NOTE } from '../policy/rich-output-prompt';
 import {
+  collectConnectionAvailabilityState,
+  collectVerifiedGrantedDirs,
   filterRedundantHostTools,
   isNonOwnerChannelOrigin,
   resolveExecutionProfile,
+  type DispatchConnectionAvailability,
   type ToolExecutionProfile,
 } from './execution-profile';
+
+export { collectConnectionAvailabilityState, type DispatchConnectionAvailability };
 import { hasNativeRuntimeWebSearch } from './web-search-native';
 import {
   failureCode,
@@ -236,6 +239,7 @@ export async function dispatch(
   oauth?: OAuthService,
   onSteerReady?: (handler: ((message: PromptMessage) => Promise<boolean>) | undefined) => void,
   chatGptSiwc?: ChatGptSiwcService,
+  availability?: DispatchConnectionAvailability,
 ): Promise<ExecutionResult> {
   const { run, prepared } = execution;
   const configured =
@@ -387,7 +391,22 @@ export async function dispatch(
     run.request.trigger !== 'memory_review' &&
     !(Array.isArray(history) && history.length) &&
     !prepared.messages.slice(0, -1).some((message) => message.role !== 'system');
-  const options = {
+  const runtimeUnavailableConnectionIds = new Set<string>();
+  const runtimeRevokedConnectionIds = new Set<string>();
+  const resolveAvailabilityOptions = () => {
+    const live = collectConnectionAvailabilityState(
+      store,
+      prepared.metadata,
+      availability,
+      runtimeUnavailableConnectionIds,
+      runtimeRevokedConnectionIds,
+    );
+    return {
+      ...(live.unavailableConnectionIds.size > 0 ? { unavailableConnectionIds: live.unavailableConnectionIds } : {}),
+      ...(live.revokedConnectionIds.size > 0 ? { revokedConnectionIds: live.revokedConnectionIds } : {}),
+    };
+  };
+  const baseOptions = {
     previous,
     preferPrevious: !!preferred,
     stickyPrevious: !!previous && !explicitSwitch,
@@ -399,7 +418,7 @@ export async function dispatch(
     images: prepared.metadata?.hasImages === true,
     draft: hostedRole,
   };
-  const preflight = resolve(store, selection, options);
+  const preflight = resolve(store, selection, { ...baseOptions, ...resolveAvailabilityOptions() });
   const now = Date.now();
   const stale = new Map(
     preflight.candidates.flatMap(({ connection, model }) => {
@@ -423,7 +442,9 @@ export async function dispatch(
   );
   if (stale.size)
     await refreshRoutingQuota(store, [...stale.values()], (connection) => runtimes[connection.kind], execution.signal);
-  const snapshot = stale.size ? resolve(store, selection, options) : preflight;
+  const snapshot = stale.size
+    ? resolve(store, selection, { ...baseOptions, ...resolveAvailabilityOptions() })
+    : preflight;
   const permitted = new Set(snapshot.candidates.map(candidateIdentity));
   const initial = snapshot.candidates.find((candidate) => candidate.key === snapshot.picked);
   const initialDestination =
@@ -468,7 +489,13 @@ export async function dispatch(
     if (hostedRole && store.get(TABLE.settings, 'role-defaults')?.version !== hostedRole.version) {
       throw new HostError('MODEL_VERSION_CONFLICT');
     }
-    const current = resolve(store, selection, { ...options, approved, initialDestination, reservedDestination });
+    const current = resolve(store, selection, {
+      ...baseOptions,
+      ...resolveAvailabilityOptions(),
+      approved,
+      initialDestination,
+      reservedDestination,
+    });
     if (
       allocation.accountPick &&
       !modelRoutes(store).some(
@@ -495,7 +522,8 @@ export async function dispatch(
       retry ??
       (attempted.size
         ? resolve(store, selection, {
-            ...options,
+            ...baseOptions,
+            ...resolveAvailabilityOptions(),
             approved,
             initialDestination,
             permitted,
@@ -526,41 +554,10 @@ export async function dispatch(
       overflowCandidateWindow = model.contextWindow;
     }
     const allowWebSearch = execution.prepared.metadata?.allowWebSearch === true;
-    const nowGrantMs = Date.now();
-    const grantedReadOnlyDirs: string[] = [];
-    const grantedWritableDirs: string[] = [];
-    for (const grant of store.list<
-      Item & {
-        executor?: { kind?: string; id?: string };
-        toolName?: string;
-        resourcePath?: string;
-        access?: string;
-        ruleId?: string;
-        purpose?: string;
-        revoked?: boolean;
-        expiresAt?: number;
-      }
-    >(STORE_TABLES.grants)) {
-      if (grant.revoked === true) continue;
-      if (typeof grant.expiresAt === 'number' && grant.expiresAt <= nowGrantMs) continue;
-      if (grant.ruleId || grant.purpose) continue;
-      if (grant.executor?.kind !== run.request.executor.kind || grant.executor?.id !== run.request.executor.id) {
-        continue;
-      }
-      const dir = typeof grant.resourcePath === 'string' ? grant.resourcePath.trim() : '';
-      if (!dir) continue;
-      try {
-        if (!statSync(dir).isDirectory()) continue;
-      } catch {
-        // Skip inaccessible or non-directory grant targets when projecting Codex dir permissions.
-        continue;
-      }
-      if (grant.toolName === 'write_file' && grant.access === 'write') {
-        grantedWritableDirs.push(dir);
-      } else if (grant.toolName === 'read_file' || grant.access === 'read') {
-        grantedReadOnlyDirs.push(dir);
-      }
-    }
+    const { readOnlyDirs: grantedReadOnlyDirs, writableDirs: grantedWritableDirs } = collectVerifiedGrantedDirs(
+      store,
+      run.request.executor,
+    );
     const executionProfile = resolveExecutionProfile({
       run,
       prepared,
@@ -899,7 +896,7 @@ export async function dispatch(
           effect = true;
           return execution.callTool(attemptId, callId, name, input, callOptions);
         },
-        ask(details) {
+        ask(details: Data, askOptions?: { signal?: AbortSignal }) {
           // Unattended scheduled/trial/webhook/child runs auto-dismiss interactive model questions instead of hanging 24h.
           if (isUnattendedFailClosedRun(run)) {
             return Promise.resolve({
@@ -909,19 +906,22 @@ export async function dispatch(
                 'Unattended run cannot pause for interactive user input; proceed with safe defaults or report what needs human attention.',
             });
           }
-          return execution.ask('input', details);
+          return execution.ask('input', details, askOptions);
         },
-        askApproval(details) {
+        askApproval(details: Data, askOptions?: { signal?: AbortSignal }) {
           if (execution.approveNativeTool) {
-            return execution.approveNativeTool({
-              ...details,
-              ...(executionProfile.failClosedOnApproval ? { failClosedOnApproval: true } : {}),
-            });
+            return execution.approveNativeTool(
+              {
+                ...details,
+                ...(executionProfile.failClosedOnApproval ? { failClosedOnApproval: true } : {}),
+              },
+              askOptions,
+            );
           }
           if (executionProfile.failClosedOnApproval) {
             return Promise.resolve({ decision: 'deny', unattended: true });
           }
-          return execution.ask('approval', details);
+          return execution.ask('approval', details, askOptions);
         },
       });
       if (!sent || !accepted) throw new HostError('MODEL_PROTOCOL_ERROR');
@@ -1100,6 +1100,11 @@ export async function dispatch(
           retry = next;
           continue;
         }
+        if (effectiveCode === 'HOST_OFFLINE') {
+          runtimeUnavailableConnectionIds.add(connection.id);
+        } else if (effectiveCode === 'MODEL_ACCESS_REVOKED') {
+          runtimeRevokedConnectionIds.add(connection.id);
+        }
         if (
           effectiveCode.startsWith('MODEL_RUNTIME_') ||
           [
@@ -1110,6 +1115,8 @@ export async function dispatch(
             'MODEL_RUNTIME_MISSING',
             'MODEL_PAYMENT_REQUIRED',
             'MODEL_CONNECTION_DISABLED',
+            'HOST_OFFLINE',
+            'MODEL_ACCESS_REVOKED',
           ].includes(effectiveCode)
         ) {
           rejectedConnections.add(connection.id);

@@ -287,12 +287,12 @@ export async function executeAcpTurn(
   const boundTurn = {
     signal: input.signal,
     tools: input.tools,
+    holdTurnWait,
     async callTool(callId: string, name: string, args: Data, callOptions?: { signal?: AbortSignal }) {
       const callSignal = callOptions?.signal;
       if (input.signal.aborted || callSignal?.aborted) {
         throw new HostError('EXECUTION_CANCELLED');
       }
-      const releaseHold = holdTurnWait();
       const invoke = () => input.callTool(callId, name, args, callSignal ? { signal: callSignal } : undefined);
       let onAbort: (() => void) | undefined;
       try {
@@ -322,7 +322,6 @@ export async function executeAcpTurn(
         if (onAbort && callSignal) {
           callSignal.removeEventListener('abort', onAbort);
         }
-        releaseHold();
       }
     },
   };
@@ -548,6 +547,10 @@ export async function executeAcpTurn(
       ...new Set([...routingDecision.suppressedExternalMcps, ...(profile.extraSuppressedExternalMcps ?? [])]),
     ];
 
+    type SignalAwarePrompt = (details: Data, options?: { signal?: AbortSignal }) => Promise<Data>;
+    const signalAwareAskApproval = input.askApproval as SignalAwarePrompt | undefined;
+    const signalAwareAsk = input.ask as SignalAwarePrompt;
+
     const permissionGate = createAcpPermissionGate({
       sessionId: activeSessionId,
       cwd: sessionCwd,
@@ -559,12 +562,16 @@ export async function executeAcpTurn(
       suppressedExternalMcpPatterns,
       executionProfile: input.executionProfile,
       dataRoot: input.dataRoot,
-      askApproval: input.askApproval,
+      readOnlyDirs: input.executionProfile?.readOnlyDirs ? [...input.executionProfile.readOnlyDirs] : undefined,
+      writableDirs: input.executionProfile?.writableDirs ? [...input.executionProfile.writableDirs] : undefined,
+      askApproval: signalAwareAskApproval
+        ? (details, askOptions) => signalAwareAskApproval(details, askOptions)
+        : undefined,
       onRejected: () => {
         bridgeCallsSinceLastRejection = 0;
       },
       holdIdle: () => holdTurnWait(),
-      ask: (details) => input.ask(details),
+      ask: (details, askOptions) => signalAwareAsk(details, askOptions),
     });
 
     const translator = new AcpUpdateTranslator(

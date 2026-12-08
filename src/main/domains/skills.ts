@@ -57,6 +57,16 @@ import {
 import { parseGitHubSkillSource, type ParsedGitHubSkillSource } from './skill-github-source';
 import { markSkillLearningSuggestionsStaleForSkill } from './skill-learning-suggestions';
 import {
+  escapeXmlText,
+  frameUntrustedWorkspaceSkill,
+  isWorkspaceSkillPathTrusted,
+  readSkillSettingsRow,
+  type SkillSettingsRow,
+  updateWorkspaceSkillTrust,
+} from './skill-learning-tools';
+
+export { escapeXmlText, frameUntrustedWorkspaceSkill };
+import {
   inspectSkillPackage,
   isZipMagic,
   MAX_SKILL_ARCHIVE_BYTES,
@@ -105,7 +115,6 @@ type Skill = Item & {
 };
 type Binding = Item & { skillId: string; executor: ObjectRef; required: boolean };
 type SkillOptOut = Item & { executor: ObjectRef; skillId: string; disabledAt: number };
-type SkillSettingsRow = Item & { sharedHomeSync: boolean; updatedAt: number };
 
 const bindingKey = (skillId: string, executor: ObjectRef) => skillId + ':' + executor.kind + ':' + executor.id;
 const skillOptOutKey = (executor: ObjectRef, skillId: string) => `${executor.kind}:${executor.id}:${skillId}`;
@@ -140,11 +149,7 @@ function description(content: string) {
   return parseSkillFrontmatter(content, { maxDescriptionChars: 160 }).description;
 }
 
-const WORKSPACE_SKILLS_TAG_RE = /<\s*(\/?)\s*untrusted-workspace-skills\b[^>]*>/gi;
-const escapeWorkspaceSkillText = (raw: string) =>
-  sanitizeSkillMetadataText(raw).replace(WORKSPACE_SKILLS_TAG_RE, (_match, slash: string) =>
-    slash ? '<\\/untrusted-workspace-skills>' : '[untrusted-workspace-skills]',
-  );
+const escapeWorkspaceSkillText = (raw: string) => escapeXmlText(sanitizeSkillMetadataText(raw));
 
 export interface CreateSkillsOptions {
   dataRoot?: string;
@@ -226,17 +231,31 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
     return systemSkillsFor(executor).filter((entry) => !isOptedOut(executor, entry.id));
   }
 
+  const readSettingsRow = () => readSkillSettingsRow(store, settingsTable);
+  const listTrustedWorkspaceSkillRoots = () => [...(readSettingsRow().trustedWorkspaceSkillRoots ?? [])];
+  const isWorkspaceSkillTrusted = (workspacePath: string | undefined) =>
+    isWorkspaceSkillPathTrusted(store, settingsTable, workspacePath);
+  const isExecutorWorkspaceSkillTrusted = (executor: ObjectRef) =>
+    isWorkspaceSkillTrusted(resolveExecutorWorkspacePath(executor));
+  const trustWorkspace = (workspacePath: string, trusted = true) =>
+    updateWorkspaceSkillTrust(store, settingsTable, workspacePath, trusted);
+
   function hasActiveUserSkillsFor(executor: ObjectRef): boolean {
-    return activeFor(executor).length > 0 || activeWorkspaceSkillsFor(executor).length > 0;
+    return (
+      activeFor(executor).length > 0 ||
+      (isExecutorWorkspaceSkillTrusted(executor) && activeWorkspaceSkillsFor(executor).length > 0)
+    );
   }
 
   function hasActiveSkillsFor(executor: ObjectRef): boolean {
-    return hasActiveUserSkillsFor(executor) || activeSystemSkillsFor(executor).length > 0;
+    return (
+      activeFor(executor).length > 0 ||
+      activeWorkspaceSkillsFor(executor).length > 0 ||
+      activeSystemSkillsFor(executor).length > 0
+    );
   }
 
-  function isSharedHomeSyncEnabled(): boolean {
-    return store.get<SkillSettingsRow>(settingsTable, 'default')?.sharedHomeSync === true;
-  }
+  const isSharedHomeSyncEnabled = () => readSettingsRow().sharedHomeSync === true;
 
   function stopSharedHomeWatch() {
     if (sharedHomeDebounce) {
@@ -891,7 +910,8 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
       return resolved;
     },
     'skills.getSyncSettings': () => {
-      const sharedHomeSync = isSharedHomeSyncEnabled();
+      const current = readSettingsRow();
+      const sharedHomeSync = current.sharedHomeSync === true;
       const syncedCount = store
         .list<Skill>(skills)
         .filter((row) => row.origin === 'shared_home' && row.status !== 'removed').length;
@@ -899,11 +919,14 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
         sharedHomeSync,
         sharedHomeDir,
         syncedCount,
+        trustedWorkspaceSkillRoots: [...(current.trustedWorkspaceSkillRoots ?? [])],
       };
     },
     'skills.setSyncSettings': (input) => {
       const sharedHomeSync = bool(input.sharedHomeSync, 'sharedHomeSync');
+      const current = readSettingsRow();
       store.put<SkillSettingsRow>(settingsTable, {
+        ...current,
         id: 'default',
         sharedHomeSync,
         updatedAt: Date.now(),
@@ -916,7 +939,13 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
         sharedHomeSync,
         sharedHomeDir,
         syncedCount,
+        trustedWorkspaceSkillRoots: [...(current.trustedWorkspaceSkillRoots ?? [])],
       };
+    },
+    'skills.trustWorkspace': (input) => {
+      const workspacePath = text(input.workspacePath, 'workspacePath', 4096);
+      const trusted = input.trusted === undefined ? true : bool(input.trusted, 'trusted');
+      return trustWorkspace(workspacePath, trusted);
     },
     'skills.exportToSharedHome': (input) => {
       const requestedId = text(input.id ?? input.skillId, 'skillId', 200);
@@ -1599,6 +1628,10 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
     activeSystemSkillsFor,
     workspaceSkillsFor,
     activeWorkspaceSkillsFor,
+    listTrustedWorkspaceSkillRoots,
+    isWorkspaceSkillTrusted,
+    isExecutorWorkspaceSkillTrusted,
+    trustWorkspace,
     hasActiveUserSkillsFor,
     hasActiveSkillsFor,
     reconcileSharedHomeSkills,

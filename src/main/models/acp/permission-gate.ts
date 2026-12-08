@@ -29,6 +29,14 @@ const DISALLOWED_TITLE_ONLY_INPUT_KEYS = new Set([
   'command',
   'cmd',
   'commandline',
+  'targetfile',
+  'target_file',
+  'absolutepath',
+  'absolute_path',
+  'directorypath',
+  'directory_path',
+  'searchpath',
+  'search_path',
   'url',
   'href',
   'script',
@@ -36,17 +44,25 @@ const DISALLOWED_TITLE_ONLY_INPUT_KEYS = new Set([
   'eval',
 ]);
 const TIDEHAND_NAMESPACE_PREFIX_RE = /^(?:mcp__tidehand__|mcp_tidehand_|mcp_tidehand\.|tidehand__|tidehand[:/.])/iu;
-const SECURITY_SENSITIVE_INPUT_KEYS = [
-  'CommandLine',
+const SECURITY_SENSITIVE_INPUT_KEYS = new Set([
+  'commandline',
   'command',
   'cmd',
-  'TargetFile',
+  'targetfile',
+  'target_file',
+  'absolutepath',
+  'absolute_path',
+  'directorypath',
+  'directory_path',
+  'searchpath',
+  'search_path',
   'path',
   'file_path',
-  'filePath',
-  'targetPath',
+  'filepath',
+  'targetpath',
   'target_path',
   'notebook_path',
+  'notebookpath',
   'directory',
   'dir',
   'target',
@@ -54,16 +70,14 @@ const SECURITY_SENSITIVE_INPUT_KEYS = [
   'edits',
   'patch',
   'changes',
-  'ServerName',
-  'ToolName',
-  'serverName',
-  'toolName',
+  'servername',
+  'toolname',
   'url',
   'href',
   'script',
   'code',
   'eval',
-] as const;
+]);
 
 export type RejectedAcpPermission = {
   toolName?: string;
@@ -96,7 +110,7 @@ export type AcpPermissionGateOptions = {
   /** Optional execution profile & approval callback for interactive workspace-scoped native tools. */
   executionProfile?: ToolExecutionProfile;
   dataRoot?: string;
-  askApproval?: (details: Data) => Promise<Data>;
+  askApproval?: (details: Data, options?: { signal?: AbortSignal }) => Promise<Data>;
   /** Optional read-only extra directory grants for AcpDirectoryGuard. */
   readOnlyDirs?: string[];
   /** Optional writable extra directory grants for AcpDirectoryGuard. */
@@ -104,7 +118,7 @@ export type AcpPermissionGateOptions = {
   /** Optional callback invoked whenever a permission request is rejected by the gate. */
   onRejected?(entry: RejectedAcpPermission): void;
   holdIdle(): () => void;
-  ask(details: Data): Promise<Data>;
+  ask(details: Data, options?: { signal?: AbortSignal }): Promise<Data>;
 };
 
 export type AcpPermissionGate = {
@@ -148,19 +162,38 @@ function mergeLocations(observed: unknown, incoming: unknown): unknown[] | undef
   return merged;
 }
 
-const PATH_BEARING_INPUT_KEYS = [
-  'TargetFile',
+const PATH_BEARING_INPUT_KEYS = new Set([
+  'targetfile',
+  'target_file',
+  'absolutepath',
+  'absolute_path',
+  'directorypath',
+  'directory_path',
+  'searchpath',
+  'search_path',
   'path',
   'file_path',
-  'filePath',
-  'targetPath',
+  'filepath',
+  'targetpath',
   'target_path',
   'notebook_path',
+  'notebookpath',
   'directory',
   'dir',
   'target',
   'cwd',
-] as const;
+]);
+
+function findCommandInput(rawInput: Data): string | undefined {
+  for (const target of ['commandline', 'command', 'cmd']) {
+    for (const [key, value] of Object.entries(rawInput)) {
+      if (key.toLowerCase() === target && typeof value === 'string') {
+        return value;
+      }
+    }
+  }
+  return undefined;
+}
 
 function extractRawServerNames(rawInput: Data): string[] {
   const names: string[] = [];
@@ -181,9 +214,14 @@ function mergeRawInput(observed: unknown, incoming: unknown): unknown {
   if (!isPlainRecord(observed)) return incoming;
   if (!isPlainRecord(incoming)) return observed;
   const merged: Data = { ...observed, ...incoming };
-  for (const key of SECURITY_SENSITIVE_INPUT_KEYS) {
-    if (!isNonEmptyValue(merged[key]) && isNonEmptyValue(observed[key])) {
-      merged[key] = observed[key];
+  for (const [obsKey, obsVal] of Object.entries(observed)) {
+    const lower = obsKey.toLowerCase();
+    if (!SECURITY_SENSITIVE_INPUT_KEYS.has(lower) || !isNonEmptyValue(obsVal)) continue;
+    const hasNonEmptyInMerged = Object.entries(merged).some(
+      ([mk, mv]) => mk.toLowerCase() === lower && isNonEmptyValue(mv),
+    );
+    if (!hasNonEmptyInMerged) {
+      merged[obsKey] = obsVal;
     }
   }
   const observedForeignServer = extractRawServerNames(observed).find((name) => name.toLowerCase() !== 'tidehand');
@@ -206,11 +244,27 @@ function mergeRawInput(observed: unknown, incoming: unknown): unknown {
   const retainedPaths: unknown[] = [];
   if (Array.isArray(observed.paths)) retainedPaths.push(...observed.paths);
   if (Array.isArray(incoming.paths)) retainedPaths.push(...incoming.paths);
-  for (const key of PATH_BEARING_INPUT_KEYS) {
-    const prevVal = nonEmptyStr(observed[key]);
-    const nextVal = nonEmptyStr(incoming[key]);
-    if (prevVal && nextVal && prevVal !== nextVal) {
-      retainedPaths.push(prevVal, nextVal);
+  const observedPathByLower = new Map<string, string[]>();
+  for (const [key, value] of Object.entries(observed)) {
+    const lower = key.toLowerCase();
+    if (!PATH_BEARING_INPUT_KEYS.has(lower)) continue;
+    const val = nonEmptyStr(value);
+    if (!val) continue;
+    const list = observedPathByLower.get(lower) ?? [];
+    list.push(val);
+    observedPathByLower.set(lower, list);
+  }
+  for (const [key, value] of Object.entries(incoming)) {
+    const lower = key.toLowerCase();
+    if (!PATH_BEARING_INPUT_KEYS.has(lower)) continue;
+    const nextVal = nonEmptyStr(value);
+    if (!nextVal) continue;
+    const prevVals = observedPathByLower.get(lower);
+    if (!prevVals) continue;
+    for (const prevVal of prevVals) {
+      if (prevVal !== nextVal) {
+        retainedPaths.push(prevVal, nextVal);
+      }
     }
   }
   const combinedPaths = [...new Set(retainedPaths.filter(isNonEmptyValue))];
@@ -561,13 +615,9 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
               const extractedPaths = extractAcpToolPaths(resolvedParams);
               const isExplicitReadOnlyKind =
                 kind === 'read' || kind === 'search' || kind === 'fetch' || kind === 'think';
+              const rawCommandInput = findCommandInput(rawInput);
               const isShell =
-                kind === 'execute' ||
-                kind === 'shell' ||
-                kind === 'command' ||
-                typeof rawInput.CommandLine === 'string' ||
-                typeof rawInput.command === 'string' ||
-                typeof rawInput.cmd === 'string';
+                kind === 'execute' || kind === 'shell' || kind === 'command' || rawCommandInput !== undefined;
               const WEB_SEARCH_NAME_RE = /^web[_-]?search$/iu;
               const nameCandidates = [
                 requestedTool,
@@ -611,11 +661,7 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
                 return selectRejectOption(resolvedParams, 'native_file_tools_disabled', requestedTool);
               }
 
-              const commandText =
-                str(rawInput.CommandLine) ??
-                str(rawInput.command) ??
-                str(rawInput.cmd) ??
-                (isShell ? str(toolCall.title) : undefined);
+              const commandText = nonEmptyStr(rawCommandInput) ?? (isShell ? str(toolCall.title) : undefined);
               const rawInputPaths = Array.isArray(rawInput.paths)
                 ? rawInput.paths.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
                 : [];
@@ -652,8 +698,9 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
                   localAbort.signal.addEventListener('abort', onAbort, { once: true });
                   options.signal.addEventListener('abort', onAbort, { once: true });
                 });
-                const answer = await Promise.race([
-                  options.askApproval({
+                const approvalSignal = AbortSignal.any([options.signal, localAbort.signal]);
+                const approvalPromise = options.askApproval(
+                  {
                     type: 'tool_approval',
                     toolName: requestedTool,
                     toolLabel: `ACP ${requestedTool}`,
@@ -663,9 +710,12 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
                     ...(decision.sessionScopeKey ? { sessionScopeKey: decision.sessionScopeKey } : {}),
                     ...(decision.sessionScopeLabel ? { sessionScopeLabel: decision.sessionScopeLabel } : {}),
                     ...(decision.reason ? { reason: decision.reason } : {}),
-                  }),
-                  abortPromise,
-                ]);
+                  },
+                  { signal: approvalSignal },
+                );
+                // Prevent unhandled rejection if askApproval rejects after cancellation wins the race.
+                approvalPromise.catch(() => {});
+                const answer = await Promise.race([approvalPromise, abortPromise]);
                 if (answer === cancelledToken || localAbort.signal.aborted || options.signal.aborted) {
                   return { outcome: { outcome: 'cancelled' } };
                 }
@@ -674,6 +724,9 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
                   ? selectAllowOption(resolvedParams)
                   : selectRejectOption(resolvedParams, 'user_denied', requestedTool);
               } catch {
+                if (localAbort.signal.aborted || options.signal.aborted) {
+                  return { outcome: { outcome: 'cancelled' } };
+                }
                 return selectRejectOption(resolvedParams, 'approval_error', requestedTool);
               } finally {
                 if (onAbort) {
@@ -712,7 +765,11 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
               localAbort.signal.addEventListener('abort', onAbort, { once: true });
               options.signal.addEventListener('abort', onAbort, { once: true });
             });
-            const askPromise = options.ask({ message: params.message, schema: params.requestedSchema });
+            const askSignal = AbortSignal.any([options.signal, localAbort.signal]);
+            const askPromise = options.ask(
+              { message: params.message, schema: params.requestedSchema },
+              { signal: askSignal },
+            );
             // Prevent unhandled rejection if ask rejects after cancellation wins the race.
             askPromise.catch(() => {});
             const winner = await Promise.race([askPromise, abortPromise]);
@@ -720,6 +777,11 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
               return { action: 'cancel' };
             }
             return { action: 'accept', content: winner };
+          } catch (err) {
+            if (localAbort.signal.aborted || options.signal.aborted) {
+              return { action: 'cancel' };
+            }
+            throw err;
           } finally {
             if (onAbort) {
               localAbort.signal.removeEventListener('abort', onAbort);

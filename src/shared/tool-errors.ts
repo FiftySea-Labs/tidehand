@@ -24,6 +24,8 @@ export type ToolErrorPayload = {
   issues?: ToolErrorIssue[];
   allowedValues?: string[];
   maxBytes?: number;
+  expectedRevision?: number;
+  actualRevision?: number;
   selector?: string;
   hostname?: string;
   currentState?: Record<string, string | boolean | number>;
@@ -295,6 +297,15 @@ function buildErrorMessage(payload: Omit<ToolErrorPayload, 'message'>): string {
       return reason
         ? `Desktop GUI input via shell is blocked while Computer Use is disabled: ${reason}${suffix}`.trim()
         : `Desktop GUI input via shell is blocked while Computer Use is disabled.${suffix}`.trim();
+    case 'SKILL_VERSION_CONFLICT': {
+      const revNote =
+        typeof payload.expectedRevision === 'number' && typeof payload.actualRevision === 'number'
+          ? ` (expected revision ${payload.expectedRevision}, current revision ${payload.actualRevision})`
+          : typeof payload.actualRevision === 'number'
+            ? ` (current revision ${payload.actualRevision})`
+            : '';
+      return `Skill version conflict${revNote}.${suffix}`.trim();
+    }
     default: {
       const detail = reason ? `: ${reason}` : '.';
       return `Tool call failed (${code})${detail}${suffix}`.trim();
@@ -327,6 +338,18 @@ export function formatToolErrorPayload(error: unknown, fallbackCode = 'MODEL_TOO
     typeof details?.maxBytes === 'number' && Number.isFinite(details.maxBytes) && details.maxBytes > 0
       ? Math.round(details.maxBytes)
       : undefined;
+  const expectedRevision =
+    typeof details?.expectedRevision === 'number' &&
+    Number.isFinite(details.expectedRevision) &&
+    details.expectedRevision >= 0
+      ? Math.trunc(details.expectedRevision)
+      : undefined;
+  const actualRevision =
+    typeof details?.actualRevision === 'number' &&
+    Number.isFinite(details.actualRevision) &&
+    details.actualRevision >= 0
+      ? Math.trunc(details.actualRevision)
+      : undefined;
   const selector = code === 'BROWSER_ELEMENT_NOT_FOUND' ? sanitizeText(details?.selector, 120) : undefined;
   const hostname = code === 'BROWSER_DOMAIN_BLOCKED' ? sanitizeText(details?.hostname, 200) : undefined;
   const currentState = sanitizeCurrentState(details?.currentState);
@@ -351,6 +374,8 @@ export function formatToolErrorPayload(error: unknown, fallbackCode = 'MODEL_TOO
     ...(issues ? { issues } : {}),
     ...(allowedValues ? { allowedValues } : {}),
     ...(maxBytes !== undefined ? { maxBytes } : {}),
+    ...(expectedRevision !== undefined ? { expectedRevision } : {}),
+    ...(actualRevision !== undefined ? { actualRevision } : {}),
     ...(selector ? { selector } : {}),
     ...(hostname ? { hostname } : {}),
     ...(currentState ? { currentState } : {}),
@@ -377,6 +402,8 @@ export function formatToolErrorText(error: unknown, fallbackCode = 'MODEL_TOOL_D
     ...(payload.field ? { field: payload.field } : {}),
     ...(payload.stepId ? { stepId: payload.stepId } : {}),
     ...(payload.reason ? { reason: payload.reason.slice(0, 160) } : {}),
+    ...(payload.expectedRevision !== undefined ? { expectedRevision: payload.expectedRevision } : {}),
+    ...(payload.actualRevision !== undefined ? { actualRevision: payload.actualRevision } : {}),
     ...(payload.currentState ? { currentState: payload.currentState } : {}),
     ...(payload.requiredState ? { requiredState: payload.requiredState } : {}),
     ...(payload.next ? { next: payload.next } : {}),

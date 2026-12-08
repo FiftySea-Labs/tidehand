@@ -53,6 +53,7 @@ export type SkillLearningSynthesizer = (params: {
   botId: string;
   sessionId: string;
   signals: SkillLearningTriggerSignals;
+  signal?: AbortSignal;
 }) => Promise<SkillLearningDraftProposal | null> | SkillLearningDraftProposal | null;
 
 const SAFE_SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -453,17 +454,28 @@ export interface CreateSkillLearningSuggestionsDeps {
     afterSnapshot?: Data;
     afterVersion: number;
   }) => ControlActionRecord;
-  synthesizeDraft?: (params: {
-    botId: string;
-    sessionId: string;
-    signals: SkillLearningTriggerSignals;
-  }) => Promise<SkillLearningDraftProposal | null> | SkillLearningDraftProposal | null;
+  synthesizeDraft?: SkillLearningSynthesizer;
   now?: () => number;
 }
 
 export function createSkillLearningSuggestions(store: Store, deps: CreateSkillLearningSuggestionsDeps) {
   const { skills, dataRoot, recordControlAction, synthesizeDraft } = deps;
   const now = deps.now ?? Date.now;
+  let closed = false;
+  const activeSyntheses = new Map<symbol, { controller: AbortController; promise: Promise<unknown> }>();
+
+  function abortActiveSyntheses(reason: string): void {
+    for (const entry of activeSyntheses.values()) {
+      if (!entry.controller.signal.aborted) {
+        entry.controller.abort(new Error(reason));
+      }
+    }
+  }
+
+  function isBotActive(botId: string): boolean {
+    const bot = store.get<BotRow & { archived?: boolean }>(STORE_TABLES.bots, botId);
+    return Boolean(bot && bot.archived !== true);
+  }
 
   function getSettings(): SkillLearningSettingsRecord {
     return getSkillLearningSettings(store, now());
@@ -481,7 +493,11 @@ export function createSkillLearningSuggestions(store: Store, deps: CreateSkillLe
       version: current.version + 1,
       updatedAt: nowMs,
     };
-    return store.put<SkillLearningSettingsRecord>(SKILL_LEARNING_SETTINGS_TABLE, next);
+    const saved = store.put<SkillLearningSettingsRecord>(SKILL_LEARNING_SETTINGS_TABLE, next);
+    if (!enabled) {
+      abortActiveSyntheses('skill_learning_disabled');
+    }
+    return saved;
   }
 
   function listSuggestions(filter?: {
@@ -641,6 +657,17 @@ export function createSkillLearningSuggestions(store: Store, deps: CreateSkillLe
     reason?: string;
     suggestion?: SkillLearningSuggestionRecord;
   }> {
+    if (closed) {
+      return {
+        trigger: {
+          eligible: false,
+          reason: 'disabled',
+          signals: { toolFailureRecoveryCount: 0, userCorrectionCount: 0, activeManagedSkillIds: [] },
+        },
+        enqueued: false,
+        reason: 'closed',
+      };
+    }
     const nowMs = params.nowMs ?? now();
     const trigger = evaluateSkillLearningTrigger({
       store,
@@ -655,35 +682,56 @@ export function createSkillLearningSuggestions(store: Store, deps: CreateSkillLe
     if (!synthesizeDraft) {
       return { trigger, enqueued: false, reason: 'no_synthesizer' };
     }
-    try {
-      const proposal = await synthesizeDraft({
-        botId: params.botId,
-        sessionId: params.sessionId,
-        signals: trigger.signals,
-      });
-      if (!proposal) {
-        return { trigger, enqueued: false, reason: 'empty_draft' };
+    const token = Symbol('skill-learning-synthesis');
+    const controller = new AbortController();
+    const workPromise = (async () => {
+      try {
+        const proposal = await synthesizeDraft({
+          botId: params.botId,
+          sessionId: params.sessionId,
+          signals: trigger.signals,
+          signal: controller.signal,
+        });
+        if (closed || controller.signal.aborted) {
+          return { trigger, enqueued: false, reason: 'cancelled' };
+        }
+        if (!getSettings().enabled) {
+          return { trigger, enqueued: false, reason: 'disabled' };
+        }
+        if (!isBotActive(params.botId)) {
+          return { trigger, enqueued: false, reason: 'bot_inactive' };
+        }
+        if (!proposal) {
+          return { trigger, enqueued: false, reason: 'empty_draft' };
+        }
+        const res = enqueueDraft({
+          botId: params.botId,
+          sessionId: params.sessionId,
+          proposal,
+          nowMs,
+        });
+        return { trigger, ...res };
+      } catch (err) {
+        if (closed || controller.signal.aborted) {
+          return { trigger, enqueued: false, reason: 'cancelled' };
+        }
+        // Background synthesis fails silently — never surface an error card to the user.
+        log.warn('Background skill learning suggestion synthesis failed', {
+          botId: params.botId,
+          sessionId: params.sessionId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        return { trigger, enqueued: false, reason: 'synthesis_failed' };
+      } finally {
+        activeSyntheses.delete(token);
       }
-      const res = enqueueDraft({
-        botId: params.botId,
-        sessionId: params.sessionId,
-        proposal,
-        nowMs,
-      });
-      return { trigger, ...res };
-    } catch (err) {
-      // Background synthesis fails silently — never surface an error card to the user.
-      log.warn('Background skill learning suggestion synthesis failed', {
-        botId: params.botId,
-        sessionId: params.sessionId,
-        error: err instanceof Error ? err.message : String(err),
-      });
-      return { trigger, enqueued: false, reason: 'synthesis_failed' };
-    }
+    })();
+    activeSyntheses.set(token, { controller, promise: workPromise });
+    return workPromise;
   }
 
   function onMemoryReviewSettled(info: { botId: string; sessionIds: readonly string[] }): void {
-    if (!synthesizeDraft) return;
+    if (closed || !synthesizeDraft) return;
     const nowMs = now();
     for (const sessionId of info.sessionIds) {
       const check = evaluateSkillLearningTrigger({
@@ -697,6 +745,16 @@ export function createSkillLearningSuggestions(store: Store, deps: CreateSkillLe
       void evaluateAndMaybeEnqueue({ botId: info.botId, sessionId, nowMs });
       // At most one background synthesis trigger per review cycle per BOT.
       break;
+    }
+  }
+
+  async function close(): Promise<void> {
+    if (closed && activeSyntheses.size === 0) return;
+    closed = true;
+    abortActiveSyntheses('skill_learning_closed');
+    const pending = [...activeSyntheses.values()].map((entry) => entry.promise);
+    if (pending.length > 0) {
+      await Promise.allSettled(pending);
     }
   }
 
@@ -1053,6 +1111,7 @@ export function createSkillLearningSuggestions(store: Store, deps: CreateSkillLe
     onMemoryReviewSettled,
     applySuggestion,
     dismissSuggestion,
+    close,
   };
 }
 
