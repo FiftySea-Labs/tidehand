@@ -13,6 +13,7 @@ import { createThrottledRefresh } from './features/bots/bot-inspector-helpers';
 import { loadCapabilitiesCatalogs } from './features/bots/capabilitiesLoadHelpers';
 import { projectStreamMessages } from './features/bots/streamProjection';
 import { makeSessionUsageKey, resetAllRemoteStores, useRunStreamStore } from './stores/remoteStores';
+import { consumePendingHostSwitchId, interceptIncomingDeepLink } from './transport/pairIntentStore';
 
 type MockTopicEvent = { topic: RemoteTopic; seq: number; type: string; payload: Record<string, unknown> };
 
@@ -325,4 +326,15 @@ test('formatMobileCompactionDivider renders localized EN & zh-CN labels with bef
   const autoZhNoTokens = formatMobileCompactionDivider('zh-CN', { auto: true });
   assert.equal(autoZhNoTokens.delta, undefined);
   assert.equal(autoZhNoTokens.label, '已自动压缩上下文');
+});
+
+test('interceptIncomingDeepLink maps host-scoped settings/mcp and legacy settings/capabilities push URLs to MCP tab', () => {
+  assert.equal(interceptIncomingDeepLink('tidehand://host/host-alpha/settings/mcp'), '/settings/capabilities?tab=mcp');
+  assert.equal(consumePendingHostSwitchId(), 'host-alpha');
+
+  assert.equal(
+    interceptIncomingDeepLink('tidehand://host/host-beta/settings/capabilities'),
+    '/settings/capabilities?tab=mcp',
+  );
+  assert.equal(consumePendingHostSwitchId(), 'host-beta');
 });
