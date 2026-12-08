@@ -390,6 +390,27 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
     }
   }
 
+  function emitRunUsage(runId: string): void {
+    const topic = `run:${runId}` as RemoteTopic;
+    const runRecord = options?.store ? options.store.get<Run>(STORE_TABLES.runs, runId) : undefined;
+    for (const [deviceId, state] of devices.entries()) {
+      if (!state.topics.has(topic)) continue;
+      if (options?.store && runRecord) {
+        const policy = resolvePolicyForDevice(deviceId);
+        if (policy && !resolveRunAccess(options.store, policy, runRecord).readable) {
+          continue;
+        }
+      }
+      state.sink({
+        kind: 'topic.event',
+        topic,
+        seq: 0,
+        type: 'run.usage',
+        payload: { runId },
+      });
+    }
+  }
+
   function emitAttention(type: 'attention.created' | 'attention.settled', record: Record<string, unknown>): void {
     for (const [deviceId, state] of devices.entries()) {
       if (!state.topics.has('attention:inbox')) continue;
@@ -661,6 +682,7 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
     disconnectDevice,
     flushDeviceRunDeltas,
     emitRunEvent,
+    emitRunUsage,
     emitAttention,
     emitInboxChanged,
     emitBotSessionsChanged,

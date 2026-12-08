@@ -2,14 +2,29 @@ import type { Run, RunStatus, RunUsage } from '../../shared/host';
 
 const LIVE_USAGE_EMIT_MIN_INTERVAL_MS = 1200;
 const LIVE_USAGE_EMIT_MIN_DELTA_TOKENS = 1024;
+const INTERNAL_LIVE_USAGE_TRIGGERS = new Set(['memory_review', 'memory_curation', 'follow_up']);
 
 type LiveUsageEntry = {
   botId?: string;
   sessionId?: string;
+  trigger: Run['request']['trigger'];
+  principalId?: string;
   usage: RunUsage;
+  updatedAt: number;
   lastEmittedContextTokens?: number;
   lastEmittedAt: number;
 };
+
+function isEligibleLiveUsageRun(run: Run): boolean {
+  if (INTERNAL_LIVE_USAGE_TRIGGERS.has(run.request.trigger)) return false;
+  if (
+    run.request.trigger === 'proactive' &&
+    (run.request.origin?.kind === 'heartbeat_bootstrap' || run.request.origin?.kind === 'loop_capture')
+  ) {
+    return false;
+  }
+  return true;
+}
 
 function readContextTokensFromUsage(usage?: RunUsage): number | undefined {
   if (!usage) return undefined;
@@ -28,51 +43,78 @@ export function createLiveRunUsageTracker(deps: {
   getRun: (id: string) => Run | undefined;
   isTerminal: (status: RunStatus) => boolean;
   now: () => number;
-  emitUsageChange: () => void;
+  emitUsageChange: (runId: string) => void;
 }) {
   const entries = new Map<string, LiveUsageEntry>();
 
   return {
     record(runId: string, usage: RunUsage) {
       const current = deps.getRun(runId);
-      if (!current || deps.isTerminal(current.status)) return;
+      if (!current || deps.isTerminal(current.status) || !isEligibleLiveUsageRun(current)) return;
       const nextContextTokens = readContextTokensFromUsage(usage);
+      // Never overwrite a valid cached snapshot with a partial usage payload lacking context tokens.
+      if (nextContextTokens === undefined) return;
       const prev = entries.get(runId);
       const at = deps.now();
       const shouldEmit =
-        nextContextTokens !== undefined &&
-        (prev?.lastEmittedContextTokens === undefined ||
-          (nextContextTokens !== prev.lastEmittedContextTokens &&
-            (Math.abs(nextContextTokens - prev.lastEmittedContextTokens) >= LIVE_USAGE_EMIT_MIN_DELTA_TOKENS ||
-              at - prev.lastEmittedAt >= LIVE_USAGE_EMIT_MIN_INTERVAL_MS)));
+        prev?.lastEmittedContextTokens === undefined ||
+        (nextContextTokens !== prev.lastEmittedContextTokens &&
+          (Math.abs(nextContextTokens - prev.lastEmittedContextTokens) >= LIVE_USAGE_EMIT_MIN_DELTA_TOKENS ||
+            at - prev.lastEmittedAt >= LIVE_USAGE_EMIT_MIN_INTERVAL_MS));
       entries.set(runId, {
         botId: current.request.executor.kind === 'bot' ? current.request.executor.id : undefined,
         sessionId: current.request.target.sessionId,
-        usage,
+        trigger: current.request.trigger,
+        principalId:
+          typeof current.request.origin?.principalId === 'string' ? current.request.origin.principalId : undefined,
+        usage: { ...usage, contextTokens: nextContextTokens },
+        updatedAt: at,
         lastEmittedContextTokens: shouldEmit ? nextContextTokens : prev?.lastEmittedContextTokens,
         lastEmittedAt: shouldEmit ? at : (prev?.lastEmittedAt ?? 0),
       });
       if (shouldEmit) {
-        deps.emitUsageChange();
+        deps.emitUsageChange(runId);
       }
     },
 
-    findForBotSession(botId: string, sessionId: string): { runId: string; usage: RunUsage } | undefined {
+    findForBotSession(
+      botId: string,
+      sessionId: string,
+    ): { runId: string; usage: RunUsage; principalId?: string } | undefined {
+      let best: { runId: string; entry: LiveUsageEntry } | undefined;
       for (const [runId, entry] of entries) {
-        if (entry.botId === botId && entry.sessionId === sessionId) {
-          const current = deps.getRun(runId);
-          if (current && !deps.isTerminal(current.status)) {
-            return { runId, usage: entry.usage };
-          }
+        const current = deps.getRun(runId);
+        if (!current || deps.isTerminal(current.status)) {
+          entries.delete(runId);
+          continue;
+        }
+        if (entry.botId !== botId || entry.sessionId !== sessionId) continue;
+        if (!best) {
+          best = { runId, entry };
+          continue;
+        }
+        const entryIsInteractive = entry.trigger === 'bot_message';
+        const bestIsInteractive = best.entry.trigger === 'bot_message';
+        if (
+          (entryIsInteractive && !bestIsInteractive) ||
+          (entryIsInteractive === bestIsInteractive && entry.updatedAt >= best.entry.updatedAt)
+        ) {
+          best = { runId, entry };
         }
       }
-      return undefined;
+      return best
+        ? {
+            runId: best.runId,
+            usage: best.entry.usage,
+            ...(best.entry.principalId ? { principalId: best.entry.principalId } : {}),
+          }
+        : undefined;
     },
 
     finishRun(runId: string, hasFinalUsage: boolean) {
       const hadLiveUsage = entries.delete(runId);
       if (hadLiveUsage || hasFinalUsage) {
-        deps.emitUsageChange();
+        deps.emitUsageChange(runId);
       }
     },
 

@@ -112,11 +112,21 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
     onWakePump: () => pump(),
   });
   const get = (id: string) => liveRuns.get(id)?.run ?? store.get<Run>('runs', id);
+  const usageListeners = new Set<(runId: string) => void>();
   const liveUsage = createLiveRunUsageTracker({
     getRun: get,
     isTerminal: terminal,
     now,
-    emitUsageChange: () => store.emitScopeChange?.('runs:usage', false),
+    emitUsageChange: (runId) => {
+      store.emitScopeChange?.('runs:usage', false);
+      for (const listener of usageListeners) {
+        try {
+          listener(runId);
+        } catch (err) {
+          runLog.warn('Run usage listener failed', { runId, error: err instanceof Error ? err.message : String(err) });
+        }
+      }
+    },
   });
   const attention = createAttention(store, get, now);
   const settledListeners = new Set<(run: Run) => void>();
@@ -307,7 +317,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         { status: 'interrupted', error: 'RESULT_PERSIST_FAILED' },
       );
     }
-    liveUsage.finishRun(id, Boolean(patch.usage));
+    liveUsage.finishRun(id, Boolean(patch.usage || patch.result?.usage));
     attention.invalidateRun(id);
     exemptScheduleRuns.delete(id);
     const settled = get(id);
@@ -1388,6 +1398,12 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       eventListeners.add(listener);
       return () => {
         eventListeners.delete(listener);
+      };
+    },
+    onUsageChange(listener: (runId: string) => void) {
+      usageListeners.add(listener);
+      return () => {
+        usageListeners.delete(listener);
       };
     },
     configure(nextDomains: Domains, nextModels: Models) {

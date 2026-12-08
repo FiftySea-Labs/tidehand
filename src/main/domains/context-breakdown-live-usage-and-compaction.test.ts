@@ -1,13 +1,21 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
-import { HostError, type Data, type Execution, type Item, type RunUsage } from '../../shared/host';
+import { HostError, type Data, type Execution, type Item, type Run, type RunUsage } from '../../shared/host';
+import { normalizeGenericUsage } from '../../shared/usage-normalize';
+import { mapRemoteTopicEventToRendererDispatch } from '../desktop/remote-event-router';
+import { createRemoteAclStore } from '../remote/acl';
+import { applyRpcResultFilter } from '../remote/acl/result-filters';
+import { createRemoteEventBus } from '../remote/event-bus';
+import { createLiveRunUsageTracker } from '../runtime/live-run-usage';
 import { createRuntime } from '../runtime/runs';
 import type { WorkspaceStore } from '../storage/sqlite';
-import { createDomains } from './index';
 import { createBotAutoCompactor } from './bots/auto-compaction';
 import type { Bot, Session } from './bots/types';
 import { inspectSessionContext, latestCompaction, type ContextBreakdown } from './context';
-import { applyRpcResultFilter } from '../remote/acl/result-filters';
+import { createDomains } from './index';
 
 function createMemoryStore(emittedScopes: string[] = []): WorkspaceStore {
   let records = new Map<string, Map<string, Item>>();
@@ -139,9 +147,10 @@ test('inspectSessionContext reconciles reported tool/runtime residual and preser
       estimated: false,
       categories: { system: 2_000, memory: 4_000, tools: 4_000, skills: 0, messages: 1_000, runtime: 39_000 },
     },
-  ) as { categories: { memory: number; runtime: number } };
+  ) as { usedTokens: number; categories: { memory: number; runtime: number } };
   assert.equal(filtered.categories.memory, 0);
   assert.equal(filtered.categories.runtime, 39_000);
+  assert.equal(filtered.usedTokens, 46_000);
 });
 
 test('live in-flight reportUsage updates conversations.context via runs:usage scope and clears on finish', async () => {
@@ -350,11 +359,15 @@ test('few-message tool-bloated session auto-compacts while non-bloated short ses
   };
   let summarizedCount = 0;
 
+  const compactedNotifications: Array<{ botId: string; sessionId: string }> = [];
   const compactor = createBotAutoCompactor({
     store,
     memory: () => ({ items: [], essentialItems: [], searchableCount: 0, epoch: 1 }),
     sessionMessages: (_botId, sessionId) => (sessionId === 'sess-bloat' ? bloatMessages : cleanMessages),
     latestSessionReportedTokens: (_botId, sessionId) => reportedBySession[sessionId],
+    onSessionCompacted: (botId, sessionId) => {
+      compactedNotifications.push({ botId, sessionId });
+    },
     writeMessage: (session, role, body, fields) => ({
       id: `sys:${Date.now()}`,
       botId: session.botId,
@@ -374,6 +387,7 @@ test('few-message tool-bloated session auto-compacts while non-bloated short ses
   // 1. 2-message session with 119K reported runtime bloat compacts cleanly (instead of skipping on keepRecent=2).
   await compactor.runAutoCompactAsync('bot-bloat', 'sess-bloat');
   assert.equal(summarizedCount, 1);
+  assert.deepEqual(compactedNotifications, [{ botId: 'bot-bloat', sessionId: 'sess-bloat' }]);
   const saved = latestCompaction(store, 'bot-bloat', 'sess-bloat');
   assert.ok(saved, 'expected compaction record for 2-message tool-bloated session');
   assert.equal(saved!.coveredUntilSeq, 2);
@@ -392,4 +406,331 @@ test('few-message tool-bloated session auto-compacts while non-bloated short ses
       }),
     (err: unknown) => err instanceof HostError && err.code === 'NOTHING_TO_COMPACT',
   );
+});
+
+test('CR P0-1: non-owner conversations.context in a shared session never leaks owner memory or AGENTS.md into runtime', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'tidehand-ctx-acl-data-'));
+  const workspaceDir = mkdtempSync(join(tmpdir(), 'tidehand-ctx-acl-ws-'));
+  try {
+    writeFileSync(join(workspaceDir, 'AGENTS.md'), 'Owner private workspace instructions.\n'.repeat(200), 'utf8');
+    const store = createMemoryStore();
+    const aclStore = createRemoteAclStore(store);
+    const runtime = createRuntime(store);
+    const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dataDir, aclStore });
+    runtime.configure(domains, {
+      handlers: {},
+      async execute() {
+        return {
+          text: 'Owner turn complete.',
+          data: { usage: { contextTokens: 25_000, inputTokens: 25_000, outputTokens: 200 } },
+        };
+      },
+    });
+    runtime.resume();
+
+    const handlers = { ...domains.handlers, ...runtime.handlers };
+    const bot = (await invokeFrom(handlers, 'bots.save', {
+      name: 'Shared Assistant',
+      role: 'Help team.',
+      workspacePath: workspaceDir,
+    })) as { id: string };
+    await invokeFrom(handlers, 'memory.save', {
+      botId: bot.id,
+      text: 'Owner confidential preference detail. '.repeat(80),
+      tier: 'essential',
+    });
+
+    const member = aclStore.savePrincipal({
+      displayName: 'Restricted Member',
+      preset: 'custom',
+      bots: { defaultMode: 'none', grants: { [bot.id]: 'chat_shared' }, canCreateDedicatedBot: false },
+      groups: { defaultMode: 'none', grants: {} },
+      flows: { defaultMode: 'none', grants: {}, canToggleSchedules: false },
+      capabilities: { workspaceBrowseAndDiff: false, allowHostMcpAndCua: false, memoryAccess: 'none' },
+    });
+
+    const sent = (await invokeFrom(handlers, 'conversations.send', {
+      botId: bot.id,
+      text: 'Owner asks a question',
+      visibility: 'shared',
+      requestId: 'req-acl-owner-1',
+    })) as { sessionId: string; runId: string };
+    await runtime.runs.wait(sent.runId);
+
+    const ownerCtx = (await invokeFrom(handlers, 'conversations.context', {
+      botId: bot.id,
+      sessionId: sent.sessionId,
+    })) as ContextBreakdown;
+    assert.equal(ownerCtx.estimated, false);
+    assert.equal(ownerCtx.usedTokens, 25_000);
+    assert.ok(ownerCtx.categories.memory > 0);
+
+    const memberCtx = (await invokeFrom(handlers, 'conversations.context', {
+      botId: bot.id,
+      sessionId: sent.sessionId,
+      origin: { kind: 'remote', principalId: member.id },
+    })) as ContextBreakdown;
+    assert.equal(memberCtx.estimated, true, 'restricted non-owner must not inherit owner reported contextTokens');
+    assert.equal(memberCtx.categories.memory, 0);
+    assert.equal(memberCtx.categories.runtime, 0);
+    assert.ok(memberCtx.usedTokens < 25_000);
+
+    await runtime.shutdown();
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+    rmSync(workspaceDir, { recursive: true, force: true });
+  }
+});
+
+test('CR P0-2: remote event bus emits ACL-checked run.usage and remote-event-router maps run.usage to runs:usage', () => {
+  const store = createMemoryStore();
+  const aclStore = createRemoteAclStore(store);
+  const memberAllowed = aclStore.savePrincipal({
+    displayName: 'Allowed Member',
+    preset: 'custom',
+    bots: { defaultMode: 'none', grants: { 'bot-1': 'chat_shared' }, canCreateDedicatedBot: false },
+    groups: { defaultMode: 'none', grants: {} },
+    flows: { defaultMode: 'none', grants: {}, canToggleSchedules: false },
+  });
+  const memberDenied = aclStore.savePrincipal({
+    displayName: 'Denied Member',
+    preset: 'custom',
+    bots: { defaultMode: 'none', grants: {}, canCreateDedicatedBot: false },
+    groups: { defaultMode: 'none', grants: {} },
+    flows: { defaultMode: 'none', grants: {}, canToggleSchedules: false },
+  });
+  store.put('bot_sessions', {
+    id: 'sess-shared',
+    botId: 'bot-1',
+    title: 'Shared',
+    purpose: 'chat',
+    visibility: 'shared',
+    nextSeq: 2,
+    completedSeq: 0,
+    archived: false,
+    createdAt: 1,
+    updatedAt: 1,
+  });
+  store.put<Run>('runs', {
+    id: 'run-live-1',
+    request: {
+      requestId: 'r1',
+      trigger: 'bot_message',
+      executor: { kind: 'bot', id: 'bot-1' },
+      target: { sessionId: 'sess-shared' },
+    },
+    status: 'running',
+    lastSeq: 1,
+    createdAt: 1,
+    text: '',
+  });
+
+  const bus = createRemoteEventBus({
+    store,
+    aclStore,
+    getDevicePrincipal: (deviceId) => (deviceId === 'dev-ok' ? memberAllowed.id : memberDenied.id),
+  });
+  const receivedOk: Array<{ type: string; payload: Record<string, unknown> }> = [];
+  const receivedDenied: Array<{ type: string; payload: Record<string, unknown> }> = [];
+  const sinkOk = (frame: { kind: 'topic.event'; type: string; payload: Record<string, unknown> }) => {
+    receivedOk.push({ type: frame.type, payload: frame.payload });
+  };
+  const sinkDenied = (frame: { kind: 'topic.event'; type: string; payload: Record<string, unknown> }) => {
+    receivedDenied.push({ type: frame.type, payload: frame.payload });
+  };
+  bus.registerSink('dev-ok', sinkOk);
+  bus.registerSink('dev-denied', sinkDenied);
+  bus.subscribe('dev-ok', sinkOk, ['run:run-live-1']);
+  // Note: unauthorized subscribe is also rejected or filtered at emit time; test emitRunUsage delivery isolation.
+  try {
+    bus.subscribe('dev-denied', sinkDenied, ['run:run-live-1']);
+  } catch {
+    // Expected when subscribe enforces ACL upfront.
+  }
+
+  bus.emitRunUsage('run-live-1');
+  assert.deepEqual(receivedOk, [{ type: 'run.usage', payload: { runId: 'run-live-1' } }]);
+  assert.deepEqual(receivedDenied, []);
+
+  assert.deepEqual(
+    mapRemoteTopicEventToRendererDispatch('host-1', {
+      topic: 'run:run-live-1',
+      seq: 0,
+      type: 'run.usage',
+      payload: { runId: 'run-live-1' },
+    }),
+    { scopes: ['runs:usage'] },
+  );
+  assert.deepEqual(
+    mapRemoteTopicEventToRendererDispatch('host-1', {
+      topic: 'bot:bot-1:sessions',
+      seq: 1,
+      type: 'sessions.changed',
+      payload: { botId: 'bot-1', sessionId: 'sess-shared' },
+    }),
+    { scopes: ['bot_sessions', 'messages', 'session_compactions'] },
+  );
+  bus.close();
+});
+
+test('CR P1-3 & P1-5: live tracker preserves valid snapshot on partial usage, prioritizes bot_message, and normalizeGenericUsage includes cache tokens', () => {
+  const runsById = new Map<string, Run>([
+    [
+      'run-proactive',
+      {
+        id: 'run-proactive',
+        request: {
+          requestId: 'p1',
+          trigger: 'proactive',
+          executor: { kind: 'bot', id: 'bot-1' },
+          target: { sessionId: 'sess-1' },
+        },
+        status: 'running',
+        lastSeq: 1,
+        createdAt: 1,
+        text: '',
+      },
+    ],
+    [
+      'run-chat',
+      {
+        id: 'run-chat',
+        request: {
+          requestId: 'c1',
+          trigger: 'bot_message',
+          executor: { kind: 'bot', id: 'bot-1' },
+          target: { sessionId: 'sess-1' },
+        },
+        status: 'running',
+        lastSeq: 1,
+        createdAt: 2,
+        text: '',
+      },
+    ],
+    [
+      'run-followup',
+      {
+        id: 'run-followup',
+        request: {
+          requestId: 'f1',
+          trigger: 'follow_up',
+          executor: { kind: 'bot', id: 'bot-1' },
+          target: { sessionId: 'sess-1' },
+        },
+        status: 'running',
+        lastSeq: 1,
+        createdAt: 3,
+        text: '',
+      },
+    ],
+  ]);
+  const emitted: string[] = [];
+  let nowMs = 1_000;
+  const tracker = createLiveRunUsageTracker({
+    getRun: (id) => runsById.get(id),
+    isTerminal: (status) => status === 'succeeded' || status === 'failed' || status === 'cancelled',
+    now: () => nowMs,
+    emitUsageChange: (runId) => emitted.push(runId),
+  });
+
+  // Internal follow_up trigger is ignored.
+  tracker.record('run-followup', { contextTokens: 9_000 } as RunUsage);
+  assert.equal(tracker.findForBotSession('bot-1', 'sess-1'), undefined);
+
+  // Background proactive run records first, then interactive bot_message takes priority.
+  tracker.record('run-proactive', { contextTokens: 2_000 } as RunUsage);
+  nowMs += 100;
+  tracker.record('run-chat', { contextTokens: 80_000 } as RunUsage);
+  assert.equal(tracker.findForBotSession('bot-1', 'sess-1')?.runId, 'run-chat');
+  assert.equal(tracker.findForBotSession('bot-1', 'sess-1')?.usage.contextTokens, 80_000);
+
+  // Partial usage without context/input tokens must NOT wipe out the 80K snapshot.
+  tracker.record('run-chat', { outputTokens: 450, reportedCostUsd: 0.02 } as RunUsage);
+  assert.equal(tracker.findForBotSession('bot-1', 'sess-1')?.usage.contextTokens, 80_000);
+
+  // CR P1-5: normalizeGenericUsage includes cacheRead + cacheWrite in contextTokens for pi-ai normalized payloads.
+  const norm = normalizeGenericUsage({ input: 500, output: 100, cacheRead: 115_000, cacheWrite: 3_500 });
+  assert.equal(norm?.inputTokens, 500);
+  assert.equal(norm?.cacheReadTokens, 115_000);
+  assert.equal(norm?.cacheWriteTokens, 3_500);
+  assert.equal(norm?.contextTokens, 119_000);
+});
+
+test('CR P1-4 & P2-8: [[no-update]] silent exit compacts 119K bloat idempotently and pre-turn projectedTokens triggers fallback', async () => {
+  const store = createMemoryStore();
+  const runtime = createRuntime(store);
+  const domains = createDomains(store, runtime.runs);
+  runtime.configure(domains, {
+    handlers: {},
+    async execute() {
+      return {
+        text: '[[no-update]]',
+        status: 'succeeded',
+        data: { usage: { contextTokens: 119_000, inputTokens: 119_000, outputTokens: 20 } },
+      };
+    },
+  });
+  runtime.resume();
+
+  const handlers = { ...domains.handlers, ...runtime.handlers };
+  const bot = (await invokeFrom(handlers, 'bots.save', {
+    name: 'Silent Watcher',
+    role: 'Check status silently.',
+  })) as { id: string };
+  const sent = (await invokeFrom(handlers, 'conversations.send', {
+    botId: bot.id,
+    text: 'Check now',
+    requestId: 'req-no-update-1',
+  })) as { sessionId: string; runId: string };
+
+  await runtime.runs.wait(sent.runId);
+  await new Promise((r) => setTimeout(r, 30));
+
+  const compaction = latestCompaction(store, bot.id, sent.sessionId);
+  assert.ok(compaction, 'expected [[no-update]] bot_message with 119K usage to trigger auto-compaction');
+  assert.equal(compaction!.beforeTokens, 119_000);
+
+  // Re-running settle on the same run must be idempotent (no duplicate compaction records).
+  const countBefore = store.list('session_compactions').length;
+  domains.settle(runtime.runs.get(sent.runId)!, undefined);
+  assert.equal(store.list('session_compactions').length, countBefore);
+
+  // P2-8: pre-turn projectedTokens (100K reported + 5K incoming >= 102.4K threshold) triggers toolBloatFallback.
+  store.put('bot_sessions', {
+    id: 'sess-proj',
+    botId: bot.id,
+    title: 'Projected',
+    purpose: 'chat',
+    nextSeq: 3,
+    completedSeq: 1,
+    archived: false,
+    createdAt: 1,
+    updatedAt: 2,
+  });
+  const projMessages = [
+    { id: 'mp1', botId: bot.id, sessionId: 'sess-proj', seq: 1, role: 'user' as const, text: 'Step 1', createdAt: 1 },
+    { id: 'mp2', botId: bot.id, sessionId: 'sess-proj', seq: 2, role: 'user' as const, text: 'Step 2', createdAt: 2 },
+  ];
+  const compactor = createBotAutoCompactor({
+    store,
+    memory: () => ({ items: [], essentialItems: [], searchableCount: 0, epoch: 1 }),
+    sessionMessages: () => projMessages,
+    latestSessionReportedTokens: () => 100_000,
+    writeMessage: (session, role, body, fields) => ({
+      id: `sys:${Date.now()}`,
+      botId: session.botId,
+      sessionId: session.id,
+      seq: session.nextSeq + 1,
+      role,
+      text: body,
+      createdAt: Date.now(),
+      ...fields,
+    }),
+    getCompactionSummarizer: () => async () => 'Compacted projected tool-bloated session.',
+  });
+  await compactor.runAutoCompactAsync(bot.id, 'sess-proj', { incomingInputTokens: 5_000 });
+  const projCompaction = latestCompaction(store, bot.id, 'sess-proj');
+  assert.ok(projCompaction, 'expected pre-turn projectedTokens (105K >= 102.4K) to trigger toolBloatFallback');
+
+  await runtime.shutdown();
 });

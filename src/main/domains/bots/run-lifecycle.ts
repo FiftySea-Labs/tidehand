@@ -2,7 +2,6 @@ import { existsSync } from 'node:fs';
 import { renderMentionDisplayText } from '@tidehand/composer-kit';
 import { deriveMessageTriggerMeta, type ProactiveFeedbackUiBlock } from '@tidehand/remote-protocol';
 import type {
-  Data,
   Item,
   PreparedRun,
   PromptMessage,
@@ -19,7 +18,7 @@ import { toPromptMemories, type MemorySnapshot } from '../../context/memory-help
 import { appendSystemBlocks, promptBlock, renderSystemSegments } from '../../context/segments';
 import { computeHarnessSessionKey } from '../../context/session-keys';
 import { HARNESS_DESCRIPTORS } from '../../models/harness-descriptors';
-import { defaultSelection, savedDefaultSelection } from '../../models/settings';
+import { savedDefaultSelection } from '../../models/settings';
 import type { Kind } from '../../models/types';
 import { isInteractiveBotMessage } from '../../policy/run-origin';
 import {
@@ -67,6 +66,7 @@ import { BOT_SCHEDULE_RICH_OUTPUT_PROMPT } from '../../policy/rich-output-prompt
 import { consumeRunGuardrailNotices } from '../../policy/run-guardrails';
 import { formatUserProfilePromptText, sanitizeMemberPromptDisplayName } from '../user-profile';
 import type { createBotAutoCompactor } from './auto-compaction';
+import { createSettledUsageCompactor, shouldObserveSettledRunCompaction } from './session-context-usage';
 import type { createScheduleDigestStore } from './schedule-digests';
 import {
   computeBotContextFingerprint,
@@ -121,6 +121,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
   } = deps;
   const turnContextSessions = deps.turnContextSessions ?? createTurnContextSessionStore();
   const pendingTurnContextCommits = new Map<string, () => void>();
+  const observeAndMaybeCompact = createSettledUsageCompactor({ store, autoCompactor });
   const stageTurnContextCommit = (runId: string, commit: () => void) => {
     if (pendingTurnContextCommits.size >= 512) {
       const oldest = pendingTurnContextCommits.keys().next().value;
@@ -891,7 +892,21 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       }
       const silentSessionId = run.request.target.sessionId;
       if (silentSessionId) {
-        autoCompactor.sessionIdle(run.request.executor.id, silentSessionId);
+        const silentSession = store.get<Session>(STORE_TABLES.bot_sessions, silentSessionId);
+        const silentBot =
+          silentSession && silentSession.botId === run.request.executor.id
+            ? store.get<Bot>(STORE_TABLES.bots, silentSession.botId)
+            : undefined;
+        if (
+          silentSession &&
+          silentBot &&
+          !silentBot.archived &&
+          shouldObserveSettledRunCompaction(run, prepared, silentSession)
+        ) {
+          observeAndMaybeCompact(silentBot, silentSession, run, prepared);
+        } else {
+          autoCompactor.sessionIdle(run.request.executor.id, silentSessionId);
+        }
       }
       return;
     }
@@ -937,8 +952,9 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       );
     }
     const sessionId = run.request.target.sessionId;
-    const session = sessionId ? store.get<Session>('bot_sessions', sessionId) : undefined;
-    if (!session || session.botId !== run.request.executor.id || store.get('messages', 'run:' + run.id)) return;
+    const session = sessionId ? store.get<Session>(STORE_TABLES.bot_sessions, sessionId) : undefined;
+    if (!session || session.botId !== run.request.executor.id || store.get(STORE_TABLES.messages, 'run:' + run.id))
+      return;
     const messageId = prepared?.metadata?.userMessageId ?? run.request.input?.messageId;
     const isDelegationWakeup = run.request.origin?.delegationWakeup === true;
     const isWaitWake = run.request.origin?.kind === 'wait_wake';
@@ -946,58 +962,11 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       run.request.trigger === 'bot_message' &&
       run.status === 'succeeded' &&
       (typeof messageId === 'string' || isDelegationWakeup || isWaitWake);
-    const observeAndMaybeCompact = (bot: Bot, targetSession: Session, fallbackTurnSeq?: number) => {
-      const observedUsage = run.usage ?? (run.result?.usage as Data | undefined);
-      const effectiveSelection = run.request.modelOverride ?? bot.selection ?? defaultSelection(store, 'bot');
-      const selectionKey = effectiveSelection ? JSON.stringify(effectiveSelection) : undefined;
-      autoCompactor.observeUsage(targetSession.id, observedUsage, bot.id, selectionKey);
-      autoCompactor.reconcileObservedUsage(bot, targetSession, run);
-      const rawNativeCompactions = run.result?.nativeCompactions;
-      let midTurnOutcome: { recorded: boolean; needsFollowUpCheck: boolean } = {
-        recorded: false,
-        needsFollowUpCheck: true,
-      };
-      if (Array.isArray(rawNativeCompactions) && rawNativeCompactions.length > 0) {
-        const turnUserSeq =
-          typeof prepared?.metadata?.userMessageSeq === 'number' && Number.isFinite(prepared.metadata.userMessageSeq)
-            ? prepared.metadata.userMessageSeq
-            : fallbackTurnSeq;
-        try {
-          midTurnOutcome = autoCompactor.recordMidTurnNativeCompactions(
-            bot,
-            targetSession,
-            run,
-            rawNativeCompactions as Array<{
-              summary: string;
-              beforeTokens?: number;
-              afterTokens?: number;
-              reason?: string;
-            }>,
-            {
-              ...(turnUserSeq !== undefined ? { currentTurnStartSeq: turnUserSeq } : {}),
-              ...(typeof prepared?.contextFingerprint === 'string'
-                ? { expectedFingerprint: prepared.contextFingerprint }
-                : {}),
-              ...(typeof prepared?.metadata?.botVersion === 'number'
-                ? { expectedBotVersion: prepared.metadata.botVersion }
-                : {}),
-              switchOnce: run.request.origin?.switchOnce === true,
-            },
-          );
-        } catch {
-          midTurnOutcome = { recorded: false, needsFollowUpCheck: true };
-        }
-      }
-      if (midTurnOutcome.needsFollowUpCheck) {
-        autoCompactor.maybeAutoCompact(bot, targetSession, run);
-      }
-      autoCompactor.sessionIdle(bot.id, targetSession.id);
-    };
     if (!run.text && !run.uiBlocks?.length && !stagedAttachments.length) {
-      if (completed) {
+      if (shouldObserveSettledRunCompaction(run, prepared, session)) {
         const bot = store.get<Bot>(STORE_TABLES.bots, session.botId);
         if (bot && !bot.archived) {
-          observeAndMaybeCompact(bot, session);
+          observeAndMaybeCompact(bot, session, run, prepared);
         }
       }
       return;
@@ -1143,7 +1112,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
               capturedAt: dispatchedWarm.capturedAt ?? Date.now(),
             });
           }
-          observeAndMaybeCompact(bot, freshSession, writtenAssistant.seq);
+          observeAndMaybeCompact(bot, freshSession, run, prepared, writtenAssistant.seq);
           const settlePolicy = resolveEffectiveRunPolicy(aclStore, run);
           const isOwnerPrivateInteractive =
             !isDelegationWakeup &&
@@ -1155,6 +1124,11 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
             freshSession.purpose === 'chat' &&
             freshSession.visibility !== 'shared';
           onTurnSettled?.(bot.id, freshSession.id, { isOwnerPrivateInteractive });
+        }
+      } else if (shouldObserveSettledRunCompaction(run, prepared, freshSession)) {
+        const bot = store.get<Bot>(STORE_TABLES.bots, freshSession.botId);
+        if (bot && !bot.archived) {
+          observeAndMaybeCompact(bot, freshSession, run, prepared, writtenAssistant.seq);
         }
       }
     }

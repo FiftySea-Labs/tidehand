@@ -270,16 +270,22 @@ export function normalizeGenericUsage(raw: unknown): RunUsage | undefined {
   const rawInput = nonNegInt(obj.inputTokens) ?? nonNegInt(obj.input_tokens) ?? nonNegInt(obj.input);
   const rawOutput = nonNegInt(obj.outputTokens) ?? nonNegInt(obj.output_tokens) ?? nonNegInt(obj.output);
   const totalTokens = nonNegInt(obj.totalTokens) ?? nonNegInt(obj.total_tokens);
-  const contextTokens = nonNegInt(obj.contextTokens) ?? rawInput;
-
   // If inputTokens already came from a normalized RunUsage object or pi-ai's
   // `{ input, output, cacheRead, cacheWrite }` shape (where `input` is already uncached),
-  // keep it as-is instead of subtracting cache tokens a second time.
+  // keep it as-is instead of subtracting cache tokens a second time, and include cache tokens
+  // when deriving `contextTokens` so high prompt-cache hit steps never under-report context size.
   const alreadyNormalized =
     'cacheReadTokens' in obj ||
     'cacheWriteTokens' in obj ||
     'incomplete' in obj ||
     ('input' in obj && ('cacheRead' in obj || 'cacheWrite' in obj));
+  const contextTokens =
+    nonNegInt(obj.contextTokens) ??
+    (rawInput !== undefined
+      ? alreadyNormalized
+        ? rawInput + (cacheRead ?? 0) + (cacheWrite ?? 0)
+        : rawInput
+      : undefined);
   const inputTokens =
     rawInput !== undefined
       ? alreadyNormalized

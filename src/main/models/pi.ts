@@ -607,7 +607,7 @@ export function createPi(
                 const parsed = normalizeGenericUsage(message.usage);
                 if (parsed) {
                   fallbackUsage = mergeRunUsage(fallbackUsage, parsed);
-                  if (fallbackUsage && !proxy.usage()) input.reportUsage?.(fallbackUsage);
+                  if (!proxy.usage()) input.reportUsage?.(parsed);
                 }
               }
             }

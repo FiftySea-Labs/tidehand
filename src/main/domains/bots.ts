@@ -122,6 +122,7 @@ export function createBots(
     getUserProfile?: () => { version: number; displayName?: string; text: string };
     onTurnSettled?: (botId: string, sessionId: string, meta?: { isOwnerPrivateInteractive?: boolean }) => void;
     onPreCompaction?: (botId: string) => void;
+    onSessionCompacted?: (botId: string, sessionId: string) => void;
     onSessionBoundary?: (botId: string) => void;
     onProactiveSettle?: (run: Run) => {
       suppressChatMessage?: boolean;
@@ -266,8 +267,11 @@ export function createBots(
 
   const latestSessionReportedTokens = (botId: string, sessionId: string) =>
     resolveLatestSettledSessionTokens(store, botId, sessionId);
-  const latestSessionReportedContext = (botId: string, sessionId: string) =>
-    resolveSessionReportedContext(store, runs, botId, sessionId);
+  const latestSessionReportedContext = (
+    botId: string,
+    sessionId: string,
+    callerScope?: { restrictedNonOwner: boolean; principalId?: string },
+  ) => resolveSessionReportedContext(store, runs, botId, sessionId, callerScope);
 
   function submit(input: Data, retry?: Run) {
     const botId = text(input.botId, 'botId', 200);
@@ -1065,13 +1069,22 @@ export function createBots(
       const sessionId = optionalText(input.sessionId, 'sessionId', 200);
       const session = sessionId ? getSession(botId, sessionId) : undefined;
       const messages = sessionId ? sessionMessages(botId, sessionId) : [];
-      const { policy: callerPolicy } = resolveCallerOriginAndPolicy(input, extras?.aclStore);
+      const { principalId: callerPrincipalId, policy: callerPolicy } = resolveCallerOriginAndPolicy(
+        input,
+        extras?.aclStore,
+      );
       const nonOwner = Boolean(callerPolicy && !isOwnerPolicy(callerPolicy));
       const memoryAllowed = !nonOwner || (callerPolicy ? canAccessBotMemory(callerPolicy, botId) : false);
       const workspaceAllowed = !nonOwner || callerPolicy?.capabilities.workspaceBrowseAndDiff === true;
       const allowHostMcpAndCua = !nonOwner || callerPolicy?.capabilities.allowHostMcpAndCua === true;
       const remembered = memoryAllowed ? memory(botId) : { items: [], essentialItems: [], searchableCount: 0 };
-      const reportedContext = sessionId ? latestSessionReportedContext(botId, sessionId) : undefined;
+      const restrictedNonOwner = nonOwner && !(memoryAllowed && workspaceAllowed && allowHostMcpAndCua);
+      const reportedContext = sessionId
+        ? latestSessionReportedContext(botId, sessionId, {
+            restrictedNonOwner,
+            principalId: callerPrincipalId,
+          })
+        : undefined;
       return inspectSessionContext(store, {
         botId,
         sessionId,
@@ -1131,6 +1144,7 @@ export function createBots(
     writeMessage,
     onPreCompaction: extras?.onPreCompaction,
     onCompacted: (sessionId) => turnContextSessions.reset(sessionId),
+    onSessionCompacted: extras?.onSessionCompacted,
     getCompactionSummarizer: extras?.getCompactionSummarizer,
   });
 

@@ -84,7 +84,37 @@ export interface BotAutoCompactionDeps {
   writeMessage: (session: Session, role: Message['role'], body: string, fields?: Partial<Message>) => Message;
   onPreCompaction?: (botId: string) => void;
   onCompacted?: (sessionId: string) => void;
+  onSessionCompacted?: (botId: string, sessionId: string) => void;
   getCompactionSummarizer?: () => CompactionSummarizer | undefined;
+}
+
+function resolveAutoCompactSelection(params: {
+  uncompacted: ContextMessage[];
+  preExpiry: boolean;
+  reported?: number;
+  projectedTokens: number;
+  effectiveWindow: number;
+  threshold: number;
+  runtimeTokens: number;
+}): { keepRecent: number; eligible: ContextMessage[]; toolBloatFallback: boolean } {
+  const defaultKeepRecent = params.preExpiry ? 0 : 2;
+  const defaultEligible = selectEligibleCompactionMessages(params.uncompacted, defaultKeepRecent);
+  if (defaultEligible.length >= 2) {
+    return { keepRecent: defaultKeepRecent, eligible: defaultEligible, toolBloatFallback: false };
+  }
+  if (
+    !params.preExpiry &&
+    typeof params.reported === 'number' &&
+    params.projectedTokens >= Math.floor(params.effectiveWindow * params.threshold) &&
+    params.runtimeTokens > 0
+  ) {
+    // Multi-step tool calls can push a 1-3 message session over the auto-compact threshold.
+    const allUncompacted = selectEligibleCompactionMessages(params.uncompacted, 0);
+    if (allUncompacted.length >= 1) {
+      return { keepRecent: 0, eligible: allUncompacted, toolBloatFallback: true };
+    }
+  }
+  return { keepRecent: defaultKeepRecent, eligible: defaultEligible, toolBloatFallback: false };
 }
 
 export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
@@ -216,6 +246,7 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
     if (!nativeInPlace) {
       deps.onCompacted?.(session.id);
     }
+    deps.onSessionCompacted?.(bot.id, session.id);
     cacheExpiryCompaction.cancel(session.id);
     warmPrefixStore.clearSession(session.id);
     return compaction;
@@ -540,23 +571,15 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
 
         const latest = latestCompaction(deps.store, bot.id, session.id);
         const uncompacted = latest ? messages.filter((m) => m.seq > latest.coveredUntilSeq) : messages;
-        const keepRecent = options?.preExpiry ? 0 : 2;
-        let eligible = selectEligibleCompactionMessages(uncompacted, keepRecent);
-        let toolBloatFallback = false;
-        if (
-          eligible.length < 2 &&
-          !options?.preExpiry &&
-          typeof reported === 'number' &&
-          reported >= Math.floor(effectiveWindow * threshold) &&
-          (breakdown.categories.runtime ?? 0) > 0
-        ) {
-          // Multi-step tool calls can push a 1-3 message session over the auto-compact threshold.
-          const allUncompacted = selectEligibleCompactionMessages(uncompacted, 0);
-          if (allUncompacted.length >= 1) {
-            eligible = allUncompacted;
-            toolBloatFallback = true;
-          }
-        }
+        const { eligible, toolBloatFallback } = resolveAutoCompactSelection({
+          uncompacted,
+          preExpiry: options?.preExpiry === true,
+          reported,
+          projectedTokens,
+          effectiveWindow,
+          threshold,
+          runtimeTokens: breakdown.categories.runtime ?? 0,
+        });
         if (eligible.length < (toolBloatFallback ? 1 : 2)) return;
         const plan = prepareCompactionPlan(bot, session, eligible, latest, selectionUsed, remembered);
 
@@ -844,22 +867,15 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
 
       const latest = latestCompaction(deps.store, bot.id, session.id);
       const uncompacted = latest ? messages.filter((m) => m.seq > latest.coveredUntilSeq) : messages;
-      let keepRecent = 2;
-      let eligible = selectEligibleCompactionMessages(uncompacted, keepRecent);
-      let toolBloatFallback = false;
-      if (
-        eligible.length < 2 &&
-        typeof reported === 'number' &&
-        reported >= Math.floor(effectiveWindow * threshold) &&
-        (breakdown.categories.runtime ?? 0) > 0
-      ) {
-        const allUncompacted = selectEligibleCompactionMessages(uncompacted, 0);
-        if (allUncompacted.length >= 1) {
-          keepRecent = 0;
-          eligible = allUncompacted;
-          toolBloatFallback = true;
-        }
-      }
+      const { keepRecent, eligible, toolBloatFallback } = resolveAutoCompactSelection({
+        uncompacted,
+        preExpiry: false,
+        reported,
+        projectedTokens: breakdown.usedTokens,
+        effectiveWindow,
+        threshold,
+        runtimeTokens: breakdown.categories.runtime ?? 0,
+      });
       if (eligible.length < (toolBloatFallback ? 1 : 2)) return;
       const targetMaxSeq = eligible[eligible.length - 1]!.seq;
       const postCompactionBaseTokens = computePostCompactionBaseTokens(breakdown, messages, targetMaxSeq);
@@ -1075,6 +1091,7 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
         if (!isNativeCliCompaction) {
           deps.onCompacted?.(sessionId);
         }
+        deps.onSessionCompacted?.(botId, sessionId);
         return compaction;
       });
     });

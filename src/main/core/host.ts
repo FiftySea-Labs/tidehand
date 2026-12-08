@@ -66,6 +66,7 @@ import type { LoginItemService } from '../desktop/login-item';
 import { evaluateRunNotification, isProactiveRun, type FlowNotifyPolicy } from '../desktop/notification-policy';
 import { createUpdateService, type UpdateBackend } from '../desktop/updater';
 import { createHostCompactionSummarizer } from './host/compaction-summarizer';
+import { bindRemoteDomainHooks, type RemoteDomainHooks } from './host/remote-domain-hooks';
 import { createHostSkillLearningSynthesizer } from './host/skill-learning-synthesizer';
 import { createHostInboxAdapters } from './host/inbox-adapters';
 import { createHostLocalHandlers } from './host/local-handlers';
@@ -129,6 +130,7 @@ export type CoreHostAdapters = {
       onBrowserChanged?: () => void;
       onBotGroupsChanged?: () => void;
       onGroupChatChanged?: (groupChatId: string, groupSessionId?: string) => void;
+      onSessionCompacted?: (botId: string, sessionId: string) => void;
       onSkillsHotReload?: (skillId: string) => void;
       artifacts?: import('../domains/library').LibraryArtifactReader;
     },
@@ -228,7 +230,7 @@ export function createCoreHost(
         domains?.invalidateLibraryWorkspaceCache?.();
       }
       if (detail?.scopes?.some((scope) => scope === 'bots' || scope === 'flows')) {
-        onBotGroupsChangedHook?.();
+        remoteHooks.botGroupsChanged?.();
       }
       let inboxCounts: import('@tidehand/remote-protocol').UnifiedInboxCounts | undefined;
       if (unifiedInbox && (!detail?.scopes || detail.scopes.some((s) => INBOX_WATCHED_SCOPES.has(s)))) {
@@ -335,18 +337,17 @@ export function createCoreHost(
   const processes = createProcessRegistry(store);
   const remoteAcl = createRemoteAclStore(store);
   const artifacts = createArtifacts(root, store);
-  let onBotGroupsChangedHook: (() => void) | undefined;
-  let onGroupChatChangedHook: ((groupChatId: string, groupSessionId?: string) => void) | undefined;
-  let onSkillsHotReloadHook: ((skillId: string) => void) | undefined;
+  const remoteHooks: RemoteDomainHooks = {};
   const domains = adapters.domains(store, runtime.runs, secrets, processes.track, {
     root,
     browserProfileRoot: root,
     aclStore: remoteAcl,
     artifacts,
     onBrowserChanged: onChange,
-    onBotGroupsChanged: () => onBotGroupsChangedHook?.(),
-    onGroupChatChanged: (groupChatId, groupSessionId) => onGroupChatChangedHook?.(groupChatId, groupSessionId),
-    onSkillsHotReload: (skillId) => onSkillsHotReloadHook?.(skillId),
+    onBotGroupsChanged: () => remoteHooks.botGroupsChanged?.(),
+    onGroupChatChanged: (id, sid) => remoteHooks.groupChatChanged?.(id, sid),
+    onSessionCompacted: (botId, sid) => remoteHooks.sessionCompacted?.(botId, sid),
+    onSkillsHotReload: (skillId) => remoteHooks.skillsHotReload?.(skillId),
     computerOptions: {
       fetchAsset: fetchRuntime,
       probePermissions: platform.probeMacPermissions ?? (() => UNSUPPORTED_PERMISSIONS),
@@ -607,20 +608,14 @@ export function createCoreHost(
     eventBus: remoteEventBus,
   });
 
-  onBotGroupsChangedHook = () => {
-    remoteGateway.bumpSyncRevision();
-    remoteEventBus.emitSidebarChanged();
-  };
-  onGroupChatChangedHook = (groupChatId, groupSessionId) => {
-    remoteGateway.bumpSyncRevision();
-    remoteEventBus.emitGroupSessionsChanged(groupChatId, groupSessionId);
-  };
-  onSkillsHotReloadHook = (skillId) => {
-    hostLog.info('Skill hot-reloaded from disk', { skillId });
-    onChange({ scopes: ['skills', 'skill_optouts', 'capability_refs', 'skill_learning_suggestions'] });
-    remoteGateway.bumpSyncRevision();
-    remoteEventBus.emitSidebarChanged();
-  };
+  bindRemoteDomainHooks(remoteHooks, {
+    bumpSyncRevision: () => remoteGateway.bumpSyncRevision(),
+    eventBus: remoteEventBus,
+    onSkillsChanged: (skillId) => {
+      hostLog.info('Skill hot-reloaded from disk', { skillId });
+      onChange({ scopes: ['skills', 'skill_optouts', 'capability_refs', 'skill_learning_suggestions'] });
+    },
+  });
 
   const desktopTestBuild = isDesktopTestBuild({
     isPackaged: adapters.diagnostics?.isPackaged ?? false,
@@ -731,6 +726,7 @@ export function createCoreHost(
     },
   });
 
+  runtime.onUsageChange((runId) => remoteEventBus.emitRunUsage(runId));
   runtime.onEvent((event, run) => {
     if (run.request.executor.kind === 'bot' && typeof run.request.target.sessionId === 'string') {
       if (
