@@ -783,3 +783,233 @@ test('External pi providers report reportsQuota=true and match moonshot-kimi-cod
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('MiniMax CN and Global OAuth follow allowlisted HTTP 307 redirects across code, poll, and refresh with manual redirect per hop', async () => {
+  for (const variant of [
+    {
+      presetId: 'minimax-cn',
+      apiHost: 'api.minimaxi.com',
+      accountHost: 'account.minimaxi.com',
+      platformHost: 'platform.minimaxi.com',
+    },
+    {
+      presetId: 'minimax-global',
+      apiHost: 'api.minimax.io',
+      accountHost: 'account.minimax.io',
+      platformHost: 'platform.minimax.io',
+    },
+  ]) {
+    const secrets = makeMemorySecrets();
+    let clock = 1_796_716_900_000;
+    const seenUrls: string[] = [];
+    let pollCount = 0;
+
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = String(input);
+      seenUrls.push(url);
+      // Every hop must explicitly keep redirect: 'manual' so untrusted redirects are never auto-followed.
+      assert.equal(init?.redirect, 'manual');
+      assert.equal(init?.method, 'POST');
+      const params = new URLSearchParams(String(init?.body ?? ''));
+
+      if (url === `https://${variant.apiHost}/oauth/code`) {
+        return new Response(null, {
+          status: 307,
+          headers: { location: `https://${variant.accountHost}/oauth2/device/code` },
+        });
+      }
+      if (url === `https://${variant.accountHost}/oauth2/device/code`) {
+        assert.equal(params.get('response_type'), 'code');
+        assert.equal(params.get('code_challenge_method'), 'S256');
+        assert.equal(params.get('client_id'), '78257093-7e40-4613-99e0-527b14b39113');
+        return new Response(
+          JSON.stringify({
+            base_resp: { status_code: 0, status_msg: 'success' },
+            user_code: 'V7UY-2YWV',
+            verification_uri: `https://${variant.platformHost}/oauth-authorize?user_code=V7UY-2YWV`,
+            expired_in: clock + 300_000,
+            interval: 3000,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url === `https://${variant.apiHost}/oauth/token`) {
+        return new Response(null, {
+          status: 307,
+          headers: { location: `https://${variant.accountHost}/oauth2/token` },
+        });
+      }
+      if (url === `https://${variant.accountHost}/oauth2/token`) {
+        const grantType = params.get('grant_type');
+        if (grantType === 'refresh_token') {
+          assert.equal(params.get('refresh_token'), 'mm-refresh-307');
+          return new Response(
+            JSON.stringify({
+              access_token: 'mm-access-refreshed-307',
+              refresh_token: 'mm-refresh-307-v2',
+              expired_in: clock + 7_200_000,
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        assert.equal(grantType, 'urn:ietf:params:oauth:grant-type:user_code');
+        assert.equal(params.get('user_code'), 'V7UY-2YWV');
+        assert.ok((params.get('code_verifier') ?? '').length >= 32);
+        pollCount += 1;
+        if (pollCount === 1) {
+          return new Response(JSON.stringify({ status: 'pending' }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            access_token: 'mm-access-307',
+            refresh_token: 'mm-refresh-307',
+            expired_in: clock + 3_600_000,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    };
+
+    const oauth = createOAuthService(secrets, {
+      fetchImpl,
+      now: () => clock,
+      sleep: async (ms) => {
+        clock += ms;
+      },
+    });
+
+    try {
+      const started = await oauth.start(variant.presetId);
+      assert.equal(started.phase, 'authorized');
+      assert.equal(started.userCode, 'V7UY-2YWV');
+      assert.equal(started.verificationUrl, `https://${variant.platformHost}/oauth-authorize?user_code=V7UY-2YWV`);
+
+      const authorized = oauth.consumeAuthorized(started.sessionId);
+      assert.equal(authorized.blob.access_token, 'mm-access-307');
+
+      await secrets.set('mm-307', JSON.stringify({ apiKey: authorized.blob.access_token, oauth: authorized.blob }));
+      clock = (authorized.blob.expires_at ?? clock) - 30_000;
+      const refreshed = await oauth.resolveCredentials('mm-307');
+      assert.equal(refreshed?.apiKey, 'mm-access-refreshed-307');
+
+      assert.deepEqual(seenUrls, [
+        `https://${variant.apiHost}/oauth/code`,
+        `https://${variant.accountHost}/oauth2/device/code`,
+        `https://${variant.apiHost}/oauth/token`,
+        `https://${variant.accountHost}/oauth2/token`,
+        `https://${variant.apiHost}/oauth/token`,
+        `https://${variant.accountHost}/oauth2/token`,
+        `https://${variant.apiHost}/oauth/token`,
+        `https://${variant.accountHost}/oauth2/token`,
+      ]);
+    } finally {
+      oauth.close();
+    }
+  }
+});
+
+test('OAuth allowlisted redirect follower rejects untrusted hosts, HTTP downgrades, custom ports, missing Location, and hop loops fail-closed', async () => {
+  const cases: Array<{
+    name: string;
+    location?: string;
+    expectedError: string;
+    maxCalls: number;
+  }> = [
+    {
+      name: 'untrusted external host',
+      location: 'https://evil.example.com/oauth2/device/code',
+      expectedError: 'MODEL_AUTH_URL_INVALID',
+      maxCalls: 1,
+    },
+    {
+      name: 'HTTP scheme downgrade',
+      location: 'http://account.minimaxi.com/oauth2/device/code',
+      expectedError: 'MODEL_AUTH_URL_INVALID',
+      maxCalls: 1,
+    },
+    {
+      name: 'custom port on allowlisted host',
+      location: 'https://account.minimaxi.com:8443/oauth2/device/code',
+      expectedError: 'MODEL_AUTH_URL_INVALID',
+      maxCalls: 1,
+    },
+    {
+      name: 'missing Location header',
+      location: undefined,
+      expectedError: 'MODEL_AUTH_FAILED',
+      maxCalls: 1,
+    },
+    {
+      name: 'redirect loop exceeding hop limit',
+      location: 'https://account.minimaxi.com/oauth2/device/code',
+      expectedError: 'MODEL_AUTH_FAILED',
+      maxCalls: 4,
+    },
+  ];
+
+  for (const tc of cases) {
+    const secrets = makeMemorySecrets();
+    const called: string[] = [];
+    const oauth = createOAuthService(secrets, {
+      fetchImpl: async (input) => {
+        const url = String(input);
+        called.push(url);
+        return new Response(null, {
+          status: 307,
+          headers: tc.location ? { location: tc.location } : {},
+        });
+      },
+    });
+    try {
+      const started = await oauth.start('minimax-cn');
+      assert.equal(started.phase, 'failed', tc.name);
+      assert.equal(started.error, tc.expectedError, tc.name);
+      assert.equal(called.length, tc.maxCalls, tc.name);
+      assert.ok(
+        called.every((u) => !u.includes('evil.example.com') && !u.startsWith('http://')),
+        tc.name,
+      );
+    } finally {
+      oauth.close();
+    }
+  }
+
+  // Token refresh must also refuse redirects to non-allowlisted hosts before sending credentials there.
+  const secrets = makeMemorySecrets();
+  const refreshCalled: string[] = [];
+  await secrets.set(
+    'mm-evil-refresh',
+    JSON.stringify({
+      apiKey: 'expired-tok',
+      oauth: {
+        access_token: 'expired-tok',
+        refresh_token: 'secret-refresh-tok',
+        expires_at: 1_000,
+        obtained_at: 0,
+        presetId: 'minimax-cn',
+        tokenUrl: 'https://api.minimaxi.com/oauth/token',
+        clientId: '78257093-7e40-4613-99e0-527b14b39113',
+      },
+    }),
+  );
+  const oauth = createOAuthService(secrets, {
+    now: () => 500_000,
+    fetchImpl: async (input) => {
+      refreshCalled.push(String(input));
+      return new Response(null, {
+        status: 307,
+        headers: { location: 'https://evil.example.com/steal-token' },
+      });
+    },
+  });
+  try {
+    await assert.rejects(() => oauth.resolveCredentials('mm-evil-refresh'), { code: 'MODEL_AUTH_URL_INVALID' });
+    assert.deepEqual(refreshCalled, ['https://api.minimaxi.com/oauth/token']);
+  } finally {
+    oauth.close();
+  }
+});
