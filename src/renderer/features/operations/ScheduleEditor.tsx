@@ -11,6 +11,7 @@ import { ModelPicker } from '../settings/ModelPicker';
 import { FlowInputFields, encodeInput, gatherInputs } from '../flows/FlowEditor';
 import type { Flow } from '../flows/live-types';
 import type { Schedule } from './live-types';
+import { ScheduleReadinessBanner } from './ScheduleReadinessBanner';
 
 const weekdays = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'] as const;
 
@@ -546,6 +547,7 @@ export function ScheduleEditor(props: {
         )}
       </Show>
       <CheckField label={t('desktop.base.enabled')} checked={enabled()} onChange={setEnabled} />
+      <ScheduleReadinessBanner target={owner()} active={enabled()} />
       <Show when={frequency() === 'once'}>
         <CheckField label={t('desktop.operations.catchUpWhenReadOnly')} checked={catchUp()} onChange={setCatchUp} />
       </Show>

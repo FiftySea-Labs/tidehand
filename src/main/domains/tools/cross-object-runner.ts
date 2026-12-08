@@ -53,10 +53,12 @@ export async function executeCrossObjectTool(params: {
       createFlowDef?.allowShell === true ||
       createFlowDef?.allowWorkspaceWrite === true ||
       createFlowWorkspaceWidened);
+  const declaredPinnedFlowStep = calls.isPinnedFlowStepTarget(execution, name, input, child);
   const crossDecision = evaluateToolApprovalPolicy({
-    approvalTier: createFlowHighRisk ? 'L3_destructive' : 'L2_confirm',
+    approvalTier: createFlowHighRisk ? 'L3_destructive' : declaredPinnedFlowStep ? 'L1_policy' : 'L2_confirm',
     ctx,
     destructive: createFlowHighRisk,
+    policyAllowsAuto: declaredPinnedFlowStep && ctx.permissionPolicy === 'workspace_auto',
     allowDirectApplyWithUndo: name === 'create_flow' && !createFlowHighRisk,
     ...(createFlowHighRisk ? { safetyFloorCategory: 'privilege_escalation' as const } : {}),
   });

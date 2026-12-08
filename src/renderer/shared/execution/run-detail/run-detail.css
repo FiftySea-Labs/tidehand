@@ -484,21 +484,35 @@
   flex: none;
   gap: 8px;
   padding: 4px 12px;
+  max-width: 100%;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .run-quiet-banner-copy {
   display: inline-flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
   min-width: 0;
-  flex: 1 1 240px;
+  flex: 1 1 200px;
+}
+
+.run-quiet-banner-copy > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .run-quiet-banner .icon {
   width: 16px;
   height: 16px;
   flex-basis: 16px;
+}
+
+.schedule-readiness-stack {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 8px;
 }
 
 /* Failure Diagnosis Hero Banner (L2 calm container + 3px left semantic danger rail) */

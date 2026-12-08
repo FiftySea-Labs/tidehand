@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { evaluateToolApprovalPolicy, shouldRequireToolApproval } from '../tools/approval-middleware';
 import { hasFlowExternalDirectoryBinding } from '../policy/flow-directory-scope';
+import { evaluateScheduleReadiness } from '../policy/schedule-readiness';
 import type { TrustedSafetyFloorCategory } from '../policy/trusted-policy';
 import {
   HostError,
@@ -785,6 +786,9 @@ export async function executeScheduleTool(
         })
       : undefined;
     hooks?.onScheduleChanged?.(saved.id);
+    const readiness = saved.enabled
+      ? evaluateScheduleReadiness(store, { kind: saved.mode, id: saved.targetId })
+      : undefined;
     return {
       created: true,
       scheduleId: saved.id,
@@ -794,6 +798,7 @@ export async function executeScheduleTool(
       enabled: saved.enabled,
       boundToCurrentSession: Boolean(saved.sessionId),
       nextRuns: enabled ? previewNextRuns(saved, 3, commitNow) : [],
+      ...(readiness && !readiness.ready ? { readiness } : {}),
       ...(controlAction ? { controlActionId: controlAction.id, directApplied: true } : {}),
     };
   }
@@ -1029,12 +1034,16 @@ export async function executeScheduleTool(
         })
       : undefined;
     hooks?.onScheduleChanged?.(saved.id, exemptRunId);
+    const readiness = saved.enabled
+      ? evaluateScheduleReadiness(store, { kind: saved.mode, id: saved.targetId })
+      : undefined;
     return {
       scheduleId: saved.id,
       version: saved.version,
       enabled: saved.enabled,
       changed: true,
       ...(saved.enabled ? { nextRuns: previewNextRuns(saved, 3) } : {}),
+      ...(readiness && !readiness.ready ? { readiness } : {}),
       ...(controlAction ? { controlActionId: controlAction.id, directApplied: true } : {}),
     };
   }

@@ -110,6 +110,27 @@ export const enDesktopOperations = defineMessages('desktop.operations', {
     'Unattended run blocked an action requiring approval ({tool}). Review permissions or run manually.',
   'desktop.operations.unattendedApprovalBlockedNoticeWithDomain':
     'Unattended run blocked an action requiring approval ({tool} on {domain}). Review permissions or run manually.',
+  'desktop.operations.unattendedApprovalBlockedByExecutorNotice':
+    'Unattended run blocked an action requiring approval in "{name}" ({tool}).',
+  'desktop.operations.switchExecutorToTrusted': 'Switch "{name}" to Trusted',
+  'desktop.operations.switchExecutorToTrustedAndRetry': 'Switch "{name}" to Trusted & Retry',
+  'desktop.operations.switchedExecutorToTrustedNotice': 'Switched "{name}" to Trusted mode.',
+  'desktop.operations.scheduleReadinessBlocking':
+    'Scheduled runs will be blocked because "{name}" requires approval ({policy}).',
+  'desktop.operations.scheduleReadinessWarning':
+    'Scheduled runs may be blocked if "{name}" calls tools requiring approval ({policy}).',
+  'desktop.operations.scheduleReadinessChildBot':
+    'Scheduled runs call BOT "{name}" ({policy}), which may block unattended tool calls.',
+  'desktop.operations.scheduleReadinessChildFlow':
+    'Scheduled runs call sub-flow "{name}" ({policy}), which may block unattended steps.',
+  'desktop.operations.scheduleReadinessUnpinnedStep':
+    'Step "{step}" in "{name}" has no fixed target and will block unattended runs unless Trusted.',
+  'desktop.operations.scheduleReadinessUpgradeConfirmTitle': 'Enable Trusted mode for "{name}"?',
+  'desktop.operations.scheduleReadinessUpgradeConfirmAction': 'Enable Trusted',
+  'desktop.operations.scheduleReadinessUpgradeAndRetryConfirmAction': 'Enable Trusted & Retry',
+  'desktop.operations.policyLabelAsk': 'Ask before actions',
+  'desktop.operations.policyLabelWorkspaceAuto': 'Workspace auto',
+  'desktop.operations.policyLabelTrusted': 'Trusted',
   'desktop.operations.openedBrowserProfileNotice': 'Opened Built-in Browser ({profile}). Sign in and retry this run.',
   'desktop.operations.openComposer': 'Open in composer',
   'desktop.operations.openFullRunPage': 'Open full run page',

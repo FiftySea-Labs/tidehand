@@ -10,6 +10,7 @@ import {
   type ToolDefinition,
 } from '../../shared/host';
 import { redactOutboundText } from '../diagnostics/redact';
+import { recordRunUnattendedBlock, type RunUnattendedBlockRecord } from '../policy/run-guardrails';
 import {
   getBotGrantMode,
   getFlowGrantMode,
@@ -747,6 +748,25 @@ export function createCalls(store: Store, runs: Runs, bots: Bots, flows: Flows, 
   function step(execution: Execution, stepId: string) {
     return stepOfKind(execution, stepId, 'object_call') ?? stepOfKind(execution, stepId, 'flow_call');
   }
+  function isPinnedFlowStepTarget(
+    execution: Execution,
+    name: string,
+    input: Data,
+    child: ObjectRef | undefined,
+  ): boolean {
+    if (!child || execution.run.request.executor.kind !== 'flow') return false;
+    const stepId = typeof input.stepId === 'string' ? input.stepId.trim() : '';
+    if (!stepId) return false;
+    if (name === 'invoke_bot' && child.kind === 'bot') {
+      const planned = stepOfKind(execution, stepId, 'object_call');
+      return Boolean(planned?.targetBotId && planned.targetBotId === child.id);
+    }
+    if (name === 'invoke_flow' && child.kind === 'flow') {
+      const planned = stepOfKind(execution, stepId, 'flow_call');
+      return Boolean(planned?.targetFlowId && planned.targetFlowId === child.id);
+    }
+    return false;
+  }
   function lineage(execution: Execution, child: ObjectRef) {
     let current = runs.get(execution.run.id);
     let depth = 0;
@@ -852,6 +872,15 @@ export function createCalls(store: Store, runs: Runs, bots: Bots, flows: Flows, 
       });
     });
     const childRun = await runs.wait(childRunId, execution.signal);
+    const childUnattendedBlocked = childRun.result?.unattendedBlocked;
+    if (
+      isUnattendedFailClosedRun(execution.run) &&
+      childUnattendedBlocked &&
+      typeof childUnattendedBlocked === 'object' &&
+      !Array.isArray(childUnattendedBlocked)
+    ) {
+      recordRunUnattendedBlock(store, execution.run.id, childUnattendedBlocked as RunUnattendedBlockRecord);
+    }
     const row = store.get<Call>(table, key);
     if (row)
       store.put<Call>(table, {
@@ -872,6 +901,7 @@ export function createCalls(store: Store, runs: Runs, bots: Bots, flows: Flows, 
   }
   return {
     target,
+    isPinnedFlowStepTarget,
     lineage,
     create,
     invoke,

@@ -789,6 +789,9 @@ export function AttentionCardView(props: {
             <Show when={isApproval() && isHighRisk()}>
               <span class="sem-highrisk-hint">{translateAny('attention.ui.highRiskFooterHint')}</span>
             </Show>
+            <Show when={isApproval() && props.item.details.hasEnabledSchedule === true && canUpgradeTrusted()}>
+              <span class="sem-highrisk-hint">{translateAny('attention.ui.scheduledRunHint')}</span>
+            </Show>
             <Show when={presentation().capabilities.permanentRule}>
               {(rule) => {
                 const scopeText = () => trLoc(rule().label);

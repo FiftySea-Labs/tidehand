@@ -14,8 +14,10 @@ import { getExecutorSecurityEpochs, hasFlowTightenedSinceVersion } from '../poli
 import { isAnyBrowserToolName } from '../integrations/browser';
 import { isComputerToolName } from '../integrations/computer-use';
 import { extractDomainFromUrl, recordRunUnattendedBlock } from '../policy/run-guardrails';
+import { hasEnabledScheduleForExecutor } from '../policy/schedule-readiness';
 import { isShellAllowed } from '../policy/shell-policy';
 import {
+  canResolveUnattendedBlockViaTrustedUpgrade,
   HIGH_RISK_SENSITIVE_REASONS,
   isExternalGroupChannel,
   isNonOwnerRun,
@@ -381,6 +383,31 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
         typeof options?.extraDetails?.profileKey === 'string' ? options.extraDetails.profileKey : undefined;
       const profileName =
         typeof options?.extraDetails?.profileName === 'string' ? options.extraDetails.profileName : undefined;
+      const blockedExecutor = execution.run.request.executor;
+      const blockedEntity = store.get<
+        Item & { name?: string; definition?: { name?: string }; permissionPolicy?: ExecutorPermissionPolicy }
+      >(blockedExecutor.kind === 'bot' ? STORE_TABLES.bots : STORE_TABLES.flows, blockedExecutor.id);
+      const blockedExecutorName =
+        typeof blockedEntity?.definition?.name === 'string' && blockedEntity.definition.name.trim()
+          ? blockedEntity.definition.name.trim()
+          : typeof blockedEntity?.name === 'string' && blockedEntity.name.trim()
+            ? blockedEntity.name.trim()
+            : blockedExecutor.id;
+      const blockedPolicy: ExecutorPermissionPolicy =
+        blockedEntity?.permissionPolicy === 'ask' ||
+        blockedEntity?.permissionPolicy === 'workspace_auto' ||
+        blockedEntity?.permissionPolicy === 'trusted'
+          ? blockedEntity.permissionPolicy
+          : 'workspace_auto';
+      const canUpgradeToTrusted = canResolveUnattendedBlockViaTrustedUpgrade({
+        currentPolicy: blockedPolicy,
+        isSafetyFloor,
+        nonBypassableOnTrustedUpgrade,
+        destructive: options?.destructive === true,
+        isGroupChannel,
+        nonOwnerRun: nonOwner,
+        sensitiveReason: options?.sensitiveReason,
+      });
       recordRunUnattendedBlock(store, execution.run.id, {
         toolName: name,
         reason: effectiveReason,
@@ -388,6 +415,10 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
         ...(profileKey ? { profileKey } : {}),
         ...(profileName ? { profileName } : {}),
         riskLevel,
+        executor: blockedExecutor,
+        executorName: blockedExecutorName,
+        executorPolicy: blockedPolicy,
+        canUpgradeToTrusted,
         blockedAt: Date.now(),
       });
       throw new HostError('TOOL_APPROVAL_UNATTENDED_BLOCKED', {
@@ -455,6 +486,21 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
         : groupChatId
           ? store.get<Item & { name?: string }>('group_chats', groupChatId)?.name
           : undefined;
+    let enclosingFlowId =
+      execution.run.request.executor.kind === 'flow' ? execution.run.request.executor.id : undefined;
+    if (!enclosingFlowId && execution.run.request.parentRunId) {
+      let cursor = store.get<Run>(STORE_TABLES.runs, execution.run.request.parentRunId);
+      const seenAncestors = new Set<string>([execution.run.id]);
+      while (cursor && !seenAncestors.has(cursor.id)) {
+        seenAncestors.add(cursor.id);
+        if (cursor.request.executor.kind === 'flow') {
+          enclosingFlowId = cursor.request.executor.id;
+          break;
+        }
+        cursor = cursor.request.parentRunId ? store.get<Run>(STORE_TABLES.runs, cursor.request.parentRunId) : undefined;
+      }
+    }
+    const hasEnabledSchedule = hasEnabledScheduleForExecutor(store, execution.run.request.executor, enclosingFlowId);
     const baseDetails: Data = {
       type:
         options?.approvalType ??
@@ -479,6 +525,7 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
       ...(targetSessionId ? { sessionId: targetSessionId } : {}),
       ...(isNativeGroupChat && groupChatId ? { groupChatId, ...(groupChatName ? { groupChatName } : {}) } : {}),
       scheduleId: execution.run.request.origin?.scheduleId,
+      ...(hasEnabledSchedule ? { hasEnabledSchedule: true } : {}),
       target,
       riskLevel,
       ...(options?.safetyFloorCategory ? { safetyFloorCategory: options.safetyFloorCategory } : {}),

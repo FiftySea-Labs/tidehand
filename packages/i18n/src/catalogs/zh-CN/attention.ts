@@ -175,6 +175,8 @@ export const zhCNAttention = {
   'attention.ui.switchFlowTrustedConfirmBody':
     '「{name}」将自动执行常规步骤、工作区工具及非破坏性助手或 MCP 调用，不再逐次弹窗确认；不可逆删除与高风险操作仍需人工确认。',
   'attention.ui.switchFlowTrustedConfirmAction': '设为高信任并允许',
+  'attention.ui.scheduledRunHint':
+    '定时自动执行不会弹审批，本次允许仅对当前手动运行生效；如需后续定时自动通过，请切换到高信任模式。',
   'attention.ui.delegatedFrom': '来自子流程 · {chain}',
   'attention.ui.secretPrivacyNote': '仅加密写入宿主本机密钥库，绝不进入对话上下文。',
   'attention.ui.secretMasked': '已掩码',
