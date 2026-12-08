@@ -379,7 +379,8 @@ test('B-44: Codex trusted profile uses untrusted approvalPolicy and Claude uncla
     isUnknownTool: true,
   });
 
-  // 3. Unknown native tool in Plan Mode -> deny; in unattended -> deny; in trusted -> high-risk ask with no sessionScopeKey.
+  // 3. Unknown native tool in Plan Mode -> deny; in unattended/trusted -> high-risk ask with UNKNOWN_NATIVE_TOOL_REVIEW
+  // so approvalService.approveNativeTool serves as the single fail-closed gate with unattended telemetry.
   const planDecision = evaluateNativeToolDecision({
     profile: makeTrustedProfile(ws, { planMode: true }),
     toolName: 'FutureWriteTool',
@@ -398,7 +399,10 @@ test('B-44: Codex trusted profile uses untrusted approvalPolicy and Claude uncla
     isUnknownTool: true,
     input: {},
   });
-  assert.equal(unattendedDecision.action, 'deny');
+  assert.equal(unattendedDecision.action, 'ask');
+  assert.equal(unattendedDecision.riskLevel, 'high');
+  assert.equal(unattendedDecision.reason, 'UNKNOWN_NATIVE_TOOL_REVIEW');
+  assert.equal(unattendedDecision.sessionScopeKey, undefined);
 
   const trustedUnknownDecision = evaluateNativeToolDecision({
     profile: trustedProfile,

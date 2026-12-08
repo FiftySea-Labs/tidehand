@@ -12,6 +12,7 @@ import { formatToolErrorPayload } from '../../../shared/tool-errors';
 import { createLogger, withoutLogContext } from '../../diagnostics/logger';
 import { executablePath, mergePathEnv } from '../process';
 import { loadModelShim } from '../shims/loader';
+import { formatMcpBridgeContent } from '../mcp-result-format';
 import { record, str } from '../types';
 import {
   DESCRIBE_TOOL_NAME,
@@ -851,7 +852,7 @@ export async function createAcpToolBridge(
         jsonrpc: '2.0',
         id,
         result: {
-          content: [{ type: 'text', text: JSON.stringify(outcome.result ?? null) }],
+          content: formatMcpBridgeContent(outcome.result),
         },
       };
     }

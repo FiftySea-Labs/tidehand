@@ -50,6 +50,7 @@ export interface ToolExecutionProfile {
   mode: ToolExecutionMode;
   nonOwner: boolean;
   allowNativeFileTools: boolean;
+  allowNativeFileWrites?: boolean;
   allowNativeShell: boolean;
   allowNativeWeb: boolean;
   workspacePath?: string;
@@ -294,11 +295,14 @@ export function resolveExecutionProfile(params: {
     run.request.origin?.toolExecutionMode === 'host_controlled_strict' ||
     meta.toolExecutionMode === 'host_controlled_strict';
 
+  const allowNativeFileWrites = !planMode && (run.request.executor.kind === 'bot' || meta.allowWorkspaceWrite === true);
+
   if (effectiveNonOwner || isGroupChannel || isNativeGroupChat || isInternalMetaRun || forcedStrict || !workspacePath) {
     return {
       mode: 'host_controlled_strict',
       nonOwner: effectiveNonOwner,
       allowNativeFileTools: false,
+      allowNativeFileWrites: false,
       allowNativeShell: false,
       allowNativeWeb,
       permissionPolicy,
@@ -316,21 +320,33 @@ export function resolveExecutionProfile(params: {
     run.request.origin?.isOwner === true &&
     run.request.origin?.chatType !== 'group';
 
+  const failClosedOnApproval =
+    isUnattendedFailClosedRun(run) || run.request.origin?.asyncTask === true || run.request.detachFromParent === true;
+
   const isHeadlessOrBackground =
     run.request.trigger === 'flow_manual' ||
     run.request.trigger === 'object_call' ||
     isUnattendedFailClosedRun(run) ||
     run.request.origin?.sideThread === true ||
-    run.request.origin?.asyncTask === true;
+    run.request.origin?.asyncTask === true ||
+    run.request.detachFromParent === true;
 
   const allowedReadFiles = Array.isArray(prepared.metadata?.runReadFilePaths)
     ? (prepared.metadata.runReadFilePaths as string[]).filter((p): p is string => typeof p === 'string')
     : undefined;
-  const metaReadOnlyDirs = Array.isArray(prepared.metadata?.readOnlyDirs)
-    ? (prepared.metadata.readOnlyDirs as string[]).filter(
-        (p): p is string => typeof p === 'string' && p.trim().length > 0,
-      )
+  const runDirectoryPaths = Array.isArray(prepared.metadata?.runDirectoryPaths)
+    ? (prepared.metadata.runDirectoryPaths as string[])
+        .map((p) => (typeof p === 'string' ? p.trim() : ''))
+        .filter((p) => p.length > 0)
     : [];
+  const metaReadOnlyDirs = [
+    ...(Array.isArray(prepared.metadata?.readOnlyDirs)
+      ? (prepared.metadata.readOnlyDirs as string[])
+          .map((p) => (typeof p === 'string' ? p.trim() : ''))
+          .filter((p) => p.length > 0)
+      : []),
+    ...runDirectoryPaths,
+  ];
   const metaWritableDirs = Array.isArray(prepared.metadata?.writableDirs)
     ? (prepared.metadata.writableDirs as string[]).filter(
         (p): p is string => typeof p === 'string' && p.trim().length > 0,
@@ -346,14 +362,15 @@ export function resolveExecutionProfile(params: {
       mode: 'native_confined_workspace',
       nonOwner: false,
       allowNativeFileTools: true,
-      allowNativeShell: botAllowShell && !planMode && permissionPolicy !== 'ask',
+      allowNativeFileWrites,
+      allowNativeShell: botAllowShell && !planMode && (!failClosedOnApproval || permissionPolicy !== 'ask'),
       allowNativeWeb,
       workspacePath,
       permissionPolicy,
       planMode,
       denySensitivePaths: true,
       requireHostApprovalForExternalWrite: true,
-      failClosedOnApproval: true,
+      failClosedOnApproval,
       computerUseEnabled,
       ...(dataRoot ? { dataRoot } : {}),
       ...(allowedReadFiles?.length ? { allowedReadFiles } : {}),
@@ -367,6 +384,7 @@ export function resolveExecutionProfile(params: {
       mode: 'native_confined_workspace',
       nonOwner: false,
       allowNativeFileTools: true,
+      allowNativeFileWrites,
       allowNativeShell: botAllowShell && !planMode && permissionPolicy !== 'ask',
       allowNativeWeb,
       workspacePath,
@@ -387,6 +405,7 @@ export function resolveExecutionProfile(params: {
     mode: 'native_owner',
     nonOwner: false,
     allowNativeFileTools: true,
+    allowNativeFileWrites,
     allowNativeShell: botAllowShell && !planMode,
     allowNativeWeb,
     workspacePath,
@@ -424,10 +443,10 @@ export function evaluateNativeToolDecision(params: {
   }
 
   if (isUnknownTool) {
-    if (profile.planMode || profile.failClosedOnApproval) {
+    if (profile.planMode) {
       return {
         action: 'deny',
-        reason: `UNKNOWN_NATIVE_TOOL_BLOCKED: unclassified built-in tool "${toolName}" is blocked in Plan Mode or unattended runs.`,
+        reason: `UNKNOWN_NATIVE_TOOL_BLOCKED: unclassified built-in tool "${toolName}" is blocked in Plan Mode.`,
       };
     }
     return {
@@ -440,6 +459,10 @@ export function evaluateNativeToolDecision(params: {
 
   if (profile.planMode && (isWrite || isShell)) {
     return { action: 'deny', reason: 'PLAN_MODE_READ_ONLY: write and shell operations are disabled in Plan Mode.' };
+  }
+
+  if (isWrite && profile.allowNativeFileWrites === false) {
+    return { action: 'deny', reason: 'Workspace writes are disabled for this Flow.' };
   }
 
   const cwd = profile.workspacePath;
@@ -490,12 +513,6 @@ export function evaluateNativeToolDecision(params: {
 
     if (trustedOwnerProfile ? assessment.catastrophic : assessment.risk === 'dangerous_blocked') {
       const blockReasons = trustedOwnerProfile ? assessment.catastrophicReasons : assessment.reasons;
-      if (profile.failClosedOnApproval) {
-        return {
-          action: 'deny',
-          reason: `High-risk shell command blocked in unattended mode: ${blockReasons.join('; ') || summary}`,
-        };
-      }
       return {
         action: 'ask',
         riskLevel: 'high',
@@ -506,9 +523,6 @@ export function evaluateNativeToolDecision(params: {
 
     const outsidePath = paths.find((p) => !isWithinWorkspace(p, cwd));
     if (outsidePath && profile.requireHostApprovalForExternalWrite) {
-      if (profile.failClosedOnApproval) {
-        return { action: 'deny', reason: `Command working directory escapes workspace: ${outsidePath}` };
-      }
       return {
         action: 'ask',
         riskLevel: 'high',
@@ -518,17 +532,16 @@ export function evaluateNativeToolDecision(params: {
     }
 
     if (profile.permissionPolicy === 'ask') {
-      if (profile.failClosedOnApproval) {
-        return { action: 'deny', reason: 'Shell execution requires interactive approval under ask policy.' };
-      }
-      const shellScopeKey = assessment.prefixKey ? `native:shell:${assessment.prefixKey}` : undefined;
       return {
         action: 'ask',
         riskLevel: 'medium',
         reason: 'BOT permission policy requires approval before running shell commands.',
         argumentSummary: summary,
-        ...(shellScopeKey
-          ? { sessionScopeKey: shellScopeKey, sessionScopeLabel: `Shell (${assessment.prefixKey})` }
+        ...(assessment.prefixKey
+          ? {
+              sessionScopeKey: assessment.prefixKey,
+              sessionScopeLabel: `Shell (${assessment.prefixLabel ?? assessment.prefixKey})`,
+            }
           : {}),
       };
     }
@@ -537,20 +550,16 @@ export function evaluateNativeToolDecision(params: {
       if (assessment.risk === 'safe_readonly') {
         return { action: 'allow' };
       }
-      if (profile.failClosedOnApproval) {
-        return {
-          action: 'deny',
-          reason: `Non-readonly shell command blocked in unattended workspace_auto mode: ${assessment.reasons.join('; ') || summary}`,
-        };
-      }
-      const shellScopeKey = assessment.prefixKey ? `native:shell:${assessment.prefixKey}` : undefined;
       return {
         action: 'ask',
         riskLevel: 'medium',
         reason: assessment.reasons.join('; ') || 'Non-readonly shell command requires owner approval.',
         argumentSummary: summary,
-        ...(shellScopeKey
-          ? { sessionScopeKey: shellScopeKey, sessionScopeLabel: `Shell (${assessment.prefixKey})` }
+        ...(assessment.prefixKey
+          ? {
+              sessionScopeKey: assessment.prefixKey,
+              sessionScopeLabel: `Shell (${assessment.prefixLabel ?? assessment.prefixKey})`,
+            }
           : {}),
       };
     }
@@ -584,12 +593,6 @@ export function evaluateNativeToolDecision(params: {
       return { action: 'allow' };
     }
     if (profile.mode === 'native_confined_workspace') {
-      if (profile.failClosedOnApproval) {
-        return {
-          action: 'deny',
-          reason: `Read outside bound workspace is denied in confined mode: ${outsideReadPath}`,
-        };
-      }
       return {
         action: 'ask',
         riskLevel: 'medium',
@@ -608,12 +611,6 @@ export function evaluateNativeToolDecision(params: {
 
   // Write tool
   if (outsideWritePath) {
-    if (profile.failClosedOnApproval) {
-      return {
-        action: 'deny',
-        reason: `Write outside bound workspace is denied in confined mode: ${outsideWritePath}`,
-      };
-    }
     if (profile.requireHostApprovalForExternalWrite) {
       return {
         action: 'ask',
@@ -635,12 +632,6 @@ export function evaluateNativeToolDecision(params: {
       });
     });
     if (protectedSkillWrite) {
-      if (profile.failClosedOnApproval) {
-        return {
-          action: 'deny',
-          reason: `Modifying workspace skill instructions requires owner approval (${protectedSkillWrite}).`,
-        };
-      }
       return {
         action: 'ask',
         riskLevel: 'high',
@@ -651,9 +642,6 @@ export function evaluateNativeToolDecision(params: {
   }
 
   if (profile.permissionPolicy === 'ask') {
-    if (profile.failClosedOnApproval) {
-      return { action: 'deny', reason: 'Workspace write requires interactive approval under ask policy.' };
-    }
     return {
       action: 'ask',
       riskLevel: 'medium',

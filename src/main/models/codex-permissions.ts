@@ -16,7 +16,8 @@ function isTrustedFullAccessProfile(executionProfile?: ToolExecutionProfile): bo
       !executionProfile.nonOwner &&
       executionProfile.permissionPolicy === 'trusted' &&
       executionProfile.allowNativeShell &&
-      !executionProfile.planMode,
+      !executionProfile.planMode &&
+      executionProfile.allowNativeFileWrites !== false,
   );
 }
 
@@ -139,7 +140,7 @@ export function codexThreadPermissions(
   // Codex app-server rejects requests that combine `permissions` with `sandbox`.
   // Use the named permission profile exclusively so filesystem root denial and
   // network isolation remain active without violating the app-server contract.
-  const readOnly = executionProfile.planMode === true;
+  const readOnly = executionProfile.planMode === true || executionProfile.allowNativeFileWrites === false;
   const profileId = readOnly ? PLAN_READONLY_PROFILE : WORKSPACE_PROFILE;
   const filesystem: Record<string, 'deny' | 'read' | 'write'> = { ':root': 'deny' };
 
@@ -223,7 +224,7 @@ export function assertCodexThreadPermissions(response: Data, executionProfile?: 
     return;
   }
 
-  const readOnly = executionProfile.planMode === true;
+  const readOnly = executionProfile.planMode === true || executionProfile.allowNativeFileWrites === false;
   const expectedProfile = readOnly ? PLAN_READONLY_PROFILE : WORKSPACE_PROFILE;
   const expectedSandbox = readOnly ? 'read-only' : 'workspace-write';
   const activeProfileId = str(record(response.activePermissionProfile).id);

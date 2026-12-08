@@ -44,7 +44,32 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
   let compactBoundarySeen = false;
   let requestCounter = 0;
   let activePromptMode: 'run' | 'compact' = 'run';
+  let modelStep: 'idle' | 'working' | 'reply' = 'idle';
+  const heldSteers: string[] = [];
   const pendingToolInputs = new Map<string, Data>();
+
+  function canWriteSteer(): boolean {
+    return Boolean(child?.stdin && !child.stdin.destroyed && !child.stdin.writableEnded && !completedEmitted);
+  }
+
+  function sendSteerPrompt(prompt: string, priorityNow: boolean) {
+    sendLine({
+      type: 'user',
+      message: { role: 'user', content: prompt },
+      parent_tool_use_id: null,
+      session_id: sessionId ?? '',
+      ...(priorityNow ? { priority: 'now' } : {}),
+    });
+  }
+
+  function flushHeldSteers(priorityNow: boolean) {
+    if (heldSteers.length === 0) return;
+    const queued = heldSteers.splice(0);
+    if (!canWriteSteer()) return;
+    for (const prompt of queued) {
+      sendSteerPrompt(prompt, priorityNow);
+    }
+  }
 
   const client: ClaudeControlClient = {
     notify: () => {},
@@ -63,16 +88,15 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
       }
       if (method === 'steer') {
         const prompt = str(params.prompt);
-        if (prompt && child?.stdin && !child.stdin.destroyed) {
-          sendLine({
-            type: 'user',
-            message: { role: 'user', content: prompt },
-            parent_tool_use_id: null,
-            session_id: sessionId ?? '',
-          });
+        if (!prompt || !canWriteSteer()) {
+          return { ok: false };
+        }
+        if (modelStep === 'reply') {
+          heldSteers.push(prompt);
           return { ok: true };
         }
-        return { ok: false };
+        sendSteerPrompt(prompt, modelStep === 'working');
+        return { ok: true };
       }
       if (method === 'stop') {
         stopActiveChild();
@@ -106,6 +130,8 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
       if (closed) return;
       closed = true;
       closing = true;
+      modelStep = 'idle';
+      heldSteers.length = 0;
       pendingToolInputs.clear();
       stopActiveChild();
     },
@@ -121,6 +147,8 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
   }
 
   function stopActiveChild() {
+    modelStep = 'idle';
+    heldSteers.length = 0;
     if (!child) return;
     const active = child;
     try {
@@ -196,6 +224,7 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
         return;
       }
       if (msg.type === 'stream_event') {
+        if (msg.parent_tool_use_id) return;
         const event = record(msg.event);
         if (event.type === 'message_start') {
           if (turnStreamed && streamedText.length > 0 && !/\s$/u.test(streamedText)) {
@@ -204,14 +233,34 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
           turnStreamed = false;
           return;
         }
-        if (event.type === 'content_block_start' && str(record(event.content_block).type) === 'tool_use') {
-          turnStreamed = false;
-          needsTurnParagraphBreak = false;
-          client.notify?.({ type: 'tool_boundary' });
+        if (event.type === 'message_stop') {
+          modelStep = 'idle';
+          flushHeldSteers(false);
           return;
+        }
+        if (event.type === 'content_block_start') {
+          const blockType = str(record(event.content_block).type);
+          if (blockType === 'text') {
+            modelStep = 'reply';
+            return;
+          }
+          if (blockType === 'thinking' || blockType === 'redacted_thinking') {
+            modelStep = 'working';
+            flushHeldSteers(true);
+            return;
+          }
+          if (blockType === 'tool_use' || blockType === 'server_tool_use' || blockType === 'mcp_tool_use') {
+            modelStep = 'working';
+            flushHeldSteers(true);
+            turnStreamed = false;
+            needsTurnParagraphBreak = false;
+            client.notify?.({ type: 'tool_boundary' });
+            return;
+          }
         }
         const delta = record(event.delta);
         if (delta.type === 'text_delta' && typeof delta.text === 'string') {
+          if (modelStep === 'idle') modelStep = 'reply';
           let chunk = delta.text;
           if (needsTurnParagraphBreak && chunk.length > 0 && !/^\s/u.test(chunk)) {
             chunk = `\n\n${chunk}`;
@@ -222,12 +271,23 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
           streamedText += chunk;
           client.notify?.({ type: 'delta', text: chunk });
         } else if (delta.type === 'thinking_delta' && typeof delta.thinking === 'string') {
+          if (modelStep === 'idle') {
+            modelStep = 'working';
+            flushHeldSteers(true);
+          }
           client.notify?.({ type: 'reasoning', text: delta.thinking });
         }
         return;
       }
       if (msg.type === 'assistant') {
-        const content = record(msg.message).content;
+        const assistantMessage = record(msg.message);
+        if (msg.parent_tool_use_id || str(assistantMessage.model) === '<synthetic>') {
+          return;
+        }
+        if (assistantMessage.usage && typeof assistantMessage.usage === 'object') {
+          client.notify?.({ type: 'usage', usage: assistantMessage.usage });
+        }
+        const content = assistantMessage.content;
         if (Array.isArray(content)) {
           let sawToolUse = false;
           const alreadyStreamedThisTurn = turnStreamed;
@@ -269,6 +329,8 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
       }
       if (msg.type === 'result') {
         completedEmitted = true;
+        modelStep = 'idle';
+        heldSteers.length = 0;
         const isSuccess = msg.subtype === 'success' && msg.is_error !== true;
         const resultText = str(msg.result);
         if (isSuccess && !anyStreamed && resultText) {
@@ -295,6 +357,8 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
     });
 
     proc.once('error', (error) => {
+      modelStep = 'idle';
+      heldSteers.length = 0;
       if (!completedEmitted && !closing) {
         completedEmitted = true;
         client.notify?.({ type: 'failed', error: error.message });
@@ -304,6 +368,8 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
 
     proc.once('close', (code) => {
       rl.close();
+      modelStep = 'idle';
+      heldSteers.length = 0;
       if (!completedEmitted && !closing) {
         completedEmitted = true;
         const stderrText = stderrChunks.join('').trim();
@@ -326,6 +392,8 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
     needsTurnParagraphBreak = false;
     completedEmitted = false;
     compactBoundarySeen = false;
+    modelStep = 'idle';
+    heldSteers.length = 0;
     sessionId = str(params.resume);
 
     const args: string[] = [
@@ -347,11 +415,15 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
     const deniedMcpServers = Array.isArray(params.deniedMcpServers)
       ? params.deniedMcpServers.filter((v): v is string => typeof v === 'string' && v.length > 0)
       : [];
+    const settingsPayload: Data = {};
     if (deniedMcpServers.length > 0) {
-      args.push(
-        '--settings',
-        JSON.stringify({ deniedMcpServers: deniedMcpServers.map((serverName) => ({ serverName })) }),
-      );
+      settingsPayload.deniedMcpServers = deniedMcpServers.map((serverName) => ({ serverName }));
+    }
+    if (params.sandbox && typeof params.sandbox === 'object' && !Array.isArray(params.sandbox)) {
+      settingsPayload.sandbox = params.sandbox;
+    }
+    if (Object.keys(settingsPayload).length > 0) {
+      args.push('--settings', JSON.stringify(settingsPayload));
     }
     const model = str(params.model);
     if (model) args.push('--model', model);
@@ -429,6 +501,8 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
     needsTurnParagraphBreak = false;
     completedEmitted = false;
     compactBoundarySeen = false;
+    modelStep = 'idle';
+    heldSteers.length = 0;
     sessionId = str(params.resume);
 
     const args: string[] = [
