@@ -116,6 +116,13 @@ export function FlowPage(props: {
   const retroQuery = createHostQuery<{
     flowId: string;
     inFlight: boolean;
+    lastFailure?: {
+      at: number;
+      reason: string;
+      detail?: string;
+      runId?: string;
+      flowVersion: number;
+    };
     items: Array<Record<string, unknown>>;
   }>('flows.retrospective.list', () => ({ flowId: props.flow.id }));
   const handoffBotsQuery = createHostQuery<Array<{ id: string; name: string; archived?: boolean }>>(
@@ -137,6 +144,7 @@ export function FlowPage(props: {
     });
   });
   const retroInFlight = () => retroQuery.data()?.inFlight === true;
+  const lastRetroFailure = () => retroQuery.data()?.lastFailure;
   const retroForbidden = () => {
     const err = retroQuery.error() as { code?: string } | undefined;
     return err?.code === 'ACL_FORBIDDEN';
@@ -619,15 +627,27 @@ export function FlowPage(props: {
                           when={
                             !props.flow.archived &&
                             !retroForbidden() &&
-                            (retroInFlight() || hasFlowRetrospectiveCandidate(history.data() ?? [], props.flow.version))
+                            (retroInFlight() ||
+                              Boolean(lastRetroFailure()) ||
+                              hasFlowRetrospectiveCandidate(history.data() ?? [], props.flow.version))
                           }
                         >
                           <div class="flow-retro-strip is-subtle">
-                            <span class="flow-retro-dot" aria-hidden="true" />
-                            <span class="flow-retro-strip-text">
+                            <span
+                              class={
+                                !retroInFlight() && lastRetroFailure() ? 'flow-retro-dot is-error' : 'flow-retro-dot'
+                              }
+                              aria-hidden="true"
+                            />
+                            <span
+                              class="flow-retro-strip-text"
+                              title={!retroInFlight() ? lastRetroFailure()?.detail : undefined}
+                            >
                               {retroInFlight()
                                 ? t('desktop.flows.analyzingFailures')
-                                : t('desktop.flows.suggestionStrip', { version: props.flow.version })}
+                                : lastRetroFailure()
+                                  ? t('desktop.flows.analysisFailed')
+                                  : t('desktop.flows.suggestionStrip', { version: props.flow.version })}
                             </span>
                             <Show when={!retroInFlight()}>
                               <button
@@ -645,7 +665,9 @@ export function FlowPage(props: {
                                   );
                                 }}
                               >
-                                {t('desktop.flows.analyzeFailures')}
+                                {lastRetroFailure()
+                                  ? t('desktop.flows.retryAnalysis')
+                                  : t('desktop.flows.analyzeFailures')}
                               </button>
                             </Show>
                           </div>

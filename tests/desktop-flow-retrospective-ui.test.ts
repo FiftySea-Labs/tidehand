@@ -97,6 +97,9 @@ test('Desktop Phase 2: InboxPage, InboxItemBody, FlowPage, and FlowInspector wir
 
   assert.ok(flowPage.includes("'flows.retrospective.list'"));
   assert.ok(flowPage.includes("'flows.retrospective.trigger'"));
+  assert.ok(flowPage.includes('lastRetroFailure'));
+  assert.ok(flowPage.includes('desktop.flows.analysisFailed'));
+  assert.ok(flowPage.includes('desktop.flows.retryAnalysis'));
   assert.ok(flowPage.includes('FlowOptimizationBody'));
   assert.ok(flowPage.includes('remoteActive={props.remoteActive}'));
   assert.ok(flowPage.includes('ACL_FORBIDDEN'));

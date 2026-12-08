@@ -17,7 +17,10 @@ import {
   summarizeInput,
   type RunFilter,
 } from '../../features/flows/flow-detail-helpers';
-import type { MobileFlowOptimizationView } from '../../features/flows/flowRetrospective';
+import type {
+  MobileFlowOptimizationView,
+  MobileFlowRetrospectiveFailure,
+} from '../../features/flows/flowRetrospective';
 import type { MobileFlowRunRecord } from '../../features/flows/flowStore';
 import { tMobile, translateMobile, type MobileLanguage } from '../../i18n';
 import { useMobileTheme } from '../../theme/ThemeProvider';
@@ -32,7 +35,9 @@ interface FlowRunsTabProps {
   onChangeRunFilter: (filter: RunFilter) => void;
   pendingSuggestion: MobileFlowOptimizationView | null;
   retroRunning: boolean;
+  lastRetroFailure?: MobileFlowRetrospectiveFailure | null;
   onOpenSuggestionSheet: () => void;
+  onRetryRetrospective?: () => void;
   historyError: string | null;
   refreshing: boolean;
   onRefresh: () => void;
@@ -48,7 +53,9 @@ export function FlowRunsTab({
   onChangeRunFilter,
   pendingSuggestion,
   retroRunning,
+  lastRetroFailure,
   onOpenSuggestionSheet,
+  onRetryRetrospective,
   historyError,
   refreshing,
   onRefresh,
@@ -146,6 +153,22 @@ export function FlowRunsTab({
               <Text style={{ color: theme.colors.muted, fontSize: 12.5, flex: 1 }} numberOfLines={1}>
                 {tMobile(language, 'mobile.flows.analyzingFailures')}
               </Text>
+            </View>
+          ) : lastRetroFailure ? (
+            <View
+              style={[styles.retroStrip, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
+            >
+              <View style={[styles.retroDot, { backgroundColor: theme.colors.danger }]} />
+              <Text style={{ color: theme.colors.text, fontSize: 12.5, flex: 1 }} numberOfLines={1}>
+                {tMobile(language, 'mobile.flows.analysisFailed')}
+              </Text>
+              {onRetryRetrospective ? (
+                <Pressable onPress={onRetryRetrospective} hitSlop={8}>
+                  <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: '600' }}>
+                    {tMobile(language, 'mobile.flows.retryAnalysis')}
+                  </Text>
+                </Pressable>
+              ) : null}
             </View>
           ) : null}
           {historyCount > 0 ? (

@@ -141,6 +141,9 @@ export function inferWatchedScopes(action: string): readonly string[] | null {
   if (action === 'flows.history') {
     return ['runs', 'flows'];
   }
+  if (action === 'flows.retrospective.list') {
+    return ['flows', 'flow_optimization_suggestions', 'flow_retrospective_state', 'runs'];
+  }
   if (action.startsWith('flows.') || action.startsWith('flowGroups.')) {
     return [
       'flows',

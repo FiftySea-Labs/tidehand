@@ -176,6 +176,8 @@ export const enMobileFlows = defineMessages('mobile.flows', {
   'mobile.flows.analyzeFailures': 'Analyze failures',
   'mobile.flows.analyzingFailures': 'Analyzing failures…',
   'mobile.flows.analysisQueued': 'Failure analysis started',
+  'mobile.flows.analysisFailed': 'Last failure analysis did not finish',
+  'mobile.flows.retryAnalysis': 'Retry',
   'mobile.flows.desktopRepairHint': 'Requires sign-in or local host repair on Desktop',
   'mobile.flows.proposedChangesTitle': 'Proposed changes ({count})',
   'mobile.flows.restoreVersionAs': 'Restore as v{version}',

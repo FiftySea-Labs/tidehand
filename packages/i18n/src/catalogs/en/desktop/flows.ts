@@ -235,6 +235,8 @@ export const enDesktopFlows = defineMessages('desktop.flows', {
   'desktop.flows.analyzeFailures': 'Analyze failures',
   'desktop.flows.analyzingFailures': 'Analyzing…',
   'desktop.flows.analysisQueued': 'Failure analysis started',
+  'desktop.flows.analysisFailed': 'Last failure analysis did not finish',
+  'desktop.flows.retryAnalysis': 'Retry analysis',
   'desktop.flows.suggestionStrip': 'Recurring failures on v{version}',
   'desktop.flows.reviewSuggestion': 'Review suggestion',
   'desktop.flows.hideSuggestion': 'Hide',

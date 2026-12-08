@@ -594,6 +594,10 @@
   flex: none;
 }
 
+.flow-retro-dot.is-error {
+  background: var(--status-danger);
+}
+
 .flow-retro-strip-text {
   min-width: 0;
   flex: 1;

@@ -18,9 +18,12 @@ import { classifyFlowRun, evaluateFlowRetrospectiveGate } from './flow-retrospec
 import {
   FLOW_OPTIMIZATION_SUGGESTIONS_TABLE,
   FLOW_RETROSPECTIVE_STATE_TABLE,
+  parseRetrospectiveOutput,
+  parseRetrospectiveOutputWithDiagnostics,
   RETRO_COOLDOWN_MS,
   RETRO_TOTAL_EVIDENCE_CHARS_BUDGET,
   type FlowOptimizationSuggestion,
+  type FlowRetrospectiveLastFailure,
   type FlowRetrospectiveState,
 } from './flow-retrospective-model';
 import { createFlows, type Flow } from './flows';
@@ -652,7 +655,7 @@ test('AC-5, AC-6, AC-7: read-only sandbox, secret redaction, auxiliary routing, 
 test('AC-8, AC-9, AC-10: versioned apply, optimistic lock, undo, monotonic rollback, BOT handoff, Unified Inbox badge/batch & ACL isolation', async () => {
   const { store, runs, cleanup } = makeTempWorkspace();
   try {
-    let now = 1_760_000_000_000;
+    const now = 1_760_000_000_000;
     const botSubmissions: Data[] = [];
     let retroRef: ReturnType<typeof createFlowRetrospective> | undefined;
     const flows = createFlows(store, runs, undefined, undefined, undefined, undefined, undefined, {
@@ -1196,6 +1199,251 @@ test('CR Remediation Regressions: ACL resolved/payload strip, batch dismiss pari
       { kind: 'flow_retrospective_apply', suggestionId: 'fsug_origin_test' },
     );
     assert.equal((withApplyOrigin.origin as { kind?: string } | undefined)?.kind, 'flow_retrospective_apply');
+  } finally {
+    cleanup();
+  }
+});
+
+test('AC-13: parseRetrospectiveOutput tolerates null proposedPatch, overlong prose fields, and unknown actionHint via soft truncation', () => {
+  const longSummary = 'S'.repeat(920);
+  const longEvidenceDetail = 'E'.repeat(290);
+  const longRecDetail = 'R'.repeat(450);
+
+  const rawJson = JSON.stringify({
+    rootCauseCategory: 'external_dependency',
+    secondaryCategories: ['definition_design', 'external_dependency', 'model_routing'],
+    confidence: 'medium',
+    title: 'Scheduled run blocked by unattended approval gate',
+    summary: longSummary,
+    evidence: [
+      { runId: 'run-fail-1', stepId: 's1', detail: longEvidenceDetail },
+      { runId: 'run-fail-2', stepId: null, detail: 'Short detail' },
+    ],
+    recommendations: [
+      { title: 'Grant standing approval', detail: longRecDetail, actionHint: 'handoff_bot' },
+      { title: 'Check policy', detail: 'Verify scheduled approval mode', actionHint: 'unknown_future_hint' },
+    ],
+    proposedPatch: null,
+  });
+
+  const parsed = parseRetrospectiveOutput(rawJson);
+  assert.ok(parsed, 'Valid JSON with proposedPatch: null and long prose must parse instead of being dropped');
+  assert.equal(parsed.rootCauseCategory, 'external_dependency');
+  assert.deepEqual(parsed.secondaryCategories, ['definition_design', 'model_routing']);
+  assert.equal(parsed.proposedPatch, undefined);
+  assert.ok(parsed.summary.length <= 500 && parsed.summary.endsWith('…'));
+  assert.equal(parsed.evidence.length, 2);
+  assert.ok(parsed.evidence[0]!.detail.length <= 240 && parsed.evidence[0]!.detail.endsWith('…'));
+  assert.equal(parsed.evidence[1]!.stepId, undefined);
+  assert.equal(parsed.recommendations.length, 2);
+  assert.ok(parsed.recommendations[0]!.detail.length <= 360 && parsed.recommendations[0]!.detail.endsWith('…'));
+  assert.equal(parsed.recommendations[0]!.actionHint, 'handoff_bot');
+  assert.equal(parsed.recommendations[1]!.actionHint, undefined);
+
+  const invalidRes = parseRetrospectiveOutputWithDiagnostics('not json at all');
+  assert.equal(invalidRes.ok, false);
+  if (!invalidRes.ok) {
+    assert.equal(invalidRes.reason, 'invalid_json');
+    assert.ok(invalidRes.detail.length > 0);
+  }
+
+  const emptyRes = parseRetrospectiveOutputWithDiagnostics('   ');
+  assert.equal(emptyRes.ok, false);
+  if (!emptyRes.ok) {
+    assert.equal(emptyRes.reason, 'empty_output');
+  }
+
+  // Empty proposedPatch `{}` / empty summary / malformed op degrade gracefully to advisory-only instead of rejecting diagnosis.
+  for (const badPatch of [{}, { summary: '' }, { summary: 'Invalid op', ops: [{ op: 'not_a_real_op' }] }]) {
+    const degraded = parseRetrospectiveOutput(
+      JSON.stringify({
+        rootCauseCategory: 'external_dependency',
+        confidence: 'medium',
+        title: 'External block',
+        summary: 'Requires approval',
+        evidence: [],
+        recommendations: [{ title: 'Check policy', detail: 'Review unattended rules' }],
+        proposedPatch: badPatch,
+      }),
+    );
+    assert.ok(degraded, 'Empty or malformed proposedPatch must degrade to advisory-only');
+    assert.equal(degraded.proposedPatch, undefined);
+  }
+
+  // Direct raw JSON containing triple backticks inside prose strings must parse directly without fence truncation.
+  const jsonWithBackticks = JSON.stringify({
+    rootCauseCategory: 'definition_design',
+    confidence: 'high',
+    title: 'Shell command formatting error',
+    summary: 'Step failed when running:\n```bash\n./backup.sh --automatic\n```\nFix quoting.',
+    evidence: [{ runId: 'run-1', stepId: 's3', detail: 'Exit code 2' }],
+    recommendations: [{ title: 'Fix script args', detail: 'Quote path safely' }],
+  });
+  const parsedWithBackticks = parseRetrospectiveOutput(jsonWithBackticks);
+  assert.ok(parsedWithBackticks, 'Raw JSON with embedded markdown fences must parse directly');
+  assert.ok(parsedWithBackticks.summary.includes('./backup.sh --automatic'));
+});
+
+test('AC-14 & AC-15: resolveLanguage reads settings/desktop zh-CN and list exposes/clears lastFailure across failures, retries, and version bumps', () => {
+  const { store, runs, cleanup } = makeTempWorkspace();
+  try {
+    let nowMs = 1_760_000_000_000;
+    let onVersionChangedHook: ((flowId: string, version: number, opts?: { archived?: boolean }) => void) | undefined;
+
+    // Persist desktop language in the real `settings/desktop` record (no deps.getLanguage override).
+    store.put('settings', {
+      id: 'desktop',
+      version: 1,
+      language: 'zh-CN',
+    });
+
+    const flows = createFlows(store, runs, undefined, undefined, undefined, undefined, undefined, {
+      onVersionChanged: (fid, ver, opts) => onVersionChangedHook?.(fid, ver, opts),
+    });
+    const retro = createFlowRetrospective({
+      store,
+      runs,
+      flows: () => flows,
+      now: () => nowMs,
+    });
+    onVersionChangedHook = (fid, ver, opts) => retro.onFlowVersionChanged(fid, ver, opts);
+
+    const flow = flows.handlers['flows.save']({
+      name: 'Scheduled Backup',
+      goal: 'Back up world files',
+      output: 'Backup report',
+      steps: [{ id: 's1', title: 'Pre-check', kind: 'instruction', instruction: 'Check host', required: true }],
+    }) as Flow;
+
+    putFlowRun(store, flow, {
+      id: 'run-fail-zh-1',
+      status: 'failed',
+      error: 'TOOL_APPROVAL_UNATTENDED_BLOCKED',
+      createdAt: nowMs - 10_000,
+    });
+
+    const queued = retro.handlers['flows.retrospective.trigger']({ flowId: flow.id }) as {
+      kind: 'queued';
+      run: Run;
+    };
+    assert.equal(queued.kind, 'queued');
+
+    // AC-14: Stage B system prompt must instruct Simplified Chinese from settings/desktop.
+    const prepared = retro.prepare(queued.run);
+    const systemText = String(prepared.messages[0]?.content ?? '');
+    assert.ok(
+      systemText.includes('Simplified Chinese'),
+      `Expected Simplified Chinese language instruction, got: ${systemText.slice(0, 200)}`,
+    );
+
+    // AC-15: Diagnostic parse failure persists lastFailure and surfaces it in flows.retrospective.list.
+    nowMs += 5_000;
+    const failedDiagRun: Run = { ...queued.run, status: 'succeeded', text: 'unparseable response' };
+    store.put('runs', failedDiagRun);
+    retro.settle(failedDiagRun, prepared);
+
+    const listedAfterFail = retro.handlers['flows.retrospective.list']({ flowId: flow.id }) as {
+      inFlight: boolean;
+      items: FlowOptimizationSuggestion[];
+      lastFailure?: FlowRetrospectiveLastFailure;
+    };
+    assert.equal(listedAfterFail.inFlight, false);
+    assert.equal(listedAfterFail.items.length, 0);
+    assert.ok(listedAfterFail.lastFailure, 'Diagnostic failure must be exposed via lastFailure');
+    assert.equal(listedAfterFail.lastFailure.reason, 'invalid_json');
+    assert.equal(listedAfterFail.lastFailure.runId, failedDiagRun.id);
+    assert.equal(listedAfterFail.lastFailure.flowVersion, flow.version);
+
+    // Retrying and succeeding with proposedPatch: null clears lastFailure and persists suggestion.
+    nowMs += 5_000;
+    const retryQueued = retro.handlers['flows.retrospective.trigger']({ flowId: flow.id }) as {
+      kind: 'queued';
+      run: Run;
+    };
+    const retryPrepared = retro.prepare(retryQueued.run);
+    const succeededDiagRun: Run = {
+      ...retryQueued.run,
+      status: 'succeeded',
+      text: JSON.stringify({
+        rootCauseCategory: 'external_dependency',
+        confidence: 'medium',
+        title: '定时运行触发无人值守审批拦截',
+        summary: '步骤 s1 在定时场景被审批策略拦截。',
+        evidence: [{ runId: 'run-fail-zh-1', stepId: 's1', detail: '命中 TOOL_APPROVAL_UNATTENDED_BLOCKED' }],
+        recommendations: [
+          { title: '放行定时审批', detail: '为定时任务配置对应权限或拆分流程', actionHint: 'handoff_bot' },
+        ],
+        proposedPatch: null,
+      }),
+    };
+    store.put('runs', succeededDiagRun);
+    retro.settle(succeededDiagRun, retryPrepared);
+
+    const listedAfterSuccess = retro.handlers['flows.retrospective.list']({ flowId: flow.id }) as {
+      items: FlowOptimizationSuggestion[];
+      lastFailure?: FlowRetrospectiveLastFailure;
+    };
+    assert.equal(listedAfterSuccess.items.length, 1);
+    assert.equal(listedAfterSuccess.lastFailure, undefined, 'Successful suggestion must clear lastFailure');
+
+    // Version bump also clears any stale lastFailure.
+    store.put<FlowRetrospectiveState>(FLOW_RETROSPECTIVE_STATE_TABLE, {
+      ...retro.getState(flow.id),
+      version: retro.getState(flow.id).version + 1,
+      lastDiagFailedAt: nowMs,
+      lastDiagFailureReason: 'run_failed',
+      lastDiagFlowVersion: flow.version,
+    });
+    flows.handlers['flows.save']({
+      id: flow.id,
+      expectedVersion: flow.version,
+      name: flow.name,
+      goal: 'Updated goal',
+      output: flow.output,
+      steps: flow.steps,
+    });
+    const listedAfterBump = retro.handlers['flows.retrospective.list']({ flowId: flow.id }) as {
+      lastFailure?: FlowRetrospectiveLastFailure;
+    };
+    assert.equal(listedAfterBump.lastFailure, undefined, 'Version bump must clear stale lastFailure');
+
+    // CR regression: settling a cancelled or stale-version retrospective run after v2 -> v3 bump must NEVER write lastFailure/backoff onto v3.
+    const v2Flow = flows.get(flow.id);
+    putFlowRun(store, v2Flow, {
+      id: 'run-fail-v2',
+      status: 'failed',
+      error: 'TOOL_APPROVAL_UNATTENDED_BLOCKED',
+      createdAt: nowMs + 1_000,
+    });
+    const staleQueued = retro.handlers['flows.retrospective.trigger']({ flowId: flow.id }) as {
+      kind: 'queued';
+      run: Run;
+    };
+    const stalePrepared = retro.prepare(staleQueued.run);
+
+    // User saves v3 while v2 retrospective run is in flight -> cancels old run and resets state.
+    flows.handlers['flows.save']({
+      id: flow.id,
+      expectedVersion: v2Flow.version,
+      name: v2Flow.name,
+      goal: 'v3 goal',
+      output: v2Flow.output,
+      steps: v2Flow.steps,
+    });
+
+    // Runtime subsequently settles the cancelled v2 run (both with prepared and without prepared, e.g. FLOW_DEFINITION_CHANGED).
+    const cancelledStaleRun: Run = { ...staleQueued.run, status: 'cancelled', error: 'EXECUTION_CANCELLED' };
+    store.put('runs', cancelledStaleRun);
+    retro.settle(cancelledStaleRun, stalePrepared);
+    retro.settle({ ...staleQueued.run, status: 'failed', error: 'FLOW_DEFINITION_CHANGED' }, undefined);
+
+    const listedV3 = retro.handlers['flows.retrospective.list']({ flowId: flow.id }) as {
+      lastFailure?: FlowRetrospectiveLastFailure;
+      backoffUntil?: number;
+    };
+    assert.equal(listedV3.lastFailure, undefined, 'Settling stale v2 diagnostic run must not pollute v3 lastFailure');
+    assert.equal(listedV3.backoffUntil, undefined, 'Settling stale v2 diagnostic run must not set backoff on v3');
+    assert.equal(retro.getState(flow.id).consecutiveDiagFailures, 0);
   } finally {
     cleanup();
   }
