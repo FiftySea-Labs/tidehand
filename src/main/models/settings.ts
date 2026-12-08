@@ -91,15 +91,19 @@ function automaticDefault(store: Store): ModelSelection | undefined {
   );
   const models = store.list<Model>(TABLE.model);
   for (const item of connections) {
-    const options = models.filter(
-      (model) =>
-        model.connectionId === item.id &&
-        model.identityEpoch === item.identityEpoch &&
-        model.available &&
-        !model.disabled &&
-        !model.hidden &&
-        (model.configured || model.verified),
-    );
+    const options = models
+      .filter(
+        (model) =>
+          model.connectionId === item.id &&
+          model.identityEpoch === item.identityEpoch &&
+          model.available &&
+          !model.disabled &&
+          !model.hidden &&
+          (model.configured || model.verified),
+      )
+      // Model record IDs are SHA-256 hashes of [connectionId, modelId], so sort
+      // explicitly by modelId to keep fallback default selection deterministic.
+      .sort((a, b) => (a.modelId < b.modelId ? -1 : a.modelId > b.modelId ? 1 : 0));
     const preferredModelId = findRecommendedModelId(item.kind);
     const recommended = preferredModelId ? options.find((model) => model.modelId === preferredModelId) : undefined;
     const model = recommended ?? options[0];
