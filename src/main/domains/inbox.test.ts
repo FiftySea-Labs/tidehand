@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import {
   buildLegacyInboxSnapshot,
+  formatLocalizedInboxTitle,
   MAX_BATCH_RETRY_RUNS,
   type InboxBatchActionResponse,
   type InboxDismissResponse,
@@ -12,6 +13,8 @@ import {
   type InboxUndoResponse,
   type UnifiedInboxSnapshot,
 } from '@tidehand/remote-protocol';
+import { translateForMain } from '@tidehand/i18n/main';
+import { buildAttentionPresentation } from '../runtime/attention-presenter';
 import {
   canAccessGroupSession,
   canAccessSession,
@@ -990,6 +993,101 @@ test('Unified Inbox matches real host schemas, action contracts, degradation rec
       false,
       'dismissed item must NOT resurrect after transient provider degradation',
     );
+  } finally {
+    cleanup();
+  }
+});
+
+test('AC-UX-9: Unified Inbox localizes pending and resolved attention titles to host locale and preserves titleLocalized for clients', () => {
+  const { store, cleanup } = makeTempStore();
+  try {
+    const now = Date.now();
+    store.put('settings', { id: 'desktop', language: 'zh-CN' });
+    store.put('bots', { id: 'bot-adou', name: '阿斗', archived: false, updatedAt: now });
+    store.put('runs', {
+      id: 'run-handoff',
+      status: 'succeeded',
+      request: {
+        executor: { kind: 'bot', id: 'bot-adou' },
+        target: { sessionId: 'sess-main' },
+      },
+      createdAt: now - 2_000,
+    });
+
+    const fallbackPres = buildAttentionPresentation(
+      {
+        type: 'model_handoff',
+        riskLevel: 'low',
+        handoffReason: 'fallback',
+        from: 'conn-ds',
+        fromName: 'DeepSeek',
+        destination: { name: 'MiniMax (CN)', modelId: 'MiniMax-M3.1-Flash' },
+        data: { messages: 2, categories: ['bot_identity', 'current_input'] },
+      },
+      'approval',
+      { executor: { kind: 'bot', id: 'bot-adou' } },
+    );
+    const providerPres = buildAttentionPresentation(
+      {
+        type: 'model_handoff',
+        riskLevel: 'low',
+        handoffReason: 'provider_change',
+        from: 'conn-ds',
+        fromName: 'DeepSeek',
+        destination: { name: 'MiniMax (CN)', modelId: 'MiniMax-M3.1-Flash' },
+        data: { messages: 2, categories: ['bot_identity', 'current_input'] },
+      },
+      'approval',
+      { executor: { kind: 'bot', id: 'bot-adou' } },
+    );
+
+    store.put('attention_requests', {
+      id: 'att-pending-switch',
+      version: 1,
+      runId: 'run-handoff',
+      kind: 'approval',
+      status: 'pending',
+      details: {
+        type: 'model_handoff',
+        presentation: providerPres.presentation,
+      },
+      createdAt: now - 1_000,
+      expiresAt: now + 60_000,
+    });
+    store.put('attention_requests', {
+      id: 'att-resolved-fallback',
+      version: 2,
+      runId: 'run-handoff',
+      kind: 'approval',
+      status: 'approved',
+      details: {
+        type: 'model_handoff',
+        presentation: fallbackPres.presentation,
+      },
+      createdAt: now - 5_000,
+    });
+
+    const inbox = createUnifiedInbox({ store, now: () => now });
+    const snap = inbox.collectSnapshot();
+
+    const pendingItem = snap.items.find((i) => i.ref === 'att-pending-switch');
+    assert.ok(pendingItem);
+    assert.equal(pendingItem.title, '切换模型供应商 · MiniMax (CN) · MiniMax-M3.1-Flash');
+    assert.equal(pendingItem.titleLocalized?.key, 'attention.intent.modelProviderSwitch');
+    assert.equal(pendingItem.titleTarget, 'MiniMax (CN) · MiniMax-M3.1-Flash');
+
+    const resolvedItem = snap.resolved.find((r) => r.ref === 'att-resolved-fallback');
+    assert.ok(resolvedItem);
+    assert.equal(resolvedItem.title, '切换到备用模型继续 · MiniMax (CN) · MiniMax-M3.1-Flash');
+    assert.equal(resolvedItem.titleLocalized?.key, 'attention.intent.modelHandoff');
+    assert.equal(resolvedItem.titleTarget, 'MiniMax (CN) · MiniMax-M3.1-Flash');
+
+    // Clients with a different active UI locale can dynamically re-localize via formatLocalizedInboxTitle.
+    const tEn = translateForMain('en');
+    const enTitle = formatLocalizedInboxTitle(resolvedItem, (k, p) =>
+      (tEn as (key: string, params?: Record<string, string | number>) => string)(k, p),
+    );
+    assert.equal(enTitle, 'Switch to fallback model · MiniMax (CN) · MiniMax-M3.1-Flash');
   } finally {
     cleanup();
   }

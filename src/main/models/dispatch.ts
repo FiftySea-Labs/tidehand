@@ -23,6 +23,7 @@ import {
   buildEmergencyOverflowMessages,
   estimatePromptPayloadTokens,
 } from './dispatch-overflow';
+import { buildModelHandoffApprovalDetails, classifyModelHandoffReason } from './dispatch-handoff';
 import { buildHandoffWorkingStateLedger } from './handoff-ledger';
 import type { OAuthService } from './oauth';
 import { clearCandidateFailure, recordCandidateFailure, reserveRoutePick, reserve } from './strategy';
@@ -635,27 +636,26 @@ export async function dispatch(
       }
       const messages = handoffMessages();
       const canRememberHandoff = Boolean(sessionId && !nonOwnerOrigin && !isGroupChannel);
-      const handoff = await execution.ask('approval', {
-        type: 'model_handoff',
-        riskLevel: 'low',
-        from: fromConnection,
-        destination: {
-          connectionId: connection.id,
-          name: connection.name,
-          identityEpoch: connection.identityEpoch,
-          modelId: model.modelId,
-        },
-        ...(canRememberHandoff ? { sessionApprovalEligible: true, sessionScopeLabel: connection.name } : {}),
-        data: {
-          categories: [
-            run.request.executor.kind === 'flow' ? 'flow_definition' : 'bot_identity',
-            'current_input',
-            ...(tools.length ? ['tool_descriptions'] : []),
-          ],
-          messages: messages.length,
-          digest: digest([messages, tools]),
-        },
+      const handoffReason = classifyModelHandoffReason({
+        attemptedCount: attempted.size,
+        selectionKind: selection.kind,
+        effectiveCandidates: snapshot.effective?.candidates,
+        targetConnectionId: connection.id,
       });
+      const handoff = await execution.ask(
+        'approval',
+        buildModelHandoffApprovalDetails({
+          handoffReason,
+          fromConnectionId: fromConnection,
+          fromConnectionName: fromConnRecord?.name,
+          connection,
+          model,
+          canRememberHandoff,
+          executorKind: run.request.executor.kind,
+          messages,
+          tools,
+        }),
+      );
       if (handoff.decision !== 'allow' && handoff.approved !== true) throw new HostError('MODEL_HANDOFF_DENIED');
       approved.add(identity);
       if (canRememberHandoff && handoff.rememberForSession === true && sessionId) {

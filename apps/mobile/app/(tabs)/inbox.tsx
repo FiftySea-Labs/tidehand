@@ -14,6 +14,7 @@ import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   buildLegacyInboxSnapshot,
+  formatLocalizedInboxTitle,
   UNIFIED_INBOX_GROUPS,
   type InboxBatchActionType,
   type LegacyAttentionInput,
@@ -688,7 +689,7 @@ export default function InboxTab() {
         >
           <View style={{ flex: 1, gap: 2 }}>
             <Text style={{ color: theme.colors.textSecondary, fontSize: 13.5 }} numberOfLines={1}>
-              {h.title}
+              {formatLocalizedInboxTitle(h, tInbox)}
             </Text>
             <Text style={{ color: theme.colors.muted, fontSize: 11.5 }} numberOfLines={1}>
               {h.entity.name} · {tInbox(`inbox.kind.${h.kind}`)}

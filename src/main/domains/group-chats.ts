@@ -17,6 +17,7 @@ import {
   type UiBlock,
 } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
+import { defaultSelection } from '../models/settings';
 import {
   filterAuthorizedGroupMembers,
   getGroupGrantMode,
@@ -477,6 +478,7 @@ export function createGroupChats(
     // Memory isolation: only owner runs may read this BOT's own essential memory.
     const localToday = localDateString(nowMs);
     const activeSelection = run.request.modelOverride ?? bot.selection;
+    const effectiveSelection = activeSelection ?? defaultSelection(store, 'bot');
     const windowTokens = resolveContextWindow(store, activeSelection);
     const remembered = memory(bot.id);
     const memoryAllowed = isRunMemoryAllowed(run, callerPolicy);
@@ -703,6 +705,7 @@ export function createGroupChats(
           historyTurns.reduce((sum, turn) => sum + estimateTokens(turn.content), 0),
         routingReason: run.request.input?.routingReason,
         allowWebSearch: true,
+        ...(!nonOwnerRun && effectiveSelection?.kind === 'direct' ? { explicitModelSwitch: true } : {}),
         ...(resolvedAttachments.hasImages ? { hasImages: true } : {}),
         ...(runReadFilePaths.length ? { runReadFilePaths } : {}),
       },

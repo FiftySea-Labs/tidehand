@@ -295,6 +295,8 @@ test('DEC-02: explicit model switch skips model_handoff with bounded history; un
   await models.execute(fb1.exec);
   assert.equal(fb1.approvals.length, 1);
   assert.equal(fb1.approvals[0].type, 'model_handoff');
+  assert.equal(fb1.approvals[0].handoffReason, 'fallback');
+  assert.equal(fb1.approvals[0].fromName, 'ProviderA');
   assert.equal(fb1.approvals[0].sessionApprovalEligible, true);
   assert.equal(fb1.approvals[0].riskLevel, 'low');
   const sentToB = receivedPrompts.find((p) => p.connectionId === connB.id);
@@ -720,6 +722,158 @@ test('Security fixes: external IM group Owner workspace reads force owner_dm_onl
       true,
     );
     assert.equal(isHighRiskAttentionDetails({ toolName: 'run_shell', shellRisk: 'dangerous_blocked' }), true);
+  } finally {
+    await harness.cleanup();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('AC-UX-7 & AC-UX-8: inherited workspace default direct model switch skips model_handoff with bounded history, and strict_always_ask reports provider_change with fromName', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-default-model-handoff-'));
+  const dataDir = join(dir, 'data');
+  const wsDir = join(dir, 'ws');
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(wsDir, { recursive: true });
+
+  const protectedValues = new Map<string, string>();
+  const receivedPrompts: Array<{ connectionId: string; messages: Array<{ role: string; content: string }> }> = [];
+  const seenApprovals: Data[] = [];
+  let modelsRef: ReturnType<typeof createModels> | undefined;
+
+  const harness = makeDomainHarness(dataDir, async (execution) => {
+    assert.ok(modelsRef, 'models runtime must be initialized before run execution');
+    return await modelsRef.execute(execution);
+  });
+
+  modelsRef = createModels(
+    harness.store,
+    {
+      get: async (id) => protectedValues.get(id),
+      set: async (id, value) => {
+        protectedValues.set(id, value);
+      },
+      remove: async (id) => {
+        protectedValues.delete(id);
+      },
+    },
+    {
+      runtimes: {
+        pi: {
+          tools: true,
+          catalog: async () => [{ modelId: 'text-1', name: 'Text 1' }],
+          run: async (input) => {
+            if (input.messages[0]?.content === 'Reply with OK.') {
+              input.sent();
+              input.accepted();
+              return { text: 'OK' };
+            }
+            receivedPrompts.push({
+              connectionId: input.connection.id,
+              messages: input.messages.map((m) => ({ role: m.role, content: m.content })),
+            });
+            input.sent();
+            input.accepted();
+            return { text: `reply-from-${input.connection.name}` };
+          },
+        },
+      },
+    },
+  );
+
+  harness.runtime.onAttention({
+    onCreated: (record) => {
+      if (record.kind !== 'approval') return;
+      seenApprovals.push(record.details as Data);
+      queueMicrotask(() => {
+        harness.runtime.handlers['attention.respond']?.({
+          requestId: `allow-${record.id}`,
+          attentionId: record.id,
+          expectedVersion: record.version,
+          decision: 'allow',
+        });
+      });
+    },
+  });
+
+  const modelApi = async <T = Data>(command: string, input: Data = {}): Promise<T> =>
+    (await modelsRef!.handlers[`models.${command}`](input)) as T;
+
+  try {
+    const connA = await modelApi<{ id: string }>('saveConnection', {
+      kind: 'pi',
+      name: 'DeepSeek',
+      baseUrl: 'http://127.0.0.1:6121/v1',
+      apiKey: 'k-ds',
+    });
+    const connB = await modelApi<{ id: string }>('saveConnection', {
+      kind: 'pi',
+      name: 'MiniMax (CN)',
+      baseUrl: 'http://127.0.0.1:6122/v1',
+      apiKey: 'k-mm',
+    });
+    for (const c of [connA, connB]) {
+      await modelApi('saveManualModel', { connectionId: c.id, modelId: 'text-1', name: 'Text 1' });
+      await modelApi('test', { connectionId: c.id, modelId: 'text-1' });
+    }
+
+    // 1. Set workspace global default model to DeepSeek and create a BOT that inherits global default.
+    await modelApi('setDefault', { selection: { kind: 'direct', connectionId: connA.id, modelId: 'text-1' } });
+    const bot = harness.domains.handlers['bots.save']({
+      name: 'Inherited Default Bot',
+      role: 'Assistant',
+      workspacePath: wsDir,
+    }) as { id: string };
+    const session = harness.domains.handlers['conversations.create']({
+      botId: bot.id,
+      title: 'main',
+    }) as { id: string };
+
+    const turn1 = harness.domains.handlers['conversations.send']({
+      botId: bot.id,
+      sessionId: session.id,
+      requestId: 'req-default-turn-1',
+      text: 'EARLIER_DEFAULT_MODEL_CONTEXT',
+    }) as { runId: string };
+    const res1 = await harness.runtime.runs.wait(turn1.runId);
+    assert.equal(res1.status, 'succeeded');
+    assert.equal(seenApprovals.length, 0);
+
+    // 2. Owner changes workspace global default to MiniMax (CN) direct model and sends a normal message.
+    await modelApi('setDefault', { selection: { kind: 'direct', connectionId: connB.id, modelId: 'text-1' } });
+    receivedPrompts.length = 0;
+
+    const turn2 = harness.domains.handlers['conversations.send']({
+      botId: bot.id,
+      sessionId: session.id,
+      requestId: 'req-default-turn-2',
+      text: 'What does odd mean?',
+    }) as { runId: string };
+    const res2 = await harness.runtime.runs.wait(turn2.runId);
+    assert.equal(res2.status, 'succeeded');
+    assert.equal(seenApprovals.length, 0, 'inherited workspace default direct switch must not prompt model_handoff');
+    assert.equal(receivedPrompts[0]?.connectionId, connB.id);
+    assert.ok(
+      receivedPrompts[0]?.messages.some((m) => m.content.includes('EARLIER_DEFAULT_MODEL_CONTEXT')),
+      'inherited workspace default direct switch should preserve bounded recent history',
+    );
+
+    // 3. Under strict_always_ask, switching workspace default back still prompts with accurate provider_change metadata.
+    await modelApi('setHandoffPolicy', { policy: 'strict_always_ask' });
+    await modelApi('setDefault', { selection: { kind: 'direct', connectionId: connA.id, modelId: 'text-1' } });
+
+    const turn3 = harness.domains.handlers['conversations.send']({
+      botId: bot.id,
+      sessionId: session.id,
+      requestId: 'req-default-turn-3',
+      text: 'Switch back under strict mode',
+    }) as { runId: string };
+    const res3 = await harness.runtime.runs.wait(turn3.runId);
+    assert.equal(res3.status, 'succeeded');
+    assert.equal(seenApprovals.length, 1);
+    assert.equal(seenApprovals[0].type, 'model_handoff');
+    assert.equal(seenApprovals[0].handoffReason, 'provider_change');
+    assert.equal(seenApprovals[0].from, connB.id);
+    assert.equal(seenApprovals[0].fromName, 'MiniMax (CN)');
   } finally {
     await harness.cleanup();
     rmSync(dir, { recursive: true, force: true });

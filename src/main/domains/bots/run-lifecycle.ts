@@ -282,6 +282,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     const profileAllowed = isOwnerInteractive1on1 && run.request.trigger !== 'follow_up';
     const userProfile = profileAllowed ? getUserProfile?.() : undefined;
     const activeSelection = run.request.modelOverride ?? bot.selection;
+    const effectiveSelection = activeSelection ?? defaultSelection(store, 'bot');
     const windowTokens = resolveContextWindow(store, activeSelection);
     const compaction = historyScope === 'none' ? undefined : latestCompaction(store, bot.id, session.id);
     const sessionMode =
@@ -809,7 +810,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         // Web search is a foundational default-on capability for normal BOT runs
         // and disabled only for non-interactive follow-up evaluations.
         ...(run.request.trigger !== 'follow_up' ? { allowWebSearch: true } : {}),
-        ...(run.request.trigger === 'bot_message' && activeSelection?.kind === 'direct'
+        ...(run.request.trigger === 'bot_message' && effectiveSelection?.kind === 'direct'
           ? { explicitModelSwitch: true }
           : {}),
         ...(hasImages ? { hasImages: true } : {}),

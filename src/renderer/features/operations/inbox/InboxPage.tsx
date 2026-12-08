@@ -1,4 +1,5 @@
 import {
+  formatLocalizedInboxTitle,
   inboxEntityKey,
   UNIFIED_INBOX_GROUPS,
   type InboxBatchActionResponse,
@@ -1064,7 +1065,7 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
                 return (
                   <div class="uinbox-handled-row">
                     <div class="uinbox-handled-copy">
-                      <span class="uinbox-handled-title">{entry.title}</span>
+                      <span class="uinbox-handled-title">{formatLocalizedInboxTitle(entry, translate)}</span>
                       <span class="uinbox-handled-meta">
                         {entry.entity.name} · {translate(`inbox.kind.${entry.kind}`)} ·{' '}
                         {timestamp(entry.resolvedAt, language())}
