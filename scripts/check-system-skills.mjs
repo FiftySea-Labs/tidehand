@@ -159,6 +159,7 @@ export const SELF_DESCRIBING_OR_EXEMPT_TOOLS = new Map([
   ['delete_flow', 'Destructive Flow deletion tool (owner-confirmed)'],
   ['schedule_set_open_item', 'Scheduled run internal state carry-over hook'],
   ['proactive_emit_feedback', 'Background proactive run output hook'],
+  ['proactive_queue_briefing', 'Background proactive briefing queue hook'],
   ['propose_skill_learning', 'Skill learning suggestion hook'],
   ['offer_mobile_actions', 'Mobile client quick-action card primitive'],
   ['request_user_location', 'Interactive device location prompt'],

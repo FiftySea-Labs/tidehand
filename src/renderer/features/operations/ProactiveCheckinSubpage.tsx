@@ -6,7 +6,7 @@ import {
   type ProactiveOpenLoop,
   type ProactiveRhythm,
 } from '@tidehand/remote-protocol';
-import { createEffect, createSignal, For, onCleanup, Show } from 'solid-js';
+import { createEffect, createSignal, For, Show } from 'solid-js';
 import { createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
 import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
@@ -58,7 +58,7 @@ export function ProactiveCheckinSubpage(props: {
           window.clearInterval(timer);
         }
       }, 2500);
-      onCleanup(() => window.clearInterval(timer));
+      return () => window.clearInterval(timer);
     },
   );
 
