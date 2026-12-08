@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   HostError,
   type ApprovalRuleRecord,
@@ -29,7 +30,21 @@ const SHELL_SCOPE_PREFIXES = ['run_shell:', 'native:shell:'] as const;
 type StoredApprovalRuleRecord = ApprovalRuleRecord & {
   allEpoch?: number;
   shellEpoch?: number;
+  epochSessionId?: string;
 };
+
+// Random per-Store boot session tag so a post-restart tightening (`allEpoch: 0 -> 1`)
+// can never collide with a pre-restart rule stamped with `allEpoch: 1`.
+const storeEpochSessionIds = new WeakMap<Store, string>();
+
+function getStoreEpochSessionId(store: Store): string {
+  let sessionId = storeEpochSessionIds.get(store);
+  if (!sessionId) {
+    sessionId = randomUUID();
+    storeEpochSessionIds.set(store, sessionId);
+  }
+  return sessionId;
+}
 
 type ExecutorPolicyEntity = Item & {
   version?: number;
@@ -158,19 +173,25 @@ export function createApprovalRules(store: Store) {
       }
     };
     const storeEpochs = getExecutorSecurityEpochs(store, executor);
+    const currentEpochSessionId = getStoreEpochSessionId(store);
     const currentAllEpoch =
       typeof context?.allEpoch === 'number' && Number.isFinite(context.allEpoch)
-        ? context.allEpoch
+        ? Math.max(storeEpochs.allEpoch, context.allEpoch)
         : storeEpochs.allEpoch;
     const currentShellEpoch =
       typeof context?.shellEpoch === 'number' && Number.isFinite(context.shellEpoch)
-        ? context.shellEpoch
+        ? Math.max(storeEpochs.shellEpoch, context.shellEpoch)
         : storeEpochs.shellEpoch;
-    if (currentAllEpoch > 0 && row.allEpoch !== currentAllEpoch) {
+    const sessionMismatch = row.epochSessionId !== currentEpochSessionId;
+    if (currentAllEpoch > 0 && (sessionMismatch || row.allEpoch !== currentAllEpoch)) {
       removeStaleRule();
       return false;
     }
-    if (isShellScopeKey(scopeKey) && currentShellEpoch > 0 && row.shellEpoch !== currentShellEpoch) {
+    if (
+      isShellScopeKey(scopeKey) &&
+      currentShellEpoch > 0 &&
+      (sessionMismatch || row.shellEpoch !== currentShellEpoch)
+    ) {
       removeStaleRule();
       return false;
     }
@@ -249,6 +270,7 @@ export function createApprovalRules(store: Store) {
         );
       const executorVersion = typeof entity?.version === 'number' ? entity.version : undefined;
       const { allEpoch, shellEpoch } = getExecutorSecurityEpochs(store, params.executor);
+      const epochSessionId = getStoreEpochSessionId(store);
       if (existing) {
         return store.put<StoredApprovalRuleRecord>(APPROVAL_RULES_TABLE, {
           ...existing,
@@ -258,6 +280,7 @@ export function createApprovalRules(store: Store) {
           workspacePath,
           allEpoch,
           shellEpoch,
+          epochSessionId,
           ...(policySnapshot ? { policySnapshot } : {}),
           ...(executorVersion !== undefined ? { executorVersion } : {}),
           version: existing.version + 1,
@@ -280,6 +303,7 @@ export function createApprovalRules(store: Store) {
         workspacePath,
         allEpoch,
         shellEpoch,
+        epochSessionId,
         ...(policySnapshot ? { policySnapshot } : {}),
         ...(executorVersion !== undefined ? { executorVersion } : {}),
       });

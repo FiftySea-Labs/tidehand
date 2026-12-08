@@ -21,10 +21,10 @@ export const ALLOWED_SKILL_COMPANION_EXTENSIONS: ReadonlySet<string> = new Set([
 const SKILL_FRONTMATTER_RE = /^---[ \t]*\r?\n(?:([\s\S]*?)\r?\n)??---[ \t]*(?:\r?\n|$)/;
 const YAML_BLOCK_SCALAR_RE = /^[>|][+-]?\d*$/;
 // eslint-disable-next-line no-control-regex
-const CONTROL_CHARS_RE = /[\u0000-\u001F\u007F]+/g;
+const CONTROL_CHARS_RE = /[\u0000-\u001F\u007F-\u009F\u061C\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]+/g;
 
 export function sanitizeSkillMetadataText(raw: string): string {
-  // Collapse whitespace (including CR/LF/tabs) to single spaces first, then strip remaining ASCII control characters.
+  // Collapse whitespace (including CR/LF/tabs) to single spaces first, then strip control/zero-width/BiDi characters.
   return raw.replace(/\s+/g, ' ').replace(CONTROL_CHARS_RE, '').replace(/\s+/g, ' ').trim();
 }
 

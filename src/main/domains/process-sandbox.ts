@@ -62,10 +62,16 @@ const SENSITIVE_HOME_FILES = [
   '.my.cnf',
 ] as const;
 
-const BROAD_SYSTEM_ROOTS = new Set([
-  '/',
-  '/users',
-  '/home',
+const SENSITIVE_HOME_LIBRARY_SUBTREE_DIRS = [
+  'Library/LaunchAgents',
+  'Library/Preferences',
+  'Library/Cookies',
+  'Library/Application Support',
+] as const;
+
+const BROAD_EXACT_ROOTS = new Set(['/', '/users', '/home', '/private', '/var', '/private/var']);
+
+const FIXED_SYSTEM_SUBTREE_ROOTS = [
   '/etc',
   '/private/etc',
   '/system',
@@ -73,15 +79,13 @@ const BROAD_SYSTEM_ROOTS = new Set([
   '/usr',
   '/bin',
   '/sbin',
-  '/private',
-  '/var',
-  '/private/var',
   '/applications',
-]);
+] as const;
 
 const EXTRA_SENSITIVE_SEGMENTS = new Set(['.terraform.d', '.vault-token', '.pgpass', '.my.cnf']);
 
-const NESTED_DOTENV_WRITE_DENY_RULE = '(deny file-write* (regex #"/\\.env($|\\.)"))';
+const NESTED_DOTENV_WRITE_DENY_RULE = '(deny file-write* (regex #"/\\.[eE][nN][vV]($|\\.)"))';
+const NESTED_NPMRC_WRITE_DENY_RULE = '(deny file-write* (regex #"/\\.[nN][pP][mM][rR][cC]$"))';
 
 const PROTECTED_WORKSPACE_GIT_REL_PATHS = ['.git/hooks', '.git/config'] as const;
 
@@ -222,6 +226,13 @@ function normalizeForRootCheck(target: string): string {
   return target.replace(/\\/g, '/').replace(/\/+$/, '') || '/';
 }
 
+function isPathInsideCaseInsensitive(parent: string, child: string): boolean {
+  const normParent = normalizeForRootCheck(resolve(parent)).toLowerCase();
+  const normChild = normalizeForRootCheck(resolve(child)).toLowerCase();
+  if (normParent === '/') return true;
+  return normChild === normParent || normChild.startsWith(`${normParent}/`);
+}
+
 function isUnsafeExtraWritableRoot(
   candidate: string,
   context: { home: string; dataRoot?: string; workspacePath: string },
@@ -235,23 +246,35 @@ function isUnsafeExtraWritableRoot(
   for (const variant of candidateVariants) {
     const norm = normalizeForRootCheck(variant);
     const lower = norm.toLowerCase();
-    if (dirname(variant) === variant || BROAD_SYSTEM_ROOTS.has(lower)) {
+    if (dirname(variant) === variant || BROAD_EXACT_ROOTS.has(lower)) {
+      return true;
+    }
+    if (FIXED_SYSTEM_SUBTREE_ROOTS.some((sysRoot) => isPathInsideCaseInsensitive(sysRoot, variant))) {
       return true;
     }
     for (const homeVariant of homeVariants) {
-      const homeLower = normalizeForRootCheck(homeVariant).toLowerCase();
-      if (
-        lower === homeLower ||
-        lower === `${homeLower}/library` ||
-        lower === `${homeLower}/library/application support`
-      ) {
+      // Reject `$HOME` itself and any ancestor directory of `$HOME`.
+      if (isPathInsideCaseInsensitive(variant, homeVariant)) {
         return true;
       }
+      // Reject both descendants and ancestors of sensitive home dirs/files (blocks `~/.config`, `~/.docker`, `~/Library`, etc.).
       for (const rel of SENSITIVE_HOME_DIRS) {
-        if (isPathInside(join(homeVariant, rel), variant)) return true;
+        const target = join(homeVariant, rel);
+        if (isPathInsideCaseInsensitive(target, variant) || isPathInsideCaseInsensitive(variant, target)) {
+          return true;
+        }
       }
       for (const rel of SENSITIVE_HOME_FILES) {
-        if (isPathInside(join(homeVariant, rel), variant)) return true;
+        const target = join(homeVariant, rel);
+        if (isPathInsideCaseInsensitive(target, variant) || isPathInsideCaseInsensitive(variant, target)) {
+          return true;
+        }
+      }
+      for (const rel of SENSITIVE_HOME_LIBRARY_SUBTREE_DIRS) {
+        const target = join(homeVariant, rel);
+        if (isPathInsideCaseInsensitive(target, variant) || isPathInsideCaseInsensitive(variant, target)) {
+          return true;
+        }
       }
     }
     if (isSensitiveCredentialPath(norm) || isSensitiveWorkspacePath(norm)) {
@@ -392,6 +415,7 @@ export function buildMacosSeatbeltProfile(options: ProcessSandboxOptions): strin
     '(allow file-write* (literal "/dev/null") (literal "/dev/zero") (literal "/dev/tty") (literal "/dev/ptmx") (literal "/dev/dtracehelper") (regex #"^/dev/ttys[0-9]+$") (regex #"^/dev/fd/"))',
     ...(deniedWriteExprs ? [`(deny file-write* ${deniedWriteExprs})`] : []),
     NESTED_DOTENV_WRITE_DENY_RULE,
+    NESTED_NPMRC_WRITE_DENY_RULE,
     ...(deniedHolderFolderExprs ? [`(deny file-write-unlink file-write-create ${deniedHolderFolderExprs})`] : []),
     ...(deniedReadExprs ? [`(deny file-read* ${deniedReadExprs})`] : []),
     ...(carvedMetadataExprs ? [`(allow file-read-metadata ${carvedMetadataExprs})`] : []),

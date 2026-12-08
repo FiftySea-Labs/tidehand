@@ -31,6 +31,7 @@ import { resolveRuntimeFetch } from '../platform/runtime-fetch';
 import { readBoundedFile, within } from '../platform/safe-fs';
 import { resolveEffectiveRunPolicy, type RemoteAclStore } from '../remote/acl';
 import { isExternalGroupChannel, isNonOwnerRun } from '../policy/trusted-policy';
+import { swapStagedSkillDirAtomically, verifyManagedTargetDir } from '../skills/atomic-swap';
 import { parseSkillFrontmatter, sanitizeSkillMetadataText } from '../skills/frontmatter';
 import {
   assertSkillManifestSize,
@@ -129,16 +130,21 @@ function selectedFile(value: unknown) {
 }
 
 function title(content: string, root: string) {
-  return parseSkillFrontmatter(content, { fallbackName: basename(root), maxNameChars: 120 }).name ?? basename(root);
+  return (
+    parseSkillFrontmatter(content, { fallbackName: basename(root), maxNameChars: 120 }).name ??
+    sanitizeSkillMetadataText(basename(root)).slice(0, 120)
+  );
 }
 
 function description(content: string) {
   return parseSkillFrontmatter(content, { maxDescriptionChars: 160 }).description;
 }
 
-const WORKSPACE_SKILLS_CLOSE_TAG_RE = /<\/untrusted-workspace-skills>/gi;
+const WORKSPACE_SKILLS_TAG_RE = /<\s*(\/?)\s*untrusted-workspace-skills\b[^>]*>/gi;
 const escapeWorkspaceSkillText = (raw: string) =>
-  sanitizeSkillMetadataText(raw).replace(WORKSPACE_SKILLS_CLOSE_TAG_RE, '<\\/untrusted-workspace-skills>');
+  sanitizeSkillMetadataText(raw).replace(WORKSPACE_SKILLS_TAG_RE, (_match, slash: string) =>
+    slash ? '<\\/untrusted-workspace-skills>' : '[untrusted-workspace-skills]',
+  );
 
 export interface CreateSkillsOptions {
   dataRoot?: string;
@@ -949,23 +955,12 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
         });
       }
       const slug = slugifySkillName(optionalText(input.slug, 'slug', 64) ?? inspected.slug);
-      const displayName = optionalText(input.name, 'name', 120) ?? inspected.name;
+      const rawCustomName = optionalText(input.name, 'name', 120);
+      const displayName =
+        (rawCustomName ? sanitizeSkillMetadataText(rawCustomName).slice(0, 120) : '') || inspected.name;
       const targetDir = resolveManagedSkillTargetDir(options.dataRoot, slug);
-      const realBase = dirname(targetDir);
-      const verifyTargetNotSymlink = (): boolean => {
-        try {
-          const st = lstatSync(targetDir);
-          if (st.isSymbolicLink() || !st.isDirectory()) throw new HostError('SKILL_FILE_FORBIDDEN', { slug });
-          return true;
-        } catch (err) {
-          if (err instanceof HostError) throw err;
-          return false;
-        }
-      };
-      verifyTargetNotSymlink();
-      const stagingDir = join(realBase, `.staging-zip-${slug}-${randomUUID()}`);
-      const backupDir = join(realBase, `.bak-zip-${slug}-${randomUUID()}`);
-      const doRename = options?.renameImpl ?? renameSync;
+      verifyManagedTargetDir(targetDir, slug);
+      const stagingDir = join(dirname(targetDir), `.staging-zip-${slug}-${randomUUID()}`);
       let realTargetDir: string;
       try {
         mkdirSync(stagingDir, { recursive: true, mode: 0o700 });
@@ -985,36 +980,18 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
             }
           }
         }
-        const existingPresent = verifyTargetNotSymlink();
-        let movedExisting = false;
-        let movedStage = false;
-        try {
-          if (existingPresent) {
-            doRename(targetDir, backupDir);
-            movedExisting = true;
-          }
-          doRename(realStagingDir, targetDir);
-          movedStage = true;
-        } catch (swapErr) {
-          if (movedExisting && !movedStage) {
-            try {
-              renameSync(backupDir, targetDir);
-            } catch {
-              /* Best-effort restore of previous managed skill directory. */
-            }
-          }
-          throw swapErr;
-        }
-        if (movedExisting) {
-          try {
-            rmSync(backupDir, { recursive: true, force: true });
-          } catch {
-            /* Best-effort cleanup of superseded backup directory. */
-          }
-        }
-        realTargetDir = realpathSync(targetDir);
+        realTargetDir = swapStagedSkillDirAtomically(
+          realStagingDir,
+          targetDir,
+          slug,
+          options?.renameImpl ?? renameSync,
+        );
       } catch (err) {
-        rmSync(stagingDir, { recursive: true, force: true });
+        try {
+          rmSync(stagingDir, { recursive: true, force: true });
+        } catch {
+          /* Best-effort cleanup must never mask the swap/staging error. */
+        }
         throw err;
       }
 
@@ -1481,21 +1458,6 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
       active.push({ id: sysSkill.id, version: 1, digest: sysSkill.contentDigest, mode: 'catalog' });
     }
 
-    for (const wsSkill of workspaceCandidates) {
-      const safeName = escapeWorkspaceSkillText(wsSkill.name);
-      const desc = wsSkill.description ? escapeWorkspaceSkillText(wsSkill.description) : '';
-      const line = desc
-        ? `- [${wsSkill.id}] ${safeName} [workspace]: ${desc}`
-        : `- [${wsSkill.id}] ${safeName} [workspace]`;
-      if (line.length + 1 > catalogBudget) {
-        diagnostics.push({ id: wsSkill.id, reason: 'SKILL_CATALOG_LIMIT' });
-        continue;
-      }
-      catalogBudget -= line.length + 1;
-      workspaceCatalogLines.push(line);
-      active.push({ id: wsSkill.id, version: 1, digest: wsSkill.contentDigest, mode: 'catalog' });
-    }
-
     for (const candidate of catalogCandidates) {
       const snapshot = refresh(candidate);
       if (!snapshot.content) {
@@ -1517,6 +1479,23 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
         digest: snapshot.skill.contentDigest,
         mode: 'catalog',
       });
+    }
+
+    // Process untrusted workspace skills after trusted system/installed skills so repo metadata
+    // cannot exhaust `MAX_SKILL_CATALOG_CHARS` and evict trusted global skills.
+    for (const wsSkill of workspaceCandidates) {
+      const safeName = escapeWorkspaceSkillText(wsSkill.name);
+      const desc = wsSkill.description ? escapeWorkspaceSkillText(wsSkill.description) : '';
+      const line = desc
+        ? `- [${wsSkill.id}] ${safeName} [workspace]: ${desc}`
+        : `- [${wsSkill.id}] ${safeName} [workspace]`;
+      if (line.length + 1 > catalogBudget) {
+        diagnostics.push({ id: wsSkill.id, reason: 'SKILL_CATALOG_LIMIT' });
+        continue;
+      }
+      catalogBudget -= line.length + 1;
+      workspaceCatalogLines.push(line);
+      active.push({ id: wsSkill.id, version: 1, digest: wsSkill.contentDigest, mode: 'catalog' });
     }
     const skillContextBlocks = [...requiredSkillBlocks];
     if (trustedCatalogLines.length > 0 || workspaceCatalogLines.length > 0) {
