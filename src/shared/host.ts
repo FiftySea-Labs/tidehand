@@ -697,8 +697,14 @@ export interface Execution {
   recordDagSteps?(stepResults: Data): void;
   recordUiBlock?(block: UiBlock): void;
   stageGeneratedImage?(params: { name: string; mimeType?: string; bytes: Buffer }): AttachmentMeta;
-  callTool(attemptId: string, callId: string, name: string, input: Data): Promise<unknown>;
-  ask(kind: 'input' | 'approval', details: Data): Promise<Data>;
+  callTool(
+    attemptId: string,
+    callId: string,
+    name: string,
+    input: Data,
+    options?: { signal?: AbortSignal },
+  ): Promise<unknown>;
+  ask(kind: 'input' | 'approval', details: Data, options?: { signal?: AbortSignal }): Promise<Data>;
   approveNativeTool?(details: Data): Promise<Data>;
   trackWorkBranch?<T>(fn: () => Promise<T>): Promise<T>;
 }
@@ -719,7 +725,14 @@ export interface Domains {
   prepare(run: Run): PreparedRun | Promise<PreparedRun>;
   validatePrepared?(run: Run, prepared: PreparedRun, context?: ValidatePreparedContext): void;
   settle(run: Run, prepared: PreparedRun | undefined): void;
-  callTool(execution: Execution, attemptId: string, callId: string, name: string, input: Data): Promise<unknown>;
+  callTool(
+    execution: Execution,
+    attemptId: string,
+    callId: string,
+    name: string,
+    input: Data,
+    options?: { signal?: AbortSignal },
+  ): Promise<unknown>;
   approveNativeTool?(execution: Execution, details: Data): Promise<Data>;
   executeDagFlow?(
     execution: Execution,

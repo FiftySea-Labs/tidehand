@@ -518,6 +518,7 @@ export function createCodex(
           let currentSegmentOrder: string[] = [];
           const committedSegments: string[] = [];
           const committedItemLengths = new Map<string, number>();
+          const staleRetryItemIds = new Set<string>();
           let retrySeenSinceLastAnswer = false;
           let fallbackItemSeq = 0;
           let activeFallbackItemId: string | undefined;
@@ -525,6 +526,8 @@ export function createCodex(
           let codexTotal: TokenCounterSnapshot | undefined;
           let codexLast: TokenCounterSnapshot | undefined;
           const earlyEvents: Data[] = [];
+          const isStaleRetryItem = (rawItemId: string | undefined): boolean =>
+            rawItemId !== undefined && staleRetryItemIds.has(rawItemId);
           const resetRetriedAttempt = () => {
             for (const staleId of currentSegmentOrder) itemBuffers.delete(staleId);
             currentSegmentOrder = [];
@@ -676,14 +679,18 @@ export function createCodex(
             if (!turnId || (eventTurn !== turnId && !(isRetryEvent && !eventTurn))) return;
             complete.touch();
             if (isRetryEvent) {
-              if (currentSegmentOrder.some((bucketId) => (itemBuffers.get(bucketId) ?? '').length > 0)) {
+              for (const bucketId of currentSegmentOrder) {
+                staleRetryItemIds.add(bucketId);
+              }
+              if (currentSegmentOrder.length > 0) {
                 retrySeenSinceLastAnswer = true;
               }
               return;
             }
             if (frame.method === 'item/agentMessage/delta' && typeof params.delta === 'string') {
-              input.accepted({ threadId, turnId });
               const rawItemId = str(params.itemId) ?? str(record(params.item).id);
+              if (isStaleRetryItem(rawItemId)) return;
+              input.accepted({ threadId, turnId });
               const bucketId = ensureAnswerBucket(rawItemId);
               itemBuffers.set(bucketId, (itemBuffers.get(bucketId) ?? '') + params.delta);
               input.delta(params.delta);
@@ -700,29 +707,43 @@ export function createCodex(
               if (str(rawItem.type) === 'agentMessage') {
                 const rawItemId = str(rawItem.id) ?? str(params.itemId);
                 if (frame.method === 'item/started') {
-                  if (rawItemId) ensureAnswerBucket(rawItemId);
+                  if (rawItemId && !isStaleRetryItem(rawItemId)) ensureAnswerBucket(rawItemId);
                 } else {
                   const completedText = str(rawItem.text);
                   if (completedText !== undefined) {
-                    input.accepted({ threadId, turnId });
-                    const committedLen = rawItemId ? committedItemLengths.get(rawItemId) : undefined;
-                    if (committedLen !== undefined) {
-                      const alreadyCaptured = committedLen + (itemBuffers.get(rawItemId!)?.length ?? 0);
-                      if (completedText.length > alreadyCaptured) {
-                        const bucketId = ensureAnswerBucket(rawItemId);
-                        itemBuffers.set(
-                          bucketId,
-                          (itemBuffers.get(bucketId) ?? '') + completedText.slice(alreadyCaptured),
-                        );
+                    if (isStaleRetryItem(rawItemId)) {
+                      // Out-of-order completion for a pre-retry attempt: keep retrySeenSinceLastAnswer armed
+                      // so only a fresh retried item resets and replaces the stale attempt cleanly.
+                      if (retrySeenSinceLastAnswer && rawItemId && itemBuffers.has(rawItemId)) {
+                        const existing = itemBuffers.get(rawItemId) ?? '';
+                        if (
+                          !existing.length ||
+                          (completedText.length > existing.length && completedText.startsWith(existing))
+                        ) {
+                          itemBuffers.set(rawItemId, completedText);
+                        }
                       }
                     } else {
-                      const bucketId = ensureAnswerBucket(rawItemId);
-                      const existing = itemBuffers.get(bucketId) ?? '';
-                      if (
-                        !existing.length ||
-                        (completedText.length > existing.length && completedText.startsWith(existing))
-                      ) {
-                        itemBuffers.set(bucketId, completedText);
+                      input.accepted({ threadId, turnId });
+                      const committedLen = rawItemId ? committedItemLengths.get(rawItemId) : undefined;
+                      if (committedLen !== undefined) {
+                        const alreadyCaptured = committedLen + (itemBuffers.get(rawItemId!)?.length ?? 0);
+                        if (completedText.length > alreadyCaptured) {
+                          const bucketId = ensureAnswerBucket(rawItemId);
+                          itemBuffers.set(
+                            bucketId,
+                            (itemBuffers.get(bucketId) ?? '') + completedText.slice(alreadyCaptured),
+                          );
+                        }
+                      } else {
+                        const bucketId = ensureAnswerBucket(rawItemId);
+                        const existing = itemBuffers.get(bucketId) ?? '';
+                        if (
+                          !existing.length ||
+                          (completedText.length > existing.length && completedText.startsWith(existing))
+                        ) {
+                          itemBuffers.set(bucketId, completedText);
+                        }
                       }
                     }
                   }

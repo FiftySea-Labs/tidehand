@@ -344,8 +344,9 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
     name: string,
     input: Data,
     target?: ObjectRef,
-    options?: ToolApprovalOptions,
+    options?: ToolApprovalOptions & { signal?: AbortSignal },
   ) {
+    if (options?.signal?.aborted) throw new HostError('EXECUTION_CANCELLED');
     const local = mcp.find(name);
     const isBrowser = isAnyBrowserToolName(name);
     const isComputer = isComputerToolName(name);
@@ -503,14 +504,23 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
       sessionScopeKey: sessionApprovalEligible ? options?.sessionScopeKey : undefined,
     });
     const preWaitSnapshot = captureApprovalSecuritySnapshot(store, execution.run, resolveRunPolicy);
-    const response = await execution.ask('approval', {
-      ...baseDetails,
-      presentation: presented.presentation,
-      ...(presented.fullRawArguments && presented.presentation.technical.truncated
-        ? { __fullRawArguments: presented.fullRawArguments }
-        : {}),
-    });
+    const askSignal =
+      options?.signal && options.signal !== execution.signal
+        ? AbortSignal.any([execution.signal, options.signal])
+        : (options?.signal ?? execution.signal);
+    const response = await execution.ask(
+      'approval',
+      {
+        ...baseDetails,
+        presentation: presented.presentation,
+        ...(presented.fullRawArguments && presented.presentation.technical.truncated
+          ? { __fullRawArguments: presented.fullRawArguments }
+          : {}),
+      },
+      askSignal ? { signal: askSignal } : undefined,
+    );
     if (response.decision !== 'allow') throw new HostError('TOOL_APPROVAL_DENIED');
+    if (options?.signal?.aborted) throw new HostError('EXECUTION_CANCELLED');
     enforceLive(execution);
     if (hasPolicyTightenedSince(store, execution.run, preWaitSnapshot, resolveRunPolicy)) {
       throw new HostError('TOOL_POLICY_TIGHTENED');
@@ -543,7 +553,12 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
    * unattended fail-closed telemetry, post-wait TOCTOU checks, and rich attention card
    * presentation with TideHand-controlled tools.
    */
-  async function approveNativeTool(execution: Execution, details: Data): Promise<Data> {
+  async function approveNativeTool(
+    execution: Execution,
+    details: Data,
+    options?: { signal?: AbortSignal },
+  ): Promise<Data> {
+    if (options?.signal?.aborted) throw new HostError('EXECUTION_CANCELLED');
     const rawToolName =
       typeof details.toolName === 'string' && details.toolName.trim()
         ? details.toolName.trim()
@@ -687,13 +702,22 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
       fingerprint: digest([rawToolName, rawInput]),
     });
     nativeReceipt.markWaiting();
-    const response = await execution.ask('approval', {
-      ...baseDetails,
-      presentation: presented.presentation,
-      ...(presented.fullRawArguments && presented.presentation.technical.truncated
-        ? { __fullRawArguments: presented.fullRawArguments }
-        : {}),
-    });
+    const askSignal =
+      options?.signal && options.signal !== execution.signal
+        ? AbortSignal.any([execution.signal, options.signal])
+        : (options?.signal ?? execution.signal);
+    const response = await execution.ask(
+      'approval',
+      {
+        ...baseDetails,
+        presentation: presented.presentation,
+        ...(presented.fullRawArguments && presented.presentation.technical.truncated
+          ? { __fullRawArguments: presented.fullRawArguments }
+          : {}),
+      },
+      askSignal ? { signal: askSignal } : undefined,
+    );
+    if (options?.signal?.aborted) throw new HostError('EXECUTION_CANCELLED');
     enforceLive(execution);
     if (
       response.decision === 'allow' &&

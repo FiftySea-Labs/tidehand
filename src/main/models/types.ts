@@ -207,7 +207,7 @@ export type RuntimeInput = {
   recordUiBlock?(block: UiBlock): void;
   stageGeneratedImage?(params: { name: string; mimeType?: string; bytes: Buffer }): AttachmentMeta;
   onSteerReady?(handler: ((message: PromptMessage) => Promise<boolean>) | undefined): void;
-  callTool(callId: string, name: string, input: Data): Promise<unknown>;
+  callTool(callId: string, name: string, input: Data, options?: { signal?: AbortSignal }): Promise<unknown>;
   ask(details: Data): Promise<Data>;
   askApproval?(details: Data): Promise<Data>;
 };
