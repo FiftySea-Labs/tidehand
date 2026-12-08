@@ -1,20 +1,22 @@
 import { randomUUID } from 'node:crypto';
-import { z } from 'zod';
-import { evaluateToolApprovalPolicy, shouldRequireToolApproval } from '../tools/approval-middleware';
-import { hasFlowExternalDirectoryBinding } from '../policy/flow-directory-scope';
-import { evaluateScheduleReadiness, inspectFlowStaticDelegationRisk } from '../policy/schedule-readiness';
-import type { TrustedSafetyFloorCategory } from '../policy/trusted-policy';
 import {
-  HostError,
   type Data,
   type Execution,
+  HostError,
   type Item,
   type ModelSelection,
   type ObjectRef,
   type Run,
   type Store,
 } from '../../shared/host';
-import { nextPoint, readTiming, type Frequency, type TimePoint, type Timing } from '../schedules/calendar';
+import { STORE_TABLES } from '../../shared/store-tables';
+import { hasFlowExternalDirectoryBinding } from '../policy/flow-directory-scope';
+import {
+  type CallerBotPrivilegeLike,
+  evaluateScheduleReadiness,
+  inspectFlowStaticDelegationRisk,
+} from '../policy/schedule-readiness';
+import type { TrustedSafetyFloorCategory } from '../policy/trusted-policy';
 import {
   canAccessSession,
   getBotGrantMode,
@@ -24,8 +26,32 @@ import {
   isOwnerPolicy,
   type PrincipalAclPolicy,
 } from '../remote/acl';
+import { type Frequency, nextPoint, readTiming, type TimePoint, type Timing } from '../schedules/calendar';
+import {
+  evaluateToolApprovalPolicy,
+  fromApprovalDecision,
+  shouldRequireToolApproval,
+} from '../tools/approval-middleware';
 import type { Flows } from './flows';
-import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
+import {
+  ALL_SCHEDULE_SPECS,
+  SCHEDULE_CREATE_SPEC,
+  SCHEDULE_DELETE_SPEC,
+  SCHEDULE_GET_SPEC,
+  SCHEDULE_LIST_SPEC,
+  SCHEDULE_RUN_NOW_SPEC,
+  SCHEDULE_SET_ENABLED_SPEC,
+  SCHEDULE_TOOL_NAMES,
+  SCHEDULE_UPDATE_SPEC,
+  scheduleCreateSchema,
+  scheduleDeleteSchema,
+  scheduleGetSchema,
+  scheduleListSchema,
+  scheduleRunNowSchema,
+  scheduleSetEnabledSchema,
+  scheduleUpdateSchema,
+} from './schedule-tool-specs';
+import { type BuiltinToolSpec, parseToolArguments } from './tool-registry';
 import {
   isExternalGroupChannel,
   isInteractiveBotMessage,
@@ -33,7 +59,25 @@ import {
   isNonOwnerRun,
 } from './trusted-policy';
 
-const FREQUENCIES = ['once', 'hourly', 'daily', 'weekdays', 'weekly', 'monthly', 'interval', 'cron'] as const;
+export {
+  ALL_SCHEDULE_SPECS,
+  SCHEDULE_CREATE_SPEC,
+  SCHEDULE_DELETE_SPEC,
+  SCHEDULE_GET_SPEC,
+  SCHEDULE_LIST_SPEC,
+  SCHEDULE_RUN_NOW_SPEC,
+  SCHEDULE_SET_ENABLED_SPEC,
+  SCHEDULE_TOOL_NAMES,
+  SCHEDULE_UPDATE_SPEC,
+  scheduleCreateSchema,
+  scheduleDeleteSchema,
+  scheduleGetSchema,
+  scheduleListSchema,
+  scheduleRunNowSchema,
+  scheduleSetEnabledSchema,
+  scheduleUpdateSchema,
+};
+
 const INSTRUCTION_LIST_PREVIEW_CHARS = 1_000;
 
 export type ScheduleRuleRecord = Item &
@@ -105,6 +149,19 @@ function previewNextRuns(timing: Timing, count = 3, after = Date.now()): Array<{
   return results;
 }
 
+function optionalTimingFields(rule: Partial<ScheduleRuleRecord>): Data {
+  return {
+    ...(rule.date ? { date: rule.date } : {}),
+    ...(rule.weekday !== undefined ? { weekday: rule.weekday } : {}),
+    ...(rule.minute !== undefined ? { minute: rule.minute } : {}),
+    ...(rule.dayOfMonth !== undefined ? { dayOfMonth: rule.dayOfMonth } : {}),
+    ...(rule.intervalMinutes !== undefined ? { intervalMinutes: rule.intervalMinutes } : {}),
+    ...(rule.cronExpr ? { cronExpr: rule.cronExpr } : {}),
+    ...(rule.historyScope ? { historyScope: rule.historyScope } : {}),
+    ...(rule.catchUp ? { catchUp: true } : {}),
+  };
+}
+
 function summarizeRule(rule: ScheduleRuleRecord, latestOccurrence?: ScheduleOccurrenceRecord): Data {
   const instructionPreview =
     rule.instruction && rule.instruction.length > INSTRUCTION_LIST_PREVIEW_CHARS
@@ -127,14 +184,7 @@ function summarizeRule(rule: ScheduleRuleRecord, latestOccurrence?: ScheduleOccu
     frequency: rule.frequency,
     time: rule.time,
     timeZone: rule.timeZone,
-    ...(rule.date ? { date: rule.date } : {}),
-    ...(rule.weekday !== undefined ? { weekday: rule.weekday } : {}),
-    ...(rule.minute !== undefined ? { minute: rule.minute } : {}),
-    ...(rule.dayOfMonth !== undefined ? { dayOfMonth: rule.dayOfMonth } : {}),
-    ...(rule.intervalMinutes !== undefined ? { intervalMinutes: rule.intervalMinutes } : {}),
-    ...(rule.cronExpr ? { cronExpr: rule.cronExpr } : {}),
-    ...(rule.historyScope ? { historyScope: rule.historyScope } : {}),
-    ...(rule.catchUp ? { catchUp: true } : {}),
+    ...optionalTimingFields(rule),
     ...(rule.nextAt !== undefined ? { nextAt: rule.nextAt, nextLocal: rule.point?.nominalLocal } : {}),
     ...instructionPreview,
     ...(latestOccurrence
@@ -150,204 +200,8 @@ function summarizeRule(rule: ScheduleRuleRecord, latestOccurrence?: ScheduleOccu
 }
 
 // ---------------------------------------------------------------------------
-// Zod Schemas & Built-in Tool Specifications
+// Schedule Tool Exposure
 // ---------------------------------------------------------------------------
-
-const scheduleFrequencySchema = z.enum(FREQUENCIES);
-const clockTimeSchema = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/, 'Expected 24-hour HH:mm format.');
-const localDateSchema = z.string().regex(/^[2-9]\d{3}-\d{2}-\d{2}$/, 'Expected YYYY-MM-DD local date.');
-
-export const scheduleCreateSchema = z.strictObject({
-  name: z.string().trim().min(1).max(160),
-  mode: z.enum(['bot', 'flow']).optional().describe('bot (default) or flow.'),
-  targetBotId: z
-    .string()
-    .trim()
-    .min(1)
-    .max(180)
-    .optional()
-    .describe('Optional target BOT ID (mode="bot", owner 1:1 only). Omit for current BOT.'),
-  instruction: z.string().trim().min(1).max(16_000).optional().describe('Self-contained prompt (mode="bot").'),
-  bindToCurrentSession: z
-    .boolean()
-    .optional()
-    .describe('Post to chat (default true for current BOT; ignored when targetBotId targets another BOT).'),
-  historyScope: z.enum(['recent', 'none']).optional(),
-  flowId: z.string().trim().min(1).max(180).optional().describe('Flow ID (mode="flow").'),
-  input: z.record(z.string(), z.unknown()).optional(),
-  frequency: scheduleFrequencySchema,
-  time: clockTimeSchema.optional().describe('24h HH:mm.'),
-  date: localDateSchema.optional().describe('YYYY-MM-DD.'),
-  weekday: z.number().int().min(0).max(6).optional().describe('0=Sun..6=Sat.'),
-  minute: z.number().int().min(0).max(59).optional(),
-  dayOfMonth: z.number().int().min(1).max(31).optional(),
-  intervalMinutes: z.number().int().min(5).max(43_200).optional(),
-  cronExpr: z.string().trim().min(1).max(120).optional(),
-  timeZone: z.string().trim().min(1).max(100).optional(),
-  catchUp: z.boolean().optional(),
-  silentByDefault: z
-    .boolean()
-    .optional()
-    .describe('When true, stay silent if nothing meaningful changed instead of posting noise.'),
-  urgent: z.boolean().optional().describe('When true, urgent findings can bypass Quiet Hours.'),
-  enabled: z.boolean().optional(),
-});
-
-export const scheduleListSchema = z.strictObject({
-  scope: z
-    .enum(['self', 'all'])
-    .optional()
-    .describe('Filter to current executor schedules ("self", default) or all active schedules ("all", BOT only).'),
-  botId: z.string().trim().min(1).max(180).optional().describe('Optional target BOT ID filter (BOT only).'),
-  includeDisabled: z.boolean().optional().describe('Include paused/disabled schedules (default true).'),
-});
-
-export const scheduleGetSchema = z.strictObject({
-  scheduleId: z.string().trim().min(1).max(180).describe('Schedule rule ID from schedule_list.'),
-});
-
-export const scheduleUpdateSchema = z.strictObject({
-  scheduleId: z.string().trim().min(1).max(180).describe('Schedule rule ID to update.'),
-  name: z.string().trim().min(1).max(160).optional().describe('Updated schedule name.'),
-  instruction: z
-    .string()
-    .trim()
-    .min(1)
-    .max(16_000)
-    .optional()
-    .describe('Replacement self-contained instruction (mode="bot").'),
-  bindToCurrentSession: z
-    .boolean()
-    .optional()
-    .describe('When true, binds mode="bot" output to the current conversation; when false, unbinds session.'),
-  historyScope: z.enum(['recent', 'none']).optional(),
-  input: z.record(z.string(), z.unknown()).optional().describe('Replacement Flow input object (mode="flow").'),
-  frequency: scheduleFrequencySchema.optional(),
-  time: clockTimeSchema.optional(),
-  date: localDateSchema.optional(),
-  weekday: z.number().int().min(0).max(6).optional(),
-  minute: z.number().int().min(0).max(59).optional(),
-  dayOfMonth: z.number().int().min(1).max(31).optional(),
-  intervalMinutes: z.number().int().min(5).max(43_200).optional(),
-  cronExpr: z.string().trim().min(1).max(120).optional(),
-  timeZone: z.string().trim().min(1).max(100).optional(),
-  catchUp: z.boolean().optional(),
-});
-
-export const scheduleSetEnabledSchema = z.strictObject({
-  scheduleId: z.string().trim().min(1).max(180).describe('Schedule rule ID to pause or resume.'),
-  enabled: z.boolean().describe('True to activate/resume, false to pause.'),
-});
-
-export const scheduleDeleteSchema = z.strictObject({
-  scheduleId: z
-    .string()
-    .trim()
-    .min(1)
-    .max(180)
-    .describe('Schedule rule ID to delete (soft-delete preserving history).'),
-});
-
-export const scheduleRunNowSchema = z.strictObject({
-  scheduleId: z.string().trim().min(1).max(180).describe('Schedule rule ID to trigger immediately.'),
-});
-
-export const SCHEDULE_CREATE_SPEC: BuiltinToolSpec = defineBuiltinTool({
-  name: 'schedule_create',
-  domain: 'schedule',
-  description: 'Create scheduled trigger (bot or flow).',
-  guidance:
-    'Write a self-contained instruction naming tools/sources, steps, and output format; never refer to prior chat as "as before". Omit timeZone to use local host timezone.',
-  schema: scheduleCreateSchema,
-  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-  approvalTier: 'L2_confirm',
-  exposure: 'direct',
-});
-
-export const SCHEDULE_LIST_SPEC: BuiltinToolSpec = defineBuiltinTool({
-  name: 'schedule_list',
-  domain: 'schedule',
-  description:
-    'List existing schedule rules with frequency, enabled state, next trigger time, and last occurrence status (read-only).',
-  guidance:
-    'Call schedule_list before creating a duplicate schedule or before updating/pausing/deleting a rule. If instructionTruncated is true, call schedule_get before schedule_update.',
-  schema: scheduleListSchema,
-  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-  approvalTier: 'L0_auto',
-  exposure: 'deferred',
-});
-
-export const SCHEDULE_GET_SPEC: BuiltinToolSpec = defineBuiltinTool({
-  name: 'schedule_get',
-  domain: 'schedule',
-  description:
-    'Read a single schedule rule in full, including its complete instruction, next 3 scheduled fire times, and recent occurrences (read-only).',
-  schema: scheduleGetSchema,
-  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-  approvalTier: 'L0_auto',
-  exposure: 'deferred',
-});
-
-export const SCHEDULE_UPDATE_SPEC: BuiltinToolSpec = defineBuiltinTool({
-  name: 'schedule_update',
-  domain: 'schedule',
-  description:
-    'Partially update an existing schedule rule (name, instruction, timing, timezone, or Flow input) with explicit user confirmation. Use schedule_set_enabled to pause or resume.',
-  guidance: 'Call schedule_get first so you do not lose parts of an existing instruction when replacing it.',
-  schema: scheduleUpdateSchema,
-  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-  approvalTier: 'L2_confirm',
-  exposure: 'deferred',
-});
-
-export const SCHEDULE_SET_ENABLED_SPEC: BuiltinToolSpec = defineBuiltinTool({
-  name: 'schedule_set_enabled',
-  domain: 'schedule',
-  description:
-    'Pause (enabled=false) or resume (enabled=true) an existing schedule rule with explicit user confirmation.',
-  guidance:
-    'During a scheduled run, only the rule that triggered the current run may be paused; pausing itself lets the current finishing run complete cleanly.',
-  schema: scheduleSetEnabledSchema,
-  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-  approvalTier: 'L2_confirm',
-  exposure: 'deferred',
-});
-
-export const SCHEDULE_DELETE_SPEC: BuiltinToolSpec = defineBuiltinTool({
-  name: 'schedule_delete',
-  domain: 'schedule',
-  description:
-    'Soft-delete a schedule rule so it no longer triggers (preserves execution history). Always requires mandatory user confirmation.',
-  guidance:
-    'Confirm the target scheduleId with schedule_list or schedule_get before deleting. Deleting the rule that triggered the current run lets the current finishing run complete cleanly.',
-  schema: scheduleDeleteSchema,
-  annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
-  approvalTier: 'L3_destructive',
-  exposure: 'deferred',
-});
-
-export const SCHEDULE_RUN_NOW_SPEC: BuiltinToolSpec = defineBuiltinTool({
-  name: 'schedule_run_now',
-  domain: 'schedule',
-  description: 'Trigger an existing schedule rule to run immediately with explicit user confirmation.',
-  guidance: 'Call schedule_list first to confirm the target scheduleId before triggering an immediate run.',
-  schema: scheduleRunNowSchema,
-  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-  approvalTier: 'L2_confirm',
-  exposure: 'deferred',
-});
-
-export const ALL_SCHEDULE_SPECS: readonly BuiltinToolSpec[] = [
-  SCHEDULE_CREATE_SPEC,
-  SCHEDULE_LIST_SPEC,
-  SCHEDULE_GET_SPEC,
-  SCHEDULE_UPDATE_SPEC,
-  SCHEDULE_SET_ENABLED_SPEC,
-  SCHEDULE_DELETE_SPEC,
-  SCHEDULE_RUN_NOW_SPEC,
-];
-
-export const SCHEDULE_TOOL_NAMES = new Set(ALL_SCHEDULE_SPECS.map((spec) => spec.name));
 
 /**
  * Returns the schedule management tools permitted for the current run context.
@@ -428,32 +282,8 @@ function assertWritableRule(run: Run, rule: ScheduleRuleRecord, toolName: string
   }
 }
 
-function resolveTimingWithDefaults(
-  raw: {
-    frequency: Frequency;
-    time?: string;
-    date?: string;
-    weekday?: number;
-    minute?: number;
-    dayOfMonth?: number;
-    intervalMinutes?: number;
-    cronExpr?: string;
-    timeZone?: string;
-  },
-  fallbackZone: string,
-): Timing {
-  const zone = raw.timeZone ?? fallbackZone;
-  return readTiming({
-    frequency: raw.frequency,
-    time: raw.time,
-    date: raw.date,
-    weekday: raw.weekday,
-    minute: raw.minute,
-    dayOfMonth: raw.dayOfMonth,
-    intervalMinutes: raw.intervalMinutes,
-    cronExpr: raw.cronExpr,
-    timeZone: zone,
-  });
+function resolveTimingWithDefaults(raw: Partial<Timing> & { frequency: Frequency }, fallbackZone: string): Timing {
+  return readTiming({ ...raw, timeZone: raw.timeZone ?? fallbackZone });
 }
 
 function stripStaleTimingFields(existing: ScheduleRuleRecord, nextFrequency: Frequency): Data {
@@ -461,22 +291,13 @@ function stripStaleTimingFields(existing: ScheduleRuleRecord, nextFrequency: Fre
     return {
       frequency: existing.frequency,
       time: existing.time,
-      date: existing.date,
-      weekday: existing.weekday,
-      minute: existing.minute,
-      dayOfMonth: existing.dayOfMonth,
-      intervalMinutes: existing.intervalMinutes,
-      cronExpr: existing.cronExpr,
       timeZone: existing.timeZone,
+      ...optionalTimingFields(existing),
     };
   }
   // When frequency changes, retain only clock time and timeZone so incompatible
   // fields (e.g. old weekday/cronExpr/date) do not leak across modes.
-  return {
-    frequency: nextFrequency,
-    time: existing.time,
-    timeZone: existing.timeZone,
-  };
+  return { frequency: nextFrequency, time: existing.time, timeZone: existing.timeZone };
 }
 
 function isScheduleAccessibleToPrincipal(store: Store, rule: ScheduleRuleRecord, policy?: PrincipalAclPolicy): boolean {
@@ -494,6 +315,76 @@ function isScheduleAccessibleToPrincipal(store: Store, rule: ScheduleRuleRecord,
     if (sess && !canAccessSession(policy, botMode, sess)) return false;
   }
   return true;
+}
+
+function evaluateHighRiskScheduleTarget(params: {
+  store: Store;
+  mode: 'bot' | 'flow';
+  callerBotId: string;
+  callerBotRecord?: CallerBotPrivilegeLike;
+  callerWorkspace?: string;
+  targetId: string;
+  targetFlow?: ReturnType<Flows['active']>;
+  flowInput?: Data;
+}): boolean {
+  if (params.mode === 'bot') return params.targetId !== params.callerBotId;
+  const flow = params.targetFlow;
+  if (!flow) return true;
+  const flowDelegationRisk = inspectFlowStaticDelegationRisk(params.store, flow, params.callerBotRecord);
+  return (
+    flow.allowWorkspaceWrite === true ||
+    flow.allowShell === true ||
+    flow.permissionPolicy === 'trusted' ||
+    hasFlowExternalDirectoryBinding(flow, params.callerWorkspace, params.flowInput) ||
+    flowDelegationRisk.hasCrossObjectBinding ||
+    flowDelegationRisk.escalatesPrivilege
+  );
+}
+
+function resolveCallerBot(store: Store, botId: string) {
+  const record = store.get<
+    Item & {
+      name?: string;
+      workspacePath?: string;
+      permissionPolicy?: 'ask' | 'workspace_auto' | 'trusted';
+      allowShell?: boolean;
+    }
+  >(STORE_TABLES.bots, botId);
+  const workspacePath =
+    typeof record?.workspacePath === 'string' && record.workspacePath.trim() ? record.workspacePath.trim() : undefined;
+  return { record, workspacePath };
+}
+
+function resolveScheduleMutationApproval(params: {
+  baseTier: BuiltinToolSpec['approvalTier'];
+  highRisk: boolean;
+  trustedAutoApprove: boolean;
+  directApply: boolean;
+  nonOwner: boolean;
+  isGroupChannel: boolean;
+  destinationOverride: string;
+  sensitiveReason: string;
+}) {
+  const decision = evaluateToolApprovalPolicy({
+    approvalTier: params.highRisk ? 'L3_destructive' : params.baseTier,
+    ctx: {
+      trustedAutoApprove: params.trustedAutoApprove,
+      directApplyAllowed: params.directApply,
+      nonOwnerRun: params.nonOwner,
+      isGroupChannel: params.isGroupChannel,
+    },
+    allowDirectApplyWithUndo: !params.highRisk,
+    destructive: params.highRisk,
+    ...(params.highRisk ? { safetyFloorCategory: 'privilege_escalation' as const } : {}),
+  });
+  return {
+    requiresApproval: decision.requiresApproval,
+    options: {
+      destinationOverride: params.destinationOverride,
+      sensitiveReason: params.sensitiveReason,
+      ...(params.highRisk ? fromApprovalDecision(decision) : {}),
+    },
+  };
 }
 
 export async function executeScheduleTool(
@@ -609,16 +500,9 @@ export async function executeScheduleTool(
         frequency: rule.frequency,
         time: rule.time,
         timeZone: rule.timeZone,
-        ...(rule.date ? { date: rule.date } : {}),
-        ...(rule.weekday !== undefined ? { weekday: rule.weekday } : {}),
-        ...(rule.minute !== undefined ? { minute: rule.minute } : {}),
-        ...(rule.dayOfMonth !== undefined ? { dayOfMonth: rule.dayOfMonth } : {}),
-        ...(rule.intervalMinutes !== undefined ? { intervalMinutes: rule.intervalMinutes } : {}),
-        ...(rule.cronExpr ? { cronExpr: rule.cronExpr } : {}),
+        ...optionalTimingFields(rule),
         ...(rule.instruction !== undefined ? { instruction: rule.instruction } : {}),
-        ...(rule.historyScope ? { historyScope: rule.historyScope } : {}),
         ...(rule.input ? { input: rule.input } : {}),
-        ...(rule.catchUp ? { catchUp: true } : {}),
         ...(rule.nextAt !== undefined ? { nextAt: rule.nextAt } : {}),
       },
       nextRuns,
@@ -641,23 +525,12 @@ export async function executeScheduleTool(
     }
 
     const botId = run.request.executor.id;
-    const callerBotRecord = store.get<
-      Item & {
-        name?: string;
-        workspacePath?: string;
-        permissionPolicy?: 'ask' | 'workspace_auto' | 'trusted';
-        allowShell?: boolean;
-      }
-    >('bots', botId);
-    const callerWorkspace =
-      typeof callerBotRecord?.workspacePath === 'string' && callerBotRecord.workspacePath.trim()
-        ? callerBotRecord.workspacePath.trim()
-        : undefined;
+    const { record: callerBotRecord, workspacePath: callerWorkspace } = resolveCallerBot(store, botId);
     let targetId = botId;
     let targetLabel = 'Current BOT';
     let sessionId: string | undefined;
     let validatedInput: Data | undefined;
-    let highRiskScheduleTarget = false;
+    let targetFlow: ReturnType<Flows['active']> | undefined;
 
     if (mode === 'bot') {
       if (!input.instruction?.trim()) {
@@ -682,7 +555,6 @@ export async function executeScheduleTool(
         if (targetBot.archived === true) throw new HostError('BOT_ARCHIVED', { botId: requestedBotId });
         targetId = targetBot.id;
         targetLabel = typeof targetBot.name === 'string' ? `BOT · ${targetBot.name}` : `BOT · ${targetBot.id}`;
-        highRiskScheduleTarget = true;
       } else {
         if (input.bindToCurrentSession !== false && typeof run.request.target.sessionId === 'string') {
           const session = store.get('bot_sessions', run.request.target.sessionId);
@@ -700,23 +572,22 @@ export async function executeScheduleTool(
           reason: 'mode="flow" requires an active flowId from list_flows',
         });
       }
-      const flow = flows.active(input.flowId);
-      validatedInput = flows.prepareInput(flow, input.input ?? {});
-      targetId = flow.id;
-      targetLabel = `Flow · ${flow.name}`;
-      const flowExternalWs = hasFlowExternalDirectoryBinding(flow, callerWorkspace, validatedInput);
-      const flowDelegationRisk = inspectFlowStaticDelegationRisk(store, flow, callerBotRecord);
-      if (
-        flow.allowWorkspaceWrite === true ||
-        flow.allowShell === true ||
-        flow.permissionPolicy === 'trusted' ||
-        flowExternalWs ||
-        flowDelegationRisk.hasCrossObjectBinding ||
-        flowDelegationRisk.escalatesPrivilege
-      ) {
-        highRiskScheduleTarget = true;
-      }
+      targetFlow = flows.active(input.flowId);
+      validatedInput = flows.prepareInput(targetFlow, input.input ?? {});
+      targetId = targetFlow.id;
+      targetLabel = `Flow · ${targetFlow.name}`;
     }
+
+    const highRiskScheduleTarget = evaluateHighRiskScheduleTarget({
+      store,
+      mode,
+      callerBotId: botId,
+      callerBotRecord,
+      callerWorkspace,
+      targetId,
+      targetFlow,
+      flowInput: validatedInput,
+    });
 
     const nextRuns = enabled ? previewNextRuns(timing, 3, now) : [];
     const approvalPreview: Data = {
@@ -727,11 +598,7 @@ export async function executeScheduleTool(
       frequency: timing.frequency,
       time: timing.time,
       timeZone: timing.timeZone,
-      ...(timing.date ? { date: timing.date } : {}),
-      ...(timing.weekday !== undefined ? { weekday: timing.weekday } : {}),
-      ...(timing.dayOfMonth !== undefined ? { dayOfMonth: timing.dayOfMonth } : {}),
-      ...(timing.intervalMinutes !== undefined ? { intervalMinutes: timing.intervalMinutes } : {}),
-      ...(timing.cronExpr ? { cronExpr: timing.cronExpr } : {}),
+      ...optionalTimingFields(timing),
       enabled,
       nextRuns: nextRuns.map((item) => item.local),
       ...(mode === 'bot'
@@ -739,18 +606,19 @@ export async function executeScheduleTool(
         : { flowId: targetId, input: validatedInput }),
     };
 
-    const requiresCreateApproval = shouldRequireToolApproval({
-      approvalTier: SCHEDULE_CREATE_SPEC.approvalTier,
+    const createApproval = resolveScheduleMutationApproval({
+      baseTier: SCHEDULE_CREATE_SPEC.approvalTier,
+      highRisk: highRiskScheduleTarget,
       trustedAutoApprove,
-      directApplyAllowed: directApply,
-      allowDirectApplyWithUndo: !highRiskScheduleTarget,
+      directApply,
+      nonOwner,
+      isGroupChannel: isExternalGroupChannel(run),
+      destinationOverride: `Schedule (${input.name} · ${targetLabel})`,
+      sensitiveReason: 'SCHEDULE_CREATE_APPROVAL',
     });
+    const requiresCreateApproval = createApproval.requiresApproval;
     if (requiresCreateApproval) {
-      await approveAction(name, approvalPreview, {
-        destinationOverride: `Schedule (${input.name} · ${targetLabel})`,
-        sensitiveReason: 'SCHEDULE_CREATE_APPROVAL',
-        ...(highRiskScheduleTarget ? { riskLevel: 'high' as const } : {}),
-      });
+      await approveAction(name, approvalPreview, createApproval.options);
     }
 
     const commitNow = Date.now();
@@ -858,10 +726,32 @@ export async function executeScheduleTool(
     }
 
     let nextFlowInput = existing.input;
-    if (existing.mode === 'flow' && input.input !== undefined) {
-      const flow = flows.active(existing.targetId);
-      nextFlowInput = flows.prepareInput(flow, input.input);
+    let targetFlow: ReturnType<Flows['active']> | undefined;
+    if (existing.mode === 'flow') {
+      if (input.input !== undefined) {
+        targetFlow = flows.active(existing.targetId);
+        nextFlowInput = flows.prepareInput(targetFlow, input.input);
+      } else {
+        try {
+          targetFlow = flows.active(existing.targetId);
+        } catch {
+          targetFlow = undefined;
+        }
+      }
     }
+
+    const callerBotId = run.request.executor.id;
+    const { record: callerBotRecord, workspacePath: callerWorkspace } = resolveCallerBot(store, callerBotId);
+    const highRiskScheduleTarget = evaluateHighRiskScheduleTarget({
+      store,
+      mode: existing.mode,
+      callerBotId,
+      callerBotRecord,
+      callerWorkspace,
+      targetId: existing.targetId,
+      targetFlow,
+      flowInput: nextFlowInput,
+    });
 
     const now = Date.now();
     const previewPoint = existing.enabled ? nextPoint(mergedTiming, now) : undefined;
@@ -870,12 +760,17 @@ export async function executeScheduleTool(
     }
     const nextRuns = existing.enabled ? previewNextRuns(mergedTiming, 3, now) : [];
 
-    const requiresUpdateApproval = shouldRequireToolApproval({
-      approvalTier: SCHEDULE_UPDATE_SPEC.approvalTier,
+    const updateApproval = resolveScheduleMutationApproval({
+      baseTier: SCHEDULE_UPDATE_SPEC.approvalTier,
+      highRisk: highRiskScheduleTarget,
       trustedAutoApprove,
-      directApplyAllowed: directApply,
-      allowDirectApplyWithUndo: true,
+      directApply,
+      nonOwner,
+      isGroupChannel: isExternalGroupChannel(run),
+      destinationOverride: `Schedule (${nextName})`,
+      sensitiveReason: 'SCHEDULE_UPDATE_APPROVAL',
     });
+    const requiresUpdateApproval = updateApproval.requiresApproval;
     if (requiresUpdateApproval) {
       await approveAction(
         name,
@@ -887,11 +782,9 @@ export async function executeScheduleTool(
           timeZone: mergedTiming.timeZone,
           nextRuns: nextRuns.map((item) => item.local),
           ...(input.instruction !== undefined ? { instruction: input.instruction.slice(0, 400) } : {}),
+          ...(existing.mode === 'flow' && input.input !== undefined ? { input: nextFlowInput } : {}),
         },
-        {
-          destinationOverride: `Schedule (${nextName})`,
-          sensitiveReason: 'SCHEDULE_UPDATE_APPROVAL',
-        },
+        updateApproval.options,
       );
     }
 
@@ -989,14 +882,41 @@ export async function executeScheduleTool(
       run.request.origin?.scheduleId === existing.id &&
       input.enabled === false;
 
-    const requiresToggleApproval =
-      !isSelfPauseOwnSchedule &&
-      shouldRequireToolApproval({
-        approvalTier: SCHEDULE_SET_ENABLED_SPEC.approvalTier,
-        trustedAutoApprove,
-        directApplyAllowed: directApply,
-        allowDirectApplyWithUndo: true,
+    let highRiskEnableTarget = false;
+    if (input.enabled) {
+      let targetFlow: ReturnType<Flows['active']> | undefined;
+      if (existing.mode === 'flow') {
+        try {
+          targetFlow = flows.active(existing.targetId);
+        } catch {
+          targetFlow = undefined;
+        }
+      }
+      const callerBotId = run.request.executor.id;
+      const { record: callerBotRecord, workspacePath: callerWorkspace } = resolveCallerBot(store, callerBotId);
+      highRiskEnableTarget = evaluateHighRiskScheduleTarget({
+        store,
+        mode: existing.mode,
+        callerBotId,
+        callerBotRecord,
+        callerWorkspace,
+        targetId: existing.targetId,
+        targetFlow,
+        flowInput: existing.input,
       });
+    }
+
+    const toggleApproval = resolveScheduleMutationApproval({
+      baseTier: SCHEDULE_SET_ENABLED_SPEC.approvalTier,
+      highRisk: highRiskEnableTarget,
+      trustedAutoApprove,
+      directApply,
+      nonOwner,
+      isGroupChannel: isExternalGroupChannel(run),
+      destinationOverride: `Schedule (${existing.name})`,
+      sensitiveReason: input.enabled ? 'SCHEDULE_RESUME_APPROVAL' : 'SCHEDULE_PAUSE_APPROVAL',
+    });
+    const requiresToggleApproval = !isSelfPauseOwnSchedule && toggleApproval.requiresApproval;
     if (requiresToggleApproval) {
       await approveAction(
         name,
@@ -1006,10 +926,7 @@ export async function executeScheduleTool(
           enabled: input.enabled,
           ...(input.enabled ? { nextRuns: nextRuns.map((item) => item.local) } : {}),
         },
-        {
-          destinationOverride: `Schedule (${existing.name})`,
-          sensitiveReason: input.enabled ? 'SCHEDULE_RESUME_APPROVAL' : 'SCHEDULE_PAUSE_APPROVAL',
-        },
+        toggleApproval.options,
       );
     }
 

@@ -6,10 +6,10 @@ import type { ToolAnnotations } from '../../shared/host';
  * non-destructive prefixes like `dropbox` or `dropdown` are never misclassified.
  */
 export const destructiveToolPattern =
-  /(?:^|[_.\-/])(?:delete|remove|unlink|rmdir|trash|erase|drop|destroy|purge)(?:$|[_.\-/])/i;
+  /(?:^|[_.\-/])(?:deletes?|removes?|unlink|rmdir|rm|trash|erase|drops?|destroys?|purges?|truncate|wipe|shred|revoke|terminate|kill|nuke|force[_.\-/]?push)(?:$|[_.\-/])/i;
 
 function normalizeIdentifierWords(name: string): string {
-  return name.replace(/([a-z0-9])([A-Z])/g, '$1_$2');
+  return name.replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2').replace(/([a-z0-9])([A-Z])/g, '$1_$2');
 }
 
 export type McpDestructiveClass = 'none' | 'mutating_hint' | 'irreversible';

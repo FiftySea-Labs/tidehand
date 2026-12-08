@@ -1,0 +1,192 @@
+import { z } from 'zod';
+import { type BuiltinToolSpec, defineBuiltinTool } from './tool-registry';
+
+const FREQUENCIES = ['once', 'hourly', 'daily', 'weekdays', 'weekly', 'monthly', 'interval', 'cron'] as const;
+
+const scheduleFrequencySchema = z.enum(FREQUENCIES);
+const clockTimeSchema = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/, 'Expected 24-hour HH:mm format.');
+const localDateSchema = z.string().regex(/^[2-9]\d{3}-\d{2}-\d{2}$/, 'Expected YYYY-MM-DD local date.');
+const scheduleIdString = z.string().trim().min(1).max(180);
+
+export const scheduleCreateSchema = z.strictObject({
+  name: z.string().trim().min(1).max(160),
+  mode: z.enum(['bot', 'flow']).optional().describe('bot (default) or flow.'),
+  targetBotId: scheduleIdString
+    .optional()
+    .describe('Optional target BOT ID (mode="bot", owner 1:1 only). Omit for current BOT.'),
+  instruction: z.string().trim().min(1).max(16_000).optional().describe('Self-contained prompt (mode="bot").'),
+  bindToCurrentSession: z
+    .boolean()
+    .optional()
+    .describe('Post to chat (default true for current BOT; ignored when targetBotId targets another BOT).'),
+  historyScope: z.enum(['recent', 'none']).optional(),
+  flowId: scheduleIdString.optional().describe('Flow ID (mode="flow").'),
+  input: z.record(z.string(), z.unknown()).optional(),
+  frequency: scheduleFrequencySchema,
+  time: clockTimeSchema.optional().describe('24h HH:mm.'),
+  date: localDateSchema.optional().describe('YYYY-MM-DD.'),
+  weekday: z.number().int().min(0).max(6).optional().describe('0=Sun..6=Sat.'),
+  minute: z.number().int().min(0).max(59).optional(),
+  dayOfMonth: z.number().int().min(1).max(31).optional(),
+  intervalMinutes: z.number().int().min(5).max(43_200).optional(),
+  cronExpr: z.string().trim().min(1).max(120).optional(),
+  timeZone: z.string().trim().min(1).max(100).optional(),
+  catchUp: z.boolean().optional(),
+  silentByDefault: z
+    .boolean()
+    .optional()
+    .describe('When true, stay silent if nothing meaningful changed instead of posting noise.'),
+  urgent: z.boolean().optional().describe('When true, urgent findings can bypass Quiet Hours.'),
+  enabled: z.boolean().optional(),
+});
+
+export const scheduleListSchema = z.strictObject({
+  scope: z
+    .enum(['self', 'all'])
+    .optional()
+    .describe('Filter to current executor schedules ("self", default) or all active schedules ("all", BOT only).'),
+  botId: scheduleIdString.optional().describe('Optional target BOT ID filter (BOT only).'),
+  includeDisabled: z.boolean().optional().describe('Include paused/disabled schedules (default true).'),
+});
+
+export const scheduleGetSchema = z.strictObject({
+  scheduleId: scheduleIdString.describe('Schedule rule ID from schedule_list.'),
+});
+
+export const scheduleUpdateSchema = z.strictObject({
+  scheduleId: scheduleIdString.describe('Schedule rule ID to update.'),
+  name: z.string().trim().min(1).max(160).optional().describe('Updated schedule name.'),
+  instruction: z
+    .string()
+    .trim()
+    .min(1)
+    .max(16_000)
+    .optional()
+    .describe('Replacement self-contained instruction (mode="bot").'),
+  bindToCurrentSession: z
+    .boolean()
+    .optional()
+    .describe('When true, binds mode="bot" output to the current conversation; when false, unbinds session.'),
+  historyScope: z.enum(['recent', 'none']).optional(),
+  input: z.record(z.string(), z.unknown()).optional().describe('Replacement Flow input object (mode="flow").'),
+  frequency: scheduleFrequencySchema.optional(),
+  time: clockTimeSchema.optional(),
+  date: localDateSchema.optional(),
+  weekday: z.number().int().min(0).max(6).optional(),
+  minute: z.number().int().min(0).max(59).optional(),
+  dayOfMonth: z.number().int().min(1).max(31).optional(),
+  intervalMinutes: z.number().int().min(5).max(43_200).optional(),
+  cronExpr: z.string().trim().min(1).max(120).optional(),
+  timeZone: z.string().trim().min(1).max(100).optional(),
+  catchUp: z.boolean().optional(),
+});
+
+export const scheduleSetEnabledSchema = z.strictObject({
+  scheduleId: scheduleIdString.describe('Schedule rule ID to pause or resume.'),
+  enabled: z.boolean().describe('True to activate/resume, false to pause.'),
+});
+
+export const scheduleDeleteSchema = z.strictObject({
+  scheduleId: scheduleIdString.describe('Schedule rule ID to delete (soft-delete preserving history).'),
+});
+
+export const scheduleRunNowSchema = z.strictObject({
+  scheduleId: scheduleIdString.describe('Schedule rule ID to trigger immediately.'),
+});
+
+export const SCHEDULE_CREATE_SPEC: BuiltinToolSpec = defineBuiltinTool({
+  name: 'schedule_create',
+  domain: 'schedule',
+  description: 'Create scheduled trigger (bot or flow).',
+  guidance:
+    'Write a self-contained instruction naming tools/sources, steps, and output format; never refer to prior chat as "as before". Omit timeZone to use local host timezone.',
+  schema: scheduleCreateSchema,
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  approvalTier: 'L2_confirm',
+  exposure: 'direct',
+});
+
+export const SCHEDULE_LIST_SPEC: BuiltinToolSpec = defineBuiltinTool({
+  name: 'schedule_list',
+  domain: 'schedule',
+  description:
+    'List existing schedule rules with frequency, enabled state, next trigger time, and last occurrence status (read-only).',
+  guidance:
+    'Call schedule_list before creating a duplicate schedule or before updating/pausing/deleting a rule. If instructionTruncated is true, call schedule_get before schedule_update.',
+  schema: scheduleListSchema,
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  approvalTier: 'L0_auto',
+  exposure: 'deferred',
+});
+
+export const SCHEDULE_GET_SPEC: BuiltinToolSpec = defineBuiltinTool({
+  name: 'schedule_get',
+  domain: 'schedule',
+  description:
+    'Read a single schedule rule in full, including its complete instruction, next 3 scheduled fire times, and recent occurrences (read-only).',
+  schema: scheduleGetSchema,
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  approvalTier: 'L0_auto',
+  exposure: 'deferred',
+});
+
+export const SCHEDULE_UPDATE_SPEC: BuiltinToolSpec = defineBuiltinTool({
+  name: 'schedule_update',
+  domain: 'schedule',
+  description:
+    'Partially update an existing schedule rule (name, instruction, timing, timezone, or Flow input) with explicit user confirmation. Use schedule_set_enabled to pause or resume.',
+  guidance: 'Call schedule_get first so you do not lose parts of an existing instruction when replacing it.',
+  schema: scheduleUpdateSchema,
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  approvalTier: 'L2_confirm',
+  exposure: 'deferred',
+});
+
+export const SCHEDULE_SET_ENABLED_SPEC: BuiltinToolSpec = defineBuiltinTool({
+  name: 'schedule_set_enabled',
+  domain: 'schedule',
+  description:
+    'Pause (enabled=false) or resume (enabled=true) an existing schedule rule with explicit user confirmation.',
+  guidance:
+    'During a scheduled run, only the rule that triggered the current run may be paused; pausing itself lets the current finishing run complete cleanly.',
+  schema: scheduleSetEnabledSchema,
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  approvalTier: 'L2_confirm',
+  exposure: 'deferred',
+});
+
+export const SCHEDULE_DELETE_SPEC: BuiltinToolSpec = defineBuiltinTool({
+  name: 'schedule_delete',
+  domain: 'schedule',
+  description:
+    'Soft-delete a schedule rule so it no longer triggers (preserves execution history). Always requires mandatory user confirmation.',
+  guidance:
+    'Confirm the target scheduleId with schedule_list or schedule_get before deleting. Deleting the rule that triggered the current run lets the current finishing run complete cleanly.',
+  schema: scheduleDeleteSchema,
+  annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+  approvalTier: 'L3_destructive',
+  exposure: 'deferred',
+});
+
+export const SCHEDULE_RUN_NOW_SPEC: BuiltinToolSpec = defineBuiltinTool({
+  name: 'schedule_run_now',
+  domain: 'schedule',
+  description: 'Trigger an existing schedule rule to run immediately with explicit user confirmation.',
+  guidance: 'Call schedule_list first to confirm the target scheduleId before triggering an immediate run.',
+  schema: scheduleRunNowSchema,
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  approvalTier: 'L2_confirm',
+  exposure: 'deferred',
+});
+
+export const ALL_SCHEDULE_SPECS: readonly BuiltinToolSpec[] = [
+  SCHEDULE_CREATE_SPEC,
+  SCHEDULE_LIST_SPEC,
+  SCHEDULE_GET_SPEC,
+  SCHEDULE_UPDATE_SPEC,
+  SCHEDULE_SET_ENABLED_SPEC,
+  SCHEDULE_DELETE_SPEC,
+  SCHEDULE_RUN_NOW_SPEC,
+];
+
+export const SCHEDULE_TOOL_NAMES = new Set(ALL_SCHEDULE_SPECS.map((spec) => spec.name));

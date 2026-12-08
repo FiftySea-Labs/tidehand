@@ -662,9 +662,7 @@ test('portability.importEntity rejects zip bombs (entry count, per-entry size, t
     assert.throws(
       () => domains.handlers['portability.importEntity']!({ zipBase64: Buffer.from(spoofed5MiB).toString('base64') }),
       (err: unknown) =>
-        err instanceof HostError &&
-        err.code === 'INVALID_PORTABLE_PACKAGE' &&
-        err.details?.reason === 'entry_too_large',
+        err instanceof HostError && err.code === 'INVALID_PORTABLE_PACKAGE' && err.details?.reason === 'size_mismatch',
     );
 
     // 5b. Smaller spoofed originalSize (actual 200 bytes vs claimed 10 bytes) rejected with size_mismatch.

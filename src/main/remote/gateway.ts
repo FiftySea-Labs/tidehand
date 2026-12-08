@@ -382,7 +382,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
       effectiveInput = {
         ...sanitizedInput,
         ...(typeof sanitizedInput.limit !== 'number' ? { limit: 60 } : {}),
-        origin: { principalId: policy.principalId },
+        origin: { principalId: policy.id },
       };
     }
     let privilegeElevation: RemotePrivilegeElevationChange | undefined;
@@ -687,6 +687,16 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
     send: (reply: RemoteMessage) => void,
   ): Promise<void> {
     if (message.kind === 'session.hello') {
+      const blockedBeforeHello = getDeviceBlockedCode(device.deviceId);
+      if (blockedBeforeHello) {
+        send({
+          kind: 'rpc.result',
+          id: 'session.hello',
+          ok: false,
+          error: { code: blockedBeforeHello },
+        });
+        return;
+      }
       const minClientVersion = deps.minClientVersion ?? MIN_SUPPORTED_MOBILE_VERSION;
       const compat = evaluateHandshakeCompatibility({
         hostProtocolVersion: REMOTE_PROTOCOL_VERSION,
@@ -721,10 +731,20 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
       for (const cap of message.capabilities) {
         if (hostCapabilities.has(cap)) agreed.add(cap);
       }
-      deviceCapabilities.set(device.deviceId, agreed);
-      eventBus.registerSink(device.deviceId, (ev) => send(ev), device.transportMode, agreed);
       const hostHash = computeAllowlistHash(agreed);
       const identity = await deps.getHostIdentity();
+      const blockedAfterHello = getDeviceBlockedCode(device.deviceId);
+      if (blockedAfterHello) {
+        send({
+          kind: 'rpc.result',
+          id: 'session.hello',
+          ok: false,
+          error: { code: blockedAfterHello },
+        });
+        return;
+      }
+      deviceCapabilities.set(device.deviceId, agreed);
+      eventBus.registerSink(device.deviceId, (ev) => send(ev), device.transportMode, agreed);
       const policy = resolvePolicyForDevice(device);
       const liveLanHints = (deps.getLanHints?.() ?? [])
         .filter((item) => typeof item === 'string' && item.trim().length > 0)
@@ -757,6 +777,11 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
     if (message.kind === 'topic.subscribe') {
       if (!deps.isEnabled()) {
         send({ kind: 'rpc.result', id: message.id, ok: false, error: { code: 'REMOTE_DISABLED' } });
+        return;
+      }
+      const blocked = getDeviceBlockedCode(device.deviceId);
+      if (blocked) {
+        send({ kind: 'rpc.result', id: message.id, ok: false, error: { code: blocked } });
         return;
       }
       const policy = resolvePolicyForDevice(device);
@@ -796,6 +821,17 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
           receivedIndex: message.index,
           ok: false,
           errorCode: 'REMOTE_DISABLED',
+        });
+        return;
+      }
+      const blocked = getDeviceBlockedCode(device.deviceId);
+      if (blocked) {
+        send({
+          kind: 'bulk.ack',
+          transferId: message.transferId,
+          receivedIndex: message.index,
+          ok: false,
+          errorCode: blocked,
         });
         return;
       }

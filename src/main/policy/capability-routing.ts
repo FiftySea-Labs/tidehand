@@ -94,8 +94,10 @@ export function isExternalMcpToolSuppressed(
   if (!toolName) return false;
   const trimmed = toolName.trim();
   if (!trimmed) return false;
-  const mcpMatch = /^(?:mcp__)?(.+?)__.+$/iu.exec(trimmed);
-  const candidateServer = mcpMatch?.[1]?.trim();
+  const withoutPrefix = trimmed.slice(0, 5).toLowerCase() === 'mcp__' ? trimmed.slice(5) : trimmed;
+  const sepIdx = withoutPrefix.indexOf('__');
+  if (sepIdx <= 0 || sepIdx + 2 >= withoutPrefix.length) return false;
+  const candidateServer = withoutPrefix.slice(0, sepIdx).trim();
   if (!candidateServer || candidateServer.toLowerCase() === 'tidehand') return false;
   const normalizedCandidate = normalizeMcpServerKey(candidateServer);
   const spacedCandidate = candidateServer.replace(/[_-]+/g, ' ');

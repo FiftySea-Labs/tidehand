@@ -9,8 +9,8 @@
 import { createHash } from 'node:crypto';
 import { lstat, readdir, readFile } from 'node:fs/promises';
 import { extname, join, relative } from 'node:path';
-import { strFromU8, unzipSync } from 'fflate';
 import { HostError } from '../../shared/host';
+import { BoundedZipError, extractBoundedZip, isZipMagic } from '../policy/bounded-zip';
 import { DEFAULT_FS_READ_TIMEOUT_MS, DEFAULT_FS_SCAN_TIMEOUT_MS, withFsTimeout } from './fs-async-guard';
 import { isSensitiveWorkspacePath } from '../policy/sensitive-paths';
 import { parseSkillFrontmatter } from '../skills/frontmatter';
@@ -20,7 +20,13 @@ import {
   MAX_SKILL_PACKAGE_FILES,
 } from '../skills/limits';
 
-export { MAX_SKILL_ARCHIVE_BYTES, MAX_SKILL_MD_PACKAGE_BYTES, MAX_SKILL_PACKAGE_FILES, parseSkillFrontmatter };
+export {
+  isZipMagic,
+  MAX_SKILL_ARCHIVE_BYTES,
+  MAX_SKILL_MD_PACKAGE_BYTES,
+  MAX_SKILL_PACKAGE_FILES,
+  parseSkillFrontmatter,
+};
 
 const FINDER_METADATA_FILE = '.DS_Store';
 const RUNTIME_CACHE_FOLDERS = new Set(['__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache']);
@@ -54,17 +60,6 @@ export interface InspectedSkillPackage {
   fileNames: string[];
   scriptFiles: string[];
   totalBytes: number;
-}
-
-export function isZipMagic(bytes: Uint8Array): boolean {
-  return (
-    bytes.byteLength >= 4 &&
-    bytes[0] === 0x50 &&
-    bytes[1] === 0x4b &&
-    ((bytes[2] === 0x03 && bytes[3] === 0x04) ||
-      (bytes[2] === 0x05 && bytes[3] === 0x06) ||
-      (bytes[2] === 0x07 && bytes[3] === 0x08))
-  );
 }
 
 export function isUnsafeSkillArchivePath(rawName: string): boolean {
@@ -107,47 +102,9 @@ function isIgnorableArchiveEntry(rawName: string): boolean {
   return false;
 }
 
-function inspectZipCentralDirectory(bytes: Uint8Array): { executable: Set<string>; symlinks: Set<string> } {
-  const u16 = (at: number) => (bytes[at] ?? 0) | ((bytes[at + 1] ?? 0) << 8);
-  const u32 = (at: number) => (u16(at) | (u16(at + 2) << 16)) >>> 0;
-  const executable = new Set<string>();
-  const symlinks = new Set<string>();
-  let end = bytes.byteLength - 22;
-  while (end > 0 && u32(end) !== 0x06054b50) end -= 1;
-  if (end < 0 || u32(end) !== 0x06054b50) return { executable, symlinks };
-  let count = u16(end + 8);
-  let offset = u32(end + 16);
-  if (end >= 20 && u32(end - 20) === 0x07064b50) {
-    const zip64End = u32(end - 12);
-    if (zip64End + 56 <= bytes.byteLength && u32(zip64End) === 0x06064b50) {
-      count = u32(zip64End + 32);
-      offset = u32(zip64End + 48);
-    }
-  }
-  for (let index = 0; index < count && offset + 46 <= bytes.byteLength && u32(offset) === 0x02014b50; index += 1) {
-    const os = bytes[offset + 5];
-    const nameLength = u16(offset + 28);
-    const extraLength = u16(offset + 30);
-    const commentLength = u16(offset + 32);
-    if (offset + 46 + nameLength > bytes.byteLength) break;
-    const name = strFromU8(bytes.subarray(offset + 46, offset + 46 + nameLength), !(u16(offset + 8) & 0x800));
-    if (os === 3 || os === 19) {
-      const mode = u32(offset + 38) >>> 16;
-      const fileType = mode & 0o170000;
-      if (fileType === 0o120000) {
-        symlinks.add(name);
-      } else if (mode & 0o111) {
-        executable.add(name);
-      }
-    }
-    offset += 46 + nameLength + extraLength + commentLength;
-  }
-  return { executable, symlinks };
-}
-
 /**
- * Safely unpacks and validates a ZIP skill package buffer using pre-decompression
- * entry count and expanded size bounds.
+ * Safely unpacks and validates a ZIP skill package buffer using the shared bounded ZIP reader
+ * with Central Directory bounds, symlink/path-traversal rejection, and bounded inflate.
  */
 export function readSkillArchive(bytes: Uint8Array): SkillPackageContent {
   if (!bytes.byteLength) {
@@ -163,32 +120,55 @@ export function readSkillArchive(bytes: Uint8Array): SkillPackageContent {
     throw new HostError('SKILL_ARCHIVE_INVALID', { reason: 'File is not a valid ZIP archive.' });
   }
 
-  let raw: Record<string, Uint8Array>;
+  let extracted: ReturnType<typeof extractBoundedZip>;
   try {
-    let expandedSize = 0;
-    let fileCount = 0;
-    raw = unzipSync(bytes, {
-      filter: (file) => {
-        if (isIgnorableArchiveEntry(file.name)) return false;
-        fileCount += 1;
-        expandedSize += file.originalSize;
-        if (fileCount > MAX_SKILL_PACKAGE_FILES || expandedSize > MAX_SKILL_ARCHIVE_BYTES) {
-          throw new Error('ARCHIVE_LIMITS_EXCEEDED');
-        }
-        return true;
-      },
+    extracted = extractBoundedZip(bytes, {
+      maxEntries: MAX_SKILL_PACKAGE_FILES,
+      maxTotalCdEntries: MAX_SKILL_PACKAGE_FILES * 8,
+      maxEntryBytes: MAX_SKILL_ARCHIVE_BYTES,
+      maxTotalBytes: MAX_SKILL_ARCHIVE_BYTES,
+      maxCompressionRatio: 100,
+      selectEntry: (name) => !isIgnorableArchiveEntry(name),
+      checkUnselectedLimits: false,
+      rejectUnsafePaths: true,
+      rejectSymlinks: true,
     });
   } catch (err) {
-    if (err instanceof Error && err.message === 'ARCHIVE_LIMITS_EXCEEDED') {
-      throw new HostError('RESOURCE_TOO_LARGE', {
-        maxBytes: MAX_SKILL_ARCHIVE_BYTES,
-        reason: `Skill archive exceeds limits (max ${MAX_SKILL_PACKAGE_FILES} files or ${MAX_SKILL_ARCHIVE_BYTES} bytes expanded).`,
-      });
+    if (err instanceof BoundedZipError) {
+      if (err.reason === 'symlink_entry') {
+        throw new HostError('SKILL_FILE_FORBIDDEN', {
+          path: err.entryName?.replaceAll('\\', '/'),
+          reason: 'Symbolic link entries are not permitted in skill archives.',
+        });
+      }
+      if (err.reason === 'unsafe_path') {
+        const normalized = err.entryName?.replaceAll('\\', '/') || err.entryName || '';
+        throw new HostError('SKILL_FILE_FORBIDDEN', {
+          path: normalized,
+          reason: `Unsafe file path "${normalized}" inside skill archive.`,
+        });
+      }
+      if (
+        err.reason === 'too_many_entries' ||
+        err.reason === 'entry_too_large' ||
+        err.reason === 'expanded_size_exceeded' ||
+        err.reason === 'compression_ratio_exceeded' ||
+        err.reason === 'size_mismatch'
+      ) {
+        throw new HostError('RESOURCE_TOO_LARGE', {
+          maxBytes: MAX_SKILL_ARCHIVE_BYTES,
+          reason: `Skill archive exceeds limits (max ${MAX_SKILL_PACKAGE_FILES} files or ${MAX_SKILL_ARCHIVE_BYTES} bytes expanded): ${err.message}`,
+          zipReason: err.reason,
+        });
+      }
+      throw new HostError('SKILL_ARCHIVE_INVALID', { reason: err.message, zipReason: err.reason });
     }
     throw new HostError('SKILL_ARCHIVE_INVALID', { reason: 'Failed to decode ZIP archive.' });
   }
 
-  const { executable: executableEntries, symlinks: symlinkEntries } = inspectZipCentralDirectory(bytes);
+  const raw = extracted.files;
+  const executableEntries = extracted.executable;
+  const symlinkEntries = extracted.symlinks;
   const entries = Object.entries(raw).filter(([name]) => !isIgnorableArchiveEntry(name));
   if (!entries.length || entries.length > MAX_SKILL_PACKAGE_FILES) {
     throw new HostError('SKILL_ARCHIVE_INVALID', {

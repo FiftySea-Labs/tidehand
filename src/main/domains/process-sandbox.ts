@@ -86,6 +86,13 @@ const EXTRA_SENSITIVE_SEGMENTS = new Set(['.terraform.d', '.vault-token', '.pgpa
 
 const NESTED_DOTENV_WRITE_DENY_RULE = '(deny file-write* (regex #"/\\.[eE][nN][vV]($|\\.)"))';
 const NESTED_NPMRC_WRITE_DENY_RULE = '(deny file-write* (regex #"/\\.[nN][pP][mM][rR][cC]$"))';
+const NESTED_GIT_HOOKS_WRITE_DENY_RULE = '(deny file-write* (regex #"/\\.[gG][iI][tT]/[hH][oO][oO][kK][sS]($|/)"))';
+const NESTED_GIT_CONFIG_WRITE_DENY_RULE =
+  '(deny file-write* (regex #"/\\.[gG][iI][tT]/(([mM][oO][dD][uU][lL][eE][sS]|[wW][oO][rR][kK][tT][rR][eE][eE][sS])/.+/)?[cC][oO][nN][fF][iI][gG]$"))';
+const NESTED_DOTENV_READ_DENY_RULE = '(deny file-read* (regex #"/\\.[eE][nN][vV]($|\\.)"))';
+const NESTED_NPMRC_READ_DENY_RULE = '(deny file-read* (regex #"/\\.[nN][pP][mM][rR][cC]$"))';
+const SAFE_DOTENV_TEMPLATE_REGEX =
+  '/\\.[eE][nN][vV]\\.([eE][xX][aA][mM][pP][lL][eE]|[tT][eE][mM][pP][lL][aA][tT][eE]|[sS][aA][mM][pP][lL][eE])$';
 
 const PROTECTED_WORKSPACE_GIT_REL_PATHS = ['.git/hooks', '.git/config'] as const;
 
@@ -324,8 +331,10 @@ export function buildMacosSeatbeltProfile(options: ProcessSandboxOptions): strin
   const allowedWriteSubpaths = writableReal.map((p) => `(subpath ${sbplString(p)})`).join(' ');
 
   const protectedRootVariants = unique([options.workspacePath, ...safeExtraWritableRoots].flatMap(expandPathVariants));
-  // Protect `.env`, `.env.*`, and `.npmrc` unconditionally across every writable root, while only
-  // protecting `.git/hooks` and `.git/config` once `.git` already exists so fresh workspaces can run `git init`.
+  // Protect `.env`, `.env.*`, and `.npmrc` via root literal/subpath rules across every writable root,
+  // and emit root literal/subpath rules for existing `.git/hooks` and `.git/config` alongside the
+  // unconditional case-insensitive regex rules below (which always block `.git/hooks`, `.git/config`,
+  // `.git/modules/*/config`, and `.git/worktrees/*/config` in fresh and nested repositories).
   const protectedWorkspacePaths = unique(
     protectedRootVariants.flatMap((root) => {
       const always = PROTECTED_WORKSPACE_ALWAYS_REL_PATHS.map((rel) => join(root, rel));
@@ -343,9 +352,9 @@ export function buildMacosSeatbeltProfile(options: ProcessSandboxOptions): strin
     ...protectedEnvDotRegexExprs,
   ].join(' ');
 
-  // Prevent parent-directory rename/unlink bypass of protected subpaths (e.g. `mv .git .git_bak && mkdir .git`).
-  // Only deny creation/unlink on holder folders that already exist on disk so fresh workspaces
-  // without `.git` can still initialize repositories (`git init`).
+  // Prevent parent-directory rename/unlink bypass of existing protected subpaths (e.g. `mv .git .git_bak && mkdir .git`).
+  // Holder-folder unlink/create denials apply to directories already present on disk, while the
+  // unconditional `.git/hooks` and `.git/config` regex rules still deny writing hooks or config in fresh repositories.
   const holderFolderPaths = unique(
     protectedRootVariants.flatMap((root) =>
       PROTECTED_WORKSPACE_REL_PATHS.flatMap((rel) => holderFoldersBetween(root, join(root, rel))),
@@ -407,6 +416,10 @@ export function buildMacosSeatbeltProfile(options: ProcessSandboxOptions): strin
     .map((p) => `(literal ${sbplString(p)})`)
     .join(' ');
 
+  const safeDotenvTemplateAllowExprs = protectedRootVariants
+    .map((root) => `(require-all (subpath ${sbplString(root)}) (regex ${sbplRegex(SAFE_DOTENV_TEMPLATE_REGEX)}))`)
+    .join(' ');
+
   const lines = [
     '(version 1)',
     '(allow default)',
@@ -416,11 +429,16 @@ export function buildMacosSeatbeltProfile(options: ProcessSandboxOptions): strin
     ...(deniedWriteExprs ? [`(deny file-write* ${deniedWriteExprs})`] : []),
     NESTED_DOTENV_WRITE_DENY_RULE,
     NESTED_NPMRC_WRITE_DENY_RULE,
+    NESTED_GIT_HOOKS_WRITE_DENY_RULE,
+    NESTED_GIT_CONFIG_WRITE_DENY_RULE,
     ...(deniedHolderFolderExprs ? [`(deny file-write-unlink file-write-create ${deniedHolderFolderExprs})`] : []),
     ...(deniedReadExprs ? [`(deny file-read* ${deniedReadExprs})`] : []),
     ...(carvedMetadataExprs ? [`(allow file-read-metadata ${carvedMetadataExprs})`] : []),
     ...(carvedReadSubpaths ? [`(allow file-read* ${carvedReadSubpaths})`] : []),
     ...(carvedReadFileLiterals ? [`(allow file-read* ${carvedReadFileLiterals})`] : []),
+    NESTED_DOTENV_READ_DENY_RULE,
+    NESTED_NPMRC_READ_DENY_RULE,
+    ...(safeDotenvTemplateAllowExprs ? [`(allow file-read* ${safeDotenvTemplateAllowExprs})`] : []),
     ...(options.allowNetwork === true ? [] : ['(deny network*)']),
     '',
   ];

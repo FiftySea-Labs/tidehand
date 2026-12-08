@@ -1,5 +1,6 @@
 import type { Data, Runs, Store } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
+import { revokeExecutorRulesOnTightening } from '../approval-rules';
 import { id, object, optionalText, version } from '../common';
 import { validateFlowDefinition } from './schema';
 import type { Flow, FlowVersion } from './types';
@@ -46,6 +47,20 @@ export function persistFlowSave(params: {
     });
     const stored = store.put<Flow>(STORE_TABLES.flows, flow);
     if (previous) {
+      revokeExecutorRulesOnTightening(
+        store,
+        { kind: 'flow', id: stored.id },
+        {
+          permissionPolicy: previous.permissionPolicy,
+          workspacePath: previous.workspacePath,
+          allowShell: previous.allowShell,
+        },
+        {
+          permissionPolicy: stored.permissionPolicy,
+          workspacePath: stored.workspacePath,
+          allowShell: stored.allowShell,
+        },
+      );
       if (previous.permissionPolicy !== 'trusted' && stored.permissionPolicy === 'trusted') {
         upgradedToTrustedFlowId = stored.id;
       }

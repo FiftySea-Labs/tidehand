@@ -496,7 +496,7 @@ test('Workspace path admission blocks dataRoot and sensitive roots for Flows and
   }
 });
 
-test('Seatbelt profile filters symlink extraWritableRoots out of dataRoot read carve-outs and allows git init in fresh workspaces', () => {
+test('Seatbelt profile filters symlink extraWritableRoots out of dataRoot read carve-outs and protects .git/hooks, .git/config, and .env unconditionally', () => {
   const root = mkdtempSync(join(tmpdir(), 'tidehand-seatbelt-hardening-'));
   const dataRoot = join(root, 'host-data');
   const siblingBotDir = join(dataRoot, 'bots', 'sibling-bot');
@@ -521,17 +521,14 @@ test('Seatbelt profile filters symlink extraWritableRoots out of dataRoot read c
       'Filtered symlink extraWritableRoot inside dataRoot must never receive a file-read carve-out',
     );
 
-    // 2. Fresh workspace without `.git` must NOT deny `.git`, `.git/hooks`, or `.git/config`
-    // so `git init` can initialize the repository cleanly, while `.env`, `.env.*`, and `.npmrc`
-    // remain unconditionally protected.
+    // 2. Fresh workspace enforces case-insensitive `.git/hooks` and `.git/config` write denials
+    // alongside unconditional `.env`, `.env.*`, and `.npmrc` write/read protections.
     assert.ok(
-      !freshProfile.includes('(deny file-write-unlink file-write-create'),
-      'Fresh workspace without .git must not block .git creation',
-    );
-    assert.ok(
-      !freshProfile.includes(JSON.stringify(join(wsReal, '.git', 'hooks'))) &&
-        !freshProfile.includes(JSON.stringify(join(wsReal, '.git', 'config'))),
-      'Fresh workspace without .git must not deny .git/hooks or .git/config before git init',
+      freshProfile.includes('(deny file-write* (regex #"/\\.[gG][iI][tT]/[hH][oO][oO][kK][sS]($|/)"))') &&
+        freshProfile.includes(
+          '(deny file-write* (regex #"/\\.[gG][iI][tT]/(([mM][oO][dD][uU][lL][eE][sS]|[wW][oO][rR][kK][tT][rR][eE][eE][sS])/.+/)?[cC][oO][nN][fF][iI][gG]$"))',
+        ),
+      'Fresh workspace must unconditionally deny case-insensitive .git/hooks and .git/config writes',
     );
     assert.ok(
       freshProfile.includes(JSON.stringify(join(wsReal, '.env'))) &&
@@ -540,8 +537,8 @@ test('Seatbelt profile filters symlink extraWritableRoots out of dataRoot read c
       'Fresh workspace must keep .env, .env.*, and .npmrc protected unconditionally',
     );
 
-    // 3. Once `.git` exists, both `.git` holder-folder unlink/create denial and `.git/hooks` / `.git/config`
-    // write denials are emitted to block hook tampering and `mv .git` swaps.
+    // 3. Once `.git` exists, `.git` holder-folder unlink/create denial and literal `.git/hooks` / `.git/config`
+    // write denials are also emitted to block `mv .git` swaps.
     mkdirSync(join(freshWs, '.git'), { recursive: true });
     const gitProfile = buildMacosSeatbeltProfile({
       workspacePath: freshWs,
@@ -560,12 +557,14 @@ test('Seatbelt profile filters symlink extraWritableRoots out of dataRoot read c
 });
 
 if (process.platform === 'darwin' && existsSync('/usr/bin/sandbox-exec')) {
-  test('macOS sandbox-exec allows git init in fresh workspace and denies .git/hooks writes once .git exists', () => {
+  test('macOS sandbox-exec denies .git/hooks, .git/config, and .env/.npmrc tampering in fresh workspaces and nested subrepos', () => {
     const root = mkdtempSync(join(tmpdir(), 'tidehand-seatbelt-git-init-'));
     const dataRoot = join(root, 'host-data');
     const freshWs = join(root, 'fresh-ws');
     mkdirSync(dataRoot, { recursive: true });
-    mkdirSync(freshWs, { recursive: true });
+    mkdirSync(join(freshWs, 'subrepo', '.git', 'hooks'), { recursive: true });
+    mkdirSync(join(freshWs, 'subrepo', '.git', 'modules', 'nested-sub'), { recursive: true });
+    mkdirSync(join(freshWs, 'subrepo', '.git', 'worktrees', 'wt1'), { recursive: true });
 
     try {
       const freshProfile = buildMacosSeatbeltProfile({
@@ -574,15 +573,43 @@ if (process.platform === 'darwin' && existsSync('/usr/bin/sandbox-exec')) {
         allowNetwork: false,
       });
 
-      // 1. Fresh empty workspace can execute `git init` under real macOS sandbox-exec.
+      // 1. Fresh empty workspace blocks `.git/hooks` and `.git/config` creation (including via `git init` or case variants).
       const initRes = spawnSync('/usr/bin/sandbox-exec', ['-p', freshProfile, 'git', 'init'], {
         cwd: freshWs,
         encoding: 'utf8',
       });
-      assert.equal(initRes.status, 0, `Expected sandboxed git init to exit 0, stderr: ${initRes.stderr}`);
-      assert.equal(existsSync(join(freshWs, '.git', 'HEAD')), true, 'git init should create .git/HEAD');
+      assert.notEqual(initRes.status, 0, 'Sandboxed git init writing .git/hooks and .git/config must be denied');
 
-      // 1b. Even in a fresh workspace, writing `.env`, `.env.local`, or `.npmrc` stays denied.
+      // 1b. Nested subrepo `.git/hooks` and `.git/config` (and APFS case variants) are denied.
+      const nestedHookRes = spawnSync(
+        '/usr/bin/sandbox-exec',
+        ['-p', freshProfile, '/bin/sh', '-c', 'echo "#!/bin/sh" > subrepo/.GIT/HOOKS/pre-commit'],
+        { cwd: freshWs, encoding: 'utf8' },
+      );
+      assert.notEqual(nestedHookRes.status, 0, 'Writing nested subrepo/.GIT/HOOKS/pre-commit must be denied');
+
+      const nestedConfigRes = spawnSync(
+        '/usr/bin/sandbox-exec',
+        ['-p', freshProfile, '/bin/sh', '-c', 'echo "[core]" > subrepo/.Git/Config'],
+        { cwd: freshWs, encoding: 'utf8' },
+      );
+      assert.notEqual(nestedConfigRes.status, 0, 'Writing nested subrepo/.Git/Config must be denied');
+
+      const submoduleConfigRes = spawnSync(
+        '/usr/bin/sandbox-exec',
+        ['-p', freshProfile, '/bin/sh', '-c', 'echo "[filter]" > subrepo/.git/MODULES/nested-sub/Config'],
+        { cwd: freshWs, encoding: 'utf8' },
+      );
+      assert.notEqual(submoduleConfigRes.status, 0, 'Writing .git/modules/*/config must be denied');
+
+      const worktreeConfigRes = spawnSync(
+        '/usr/bin/sandbox-exec',
+        ['-p', freshProfile, '/bin/sh', '-c', 'echo "[core]" > subrepo/.git/Worktrees/wt1/CONFIG'],
+        { cwd: freshWs, encoding: 'utf8' },
+      );
+      assert.notEqual(worktreeConfigRes.status, 0, 'Writing .git/worktrees/*/config must be denied');
+
+      // 1c. Even in a fresh workspace, writing `.env`, `.env.local`, or `.npmrc` stays denied.
       const envWriteRes = spawnSync(
         '/usr/bin/sandbox-exec',
         ['-p', freshProfile, '/bin/sh', '-c', 'echo SECRET=1 > .env.local'],
@@ -591,23 +618,13 @@ if (process.platform === 'darwin' && existsSync('/usr/bin/sandbox-exec')) {
       assert.notEqual(envWriteRes.status, 0, 'Writing .env.local must be denied in fresh workspace');
       assert.equal(existsSync(join(freshWs, '.env.local')), false);
 
-      // 2. Once `.git` exists, a subsequent sandbox-exec profile strictly denies writing to `.git/hooks/pre-commit`.
-      const gitProfile = buildMacosSeatbeltProfile({
-        workspacePath: freshWs,
-        dataRoot,
-        allowNetwork: false,
-      });
-      const hookWriteRes = spawnSync(
+      // 2. Normal project file writes inside the workspace remain permitted.
+      const normalWriteRes = spawnSync(
         '/usr/bin/sandbox-exec',
-        ['-p', gitProfile, '/bin/sh', '-c', 'echo "#!/bin/sh" > .git/hooks/pre-commit'],
+        ['-p', freshProfile, '/bin/sh', '-c', 'echo ok > README.md'],
         { cwd: freshWs, encoding: 'utf8' },
       );
-      assert.notEqual(
-        hookWriteRes.status,
-        0,
-        `Expected writing .git/hooks/pre-commit to be denied after git init, stdout=${hookWriteRes.stdout}`,
-      );
-      assert.equal(existsSync(join(freshWs, '.git', 'hooks', 'pre-commit')), false);
+      assert.equal(normalWriteRes.status, 0, `Expected normal file write to succeed, stderr=${normalWriteRes.stderr}`);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
