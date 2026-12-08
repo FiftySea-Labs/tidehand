@@ -714,7 +714,15 @@ export function createGroupChats(
     const gid = text(run.request.target.groupChatId, 'groupChatId', 200);
     const gsid = text(run.request.target.groupSessionId ?? run.request.target.sessionId, 'groupSessionId', 200);
     getGroupSession(gid, gsid, true);
-    if (!getActiveGroupChat(gid).memberBotIds.includes(bot.id)) throw new HostError('BOT_NOT_IN_GROUP');
+    const groupChat = getActiveGroupChat(gid);
+    if (!groupChat.memberBotIds.includes(bot.id)) throw new HostError('BOT_NOT_IN_GROUP');
+    const callerPolicy = resolveEffectiveRunPolicy(extras?.aclStore, run);
+    if (callerPolicy && !isOwnerPolicy(callerPolicy)) {
+      const allowedMembers = filterAuthorizedGroupMembers(callerPolicy, groupChat.memberBotIds, true);
+      if (!allowedMembers.includes(bot.id) || !isGroupWritable(getGroupGrantMode(callerPolicy, gid))) {
+        throw new HostError('ACL_FORBIDDEN');
+      }
+    }
     return bot;
   }
 

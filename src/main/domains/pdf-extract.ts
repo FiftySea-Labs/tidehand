@@ -1,9 +1,11 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { unzlibSync } from 'fflate';
+import { inflateSync } from 'node:zlib';
 import { HostError } from '../../shared/host';
 
 const MAX_PDF_BYTES = 16 * 1024 * 1024;
+const MAX_PDF_INFLATED_STREAM_BYTES = 8 * 1024 * 1024;
+const MAX_PDF_TOTAL_INFLATED_BYTES = 32 * 1024 * 1024;
 const MAX_EXTRACTED_CHARS = 512_000;
 
 export interface PdfExtractResult {
@@ -253,7 +255,7 @@ function estimatePageCount(rawLatin1: string): number {
 /**
  * Extracts UTF-8 text from a PDF file. Uses `pdftotext` when installed on the
  * host for complex CIDFont/CJK layouts, and falls back to a zero-native-dependency
- * built-in parser powered by `fflate` for uncompressed and FlateDecode PDF streams.
+ * built-in parser powered by bounded `node:zlib` inflation for uncompressed and FlateDecode PDF streams.
  */
 export function extractPdfText(filePath: string, maxChars: number = MAX_EXTRACTED_CHARS): PdfExtractResult {
   let buf: Buffer;
@@ -287,6 +289,7 @@ export function extractPdfText(filePath: string, maxChars: number = MAX_EXTRACTE
 
   const extractedChunks: string[] = [];
   let totalChars = 0;
+  let totalInflatedBytes = 0;
   let truncated = false;
 
   const streamMarker = Buffer.from('stream');
@@ -332,10 +335,25 @@ export function extractPdfText(filePath: string, maxChars: number = MAX_EXTRACTE
 
     let decodedText: string | undefined;
     if (isFlate) {
+      const remainingBudget = MAX_PDF_TOTAL_INFLATED_BYTES - totalInflatedBytes;
+      if (remainingBudget <= 0) {
+        throw new HostError('FILE_TOO_LARGE', {
+          reason: 'pdf_decompression_limit_exceeded',
+          maxBytes: MAX_PDF_TOTAL_INFLATED_BYTES,
+        });
+      }
+      const maxOutputLength = Math.min(MAX_PDF_INFLATED_STREAM_BYTES, remainingBudget);
       try {
-        const inflated = unzlibSync(new Uint8Array(rawStream.buffer, rawStream.byteOffset, rawStream.byteLength));
-        decodedText = Buffer.from(inflated).toString('latin1');
-      } catch {
+        const inflated = inflateSync(rawStream, { maxOutputLength });
+        totalInflatedBytes += inflated.byteLength;
+        decodedText = inflated.toString('latin1');
+      } catch (err) {
+        if (typeof err === 'object' && err !== null && 'code' in err && err.code === 'ERR_BUFFER_TOO_LARGE') {
+          throw new HostError('FILE_TOO_LARGE', {
+            reason: 'pdf_decompression_limit_exceeded',
+            maxBytes: maxOutputLength,
+          });
+        }
         continue;
       }
     } else {

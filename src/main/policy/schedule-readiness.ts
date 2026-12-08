@@ -1,8 +1,13 @@
-import type { Data, ExecutorPermissionPolicy, Item, ObjectRef, Store } from '../../shared/host';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import type { Data, ExecutorPermissionPolicy, Item, ObjectRef, Store, ToolAnnotations } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
+import { isWorkspaceSkillPathTrusted } from '../domains/skill-learning-tools';
 import { hasFlowExternalDirectoryBinding } from './flow-directory-scope';
 import { isWithinWorkspace, resolveRealOrParent } from './sensitive-paths';
-import { permissionPolicyRank } from './trusted-policy';
+import { isShellAllowed } from './shell-policy';
+import { isIrreversibleMcpTool } from './tool-risk';
+import { normalizeExecutorPermissionPolicy, permissionPolicyRank } from './trusted-policy';
 
 export type ScheduleReadinessBlockerCode =
   | 'EXECUTOR_ASK_POLICY'
@@ -10,7 +15,13 @@ export type ScheduleReadinessBlockerCode =
   | 'FLOW_NOT_TRUSTED_FOR_SCHEDULE'
   | 'FLOW_UNPINNED_DELEGATION_STEP'
   | 'FLOW_CHILD_BOT_NOT_TRUSTED'
-  | 'FLOW_CHILD_FLOW_NOT_TRUSTED';
+  | 'FLOW_CHILD_FLOW_NOT_TRUSTED'
+  | 'FLOW_APPROVAL_STEP_BLOCKED'
+  | 'FLOW_MCP_GRANT_MISSING'
+  | 'FLOW_MCP_SERVER_UNHEALTHY'
+  | 'FLOW_MCP_DRIFT_DETECTED'
+  | 'FLOW_MCP_IRREVERSIBLE_TOOL'
+  | 'WORKSPACE_SKILLS_UNTRUSTED';
 
 export interface ScheduleReadinessBlocker {
   code: ScheduleReadinessBlockerCode;
@@ -21,6 +32,9 @@ export interface ScheduleReadinessBlocker {
   canUpgradeToTrusted: boolean;
   stepId?: string;
   stepTitle?: string;
+  toolName?: string;
+  serverId?: string;
+  serverName?: string;
 }
 
 export interface ScheduleReadinessReport {
@@ -56,6 +70,7 @@ interface StoredFlowStepLike {
   kind?: string;
   targetBotId?: string;
   targetFlowId?: string;
+  toolName?: string;
 }
 
 interface StoredFlowLike extends Item {
@@ -78,16 +93,45 @@ interface StoredScheduleLike extends Item {
   owner?: ObjectRef;
 }
 
-const MAX_FLOW_TRAVERSAL_DEPTH = 4;
-
-/**
- * Matches runtime default policy resolution (`workspace-scope.ts` / `approval-service.ts`):
- * legacy Flows missing `permissionPolicy` default to `'ask'`, while BOTs default to `'workspace_auto'`.
- */
-function normalizePolicy(kind: 'bot' | 'flow', policy: unknown): ExecutorPermissionPolicy {
-  if (policy === 'ask' || policy === 'workspace_auto' || policy === 'trusted') return policy;
-  return kind === 'flow' ? 'ask' : 'workspace_auto';
+interface StoredMcpToolLike {
+  name?: string;
+  qualifiedName?: string;
+  schemaDigest?: string;
+  riskEscalated?: boolean;
+  annotations?: ToolAnnotations;
 }
+
+interface StoredMcpServerLike extends Item {
+  name?: string;
+  enabled?: boolean;
+  status?: string;
+  oauthStatus?: string;
+  mcpAuthRequired?: unknown;
+  disabledTools?: string[];
+  tools?: StoredMcpToolLike[];
+}
+
+interface StoredGrantLike extends Item {
+  executor?: ObjectRef;
+  toolName?: string;
+  schemaDigest?: string;
+  revoked?: boolean;
+  expiresAt?: number;
+  ruleId?: string;
+  purpose?: string;
+}
+
+const MAX_FLOW_TRAVERSAL_DEPTH = 4;
+const SKILL_SETTINGS_TABLE = 'skill_settings';
+
+const UNHEALTHY_MCP_STATUSES = new Set([
+  'auth_expired',
+  'disconnected',
+  'paused',
+  'error',
+  'MCP_AUTH_EXPIRED',
+  'MCP_AUTH_REQUIRED',
+]);
 
 function readEntityName(entity: { id: string; name?: string } | undefined, fallbackId: string): string {
   const trimmed = typeof entity?.name === 'string' ? entity.name.trim() : '';
@@ -103,6 +147,27 @@ function differsFromCallerWorkspace(targetWorkspace: string | undefined, callerW
     !isWithinWorkspace(trimmedTarget, trimmedCaller) ||
     resolveRealOrParent(trimmedTarget) !== resolveRealOrParent(trimmedCaller)
   );
+}
+
+function hasWorkspaceSkillDirectory(workspacePath: string | undefined): boolean {
+  const trimmed = typeof workspacePath === 'string' ? workspacePath.trim() : '';
+  if (!trimmed) return false;
+  try {
+    return (
+      existsSync(join(trimmed, '.agents', 'skills')) ||
+      existsSync(join(trimmed, '.claude', 'skills'))
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isMcpServerUnhealthy(server: StoredMcpServerLike): boolean {
+  if (server.enabled === false) return true;
+  if (typeof server.status === 'string' && UNHEALTHY_MCP_STATUSES.has(server.status)) return true;
+  if (server.oauthStatus === 'expired' || server.oauthStatus === 'error') return true;
+  if (Boolean(server.mcpAuthRequired)) return true;
+  return false;
 }
 
 /**
@@ -122,9 +187,9 @@ export function inspectFlowStaticDelegationRisk(
     return { hasCrossObjectBinding: false, escalatesPrivilege: false };
   }
   const callerId = typeof callerBot?.id === 'string' && callerBot.id.trim() ? callerBot.id.trim() : undefined;
-  const callerPolicy = normalizePolicy('bot', callerBot?.permissionPolicy);
+  const callerPolicy = normalizeExecutorPermissionPolicy('bot', callerBot?.permissionPolicy);
   const callerRank = permissionPolicyRank(callerPolicy, 'bot');
-  const callerAllowShell = callerBot?.allowShell === true;
+  const callerAllowShell = callerBot ? isShellAllowed('bot', callerBot) : false;
   const callerWorkspace =
     typeof callerBot?.workspacePath === 'string' && callerBot.workspacePath.trim()
       ? callerBot.workspacePath.trim()
@@ -141,12 +206,12 @@ export function inspectFlowStaticDelegationRisk(
     }
     const targetBot = store.get<StoredBotLike>(STORE_TABLES.bots, targetBotId);
     if (!targetBot) return;
-    const targetPolicy = normalizePolicy('bot', targetBot.permissionPolicy);
+    const targetPolicy = normalizeExecutorPermissionPolicy('bot', targetBot.permissionPolicy);
     const targetRank = permissionPolicyRank(targetPolicy, 'bot');
     if (
       targetRank > callerRank ||
       (targetPolicy === 'trusted' && callerPolicy !== 'trusted') ||
-      (targetBot.allowShell === true && !callerAllowShell) ||
+      (isShellAllowed('bot', targetBot) && !callerAllowShell) ||
       (isOtherBot && differsFromCallerWorkspace(targetBot.workspacePath, callerWorkspace))
     ) {
       escalatesPrivilege = true;
@@ -171,12 +236,12 @@ export function inspectFlowStaticDelegationRisk(
           visitedFlows.add(targetFlowId);
           const subFlow = store.get<StoredFlowLike>(STORE_TABLES.flows, targetFlowId);
           if (!subFlow) continue;
-          const subPolicy = normalizePolicy('flow', subFlow.permissionPolicy);
+          const subPolicy = normalizeExecutorPermissionPolicy('flow', subFlow.permissionPolicy);
           const subRank = permissionPolicyRank(subPolicy, 'flow');
           if (
             subRank > callerRank ||
             (subPolicy === 'trusted' && callerPolicy !== 'trusted') ||
-            (subFlow.allowShell === true && !callerAllowShell) ||
+            (isShellAllowed('flow', subFlow) && !callerAllowShell) ||
             subFlow.allowWorkspaceWrite === true ||
             hasFlowExternalDirectoryBinding(subFlow, callerWorkspace)
           ) {
@@ -251,11 +316,40 @@ export function evaluateScheduleReadiness(store: Store, target: ObjectRef): Sche
   const blockers: ScheduleReadinessBlocker[] = [];
   const blockerIndexByKey = new Map<string, number>();
   const visitedFlows = new Set<string>();
+  const nowMs = Date.now();
+
+  const activeMcpServers = store
+    .list<StoredMcpServerLike>(STORE_TABLES.mcp_servers)
+    .filter((srv) => srv && srv.status !== 'removed');
+  const mcpToolLookup = new Map<string, { server: StoredMcpServerLike; tool: StoredMcpToolLike }>();
+  for (const server of activeMcpServers) {
+    if (!Array.isArray(server.tools)) continue;
+    for (const tool of server.tools) {
+      if (typeof tool?.qualifiedName === 'string' && tool.qualifiedName.trim()) {
+        mcpToolLookup.set(tool.qualifiedName.trim(), { server, tool });
+      }
+    }
+  }
+  const activeGrants = store
+    .list<StoredGrantLike>(STORE_TABLES.grants)
+    .filter(
+      (grant) =>
+        grant &&
+        grant.revoked !== true &&
+        !grant.ruleId &&
+        !grant.purpose &&
+        (typeof grant.expiresAt !== 'number' || grant.expiresAt > nowMs),
+    );
 
   function pushBlocker(blocker: ScheduleReadinessBlocker) {
     const key =
-      blocker.code === 'FLOW_UNPINNED_DELEGATION_STEP'
-        ? `${blocker.executor.kind}:${blocker.executor.id}:${blocker.code}:${blocker.stepId ?? ''}`
+      blocker.code === 'FLOW_UNPINNED_DELEGATION_STEP' ||
+      blocker.code === 'FLOW_APPROVAL_STEP_BLOCKED' ||
+      blocker.code === 'FLOW_MCP_GRANT_MISSING' ||
+      blocker.code === 'FLOW_MCP_SERVER_UNHEALTHY' ||
+      blocker.code === 'FLOW_MCP_DRIFT_DETECTED' ||
+      blocker.code === 'FLOW_MCP_IRREVERSIBLE_TOOL'
+        ? `${blocker.executor.kind}:${blocker.executor.id}:${blocker.code}:${blocker.stepId ?? ''}:${blocker.toolName ?? ''}:${blocker.serverId ?? ''}`
         : `${blocker.executor.kind}:${blocker.executor.id}:${blocker.code}`;
     const existingIdx = blockerIndexByKey.get(key);
     if (existingIdx !== undefined) {
@@ -268,11 +362,30 @@ export function evaluateScheduleReadiness(store: Store, target: ObjectRef): Sche
     blockers.push(blocker);
   }
 
+  function inspectUntrustedWorkspaceSkills(
+    executor: ObjectRef,
+    executorName: string,
+    currentPolicy: ExecutorPermissionPolicy,
+    workspacePath: string | undefined,
+  ) {
+    if (!hasWorkspaceSkillDirectory(workspacePath)) return;
+    if (isWorkspaceSkillPathTrusted(store, SKILL_SETTINGS_TABLE, workspacePath)) return;
+    pushBlocker({
+      code: 'WORKSPACE_SKILLS_UNTRUSTED',
+      severity: 'warning',
+      executor,
+      executorName,
+      currentPolicy,
+      canUpgradeToTrusted: false,
+    });
+  }
+
   function inspectBot(botId: string, context: { isChildOfFlow: boolean; stepId?: string; stepTitle?: string }): string {
     const bot = store.get<StoredBotLike>(STORE_TABLES.bots, botId);
     const botName = readEntityName(bot, botId);
     if (!bot || bot.archived) return botName;
-    const policy = normalizePolicy('bot', bot.permissionPolicy);
+    const policy = normalizeExecutorPermissionPolicy('bot', bot.permissionPolicy);
+    inspectUntrustedWorkspaceSkills({ kind: 'bot', id: bot.id }, botName, policy, bot.workspacePath);
     if (policy === 'trusted') return botName;
 
     if (context.isChildOfFlow) {
@@ -305,14 +418,17 @@ export function evaluateScheduleReadiness(store: Store, target: ObjectRef): Sche
     depth: number,
     context: { isChildOfFlow: boolean; stepId?: string; stepTitle?: string },
   ): string {
-    const flow = store.get<StoredFlowLike>(STORE_TABLES.flows, flowId);
-    const flowName = readEntityName(flow, flowId);
-    if (!flow || flow.archived) return flowName;
+    const rawFlow = store.get<StoredFlowLike>(STORE_TABLES.flows, flowId);
+    const flowName = readEntityName(rawFlow, flowId);
+    if (!rawFlow || rawFlow.archived) return flowName;
+    const flow: StoredFlowLike = rawFlow;
     if (visitedFlows.has(flow.id) || depth > MAX_FLOW_TRAVERSAL_DEPTH) return flowName;
     visitedFlows.add(flow.id);
 
-    const policy = normalizePolicy('flow', flow.permissionPolicy);
+    const policy = normalizeExecutorPermissionPolicy('flow', flow.permissionPolicy);
     const steps = Array.isArray(flow.steps) ? flow.steps : [];
+
+    inspectUntrustedWorkspaceSkills({ kind: 'flow', id: flow.id }, flowName, policy, flow.workspacePath);
 
     if (policy === 'ask') {
       pushBlocker({
@@ -343,12 +459,139 @@ export function evaluateScheduleReadiness(store: Store, target: ObjectRef): Sche
       }
     }
 
+    const flowGrantsByTool = new Map<string, StoredGrantLike>();
+    for (const grant of activeGrants) {
+      if (
+        grant.executor?.kind === 'flow' &&
+        grant.executor.id === flow.id &&
+        typeof grant.toolName === 'string' &&
+        grant.toolName.trim()
+      ) {
+        flowGrantsByTool.set(grant.toolName.trim(), grant);
+      }
+    }
+    const inspectedMcpTools = new Set<string>();
+
+    function inspectMcpToolReference(
+      qualifiedName: string,
+      opts: { requireGrant: boolean; checkIrreversible: boolean; stepId?: string; stepTitle?: string },
+    ) {
+      const grant = flowGrantsByTool.get(qualifiedName);
+      const resolved = mcpToolLookup.get(qualifiedName);
+      const serverName = resolved ? readEntityName(resolved.server, resolved.server.id) : undefined;
+      if (opts.requireGrant && !grant) {
+        pushBlocker({
+          code: 'FLOW_MCP_GRANT_MISSING',
+          severity: 'blocking',
+          executor: { kind: 'flow', id: flow.id },
+          executorName: flowName,
+          currentPolicy: policy,
+          canUpgradeToTrusted: false,
+          toolName: qualifiedName,
+          ...(resolved ? { serverId: resolved.server.id, serverName } : {}),
+          ...(opts.stepId ? { stepId: opts.stepId } : {}),
+          ...(opts.stepTitle ? { stepTitle: opts.stepTitle } : {}),
+        });
+      }
+      if (!resolved) {
+        if (opts.requireGrant && grant) {
+          pushBlocker({
+            code: 'FLOW_MCP_SERVER_UNHEALTHY',
+            severity: 'blocking',
+            executor: { kind: 'flow', id: flow.id },
+            executorName: flowName,
+            currentPolicy: policy,
+            canUpgradeToTrusted: false,
+            toolName: qualifiedName,
+            ...(opts.stepId ? { stepId: opts.stepId } : {}),
+            ...(opts.stepTitle ? { stepTitle: opts.stepTitle } : {}),
+          });
+        }
+        return;
+      }
+      const { server, tool } = resolved;
+      const toolDisabled =
+        typeof tool.name === 'string' && Array.isArray(server.disabledTools) && server.disabledTools.includes(tool.name);
+      if (isMcpServerUnhealthy(server) || toolDisabled) {
+        pushBlocker({
+          code: 'FLOW_MCP_SERVER_UNHEALTHY',
+          severity: 'blocking',
+          executor: { kind: 'flow', id: flow.id },
+          executorName: flowName,
+          currentPolicy: policy,
+          canUpgradeToTrusted: false,
+          toolName: qualifiedName,
+          serverId: server.id,
+          serverName,
+          ...(opts.stepId ? { stepId: opts.stepId } : {}),
+          ...(opts.stepTitle ? { stepTitle: opts.stepTitle } : {}),
+        });
+      }
+      const schemaDrifted = Boolean(grant?.schemaDigest && tool.schemaDigest && grant.schemaDigest !== tool.schemaDigest);
+      if (tool.riskEscalated === true || schemaDrifted) {
+        pushBlocker({
+          code: 'FLOW_MCP_DRIFT_DETECTED',
+          severity: 'blocking',
+          executor: { kind: 'flow', id: flow.id },
+          executorName: flowName,
+          currentPolicy: policy,
+          canUpgradeToTrusted: false,
+          toolName: qualifiedName,
+          serverId: server.id,
+          serverName,
+          ...(opts.stepId ? { stepId: opts.stepId } : {}),
+          ...(opts.stepTitle ? { stepTitle: opts.stepTitle } : {}),
+        });
+      }
+      if (
+        opts.checkIrreversible &&
+        (isIrreversibleMcpTool(tool.name ?? qualifiedName, tool.annotations) ||
+          isIrreversibleMcpTool(qualifiedName, tool.annotations))
+      ) {
+        pushBlocker({
+          code: 'FLOW_MCP_IRREVERSIBLE_TOOL',
+          severity: 'blocking',
+          executor: { kind: 'flow', id: flow.id },
+          executorName: flowName,
+          currentPolicy: policy,
+          canUpgradeToTrusted: false,
+          toolName: qualifiedName,
+          serverId: server.id,
+          serverName,
+          ...(opts.stepId ? { stepId: opts.stepId } : {}),
+          ...(opts.stepTitle ? { stepTitle: opts.stepTitle } : {}),
+        });
+      }
+    }
+
     for (const step of steps) {
       if (!step || typeof step !== 'object') continue;
       const stepId = typeof step.id === 'string' ? step.id : undefined;
       const stepTitle = typeof step.title === 'string' && step.title.trim() ? step.title.trim() : stepId;
 
-      if (step.kind === 'object_call') {
+      if (step.kind === 'approval') {
+        pushBlocker({
+          code: 'FLOW_APPROVAL_STEP_BLOCKED',
+          severity: 'blocking',
+          executor: { kind: 'flow', id: flow.id },
+          executorName: flowName,
+          currentPolicy: policy,
+          canUpgradeToTrusted: false,
+          ...(stepId ? { stepId } : {}),
+          ...(stepTitle ? { stepTitle } : {}),
+        });
+      } else if (step.kind === 'tool') {
+        const toolName = typeof step.toolName === 'string' ? step.toolName.trim() : '';
+        if (toolName.startsWith('mcp_')) {
+          inspectedMcpTools.add(toolName);
+          inspectMcpToolReference(toolName, {
+            requireGrant: true,
+            checkIrreversible: true,
+            stepId,
+            stepTitle,
+          });
+        }
+      } else if (step.kind === 'object_call') {
         const targetBotId = typeof step.targetBotId === 'string' ? step.targetBotId.trim() : '';
         if (!targetBotId) {
           if (policy !== 'trusted') {
@@ -385,6 +628,15 @@ export function evaluateScheduleReadiness(store: Store, target: ObjectRef): Sche
           inspectFlow(targetFlowId, depth + 1, { isChildOfFlow: true, stepId, stepTitle });
         }
       }
+    }
+
+    // Also inspect Flow-bound MCP grants (health, drift, and irreversible tools).
+    for (const [toolName] of flowGrantsByTool) {
+      if (!toolName.startsWith('mcp_') || inspectedMcpTools.has(toolName)) continue;
+      inspectMcpToolReference(toolName, {
+        requireGrant: false,
+        checkIrreversible: true,
+      });
     }
 
     return flowName;

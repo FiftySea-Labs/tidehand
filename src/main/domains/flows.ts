@@ -35,6 +35,7 @@ import { assembleFlowSystemContext } from '../context/assemblers';
 import { renderSystemSegments } from '../context/segments';
 import { SECRET_CREDENTIAL_RE } from '../policy/redact';
 import { consumeRunDeliverableAttachments } from './attach-file-tool';
+import { revokeExecutorRulesOnTightening } from './approval-rules';
 import { consumeRunGuardrailNotices } from '../policy/run-guardrails';
 import { allocateFlowRunOutputDir, cleanupFlowRunOutputDir, collectFallbackFlowRunOutputs } from './flow-run-sandbox';
 import { digest, object, optionalText, read, requestId, selection, terminal, text, version } from './common';
@@ -173,6 +174,20 @@ export function createFlows(
         definition: restored,
       });
       const saved = store.put<Flow>('flows', restored);
+      revokeExecutorRulesOnTightening(
+        store,
+        { kind: 'flow', id: saved.id },
+        {
+          permissionPolicy: flow.permissionPolicy,
+          workspacePath: flow.workspacePath,
+          allowShell: flow.allowShell,
+        },
+        {
+          permissionPolicy: saved.permissionPolicy,
+          workspacePath: saved.workspacePath,
+          allowShell: saved.allowShell,
+        },
+      );
       extras?.onVersionChanged?.(saved.id, saved.version, { archived: false });
       return saved;
     });
@@ -324,6 +339,20 @@ export function createFlows(
           definition: next,
         });
         const saved = store.put<Flow>('flows', next);
+        revokeExecutorRulesOnTightening(
+          store,
+          { kind: 'flow', id: saved.id },
+          {
+            permissionPolicy: flow.permissionPolicy,
+            workspacePath: flow.workspacePath,
+            allowShell: flow.allowShell,
+          },
+          {
+            permissionPolicy: saved.permissionPolicy,
+            workspacePath: saved.workspacePath,
+            allowShell: saved.allowShell,
+          },
+        );
         extras?.onVersionChanged?.(saved.id, saved.version, { archived: saved.archived });
         return saved;
       }),
@@ -410,6 +439,20 @@ export function createFlows(
           definition: next,
         });
         const saved = store.put<Flow>('flows', next);
+        revokeExecutorRulesOnTightening(
+          store,
+          { kind: 'flow', id: saved.id },
+          {
+            permissionPolicy: flow.permissionPolicy,
+            workspacePath: flow.workspacePath,
+            allowShell: flow.allowShell,
+          },
+          {
+            permissionPolicy: saved.permissionPolicy,
+            workspacePath: saved.workspacePath,
+            allowShell: saved.allowShell,
+          },
+        );
         extras?.onVersionChanged?.(saved.id, saved.version, { archived: saved.archived });
         return saved;
       }),

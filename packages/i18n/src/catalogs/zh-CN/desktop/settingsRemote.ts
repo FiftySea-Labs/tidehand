@@ -111,6 +111,9 @@ export const zhCNDesktopSettingsRemote = defineTranslation(enDesktopSettingsRemo
   'desktop.settingsRemote.invalidEndpointFormatUseHost':
     '地址格式无效，请使用 host:port（如 mac.tail.ts.net:49218）或 wss:// 地址。',
   'desktop.settingsRemote.keepMacAwakeWhileConnected': '连接活跃时保持 Mac 不自动休眠',
+  'desktop.settingsRemote.allowRemotePrivilegeElevation': '允许远程提升权限',
+  'desktop.settingsRemote.allowRemotePrivilegeElevationDesc':
+    '允许已配对的本人设备经二次确认后提升助手或流程的权限策略、Shell 能力或工作区写入权限。',
   'desktop.settingsRemote.keepOffForFamilySharing':
     '家庭共享建议保持关闭，防止通过工具访问本机管理员浏览器登录态或本机桌面。',
   'desktop.settingsRemote.lan': '局域网 {lanHint}',

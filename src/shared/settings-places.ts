@@ -12,6 +12,7 @@ export type DesktopBehavior = {
   preventSleepDuringRuns: boolean;
   remoteChatContentEnabled?: boolean;
   sshEnabled?: boolean;
+  allowRemotePrivilegeElevation?: boolean;
 };
 export type DesktopNotificationPreferences = {
   approval: boolean;
@@ -35,6 +36,7 @@ export const DEFAULT_DESKTOP_BEHAVIOR: DesktopBehavior = {
   preventSleepDuringRuns: true,
   remoteChatContentEnabled: false,
   sshEnabled: true,
+  allowRemotePrivilegeElevation: true,
 };
 
 export const ALLOWED_SHORTCUT_IDS = new Set([

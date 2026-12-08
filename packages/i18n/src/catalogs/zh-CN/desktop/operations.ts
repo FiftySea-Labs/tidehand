@@ -123,6 +123,18 @@ export const zhCNDesktopOperations = defineTranslation(enDesktopOperations, {
     '定时流程调用的子流程「{name}」当前权限为「{policy}」，无人值守执行时可能被拦截。',
   'desktop.operations.scheduleReadinessUnpinnedStep':
     '「{name}」的步骤「{step}」未固定目标，非高信任模式下定时执行将被拦截。',
+  'desktop.operations.scheduleReadinessApprovalStep':
+    '「{name}」的步骤「{step}」需要人工审批，无法在无人值守定时任务中完成。',
+  'desktop.operations.scheduleReadinessMcpGrantMissing':
+    '「{name}」使用了 MCP 工具「{tool}」，但尚未配置流程授权，无人值守执行将被拦截。',
+  'desktop.operations.scheduleReadinessMcpUnhealthy':
+    '「{name}」依赖的 MCP 服务「{server}」已断开、暂停或需要重新授权。',
+  'desktop.operations.scheduleReadinessMcpDrift':
+    '「{name}」使用的 MCP 工具「{tool}」存在未审核的定义或风险漂移，需在本机审核。',
+  'desktop.operations.scheduleReadinessMcpIrreversible':
+    '「{name}」使用的 MCP 工具「{tool}」属于不可逆/破坏性操作，始终需要人工确认。',
+  'desktop.operations.scheduleReadinessWorkspaceSkillsUntrusted':
+    '「{name}」的工作区技能尚未受信任，加载前仍需在本机确认。',
   'desktop.operations.scheduleReadinessUpgradeConfirmTitle': '将「{name}」切换为高信任模式？',
   'desktop.operations.scheduleReadinessUpgradeConfirmAction': '切换为高信任',
   'desktop.operations.scheduleReadinessUpgradeAndRetryConfirmAction': '切换为高信任并重试',

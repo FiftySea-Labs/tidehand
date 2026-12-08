@@ -1,11 +1,8 @@
 import { HostError, type Data, type Item } from '../../../shared/host';
+import { normalizeExecutorPermissionPolicy, permissionPolicyRank } from '../../policy/trusted-policy';
 import { isOwnerPolicy } from '../acl';
 import { readSafeWorkspaceFile } from '../workspace-read';
 import type { GatewayNativeActionHandler } from './types';
-
-function policyRank(policy?: string): number {
-  return policy === 'trusted' ? 2 : policy === 'workspace_auto' ? 1 : 0;
-}
 
 const handleBotLifecycle: GatewayNativeActionHandler = async (ctx, input, _device, _policy, action) => {
   const botId =
@@ -191,13 +188,13 @@ export const ENTITY_MUTATION_HANDLERS: Readonly<Record<string, GatewayNativeActi
     >('bots', botId);
     if (!existing) return { ok: false, error: { code: 'BOT_NOT_FOUND' } };
 
-    let nextPermissionPolicy = existing.permissionPolicy ?? 'workspace_auto';
+    let nextPermissionPolicy = normalizeExecutorPermissionPolicy('bot', existing.permissionPolicy);
     if (Object.hasOwn(input, 'permissionPolicy') && typeof input.permissionPolicy === 'string') {
       const requested = input.permissionPolicy;
       if (requested !== 'ask' && requested !== 'workspace_auto' && requested !== 'trusted') {
         return { ok: false, error: { code: 'REMOTE_PRIVILEGE_REQUIRED', details: { field: 'permissionPolicy' } } };
       }
-      if (!owner && policyRank(requested) > policyRank(nextPermissionPolicy)) {
+      if (!owner && permissionPolicyRank(requested, 'bot') > permissionPolicyRank(nextPermissionPolicy, 'bot')) {
         return { ok: false, error: { code: 'REMOTE_PRIVILEGE_REQUIRED', details: { field: 'permissionPolicy' } } };
       }
       nextPermissionPolicy = requested;
@@ -307,13 +304,15 @@ export const ENTITY_MUTATION_HANDLERS: Readonly<Record<string, GatewayNativeActi
         >('flows', existingId)
       : undefined;
 
-    let nextPermissionPolicy = existing?.permissionPolicy ?? 'workspace_auto';
+    let nextPermissionPolicy = existing
+      ? normalizeExecutorPermissionPolicy('flow', existing.permissionPolicy)
+      : 'workspace_auto';
     if (Object.hasOwn(input, 'permissionPolicy') && typeof input.permissionPolicy === 'string') {
       const requested = input.permissionPolicy;
       if (requested !== 'ask' && requested !== 'workspace_auto' && requested !== 'trusted') {
         return { ok: false, error: { code: 'REMOTE_PRIVILEGE_REQUIRED', details: { field: 'permissionPolicy' } } };
       }
-      if (!owner && existing && policyRank(requested) > policyRank(nextPermissionPolicy)) {
+      if (!owner && existing && permissionPolicyRank(requested, 'flow') > permissionPolicyRank(nextPermissionPolicy, 'flow')) {
         return { ok: false, error: { code: 'REMOTE_PRIVILEGE_REQUIRED', details: { field: 'permissionPolicy' } } };
       }
       nextPermissionPolicy = requested;

@@ -159,10 +159,22 @@ export const HIGH_RISK_SENSITIVE_REASONS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * Single authoritative normalization for persisted executor permission policies.
+ * Legacy/unset BOTs default to `'workspace_auto'`; legacy/unset Flows fail closed to `'ask'`.
+ */
+export function normalizeExecutorPermissionPolicy(
+  kind: 'bot' | 'flow',
+  policy: unknown,
+): ExecutorPermissionPolicy {
+  if (policy === 'ask' || policy === 'workspace_auto' || policy === 'trusted') return policy;
+  return kind === 'flow' ? 'ask' : 'workspace_auto';
+}
+
+/**
  * Monotonic rank for permission policies (`ask` < `workspace_auto` < `trusted`).
  */
 export function permissionPolicyRank(policy: string | undefined, kind: 'bot' | 'flow' = 'bot'): number {
-  const normalized = policy ?? (kind === 'bot' ? 'workspace_auto' : 'ask');
+  const normalized = normalizeExecutorPermissionPolicy(kind, policy);
   return normalized === 'trusted' ? 2 : normalized === 'workspace_auto' ? 1 : 0;
 }
 

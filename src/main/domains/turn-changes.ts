@@ -75,6 +75,7 @@ type PendingTurn = {
   capturedBytes: number;
   incompleteReasons: Set<TurnChangeIncompleteReason>;
   gitBefore?: GitSavepoint;
+  gitBeforePromise?: Promise<void>;
 };
 
 function sha256Text(value: string): string {
@@ -162,6 +163,21 @@ export function createTurnChanges(
 ) {
   const pendingByRun = new Map<string, PendingTurn>();
   const activeCountByWorkspace = new Map<string, number>();
+  const pendingGitTasks = new Set<Promise<void>>();
+
+  function trackGitTask(task: Promise<void>): Promise<void> {
+    pendingGitTasks.add(task);
+    void task.finally(() => {
+      pendingGitTasks.delete(task);
+    });
+    return task;
+  }
+
+  async function flushPendingGitTasks(): Promise<void> {
+    while (pendingGitTasks.size > 0) {
+      await Promise.allSettled([...pendingGitTasks]);
+    }
+  }
   const memoryDetails = new Map<string, PersistedTurnChangeDetail>();
   const dir = root ? join(root, 'turn-changes') : undefined;
   if (dir) mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -258,14 +274,7 @@ export function createTurnChanges(
       }
     }
 
-    let gitBefore: GitSavepoint | undefined;
-    if (priorActive === 0) {
-      const snap = createGitShadowSavepoint(realCwd, params.sessionId, `before:${params.runId}`);
-      if (snap.savepoint) gitBefore = snap.savepoint;
-      else if (snap.blockedReason) incompleteReasons.add('git-state-blocked');
-    }
-
-    pendingByRun.set(params.runId, {
+    const pending: PendingTurn = {
       id: randomUUID(),
       botId: params.botId,
       sessionId: params.sessionId,
@@ -276,8 +285,21 @@ export function createTurnChanges(
       captured: new Map(),
       capturedBytes: 0,
       incompleteReasons,
-      gitBefore,
-    });
+    };
+    pendingByRun.set(params.runId, pending);
+
+    if (priorActive === 0) {
+      pending.gitBeforePromise = trackGitTask(
+        createGitShadowSavepoint(realCwd, params.sessionId, `before:${params.runId}`)
+          .then((snap) => {
+            if (snap.savepoint) pending.gitBefore = snap.savepoint;
+            else if (snap.blockedReason) pending.incompleteReasons.add('git-state-blocked');
+          })
+          .catch(() => {
+            pending.incompleteReasons.add('git-state-blocked');
+          }),
+      );
+    }
   }
 
   function beginFlowRun(params: { flowId: string; runId: string; workspacePath?: string }): void {
@@ -348,8 +370,9 @@ export function createTurnChanges(
   }
 
   function finalizeTurn(run: Run): TurnChangeSetSummary | undefined {
-    const pending = pendingByRun.get(run.id);
-    if (!pending) return undefined;
+    const pendingEntry = pendingByRun.get(run.id);
+    if (!pendingEntry) return undefined;
+    const pending: PendingTurn = pendingEntry;
     pendingByRun.delete(run.id);
     const nextCount = Math.max(0, (activeCountByWorkspace.get(pending.cwd) ?? 1) - 1);
     if (nextCount === 0) activeCountByWorkspace.delete(pending.cwd);
@@ -404,92 +427,119 @@ export function createTurnChanges(
       });
     }
 
-    // 2. Merge L2 Git shadow savepoint diffs for opaque external edits when available.
-    let usedGit = false;
-    if (pending.gitBefore && !pending.incompleteReasons.has('concurrent-workspace')) {
-      const afterSnap = createGitShadowSavepoint(pending.cwd, pending.sessionId, `after:${run.id}`);
-      if (afterSnap.blockedReason) {
-        pending.incompleteReasons.add('git-state-blocked');
-      } else if (afterSnap.savepoint) {
-        const gitDiff = diffGitSavepoints(pending.gitBefore, afterSnap.savepoint);
-        for (const gf of gitDiff.files) {
-          if (seenPaths.has(gf.path) || isSensitiveWorkspacePath(gf.path)) continue;
-          usedGit = true;
-          totalAdditions += gf.additions;
-          totalDeletions += gf.deletions;
-          // L2-only external diffs are reviewable; full text preimage for exact reversal is not guaranteed.
-          pending.incompleteReasons.add('opaque-tool');
-          fileSnapshots.push({
-            path: gf.path,
-            status: gf.status,
-            beforeExists: gf.status !== 'added',
-            beforeText: '',
-            afterExists: gf.status !== 'deleted',
-            afterText: '',
-            additions: gf.additions,
-            deletions: gf.deletions,
-            unifiedDiff: gitDiff.unifiedDiff,
-          });
-        }
-        if (usedGit && gitDiff.unifiedDiff) diffChunks.push(gitDiff.unifiedDiff);
+    function persistChangeSet(usedGit: boolean): TurnChangeSetSummary | undefined {
+      if (fileSnapshots.length === 0) return undefined;
+
+      const unifiedDiff = diffChunks.join('\n');
+      if (Buffer.byteLength(unifiedDiff, 'utf8') > MAX_CAPTURE_TOTAL_BYTES) {
+        pending.incompleteReasons.add('diff-too-large');
       }
+
+      const incompleteReasons = [...pending.incompleteReasons];
+      const isReversible =
+        !pending.incompleteReasons.has('concurrent-workspace') &&
+        !pending.incompleteReasons.has('opaque-tool') &&
+        !pending.incompleteReasons.has('diff-too-large') &&
+        fileSnapshots.every((f) => f.beforeExists || f.afterExists);
+
+      const summary: TurnChangeSetSummary = {
+        id: pending.id,
+        botId: pending.botId,
+        sessionId: pending.sessionId,
+        runId: pending.runId,
+        anchorMessageId: pending.anchorMessageId,
+        cwd: pending.cwd,
+        source: seenPaths.size > 0 && usedGit ? 'hybrid' : usedGit ? 'git-shadow' : 'controlled-cow',
+        state: incompleteReasons.length === 0 ? 'complete' : 'partial',
+        workspaceState: 'applied',
+        isReversible,
+        incompleteReasons,
+        files: fileSnapshots.map<TurnChangeFileSummary>((f) => ({
+          path: f.path,
+          status: f.status,
+          additions: f.additions,
+          deletions: f.deletions,
+          beforeSha256: f.beforeSha256,
+          afterSha256: f.afterSha256,
+        })),
+        fileCount: fileSnapshots.length,
+        additions: totalAdditions,
+        deletions: totalDeletions,
+        createdAt: pending.createdAt,
+        completedAt: Date.now(),
+      };
+
+      writeDetail({
+        version: 1,
+        reversibleFormat: 'exact-text-v1',
+        id: summary.id,
+        botId: summary.botId,
+        sessionId: summary.sessionId,
+        runId: summary.runId,
+        anchorMessageId: summary.anchorMessageId,
+        cwd: summary.cwd,
+        unifiedDiff,
+        files: fileSnapshots,
+      });
+      store.put<TurnChangeSetSummary>('turn_change_sets', summary);
+      return summary;
     }
 
-    if (fileSnapshots.length === 0) return undefined;
+    const initialSummary = persistChangeSet(false);
 
-    const unifiedDiff = diffChunks.join('\n');
-    if (Buffer.byteLength(unifiedDiff, 'utf8') > MAX_CAPTURE_TOTAL_BYTES) {
-      pending.incompleteReasons.add('diff-too-large');
+    // 2. Asynchronously merge L2 Git shadow savepoint diffs for opaque external edits so the
+    //    main thread and terminal settlement transaction are never blocked on Git I/O.
+    if ((pending.gitBefore || pending.gitBeforePromise) && !pending.incompleteReasons.has('concurrent-workspace')) {
+      trackGitTask(
+        (async () => {
+          try {
+            if (pending.gitBeforePromise) {
+              await pending.gitBeforePromise;
+            }
+            if (!pending.gitBefore) return;
+            const afterSnap = await createGitShadowSavepoint(pending.cwd, pending.sessionId, `after:${run.id}`);
+            let usedGit = false;
+            let changed = false;
+            if (afterSnap.blockedReason) {
+              if (!pending.incompleteReasons.has('git-state-blocked')) {
+                pending.incompleteReasons.add('git-state-blocked');
+                changed = true;
+              }
+            } else if (afterSnap.savepoint) {
+              const gitDiff = await diffGitSavepoints(pending.gitBefore, afterSnap.savepoint);
+              for (const gf of gitDiff.files) {
+                if (seenPaths.has(gf.path) || isSensitiveWorkspacePath(gf.path)) continue;
+                usedGit = true;
+                changed = true;
+                totalAdditions += gf.additions;
+                totalDeletions += gf.deletions;
+                // L2-only external diffs are reviewable; full text preimage for exact reversal is not guaranteed.
+                pending.incompleteReasons.add('opaque-tool');
+                fileSnapshots.push({
+                  path: gf.path,
+                  status: gf.status,
+                  beforeExists: gf.status !== 'added',
+                  beforeText: '',
+                  afterExists: gf.status !== 'deleted',
+                  afterText: '',
+                  additions: gf.additions,
+                  deletions: gf.deletions,
+                  unifiedDiff: gitDiff.unifiedDiff,
+                });
+              }
+              if (usedGit && gitDiff.unifiedDiff) diffChunks.push(gitDiff.unifiedDiff);
+            }
+            if (changed) {
+              persistChangeSet(usedGit);
+            }
+          } catch {
+            // Best-effort async L2 Git diff enrichment; L1 exact-text snapshots remain authoritative.
+          }
+        })(),
+      );
     }
 
-    const incompleteReasons = [...pending.incompleteReasons];
-    const isReversible =
-      !pending.incompleteReasons.has('concurrent-workspace') &&
-      !pending.incompleteReasons.has('opaque-tool') &&
-      !pending.incompleteReasons.has('diff-too-large') &&
-      fileSnapshots.every((f) => f.beforeExists || f.afterExists);
-
-    const summary: TurnChangeSetSummary = {
-      id: pending.id,
-      botId: pending.botId,
-      sessionId: pending.sessionId,
-      runId: pending.runId,
-      anchorMessageId: pending.anchorMessageId,
-      cwd: pending.cwd,
-      source: seenPaths.size > 0 && usedGit ? 'hybrid' : usedGit ? 'git-shadow' : 'controlled-cow',
-      state: incompleteReasons.length === 0 ? 'complete' : 'partial',
-      workspaceState: 'applied',
-      isReversible,
-      incompleteReasons,
-      files: fileSnapshots.map<TurnChangeFileSummary>((f) => ({
-        path: f.path,
-        status: f.status,
-        additions: f.additions,
-        deletions: f.deletions,
-        beforeSha256: f.beforeSha256,
-        afterSha256: f.afterSha256,
-      })),
-      fileCount: fileSnapshots.length,
-      additions: totalAdditions,
-      deletions: totalDeletions,
-      createdAt: pending.createdAt,
-      completedAt: Date.now(),
-    };
-
-    writeDetail({
-      version: 1,
-      reversibleFormat: 'exact-text-v1',
-      id: summary.id,
-      botId: summary.botId,
-      sessionId: summary.sessionId,
-      runId: summary.runId,
-      anchorMessageId: summary.anchorMessageId,
-      cwd: summary.cwd,
-      unifiedDiff,
-      files: fileSnapshots,
-    });
-    store.put<TurnChangeSetSummary>('turn_change_sets', summary);
-    return summary;
+    return initialSummary;
   }
 
   function listForSession(botId: string, sessionId: string): TurnChangeSetSummary[] {
@@ -834,7 +884,11 @@ export function createTurnChanges(
         },
       );
     }
-    createGitShadowSavepoint(cwd, sessionId, preRollbackSnapshotId);
+    void trackGitTask(
+      createGitShadowSavepoint(cwd, sessionId, preRollbackSnapshotId)
+        .then(() => undefined)
+        .catch(() => undefined),
+    );
 
     // Apply undo in reverse chronological order; if a step fails mid-way, restore from preRollbackBackup.
     const revertedFiles = new Set<string>();
@@ -979,6 +1033,7 @@ export function createTurnChanges(
     revertForRewind,
     removeForMessages,
     removeForSession,
+    flushPendingGitTasks,
   };
 }
 

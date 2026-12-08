@@ -25,6 +25,7 @@ export interface RemoteSettingsRecord {
   customRelayUrl?: string;
   allowOverlayDirect?: boolean;
   customDirectEndpoints?: string[];
+  allowRemotePrivilegeElevation?: boolean;
   hostName?: string;
   updatedAt: number;
 }

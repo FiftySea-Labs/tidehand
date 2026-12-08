@@ -16,7 +16,13 @@ export interface ScheduleReadinessBlockerView {
     | 'FLOW_NOT_TRUSTED_FOR_SCHEDULE'
     | 'FLOW_UNPINNED_DELEGATION_STEP'
     | 'FLOW_CHILD_BOT_NOT_TRUSTED'
-    | 'FLOW_CHILD_FLOW_NOT_TRUSTED';
+    | 'FLOW_CHILD_FLOW_NOT_TRUSTED'
+    | 'FLOW_APPROVAL_STEP_BLOCKED'
+    | 'FLOW_MCP_GRANT_MISSING'
+    | 'FLOW_MCP_SERVER_UNHEALTHY'
+    | 'FLOW_MCP_DRIFT_DETECTED'
+    | 'FLOW_MCP_IRREVERSIBLE_TOOL'
+    | 'WORKSPACE_SKILLS_UNTRUSTED';
   severity: 'blocking' | 'warning';
   executor: ObjectRef;
   executorName: string;
@@ -24,6 +30,9 @@ export interface ScheduleReadinessBlockerView {
   canUpgradeToTrusted: boolean;
   stepId?: string;
   stepTitle?: string;
+  toolName?: string;
+  serverId?: string;
+  serverName?: string;
 }
 
 export interface ScheduleReadinessReportView {
@@ -35,7 +44,8 @@ export interface ScheduleReadinessReportView {
 
 /**
  * Calm inline schedule permission readiness strip with a confirmed Trusted-upgrade action.
- * Renders nothing when the target is ready for unattended scheduled runs or in remote mode.
+ * Renders nothing when the target is ready for unattended scheduled runs or when a remote
+ * client lacks host management permission.
  */
 export function ScheduleReadinessBanner(props: {
   target: ObjectRef | undefined;
@@ -47,25 +57,29 @@ export function ScheduleReadinessBanner(props: {
   const action = createHostAction();
   const [confirmTarget, setConfirmTarget] = createSignal<ScheduleReadinessBlockerView>();
 
+  const canInspectReadiness = () => !remote.isRemote() || remote.canManage();
+
   const readiness = createHostQuery<ScheduleReadinessReportView>(
     'schedules.readiness',
-    () => (props.active && props.target && !remote.isRemote() ? { target: props.target } : undefined),
+    () => (props.active && props.target && canInspectReadiness() ? { target: props.target } : undefined),
     true,
   );
 
   const blockers = () => {
     const report = readiness.data();
     if (!report || report.ready || !Array.isArray(report.blockers)) return [];
-    // Deduplicate by target executor so each non-trusted BOT/Flow appears once.
-    const byExecutor = new Map<string, ScheduleReadinessBlockerView>();
+    // Deduplicate upgradeable policy blockers per executor while keeping distinct non-upgradeable blockers visible.
+    const byKey = new Map<string, ScheduleReadinessBlockerView>();
     for (const item of report.blockers) {
-      const key = `${item.executor.kind}:${item.executor.id}`;
-      const existing = byExecutor.get(key);
+      const key = item.canUpgradeToTrusted
+        ? `${item.executor.kind}:${item.executor.id}`
+        : `${item.executor.kind}:${item.executor.id}:${item.code}:${item.stepId ?? ''}:${item.toolName ?? ''}`;
+      const existing = byKey.get(key);
       if (!existing || (existing.severity !== 'blocking' && item.severity === 'blocking')) {
-        byExecutor.set(key, item);
+        byKey.set(key, item);
       }
     }
-    return [...byExecutor.values()];
+    return [...byKey.values()];
   };
 
   function policyLabel(policy: ExecutorPermissionPolicy): string {
@@ -86,6 +100,35 @@ export function ScheduleReadinessBanner(props: {
         return t('desktop.operations.scheduleReadinessChildBot', { name: item.executorName, policy });
       case 'FLOW_CHILD_FLOW_NOT_TRUSTED':
         return t('desktop.operations.scheduleReadinessChildFlow', { name: item.executorName, policy });
+      case 'FLOW_APPROVAL_STEP_BLOCKED':
+        return t('desktop.operations.scheduleReadinessApprovalStep', {
+          name: item.executorName,
+          step: item.stepTitle ?? item.stepId ?? '',
+        });
+      case 'FLOW_MCP_GRANT_MISSING':
+        return t('desktop.operations.scheduleReadinessMcpGrantMissing', {
+          name: item.executorName,
+          tool: item.toolName ?? '',
+        });
+      case 'FLOW_MCP_SERVER_UNHEALTHY':
+        return t('desktop.operations.scheduleReadinessMcpUnhealthy', {
+          name: item.executorName,
+          server: item.serverName ?? item.toolName ?? '',
+        });
+      case 'FLOW_MCP_DRIFT_DETECTED':
+        return t('desktop.operations.scheduleReadinessMcpDrift', {
+          name: item.executorName,
+          tool: item.toolName ?? '',
+        });
+      case 'FLOW_MCP_IRREVERSIBLE_TOOL':
+        return t('desktop.operations.scheduleReadinessMcpIrreversible', {
+          name: item.executorName,
+          tool: item.toolName ?? '',
+        });
+      case 'WORKSPACE_SKILLS_UNTRUSTED':
+        return t('desktop.operations.scheduleReadinessWorkspaceSkillsUntrusted', {
+          name: item.executorName,
+        });
       case 'EXECUTOR_ASK_POLICY':
         return t('desktop.operations.scheduleReadinessBlocking', { name: item.executorName, policy });
       default:
@@ -98,7 +141,7 @@ export function ScheduleReadinessBanner(props: {
     if (!item || action.pending()) return;
     setConfirmTarget(undefined);
     void action.execute(
-      () => upgradeExecutorToTrusted(item.executor),
+      () => upgradeExecutorToTrusted(item.executor, { isRemote: remote.isRemote() }),
       () => {
         readiness.refresh();
         refreshHostViews();
@@ -108,7 +151,7 @@ export function ScheduleReadinessBanner(props: {
   }
 
   return (
-    <Show when={props.active && !remote.isRemote() && blockers().length > 0}>
+    <Show when={props.active && canInspectReadiness() && blockers().length > 0}>
       <div class="schedule-readiness-stack" role="status">
         <For each={blockers()}>
           {(item) => (
@@ -117,7 +160,7 @@ export function ScheduleReadinessBanner(props: {
                 <Icon name="shield" />
                 <span>{blockerMessage(item)}</span>
               </div>
-              <Show when={item.canUpgradeToTrusted}>
+              <Show when={item.canUpgradeToTrusted && (!remote.isRemote() || remote.canElevatePrivilege())}>
                 <button
                   type="button"
                   class="run-diag-pill-link"

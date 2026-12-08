@@ -42,6 +42,7 @@ export function createPreviewState(): RemoteDesktopState {
       pushDeliveryMode: 'auto',
       allowOverlayDirect: true,
       customDirectEndpoints: [],
+      allowRemotePrivilegeElevation: true,
       hostName: 'Studio MacBook Pro',
       updatedAt: now,
     },

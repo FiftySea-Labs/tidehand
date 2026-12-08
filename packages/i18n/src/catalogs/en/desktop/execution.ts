@@ -180,6 +180,10 @@ export const enDesktopExecution = defineMessages('desktop.execution', {
     'Trusted mode runs tools without asking each time in owner 1:1 chats—including unsandboxed host shell (with network and SSH agent access), controlled SSH, enabled MCP tools, built-in browser actions, desktop control, outbound IM messages, and object management. Mandatory confirmation still applies to catastrophic system commands and sensitive credential desktop apps; external group chats and non-owner runs never inherit trusted mode.',
   'desktop.execution.trustedModeAllowsThisFlow':
     'Trusted mode runs tools without asking each time for owner-triggered Flow runs—including unsandboxed host shell, enabled MCP tools, built-in browser actions, and desktop control (ideal for unattended schedules). Mandatory confirmation still applies to catastrophic system commands and sensitive credential desktop apps; external group chats and non-owner runs never inherit trusted mode.',
+  'desktop.execution.workspaceAutoElevationAllowsThisBot':
+    'Switching this BOT to Workspace Auto allows automatic workspace file operations and sandboxed commands without prompting on every step. Confirm this remote permission increase.',
+  'desktop.execution.workspaceAutoElevationAllowsThisFlow':
+    'Switching this Flow to Workspace Auto allows automatic workspace operations and pinned sub-steps without prompting on every step. Confirm this remote permission increase.',
   'desktop.execution.typeYourAnswer': 'Type your answer…',
   'desktop.execution.unableToOpenExternalLink': 'Unable to open external link',
   'desktop.execution.undo': 'Undo',

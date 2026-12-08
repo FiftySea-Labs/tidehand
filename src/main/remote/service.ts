@@ -959,6 +959,13 @@ export function createRemoteService(options: RemoteServiceOptions) {
       return getState();
     },
 
+    'remote.setAllowPrivilegeElevation': async (input) => {
+      if (typeof input.enabled !== 'boolean') throw new HostError('INVALID_INPUT');
+      devices.updateSettings({ allowRemotePrivilegeElevation: input.enabled }, readOptionalVersion(input));
+      notifyChange();
+      return getState();
+    },
+
     'remote.setHostName': async (input) => {
       const raw = typeof input.hostName === 'string' ? input.hostName.trim().slice(0, 64) : '';
       if (!raw) throw new HostError('INVALID_INPUT');

@@ -587,7 +587,7 @@ export function createCoreHost(
     stagingRoot: root,
     pushService: remotePush,
     audit: remoteAudit,
-    onPrivilegeElevated: (event) => dispatchPrivilegeElevationNotification(event, settings, onChange),
+    onPrivilegeElevated: (event) => dispatchPrivilegeElevationNotification(event, settings, onChange, store),
     readArtifactBytes: (runId, artifactId) => {
       const { artifact, bytes } = artifacts.read(artifactId, runId);
       const { mimeType } = classifyAttachment(artifact.name);

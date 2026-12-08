@@ -176,6 +176,10 @@ export const zhCNDesktopExecution = defineTranslation(enDesktopExecution, {
     '高信任模式在本机本人单聊下默认免确认执行工具操作（含脱离沙箱的宿主直跑 Shell（支持联网与本机 SSH）、受控 SSH、已启用 MCP、内置浏览器操作、桌面控制、外部 IM 发消息与对象管理）。仅对毁灭性系统命令与敏感凭据桌面应用保留强制确认；外部群聊与非本人触发不会继承高信任。',
   'desktop.execution.trustedModeAllowsThisFlow':
     '高信任模式在本机本人运行的流程下默认免确认执行工具操作（含脱离沙箱的宿主直跑 Shell、已启用 MCP、内置浏览器操作与桌面控制，适合无人值守定时运行）。仅对毁灭性系统命令与敏感凭据桌面应用保留强制确认；外部群聊与非本人触发不会继承高信任。',
+  'desktop.execution.workspaceAutoElevationAllowsThisBot':
+    '将该助手切换为「工作区自动」后，工作区内文件操作与沙箱命令将不再逐步询问。请确认此次远程权限提升。',
+  'desktop.execution.workspaceAutoElevationAllowsThisFlow':
+    '将该流程切换为「工作区自动」后，工作区内操作与已固定子步骤将不再逐步询问。请确认此次远程权限提升。',
   'desktop.execution.typeYourAnswer': '输入回答…',
   'desktop.execution.unableToOpenExternalLink': '无法打开外部链接',
   'desktop.execution.undo': '撤销改动',

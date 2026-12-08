@@ -109,6 +109,22 @@ function isReadableContentType(contentType: string, bodySample: string): boolean
   return mime.endsWith('+json') || mime.endsWith('+xml');
 }
 
+const MAX_HTML_STRIP_PASSES = 8;
+
+function stripPatternFixedPoint(input: string, pattern: RegExp, replacement: string, maxPasses = MAX_HTML_STRIP_PASSES): string {
+  let current = input;
+  for (let pass = 0; pass < maxPasses; pass += 1) {
+    const next = current.replace(pattern, replacement);
+    if (next === current) break;
+    current = next;
+  }
+  return current;
+}
+
+function stripHtmlTagsFixedPoint(input: string, replacement: string): string {
+  return stripPatternFixedPoint(input, /<[^>]+>/gu, replacement);
+}
+
 /**
  * Lightweight, linear-time HTML-to-Markdown converter for WebFetch extraction.
  * Strips executable/non-content elements and blocks
@@ -118,14 +134,19 @@ export function htmlToMarkdown(rawHtml: string, baseUrl: string): { title: strin
   const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/iu.exec(rawHtml);
   const title = titleMatch ? decodeHtmlEntities(titleMatch[1]!.replace(/\s+/gu, ' ').trim()) : '';
 
-  let text = rawHtml
-    .replace(/<!--[\s\S]*?-->/gu, '')
-    .replace(/<(script|style|noscript|template|svg|iframe|object|embed|canvas|math)\b[^>]*>[\s\S]*?<\/\1>/giu, ' ');
+  let text = stripPatternFixedPoint(rawHtml, /<!--[\s\S]*?-->/gu, '');
+  text = stripPatternFixedPoint(
+    text,
+    /<(script|style|noscript|template|svg|iframe|object|embed|canvas|math)\b[^>]*>[\s\S]*?<\/\1>/giu,
+    ' ',
+  );
+  // Re-strip comments in case nested markup reconstructed a comment token.
+  text = stripPatternFixedPoint(text, /<!--[\s\S]*?-->/gu, '');
 
   // Preserve preformatted code blocks before collapsing whitespace.
   const codeBlocks: string[] = [];
   text = text.replace(/<pre\b[^>]*>([\s\S]*?)<\/pre>/giu, (_m, inner: string) => {
-    const cleanCode = decodeHtmlEntities(inner.replace(/<[^>]+>/gu, '')).trim();
+    const cleanCode = decodeHtmlEntities(stripHtmlTagsFixedPoint(inner, '')).trim();
     const token = `__TIDEHAND_CODE_BLOCK_${codeBlocks.length}__`;
     codeBlocks.push(`\n\`\`\`\n${cleanCode}\n\`\`\`\n`);
     return token;
@@ -133,7 +154,7 @@ export function htmlToMarkdown(rawHtml: string, baseUrl: string): { title: strin
 
   // Headings h1-h6
   text = text.replace(/<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>/giu, (_m, level: string, inner: string) => {
-    const content = decodeHtmlEntities(inner.replace(/<[^>]+>/gu, ''))
+    const content = decodeHtmlEntities(stripHtmlTagsFixedPoint(inner, ''))
       .replace(/\s+/gu, ' ')
       .trim();
     return content ? `\n\n${'#'.repeat(Number(level))} ${content}\n\n` : '\n';
@@ -144,7 +165,7 @@ export function htmlToMarkdown(rawHtml: string, baseUrl: string): { title: strin
     /<a\b[^>]*href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>([\s\S]*?)<\/a>/giu,
     (_m, q1: string, q2: string, q3: string, inner: string) => {
       const rawHref = q1 ?? q2 ?? q3 ?? '';
-      const label = decodeHtmlEntities(inner.replace(/<[^>]+>/gu, ''))
+      const label = decodeHtmlEntities(stripHtmlTagsFixedPoint(inner, ''))
         .replace(/\s+/gu, ' ')
         .trim();
       const safeUrl = resolveSafeHref(rawHref, baseUrl);
@@ -167,8 +188,8 @@ export function htmlToMarkdown(rawHtml: string, baseUrl: string): { title: strin
     .replace(/<\/li>/giu, '')
     .replace(/<br\s*\/?>/giu, '\n')
     .replace(/<\/(p|div|section|article|header|footer|main|aside|nav|blockquote|tr|table|ul|ol|dl|dt|dd)>/giu, '\n\n')
-    .replace(/<td\b[^>]*>|<th\b[^>]*>/giu, ' | ')
-    .replace(/<[^>]+>/gu, ' ');
+    .replace(/<td\b[^>]*>|<th\b[^>]*>/giu, ' | ');
+  text = stripHtmlTagsFixedPoint(text, ' ');
 
   text = decodeHtmlEntities(text)
     .replace(/\r\n?/gu, '\n')

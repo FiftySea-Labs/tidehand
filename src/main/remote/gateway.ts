@@ -45,6 +45,7 @@ import {
 } from './gateway-handlers';
 import { evaluateRemoteGuardrail, type RemotePrivilegeElevationChange } from './guardrails';
 import { createAccessRevisionTracker, type AccessRevisionTracker } from './peer-access-revision';
+import { persistPrivilegeElevationAlert } from './privilege-notification';
 import { projectRemoteResult } from './projector';
 import type { RemotePushService } from './push';
 import { createRemoteTransferManager, type RemoteTransferManager } from './transfer';
@@ -52,6 +53,7 @@ import { createRemoteTransferManager, type RemoteTransferManager } from './trans
 export type { RemoteDeviceContext };
 
 export interface RemotePrivilegeElevationEvent {
+  alertId?: string;
   deviceId: string;
   deviceName: string;
   clientKind?: 'mobile' | 'desktop';
@@ -501,7 +503,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
           });
           if (response.ok && privilegeElevation.requiresHostNotice) {
             try {
-              deps.onPrivilegeElevated?.({
+              const noticeEvent: RemotePrivilegeElevationEvent = {
                 deviceId: device.deviceId,
                 deviceName: device.deviceName,
                 clientKind: device.clientKind,
@@ -512,7 +514,10 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
                 ...(entityName ? { entityName } : {}),
                 fields: privilegeElevation.fields,
                 summary: privilegeElevation.summary,
-              });
+              };
+              const desktopLang = deps.store.get<Item & { language?: string }>(STORE_TABLES.settings, 'desktop')?.language;
+              const alert = persistPrivilegeElevationAlert(deps.store, noticeEvent, desktopLang ?? 'en', now());
+              deps.onPrivilegeElevated?.({ ...noticeEvent, alertId: alert.id });
             } catch {
               // Best-effort host security notice must never fail an already committed write.
             }

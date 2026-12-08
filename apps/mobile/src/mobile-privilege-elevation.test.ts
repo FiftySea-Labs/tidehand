@@ -5,7 +5,11 @@ import {
   canUpgradeAttentionToTrusted,
   matchesAttentionUpgradeTarget,
 } from './features/attention/trustUpgradeEligibility';
-import { buildFlowPrivilegeSaveInput, extractUnattendedBlocked } from './features/flows/flowPrivilegeHelpers';
+import {
+  buildFlowPrivilegeSaveInput,
+  extractUnattendedBlocked,
+  resolveUnattendedBlockedUpgradeTarget,
+} from './features/flows/flowPrivilegeHelpers';
 import { normalizeMobileFlow } from './features/flows/flowStore';
 import { canElevateRemotePrivilege } from './features/security/aclPermissions';
 import { MOBILE_REMOTE_CAPABILITIES } from './transport/connectHost';
@@ -109,7 +113,7 @@ test('buildFlowPrivilegeSaveInput preserves Flow fields and attaches confirmedHi
   assert.equal(input.confirmedHighRisk, true);
 });
 
-test('extractUnattendedBlocked parses toolName and optional domain', () => {
+test('extractUnattendedBlocked parses toolName, domain, canUpgradeToTrusted, executor, and executorName', () => {
   assert.deepEqual(extractUnattendedBlocked({ unattendedBlocked: { toolName: 'run_shell', domain: 'github.com' } }), {
     toolName: 'run_shell',
     domain: 'github.com',
@@ -118,7 +122,126 @@ test('extractUnattendedBlocked parses toolName and optional domain', () => {
     toolName: 'write_file',
     domain: undefined,
   });
+  assert.deepEqual(
+    extractUnattendedBlocked({
+      unattendedBlocked: {
+        toolName: 'run_shell',
+        domain: 'shell',
+        canUpgradeToTrusted: false,
+        executor: { kind: 'bot', id: 'bot-child' },
+        executorName: 'Child Worker',
+      },
+    }),
+    {
+      toolName: 'run_shell',
+      domain: 'shell',
+      canUpgradeToTrusted: false,
+      executor: { kind: 'bot', id: 'bot-child' },
+      executorName: 'Child Worker',
+    },
+  );
   assert.equal(extractUnattendedBlocked({}), null);
+});
+
+test('resolveUnattendedBlockedUpgradeTarget honors canUpgradeToTrusted=false and targets child BOT instead of parent Flow', () => {
+  const parentFlow = normalizeMobileFlow({
+    id: 'flow-parent',
+    version: 2,
+    name: 'Parent Flow',
+    permissionPolicy: 'workspace_auto',
+  })!;
+  const childFlow = normalizeMobileFlow({
+    id: 'flow-child',
+    version: 3,
+    name: 'Child Flow',
+    permissionPolicy: 'ask',
+  })!;
+  const childBot = {
+    id: 'bot-child',
+    version: 5,
+    name: 'Child Worker',
+    permissionPolicy: 'workspace_auto' as const,
+  };
+
+  // 1. Safety-floor block (canUpgradeToTrusted: false) must NEVER expose Trusted upgrade CTA.
+  assert.equal(
+    resolveUnattendedBlockedUpgradeTarget({
+      info: {
+        toolName: 'run_shell',
+        canUpgradeToTrusted: false,
+        executor: { kind: 'flow', id: 'flow-parent' },
+      },
+      canElevatePrivilege: true,
+      canManageFlows: true,
+      parentFlow,
+      flows: [parentFlow, childFlow],
+      bots: [childBot],
+    }),
+    null,
+  );
+
+  // 2. Delegated child BOT block must target the child BOT rather than elevating the parent Flow.
+  const botTarget = resolveUnattendedBlockedUpgradeTarget({
+    info: {
+      toolName: 'write_file',
+      canUpgradeToTrusted: true,
+      executor: { kind: 'bot', id: 'bot-child' },
+      executorName: 'Child Worker',
+    },
+    canElevatePrivilege: true,
+    canManageFlows: true,
+    parentFlow,
+    flows: [parentFlow, childFlow],
+    bots: [childBot],
+  });
+  assert.deepEqual(botTarget, { kind: 'bot', bot: childBot });
+
+  // 3. Delegated child Flow block targets the child Flow rather than the parent Flow.
+  const subFlowTarget = resolveUnattendedBlockedUpgradeTarget({
+    info: {
+      toolName: 'write_file',
+      canUpgradeToTrusted: true,
+      executor: { kind: 'flow', id: 'flow-child' },
+    },
+    canElevatePrivilege: true,
+    canManageFlows: true,
+    parentFlow,
+    flows: [parentFlow, childFlow],
+    bots: [childBot],
+  });
+  assert.deepEqual(subFlowTarget, { kind: 'flow', flow: childFlow });
+
+  // 4. Direct parent Flow block targets the parent Flow.
+  const parentTarget = resolveUnattendedBlockedUpgradeTarget({
+    info: {
+      toolName: 'write_file',
+      canUpgradeToTrusted: true,
+      executor: { kind: 'flow', id: 'flow-parent' },
+    },
+    canElevatePrivilege: true,
+    canManageFlows: true,
+    parentFlow,
+    flows: [parentFlow, childFlow],
+    bots: [childBot],
+  });
+  assert.deepEqual(parentTarget, { kind: 'flow', flow: parentFlow });
+
+  // 5. Already-trusted child BOT returns null (no redundant upgrade CTA).
+  assert.equal(
+    resolveUnattendedBlockedUpgradeTarget({
+      info: {
+        toolName: 'write_file',
+        canUpgradeToTrusted: true,
+        executor: { kind: 'bot', id: 'bot-child' },
+      },
+      canElevatePrivilege: true,
+      canManageFlows: true,
+      parentFlow,
+      flows: [parentFlow],
+      bots: [{ ...childBot, permissionPolicy: 'trusted' }],
+    }),
+    null,
+  );
 });
 
 test('canUpgradeAttentionToTrusted honors safety floors and allows eligible tool approvals', () => {

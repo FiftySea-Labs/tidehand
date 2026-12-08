@@ -139,7 +139,7 @@ export function FlowInspector(props: {
   });
 
   const executor = () => ({ kind: 'flow' as const, id: props.flow.id });
-  const policy = (): ExecutorPermissionPolicy => props.flow.permissionPolicy ?? 'workspace_auto';
+  const policy = (): ExecutorPermissionPolicy => props.flow.permissionPolicy ?? 'ask';
   const guardMode = (): FlowPreRunGuardMode => props.flow.preRunGuard?.mode ?? 'none';
   const versions = () => Array.from({ length: props.flow.version }, (_, idx) => props.flow.version - idx);
   const isViewingHistorical = () => Boolean(inspectVersion() && inspectVersion() !== props.flow.version);

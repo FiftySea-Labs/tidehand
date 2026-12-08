@@ -327,12 +327,13 @@ export function InboxItemBody(props: {
         </Show>
       </Match>
 
-      {/* 6. Persistent health alerts */}
+      {/* 6. Persistent health & host security alerts */}
       <Match
         when={
           item().kind === 'model_auth_issue' ||
           item().kind === 'channel_error' ||
-          item().kind === 'cua_permission_missing'
+          item().kind === 'cua_permission_missing' ||
+          item().kind === 'remote_privilege_elevated'
         }
       >
         <div class="uinbox-inline-row">

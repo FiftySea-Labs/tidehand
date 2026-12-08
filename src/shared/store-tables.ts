@@ -139,6 +139,7 @@ export interface StoreTableRecordMap {
   group_sessions: Item & { groupChatId?: string; title?: string };
   harness_sessions: Item & { connectionId?: string; modelId?: string; fingerprint?: string; handle?: string };
   host_migrations: Item & { appliedAt?: number };
+  host_security_alerts: Item & { kind?: string; createdAt?: number };
   inbound_webhooks: Item & { name?: string; enabled?: boolean };
   inbox_triage: Item & { principalId?: string; updatedAt?: number };
   mcp_server_optouts: Item & { serverId?: string; executor?: { kind: string; id: string } };
@@ -239,6 +240,7 @@ export const KNOWN_STORE_TABLES: readonly KnownStoreTable[] = [
   'group_sessions',
   'harness_sessions',
   'host_migrations',
+  'host_security_alerts',
   'inbound_webhooks',
   'inbox_triage',
   'mcp_server_optouts',

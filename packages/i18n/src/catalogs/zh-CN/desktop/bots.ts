@@ -81,6 +81,8 @@ export const zhCNDesktopBots = defineTranslation(enDesktopBots, {
   'desktop.bots.enableExperienceReview': '启用经验回顾',
   'desktop.bots.enableTrusted': '确认启用',
   'desktop.bots.enableTrustedPolicy': '启用高信任权限？',
+  'desktop.bots.confirmPolicyElevationTitle': '确认提升权限？',
+  'desktop.bots.confirmPolicyElevationAction': '确认变更',
   'desktop.bots.end': '结束',
   'desktop.bots.engineDoesNotSupportMid': '当前引擎不支持同轮插话，已置顶为下一轮优先发送',
   'desktop.bots.ephemeralNoTools': '不污染主对话 · 无工具',

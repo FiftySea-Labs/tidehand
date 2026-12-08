@@ -43,6 +43,7 @@ import { matchesAttentionUpgradeTarget } from '../../../../src/features/attentio
 import {
   buildFlowPrivilegeSaveInput,
   extractUnattendedBlocked,
+  resolveUnattendedBlockedUpgradeTarget,
 } from '../../../../src/features/flows/flowPrivilegeHelpers';
 import { flowRunDetailStyles as styles } from '../../../../src/features/flows/flowRunDetailStyles';
 import type {
@@ -93,6 +94,7 @@ export default function FlowRunDetailScreen() {
     getFlow,
     getFlowVersion,
     saveFlow,
+    updateBot,
     inspectRunDetail,
     attachFlowRun,
     reconcileTerminalRun,
@@ -282,33 +284,55 @@ export default function FlowRunDetailScreen() {
 
   const declaredSteps = (historicalFlowDef ?? flow)?.steps ?? [];
   const canExecuteFlow = Boolean(flowId && canRunFlow(effectiveAcl, flowId) && !flow?.archived);
+  const canManageFlows = canManageFlowsOnHost(effectiveAcl, hostCapabilities);
+  const canElevate = canElevateRemotePrivilege(effectiveAcl, hostCapabilities);
   const canTrustFlow = Boolean(
     flow &&
       !flow.archived &&
-      canManageFlowsOnHost(effectiveAcl, hostCapabilities) &&
-      canElevateRemotePrivilege(effectiveAcl, hostCapabilities) &&
-      (flow.permissionPolicy ?? 'workspace_auto') !== 'trusted',
+      canManageFlows &&
+      canElevate &&
+      (flow.permissionPolicy ?? 'ask') !== 'trusted',
   );
   const unattendedBlocked = useMemo(
     () => extractUnattendedBlocked(historyRun?.result as Record<string, unknown> | undefined),
     [historyRun?.result],
   );
+  const unattendedUpgradeTarget = useMemo(
+    () =>
+      resolveUnattendedBlockedUpgradeTarget({
+        info: unattendedBlocked,
+        canElevatePrivilege: canElevate,
+        canManageFlows,
+        parentFlow: flow,
+        flows,
+        bots,
+      }),
+    [unattendedBlocked, canElevate, canManageFlows, flow, flows, bots],
+  );
 
-  async function upgradeFlowToTrusted(): Promise<boolean> {
-    if (!flow || flow.archived || !(await confirmMobileTrustedMode('flow', language))) return false;
+  async function upgradeFlowToTrusted(target: MobileFlowSummary | null = flow): Promise<boolean> {
+    if (!target || target.archived || !(await confirmMobileTrustedMode('flow', language))) return false;
     const updated = await saveFlow(
-      buildFlowPrivilegeSaveInput(flow, { permissionPolicy: 'trusted', confirmedHighRisk: true }),
+      buildFlowPrivilegeSaveInput(target, { permissionPolicy: 'trusted', confirmedHighRisk: true }),
     );
-    if (updated) setFlow(updated);
+    if (updated && updated.id === flow?.id) setFlow(updated);
     return true;
   }
 
   async function handleTrustAndRerun() {
-    if (actionBusy || !canTrustFlow) return;
+    if (actionBusy || !unattendedUpgradeTarget) return;
     setActionBusy(true);
     setErrorBanner(null);
     try {
-      if (!(await upgradeFlowToTrusted())) return;
+      if (unattendedUpgradeTarget.kind === 'bot') {
+        if (!(await confirmMobileTrustedMode('bot', language))) return;
+        await updateBot(unattendedUpgradeTarget.bot.id, unattendedUpgradeTarget.bot.version, {
+          permissionPolicy: 'trusted',
+          confirmedHighRisk: true,
+        });
+      } else {
+        if (!(await upgradeFlowToTrusted(unattendedUpgradeTarget.flow))) return;
+      }
       if (canExecuteFlow && flowId && runId) {
         const nextRunId = await rerunFlow(runId, flowId);
         if (nextRunId) router.replace(`/flows/${encodeURIComponent(flowId)}/runs/${encodeURIComponent(nextRunId)}`);
@@ -625,7 +649,7 @@ export default function FlowRunDetailScreen() {
           <FlowUnattendedBlockedBanner
             language={language}
             info={unattendedBlocked}
-            canTrustAndRerun={canTrustFlow && canExecuteFlow}
+            canTrustAndRerun={Boolean(unattendedUpgradeTarget && canExecuteFlow)}
             busy={actionBusy}
             onTrustAndRerun={() => void handleTrustAndRerun()}
           />

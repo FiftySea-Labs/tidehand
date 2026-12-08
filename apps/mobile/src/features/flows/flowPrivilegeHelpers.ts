@@ -1,9 +1,29 @@
 import type { MobileFlowSummary } from './flowStore';
 
+export interface MobileUnattendedBlockedExecutor {
+  kind: 'bot' | 'flow';
+  id: string;
+}
+
 export interface MobileUnattendedBlockedInfo {
   toolName: string;
   domain?: string;
+  canUpgradeToTrusted?: boolean;
+  executor?: MobileUnattendedBlockedExecutor;
+  executorName?: string;
 }
+
+export interface MobileBotPrivilegeCandidate {
+  id: string;
+  version?: number;
+  name?: string;
+  archived?: boolean;
+  permissionPolicy?: 'ask' | 'workspace_auto' | 'trusted';
+}
+
+export type UnattendedBlockedUpgradeTarget =
+  | { kind: 'bot'; bot: MobileBotPrivilegeCandidate }
+  | { kind: 'flow'; flow: MobileFlowSummary };
 
 /**
  * Builds a complete `remote.flowSave` payload preserving all existing Flow
@@ -42,7 +62,8 @@ export function buildFlowPrivilegeSaveInput(
 }
 
 /**
- * Extracts structured `unattendedBlocked` details from a Flow run result payload.
+ * Extracts structured `unattendedBlocked` details from a Flow run result payload,
+ * preserving host-authoritative `canUpgradeToTrusted` and blocked `executor` provenance.
  */
 export function extractUnattendedBlocked(
   result: Record<string, unknown> | undefined,
@@ -53,5 +74,53 @@ export function extractUnattendedBlocked(
   const toolName = typeof obj.toolName === 'string' && obj.toolName.trim() ? obj.toolName.trim() : null;
   if (!toolName) return null;
   const domain = typeof obj.domain === 'string' && obj.domain.trim() ? obj.domain.trim() : undefined;
-  return { toolName, domain };
+  const canUpgradeToTrusted =
+    typeof obj.canUpgradeToTrusted === 'boolean' ? obj.canUpgradeToTrusted : undefined;
+  let executor: MobileUnattendedBlockedExecutor | undefined;
+  if (obj.executor && typeof obj.executor === 'object' && !Array.isArray(obj.executor)) {
+    const execObj = obj.executor as Record<string, unknown>;
+    const kind = execObj.kind === 'bot' || execObj.kind === 'flow' ? execObj.kind : undefined;
+    const id = typeof execObj.id === 'string' && execObj.id.trim() ? execObj.id.trim() : undefined;
+    if (kind && id) executor = { kind, id };
+  }
+  const executorName =
+    typeof obj.executorName === 'string' && obj.executorName.trim() ? obj.executorName.trim() : undefined;
+  return {
+    toolName,
+    domain,
+    ...(canUpgradeToTrusted !== undefined ? { canUpgradeToTrusted } : {}),
+    ...(executor ? { executor } : {}),
+    ...(executorName ? { executorName } : {}),
+  };
+}
+
+/**
+ * Resolves the exact BOT or Flow that should be upgraded to `trusted` when an
+ * unattended Flow run is blocked, honoring `canUpgradeToTrusted === false` and
+ * child executor provenance so delegated child BOT blocks never elevate the parent Flow.
+ */
+export function resolveUnattendedBlockedUpgradeTarget(params: {
+  info: MobileUnattendedBlockedInfo | null;
+  canElevatePrivilege: boolean;
+  canManageFlows: boolean;
+  parentFlow: MobileFlowSummary | null;
+  flows: readonly MobileFlowSummary[];
+  bots: readonly MobileBotPrivilegeCandidate[];
+}): UnattendedBlockedUpgradeTarget | null {
+  const { info, canElevatePrivilege, canManageFlows, parentFlow, flows, bots } = params;
+  if (!info || info.canUpgradeToTrusted === false || !canElevatePrivilege) return null;
+
+  if (info.executor?.kind === 'bot') {
+    const bot = bots.find((candidate) => candidate.id === info.executor!.id);
+    if (!bot || bot.archived || (bot.permissionPolicy ?? 'workspace_auto') === 'trusted') return null;
+    return { kind: 'bot', bot };
+  }
+
+  if (!canManageFlows) return null;
+  const targetFlow =
+    info.executor?.kind === 'flow' && info.executor.id !== parentFlow?.id
+      ? (flows.find((candidate) => candidate.id === info.executor!.id) ?? null)
+      : parentFlow;
+  if (!targetFlow || targetFlow.archived || (targetFlow.permissionPolicy ?? 'ask') === 'trusted') return null;
+  return { kind: 'flow', flow: targetFlow };
 }

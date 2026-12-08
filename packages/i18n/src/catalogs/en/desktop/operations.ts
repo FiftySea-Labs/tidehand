@@ -125,6 +125,18 @@ export const enDesktopOperations = defineMessages('desktop.operations', {
     'Scheduled runs call sub-flow "{name}" ({policy}), which may block unattended steps.',
   'desktop.operations.scheduleReadinessUnpinnedStep':
     'Step "{step}" in "{name}" has no fixed target and will block unattended runs unless Trusted.',
+  'desktop.operations.scheduleReadinessApprovalStep':
+    'Step "{step}" in "{name}" requires manual approval and cannot complete unattended.',
+  'desktop.operations.scheduleReadinessMcpGrantMissing':
+    '"{name}" uses MCP tool "{tool}" without an explicit Flow grant and will block unattended runs.',
+  'desktop.operations.scheduleReadinessMcpUnhealthy':
+    'MCP dependency "{server}" for "{name}" is disconnected, paused, or needs re-authorization.',
+  'desktop.operations.scheduleReadinessMcpDrift':
+    'MCP tool "{tool}" used by "{name}" has unreviewed schema or risk drift and must be reviewed on the host.',
+  'desktop.operations.scheduleReadinessMcpIrreversible':
+    'MCP tool "{tool}" used by "{name}" is irreversible/destructive and always requires manual confirmation.',
+  'desktop.operations.scheduleReadinessWorkspaceSkillsUntrusted':
+    'Workspace skills for "{name}" are not yet trusted and will require host approval before loading.',
   'desktop.operations.scheduleReadinessUpgradeConfirmTitle': 'Enable Trusted mode for "{name}"?',
   'desktop.operations.scheduleReadinessUpgradeConfirmAction': 'Enable Trusted',
   'desktop.operations.scheduleReadinessUpgradeAndRetryConfirmAction': 'Enable Trusted & Retry',

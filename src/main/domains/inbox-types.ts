@@ -59,6 +59,7 @@ export const INBOX_WATCHED_SCOPES: ReadonlySet<string> = new Set([
   'workspace_watchers',
   'proactive_configs',
   'inbox_triage',
+  'host_security_alerts',
   'remote_devices',
   'browser_profiles',
   'computer_use_settings',

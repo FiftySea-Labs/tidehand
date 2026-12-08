@@ -21,6 +21,7 @@ export function RemoteHostTransportSection(props: {
   onSaveHostName: () => void;
   onToggleEnabled: (enabled: boolean) => void;
   onToggleKeepAwake: (enabled: boolean) => void;
+  onToggleAllowPrivilegeElevation: (enabled: boolean) => void;
   relayModeDraft?: RelayMode;
   customRelayDraft: string;
   probeFeedback?: FeedbackMessage;
@@ -91,6 +92,16 @@ export function RemoteHostTransportSection(props: {
           checked={props.current.settings.keepAwakeWhileConnected}
           disabled={props.pending}
           onChange={(checked) => props.onToggleKeepAwake(checked)}
+        />
+      </div>
+
+      <div class="setting-row" data-testid="remote-allow-privilege-elevation-row">
+        <SwitchField
+          label={t('desktop.settingsRemote.allowRemotePrivilegeElevation')}
+          description={t('desktop.settingsRemote.allowRemotePrivilegeElevationDesc')}
+          checked={props.current.settings.allowRemotePrivilegeElevation !== false}
+          disabled={props.pending}
+          onChange={(checked) => props.onToggleAllowPrivilegeElevation(checked)}
         />
       </div>
 
