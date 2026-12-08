@@ -471,7 +471,9 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
       if (blockedAfter) {
         return { ok: false, error: { code: blockedAfter } };
       }
-      if (!accessRevisions.isCurrent(device.deviceId, capturedAccessRevision)) {
+      // Write RPCs (e.g. `remote.botCreate` auto-granting a dedicated BOT) can legitimately bump
+      // ACL revisions while committing; only discard stale in-flight read results on revision drift.
+      if (kind !== 'write' && !accessRevisions.isCurrent(device.deviceId, capturedAccessRevision)) {
         return { ok: false, error: { code: 'ACCESS_REVISION_STALE' } };
       }
       if (kind === 'write') {
