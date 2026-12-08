@@ -40,6 +40,66 @@ export interface RpcResultFilterSpec {
   filter: (ctx: RpcResultFilterContext, policy: PrincipalAclPolicy, input: Data, value: unknown) => unknown;
 }
 
+function isTurnChangeSetReadable(
+  ctx: RpcResultFilterContext,
+  policy: PrincipalAclPolicy,
+  row: { botId?: unknown; sessionId?: unknown; runId?: unknown },
+): boolean {
+  if (!policy.capabilities.workspaceBrowseAndDiff) return false;
+  const botId = typeof row.botId === 'string' ? row.botId.trim() : '';
+  const sessionId = typeof row.sessionId === 'string' ? row.sessionId.trim() : '';
+  const runId = typeof row.runId === 'string' ? row.runId.trim() : '';
+  if (botId.startsWith('flow:')) {
+    const flowId = botId.slice('flow:'.length);
+    if (!flowId || getFlowGrantMode(policy, flowId) === 'none') return false;
+    if (runId) {
+      const run = ctx.store.get<Run>(STORE_TABLES.runs, runId);
+      if (run && !resolveRunAccess(ctx.store, policy, run).readable) return false;
+    }
+    return true;
+  }
+  if (botId && sessionId) {
+    const mode = getBotGrantMode(policy, botId);
+    if (!isBotReadable(mode)) return false;
+    const sess = ctx.store.get<Item & { botId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
+      STORE_TABLES.bot_sessions,
+      sessionId,
+    );
+    return Boolean(sess && sess.botId === botId && canAccessSession(policy, mode, sess));
+  }
+  if (runId) {
+    const run = ctx.store.get<Run>(STORE_TABLES.runs, runId);
+    return Boolean(run && resolveRunAccess(ctx.store, policy, run).readable);
+  }
+  return false;
+}
+
+function filterGroupRoundForPolicy(ctx: RpcResultFilterContext, policy: PrincipalAclPolicy, value: unknown): unknown {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+  const round = value as Record<string, unknown>;
+  const filterRunIds = (raw: unknown): string[] =>
+    Array.isArray(raw)
+      ? raw.filter((rid): rid is string => {
+          if (typeof rid !== 'string' || !rid.trim()) return false;
+          const run = ctx.store.get<Run>(STORE_TABLES.runs, rid.trim());
+          if (!run) return false;
+          if (!resolveRunAccess(ctx.store, policy, run).readable) return false;
+          return run.request.executor.kind !== 'bot' || isBotReadable(getBotGrantMode(policy, run.request.executor.id));
+        })
+      : [];
+  const targetBotIds = Array.isArray(round.targetBotIds)
+    ? round.targetBotIds.filter(
+        (bid): bid is string => typeof bid === 'string' && isBotReadable(getBotGrantMode(policy, bid)),
+      )
+    : [];
+  return {
+    ...round,
+    targetBotIds,
+    activeRunIds: filterRunIds(round.activeRunIds),
+    completedRunIds: filterRunIds(round.completedRunIds),
+  };
+}
+
 const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
   'attention.list': {
     applyToOwner: true,
@@ -107,6 +167,7 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
             item.kind === 'flow_optimization' ||
             item.kind === 'skill_learning_suggestion' ||
             item.kind === 'proactive_feedback' ||
+            (item.kind === 'follow_up' && (!item.entity.sessionId || !item.entity.sessionId.trim())) ||
             (item.kind === 'switch_offer' && !policy.capabilities.canSelectBotModel))
         ) {
           continue;
@@ -150,10 +211,13 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
       const filteredResolved = (Array.isArray(snapshot.resolved) ? snapshot.resolved : []).filter((entry) => {
         if (
           !owner &&
-          (entry.kind === 'memory_candidate' ||
+          (entry.kind === 'mcp_auth_required' ||
+            entry.kind === 'memory_candidate' ||
             entry.kind === 'flow_optimization' ||
             entry.kind === 'skill_learning_suggestion' ||
-            entry.kind === 'proactive_feedback')
+            entry.kind === 'proactive_feedback' ||
+            (entry.kind === 'follow_up' && (!entry.entity.sessionId || !entry.entity.sessionId.trim())) ||
+            (entry.kind === 'switch_offer' && !policy.capabilities.canSelectBotModel))
         ) {
           return false;
         }
@@ -330,6 +394,14 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
     },
   },
 
+  'groupChats.rounds.get': {
+    filter: (ctx, policy, _input, value) => filterGroupRoundForPolicy(ctx, policy, value),
+  },
+
+  'groupChats.cancelRound': {
+    filter: (ctx, policy, _input, value) => filterGroupRoundForPolicy(ctx, policy, value),
+  },
+
   'conversations.list': {
     filter: (ctx, policy, input, value) => {
       if (!Array.isArray(value)) return value;
@@ -486,14 +558,12 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
         if (!row.botId) return false;
         const mode = getBotGrantMode(policy, row.botId);
         if (!isBotReadable(mode)) return false;
-        if (row.sessionId) {
-          const sess = ctx.store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
-            'bot_sessions',
-            row.sessionId,
-          );
-          return Boolean(sess && canAccessSession(policy, mode, sess));
-        }
-        return true;
+        const sessionId = typeof row.sessionId === 'string' ? row.sessionId.trim() : '';
+        if (!sessionId) return false;
+        const sess = ctx.store.get<
+          Item & { botId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
+        >('bot_sessions', sessionId);
+        return Boolean(sess && sess.botId === row.botId && canAccessSession(policy, mode, sess));
       });
     },
   },
@@ -575,9 +645,59 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
   },
 
   'turnChanges.list': {
-    filter: (_ctx, policy, _input, value) => {
+    filter: (ctx, policy, _input, value) => {
       if (!policy.capabilities.workspaceBrowseAndDiff) return [];
-      return Array.isArray(value) ? value : [];
+      if (!Array.isArray(value)) return [];
+      return value.filter(
+        (item) =>
+          Boolean(item) &&
+          typeof item === 'object' &&
+          isTurnChangeSetReadable(ctx, policy, item as { botId?: unknown; sessionId?: unknown; runId?: unknown }),
+      );
+    },
+  },
+
+  'turnChanges.get': {
+    filter: (ctx, policy, _input, value) => {
+      if (!policy.capabilities.workspaceBrowseAndDiff) return null;
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+      return isTurnChangeSetReadable(ctx, policy, value as { botId?: unknown; sessionId?: unknown; runId?: unknown })
+        ? value
+        : null;
+    },
+  },
+
+  'controlActions.list': {
+    filter: (ctx, policy, _input, value) => {
+      if (!Array.isArray(value)) return [];
+      const out: Record<string, unknown>[] = [];
+      for (const item of value) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+        const row = item as Record<string, unknown>;
+        const botId = typeof row.botId === 'string' ? row.botId.trim() : '';
+        const sessionId = typeof row.sessionId === 'string' ? row.sessionId.trim() : '';
+        const runId = typeof row.runId === 'string' ? row.runId.trim() : '';
+        if (!botId) continue;
+        const mode = getBotGrantMode(policy, botId);
+        if (!isBotReadable(mode)) continue;
+        let verified = false;
+        if (sessionId) {
+          const sess = ctx.store.get<
+            Item & { botId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
+          >(STORE_TABLES.bot_sessions, sessionId);
+          if (!sess || sess.botId !== botId || !canAccessSession(policy, mode, sess)) continue;
+          verified = true;
+        }
+        if (runId) {
+          const run = ctx.store.get<Run>(STORE_TABLES.runs, runId);
+          if (!run || !resolveRunAccess(ctx.store, policy, run).readable) continue;
+          verified = true;
+        }
+        if (!verified) continue;
+        const { beforeSnapshot: _dropBefore, afterSnapshot: _dropAfter, ...safeRow } = row;
+        out.push(safeRow);
+      }
+      return out;
     },
   },
 
@@ -777,6 +897,8 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
     },
   },
 };
+
+export const REGISTERED_RPC_RESULT_FILTER_ACTIONS: ReadonlySet<string> = new Set(Object.keys(RPC_RESULT_FILTERS));
 
 export function applyRpcResultFilter(
   ctx: RpcResultFilterContext,

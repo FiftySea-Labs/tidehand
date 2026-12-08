@@ -6,6 +6,8 @@
 
 import { z } from 'zod';
 import { shouldRequireToolApproval } from '../tools/approval-middleware';
+import { hasFlowDirectoryBindingWidened } from '../policy/flow-directory-scope';
+import { resolveRealOrParent } from '../policy/sensitive-paths';
 import type { TrustedSafetyFloorCategory } from '../policy/trusted-policy';
 import {
   HostError,
@@ -462,9 +464,32 @@ export async function executeFlowLifecycleTool(deps: ExecuteFlowLifecycleDeps): 
       ? mergedDefinition.permissionPolicy
       : currentFlowPolicy;
   const nextFlowAllowShell = mergedDefinition.allowShell === true;
+  const nextFlowAllowWorkspaceWrite = mergedDefinition.allowWorkspaceWrite === true;
+  const existingWorkspace = typeof existing.workspacePath === 'string' ? existing.workspacePath.trim() : '';
+  const nextWorkspace = typeof mergedDefinition.workspacePath === 'string' ? mergedDefinition.workspacePath.trim() : '';
+  const workspacePathWidened =
+    Boolean(nextWorkspace) &&
+    (!existingWorkspace || resolveRealOrParent(nextWorkspace) !== resolveRealOrParent(existingWorkspace));
+  const inputDirectoryWidened = hasFlowDirectoryBindingWidened(existing, mergedDefinition);
+  const existingGuard = existing.preRunGuard;
+  const nextGuard =
+    mergedDefinition.preRunGuard && typeof mergedDefinition.preRunGuard === 'object'
+      ? (mergedDefinition.preRunGuard as { mode?: unknown; path?: unknown; applyOnManual?: unknown })
+      : undefined;
+  const preRunGuardWeakened =
+    Boolean(existingGuard && existingGuard.mode !== 'none') &&
+    (!nextGuard ||
+      nextGuard.mode === 'none' ||
+      nextGuard.mode !== existingGuard!.mode ||
+      (existingGuard!.path ?? '') !== (typeof nextGuard.path === 'string' ? nextGuard.path : '') ||
+      (existingGuard!.applyOnManual === true && nextGuard.applyOnManual !== true));
   const flowPermissionWidened =
     FLOW_POLICY_RANK[nextFlowPolicy] > FLOW_POLICY_RANK[currentFlowPolicy] ||
-    (nextFlowAllowShell && existing.allowShell !== true);
+    (nextFlowAllowShell && existing.allowShell !== true) ||
+    (nextFlowAllowWorkspaceWrite && existing.allowWorkspaceWrite !== true) ||
+    workspacePathWidened ||
+    inputDirectoryWidened ||
+    preRunGuardWeakened;
 
   if (
     shouldRequireToolApproval({

@@ -630,7 +630,7 @@ test('CR regression: blocks non-owner IM DM profile leak, user_profile secrets, 
     }) as { runId: string };
     await h.waitRun(guestDm.runId);
     assert.equal(guestDmSystem.includes('Owner private preference alpha'), false);
-    assert.equal(guestSettingsErr, 'SETTINGS_OWNER_REQUIRED');
+    assert.equal(guestSettingsErr, 'TOOL_NOT_AVAILABLE');
 
     // 2. Owner 1:1: app_settings_update(user_profile) blocks secrets; propose_memory on userEdited forces pending;
     //    bot memoryReviewEnabled/memoryReviewCadence persists and supports Undo.

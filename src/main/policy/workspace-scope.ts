@@ -123,7 +123,7 @@ export function resolveExecutorWorkspace(
     return {
       workspacePath: runOutputDir,
       ...(workspacePath && policy !== 'ask' ? { readWorkspacePath: workspacePath } : {}),
-      policy: 'workspace_auto',
+      policy: policy === 'trusted' ? 'trusted' : 'workspace_auto',
       allowWorkspaceWrite: true,
       isEphemeralOutput: true,
     };

@@ -30,6 +30,13 @@ import {
   type Store,
 } from '../../shared/host';
 import { isSensitivePath } from '../policy/sensitive-paths';
+import { isNativeGroupChatRun, isTrustedOwnerBypass, type TrustedSafetyFloorCategory } from '../policy/trusted-policy';
+import {
+  isLexicallySensitiveExternalPath,
+  isLexicallyWithinAuthorizedScope,
+  managedSkillsRoot,
+  validateCompanionRelativePath,
+} from './skill-source-guard';
 import type { PrincipalAclPolicy } from '../remote/acl';
 import { shouldRequireToolApproval } from '../tools/approval-middleware';
 import { DEFAULT_FS_READ_TIMEOUT_MS, withFsTimeout } from './fs-async-guard';
@@ -62,7 +69,6 @@ import {
   type SkillPackageContent,
 } from './skill-package';
 import { readBoundedFile, within } from '../platform/safe-fs';
-import { ALLOWED_SKILL_COMPANION_EXTENSIONS } from '../skills/frontmatter';
 import { isWorkspaceSkillId, listSkillCompanionFiles, readBoundedSkillCompanionFile } from './skill-files';
 import { markSkillLearningSuggestionsStaleForSkill } from './skill-learning-suggestions';
 import { checkExecutor, type createSkills } from './skills';
@@ -88,7 +94,6 @@ const MAX_COMPANION_FILE_BYTES = 32_768;
 const MAX_COMPANION_FILES = 8;
 
 const SAFE_SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
-const ALLOWED_COMPANION_EXTENSIONS = ALLOWED_SKILL_COMPANION_EXTENSIONS;
 
 const executorTargetSchema = z.strictObject({
   kind: z.enum(['bot', 'flow']),
@@ -250,49 +255,6 @@ type StoredBinding = Item & {
   required: boolean;
 };
 
-function managedSkillsRoot(dataRoot?: string): string {
-  if (!dataRoot) throw new HostError('STORAGE_UNAVAILABLE', { reason: 'Managed skills directory is unavailable.' });
-  const root = join(dataRoot, 'skills');
-  mkdirSync(root, { recursive: true, mode: 0o700 });
-  return realpathSync(root);
-}
-
-function validateCompanionRelativePath(rawPath: string): string {
-  const normalized = rawPath.replace(/\\/g, '/').trim();
-  if (!normalized || isAbsolute(normalized) || normalized.startsWith('/') || normalized.includes('\0')) {
-    throw new HostError('SKILL_FILE_FORBIDDEN', {
-      path: rawPath,
-      reason: 'Path must be a safe relative path inside the skill directory.',
-    });
-  }
-  const segments = normalized.split('/');
-  for (const seg of segments) {
-    if (!seg || seg === '.' || seg === '..' || seg.startsWith('.')) {
-      throw new HostError('SKILL_FILE_FORBIDDEN', {
-        path: rawPath,
-        reason: 'Hidden segments and path traversal are forbidden.',
-      });
-    }
-  }
-  if (normalized.toLowerCase() === 'skill.md') {
-    throw new HostError('SKILL_FILE_FORBIDDEN', {
-      path: rawPath,
-      reason: 'Pass SKILL.md via the top-level content field.',
-    });
-  }
-  if (isSensitiveWorkspacePath(normalized)) {
-    throw new HostError('SKILL_FILE_FORBIDDEN', { path: rawPath, reason: 'Sensitive file names are forbidden.' });
-  }
-  const ext = extname(normalized).toLowerCase();
-  if (!ALLOWED_COMPANION_EXTENSIONS.has(ext)) {
-    throw new HostError('SKILL_FILE_FORBIDDEN', {
-      path: rawPath,
-      reason: `Unsupported file extension "${ext || '(none)'}". Only non-executable text files are allowed.`,
-    });
-  }
-  return normalized;
-}
-
 export interface ExecuteSkillLifecycleDeps {
   store: Store;
   execution: Execution;
@@ -315,6 +277,8 @@ export interface ExecuteSkillLifecycleDeps {
       destructive?: boolean;
       riskLevel?: 'low' | 'medium' | 'high';
       approvalType?: string;
+      safetyFloorCategory?: TrustedSafetyFloorCategory;
+      nonBypassableOnTrustedUpgrade?: boolean;
     },
   ) => Promise<void>;
   recordControlAction?: (entry: {
@@ -556,6 +520,49 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
         if (!within(realWs, candidate)) throw new HostError('RESOURCE_OUT_OF_SCOPE');
       }
 
+      const trustedOwnerBypass = isTrustedOwnerBypass(ws.policy, {
+        isGroupChannel: isExternalGroupChannel(execution.run),
+        nonOwnerRun,
+        isNativeGroupChat: isNativeGroupChatRun(execution.run),
+      });
+      let externalUnboundSource = false;
+      let preApprovedExternalSource = false;
+      if (
+        isAbsolute(requestedSource) &&
+        !trustedOwnerBypass &&
+        !isLexicallyWithinAuthorizedScope(candidate, roots, ws.workspacePath, runReadFilePaths)
+      ) {
+        // Non-trusted owner 1:1 external path: perform purely lexical sensitive-path checks
+        // and require explicit F10 approval BEFORE touching the filesystem (no existence oracle
+        // or premature macOS TCC prompts on unbound directories).
+        if (isLexicallySensitiveExternalPath(candidate, dataRoot, ws.workspacePath)) {
+          throw new HostError('SENSITIVE_PATH_BLOCKED', { field: 'sourcePath' });
+        }
+        externalUnboundSource = true;
+        const preFallbackName = basename(candidate, extname(candidate)) || basename(candidate);
+        const preDisplayName = parsed.name ?? preFallbackName;
+        await approve(
+          name,
+          {
+            ...(parsed.slug ? { slug: parsed.slug.toLowerCase() } : {}),
+            name: preDisplayName,
+            sourcePath: candidate,
+            externalSource: true,
+            bindTo: targets.map((t) => `${t.kind}:${t.id}`),
+          },
+          {
+            destinationOverride: `Install Local Skill · ${preDisplayName}`,
+            sensitiveReason: 'SKILL_EXTERNAL_LOCAL_INSTALL',
+            destructive: true,
+            riskLevel: 'high',
+            approvalType: 'settings_action',
+            safetyFloorCategory: 'executable_skill',
+            nonBypassableOnTrustedUpgrade: true,
+          },
+        );
+        preApprovedExternalSource = true;
+      }
+
       let realSource: string;
       try {
         realSource = await withFsTimeout(() => realpath(candidate), {
@@ -572,7 +579,6 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
 
       let matchedRoot = roots.find((entry) => within(entry.root, realSource));
       let isAttachmentSource = false;
-      let externalUnboundSource = false;
       if (!matchedRoot && isAbsolute(requestedSource)) {
         const attachmentTarget = await resolveRunReadFileTarget(requestedSource, runReadFilePaths, execution.signal);
         if (attachmentTarget) {
@@ -591,15 +597,18 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
           if (trustedTarget) {
             matchedRoot = trustedTarget.matchedRoot;
           } else {
-            // Non-trusted owner 1:1 local Skill install: allow safe read-only pre-inspection
-            // of non-sensitive paths so an explicit F10 confirmation card can approve installation
-            // directly without forcing the user to switch to Trusted mode.
             if (isSensitivePath(realSource, dataRoot, ws.workspacePath, runReadFilePaths)) {
               throw new HostError('SENSITIVE_PATH_BLOCKED', { field: 'sourcePath' });
             }
             externalUnboundSource = true;
           }
         }
+      } else if (!matchedRoot) {
+        // Relative path symlink pointing outside workspace is never allowed to escape.
+        throw new HostError('RESOURCE_OUT_OF_SCOPE', { field: 'sourcePath' });
+      }
+      if (externalUnboundSource && isSensitivePath(realSource, dataRoot, ws.workspacePath, runReadFilePaths)) {
+        throw new HostError('SENSITIVE_PATH_BLOCKED', { field: 'sourcePath' });
       }
       if (!matchedRoot && !externalUnboundSource) {
         throw new HostError('RESOURCE_OUT_OF_SCOPE', { field: 'sourcePath' });
@@ -696,14 +705,16 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
 
       const displayName = parsed.name ?? inspected.name;
       const hasScripts = inspected.scriptFiles.length > 0;
-      if (
-        shouldRequireToolApproval({
-          approvalTier: hasScripts || externalUnboundSource ? 'L3_destructive' : CREATE_SKILL_SPEC.approvalTier,
-          trustedAutoApprove,
-          destructive: hasScripts || externalUnboundSource,
-          ...(hasScripts || externalUnboundSource ? { safetyFloorCategory: 'executable_skill' as const } : {}),
-        })
-      ) {
+      const requiresPostInspectApproval = preApprovedExternalSource
+        ? hasScripts
+        : shouldRequireToolApproval({
+            approvalTier: hasScripts || externalUnboundSource ? 'L3_destructive' : CREATE_SKILL_SPEC.approvalTier,
+            trustedAutoApprove,
+            destructive: hasScripts || externalUnboundSource,
+            ...(hasScripts || externalUnboundSource ? { safetyFloorCategory: 'executable_skill' as const } : {}),
+          });
+      if (requiresPostInspectApproval) {
+        const isHighRiskInstall = hasScripts || externalUnboundSource;
         await approve(
           name,
           {
@@ -727,8 +738,12 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
               : externalUnboundSource
                 ? 'SKILL_EXTERNAL_LOCAL_INSTALL'
                 : 'SKILL_CREATE_CONFIRMATION',
-            riskLevel: hasScripts ? 'high' : 'medium',
+            destructive: isHighRiskInstall,
+            riskLevel: isHighRiskInstall ? 'high' : 'medium',
             approvalType: 'settings_action',
+            ...(isHighRiskInstall
+              ? { safetyFloorCategory: 'executable_skill' as const, nonBypassableOnTrustedUpgrade: true }
+              : {}),
           },
         );
       }

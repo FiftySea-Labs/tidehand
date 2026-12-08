@@ -1,4 +1,6 @@
-import { HostError, type Data, type Domains, type Item, type Store } from '../../../shared/host';
+import { HostError, type Data, type Domains, type Item, type Run, type Store } from '../../../shared/host';
+import { STORE_TABLES } from '../../../shared/store-tables';
+import type { UnifiedInboxItem } from '@tidehand/remote-protocol';
 import type {
   BrowserTakeoverSnapshot,
   CuaPermissionSnapshot,
@@ -18,6 +20,8 @@ import {
   isBotWritable,
   isGroupReadable,
   OWNER_PRINCIPAL_ID,
+  resolveRunAccess,
+  resolveRunPrincipalId,
 } from '../../remote/acl';
 
 export interface HostInboxAdapterDeps {
@@ -94,12 +98,50 @@ export function createHostInboxAdapters(deps: HostInboxAdapterDeps): InboxRuntim
     },
 
     authorize: (() => {
+      const resolveAttentionMeta = (item: UnifiedInboxItem) => {
+        const isAttentionItem =
+          item.kind === 'attention_approval' || item.kind === 'attention_input' || item.kind === 'browser_handoff';
+        if (!isAttentionItem) {
+          return { isAttentionItem: false as const, attentionRecord: undefined, attRunId: undefined };
+        }
+        const attentionPayload =
+          item.payload?.attention && typeof item.payload.attention === 'object'
+            ? (item.payload.attention as { runId?: unknown; details?: Record<string, unknown> })
+            : undefined;
+        const attentionRecord =
+          attentionPayload ??
+          (typeof item.ref === 'string' && item.ref
+            ? store.get<Item & { runId?: string; details?: Record<string, unknown> }>(
+                STORE_TABLES.attention_requests,
+                item.ref,
+              )
+            : undefined);
+        const attRunId =
+          typeof attentionRecord?.runId === 'string' && attentionRecord.runId.trim()
+            ? attentionRecord.runId.trim()
+            : typeof item.entity.runId === 'string' && item.entity.runId.trim()
+              ? item.entity.runId.trim()
+              : undefined;
+        return { isAttentionItem: true as const, attentionRecord, attRunId };
+      };
+
+      const failsRequesterOnlyGuard = (principalId: string, item: UnifiedInboxItem): boolean => {
+        const { isAttentionItem, attentionRecord, attRunId } = resolveAttentionMeta(item);
+        if (!isAttentionItem || attentionRecord?.details?.requesterOnly !== true) return false;
+        const attRun = attRunId ? store.get<Run>(STORE_TABLES.runs, attRunId) : undefined;
+        return !attRun || resolveRunPrincipalId(attRun) !== principalId;
+      };
+
       const canReadItem: NonNullable<InboxRuntimeAdapters['authorize']>['canReadItem'] = (principalId, item) => {
+        // Enforce requesterOnly privacy fail-closed even against the host owner (matching decorateAttentionForPolicy).
+        if (failsRequesterOnlyGuard(principalId, item)) return false;
+
         if (principalId === OWNER_PRINCIPAL_ID) return true;
         const policy = remoteAcl.resolvePolicy(principalId);
         if (isOwnerPolicy(policy)) return true;
         if (item.availability === 'host_local_only') return false;
         if (
+          item.kind === 'mcp_auth_required' ||
           item.kind === 'memory_candidate' ||
           item.kind === 'flow_optimization' ||
           item.kind === 'skill_learning_suggestion' ||
@@ -107,13 +149,28 @@ export function createHostInboxAdapters(deps: HostInboxAdapterDeps): InboxRuntim
         ) {
           return false;
         }
+        if (item.kind === 'switch_offer' && !policy.capabilities.canSelectBotModel) {
+          return false;
+        }
+        const { isAttentionItem, attRunId } = resolveAttentionMeta(item);
+        if (isAttentionItem) {
+          if (!attRunId) return false;
+          const attRun = store.get<Run>(STORE_TABLES.runs, attRunId);
+          if (!attRun || !resolveRunAccess(store, policy, attRun).readable) {
+            return false;
+          }
+        }
+        if (item.kind === 'follow_up') {
+          const followUpSessionId = typeof item.entity.sessionId === 'string' ? item.entity.sessionId.trim() : '';
+          if (!followUpSessionId) return false;
+        }
         if (item.entity.kind === 'system') return false;
         if (item.entity.kind === 'bot') {
           const mode = getBotGrantMode(policy, item.entity.id);
           if (!isBotReadable(mode)) return false;
           if (item.entity.sessionId) {
             const sess = store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
-              'bot_sessions',
+              STORE_TABLES.bot_sessions,
               item.entity.sessionId,
             );
             return Boolean(sess && canAccessSession(policy, mode, sess));
@@ -126,11 +183,11 @@ export function createHostInboxAdapters(deps: HostInboxAdapterDeps): InboxRuntim
         if (item.entity.kind === 'group') {
           const mode = getGroupGrantMode(policy, item.entity.id);
           if (!isGroupReadable(mode)) return false;
-          const gc = store.get<Item & { memberBotIds?: string[] }>('group_chats', item.entity.id);
+          const gc = store.get<Item & { memberBotIds?: string[] }>(STORE_TABLES.group_chats, item.entity.id);
           if (gc && filterAuthorizedGroupMembers(policy, gc.memberBotIds ?? [], false).length === 0) return false;
           if (item.entity.sessionId) {
             const sess = store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
-              'group_sessions',
+              STORE_TABLES.group_sessions,
               item.entity.sessionId,
             );
             return Boolean(sess && canAccessGroupSession(policy, mode, sess));
@@ -144,6 +201,7 @@ export function createHostInboxAdapters(deps: HostInboxAdapterDeps): InboxRuntim
         canReadItem,
 
         canActOnItem(principalId, action, item) {
+          if (failsRequesterOnlyGuard(principalId, item)) return false;
           if (principalId === OWNER_PRINCIPAL_ID) return true;
           const policy = remoteAcl.resolvePolicy(principalId);
           if (isOwnerPolicy(policy)) return true;
@@ -157,27 +215,34 @@ export function createHostInboxAdapters(deps: HostInboxAdapterDeps): InboxRuntim
             if (item.kind === 'failed_bot_turn') {
               const mode = getBotGrantMode(policy, item.entity.id);
               if (!isBotWritable(mode)) return false;
-              const sess = item.entity.sessionId
-                ? store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
-                    'bot_sessions',
-                    item.entity.sessionId,
+              const sessionId = typeof item.entity.sessionId === 'string' ? item.entity.sessionId.trim() : '';
+              const sess = sessionId
+                ? store.get<Item & { botId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
+                    STORE_TABLES.bot_sessions,
+                    sessionId,
                   )
                 : undefined;
-              return Boolean(sess && canWriteSession(policy, mode, sess));
+              if (!sess || sess.botId !== item.entity.id || !canWriteSession(policy, mode, sess)) return false;
+              const failedRunId =
+                typeof item.payload?.runId === 'string' && item.payload.runId.trim()
+                  ? item.payload.runId.trim()
+                  : typeof item.entity.runId === 'string' && item.entity.runId.trim()
+                    ? item.entity.runId.trim()
+                    : '';
+              const failedRun = failedRunId ? store.get<Run>(STORE_TABLES.runs, failedRunId) : undefined;
+              return Boolean(failedRun && resolveRunPrincipalId(failedRun) === policy.id);
             }
             return false;
           }
           if (action === 'close_follow_up') {
             const mode = getBotGrantMode(policy, item.entity.id);
             if (!isBotWritable(mode)) return false;
-            if (item.entity.sessionId) {
-              const sess = store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
-                'bot_sessions',
-                item.entity.sessionId,
-              );
-              return Boolean(sess && canWriteSession(policy, mode, sess));
-            }
-            return true;
+            const followUpSessionId = typeof item.entity.sessionId === 'string' ? item.entity.sessionId.trim() : '';
+            if (!followUpSessionId) return false;
+            const sess = store.get<
+              Item & { botId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
+            >(STORE_TABLES.bot_sessions, followUpSessionId);
+            return Boolean(sess && sess.botId === item.entity.id && canWriteSession(policy, mode, sess));
           }
           return false;
         },
@@ -191,16 +256,16 @@ export function createHostInboxAdapters(deps: HostInboxAdapterDeps): InboxRuntim
             if (!isBotReadable(mode)) return false;
             const sess = store.get<
               Item & { botId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
-            >('bot_sessions', sessionId);
+            >(STORE_TABLES.bot_sessions, sessionId);
             return Boolean(sess && sess.botId === entityId && canAccessSession(policy, mode, sess));
           }
           const mode = getGroupGrantMode(policy, entityId);
           if (!isGroupReadable(mode)) return false;
-          const gc = store.get<Item & { memberBotIds?: string[] }>('group_chats', entityId);
+          const gc = store.get<Item & { memberBotIds?: string[] }>(STORE_TABLES.group_chats, entityId);
           if (gc && filterAuthorizedGroupMembers(policy, gc.memberBotIds ?? [], false).length === 0) return false;
           const sess = store.get<
             Item & { groupChatId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
-          >('group_sessions', sessionId);
+          >(STORE_TABLES.group_sessions, sessionId);
           return Boolean(sess && sess.groupChatId === entityId && canAccessGroupSession(policy, mode, sess));
         },
       };

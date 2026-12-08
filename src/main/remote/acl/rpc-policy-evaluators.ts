@@ -12,6 +12,7 @@ import {
   isGroupWritable,
   resolveAttachmentUploaderPrincipalId,
   resolveRunAccess,
+  resolveRunPrincipalId,
 } from './grants';
 import type { RpcAclEvaluator } from './rpc-policies';
 import { OWNER_PRINCIPAL_ID } from './types';
@@ -147,20 +148,124 @@ export const evalConversationCreatePolicy: RpcAclEvaluator = (ctx, policy, input
   return { allowed: true };
 };
 
-export const evalConversationDeletePolicy: RpcAclEvaluator = (ctx, policy, input) => {
+function resolveSessionOwnerPrincipalId(session: { ownerPrincipalId?: string } | undefined): string {
+  return typeof session?.ownerPrincipalId === 'string' && session.ownerPrincipalId.trim()
+    ? session.ownerPrincipalId.trim()
+    : OWNER_PRINCIPAL_ID;
+}
+
+function resolveMessagePrincipalId(
+  store: { get<T extends Item>(table: string, id: string): T | undefined },
+  session: { ownerPrincipalId?: string } | undefined,
+  message: { role?: string; runId?: string; userMessageId?: string },
+): string {
+  if (message.role === 'system') return OWNER_PRINCIPAL_ID;
+  if (typeof message.runId === 'string' && message.runId.trim()) {
+    const run = store.get<Run>(STORE_TABLES.runs, message.runId.trim());
+    return run ? resolveRunPrincipalId(run) : OWNER_PRINCIPAL_ID;
+  }
+  if (typeof message.userMessageId === 'string' && message.userMessageId.trim()) {
+    const userMsg = store.get<Item & { role?: string; runId?: string }>(
+      STORE_TABLES.messages,
+      message.userMessageId.trim(),
+    );
+    if (!userMsg || userMsg.role === 'system') return OWNER_PRINCIPAL_ID;
+    if (typeof userMsg.runId === 'string' && userMsg.runId.trim()) {
+      const run = store.get<Run>(STORE_TABLES.runs, userMsg.runId.trim());
+      return run ? resolveRunPrincipalId(run) : OWNER_PRINCIPAL_ID;
+    }
+  }
+  return resolveSessionOwnerPrincipalId(session);
+}
+
+export function createSessionOwnerWriteEvaluator(options?: {
+  allowIdAlias?: boolean;
+  checkQuota?: boolean;
+  requireWorkspaceApplyUndo?: boolean;
+}): RpcAclEvaluator {
+  return (ctx, policy, input) => {
+    if (options?.requireWorkspaceApplyUndo && !policy.capabilities.workspaceApplyUndo) {
+      return { allowed: false, code: 'ACL_FORBIDDEN', details: { capability: 'workspaceApplyUndo' } };
+    }
+    const botId = ctx.readBotId(input);
+    const sessionId =
+      typeof input.sessionId === 'string'
+        ? input.sessionId.trim()
+        : options?.allowIdAlias && typeof input.id === 'string'
+          ? input.id.trim()
+          : '';
+    const check = ctx.checkSessionAccess(policy, botId, sessionId, true);
+    if (!check.allowed) return check;
+    const session = ctx.store.get<Item & { ownerPrincipalId?: string }>(STORE_TABLES.bot_sessions, sessionId);
+    if (resolveSessionOwnerPrincipalId(session) !== policy.id) {
+      return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'SESSION_OWNER_REQUIRED' } };
+    }
+    return options?.checkQuota ? ctx.checkQuota(policy) : { allowed: true };
+  };
+}
+
+export const evalConversationDeletePolicy: RpcAclEvaluator = createSessionOwnerWriteEvaluator();
+
+export const evalConversationDeleteMessagePolicy: RpcAclEvaluator = (ctx, policy, input) => {
   const botId = ctx.readBotId(input);
   const sessionId = typeof input.sessionId === 'string' ? input.sessionId.trim() : '';
+  const messageId = typeof input.messageId === 'string' ? input.messageId.trim() : '';
   const check = ctx.checkSessionAccess(policy, botId, sessionId, true);
   if (!check.allowed) return check;
   const session = ctx.store.get<Item & { ownerPrincipalId?: string }>(STORE_TABLES.bot_sessions, sessionId);
-  const sessionOwner =
-    typeof session?.ownerPrincipalId === 'string' && session.ownerPrincipalId.trim()
-      ? session.ownerPrincipalId.trim()
-      : OWNER_PRINCIPAL_ID;
-  if (sessionOwner !== policy.id) {
-    return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'SESSION_OWNER_REQUIRED' } };
+  const target = messageId
+    ? ctx.store.get<
+        Item & { botId?: string; sessionId?: string; role?: string; runId?: string; userMessageId?: string }
+      >(STORE_TABLES.messages, messageId)
+    : undefined;
+  if (!target || target.botId !== botId || target.sessionId !== sessionId) {
+    return { allowed: false, code: 'MESSAGE_NOT_FOUND' };
+  }
+  if (resolveMessagePrincipalId(ctx.store, session, target) !== policy.id) {
+    return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'CROSS_PRINCIPAL_MESSAGE' } };
   }
   return { allowed: true };
+};
+
+export const evalConversationEditAndResendPolicy: RpcAclEvaluator = (ctx, policy, input) => {
+  const botId = ctx.readBotId(input);
+  const sessionId = typeof input.sessionId === 'string' ? input.sessionId.trim() : '';
+  const messageId = typeof input.messageId === 'string' ? input.messageId.trim() : '';
+  const check = ctx.checkSessionAccess(policy, botId, sessionId, true);
+  if (!check.allowed) return check;
+  const session = ctx.store.get<Item & { ownerPrincipalId?: string }>(STORE_TABLES.bot_sessions, sessionId);
+  const target = messageId
+    ? ctx.store.get<
+        Item & {
+          botId?: string;
+          sessionId?: string;
+          seq?: number;
+          role?: string;
+          runId?: string;
+          userMessageId?: string;
+        }
+      >(STORE_TABLES.messages, messageId)
+    : undefined;
+  if (!target || target.botId !== botId || target.sessionId !== sessionId) {
+    return { allowed: false, code: 'MESSAGE_NOT_FOUND' };
+  }
+  if (resolveMessagePrincipalId(ctx.store, session, target) !== policy.id) {
+    return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'CROSS_PRINCIPAL_MESSAGE' } };
+  }
+  const targetSeq = typeof target.seq === 'number' ? target.seq : -1;
+  const subsequent = ctx.store
+    .list<
+      Item & { botId?: string; sessionId?: string; seq?: number; role?: string; runId?: string; userMessageId?: string }
+    >(STORE_TABLES.messages)
+    .filter((m) => m.botId === botId && m.sessionId === sessionId && typeof m.seq === 'number' && m.seq > targetSeq);
+  for (const msg of subsequent) {
+    if (resolveMessagePrincipalId(ctx.store, session, msg) !== policy.id) {
+      return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'CROSS_PRINCIPAL_MESSAGE' } };
+    }
+  }
+  const attachCheck = ctx.checkAttachmentsOwnership(policy, botId, input.attachmentIds);
+  if (!attachCheck.allowed) return attachCheck;
+  return ctx.checkQuota(policy);
 };
 
 export const evalSwitchOfferRespondPolicy: RpcAclEvaluator = (ctx, policy, input) => {
@@ -173,11 +278,199 @@ export const evalSwitchOfferRespondPolicy: RpcAclEvaluator = (ctx, policy, input
   const access = resolveRunAccess(ctx.store, policy, run);
   if (!access.readable) return { allowed: false, code: 'RUN_NOT_FOUND' };
   if (!access.writable) return { allowed: false, code: 'ACL_FORBIDDEN' };
+  if (resolveRunPrincipalId(run) !== policy.id) {
+    return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'CROSS_PRINCIPAL_RUN' } };
+  }
   if (input.accept === true) {
     if (!policy.capabilities.canSelectBotModel) {
       return { allowed: false, code: 'ACL_FORBIDDEN', details: { capability: 'canSelectBotModel' } };
     }
     return ctx.checkQuota(policy);
+  }
+  return { allowed: true };
+};
+
+export const evalTurnChangesReadPolicy: RpcAclEvaluator = (ctx, policy, input, action) => {
+  if (!policy.capabilities.workspaceBrowseAndDiff) {
+    return { allowed: false, code: 'ACL_FORBIDDEN', details: { capability: 'workspaceBrowseAndDiff' } };
+  }
+  const botId = typeof input.botId === 'string' ? input.botId.trim() : '';
+  const flowId = typeof input.flowId === 'string' ? input.flowId.trim() : '';
+  const sessionId = typeof input.sessionId === 'string' ? input.sessionId.trim() : '';
+  const runId = typeof input.runId === 'string' ? input.runId.trim() : '';
+  const changeSetId =
+    typeof input.changeSetId === 'string'
+      ? input.changeSetId.trim()
+      : typeof input.id === 'string'
+        ? input.id.trim()
+        : '';
+
+  if (botId && flowId) {
+    return { allowed: false, code: 'ACL_FORBIDDEN' };
+  }
+  if (!botId && !flowId && !runId && !changeSetId) {
+    return { allowed: false, code: 'ACL_FORBIDDEN' };
+  }
+
+  if (flowId) {
+    if (getFlowGrantMode(policy, flowId) === 'none') {
+      return { allowed: false, code: 'FLOW_NOT_FOUND' };
+    }
+  }
+
+  if (botId) {
+    if (!isBotReadable(getBotGrantMode(policy, botId))) {
+      return { allowed: false, code: 'BOT_NOT_FOUND' };
+    }
+    if (sessionId) {
+      const sessionCheck = ctx.checkSessionAccess(policy, botId, sessionId, false);
+      if (!sessionCheck.allowed) return sessionCheck;
+    } else if (!runId && !changeSetId) {
+      return { allowed: false, code: 'CONVERSATION_NOT_FOUND' };
+    }
+  }
+
+  if (runId) {
+    const run = ctx.store.get<Run>(STORE_TABLES.runs, runId);
+    if (!run || !resolveRunAccess(ctx.store, policy, run).readable) {
+      return { allowed: false, code: 'RUN_NOT_FOUND' };
+    }
+    if (flowId && (run.request.executor.kind !== 'flow' || run.request.executor.id !== flowId)) {
+      return { allowed: false, code: 'RUN_NOT_FOUND' };
+    }
+    if (botId && (run.request.executor.kind !== 'bot' || run.request.executor.id !== botId)) {
+      return { allowed: false, code: 'RUN_NOT_FOUND' };
+    }
+    if (sessionId && run.request.target.sessionId !== sessionId) {
+      return { allowed: false, code: 'RUN_NOT_FOUND' };
+    }
+  }
+
+  if (action === 'turnChanges.get' || changeSetId) {
+    if (!changeSetId) return { allowed: false, code: 'CHANGE_SET_NOT_FOUND' };
+    const cs = ctx.store.get<Item & { botId?: string; sessionId?: string; runId?: string }>(
+      STORE_TABLES.turn_change_sets,
+      changeSetId,
+    );
+    if (!cs) return { allowed: false, code: 'CHANGE_SET_NOT_FOUND' };
+    if (typeof cs.botId === 'string' && cs.botId.startsWith('flow:')) {
+      const csFlowId = cs.botId.slice('flow:'.length);
+      if (!csFlowId || getFlowGrantMode(policy, csFlowId) === 'none') {
+        return { allowed: false, code: 'CHANGE_SET_NOT_FOUND' };
+      }
+      if (flowId && flowId !== csFlowId) return { allowed: false, code: 'CHANGE_SET_NOT_FOUND' };
+      if (botId) return { allowed: false, code: 'CHANGE_SET_NOT_FOUND' };
+      if (cs.runId) {
+        const run = ctx.store.get<Run>(STORE_TABLES.runs, cs.runId);
+        if (run && !resolveRunAccess(ctx.store, policy, run).readable) {
+          return { allowed: false, code: 'CHANGE_SET_NOT_FOUND' };
+        }
+      }
+      return { allowed: true };
+    }
+    if (flowId) return { allowed: false, code: 'CHANGE_SET_NOT_FOUND' };
+    if (cs.botId && cs.sessionId) {
+      if ((botId && botId !== cs.botId) || (sessionId && sessionId !== cs.sessionId)) {
+        return { allowed: false, code: 'CHANGE_SET_NOT_FOUND' };
+      }
+      const sessCheck = ctx.checkSessionAccess(policy, cs.botId, cs.sessionId, false);
+      if (!sessCheck.allowed) return { allowed: false, code: 'CHANGE_SET_NOT_FOUND' };
+      return { allowed: true };
+    }
+    if (cs.runId) {
+      const run = ctx.store.get<Run>(STORE_TABLES.runs, cs.runId);
+      if (run && resolveRunAccess(ctx.store, policy, run).readable) return { allowed: true };
+    }
+    return { allowed: false, code: 'CHANGE_SET_NOT_FOUND' };
+  }
+
+  return { allowed: true };
+};
+
+export const evalTurnChangesApplyPolicy: RpcAclEvaluator = (ctx, policy, input) => {
+  if (!policy.capabilities.workspaceApplyUndo) {
+    return { allowed: false, code: 'ACL_FORBIDDEN', details: { capability: 'workspaceApplyUndo' } };
+  }
+  const botId = typeof input.botId === 'string' ? input.botId.trim() : '';
+  const flowId = typeof input.flowId === 'string' ? input.flowId.trim() : '';
+  const sessionId = typeof input.sessionId === 'string' ? input.sessionId.trim() : '';
+  if (botId && flowId) {
+    return { allowed: false, code: 'ACL_FORBIDDEN' };
+  }
+  const changeSetId =
+    typeof input.changeSetId === 'string'
+      ? input.changeSetId.trim()
+      : typeof input.id === 'string'
+        ? input.id.trim()
+        : '';
+  const cs = changeSetId
+    ? ctx.store.get<Item & { botId?: string; sessionId?: string; runId?: string }>(
+        STORE_TABLES.turn_change_sets,
+        changeSetId,
+      )
+    : undefined;
+  if (!cs) return { allowed: false, code: 'CHANGE_SET_NOT_FOUND' };
+
+  if (typeof cs.botId === 'string' && cs.botId.startsWith('flow:')) {
+    const csFlowId = cs.botId.slice('flow:'.length);
+    const flowMode = csFlowId ? getFlowGrantMode(policy, csFlowId) : 'none';
+    if (flowMode === 'none') return { allowed: false, code: 'CHANGE_SET_NOT_FOUND' };
+    if (flowId && flowId !== csFlowId) return { allowed: false, code: 'CHANGE_SET_NOT_FOUND' };
+    if (botId) return { allowed: false, code: 'CHANGE_SET_NOT_FOUND' };
+    if (flowMode !== 'run') return { allowed: false, code: 'ACL_FORBIDDEN' };
+    if (cs.runId) {
+      const run = ctx.store.get<Run>(STORE_TABLES.runs, cs.runId);
+      if (run && !resolveRunAccess(ctx.store, policy, run).writable) {
+        return { allowed: false, code: 'ACL_FORBIDDEN' };
+      }
+    }
+    return { allowed: true };
+  }
+
+  if (flowId) return { allowed: false, code: 'CHANGE_SET_NOT_FOUND' };
+  if (cs.botId && cs.sessionId) {
+    if ((botId && botId !== cs.botId) || (sessionId && sessionId !== cs.sessionId)) {
+      return { allowed: false, code: 'CHANGE_SET_NOT_FOUND' };
+    }
+    return ctx.checkSessionAccess(policy, cs.botId, cs.sessionId, true);
+  }
+  if (cs.runId) {
+    const run = ctx.store.get<Run>(STORE_TABLES.runs, cs.runId);
+    if (run && resolveRunAccess(ctx.store, policy, run).writable) return { allowed: true };
+  }
+  return { allowed: false, code: 'ACL_FORBIDDEN' };
+};
+
+export const evalControlActionsListPolicy: RpcAclEvaluator = (ctx, policy, input) => {
+  const botId = ctx.readBotId(input);
+  const sessionId = typeof input.sessionId === 'string' ? input.sessionId.trim() : '';
+  const runId = typeof input.runId === 'string' ? input.runId.trim() : '';
+
+  if (runId) {
+    const run = ctx.store.get<Run>(STORE_TABLES.runs, runId);
+    if (!run || !resolveRunAccess(ctx.store, policy, run).readable) {
+      return { allowed: false, code: 'RUN_NOT_FOUND' };
+    }
+    if (botId && (run.request.executor.kind !== 'bot' || run.request.executor.id !== botId)) {
+      return { allowed: false, code: 'RUN_NOT_FOUND' };
+    }
+    if (sessionId && run.request.target.sessionId !== sessionId) {
+      return { allowed: false, code: 'RUN_NOT_FOUND' };
+    }
+  }
+
+  if (botId) {
+    if (!isBotReadable(getBotGrantMode(policy, botId))) {
+      return { allowed: false, code: 'BOT_NOT_FOUND' };
+    }
+    if (sessionId) {
+      const check = ctx.checkSessionAccess(policy, botId, sessionId, false);
+      if (!check.allowed) return check;
+    }
+  }
+
+  if (!runId && !(botId && sessionId)) {
+    return { allowed: false, code: 'ACL_FORBIDDEN' };
   }
   return { allowed: true };
 };

@@ -17,14 +17,20 @@ import {
   resolveRunPrincipalId,
 } from './grants';
 import {
+  createSessionOwnerWriteEvaluator,
+  evalControlActionsListPolicy,
   evalConversationCreatePolicy,
+  evalConversationDeleteMessagePolicy,
   evalConversationDeletePolicy,
+  evalConversationEditAndResendPolicy,
   evalGroupSendPolicy,
   evalGroupSessionCreatePolicy,
   evalGroupSessionDeletePolicy,
   evalSteerActivePolicy,
   evalSwitchOfferRespondPolicy,
   evalTransferInitPolicy,
+  evalTurnChangesApplyPolicy,
+  evalTurnChangesReadPolicy,
 } from './rpc-policy-evaluators';
 import { OWNER_PRINCIPAL_ID, type AclDecision, type PrincipalAclPolicy } from './types';
 
@@ -378,42 +384,7 @@ const evalRecordA2uiAction: RpcAclEvaluator = (ctx, policy, input) => {
   return { allowed: true };
 };
 
-const evalTurnChangesRead: RpcAclEvaluator = (ctx, policy, input) => {
-  if (!policy.capabilities.workspaceBrowseAndDiff) {
-    return { allowed: false, code: 'ACL_FORBIDDEN', details: { capability: 'workspaceBrowseAndDiff' } };
-  }
-  if (typeof input.botId === 'string' && input.botId.trim()) {
-    const botId = input.botId.trim();
-    if (typeof input.sessionId === 'string' && input.sessionId.trim()) {
-      return ctx.checkSessionAccess(policy, botId, input.sessionId.trim(), false);
-    }
-    if (!isBotReadable(getBotGrantMode(policy, botId))) return { allowed: false, code: 'BOT_NOT_FOUND' };
-    return { allowed: true };
-  }
-  if (typeof input.runId === 'string' && input.runId.trim()) {
-    const run = ctx.store.get<Run>('runs', input.runId.trim());
-    if (!run || !resolveRunAccess(ctx.store, policy, run).readable) {
-      return { allowed: false, code: 'RUN_NOT_FOUND' };
-    }
-    return { allowed: true };
-  }
-  const changeSetId =
-    typeof input.changeSetId === 'string'
-      ? input.changeSetId.trim()
-      : typeof input.id === 'string'
-        ? input.id.trim()
-        : '';
-  const cs = changeSetId
-    ? ctx.store.get<Item & { botId?: string; sessionId?: string; runId?: string }>('turn_change_sets', changeSetId)
-    : undefined;
-  if (!cs) return { allowed: false, code: 'CHANGE_SET_NOT_FOUND' };
-  if (cs.botId && cs.sessionId) return ctx.checkSessionAccess(policy, cs.botId, cs.sessionId, false);
-  if (cs.runId) {
-    const run = ctx.store.get<Run>('runs', cs.runId);
-    if (run && resolveRunAccess(ctx.store, policy, run).readable) return { allowed: true };
-  }
-  return { allowed: false, code: 'CHANGE_SET_NOT_FOUND' };
-};
+const evalTurnChangesRead = evalTurnChangesReadPolicy;
 
 const evalFollowUpWrite: RpcAclEvaluator = (ctx, policy, input, action) => {
   const followUpId =
@@ -461,7 +432,7 @@ const evalGroupMemberRunWrite: RpcAclEvaluator = (ctx, policy, input, action) =>
   const access = resolveRunAccess(ctx.store, policy, run);
   if (!access.readable) return { allowed: false, code: 'RUN_NOT_FOUND' };
   if (!access.writable) return { allowed: false, code: 'ACL_FORBIDDEN' };
-  if (action === 'groupChats.cancelMemberRun' && resolveRunPrincipalId(run) !== policy.id) {
+  if (resolveRunPrincipalId(run) !== policy.id) {
     return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'CROSS_PRINCIPAL_RUN' } };
   }
   return action === 'groupChats.retry' ? ctx.checkQuota(policy) : { allowed: true };
@@ -518,7 +489,6 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
       'schedules.list',
       'runs.list',
       'attention.list',
-      'followUps.list',
       'inbox.snapshot',
       'inbox.dismiss',
       'inbox.undismiss',
@@ -654,6 +624,7 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
 
     // BOT read / write & workspace read
     'bots.get': { kind: 'bot_read' },
+    'followUps.list': { kind: 'bot_read' },
     'runs.steerCapability': { kind: 'bot_read' },
     'conversations.list': { kind: 'bot_read' },
     'conversations.search': { kind: 'bot_read' },
@@ -671,13 +642,25 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
     'conversations.deletePreview': { kind: 'session', requireWrite: true, requireNonEmptyIds: true },
     'conversations.markRead': { kind: 'session', requireWrite: false },
     'conversations.delete': { kind: 'custom', evaluate: evalConversationDeletePolicy },
-    'conversations.deleteMessage': { kind: 'session', requireWrite: true },
+    'conversations.deleteMessage': { kind: 'custom', evaluate: evalConversationDeleteMessagePolicy },
     'conversations.setPinned': { kind: 'session', requireWrite: true },
     'conversations.rename': { kind: 'session', requireWrite: true, allowIdAlias: true },
-    'conversations.archive': { kind: 'session', requireWrite: true, allowIdAlias: true },
-    'conversations.restore': { kind: 'session', requireWrite: true, allowIdAlias: true },
-    'conversations.compact': { kind: 'session', requireWrite: true, allowIdAlias: true, checkQuota: true },
-    'conversations.setPlanMode': { kind: 'session', requireWrite: true, allowIdAlias: true },
+    'conversations.archive': {
+      kind: 'custom',
+      evaluate: createSessionOwnerWriteEvaluator({ allowIdAlias: true }),
+    },
+    'conversations.restore': {
+      kind: 'custom',
+      evaluate: createSessionOwnerWriteEvaluator({ allowIdAlias: true }),
+    },
+    'conversations.compact': {
+      kind: 'custom',
+      evaluate: createSessionOwnerWriteEvaluator({ allowIdAlias: true, checkQuota: true }),
+    },
+    'conversations.setPlanMode': {
+      kind: 'custom',
+      evaluate: createSessionOwnerWriteEvaluator({ allowIdAlias: true }),
+    },
 
     // Group chat read / session
     'groupChats.get': { kind: 'group_read' },
@@ -886,21 +869,13 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
         const access = resolveRunAccess(ctx.store, policy, run);
         if (!access.readable) return { allowed: false, code: 'RUN_NOT_FOUND' };
         if (!access.writable) return { allowed: false, code: 'ACL_FORBIDDEN' };
+        if (resolveRunPrincipalId(run) !== policy.id) {
+          return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'CROSS_PRINCIPAL_RUN' } };
+        }
         return ctx.checkQuota(policy);
       },
     },
-    'conversations.editAndResend': {
-      kind: 'custom',
-      evaluate: (ctx, policy, input) => {
-        const botId = ctx.readBotId(input);
-        const sessionId = typeof input.sessionId === 'string' ? input.sessionId.trim() : '';
-        const check = ctx.checkSessionAccess(policy, botId, sessionId, true);
-        if (!check.allowed) return check;
-        const attachCheck = ctx.checkAttachmentsOwnership(policy, botId, input.attachmentIds);
-        if (!attachCheck.allowed) return attachCheck;
-        return ctx.checkQuota(policy);
-      },
-    },
+    'conversations.editAndResend': { kind: 'custom', evaluate: evalConversationEditAndResendPolicy },
     'conversations.fork': {
       kind: 'custom',
       evaluate: (ctx, policy, input) => {
@@ -925,14 +900,7 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
     },
     'conversations.rewindCommit': {
       kind: 'custom',
-      evaluate: (ctx, policy, input) => {
-        if (!policy.capabilities.workspaceApplyUndo) {
-          return { allowed: false, code: 'ACL_FORBIDDEN', details: { capability: 'workspaceApplyUndo' } };
-        }
-        const botId = ctx.readBotId(input);
-        const sessionId = typeof input.sessionId === 'string' ? input.sessionId.trim() : '';
-        return ctx.checkSessionAccess(policy, botId, sessionId, true);
-      },
+      evaluate: createSessionOwnerWriteEvaluator({ requireWorkspaceApplyUndo: true }),
     },
     'composer.mentionCatalog': {
       kind: 'custom',
@@ -1080,55 +1048,8 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
     'followUps.close': { kind: 'custom', evaluate: evalFollowUpWrite },
     'turnChanges.list': { kind: 'custom', evaluate: evalTurnChangesRead },
     'turnChanges.get': { kind: 'custom', evaluate: evalTurnChangesRead },
-    'turnChanges.applyAction': {
-      kind: 'custom',
-      evaluate: (ctx, policy, input) => {
-        if (!policy.capabilities.workspaceApplyUndo) {
-          return { allowed: false, code: 'ACL_FORBIDDEN', details: { capability: 'workspaceApplyUndo' } };
-        }
-        const changeSetId =
-          typeof input.changeSetId === 'string'
-            ? input.changeSetId.trim()
-            : typeof input.id === 'string'
-              ? input.id.trim()
-              : '';
-        const cs = changeSetId
-          ? ctx.store.get<Item & { botId?: string; sessionId?: string; runId?: string }>(
-              'turn_change_sets',
-              changeSetId,
-            )
-          : undefined;
-        if (!cs) return { allowed: false, code: 'CHANGE_SET_NOT_FOUND' };
-        if (cs.botId && cs.sessionId) return ctx.checkSessionAccess(policy, cs.botId, cs.sessionId, true);
-        if (cs.runId) {
-          const run = ctx.store.get<Run>('runs', cs.runId);
-          if (run && resolveRunAccess(ctx.store, policy, run).writable) return { allowed: true };
-        }
-        return { allowed: false, code: 'ACL_FORBIDDEN' };
-      },
-    },
-    'controlActions.list': {
-      kind: 'custom',
-      evaluate: (ctx, policy, input) => {
-        const botId = ctx.readBotId(input);
-        if (botId) {
-          if (!isBotReadable(getBotGrantMode(policy, botId))) return { allowed: false, code: 'BOT_NOT_FOUND' };
-          if (typeof input.sessionId === 'string' && input.sessionId.trim()) {
-            return ctx.checkSessionAccess(policy, botId, input.sessionId.trim(), false);
-          }
-          return { allowed: true };
-        }
-        const runId = typeof input.runId === 'string' ? input.runId.trim() : '';
-        if (runId) {
-          const run = ctx.store.get<Run>('runs', runId);
-          if (!run || !resolveRunAccess(ctx.store, policy, run).readable) {
-            return { allowed: false, code: 'RUN_NOT_FOUND' };
-          }
-          return { allowed: true };
-        }
-        return isOwnerPolicy(policy) ? { allowed: true } : { allowed: false, code: 'ACL_FORBIDDEN' };
-      },
-    },
+    'turnChanges.applyAction': { kind: 'custom', evaluate: evalTurnChangesApplyPolicy },
+    'controlActions.list': { kind: 'custom', evaluate: evalControlActionsListPolicy },
     'attachments.list': {
       kind: 'custom',
       evaluate: (ctx, policy, input) => {

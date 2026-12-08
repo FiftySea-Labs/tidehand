@@ -1,8 +1,10 @@
 import { HostError, type Data, type Execution, type Item, type Store } from '../../../shared/host';
+import { STORE_TABLES } from '../../../shared/store-tables';
 import { digest } from '../common';
 import type { ControlActions } from '../control-actions';
 import { DELEGATE_TO_BOT_SPEC, type createCalls } from '../object-calls';
 import type { createSkills } from '../skills';
+import { hasFlowExternalDirectoryBinding } from '../../policy/flow-directory-scope';
 import { evaluateToolApprovalPolicy } from '../../tools/approval-middleware';
 import type { ApproveToolFn, ToolExecutionContext } from '../../tools/types';
 import { isNonOwnerChannelOrigin } from '../trusted-policy';
@@ -36,8 +38,21 @@ export async function executeCrossObjectTool(params: {
     name === 'create_flow' && input.definition && typeof input.definition === 'object'
       ? (input.definition as Data)
       : undefined;
+  const callerBotRecord =
+    name === 'create_flow' && execution.run.request.executor.kind === 'bot'
+      ? store.get<Item & { workspacePath?: string }>(STORE_TABLES.bots, execution.run.request.executor.id)
+      : undefined;
+  const callerWorkspace =
+    typeof callerBotRecord?.workspacePath === 'string' && callerBotRecord.workspacePath.trim()
+      ? callerBotRecord.workspacePath.trim()
+      : undefined;
+  const createFlowWorkspaceWidened = hasFlowExternalDirectoryBinding(createFlowDef, callerWorkspace);
   const createFlowHighRisk =
-    name === 'create_flow' && (createFlowDef?.permissionPolicy === 'trusted' || createFlowDef?.allowShell === true);
+    name === 'create_flow' &&
+    (createFlowDef?.permissionPolicy === 'trusted' ||
+      createFlowDef?.allowShell === true ||
+      createFlowDef?.allowWorkspaceWrite === true ||
+      createFlowWorkspaceWidened);
   const crossDecision = evaluateToolApprovalPolicy({
     approvalTier: createFlowHighRisk ? 'L3_destructive' : 'L2_confirm',
     ctx,

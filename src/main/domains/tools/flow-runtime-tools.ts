@@ -166,7 +166,7 @@ export function reconcileDirectFlowToolSuccess(
 ) {
   if (execution.run.request.executor.kind !== 'flow') return;
   const metadata = execution.prepared.metadata;
-  if (!metadata || metadata.dagExecution === true) return;
+  if (!metadata || metadata.executionMode === 'dag') return;
   const declaredSteps = Array.isArray(metadata.steps)
     ? (metadata.steps as Array<{ id?: unknown; kind?: unknown; toolName?: unknown; required?: unknown }>)
     : [];
@@ -414,6 +414,8 @@ export async function executeDeleteFlow(params: {
         sensitiveReason: 'FLOW_DELETE_CONFIRMATION',
         destructive: true,
         riskLevel: 'high',
+        safetyFloorCategory: 'delete_flow',
+        nonBypassableOnTrustedUpgrade: true,
       },
     );
   }

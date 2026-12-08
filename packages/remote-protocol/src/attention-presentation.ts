@@ -499,7 +499,9 @@ export function isHighRiskAttentionDetails(details: Record<string, unknown> | un
     details.shellRisk === 'dangerous_blocked' ||
     details.risk === 'high' ||
     details.highRisk === true ||
-    details.outsideWorkspace === true
+    details.outsideWorkspace === true ||
+    details.externalFile === true ||
+    details.external === true
   ) {
     return true;
   }

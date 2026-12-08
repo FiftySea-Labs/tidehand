@@ -229,9 +229,33 @@ test('remote ACL hardening covers all 8 policy gaps, steerActive attachment owne
       capabilities: { canSelectBotModel: true },
       quota: { dailyTokenLimit: 1_000 },
     });
+    const memberWithModelRun: Run = {
+      id: 'run-member-model',
+      status: 'failed',
+      lastSeq: 1,
+      createdAt: 1005,
+      text: '',
+      request: {
+        requestId: 'req-member-model',
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: 'bot-1' },
+        target: { sessionId: 'sess-owner-shared' },
+        origin: { kind: 'remote_mobile', principalId: memberWithModel.id },
+      },
+    };
+    store.put('runs', memberWithModelRun);
+    // Cross-principal switchOfferRespond targeting another member's run is blocked before quota.
+    const crossSwitch = enforcer.authorizeRpc(memberWithModel, 'remote.switchOfferRespond', {
+      runId: memberRun.id,
+      accept: true,
+    });
+    assert.equal(crossSwitch.allowed, false);
+    assert.equal(crossSwitch.code, 'ACL_FORBIDDEN');
+    assert.equal(crossSwitch.details?.reason, 'CROSS_PRINCIPAL_RUN');
+
     setOverQuota(true);
     const switchOverQuota = enforcer.authorizeRpc(memberWithModel, 'remote.switchOfferRespond', {
-      runId: memberRun.id,
+      runId: memberWithModelRun.id,
       accept: true,
     });
     assert.equal(switchOverQuota.allowed, false);

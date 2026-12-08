@@ -539,7 +539,9 @@ export function createTools(
                 : `Workspace Shell (${req.cwd} · Unsandboxed)`,
               destructive: isDangerous,
               riskLevel: shellRiskLevel,
-              ...(req.assessment.catastrophic ? { safetyFloorCategory: 'catastrophic_shell' as const } : {}),
+              ...(req.assessment.catastrophic
+                ? { safetyFloorCategory: 'catastrophic_shell' as const, nonBypassableOnTrustedUpgrade: true }
+                : {}),
               sensitiveReason:
                 req.assessment.risk === 'dangerous_blocked'
                   ? 'SHELL_DANGEROUS_COMMAND_REVIEW'
@@ -630,9 +632,9 @@ export function createTools(
           const isExternalWrite = writePreview?.external === true;
           await approve(execution, name, { path: relPath }, undefined, {
             destinationOverride: isExternalWrite ? `External file (${relPath})` : `Workspace (${relPath})`,
-            riskLevel: isExternalWrite ? 'medium' : 'low',
+            riskLevel: isExternalWrite ? 'high' : 'low',
             ...(isExternalWrite
-              ? { sensitiveReason: 'EXTERNAL_FILE_WRITE_REVIEW' }
+              ? { sensitiveReason: 'EXTERNAL_FILE_WRITE_REVIEW', nonBypassableOnTrustedUpgrade: true }
               : {
                   sessionScopeKey: 'workspace:edit',
                   sessionScopeLabel: 'Edit workspace files',
@@ -644,7 +646,7 @@ export function createTools(
                     fileOperation: writePreview.operation,
                     fileExists: writePreview.fileExists,
                     fileBytes: writePreview.fileBytes,
-                    ...(isExternalWrite ? { externalFile: true } : {}),
+                    ...(isExternalWrite ? { externalFile: true, external: true, outsideWorkspace: true } : {}),
                     ...(writePreview.diffPreview ? { diffPreview: writePreview.diffPreview } : {}),
                   },
                 }

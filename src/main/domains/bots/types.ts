@@ -243,7 +243,15 @@ export function computeBotContextFingerprint(params: {
   readonly sessionHistoryEpoch: number;
   readonly compactionId?: string;
   readonly planMode: boolean;
+  readonly nonOwner?: boolean;
+  readonly principalScope?: string;
 }): string {
+  const scope =
+    typeof params.principalScope === 'string' &&
+    params.principalScope.trim().length > 0 &&
+    params.principalScope.trim() !== 'owner'
+      ? params.principalScope.trim()
+      : undefined;
   return digest({
     botId: params.botId,
     version: params.version,
@@ -251,6 +259,8 @@ export function computeBotContextFingerprint(params: {
     sessionHistoryEpoch: params.sessionHistoryEpoch,
     compaction: params.compactionId,
     planMode: params.planMode,
+    ...(params.nonOwner === true ? { nonOwner: true } : {}),
+    ...(scope ? { principalScope: scope } : {}),
   });
 }
 

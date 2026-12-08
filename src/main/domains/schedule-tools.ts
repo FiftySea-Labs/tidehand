@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { evaluateToolApprovalPolicy, shouldRequireToolApproval } from '../tools/approval-middleware';
+import { hasFlowExternalDirectoryBinding } from '../policy/flow-directory-scope';
 import type { TrustedSafetyFloorCategory } from '../policy/trusted-policy';
 import {
   HostError,
@@ -639,10 +640,16 @@ export async function executeScheduleTool(
     }
 
     const botId = run.request.executor.id;
+    const callerBotRecord = store.get<Item & { name?: string; workspacePath?: string }>('bots', botId);
+    const callerWorkspace =
+      typeof callerBotRecord?.workspacePath === 'string' && callerBotRecord.workspacePath.trim()
+        ? callerBotRecord.workspacePath.trim()
+        : undefined;
     let targetId = botId;
     let targetLabel = 'Current BOT';
     let sessionId: string | undefined;
     let validatedInput: Data | undefined;
+    let highRiskScheduleTarget = false;
 
     if (mode === 'bot') {
       if (!input.instruction?.trim()) {
@@ -667,6 +674,7 @@ export async function executeScheduleTool(
         if (targetBot.archived === true) throw new HostError('BOT_ARCHIVED', { botId: requestedBotId });
         targetId = targetBot.id;
         targetLabel = typeof targetBot.name === 'string' ? `BOT · ${targetBot.name}` : `BOT · ${targetBot.id}`;
+        highRiskScheduleTarget = true;
       } else {
         if (input.bindToCurrentSession !== false && typeof run.request.target.sessionId === 'string') {
           const session = store.get('bot_sessions', run.request.target.sessionId);
@@ -674,8 +682,7 @@ export async function executeScheduleTool(
             sessionId = run.request.target.sessionId;
           }
         }
-        const bot = store.get('bots', botId);
-        targetLabel = typeof bot?.name === 'string' ? `BOT · ${bot.name}` : 'Current BOT';
+        targetLabel = typeof callerBotRecord?.name === 'string' ? `BOT · ${callerBotRecord.name}` : 'Current BOT';
       }
     } else {
       if (!input.flowId) {
@@ -689,6 +696,15 @@ export async function executeScheduleTool(
       validatedInput = flows.prepareInput(flow, input.input ?? {});
       targetId = flow.id;
       targetLabel = `Flow · ${flow.name}`;
+      const flowExternalWs = hasFlowExternalDirectoryBinding(flow, callerWorkspace, validatedInput);
+      if (
+        flow.allowWorkspaceWrite === true ||
+        flow.allowShell === true ||
+        flow.permissionPolicy === 'trusted' ||
+        flowExternalWs
+      ) {
+        highRiskScheduleTarget = true;
+      }
     }
 
     const nextRuns = enabled ? previewNextRuns(timing, 3, now) : [];
@@ -716,12 +732,13 @@ export async function executeScheduleTool(
       approvalTier: SCHEDULE_CREATE_SPEC.approvalTier,
       trustedAutoApprove,
       directApplyAllowed: directApply,
-      allowDirectApplyWithUndo: true,
+      allowDirectApplyWithUndo: !highRiskScheduleTarget,
     });
     if (requiresCreateApproval) {
       await approveAction(name, approvalPreview, {
         destinationOverride: `Schedule (${input.name} · ${targetLabel})`,
         sensitiveReason: 'SCHEDULE_CREATE_APPROVAL',
+        ...(highRiskScheduleTarget ? { riskLevel: 'high' as const } : {}),
       });
     }
 

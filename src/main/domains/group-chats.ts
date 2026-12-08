@@ -654,7 +654,6 @@ export function createGroupChats(
       windowTokens,
     });
     const sessionRef = `group:${groupSessionId}:${effectiveCursor.harnessEpoch}`;
-
     return {
       messages: [
         { role: 'system', content: renderedSystem },
@@ -672,6 +671,7 @@ export function createGroupChats(
         groupChatId,
         groupVersion: groupChat.version,
         harnessEpoch: effectiveCursor.harnessEpoch,
+        ...(nonOwnerRun ? { nonOwner: true, principalId: callerPolicy?.id } : {}),
       }),
       metadata: {
         botId: bot.id,

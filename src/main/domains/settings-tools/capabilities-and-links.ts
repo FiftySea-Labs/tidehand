@@ -1,4 +1,5 @@
-import { HostError, type Data } from '../../../shared/host';
+import { HostError, type Data, type Run } from '../../../shared/host';
+import { isExternalGroupChannel, isNativeGroupChatRun, isNonOwnerChannelOrigin } from '../../policy/trusted-policy';
 import {
   buildExecutorInspectorRoutePath,
   buildSettingsRoutePath,
@@ -33,12 +34,39 @@ import {
   type StoredBotForSettings,
 } from './specs';
 
+export function assertOwnerControlScope(run: Run, nonOwnerRun: boolean): void {
+  const isGroupChannel = isExternalGroupChannel(run);
+  const isNativeGroupChat = isNativeGroupChatRun(run);
+  const isNonOwnerChannel = isNonOwnerChannelOrigin(run.request.origin);
+  const originPrincipal =
+    typeof run.request.origin?.principalId === 'string' && run.request.origin.principalId.trim().length > 0
+      ? run.request.origin.principalId.trim()
+      : 'owner';
+  if (
+    nonOwnerRun ||
+    originPrincipal !== 'owner' ||
+    isNonOwnerChannel ||
+    isGroupChannel ||
+    isNativeGroupChat ||
+    run.request.executor.kind !== 'bot' ||
+    run.request.trigger !== 'bot_message'
+  ) {
+    throw new HostError('APP_CONTROL_OWNER_ONLY', {
+      scope: 'control',
+      reason: 'Host control introspection is restricted to owner 1:1 interactive conversations.',
+    });
+  }
+}
+
 export function executeAppCapabilities(deps: ExecuteSettingsToolDeps): Data {
-  const { store, execution, name, input, intent, bridge, capabilities, capabilitySnapshot } = deps;
+  const { store, execution, name, input, intent, nonOwnerRun, bridge, capabilities, capabilitySnapshot } = deps;
   const run = execution.run;
   const parsed = parseToolArguments(name, appCapabilitiesSchema, input, APP_CAPABILITIES_SPEC.inputSchema);
-  intent();
   const resolvedScope = parsed.scope ?? (parsed.section ? 'control' : 'runtime');
+  if (resolvedScope === 'control') {
+    assertOwnerControlScope(run, nonOwnerRun);
+  }
+  intent();
 
   if (resolvedScope === 'runtime') {
     const items = capabilitySnapshot ? [...capabilitySnapshot.capabilities] : [];
