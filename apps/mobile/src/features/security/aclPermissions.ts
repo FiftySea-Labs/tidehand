@@ -191,11 +191,14 @@ export function canTrustWorkspaceSkillsOnHost(
   acl: EffectiveAclView | null | undefined,
   hostCapabilities: ReadonlySet<string>,
 ): boolean {
-  return (
-    hostCapabilities.has(WORKSPACE_SKILL_TRUST_CAPABILITY) &&
-    isOwnerAcl(acl) &&
-    acl?.allowRemotePrivilegeElevation !== false
-  );
+  return hostCapabilities.has(WORKSPACE_SKILL_TRUST_CAPABILITY) && isOwnerAcl(acl);
+}
+
+export function canEnableWorkspaceSkillTrustOnHost(
+  acl: EffectiveAclView | null | undefined,
+  hostCapabilities: ReadonlySet<string>,
+): boolean {
+  return canTrustWorkspaceSkillsOnHost(acl, hostCapabilities) && acl?.allowRemotePrivilegeElevation !== false;
 }
 
 export function canBrowseWorkspaceTreeOnHost(

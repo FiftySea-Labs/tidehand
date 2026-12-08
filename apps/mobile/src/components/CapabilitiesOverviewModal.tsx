@@ -40,6 +40,7 @@ export interface CapabilitiesOverviewContentProps {
   initialTab?: 'mcp' | 'skills';
   canManage: boolean;
   canTrustWorkspace?: boolean;
+  canEnableWorkspaceTrust?: boolean;
   /** Stable active host identifier; switching hosts clears stale MCP/Skills lists and reloads. */
   hostKey?: string;
   /** Connection online flag; reconnecting triggers an automatic reload. */
@@ -617,7 +618,9 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
                     </View>
                     <Switch
                       value={workspaceTrusted}
-                      disabled={busyKey === 'workspace-trust'}
+                      disabled={
+                        busyKey === 'workspace-trust' || (!workspaceTrusted && props.canEnableWorkspaceTrust === false)
+                      }
                       onValueChange={(val) => handleToggleWorkspaceTrust(val)}
                       trackColor={{ false: theme.colors.quiet, true: theme.colors.accent }}
                     />
@@ -941,6 +944,7 @@ export function CapabilitiesOverviewModal(props: {
   initialTab?: 'mcp' | 'skills';
   canManage: boolean;
   canTrustWorkspace?: boolean;
+  canEnableWorkspaceTrust?: boolean;
   hostKey?: string;
   isOnline?: boolean;
   onListMcpServers: () => Promise<MobileMcpServerSummary[]>;
@@ -1005,6 +1009,7 @@ export function CapabilitiesOverviewModal(props: {
           initialTab={props.initialTab}
           canManage={props.canManage}
           canTrustWorkspace={props.canTrustWorkspace}
+          canEnableWorkspaceTrust={props.canEnableWorkspaceTrust}
           hostKey={props.hostKey}
           isOnline={props.isOnline}
           refreshSignal={refreshSignal}

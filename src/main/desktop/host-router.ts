@@ -224,25 +224,29 @@ export function createHostRouter(options: HostRouterOptions) {
   ): Promise<HostResponse | undefined> {
     const cache = await remoteClients.readOfflineCache(hostId);
     switch (action) {
-      case 'bots.list':
+      case 'bots.list': {
+        const includeArchived = input.includeArchived === true;
         return {
           ok: true,
           offlineFallback: true,
-          value: (cache?.bots ?? []).map((b) => ({
-            id: b.id,
-            version: b.version ?? 0,
-            name: b.name,
-            role: b.role ?? '',
-            ...(b.summary ? { summary: b.summary } : {}),
-            ...(b.avatarColor ? { avatarColor: b.avatarColor } : {}),
-            ...(b.avatar ? { avatar: b.avatar } : {}),
-            ...(b.groupId ? { groupId: b.groupId } : {}),
-            ...(b.permissionPolicy ? { permissionPolicy: b.permissionPolicy } : {}),
-            ...(b.dedicatedPrincipalId ? { dedicatedPrincipalId: b.dedicatedPrincipalId } : {}),
-            archived: Boolean(b.archived),
-            updatedAt: b.updatedAt ?? 0,
-          })),
+          value: (cache?.bots ?? [])
+            .filter((b) => includeArchived || !b.archived)
+            .map((b) => ({
+              id: b.id,
+              version: b.version ?? 0,
+              name: b.name,
+              role: b.role ?? '',
+              ...(b.summary ? { summary: b.summary } : {}),
+              ...(b.avatarColor ? { avatarColor: b.avatarColor } : {}),
+              ...(b.avatar ? { avatar: b.avatar } : {}),
+              ...(b.groupId ? { groupId: b.groupId } : {}),
+              ...(b.permissionPolicy ? { permissionPolicy: b.permissionPolicy } : {}),
+              ...(b.dedicatedPrincipalId ? { dedicatedPrincipalId: b.dedicatedPrincipalId } : {}),
+              archived: Boolean(b.archived),
+              updatedAt: b.updatedAt ?? 0,
+            })),
         };
+      }
       case 'botGroups.list':
         return {
           ok: true,
@@ -267,24 +271,28 @@ export function createHostRouter(options: HostRouterOptions) {
             ...(g.updatedAt !== undefined ? { updatedAt: g.updatedAt } : {}),
           })),
         };
-      case 'groupChats.list':
+      case 'groupChats.list': {
+        const includeArchived = input.includeArchived === true;
         return {
           ok: true,
           offlineFallback: true,
-          value: (cache?.groupChats ?? []).map((gc) => ({
-            id: gc.id,
-            version: gc.version ?? 0,
-            name: gc.name,
-            ...(gc.summary ? { summary: gc.summary } : {}),
-            ...(gc.groupId ? { groupId: gc.groupId } : {}),
-            memberBotIds: gc.memberBotIds ?? [],
-            leadBotId: gc.leadBotId,
-            defaultResponder: gc.defaultResponder ?? 'lead',
-            archived: Boolean(gc.archived),
-            ...(gc.lastActivityAt !== undefined ? { lastActivityAt: gc.lastActivityAt } : {}),
-            updatedAt: gc.updatedAt ?? 0,
-          })),
+          value: (cache?.groupChats ?? [])
+            .filter((gc) => includeArchived || !gc.archived)
+            .map((gc) => ({
+              id: gc.id,
+              version: gc.version ?? 0,
+              name: gc.name,
+              ...(gc.summary ? { summary: gc.summary } : {}),
+              ...(gc.groupId ? { groupId: gc.groupId } : {}),
+              memberBotIds: gc.memberBotIds ?? [],
+              leadBotId: gc.leadBotId,
+              defaultResponder: gc.defaultResponder ?? 'lead',
+              archived: Boolean(gc.archived),
+              ...(gc.lastActivityAt !== undefined ? { lastActivityAt: gc.lastActivityAt } : {}),
+              updatedAt: gc.updatedAt ?? 0,
+            })),
         };
+      }
       case 'sidebarPrefs.get':
         return {
           ok: true,
@@ -300,26 +308,30 @@ export function createHostRouter(options: HostRouterOptions) {
               }
             : { id: 'offline', version: 0, sortMode: 'recent', pins: [], itemOrder: [], updatedAt: 0 },
         };
-      case 'flows.list':
+      case 'flows.list': {
+        const includeArchived = input.includeArchived === true;
         return {
           ok: true,
           offlineFallback: true,
-          value: (cache?.flows ?? []).map((f) => ({
-            id: f.id,
-            version: f.version ?? 0,
-            name: f.name,
-            goal: f.goal ?? '',
-            ...(f.avatar ? { avatar: f.avatar } : {}),
-            ...(f.groupId ? { groupId: f.groupId } : {}),
-            ...(f.paused !== undefined ? { paused: f.paused } : {}),
-            steps: [],
-            inputFields: [],
-            output: '',
-            completion: '',
-            archived: Boolean(f.archived),
-            updatedAt: f.updatedAt ?? 0,
-          })),
+          value: (cache?.flows ?? [])
+            .filter((f) => includeArchived || !f.archived)
+            .map((f) => ({
+              id: f.id,
+              version: f.version ?? 0,
+              name: f.name,
+              goal: f.goal ?? '',
+              ...(f.avatar ? { avatar: f.avatar } : {}),
+              ...(f.groupId ? { groupId: f.groupId } : {}),
+              ...(f.paused !== undefined ? { paused: f.paused } : {}),
+              steps: [],
+              inputFields: [],
+              output: '',
+              completion: '',
+              archived: Boolean(f.archived),
+              updatedAt: f.updatedAt ?? 0,
+            })),
         };
+      }
       case 'conversations.list': {
         const botId = typeof input.botId === 'string' ? input.botId : '';
         const includeArchived = input.includeArchived === true;

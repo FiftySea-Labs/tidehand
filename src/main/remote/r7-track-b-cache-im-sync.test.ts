@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import {
+  REMOTE_PRIVILEGE_ELEVATE_CAPABILITY,
   RemoteProtocolError,
   signDeviceCert,
+  WORKSPACE_SKILL_TRUST_CAPABILITY,
   WorkspaceFrameCache,
   type EffectiveAclView,
   type KeyValueStorage,
@@ -14,6 +16,7 @@ import {
 } from '@tidehand/remote-protocol';
 import { nodeCryptoProvider } from '@tidehand/remote-protocol/node';
 import type { Data, Item, Store } from '../../shared/host';
+import type { RemoteHostPublicEntry } from '../../renderer/features/remote/remote-clients-types';
 import {
   clearAllQueryCache,
   getQueryCacheEntry,
@@ -21,6 +24,12 @@ import {
   setQueryCacheHostScope,
   stableQueryKey,
 } from '../../renderer/app/query-cache';
+import {
+  buildRemoteHostAclSignature,
+  canElevatePrivilegeForHost,
+  canEnableWorkspaceSkillTrustForHost,
+  canManageWorkspaceSkillTrustForHost,
+} from '../../renderer/app/remote-privilege-gates';
 import { reconcileHostQueryResponse, type HostQueryState } from '../../renderer/app/host';
 import { createChannels } from '../channels';
 import type { ChannelDriver, ChannelDriverCallbacks } from '../channels/types';
@@ -109,6 +118,14 @@ test('R7-09: tryOfflineReadFallback hydrates groups/prefs/rich fields and tags o
         dedicatedPrincipalId: 'principal-1',
         updatedAt: 500,
       },
+      {
+        id: 'bot-archived',
+        version: 1,
+        name: 'Old Bot',
+        role: 'Retired',
+        archived: true,
+        updatedAt: 400,
+      },
     ],
     botGroups: [{ id: 'bg-1', version: 2, name: 'Work', order: 1 }],
     flowGroups: [{ id: 'fg-1', version: 3, name: 'Daily', order: 0, createdAt: 100, updatedAt: 200 }],
@@ -133,6 +150,16 @@ test('R7-09: tryOfflineReadFallback hydrates groups/prefs/rich fields and tags o
         lastActivityAt: 900,
         updatedAt: 950,
       },
+      {
+        id: 'gc-archived',
+        version: 1,
+        name: 'Old Room',
+        memberBotIds: ['bot-1'],
+        leadBotId: 'bot-1',
+        defaultResponder: 'lead',
+        archived: true,
+        updatedAt: 300,
+      },
     ],
     flows: [
       {
@@ -144,6 +171,14 @@ test('R7-09: tryOfflineReadFallback hydrates groups/prefs/rich fields and tags o
         paused: true,
         archived: false,
         updatedAt: 600,
+      },
+      {
+        id: 'flow-archived',
+        version: 2,
+        name: 'Retired Digest',
+        goal: 'Old goal',
+        archived: true,
+        updatedAt: 200,
       },
     ],
     schedules: [],
@@ -184,15 +219,20 @@ test('R7-09: tryOfflineReadFallback hydrates groups/prefs/rich fields and tags o
     } as unknown as Parameters<typeof createHostRouter>[0]['remoteClients'],
   });
 
-  const botsRes = await router.invoke('bots.list', {});
+  const botsRes = await router.invoke('bots.list', { includeArchived: false });
   assert.equal(botsRes.ok, true);
   assert.equal(botsRes.offlineFallback, true);
   const bots = botsRes.value as Array<Record<string, unknown>>;
   assert.equal(bots.length, 1);
+  assert.equal(bots[0]?.id, 'bot-1');
   assert.equal(bots[0]?.groupId, 'bg-1');
   assert.equal(bots[0]?.version, 4);
   assert.equal(bots[0]?.permissionPolicy, 'workspace_auto');
   assert.deepEqual(bots[0]?.avatar, cachedDoc.bots[0]?.avatar);
+
+  const allBotsRes = await router.invoke('bots.list', { includeArchived: true });
+  assert.equal(allBotsRes.ok, true);
+  assert.equal((allBotsRes.value as Array<Record<string, unknown>>).length, 2);
 
   const botGroupsRes = await router.invoke('botGroups.list', {});
   assert.equal(botGroupsRes.ok, true);
@@ -206,11 +246,15 @@ test('R7-09: tryOfflineReadFallback hydrates groups/prefs/rich fields and tags o
     { id: 'fg-1', version: 3, name: 'Daily', order: 0, createdAt: 100, updatedAt: 200 },
   ]);
 
-  const groupChatsRes = await router.invoke('groupChats.list', {});
+  const groupChatsRes = await router.invoke('groupChats.list', { includeArchived: false });
   assert.equal(groupChatsRes.ok, true);
   assert.equal(groupChatsRes.offlineFallback, true);
+  assert.equal((groupChatsRes.value as Array<{ id: string }>).length, 1);
   assert.equal((groupChatsRes.value as Array<{ id: string; groupId?: string }>)[0]?.id, 'gc-1');
   assert.equal((groupChatsRes.value as Array<{ id: string; groupId?: string }>)[0]?.groupId, 'bg-1');
+  const allGroupChatsRes = await router.invoke('groupChats.list', { includeArchived: true });
+  assert.equal(allGroupChatsRes.ok, true);
+  assert.equal((allGroupChatsRes.value as Array<{ id: string }>).length, 2);
 
   const prefsRes = await router.invoke('sidebarPrefs.get', {});
   assert.equal(prefsRes.ok, true);
@@ -220,13 +264,18 @@ test('R7-09: tryOfflineReadFallback hydrates groups/prefs/rich fields and tags o
   assert.equal(prefs.sortMode, 'manual');
   assert.equal(prefs.pins.length, 1);
 
-  const flowsRes = await router.invoke('flows.list', {});
+  const flowsRes = await router.invoke('flows.list', { includeArchived: false });
   assert.equal(flowsRes.ok, true);
   assert.equal(flowsRes.offlineFallback, true);
   const flows = flowsRes.value as Array<Record<string, unknown>>;
+  assert.equal(flows.length, 1);
+  assert.equal(flows[0]?.id, 'flow-1');
   assert.equal(flows[0]?.groupId, 'fg-1');
   assert.equal(flows[0]?.paused, true);
   assert.equal(flows[0]?.version, 7);
+  const allFlowsRes = await router.invoke('flows.list', { includeArchived: true });
+  assert.equal(allFlowsRes.ok, true);
+  assert.equal((allFlowsRes.value as Array<Record<string, unknown>>).length, 2);
 
   // R7-20: conversations.page offline fallback also preserves Message.trigger
   const pageRes = await router.invoke('conversations.page', { botId: 'bot-1', sessionId: 'sess-1' });
@@ -361,12 +410,7 @@ test('R7-09: reconcileHostQueryResponse preserves live SWR cache and mounted sta
 // R7-10: Desktop renderer cross-principal SWR cache signature uses full ACL JSON
 // ---------------------------------------------------------------------------
 
-test('R7-10: App.tsx derives full-ACL signature so cross-principal switches with matching aclVersion/preset wipe SWR cache', () => {
-  const appPath = join(import.meta.dirname, '../../renderer/app/App.tsx');
-  const src = readFileSync(appPath, 'utf8');
-  assert.match(src, /aclSig:\s*JSON\.stringify\(h\.effectiveAcl\s*\?\?\s*null\)/);
-  assert.doesNotMatch(src, /aclSig:\s*`\$\{h\.effectiveAcl\?\.aclVersion/);
-
+test('R7-10: buildRemoteHostAclSignature differentiates cross-principal switches with matching aclVersion and preset', () => {
   const baseCaps: EffectiveAclView['capabilities'] = {
     canApproveTools: 'none',
     workspaceBrowseAndDiff: false,
@@ -396,7 +440,8 @@ test('R7-10: App.tsx derives full-ACL signature so cross-principal switches with
     flowModes: {},
     capabilities: baseCaps,
   };
-  assert.notEqual(JSON.stringify(principalA), JSON.stringify(principalB));
+  assert.notEqual(buildRemoteHostAclSignature(principalA), buildRemoteHostAclSignature(principalB));
+  assert.equal(buildRemoteHostAclSignature(undefined), 'null');
 });
 
 // ---------------------------------------------------------------------------
@@ -718,9 +763,28 @@ test('R7-18: allowRemotePrivilegeElevation is projected in EffectiveAclView, pus
     );
     assert.equal(stored?.allowRemotePrivilegeElevation, true);
 
-    // Desktop remote-context.tsx honors effectiveAcl.allowRemotePrivilegeElevation !== false.
-    const remoteCtxSrc = readFileSync(join(import.meta.dirname, '../../renderer/app/remote-context.tsx'), 'utf8');
-    assert.match(remoteCtxSrc, /host\.effectiveAcl\?\.allowRemotePrivilegeElevation !== false/);
+    // Desktop privilege gate helpers honor effectiveAcl.allowRemotePrivilegeElevation !== false
+    // while keeping revoking existing workspace skill trust enabled.
+    const makeRemoteHost = (allowRemotePrivilegeElevation?: boolean): RemoteHostPublicEntry =>
+      ({
+        hostId: 'host-1',
+        alias: 'Mac',
+        status: 'connected',
+        capabilities: [REMOTE_PRIVILEGE_ELEVATE_CAPABILITY, WORKSPACE_SKILL_TRUST_CAPABILITY],
+        effectiveAcl: {
+          ...projectEffectiveAcl(ownerPolicy, store),
+          ...(allowRemotePrivilegeElevation !== undefined ? { allowRemotePrivilegeElevation } : {}),
+        },
+      }) as unknown as RemoteHostPublicEntry;
+
+    assert.equal(canElevatePrivilegeForHost(makeRemoteHost(true), true), true);
+    assert.equal(canManageWorkspaceSkillTrustForHost(makeRemoteHost(true), true), true);
+    assert.equal(canEnableWorkspaceSkillTrustForHost(makeRemoteHost(true), true), true);
+
+    assert.equal(canElevatePrivilegeForHost(makeRemoteHost(false), true), false);
+    // Revoking an already-trusted workspace remains allowed even when elevation is disabled on the host.
+    assert.equal(canManageWorkspaceSkillTrustForHost(makeRemoteHost(false), true), true);
+    assert.equal(canEnableWorkspaceSkillTrustForHost(makeRemoteHost(false), true), false);
   } finally {
     await service.close();
     gateway.close();

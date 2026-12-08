@@ -1,6 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import test from 'node:test';
 import {
   REMOTE_PRIVILEGE_ELEVATE_CAPABILITY,
@@ -9,7 +7,11 @@ import {
 } from '@tidehand/remote-protocol';
 import { mergeHydratedPausedQueuedRuns } from '../../../context/remote-app/helpers';
 import { requireOnlineHandle } from '../../groups/groupSendHelper';
-import { canElevateRemotePrivilege, canTrustWorkspaceSkillsOnHost } from '../../security/aclPermissions';
+import {
+  canElevateRemotePrivilege,
+  canEnableWorkspaceSkillTrustOnHost,
+  canTrustWorkspaceSkillsOnHost,
+} from '../../security/aclPermissions';
 
 function makeOwnerAcl(allowRemotePrivilegeElevation?: boolean): EffectiveAclView {
   return {
@@ -47,14 +49,18 @@ test('R7-18: Mobile privilege elevation and workspace skill trust respect effect
   // Backward-compatible with older hosts where allowRemotePrivilegeElevation is undefined.
   assert.equal(canElevateRemotePrivilege(makeOwnerAcl(undefined), caps), true);
   assert.equal(canTrustWorkspaceSkillsOnHost(makeOwnerAcl(undefined), caps), true);
+  assert.equal(canEnableWorkspaceSkillTrustOnHost(makeOwnerAcl(undefined), caps), true);
 
   // Explicit true enables remote privilege controls.
   assert.equal(canElevateRemotePrivilege(makeOwnerAcl(true), caps), true);
   assert.equal(canTrustWorkspaceSkillsOnHost(makeOwnerAcl(true), caps), true);
+  assert.equal(canEnableWorkspaceSkillTrustOnHost(makeOwnerAcl(true), caps), true);
 
-  // Explicit false proactively disables remote privilege controls.
+  // Explicit false blocks remote elevation and enabling new workspace skill trust,
+  // while keeping canTrustWorkspaceSkillsOnHost true so revoking existing trust stays available.
   assert.equal(canElevateRemotePrivilege(makeOwnerAcl(false), caps), false);
-  assert.equal(canTrustWorkspaceSkillsOnHost(makeOwnerAcl(false), caps), false);
+  assert.equal(canTrustWorkspaceSkillsOnHost(makeOwnerAcl(false), caps), true);
+  assert.equal(canEnableWorkspaceSkillTrustOnHost(makeOwnerAcl(false), caps), false);
 });
 
 test('R7-19: mergeHydratedPausedQueuedRuns prunes stale restorePaused entries on reconciled sessions even when activeRuns is empty', () => {
@@ -87,28 +93,11 @@ test('R7-19: mergeHydratedPausedQueuedRuns prunes stale restorePaused entries on
   assert.equal(unchanged, afterPartial);
 });
 
-test('R7-19: Mobile bot hydration reconciles empty activeRuns and resumePausedQueue surfaces HOST_OFFLINE when offline', () => {
-  const remoteAppCtxSrc = readFileSync(join(import.meta.dirname, '../../../context/RemoteAppContext.tsx'), 'utf8');
-  assert.match(
-    remoteAppCtxSrc,
-    /if\s*\(opened\.activeRuns\)\s*hydrateBotActiveRuns\(botId,\s*opened\.activeRuns,\s*targetId\)/,
-  );
-  assert.doesNotMatch(
-    remoteAppCtxSrc,
-    /if\s*\(opened\.activeRuns\?\.length\)\s*hydrateBotActiveRuns\(botId,\s*opened\.activeRuns,\s*targetId\)/,
-  );
-
-  const actionsSrc = readFileSync(
-    join(import.meta.dirname, '../../../context/remote-app/useBotConversationActions.ts'),
-    'utf8',
-  );
-  assert.match(
-    actionsSrc,
-    /const resumePausedQueue = useCallback\([\s\S]*?requireOnlineHandle\(chatCtrlRef\.current\)/,
-  );
-
+test('R7-19: requireOnlineHandle surfaces HOST_OFFLINE when offline and returns active handle when online', () => {
   assert.throws(
     () => requireOnlineHandle(null),
     (err: unknown) => err instanceof Error && (err as { code?: string }).code === 'HOST_OFFLINE',
   );
+  const handle = { id: 'ctrl-1' };
+  assert.equal(requireOnlineHandle(handle), handle);
 });

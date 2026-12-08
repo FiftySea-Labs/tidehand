@@ -37,6 +37,7 @@ import { AppPreviewContent } from './AppPreviewContent';
 import { DesktopContent } from './DesktopContent';
 import { createHostQuery, desktopBridge, invoke, refreshHostViews } from './host';
 import { clearQueryCacheForHost, hydrateQueryCacheFromOfflineDocument, setQueryCacheHostScope } from './query-cache';
+import { buildRemoteHostAclSignature } from './remote-privilege-gates';
 import { stabilizeQueryData } from './query-stabilizer';
 import { EntityActionsProvider } from './EntityActionsContext';
 import { RemoteContextProvider } from './remote-context';
@@ -159,7 +160,7 @@ export function App() {
       hostId: activeHostId(),
       hostSignatures: remoteHosts().map((h) => ({
         hostId: h.hostId,
-        aclSig: JSON.stringify(h.effectiveAcl ?? null),
+        aclSig: buildRemoteHostAclSignature(h.effectiveAcl),
       })),
       revokedHostId: remoteClientsState()?.lastRevokedHostId,
     }),
