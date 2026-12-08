@@ -181,11 +181,12 @@ export function createSideQuestion(store: Store, models: Models, extras?: { aclS
 
     const promptMessages: PromptMessage[] = [{ role: 'system', content: systemParts.join('\n\n') }];
     for (const turn of earlier) {
-      promptMessages.push({ role: 'user', content: turn.question });
-      promptMessages.push({ role: 'assistant', content: turn.answer });
+      promptMessages.push({ role: 'user', content: redactInlineSecrets(turn.question, '[REDACTED]') });
+      promptMessages.push({ role: 'assistant', content: redactInlineSecrets(turn.answer, '[REDACTED]') });
     }
-    const finalQuestion = quote
-      ? `Quoted passage from main conversation:\n> ${quote.replace(/\n/g, '\n> ')}\n\nQuestion: ${question}`
+    const safeQuote = quote ? redactInlineSecrets(quote, '[REDACTED]') : undefined;
+    const finalQuestion = safeQuote
+      ? `Quoted passage from main conversation:\n> ${safeQuote.replace(/\n/g, '\n> ')}\n\nQuestion: ${question}`
       : question;
     promptMessages.push({ role: 'user', content: finalQuestion });
 

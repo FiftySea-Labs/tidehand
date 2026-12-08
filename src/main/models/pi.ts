@@ -288,10 +288,10 @@ export function createPi(
           const modelWindow = input.contextWindow ?? 128_000;
           const directSdkMode = DIRECT_SDK_PROTOCOLS.has(protocol);
           const effectiveBaseUrl = input.endpoint ?? input.connection.baseUrl;
+          const persistPiSession = input.sessionMode !== 'new_ephemeral' && !input.probe;
           const enableAutoCompaction =
             !directSdkMode &&
-            input.sessionMode !== 'new_ephemeral' &&
-            !input.probe &&
+            persistPiSession &&
             typeof input.autoCompactTargetTokens === 'number' &&
             Number.isFinite(input.autoCompactTargetTokens) &&
             input.autoCompactTargetTokens > 0 &&
@@ -366,7 +366,7 @@ export function createPi(
           const args = [...piRpcArguments];
           let handle: string | undefined;
           let workDir = join(dir, 'work');
-          if (input.sessionMode === 'new_ephemeral' || !enableAutoCompaction) {
+          if (!persistPiSession) {
             args.push('--no-session');
             if (input.sessionMode !== 'new_ephemeral') {
               handle = input.sessionMode === 'resume_owned' ? input.handle : randomUUID();

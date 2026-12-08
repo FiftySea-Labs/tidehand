@@ -311,10 +311,16 @@ export function isContextOverflowErrorMessage(raw?: string): boolean {
   );
 }
 
+const INVALID_MODEL_ID_CHARS_RE = /[^\S ]|[\r\n\t\u0000-\u001f\u007f]/u;
+
 export function validModelId(value: unknown): string {
-  const id = asText(value, 256);
-  if (/\s/u.test(id)) throw new HostError('INVALID_MODEL_ID');
-  return id;
+  if (typeof value !== 'string') throw new HostError('INVALID_MODEL_INPUT');
+  const trimmed = value.trim();
+  if (!trimmed || value.length > 256) throw new HostError('INVALID_MODEL_INPUT');
+  if (value !== trimmed || INVALID_MODEL_ID_CHARS_RE.test(value)) {
+    throw new HostError('INVALID_MODEL_ID');
+  }
+  return value;
 }
 
 export function checkVersion(existing: { version: number } | undefined, version: unknown): void {

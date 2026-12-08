@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
-import { access, mkdir, open, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, open, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -13,6 +13,185 @@ import { record, str, type Connection } from './types';
 
 const execute = promisify(execFile);
 const MAX_ISOLATED_CREDENTIALS_BYTES = 256 * 1024;
+const MAX_SESSION_JSONL_BYTES = 64 * 1024 * 1024;
+const MAX_PROJECT_DIRS_SCAN = 256;
+const SAFE_CLAUDE_SESSION_ID_RE = /^[A-Za-z0-9._-]{1,128}$/u;
+
+export type ClaudeSessionRepairResult =
+  | { status: 'not_found' }
+  | { status: 'clean'; filePath: string }
+  | {
+      status: 'repaired';
+      filePath: string;
+      backupPath: string;
+      removedLines: number;
+      danglingToolUseIds: string[];
+    }
+  | {
+      status: 'unrepairable';
+      filePath: string;
+      danglingToolUseIds: string[];
+    }
+  | {
+      status: 'failed';
+      filePath: string;
+      backupPath?: string;
+      error: string;
+    };
+
+async function readRegularFileLimited(filePath: string, maxBytes: number): Promise<string | undefined> {
+  try {
+    const fd = await open(filePath, constants.O_RDONLY | constants.O_NOFOLLOW);
+    try {
+      const st = await fd.stat();
+      if (!st.isFile() || st.size <= 0 || st.size > maxBytes) return undefined;
+      return await fd.readFile({ encoding: 'utf8' });
+    } finally {
+      await fd.close();
+    }
+  } catch {
+    return undefined;
+  }
+}
+
+async function locateClaudeSessionJsonl(
+  configDir: string,
+  sessionId: string,
+  cwd?: string,
+): Promise<{ filePath: string; raw: string } | undefined> {
+  if (!SAFE_CLAUDE_SESSION_ID_RE.test(sessionId) || sessionId.includes('..')) return undefined;
+  const projectsRoot = join(configDir, 'projects');
+  const fileName = `${sessionId}.jsonl`;
+
+  if (cwd) {
+    const encodedCwd = cwd.replace(/[^A-Za-z0-9-]/gu, '-');
+    const directPath = join(projectsRoot, encodedCwd, fileName);
+    const raw = await readRegularFileLimited(directPath, MAX_SESSION_JSONL_BYTES);
+    if (raw !== undefined) return { filePath: directPath, raw };
+  }
+
+  let entries: string[];
+  try {
+    entries = await readdir(projectsRoot);
+  } catch {
+    return undefined;
+  }
+  for (const dirName of entries.slice(0, MAX_PROJECT_DIRS_SCAN)) {
+    if (!dirName || dirName === '.' || dirName === '..') continue;
+    const candidatePath = join(projectsRoot, dirName, fileName);
+    const raw = await readRegularFileLimited(candidatePath, MAX_SESSION_JSONL_BYTES);
+    if (raw !== undefined) return { filePath: candidatePath, raw };
+  }
+  return undefined;
+}
+
+/**
+ * Inspects a persisted Claude CLI `.jsonl` transcript before resuming or compacting.
+ * When an interrupted run leaves trailing orphaned `tool_use` blocks without matching
+ * `tool_result` entries (or a truncated trailing JSON line), writes a `.bak` backup and
+ * repairs the file in place so the warm session KV cache can resume cleanly instead of
+ * failing with a refused-session error and cold-rotating.
+ */
+export async function inspectAndRepairClaudeSessionJsonl(params: {
+  configDir: string;
+  sessionId: string;
+  cwd?: string;
+}): Promise<ClaudeSessionRepairResult> {
+  const located = await locateClaudeSessionJsonl(params.configDir, params.sessionId, params.cwd);
+  if (!located) return { status: 'not_found' };
+
+  const { filePath, raw } = located;
+  const lines = raw.split(/\r?\n/u);
+  while (lines.length > 0 && lines[lines.length - 1]!.trim() === '') {
+    lines.pop();
+  }
+  if (lines.length === 0) return { status: 'clean', filePath };
+
+  const pendingToolUses = new Map<string, number>();
+  let trailingCorruptStart: number | undefined;
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!.trim();
+    if (!line) continue;
+    let parsed: Record<string, unknown>;
+    try {
+      const value = JSON.parse(line);
+      if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        if (trailingCorruptStart === undefined) trailingCorruptStart = i;
+        continue;
+      }
+      parsed = value as Record<string, unknown>;
+      trailingCorruptStart = undefined;
+    } catch {
+      if (trailingCorruptStart === undefined) trailingCorruptStart = i;
+      continue;
+    }
+
+    const message = record(parsed.message ?? parsed);
+    const content = message.content;
+    if (!Array.isArray(content)) continue;
+    for (const rawBlock of content) {
+      const block = record(rawBlock);
+      const blockType = str(block.type);
+      if (blockType === 'tool_use') {
+        const toolId = str(block.id);
+        if (toolId && !pendingToolUses.has(toolId)) {
+          pendingToolUses.set(toolId, i);
+        }
+      } else if (blockType === 'tool_result') {
+        const toolUseId = str(block.tool_use_id);
+        if (toolUseId) {
+          pendingToolUses.delete(toolUseId);
+        }
+      }
+    }
+  }
+
+  if (pendingToolUses.size === 0 && trailingCorruptStart === undefined) {
+    return { status: 'clean', filePath };
+  }
+
+  let truncateAt = lines.length;
+  for (const lineIdx of pendingToolUses.values()) {
+    if (lineIdx < truncateAt) truncateAt = lineIdx;
+  }
+  if (trailingCorruptStart !== undefined && trailingCorruptStart < truncateAt) {
+    truncateAt = trailingCorruptStart;
+  }
+
+  const danglingToolUseIds = [...pendingToolUses.keys()];
+  if (truncateAt <= 0) {
+    return { status: 'unrepairable', filePath, danglingToolUseIds };
+  }
+
+  const backupPath = `${filePath}.bak`;
+  const repairedContent = `${lines.slice(0, truncateAt).join('\n')}\n`;
+  const tmpPath = `${filePath}.repair.${process.pid}.${Date.now()}.tmp`;
+  try {
+    await writeFile(backupPath, raw, { encoding: 'utf8', mode: 0o600 });
+    await writeFile(tmpPath, repairedContent, { encoding: 'utf8', mode: 0o600 });
+    await rename(tmpPath, filePath);
+    return {
+      status: 'repaired',
+      filePath,
+      backupPath,
+      removedLines: lines.length - truncateAt,
+      danglingToolUseIds,
+    };
+  } catch (error) {
+    await rm(tmpPath, { force: true }).catch(() => {});
+    // Roll back original transcript from backup if available.
+    const backupRaw = await readRegularFileLimited(backupPath, MAX_SESSION_JSONL_BYTES);
+    if (backupRaw !== undefined) {
+      await writeFile(filePath, backupRaw, { encoding: 'utf8', mode: 0o600 }).catch(() => {});
+    }
+    return {
+      status: 'failed',
+      filePath,
+      backupPath,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
 
 export type ClaudeLoginStatus = {
   loggedIn: boolean;

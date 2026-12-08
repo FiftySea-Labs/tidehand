@@ -1,18 +1,102 @@
-import type { NativeCompactionResult } from '../../../shared/host';
+import { HostError, type NativeCompactionResult } from '../../../shared/host';
+import { modelProtocol, type ModelProtocol } from '../../../shared/provider-presets';
 import { isMagpiePreset, resolveMagpieProtocolBaseUrl } from '../magpie';
 import type { ExecutionHarness, Kind, Runtime, RuntimeCompactionInput, RuntimeInput, RuntimeOutput } from '../types';
 import { startAnthropicCompatBridge, type LoopbackBridgeHandle } from './anthropic-compat-bridge';
 import { startCodexCompatBridge } from './codex-compat-bridge';
 
+const CLAUDE_BRIDGE_PROTOCOLS: ReadonlySet<ModelProtocol> = new Set([
+  'anthropic-messages',
+  'openai-chat',
+  'openai-responses',
+  'azure-openai-responses',
+  'mistral-conversations',
+  'google-generative-ai',
+]);
+
+const CODEX_BRIDGE_PROTOCOLS: ReadonlySet<ModelProtocol> = new Set([
+  'openai-responses',
+  'azure-openai-responses',
+  'openai-chat',
+  'anthropic-messages',
+  'mistral-conversations',
+]);
+
+const MAX_GEMINI_SIGNATURE_SESSIONS = 128;
+const MAX_GEMINI_SIGNATURES_PER_SESSION = 256;
+const geminiThoughtSignatureCache = new Map<string, Map<string, string>>();
+
+function geminiSignatureCacheKey(connectionId: string, sessionHandle: string): string {
+  return `${connectionId}:${sessionHandle}`;
+}
+
+export function getGeminiThoughtSignatures(connectionId: string, sessionHandle?: string): Map<string, string> {
+  if (!sessionHandle) return new Map<string, string>();
+  const key = geminiSignatureCacheKey(connectionId, sessionHandle);
+  const existing = geminiThoughtSignatureCache.get(key);
+  if (existing) {
+    // Refresh LRU position.
+    geminiThoughtSignatureCache.delete(key);
+    geminiThoughtSignatureCache.set(key, existing);
+    return existing;
+  }
+  if (geminiThoughtSignatureCache.size >= MAX_GEMINI_SIGNATURE_SESSIONS) {
+    const oldest = geminiThoughtSignatureCache.keys().next().value;
+    if (oldest !== undefined) geminiThoughtSignatureCache.delete(oldest);
+  }
+  const fresh = new Map<string, string>();
+  geminiThoughtSignatureCache.set(key, fresh);
+  return fresh;
+}
+
+function persistGeminiThoughtSignatures(
+  connectionId: string,
+  sessionHandle: string | undefined,
+  signatures: Map<string, string>,
+): void {
+  if (!sessionHandle || signatures.size === 0) return;
+  const target = getGeminiThoughtSignatures(connectionId, sessionHandle);
+  if (target === signatures) return;
+  for (const [callId, sig] of signatures.entries()) {
+    if (target.size >= MAX_GEMINI_SIGNATURES_PER_SESSION && !target.has(callId)) {
+      const oldest = target.keys().next().value;
+      if (oldest !== undefined) target.delete(oldest);
+    }
+    target.set(callId, sig);
+  }
+}
+
+export function isExecutionHarnessSupportedForProtocol(harness: ExecutionHarness, protocol: ModelProtocol): boolean {
+  if (harness === 'pi') return true;
+  if (harness === 'claude') return CLAUDE_BRIDGE_PROTOCOLS.has(protocol);
+  if (harness === 'codex') return CODEX_BRIDGE_PROTOCOLS.has(protocol);
+  return false;
+}
+
 export function executionHarnessField(
   kind: Kind,
   requested: unknown,
   previous?: ExecutionHarness,
+  protocol?: ModelProtocol,
 ): { executionHarness: ExecutionHarness } | Record<string, never> {
   if (kind !== 'pi') return {};
-  if (requested === 'claude' || requested === 'codex') return { executionHarness: requested };
+  if (requested === 'claude' || requested === 'codex') {
+    if (protocol && !isExecutionHarnessSupportedForProtocol(requested, protocol)) {
+      throw new HostError('MODEL_PROTOCOL_UNAVAILABLE', {
+        executionHarness: requested,
+        protocol,
+      });
+    }
+    return { executionHarness: requested };
+  }
   if (requested === 'pi' || requested === '') return {};
-  return previous ? { executionHarness: previous } : {};
+  if (previous) {
+    if (protocol && !isExecutionHarnessSupportedForProtocol(previous, protocol)) {
+      return {};
+    }
+    return { executionHarness: previous };
+  }
+  return {};
 }
 
 /**
@@ -37,6 +121,11 @@ export async function runWithExecutionHarnessBridge(
       const endpointOverride =
         isMagpie && rawBaseUrl ? resolveMagpieProtocolBaseUrl(rawBaseUrl, 'anthropic-messages') : input.endpoint;
       const protocolOverride = isMagpie ? 'anthropic-messages' : input.protocol;
+      const resolvedProtocol = modelProtocol(protocolOverride ?? input.connection.protocol);
+      const geminiThoughtSignatures =
+        resolvedProtocol === 'google-generative-ai'
+          ? getGeminiThoughtSignatures(input.connection.id, input.handle)
+          : undefined;
       bridge = await startAnthropicCompatBridge({
         connection: input.connection,
         credentials: input.credentials,
@@ -44,9 +133,10 @@ export async function runWithExecutionHarnessBridge(
         modelId: input.modelId,
         endpointOverride,
         protocolOverride,
+        geminiThoughtSignatures,
         signal: input.signal,
       });
-      return await runtimes.claude.run({
+      const output = await runtimes.claude.run({
         ...input,
         connection: {
           ...input.connection,
@@ -62,6 +152,10 @@ export async function runWithExecutionHarnessBridge(
           token: bridge.token,
         },
       });
+      if (geminiThoughtSignatures && output.handle) {
+        persistGeminiThoughtSignatures(input.connection.id, output.handle, geminiThoughtSignatures);
+      }
+      return output;
     }
 
     const endpointOverride =
@@ -126,6 +220,11 @@ export async function compactWithExecutionHarnessBridge(
       const endpointOverride =
         isMagpie && rawBaseUrl ? resolveMagpieProtocolBaseUrl(rawBaseUrl, 'anthropic-messages') : input.endpoint;
       const protocolOverride = isMagpie ? 'anthropic-messages' : input.protocol;
+      const resolvedProtocol = modelProtocol(protocolOverride ?? input.connection.protocol);
+      const geminiThoughtSignatures =
+        resolvedProtocol === 'google-generative-ai'
+          ? getGeminiThoughtSignatures(input.connection.id, input.handle)
+          : undefined;
       bridge = await startAnthropicCompatBridge({
         connection: input.connection,
         credentials: input.credentials,
@@ -133,9 +232,10 @@ export async function compactWithExecutionHarnessBridge(
         modelId: input.modelId,
         endpointOverride,
         protocolOverride,
+        geminiThoughtSignatures,
         signal: input.signal,
       });
-      return await targetRuntime.compactSession({
+      const result = await targetRuntime.compactSession({
         ...input,
         connection: {
           ...input.connection,
@@ -151,6 +251,10 @@ export async function compactWithExecutionHarnessBridge(
           token: bridge.token,
         },
       });
+      if (geminiThoughtSignatures && result.status === 'compacted' && result.updatedHandle) {
+        persistGeminiThoughtSignatures(input.connection.id, result.updatedHandle, geminiThoughtSignatures);
+      }
+      return result;
     }
 
     const endpointOverride =

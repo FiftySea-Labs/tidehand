@@ -2,9 +2,11 @@ import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { CHATGPT_SIWC_PRESET_ID } from '../../../shared/chatgpt-siwc';
 import { modelProtocol, type ModelProtocol } from '../../../shared/provider-presets';
 import type { Data } from '../../../shared/host';
 import { redactText } from '../../diagnostics/redact';
+import { normalizeChatGptResponsesRequest, stripTidehandNamespacePrefix } from '../chatgpt-siwc-adapter';
 import { applyAnthropicCompat, applyOpenAiChatCompat, resolveProviderCompat } from '../model-compat';
 import { endpoint, readLimited } from '../network';
 import { sanitizeProxyQuery } from '../pi-proxy-helpers';
@@ -342,6 +344,43 @@ export function anthropicToGeminiPayload(body: Data, thoughtSignatures?: Readonl
   };
 }
 
+function mergeAnthropicBetaHeader(
+  existingHeaders: Record<string, string> | undefined,
+  incomingRaw: string | string[] | undefined,
+): Record<string, string> | undefined {
+  const rawList = Array.isArray(incomingRaw) ? incomingRaw : typeof incomingRaw === 'string' ? [incomingRaw] : [];
+  const incomingTokens = rawList
+    .flatMap((entry) => entry.split(','))
+    .map((entry) => entry.replace(/[\r\n\u0000-\u001f\u007f]/gu, '').trim())
+    .filter((entry) => entry.length > 0 && entry.length <= 128);
+  if (incomingTokens.length === 0) return existingHeaders;
+
+  const merged: Record<string, string> = { ...(existingHeaders ?? {}) };
+  let existingKey = 'anthropic-beta';
+  const existingTokens: string[] = [];
+  for (const [k, v] of Object.entries(merged)) {
+    if (k.toLowerCase() === 'anthropic-beta') {
+      existingKey = k;
+      for (const token of v.split(',')) {
+        const cleaned = token.trim();
+        if (cleaned) existingTokens.push(cleaned);
+      }
+    }
+  }
+  const deduped = [...new Set([...existingTokens, ...incomingTokens])];
+  merged[existingKey] = deduped.join(',');
+  return merged;
+}
+
+function mergeExtraHeaders(
+  existingHeaders: Record<string, string> | undefined,
+  extraHeaders: Record<string, string>,
+): Record<string, string> | undefined {
+  const entries = Object.entries(extraHeaders);
+  if (entries.length === 0) return existingHeaders;
+  return { ...(existingHeaders ?? {}), ...extraHeaders };
+}
+
 function writeAnthropicSse(res: ServerResponse, event: string, data: Data): void {
   if (res.writableEnded || res.destroyed) return;
   res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
@@ -355,6 +394,7 @@ async function streamTranslatedToAnthropicSse(
   options: {
     nonStreaming?: boolean;
     geminiThoughtSignatures?: Map<string, string>;
+    isChatGptSiwc?: boolean;
   } = {},
 ): Promise<void> {
   const nonStreaming = options.nonStreaming === true;
@@ -386,6 +426,7 @@ async function streamTranslatedToAnthropicSse(
   const itemIdToCallId = new Map<string, string>();
   let stopReason = 'end_turn';
   let inputTokens = 0;
+  let cacheReadInputTokens = 0;
   let outputTokens = 0;
 
   const closeOpenTextOrThinking = () => {
@@ -489,6 +530,12 @@ async function streamTranslatedToAnthropicSse(
         const usage = record(parsed.usage);
         if (typeof usage.prompt_tokens === 'number') inputTokens = Math.round(usage.prompt_tokens);
         if (typeof usage.completion_tokens === 'number') outputTokens = Math.round(usage.completion_tokens);
+        const promptDetails = record(usage.prompt_tokens_details);
+        if (typeof promptDetails.cached_tokens === 'number') {
+          cacheReadInputTokens = Math.round(promptDetails.cached_tokens);
+        } else if (typeof usage.prompt_cache_hit_tokens === 'number') {
+          cacheReadInputTokens = Math.round(usage.prompt_cache_hit_tokens);
+        }
         const choices = Array.isArray(parsed.choices) ? parsed.choices : [];
         const choice = choices.length > 0 ? record(choices[0]) : undefined;
         if (!choice) return;
@@ -521,7 +568,9 @@ async function streamTranslatedToAnthropicSse(
             const callId = str(item.call_id) ?? str(item.id) ?? `toolu_${nextBlockIndex}`;
             const itemId = str(item.id);
             if (itemId) itemIdToCallId.set(itemId, callId);
-            emitToolDelta(callId, callId, str(item.name) ?? 'tool', '');
+            const rawName = str(item.name) ?? 'tool';
+            const fnName = options.isChatGptSiwc ? stripTidehandNamespacePrefix(rawName) : rawName;
+            emitToolDelta(callId, callId, fnName, '');
           }
         } else if (evType === 'response.function_call_arguments.delta') {
           const rawItemId = str(parsed.item_id);
@@ -535,12 +584,19 @@ async function streamTranslatedToAnthropicSse(
           const usage = record(respObj.usage);
           if (typeof usage.input_tokens === 'number') inputTokens = Math.round(usage.input_tokens);
           if (typeof usage.output_tokens === 'number') outputTokens = Math.round(usage.output_tokens);
+          const inputDetails = record(usage.input_tokens_details);
+          if (typeof inputDetails.cached_tokens === 'number') {
+            cacheReadInputTokens = Math.round(inputDetails.cached_tokens);
+          }
           if (collectedTools.size > 0) stopReason = 'tool_use';
         }
       } else if (protocol === 'google-generative-ai') {
         const meta = record(parsed.usageMetadata);
         if (typeof meta.promptTokenCount === 'number') inputTokens = Math.round(meta.promptTokenCount);
         if (typeof meta.candidatesTokenCount === 'number') outputTokens = Math.round(meta.candidatesTokenCount);
+        if (typeof meta.cachedContentTokenCount === 'number') {
+          cacheReadInputTokens = Math.round(meta.cachedContentTokenCount);
+        }
         const candidates = Array.isArray(parsed.candidates) ? parsed.candidates : [];
         const first = candidates.length > 0 ? record(candidates[0]) : undefined;
         const parts = Array.isArray(record(first?.content).parts) ? (record(first?.content).parts as Data[]) : [];
@@ -601,6 +657,13 @@ async function streamTranslatedToAnthropicSse(
     }
   }
 
+  const uncachedInputTokens = Math.max(0, inputTokens - cacheReadInputTokens);
+  const anthropicUsage: Data = {
+    input_tokens: uncachedInputTokens,
+    output_tokens: outputTokens,
+    ...(cacheReadInputTokens > 0 ? { cache_read_input_tokens: cacheReadInputTokens } : {}),
+  };
+
   if (nonStreaming) {
     const content: Data[] = [];
     if (collectedThinking) content.push({ type: 'thinking', thinking: collectedThinking });
@@ -624,7 +687,7 @@ async function streamTranslatedToAnthropicSse(
         content,
         stop_reason: stopReason,
         stop_sequence: null,
-        usage: { input_tokens: inputTokens, output_tokens: outputTokens },
+        usage: anthropicUsage,
       }),
     );
     return;
@@ -637,7 +700,7 @@ async function streamTranslatedToAnthropicSse(
   writeAnthropicSse(res, 'message_delta', {
     type: 'message_delta',
     delta: { stop_reason: stopReason, stop_sequence: null },
-    usage: { input_tokens: inputTokens, output_tokens: outputTokens },
+    usage: anthropicUsage,
   });
   writeAnthropicSse(res, 'message_stop', { type: 'message_stop' });
   res.end();
@@ -681,6 +744,7 @@ export async function startAnthropicCompatBridge(params: {
   modelId: string;
   endpointOverride?: string;
   protocolOverride?: ModelProtocol;
+  geminiThoughtSignatures?: Map<string, string>;
   signal: AbortSignal;
 }): Promise<LoopbackBridgeHandle> {
   const token = randomBytes(32).toString('hex');
@@ -689,9 +753,10 @@ export async function startAnthropicCompatBridge(params: {
   if (!destination) {
     throw new Error('Bridge requires a configured upstream baseUrl');
   }
+  const isChatGptSiwc = params.connection.presetId === CHATGPT_SIWC_PRESET_ID && protocol === 'openai-responses';
   let activeCredentials = params.credentials;
   let inflightRefresh: Promise<Credentials | undefined> | undefined;
-  const geminiThoughtSignatures = new Map<string, string>();
+  const geminiThoughtSignatures = params.geminiThoughtSignatures ?? new Map<string, string>();
   const refreshOnce = async (): Promise<Credentials | undefined> => {
     if (!params.refreshCredentials) return undefined;
     if (!inflightRefresh) {
@@ -770,14 +835,23 @@ export async function startAnthropicCompatBridge(params: {
           const passthroughBody = JSON.stringify(
             applyAnthropicCompat({ ...incoming, model: params.modelId }, compat, effort),
           );
+          const incomingBeta = req.headers['anthropic-beta'];
           const upstream = await dispatchWithRefresh((creds) =>
-            endpoint(destination, upstreamPath, creds, {
-              signal,
-              protocol,
-              authMode: params.connection.authMode,
-              presetId: params.connection.presetId,
-              body: passthroughBody,
-            }),
+            endpoint(
+              destination,
+              upstreamPath,
+              {
+                ...creds,
+                headers: mergeAnthropicBetaHeader(creds.headers, incomingBeta),
+              },
+              {
+                signal,
+                protocol,
+                authMode: params.connection.authMode,
+                presetId: params.connection.presetId,
+                body: passthroughBody,
+              },
+            ),
           );
           if (!upstream.ok || !upstream.body) {
             const errText = redactText(await readLimited(upstream.body, 16_384).catch(() => ''), { maxLength: 512 });
@@ -808,15 +882,29 @@ export async function startAnthropicCompatBridge(params: {
           );
         } else if (protocol === 'openai-responses' || protocol === 'azure-openai-responses') {
           const target = resolveAzureResponsesTarget(destination, rawQuery, protocol);
-          const responsesBody = JSON.stringify(anthropicToResponsesPayload(incoming, params.modelId));
+          const translatedPayload = anthropicToResponsesPayload(incoming, params.modelId);
+          const normalizedSiwc = isChatGptSiwc
+            ? normalizeChatGptResponsesRequest({
+                payload: translatedPayload,
+                incomingHeaders: req.headers as Record<string, string | string[] | undefined>,
+              })
+            : undefined;
+          const responsesBody = normalizedSiwc ? normalizedSiwc.bodyText : JSON.stringify(translatedPayload);
           upstreamRes = await dispatchWithRefresh((creds) =>
-            endpoint(target.destination, target.path, creds, {
-              signal,
-              protocol,
-              authMode: params.connection.authMode,
-              presetId: params.connection.presetId,
-              body: responsesBody,
-            }),
+            endpoint(
+              target.destination,
+              target.path,
+              normalizedSiwc
+                ? { ...creds, headers: mergeExtraHeaders(creds.headers, normalizedSiwc.extraHeaders) }
+                : creds,
+              {
+                signal,
+                protocol,
+                authMode: params.connection.authMode,
+                presetId: params.connection.presetId,
+                body: responsesBody,
+              },
+            ),
           );
         } else if (protocol === 'google-generative-ai') {
           if (!SAFE_GEMINI_MODEL_ID_RE.test(params.modelId) || params.modelId.includes('..')) {
@@ -828,7 +916,7 @@ export async function startAnthropicCompatBridge(params: {
           }
           const geminiBody = JSON.stringify(anthropicToGeminiPayload(incoming, geminiThoughtSignatures));
           upstreamRes = await dispatchWithRefresh((creds) =>
-            endpoint(destination, `models/${params.modelId}:streamGenerateContent?alt=sse`, creds, {
+            endpoint(destination, `models/${encodeURIComponent(params.modelId)}:streamGenerateContent?alt=sse`, creds, {
               signal,
               protocol,
               authMode: params.connection.authMode,
@@ -858,6 +946,7 @@ export async function startAnthropicCompatBridge(params: {
         await streamTranslatedToAnthropicSse(upstreamRes, protocol, params.modelId, res, {
           nonStreaming,
           geminiThoughtSignatures,
+          isChatGptSiwc,
         });
       } catch (err) {
         if (!res.headersSent) {

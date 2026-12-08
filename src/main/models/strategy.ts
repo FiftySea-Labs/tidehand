@@ -203,14 +203,14 @@ export function quotaMetrics(quota: RouteQuota | undefined, now: number, modelId
   const resetTimes = windows.filter((window) => window.remaining <= 0).map((window) => window.resetsAt);
   const exhausted = windows.some((window) => window.remaining <= 0);
   const spent = exhausted && quota?.credits === true;
-  // When a model is scoped against explicit quota windows and every matching window has either
-  // already reset (`resetsAt <= now`) or retains positive remaining quota, do not inherit a
-  // stale connection-level `quota.blocked = true` flag.
-  const allMatchingWindowsReset = matchedAllWindows.length > 0 && windows.length === 0;
+  // When a model is scoped against explicit per-model/per-pool quota windows and there is no
+  // account-level hard block (`accountBlocked`), do not inherit a stale connection-level
+  // `quota.blocked = true` flag from another pool or an already-reset scoped window.
   const ignoreStaleConnectionBlocked = Boolean(
-    modelId && allWindows.length > 0 && (hasScopedWindows || allMatchingWindowsReset),
+    modelId && allWindows.length > 0 && hasScopedWindows && !quota?.accountBlocked,
   );
-  const effectiveQuotaBlocked = ignoreStaleConnectionBlocked ? false : quota?.blocked === true;
+  const effectiveQuotaBlocked =
+    quota?.accountBlocked === true || (!ignoreStaleConnectionBlocked && quota?.blocked === true);
   const fiveHour = windows.find((window) => window.minutes === 300);
   const urgency = windows.flatMap((window) =>
     window.resetsAt && window.minutes && window.remaining > 0

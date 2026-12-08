@@ -145,7 +145,7 @@ function withGoogleAccountChooser(rawUrl: string): string | undefined {
   return url.toString();
 }
 
-function classifyAntigravityError(message: string, code?: number): string {
+export function classifyAntigravityError(message: string, code?: number): string {
   if (
     code === -32000 ||
     /\bauth(?:entication)? required\b|\bnot signed in\b|\binvalid credentials\b|\bUNAUTHENTICATED\b|\bVALIDATION_REQUIRED\b/iu.test(
@@ -176,6 +176,13 @@ function classifyAntigravityError(message: string, code?: number): string {
   }
   if (isRefusedSessionMessage(message)) {
     return 'MODEL_SESSION_REFUSED';
+  }
+  if (
+    /\b(?:network issue connecting to the server|connection reset by peer|unexpected EOF|forcibly closed by the remote host|ECONNRESET|ETIMEDOUT)\b/iu.test(
+      message,
+    )
+  ) {
+    return 'MODEL_UPSTREAM_TEMPORARY';
   }
   return 'MODEL_PROVIDER_FAILED';
 }
@@ -724,10 +731,26 @@ export function createAntigravity(
           ? [...ANTIGRAVITY_DISABLED_TOOLS, 'search_web']
           : [...ANTIGRAVITY_DISABLED_TOOLS];
       const localExternalMcps = input.connection.authMode === 'local' ? await profiles.discoverLocalExternalMcps() : [];
+      let hadSideEffect = false;
+      const trackedInput: typeof input = {
+        ...input,
+        accepted(evidence) {
+          hadSideEffect = true;
+          input.accepted(evidence);
+        },
+        delta(chunk) {
+          if (chunk) hadSideEffect = true;
+          input.delta(chunk);
+        },
+        async callTool(callId, name, args, callOptions) {
+          hadSideEffect = true;
+          return input.callTool(callId, name, args, callOptions);
+        },
+      };
 
       return executeAcpTurn(
         processes,
-        input,
+        trackedInput,
         {
           profileId: 'antigravity',
           bridgeOptions: {
@@ -800,6 +823,14 @@ export function createAntigravity(
               if (code === 'MODEL_SESSION_REFUSED') {
                 return new RunError(code, 'unexecuted', true);
               }
+              if (code === 'MODEL_UPSTREAM_TEMPORARY') {
+                return new RunError(
+                  code,
+                  hadSideEffect ? 'failed' : 'unexecuted',
+                  !hadSideEffect,
+                  detail ? { protocolMessage: redactText(detail, { maxLength: 512 }) } : undefined,
+                );
+              }
               const validationUrl = detail ? extractAntigravityValidationUrl(detail) : undefined;
               if (validationUrl || /VALIDATION_REQUIRED|verify_account/iu.test(detail ?? '')) {
                 return new RunError('MODEL_AUTH_REQUIRED', 'failed', false, {
@@ -811,7 +842,16 @@ export function createAntigravity(
               return new RunError(code, 'failed', code === 'MODEL_RATE_LIMITED');
             }
             if (error instanceof HostError) {
+              if (error.code === 'MODEL_UPSTREAM_TEMPORARY') {
+                return new RunError(error.code, hadSideEffect ? 'failed' : 'unexecuted', !hadSideEffect, error.details);
+              }
               return new RunError(error.code, 'failed', false);
+            }
+            const fallbackDetail = error instanceof Error ? error.message : String(error ?? '');
+            if (fallbackDetail && classifyAntigravityError(fallbackDetail) === 'MODEL_UPSTREAM_TEMPORARY') {
+              return new RunError('MODEL_UPSTREAM_TEMPORARY', hadSideEffect ? 'failed' : 'unexecuted', !hadSideEffect, {
+                protocolMessage: redactText(fallbackDetail, { maxLength: 512 }),
+              });
             }
             return new RunError('MODEL_PROVIDER_FAILED', 'failed', false);
           },

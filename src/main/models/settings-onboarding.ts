@@ -193,7 +193,7 @@ export function onboardingSettings(ports: OnboardingPorts): Handlers {
     },
     'models.connectClaudeSetupToken': async (input) => {
       const token = asText(input.token, 512).trim();
-      if (token.length < 16 || /\s/u.test(token)) {
+      if (!/^sk-ant-[A-Za-z0-9._-]{16,}$/u.test(token)) {
         throw new HostError('INVALID_FIELD', { field: 'token' });
       }
       const poolMode = parsePoolMode(input.poolMode);

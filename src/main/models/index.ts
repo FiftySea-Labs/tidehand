@@ -22,7 +22,44 @@ import { createCodex } from './codex';
 import { buildModelReadinessSummary, createColdStartProbe } from './cold-start-probe';
 import { inspectLocalDeepSeekHarness } from './acp';
 import { createPromptCacheSettingsHandlers } from './cache-compat';
-import { dispatch } from './dispatch';
+import { dispatch, type DispatchConnectionAvailability } from './dispatch';
+
+export type { DispatchConnectionAvailability };
+
+export function bindHostModelAvailability(
+  models: Models,
+  store: Store,
+  external?: DispatchConnectionAvailability,
+): DispatchConnectionAvailability {
+  const provider: DispatchConnectionAvailability = {
+    getUnavailableConnectionIds() {
+      const ids = new Set<string>();
+      for (const conn of store.list<Connection>(TABLE.connection)) {
+        if (conn.removed || conn.enabled === false) continue;
+        if (conn.disconnected === true) ids.add(conn.id);
+      }
+      if (external?.getUnavailableConnectionIds) {
+        for (const id of external.getUnavailableConnectionIds()) {
+          if (typeof id === 'string' && id.trim()) ids.add(id.trim());
+        }
+      }
+      return ids;
+    },
+    getRevokedConnectionIds() {
+      const ids = new Set<string>();
+      if (external?.getRevokedConnectionIds) {
+        for (const id of external.getRevokedConnectionIds()) {
+          if (typeof id === 'string' && id.trim()) ids.add(id.trim());
+        }
+      }
+      return ids;
+    },
+  };
+  (
+    models as Models & { setAvailabilityProvider?: (next: DispatchConnectionAvailability | undefined) => void }
+  ).setAvailabilityProvider?.(provider);
+  return provider;
+}
 import { resolveEnvApiKeyForImport } from './env-api-keys';
 import { createLocalProviderImport, type LocalScanContext } from './local-import';
 import { createOAuthService, type OAuthServiceOptions } from './oauth';
@@ -51,8 +88,10 @@ export function createModels(
     localScanContext?: () => LocalScanContext;
     onAuthUrl?: (url: string) => void;
     startRuntimeUpdateScheduler?: boolean;
+    availability?: DispatchConnectionAvailability;
   } = {},
-): Models {
+): Models & { setAvailabilityProvider: (provider: DispatchConnectionAvailability | undefined) => void } {
+  let availabilityProvider = options.availability;
   const processes = new ChildProcesses(options.trackProcess);
   const root = options.runtimeRoot ?? join(homedir(), 'Library', 'Application Support', 'TideHand', 'model-runtimes');
   const dataRoot = options.dataRoot ?? dirname(root);
@@ -406,6 +445,9 @@ export function createModels(
       for (const kind of kinds) void managed.ensure(kind).catch(() => {});
     },
     activeRuntimeDownloadCount: () => managed.activeDownloadCount(),
+    setAvailabilityProvider(provider: DispatchConnectionAvailability | undefined) {
+      availabilityProvider = provider;
+    },
     async execute(execution) {
       activeExecutions += 1;
       try {
@@ -420,6 +462,7 @@ export function createModels(
             else activeSteers.delete(execution.run.id);
           },
           chatGptSiwc,
+          availabilityProvider,
         );
       } finally {
         activeExecutions = Math.max(0, activeExecutions - 1);

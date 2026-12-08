@@ -43,6 +43,7 @@ import { fetchRuntimeAssetNode } from '../models/runtimes/node-fetch';
 import { createScheduler } from '../schedules';
 import { createActions } from '../desktop/actions';
 import { createProviderImport } from '../models/provider-import';
+import { bindHostModelAvailability, type DispatchConnectionAvailability } from '../models';
 import { createUsageService } from '../usage';
 import {
   createRemoteAclStore,
@@ -133,6 +134,7 @@ export type CoreHostAdapters = {
     },
   ): ChannelCapableDomains;
   models(store: Store, secrets: CoreSecrets, track: TrackProcess): Models;
+  modelAvailability?: DispatchConnectionAvailability;
   platform: CoreHostPlatformHooks;
   remoteOptions?: CoreHostRemoteOptions;
   appearance?: AppearanceService;
@@ -165,10 +167,10 @@ export type CoreHostAdapters = {
   };
 };
 
-const unsupportedPermissions = (): MacPermissionsSnapshot => ({
+const UNSUPPORTED_PERMISSIONS: MacPermissionsSnapshot = {
   screenRecording: 'unsupported',
   accessibility: 'unsupported',
-});
+};
 
 /**
  * Platform-agnostic TideHand Host core (zero Electron imports).
@@ -336,7 +338,6 @@ export function createCoreHost(
   let onBotGroupsChangedHook: (() => void) | undefined;
   let onGroupChatChangedHook: ((groupChatId: string, groupSessionId?: string) => void) | undefined;
   let onSkillsHotReloadHook: ((skillId: string) => void) | undefined;
-
   const domains = adapters.domains(store, runtime.runs, secrets, processes.track, {
     root,
     browserProfileRoot: root,
@@ -348,16 +349,16 @@ export function createCoreHost(
     onSkillsHotReload: (skillId) => onSkillsHotReloadHook?.(skillId),
     computerOptions: {
       fetchAsset: fetchRuntime,
-      probePermissions: platform.probeMacPermissions ?? unsupportedPermissions,
+      probePermissions: platform.probeMacPermissions ?? (() => UNSUPPORTED_PERMISSIONS),
       ...(platform.computerSafety ? { safety: platform.computerSafety } : {}),
       onChange,
     },
   });
 
   const models = adapters.models(store, secrets, processes.track);
+  bindHostModelAvailability(models, store, adapters.modelAvailability);
   domains.bindRuntimePorts?.({
-    codexSearchDelegate: (query, signal) =>
-      models.searchWebWithCodex ? models.searchWebWithCodex(query, signal) : Promise.resolve(null),
+    codexSearchDelegate: (query, signal) => models.searchWebWithCodex?.(query, signal) ?? Promise.resolve(null),
   });
   runtime.configure(domains, models);
 

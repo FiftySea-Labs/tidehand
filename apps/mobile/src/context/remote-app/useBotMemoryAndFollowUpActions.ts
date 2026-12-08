@@ -349,18 +349,34 @@ export function useBotMemoryAndFollowUpActions(deps: BotMemoryAndFollowUpDeps) {
           : typeof raw.percent === 'number'
             ? Math.min(100, Math.max(0, Math.round(raw.percent)))
             : 0;
+      const autoCompactAtTokens =
+        typeof raw.autoCompactAtTokens === 'number' && Number.isFinite(raw.autoCompactAtTokens)
+          ? raw.autoCompactAtTokens
+          : undefined;
+      const compactionCount =
+        typeof raw.compactedCount === 'number'
+          ? raw.compactedCount
+          : typeof raw.compactionCount === 'number'
+            ? raw.compactionCount
+            : undefined;
+      const recommendedCompact =
+        typeof raw.recommendedCompact === 'boolean'
+          ? raw.recommendedCompact
+          : autoCompactAtTokens !== undefined && autoCompactAtTokens > 0
+            ? usedTokens >= autoCompactAtTokens
+            : false;
       return {
         usedTokens,
         windowTokens,
         ...(effectiveAutoCompactWindow !== undefined ? { effectiveAutoCompactWindow } : {}),
-        ...(typeof raw.autoCompactAtTokens === 'number' ? { autoCompactAtTokens: raw.autoCompactAtTokens } : {}),
+        ...(autoCompactAtTokens !== undefined ? { autoCompactAtTokens } : {}),
         ...(typeof raw.allowExtendedContextWindow === 'boolean'
           ? { allowExtendedContextWindow: raw.allowExtendedContextWindow }
           : {}),
         percent,
         messageCount: typeof raw.messageCount === 'number' ? raw.messageCount : undefined,
-        compactionCount: typeof raw.compactionCount === 'number' ? raw.compactionCount : undefined,
-        recommendedCompact: Boolean(raw.recommendedCompact),
+        compactionCount,
+        recommendedCompact,
       };
     },
     [getActiveRpc],

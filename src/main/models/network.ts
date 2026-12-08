@@ -216,6 +216,8 @@ export async function endpoint(
     sessionId?: string;
     initiator?: 'user' | 'agent';
     forCatalog?: boolean;
+    /** Optional connect/response-headers timeout override (ms); cleared as soon as headers arrive. */
+    headersTimeoutMs?: number;
   } = {},
 ): Promise<Response> {
   const effectiveBase = resolveEffectiveEndpointBase(base, credentials, input.presetId);
@@ -300,8 +302,16 @@ export async function endpoint(
   }
 
   if (input.body !== undefined) headers.set('Content-Type', 'application/json');
-  const timeout = AbortSignal.timeout(input.body === undefined ? 15_000 : 300_000);
-  const signal = input.signal ? AbortSignal.any([timeout, input.signal]) : timeout;
+  const headersTimeoutMs =
+    typeof input.headersTimeoutMs === 'number' && Number.isFinite(input.headersTimeoutMs) && input.headersTimeoutMs > 0
+      ? Math.floor(input.headersTimeoutMs)
+      : input.body === undefined
+        ? 15_000
+        : 300_000;
+  const headerTimeoutController = new AbortController();
+  const signal = input.signal
+    ? AbortSignal.any([headerTimeoutController.signal, input.signal])
+    : headerTimeoutController.signal;
   const normalizedPath = path.startsWith('v1/') && effectiveBase.endsWith('/v1') ? path.slice('v1/'.length) : path;
   const baseUrlObj = new URL(effectiveBase);
   const targetUrl = new URL(`${effectiveBase}/${normalizedPath}`);
@@ -314,13 +324,21 @@ export async function endpoint(
     throw new HostError('INVALID_MODEL_DESTINATION');
   }
   const fetchImpl = getModelNetworkFetch();
-  return fetchImpl(targetUrl.href, {
-    redirect: 'manual',
-    signal,
-    headers,
-    method: input.body === undefined ? 'GET' : 'POST',
-    body: input.body,
-  });
+  const headerTimer = setTimeout(() => {
+    headerTimeoutController.abort(new DOMException('Headers timeout', 'TimeoutError'));
+  }, headersTimeoutMs);
+  headerTimer.unref?.();
+  try {
+    return await fetchImpl(targetUrl.href, {
+      redirect: 'manual',
+      signal,
+      headers,
+      method: input.body === undefined ? 'GET' : 'POST',
+      body: input.body,
+    });
+  } finally {
+    clearTimeout(headerTimer);
+  }
 }
 
 export function assertEndpointStatus(response: Response): void {

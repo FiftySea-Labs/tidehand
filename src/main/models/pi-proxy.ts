@@ -24,6 +24,11 @@ import {
   normalizePiToolCallId,
 } from './pi-proxy-continuation';
 import {
+  buildVerifiedGeminiContinuation,
+  collectGeminiCallNames,
+  collectGeminiLocalErrorToolIds,
+} from './pi-proxy-gemini-helpers';
+import {
   extractProxyAction,
   extractToolMessageText,
   resolvePiToolBindings,
@@ -452,6 +457,9 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         }
       }
     }
+    if (isGeminiProtocol) {
+      collectGeminiCallNames(upstreamGeminiContents, assistantCallNameById);
+    }
     const returnedTools = upstreamMessages.filter(
       (message) =>
         message.role === 'tool' && typeof message.tool_call_id === 'string' && completedTools.has(message.tool_call_id),
@@ -554,8 +562,13 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         }
       }
     }
+    const localErrorGeminiToolIds =
+      started && isGeminiProtocol ? collectGeminiLocalErrorToolIds(upstreamGeminiContents, classifyLocalError) : [];
     const totalLocalErrorCount =
-      localErrorTools.length + localErrorResponsesTools.length + localErrorAnthropicToolIds.length;
+      localErrorTools.length +
+      localErrorResponsesTools.length +
+      localErrorAnthropicToolIds.length +
+      localErrorGeminiToolIds.length;
     const nextConsecutiveLocalRecoveries =
       newToolIds.length > 0 ? 0 : totalLocalErrorCount > 0 ? consecutiveLocalRecoveries + 1 : 0;
     const exceededRecoveryBudget =
@@ -718,6 +731,12 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
           const sanitized = pendingSanitizedContent.get(callId);
           if (sanitized !== undefined) sanitizedLocalErrorContent.set(callId, sanitized);
         }
+        for (const callId of localErrorGeminiToolIds) {
+          recoveredToolCalls.add(callId);
+          includedTools.add(callId);
+          const sanitized = pendingSanitizedContent.get(callId);
+          if (sanitized !== undefined) sanitizedLocalErrorContent.set(callId, sanitized);
+        }
       } else if (newToolIds.length > 0 || hasAuthorizedSteer) {
         consecutiveLocalRecoveries = 0;
       }
@@ -831,67 +850,15 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
             : `[${tool.name}] ${rawDescription}`;
         return [{ type: 'function', function: { name, description, parameters: tool.inputSchema } }];
       });
-      const geminiContinuation: Data[] = [];
-      if (isGeminiProtocol) {
-        let geminiCallSeq = 0;
-        let geminiRespSeq = 0;
-        for (let idx = 0; idx < upstreamGeminiContents.length; idx += 1) {
-          const item = upstreamGeminiContents[idx]!;
-          const steerText = authorizedGeminiSteerByIndex.get(idx);
-          if (steerText !== undefined) {
-            geminiContinuation.push({ role: 'user', parts: [{ text: steerText }] });
-            continue;
-          }
-          const parts = Array.isArray(item.parts) ? item.parts.map(record) : [];
-          const hasFnCall = parts.some((part) => Boolean(part.functionCall));
-          const hasFnResp = parts.some((part) => Boolean(part.functionResponse));
-          if (hasFnCall) {
-            const verifiedParts: Data[] = [];
-            let verifiedCallCount = 0;
-            for (const part of parts) {
-              if (part.functionCall) {
-                geminiCallSeq += 1;
-                const fnCall = record(part.functionCall);
-                const fnId = str(fnCall.id);
-                const allowed = fnId ? allowedToolCallIds.has(fnId) : allowedToolCallIds.size >= geminiCallSeq;
-                if (allowed) {
-                  verifiedCallCount += 1;
-                  verifiedParts.push(part);
-                }
-              } else {
-                verifiedParts.push(part);
-              }
-            }
-            if (verifiedCallCount > 0) {
-              geminiContinuation.push({ ...item, parts: verifiedParts });
-            }
-          } else if (hasFnResp) {
-            const verifiedParts: Data[] = [];
-            let verifiedRespCount = 0;
-            for (const part of parts) {
-              if (part.functionResponse) {
-                geminiRespSeq += 1;
-                const fnResp = record(part.functionResponse);
-                const fnId = str(fnResp.id);
-                const allowed = fnId
-                  ? allowedToolCallIds.has(fnId)
-                  : completedTools.size >= geminiRespSeq && allowedToolCallIds.size >= geminiRespSeq;
-                if (allowed) {
-                  verifiedRespCount += 1;
-                  verifiedParts.push(part);
-                }
-              } else {
-                verifiedParts.push(part);
-              }
-            }
-            if (verifiedRespCount > 0) {
-              geminiContinuation.push({ ...item, parts: verifiedParts });
-            }
-          } else if (item.role === 'model' && authorizedGeminiSteerByIndex.has(idx + 1)) {
-            geminiContinuation.push(item);
-          }
-        }
-      }
+      const geminiContinuation = isGeminiProtocol
+        ? buildVerifiedGeminiContinuation({
+            upstreamGeminiContents,
+            allowedToolCallIds,
+            completedTools,
+            sanitizedLocalErrorContent,
+            authorizedGeminiSteerByIndex,
+          })
+        : [];
       const dispatched = await dispatchPiProxyUpstream({
         input: effectiveInput,
         protocol,
