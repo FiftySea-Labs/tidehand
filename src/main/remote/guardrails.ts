@@ -573,6 +573,17 @@ export function evaluateRemoteGuardrail(
     action === 'skills.unbind' ||
     action === 'skills.trustWorkspace'
   ) {
+    if (action === 'skills.trustWorkspace' && input.trusted !== false && !isRemotePrivilegeElevationAllowed(store)) {
+      return {
+        allowed: false,
+        code: 'REMOTE_PRIVILEGE_REQUIRED',
+        details: {
+          reason: 'HOST_REMOTE_ELEVATION_DISABLED',
+          field: 'trusted',
+          action,
+        },
+      };
+    }
     if (input.confirmedHighRisk !== true) {
       return {
         allowed: false,

@@ -8,7 +8,7 @@ import test from 'node:test';
 import { deflateSync } from 'node:zlib';
 import { zipSync } from 'fflate';
 import { formatHostError } from '@tidehand/i18n';
-import { REMOTE_PRIVILEGE_ELEVATE_CAPABILITY } from '@tidehand/remote-protocol';
+import { REMOTE_PRIVILEGE_ELEVATE_CAPABILITY, WORKSPACE_SKILL_TRUST_CAPABILITY } from '@tidehand/remote-protocol';
 import { normalizeTurnExcerpt, stripInlineMarkdownForOutline } from '@tidehand/composer-kit';
 import { HostError, type Data, type HostResponse, type Item, type Run } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
@@ -54,6 +54,7 @@ function makeOwnerDevice(): RemoteDeviceContext {
       'unified-inbox-v1',
       'onboarding-v1',
       REMOTE_PRIVILEGE_ELEVATE_CAPABILITY,
+      WORKSPACE_SKILL_TRUST_CAPABILITY,
     ]),
   };
 }
@@ -801,6 +802,25 @@ test('R6-28: allowRemotePrivilegeElevation host toggle blocks remote elevation a
     assert.equal(blockedByRemoteSetting.ok, false);
     assert.equal(blockedByRemoteSetting.error.code, 'REMOTE_PRIVILEGE_REQUIRED');
     assert.equal(blockedByRemoteSetting.error.details?.reason, 'HOST_REMOTE_ELEVATION_DISABLED');
+
+    // Remote `skills.trustWorkspace` with `trusted: true` (or omitted, which defaults to true)
+    // must also be blocked when host remote privilege elevation is disabled.
+    const blockedTrustExplicit = await ctx.gateway.dispatchInvoke(ctx.ownerDevice, 'skills.trustWorkspace', {
+      executor: { kind: 'bot', id: bot.id },
+      trusted: true,
+      confirmedHighRisk: true,
+    });
+    assert.equal(blockedTrustExplicit.ok, false);
+    assert.equal(blockedTrustExplicit.error.code, 'REMOTE_PRIVILEGE_REQUIRED');
+    assert.equal(blockedTrustExplicit.error.details?.reason, 'HOST_REMOTE_ELEVATION_DISABLED');
+
+    const blockedTrustDefault = await ctx.gateway.dispatchInvoke(ctx.ownerDevice, 'skills.trustWorkspace', {
+      executor: { kind: 'bot', id: bot.id },
+      confirmedHighRisk: true,
+    });
+    assert.equal(blockedTrustDefault.ok, false);
+    assert.equal(blockedTrustDefault.error.code, 'REMOTE_PRIVILEGE_REQUIRED');
+    assert.equal(blockedTrustDefault.error.details?.reason, 'HOST_REMOTE_ELEVATION_DISABLED');
 
     // Dedicated localized error message for HOST_REMOTE_ELEVATION_DISABLED (en + zh-CN).
     const genericEn = formatHostError({ code: 'REMOTE_PRIVILEGE_REQUIRED' }, 'en').message;
