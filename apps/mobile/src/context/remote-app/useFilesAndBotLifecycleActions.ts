@@ -197,8 +197,10 @@ export function useFilesAndBotLifecycleActions(deps: FilesAndBotLifecycleActionD
       selection?: Record<string, unknown>;
       groupId?: string;
       allowWebSearch?: boolean;
+      allowShell?: boolean;
       allowExtendedContextWindow?: boolean;
-      permissionPolicy?: 'ask' | 'workspace_auto';
+      permissionPolicy?: 'ask' | 'workspace_auto' | 'trusted';
+      confirmedHighRisk?: boolean;
     }): Promise<MobileBotSummary | undefined> => {
       const rpc = getActiveRpc();
       if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
@@ -224,9 +226,10 @@ export function useFilesAndBotLifecycleActions(deps: FilesAndBotLifecycleActionD
         selection?: Record<string, unknown>;
         groupId?: string | null;
         allowWebSearch?: boolean;
-        allowShell?: false;
+        allowShell?: boolean;
         allowExtendedContextWindow?: boolean;
-        permissionPolicy?: 'ask' | 'workspace_auto';
+        permissionPolicy?: 'ask' | 'workspace_auto' | 'trusted';
+        confirmedHighRisk?: boolean;
       },
     ): Promise<MobileBotSummary | undefined> => {
       const rpc = getActiveRpc();

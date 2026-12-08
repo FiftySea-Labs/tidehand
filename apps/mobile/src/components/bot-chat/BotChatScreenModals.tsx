@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import type React from 'react';
 import { Share, type TextInput } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
@@ -26,6 +26,7 @@ import type { MobileTurnChangeSetDetail, MobileWorkspaceFileEntry } from '../../
 import type { MobileFlowSummary, MobileScheduleSummary } from '../../features/flows/flowStore';
 import type { MobileBotGroup } from '../../features/groups/groupChatStore';
 import {
+  canElevateRemotePrivilege,
   canInspectCapabilitiesOnHost,
   canManageCapabilitiesOnHost,
   canManageSchedules,
@@ -40,6 +41,7 @@ import { BotInspectorModal, RewindPreviewModal, RunDetailInspectModal } from '..
 import { ModelPickerModal, SessionSwitcherModal } from '../BotModals';
 import { CapabilitiesOverviewModal } from '../CapabilitiesOverviewModal';
 import { GroupCreateModal } from '../GroupChatModals';
+import { EntityPermissionSheet } from '../PermissionPolicyPicker';
 import { ScheduleEditorModal } from '../ScheduleEditorModal';
 import { UnifiedDiffModal, WorkspaceFilesModal } from '../TurnChangesAndDiff';
 import type { BotChatComposerQuote } from './BotChatComposerAttachmentsBar';
@@ -186,6 +188,7 @@ export interface BotChatScreenModalsProps {
 }
 
 export function BotChatScreenModals(props: BotChatScreenModalsProps) {
+  const [showBotPermissionSheet, setShowBotPermissionSheet] = useState(false);
   const {
     botId,
     bot,
@@ -661,6 +664,7 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
         onOpenModelPicker={() => queueModalAfterDismiss(onOpenModelPicker)}
         onOpenWorkspaceFiles={() => queueModalAfterDismiss(() => setShowWorkspaceFiles(true))}
         onOpenCapabilities={() => queueModalAfterDismiss(() => setShowCapabilities(true))}
+        onOpenPermissionSheet={() => queueModalAfterDismiss(() => setShowBotPermissionSheet(true))}
         onEditBot={() => queueModalAfterDismiss(() => setShowEditBot(true))}
         onToggleExtendedContext={async (botId, expectedVersion, enabled) => {
           await updateBot(botId, expectedVersion, { allowExtendedContextWindow: enabled });
@@ -706,6 +710,26 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
         onArchived={() => router.back()}
         onClose={() => setShowEditBot(false)}
       />
+
+      {bot ? (
+        <EntityPermissionSheet
+          visible={showBotPermissionSheet}
+          language={language}
+          entityKind="bot"
+          policy={bot.permissionPolicy ?? 'workspace_auto'}
+          allowShell={bot.allowShell !== false}
+          canElevate={ownerAccess && canElevateRemotePrivilege(effectiveAcl, hostCapabilities)}
+          canEdit={ownerAccess && allowEditBot}
+          onSave={async (patch) => {
+            await updateBot(bot.id, bot.version, {
+              permissionPolicy: patch.permissionPolicy,
+              allowShell: patch.allowShell,
+              ...(patch.confirmedHighRisk ? { confirmedHighRisk: true } : {}),
+            });
+          }}
+          onClose={() => setShowBotPermissionSheet(false)}
+        />
+      ) : null}
 
       <CapabilitiesOverviewModal
         visible={showCapabilities}

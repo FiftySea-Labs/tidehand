@@ -1,3 +1,4 @@
+import { REMOTE_PRIVILEGE_ELEVATE_CAPABILITY } from '@tidehand/remote-protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BotInspector } from '../../src/renderer/features/bots/BotInspector';
 import { ContextGauge, resolveContextGaugeMetrics } from '../../src/renderer/features/bots/ContextGauge';
@@ -98,6 +99,56 @@ describe('PermissionPolicyPill and ContextGauge', () => {
 
     expect(view.bridge.calls.some((call) => call.action === 'bots.save')).toBe(false);
     expect(view.container.querySelector('[data-testid="remote-locked-toast"]')).not.toBeNull();
+  });
+
+  it('allows owner trusted policy upgrade over remote relay when host advertises remote-privilege-elevate-v1', async () => {
+    const now = Date.now();
+    view = renderWithProviders(() => <PermissionPolicyPill bot={makeBot()} sessionId="sess-1" />, {
+      handlers: {
+        'bots.save': () => ({ ok: true }),
+      },
+      remoteHost: {
+        hostId: 'host-remote-2',
+        alias: 'Studio Mac',
+        hostName: 'Studio Mac',
+        fingerprint: 'a9f4c2e8b10d',
+        relayUrl: 'https://relay.tidehand.app',
+        pairedAt: now - 60_000,
+        connectionState: { kind: 'online', route: 'relay', connectedAt: now - 10_000 },
+        route: 'relay',
+        subscriptionMode: 'full',
+        pendingAttentionCount: 0,
+        capabilities: ['mobile-manage-v1', REMOTE_PRIVILEGE_ELEVATE_CAPABILITY],
+      },
+    });
+    await flushUi();
+
+    const pill = view.container.querySelector('button.composer-policy-pill') as HTMLButtonElement;
+    pill.click();
+    await flushUi();
+
+    const trustedItem = Array.from(view.container.querySelectorAll('[role="menuitemradio"]')).find((el) =>
+      el.textContent?.includes('Trusted'),
+    ) as HTMLButtonElement;
+    trustedItem.click();
+    await flushUi();
+
+    // Confirmation modal opens before committing
+    expect(view.bridge.calls.some((call) => call.action === 'bots.save')).toBe(false);
+    const dialogConfirm = Array.from(view.container.querySelectorAll('.dialog-footer-actions button')).at(
+      -1,
+    ) as HTMLButtonElement;
+    expect(dialogConfirm).toBeDefined();
+    dialogConfirm.click();
+    await flushUi();
+
+    const saveCall = view.bridge.calls.find((call) => call.action === 'bots.save');
+    expect(saveCall?.input).toMatchObject({
+      id: 'bot-policy-1',
+      expectedVersion: 3,
+      permissionPolicy: 'trusted',
+      confirmedHighRisk: true,
+    });
   });
 
   it('renders context breakdown popover and triggers compaction and new chat actions', async () => {

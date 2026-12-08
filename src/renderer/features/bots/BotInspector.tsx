@@ -72,6 +72,8 @@ export function BotInspector(props: {
   const toggleShortcutLabel = () =>
     formatShortcutDisplay(resolveShortcutChord('toggleInspector', shortcutOverrides()), t);
 
+  const policyRank = (p?: ExecutorPermissionPolicy) => (p === 'trusted' ? 2 : p === 'workspace_auto' ? 1 : 0);
+
   function saveBotPatch(
     patch: Partial<{
       selection: ModelSelection | null;
@@ -83,6 +85,9 @@ export function BotInspector(props: {
       avatarColor: string;
     }>,
   ) {
+    const isElevatingPolicy =
+      patch.permissionPolicy !== undefined && policyRank(patch.permissionPolicy) > policyRank(policy());
+    const isEnablingShell = patch.allowShell === true && props.bot.allowShell === false;
     void action.execute(
       () =>
         invoke('bots.save', {
@@ -91,6 +96,7 @@ export function BotInspector(props: {
           // In remote mode, omit projected/redacted name & role so host preserves original instructions verbatim.
           ...(remote.isRemote() ? {} : { name: props.bot.name, role: props.bot.role }),
           ...patch,
+          ...(isElevatingPolicy || isEnablingShell ? { confirmedHighRisk: true } : {}),
         }),
       () => {
         refreshHostViews();

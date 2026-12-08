@@ -434,7 +434,7 @@ export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
 
   const rollbackFlowVersion = useCallback(
     async (
-      params: { flowId: string; targetVersion: number; expectedVersion: number },
+      params: { flowId: string; targetVersion: number; expectedVersion: number; confirmedHighRisk?: boolean },
       targetHostId?: string,
     ): Promise<MobileFlowSummary> => {
       const resolved = resolveHostRpc(targetHostId);

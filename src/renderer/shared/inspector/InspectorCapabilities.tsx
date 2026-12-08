@@ -5,6 +5,7 @@ import { createHostQuery, invoke, refreshHostViews } from '../../app/host';
 import { href } from '../../app/navigation';
 import { RemoteLockBox, useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
+import { Action, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { SelectMenu } from '../../ui/SelectMenu';
 import { ErrorNotice, SwitchControl } from '../../ui/live';
@@ -344,6 +345,7 @@ export function InspectorCapabilitiesSubpage(props: InspectorCapabilitiesProps) 
   const [query, setQuery] = createSignal('');
   const [busyKey, setBusyKey] = createSignal('');
   const [error, setError] = createSignal<unknown>();
+  const [confirmEnableShell, setConfirmEnableShell] = createSignal(false);
   const [mcpExpanded, setMcpExpanded] = createSignal(false);
   const [skillsExpanded, setSkillsExpanded] = createSignal(false);
   const [systemSkillsExpanded, setSystemSkillsExpanded] = createSignal(false);
@@ -551,7 +553,14 @@ export function InspectorCapabilitiesSubpage(props: InspectorCapabilitiesProps) 
           </div>
           <div class="inspector-calm-list">
             <Show when={props.onToggleShell && matches(t('desktop.execution.controlledShell'))}>
-              <RemoteLockBox locked={model.remote.isRemote() && !model.shellActive()}>
+              <RemoteLockBox
+                locked={model.remote.isRemote() && !model.shellActive() && !model.remote.canElevatePrivilege()}
+                reason={
+                  model.remote.canManage()
+                    ? t('desktop.execution.upgradeHostToElevatePrivilege')
+                    : t('desktop.execution.elevatingPermissionPolicyCanOnly')
+                }
+              >
                 <div
                   class={['inspector-subpage-row', { 'is-off': !model.shellActive() }]}
                   data-inspector-target="shell"
@@ -573,7 +582,17 @@ export function InspectorCapabilitiesSubpage(props: InspectorCapabilitiesProps) 
                     label={t('desktop.execution.controlledShell')}
                     checked={model.shellActive()}
                     disabled={props.archived || props.hasWorkspace === false}
-                    onChange={(checked) => props.onToggleShell?.(checked)}
+                    onChange={(checked) => {
+                      if (checked && model.remote.isRemote() && !model.shellActive()) {
+                        if (!model.remote.canElevatePrivilege()) {
+                          model.remote.notifyPrivilegeElevationUnavailable();
+                          return;
+                        }
+                        setConfirmEnableShell(true);
+                        return;
+                      }
+                      props.onToggleShell?.(checked);
+                    }}
                   />
                 </div>
               </RemoteLockBox>
@@ -870,6 +889,26 @@ export function InspectorCapabilitiesSubpage(props: InspectorCapabilitiesProps) 
             <Icon name="next" />
           </a>
         </section>
+      </Show>
+
+      <Show when={confirmEnableShell()}>
+        <Modal title={t('desktop.execution.enableShellConfirmTitle')} onClose={() => setConfirmEnableShell(false)}>
+          <div class="live-stack">
+            <p>{t('desktop.execution.enableShellConfirmBody')}</p>
+            <div class="dialog-footer-actions">
+              <Action onClick={() => setConfirmEnableShell(false)}>{t('desktop.base.cancel')}</Action>
+              <Action
+                primary
+                onClick={() => {
+                  setConfirmEnableShell(false);
+                  props.onToggleShell?.(true);
+                }}
+              >
+                {t('desktop.execution.enable')}
+              </Action>
+            </div>
+          </div>
+        </Modal>
       </Show>
     </div>
   );

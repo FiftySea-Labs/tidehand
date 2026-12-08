@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import type { FlowInputFieldType } from '@tidehand/remote-protocol';
 import { useRemoteActions } from '../context/RemoteAppContext';
+import { useHostSessionStore } from '../stores/remoteStores';
 import type { MobileFlowTemplate } from '../features/bots/controlAndInsightsStore';
 import {
   changeEditableFlowFieldType,
@@ -13,12 +14,18 @@ import {
   type MobileFlowStepSummary,
   type MobileFlowSummary,
 } from '../features/flows/flowStore';
-import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
+import { canElevateRemotePrivilege, formatRemoteErrorMessage, isOwnerAcl } from '../features/security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { AvatarPickerSheet } from './AvatarPickerSheet';
 import { MobileFlowAvatar } from './EntityAvatar';
 import { KeyboardAwareBottomSheet } from './KeyboardAwareBottomSheet';
+import {
+  confirmMobileCapabilityEnable,
+  mobilePolicyRank,
+  PermissionPolicyPicker,
+  type MobilePermissionPolicy,
+} from './PermissionPolicyPicker';
 import { Reicon } from './Reicon';
 
 const FIELD_TYPE_CHOICES: readonly FlowInputFieldType[] = [
@@ -54,6 +61,10 @@ export function FlowEditorModal(props: {
 }) {
   const { theme } = useMobileTheme();
   const { uploadAvatar } = useRemoteActions();
+  const effectiveAcl = useHostSessionStore((s) => s.effectiveAcl);
+  const hostCapabilities = useHostSessionStore((s) => s.hostCapabilities);
+  const ownerAccess = isOwnerAcl(effectiveAcl);
+  const canElevate = canElevateRemotePrivilege(effectiveAcl, hostCapabilities);
   const isEdit = props.mode === 'edit' && Boolean(props.flow);
   const [templates, setTemplates] = useState<MobileFlowTemplate[]>([]);
   const [name, setName] = useState('');
@@ -64,6 +75,9 @@ export function FlowEditorModal(props: {
   const [outputSpec, setOutputSpec] = useState('');
   const [completion, setCompletion] = useState('');
   const [silentWhenNoUpdate, setSilentWhenNoUpdate] = useState(false);
+  const [permissionPolicy, setPermissionPolicy] = useState<MobilePermissionPolicy>('workspace_auto');
+  const [allowShell, setAllowShell] = useState(false);
+  const [allowWorkspaceWrite, setAllowWorkspaceWrite] = useState(false);
   const [seededSteps, setSeededSteps] = useState<MobileFlowStepSummary[] | null>(null);
   const [fields, setFields] = useState<EditableFlowField[]>([]);
   const [confirmArchive, setConfirmArchive] = useState(false);
@@ -86,6 +100,9 @@ export function FlowEditorModal(props: {
       // Hydrate existing Flow settings faithfully so saving basics never clobbers host configuration.
       setCompletion(props.flow.completion ?? '');
       setSilentWhenNoUpdate(props.flow.silentWhenNoUpdate === true);
+      setPermissionPolicy(props.flow.permissionPolicy ?? 'workspace_auto');
+      setAllowShell(props.flow.allowShell === true);
+      setAllowWorkspaceWrite(props.flow.allowWorkspaceWrite === true);
       setSeededSteps(props.flow.steps ?? null);
       setFields(hydrateEditableFlowFields(props.flow.inputFields));
     } else {
@@ -96,6 +113,9 @@ export function FlowEditorModal(props: {
       setOutputSpec('');
       setCompletion('');
       setSilentWhenNoUpdate(false);
+      setPermissionPolicy('workspace_auto');
+      setAllowShell(false);
+      setAllowWorkspaceWrite(false);
       setSeededSteps(null);
       setFields([]);
       void props
@@ -148,6 +168,18 @@ export function FlowEditorModal(props: {
                 },
               ];
 
+      const baselinePolicy: MobilePermissionPolicy = isEdit
+        ? (props.flow?.permissionPolicy ?? 'workspace_auto')
+        : 'workspace_auto';
+      const baselineShell = isEdit && props.flow?.allowShell === true;
+      const baselineWrite = isEdit && props.flow?.allowWorkspaceWrite === true;
+      const isElevating =
+        (isEdit
+          ? mobilePolicyRank(permissionPolicy) > mobilePolicyRank(baselinePolicy)
+          : permissionPolicy === 'trusted') ||
+        (allowShell && !baselineShell) ||
+        (allowWorkspaceWrite && !baselineWrite);
+
       const payload: Record<string, unknown> = {
         ...(isEdit && props.flow ? { id: props.flow.id, expectedVersion: props.flow.version } : {}),
         name: name.trim(),
@@ -163,6 +195,14 @@ export function FlowEditorModal(props: {
         outputMode,
         silentWhenNoUpdate,
         avatar,
+        ...(ownerAccess
+          ? {
+              permissionPolicy,
+              allowShell,
+              allowWorkspaceWrite,
+              ...(isElevating ? { confirmedHighRisk: true } : {}),
+            }
+          : {}),
       };
       const saved = await props.onSaveFlow(payload);
       props.onClose();
@@ -505,6 +545,79 @@ export function FlowEditorModal(props: {
             trackColor={{ false: theme.colors.quiet, true: theme.colors.action }}
           />
         </View>
+
+        {ownerAccess ? (
+          <View style={{ gap: 14 }}>
+            <PermissionPolicyPicker
+              language={props.language}
+              entityKind="flow"
+              value={permissionPolicy}
+              baselinePolicy={isEdit ? (props.flow?.permissionPolicy ?? 'workspace_auto') : 'workspace_auto'}
+              canElevate={canElevate}
+              disabled={busy}
+              onChange={setPermissionPolicy}
+            />
+
+            <View style={styles.rowBetween}>
+              <Text style={{ color: theme.colors.text, fontSize: 14, flex: 1 }}>
+                {tMobile(props.language, 'mobile.bots.allowShell')}
+              </Text>
+              <Switch
+                value={allowShell}
+                disabled={busy || (!(isEdit && props.flow?.allowShell === true) && !canElevate)}
+                onValueChange={(next) => {
+                  const baseline = isEdit && props.flow?.allowShell === true;
+                  if (next && !baseline) {
+                    if (!canElevate) {
+                      setErrorText(tMobile(props.language, 'mobile.bots.upgradeHostToElevatePrivilege'));
+                      return;
+                    }
+                    void confirmMobileCapabilityEnable('shell', props.language).then((ok) => {
+                      if (ok) setAllowShell(true);
+                    });
+                    return;
+                  }
+                  setAllowShell(next);
+                }}
+                trackColor={{ false: theme.colors.quiet, true: theme.colors.action }}
+              />
+            </View>
+
+            <View style={styles.rowBetween}>
+              <Text style={{ color: theme.colors.text, fontSize: 14, flex: 1 }}>
+                {tMobile(props.language, 'mobile.flows.allowWorkspaceWrite')}
+              </Text>
+              <Switch
+                value={allowWorkspaceWrite}
+                disabled={busy || (!(isEdit && props.flow?.allowWorkspaceWrite === true) && !canElevate)}
+                onValueChange={(next) => {
+                  const baseline = isEdit && props.flow?.allowWorkspaceWrite === true;
+                  if (next && !baseline) {
+                    if (!canElevate) {
+                      setErrorText(tMobile(props.language, 'mobile.bots.upgradeHostToElevatePrivilege'));
+                      return;
+                    }
+                    void confirmMobileCapabilityEnable('workspaceWrite', props.language).then((ok) => {
+                      if (ok) setAllowWorkspaceWrite(true);
+                    });
+                    return;
+                  }
+                  setAllowWorkspaceWrite(next);
+                }}
+                trackColor={{ false: theme.colors.quiet, true: theme.colors.action }}
+              />
+            </View>
+
+            {!canElevate &&
+            ((isEdit ? (props.flow?.permissionPolicy ?? 'workspace_auto') : 'workspace_auto') !== 'trusted' ||
+              !(isEdit && props.flow?.allowShell === true) ||
+              !(isEdit && props.flow?.allowWorkspaceWrite === true)) ? (
+              <Text style={{ color: theme.colors.muted, fontSize: 11.5, lineHeight: 16 }}>
+                {tMobile(props.language, 'mobile.bots.upgradeHostToElevatePrivilege')}
+              </Text>
+            ) : null}
+          </View>
+        ) : null}
 
         <Pressable
           disabled={!canSubmit}

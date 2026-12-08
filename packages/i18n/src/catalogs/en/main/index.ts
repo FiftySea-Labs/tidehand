@@ -48,6 +48,9 @@ export const enMain = defineMessages('main', {
   'main.notifications.errorReason': 'Error: {error}',
   'main.notifications.inspectErrorDetails': 'Tap to inspect error details.',
   'main.notifications.entityFinished': '{entity} finished.',
+  'main.notifications.remotePrivilegeElevatedTitle': 'Remote permission elevated',
+  'main.notifications.remotePrivilegeElevatedBot': '{device} elevated BOT "{entity}" ({changes}).',
+  'main.notifications.remotePrivilegeElevatedFlow': '{device} elevated Flow "{entity}" ({changes}).',
   'main.recovery.newerDbTitle': 'Workspace was created by a newer TideHand',
   'main.recovery.couldNotStartTitle': 'TideHand could not start',
   'main.recovery.newerDbSubtitle':

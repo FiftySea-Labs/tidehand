@@ -231,4 +231,13 @@ export const enMobileFlows = defineMessages('mobile.flows', {
   'mobile.flows.unavailableConversationPickAnother':
     'Previous conversation is unavailable. Choose another or auto-create a new one.',
   'mobile.flows.currentBoundConversation': 'Current conversation',
+  'mobile.flows.allowWorkspaceWrite': 'Allow workspace writes',
+  'mobile.flows.enableTrustedAndRerun': 'Trust & rerun',
+  'mobile.flows.unattendedBlockedNotice': 'Blocked while running unattended: {tool} requires approval.',
+  'mobile.flows.unattendedBlockedNoticeWithDomain':
+    'Blocked while running unattended: {tool} on {domain} requires approval.',
+  'mobile.flows.rollbackElevateTitle': 'Restore higher-permission version?',
+  'mobile.flows.rollbackElevateMessage':
+    'Restoring v{version} raises this Flow’s permissions on your Mac host. Confirm to continue.',
+  'mobile.flows.restoreConfirm': 'Restore',
 });

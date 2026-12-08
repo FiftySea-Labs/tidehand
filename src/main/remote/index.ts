@@ -27,7 +27,17 @@ export {
 } from './acl';
 export { createHostIdentityService, type HostIdentity, type SecretVault } from './identity';
 export { projectRemoteResult } from './projector';
-export { evaluateRemoteGuardrail, isHighRiskAttentionDetails, type GuardrailResult } from './guardrails';
+export {
+  buildPrivilegeElevationNotification,
+  dispatchPrivilegeElevationNotification,
+  type HostSecurityNoticePayload,
+} from './privilege-notification';
+export {
+  evaluateRemoteGuardrail,
+  isHighRiskAttentionDetails,
+  type GuardrailResult,
+  type RemotePrivilegeElevationChange,
+} from './guardrails';
 export {
   AccessRevisionTracker,
   createAccessRevisionTracker,
@@ -68,6 +78,7 @@ export {
   type RemoteDeviceContext,
   type RemoteGateway,
   type RemoteGatewayDeps,
+  type RemotePrivilegeElevationEvent,
 } from './gateway';
 export {
   createRemoteDeviceStore,

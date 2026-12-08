@@ -3,6 +3,7 @@ import type { InboundWebhookSummary, WebhookRelayStatusSummary } from '@tidehand
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import { Reicon } from '../Reicon';
+import { getMobilePermissionPolicyLabel, type MobilePermissionPolicy } from '../PermissionPolicyPicker';
 import { WebhookSummarySection } from '../WebhookSummarySection';
 import { flowDetailStyles as styles } from './flowDetailStyles';
 
@@ -12,12 +13,15 @@ interface FlowOverviewMetaSectionProps {
   inputCount: number;
   scheduleCount: number;
   outputMode?: string;
+  permissionPolicy?: MobilePermissionPolicy;
+  canChangePermission?: boolean;
   stepCount: number;
   webhooks: readonly InboundWebhookSummary[];
   webhookRelayStatus: WebhookRelayStatusSummary | null;
   canManageWebhooks: boolean;
   onPressInputs: () => void;
   onPressSchedules: () => void;
+  onPressPermission?: () => void;
   onPressViewGraph: () => void;
   onToggleWebhookEnabled: (id: string, enabled: boolean) => Promise<void>;
   onRotateWebhookUrl: (id: string) => Promise<void>;
@@ -29,12 +33,15 @@ export function FlowOverviewMetaSection({
   inputCount,
   scheduleCount,
   outputMode,
+  permissionPolicy,
+  canChangePermission,
   stepCount,
   webhooks,
   webhookRelayStatus,
   canManageWebhooks,
   onPressInputs,
   onPressSchedules,
+  onPressPermission,
   onPressViewGraph,
   onToggleWebhookEnabled,
   onRotateWebhookUrl,
@@ -88,6 +95,35 @@ export function FlowOverviewMetaSection({
             {scheduleCount > 0
               ? tMobile(language, 'mobile.flows.schedulesCount', { count: scheduleCount })
               : tMobile(language, 'mobile.flows.noSchedulesYet')}
+          </Text>
+        </Pressable>
+
+        <Pressable
+          disabled={!canChangePermission || !onPressPermission}
+          onPress={onPressPermission}
+          testID="flow.permissionPolicyChip"
+          style={[
+            styles.metaChip,
+            {
+              backgroundColor: permissionPolicy === 'trusted' ? theme.colors.accentWash : theme.colors.quiet,
+              borderColor: permissionPolicy === 'trusted' ? theme.colors.accent : theme.colors.border,
+            },
+          ]}
+        >
+          <Reicon
+            name="shieldCheck"
+            color={permissionPolicy === 'trusted' ? theme.colors.accent : theme.colors.muted}
+            size={12}
+            boxSize={15}
+          />
+          <Text
+            style={{
+              color: permissionPolicy === 'trusted' ? theme.colors.accent : theme.colors.textSecondary,
+              fontSize: 12,
+              fontWeight: '600',
+            }}
+          >
+            {getMobilePermissionPolicyLabel(permissionPolicy, language)}
           </Text>
         </Pressable>
 

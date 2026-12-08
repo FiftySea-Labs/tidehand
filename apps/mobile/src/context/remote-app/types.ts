@@ -439,7 +439,7 @@ export interface RemoteAppContextValue {
     hostId?: string,
   ) => Promise<{ botId: string; sessionId: string; runId?: string }>;
   rollbackFlowVersion: (
-    params: { flowId: string; targetVersion: number; expectedVersion: number },
+    params: { flowId: string; targetVersion: number; expectedVersion: number; confirmedHighRisk?: boolean },
     hostId?: string,
   ) => Promise<MobileFlowSummary>;
   getFlow: (flowId: string) => Promise<MobileFlowSummary | null>;
@@ -566,8 +566,10 @@ export interface RemoteAppContextValue {
     selection?: Record<string, unknown>;
     groupId?: string;
     allowWebSearch?: boolean;
+    allowShell?: boolean;
     allowExtendedContextWindow?: boolean;
-    permissionPolicy?: 'ask' | 'workspace_auto';
+    permissionPolicy?: 'ask' | 'workspace_auto' | 'trusted';
+    confirmedHighRisk?: boolean;
   }) => Promise<MobileBotSummary | undefined>;
   updateBot: (
     botId: string,
@@ -582,9 +584,10 @@ export interface RemoteAppContextValue {
       selection?: Record<string, unknown>;
       groupId?: string | null;
       allowWebSearch?: boolean;
-      allowShell?: false;
+      allowShell?: boolean;
       allowExtendedContextWindow?: boolean;
-      permissionPolicy?: 'ask' | 'workspace_auto';
+      permissionPolicy?: 'ask' | 'workspace_auto' | 'trusted';
+      confirmedHighRisk?: boolean;
     },
   ) => Promise<MobileBotSummary | undefined>;
   uploadAvatar: (

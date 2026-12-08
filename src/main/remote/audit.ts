@@ -15,6 +15,7 @@ export type RemoteAuditEventType =
   | 'run.started'
   | 'attention.responded'
   | 'high_risk.confirmed'
+  | 'privilege.elevated'
   | 'privilege.denied'
   | 'device.revoked'
   | 'device.paused'

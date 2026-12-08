@@ -38,13 +38,17 @@ export function BotEditor(props: { bot?: Bot; onSave: (bot: Bot) => void }) {
   const [confirmTrusted, setConfirmTrusted] = createSignal(false);
   const [starterPrompts, setStarterPrompts] = createSignal<string[]>(props.bot?.starterPrompts ?? []);
 
+  const policyRank = (p?: BotPermissionPolicy) => (p === 'trusted' ? 2 : p === 'workspace_auto' ? 1 : 0);
+
   function handleSelectPermissionPolicy(next: BotPermissionPolicy) {
     if (next === permissionPolicy()) return;
+    const basePolicy = props.bot?.permissionPolicy ?? 'workspace_auto';
+    const isElevating = next === 'trusted' || (Boolean(props.bot) && policyRank(next) > policyRank(basePolicy));
+    if (remote.isRemote() && isElevating && !remote.canElevatePrivilege()) {
+      remote.notifyPrivilegeElevationUnavailable();
+      return;
+    }
     if (next === 'trusted') {
-      if (remote.isRemote()) {
-        remote.notifyRemoteReadOnly(t('desktop.bots.trustedPermissionModeCanOnly'));
-        return;
-      }
       setConfirmTrusted(true);
       return;
     }
@@ -78,6 +82,10 @@ export function BotEditor(props: { bot?: Bot; onSave: (bot: Bot) => void }) {
       onSubmit={() => {
         const lang = normalizeLocale(language());
         const effectiveRole = role().trim() || defaultBotFallbackRole(lang);
+        const basePolicy = props.bot?.permissionPolicy ?? 'workspace_auto';
+        const isElevating =
+          permissionPolicy() === 'trusted' ||
+          (Boolean(props.bot) && policyRank(permissionPolicy()) > policyRank(basePolicy));
         return invoke<Bot>('bots.save', {
           id: props.bot?.id,
           expectedVersion: props.bot?.version,
@@ -88,6 +96,7 @@ export function BotEditor(props: { bot?: Bot; onSave: (bot: Bot) => void }) {
           avatar: avatar(),
           workspacePath: workspacePath().trim(),
           permissionPolicy: permissionPolicy(),
+          ...(isElevating ? { confirmedHighRisk: true } : {}),
           starterPrompts: starterPrompts()
             .map((s) => s.trim())
             .filter(Boolean)

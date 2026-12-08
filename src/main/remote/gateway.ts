@@ -11,6 +11,7 @@ import {
   MOBILE_DEVICE_HANDOFF_CAPABILITY,
   SCHEDULE_AUTO_SESSION_CAPABILITY,
   normalizeMobileClientContext,
+  REMOTE_PRIVILEGE_ELEVATE_CAPABILITY,
   REMOTE_PROTOCOL_VERSION,
   RemoteProtocolError,
   resolveRemoteActionContract,
@@ -41,13 +42,26 @@ import {
   type GatewayNativeActionContext,
   type RemoteDeviceContext,
 } from './gateway-handlers';
-import { evaluateRemoteGuardrail } from './guardrails';
+import { evaluateRemoteGuardrail, type RemotePrivilegeElevationChange } from './guardrails';
 import { createAccessRevisionTracker, type AccessRevisionTracker } from './peer-access-revision';
 import { projectRemoteResult } from './projector';
 import type { RemotePushService } from './push';
 import { createRemoteTransferManager, type RemoteTransferManager } from './transfer';
 
 export type { RemoteDeviceContext };
+
+export interface RemotePrivilegeElevationEvent {
+  deviceId: string;
+  deviceName: string;
+  clientKind?: 'mobile' | 'desktop';
+  route?: 'lan' | 'overlay' | 'relay';
+  action: string;
+  entityKind: 'bot' | 'flow';
+  entityId?: string;
+  entityName?: string;
+  fields: string[];
+  summary: string;
+}
 
 export interface RemoteGatewayDeps {
   store: Store;
@@ -75,6 +89,7 @@ export interface RemoteGatewayDeps {
   ) => { name: string; mimeType: string; bytes: Buffer; owner: { kind: 'bot' | 'flow'; id: string } };
   pushService?: RemotePushService;
   audit?: RemoteAuditStore;
+  onPrivilegeElevated?: (event: RemotePrivilegeElevationEvent) => void;
   aclStore?: RemoteAclStore;
   accessRevisions?: AccessRevisionTracker;
   readPrincipalUsage?: PrincipalUsageReader;
@@ -137,6 +152,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
     'device-oauth-v1',
     MOBILE_ACTION_HANDOFF_CAPABILITY,
     SCHEDULE_AUTO_SESSION_CAPABILITY,
+    REMOTE_PRIVILEGE_ELEVATE_CAPABILITY,
   ];
   const defaultCapabilities = deps.pushService ? [...baseCapabilities, 'push-seal-v1'] : baseCapabilities;
   const hostCapabilities = new Set(deps.supportedCapabilities ?? defaultCapabilities);
@@ -369,12 +385,14 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
         origin: { principalId: policy.principalId },
       };
     }
+    let privilegeElevation: RemotePrivilegeElevationChange | undefined;
     if (kind === 'write') {
-      const check = evaluateRemoteGuardrail(deps.store, action, sanitizedInput, device);
+      const check = evaluateRemoteGuardrail(deps.store, action, sanitizedInput, device, policy);
       if (!check.allowed) {
         deps.audit?.record({
           deviceId: device.deviceId,
           deviceName: device.deviceName,
+          route: device.transportMode,
           event: 'privilege.denied',
           action,
           summary: `Guardrail rejected ${action} (${check.code})`,
@@ -383,6 +401,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
         return { ok: false, error: { code: check.code, ...(check.details ? { details: check.details } : {}) } };
       }
       effectiveInput = check.normalizedInput;
+      privilegeElevation = check.privilegeElevation;
     }
 
     if (action === 'conversations.send' && Object.hasOwn(effectiveInput, 'clientContext')) {
@@ -456,6 +475,46 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
             summary: `Triggered ${action}`,
             outcome: response.ok ? 'ok' : 'error',
           });
+        } else if (privilegeElevation) {
+          const val =
+            response.ok && response.value && typeof response.value === 'object' && !Array.isArray(response.value)
+              ? (response.value as { id?: unknown; name?: unknown })
+              : undefined;
+          const entityId =
+            (typeof val?.id === 'string' && val.id.trim() ? val.id.trim() : undefined) ?? privilegeElevation.entityId;
+          const entityName =
+            (typeof val?.name === 'string' && val.name.trim() ? val.name.trim() : undefined) ??
+            privilegeElevation.entityName;
+          const entityLabel = privilegeElevation.entityKind === 'flow' ? 'Flow' : 'BOT';
+          const targetLabel = entityName ? `"${entityName}"` : (entityId ?? 'entity');
+          const auditSummary = `Elevated ${entityLabel} ${targetLabel}: ${privilegeElevation.summary}`;
+          deps.audit?.record({
+            deviceId: device.deviceId,
+            deviceName: device.deviceName,
+            route: device.transportMode,
+            event: 'privilege.elevated',
+            action,
+            summary: auditSummary,
+            outcome: response.ok ? 'ok' : 'error',
+          });
+          if (response.ok && privilegeElevation.requiresHostNotice) {
+            try {
+              deps.onPrivilegeElevated?.({
+                deviceId: device.deviceId,
+                deviceName: device.deviceName,
+                clientKind: device.clientKind,
+                route: device.transportMode,
+                action,
+                entityKind: privilegeElevation.entityKind,
+                ...(entityId ? { entityId } : {}),
+                ...(entityName ? { entityName } : {}),
+                fields: privilegeElevation.fields,
+                summary: privilegeElevation.summary,
+              });
+            } catch {
+              // Best-effort host security notice must never fail an already committed write.
+            }
+          }
         } else if (sanitizedInput.confirmedHighRisk === true) {
           deps.audit?.record({
             deviceId: device.deviceId,

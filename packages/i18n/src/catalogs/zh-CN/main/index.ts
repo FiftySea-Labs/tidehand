@@ -49,6 +49,9 @@ export const zhCNMain = defineTranslation(enMain, {
   'main.notifications.errorReason': '原因：{error}',
   'main.notifications.inspectErrorDetails': '点击查看失败详情。',
   'main.notifications.entityFinished': '{entity} 已完成运行。',
+  'main.notifications.remotePrivilegeElevatedTitle': '远端已提高权限',
+  'main.notifications.remotePrivilegeElevatedBot': '{device} 提高了 BOT「{entity}」的权限（{changes}）。',
+  'main.notifications.remotePrivilegeElevatedFlow': '{device} 提高了流程「{entity}」的权限（{changes}）。',
   'main.recovery.newerDbTitle': '工作区数据来自更新版本的搭把手',
   'main.recovery.couldNotStartTitle': '搭把手未能正常启动',
   'main.recovery.newerDbSubtitle':

@@ -57,8 +57,10 @@ export function PermissionPolicySection(props: {
     setMenuOpen(false);
     if (props.archived || next === props.policy) return;
     if (remote.isRemote() && (next === 'trusted' || policyRank(next) > policyRank(props.policy))) {
-      remote.notifyRemoteReadOnly(t('desktop.execution.elevatingPermissionPolicyCanOnly'));
-      return;
+      if (!remote.canElevatePrivilege()) {
+        remote.notifyPrivilegeElevationUnavailable();
+        return;
+      }
     }
     if (next === 'trusted') {
       setConfirmTrusted(true);

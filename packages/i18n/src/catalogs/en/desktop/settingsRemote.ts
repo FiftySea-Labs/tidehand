@@ -264,4 +264,5 @@ export const enDesktopSettingsRemote = defineMessages('desktop.settingsRemote', 
   'desktop.settingsRemote.zeroNetworkRequestsToTidehand':
     'Zero network requests to *.tidehand.app. Use Feishu/Telegram channels or foreground refresh for alerts.',
   'desktop.settingsRemote.zeroRequestsAreSentTo': 'Zero requests are sent to the default relay in custom mode.',
+  'desktop.settingsRemote.auditPrivilegeElevated': 'Permission elevated',
 });

@@ -1,3 +1,5 @@
+import { REMOTE_PRIVILEGE_ELEVATE_CAPABILITY } from '@tidehand/remote-protocol';
+
 /**
  * Full capability set advertised by the Desktop Remote Client during E2EE session
  * negotiation and enforced by `HostRouter` fast-fail allowlist checks.
@@ -25,6 +27,7 @@ export const DESKTOP_REMOTE_CAPABILITY_LIST = [
   'onboarding-v1',
   'device-oauth-v1',
   'schedule-auto-session-v1',
+  REMOTE_PRIVILEGE_ELEVATE_CAPABILITY,
 ] as const;
 
 export const DESKTOP_REMOTE_CAPABILITIES: ReadonlySet<string> = new Set(DESKTOP_REMOTE_CAPABILITY_LIST);

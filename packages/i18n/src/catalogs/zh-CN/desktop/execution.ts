@@ -230,4 +230,11 @@ export const zhCNDesktopExecution = defineTranslation(enDesktopExecution, {
   'desktop.execution.openGlobalCapabilities': '前往全局应用与技能设置',
   'desktop.execution.yourAnswer': '你的回答',
   'desktop.execution.zoomDiagram': '放大图表',
+  'desktop.execution.upgradeHostToElevatePrivilege': '请升级主机上的搭把手后，再远程提高权限。',
+  'desktop.execution.enableShellConfirmTitle': '允许运行终端命令？',
+  'desktop.execution.enableShellConfirmBody': '开启后可在主机工作区内运行终端命令，破坏性命令仍会要求确认。',
+  'desktop.execution.enableWorkspaceWriteConfirmTitle': '允许写入工作区文件？',
+  'desktop.execution.enableWorkspaceWriteConfirmBody': '开启后流程可在主机工作区内新建和修改文件。',
+  'desktop.execution.rollbackElevateConfirmTitle': '还原更高权限的版本？',
+  'desktop.execution.rollbackElevateConfirmBody': '还原至 v{version} 将提高该流程在主机上的权限，请确认后继续。',
 });

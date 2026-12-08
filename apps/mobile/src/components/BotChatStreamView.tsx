@@ -1,14 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Pressable,
-  StyleSheet,
-  Text,
-  TextInput,
-  useWindowDimensions,
-  View,
-  type NativeScrollEvent,
-  type NativeSyntheticEvent,
-} from 'react-native';
+import { Pressable, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import {
   buildAssistantFoldSummary,
   COLLAPSED_USER_LINES_MOBILE,
@@ -18,8 +9,9 @@ import {
   shouldAutoCollapseUserMessage,
 } from '@tidehand/composer-kit';
 import * as Haptics from 'expo-haptics';
-import { LegendList, type LegendListRef } from '@legendapp/list';
+import { LegendList } from '@legendapp/list';
 import type { A2uiSurfaceActionInput, MobileAttentionItem } from '../features/attention/attentionStore';
+import { matchesAttentionUpgradeTarget } from '../features/attention/trustUpgradeEligibility';
 import type { MobileChatAttachment, MobileChatMessage, MobileFailedRunSummary } from '../features/bots/botChatStore';
 import type { MobileControlActionRecord } from '../features/bots/controlAndInsightsStore';
 import type { MobileStreamingMode } from '../features/bots/modelSelection';
@@ -529,6 +521,7 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
     decision: 'allow' | 'deny',
     options?: { answer?: string; confirmedHighRisk?: boolean; rememberForSession?: boolean },
   ) => Promise<void>;
+  onUpgradeTrusted?: (attentionId: string) => Promise<void>;
   onLoadAttentionFullPayload?: (attentionId: string) => Promise<{
     attentionId: string;
     rawArguments: string;
@@ -715,6 +708,12 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
               language={props.language}
               compact
               onRespond={props.onRespondAttention}
+              onUpgradeTrusted={
+                props.onUpgradeTrusted &&
+                matchesAttentionUpgradeTarget(activeAttention.details, { kind: 'bot', id: props.botId })
+                  ? () => props.onUpgradeTrusted!(activeAttention.id)
+                  : undefined
+              }
               onLoadFullPayload={props.onLoadAttentionFullPayload}
               onRespondSwitchOffer={props.onRespondSwitchOffer}
             />
@@ -826,75 +825,8 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
   );
 });
 
-export interface BotChatMessageListProps {
-  listRef: React.RefObject<LegendListRef | null>;
-  botId: string;
-  sessionId: string | undefined;
-  messages: readonly MobileChatMessage[];
-  initialScrollIndex?: number;
-  hasMore: boolean;
-  loadingOlder: boolean;
-  starterPrompts: readonly string[] | undefined;
-  language: MobileLanguage;
-  streamingMode?: MobileStreamingMode;
-  ownerAccess: boolean;
-  allowDownloadAttach: boolean;
-  topPadding: number;
-  bottomPadding: number;
-  artifactsByRun: Record<string, MobileArtifactRecord[]>;
-  artifactDownloadProgress: { artifactId: string; percent: number } | null;
-  changesByMessageId: Map<string, MobileTurnChangeSetSummary[]>;
-  actionsByRunId: Map<string, MobileControlActionRecord[]>;
-  inlineAttentions: readonly MobileAttentionItem[];
-  onScroll: (ev: NativeSyntheticEvent<NativeScrollEvent>) => void;
-  onScrollBeginDrag?: () => void;
-  onContentSizeChange?: (width: number, height: number) => void;
-  onLoadOlder: () => void;
-  onPickStarterPrompt: (prompt: string) => void;
-  onLongPressMessage: (msg: MobileChatMessage) => void;
-  onResolveImageUri: (att: MobileChatAttachment) => Promise<string | undefined>;
-  onOpenAttachment: (att: MobileChatAttachment, resolvedUri?: string) => void;
-  onDownloadAttachment: (
-    attachmentId: string,
-    owner?: { kind: 'bot' | 'flow'; id: string },
-  ) => Promise<{ name: string; mimeType: string; bytes: Uint8Array; sha256: string; localUri?: string }>;
-  onSubmitA2ui: (input: A2uiSurfaceActionInput) => Promise<void>;
-  onProactiveFeedbackAction?: (input: {
-    blockId: string;
-    messageId?: string;
-    action: 'act' | 'dismiss' | 'throttle' | 'pause';
-    actionId?: string;
-    prompt?: string;
-  }) => Promise<void>;
-  onPreviewArtifact: (runId: string, artifact: MobileArtifactRecord) => void;
-  onOpenDiff: (changeSetId: string) => void;
-  onUndoControlAction: (actionId: string) => Promise<void>;
-  onOpenExecutorInspector?: (target: MobileExecutorInspectorTarget) => void;
-  onRespondAttention: (
-    attentionId: string,
-    decision: 'allow' | 'deny',
-    options?: { answer?: string; confirmedHighRisk?: boolean; rememberForSession?: boolean },
-  ) => Promise<void>;
-  onLoadAttentionFullPayload?: (attentionId: string) => Promise<{
-    attentionId: string;
-    rawArguments: string;
-    fullByteLength: number;
-    truncated: boolean;
-    capped?: boolean;
-  } | null>;
-  onRespondSwitchOffer: (params: { runId: string; accept: boolean; candidateIndex?: number }) => Promise<void>;
-  onUpdateQueuedMessage: (sessionId: string, runId: string, text: string) => Promise<void>;
-  onPromoteQueuedToSteer: (sessionId: string, runId: string) => Promise<void>;
-  onReorderQueuedMessages: (sessionId: string, runIds: string[]) => Promise<void>;
-  onCancelRun: (runId: string) => Promise<void>;
-  retryingFailedRunId?: string | null;
-  onRetryFailedRun?: (failedRun: MobileFailedRunSummary) => void;
-  onEditLastMessage?: () => void;
-  onInspectFailedRun?: (runId: string) => void;
-  onDismissFailedRun?: (runId: string) => void;
-  onNotice: (text: string) => void;
-  navController?: MobileChatNavController;
-}
+import type { BotChatMessageListProps } from '../features/bots/botChatStreamTypes';
+export type { BotChatMessageListProps };
 
 /**
  * Memoized virtualized chat stream backed by `@legendapp/list` v2.
@@ -1079,6 +1011,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
           onDownloadAttachment={props.onDownloadAttachment}
           onSubmitA2ui={props.onSubmitA2ui}
           onRespondAttention={props.onRespondAttention}
+          onUpgradeTrusted={props.onUpgradeTrusted}
           onLoadAttentionFullPayload={props.onLoadAttentionFullPayload}
           onRespondSwitchOffer={props.onRespondSwitchOffer}
           onUpdateQueuedMessage={props.onUpdateQueuedMessage}
@@ -1114,6 +1047,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
       props.onRetryFailedRun,
       props.onSubmitA2ui,
       props.onUpdateQueuedMessage,
+      props.onUpgradeTrusted,
       props.retryingFailedRunId,
       props.sessionId,
       props.streamingMode,

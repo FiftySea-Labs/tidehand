@@ -229,4 +229,11 @@ export const zhCNMobileFlows = defineTranslation(enMobileFlows, {
   'mobile.flows.unavailableConversationAutoCreate': '原绑定对话已不可用，保存时将自动新建对话。',
   'mobile.flows.unavailableConversationPickAnother': '原绑定对话已不可用，请选择其他对话或自动新建。',
   'mobile.flows.currentBoundConversation': '当前绑定对话',
+  'mobile.flows.allowWorkspaceWrite': '允许写入工作区',
+  'mobile.flows.enableTrustedAndRerun': '设为高信任并重跑',
+  'mobile.flows.unattendedBlockedNotice': '后台无人值守运行受阻：{tool} 需要权限授权。',
+  'mobile.flows.unattendedBlockedNoticeWithDomain': '后台无人值守运行受阻：{tool}（{domain}）需要权限授权。',
+  'mobile.flows.rollbackElevateTitle': '还原更高权限的版本？',
+  'mobile.flows.rollbackElevateMessage': '还原至 v{version} 将提高该流程在 Mac 主机上的权限，请确认后继续。',
+  'mobile.flows.restoreConfirm': '还原',
 });

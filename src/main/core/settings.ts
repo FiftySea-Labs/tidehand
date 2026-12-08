@@ -544,6 +544,32 @@ export function createCoreSettings(
     notifyBriefing(params: { key: string; botId: string; sessionId: string; title: string; body: string }) {
       show(params.key, 'completion', `bots/${params.botId}/${params.sessionId}`, params.body, params.title);
     },
+    notifySecurityEvent(params: { title: string; body: string; path: string }) {
+      if (!hooks.notify?.isSupported()) return;
+      const prefs = get().notifications;
+      const title = redactOutboundText(params.title).replace(/\s+/g, ' ').trim().slice(0, 80);
+      const body = redactOutboundText(params.body).replace(/\s+/g, ' ').trim().slice(0, 180);
+      if (!title || !body) return;
+      let dispose: (() => void) | undefined;
+      let closed = false;
+      const cleanup = () => {
+        closed = true;
+        if (dispose) activeClosers.delete(dispose);
+      };
+      dispose = hooks.notify.show({
+        title,
+        body,
+        silent: prefs.sound === false,
+        onShow: () => {},
+        onFailed: cleanup,
+        onClose: cleanup,
+        onClick: () => {
+          cleanup();
+          navigate(params.path);
+        },
+      });
+      if (!closed) activeClosers.add(dispose);
+    },
     get,
     getQuietHours: () => get().quietHours ?? DEFAULT_QUIET_HOURS,
     snapshot,

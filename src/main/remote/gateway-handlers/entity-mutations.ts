@@ -67,21 +67,24 @@ export const ENTITY_MUTATION_HANDLERS: Readonly<Record<string, GatewayNativeActi
   },
 
   'remote.botCreate': async (ctx, input, _device, policy) => {
+    const owner = isOwnerPolicy(policy);
     if (
       Object.hasOwn(input, 'workspacePath') ||
       Object.hasOwn(input, 'dedicatedPrincipalId') ||
-      input.allowShell === true ||
-      input.permissionPolicy === 'trusted'
+      (!owner && (input.allowShell === true || input.permissionPolicy === 'trusted'))
     ) {
       return { ok: false, error: { code: 'REMOTE_PRIVILEGE_REQUIRED' } };
     }
-    const owner = isOwnerPolicy(policy);
-    const safePolicy = owner ? (input.permissionPolicy === 'ask' ? 'ask' : 'workspace_auto') : 'ask';
+    const safePolicy = owner
+      ? input.permissionPolicy === 'ask' || input.permissionPolicy === 'trusted'
+        ? input.permissionPolicy
+        : 'workspace_auto'
+      : 'ask';
     const payload: Data = {
       name: input.name,
       role: input.role,
       permissionPolicy: safePolicy,
-      allowShell: false,
+      allowShell: owner ? input.allowShell === true : false,
     };
     if (typeof input.summary === 'string') payload.summary = input.summary;
     if (typeof input.avatarColor === 'string') payload.avatarColor = input.avatarColor;
@@ -158,11 +161,11 @@ export const ENTITY_MUTATION_HANDLERS: Readonly<Record<string, GatewayNativeActi
     const botId =
       typeof input.botId === 'string' ? input.botId.trim() : typeof input.id === 'string' ? input.id.trim() : '';
     if (!botId) return { ok: false, error: { code: 'INVALID_INPUT', details: { field: 'botId' } } };
+    const owner = isOwnerPolicy(policy);
     if (
       Object.hasOwn(input, 'workspacePath') ||
       Object.hasOwn(input, 'dedicatedPrincipalId') ||
-      input.allowShell === true ||
-      input.permissionPolicy === 'trusted'
+      (!owner && (input.allowShell === true || input.permissionPolicy === 'trusted'))
     ) {
       return { ok: false, error: { code: 'REMOTE_PRIVILEGE_REQUIRED' } };
     }
@@ -191,16 +194,22 @@ export const ENTITY_MUTATION_HANDLERS: Readonly<Record<string, GatewayNativeActi
     let nextPermissionPolicy = existing.permissionPolicy ?? 'workspace_auto';
     if (Object.hasOwn(input, 'permissionPolicy') && typeof input.permissionPolicy === 'string') {
       const requested = input.permissionPolicy;
-      if (policyRank(requested) > policyRank(nextPermissionPolicy)) {
+      if (requested !== 'ask' && requested !== 'workspace_auto' && requested !== 'trusted') {
+        return { ok: false, error: { code: 'REMOTE_PRIVILEGE_REQUIRED', details: { field: 'permissionPolicy' } } };
+      }
+      if (!owner && policyRank(requested) > policyRank(nextPermissionPolicy)) {
         return { ok: false, error: { code: 'REMOTE_PRIVILEGE_REQUIRED', details: { field: 'permissionPolicy' } } };
       }
       nextPermissionPolicy = requested;
     }
 
-    const nextAllowShell =
-      Object.hasOwn(input, 'allowShell') && input.allowShell === false ? false : existing.allowShell !== false;
-
-    const owner = isOwnerPolicy(policy);
+    const nextAllowShell = owner
+      ? typeof input.allowShell === 'boolean'
+        ? input.allowShell
+        : existing.allowShell !== false
+      : Object.hasOwn(input, 'allowShell') && input.allowShell === false
+        ? false
+        : existing.allowShell !== false;
     if (
       input.allowExtendedContextWindow === true &&
       existing.allowExtendedContextWindow !== true &&
@@ -266,12 +275,12 @@ export const ENTITY_MUTATION_HANDLERS: Readonly<Record<string, GatewayNativeActi
     });
   },
 
-  'remote.flowSave': async (ctx, input) => {
+  'remote.flowSave': async (ctx, input, _device, policy) => {
+    const owner = isOwnerPolicy(policy);
     if (
       Object.hasOwn(input, 'workspacePath') ||
-      input.allowShell === true ||
-      input.allowWorkspaceWrite === true ||
-      input.permissionPolicy === 'trusted'
+      (!owner &&
+        (input.allowShell === true || input.allowWorkspaceWrite === true || input.permissionPolicy === 'trusted'))
     ) {
       return { ok: false, error: { code: 'REMOTE_PRIVILEGE_REQUIRED' } };
     }
@@ -300,10 +309,14 @@ export const ENTITY_MUTATION_HANDLERS: Readonly<Record<string, GatewayNativeActi
 
     let nextPermissionPolicy = existing?.permissionPolicy ?? 'workspace_auto';
     if (Object.hasOwn(input, 'permissionPolicy') && typeof input.permissionPolicy === 'string') {
-      if (existing && policyRank(input.permissionPolicy) > policyRank(nextPermissionPolicy)) {
+      const requested = input.permissionPolicy;
+      if (requested !== 'ask' && requested !== 'workspace_auto' && requested !== 'trusted') {
         return { ok: false, error: { code: 'REMOTE_PRIVILEGE_REQUIRED', details: { field: 'permissionPolicy' } } };
       }
-      nextPermissionPolicy = input.permissionPolicy;
+      if (!owner && existing && policyRank(requested) > policyRank(nextPermissionPolicy)) {
+        return { ok: false, error: { code: 'REMOTE_PRIVILEGE_REQUIRED', details: { field: 'permissionPolicy' } } };
+      }
+      nextPermissionPolicy = requested;
     }
 
     const payload: Data = {
@@ -347,16 +360,24 @@ export const ENTITY_MUTATION_HANDLERS: Readonly<Record<string, GatewayNativeActi
           ? { avatar: existing.avatar }
           : {}),
       permissionPolicy: nextPermissionPolicy,
-      allowShell: existing
-        ? Object.hasOwn(input, 'allowShell') && input.allowShell === false
-          ? false
-          : (existing.allowShell ?? false)
-        : false,
-      allowWorkspaceWrite: existing
-        ? Object.hasOwn(input, 'allowWorkspaceWrite') && input.allowWorkspaceWrite === false
-          ? false
-          : (existing.allowWorkspaceWrite ?? false)
-        : false,
+      allowShell: owner
+        ? typeof input.allowShell === 'boolean'
+          ? input.allowShell
+          : (existing?.allowShell ?? false)
+        : existing
+          ? Object.hasOwn(input, 'allowShell') && input.allowShell === false
+            ? false
+            : (existing.allowShell ?? false)
+          : false,
+      allowWorkspaceWrite: owner
+        ? typeof input.allowWorkspaceWrite === 'boolean'
+          ? input.allowWorkspaceWrite
+          : (existing?.allowWorkspaceWrite ?? false)
+        : existing
+          ? Object.hasOwn(input, 'allowWorkspaceWrite') && input.allowWorkspaceWrite === false
+            ? false
+            : (existing.allowWorkspaceWrite ?? false)
+          : false,
       ...(existing?.workspacePath !== undefined ? { workspacePath: existing.workspacePath } : {}),
     };
     const res = await ctx.invokeHostAction('flows.save', payload);

@@ -106,6 +106,9 @@ export interface MobileFlowSummary {
   output?: string;
   completion?: string;
   outputMode?: MobileFlowOutputMode;
+  permissionPolicy?: 'ask' | 'workspace_auto' | 'trusted';
+  allowShell?: boolean;
+  allowWorkspaceWrite?: boolean;
   allowWebSearch?: boolean;
   silentWhenNoUpdate?: boolean;
   archived?: boolean;
@@ -243,6 +246,10 @@ export function normalizeMobileFlow(raw: unknown): MobileFlowSummary | null {
   const layout: FlowGraphLayout | undefined = rawLayout ? (rawLayout as FlowGraphLayout) : undefined;
   const executionMode: FlowExecutionMode | undefined =
     obj.executionMode === 'dag' || obj.executionMode === 'single_turn' ? obj.executionMode : undefined;
+  const permissionPolicy: 'ask' | 'workspace_auto' | 'trusted' | undefined =
+    obj.permissionPolicy === 'ask' || obj.permissionPolicy === 'workspace_auto' || obj.permissionPolicy === 'trusted'
+      ? obj.permissionPolicy
+      : undefined;
 
   return {
     id,
@@ -255,6 +262,9 @@ export function normalizeMobileFlow(raw: unknown): MobileFlowSummary | null {
     completion: typeof obj.completion === 'string' ? obj.completion : undefined,
     outputMode,
     ...(obj.allowWebSearch === true ? { allowWebSearch: true } : {}),
+    ...(obj.allowShell === true ? { allowShell: true } : {}),
+    ...(obj.allowWorkspaceWrite === true ? { allowWorkspaceWrite: true } : {}),
+    ...(permissionPolicy ? { permissionPolicy } : {}),
     ...(obj.silentWhenNoUpdate === true ? { silentWhenNoUpdate: true } : {}),
     ...(obj.archived === true ? { archived: true } : {}),
     steps,

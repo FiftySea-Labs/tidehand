@@ -6,6 +6,7 @@ import { formatCompactTokens, type ResolvedMobileModelSelection } from '../../fe
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import { ContextRing } from '../ContextRing';
+import { getMobilePermissionPolicyLabel, type MobilePermissionPolicy } from '../PermissionPolicyPicker';
 import { Reicon } from '../Reicon';
 import { botInspectorStyles as styles } from './botInspectorStyles';
 
@@ -25,6 +26,9 @@ export function BotInspectorOverviewTab(props: {
   canSwitchModel: boolean;
   canChat: boolean;
   canEditBot?: boolean;
+  permissionPolicy?: MobilePermissionPolicy;
+  canEditPermission?: boolean;
+  onOpenPermissionSheet?: () => void;
   allowExtendedContextWindow?: boolean;
   busy: boolean;
   actionRows: readonly BotInspectorActionRow[];
@@ -196,6 +200,36 @@ export function BotInspectorOverviewTab(props: {
               trackColor={{ false: theme.colors.quiet, true: theme.colors.action }}
             />
           </View>
+        ) : null}
+
+        {props.permissionPolicy ? (
+          <Pressable
+            disabled={!props.canEditPermission || !props.onOpenPermissionSheet}
+            onPress={props.onOpenPermissionSheet}
+            testID="botInspector.permissionPolicyRow"
+            style={[
+              styles.actionRow,
+              { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
+            ]}
+          >
+            <Text style={{ color: theme.colors.text, fontSize: 14, fontWeight: '500', flex: 1 }} numberOfLines={1}>
+              {tMobile(props.language, 'mobile.bots.permissionPolicy')}
+            </Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <Text
+                style={{
+                  color: props.permissionPolicy === 'trusted' ? theme.colors.accent : theme.colors.muted,
+                  fontSize: 13.5,
+                  fontWeight: props.permissionPolicy === 'trusted' ? '600' : '500',
+                }}
+              >
+                {getMobilePermissionPolicyLabel(props.permissionPolicy, props.language)}
+              </Text>
+              {props.canEditPermission && props.onOpenPermissionSheet ? (
+                <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
+              ) : null}
+            </View>
+          </Pressable>
         ) : null}
       </View>
 
