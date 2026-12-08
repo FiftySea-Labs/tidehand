@@ -30,6 +30,7 @@ const DEFERRED = new Map(DEFERRED_LIST.map((item) => [item.name, item]));
 const DEFERRED_BY_ORIGINAL = new Map(DEFERRED_LIST.map((item) => [item.originalName, item]));
 
 const inFlightRequests = new Map();
+let stdinClosed = false;
 
 function isPlainRecord(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -124,6 +125,7 @@ function rankDeferredTools(rawArgs) {
 }
 
 function send(frame) {
+  if (stdinClosed) return;
   process.stdout.write(`${JSON.stringify(frame)}\n`);
 }
 
@@ -194,6 +196,13 @@ function formatErrorText(body) {
 }
 
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('close', () => {
+  stdinClosed = true;
+  for (const req of inFlightRequests.values()) {
+    req.destroy(new Error('Parent stdin closed'));
+  }
+  inFlightRequests.clear();
+});
 rl.on('line', async (line) => {
   const trimmed = line.trim();
   if (!trimmed) return;

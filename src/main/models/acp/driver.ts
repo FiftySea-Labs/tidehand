@@ -79,6 +79,8 @@ export type AcpTurnProfile = {
   preferHttpMcp?: boolean;
   /** Optional native tool allowlist patterns (e.g., `/^web[_-]?search$/iu`). */
   allowedNativeTools?: RegExp[];
+  /** Optional extra external MCP server names to suppress in the ACP permission gate (e.g., host-local CLI configs). */
+  extraSuppressedExternalMcps?: readonly string[];
   /** Whether to split inline `<think>...</think>` blocks emitted inside `agent_message_chunk`. */
   extractLeadingThoughts?: boolean;
   /** Whether to require explicit model verification when `session/set_config_option` returns a mismatched currentValue. Default true. */
@@ -218,9 +220,10 @@ export async function executeAcpTurn(
   pool?: AcpSessionPool,
 ): Promise<RuntimeOutput> {
   const effectiveModel = profile.effectiveModelId ?? input.modelId;
-  const wantResume = input.sessionMode === 'resume_owned' && Boolean(input.handle);
+  const isNonOwner = input.executionProfile?.nonOwner === true;
+  const wantResume = !isNonOwner && input.sessionMode === 'resume_owned' && Boolean(input.handle);
   const canPool = Boolean(
-    pool && profile.poolable && input.sessionMode !== 'new_ephemeral' && !profile.externalGateway,
+    !isNonOwner && pool && profile.poolable && input.sessionMode !== 'new_ephemeral' && !profile.externalGateway,
   );
   const toolFingerprint = toolCatalogFingerprint(input.tools, profile.bridgeOptions);
   const workspaceKey = input.executionProfile?.workspacePath ?? '';
@@ -252,6 +255,19 @@ export async function executeAcpTurn(
   let promptExtraParams: Data | undefined = profile.promptExtraParams;
   let handoffToPool = false;
   let activeComplete: ReturnType<typeof completion<RuntimeOutput>> | undefined;
+  let activeClientForHold: ProtocolClient | undefined;
+
+  const holdTurnWait = () => {
+    const releaseComplete = activeComplete?.hold();
+    const releaseClient = activeClientForHold?.hold(['session/prompt']);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      releaseClient?.();
+      releaseComplete?.();
+    };
+  };
 
   const hostOwnedDomains = new Set<CapabilityConflictDomain>(['user_deliverables', 'browser', 'computer_use']);
   const routingDecision = evaluateCapabilityRoutingPolicy({
@@ -271,15 +287,42 @@ export async function executeAcpTurn(
   const boundTurn = {
     signal: input.signal,
     tools: input.tools,
-    async callTool(callId: string, name: string, args: Data) {
-      const releaseIdle = activeComplete?.hold();
+    async callTool(callId: string, name: string, args: Data, callOptions?: { signal?: AbortSignal }) {
+      const callSignal = callOptions?.signal;
+      if (input.signal.aborted || callSignal?.aborted) {
+        throw new HostError('EXECUTION_CANCELLED');
+      }
+      const releaseHold = holdTurnWait();
       const invoke = () => input.callTool(callId, name, args);
+      let onAbort: (() => void) | undefined;
       try {
-        const result = await (turnLogContext ? withLogContext(turnLogContext, invoke) : withoutLogContext(invoke));
+        const workPromise = turnLogContext ? withLogContext(turnLogContext, invoke) : withoutLogContext(invoke);
+        if (!callSignal) {
+          const result = await workPromise;
+          bridgeCallsSinceLastRejection += 1;
+          return result;
+        }
+        workPromise.catch(() => {});
+        const abortedToken = Symbol('call_aborted');
+        const abortPromise = new Promise<typeof abortedToken>((resolveAbort) => {
+          onAbort = () => resolveAbort(abortedToken);
+          if (callSignal.aborted) {
+            resolveAbort(abortedToken);
+            return;
+          }
+          callSignal.addEventListener('abort', onAbort, { once: true });
+        });
+        const winner = await Promise.race([workPromise, abortPromise]);
+        if (winner === abortedToken || callSignal.aborted) {
+          throw new HostError('EXECUTION_CANCELLED');
+        }
         bridgeCallsSinceLastRejection += 1;
-        return result;
+        return winner;
       } finally {
-        releaseIdle?.();
+        if (onAbort && callSignal) {
+          callSignal.removeEventListener('abort', onAbort);
+        }
+        releaseHold();
       }
     },
   };
@@ -357,7 +400,7 @@ export async function executeAcpTurn(
       const mcpServers = bridge ? await bridge.toAcpMcpServers(useHttpMcp, tempDir) : [];
 
       let sessionResult: Data | undefined;
-      if (wantResume && input.handle) {
+      if (!isNonOwner && wantResume && input.handle) {
         // Prefer `session/resume` (no history replay), falling back to `session/load`.
         if (capabilities.resumeSession) {
           try {
@@ -499,6 +542,11 @@ export async function executeAcpTurn(
       activeClient.tell('session/cancel', { sessionId: activeSessionId });
     });
     activeComplete = complete;
+    activeClientForHold = activeClient;
+
+    const mergedSuppressedExternalMcps = [
+      ...new Set([...routingDecision.suppressedExternalMcps, ...(profile.extraSuppressedExternalMcps ?? [])]),
+    ];
 
     const permissionGate = createAcpPermissionGate({
       sessionId: activeSessionId,
@@ -507,7 +555,7 @@ export async function executeAcpTurn(
       bridge,
       allowedNativeTools: profile.allowedNativeTools,
       disallowedNativeTools: routingDecision.disallowedNativeTools,
-      suppressedExternalMcps: routingDecision.suppressedExternalMcps,
+      suppressedExternalMcps: mergedSuppressedExternalMcps,
       suppressedExternalMcpPatterns,
       executionProfile: input.executionProfile,
       dataRoot: input.dataRoot,
@@ -515,7 +563,7 @@ export async function executeAcpTurn(
       onRejected: () => {
         bridgeCallsSinceLastRejection = 0;
       },
-      holdIdle: () => complete.hold(),
+      holdIdle: () => holdTurnWait(),
       ask: (details) => input.ask(details),
     });
 
@@ -639,7 +687,7 @@ export async function executeAcpTurn(
               complete.resolve({
                 text: translator.accumulatedText,
                 usage: promptUsage,
-                handle: input.sessionMode === 'new_ephemeral' ? undefined : activeSessionId,
+                handle: isNonOwner || input.sessionMode === 'new_ephemeral' ? undefined : activeSessionId,
                 ...(accountFingerprint ? { accountFingerprint } : {}),
               });
             } else if (answer.stopReason === 'cancelled' && gatewayOk && cancelledAfterRejection) {
@@ -715,6 +763,9 @@ export async function executeAcpTurn(
     } finally {
       input.onSteerReady?.(undefined);
       permissionGate.dispose();
+      bridge?.unbindTurn();
+      activeClientForHold = undefined;
+      activeComplete = undefined;
       complete.clear();
     }
   } finally {

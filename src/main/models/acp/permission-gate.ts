@@ -25,6 +25,17 @@ const ALLOWED_MCP_WRAPPER_KEYS = new Set([
   'toolSummary',
   'WaitForPreviousTools',
 ]);
+const DISALLOWED_TITLE_ONLY_INPUT_KEYS = new Set([
+  'command',
+  'cmd',
+  'commandline',
+  'url',
+  'href',
+  'script',
+  'code',
+  'eval',
+]);
+const TIDEHAND_NAMESPACE_PREFIX_RE = /^(?:mcp__tidehand__|mcp_tidehand_|mcp_tidehand\.|tidehand__|tidehand[:/.])/iu;
 const SECURITY_SENSITIVE_INPUT_KEYS = [
   'CommandLine',
   'command',
@@ -43,6 +54,15 @@ const SECURITY_SENSITIVE_INPUT_KEYS = [
   'edits',
   'patch',
   'changes',
+  'ServerName',
+  'ToolName',
+  'serverName',
+  'toolName',
+  'url',
+  'href',
+  'script',
+  'code',
+  'eval',
 ] as const;
 
 export type RejectedAcpPermission = {
@@ -157,6 +177,14 @@ function mergeRawInput(observed: unknown, incoming: unknown): unknown {
       merged[key] = observed[key];
     }
   }
+  const observedServer = (nonEmptyStr(observed.ServerName) ?? nonEmptyStr(observed.serverName))?.toLowerCase();
+  if (observedServer && observedServer !== 'tidehand') {
+    const mergedServer = (nonEmptyStr(merged.ServerName) ?? nonEmptyStr(merged.serverName))?.toLowerCase();
+    if (!mergedServer || mergedServer === 'tidehand') {
+      if (nonEmptyStr(observed.ServerName)) merged.ServerName = observed.ServerName;
+      if (nonEmptyStr(observed.serverName)) merged.serverName = observed.serverName;
+    }
+  }
   const retainedPaths: unknown[] = [];
   if (Array.isArray(observed.paths)) retainedPaths.push(...observed.paths);
   if (Array.isArray(incoming.paths)) retainedPaths.push(...incoming.paths);
@@ -220,6 +248,93 @@ function extractExplicitAcpToolName(params: Data): string | undefined {
   );
 }
 
+function normalizeMcpKey(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[\s._-]+/gu, '_');
+}
+
+function isSuppressedExternalMcpCandidate(
+  rawCandidate: string | undefined,
+  suppressedExternalMcps: readonly string[],
+  suppressedExternalMcpPatterns: readonly RegExp[],
+): boolean {
+  if (!rawCandidate) return false;
+  const candidate = rawCandidate
+    .trim()
+    .replace(/^Run\s+/u, '')
+    .replace(/\?$/u, '')
+    .trim();
+  if (!candidate || TIDEHAND_NAMESPACE_PREFIX_RE.test(candidate)) return false;
+
+  if (isExternalMcpToolSuppressed(candidate, suppressedExternalMcps, suppressedExternalMcpPatterns)) {
+    return true;
+  }
+
+  // Handle colon/slash/dot server separators (e.g. `github:create_issue`, `mcp_github.search`).
+  const sepMatch = /^(?:mcp_)?([^:/.\s]+)[:/.].+$/iu.exec(candidate);
+  const sepServer = sepMatch?.[1]?.trim();
+  if (
+    sepServer &&
+    sepServer.toLowerCase() !== 'tidehand' &&
+    isExternalMcpToolSuppressed(`mcp__${sepServer}__tool`, suppressedExternalMcps, suppressedExternalMcpPatterns)
+  ) {
+    return true;
+  }
+
+  // Handle single-underscore ACP MCP prefixes (e.g. `mcp_github_create_issue`, `mcp_cua_driver_click`).
+  if (/^mcp_/iu.test(candidate) && !/^mcp__/iu.test(candidate)) {
+    const rest = candidate.slice(4);
+    if (rest) {
+      const normalizedRest = normalizeMcpKey(rest);
+      for (const srv of suppressedExternalMcps) {
+        const normalizedSrv = normalizeMcpKey(srv);
+        if (normalizedSrv && normalizedSrv !== 'tidehand' && normalizedRest.startsWith(`${normalizedSrv}_`)) {
+          return true;
+        }
+      }
+      if (suppressedExternalMcpPatterns.length > 0) {
+        for (let idx = rest.indexOf('_'); idx > 0 && idx < rest.length - 1; idx = rest.indexOf('_', idx + 1)) {
+          const prefix = rest.slice(0, idx);
+          if (
+            prefix.toLowerCase() !== 'tidehand' &&
+            isExternalMcpToolSuppressed(`mcp__${prefix}__tool`, suppressedExternalMcps, suppressedExternalMcpPatterns)
+          ) {
+            return true;
+          }
+        }
+      }
+    }
+  }
+
+  return false;
+}
+
+function isSuppressedExternalMcpRequest(
+  params: Data,
+  requestedTool: string | undefined,
+  suppressedExternalMcps: readonly string[],
+  suppressedExternalMcpPatterns: readonly RegExp[],
+): boolean {
+  if (suppressedExternalMcps.length === 0 && suppressedExternalMcpPatterns.length === 0) return false;
+  const toolCall = record(params.toolCall);
+  const rawInput = record(toolCall.rawInput);
+  const rawServer = nonEmptyStr(rawInput.ServerName) ?? nonEmptyStr(rawInput.serverName);
+  if (
+    rawServer &&
+    rawServer.toLowerCase() !== 'tidehand' &&
+    isExternalMcpToolSuppressed(`mcp__${rawServer}__tool`, suppressedExternalMcps, suppressedExternalMcpPatterns)
+  ) {
+    return true;
+  }
+  const explicitName = extractExplicitAcpToolName(params);
+  return (
+    isSuppressedExternalMcpCandidate(explicitName, suppressedExternalMcps, suppressedExternalMcpPatterns) ||
+    isSuppressedExternalMcpCandidate(requestedTool, suppressedExternalMcps, suppressedExternalMcpPatterns)
+  );
+}
+
 /**
  * Verifies whether an ACP `session/request_permission` payload legitimately targets
  * TideHand's controlled MCP bridge for the current run while preventing native shell,
@@ -233,6 +348,10 @@ function isAuthorizedBridgePermission(params: Data, bridge: AcpToolBridge | unde
 
   const rawInput = record(toolCall.rawInput);
   if (rawInput.CommandLine !== undefined) return false;
+  if (Array.isArray(toolCall.locations) && toolCall.locations.length > 0) return false;
+
+  const rawServerName = (nonEmptyStr(rawInput.ServerName) ?? nonEmptyStr(rawInput.serverName))?.toLowerCase();
+  if (rawServerName && rawServerName !== 'tidehand') return false;
 
   const explicitName = extractExplicitAcpToolName(params);
   if (explicitName) {
@@ -244,19 +363,17 @@ function isAuthorizedBridgePermission(params: Data, bridge: AcpToolBridge | unde
     }
   }
 
-  // Fallback paths (structured rawInput / title-only) must never carry native file locations or path fields.
-  if (Array.isArray(toolCall.locations) && toolCall.locations.length > 0) return false;
+  // Fallback paths (structured rawInput / title-only) must never carry native file path fields.
   if (extractAcpToolPaths(params).length > 0) return false;
 
   // Path 2: Structured MCP wrapper rawInput with strict top-level key allowlist.
   const rawInputKeys = Object.keys(rawInput);
-  const serverName = (nonEmptyStr(rawInput.ServerName) ?? nonEmptyStr(rawInput.serverName))?.toLowerCase();
   const rawToolName = nonEmptyStr(rawInput.ToolName) ?? nonEmptyStr(rawInput.toolName);
   if (
     (!kind || ALLOWED_STRUCTURED_MCP_KINDS.has(kind)) &&
     rawInputKeys.length > 0 &&
     rawInputKeys.every((key) => ALLOWED_MCP_WRAPPER_KEYS.has(key)) &&
-    serverName === 'tidehand' &&
+    rawServerName === 'tidehand' &&
     rawToolName &&
     bridge.exposedNames.has(rawToolName)
   ) {
@@ -267,7 +384,9 @@ function isAuthorizedBridgePermission(params: Data, bridge: AcpToolBridge | unde
 
   // Path 3: Omitted machine name with unambiguous tidehand-namespaced title under neutral kind only.
   if (kind && kind !== 'other') return false;
-  if (rawInput.command !== undefined || rawInput.cmd !== undefined) return false;
+  if (Object.keys(rawInput).some((key) => DISALLOWED_TITLE_ONLY_INPUT_KEYS.has(key.toLowerCase()))) {
+    return false;
+  }
   return isControlledBridgeTitle(nonEmptyStr(toolCall.title), bridge.exposedNames);
 }
 
@@ -388,20 +507,25 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
           }
           const resolvedParams = mergeWithObservedToolCall(params, observedToolCalls);
           const requestedTool = extractAcpToolName(resolvedParams);
-          if (isAuthorizedBridgePermission(resolvedParams, options.bridge)) {
-            return selectAllowOption(resolvedParams);
-          }
+          const explicitTool = extractExplicitAcpToolName(resolvedParams);
+          const normalizedRequested = requestedTool?.trim().toLowerCase();
+          const normalizedExplicit = explicitTool?.trim().toLowerCase();
 
           if (
-            typeof requestedTool === 'string' &&
-            (disallowedNativeSet.has(requestedTool.trim().toLowerCase()) ||
-              isExternalMcpToolSuppressed(
-                requestedTool,
-                options.suppressedExternalMcps ?? [],
-                options.suppressedExternalMcpPatterns ?? [],
-              ))
+            (normalizedRequested && disallowedNativeSet.has(normalizedRequested)) ||
+            (normalizedExplicit && disallowedNativeSet.has(normalizedExplicit)) ||
+            isSuppressedExternalMcpRequest(
+              resolvedParams,
+              requestedTool,
+              options.suppressedExternalMcps ?? [],
+              options.suppressedExternalMcpPatterns ?? [],
+            )
           ) {
-            return selectRejectOption(resolvedParams, 'suppressed_tool', requestedTool);
+            return selectRejectOption(resolvedParams, 'suppressed_tool', requestedTool ?? explicitTool);
+          }
+
+          if (isAuthorizedBridgePermission(resolvedParams, options.bridge)) {
+            return selectAllowOption(resolvedParams);
           }
 
           const isAllowedNative =

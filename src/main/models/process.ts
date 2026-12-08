@@ -405,10 +405,14 @@ export class ProtocolClient {
       method: string;
       resolve(data: Data): void;
       reject(error: unknown): void;
-      timer: NodeJS.Timeout;
+      timer?: NodeJS.Timeout;
+      remainingMs: number;
+      armedAt?: number;
+      onTimeout(): void;
       logCtx?: LogCorrelationContext;
     }
   >();
+  private activeHolds = new Set<{ methods?: ReadonlySet<string> }>();
   private failure?: HostError;
   private closing = false;
   private readonly stderrStream: DiagnosticStream;
@@ -518,11 +522,62 @@ export class ProtocolClient {
     return !this.failure && this.child.exitCode == null && this.child.signalCode == null;
   }
 
+  private isMethodHeld(method: string): boolean {
+    for (const token of this.activeHolds) {
+      if (!token.methods || token.methods.has(method)) return true;
+    }
+    return false;
+  }
+
+  private syncPendingTimers(): void {
+    if (this.failure) return;
+    const now = Date.now();
+    for (const entry of [...this.pending.values()]) {
+      const held = this.isMethodHeld(entry.method);
+      if (held) {
+        if (entry.timer) {
+          clearTimeout(entry.timer);
+          entry.timer = undefined;
+        }
+        if (entry.armedAt !== undefined) {
+          entry.remainingMs = Math.max(0, entry.remainingMs - Math.max(0, now - entry.armedAt));
+          entry.armedAt = undefined;
+        }
+      } else if (!entry.timer) {
+        if (entry.remainingMs <= 0) {
+          entry.onTimeout();
+        } else {
+          entry.armedAt = now;
+          entry.timer = setTimeout(entry.onTimeout, entry.remainingMs);
+        }
+      }
+    }
+  }
+
+  /**
+   * Suspends RPC timeout countdowns for active matching calls (or all pending calls
+   * when `methods` is omitted) while host-side tool execution or approval waits are
+   * pending, resuming with the remaining timeout budget once all matching holds release.
+   */
+  hold(methods?: readonly string[]): () => void {
+    const token = { methods: methods && methods.length > 0 ? new Set(methods) : undefined };
+    this.activeHolds.add(token);
+    this.syncPendingTimers();
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.activeHolds.delete(token);
+      this.syncPendingTimers();
+    };
+  }
+
   private fail(error: HostError): void {
     if (this.failure) return;
     this.failure = error;
+    this.activeHolds.clear();
     for (const entry of this.pending.values()) {
-      clearTimeout(entry.timer);
+      if (entry.timer) clearTimeout(entry.timer);
       entry.reject(error);
     }
     this.pending.clear();
@@ -597,7 +652,7 @@ export class ProtocolClient {
     const entry = this.pending.get(id);
     if (!entry) return;
     this.pending.delete(id);
-    clearTimeout(entry.timer);
+    if (entry.timer) clearTimeout(entry.timer);
     if (frame.error != null || frame.success === false) {
       const errObj = record(frame.error);
       const code = errObj.code;
@@ -682,18 +737,30 @@ export class ProtocolClient {
         );
         reject(error);
       };
-      const timer = setTimeout(() => {
-        this.pending.delete(String(id));
+      const key = String(id);
+      const onTimeout = () => {
+        if (!this.pending.delete(key)) return;
         finishReject(new HostError('MODEL_PROTOCOL_TIMEOUT', { method }));
-      }, timeout);
-      this.pending.set(String(id), { method, resolve: finishResolve, reject: finishReject, timer, logCtx });
+      };
+      const held = this.isMethodHeld(method);
+      const entry = {
+        method,
+        resolve: finishResolve,
+        reject: finishReject,
+        timer: held ? undefined : setTimeout(onTimeout, timeout),
+        remainingMs: timeout,
+        armedAt: held ? undefined : Date.now(),
+        onTimeout,
+        logCtx,
+      };
+      this.pending.set(key, entry);
       try {
         this.write(
-          this.protocol === 'pi' ? { type: method, id: String(id), ...params } : { jsonrpc: '2.0', method, id, params },
+          this.protocol === 'pi' ? { type: method, id: key, ...params } : { jsonrpc: '2.0', method, id, params },
         );
       } catch (error) {
-        this.pending.delete(String(id));
-        clearTimeout(timer);
+        this.pending.delete(key);
+        if (entry.timer) clearTimeout(entry.timer);
         finishReject(error);
       }
     });
@@ -719,6 +786,8 @@ export function completion<T>(
   let reject!: (error: unknown) => void;
   let settled = false;
   let holdCount = 0;
+  let remainingTotalMs = maxTimeout;
+  let totalArmedAt: number | undefined;
   let stopTimer: NodeJS.Timeout | undefined;
   let idleTimer: NodeJS.Timeout | undefined;
   let totalTimer: NodeJS.Timeout | undefined;
@@ -732,6 +801,7 @@ export function completion<T>(
       clearTimeout(totalTimer);
       totalTimer = undefined;
     }
+    totalArmedAt = undefined;
     if (stopTimer) {
       clearTimeout(stopTimer);
       stopTimer = undefined;
@@ -771,6 +841,33 @@ export function completion<T>(
     idleTimer = setTimeout(() => triggerTimeout('idle', timeout), timeout);
   };
 
+  const armTotalTimer = () => {
+    if (totalTimer) {
+      clearTimeout(totalTimer);
+      totalTimer = undefined;
+    }
+    totalArmedAt = undefined;
+    if (settled || holdCount > 0) return;
+    if (remainingTotalMs <= 0) {
+      triggerTimeout('total', maxTimeout);
+      return;
+    }
+    totalArmedAt = Date.now();
+    totalTimer = setTimeout(() => triggerTimeout('total', maxTimeout), remainingTotalMs);
+  };
+
+  const pauseTotalTimer = () => {
+    if (totalTimer) {
+      clearTimeout(totalTimer);
+      totalTimer = undefined;
+    }
+    if (totalArmedAt !== undefined) {
+      const elapsed = Math.max(0, Date.now() - totalArmedAt);
+      remainingTotalMs = Math.max(0, remainingTotalMs - elapsed);
+      totalArmedAt = undefined;
+    }
+  };
+
   const abort = () => {
     if (settled) return;
     if (idleTimer) {
@@ -781,6 +878,7 @@ export function completion<T>(
       clearTimeout(totalTimer);
       totalTimer = undefined;
     }
+    totalArmedAt = undefined;
     stopTimer = setTimeout(() => finishReject(new HostError('MODEL_STOP_UNCONFIRMED')), 5_000);
     try {
       stop();
@@ -790,7 +888,7 @@ export function completion<T>(
   };
 
   armIdleTimer();
-  totalTimer = setTimeout(() => triggerTimeout('total', maxTimeout), maxTimeout);
+  armTotalTimer();
   const promise = new Promise<T>((good, bad) => {
     resolve = good;
     reject = bad;
@@ -810,21 +908,28 @@ export function completion<T>(
       armIdleTimer();
     },
     /**
-     * Suspends the inactivity watchdog while host-side tool execution or user approval
-     * is pending, and re-arms a fresh idle window once all active holds release.
+     * Suspends both the inactivity watchdog and total run ceiling countdown while
+     * host-side tool execution or user approval is pending, resuming both once
+     * all active holds release.
      */
     hold() {
-      holdCount++;
-      if (idleTimer) {
-        clearTimeout(idleTimer);
-        idleTimer = undefined;
+      if (holdCount === 0) {
+        if (idleTimer) {
+          clearTimeout(idleTimer);
+          idleTimer = undefined;
+        }
+        pauseTotalTimer();
       }
+      holdCount++;
       let released = false;
       return () => {
         if (released) return;
         released = true;
         holdCount = Math.max(0, holdCount - 1);
-        armIdleTimer();
+        if (holdCount === 0) {
+          armIdleTimer();
+          armTotalTimer();
+        }
       };
     },
     clear() {

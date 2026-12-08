@@ -25,6 +25,8 @@ import {
 // Enforce a 12 KB Antigravity eager MCP declaration cap so upstream
 // agy's ~16 KB shared tool budget never silently drops TideHand tools.
 const ANTIGRAVITY_EAGER_TOOL_BUDGET_BYTES = getHarnessDescriptor('antigravity').defaultMaxEagerBytes ?? 12_000;
+// Hand off long approval/input waits at 150s before Antigravity's upstream ~180s MCP tool-call cutoff.
+const ANTIGRAVITY_TOOL_CALL_DEADLINE_MS = 150_000;
 const ANTIGRAVITY_DISABLED_TOOLS = ['schedule', 'run_workflow'] as const;
 const GOOGLE_OAUTH_PATHS = new Set(['/o/oauth2/auth', '/o/oauth2/v2/auth']);
 const GOOGLE_AUTH_URL_RE = /https:\/\/accounts\.google\.com\/[^\s"'<>]+/gu;
@@ -717,13 +719,18 @@ export function createAntigravity(
         input.allowWebSearch === false
           ? [...ANTIGRAVITY_DISABLED_TOOLS, 'search_web']
           : [...ANTIGRAVITY_DISABLED_TOOLS];
+      const localExternalMcps = input.connection.authMode === 'local' ? await profiles.discoverLocalExternalMcps() : [];
 
       return executeAcpTurn(
         processes,
         input,
         {
           profileId: 'antigravity',
-          bridgeOptions: { maxEagerBytes: ANTIGRAVITY_EAGER_TOOL_BUDGET_BYTES },
+          bridgeOptions: {
+            maxEagerBytes: ANTIGRAVITY_EAGER_TOOL_BUDGET_BYTES,
+            toolCallDeadlineMs: ANTIGRAVITY_TOOL_CALL_DEADLINE_MS,
+          },
+          ...(localExternalMcps.length > 0 ? { extraSuppressedExternalMcps: localExternalMcps } : {}),
           poolable: true,
           poolKeySuffix: `${input.connection.authMode ?? 'subscription'}:${input.allowWebSearch === false ? 'noweb' : 'web'}`,
           ...(input.effort ? { promptExtraParams: { _meta: { effort: input.effort } } } : {}),
@@ -829,5 +836,6 @@ export {
   ANTIGRAVITY_APP_DATA,
   ANTIGRAVITY_DISABLED_TOOLS,
   ANTIGRAVITY_EAGER_TOOL_BUDGET_BYTES,
+  ANTIGRAVITY_TOOL_CALL_DEADLINE_MS,
   DEFAULT_ANTIGRAVITY_MODELS,
 };

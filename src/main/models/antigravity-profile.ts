@@ -164,6 +164,38 @@ export function antigravityProfiles(root: string, localHome?: string, options?: 
     await rm(join(root, id), { recursive: true, force: true });
   }
 
+  async function discoverLocalExternalMcps(geminiDir?: string, appDataDir?: string): Promise<string[]> {
+    const baseDir = geminiDir ?? localGeminiHome();
+    const candidateFiles = new Set<string>([
+      join(baseDir, 'settings.json'),
+      join(baseDir, 'antigravity', 'mcp_config.json'),
+      join(baseDir, 'antigravity-cli', 'mcp_config.json'),
+      join(baseDir, 'antigravity-cli', 'settings.json'),
+      join(baseDir, ANTIGRAVITY_APP_DATA, 'mcp_config.json'),
+      join(baseDir, ANTIGRAVITY_APP_DATA, 'settings.json'),
+    ]);
+    if (appDataDir) {
+      candidateFiles.add(join(baseDir, appDataDir, 'mcp_config.json'));
+      candidateFiles.add(join(baseDir, appDataDir, 'settings.json'));
+    }
+    const discovered = new Set<string>();
+    for (const filePath of candidateFiles) {
+      try {
+        const raw = await readFile(filePath, 'utf8');
+        const parsed = record(JSON.parse(raw));
+        const mcpServers = record(parsed.mcpServers);
+        for (const name of Object.keys(mcpServers)) {
+          const trimmed = name.trim();
+          if (!trimmed || trimmed.toLowerCase() === 'tidehand') continue;
+          discovered.add(trimmed);
+        }
+      } catch {
+        // Ignore missing, unreadable, or malformed local CLI config files.
+      }
+    }
+    return [...discovered].sort();
+  }
+
   function fingerprintFromState(seed: string): string {
     return createHash('sha256').update(`antigravity:${seed.toLowerCase()}`).digest('hex');
   }
@@ -175,6 +207,7 @@ export function antigravityProfiles(root: string, localHome?: string, options?: 
     inspectLocal,
     detectLocalToken,
     detectExecutable,
+    discoverLocalExternalMcps,
     readTokenFromDir,
     forget,
     fingerprintFromState,
