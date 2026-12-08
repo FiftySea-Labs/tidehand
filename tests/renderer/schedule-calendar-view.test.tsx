@@ -1,3 +1,4 @@
+import { createSignal } from 'solid-js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Bot } from '../../src/renderer/features/bots/live-types';
 import type { Flow } from '../../src/renderer/features/flows/live-types';
@@ -59,7 +60,7 @@ describe('ScheduleCalendarView', () => {
     });
   });
 
-  it('color-codes pills by target Bot/Flow tone, highlights issues/paused/once, filters by legend, and opens +N day popover', async () => {
+  it('color-codes pills by target Bot/Flow tone, highlights issues/paused/once, filters by legend, and opens accessible +N dialog popover', async () => {
     const bots = new Map<string, Bot>([
       ['bot-a', makeBot('bot-a', '投研助手', 'cobalt')],
       ['bot-b', makeBot('bot-b', '资讯助手', 'coral')],
@@ -74,7 +75,7 @@ describe('ScheduleCalendarView', () => {
     ].join('-');
 
     const rules: Schedule[] = [
-      makeRule({ id: 'r1', name: '每日持仓', mode: 'bot', targetId: 'bot-a', time: '02:00' }),
+      makeRule({ id: 'r1', name: '每日持仓', mode: 'bot', targetId: 'bot-a', time: '02:00', timeZone: 'UTC' }),
       makeRule({ id: 'r2', name: '微信读书', mode: 'flow', targetId: 'flow-a', time: '03:00' }),
       makeRule({
         id: 'r3',
@@ -136,6 +137,14 @@ describe('ScheduleCalendarView', () => {
     views.push(view);
     await flushUi();
 
+    // WAI-ARIA 1.2 grid structure: 1 header row + 6 week rows = 7 rows
+    const grid = view.container.querySelector('[role="grid"]');
+    expect(grid).not.toBeNull();
+    const rows = grid!.querySelectorAll(':scope > [role="row"]');
+    expect(rows).toHaveLength(7);
+    expect(rows[0].querySelectorAll('[role="columnheader"]')).toHaveLength(7);
+    expect(rows[1].querySelectorAll('[role="gridcell"]')).toHaveLength(7);
+
     const todayCell = view.container.querySelector<HTMLElement>('.schedule-cal-cell.is-today');
     expect(todayCell).not.toBeNull();
 
@@ -151,7 +160,7 @@ describe('ScheduleCalendarView', () => {
     expect(todayPills[2].dataset.tone).toBe('coral');
     expect(todayPills[2].querySelector('.schedule-cal-time')?.textContent).toBe('09:00+');
 
-    // +2 overflow button opens L3 day popover listing all 5 sorted rules including once & paused
+    // +2 overflow button opens L3 dialog popover listing all 5 sorted rules including once, foreign tz & paused
     const moreBtn = todayCell!.querySelector<HTMLButtonElement>('.schedule-cal-more');
     expect(moreBtn?.textContent).toBe('+2');
     moreBtn!.click();
@@ -159,15 +168,19 @@ describe('ScheduleCalendarView', () => {
 
     const popover = document.querySelector<HTMLElement>('.schedule-cal-day-popover');
     expect(popover).not.toBeNull();
+    expect(popover!.getAttribute('role')).toBe('dialog');
     const dayRows = [...popover!.querySelectorAll<HTMLAnchorElement>('.schedule-cal-day-row')];
     expect(dayRows).toHaveLength(5);
+    expect(dayRows[0].textContent).toContain('UTC');
+    expect(dayRows[0].title).toContain('Network timeout');
     expect(dayRows[3].querySelector('.schedule-cal-once')).not.toBeNull();
     expect(dayRows[4].classList.contains('is-paused')).toBe(true);
 
-    // Pressing Escape dismisses the popover
+    // Pressing Escape dismisses the popover and returns focus to the trigger button
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     await flushUi();
     expect(document.querySelector('.schedule-cal-day-popover')).toBeNull();
+    expect(document.activeElement).toBe(moreBtn);
 
     // Clicking the Flow legend chip filters calendar cells to only Flow rules
     const legendBtns = [...view.container.querySelectorAll<HTMLButtonElement>('.schedule-cal-legend-item')];
@@ -185,5 +198,89 @@ describe('ScheduleCalendarView', () => {
     const addBtn = filteredTodayCell!.querySelector<HTMLButtonElement>('.schedule-cal-cell-add');
     addBtn!.click();
     expect(onQuickAddDate).toHaveBeenCalledWith(todayIso);
+  });
+
+  it('clears entity filter permanently on upstream mode switch, handles >6 legend collapse, missing targets, and month stepping', async () => {
+    const bots = new Map<string, Bot>([
+      ['b1', makeBot('b1', '助手1', 'cobalt')],
+      ['b2', makeBot('b2', '助手2', 'coral')],
+      ['b3', makeBot('b3', '助手3', 'sage')],
+      ['b4', makeBot('b4', '助手4', 'amber')],
+      ['b5', makeBot('b5', '助手5', 'violet')],
+    ]);
+    const flows = new Map<string, Flow>([['f1', makeFlow('f1', '流程1', 'teal')]]);
+
+    // 7 unique entities (including 1 missing bot target 'b-missing') -> triggers legend overflow (+1)
+    const allRules: Schedule[] = [
+      makeRule({ id: 'r1', name: '任务1', mode: 'bot', targetId: 'b1', time: '01:00' }),
+      makeRule({ id: 'r2', name: '任务2', mode: 'bot', targetId: 'b2', time: '02:00' }),
+      makeRule({ id: 'r3', name: '任务3', mode: 'bot', targetId: 'b3', time: '03:00' }),
+      makeRule({ id: 'r4', name: '任务4', mode: 'bot', targetId: 'b4', time: '04:00' }),
+      makeRule({ id: 'r5', name: '任务5', mode: 'bot', targetId: 'b5', time: '05:00' }),
+      makeRule({ id: 'r6', name: '任务6', mode: 'flow', targetId: 'f1', time: '06:00' }),
+      makeRule({ id: 'r7', name: '缺失目标任务', mode: 'bot', targetId: 'b-missing', time: '07:00' }),
+    ];
+
+    const [activeRules, setActiveRules] = createSignal<Schedule[]>(allRules);
+
+    const view = renderWithProviders(
+      () => (
+        <ScheduleCalendarView
+          rules={activeRules()}
+          botsById={bots}
+          flowsById={flows}
+          latestBySchedule={new Map()}
+          localTimeZone="Asia/Shanghai"
+          onQuickAddDate={() => {}}
+        />
+      ),
+      { language: 'zh-CN' },
+    );
+    views.push(view);
+    await flushUi();
+
+    // Collapsed legend shows 6 entities + "+1" toggle button
+    expect(view.container.querySelectorAll('.schedule-cal-legend-item')).toHaveLength(6);
+    const expandBtn = view.container.querySelector<HTMLButtonElement>('.schedule-cal-legend-toggle');
+    expect(expandBtn?.textContent).toContain('+1');
+    expandBtn!.click();
+    await flushUi();
+    expect(view.container.querySelectorAll('.schedule-cal-legend-item')).toHaveLength(7);
+
+    // Select the 7th entity ('b-missing'), collapse legend -> selected entity stays visible!
+    const missingBtn = [...view.container.querySelectorAll<HTMLButtonElement>('.schedule-cal-legend-item')].find(
+      (btn) => btn.textContent?.includes('b-missing'),
+    );
+    expect(missingBtn).toBeDefined();
+    missingBtn!.click();
+    await flushUi();
+    view.container.querySelector<HTMLButtonElement>('.schedule-cal-legend-toggle')!.click();
+    await flushUi();
+    const visibleAfterCollapse = [...view.container.querySelectorAll<HTMLButtonElement>('.schedule-cal-legend-item')];
+    expect(visibleAfterCollapse.some((btn) => btn.textContent?.includes('b-missing'))).toBe(true);
+
+    // Simulate switching top mode filter to Flow only, then back to All:
+    // the previous Bot entity selection MUST NOT ghost-resurrect!
+    setActiveRules(allRules.filter((r) => r.mode === 'flow'));
+    await flushUi();
+    setActiveRules(allRules);
+    await flushUi();
+
+    const todayPillsAfterReturn = view.container.querySelectorAll('.schedule-cal-cell.is-today .schedule-cal-pill');
+    expect(todayPillsAfterReturn).toHaveLength(3);
+    expect(view.container.querySelector('.schedule-cal-legend-item.is-active')).toBeNull();
+
+    // Open +N popover on today and verify missing target falls back safely to fallback avatar
+    view.container.querySelector<HTMLButtonElement>('.schedule-cal-cell.is-today .schedule-cal-more')!.click();
+    await flushUi();
+    expect(document.querySelector('.schedule-cal-day-popover .schedule-fallback-bot')).not.toBeNull();
+
+    // Stepping to next month closes popover and updates month heading
+    const headingBefore = view.container.querySelector('.schedule-cal-month')?.textContent;
+    const navBtns = [...view.container.querySelectorAll<HTMLButtonElement>('.schedule-cal-nav button')];
+    navBtns[2]!.click();
+    await flushUi();
+    expect(document.querySelector('.schedule-cal-day-popover')).toBeNull();
+    expect(view.container.querySelector('.schedule-cal-month')?.textContent).not.toBe(headingBefore);
   });
 });

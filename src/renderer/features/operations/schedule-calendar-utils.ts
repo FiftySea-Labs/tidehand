@@ -180,7 +180,8 @@ export function resolveCalendarTimeSpec(
     case 'hourly':
       return { kind: 'hourly', sortMinutes: 1440 };
     case 'interval': {
-      const mins = Math.max(1, Math.floor(rule.intervalMinutes ?? 60));
+      const rawMins = rule.intervalMinutes;
+      const mins = typeof rawMins === 'number' && Number.isFinite(rawMins) ? Math.max(1, Math.floor(rawMins)) : 60;
       if (mins >= 60 && mins % 60 === 0) {
         return { kind: 'interval_hours', count: mins / 60, sortMinutes: 1441 };
       }

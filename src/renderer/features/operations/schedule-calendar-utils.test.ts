@@ -146,6 +146,19 @@ describe('schedule-calendar-utils', () => {
       count: 30,
       sortMinutes: 1441,
     });
+
+    const intervalNaN = makeSchedule({
+      id: 's-int-nan',
+      name: '脏间隔',
+      frequency: 'interval',
+      time: '00:00',
+      intervalMinutes: Number.NaN,
+    });
+    assert.deepEqual(resolveCalendarTimeSpec(intervalNaN), {
+      kind: 'interval_hours',
+      count: 1,
+      sortMinutes: 1441,
+    });
   });
 
   it('sorts calendar day rules with enabled first, chronological order, frequent after clock-pinned, and paused last', () => {

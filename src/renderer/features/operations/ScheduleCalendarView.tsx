@@ -59,8 +59,20 @@ export function ScheduleCalendarView(props: {
   const [selectedEntity, setSelectedEntity] = createSignal<ScheduleEntityKey | null>(null);
   const [legendExpanded, setLegendExpanded] = createSignal(false);
   const [openDay, setOpenDay] = createSignal<OpenDayPopoverState | null>(null);
+  let closePopoverBtnRef: HTMLButtonElement | undefined;
 
   const legendItems = createMemo(() => buildCalendarEntityLegend(props.rules, props.botsById, props.flowsById));
+
+  // Permanently clear stale entity filter whenever upstream mode filter removes the selected entity.
+  createEffect(
+    () => {
+      const active = selectedEntity();
+      return Boolean(active && !legendItems().some((item) => item.key === active));
+    },
+    (shouldClear) => {
+      if (shouldClear) setSelectedEntity(null);
+    },
+  );
 
   const effectiveEntity = createMemo<ScheduleEntityKey | null>(() => {
     const active = selectedEntity();
@@ -88,7 +100,14 @@ export function ScheduleCalendarView(props: {
 
   const hiddenLegendCount = createMemo(() => Math.max(0, legendItems().length - visibleLegendItems().length));
 
-  const monthSlots = createMemo(() => buildMonthCalendarGrid<Schedule>(cursor().year, cursor().month, []));
+  const monthWeeks = createMemo(() => {
+    const slots = buildMonthCalendarGrid<Schedule>(cursor().year, cursor().month, []);
+    const weeks: CalendarDayCell<Schedule>[][] = [];
+    for (let i = 0; i < slots.length; i += 7) {
+      weeks.push(slots.slice(i, i + 7));
+    }
+    return weeks;
+  });
 
   const rulesByIsoDate = createMemo(() => {
     const populated = buildMonthCalendarGrid(cursor().year, cursor().month, visibleRules());
@@ -105,18 +124,44 @@ export function ScheduleCalendarView(props: {
     return rulesByIsoDate().get(state.isoDate) ?? [];
   });
 
+  function closeDayPopover(restoreFocus = false) {
+    const current = openDay();
+    setOpenDay(null);
+    if (restoreFocus && current?.anchorEl.isConnected) {
+      current.anchorEl.focus();
+    }
+  }
+
+  // Auto-close day popover if background updates empty that day or unmount its anchor button.
   createEffect(
-    () => Boolean(openDay()),
-    (isOpen) => {
-      if (!isOpen) return;
+    () => {
+      const current = openDay();
+      if (!current) return false;
+      return openDaySortedRules().length === 0 || !current.anchorEl.isConnected;
+    },
+    (shouldClose) => {
+      if (shouldClose) setOpenDay(null);
+    },
+  );
+
+  createEffect(
+    () => openDay(),
+    (current) => {
+      if (!current) return;
+      const focusRaf = requestAnimationFrame(() => {
+        closePopoverBtnRef?.focus();
+      });
       const onKeyDown = (event: KeyboardEvent) => {
         if (event.key === 'Escape') {
           event.stopPropagation();
-          setOpenDay(null);
+          closeDayPopover(true);
         }
       };
       document.addEventListener('keydown', onKeyDown, true);
-      return () => document.removeEventListener('keydown', onKeyDown, true);
+      return () => {
+        cancelAnimationFrame(focusRaf);
+        document.removeEventListener('keydown', onKeyDown, true);
+      };
     },
   );
 
@@ -265,113 +310,124 @@ export function ScheduleCalendarView(props: {
 
         <div class="schedule-cal-grid-wrap">
           <div class="schedule-cal-grid" role="grid" aria-label={monthHeading()}>
-            <For each={WEEKDAY_HEADER_KEYS}>
-              {(key) => (
-                <div class="schedule-cal-weekday" role="columnheader">
-                  {t(key)}
+            <div class="schedule-cal-row schedule-cal-weekdays" role="row">
+              <For each={WEEKDAY_HEADER_KEYS}>
+                {(key) => (
+                  <div class="schedule-cal-weekday" role="columnheader">
+                    {t(key)}
+                  </div>
+                )}
+              </For>
+            </div>
+            <For each={monthWeeks()}>
+              {(week) => (
+                <div class="schedule-cal-row" role="row">
+                  <For each={week}>
+                    {(cell) => {
+                      const sorted = () => rulesByIsoDate().get(cell.isoDate) ?? [];
+                      const overflowCount = () => Math.max(0, sorted().length - MAX_CELL_PILLS);
+                      const isPopoverOpen = () => openDay()?.isoDate === cell.isoDate;
+                      return (
+                        <div
+                          class={[
+                            'schedule-cal-cell',
+                            {
+                              'is-outside': !cell.inMonth,
+                              'is-today': cell.isToday,
+                              'is-popover-open': isPopoverOpen(),
+                            },
+                          ]}
+                          role="gridcell"
+                          aria-current={cell.isToday ? 'date' : undefined}
+                        >
+                          <div class="schedule-cal-cell-head">
+                            <span class="schedule-cal-day">{cell.day}</span>
+                            <button
+                              type="button"
+                              class="schedule-cal-cell-add"
+                              title={t('desktop.operations.calendarAddOnDate', { date: cell.isoDate })}
+                              aria-label={t('desktop.operations.calendarAddOnDate', { date: cell.isoDate })}
+                              onClick={() => props.onQuickAddDate(cell.isoDate)}
+                            >
+                              <Icon name="plus" size="xs" />
+                            </button>
+                          </div>
+                          <div class="schedule-cal-items">
+                            <For each={sorted().slice(0, MAX_CELL_PILLS)}>
+                              {(rule) => {
+                                const tone = () => resolveScheduleEntityTone(rule, props.botsById, props.flowsById);
+                                const entityName = () =>
+                                  resolveScheduleEntityName(rule, props.botsById, props.flowsById);
+                                const timeLabel = () => formatRuleTimeLabel(rule);
+                                const issue = () => resolveScheduleIssue(props.latestBySchedule.get(rule.id));
+                                const tooltip = () =>
+                                  buildCalendarRuleTooltip({
+                                    rule,
+                                    entityName: entityName(),
+                                    modeLabel: t(
+                                      rule.mode === 'flow' ? 'desktop.base.flowMode' : 'desktop.base.botMode',
+                                    ),
+                                    language: language(),
+                                    localTimeZone: props.localTimeZone,
+                                    pausedLabel: t('desktop.base.paused'),
+                                    issueLabel: issueLabel(issue()),
+                                    issueReason: issue()?.reason,
+                                  });
+                                return (
+                                  <a
+                                    class={[
+                                      'schedule-cal-pill',
+                                      {
+                                        'is-paused': !rule.enabled,
+                                        'has-danger': issue()?.tone === 'danger',
+                                        'has-warning': issue()?.tone === 'warning',
+                                      },
+                                    ]}
+                                    data-tone={tone()}
+                                    href={href(`schedules/${rule.id}`)}
+                                    title={tooltip()}
+                                  >
+                                    <span class="schedule-cal-time">{timeLabel()}</span>
+                                    <span class="schedule-cal-name">{rule.name}</span>
+                                    <Show when={rule.frequency === 'once'}>
+                                      <span class="schedule-cal-once" aria-hidden="true">
+                                        1×
+                                      </span>
+                                    </Show>
+                                    <Show when={issue()}>
+                                      {(itemIssue) => (
+                                        <span
+                                          class={['schedule-cal-issue-dot', `is-${itemIssue().tone}`]}
+                                          aria-hidden="true"
+                                        />
+                                      )}
+                                    </Show>
+                                  </a>
+                                );
+                              }}
+                            </For>
+                            <Show when={overflowCount() > 0}>
+                              <button
+                                type="button"
+                                class={['schedule-cal-more', { 'is-open': isPopoverOpen() }]}
+                                aria-haspopup="dialog"
+                                aria-expanded={isPopoverOpen() ? 'true' : 'false'}
+                                aria-label={t('desktop.operations.calendarShowMoreTasks', {
+                                  date: cell.isoDate,
+                                  count: overflowCount(),
+                                })}
+                                onClick={(event) => toggleDayPopover(cell, event.currentTarget)}
+                              >
+                                +{overflowCount()}
+                              </button>
+                            </Show>
+                          </div>
+                        </div>
+                      );
+                    }}
+                  </For>
                 </div>
               )}
-            </For>
-            <For each={monthSlots()}>
-              {(cell) => {
-                const sorted = () => rulesByIsoDate().get(cell.isoDate) ?? [];
-                const overflowCount = () => Math.max(0, sorted().length - MAX_CELL_PILLS);
-                const isPopoverOpen = () => openDay()?.isoDate === cell.isoDate;
-                return (
-                  <div
-                    class={[
-                      'schedule-cal-cell',
-                      {
-                        'is-outside': !cell.inMonth,
-                        'is-today': cell.isToday,
-                        'is-popover-open': isPopoverOpen(),
-                      },
-                    ]}
-                    role="gridcell"
-                    aria-current={cell.isToday ? 'date' : undefined}
-                  >
-                    <div class="schedule-cal-cell-head">
-                      <span class="schedule-cal-day">{cell.day}</span>
-                      <button
-                        type="button"
-                        class="schedule-cal-cell-add"
-                        title={t('desktop.operations.calendarAddOnDate', { date: cell.isoDate })}
-                        aria-label={t('desktop.operations.calendarAddOnDate', { date: cell.isoDate })}
-                        onClick={() => props.onQuickAddDate(cell.isoDate)}
-                      >
-                        <Icon name="plus" size="xs" />
-                      </button>
-                    </div>
-                    <div class="schedule-cal-items">
-                      <For each={sorted().slice(0, MAX_CELL_PILLS)}>
-                        {(rule) => {
-                          const tone = () => resolveScheduleEntityTone(rule, props.botsById, props.flowsById);
-                          const entityName = () => resolveScheduleEntityName(rule, props.botsById, props.flowsById);
-                          const timeLabel = () => formatRuleTimeLabel(rule);
-                          const issue = () => resolveScheduleIssue(props.latestBySchedule.get(rule.id));
-                          const tooltip = () =>
-                            buildCalendarRuleTooltip({
-                              rule,
-                              entityName: entityName(),
-                              modeLabel: t(rule.mode === 'flow' ? 'desktop.base.flowMode' : 'desktop.base.botMode'),
-                              language: language(),
-                              localTimeZone: props.localTimeZone,
-                              pausedLabel: t('desktop.base.paused'),
-                              issueLabel: issueLabel(issue()),
-                              issueReason: issue()?.reason,
-                            });
-                          return (
-                            <a
-                              class={[
-                                'schedule-cal-pill',
-                                {
-                                  'is-paused': !rule.enabled,
-                                  'has-danger': issue()?.tone === 'danger',
-                                  'has-warning': issue()?.tone === 'warning',
-                                },
-                              ]}
-                              data-tone={tone()}
-                              href={href(`schedules/${rule.id}`)}
-                              title={tooltip()}
-                            >
-                              <span class="schedule-cal-time">{timeLabel()}</span>
-                              <span class="schedule-cal-name">{rule.name}</span>
-                              <Show when={rule.frequency === 'once'}>
-                                <span class="schedule-cal-once" aria-label={t('desktop.operations.calendarOnceBadge')}>
-                                  1×
-                                </span>
-                              </Show>
-                              <Show when={issue()}>
-                                {(itemIssue) => (
-                                  <span
-                                    class={['schedule-cal-issue-dot', `is-${itemIssue().tone}`]}
-                                    aria-hidden="true"
-                                  />
-                                )}
-                              </Show>
-                            </a>
-                          );
-                        }}
-                      </For>
-                      <Show when={overflowCount() > 0}>
-                        <button
-                          type="button"
-                          class={['schedule-cal-more', { 'is-open': isPopoverOpen() }]}
-                          aria-haspopup="dialog"
-                          aria-expanded={isPopoverOpen() ? 'true' : 'false'}
-                          aria-label={t('desktop.operations.calendarShowMoreTasks', {
-                            date: cell.isoDate,
-                            count: overflowCount(),
-                          })}
-                          onClick={(event) => toggleDayPopover(cell, event.currentTarget)}
-                        >
-                          +{overflowCount()}
-                        </button>
-                      </Show>
-                    </div>
-                  </div>
-                );
-              }}
             </For>
           </div>
         </div>
@@ -379,11 +435,13 @@ export function ScheduleCalendarView(props: {
         <AnchoredMenuPortal
           open={Boolean(openDay())}
           anchorEl={openDay()?.anchorEl}
+          role="dialog"
+          ariaLabel={openDay() ? formatFullDayHeading(openDay()!.year, openDay()!.month, openDay()!.day) : undefined}
           align="start"
-          minWidth={320}
+          minWidth={260}
           maxHeight={420}
           class="schedule-cal-day-popover"
-          onClose={() => setOpenDay(null)}
+          onClose={() => closeDayPopover(false)}
         >
           <Show when={openDay()}>
             {(day) => (
@@ -403,18 +461,19 @@ export function ScheduleCalendarView(props: {
                       aria-label={t('desktop.operations.calendarAddOnDate', { date: day().isoDate })}
                       onClick={() => {
                         const date = day().isoDate;
-                        setOpenDay(null);
+                        closeDayPopover(false);
                         props.onQuickAddDate(date);
                       }}
                     >
                       <Icon name="plus" size="sm" />
                     </button>
                     <button
+                      ref={closePopoverBtnRef}
                       type="button"
                       class="mini-icon-btn"
                       title={t('desktop.operations.calendarCloseDayPopover')}
                       aria-label={t('desktop.operations.calendarCloseDayPopover')}
-                      onClick={() => setOpenDay(null)}
+                      onClick={() => closeDayPopover(true)}
                     >
                       <Icon name="close" size="sm" />
                     </button>
@@ -429,6 +488,18 @@ export function ScheduleCalendarView(props: {
                       const entityName = () => resolveScheduleEntityName(rule, props.botsById, props.flowsById);
                       const timeLabel = () => formatRuleTimeLabel(rule);
                       const issue = () => resolveScheduleIssue(props.latestBySchedule.get(rule.id));
+                      const showTz = () => Boolean(rule.timeZone && rule.timeZone !== props.localTimeZone);
+                      const tooltip = () =>
+                        buildCalendarRuleTooltip({
+                          rule,
+                          entityName: entityName(),
+                          modeLabel: t(rule.mode === 'flow' ? 'desktop.base.flowMode' : 'desktop.base.botMode'),
+                          language: language(),
+                          localTimeZone: props.localTimeZone,
+                          pausedLabel: t('desktop.base.paused'),
+                          issueLabel: issueLabel(issue()),
+                          issueReason: issue()?.reason,
+                        });
                       return (
                         <a
                           class={[
@@ -440,7 +511,8 @@ export function ScheduleCalendarView(props: {
                           ]}
                           data-tone={tone()}
                           href={href(`schedules/${rule.id}`)}
-                          onClick={() => setOpenDay(null)}
+                          title={tooltip()}
+                          onClick={() => closeDayPopover(false)}
                         >
                           <span class="schedule-cal-day-row-avatar">
                             <Show
@@ -484,6 +556,12 @@ export function ScheduleCalendarView(props: {
                                 ·
                               </span>
                               <span>{formatScheduleHuman(rule, language())}</span>
+                              <Show when={showTz()}>
+                                <span class="schedule-meta-sep" aria-hidden="true">
+                                  ·
+                                </span>
+                                <span>{rule.timeZone}</span>
+                              </Show>
                               <Show when={!rule.enabled}>
                                 <span class="schedule-meta-sep" aria-hidden="true">
                                   ·
@@ -492,7 +570,10 @@ export function ScheduleCalendarView(props: {
                               </Show>
                               <Show when={issue()}>
                                 {(itemIssue) => (
-                                  <span class={['schedule-issue-pill', `is-${itemIssue().tone}`]}>
+                                  <span
+                                    class={['schedule-issue-pill', `is-${itemIssue().tone}`]}
+                                    title={itemIssue().reason}
+                                  >
                                     {issueLabel(itemIssue())}
                                   </span>
                                 )}

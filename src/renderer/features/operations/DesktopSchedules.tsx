@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import type { ObjectRef, Run } from '../../../shared/host';
 import { formatScheduleHuman } from '../../../shared/schedule-human';
 import { buildSchedulesIcs } from '../../../shared/schedule-ics';
@@ -15,6 +15,7 @@ import type { Flow } from '../flows/live-types';
 import { ScheduleCalendarView } from './ScheduleCalendarView';
 import { ScheduleEditor } from './ScheduleEditor';
 import type { Occurrence, Schedule, ScheduleListResult } from './live-types';
+import { resolveScheduleIssue } from './schedule-calendar-utils';
 
 type ScheduleModeFilter = 'all' | 'bot' | 'flow';
 
@@ -71,6 +72,13 @@ export function DesktopSchedules(props: {
   const [rowError, setRowError] = createSignal<unknown>();
   const [quickAddDate, setQuickAddDate] = createSignal<string | undefined>();
   const localTimeZone = resolveLocalTimeZone();
+
+  createEffect(
+    () => props.id,
+    (id) => {
+      if (id !== 'new') setQuickAddDate(undefined);
+    },
+  );
 
   const botsById = createMemo(() => new Map(props.bots.map((item) => [item.id, item])));
   const flowsById = createMemo(() => new Map(props.flows.map((item) => [item.id, item])));
@@ -130,12 +138,17 @@ export function DesktopSchedules(props: {
   function occurrenceIssueBadge(
     occ: Occurrence | undefined,
   ): { label: string; tone: 'danger' | 'warning' } | undefined {
-    if (!occ) return undefined;
-    if (occ.runStatus === 'failed') return { label: t('desktop.operations.scheduleLastFailed'), tone: 'danger' };
-    if (occ.status === 'blocked') return { label: t('desktop.operations.scheduleLastBlocked'), tone: 'warning' };
-    if (occ.status === 'missed') return { label: t('desktop.operations.scheduleLastMissed'), tone: 'warning' };
-    if (occ.status === 'skipped') return { label: t('desktop.operations.scheduleLastSkipped'), tone: 'warning' };
-    return undefined;
+    const issue = resolveScheduleIssue(occ);
+    if (!issue) return undefined;
+    const labelKey =
+      issue.kind === 'failed'
+        ? 'desktop.operations.scheduleLastFailed'
+        : issue.kind === 'blocked'
+          ? 'desktop.operations.scheduleLastBlocked'
+          : issue.kind === 'missed'
+            ? 'desktop.operations.scheduleLastMissed'
+            : 'desktop.operations.scheduleLastSkipped';
+    return { label: t(labelKey), tone: issue.tone };
   }
 
   function exportIcs() {
