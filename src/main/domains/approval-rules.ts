@@ -11,6 +11,7 @@ import {
 import {
   bumpExecutorAllTightenEpoch,
   bumpExecutorShellTightenEpoch,
+  getExecutorSecurityEpochs,
   hasFlowTightenedSinceVersion,
 } from '../policy/approval-epochs';
 import { isShellAllowed } from '../policy/shell-policy';
@@ -24,6 +25,11 @@ const MAX_RULES_PER_EXECUTOR = 200;
 
 const FORBIDDEN_RULE_SCOPE_KEYS = new Set(['cua:desktop']);
 const SHELL_SCOPE_PREFIXES = ['run_shell:', 'native:shell:'] as const;
+
+type StoredApprovalRuleRecord = ApprovalRuleRecord & {
+  allEpoch?: number;
+  shellEpoch?: number;
+};
 
 type ExecutorPolicyEntity = Item & {
   version?: number;
@@ -119,12 +125,16 @@ export function createApprovalRules(store: Store) {
     return filtered.sort((a, b) => b.createdAt - a.createdAt);
   }
 
-  function matches(executor: ObjectRef, scopeKey: string, context?: { workspacePath?: string; now?: number }): boolean {
+  function matches(
+    executor: ObjectRef,
+    scopeKey: string,
+    context?: { workspacePath?: string; now?: number; allEpoch?: number; shellEpoch?: number },
+  ): boolean {
     if (!scopeKey) return false;
     if (FORBIDDEN_RULE_SCOPE_KEYS.has(scopeKey.trim().toLowerCase())) return false;
     const now = context?.now ?? Date.now();
     const row = store
-      .list<ApprovalRuleRecord>(APPROVAL_RULES_TABLE)
+      .list<StoredApprovalRuleRecord>(APPROVAL_RULES_TABLE)
       .find(
         (item) =>
           item.executor.kind === executor.kind && item.executor.id === executor.id && item.scopeKey === scopeKey,
@@ -147,6 +157,23 @@ export function createApprovalRules(store: Store) {
         // Ignore cleanup races during evaluation.
       }
     };
+    const storeEpochs = getExecutorSecurityEpochs(store, executor);
+    const currentAllEpoch =
+      typeof context?.allEpoch === 'number' && Number.isFinite(context.allEpoch)
+        ? context.allEpoch
+        : storeEpochs.allEpoch;
+    const currentShellEpoch =
+      typeof context?.shellEpoch === 'number' && Number.isFinite(context.shellEpoch)
+        ? context.shellEpoch
+        : storeEpochs.shellEpoch;
+    if (currentAllEpoch > 0 && row.allEpoch !== currentAllEpoch) {
+      removeStaleRule();
+      return false;
+    }
+    if (isShellScopeKey(scopeKey) && currentShellEpoch > 0 && row.shellEpoch !== currentShellEpoch) {
+      removeStaleRule();
+      return false;
+    }
     if (row.workspacePath !== undefined && row.workspacePath !== currentWorkspace) {
       removeStaleRule();
       return false;
@@ -221,13 +248,16 @@ export function createApprovalRules(store: Store) {
             row.scopeKey === scopeKey,
         );
       const executorVersion = typeof entity?.version === 'number' ? entity.version : undefined;
+      const { allEpoch, shellEpoch } = getExecutorSecurityEpochs(store, params.executor);
       if (existing) {
-        return store.put<ApprovalRuleRecord>(APPROVAL_RULES_TABLE, {
+        return store.put<StoredApprovalRuleRecord>(APPROVAL_RULES_TABLE, {
           ...existing,
           scopeLabel,
           toolName,
           expiresAt,
           workspacePath,
+          allEpoch,
+          shellEpoch,
           ...(policySnapshot ? { policySnapshot } : {}),
           ...(executorVersion !== undefined ? { executorVersion } : {}),
           version: existing.version + 1,
@@ -238,7 +268,7 @@ export function createApprovalRules(store: Store) {
         const oldest = current.at(-1);
         if (oldest) store.remove(APPROVAL_RULES_TABLE, oldest.id);
       }
-      return store.put<ApprovalRuleRecord>(APPROVAL_RULES_TABLE, {
+      return store.put<StoredApprovalRuleRecord>(APPROVAL_RULES_TABLE, {
         id: id(),
         version: 1,
         executor: params.executor,
@@ -248,6 +278,8 @@ export function createApprovalRules(store: Store) {
         createdAt: now,
         expiresAt,
         workspacePath,
+        allEpoch,
+        shellEpoch,
         ...(policySnapshot ? { policySnapshot } : {}),
         ...(executorVersion !== undefined ? { executorVersion } : {}),
       });

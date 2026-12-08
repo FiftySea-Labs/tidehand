@@ -20,6 +20,13 @@ export const ALLOWED_SKILL_COMPANION_EXTENSIONS: ReadonlySet<string> = new Set([
 
 const SKILL_FRONTMATTER_RE = /^---[ \t]*\r?\n(?:([\s\S]*?)\r?\n)??---[ \t]*(?:\r?\n|$)/;
 const YAML_BLOCK_SCALAR_RE = /^[>|][+-]?\d*$/;
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARS_RE = /[\u0000-\u001F\u007F]+/g;
+
+export function sanitizeSkillMetadataText(raw: string): string {
+  // Collapse whitespace (including CR/LF/tabs) to single spaces first, then strip remaining ASCII control characters.
+  return raw.replace(/\s+/g, ' ').replace(CONTROL_CHARS_RE, '').replace(/\s+/g, ' ').trim();
+}
 
 function unquoteYamlScalar(raw: string): string {
   const trimmed = raw.trim();
@@ -76,26 +83,46 @@ export function parseSkillFrontmatter(
       } else {
         value = unquoteYamlScalar(value);
       }
-      if (key === 'name' && value) name = value;
+      if (key === 'name' && value) {
+        const normalized = sanitizeSkillMetadataText(value);
+        if (normalized && !YAML_BLOCK_SCALAR_RE.test(normalized)) {
+          name = normalized;
+        }
+      }
       if (key === 'description' && value) description = value;
     }
   }
 
   if (!name) {
     const heading = body.match(/^#\s+([^\r\n]+)$/m);
-    if (heading?.[1]) name = heading[1].trim();
+    if (heading?.[1]) {
+      const normalized = sanitizeSkillMetadataText(heading[1]);
+      if (normalized && !YAML_BLOCK_SCALAR_RE.test(normalized)) {
+        name = normalized;
+      }
+    }
   }
 
   if (!name && options?.fallbackName) {
-    name = options.fallbackName;
+    const normalized = sanitizeSkillMetadataText(options.fallbackName);
+    if (normalized) {
+      name = normalized;
+    }
   }
 
-  if (name && options?.maxNameChars && name.length > options.maxNameChars) {
-    name = name.slice(0, options.maxNameChars);
+  if (name) {
+    const normalized = sanitizeSkillMetadataText(name);
+    if (!normalized || YAML_BLOCK_SCALAR_RE.test(normalized)) {
+      name = undefined;
+    } else if (options?.maxNameChars && normalized.length > options.maxNameChars) {
+      name = normalized.slice(0, options.maxNameChars).trimEnd();
+    } else {
+      name = normalized;
+    }
   }
 
   if (description) {
-    const normalized = description.replace(/\s+/g, ' ').trim();
+    const normalized = sanitizeSkillMetadataText(description);
     if (!normalized || YAML_BLOCK_SCALAR_RE.test(normalized)) {
       description = undefined;
     } else if (options?.maxDescriptionChars && normalized.length > options.maxDescriptionChars) {
@@ -120,13 +147,14 @@ export function extractSkillMetadata(
   fallbackFolder: string,
   options?: { maxDescriptionChars?: number },
 ): { name: string; description?: string } {
+  const sanitizedFallback = sanitizeSkillMetadataText(basename(fallbackFolder)).slice(0, 120);
   const parsed = parseSkillFrontmatter(content, {
-    fallbackName: basename(fallbackFolder),
+    fallbackName: sanitizedFallback,
     maxNameChars: 120,
     maxDescriptionChars: options?.maxDescriptionChars ?? 160,
   });
   return {
-    name: parsed.name ?? basename(fallbackFolder).slice(0, 120),
+    name: parsed.name ?? sanitizedFallback,
     ...(parsed.description ? { description: parsed.description } : {}),
   };
 }

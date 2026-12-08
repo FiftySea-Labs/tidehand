@@ -10,8 +10,106 @@ import {
 
 const PORTABLE_FORMAT = 'tidehand-portable-v1';
 const MAX_IMPORT_ZIP_BYTES = 2 * 1024 * 1024;
+const MAX_IMPORT_ZIP_ENTRIES = 64;
+const MAX_IMPORT_ENTRY_BYTES = 4 * 1024 * 1024;
+const MAX_IMPORT_EXPANDED_BYTES = 8 * 1024 * 1024;
+const MAX_IMPORT_COMPRESSION_RATIO = 100;
+const MIN_RATIO_CHECK_UNCOMPRESSED_BYTES = 64 * 1024;
+const PORTABLE_REQUIRED_ENTRIES = new Set(['manifest.json', 'entity.json']);
 const SECRET_PATTERN =
   /\b(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_[a-zA-Z0-9]{20,}|xox[baprs]-[a-zA-Z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|Bearer\s+[a-zA-Z0-9._-]{16,})\b/g;
+
+class PortableZipLimitError extends Error {
+  constructor(readonly reason: string) {
+    super(reason);
+  }
+}
+
+function isZipMagic(bytes: Uint8Array): boolean {
+  return (
+    bytes.byteLength >= 4 &&
+    bytes[0] === 0x50 &&
+    bytes[1] === 0x4b &&
+    ((bytes[2] === 0x03 && bytes[3] === 0x04) ||
+      (bytes[2] === 0x05 && bytes[3] === 0x06) ||
+      (bytes[2] === 0x07 && bytes[3] === 0x08))
+  );
+}
+
+/**
+ * Extracts only the required portable manifest/entity JSON files from a ZIP buffer
+ * while enforcing pre-decompression entry count, per-entry size, total expanded size,
+ * and compression-ratio bounds, plus post-decompression size verification.
+ */
+function extractPortableZip(rawBuf: Buffer): Record<string, Uint8Array> {
+  const bytes = new Uint8Array(rawBuf.buffer, rawBuf.byteOffset, rawBuf.byteLength);
+  if (!isZipMagic(bytes)) {
+    throw new HostError('INVALID_PORTABLE_PACKAGE', { reason: 'invalid_zip' });
+  }
+
+  let entryCount = 0;
+  let declaredExpandedBytes = 0;
+  const entryMeta = new Map<string, { size: number; compression: number }>();
+
+  let files: Record<string, Uint8Array>;
+  try {
+    files = unzipSync(bytes, {
+      filter: (file) => {
+        entryCount += 1;
+        if (entryCount > MAX_IMPORT_ZIP_ENTRIES) {
+          throw new PortableZipLimitError('too_many_entries');
+        }
+        if (file.originalSize > MAX_IMPORT_ENTRY_BYTES) {
+          throw new PortableZipLimitError('entry_too_large');
+        }
+        declaredExpandedBytes += file.originalSize;
+        if (declaredExpandedBytes > MAX_IMPORT_EXPANDED_BYTES) {
+          throw new PortableZipLimitError('expanded_size_exceeded');
+        }
+        if (file.compression !== 0) {
+          if (file.size === 0 && file.originalSize > 0) {
+            throw new PortableZipLimitError('compression_ratio_exceeded');
+          }
+          if (
+            file.originalSize > MIN_RATIO_CHECK_UNCOMPRESSED_BYTES &&
+            file.originalSize / file.size > MAX_IMPORT_COMPRESSION_RATIO
+          ) {
+            throw new PortableZipLimitError('compression_ratio_exceeded');
+          }
+        }
+        if (!PORTABLE_REQUIRED_ENTRIES.has(file.name)) {
+          return false;
+        }
+        entryMeta.set(file.name, { size: file.size, compression: file.compression });
+        return true;
+      },
+    });
+  } catch (err) {
+    if (err instanceof PortableZipLimitError) {
+      throw new HostError('INVALID_PORTABLE_PACKAGE', { reason: err.reason });
+    }
+    throw new HostError('INVALID_PORTABLE_PACKAGE', { reason: 'invalid_zip' });
+  }
+
+  let actualExpandedBytes = 0;
+  for (const [name, data] of Object.entries(files)) {
+    if (data.byteLength > MAX_IMPORT_ENTRY_BYTES) {
+      throw new HostError('INVALID_PORTABLE_PACKAGE', { reason: 'entry_too_large' });
+    }
+    actualExpandedBytes += data.byteLength;
+    if (actualExpandedBytes > MAX_IMPORT_EXPANDED_BYTES) {
+      throw new HostError('INVALID_PORTABLE_PACKAGE', { reason: 'expanded_size_exceeded' });
+    }
+    const meta = entryMeta.get(name);
+    if (meta && meta.compression !== 0 && data.byteLength > MIN_RATIO_CHECK_UNCOMPRESSED_BYTES) {
+      if (meta.size === 0 || data.byteLength / meta.size > MAX_IMPORT_COMPRESSION_RATIO) {
+        throw new HostError('INVALID_PORTABLE_PACKAGE', { reason: 'compression_ratio_exceeded' });
+      }
+    }
+  }
+
+  return files;
+}
 
 function sanitizeText(value: string): string {
   return value.replace(SECRET_PATTERN, '[REDACTED]');
@@ -190,12 +288,7 @@ export function createPortability(store: Store, bots: Bots, flows: Flows) {
         throw new HostError('INVALID_PORTABLE_PACKAGE', { reason: 'size_out_of_bounds' });
       }
 
-      let files: Record<string, Uint8Array>;
-      try {
-        files = unzipSync(new Uint8Array(rawBuf.buffer, rawBuf.byteOffset, rawBuf.byteLength));
-      } catch {
-        throw new HostError('INVALID_PORTABLE_PACKAGE', { reason: 'invalid_zip' });
-      }
+      const files = extractPortableZip(rawBuf);
 
       const manifestBytes = files['manifest.json'];
       const entityBytes = files['entity.json'];
