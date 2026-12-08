@@ -2,6 +2,7 @@ import { isIP } from 'node:net';
 import type { ModelProtocol } from '../../shared/provider-presets';
 import type { ConnectionAuthMode } from '../../shared/runtime-descriptors';
 import { HostError } from '../../shared/host';
+import { sanitizeJsonSurrogateEscapes } from '../../shared/json-surrogate-sanitizer';
 import { isLoopbackUrl, isMagpiePreset, MAGPIE_APP_KEY, MAGPIE_USER_AGENT } from './magpie';
 import { getModelNetworkFetch } from './proxy-env';
 import { asText, record, type Credentials } from './types';
@@ -337,6 +338,7 @@ export async function endpoint(
     timeoutController.abort(new DOMException('Request timeout', 'TimeoutError'));
   }, headersTimeoutMs);
   requestTimer.unref?.();
+  const outboundBody = input.body !== undefined ? sanitizeJsonSurrogateEscapes(input.body) : undefined;
   let response: Response;
   try {
     response = await fetchImpl(targetUrl.href, {
@@ -344,7 +346,7 @@ export async function endpoint(
       signal,
       headers,
       method,
-      body: input.body,
+      body: outboundBody,
     });
   } catch (err) {
     clearTimeout(requestTimer);

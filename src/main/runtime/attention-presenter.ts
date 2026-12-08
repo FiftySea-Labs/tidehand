@@ -200,7 +200,7 @@ function mapReasonCode(code: string | undefined, chatType?: string): LocalizedTe
     case 'BROWSER_EVAL_PASSWORD_ACCESS':
       return loc(
         'attention.reason.browserEvalPasswordAccess',
-        'Script references password inputs or credential data. Review the domain and script carefully.',
+        'Script references password inputs, cookies, or credential data. Review the domain and script carefully.',
       );
     case 'BROWSER_EVAL_PAYMENT_ACCESS':
       return loc(
@@ -713,7 +713,13 @@ export function buildAttentionPresentation(
         : toolName === 'browser_fill_secret'
           ? loc('attention.intent.browserFillSecret', 'Fill vault credential in browser')
           : toolName === 'browser_run_script' || toolName === 'browser_evaluate'
-            ? loc('attention.intent.browserScript', 'Run browser script')
+            ? reasonCode === 'BROWSER_EVAL_PASSWORD_ACCESS'
+              ? loc('attention.intent.browserScriptCredentials', 'Read browser cookies or credentials via script')
+              : reasonCode === 'BROWSER_EVAL_PAYMENT_ACCESS'
+                ? loc('attention.intent.browserScriptPayment', 'Access payment fields via browser script')
+                : reasonCode === 'BROWSER_EVAL_PAYMENT_PAGE'
+                  ? loc('attention.intent.browserScriptPaymentPage', 'Run browser script on payment page')
+                  : loc('attention.intent.browserScript', 'Run browser script')
             : toolName === 'browser_export_pdf'
               ? loc('attention.intent.browserExportPdf', 'Export browser page to PDF')
               : loc('attention.intent.browserAction', 'Perform browser action');

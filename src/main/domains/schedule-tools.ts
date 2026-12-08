@@ -50,6 +50,7 @@ import {
 } from './schedule-tool-specs';
 import { type BuiltinToolSpec, parseToolArguments } from './tool-registry';
 import {
+  extractPreservedParentOrigin,
   isExternalGroupChannel,
   isInteractiveBotMessage,
   isNonOwnerChannelOrigin,
@@ -110,9 +111,14 @@ type ScheduleOccurrenceRecord = Item & {
   runId?: string;
 };
 
+export interface ScheduleRunNowOptions {
+  expectedVersion?: number;
+  origin?: Data;
+}
+
 export interface ScheduleToolHooks {
   onScheduleChanged?(scheduleId: string, exemptRunId?: string): void;
-  onRunNow?(scheduleId: string, requestId: string): { id?: string; runId?: string };
+  onRunNow?(scheduleId: string, requestId: string, options?: ScheduleRunNowOptions): { id?: string; runId?: string };
   recordControlAction?(entry: {
     runId: string;
     botId: string;
@@ -1119,7 +1125,11 @@ export async function executeScheduleTool(
     if (latest.version !== existing.version) throw new HostError('TOOL_TARGET_CHANGED');
     intent();
     const requestId = `tool-run-now:${run.id}:${latest.id}:${randomUUID().slice(0, 8)}`;
-    const triggered = hooks.onRunNow(latest.id, requestId);
+    const preservedOrigin = extractPreservedParentOrigin(run.request.origin);
+    const triggered = hooks.onRunNow(latest.id, requestId, {
+      expectedVersion: latest.version,
+      ...(Object.keys(preservedOrigin).length > 0 ? { origin: preservedOrigin } : {}),
+    });
     return {
       started: true,
       scheduleId: latest.id,

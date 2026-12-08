@@ -11,6 +11,7 @@ import { redactText } from '../diagnostics/redact';
 import { classifyChatGptUpstreamError, createChatGptSseUnwrapper } from './chatgpt-siwc-adapter';
 import { appendSystemBlocks, promptBlock, renderSystemSegments } from '../context/segments';
 import { ContinuationCompactor } from './continuation-compactor';
+import { safeJsonStringify } from '../../shared/json-surrogate-sanitizer';
 import { parseRetryAfterMs } from './model-compat';
 import {
   forwardPiCompactUpstream,
@@ -376,7 +377,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       const canonicalId = normalizePiToolCallId(id, protocol);
       if (canonicalId !== id) completedTools.add(canonicalId);
       if (!clientDisconnected && !response.writableEnded) {
-        response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ result }));
+        response.writeHead(200, { 'Content-Type': 'application/json' }).end(safeJsonStringify({ result }));
       }
       return;
     }

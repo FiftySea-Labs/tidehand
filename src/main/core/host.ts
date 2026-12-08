@@ -882,8 +882,7 @@ export function createCoreHost(
     compactionSummarizer: createHostCompactionSummarizer(models),
     skillLearningSynthesizer: createHostSkillLearningSynthesizer({ store, models, dataRoot: root, shutdownSignal }),
     scheduleChangeHook: (scheduleId, exemptRunId) => scheduler.onExternalChange(scheduleId, exemptRunId),
-    scheduleRunNowHook: (scheduleId, requestId) =>
-      scheduler.handlers['schedules.runNow']({ scheduleId, requestId }) as { id?: string; runId?: string },
+    scheduleRunNowHook: (id, requestId, options) => scheduler.runNow(id, requestId, options),
   });
 
   settings = createCoreSettings(root, store, () => awake, navigate, {

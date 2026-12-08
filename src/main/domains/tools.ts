@@ -42,7 +42,12 @@ import {
 import { executeMcpTool } from './tools/mcp-runner';
 import { MAX_HTML_PREVIEW_BYTES, RENDER_HTML_PREVIEW_SPEC } from './tools/presentation-tools';
 import { createToolReceiptWriter } from '../tools/receipts';
-import { buildRedactedInputPreview, buildRedactedOutputPreview, redactSummary } from '../tools/redaction';
+import {
+  buildRedactedInputPreview,
+  buildRedactedOutputPreview,
+  formatToolStepSummary,
+  unwrapDeferredToolInput,
+} from '../tools/redaction';
 import { createSecurityStampValidator } from './tools/security-stamps';
 import { isPlanModeReadOnlyTool } from './tools/tool-allowlists';
 import { formatToolStepLabel } from '../tools/step-labels';
@@ -808,14 +813,15 @@ export function createTools(
     });
     const foundMeta = mcp.find(effectiveName);
     const startedAt = Date.now();
-    const inputPreview = buildRedactedInputPreview(input);
+    const { effectiveInput } = unwrapDeferredToolInput(name, input);
+    const inputPreview = buildRedactedInputPreview(effectiveInput);
     const baseStep = {
       id: key,
       kind: (crossTools.has(effectiveName) ? 'child_run' : 'tool') as 'tool' | 'child_run',
       name: effectiveName,
       label: formatToolStepLabel(name, input, foundMeta?.server.name, foundMeta?.tool.name),
       startedAt,
-      summary: redactSummary(input),
+      summary: formatToolStepSummary(effectiveName, effectiveInput),
       ...(inputPreview ? { inputPreview } : {}),
     };
     receipt.markWaiting();
