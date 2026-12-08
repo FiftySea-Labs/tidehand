@@ -1015,10 +1015,11 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     return () => {
       offHostLink();
       poolRef.current?.stopAll();
-      for (const conn of connectionsByHostRef.current.values()) {
+      const activeConns = Array.from(connectionsByHostRef.current.values());
+      connectionsByHostRef.current.clear();
+      for (const conn of activeConns) {
         conn.close(1000, 'unmount');
       }
-      connectionsByHostRef.current.clear();
     };
   }, [rebuildMultiHostPool, switchHost]);
 

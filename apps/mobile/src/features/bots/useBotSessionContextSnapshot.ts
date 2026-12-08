@@ -28,6 +28,7 @@ export function useBotSessionContextSnapshot(params: {
 } {
   const { activeHostId, botId, sessionId, isOnline, connectionKind, versionKey, getConversationContext } = params;
   const resolvedConnectionKind = connectionKind ?? (isOnline ? 'online' : 'reconnecting');
+  const effectiveIsOnline = resolvedConnectionKind === 'online';
   const [sessionContextSnap, setSessionContextSnap] = useState<MobileSessionContextSnapshot | null>(null);
   const sessionUsageTick = useSessionUsageTick(activeHostId, sessionId);
 
@@ -82,14 +83,14 @@ export function useBotSessionContextSnapshot(params: {
   }, [activeHostId, botId, sessionId, resolvedConnectionKind, fetchSnapshot]);
 
   useEffect(() => {
-    if (!botId || !sessionId || !isOnline) return;
+    if (!botId || !sessionId || !effectiveIsOnline) return;
     throttleRef.current?.markInvoked();
     fetchSnapshot(botId, sessionId);
-  }, [botId, sessionId, isOnline, versionKey, fetchSnapshot]);
+  }, [activeHostId, botId, sessionId, effectiveIsOnline, versionKey, fetchSnapshot]);
 
-  const usageSessionKey = `${activeHostId ?? ''}:${botId ?? ''}:${sessionId ?? ''}:${isOnline ? '1' : '0'}`;
+  const usageSessionKey = `${activeHostId ?? ''}:${botId ?? ''}:${sessionId ?? ''}:${effectiveIsOnline ? '1' : '0'}`;
   useEffect(() => {
-    if (!botId || !sessionId || !isOnline) return;
+    if (!botId || !sessionId || !effectiveIsOnline) return;
     const prev = lastUsageRef.current;
     if (prev.key !== usageSessionKey) {
       lastUsageRef.current = { key: usageSessionKey, tick: sessionUsageTick };
@@ -98,7 +99,7 @@ export function useBotSessionContextSnapshot(params: {
     if (sessionUsageTick <= prev.tick) return;
     lastUsageRef.current = { key: usageSessionKey, tick: sessionUsageTick };
     throttleRef.current?.trigger();
-  }, [botId, sessionId, isOnline, usageSessionKey, sessionUsageTick]);
+  }, [botId, sessionId, effectiveIsOnline, usageSessionKey, sessionUsageTick]);
 
   return { sessionContextSnap, setSessionContextSnap };
 }

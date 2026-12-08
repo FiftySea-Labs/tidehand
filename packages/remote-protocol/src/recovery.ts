@@ -229,10 +229,11 @@ export class ConnectionRecoveryController {
       }
 
       if (!hadBgDrop && this.state.kind === 'online' && awayMs < APP_BACKGROUND_KEEP_MS) {
+        const probeEpoch = this.connectEpoch;
         const probeTimeoutMs =
           awayMs < APP_BACKGROUND_FAST_PROBE_MS ? FOREGROUND_PROBE_TIMEOUT_MS : FOREGROUND_SOFT_PROBE_TIMEOUT_MS;
         const alive = this.hooks.probeAlive ? await this.hooks.probeAlive(probeTimeoutMs).catch(() => false) : true;
-        if (alive) return;
+        if (alive || !this.shouldRebuildAfterFailedProbe(probeEpoch)) return;
       }
 
       // Away >= 120s, dropped in background, or failed ping probe: rebuild immediately.
@@ -281,10 +282,11 @@ export class ConnectionRecoveryController {
     // probe existing online link and rebuild immediately if stale, or cut backoff short.
     if (this.appState === 'background') return;
     if (this.state.kind === 'online') {
+      const probeEpoch = this.connectEpoch;
       const alive = this.hooks.probeAlive
         ? await this.hooks.probeAlive(FOREGROUND_PROBE_TIMEOUT_MS).catch(() => false)
         : true;
-      if (alive || this.stopped || this.isTerminalState() || this.network === 'none') return;
+      if (alive || !this.shouldRebuildAfterFailedProbe(probeEpoch)) return;
       this.disconnectTransport('network_moved');
       this.attempt = 0;
       await this.runConnect('network_moved');
@@ -359,6 +361,16 @@ export class ConnectionRecoveryController {
     return this.state.kind === 'revoked' || this.state.kind === 'protocol_incompatible';
   }
 
+  private shouldRebuildAfterFailedProbe(probeEpoch: number): boolean {
+    return (
+      !this.stopped &&
+      !this.isTerminalState() &&
+      this.network !== 'none' &&
+      this.appState !== 'background' &&
+      this.connectEpoch === probeEpoch
+    );
+  }
+
   private async runConnect(reason: 'initial' | 'retry' | 'foreground' | 'network_moved'): Promise<void> {
     if (this.stopped || this.connecting || this.isTerminalState()) return;
     if (reason === 'retry' && this.state.kind === 'online') return;
@@ -378,8 +390,15 @@ export class ConnectionRecoveryController {
     try {
       const result = await this.hooks.connect(reason, abort.signal);
       if (this.stopped || epoch !== this.connectEpoch || abort.signal.aborted) {
-        this.disconnectTransport('stale_connect');
+        // Only tear down transport if no newer connect epoch has taken over the active slot.
+        if (epoch === this.connectEpoch) {
+          this.disconnectTransport('stale_connect');
+        }
         return;
+      }
+      this.connecting = false;
+      if (this.connectAbort === abort) {
+        this.connectAbort = undefined;
       }
       this.clearRetryTimer();
       this.attempt = 0;

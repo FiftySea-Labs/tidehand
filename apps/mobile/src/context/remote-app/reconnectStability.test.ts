@@ -58,7 +58,7 @@ test('createMultiHostPool does not enter reconnect oscillation when handle.close
         return {
           mode,
           route: 'lan',
-          endpoint: '192.168.1.72:49218',
+          endpoint: '198.51.100.10:49218',
           probeAlive: async () => false,
           promoteToFull: async () => {},
           demoteToPresence: async () => {},
@@ -75,7 +75,7 @@ test('createMultiHostPool does not enter reconnect oscillation when handle.close
       alias: 'TideHome',
       hostPubKey: 'pk-lan-1',
       relayUrl: 'https://relay.tidehand.app',
-      lanHint: '192.168.1.72:49218',
+      lanHint: '198.51.100.10:49218',
       order: 0,
     };
     pool.addHost(profile);

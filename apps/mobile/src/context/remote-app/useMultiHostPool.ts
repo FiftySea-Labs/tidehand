@@ -285,6 +285,14 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
             /^\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?$/.test(cred.hostName.trim()))
         ) {
           const renamed = await hostManager.renameHost(cred.hostId, conn.ready.hostName).catch(() => null);
+          if (
+            poolRef.current !== poolInstance ||
+            signal?.aborted ||
+            connectionsByHostRef.current.get(profile.hostId) !== conn
+          ) {
+            conn.close(1000, 'attach_aborted');
+            throw new Error('TRANSPORT_ABORTED');
+          }
           if (renamed) {
             credsByHostRef.current.set(cred.hostId, renamed);
             profile.alias = renamed.hostName;
@@ -349,6 +357,23 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
                   .catch(() => null)
               : Promise.resolve(null),
           ]);
+          if (
+            poolRef.current !== poolInstance ||
+            signal?.aborted ||
+            connectionsByHostRef.current.get(profile.hostId) !== conn
+          ) {
+            offPresenceInbox();
+            if (presenceInboxRefreshTimer) {
+              clearTimeout(presenceInboxRefreshTimer);
+              presenceInboxRefreshTimer = null;
+            }
+            if (attentionCtrlsByHostRef.current.get(profile.hostId) === attCtrl) {
+              attCtrl.dispose();
+              attentionCtrlsByHostRef.current.delete(profile.hostId);
+            }
+            conn.close(1000, 'attach_aborted');
+            throw new Error('TRANSPORT_ABORTED');
+          }
           attCtrl.hydrate(attList);
           reconcileAttentionNotifications(profile.hostId, attList);
           poolInstance.updateHostAttentions(profile.hostId, attList);
@@ -473,7 +498,22 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
             return;
           }
           const mode: 'full' | 'presence' = poolInstance.activeHostId === hostId ? 'full' : 'presence';
-          const upgradedHandle = await attachConnectedSession(poolInstance, entry.profile, lanConn, mode);
+          let upgradedHandle: HostPoolConnectionHandle;
+          try {
+            upgradedHandle = await attachConnectedSession(poolInstance, entry.profile, lanConn, mode);
+          } catch (attachErr) {
+            if (connectionsByHostRef.current.get(hostId) !== currentConn) {
+              currentConn.close(1000, 'upgrade_failed_cleanup');
+            }
+            throw attachErr;
+          }
+          if (poolRef.current !== poolInstance || connectionsByHostRef.current.get(hostId) !== lanConn) {
+            upgradedHandle.close('upgrade_closed_during_attach');
+            if (connectionsByHostRef.current.get(hostId) !== currentConn) {
+              currentConn.close(1000, 'upgrade_failed_cleanup');
+            }
+            return;
+          }
           poolInstance.replaceHostHandle(hostId, upgradedHandle);
           syncPoolView();
         } catch {
@@ -539,7 +579,22 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
             return;
           }
           const mode: 'full' | 'presence' = poolInstance.activeHostId === hostId ? 'full' : 'presence';
-          const upgradedHandle = await attachConnectedSession(poolInstance, entry.profile, overlayConn, mode);
+          let upgradedHandle: HostPoolConnectionHandle;
+          try {
+            upgradedHandle = await attachConnectedSession(poolInstance, entry.profile, overlayConn, mode);
+          } catch (attachErr) {
+            if (connectionsByHostRef.current.get(hostId) !== currentConn) {
+              currentConn.close(1000, 'upgrade_failed_cleanup');
+            }
+            throw attachErr;
+          }
+          if (poolRef.current !== poolInstance || connectionsByHostRef.current.get(hostId) !== overlayConn) {
+            upgradedHandle.close('upgrade_closed_during_attach');
+            if (connectionsByHostRef.current.get(hostId) !== currentConn) {
+              currentConn.close(1000, 'upgrade_failed_cleanup');
+            }
+            return;
+          }
           poolInstance.replaceHostHandle(hostId, upgradedHandle);
           syncPoolView();
         } catch {
