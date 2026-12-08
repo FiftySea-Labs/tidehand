@@ -1,10 +1,143 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { WorkspaceFrameCache, type EffectiveAclView, type KeyValueStorage } from '@tidehand/remote-protocol';
+import {
+  decodeBase64Url,
+  encodeBase64Url,
+  WorkspaceFrameCache,
+  type EffectiveAclView,
+  type KeyValueStorage,
+} from '@tidehand/remote-protocol';
+import { nodeCryptoProvider } from '@tidehand/remote-protocol/node';
 import type { PairedHostCredential } from '@tidehand/remote-client';
 import type { SecretBackend } from '../desktop/secret-cache';
 
 export const REMOTE_CLIENT_SECRET_PREFIX = 'remote-client-host-';
+const DESKTOP_CACHE_KEY_SECRET_ID = 'remote-client-cache-key-v1';
+const ENCRYPTED_ENVELOPE_MARKER_RE = /["']enc["']\s*:\s*["']aes-256-gcm["']/;
+let tempFileSeq = 0;
+
+function nextTempFilePath(target: string): string {
+  return `${target}.${process.pid}.${Date.now()}.${++tempFileSeq}.tmp`;
+}
+
+interface EncryptedDiskCacheEnvelope {
+  v: 2;
+  enc: 'aes-256-gcm';
+  iv: string;
+  ct: string;
+}
+
+function buildDesktopCacheAadV2(slotId: string): Uint8Array {
+  return new TextEncoder().encode(`tidehand-desktop-cache-v2:${slotId}`);
+}
+
+/**
+ * AES-256-GCM encrypted KeyValueStorage wrapper for Desktop remote offline caches,
+ * backed by the OS keychain vault (`RemoteClientSecretVault`):
+ * - Cryptographically binds the canonical per-host file slot (`<host>.meta` / `<host>.pages`)
+ *   into AES-GCM AAD to prevent cross-host or cross-slot ciphertext transplant;
+ * - Fails closed on write when keychain is unavailable (never writes plaintext conversation cache);
+ * - Transparently reads legacy plaintext `0600` cache files and upgrades them to v2 ciphertext on next write;
+ * - Self-heals corrupt ciphertext envelopes by removing the damaged file and returning `null`.
+ */
+function createDesktopEncryptedKeyValueStorage(
+  inner: KeyValueStorage,
+  secrets: RemoteClientSecretVault,
+  resolveAadSlot: (key: string) => string,
+): KeyValueStorage {
+  let cachedKeyPromise: Promise<Uint8Array | null> | null = null;
+
+  async function resolveCacheKey(): Promise<Uint8Array | null> {
+    if (!cachedKeyPromise) {
+      cachedKeyPromise = (async () => {
+        try {
+          const existing = await secrets.get(DESKTOP_CACHE_KEY_SECRET_ID);
+          if (existing) {
+            const decoded = decodeBase64Url(existing);
+            if (decoded && decoded.byteLength === 32) return decoded;
+          }
+          const fresh = nodeCryptoProvider.randomBytes(32);
+          await secrets.set(DESKTOP_CACHE_KEY_SECRET_ID, encodeBase64Url(fresh));
+          return fresh;
+        } catch {
+          return null;
+        }
+      })();
+    }
+    const key = await cachedKeyPromise;
+    if (!key) cachedKeyPromise = null;
+    return key;
+  }
+
+  return {
+    async getItem(key: string): Promise<string | null> {
+      const raw = await Promise.resolve(inner.getItem(key));
+      if (!raw) return null;
+      try {
+        const parsed = JSON.parse(raw) as Partial<EncryptedDiskCacheEnvelope>;
+        if (
+          parsed?.v === 2 &&
+          parsed.enc === 'aes-256-gcm' &&
+          typeof parsed.iv === 'string' &&
+          typeof parsed.ct === 'string'
+        ) {
+          const cacheKey = await resolveCacheKey();
+          if (!cacheKey) {
+            // Keep intact ciphertext on disk if OS keychain is transiently locked.
+            return null;
+          }
+          const iv = decodeBase64Url(parsed.iv);
+          const ct = decodeBase64Url(parsed.ct);
+          if (!iv || !ct) {
+            await Promise.resolve(inner.removeItem(key)).catch(() => {});
+            return null;
+          }
+          const plainBytes = nodeCryptoProvider.aes256GcmDecrypt(
+            cacheKey,
+            iv,
+            ct,
+            buildDesktopCacheAadV2(resolveAadSlot(key)),
+          );
+          return new TextDecoder().decode(plainBytes);
+        }
+      } catch {
+        // Corrupt or key-mismatched encrypted envelope: self-heal below.
+      }
+      if (ENCRYPTED_ENVELOPE_MARKER_RE.test(raw)) {
+        await Promise.resolve(inner.removeItem(key)).catch(() => {});
+        return null;
+      }
+      // Backward-compatible read of pre-encryption legacy plaintext cache file.
+      return raw;
+    },
+
+    async setItem(key: string, value: string): Promise<void> {
+      const cacheKey = await resolveCacheKey();
+      if (!cacheKey) {
+        // Fail closed: never persist remote conversation caches in plaintext.
+        return;
+      }
+      const iv = nodeCryptoProvider.randomBytes(12);
+      const ct = nodeCryptoProvider.aes256GcmEncrypt(
+        cacheKey,
+        iv,
+        new TextEncoder().encode(value),
+        buildDesktopCacheAadV2(resolveAadSlot(key)),
+      );
+      const envelope: EncryptedDiskCacheEnvelope = {
+        v: 2,
+        enc: 'aes-256-gcm',
+        iv: encodeBase64Url(iv),
+        ct: encodeBase64Url(ct),
+      };
+      await Promise.resolve(inner.setItem(key, JSON.stringify(envelope)));
+    },
+
+    async removeItem(key: string): Promise<void> {
+      await Promise.resolve(inner.removeItem(key));
+    },
+  };
+}
 
 export type RemoteStartupTarget = { mode: 'local' } | { mode: 'last_used' } | { mode: 'host'; hostId: string };
 
@@ -37,7 +170,7 @@ export interface RemoteClientSecretVault {
 
 function atomicWriteJson(path: string, data: unknown): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
+  const tmp = nextTempFilePath(path);
   writeFileSync(tmp, JSON.stringify(data, null, 2), { encoding: 'utf8', mode: 0o600 });
   renameSync(tmp, path);
 }
@@ -218,7 +351,7 @@ export function createDesktopRemoteClientStorage(
     setItem(key: string, value: string): void {
       const target = keyToFilePath(key);
       mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
-      const tmp = `${target}.${process.pid}.${Date.now()}.tmp`;
+      const tmp = nextTempFilePath(target);
       writeFileSync(tmp, value, { encoding: 'utf8', mode: 0o600 });
       renameSync(tmp, target);
     },
@@ -230,7 +363,21 @@ export function createDesktopRemoteClientStorage(
     },
   };
 
-  const workspaceCache = new WorkspaceFrameCache(kvStorage);
+  function resolveAadSlot(key: string): string {
+    if (key.startsWith('tidehand:workspace-pages:v2:')) {
+      return `${safeFileSegment(key.slice('tidehand:workspace-pages:v2:'.length))}.pages`;
+    }
+    const hostId = key.startsWith('tidehand:workspace-meta:v2:')
+      ? key.slice('tidehand:workspace-meta:v2:'.length)
+      : key.startsWith('tidehand:workspace-frame:v1:')
+        ? key.slice('tidehand:workspace-frame:v1:'.length)
+        : key;
+    return `${safeFileSegment(hostId)}.meta`;
+  }
+
+  const workspaceCache = new WorkspaceFrameCache(
+    createDesktopEncryptedKeyValueStorage(kvStorage, options.secrets, resolveAadSlot),
+  );
 
   function normalizeStoredHost(entry: StoredRemoteHostIndexEntry): StoredRemoteHostIndexEntry {
     const acl = entry.lastEffectiveAcl as unknown as Record<string, unknown> | undefined;

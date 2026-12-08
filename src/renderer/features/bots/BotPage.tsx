@@ -2,7 +2,7 @@ import { resolveBotAvatar, resolveEntityAvatarState, type EntityAvatarConfig } f
 import { type StructuredContextRef } from '@tidehand/composer-kit';
 import { createEffect, createMemo, createSignal, onCleanup, Show } from 'solid-js';
 import { createKeyedEffect } from '../../ui/reactivity';
-import type { ControlActionRecord, Run } from '../../../shared/host';
+import type { Run } from '../../../shared/host';
 import {
   activeRunStatuses,
   createHostAction,
@@ -60,6 +60,7 @@ import {
   resolveAttachmentsWithBurnIn as resolveBurnedAttachments,
 } from './page/bot-page-actions';
 import { createRemoteBotRunOverlay, mergeRemoteRunOverlay } from './page/createRemoteRunOverlay';
+import { createBotConversationQueries } from './page/remote-bot-open';
 import { SecondarySessionPane } from './SecondarySessionPane';
 import { SessionPopover } from './SessionPopover';
 import type { SideQuestionEntry } from './SideQuestionView';
@@ -81,36 +82,12 @@ import './bots.css';
 export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspacePanel }) {
   const { t } = usePreferences();
   const remote = useRemoteContext();
-  const sessions = createHostQuery<Conversation[]>(
-    'conversations.list',
-    () => ({ botId: props.bot.id, includeArchived: true }),
-    true,
-  );
-  // Default to the latest active manual chat session so opening a BOT resumes smoothly.
-  const defaultSessionId = () => {
-    const list = sessions.data() ?? [];
-    return (
-      list.find((s) => !s.archived && (!s.purpose || s.purpose === 'chat'))?.id ?? list.find((s) => !s.archived)?.id
-    );
-  };
-  const selected = () => (props.sessionId === 'new' ? undefined : (props.sessionId ?? defaultSessionId()));
-  const session = () => sessions.data()?.find((item) => item.id === selected());
-  const messages = createHostQuery<ConversationPage>(
-    'conversations.page',
-    () => (selected() ? { botId: props.bot.id, sessionId: selected(), limit: 50 } : undefined),
-    true,
+  const { sessions, selected, session, messages, turnChanges, controlActions } = createBotConversationQueries(
+    remote,
+    () => props.bot.id,
+    () => props.sessionId,
   );
   const runs = createHostQuery<Run[]>('runs.list', () => ({ botId: props.bot.id, limit: 30 }), true);
-  const turnChanges = createHostQuery<TurnChangeSetSummary[]>(
-    'turnChanges.list',
-    () => (selected() ? { botId: props.bot.id, sessionId: selected() } : undefined),
-    true,
-  );
-  const controlActions = createHostQuery<ControlActionRecord[]>(
-    'controlActions.list',
-    () => (selected() ? { botId: props.bot.id, sessionId: selected() } : undefined),
-    true,
-  );
   const activeDelegations = createHostQuery<AsyncBotTaskItem[]>(
     'botTasks.list',
     () => (selected() ? { botId: props.bot.id, sessionId: selected(), includeTerminal: false } : undefined),

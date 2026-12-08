@@ -2,6 +2,16 @@ import { createEffect, createSignal, onCleanup } from 'solid-js';
 import { ACTIVE_RUN_STATUSES, type CoreHostActionName, type CoreHostActionSchemaMap } from '@tidehand/remote-protocol';
 import type { Data } from '../../shared/host';
 import {
+  deleteQueryCacheEntry,
+  getQueryCacheEntry,
+  getQueryCacheHostScope,
+  isSwrCacheableAction,
+  setQueryCacheEntry,
+  stableQueryKey,
+  subscribeQueryCacheHostScope,
+  subscribeQueryCacheKey,
+} from './query-cache';
+import {
   inferWatchDebounceMs,
   inferWatchedScopes,
   shouldRefreshForScopes,
@@ -10,6 +20,22 @@ import {
 
 const invalidation = new EventTarget();
 const inflightInvokes = new Map<string, Promise<unknown>>();
+const CACHE_PURGE_ERROR_CODES = new Set([
+  'ACL_FORBIDDEN',
+  'DEVICE_REVOKED',
+  'HOST_REVOKED',
+  'NOT_FOUND',
+  'BOT_NOT_FOUND',
+  'CONVERSATION_NOT_FOUND',
+  'GROUP_NOT_FOUND',
+]);
+
+export function subscribeHostInvalidation(listener: () => void): () => void {
+  invalidation.addEventListener('refresh', listener);
+  return () => {
+    invalidation.removeEventListener('refresh', listener);
+  };
+}
 
 export function desktopBridge() {
   const bridge = window.tidehand;
@@ -64,6 +90,10 @@ export interface HostQueryOptions {
   scopes?: readonly string[];
   /** Optional debounce override in milliseconds for watched events. */
   debounceMs?: number;
+  /** Controls host-scoped SWR caching (`'swr'` default for cacheable reads, `'none'` to disable). */
+  cache?: 'swr' | 'none';
+  /** Optional reactive gate that defers individual RPCs while a composite hydration is in flight. */
+  deferFetch?: () => boolean;
 }
 
 export function createHostQuery<T>(
@@ -72,14 +102,25 @@ export function createHostQuery<T>(
   watching = false,
   options?: HostQueryOptions,
 ) {
+  const [hostScope, setHostScope] = createSignal(getQueryCacheHostScope());
+  const unsubScope = subscribeQueryCacheHostScope((next) => setHostScope(next));
   const [state, setState] = createSignal<{ key?: string; data?: T; error?: unknown; loading: boolean }>({
     loading: false,
   });
   const [generation, setGeneration] = createSignal(0);
   const refresh = () => setGeneration((current) => current + 1);
-  const currentKey = () => {
+  const cacheMode = options?.cache;
+
+  const isSwrForInput = (input: Data | undefined): boolean => {
+    if (cacheMode === 'none') return false;
+    if (cacheMode === 'swr') return input !== undefined;
+    return input !== undefined && isSwrCacheableAction(action, input);
+  };
+
+  const currentScopedKey = () => {
     const input = params();
-    return input === undefined ? undefined : JSON.stringify(input);
+    if (input === undefined) return undefined;
+    return `${hostScope()}\u0000${stableQueryKey(input)}`;
   };
 
   const watchedScopes = options?.scopes ?? inferWatchedScopes(action);
@@ -98,65 +139,156 @@ export function createHostQuery<T>(
     : undefined;
   invalidation.addEventListener('refresh', refresh);
   let lastVersion = 0;
-  let lastKey: string | undefined;
+  let lastScopedKey: string | undefined;
+  let lastGeneration = 0;
+  let unsubKey: (() => void) | undefined;
   onCleanup(() => {
     ++lastVersion;
     invalidation.removeEventListener('refresh', refresh);
     unsubscribe?.();
+    unsubScope();
+    unsubKey?.();
     clearTimeout(streamTimer);
   });
   createEffect(
-    () => ({ input: params(), generation: generation() }),
-    ({ input }) => {
+    () => ({
+      input: params(),
+      scope: hostScope(),
+      generation: generation(),
+      deferred: Boolean(options?.deferFetch?.()),
+    }),
+    ({ input, scope, generation: gen, deferred }) => {
       const version = ++lastVersion;
+      const isExplicitRefresh = gen !== lastGeneration;
+      lastGeneration = gen;
+      unsubKey?.();
+      unsubKey = undefined;
+
       if (input === undefined || !desktopBridge()) {
-        lastKey = undefined;
+        lastScopedKey = undefined;
         setState({ loading: false });
         return;
       }
-      const key = JSON.stringify(input);
-      const isNewKey = lastKey !== key;
-      if (isNewKey) setState({ key, loading: true });
-      lastKey = key;
-      void invokeCoalesced<T>(action, input, key).then(
-        (raw) => {
-          if (version !== lastVersion) return;
+
+      const paramsKey = stableQueryKey(input);
+      const scopedKey = `${scope}\u0000${paramsKey}`;
+      const isNewKey = lastScopedKey !== scopedKey;
+      lastScopedKey = scopedKey;
+      const swrEnabled = isSwrForInput(input);
+      const cached = swrEnabled ? getQueryCacheEntry<T>(action, paramsKey, scope) : undefined;
+
+      if (swrEnabled) {
+        unsubKey = subscribeQueryCacheKey(scope, action, paramsKey, (entry) => {
+          if (lastScopedKey !== scopedKey) return;
           setState((prev) => {
-            const stabilized = isNewKey ? raw : stabilizeQueryData(prev.data, raw);
-            if (
-              !isNewKey &&
-              prev.key === key &&
-              prev.data === stabilized &&
-              prev.error === undefined &&
-              !prev.loading
-            ) {
+            const stabilized =
+              prev.key === scopedKey && prev.data !== undefined
+                ? stabilizeQueryData(prev.data, entry.data as T)
+                : (entry.data as T);
+            if (prev.key === scopedKey && prev.data === stabilized && prev.error === undefined && !prev.loading) {
               return prev;
             }
-            return { key, data: stabilized, loading: false };
+            return { key: scopedKey, data: stabilized, loading: false };
+          });
+        });
+      }
+
+      if (deferred && !isExplicitRefresh) {
+        if (cached) {
+          setState((prev) => {
+            const stabilized =
+              prev.key === scopedKey && prev.data !== undefined
+                ? stabilizeQueryData(prev.data, cached.data)
+                : cached.data;
+            return { key: scopedKey, data: stabilized, loading: false };
+          });
+        } else if (isNewKey) {
+          setState({ key: scopedKey, loading: true });
+        }
+        return;
+      }
+
+      if (cached && !isExplicitRefresh && cached.freshUntil > Date.now()) {
+        setState((prev) => {
+          const stabilized =
+            prev.key === scopedKey && prev.data !== undefined
+              ? stabilizeQueryData(prev.data, cached.data)
+              : cached.data;
+          if (prev.key === scopedKey && prev.data === stabilized && prev.error === undefined && !prev.loading) {
+            return prev;
+          }
+          return { key: scopedKey, data: stabilized, loading: false };
+        });
+        return;
+      }
+
+      if (isNewKey) {
+        if (cached) {
+          setState({ key: scopedKey, data: cached.data, loading: false });
+        } else {
+          setState({ key: scopedKey, loading: true });
+        }
+      }
+
+      void invokeCoalesced<T>(action, input, scopedKey).then(
+        (raw) => {
+          if (version !== lastVersion) return;
+          if (getQueryCacheHostScope() !== scope) return;
+          if (swrEnabled) {
+            setQueryCacheEntry(action, paramsKey, raw, { hostScope: scope, notify: false });
+          }
+          setState((prev) => {
+            const hasPrevForKey = prev.key === scopedKey && prev.data !== undefined;
+            const stabilized = hasPrevForKey ? stabilizeQueryData(prev.data, raw) : raw;
+            if (prev.key === scopedKey && prev.data === stabilized && prev.error === undefined && !prev.loading) {
+              return prev;
+            }
+            return { key: scopedKey, data: stabilized, loading: false };
           });
         },
         (error: unknown) => {
-          if (version === lastVersion) setState({ key, error, loading: false });
+          if (version !== lastVersion) return;
+          const shouldPurgeCached = error instanceof HostFailure && CACHE_PURGE_ERROR_CODES.has(error.code);
+          if (shouldPurgeCached && swrEnabled) {
+            deleteQueryCacheEntry(action, paramsKey, scope);
+          }
+          setState((prev) => ({
+            key: scopedKey,
+            ...(!shouldPurgeCached && prev.key === scopedKey && prev.data !== undefined ? { data: prev.data } : {}),
+            error,
+            loading: false,
+          }));
         },
       );
     },
   );
   return {
     data: () => {
-      const key = currentKey();
+      const sk = currentScopedKey();
+      if (sk === undefined) return undefined;
       const s = state();
-      return key !== undefined && s.key === key ? s.data : undefined;
+      if (s.key === sk && s.data !== undefined) return s.data;
+      const input = params();
+      if (isSwrForInput(input)) {
+        return getQueryCacheEntry<T>(action, stableQueryKey(input!), hostScope())?.data;
+      }
+      return undefined;
     },
     error: () => {
-      const key = currentKey();
+      const sk = currentScopedKey();
       const s = state();
-      return key !== undefined && s.key === key ? s.error : undefined;
+      return sk !== undefined && s.key === sk ? s.error : undefined;
     },
     loading: () => {
-      const key = currentKey();
-      if (key === undefined || !desktopBridge()) return false;
+      const sk = currentScopedKey();
+      if (sk === undefined || !desktopBridge()) return false;
       const s = state();
-      return s.key === key ? s.loading : true;
+      if (s.key === sk) return s.loading;
+      const input = params();
+      if (isSwrForInput(input) && getQueryCacheEntry<T>(action, stableQueryKey(input!), hostScope()) !== undefined) {
+        return false;
+      }
+      return true;
     },
     refresh,
   };

@@ -1,5 +1,5 @@
 import type { AvatarLiveState } from '@tidehand/avatar-kit';
-import type { UnifiedInboxSnapshot } from '@tidehand/remote-protocol';
+import type { UnifiedInboxSnapshot, WorkspaceFrameDocument } from '@tidehand/remote-protocol';
 import { createEffect, createMemo, createSignal, onCleanup, Show } from 'solid-js';
 import type { DiagnosticsState } from '../../shared/diagnostics';
 import type { Run } from '../../shared/host';
@@ -36,6 +36,7 @@ import { AppDialogs, type AppDialogKind } from './AppDialogs';
 import { AppPreviewContent } from './AppPreviewContent';
 import { DesktopContent } from './DesktopContent';
 import { createHostQuery, desktopBridge, invoke, refreshHostViews } from './host';
+import { clearQueryCacheForHost, hydrateQueryCacheFromOfflineDocument, setQueryCacheHostScope } from './query-cache';
 import { stabilizeQueryData } from './query-stabilizer';
 import { EntityActionsProvider } from './EntityActionsContext';
 import { RemoteContextProvider } from './remote-context';
@@ -150,6 +151,56 @@ export function App() {
   const remoteHosts = () => remoteClientsState()?.hosts ?? [];
   const activeRemoteHost = () =>
     activeHostId() === 'local' ? undefined : remoteHosts().find((h) => h.hostId === activeHostId());
+  const hydratedOfflineHosts = new Set<string>();
+  let knownRemoteHostIds = new Set<string>();
+  const aclSignatureByHost = new Map<string, string>();
+  createEffect(
+    () => ({
+      hostId: activeHostId(),
+      hostSignatures: remoteHosts().map((h) => ({
+        hostId: h.hostId,
+        aclSig: `${h.effectiveAcl?.aclVersion ?? -1}:${h.effectiveAcl?.preset ?? ''}:${h.effectiveAcl?.isOwner ? '1' : '0'}`,
+      })),
+      revokedHostId: remoteClientsState()?.lastRevokedHostId,
+    }),
+    ({ hostId, hostSignatures, revokedHostId }) => {
+      setQueryCacheHostScope(hostId);
+      const nextSet = new Set(hostSignatures.map((item) => item.hostId));
+      for (const prevId of knownRemoteHostIds) {
+        if (!nextSet.has(prevId)) {
+          clearQueryCacheForHost(prevId);
+          hydratedOfflineHosts.delete(prevId);
+          aclSignatureByHost.delete(prevId);
+        }
+      }
+      for (const { hostId: id, aclSig } of hostSignatures) {
+        const prevSig = aclSignatureByHost.get(id);
+        if (prevSig !== undefined && prevSig !== aclSig) {
+          clearQueryCacheForHost(id);
+          hydratedOfflineHosts.delete(id);
+        }
+        aclSignatureByHost.set(id, aclSig);
+      }
+      if (revokedHostId && !nextSet.has(revokedHostId)) {
+        clearQueryCacheForHost(revokedHostId);
+        hydratedOfflineHosts.delete(revokedHostId);
+        aclSignatureByHost.delete(revokedHostId);
+      }
+      knownRemoteHostIds = nextSet;
+      if (desktop && hostId !== 'local' && !hydratedOfflineHosts.has(hostId)) {
+        hydratedOfflineHosts.add(hostId);
+        void invoke<WorkspaceFrameDocument | null>('remoteClients.getOfflineCache', { hostId })
+          .then((doc) => {
+            if (doc && knownRemoteHostIds.has(hostId)) {
+              hydrateQueryCacheFromOfflineDocument(hostId, doc);
+            }
+          })
+          .catch(() => {
+            hydratedOfflineHosts.delete(hostId);
+          });
+      }
+    },
+  );
   const canCreateInActiveHost = () => {
     const remote = activeRemoteHost();
     if (!remote) return true;
@@ -243,6 +294,7 @@ export function App() {
     }
     try {
       await invoke('remoteClients.selectHost', { hostId });
+      setQueryCacheHostScope(hostId);
       refreshHostViews();
       if (page() === 'bots' || page() === 'flows') go('');
     } catch {

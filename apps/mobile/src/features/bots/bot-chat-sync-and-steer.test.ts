@@ -201,3 +201,55 @@ test('mobile botChatStore steerOrQueue subscribes to run topic on fallback when 
     ctrl.dispose();
   }
 });
+
+test('mobile botChatStore composite bot loader forwards ifNoneMatch/ifNoneMatchSessionId and handles pageUnchanged 304', async () => {
+  const mock = createMockRpc(async (action, input) => {
+    if (action === 'conversations.openBot') {
+      if (input?.ifNoneMatch === 'etag-s1' && input?.ifNoneMatchSessionId === 'sess-1') {
+        return {
+          sessions: [{ id: 'sess-1', botId: 'bot-1', title: 'Main', updatedAt: 100 }],
+          activeSessionId: 'sess-1',
+          page: null,
+          pageUnchanged: true,
+          etag: 'etag-s1',
+          activeRuns: [],
+          latestFailedRun: null,
+        };
+      }
+      return {
+        sessions: [{ id: 'sess-1', botId: 'bot-1', title: 'Main', updatedAt: 100 }],
+        activeSessionId: 'sess-1',
+        etag: 'etag-s1',
+        page: {
+          items: [{ id: 'm1', seq: 1, role: 'user', text: 'hello', createdAt: 100 }],
+          hasMore: false,
+        },
+        activeRuns: [],
+        latestFailedRun: null,
+      };
+    }
+    return {};
+  });
+
+  const ctrl = createBotChatController(mock.client);
+  try {
+    const first = await ctrl.openBot('bot-1');
+    assert.equal(first.pageUnchanged, undefined);
+    assert.equal(first.page?.messages.length, 1);
+    assert.equal(first.page?.etag, 'etag-s1');
+
+    const second = await ctrl.openBot('bot-1', undefined, 30, {
+      ifNoneMatch: 'etag-s1',
+      ifNoneMatchSessionId: 'sess-1',
+    });
+    assert.equal(second.pageUnchanged, true);
+    assert.equal(second.page, undefined);
+    assert.equal(second.etag, 'etag-s1');
+    assert.equal(second.activeSessionId, 'sess-1');
+    const secondCall = mock.calls.at(-1);
+    assert.equal(secondCall?.input?.ifNoneMatch, 'etag-s1');
+    assert.equal(secondCall?.input?.ifNoneMatchSessionId, 'sess-1');
+  } finally {
+    ctrl.dispose();
+  }
+});
