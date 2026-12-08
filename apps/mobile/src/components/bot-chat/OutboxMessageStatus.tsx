@@ -31,7 +31,7 @@ export const OutboxMessageStatus = React.memo(function OutboxMessageStatus(props
     return (
       <View style={[styles.container, { maxWidth }]} testID="chat.outboxStatus.failed">
         <View style={styles.captionRow}>
-          <Reicon name="alertCircle" color={theme.colors.danger} size={13} boxSize={15} />
+          <Reicon name="alertCircle" color={theme.colors.danger} size={14} boxSize={16} />
           <Text style={[styles.captionText, { color: theme.colors.textSecondary }]} numberOfLines={2}>
             {caption}
           </Text>
@@ -107,7 +107,7 @@ export const OutboxMessageStatus = React.memo(function OutboxMessageStatus(props
 const styles = StyleSheet.create({
   container: {
     alignSelf: 'flex-end',
-    marginTop: 6,
+    marginTop: 4,
     paddingHorizontal: 4,
     gap: 4,
     alignItems: 'flex-end',
@@ -116,7 +116,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'flex-end',
-    gap: 5,
+    gap: 4,
   },
   pendingText: {
     fontSize: 12,
@@ -127,7 +127,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'flex-start',
     justifyContent: 'flex-end',
-    gap: 5,
+    gap: 4,
   },
   captionText: {
     fontSize: 12,

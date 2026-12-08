@@ -280,7 +280,7 @@ export function createScheduler(store: Store, runtime: Runtime, domains: Domains
       const late = timestamp - point.at;
       const coldGraceWindow = Math.max(tolerance, STARTUP_MISFIRE_GRACE_MS);
       const optInOnceCatchUp = rule.frequency === 'once' && rule.catchUp === true;
-      const withinStartupGrace = cold && late > 0 && late <= coldGraceWindow && !optInOnceCatchUp;
+      const withinStartupGrace = cold && rule.frequency !== 'once' && late > 0 && late <= coldGraceWindow;
       const missed = withinStartupGrace ? false : late > tolerance || (cold && late > 0);
       const catchUp = missed && optInOnceCatchUp && late <= oneDay;
       if (missed && !catchUp) {

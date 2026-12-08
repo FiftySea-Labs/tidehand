@@ -176,6 +176,17 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
       credsByHostRef.current.clear();
       for (const h of hosts) credsByHostRef.current.set(h.hostId, h);
 
+      // Clean up any orphaned cache entries (meta/pages, collapse prefs, drafts, outbox) left behind by hosts no longer paired,
+      // including when the final paired host is removed (`validHostIds === []`).
+      const validHostIds = hosts.map((h) => h.hostId);
+      void workspaceCache.retainHosts(validHostIds).catch(() => {});
+      void useRosterPrefsStore
+        .getState()
+        .retainHosts(validHostIds)
+        .catch(() => {});
+      void draftStore.retainHosts(validHostIds).catch(() => {});
+      void durableOutbox.retainHosts(validHostIds).catch(() => {});
+
       if (hosts.length === 0) {
         poolRef.current = null;
         activeHostRef.current = null;
@@ -185,16 +196,6 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
         setBootReady(true);
         return;
       }
-
-      // Clean up any orphaned cache entries (meta/pages, collapse prefs, drafts, outbox) left behind by hosts no longer paired.
-      const validHostIds = hosts.map((h) => h.hostId);
-      void workspaceCache.retainHosts(validHostIds).catch(() => {});
-      void useRosterPrefsStore
-        .getState()
-        .retainHosts(validHostIds)
-        .catch(() => {});
-      void draftStore.retainHosts(validHostIds).catch(() => {});
-      void durableOutbox.retainHosts(validHostIds).catch(() => {});
 
       const storedActive = await hostManager.getActiveHost().catch(() => null);
       if (poolBuildEpochRef.current !== buildEpoch) return;

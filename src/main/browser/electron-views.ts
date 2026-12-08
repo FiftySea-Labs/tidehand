@@ -18,6 +18,7 @@ import {
   escapeBrowserChromeHtml as escapeHtml,
   isAllowedBrowserPermission,
   isAllowedBrowserViewUrl,
+  isBrowserWindowWatched,
   probeWebContentsHasUnsentDraft,
   resolveBrowserPagePreloadPath,
   shouldActivateNewBrowserTab,
@@ -586,15 +587,8 @@ export function createElectronBrowserController(options?: {
     return profileViews(profileKey).length + [...dormant.values()].filter((d) => d.profileKey === profileKey).length;
   }
 
-  function isProfileWindowWatched(profileKey: string): boolean {
-    return Boolean(
-      visibleWindow &&
-        !visibleWindow.isDestroyed() &&
-        visibleProfileKey === profileKey &&
-        (typeof visibleWindow.isVisible !== 'function' || visibleWindow.isVisible()) &&
-        (typeof visibleWindow.isMinimized !== 'function' || !visibleWindow.isMinimized()),
-    );
-  }
+  const isProfileWindowWatched = (profileKey: string): boolean =>
+    isBrowserWindowWatched(visibleWindow, visibleProfileKey, profileKey);
 
   function evictOneIdleProfileTab(profileKey: string): boolean {
     const oldest = profileViews(profileKey)
@@ -654,6 +648,7 @@ export function createElectronBrowserController(options?: {
     wc.setAudioMuted(true);
     wc.on('did-navigate', () => {
       entry.fallbackUrl = wc.getURL() || entry.fallbackUrl;
+      entry.hasUnsentDraft = false;
       pushChromeState();
       options?.onStateChanged?.();
     });

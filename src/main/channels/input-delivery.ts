@@ -61,8 +61,10 @@ export function deliverImInputAttention(params: {
   redactForChannel: (channelId: string, text: string) => string;
   getAttention: (attentionId: string) => { status: string } | undefined;
   numericInteractions: NumericInteractionRouter;
+  onRegisterThread?: (attentionId: string, threadId: string) => void;
 }): void {
-  const { store, channel, driver, run, record, redactForChannel, getAttention, numericInteractions } = params;
+  const { store, channel, driver, run, record, redactForChannel, getAttention, numericInteractions, onRegisterThread } =
+    params;
   const isGroup = run.request.origin?.chatType === 'group';
   const targetChatId = isGroup
     ? channel.ownerDmChatId
@@ -102,9 +104,14 @@ export function deliverImInputAttention(params: {
   }
 
   const redactedQuestion = redactForChannel(channel.id, spec.question);
+  const redactedOptions = spec.options.map((opt) => ({
+    ...opt,
+    label: redactForChannel(channel.id, opt.label),
+    ...(opt.description ? { description: redactForChannel(channel.id, opt.description) } : {}),
+  }));
   const registerNumericSlot = () => {
     const live = getAttention(record.id);
-    if (!live || live.status !== 'pending') return;
+    if (live?.status !== 'pending') return;
     numericInteractions.register({
       kind: 'input',
       attentionId: record.id,
@@ -117,6 +124,9 @@ export function deliverImInputAttention(params: {
       allowFreeform: spec.allowFreeform,
       expiresAt: record.expiresAt,
     });
+    if (targetThreadId) {
+      onRegisterThread?.(record.id, targetThreadId);
+    }
   };
 
   const inputCardDriver = driver as InputCardCapableDriver;
@@ -128,7 +138,7 @@ export function deliverImInputAttention(params: {
           attentionId: record.id,
           executorName,
           question: redactedQuestion,
-          options: spec.options,
+          options: redactedOptions,
           multiSelect: spec.multiSelect,
           allowFreeform: spec.allowFreeform,
           expiresAt: record.expiresAt,
@@ -140,13 +150,14 @@ export function deliverImInputAttention(params: {
     return;
   }
 
-  const promptText = formatNumericInputPrompt({
+  const rawPromptText = formatNumericInputPrompt({
     executorName,
     question: redactedQuestion,
-    options: spec.options,
+    options: redactedOptions,
     multiSelect: spec.multiSelect,
     allowFreeform: spec.allowFreeform,
   });
+  const promptText = redactForChannel(channel.id, rawPromptText);
   void sendChannelText(driver, targetChatId, promptText, undefined, targetThreadId)
     .then(registerNumericSlot)
     .catch(() => {});

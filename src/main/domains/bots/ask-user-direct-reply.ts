@@ -9,12 +9,14 @@
 
 import { parseMentionTokens, renderMentionDisplayText, type StructuredContextRef } from '@tidehand/composer-kit';
 import type { Data, Store } from '../../../shared/host';
+import { STORE_TABLES } from '../../../shared/store-tables';
 import {
   findEligibleAskUserForMessage,
   resolveAskUserByMessageForStore,
   type AskUserDirectReplyResolution,
   type AskUserDirectReplyTarget,
 } from '../../runtime/attention';
+import type { ConversationRequest } from './types';
 
 const MAX_DIRECT_REPLY_CHARS = 16_000;
 
@@ -108,4 +110,46 @@ export function tryResolvePendingAskUserByMessage(
     renderedText,
     rawText: params.rawText,
   });
+}
+
+export function tryHandleDirectReplyInSend(
+  store: Store,
+  params: DirectReplyPayloadCheck & {
+    requestedSession?: string;
+    botId: string;
+    sessionId: string;
+    requestKey: string;
+    fingerprint: string;
+    messageText: string;
+    callerPrincipalId: string;
+    callerOrigin?: Data;
+    makeMessageId: () => string;
+    persistUserMessage: (messageId: string, runId: string, answeredAttentionId: string) => void;
+  },
+): { sessionId: string; messageId: string; runId: string; resolvedAttentionId: string } | undefined {
+  if (!params.requestedSession || !isEligibleDirectReplyPayload(params)) return undefined;
+  const directMessageId = params.makeMessageId();
+  const resolved = tryResolvePendingAskUserByMessage(store, {
+    botId: params.botId,
+    sessionId: params.sessionId,
+    requestId: params.requestKey,
+    messageId: directMessageId,
+    rawText: params.messageText,
+    callerPrincipalId: params.callerPrincipalId,
+    callerOrigin: params.callerOrigin,
+  });
+  if (!resolved) return undefined;
+  params.persistUserMessage(directMessageId, resolved.sessionRunId, resolved.attentionId);
+  const result = {
+    sessionId: params.sessionId,
+    messageId: directMessageId,
+    runId: resolved.sessionRunId,
+    resolvedAttentionId: resolved.attentionId,
+  };
+  store.put<ConversationRequest>(STORE_TABLES.conversation_requests, {
+    id: `${params.botId}:${params.requestKey}`,
+    fingerprint: params.fingerprint,
+    ...result,
+  });
+  return result;
 }

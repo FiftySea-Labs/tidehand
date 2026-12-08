@@ -154,3 +154,21 @@ export async function probeWebContentsHasUnsentDraft(
     if (timer !== undefined) clearTimeout(timer);
   }
 }
+
+/**
+ * Returns true when the given browser profile's visible takeover window is currently
+ * shown and not minimized, meaning background agent tabs should not steal focus.
+ */
+export function isBrowserWindowWatched(
+  win: Pick<Electron.BrowserWindow, 'isDestroyed' | 'isVisible' | 'isMinimized'> | null,
+  visibleProfileKey: string | null,
+  profileKey: string,
+): boolean {
+  return Boolean(
+    win &&
+      !win.isDestroyed() &&
+      visibleProfileKey === profileKey &&
+      (typeof win.isVisible !== 'function' || win.isVisible()) &&
+      (typeof win.isMinimized !== 'function' || !win.isMinimized()),
+  );
+}

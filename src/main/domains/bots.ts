@@ -67,7 +67,11 @@ import type { RunCapabilityProbes } from '../capabilities/evaluate-run';
 import type { MemorySnapshot } from '../context/memory-helpers';
 import { createTurnContextSessionStore } from '../context/turn-context';
 import { removeSessionMemorySnapshots } from './memory-prompt';
-import { isEligibleDirectReplyPayload, tryResolvePendingAskUserByMessage } from './bots/ask-user-direct-reply';
+import {
+  isEligibleDirectReplyPayload,
+  tryHandleDirectReplyInSend,
+  tryResolvePendingAskUserByMessage,
+} from './bots/ask-user-direct-reply';
 import { createBotAutoCompactor } from './bots/auto-compaction';
 import { deleteBotCascade, previewBotDeletion } from './bots/bot-deletion';
 import {
@@ -360,47 +364,26 @@ export function createBots(
             undefined,
             { ownerPrincipalId: callerPrincipalId, visibility: requestedVisibility },
           );
-      if (
-        requestedSession &&
-        isEligibleDirectReplyPayload({
-          rawText,
-          hasAttachments: rawAttachments.length > 0,
-          hasReplyToMessageId: Boolean(replyToMessageId),
-          hasModelOverride: Boolean(modelOverride),
-          isRetry: Boolean(retry),
-          contextRefs,
-        })
-      ) {
-        const directMessageId = id();
-        const resolved = tryResolvePendingAskUserByMessage(store, {
-          botId,
-          sessionId: session.id,
-          requestId: key,
-          messageId: directMessageId,
-          rawText: messageText,
-          callerPrincipalId,
-          callerOrigin: explicitOrigin,
-        });
-        if (resolved) {
-          writeMessage(session, 'user', messageText, {
-            id: directMessageId,
-            runId: resolved.sessionRunId,
-            answeredAttentionId: resolved.attentionId,
-          });
-          const result = {
-            sessionId: session.id,
-            messageId: directMessageId,
-            runId: resolved.sessionRunId,
-            resolvedAttentionId: resolved.attentionId,
-          };
-          store.put<ConversationRequest>(STORE_TABLES.conversation_requests, {
-            id: botId + ':' + key,
-            fingerprint,
-            ...result,
-          });
-          return result;
-        }
-      }
+      const directReplyResult = tryHandleDirectReplyInSend(store, {
+        requestedSession,
+        botId,
+        sessionId: session.id,
+        requestKey: key,
+        fingerprint,
+        rawText,
+        messageText,
+        hasAttachments: rawAttachments.length > 0,
+        hasReplyToMessageId: Boolean(replyToMessageId),
+        hasModelOverride: Boolean(modelOverride),
+        isRetry: Boolean(retry),
+        contextRefs,
+        callerPrincipalId,
+        callerOrigin: explicitOrigin,
+        makeMessageId: id,
+        persistUserMessage: (messageId, runId, answeredAttentionId) =>
+          writeMessage(session, 'user', messageText, { id: messageId, runId, answeredAttentionId }),
+      });
+      if (directReplyResult) return directReplyResult;
       const oldMessageId = retry?.request.input?.messageId;
       if (
         retry &&

@@ -15,6 +15,7 @@ import type {
 import {
   isTransientOutboxError,
   mergeOutboxWithProjectedMessages,
+  reconcileMessagesBySessionWithOutbox,
   type DurableOutboxStore,
 } from '../../features/bots/durableOutbox';
 import { buildMobileClientContext } from '../../features/location/locationClient';
@@ -437,27 +438,12 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
     [activeHostRef, durableOutbox, setMessagesBySession],
   );
 
-  // Subscribe to outbox state transitions so `'queued_offline' -> 'sending' -> 'failed'` updates render live.
+  // Subscribe to outbox state transitions so `'queued_offline' -> 'sending' -> 'failed'` and entry removals render live.
   useEffect(() => {
     return durableOutbox.subscribe((changedHostId) => {
       if (activeHostRef.current?.hostId !== changedHostId) return;
-      const entriesBySession = new Map<string, ReturnType<typeof durableOutbox.listHost>>();
-      for (const entry of durableOutbox.listHost(changedHostId)) {
-        const list = entriesBySession.get(entry.sessionId);
-        if (list) list.push(entry);
-        else entriesBySession.set(entry.sessionId, [entry]);
-      }
-      if (entriesBySession.size === 0) return;
-      setMessagesBySession((prev) => {
-        let changed = false;
-        const next = { ...prev };
-        for (const [sid, list] of entriesBySession) {
-          const merged = mergeOutboxWithProjectedMessages(prev[sid] ?? [], list);
-          next[sid] = merged;
-          changed = true;
-        }
-        return changed ? next : prev;
-      });
+      const hostEntries = durableOutbox.listHost(changedHostId);
+      setMessagesBySession((prev) => reconcileMessagesBySessionWithOutbox(prev, hostEntries));
     });
   }, [activeHostRef, durableOutbox, setMessagesBySession]);
 
@@ -776,9 +762,16 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
         void flushHostOutbox(hostId);
         return { delivery: 'queued_offline', outboxEntryId: entry.id };
       }
+      const clientRequestId = `req-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
       let res: Awaited<ReturnType<typeof ctrl.steerOrQueue>>;
       try {
-        res = await ctrl.steerOrQueue({ botId, sessionId, runId, text: trimmed });
+        res = await ctrl.steerOrQueue({
+          botId,
+          sessionId,
+          runId,
+          text: trimmed,
+          requestId: clientRequestId,
+        });
       } catch (err) {
         if (hostId && isTransientOutboxError(err)) {
           const entry = await durableOutbox.enqueue({
@@ -786,6 +779,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
             botId,
             sessionId,
             text: trimmed,
+            clientRequestId,
           });
           syncSessionOutboxMessages(hostId, botId, sessionId);
           return { delivery: 'queued_offline', outboxEntryId: entry.id };

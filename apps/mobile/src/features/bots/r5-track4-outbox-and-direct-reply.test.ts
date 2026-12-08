@@ -8,6 +8,7 @@ import {
   DURABLE_OUTBOX_KEY_PREFIX,
   isTransientOutboxError,
   mergeOutboxWithProjectedMessages,
+  reconcileMessagesBySessionWithOutbox,
 } from './durableOutbox';
 
 function makeMemoryStorage() {
@@ -69,6 +70,55 @@ test('R5-17②③: durableOutbox.retainHosts prunes orphan hosts and supports st
 
   await outbox.cancelEntry(entry.id);
   assert.equal(outbox.getEntry(entry.id), undefined);
+
+  // P1-4a: retryEntry strictly requires status === 'failed' && deliveryAcceptedAt === undefined.
+  const queued = await outbox.enqueue({ hostId: 'host-active', botId: 'bot-1', sessionId: 'sess-1', text: 'Queued' });
+  assert.equal(await outbox.retryEntry(queued.id), undefined);
+  await outbox.markSending(queued.id);
+  assert.equal(await outbox.retryEntry(queued.id), undefined);
+  await outbox.markAccepted(queued.id, { messageId: 'msg-acc-1', runId: 'run-acc-1' });
+  assert.equal(await outbox.retryEntry(queued.id), undefined);
+  assert.equal(outbox.getEntry(queued.id)?.status, 'sending');
+  assert.notEqual(outbox.getEntry(queued.id)?.deliveryAcceptedAt, undefined);
+
+  // P1-4b: reconcileMessagesBySessionWithOutbox strips stale outbox bubbles when the last entry clears.
+  const staleBubble = mergeOutboxWithProjectedMessages(
+    [{ id: 'hist-1', role: 'user', text: 'Earlier', createdAt: 1 }],
+    [queued],
+  );
+  assert.equal(
+    staleBubble.some((m) => m.outboxEntryId === queued.id),
+    true,
+  );
+  const reconciledEmpty = reconcileMessagesBySessionWithOutbox({ 'sess-1': staleBubble }, []);
+  assert.equal(
+    reconciledEmpty['sess-1']?.some((m) => Boolean(m.outboxEntryId)),
+    false,
+  );
+  assert.equal(reconciledEmpty['sess-1']?.length, 1);
+  assert.equal(reconciledEmpty['sess-1']?.[0]?.id, 'hist-1');
+
+  // Also works when another session still has entries while sess-1 cleared.
+  const otherEntry = await outbox.enqueue({
+    hostId: 'host-active',
+    botId: 'bot-1',
+    sessionId: 'sess-2',
+    text: 'Other',
+  });
+  const reconciledPartial = reconcileMessagesBySessionWithOutbox({ 'sess-1': staleBubble, 'sess-2': [] }, [otherEntry]);
+  assert.equal(
+    reconciledPartial['sess-1']?.some((m) => Boolean(m.outboxEntryId)),
+    false,
+  );
+  assert.equal(
+    reconciledPartial['sess-2']?.some((m) => m.outboxEntryId === otherEntry.id),
+    true,
+  );
+
+  // P1-4c: retainHosts([]) cleans up all remaining persisted outbox storage when the final host is unpaired.
+  await outbox.retainHosts([]);
+  assert.equal(storage.map.has(`${DURABLE_OUTBOX_KEY_PREFIX}host-active`), false);
+  assert.equal(outbox.listHost('host-active').length, 0);
 });
 
 test('R5-18: Mobile botChatController propagates resolvedAttentionId for queue-only and native-steer models', async () => {
@@ -160,6 +210,79 @@ test('R5-18: Mobile botChatController propagates resolvedAttentionId for queue-o
   });
   assert.equal(nativeRes.delivery, 'answered_input');
   assert.equal(nativeRes.resolvedAttentionId, 'att-ask-2');
+
+  // 4. P1-3: steerOrQueue forwards caller-provided requestId (native steer + queue-only fallback) and cleans steerOutbox on error.
+  const seenSteerReqIds: string[] = [];
+  let failNextSteer = true;
+  let seq = 0;
+  const idempotentSteerCtrl = createBotChatController(
+    makeFakeClient({
+      'runs.steerCapability': () => ({ mode: 'native', supported: true }),
+      'runs.steerActive': (params) => {
+        seenSteerReqIds.push(String(params.requestId));
+        if (failNextSteer) {
+          failNextSteer = false;
+          throw Object.assign(new Error('socket closed'), { code: 'TRANSPORT_CLOSED' });
+        }
+        return { delivery: 'steered', runId: 'run-parent-1' };
+      },
+    }) as never,
+    () => `gen-id-${++seq}`,
+  );
+  // Without explicit requestId, transient error cleans steerOutbox so next call gets a fresh generated id.
+  await assert.rejects(() =>
+    idempotentSteerCtrl.steerOrQueue({ botId: 'bot-1', sessionId: 'sess-1', text: 'Retry fresh' }),
+  );
+  await idempotentSteerCtrl.steerOrQueue({ botId: 'bot-1', sessionId: 'sess-1', text: 'Retry fresh' });
+  assert.equal(seenSteerReqIds.length, 2);
+  assert.notEqual(seenSteerReqIds[0], seenSteerReqIds[1]);
+
+  // With explicit clientRequestId, failed live steer + outbox flush reuse the exact same requestId.
+  const explicitClientReqId = 'req-fixed-steer-1';
+  const storage = makeMemoryStorage();
+  const outbox = createDurableOutboxStore({ storage });
+  const flushedReqIds: string[] = [];
+  failNextSteer = true;
+  await assert.rejects(() =>
+    idempotentSteerCtrl.steerOrQueue({
+      botId: 'bot-1',
+      sessionId: 'sess-1',
+      text: 'Idempotent follow-up',
+      requestId: explicitClientReqId,
+    }),
+  );
+  assert.equal(seenSteerReqIds.at(-1), explicitClientReqId);
+  await outbox.enqueue({
+    hostId: 'host-1',
+    botId: 'bot-1',
+    sessionId: 'sess-1',
+    text: 'Idempotent follow-up',
+    clientRequestId: explicitClientReqId,
+  });
+  await outbox.flushHost('host-1', async (entry) => {
+    flushedReqIds.push(entry.clientRequestId);
+    return { runId: 'run-dedup-1' };
+  });
+  assert.deepEqual(flushedReqIds, [explicitClientReqId]);
+
+  // Queue-only fallback also forwards caller-provided requestId to conversations.send.
+  const sentFallbackReqIds: string[] = [];
+  const queueOnlyIdempotentCtrl = createBotChatController(
+    makeFakeClient({
+      'runs.steerCapability': () => ({ mode: 'queue-only', supported: false }),
+      'conversations.send': (params) => {
+        sentFallbackReqIds.push(String(params.requestId));
+        return { sessionId: 'sess-1', messageId: 'msg-q1', runId: 'run-q1' };
+      },
+    }) as never,
+  );
+  await queueOnlyIdempotentCtrl.steerOrQueue({
+    botId: 'bot-1',
+    sessionId: 'sess-1',
+    text: 'Queue-only idempotent',
+    requestId: 'req-queue-only-1',
+  });
+  assert.deepEqual(sentFallbackReqIds, ['req-queue-only-1']);
 });
 
 test('R5-31②: Mobile 3-level delegation subtitles omitThroughRunIds and child waiting projection keeps Stop visible', () => {

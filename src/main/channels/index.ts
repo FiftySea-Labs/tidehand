@@ -92,6 +92,7 @@ export function createChannels(
   const activeRunsByChat = new Map<string, Set<string>>();
   const stopHandledRuns = new Set<string>();
   const numericInteractions = new NumericInteractionRouter();
+  const pendingInputThreads = new Map<string, string>();
   const sameOriginGuard = new SameOriginOutboundGuard();
   const deliveryTracker = createInboundDeliveryTracker(store);
   const weixinRuntimeStore = new WeixinRuntimeStore(store);
@@ -719,6 +720,13 @@ export function createChannels(
         redactForChannel,
         getAttention: hooks.getAttention,
         numericInteractions,
+        onRegisterThread: (attentionId, threadId) => {
+          if (pendingInputThreads.size >= 500) {
+            const oldestKey = pendingInputThreads.keys().next().value;
+            if (oldestKey) pendingInputThreads.delete(oldestKey);
+          }
+          pendingInputThreads.set(attentionId, threadId);
+        },
       });
       return;
     }
@@ -868,6 +876,8 @@ export function createChannels(
    */
   function onAttentionSettled(record: { id: string; status: string }) {
     const removedNumeric = numericInteractions.removeByAttention(record.id);
+    const inputThreadId = pendingInputThreads.get(record.id);
+    pendingInputThreads.delete(record.id);
     const bindings = store.list<ApprovalCardBinding>(cardsTable).filter((row) => row.attentionId === record.id);
     const resolved = record.status === 'approved' ? 'approved' : record.status === 'denied' ? 'denied' : 'expired';
     if (bindings.length > 0) {
@@ -885,7 +895,7 @@ export function createChannels(
       const label =
         resolved === 'approved' ? '[Input Submitted]' : resolved === 'denied' ? '[Input Skipped]' : '[Input Expired]';
       if (driver) {
-        void driver.sendText(removedNumeric.chatId, label).catch(() => {});
+        void sendChannelText(driver, removedNumeric.chatId, label, undefined, inputThreadId).catch(() => {});
       }
     }
   }
@@ -1382,6 +1392,7 @@ export function createChannels(
     }
     feishuQr.close();
     weixinQr.close();
+    pendingInputThreads.clear();
     await Promise.allSettled([...liveDrivers.keys()].map((idKey) => stopDriver(idKey)));
   }
 

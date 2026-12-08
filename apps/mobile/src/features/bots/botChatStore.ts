@@ -14,6 +14,7 @@ import {
   type SteerFallbackReason,
 } from '@tidehand/remote-protocol';
 import { resolveMobileSettingsTarget } from './controlAndInsightsStore';
+import { normalizeSteerDeliveryResult, type NormalizedSteerDelivery } from './durableOutbox';
 import { applyRunEventToStream as reduceRunEventToStream } from './run-event-reducer';
 
 export interface MobileBotSummary {
@@ -1393,12 +1394,13 @@ export function createBotChatController(
       return res ?? {};
     },
 
-    async steerOrQueue(params: { botId: string; sessionId: string; runId?: string; text: string }): Promise<{
-      delivery: 'steered' | 'queued' | 'answered_input';
+    async steerOrQueue(params: {
+      botId: string;
+      sessionId: string;
       runId?: string;
-      resolvedAttentionId?: string;
-      reason?: SteerFallbackReason | string;
-    }> {
+      text: string;
+      requestId?: string;
+    }): Promise<NormalizedSteerDelivery<SteerFallbackReason | string>> {
       const cap = await client
         .invoke<{ mode?: string; supported?: boolean }>('runs.steerCapability', {
           botId: params.botId,
@@ -1406,48 +1408,44 @@ export function createBotChatController(
         })
         .catch(() => ({ mode: 'queue-only', supported: false }));
 
-      const canSteer = cap?.mode === 'native' || cap?.mode === 'reported' || cap?.supported === true;
-      if (canSteer) {
-        const steerKey = `${params.botId}:${params.sessionId}:${params.text}`;
-        let reqId = steerOutbox.get(steerKey);
+      if (cap?.mode === 'native' || cap?.mode === 'reported' || cap?.supported === true) {
+        const steerKey = params.requestId ?? `${params.botId}:${params.sessionId}:${params.text}`;
+        let reqId = params.requestId ?? steerOutbox.get(steerKey);
         if (!reqId) {
           reqId = makeId();
           steerOutbox.set(steerKey, reqId);
         }
-        const res = await client.invoke<{
-          delivery?: 'steered' | 'queued' | 'answered_input';
-          runId?: string;
-          resolvedAttentionId?: string;
-          reason?: SteerFallbackReason | string;
-        }>('runs.steerActive', {
-          botId: params.botId,
-          sessionId: params.sessionId,
-          ...(params.runId ? { runId: params.runId } : {}),
-          text: params.text,
-          requestId: reqId,
-        });
-        steerOutbox.delete(steerKey);
+        let res:
+          | { delivery?: string; runId?: string; resolvedAttentionId?: string; reason?: SteerFallbackReason | string }
+          | undefined;
+        try {
+          res = await client.invoke('runs.steerActive', {
+            botId: params.botId,
+            sessionId: params.sessionId,
+            ...(params.runId ? { runId: params.runId } : {}),
+            text: params.text,
+            requestId: reqId,
+          });
+        } finally {
+          steerOutbox.delete(steerKey);
+        }
         if (res?.runId && !client.hasNegotiatedCapability('delta-sync-v1')) {
           void client.subscribe([`run:${res.runId}`]).catch(() => {});
         }
-        const delivery =
-          res?.delivery === 'answered_input' || res?.resolvedAttentionId
-            ? 'answered_input'
-            : res?.delivery === 'steered'
-              ? 'steered'
-              : 'queued';
-        return {
-          delivery,
-          runId: res?.runId,
-          ...(res?.resolvedAttentionId ? { resolvedAttentionId: res.resolvedAttentionId } : {}),
-          ...(res?.reason ? { reason: res.reason } : {}),
-        };
+        return normalizeSteerDeliveryResult(res);
       }
 
-      const sent = await this.sendMessage({ botId: params.botId, sessionId: params.sessionId, text: params.text });
-      return sent.resolvedAttentionId
-        ? { delivery: 'answered_input', runId: sent.runId, resolvedAttentionId: sent.resolvedAttentionId }
-        : { delivery: 'queued', runId: sent.runId };
+      const sent = await this.sendMessage({
+        botId: params.botId,
+        sessionId: params.sessionId,
+        text: params.text,
+        ...(params.requestId ? { requestId: params.requestId } : {}),
+      });
+      return normalizeSteerDeliveryResult({
+        delivery: 'queued',
+        runId: sent.runId,
+        resolvedAttentionId: sent.resolvedAttentionId,
+      });
     },
 
     async selectModel(botId: string, selection: Record<string, unknown>, expectedVersion?: number) {

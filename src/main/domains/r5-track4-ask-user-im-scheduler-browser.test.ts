@@ -245,7 +245,7 @@ test('R5-19 & R5-34(Feishu): IM ask_user delivers on interactive-card platforms 
       name: 'Team Telegram',
       enabled: true,
       defaultBotId: bot.id,
-      credentials: { botToken: 'fake-token' },
+      credentials: { botToken: 'fake-token-secret-xyz' },
     })) as { id: string; version: number };
 
     await channels.startAll();
@@ -280,7 +280,11 @@ test('R5-19 & R5-34(Feishu): IM ask_user delivers on interactive-card platforms 
                 question: 'Pick target environment',
                 type: 'single_select',
                 options: [
-                  { value: 'staging', label: 'Staging' },
+                  {
+                    value: 'staging',
+                    label: 'Staging fake-token-secret-xyz',
+                    description: 'Uses fake-token-secret-xyz',
+                  },
                   { value: 'prod', label: 'Production' },
                 ],
               },
@@ -317,11 +321,12 @@ test('R5-19 & R5-34(Feishu): IM ask_user delivers on interactive-card platforms 
     channels.onAttentionCreated(pending);
     await new Promise((r) => setTimeout(r, 30));
 
-    // Interactive-card driver without sendInputCard must receive formatted text prompt + threadId.
+    // Interactive-card driver without sendInputCard must receive redacted formatted text prompt + threadId.
     const askPrompt = sentTexts.find((item) => item.text.includes('Pick target environment'));
     assert.ok(askPrompt, 'Expected ask_user text prompt to be delivered on Telegram driver');
     assert.equal(askPrompt.chatId, 'dm-owner-1');
     assert.equal(askPrompt.threadId, 'thread-42');
+    assert.equal(askPrompt.text.includes('fake-token-secret-xyz'), false);
 
     // User replies "1" to choose option 1 ("Staging") via numeric interaction slot.
     await driverCallbacks!.onMessage({
@@ -337,6 +342,14 @@ test('R5-19 & R5-34(Feishu): IM ask_user delivers on interactive-card platforms 
     });
     assert.ok(respondedAttention, 'Numeric reply must resolve pending ask_user');
     assert.equal(respondedAttention?.decision, 'allow');
+
+    // Settled input confirmation must preserve threadId when present on origin.
+    channels.onAttentionSettled({ id: pending.id, status: 'approved' });
+    await new Promise((r) => setTimeout(r, 20));
+    const settledNotice = sentTexts.find((item) => item.text === '[Input Submitted]');
+    assert.ok(settledNotice, 'Expected [Input Submitted] confirmation text');
+    assert.equal(settledNotice.chatId, 'dm-owner-1');
+    assert.equal(settledNotice.threadId, 'thread-42');
 
     await runtime.runs.wait(pending.runId);
   } finally {
@@ -391,6 +404,86 @@ test('R5-19 & R5-34(Feishu): IM ask_user delivers on interactive-card platforms 
   await feishuDriver.sendText('oc_chat_1', 'Top-level message');
   assert.equal(createCalls.length, 1);
   assert.equal(createCalls[0]?.data.receive_id, 'oc_chat_1');
+
+  // P2P quote message carrying root_id without thread_id MUST NOT pass threadId or set reply_in_thread.
+  const inboundCaptured: InboundChannelMessage[] = [];
+  await feishuDriver.handleReceiveEvent(
+    {
+      sender: { sender_id: { open_id: 'ou_user_1' }, sender_type: 'user' },
+      message: {
+        message_id: 'om_p2p_quote_2',
+        chat_id: 'oc_p2p_1',
+        chat_type: 'p2p',
+        root_id: 'om_p2p_quoted_root',
+        message_type: 'text',
+        content: JSON.stringify({ text: 'Quoted reply in P2P' }),
+      },
+    },
+    {
+      onMessage: async (m) => {
+        inboundCaptured.push(m);
+      },
+    },
+  );
+  assert.equal(inboundCaptured.length, 1);
+  assert.equal(inboundCaptured[0]?.threadId, undefined);
+  await feishuDriver.sendText('oc_p2p_1', 'Normal P2P reply', 'om_p2p_quote_2', {
+    threadId: inboundCaptured[0]?.threadId,
+  });
+  assert.equal(replyCalls.length, 3);
+  assert.equal(replyCalls[2]?.path.message_id, 'om_p2p_quote_2');
+  assert.equal('reply_in_thread' in (replyCalls[2]?.data ?? {}), false);
+
+  // Genuine topic message records thread_id and root_id.
+  await feishuDriver.handleReceiveEvent(
+    {
+      sender: { sender_id: { open_id: 'ou_user_1' }, sender_type: 'user' },
+      message: {
+        message_id: 'om_topic_msg_2',
+        chat_id: 'oc_group_1',
+        chat_type: 'group',
+        thread_id: 'omt_topic_real',
+        root_id: 'om_topic_root_real',
+        message_type: 'text',
+        content: JSON.stringify({ text: 'Inside topic' }),
+      },
+    },
+    {
+      onMessage: async (m) => {
+        inboundCaptured.push(m);
+      },
+    },
+  );
+  assert.equal(inboundCaptured[1]?.threadId, 'omt_topic_real');
+
+  // Threaded reply failure (e.g. withdrawn root message or P2P chat) gracefully falls back to message.create.
+  const fallbackCreateCalls: Array<{ params: Data; data: Data }> = [];
+  (feishuDriver as unknown as { client: unknown }).client = {
+    im: {
+      v1: {
+        message: {
+          async reply() {
+            throw new Error('withdrawn_or_not_thread');
+          },
+          async create(payload: { params: Data; data: Data }) {
+            fallbackCreateCalls.push(payload);
+            return { data: { message_id: `om_fallback_${fallbackCreateCalls.length}` } };
+          },
+        },
+      },
+    },
+  };
+  const fallbackWithReplyTo = await feishuDriver.sendText('oc_group_1', 'Fallback 1', 'om_topic_msg_2', {
+    threadId: 'omt_topic_real',
+  });
+  assert.equal(fallbackWithReplyTo.messageId, 'om_fallback_1');
+  const fallbackThreadOnly = await feishuDriver.sendText('oc_group_1', 'Fallback 2', undefined, {
+    threadId: 'omt_topic_real',
+  });
+  assert.equal(fallbackThreadOnly.messageId, 'om_fallback_2');
+  assert.equal(fallbackCreateCalls.length, 2);
+  assert.equal(fallbackCreateCalls[0]?.data.receive_id, 'oc_group_1');
+  assert.equal(fallbackCreateCalls[1]?.data.receive_id, 'oc_group_1');
 });
 
 test('R5-20: scheduler cold startup catches up recurring tasks within STARTUP_MISFIRE_GRACE_MS and marks older misses', async () => {
@@ -401,6 +494,7 @@ test('R5-20: scheduler cold startup catches up recurring tasks within STARTUP_MI
   const domains = createDomains(store, runtime.runs, undefined, undefined, { root });
   runtime.configure(domains, {
     handlers: {},
+    supportsReadOnly: () => true,
     async execute(execution) {
       const attemptId = execution.attempt({ modelId: 'fake' });
       execution.phase(attemptId, 'send_intent');
@@ -442,6 +536,54 @@ test('R5-20: scheduler cold startup catches up recurring tasks within STARTUP_MI
     assert.equal(occWithin.length, 1);
     assert.equal(occWithin[0]?.status, 'claimed');
     assert.ok(occWithin[0]?.runId);
+    assert.equal(runtime.runs.get(occWithin[0]!.runId!)?.request.origin?.readOnlyCatchUp, false);
+
+    // One-time schedules MUST NOT use the recurring 5-minute cold-start grace window:
+    // once(catchUp: false) is marked missed when late on cold start, while once(catchUp: true) honors readOnlyCatchUp.
+    nowMs = Date.UTC(2026, 10, 27, 7, 30);
+    const onceNoCatchUp = (await scheduler.handlers['schedules.save']!({
+      name: 'Once Strict',
+      owner: { kind: 'bot', id: bot.id },
+      mode: 'bot',
+      targetId: bot.id,
+      instruction: 'One-off without catchUp.',
+      timeZone: 'UTC',
+      frequency: 'once',
+      date: '2026-11-27',
+      time: '07:35',
+      catchUp: false,
+    })) as { id: string };
+    const onceWithCatchUp = (await scheduler.handlers['schedules.save']!({
+      name: 'Once CatchUp',
+      owner: { kind: 'bot', id: bot.id },
+      mode: 'bot',
+      targetId: bot.id,
+      instruction: 'One-off with read-only catchUp.',
+      timeZone: 'UTC',
+      frequency: 'once',
+      date: '2026-11-27',
+      time: '07:35',
+      catchUp: true,
+    })) as { id: string };
+
+    // Cold start 3 minutes after 07:35 UTC (inside 5-min recurring grace window).
+    nowMs = Date.UTC(2026, 10, 27, 7, 38);
+    scheduler.reconcile(true);
+
+    const occOnceStrict = store
+      .list<Item & { scheduleId: string; status: string; reason?: string }>('schedule_occurrences')
+      .filter((o) => o.scheduleId === onceNoCatchUp.id);
+    assert.equal(occOnceStrict.length, 1);
+    assert.equal(occOnceStrict[0]?.status, 'missed');
+    assert.equal(occOnceStrict[0]?.reason, 'APP_UNAVAILABLE');
+
+    const occOnceCatchUp = store
+      .list<Item & { scheduleId: string; status: string; runId?: string }>('schedule_occurrences')
+      .filter((o) => o.scheduleId === onceWithCatchUp.id);
+    assert.equal(occOnceCatchUp.length, 1);
+    assert.equal(occOnceCatchUp[0]?.status, 'claimed');
+    assert.ok(occOnceCatchUp[0]?.runId);
+    assert.equal(runtime.runs.get(occOnceCatchUp[0]!.runId!)?.request.origin?.readOnlyCatchUp, true);
 
     // Schedule missed by 10 minutes (> STARTUP_MISFIRE_GRACE_MS) must still be marked missed.
     nowMs = Date.UTC(2026, 10, 27, 8, 0);
