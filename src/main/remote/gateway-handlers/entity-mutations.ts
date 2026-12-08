@@ -374,8 +374,11 @@ export const ENTITY_MUTATION_HANDLERS: Readonly<Record<string, GatewayNativeActi
   'remote.scheduleSave': async (ctx, input) => {
     const res = await ctx.invokeHostAction('schedules.save', input);
     if (res.ok) {
-      const rule = res.value as { id?: string } | undefined;
+      const rule = res.value as { id?: string; mode?: string; targetId?: string; sessionId?: string } | undefined;
       ctx.eventBus.emitFlowsOverview('schedule.changed', { ...(rule?.id ? { scheduleId: rule.id } : {}) });
+      if (input.autoCreateSession === true && rule?.mode === 'bot' && rule.targetId && rule.sessionId) {
+        ctx.eventBus.emitBotSessionsChanged(rule.targetId, rule.sessionId);
+      }
     }
     return res;
   },

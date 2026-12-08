@@ -228,5 +228,7 @@ export const enMobileFlows = defineMessages('mobile.flows', {
   'mobile.flows.unavailableConversation': 'Unavailable conversation',
   'mobile.flows.unavailableConversationAutoCreate':
     'Previous conversation is unavailable. A new one will be created on save.',
+  'mobile.flows.unavailableConversationPickAnother':
+    'Previous conversation is unavailable. Choose another or auto-create a new one.',
   'mobile.flows.currentBoundConversation': 'Current conversation',
 });

@@ -227,5 +227,6 @@ export const zhCNMobileFlows = defineTranslation(enMobileFlows, {
   'mobile.flows.noActiveConversationYet': '暂无可用对话，保存时将自动新建对话。',
   'mobile.flows.unavailableConversation': '对话已不可用',
   'mobile.flows.unavailableConversationAutoCreate': '原绑定对话已不可用，保存时将自动新建对话。',
+  'mobile.flows.unavailableConversationPickAnother': '原绑定对话已不可用，请选择其他对话或自动新建。',
   'mobile.flows.currentBoundConversation': '当前绑定对话',
 });

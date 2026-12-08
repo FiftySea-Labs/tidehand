@@ -316,4 +316,25 @@ test('resolveRemoteScheduleSavePayload passes autoCreateSession to capable hosts
   assert.equal(legacyPayload.sessionId, 'sess-legacy-mobile');
   assert.equal('autoCreateSession' in legacyPayload, false);
   assert.deepEqual(createdCalls, [{ botId: 'bot-1', title: 'Daily Reading' }]);
+
+  // 3. Explicit active-RPC supportsAutoSession takes precedence over stale cached hostCapabilities.
+  createdCalls.length = 0;
+  const activeRpcFalse = await resolveRemoteScheduleSavePayload({
+    input: baseInput,
+    supportsAutoSession: false,
+    hostCapabilities: new Set(['mobile-manage-v1', SCHEDULE_AUTO_SESSION_CAPABILITY]),
+    createBotConversation,
+  });
+  assert.equal(activeRpcFalse.sessionId, 'sess-legacy-mobile');
+  assert.equal(createdCalls.length, 1);
+
+  createdCalls.length = 0;
+  const activeRpcTrue = await resolveRemoteScheduleSavePayload({
+    input: baseInput,
+    supportsAutoSession: true,
+    hostCapabilities: new Set(['mobile-manage-v1']),
+    createBotConversation,
+  });
+  assert.equal(activeRpcTrue.autoCreateSession, true);
+  assert.equal(createdCalls.length, 0);
 });

@@ -34,15 +34,20 @@ export interface FlowAndScheduleActionDeps {
 
 export async function resolveRemoteScheduleSavePayload(params: {
   input: Record<string, unknown>;
+  supportsAutoSession?: boolean;
   hostCapabilities?: ReadonlySet<string>;
   createBotConversation?: (botId: string, title?: string) => Promise<MobileConversationItem | undefined>;
 }): Promise<Record<string, unknown>> {
-  const { input, hostCapabilities, createBotConversation } = params;
+  const { input, supportsAutoSession, hostCapabilities, createBotConversation } = params;
   const wantsAutoSession =
     input.mode === 'bot' &&
     input.autoCreateSession === true &&
     !(typeof input.sessionId === 'string' && input.sessionId.trim());
-  if (!wantsAutoSession || hostCapabilities?.has(SCHEDULE_AUTO_SESSION_CAPABILITY)) {
+  const capable =
+    typeof supportsAutoSession === 'boolean'
+      ? supportsAutoSession
+      : Boolean(hostCapabilities?.has(SCHEDULE_AUTO_SESSION_CAPABILITY));
+  if (!wantsAutoSession || capable) {
     return input;
   }
   const targetBotId = typeof input.targetId === 'string' ? input.targetId.trim() : '';
@@ -248,17 +253,24 @@ export function useFlowAndScheduleActions(deps: FlowAndScheduleActionDeps) {
       expectedVersion?: number,
     ): Promise<{ runId?: string; sessionId?: string } | undefined> => {
       if (!flowCtrlRef.current) return undefined;
-      const resolvedVersion =
-        typeof expectedVersion === 'number'
-          ? expectedVersion
-          : useFlowStore.getState().schedules.find((item) => item.id === scheduleId)?.version;
+      const existingRule = useFlowStore.getState().schedules.find((item) => item.id === scheduleId);
+      const resolvedVersion = typeof expectedVersion === 'number' ? expectedVersion : existingRule?.version;
       const res = await flowCtrlRef.current.runScheduleNow(scheduleId, resolvedVersion);
       if (!res) return undefined;
       const runId = res.runId ?? res.id;
       const sessionId = res.sessionId ?? res.request?.target?.sessionId ?? res.request?.sessionId;
+      if (existingRule?.mode === 'bot' && existingRule.targetId && sessionId && sessionId !== existingRule.sessionId) {
+        void flowCtrlRef.current
+          .listOverview()
+          .then((overview) => {
+            if (overview) setSchedules(overview.schedules);
+          })
+          .catch(() => {});
+        void listBotConversations?.(existingRule.targetId).catch(() => {});
+      }
       return { runId, sessionId };
     },
-    [flowCtrlRef],
+    [flowCtrlRef, listBotConversations, setSchedules],
   );
 
   const runScheduleNow = useCallback(
@@ -349,8 +361,13 @@ export function useFlowAndScheduleActions(deps: FlowAndScheduleActionDeps) {
     async (input: Record<string, unknown>): Promise<MobileScheduleSummary | undefined> => {
       const rpc = getActiveRpc();
       if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      const supportsAutoSession =
+        typeof rpc.hasNegotiatedCapability === 'function'
+          ? rpc.hasNegotiatedCapability(SCHEDULE_AUTO_SESSION_CAPABILITY)
+          : undefined;
       const payload = await resolveRemoteScheduleSavePayload({
         input,
+        supportsAutoSession,
         hostCapabilities: getHostCapabilities ? getHostCapabilities() : useHostSessionStore.getState().hostCapabilities,
         createBotConversation,
       });

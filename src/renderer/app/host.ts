@@ -72,9 +72,15 @@ export function createHostQuery<T>(
   watching = false,
   options?: HostQueryOptions,
 ) {
-  const [state, setState] = createSignal<{ data?: T; error?: unknown; loading: boolean }>({ loading: false });
+  const [state, setState] = createSignal<{ key?: string; data?: T; error?: unknown; loading: boolean }>({
+    loading: false,
+  });
   const [generation, setGeneration] = createSignal(0);
   const refresh = () => setGeneration((current) => current + 1);
+  const currentKey = () => {
+    const input = params();
+    return input === undefined ? undefined : JSON.stringify(input);
+  };
 
   const watchedScopes = options?.scopes ?? inferWatchedScopes(action);
   const debounceMs = options?.debounceMs ?? inferWatchDebounceMs(action);
@@ -110,26 +116,50 @@ export function createHostQuery<T>(
       }
       const key = JSON.stringify(input);
       const isNewKey = lastKey !== key;
-      if (isNewKey) setState({ loading: true });
+      if (isNewKey) setState({ key, loading: true });
       lastKey = key;
       void invokeCoalesced<T>(action, input, key).then(
         (raw) => {
           if (version !== lastVersion) return;
           setState((prev) => {
             const stabilized = isNewKey ? raw : stabilizeQueryData(prev.data, raw);
-            if (!isNewKey && prev.data === stabilized && prev.error === undefined && !prev.loading) {
+            if (
+              !isNewKey &&
+              prev.key === key &&
+              prev.data === stabilized &&
+              prev.error === undefined &&
+              !prev.loading
+            ) {
               return prev;
             }
-            return { data: stabilized, loading: false };
+            return { key, data: stabilized, loading: false };
           });
         },
         (error: unknown) => {
-          if (version === lastVersion) setState({ error, loading: false });
+          if (version === lastVersion) setState({ key, error, loading: false });
         },
       );
     },
   );
-  return { data: () => state().data, error: () => state().error, loading: () => state().loading, refresh };
+  return {
+    data: () => {
+      const key = currentKey();
+      const s = state();
+      return key !== undefined && s.key === key ? s.data : undefined;
+    },
+    error: () => {
+      const key = currentKey();
+      const s = state();
+      return key !== undefined && s.key === key ? s.error : undefined;
+    },
+    loading: () => {
+      const key = currentKey();
+      if (key === undefined || !desktopBridge()) return false;
+      const s = state();
+      return s.key === key ? s.loading : true;
+    },
+    refresh,
+  };
 }
 
 export function createHostAction() {

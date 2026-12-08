@@ -453,7 +453,11 @@ export function ScheduleEditorModal(props: {
     if (nextMode !== 'bot') {
       setDeliveryMode('background');
       setSessionId('');
+      setLoadingSessionsBotId(null);
       return;
+    }
+    if (nextTargetId && onLoadBotSessions && !loadedBotsRef.current.has(nextTargetId)) {
+      setLoadingSessionsBotId(nextTargetId);
     }
     const nextAll = mergeBotConversations(props.sessions, fetchedSessionsByBot[nextTargetId], nextTargetId);
     const nextActive = filterActiveBotChatSessions(nextAll, nextTargetId);

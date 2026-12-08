@@ -7,6 +7,7 @@ import { HostError, type Data, type HostResponse, type Item, type Run } from '..
 import { createDomains } from '../domains';
 import { createRemoteAclStore } from '../remote/acl';
 import { createRemoteGateway } from '../remote/gateway';
+import { ENTITY_MUTATION_HANDLERS } from '../remote/gateway-handlers/entity-mutations';
 import { createRuntime } from '../runtime/runs';
 import { openWorkspace } from '../storage/sqlite';
 import { createScheduler } from './index';
@@ -333,7 +334,88 @@ test('scheduled triggers and owner runNow self-heal deleted or archived bound co
       },
     );
     assert.equal(nonOwnerRes.ok, false);
+    assert.equal((nonOwnerRes as { ok: false; error: { code: string } }).error.code, 'ACL_FORBIDDEN');
     assert.equal(h.store.list('bot_sessions').length, sessionCountBeforeNonOwner);
+
+    // 5. Direct scheduler guard: non-owner caller invoking schedules.runNow on a rule whose
+    //    shared conversation was archived MUST throw SCHEDULE_SESSION_UNAVAILABLE without
+    //    auto-creating any session or mutating rule.sessionId.
+    const sharedSession = h.domains.handlers['conversations.create']!({
+      botId: bot.id,
+      title: 'Shared Team Chat',
+      visibility: 'shared',
+    }) as Item & { id: string; version: number };
+    const sharedRule = h.scheduler.handlers['schedules.save']!({
+      name: 'Team Standup',
+      mode: 'bot',
+      targetId: bot.id,
+      sessionId: sharedSession.id,
+      instruction: 'Post standup summary.',
+      frequency: 'daily',
+      time: '10:00',
+      timeZone: 'UTC',
+    }) as Item & { id: string; version: number; sessionId: string };
+    h.domains.handlers['conversations.archive']!({
+      botId: bot.id,
+      sessionId: sharedSession.id,
+      expectedVersion: sharedSession.version,
+    });
+    const sessionCountBeforeDirectNonOwner = h.store.list('bot_sessions').length;
+    assert.throws(
+      () =>
+        h.scheduler.handlers['schedules.runNow']!({
+          id: sharedRule.id,
+          expectedVersion: sharedRule.version,
+          requestId: 'req-direct-non-owner-archived-shared',
+          origin: { principalId: member.id },
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'SCHEDULE_SESSION_UNAVAILABLE',
+    );
+    assert.equal(h.store.list('bot_sessions').length, sessionCountBeforeDirectNonOwner);
+    const untouchedSharedRule = h.store.get<Item & { sessionId?: string }>('schedules', sharedRule.id);
+    assert.equal(untouchedSharedRule?.sessionId, sharedSession.id);
+
+    // 6. Remote gateway remote.scheduleSave with autoCreateSession broadcasts both schedule.changed and bot sessions change.
+    const flowsOverviewEvents: Array<{ type: string; payload: Record<string, unknown> }> = [];
+    const botSessionEvents: Array<{ botId: string; sessionId?: string }> = [];
+    const scheduleSaveHandler = ENTITY_MUTATION_HANDLERS['remote.scheduleSave']!;
+    const gwSaveRes = await scheduleSaveHandler(
+      {
+        invokeHostAction: async (action: string, input?: Data): Promise<HostResponse> => {
+          const fn = handlers[action];
+          if (!fn) return { ok: false, error: { code: 'UNKNOWN_ACTION' } };
+          return { ok: true, value: await fn(input ?? {}) };
+        },
+        eventBus: {
+          emitFlowsOverview: (type: 'flow.run.changed' | 'schedule.changed', payload: Record<string, unknown>) => {
+            flowsOverviewEvents.push({ type, payload });
+          },
+          emitBotSessionsChanged: (targetBotId: string, sessionId?: string) => {
+            botSessionEvents.push({ botId: targetBotId, sessionId });
+          },
+        },
+      } as unknown as Parameters<typeof scheduleSaveHandler>[0],
+      {
+        name: 'Gateway Auto Session',
+        mode: 'bot',
+        targetId: bot.id,
+        autoCreateSession: true,
+        instruction: 'Check daily updates.',
+        frequency: 'daily',
+        time: '11:00',
+        timeZone: 'UTC',
+      },
+      { deviceId: 'dev-owner', deviceName: 'Owner Phone', platform: 'ios', principalId: 'owner' } as Parameters<
+        typeof scheduleSaveHandler
+      >[2],
+      undefined as unknown as Parameters<typeof scheduleSaveHandler>[3],
+      'remote.scheduleSave',
+    );
+    assert.equal(gwSaveRes?.ok, true);
+    const gwRule = (gwSaveRes as { ok: true; value: { id?: string; sessionId?: string } }).value;
+    assert.ok(gwRule.sessionId);
+    assert.deepEqual(flowsOverviewEvents, [{ type: 'schedule.changed', payload: { scheduleId: gwRule.id } }]);
+    assert.deepEqual(botSessionEvents, [{ botId: bot.id, sessionId: gwRule.sessionId }]);
   } finally {
     await h.cleanup();
   }

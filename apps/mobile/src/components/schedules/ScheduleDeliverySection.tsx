@@ -172,6 +172,14 @@ export function ScheduleDeliverySection(props: {
                 >
                   {tMobile(language, 'mobile.flows.unavailableConversationAutoCreate')}
                 </Text>
+              ) : boundSessionConfirmedUnavailable &&
+                !visibleOptions.some((opt) => opt.kind === 'active' && opt.id === sessionId) ? (
+                <Text
+                  style={{ color: theme.colors.muted, fontSize: 12, lineHeight: 17 }}
+                  testID="scheduleEditor.unavailablePickAnotherHint"
+                >
+                  {tMobile(language, 'mobile.flows.unavailableConversationPickAnother')}
+                </Text>
               ) : activeChatSessionCount === 0 &&
                 sessionsLoaded &&
                 !sessionsError &&

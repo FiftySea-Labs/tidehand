@@ -82,8 +82,12 @@ export function ScheduleEditor(props: {
   const sessions = createHostQuery<Conversation[]>('conversations.list', () =>
     mode() === 'bot' && botOwner() ? { botId: botOwner()!.id } : undefined,
   );
-  const activeChatSessions = () =>
-    (sessions.data() ?? []).filter((s) => !s.archived && (!s.purpose || s.purpose === 'chat'));
+  const activeChatSessions = () => {
+    const botId = targetId();
+    return (sessions.data() ?? []).filter(
+      (s) => (!s.botId || s.botId === botId) && !s.archived && (!s.purpose || s.purpose === 'chat'),
+    );
+  };
   const sessionsLoaded = () => Array.isArray(sessions.data()) && !sessions.loading() && !sessions.error();
   const isAutoCreateSelected = () => isAutoCreateScheduleSession(sessionId());
   const existingBoundSessionId = () =>
@@ -115,7 +119,7 @@ export function ScheduleEditor(props: {
       return undefined;
     },
     (nextSessionId) => {
-      if (nextSessionId && nextSessionId !== sessionId()) {
+      if (nextSessionId) {
         setSessionId(nextSessionId);
       }
     },
