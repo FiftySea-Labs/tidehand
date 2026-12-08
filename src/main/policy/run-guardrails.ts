@@ -1,4 +1,4 @@
-import type { Item, Store } from '../../shared/host';
+import type { ExecutorPermissionPolicy, Item, ObjectRef, Store } from '../../shared/host';
 
 export const RUN_GUARDRAIL_STAGE_TABLE = 'run_guardrail_stage';
 
@@ -9,6 +9,10 @@ export interface RunUnattendedBlockRecord {
   profileKey?: string;
   profileName?: string;
   riskLevel?: 'low' | 'medium' | 'high';
+  executor?: ObjectRef;
+  executorName?: string;
+  executorPolicy?: ExecutorPermissionPolicy;
+  canUpgradeToTrusted?: boolean;
   blockedAt: number;
 }
 

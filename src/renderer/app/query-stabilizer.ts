@@ -153,6 +153,9 @@ export function inferWatchedScopes(action: string): readonly string[] | null {
       'flow_retrospective_state',
     ];
   }
+  if (action === 'schedules.readiness') {
+    return ['bots', 'flows', 'schedules'];
+  }
   if (action.startsWith('schedules.')) {
     return ['schedules', 'schedule_occurrences', 'schedule_open_items', 'runs'];
   }

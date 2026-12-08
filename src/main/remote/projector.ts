@@ -414,11 +414,29 @@ function projectRunResultForList(result: unknown, isActive: boolean): unknown {
   }
   if (raw.unattendedBlocked && typeof raw.unattendedBlocked === 'object' && !Array.isArray(raw.unattendedBlocked)) {
     const blocked = raw.unattendedBlocked as Record<string, unknown>;
+    const blockedExec =
+      blocked.executor &&
+      typeof blocked.executor === 'object' &&
+      !Array.isArray(blocked.executor) &&
+      ((blocked.executor as Record<string, unknown>).kind === 'bot' ||
+        (blocked.executor as Record<string, unknown>).kind === 'flow') &&
+      typeof (blocked.executor as Record<string, unknown>).id === 'string'
+        ? {
+            kind: (blocked.executor as Record<string, unknown>).kind as 'bot' | 'flow',
+            id: (blocked.executor as Record<string, unknown>).id as string,
+          }
+        : undefined;
     compact.unattendedBlocked = {
       ...(typeof blocked.toolName === 'string' ? { toolName: truncateSanitizedText(blocked.toolName, 80) } : {}),
       ...(typeof blocked.reason === 'string' ? { reason: truncateSanitizedText(blocked.reason, 80) } : {}),
       ...(typeof blocked.domain === 'string' ? { domain: truncateSanitizedText(blocked.domain, 120) } : {}),
       ...(typeof blocked.riskLevel === 'string' ? { riskLevel: blocked.riskLevel } : {}),
+      ...(blockedExec ? { executor: blockedExec } : {}),
+      ...(typeof blocked.executorName === 'string'
+        ? { executorName: truncateSanitizedText(blocked.executorName, 80) }
+        : {}),
+      ...(typeof blocked.executorPolicy === 'string' ? { executorPolicy: blocked.executorPolicy } : {}),
+      ...(typeof blocked.canUpgradeToTrusted === 'boolean' ? { canUpgradeToTrusted: blocked.canUpgradeToTrusted } : {}),
       ...(typeof blocked.blockedAt === 'number' ? { blockedAt: blocked.blockedAt } : {}),
     };
   }

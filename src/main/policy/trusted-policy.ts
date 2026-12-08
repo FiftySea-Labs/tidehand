@@ -185,3 +185,66 @@ export function isTrustedOwnerBypass(
 ): boolean {
   return policy === 'trusted' && !context.nonOwnerRun && !context.isGroupChannel && context.isNativeGroupChat !== true;
 }
+
+/**
+ * Unattended block reason codes that remain gated even after upgrading the
+ * blocked executor to `trusted` mode (safety floors, browser/desktop redlines,
+ * MCP definition drift, destructive operations, or privilege-escalation prompts).
+ */
+export const NON_TRUSTED_UPGRADEABLE_BLOCK_REASONS: ReadonlySet<string> = new Set([
+  'SHELL_DANGEROUS_COMMAND_REVIEW',
+  'SHELL_UNSANDBOXED_REVIEW',
+  'SENSITIVE_DESKTOP_APP',
+  'FRONTMOST_APP_UNVERIFIED',
+  'PASSWORD_FIELD',
+  'PAYMENT_FIELD',
+  'PAYMENT_ACTION',
+  'BROWSER_EVAL_PASSWORD_ACCESS',
+  'BROWSER_EVAL_PAYMENT_ACCESS',
+  'BROWSER_EVAL_PAYMENT_PAGE',
+  'DELETE_ACTION',
+  'OAUTH_AUTHORIZE_PAGE',
+  'LOCALHOST_ACCESS_REVIEW',
+  'PRIVATE_NETWORK_REVIEW',
+  'SCHEDULE_DELETE_CONFIRMATION',
+  'FLOW_DELETE_CONFIRMATION',
+  'FLOW_PERMISSION_WIDEN_CONFIRMATION',
+  'BOT_ARCHIVE_CONFIRMATION',
+  'BOT_PERMISSION_WIDEN_CONFIRMATION',
+  'BOT_CROSS_OR_ROLE_EDIT_CONFIRMATION',
+  'BOT_CREATE_HIGH_PRIVILEGE',
+  'FLOW_CREATE_HIGH_PRIVILEGE',
+  'EXTERNAL_SKILL_INSTALL_REVIEW',
+  'SKILL_EXTERNAL_LOCAL_INSTALL',
+  'SKILL_PACKAGE_CONTAINS_SCRIPTS',
+  'EXTERNAL_FILE_WRITE_REVIEW',
+  'EXTERNAL_GROUP_WORKSPACE_READ',
+  'UNKNOWN_NATIVE_TOOL_REVIEW',
+  'MCP_DEFINITION_DRIFT',
+  'MCP_RISK_ESCALATION_DESTRUCTIVE',
+  'GROUP_CHAT_MUTATION_APPROVAL',
+]);
+
+/**
+ * Host-authoritative decision for whether upgrading the blocked executor to
+ * `trusted` mode would actually resolve an unattended fast-fail approval block.
+ * Never returns true for safety-floor, destructive, group-channel, non-owner,
+ * or already-trusted runs.
+ */
+export function canResolveUnattendedBlockViaTrustedUpgrade(params: {
+  currentPolicy: ExecutorPermissionPolicy;
+  isSafetyFloor: boolean;
+  nonBypassableOnTrustedUpgrade: boolean;
+  destructive: boolean;
+  isGroupChannel: boolean;
+  nonOwnerRun: boolean;
+  sensitiveReason?: string;
+}): boolean {
+  if (params.currentPolicy === 'trusted') return false;
+  if (params.isSafetyFloor || params.nonBypassableOnTrustedUpgrade || params.destructive) return false;
+  if (params.isGroupChannel || params.nonOwnerRun) return false;
+  if (params.sensitiveReason && NON_TRUSTED_UPGRADEABLE_BLOCK_REASONS.has(params.sensitiveReason)) {
+    return false;
+  }
+  return true;
+}

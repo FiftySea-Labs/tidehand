@@ -15,6 +15,7 @@ import {
 } from '../../shared/host';
 import { terminal, type Runtime } from '../runtime/runs';
 import { evaluatePreRunGuard, normalizePreRunGuard, type FlowPreRunGuard } from '../domains/flow-guard';
+import { evaluateScheduleReadiness } from '../policy/schedule-readiness';
 import { extractPreservedParentOrigin } from '../policy/trusted-policy';
 import { OWNER_PRINCIPAL_ID } from '../remote/acl';
 import { nextPoint, readTiming, type TimePoint, type Timing } from './calendar';
@@ -410,6 +411,28 @@ export function createScheduler(store: Store, runtime: Runtime, domains: Domains
         point = nextPoint(timing, point.at);
       }
       return { nextAt: next[0], next };
+    },
+    'schedules.readiness': (input) => {
+      let target: ObjectRef | undefined;
+      if (input.scheduleId !== undefined || input.id !== undefined) {
+        const scheduleId = identifier(input.scheduleId ?? input.id);
+        const rule = store.get<Rule>(STORE_TABLES.schedules, scheduleId);
+        if (!rule || rule.deleted) throw new HostError('SCHEDULE_NOT_FOUND');
+        target = { kind: rule.mode, id: rule.targetId };
+      } else if (input.target && typeof input.target === 'object' && !Array.isArray(input.target)) {
+        const raw = input.target as Data;
+        const kind = raw.kind === 'bot' || raw.kind === 'flow' ? raw.kind : undefined;
+        const id = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : undefined;
+        if (kind && id) target = { kind, id };
+      } else if (
+        (input.kind === 'bot' || input.kind === 'flow') &&
+        typeof input.targetId === 'string' &&
+        input.targetId.trim()
+      ) {
+        target = { kind: input.kind, id: input.targetId.trim() };
+      }
+      if (!target) throw new HostError('INVALID_INPUT', { field: 'target' });
+      return evaluateScheduleReadiness(store, target);
     },
     'schedules.save': (input) => {
       const { value, hadPrevious } = store.transaction(() => {

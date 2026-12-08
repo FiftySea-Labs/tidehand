@@ -4,7 +4,7 @@ import { Portal } from '@solidjs/web';
 import { createEffect, createMemo, createSignal, Show } from 'solid-js';
 import type { RunLogsResponse } from '../../../../shared/diagnostics';
 import type { FlowStepExecutionState } from '../../../../shared/flow-graph';
-import type { AttachmentMeta, ChildRunSummary, Run, TurnChangeSetSummary } from '../../../../shared/host';
+import type { AttachmentMeta, ChildRunSummary, ObjectRef, Run, TurnChangeSetSummary } from '../../../../shared/host';
 import {
   activeRunStatuses,
   createHostAction,
@@ -18,6 +18,7 @@ import { go, href } from '../../../app/navigation';
 import { useRemoteContext } from '../../../app/remote-context';
 import type { Bot } from '../../../features/bots/live-types';
 import type { Flow } from '../../../features/flows/live-types';
+import { upgradeExecutorToTrusted } from '../../../features/operations/upgrade-executor-trusted';
 import { formatCompactTokens } from '../../../features/usage/usage-format';
 import { useI18n } from '../../../i18n/preferences';
 import { Action, Modal } from '../../../ui/components';
@@ -89,12 +90,16 @@ export function RunDetailCanvas(props: {
   const [diagBundleOpen, setDiagBundleOpen] = createSignal(false);
   const [diagnoseModalOpen, setDiagnoseModalOpen] = createSignal(false);
   const [handoffModalOpen, setHandoffModalOpen] = createSignal(false);
-  const [confirmTrustAndRerun, setConfirmTrustAndRerun] = createSignal(false);
   const [timelineOverride, setTimelineOverride] = createSignal<boolean | undefined>(undefined);
   const [auditOpen, setAuditOpen] = createSignal(false);
   const [logFilter, setLogFilter] = createSignal<'all' | 'errors'>('all');
   const [focusAnchor, setFocusAnchor] = createSignal<{ key: string; nonce: number }>();
   const [localNotice, setLocalNotice] = createSignal<string>();
+  const [confirmUpgradeBlocked, setConfirmUpgradeBlocked] = createSignal<{
+    executor: ObjectRef;
+    executorName: string;
+    canRetry: boolean;
+  }>();
   const [dispatchedA2ui, setDispatchedA2ui] = createSignal<DispatchedRunA2uiReceipt>();
   const activeDispatchedA2ui = () => {
     const d = dispatchedA2ui();
@@ -246,12 +251,28 @@ export function RunDetailCanvas(props: {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
     const rec = raw as Record<string, unknown>;
     if (typeof rec.toolName !== 'string') return undefined;
+    const rawExec = rec.executor;
+    const executor =
+      rawExec &&
+      typeof rawExec === 'object' &&
+      !Array.isArray(rawExec) &&
+      ((rawExec as Record<string, unknown>).kind === 'bot' || (rawExec as Record<string, unknown>).kind === 'flow') &&
+      typeof (rawExec as Record<string, unknown>).id === 'string'
+        ? ({
+            kind: (rawExec as Record<string, unknown>).kind as 'bot' | 'flow',
+            id: (rawExec as Record<string, unknown>).id as string,
+          } satisfies ObjectRef)
+        : undefined;
     return {
       toolName: rec.toolName,
       reason: typeof rec.reason === 'string' ? rec.reason : '',
       domain: typeof rec.domain === 'string' ? rec.domain : undefined,
       profileKey: typeof rec.profileKey === 'string' ? rec.profileKey : undefined,
       profileName: typeof rec.profileName === 'string' ? rec.profileName : undefined,
+      executor,
+      executorName:
+        typeof rec.executorName === 'string' && rec.executorName.trim() ? rec.executorName.trim() : undefined,
+      canUpgradeToTrusted: typeof rec.canUpgradeToTrusted === 'boolean' ? rec.canUpgradeToTrusted : undefined,
     };
   };
 
@@ -259,6 +280,55 @@ export function RunDetailCanvas(props: {
     void action.execute(
       () => invoke('browser.openWindow', { profileKey, ...(url ? { url } : {}) }),
       () => emitNotice(t('desktop.operations.openedBrowserProfileNotice', { profile: profileName })),
+    );
+  }
+
+  function handleConfirmUpgradeBlockedExecutor() {
+    const target = confirmUpgradeBlocked();
+    if (!target || action.pending()) return;
+    setConfirmUpgradeBlocked(undefined);
+    const activeScheduleId = scheduleId();
+    void action.execute(
+      async () => {
+        await upgradeExecutorToTrusted(target.executor, { isRemote: remote.isRemote() });
+        if (activeScheduleId) {
+          const list = await invoke<{ rules?: Array<{ id: string; version: number }> }>('schedules.list', {});
+          const rule = list?.rules?.find((r) => r.id === activeScheduleId);
+          if (rule) {
+            const retried = await invoke<{ runId?: string; id?: string }>('schedules.runNow', {
+              id: rule.id,
+              expectedVersion: rule.version,
+              requestId: requestId(),
+            });
+            return retried?.runId ?? retried?.id;
+          }
+        }
+        if (!props.onRerun) {
+          if (isFlowRun()) {
+            const retried = await invoke<{ runId?: string }>('flows.rerun', { runId: props.run.id });
+            return retried?.runId;
+          }
+          if (props.run.request.target.sessionId) {
+            const retried = await invoke<{ runId?: string }>('conversations.retry', {
+              botId: executorId(),
+              runId: props.run.id,
+              requestId: requestId(),
+            });
+            return retried?.runId;
+          }
+        }
+        return undefined;
+      },
+      (newRunId) => {
+        refreshHostViews();
+        emitNotice(t('desktop.operations.switchedExecutorToTrustedNotice', { name: target.executorName }));
+        if (newRunId) {
+          if (props.onSelectRun) props.onSelectRun(newRunId);
+          else go(`runs/${newRunId}`);
+        } else if (!activeScheduleId && props.onRerun) {
+          props.onRerun(props.run);
+        }
+      },
     );
   }
 
@@ -685,48 +755,60 @@ export function RunDetailCanvas(props: {
         {/* Unattended fast-fail approval block banner */}
         <Show when={!isActive() && unattendedBlocked()}>
           {(blocked) => {
-            const canTrustAndRerun = () => {
-              if (!remote.canElevatePrivilege()) return false;
-              if (
-                props.flow &&
-                !props.flow.archived &&
-                (props.flow.permissionPolicy ?? 'workspace_auto') !== 'trusted'
-              ) {
-                return true;
-              }
-              if (props.bot && !props.bot.archived && (props.bot.permissionPolicy ?? 'workspace_auto') !== 'trusted') {
-                return true;
-              }
-              return false;
+            const targetExec = () => blocked().executor;
+            const targetName = () => blocked().executorName ?? props.executorName;
+            const differsFromRunExecutor = () => {
+              const exec = targetExec();
+              return Boolean(
+                exec && (exec.kind !== props.run.request.executor.kind || exec.id !== props.run.request.executor.id),
+              );
             };
+            const upgradeTarget = (): { executor: ObjectRef; executorName: string } | undefined => {
+              if (!remote.canElevatePrivilege()) return undefined;
+              if (blocked().canUpgradeToTrusted === false) return undefined;
+              const exec = targetExec();
+              if (blocked().canUpgradeToTrusted === true && exec) {
+                return { executor: exec, executorName: targetName() };
+              }
+              if (blocked().canUpgradeToTrusted === undefined) {
+                if (
+                  props.flow &&
+                  !props.flow.archived &&
+                  (props.flow.permissionPolicy ?? 'workspace_auto') !== 'trusted'
+                ) {
+                  return { executor: { kind: 'flow', id: props.flow.id }, executorName: props.flow.name };
+                }
+                if (
+                  props.bot &&
+                  !props.bot.archived &&
+                  (props.bot.permissionPolicy ?? 'workspace_auto') !== 'trusted'
+                ) {
+                  return { executor: { kind: 'bot', id: props.bot.id }, executorName: props.bot.name };
+                }
+              }
+              return undefined;
+            };
+            const canRetryAfterUpgrade = () => canAutoRerunAfterTrust();
+            const toolDisplay = () =>
+              blocked().domain ? `${blocked().toolName} · ${blocked().domain!}` : blocked().toolName;
             return (
               <div class="run-quiet-banner is-warning is-actionable" role="status">
                 <div class="run-quiet-banner-copy">
                   <Icon name="shield" />
                   <span>
-                    {blocked().domain
-                      ? t('desktop.operations.unattendedApprovalBlockedNoticeWithDomain', {
-                          tool: blocked().toolName,
-                          domain: blocked().domain!,
+                    {differsFromRunExecutor()
+                      ? t('desktop.operations.unattendedApprovalBlockedByExecutorNotice', {
+                          name: targetName(),
+                          tool: toolDisplay(),
                         })
-                      : t('desktop.operations.unattendedApprovalBlockedNotice', { tool: blocked().toolName })}
+                      : blocked().domain
+                        ? t('desktop.operations.unattendedApprovalBlockedNoticeWithDomain', {
+                            tool: blocked().toolName,
+                            domain: blocked().domain!,
+                          })
+                        : t('desktop.operations.unattendedApprovalBlockedNotice', { tool: blocked().toolName })}
                   </span>
                 </div>
-                <Show when={canTrustAndRerun()}>
-                  <button
-                    type="button"
-                    class="run-diag-pill-link"
-                    disabled={action.pending()}
-                    onClick={() => setConfirmTrustAndRerun(true)}
-                  >
-                    <Icon name="shield" />
-                    <span>
-                      {canAutoRerunAfterTrust()
-                        ? t('desktop.operations.enableTrustedAndRerun')
-                        : t('desktop.bots.enableTrustedPolicy')}
-                    </span>
-                  </button>
-                </Show>
                 <Show
                   when={!remote.isRemote() && blocked().profileKey && blocked().profileName && !browserAuthRequired()}
                 >
@@ -741,6 +823,29 @@ export function RunDetailCanvas(props: {
                       {t('desktop.operations.openBrowserProfileToSignIn', { profile: blocked().profileName! })}
                     </span>
                   </button>
+                </Show>
+                <Show when={upgradeTarget()}>
+                  {(target) => (
+                    <button
+                      type="button"
+                      class="run-diag-pill-link"
+                      disabled={action.pending()}
+                      onClick={() =>
+                        setConfirmUpgradeBlocked({
+                          executor: target().executor,
+                          executorName: target().executorName,
+                          canRetry: canRetryAfterUpgrade(),
+                        })
+                      }
+                    >
+                      <Icon name="shield" />
+                      <span>
+                        {canRetryAfterUpgrade()
+                          ? t('desktop.operations.switchExecutorToTrustedAndRetry', { name: target().executorName })
+                          : t('desktop.operations.switchExecutorToTrusted', { name: target().executorName })}
+                      </span>
+                    </button>
+                  )}
                 </Show>
               </div>
             );
@@ -863,97 +968,29 @@ export function RunDetailCanvas(props: {
         )}
       </Show>
 
-      <Show when={confirmTrustAndRerun()}>
-        <Modal title={t('desktop.bots.enableTrustedPolicy')} onClose={() => setConfirmTrustAndRerun(false)}>
-          <div class="live-stack">
-            <p>{t('desktop.operations.enableTrustedAndRerunConfirm', { name: props.executorName })}</p>
-            <div class="dialog-footer-actions">
-              <Action onClick={() => setConfirmTrustAndRerun(false)}>{t('desktop.base.cancel')}</Action>
-              <Action
-                primary
-                disabled={action.pending()}
-                onClick={() => {
-                  setConfirmTrustAndRerun(false);
-                  void action.execute(
-                    async () => {
-                      if (props.flow && !props.flow.archived) {
-                        const latestFlow = await invoke<Flow>('flows.get', { flowId: props.flow.id });
-                        if (latestFlow && !latestFlow.archived) {
-                          await invoke('flows.save', {
-                            id: latestFlow.id,
-                            expectedVersion: latestFlow.version,
-                            name: latestFlow.name,
-                            goal: latestFlow.goal,
-                            steps: latestFlow.steps,
-                            edges: latestFlow.edges,
-                            layout: latestFlow.layout,
-                            executionMode: latestFlow.executionMode,
-                            paused: latestFlow.paused,
-                            ...(latestFlow.avatar !== undefined ? { avatar: latestFlow.avatar } : {}),
-                            inputFields: latestFlow.inputFields,
-                            output: latestFlow.output,
-                            completion: latestFlow.completion,
-                            permissionPolicy: 'trusted',
-                            confirmedHighRisk: true,
-                          });
-                        }
-                      } else if (props.bot && !props.bot.archived) {
-                        await invoke('bots.save', {
-                          id: props.bot.id,
-                          expectedVersion: props.bot.version,
-                          ...(remote.isRemote() ? {} : { name: props.bot.name, role: props.bot.role }),
-                          permissionPolicy: 'trusted',
-                          confirmedHighRisk: true,
-                        });
-                      }
-                      refreshHostViews();
-                      if (props.onRerun) {
-                        props.onRerun(props.run);
-                      } else if (isFlowRun()) {
-                        await invoke('flows.rerun', { runId: props.run.id });
-                        refreshHostViews();
-                      } else if (scheduleId()) {
-                        const schedRes = await invoke<{ rules?: Array<{ id: string; version: number }> }>(
-                          'schedules.list',
-                        );
-                        const rule = schedRes?.rules?.find((r) => r.id === scheduleId());
-                        if (rule) {
-                          const res = await invoke<{ runId?: string; id?: string }>('schedules.runNow', {
-                            id: rule.id,
-                            expectedVersion: rule.version,
-                            requestId: requestId(),
-                          });
-                          refreshHostViews();
-                          const nextRunId = res?.runId ?? res?.id;
-                          if (nextRunId) {
-                            if (props.onSelectRun) props.onSelectRun(nextRunId);
-                            else go(`runs/${nextRunId}`);
-                          }
-                        }
-                      } else if (props.run.request.target.sessionId) {
-                        const res = await invoke<{ runId?: string }>('conversations.retry', {
-                          botId: executorId(),
-                          runId: props.run.id,
-                          requestId: requestId(),
-                        });
-                        refreshHostViews();
-                        if (res?.runId) {
-                          if (props.onSelectRun) props.onSelectRun(res.runId);
-                          else go(`runs/${res.runId}`);
-                        }
-                      }
-                    },
-                    () => refreshHostViews(),
-                  );
-                }}
-              >
-                {canAutoRerunAfterTrust()
-                  ? t('desktop.operations.enableTrustedAndRerun')
-                  : t('desktop.bots.enableTrustedPolicy')}
-              </Action>
+      <Show when={confirmUpgradeBlocked()}>
+        {(target) => (
+          <Modal
+            title={t('desktop.operations.scheduleReadinessUpgradeConfirmTitle', { name: target().executorName })}
+            onClose={() => setConfirmUpgradeBlocked(undefined)}
+          >
+            <div class="live-stack">
+              <p>
+                {target().executor.kind === 'flow'
+                  ? t('attention.ui.switchFlowTrustedConfirmBody', { name: target().executorName })
+                  : t('attention.ui.switchTrustedConfirmBody')}
+              </p>
+              <div class="dialog-footer-actions">
+                <Action onClick={() => setConfirmUpgradeBlocked(undefined)}>{t('desktop.base.cancel')}</Action>
+                <Action danger disabled={action.pending()} onClick={handleConfirmUpgradeBlockedExecutor}>
+                  {target().canRetry
+                    ? t('desktop.operations.scheduleReadinessUpgradeAndRetryConfirmAction')
+                    : t('desktop.operations.scheduleReadinessUpgradeConfirmAction')}
+                </Action>
+              </div>
             </div>
-          </div>
-        </Modal>
+          </Modal>
+        )}
       </Show>
 
       <RunDetailModals

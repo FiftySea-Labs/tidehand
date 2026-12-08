@@ -480,8 +480,9 @@ test('round-trips a BOT-created Task and a BOT child with distinct scopes and re
   }
   assert.equal(runtime.runs.get(runId)?.status, 'succeeded', JSON.stringify(runtime.runs.get(runId)));
   assert.deepEqual(invocations, ['child-bot', 'flow', 'root-bot']);
-  // DEC-03 Option A: create_flow direct-applies under default workspace_auto with a control action receipt,
-  // while cross-object invoke_flow and invoke_bot still require explicit approval (2 approvals total).
+  // create_flow pinning another BOT requires explicit approval (1) and dynamic BOT -> Flow invoke_flow
+  // requires explicit approval (1), while the Flow's statically pinned object_call step auto-allows
+  // under workspace_auto (2 approvals total).
   assert.equal(approvals, 2);
   assert.equal(store.list('control_actions').filter((item) => item.kind === 'create_flow').length, 1);
   assert.equal(store.list('object_calls').length, 2);

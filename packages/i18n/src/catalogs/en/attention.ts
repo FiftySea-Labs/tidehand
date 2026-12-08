@@ -183,6 +183,8 @@ export const enAttention = {
   'attention.ui.switchFlowTrustedConfirmBody':
     '"{name}" will run routine steps, workspace tools, and non-destructive BOT or MCP calls without routine confirmation prompts. Irreversible deletes and high-risk actions will still require confirmation.',
   'attention.ui.switchFlowTrustedConfirmAction': 'Enable Trusted & Allow',
+  'attention.ui.scheduledRunHint':
+    'Scheduled runs do not pause for approval. Allowing once only covers this manual run; switch to Trusted for unattended runs.',
   'attention.ui.delegatedFrom': 'From sub-run · {chain}',
   'attention.ui.secretPrivacyNote': 'Encrypted directly in the host vault. Never enters chat context.',
   'attention.ui.secretMasked': 'Masked',

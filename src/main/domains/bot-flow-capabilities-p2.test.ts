@@ -271,15 +271,8 @@ test('P2-1 Flow enhancements: condition, approval checkpoint, sub-flow flow_call
       decision: 'allow',
     });
 
-    // 2. Approve invoke_flow child call (parent flow defaults to workspace_auto / ask for cross-calls)
-    const subAttn = await h.waitAttention(started.runId);
-    h.runtime.handlers['attention.respond']({
-      attentionId: subAttn.id,
-      expectedVersion: subAttn.version,
-      requestId: 'resp-sub',
-      decision: 'allow',
-    });
-
+    // 2. Pinned `flow_call` step (`targetFlowId: childFlow.id`) auto-allows under default `workspace_auto`
+    // without an extra interactive prompt once the explicit `flow_request_approval` checkpoint passes.
     const finished = await h.waitRun(started.runId);
     assert.equal(finished.status, 'succeeded');
     assert.equal(approvalResult?.approved, true);
@@ -306,13 +299,6 @@ test('P2-1 Flow enhancements: condition, approval checkpoint, sub-flow flow_call
       fromStepId: 'sub',
       requestId: 'req-p2-flow-partial',
     }) as { runId: string };
-    const subAttn2 = await h.waitAttention(partial.runId);
-    h.runtime.handlers['attention.respond']({
-      attentionId: subAttn2.id,
-      expectedVersion: subAttn2.version,
-      requestId: 'resp-sub2',
-      decision: 'allow',
-    });
     const partialDone = await h.waitRun(partial.runId);
     assert.equal(partialDone.status, 'succeeded');
     assert.deepEqual(partialStepIds, ['sub', 'cycle']);

@@ -110,6 +110,25 @@ export const zhCNDesktopOperations = defineTranslation(enDesktopOperations, {
     '定时/无人值守运行已快速拦截需要人工确认的操作（{tool}），未挂起等待。',
   'desktop.operations.unattendedApprovalBlockedNoticeWithDomain':
     '定时/无人值守运行已快速拦截需要人工确认的操作（{tool} · {domain}），未挂起等待。',
+  'desktop.operations.unattendedApprovalBlockedByExecutorNotice':
+    '定时/无人值守运行在「{name}」中拦截了需要确认的操作（{tool}），未挂起等待。',
+  'desktop.operations.switchExecutorToTrusted': '将「{name}」设为高信任',
+  'desktop.operations.switchExecutorToTrustedAndRetry': '将「{name}」设为高信任并重试',
+  'desktop.operations.switchedExecutorToTrustedNotice': '已将「{name}」切换为高信任模式。',
+  'desktop.operations.scheduleReadinessBlocking': '「{name}」当前权限为「{policy}」，定时自动执行将会被拦截。',
+  'desktop.operations.scheduleReadinessWarning': '「{name}」当前权限为「{policy}」，定时执行调用需审批工具时会被拦截。',
+  'desktop.operations.scheduleReadinessChildBot':
+    '定时流程调用的助手「{name}」当前权限为「{policy}」，无人值守调用工具时可能被拦截。',
+  'desktop.operations.scheduleReadinessChildFlow':
+    '定时流程调用的子流程「{name}」当前权限为「{policy}」，无人值守执行时可能被拦截。',
+  'desktop.operations.scheduleReadinessUnpinnedStep':
+    '「{name}」的步骤「{step}」未固定目标，非高信任模式下定时执行将被拦截。',
+  'desktop.operations.scheduleReadinessUpgradeConfirmTitle': '将「{name}」切换为高信任模式？',
+  'desktop.operations.scheduleReadinessUpgradeConfirmAction': '切换为高信任',
+  'desktop.operations.scheduleReadinessUpgradeAndRetryConfirmAction': '切换为高信任并重试',
+  'desktop.operations.policyLabelAsk': '每次确认',
+  'desktop.operations.policyLabelWorkspaceAuto': '工作区自动',
+  'desktop.operations.policyLabelTrusted': '高信任',
   'desktop.operations.openedBrowserProfileNotice': '已打开内置浏览器（{profile}），完成登录后可点击重试。',
   'desktop.operations.openComposer': '打开并填入输入框',
   'desktop.operations.openFullRunPage': '打开完整运行页',

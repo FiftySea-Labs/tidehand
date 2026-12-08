@@ -20,6 +20,7 @@ import type { Bot } from '../bots/live-types';
 import type { Flow } from '../flows/live-types';
 import type { Occurrence, Schedule, ScheduleListResult } from './live-types';
 import { ScheduleEditor } from './ScheduleEditor';
+import { ScheduleReadinessBanner } from './ScheduleReadinessBanner';
 import {
   WebhookCreateModal,
   WebhookCredentialsModal,
@@ -385,6 +386,10 @@ export function EntityAutomationSection(props: {
 
         <Loading active={schedules.loading() || (!remote.isRemote() && webhooks.loading())} />
         <ErrorNotice error={schedules.error() ?? webhooks.error() ?? action.error()} onRetry={schedules.refresh} />
+        <ScheduleReadinessBanner
+          target={props.owner}
+          active={!props.archived && relatedSchedules().some((rule) => rule.enabled)}
+        />
 
         <div class="inspector-calm-list">
           <Show when={isBot() && props.onOpenProactive}>
