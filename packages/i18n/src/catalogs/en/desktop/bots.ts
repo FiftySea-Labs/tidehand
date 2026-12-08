@@ -186,6 +186,9 @@ export const enDesktopBots = defineMessages('desktop.bots', {
   'desktop.bots.reorderedQueuedMessages': 'Reordered queued messages',
   'desktop.bots.reply': 'Reply',
   'desktop.bots.reported': 'reported',
+  'desktop.bots.reportedLastRunHint': 'Context usage reported by the last completed model request',
+  'desktop.bots.reportedLive': 'live',
+  'desktop.bots.reportedLiveHint': 'Live context usage reported by the active model run',
   'desktop.bots.resizeSplitPanes': 'Resize split panes',
   'desktop.bots.restoreBot': 'Restore BOT',
   'desktop.bots.restoreThisBotToActive': 'Restore this BOT to active workspace navigation?',
@@ -249,6 +252,7 @@ export const enDesktopBots = defineMessages('desktop.bots', {
   'desktop.bots.thisPermanentlyDeletesMessagesAnd':
     'This permanently deletes messages and invalidates linked memory sources.',
   'desktop.bots.toggleVoiceDictation': 'Toggle voice dictation',
+  'desktop.bots.toolRuntimeContext': 'Tool calls & runtime',
   'desktop.bots.toolsSkills': 'Tools & skills',
   'desktop.bots.transcribingSpeech': 'Transcribing speech…',
   'desktop.bots.transcriptionFailedYouCanRetry': 'Transcription failed. You can retry with the recorded audio.',

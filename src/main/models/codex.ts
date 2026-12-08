@@ -885,7 +885,10 @@ export function createCodex(
                 last: codexLast,
                 resumedWithoutCheckpoint: resumed,
               });
-              if (preview.usage) usage = preview.usage as Data;
+              if (preview.usage) {
+                usage = preview.usage as Data;
+                input.reportUsage?.(preview.usage);
+              }
             }
             if (frame.method === 'turn/completed') {
               const status = record(params.turn).status;

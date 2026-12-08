@@ -52,13 +52,7 @@ import {
   text,
   version,
 } from './common';
-import {
-  extractReportedContextTokens,
-  inspectSessionContext,
-  invalidateCompactions,
-  latestCompaction,
-  type CompactionSummarizer,
-} from './context';
+import { inspectSessionContext, invalidateCompactions, type CompactionSummarizer } from './context';
 import {
   renderMentionDisplayText,
   resolveConversationRuntimeState,
@@ -89,6 +83,7 @@ import {
 } from './bots/conversation-ops';
 import { createBotRunLifecycle } from './bots/run-lifecycle';
 import { createScheduleDigestStore } from './bots/schedule-digests';
+import { resolveLatestSettledSessionTokens, resolveSessionReportedContext } from './bots/session-context-usage';
 import { hydrateLegacyMessageTriggers, readBotSessionHistory, searchBotSessionHistory } from './bots/session-history';
 import {
   normalizeAutoCompactThreshold,
@@ -127,6 +122,7 @@ export function createBots(
     getUserProfile?: () => { version: number; displayName?: string; text: string };
     onTurnSettled?: (botId: string, sessionId: string, meta?: { isOwnerPrivateInteractive?: boolean }) => void;
     onPreCompaction?: (botId: string) => void;
+    onSessionCompacted?: (botId: string, sessionId: string) => void;
     onSessionBoundary?: (botId: string) => void;
     onProactiveSettle?: (run: Run) => {
       suppressChatMessage?: boolean;
@@ -269,43 +265,13 @@ export function createBots(
     });
   }
 
-  function latestSessionReportedTokens(botId: string, sessionId: string): number | undefined {
-    const compaction = latestCompaction(store, botId, sessionId);
-    const db = (store as Store & { db?: import('node:sqlite').DatabaseSync }).db;
-    let recent: Run | undefined;
-    if (db) {
-      const row = db
-        .prepare(
-          `SELECT body FROM records
-           WHERE scope = 'runs'
-             AND json_extract(body, '$.request.executor.kind') = 'bot'
-             AND json_extract(body, '$.request.executor.id') = ?
-             AND json_extract(body, '$.request.target.sessionId') = ?
-             AND json_extract(body, '$.status') = 'succeeded'
-           ORDER BY COALESCE(json_extract(body, '$.endedAt'), json_extract(body, '$.createdAt')) DESC
-           LIMIT 1`,
-        )
-        .get(botId, sessionId) as { body?: string } | undefined;
-      if (row?.body) recent = JSON.parse(row.body) as Run;
-    } else {
-      recent = store
-        .list<Run>('runs')
-        .filter(
-          (r) =>
-            r.request.executor.kind === 'bot' &&
-            r.request.executor.id === botId &&
-            r.request.target.sessionId === sessionId &&
-            r.status === 'succeeded',
-        )
-        .sort((a, b) => (b.endedAt ?? b.createdAt) - (a.endedAt ?? a.createdAt))[0];
-    }
-    if (!recent) return undefined;
-    // Ignore stale pre-compaction reported token counts until a newer turn completes after compaction.
-    if (compaction && compaction.createdAt >= (recent.endedAt ?? recent.createdAt)) {
-      return undefined;
-    }
-    return extractReportedContextTokens(recent.usage ?? (recent.result?.usage as Data | undefined));
-  }
+  const latestSessionReportedTokens = (botId: string, sessionId: string) =>
+    resolveLatestSettledSessionTokens(store, botId, sessionId);
+  const latestSessionReportedContext = (
+    botId: string,
+    sessionId: string,
+    callerScope?: { restrictedNonOwner: boolean; principalId?: string },
+  ) => resolveSessionReportedContext(store, runs, botId, sessionId, callerScope);
 
   function submit(input: Data, retry?: Run) {
     const botId = text(input.botId, 'botId', 200);
@@ -1103,12 +1069,22 @@ export function createBots(
       const sessionId = optionalText(input.sessionId, 'sessionId', 200);
       const session = sessionId ? getSession(botId, sessionId) : undefined;
       const messages = sessionId ? sessionMessages(botId, sessionId) : [];
-      const { policy: callerPolicy } = resolveCallerOriginAndPolicy(input, extras?.aclStore);
+      const { principalId: callerPrincipalId, policy: callerPolicy } = resolveCallerOriginAndPolicy(
+        input,
+        extras?.aclStore,
+      );
       const nonOwner = Boolean(callerPolicy && !isOwnerPolicy(callerPolicy));
       const memoryAllowed = !nonOwner || (callerPolicy ? canAccessBotMemory(callerPolicy, botId) : false);
       const workspaceAllowed = !nonOwner || callerPolicy?.capabilities.workspaceBrowseAndDiff === true;
       const allowHostMcpAndCua = !nonOwner || callerPolicy?.capabilities.allowHostMcpAndCua === true;
       const remembered = memoryAllowed ? memory(botId) : { items: [], essentialItems: [], searchableCount: 0 };
+      const restrictedNonOwner = nonOwner && !(memoryAllowed && workspaceAllowed && allowHostMcpAndCua);
+      const reportedContext = sessionId
+        ? latestSessionReportedContext(botId, sessionId, {
+            restrictedNonOwner,
+            principalId: callerPrincipalId,
+          })
+        : undefined;
       return inspectSessionContext(store, {
         botId,
         sessionId,
@@ -1118,7 +1094,8 @@ export function createBots(
         selection: bot.selection,
         memories: memoryAllowed ? (remembered.essentialItems ?? remembered.items) : [],
         messages,
-        lastReportedContextTokens: sessionId ? latestSessionReportedTokens(botId, sessionId) : undefined,
+        lastReportedContextTokens: reportedContext?.tokens,
+        liveReported: reportedContext?.live === true,
         planMode: session?.planMode === true,
         searchableMemoryCount: memoryAllowed ? (remembered.searchableCount ?? 0) : 0,
         nonOwner,
@@ -1167,6 +1144,7 @@ export function createBots(
     writeMessage,
     onPreCompaction: extras?.onPreCompaction,
     onCompacted: (sessionId) => turnContextSessions.reset(sessionId),
+    onSessionCompacted: extras?.onSessionCompacted,
     getCompactionSummarizer: extras?.getCompactionSummarizer,
   });
 

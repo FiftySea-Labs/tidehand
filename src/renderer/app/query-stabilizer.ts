@@ -131,7 +131,10 @@ export function inferWatchedScopes(action: string): readonly string[] | null {
     // Streaming text deltas live in `runs.list`; messages only change on send/settle/rewind.
     return ['messages', 'bot_sessions'];
   }
-  if (action === 'conversations.list' || action === 'conversations.context' || action.startsWith('conversations.')) {
+  if (action === 'conversations.context') {
+    return ['bot_sessions', 'bots', 'messages', 'session_compactions', 'runs:usage'];
+  }
+  if (action === 'conversations.list' || action.startsWith('conversations.')) {
     return ['bot_sessions', 'bots', 'messages', 'session_compactions'];
   }
   if (action.startsWith('bots.') || action.startsWith('botGroups.') || action.startsWith('sidebarPrefs.')) {

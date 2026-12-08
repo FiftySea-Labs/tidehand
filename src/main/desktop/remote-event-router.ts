@@ -41,6 +41,10 @@ export function mapRemoteTopicEventToRendererDispatch(
   hostId: string,
   event: RemoteTopicEventSummary,
 ): RemoteRendererDispatch {
+  if (event.type === 'run.usage') {
+    return { scopes: ['runs:usage'] };
+  }
+
   if (STREAMING_RUN_EVENT_TYPES.has(event.type)) {
     return {
       runtime: {
@@ -113,7 +117,7 @@ export function mapRemoteTopicEventToRendererDispatch(
   }
 
   if (event.type === 'sessions.changed') {
-    return { scopes: ['bot_sessions', 'messages'] };
+    return { scopes: ['bot_sessions', 'messages', 'session_compactions'] };
   }
 
   if (event.type === 'group.sessions.changed') {

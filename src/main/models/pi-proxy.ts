@@ -985,6 +985,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         contentType,
         (usage) => {
           capturedUsage = mergeRunUsage(capturedUsage, usage);
+          input.reportUsage?.(usage);
         },
         () => {
           upstreamTerminated = true;

@@ -591,6 +591,10 @@ export function createClaude(
               input.accepted();
               input.reasoningDelta?.(event.text);
             }
+            if (event.type === 'usage' && event.usage) {
+              const stepUsage = normalizeAnthropicUsage(event.usage);
+              if (stepUsage) input.reportUsage?.(stepUsage);
+            }
             if (event.type === 'completed') {
               if (event.success === true) {
                 input.accepted();

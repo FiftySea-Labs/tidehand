@@ -605,7 +605,10 @@ export function createPi(
               }
               if (message.usage) {
                 const parsed = normalizeGenericUsage(message.usage);
-                if (parsed) fallbackUsage = mergeRunUsage(fallbackUsage, parsed);
+                if (parsed) {
+                  fallbackUsage = mergeRunUsage(fallbackUsage, parsed);
+                  if (!proxy.usage()) input.reportUsage?.(parsed);
+                }
               }
             }
             if (event.type === 'agent_settled') {

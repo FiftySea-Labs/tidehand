@@ -193,6 +193,8 @@ async function runCliSession(frame, opts) {
       emit({ type: 'delta', text: message.event.delta.text });
     } else if (message.type === 'stream_event' && message.event?.delta?.type === 'thinking_delta') {
       emit({ type: 'reasoning', text: message.event.delta.thinking });
+    } else if (message.type === 'assistant' && message.message?.usage) {
+      emit({ type: 'usage', usage: message.message.usage });
     } else if (message.type === 'result') {
       resultEmitted = true;
       closePrompt?.();
@@ -513,6 +515,8 @@ lines.on('line', async (line) => {
         emit({ type: 'delta', text: message.event.delta.text });
       } else if (message.type === 'stream_event' && message.event?.delta?.type === 'thinking_delta') {
         emit({ type: 'reasoning', text: message.event.delta.thinking });
+      } else if (message.type === 'assistant' && message.message?.usage) {
+        emit({ type: 'usage', usage: message.message.usage });
       } else if (message.type === 'result') {
         closePrompt?.();
         emit({

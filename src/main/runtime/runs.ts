@@ -27,6 +27,7 @@ import { redactText } from '../diagnostics/redact';
 import { formatToolStepErrorDetail } from '../../shared/tool-errors';
 import { consumeRunMcpAuthRequired } from '../policy/run-guardrails';
 import { createAttention } from './attention';
+import { createLiveRunUsageTracker } from './live-run-usage';
 import { PlanContinuationTracker } from './plan-continuation';
 import {
   createActiveRunSlot,
@@ -111,6 +112,22 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
     onWakePump: () => pump(),
   });
   const get = (id: string) => liveRuns.get(id)?.run ?? store.get<Run>('runs', id);
+  const usageListeners = new Set<(runId: string) => void>();
+  const liveUsage = createLiveRunUsageTracker({
+    getRun: get,
+    isTerminal: terminal,
+    now,
+    emitUsageChange: (runId) => {
+      store.emitScopeChange?.('runs:usage', false);
+      for (const listener of usageListeners) {
+        try {
+          listener(runId);
+        } catch (err) {
+          runLog.warn('Run usage listener failed', { runId, error: err instanceof Error ? err.message : String(err) });
+        }
+      }
+    },
+  });
   const attention = createAttention(store, get, now);
   const settledListeners = new Set<(run: Run) => void>();
   const eventListeners = new Set<
@@ -300,6 +317,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         { status: 'interrupted', error: 'RESULT_PERSIST_FAILED' },
       );
     }
+    liveUsage.finishRun(id, Boolean(patch.usage || patch.result?.usage));
     attention.invalidateRun(id);
     exemptScheduleRuns.delete(id);
     const settled = get(id);
@@ -749,6 +767,10 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
           reasoningBuffer = (reasoningBuffer + text).slice(0, 128_000);
           timer ??= setTimeout(flush, STREAM_DELTA_FLUSH_MS);
         },
+        reportUsage(usage) {
+          if (signal.aborted || !usage) return;
+          liveUsage.record(run.id, usage);
+        },
         recordStep(step) {
           const current = get(run.id);
           if (!current || terminal(current.status)) return;
@@ -1099,6 +1121,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
 
   const runs: Runs = {
     get,
+    liveSessionUsage: (botId: string, sessionId: string) => liveUsage.findForBotSession(botId, sessionId),
     events: (id, afterSeq, limit = 200) => {
       flushLiveRunToStore(id);
       return store.events(id, afterSeq, Math.min(limit, 500));
@@ -1377,6 +1400,12 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         eventListeners.delete(listener);
       };
     },
+    onUsageChange(listener: (runId: string) => void) {
+      usageListeners.add(listener);
+      return () => {
+        usageListeners.delete(listener);
+      };
+    },
     configure(nextDomains: Domains, nextModels: Models) {
       domains = nextDomains;
       models = nextModels;
@@ -1445,6 +1474,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
           }
         }
         liveRuns.clear();
+        liveUsage.clear();
       }
     },
   };

@@ -79,12 +79,16 @@ export type ContextBreakdown = {
   /** True when the BOT explicitly opted out of the 200K extended-context soft cap. */
   allowExtendedContextWindow?: boolean;
   estimated: boolean;
+  /** Identifies whether a reported `usedTokens` figure comes from the active run or the last completed run. */
+  reportedSource?: 'live_run' | 'last_run';
   categories: {
     system: number;
     memory: number;
     tools: number;
     skills: number;
     messages: number;
+    /** Reported context overhead beyond static persisted estimates (tool calls/results, active turn, harness history). */
+    runtime?: number;
   };
   messageCount: number;
   compactedCount: number;
@@ -356,6 +360,8 @@ export function inspectSessionContext(
     memories: Array<{ id: string; text: string }>;
     messages: ContextMessage[];
     lastReportedContextTokens?: number;
+    /** True when `lastReportedContextTokens` comes from an active in-flight run rather than a settled run. */
+    liveReported?: boolean;
     planMode?: boolean;
     searchableMemoryCount?: number;
     nonOwner?: boolean;
@@ -534,8 +540,9 @@ export function inspectSessionContext(
   const hasReal =
     typeof params.lastReportedContextTokens === 'number' &&
     params.lastReportedContextTokens > 0 &&
-    activeMessages.length > 0;
+    (activeMessages.length > 0 || params.liveReported === true);
   const usedTokens = hasReal ? params.lastReportedContextTokens! : estimatedTotal;
+  const runtimeTokens = hasReal ? Math.max(0, usedTokens - estimatedTotal) : 0;
 
   const allowExtendedContextWindow = storedBot?.allowExtendedContextWindow === true;
   const effectiveAutoCompactWindow = resolveEffectiveAutoCompactWindow(windowTokens, allowExtendedContextWindow);
@@ -556,12 +563,14 @@ export function inspectSessionContext(
     ...(autoCompactAtTokens !== undefined ? { autoCompactAtTokens } : {}),
     allowExtendedContextWindow,
     estimated: !hasReal,
+    ...(hasReal ? { reportedSource: params.liveReported ? ('live_run' as const) : ('last_run' as const) } : {}),
     categories: {
       system: systemTokens,
       memory: memoryTokens,
       tools: toolsTokens,
       skills: skillsTokens,
       messages: messageTokens,
+      runtime: runtimeTokens,
     },
     messageCount: activeMessages.length,
     compactedCount,
@@ -662,10 +671,13 @@ export function persistCompaction(
     afterTokensOverride?: number;
     /** Estimated tokens retained after a host session rebuild (system + memory + skills + tools + kept messages). */
     postCompactionBaseTokens?: number;
+    /** Permits compacting a single persisted message when reported tool/runtime bloat exceeds the context budget. */
+    allowSingleMessageToolBloat?: boolean;
   },
 ): SessionCompaction {
   const eligible = selectEligibleCompactionMessages(params.messages, params.keepRecent ?? 0);
-  if (eligible.length < 2) throw new HostError('NOTHING_TO_COMPACT');
+  const minEligible = params.allowSingleMessageToolBloat ? 1 : 2;
+  if (eligible.length < minEligible) throw new HostError('NOTHING_TO_COMPACT');
   const coveredUntilSeq = eligible[eligible.length - 1]!.seq;
   const semantic = normalizeSemanticCompactionSummary(params.summaryOverride, params.instructions);
   const summary = semantic ?? buildCompactionSummary(eligible, params.instructions);

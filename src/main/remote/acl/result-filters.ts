@@ -718,7 +718,7 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
       const prevUsed = typeof raw.usedTokens === 'number' ? raw.usedTokens : undefined;
       return {
         ...raw,
-        ...(!memoryAllowed && prevUsed !== undefined && raw.estimated === true
+        ...(!memoryAllowed && prevMemory > 0 && prevUsed !== undefined
           ? { usedTokens: Math.max(0, prevUsed - prevMemory) }
           : {}),
         ...(nextCategories ? { categories: nextCategories } : {}),

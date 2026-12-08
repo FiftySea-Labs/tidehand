@@ -70,6 +70,27 @@ export function resolveContextGaugeMetrics(data: ContextBreakdown | undefined): 
 }
 
 /**
+ * Resolves the reported context residual beyond static persisted estimates (tool calls/results,
+ * in-flight turn state, and native harness history), with a fallback for older remote hosts.
+ */
+export function resolveContextRuntimeTokens(data: ContextBreakdown): number {
+  const explicit = data.categories.runtime;
+  if (typeof explicit === 'number' && Number.isFinite(explicit) && explicit >= 0) {
+    return explicit;
+  }
+  if (!data.estimated) {
+    const baseSum =
+      data.categories.system +
+      data.categories.memory +
+      data.categories.tools +
+      data.categories.skills +
+      data.categories.messages;
+    return Math.max(0, data.usedTokens - baseSum);
+  }
+  return 0;
+}
+
+/**
  * Minimal radial context window meter in the composer footer.
  * Opens a compact anchored popover with category breakdown, manual compaction, and new conversation actions.
  */
@@ -226,9 +247,14 @@ export function ContextGauge(props: {
               const m = () => metrics();
               const total = () => Math.max(1, m().meterWindowTokens || info().windowTokens);
               const cat = () => info().categories;
-              const catSum = () => cat().system + cat().memory + cat().tools + cat().skills + cat().messages;
+              const runtime = () => resolveContextRuntimeTokens(info());
+              const catSum = () =>
+                cat().system + cat().memory + cat().tools + cat().skills + cat().messages + runtime();
               const barDenom = () => Math.max(total(), catSum());
               const segPct = (tokens: number) => `${Math.max(0, (tokens / barDenom()) * 100).toFixed(2)}%`;
+              const isLiveReported = () => !info().estimated && info().reportedSource === 'live_run';
+              const canCompact = () =>
+                info().messageCount >= 2 || (info().messageCount >= 1 && !info().estimated && runtime() > 0);
               return (
                 <div class="context-popover-body">
                   <div class="context-popover-head">
@@ -236,10 +262,22 @@ export function ContextGauge(props: {
                     <span class={`context-pct tone-${m().tone}`}>{m().percent}%</span>
                   </div>
                   <div class="muted context-tokens-line">
-                    <span>
+                    <span
+                      title={
+                        info().estimated
+                          ? undefined
+                          : isLiveReported()
+                            ? t('desktop.bots.reportedLiveHint')
+                            : t('desktop.bots.reportedLastRunHint')
+                      }
+                    >
                       {formatCompactTokens(info().usedTokens)} / {formatCompactTokens(total())}
                       {' · '}
-                      {info().estimated ? t('desktop.bots.estimated') : t('desktop.bots.reported')}
+                      {info().estimated
+                        ? t('desktop.bots.estimated')
+                        : isLiveReported()
+                          ? t('desktop.bots.reportedLive')
+                          : t('desktop.bots.reported')}
                     </span>
                     <Show when={m().thresholdTokens !== null}>
                       <span class="context-auto-compact-note">
@@ -260,6 +298,13 @@ export function ContextGauge(props: {
                       <span class="ctx-seg ctx-memory" style={{ width: segPct(cat().memory) }} />
                       <span class="ctx-seg ctx-tools" style={{ width: segPct(cat().tools + cat().skills) }} />
                       <span class="ctx-seg ctx-messages" style={{ width: segPct(cat().messages) }} />
+                      <Show when={runtime() > 0}>
+                        <span
+                          class="ctx-seg ctx-runtime"
+                          data-testid="context-seg-runtime"
+                          style={{ width: segPct(runtime()) }}
+                        />
+                      </Show>
                     </div>
                     <Show when={m().thresholdPct !== null}>
                       <span
@@ -299,6 +344,15 @@ export function ContextGauge(props: {
                       </dt>
                       <dd>{formatCompactTokens(cat().messages)}</dd>
                     </div>
+                    <Show when={runtime() > 0}>
+                      <div data-testid="context-legend-runtime">
+                        <dt>
+                          <i class="ctx-dot ctx-runtime" />
+                          {t('desktop.bots.toolRuntimeContext')}
+                        </dt>
+                        <dd>{formatCompactTokens(runtime())}</dd>
+                      </div>
+                    </Show>
                   </dl>
                   <Show when={info().lastCompaction}>
                     {(last) => (
@@ -333,11 +387,7 @@ export function ContextGauge(props: {
                   <div class="context-popover-actions">
                     <Action
                       disabled={
-                        !props.sessionId ||
-                        props.busy ||
-                        props.disabled ||
-                        compactAction.pending() ||
-                        info().messageCount < 2
+                        !props.sessionId || props.busy || props.disabled || compactAction.pending() || !canCompact()
                       }
                       onClick={compact}
                     >

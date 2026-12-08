@@ -144,7 +144,8 @@ export interface ContextBreakdownDto {
   usedTokens: number;
   windowTokens: number;
   estimated: boolean;
-  categories: { system: number; memory: number; tools: number; skills: number; messages: number };
+  reportedSource?: 'live_run' | 'last_run';
+  categories: { system: number; memory: number; tools: number; skills: number; messages: number; runtime?: number };
   messageCount: number;
   compactedCount: number;
   [key: string]: unknown;

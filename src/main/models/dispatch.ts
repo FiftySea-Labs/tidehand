@@ -882,6 +882,10 @@ export async function dispatch(
           accept();
           execution.reasoningDelta?.(text);
         },
+        reportUsage(usage) {
+          if (!usage || execution.signal.aborted) return;
+          execution.reportUsage?.(usage);
+        },
         recordUiBlock(block) {
           accept();
           output = true;
