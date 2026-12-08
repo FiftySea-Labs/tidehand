@@ -1,4 +1,5 @@
-import type { Data } from '../../../shared/host';
+import { fileURLToPath } from 'node:url';
+import { HostError, type Data } from '../../../shared/host';
 import { normalizeGenericUsage } from '../../../shared/usage-normalize';
 import { record, str, type ListedModel } from '../types';
 
@@ -270,43 +271,202 @@ export function extractAcpToolName(params: Data): string | undefined {
   );
 }
 
+export const ACP_PATH_INPUT_KEYS = new Set([
+  'path',
+  'file_path',
+  'filepath',
+  'targetpath',
+  'target_path',
+  'targetfile',
+  'target_file',
+  'absolutepath',
+  'absolute_path',
+  'directorypath',
+  'directory_path',
+  'searchpath',
+  'search_path',
+  'notebook_path',
+  'notebookpath',
+  'directory',
+  'dir',
+  'target',
+  'cwd',
+  'uri',
+  'file_uri',
+  'fileuri',
+]);
+
+export const ACP_PATH_COLLECTION_KEYS = new Set(['paths', 'files', 'targets', 'changes', 'edits']);
+
+const MAX_PATH_EXTRACT_DEPTH = 4;
+
+function normalizeExtractedPathScalar(raw: string, keyLower?: string): string | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (/^file:\/\//iu.test(trimmed)) {
+    try {
+      return fileURLToPath(trimmed);
+    } catch {
+      return trimmed;
+    }
+  }
+  if (keyLower === 'uri' && /^https?:\/\//iu.test(trimmed)) {
+    return undefined;
+  }
+  return trimmed;
+}
+
+/**
+ * Case-insensitively extracts path targets from a tool input record with bounded recursion
+ * (`depth <= 4`), covering scalar path keys (`TargetFile`, `AbsolutePath`, `path`, `file_path`,
+ * `filePath`, `uri`, etc.) as well as array/object collections (`paths`, `files`, `targets`,
+ * `changes`, `edits`).
+ */
+export function extractRawPathsFromInput(input: Data, maxDepth = MAX_PATH_EXTRACT_DEPTH): string[] {
+  const found = new Set<string>();
+  const seen = new WeakSet<object>();
+
+  const addScalar = (value: unknown, keyLower?: string) => {
+    if (typeof value !== 'string') return;
+    const normalized = normalizeExtractedPathScalar(value, keyLower);
+    if (normalized) found.add(normalized);
+  };
+
+  const visit = (node: unknown, depth: number, allowDirectStrings: boolean, keyLower?: string) => {
+    if (depth > maxDepth || node === null || node === undefined) return;
+    if (typeof node === 'string') {
+      if (allowDirectStrings) addScalar(node, keyLower);
+      return;
+    }
+    if (typeof node !== 'object') return;
+    if (seen.has(node)) return;
+    seen.add(node);
+
+    if (Array.isArray(node)) {
+      for (const item of node) {
+        visit(item, depth + 1, allowDirectStrings, keyLower);
+      }
+      return;
+    }
+
+    const obj = node as Data;
+    for (const [key, value] of Object.entries(obj)) {
+      const lower = key.toLowerCase();
+      if (ACP_PATH_INPUT_KEYS.has(lower)) {
+        if (typeof value === 'string') {
+          addScalar(value, lower);
+        } else {
+          visit(value, depth + 1, true, lower);
+        }
+      } else if (ACP_PATH_COLLECTION_KEYS.has(lower)) {
+        visit(value, depth + 1, true, lower);
+      } else if (depth > 0 && value && typeof value === 'object') {
+        if (key.startsWith('/') || key.startsWith('~/') || /^file:\/\//iu.test(key) || /^[A-Za-z]:[\\/]/u.test(key)) {
+          addScalar(key);
+        }
+        visit(value, depth + 1, false);
+      }
+    }
+  };
+
+  visit(input, 0, false);
+  return [...found];
+}
+
 /**
  * Extracts file path targets referenced by an ACP `tool_call` or `session/request_permission` payload.
  */
 export function extractAcpToolPaths(params: Data): string[] {
   const toolCall = record(params.toolCall);
   const paths = new Set<string>();
-  const addPath = (value: unknown) => {
-    const p = str(value);
-    if (p) paths.add(p);
+  const addPath = (value: unknown, keyLower?: string) => {
+    const raw = str(value);
+    if (!raw) return;
+    const normalized = normalizeExtractedPathScalar(raw, keyLower);
+    if (normalized) paths.add(normalized);
   };
   const locations = Array.isArray(toolCall.locations) ? toolCall.locations : [];
   for (const loc of locations) {
-    addPath(record(loc).path);
+    const locObj = record(loc);
+    addPath(locObj.path, 'path');
+    addPath(locObj.uri, 'uri');
   }
-  const rawInput = record(toolCall.rawInput);
-  for (const key of [
-    'path',
-    'file_path',
-    'filePath',
-    'targetPath',
-    'target_path',
-    'notebook_path',
-    'directory',
-    'dir',
-    'target',
-    'cwd',
-  ]) {
-    addPath(rawInput[key]);
-  }
-  if (Array.isArray(rawInput.paths)) {
-    for (const item of rawInput.paths) addPath(item);
-  }
-  if (Array.isArray(rawInput.changes)) {
-    for (const change of rawInput.changes) {
-      const rec = record(change);
-      addPath(rec.path ?? rec.file_path ?? rec.filePath);
-    }
+  for (const p of extractRawPathsFromInput(record(toolCall.rawInput))) {
+    paths.add(p);
   }
   return [...paths];
+}
+
+export const DEFAULT_PARKED_HANDOFF_TTL_MS = 5 * 60_000;
+
+export type PendingHandoffEntry<TOutcome> = {
+  exposedName: string;
+  originalName: string;
+  startedAt: number;
+  abortController: AbortController;
+  promise: Promise<TOutcome>;
+  settled?: TOutcome;
+  parkedTimer?: NodeJS.Timeout;
+};
+
+/**
+ * Tracks parked `TOOL_WAIT_HANDOFF` tool calls across agent retries with bounded
+ * TTL expiry so orphaned background tool calls and approvals abort cleanly.
+ */
+export function createPendingHandoffStore<TOutcome>(
+  ttlMs: number,
+  onExpired?: (entry: PendingHandoffEntry<TOutcome>) => void,
+) {
+  const entries = new Map<string, PendingHandoffEntry<TOutcome>[]>();
+
+  function clearTimer(entry: PendingHandoffEntry<TOutcome>): void {
+    if (entry.parkedTimer) {
+      clearTimeout(entry.parkedTimer);
+      entry.parkedTimer = undefined;
+    }
+  }
+
+  function remove(key: string, entry: PendingHandoffEntry<TOutcome>): void {
+    clearTimer(entry);
+    const queue = entries.get(key);
+    if (!queue) return;
+    const idx = queue.indexOf(entry);
+    if (idx >= 0) queue.splice(idx, 1);
+    if (queue.length === 0) entries.delete(key);
+  }
+
+  return {
+    take(key: string): PendingHandoffEntry<TOutcome> | undefined {
+      const queue = entries.get(key);
+      if (!queue || queue.length === 0) return undefined;
+      const next = queue.shift();
+      if (next) clearTimer(next);
+      if (queue.length === 0) entries.delete(key);
+      return next;
+    },
+    park(key: string, entry: PendingHandoffEntry<TOutcome>): void {
+      clearTimer(entry);
+      const queue = entries.get(key);
+      if (queue) queue.push(entry);
+      else entries.set(key, [entry]);
+      entry.parkedTimer = setTimeout(() => {
+        entry.parkedTimer = undefined;
+        remove(key, entry);
+        if (!entry.settled && !entry.abortController.signal.aborted) {
+          onExpired?.(entry);
+          entry.abortController.abort(new HostError('EXECUTION_CANCELLED'));
+        }
+      }, ttlMs);
+      entry.parkedTimer.unref?.();
+    },
+    abortAll(): void {
+      for (const list of entries.values()) {
+        for (const entry of list) {
+          clearTimer(entry);
+          entry.abortController.abort(new HostError('EXECUTION_CANCELLED'));
+        }
+      }
+      entries.clear();
+    },
+  };
 }

@@ -12,6 +12,7 @@ import {
   type CapabilityConflictDomain,
 } from '../../policy/capability-routing';
 import { wrapPromptEnvelope } from '../acp-bridge';
+import { isWithinWorkspace } from '../execution-profile';
 import { defaultInlineImagePreprocessor } from '../inline-image-preprocessor';
 import {
   completion,
@@ -287,12 +288,12 @@ export async function executeAcpTurn(
   const boundTurn = {
     signal: input.signal,
     tools: input.tools,
+    holdTurnWait,
     async callTool(callId: string, name: string, args: Data, callOptions?: { signal?: AbortSignal }) {
       const callSignal = callOptions?.signal;
       if (input.signal.aborted || callSignal?.aborted) {
         throw new HostError('EXECUTION_CANCELLED');
       }
-      const releaseHold = holdTurnWait();
       const invoke = () => input.callTool(callId, name, args, callSignal ? { signal: callSignal } : undefined);
       let onAbort: (() => void) | undefined;
       try {
@@ -322,7 +323,6 @@ export async function executeAcpTurn(
         if (onAbort && callSignal) {
           callSignal.removeEventListener('abort', onAbort);
         }
-        releaseHold();
       }
     },
   };
@@ -548,6 +548,14 @@ export async function executeAcpTurn(
       ...new Set([...routingDecision.suppressedExternalMcps, ...(profile.extraSuppressedExternalMcps ?? [])]),
     ];
 
+    const gateWritableDirs = input.executionProfile?.writableDirs ? [...input.executionProfile.writableDirs] : [];
+    const gateReadOnlyDirs = (input.executionProfile?.readOnlyDirs ?? []).filter(
+      (ro) =>
+        !isWithinWorkspace(ro, sessionCwd) &&
+        (!input.executionProfile?.workspacePath || !isWithinWorkspace(ro, input.executionProfile.workspacePath)) &&
+        !gateWritableDirs.some((w) => isWithinWorkspace(ro, w)),
+    );
+
     const permissionGate = createAcpPermissionGate({
       sessionId: activeSessionId,
       cwd: sessionCwd,
@@ -559,12 +567,14 @@ export async function executeAcpTurn(
       suppressedExternalMcpPatterns,
       executionProfile: input.executionProfile,
       dataRoot: input.dataRoot,
-      askApproval: input.askApproval,
+      readOnlyDirs: gateReadOnlyDirs.length > 0 ? gateReadOnlyDirs : undefined,
+      writableDirs: gateWritableDirs.length > 0 ? gateWritableDirs : undefined,
+      askApproval: input.askApproval ? (details, askOptions) => input.askApproval!(details, askOptions) : undefined,
       onRejected: () => {
         bridgeCallsSinceLastRejection = 0;
       },
       holdIdle: () => holdTurnWait(),
-      ask: (details) => input.ask(details),
+      ask: (details, askOptions) => input.ask(details, askOptions),
     });
 
     const translator = new AcpUpdateTranslator(

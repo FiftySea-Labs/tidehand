@@ -208,8 +208,8 @@ export type RuntimeInput = {
   stageGeneratedImage?(params: { name: string; mimeType?: string; bytes: Buffer }): AttachmentMeta;
   onSteerReady?(handler: ((message: PromptMessage) => Promise<boolean>) | undefined): void;
   callTool(callId: string, name: string, input: Data, options?: { signal?: AbortSignal }): Promise<unknown>;
-  ask(details: Data): Promise<Data>;
-  askApproval?(details: Data): Promise<Data>;
+  ask(details: Data, options?: { signal?: AbortSignal }): Promise<Data>;
+  askApproval?(details: Data, options?: { signal?: AbortSignal }): Promise<Data>;
 };
 export type RuntimeCompactionInput = {
   connection: Connection;

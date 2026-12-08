@@ -549,7 +549,11 @@ test('CR P1 #1/#2/#3/#4/#7/#8 & P2 #4: KV segments, redaction, opted-out read_sk
       skills,
       dataRoot: dir,
     });
-    assert.equal(ownerReadFile.text, 'Workspace companion notes');
+    const ownerReadFileText = String(ownerReadFile.text);
+    assert.ok(ownerReadFileText.startsWith('<untrusted-workspace-skill '));
+    assert.ok(ownerReadFileText.includes('path="notes.md"'));
+    assert.ok(ownerReadFileText.includes('Workspace companion notes'));
+    assert.ok(ownerReadFileText.endsWith('</untrusted-workspace-skill>'));
 
     const scheduleRun = {
       ...ownerRun,

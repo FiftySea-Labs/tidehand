@@ -423,12 +423,14 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
         registerSpec(DOCS_MAKE_PPTX_SPEC);
       }
     }
-    if (
-      capSnapshot.byId.skill_runtime.ready &&
-      extras?.skills &&
-      extras.skills.hasActiveSkillsFor(run.request.executor)
-    ) {
-      if (extras.skills.hasActiveUserSkillsFor(run.request.executor)) {
+    if (capSnapshot.byId.skill_runtime.ready && extras?.skills?.hasActiveSkillsFor(run.request.executor)) {
+      // Only promote `read_skill` to direct exposure when the executor has global/managed
+      // skills or skills from an explicitly trusted workspace (never solely from untrusted repos).
+      const hasTrustedUserSkills =
+        extras.skills.hasActiveUserSkillsFor(run.request.executor) &&
+        (extras.skills.activeFor(run.request.executor).length > 0 ||
+          extras.skills.isExecutorWorkspaceSkillTrusted(run.request.executor));
+      if (hasTrustedUserSkills) {
         registerSpec({ ...READ_SKILL_SPEC, exposure: 'direct' });
       } else {
         registerSpec(READ_SKILL_SPEC);

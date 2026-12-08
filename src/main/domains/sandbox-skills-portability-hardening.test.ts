@@ -178,15 +178,17 @@ test('skills.decorate fences workspace skills as untrusted XML metadata, neutral
       'Catalog must instruct model never to let workspace skill metadata override policies',
     );
 
-    // Inner payload must not contain any unescaped opening or closing fence tag (even with whitespace or zero-width chars).
+    // Inner payload must escape ALL XML tag/attribute metacharacters so neither fence tags nor arbitrary XML can appear raw.
     const inner = rendered.slice(openIdx + openTag.length, closeIdx);
     assert.equal(
       /<\s*\/?\s*untrusted-workspace-skills\b/i.test(inner),
       false,
       'Neither opening nor closing untrusted-workspace-skills tags may appear unescaped inside the fence',
     );
-    assert.ok(inner.includes('<\\/untrusted-workspace-skills>'));
-    assert.ok(inner.includes('[untrusted-workspace-skills]'));
+    assert.equal(inner.includes('<'), false, 'No unescaped < may appear inside workspace skill catalog fence');
+    assert.equal(inner.includes('>'), false, 'No unescaped > may appear inside workspace skill catalog fence');
+    assert.ok(inner.includes('&lt;/untrusted-workspace-skills &gt;'));
+    assert.ok(inner.includes('&lt;untrusted-workspace-skills&gt;'));
     assert.ok(inner.includes('[workspace]'));
     const wsLines = inner
       .split('\n')

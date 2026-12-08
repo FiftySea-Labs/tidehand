@@ -27,6 +27,8 @@ import {
   type ExposedToolSpec,
 } from './mcp-tool-projection';
 
+import { createPendingHandoffStore, DEFAULT_PARKED_HANDOFF_TTL_MS, type PendingHandoffEntry } from './protocol';
+
 export { stableExposedToolName, toolCatalogFingerprint };
 
 const bridgeLog = createLogger('models:acp-bridge');
@@ -63,12 +65,24 @@ export type AcpMcpBridgeOptions = {
    * Disabled by default (`0` / `undefined`).
    */
   toolCallDeadlineMs?: number;
+  /**
+   * Optional TTL (ms) for parked `TOOL_WAIT_HANDOFF` entries awaiting agent retry.
+   * Defaults to 5 minutes when `toolCallDeadlineMs > 0`; expired entries are
+   * aborted and purged so orphaned approvals/tool calls cannot hang indefinitely.
+   */
+  parkedHandoffTtlMs?: number;
 };
 
 export type ActiveToolTurn = {
   signal: AbortSignal;
   tools: ToolDefinition[];
   callTool(callId: string, name: string, input: Data, options?: { signal?: AbortSignal }): Promise<unknown>;
+  /**
+   * Optional turn-level timeout freeze hook acquired strictly while an active
+   * inbound MCP tool request is waiting (released when parked in `pendingHandoffs`
+   * and re-acquired when the agent retries with the matching handoff key).
+   */
+  holdTurnWait?(): () => void;
 };
 
 export type McpBackfillEntry = {
@@ -179,18 +193,19 @@ export async function createAcpToolBridge(
     typeof options.toolCallDeadlineMs === 'number' && Number.isFinite(options.toolCallDeadlineMs)
       ? Math.max(0, options.toolCallDeadlineMs)
       : 0;
+  const parkedHandoffTtlMs =
+    typeof options.parkedHandoffTtlMs === 'number' && Number.isFinite(options.parkedHandoffTtlMs)
+      ? Math.max(1, options.parkedHandoffTtlMs)
+      : DEFAULT_PARKED_HANDOFF_TTL_MS;
 
   type InvokeOutcome = { ok: true; result: unknown } | { ok: false; status: number; payload: Data };
-  type PendingHandoffEntry = {
-    exposedName: string;
-    originalName: string;
-    startedAt: number;
-    abortController: AbortController;
-    promise: Promise<InvokeOutcome>;
-    settled?: InvokeOutcome;
-  };
   const activeCallAborts = new Set<AbortController>();
-  const pendingHandoffs = new Map<string, PendingHandoffEntry[]>();
+  const pendingHandoffs = createPendingHandoffStore<InvokeOutcome>(parkedHandoffTtlMs, (entry) => {
+    bridgeLog.warn('Aborting orphaned parked MCP tool handoff after TTL expiry', {
+      tool: entry.originalName,
+      ttlMs: parkedHandoffTtlMs,
+    });
+  });
   const inFlightRpcAborts = new Map<string, AbortController>();
 
   function abortAllInFlightCalls(): void {
@@ -198,30 +213,11 @@ export async function createAcpToolBridge(
       controller.abort(new HostError('EXECUTION_CANCELLED'));
     }
     activeCallAborts.clear();
-    for (const entries of pendingHandoffs.values()) {
-      for (const entry of entries) {
-        entry.abortController.abort(new HostError('EXECUTION_CANCELLED'));
-      }
-    }
-    pendingHandoffs.clear();
+    pendingHandoffs.abortAll();
     for (const controller of inFlightRpcAborts.values()) {
       controller.abort(new HostError('EXECUTION_CANCELLED'));
     }
     inFlightRpcAborts.clear();
-  }
-
-  function takePendingHandoff(key: string): PendingHandoffEntry | undefined {
-    const queue = pendingHandoffs.get(key);
-    if (!queue || queue.length === 0) return undefined;
-    const next = queue.shift();
-    if (queue.length === 0) pendingHandoffs.delete(key);
-    return next;
-  }
-
-  function parkPendingHandoff(key: string, entry: PendingHandoffEntry): void {
-    const queue = pendingHandoffs.get(key);
-    if (queue) queue.push(entry);
-    else pendingHandoffs.set(key, [entry]);
   }
 
   function rebuildCatalog(tools: ToolDefinition[]): void {
@@ -284,7 +280,7 @@ export async function createAcpToolBridge(
     }
 
     const handoffKey = `${exposedName!}:${stableJson(toolInput)}`;
-    let entry = toolCallDeadlineMs > 0 ? takePendingHandoff(handoffKey) : undefined;
+    let entry = toolCallDeadlineMs > 0 ? pendingHandoffs.take(handoffKey) : undefined;
     if (entry?.settled) {
       if (!invokeOptions?.skipBackfill) {
         if (entry.settled.ok) {
@@ -307,7 +303,7 @@ export async function createAcpToolBridge(
       } else {
         turn.signal.addEventListener('abort', onTurnAbort, { once: true });
       }
-      const created: PendingHandoffEntry = {
+      const created: PendingHandoffEntry<InvokeOutcome> = {
         exposedName: exposedName!,
         originalName: original.name,
         startedAt: Date.now(),
@@ -373,6 +369,9 @@ export async function createAcpToolBridge(
       );
     }
 
+    // Hold turn-level timers strictly while this inbound request is actively waiting,
+    // releasing immediately if the call parks into `pendingHandoffs` on deadline handoff.
+    const releaseTurnWaitHold = turn.holdTurnWait?.();
     try {
       const winner = await Promise.race(racers);
       if (winner === abortToken) {
@@ -380,7 +379,7 @@ export async function createAcpToolBridge(
       }
       if (winner === deadlineToken) {
         if (activeTurn === turn && !turn.signal.aborted && !entry.abortController.signal.aborted) {
-          parkPendingHandoff(handoffKey, entry);
+          pendingHandoffs.park(handoffKey, entry);
         } else {
           entry.abortController.abort(new HostError('EXECUTION_CANCELLED'));
           return { ok: false, status: 409, payload: { error: 'EXECUTION_CANCELLED' } };
@@ -409,6 +408,7 @@ export async function createAcpToolBridge(
       }
       return winner;
     } finally {
+      releaseTurnWaitHold?.();
       if (deadlineTimer) clearTimeout(deadlineTimer);
       if (onRequestAbort && requestSignal) {
         requestSignal.removeEventListener('abort', onRequestAbort);
@@ -866,6 +866,7 @@ export async function createAcpToolBridge(
     signal: initialTurn.signal,
     tools: initialTurn.tools,
     callTool: initialTurn.callTool.bind(initialTurn),
+    ...(initialTurn.holdTurnWait ? { holdTurnWait: initialTurn.holdTurnWait.bind(initialTurn) } : {}),
   };
   rebuildCatalog(initialTurn.tools);
 

@@ -60,6 +60,7 @@ function hasExternalInstructionSource(sources: unknown, allowedRoot?: string): b
 export interface CodexPermissionPlatformOptions {
   platform?: NodeJS.Platform;
   isWritableDir?: (dir: string) => boolean;
+  dataRoot?: string;
 }
 
 function defaultIsWritableDir(dir: string): boolean {
@@ -142,9 +143,10 @@ export function codexThreadPermissions(
   const profileId = readOnly ? PLAN_READONLY_PROFILE : WORKSPACE_PROFILE;
   const filesystem: Record<string, 'deny' | 'read' | 'write'> = { ':root': 'deny' };
 
+  const effectiveDataRoot = platformOptions?.dataRoot ?? executionProfile.dataRoot;
   for (const rawDir of executionProfile.readOnlyDirs ?? []) {
     const dir = rawDir.trim();
-    if (!dir || !isAbsolute(dir) || isSensitivePath(dir)) continue;
+    if (!dir || !isAbsolute(dir) || isSensitivePath(dir, effectiveDataRoot, cwd)) continue;
     filesystem[dir] = 'read';
   }
 
@@ -165,7 +167,7 @@ export function codexThreadPermissions(
   }
 
   const extraWritable = (executionProfile.writableDirs ?? []).filter(
-    (dir) => Boolean(dir.trim()) && isAbsolute(dir.trim()) && !isSensitivePath(dir.trim()),
+    (dir) => Boolean(dir.trim()) && isAbsolute(dir.trim()) && !isSensitivePath(dir.trim(), effectiveDataRoot, cwd),
   );
   const writableRoots = filterCodexWritableRoots([cwd, ...extraWritable], platformOptions);
   if (!writableRoots.includes(cwd)) {

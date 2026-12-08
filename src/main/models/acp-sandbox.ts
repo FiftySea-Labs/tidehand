@@ -134,12 +134,21 @@ export class AcpDirectoryGuard {
     if (snapLibrary && isSubpath(snapLibrary, resolved)) {
       return { allowed: false, resolvedPath: resolved, reason: 'READ_ONLY_LIBRARY_ROOT', generation: snapGen };
     }
-    if (snapReadOnly.some((ro) => isSubpath(ro, resolved))) {
-      return { allowed: false, resolvedPath: resolved, reason: 'READ_ONLY_DIRECTORY', generation: snapGen };
+    const matchingWritable = snapWritable.filter((dir) => isSubpath(dir, resolved));
+    const matchingReadOnly = snapReadOnly.filter((ro) => isSubpath(ro, resolved));
+    if (matchingWritable.length === 0) {
+      return {
+        allowed: false,
+        resolvedPath: resolved,
+        reason: matchingReadOnly.length > 0 ? 'READ_ONLY_DIRECTORY' : 'OUTSIDE_WRITABLE_DIRS',
+        generation: snapGen,
+      };
     }
-    const withinWritable = snapWritable.some((dir) => isSubpath(dir, resolved));
-    if (!withinWritable) {
-      return { allowed: false, resolvedPath: resolved, reason: 'OUTSIDE_WRITABLE_DIRS', generation: snapGen };
+    const blockedByMoreSpecificReadOnly = matchingReadOnly.some(
+      (ro) => !matchingWritable.some((w) => isSubpath(ro, w)),
+    );
+    if (blockedByMoreSpecificReadOnly) {
+      return { allowed: false, resolvedPath: resolved, reason: 'READ_ONLY_DIRECTORY', generation: snapGen };
     }
 
     // Hook for async/concurrent race simulation before final decision.

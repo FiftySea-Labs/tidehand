@@ -80,28 +80,32 @@ export const mcpAuthRequiredSourceProvider: InboxSourceProvider = {
     interface AuthCandidate {
       serverId: string;
       serverName: string;
+      authKind: string;
       code: 'MCP_AUTH_REQUIRED' | 'MCP_AUTH_EXPIRED';
       detectedAt: number;
       runId?: string;
     }
 
-    // Current enabled HTTP OAuth MCP server records are the sole authoritative source
-    // so historical runs can never resurrect alerts for removed, signed-out, or reconfigured servers.
+    // Current enabled HTTP MCP server records (both OAuth and header-authenticated) are
+    // the sole authoritative source so historical runs can never resurrect alerts for
+    // removed, signed-out, or reconfigured servers.
     const candidates = new Map<string, AuthCandidate>();
     const servers = ctx.store.list<McpServerAuthRow>(STORE_TABLES.mcp_servers);
     for (const srv of servers) {
       if (srv.status === 'removed' || srv.enabled === false) continue;
-      if (srv.transport !== 'http' || srv.authKind !== 'oauth') continue;
-      if (srv.oauthStatus === 'signed_in') continue;
-      const needsAuth =
-        Boolean(srv.mcpAuthRequired) ||
-        srv.oauthStatus === 'expired' ||
-        srv.status === 'MCP_AUTH_REQUIRED' ||
-        srv.status === 'MCP_AUTH_EXPIRED';
+      if (srv.transport !== 'http') continue;
+      const isOAuth = srv.authKind === 'oauth';
+      if (isOAuth && srv.oauthStatus === 'signed_in') continue;
+      const needsAuth = isOAuth
+        ? Boolean(srv.mcpAuthRequired) ||
+          srv.oauthStatus === 'expired' ||
+          srv.status === 'MCP_AUTH_REQUIRED' ||
+          srv.status === 'MCP_AUTH_EXPIRED'
+        : Boolean(srv.mcpAuthRequired) || srv.status === 'MCP_AUTH_REQUIRED' || srv.status === 'MCP_AUTH_EXPIRED';
       if (!needsAuth) continue;
       const code: 'MCP_AUTH_REQUIRED' | 'MCP_AUTH_EXPIRED' =
         srv.mcpAuthRequired?.code === 'MCP_AUTH_EXPIRED' ||
-        srv.oauthStatus === 'expired' ||
+        (isOAuth && srv.oauthStatus === 'expired') ||
         srv.status === 'MCP_AUTH_EXPIRED'
           ? 'MCP_AUTH_EXPIRED'
           : 'MCP_AUTH_REQUIRED';
@@ -110,6 +114,7 @@ export const mcpAuthRequiredSourceProvider: InboxSourceProvider = {
       candidates.set(srv.id, {
         serverId: srv.id,
         serverName,
+        authKind: srv.authKind ?? 'none',
         code,
         detectedAt,
         ...(srv.mcpAuthRequired?.runId ? { runId: srv.mcpAuthRequired.runId } : {}),
@@ -141,9 +146,11 @@ export const mcpAuthRequiredSourceProvider: InboxSourceProvider = {
         latestRunByServer.get(cand.serverId);
       const entity = resolveEntityFromRun(linkedRun, ctx, cand.serverName, cand.serverId);
       const summary =
-        cand.code === 'MCP_AUTH_EXPIRED'
-          ? clip(`${cand.serverName} authorization expired. Sign in again to continue.`)
-          : clip(`${cand.serverName} requires re-authorization to continue running.`);
+        cand.authKind !== 'oauth'
+          ? clip(`${cand.serverName} rejected authentication credentials. Update its headers in Settings to continue.`)
+          : cand.code === 'MCP_AUTH_EXPIRED'
+            ? clip(`${cand.serverName} authorization expired. Sign in again to continue.`)
+            : clip(`${cand.serverName} requires re-authorization to continue running.`);
       items.push({
         id: makeInboxItemId('mcp_auth_required', cand.serverId),
         kind: 'mcp_auth_required',

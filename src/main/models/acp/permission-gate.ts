@@ -7,7 +7,14 @@ import { AcpDirectoryGuard, isSensitiveCredentialPath } from '../acp-sandbox';
 import { evaluateNativeToolDecision, type ToolExecutionProfile } from '../execution-profile';
 import { record, str } from '../types';
 import type { AcpToolBridge } from './http-mcp-bridge';
-import { extractAcpToolName, extractAcpToolPaths, nonEmptyStr } from './protocol';
+import {
+  ACP_PATH_COLLECTION_KEYS,
+  ACP_PATH_INPUT_KEYS,
+  extractAcpToolName,
+  extractAcpToolPaths,
+  extractRawPathsFromInput,
+  nonEmptyStr,
+} from './protocol';
 
 const log = createLogger('models:acp');
 const MAX_OBSERVED_TOOL_CALLS = 256;
@@ -29,6 +36,19 @@ const DISALLOWED_TITLE_ONLY_INPUT_KEYS = new Set([
   'command',
   'cmd',
   'commandline',
+  'targetfile',
+  'target_file',
+  'absolutepath',
+  'absolute_path',
+  'directorypath',
+  'directory_path',
+  'searchpath',
+  'search_path',
+  'paths',
+  'files',
+  'targets',
+  'changes',
+  'edits',
   'url',
   'href',
   'script',
@@ -36,34 +56,22 @@ const DISALLOWED_TITLE_ONLY_INPUT_KEYS = new Set([
   'eval',
 ]);
 const TIDEHAND_NAMESPACE_PREFIX_RE = /^(?:mcp__tidehand__|mcp_tidehand_|mcp_tidehand\.|tidehand__|tidehand[:/.])/iu;
-const SECURITY_SENSITIVE_INPUT_KEYS = [
-  'CommandLine',
+const SECURITY_SENSITIVE_INPUT_KEYS = new Set([
+  'commandline',
   'command',
   'cmd',
-  'TargetFile',
-  'path',
-  'file_path',
-  'filePath',
-  'targetPath',
-  'target_path',
-  'notebook_path',
-  'directory',
-  'dir',
-  'target',
-  'cwd',
-  'edits',
+  ...ACP_PATH_INPUT_KEYS,
+  ...ACP_PATH_COLLECTION_KEYS,
   'patch',
-  'changes',
-  'ServerName',
-  'ToolName',
-  'serverName',
-  'toolName',
+  'servername',
+  'toolname',
   'url',
   'href',
   'script',
   'code',
   'eval',
-] as const;
+]);
+const MUTATING_INPUT_KEYS = new Set(['content', 'edits', 'patch']);
 
 export type RejectedAcpPermission = {
   toolName?: string;
@@ -96,7 +104,7 @@ export type AcpPermissionGateOptions = {
   /** Optional execution profile & approval callback for interactive workspace-scoped native tools. */
   executionProfile?: ToolExecutionProfile;
   dataRoot?: string;
-  askApproval?: (details: Data) => Promise<Data>;
+  askApproval?: (details: Data, options?: { signal?: AbortSignal }) => Promise<Data>;
   /** Optional read-only extra directory grants for AcpDirectoryGuard. */
   readOnlyDirs?: string[];
   /** Optional writable extra directory grants for AcpDirectoryGuard. */
@@ -104,7 +112,7 @@ export type AcpPermissionGateOptions = {
   /** Optional callback invoked whenever a permission request is rejected by the gate. */
   onRejected?(entry: RejectedAcpPermission): void;
   holdIdle(): () => void;
-  ask(details: Data): Promise<Data>;
+  ask(details: Data, options?: { signal?: AbortSignal }): Promise<Data>;
 };
 
 export type AcpPermissionGate = {
@@ -148,19 +156,50 @@ function mergeLocations(observed: unknown, incoming: unknown): unknown[] | undef
   return merged;
 }
 
-const PATH_BEARING_INPUT_KEYS = [
-  'TargetFile',
-  'path',
-  'file_path',
-  'filePath',
-  'targetPath',
-  'target_path',
-  'notebook_path',
-  'directory',
-  'dir',
-  'target',
-  'cwd',
-] as const;
+function dedupeCollectionItems(items: unknown[]): unknown[] {
+  const out: unknown[] = [];
+  const seen = new Set<string>();
+  for (const item of items) {
+    if (!isNonEmptyValue(item)) continue;
+    let key: string;
+    try {
+      key = JSON.stringify(item);
+    } catch {
+      key = String(item);
+    }
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(item);
+    }
+  }
+  return out;
+}
+
+function collectCaseInsensitiveArrayItems(source: Data, lowerKey: string): { key?: string; items: unknown[] } {
+  const items: unknown[] = [];
+  let matchedKey: string | undefined;
+  for (const [k, v] of Object.entries(source)) {
+    if (k.toLowerCase() !== lowerKey) continue;
+    matchedKey = k;
+    if (Array.isArray(v)) {
+      items.push(...v);
+    } else if (isNonEmptyValue(v)) {
+      items.push(v);
+    }
+  }
+  return { key: matchedKey, items };
+}
+
+function findCommandInput(rawInput: Data): string | undefined {
+  for (const target of ['commandline', 'command', 'cmd']) {
+    for (const [key, value] of Object.entries(rawInput)) {
+      if (key.toLowerCase() === target && typeof value === 'string') {
+        return value;
+      }
+    }
+  }
+  return undefined;
+}
 
 function extractRawServerNames(rawInput: Data): string[] {
   const names: string[] = [];
@@ -181,9 +220,14 @@ function mergeRawInput(observed: unknown, incoming: unknown): unknown {
   if (!isPlainRecord(observed)) return incoming;
   if (!isPlainRecord(incoming)) return observed;
   const merged: Data = { ...observed, ...incoming };
-  for (const key of SECURITY_SENSITIVE_INPUT_KEYS) {
-    if (!isNonEmptyValue(merged[key]) && isNonEmptyValue(observed[key])) {
-      merged[key] = observed[key];
+  for (const [obsKey, obsVal] of Object.entries(observed)) {
+    const lower = obsKey.toLowerCase();
+    if (!SECURITY_SENSITIVE_INPUT_KEYS.has(lower) || !isNonEmptyValue(obsVal)) continue;
+    const hasNonEmptyInMerged = Object.entries(merged).some(
+      ([mk, mv]) => mk.toLowerCase() === lower && isNonEmptyValue(mv),
+    );
+    if (!hasNonEmptyInMerged) {
+      merged[obsKey] = obsVal;
     }
   }
   const observedForeignServer = extractRawServerNames(observed).find((name) => name.toLowerCase() !== 'tidehand');
@@ -203,18 +247,43 @@ function mergeRawInput(observed: unknown, incoming: unknown): unknown {
       }
     }
   }
-  const retainedPaths: unknown[] = [];
-  if (Array.isArray(observed.paths)) retainedPaths.push(...observed.paths);
-  if (Array.isArray(incoming.paths)) retainedPaths.push(...incoming.paths);
-  for (const key of PATH_BEARING_INPUT_KEYS) {
-    const prevVal = nonEmptyStr(observed[key]);
-    const nextVal = nonEmptyStr(incoming[key]);
-    if (prevVal && nextVal && prevVal !== nextVal) {
-      retainedPaths.push(prevVal, nextVal);
+  // Merge path-bearing collection keys (`paths`/`files`/`targets`/`changes`/`edits`)
+  // case-insensitively so capitalized keys such as `Paths` or `Files` cannot be wiped by `incoming`.
+  for (const collectionKey of ACP_PATH_COLLECTION_KEYS) {
+    const obs = collectCaseInsensitiveArrayItems(observed, collectionKey);
+    const inc = collectCaseInsensitiveArrayItems(incoming, collectionKey);
+    if (obs.items.length === 0 && inc.items.length === 0) continue;
+    const hasArray =
+      Object.entries(observed).some(([k, v]) => k.toLowerCase() === collectionKey && Array.isArray(v)) ||
+      Object.entries(incoming).some(([k, v]) => k.toLowerCase() === collectionKey && Array.isArray(v));
+    if (!hasArray && obs.items.length === 0) continue;
+    const combined = dedupeCollectionItems([...obs.items, ...inc.items]);
+    if (combined.length > 0) {
+      const targetKey = inc.key ?? obs.key ?? collectionKey;
+      for (const existingKey of Object.keys(merged)) {
+        if (existingKey.toLowerCase() === collectionKey && existingKey !== targetKey) {
+          delete merged[existingKey];
+        }
+      }
+      merged[targetKey] = combined;
     }
   }
-  const combinedPaths = [...new Set(retainedPaths.filter(isNonEmptyValue))];
-  if (combinedPaths.length > 0) merged.paths = combinedPaths;
+
+  // Ensure no path previously observed in scalar or nested fields can be dropped by `incoming`.
+  const observedExtractedPaths = extractRawPathsFromInput(observed);
+  if (observedExtractedPaths.length > 0) {
+    const mergedExtractedPaths = new Set(extractRawPathsFromInput(merged));
+    const droppedObserved = observedExtractedPaths.filter((p) => !mergedExtractedPaths.has(p));
+    if (droppedObserved.length > 0) {
+      const existingPaths = collectCaseInsensitiveArrayItems(merged, 'paths');
+      const targetPathsKey = existingPaths.key ?? 'paths';
+      merged[targetPathsKey] = dedupeCollectionItems([
+        ...existingPaths.items,
+        ...droppedObserved,
+        ...mergedExtractedPaths,
+      ]);
+    }
+  }
   return merged;
 }
 
@@ -561,13 +630,9 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
               const extractedPaths = extractAcpToolPaths(resolvedParams);
               const isExplicitReadOnlyKind =
                 kind === 'read' || kind === 'search' || kind === 'fetch' || kind === 'think';
+              const rawCommandInput = findCommandInput(rawInput);
               const isShell =
-                kind === 'execute' ||
-                kind === 'shell' ||
-                kind === 'command' ||
-                typeof rawInput.CommandLine === 'string' ||
-                typeof rawInput.command === 'string' ||
-                typeof rawInput.cmd === 'string';
+                kind === 'execute' || kind === 'shell' || kind === 'command' || rawCommandInput !== undefined;
               const WEB_SEARCH_NAME_RE = /^web[_-]?search$/iu;
               const nameCandidates = [
                 requestedTool,
@@ -578,13 +643,11 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
               ].filter((v): v is string => Boolean(v?.trim()));
               const allNamesWebSearch =
                 nameCandidates.length > 0 && nameCandidates.every((n) => WEB_SEARCH_NAME_RE.test(n.trim()));
-              const hasMutatingFields =
-                rawInput.content !== undefined || rawInput.edits !== undefined || rawInput.patch !== undefined;
+              const hasRawKey = (keys: ReadonlySet<string>) =>
+                Object.entries(rawInput).some(([k, v]) => v !== undefined && keys.has(k.toLowerCase()));
+              const hasMutatingFields = hasRawKey(MUTATING_INPUT_KEYS);
               const hasWriteOrLocalFields =
-                extractedPaths.length > 0 ||
-                rawInput.paths !== undefined ||
-                rawInput.changes !== undefined ||
-                hasMutatingFields;
+                extractedPaths.length > 0 || hasRawKey(ACP_PATH_COLLECTION_KEYS) || hasMutatingFields;
               const isPureAllowedWebSearch =
                 options.executionProfile.allowNativeWeb === true &&
                 !isShell &&
@@ -611,18 +674,22 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
                 return selectRejectOption(resolvedParams, 'native_file_tools_disabled', requestedTool);
               }
 
-              const commandText =
-                str(rawInput.CommandLine) ??
-                str(rawInput.command) ??
-                str(rawInput.cmd) ??
-                (isShell ? str(toolCall.title) : undefined);
-              const rawInputPaths = Array.isArray(rawInput.paths)
-                ? rawInput.paths.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
-                : [];
+              const commandText = nonEmptyStr(rawCommandInput) ?? (isShell ? str(toolCall.title) : undefined);
+              const rawInputPaths: string[] = [];
+              for (const [key, value] of Object.entries(rawInput)) {
+                if (key.toLowerCase() === 'paths' && Array.isArray(value)) {
+                  for (const item of value) {
+                    if (typeof item === 'string' && item.trim().length > 0) rawInputPaths.push(item);
+                  }
+                }
+              }
               const mergedPaths = [...new Set([...rawInputPaths, ...extractedPaths])];
+              const existingPrimaryPath = Object.entries(rawInput).find(
+                ([key, value]) => key.toLowerCase() === 'path' && typeof value === 'string' && value.trim().length > 0,
+              )?.[1] as string | undefined;
               const unpackedInput: Data = {
                 ...rawInput,
-                ...(mergedPaths.length > 0 ? { paths: mergedPaths, path: str(rawInput.path) ?? mergedPaths[0] } : {}),
+                ...(mergedPaths.length > 0 ? { paths: mergedPaths, path: existingPrimaryPath ?? mergedPaths[0] } : {}),
                 ...(commandText ? { command: commandText } : {}),
               };
 
@@ -652,8 +719,9 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
                   localAbort.signal.addEventListener('abort', onAbort, { once: true });
                   options.signal.addEventListener('abort', onAbort, { once: true });
                 });
-                const answer = await Promise.race([
-                  options.askApproval({
+                const approvalSignal = AbortSignal.any([options.signal, localAbort.signal]);
+                const approvalPromise = options.askApproval(
+                  {
                     type: 'tool_approval',
                     toolName: requestedTool,
                     toolLabel: `ACP ${requestedTool}`,
@@ -663,9 +731,12 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
                     ...(decision.sessionScopeKey ? { sessionScopeKey: decision.sessionScopeKey } : {}),
                     ...(decision.sessionScopeLabel ? { sessionScopeLabel: decision.sessionScopeLabel } : {}),
                     ...(decision.reason ? { reason: decision.reason } : {}),
-                  }),
-                  abortPromise,
-                ]);
+                  },
+                  { signal: approvalSignal },
+                );
+                // Prevent unhandled rejection if askApproval rejects after cancellation wins the race.
+                approvalPromise.catch(() => {});
+                const answer = await Promise.race([approvalPromise, abortPromise]);
                 if (answer === cancelledToken || localAbort.signal.aborted || options.signal.aborted) {
                   return { outcome: { outcome: 'cancelled' } };
                 }
@@ -674,6 +745,9 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
                   ? selectAllowOption(resolvedParams)
                   : selectRejectOption(resolvedParams, 'user_denied', requestedTool);
               } catch {
+                if (localAbort.signal.aborted || options.signal.aborted) {
+                  return { outcome: { outcome: 'cancelled' } };
+                }
                 return selectRejectOption(resolvedParams, 'approval_error', requestedTool);
               } finally {
                 if (onAbort) {
@@ -712,7 +786,11 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
               localAbort.signal.addEventListener('abort', onAbort, { once: true });
               options.signal.addEventListener('abort', onAbort, { once: true });
             });
-            const askPromise = options.ask({ message: params.message, schema: params.requestedSchema });
+            const askSignal = AbortSignal.any([options.signal, localAbort.signal]);
+            const askPromise = options.ask(
+              { message: params.message, schema: params.requestedSchema },
+              { signal: askSignal },
+            );
             // Prevent unhandled rejection if ask rejects after cancellation wins the race.
             askPromise.catch(() => {});
             const winner = await Promise.race([askPromise, abortPromise]);
@@ -720,6 +798,11 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
               return { action: 'cancel' };
             }
             return { action: 'accept', content: winner };
+          } catch (err) {
+            if (localAbort.signal.aborted || options.signal.aborted) {
+              return { action: 'cancel' };
+            }
+            throw err;
           } finally {
             if (onAbort) {
               localAbort.signal.removeEventListener('abort', onAbort);

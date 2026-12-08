@@ -874,10 +874,12 @@ export function createCoreHost(
     return paths?.[0];
   }, models.handlers['models.saveConnection']);
 
+  const shutdownAbort = new AbortController();
   const scheduler = createScheduler(store, runtime, domains);
+  const shutdownSignal = shutdownAbort.signal;
   domains.bindRuntimePorts?.({
     compactionSummarizer: createHostCompactionSummarizer(models),
-    skillLearningSynthesizer: createHostSkillLearningSynthesizer({ store, models, dataRoot: root }),
+    skillLearningSynthesizer: createHostSkillLearningSynthesizer({ store, models, dataRoot: root, shutdownSignal }),
     scheduleChangeHook: (scheduleId, exemptRunId) => scheduler.onExternalChange(scheduleId, exemptRunId),
     scheduleRunNowHook: (scheduleId, requestId) =>
       scheduler.handlers['schedules.runNow']({ scheduleId, requestId }) as { id?: string; runId?: string },
@@ -892,9 +894,7 @@ export function createCoreHost(
       });
       adapters.onBehaviorChange?.(behavior);
     },
-    onLanguageChange(language) {
-      adapters.onLanguageChange?.(language);
-    },
+    onLanguageChange: (language) => adapters.onLanguageChange?.(language),
     ...platform.settingsHooks,
   });
   getLanguageForTelemetry = () => settings.getLanguage();
@@ -1182,6 +1182,7 @@ export function createCoreHost(
         diagnostics.markShutdownBegin('host-shutdown');
         pause();
         closed = true;
+        shutdownAbort.abort(new Error('host_shutdown'));
         if (updateTimer) clearTimeout(updateTimer);
         if (retentionInitTimer) clearTimeout(retentionInitTimer);
         if (retentionIntervalTimer) clearInterval(retentionIntervalTimer);

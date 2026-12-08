@@ -27,6 +27,8 @@ import { MAX_SKILL_MANIFEST_BYTES as MAX_SKILL_MD_BYTES } from '../skills/limits
 import { clipInboxText, type InboxSourceContext, type InboxSourceProvider } from './inbox-types';
 import { isBotMemoryTainted } from './settings-tools/guards';
 import {
+  buildCompactSkillDiffPreview,
+  computeSuggestionDedupeFingerprint,
   isManagedSkillPath,
   markSkillLearningSuggestionsStaleForSkill,
   type StoredSkill,
@@ -35,7 +37,7 @@ import {
 import type { createSkills } from './skills';
 import { isSystemSkillId } from './system-skills';
 
-export { markSkillLearningSuggestionsStaleForSkill };
+export { buildCompactSkillDiffPreview, computeSuggestionDedupeFingerprint, markSkillLearningSuggestionsStaleForSkill };
 
 const log = createLogger('domains:skill-learning-suggestions');
 
@@ -46,13 +48,13 @@ export const SKILL_LEARNING_COOLDOWN_MS = 24 * 60 * 60_000;
 export const SKILL_LEARNING_MAX_PENDING_PER_BOT = 3;
 export const SKILL_LEARNING_DEFAULT_LIST_LIMIT = 50;
 export const SKILL_LEARNING_MAX_LIST_LIMIT = 100;
-const MAX_DIFF_PREVIEW_LINE_CHARS = 200;
-const MAX_DIFF_PREVIEW_BYTES = 4_096;
+export const SKILL_LEARNING_CLOSE_DRAIN_TIMEOUT_MS = 5_000;
 
 export type SkillLearningSynthesizer = (params: {
   botId: string;
   sessionId: string;
   signals: SkillLearningTriggerSignals;
+  signal?: AbortSignal;
 }) => Promise<SkillLearningDraftProposal | null> | SkillLearningDraftProposal | null;
 
 const SAFE_SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -166,66 +168,6 @@ function resolveUniqueCreateSlug(params: {
     return `${base.slice(0, 57)}-${hashSuffix}`;
   }
   return base;
-}
-
-export function computeSuggestionDedupeFingerprint(
-  botId: string,
-  action: 'update' | 'create',
-  targetKey: string,
-  draftContent: string,
-): string {
-  const normalizedContent = draftContent.trim().replace(/\s+/g, ' ');
-  return createHash('sha256')
-    .update(`${botId}\0${action}\0${targetKey}\0${normalizedContent}`)
-    .digest('hex')
-    .slice(0, 32);
-}
-
-function clipDiffLine(prefix: string, line: string): string {
-  const clipped = line.length > MAX_DIFF_PREVIEW_LINE_CHARS ? `${line.slice(0, MAX_DIFF_PREVIEW_LINE_CHARS)}…` : line;
-  return `${prefix}${clipped}`;
-}
-
-function boundDiffPreviewBytes(lines: readonly string[]): string {
-  const out: string[] = [];
-  let bytes = 0;
-  for (const line of lines) {
-    const lineBytes = Buffer.byteLength(line, 'utf8') + (out.length > 0 ? 1 : 0);
-    if (bytes + lineBytes > MAX_DIFF_PREVIEW_BYTES) break;
-    out.push(line);
-    bytes += lineBytes;
-  }
-  return out.join('\n');
-}
-
-/**
- * Produces a concise, bounded line-oriented diff preview comparing prior and proposed SKILL.md text.
- */
-export function buildCompactSkillDiffPreview(before: string, after: string, maxLines = 24): string {
-  const prevLines = before ? before.replace(/\r\n/g, '\n').split('\n') : [];
-  const nextLines = after.replace(/\r\n/g, '\n').split('\n');
-  const prevSet = new Set(prevLines.map((l) => l.trim()).filter(Boolean));
-  const nextSet = new Set(nextLines.map((l) => l.trim()).filter(Boolean));
-
-  const out: string[] = [];
-  for (const line of prevLines) {
-    const trimmed = line.trim();
-    if (trimmed && !nextSet.has(trimmed)) {
-      out.push(clipDiffLine('- ', line));
-      if (out.length >= maxLines) break;
-    }
-  }
-  for (const line of nextLines) {
-    const trimmed = line.trim();
-    if (trimmed && !prevSet.has(trimmed)) {
-      out.push(clipDiffLine('+ ', line));
-      if (out.length >= maxLines) break;
-    }
-  }
-  if (out.length === 0) {
-    return boundDiffPreviewBytes(nextLines.slice(0, Math.min(8, maxLines)).map((line) => clipDiffLine('  ', line)));
-  }
-  return boundDiffPreviewBytes(out.slice(0, maxLines));
 }
 
 function getSkillLearningSettings(store: Store, nowMs: number): SkillLearningSettingsRecord {
@@ -453,17 +395,35 @@ export interface CreateSkillLearningSuggestionsDeps {
     afterSnapshot?: Data;
     afterVersion: number;
   }) => ControlActionRecord;
-  synthesizeDraft?: (params: {
-    botId: string;
-    sessionId: string;
-    signals: SkillLearningTriggerSignals;
-  }) => Promise<SkillLearningDraftProposal | null> | SkillLearningDraftProposal | null;
+  synthesizeDraft?: SkillLearningSynthesizer;
   now?: () => number;
+  /** Maximum time `close()` waits for aborted background syntheses to drain (default 5s). */
+  closeDrainTimeoutMs?: number;
 }
 
 export function createSkillLearningSuggestions(store: Store, deps: CreateSkillLearningSuggestionsDeps) {
   const { skills, dataRoot, recordControlAction, synthesizeDraft } = deps;
   const now = deps.now ?? Date.now;
+  const closeDrainTimeoutMs = deps.closeDrainTimeoutMs ?? SKILL_LEARNING_CLOSE_DRAIN_TIMEOUT_MS;
+  let closed = false;
+  const activeSyntheses = new Map<symbol, { controller: AbortController; promise: Promise<unknown> }>();
+
+  function abortActiveSyntheses(reason: string): void {
+    for (const entry of activeSyntheses.values()) {
+      if (!entry.controller.signal.aborted) {
+        entry.controller.abort(new Error(reason));
+      }
+    }
+  }
+
+  function isBotActive(botId: string): boolean {
+    const bot = store.get<BotRow & { archived?: boolean }>(STORE_TABLES.bots, botId);
+    return Boolean(bot && bot.archived !== true);
+  }
+
+  function isSessionActive(botId: string, sessionId: string): boolean {
+    return Boolean(isOwnerOneOnOneSession(store, botId, sessionId));
+  }
 
   function getSettings(): SkillLearningSettingsRecord {
     return getSkillLearningSettings(store, now());
@@ -481,7 +441,11 @@ export function createSkillLearningSuggestions(store: Store, deps: CreateSkillLe
       version: current.version + 1,
       updatedAt: nowMs,
     };
-    return store.put<SkillLearningSettingsRecord>(SKILL_LEARNING_SETTINGS_TABLE, next);
+    const saved = store.put<SkillLearningSettingsRecord>(SKILL_LEARNING_SETTINGS_TABLE, next);
+    if (!enabled) {
+      abortActiveSyntheses('skill_learning_disabled');
+    }
+    return saved;
   }
 
   function listSuggestions(filter?: {
@@ -641,6 +605,17 @@ export function createSkillLearningSuggestions(store: Store, deps: CreateSkillLe
     reason?: string;
     suggestion?: SkillLearningSuggestionRecord;
   }> {
+    if (closed) {
+      return {
+        trigger: {
+          eligible: false,
+          reason: 'disabled',
+          signals: { toolFailureRecoveryCount: 0, userCorrectionCount: 0, activeManagedSkillIds: [] },
+        },
+        enqueued: false,
+        reason: 'closed',
+      };
+    }
     const nowMs = params.nowMs ?? now();
     const trigger = evaluateSkillLearningTrigger({
       store,
@@ -655,12 +630,33 @@ export function createSkillLearningSuggestions(store: Store, deps: CreateSkillLe
     if (!synthesizeDraft) {
       return { trigger, enqueued: false, reason: 'no_synthesizer' };
     }
+    const token = Symbol('skill-learning-synthesis');
+    const controller = new AbortController();
+    let resolveDone!: () => void;
+    const donePromise = new Promise<void>((resolve) => {
+      resolveDone = resolve;
+    });
+    // Register before invoking `synthesizeDraft` so synchronous throws or settlements never leak entries.
+    activeSyntheses.set(token, { controller, promise: donePromise });
     try {
       const proposal = await synthesizeDraft({
         botId: params.botId,
         sessionId: params.sessionId,
         signals: trigger.signals,
+        signal: controller.signal,
       });
+      if (closed || controller.signal.aborted) {
+        return { trigger, enqueued: false, reason: 'cancelled' };
+      }
+      if (!getSettings().enabled) {
+        return { trigger, enqueued: false, reason: 'disabled' };
+      }
+      if (!isBotActive(params.botId)) {
+        return { trigger, enqueued: false, reason: 'bot_inactive' };
+      }
+      if (!isSessionActive(params.botId, params.sessionId)) {
+        return { trigger, enqueued: false, reason: 'session_inactive' };
+      }
       if (!proposal) {
         return { trigger, enqueued: false, reason: 'empty_draft' };
       }
@@ -672,6 +668,9 @@ export function createSkillLearningSuggestions(store: Store, deps: CreateSkillLe
       });
       return { trigger, ...res };
     } catch (err) {
+      if (closed || controller.signal.aborted) {
+        return { trigger, enqueued: false, reason: 'cancelled' };
+      }
       // Background synthesis fails silently — never surface an error card to the user.
       log.warn('Background skill learning suggestion synthesis failed', {
         botId: params.botId,
@@ -679,11 +678,14 @@ export function createSkillLearningSuggestions(store: Store, deps: CreateSkillLe
         error: err instanceof Error ? err.message : String(err),
       });
       return { trigger, enqueued: false, reason: 'synthesis_failed' };
+    } finally {
+      activeSyntheses.delete(token);
+      resolveDone();
     }
   }
 
   function onMemoryReviewSettled(info: { botId: string; sessionIds: readonly string[] }): void {
-    if (!synthesizeDraft) return;
+    if (closed || !synthesizeDraft) return;
     const nowMs = now();
     for (const sessionId of info.sessionIds) {
       const check = evaluateSkillLearningTrigger({
@@ -697,6 +699,27 @@ export function createSkillLearningSuggestions(store: Store, deps: CreateSkillLe
       void evaluateAndMaybeEnqueue({ botId: info.botId, sessionId, nowMs });
       // At most one background synthesis trigger per review cycle per BOT.
       break;
+    }
+  }
+
+  async function close(): Promise<void> {
+    if (closed && activeSyntheses.size === 0) return;
+    closed = true;
+    abortActiveSyntheses('skill_learning_closed');
+    const pending = [...activeSyntheses.values()].map((entry) => entry.promise);
+    if (pending.length > 0) {
+      let drainTimer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          Promise.allSettled(pending),
+          new Promise<void>((resolve) => {
+            drainTimer = setTimeout(resolve, closeDrainTimeoutMs);
+            drainTimer.unref?.();
+          }),
+        ]);
+      } finally {
+        if (drainTimer) clearTimeout(drainTimer);
+      }
     }
   }
 
@@ -1053,6 +1076,7 @@ export function createSkillLearningSuggestions(store: Store, deps: CreateSkillLe
     onMemoryReviewSettled,
     applySuggestion,
     dismissSuggestion,
+    close,
   };
 }
 

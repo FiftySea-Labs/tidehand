@@ -1,6 +1,8 @@
+import { realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, isAbsolute, normalize, relative, resolve } from 'node:path';
-import type { Data, ExecutorPermissionPolicy, PreparedRun, Run, ToolDefinition } from '../../shared/host';
+import type { Data, ExecutorPermissionPolicy, Item, PreparedRun, Run, Store, ToolDefinition } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
 import { detectDesktopInputShellBypass } from '../capabilities/desktop-input-guard';
 import { isUnattendedFailClosedRun } from '../policy/run-origin';
 import { isSensitivePath, isWithinWorkspace, resolveRealOrParent, SENSITIVE_SHELL_RE } from '../policy/sensitive-paths';
@@ -8,8 +10,9 @@ import { assessShellCommand } from '../policy/shell-guard';
 import { isSegmentSeparator, tokenizeShell } from '../policy/shell-guard/parser';
 import { isWorkspaceSkillConfigPath } from '../policy/skill-paths';
 import { isNonOwnerChannelOrigin } from '../policy/trusted-policy';
+import { extractRawPathsFromInput } from './acp/protocol';
 import { listNativeCliAlignedKinds } from './harness-descriptors';
-import type { Kind } from './types';
+import type { Connection, Kind } from './types';
 
 export { isNonOwnerChannelOrigin, isSensitivePath, isWithinWorkspace };
 
@@ -28,6 +31,7 @@ export interface ToolExecutionProfile {
   requireHostApprovalForExternalWrite: boolean;
   failClosedOnApproval: boolean;
   computerUseEnabled?: boolean;
+  dataRoot?: string;
   allowedReadFiles?: readonly string[];
   readOnlyDirs?: readonly string[];
   writableDirs?: readonly string[];
@@ -82,31 +86,16 @@ export function trustedSshAgentEnv(profile?: ToolExecutionProfile): Record<strin
 }
 
 /**
- * Extracts file or directory paths referenced in native tool arguments and
- * resolves relative paths against the workspace working directory.
+ * Extracts file or directory paths referenced in native tool arguments (case-insensitive,
+ * bounded recursion across scalar path keys and `paths`/`files`/`targets`/`changes`/`edits`)
+ * and resolves relative paths against the workspace working directory.
  */
 export function extractPathsFromToolInput(input: Data, cwd: string): string[] {
   const found: string[] = [];
-  const pushString = (val: unknown) => {
-    if (typeof val !== 'string') return;
-    const trimmed = val.trim();
-    if (!trimmed) return;
+  for (const rawPath of extractRawPathsFromInput(input)) {
+    const trimmed = rawPath.trim();
+    if (!trimmed) continue;
     found.push(isAbsolute(trimmed) ? normalize(trimmed) : resolve(cwd, trimmed));
-  };
-
-  for (const key of ['file_path', 'filePath', 'path', 'notebook_path', 'directory', 'dir', 'target', 'cwd']) {
-    pushString(input[key]);
-  }
-  if (Array.isArray(input.paths)) {
-    for (const item of input.paths) pushString(item);
-  }
-  if (Array.isArray(input.changes)) {
-    for (const change of input.changes) {
-      if (change && typeof change === 'object') {
-        const rec = change as Data;
-        pushString(rec.path ?? rec.file_path ?? rec.filePath);
-      }
-    }
   }
   return [...new Set(found)];
 }
@@ -257,6 +246,8 @@ export function resolveExecutionProfile(params: {
     typeof meta.workspacePath === 'string' && meta.workspacePath.trim().length > 0
       ? meta.workspacePath.trim()
       : undefined;
+  const dataRoot =
+    typeof meta.dataRoot === 'string' && meta.dataRoot.trim().length > 0 ? meta.dataRoot.trim() : undefined;
 
   const isNonOwnerChannel = isNonOwnerChannelOrigin(run.request.origin);
   const effectiveNonOwner = nonOwner || isNonOwnerChannel;
@@ -288,6 +279,7 @@ export function resolveExecutionProfile(params: {
       requireHostApprovalForExternalWrite: true,
       failClosedOnApproval: true,
       computerUseEnabled,
+      ...(dataRoot ? { dataRoot } : {}),
     };
   }
 
@@ -316,8 +308,10 @@ export function resolveExecutionProfile(params: {
         (p): p is string => typeof p === 'string' && p.trim().length > 0,
       )
     : [];
-  const readOnlyDirs = [...new Set([...(params.readOnlyDirs ?? []), ...metaReadOnlyDirs])];
   const writableDirs = [...new Set([...(params.writableDirs ?? []), ...metaWritableDirs])];
+  const readOnlyDirs = [...new Set([...(params.readOnlyDirs ?? []), ...metaReadOnlyDirs])].filter(
+    (ro) => !isWithinWorkspace(ro, workspacePath) && !writableDirs.some((w) => isWithinWorkspace(ro, w)),
+  );
 
   if (isHeadlessOrBackground) {
     return {
@@ -333,6 +327,7 @@ export function resolveExecutionProfile(params: {
       requireHostApprovalForExternalWrite: true,
       failClosedOnApproval: true,
       computerUseEnabled,
+      ...(dataRoot ? { dataRoot } : {}),
       ...(allowedReadFiles?.length ? { allowedReadFiles } : {}),
       ...(readOnlyDirs.length ? { readOnlyDirs } : {}),
       ...(writableDirs.length ? { writableDirs } : {}),
@@ -353,6 +348,7 @@ export function resolveExecutionProfile(params: {
       requireHostApprovalForExternalWrite: true,
       failClosedOnApproval: false,
       computerUseEnabled,
+      ...(dataRoot ? { dataRoot } : {}),
       ...(allowedReadFiles?.length ? { allowedReadFiles } : {}),
       ...(readOnlyDirs.length ? { readOnlyDirs } : {}),
       ...(writableDirs.length ? { writableDirs } : {}),
@@ -372,6 +368,7 @@ export function resolveExecutionProfile(params: {
     requireHostApprovalForExternalWrite: true,
     failClosedOnApproval: false,
     computerUseEnabled,
+    ...(dataRoot ? { dataRoot } : {}),
     ...(allowedReadFiles?.length ? { allowedReadFiles } : {}),
     ...(readOnlyDirs.length ? { readOnlyDirs } : {}),
     ...(writableDirs.length ? { writableDirs } : {}),
@@ -641,4 +638,122 @@ export function filterRedundantHostTools(
     if (profile.allowNativeShell && NATIVE_REDUNDANT_SHELL_TOOLS.has(tool.name)) return false;
     return true;
   });
+}
+
+export interface DispatchConnectionAvailability {
+  getUnavailableConnectionIds?: () => Iterable<string>;
+  getRevokedConnectionIds?: () => Iterable<string>;
+}
+
+const OFFLINE_CONNECTION_ERROR_CODES = new Set(['HOST_OFFLINE', 'PEER_OFFLINE', 'MODEL_HOST_OFFLINE']);
+const REVOKED_CONNECTION_ERROR_CODES = new Set(['MODEL_ACCESS_REVOKED', 'DEVICE_REVOKED', 'ACCESS_REVOKED']);
+
+/**
+ * Computes live offline/unavailable and access-revoked connection ID sets from
+ * persisted connection state (`enabled`, `authStatus`, `error`), run metadata,
+ * and optional runtime availability hooks so `routes.resolve(...)` failover runs
+ * against authoritative production state.
+ */
+export function collectConnectionAvailabilityState(
+  store: Store,
+  preparedMetadata?: Data,
+  availability?: DispatchConnectionAvailability,
+  runtimeUnavailable?: ReadonlySet<string>,
+  runtimeRevoked?: ReadonlySet<string>,
+  connectionTable = 'model_connections',
+): { unavailableConnectionIds: Set<string>; revokedConnectionIds: Set<string> } {
+  const unavailableConnectionIds = new Set<string>(runtimeUnavailable);
+  const revokedConnectionIds = new Set<string>(runtimeRevoked);
+
+  for (const conn of store.list<Connection>(connectionTable)) {
+    if (conn.removed || conn.enabled === false) continue;
+    const errCode = typeof conn.error === 'string' ? conn.error.trim() : '';
+    if (!errCode) continue;
+    if (REVOKED_CONNECTION_ERROR_CODES.has(errCode)) {
+      revokedConnectionIds.add(conn.id);
+      continue;
+    }
+    if (OFFLINE_CONNECTION_ERROR_CODES.has(errCode)) {
+      unavailableConnectionIds.add(conn.id);
+    }
+  }
+
+  for (const [list, target] of [
+    [preparedMetadata?.unavailableConnectionIds, unavailableConnectionIds],
+    [preparedMetadata?.revokedConnectionIds, revokedConnectionIds],
+  ] as const) {
+    if (Array.isArray(list)) {
+      for (const id of list) {
+        if (typeof id === 'string' && id.trim()) target.add(id.trim());
+      }
+    }
+  }
+  if (availability?.getUnavailableConnectionIds) {
+    for (const id of availability.getUnavailableConnectionIds()) {
+      if (typeof id === 'string' && id.trim()) unavailableConnectionIds.add(id.trim());
+    }
+  }
+  if (availability?.getRevokedConnectionIds) {
+    for (const id of availability.getRevokedConnectionIds()) {
+      if (typeof id === 'string' && id.trim()) revokedConnectionIds.add(id.trim());
+    }
+  }
+  return { unavailableConnectionIds, revokedConnectionIds };
+}
+
+/**
+ * Projects active non-rule directory grants for an executor into read-only and
+ * writable directory lists after verifying realpath and `dev:ino` `resourceIdentity`.
+ * Any read-only directory already covered by a writable grant or `workspacePath` is excluded.
+ */
+export function collectVerifiedGrantedDirs(
+  store: Store,
+  executor: { kind: string; id: string },
+  nowMs = Date.now(),
+  workspacePath?: string,
+): { readOnlyDirs: string[]; writableDirs: string[] } {
+  const rawReadOnlyDirs = new Set<string>();
+  const writableDirsSet = new Set<string>();
+  for (const grant of store.list<
+    Item & {
+      executor?: { kind?: string; id?: string };
+      toolName?: string;
+      resourcePath?: string;
+      resourceIdentity?: string;
+      access?: string;
+      ruleId?: string;
+      purpose?: string;
+      revoked?: boolean;
+      expiresAt?: number;
+    }
+  >(STORE_TABLES.grants)) {
+    if (grant.revoked === true) continue;
+    if (typeof grant.expiresAt === 'number' && grant.expiresAt <= nowMs) continue;
+    if (grant.ruleId || grant.purpose) continue;
+    if (grant.executor?.kind !== executor.kind || grant.executor?.id !== executor.id) continue;
+    const dir = typeof grant.resourcePath === 'string' ? grant.resourcePath.trim() : '';
+    if (!dir) continue;
+    let realDir: string;
+    try {
+      realDir = realpathSync(dir);
+      const st = statSync(realDir, { bigint: true });
+      if (!st.isDirectory()) continue;
+      if (typeof grant.resourceIdentity === 'string' && grant.resourceIdentity.trim()) {
+        if (`${String(st.dev)}:${String(st.ino)}` !== grant.resourceIdentity.trim()) continue;
+      }
+    } catch {
+      continue;
+    }
+    if (grant.toolName === 'write_file' && grant.access === 'write') {
+      writableDirsSet.add(realDir);
+    } else if (grant.toolName === 'read_file' || grant.access === 'read') {
+      rawReadOnlyDirs.add(realDir);
+    }
+  }
+  const writableDirs = [...writableDirsSet];
+  const readOnlyDirs = [...rawReadOnlyDirs].filter(
+    (ro) =>
+      (!workspacePath || !isWithinWorkspace(ro, workspacePath)) && !writableDirs.some((w) => isWithinWorkspace(ro, w)),
+  );
+  return { readOnlyDirs, writableDirs };
 }
