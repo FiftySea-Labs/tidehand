@@ -265,6 +265,7 @@ export function createDomains(
         groupChatsRef?.onBotDeleted(botId);
       },
       getCapabilityProbes,
+      ...(options.now ? { now: options.now } : {}),
     },
   );
   const botGroups = createBotGroups(store, {
