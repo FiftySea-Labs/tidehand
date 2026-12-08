@@ -1,9 +1,12 @@
 import { deriveTurnNavEntries } from '@tidehand/composer-kit';
 import { attentionMatchesScopedRuns, type AttentionLineageScope } from '@tidehand/remote-protocol';
 import type { ControlActionRecord, Run } from '../../../../shared/host';
-import { isPending } from '../../operations/DesktopAttention';
 import type { AttentionItem } from '../../operations/live-types';
 import type { ConversationMessage } from '../live-types';
+
+function isPendingAttention(item: AttentionItem): boolean {
+  return item.status === 'pending' || item.status === 'waiting';
+}
 
 /**
  * Groups control-action receipts by run ID for inline transcript attribution.
@@ -50,7 +53,36 @@ export function hasScopedPendingAttention(
 ): boolean {
   if (!attentions || attentions.length === 0) return false;
   const ids = new Set(runs.map((run) => run.id));
-  return attentions.some((item) => isPending(item) && attentionMatchesScopedRuns(item, ids, lineageScope));
+  return attentions.some((item) => isPendingAttention(item) && attentionMatchesScopedRuns(item, ids, lineageScope));
+}
+
+/**
+ * Returns true when a scoped pending `ask_user` input card can be answered directly
+ * from the chat composer (and no approval or security input card is blocking the same run).
+ */
+export function hasScopedPendingAskUser(
+  attentions: readonly AttentionItem[] | undefined,
+  runs: readonly Run[],
+  lineageScope: AttentionLineageScope,
+): boolean {
+  if (!attentions || attentions.length === 0) return false;
+  const ids = new Set(runs.map((run) => run.id));
+  const scoped = attentions.filter(
+    (item) => isPendingAttention(item) && attentionMatchesScopedRuns(item, ids, lineageScope),
+  );
+  if (scoped.length === 0) return false;
+  const askUserCards = scoped.filter((item) => item.kind === 'input' && item.details?.type === 'ask_user');
+  if (askUserCards.length === 0) return false;
+  return askUserCards.some((card) => {
+    const d = card.details ?? {};
+    if (d.secretHandoff === true || d.ephemeralPrivacy === true || d.requesterOnly === true) return false;
+    return !scoped.some(
+      (other) =>
+        other.runId === card.runId &&
+        other.id !== card.id &&
+        (other.kind !== 'input' || other.details?.type !== 'ask_user'),
+    );
+  });
 }
 
 /**
@@ -68,10 +100,26 @@ export function resolveSessionDisplayActiveRun(
   if (activeRun.status === 'waiting_approval' || activeRun.status === 'waiting_input') return activeRun;
   if (!attentions || attentions.length === 0) return activeRun;
   const ids = new Set(sessionRuns.map((run) => run.id));
-  const pending = attentions.filter((item) => isPending(item) && attentionMatchesScopedRuns(item, ids, lineageScope));
+  const pending = attentions.filter(
+    (item) => isPendingAttention(item) && attentionMatchesScopedRuns(item, ids, lineageScope),
+  );
   if (pending.length === 0) return activeRun;
   return {
     ...activeRun,
     status: pending.some((item) => item.kind === 'approval') ? 'waiting_approval' : 'waiting_input',
   };
+}
+
+/**
+ * Resolves the desktop composer primary button mode (`stop` | `send` | `queue`),
+ * keeping plain-text replies to pending `ask_user` cards in direct `send` mode.
+ */
+export function resolveBotComposerPrimaryMode(
+  inProgress: boolean,
+  hasPayload: boolean,
+  directAskUserReplyReady: boolean,
+): 'stop' | 'send' | 'queue' {
+  if (inProgress && !hasPayload) return 'stop';
+  if (directAskUserReplyReady) return 'send';
+  return inProgress ? 'queue' : 'send';
 }

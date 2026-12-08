@@ -175,6 +175,7 @@ export type { SteerFallbackReason, SteerMode };
 
 export type SteerDeliveryResult =
   | { delivery: 'steered'; runId: string; messageId?: string }
+  | { delivery: 'answered_input'; runId: string; messageId?: string; resolvedAttentionId: string }
   | {
       delivery: 'queued';
       runId: string;

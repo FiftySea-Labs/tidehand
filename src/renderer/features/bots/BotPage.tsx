@@ -43,6 +43,7 @@ import type { AttentionItem } from '../operations/live-types';
 import {
   deriveBotTranscriptNavTurns,
   groupControlActionsByRunId,
+  hasScopedPendingAskUser,
   hasScopedPendingAttention,
   resolveSessionDisplayActiveRun,
 } from './page/session-attention-state';
@@ -327,11 +328,12 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
   const activeRun = () =>
     sessionRuns().find((r) => activeRunStatuses.has(r.status) && r.status !== 'queued') ??
     sessionRuns().find((r) => activeRunStatuses.has(r.status));
-  const displayActiveRun = createMemo(() =>
-    resolveSessionDisplayActiveRun(activeRun(), sessionRuns(), liveAttentions.data(), {
-      botId: props.bot.id,
-      sessionId: selected(),
-    }),
+  const displayActiveRun = createMemo(() => {
+    const scope = { botId: props.bot.id, sessionId: selected() };
+    return resolveSessionDisplayActiveRun(activeRun(), sessionRuns(), liveAttentions.data(), scope);
+  });
+  const hasPendingAskUser = createMemo(() =>
+    hasScopedPendingAskUser(liveAttentions.data(), sessionRuns(), { botId: props.bot.id, sessionId: selected() }),
   );
   const queuedRuns = () => {
     const current = activeRun();
@@ -761,11 +763,8 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         setStagedAnnotations({});
         setReplyTo(undefined);
         refreshHostViews();
-        if (result.delivery === 'steered') {
-          showNotice(t('desktop.bots.steeredActiveTurn2'));
-        } else {
-          showNotice(t('desktop.bots.engineDoesNotSupportMid'));
-        }
+        if (result.delivery === 'steered') showNotice(t('desktop.bots.steeredActiveTurn2'));
+        else if (result.delivery === 'queued') showNotice(t('desktop.bots.engineDoesNotSupportMid'));
       },
     );
   }
@@ -1012,6 +1011,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         session={session()}
         models={models.data()}
         activeRun={activeRun()}
+        pendingAskUser={hasPendingAskUser()}
         queuedRuns={queuedRuns()}
         userHistory={userHistory()}
         draft={draft()}

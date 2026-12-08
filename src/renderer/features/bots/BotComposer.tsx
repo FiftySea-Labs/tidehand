@@ -57,6 +57,7 @@ import { CollapsedPasteModal, ComposerHelpModal, type CollapsedPaste } from './c
 import { ComposerQueueCollar, QueuedEditModal, type EditingQueuedRun } from './composer/ComposerQueueCollar';
 import { fileToBase64 } from './file-helpers';
 import type { AttachmentMeta, Bot, Conversation, ConversationMessage, SteerMode } from './live-types';
+import { resolveBotComposerPrimaryMode } from './page/session-attention-state';
 
 const LONG_PASTE_CHARS = 4_000;
 const LONG_PASTE_LINES = 24;
@@ -71,6 +72,7 @@ export function BotComposer(props: {
   session?: Conversation;
   models?: ModelDirectory;
   activeRun?: Run;
+  pendingAskUser?: boolean;
   queuedRuns: Run[];
   userHistory: string[];
   draft: string;
@@ -878,16 +880,12 @@ export function BotComposer(props: {
 
   onCleanup(() => {
     const current = editingQueued();
-    if (current) {
-      void invoke('runs.lockQueuedEdit', { runId: current.runId, locked: false }).catch(() => {});
-    }
+    if (current) void invoke('runs.lockQueuedEdit', { runId: current.runId, locked: false }).catch(() => {});
   });
 
-  const primaryMode = () => {
-    if (inProgress() && !hasPayload()) return 'stop' as const;
-    if (inProgress()) return 'queue' as const;
-    return 'send' as const;
-  };
+  const directAskUserReplyReady = () =>
+    props.pendingAskUser === true && hasPayload() && props.stagedAttachments.length === 0 && !props.replyTo;
+  const primaryMode = () => resolveBotComposerPrimaryMode(inProgress(), hasPayload(), directAskUserReplyReady());
   const primaryDisabled = () =>
     primaryMode() === 'stop'
       ? props.activeRun?.status === 'cancelling'
@@ -1267,7 +1265,7 @@ export function BotComposer(props: {
                   <Icon name="mic" />
                 </button>
               </Show>
-              <Show when={inProgress() && hasPayload() && !disabled()}>
+              <Show when={inProgress() && hasPayload() && !disabled() && !directAskUserReplyReady()}>
                 <button
                   type="button"
                   class="steer-button"
