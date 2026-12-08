@@ -259,7 +259,11 @@ export function useBotChatSlashAndSend(params: {
 
         if (isStreaming && attachmentIds.length === 0 && !locationToSend && contextRefs.length === 0 && text.trim()) {
           const res = await steerOrQueueBotMessage(botId, targetSessionId, activeStreamRunId, text);
-          flashNotice(translateMobile(language, res.delivery === 'steered' ? 'chatSteeredHint' : 'chatQueuedHint'));
+          if (res.delivery === 'queued_offline') {
+            flashNotice(tMobile(language, 'mobile.bots.outboxWaitingForConnection'));
+          } else if (res.delivery !== 'answered_input') {
+            flashNotice(translateMobile(language, res.delivery === 'steered' ? 'chatSteeredHint' : 'chatQueuedHint'));
+          }
           return;
         }
 

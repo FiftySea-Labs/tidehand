@@ -59,10 +59,61 @@ export function resolveMobileAttentionActorSubtitle(
   item: MobileAttentionItem,
   fallbackActorLabel: string | undefined,
   translateAny: (key: string, params?: Record<string, string | number>) => string,
-  options?: { omitRoot?: boolean },
+  options?: { omitRoot?: boolean; omitThroughRunIds?: ReadonlySet<string> | readonly string[] },
 ): string | undefined {
-  const chain = formatDelegationChainLabel(item, { omitRoot: options?.omitRoot === true });
+  const chain = formatDelegationChainLabel(item, {
+    omitRoot: options?.omitRoot === true,
+    ...(options?.omitThroughRunIds ? { omitThroughRunIds: options.omitThroughRunIds } : {}),
+  });
   return chain ? translateAny('attention.ui.delegatedFrom', { chain }) : fallbackActorLabel;
+}
+
+export interface MobileBotActiveStreamState {
+  /** True while the run is actively executing, queued, preparing, or paused on waiting_approval/waiting_input (keeps Stop visible). */
+  isStreaming: boolean;
+  /** True when either the session run itself or any bubbled inline child attention is awaiting user decision/input. */
+  isWaiting: boolean;
+  /** Projected run status incorporating bubbled child waiting_approval / waiting_input states. */
+  effectiveStatus: string | undefined;
+}
+
+/**
+ * Projects direct and bubbled child-run `waiting_approval` / `waiting_input` states onto the
+ * Mobile parent BOT screen while keeping active/waiting turns stoppable via the composer Stop button.
+ */
+export function collectScopedSessionRunIds(
+  activeStreamRunId: string | undefined,
+  messages: readonly { runId?: string }[],
+): Set<string> {
+  const ids = new Set<string>();
+  if (activeStreamRunId) ids.add(activeStreamRunId);
+  for (const msg of messages) {
+    if (msg.runId) ids.add(msg.runId);
+  }
+  return ids;
+}
+
+export function resolveMobileBotActiveStreamState(params: {
+  streamStatus?: string;
+  inlineAttentions: readonly MobileAttentionItem[];
+}): MobileBotActiveStreamState {
+  const directWaiting = params.streamStatus === 'waiting_approval' || params.streamStatus === 'waiting_input';
+  const hasPendingApproval = params.inlineAttentions.some((a) => a.status === 'pending' && a.kind === 'approval');
+  const hasPendingInput = params.inlineAttentions.some((a) => a.status === 'pending' && a.kind === 'input');
+  const effectiveStatus = directWaiting
+    ? params.streamStatus
+    : hasPendingApproval
+      ? 'waiting_approval'
+      : hasPendingInput
+        ? 'waiting_input'
+        : params.streamStatus;
+  const isWaiting = effectiveStatus === 'waiting_approval' || effectiveStatus === 'waiting_input';
+  const isStreaming =
+    params.streamStatus === 'running' ||
+    params.streamStatus === 'queued' ||
+    params.streamStatus === 'preparing' ||
+    directWaiting;
+  return { isStreaming, isWaiting, effectiveStatus };
 }
 
 export function resolveMobileAttentionHeaderTitle(params: {

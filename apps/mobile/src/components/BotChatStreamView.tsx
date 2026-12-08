@@ -1,13 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
-import {
-  buildAssistantFoldSummary,
-  COLLAPSED_USER_LINES_MOBILE,
-  isAssistantMessageCollapsible,
-  LONG_USER_LINES_MOBILE,
-  renderMentionDisplayText,
-  shouldAutoCollapseUserMessage,
-} from '@tidehand/composer-kit';
+import { buildAssistantFoldSummary, isAssistantMessageCollapsible } from '@tidehand/composer-kit';
 import * as Haptics from 'expo-haptics';
 import { LegendList } from '@legendapp/list';
 import type { A2uiSurfaceActionInput, MobileAttentionItem } from '../features/attention/attentionStore';
@@ -24,14 +17,13 @@ import { useMobileTheme } from '../theme/ThemeProvider';
 import { useAdaptiveLayout } from './ResponsiveLayout';
 import { AppliedActionList, type MobileExecutorInspectorTarget } from './AppliedActionList';
 import { AttentionCard, InteractiveUiBlockCard } from './AttentionCard';
-import { ChatAttachmentGallery } from './ChatAttachmentGallery';
 import { ChatTurnErrorCard } from './ChatTurnErrorCard';
-import { MobileMentionText } from './MobileMentionText';
 import { Reicon } from './Reicon';
 import { RichMessageContent } from './RichMessageContent';
 import { RunActivityPanel } from './RunActivityPanel';
 import { StreamingIndicator } from './StreamingIndicator';
 import { TurnChangesCard } from './TurnChangesAndDiff';
+import { BotChatUserMessageRow } from './bot-chat/BotChatUserMessageRow';
 
 const messageKeyExtractor = (item: MobileChatMessage) => item.id;
 
@@ -77,6 +69,8 @@ const BotChatMessageRow = React.memo(function BotChatMessageRow(props: {
   onOpenDiff: (changeSetId: string) => void;
   onUndoControlAction: (actionId: string) => Promise<void>;
   onOpenExecutorInspector?: (target: MobileExecutorInspectorTarget) => void;
+  onRetryOutboxMessage?: (entryId: string) => void;
+  onCancelOutboxMessage?: (entryId: string) => void;
   onNotice: (text: string) => void;
   trackOutline?: boolean;
   onContentTopLayout?: (messageId: string, y: number) => void;
@@ -86,8 +80,6 @@ const BotChatMessageRow = React.memo(function BotChatMessageRow(props: {
   const { theme } = useMobileTheme();
   const { msg, language, onContentTopLayout, onHeadingLayout, onFoldChange } = props;
   const [delegationExpanded, setDelegationExpanded] = useState(false);
-  const [userExpanded, setUserExpanded] = useState(false);
-  const [measuredUserLines, setMeasuredUserLines] = useState<number | undefined>(undefined);
   const [assistantFolded, setAssistantFolded] = useState(false);
 
   const handleToggleAssistantFolded = useCallback(
@@ -213,122 +205,19 @@ const BotChatMessageRow = React.memo(function BotChatMessageRow(props: {
   }
 
   if (msg.role === 'user') {
-    const plainUserText = renderMentionDisplayText(msg.text);
-    const foldInfo = shouldAutoCollapseUserMessage(plainUserText, { platform: 'mobile' });
-    const actualLines =
-      measuredUserLines !== undefined && measuredUserLines > LONG_USER_LINES_MOBILE
-        ? Math.max(measuredUserLines, foldInfo.estimatedLines)
-        : (measuredUserLines ?? foldInfo.estimatedLines);
-    const canFoldUser =
-      measuredUserLines !== undefined ? measuredUserLines > LONG_USER_LINES_MOBILE : foldInfo.shouldCollapse;
-    const isUserCollapsed = canFoldUser && !userExpanded;
     return (
-      <Pressable onLongPress={() => props.onLongPress(msg)} style={styles.messageRow}>
-        <View style={{ flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'flex-start', gap: 6 }}>
-          {props.isWide ? (
-            <Pressable
-              onPress={() => props.onLongPress(msg)}
-              hitSlop={8}
-              accessibilityRole="button"
-              accessibilityLabel={tMobile(language, 'common.action.moreActions')}
-              style={{
-                width: 26,
-                height: 24,
-                marginTop: 8,
-                borderRadius: 999,
-                alignItems: 'center',
-                justifyContent: 'center',
-                backgroundColor: theme.colors.quiet,
-              }}
-            >
-              <Reicon name="moreHorizontal" color={theme.colors.muted} size={14} boxSize={16} />
-            </Pressable>
-          ) : null}
-          <View
-            style={[
-              styles.userBubble,
-              { backgroundColor: theme.colors.selected, borderRadius: 20, maxWidth: props.userBubbleMaxWidth },
-            ]}
-          >
-            {msg.attachments?.length ? (
-              <ChatAttachmentGallery
-                attachments={msg.attachments}
-                canDownload={props.allowDownloadAttach}
-                onResolveImageUri={props.onResolveImageUri}
-                onOpenAttachment={props.onOpenAttachment}
-              />
-            ) : null}
-            {msg.text.trim().length > 0 ? (
-              <>
-                <View style={{ position: 'relative' }}>
-                  {measuredUserLines === undefined && (foldInfo.shouldCollapse || plainUserText.length > 140) ? (
-                    <Text
-                      pointerEvents="none"
-                      accessibilityElementsHidden
-                      importantForAccessibility="no-hide-descendants"
-                      numberOfLines={LONG_USER_LINES_MOBILE + 1}
-                      onTextLayout={(e) => {
-                        const count = e.nativeEvent.lines?.length ?? 0;
-                        if (count > 0) setMeasuredUserLines(count);
-                      }}
-                      style={{
-                        position: 'absolute',
-                        left: 0,
-                        right: 0,
-                        top: 0,
-                        opacity: 0,
-                        fontSize: theme.typography.base + 1,
-                        lineHeight: 22,
-                      }}
-                    >
-                      {plainUserText}
-                    </Text>
-                  ) : null}
-                  <MobileMentionText
-                    text={msg.text}
-                    numberOfLines={isUserCollapsed ? COLLAPSED_USER_LINES_MOBILE : undefined}
-                    style={{ color: theme.colors.text, fontSize: theme.typography.base + 1, lineHeight: 22 }}
-                  />
-                </View>
-                {canFoldUser ? (
-                  <Pressable
-                    onPress={() => setUserExpanded((v) => !v)}
-                    hitSlop={6}
-                    style={{
-                      alignSelf: 'flex-end',
-                      marginTop: 6,
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      gap: 4,
-                      paddingHorizontal: 10,
-                      paddingVertical: 4,
-                      borderRadius: 999,
-                      borderWidth: StyleSheet.hairlineWidth,
-                      borderColor: theme.colors.border,
-                      backgroundColor: theme.colors.raised,
-                    }}
-                  >
-                    <Text
-                      style={{ color: theme.colors.textSecondary, fontSize: 11.5, fontWeight: '600' }}
-                      numberOfLines={1}
-                    >
-                      {userExpanded
-                        ? tMobile(language, 'common.longMsg.collapse')
-                        : tMobile(language, 'common.longMsg.expandAll', { lines: actualLines })}
-                    </Text>
-                    <Reicon
-                      name={userExpanded ? 'chevronUp' : 'chevronDown'}
-                      color={theme.colors.textSecondary}
-                      size={12}
-                      boxSize={14}
-                    />
-                  </Pressable>
-                ) : null}
-              </>
-            ) : null}
-          </View>
-        </View>
-      </Pressable>
+      <BotChatUserMessageRow
+        msg={msg}
+        language={language}
+        allowDownloadAttach={props.allowDownloadAttach}
+        isWide={props.isWide}
+        userBubbleMaxWidth={props.userBubbleMaxWidth}
+        onLongPress={props.onLongPress}
+        onResolveImageUri={props.onResolveImageUri}
+        onOpenAttachment={props.onOpenAttachment}
+        onRetryOutboxMessage={props.onRetryOutboxMessage}
+        onCancelOutboxMessage={props.onCancelOutboxMessage}
+      />
     );
   }
 
@@ -511,6 +400,7 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
   streamingMode?: MobileStreamingMode;
   allowDownloadAttach: boolean;
   inlineAttentions: readonly MobileAttentionItem[];
+  inlineAttentionOmitThroughRunIds?: ReadonlySet<string> | readonly string[];
   onDownloadAttachment: (
     attachmentId: string,
     owner?: { kind: 'bot' | 'flow'; id: string },
@@ -578,8 +468,12 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
     }
   }, [failedRun]);
 
+  const isWaiting = sessionStream?.status === 'waiting_approval' || sessionStream?.status === 'waiting_input';
   const isStreaming =
-    sessionStream?.status === 'running' || sessionStream?.status === 'queued' || sessionStream?.status === 'preparing';
+    sessionStream?.status === 'running' ||
+    sessionStream?.status === 'queued' ||
+    sessionStream?.status === 'preparing' ||
+    isWaiting;
 
   const hasLiveBody = Boolean(
     sessionStream &&
@@ -590,7 +484,7 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
         sessionStream.uiBlocks?.length),
   );
 
-  const showStreamingWait = Boolean(isStreaming && !hasLiveBody);
+  const showStreamingWait = Boolean(isStreaming && !isWaiting && attentionCount === 0 && !hasLiveBody);
   const showFailedCard = Boolean(failedRun && !isStreaming);
 
   if (
@@ -707,6 +601,7 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
               item={activeAttention}
               language={props.language}
               compact
+              omitThroughRunIds={props.inlineAttentionOmitThroughRunIds}
               onRespond={props.onRespondAttention}
               onUpgradeTrusted={
                 props.onUpgradeTrusted &&
@@ -907,6 +802,8 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
             onOpenDiff={props.onOpenDiff}
             onUndoControlAction={props.onUndoControlAction}
             onOpenExecutorInspector={props.onOpenExecutorInspector}
+            onRetryOutboxMessage={props.onRetryOutboxMessage}
+            onCancelOutboxMessage={props.onCancelOutboxMessage}
             onNotice={props.onNotice}
             trackOutline={trackOutline}
             onContentTopLayout={navController?.onContentTopLayout}
@@ -939,6 +836,8 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
       props.onSubmitA2ui,
       props.onUndoControlAction,
       props.onOpenExecutorInspector,
+      props.onRetryOutboxMessage,
+      props.onCancelOutboxMessage,
       props.ownerAccess,
       props.sessionId,
     ],
@@ -1008,6 +907,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
           streamingMode={props.streamingMode}
           allowDownloadAttach={props.allowDownloadAttach}
           inlineAttentions={props.inlineAttentions}
+          inlineAttentionOmitThroughRunIds={props.inlineAttentionOmitThroughRunIds}
           onDownloadAttachment={props.onDownloadAttachment}
           onSubmitA2ui={props.onSubmitA2ui}
           onRespondAttention={props.onRespondAttention}
@@ -1032,6 +932,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
       props.allowDownloadAttach,
       props.botId,
       props.inlineAttentions,
+      props.inlineAttentionOmitThroughRunIds,
       props.language,
       props.onCancelRun,
       props.onDismissFailedRun,

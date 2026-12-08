@@ -1186,7 +1186,7 @@ export function createBotChatController(
       contextRefs?: StructuredContextRef[];
       draftKey?: string;
       requestId?: string;
-    }): Promise<{ runId?: string; messageId?: string; requestId: string }> {
+    }): Promise<{ runId?: string; messageId?: string; requestId: string; resolvedAttentionId?: string }> {
       const key = params.requestId ?? params.draftKey ?? `${params.botId}:${params.sessionId}:${params.text}`;
       let entry = outbox.get(key);
       if (!entry) {
@@ -1204,15 +1204,18 @@ export function createBotChatController(
       const includeClientContext = Boolean(
         params.clientContext && client.hasNegotiatedCapability(MOBILE_CONTEXT_CAPABILITY),
       );
-      const result = await client.invoke<{ runId?: string; messageId?: string }>('conversations.send', {
-        botId: entry.botId,
-        sessionId: entry.sessionId,
-        text: entry.text,
-        requestId: entry.requestId,
-        ...(entry.attachmentIds?.length ? { attachmentIds: entry.attachmentIds } : {}),
-        ...(includeClientContext ? { clientContext: params.clientContext } : {}),
-        ...(entry.contextRefs?.length ? { contextRefs: entry.contextRefs } : {}),
-      });
+      const result = await client.invoke<{ runId?: string; messageId?: string; resolvedAttentionId?: string }>(
+        'conversations.send',
+        {
+          botId: entry.botId,
+          sessionId: entry.sessionId,
+          text: entry.text,
+          requestId: entry.requestId,
+          ...(entry.attachmentIds?.length ? { attachmentIds: entry.attachmentIds } : {}),
+          ...(includeClientContext ? { clientContext: params.clientContext } : {}),
+          ...(entry.contextRefs?.length ? { contextRefs: entry.contextRefs } : {}),
+        },
+      );
 
       outbox.delete(key);
       if (result?.runId && !client.hasNegotiatedCapability('delta-sync-v1')) {
@@ -1390,12 +1393,12 @@ export function createBotChatController(
       return res ?? {};
     },
 
-    async steerOrQueue(params: {
-      botId: string;
-      sessionId: string;
+    async steerOrQueue(params: { botId: string; sessionId: string; runId?: string; text: string }): Promise<{
+      delivery: 'steered' | 'queued' | 'answered_input';
       runId?: string;
-      text: string;
-    }): Promise<{ delivery: 'steered' | 'queued'; runId?: string; reason?: SteerFallbackReason | string }> {
+      resolvedAttentionId?: string;
+      reason?: SteerFallbackReason | string;
+    }> {
       const cap = await client
         .invoke<{ mode?: string; supported?: boolean }>('runs.steerCapability', {
           botId: params.botId,
@@ -1414,6 +1417,7 @@ export function createBotChatController(
         const res = await client.invoke<{
           delivery?: 'steered' | 'queued' | 'answered_input';
           runId?: string;
+          resolvedAttentionId?: string;
           reason?: SteerFallbackReason | string;
         }>('runs.steerActive', {
           botId: params.botId,
@@ -1424,23 +1428,26 @@ export function createBotChatController(
         });
         steerOutbox.delete(steerKey);
         if (res?.runId && !client.hasNegotiatedCapability('delta-sync-v1')) {
-          void client.subscribe([`run:${res.runId}`]).catch(() => {
-            // Best-effort run topic subscription for legacy hosts.
-          });
+          void client.subscribe([`run:${res.runId}`]).catch(() => {});
         }
+        const delivery =
+          res?.delivery === 'answered_input' || res?.resolvedAttentionId
+            ? 'answered_input'
+            : res?.delivery === 'steered'
+              ? 'steered'
+              : 'queued';
         return {
-          delivery: res?.delivery === 'steered' || res?.delivery === 'answered_input' ? 'steered' : 'queued',
+          delivery,
           runId: res?.runId,
+          ...(res?.resolvedAttentionId ? { resolvedAttentionId: res.resolvedAttentionId } : {}),
           ...(res?.reason ? { reason: res.reason } : {}),
         };
       }
 
-      const sent = await this.sendMessage({
-        botId: params.botId,
-        sessionId: params.sessionId,
-        text: params.text,
-      });
-      return { delivery: 'queued', runId: sent.runId };
+      const sent = await this.sendMessage({ botId: params.botId, sessionId: params.sessionId, text: params.text });
+      return sent.resolvedAttentionId
+        ? { delivery: 'answered_input', runId: sent.runId, resolvedAttentionId: sent.resolvedAttentionId }
+        : { delivery: 'queued', runId: sent.runId };
     },
 
     async selectModel(botId: string, selection: Record<string, unknown>, expectedVersion?: number) {

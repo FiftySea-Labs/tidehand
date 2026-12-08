@@ -334,6 +334,7 @@ export function createBots(
       retry: retry?.id,
       modelOverride,
       rawAttachments,
+      ...(contextRefs.length ? { contextRefs } : {}),
       replyToMessageId,
     });
 
@@ -367,6 +368,7 @@ export function createBots(
           hasReplyToMessageId: Boolean(replyToMessageId),
           hasModelOverride: Boolean(modelOverride),
           isRetry: Boolean(retry),
+          contextRefs,
         })
       ) {
         const directMessageId = id();
@@ -388,7 +390,7 @@ export function createBots(
           const result = {
             sessionId: session.id,
             messageId: directMessageId,
-            runId: resolved.waitingRunId,
+            runId: resolved.sessionRunId,
             resolvedAttentionId: resolved.attentionId,
           };
           store.put<ConversationRequest>(STORE_TABLES.conversation_requests, {
@@ -843,12 +845,14 @@ export function createBots(
           const provisioned = ensureDefaultBotWorkspace(dataRoot, bot.id);
           if (provisioned.created) createdDefaultDir = provisioned.path;
           if (bot.workspacePath === provisioned.path) return bot;
-          return store.put<Bot>('bots', {
+          const saved = store.put<Bot>('bots', {
             ...bot,
             workspacePath: provisioned.path,
             version: bot.version + 1,
             updatedAt: Date.now(),
           });
+          revokeExecutorRulesOnTightening(store, { kind: 'bot', id: saved.id }, bot, saved);
+          return saved;
         });
       } catch (error) {
         if (createdDefaultDir) rollbackCreatedBotWorkspace(createdDefaultDir);

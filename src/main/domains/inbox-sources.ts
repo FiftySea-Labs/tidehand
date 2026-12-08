@@ -25,6 +25,7 @@ import {
 } from './skill-learning-suggestions';
 import { mcpAuthRequiredSourceProvider } from './mcp-auth-inbox-source';
 import { digest } from './common';
+import { resolveRunEntity } from './inbox-entity-resolver';
 import {
   CHANNEL_ERROR_HYSTERESIS_MS,
   clipInboxText as clip,
@@ -138,73 +139,6 @@ type MessageRow = Item & {
 
 const TRANSIENT_MODEL_ERROR_RE =
   /\b(?:429|502|503|504|rate[_ -]?limit(?:ed)?|too many requests|overloaded|temporarily unavailable|timeout|timed out|execution_cancelled|aborted)\b/i;
-
-function resolveRunEntity(run: Run | undefined, details: Data | undefined, ctx: InboxSourceContext): InboxEntityRef {
-  if (run?.request.trigger === 'group_message' && typeof run.request.target.groupChatId === 'string') {
-    const gid = run.request.target.groupChatId;
-    return {
-      kind: 'group',
-      id: gid,
-      name: ctx.groupNames.get(gid) ?? gid,
-      sessionId:
-        typeof run.request.target.groupSessionId === 'string'
-          ? run.request.target.groupSessionId
-          : typeof run.request.target.sessionId === 'string'
-            ? run.request.target.sessionId
-            : undefined,
-      runId: run.id,
-    };
-  }
-  if (run?.request.executor.kind === 'flow') {
-    const fid = run.request.executor.id;
-    return {
-      kind: 'flow',
-      id: fid,
-      name: ctx.flowNames.get(fid) ?? fid,
-      runId: run.id,
-    };
-  }
-  if (run?.request.executor.kind === 'bot') {
-    const bid = run.request.executor.id;
-    return {
-      kind: 'bot',
-      id: bid,
-      name: ctx.botNames.get(bid) ?? bid,
-      sessionId: typeof run.request.target.sessionId === 'string' ? run.request.target.sessionId : undefined,
-      runId: run.id,
-    };
-  }
-  if (typeof details?.groupChatId === 'string' && details.groupChatId) {
-    const gid = details.groupChatId;
-    return {
-      kind: 'group',
-      id: gid,
-      name: ctx.groupNames.get(gid) ?? gid,
-      sessionId: typeof details.sessionId === 'string' ? details.sessionId : undefined,
-      runId: run?.id,
-    };
-  }
-  if (typeof details?.flowId === 'string' && details.flowId) {
-    const fid = details.flowId;
-    return {
-      kind: 'flow',
-      id: fid,
-      name: ctx.flowNames.get(fid) ?? fid,
-      runId: run?.id,
-    };
-  }
-  if (typeof details?.botId === 'string' && details.botId) {
-    const bid = details.botId;
-    return {
-      kind: 'bot',
-      id: bid,
-      name: ctx.botNames.get(bid) ?? bid,
-      sessionId: typeof details.sessionId === 'string' ? details.sessionId : undefined,
-      runId: run?.id,
-    };
-  }
-  return { kind: 'system', id: 'host', name: 'TideHand', runId: run?.id };
-}
 
 function summarizeAttention(att: AttentionRow): { title: string; summary: string } {
   const pres = extractAttentionPresentation(att.details);

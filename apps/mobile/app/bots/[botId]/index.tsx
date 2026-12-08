@@ -28,7 +28,11 @@ import type { BotChatComposerQuote } from '../../../src/components/bot-chat/BotC
 import { BotChatScreenModals } from '../../../src/components/bot-chat/BotChatScreenModals';
 import { ChatNavigationSheet } from '../../../src/components/ChatNavigationSheet';
 import { ConnectionDot } from '../../../src/components/ConnectionDot';
-import { filterInlineBotAttentions } from '../../../src/features/attention/lineageHelpers';
+import {
+  collectScopedSessionRunIds,
+  filterInlineBotAttentions,
+  resolveMobileBotActiveStreamState,
+} from '../../../src/features/attention/lineageHelpers';
 import { resolveMobileContextGauge } from '../../../src/features/bots/bot-inspector-helpers';
 import { createInitialBottomScrollTracker } from '../../../src/features/bots/initialScrollBottom';
 import { useMobileChatNavigation } from '../../../src/features/bots/useMobileChatNavigation';
@@ -167,6 +171,8 @@ export default function BotChatScreen() {
     getMentionCatalog,
     searchBotConversations,
     sendBotMessage,
+    retryOutboxMessage,
+    cancelOutboxMessage,
     retryBotMessage,
     editAndResendBotMessage,
     steerOrQueueBotMessage,
@@ -347,20 +353,28 @@ export default function BotChatScreen() {
   );
   const messages = useSessionMessages(resolvedSessionId);
   const hasMore = useSessionHasMore(resolvedSessionId);
-  // Subscribe only to active run ID + streaming boolean here so per-token text deltas
+  // Subscribe only to active run ID + status here so per-token text deltas
   // stay isolated inside BotLiveStreamFooter and never re-render BotChatScreen.
   const activeStreamMeta = useRunStreamStore(
     useShallow((s) => {
       const stream = resolvedSessionId ? s.activeRunsBySession[resolvedSessionId] : undefined;
-      const streaming = stream?.status === 'running' || stream?.status === 'queued' || stream?.status === 'preparing';
-      return {
-        runId: stream?.runId,
-        isStreaming: streaming,
-      };
+      return { runId: stream?.runId, status: stream?.status };
     }),
   );
   const activeStreamRunId = activeStreamMeta.runId;
-  const isStreaming = activeStreamMeta.isStreaming;
+  const inlineAttentions = useMemo(
+    () => filterInlineBotAttentions({ attentions, botId, sessionId: resolvedSessionId, activeStreamRunId, messages }),
+    [activeStreamRunId, attentions, botId, messages, resolvedSessionId],
+  );
+  const scopedSessionRunIds = useMemo(
+    () => collectScopedSessionRunIds(activeStreamRunId, messages),
+    [activeStreamRunId, messages],
+  );
+  const activeStreamState = useMemo(
+    () => resolveMobileBotActiveStreamState({ streamStatus: activeStreamMeta.status, inlineAttentions }),
+    [activeStreamMeta.status, inlineAttentions],
+  );
+  const isStreaming = activeStreamState.isStreaming;
 
   useEffect(() => {
     if (!botId || !resolvedSessionId || !allowManageV1) {
@@ -470,11 +484,6 @@ export default function BotChatScreen() {
   const canSend =
     (draft.trim().length > 0 || readyAttachmentIds.length > 0 || composerKit.trayContextRefs.length > 0) &&
     !hasUploadingAttachment;
-
-  const inlineAttentions = useMemo(
-    () => filterInlineBotAttentions({ attentions, botId, sessionId, activeStreamRunId, messages }),
-    [activeStreamRunId, attentions, botId, messages, sessionId],
-  );
 
   const resolvedModelSelection = useMemo(
     () =>
@@ -825,29 +834,17 @@ export default function BotChatScreen() {
   }, []);
 
   const handleOpenMessageAttachmentCb = useCallback(
-    (att: MobileChatAttachment, resolvedUri?: string) => {
-      void handleOpenMessageAttachment(att, resolvedUri);
-    },
+    (att: MobileChatAttachment, resolvedUri?: string) => void handleOpenMessageAttachment(att, resolvedUri),
     [handleOpenMessageAttachment],
   );
-
   const handlePreviewArtifactCb = useCallback(
-    (runId: string, artifact: MobileArtifactRecord) => {
-      void handlePreviewArtifact(runId, artifact);
-    },
+    (runId: string, artifact: MobileArtifactRecord) => void handlePreviewArtifact(runId, artifact),
     [handlePreviewArtifact],
   );
-
-  const handleOpenDiffCb = useCallback(
-    (changeSetId: string) => {
-      void handleOpenDiff(changeSetId);
-    },
-    [handleOpenDiff],
-  );
-
-  const handleLoadOlderCb = useCallback(() => {
-    void handleLoadOlder();
-  }, [handleLoadOlder]);
+  const handleOpenDiffCb = useCallback((changeSetId: string) => void handleOpenDiff(changeSetId), [handleOpenDiff]);
+  const handleLoadOlderCb = useCallback(() => void handleLoadOlder(), [handleLoadOlder]);
+  const handleRetryOutboxMessageCb = useCallback((id: string) => void retryOutboxMessage(id), [retryOutboxMessage]);
+  const handleCancelOutboxMessageCb = useCallback((id: string) => void cancelOutboxMessage(id), [cancelOutboxMessage]);
 
   async function handleSelectSession(targetSessionId: string) {
     setShowSessions(false);
@@ -1046,6 +1043,7 @@ export default function BotChatScreen() {
             changesByMessageId={changesByMessageId}
             actionsByRunId={actionsByRunId}
             inlineAttentions={inlineAttentions}
+            inlineAttentionOmitThroughRunIds={scopedSessionRunIds}
             onScroll={handleScroll}
             onScrollBeginDrag={handleScrollBeginDrag}
             onContentSizeChange={handleContentSizeChange}
@@ -1060,6 +1058,8 @@ export default function BotChatScreen() {
             onOpenDiff={handleOpenDiffCb}
             onUndoControlAction={handleUndoControlAction}
             onOpenExecutorInspector={handleOpenExecutorInspector}
+            onRetryOutboxMessage={handleRetryOutboxMessageCb}
+            onCancelOutboxMessage={handleCancelOutboxMessageCb}
             onRespondAttention={respondAttention}
             onUpgradeTrusted={handleUpgradeBotTrusted}
             onLoadAttentionFullPayload={getAttentionFullPayload}
@@ -1142,8 +1142,9 @@ export default function BotChatScreen() {
               >
                 {(() => {
                   const { runningCount, hasAwaiting, hasErr } = computeBotHeaderRunSummary(conversations, isStreaming);
+                  const effectiveHasAwaiting = hasAwaiting || activeStreamState.isWaiting;
                   const connIndicator = resolveClientConnectionIndicator(connectionState);
-                  const dotBg = hasAwaiting
+                  const dotBg = effectiveHasAwaiting
                     ? theme.colors.warning
                     : hasErr
                       ? theme.colors.danger

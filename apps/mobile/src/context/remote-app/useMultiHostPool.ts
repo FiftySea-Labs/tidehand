@@ -186,7 +186,7 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
         return;
       }
 
-      // Clean up any orphaned cache entries (meta/pages, collapse prefs, drafts) left behind by hosts no longer paired.
+      // Clean up any orphaned cache entries (meta/pages, collapse prefs, drafts, outbox) left behind by hosts no longer paired.
       const validHostIds = hosts.map((h) => h.hostId);
       void workspaceCache.retainHosts(validHostIds).catch(() => {});
       void useRosterPrefsStore
@@ -194,6 +194,7 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
         .retainHosts(validHostIds)
         .catch(() => {});
       void draftStore.retainHosts(validHostIds).catch(() => {});
+      void durableOutbox.retainHosts(validHostIds).catch(() => {});
 
       const storedActive = await hostManager.getActiveHost().catch(() => null);
       if (poolBuildEpochRef.current !== buildEpoch) return;

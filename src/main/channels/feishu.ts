@@ -136,6 +136,7 @@ function buildFeishuApprovalCardJson(spec: ApprovalCardSpec, resolved?: 'approve
 export class FeishuChannelDriver implements ChannelDriver {
   private readonly retry = new ConnectionRetry();
   private readonly cardSpecs = new Map<string, ApprovalCardSpec>();
+  private readonly threadRoots = new Map<string, string>();
   private client?: Lark.Client;
   private wsClient?: Lark.WSClient;
   private bot?: ChannelBotIdentity;
@@ -189,6 +190,13 @@ export class FeishuChannelDriver implements ChannelDriver {
         const mentionedBot = !isGroup || mentions.some((item) => item.id?.open_id && item.id.open_id === this.bot?.id);
         const text = parseFeishuTextContent(msg.message_type, msg.content, mentions);
         if (!text) return;
+        if (msg.thread_id) {
+          if (this.threadRoots.size >= 500) {
+            const oldestKey = this.threadRoots.keys().next().value;
+            if (oldestKey) this.threadRoots.delete(oldestKey);
+          }
+          this.threadRoots.set(msg.thread_id, msg.root_id ?? msg.message_id);
+        }
         await callbacks.onMessage({
           channelId: this.channelId,
           platform: 'feishu',
@@ -252,16 +260,42 @@ export class FeishuChannelDriver implements ChannelDriver {
       this.wsClient = undefined;
     }
     this.client = undefined;
+    this.threadRoots.clear();
   }
 
-  async sendText(chatId: string, text: string, replyToMessageId?: string): Promise<{ messageId?: string }> {
+  async sendText(
+    chatId: string,
+    text: string,
+    replyToMessageId?: string,
+    options?: { threadId?: string },
+  ): Promise<{ messageId?: string }> {
     if (!this.client) throw new HostError('CHANNEL_NOT_CONNECTED');
+    const threadId =
+      typeof options?.threadId === 'string' && options.threadId.trim() ? options.threadId.trim() : undefined;
     if (replyToMessageId) {
       const reply = await this.client.im.v1.message.reply({
         path: { message_id: replyToMessageId },
-        data: { msg_type: 'text', content: JSON.stringify({ text }) },
+        data: {
+          msg_type: 'text',
+          content: JSON.stringify({ text }),
+          ...(threadId ? { reply_in_thread: true } : {}),
+        },
       });
       return { messageId: reply?.data?.message_id };
+    }
+    if (threadId) {
+      const anchorMessageId = this.threadRoots.get(threadId) ?? (!threadId.startsWith('omt_') ? threadId : undefined);
+      if (anchorMessageId) {
+        const reply = await this.client.im.v1.message.reply({
+          path: { message_id: anchorMessageId },
+          data: {
+            msg_type: 'text',
+            content: JSON.stringify({ text }),
+            reply_in_thread: true,
+          },
+        });
+        return { messageId: reply?.data?.message_id };
+      }
     }
     const sent = await this.client.im.v1.message.create({
       params: { receive_id_type: 'chat_id' },

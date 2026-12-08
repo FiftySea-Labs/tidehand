@@ -600,7 +600,7 @@ test('Delegated child run ask_user bubbled into parent BOT session resolves clea
       requestId: 'parent-reply-1',
       text: 'release/v2',
     });
-    assert.equal(parentReply1.runId, childCard1.runId);
+    assert.equal(parentReply1.runId, parent1.runId);
     assert.equal(parentReply1.resolvedAttentionId, childCard1.id);
     const done1 = await h.runtime.runs.wait(parent1.runId);
     assert.equal(done1.status, 'succeeded');
@@ -630,7 +630,7 @@ test('Delegated child run ask_user bubbled into parent BOT session resolves clea
     });
     assert.equal(steerReply2.delivery, 'answered_input');
     if (steerReply2.delivery === 'answered_input') {
-      assert.equal(steerReply2.runId, childCard2.runId);
+      assert.equal(steerReply2.runId, parent2.runId);
       assert.equal(steerReply2.resolvedAttentionId, childCard2.id);
     }
     assert.deepEqual(steeredIds, [], 'must not steer parent while resolving child ask_user');

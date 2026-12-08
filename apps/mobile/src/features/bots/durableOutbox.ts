@@ -55,6 +55,7 @@ export interface DurableOutboxSendAck {
   messageId?: string;
   runId?: string;
   requestId?: string;
+  resolvedAttentionId?: string;
 }
 
 interface PersistedHostOutbox {
@@ -345,7 +346,9 @@ function parsePersistedHostOutbox(raw: string | null, nowMs: number, acceptedTtl
 }
 
 export interface DurableOutboxStoreOptions {
-  storage: Pick<KeyValueStorage, 'getItem' | 'setItem' | 'removeItem'>;
+  storage: Pick<KeyValueStorage, 'getItem' | 'setItem' | 'removeItem'> & {
+    listKeys?: () => string[] | Promise<string[]>;
+  };
   now?: () => number;
   makeRequestId?: () => string;
   makeEntryId?: () => string;
@@ -664,6 +667,24 @@ export function createDurableOutboxStore(options: DurableOutboxStoreOptions) {
     await persistHost(hostId);
   }
 
+  /**
+   * Removes persisted and in-memory outbox queues for hosts no longer in `validHostIds`.
+   */
+  async function retainHosts(validHostIds: Iterable<string>): Promise<void> {
+    const valid = new Set(validHostIds);
+    const orphans = new Set<string>();
+    const keys = storage.listKeys ? await Promise.resolve(storage.listKeys()).catch(() => []) : [];
+    for (const key of keys) {
+      if (!key.startsWith(DURABLE_OUTBOX_KEY_PREFIX)) continue;
+      const hostId = key.slice(DURABLE_OUTBOX_KEY_PREFIX.length);
+      if (hostId && !valid.has(hostId)) orphans.add(hostId);
+    }
+    for (const hostId of hostStates.keys()) {
+      if (!valid.has(hostId)) orphans.add(hostId);
+    }
+    await Promise.all([...orphans].map((hostId) => clearHost(hostId).catch(() => {})));
+  }
+
   async function runFlushPass(
     hostId: string,
     sendFn: (entry: DurableOutboxEntry) => Promise<DurableOutboxSendAck>,
@@ -787,6 +808,7 @@ export function createDurableOutboxStore(options: DurableOutboxStoreOptions) {
     reconcileSession,
     reconcileWithHistory,
     clearHost,
+    retainHosts,
     flushHost,
     subscribe(listener: (hostId: string) => void): () => void {
       listeners.add(listener);
