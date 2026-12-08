@@ -62,6 +62,7 @@ import { createLogger } from './diagnostics/logger';
 import { buildRemoteConnectHealthEvent, buildStartupHealthEvent } from './telemetry/health-signals';
 import { createDomains } from './domains';
 import { registerImageEncoder } from './platform/image-encoder';
+import { createElectronRuntimeFetch, type ElectronNetLike } from './platform/electron-net-fetch';
 import { registerRuntimeFetch } from './platform/runtime-fetch';
 import { createModels } from './models';
 import { registerModelNetworkFetch, registerModelProxyResolver } from './models/proxy-env';
@@ -79,13 +80,11 @@ if (systemCaResult.applied) {
   mainLog.info('Loaded OS system CA certificates into Node TLS store', { addedCount: systemCaResult.addedCount });
 }
 
-// Inject Electron's proxy-aware net.fetch into shared registry and model domain code
+// Inject Electron's proxy-aware net adapter into shared registry and model domain code
 // without introducing an `electron` import into the headless server bundle.
-const electronRuntimeFetch = ((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
-  net.fetch(
-    input as Parameters<typeof net.fetch>[0],
-    init as Parameters<typeof net.fetch>[1],
-  )) as unknown as typeof fetch;
+// Manual-redirect calls use `net.request` so 3xx responses expose `status` + `Location`
+// instead of rejecting with `Error: Redirect was cancelled`.
+const electronRuntimeFetch = createElectronRuntimeFetch(net as unknown as ElectronNetLike);
 registerRuntimeFetch(electronRuntimeFetch, { kind: 'electron-net' });
 registerImageEncoder({
   async resizeAndEncode(raw, options) {
