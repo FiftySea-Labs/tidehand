@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
 import type { RemoteRpcClient } from '@tidehand/remote-protocol';
+import { MAX_ATTACHMENTS_PER_MESSAGE } from '../../shared/attachments';
 import type { Data, Item, Models, Run } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { pickEvictableTabWithDraftProbe, UNSENT_DRAFT_PROBE_TIMEOUT_MS } from '../browser/electron-views';
@@ -14,7 +16,9 @@ import { FeishuChannelDriver, FEISHU_MEDIA_MAX_BYTES } from '../channels/feishu'
 import { NumericInteractionRouter } from '../channels/numeric-interactions';
 import { TelegramChannelDriver } from '../channels/telegram';
 import type { ChannelDriver, ChannelDriverCallbacks, InboundChannelMessage } from '../channels/types';
+import { registerDesktopRendererEventBridges } from '../desktop/network-bridge';
 import { createRemoteAclStore } from '../remote/acl';
+import { projectRunSummary } from '../remote/projector';
 import {
   DIRECT_TRANSFER_CONCURRENCY,
   downloadArtifactFromRemoteHost,
@@ -22,6 +26,7 @@ import {
   resolveTransferConcurrency,
   uploadBufferToRemoteHost,
 } from '../remote-client/transfers';
+import { isUserOriginatedQueuedRun } from '../runtime/run-recovery';
 import { createRuntime, STALE_RESTORE_QUEUE_MS } from '../runtime/runs';
 import { createScheduler } from '../schedules';
 import { openWorkspace } from '../storage/sqlite';
@@ -671,54 +676,172 @@ test('R6-17 & R6-26: IM delivery does not mark delivered when main text fails, p
   }
 });
 
-test('R6-18: safeRealpath falls back on virtual-drive ENOENT/EISDIR/EINVAL/EUNKNOWN, verifies stat(), and preserves within() containment', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'tidehand-r6-18-'));
+test('R6-18: safeRealpath restricts fallback to Windows, rejects symlink targets & ancestors via lstat fail-closed, and resolves genuine non-symlink paths', async () => {
+  const rawRoot = mkdtempSync(join(tmpdir(), 'tidehand-r6-18-'));
+  const root = realpathSync(rawRoot);
+  const rawOutside = mkdtempSync(join(tmpdir(), 'tidehand-r6-18-outside-'));
+  const outsideDir = realpathSync(rawOutside);
   const fileInside = join(root, 'inside.txt');
+  const outsideFile = join(outsideDir, 'secret.txt');
   writeFileSync(fileInside, 'ok');
+  writeFileSync(outsideFile, 'secret');
+  const symlinkFile = join(root, 'link-secret.txt');
+  symlinkSync(outsideFile, symlinkFile);
+  const symlinkDir = join(root, 'link-dir');
+  symlinkSync(outsideDir, symlinkDir);
+  const fileViaSymlinkAncestor = join(symlinkDir, 'secret.txt');
+  const nestedDir = join(root, 'nested');
+  mkdirSync(nestedDir);
+  const nestedFile = join(nestedDir, 'real.txt');
+  writeFileSync(nestedFile, 'nested-ok');
   const outsidePath = join(root, '..', 'outside-nonexistent-check.txt');
 
   try {
     const makeErr = (code: string) => Object.assign(new Error(code), { code }) as NodeJS.ErrnoException;
 
-    // 1. Native fails with ENOENT -> callback realpath succeeds
-    const res1 = await safeRealpath(fileInside, {
+    // 1. Non-Windows (darwin / linux) MUST immediately rethrow native realpath errors with zero fallback
+    for (const nonWin of ['darwin', 'linux'] as const) {
+      await assert.rejects(
+        () =>
+          safeRealpath(fileInside, {
+            platform: nonWin,
+            promisesRealpath: async () => {
+              throw makeErr('ENOENT');
+            },
+            callbackRealpath: () => {
+              throw new Error(`must not fall back on ${nonWin}`);
+            },
+            promisesLstat: async () => {
+              throw new Error(`must not reach lstat on ${nonWin}`);
+            },
+          }),
+        (err: unknown) => (err as NodeJS.ErrnoException)?.code === 'ENOENT',
+      );
+
+      assert.throws(
+        () =>
+          safeRealpathSync(fileInside, {
+            platform: nonWin,
+            nativeRealpathSync: () => {
+              throw makeErr('EISDIR');
+            },
+            jsRealpathSync: () => {
+              throw new Error(`must not fall back sync on ${nonWin}`);
+            },
+            lstatSync: () => {
+              throw new Error(`must not reach lstatSync on ${nonWin}`);
+            },
+          }),
+        (err: unknown) => (err as NodeJS.ErrnoException)?.code === 'EISDIR',
+      );
+    }
+
+    // 2. Windows Tier 2 fallback: native fails with ENOENT -> callback realpath succeeds
+    const res1 = await safeRealpath(nestedFile, {
+      platform: 'win32',
       promisesRealpath: async () => {
         throw makeErr('ENOENT');
       },
       callbackRealpath: (p, cb) => cb(null, p),
-      promisesStat: async () => {
-        throw new Error('should not reach stat');
+      promisesLstat: async () => {
+        throw new Error('should not reach lstat when Tier 2 succeeds');
       },
     });
-    assert.equal(res1, fileInside);
+    assert.equal(res1, nestedFile);
     assert.equal(within(root, res1), true);
 
-    // 2. Both native (EISDIR) and callback (EINVAL) fail -> stat() verifies and returns resolved path
-    const res2 = await safeRealpath(fileInside, {
+    // 3. Windows Tier 3 fallback: genuine non-symlink path passes ancestor lstat walk cleanly
+    const res2 = await safeRealpath(nestedFile, {
+      platform: 'win32',
       promisesRealpath: async () => {
         throw makeErr('EISDIR');
       },
       callbackRealpath: (_p, cb) => cb(makeErr('EINVAL'), ''),
     });
-    assert.equal(res2, fileInside);
+    assert.equal(res2, nestedFile);
     assert.equal(within(root, res2), true);
 
-    // 3. Truly nonexistent path still fails at stat()
+    const syncRes = safeRealpathSync(nestedFile, {
+      platform: 'win32',
+      nativeRealpathSync: () => {
+        throw makeErr('ENOENT');
+      },
+      jsRealpathSync: () => {
+        throw makeErr('EUNKNOWN');
+      },
+    });
+    assert.equal(syncRes, nestedFile);
+
+    // 4. Windows Tier 3 security: symlink TARGET is strictly rejected fail-closed (rethrows original error)
+    await assert.rejects(
+      () =>
+        safeRealpath(symlinkFile, {
+          platform: 'win32',
+          promisesRealpath: async () => {
+            throw makeErr('EINVAL');
+          },
+          callbackRealpath: (_p, cb) => cb(makeErr('EUNKNOWN'), ''),
+        }),
+      (err: unknown) => (err as NodeJS.ErrnoException)?.code === 'EINVAL',
+    );
+    assert.throws(
+      () =>
+        safeRealpathSync(symlinkFile, {
+          platform: 'win32',
+          nativeRealpathSync: () => {
+            throw makeErr('EINVAL');
+          },
+          jsRealpathSync: () => {
+            throw makeErr('EUNKNOWN');
+          },
+        }),
+      (err: unknown) => (err as NodeJS.ErrnoException)?.code === 'EINVAL',
+    );
+
+    // 5. Windows Tier 3 security: symlink ANCESTOR is strictly rejected fail-closed (never bypassed by stat())
+    await assert.rejects(
+      () =>
+        safeRealpath(fileViaSymlinkAncestor, {
+          platform: 'win32',
+          promisesRealpath: async () => {
+            throw makeErr('EISDIR');
+          },
+          callbackRealpath: (_p, cb) => cb(makeErr('EINVAL'), ''),
+        }),
+      (err: unknown) => (err as NodeJS.ErrnoException)?.code === 'EISDIR',
+    );
+    assert.throws(
+      () =>
+        safeRealpathSync(fileViaSymlinkAncestor, {
+          platform: 'win32',
+          nativeRealpathSync: () => {
+            throw makeErr('EISDIR');
+          },
+          jsRealpathSync: () => {
+            throw makeErr('EINVAL');
+          },
+        }),
+      (err: unknown) => (err as NodeJS.ErrnoException)?.code === 'EISDIR',
+    );
+
+    // 6. Truly nonexistent path still fails closed at lstat()
     await assert.rejects(
       () =>
         safeRealpath(join(root, 'missing.txt'), {
+          platform: 'win32',
           promisesRealpath: async () => {
-            throw makeErr('EUNKNOWN');
+            throw makeErr('ENOENT');
           },
           callbackRealpath: (_p, cb) => cb(makeErr('ENOENT'), ''),
         }),
       (err: unknown) => (err as NodeJS.ErrnoException)?.code === 'ENOENT',
     );
 
-    // 4. Non-virtual-drive errors (EACCES) rethrow immediately without falling back
+    // 7. Non-virtual-drive errors (EACCES) rethrow immediately without falling back even on Windows
     await assert.rejects(
       () =>
         safeRealpath(fileInside, {
+          platform: 'win32',
           promisesRealpath: async () => {
             throw makeErr('EACCES');
           },
@@ -729,21 +852,11 @@ test('R6-18: safeRealpath falls back on virtual-drive ENOENT/EISDIR/EINVAL/EUNKN
       (err: unknown) => (err as NodeJS.ErrnoException)?.code === 'EACCES',
     );
 
-    // 5. Containment still rejects traversal outside root
+    // 8. Containment still rejects traversal outside root
     assert.equal(within(root, outsidePath), false);
-
-    // 6. Sync variant mirrors fallback chain
-    const syncRes = safeRealpathSync(fileInside, {
-      nativeRealpathSync: () => {
-        throw makeErr('ENOENT');
-      },
-      jsRealpathSync: () => {
-        throw makeErr('EUNKNOWN');
-      },
-    });
-    assert.equal(syncRes, fileInside);
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    rmSync(rawRoot, { recursive: true, force: true });
+    rmSync(rawOutside, { recursive: true, force: true });
   }
 });
 
@@ -864,49 +977,52 @@ test('R6-27: Scheduler self-heal bumps version & emits hooks, runNow dedupes bef
     const scheduler = createScheduler(h.store, h.runtime, h.domains, Date.now, {
       onSelfHealSession: (ev) => selfHealEvents.push(ev),
     });
+    try {
+      const rule = (await scheduler.handlers['schedules.save']!({
+        mode: 'bot',
+        targetId: bot.id,
+        sessionId: oldSession.id,
+        name: 'Morning Digest',
+        instruction: 'Summarize updates',
+        frequency: 'daily',
+        time: '09:00',
+        timeZone: 'UTC',
+        enabled: true,
+      })) as { id: string; version: number; sessionId?: string };
+      assert.equal(rule.version, 1);
 
-    const rule = (await scheduler.handlers['schedules.save']!({
-      mode: 'bot',
-      targetId: bot.id,
-      sessionId: oldSession.id,
-      name: 'Morning Digest',
-      instruction: 'Summarize updates',
-      frequency: 'daily',
-      time: '09:00',
-      timeZone: 'UTC',
-      enabled: true,
-    })) as { id: string; version: number; sessionId?: string };
-    assert.equal(rule.version, 1);
+      // Delete bound session to force runtime self-heal
+      const sessRow = h.store.get(STORE_TABLES.bot_sessions, oldSession.id)!;
+      h.store.put(STORE_TABLES.bot_sessions, { ...sessRow, archived: true });
 
-    // Delete bound session to force runtime self-heal
-    const sessRow = h.store.get(STORE_TABLES.bot_sessions, oldSession.id)!;
-    h.store.put(STORE_TABLES.bot_sessions, { ...sessRow, archived: true });
+      const beforeSessionsCount = h.store.list(STORE_TABLES.bot_sessions).length;
+      const run1 = (await scheduler.handlers['schedules.runNow']!({
+        id: rule.id,
+        expectedVersion: rule.version,
+        requestId: 'trial-dedupe-1',
+      })) as Run;
+      assert.equal(selfHealEvents.length, 1);
+      assert.equal(selfHealEvents[0]!.scheduleId, rule.id);
+      assert.equal(selfHealEvents[0]!.botId, bot.id);
+      assert.equal(selfHealEvents[0]!.version, 2);
+      const updatedRule = h.store.get<Item & { version: number; sessionId?: string }>(STORE_TABLES.schedules, rule.id)!;
+      assert.equal(updatedRule.version, 2);
+      assert.equal(updatedRule.sessionId, selfHealEvents[0]!.sessionId);
+      assert.equal(h.store.list(STORE_TABLES.bot_sessions).length, beforeSessionsCount + 1);
 
-    const beforeSessionsCount = h.store.list(STORE_TABLES.bot_sessions).length;
-    const run1 = (await scheduler.handlers['schedules.runNow']!({
-      id: rule.id,
-      expectedVersion: rule.version,
-      requestId: 'trial-dedupe-1',
-    })) as Run;
-    assert.equal(selfHealEvents.length, 1);
-    assert.equal(selfHealEvents[0]!.scheduleId, rule.id);
-    assert.equal(selfHealEvents[0]!.botId, bot.id);
-    assert.equal(selfHealEvents[0]!.version, 2);
-    const updatedRule = h.store.get<Item & { version: number; sessionId?: string }>(STORE_TABLES.schedules, rule.id)!;
-    assert.equal(updatedRule.version, 2);
-    assert.equal(updatedRule.sessionId, selfHealEvents[0]!.sessionId);
-    assert.equal(h.store.list(STORE_TABLES.bot_sessions).length, beforeSessionsCount + 1);
-
-    // Retrying schedules.runNow with the SAME requestId MUST return existing run without creating another session
-    const run1Replay = (await scheduler.handlers['schedules.runNow']!({
-      id: rule.id,
-      expectedVersion: rule.version,
-      requestId: 'trial-dedupe-1',
-    })) as Run;
-    assert.equal(run1Replay.id, run1.id);
-    assert.equal(selfHealEvents.length, 1);
-    assert.equal(h.store.list(STORE_TABLES.bot_sessions).length, beforeSessionsCount + 1);
-    await h.runtime.runs.wait(run1.id);
+      // Retrying schedules.runNow with the SAME requestId MUST return existing run without creating another session
+      const run1Replay = (await scheduler.handlers['schedules.runNow']!({
+        id: rule.id,
+        expectedVersion: rule.version,
+        requestId: 'trial-dedupe-1',
+      })) as Run;
+      assert.equal(run1Replay.id, run1.id);
+      assert.equal(selfHealEvents.length, 1);
+      assert.equal(h.store.list(STORE_TABLES.bot_sessions).length, beforeSessionsCount + 1);
+      await h.runtime.runs.wait(run1.id);
+    } finally {
+      scheduler.pause();
+    }
 
     // 2. Tray-only contextRefs send succeeds without raw text or attachments
     const chatSession = (await h.invoke<{ id: string }>('conversations.create', {
@@ -1005,5 +1121,513 @@ test('R6-27: Scheduler self-heal bumps version & emits hooks, runNow dedupes bef
     assert.equal(victim?.tabId, 'tab-second-clean');
   } finally {
     await h.cleanup();
+  }
+});
+
+test('R6-14 CR: projectRunSummary forwards restorePaused/restorePauseReason and run-recovery excludes group_message', () => {
+  const pausedRun: Run = {
+    id: 'run-paused-proj',
+    status: 'queued',
+    lastSeq: 2,
+    createdAt: Date.now(),
+    text: '',
+    restorePaused: true,
+    restorePauseReason: 'interrupted_predecessor',
+    request: {
+      requestId: 'req-paused-proj',
+      trigger: 'bot_message',
+      executor: { kind: 'bot', id: 'bot-1' },
+      target: { sessionId: 'sess-1' },
+      input: { text: 'Paused turn' },
+    },
+  };
+  const projected = projectRunSummary(pausedRun) as Record<string, unknown>;
+  assert.equal(projected.restorePaused, true);
+  assert.equal(projected.restorePauseReason, 'interrupted_predecessor');
+
+  const normalRun: Run = {
+    ...pausedRun,
+    id: 'run-normal-proj',
+    restorePaused: undefined,
+    restorePauseReason: undefined,
+  };
+  const projectedNormal = projectRunSummary(normalRun) as Record<string, unknown>;
+  assert.equal(projectedNormal.restorePaused, undefined);
+  assert.equal(projectedNormal.restorePauseReason, undefined);
+
+  // Group chat messages have no queue collar UI, so they must not be paused on recovery.
+  const groupRun: Run = {
+    ...normalRun,
+    request: {
+      ...normalRun.request,
+      trigger: 'group_message',
+      target: { groupChatId: 'grp-1', groupSessionId: 'gs-1' },
+    },
+  };
+  assert.equal(isUserOriginatedQueuedRun(groupRun), false);
+  assert.equal(isUserOriginatedQueuedRun(normalRun), true);
+  assert.equal(
+    isUserOriginatedQueuedRun({
+      ...normalRun,
+      request: { ...normalRun.request, trigger: 'flow_manual', executor: { kind: 'flow', id: 'f-1' }, target: {} },
+    }),
+    true,
+  );
+});
+
+test('R6-16 & R6-25 CR: Feishu media rejects invalid IDs, destroys oversized/stalled streams, caps post mediaRefs, and retries failed reconnects with generation guards', async () => {
+  let sdkResourceGetCalls = 0;
+  let headerOversizedDestroyed = false;
+  let chunkedOversizedDestroyed = false;
+  let stalledDestroyed = false;
+
+  const fakeClient = {
+    request: async () => ({ code: 0, bot: { open_id: 'ou_bot_cr', app_name: 'TideBot' } }),
+    im: {
+      v1: {
+        messageResource: {
+          get: async (payload: { path: { message_id: string; file_key: string } }) => {
+            sdkResourceGetCalls += 1;
+            const key = payload.path.file_key;
+            if (key === 'img_header_big') {
+              const stream = new EventEmitter() as NodeJS.ReadableStream & { destroy: () => void };
+              stream.destroy = () => {
+                headerOversizedDestroyed = true;
+              };
+              return {
+                headers: { 'content-length': String(FEISHU_MEDIA_MAX_BYTES + 1) },
+                getReadableStream: () => stream,
+              };
+            }
+            if (key === 'img_chunk_big') {
+              const stream = new Readable({ read() {} });
+              const origDestroy = stream.destroy.bind(stream);
+              stream.destroy = ((err?: Error) => {
+                chunkedOversizedDestroyed = true;
+                return origDestroy(err);
+              }) as typeof stream.destroy;
+              setImmediate(() => {
+                stream.push(Buffer.alloc(FEISHU_MEDIA_MAX_BYTES + 16));
+                stream.push(null);
+              });
+              return { headers: {}, getReadableStream: () => stream };
+            }
+            if (key === 'img_premature_close') {
+              const stream = new EventEmitter() as NodeJS.ReadableStream & { destroy: () => void };
+              stream.destroy = () => {};
+              setImmediate(() => {
+                stream.emit('close');
+              });
+              return { headers: {}, getReadableStream: () => stream };
+            }
+            if (key === 'img_stalled') {
+              const stream = new EventEmitter() as NodeJS.ReadableStream & { destroy: () => void };
+              stream.destroy = () => {
+                stalledDestroyed = true;
+              };
+              return { headers: {}, getReadableStream: () => stream };
+            }
+            return {
+              headers: { 'content-type': 'image/png' },
+              getReadableStream: () => Readable.from([Buffer.from('ok')]),
+            };
+          },
+        },
+      },
+    },
+  };
+
+  let wsAttempt = 0;
+  const statuses: string[] = [];
+  let rejectFirstReconnect: ((err: Error) => void) | undefined;
+  let resolveSecondReconnect: (() => void) | undefined;
+  let wsCloseCount = 0;
+
+  const driver = new FeishuChannelDriver('ch_feishu_cr', {
+    clientFactory: () => fakeClient as never,
+    mediaDownloadTimeoutMs: 40,
+    retryBaseMs: 25,
+    retryMaxMs: 50,
+    wsClientFactory: () => {
+      wsAttempt += 1;
+      const attemptNo = wsAttempt;
+      return {
+        start: () => {
+          if (attemptNo === 1) return Promise.resolve();
+          if (attemptNo === 2) {
+            return new Promise<void>((_res, rej) => {
+              rejectFirstReconnect = rej;
+            });
+          }
+          if (attemptNo === 3) {
+            return new Promise<void>((res) => {
+              resolveSecondReconnect = res;
+            });
+          }
+          return Promise.resolve();
+        },
+        close: () => {
+          wsCloseCount += 1;
+        },
+      } as never;
+    },
+  });
+
+  const received: InboundChannelMessage[] = [];
+  await driver.start(
+    { appId: 'cli_a', appSecret: 'sec_b' },
+    { feishuDomain: 'feishu' },
+    {
+      onStatus: (s) => statuses.push(s),
+      onMessage: (m) => {
+        received.push(m);
+      },
+      onAction: () => {},
+    },
+  );
+
+  // 1. Cap mediaRefs in a single post message to MAX_ATTACHMENTS_PER_MESSAGE
+  const manyImages = Array.from({ length: MAX_ATTACHMENTS_PER_MESSAGE + 5 }, (_, idx) => ({
+    tag: 'img',
+    image_key: `img_post_${idx}`,
+  }));
+  await driver.handleReceiveEvent(
+    {
+      sender: { sender_id: { open_id: 'ou_u1' }, sender_type: 'user' },
+      message: {
+        message_id: 'om_post_cap',
+        chat_id: 'oc_chat_1',
+        chat_type: 'p2p',
+        message_type: 'post',
+        content: JSON.stringify({ content: [[{ tag: 'text', text: 'Batch' }, ...manyImages]] }),
+      },
+    },
+    {
+      onMessage: (m) => {
+        received.push(m);
+      },
+    },
+  );
+  assert.equal(received.length, 1);
+  assert.equal(received[0]!.text, 'Batch');
+  assert.equal(received[0]!.mediaRefs?.length, MAX_ATTACHMENTS_PER_MESSAGE);
+
+  // 2. Reject invalid file_key and messageId BEFORE calling SDK messageResource.get
+  const invalidResults = await driver.downloadInboundMedia([
+    { kind: 'file', messageId: 'om_ok_1', fileKey: '../etc/passwd', fileName: 'evil' },
+    { kind: 'file', messageId: 'om_ok_1', fileKey: 'a/b/c', fileName: 'slash' },
+    { kind: 'file', messageId: 'om/../../bad', fileKey: 'file_ok_1', fileName: 'badmsg' },
+    { kind: 'file', messageId: 'om_ok_1', fileKey: 'x'.repeat(257), fileName: 'long' },
+  ]);
+  assert.equal(sdkResourceGetCalls, 0);
+  assert.deepEqual(
+    invalidResults.map((r) => (r.ok ? 'ok' : r.errorCode)),
+    ['FEISHU_MEDIA_INVALID', 'FEISHU_MEDIA_INVALID', 'FEISHU_MEDIA_INVALID', 'FEISHU_MEDIA_INVALID'],
+  );
+
+  // 3. Oversized content-length destroys stream immediately; chunked overflow destroys stream; premature close & timeout settle cleanly
+  const edgeResults = await driver.downloadInboundMedia([
+    { kind: 'image', messageId: 'om_1', fileKey: 'img_header_big', fileName: 'header.png' },
+    { kind: 'image', messageId: 'om_2', fileKey: 'img_chunk_big', fileName: 'chunk.png' },
+    { kind: 'image', messageId: 'om_3', fileKey: 'img_premature_close', fileName: 'closed.png' },
+    { kind: 'image', messageId: 'om_4', fileKey: 'img_stalled', fileName: 'stalled.png' },
+  ]);
+  assert.equal(headerOversizedDestroyed, true);
+  assert.equal(chunkedOversizedDestroyed, true);
+  assert.equal(stalledDestroyed, true);
+  assert.deepEqual(
+    edgeResults.map((r) => (r.ok ? 'ok' : r.errorCode)),
+    ['FEISHU_MEDIA_TOO_LARGE', 'FEISHU_MEDIA_TOO_LARGE', 'FEISHU_MEDIA_DOWNLOAD_FAILED', 'FEISHU_MEDIA_TIMEOUT'],
+  );
+
+  // 4. Failed triggerReconnect schedules backoff retry and recovers to connected
+  driver.triggerReconnect();
+  assert.equal(wsAttempt, 2);
+  rejectFirstReconnect!(new Error('transient_network_error'));
+  await waitForCondition(() => wsAttempt === 3, 1_000);
+  assert.ok(statuses.includes('error'));
+  resolveSecondReconnect!();
+  await waitForCondition(() => statuses.at(-1) === 'connected', 1_000);
+
+  // 5. Generation cancellation on stop() prevents stale reconnect promises from emitting connected or scheduling retries
+  let resolveAfterStop: (() => void) | undefined;
+  let staleStartCalled = false;
+  const driver2 = new FeishuChannelDriver('ch_feishu_gen', {
+    clientFactory: () => fakeClient as never,
+    retryBaseMs: 20,
+    retryMaxMs: 40,
+    wsClientFactory: () => {
+      const first = !staleStartCalled;
+      staleStartCalled = true;
+      return {
+        start: () =>
+          first
+            ? Promise.resolve()
+            : new Promise<void>((res) => {
+                resolveAfterStop = res;
+              }),
+        close: () => {
+          wsCloseCount += 1;
+        },
+      } as never;
+    },
+  });
+  const statuses2: string[] = [];
+  await driver2.start(
+    { appId: 'cli_a', appSecret: 'sec_b' },
+    { feishuDomain: 'feishu' },
+    { onStatus: (s) => statuses2.push(s), onMessage: () => {}, onAction: () => {} },
+  );
+  driver2.triggerReconnect();
+  const countBeforeStop = statuses2.length;
+  await driver2.stop();
+  resolveAfterStop?.();
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(statuses2.length, countBeforeStop);
+  assert.ok(wsCloseCount >= 1);
+  await driver.stop();
+});
+
+test('P2 CR: schedules.runNow principal dedupe, network bridge rejection safety, Telegram media-only notice, and dynamic IM media limit notice', async () => {
+  // 1. schedules.runNow requestId dedupe enforces caller principal match
+  const h = createBotHarness({ execute: async () => ({ text: 'ok' }) });
+  h.runtime.resume();
+  const scheduler = createScheduler(h.store, h.runtime, h.domains, Date.now);
+  try {
+    const bot = (await h.invoke<{ id: string }>('bots.save', { name: 'Sched Bot', role: 'Helper' }))!;
+    const rule = (await scheduler.handlers['schedules.save']!({
+      mode: 'bot',
+      targetId: bot.id,
+      name: 'Principal Check',
+      instruction: 'Check',
+      frequency: 'daily',
+      time: '09:00',
+      timeZone: 'UTC',
+      enabled: true,
+    })) as { id: string; version: number };
+
+    const ownerRun = (await scheduler.handlers['schedules.runNow']!({
+      id: rule.id,
+      expectedVersion: rule.version,
+      requestId: 'req-principal-dedupe',
+      origin: { principalId: 'owner' },
+    })) as Run;
+    assert.ok(ownerRun.id);
+
+    // Same principal replays cleanly
+    const ownerReplay = (await scheduler.handlers['schedules.runNow']!({
+      id: rule.id,
+      expectedVersion: rule.version,
+      requestId: 'req-principal-dedupe',
+      origin: { principalId: 'owner' },
+    })) as Run;
+    assert.equal(ownerReplay.id, ownerRun.id);
+
+    // Different principal with same requestId MUST throw REQUEST_CONFLICT
+    assert.throws(
+      () =>
+        scheduler.handlers['schedules.runNow']!({
+          id: rule.id,
+          expectedVersion: rule.version,
+          requestId: 'req-principal-dedupe',
+          origin: { principalId: 'member-2' },
+        }),
+      (err: unknown) => err instanceof Error && 'code' in err && (err as { code: string }).code === 'REQUEST_CONFLICT',
+    );
+    await h.runtime.runs.wait(ownerRun.id);
+  } finally {
+    scheduler.pause();
+    await h.cleanup();
+  }
+
+  // 2. Desktop network bridge absorbs async rejections safely
+  const ipcListeners = new Map<string, (...args: unknown[]) => void>();
+  registerDesktopRendererEventBridges({
+    ipcMain: {
+      on: (channel: string, listener: (...args: unknown[]) => void) => {
+        ipcListeners.set(channel, listener);
+      },
+    } as never,
+    allowedSender: () => true,
+    onLogs: () => {},
+    onNetworkChange: async () => {
+      throw new Error('simulated network change error');
+    },
+    onOnlineResume: () => {
+      throw new Error('simulated online resume error');
+    },
+  });
+  ipcListeners.get('tidehand:network-change')?.({}, true);
+  await new Promise((r) => setTimeout(r, 20));
+
+  // 3. Telegram media-only inbound populates unsupportedMediaKinds instead of silently dropping
+  const tgReceived: InboundChannelMessage[] = [];
+  let tgPolled = false;
+  const tgDriver = new TelegramChannelDriver('ch_tg_media', {
+    fetchImpl: async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/getMe')) {
+        return new Response(JSON.stringify({ ok: true, result: { id: 77, username: 'tide_bot', first_name: 'Tide' } }));
+      }
+      if (!tgPolled) {
+        tgPolled = true;
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            result: [
+              {
+                update_id: 1,
+                message: {
+                  message_id: 101,
+                  from: { id: 500, first_name: 'Alice' },
+                  chat: { id: 500, type: 'private' },
+                  photo: [{ file_id: 'p1' }],
+                },
+              },
+              {
+                update_id: 2,
+                message: {
+                  message_id: 102,
+                  from: { id: 500, first_name: 'Alice' },
+                  chat: { id: 500, type: 'private' },
+                  document: { file_id: 'd1' },
+                },
+              },
+              {
+                update_id: 3,
+                message: {
+                  message_id: 103,
+                  from: { id: 500, first_name: 'Alice' },
+                  chat: { id: 500, type: 'private' },
+                  voice: { file_id: 'v1' },
+                },
+              },
+            ],
+          }),
+        );
+      }
+      await new Promise<void>((_res, rej) => {
+        if (init?.signal?.aborted) {
+          rej(new DOMException('Aborted', 'AbortError'));
+          return;
+        }
+        init?.signal?.addEventListener('abort', () => rej(new DOMException('Aborted', 'AbortError')));
+      });
+      return new Response(JSON.stringify({ ok: true, result: [] }));
+    },
+  });
+  await tgDriver.start(
+    { botToken: '77:tok' },
+    {},
+    {
+      onStatus: () => {},
+      onMessage: (m) => {
+        tgReceived.push(m);
+      },
+      onAction: () => {},
+    },
+  );
+  await waitForCondition(() => tgReceived.length === 3, 1_000);
+  assert.deepEqual(tgReceived[0]!.unsupportedMediaKinds, ['image']);
+  assert.deepEqual(tgReceived[1]!.unsupportedMediaKinds, ['file']);
+  assert.deepEqual(tgReceived[2]!.unsupportedMediaKinds, ['voice']);
+  await tgDriver.stop();
+
+  // 4. Dynamic IM oversized attachment notice reflects driver's platform limit (Feishu 20 MB, not hardcoded WeChat 5 MB)
+  const root = mkdtempSync(join(tmpdir(), 'tidehand-im-limit-'));
+  const store = openWorkspace(root);
+  const runtime = createRuntime(store);
+  const domains = createDomains(store, runtime.runs, undefined, undefined, { root });
+  runtime.configure(domains, { handlers: {}, execute: async () => ({ text: 'Attached big file' }) });
+  runtime.resume();
+  const sentNotices: string[] = [];
+  let callbacksRef: ChannelDriverCallbacks | undefined;
+  const feishuLimitDriver: ChannelDriver = {
+    maxOutboundMediaBytes: FEISHU_MEDIA_MAX_BYTES,
+    async start(_c, _cfg, cbs) {
+      callbacksRef = cbs;
+      cbs.onStatus('connected');
+      return { botIdentity: { id: 'bot-f', name: 'Feishu' } };
+    },
+    async stop() {},
+    async sendText(_chatId, body) {
+      sentNotices.push(body);
+      return { messageId: `m-${sentNotices.length}` };
+    },
+    async sendMedia() {
+      return { messageId: 'med-1' };
+    },
+    async sendApprovalCard() {
+      return { messageId: 'c-1' };
+    },
+  };
+  const secretMap = new Map<string, string>();
+  const secrets = {
+    get: async (k: string) => secretMap.get(k),
+    set: async (k: string, v: string) => {
+      secretMap.set(k, v);
+    },
+    remove: async (k: string) => {
+      secretMap.delete(k);
+    },
+  };
+  try {
+    const bot = (await domains.handlers['bots.save']!({ name: 'Limit Bot', role: 'Helper' })) as { id: string };
+    const channels = createChannels(
+      store,
+      runtime.runs,
+      secrets as never,
+      {
+        submitBotMessage: (p) => domains.submitChannelMessage!(p),
+        getAttention: (id) => runtime.getAttention(id),
+        respondAttention: (i) => runtime.handlers['attention.respond']!(i),
+        listRunAttachments: () => [
+          {
+            id: 'att-huge',
+            botId: bot.id,
+            name: 'archive.zip',
+            mimeType: 'application/zip',
+            bytes: FEISHU_MEDIA_MAX_BYTES + 1024,
+            kind: 'file',
+            sha256: 'abc',
+            createdAt: Date.now(),
+          },
+        ],
+        readAttachmentBytes: () => ({
+          bytes: Buffer.alloc(1),
+          name: 'archive.zip',
+          mimeType: 'application/zip',
+        }),
+      },
+      () => feishuLimitDriver,
+    );
+    const saved = (await channels.handlers['channels.save']!({
+      platform: 'feishu',
+      name: 'Feishu Limit',
+      enabled: true,
+      defaultBotId: bot.id,
+      credentials: { appId: 'app-1', appSecret: 'sec-12345678' },
+    })) as { id: string };
+
+    await callbacksRef!.onMessage({
+      channelId: saved.id,
+      platform: 'feishu',
+      messageId: 'in-limit-1',
+      chatId: 'dm-1',
+      chatType: 'dm',
+      senderId: 'owner-1',
+      text: 'Send archive',
+      mentionedBot: true,
+    });
+    await waitForCondition(() => sentNotices.some((msg) => msg.includes('archive.zip')), 2_000);
+    const limitMsg = sentNotices.find((msg) => msg.includes('archive.zip'))!;
+    assert.ok(limitMsg.includes("Feishu's 20 MB file limit"), `unexpected limit message: ${limitMsg}`);
+    assert.equal(limitMsg.includes('WeChat'), false);
+    await channels.close();
+  } finally {
+    await runtime.shutdown();
+    await domains.close();
+    store.close();
+    rmSync(root, { recursive: true, force: true });
   }
 });

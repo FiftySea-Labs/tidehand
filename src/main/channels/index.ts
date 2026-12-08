@@ -7,9 +7,11 @@ import { isSensitiveWorkspacePath } from '../domains/turn-changes';
 import {
   buildDefaultChannelDriver,
   cleanupStagedInboundAttachments,
+  formatPlatformMediaLimitLabel,
   formatQuotedChannelPrompt,
   parseChannelGroupOverrides,
   parseChannelStringList,
+  resolveOutboundMediaLimitBytes,
   SUPPORTED_CHANNEL_PLATFORMS,
   type ApprovalCardBinding,
   type ChannelAttachmentRef,
@@ -50,7 +52,6 @@ import type {
 import {
   asWeixinIlinkError,
   validateTencentIlinkBaseUrl,
-  WEIXIN_MEDIA_MAX_BYTES,
   WeixinMediaCache,
   WeixinQrRegistrationManager,
   WeixinRuntimeStore,
@@ -596,6 +597,7 @@ export function createChannels(
 
         let mediaDelivered = 0;
         if (deliverables.length > 0 && activeDriver.sendMedia && hooks.readAttachmentBytes) {
+          const maxOutboundBytes = resolveOutboundMediaLimitBytes(channel.platform, activeDriver);
           const oversizedNames: string[] = [];
           const blockedSensitiveNames: string[] = [];
           const failedMediaNames: string[] = [];
@@ -604,7 +606,7 @@ export function createChannels(
               blockedSensitiveNames.push(att.name);
               continue;
             }
-            if (channel.platform === 'weixin' && att.bytes > WEIXIN_MEDIA_MAX_BYTES) {
+            if (maxOutboundBytes !== undefined && att.bytes > maxOutboundBytes) {
               oversizedNames.push(att.name);
               continue;
             }
@@ -616,7 +618,7 @@ export function createChannels(
                 blockedSensitiveNames.push(outboundName);
                 continue;
               }
-              if (channel.platform === 'weixin' && payload.bytes.byteLength > WEIXIN_MEDIA_MAX_BYTES) {
+              if (maxOutboundBytes !== undefined && payload.bytes.byteLength > maxOutboundBytes) {
                 oversizedNames.push(outboundName);
                 continue;
               }
@@ -650,10 +652,11 @@ export function createChannels(
           }
           if (oversizedNames.length > 0) {
             const label = oversizedNames.map((n) => `"${n}"`).join(', ');
+            const limitLabel = formatPlatformMediaLimitLabel(channel.platform, maxOutboundBytes);
             await sendChannelText(
               activeDriver,
               message.chatId,
-              `${label} exceeded WeChat's 5 MB file limit. Open TideHand Desktop or Mobile to view it.`,
+              `${label} exceeded ${limitLabel}. Open TideHand Desktop or Mobile to view it.`,
               groupReplyId,
               message.threadId,
             ).catch(() => {});

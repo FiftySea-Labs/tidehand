@@ -35,6 +35,7 @@ export function FlowRunList(props: {
   runs: Run[];
   selectedId?: string;
   onSelect?: (runId: string) => void;
+  onResumeQueued?: (runId: string) => void;
   onCancelQueued?: (runId: string) => void;
 }) {
   const { t, language } = usePreferences();
@@ -48,7 +49,11 @@ export function FlowRunList(props: {
     return triggers.size > 1;
   });
 
-  const queuedRuns = createMemo(() => props.runs.filter((run) => run.status === 'queued'));
+  const queuedRuns = createMemo(() =>
+    props.runs
+      .filter((run) => run.status === 'queued')
+      .sort((a, b) => Number(b.restorePaused === true) - Number(a.restorePaused === true)),
+  );
 
   const filtered = createMemo(() =>
     props.runs.filter((run) => {
@@ -87,9 +92,21 @@ export function FlowRunList(props: {
           <div class="flow-queue-actions">
             <For each={queuedRuns().slice(0, 2)}>
               {(queued) => (
-                <button type="button" class="text-link" onClick={() => props.onCancelQueued?.(queued.id)}>
-                  {t('desktop.flows.cancelQueued')}
-                </button>
+                <>
+                  <Show when={queued.restorePaused === true && props.onResumeQueued}>
+                    <button
+                      type="button"
+                      class="text-link"
+                      title={t('desktop.bots.pausedAfterRestart')}
+                      onClick={() => props.onResumeQueued?.(queued.id)}
+                    >
+                      {t('desktop.flows.resume')}
+                    </button>
+                  </Show>
+                  <button type="button" class="text-link" onClick={() => props.onCancelQueued?.(queued.id)}>
+                    {t('desktop.flows.cancelQueued')}
+                  </button>
+                </>
               )}
             </For>
           </div>
@@ -145,11 +162,13 @@ export function FlowRunList(props: {
               const duration = () => formatDuration(item().startedAt ?? item().createdAt, item().endedAt);
               const inputPreview = () => summarizeInput(item().request.input);
               const quietTag = () =>
-                item().result?.preRunSkipped === true
-                  ? t('desktop.flows.0TokenSkip')
-                  : item().result?.noUpdate === true
-                    ? t('desktop.flows.noUpdate')
-                    : undefined;
+                item().status === 'queued' && item().restorePaused === true
+                  ? t('desktop.bots.pausedAfterRestartShort')
+                  : item().result?.preRunSkipped === true
+                    ? t('desktop.flows.0TokenSkip')
+                    : item().result?.noUpdate === true
+                      ? t('desktop.flows.noUpdate')
+                      : undefined;
               return (
                 <a
                   class="flow-run-row"

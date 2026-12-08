@@ -22,6 +22,7 @@ import {
   sanitizeWeixinFileName,
   sniffWeixinMediaType,
   uploadWeixinCiphertext,
+  WEIXIN_MEDIA_MAX_BYTES,
   WEIXIN_MEDIA_TRANSFER_TIMEOUT_MS,
   type WeixinMediaCache,
 } from './media';
@@ -60,6 +61,7 @@ const ERROR_SUMMARY_EVERY = 60;
  */
 export class WeixinChannelDriver implements ChannelDriver {
   readonly supportsInteractiveCards = false;
+  readonly maxOutboundMediaBytes = WEIXIN_MEDIA_MAX_BYTES;
 
   private readonly retry = new ConnectionRetry(1_000, 30_000);
   private readonly typingTickets = new Map<string, { ticket: string; fetchedAt: number }>();

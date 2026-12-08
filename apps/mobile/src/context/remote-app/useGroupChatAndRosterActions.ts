@@ -25,6 +25,7 @@ import type {
   MobileSidebarItemRef,
   MobileSidebarPrefs,
 } from '../../features/groups/groupChatStore';
+import { requireOnlineHandle } from '../../features/groups/groupSendHelper';
 import type { PairedHostCredential } from '../../transport/secureStore';
 
 export interface GroupChatAndRosterActionDeps {
@@ -327,10 +328,7 @@ export function useGroupChatAndRosterActions(deps: GroupChatAndRosterActionDeps)
       replyToMessageId?: string,
       contextRefs?: StructuredContextRef[],
     ) => {
-      const rpc = getActiveRpc();
-      if (!rpc) {
-        throw new RemoteProtocolError('HOST_OFFLINE');
-      }
+      const rpc = requireOnlineHandle(getActiveRpc());
       const reqId = `mob_grp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
       const res = await rpc.invoke<{ groupSessionId: string; roundId?: string; runIds?: string[] }>('groupChats.send', {
         groupChatId,

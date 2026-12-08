@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import type { TrackedDraftMention, TrayContextRef } from '@tidehand/composer-kit';
 import { RemoteProtocolError, type RemoteRpcClient } from '@tidehand/remote-protocol';
 import { resolveBotAttentionUpgradeTargetId } from './features/attention/trustUpgradeEligibility';
+import { normalizeActiveBotRuns } from './features/bots/botChatStore';
 import { downloadArtifactChunked, downloadAttachmentChunked } from './features/files/diffAndFilesStore';
 import {
   requireOnlineHandle,
@@ -89,6 +90,72 @@ test('R6-15: Mobile group chat throws HOST_OFFLINE when offline and cleanly roll
   });
   assert.equal(ok2, false);
   assert.equal(liveDraft, 'User typed something new');
+
+  // 4. Does not restore old draft into a newly switched session
+  let currentSessionId = 'sess-A';
+  let switchedDraft = 'Session A draft';
+  let switchedRestored = false;
+  await sendGroupMessageWithRollback({
+    snapshot: { draft: switchedDraft, trackedMentions: [], trayContextRefs: [], replyTo: null },
+    sessionIdAtSend: 'sess-A',
+    getCurrentSessionId: () => currentSessionId,
+    clearComposer: () => {
+      switchedDraft = '';
+    },
+    getCurrentDraft: () => switchedDraft,
+    getCurrentTrayRefCount: () => 0,
+    restoreComposer: () => {
+      switchedRestored = true;
+    },
+    dispatch: async () => {
+      currentSessionId = 'sess-B';
+      throw new RemoteProtocolError('HOST_OFFLINE');
+    },
+    onError: () => {},
+  });
+  assert.equal(switchedRestored, false);
+  assert.equal(switchedDraft, '');
+
+  // 5. Does not clobber newer tray context refs added while send was in flight
+  let trayCount = 0;
+  let trayRestored = false;
+  await sendGroupMessageWithRollback({
+    snapshot: { draft: 'Old draft', trackedMentions: [], trayContextRefs: [], replyTo: null },
+    sessionIdAtSend: 'sess-A',
+    getCurrentSessionId: () => 'sess-A',
+    clearComposer: () => {
+      trayCount = 0;
+    },
+    getCurrentDraft: () => '',
+    getCurrentTrayRefCount: () => trayCount,
+    restoreComposer: () => {
+      trayRestored = true;
+    },
+    dispatch: async () => {
+      trayCount = 1;
+      throw new Error('RPC_TIMEOUT');
+    },
+    onError: () => {},
+  });
+  assert.equal(trayRestored, false);
+
+  // 6. normalizeActiveBotRuns preserves restorePaused & queuedText from projected summaries
+  const hydrated = normalizeActiveBotRuns([
+    {
+      id: 'run-paused-mob',
+      status: 'queued',
+      restorePaused: true,
+      lastSeq: 1,
+      text: '',
+      request: {
+        target: { sessionId: 'sess-mob-1' },
+        input: { text: 'Paused mobile turn' },
+      },
+    },
+  ]);
+  assert.equal(hydrated.length, 1);
+  assert.equal(hydrated[0]!.restorePaused, true);
+  assert.equal(hydrated[0]!.queuedText, 'Paused mobile turn');
 });
 
 test('R6-25: Mobile transfer client caps concurrency at 4 on direct LAN/overlay and 2 on Relay', async () => {

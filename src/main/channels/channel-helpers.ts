@@ -7,10 +7,16 @@ import {
   SlackChannelDriver,
   WeComChannelDriver,
 } from './extended-drivers';
-import { FeishuChannelDriver } from './feishu';
+import { FEISHU_MEDIA_MAX_BYTES, FeishuChannelDriver } from './feishu';
 import { TelegramChannelDriver } from './telegram';
 import type { ChannelDriver, ChannelPlatform, ChannelRecord, InboundChannelMessage } from './types';
-import { type IlinkFetchLike, WeixinChannelDriver, type WeixinMediaCache, type WeixinRuntimeStore } from './weixin';
+import {
+  type IlinkFetchLike,
+  WEIXIN_MEDIA_MAX_BYTES,
+  WeixinChannelDriver,
+  type WeixinMediaCache,
+  type WeixinRuntimeStore,
+} from './weixin';
 
 export type ChannelDriverFactory = (channel: ChannelRecord) => ChannelDriver;
 
@@ -173,4 +179,24 @@ export function buildDefaultChannelDriver(
         onDeliveryError: (errorCode) => onWeixinDeliveryError(channel.id, errorCode),
       });
   }
+}
+
+export function resolveOutboundMediaLimitBytes(platform: ChannelPlatform, driver: ChannelDriver): number | undefined {
+  if (typeof driver.maxOutboundMediaBytes === 'number' && driver.maxOutboundMediaBytes > 0) {
+    return driver.maxOutboundMediaBytes;
+  }
+  if (platform === 'weixin') return WEIXIN_MEDIA_MAX_BYTES;
+  if (platform === 'feishu') return FEISHU_MEDIA_MAX_BYTES;
+  return undefined;
+}
+
+export function formatPlatformMediaLimitLabel(platform: ChannelPlatform, limitBytes: number | undefined): string {
+  const mb = limitBytes ? Math.max(1, Math.round(limitBytes / (1024 * 1024))) : undefined;
+  if (platform === 'weixin') {
+    return mb ? `WeChat's ${mb} MB file limit` : "WeChat's file size limit";
+  }
+  if (platform === 'feishu') {
+    return mb ? `Feishu's ${mb} MB file limit` : "Feishu's file size limit";
+  }
+  return mb ? `the ${mb} MB file limit` : 'the file size limit';
 }

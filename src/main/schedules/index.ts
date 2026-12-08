@@ -17,7 +17,7 @@ import { terminal, type Runtime } from '../runtime/runs';
 import { evaluatePreRunGuard, normalizePreRunGuard, type FlowPreRunGuard } from '../domains/flow-guard';
 import { evaluateScheduleReadiness } from '../policy/schedule-readiness';
 import { extractPreservedParentOrigin } from '../policy/trusted-policy';
-import { OWNER_PRINCIPAL_ID } from '../remote/acl';
+import { OWNER_PRINCIPAL_ID, resolveOriginPrincipalId, resolveRunPrincipalId } from '../remote/acl';
 import { nextPoint, readTiming, type TimePoint, type Timing } from './calendar';
 
 type Rule = Item &
@@ -509,6 +509,7 @@ export function createScheduler(
       const scheduleId = identifier(input.id);
       const reqId = identifier(input.requestId);
       const callerOrigin = object(input.origin);
+      const callerPrincipalId = resolveOriginPrincipalId(extractPreservedParentOrigin(callerOrigin));
       return store.transaction(() => {
         const rule = store.get<Rule>(STORE_TABLES.schedules, scheduleId);
         if (!rule || rule.deleted) throw new HostError('NOT_FOUND');
@@ -518,7 +519,8 @@ export function createScheduler(
           if (existingRun) {
             if (
               existingRun.request.trigger !== 'schedule_trial' ||
-              existingRun.request.origin?.scheduleId !== rule.id
+              existingRun.request.origin?.scheduleId !== rule.id ||
+              resolveRunPrincipalId(existingRun) !== callerPrincipalId
             ) {
               throw new HostError('REQUEST_CONFLICT');
             }

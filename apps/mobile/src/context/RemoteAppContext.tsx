@@ -116,7 +116,12 @@ import {
   handleSettledRunTargetRefresh,
   type HostTopicEventContext,
 } from './remote-app/hostTopicHandlers';
-import { commitHostSnapshotAndOpenFirstBot, fetchHostSnapshotOrLegacy } from './remote-app/hydrateHostSnapshot';
+import {
+  commitHostSnapshotAndOpenFirstBot,
+  fetchHostSnapshotOrLegacy,
+  mergeHydratedPausedQueuedRuns,
+  partitionHydratedBotRuns,
+} from './remote-app/hydrateHostSnapshot';
 import { useOsAndPushLifecycle } from './remote-app/useOsAndPushLifecycle';
 import { useRunStreamControllers } from './remote-app/useRunStreamControllers';
 
@@ -557,22 +562,17 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       if (!runs || runs.length === 0) return;
       const ctrl = chatCtrlRef.current;
       const rpc = rpcOverride ?? getActiveRpc();
-      const topicsToSubscribe: RemoteTopic[] = [];
-      const topicsToUnsubscribe: RemoteTopic[] = [];
-      const seeded: MobileActiveRunStream[] = [];
-      for (const item of runs) {
-        const sid = item.sessionId ?? fallbackSessionId;
-        if (!item.runId || !sid) continue;
-        const { sessionId: _omitSessionId, ...snapshot } = item;
-        const merged = ctrl ? ctrl.seedActiveRun(snapshot) : snapshot;
-        if (merged.endedAt !== undefined || !isRunStatusActive(merged.status)) {
-          clearRunTarget(item.runId);
-          topicsToUnsubscribe.push(`run:${item.runId}` as RemoteTopic);
-          continue;
-        }
-        registerRunTarget(item.runId, { kind: 'bot', botId, sessionId: sid });
-        seeded.push(merged);
-        topicsToSubscribe.push(`run:${item.runId}` as RemoteTopic);
+      const { seeded, pausedQueuedBySession, topicsToSubscribe, topicsToUnsubscribe } = partitionHydratedBotRuns(
+        botId,
+        runs,
+        fallbackSessionId,
+        ctrl,
+        registerRunTarget,
+        clearRunTarget,
+        isRunStatusActive,
+      );
+      if (pausedQueuedBySession.size > 0) {
+        setQueuedBySession((prev) => mergeHydratedPausedQueuedRuns(prev, pausedQueuedBySession));
       }
       if (seeded.length > 0) {
         useRunStreamStore.getState().updateActiveRuns((prev) => {

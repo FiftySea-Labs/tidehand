@@ -878,6 +878,21 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
     [chatCtrlRef, setQueuedBySession],
   );
 
+  const resumePausedQueue = useCallback(
+    async (sessionId: string, runId: string) => {
+      const ctrl = chatCtrlRef.current;
+      if (!ctrl) return;
+      await ctrl.resumePausedQueue(runId);
+      setQueuedBySession((prev) => ({
+        ...prev,
+        [sessionId]: (prev[sessionId] ?? []).map((item) =>
+          item.runId === runId ? { ...item, restorePaused: undefined } : item,
+        ),
+      }));
+    },
+    [chatCtrlRef, setQueuedBySession],
+  );
+
   const listModels = useCallback(async (): Promise<MobileModelCatalog> => {
     const empty: MobileModelCatalog = { connections: [], models: [], routes: [] };
     const hostId = activeHostRef.current?.hostId;
@@ -936,6 +951,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
       updateQueuedMessage,
       reorderQueuedMessages,
       promoteQueuedToSteer,
+      resumePausedQueue,
       listModels,
       selectBotModel,
     }),
@@ -963,6 +979,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
       updateQueuedMessage,
       reorderQueuedMessages,
       promoteQueuedToSteer,
+      resumePausedQueue,
       listModels,
       selectBotModel,
     ],

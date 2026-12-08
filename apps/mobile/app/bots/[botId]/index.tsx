@@ -179,6 +179,7 @@ export default function BotChatScreen() {
     updateQueuedMessage,
     reorderQueuedMessages,
     promoteQueuedToSteer,
+    resumePausedQueue,
     cancelRun,
     listModels,
     listControlActions,
@@ -1069,6 +1070,7 @@ export default function BotChatScreen() {
             }}
             onUpdateQueuedMessage={updateQueuedMessage}
             onPromoteQueuedToSteer={promoteQueuedToSteer}
+            onResumePausedQueue={resumePausedQueue}
             onReorderQueuedMessages={(sid, runIds) => reorderQueuedMessages(botId ?? '', sid, runIds)}
             onCancelRun={cancelRun}
             retryingFailedRunId={retryingFailedRunId}

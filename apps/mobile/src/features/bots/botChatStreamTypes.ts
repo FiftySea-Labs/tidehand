@@ -75,6 +75,7 @@ export interface BotChatMessageListProps {
   onRespondSwitchOffer: (params: { runId: string; accept: boolean; candidateIndex?: number }) => Promise<void>;
   onUpdateQueuedMessage: (sessionId: string, runId: string, text: string) => Promise<void>;
   onPromoteQueuedToSteer: (sessionId: string, runId: string) => Promise<void>;
+  onResumePausedQueue?: (sessionId: string, runId: string) => Promise<void>;
   onReorderQueuedMessages: (sessionId: string, runIds: string[]) => Promise<void>;
   onCancelRun: (runId: string) => Promise<void>;
   retryingFailedRunId?: string | null;

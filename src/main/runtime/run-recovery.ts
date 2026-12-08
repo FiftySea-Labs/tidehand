@@ -6,7 +6,8 @@ export const STALE_RESTORE_QUEUE_MS = 60 * 60_000;
 
 export function isUserOriginatedQueuedRun(run: Run): boolean {
   const { trigger, origin } = run.request;
-  if (trigger === 'group_message' || trigger === 'flow_manual') return true;
+  // Exclude `group_message`: Group Chat has no queued-message collar UI for manual Resume.
+  if (trigger === 'flow_manual') return true;
   if (trigger === 'bot_message') {
     return origin?.kind !== 'webhook' && origin?.delegationWakeup !== true && origin?.kind !== 'wait_wake';
   }

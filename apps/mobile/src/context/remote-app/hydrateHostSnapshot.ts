@@ -1,8 +1,14 @@
 import { reconcileReconnectedHost } from '@tidehand/remote-client';
-import type { RemoteRpcClient, UnifiedInboxSnapshot, WorkspaceFrameCache } from '@tidehand/remote-protocol';
+import type {
+  RemoteRpcClient,
+  RemoteTopic,
+  UnifiedInboxSnapshot,
+  WorkspaceFrameCache,
+} from '@tidehand/remote-protocol';
 import type { createAttentionController, MobileAttentionItem } from '../../features/attention/attentionStore';
 import type {
   createBotChatController,
+  MobileActiveRunStream,
   MobileBotSummary,
   MobileChatMessage,
   MobileConversationItem,
@@ -309,4 +315,72 @@ export async function commitHostSnapshotAndOpenFirstBot(params: {
       );
     }
   }
+}
+
+export function partitionHydratedBotRuns(
+  botId: string,
+  runs: readonly MobileHydratedActiveRun[],
+  fallbackSessionId: string | undefined,
+  ctrl: ReturnType<typeof createBotChatController> | null,
+  registerRunTarget: (runId: string, target: { kind: 'bot'; botId: string; sessionId: string }) => void,
+  clearRunTarget: (runId: string) => void,
+  isRunStatusActive: (status: string) => boolean,
+): {
+  seeded: MobileActiveRunStream[];
+  pausedQueuedBySession: Map<string, Array<{ runId: string; text: string; restorePaused?: boolean }>>;
+  topicsToSubscribe: RemoteTopic[];
+  topicsToUnsubscribe: RemoteTopic[];
+} {
+  const seeded: MobileActiveRunStream[] = [];
+  const pausedQueuedBySession = new Map<string, Array<{ runId: string; text: string; restorePaused?: boolean }>>();
+  const topicsToSubscribe: RemoteTopic[] = [];
+  const topicsToUnsubscribe: RemoteTopic[] = [];
+  for (const item of runs) {
+    const sid = item.sessionId ?? fallbackSessionId;
+    if (!item.runId || !sid) continue;
+    if (item.status === 'queued' && item.restorePaused === true) {
+      registerRunTarget(item.runId, { kind: 'bot', botId, sessionId: sid });
+      const list = pausedQueuedBySession.get(sid) ?? [];
+      list.push({ runId: item.runId, text: item.queuedText ?? '', restorePaused: true });
+      pausedQueuedBySession.set(sid, list);
+      topicsToSubscribe.push(`run:${item.runId}` as RemoteTopic);
+      continue;
+    }
+    const {
+      sessionId: _omitSessionId,
+      restorePaused: _omitRestorePaused,
+      queuedText: _omitQueuedText,
+      ...snapshot
+    } = item;
+    const merged = ctrl ? ctrl.seedActiveRun(snapshot) : snapshot;
+    if (merged.endedAt !== undefined || !isRunStatusActive(merged.status)) {
+      clearRunTarget(item.runId);
+      topicsToUnsubscribe.push(`run:${item.runId}` as RemoteTopic);
+      continue;
+    }
+    registerRunTarget(item.runId, { kind: 'bot', botId, sessionId: sid });
+    seeded.push(merged);
+    topicsToSubscribe.push(`run:${item.runId}` as RemoteTopic);
+  }
+  return { seeded, pausedQueuedBySession, topicsToSubscribe, topicsToUnsubscribe };
+}
+
+export function mergeHydratedPausedQueuedRuns(
+  prev: Record<string, Array<{ runId: string; text: string; restorePaused?: boolean }>>,
+  incomingBySession: ReadonlyMap<string, Array<{ runId: string; text: string; restorePaused?: boolean }>>,
+): Record<string, Array<{ runId: string; text: string; restorePaused?: boolean }>> {
+  const next = { ...prev };
+  for (const [sid, incoming] of incomingBySession) {
+    const byId = new Map((next[sid] ?? []).map((entry) => [entry.runId, entry]));
+    for (const entry of incoming) {
+      const prevEntry = byId.get(entry.runId);
+      byId.set(entry.runId, {
+        runId: entry.runId,
+        text: entry.text || prevEntry?.text || '',
+        restorePaused: true,
+      });
+    }
+    next[sid] = [...byId.values()];
+  }
+  return next;
 }

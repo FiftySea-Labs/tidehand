@@ -1,5 +1,6 @@
 import * as Lark from '@larksuiteoapi/node-sdk';
 import { extname } from 'node:path';
+import { MAX_ATTACHMENTS_PER_MESSAGE } from '../../shared/attachments';
 import { HostError, type Data } from '../../shared/host';
 import { ConnectionRetry } from './retry';
 import type {
@@ -14,7 +15,15 @@ import type {
 } from './types';
 
 export const FEISHU_MEDIA_MAX_BYTES = 20 * 1024 * 1024;
+export const FEISHU_MEDIA_DOWNLOAD_TIMEOUT_MS = 30_000;
 const FEISHU_IMAGE_UPLOAD_MAX_BYTES = 10 * 1024 * 1024;
+const FEISHU_RESOURCE_ID_RE = /^[A-Za-z0-9._-]{1,256}$/;
+
+function isSafeFeishuResourceId(value: string | undefined): value is string {
+  return Boolean(
+    value && FEISHU_RESOURCE_ID_RE.test(value) && value !== '.' && value !== '..' && !value.includes('..'),
+  );
+}
 
 export interface FeishuDriverOptions {
   clientFactory?: (opts: { appId: string; appSecret: string; domain: Lark.Domain }) => Lark.Client;
@@ -24,6 +33,9 @@ export interface FeishuDriverOptions {
     domain: Lark.Domain;
     loggerLevel: Lark.LoggerLevel;
   }) => Lark.WSClient;
+  mediaDownloadTimeoutMs?: number;
+  retryBaseMs?: number;
+  retryMaxMs?: number;
 }
 
 interface FeishuMention {
@@ -91,7 +103,12 @@ function parseFeishuMessageContent(
           const record = node as Data;
           if (typeof record.text === 'string') {
             textParts.push(record.text);
-          } else if (record.tag === 'img' && typeof record.image_key === 'string' && record.image_key.trim()) {
+          } else if (
+            record.tag === 'img' &&
+            typeof record.image_key === 'string' &&
+            record.image_key.trim() &&
+            mediaRefs.length < MAX_ATTACHMENTS_PER_MESSAGE
+          ) {
             const imageKey = record.image_key.trim();
             mediaRefs.push({
               kind: 'image',
@@ -164,7 +181,11 @@ function inferFeishuMimeType(rawHeader: unknown, fileName: string, isImage: bool
 async function readBoundedResourceBytes(
   resource: unknown,
   maxBytes: number,
+  signal: AbortSignal,
 ): Promise<{ ok: true; bytes: Buffer; contentType?: string } | { ok: false; errorCode: string }> {
+  if (signal.aborted) {
+    return { ok: false, errorCode: 'FEISHU_MEDIA_TIMEOUT' };
+  }
   if (Buffer.isBuffer(resource)) {
     if (resource.byteLength > maxBytes) return { ok: false, errorCode: 'FEISHU_MEDIA_TOO_LARGE' };
     return { ok: true, bytes: resource };
@@ -184,6 +205,13 @@ async function readBoundedResourceBytes(
   const rawLength = headers['content-length'] ?? headers['Content-Length'];
   const contentLength = typeof rawLength === 'string' || typeof rawLength === 'number' ? Number(rawLength) : NaN;
   if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    if (typeof obj.getReadableStream === 'function') {
+      try {
+        obj.getReadableStream().destroy?.();
+      } catch {
+        // Best-effort cleanup of rejected oversized stream.
+      }
+    }
     return { ok: false, errorCode: 'FEISHU_MEDIA_TOO_LARGE' };
   }
   const contentType =
@@ -203,14 +231,32 @@ async function readBoundedResourceBytes(
     const finish = (result: { ok: true; bytes: Buffer; contentType?: string } | { ok: false; errorCode: string }) => {
       if (settled) return;
       settled = true;
+      signal.removeEventListener('abort', onAbort);
       resolve(result);
     };
+    const onAbort = () => {
+      try {
+        stream.destroy?.();
+      } catch {
+        // Ignore stream destroy errors on timeout.
+      }
+      finish({ ok: false, errorCode: 'FEISHU_MEDIA_TIMEOUT' });
+    };
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    signal.addEventListener('abort', onAbort, { once: true });
     stream.on('data', (chunk: unknown) => {
       if (settled) return;
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
       total += buf.byteLength;
       if (total > maxBytes) {
-        stream.destroy?.();
+        try {
+          stream.destroy?.();
+        } catch {
+          // Ignore stream destroy errors when exceeding byte cap.
+        }
         finish({ ok: false, errorCode: 'FEISHU_MEDIA_TOO_LARGE' });
         return;
       }
@@ -218,6 +264,7 @@ async function readBoundedResourceBytes(
     });
     stream.on('end', () => finish({ ok: true, bytes: Buffer.concat(chunks, total), contentType }));
     stream.on('error', () => finish({ ok: false, errorCode: 'FEISHU_MEDIA_DOWNLOAD_FAILED' }));
+    stream.on('close', () => finish({ ok: false, errorCode: 'FEISHU_MEDIA_DOWNLOAD_FAILED' }));
   });
 }
 
@@ -290,7 +337,9 @@ function buildFeishuApprovalCardJson(spec: ApprovalCardSpec, resolved?: 'approve
  * official `@larksuiteoapi/node-sdk` WSClient (no public webhook server needed).
  */
 export class FeishuChannelDriver implements ChannelDriver {
-  private readonly retry = new ConnectionRetry();
+  readonly maxOutboundMediaBytes = FEISHU_MEDIA_MAX_BYTES;
+  private readonly retry: ConnectionRetry;
+  private readonly mediaDownloadTimeoutMs: number;
   private readonly cardSpecs = new Map<string, ApprovalCardSpec>();
   private readonly threadRoots = new Map<string, string>();
   private readonly options: FeishuDriverOptions;
@@ -305,12 +354,15 @@ export class FeishuChannelDriver implements ChannelDriver {
     callbacks: ChannelDriverCallbacks;
   };
   private reconnecting = false;
+  private reconnectGeneration = 0;
 
   constructor(
     private readonly channelId: string,
     options: FeishuDriverOptions = {},
   ) {
     this.options = options;
+    this.retry = new ConnectionRetry(options.retryBaseMs, options.retryMaxMs);
+    this.mediaDownloadTimeoutMs = options.mediaDownloadTimeoutMs ?? FEISHU_MEDIA_DOWNLOAD_TIMEOUT_MS;
   }
 
   async start(
@@ -437,8 +489,15 @@ export class FeishuChannelDriver implements ChannelDriver {
   triggerReconnect(): void {
     const ctx = this.startContext;
     if (!ctx || this.reconnecting) return;
+    this.retry.cancel();
+    this.retry.arm();
+    const generation = ++this.reconnectGeneration;
+    this.runReconnectAttempt(ctx, generation);
+  }
+
+  private runReconnectAttempt(ctx: NonNullable<FeishuChannelDriver['startContext']>, generation: number): void {
+    if (this.startContext !== ctx || this.reconnectGeneration !== generation || this.reconnecting) return;
     this.reconnecting = true;
-    this.retry.reset();
     const previousWs = this.wsClient;
     this.wsClient = undefined;
     if (previousWs) {
@@ -466,21 +525,37 @@ export class FeishuChannelDriver implements ChannelDriver {
     void nextWs
       .start({ eventDispatcher: ctx.dispatcher })
       .then(() => {
-        if (this.wsClient === nextWs && this.startContext === ctx) {
+        if (this.reconnectGeneration === generation && this.wsClient === nextWs && this.startContext === ctx) {
+          this.retry.reset();
           ctx.callbacks.onStatus('connected');
+        } else {
+          try {
+            nextWs.close({ force: true });
+          } catch {
+            // Ignore close errors on superseded socket.
+          }
         }
       })
       .catch(() => {
-        if (this.wsClient === nextWs && this.startContext === ctx) {
+        if (this.reconnectGeneration === generation && this.wsClient === nextWs && this.startContext === ctx) {
           ctx.callbacks.onStatus('error', 'CHANNEL_NETWORK_ERROR');
+          this.reconnecting = false;
+          this.retry.schedule(() => {
+            if (this.reconnectGeneration === generation && this.startContext === ctx) {
+              this.runReconnectAttempt(ctx, generation);
+            }
+          });
         }
       })
       .finally(() => {
-        this.reconnecting = false;
+        if (this.reconnectGeneration === generation) {
+          this.reconnecting = false;
+        }
       });
   }
 
   async stop(): Promise<void> {
+    this.reconnectGeneration += 1;
     this.retry.cancel();
     this.startContext = undefined;
     this.reconnecting = false;
@@ -570,22 +645,46 @@ export class FeishuChannelDriver implements ChannelDriver {
 
   async downloadInboundMedia(refs: InboundChannelMediaRef[]): Promise<DownloadedInboundMediaResult[]> {
     const results: DownloadedInboundMediaResult[] = [];
-    for (const ref of refs) {
+    for (const ref of refs.slice(0, MAX_ATTACHMENTS_PER_MESSAGE)) {
       if (!this.client) {
         results.push({ ok: false, errorCode: 'CHANNEL_NOT_CONNECTED', fileName: ref.fileName });
         continue;
       }
-      if (!ref.messageId || !ref.fileKey) {
+      if (!isSafeFeishuResourceId(ref.messageId) || !isSafeFeishuResourceId(ref.fileKey)) {
         results.push({ ok: false, errorCode: 'FEISHU_MEDIA_INVALID', fileName: ref.fileName });
         continue;
       }
+      const controller = new AbortController();
+      const timeoutTimer = setTimeout(() => controller.abort(), this.mediaDownloadTimeoutMs);
+      timeoutTimer.unref?.();
       try {
         const resourceType = ref.resourceType ?? (ref.kind === 'image' ? 'image' : 'file');
-        const response = await this.client.im.v1.messageResource.get({
-          path: { message_id: ref.messageId, file_key: ref.fileKey },
-          params: { type: resourceType },
+        const response = await new Promise<unknown>((resolvePromise, rejectPromise) => {
+          const onAbort = () => rejectPromise(new Error('FEISHU_MEDIA_TIMEOUT'));
+          controller.signal.addEventListener('abort', onAbort, { once: true });
+          void this.client!.im.v1.messageResource.get({
+            path: { message_id: ref.messageId!, file_key: ref.fileKey! },
+            params: { type: resourceType },
+          })
+            .then((res) => {
+              controller.signal.removeEventListener('abort', onAbort);
+              if (controller.signal.aborted) {
+                const late = res as { getReadableStream?: () => { destroy?: () => void } } | null;
+                try {
+                  late?.getReadableStream?.().destroy?.();
+                } catch {
+                  // Ignore cleanup error on late-resolved timed-out stream.
+                }
+                return;
+              }
+              resolvePromise(res);
+            })
+            .catch((err) => {
+              controller.signal.removeEventListener('abort', onAbort);
+              rejectPromise(err);
+            });
         });
-        const downloaded = await readBoundedResourceBytes(response, FEISHU_MEDIA_MAX_BYTES);
+        const downloaded = await readBoundedResourceBytes(response, FEISHU_MEDIA_MAX_BYTES, controller.signal);
         if (!downloaded.ok) {
           results.push({ ok: false, errorCode: downloaded.errorCode, fileName: ref.fileName });
           continue;
@@ -600,8 +699,14 @@ export class FeishuChannelDriver implements ChannelDriver {
           mimeType,
           isImage,
         });
-      } catch {
-        results.push({ ok: false, errorCode: 'FEISHU_MEDIA_DOWNLOAD_FAILED', fileName: ref.fileName });
+      } catch (err) {
+        const errorCode =
+          err instanceof Error && err.message === 'FEISHU_MEDIA_TIMEOUT'
+            ? 'FEISHU_MEDIA_TIMEOUT'
+            : 'FEISHU_MEDIA_DOWNLOAD_FAILED';
+        results.push({ ok: false, errorCode, fileName: ref.fileName });
+      } finally {
+        clearTimeout(timeoutTimer);
       }
     }
     return results;

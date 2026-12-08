@@ -20,9 +20,13 @@ export function registerDesktopRendererEventBridges(params: {
   });
   params.ipcMain.on('tidehand:network-change', (event, online: unknown) => {
     if (!params.allowedSender(event) || typeof online !== 'boolean') return;
-    void params.onNetworkChange(online ? 'wifi' : 'none');
+    void Promise.resolve()
+      .then(() => params.onNetworkChange(online ? 'wifi' : 'none'))
+      .catch(() => {});
     if (online) {
-      params.onOnlineResume?.();
+      void Promise.resolve()
+        .then(() => params.onOnlineResume?.())
+        .catch(() => {});
     }
   });
 }

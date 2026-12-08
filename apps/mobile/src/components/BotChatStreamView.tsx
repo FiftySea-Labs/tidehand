@@ -469,6 +469,7 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
   onRespondSwitchOffer: (params: { runId: string; accept: boolean; candidateIndex?: number }) => Promise<void>;
   onUpdateQueuedMessage: (sessionId: string, runId: string, text: string) => Promise<void>;
   onPromoteQueuedToSteer: (sessionId: string, runId: string) => Promise<void>;
+  onResumePausedQueue?: (sessionId: string, runId: string) => Promise<void>;
   onReorderQueuedMessages: (sessionId: string, runIds: string[]) => Promise<void>;
   onCancelRun: (runId: string) => Promise<void>;
   retryingFailedRunId?: string | null;
@@ -778,7 +779,20 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
                       </Text>
                     </Pressable>
                   ) : null}
-                  {props.sessionId ? (
+                  {props.sessionId && q.restorePaused && props.onResumePausedQueue ? (
+                    <Pressable
+                      onPress={() =>
+                        void props.onResumePausedQueue!(props.sessionId!, q.runId).catch((err) =>
+                          props.onNotice(formatRemoteErrorMessage(err, props.language)),
+                        )
+                      }
+                      hitSlop={6}
+                    >
+                      <Text style={{ color: theme.colors.accent, fontSize: 11.5, fontWeight: '600' }}>
+                        {tMobile(props.language, 'common.action.resume')}
+                      </Text>
+                    </Pressable>
+                  ) : props.sessionId ? (
                     <Pressable
                       onPress={() =>
                         void props
@@ -1030,6 +1044,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
           onRespondSwitchOffer={props.onRespondSwitchOffer}
           onUpdateQueuedMessage={props.onUpdateQueuedMessage}
           onPromoteQueuedToSteer={props.onPromoteQueuedToSteer}
+          onResumePausedQueue={props.onResumePausedQueue}
           onReorderQueuedMessages={props.onReorderQueuedMessages}
           onCancelRun={props.onCancelRun}
           retryingFailedRunId={props.retryingFailedRunId}
@@ -1059,6 +1074,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
       props.onNotice,
       props.onOpenTriggerDetail,
       props.onPromoteQueuedToSteer,
+      props.onResumePausedQueue,
       props.onReorderQueuedMessages,
       props.onRespondAttention,
       props.onRespondSwitchOffer,

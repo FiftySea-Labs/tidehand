@@ -16,6 +16,14 @@ interface TelegramMessage {
   text?: string;
   caption?: string;
   reply_to_message?: { from?: TelegramUser };
+  photo?: unknown[];
+  document?: unknown;
+  voice?: unknown;
+  video?: unknown;
+  video_note?: unknown;
+  audio?: unknown;
+  sticker?: unknown;
+  animation?: unknown;
 }
 
 interface TelegramCallbackQuery {
@@ -236,14 +244,22 @@ export class TelegramChannelDriver implements ChannelDriver {
     const msg = update.message;
     if (!msg || !msg.from) return;
     const rawText = (msg.text ?? msg.caption ?? '').trim();
-    if (!rawText) return;
+    const unsupportedMediaKinds: Array<'image' | 'file' | 'video' | 'voice'> = [];
+    if (!rawText) {
+      if (Array.isArray(msg.photo) && msg.photo.length > 0) unsupportedMediaKinds.push('image');
+      if (msg.sticker) unsupportedMediaKinds.push('image');
+      if (msg.document) unsupportedMediaKinds.push('file');
+      if (msg.voice || msg.audio) unsupportedMediaKinds.push('voice');
+      if (msg.video || msg.video_note || msg.animation) unsupportedMediaKinds.push('video');
+      if (unsupportedMediaKinds.length === 0) return;
+    }
     const isGroup = msg.chat.type === 'group' || msg.chat.type === 'supergroup';
     const username = this.bot?.username?.toLowerCase();
     const mentionTag = username ? `@${username}` : '';
     const mentionedBot = !isGroup || (Boolean(mentionTag) && rawText.toLowerCase().includes(mentionTag));
     const replyToBot = Boolean(msg.reply_to_message?.from && String(msg.reply_to_message.from.id) === this.bot?.id);
     const cleanedText = mentionTag ? rawText.replace(new RegExp(`@${this.bot!.username}`, 'gi'), '').trim() : rawText;
-    if (!cleanedText) return;
+    if (!cleanedText && unsupportedMediaKinds.length === 0) return;
 
     await this.callbacks?.onMessage({
       channelId: this.channelId,
@@ -257,6 +273,7 @@ export class TelegramChannelDriver implements ChannelDriver {
       text: cleanedText,
       mentionedBot,
       replyToBot,
+      ...(unsupportedMediaKinds.length > 0 ? { unsupportedMediaKinds } : {}),
     });
   }
 

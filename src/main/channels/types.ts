@@ -137,6 +137,7 @@ export interface ChannelDriverCallbacks {
 
 export interface ChannelDriver {
   readonly supportsInteractiveCards?: boolean;
+  readonly maxOutboundMediaBytes?: number;
   start(
     credentials: Record<string, string>,
     config: ChannelDriverConfig,

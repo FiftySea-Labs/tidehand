@@ -41,7 +41,7 @@ import { BotComposer } from './BotComposer';
 import { formatCompactTokens } from './ContextGauge';
 import { MessageTriggerAttribution } from './MessageTriggerAttribution';
 import { MessageItem } from './MessageItem';
-import { isUserQueuedMessageRun } from './queued-run-utils';
+import { isUserQueuedMessageRun, selectActiveSessionRun } from './queued-run-utils';
 import { stopSpeechTts, useSpeechTtsState } from './useSpeechTts';
 import type {
   AttachmentMeta,
@@ -158,9 +158,7 @@ export function SecondarySessionPane(props: {
     return grouped;
   });
   const liveAttentions = createHostQuery<AttentionItem[]>('attention.list', () => ({}), true);
-  const activeRun = () =>
-    sessionRuns().find((r) => activeRunStatuses.has(r.status) && r.status !== 'queued') ??
-    sessionRuns().find((r) => activeRunStatuses.has(r.status));
+  const activeRun = () => selectActiveSessionRun(sessionRuns(), activeRunStatuses);
   const activeRunTrigger = createMemo(() => deriveMessageTriggerMeta(activeRun()?.request));
   const displayActiveRun = createMemo(() =>
     resolveSessionDisplayActiveRun(activeRun(), sessionRuns(), liveAttentions.data(), {

@@ -17,6 +17,7 @@ import {
   type MobileScheduleOccurrence,
   type MobileScheduleSummary,
 } from '../../features/flows/flowStore';
+import { requireOnlineHandle } from '../../features/groups/groupSendHelper';
 import { useFlowStore, useHostSessionStore, useRunStreamStore } from '../../stores/remoteStores';
 import type { HostSummarySnapshot, RunTarget } from './types';
 
@@ -133,10 +134,8 @@ export function useFlowAndScheduleActions(deps: FlowAndScheduleActionDeps) {
       fields?: readonly MobileFlowInputField[],
       options?: { fromStepId?: string; onlyStepId?: string },
     ): Promise<string | undefined> => {
-      if (!flowCtrlRef.current) {
-        throw new RemoteProtocolError('HOST_OFFLINE');
-      }
-      const res = await flowCtrlRef.current.startFlow({
+      const flowCtrl = requireOnlineHandle(flowCtrlRef.current);
+      const res = await flowCtrl.startFlow({
         flowId,
         input,
         fields,

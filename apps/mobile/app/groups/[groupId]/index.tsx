@@ -208,6 +208,8 @@ export default function GroupChatScreen() {
 
   const sessions = useGroupSessions(decodedId);
   const activeSessionId = sessionId ?? sessions.find((s) => !s.archived)?.id ?? sessions[0]?.id;
+  const activeSessionIdRef = useRef(activeSessionId);
+  activeSessionIdRef.current = activeSessionId;
   const draftKey = useMemo(
     () => (decodedId ? makeGroupDraftKey(decodedId, activeSessionId) : ''),
     [decodedId, activeSessionId],
@@ -236,6 +238,8 @@ export default function GroupChatScreen() {
     fallbackItems: fallbackMentionItems,
     fetchCatalog: getMentionCatalog,
   });
+  const trayContextRefsCountRef = useRef(composerKit.trayContextRefs.length);
+  trayContextRefsCountRef.current = composerKit.trayContextRefs.length;
 
   // Automatically mark unread completed group sessions as read when viewed.
   useEffect(() => {
@@ -321,6 +325,7 @@ export default function GroupChatScreen() {
     }
     const wire = wireText.trim();
     if (!wire && contextRefs.length === 0) return;
+    const sessionIdAtSend = activeSessionId;
     const rollbackSnapshot = {
       draft,
       trackedMentions: [...composerKit.trackedMentions],
@@ -332,15 +337,20 @@ export default function GroupChatScreen() {
     try {
       const sent = await sendGroupMessageWithRollback({
         snapshot: rollbackSnapshot,
+        sessionIdAtSend,
+        getCurrentSessionId: () => activeSessionIdRef.current,
         clearComposer: () => {
           setDraft('');
           draftRef.current = '';
+          trayContextRefsCountRef.current = 0;
           composerKit.clearComposerState();
           setReplyTo(null);
         },
         getCurrentDraft: () => draftRef.current,
+        getCurrentTrayRefCount: () => trayContextRefsCountRef.current,
         restoreComposer: (snap) => {
           draftRef.current = snap.draft;
+          trayContextRefsCountRef.current = snap.trayContextRefs.length;
           composerKit.restoreComposerState(snap.draft, snap.trackedMentions, snap.trayContextRefs);
           setReplyTo(snap.replyTo);
         },
@@ -350,7 +360,7 @@ export default function GroupChatScreen() {
           }
           await sendGroupMessage(
             decodedId,
-            activeSessionId,
+            sessionIdAtSend,
             wire,
             replyId,
             contextRefs.length ? contextRefs : undefined,
