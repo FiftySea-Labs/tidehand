@@ -264,7 +264,9 @@ export function InboxItemBody(props: {
               }
             >
               <Action primary onClick={() => go(String(payload().settingsRoute ?? 'settings/capabilities'))}>
-                {translate('inbox.action.reauthorize')}
+                {payload().authMode && payload().authMode !== 'oauth'
+                  ? translate('inbox.action.updateCredentials')
+                  : translate('inbox.action.reauthorize')}
               </Action>
             </Show>
           </div>

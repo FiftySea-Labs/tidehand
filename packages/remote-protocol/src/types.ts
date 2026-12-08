@@ -8,6 +8,9 @@ export const REMOTE_PROTOCOL_VERSION = 1;
 /** Capability advertised when host & client support owner remote privilege elevation (L1 confirmed). */
 export const REMOTE_PRIVILEGE_ELEVATE_CAPABILITY = 'remote-privilege-elevate-v1';
 
+/** Capability advertised when host & client support workspace skill trust management (`skills.trustWorkspace`). */
+export const WORKSPACE_SKILL_TRUST_CAPABILITY = 'workspace-skill-trust-v1';
+
 /** Maximum serialized frame size accepted on the remote wire (1 MiB). */
 export const MAX_FRAME_BYTES = 1024 * 1024;
 

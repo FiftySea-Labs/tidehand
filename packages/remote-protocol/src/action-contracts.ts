@@ -8,6 +8,8 @@
  * compatibility sets, maps, and allowlist hashes directly from this registry.
  */
 
+import { WORKSPACE_SKILL_TRUST_CAPABILITY } from './types';
+
 export type ActionAccessTier = 'remote_read' | 'remote_write' | 'remote_capability' | 'local_only';
 export type ActionKind = 'read' | 'write';
 
@@ -277,6 +279,7 @@ const REMOTE_ACTION_SPECS = {
   'skills.bind': capWrite('capabilities-manage-v1'),
   'skills.unbind': capWrite('capabilities-manage-v1'),
   'skills.setEnabled': capWrite('capabilities-manage-v1'),
+  'skills.trustWorkspace': capWrite(WORKSPACE_SKILL_TRUST_CAPABILITY),
   'skills.suggestions.list': capRead('unified-inbox-v1', { coalescable: true }),
   'skills.suggestions.apply': capWrite('unified-inbox-v1'),
   'skills.suggestions.dismiss': capWrite('unified-inbox-v1'),
@@ -372,6 +375,7 @@ export const SKILL_OWNER_RPC_ACTIONS = [
   'skills.bind',
   'skills.unbind',
   'skills.setEnabled',
+  'skills.trustWorkspace',
   'skills.suggestions.list',
   'skills.suggestions.apply',
   'skills.suggestions.dismiss',

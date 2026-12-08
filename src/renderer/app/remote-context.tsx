@@ -1,4 +1,4 @@
-import { REMOTE_PRIVILEGE_ELEVATE_CAPABILITY } from '@tidehand/remote-protocol';
+import { REMOTE_PRIVILEGE_ELEVATE_CAPABILITY, WORKSPACE_SKILL_TRUST_CAPABILITY } from '@tidehand/remote-protocol';
 import { createContext, createSignal, onCleanup, Show, useContext, type ParentProps } from 'solid-js';
 import type { RemoteHostPublicEntry } from '../features/remote/remote-clients-types';
 import { usePreferences } from '../i18n/preferences';
@@ -10,6 +10,7 @@ export interface RemoteContextValue {
   hostAlias: () => string;
   canManage: () => boolean;
   canElevatePrivilege: () => boolean;
+  canManageWorkspaceSkillTrust: () => boolean;
   switchToLocal: () => Promise<void>;
   notifyRemoteReadOnly: (reason?: string) => void;
   notifyPrivilegeElevationUnavailable: () => void;
@@ -21,6 +22,7 @@ const DEFAULT_REMOTE_CONTEXT: RemoteContextValue = {
   hostAlias: () => '',
   canManage: () => true,
   canElevatePrivilege: () => true,
+  canManageWorkspaceSkillTrust: () => true,
   switchToLocal: async () => {},
   notifyRemoteReadOnly: () => {},
   notifyPrivilegeElevationUnavailable: () => {},
@@ -62,6 +64,11 @@ export function RemoteContextProvider(
       const host = props.activeHost();
       if (!host) return true;
       return props.canManage() && Boolean(host.capabilities?.includes(REMOTE_PRIVILEGE_ELEVATE_CAPABILITY));
+    },
+    canManageWorkspaceSkillTrust: () => {
+      const host = props.activeHost();
+      if (!host) return true;
+      return props.canManage() && Boolean(host.capabilities?.includes(WORKSPACE_SKILL_TRUST_CAPABILITY));
     },
     switchToLocal: props.onSwitchToLocal,
     notifyRemoteReadOnly,

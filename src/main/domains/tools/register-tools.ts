@@ -13,11 +13,10 @@ import {
   BROWSER_HANDOFF_SPEC,
   BROWSER_OPEN_SPEC,
   BUILTIN_BROWSER_SPECS,
-  isAnyBrowserToolName,
   LEGACY_BROWSER_TOOL_NAMES,
   type createControlledBrowser,
 } from '../../integrations/browser';
-import { COMPUTER_USE_GRANT_NAME, isComputerToolName, type createComputerUse } from '../../integrations/computer-use';
+import { COMPUTER_USE_GRANT_NAME, type createComputerUse } from '../../integrations/computer-use';
 import { isDestructiveMcpTool, isIrreversibleMcpTool, isReadOnlySafeMcpTool } from '../../policy/tool-risk';
 import { isRunSessionHistoryAllowed, type PrincipalAclPolicy } from '../../remote/acl';
 import { hasExplicitMcpGrant } from './grant-handlers';
@@ -38,6 +37,7 @@ import {
 } from './memory-tools';
 import { RENDER_HTML_PREVIEW_SPEC, RENDER_INTERACTIVE_CARD_SPEC, supportsInteractiveCard } from './presentation-tools';
 import type { createSecurityStampValidator } from './security-stamps';
+import { isAllowedFlowToolStepName } from './tool-allowlists';
 import { ASK_USER_SPEC } from '../ask-user-tool';
 import { ATTACH_FILE_SPEC } from '../attach-file-tool';
 import {
@@ -54,11 +54,7 @@ import {
   MANAGE_BOT_GROUP_SPEC,
   UPDATE_BOT_SPEC,
 } from '../bot-lifecycle-tools';
-import {
-  CHANNEL_LIST_TARGETS_SPEC,
-  CHANNEL_OUTBOUND_TOOL_NAMES,
-  CHANNEL_SEND_MESSAGE_SPEC,
-} from '../channel-outbound-tools';
+import { CHANNEL_LIST_TARGETS_SPEC, CHANNEL_SEND_MESSAGE_SPEC } from '../channel-outbound-tools';
 import { appendContextFingerprintStamp } from '../common';
 import { REQUEST_USER_LOCATION_SPEC } from '../device-location-tool';
 import { CODE_NAV_SPECS } from '../engineering-tools';
@@ -80,7 +76,6 @@ import {
   DOCS_MAKE_PPTX_SPEC,
   DOCS_MAKE_XLSX_SPEC,
   DOCS_READ_SHEET_SPEC,
-  OFFICE_DOCS_TOOL_NAMES,
 } from '../office-docs-tools';
 import {
   isBackgroundProactiveEligibleRun,
@@ -127,8 +122,6 @@ import {
   INVOKE_BOT_SPEC,
   INVOKE_FLOW_SPEC,
   MCP_PROGRESSIVE_DISCOVERY_THRESHOLD,
-  workspaceReadTools,
-  workspaceWriteTools,
   type PreparedToolIndex,
   type ToolsExtras,
 } from './types';
@@ -529,23 +522,7 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
   if (Array.isArray(steps)) {
     const explicit = (steps as FlowStep[]).filter((step) => step.kind === 'tool');
     const allAuthorizedToolNames = new Set([...tools.map((t) => t.name), ...deferredSpecs.map((s) => s.name)]);
-    const supported = [...allAuthorizedToolNames].filter(
-      (toolName) =>
-        workspaceReadTools.has(toolName) ||
-        workspaceWriteTools.has(toolName) ||
-        OFFICE_DOCS_TOOL_NAMES.has(toolName) ||
-        CHANNEL_OUTBOUND_TOOL_NAMES.has(toolName) ||
-        toolName === 'code_outline' ||
-        toolName === 'code_references' ||
-        toolName === RUN_SHELL_SPEC.name ||
-        toolName === WEB_SEARCH_SPEC.name ||
-        toolName === WEB_FETCH_SPEC.name ||
-        toolName === HTTP_REQUEST_SPEC.name ||
-        toolName === VAULT_LIST_SPEC.name ||
-        toolName.startsWith('mcp_') ||
-        isAnyBrowserToolName(toolName) ||
-        isComputerToolName(toolName),
-    );
+    const supported = [...allAuthorizedToolNames].filter((toolName) => isAllowedFlowToolStepName(toolName));
     const missing = explicit.find(
       (step) =>
         step.required &&

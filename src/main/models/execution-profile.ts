@@ -16,6 +16,34 @@ import type { Connection, Kind } from './types';
 
 export { isNonOwnerChannelOrigin, isSensitivePath, isWithinWorkspace };
 
+/**
+ * Checks whether a target path resides strictly inside at least one authorized
+ * directory, resolving symlinks to prevent directory-escape bypasses.
+ */
+export function isWithinAnyDir(targetPath: string, dirs?: readonly string[]): boolean {
+  if (!dirs || dirs.length === 0) return false;
+  return dirs.some((dir) => Boolean(dir?.trim()) && isWithinWorkspace(targetPath, dir));
+}
+
+function isBlockedByMoreSpecificReadOnlyDir(
+  targetPath: string,
+  writeDirs: readonly string[],
+  readOnlyDirs?: readonly string[],
+): boolean {
+  if (!readOnlyDirs || readOnlyDirs.length === 0) return false;
+  let bestWriteLen = -1;
+  for (const dir of writeDirs) {
+    if (!dir?.trim() || !isWithinWorkspace(targetPath, dir)) continue;
+    const len = resolveRealOrParent(dir).length;
+    if (len > bestWriteLen) bestWriteLen = len;
+  }
+  if (bestWriteLen < 0) return false;
+  return readOnlyDirs.some(
+    (dir) =>
+      Boolean(dir?.trim()) && isWithinWorkspace(targetPath, dir) && resolveRealOrParent(dir).length > bestWriteLen,
+  );
+}
+
 export type ToolExecutionMode = 'native_owner' | 'native_confined_workspace' | 'host_controlled_strict';
 
 export interface ToolExecutionProfile {
@@ -415,6 +443,7 @@ export function evaluateNativeToolDecision(params: {
   }
 
   const cwd = profile.workspacePath;
+  const effectiveDataRoot = dataRoot ?? profile.dataRoot;
   const trustedNativeOwner =
     profile.mode === 'native_owner' && !profile.nonOwner && profile.permissionPolicy === 'trusted';
   const paths = extractPathsFromToolInput(input, cwd);
@@ -422,7 +451,7 @@ export function evaluateNativeToolDecision(params: {
     const readAllowlist = !isWrite ? profile.allowedReadFiles : undefined;
     const allowSafeSshConfig = !isWrite && trustedNativeOwner;
     for (const target of paths) {
-      if (isSensitivePath(target, dataRoot, cwd, readAllowlist, { allowSafeSshConfig })) {
+      if (isSensitivePath(target, effectiveDataRoot, cwd, readAllowlist, { allowSafeSshConfig })) {
         return { action: 'deny', reason: `SENSITIVE_PATH_BLOCKED: access to sensitive path is denied (${target}).` };
       }
     }
@@ -444,10 +473,10 @@ export function evaluateNativeToolDecision(params: {
     }
     if (profile.denySensitivePaths) {
       if (trustedNativeOwner) {
-        if (shellReferencesDataRoot(cmd, dataRoot, cwd, cwd)) {
+        if (shellReferencesDataRoot(cmd, effectiveDataRoot, cwd, cwd)) {
           return { action: 'deny', reason: 'SENSITIVE_PATH_BLOCKED: command references TideHand internal data root.' };
         }
-      } else if (shellTouchesSensitiveTarget(cmd, dataRoot, cwd, cwd)) {
+      } else if (shellTouchesSensitiveTarget(cmd, effectiveDataRoot, cwd, cwd)) {
         return { action: 'deny', reason: 'SENSITIVE_PATH_BLOCKED: command references a protected path or credential.' };
       }
     }
@@ -532,16 +561,23 @@ export function evaluateNativeToolDecision(params: {
   }
 
   // File / directory / search tools
-  const outsidePath = paths.find((p) => !isWithinWorkspace(p, cwd));
+  const authorizedReadDirs = [cwd, ...(profile.readOnlyDirs ?? []), ...(profile.writableDirs ?? [])];
+  const authorizedWriteDirs = [cwd, ...(profile.writableDirs ?? [])];
+  const outsideReadPath = paths.find((p) => !isWithinAnyDir(p, authorizedReadDirs));
+  const outsideWritePath = paths.find(
+    (p) =>
+      !isWithinAnyDir(p, authorizedWriteDirs) ||
+      isBlockedByMoreSpecificReadOnlyDir(p, authorizedWriteDirs, profile.readOnlyDirs),
+  );
   const summary = paths.length > 0 ? paths.join(', ').slice(0, 240) : toolName;
 
   if (!isWrite) {
-    if (!outsidePath) return { action: 'allow' };
+    if (!outsideReadPath) return { action: 'allow' };
     if (
       profile.allowedReadFiles?.length &&
       paths.every(
         (p) =>
-          isWithinWorkspace(p, cwd) ||
+          isWithinAnyDir(p, authorizedReadDirs) ||
           profile.allowedReadFiles!.some((allowed) => resolveRealOrParent(allowed) === resolveRealOrParent(p)),
       )
     ) {
@@ -549,12 +585,15 @@ export function evaluateNativeToolDecision(params: {
     }
     if (profile.mode === 'native_confined_workspace') {
       if (profile.failClosedOnApproval) {
-        return { action: 'deny', reason: `Read outside bound workspace is denied in confined mode: ${outsidePath}` };
+        return {
+          action: 'deny',
+          reason: `Read outside bound workspace is denied in confined mode: ${outsideReadPath}`,
+        };
       }
       return {
         action: 'ask',
         riskLevel: 'medium',
-        reason: `Read outside bound workspace (${outsidePath}) requires owner approval.`,
+        reason: `Read outside bound workspace (${outsideReadPath}) requires owner approval.`,
         argumentSummary: summary,
       };
     }
@@ -562,21 +601,24 @@ export function evaluateNativeToolDecision(params: {
     return {
       action: 'ask',
       riskLevel: 'medium',
-      reason: `Read access outside bound workspace (${outsidePath}) requires owner approval.`,
+      reason: `Read access outside bound workspace (${outsideReadPath}) requires owner approval.`,
       argumentSummary: summary,
     };
   }
 
   // Write tool
-  if (outsidePath) {
+  if (outsideWritePath) {
     if (profile.failClosedOnApproval) {
-      return { action: 'deny', reason: `Write outside bound workspace is denied in confined mode: ${outsidePath}` };
+      return {
+        action: 'deny',
+        reason: `Write outside bound workspace is denied in confined mode: ${outsideWritePath}`,
+      };
     }
     if (profile.requireHostApprovalForExternalWrite) {
       return {
         action: 'ask',
         riskLevel: 'high',
-        reason: `Write outside bound workspace (${outsidePath}) requires owner approval.`,
+        reason: `Write outside bound workspace (${outsideWritePath}) requires owner approval.`,
         argumentSummary: summary,
       };
     }
@@ -585,8 +627,12 @@ export function evaluateNativeToolDecision(params: {
 
   if (profile.permissionPolicy !== 'trusted') {
     const protectedSkillWrite = paths.find((p) => {
-      const rel = relative(resolveRealOrParent(cwd), resolveRealOrParent(p)).replace(/\\/g, '/');
-      return !rel.startsWith('..') && isWorkspaceSkillConfigPath(rel);
+      const resolvedTarget = resolveRealOrParent(p);
+      return authorizedWriteDirs.some((dir) => {
+        if (!dir?.trim()) return false;
+        const rel = relative(resolveRealOrParent(dir), resolvedTarget).replace(/\\/g, '/');
+        return !rel.startsWith('..') && !isAbsolute(rel) && isWorkspaceSkillConfigPath(rel);
+      });
     });
     if (protectedSkillWrite) {
       if (profile.failClosedOnApproval) {

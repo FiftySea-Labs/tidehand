@@ -222,6 +222,12 @@ export const enDesktopExecution = defineMessages('desktop.execution', {
   'desktop.execution.localSkills': 'Skills',
   'desktop.execution.workspaceSkills': 'Workspace skills',
   'desktop.execution.workspaceSkillBadge': 'Workspace',
+  'desktop.execution.trustWorkspaceSkillsTitle': 'Trust workspace skills',
+  'desktop.execution.trustWorkspaceSkillsTrusted': 'Allowed without per-read confirmation for this workspace',
+  'desktop.execution.trustWorkspaceSkillsUntrusted': 'Requires confirmation before reading repo skills',
+  'desktop.execution.trustWorkspaceSkillsConfirmTitle': 'Trust workspace skills?',
+  'desktop.execution.trustWorkspaceSkillsConfirmBody':
+    'Allow skills inside this workspace repository on the host computer to load without per-read confirmation.',
   'desktop.execution.systemSkills': 'Built-in system skills',
   'desktop.execution.boundChannels': 'Connected channels',
   'desktop.execution.shellDescActive': 'Runs inside workspace sandbox under your permission policy',

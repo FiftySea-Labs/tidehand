@@ -25,7 +25,16 @@ export const DEFAULT_APPROVAL_RULE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_RULES_PER_EXECUTOR = 200;
 
 const FORBIDDEN_RULE_SCOPE_KEYS = new Set(['cua:desktop']);
+const FORBIDDEN_RULE_SCOPE_PREFIXES = ['workspace_skill:'] as const;
 const SHELL_SCOPE_PREFIXES = ['run_shell:', 'native:shell:'] as const;
+
+function isForbiddenRuleScopeKey(scopeKey: string): boolean {
+  const normalized = scopeKey.trim().toLowerCase();
+  return (
+    FORBIDDEN_RULE_SCOPE_KEYS.has(normalized) ||
+    FORBIDDEN_RULE_SCOPE_PREFIXES.some((prefix) => normalized.startsWith(prefix))
+  );
+}
 
 type StoredApprovalRuleRecord = ApprovalRuleRecord & {
   allEpoch?: number;
@@ -146,7 +155,7 @@ export function createApprovalRules(store: Store) {
     context?: { workspacePath?: string; now?: number; allEpoch?: number; shellEpoch?: number },
   ): boolean {
     if (!scopeKey) return false;
-    if (FORBIDDEN_RULE_SCOPE_KEYS.has(scopeKey.trim().toLowerCase())) return false;
+    if (isForbiddenRuleScopeKey(scopeKey)) return false;
     const now = context?.now ?? Date.now();
     const row = store
       .list<StoredApprovalRuleRecord>(APPROVAL_RULES_TABLE)
@@ -246,7 +255,7 @@ export function createApprovalRules(store: Store) {
     return store.transaction(() => {
       checkExecutor(store, params.executor);
       const scopeKey = text(params.scopeKey, 'scopeKey', 240);
-      if (FORBIDDEN_RULE_SCOPE_KEYS.has(scopeKey.toLowerCase())) {
+      if (isForbiddenRuleScopeKey(scopeKey)) {
         throw new HostError('INVALID_FIELD', { field: 'scopeKey' });
       }
       const scopeLabel = text(params.scopeLabel, 'scopeLabel', 240);

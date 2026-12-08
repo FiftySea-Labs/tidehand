@@ -33,12 +33,16 @@ export interface ExecutorSkillsPayload {
   globalSkills: Skill[];
   workspaceSkills: Skill[];
   systemSkills?: Skill[];
+  workspaceTrusted?: boolean;
+  workspacePath?: string;
+  workspaceSkillCount?: number;
 }
 
 export interface SkillSyncSettings {
   sharedHomeSync: boolean;
   sharedHomeDir: string;
   syncedCount: number;
+  trustedWorkspaceSkillRoots?: string[];
 }
 
 export interface SkillDetail {

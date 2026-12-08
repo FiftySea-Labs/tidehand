@@ -566,6 +566,23 @@
 .skill-sync-meta {
   font-size: 12.5px;
 }
+.skill-trusted-roots {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.skill-trusted-root-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 8px;
+}
+.skill-trusted-root-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
 .skill-title-trigger {
   all: unset;
   cursor: pointer;

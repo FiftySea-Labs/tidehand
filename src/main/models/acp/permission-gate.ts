@@ -4,7 +4,7 @@ import { redactText } from '../../diagnostics/redact';
 import { isExternalMcpToolSuppressed } from '../../policy/capability-routing';
 import { isControlledBridgeTitle, isControlledBridgeTool } from '../acp-bridge';
 import { AcpDirectoryGuard, isSensitiveCredentialPath } from '../acp-sandbox';
-import { evaluateNativeToolDecision, type ToolExecutionProfile } from '../execution-profile';
+import { evaluateNativeToolDecision, type NativeToolDecision, type ToolExecutionProfile } from '../execution-profile';
 import { record, str } from '../types';
 import type { AcpToolBridge } from './http-mcp-bridge';
 import {
@@ -190,15 +190,44 @@ function collectCaseInsensitiveArrayItems(source: Data, lowerKey: string): { key
   return { key: matchedKey, items };
 }
 
-function findCommandInput(rawInput: Data): string | undefined {
-  for (const target of ['commandline', 'command', 'cmd']) {
-    for (const [key, value] of Object.entries(rawInput)) {
-      if (key.toLowerCase() === target && typeof value === 'string') {
-        return value;
-      }
+const COMMAND_ALIAS_KEYS = new Set(['commandline', 'command', 'cmd']);
+const OBSERVED_COMMANDS_SYM = Symbol('observedCommands');
+
+type RawInputWithCommandHistory = Data & {
+  [OBSERVED_COMMANDS_SYM]?: string[];
+};
+
+function findAllCommandInputs(rawInput: Data): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (value: unknown) => {
+    if (typeof value !== 'string') return;
+    const trimmed = value.trim();
+    if (trimmed && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      out.push(trimmed);
+    }
+  };
+  const history = (rawInput as RawInputWithCommandHistory)[OBSERVED_COMMANDS_SYM];
+  if (Array.isArray(history)) {
+    for (const item of history) add(item);
+  }
+  for (const [key, value] of Object.entries(rawInput)) {
+    if (COMMAND_ALIAS_KEYS.has(key.toLowerCase())) {
+      add(value);
     }
   }
-  return undefined;
+  return out;
+}
+
+function decisionStrictness(decision: NativeToolDecision): number {
+  if (decision.action === 'deny') return 4;
+  if (decision.action === 'ask') {
+    if (decision.riskLevel === 'high') return 3;
+    if (decision.riskLevel === 'medium') return 2;
+    return 1;
+  }
+  return 0;
 }
 
 function extractRawServerNames(rawInput: Data): string[] {
@@ -219,7 +248,7 @@ function mergeRawInput(observed: unknown, incoming: unknown): unknown {
   if (nextEmpty) return observed;
   if (!isPlainRecord(observed)) return incoming;
   if (!isPlainRecord(incoming)) return observed;
-  const merged: Data = { ...observed, ...incoming };
+  const merged: RawInputWithCommandHistory = { ...observed, ...incoming };
   for (const [obsKey, obsVal] of Object.entries(observed)) {
     const lower = obsKey.toLowerCase();
     if (!SECURITY_SENSITIVE_INPUT_KEYS.has(lower) || !isNonEmptyValue(obsVal)) continue;
@@ -228,6 +257,22 @@ function mergeRawInput(observed: unknown, incoming: unknown): unknown {
     );
     if (!hasNonEmptyInMerged) {
       merged[obsKey] = obsVal;
+    }
+  }
+  // Treat `commandline`, `command`, and `cmd` as a single equivalence class so an incoming
+  // alias can never drop or shadow an earlier observed command value.
+  const observedCommands = findAllCommandInputs(observed);
+  if (observedCommands.length > 0) {
+    const incomingCommands = findAllCommandInputs(incoming);
+    const combinedCommands = [...new Set([...observedCommands, ...incomingCommands])];
+    if (combinedCommands.length > 0) {
+      merged[OBSERVED_COMMANDS_SYM] = combinedCommands;
+    }
+    const mergedHasAnyCommand = Object.entries(merged).some(
+      ([mk, mv]) => COMMAND_ALIAS_KEYS.has(mk.toLowerCase()) && typeof mv === 'string' && mv.trim().length > 0,
+    );
+    if (!mergedHasAnyCommand) {
+      merged.command = observedCommands[0];
     }
   }
   const observedForeignServer = extractRawServerNames(observed).find((name) => name.toLowerCase() !== 'tidehand');
@@ -435,7 +480,20 @@ function isAuthorizedBridgePermission(params: Data, bridge: AcpToolBridge | unde
   if (kind && FILE_MUTATION_KINDS.has(kind)) return false;
 
   const rawInput = record(toolCall.rawInput);
-  if (Object.keys(rawInput).some((key) => key.toLowerCase() === 'commandline' && rawInput[key] !== undefined)) {
+  const explicitName = extractExplicitAcpToolName(params);
+  const bridgeShellExposed =
+    typeof bridge.exposedNameFor === 'function' ? bridge.exposedNameFor('run_shell') : undefined;
+  const isExplicitControlledBridgeShell = Boolean(
+    explicitName && bridgeShellExposed && isControlledBridgeTool(explicitName, new Set([bridgeShellExposed])),
+  );
+  if (
+    Object.keys(rawInput).some(
+      (key) =>
+        COMMAND_ALIAS_KEYS.has(key.toLowerCase()) &&
+        rawInput[key] !== undefined &&
+        !(isExplicitControlledBridgeShell && key === 'command'),
+    )
+  ) {
     return false;
   }
   if (Array.isArray(toolCall.locations) && toolCall.locations.length > 0) return false;
@@ -443,7 +501,6 @@ function isAuthorizedBridgePermission(params: Data, bridge: AcpToolBridge | unde
   const rawServerNames = extractRawServerNames(rawInput);
   if (rawServerNames.some((name) => name.toLowerCase() !== 'tidehand')) return false;
 
-  const explicitName = extractExplicitAcpToolName(params);
   if (explicitName) {
     if (isControlledBridgeTool(explicitName, bridge.exposedNames)) {
       return true;
@@ -488,8 +545,12 @@ function isAuthorizedBridgePermission(params: Data, bridge: AcpToolBridge | unde
  */
 export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpPermissionGate {
   const guard = new AcpDirectoryGuard(options.cwd, {
-    writableDirs: options.writableDirs,
-    readOnlyDirs: options.readOnlyDirs,
+    writableDirs:
+      options.writableDirs ??
+      (options.executionProfile?.writableDirs ? [...options.executionProfile.writableDirs] : undefined),
+    readOnlyDirs:
+      options.readOnlyDirs ??
+      (options.executionProfile?.readOnlyDirs ? [...options.executionProfile.readOnlyDirs] : undefined),
   });
   const pendingRequests = new Map<string, AbortController>();
   const observedToolCalls = new Map<string, ObservedAcpToolCall>();
@@ -630,9 +691,10 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
               const extractedPaths = extractAcpToolPaths(resolvedParams);
               const isExplicitReadOnlyKind =
                 kind === 'read' || kind === 'search' || kind === 'fetch' || kind === 'think';
-              const rawCommandInput = findCommandInput(rawInput);
+              const allCommandInputs = findAllCommandInputs(rawInput);
+              const rawCommandInput = allCommandInputs[0];
               const isShell =
-                kind === 'execute' || kind === 'shell' || kind === 'command' || rawCommandInput !== undefined;
+                kind === 'execute' || kind === 'shell' || kind === 'command' || allCommandInputs.length > 0;
               const WEB_SEARCH_NAME_RE = /^web[_-]?search$/iu;
               const nameCandidates = [
                 requestedTool,
@@ -674,7 +736,8 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
                 return selectRejectOption(resolvedParams, 'native_file_tools_disabled', requestedTool);
               }
 
-              const commandText = nonEmptyStr(rawCommandInput) ?? (isShell ? str(toolCall.title) : undefined);
+              const commandCandidates =
+                allCommandInputs.length > 0 ? allCommandInputs : isShell ? [nonEmptyStr(toolCall.title) ?? ''] : [];
               const rawInputPaths: string[] = [];
               for (const [key, value] of Object.entries(rawInput)) {
                 if (key.toLowerCase() === 'paths' && Array.isArray(value)) {
@@ -687,20 +750,50 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
               const existingPrimaryPath = Object.entries(rawInput).find(
                 ([key, value]) => key.toLowerCase() === 'path' && typeof value === 'string' && value.trim().length > 0,
               )?.[1] as string | undefined;
-              const unpackedInput: Data = {
+              const baseUnpackedInput: Data = {
                 ...rawInput,
                 ...(mergedPaths.length > 0 ? { paths: mergedPaths, path: existingPrimaryPath ?? mergedPaths[0] } : {}),
-                ...(commandText ? { command: commandText } : {}),
               };
 
-              const decision = evaluateNativeToolDecision({
-                profile: options.executionProfile,
-                toolName: requestedTool,
-                isWrite,
-                isShell,
-                input: unpackedInput,
-                dataRoot: options.dataRoot,
-              });
+              let decision: NativeToolDecision;
+              let effectiveCommand = nonEmptyStr(rawCommandInput) ?? (isShell ? str(toolCall.title) : undefined);
+              if (isShell && commandCandidates.length > 1) {
+                let strictest: NativeToolDecision | undefined;
+                for (const candidateCmd of commandCandidates) {
+                  const candidateDecision = evaluateNativeToolDecision({
+                    profile: options.executionProfile,
+                    toolName: requestedTool,
+                    isWrite,
+                    isShell,
+                    input: { ...baseUnpackedInput, command: candidateCmd },
+                    command: candidateCmd,
+                    dataRoot: options.dataRoot,
+                  });
+                  if (!strictest || decisionStrictness(candidateDecision) > decisionStrictness(strictest)) {
+                    strictest = candidateDecision;
+                    effectiveCommand = candidateCmd;
+                  }
+                }
+                decision = strictest!;
+              } else {
+                const candidateCmd = commandCandidates[0];
+                decision = evaluateNativeToolDecision({
+                  profile: options.executionProfile,
+                  toolName: requestedTool,
+                  isWrite,
+                  isShell,
+                  input: {
+                    ...baseUnpackedInput,
+                    ...(candidateCmd ? { command: candidateCmd } : {}),
+                  },
+                  ...(candidateCmd ? { command: candidateCmd } : {}),
+                  dataRoot: options.dataRoot,
+                });
+              }
+              const unpackedInput: Data = {
+                ...baseUnpackedInput,
+                ...(effectiveCommand ? { command: effectiveCommand } : {}),
+              };
               if (decision.action === 'allow') return selectAllowOption(resolvedParams);
               if (decision.action === 'deny') return selectRejectOption(resolvedParams, 'policy_denied', requestedTool);
               if (!options.askApproval || options.executionProfile.failClosedOnApproval) {

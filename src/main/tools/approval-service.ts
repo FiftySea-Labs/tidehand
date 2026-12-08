@@ -10,7 +10,11 @@ import {
   type Store,
 } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
-import { getExecutorSecurityEpochs, hasFlowTightenedSinceVersion } from '../policy/approval-epochs';
+import {
+  getExecutorSecurityEpochs,
+  getWorkspaceSkillTrustRevokeEpoch,
+  hasFlowTightenedSinceVersion,
+} from '../policy/approval-epochs';
 import { isAnyBrowserToolName } from '../integrations/browser';
 import { isComputerToolName } from '../integrations/computer-use';
 import { extractDomainFromUrl, recordRunUnattendedBlock } from '../policy/run-guardrails';
@@ -81,6 +85,7 @@ type SessionApprovalEntry = {
   allowShell: boolean;
   allEpoch: number;
   shellEpoch: number;
+  workspaceSkillEpoch?: number;
   executorVersion?: number;
 };
 
@@ -160,6 +165,10 @@ function isShellScopeKey(scopeKey: string): boolean {
   return scopeKey.startsWith('run_shell:') || scopeKey.startsWith('native:shell:');
 }
 
+function isWorkspaceSkillScopeKey(scopeKey: string | undefined): boolean {
+  return Boolean(scopeKey?.startsWith('workspace_skill:'));
+}
+
 export function canDirectApplyControlAction(
   run: Run,
   policy: 'ask' | 'workspace_auto' | 'trusted',
@@ -216,6 +225,12 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
     if (epochs.allEpoch !== entry.allEpoch) return false;
     const isShell = isShellScopeKey(scopeKey);
     if (isShell && epochs.shellEpoch !== entry.shellEpoch) return false;
+    if (
+      isWorkspaceSkillScopeKey(scopeKey) &&
+      getWorkspaceSkillTrustRevokeEpoch(store, scopeKey) !== (entry.workspaceSkillEpoch ?? 0)
+    ) {
+      return false;
+    }
     const entity = readExecutorRecord(store, entry.executor);
     if (!entity || entity.archived === true) return false;
     if ((entity.workspacePath ?? '') !== entry.workspacePath) return false;
@@ -268,6 +283,9 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
       allowShell: isShellAllowed(kind, entity),
       allEpoch: epochs.allEpoch,
       shellEpoch: epochs.shellEpoch,
+      ...(isWorkspaceSkillScopeKey(scopeKey)
+        ? { workspaceSkillEpoch: getWorkspaceSkillTrustRevokeEpoch(store, scopeKey) }
+        : {}),
       executorVersion: typeof entity?.version === 'number' ? entity.version : undefined,
     });
   }
@@ -478,6 +496,8 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
     const sessionApprovalEligible = Boolean(
       options?.sessionScopeKey && !isSafetyFloor && !isHighRisk && !nonOwner && !isGroupChannel,
     );
+    const disableRulePersistence =
+      options?.disableRulePersistence === true || isWorkspaceSkillScopeKey(options?.sessionScopeKey);
     const executorEntity = readExecutorRecord(store, execution.run.request.executor);
     const currentWorkspacePath = executorEntity?.workspacePath ?? '';
     if (sessionApprovalEligible && options?.sessionScopeKey) {
@@ -486,6 +506,7 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
         return;
       }
       if (
+        !disableRulePersistence &&
         approvalRules?.matches(execution.run.request.executor, options.sessionScopeKey, {
           workspacePath: currentWorkspacePath,
         })
@@ -496,6 +517,8 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
     }
 
     const ruleEligible = Boolean(sessionApprovalEligible && riskLevel !== 'high' && !isRemoteOrigin);
+    const advertiseRuleApprovalOption =
+      ruleEligible && (!disableRulePersistence || options?.extraDetails?.workspaceSkillTrustEligible === true);
 
     const subject = target ? store.get(target.kind === 'bot' ? 'bots' : 'flows', target.id) : undefined;
     const summary = JSON.stringify(input, (key, value) => {
@@ -568,7 +591,7 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
             sessionScopeLabel: options?.sessionScopeLabel,
           }
         : {}),
-      ...(ruleEligible ? { ruleApprovalEligible: true } : {}),
+      ...(advertiseRuleApprovalOption ? { ruleApprovalEligible: true } : {}),
       ...(options?.destructive ? { destructive: true } : {}),
       ...(options?.extraDetails ?? {}),
       reason: options?.sensitiveReason ?? (isGroupChannel ? 'GROUP_CHAT_MUTATION_APPROVAL' : 'TOOL_APPROVAL_REQUIRED'),
@@ -602,12 +625,15 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
     if (hasPolicyTightenedSince(store, execution.run, preWaitSnapshot, resolveRunPolicy)) {
       throw new HostError('TOOL_POLICY_TIGHTENED');
     }
+    options?.onApproved?.(response);
     if (sessionApprovalEligible && options?.sessionScopeKey) {
       const label = options.sessionScopeLabel ?? name;
-      if (response.rememberForSession === true) {
+      const handledByDedicatedTrust =
+        disableRulePersistence && (response.rememberRule === true || response.trustWorkspace === true);
+      if (response.rememberForSession === true && !handledByDedicatedTrust) {
         rememberSessionApproval(bucketKey, execution.run.request.executor, options.sessionScopeKey, label);
       }
-      if (ruleEligible && response.rememberRule === true && approvalRules) {
+      if (!disableRulePersistence && ruleEligible && response.rememberRule === true && approvalRules) {
         const postEntity = readExecutorRecord(store, execution.run.request.executor);
         const execKind = execution.run.request.executor.kind;
         approvalRules.save({

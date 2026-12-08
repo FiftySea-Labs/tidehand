@@ -1,4 +1,4 @@
-import { existsSync, realpathSync } from 'node:fs';
+import { lstatSync, readlinkSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, normalize, relative, resolve } from 'node:path';
 
 /**
@@ -153,35 +153,70 @@ function isSafeDotenvTemplateBasename(lowerBase: string): boolean {
   );
 }
 
-export function resolveRealOrParent(targetPath: string): string {
+const MAX_SYMLINK_RESOLUTION_DEPTH = 16;
+
+function resolveRealOrParentStrict(targetPath: string, depth = 0): string {
+  if (depth > MAX_SYMLINK_RESOLUTION_DEPTH) {
+    throw new Error('ELOOP: symlink depth exceeded');
+  }
   const normalized = normalize(resolve(targetPath));
-  try {
-    if (existsSync(normalized)) return realpathSync(normalized);
-    let cursor = dirname(normalized);
-    const tail: string[] = [normalized.slice(cursor.length).replace(/^[/\\]+/, '')];
-    while (cursor && cursor !== dirname(cursor)) {
-      if (existsSync(cursor)) {
-        return normalize(resolve(realpathSync(cursor), ...tail));
-      }
-      const next = dirname(cursor);
-      tail.unshift(cursor.slice(next.length).replace(/^[/\\]+/, ''));
-      cursor = next;
+  let cursor = normalized;
+  const tail: string[] = [];
+  while (cursor) {
+    let stat: ReturnType<typeof lstatSync> | undefined;
+    try {
+      stat = lstatSync(cursor);
+    } catch {
+      stat = undefined;
     }
-  } catch {
-    // Fall back to normalized absolute path if filesystem inspection fails.
+    if (stat) {
+      if (stat.isSymbolicLink()) {
+        try {
+          const resolvedCursor = realpathSync(cursor);
+          return tail.length > 0 ? normalize(resolve(resolvedCursor, ...tail)) : resolvedCursor;
+        } catch {
+          // Dangling symlink: resolve its link target instead of falling back to parent dir.
+          const linkTarget = readlinkSync(cursor);
+          const resolvedLink = isAbsolute(linkTarget) ? linkTarget : resolve(dirname(cursor), linkTarget);
+          const nextTarget = tail.length > 0 ? resolve(resolvedLink, ...tail) : resolvedLink;
+          return resolveRealOrParentStrict(nextTarget, depth + 1);
+        }
+      }
+      const resolvedCursor = realpathSync(cursor);
+      return tail.length > 0 ? normalize(resolve(resolvedCursor, ...tail)) : resolvedCursor;
+    }
+    const next = dirname(cursor);
+    if (!next || next === cursor) break;
+    tail.unshift(cursor.slice(next.length).replace(/^[/\\]+/, ''));
+    cursor = next;
   }
   return normalized;
 }
 
+export function resolveRealOrParent(targetPath: string): string {
+  const normalized = normalize(resolve(targetPath));
+  try {
+    return resolveRealOrParentStrict(normalized);
+  } catch {
+    // Fall back to normalized absolute path if filesystem inspection fails.
+    return normalized;
+  }
+}
+
 /**
  * Checks whether a path resides strictly inside the bound workspace directory,
- * resolving symlinks to prevent workspace escape.
+ * resolving symlinks (including dangling symlinks) to prevent workspace escape.
  */
 export function isWithinWorkspace(targetPath: string, workspacePath: string): boolean {
-  const resolvedTarget = resolveRealOrParent(targetPath);
-  const resolvedRoot = resolveRealOrParent(workspacePath);
-  const rel = relative(resolvedRoot, resolvedTarget);
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+  try {
+    const resolvedTarget = resolveRealOrParentStrict(targetPath);
+    const resolvedRoot = resolveRealOrParentStrict(workspacePath);
+    const rel = relative(resolvedRoot, resolvedTarget);
+    return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+  } catch {
+    // Fail closed on symlink loops or unreadable symlink targets.
+    return false;
+  }
 }
 
 /**

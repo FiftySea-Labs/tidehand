@@ -13,6 +13,7 @@ import {
   normalizeMobileClientContext,
   REMOTE_PRIVILEGE_ELEVATE_CAPABILITY,
   REMOTE_PROTOCOL_VERSION,
+  WORKSPACE_SKILL_TRUST_CAPABILITY,
   RemoteProtocolError,
   resolveRemoteActionContract,
   type RemoteMessage,
@@ -153,6 +154,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
     MOBILE_ACTION_HANDOFF_CAPABILITY,
     SCHEDULE_AUTO_SESSION_CAPABILITY,
     REMOTE_PRIVILEGE_ELEVATE_CAPABILITY,
+    WORKSPACE_SKILL_TRUST_CAPABILITY,
   ];
   const defaultCapabilities = deps.pushService ? [...baseCapabilities, 'push-seal-v1'] : baseCapabilities;
   const hostCapabilities = new Set(deps.supportedCapabilities ?? defaultCapabilities);

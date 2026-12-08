@@ -26,6 +26,7 @@ import {
   type ParsedMcpImportEntry,
 } from './mcp-import';
 import { createAuthorizedMcpFetch, McpOAuthManager, type AuthorizedMcpTarget } from './mcp-oauth';
+import { cleanupConvertedHttpOAuth, resolveStdioSecretState } from './mcp-save-helpers';
 import { buildTrustedRuntimePath, probeLocalRuntimes, resolveExecutableBinary } from './mcp-runtime';
 import {
   classifyMcpToolDrift,
@@ -899,38 +900,17 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
       const cwd = inspectDirectory(optionalText(input.cwd, 'cwd', 4096) ?? dirname(binary.command));
       const args = parseArguments(input.args);
       const env = input.env === undefined ? (previous?.env ?? {}) : environment(input.env, false);
-      const hasSecretInput = Object.hasOwn(input, 'secretEnv') && input.secretEnv !== undefined;
-      const supplied = hasSecretInput ? environment(input.secretEnv, true) : {};
-      const removedSecretKeys = parseRemovedSecretKeys(input.removeSecretEnv, 'removeSecretEnv');
-      const clearAllSecrets =
-        input.clearSecretEnv === true ||
-        (hasSecretInput && Object.keys(supplied).length === 0 && removedSecretKeys.length === 0);
-      const replaceSecrets = input.replaceSecrets === true;
-      const mutatingSecrets = clearAllSecrets || hasSecretInput || removedSecretKeys.length > 0;
       const commandChanged = Boolean(previous && previous.commandFingerprint !== binary.commandFingerprint);
-
-      if (previous?.secretRef && commandChanged && !clearAllSecrets && !hasSecretInput) {
-        throw new HostError('MCP_SECRET_CONFIRM_REQUIRED');
-      }
-
-      let mergedSecrets: Record<string, string> | undefined;
-      if (mutatingSecrets) {
-        if (clearAllSecrets) {
-          mergedSecrets = {};
-        } else if (replaceSecrets || !previous?.secretRef) {
-          mergedSecrets = supplied;
-        } else {
-          const rawExisting = await secrets?.get(previous.secretRef);
-          if (!rawExisting) throw new HostError('MCP_SECRET_UNAVAILABLE');
-          const existing = environment(JSON.parse(rawExisting), true);
-          mergedSecrets = environment(mergeSecretEntries(existing, supplied, removedSecretKeys, false), true);
-        }
-      }
-
-      const secretNames = mergedSecrets !== undefined ? Object.keys(mergedSecrets) : (previous?.secretNames ?? []);
-      if (secretNames.some((key) => Object.hasOwn(env, key))) throw new HostError('MCP_ENV_INVALID');
-      const secretRef =
-        mergedSecrets !== undefined ? (secretNames.length ? 'mcp-env:' + id() : undefined) : previous?.secretRef;
+      const { mergedSecrets, secretNames, secretRef } = await resolveStdioSecretState({
+        previous,
+        input,
+        env,
+        commandChanged,
+        secrets,
+        parseEnv: environment,
+        parseRemovedKeys: parseRemovedSecretKeys,
+        mergeEntries: mergeSecretEntries,
+      });
       const identity = digest([binary.commandFingerprint, cwd, args, env, secretRef]);
       const unchanged = previous && previous.transport === 'stdio' && previous.environmentIdentity === identity;
       if (mergedSecrets !== undefined && secretRef) {
@@ -973,6 +953,7 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
       if (previous) stop(previous.id);
       if (previous?.secretRef && previous.secretRef !== secretRef)
         await secrets?.remove(previous.secretRef).catch(() => {});
+      await cleanupConvertedHttpOAuth(previous, oauth);
       return publicView(saved);
     },
 

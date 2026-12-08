@@ -88,6 +88,16 @@ function useCapabilitiesModel(props: InspectorCapabilitiesProps) {
     (skills.data() ?? []).filter((skill) => skill.enabled && skill.status === 'ready'),
   );
   const workspaceSkills = createMemo(() => executorSkills.data()?.workspaceSkills ?? []);
+  const workspaceTrustedState = (): boolean | undefined => {
+    const raw = executorSkills.data()?.workspaceTrusted;
+    return typeof raw === 'boolean' ? raw : undefined;
+  };
+  const workspaceTrusted = () => workspaceTrustedState() === true;
+  const workspaceSkillCount = () => executorSkills.data()?.workspaceSkillCount ?? workspaceSkills().length;
+  const canShowWorkspaceTrustToggle = () =>
+    workspaceSkillCount() > 0 &&
+    workspaceTrustedState() !== undefined &&
+    (!remote.isRemote() || remote.canManageWorkspaceSkillTrust());
   const systemSkills = createMemo(() => executorSkills.data()?.systemSkills ?? []);
   const boundChannels = createMemo(() =>
     props.executor.kind === 'bot'
@@ -277,6 +287,9 @@ function useCapabilitiesModel(props: InspectorCapabilitiesProps) {
     readyServers,
     enabledSkills,
     workspaceSkills,
+    workspaceTrusted,
+    workspaceSkillCount,
+    canShowWorkspaceTrustToggle,
     systemSkills,
     executorSkills,
     boundChannels,
@@ -346,6 +359,7 @@ export function InspectorCapabilitiesSubpage(props: InspectorCapabilitiesProps) 
   const [busyKey, setBusyKey] = createSignal('');
   const [error, setError] = createSignal<unknown>();
   const [confirmEnableShell, setConfirmEnableShell] = createSignal(false);
+  const [confirmTrustWorkspace, setConfirmTrustWorkspace] = createSignal(false);
   const [mcpExpanded, setMcpExpanded] = createSignal(false);
   const [skillsExpanded, setSkillsExpanded] = createSignal(false);
   const [systemSkillsExpanded, setSystemSkillsExpanded] = createSignal(false);
@@ -464,6 +478,32 @@ export function InspectorCapabilitiesSubpage(props: InspectorCapabilitiesProps) 
       await invoke(checked ? 'skills.bind' : 'skills.unbind', {
         skillId: skill.id,
         executor: props.executor,
+        confirmedHighRisk: true,
+      });
+      refreshHostViews();
+      model.executorSkills.refresh();
+    } catch (err) {
+      setError(err);
+    } finally {
+      setBusyKey('');
+    }
+  }
+
+  function handleToggleWorkspaceTrust(trusted: boolean) {
+    if (trusted && model.remote.isRemote()) {
+      setConfirmTrustWorkspace(true);
+      return;
+    }
+    void toggleWorkspaceTrust(trusted);
+  }
+
+  async function toggleWorkspaceTrust(trusted: boolean) {
+    setError(undefined);
+    setBusyKey('workspace-trust');
+    try {
+      await invoke('skills.trustWorkspace', {
+        executor: props.executor,
+        trusted,
         confirmedHighRisk: true,
       });
       refreshHostViews();
@@ -726,7 +766,7 @@ export function InspectorCapabilitiesSubpage(props: InspectorCapabilitiesProps) 
         </section>
       </Show>
 
-      <Show when={filteredWorkspaceSkills().length > 0}>
+      <Show when={filteredWorkspaceSkills().length > 0 || (!needle() && model.workspaceSkillCount() > 0)}>
         <section class="inspector-subpage-group">
           <div class="inspector-subpage-group-head">
             <h4>{t('desktop.execution.workspaceSkills')}</h4>
@@ -735,6 +775,34 @@ export function InspectorCapabilitiesSubpage(props: InspectorCapabilitiesProps) 
             </span>
           </div>
           <div class="inspector-calm-list">
+            <Show when={model.canShowWorkspaceTrustToggle()}>
+              <div
+                class={['inspector-subpage-row', { 'is-off': !model.workspaceTrusted() }]}
+                data-testid="workspace-skills-trust-row"
+              >
+                <span class="inspector-subpage-row-info">
+                  <Icon name="shield" />
+                  <span class="inspector-subpage-row-copy">
+                    <strong>{t('desktop.execution.trustWorkspaceSkillsTitle')}</strong>
+                    <small>
+                      {model.workspaceTrusted()
+                        ? t('desktop.execution.trustWorkspaceSkillsTrusted')
+                        : t('desktop.execution.trustWorkspaceSkillsUntrusted')}
+                    </small>
+                  </span>
+                </span>
+                <SwitchControl
+                  label={t('desktop.execution.trustWorkspaceSkillsTitle')}
+                  checked={model.workspaceTrusted()}
+                  disabled={
+                    props.archived ||
+                    busyKey() === 'workspace-trust' ||
+                    (model.remote.isRemote() && !model.remote.canManageWorkspaceSkillTrust())
+                  }
+                  onChange={(checked) => handleToggleWorkspaceTrust(checked)}
+                />
+              </div>
+            </Show>
             <For each={filteredWorkspaceSkills()}>
               {(skill) => {
                 const active = () => model.isSkillActive(skill);
@@ -889,6 +957,29 @@ export function InspectorCapabilitiesSubpage(props: InspectorCapabilitiesProps) 
             <Icon name="next" />
           </a>
         </section>
+      </Show>
+
+      <Show when={confirmTrustWorkspace()}>
+        <Modal
+          title={t('desktop.execution.trustWorkspaceSkillsConfirmTitle')}
+          onClose={() => setConfirmTrustWorkspace(false)}
+        >
+          <div class="live-stack">
+            <p>{t('desktop.execution.trustWorkspaceSkillsConfirmBody')}</p>
+            <div class="dialog-footer-actions">
+              <Action onClick={() => setConfirmTrustWorkspace(false)}>{t('desktop.base.cancel')}</Action>
+              <Action
+                primary
+                onClick={() => {
+                  setConfirmTrustWorkspace(false);
+                  void toggleWorkspaceTrust(true);
+                }}
+              >
+                {t('desktop.execution.enable')}
+              </Action>
+            </div>
+          </div>
+        </Modal>
       </Show>
 
       <Show when={confirmEnableShell()}>

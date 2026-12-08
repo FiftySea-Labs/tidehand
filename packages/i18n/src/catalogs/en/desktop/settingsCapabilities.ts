@@ -306,4 +306,8 @@ export const enDesktopSettingsCapabilities = defineMessages('desktop.settingsCap
   'desktop.settingsCapabilities.skillLearningAutoSuggestTitle': 'Auto-suggest Skill improvements',
   'desktop.settingsCapabilities.skillLearningAutoSuggestHint':
     'After 1:1 sessions with corrections or tool recoveries, draft optional Skill updates in Inbox for your review.',
+  'desktop.settingsCapabilities.trustedWorkspacesTitle': 'Trusted workspace skill folders',
+  'desktop.settingsCapabilities.trustedWorkspacesHint':
+    'Workspace repositories allowed to load .agents/skills and .claude/skills without per-read confirmation.',
+  'desktop.settingsCapabilities.revokeWorkspaceTrust': 'Revoke',
 });

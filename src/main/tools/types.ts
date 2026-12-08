@@ -16,8 +16,11 @@ export interface ToolApprovalOptions {
   nonBypassableOnTrustedUpgrade?: boolean;
   sessionScopeKey?: string;
   sessionScopeLabel?: string;
+  /** Prevents persisting or matching `approval_rules` rows when trust is managed by a dedicated store. */
+  disableRulePersistence?: boolean;
   extraDetails?: Data;
   presenterRawInput?: Data;
+  onApproved?: (response: Data) => void;
 }
 
 export type ApproveToolFn = (

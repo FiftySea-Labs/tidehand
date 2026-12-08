@@ -37,6 +37,7 @@ export const enInbox = defineMessages('inbox', {
   'inbox.action.rerun': 'Rerun',
   'inbox.action.signInAndRetry': 'Sign in & retry',
   'inbox.action.reauthorize': 'Re-authorize',
+  'inbox.action.updateCredentials': 'Update credentials',
   'inbox.action.editResend': 'Edit & resend',
   'inbox.action.dismiss': 'Dismiss',
   'inbox.action.restore': 'Restore',

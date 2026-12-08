@@ -30,6 +30,7 @@ import {
   canInspectCapabilitiesOnHost,
   canManageCapabilitiesOnHost,
   canManageSchedules,
+  canTrustWorkspaceSkillsOnHost,
   formatRemoteErrorMessage,
 } from '../../features/security/aclPermissions';
 import type { MobileLanguage } from '../../i18n';
@@ -370,6 +371,7 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
     setSkillEnabled,
     bindSkillToBot,
     unbindSkillFromBot,
+    trustWorkspaceSkills,
   } = useRemoteActions();
 
   const sessionsByBot = useChatStore((s) => s.conversationsByBot);
@@ -738,6 +740,7 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
         botName={bot?.name}
         initialTab={capabilitiesInitialTab}
         canManage={canManageCapabilitiesOnHost(effectiveAcl, hostCapabilities)}
+        canTrustWorkspace={canTrustWorkspaceSkillsOnHost(effectiveAcl, hostCapabilities)}
         hostKey={hostKey}
         isOnline={isOnline}
         onListMcpServers={listMcpServers}
@@ -752,6 +755,7 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
         onSetSkillEnabled={setSkillEnabled}
         onBindSkillToBot={bindSkillToBot}
         onUnbindSkillFromBot={unbindSkillFromBot}
+        onTrustWorkspaceSkills={trustWorkspaceSkills}
         onClose={() => {
           setShowCapabilities(false);
           setCapabilitiesInitialTab(undefined);

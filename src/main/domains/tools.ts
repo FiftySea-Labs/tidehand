@@ -10,7 +10,6 @@ import {
 } from '../../shared/host';
 import { formatToolStepErrorDetail } from '../../shared/tool-errors';
 import {
-  BROWSER_ACT_SPEC,
   BROWSER_OPEN_SPEC,
   isAnyBrowserToolName,
   LEGACY_BROWSER_TOOL_NAMES,
@@ -45,18 +44,18 @@ import { MAX_HTML_PREVIEW_BYTES, RENDER_HTML_PREVIEW_SPEC } from './tools/presen
 import { createToolReceiptWriter } from '../tools/receipts';
 import { buildRedactedInputPreview, buildRedactedOutputPreview, redactSummary } from '../tools/redaction';
 import { createSecurityStampValidator } from './tools/security-stamps';
+import { isPlanModeReadOnlyTool } from './tools/tool-allowlists';
 import { formatToolStepLabel } from '../tools/step-labels';
 import type { ToolExecutionContext } from '../tools/types';
 import { ATTACH_FILE_SPEC, executeAttachFile } from './attach-file-tool';
 import { truncateUtf8Safe } from '../runtime/attention-presenter';
-import { MANAGE_GROUP_CHAT_SPEC, START_BOT_TASK_SPEC, START_SIDE_TASK_SPEC } from './bot-collab-tools';
+import { START_BOT_TASK_SPEC, START_SIDE_TASK_SPEC } from './bot-collab-tools';
 import { digest, terminal } from './common';
 import { executeHttpRequest, HTTP_REQUEST_SPEC } from './http-request-tool';
 import type { createMcp } from './mcp';
 import type { createReviews } from './memory-reviews';
 import { type createCalls, DELEGATE_TO_BOT_SPEC } from './object-calls';
 import { PROACTIVE_EMIT_FEEDBACK_SPEC, PROACTIVE_STAY_SILENT_SPEC } from './proactive-tools';
-import { SESSION_MANAGE_SPEC } from './session-tools';
 import { executeRunShell, RUN_SHELL_SPEC } from './shell-tool';
 import { checkExecutor } from './skills';
 import {
@@ -178,6 +177,7 @@ export function createTools(
     browser,
     resolveRunPolicy,
     getEngineeringCapabilities: extras?.getEngineeringCapabilities,
+    getToolSpec: (run, prepared, toolName) => getPreparedToolIndex({ run, prepared })?.byName.get(toolName),
   });
   const {
     buildAuthorizationMetadata,
@@ -306,20 +306,10 @@ export function createTools(
     if (execution.prepared.metadata?.planMode === true) {
       const spec = getPreparedToolIndex(execution)?.byName.get(name);
       const mcpFound = name.startsWith('mcp_') ? mcp.find(name) : undefined;
-      const isReadOnlyManageAction =
-        (name === SESSION_MANAGE_SPEC.name || name === MANAGE_GROUP_CHAT_SPEC.name) && input.action === 'list';
-      const isReadOnlyBrowserAct =
-        name === BROWSER_ACT_SPEC.name &&
-        (input.action === 'scroll' || input.action === 'wait' || input.action === 'hover');
-      const isReadOnlyBuiltin = spec !== undefined && spec.domain !== 'mcp' && spec.annotations.readOnlyHint === true;
-      const isReadOnlyMcp =
-        mcpFound !== undefined && isReadOnlySafeMcpTool(mcpFound.tool.name, mcpFound.tool.annotations);
-      const allowedInPlanMode =
-        DISCOVERY_TOOL_NAMES.has(name) ||
-        isReadOnlyManageAction ||
-        isReadOnlyBrowserAct ||
-        isReadOnlyBuiltin ||
-        isReadOnlyMcp;
+      const allowedInPlanMode = isPlanModeReadOnlyTool(name, spec, {
+        input,
+        mcpTool: mcpFound?.tool,
+      });
       if (!allowedInPlanMode) {
         throw new HostError('PLAN_MODE_READ_ONLY', {
           toolName: name,

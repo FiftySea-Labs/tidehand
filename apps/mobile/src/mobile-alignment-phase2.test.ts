@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { EffectiveAclView } from '@tidehand/remote-protocol';
+import { WORKSPACE_SKILL_TRUST_CAPABILITY, type EffectiveAclView } from '@tidehand/remote-protocol';
 import {
   normalizeUsageBreakdownRows,
   resolveMobileWeixinStatus,
@@ -11,6 +11,7 @@ import {
   canGlobalSearchOnHost,
   canInspectCapabilitiesOnHost,
   canManageCapabilitiesOnHost,
+  canTrustWorkspaceSkillsOnHost,
   canViewUsageOnHost,
   formatRemoteErrorMessage,
 } from './features/security/aclPermissions';
@@ -21,6 +22,7 @@ test('MOBILE_REMOTE_CAPABILITIES advertises Phase 2 capabilities (search-v1, usa
   assert.equal(caps.has('search-v1'), true);
   assert.equal(caps.has('usage-v1'), true);
   assert.equal(caps.has('capabilities-manage-v1'), true);
+  assert.equal(caps.has(WORKSPACE_SKILL_TRUST_CAPABILITY), true);
 });
 
 test('Phase 2 ACL helpers degrade gracefully on older hosts and enforce owner/member boundaries', () => {
@@ -77,6 +79,12 @@ test('Phase 2 ACL helpers degrade gracefully on older hosts and enforce owner/me
   assert.equal(canViewUsageOnHost(fullCaps), true);
   assert.equal(canInspectCapabilitiesOnHost(ownerAcl, fullCaps), true);
   assert.equal(canManageCapabilitiesOnHost(ownerAcl, fullCaps), true);
+  assert.equal(canTrustWorkspaceSkillsOnHost(ownerAcl, fullCaps), false);
+  assert.equal(canTrustWorkspaceSkillsOnHost(ownerAcl, new Set([...fullCaps, WORKSPACE_SKILL_TRUST_CAPABILITY])), true);
+  assert.equal(
+    canTrustWorkspaceSkillsOnHost(familyAcl, new Set([...fullCaps, WORKSPACE_SKILL_TRUST_CAPABILITY])),
+    false,
+  );
   assert.equal(canBrowseWorkspaceTreeOnHost(ownerAcl, fullCaps), true);
 
   assert.equal(canInspectCapabilitiesOnHost(familyAcl, fullCaps), false);

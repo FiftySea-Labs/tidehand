@@ -164,11 +164,15 @@ export const mcpAuthRequiredSourceProvider: InboxSourceProvider = {
         // Decision items require individual review and never expose batch checkboxes.
         batchActions: [],
         entity,
-        title: clip(`${cand.serverName} needs re-authorization`, 160),
+        title:
+          cand.authKind !== 'oauth'
+            ? clip(`${cand.serverName} authentication failed`, 160)
+            : clip(`${cand.serverName} needs re-authorization`, 160),
         summary,
         payload: {
           serverId: cand.serverId,
           serverName: cand.serverName,
+          authMode: cand.authKind,
           code: cand.code,
           detectedAt: cand.detectedAt,
           ...(linkedRun?.id ? { runId: linkedRun.id } : cand.runId ? { runId: cand.runId } : {}),
