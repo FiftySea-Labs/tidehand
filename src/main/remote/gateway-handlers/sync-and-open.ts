@@ -6,6 +6,14 @@ import { isOwnerPolicy } from '../acl';
 import { projectRemoteResult } from '../projector';
 import type { GatewayNativeActionHandler } from './types';
 
+function isInternalProactiveReflection(raw: unknown): boolean {
+  if (!raw || typeof raw !== 'object') return false;
+  const req = (raw as { request?: { trigger?: unknown; origin?: { kind?: unknown } } }).request;
+  return (
+    req?.trigger === 'proactive' && (req.origin?.kind === 'heartbeat_bootstrap' || req.origin?.kind === 'loop_capture')
+  );
+}
+
 function enrichScheduleRulesWithLatestOccurrence(projected: { rules: unknown[]; occurrences?: unknown[] }): unknown[] {
   const rulesList = projected.rules;
   const occurrencesList = Array.isArray(projected.occurrences) ? projected.occurrences : [];
@@ -133,15 +141,16 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
     ]);
 
     const scopedRuns = runsRes.ok ? ctx.aclEnforcer.filterRpcResult(policy, 'runs.list', { botId }, runsRes.value) : [];
-    const activeRuns = Array.isArray(scopedRuns)
-      ? scopedRuns.filter((r) => {
-          if (!r || typeof r !== 'object') return false;
-          return isActiveRunStatus((r as { status?: unknown }).status);
-        })
+    const visibleScopedRuns = Array.isArray(scopedRuns)
+      ? scopedRuns.filter((r) => !isInternalProactiveReflection(r))
       : [];
+    const activeRuns = visibleScopedRuns.filter((r) => {
+      if (!r || typeof r !== 'object') return false;
+      return isActiveRunStatus((r as { status?: unknown }).status);
+    });
     const latestFailedRun = (() => {
-      if (!activeSessionId || !Array.isArray(scopedRuns)) return null;
-      const sessionRuns = scopedRuns
+      if (!activeSessionId || visibleScopedRuns.length === 0) return null;
+      const sessionRuns = visibleScopedRuns
         .filter((r) => {
           if (!r || typeof r !== 'object') return false;
           const req = (r as { request?: { target?: { sessionId?: unknown } } }).request;
@@ -290,7 +299,9 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
       }
     }
 
-    const rawActiveRuns = ctx.store.list<Run>(STORE_TABLES.runs).filter((run) => isActiveRunStatus(run.status));
+    const rawActiveRuns = ctx.store
+      .list<Run>(STORE_TABLES.runs)
+      .filter((run) => isActiveRunStatus(run.status) && !isInternalProactiveReflection(run));
     const scopedActiveRuns = ctx.aclEnforcer.filterRpcResult(policy, 'runs.list', {}, rawActiveRuns);
     const activeEntityRuns = collectActiveEntityRunsFromList(
       Array.isArray(scopedActiveRuns) ? (scopedActiveRuns as ActiveEntityRunInput[]) : [],

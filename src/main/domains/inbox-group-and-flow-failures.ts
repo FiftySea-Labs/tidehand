@@ -28,6 +28,32 @@ function formatSwitchOfferLabel(switchOffer: NonNullable<Run['switchOffer']>): s
 }
 
 /**
+ * Selects the latest attempt per member BOT within a group session's most recent `groupRoundId`
+ * (falling back to the single newest run when `groupRoundId` is absent).
+ */
+export function selectLatestGroupRoundMemberRuns(sessionRuns: readonly Run[]): {
+  latestRoundId?: string;
+  runs: Run[];
+} {
+  const sorted = [...sessionRuns].sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0) || b.id.localeCompare(a.id));
+  const newest = sorted[0];
+  if (!newest) return { runs: [] };
+  const latestRoundId =
+    typeof newest.request.target.groupRoundId === 'string' && newest.request.target.groupRoundId.trim()
+      ? newest.request.target.groupRoundId.trim()
+      : undefined;
+  const roundRuns = latestRoundId ? sorted.filter((r) => r.request.target.groupRoundId === latestRoundId) : [newest];
+  const latestByMember = new Map<string, Run>();
+  for (const run of roundRuns) {
+    const memberKey = run.request.executor.kind === 'bot' ? run.request.executor.id : run.id;
+    if (!latestByMember.has(memberKey)) {
+      latestByMember.set(memberKey, run);
+    }
+  }
+  return { latestRoundId, runs: Array.from(latestByMember.values()) };
+}
+
+/**
  * Collects actionable `switch_offer` and `failed_bot_turn` items for active Group Chat
  * sessions and dedicated `purpose === 'schedule'` BOT sessions.
  */
@@ -46,7 +72,7 @@ export function collectGroupAndScheduleRunFailures(ctx: InboxSourceContext, runs
     activeScheduleSessions.set(sess.id, sess);
   }
 
-  const latestGroupRunBySession = new Map<string, Run>();
+  const groupRunsBySession = new Map<string, Run[]>();
   const latestScheduleRunBySession = new Map<string, Run>();
 
   for (const run of runs) {
@@ -58,10 +84,9 @@ export function collectGroupAndScheduleRunFailures(ctx: InboxSourceContext, runs
             ? run.request.target.sessionId
             : '';
       if (!groupSessionId || !activeGroupSessions.has(groupSessionId)) continue;
-      const prev = latestGroupRunBySession.get(groupSessionId);
-      if (!prev || run.createdAt > prev.createdAt || (run.createdAt === prev.createdAt && run.id > prev.id)) {
-        latestGroupRunBySession.set(groupSessionId, run);
-      }
+      const list = groupRunsBySession.get(groupSessionId);
+      if (list) list.push(run);
+      else groupRunsBySession.set(groupSessionId, [run]);
       continue;
     }
 
@@ -75,88 +100,99 @@ export function collectGroupAndScheduleRunFailures(ctx: InboxSourceContext, runs
     }
   }
 
-  for (const [groupSessionId, run] of latestGroupRunBySession) {
+  for (const [groupSessionId, sessionRuns] of groupRunsBySession) {
     const sess = activeGroupSessions.get(groupSessionId)!;
     const groupChatId = sess.groupChatId;
     const groupName = ctx.groupNames.get(groupChatId) ?? groupChatId;
-    const at = typeof run.endedAt === 'number' ? run.endedAt : run.createdAt;
-    const switchOffer = run.switchOffer;
-    const isFailure = run.status === 'failed' || run.status === 'interrupted' || run.status === 'partial';
+    const { latestRoundId, runs: latestMemberRuns } = selectLatestGroupRoundMemberRuns(sessionRuns);
+    for (const run of latestMemberRuns) {
+      const botId = run.request.executor.kind === 'bot' ? run.request.executor.id : undefined;
+      const botName = botId ? (ctx.botNames.get(botId) ?? botId) : undefined;
+      const at = typeof run.endedAt === 'number' ? run.endedAt : run.createdAt;
+      const switchOffer = run.switchOffer;
+      const isFailure = run.status === 'failed' || run.status === 'interrupted' || run.status === 'partial';
 
-    if (switchOffer && !run.needsVerification && isFailure) {
-      items.push({
-        id: makeInboxItemId('switch_offer', run.id),
-        kind: 'switch_offer',
-        group: 'decide',
-        ref: run.id,
-        createdAt: at,
-        updatedAt: at,
-        fingerprint: `switch:${run.id}`,
-        availability: 'all',
-        blocking: true,
-        batchActions: [],
-        entity: {
-          kind: 'group',
-          id: groupChatId,
-          name: groupName,
-          sessionId: groupSessionId,
-          sessionTitle: sess.title,
-          runId: run.id,
-        },
-        title: `Switch to ${formatSwitchOfferLabel(switchOffer)}`,
-        summary: clip(
+      if (switchOffer && !run.needsVerification && isFailure) {
+        const rawSummary =
           run.errorDetail?.protocolMessage ||
-            run.errorDetail?.reason ||
-            run.error ||
-            switchOffer.reason ||
-            `Fallback available for ${groupName}`,
-        ),
-        payload: {
-          runId: run.id,
-          groupChatId,
-          sessionId: groupSessionId,
-          switchOffer,
-          error: run.error,
-          errorDetail: run.errorDetail,
-        },
-      });
-      continue;
-    }
+          run.errorDetail?.reason ||
+          run.error ||
+          switchOffer.reason ||
+          `Fallback available for ${botName ?? groupName}`;
+        const attributedSummary = clip(botName ? `${botName}: ${rawSummary}` : rawSummary);
+        items.push({
+          id: makeInboxItemId('switch_offer', run.id),
+          kind: 'switch_offer',
+          group: 'decide',
+          ref: run.id,
+          createdAt: at,
+          updatedAt: at,
+          fingerprint: `switch:${run.id}`,
+          availability: 'all',
+          blocking: true,
+          batchActions: [],
+          entity: {
+            kind: 'group',
+            id: groupChatId,
+            name: groupName,
+            sessionId: groupSessionId,
+            sessionTitle: sess.title,
+            runId: run.id,
+          },
+          title: `Switch to ${formatSwitchOfferLabel(switchOffer)}`,
+          summary: attributedSummary,
+          payload: {
+            runId: run.id,
+            groupChatId,
+            sessionId: groupSessionId,
+            ...(botId ? { botId } : {}),
+            ...(latestRoundId ? { groupRoundId: latestRoundId } : {}),
+            switchOffer,
+            error: run.error,
+            errorDetail: run.errorDetail,
+          },
+        });
+        continue;
+      }
 
-    if (isFailure) {
-      const summary = clip(
-        run.errorDetail?.protocolMessage || run.errorDetail?.reason || run.error || `Run ${run.status}`,
-      );
-      items.push({
-        id: makeInboxItemId('failed_bot_turn', `group:${groupSessionId}`),
-        kind: 'failed_bot_turn',
-        group: 'fix',
-        ref: `group:${groupSessionId}`,
-        createdAt: run.createdAt,
-        updatedAt: at,
-        fingerprint: `grouprun:${run.id}:${run.status}`,
-        availability: 'all',
-        blocking: false,
-        batchActions: ['dismiss'],
-        entity: {
-          kind: 'group',
-          id: groupChatId,
-          name: groupName,
-          sessionId: groupSessionId,
-          sessionTitle: sess.title,
-          runId: run.id,
-        },
-        title: summary,
-        summary,
-        payload: {
-          runId: run.id,
-          groupChatId,
-          sessionId: groupSessionId,
-          status: run.status,
-          error: run.error,
-          errorDetail: run.errorDetail,
-        },
-      });
+      if (isFailure) {
+        const rawSummary =
+          run.errorDetail?.protocolMessage || run.errorDetail?.reason || run.error || `Run ${run.status}`;
+        const attributedSummary = clip(botName ? `${botName}: ${rawSummary}` : rawSummary);
+        const itemRef = botId ? `group:${groupSessionId}:${botId}` : `group:${groupSessionId}`;
+        items.push({
+          id: makeInboxItemId('failed_bot_turn', itemRef),
+          kind: 'failed_bot_turn',
+          group: 'fix',
+          ref: itemRef,
+          createdAt: run.createdAt,
+          updatedAt: at,
+          fingerprint: `grouprun:${run.id}:${run.status}`,
+          availability: 'all',
+          blocking: false,
+          batchActions: ['dismiss'],
+          entity: {
+            kind: 'group',
+            id: groupChatId,
+            name: groupName,
+            sessionId: groupSessionId,
+            sessionTitle: sess.title,
+            runId: run.id,
+          },
+          title: attributedSummary,
+          summary: attributedSummary,
+          payload: {
+            runId: run.id,
+            groupChatId,
+            sessionId: groupSessionId,
+            ...(botId ? { botId } : {}),
+            ...(latestRoundId ? { groupRoundId: latestRoundId } : {}),
+            status: run.status,
+            error: run.error,
+            errorDetail: run.errorDetail,
+          },
+        });
+      }
     }
   }
 

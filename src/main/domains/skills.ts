@@ -4,7 +4,6 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
-  readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -47,9 +46,12 @@ import {
   discoverLocalSkills,
   discoverWorkspaceSkills,
   exportSkillDirectoryToSharedHome,
+  findSkillManifestPath,
+  isSkillManifestFilename,
   isWorkspaceSkillId,
   listSkillCompanionFiles,
   resolveManagedSkillTargetDir,
+  scanSharedHomeSkillManifests,
   validateCompanionEntries,
   type SkillOrigin,
   type WorkspaceSkillEntry,
@@ -129,8 +131,8 @@ function selectedFile(value: unknown) {
   if (!isAbsolute(requested)) throw new HostError('INVALID_FIELD', { field: 'path' });
   try {
     const base = realpathSync(requested);
-    const path = lstatSync(base).isDirectory() ? join(base, 'SKILL.md') : base;
-    if (basename(path) !== 'SKILL.md') throw new HostError('SKILL_MANIFEST_REQUIRED');
+    const path = lstatSync(base).isDirectory() ? (findSkillManifestPath(base) ?? join(base, 'SKILL.md')) : base;
+    if (!isSkillManifestFilename(basename(path))) throw new HostError('SKILL_MANIFEST_REQUIRED');
     const root = dirname(path);
     const content = readBoundedFile(path, root, MAX_SKILL_BYTES);
     if (!content.trim()) throw new HostError('SKILL_MANIFEST_REQUIRED');
@@ -295,38 +297,20 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
       string,
       { name: string; description?: string; path: string; root: string; content: string }
     >();
-    try {
-      if (existsSync(sharedHomeDir)) {
-        const realBase = realpathSync(sharedHomeDir);
-        if (statSync(realBase).isDirectory()) {
-          const children = readdirSync(realBase, { withFileTypes: true });
-          for (const child of children) {
-            if (foundByManifest.size >= 120) break;
-            if (child.name.startsWith('.')) continue;
-            if (!child.isDirectory() && !child.isSymbolicLink()) continue;
-            const folder = join(realBase, child.name);
-            try {
-              const realFolder = realpathSync(folder);
-              if (!statSync(realFolder).isDirectory()) continue;
-              const manifestPath = join(realFolder, 'SKILL.md');
-              const content = readBoundedFile(manifestPath, realFolder, MAX_SKILL_BYTES);
-              if (!content.trim()) continue;
-              const realManifest = realpathSync(manifestPath);
-              foundByManifest.set(realManifest, {
-                name: title(content, realFolder),
-                description: description(content),
-                path: realManifest,
-                root: realFolder,
-                content,
-              });
-            } catch {
-              // Ignore folders without a readable SKILL.md manifest.
-            }
-          }
-        }
+    for (const entry of scanSharedHomeSkillManifests(sharedHomeDir, 120)) {
+      try {
+        const content = readBoundedFile(entry.manifestPath, entry.root, MAX_SKILL_BYTES);
+        if (!content.trim()) continue;
+        foundByManifest.set(entry.manifestPath, {
+          name: title(content, entry.root),
+          description: description(content),
+          path: entry.manifestPath,
+          root: entry.root,
+          content,
+        });
+      } catch {
+        // Ignore folders without a readable SKILL.md or skill.md manifest.
       }
-    } catch {
-      // Ignore missing or inaccessible shared home directory.
     }
 
     let changed = false;

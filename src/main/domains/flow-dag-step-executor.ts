@@ -32,6 +32,7 @@ import type {
   RunUsage,
   Store,
 } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
 import { createSystemSegments, promptBlock, renderSystemSegments } from '../context/segments';
 import { redactInlineSecrets } from '../policy/redact';
 import { resolveStepAttachmentPayload, type FlowPreparedAttachments } from './flow-dag-attachments';
@@ -318,7 +319,15 @@ export function buildStepContext(
     }
   }
 
-  const upstreamText = parts.join('\n\n').slice(0, MAX_STEP_OUTPUT_CHARS);
+  const joinParts =
+    isJoin && parts.length > 1
+      ? (() => {
+          const perBranchBudget = Math.floor(MAX_STEP_OUTPUT_CHARS / parts.length);
+          return parts.map((part) => truncateStringWithCount(part, perBranchBudget));
+        })()
+      : parts;
+
+  const upstreamText = safeSliceUtf16(joinParts.join('\n\n'), MAX_STEP_OUTPUT_CHARS);
   return { values, upstreamText, upstreamTypedKeys };
 }
 
@@ -328,6 +337,7 @@ function makeSubExecution(
   stepId: string,
   iteration: number,
   streamHooks?: FlowDagStreamHooks,
+  onArchiveInterimText?: (archivedText: string) => void,
 ): Execution & { getCapturedText(): string } {
   let stepText = '';
   let lastStepText = '';
@@ -356,7 +366,11 @@ function makeSubExecution(
         stepText = '';
       }
       if (archived) {
-        parent.archiveInterimText?.(archived);
+        if (onArchiveInterimText) {
+          onArchiveInterimText(archived);
+        } else {
+          parent.archiveInterimText?.(archived);
+        }
       }
     },
     ...(streamHooks?.onStepDelta
@@ -729,6 +743,8 @@ export async function executeStepNode(params: {
 
   return runInWorkBranch(async (): Promise<StepExecutionOutcome> => {
     const requiresAnswerValidation = answerSpec.fields.length > 0;
+    const silentWhenNoUpdate = execution.prepared.metadata?.silentWhenNoUpdate === true;
+    const shouldBufferInterimNotes = requiresAnswerValidation || silentWhenNoUpdate;
     for (let tryNum = 0; tryNum < 2; tryNum++) {
       const subPrepared: PreparedRun = {
         ...execution.prepared,
@@ -740,9 +756,23 @@ export async function executeStepNode(params: {
           activeDagIteration: iteration,
         },
       };
-      // Buffer raw streaming deltas during typed-answer validation so rejected draft attempts
-      // never leak invalid JSON into the live transcript; flush cleanly only once validated.
+      // Buffer raw streaming deltas and interim step notes during typed-answer validation
+      // or silentWhenNoUpdate steps so rejected drafts or [[no-update]] runs never leak.
       const bufferedAttemptEvents: FlowDagStepStreamEvent[] = [];
+      const bufferedInterimNotes: string[] = [];
+      const flushAcceptedInterimNotes = (outputText: string) => {
+        if (!shouldBufferInterimNotes || bufferedInterimNotes.length === 0) return;
+        if (
+          silentWhenNoUpdate &&
+          (/^(?:\s*\[\[no-update\]\]\s*)+$/i.test(outputText) ||
+            Boolean(store.get(STORE_TABLES.flow_no_update_stage, execution.run.id)))
+        ) {
+          return;
+        }
+        for (const note of bufferedInterimNotes) {
+          execution.archiveInterimText?.(note);
+        }
+      };
       const attemptStreamHooks: FlowDagStreamHooks | undefined =
         requiresAnswerValidation && streamHooks?.onStepDelta
           ? {
@@ -752,7 +782,14 @@ export async function executeStepNode(params: {
               hasStreamedToExecution: streamHooks.hasStreamedToExecution,
             }
           : streamHooks;
-      const subExec = makeSubExecution(execution, subPrepared, step.id, iteration, attemptStreamHooks);
+      const subExec = makeSubExecution(
+        execution,
+        subPrepared,
+        step.id,
+        iteration,
+        attemptStreamHooks,
+        shouldBufferInterimNotes ? (note) => bufferedInterimNotes.push(note) : undefined,
+      );
       const res = await executeModelStep(subExec);
       onDirectModelUsage(extractUsageFromResult(res.data));
       if (execution.signal.aborted) {
@@ -764,6 +801,7 @@ export async function executeStepNode(params: {
       const textOut = (res.text ?? subExec.getCapturedText() ?? '').trim();
 
       if (!requiresAnswerValidation) {
+        flushAcceptedInterimNotes(textOut);
         return { status: 'succeeded', output: textOut };
       }
 
@@ -773,9 +811,11 @@ export async function executeStepNode(params: {
         if (streamHooks?.onStepDelta) {
           for (const ev of bufferedAttemptEvents) streamHooks.onStepDelta(ev);
         }
+        const finalOutput = textOut || JSON.stringify(validated.value);
+        flushAcceptedInterimNotes(finalOutput);
         return {
           status: 'succeeded',
-          output: textOut || JSON.stringify(validated.value),
+          output: finalOutput,
           typedAnswer: validated.value,
         };
       }

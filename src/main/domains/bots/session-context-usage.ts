@@ -83,8 +83,14 @@ export function resolveLatestSettledSessionTokens(
       .sort((a, b) => (b.endedAt ?? b.createdAt) - (a.endedAt ?? a.createdAt))[0];
   }
   if (!recent) return undefined;
+  const session = store.get<Session>(STORE_TABLES.bot_sessions, sessionId);
+  const recentAt = recent.endedAt ?? recent.createdAt;
+  // Ignore stale pre-reset reported token counts after rewind, edit-and-resend, or message deletion.
+  if (typeof session?.historyResetAt === 'number' && session.historyResetAt > 0 && recentAt <= session.historyResetAt) {
+    return undefined;
+  }
   // Ignore stale pre-compaction reported token counts until a newer turn completes after compaction.
-  if (compaction && compaction.createdAt >= (recent.endedAt ?? recent.createdAt)) {
+  if (compaction && compaction.createdAt >= recentAt) {
     return undefined;
   }
   const runPrincipalId =

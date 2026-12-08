@@ -62,6 +62,10 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
     resolveSteerContext,
   } = deps;
 
+  function canLiveSteerRun(run: Run): boolean {
+    return run.request.trigger === 'bot_message' && run.request.input?.silentByDefault !== true;
+  }
+
   async function buildSteerPromptContent(run: Run, rawText: string): Promise<string> {
     const displayText = renderMentionDisplayText(rawText);
     const resolver = resolveSteerContext ?? getDomains()?.resolveSteerContext;
@@ -323,40 +327,44 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
         const [activeRunId] = activeEntry;
         const currentRun = get(activeRunId);
         if (currentRun && (currentRun.status === 'running' || currentRun.status === 'dispatching')) {
-          const activePrincipalId = resolveRunPrincipalId(currentRun);
-          if (activePrincipalId !== callerPrincipalId) {
-            fallbackReason = 'CROSS_PRINCIPAL_ACTIVE_TURN';
-          } else if (attachmentIds.length > 0) {
-            fallbackReason = 'STEER_UNSUPPORTED';
+          if (!canLiveSteerRun(currentRun)) {
+            fallbackReason = 'INPUT_BOUNDARY_BUSY';
           } else {
-            const steerPromptText = await buildSteerPromptContent(currentRun, steerText);
-            const outcome = models?.steer
-              ? await models.steer(activeRunId, { role: 'user', content: steerPromptText })
-              : 'unsupported';
-            if (outcome === 'steered') {
-              const refreshed = get(activeRunId);
-              if (refreshed && !terminal(refreshed.status)) {
-                const msg = domains?.appendSteeredMessage?.(botId, sessionId, activeRunId, steerText, attachmentIds);
-                const nextSteered = [
-                  ...(refreshed.steeredInputs ?? []),
-                  { id: msg?.id ?? randomUUID(), text: steerText, createdAt: now() },
-                ];
-                update(
-                  activeRunId,
-                  'steer_injected',
-                  { steeredInputs: nextSteered },
-                  { messageId: msg?.id, text: steerText.slice(0, 400) },
-                );
-                publish();
-                return {
-                  delivery: 'steered',
-                  runId: activeRunId,
-                  ...(msg?.id ? { messageId: msg.id } : {}),
-                } satisfies SteerDeliveryResult;
-              }
-              fallbackReason = 'ACTIVE_TURN_SETTLED';
+            const activePrincipalId = resolveRunPrincipalId(currentRun);
+            if (activePrincipalId !== callerPrincipalId) {
+              fallbackReason = 'CROSS_PRINCIPAL_ACTIVE_TURN';
+            } else if (attachmentIds.length > 0) {
+              fallbackReason = 'STEER_UNSUPPORTED';
             } else {
-              fallbackReason = outcome === 'no_active_turn' ? 'NO_ACTIVE_TURN' : 'STEER_UNSUPPORTED';
+              const steerPromptText = await buildSteerPromptContent(currentRun, steerText);
+              const outcome = models?.steer
+                ? await models.steer(activeRunId, { role: 'user', content: steerPromptText })
+                : 'unsupported';
+              if (outcome === 'steered') {
+                const refreshed = get(activeRunId);
+                if (refreshed && !terminal(refreshed.status)) {
+                  const msg = domains?.appendSteeredMessage?.(botId, sessionId, activeRunId, steerText, attachmentIds);
+                  const nextSteered = [
+                    ...(refreshed.steeredInputs ?? []),
+                    { id: msg?.id ?? randomUUID(), text: steerText, createdAt: now() },
+                  ];
+                  update(
+                    activeRunId,
+                    'steer_injected',
+                    { steeredInputs: nextSteered },
+                    { messageId: msg?.id, text: steerText.slice(0, 400) },
+                  );
+                  publish();
+                  return {
+                    delivery: 'steered',
+                    runId: activeRunId,
+                    ...(msg?.id ? { messageId: msg.id } : {}),
+                  } satisfies SteerDeliveryResult;
+                }
+                fallbackReason = 'ACTIVE_TURN_SETTLED';
+              } else {
+                fallbackReason = outcome === 'no_active_turn' ? 'NO_ACTIVE_TURN' : 'STEER_UNSUPPORTED';
+              }
             }
           }
         } else {
@@ -455,7 +463,11 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
           }
           const [activeRunId] = activeEntry;
           const currentRun = get(activeRunId);
-          if (!currentRun || (currentRun.status !== 'running' && currentRun.status !== 'dispatching')) {
+          if (
+            !currentRun ||
+            (currentRun.status !== 'running' && currentRun.status !== 'dispatching') ||
+            !canLiveSteerRun(currentRun)
+          ) {
             fallbackReason = 'INPUT_BOUNDARY_BUSY';
             return;
           }

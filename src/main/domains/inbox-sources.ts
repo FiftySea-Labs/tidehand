@@ -315,7 +315,9 @@ export const runsAndFailuresSourceProvider: InboxSourceProvider = {
         run.request.trigger === 'memory_review' ||
         run.request.trigger === 'memory_curation' ||
         run.request.trigger === 'flow_retrospective' ||
-        run.request.trigger === 'follow_up'
+        run.request.trigger === 'follow_up' ||
+        (run.request.trigger === 'proactive' &&
+          (run.request.origin?.kind === 'heartbeat_bootstrap' || run.request.origin?.kind === 'loop_capture'))
       ) {
         continue;
       }

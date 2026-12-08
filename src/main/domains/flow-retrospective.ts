@@ -729,7 +729,7 @@ export function createFlowRetrospective(deps: FlowRetrospectiveDeps) {
       parsed.rootCauseCategory === 'model_routing'
         ? { settingsRoute: 'settings/models' }
         : parsed.rootCauseCategory === 'external_dependency'
-          ? { settingsRoute: 'settings/capabilities' }
+          ? { settingsRoute: 'settings/mcp' }
           : undefined;
 
     const triggerReason = (prepared.metadata.triggerReason as FlowRetrospectiveTriggerReason) ?? 'consecutive_failures';

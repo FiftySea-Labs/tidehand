@@ -101,6 +101,26 @@ export interface BotRunLifecycleDeps {
   turnContextSessions?: TurnContextSessionStore;
 }
 
+export function isInternalProactiveReflectionRun(run: Pick<Run, 'request'>): boolean {
+  return (
+    run.request.trigger === 'proactive' &&
+    (run.request.origin?.kind === 'heartbeat_bootstrap' || run.request.origin?.kind === 'loop_capture')
+  );
+}
+
+export function resolveBotRunSessionId(run: Pick<Run, 'request'>): string | undefined {
+  if (typeof run.request.target.sessionId === 'string' && run.request.target.sessionId.trim()) {
+    return run.request.target.sessionId.trim();
+  }
+  if (isInternalProactiveReflectionRun(run)) {
+    const inputSessionId = run.request.input?.sessionId;
+    if (typeof inputSessionId === 'string' && inputSessionId.trim()) return inputSessionId.trim();
+    const originSessionId = run.request.origin?.sourceSessionId;
+    if (typeof originSessionId === 'string' && originSessionId.trim()) return originSessionId.trim();
+  }
+  return undefined;
+}
+
 export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
   const {
     store,
@@ -132,10 +152,13 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
 
   async function prepare(run: Run, options?: { referencedContextBlock?: string }): Promise<PreparedRun> {
     let bot = getActiveBot(run.request.executor.id);
-    const session = getSession(bot.id, text(run.request.target.sessionId, 'sessionId', 200), true);
-    autoCompactor.beginTurn(session.id);
-    if (await autoCompactor.awaitInFlight(session.id)) {
-      bot = getActiveBot(run.request.executor.id);
+    const isInternalReflection = isInternalProactiveReflectionRun(run);
+    const session = getSession(bot.id, text(resolveBotRunSessionId(run), 'sessionId', 200), true);
+    if (!isInternalReflection) {
+      autoCompactor.beginTurn(session.id);
+      if (await autoCompactor.awaitInFlight(session.id)) {
+        bot = getActiveBot(run.request.executor.id);
+      }
     }
     const input = run.request.input ?? {};
     const instruction = input.text ?? input.instruction ?? input.request;
@@ -741,7 +764,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       systemSegments,
       selection: activeSelection,
       sessionMode,
-      sessionRef: session.id,
+      sessionRef: isInternalReflection ? (run.request.target.reviewId ?? session.id) : session.id,
       contextFingerprint: computeBotContextFingerprint({
         botId: bot.id,
         version: bot.version,

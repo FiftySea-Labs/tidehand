@@ -93,7 +93,7 @@ export interface FlowRetrospectiveRepairContext {
   browserProfileKey?: string;
   browserProfileName?: string;
   browserDomain?: string;
-  settingsRoute?: 'settings/models' | 'settings/capabilities';
+  settingsRoute?: 'settings/models' | 'settings/mcp' | 'settings/capabilities';
 }
 
 export interface FlowOptimizationSuggestion extends Item {

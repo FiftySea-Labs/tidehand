@@ -54,7 +54,14 @@ const BOT_KEYED_TABLES = [
   'proactive_loop_capture_state',
 ] as const;
 
-const BOT_EXECUTOR_TABLES = ['capability_refs', 'mcp_server_optouts', 'grants', 'approval_rules'] as const;
+const BOT_EXECUTOR_TABLES = [
+  'capability_refs',
+  'skill_optouts',
+  'mcp_server_optouts',
+  'computer_use_optouts',
+  'grants',
+  'approval_rules',
+] as const;
 
 function isScheduleTargetingBot(
   sched: { owner?: { kind?: string; id?: string }; mode?: string; targetId?: string },
