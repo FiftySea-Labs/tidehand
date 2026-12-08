@@ -343,4 +343,17 @@ export const enDesktopOperations = defineMessages('desktop.operations', {
   'desktop.operations.enableTrustedAndRerun': 'Trust & rerun',
   'desktop.operations.enableTrustedAndRerunConfirm':
     'Switch "{name}" to Trusted mode and rerun now? Standard tools will run without pausing for approval; destructive actions still require confirmation.',
+  'desktop.operations.calendarAllEntities': 'All',
+  'desktop.operations.calendarFilterByEntity': 'Filter calendar by BOT or Flow',
+  'desktop.operations.calendarLegendMore': '+{count} more',
+  'desktop.operations.calendarLegendLess': 'Show less',
+  'desktop.operations.calendarDayTasksCount': '{count} scheduled',
+  'desktop.operations.calendarAddOnDate': 'New schedule on {date}',
+  'desktop.operations.calendarShowMoreTasks': 'Show {count} more on {date}',
+  'desktop.operations.calendarOnceBadge': 'Once',
+  'desktop.operations.calendarCloseDayPopover': 'Close day schedule list',
+  'desktop.operations.calendarTimeHourly': 'Hourly',
+  'desktop.operations.calendarTimeEveryHours': '{count}h',
+  'desktop.operations.calendarTimeEveryMinutes': '{count}m',
+  'desktop.operations.calendarTimeMulti': 'Multi',
 });

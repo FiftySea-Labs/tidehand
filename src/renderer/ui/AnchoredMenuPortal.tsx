@@ -19,6 +19,8 @@ export function AnchoredMenuPortal(
     anchorEl?: HTMLElement | null;
     anchorPoint?: AnchorPoint;
     class?: string;
+    role?: 'menu' | 'dialog';
+    ariaLabel?: string;
     align?: 'start' | 'end';
     minWidth?: number;
     maxHeight?: number;
@@ -33,25 +35,33 @@ export function AnchoredMenuPortal(
     openUpward: false,
   });
 
-  function resolveAnchorRect(): { top: number; bottom: number; left: number; right: number } | undefined {
-    if (props.anchorPoint) {
+  function resolveAnchorRect(
+    anchorEl: HTMLElement | null | undefined,
+    anchorPoint: AnchorPoint | undefined,
+  ): { top: number; bottom: number; left: number; right: number } | undefined {
+    if (anchorPoint) {
       return {
-        top: props.anchorPoint.y,
-        bottom: props.anchorPoint.y,
-        left: props.anchorPoint.x,
-        right: props.anchorPoint.x,
+        top: anchorPoint.y,
+        bottom: anchorPoint.y,
+        left: anchorPoint.x,
+        right: anchorPoint.x,
       };
     }
-    const el = props.anchorEl;
-    if (!el?.isConnected) return undefined;
-    const rect = el.getBoundingClientRect();
+    if (!anchorEl?.isConnected) return undefined;
+    const rect = anchorEl.getBoundingClientRect();
     return { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right };
   }
 
-  function reposition() {
-    const anchorRect = resolveAnchorRect();
+  function reposition(
+    anchorEl: HTMLElement | null | undefined,
+    anchorPoint: AnchorPoint | undefined,
+    align: 'start' | 'end' | undefined,
+    minWidthOpt: number | undefined,
+    maxHeightOpt: number | undefined,
+  ) {
+    const anchorRect = resolveAnchorRect(anchorEl, anchorPoint);
     if (!anchorRect) return;
-    const minWidth = props.minWidth ?? 196;
+    const minWidth = minWidthOpt ?? 196;
     const menuWidth = Math.max(minWidth, menuRef?.offsetWidth ?? minWidth);
     const menuHeight = menuRef?.scrollHeight || menuRef?.offsetHeight || 260;
     setPos(
@@ -61,24 +71,32 @@ export function AnchoredMenuPortal(
         menuHeight,
         viewportWidth: window.innerWidth,
         viewportHeight: window.innerHeight,
-        align: props.anchorPoint ? 'start' : (props.align ?? 'end'),
-        maxHeight: props.maxHeight ?? 360,
+        align: anchorPoint ? 'start' : (align ?? 'end'),
+        maxHeight: maxHeightOpt ?? 360,
       }),
     );
   }
 
   createEffect(
-    () => [props.open, props.anchorEl, props.anchorPoint?.x, props.anchorPoint?.y] as const,
-    ([isOpen]) => {
+    () =>
+      [
+        props.open,
+        props.anchorEl,
+        props.anchorPoint ? { x: props.anchorPoint.x, y: props.anchorPoint.y } : undefined,
+        props.align,
+        props.minWidth,
+        props.maxHeight,
+      ] as const,
+    ([isOpen, anchorEl, anchorPoint, align, minWidth, maxHeight]) => {
       if (!isOpen) return;
-      reposition();
-      const raf = requestAnimationFrame(() => reposition());
+      reposition(anchorEl, anchorPoint, align, minWidth, maxHeight);
+      const raf = requestAnimationFrame(() => reposition(anchorEl, anchorPoint, align, minWidth, maxHeight));
 
       const onPointerDown = (event: PointerEvent) => {
         const target = event.target as Node | null;
         if (!target) return;
         if (menuRef?.contains(target)) return;
-        if (props.anchorEl?.contains(target)) return;
+        if (anchorEl?.contains(target)) return;
         props.onClose();
       };
       const onScroll = (event: Event) => {
@@ -105,7 +123,8 @@ export function AnchoredMenuPortal(
       <Portal mount={props.anchorEl?.closest('dialog') ?? document.body}>
         <div
           ref={menuRef}
-          role="menu"
+          role={props.role ?? 'menu'}
+          aria-label={props.ariaLabel}
           data-anchored-menu-portal="true"
           class={['action-popover', 'anchored-menu-portal', pos().openUpward ? 'is-upward' : '', props.class ?? '']
             .filter(Boolean)

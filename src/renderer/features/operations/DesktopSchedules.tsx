@@ -1,7 +1,7 @@
-import { createMemo, createSignal, For, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import type { ObjectRef, Run } from '../../../shared/host';
 import { formatScheduleHuman } from '../../../shared/schedule-human';
-import { buildMonthCalendarGrid, buildSchedulesIcs } from '../../../shared/schedule-ics';
+import { buildSchedulesIcs } from '../../../shared/schedule-ics';
 import { createHostQuery, invoke, refreshHostViews, requestId } from '../../app/host';
 import { go, href } from '../../app/navigation';
 import { usePreferences } from '../../i18n/preferences';
@@ -12,18 +12,10 @@ import { Avatar } from '../bots/Avatar';
 import type { Bot } from '../bots/live-types';
 import { FlowAvatar } from '../flows/FlowAvatar';
 import type { Flow } from '../flows/live-types';
+import { ScheduleCalendarView } from './ScheduleCalendarView';
 import { ScheduleEditor } from './ScheduleEditor';
 import type { Occurrence, Schedule, ScheduleListResult } from './live-types';
-
-const WEEKDAY_HEADER_KEYS = [
-  'schedule.weekday.short.0',
-  'schedule.weekday.short.1',
-  'schedule.weekday.short.2',
-  'schedule.weekday.short.3',
-  'schedule.weekday.short.4',
-  'schedule.weekday.short.5',
-  'schedule.weekday.short.6',
-] as const;
+import { resolveScheduleIssue } from './schedule-calendar-utils';
 
 type ScheduleModeFilter = 'all' | 'bot' | 'flow';
 
@@ -78,9 +70,15 @@ export function DesktopSchedules(props: {
   const [modeFilter, setModeFilter] = createSignal<ScheduleModeFilter>('all');
   const [busyIds, setBusyIds] = createSignal<ReadonlySet<string>>(new Set());
   const [rowError, setRowError] = createSignal<unknown>();
-  const now = new Date();
-  const [cursor, setCursor] = createSignal({ year: now.getFullYear(), month: now.getMonth() });
+  const [quickAddDate, setQuickAddDate] = createSignal<string | undefined>();
   const localTimeZone = resolveLocalTimeZone();
+
+  createEffect(
+    () => props.id,
+    (id) => {
+      if (id !== 'new') setQuickAddDate(undefined);
+    },
+  );
 
   const botsById = createMemo(() => new Map(props.bots.map((item) => [item.id, item])));
   const flowsById = createMemo(() => new Map(props.flows.map((item) => [item.id, item])));
@@ -94,8 +92,6 @@ export function DesktopSchedules(props: {
     const matched = mode === 'all' ? rules() : rules().filter((item) => item.mode === mode);
     return sortSchedulesForList(matched);
   });
-
-  const calendarCells = () => buildMonthCalendarGrid(cursor().year, cursor().month, rules());
 
   async function toggleScheduleEnabled(item: Schedule, enabled: boolean) {
     if (busyIds().has(item.id)) return;
@@ -142,22 +138,17 @@ export function DesktopSchedules(props: {
   function occurrenceIssueBadge(
     occ: Occurrence | undefined,
   ): { label: string; tone: 'danger' | 'warning' } | undefined {
-    if (!occ) return undefined;
-    if (occ.runStatus === 'failed') return { label: t('desktop.operations.scheduleLastFailed'), tone: 'danger' };
-    if (occ.status === 'blocked') return { label: t('desktop.operations.scheduleLastBlocked'), tone: 'warning' };
-    if (occ.status === 'missed') return { label: t('desktop.operations.scheduleLastMissed'), tone: 'warning' };
-    if (occ.status === 'skipped') return { label: t('desktop.operations.scheduleLastSkipped'), tone: 'warning' };
-    return undefined;
-  }
-
-  function stepMonth(delta: number) {
-    const d = new Date(cursor().year, cursor().month + delta, 1);
-    setCursor({ year: d.getFullYear(), month: d.getMonth() });
-  }
-
-  function resetToday() {
-    const d = new Date();
-    setCursor({ year: d.getFullYear(), month: d.getMonth() });
+    const issue = resolveScheduleIssue(occ);
+    if (!issue) return undefined;
+    const labelKey =
+      issue.kind === 'failed'
+        ? 'desktop.operations.scheduleLastFailed'
+        : issue.kind === 'blocked'
+          ? 'desktop.operations.scheduleLastBlocked'
+          : issue.kind === 'missed'
+            ? 'desktop.operations.scheduleLastMissed'
+            : 'desktop.operations.scheduleLastSkipped';
+    return { label: t(labelKey), tone: issue.tone };
   }
 
   function exportIcs() {
@@ -173,16 +164,18 @@ export function DesktopSchedules(props: {
     setTimeout(() => URL.revokeObjectURL(url), 1_000);
   }
 
-  const monthHeading = () => {
-    const d = new Date(cursor().year, cursor().month, 1);
-    return new Intl.DateTimeFormat(t('desktop.operations.enUs'), {
-      year: 'numeric',
-      month: 'long',
-    }).format(d);
-  };
+  function handleQuickAddDate(isoDate: string) {
+    setQuickAddDate(isoDate);
+    props.onNew();
+  }
+
+  function closeNewScheduleModal() {
+    setQuickAddDate(undefined);
+    go('schedules');
+  }
 
   return (
-    <section class="page">
+    <section class={['page', { 'page--calendar': !current() && viewMode() === 'calendar' }]}>
       <Loading active={list.loading()} />
       <ErrorNotice error={list.error() ?? rowError()} onRetry={list.refresh} />
       <Show
@@ -207,7 +200,14 @@ export function DesktopSchedules(props: {
                       {t('desktop.operations.exportIcs')}
                     </Action>
                   </Show>
-                  <Action primary icon="plus" onClick={props.onNew}>
+                  <Action
+                    primary
+                    icon="plus"
+                    onClick={() => {
+                      setQuickAddDate(undefined);
+                      props.onNew();
+                    }}
+                  >
                     {t('desktop.base.newSchedule')}
                   </Action>
                 </>
@@ -221,69 +221,31 @@ export function DesktopSchedules(props: {
                 </Show>
               }
             >
+              <div class="schedule-list-toolbar">
+                <ChoiceGroup<ScheduleModeFilter>
+                  label={t('desktop.base.mode')}
+                  value={modeFilter()}
+                  onChange={setModeFilter}
+                  items={[
+                    { value: 'all', label: `${t('desktop.base.all')} ${rules().length}` },
+                    { value: 'bot', label: `${t('desktop.base.botMode')} ${botScheduleCount()}` },
+                    { value: 'flow', label: `${t('desktop.base.flowMode')} ${flowScheduleCount()}` },
+                  ]}
+                />
+              </div>
               <Show
                 when={viewMode() === 'list'}
                 fallback={
-                  <div class="schedule-calendar">
-                    <div class="schedule-cal-bar">
-                      <strong class="schedule-cal-month">{monthHeading()}</strong>
-                      <div class="schedule-cal-nav">
-                        <Action onClick={() => stepMonth(-1)}>{t('desktop.operations.prev')}</Action>
-                        <Action onClick={resetToday}>{t('desktop.operations.today')}</Action>
-                        <Action onClick={() => stepMonth(1)}>{t('desktop.operations.next')}</Action>
-                      </div>
-                    </div>
-                    <div class="schedule-cal-grid" role="grid" aria-label={monthHeading()}>
-                      <For each={WEEKDAY_HEADER_KEYS}>
-                        {(key) => (
-                          <div class="schedule-cal-weekday" role="columnheader">
-                            {t(key)}
-                          </div>
-                        )}
-                      </For>
-                      <For each={calendarCells()}>
-                        {(cell) => (
-                          <div
-                            class={['schedule-cal-cell', { 'is-outside': !cell.inMonth, 'is-today': cell.isToday }]}
-                            role="gridcell"
-                          >
-                            <span class="schedule-cal-day">{cell.day}</span>
-                            <div class="schedule-cal-items">
-                              <For each={cell.rules.slice(0, 3)}>
-                                {(rule) => (
-                                  <a
-                                    class={['schedule-cal-pill', { 'is-paused': !rule.enabled }]}
-                                    href={href(`schedules/${rule.id}`)}
-                                    title={`${rule.name} · ${formatScheduleHuman(rule, language())}`}
-                                  >
-                                    <span class="schedule-cal-time">{rule.time || '—'}</span>
-                                    <span class="schedule-cal-name">{rule.name}</span>
-                                  </a>
-                                )}
-                              </For>
-                              <Show when={cell.rules.length > 3}>
-                                <span class="schedule-cal-more">+{cell.rules.length - 3}</span>
-                              </Show>
-                            </div>
-                          </div>
-                        )}
-                      </For>
-                    </div>
-                  </div>
+                  <ScheduleCalendarView
+                    rules={filteredRules()}
+                    botsById={botsById()}
+                    flowsById={flowsById()}
+                    latestBySchedule={latestBySchedule()}
+                    localTimeZone={localTimeZone}
+                    onQuickAddDate={handleQuickAddDate}
+                  />
                 }
               >
-                <div class="schedule-list-toolbar">
-                  <ChoiceGroup<ScheduleModeFilter>
-                    label={t('desktop.base.mode')}
-                    value={modeFilter()}
-                    onChange={setModeFilter}
-                    items={[
-                      { value: 'all', label: `${t('desktop.base.all')} ${rules().length}` },
-                      { value: 'bot', label: `${t('desktop.base.botMode')} ${botScheduleCount()}` },
-                      { value: 'flow', label: `${t('desktop.base.flowMode')} ${flowScheduleCount()}` },
-                    ]}
-                  />
-                </div>
                 <Show
                   when={filteredRules().length > 0}
                   fallback={<Empty icon="calendar" compact label={t('desktop.operations.noMatchingSchedules')} />}
@@ -412,12 +374,16 @@ export function DesktopSchedules(props: {
         )}
       </Show>
       <Show when={props.id === 'new'}>
-        <Modal title={t('desktop.base.newSchedule')} onClose={() => go('schedules')}>
+        <Modal title={t('desktop.base.newSchedule')} onClose={closeNewScheduleModal}>
           <ScheduleEditor
             bots={props.bots}
             flows={props.flows}
             owner={props.newOwner}
-            onSave={(item) => go(`schedules/${item.id}`)}
+            defaultDate={quickAddDate()}
+            onSave={(item) => {
+              setQuickAddDate(undefined);
+              go(`schedules/${item.id}`);
+            }}
           />
         </Modal>
       </Show>
