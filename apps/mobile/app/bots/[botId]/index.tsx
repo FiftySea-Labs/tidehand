@@ -317,6 +317,7 @@ export default function BotChatScreen() {
   );
 
   const bot = bots.find((b) => b.id === botId);
+  const handleUpgradeBotTrusted = useBotTrustUpgradeHandler(bot);
   const ownerAccess = isOwnerAcl(effectiveAcl);
   const canChat = canChatWithBot(effectiveAcl, botId);
   const canCreateSession = canCreateBotSession(effectiveAcl, botId);
@@ -1060,7 +1061,7 @@ export default function BotChatScreen() {
             onUndoControlAction={handleUndoControlAction}
             onOpenExecutorInspector={handleOpenExecutorInspector}
             onRespondAttention={respondAttention}
-            onUpgradeTrusted={useBotTrustUpgradeHandler(bot)}
+            onUpgradeTrusted={handleUpgradeBotTrusted}
             onLoadAttentionFullPayload={getAttentionFullPayload}
             onRespondSwitchOffer={respondSwitchOffer}
             onProactiveFeedbackAction={async (input) => {

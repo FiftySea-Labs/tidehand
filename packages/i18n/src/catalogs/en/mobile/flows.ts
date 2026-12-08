@@ -239,4 +239,5 @@ export const enMobileFlows = defineMessages('mobile.flows', {
   'mobile.flows.rollbackElevateTitle': 'Restore higher-permission version?',
   'mobile.flows.rollbackElevateMessage':
     'Restoring v{version} raises this Flow’s permissions on your Mac host. Confirm to continue.',
+  'mobile.flows.restoreConfirm': 'Restore',
 });

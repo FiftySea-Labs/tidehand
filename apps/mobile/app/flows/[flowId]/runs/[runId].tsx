@@ -39,6 +39,7 @@ import {
   redactFlowRunInput,
   resolveFlowRunDisplayError,
 } from '../../../../src/features/flows/flowRunDetailHelpers';
+import { matchesAttentionUpgradeTarget } from '../../../../src/features/attention/trustUpgradeEligibility';
 import {
   buildFlowPrivilegeSaveInput,
   extractUnattendedBlocked,
@@ -640,7 +641,7 @@ export default function FlowRunDetailScreen() {
             onLoadFullPayload={getAttentionFullPayload}
             onRespondSwitchOffer={respondSwitchOffer}
             onUpgradeTrusted={
-              canTrustFlow
+              canTrustFlow && flow && matchesAttentionUpgradeTarget(item.details, { kind: 'flow', id: flow.id })
                 ? async () => {
                     const upgraded = await upgradeFlowToTrusted();
                     if (!upgraded) return;

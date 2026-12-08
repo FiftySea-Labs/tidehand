@@ -607,6 +607,15 @@ export function FlowEditorModal(props: {
                 trackColor={{ false: theme.colors.quiet, true: theme.colors.action }}
               />
             </View>
+
+            {!canElevate &&
+            ((isEdit ? (props.flow?.permissionPolicy ?? 'workspace_auto') : 'workspace_auto') !== 'trusted' ||
+              !(isEdit && props.flow?.allowShell === true) ||
+              !(isEdit && props.flow?.allowWorkspaceWrite === true)) ? (
+              <Text style={{ color: theme.colors.muted, fontSize: 11.5, lineHeight: 16 }}>
+                {tMobile(props.language, 'mobile.bots.upgradeHostToElevatePrivilege')}
+              </Text>
+            ) : null}
           </View>
         ) : null}
 

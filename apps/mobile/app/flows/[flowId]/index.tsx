@@ -36,6 +36,7 @@ import type {
   MobileTurnChangeSetDetail,
   MobileTurnChangeSetSummary,
 } from '../../../src/features/files/diffAndFilesStore';
+import { matchesAttentionUpgradeTarget } from '../../../src/features/attention/trustUpgradeEligibility';
 import {
   buildAddStepGraphOps,
   filterFlowRuns,
@@ -818,7 +819,8 @@ export default function FlowDetailScreen() {
                   allowManageFlow &&
                   allowElevatePrivilege &&
                   flow &&
-                  (flow.permissionPolicy ?? 'workspace_auto') !== 'trusted'
+                  (flow.permissionPolicy ?? 'workspace_auto') !== 'trusted' &&
+                  matchesAttentionUpgradeTarget(item.details, { kind: 'flow', id: flow.id })
                     ? () =>
                         runFlowUpgradeTrustedAndAllow({
                           flow,

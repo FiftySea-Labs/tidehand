@@ -235,4 +235,5 @@ export const zhCNMobileFlows = defineTranslation(enMobileFlows, {
   'mobile.flows.unattendedBlockedNoticeWithDomain': '后台无人值守运行受阻：{tool}（{domain}）需要权限授权。',
   'mobile.flows.rollbackElevateTitle': '还原更高权限的版本？',
   'mobile.flows.rollbackElevateMessage': '还原至 v{version} 将提高该流程在 Mac 主机上的权限，请确认后继续。',
+  'mobile.flows.restoreConfirm': '还原',
 });

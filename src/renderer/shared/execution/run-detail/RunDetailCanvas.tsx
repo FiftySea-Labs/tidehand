@@ -300,6 +300,9 @@ export function RunDetailCanvas(props: {
       ? (props.run.request.origin.scheduleId as string)
       : undefined;
 
+  const canAutoRerunAfterTrust = () =>
+    Boolean(props.onRerun || isFlowRun() || scheduleId() || props.run.request.target.sessionId);
+
   const canRetryDirectly = () => {
     if (isActive()) return false;
     if (isFlowRun()) return !props.flow?.archived;
@@ -717,7 +720,11 @@ export function RunDetailCanvas(props: {
                     onClick={() => setConfirmTrustAndRerun(true)}
                   >
                     <Icon name="shield" />
-                    <span>{t('desktop.operations.enableTrustedAndRerun')}</span>
+                    <span>
+                      {canAutoRerunAfterTrust()
+                        ? t('desktop.operations.enableTrustedAndRerun')
+                        : t('desktop.bots.enableTrustedPolicy')}
+                    </span>
                   </button>
                 </Show>
                 <Show
@@ -905,13 +912,44 @@ export function RunDetailCanvas(props: {
                       } else if (isFlowRun()) {
                         await invoke('flows.rerun', { runId: props.run.id });
                         refreshHostViews();
+                      } else if (scheduleId()) {
+                        const schedRes = await invoke<{ rules?: Array<{ id: string; version: number }> }>(
+                          'schedules.list',
+                        );
+                        const rule = schedRes?.rules?.find((r) => r.id === scheduleId());
+                        if (rule) {
+                          const res = await invoke<{ runId?: string; id?: string }>('schedules.runNow', {
+                            id: rule.id,
+                            expectedVersion: rule.version,
+                            requestId: requestId(),
+                          });
+                          refreshHostViews();
+                          const nextRunId = res?.runId ?? res?.id;
+                          if (nextRunId) {
+                            if (props.onSelectRun) props.onSelectRun(nextRunId);
+                            else go(`runs/${nextRunId}`);
+                          }
+                        }
+                      } else if (props.run.request.target.sessionId) {
+                        const res = await invoke<{ runId?: string }>('conversations.retry', {
+                          botId: executorId(),
+                          runId: props.run.id,
+                          requestId: requestId(),
+                        });
+                        refreshHostViews();
+                        if (res?.runId) {
+                          if (props.onSelectRun) props.onSelectRun(res.runId);
+                          else go(`runs/${res.runId}`);
+                        }
                       }
                     },
                     () => refreshHostViews(),
                   );
                 }}
               >
-                {t('desktop.operations.enableTrustedAndRerun')}
+                {canAutoRerunAfterTrust()
+                  ? t('desktop.operations.enableTrustedAndRerun')
+                  : t('desktop.bots.enableTrustedPolicy')}
               </Action>
             </div>
           </div>

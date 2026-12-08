@@ -11,6 +11,7 @@ import {
 import * as Haptics from 'expo-haptics';
 import { LegendList } from '@legendapp/list';
 import type { A2uiSurfaceActionInput, MobileAttentionItem } from '../features/attention/attentionStore';
+import { matchesAttentionUpgradeTarget } from '../features/attention/trustUpgradeEligibility';
 import type { MobileChatAttachment, MobileChatMessage, MobileFailedRunSummary } from '../features/bots/botChatStore';
 import type { MobileControlActionRecord } from '../features/bots/controlAndInsightsStore';
 import type { MobileStreamingMode } from '../features/bots/modelSelection';
@@ -707,7 +708,12 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
               language={props.language}
               compact
               onRespond={props.onRespondAttention}
-              onUpgradeTrusted={props.onUpgradeTrusted ? () => props.onUpgradeTrusted!(activeAttention.id) : undefined}
+              onUpgradeTrusted={
+                props.onUpgradeTrusted &&
+                matchesAttentionUpgradeTarget(activeAttention.details, { kind: 'bot', id: props.botId })
+                  ? () => props.onUpgradeTrusted!(activeAttention.id)
+                  : undefined
+              }
               onLoadFullPayload={props.onLoadAttentionFullPayload}
               onRespondSwitchOffer={props.onRespondSwitchOffer}
             />

@@ -241,7 +241,8 @@ export function FlowInspector(props: {
   }
 
   function requestRollback(targetVersion: number) {
-    const snap = displayed();
+    const snap = historical.data();
+    if (historical.loading() || !snap || snap.version !== targetVersion) return;
     const widensPrivilege =
       policyRank(snap.permissionPolicy ?? 'workspace_auto') > policyRank(policy()) ||
       (snap.allowShell === true && props.flow.allowShell !== true) ||
@@ -428,7 +429,12 @@ export function FlowInspector(props: {
                           <button
                             type="button"
                             class="inspector-subpage-restore"
-                            disabled={action.pending()}
+                            disabled={
+                              action.pending() ||
+                              historical.loading() ||
+                              !historical.data() ||
+                              historical.data()?.version !== targetVer()
+                            }
                             onClick={() => requestRollback(targetVer())}
                           >
                             {t('desktop.flows.restoreVersionAs', { version: props.flow.version + 1 })}

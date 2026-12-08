@@ -32,7 +32,7 @@ import {
   resolveMobileAttentionSourceIds,
 } from '../features/attention/lineageHelpers';
 import { canUpgradeAttentionToTrusted } from '../features/attention/trustUpgradeEligibility';
-import { AttentionSecondaryApprovalPills } from './attention/AttentionTrustUpgradeButton';
+import { AttentionSecondaryApprovalPills, useAttentionActionGuard } from './attention/AttentionTrustUpgradeButton';
 import { readCurrentDeviceLocation } from '../features/location/locationClient';
 import {
   isSessionCityLocationAllowed,
@@ -86,7 +86,7 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
   const [askMultis, setAskMultis] = useState<Record<string, string[]>>({});
   const [askTexts, setAskTexts] = useState<Record<string, string>>({});
   const [askOthers, setAskOthers] = useState<Record<string, string>>({});
-  const [submitting, setSubmitting] = useState(false);
+  const { submitting, setSubmitting, actionError, runGuarded } = useAttentionActionGuard(language);
   const [locating, setLocating] = useState(false);
   const [locationError, setLocationError] = useState<string | null>(null);
   const [manualLocationMode, setManualLocationMode] = useState(false);
@@ -333,28 +333,21 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
   });
 
   async function handleApproval(decision: 'allow' | 'deny', rememberForSession = false) {
-    if (submitting) return;
-    if (decision === 'allow' && isTruncatedLocked) return;
+    if (submitting || (decision === 'allow' && isTruncatedLocked)) return;
     if (decision === 'allow' && highRisk && !armedHighRisk) {
-      if (Platform.OS === 'ios') {
+      if (Platform.OS === 'ios')
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
-      }
       setArmedHighRisk(true);
       return;
     }
-    setSubmitting(true);
-    try {
-      if (Platform.OS === 'ios') {
-        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-      }
+    await runGuarded(async () => {
+      if (Platform.OS === 'ios') void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
       setArmedHighRisk(false);
       await props.onRespond(item.id, decision, {
         confirmedHighRisk: decision === 'allow' && highRisk,
         ...(rememberForSession && decision === 'allow' && canRememberForSession ? { rememberForSession: true } : {}),
       });
-    } finally {
-      setSubmitting(false);
-    }
+    });
   }
 
   const headerTitle = resolveMobileAttentionHeaderTitle({
@@ -1479,10 +1472,11 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
               </Pressable>
             </View>
 
-            {!isTruncatedLocked && (canRememberForSession || canUpgradeTrusted) ? (
+            {!isTruncatedLocked && (canRememberForSession || canUpgradeTrusted || actionError) ? (
               <AttentionSecondaryApprovalPills
                 language={language}
                 disabled={submitting}
+                errorText={actionError}
                 sessionRememberLabel={
                   canRememberForSession
                     ? sessionScope
@@ -1491,7 +1485,11 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
                     : undefined
                 }
                 onRememberForSession={canRememberForSession ? () => void handleApproval('allow', true) : undefined}
-                onUpgradeTrusted={canUpgradeTrusted ? props.onUpgradeTrusted : undefined}
+                onUpgradeTrusted={
+                  canUpgradeTrusted && props.onUpgradeTrusted
+                    ? () => void runGuarded(() => props.onUpgradeTrusted!())
+                    : undefined
+                }
               />
             ) : null}
           </View>

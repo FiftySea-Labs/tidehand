@@ -551,23 +551,24 @@ export function createCoreSettings(
       const body = redactOutboundText(params.body).replace(/\s+/g, ' ').trim().slice(0, 180);
       if (!title || !body) return;
       let dispose: (() => void) | undefined;
+      let closed = false;
+      const cleanup = () => {
+        closed = true;
+        if (dispose) activeClosers.delete(dispose);
+      };
       dispose = hooks.notify.show({
         title,
         body,
         silent: prefs.sound === false,
         onShow: () => {},
-        onFailed: () => {
-          if (dispose) activeClosers.delete(dispose);
-        },
-        onClose: () => {
-          if (dispose) activeClosers.delete(dispose);
-        },
+        onFailed: cleanup,
+        onClose: cleanup,
         onClick: () => {
-          if (dispose) activeClosers.delete(dispose);
+          cleanup();
           navigate(params.path);
         },
       });
-      activeClosers.add(dispose);
+      if (!closed) activeClosers.add(dispose);
     },
     get,
     getQuietHours: () => get().quietHours ?? DEFAULT_QUIET_HOURS,

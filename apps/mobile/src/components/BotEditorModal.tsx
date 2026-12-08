@@ -40,7 +40,8 @@ const AVATAR_COLOR_PRESETS = [
  * Minimalist Create / Edit / Archive BOT modal (`remote.botCreate`, `remote.botUpdate`,
  * `remote.botArchive`), strictly respecting mobile security boundaries:
  * - Zero host path inputs (host provisions isolated workspace automatically);
- * - Monotonic permission tightening only (`trusted -> workspace_auto -> ask`);
+ * - Supports full three-tier permission management and Shell toggle for authorized Owners,
+ *   while degrading to monotonic tightening on legacy hosts and locking non-Owner dedicated BOTs;
  * - Supports Owner full edit and M18 dedicated BOT self-service.
  */
 export function BotEditorModal(props: {
@@ -534,6 +535,14 @@ export function BotEditorModal(props: {
                     trackColor={{ false: theme.colors.quiet, true: theme.colors.action }}
                   />
                 </View>
+
+                {!canElevate &&
+                ((isEdit ? (props.bot?.permissionPolicy ?? 'workspace_auto') : 'workspace_auto') !== 'trusted' ||
+                  !(isEdit && props.bot?.allowShell !== false)) ? (
+                  <Text style={{ color: theme.colors.muted, fontSize: 11.5, lineHeight: 16 }}>
+                    {tMobile(props.language, 'mobile.bots.upgradeHostToElevatePrivilege')}
+                  </Text>
+                ) : null}
               </>
             ) : null}
 

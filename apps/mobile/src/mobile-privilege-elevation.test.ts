@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { REMOTE_PRIVILEGE_ELEVATE_CAPABILITY, type EffectiveAclView } from '@tidehand/remote-protocol';
-import { canUpgradeAttentionToTrusted } from './features/attention/trustUpgradeEligibility';
+import {
+  canUpgradeAttentionToTrusted,
+  matchesAttentionUpgradeTarget,
+} from './features/attention/trustUpgradeEligibility';
 import { buildFlowPrivilegeSaveInput, extractUnattendedBlocked } from './features/flows/flowPrivilegeHelpers';
 import { normalizeMobileFlow } from './features/flows/flowStore';
 import { canElevateRemotePrivilege } from './features/security/aclPermissions';
@@ -135,4 +138,60 @@ test('canUpgradeAttentionToTrusted honors safety floors and allows eligible tool
   assert.equal(canUpgradeAttentionToTrusted({ ...base, details: { type: 'computer_use' } }), false);
   assert.equal(canUpgradeAttentionToTrusted({ ...base, details: { safetyFloorCategory: 'sensitive_app' } }), false);
   assert.equal(canUpgradeAttentionToTrusted({ ...base, delegatedToOwner: true }), false);
+});
+
+test('matchesAttentionUpgradeTarget blocks cross-entity delegations from elevating outer BOT or Flow', () => {
+  // Direct BOT match succeeds; delegated Flow or sub-BOT mismatch fails
+  assert.equal(
+    matchesAttentionUpgradeTarget(
+      { executor: { kind: 'bot', id: 'bot-a' }, botId: 'bot-a' },
+      { kind: 'bot', id: 'bot-a' },
+    ),
+    true,
+  );
+  assert.equal(
+    matchesAttentionUpgradeTarget(
+      { executor: { kind: 'flow', id: 'flow-b' }, botId: 'bot-a' },
+      { kind: 'bot', id: 'bot-a' },
+    ),
+    false,
+  );
+  assert.equal(
+    matchesAttentionUpgradeTarget(
+      { executor: { kind: 'bot', id: 'bot-child' }, botId: 'bot-a' },
+      { kind: 'bot', id: 'bot-a' },
+    ),
+    false,
+  );
+  assert.equal(
+    matchesAttentionUpgradeTarget({ flowId: 'flow-b', botId: 'bot-a' }, { kind: 'bot', id: 'bot-a' }),
+    false,
+  );
+
+  // Direct Flow match succeeds; object_call child BOT or flow_call child Flow mismatch fails
+  assert.equal(
+    matchesAttentionUpgradeTarget(
+      { executor: { kind: 'flow', id: 'flow-x' }, flowId: 'flow-x' },
+      { kind: 'flow', id: 'flow-x' },
+    ),
+    true,
+  );
+  assert.equal(
+    matchesAttentionUpgradeTarget(
+      { executor: { kind: 'bot', id: 'bot-sub' }, flowId: 'flow-x' },
+      { kind: 'flow', id: 'flow-x' },
+    ),
+    false,
+  );
+  assert.equal(
+    matchesAttentionUpgradeTarget(
+      { executor: { kind: 'flow', id: 'flow-child' }, flowId: 'flow-x' },
+      { kind: 'flow', id: 'flow-x' },
+    ),
+    false,
+  );
+  assert.equal(
+    matchesAttentionUpgradeTarget({ botId: 'bot-sub', flowId: 'flow-x' }, { kind: 'flow', id: 'flow-x' }),
+    false,
+  );
 });

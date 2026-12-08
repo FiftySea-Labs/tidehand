@@ -2,7 +2,7 @@ import { RemoteProtocolError } from '@tidehand/remote-protocol';
 import { useEffect, useState } from 'react';
 import { Alert, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 import { useRemoteActions } from '../context/RemoteAppContext';
-import { canElevateRemotePrivilege } from '../features/security/aclPermissions';
+import { canElevateRemotePrivilege, formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useHostSessionStore } from '../stores/remoteStores';
 import { useMobileTheme } from '../theme/ThemeProvider';
@@ -51,13 +51,13 @@ export function confirmMobileTrustedMode(entityKind: 'bot' | 'flow', language: M
 }
 
 export function useBotTrustUpgradeHandler(
-  bot: { id: string; version?: number; permissionPolicy?: string } | undefined,
+  bot: { id: string; version?: number; permissionPolicy?: string; archived?: boolean } | undefined,
 ): ((attentionId: string) => Promise<void>) | undefined {
   const language = useHostSessionStore((s) => s.language);
   const effectiveAcl = useHostSessionStore((s) => s.effectiveAcl);
   const hostCapabilities = useHostSessionStore((s) => s.hostCapabilities);
   const { updateBot, respondAttention } = useRemoteActions();
-  if (!bot || typeof bot.version !== 'number' || bot.permissionPolicy === 'trusted') return undefined;
+  if (!bot || bot.archived || typeof bot.version !== 'number' || bot.permissionPolicy === 'trusted') return undefined;
   if (!canElevateRemotePrivilege(effectiveAcl, hostCapabilities)) return undefined;
   const botVersion = bot.version;
   return async (attentionId) => {
@@ -106,7 +106,7 @@ export function confirmMobileFlowRollbackElevation(version: number, language: Mo
       [
         { text: tMobile(language, 'common.action.cancel'), style: 'cancel', onPress: () => resolve(false) },
         {
-          text: tMobile(language, 'mobile.bots.enableConfirm'),
+          text: tMobile(language, 'mobile.flows.restoreConfirm'),
           style: 'destructive',
           onPress: () => resolve(true),
         },
@@ -130,7 +130,7 @@ export function confirmMobileCapabilityEnable(
       [
         { text: tMobile(language, 'common.action.cancel'), style: 'cancel', onPress: () => resolve(false) },
         {
-          text: tMobile(language, 'mobile.bots.enableConfirm'),
+          text: tMobile(language, 'mobile.flows.restoreConfirm'),
           style: 'destructive',
           onPress: () => resolve(true),
         },
@@ -299,7 +299,7 @@ export function EntityPermissionSheet(props: {
       });
       props.onClose();
     } catch (err) {
-      setErrorText(err instanceof Error ? err.message : String(err));
+      setErrorText(formatRemoteErrorMessage(err, props.language));
     } finally {
       setBusy(false);
     }
@@ -357,6 +357,16 @@ export function EntityPermissionSheet(props: {
               trackColor={{ false: theme.colors.quiet, true: theme.colors.action }}
             />
           </View>
+        ) : null}
+
+        {props.canEdit &&
+        !props.canElevate &&
+        (props.policy !== 'trusted' ||
+          !props.allowShell ||
+          (props.entityKind === 'flow' && props.allowWorkspaceWrite !== true)) ? (
+          <Text style={{ color: theme.colors.muted, fontSize: 12, lineHeight: 17 }}>
+            {tMobile(props.language, 'mobile.bots.upgradeHostToElevatePrivilege')}
+          </Text>
         ) : null}
 
         <Pressable

@@ -1,7 +1,33 @@
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { Pressable, StyleSheet, Text } from 'react-native';
+import { formatRemoteErrorMessage } from '../../features/security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { useMobileTheme } from '../../theme/ThemeProvider';
+
+/**
+ * Shared submission lock and localized error state for AttentionCard primary and
+ * secondary approval actions so concurrent clicks are prevented and rejected
+ * requests surface cleanly inline instead of triggering unhandled rejections.
+ */
+export function useAttentionActionGuard(language: MobileLanguage) {
+  const [submitting, setSubmitting] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const runGuarded = useCallback(
+    async (fn: () => Promise<void>) => {
+      setSubmitting(true);
+      setActionError(null);
+      try {
+        await fn();
+      } catch (err) {
+        setActionError(formatRemoteErrorMessage(err, language));
+      } finally {
+        setSubmitting(false);
+      }
+    },
+    [language],
+  );
+  return { submitting, setSubmitting, actionError, runGuarded };
+}
 
 /**
  * Secondary approval action pills rendered below primary Deny / Allow buttons:
@@ -10,27 +36,17 @@ import { useMobileTheme } from '../../theme/ThemeProvider';
 export function AttentionSecondaryApprovalPills(props: {
   language: MobileLanguage;
   disabled: boolean;
+  errorText?: string | null;
   sessionRememberLabel?: string;
   onRememberForSession?: () => void;
-  onUpgradeTrusted?: () => Promise<void>;
+  onUpgradeTrusted?: () => void;
 }) {
   const { theme } = useMobileTheme();
-  const [upgrading, setUpgrading] = useState(false);
-  const busy = props.disabled || upgrading;
-  async function handleUpgrade() {
-    if (busy || !props.onUpgradeTrusted) return;
-    setUpgrading(true);
-    try {
-      await props.onUpgradeTrusted();
-    } finally {
-      setUpgrading(false);
-    }
-  }
   return (
     <>
       {props.sessionRememberLabel && props.onRememberForSession ? (
         <Pressable
-          disabled={busy}
+          disabled={props.disabled}
           onPress={props.onRememberForSession}
           style={[styles.button, { borderColor: theme.colors.fieldBorder, borderRadius: theme.radius.pill }]}
         >
@@ -41,8 +57,8 @@ export function AttentionSecondaryApprovalPills(props: {
       ) : null}
       {props.onUpgradeTrusted ? (
         <Pressable
-          disabled={busy}
-          onPress={() => void handleUpgrade()}
+          disabled={props.disabled}
+          onPress={props.onUpgradeTrusted}
           testID="attentionCard.trustAndAllowButton"
           style={[styles.button, { borderColor: theme.colors.fieldBorder, borderRadius: theme.radius.pill }]}
         >
@@ -50,6 +66,9 @@ export function AttentionSecondaryApprovalPills(props: {
             {tMobile(props.language, 'mobile.bots.trustAndAllow')}
           </Text>
         </Pressable>
+      ) : null}
+      {props.errorText ? (
+        <Text style={[styles.errorText, { color: theme.colors.dangerFg }]}>{props.errorText}</Text>
       ) : null}
     </>
   );
@@ -66,5 +85,9 @@ const styles = StyleSheet.create({
   label: {
     fontSize: 12.5,
     fontWeight: '500',
+  },
+  errorText: {
+    fontSize: 12,
+    lineHeight: 17,
   },
 });

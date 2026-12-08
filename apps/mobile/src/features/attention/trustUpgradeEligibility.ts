@@ -26,6 +26,39 @@ const NON_UPGRADEABLE_APPROVAL_REASONS = new Set([
 ]);
 
 /**
+ * Verifies that a pending approval item actually belongs to the target BOT or Flow
+ * before offering a one-tap "Trust & allow" elevation, preventing cross-entity
+ * delegations (BOT -> Flow, BOT -> sub-BOT, Flow -> object_call BOT / flow_call sub-Flow)
+ * from elevating the wrong outer entity.
+ */
+export function matchesAttentionUpgradeTarget(
+  details: Record<string, unknown> | undefined,
+  target: { kind: 'bot' | 'flow'; id: string },
+): boolean {
+  if (!details || !target.id) return false;
+  const executor =
+    details.executor && typeof details.executor === 'object' && !Array.isArray(details.executor)
+      ? (details.executor as Record<string, unknown>)
+      : undefined;
+  if (
+    executor &&
+    (executor.kind === 'bot' || executor.kind === 'flow') &&
+    typeof executor.id === 'string' &&
+    executor.id.trim()
+  ) {
+    return executor.kind === target.kind && executor.id.trim() === target.id;
+  }
+  const detailFlowId = typeof details.flowId === 'string' && details.flowId.trim() ? details.flowId.trim() : undefined;
+  const detailBotId = typeof details.botId === 'string' && details.botId.trim() ? details.botId.trim() : undefined;
+  if (target.kind === 'bot') {
+    if (detailFlowId) return false;
+    return !detailBotId || detailBotId === target.id;
+  }
+  if (detailBotId) return false;
+  return !detailFlowId || detailFlowId === target.id;
+}
+
+/**
  * Determines whether a pending approval card may offer a one-tap "Trust & allow"
  * quick-elevation action, mirroring the desktop InlineAttentionCard safety floor.
  */

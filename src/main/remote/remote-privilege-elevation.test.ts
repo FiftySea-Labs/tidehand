@@ -53,7 +53,12 @@ function setupElevationHarness() {
     platform: 'ios',
     clientKind: 'mobile',
     transportMode: 'relay',
-    capabilities: new Set(['mobile-manage-v1', REMOTE_PRIVILEGE_ELEVATE_CAPABILITY]),
+    capabilities: new Set([
+      'mobile-manage-v1',
+      'unified-inbox-v1',
+      'onboarding-v1',
+      REMOTE_PRIVILEGE_ELEVATE_CAPABILITY,
+    ]),
   };
 
   const ownerDesktop: RemoteDeviceContext = {
@@ -62,7 +67,12 @@ function setupElevationHarness() {
     platform: 'macos',
     clientKind: 'desktop',
     transportMode: 'lan',
-    capabilities: new Set(['mobile-manage-v1', REMOTE_PRIVILEGE_ELEVATE_CAPABILITY]),
+    capabilities: new Set([
+      'mobile-manage-v1',
+      'unified-inbox-v1',
+      'onboarding-v1',
+      REMOTE_PRIVILEGE_ELEVATE_CAPABILITY,
+    ]),
   };
 
   return {
@@ -254,7 +264,12 @@ test('AC-RPE-2/3: non-owner elevations and L0 redlines remain strictly blocked e
       platform: 'ios',
       clientKind: 'mobile',
       principalId: member.id,
-      capabilities: new Set(['mobile-manage-v1', REMOTE_PRIVILEGE_ELEVATE_CAPABILITY]),
+      capabilities: new Set([
+        'mobile-manage-v1',
+        'unified-inbox-v1',
+        'onboarding-v1',
+        REMOTE_PRIVILEGE_ELEVATE_CAPABILITY,
+      ]),
     };
 
     // Non-owner creating dedicated BOT with trusted or allowShell is hard-rejected even with confirmedHighRisk
@@ -391,6 +406,146 @@ test('AC-RPE-4/6: flows.rollbackVersion guards against privilege widening and se
     const ready = replies.find((r) => r.kind === 'session.ready');
     assert.ok(ready && ready.kind === 'session.ready');
     assert.ok(ready.capabilities.includes(REMOTE_PRIVILEGE_ELEVATE_CAPABILITY));
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test('CR regression: rejects conflicting id/flowId/botId aliases and guards flows.retrospective.rollback + onboarding flow policy', async () => {
+  const ctx = setupElevationHarness();
+  try {
+    // Seed an ask Flow and a trusted Flow
+    const askFlowRes = await ctx.gateway.dispatchInvoke(ctx.ownerMobile, 'remote.flowSave', {
+      name: 'Ask Flow',
+      goal: 'Low privilege flow',
+      steps: [{ id: 's1', instruction: 'Inspect', kind: 'instruction', required: true }],
+      inputFields: [],
+      output: 'Summary',
+      completion: 'Done',
+      permissionPolicy: 'ask',
+    });
+    assert.equal(askFlowRes.ok, true);
+    const askFlow = askFlowRes.value as { id: string; version: number };
+
+    const trustedFlowRes = await ctx.gateway.dispatchInvoke(ctx.ownerMobile, 'remote.flowSave', {
+      name: 'Trusted Flow',
+      goal: 'High privilege flow',
+      steps: [{ id: 's1', instruction: 'Deploy', kind: 'instruction', required: true }],
+      inputFields: [],
+      output: 'Summary',
+      completion: 'Done',
+      permissionPolicy: 'trusted',
+      allowShell: true,
+      allowWorkspaceWrite: true,
+      confirmedHighRisk: true,
+    });
+    assert.equal(trustedFlowRes.ok, true);
+    const trustedFlow = trustedFlowRes.value as { id: string; version: number };
+
+    // 1. Conflicting { id: askFlow.id, flowId: trustedFlow.id } MUST be rejected on remote.flowSave
+    const confusedSave = await ctx.gateway.dispatchInvoke(ctx.ownerMobile, 'remote.flowSave', {
+      id: askFlow.id,
+      flowId: trustedFlow.id,
+      expectedVersion: askFlow.version,
+      name: 'Ask Flow',
+      goal: 'Low privilege flow',
+      steps: [{ id: 's1', instruction: 'Inspect', kind: 'instruction', required: true }],
+      inputFields: [],
+      output: 'Summary',
+      completion: 'Done',
+      permissionPolicy: 'trusted',
+      allowShell: true,
+      allowWorkspaceWrite: true,
+    });
+    assert.equal(confusedSave.ok, false);
+    assert.equal(confusedSave.error.code, 'REMOTE_PRIVILEGE_REQUIRED');
+
+    // Verify askFlow was NOT silently modified
+    const reloadedAsk = ctx.store.get<Item & { permissionPolicy?: string }>('flows', askFlow.id);
+    assert.equal(reloadedAsk?.permissionPolicy, 'ask');
+
+    // 2. Conflicting { id, flowId } MUST be rejected on flows.rollbackVersion
+    const confusedRollback = await ctx.gateway.dispatchInvoke(ctx.ownerMobile, 'flows.rollbackVersion', {
+      id: askFlow.id,
+      flowId: trustedFlow.id,
+      targetVersion: 1,
+      expectedVersion: askFlow.version,
+    });
+    assert.equal(confusedRollback.ok, false);
+    assert.equal(confusedRollback.error.code, 'REMOTE_PRIVILEGE_REQUIRED');
+
+    // 3. Conflicting { id, botId } MUST be rejected on remote.botUpdate
+    const bot1Res = await ctx.gateway.dispatchInvoke(ctx.ownerMobile, 'remote.botCreate', {
+      name: 'Bot 1',
+      role: 'Helper',
+      permissionPolicy: 'ask',
+    });
+    const bot2Res = await ctx.gateway.dispatchInvoke(ctx.ownerMobile, 'remote.botCreate', {
+      name: 'Bot 2',
+      role: 'Admin',
+      permissionPolicy: 'trusted',
+      confirmedHighRisk: true,
+    });
+    assert.equal(bot1Res.ok, true);
+    assert.equal(bot2Res.ok, true);
+    const bot1 = bot1Res.value as { id: string; version: number };
+    const bot2 = bot2Res.value as { id: string; version: number };
+    const confusedBotUpdate = await ctx.gateway.dispatchInvoke(ctx.ownerMobile, 'remote.botUpdate', {
+      id: bot1.id,
+      botId: bot2.id,
+      expectedVersion: bot1.version,
+      permissionPolicy: 'trusted',
+    });
+    assert.equal(confusedBotUpdate.ok, false);
+    assert.equal(confusedBotUpdate.error.code, 'REMOTE_PRIVILEGE_REQUIRED');
+
+    // 4. flows.retrospective.rollback to a higher-privilege baseFlowVersion requires confirmedHighRisk
+    const tightenedTrusted = await ctx.gateway.dispatchInvoke(ctx.ownerMobile, 'remote.flowSave', {
+      id: trustedFlow.id,
+      expectedVersion: trustedFlow.version,
+      name: 'Trusted Flow',
+      goal: 'Tightened flow',
+      steps: [{ id: 's1', instruction: 'Deploy safely', kind: 'instruction', required: true }],
+      inputFields: [],
+      output: 'Summary',
+      completion: 'Done',
+      permissionPolicy: 'ask',
+      allowShell: false,
+      allowWorkspaceWrite: false,
+    });
+    assert.equal(tightenedTrusted.ok, true);
+    ctx.store.put('flow_optimization_suggestions', {
+      id: 'sug-rpe-1',
+      version: 1,
+      flowId: trustedFlow.id,
+      baseFlowVersion: 1,
+      appliedFlowVersion: 2,
+      status: 'applied',
+    });
+    const blockedRetro = await ctx.gateway.dispatchInvoke(ctx.ownerMobile, 'flows.retrospective.rollback', {
+      suggestionId: 'sug-rpe-1',
+      force: true,
+    });
+    assert.equal(blockedRetro.ok, false);
+    assert.equal(blockedRetro.error.code, 'HIGH_RISK_CONFIRMATION_REQUIRED');
+
+    const noticesBeforeRetro = ctx.hostNotices.length;
+    const confirmedRetro = await ctx.gateway.dispatchInvoke(ctx.ownerMobile, 'flows.retrospective.rollback', {
+      suggestionId: 'sug-rpe-1',
+      force: true,
+      confirmedHighRisk: true,
+    });
+    assert.equal(confirmedRetro.ok, true);
+    assert.equal(ctx.hostNotices.length, noticesBeforeRetro + 1);
+
+    // 5. onboarding.commitBlueprint rejects blueprint.flow.permissionPolicy: 'trusted'
+    const badOnboarding = await ctx.gateway.dispatchInvoke(ctx.ownerMobile, 'onboarding.commitBlueprint', {
+      blueprint: {
+        flow: { name: 'Bad', permissionPolicy: 'trusted' },
+      },
+    });
+    assert.equal(badOnboarding.ok, false);
+    assert.equal(badOnboarding.error.code, 'REMOTE_PRIVILEGE_REQUIRED');
   } finally {
     ctx.cleanup();
   }
