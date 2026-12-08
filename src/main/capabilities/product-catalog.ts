@@ -57,7 +57,7 @@ export const PRODUCT_CAPABILITIES: readonly ProductCapabilityEntry[] = [
     oneLiner:
       'Reusable SKILL.md instruction folders active by default (opt-out per BOT/Flow), readable progressively via read_skill and read_skill_file.',
     detail:
-      'Skills are folders containing SKILL.md and optional companion reference files. Workspace skills (.agents/skills or .claude/skills) and enabled global skills are exposed as a compact catalog index and loaded on demand via read_skill / read_skill_file. Use create_skill / update_skill / bind_skill for managed local Skills, or direct the owner to Settings -> Skills via open_settings_link({ scope: "settings", page: "skills" }) for registry installs or deletions.',
+      'Skills are folders containing SKILL.md and optional companion reference files. Workspace skills (.agents/skills or .claude/skills) and enabled global skills are exposed as a compact catalog index and loaded on demand via read_skill / read_skill_file. Use create_skill / update_skill / bind_skill for local managed Skills, search_skill_registry / install_skill for GitHub and online registries (with preview, owner confirmation, and Undo), or open_settings_link({ scope: "settings", page: "skills" }) for deletions or visual browsing.',
   },
   {
     key: 'flows-vs-schedules',

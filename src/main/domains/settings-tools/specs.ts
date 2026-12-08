@@ -48,15 +48,18 @@ export type DiscoverSection =
   | 'computer_use'
   | 'places';
 
-export type WritableSettingsSection =
-  | 'appearance'
-  | 'language'
-  | 'notifications'
-  | 'shortcuts'
-  | 'desktop_behavior'
-  | 'user_profile'
-  | 'mcp'
-  | 'skills';
+export const WRITABLE_SETTINGS_SECTIONS = [
+  'appearance',
+  'language',
+  'notifications',
+  'shortcuts',
+  'desktop_behavior',
+  'user_profile',
+  'mcp',
+  'skills',
+] as const;
+
+export type WritableSettingsSection = (typeof WRITABLE_SETTINGS_SECTIONS)[number];
 
 export type ResettableSettingsSection = 'appearance' | 'notifications' | 'shortcuts';
 

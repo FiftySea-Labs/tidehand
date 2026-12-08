@@ -27,6 +27,21 @@ export const SYSTEM_SKILLS_VERSION_RECORDS_DIR = '_versions';
 export const SYSTEM_SKILLS_BUNDLE_VERSION_BASE = 1;
 export const SYSTEM_SKILLS_MANIFEST_FILENAME = '.manifest.json';
 
+const ORPHAN_TEMP_TTL_MS = 10 * 60_000;
+
+function compareCodeUnits(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function lstatExists(targetPath: string): boolean {
+  try {
+    lstatSync(targetPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function isSystemSkillId(skillId: string): boolean {
   return typeof skillId === 'string' && skillId.startsWith(SYSTEM_SKILL_PREFIX);
 }
@@ -114,7 +129,7 @@ function parseSkillFrontmatter(content: string, fallbackName: string): { name: s
 function collectFilesRecursive(rootDir: string): string[] {
   const results: string[] = [];
   const walk = (dir: string) => {
-    const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+    const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => compareCodeUnits(a.name, b.name));
     for (const entry of entries) {
       if (entry.name.startsWith('.') || entry.name === SYSTEM_SKILLS_VERSION_RECORDS_DIR) continue;
       const full = join(dir, entry.name);
@@ -126,7 +141,46 @@ function collectFilesRecursive(rootDir: string): string[] {
     }
   };
   if (existsSync(rootDir)) walk(rootDir);
-  return results.sort((a, b) => a.localeCompare(b));
+  return results.sort(compareCodeUnits);
+}
+
+/**
+ * Strictly walks a materialized directory and fails closed if any symlink,
+ * unexpected hidden entry, or non-regular file is present.
+ */
+function collectStrictMaterializedFiles(
+  rootDir: string,
+): { ok: true; relFiles: string[] } | { ok: false; reason: string } {
+  const results: string[] = [];
+  const walk = (dir: string, isRoot: boolean): string | undefined => {
+    const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => compareCodeUnits(a.name, b.name));
+    for (const entry of entries) {
+      const full = join(dir, entry.name);
+      const rel = relative(rootDir, full).replace(/\\/g, '/');
+      if (entry.isSymbolicLink()) {
+        return `unexpected_symlink:${rel}`;
+      }
+      if (isRoot && entry.name === SYSTEM_SKILLS_MANIFEST_FILENAME) {
+        if (!entry.isFile()) return `invalid_manifest_entry:${rel}`;
+        continue;
+      }
+      if (entry.name.startsWith('.')) {
+        return `unexpected_hidden_entry:${rel}`;
+      }
+      if (entry.isDirectory()) {
+        const err = walk(full, false);
+        if (err) return err;
+      } else if (entry.isFile()) {
+        results.push(rel);
+      } else {
+        return `non_regular_entry:${rel}`;
+      }
+    }
+    return undefined;
+  };
+  const failure = walk(rootDir, true);
+  if (failure) return { ok: false, reason: failure };
+  return { ok: true, relFiles: results.sort(compareCodeUnits) };
 }
 
 function sha256Hex(buffer: Buffer): string {
@@ -233,7 +287,7 @@ function parseMaterializationManifest(raw: string): SystemSkillsMaterializationM
 
 /**
  * Verifies that a materialized version directory matches its `.manifest.json`
- * and overall content digest with zero missing, modified, symlinked, or stray files.
+ * and overall content digest with zero missing, modified, symlinked, hidden, or stray files.
  */
 export function verifyMaterializedSystemSkillsDir(
   targetDir: string,
@@ -248,7 +302,7 @@ export function verifyMaterializedSystemSkillsDir(
       return { valid: false, reason: 'invalid_target_dir' };
     }
     const manifestPath = join(targetDir, SYSTEM_SKILLS_MANIFEST_FILENAME);
-    if (!existsSync(manifestPath)) {
+    if (!lstatExists(manifestPath)) {
       return { valid: false, reason: 'missing_manifest' };
     }
     const manifestStat = lstatSync(manifestPath);
@@ -260,8 +314,13 @@ export function verifyMaterializedSystemSkillsDir(
       return { valid: false, reason: 'manifest_digest_mismatch' };
     }
 
-    const actualRelFiles = collectFilesRecursive(targetDir);
-    const declaredRelFiles = Object.keys(manifest.files).sort((a, b) => a.localeCompare(b));
+    const strictScan = collectStrictMaterializedFiles(targetDir);
+    if (!strictScan.ok) {
+      return { valid: false, reason: strictScan.reason };
+    }
+
+    const actualRelFiles = strictScan.relFiles;
+    const declaredRelFiles = Object.keys(manifest.files).sort(compareCodeUnits);
     if (actualRelFiles.length !== declaredRelFiles.length) {
       return { valid: false, reason: 'file_count_mismatch' };
     }
@@ -300,6 +359,14 @@ export function verifyMaterializedSystemSkillsDir(
   }
 }
 
+function countAvailableManifestSkills(baseDir: string): number {
+  let count = 0;
+  for (const decl of SYSTEM_SKILL_MANIFEST) {
+    if (existsSync(join(baseDir, decl.slug, 'SKILL.md'))) count++;
+  }
+  return count;
+}
+
 function loadSkillsFromDir(baseDir: string, versionDigest: string): MaterializedSystemSkill[] {
   const entries: MaterializedSystemSkill[] = [];
   for (const decl of SYSTEM_SKILL_MANIFEST) {
@@ -336,27 +403,62 @@ function loadSkillsFromDir(baseDir: string, versionDigest: string): Materialized
       // Skip malformed entry defensively without crashing host startup.
     }
   }
-  return entries.sort((a, b) => a.slug.localeCompare(b.slug));
+  return entries.sort((a, b) => compareCodeUnits(a.slug, b.slug));
 }
 
-function pruneOldVersions(versionsDir: string, keepDigest: string, maxKeep = 2): void {
+function loadVerifiedSkillsFromDir(
+  baseDir: string,
+  versionDigest: string,
+  expectedSkillCount: number,
+): MaterializedSystemSkill[] {
+  const loaded = loadSkillsFromDir(baseDir, versionDigest);
+  if (loaded.length < expectedSkillCount) {
+    throw new Error(
+      `Incomplete System Skills load from "${baseDir}" (${loaded.length}/${expectedSkillCount} skills loaded).`,
+    );
+  }
+  return loaded;
+}
+
+function pruneOldVersions(versionsDir: string, keepDigest: string, maxKeep = 2, nowMs = Date.now()): void {
   try {
-    const entries = readdirSync(versionsDir, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
-      .map((entry) => {
-        const full = join(versionsDir, entry.name);
-        let mtimeMs = 0;
+    const allEntries = readdirSync(versionsDir, { withFileTypes: true });
+    const versionEntries: Array<{ name: string; full: string; mtimeMs: number }> = [];
+
+    for (const entry of allEntries) {
+      const full = join(versionsDir, entry.name);
+      let mtimeMs = 0;
+      try {
+        mtimeMs = lstatSync(full).mtimeMs;
+      } catch {
+        // Ignore stat errors.
+      }
+
+      // Reap stale orphan `.staging-*` / `.corrupt-*` remnants left by crashed startups.
+      if (entry.name.startsWith('.staging-') || entry.name.startsWith('.corrupt-')) {
+        if (mtimeMs > 0 && nowMs - mtimeMs >= ORPHAN_TEMP_TTL_MS) {
+          try {
+            rmSync(full, { recursive: true, force: true });
+          } catch {
+            // Non-fatal cleanup error.
+          }
+        }
+        continue;
+      }
+
+      if (entry.isDirectory() && !entry.name.startsWith('.')) {
         try {
           mtimeMs = statSync(full).mtimeMs;
         } catch {
-          // Ignore stat errors.
+          // Keep lstat mtime fallback.
         }
-        return { name: entry.name, full, mtimeMs };
-      })
-      .sort((a, b) => b.mtimeMs - a.mtimeMs);
+        versionEntries.push({ name: entry.name, full, mtimeMs });
+      }
+    }
 
+    versionEntries.sort((a, b) => b.mtimeMs - a.mtimeMs);
     const kept = new Set<string>([keepDigest]);
-    for (const item of entries) {
+    for (const item of versionEntries) {
       if (kept.has(item.name)) continue;
       if (kept.size < maxKeep) {
         kept.add(item.name);
@@ -395,7 +497,14 @@ function stageAndCommitVersionDir(params: {
       mode: 0o600,
     });
 
-    if (replaceCorrupt && existsSync(targetDir)) {
+    if (replaceCorrupt && lstatExists(targetDir)) {
+      // Re-verify immediately before quarantining so a racing process that already
+      // finished healing `targetDir` never has its valid directory moved aside.
+      const rechecked = verifyMaterializedSystemSkillsDir(targetDir, manifest.versionDigest);
+      if (rechecked.valid && rechecked.manifest.bundleVersion === manifest.bundleVersion) {
+        rmSync(stagingDir, { recursive: true, force: true });
+        return;
+      }
       renameSync(targetDir, quarantineDir);
       movedAside = true;
     }
@@ -417,7 +526,7 @@ function stageAndCommitVersionDir(params: {
     }
   } catch (err) {
     rmSync(stagingDir, { recursive: true, force: true });
-    if (movedAside && !existsSync(targetDir) && existsSync(quarantineDir)) {
+    if (movedAside && !lstatExists(targetDir) && lstatExists(quarantineDir)) {
       try {
         renameSync(quarantineDir, targetDir);
       } catch {
@@ -428,10 +537,33 @@ function stageAndCommitVersionDir(params: {
   }
 }
 
+type ActivePointerState = { kind: 'missing' } | { kind: 'corrupt'; reason: string } | { kind: 'file'; value: string };
+
+function inspectActivePointer(activePointerPath: string): ActivePointerState {
+  if (!lstatExists(activePointerPath)) return { kind: 'missing' };
+  try {
+    const stat = lstatSync(activePointerPath);
+    if (stat.isSymbolicLink()) return { kind: 'corrupt', reason: 'active_pointer_is_symlink' };
+    if (!stat.isFile()) return { kind: 'corrupt', reason: 'active_pointer_not_regular_file' };
+    return { kind: 'file', value: readFileSync(activePointerPath, 'utf8').trim() };
+  } catch (err) {
+    return { kind: 'corrupt', reason: err instanceof Error ? err.message : 'active_pointer_unreadable' };
+  }
+}
+
 function writeActivePointerAtomically(activePointerPath: string, versionDigest: string): void {
+  const existing = inspectActivePointer(activePointerPath);
+  if (existing.kind === 'corrupt') {
+    rmSync(activePointerPath, { recursive: true, force: true });
+  }
   const tmpPointer = `${activePointerPath}.tmp-${process.pid}-${Date.now()}-${randomUUID().slice(0, 8)}`;
-  writeFileSync(tmpPointer, `${versionDigest}\n`, { encoding: 'utf8', mode: 0o600 });
-  renameSync(tmpPointer, activePointerPath);
+  try {
+    writeFileSync(tmpPointer, `${versionDigest}\n`, { encoding: 'utf8', mode: 0o600 });
+    renameSync(tmpPointer, activePointerPath);
+  } catch (err) {
+    rmSync(tmpPointer, { force: true });
+    throw err;
+  }
 }
 
 /**
@@ -440,11 +572,12 @@ function writeActivePointerAtomically(activePointerPath: string, versionDigest: 
  * record and an atomic `.active` pointer.
  *
  * - Warm restarts with an intact manifest & checksums skip copying.
- * - Damaged, legacy, or single-file-modified materialized directories self-heal atomically.
+ * - Damaged, legacy, symlinked, or single-file-modified materialized directories and
+ *   corrupt `.active` pointers self-heal atomically without disturbing concurrent peers.
  * - Packaged production runtimes retain a verified newer `bundleVersion` already on disk
  *   to prevent cross-version downgrade, while local development runtimes always apply
  *   the current workspace bundle immediately.
- * - Unwritable/read-only data roots degrade gracefully to reading directly from `sourceDir`.
+ * - Unwritable/read-only data roots or incomplete loads degrade gracefully to `sourceDir`.
  */
 export function materializeSystemSkills(options?: {
   dataRoot?: string;
@@ -459,6 +592,7 @@ export function materializeSystemSkills(options?: {
   const { digest: versionDigest, relFiles, fileRecords } = computeSystemSkillsDigest(sourceDir);
   if (relFiles.length === 0) return undefined;
   const bundleVersion = options?.bundleVersion ?? readSystemSkillsBundleVersion(sourceDir);
+  const expectedSkillCount = countAvailableManifestSkills(sourceDir);
 
   // When no dataRoot is provided (e.g. lightweight in-memory tests), read directly from sourceDir.
   if (!options?.dataRoot) {
@@ -486,9 +620,8 @@ export function materializeSystemSkills(options?: {
   try {
     mkdirSync(versionsDir, { recursive: true, mode: 0o700 });
 
-    const currentActiveDigest = existsSync(activePointerPath)
-      ? readFileSync(activePointerPath, 'utf8').trim()
-      : undefined;
+    const activePointerState = inspectActivePointer(activePointerPath);
+    const currentActiveDigest = activePointerState.kind === 'file' ? activePointerState.value : undefined;
     const currentActiveDir =
       currentActiveDigest && isValidVersionDigest(currentActiveDigest)
         ? join(versionsDir, currentActiveDigest)
@@ -506,6 +639,7 @@ export function materializeSystemSkills(options?: {
       currentActiveDigest &&
       currentActiveCheck.manifest.bundleVersion > bundleVersion
     ) {
+      const newerSkills = loadVerifiedSkillsFromDir(currentActiveDir, currentActiveDigest, expectedSkillCount);
       emitWarning(
         `Kept newer materialized System Skills bundle v${currentActiveCheck.manifest.bundleVersion} (${currentActiveDigest}); current build carries v${bundleVersion} (${versionDigest}).`,
       );
@@ -513,7 +647,7 @@ export function materializeSystemSkills(options?: {
         versionDigest: currentActiveDigest,
         bundleVersion: currentActiveCheck.manifest.bundleVersion,
         activeDir: currentActiveDir,
-        skills: loadSkillsFromDir(currentActiveDir, currentActiveDigest),
+        skills: newerSkills,
         keptNewerVersion: true,
       };
     }
@@ -524,29 +658,34 @@ export function materializeSystemSkills(options?: {
       currentActiveCheck?.valid &&
       currentActiveCheck.manifest.bundleVersion === bundleVersion
     ) {
+      const skills = loadVerifiedSkillsFromDir(targetDir, versionDigest, expectedSkillCount);
       return {
         versionDigest,
         bundleVersion,
         activeDir: targetDir,
-        skills: loadSkillsFromDir(targetDir, versionDigest),
+        skills,
         selfHealed: false,
       };
     }
 
-    const targetCheck = existsSync(targetDir) ? verifyMaterializedSystemSkillsDir(targetDir, versionDigest) : undefined;
+    const targetExists = lstatExists(targetDir);
+    const targetCheck = targetExists ? verifyMaterializedSystemSkillsDir(targetDir, versionDigest) : undefined;
     const targetIntact = Boolean(targetCheck?.valid && targetCheck.manifest.bundleVersion === bundleVersion);
     const selfHealed = Boolean(
-      (currentActiveDigest === versionDigest && currentActiveCheck && !currentActiveCheck.valid) ||
-        (existsSync(targetDir) && targetCheck && !targetCheck.valid),
+      activePointerState.kind === 'corrupt' ||
+        (currentActiveDigest === versionDigest && currentActiveCheck && !currentActiveCheck.valid) ||
+        (targetExists && targetCheck && !targetCheck.valid),
     );
 
     if (selfHealed) {
       const reason =
-        currentActiveDigest === versionDigest && currentActiveCheck && !currentActiveCheck.valid
-          ? currentActiveCheck.reason
-          : targetCheck && !targetCheck.valid
-            ? targetCheck.reason
-            : 'integrity_check_failed';
+        activePointerState.kind === 'corrupt'
+          ? activePointerState.reason
+          : currentActiveDigest === versionDigest && currentActiveCheck && !currentActiveCheck.valid
+            ? currentActiveCheck.reason
+            : targetCheck && !targetCheck.valid
+              ? targetCheck.reason
+              : 'integrity_check_failed';
       emitWarning(`Self-healing materialized System Skills directory (${versionDigest}) due to ${reason}.`);
     }
 
@@ -563,20 +702,21 @@ export function materializeSystemSkills(options?: {
         targetDir,
         relFiles,
         manifest,
-        replaceCorrupt: existsSync(targetDir),
+        replaceCorrupt: targetExists,
       });
     }
 
-    if (currentActiveDigest !== versionDigest) {
+    if (activePointerState.kind !== 'file' || currentActiveDigest !== versionDigest) {
       writeActivePointerAtomically(activePointerPath, versionDigest);
     }
     pruneOldVersions(versionsDir, versionDigest, 2);
 
+    const skills = loadVerifiedSkillsFromDir(targetDir, versionDigest, expectedSkillCount);
     return {
       versionDigest,
       bundleVersion,
       activeDir: targetDir,
-      skills: loadSkillsFromDir(targetDir, versionDigest),
+      skills,
       ...(selfHealed ? { selfHealed: true } : {}),
     };
   } catch (err) {

@@ -2,31 +2,44 @@
 /**
  * Built-in System Skills Contract & Drift Prevention CI Guard.
  *
- * Verifies six invariants across `resources/system-skills/` and `product-catalog.ts`
- * without network or model API calls:
+ * Verifies seven invariants across `resources/system-skills/`, `product-catalog.ts`,
+ * and `src/main/` without network or model API calls:
  *  1. Manifest & CapabilityRegistry 1:1 alignment, frontmatter validity, companion file
  *     integrity, byte/catalog budgets, and zero local machine path leakage.
  *  2. Tool name existence: every referenced or invoked tool name in System Skills and
  *     product help docs exists in the authoritative built-in tool catalog.
  *  3. Call-example parameter keys: every `tool_name({ ... })` / `tool_name(key=value)`
- *     argument key matches the real JSON/Zod schema for that tool.
- *  4. Settings deep-links & `app_capabilities` literal values: `page`, `section`, and
- *     `capabilityId` values match `SETTINGS_PLACES`, `EXECUTOR_INSPECTOR_SECTIONS`,
- *     `DiscoverSection`, and `CAPABILITY_SPECS`.
+ *     argument key (including multi-line calls and strings containing parentheses) matches
+ *     the real JSON/Zod schema for that tool.
+ *  4. Settings deep-links & `app_capabilities` literal values: `page`, `target` anchor,
+ *     `section`, and `capabilityId` values match `SETTINGS_PLACES`,
+ *     `isKnownSettingsAnchorForPlace`, `EXECUTOR_INSPECTOR_SECTIONS`, `DiscoverSection`,
+ *     `WRITABLE_SETTINGS_SECTIONS`, `CAPABILITY_SPECS`, and product/help catalogs.
  *  5. Tool coverage audit: every user-facing built-in tool is either documented in a
  *     built-in System Skill / product catalog or explicitly classified as self-describing.
- *  6. Monotonic `_versions/*.md` bundle version record integrity when skill files change
- *     relative to a Git base ref.
+ *  6. Reverse catalog completeness guard: every `defineBuiltinTool` declaration under
+ *     `src/main/` is registered in `ALL_BUILTIN_TOOL_NAMES`.
+ *  7. Monotonic `_versions/*.md` bundle version record integrity when skill files change
+ *     relative to a Git base ref (fail-closed when `--base-ref` / `SYSTEM_SKILLS_BASE_REF`
+ *     is explicitly supplied; merge-base scoped when auto-detected on local branches).
  */
 
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { PRODUCT_CAPABILITIES, PRODUCT_HELP_DOCS } from '../src/main/capabilities/product-catalog.ts';
+import {
+  listAllProductHelpDocs,
+  PRODUCT_CAPABILITIES,
+  PRODUCT_HELP_DOCS,
+} from '../src/main/capabilities/product-catalog.ts';
 import { CAPABILITY_SPECS } from '../src/main/capabilities/registry.ts';
-import { appCapabilitiesSchema, resetSchema } from '../src/main/domains/settings-tools/specs.ts';
+import {
+  appCapabilitiesSchema,
+  resetSchema,
+  WRITABLE_SETTINGS_SECTIONS,
+} from '../src/main/domains/settings-tools/specs.ts';
 import {
   computeSystemSkillsDigest,
   readSystemSkillsBundleVersion,
@@ -42,13 +55,22 @@ import {
 } from '../src/main/domains/tools/builtin-catalog.ts';
 import { parseSkillFrontmatter } from '../src/main/skills/frontmatter.ts';
 import { MAX_SKILL_CATALOG_CHARS, MAX_SKILL_MANIFEST_BYTES } from '../src/main/skills/limits.ts';
-import { EXECUTOR_INSPECTOR_SECTIONS, SETTINGS_PLACE_IDS } from '../src/shared/settings-places.ts';
+import {
+  EXECUTOR_INSPECTOR_SECTIONS,
+  isKnownSettingsAnchorForPlace,
+  SETTINGS_PLACE_IDS,
+} from '../src/shared/settings-places.ts';
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = resolve(SCRIPT_DIR, '..');
 const SKILLS_REL_ROOT = 'resources/system-skills';
 const VERSION_RECORD_NAME_RE = /^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9._-]*\.md$/;
 const LOCAL_PATH_RE = /(?:\/Users\/|\/home\/|[A-Z]:\\Users\\)/;
+const MAX_CALL_SNIPPET_SCAN_CHARS = 1_200;
+
+function compareCodeUnits(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
 
 /**
  * Authoritative prefixes that identify TideHand tool families when cited in backticks.
@@ -156,22 +178,13 @@ const VALID_INSPECTOR_SECTIONS = new Set(EXECUTOR_INSPECTOR_SECTIONS);
 const VALID_CAPABILITY_IDS = new Set(CAPABILITY_SPECS.map((spec) => spec.id));
 const VALID_DISCOVER_SCOPES = new Set(['runtime', 'control', 'product', 'help']);
 const VALID_DISCOVER_SECTIONS = new Set(appCapabilitiesSchema.shape.section.unwrap().options);
-const VALID_WRITABLE_SECTIONS = new Set([
-  'appearance',
-  'language',
-  'notifications',
-  'shortcuts',
-  'desktop_behavior',
-  'user_profile',
-  'mcp',
-  'skills',
-]);
+const VALID_WRITABLE_SECTIONS = new Set(WRITABLE_SETTINGS_SECTIONS);
 const VALID_RESET_SECTIONS = new Set(resetSchema.shape.section.options);
 
 function collectMarkdownFiles(rootDir) {
   const results = [];
   const walk = (dir) => {
-    const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+    const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => compareCodeUnits(a.name, b.name));
     for (const entry of entries) {
       if (entry.name.startsWith('.') || entry.name === SYSTEM_SKILLS_VERSION_RECORDS_DIR) continue;
       const full = join(dir, entry.name);
@@ -269,21 +282,53 @@ export function parseCallArgumentSnippet(rawArgs) {
 }
 
 /**
- * Extracts inline tool invocations `tool_name(...)` and backticked tool-like identifiers
+ * Finds the matching closing `)` index for an opening `(` at `openIdx`,
+ * respecting single/double quoted strings, backslash escapes, and nested parentheses.
+ */
+function findMatchingParen(text, openIdx) {
+  let depth = 0;
+  let quote = null;
+  const limit = Math.min(text.length, openIdx + MAX_CALL_SNIPPET_SCAN_CHARS);
+  for (let i = openIdx; i < limit; i++) {
+    const ch = text[i];
+    if (quote) {
+      if (ch === '\\') {
+        i++;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '(') {
+      depth++;
+    } else if (ch === ')') {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Extracts inline tool invocations `tool_name(...)` (including calls whose string
+ * arguments contain parentheses or span lines) and backticked tool-like identifiers
  * from Markdown or plain documentation text.
  */
 export function extractToolReferencesFromText(text) {
   const calls = [];
   const bareIdentifiers = new Set();
 
-  // 1. Extract explicit call invocations: `tool_name(...)` or plain `tool_name({ ... })` / `tool_name(key="val")`
-  const callRe = /\b([a-z][a-z0-9_]*)\s*\(([^()\n]*)\)/g;
-  for (const match of text.matchAll(callRe)) {
+  // 1. Quote-aware balanced-parenthesis call scanner for `tool_name(...)`
+  const callStartRe = /\b([a-z][a-z0-9_]*)\s*\(/g;
+  for (const match of text.matchAll(callStartRe)) {
     const name = match[1];
-    const rawArgs = match[2] ?? '';
-    // Skip ordinary English parenthetical phrases like `scope (default)` unless name contains `_`
     if (!name.includes('_')) continue;
-    // Skip non-tool prose identifiers followed by parenthetical explanation when args aren't key/value or object
+    const openIdx = match.index + match[0].length - 1;
+    const closeIdx = findMatchingParen(text, openIdx);
+    if (closeIdx === -1) continue;
+    const rawArgs = text.slice(openIdx + 1, closeIdx);
     const trimmedArgs = rawArgs.trim();
     const looksLikeToolCall =
       trimmedArgs === '' ||
@@ -329,7 +374,7 @@ function isKnownToolFamilyIdentifier(identifier) {
   return TOOL_FAMILY_PREFIXES.some((prefix) => identifier.startsWith(prefix));
 }
 
-function validateSpecialCallLiterals(docLabel, call, failures) {
+function validateSpecialCallLiterals(docLabel, call, context, failures) {
   const { name, parsed } = call;
   const { literals } = parsed;
 
@@ -339,6 +384,13 @@ function validateSpecialCallLiterals(docLabel, call, failures) {
     }
     if (literals.page && !VALID_SETTINGS_PAGES.has(literals.page)) {
       failures.push(`${docLabel}: open_settings_link references unknown Settings page "${literals.page}".`);
+    }
+    if (literals.page && literals.target && VALID_SETTINGS_PAGES.has(literals.page)) {
+      if (!isKnownSettingsAnchorForPlace(literals.page, literals.target)) {
+        failures.push(
+          `${docLabel}: open_settings_link references unknown anchor target "${literals.target}" for Settings page "${literals.page}".`,
+        );
+      }
     }
     if (literals.section && !VALID_INSPECTOR_SECTIONS.has(literals.section)) {
       failures.push(`${docLabel}: open_settings_link references unknown inspector section "${literals.section}".`);
@@ -352,9 +404,23 @@ function validateSpecialCallLiterals(docLabel, call, failures) {
     if (literals.section && !VALID_DISCOVER_SECTIONS.has(literals.section)) {
       failures.push(`${docLabel}: app_capabilities references unknown control section "${literals.section}".`);
     }
-    if (literals.capabilityId && (!literals.scope || literals.scope === 'runtime')) {
-      if (!VALID_CAPABILITY_IDS.has(literals.capabilityId)) {
-        failures.push(`${docLabel}: app_capabilities references unknown capabilityId "${literals.capabilityId}".`);
+    if (literals.capabilityId) {
+      if (!literals.scope || literals.scope === 'runtime') {
+        if (!VALID_CAPABILITY_IDS.has(literals.capabilityId)) {
+          failures.push(`${docLabel}: app_capabilities references unknown capabilityId "${literals.capabilityId}".`);
+        }
+      } else if (literals.scope === 'product') {
+        if (!context.validProductKeys.has(literals.capabilityId)) {
+          failures.push(
+            `${docLabel}: app_capabilities(scope="product") references unknown product feature "${literals.capabilityId}".`,
+          );
+        }
+      } else if (literals.scope === 'help') {
+        if (!context.validHelpKeys.has(literals.capabilityId)) {
+          failures.push(
+            `${docLabel}: app_capabilities(scope="help") references unknown help topic "${literals.capabilityId}".`,
+          );
+        }
       }
     }
   }
@@ -373,7 +439,7 @@ function validateSpecialCallLiterals(docLabel, call, failures) {
 }
 
 function validateDocumentText(docLabel, text, options) {
-  const { sourceDir, failures, mentionedTools, stats } = options;
+  const { sourceDir, failures, mentionedTools, stats, validProductKeys, validHelpKeys } = options;
   const { calls, bareIdentifiers } = extractToolReferencesFromText(text);
 
   for (const call of calls) {
@@ -390,21 +456,24 @@ function validateDocumentText(docLabel, text, options) {
         for (const key of call.parsed.keys) {
           if (!allowedKeys.has(key)) {
             failures.push(
-              `${docLabel}: "${call.name}" example uses unknown argument "${key}" (allowed: ${[...allowedKeys].sort().join(', ')}).`,
+              `${docLabel}: "${call.name}" example uses unknown argument "${key}" (allowed: ${[...allowedKeys].sort(compareCodeUnits).join(', ')}).`,
             );
           }
         }
       }
     }
-    validateSpecialCallLiterals(docLabel, call, failures);
+    validateSpecialCallLiterals(docLabel, call, { validProductKeys, validHelpKeys }, failures);
 
     if (call.name === 'read_skill_file' && sourceDir) {
       const skillId = call.parsed.literals.skillId;
       const relPath = call.parsed.literals.path;
       if (skillId?.startsWith('system:') && relPath) {
         const slug = skillId.slice('system:'.length);
-        const fullRefPath = resolve(sourceDir, slug, relPath);
-        if (!existsSync(fullRefPath) || !statSync(fullRefPath).isFile()) {
+        const skillDir = resolve(sourceDir, slug);
+        const fullRefPath = resolve(skillDir, relPath);
+        if (!fullRefPath.startsWith(`${skillDir}${sep}`)) {
+          failures.push(`${docLabel}: read_skill_file path "${relPath}" escapes skill directory "${slug}".`);
+        } else if (!existsSync(fullRefPath) || !statSync(fullRefPath).isFile()) {
           failures.push(`${docLabel}: read_skill_file target "${slug}/${relPath}" does not exist.`);
         }
       }
@@ -431,6 +500,39 @@ function validateDocumentText(docLabel, text, options) {
       failures.push(`${docLabel}: references unknown tool identifier "${id}".`);
     }
   }
+}
+
+/**
+ * Reverse completeness guard: scans `src/main/**\/*.ts` (excluding tests) for every
+ * `defineBuiltinTool({ name: '...' })` call and asserts it is registered in `ALL_BUILTIN_TOOL_NAMES`.
+ */
+function validateBuiltinCatalogCompleteness(repoRoot, failures) {
+  const mainRoot = join(repoRoot, 'src', 'main');
+  if (!existsSync(mainRoot)) return;
+  const defineRe = /\bdefineBuiltinTool\s*\(\s*\{[\s\S]{0,240}?\bname\s*:\s*['"]([a-z][a-z0-9_]*)['"]/g;
+  const walk = (dir) => {
+    const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => compareCodeUnits(a.name, b.name));
+    for (const entry of entries) {
+      if (entry.name.startsWith('.')) continue;
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (entry.isFile() && entry.name.endsWith('.ts') && !entry.name.endsWith('.test.ts')) {
+        const content = readFileSync(full, 'utf8');
+        if (!content.includes('defineBuiltinTool(')) continue;
+        for (const match of content.matchAll(defineRe)) {
+          const toolName = match[1];
+          if (!ALL_BUILTIN_TOOL_NAMES.has(toolName)) {
+            const relPath = relative(repoRoot, full).replace(/\\/g, '/');
+            failures.push(
+              `Built-in tool "${toolName}" declared via defineBuiltinTool in ${relPath} is missing from src/main/domains/tools/builtin-catalog.ts.`,
+            );
+          }
+        }
+      }
+    }
+  };
+  walk(mainRoot);
 }
 
 function computeGitTreeSystemSkillsState(repoRoot, ref) {
@@ -463,7 +565,7 @@ function computeGitTreeSystemSkillsState(repoRoot, ref) {
     skillFiles.push({ rel, oid });
   }
 
-  skillFiles.sort((a, b) => a.rel.localeCompare(b.rel));
+  skillFiles.sort((a, b) => compareCodeUnits(a.rel, b.rel));
   const hash = createHash('sha256');
   for (const file of skillFiles) {
     const bytes = git(['cat-file', 'blob', file.oid]);
@@ -480,21 +582,29 @@ function computeGitTreeSystemSkillsState(repoRoot, ref) {
   };
 }
 
-function validateMonotonicVersionHistory(repoRoot, sourceDir, currentDigest, currentBundleVersion, baseRef, failures) {
+function validateMonotonicVersionHistory(
+  repoRoot,
+  sourceDir,
+  currentDigest,
+  currentBundleVersion,
+  baseRef,
+  baseRefExplicit,
+  failures,
+) {
   const recordsDir = join(sourceDir, SYSTEM_SKILLS_VERSION_RECORDS_DIR);
   if (!existsSync(recordsDir)) {
     failures.push(`${SKILLS_REL_ROOT}/${SYSTEM_SKILLS_VERSION_RECORDS_DIR}/ directory is missing.`);
-    return;
+    return undefined;
   }
 
   const recordEntries = readdirSync(recordsDir, { withFileTypes: true })
     .filter((entry) => entry.isFile() && entry.name.endsWith('.md'))
     .map((entry) => entry.name)
-    .sort((a, b) => a.localeCompare(b));
+    .sort(compareCodeUnits);
 
   if (recordEntries.length < 1) {
     failures.push(`${SKILLS_REL_ROOT}/${SYSTEM_SKILLS_VERSION_RECORDS_DIR}/ must contain at least one *.md record.`);
-    return;
+    return undefined;
   }
 
   for (const name of recordEntries) {
@@ -505,24 +615,37 @@ function validateMonotonicVersionHistory(repoRoot, sourceDir, currentDigest, cur
     }
   }
 
-  if (!baseRef) return;
+  if (!baseRef) return undefined;
 
+  let resolvedCommit;
   try {
-    execFileSync('git', ['rev-parse', '--verify', `${baseRef}^{commit}`], {
+    resolvedCommit = execFileSync('git', ['rev-parse', '--verify', `${baseRef}^{commit}`], {
       cwd: repoRoot,
       stdio: ['pipe', 'pipe', 'pipe'],
-    });
+    })
+      .toString('utf8')
+      .trim();
   } catch {
-    return;
+    if (baseRefExplicit) {
+      failures.push(
+        `Explicit base ref "${baseRef}" could not be resolved in Git history (ensure full fetch depth rather than shallow clone).`,
+      );
+    }
+    return undefined;
   }
 
   let baseState;
   try {
-    baseState = computeGitTreeSystemSkillsState(repoRoot, baseRef);
-  } catch {
-    return;
+    baseState = computeGitTreeSystemSkillsState(repoRoot, resolvedCommit);
+  } catch (err) {
+    if (baseRefExplicit) {
+      failures.push(
+        `Failed to inspect "${SKILLS_REL_ROOT}" at explicit base ref "${baseRef}": ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+    return undefined;
   }
-  if (!baseState) return;
+  if (!baseState) return undefined;
 
   for (const baseRecordName of baseState.versionRecords.keys()) {
     if (!recordEntries.includes(baseRecordName)) {
@@ -543,6 +666,8 @@ function validateMonotonicVersionHistory(repoRoot, sourceDir, currentDigest, cur
       `System Skills content changed relative to ${baseRef} (${baseState.digest} -> ${currentDigest}) without bumping bundleVersion (still v${currentBundleVersion}). Add a new append-only record under ${SKILLS_REL_ROOT}/${SYSTEM_SKILLS_VERSION_RECORDS_DIR}/YYYY-MM-DD-<topic>.md.`,
     );
   }
+
+  return baseRef;
 }
 
 export function validateSystemSkillsContracts(options = {}) {
@@ -551,8 +676,16 @@ export function validateSystemSkillsContracts(options = {}) {
   const productCapabilities = options.productCapabilities ?? PRODUCT_CAPABILITIES;
   const productHelpDocs = options.productHelpDocs ?? PRODUCT_HELP_DOCS;
   const checkCoverage = options.checkCoverage !== false;
+  const checkCatalogCompleteness = options.checkCatalogCompleteness !== false;
   const checkVersions = options.checkVersions !== false;
   const baseRef = options.baseRef;
+  const baseRefExplicit = options.baseRefExplicit ?? Boolean(options.baseRef);
+
+  const validProductKeys = new Set(productCapabilities.map((entry) => entry.key));
+  const validHelpKeys = new Set([
+    ...productHelpDocs.map((entry) => entry.key),
+    ...listAllProductHelpDocs().map((entry) => entry.key),
+  ]);
 
   const failures = [];
   const mentionedTools = new Set();
@@ -634,7 +767,14 @@ export function validateSystemSkillsContracts(options = {}) {
     if (LOCAL_PATH_RE.test(text)) {
       failures.push(`${relLabel}: contains a local machine path.`);
     }
-    validateDocumentText(relLabel, text, { sourceDir, failures, mentionedTools, stats });
+    validateDocumentText(relLabel, text, {
+      sourceDir,
+      failures,
+      mentionedTools,
+      stats,
+      validProductKeys,
+      validHelpKeys,
+    });
   }
 
   // 4. Scan PRODUCT_CAPABILITIES & PRODUCT_HELP_DOCS for tool/param/settings drift.
@@ -645,6 +785,8 @@ export function validateSystemSkillsContracts(options = {}) {
       failures,
       mentionedTools,
       stats,
+      validProductKeys,
+      validHelpKeys,
     });
   }
   for (const doc of productHelpDocs) {
@@ -654,12 +796,15 @@ export function validateSystemSkillsContracts(options = {}) {
       failures,
       mentionedTools,
       stats,
+      validProductKeys,
+      validHelpKeys,
     });
   }
 
   // 5. Built-in tool coverage audit.
   if (checkCoverage) {
-    for (const spec of ALL_BUILTIN_TOOL_SPECS) {
+    const extraSpecs = options.additionalBuiltinSpecs ?? [];
+    for (const spec of [...ALL_BUILTIN_TOOL_SPECS, ...extraSpecs]) {
       if (mentionedTools.has(spec.name)) continue;
       if (SELF_DESCRIBING_OR_EXEMPT_TOOLS.has(spec.name)) continue;
       failures.push(
@@ -673,18 +818,36 @@ export function validateSystemSkillsContracts(options = {}) {
     }
   }
 
-  // 6. Monotonic `_versions/*.md` bundle version record check.
+  // 6. Reverse catalog completeness guard: all `defineBuiltinTool` declarations in `src/main/`.
+  if (checkCatalogCompleteness) {
+    validateBuiltinCatalogCompleteness(repoRoot, failures);
+  }
+
+  // 7. Monotonic `_versions/*.md` bundle version record check.
   const { digest } = computeSystemSkillsDigest(sourceDir);
   const bundleVersion = readSystemSkillsBundleVersion(sourceDir);
   stats.bundleVersion = bundleVersion;
+  let comparedBaseRef;
   if (checkVersions) {
-    validateMonotonicVersionHistory(repoRoot, sourceDir, digest, bundleVersion, baseRef, failures);
+    comparedBaseRef = validateMonotonicVersionHistory(
+      repoRoot,
+      sourceDir,
+      digest,
+      bundleVersion,
+      baseRef,
+      baseRefExplicit,
+      failures,
+    );
   }
 
-  return { ok: failures.length === 0, failures, stats, digest };
+  return { ok: failures.length === 0, failures, stats, digest, comparedBaseRef };
 }
 
-function resolveDefaultBaseRef(repoRoot) {
+/**
+ * Resolves the local comparison base for a feature branch using `git merge-base HEAD <ref>`
+ * so unrelated branches that lag behind `origin/main` are never falsely flagged.
+ */
+export function resolveDefaultBaseRef(repoRoot) {
   try {
     const headBranch = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
       cwd: repoRoot,
@@ -695,11 +858,13 @@ function resolveDefaultBaseRef(repoRoot) {
     if (headBranch === 'main') return undefined;
     for (const candidate of ['origin/main', 'main']) {
       try {
-        execFileSync('git', ['rev-parse', '--verify', `${candidate}^{commit}`], {
+        const mergeBase = execFileSync('git', ['merge-base', 'HEAD', candidate], {
           cwd: repoRoot,
           stdio: ['pipe', 'pipe', 'pipe'],
-        });
-        return candidate;
+        })
+          .toString('utf8')
+          .trim();
+        if (mergeBase) return mergeBase;
       } catch {
         // Try next candidate.
       }
@@ -720,8 +885,12 @@ if (isMain) {
     }
   }
   const envBaseRef = process.env.SYSTEM_SKILLS_BASE_REF?.trim() || undefined;
-  const baseRef = explicitBaseRef ?? envBaseRef ?? resolveDefaultBaseRef(DEFAULT_REPO_ROOT);
-  const result = validateSystemSkillsContracts({ baseRef });
+  const userSuppliedBaseRef = explicitBaseRef ?? envBaseRef;
+  const baseRef = userSuppliedBaseRef ?? resolveDefaultBaseRef(DEFAULT_REPO_ROOT);
+  const result = validateSystemSkillsContracts({
+    baseRef,
+    baseRefExplicit: Boolean(userSuppliedBaseRef),
+  });
   if (!result.ok) {
     console.error('[check:system-skills] FAILED:');
     for (const msg of result.failures) {
@@ -730,6 +899,6 @@ if (isMain) {
     process.exit(1);
   }
   console.log(
-    `OK system-skills: ${result.stats.skillsChecked} skills, ${result.stats.filesChecked} docs, ${result.stats.callsChecked} call examples verified (v${result.stats.bundleVersion}, digest=${result.digest}, catalog=${result.stats.catalogChars}B${baseRef ? `, base=${baseRef}` : ''}).`,
+    `OK system-skills: ${result.stats.skillsChecked} skills, ${result.stats.filesChecked} docs, ${result.stats.callsChecked} call examples verified (v${result.stats.bundleVersion}, digest=${result.digest}, catalog=${result.stats.catalogChars}B${result.comparedBaseRef ? `, base=${result.comparedBaseRef.slice(0, 12)}` : ''}).`,
   );
 }
