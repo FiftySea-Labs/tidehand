@@ -114,6 +114,7 @@ export type Message = Item & {
   completedSeq?: number;
   userMessageId?: string;
   steered?: boolean;
+  answeredAttentionId?: string;
   attachments?: AttachmentMeta[];
   replyToMessageId?: string;
   replyPreview?: string;

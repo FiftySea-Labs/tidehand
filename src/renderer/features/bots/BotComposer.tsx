@@ -884,7 +884,8 @@ export function BotComposer(props: {
   });
 
   const directAskUserReplyReady = () =>
-    props.pendingAskUser === true && hasPayload() && props.stagedAttachments.length === 0 && !props.replyTo;
+    Boolean(props.pendingAskUser && hasPayload() && !props.replyTo) &&
+    props.stagedAttachments.length + trayContextRefs().length === 0;
   const primaryMode = () => resolveBotComposerPrimaryMode(inProgress(), hasPayload(), directAskUserReplyReady());
   const primaryDisabled = () =>
     primaryMode() === 'stop'

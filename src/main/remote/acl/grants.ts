@@ -151,16 +151,15 @@ export function isExternalChannelGuestPolicy(policy?: { id?: string }): boolean 
   return typeof policy?.id === 'string' && policy.id.startsWith(EXTERNAL_CHANNEL_GUEST_PREFIX);
 }
 
-export function buildExternalChannelGuestPrincipalId(run: Run): string {
+function buildExternalChannelGuestPrincipalIdFromOrigin(origin?: Data): string {
   const channelId =
-    typeof run.request.origin?.channelId === 'string' && run.request.origin.channelId.trim()
-      ? run.request.origin.channelId.trim()
-      : 'unknown';
-  const senderId =
-    typeof run.request.origin?.senderId === 'string' && run.request.origin.senderId.trim()
-      ? run.request.origin.senderId.trim()
-      : 'anon';
+    typeof origin?.channelId === 'string' && origin.channelId.trim() ? origin.channelId.trim() : 'unknown';
+  const senderId = typeof origin?.senderId === 'string' && origin.senderId.trim() ? origin.senderId.trim() : 'anon';
   return `${EXTERNAL_CHANNEL_GUEST_PREFIX}${channelId}:${senderId}`;
+}
+
+export function buildExternalChannelGuestPrincipalId(run: Run): string {
+  return buildExternalChannelGuestPrincipalIdFromOrigin(run.request.origin);
 }
 
 export function buildExternalChannelGuestPolicy(run: Run): PrincipalAclPolicy {
@@ -178,13 +177,17 @@ export function buildExternalChannelGuestPolicy(run: Run): PrincipalAclPolicy {
   };
 }
 
-export function resolveRunPrincipalId(run: Run): string {
-  const fromOrigin = run.request.origin?.principalId;
+export function resolveOriginPrincipalId(origin?: Data): string {
+  const fromOrigin = origin?.principalId;
   if (typeof fromOrigin === 'string' && fromOrigin.trim()) return fromOrigin.trim();
-  if (isNonOwnerChannelOrigin(run.request.origin)) {
-    return buildExternalChannelGuestPrincipalId(run);
+  if (isNonOwnerChannelOrigin(origin)) {
+    return buildExternalChannelGuestPrincipalIdFromOrigin(origin);
   }
   return OWNER_PRINCIPAL_ID;
+}
+
+export function resolveRunPrincipalId(run: Run): string {
+  return resolveOriginPrincipalId(run.request.origin);
 }
 
 /**

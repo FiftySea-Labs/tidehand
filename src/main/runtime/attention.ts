@@ -2,9 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { extractAttentionPresentation, isTerminalRunStatus } from '@tidehand/remote-protocol';
 import { HostError, type Data, type Handlers, type Item, type Run, type Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
-import { HIGH_RISK_SENSITIVE_REASONS, isUnattendedFailClosedRun } from '../policy/trusted-policy';
-import { resolveRunPrincipalId } from '../remote/acl/grants';
-import { OWNER_PRINCIPAL_ID } from '../remote/acl/types';
+import {
+  HIGH_RISK_SENSITIVE_REASONS,
+  isNonOwnerChannelOrigin,
+  isUnattendedFailClosedRun,
+} from '../policy/trusted-policy';
+import { resolveOriginPrincipalId, resolveRunPrincipalId } from '../remote/acl/grants';
 import { resolveAttentionRunLineage } from './attention-lineage';
 import { buildAttentionPresentation, truncateUtf8Safe } from './attention-presenter';
 import { queryAttentionRecords, queryPendingAttentionRecords } from '../storage/indexed-queries';
@@ -111,18 +114,25 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
   const listeners = new Set<AttentionListener>();
 
   function close(record: AttentionRecord, status: string, value?: Data) {
-    fullPayloads.delete(record.id);
-    const updated = store.put<AttentionRecord>('attention_requests', {
+    const updated = store.put<AttentionRecord>(STORE_TABLES.attention_requests, {
       ...record,
       status,
       version: record.version + 1,
     });
-    for (const listener of listeners) {
-      try {
-        listener.onSettled?.(updated);
-      } catch {
-        /* ignore listener errors */
+    const notifySettled = () => {
+      fullPayloads.delete(record.id);
+      for (const listener of listeners) {
+        try {
+          listener.onSettled?.(updated);
+        } catch {
+          /* ignore listener errors */
+        }
       }
+    };
+    if (typeof store.afterCommit === 'function') {
+      store.afterCommit(notifySettled);
+    } else {
+      notifySettled();
     }
     return { updated, value };
   }
@@ -396,7 +406,11 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
     if (query.callerOrigin?.kind === 'channel' && query.callerOrigin.chatType === 'group') {
       return undefined;
     }
-    const callerPrincipalId = query.callerPrincipalId.trim() || OWNER_PRINCIPAL_ID;
+    // Defense-in-depth: non-owner channel origins must ALWAYS resolve to their channel_guest principal,
+    // never to `owner`, regardless of what callerPrincipalId was passed.
+    const callerPrincipalId = isNonOwnerChannelOrigin(query.callerOrigin)
+      ? resolveOriginPrincipalId(query.callerOrigin)
+      : query.callerPrincipalId.trim() || resolveOriginPrincipalId(query.callerOrigin);
     const pendingRecords = queryPendingAttentionRecords<AttentionRecord>(store);
     if (pendingRecords.length === 0) return undefined;
 
@@ -458,9 +472,34 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
         }
         const rootRunId =
           typeof d.rootRunId === 'string' && d.rootRunId.trim().length > 0 ? d.rootRunId.trim() : undefined;
-        if (rootRunId) {
-          rootRun = getRun(rootRunId);
-          if (!rootRun || isTerminalRunStatus(rootRun.status) || isGroupRun(rootRun)) continue;
+        // Fail closed: delegated child cards must trace back to a live non-detached root run.
+        if (!rootRunId) continue;
+        rootRun = getRun(rootRunId);
+        if (
+          !rootRun ||
+          isTerminalRunStatus(rootRun.status) ||
+          isGroupRun(rootRun) ||
+          rootRun.request.detachFromParent === true ||
+          rootRun.request.origin?.asyncTask === true
+        ) {
+          continue;
+        }
+        if (Array.isArray(d.ancestorRunIds)) {
+          let detachedAncestor = false;
+          for (const ancestorId of d.ancestorRunIds) {
+            if (typeof ancestorId !== 'string' || !ancestorId.trim()) continue;
+            const ancestorRun = getRun(ancestorId.trim());
+            if (
+              ancestorRun &&
+              (ancestorRun.request.detachFromParent === true ||
+                ancestorRun.request.origin?.asyncTask === true ||
+                isGroupRun(ancestorRun))
+            ) {
+              detachedAncestor = true;
+              break;
+            }
+          }
+          if (detachedAncestor) continue;
         }
       }
 
@@ -478,17 +517,18 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
       const runOrigin = effectiveOwnerRun.request.origin;
       const callerOrigin = query.callerOrigin;
       if (runOrigin?.kind === 'channel' && callerOrigin?.kind === 'channel') {
-        if (runOrigin.channelId && callerOrigin.channelId && runOrigin.channelId !== callerOrigin.channelId) {
+        const runChannelId = typeof runOrigin.channelId === 'string' ? runOrigin.channelId.trim() : '';
+        const callerChannelId = typeof callerOrigin.channelId === 'string' ? callerOrigin.channelId.trim() : '';
+        const runSenderId = typeof runOrigin.senderId === 'string' ? runOrigin.senderId.trim() : '';
+        const callerSenderId = typeof callerOrigin.senderId === 'string' ? callerOrigin.senderId.trim() : '';
+        // Fail closed when either channel message is missing channelId/senderId or disagrees on ownership.
+        if (!runChannelId || !callerChannelId || runChannelId !== callerChannelId) {
           continue;
         }
-        if (runOrigin.senderId && callerOrigin.senderId && runOrigin.senderId !== callerOrigin.senderId) {
+        if (!runSenderId || !callerSenderId || runSenderId !== callerSenderId) {
           continue;
         }
-        if (
-          typeof runOrigin.isOwner === 'boolean' &&
-          typeof callerOrigin.isOwner === 'boolean' &&
-          runOrigin.isOwner !== callerOrigin.isOwner
-        ) {
+        if (Boolean(runOrigin.isOwner) !== Boolean(callerOrigin.isOwner)) {
           continue;
         }
       }

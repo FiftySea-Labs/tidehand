@@ -56,6 +56,24 @@ export function hasScopedPendingAttention(
   return attentions.some((item) => isPendingAttention(item) && attentionMatchesScopedRuns(item, ids, lineageScope));
 }
 
+function isOwnerInteractiveRun(run: Run | undefined): boolean {
+  if (!run) return false;
+  const req = run.request;
+  if (!req) return true;
+  if (req.detachFromParent === true || req.origin?.asyncTask === true) return false;
+  if (req.trigger === 'group_message') return false;
+  const origin = req.origin;
+  if (origin?.isGroupChat === true) return false;
+  if (origin?.kind === 'channel') {
+    if (origin.chatType === 'group' || origin.isOwner !== true) return false;
+  }
+  const principalId =
+    typeof origin?.principalId === 'string' && origin.principalId.trim().length > 0
+      ? origin.principalId.trim()
+      : undefined;
+  return !principalId || principalId === 'owner';
+}
+
 /**
  * Returns true when a scoped pending `ask_user` input card can be answered directly
  * from the chat composer (and no approval or security input card is blocking the same run).
@@ -66,7 +84,8 @@ export function hasScopedPendingAskUser(
   lineageScope: AttentionLineageScope,
 ): boolean {
   if (!attentions || attentions.length === 0) return false;
-  const ids = new Set(runs.map((run) => run.id));
+  const runsById = new Map(runs.map((run) => [run.id, run]));
+  const ids = new Set(runsById.keys());
   const scoped = attentions.filter(
     (item) => isPendingAttention(item) && attentionMatchesScopedRuns(item, ids, lineageScope),
   );
@@ -75,7 +94,20 @@ export function hasScopedPendingAskUser(
   if (askUserCards.length === 0) return false;
   return askUserCards.some((card) => {
     const d = card.details ?? {};
-    if (d.secretHandoff === true || d.ephemeralPrivacy === true || d.requesterOnly === true) return false;
+    if (
+      d.secretHandoff === true ||
+      d.ephemeralPrivacy === true ||
+      d.requesterOnly === true ||
+      d.ownerDmOnly === true ||
+      d.approvalRoute === 'owner_dm_only' ||
+      d.nonBypassableOnTrustedUpgrade === true
+    ) {
+      return false;
+    }
+    const directRun = runsById.get(card.runId);
+    const rootRunId = typeof d.rootRunId === 'string' && d.rootRunId.trim().length > 0 ? d.rootRunId.trim() : undefined;
+    const ownerRun = directRun ?? (rootRunId ? runsById.get(rootRunId) : undefined);
+    if (!isOwnerInteractiveRun(ownerRun)) return false;
     return !scoped.some(
       (other) =>
         other.runId === card.runId &&
@@ -108,6 +140,20 @@ export function resolveSessionDisplayActiveRun(
     ...activeRun,
     status: pending.some((item) => item.kind === 'approval') ? 'waiting_approval' : 'waiting_input',
   };
+}
+
+/**
+ * Returns true when the current composer draft is eligible to answer a pending `ask_user` card
+ * directly (plain text / pasted text without staged attachments, tray context refs, or reply quotes).
+ */
+export function isDirectAskUserReplyReady(
+  pendingAskUser: boolean | undefined,
+  hasPayload: boolean,
+  attachmentCount: number,
+  trayRefCount: number,
+  noReplyTo: boolean,
+): boolean {
+  return pendingAskUser === true && hasPayload && attachmentCount === 0 && trayRefCount === 0 && noReplyTo;
 }
 
 /**

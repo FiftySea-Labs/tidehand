@@ -687,7 +687,13 @@ export interface CoreHostActionSchemaMap {
   'runs.reorderQueued': { input: { botId: string; sessionId: string; runIds: string[] }; output: { runIds: string[] } };
   'runs.steerActive': {
     input: { botId: string; sessionId: string; text: string; requestId?: string; attachmentIds?: string[] };
-    output: { delivery: string; runId?: string; messageId?: string; reason?: string };
+    output: {
+      delivery: string;
+      runId?: string;
+      messageId?: string;
+      reason?: string;
+      resolvedAttentionId?: string;
+    };
   };
   'runs.promoteQueuedToSteer': {
     input: { id?: string; runId?: string };

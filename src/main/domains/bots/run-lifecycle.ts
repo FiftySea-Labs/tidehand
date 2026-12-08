@@ -194,7 +194,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       ? messages.filter(
           (message) =>
             message.role === 'user' &&
-            message.steered === true &&
+            (message.steered === true || Boolean(message.answeredAttentionId)) &&
             message.runId === run.id &&
             message.id !== ownMessage.id &&
             message.seq > ownMessage.seq,
@@ -977,7 +977,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
             const midRunSteered = sessionMessages(freshSession.botId, freshSession.id).filter(
               (msg) =>
                 msg.role === 'user' &&
-                msg.steered === true &&
+                (msg.steered === true || Boolean(msg.answeredAttentionId)) &&
                 msg.runId === run.id &&
                 msg.seq < writtenAssistant.seq &&
                 !includedSteerIds.has(msg.id),

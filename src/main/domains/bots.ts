@@ -24,6 +24,7 @@ import {
   getBotGrantMode,
   isOwnerPolicy,
   OWNER_PRINCIPAL_ID,
+  resolveOriginPrincipalId,
   type PrincipalAclPolicy,
   type RemoteAclStore,
 } from '../remote/acl';
@@ -375,6 +376,7 @@ export function createBots(
           writeMessage(session, 'user', messageText, {
             id: directMessageId,
             runId: resolved.sessionRunId,
+            answeredAttentionId: resolved.attentionId,
           });
           const result = {
             sessionId: session.id,
@@ -523,10 +525,7 @@ export function createBots(
           hasAttachments: rawAttachments.length > 0,
         })
       ) {
-        const callerPrincipalId =
-          typeof params.origin?.principalId === 'string' && params.origin.principalId.trim()
-            ? params.origin.principalId.trim()
-            : OWNER_PRINCIPAL_ID;
+        const callerPrincipalId = resolveOriginPrincipalId(params.origin);
         const directMessageId = id();
         const resolved = tryResolvePendingAskUserByMessage(store, {
           botId: params.botId,
@@ -541,6 +540,7 @@ export function createBots(
           writeMessage(session, 'user', messageText, {
             id: directMessageId,
             runId: resolved.sessionRunId,
+            answeredAttentionId: resolved.attentionId,
           });
           const result = {
             sessionId: session.id,

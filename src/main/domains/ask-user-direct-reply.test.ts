@@ -7,8 +7,8 @@ import { formatMentionToken } from '@tidehand/composer-kit';
 import { HostError, type Data, type Models, type Run, type SteerDeliveryResult } from '../../shared/host';
 import { createDomains } from './index';
 import type { Message } from './bots/types';
-import { createRemoteAclStore } from '../remote/acl';
-import type { AttentionRecord } from '../runtime/attention';
+import { createRemoteAclStore, resolveOriginPrincipalId } from '../remote/acl';
+import { createAttention, type AttentionRecord } from '../runtime/attention';
 import { createRuntime } from '../runtime/runs';
 import { openWorkspace } from '../storage/sqlite';
 
@@ -899,5 +899,378 @@ test('External IM 1:1 DM submitChannelMessage resolves pending multi-question as
     await h.runtime.runs.wait(otherSender.runId);
   } finally {
     await h.cleanup();
+  }
+});
+
+test('External IM non-owner DM guest can answer own ask_user, cannot hijack Desktop Owner ask_user, and missing channelId/senderId fails closed', async () => {
+  const askReplies: string[] = [];
+
+  const h = createHarness({
+    async execute(execution) {
+      const attemptId = execution.attempt({ modelId: 'fake' });
+      execution.phase(attemptId, 'send_intent');
+      execution.phase(attemptId, 'accepted');
+      const prompt = String(execution.run.request.input?.text ?? '');
+      if (prompt === 'GUEST_ASK' || prompt === 'OWNER_ON_CHANNEL_SESSION' || prompt === 'MISSING_META_ASK') {
+        const res = (await execution.callTool(attemptId, `ask-${prompt}`, 'tool_call', {
+          name: 'ask_user',
+          arguments: { questions: [{ id: 'q1', question: 'Confirm choice?', type: 'text' }] },
+        })) as Data;
+        const answerMap = res.answers as Data | undefined;
+        askReplies.push(`${prompt}:${String(res.replyText ?? answerMap?.q1 ?? '')}`);
+      }
+      execution.phase(attemptId, 'terminal');
+      return { text: `DONE:${prompt}` };
+    },
+  });
+
+  try {
+    const bot = await h.invoke<{ id: string }>('bots.save', { name: 'ImGuestBot', role: 'IM guest test.' });
+    const guestOrigin: Data = {
+      kind: 'channel',
+      channelId: 'ch-dm',
+      platform: 'telegram',
+      chatType: 'direct',
+      chatId: 'dm-guest-1',
+      senderId: 'guest-alice',
+      isOwner: false,
+    };
+    assert.equal(resolveOriginPrincipalId(guestOrigin), 'channel_guest:ch-dm:guest-alice');
+
+    // (a) Non-owner DM guest starts a turn, pauses on ask_user, and answers their own card via submitChannelMessage.
+    const guestStarted = h.domains.submitChannelMessage({
+      botId: bot.id,
+      sessionKey: 'channel:ch-dm:direct:dm-guest-1',
+      sessionTitle: 'Telegram · Direct',
+      requestId: 'guest-start-1',
+      text: 'GUEST_ASK',
+      origin: guestOrigin,
+    });
+    const guestCard = await h.waitAttention((a) => a.runId === guestStarted.runId);
+
+    const guestReply = h.domains.submitChannelMessage({
+      botId: bot.id,
+      sessionKey: 'channel:ch-dm:direct:dm-guest-1',
+      sessionTitle: 'Telegram · Direct',
+      requestId: 'guest-reply-1',
+      text: 'Guest confirms option A',
+      origin: guestOrigin,
+    }) as { runId: string; resolvedAttentionId?: string; deduped?: boolean };
+    assert.equal(guestReply.runId, guestStarted.runId);
+    assert.equal(guestReply.resolvedAttentionId, guestCard.id);
+    assert.equal(guestReply.deduped, true);
+    await h.runtime.runs.wait(guestStarted.runId);
+
+    // (b) Desktop-started Owner turn on the same channel session: non-owner IM guest MUST NOT resolve Owner's card!
+    const ownerOnChannel = await h.invoke<{ runId: string }>('conversations.send', {
+      botId: bot.id,
+      sessionId: guestStarted.sessionId,
+      requestId: 'owner-desktop-on-channel-1',
+      text: 'OWNER_ON_CHANNEL_SESSION',
+    });
+    const ownerCard = await h.waitAttention((a) => a.runId === ownerOnChannel.runId);
+
+    const guestHijack = h.domains.submitChannelMessage({
+      botId: bot.id,
+      sessionKey: 'channel:ch-dm:direct:dm-guest-1',
+      sessionTitle: 'Telegram · Direct',
+      requestId: 'guest-hijack-owner-1',
+      text: 'Guest attempting hijack',
+      origin: guestOrigin,
+    }) as { runId: string; resolvedAttentionId?: string };
+    assert.equal(guestHijack.resolvedAttentionId, undefined);
+    assert.notEqual(guestHijack.runId, ownerOnChannel.runId);
+    assert.equal(h.runtime.getAttention(ownerCard.id)?.status, 'pending');
+
+    // Owner answers cleanly from Desktop.
+    const ownerAnswer = await h.invoke<{ resolvedAttentionId?: string }>('conversations.send', {
+      botId: bot.id,
+      sessionId: guestStarted.sessionId,
+      requestId: 'owner-legit-desktop-answer',
+      text: 'Owner answers own card',
+    });
+    assert.equal(ownerAnswer.resolvedAttentionId, ownerCard.id);
+    await Promise.all([h.runtime.runs.wait(ownerOnChannel.runId), h.runtime.runs.wait(guestHijack.runId)]);
+
+    // (c) Missing senderId or channelId fails closed even when both origins are channel owner DMs.
+    const ownerChannelOrigin: Data = {
+      kind: 'channel',
+      channelId: 'ch-dm',
+      platform: 'telegram',
+      chatType: 'direct',
+      chatId: 'dm-owner-missing',
+      senderId: 'owner-tg-1',
+      isOwner: true,
+    };
+    const missingMetaStart = h.domains.submitChannelMessage({
+      botId: bot.id,
+      sessionKey: 'channel:ch-dm:direct:dm-owner-missing',
+      sessionTitle: 'Telegram · Direct',
+      requestId: 'missing-meta-start',
+      text: 'MISSING_META_ASK',
+      origin: ownerChannelOrigin,
+    });
+    const missingMetaCard = await h.waitAttention((a) => a.runId === missingMetaStart.runId);
+
+    const noSenderAttempt = h.domains.submitChannelMessage({
+      botId: bot.id,
+      sessionKey: 'channel:ch-dm:direct:dm-owner-missing',
+      sessionTitle: 'Telegram · Direct',
+      requestId: 'missing-sender-reply',
+      text: 'Reply without senderId',
+      origin: { kind: 'channel', channelId: 'ch-dm', chatType: 'direct', isOwner: true },
+    }) as { runId: string; resolvedAttentionId?: string };
+    assert.equal(noSenderAttempt.resolvedAttentionId, undefined);
+    assert.notEqual(noSenderAttempt.runId, missingMetaStart.runId);
+    assert.equal(h.runtime.getAttention(missingMetaCard.id)?.status, 'pending');
+
+    const noChannelIdAttempt = h.domains.submitChannelMessage({
+      botId: bot.id,
+      sessionKey: 'channel:ch-dm:direct:dm-owner-missing',
+      sessionTitle: 'Telegram · Direct',
+      requestId: 'missing-channelid-reply',
+      text: 'Reply without channelId',
+      origin: { kind: 'channel', senderId: 'owner-tg-1', chatType: 'direct', isOwner: true },
+    }) as { runId: string; resolvedAttentionId?: string };
+    assert.equal(noChannelIdAttempt.resolvedAttentionId, undefined);
+    assert.notEqual(noChannelIdAttempt.runId, missingMetaStart.runId);
+    assert.equal(h.runtime.getAttention(missingMetaCard.id)?.status, 'pending');
+
+    // Valid matching channelId + senderId resolves cleanly.
+    const validReply = h.domains.submitChannelMessage({
+      botId: bot.id,
+      sessionKey: 'channel:ch-dm:direct:dm-owner-missing',
+      sessionTitle: 'Telegram · Direct',
+      requestId: 'valid-channel-reply',
+      text: 'Valid matched reply',
+      origin: ownerChannelOrigin,
+    }) as { runId: string; resolvedAttentionId?: string };
+    assert.equal(validReply.resolvedAttentionId, missingMetaCard.id);
+
+    await Promise.all([
+      h.runtime.runs.wait(missingMetaStart.runId),
+      h.runtime.runs.wait(noSenderAttempt.runId),
+      h.runtime.runs.wait(noChannelIdAttempt.runId),
+    ]);
+    assert.deepEqual(askReplies, [
+      'GUEST_ASK:Guest confirms option A',
+      'OWNER_ON_CHANNEL_SESSION:Owner answers own card',
+      'MISSING_META_ASK:Valid matched reply',
+    ]);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('conversations.retry after failed post-ask_user turn preserves direct-reply message in prepared prompt, fork preserves answeredAttentionId, and editAndResend clears it', async () => {
+  const preparedLastUserContents: string[] = [];
+  let attemptCount = 0;
+
+  const h = createHarness({
+    async execute(execution) {
+      attemptCount += 1;
+      const lastUser = [...execution.prepared.messages].reverse().find((m) => m.role === 'user');
+      preparedLastUserContents.push(lastUser?.content ?? '');
+      const attemptId = execution.attempt({ modelId: 'fake' });
+      execution.phase(attemptId, 'send_intent');
+      execution.phase(attemptId, 'accepted');
+      if (attemptCount === 1) {
+        await execution.callTool(attemptId, 'ask-retry-1', 'tool_call', {
+          name: 'ask_user',
+          arguments: { questions: [{ id: 'fmt', question: 'Which format?', type: 'text' }] },
+        });
+        execution.phase(attemptId, 'terminal');
+        return { status: 'failed', error: 'PROVIDER_TRANSIENT_FAILURE' };
+      }
+      execution.phase(attemptId, 'terminal');
+      return { text: 'Recovered with direct reply context' };
+    },
+  });
+
+  try {
+    const bot = await h.invoke<{ id: string }>('bots.save', { name: 'RetryContinuityBot', role: 'Helper.' });
+    const first = await h.invoke<{ sessionId: string; messageId: string; runId: string }>('conversations.send', {
+      botId: bot.id,
+      requestId: 'retry-turn-1',
+      text: 'Generate quarterly summary',
+    });
+    const card = await h.waitAttention((a) => a.runId === first.runId);
+    const directReply = await h.invoke<{ messageId: string; resolvedAttentionId?: string }>('conversations.send', {
+      botId: bot.id,
+      sessionId: first.sessionId,
+      requestId: 'retry-direct-answer',
+      text: 'Use Markdown tables with Q4 metrics',
+    });
+    assert.equal(directReply.resolvedAttentionId, card.id);
+    const persistedReply = h.store.get<Message>('messages', directReply.messageId);
+    assert.equal(persistedReply?.answeredAttentionId, card.id);
+
+    const failedRun = await h.runtime.runs.wait(first.runId);
+    assert.equal(failedRun.status, 'failed');
+
+    // Retry the failed run -> execution.prepared.messages MUST include the direct-reply answer!
+    const retried = await h.invoke<{ runId: string }>('conversations.retry', {
+      botId: bot.id,
+      runId: first.runId,
+      requestId: 'retry-turn-2',
+    });
+    const succeededRetry = await h.runtime.runs.wait(retried.runId);
+    assert.equal(succeededRetry.status, 'succeeded');
+    assert.equal(preparedLastUserContents.length, 2);
+    assert.ok(
+      preparedLastUserContents[1]?.includes('Generate quarterly summary') &&
+        preparedLastUserContents[1]?.includes('Use Markdown tables with Q4 metrics'),
+      `retried turn prompt must include both original prompt and direct reply, got: ${preparedLastUserContents[1]}`,
+    );
+
+    // Forking the session preserves `answeredAttentionId` on cloned messages.
+    const forked = await h.invoke<{ id: string }>('conversations.fork', {
+      botId: bot.id,
+      sessionId: first.sessionId,
+      fromMessageId: directReply.messageId,
+    });
+    const forkedMsgs = h.store.list<Message>('messages').filter((m) => m.sessionId === forked.id);
+    assert.ok(
+      forkedMsgs.some((m) => m.text === 'Use Markdown tables with Q4 metrics' && m.answeredAttentionId === card.id),
+      'forked conversation must preserve answeredAttentionId',
+    );
+
+    // editAndResend on the direct-reply message clears `answeredAttentionId`.
+    const edited = await h.invoke<{ runId: string }>('conversations.editAndResend', {
+      botId: bot.id,
+      sessionId: first.sessionId,
+      messageId: directReply.messageId,
+      text: 'Edited standalone message',
+      requestId: 'edit-direct-reply-1',
+    });
+    await h.runtime.runs.wait(edited.runId);
+    const editedMsg = h.store.get<Message>('messages', directReply.messageId);
+    assert.equal(editedMsg?.answeredAttentionId, undefined);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('Defense-in-depth: detached ancestor child ask_user fails closed and rolled-back close() never notifies onSettled listeners', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tidehand-ask-user-did-'));
+  const store = openWorkspace(root);
+  try {
+    const runsById = new Map<string, Run>();
+    const attention = createAttention(
+      store,
+      (id) => runsById.get(id),
+      () => 10_000,
+    );
+
+    const rootRun: Run = {
+      id: 'root-1',
+      status: 'running',
+      lastSeq: 1,
+      createdAt: 1,
+      text: '',
+      request: {
+        requestId: 'r-root',
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: 'bot-a' },
+        target: { sessionId: 'sess-a' },
+      },
+    };
+    const detachedMidRun: Run = {
+      id: 'mid-detached',
+      status: 'running',
+      lastSeq: 1,
+      createdAt: 2,
+      text: '',
+      request: {
+        requestId: 'r-mid',
+        trigger: 'object_call',
+        executor: { kind: 'bot', id: 'bot-mid' },
+        target: { sessionId: 'sess-mid' },
+        parentRunId: 'root-1',
+        detachFromParent: true,
+      },
+    };
+    const leafChildRun: Run = {
+      id: 'leaf-child',
+      status: 'waiting_input',
+      lastSeq: 1,
+      createdAt: 3,
+      text: '',
+      request: {
+        requestId: 'r-leaf',
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: 'bot-leaf' },
+        target: { sessionId: 'sess-leaf' },
+        parentRunId: 'mid-detached',
+      },
+    };
+    runsById.set(rootRun.id, rootRun);
+    runsById.set(detachedMidRun.id, detachedMidRun);
+    runsById.set(leafChildRun.id, leafChildRun);
+
+    const ac = new AbortController();
+    const askPromise = attention.ask(leafChildRun, 'input', { type: 'ask_user', question: 'Detached?' }, ac.signal);
+    askPromise.catch(() => {});
+
+    // Because `mid-detached` in ancestorRunIds has `detachFromParent: true`, direct reply from root session MUST fail closed!
+    const matchDetached = attention.findEligibleAskUser({
+      botId: 'bot-a',
+      sessionId: 'sess-a',
+      callerPrincipalId: 'owner',
+    });
+    assert.equal(matchDetached, undefined, 'must not match child run with detached ancestor');
+
+    // Transaction rollback safety: onSettled listener MUST NOT fire if outer transaction rolls back.
+    const directWaitingRun: Run = {
+      ...rootRun,
+      id: 'direct-wait-1',
+      status: 'waiting_input',
+    };
+    runsById.set(directWaitingRun.id, directWaitingRun);
+    const ac2 = new AbortController();
+    let wakeupFired = false;
+    const directPromise = attention
+      .ask(directWaitingRun, 'input', { type: 'ask_user', question: 'Rollback test?' }, ac2.signal)
+      .then(() => {
+        wakeupFired = true;
+      });
+    directPromise.catch(() => {});
+
+    let settledNotifications = 0;
+    attention.subscribe({
+      onSettled() {
+        settledNotifications += 1;
+      },
+    });
+
+    assert.throws(() => {
+      store.transaction(() => {
+        const res = attention.resolveAskUserByMessage({
+          botId: 'bot-a',
+          sessionId: 'sess-a',
+          callerPrincipalId: 'owner',
+          requestId: 'rollback-req-1',
+          messageId: 'rollback-msg-1',
+          renderedText: 'Answer before rollback',
+          rawText: 'Answer before rollback',
+        });
+        assert.ok(res);
+        throw new Error('SIMULATED_TX_ROLLBACK');
+      });
+    }, /SIMULATED_TX_ROLLBACK/);
+
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(settledNotifications, 0, 'onSettled must NOT fire on rolled-back transaction');
+    assert.equal(wakeupFired, false, 'ask promise must NOT resolve on rolled-back transaction');
+    assert.ok(
+      attention.findEligibleAskUser({ botId: 'bot-a', sessionId: 'sess-a', callerPrincipalId: 'owner' }),
+      'card must remain pending after rollback',
+    );
+
+    ac.abort();
+    ac2.abort();
+  } finally {
+    store.close();
+    rmSync(root, { recursive: true, force: true });
   }
 });

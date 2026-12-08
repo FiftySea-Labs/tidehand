@@ -298,6 +298,10 @@ export function createRunSteerAndQueueHandlers(deps: RunSteerHandlerDeps): Handl
             }),
           ));
 
+      if (canResolveAskUserDirectly) {
+        fallbackReason = activeEntry ? 'INPUT_BOUNDARY_BUSY' : 'NO_ACTIVE_TURN';
+      }
+
       if (activeEntry && !canResolveAskUserDirectly) {
         const [activeRunId] = activeEntry;
         const currentRun = get(activeRunId);
