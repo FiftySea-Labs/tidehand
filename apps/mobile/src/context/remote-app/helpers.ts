@@ -28,6 +28,7 @@ export function toCacheableMessages(
 ): Array<{ id: string; role: 'user' | 'assistant'; text: string; createdAt: number }> {
   const out: Array<{ id: string; role: 'user' | 'assistant'; text: string; createdAt: number }> = [];
   for (const m of messages) {
+    if (m.outboxEntryId) continue;
     if (m.role === 'user' || m.role === 'assistant') {
       out.push({ id: m.id, role: m.role, text: m.text, createdAt: m.createdAt });
     }
@@ -100,3 +101,119 @@ export function areGroupSessionsEqual(
       ),
   );
 }
+
+export const DEFAULT_MODEL_CATALOG_CACHE_TTL_MS = 45_000;
+
+export interface HostAccessRevisionCache<TValue> {
+  get(hostId: string): TValue | undefined;
+  set(hostId: string, value: TValue, capturedRevision: string): boolean;
+  invalidateHost(hostId: string): void;
+  clear(): void;
+}
+
+/**
+ * Monotonic per-host access-revision tracker for Mobile.
+ * Bumping immediately on host revocation, removal, disconnect, ACL change, or host switch
+ * ensures cached model catalogs are partitioned by generation, bounded by TTL, and stale
+ * in-flight fetches never resurrect data for a revoked or switched host.
+ */
+export function createHostAccessRevisionTracker(now: () => number = Date.now) {
+  let globalRevision = 1;
+  const hostState = new Map<string, { revision: number; revoked: boolean }>();
+
+  function getRevision(hostId: string): string {
+    const entry = hostState.get(hostId);
+    if (!entry) return '0:active';
+    return `${entry.revision}:${entry.revoked ? 'revoked' : 'active'}`;
+  }
+
+  function isRevoked(hostId: string): boolean {
+    return hostState.get(hostId)?.revoked === true;
+  }
+
+  function isCurrent(hostId: string, capturedRevision: string): boolean {
+    if (!hostId || isRevoked(hostId)) return false;
+    return getRevision(hostId) === capturedRevision;
+  }
+
+  function bumpHost(hostId: string): string {
+    if (!hostId) return '0:active';
+    const prev = hostState.get(hostId);
+    globalRevision += 1;
+    hostState.set(hostId, {
+      revision: (prev?.revision ?? 0) + 1,
+      revoked: prev?.revoked ?? false,
+    });
+    return getRevision(hostId);
+  }
+
+  function markRevoked(hostId: string): string {
+    if (!hostId) return '0:revoked';
+    const prev = hostState.get(hostId);
+    globalRevision += 1;
+    hostState.set(hostId, {
+      revision: (prev?.revision ?? 0) + 1,
+      revoked: true,
+    });
+    return getRevision(hostId);
+  }
+
+  function markActive(hostId: string): string {
+    if (!hostId) return '0:active';
+    const prev = hostState.get(hostId);
+    globalRevision += 1;
+    hostState.set(hostId, {
+      revision: (prev?.revision ?? 0) + 1,
+      revoked: false,
+    });
+    return getRevision(hostId);
+  }
+
+  function createCatalogCache<TValue>(
+    ttlMs: number = DEFAULT_MODEL_CATALOG_CACHE_TTL_MS,
+  ): HostAccessRevisionCache<TValue> {
+    const cache = new Map<string, { revision: string; value: TValue; storedAt: number }>();
+    return {
+      get(hostId: string): TValue | undefined {
+        if (!hostId || isRevoked(hostId)) {
+          cache.delete(hostId);
+          return undefined;
+        }
+        const row = cache.get(hostId);
+        if (!row) return undefined;
+        if (row.revision !== getRevision(hostId) || now() - row.storedAt >= ttlMs) {
+          cache.delete(hostId);
+          return undefined;
+        }
+        return row.value;
+      },
+      set(hostId: string, value: TValue, capturedRevision: string): boolean {
+        if (!isCurrent(hostId, capturedRevision)) {
+          cache.delete(hostId);
+          return false;
+        }
+        cache.set(hostId, { revision: capturedRevision, value, storedAt: now() });
+        return true;
+      },
+      invalidateHost(hostId: string): void {
+        cache.delete(hostId);
+      },
+      clear(): void {
+        cache.clear();
+      },
+    };
+  }
+
+  return {
+    getGlobalRevision: () => globalRevision,
+    getRevision,
+    isRevoked,
+    isCurrent,
+    bumpHost,
+    markRevoked,
+    markActive,
+    createCatalogCache,
+  };
+}
+
+export type HostAccessRevisionTracker = ReturnType<typeof createHostAccessRevisionTracker>;

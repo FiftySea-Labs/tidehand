@@ -13,6 +13,8 @@ import {
 } from '@tidehand/remote-protocol';
 import { clearAttachmentThumbnailCache } from '../../components/ChatAttachmentGallery';
 import { createAttentionController, type MobileAttentionItem } from '../../features/attention/attentionStore';
+import type { MobileModelCatalog } from '../../features/bots/botChatStore';
+import type { DurableOutboxStore } from '../../features/bots/durableOutbox';
 import type { createDebouncedMetaPersister } from '../../features/cache/workspaceCacheBridge';
 import type { bindSharedMobileDraftStore } from '../../features/composer/draftStore';
 import { useRosterPrefsStore } from '../../features/groups/rosterPrefsStore';
@@ -30,7 +32,12 @@ import { useAttentionStore } from '../../stores/remoteStores';
 import { connectPairedHost, MOBILE_REMOTE_CAPABILITIES, type ConnectedHostSession } from '../../transport/connectHost';
 import type { createMobileSecretStorage, getSharedMobilePrefsStorage } from '../../transport/persistentStorage';
 import type { PairedHostCredential } from '../../transport/secureStore';
-import { credToProfile, mapNetworkState } from './helpers';
+import {
+  credToProfile,
+  mapNetworkState,
+  type HostAccessRevisionCache,
+  type HostAccessRevisionTracker,
+} from './helpers';
 
 export interface MultiHostPoolDeps {
   testEntryEnabled: boolean;
@@ -39,6 +46,9 @@ export interface MultiHostPoolDeps {
   nativePushSealBridge: ReturnType<typeof createNativePushSealBridge>;
   workspaceCache: WorkspaceFrameCache;
   draftStore: ReturnType<typeof bindSharedMobileDraftStore>;
+  durableOutbox: DurableOutboxStore;
+  hostAccessRevisions: HostAccessRevisionTracker;
+  modelCatalogCache: HostAccessRevisionCache<MobileModelCatalog>;
   metaPersister: ReturnType<typeof createDebouncedMetaPersister>;
   hostManager: ReturnType<typeof createMobileHostManager>;
   poolRef: React.MutableRefObject<ReturnType<typeof createMultiHostPool> | null>;
@@ -82,6 +92,9 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
     nativePushSealBridge,
     workspaceCache,
     draftStore,
+    durableOutbox,
+    hostAccessRevisions,
+    modelCatalogCache,
     metaPersister,
     hostManager,
     poolRef,
@@ -128,9 +141,11 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
     async (preferredHostId?: string) => {
       const buildEpoch = ++poolBuildEpochRef.current;
       poolRef.current?.stopAll();
-      for (const conn of connectionsByHostRef.current.values()) {
+      for (const [prevHostId, conn] of connectionsByHostRef.current.entries()) {
+        hostAccessRevisions.bumpHost(prevHostId);
         conn.close(1000, 'pool_restart');
       }
+      modelCatalogCache.clear();
       connectionsByHostRef.current.clear();
       for (const att of attentionCtrlsByHostRef.current.values()) {
         att.dispose();
@@ -210,6 +225,8 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
           throw new Error('TRANSPORT_ABORTED');
         }
         const cred = credsByHostRef.current.get(profile.hostId);
+        hostAccessRevisions.markActive(profile.hostId);
+        modelCatalogCache.invalidateHost(profile.hostId);
         connectionsByHostRef.current.set(profile.hostId, conn);
 
         // Sync fresh LAN endpoints advertised inside encrypted `session.ready` (P7).
@@ -378,6 +395,8 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
             },
             onClosed: (code, reason) => {
               if (lanConnRef && connectionsByHostRef.current.get(hostId) === lanConnRef) {
+                hostAccessRevisions.bumpHost(hostId);
+                modelCatalogCache.invalidateHost(hostId);
                 connectionsByHostRef.current.delete(hostId);
                 poolInstance.reportHostClosed(hostId, code, reason);
               }
@@ -433,6 +452,8 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
             },
             onClosed: (code, reason) => {
               if (overlayConnRef && connectionsByHostRef.current.get(hostId) === overlayConnRef) {
+                hostAccessRevisions.bumpHost(hostId);
+                modelCatalogCache.invalidateHost(hostId);
                 connectionsByHostRef.current.delete(hostId);
                 poolInstance.reportHostClosed(hostId, code, reason);
               }
@@ -458,6 +479,8 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
         workspaceCache,
         onChange: () => syncPoolView(),
         onHostRevoked: async (revokedHostId) => {
+          hostAccessRevisions.markRevoked(revokedHostId);
+          modelCatalogCache.invalidateHost(revokedHostId);
           metaPersister.cancelHost(revokedHostId);
           workspaceCache.invalidateHost(revokedHostId);
           deferredPageWritesRef.current.delete(revokedHostId);
@@ -470,11 +493,14 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
           pendingAttentionIdsByHostRef.current.delete(revokedHostId);
           useAttentionStore.getState().syncUnifiedInbox(revokedHostId, null, activeHostRef.current?.hostId);
           clearAttachmentThumbnailCache(revokedHostId);
-          void dismissDeliveredNotificationsForHost(revokedHostId).catch(() => {});
+          void dismissDeliveredNotificationsForHost(revokedHostId).catch(() => {
+            // Best-effort notification cleanup on revocation.
+          });
           await Promise.all([
             hostManager.wipeRevokedHost(revokedHostId),
             useRosterPrefsStore.getState().wipeHost(revokedHostId),
             draftStore.wipeHost(revokedHostId),
+            durableOutbox.clearHost(revokedHostId),
           ]);
           await unregisterHostSealedPush({
             hostId: revokedHostId,
@@ -536,6 +562,8 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
             },
             onClosed: (code, reason) => {
               if (connRef && connectionsByHostRef.current.get(profile.hostId) === connRef) {
+                hostAccessRevisions.bumpHost(profile.hostId);
+                modelCatalogCache.invalidateHost(profile.hostId);
                 connectionsByHostRef.current.delete(profile.hostId);
                 appendSecurityEvent(profile.hostId, connRef.route, `closed:${code}:${reason || 'eof'}`);
                 pool.reportHostClosed(profile.hostId, code, reason);
@@ -602,6 +630,9 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
       credsByHostRef,
       deferredPageWritesRef,
       draftStore,
+      durableOutbox,
+      hostAccessRevisions,
+      modelCatalogCache,
       hostManager,
       hostSwitchEpochRef,
       hydrateActiveHostFull,

@@ -343,4 +343,10 @@ export const zhCNMobileBots = defineTranslation(enMobileBots, {
   'mobile.bots.openBotSettings': '助手设置',
   'mobile.bots.openFlowSettings': '流程设置',
   'mobile.bots.routingGroup': '路由组',
+  'mobile.bots.outboxPermissionDenied': '没有发送权限，请在桌面端检查访问权限设置。',
+  'mobile.bots.outboxDeviceRevoked': '当前设备访问权限已撤销，请重新配对。',
+  'mobile.bots.outboxPayloadTooLarge': '消息内容过大，请精简后再试。',
+  'mobile.bots.outboxConversationUnavailable': '目标会话已不存在或已归档。',
+  'mobile.bots.outboxValidationFailed': '消息格式无效，无法发送。',
+  'mobile.bots.outboxSendFailed': '发送失败，请重试或删除该消息。',
 });

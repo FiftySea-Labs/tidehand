@@ -29,7 +29,9 @@ import {
   type MobileChatMessage,
   type MobileConversationItem,
   type MobileHydratedActiveRun,
+  type MobileModelCatalog,
 } from '../features/bots/botChatStore';
+import { createDurableOutboxStore, projectSessionMessagesWithOutbox } from '../features/bots/durableOutbox';
 import { projectGroupMessages, projectStreamMessages } from '../features/bots/streamProjection';
 import {
   createStreamBatcher,
@@ -78,6 +80,7 @@ import type { PairedHostCredential } from '../transport/secureStore';
 import {
   areBotConversationsEqual,
   areGroupSessionsEqual,
+  createHostAccessRevisionTracker,
   isActiveStatus,
   LANGUAGE_STORAGE_KEY,
   mergeOlderMessages,
@@ -86,13 +89,11 @@ import {
 import type {
   CrossHostAttentionItem,
   HostSummarySnapshot,
-  MobileActiveGroupRunEntry,
   MobileConnectionSecurityEvent,
   PairingProgressState,
   QueuedSessionRun,
   RemoteAppActionsValue,
   RunTarget,
-  UploadedMobileAttachment,
 } from './remote-app/types';
 import { useBotMemoryAndFollowUpActions } from './remote-app/useBotMemoryAndFollowUpActions';
 import { useCapabilitiesAndOnboardingActions } from './remote-app/useCapabilitiesAndOnboardingActions';
@@ -126,7 +127,7 @@ export type {
   RemoteAppActionsValue,
   RunTarget,
   UploadedMobileAttachment,
-};
+} from './remote-app/types';
 
 const RemoteActionsContext = createContext<RemoteAppActionsValue | null>(null);
 
@@ -140,16 +141,19 @@ const encryptedPagesStorage = createEncryptedKeyValueStorage({
 });
 const workspaceCache = new WorkspaceFrameCache(encryptedMetaStorage, Date.now, encryptedPagesStorage);
 const draftStore = bindSharedMobileDraftStore(() => encryptedMetaStorage);
+const durableOutbox = createDurableOutboxStore({ storage: encryptedMetaStorage });
+const hostAccessRevisions = createHostAccessRevisionTracker();
+const resilienceDeps = {
+  durableOutbox,
+  hostAccessRevisions,
+  modelCatalogCache: hostAccessRevisions.createCatalogCache<MobileModelCatalog>(),
+};
 bindRosterPrefsStorage(() => cacheStorage);
 const metaPersister = createDebouncedMetaPersister(workspaceCache, 1_000);
 const hostManager = createMobileHostManager({
   secrets: secretStorage,
   workspaceCache,
-  mediaCache: {
-    async wipeHostMedia(hostId: string) {
-      await wipeHostMediaDir(hostId);
-    },
-  },
+  mediaCache: { wipeHostMedia: (hostId: string) => wipeHostMediaDir(hostId) },
 });
 
 export function RemoteAppProvider(props: { children: React.ReactNode }) {
@@ -234,6 +238,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
   const conversationsByBotRef = useRef<Record<string, MobileConversationItem[]>>(conversationsByBot);
   conversationsByBotRef.current = conversationsByBot;
   const foregroundCatchUpRef = useRef<(() => void) | null>(null);
+  const flushHostOutboxRef = useRef<((hostId: string) => Promise<void>) | null>(null);
   const activeHostRef = useRef<PairedHostCredential | null>(activeHost);
   activeHostRef.current = activeHost;
   const hydrationStateRef = useRef<WorkspaceHydrationState>(hydrationState);
@@ -294,11 +299,12 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     };
   }, []);
 
-  /** Preserves untouched message row object references via O(1) projection. */
+  /** Preserves untouched message row object references via O(1) projection while retaining queued offline outbox entries. */
   const setProjectedSessionMessages = useCallback((sessionId: string, incoming: readonly MobileChatMessage[]) => {
+    const merged = projectSessionMessagesWithOutbox(durableOutbox, activeHostRef.current?.hostId, sessionId, incoming);
     setMessagesBySession((prev) => {
       const existing = prev[sessionId];
-      const projected = existing ? projectStreamMessages(existing, incoming) : [...incoming];
+      const projected = existing ? projectStreamMessages(existing, merged) : [...merged];
       if (existing === projected) return prev;
       return { ...prev, [sessionId]: projected };
     });
@@ -508,6 +514,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
   const { runPageCacheWrite, hydrateOfflinePagesLazy, hydrateOfflineSkeleton } = useOfflineCacheHydration({
     workspaceCache,
     draftStore,
+    durableOutbox,
     activeHostRef,
     hostSwitchEpochRef,
     hydrationStateRef,
@@ -636,6 +643,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         pageEtagBySessionRef,
         nextBeforeSeqRef,
         workspaceCache,
+        ...resilienceDeps,
         setEffectiveAcl,
         setConversationsByBot,
         setBots,
@@ -837,6 +845,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         );
       }
 
+      await durableOutbox.loadHost(hostId).catch(() => []);
       await commitHostSnapshotAndOpenFirstBot({
         hostId,
         rpc,
@@ -872,6 +881,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         setProjectedSessionMessages,
         runPageCacheWrite,
       });
+      void flushHostOutboxRef.current?.(hostId);
     },
     [clearRunTarget, hydrateBotActiveRuns, reconcileCaughtTerminalRun, removeQueuedRun, runPageCacheWrite],
   );
@@ -883,6 +893,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     nativePushSealBridge,
     workspaceCache,
     draftStore,
+    ...resilienceDeps,
     metaPersister,
     hostManager,
     poolRef,
@@ -925,6 +936,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     nativePushSealBridge,
     workspaceCache,
     draftStore,
+    ...resilienceDeps,
     metaPersister,
     hostManager,
     poolRef,
@@ -1096,10 +1108,12 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     [hydrateBotActiveRuns, runPageCacheWrite, setProjectedBotConversations, setProjectedSessionMessages],
   );
 
-  const botConversationActions = useBotConversationActions({
+  const { flushHostOutbox, ...botConversationActions } = useBotConversationActions({
     getActiveRpc,
     chatCtrlRef,
     activeHostRef,
+    languageRef,
+    ...resilienceDeps,
     botsRef,
     conversationsByBotRef,
     convListSeqByBotRef,
@@ -1116,6 +1130,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     setHasMoreBySession,
     setQueuedBySession,
   });
+  flushHostOutboxRef.current = flushHostOutbox;
 
   const flowAndScheduleActions = useFlowAndScheduleActions({
     getActiveRpc,

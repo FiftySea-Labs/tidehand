@@ -41,6 +41,7 @@ import {
   type RemoteDeviceContext,
 } from './gateway-handlers';
 import { evaluateRemoteGuardrail } from './guardrails';
+import { createAccessRevisionTracker, type AccessRevisionTracker } from './peer-access-revision';
 import { projectRemoteResult } from './projector';
 import type { RemotePushService } from './push';
 import { createRemoteTransferManager, type RemoteTransferManager } from './transfer';
@@ -74,6 +75,7 @@ export interface RemoteGatewayDeps {
   pushService?: RemotePushService;
   audit?: RemoteAuditStore;
   aclStore?: RemoteAclStore;
+  accessRevisions?: AccessRevisionTracker;
   readPrincipalUsage?: PrincipalUsageReader;
   now?: () => number;
   eventBus?: RemoteEventBus;
@@ -88,6 +90,7 @@ export interface RemoteGatewayDeps {
  */
 export function createRemoteGateway(deps: RemoteGatewayDeps) {
   const now = deps.now ?? Date.now;
+  const accessRevisions = deps.accessRevisions ?? createAccessRevisionTracker(now);
   const aclStore = deps.aclStore ?? createRemoteAclStore(deps.store, now);
   const aclEnforcer = createRemoteAclEnforcer({
     store: deps.store,
@@ -287,6 +290,21 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
     return handler(nativeActionContext, input, device, policy, action);
   }
 
+  function getDeviceBlockedCode(deviceId: string): 'DEVICE_REVOKED' | 'DEVICE_DISABLED' | undefined {
+    const stored = deps.store.get<RemoteDeviceRecord>(REMOTE_DEVICES_TABLE, deviceId);
+    if (stored?.status === 'revoked') {
+      if (!accessRevisions.isPeerRevoked(deviceId)) accessRevisions.markRevoked(deviceId, 'store_revoked');
+      return 'DEVICE_REVOKED';
+    }
+    if (stored?.status === 'disabled') {
+      if (!accessRevisions.isPeerDisabled(deviceId)) accessRevisions.markDisabled(deviceId, 'store_disabled');
+      return 'DEVICE_DISABLED';
+    }
+    if (accessRevisions.isPeerRevoked(deviceId)) return 'DEVICE_REVOKED';
+    if (accessRevisions.isPeerDisabled(deviceId)) return 'DEVICE_DISABLED';
+    return undefined;
+  }
+
   async function dispatchInvoke(
     device: RemoteDeviceContext,
     action: string,
@@ -295,6 +313,11 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
     if (!deps.isEnabled()) {
       return { ok: false, error: { code: 'REMOTE_DISABLED' } };
     }
+    const blockedBefore = getDeviceBlockedCode(device.deviceId);
+    if (blockedBefore) {
+      return { ok: false, error: { code: blockedBefore } };
+    }
+    const capturedAccessRevision = accessRevisions.getRevision(device.deviceId);
 
     const caps = device.capabilities ?? negotiatedCapabilities(device.deviceId);
     const contract = resolveRemoteActionContract(action, caps);
@@ -444,6 +467,15 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
       }
 
       if (!response.ok) return response;
+      const blockedAfter = getDeviceBlockedCode(device.deviceId);
+      if (blockedAfter) {
+        return { ok: false, error: { code: blockedAfter } };
+      }
+      // Write RPCs (e.g. `remote.botCreate` auto-granting a dedicated BOT) can legitimately bump
+      // ACL revisions while committing; only discard stale in-flight read results on revision drift.
+      if (kind !== 'write' && !accessRevisions.isCurrent(device.deviceId, capturedAccessRevision)) {
+        return { ok: false, error: { code: 'ACCESS_REVISION_STALE' } };
+      }
       if (kind === 'write') {
         bumpSyncRevision();
         if (
@@ -572,9 +604,10 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
       return { ok: true, value: projected };
     };
 
-    // Per-device single-flight coalescing driven directly by ActionContract metadata.
+    // Per-device single-flight coalescing driven directly by ActionContract metadata,
+    // partitioned by monotonic peer access revision so revoked peers never reuse or resurrect cached reads.
     if (contract.kind === 'read' && contract.coalescable) {
-      const key = `${device.deviceId}:${policy.id}:${policy.version}:${action}:${JSON.stringify(sanitizedInput)}`;
+      const key = `${device.deviceId}:${capturedAccessRevision}:${policy.id}:${policy.version}:${action}:${JSON.stringify(sanitizedInput)}`;
       const inflight = inflightReads.get(key);
       if (inflight) return inflight;
       const promise = execute().finally(() => {
@@ -745,22 +778,33 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
 
   function notifyAclChanged(principalId?: string): void {
     bumpSyncRevision();
+    accessRevisions.bumpGlobal();
     for (const deviceId of eventBus.connectedDeviceIds()) {
       const devPrincipal = resolvePrincipalIdForDevice({ deviceId });
       if (!principalId || devPrincipal === principalId) {
+        accessRevisions.bumpPeer(deviceId, 'acl_changed');
         applyLiveAclToDevice(deviceId);
       }
     }
   }
 
   function notifyDeviceAclChanged(deviceId: string): void {
+    accessRevisions.bumpPeer(deviceId, 'device_acl_changed');
     applyLiveAclToDevice(deviceId);
   }
 
   function disconnectDevice(deviceId: string): void {
+    accessRevisions.bumpPeer(deviceId, 'disconnected');
     deviceCapabilities.delete(deviceId);
     eventBus.disconnectDevice(deviceId);
     transferManager.cancelDeviceTransfers(deviceId);
+  }
+
+  function disconnectAllDevices(): void {
+    accessRevisions.bumpGlobal();
+    for (const deviceId of eventBus.connectedDeviceIds()) {
+      disconnectDevice(deviceId);
+    }
   }
 
   function close(): void {
@@ -772,6 +816,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
 
   return {
     aclStore,
+    accessRevisions,
     eventBus,
     transfers: transferManager,
     bumpSyncRevision,
@@ -780,6 +825,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
     notifyAclChanged,
     notifyDeviceAclChanged,
     disconnectDevice,
+    disconnectAllDevices,
     close,
   };
 }

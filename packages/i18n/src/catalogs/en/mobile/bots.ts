@@ -349,4 +349,10 @@ export const enMobileBots = defineMessages('mobile.bots', {
   'mobile.bots.openBotSettings': 'BOT settings',
   'mobile.bots.openFlowSettings': 'Flow settings',
   'mobile.bots.routingGroup': 'Routing Group',
+  'mobile.bots.outboxPermissionDenied': 'You do not have permission to send in this conversation.',
+  'mobile.bots.outboxDeviceRevoked': 'Access for this device has been revoked. Pair again to continue.',
+  'mobile.bots.outboxPayloadTooLarge': 'Message is too large to send. Shorten it and try again.',
+  'mobile.bots.outboxConversationUnavailable': 'This conversation is no longer available.',
+  'mobile.bots.outboxValidationFailed': 'Message could not be validated by the host.',
+  'mobile.bots.outboxSendFailed': 'Message failed to send. Retry or cancel it.',
 });

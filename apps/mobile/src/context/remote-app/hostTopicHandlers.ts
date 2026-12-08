@@ -7,6 +7,7 @@ import type {
   MobileBotSummary,
   MobileChatMessage,
   MobileConversationItem,
+  MobileModelCatalog,
 } from '../../features/bots/botChatStore';
 import { toCacheableGroupMessages } from '../../features/cache/workspaceCacheBridge';
 import type {
@@ -25,7 +26,7 @@ import type {
 import type { createMultiHostPool } from '../../features/hosts/hostPool';
 import { useRunStreamStore } from '../../stores/remoteStores';
 import type { PairedHostCredential } from '../../transport/secureStore';
-import { toCacheableMessages } from './helpers';
+import { toCacheableMessages, type HostAccessRevisionCache, type HostAccessRevisionTracker } from './helpers';
 import type { HostSummarySnapshot, RunTarget } from './types';
 
 export interface HostTopicEventContext {
@@ -40,6 +41,8 @@ export interface HostTopicEventContext {
   pageEtagBySessionRef: { current: Map<string, string> };
   nextBeforeSeqRef: { current: Record<string, number | undefined> };
   workspaceCache: WorkspaceFrameCache;
+  hostAccessRevisions?: HostAccessRevisionTracker;
+  modelCatalogCache?: HostAccessRevisionCache<MobileModelCatalog>;
   setEffectiveAcl: (v: EffectiveAclView | null) => void;
   setConversationsByBot: React.Dispatch<React.SetStateAction<Record<string, MobileConversationItem[]>>>;
   setBots: (v: MobileBotSummary[]) => void;
@@ -63,6 +66,8 @@ export function handleHostStatusTopicEvent(
   ev: { topic: string; type: string; payload: Record<string, unknown> },
 ): boolean {
   if (ev.topic === 'host:status' && ev.type === 'acl.updated') {
+    ctx.hostAccessRevisions?.bumpHost(ctx.hostId);
+    ctx.modelCatalogCache?.invalidateHost(ctx.hostId);
     const nextAcl = (ev.payload as { effectiveAcl?: EffectiveAclView }).effectiveAcl;
     if (nextAcl && typeof nextAcl === 'object') {
       ctx.setEffectiveAcl(nextAcl);

@@ -106,6 +106,9 @@ export interface MobileChatMessage {
   uiBlocks?: Array<Record<string, unknown>>;
   kind?: 'compaction' | 'delegation_result';
   delegation?: MobileDelegationResultMeta;
+  outboxEntryId?: string;
+  outboxStatus?: 'queued_offline' | 'sending' | 'failed';
+  outboxError?: string;
 }
 
 export interface MobileModelPluginCapabilities {
@@ -1182,8 +1185,9 @@ export function createBotChatController(
       clientContext?: MobileClientContext;
       contextRefs?: StructuredContextRef[];
       draftKey?: string;
+      requestId?: string;
     }): Promise<{ runId?: string; messageId?: string; requestId: string }> {
-      const key = params.draftKey ?? `${params.botId}:${params.sessionId}:${params.text}`;
+      const key = params.requestId ?? params.draftKey ?? `${params.botId}:${params.sessionId}:${params.text}`;
       let entry = outbox.get(key);
       if (!entry) {
         entry = {
@@ -1192,7 +1196,7 @@ export function createBotChatController(
           text: params.text,
           attachmentIds: params.attachmentIds,
           contextRefs: params.contextRefs,
-          requestId: makeId(),
+          requestId: params.requestId ?? makeId(),
         };
         outbox.set(key, entry);
       }
@@ -1408,7 +1412,7 @@ export function createBotChatController(
           steerOutbox.set(steerKey, reqId);
         }
         const res = await client.invoke<{
-          delivery?: 'steered' | 'queued';
+          delivery?: 'steered' | 'queued' | 'answered_input';
           runId?: string;
           reason?: SteerFallbackReason | string;
         }>('runs.steerActive', {
@@ -1420,10 +1424,12 @@ export function createBotChatController(
         });
         steerOutbox.delete(steerKey);
         if (res?.runId && !client.hasNegotiatedCapability('delta-sync-v1')) {
-          void client.subscribe([`run:${res.runId}`]).catch(() => {});
+          void client.subscribe([`run:${res.runId}`]).catch(() => {
+            // Best-effort run topic subscription for legacy hosts.
+          });
         }
         return {
-          delivery: res?.delivery === 'steered' ? 'steered' : 'queued',
+          delivery: res?.delivery === 'steered' || res?.delivery === 'answered_input' ? 'steered' : 'queued',
           runId: res?.runId,
           ...(res?.reason ? { reason: res.reason } : {}),
         };

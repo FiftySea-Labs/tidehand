@@ -221,7 +221,7 @@ function readOptionalVersion(input: Data): number | undefined {
  */
 export function createRemoteService(options: RemoteServiceOptions) {
   const now = options.now ?? Date.now;
-  const devices: RemoteDeviceStore = createRemoteDeviceStore(options.store, now);
+  const devices: RemoteDeviceStore = createRemoteDeviceStore(options.store, now, options.gateway.accessRevisions);
   const aclStore: RemoteAclStore =
     options.aclStore ?? options.gateway.aclStore ?? createRemoteAclStore(options.store, now);
   const audit: RemoteAuditStore = options.audit ?? createRemoteAuditStore(options.store, now);
@@ -1275,14 +1275,12 @@ export function createRemoteService(options: RemoteServiceOptions) {
     },
 
     'remote.deletePrincipal': (input) => {
-      const principalId =
-        typeof input.principalId === 'string'
-          ? input.principalId.trim()
-          : typeof input.id === 'string'
-            ? input.id.trim()
-            : '';
+      const rawId =
+        typeof input.principalId === 'string' ? input.principalId : typeof input.id === 'string' ? input.id : '';
+      const principalId = rawId.trim();
       if (!principalId) throw new HostError('INVALID_INPUT');
       const result = aclStore.deletePrincipal(principalId);
+      options.gateway.notifyAclChanged(principalId);
       audit.record({
         deviceId: 'host',
         deviceName: 'Mac Host',
@@ -1368,6 +1366,7 @@ export function createRemoteService(options: RemoteServiceOptions) {
     'remote.disconnectAll': () => {
       lanServer?.disconnectAll(1000, 'HOST_DISCONNECT_ALL');
       relayClient?.disconnectAll(1000, 'HOST_DISCONNECT_ALL');
+      options.gateway.disconnectAllDevices();
       audit.record({
         deviceId: 'host',
         deviceName: 'Mac Host',

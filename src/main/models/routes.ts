@@ -93,7 +93,7 @@ export type RouteResult = {
   accountPick?: DispatchPick;
   outerPicked?: string;
 };
-type ResolveOptions = {
+export type ResolveOptions = {
   tools?: boolean;
   previous?: OwnedSession;
   approved?: Set<string>;
@@ -106,6 +106,10 @@ type ResolveOptions = {
   excluded?: ReadonlySet<string>;
   permitted?: ReadonlySet<string>;
   rejectedConnections?: ReadonlySet<string>;
+  /** Connections known to be offline or unreachable; skipped in smart/automatic routes while direct selections fail closed. */
+  unavailableConnectionIds?: ReadonlySet<string>;
+  /** Connections whose peer/host access has been revoked; excluded immediately from all route evaluations. */
+  revokedConnectionIds?: ReadonlySet<string>;
   preferredKind?: Connection['kind'];
   preferredAccount?: string;
   matchConnection?: string;
@@ -276,6 +280,8 @@ export function resolve(store: Store, selection: ModelSelection, options: Resolv
         model?.modelId === options.previous.modelId,
     );
     if (!connection || connection.removed) candidate.reason = 'MODEL_CONNECTION_MISSING';
+    else if (options.revokedConnectionIds?.has(connection.id)) candidate.reason = 'MODEL_ACCESS_REVOKED';
+    else if (options.unavailableConnectionIds?.has(connection.id)) candidate.reason = 'HOST_OFFLINE';
     else if (!config.enabled || !connection.enabled || !accountEnabled) candidate.reason = 'MODEL_CONNECTION_DISABLED';
     else if (connection.acceptTasks === false && !boundOwned && selection.kind !== 'direct')
       candidate.reason = 'MODEL_ACCOUNT_PAUSED';
@@ -387,15 +393,34 @@ export function resolve(store: Store, selection: ModelSelection, options: Resolv
   const account = choice?.picked ? allocation.accounts.get(choice.picked) : undefined;
   const picked = owned?.key ?? account?.picked ?? choice?.picked ?? (route ? undefined : available[0]?.key);
   const first = candidates.find((candidate) => candidate.key === picked);
+  const handoffPolicy: CrossProviderHandoffPolicy = options.handoffPolicy ?? 'ask_on_cross_provider';
+  const primaryKey = primary ? JSON.stringify([primary.connectionId, primary.modelId ?? null]) : undefined;
+  const primaryCandidate = primaryKey ? candidates.find((candidate) => candidate.key === primaryKey) : undefined;
+  const primaryUnavailableOnFreshRoute = Boolean(
+    !previous &&
+      selection.kind !== 'direct' &&
+      options.allowFreshRoute !== false &&
+      handoffPolicy !== 'strict_always_ask' &&
+      (route?.autoFallback || route?.automatic) &&
+      primaryCandidate &&
+      primaryCandidate.status === 'ineligible' &&
+      (primaryCandidate.reason === 'HOST_OFFLINE' ||
+        primaryCandidate.reason === 'MODEL_ACCESS_REVOKED' ||
+        primaryCandidate.reason === 'MODEL_CONNECTION_DISABLED' ||
+        primaryCandidate.reason === 'MODEL_CONNECTION_MISSING' ||
+        primaryCandidate.reason === 'MODEL_AUTH_REQUIRED'),
+  );
   const anchor = previous
     ? previous.connectionId + ':' + previous.identityEpoch
     : (options.initialDestination ??
-      ((options.allowFreshRoute || (strategy !== 'order' && options.allowFreshRoute !== false)) && first?.connection
+      ((options.allowFreshRoute ||
+        primaryUnavailableOnFreshRoute ||
+        (strategy !== 'order' && options.allowFreshRoute !== false)) &&
+      first?.connection
         ? destination(first.connection)
         : undefined));
   const anchorConnectionId = previous ? previous.connectionId : anchor ? anchor.split(':')[0] : primary?.connectionId;
   const anchorConnection = anchorConnectionId ? store.get<Connection>(TABLE.connection, anchorConnectionId) : undefined;
-  const handoffPolicy: CrossProviderHandoffPolicy = options.handoffPolicy ?? 'ask_on_cross_provider';
   if (selection.kind !== 'direct' || previous) {
     for (const candidate of selectable) {
       if (!candidate.connection) continue;
