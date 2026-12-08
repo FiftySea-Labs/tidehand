@@ -588,6 +588,7 @@ export async function executeAcpTurn(
         onReasoningDelta: (chunk) => input.reasoningDelta?.(chunk),
         onUsage: (usage) => {
           promptUsage = { ...(promptUsage ?? {}), ...usage };
+          input.reportUsage?.(promptUsage as Parameters<NonNullable<typeof input.reportUsage>>[0]);
         },
         onLoopDetected: (loopError) => {
           activeClient.tell('session/cancel', { sessionId: activeSessionId });

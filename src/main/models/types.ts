@@ -8,6 +8,7 @@ import type {
   Item,
   NativeCompactionResult,
   PromptMessage,
+  RunUsage,
   SystemSegments,
   ToolDefinition,
   UiBlock,
@@ -204,6 +205,7 @@ export type RuntimeInput = {
   accepted(evidence?: Data): void;
   delta(text: string): void;
   reasoningDelta?(text: string): void;
+  reportUsage?(usage: RunUsage): void;
   recordUiBlock?(block: UiBlock): void;
   stageGeneratedImage?(params: { name: string; mimeType?: string; bytes: Buffer }): AttachmentMeta;
   onSteerReady?(handler: ((message: PromptMessage) => Promise<boolean>) | undefined): void;

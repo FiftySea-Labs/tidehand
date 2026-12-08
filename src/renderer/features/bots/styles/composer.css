@@ -676,6 +676,9 @@
 .ctx-messages {
   background: var(--action);
 }
+.ctx-runtime {
+  background: var(--chart-5);
+}
 .context-legend {
   display: grid;
   gap: 4px;
@@ -685,14 +688,17 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
 }
 .context-legend dt {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
   color: var(--muted);
 }
 .context-legend dd {
+  flex: none;
   font-variant-numeric: tabular-nums;
   font-weight: 500;
 }
@@ -701,6 +707,7 @@
   height: 7px;
   border-radius: 50%;
   display: inline-block;
+  flex: none;
 }
 .context-compaction-note {
   font-size: 12px;

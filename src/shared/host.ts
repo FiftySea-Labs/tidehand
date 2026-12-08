@@ -561,6 +561,7 @@ export interface Runs {
   wait(runId: string, signal?: AbortSignal): Promise<Run>;
   cancel(runId: string): Run;
   resumePausedQueue?(runId: string): Run;
+  liveSessionUsage?(botId: string, sessionId: string): { runId: string; usage: RunUsage } | undefined;
   settleBotApprovalsOnTrustedUpgrade?(botId: string): number;
   settleFlowApprovalsOnTrustedUpgrade?(flowId: string): number;
 }
@@ -701,6 +702,7 @@ export interface Execution {
   phase(attemptId: string, phase: AttemptPhase, evidence?: Data): void;
   delta(text: string): void;
   reasoningDelta?(text: string): void;
+  reportUsage?(usage: RunUsage): void;
   recordStep?(step: RunStep): void;
   recordDagSteps?(stepResults: Data): void;
   recordUiBlock?(block: UiBlock): void;

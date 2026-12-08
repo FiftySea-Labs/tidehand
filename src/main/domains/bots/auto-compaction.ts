@@ -169,6 +169,7 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
     inheritedSnapshotKey?: string,
     postCompactionBaseTokens?: number,
     skipLowYieldCheck?: boolean,
+    allowSingleMessageToolBloat?: boolean,
   ): ReturnType<typeof persistCompaction> | undefined {
     const bot = deps.store.get<Bot>(STORE_TABLES.bots, botId);
     const session = deps.store.get<Session>(STORE_TABLES.bot_sessions, sessionId);
@@ -187,6 +188,7 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
       inheritedSnapshotKey,
       afterTokensOverride,
       postCompactionBaseTokens,
+      ...(allowSingleMessageToolBloat ? { allowSingleMessageToolBloat: true } : {}),
     });
     const freshSession = deps.store.get<Session>(STORE_TABLES.bot_sessions, session.id) ?? session;
     deps.writeMessage(freshSession, 'system', compaction.summary, {
@@ -539,8 +541,23 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
         const latest = latestCompaction(deps.store, bot.id, session.id);
         const uncompacted = latest ? messages.filter((m) => m.seq > latest.coveredUntilSeq) : messages;
         const keepRecent = options?.preExpiry ? 0 : 2;
-        const eligible = selectEligibleCompactionMessages(uncompacted, keepRecent);
-        if (eligible.length < 2) return;
+        let eligible = selectEligibleCompactionMessages(uncompacted, keepRecent);
+        let toolBloatFallback = false;
+        if (
+          eligible.length < 2 &&
+          !options?.preExpiry &&
+          typeof reported === 'number' &&
+          reported >= Math.floor(effectiveWindow * threshold) &&
+          (breakdown.categories.runtime ?? 0) > 0
+        ) {
+          // Multi-step tool calls can push a 1-3 message session over the auto-compact threshold.
+          const allUncompacted = selectEligibleCompactionMessages(uncompacted, 0);
+          if (allUncompacted.length >= 1) {
+            eligible = allUncompacted;
+            toolBloatFallback = true;
+          }
+        }
+        if (eligible.length < (toolBloatFallback ? 1 : 2)) return;
         const plan = prepareCompactionPlan(bot, session, eligible, latest, selectionUsed, remembered);
 
         let summaryOverride: string | undefined;
@@ -596,7 +613,7 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
           const targetMessages = liveMessages.filter(
             (m) => (!latestNow || m.seq > latestNow.coveredUntilSeq) && m.seq <= plan.targetMaxSeq,
           );
-          if (targetMessages.length < 2) return;
+          if (targetMessages.length < (toolBloatFallback ? 1 : 2)) return;
           const isNativeCliCompaction = nativeCompacted && plan.compactionOwnership === 'native_cli';
           const inheritedSnapshotKey = isNativeCliCompaction
             ? (latestNow?.inheritedSnapshotKey ?? latestNow?.id ?? 'root')
@@ -618,6 +635,7 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
             inheritedSnapshotKey,
             postCompactionBaseTokens,
             nativeCompacted,
+            toolBloatFallback,
           );
           if (nativeCompacted && committed) {
             advanceNativeHandleFingerprintIfUnchanged(freshBot, freshSession, committed, plan.nativeTarget, plan);
@@ -826,8 +844,23 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
 
       const latest = latestCompaction(deps.store, bot.id, session.id);
       const uncompacted = latest ? messages.filter((m) => m.seq > latest.coveredUntilSeq) : messages;
-      const eligible = selectEligibleCompactionMessages(uncompacted, 2);
-      if (eligible.length < 2) return;
+      let keepRecent = 2;
+      let eligible = selectEligibleCompactionMessages(uncompacted, keepRecent);
+      let toolBloatFallback = false;
+      if (
+        eligible.length < 2 &&
+        typeof reported === 'number' &&
+        reported >= Math.floor(effectiveWindow * threshold) &&
+        (breakdown.categories.runtime ?? 0) > 0
+      ) {
+        const allUncompacted = selectEligibleCompactionMessages(uncompacted, 0);
+        if (allUncompacted.length >= 1) {
+          keepRecent = 0;
+          eligible = allUncompacted;
+          toolBloatFallback = true;
+        }
+      }
+      if (eligible.length < (toolBloatFallback ? 1 : 2)) return;
       const targetMaxSeq = eligible[eligible.length - 1]!.seq;
       const postCompactionBaseTokens = computePostCompactionBaseTokens(breakdown, messages, targetMaxSeq);
       commitAutoCompaction(
@@ -836,7 +869,7 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
         uncompacted,
         breakdown.usedTokens,
         undefined,
-        2,
+        keepRecent,
         {
           windowTokens: effectiveWindow,
           threshold,
@@ -845,6 +878,8 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
         undefined,
         undefined,
         postCompactionBaseTokens,
+        undefined,
+        toolBloatFallback,
       );
     } catch (error) {
       if (error instanceof HostError && error.code === 'COMPACTION_LOW_YIELD' && lastBreakdown) {
@@ -913,8 +948,27 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
         ? snapshotMessages.filter((m) => m.seq > latestBefore.coveredUntilSeq)
         : snapshotMessages;
       const eligibleBefore = selectEligibleCompactionMessages(uncompactedBefore, 0);
-      if (eligibleBefore.length < 2) throw new HostError('NOTHING_TO_COMPACT');
       const rememberedBefore = deps.memory(botId);
+      let allowSingleMessageToolBloat = false;
+      if (eligibleBefore.length < 2) {
+        if (eligibleBefore.length === 1) {
+          const preCheck = inspectSessionContext(deps.store, {
+            botId,
+            sessionId,
+            botName: botSnapshot.name,
+            botRole: botSnapshot.role,
+            workspacePath: botSnapshot.workspacePath,
+            selection: botSnapshot.selection,
+            memories: rememberedBefore.essentialItems ?? rememberedBefore.items,
+            messages: snapshotMessages,
+            lastReportedContextTokens: deps.latestSessionReportedTokens(botId, sessionId),
+            planMode: sessionSnapshot.planMode === true,
+            searchableMemoryCount: rememberedBefore.searchableCount ?? 0,
+          });
+          allowSingleMessageToolBloat = !preCheck.estimated && (preCheck.categories.runtime ?? 0) > 0;
+        }
+        if (!allowSingleMessageToolBloat) throw new HostError('NOTHING_TO_COMPACT');
+      }
       const plan = prepareCompactionPlan(
         botSnapshot,
         sessionSnapshot,
@@ -1002,6 +1056,7 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
           inheritedSnapshotKey,
           afterTokensOverride: nativeAfterTokens,
           postCompactionBaseTokens,
+          ...(allowSingleMessageToolBloat ? { allowSingleMessageToolBloat: true } : {}),
         });
         deps.writeMessage(session, 'system', compaction.summary, {
           kind: 'compaction',

@@ -143,12 +143,14 @@ export interface ContextBreakdown {
   autoCompactAtTokens?: number;
   allowExtendedContextWindow?: boolean;
   estimated: boolean;
+  reportedSource?: 'live_run' | 'last_run';
   categories: {
     system: number;
     memory: number;
     tools: number;
     skills: number;
     messages: number;
+    runtime?: number;
   };
   messageCount: number;
   compactedCount: number;

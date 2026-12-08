@@ -1,7 +1,12 @@
 import { REMOTE_PRIVILEGE_ELEVATE_CAPABILITY } from '@tidehand/remote-protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { inferWatchedScopes } from '../../src/renderer/app/query-stabilizer';
 import { BotInspector } from '../../src/renderer/features/bots/BotInspector';
-import { ContextGauge, resolveContextGaugeMetrics } from '../../src/renderer/features/bots/ContextGauge';
+import {
+  ContextGauge,
+  resolveContextGaugeMetrics,
+  resolveContextRuntimeTokens,
+} from '../../src/renderer/features/bots/ContextGauge';
 import { PermissionPolicyPill } from '../../src/renderer/features/bots/PermissionPolicyPill';
 import type { Bot, ContextBreakdown } from '../../src/renderer/features/bots/live-types';
 import { flushUi, renderWithProviders, type RenderedView } from './render-helper';
@@ -417,5 +422,101 @@ describe('PermissionPolicyPill and ContextGauge', () => {
     (view.container.querySelector('button.context-gauge-trigger') as HTMLButtonElement).click();
     await flushUi();
     expect(view.container.querySelector('[data-testid="context-popover-extended-toggle"]')).toBeNull();
+  });
+
+  it('reconciles reported tool/runtime residual into stacked bar and legend, supports live source, and isolates runs:usage scope', async () => {
+    const bloatedData: ContextBreakdown = {
+      usedTokens: 119_000,
+      windowTokens: 128_000,
+      effectiveAutoCompactWindow: 128_000,
+      autoCompactAtTokens: 102_400,
+      allowExtendedContextWindow: false,
+      estimated: false,
+      reportedSource: 'live_run',
+      messageCount: 1,
+      compactedCount: 0,
+      categories: {
+        system: 2_900,
+        memory: 0,
+        tools: 9_000,
+        skills: 1_000,
+        messages: 18,
+        runtime: 106_082,
+      },
+    };
+    expect(resolveContextRuntimeTokens(bloatedData)).toBe(106_082);
+
+    // Backwards compatibility: older remote hosts omitting categories.runtime derive the residual when reported.
+    const legacyHostPayload: ContextBreakdown = {
+      ...bloatedData,
+      reportedSource: undefined,
+      categories: {
+        system: 2_900,
+        memory: 0,
+        tools: 9_000,
+        skills: 1_000,
+        messages: 18,
+      },
+    };
+    expect(resolveContextRuntimeTokens(legacyHostPayload)).toBe(106_082);
+    expect(resolveContextRuntimeTokens({ ...legacyHostPayload, estimated: true })).toBe(0);
+
+    view = renderWithProviders(
+      () => <ContextGauge botId="bot-runtime-1" sessionId="sess-1" onNewConversation={() => {}} />,
+      {
+        handlers: { 'conversations.context': () => bloatedData },
+      },
+    );
+    await flushUi();
+
+    const trigger = view.container.querySelector('button.context-gauge-trigger') as HTMLButtonElement;
+    expect(trigger.classList.contains('tone-danger')).toBe(true);
+    trigger.click();
+    await flushUi();
+
+    const dialog = view.container.querySelector('[role="dialog"]') as HTMLElement;
+    expect(dialog.textContent).toContain('93%');
+    expect(dialog.textContent).toContain('119K / 128K · live');
+    expect(dialog.textContent).toContain('Tool calls & runtime');
+    expect(dialog.textContent).toContain('106K');
+
+    // Stacked segment widths sum to ~92.97%, matching the 93% header and crossing the 80% threshold mark.
+    const segs = Array.from(dialog.querySelectorAll('.context-bar .ctx-seg')) as HTMLElement[];
+    const totalPct = segs.reduce((sum, el) => sum + Number.parseFloat(el.style.width || '0'), 0);
+    expect(totalPct).toBeCloseTo(92.97, 1);
+    const runtimeSeg = dialog.querySelector('[data-testid="context-seg-runtime"]') as HTMLElement;
+    expect(runtimeSeg).not.toBeNull();
+    expect(Number.parseFloat(runtimeSeg.style.width)).toBeCloseTo((106_082 / 128_000) * 100, 1);
+
+    // Manual compact stays enabled for a 1-message session when reported runtime bloat > 0 and idle.
+    const compactBtn = dialog.querySelector('.context-popover-actions button') as HTMLButtonElement;
+    expect(compactBtn.disabled).toBe(false);
+    view.unmount();
+
+    // Estimated-only sessions keep the 5th runtime row hidden.
+    view = renderWithProviders(
+      () => <ContextGauge botId="bot-runtime-1" sessionId="sess-2" onNewConversation={() => {}} />,
+      {
+        handlers: {
+          'conversations.context': () => ({
+            ...bloatedData,
+            usedTokens: 12_918,
+            estimated: true,
+            reportedSource: undefined,
+            categories: { system: 2_900, memory: 0, tools: 9_000, skills: 1_000, messages: 18, runtime: 0 },
+          }),
+        },
+      },
+    );
+    await flushUi();
+    (view.container.querySelector('button.context-gauge-trigger') as HTMLButtonElement).click();
+    await flushUi();
+    expect(view.container.querySelector('[data-testid="context-seg-runtime"]')).toBeNull();
+    expect(view.container.querySelector('[data-testid="context-legend-runtime"]')).toBeNull();
+
+    // Query stabilizer subscribes conversations.context to runs:usage without high-frequency runs:delta.
+    const watched = inferWatchedScopes('conversations.context');
+    expect(watched).toContain('runs:usage');
+    expect(watched).not.toContain('runs:delta');
   });
 });
