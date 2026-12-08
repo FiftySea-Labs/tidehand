@@ -1,5 +1,8 @@
+import { AUTO_CREATE_SCHEDULE_SESSION, isAutoCreateScheduleSession } from '@tidehand/remote-protocol';
 import type { MobileConversationItem } from '../bots/botChatStore';
 import type { MobileScheduleSummary } from '../flows/flowStore';
+
+export { AUTO_CREATE_SCHEDULE_SESSION, isAutoCreateScheduleSession };
 
 export type ScheduleDeliveryMode = 'conversation' | 'background';
 
@@ -11,8 +14,9 @@ export interface VisibleDeliverySessionOption {
    * - `archived_or_other`: bound session matched in non-chat/archived list
    * - `pending`: bound session preserved while session list is still loading or errored
    * - `unavailable`: bound session confirmed missing after session list finished loading
+   * - `auto_create`: virtual option that creates a fresh chat conversation atomically on save
    */
-  kind: 'active' | 'archived_or_other' | 'pending' | 'unavailable';
+  kind: 'active' | 'archived_or_other' | 'pending' | 'unavailable' | 'auto_create';
 }
 
 /**
@@ -63,52 +67,95 @@ export function buildVisibleDeliverySessions(params: {
   isLoading: boolean;
   hasError: boolean;
   maxVisible?: number;
+  includeAutoCreate?: boolean;
 }): VisibleDeliverySessionOption[] {
-  const { activeChatSessions, allTargetSessions, selectedSessionId, isLoading, hasError, maxVisible = 12 } = params;
+  const {
+    activeChatSessions,
+    allTargetSessions,
+    selectedSessionId,
+    isLoading,
+    hasError,
+    maxVisible = 12,
+    includeAutoCreate = false,
+  } = params;
   const trimmedSelected = selectedSessionId.trim();
+  const autoCreateSelected = isAutoCreateScheduleSession(trimmedSelected);
 
   const slice = activeChatSessions.slice(0, maxVisible);
-  const options: VisibleDeliverySessionOption[] = slice.map((sess) => ({
+  let options: VisibleDeliverySessionOption[] = slice.map((sess) => ({
     id: sess.id,
     title: sess.title,
     kind: 'active',
   }));
 
-  if (!trimmedSelected || options.some((opt) => opt.id === trimmedSelected)) {
-    return options;
+  if (trimmedSelected && !autoCreateSelected && !options.some((opt) => opt.id === trimmedSelected)) {
+    const matchedActive = activeChatSessions.find((sess) => sess.id === trimmedSelected);
+    if (matchedActive) {
+      // Keep the selected active session pinned at the front so it stays visible beyond maxVisible.
+      options = [
+        { id: matchedActive.id, title: matchedActive.title, kind: 'active' },
+        ...options.slice(0, maxVisible - 1),
+      ];
+    } else {
+      const matchedAny = allTargetSessions.find((sess) => sess.id === trimmedSelected);
+      if (matchedAny) {
+        options = [{ id: matchedAny.id, title: matchedAny.title, kind: 'archived_or_other' }, ...options];
+      } else {
+        options = [
+          {
+            id: trimmedSelected,
+            kind: isLoading || hasError ? 'pending' : 'unavailable',
+          },
+          ...options,
+        ];
+      }
+    }
   }
 
-  const matchedActive = activeChatSessions.find((sess) => sess.id === trimmedSelected);
-  if (matchedActive) {
-    // Keep the selected active session pinned at the front so it stays visible beyond maxVisible.
-    return [{ id: matchedActive.id, title: matchedActive.title, kind: 'active' }, ...options.slice(0, maxVisible - 1)];
+  const shouldAppendAutoCreate = autoCreateSelected || (includeAutoCreate && (!isLoading || options.length > 0));
+  if (shouldAppendAutoCreate) {
+    options = [...options, { id: AUTO_CREATE_SCHEDULE_SESSION, kind: 'auto_create' }];
   }
 
-  const matchedAny = allTargetSessions.find((sess) => sess.id === trimmedSelected);
-  if (matchedAny) {
-    return [{ id: matchedAny.id, title: matchedAny.title, kind: 'archived_or_other' }, ...options];
-  }
-
-  return [
-    {
-      id: trimmedSelected,
-      kind: isLoading || hasError ? 'pending' : 'unavailable',
-    },
-    ...options,
-  ];
+  return options;
 }
 
 /**
  * Auto-selects a default conversation when switching to or loading conversation delivery
- * without overriding an already chosen session.
+ * without overriding an already chosen active session. Once sessions finish loading cleanly
+ * with zero active chats, falls back to `AUTO_CREATE_SCHEDULE_SESSION` so users can save
+ * directly without pre-creating a conversation manually.
  */
 export function resolveAutoSelectedSessionId(
   activeChatSessions: readonly MobileConversationItem[],
   currentSessionId: string,
   defaultSessionId?: string,
+  options?: {
+    sessionsLoaded?: boolean;
+    hasSessionsError?: boolean;
+    replaceUnavailableWhenEmpty?: boolean;
+  },
 ): string {
-  if (currentSessionId.trim()) return currentSessionId;
-  if (activeChatSessions.length === 0) return '';
+  const trimmedCurrent = currentSessionId.trim();
+  if (isAutoCreateScheduleSession(trimmedCurrent)) return AUTO_CREATE_SCHEDULE_SESSION;
+  if (trimmedCurrent) {
+    if (
+      options?.replaceUnavailableWhenEmpty &&
+      options.sessionsLoaded === true &&
+      !options.hasSessionsError &&
+      activeChatSessions.length === 0 &&
+      !activeChatSessions.some((s) => s.id === trimmedCurrent)
+    ) {
+      return AUTO_CREATE_SCHEDULE_SESSION;
+    }
+    return currentSessionId;
+  }
+  if (activeChatSessions.length === 0) {
+    if (options?.sessionsLoaded === true && !options.hasSessionsError) {
+      return AUTO_CREATE_SCHEDULE_SESSION;
+    }
+    return '';
+  }
   if (defaultSessionId && activeChatSessions.some((s) => s.id === defaultSessionId)) {
     return defaultSessionId;
   }
@@ -168,7 +215,7 @@ export function resolveSavedScheduleSessionId(params: {
   } = params;
   if (mode !== 'bot' || deliveryMode !== 'conversation') return undefined;
   const trimmed = sessionId.trim();
-  if (!trimmed) return undefined;
+  if (!trimmed || isAutoCreateScheduleSession(trimmed)) return undefined;
   if (activeChatSessions.some((s) => s.id === trimmed)) return trimmed;
   if (
     shouldPreserveExistingBoundSession({
@@ -186,8 +233,31 @@ export function resolveSavedScheduleSessionId(params: {
 }
 
 /**
+ * Resolves the full delivery payload (`sessionId` or `autoCreateSession: true`) for `schedules.save`.
+ */
+export function resolveSavedScheduleDelivery(params: {
+  mode: 'bot' | 'flow';
+  deliveryMode: ScheduleDeliveryMode;
+  sessionId: string;
+  targetId: string;
+  activeChatSessions: readonly MobileConversationItem[];
+  isEdit: boolean;
+  existingRule?: Pick<MobileScheduleSummary, 'targetId' | 'sessionId'> | null;
+  sessionsLoaded?: boolean;
+  hasSessionsError?: boolean;
+}): { sessionId?: string; autoCreateSession?: true } {
+  if (params.mode !== 'bot' || params.deliveryMode !== 'conversation') return {};
+  if (isAutoCreateScheduleSession(params.sessionId)) {
+    return { autoCreateSession: true };
+  }
+  const resolvedSessionId = resolveSavedScheduleSessionId(params);
+  return resolvedSessionId ? { sessionId: resolvedSessionId } : {};
+}
+
+/**
  * Validates whether the BOT result delivery configuration is ready for submission.
- * Mirrors Desktop `ScheduleEditor.tsx` so conversation delivery always requires a valid target session.
+ * Mirrors Desktop `ScheduleEditor.tsx`: conversation delivery accepts either a valid
+ * target session or `AUTO_CREATE_SCHEDULE_SESSION` (auto-created atomically on save).
  */
 export function isScheduleDeliverySubmittable(params: {
   mode: 'bot' | 'flow';
@@ -201,6 +271,7 @@ export function isScheduleDeliverySubmittable(params: {
   hasSessionsError?: boolean;
 }): boolean {
   if (params.mode !== 'bot' || params.deliveryMode !== 'conversation') return true;
+  if (isAutoCreateScheduleSession(params.sessionId)) return true;
   return Boolean(resolveSavedScheduleSessionId(params));
 }
 

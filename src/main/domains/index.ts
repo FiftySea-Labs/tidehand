@@ -622,6 +622,7 @@ export function createDomains(
       return waits.handlers['waits.wake'](input) as Data;
     },
     ensureSession: bots.ensureSession,
+    createChatSession: bots.createChatSession,
     submitChannelMessage: bots.submitChannelMessage,
     appendSteeredMessage: bots.appendSteeredMessage,
     resolveSteerContext(run, text) {

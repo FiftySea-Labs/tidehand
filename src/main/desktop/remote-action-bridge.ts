@@ -1,7 +1,11 @@
 import { writeFile } from 'node:fs/promises';
 import { basename } from 'node:path';
 import type { MentionCandidate } from '@tidehand/composer-kit';
-import { RemoteProtocolError } from '@tidehand/remote-protocol';
+import {
+  RemoteProtocolError,
+  resolveScheduleAutoSessionTitle,
+  SCHEDULE_AUTO_SESSION_CAPABILITY,
+} from '@tidehand/remote-protocol';
 import type { Data, HostResponse, ObjectRef } from '../../shared/host';
 import { classifyAttachment } from '../domains/attachments';
 import { DESKTOP_REMOTE_CAPABILITIES, DESKTOP_REMOTE_CAPABILITY_LIST } from '../remote-client/capabilities';
@@ -312,7 +316,33 @@ export async function tryHandleDesktopRemoteBridgeAction(
   if (action === 'schedules.save' || action === 'schedules.delete') {
     try {
       const targetAction = action === 'schedules.save' ? 'remote.scheduleSave' : 'remote.scheduleDelete';
-      const value = await remoteClients.invokeHost(activeHostId, targetAction, input);
+      let payload = input;
+      if (
+        action === 'schedules.save' &&
+        input.mode === 'bot' &&
+        input.autoCreateSession === true &&
+        !(typeof input.sessionId === 'string' && input.sessionId.trim())
+      ) {
+        const supportsAutoSession = Boolean(
+          remoteClients.getSession?.(activeHostId)?.rpc?.hasNegotiatedCapability?.(SCHEDULE_AUTO_SESSION_CAPABILITY),
+        );
+        if (!supportsAutoSession) {
+          const targetBotId = typeof input.targetId === 'string' ? input.targetId.trim() : '';
+          if (!targetBotId) {
+            return { ok: false, error: { code: 'INVALID_INPUT', details: { field: 'targetId' } } };
+          }
+          const created = await remoteClients.invokeHost<{ id?: string }>(activeHostId, 'conversations.create', {
+            botId: targetBotId,
+            title: resolveScheduleAutoSessionTitle(typeof input.name === 'string' ? input.name : undefined),
+          });
+          if (!created?.id) {
+            return { ok: false, error: { code: 'SCHEDULE_SESSION_UNAVAILABLE' } };
+          }
+          const nextPayload = stripRemoteForbiddenFields(input, ['autoCreateSession']);
+          payload = { ...nextPayload, sessionId: created.id };
+        }
+      }
+      const value = await remoteClients.invokeHost(activeHostId, targetAction, payload);
       return { ok: true, value };
     } catch (error) {
       return mapError(error);

@@ -9,6 +9,7 @@ import {
   MOBILE_ACTION_HANDOFF_CAPABILITY,
   MOBILE_CONTEXT_CAPABILITY,
   MOBILE_DEVICE_HANDOFF_CAPABILITY,
+  SCHEDULE_AUTO_SESSION_CAPABILITY,
   normalizeMobileClientContext,
   REMOTE_PROTOCOL_VERSION,
   RemoteProtocolError,
@@ -135,6 +136,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
     'onboarding-v1',
     'device-oauth-v1',
     MOBILE_ACTION_HANDOFF_CAPABILITY,
+    SCHEDULE_AUTO_SESSION_CAPABILITY,
   ];
   const defaultCapabilities = deps.pushService ? [...baseCapabilities, 'push-seal-v1'] : baseCapabilities;
   const hostCapabilities = new Set(deps.supportedCapabilities ?? defaultCapabilities);

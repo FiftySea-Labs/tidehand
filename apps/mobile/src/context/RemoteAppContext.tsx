@@ -1132,8 +1132,11 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
   });
   flushHostOutboxRef.current = flushHostOutbox;
 
+  const { createBotConversation, listBotConversations } = botConversationActions;
   const flowAndScheduleActions = useFlowAndScheduleActions({
     getActiveRpc,
+    createBotConversation,
+    listBotConversations,
     flowCtrlRef,
     registerRunTarget,
     setFlows,

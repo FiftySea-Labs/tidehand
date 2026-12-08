@@ -19,6 +19,7 @@ export * from './recovery';
 export * from './connection-indicator';
 export * from './workspace-cache';
 export * from './rpc-client';
+export * from './schedule-delivery';
 export * from './schedule-human';
 export * from './flow-inputs';
 export * from './flow-graph';

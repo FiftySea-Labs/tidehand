@@ -222,8 +222,11 @@ export const enMobileFlows = defineMessages('mobile.flows', {
   'mobile.flows.scheduleTimezone': 'Time zone',
   'mobile.flows.targetConversation': 'Target conversation',
   'mobile.flows.loadingConversations': 'Loading conversations…',
+  'mobile.flows.autoCreateConversation': 'Auto-create conversation',
   'mobile.flows.noActiveConversationYet':
-    'No active conversation yet. Start a chat with this BOT first, or switch to Background.',
+    'No active conversation yet. A new conversation will be created automatically on save.',
   'mobile.flows.unavailableConversation': 'Unavailable conversation',
+  'mobile.flows.unavailableConversationAutoCreate':
+    'Previous conversation is unavailable. A new one will be created on save.',
   'mobile.flows.currentBoundConversation': 'Current conversation',
 });

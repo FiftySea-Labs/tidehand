@@ -2,6 +2,7 @@ import {
   MOBILE_ACTION_HANDOFF_CAPABILITY,
   MOBILE_CONTEXT_CAPABILITY,
   MOBILE_DEVICE_HANDOFF_CAPABILITY,
+  SCHEDULE_AUTO_SESSION_CAPABILITY,
   SETTINGS_OVERVIEW_CAPABILITY,
   type MobileNetworkKind,
 } from '@tidehand/remote-protocol';
@@ -50,6 +51,7 @@ export const MOBILE_REMOTE_CAPABILITIES = [
   'onboarding-v1',
   'device-oauth-v1',
   MOBILE_ACTION_HANDOFF_CAPABILITY,
+  SCHEDULE_AUTO_SESSION_CAPABILITY,
 ] as const;
 
 export interface ConnectPairedHostOptions {

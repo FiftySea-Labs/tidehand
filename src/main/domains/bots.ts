@@ -237,6 +237,13 @@ export function createBots(
       return loaded.id;
     });
 
+  const createChatSession: NonNullable<Domains['createChatSession']> = (botId, customTitle, ownership) =>
+    store.transaction(() => {
+      active(botId);
+      const title = customTitle?.trim().slice(0, 120) || 'New conversation';
+      return createSession(botId, title, 'chat', undefined, ownership).id;
+    });
+
   function writeMessage(session: Session, role: Message['role'], body: string, fields: Partial<Message> = {}) {
     const completedSeq = fields.completedSeq ?? session.completedSeq;
     store.put<Session>('bot_sessions', {
@@ -1295,6 +1302,7 @@ export function createBots(
     active,
     getSession,
     ensureSession,
+    createChatSession,
     submit,
     submitChannelMessage,
     prepare,

@@ -1,6 +1,13 @@
 import type React from 'react';
 import { useCallback, useMemo } from 'react';
-import { RemoteProtocolError, type FlowGraphOp, type RemoteRpcClient } from '@tidehand/remote-protocol';
+import {
+  RemoteProtocolError,
+  resolveScheduleAutoSessionTitle,
+  SCHEDULE_AUTO_SESSION_CAPABILITY,
+  type FlowGraphOp,
+  type RemoteRpcClient,
+} from '@tidehand/remote-protocol';
+import type { MobileConversationItem } from '../../features/bots/botChatStore';
 import type { MobileFlowTemplate } from '../../features/bots/controlAndInsightsStore';
 import {
   normalizeMobileFlowList,
@@ -10,11 +17,14 @@ import {
   type MobileScheduleOccurrence,
   type MobileScheduleSummary,
 } from '../../features/flows/flowStore';
-import { useFlowStore, useRunStreamStore } from '../../stores/remoteStores';
+import { useFlowStore, useHostSessionStore, useRunStreamStore } from '../../stores/remoteStores';
 import type { HostSummarySnapshot, RunTarget } from './types';
 
 export interface FlowAndScheduleActionDeps {
   getActiveRpc: () => RemoteRpcClient | null;
+  getHostCapabilities?: () => ReadonlySet<string>;
+  createBotConversation?: (botId: string, title?: string) => Promise<MobileConversationItem | undefined>;
+  listBotConversations?: (botId: string) => Promise<MobileConversationItem[]>;
   flowCtrlRef: React.MutableRefObject<ReturnType<typeof createFlowController> | null>;
   registerRunTarget: (runId: string, target: RunTarget) => void;
   setFlows: React.Dispatch<React.SetStateAction<MobileFlowSummary[]>>;
@@ -22,8 +32,44 @@ export interface FlowAndScheduleActionDeps {
   setHostSummary: React.Dispatch<React.SetStateAction<HostSummarySnapshot | null>>;
 }
 
+export async function resolveRemoteScheduleSavePayload(params: {
+  input: Record<string, unknown>;
+  hostCapabilities?: ReadonlySet<string>;
+  createBotConversation?: (botId: string, title?: string) => Promise<MobileConversationItem | undefined>;
+}): Promise<Record<string, unknown>> {
+  const { input, hostCapabilities, createBotConversation } = params;
+  const wantsAutoSession =
+    input.mode === 'bot' &&
+    input.autoCreateSession === true &&
+    !(typeof input.sessionId === 'string' && input.sessionId.trim());
+  if (!wantsAutoSession || hostCapabilities?.has(SCHEDULE_AUTO_SESSION_CAPABILITY)) {
+    return input;
+  }
+  const targetBotId = typeof input.targetId === 'string' ? input.targetId.trim() : '';
+  if (!targetBotId || !createBotConversation) {
+    throw new RemoteProtocolError('HOST_OFFLINE');
+  }
+  const created = await createBotConversation(
+    targetBotId,
+    resolveScheduleAutoSessionTitle(typeof input.name === 'string' ? input.name : undefined),
+  );
+  if (!created?.id) throw new RemoteProtocolError('HOST_OFFLINE');
+  const { autoCreateSession: _ignored, ...rest } = input;
+  return { ...rest, sessionId: created.id };
+}
+
 export function useFlowAndScheduleActions(deps: FlowAndScheduleActionDeps) {
-  const { getActiveRpc, flowCtrlRef, registerRunTarget, setFlows, setSchedules, setHostSummary } = deps;
+  const {
+    getActiveRpc,
+    getHostCapabilities,
+    createBotConversation,
+    listBotConversations,
+    flowCtrlRef,
+    registerRunTarget,
+    setFlows,
+    setSchedules,
+    setHostSummary,
+  } = deps;
 
   const getFlow = useCallback(
     async (flowId: string) => {
@@ -303,12 +349,20 @@ export function useFlowAndScheduleActions(deps: FlowAndScheduleActionDeps) {
     async (input: Record<string, unknown>): Promise<MobileScheduleSummary | undefined> => {
       const rpc = getActiveRpc();
       if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
-      const saved = await rpc.invoke<MobileScheduleSummary>('remote.scheduleSave', input);
+      const payload = await resolveRemoteScheduleSavePayload({
+        input,
+        hostCapabilities: getHostCapabilities ? getHostCapabilities() : useHostSessionStore.getState().hostCapabilities,
+        createBotConversation,
+      });
+      const saved = await rpc.invoke<MobileScheduleSummary>('remote.scheduleSave', payload);
       const overview = await flowCtrlRef.current?.listOverview().catch(() => null);
       if (overview) setSchedules(overview.schedules);
+      if (saved?.mode === 'bot' && saved.targetId && saved.sessionId) {
+        void listBotConversations?.(saved.targetId).catch(() => {});
+      }
       return saved;
     },
-    [flowCtrlRef, getActiveRpc, setSchedules],
+    [createBotConversation, flowCtrlRef, getActiveRpc, getHostCapabilities, listBotConversations, setSchedules],
   );
 
   const deleteSchedule = useCallback(
