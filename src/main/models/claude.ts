@@ -18,7 +18,7 @@ import {
 import { normalizeAnthropicUsage } from '../../shared/usage-normalize';
 import { createControlledToolBridge, wrapPromptEnvelope } from './acp-bridge';
 import { createNativeClaudeClient, type ClaudeControlClient } from './claude-native-client';
-import { claudeProfiles } from './claude-profile';
+import { claudeProfiles, inspectAndRepairClaudeSessionJsonl } from './claude-profile';
 import { evaluateNativeToolDecision, trustedSshAgentEnv } from './execution-profile';
 import { defaultInlineImagePreprocessor } from './inline-image-preprocessor';
 import { encodeToolWireName } from './tool-wire-names';
@@ -400,6 +400,7 @@ export function createClaude(
           ...trustedSshAgentEnv(input.executionProfile),
         };
         const isNonOwner = input.executionProfile?.nonOwner === true;
+        let resolvedConfigDir: string | undefined;
         if (subscription) {
           if (isNonOwner) {
             const isolatedConfigDir = await profiles.prepareIsolatedConfigDir(
@@ -412,6 +413,7 @@ export function createClaude(
             extraEnv = { ...extraEnv, CLAUDE_CONFIG_DIR: isolatedConfigDir };
           } else {
             const configDir = await profiles.prepare(input.connection);
+            resolvedConfigDir = configDir;
             const shouldSetConfigDir =
               input.connection.authMode !== 'local' ||
               Boolean(process.env.CLAUDE_CONFIG_DIR && isAbsolute(process.env.CLAUDE_CONFIG_DIR));
@@ -424,6 +426,7 @@ export function createClaude(
           await mkdir(isolatedConfigDir, { recursive: true, mode: 0o700 });
           extraEnv = { ...extraEnv, ANTHROPIC_API_KEY: input.credentials.apiKey, CLAUDE_CONFIG_DIR: isolatedConfigDir };
         } else {
+          resolvedConfigDir = profiles.localConfigDir();
           extraEnv = { ...extraEnv, ANTHROPIC_API_KEY: input.credentials.apiKey };
         }
         const bridgeUrl =
@@ -652,6 +655,29 @@ export function createClaude(
             ];
             const resume =
               !isNonOwner && input.sessionMode === 'resume_owned' && input.handle ? input.handle : undefined;
+            if (resume && resolvedConfigDir) {
+              try {
+                const repair = await inspectAndRepairClaudeSessionJsonl({
+                  configDir: resolvedConfigDir,
+                  sessionId: resume,
+                  cwd: input.executionProfile?.workspacePath,
+                });
+                if (repair.status === 'repaired') {
+                  log.info('Repaired trailing dangling tool_use in Claude session before resume', {
+                    sessionId: resume,
+                    removedLines: repair.removedLines,
+                    danglingCount: repair.danglingToolUseIds.length,
+                  });
+                } else if (repair.status === 'failed') {
+                  log.warn('Failed to repair Claude session transcript before resume', {
+                    sessionId: resume,
+                    error: repair.error,
+                  });
+                }
+              } catch {
+                // Best-effort pre-resume repair; continue resuming cleanly.
+              }
+            }
             input.sent();
             input.onSteerReady?.(async (steered) => {
               if (input.signal.aborted || stopRequested) return false;
@@ -736,8 +762,10 @@ export function createClaude(
           CLAUDE_CODE_TODO_REMINDER_MODE: 'off',
           CLAUDE_CODE_SILENT_TURN_REMINDER: '0',
         };
+        let resolvedConfigDir: string | undefined;
         if (subscription) {
           const configDir = await profiles.prepare(input.connection);
+          resolvedConfigDir = configDir;
           const shouldSetConfigDir =
             input.connection.authMode !== 'local' ||
             Boolean(process.env.CLAUDE_CONFIG_DIR && isAbsolute(process.env.CLAUDE_CONFIG_DIR));
@@ -745,7 +773,15 @@ export function createClaude(
             extraEnv = { ...extraEnv, CLAUDE_CONFIG_DIR: configDir };
           }
         } else {
+          resolvedConfigDir = profiles.localConfigDir();
           extraEnv = { ...extraEnv, ANTHROPIC_API_KEY: input.credentials.apiKey };
+        }
+        if (resolvedConfigDir) {
+          await inspectAndRepairClaudeSessionJsonl({
+            configDir: resolvedConfigDir,
+            sessionId: handle,
+            cwd: input.cwd,
+          }).catch(() => {});
         }
         const bridgeUrl =
           input.loopbackBridge?.baseUrl && /^http:\/\/127\.0\.0\.1:\d+$/u.test(input.loopbackBridge.baseUrl)

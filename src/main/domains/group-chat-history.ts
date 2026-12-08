@@ -47,6 +47,8 @@ export interface GroupBotCursor {
   lastDeliveredSeq: number;
   summaryVersion: number;
   harnessEpoch: number;
+  /** Last harnessEpoch for which resumed `<turn-context>` watermarks were committed. */
+  turnContextHarnessEpoch?: number;
   memoryEpoch?: number;
   memoryDate?: string;
   workspaceDocDigest?: string;
@@ -312,6 +314,7 @@ export function advanceGroupBotCursor(
   return {
     ...base,
     lastDeliveredSeq: deliveredFloor,
+    turnContextHarnessEpoch: base.harnessEpoch,
     ...(nextDeliveredTurns ? { deliveredTurns: nextDeliveredTurns } : {}),
     ...(typeof metadata?.memoryEpoch === 'number' ? { memoryEpoch: metadata.memoryEpoch } : {}),
     ...(typeof metadata?.memoryDate === 'string' ? { memoryDate: metadata.memoryDate } : {}),
@@ -457,22 +460,50 @@ const MAX_PENDING_GROUP_TURN_COMMITS = 512;
 export function createGroupTurnContextManager(store: Store) {
   const turnContextStore = createTurnContextSessionStore({ store });
   const pendingCommits = new Map<string, () => void>();
+  const lastEpochByStateKey = new Map<string, number>();
 
   return {
     prepare(
       runId: string,
       params: Omit<Parameters<typeof buildGroupResumedTurnContextSections>[0], 'store' | 'turnContextStore'>,
     ): TurnContextSection[] {
+      const stateKey = params.groupSessionId
+        ? params.groupChatId
+          ? groupTurnContextKey(params.groupChatId, params.groupSessionId, params.botId)
+          : `group:${params.groupSessionId}:${params.botId}`
+        : undefined;
+      const priorTrackedEpoch = stateKey ? lastEpochByStateKey.get(stateKey) : undefined;
+      const effectiveSameSegment =
+        params.sameCompactionSegment ??
+        (params.cursor.turnContextHarnessEpoch !== undefined
+          ? params.cursor.turnContextHarnessEpoch === params.cursor.harnessEpoch
+          : priorTrackedEpoch === undefined || priorTrackedEpoch === params.cursor.harnessEpoch);
       const prepared = buildGroupResumedTurnContextSections({
         ...params,
+        sameCompactionSegment: effectiveSameSegment,
         store,
         turnContextStore,
       });
-      if (pendingCommits.size >= MAX_PENDING_GROUP_TURN_COMMITS) {
+      const committedEpoch = params.cursor.harnessEpoch;
+      const commitWithEpoch = () => {
+        prepared.commit();
+        if (stateKey) {
+          if (lastEpochByStateKey.has(stateKey)) {
+            lastEpochByStateKey.delete(stateKey);
+          } else if (lastEpochByStateKey.size >= MAX_PENDING_GROUP_TURN_COMMITS) {
+            const oldest = lastEpochByStateKey.keys().next().value;
+            if (oldest !== undefined) lastEpochByStateKey.delete(oldest);
+          }
+          lastEpochByStateKey.set(stateKey, committedEpoch);
+        }
+      };
+      if (pendingCommits.has(runId)) {
+        pendingCommits.delete(runId);
+      } else if (pendingCommits.size >= MAX_PENDING_GROUP_TURN_COMMITS) {
         const oldestRunId = pendingCommits.keys().next().value;
         if (oldestRunId !== undefined) pendingCommits.delete(oldestRunId);
       }
-      pendingCommits.set(runId, prepared.commit);
+      pendingCommits.set(runId, commitWithEpoch);
       return prepared.sections;
     },
     settle(runId: string, status: string): void {
@@ -483,15 +514,33 @@ export function createGroupTurnContextManager(store: Store) {
       }
     },
     clearGroup(groupChatId: string): void {
+      const prefix = `group:${groupChatId}:`;
+      for (const key of lastEpochByStateKey.keys()) {
+        if (key.startsWith(prefix)) lastEpochByStateKey.delete(key);
+      }
       deleteGroupTurnContextStatesByGroup(store, turnContextStore, groupChatId);
     },
     clearSession(groupChatId: string, groupSessionId: string): void {
+      const prefix = `group:${groupChatId}:${groupSessionId}:`;
+      const legacyPrefix = `group:${groupSessionId}:`;
+      for (const key of lastEpochByStateKey.keys()) {
+        if (key.startsWith(prefix) || key.startsWith(legacyPrefix)) lastEpochByStateKey.delete(key);
+      }
       deleteGroupTurnContextStatesBySession(store, turnContextStore, groupChatId, groupSessionId);
     },
     clearMember(groupChatId: string, botId: string): void {
+      const prefix = `group:${groupChatId}:`;
+      const suffix = `:${botId}`;
+      for (const key of lastEpochByStateKey.keys()) {
+        if (key.startsWith(prefix) && key.endsWith(suffix)) lastEpochByStateKey.delete(key);
+      }
       deleteGroupTurnContextStatesByMember(store, turnContextStore, groupChatId, botId);
     },
     clearBot(botId: string): void {
+      const suffix = `:${botId}`;
+      for (const key of lastEpochByStateKey.keys()) {
+        if (key.startsWith('group:') && key.endsWith(suffix)) lastEpochByStateKey.delete(key);
+      }
       deleteGroupTurnContextStatesByBot(store, turnContextStore, botId);
     },
   };
@@ -504,6 +553,7 @@ export function buildGroupResumedTurnContextSections(params: {
   groupSessionId?: string;
   turnContextStore?: TurnContextSessionStore;
   cursor: GroupBotCursor;
+  sameCompactionSegment?: boolean;
   frozenSnapshot?: MemorySessionSnapshot;
   currentMemoryEpoch: number;
   localToday: string;
@@ -535,8 +585,12 @@ export function buildGroupResumedTurnContextSections(params: {
     memoryDeltaLines = memDelta.lines;
     touchMemorySnapshotDelta(params.store, params.frozenSnapshot, memDelta.deltaCount, params.nowMs);
   }
+  const sameCompactionSegment =
+    params.sameCompactionSegment ??
+    (params.cursor.turnContextHarnessEpoch === undefined ||
+      params.cursor.turnContextHarnessEpoch === params.cursor.harnessEpoch);
   const deltaInput = {
-    sameCompactionSegment: true,
+    sameCompactionSegment,
     memoryDeltaLines,
     rosterChanged: Boolean(
       params.cursor.rosterFingerprint && params.cursor.rosterFingerprint !== params.rosterFingerprint,

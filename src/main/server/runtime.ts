@@ -9,7 +9,7 @@ import { resolveMainBuildCommit } from '../core/build-info';
 import { trustSystemCertificates } from '../desktop/system-certificates';
 import { createLogger } from '../diagnostics/logger';
 import { createDomains } from '../domains';
-import { createModels } from '../models';
+import { createModels, type DispatchConnectionAvailability } from '../models';
 import { fetchRuntimeAssetNode } from '../models/runtimes/node-fetch';
 import type { PushDeliveryMode, RelayMode } from '../remote/devices';
 import { startControlSocket, type ControlSocketHandle } from './control-socket';
@@ -36,6 +36,8 @@ export interface HeadlessServerOptions {
   appVersion?: string;
   gitCommit?: string;
   controlSocketPath?: string;
+  /** Optional live model connection availability hook for remote/revoked failover. */
+  modelAvailability?: DispatchConnectionAvailability;
   /** Disable Unix control socket (e.g. for embedded unit tests). */
   disableControlSocket?: boolean;
 }
@@ -158,6 +160,7 @@ export async function startHeadlessServer(options: HeadlessServerOptions = {}): 
           trackProcess,
           fetchAsset: fetchRuntimeAssetNode,
         }),
+      ...(options.modelAvailability ? { modelAvailability: options.modelAvailability } : {}),
       platform: {
         secretBackend,
         fetchRuntimeAsset: fetchRuntimeAssetNode,

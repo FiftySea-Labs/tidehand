@@ -124,6 +124,9 @@ export function ModelDetailModal(props: { model: ModelChoice; connectionEnabled:
         <div class="model-detail-id">
           <span class="muted">{t('desktop.base.modelId')}</span>
           <code>{props.model.id}</code>
+          <Show when={props.model.fast}>
+            <span class="status-chip">{t('desktop.settingsModels.fast')}</span>
+          </Show>
         </div>
 
         <div class="model-detail-grid">
@@ -143,6 +146,9 @@ export function ModelDetailModal(props: { model: ModelChoice; connectionEnabled:
                 onInput={setMaxOutput}
               />
             </div>
+            <Show when={(Number(contextWindow()) || props.model.contextWindow || 0) > 200_000}>
+              <p class="muted model-detail-hint">{t('desktop.settingsModels.softCap200kHint')}</p>
+            </Show>
             <Show when={props.model.efforts?.length}>
               <div class="field">
                 <span>{t('desktop.settingsModels.defaultReasoningEffort')}</span>

@@ -478,6 +478,7 @@ export function modelSettings(
         currentKind,
         input.executionHarness,
         previous?.executionHarness,
+        protocol,
       );
       const destinationChanged =
         !!previous &&

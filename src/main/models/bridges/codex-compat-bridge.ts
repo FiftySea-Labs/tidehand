@@ -2,9 +2,11 @@ import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { CHATGPT_SIWC_PRESET_ID } from '../../../shared/chatgpt-siwc';
 import { modelProtocol, type ModelProtocol } from '../../../shared/provider-presets';
 import type { Data } from '../../../shared/host';
 import { redactText } from '../../diagnostics/redact';
+import { createChatGptSseUnwrapper, normalizeChatGptResponsesRequest } from '../chatgpt-siwc-adapter';
 import { applyAnthropicCompat, applyOpenAiChatCompat, resolveProviderCompat } from '../model-compat';
 import { endpoint, readLimited } from '../network';
 import { sanitizeProxyQuery } from '../pi-proxy-helpers';
@@ -655,14 +657,32 @@ export async function startCodexCompatBridge(params: {
         const signal = AbortSignal.any([bridgeAbort.signal, params.signal, reqAbort.signal]);
         if (protocol === 'openai-responses' || protocol === 'azure-openai-responses') {
           const target = resolveResponsesTarget(destination, rawQuery, protocol);
+          const isChatGptSiwc =
+            params.connection.presetId === CHATGPT_SIWC_PRESET_ID && protocol === 'openai-responses';
+          const normalizedSiwc = isChatGptSiwc
+            ? normalizeChatGptResponsesRequest({
+                payload: { ...incoming, model: params.modelId },
+                incomingHeaders: req.headers as Record<string, string | string[] | undefined>,
+              })
+            : undefined;
+          const responsesBody = normalizedSiwc
+            ? normalizedSiwc.bodyText
+            : JSON.stringify({ ...incoming, model: params.modelId });
           const upstream = await dispatchWithRefresh((creds) =>
-            endpoint(target.destination, target.path, creds, {
-              signal,
-              protocol,
-              authMode: params.connection.authMode,
-              presetId: params.connection.presetId,
-              body: JSON.stringify({ ...incoming, model: params.modelId }),
-            }),
+            endpoint(
+              target.destination,
+              target.path,
+              normalizedSiwc && Object.keys(normalizedSiwc.extraHeaders).length > 0
+                ? { ...creds, headers: { ...(creds.headers ?? {}), ...normalizedSiwc.extraHeaders } }
+                : creds,
+              {
+                signal,
+                protocol,
+                authMode: params.connection.authMode,
+                presetId: params.connection.presetId,
+                body: responsesBody,
+              },
+            ),
           );
           if (!upstream.ok || !upstream.body) {
             const errText = redactText(await readLimited(upstream.body, 16_384).catch(() => ''), { maxLength: 512 });
@@ -671,7 +691,12 @@ export async function startCodexCompatBridge(params: {
             return;
           }
           res.writeHead(200, { 'Content-Type': upstream.headers.get('content-type') || 'text/event-stream' });
-          await pipeline(Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]), res);
+          const upstreamStream = Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]);
+          if (isChatGptSiwc) {
+            await pipeline(upstreamStream, createChatGptSseUnwrapper(), res);
+          } else {
+            await pipeline(upstreamStream, res);
+          }
           return;
         }
 

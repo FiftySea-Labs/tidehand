@@ -892,8 +892,10 @@ export async function executeDagFlow(params: {
     }
 
     // 5. Commit outcomes for this batch and flush buffered parallel-wave deltas in step order.
+    const silentWhenNoUpdateWave = meta.silentWhenNoUpdate === true;
     for (const { step, iteration, startedAt, endedAt, outcome, iterUsage, iterModelCalls } of outcomes) {
-      if (isParallelWave && streamHooks?.onStepDelta && outcome.status === 'succeeded') {
+      const suppressNoUpdateStep = silentWhenNoUpdateWave && isBareNoUpdateText(outcome.output);
+      if (isParallelWave && streamHooks?.onStepDelta && outcome.status === 'succeeded' && !suppressNoUpdateStep) {
         const events = bufferedWaveEvents.get(step.id);
         if (events) {
           for (const ev of events) streamHooks.onStepDelta(ev);

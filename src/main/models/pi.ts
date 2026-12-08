@@ -144,9 +144,30 @@ function extractVertexLocationFromBaseUrl(baseUrl?: string): string | undefined 
   }
 }
 
-function buildDirectSdkPrompt(messages: readonly { role: string; content: string }[]): string {
+function buildDirectSdkPrompt(messages: readonly { role: string; content: string }[], resumed = false): string {
+  let selected = messages;
+  if (resumed) {
+    const nonSystem = messages.filter((msg) => msg.role !== 'system');
+    let lastAssistantIdx = -1;
+    for (let i = nonSystem.length - 1; i >= 0; i -= 1) {
+      if (nonSystem[i]!.role === 'assistant') {
+        lastAssistantIdx = i;
+        break;
+      }
+    }
+    if (lastAssistantIdx >= 0 && lastAssistantIdx < nonSystem.length - 1) {
+      selected = nonSystem.slice(lastAssistantIdx + 1);
+    } else if (nonSystem.length > 0) {
+      selected = nonSystem.slice(-1);
+    } else {
+      selected = messages.slice(-1);
+    }
+    if (selected.length === 1 && selected[0]!.role === 'user') {
+      return selected[0]!.content.trim() || '[tidehand-turn]';
+    }
+  }
   const sections: string[] = [];
-  for (const msg of messages) {
+  for (const msg of selected) {
     const body = msg.content.trim();
     if (!body) continue;
     if (msg.role === 'system') sections.push(`[System]\n${body}`);
@@ -288,10 +309,10 @@ export function createPi(
           const modelWindow = input.contextWindow ?? 128_000;
           const directSdkMode = DIRECT_SDK_PROTOCOLS.has(protocol);
           const effectiveBaseUrl = input.endpoint ?? input.connection.baseUrl;
+          const persistPiSession = input.sessionMode !== 'new_ephemeral' && !input.probe;
           const enableAutoCompaction =
             !directSdkMode &&
-            input.sessionMode !== 'new_ephemeral' &&
-            !input.probe &&
+            persistPiSession &&
             typeof input.autoCompactTargetTokens === 'number' &&
             Number.isFinite(input.autoCompactTargetTokens) &&
             input.autoCompactTargetTokens > 0 &&
@@ -366,7 +387,8 @@ export function createPi(
           const args = [...piRpcArguments];
           let handle: string | undefined;
           let workDir = join(dir, 'work');
-          if (input.sessionMode === 'new_ephemeral' || !enableAutoCompaction) {
+          let resumedPersistedSession = false;
+          if (!persistPiSession) {
             args.push('--no-session');
             if (input.sessionMode !== 'new_ephemeral') {
               handle = input.sessionMode === 'resume_owned' ? input.handle : randomUUID();
@@ -387,6 +409,7 @@ export function createPi(
             workDir = join(ownedDir, 'work');
             await mkdir(historyDir, { recursive: true, mode: 0o700 });
             await mkdir(workDir, { recursive: true, mode: 0o700 });
+            resumedPersistedSession = input.sessionMode === 'resume_owned' && (await hasPiSessionJsonl(historyDir));
             args.push('--session-dir', historyDir, '--session-id', handle);
           }
           if (input.tools.length) {
@@ -559,7 +582,9 @@ export function createPi(
               proxy.markStarted();
               input.sent();
             }
-            const promptMessage = directSdkMode ? buildDirectSdkPrompt(input.messages) : '[tidehand-turn]';
+            const promptMessage = directSdkMode
+              ? buildDirectSdkPrompt(input.messages, resumedPersistedSession)
+              : '[tidehand-turn]';
             await client.call('prompt', { message: promptMessage }).then((result) => {
               if (result.disposition === 'handled' && !proxy.started()) {
                 complete.reject(new RunError('MODEL_PROMPT_NOT_STARTED', 'unexecuted', true));

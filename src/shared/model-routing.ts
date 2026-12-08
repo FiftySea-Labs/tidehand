@@ -10,7 +10,14 @@ export function routeStrategy(value: unknown): RouteStrategy | undefined {
 }
 
 export type RateWindow = { remaining: number; resetsAt?: number; minutes?: number; label?: string };
-export type RouteQuota = { windows: RateWindow[]; credits: boolean; blocked?: boolean; observedAt: number };
+export type RouteQuota = {
+  windows: RateWindow[];
+  credits: boolean;
+  blocked?: boolean;
+  /** Account-level hard block (e.g. spend control or depleted credits) that window resets cannot clear. */
+  accountBlocked?: boolean;
+  observedAt: number;
+};
 export type PriceCurrency = 'USD' | 'CNY';
 export type ModelPrice = {
   input: number;

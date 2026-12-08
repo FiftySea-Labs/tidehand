@@ -106,11 +106,13 @@ export function parseOpenRouterCredits(payload: unknown, observedAt = Date.now()
   if (!Number.isFinite(total) || total <= 0 || !Number.isFinite(used)) return null;
   const remaining = Math.max(0, total - used);
   const remainingPct = clampPct((remaining / total) * 100);
+  const accountBlocked = remaining <= 0;
   return {
     windows: [{ remaining: remainingPct }],
     observedAt,
     credits: remaining > 0,
-    blocked: remaining <= 0,
+    blocked: accountBlocked,
+    ...(accountBlocked ? { accountBlocked: true } : {}),
   };
 }
 
@@ -348,6 +350,7 @@ export function parseDeepSeekBalance(payload: unknown, observedAt = Date.now()):
     observedAt,
     credits: available,
     blocked: !available,
+    ...(!available ? { accountBlocked: true } : {}),
   };
 }
 

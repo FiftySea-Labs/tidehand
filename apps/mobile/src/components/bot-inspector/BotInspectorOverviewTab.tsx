@@ -180,7 +180,7 @@ export function BotInspectorOverviewTab(props: {
           </View>
         ) : null}
 
-        {props.canEditBot && props.onToggleExtendedContext ? (
+        {props.canEditBot && props.onToggleExtendedContext && (props.contextSnap?.windowTokens ?? 0) > 200_000 ? (
           <View
             testID="botInspector.extendedContextRow"
             style={[

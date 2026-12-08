@@ -245,7 +245,12 @@ export function ProviderEndpointForm(props: {
 
   function addManual() {
     const id = manualId().trim();
-    if (!id || /\s/u.test(id) || props.preset?.models.some((item) => item.modelId === id && !item.available)) return;
+    if (
+      !id ||
+      /[^\S ]|[\r\n\t\u0000-\u001f\u007f]/u.test(id) ||
+      props.preset?.models.some((item) => item.modelId === id && !item.available)
+    )
+      return;
     if (!catalogue().some((item) => item.modelId === id)) setAdded((items) => [...items, { modelId: id, name: id }]);
     choose(id, true);
     setManualId('');

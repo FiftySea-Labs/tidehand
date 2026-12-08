@@ -22,7 +22,7 @@ import { createCodex } from './codex';
 import { buildModelReadinessSummary, createColdStartProbe } from './cold-start-probe';
 import { inspectLocalDeepSeekHarness } from './acp';
 import { createPromptCacheSettingsHandlers } from './cache-compat';
-import { dispatch } from './dispatch';
+import { dispatch, type DispatchConnectionAvailability } from './dispatch';
 import { resolveEnvApiKeyForImport } from './env-api-keys';
 import { createLocalProviderImport, type LocalScanContext } from './local-import';
 import { createOAuthService, type OAuthServiceOptions } from './oauth';
@@ -35,6 +35,58 @@ import { createRuntimeManager } from './runtimes/manager';
 import { createRuntimeUpdateService, type RuntimeUpdateService } from './runtimes/update-service';
 import type { RuntimeFetch } from './runtimes/download';
 import type { Connection, Kind, Model, OwnedSession, Runtime, Secrets } from './types';
+
+export type { DispatchConnectionAvailability };
+
+const HOST_OFFLINE_ERROR_CODES = new Set(['HOST_OFFLINE', 'PEER_OFFLINE', 'MODEL_HOST_OFFLINE']);
+const HOST_REVOKED_ERROR_CODES = new Set(['MODEL_ACCESS_REVOKED', 'DEVICE_REVOKED', 'ACCESS_REVOKED']);
+
+export function bindHostModelAvailability(
+  models: Models,
+  store: Store,
+  external?: DispatchConnectionAvailability,
+): DispatchConnectionAvailability {
+  const provider: DispatchConnectionAvailability = {
+    getUnavailableConnectionIds() {
+      const ids = new Set<string>();
+      for (const conn of store.list<Connection>(TABLE.connection)) {
+        if (conn.removed || conn.enabled === false) continue;
+        // Never map conn.disconnected here: disconnected OAuth/API connections must reach
+        // routes.ts and report MODEL_AUTH_REQUIRED rather than HOST_OFFLINE.
+        const errCode = typeof conn.error === 'string' ? conn.error.trim() : '';
+        if (errCode && HOST_OFFLINE_ERROR_CODES.has(errCode)) {
+          ids.add(conn.id);
+        }
+      }
+      if (external?.getUnavailableConnectionIds) {
+        for (const id of external.getUnavailableConnectionIds()) {
+          if (typeof id === 'string' && id.trim()) ids.add(id.trim());
+        }
+      }
+      return ids;
+    },
+    getRevokedConnectionIds() {
+      const ids = new Set<string>();
+      for (const conn of store.list<Connection>(TABLE.connection)) {
+        if (conn.removed || conn.enabled === false) continue;
+        const errCode = typeof conn.error === 'string' ? conn.error.trim() : '';
+        if (errCode && HOST_REVOKED_ERROR_CODES.has(errCode)) {
+          ids.add(conn.id);
+        }
+      }
+      if (external?.getRevokedConnectionIds) {
+        for (const id of external.getRevokedConnectionIds()) {
+          if (typeof id === 'string' && id.trim()) ids.add(id.trim());
+        }
+      }
+      return ids;
+    },
+  };
+  (
+    models as Models & { setAvailabilityProvider?: (next: DispatchConnectionAvailability | undefined) => void }
+  ).setAvailabilityProvider?.(provider);
+  return provider;
+}
 
 export function createModels(
   store: Store,
@@ -51,8 +103,10 @@ export function createModels(
     localScanContext?: () => LocalScanContext;
     onAuthUrl?: (url: string) => void;
     startRuntimeUpdateScheduler?: boolean;
+    availability?: DispatchConnectionAvailability;
   } = {},
-): Models {
+): Models & { setAvailabilityProvider: (provider: DispatchConnectionAvailability | undefined) => void } {
+  let availabilityProvider = options.availability;
   const processes = new ChildProcesses(options.trackProcess);
   const root = options.runtimeRoot ?? join(homedir(), 'Library', 'Application Support', 'TideHand', 'model-runtimes');
   const dataRoot = options.dataRoot ?? dirname(root);
@@ -406,6 +460,9 @@ export function createModels(
       for (const kind of kinds) void managed.ensure(kind).catch(() => {});
     },
     activeRuntimeDownloadCount: () => managed.activeDownloadCount(),
+    setAvailabilityProvider(provider: DispatchConnectionAvailability | undefined) {
+      availabilityProvider = provider;
+    },
     async execute(execution) {
       activeExecutions += 1;
       try {
@@ -420,6 +477,7 @@ export function createModels(
             else activeSteers.delete(execution.run.id);
           },
           chatGptSiwc,
+          availabilityProvider,
         );
       } finally {
         activeExecutions = Math.max(0, activeExecutions - 1);

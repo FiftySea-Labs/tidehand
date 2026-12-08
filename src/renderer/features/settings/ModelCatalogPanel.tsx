@@ -97,6 +97,12 @@ export function ModelCatalogPanel(props: {
             <Show when={tokens}>
               <span>{tokens}</span>
             </Show>
+            <Show when={(model.contextWindow ?? 0) > 200_000}>
+              <span title={t('desktop.settingsModels.softCap200kHint')}>{t('desktop.settingsModels.softCap200k')}</span>
+            </Show>
+            <Show when={model.fast}>
+              <span>{t('desktop.settingsModels.fast')}</span>
+            </Show>
             <Show when={(model.efforts?.length ?? 0) > 0}>
               <span>{t('desktop.settingsModels.reasoning')}</span>
             </Show>
