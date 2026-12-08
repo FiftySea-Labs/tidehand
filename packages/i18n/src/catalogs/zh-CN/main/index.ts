@@ -78,4 +78,13 @@ export const zhCNMain = defineTranslation(enMain, {
   'main.recovery.noticeRestored':
     '已从备份（schema v{version}）还原，原文件已保留在 backups/pre-restore-*，请点击「重试启动」。',
   'main.recovery.noticeRestoreFailed': '备份还原失败，原数据未受破坏。',
+  'main.im.error.hostOffline': '当前模型所在的电脑暂时离线。请确认搭把手已上线后重试，或在搭把手中切换其他模型。',
+  'main.im.error.connectionDisabled': '当前模型连接已停用或访问权限已撤销。请在搭把手中重新启用或切换模型。',
+  'main.im.error.authRequired': '当前模型服务需要重新登录验证。请打开搭把手重新连接后再试。',
+  'main.im.error.rateLimited': '当前模型达到频率或额度上限。请稍后重试，或在搭把手中切换其他模型。',
+  'main.im.error.timeout': '模型响应超时。请稍后重试，或在搭把手中切换其他模型。',
+  'main.im.error.modelUnavailable': '当前所选模型暂不可用。请在搭把手中检查 BOT 模型配置或切换其他模型。',
+  'main.im.error.providerFailed': '模型服务暂时不可用。请稍后重试，或在搭把手中切换其他模型。',
+  'main.im.error.startFailed': '暂时无法发起该请求。请在搭把手中检查绑定的 BOT 及模型配置后重试。',
+  'main.im.error.generic': '暂时无法完成该请求。请稍后重试，或在搭把手中查看 BOT 状态。',
 });

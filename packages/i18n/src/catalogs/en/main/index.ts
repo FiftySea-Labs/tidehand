@@ -77,4 +77,22 @@ export const enMain = defineMessages('main', {
   'main.recovery.noticeRestored':
     'Restored from backup (schema v{version}). Previous files were preserved under backups/pre-restore-*. Click Retry launch.',
   'main.recovery.noticeRestoreFailed': 'Backup restore failed; existing data was left intact.',
+  'main.im.error.hostOffline':
+    'The computer running this model is currently offline. Check that TideHand is online and try again, or switch to another model.',
+  'main.im.error.connectionDisabled':
+    'This model connection is disabled or access was revoked. Re-enable it or switch models in TideHand.',
+  'main.im.error.authRequired':
+    'This model provider needs to be re-authenticated. Open TideHand to sign in again, then retry.',
+  'main.im.error.rateLimited':
+    'This model hit a rate or quota limit. Wait a moment and try again, or switch to another model in TideHand.',
+  'main.im.error.timeout':
+    'The model took too long to respond. Please try again in a moment, or switch to another model in TideHand.',
+  'main.im.error.modelUnavailable':
+    'The selected model is currently unavailable. Check the BOT model settings or switch models in TideHand.',
+  'main.im.error.providerFailed':
+    'The model service is temporarily unavailable. Please try again shortly, or switch to another model in TideHand.',
+  'main.im.error.startFailed':
+    'Could not start this request right now. Check the bound BOT and its model settings in TideHand, then try again.',
+  'main.im.error.generic':
+    'Could not complete this request right now. Please try again or check the BOT status in TideHand.',
 });

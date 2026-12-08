@@ -221,7 +221,7 @@ function readOptionalVersion(input: Data): number | undefined {
  */
 export function createRemoteService(options: RemoteServiceOptions) {
   const now = options.now ?? Date.now;
-  const devices: RemoteDeviceStore = createRemoteDeviceStore(options.store, now);
+  const devices: RemoteDeviceStore = createRemoteDeviceStore(options.store, now, options.gateway.accessRevisions);
   const aclStore: RemoteAclStore =
     options.aclStore ?? options.gateway.aclStore ?? createRemoteAclStore(options.store, now);
   const audit: RemoteAuditStore = options.audit ?? createRemoteAuditStore(options.store, now);

@@ -10,7 +10,8 @@ import {
 } from '@tidehand/remote-protocol';
 import { clearAttachmentThumbnailCache } from '../../components/ChatAttachmentGallery';
 import type { createAttentionController, MobileAttentionItem } from '../../features/attention/attentionStore';
-import type { createBotChatController, MobileBotSummary } from '../../features/bots/botChatStore';
+import type { createBotChatController, MobileBotSummary, MobileModelCatalog } from '../../features/bots/botChatStore';
+import type { DurableOutboxStore } from '../../features/bots/durableOutbox';
 import type { createDebouncedMetaPersister } from '../../features/cache/workspaceCacheBridge';
 import type { bindSharedMobileDraftStore } from '../../features/composer/draftStore';
 import {
@@ -48,6 +49,7 @@ import { resolveMobileDeviceIdentity } from '../../transport/deviceInfo';
 import { executePairingSubmission } from '../../transport/pairingClient';
 import type { createMobileSecretStorage, getSharedMobilePrefsStorage } from '../../transport/persistentStorage';
 import type { PairedHostCredential } from '../../transport/secureStore';
+import type { HostAccessRevisionCache, HostAccessRevisionTracker } from './helpers';
 import type { HostSummarySnapshot, PairingProgressState } from './types';
 
 export interface HostLifecycleActionDeps {
@@ -57,6 +59,9 @@ export interface HostLifecycleActionDeps {
   nativePushSealBridge: ReturnType<typeof createNativePushSealBridge>;
   workspaceCache: WorkspaceFrameCache;
   draftStore: ReturnType<typeof bindSharedMobileDraftStore>;
+  durableOutbox: DurableOutboxStore;
+  hostAccessRevisions: HostAccessRevisionTracker;
+  modelCatalogCache: HostAccessRevisionCache<MobileModelCatalog>;
   metaPersister: ReturnType<typeof createDebouncedMetaPersister>;
   hostManager: ReturnType<typeof createMobileHostManager>;
   poolRef: React.MutableRefObject<ReturnType<typeof createMultiHostPool> | null>;
@@ -103,6 +108,9 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
     nativePushSealBridge,
     workspaceCache,
     draftStore,
+    durableOutbox,
+    hostAccessRevisions,
+    modelCatalogCache,
     metaPersister,
     hostManager,
     poolRef,
@@ -184,9 +192,17 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
       if (!cred) return;
       const prevHostId = activeHostRef.current?.hostId;
       if (prevHostId && prevHostId !== hostId) {
-        void metaPersister.flushHost(prevHostId).catch(() => {});
-        void draftStore.flushAll().catch(() => {});
+        hostAccessRevisions.bumpHost(prevHostId);
+        modelCatalogCache.invalidateHost(prevHostId);
+        void metaPersister.flushHost(prevHostId).catch(() => {
+          // Best-effort flush before host switch.
+        });
+        void draftStore.flushAll().catch(() => {
+          // Best-effort draft flush before host switch.
+        });
       }
+      hostAccessRevisions.bumpHost(hostId);
+      modelCatalogCache.invalidateHost(hostId);
       hostSwitchEpochRef.current += 1;
       const switchEpoch = hostSwitchEpochRef.current;
       await hostManager.switchActiveHost(hostId).catch(() => {});
@@ -206,11 +222,13 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
       clearActiveWorkspaceView,
       credsByHostRef,
       draftStore,
+      hostAccessRevisions,
       hostManager,
       hostSwitchEpochRef,
       hydrateOfflinePagesLazy,
       hydrateOfflineSkeleton,
       metaPersister,
+      modelCatalogCache,
       poolRef,
       setActiveHost,
       syncPoolView,
@@ -296,6 +314,8 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
 
   const removeHost = useCallback(
     async (hostId: string): Promise<boolean> => {
+      hostAccessRevisions.markRevoked(hostId);
+      modelCatalogCache.invalidateHost(hostId);
       metaPersister.cancelHost(hostId);
       workspaceCache.invalidateHost(hostId);
       deferredPageWritesRef.current.delete(hostId);
@@ -315,11 +335,14 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
       pendingAttentionIdsByHostRef.current.delete(hostId);
       useAttentionStore.getState().syncUnifiedInbox(hostId, null, activeHostRef.current?.hostId);
       clearAttachmentThumbnailCache(hostId);
-      void dismissDeliveredNotificationsForHost(hostId).catch(() => {});
+      void dismissDeliveredNotificationsForHost(hostId).catch(() => {
+        // Best-effort notification cleanup on host removal.
+      });
       await Promise.all([
         hostManager.wipeRevokedHost(hostId),
         useRosterPrefsStore.getState().wipeHost(hostId),
         draftStore.wipeHost(hostId),
+        durableOutbox.clearHost(hostId),
       ]);
       const remaining = await hostManager.listHosts().catch(() => []);
       if (remaining.length === 0) {
@@ -348,6 +371,9 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
       connectionsByHostRef,
       deferredPageWritesRef,
       draftStore,
+      durableOutbox,
+      hostAccessRevisions,
+      modelCatalogCache,
       hostManager,
       metaPersister,
       nativePushSealBridge,

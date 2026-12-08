@@ -35,6 +35,7 @@ import {
   isSensitiveAttentionForIm,
   NumericInteractionRouter,
 } from './numeric-interactions';
+import { formatImFailureNotice } from './offline-error-helpers';
 import { redactOutboundText } from './redact';
 import { SameOriginOutboundGuard } from './same-origin-guard';
 import {
@@ -461,12 +462,12 @@ export function createChannels(
           ...(stagedAttachmentIds.length > 0 ? { attachmentIds: stagedAttachmentIds } : {}),
           origin,
         });
-      } catch {
+      } catch (startErr) {
         cleanupStagedInboundAttachments(store, hooks, botId, stagedAttachmentIds);
         await driver
           .sendText(
             message.chatId,
-            'Could not start this request. Check the bound BOT in TideHand.',
+            formatImFailureNotice({ error: startErr, store, phase: 'start' }),
             message.chatType === 'group' ? message.messageId : undefined,
           )
           .catch(() => {});
@@ -559,7 +560,7 @@ export function createChannels(
           ? settledRun.text.trim()
           : settledRun.status === 'cancelled'
             ? 'Stopped.'
-            : `Could not finish this request (${settledRun.error ?? settledRun.status}).`;
+            : formatImFailureNotice({ error: settledRun.error ?? settledRun.status, store, phase: 'finish' });
 
         const textToSend = rawReplyText || (deliverables.length === 0 ? 'Done.' : '');
         const deliveryMeta = {

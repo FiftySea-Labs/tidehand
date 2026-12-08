@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { HostDeviceLookupResult, RelayEnvironment } from '@tidehand/remote-protocol';
 import { HostError, type Item, type Store } from '../../shared/host';
 import { OWNER_PRINCIPAL_ID } from './acl';
+import type { AccessRevisionTracker } from './peer-access-revision';
 import type { RelayProxyMode } from './proxy-agent';
 
 export const REMOTE_SETTINGS_TABLE = 'remote_settings';
@@ -106,7 +107,11 @@ function toPublicView(row: RemoteDeviceRecord): RemoteDevicePublicView {
  * Persistent SQLite-backed store for desktop remote settings and paired mobile
  * devices (M04 / M05 / M06). Stores only SHA-256 hashes of relay tokens.
  */
-export function createRemoteDeviceStore(store: Store, now: () => number = Date.now) {
+export function createRemoteDeviceStore(
+  store: Store,
+  now: () => number = Date.now,
+  accessRevisions?: AccessRevisionTracker,
+) {
   // In-memory write-throttle cache eliminates per-frame SQLite reads inside `touchDevice()`.
   const lastTouchedAt = new Map<string, number>();
 
@@ -220,7 +225,9 @@ export function createRemoteDeviceStore(store: Store, now: () => number = Date.n
         pairedAt: ts,
         lastSeenAt: ts,
       };
-      return store.put<RemoteDeviceRecord>(REMOTE_DEVICES_TABLE, next);
+      const saved = store.put<RemoteDeviceRecord>(REMOTE_DEVICES_TABLE, next);
+      accessRevisions?.markActive(params.deviceId, 'admitted');
+      return saved;
     });
   }
 
@@ -235,13 +242,15 @@ export function createRemoteDeviceStore(store: Store, now: () => number = Date.n
       const row = getDevice(deviceId);
       if (!row || row.status === 'revoked') throw new HostError('DEVICE_NOT_FOUND');
       if (expectedVersion !== undefined && row.version !== expectedVersion) throw new HostError('VERSION_CONFLICT');
-      return toPublicView(
+      const updated = toPublicView(
         store.put<RemoteDeviceRecord>(REMOTE_DEVICES_TABLE, {
           ...row,
           principalId: trimmed,
           version: row.version + 1,
         }),
       );
+      accessRevisions?.bumpPeer(deviceId, 'principal_assigned');
+      return updated;
     });
   }
 
@@ -263,13 +272,16 @@ export function createRemoteDeviceStore(store: Store, now: () => number = Date.n
       const row = getDevice(deviceId);
       if (!row || row.status === 'revoked') throw new HostError('DEVICE_NOT_FOUND');
       if (expectedVersion !== undefined && row.version !== expectedVersion) throw new HostError('VERSION_CONFLICT');
-      return toPublicView(
+      const updated = toPublicView(
         store.put<RemoteDeviceRecord>(REMOTE_DEVICES_TABLE, {
           ...row,
           status: enabled ? 'active' : 'disabled',
           version: row.version + 1,
         }),
       );
+      if (enabled) accessRevisions?.markActive(deviceId, 'enabled');
+      else accessRevisions?.markDisabled(deviceId, 'disabled');
+      return updated;
     });
   }
 
@@ -278,7 +290,7 @@ export function createRemoteDeviceStore(store: Store, now: () => number = Date.n
       const row = getDevice(deviceId);
       if (!row || row.status === 'revoked') throw new HostError('DEVICE_NOT_FOUND');
       if (expectedVersion !== undefined && row.version !== expectedVersion) throw new HostError('VERSION_CONFLICT');
-      return toPublicView(
+      const updated = toPublicView(
         store.put<RemoteDeviceRecord>(REMOTE_DEVICES_TABLE, {
           ...row,
           status: 'revoked',
@@ -288,6 +300,8 @@ export function createRemoteDeviceStore(store: Store, now: () => number = Date.n
           version: row.version + 1,
         }),
       );
+      accessRevisions?.markRevoked(deviceId, 'revoked');
+      return updated;
     });
   }
 

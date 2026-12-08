@@ -143,6 +143,7 @@ export const LEGACY_ENCRYPTED_CACHE_PREFIXES: readonly string[] = [
   'tidehand:workspace-frame:',
   'tidehand:host-ui-prefs:',
   'tidehand:drafts:',
+  'tidehand:durable-outbox:',
 ];
 
 let sharedPrefsStorage: MobileKeyValueStorage | null = null;

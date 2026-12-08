@@ -29,6 +29,13 @@ export { createHostIdentityService, type HostIdentity, type SecretVault } from '
 export { projectRemoteResult } from './projector';
 export { evaluateRemoteGuardrail, isHighRiskAttentionDetails, type GuardrailResult } from './guardrails';
 export {
+  AccessRevisionTracker,
+  createAccessRevisionTracker,
+  type PeerAccessState,
+  type PeerAccessStatus,
+  type RevisionedReadResult,
+} from './peer-access-revision';
+export {
   createRemoteAuditStore,
   MAX_REMOTE_AUDIT_ROWS,
   REMOTE_AUDIT_TABLE,

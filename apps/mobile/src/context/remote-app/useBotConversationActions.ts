@@ -12,16 +12,27 @@ import type {
   MobileConversationItem,
   MobileModelCatalog,
 } from '../../features/bots/botChatStore';
+import {
+  isTransientOutboxError,
+  mergeOutboxWithProjectedMessages,
+  type DurableOutboxStore,
+} from '../../features/bots/durableOutbox';
 import { buildMobileClientContext } from '../../features/location/locationClient';
+import type { MobileLanguage } from '../../i18n';
 import { isRunStatusActive, useFlowStore, useRosterStore, useRunStreamStore } from '../../stores/remoteStores';
 import type { PairedHostCredential } from '../../transport/secureStore';
 import { createBotConversationsLoader, type InFlightBotConversationLoad } from './botConversationListLoader';
+import type { HostAccessRevisionCache, HostAccessRevisionTracker } from './helpers';
 import type { QueuedSessionRun, RunTarget } from './types';
 
 export interface BotConversationActionDeps {
   getActiveRpc: () => RemoteRpcClient | null;
   chatCtrlRef: React.MutableRefObject<ReturnType<typeof createBotChatController> | null>;
   activeHostRef: React.MutableRefObject<PairedHostCredential | null>;
+  languageRef: React.MutableRefObject<MobileLanguage>;
+  durableOutbox: DurableOutboxStore;
+  hostAccessRevisions: HostAccessRevisionTracker;
+  modelCatalogCache: HostAccessRevisionCache<MobileModelCatalog>;
   botsRef: React.MutableRefObject<MobileBotSummary[]>;
   conversationsByBotRef: React.MutableRefObject<Record<string, MobileConversationItem[]>>;
   convListSeqByBotRef: React.MutableRefObject<Map<string, number>>;
@@ -44,6 +55,10 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
     getActiveRpc,
     chatCtrlRef,
     activeHostRef,
+    languageRef,
+    durableOutbox,
+    hostAccessRevisions,
+    modelCatalogCache,
     botsRef,
     conversationsByBotRef,
     convListSeqByBotRef,
@@ -410,6 +425,118 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
     [chatCtrlRef, nextBeforeSeqRef, registerRunTarget, setHasMoreBySession, setProjectedSessionMessages],
   );
 
+  const syncSessionOutboxMessages = useCallback(
+    (hostId: string, botId: string, sessionId: string) => {
+      if (activeHostRef.current?.hostId !== hostId) return;
+      const entries = durableOutbox.listSession(hostId, botId, sessionId);
+      setMessagesBySession((prev) => ({
+        ...prev,
+        [sessionId]: mergeOutboxWithProjectedMessages(prev[sessionId] ?? [], entries),
+      }));
+    },
+    [activeHostRef, durableOutbox, setMessagesBySession],
+  );
+
+  const registerSentRunAndRefresh = useCallback(
+    (
+      ctrl: ReturnType<typeof createBotChatController>,
+      hostId: string,
+      botId: string,
+      sessionId: string,
+      res: { runId?: string },
+      localUriById?: Map<string, string>,
+    ) => {
+      if (res.runId) {
+        const existingActive = useRunStreamStore.getState().activeRunsBySession[sessionId];
+        const hasOtherActiveRun = Boolean(
+          existingActive && existingActive.runId !== res.runId && isRunStatusActive(existingActive.status),
+        );
+        const optimisticStatus = hasOtherActiveRun ? 'queued' : 'preparing';
+        registerRunTarget(res.runId, { kind: 'bot', botId, sessionId });
+        useRunStreamStore.getState().updateActiveRuns((prev) => ({
+          ...prev,
+          [res.runId!]: prev[res.runId!] ?? {
+            runId: res.runId!,
+            status: optimisticStatus,
+            text: '',
+            reasoningText: '',
+            steps: [],
+            lastSeq: 0,
+          },
+        }));
+      }
+      setTimeout(() => {
+        void ctrl
+          .loadPage(botId, sessionId)
+          .then((page) => {
+            if (activeHostRef.current?.hostId !== hostId) return;
+            nextBeforeSeqRef.current[sessionId] = page.nextBeforeSeq;
+            setHasMoreBySession((prev) => ({ ...prev, [sessionId]: page.hasMore }));
+            const hydratedMessages =
+              localUriById && localUriById.size > 0
+                ? page.messages.map((m) =>
+                    m.attachments?.length
+                      ? {
+                          ...m,
+                          attachments: m.attachments.map((att) =>
+                            localUriById.has(att.id) ? { ...att, localUri: localUriById.get(att.id) } : att,
+                          ),
+                        }
+                      : m,
+                  )
+                : page.messages;
+            void durableOutbox.reconcileWithHistory(hostId, botId, sessionId, hydratedMessages);
+            setProjectedSessionMessages(sessionId, hydratedMessages);
+          })
+          .catch(() => {
+            // Best-effort post-send history refresh.
+          });
+      }, 350);
+    },
+    [
+      activeHostRef,
+      durableOutbox,
+      nextBeforeSeqRef,
+      registerRunTarget,
+      setHasMoreBySession,
+      setProjectedSessionMessages,
+    ],
+  );
+
+  const flushHostOutbox = useCallback(
+    async (hostId: string) => {
+      const ctrl = chatCtrlRef.current;
+      if (!ctrl || !hostId || activeHostRef.current?.hostId !== hostId) return;
+      await durableOutbox.flushHost(
+        hostId,
+        async (entry) => {
+          const activeCtrl = chatCtrlRef.current;
+          if (!activeCtrl || activeHostRef.current?.hostId !== hostId) {
+            throw Object.assign(new Error('Host disconnected'), { code: 'NOT_CONNECTED' });
+          }
+          const ack = await activeCtrl.sendMessage({
+            botId: entry.botId,
+            sessionId: entry.sessionId,
+            text: entry.text,
+            attachmentIds: entry.attachmentIds,
+            contextRefs: entry.contextRefs,
+            requestId: entry.clientRequestId,
+          });
+          registerSentRunAndRefresh(activeCtrl, hostId, entry.botId, entry.sessionId, ack);
+          return ack;
+        },
+        { language: languageRef.current },
+      );
+      const entries = durableOutbox.listHost(hostId);
+      const touchedSessions = new Set<string>(entries.map((e) => `${e.botId}\0${e.sessionId}`));
+      for (const pair of touchedSessions) {
+        const [botId, sessionId] = pair.split('\0');
+        if (botId && sessionId) syncSessionOutboxMessages(hostId, botId, sessionId);
+      }
+    },
+    [activeHostRef, chatCtrlRef, durableOutbox, languageRef, registerSentRunAndRefresh, syncSessionOutboxMessages],
+  );
+
   const sendBotMessage = useCallback(
     async (
       botId: string,
@@ -421,15 +548,32 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
       contextRefs?: StructuredContextRef[],
     ) => {
       const ctrl = chatCtrlRef.current;
+      const hostId = activeHostRef.current?.hostId;
       const trimmed = text.trim();
-      if (!ctrl || (!trimmed && !attachmentIds?.length && !contextRefs?.length)) return;
+      if (!trimmed && !attachmentIds?.length && !contextRefs?.length) return;
+      if (!ctrl) {
+        if (!hostId) return;
+        await durableOutbox.enqueue({
+          hostId,
+          botId,
+          sessionId,
+          text: trimmed,
+          attachmentIds,
+          attachmentPreviews,
+          contextRefs,
+        });
+        syncSessionOutboxMessages(hostId, botId, sessionId);
+        return;
+      }
       useRunStreamStore.getState().setSessionFailedRun(sessionId, null);
+      const clientRequestId = `req-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
       const optimistic: MobileChatMessage = {
         id: `local-${Date.now()}`,
         role: 'user',
         text: trimmed,
         createdAt: Date.now(),
         pending: true,
+        requestId: clientRequestId,
         attachmentIds,
         ...(attachmentPreviews?.length ? { attachments: attachmentPreviews } : {}),
       };
@@ -454,69 +598,78 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
           botId,
           sessionId,
           text: trimmed,
+          requestId: clientRequestId,
           attachmentIds,
           ...(clientContext ? { clientContext } : {}),
           contextRefs,
         });
       } catch (err) {
-        // Remove the optimistic pending bubble on send failure so the composer rollback can let the user retry cleanly.
+        if (hostId && isTransientOutboxError(err)) {
+          await durableOutbox.enqueue({
+            hostId,
+            botId,
+            sessionId,
+            text: trimmed,
+            clientRequestId,
+            attachmentIds,
+            attachmentPreviews,
+            contextRefs,
+            createdAt: optimistic.createdAt,
+          });
+          setMessagesBySession((prev) => ({
+            ...prev,
+            [sessionId]: mergeOutboxWithProjectedMessages(
+              (prev[sessionId] ?? []).filter((m) => m.id !== optimistic.id),
+              durableOutbox.listSession(hostId, botId, sessionId),
+            ),
+          }));
+          return;
+        }
+        // Remove the optimistic pending bubble on deterministic failure so the composer rollback can let the user retry cleanly.
         setMessagesBySession((prev) => ({
           ...prev,
           [sessionId]: (prev[sessionId] ?? []).filter((m) => m.id !== optimistic.id),
         }));
         throw err;
       }
-      if (res.runId) {
-        const existingActive = useRunStreamStore.getState().activeRunsBySession[sessionId];
-        const hasOtherActiveRun = Boolean(
-          existingActive && existingActive.runId !== res.runId && isRunStatusActive(existingActive.status),
-        );
-        const optimisticStatus = hasOtherActiveRun ? 'queued' : 'preparing';
-        registerRunTarget(res.runId, { kind: 'bot', botId, sessionId });
-        useRunStreamStore.getState().updateActiveRuns((prev) => ({
-          ...prev,
-          [res.runId!]: prev[res.runId!] ?? {
-            runId: res.runId!,
-            status: optimisticStatus,
-            text: '',
-            reasoningText: '',
-            steps: [],
-            lastSeq: 0,
-          },
-        }));
+      if (hostId) {
+        registerSentRunAndRefresh(ctrl, hostId, botId, sessionId, res, localUriById);
       }
-      setTimeout(() => {
-        void ctrl
-          .loadPage(botId, sessionId)
-          .then((page) => {
-            nextBeforeSeqRef.current[sessionId] = page.nextBeforeSeq;
-            setHasMoreBySession((prev) => ({ ...prev, [sessionId]: page.hasMore }));
-            const hydratedMessages =
-              localUriById.size > 0
-                ? page.messages.map((m) =>
-                    m.attachments?.length
-                      ? {
-                          ...m,
-                          attachments: m.attachments.map((att) =>
-                            localUriById.has(att.id) ? { ...att, localUri: localUriById.get(att.id) } : att,
-                          ),
-                        }
-                      : m,
-                  )
-                : page.messages;
-            setProjectedSessionMessages(sessionId, hydratedMessages);
-          })
-          .catch(() => {});
-      }, 350);
     },
     [
+      activeHostRef,
       chatCtrlRef,
-      nextBeforeSeqRef,
-      registerRunTarget,
-      setHasMoreBySession,
+      durableOutbox,
+      registerSentRunAndRefresh,
       setMessagesBySession,
-      setProjectedSessionMessages,
+      syncSessionOutboxMessages,
     ],
+  );
+
+  const retryOutboxMessage = useCallback(
+    async (entryId: string) => {
+      const updated = await durableOutbox.retryEntry(entryId);
+      if (!updated) return;
+      syncSessionOutboxMessages(updated.hostId, updated.botId, updated.sessionId);
+      if (chatCtrlRef.current && activeHostRef.current?.hostId === updated.hostId) {
+        await flushHostOutbox(updated.hostId);
+      }
+    },
+    [activeHostRef, chatCtrlRef, durableOutbox, flushHostOutbox, syncSessionOutboxMessages],
+  );
+
+  const cancelOutboxMessage = useCallback(
+    async (entryId: string) => {
+      const removed = await durableOutbox.cancelEntry(entryId);
+      if (!removed) return;
+      setMessagesBySession((prev) => ({
+        ...prev,
+        [removed.sessionId]: (prev[removed.sessionId] ?? []).filter(
+          (m) => m.outboxEntryId !== removed.id && m.id !== `outbox-${removed.id}`,
+        ),
+      }));
+    },
+    [durableOutbox, setMessagesBySession],
   );
 
   const steerOrQueueBotMessage = useCallback(
@@ -600,9 +753,21 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
   );
 
   const listModels = useCallback(async (): Promise<MobileModelCatalog> => {
-    if (!chatCtrlRef.current) return { connections: [], models: [], routes: [] };
-    return chatCtrlRef.current.listModels();
-  }, [chatCtrlRef]);
+    const empty: MobileModelCatalog = { connections: [], models: [], routes: [] };
+    const hostId = activeHostRef.current?.hostId;
+    if (!hostId || !chatCtrlRef.current || hostAccessRevisions.isRevoked(hostId)) return empty;
+    const cached = modelCatalogCache.get(hostId);
+    if (cached) return cached;
+    const capturedRevision = hostAccessRevisions.getRevision(hostId);
+    const catalog = await chatCtrlRef.current.listModels();
+    // Discard stale in-flight responses if host switched, disconnected, or was revoked mid-fetch.
+    if (activeHostRef.current?.hostId !== hostId || !hostAccessRevisions.isCurrent(hostId, capturedRevision)) {
+      modelCatalogCache.invalidateHost(hostId);
+      return empty;
+    }
+    modelCatalogCache.set(hostId, catalog, capturedRevision);
+    return catalog;
+  }, [activeHostRef, chatCtrlRef, hostAccessRevisions, modelCatalogCache]);
 
   const selectBotModel = useCallback(
     async (botId: string, selection: Record<string, unknown>) => {
@@ -632,6 +797,9 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
       retryBotMessage,
       editAndResendBotMessage,
       sendBotMessage,
+      retryOutboxMessage,
+      cancelOutboxMessage,
+      flushHostOutbox,
       steerOrQueueBotMessage,
       cancelRun,
       updateQueuedMessage,
@@ -656,6 +824,9 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
       retryBotMessage,
       editAndResendBotMessage,
       sendBotMessage,
+      retryOutboxMessage,
+      cancelOutboxMessage,
+      flushHostOutbox,
       steerOrQueueBotMessage,
       cancelRun,
       updateQueuedMessage,
