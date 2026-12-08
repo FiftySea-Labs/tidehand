@@ -9,6 +9,7 @@ export type WarmAcpSession = {
   identityEpoch: number;
   sessionId: string;
   sessionCwd: string;
+  resolveSpilloverReadOnlyDirs?: (sessionId: string) => string[];
   accountFingerprint?: string;
   client: ProtocolClient;
   bridge?: AcpToolBridge;

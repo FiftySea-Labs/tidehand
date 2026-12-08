@@ -394,6 +394,9 @@ export function extractAcpToolPaths(params: Data): string[] {
   for (const p of extractRawPathsFromInput(record(toolCall.rawInput))) {
     paths.add(p);
   }
+  for (const p of extractRawPathsFromInput(record(toolCall.args))) {
+    paths.add(p);
+  }
   return [...paths];
 }
 

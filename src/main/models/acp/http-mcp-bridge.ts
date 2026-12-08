@@ -588,6 +588,7 @@ export async function createAcpToolBridge(
           if (bridgeHitByRequest.size > 0) {
             const hostToolsByName = new Map<string, Data>();
             const hostNotFound = new Set<string>();
+            let hostOverflowMeta: Data | undefined;
             if (remainingNames.length > 0) {
               const callId = id !== undefined ? String(id) : randomUUID();
               const hostOutcome = await invokeBoundTool(
@@ -601,6 +602,16 @@ export async function createAcpToolBridge(
               );
               if (hostOutcome.ok && hostOutcome.result && typeof hostOutcome.result === 'object') {
                 const resObj = hostOutcome.result as Data;
+                if (resObj.overflowTruncated === true) {
+                  hostOverflowMeta = {
+                    overflowTruncated: true,
+                    ...(typeof resObj.resultId === 'string' ? { resultId: resObj.resultId } : {}),
+                    ...(typeof resObj.totalChars === 'number' ? { totalChars: resObj.totalChars } : {}),
+                    ...(typeof resObj.preview === 'string' ? { preview: resObj.preview } : {}),
+                    ...(typeof resObj.nextOffset === 'number' ? { nextOffset: resObj.nextOffset } : {}),
+                    ...(typeof resObj.hint === 'string' ? { hint: resObj.hint } : {}),
+                  };
+                }
                 if (Array.isArray(resObj.tools)) {
                   for (const item of resObj.tools) {
                     if (item && typeof item === 'object' && typeof (item as Data).name === 'string') {
@@ -671,7 +682,7 @@ export async function createAcpToolBridge(
                   seen.add(hostKey);
                   mergedTools.push(hostEntry);
                 }
-              } else if (hostNotFound.has(reqName) || !hostToolsByName.size) {
+              } else if (hostNotFound.has(reqName) || (!hostToolsByName.size && !hostOverflowMeta)) {
                 notFound.push(reqName);
               }
             }
@@ -683,6 +694,7 @@ export async function createAcpToolBridge(
             }
             const mergedText = JSON.stringify({
               tools: mergedTools,
+              ...(hostOverflowMeta ? { hostDescribeOverflow: hostOverflowMeta } : {}),
               ...(notFound.length > 0 ? { notFound } : {}),
             });
             recordBackfill('tool_describe', mergedText, false);

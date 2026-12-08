@@ -781,13 +781,28 @@ export function createAntigravity(
             if (!isIsolatedSubscription) {
               delete env.WSL_DISTRO_NAME;
             }
+            const geminiDir = preparedState.geminiDir;
+            const appDataDir = preparedState.appDataDir;
             return {
               command: binary,
-              args: buildAcpArgs(preparedState.geminiDir, preparedState.appDataDir),
+              args: buildAcpArgs(geminiDir, appDataDir),
               cwd: join(dir, 'work'),
               env,
               newSessionParams: {
                 _meta: { antigravity: { disabledTools } },
+              },
+              resolveSpilloverReadOnlyDirs: (activeSessionId: string) => {
+                const trimmed = activeSessionId.trim();
+                if (
+                  !trimmed ||
+                  trimmed.includes('/') ||
+                  trimmed.includes('\\') ||
+                  trimmed.includes('..') ||
+                  trimmed.includes('\0')
+                ) {
+                  return [];
+                }
+                return [join(geminiDir, appDataDir, 'brain', trimmed, '.system_generated', 'steps')];
               },
             };
           },
