@@ -45,11 +45,14 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
   let requestCounter = 0;
   let activePromptMode: 'run' | 'compact' = 'run';
   let modelStep: 'idle' | 'working' | 'reply' = 'idle';
-  const heldSteers: string[] = [];
+  let stepHasToolUse = false;
+  let turnFinishing = false;
   const pendingToolInputs = new Map<string, Data>();
 
   function canWriteSteer(): boolean {
-    return Boolean(child?.stdin && !child.stdin.destroyed && !child.stdin.writableEnded && !completedEmitted);
+    return Boolean(
+      child?.stdin && !child.stdin.destroyed && !child.stdin.writableEnded && !completedEmitted && !turnFinishing,
+    );
   }
 
   function sendSteerPrompt(prompt: string, priorityNow: boolean) {
@@ -62,15 +65,6 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
     });
   }
 
-  function flushHeldSteers(priorityNow: boolean) {
-    if (heldSteers.length === 0) return;
-    const queued = heldSteers.splice(0);
-    if (!canWriteSteer()) return;
-    for (const prompt of queued) {
-      sendSteerPrompt(prompt, priorityNow);
-    }
-  }
-
   const client: ClaudeControlClient = {
     notify: () => {},
     disconnect: () => {},
@@ -78,22 +72,27 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
       if (method === 'ready') return { ok: true };
       if (method === 'start') {
         activePromptMode = 'run';
+        modelStep = 'idle';
+        stepHasToolUse = false;
+        turnFinishing = false;
         await startNativeTurn(params);
         return { started: true };
       }
       if (method === 'compact') {
         activePromptMode = 'compact';
+        modelStep = 'idle';
+        stepHasToolUse = false;
+        turnFinishing = false;
         await startNativeCompact(params);
         return { started: true };
       }
       if (method === 'steer') {
         const prompt = str(params.prompt);
-        if (!prompt || !canWriteSteer()) {
+        // Never fake-accept steers while streaming visible reply text or after final message_stop:
+        // single-turn CLI shutdown would terminate before a held steer executes. Returning ok=false
+        // lets run-steer-handlers fall back cleanly to the next-turn queue without cutting prose.
+        if (!prompt || !canWriteSteer() || modelStep === 'reply') {
           return { ok: false };
-        }
-        if (modelStep === 'reply') {
-          heldSteers.push(prompt);
-          return { ok: true };
         }
         sendSteerPrompt(prompt, modelStep === 'working');
         return { ok: true };
@@ -131,7 +130,8 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
       closed = true;
       closing = true;
       modelStep = 'idle';
-      heldSteers.length = 0;
+      stepHasToolUse = false;
+      turnFinishing = true;
       pendingToolInputs.clear();
       stopActiveChild();
     },
@@ -148,7 +148,8 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
 
   function stopActiveChild() {
     modelStep = 'idle';
-    heldSteers.length = 0;
+    stepHasToolUse = false;
+    turnFinishing = true;
     if (!child) return;
     const active = child;
     try {
@@ -231,11 +232,19 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
             needsTurnParagraphBreak = true;
           }
           turnStreamed = false;
+          stepHasToolUse = false;
+          turnFinishing = false;
           return;
         }
         if (event.type === 'message_stop') {
-          modelStep = 'idle';
-          flushHeldSteers(false);
+          if (stepHasToolUse) {
+            // Tool execution follows; keep modelStep in 'working' so mid-tool steers use priority: 'now'.
+            modelStep = 'working';
+          } else {
+            // Final assistant message finished; reject late steers so they queue cleanly for the next turn.
+            modelStep = 'idle';
+            turnFinishing = true;
+          }
           return;
         }
         if (event.type === 'content_block_start') {
@@ -246,12 +255,11 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
           }
           if (blockType === 'thinking' || blockType === 'redacted_thinking') {
             modelStep = 'working';
-            flushHeldSteers(true);
             return;
           }
           if (blockType === 'tool_use' || blockType === 'server_tool_use' || blockType === 'mcp_tool_use') {
             modelStep = 'working';
-            flushHeldSteers(true);
+            stepHasToolUse = true;
             turnStreamed = false;
             needsTurnParagraphBreak = false;
             client.notify?.({ type: 'tool_boundary' });
@@ -273,7 +281,6 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
         } else if (delta.type === 'thinking_delta' && typeof delta.thinking === 'string') {
           if (modelStep === 'idle') {
             modelStep = 'working';
-            flushHeldSteers(true);
           }
           client.notify?.({ type: 'reasoning', text: delta.thinking });
         }
@@ -330,7 +337,8 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
       if (msg.type === 'result') {
         completedEmitted = true;
         modelStep = 'idle';
-        heldSteers.length = 0;
+        stepHasToolUse = false;
+        turnFinishing = true;
         const isSuccess = msg.subtype === 'success' && msg.is_error !== true;
         const resultText = str(msg.result);
         if (isSuccess && !anyStreamed && resultText) {
@@ -358,7 +366,8 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
 
     proc.once('error', (error) => {
       modelStep = 'idle';
-      heldSteers.length = 0;
+      stepHasToolUse = false;
+      turnFinishing = true;
       if (!completedEmitted && !closing) {
         completedEmitted = true;
         client.notify?.({ type: 'failed', error: error.message });
@@ -369,7 +378,8 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
     proc.once('close', (code) => {
       rl.close();
       modelStep = 'idle';
-      heldSteers.length = 0;
+      stepHasToolUse = false;
+      turnFinishing = true;
       if (!completedEmitted && !closing) {
         completedEmitted = true;
         const stderrText = stderrChunks.join('').trim();
@@ -393,7 +403,8 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
     completedEmitted = false;
     compactBoundarySeen = false;
     modelStep = 'idle';
-    heldSteers.length = 0;
+    stepHasToolUse = false;
+    turnFinishing = false;
     sessionId = str(params.resume);
 
     const args: string[] = [
@@ -502,7 +513,8 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
     completedEmitted = false;
     compactBoundarySeen = false;
     modelStep = 'idle';
-    heldSteers.length = 0;
+    stepHasToolUse = false;
+    turnFinishing = false;
     sessionId = str(params.resume);
 
     const args: string[] = [

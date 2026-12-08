@@ -973,10 +973,10 @@ rl.on('line', (line) => {
 });
 
 // ============================================================================
-// 6. R8-P1-6 & R8-P2-3: Claude steer lifecycle, priority: "now", reply hold & flush
+// 6. R8-P1-6 & R8-P2-3: Claude steer lifecycle, priority: "now", reply/finishing queue fallback
 // ============================================================================
 
-test('R8-P1-6 & R8-P2-3: Claude native client routes steers by modelStep (working=now, reply=hold/flush) and rejects after completion', async () => {
+test('R8-P1-6 & R8-P2-3: Claude native client injects priority:now while working/in-tool and returns ok:false during reply or final message_stop', async () => {
   const base = mkdtempSync(join(tmpdir(), 'tidehand-r8-steer-'));
   const receivedFrames: Data[] = [];
   const fakeCli = writeFakeCli(
@@ -990,27 +990,26 @@ rl.on('line', (line) => {
   if (msg.type === 'user') {
     const text = typeof msg.message?.content === 'string' ? msg.message.content : '';
     if (text === 'initial') {
-      // Enter working (thinking) and emit reasoning delta so host deterministically knows step is 'working'
+      // Step 1: enter working (thinking) and emit reasoning delta so host knows step is 'working'
+      process.stdout.write(JSON.stringify({ type: 'stream_event', event: { type: 'message_start' } }) + '\\n');
       process.stdout.write(JSON.stringify({ type: 'stream_event', event: { type: 'content_block_start', content_block: { type: 'thinking' } } }) + '\\n');
       process.stdout.write(JSON.stringify({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: 'thinking...' } } }) + '\\n');
     } else if (text === 'steer-working') {
-      // Enter reply (text)
+      // Tool-use step followed by message_stop (tool execution in progress; NOT turn finishing)
+      process.stdout.write(JSON.stringify({ type: 'stream_event', event: { type: 'content_block_start', content_block: { type: 'tool_use' } } }) + '\\n');
+      process.stdout.write(JSON.stringify({ type: 'stream_event', event: { type: 'message_stop' } }) + '\\n');
+    } else if (text === 'steer-during-tool') {
+      // Final step: visible reply text -> message_stop (turnFinishing = true) -> result
+      process.stdout.write(JSON.stringify({ type: 'stream_event', event: { type: 'message_start' } }) + '\\n');
       process.stdout.write(JSON.stringify({ type: 'stream_event', event: { type: 'content_block_start', content_block: { type: 'text' } } }) + '\\n');
-      process.stdout.write(JSON.stringify({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'partial' } } }) + '\\n');
-      setTimeout(() => {
-        // Transition reply -> working (tool_use) to flush held steer with priority: 'now'
-        process.stdout.write(JSON.stringify({ type: 'stream_event', event: { type: 'content_block_start', content_block: { type: 'tool_use' } } }) + '\\n');
-      }, 40);
-    } else if (text === 'steer-held-to-working') {
-      // Enter reply again and emit a second text delta, then message_stop -> idle to flush held steer without priority
-      process.stdout.write(JSON.stringify({ type: 'stream_event', event: { type: 'content_block_start', content_block: { type: 'text' } } }) + '\\n');
-      process.stdout.write(JSON.stringify({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: ' second' } } }) + '\\n');
+      process.stdout.write(JSON.stringify({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'final reply' } } }) + '\\n');
       setTimeout(() => {
         process.stdout.write(JSON.stringify({ type: 'stream_event', event: { type: 'message_stop' } }) + '\\n');
-      }, 40);
-    } else if (text === 'steer-held-to-idle') {
-      process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'all done' }) + '\\n');
-      rl.close();
+        setTimeout(() => {
+          process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'final reply' }) + '\\n');
+          rl.close();
+        }, 60);
+      }, 60);
     }
   }
 });
@@ -1050,7 +1049,9 @@ rl.on('line', (line) => {
       resolveDone = resolve;
     });
     let sentWorkingSteer = false;
-    let deltaCount = 0;
+    let sentToolSteer = false;
+    const replySteerResults: boolean[] = [];
+    const finishingSteerResults: boolean[] = [];
 
     client.notify = (event) => {
       if (event.type === 'reasoning' && !sentWorkingSteer) {
@@ -1060,19 +1061,26 @@ rl.on('line', (line) => {
           assert.equal(res.ok, true);
         });
       }
+      if (event.type === 'tool_boundary' && !sentToolSteer) {
+        sentToolSteer = true;
+        // After tool_use + message_stop, tool execution is still active: steer must succeed with `priority: 'now'`.
+        setTimeout(() => {
+          void client.call('steer', { prompt: 'steer-during-tool' }).then((res) => {
+            assert.equal(res.ok, true);
+          });
+        }, 20);
+      }
       if (event.type === 'delta') {
-        deltaCount += 1;
-        if (deltaCount === 1) {
-          // First `reply` step: held until `tool_use` flushes it with `priority: 'now'`.
-          void client.call('steer', { prompt: 'steer-held-to-working' }).then((res) => {
-            assert.equal(res.ok, true);
+        // Currently streaming visible reply: steer MUST return ok=false so run-steer-handlers queues it safely.
+        void client.call('steer', { prompt: 'steer-during-reply' }).then((res) => {
+          replySteerResults.push(Boolean(res.ok));
+        });
+        // After final message_stop (before result arrives): turnFinishing MUST also return ok=false.
+        setTimeout(() => {
+          void client.call('steer', { prompt: 'steer-during-finishing' }).then((res) => {
+            finishingSteerResults.push(Boolean(res.ok));
           });
-        } else if (deltaCount === 2) {
-          // Second `reply` step: held until `message_stop` flushes it without `priority`.
-          void client.call('steer', { prompt: 'steer-held-to-idle' }).then((res) => {
-            assert.equal(res.ok, true);
-          });
-        }
+        }, 85);
       }
       if (event.type === 'completed') {
         resolveDone();
@@ -1088,14 +1096,20 @@ rl.on('line', (line) => {
     // After result/completion, steer must return { ok: false }.
     assert.deepEqual(await client.call('steer', { prompt: 'too-late' }), { ok: false });
 
+    assert.deepEqual(replySteerResults, [false], 'Steer during visible reply must return ok:false for queue fallback');
+    assert.deepEqual(
+      finishingSteerResults,
+      [false],
+      'Steer during post-message_stop finishing window must return ok:false',
+    );
+
     const steers = receivedFrames.slice(1).map((f) => ({
       content: (f.message as Data).content,
       priority: f.priority ?? null,
     }));
     assert.deepEqual(steers, [
       { content: 'steer-working', priority: 'now' },
-      { content: 'steer-held-to-working', priority: 'now' },
-      { content: 'steer-held-to-idle', priority: null },
+      { content: 'steer-during-tool', priority: 'now' },
     ]);
   } finally {
     client.close();
