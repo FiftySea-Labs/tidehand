@@ -237,6 +237,45 @@ export function createHostAccessRevisionTracker(now: () => number = Date.now) {
 export type HostAccessRevisionTracker = ReturnType<typeof createHostAccessRevisionTracker>;
 
 /**
+ * Detaches a tracked host session from `connectionsByHost` before closing it intentionally
+ * (foreground rebuild, network switch, connection replacement, revocation, or unpair), so
+ * synchronous `onClosed` callbacks never misreport intentional teardown as an unexpected drop.
+ */
+export function detachActiveHostConnection<TConn extends { close(code?: number, reason?: string): void }>(params: {
+  hostId: string;
+  connectionsByHost: Map<string, TConn>;
+  expectedConn?: TConn;
+  hostAccessRevisions: HostAccessRevisionTracker;
+  modelCatalogCache: { invalidateHost(hostId: string): void };
+  reason: string;
+  code?: number;
+}): boolean {
+  const existing = params.connectionsByHost.get(params.hostId);
+  if (!existing) return false;
+  if (params.expectedConn !== undefined && existing !== params.expectedConn) return false;
+  params.hostAccessRevisions.bumpHost(params.hostId);
+  params.modelCatalogCache.invalidateHost(params.hostId);
+  params.connectionsByHost.delete(params.hostId);
+  existing.close(params.code ?? 1000, params.reason);
+  return true;
+}
+
+/**
+ * Loads a BOT's active session snapshot during host hydration, returning `null` on transport or RPC
+ * failure so callers never wipe previously loaded conversation lists with an empty array.
+ */
+export async function tryLoadFirstBotSnapshot<TResult>(
+  loadBotSnapshot: (botId: string) => Promise<TResult>,
+  botId: string,
+): Promise<TResult | null> {
+  try {
+    return await loadBotSnapshot(botId);
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Resolves the ETag conditional-fetch parameters for `conversations.openBot`
  * only when the candidate session already has projected messages in memory.
  */

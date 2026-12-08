@@ -573,6 +573,7 @@ export default function BotChatScreen() {
     botId,
     sessionId: resolvedSessionId,
     isOnline: connectionState.kind === 'online',
+    connectionKind: connectionState.kind,
     versionKey: ctxVersionKey,
     getConversationContext,
   });

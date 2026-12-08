@@ -20,7 +20,7 @@ export function computeJitteredBackoffMs(
   random: () => number = Math.random,
 ): number {
   const safeBase = Math.max(50, baseMs);
-  const exp = Math.min(maxMs, safeBase * Math.pow(2, Math.max(0, Math.min(attempt, 10))));
+  const exp = Math.min(maxMs, safeBase * 2 ** Math.max(0, Math.min(attempt, 10)));
   const jitterFactor = 0.8 + Math.min(1, Math.max(0, random())) * 0.4;
   return Math.max(50, Math.round(exp * jitterFactor));
 }
@@ -81,6 +81,7 @@ export class ConnectionRecoveryController {
   private connecting = false;
   private connectAbort: AbortController | undefined;
   private connectEpoch = 0;
+  private localDisconnectDepth = 0;
   private stopped = true;
   private inHostOfflineStandby = false;
 
@@ -137,6 +138,15 @@ export class ConnectionRecoveryController {
     this.connecting = false;
   }
 
+  private disconnectTransport(reason: string): void {
+    this.localDisconnectDepth++;
+    try {
+      this.hooks.disconnect(reason);
+    } finally {
+      this.localDisconnectDepth--;
+    }
+  }
+
   start(): void {
     this.stopped = false;
     this.inHostOfflineStandby = false;
@@ -154,7 +164,7 @@ export class ConnectionRecoveryController {
     this.inHostOfflineStandby = false;
     this.clearRetryTimer();
     this.abortInFlightConnect();
-    this.hooks.disconnect('stopped');
+    this.disconnectTransport('stopped');
     this.setState(nextState);
   }
 
@@ -167,7 +177,7 @@ export class ConnectionRecoveryController {
     if (!this.connecting && !this.connectAbort) return;
     this.abortInFlightConnect();
     this.clearRetryTimer();
-    this.hooks.disconnect(reason);
+    this.disconnectTransport(reason);
     if (!this.stopped && !this.isTerminalState() && this.state.kind === 'connecting') {
       this.scheduleRetry(reason);
     }
@@ -202,7 +212,7 @@ export class ConnectionRecoveryController {
       if (this.inHostOfflineStandby) {
         this.inHostOfflineStandby = false;
         this.backgroundDisconnectPending = true;
-        this.hooks.disconnect('background_standby');
+        this.disconnectTransport('background_standby');
       }
       return;
     }
@@ -228,7 +238,7 @@ export class ConnectionRecoveryController {
       // Away >= 120s, dropped in background, or failed ping probe: rebuild immediately.
       this.inHostOfflineStandby = false;
       this.abortInFlightConnect();
-      this.hooks.disconnect('foreground_rebuild');
+      this.disconnectTransport('foreground_rebuild');
       this.attempt = 0;
       await this.runConnect('foreground');
     }
@@ -244,7 +254,7 @@ export class ConnectionRecoveryController {
       this.inHostOfflineStandby = false;
       this.clearRetryTimer();
       this.abortInFlightConnect();
-      this.hooks.disconnect('network_offline');
+      this.disconnectTransport('network_offline');
       this.setState({ kind: 'network_offline' });
       return;
     }
@@ -256,7 +266,7 @@ export class ConnectionRecoveryController {
       this.clearRetryTimer();
       this.abortInFlightConnect();
       if (wasStandby || prev === 'wifi' || prev === 'cellular') {
-        this.hooks.disconnect('network_moved');
+        this.disconnectTransport('network_moved');
       }
       if (this.appState === 'background') {
         this.backgroundDisconnectPending = true;
@@ -275,7 +285,7 @@ export class ConnectionRecoveryController {
         ? await this.hooks.probeAlive(FOREGROUND_PROBE_TIMEOUT_MS).catch(() => false)
         : true;
       if (alive || this.stopped || this.isTerminalState() || this.network === 'none') return;
-      this.hooks.disconnect('network_moved');
+      this.disconnectTransport('network_moved');
       this.attempt = 0;
       await this.runConnect('network_moved');
       return;
@@ -289,13 +299,14 @@ export class ConnectionRecoveryController {
 
   /** Reports an unexpected transport close or host presence transition. */
   onTransportClosed(code: number, reason = ''): void {
-    if (this.stopped || this.isTerminalState()) return;
+    if (this.stopped || this.isTerminalState() || this.localDisconnectDepth > 0) return;
     const wasStandby = this.inHostOfflineStandby;
     this.inHostOfflineStandby = false;
 
     if (code === RELAY_CLOSE_DEVICE_REMOVED || reason === 'DEVICE_REVOKED') {
       this.stopped = true;
       this.clearRetryTimer();
+      this.abortInFlightConnect();
       this.setState({ kind: 'revoked' });
       void this.hooks.onRevoked?.();
       return;
@@ -304,9 +315,13 @@ export class ConnectionRecoveryController {
     if (code === RELAY_CLOSE_VERSION_MISMATCH || reason === 'PROTOCOL_VERSION_MISMATCH') {
       this.stopped = true;
       this.clearRetryTimer();
+      this.abortInFlightConnect();
       this.setState({ kind: 'protocol_incompatible' });
       return;
     }
+
+    // Ignore non-terminal closes from superseded links while a new connect attempt owns recovery.
+    if (this.connecting) return;
 
     if (reason === 'REMOTE_DISABLED') {
       this.setState({ kind: 'host_offline', reason: 'remote_disabled' });
@@ -346,6 +361,8 @@ export class ConnectionRecoveryController {
 
   private async runConnect(reason: 'initial' | 'retry' | 'foreground' | 'network_moved'): Promise<void> {
     if (this.stopped || this.connecting || this.isTerminalState()) return;
+    if (reason === 'retry' && this.state.kind === 'online') return;
+    this.clearRetryTimer();
     const retryWait = this.remainingRetryAfterMs();
     if (retryWait > 0) {
       this.scheduleRetry('rate_limited', retryWait);
@@ -361,9 +378,10 @@ export class ConnectionRecoveryController {
     try {
       const result = await this.hooks.connect(reason, abort.signal);
       if (this.stopped || epoch !== this.connectEpoch || abort.signal.aborted) {
-        this.hooks.disconnect('stale_connect');
+        this.disconnectTransport('stale_connect');
         return;
       }
+      this.clearRetryTimer();
       this.attempt = 0;
       this.setState({ kind: 'online', route: result.route, connectedAt: this.now() });
     } catch (error) {
@@ -412,7 +430,7 @@ export class ConnectionRecoveryController {
         if (errObj.details?.standbyActive === true) {
           if (this.appState === 'background') {
             this.backgroundDisconnectPending = true;
-            this.hooks.disconnect('background_standby');
+            this.disconnectTransport('background_standby');
             return;
           }
           // A hibernated relay standby socket is already listening for `presence { online: true }`.

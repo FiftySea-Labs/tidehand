@@ -328,8 +328,8 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
         secrets: secretStorage,
         nativeSealSync: nativePushSealBridge,
       });
-      conn?.close(1000, 'user_unpair');
       connectionsByHostRef.current.delete(hostId);
+      conn?.close(1000, 'user_unpair');
       attentionCtrlsByHostRef.current.get(hostId)?.dispose();
       attentionCtrlsByHostRef.current.delete(hostId);
       syncCursorByHostRef.current.delete(hostId);
