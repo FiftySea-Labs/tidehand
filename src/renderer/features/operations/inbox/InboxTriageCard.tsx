@@ -1,4 +1,4 @@
-import type { UnifiedInboxItem } from '@tidehand/remote-protocol';
+import { formatLocalizedInboxTitle, type UnifiedInboxItem } from '@tidehand/remote-protocol';
 import { Show } from 'solid-js';
 import { href } from '../../../app/navigation';
 import { usePreferences } from '../../../i18n/preferences';
@@ -61,6 +61,7 @@ export function InboxTriageCard(props: {
 
   const canBatch = () => !props.leaving && props.item.batchActions.length > 0;
   const sourceLink = () => sourceLinkForItem(props.item);
+  const displayTitle = () => formatLocalizedInboxTitle(props.item, translate);
 
   return (
     <article
@@ -82,7 +83,7 @@ export function InboxTriageCard(props: {
               type="checkbox"
               class="uinbox-checkbox"
               checked={props.selected}
-              aria-label={props.item.title}
+              aria-label={displayTitle()}
               onClick={(e) => {
                 e.stopPropagation();
                 props.onToggleSelect(props.item.id, e.shiftKey);
@@ -135,7 +136,7 @@ export function InboxTriageCard(props: {
 
       <Show
         when={!props.leaving}
-        fallback={<div class="uinbox-leaving-summary">{props.item.title || props.item.summary}</div>}
+        fallback={<div class="uinbox-leaving-summary">{displayTitle() || props.item.summary}</div>}
       >
         <div class="uinbox-card-body">
           <InboxItemBody

@@ -347,11 +347,41 @@ test('CR regressions: cua_type redaction, unknown sandbox state, zh-CN handoff c
     'approval',
   );
   assert.equal(handoffRes.presentation.preview.kind, 'model_handoff');
+  assert.equal(handoffRes.presentation.intentTitle.key, 'attention.intent.modelHandoff');
   if (handoffRes.presentation.preview.kind === 'model_handoff') {
     const resolved = handoffRes.presentation.preview.dataCategories.map((c) =>
       c.key ? (tZh as (k: string) => string)(c.key) : c.fallback,
     );
     assert.deepEqual(resolved, ['助手设定', '流程定义', '当前输入', '近期对话', '工具描述']);
+  }
+
+  // AC-UX-8: provider_change handoff distinguishes copy from fallback and displays human-readable fromName
+  const providerSwitchRes = buildAttentionPresentation(
+    {
+      type: 'model_handoff',
+      riskLevel: 'low',
+      handoffReason: 'provider_change',
+      from: '2accc1dd-f903-4e16-a28e-9aeff9117ea8',
+      fromName: 'DeepSeek',
+      destination: { name: 'MiniMax (CN)', modelId: 'MiniMax-M3.1-Flash' },
+      data: {
+        messages: 2,
+        categories: ['bot_identity', 'current_input'],
+      },
+    },
+    'approval',
+  );
+  assert.equal(providerSwitchRes.presentation.intentTitle.key, 'attention.intent.modelProviderSwitch');
+  assert.equal(providerSwitchRes.presentation.intentTitle.fallback, 'Switch model provider');
+  assert.equal((tZh as (k: string) => string)(providerSwitchRes.presentation.intentTitle.key), '切换模型供应商');
+  assert.equal(providerSwitchRes.presentation.risk.reasons[0]?.key, 'attention.reason.modelProviderSwitch');
+  assert.equal(
+    (tZh as (k: string) => string)(providerSwitchRes.presentation.risk.reasons[0]!.key),
+    '目标模型属于不同供应商，确认后将必要上下文移交至新供应商继续。',
+  );
+  assert.equal(providerSwitchRes.presentation.preview.kind, 'model_handoff');
+  if (providerSwitchRes.presentation.preview.kind === 'model_handoff') {
+    assert.equal(providerSwitchRes.presentation.preview.fromLabel, 'DeepSeek');
   }
 
   // Recommended #2: Long shell command caps preview.command and forces technical.truncated=true

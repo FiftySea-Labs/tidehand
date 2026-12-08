@@ -50,6 +50,7 @@ export const enAttention = {
   'attention.intent.updateSettings': 'Change app settings',
   'attention.intent.resetSettings': 'Reset app settings to defaults',
   'attention.intent.modelHandoff': 'Switch to fallback model',
+  'attention.intent.modelProviderSwitch': 'Switch model provider',
   'attention.intent.flowCheckpoint': 'Flow approval checkpoint',
   'attention.intent.askUser': 'Clarification needed',
   'attention.intent.secretHandoff': 'Save credential to vault',
@@ -104,6 +105,8 @@ export const enAttention = {
   'attention.reason.destructiveMcp': 'External MCP tool is marked as destructive or mutating.',
   'attention.reason.modelHandoff':
     'Current model is unavailable; proposed handoff sends selected context to a fallback provider.',
+  'attention.reason.modelProviderSwitch':
+    'Target model uses a different provider; proposed handoff sends selected context to the new provider.',
 
   // Honest scope labels
   'attention.scope.editWorkspaceFiles': 'Edit workspace files',

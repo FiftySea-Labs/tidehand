@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import type { UnifiedInboxItem } from '@tidehand/remote-protocol';
+import { formatLocalizedInboxTitle, type UnifiedInboxItem } from '@tidehand/remote-protocol';
 import { parseMobileFlowOptimizationFromInboxItem, requiresDesktopRepair } from '../features/flows/flowRetrospective';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
@@ -149,7 +149,10 @@ export const MobileInboxTriageCard = React.memo(function MobileInboxTriageCard(p
           </View>
         ) : null}
         <Text style={[styles.title, { color: theme.colors.text }]} numberOfLines={3}>
-          {skillTargetName ? `${skillTargetName} · ${item.title}` : item.title}
+          {(() => {
+            const localizedTitle = formatLocalizedInboxTitle(item, tInbox);
+            return skillTargetName ? `${skillTargetName} · ${localizedTitle}` : localizedTitle;
+          })()}
         </Text>
         {item.summary && item.summary !== item.title ? (
           <Text style={[styles.summary, { color: theme.colors.textSecondary }]} numberOfLines={3}>

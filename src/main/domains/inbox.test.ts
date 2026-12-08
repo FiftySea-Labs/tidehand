@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import {
   buildLegacyInboxSnapshot,
+  formatLocalizedInboxTitle,
   MAX_BATCH_RETRY_RUNS,
   type InboxBatchActionResponse,
   type InboxDismissResponse,
@@ -12,6 +13,8 @@ import {
   type InboxUndoResponse,
   type UnifiedInboxSnapshot,
 } from '@tidehand/remote-protocol';
+import { translateForMain } from '@tidehand/i18n/main';
+import { buildAttentionPresentation } from '../runtime/attention-presenter';
 import {
   canAccessGroupSession,
   canAccessSession,
@@ -990,6 +993,147 @@ test('Unified Inbox matches real host schemas, action contracts, degradation rec
       false,
       'dismissed item must NOT resurrect after transient provider degradation',
     );
+  } finally {
+    cleanup();
+  }
+});
+
+test('AC-UX-9: Unified Inbox localizes pending and resolved attention titles to host locale, clips titleTarget, and supports legacy fallbacks', () => {
+  const { store, cleanup } = makeTempStore();
+  try {
+    const now = Date.now();
+    store.put('settings', { id: 'desktop', language: 'zh-CN' });
+    store.put('bots', { id: 'bot-default', name: '默认助手', archived: false, updatedAt: now });
+    store.put('runs', {
+      id: 'run-handoff',
+      status: 'succeeded',
+      request: {
+        executor: { kind: 'bot', id: 'bot-default' },
+        target: { sessionId: 'sess-main' },
+      },
+      createdAt: now - 2_000,
+    });
+
+    const fallbackPres = buildAttentionPresentation(
+      {
+        type: 'model_handoff',
+        riskLevel: 'low',
+        handoffReason: 'fallback',
+        from: 'conn-ds',
+        fromName: 'DeepSeek',
+        destination: { name: 'MiniMax (CN)', modelId: 'MiniMax-M3.1-Flash' },
+        data: { messages: 2, categories: ['bot_identity', 'current_input'] },
+      },
+      'approval',
+      { executor: { kind: 'bot', id: 'bot-default' } },
+    );
+    const providerPres = buildAttentionPresentation(
+      {
+        type: 'model_handoff',
+        riskLevel: 'low',
+        handoffReason: 'provider_change',
+        from: 'conn-ds',
+        fromName: 'DeepSeek',
+        destination: { name: 'MiniMax (CN)', modelId: `MiniMax-${'x'.repeat(160)}` },
+        data: { messages: 2, categories: ['bot_identity', 'current_input'] },
+      },
+      'approval',
+      { executor: { kind: 'bot', id: 'bot-default' } },
+    );
+
+    store.put('attention_requests', {
+      id: 'att-pending-switch',
+      version: 1,
+      runId: 'run-handoff',
+      kind: 'approval',
+      status: 'pending',
+      details: {
+        type: 'model_handoff',
+        presentation: providerPres.presentation,
+      },
+      createdAt: now - 1_000,
+      expiresAt: now + 60_000,
+    });
+    store.put('attention_requests', {
+      id: 'att-resolved-fallback',
+      version: 2,
+      runId: 'run-handoff',
+      kind: 'approval',
+      status: 'approved',
+      details: {
+        type: 'model_handoff',
+        presentation: fallbackPres.presentation,
+      },
+      createdAt: now - 5_000,
+    });
+    store.put('attention_requests', {
+      id: 'att-legacy-bare',
+      version: 1,
+      runId: 'run-handoff',
+      kind: 'approval',
+      status: 'approved',
+      details: {},
+      createdAt: now - 6_000,
+    });
+
+    const inbox = createUnifiedInbox({ store, now: () => now });
+    const snap = inbox.collectSnapshot();
+
+    const pendingItem = snap.items.find((i) => i.ref === 'att-pending-switch');
+    assert.ok(pendingItem);
+    assert.ok(pendingItem.title.startsWith('切换模型供应商 · MiniMax (CN) · MiniMax-'));
+    assert.equal(pendingItem.titleLocalized?.key, 'attention.intent.modelProviderSwitch');
+    assert.ok(pendingItem.titleTarget && pendingItem.titleTarget.length <= 120);
+
+    const resolvedItem = snap.resolved.find((r) => r.ref === 'att-resolved-fallback');
+    assert.ok(resolvedItem);
+    assert.equal(resolvedItem.title, '切换到备用模型继续 · MiniMax (CN) · MiniMax-M3.1-Flash');
+    assert.equal(resolvedItem.titleLocalized?.key, 'attention.intent.modelHandoff');
+    assert.equal(resolvedItem.titleTarget, 'MiniMax (CN) · MiniMax-M3.1-Flash');
+
+    const bareLegacyItem = snap.resolved.find((r) => r.ref === 'att-legacy-bare');
+    assert.ok(bareLegacyItem);
+    assert.equal(bareLegacyItem.title, '确认执行操作');
+    assert.equal(bareLegacyItem.titleLocalized?.key, 'attention.intent.genericApproval');
+
+    // Clients with a different active UI locale can dynamically re-localize via formatLocalizedInboxTitle.
+    const tEn = translateForMain('en');
+    const enTranslate = (k: string, p?: Record<string, string | number>) =>
+      (tEn as (key: string, params?: Record<string, string | number>) => string)(k, p);
+    assert.equal(
+      formatLocalizedInboxTitle(resolvedItem, enTranslate),
+      'Switch to fallback model · MiniMax (CN) · MiniMax-M3.1-Flash',
+    );
+    assert.equal(formatLocalizedInboxTitle(bareLegacyItem, enTranslate), 'Approve action');
+
+    // Legacy host fallback snapshot preserves titleLocalized and clips titleTarget for client re-localization.
+    const legacySnap = buildLegacyInboxSnapshot({
+      nowMs: now,
+      botNames: new Map([['bot-default', '默认助手']]),
+      attentions: [
+        {
+          id: 'att-legacy-snap',
+          version: 1,
+          runId: 'run-handoff',
+          kind: 'approval',
+          status: 'approved',
+          createdAt: now - 3_000,
+          details: {
+            botId: 'bot-default',
+            presentation: providerPres.presentation,
+          },
+        },
+      ],
+    });
+    const legacyResolved = legacySnap.resolved.find((r) => r.ref === 'att-legacy-snap');
+    assert.ok(legacyResolved);
+    assert.equal(legacyResolved.titleLocalized?.key, 'attention.intent.modelProviderSwitch');
+    assert.ok(legacyResolved.titleTarget && legacyResolved.titleTarget.length <= 120);
+    const tZh = translateForMain('zh-CN');
+    const zhTitle = formatLocalizedInboxTitle(legacyResolved, (k, p) =>
+      (tZh as (key: string, params?: Record<string, string | number>) => string)(k, p),
+    );
+    assert.ok(zhTitle.startsWith('切换模型供应商 · MiniMax (CN) · MiniMax-'));
   } finally {
     cleanup();
   }

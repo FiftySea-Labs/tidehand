@@ -830,21 +830,29 @@ export function buildAttentionPresentation(
   } else if (rawType === 'model_handoff') {
     category = 'model_handoff';
     icon = 'swap';
-    intentTitle = loc('attention.intent.modelHandoff', 'Switch to fallback model');
+    const isProviderChange = asString(details.handoffReason) === 'provider_change';
+    intentTitle = isProviderChange
+      ? loc('attention.intent.modelProviderSwitch', 'Switch model provider')
+      : loc('attention.intent.modelHandoff', 'Switch to fallback model');
     const dest = asRecord(details.destination);
     const toLabel = asString(dest?.name) ?? asString(dest?.connectionId) ?? 'Fallback model';
     const modelId = asString(dest?.modelId);
-    const fromLabel = asString(details.from);
+    const fromLabel = asString(details.fromName) ?? asString(details.from);
     const dataObj = asRecord(details.data);
     const rawCats = Array.isArray(dataObj?.categories) ? dataObj.categories : [];
     const dataCategories = rawCats.filter((c): c is string => typeof c === 'string').map(mapHandoffCategory);
     const messageCount = typeof dataObj?.messages === 'number' ? dataObj.messages : undefined;
     targetLabel = modelId ? `${toLabel} · ${modelId}` : toLabel;
     pushReason(
-      loc(
-        'attention.reason.modelHandoff',
-        'Current model is unavailable; proposed handoff sends selected context to a fallback provider.',
-      ),
+      isProviderChange
+        ? loc(
+            'attention.reason.modelProviderSwitch',
+            'Target model uses a different provider; proposed handoff sends selected context to the new provider.',
+          )
+        : loc(
+            'attention.reason.modelHandoff',
+            'Current model is unavailable; proposed handoff sends selected context to a fallback provider.',
+          ),
     );
     preview = {
       kind: 'model_handoff',

@@ -3,6 +3,8 @@
  * and legacy host fallback projection shared across Host, Desktop, and Mobile.
  */
 
+import { extractAttentionPresentation, resolveLocalizedText, type LocalizedText } from './attention-presentation';
+
 export const UNIFIED_INBOX_CAPABILITY = 'unified-inbox-v1';
 export const UNIFIED_INBOX_SCHEMA_VERSION = 1;
 export const MAX_BATCH_RETRY_RUNS = 5;
@@ -115,6 +117,10 @@ export interface UnifiedInboxItem {
   batchActions: InboxBatchCapability[];
   entity: InboxEntityRef;
   title: string;
+  /** Optional structured localized intent title (when available, clients can re-localize to their active UI language). */
+  titleLocalized?: LocalizedText;
+  /** Optional target suffix paired with `titleLocalized` (formatted as `${intent} · ${target}`). */
+  titleTarget?: string;
   summary: string;
   /** Kind-specific structured payload (e.g., AttentionRecord, candidate, error detail). */
   payload: Record<string, unknown>;
@@ -140,6 +146,10 @@ export interface ResolvedInboxItem {
   ref: string;
   status: string;
   title: string;
+  /** Optional structured localized intent title (when available, clients can re-localize to their active UI language). */
+  titleLocalized?: LocalizedText;
+  /** Optional target suffix paired with `titleLocalized` (formatted as `${intent} · ${target}`). */
+  titleTarget?: string;
   summary?: string;
   entity: InboxEntityRef;
   resolvedAt: number;
@@ -224,6 +234,19 @@ export interface InboxChangedEventPayload {
   counts: UnifiedInboxCounts;
   changedIds: string[];
   removedIds: string[];
+}
+
+export function formatLocalizedInboxTitle(
+  entry: { title: string; titleLocalized?: LocalizedText; titleTarget?: string },
+  translate?: (key: string, params?: Record<string, string | number>) => string | undefined,
+): string {
+  if (entry.titleLocalized) {
+    const intent = resolveLocalizedText(entry.titleLocalized, translate ?? (() => undefined));
+    const target = entry.titleTarget?.trim();
+    const combined = target ? `${intent} · ${target}` : intent;
+    if (combined.trim()) return combined;
+  }
+  return entry.title;
 }
 
 export function makeInboxItemId(kind: UnifiedInboxItemKind, ref: string): string {
@@ -392,11 +415,29 @@ export function buildLegacyInboxSnapshot(params: {
               hostAlias: att.hostAlias,
             };
 
+    const pres = extractAttentionPresentation(details);
+    const trimmedTarget = pres?.targetLabel?.trim();
+    const clippedTarget = trimmedTarget
+      ? trimmedTarget.length > 120
+        ? `${trimmedTarget.slice(0, 119)}…`
+        : trimmedTarget
+      : undefined;
     const summary =
+      (pres
+        ? clippedTarget
+          ? `${pres.intentTitle.fallback} · ${clippedTarget}`
+          : pres.intentTitle.fallback
+        : undefined) ||
       (typeof details.summary === 'string' && details.summary.trim()) ||
       (typeof details.title === 'string' && details.title.trim()) ||
       (typeof details.toolName === 'string' && details.toolName.trim()) ||
       att.kind;
+    const titleMeta = pres
+      ? {
+          titleLocalized: pres.intentTitle,
+          ...(clippedTarget ? { titleTarget: clippedTarget } : {}),
+        }
+      : {};
 
     if (att.status === 'pending' || att.status === 'waiting') {
       if (att.expiresAt !== undefined && nowMs >= att.expiresAt) continue;
@@ -415,6 +456,7 @@ export function buildLegacyInboxSnapshot(params: {
         batchActions: [],
         entity,
         title: summary,
+        ...titleMeta,
         summary,
         payload: { attention: att },
       });
@@ -425,6 +467,7 @@ export function buildLegacyInboxSnapshot(params: {
         ref: att.id,
         status: att.status,
         title: summary,
+        ...titleMeta,
         entity,
         resolvedAt: att.createdAt,
         restorable: false,

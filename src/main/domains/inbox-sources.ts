@@ -1,5 +1,4 @@
 import {
-  extractAttentionPresentation,
   makeInboxItemId,
   type InboxEntityRef,
   type PendingBriefingPublic,
@@ -30,6 +29,7 @@ import {
 } from './skill-learning-suggestions';
 import { mcpAuthRequiredSourceProvider } from './mcp-auth-inbox-source';
 import { digest } from './common';
+import { createInboxTranslator, summarizeAttention } from './inbox-attention-summary';
 import { resolveRunEntity } from './inbox-entity-resolver';
 import { buildFlowSwitchOfferItem, collectGroupAndScheduleRunFailures } from './inbox-group-and-flow-failures';
 import {
@@ -146,30 +146,13 @@ type MessageRow = Item & {
 const TRANSIENT_MODEL_ERROR_RE =
   /\b(?:429|502|503|504|rate[_ -]?limit(?:ed)?|too many requests|overloaded|temporarily unavailable|timeout|timed out|execution_cancelled|aborted)\b/i;
 
-function summarizeAttention(att: AttentionRow): { title: string; summary: string } {
-  const pres = extractAttentionPresentation(att.details);
-  if (pres) {
-    const intent = pres.intentTitle.fallback;
-    const target = pres.targetLabel ? ` · ${pres.targetLabel}` : '';
-    return {
-      title: clip(`${intent}${target}`, 160),
-      summary: clip(pres.notification?.body || `${intent}${target}`, 240),
-    };
-  }
-  const fallback =
-    clip(att.details.summary, 180) ||
-    clip(att.details.title, 180) ||
-    clip(att.details.toolName, 120) ||
-    (att.kind === 'approval' ? 'Tool approval requested' : 'Input requested');
-  return { title: fallback, summary: fallback };
-}
-
 /** 1. Pending attention requests (tool approvals, structured inputs, secret handoffs, browser handoffs). */
 export const attentionSourceProvider: InboxSourceProvider = {
   name: 'attention',
   kinds: ['attention_approval', 'attention_input', 'browser_handoff'],
   collect(ctx) {
     const rows = queryPendingAttentionRecords<AttentionRow>(ctx.store);
+    const translateAny = createInboxTranslator(ctx.store);
     const items: UnifiedInboxItem[] = [];
     for (const att of rows) {
       if (att.expiresAt !== undefined && ctx.nowMs >= att.expiresAt) continue;
@@ -184,7 +167,7 @@ export const attentionSourceProvider: InboxSourceProvider = {
         : att.kind === 'approval'
           ? 'attention_approval'
           : 'attention_input';
-      const { title, summary } = summarizeAttention(att);
+      const { title, summary, titleLocalized, titleTarget } = summarizeAttention(att, translateAny);
       items.push({
         id: makeInboxItemId(kind, att.id),
         kind,
@@ -201,6 +184,8 @@ export const attentionSourceProvider: InboxSourceProvider = {
         batchActions: [],
         entity,
         title,
+        ...(titleLocalized ? { titleLocalized } : {}),
+        ...(titleTarget ? { titleTarget } : {}),
         summary,
         payload: { attention: att },
       });
@@ -1108,6 +1093,7 @@ export function collectResolvedHistory(
 ): ResolvedInboxItem[] {
   const resolved: ResolvedInboxItem[] = [];
   const cutoff = ctx.nowMs - 7 * 24 * 60 * 60_000;
+  const translateAny = createInboxTranslator(ctx.store);
 
   for (const att of queryAttentionRecords<AttentionRow>(ctx.store, 120)) {
     if (att.status === 'pending' || att.status === 'waiting') continue;
@@ -1119,13 +1105,15 @@ export function collectResolvedHistory(
         : att.kind === 'approval'
           ? 'attention_approval'
           : 'attention_input';
-    const { title, summary } = summarizeAttention(att);
+    const { title, summary, titleLocalized, titleTarget } = summarizeAttention(att, translateAny);
     resolved.push({
       id: makeInboxItemId(kind, att.id),
       kind,
       ref: att.id,
       status: att.status,
       title,
+      ...(titleLocalized ? { titleLocalized } : {}),
+      ...(titleTarget ? { titleTarget } : {}),
       summary,
       entity,
       resolvedAt: att.createdAt,

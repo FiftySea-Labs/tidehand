@@ -50,6 +50,7 @@ export const zhCNAttention = {
   'attention.intent.updateSettings': '修改应用设置',
   'attention.intent.resetSettings': '重置应用设为默认值',
   'attention.intent.modelHandoff': '切换到备用模型继续',
+  'attention.intent.modelProviderSwitch': '切换模型供应商',
   'attention.intent.flowCheckpoint': '流程审批节点',
   'attention.intent.askUser': '需要你补充确认',
   'attention.intent.secretHandoff': '保存密钥至本机密钥库',
@@ -96,6 +97,7 @@ export const zhCNAttention = {
   'attention.reason.skillExternalLocalInstall': '将绑定工作区外的本地技能安装至搭把手托管目录。',
   'attention.reason.destructiveMcp': '该外部 MCP 工具被标记为破坏性或会修改远端数据。',
   'attention.reason.modelHandoff': '当前首选模型暂不可用，路由建议将必要上下文移交至备用模型继续。',
+  'attention.reason.modelProviderSwitch': '目标模型属于不同供应商，确认后将必要上下文移交至新供应商继续。',
 
   // Honest scope labels
   'attention.scope.editWorkspaceFiles': '编辑工作区文件',
