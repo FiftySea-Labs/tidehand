@@ -1,6 +1,4 @@
-import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
@@ -15,7 +13,19 @@ import {
   sessionBrowserUserAgent,
 } from './identity';
 import { evaluatePopupRequest, selectNextActiveTabAfterClose } from './popup-policy';
-import { validateBrowserUrl } from './safety';
+import {
+  buildTabWebPreferences,
+  escapeBrowserChromeHtml as escapeHtml,
+  isAllowedBrowserPermission,
+  isAllowedBrowserViewUrl,
+  isBrowserWindowWatched,
+  probeWebContentsHasUnsentDraft,
+  resolveBrowserPagePreloadPath,
+  shouldActivateNewBrowserTab,
+  UNSENT_FORM_DRAFT_PROBE_SCRIPT,
+} from './tab-guards';
+
+export { probeWebContentsHasUnsentDraft, shouldActivateNewBrowserTab, UNSENT_FORM_DRAFT_PROBE_SCRIPT };
 
 const LOOPBACK_PEERS = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 const CHROME_TOOLBAR_HEIGHT = 50;
@@ -44,6 +54,7 @@ interface LiveViewEntry {
   lastUsedAt: number;
   lastUsedSeq: number;
   throttled: boolean;
+  hasUnsentDraft?: boolean;
 }
 
 interface PopupAdoptOptions {
@@ -87,58 +98,6 @@ function loadElectronRuntime(): ElectronModule | null {
   } catch {
     return null;
   }
-}
-
-function isAllowedBrowserViewUrl(rawUrl: string): boolean {
-  if (!rawUrl || rawUrl === 'about:blank') return true;
-  try {
-    validateBrowserUrl(rawUrl, []);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function isAllowedBrowserPermission(permission: string): boolean {
-  return permission === 'clipboard-sanitized-write' || permission === 'storage-access';
-}
-
-function resolveBrowserPagePreloadPath(): string | undefined {
-  const candidates: string[] = [];
-  if (typeof __dirname === 'string' && __dirname) {
-    candidates.push(join(__dirname, 'browser-page-preload.cjs'));
-    candidates.push(join(__dirname, '..', '..', 'out', 'main', 'browser-page-preload.cjs'));
-  }
-  candidates.push(join(process.cwd(), 'out', 'main', 'browser-page-preload.cjs'));
-  for (const candidate of candidates) {
-    if (existsSync(candidate)) return candidate;
-  }
-  return undefined;
-}
-
-function buildTabWebPreferences(sessionObj: Electron.Session, preloadPath?: string): Electron.WebPreferences {
-  return {
-    session: sessionObj,
-    nodeIntegration: false,
-    nodeIntegrationInWorker: false,
-    // Electron requires `nodeIntegrationInSubFrames: true` (with `nodeIntegration: false`,
-    // `sandbox: true`, and `contextIsolation: true`) so the zero-IPC page preload also
-    // runs inside same-origin and cross-origin subframes.
-    nodeIntegrationInSubFrames: Boolean(preloadPath),
-    contextIsolation: true,
-    sandbox: true,
-    webSecurity: true,
-    allowRunningInsecureContent: false,
-    backgroundThrottling: false,
-    webviewTag: false,
-    plugins: false,
-    navigateOnDragDrop: false,
-    ...(preloadPath ? { preload: preloadPath } : {}),
-  };
-}
-
-function escapeHtml(text: string): string {
-  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
 function buildBrowserChromeHtml(): string {
@@ -324,7 +283,8 @@ export function createElectronBrowserController(options?: {
   }
 
   const { app, BrowserWindow, WebContentsView, session: electronSession } = electron;
-  const pagePreloadPath = options?.pagePreloadPath ?? resolveBrowserPagePreloadPath();
+  const pagePreloadPath =
+    options?.pagePreloadPath ?? resolveBrowserPagePreloadPath(typeof __dirname === 'string' ? __dirname : undefined);
 
   const views = new Map<string, LiveViewEntry>();
   const dormant = new Map<string, DormantTabEntry>();
@@ -627,9 +587,12 @@ export function createElectronBrowserController(options?: {
     return profileViews(profileKey).length + [...dormant.values()].filter((d) => d.profileKey === profileKey).length;
   }
 
+  const isProfileWindowWatched = (profileKey: string): boolean =>
+    isBrowserWindowWatched(visibleWindow, visibleProfileKey, profileKey);
+
   function evictOneIdleProfileTab(profileKey: string): boolean {
     const oldest = profileViews(profileKey)
-      .filter((v) => v.sessions.size === 0 && v.tabId !== activeTabByProfile.get(profileKey))
+      .filter((v) => v.sessions.size === 0 && v.tabId !== activeTabByProfile.get(profileKey) && !v.hasUnsentDraft)
       .sort((a, b) => a.lastUsedSeq - b.lastUsedSeq)[0];
     if (!oldest) return false;
     closeTab(oldest.tabId);
@@ -685,6 +648,7 @@ export function createElectronBrowserController(options?: {
     wc.setAudioMuted(true);
     wc.on('did-navigate', () => {
       entry.fallbackUrl = wc.getURL() || entry.fallbackUrl;
+      entry.hasUnsentDraft = false;
       pushChromeState();
       options?.onStateChanged?.();
     });
@@ -746,7 +710,13 @@ export function createElectronBrowserController(options?: {
           const popupCreateOptions = createOptions as Electron.BrowserWindowConstructorOptions & {
             webContents?: Electron.WebContents;
           };
-          adopted = createTab(profile, target, true, {
+          const activatePopup = shouldActivateNewBrowserTab({
+            source: 'popup',
+            isProfileWindowWatched: isProfileWindowWatched(profile.key),
+            openerTabId: tabId,
+            activeTabId: activeTabByProfile.get(profile.key),
+          });
+          adopted = createTab(profile, target, activatePopup, {
             openerTabId: tabId,
             webContents: popupCreateOptions.webContents,
             webPreferences: popupCreateOptions.webPreferences,
@@ -758,7 +728,7 @@ export function createElectronBrowserController(options?: {
       };
     });
 
-    if (activate) activeTabByProfile.set(profile.key, tabId);
+    if (activate || !activeTabByProfile.has(profile.key)) activeTabByProfile.set(profile.key, tabId);
     if (!popup?.webContents) {
       const safeUrl = isAllowedBrowserViewUrl(url) ? url : 'about:blank';
       const loadOpts: Electron.LoadURLOptions | undefined =
@@ -783,7 +753,7 @@ export function createElectronBrowserController(options?: {
       if (client.autoAttach) client.attach(entry);
     }
 
-    evictOverflow(tabId);
+    void evictOverflow(tabId);
     if (visibleProfileKey === profile.key) syncVisibleWindowLayout();
     options?.onStateChanged?.();
     return entry;
@@ -855,10 +825,23 @@ export function createElectronBrowserController(options?: {
     }
   }
 
-  function evictEntryToDormant(entry: LiveViewEntry) {
-    if (entry.sessions.size > 0) return;
-    if (visibleProfileKey === entry.profileKey && activeTabByProfile.get(entry.profileKey) === entry.tabId) return;
+  function isActiveVisibleEntry(entry: LiveViewEntry): boolean {
+    return visibleProfileKey === entry.profileKey && activeTabByProfile.get(entry.profileKey) === entry.tabId;
+  }
+
+  async function evictEntryToDormant(entry: LiveViewEntry): Promise<boolean> {
+    if (entry.sessions.size > 0 || !views.has(entry.tabId) || isActiveVisibleEntry(entry)) return false;
     const wc = entry.view.webContents;
+    entry.hasUnsentDraft = await probeWebContentsHasUnsentDraft(wc);
+    if (
+      entry.hasUnsentDraft ||
+      disposed ||
+      !views.has(entry.tabId) ||
+      entry.sessions.size > 0 ||
+      isActiveVisibleEntry(entry)
+    ) {
+      return false;
+    }
     dormant.set(entry.tabId, {
       tabId: entry.tabId,
       profileKey: entry.profileKey,
@@ -867,42 +850,50 @@ export function createElectronBrowserController(options?: {
       title: wc.isDestroyed() ? entry.fallbackTitle : wc.getTitle() || entry.fallbackTitle,
     });
     closeTab(entry.tabId);
+    return true;
   }
 
-  function evictOverflow(keepTabId: string) {
-    while (views.size > MAX_LIVE_VIEWS) {
+  async function evictOverflow(keepTabId: string): Promise<void> {
+    const skipped = new Set<string>();
+    while (!disposed && views.size > MAX_LIVE_VIEWS) {
       const candidate = [...views.values()]
         .filter(
-          (e) =>
-            e.tabId !== keepTabId &&
-            e.sessions.size === 0 &&
-            !(visibleProfileKey === e.profileKey && activeTabByProfile.get(e.profileKey) === e.tabId),
+          (e) => e.tabId !== keepTabId && !skipped.has(e.tabId) && e.sessions.size === 0 && !isActiveVisibleEntry(e),
         )
         .sort((a, b) => a.lastUsedSeq - b.lastUsedSeq)[0];
       if (!candidate) break;
-      evictEntryToDormant(candidate);
+      if (!(await evictEntryToDormant(candidate))) skipped.add(candidate.tabId);
     }
   }
 
-  const idleTimer = setInterval(() => {
-    if (disposed) return;
-    const now = Date.now();
-    for (const entry of [...views.values()]) {
-      const isVisibleActive =
-        visibleProfileKey === entry.profileKey && activeTabByProfile.get(entry.profileKey) === entry.tabId;
-      if (isVisibleActive) continue;
-      if (now - entry.lastUsedAt >= IDLE_EVICT_MS && entry.sessions.size === 0) {
-        evictEntryToDormant(entry);
-      } else if (
-        now - entry.lastUsedAt >= IDLE_THROTTLE_MS &&
-        !entry.throttled &&
-        !entry.view.webContents.isDestroyed()
-      ) {
-        entry.throttled = true;
-        entry.view.webContents.setBackgroundThrottling(true);
+  let idleSweepRunning = false;
+  async function runIdleSweep(): Promise<void> {
+    if (disposed || idleSweepRunning) return;
+    idleSweepRunning = true;
+    try {
+      const now = Date.now();
+      for (const entry of [...views.values()]) {
+        if (disposed || !views.has(entry.tabId) || isActiveVisibleEntry(entry)) continue;
+        if (now - entry.lastUsedAt >= IDLE_EVICT_MS && entry.sessions.size === 0) {
+          await evictEntryToDormant(entry);
+        } else if (
+          now - entry.lastUsedAt >= IDLE_THROTTLE_MS &&
+          !entry.throttled &&
+          !entry.view.webContents.isDestroyed()
+        ) {
+          entry.hasUnsentDraft = await probeWebContentsHasUnsentDraft(entry.view.webContents);
+          if (!disposed && views.has(entry.tabId) && !entry.view.webContents.isDestroyed()) {
+            entry.throttled = true;
+            entry.view.webContents.setBackgroundThrottling(true);
+          }
+        }
       }
+    } finally {
+      idleSweepRunning = false;
     }
-  }, 60_000);
+  }
+
+  const idleTimer = setInterval(() => void runIdleSweep(), 60_000);
   idleTimer.unref();
 
   function connectCdpClient(socket: WebSocket, profileKey: string) {
@@ -1005,7 +996,11 @@ export function createElectronBrowserController(options?: {
           if (method === 'Target.createTarget') {
             const profile = profilesByKey.get(profileKey);
             if (!profile) throw new Error('Unknown browser profile');
-            const entry = createTab(profile, typeof params.url === 'string' ? params.url : 'about:blank', true);
+            const activate = shouldActivateNewBrowserTab({
+              source: 'cdp_agent',
+              isProfileWindowWatched: isProfileWindowWatched(profileKey),
+            });
+            const entry = createTab(profile, typeof params.url === 'string' ? params.url : 'about:blank', activate);
             reply({ targetId: entry.tabId });
             return;
           }

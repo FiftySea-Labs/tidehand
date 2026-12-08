@@ -257,7 +257,12 @@ export interface RemoteAppContextValue {
     sessionId: string,
     runId: string | undefined,
     text: string,
-  ) => Promise<{ delivery: 'steered' | 'queued'; runId?: string }>;
+  ) => Promise<{
+    delivery: 'steered' | 'queued' | 'queued_offline' | 'answered_input';
+    runId?: string;
+    outboxEntryId?: string;
+    resolvedAttentionId?: string;
+  }>;
   updateQueuedMessage: (sessionId: string, runId: string, text: string) => Promise<void>;
   reorderQueuedMessages: (botId: string, sessionId: string, runIds: string[]) => Promise<void>;
   promoteQueuedToSteer: (sessionId: string, runId: string) => Promise<void>;

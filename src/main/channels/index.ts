@@ -27,14 +27,8 @@ import {
   pruneChannelOutboundDeliveries,
 } from './delivery-ledger';
 import { FeishuQrRegistrationManager } from './feishu-registration';
-import {
-  extractInputPromptSpec,
-  formatMultiQuestionNotice,
-  formatNumericInputPrompt,
-  formatSensitiveAttentionNotice,
-  isSensitiveAttentionForIm,
-  NumericInteractionRouter,
-} from './numeric-interactions';
+import { deliverImInputAttention, sendChannelText } from './input-delivery';
+import { isSensitiveAttentionForIm, NumericInteractionRouter } from './numeric-interactions';
 import { formatImFailureNotice } from './offline-error-helpers';
 import { redactOutboundText } from './redact';
 import { SameOriginOutboundGuard } from './same-origin-guard';
@@ -98,6 +92,7 @@ export function createChannels(
   const activeRunsByChat = new Map<string, Set<string>>();
   const stopHandledRuns = new Set<string>();
   const numericInteractions = new NumericInteractionRouter();
+  const pendingInputThreads = new Map<string, string>();
   const sameOriginGuard = new SameOriginOutboundGuard();
   const deliveryTracker = createInboundDeliveryTracker(store);
   const weixinRuntimeStore = new WeixinRuntimeStore(store);
@@ -445,6 +440,7 @@ export function createChannels(
         senderId: message.senderId,
         isOwner,
         replyToMessageId: message.messageId,
+        ...(message.threadId ? { threadId: message.threadId } : {}),
         ...(latest.bindingEpoch ? { bindingEpoch: latest.bindingEpoch } : {}),
         externalChat: true,
       };
@@ -575,10 +571,12 @@ export function createChannels(
         let textDelivered = !textToSend;
         if (textToSend) {
           try {
-            await activeDriver.sendText(
+            await sendChannelText(
+              activeDriver,
               message.chatId,
               redactForChannel(channel.id, textToSend),
               message.chatType === 'group' ? message.messageId : undefined,
+              message.threadId,
             );
             textDelivered = true;
           } catch {
@@ -713,55 +711,23 @@ export function createChannels(
       const channel = channelId ? store.get<ChannelRecord>(table, channelId) : undefined;
       const driver = channelId ? liveDrivers.get(channelId) : undefined;
       if (!channel || !driver) return;
-
-      const isGroup = run.request.origin.chatType === 'group';
-      const targetChatId = isGroup
-        ? channel.ownerDmChatId
-        : typeof run.request.origin.chatId === 'string'
-          ? run.request.origin.chatId
-          : channel.ownerDmChatId;
-      if (!targetChatId) return;
-
-      const executorName = resolveChannelExecutorDisplayName(store, run.request.executor);
-
-      // Hard security boundary: never collect secrets or ephemeral privacy values over IM.
-      if (isSensitiveAttentionForIm(record.details ?? {})) {
-        void driver.sendText(targetChatId, formatSensitiveAttentionNotice(executorName)).catch(() => {});
-        return;
-      }
-
-      if (driver.supportsInteractiveCards !== false) return;
-      const spec = extractInputPromptSpec(record.details ?? {});
-      if (!spec.supportedInIm) {
-        void driver.sendText(targetChatId, formatMultiQuestionNotice(executorName, spec.questionCount)).catch(() => {});
-        return;
-      }
-      const promptText = formatNumericInputPrompt({
-        executorName,
-        question: redactForChannel(channel.id, spec.question),
-        options: spec.options,
-        multiSelect: spec.multiSelect,
-        allowFreeform: spec.allowFreeform,
+      deliverImInputAttention({
+        store,
+        channel,
+        driver,
+        run,
+        record,
+        redactForChannel,
+        getAttention: hooks.getAttention,
+        numericInteractions,
+        onRegisterThread: (attentionId, threadId) => {
+          if (pendingInputThreads.size >= 500) {
+            const oldestKey = pendingInputThreads.keys().next().value;
+            if (oldestKey) pendingInputThreads.delete(oldestKey);
+          }
+          pendingInputThreads.set(attentionId, threadId);
+        },
       });
-      void driver
-        .sendText(targetChatId, promptText)
-        .then(() => {
-          const live = hooks.getAttention(record.id);
-          if (!live || live.status !== 'pending') return;
-          numericInteractions.register({
-            kind: 'input',
-            attentionId: record.id,
-            channelId: channel.id,
-            chatId: targetChatId,
-            title: spec.question.slice(0, 60),
-            ...(spec.questionId ? { questionId: spec.questionId } : {}),
-            options: spec.options,
-            multiSelect: spec.multiSelect,
-            allowFreeform: spec.allowFreeform,
-            expiresAt: record.expiresAt,
-          });
-        })
-        .catch(() => {});
       return;
     }
 
@@ -910,6 +876,8 @@ export function createChannels(
    */
   function onAttentionSettled(record: { id: string; status: string }) {
     const removedNumeric = numericInteractions.removeByAttention(record.id);
+    const inputThreadId = pendingInputThreads.get(record.id);
+    pendingInputThreads.delete(record.id);
     const bindings = store.list<ApprovalCardBinding>(cardsTable).filter((row) => row.attentionId === record.id);
     const resolved = record.status === 'approved' ? 'approved' : record.status === 'denied' ? 'denied' : 'expired';
     if (bindings.length > 0) {
@@ -927,7 +895,7 @@ export function createChannels(
       const label =
         resolved === 'approved' ? '[Input Submitted]' : resolved === 'denied' ? '[Input Skipped]' : '[Input Expired]';
       if (driver) {
-        void driver.sendText(removedNumeric.chatId, label).catch(() => {});
+        void sendChannelText(driver, removedNumeric.chatId, label, undefined, inputThreadId).catch(() => {});
       }
     }
   }
@@ -962,12 +930,14 @@ export function createChannels(
       if (sessionId && hasNonImSessionIntervention(store, sessionId, run.id, originStartedAt)) return;
       const driver = liveDrivers.get(channelId);
       if (!driver) return;
+      const wakeupThreadId = typeof run.request.origin.threadId === 'string' ? run.request.origin.threadId : undefined;
       deliveryTracker.deliverDelegationWakeup({
         channelId,
         chatId,
         runId: run.id,
         payload: redactForChannel(channelId, wakeupText.slice(0, 1800)),
-        sendText: (targetChatId, textBody) => driver.sendText(targetChatId, textBody),
+        sendText: (targetChatId, textBody) =>
+          sendChannelText(driver, targetChatId, textBody, undefined, wakeupThreadId),
       });
       return;
     }
@@ -1422,6 +1392,7 @@ export function createChannels(
     }
     feishuQr.close();
     weixinQr.close();
+    pendingInputThreads.clear();
     await Promise.allSettled([...liveDrivers.keys()].map((idKey) => stopDriver(idKey)));
   }
 

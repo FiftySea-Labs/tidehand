@@ -49,6 +49,31 @@ export function InlineAttentionCard(props: {
     return Math.min(Math.max(0, selectedIndex()), total - 1);
   });
   const activeItem = createMemo(() => pendingItems()[activeIndex()]);
+  const delegatedChildBotId = createMemo(() => {
+    const current = activeItem();
+    if (!current) return undefined;
+    const exec = resolveAttentionExecutor(current);
+    if (exec?.kind === 'bot' && exec.id && exec.id !== props.bot?.id) {
+      return exec.id;
+    }
+    return undefined;
+  });
+  const delegatedChildBot = createHostQuery<Bot | undefined>(
+    'bots.get',
+    () => {
+      const id = delegatedChildBotId();
+      return id ? { id } : undefined;
+    },
+    true,
+  );
+  const effectiveBot = createMemo(() => {
+    const childId = delegatedChildBotId();
+    if (childId) {
+      const fetched = delegatedChildBot.data();
+      return fetched && fetched.id === childId ? fetched : undefined;
+    }
+    return props.bot;
+  });
   let stackRef: HTMLDivElement | undefined;
 
   createEffect(
@@ -90,13 +115,39 @@ export function InlineAttentionCard(props: {
   }
 
   function upgradeToWorkspaceAutoAndAllow(item: AttentionItem) {
+    if (action.pending()) return;
     if (!remote.canElevatePrivilege()) {
       remote.notifyPrivilegeElevationUnavailable();
       return;
     }
     const targetExec = resolveAttentionExecutor(item);
+    if (targetExec?.kind === 'bot' && targetExec.id !== props.bot?.id) {
+      void action.execute(
+        async () => {
+          const latestBot = await invoke<Bot>('bots.get', { id: targetExec.id });
+          if (!latestBot || latestBot.archived) return;
+          await invoke('bots.save', {
+            id: latestBot.id,
+            expectedVersion: latestBot.version,
+            ...(remote.isRemote() ? {} : { name: latestBot.name, role: latestBot.role }),
+            permissionPolicy: 'workspace_auto',
+            confirmedHighRisk: true,
+          });
+          await invoke('attention.respond', {
+            attentionId: item.id,
+            expectedVersion: item.version,
+            requestId: requestId(),
+            decision: 'allow',
+            confirmedHighRisk: true,
+            rememberForSession: true,
+          });
+        },
+        () => refreshHostViews(),
+      );
+      return;
+    }
     const bot = props.bot;
-    if (!bot || bot.archived || action.pending()) return;
+    if (!bot || bot.archived) return;
     if (targetExec && (targetExec.kind !== 'bot' || targetExec.id !== bot.id)) return;
     void action.execute(
       async () => {
@@ -150,6 +201,38 @@ export function InlineAttentionCard(props: {
             confirmedHighRisk: true,
           });
           // Host auto-settles eligible pending non-high-risk Flow approvals on trusted upgrade;
+          // respond explicitly as a fallback in case the item remained pending.
+          try {
+            await invoke('attention.respond', {
+              attentionId: item.id,
+              expectedVersion: item.version,
+              requestId: requestId(),
+              decision: 'allow',
+              confirmedHighRisk: true,
+            });
+          } catch (err) {
+            const code = (err as { code?: string } | null)?.code;
+            if (code !== 'ATTENTION_INACTIVE') throw err;
+          }
+        },
+        () => refreshHostViews(),
+      );
+      return;
+    }
+
+    if (targetExec?.kind === 'bot' && targetExec.id !== props.bot?.id) {
+      void action.execute(
+        async () => {
+          const latestBot = await invoke<Bot>('bots.get', { id: targetExec.id });
+          if (!latestBot || latestBot.archived) return;
+          await invoke('bots.save', {
+            id: latestBot.id,
+            expectedVersion: latestBot.version,
+            ...(remote.isRemote() ? {} : { name: latestBot.name, role: latestBot.role }),
+            permissionPolicy: 'trusted',
+            confirmedHighRisk: true,
+          });
+          // Host auto-settles eligible pending non-high-risk BOT approvals on trusted upgrade;
           // respond explicitly as a fallback in case the item remained pending.
           try {
             await invoke('attention.respond', {
@@ -301,7 +384,7 @@ export function InlineAttentionCard(props: {
             surface="inline"
             shortcutsActive={true}
             executorKind={props.executorKind}
-            bot={props.bot}
+            bot={effectiveBot()}
             flow={props.flow}
             delegatedFromLabel={
               isDelegatedAttention(current(), scopedRunIds())

@@ -33,6 +33,7 @@ export interface BotMessageActionSheetProps {
 export function BotMessageActionSheet(props: BotMessageActionSheetProps) {
   const { theme } = useMobileTheme();
   const menuMsg = props.message;
+  const isOutboxMessage = Boolean(menuMsg?.outboxEntryId);
   const rowBorderStyle = { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border };
 
   return (
@@ -59,7 +60,7 @@ export function BotMessageActionSheet(props: BotMessageActionSheetProps) {
           </Text>
         </Pressable>
 
-        {props.canChat && (menuMsg?.text || menuMsg?.attachments?.length) ? (
+        {!isOutboxMessage && props.canChat && (menuMsg?.text || menuMsg?.attachments?.length) ? (
           <Pressable
             onPress={() => {
               const firstImg = menuMsg.attachments?.find((a) => isImageAttachment(a));
@@ -81,7 +82,7 @@ export function BotMessageActionSheet(props: BotMessageActionSheetProps) {
           </Pressable>
         ) : null}
 
-        {props.canChat && menuMsg?.role === 'user' && props.hasBotAndSession ? (
+        {!isOutboxMessage && props.canChat && menuMsg?.role === 'user' && props.hasBotAndSession ? (
           <Pressable onPress={() => props.onEditResend(menuMsg)} style={[styles.sheetRow, rowBorderStyle]}>
             <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
               {tMobile(props.language, 'mobile.bots.editResend')}
@@ -89,7 +90,7 @@ export function BotMessageActionSheet(props: BotMessageActionSheetProps) {
           </Pressable>
         ) : null}
 
-        {props.canChat && menuMsg?.role === 'assistant' && props.hasBotAndSession ? (
+        {!isOutboxMessage && props.canChat && menuMsg?.role === 'assistant' && props.hasBotAndSession ? (
           <Pressable onPress={() => props.onRegenerate(menuMsg.id)} style={[styles.sheetRow, rowBorderStyle]}>
             <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
               {tMobile(props.language, 'mobile.bots.regenerate')}
@@ -97,7 +98,7 @@ export function BotMessageActionSheet(props: BotMessageActionSheetProps) {
           </Pressable>
         ) : null}
 
-        {menuMsg?.role === 'assistant' && menuMsg.runId ? (
+        {!isOutboxMessage && menuMsg?.role === 'assistant' && menuMsg.runId ? (
           <Pressable onPress={() => props.onInspectRun(menuMsg.runId!)} style={[styles.sheetRow, rowBorderStyle]}>
             <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
               {tMobile(props.language, 'mobile.bots.inspectReasoningToolSteps')}
@@ -105,7 +106,7 @@ export function BotMessageActionSheet(props: BotMessageActionSheetProps) {
           </Pressable>
         ) : null}
 
-        {props.canCreateSession && menuMsg && props.hasBotAndSession ? (
+        {!isOutboxMessage && props.canCreateSession && menuMsg && props.hasBotAndSession ? (
           <Pressable onPress={() => props.onForkHere(menuMsg.id)} style={[styles.sheetRow, rowBorderStyle]}>
             <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
               {tMobile(props.language, 'mobile.bots.forkConversationHere')}
@@ -113,7 +114,7 @@ export function BotMessageActionSheet(props: BotMessageActionSheetProps) {
           </Pressable>
         ) : null}
 
-        {props.canChat && props.allowManageV1 && menuMsg && props.hasBotAndSession ? (
+        {!isOutboxMessage && props.canChat && props.allowManageV1 && menuMsg && props.hasBotAndSession ? (
           <Pressable onPress={() => props.onAskSideQuestion(menuMsg)} style={[styles.sheetRow, rowBorderStyle]}>
             <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
               {tMobile(props.language, 'mobile.bots.askSideQuestion')}
@@ -121,7 +122,11 @@ export function BotMessageActionSheet(props: BotMessageActionSheetProps) {
           </Pressable>
         ) : null}
 
-        {props.canChat && !props.isStreaming && menuMsg?.role === 'user' && props.hasBotAndSession ? (
+        {!isOutboxMessage &&
+        props.canChat &&
+        !props.isStreaming &&
+        menuMsg?.role === 'user' &&
+        props.hasBotAndSession ? (
           <Pressable onPress={() => props.onRewind(menuMsg.id)} style={[styles.sheetRow, rowBorderStyle]}>
             <Text style={{ color: theme.colors.dangerFg, fontSize: 15, fontWeight: '500' }}>
               {tMobile(props.language, 'mobile.bots.rewindToThisMessage')}
@@ -129,7 +134,12 @@ export function BotMessageActionSheet(props: BotMessageActionSheetProps) {
           </Pressable>
         ) : null}
 
-        {props.canChat && props.allowManageV1 && !props.isStreaming && menuMsg && props.hasBotAndSession ? (
+        {!isOutboxMessage &&
+        props.canChat &&
+        props.allowManageV1 &&
+        !props.isStreaming &&
+        menuMsg &&
+        props.hasBotAndSession ? (
           <Pressable onPress={() => props.onDeleteMessage(menuMsg.id)} style={[styles.sheetRow, rowBorderStyle]}>
             <Text style={{ color: theme.colors.dangerFg, fontSize: 15, fontWeight: '500' }}>
               {tMobile(props.language, 'mobile.bots.deleteMessage')}

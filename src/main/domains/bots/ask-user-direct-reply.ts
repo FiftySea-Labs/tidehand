@@ -7,14 +7,16 @@
  * `device_location`, `mcp_setup`, `browser_handoff`, etc.) or cross-principal isolation.
  */
 
-import { renderMentionDisplayText } from '@tidehand/composer-kit';
+import { parseMentionTokens, renderMentionDisplayText, type StructuredContextRef } from '@tidehand/composer-kit';
 import type { Data, Store } from '../../../shared/host';
+import { STORE_TABLES } from '../../../shared/store-tables';
 import {
   findEligibleAskUserForMessage,
   resolveAskUserByMessageForStore,
   type AskUserDirectReplyResolution,
   type AskUserDirectReplyTarget,
 } from '../../runtime/attention';
+import type { ConversationRequest } from './types';
 
 const MAX_DIRECT_REPLY_CHARS = 16_000;
 
@@ -24,18 +26,36 @@ export interface DirectReplyPayloadCheck {
   hasReplyToMessageId?: boolean;
   hasModelOverride?: boolean;
   isRetry?: boolean;
+  contextRefs?: readonly StructuredContextRef[];
+}
+
+/**
+ * Returns true when `contextRefs` includes any structured reference (such as a `/skill`
+ * invocation or tray context ref) not already represented as an inline mention token in `rawText`.
+ */
+export function hasNonInlineContextRefs(
+  rawText: string | undefined,
+  contextRefs?: readonly StructuredContextRef[],
+): boolean {
+  if (!contextRefs || contextRefs.length === 0) return false;
+  const inlineKeys = new Set(
+    parseMentionTokens(typeof rawText === 'string' ? rawText : '').map((token) => `${token.kind}:${token.id}`),
+  );
+  return contextRefs.some((ref) => !inlineKeys.has(`${ref.kind}:${ref.id}`));
 }
 
 /**
  * Plain text messages (including inline `@mentions`) are eligible to answer a pending
- * `ask_user` card. Messages carrying binary attachments, explicit reply quotes, model
- * overrides, retries, or oversized text safely fall back to normal queueing.
+ * `ask_user` card. Messages carrying binary attachments, non-inline/tray context refs
+ * (e.g. `/skill`), explicit reply quotes, model overrides, retries, or oversized text
+ * safely fall back to normal queueing.
  */
 export function isEligibleDirectReplyPayload(payload: DirectReplyPayloadCheck): boolean {
   if (payload.isRetry) return false;
   if (payload.hasAttachments) return false;
   if (payload.hasReplyToMessageId) return false;
   if (payload.hasModelOverride) return false;
+  if (hasNonInlineContextRefs(payload.rawText, payload.contextRefs)) return false;
   const raw = typeof payload.rawText === 'string' ? payload.rawText.trim() : '';
   if (!raw) return false;
   const rendered = renderMentionDisplayText(raw).trim();
@@ -90,4 +110,46 @@ export function tryResolvePendingAskUserByMessage(
     renderedText,
     rawText: params.rawText,
   });
+}
+
+export function tryHandleDirectReplyInSend(
+  store: Store,
+  params: DirectReplyPayloadCheck & {
+    requestedSession?: string;
+    botId: string;
+    sessionId: string;
+    requestKey: string;
+    fingerprint: string;
+    messageText: string;
+    callerPrincipalId: string;
+    callerOrigin?: Data;
+    makeMessageId: () => string;
+    persistUserMessage: (messageId: string, runId: string, answeredAttentionId: string) => void;
+  },
+): { sessionId: string; messageId: string; runId: string; resolvedAttentionId: string } | undefined {
+  if (!params.requestedSession || !isEligibleDirectReplyPayload(params)) return undefined;
+  const directMessageId = params.makeMessageId();
+  const resolved = tryResolvePendingAskUserByMessage(store, {
+    botId: params.botId,
+    sessionId: params.sessionId,
+    requestId: params.requestKey,
+    messageId: directMessageId,
+    rawText: params.messageText,
+    callerPrincipalId: params.callerPrincipalId,
+    callerOrigin: params.callerOrigin,
+  });
+  if (!resolved) return undefined;
+  params.persistUserMessage(directMessageId, resolved.sessionRunId, resolved.attentionId);
+  const result = {
+    sessionId: params.sessionId,
+    messageId: directMessageId,
+    runId: resolved.sessionRunId,
+    resolvedAttentionId: resolved.attentionId,
+  };
+  store.put<ConversationRequest>(STORE_TABLES.conversation_requests, {
+    id: `${params.botId}:${params.requestKey}`,
+    fingerprint: params.fingerprint,
+    ...result,
+  });
+  return result;
 }

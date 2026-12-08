@@ -56,6 +56,7 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
   item: MobileAttentionItem;
   language: MobileLanguage;
   compact?: boolean;
+  omitThroughRunIds?: ReadonlySet<string> | readonly string[];
   hideDelegationBanner?: boolean;
   onRespond: (
     attentionId: string,
@@ -790,6 +791,7 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
   const isHighContrast = theme.highContrastBoost || theme.presetId === 'high-contrast';
   const actorSubtitle = resolveMobileAttentionActorSubtitle(item, presentation.actorLabel, translateAny, {
     omitRoot: props.compact === true,
+    omitThroughRunIds: props.omitThroughRunIds,
   });
 
   return (

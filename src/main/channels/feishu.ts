@@ -136,10 +136,10 @@ function buildFeishuApprovalCardJson(spec: ApprovalCardSpec, resolved?: 'approve
 export class FeishuChannelDriver implements ChannelDriver {
   private readonly retry = new ConnectionRetry();
   private readonly cardSpecs = new Map<string, ApprovalCardSpec>();
+  private readonly threadRoots = new Map<string, string>();
   private client?: Lark.Client;
   private wsClient?: Lark.WSClient;
   private bot?: ChannelBotIdentity;
-  private running = false;
 
   constructor(private readonly channelId: string) {}
 
@@ -179,27 +179,7 @@ export class FeishuChannelDriver implements ChannelDriver {
 
     const dispatcher = new Lark.EventDispatcher({}).register({
       'im.message.receive_v1': async (data: unknown) => {
-        const event = data as FeishuReceiveEvent;
-        if (event.sender?.sender_type === 'app') return;
-        const msg = event.message;
-        const senderId = event.sender?.sender_id?.open_id;
-        if (!msg?.message_id || !msg.chat_id || !senderId) return;
-        const isGroup = msg.chat_type === 'group';
-        const mentions = msg.mentions ?? [];
-        const mentionedBot = !isGroup || mentions.some((item) => item.id?.open_id && item.id.open_id === this.bot?.id);
-        const text = parseFeishuTextContent(msg.message_type, msg.content, mentions);
-        if (!text) return;
-        await callbacks.onMessage({
-          channelId: this.channelId,
-          platform: 'feishu',
-          messageId: msg.message_id,
-          chatId: msg.chat_id,
-          chatType: isGroup ? 'group' : 'dm',
-          threadId: msg.thread_id ?? msg.root_id,
-          senderId,
-          text,
-          mentionedBot,
-        });
+        await this.handleReceiveEvent(data, callbacks);
       },
       'card.action.trigger': async (data: unknown) => {
         const event = data as FeishuCardEvent;
@@ -233,15 +213,46 @@ export class FeishuChannelDriver implements ChannelDriver {
       loggerLevel: Lark.LoggerLevel.warn,
     });
     this.wsClient = wsClient;
-    this.running = true;
 
     await wsClient.start({ eventDispatcher: dispatcher });
     callbacks.onStatus('connected');
     return { botIdentity: this.bot };
   }
 
+  /** @internal */
+  async handleReceiveEvent(data: unknown, callbacks: Pick<ChannelDriverCallbacks, 'onMessage'>): Promise<void> {
+    const event = data as FeishuReceiveEvent;
+    if (event.sender?.sender_type === 'app') return;
+    const msg = event.message;
+    const senderId = event.sender?.sender_id?.open_id;
+    if (!msg?.message_id || !msg.chat_id || !senderId) return;
+    const isGroup = msg.chat_type === 'group';
+    const mentions = msg.mentions ?? [];
+    const mentionedBot = !isGroup || mentions.some((item) => item.id?.open_id && item.id.open_id === this.bot?.id);
+    const text = parseFeishuTextContent(msg.message_type, msg.content, mentions);
+    if (!text) return;
+    const topicThreadId = msg.thread_id || undefined;
+    if (topicThreadId) {
+      if (this.threadRoots.size >= 500) {
+        const oldestKey = this.threadRoots.keys().next().value;
+        if (oldestKey) this.threadRoots.delete(oldestKey);
+      }
+      this.threadRoots.set(topicThreadId, msg.root_id ?? msg.message_id);
+    }
+    await callbacks.onMessage({
+      channelId: this.channelId,
+      platform: 'feishu',
+      messageId: msg.message_id,
+      chatId: msg.chat_id,
+      chatType: isGroup ? 'group' : 'dm',
+      threadId: topicThreadId,
+      senderId,
+      text,
+      mentionedBot,
+    });
+  }
+
   async stop(): Promise<void> {
-    this.running = false;
     this.retry.cancel();
     if (this.wsClient) {
       try {
@@ -252,16 +263,60 @@ export class FeishuChannelDriver implements ChannelDriver {
       this.wsClient = undefined;
     }
     this.client = undefined;
+    this.threadRoots.clear();
   }
 
-  async sendText(chatId: string, text: string, replyToMessageId?: string): Promise<{ messageId?: string }> {
+  async sendText(
+    chatId: string,
+    text: string,
+    replyToMessageId?: string,
+    options?: { threadId?: string },
+  ): Promise<{ messageId?: string }> {
     if (!this.client) throw new HostError('CHANNEL_NOT_CONNECTED');
+    const threadId =
+      typeof options?.threadId === 'string' && options.threadId.trim() ? options.threadId.trim() : undefined;
     if (replyToMessageId) {
-      const reply = await this.client.im.v1.message.reply({
-        path: { message_id: replyToMessageId },
-        data: { msg_type: 'text', content: JSON.stringify({ text }) },
-      });
-      return { messageId: reply?.data?.message_id };
+      if (threadId) {
+        try {
+          const reply = await this.client.im.v1.message.reply({
+            path: { message_id: replyToMessageId },
+            data: {
+              msg_type: 'text',
+              content: JSON.stringify({ text }),
+              reply_in_thread: true,
+            },
+          });
+          return { messageId: reply?.data?.message_id };
+        } catch {
+          // Fall back to standard chat send when threaded reply fails (e.g. withdrawn root message or P2P chat).
+        }
+      } else {
+        const reply = await this.client.im.v1.message.reply({
+          path: { message_id: replyToMessageId },
+          data: {
+            msg_type: 'text',
+            content: JSON.stringify({ text }),
+          },
+        });
+        return { messageId: reply?.data?.message_id };
+      }
+    } else if (threadId) {
+      const anchorMessageId = this.threadRoots.get(threadId) ?? (!threadId.startsWith('omt_') ? threadId : undefined);
+      if (anchorMessageId) {
+        try {
+          const reply = await this.client.im.v1.message.reply({
+            path: { message_id: anchorMessageId },
+            data: {
+              msg_type: 'text',
+              content: JSON.stringify({ text }),
+              reply_in_thread: true,
+            },
+          });
+          return { messageId: reply?.data?.message_id };
+        } catch {
+          // Fall back to standard chat send when threaded reply fails (e.g. withdrawn root message or P2P chat).
+        }
+      }
     }
     const sent = await this.client.im.v1.message.create({
       params: { receive_id_type: 'chat_id' },

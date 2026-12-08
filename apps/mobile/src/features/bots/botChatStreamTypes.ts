@@ -30,6 +30,7 @@ export interface BotChatMessageListProps {
   changesByMessageId: Map<string, MobileTurnChangeSetSummary[]>;
   actionsByRunId: Map<string, MobileControlActionRecord[]>;
   inlineAttentions: readonly MobileAttentionItem[];
+  inlineAttentionOmitThroughRunIds?: ReadonlySet<string> | readonly string[];
   onScroll: (ev: NativeSyntheticEvent<NativeScrollEvent>) => void;
   onScrollBeginDrag?: () => void;
   onContentSizeChange?: (width: number, height: number) => void;
@@ -54,6 +55,8 @@ export interface BotChatMessageListProps {
   onOpenDiff: (changeSetId: string) => void;
   onUndoControlAction: (actionId: string) => Promise<void>;
   onOpenExecutorInspector?: (target: MobileExecutorInspectorTarget) => void;
+  onRetryOutboxMessage?: (entryId: string) => void;
+  onCancelOutboxMessage?: (entryId: string) => void;
   onRespondAttention: (
     attentionId: string,
     decision: 'allow' | 'deny',

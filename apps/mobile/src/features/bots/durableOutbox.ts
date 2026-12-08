@@ -55,6 +55,7 @@ export interface DurableOutboxSendAck {
   messageId?: string;
   runId?: string;
   requestId?: string;
+  resolvedAttentionId?: string;
 }
 
 interface PersistedHostOutbox {
@@ -230,7 +231,9 @@ export function mergeOutboxWithProjectedMessages(
   projected: readonly MobileChatMessage[],
   outboxEntries: readonly DurableOutboxEntry[],
 ): MobileChatMessage[] {
-  if (outboxEntries.length === 0) return [...projected];
+  if (outboxEntries.length === 0) {
+    return projected.filter((msg) => !msg.outboxEntryId);
+  }
   const projectedRequestIds = new Set<string>();
   const projectedIds = new Set<string>();
   for (const msg of projected) {
@@ -251,13 +254,10 @@ export function mergeOutboxWithProjectedMessages(
     return projected.filter((msg) => !msg.outboxEntryId);
   }
 
-  // Strip stale optimistic duplicates from `projected` that correspond to tracked outbox entries.
+  // Strip stale synthetic outbox bubbles and matching optimistic duplicates from `projected`.
   const outboxReqIds = new Set(remainingOutbox.map((e) => e.clientRequestId));
-  const outboxIds = new Set(remainingOutbox.map((e) => e.id));
   const cleanProjected = projected.filter(
-    (msg) =>
-      !(msg.outboxEntryId && outboxIds.has(msg.outboxEntryId)) &&
-      !(msg.pending && msg.requestId && outboxReqIds.has(msg.requestId)),
+    (msg) => !msg.outboxEntryId && !(msg.pending && msg.requestId && outboxReqIds.has(msg.requestId)),
   );
 
   // Ordering guard: if any outbox entry was already host-accepted before a projected
@@ -345,7 +345,9 @@ function parsePersistedHostOutbox(raw: string | null, nowMs: number, acceptedTtl
 }
 
 export interface DurableOutboxStoreOptions {
-  storage: Pick<KeyValueStorage, 'getItem' | 'setItem' | 'removeItem'>;
+  storage: Pick<KeyValueStorage, 'getItem' | 'setItem' | 'removeItem'> & {
+    listKeys?: () => string[] | Promise<string[]>;
+  };
   now?: () => number;
   makeRequestId?: () => string;
   makeEntryId?: () => string;
@@ -590,6 +592,11 @@ export function createDurableOutboxStore(options: DurableOutboxStoreOptions) {
   }
 
   async function retryEntry(id: string): Promise<DurableOutboxEntry | undefined> {
+    const loc = findEntryLocation(id);
+    const current = loc?.state.entries[loc.index];
+    if (current?.status !== 'failed' || current.deliveryAcceptedAt !== undefined) {
+      return undefined;
+    }
     return updateEntry(id, (entry) => ({
       ...entry,
       status: 'queued_offline',
@@ -662,6 +669,24 @@ export function createDurableOutboxStore(options: DurableOutboxStoreOptions) {
     loadedHosts.add(hostId);
     emit(hostId);
     await persistHost(hostId);
+  }
+
+  /**
+   * Removes persisted and in-memory outbox queues for hosts no longer in `validHostIds`.
+   */
+  async function retainHosts(validHostIds: Iterable<string>): Promise<void> {
+    const valid = new Set(validHostIds);
+    const orphans = new Set<string>();
+    const keys = storage.listKeys ? await Promise.resolve(storage.listKeys()).catch(() => []) : [];
+    for (const key of keys) {
+      if (!key.startsWith(DURABLE_OUTBOX_KEY_PREFIX)) continue;
+      const hostId = key.slice(DURABLE_OUTBOX_KEY_PREFIX.length);
+      if (hostId && !valid.has(hostId)) orphans.add(hostId);
+    }
+    for (const hostId of hostStates.keys()) {
+      if (!valid.has(hostId)) orphans.add(hostId);
+    }
+    await Promise.all([...orphans].map((hostId) => clearHost(hostId).catch(() => {})));
   }
 
   async function runFlushPass(
@@ -787,6 +812,7 @@ export function createDurableOutboxStore(options: DurableOutboxStoreOptions) {
     reconcileSession,
     reconcileWithHistory,
     clearHost,
+    retainHosts,
     flushHost,
     subscribe(listener: (hostId: string) => void): () => void {
       listeners.add(listener);
@@ -814,4 +840,56 @@ export function projectSessionMessagesWithOutbox(
   if (sessionEntries.length === 0) return incoming;
   void outbox.reconcileSession(hostId, sessionId, incoming);
   return mergeOutboxWithProjectedMessages(incoming, sessionEntries);
+}
+
+/**
+ * Reconciles every session currently carrying outbox entries or rendered `outboxEntryId`
+ * bubbles against the host's latest outbox snapshot, stripping stale bubbles when entries clear.
+ */
+export function reconcileMessagesBySessionWithOutbox(
+  prev: Record<string, MobileChatMessage[]>,
+  hostEntries: readonly DurableOutboxEntry[],
+): Record<string, MobileChatMessage[]> {
+  const entriesBySession = new Map<string, DurableOutboxEntry[]>();
+  for (const entry of hostEntries) {
+    const list = entriesBySession.get(entry.sessionId);
+    if (list) list.push(entry);
+    else entriesBySession.set(entry.sessionId, [entry]);
+  }
+  const targetSessions = new Set<string>(entriesBySession.keys());
+  for (const [sid, messages] of Object.entries(prev)) {
+    if (messages.some((msg) => Boolean(msg.outboxEntryId))) {
+      targetSessions.add(sid);
+    }
+  }
+  if (targetSessions.size === 0) return prev;
+  const next = { ...prev };
+  for (const sid of targetSessions) {
+    next[sid] = mergeOutboxWithProjectedMessages(prev[sid] ?? [], entriesBySession.get(sid) ?? []);
+  }
+  return next;
+}
+
+export interface NormalizedSteerDelivery<Reason = string> {
+  delivery: 'steered' | 'queued' | 'answered_input';
+  runId?: string;
+  resolvedAttentionId?: string;
+  reason?: Reason;
+}
+
+export function normalizeSteerDeliveryResult<Reason = string>(
+  res: { delivery?: string; runId?: string; resolvedAttentionId?: string; reason?: Reason } | undefined,
+): NormalizedSteerDelivery<Reason> {
+  const delivery: NormalizedSteerDelivery<Reason>['delivery'] =
+    res?.delivery === 'answered_input' || res?.resolvedAttentionId
+      ? 'answered_input'
+      : res?.delivery === 'steered'
+        ? 'steered'
+        : 'queued';
+  return {
+    delivery,
+    runId: res?.runId,
+    ...(res?.resolvedAttentionId ? { resolvedAttentionId: res.resolvedAttentionId } : {}),
+    ...(res?.reason ? { reason: res.reason } : {}),
+  };
 }

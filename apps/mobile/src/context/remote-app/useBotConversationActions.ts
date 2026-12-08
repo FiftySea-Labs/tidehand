@@ -15,6 +15,7 @@ import type {
 import {
   isTransientOutboxError,
   mergeOutboxWithProjectedMessages,
+  reconcileMessagesBySessionWithOutbox,
   type DurableOutboxStore,
 } from '../../features/bots/durableOutbox';
 import { buildMobileClientContext } from '../../features/location/locationClient';
@@ -437,27 +438,12 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
     [activeHostRef, durableOutbox, setMessagesBySession],
   );
 
-  // Subscribe to outbox state transitions so `'queued_offline' -> 'sending' -> 'failed'` updates render live.
+  // Subscribe to outbox state transitions so `'queued_offline' -> 'sending' -> 'failed'` and entry removals render live.
   useEffect(() => {
     return durableOutbox.subscribe((changedHostId) => {
       if (activeHostRef.current?.hostId !== changedHostId) return;
-      const entriesBySession = new Map<string, ReturnType<typeof durableOutbox.listHost>>();
-      for (const entry of durableOutbox.listHost(changedHostId)) {
-        const list = entriesBySession.get(entry.sessionId);
-        if (list) list.push(entry);
-        else entriesBySession.set(entry.sessionId, [entry]);
-      }
-      if (entriesBySession.size === 0) return;
-      setMessagesBySession((prev) => {
-        let changed = false;
-        const next = { ...prev };
-        for (const [sid, list] of entriesBySession) {
-          const merged = mergeOutboxWithProjectedMessages(prev[sid] ?? [], list);
-          next[sid] = merged;
-          changed = true;
-        }
-        return changed ? next : prev;
-      });
+      const hostEntries = durableOutbox.listHost(changedHostId);
+      setMessagesBySession((prev) => reconcileMessagesBySessionWithOutbox(prev, hostEntries));
     });
   }, [activeHostRef, durableOutbox, setMessagesBySession]);
 
@@ -467,10 +453,10 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
       hostId: string,
       botId: string,
       sessionId: string,
-      res: { runId?: string },
+      res: { runId?: string; resolvedAttentionId?: string },
       localUriById?: Map<string, string>,
     ) => {
-      if (res.runId) {
+      if (res.runId && !res.resolvedAttentionId) {
         const existingActive = useRunStreamStore.getState().activeRunsBySession[sessionId];
         const hasOtherActiveRun = Boolean(
           existingActive && existingActive.runId !== res.runId && isRunStatusActive(existingActive.status),
@@ -649,7 +635,13 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
         locale: localeInfo?.languageTag ?? undefined,
         location: location ?? undefined,
       });
-      let res: { sessionId?: string; messageId?: string; runId?: string; requestId?: string };
+      let res: {
+        sessionId?: string;
+        messageId?: string;
+        runId?: string;
+        requestId?: string;
+        resolvedAttentionId?: string;
+      };
       try {
         res = await ctrl.sendMessage({
           botId,
@@ -737,11 +729,76 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
       sessionId: string,
       runId: string | undefined,
       text: string,
-    ): Promise<{ delivery: 'steered' | 'queued'; runId?: string }> => {
+    ): Promise<{
+      delivery: 'steered' | 'queued' | 'queued_offline' | 'answered_input';
+      runId?: string;
+      outboxEntryId?: string;
+      resolvedAttentionId?: string;
+    }> => {
       const ctrl = chatCtrlRef.current;
+      const activeRpc = getActiveRpc();
+      const hostId = activeHostRef.current?.hostId;
       const trimmed = text.trim();
-      if (!ctrl || !trimmed) return { delivery: 'queued' };
-      const res = await ctrl.steerOrQueue({ botId, sessionId, runId, text: trimmed });
+      if (!trimmed) return { delivery: 'queued' };
+      if (!ctrl || !activeRpc) {
+        if (!hostId) return { delivery: 'queued' };
+        const entry = await durableOutbox.enqueue({
+          hostId,
+          botId,
+          sessionId,
+          text: trimmed,
+        });
+        syncSessionOutboxMessages(hostId, botId, sessionId);
+        return { delivery: 'queued_offline', outboxEntryId: entry.id };
+      }
+      if (hostId && durableOutbox.hasPendingSessionEntries(hostId, botId, sessionId)) {
+        const entry = await durableOutbox.enqueue({
+          hostId,
+          botId,
+          sessionId,
+          text: trimmed,
+        });
+        syncSessionOutboxMessages(hostId, botId, sessionId);
+        void flushHostOutbox(hostId);
+        return { delivery: 'queued_offline', outboxEntryId: entry.id };
+      }
+      const clientRequestId = `req-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+      let res: Awaited<ReturnType<typeof ctrl.steerOrQueue>>;
+      try {
+        res = await ctrl.steerOrQueue({
+          botId,
+          sessionId,
+          runId,
+          text: trimmed,
+          requestId: clientRequestId,
+        });
+      } catch (err) {
+        if (hostId && isTransientOutboxError(err)) {
+          const entry = await durableOutbox.enqueue({
+            hostId,
+            botId,
+            sessionId,
+            text: trimmed,
+            clientRequestId,
+          });
+          syncSessionOutboxMessages(hostId, botId, sessionId);
+          return { delivery: 'queued_offline', outboxEntryId: entry.id };
+        }
+        throw err;
+      }
+      if (res.delivery === 'answered_input' || res.resolvedAttentionId) {
+        if (hostId) {
+          registerSentRunAndRefresh(ctrl, hostId, botId, sessionId, {
+            runId: res.runId,
+            resolvedAttentionId: res.resolvedAttentionId ?? 'answered',
+          });
+        }
+        return {
+          delivery: 'answered_input',
+          runId: res.runId,
+          ...(res.resolvedAttentionId ? { resolvedAttentionId: res.resolvedAttentionId } : {}),
+        };
+      }
       if (res.delivery === 'queued' && res.runId) {
         registerRunTarget(res.runId, { kind: 'bot', botId, sessionId });
         setQueuedBySession((prev) => ({
@@ -751,7 +808,17 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
       }
       return res;
     },
-    [chatCtrlRef, registerRunTarget, setQueuedBySession],
+    [
+      activeHostRef,
+      chatCtrlRef,
+      durableOutbox,
+      flushHostOutbox,
+      getActiveRpc,
+      registerRunTarget,
+      registerSentRunAndRefresh,
+      setQueuedBySession,
+      syncSessionOutboxMessages,
+    ],
   );
 
   const cancelRun = useCallback(
