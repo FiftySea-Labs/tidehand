@@ -5,8 +5,10 @@ import {
   computeNextRhythmWakeMs,
   isInQuietHours,
   nextDayActiveWindowMs,
+  nextQuietWindowEndMs,
   PROACTIVE_PRESENCE_CAPABILITY,
   REMOTE_ACTION_CONTRACTS,
+  resolveLocalClockMinutes,
   rhythmToCadence,
   stepDownRhythm,
   unwrapQuietHoursResponse,
@@ -106,4 +108,13 @@ test('Mobile Initiative: nextDayActiveWindowMs defers to tomorrow and presence a
   assert.equal(REMOTE_ACTION_CONTRACTS['proactive.bootstrapNow']?.capability, PROACTIVE_PRESENCE_CAPABILITY);
   assert.equal(REMOTE_ACTION_CONTRACTS['proactive.manageLoop']?.capability, PROACTIVE_PRESENCE_CAPABILITY);
   assert.equal(REMOTE_ACTION_CONTRACTS['proactive.getConfig']?.capability, 'proactive-v1');
+
+  // DST Fall-Back & Spring-Forward exit Quiet Hours accurately at 08:00 local time
+  const nyQh = { enabled: true, start: '22:30', end: '08:00', timeZone: 'America/New_York', allowUrgent: true };
+  const fbEnd = nextQuietWindowEndMs(Date.parse('2026-11-01T03:00:00Z'), nyQh);
+  assert.equal(isInQuietHours(fbEnd, nyQh), false);
+  assert.equal(resolveLocalClockMinutes(fbEnd, nyQh.timeZone).minutes, 8 * 60);
+  const sfEnd = nextQuietWindowEndMs(Date.parse('2026-03-08T05:30:00Z'), nyQh);
+  assert.equal(isInQuietHours(sfEnd, nyQh), false);
+  assert.equal(resolveLocalClockMinutes(sfEnd, nyQh.timeZone).minutes, 8 * 60);
 });

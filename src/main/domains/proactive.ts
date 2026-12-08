@@ -663,6 +663,7 @@ export function createProactiveDomain(store: Store, runs: Runs, bots: Bots, opti
       dailyCap: cfg.dailyNotificationCap,
       lastUserMessageAt: cooldown.lastUserMessageAt,
       hasUnreadProactive: unreadProactive,
+      timeZone: qh.timeZone,
     });
     const instruction = buildHeartbeatInstruction({
       bot,
@@ -887,6 +888,13 @@ export function createProactiveDomain(store: Store, runs: Runs, bots: Bots, opti
 
         const effectiveQh = activeHoursOverride ?? globalQuietHours();
         const earliestLoop = earliestOpenLoopRevisitAt({ openLoops }, nowMs);
+        const usedTokensToday = computeDailyProactiveTokens(botId, nowMs);
+        const emittedToday = countTodayEmittedProactive(botId, nowMs);
+        const budgetLifted = dailyTokenBudget > prev.dailyTokenBudget && usedTokensToday < dailyTokenBudget;
+        const capLifted = dailyNotificationCap > prev.dailyNotificationCap && emittedToday < dailyNotificationCap;
+        const nextBudgetPausedDate =
+          prev.budgetPausedDate && usedTokensToday >= dailyTokenBudget ? prev.budgetPausedDate : undefined;
+
         const computedWake = computeNextRhythmWakeMs({
           nowMs,
           rhythm,
@@ -897,7 +905,12 @@ export function createProactiveDomain(store: Store, runs: Runs, bots: Bots, opti
         const nextCheckAt =
           !enabled || !hasFocusNow
             ? undefined
-            : prev.enabled && prev.nextCheckAt && prev.nextCheckAt > nowMs && !cadenceChanged
+            : prev.enabled &&
+                prev.nextCheckAt &&
+                prev.nextCheckAt > nowMs &&
+                !cadenceChanged &&
+                !budgetLifted &&
+                !capLifted
               ? earliestLoop !== undefined && computedWake < prev.nextCheckAt
                 ? computedWake
                 : prev.nextCheckAt
@@ -934,6 +947,7 @@ export function createProactiveDomain(store: Store, runs: Runs, bots: Bots, opti
           ...(prev.bootstrappedAt ? { bootstrappedAt: prev.bootstrappedAt } : {}),
           ...(nextBootstrapStatus ? { bootstrapStatus: nextBootstrapStatus } : {}),
           ...(nextBootstrapError ? { bootstrapError: nextBootstrapError } : {}),
+          ...(nextBudgetPausedDate ? { budgetPausedDate: nextBudgetPausedDate } : {}),
           ...(prev.consecutiveFailures ? { consecutiveFailures: prev.consecutiveFailures } : {}),
           ...(nextCheckAt ? { nextCheckAt } : {}),
           updatedAt: nowMs,

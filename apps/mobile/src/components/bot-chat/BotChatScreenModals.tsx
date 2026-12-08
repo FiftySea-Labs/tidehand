@@ -655,8 +655,8 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
         onRespondFollowUp={respondFollowUp}
         onIgnoreFollowUp={ignoreFollowUp}
         onCloseFollowUp={closeFollowUp}
-        proactiveSupported={hostCapabilities.has('proactive-v1')}
-        proactivePresenceSupported={hostCapabilities.has('proactive-presence-v1')}
+        proactiveSupported={Boolean(ownerAccess && hostCapabilities.has('proactive-v1'))}
+        proactivePresenceSupported={Boolean(ownerAccess && hostCapabilities.has('proactive-presence-v1'))}
         ownerAccess={ownerAccess}
         webhooksSupported={hostCapabilities.has('webhook-remote-v1')}
         onLoadProactiveConfig={getProactiveConfig}

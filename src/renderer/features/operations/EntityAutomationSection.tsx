@@ -397,7 +397,7 @@ export function EntityAutomationSection(props: {
                       <span>{t('desktop.operations.newWatcher')}</span>
                     </button>
                   </Show>
-                  <Show when={isBot() && props.onOpenProactive}>
+                  <Show when={isBot() && props.onOpenProactive && canQueryProactive()}>
                     <button
                       type="button"
                       class="nav-link"
@@ -424,7 +424,7 @@ export function EntityAutomationSection(props: {
         />
 
         <div class="inspector-calm-list">
-          <Show when={isBot() && props.onOpenProactive}>
+          <Show when={isBot() && props.onOpenProactive && canQueryProactive()}>
             <button type="button" class="inspector-summary-link-row" onClick={() => props.onOpenProactive?.()}>
               <span class="inspector-group-label">
                 <Icon name="sparkles" />

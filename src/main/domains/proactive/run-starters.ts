@@ -71,6 +71,7 @@ export function startProactiveBootstrap(
     dailyCap: cfg.dailyNotificationCap,
     lastUserMessageAt: cooldown.lastUserMessageAt,
     hasUnreadProactive: hasUnreadProactiveMessage(store, botId),
+    timeZone: deps.effectiveQuietHours(botId).timeZone,
   });
   const instruction = buildBootstrapInstruction({
     bot,
@@ -154,14 +155,26 @@ export function startProactiveLoopCapture(
   } = deps;
 
   const bot = store.get<Bot>(STORE_TABLES.bots, botId);
-  if (!bot || bot.archived) return { started: false };
+  if (!bot || bot.archived) {
+    store.remove(loopCaptureStateTable, botId);
+    return { started: false };
+  }
   const session = store.get<Session>(STORE_TABLES.bot_sessions, sessionId);
   if (!isOwnerPrivateChatSession(session) || session.botId !== botId) {
     store.remove(loopCaptureStateTable, botId);
     return { started: false };
   }
   const cfg = getConfig(botId);
-  if (!cfg.enabled || cfg.autoCaptureLoops === false) return { started: false };
+  if (!cfg.enabled || cfg.autoCaptureLoops === false) {
+    const stale = store.get<LoopCaptureStateRecord>(loopCaptureStateTable, botId);
+    if (stale?.pendingSessionId) {
+      store.put<LoopCaptureStateRecord>(loopCaptureStateTable, {
+        ...stale,
+        pendingSessionId: undefined,
+      });
+    }
+    return { started: false };
+  }
   if (hasActiveProactiveRun(botId)) return { started: false };
 
   const nowMs = nowFn();

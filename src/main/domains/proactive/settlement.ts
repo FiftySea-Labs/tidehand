@@ -27,10 +27,12 @@ import type {
   StagedProactiveFeedback,
 } from '../proactive';
 import {
+  computeFailureBackoffMs,
   DEFAULT_OPEN_LOOP_TTL_MS,
   hasActiveFocusOrLoop,
   hasUnreadProactiveMessage,
   MAX_CHECKLIST_ITEMS,
+  MAX_OPEN_LOOP_TTL_MS,
   normalizeRhythm,
   parseBootstrapOutput,
   parseLoopCaptureOutput,
@@ -174,13 +176,17 @@ export function settleProactiveRun(
         if (existingLoopTitles.has(loop.title.trim().toLowerCase())) continue;
         existingLoopTitles.add(loop.title.trim().toLowerCase());
         const revisitMs = (loop.revisitHours ?? 12) * 3_600_000;
+        const expiresMs = Math.min(
+          MAX_OPEN_LOOP_TTL_MS,
+          Math.max(DEFAULT_OPEN_LOOP_TTL_MS, revisitMs + 24 * 3_600_000),
+        );
         nextLoops.push({
           id: id(),
           title: loop.title,
           context: loop.context,
           origin: 'bootstrap',
-          revisitAt: nowMs + revisitMs,
-          expiresAt: nowMs + DEFAULT_OPEN_LOOP_TTL_MS,
+          revisitAt: nowMs + Math.min(revisitMs, expiresMs),
+          expiresAt: nowMs + expiresMs,
           status: 'open',
           createdAt: nowMs,
           updatedAt: nowMs,
@@ -343,18 +349,39 @@ export function settleProactiveRun(
 
   // Persist innerJournal / lastCheckDigest, loopUpdates, and advance checked overdue open loops
   // so remaining open loops follow natural rhythm instead of re-triggering every 5 minutes.
+  const resultLoopUpdates = Array.isArray(run.result?.proactiveLoopUpdates)
+    ? (run.result.proactiveLoopUpdates as ProactiveLoopUpdate[])
+    : undefined;
   const nextJournal =
     staged?.innerJournal ??
     staged?.nextDigest ??
     queuedBriefing?.innerJournal ??
     silentStage?.innerJournal ??
     silentStage?.nextDigest ??
+    (typeof run.result?.proactiveInnerJournal === 'string' ? run.result.proactiveInnerJournal : undefined) ??
     (typeof run.result?.nextDigest === 'string' ? run.result.nextDigest : undefined);
-  const loopUpdates = staged?.loopUpdates ?? queuedBriefing?.loopUpdates ?? silentStage?.loopUpdates;
+  const loopUpdates =
+    staged?.loopUpdates ?? queuedBriefing?.loopUpdates ?? silentStage?.loopUpdates ?? resultLoopUpdates;
   if (isHeartbeat) {
+    const isManualRun = run.request.origin?.manual === true;
     store.transaction(() => {
       const cfg = getConfig(botId);
       const qh = effectiveQuietHours(botId);
+      if (failed && !isManualRun) {
+        const failures = (cfg.consecutiveFailures ?? 0) + 1;
+        let backoffTarget = nowMs + computeFailureBackoffMs(failures);
+        if (qh.enabled && isInQuietHours(backoffTarget, qh)) {
+          backoffTarget = nextQuietWindowEndMs(backoffTarget, qh) + 5 * 60_000;
+        }
+        store.put<ProactiveConfigRecord>(proactiveConfigsTable, {
+          ...cfg,
+          version: cfg.version + 1,
+          consecutiveFailures: failures,
+          nextCheckAt: backoffTarget,
+          updatedAt: nowMs,
+        });
+        return;
+      }
       const nextNaturalWake = computeNextRhythmWakeMs({
         nowMs,
         rhythm: normalizeRhythm(cfg.rhythm, cfg.cadence),

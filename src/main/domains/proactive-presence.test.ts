@@ -7,8 +7,10 @@ import {
   computeNextRhythmWakeMs,
   isInQuietHours,
   nextDayActiveWindowMs,
+  nextQuietWindowEndMs,
   PROACTIVE_PRESENCE_CAPABILITY,
   REMOTE_ACTION_CONTRACTS,
+  resolveLocalClockMinutes,
   type ProactiveAuditLogPublic,
   type ProactiveConfigPublic,
   type QuietHoursConfig,
@@ -801,6 +803,201 @@ test('P1-2: flushDueBriefings respects chat cooldown and Unread Cap = 1', async 
     h.domains.tick?.(fakeNow);
     const pendingAfterRead = h.domains.handlers['proactive.listBriefings']({ botId: h.bot.id }) as unknown[];
     assert.equal(pendingAfterRead.length, 0, 'Briefing should deliver once cooldown and unread cap clear');
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('CR Round 2: proactive_stay_silent persists loopUpdates, async provider failure backs off, and 168h open loop does not expire early', async () => {
+  let fakeNow = Date.parse('2026-12-08T10:00:00Z');
+  const h = setupHarness({ now: () => fakeNow });
+  try {
+    // 1. P1-1: proactive_stay_silent must persist loopUpdates (not dropped by run-lifecycle)
+    const cfg0 = h.domains.handlers['proactive.getConfig']({ botId: h.bot.id }) as ProactiveConfigPublic;
+    h.domains.handlers['proactive.saveConfig']({
+      botId: h.bot.id,
+      expectedVersion: cfg0.version,
+      enabled: true,
+      checklistItems: [{ id: 'f-1', text: 'Watch deploys', enabled: true, origin: 'user', updatedAt: fakeNow }],
+      openLoops: [
+        {
+          id: 'loop-silent-close',
+          title: 'Verify staging deploy',
+          context: 'User asked to keep an eye on staging',
+          origin: 'conversation',
+          revisitAt: fakeNow + 2 * 3_600_000,
+          expiresAt: fakeNow + 5 * 86_400_000,
+          status: 'open',
+          createdAt: fakeNow,
+          updatedAt: fakeNow,
+        },
+      ],
+    });
+    h.setModelHandler(async (_run, callTool) => {
+      await callTool('proactive_stay_silent', {
+        reason: 'Staging deploy already succeeded',
+        innerJournal: 'Staging green; closed loop.',
+        loopUpdates: [{ id: 'loop-silent-close', status: 'resolved', reason: 'Deploy green' }],
+      });
+      return '';
+    });
+    const silentRun = h.domains.handlers['proactive.runCheckNow']({ botId: h.bot.id }) as { runId: string };
+    await h.runtime.runs.wait(silentRun.runId);
+    const afterSilent = h.domains.handlers['proactive.getConfig']({ botId: h.bot.id }) as ProactiveConfigPublic;
+    assert.equal(
+      (afterSilent.openLoops ?? []).filter((l) => l.status === 'open').length,
+      0,
+      'proactive_stay_silent loopUpdates must resolve open loops',
+    );
+    assert.equal(afterSilent.innerJournal, 'Staging green; closed loop.');
+
+    // 2. P1-4: Asynchronous failure inside models.execute increments consecutiveFailures and applies 2h -> 6h backoff
+    h.setModelHandler(async () => {
+      throw new Error('HTTP_429_RATE_LIMITED');
+    });
+    h.store.put('proactive_configs', { ...afterSilent, nextCheckAt: fakeNow - 1000 });
+    h.domains.tick?.(fakeNow);
+    await h.waitForLatestRun((r) => r.request.origin?.kind === 'heartbeat' && r.request.origin?.manual === false);
+    const afterFail1 = h.domains.handlers['proactive.getConfig']({ botId: h.bot.id }) as ProactiveConfigPublic;
+    assert.equal(afterFail1.consecutiveFailures, 1);
+    assert.ok(afterFail1.nextCheckAt && afterFail1.nextCheckAt >= fakeNow + 2 * 3_600_000 - 1000);
+
+    fakeNow += 2 * 3_600_000 + 60_000;
+    h.domains.tick?.(fakeNow);
+    await h.waitForLatestRun(
+      (r) =>
+        r.request.origin?.kind === 'heartbeat' && r.request.origin?.manual === false && r.createdAt >= fakeNow - 1000,
+    );
+    const afterFail2 = h.domains.handlers['proactive.getConfig']({ botId: h.bot.id }) as ProactiveConfigPublic;
+    assert.equal(afterFail2.consecutiveFailures, 2);
+    assert.ok(afterFail2.nextCheckAt && afterFail2.nextCheckAt >= fakeNow + 6 * 3_600_000 - 1000);
+
+    // 3. P1-5: Bootstrap open loop with revisitHours=168 gets expiresAt > revisitAt (never expires before revisit)
+    h.setModelHandler(async () =>
+      JSON.stringify({
+        focusItems: [{ text: 'Watch weekly billing' }],
+        openLoops: [{ title: 'Next week invoice', context: 'Due in 7 days', revisitHours: 168 }],
+        summary: 'Added 7-day open loop.',
+      }),
+    );
+    const boot = h.domains.handlers['proactive.bootstrapNow']({ botId: h.bot.id }) as { runId: string };
+    await h.runtime.runs.wait(boot.runId);
+    const afterBoot = h.domains.handlers['proactive.getConfig']({ botId: h.bot.id }) as ProactiveConfigPublic;
+    const weekLoop = (afterBoot.openLoops ?? []).find((l) => l.title === 'Next week invoice');
+    assert.ok(weekLoop);
+    assert.ok(
+      weekLoop.expiresAt > weekLoop.revisitAt,
+      'expiresAt must be strictly after revisitAt for 168h open loops',
+    );
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('CR Round 2: DST Fall-Back/Spring-Forward Quiet Hours, budget lift recovery, and briefing fallback/action dedup', async () => {
+  // P1-6: DST Fall-Back (America/New_York, 2026-10-31 23:00 EDT = 2026-11-01T03:00:00Z, 25h night)
+  const nyQh: QuietHoursConfig = {
+    enabled: true,
+    start: '22:30',
+    end: '08:00',
+    timeZone: 'America/New_York',
+    allowUrgent: true,
+  };
+  const fallBackNow = Date.parse('2026-11-01T03:00:00Z');
+  const fallBackEnd = nextQuietWindowEndMs(fallBackNow, nyQh);
+  assert.equal(isInQuietHours(fallBackEnd, nyQh), false, 'Fall-Back nextQuietWindowEndMs must exit Quiet Hours');
+  assert.equal(resolveLocalClockMinutes(fallBackEnd, nyQh.timeZone).minutes, 8 * 60);
+
+  // Spring-Forward (America/New_York, 2026-03-08 00:30 EST = 2026-03-08T05:30:00Z, 23h night)
+  const springFwdNow = Date.parse('2026-03-08T05:30:00Z');
+  const springFwdEnd = nextQuietWindowEndMs(springFwdNow, nyQh);
+  assert.equal(isInQuietHours(springFwdEnd, nyQh), false, 'Spring-Forward nextQuietWindowEndMs must exit Quiet Hours');
+  assert.equal(resolveLocalClockMinutes(springFwdEnd, nyQh.timeZone).minutes, 8 * 60);
+
+  // P2-1 & P2-3: Budget lift pulls nextCheckAt back from tomorrow; briefing falls back from archived session & dedupes action IDs
+  const fakeNow = Date.parse('2026-12-08T10:00:00Z');
+  const h = setupHarness({ now: () => fakeNow });
+  try {
+    const cfg0 = h.domains.handlers['proactive.getConfig']({ botId: h.bot.id }) as ProactiveConfigPublic;
+    const c1 = h.domains.handlers['proactive.saveConfig']({
+      botId: h.bot.id,
+      expectedVersion: cfg0.version,
+      enabled: true,
+      dailyTokenBudget: 100_000,
+      checklistItems: [{ id: 'f-1', text: 'Watch alerts', enabled: true, origin: 'user', updatedAt: fakeNow }],
+    }) as ProactiveConfigPublic;
+    h.store.put('usage_ledger', {
+      id: 'usage-1',
+      executorKind: 'bot',
+      executorId: h.bot.id,
+      trigger: 'proactive',
+      totalTokens: 120_000,
+      recordedAt: fakeNow,
+    });
+    h.store.put('proactive_configs', { ...c1, nextCheckAt: fakeNow - 1000 });
+    h.domains.tick?.(fakeNow);
+    const paused = h.domains.handlers['proactive.getConfig']({ botId: h.bot.id }) as ProactiveConfigPublic;
+    assert.ok(paused.budgetPausedDate);
+    assert.ok(paused.nextCheckAt && paused.nextCheckAt > Date.parse('2026-12-09T00:00:00Z'));
+
+    // Raising dailyTokenBudget above today's usage clears budgetPausedDate and pulls nextCheckAt back to today
+    const lifted = h.domains.handlers['proactive.saveConfig']({
+      botId: h.bot.id,
+      expectedVersion: paused.version,
+      dailyTokenBudget: 500_000,
+    }) as ProactiveConfigPublic;
+    assert.equal(lifted.budgetPausedDate, undefined);
+    assert.ok(lifted.nextCheckAt && lifted.nextCheckAt < Date.parse('2026-12-09T00:00:00Z'));
+
+    // Mark earlier budget-pause notice as read so briefing flush is not held behind Unread Cap = 1
+    const primaryRow = h.store.get<Item>('bot_sessions', h.session.id)!;
+    h.store.put('bot_sessions', { ...primaryRow, readByPrincipal: { owner: fakeNow + 1000 } });
+
+    // Briefing queued for a later-archived session with colliding action IDs -> falls back to active primary session & disambiguates IDs
+    const archivedSession = h.domains.handlers['conversations.create']({
+      botId: h.bot.id,
+      title: 'Old archived chat',
+    }) as { id: string };
+    const archivedRow = h.store.get<Item>('bot_sessions', archivedSession.id)!;
+    h.store.put('bot_sessions', { ...archivedRow, archived: true });
+    h.store.put('pending_briefings', {
+      id: 'b-col-1',
+      botId: h.bot.id,
+      sessionId: archivedSession.id,
+      sourceKind: 'heartbeat',
+      sourceKey: `heartbeat:${h.bot.id}`,
+      sourceLabel: 'Initiative',
+      title: 'Item 1',
+      summary: 'First update',
+      dataSources: ['Workspace'],
+      actions: [{ id: 'act_1', label: 'Fix 1', prompt: 'Fix first', style: 'primary' }],
+      createdAt: fakeNow - 20_000,
+      deliverAfterMs: fakeNow - 1000,
+    });
+    h.store.put('pending_briefings', {
+      id: 'b-col-2',
+      botId: h.bot.id,
+      sessionId: archivedSession.id,
+      sourceKind: 'heartbeat',
+      sourceKey: `heartbeat:${h.bot.id}`,
+      sourceLabel: 'Initiative',
+      title: 'Item 2',
+      summary: 'Second update',
+      dataSources: ['Workspace'],
+      actions: [{ id: 'act_1', label: 'Fix 2', prompt: 'Fix second', style: 'secondary' }],
+      createdAt: fakeNow - 10_000,
+      deliverAfterMs: fakeNow - 1000,
+    });
+    h.domains.tick?.(fakeNow);
+    const deliveredMsg = h.store
+      .list<Item & { sessionId?: string; uiBlocks?: Array<{ kind?: string; actions?: Array<{ id: string }> }> }>(
+        'messages',
+      )
+      .find((m) => m.sessionId === h.session.id && m.uiBlocks?.some((b) => b.kind === 'proactive_feedback'));
+    assert.ok(deliveredMsg, 'Briefing must fall back from archived session to active owner-private session');
+    const mergedActions = deliveredMsg!.uiBlocks![0]!.actions ?? [];
+    assert.equal(mergedActions.length, 2);
+    assert.notEqual(mergedActions[0]!.id, mergedActions[1]!.id, 'Colliding briefing action IDs must be disambiguated');
   } finally {
     await h.cleanup();
   }

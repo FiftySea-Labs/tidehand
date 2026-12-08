@@ -65,7 +65,8 @@ export function BotInspectorProactiveView(props: {
   const isBootstrapping = cfg?.readinessState === 'bootstrapping' || cfg?.bootstrapStatus === 'running';
   const showBootstrapFailed = enabled && cfg?.bootstrapStatus === 'failed' && !hasAnyFocus;
   const showWaitingNotice = enabled && !isBootstrapping && !hasAnyFocus;
-  const editable = Boolean(props.canEditBot && props.onSaveConfig);
+  const editable = Boolean(cfg && props.canEditBot && props.onSaveConfig);
+  const atFocusLimit = checklistItems.length >= 20;
 
   const rhythmLabel = (r: ProactiveRhythm) =>
     r === 'light'
@@ -153,7 +154,7 @@ export function BotInspectorProactiveView(props: {
 
   function handleAddFocusItem() {
     const trimmed = newFocusText.trim();
-    if (!trimmed || !editable || props.busy) return;
+    if (!trimmed || !editable || props.busy || atFocusLimit) return;
     const now = Date.now();
     const nextItems: ProactiveChecklistItem[] = [
       ...checklistItems,
@@ -379,6 +380,7 @@ export function BotInspectorProactiveView(props: {
             <TextInput
               value={newFocusText}
               onChangeText={setNewFocusText}
+              editable={!atFocusLimit && !props.busy}
               placeholder={tMobile(props.language, 'mobile.bots.proactiveFocusPlaceholder')}
               placeholderTextColor={theme.colors.muted}
               maxLength={400}
@@ -396,7 +398,7 @@ export function BotInspectorProactiveView(props: {
               }}
             />
             <Pressable
-              disabled={!newFocusText.trim() || props.busy}
+              disabled={!newFocusText.trim() || props.busy || atFocusLimit}
               onPress={handleAddFocusItem}
               style={[
                 styles.pillBtn,
@@ -406,7 +408,7 @@ export function BotInspectorProactiveView(props: {
                   borderRadius: 10,
                   backgroundColor: theme.colors.quiet,
                   borderColor: theme.colors.border,
-                  opacity: !newFocusText.trim() || props.busy ? 0.5 : 1,
+                  opacity: !newFocusText.trim() || props.busy || atFocusLimit ? 0.5 : 1,
                 },
               ]}
             >

@@ -10,7 +10,12 @@ import { STORE_TABLES } from '../../../shared/store-tables';
 import type { Bot, Session } from '../bots';
 import { id } from '../common';
 import type { PendingBriefingRecord, ProactiveConfigRecord } from '../proactive';
-import { DEFAULT_CHAT_COOLDOWN_MINUTES, hasUnreadProactiveMessage, isInChatCooldown } from './helpers';
+import {
+  DEFAULT_CHAT_COOLDOWN_MINUTES,
+  hasUnreadProactiveMessage,
+  isInChatCooldown,
+  isOwnerPrivateChatSession,
+} from './helpers';
 
 export interface FlushBriefingsDeps {
   store: Store;
@@ -92,7 +97,19 @@ export function flushDuePendingBriefings(deps: FlushBriefingsDeps, nowMs: number
         ? `**${first.title}**\n\n${first.summary}`
         : `**Briefing · ${items.length} updates collected while you were away**\n\n${lines.join('\n\n')}`;
     const dataSources = [...new Set(items.flatMap((i) => i.dataSources))].slice(0, 8);
-    const actions = items.flatMap((i) => i.actions ?? []).slice(0, 4);
+    // Disambiguate colliding action IDs across bundled briefing items so every button triggers its own prompt.
+    const seenActionIds = new Set<string>();
+    const actions = items
+      .flatMap((i) => i.actions ?? [])
+      .slice(0, 4)
+      .map((act, idx) => {
+        let nextId = act.id;
+        if (seenActionIds.has(nextId)) {
+          nextId = `${act.id}_${idx + 1}`.slice(0, 64);
+        }
+        seenActionIds.add(nextId);
+        return nextId === act.id ? act : { ...act, id: nextId };
+      });
     const block: ProactiveFeedbackUiBlock = {
       id: `proactive-briefing:${id()}`,
       kind: 'proactive_feedback',
@@ -105,8 +122,11 @@ export function flushDuePendingBriefings(deps: FlushBriefingsDeps, nowMs: number
       feedbackState: 'active',
       createdAt: nowMs,
     };
+    const storedSession = store.get<Session>(STORE_TABLES.bot_sessions, first.sessionId);
     const targetSession =
-      store.get<Session>(STORE_TABLES.bot_sessions, first.sessionId) ?? ensurePrimaryChatSession(first.botId);
+      isOwnerPrivateChatSession(storedSession) && storedSession.botId === first.botId
+        ? storedSession
+        : ensurePrimaryChatSession(first.botId);
     appendSystemChatNotice(first.botId, targetSession.id, body, [block]);
     for (const item of items) {
       store.put<PendingBriefingRecord>(pendingBriefingsTable, { ...item, deliveredAt: nowMs });

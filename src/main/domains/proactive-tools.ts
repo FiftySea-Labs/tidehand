@@ -23,6 +23,7 @@ import {
   DEFAULT_OPEN_LOOP_TTL_MS,
   earliestOpenLoopRevisitAt,
   MAX_CHECKLIST_ITEMS,
+  MAX_OPEN_LOOP_TTL_MS,
   normalizeRhythm,
   pruneOpenLoops,
 } from './proactive/helpers';
@@ -557,14 +558,15 @@ export async function executeProactiveTool(deps: {
     } else if (parsed.action === 'add_loop') {
       if (!parsed.text) throw new HostError('INVALID_FIELD', { field: 'text' });
       const revisitMs = (parsed.revisitHours ?? 12) * 3_600_000;
+      const expiresMs = Math.min(MAX_OPEN_LOOP_TTL_MS, Math.max(DEFAULT_OPEN_LOOP_TTL_MS, revisitMs + 24 * 3_600_000));
       nextLoops.push({
         id: id(),
         title: parsed.text.slice(0, 140),
         context: (parsed.context || parsed.text).slice(0, 500),
         origin: 'conversation',
         ...(run.request.target.sessionId ? { sourceSessionId: run.request.target.sessionId } : {}),
-        revisitAt: nowMs + revisitMs,
-        expiresAt: nowMs + DEFAULT_OPEN_LOOP_TTL_MS,
+        revisitAt: nowMs + Math.min(revisitMs, expiresMs),
+        expiresAt: nowMs + expiresMs,
         status: 'open',
         createdAt: nowMs,
         updatedAt: nowMs,

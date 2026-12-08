@@ -4,6 +4,7 @@ import {
   buildLegacyInboxSnapshot,
   parseRemoteSettingsOverview,
   RemoteProtocolError,
+  rhythmToCadence,
   unwrapQuietHoursResponse,
   type BotEventWaitPublic,
   type BotNotificationLevel,
@@ -160,7 +161,11 @@ export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
     }): Promise<ProactiveConfigPublic | null> => {
       const rpc = getActiveRpc();
       if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
-      return rpc.invoke<ProactiveConfigPublic>('proactive.saveConfig', input);
+      const payload =
+        input.rhythm !== undefined && input.cadence === undefined
+          ? { ...input, cadence: rhythmToCadence(input.rhythm) }
+          : input;
+      return rpc.invoke<ProactiveConfigPublic>('proactive.saveConfig', payload);
     },
     [getActiveRpc],
   );

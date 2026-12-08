@@ -306,7 +306,9 @@ export function computeNextRhythmWakeMs(params: {
 
   // Ensure the scheduled wake never lands inside Quiet Hours.
   if (quietHours?.enabled && isInQuietHours(candidateMs, quietHours)) {
-    candidateMs = nextQuietWindowEndMs(candidateMs, quietHours) + Math.abs(deterministicJitterMs(seed + 1, 10));
+    const endMs = nextQuietWindowEndMs(candidateMs, quietHours);
+    const jittered = endMs + Math.abs(deterministicJitterMs(seed + 1, 10));
+    candidateMs = isInQuietHours(jittered, quietHours) ? endMs : jittered;
   }
 
   return Math.max(nowMs + 60_000, candidateMs);
@@ -430,7 +432,35 @@ export function nextQuietWindowEndMs(nowMs: number, config: QuietHoursConfig | u
   const deltaMin = endMin > minutes ? endMin - minutes : 24 * 60 - minutes + endMin;
   // Round to the start of that target minute to keep morning delivery crisp.
   const base = Math.floor(nowMs / 60_000) * 60_000;
-  return base + Math.max(1, deltaMin) * 60_000;
+  let target = base + Math.max(1, deltaMin) * 60_000;
+
+  // Adjust for DST transitions (Fall-Back 25h night or Spring-Forward 23h night)
+  // so the returned timestamp lands accurately on local `endMin` and never inside Quiet Hours.
+  for (let pass = 0; pass < 3; pass++) {
+    const clock = resolveLocalClockMinutes(target, config.timeZone);
+    let diff = endMin - clock.minutes;
+    if (diff > 12 * 60) diff -= 24 * 60;
+    else if (diff < -12 * 60) diff += 24 * 60;
+    if (diff === 0 && !isInQuietHours(target, config)) break;
+    if (diff !== 0) {
+      const candidate = target + diff * 60_000;
+      if (candidate > nowMs && !isInQuietHours(candidate, config)) {
+        target = candidate;
+        continue;
+      }
+      // If `endMin` itself falls inside a Spring-Forward gap or still lands inside Quiet Hours, advance forward.
+      if (diff > 0) {
+        target = candidate;
+        continue;
+      }
+    }
+    if (isInQuietHours(target, config)) {
+      target += 60 * 60_000;
+    } else {
+      break;
+    }
+  }
+  return Math.max(nowMs + 60_000, target);
 }
 
 export function cadenceToIntervalMs(cadence: ProactiveCadence): number {

@@ -1,5 +1,6 @@
 import {
   cadenceToRhythm,
+  rhythmToCadence,
   type BotNotificationLevel,
   type ProactiveAuditLogPublic,
   type ProactiveConfigPublic,
@@ -86,7 +87,7 @@ export function ProactiveCheckinSubpage(props: {
     event.preventDefault();
     const trimmed = newItemText().trim();
     const current = config.data();
-    if (!trimmed || !current || props.archived) return;
+    if (!trimmed || !current || props.archived || current.checklistItems.length >= 20) return;
     const now = Date.now();
     const nextItems = [
       ...current.checklistItems,
@@ -271,7 +272,10 @@ export function ProactiveCheckinSubpage(props: {
                           { value: 'balanced', label: t('desktop.operations.proactiveRhythmBalanced') },
                           { value: 'frequent', label: t('desktop.operations.proactiveRhythmFrequent') },
                         ]}
-                        onChange={(value) => saveConfig({ rhythm: value as ProactiveRhythm })}
+                        onChange={(value) => {
+                          const nextRhythm = value as ProactiveRhythm;
+                          saveConfig({ rhythm: nextRhythm, cadence: rhythmToCadence(nextRhythm) });
+                        }}
                       />
                     </div>
                   </div>
@@ -366,6 +370,7 @@ export function ProactiveCheckinSubpage(props: {
                               type="button"
                               class="icon-button proactive-row-remove"
                               aria-label={t('common.action.delete')}
+                              disabled={action.pending()}
                               onClick={() => removeChecklistItem(item.id)}
                             >
                               <Icon name="trash" />
@@ -383,12 +388,13 @@ export function ProactiveCheckinSubpage(props: {
                       value={newItemText()}
                       placeholder={t('desktop.operations.proactiveChecklistPlaceholder')}
                       maxlength={400}
+                      disabled={cfg().checklistItems.length >= 20 || action.pending()}
                       onInput={(e) => setNewItemText(e.currentTarget.value)}
                     />
                     <button
                       type="submit"
                       class="proactive-add-btn"
-                      disabled={!newItemText().trim() || action.pending()}
+                      disabled={!newItemText().trim() || cfg().checklistItems.length >= 20 || action.pending()}
                     >
                       {t('desktop.operations.proactiveChecklistAdd')}
                     </button>

@@ -824,7 +824,9 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     pendingTurnContextCommits.delete(run.id);
     const guardrailNotices = consumeRunGuardrailNotices(store, run.id);
     const hasGuardrailNotice = Boolean(guardrailNotices.unattendedBlocked || guardrailNotices.browserAuthRequired);
-    const noUpdateStage = store.get<Item & { reason?: string; nextDigest?: string }>('flow_no_update_stage', run.id);
+    const noUpdateStage = store.get<
+      Item & { reason?: string; nextDigest?: string; innerJournal?: string; loopUpdates?: unknown[] }
+    >('flow_no_update_stage', run.id);
     if (noUpdateStage) {
       store.remove('flow_no_update_stage', run.id);
     }
@@ -867,6 +869,10 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
           noUpdate: true,
           ...(noUpdateStage?.reason ? { noUpdateReason: noUpdateStage.reason } : {}),
           ...(noUpdateStage?.nextDigest ? { nextDigest: noUpdateStage.nextDigest } : {}),
+          ...(noUpdateStage?.innerJournal ? { proactiveInnerJournal: noUpdateStage.innerJournal } : {}),
+          ...(Array.isArray(noUpdateStage?.loopUpdates) && noUpdateStage.loopUpdates.length > 0
+            ? { proactiveLoopUpdates: noUpdateStage.loopUpdates }
+            : {}),
         },
       });
       onProactiveSettle?.(run);

@@ -5,9 +5,9 @@
  */
 
 import {
+  cadenceToRhythm,
   normalizeProactiveFeedbackBlock,
   stepDownCadence,
-  stepDownRhythm,
   type ProactiveFeedbackUiBlock,
 } from '@tidehand/remote-protocol';
 import { HostError, type Data, type Item, type Store } from '../../../shared/host';
@@ -15,7 +15,7 @@ import { STORE_TABLES } from '../../../shared/store-tables';
 import type { Bots, Message } from '../bots';
 import { text } from '../common';
 import type { ProactiveConfigRecord, ProactiveFeedbackStatsRecord } from '../proactive';
-import { normalizeRhythm, pruneOpenLoops } from './helpers';
+import { pruneOpenLoops } from './helpers';
 
 const IGNORE_STREAK_THRESHOLD = 3;
 
@@ -100,9 +100,8 @@ export function handleProactiveFeedbackAction(deps: FeedbackActionDeps, input: D
       return store.transaction(() => {
         const cfg = getConfig(botId);
         const nextCadence = stepDownCadence(cfg.cadence);
-        const currentRhythm = normalizeRhythm(cfg.rhythm, cfg.cadence);
-        const nextRhythm = stepDownRhythm(currentRhythm);
-        if (nextCadence !== cfg.cadence || nextRhythm !== currentRhythm) {
+        if (nextCadence !== cfg.cadence) {
+          const nextRhythm = cadenceToRhythm(nextCadence);
           const nextRec: ProactiveConfigRecord = {
             ...cfg,
             cadence: nextCadence,
@@ -171,10 +170,13 @@ export function handleProactiveFeedbackAction(deps: FeedbackActionDeps, input: D
     if (targetBlock.sourceKind === 'heartbeat') {
       return store.transaction(() => {
         const cfg = getConfig(botId);
+        const prefixedFocusId = parseRuleId('focus');
         const focusId =
-          parseRuleId('focus') ??
+          prefixedFocusId ??
           (cfg.checklistItems.some((i) => i.id === targetBlock.sourceKey) ? targetBlock.sourceKey : undefined);
         if (focusId) {
+          const matchedItem = cfg.checklistItems.find((i) => i.id === focusId && i.enabled);
+          if (!matchedItem) return false;
           const nextItems = cfg.checklistItems.map((i) =>
             i.id === focusId ? { ...i, enabled: false, pausedReason: 'USER_PAUSED', updatedAt: nowMs } : i,
           );
@@ -188,10 +190,13 @@ export function handleProactiveFeedbackAction(deps: FeedbackActionDeps, input: D
           store.put<ProactiveConfigRecord>(proactiveConfigsTable, updated);
           return true;
         }
+        const prefixedLoopId = parseRuleId('loop');
         const loopId =
-          parseRuleId('loop') ??
+          prefixedLoopId ??
           ((cfg.openLoops ?? []).some((l) => l.id === targetBlock.sourceKey) ? targetBlock.sourceKey : undefined);
         if (loopId) {
+          const matchedLoop = (cfg.openLoops ?? []).find((l) => l.id === loopId && l.status === 'open');
+          if (!matchedLoop) return false;
           const nextLoops = (cfg.openLoops ?? []).map((l) =>
             l.id === loopId ? { ...l, status: 'dismissed' as const, updatedAt: nowMs } : l,
           );

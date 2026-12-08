@@ -271,12 +271,17 @@ export function isInChatCooldown(
     return { inCooldown: true, resumeAtMs: nowMs + Math.max(5 * 60_000, cooldownMs) };
   }
 
-  const session = resolvePrimaryChatSession(store, botId);
-  if (!session) return { inCooldown: false };
+  const ownerSessionIds = new Set(
+    store
+      .list<Session>(STORE_TABLES.bot_sessions)
+      .filter((s) => s.botId === botId && isOwnerPrivateChatSession(s))
+      .map((s) => s.id),
+  );
+  if (ownerSessionIds.size === 0) return { inCooldown: false };
 
   const recentUserMsgs = store
     .list<Message>(STORE_TABLES.messages)
-    .filter((m) => m.botId === botId && m.sessionId === session.id && m.role === 'user')
+    .filter((m) => m.botId === botId && ownerSessionIds.has(m.sessionId) && m.role === 'user')
     .sort((a, b) => b.createdAt - a.createdAt);
   const lastUserMessageAt = recentUserMsgs[0]?.createdAt;
   if (cooldownMs > 0 && typeof lastUserMessageAt === 'number' && nowMs - lastUserMessageAt < cooldownMs) {
@@ -340,8 +345,9 @@ export function buildProactiveContextPacket(params: {
   dailyCap: number;
   lastUserMessageAt?: number;
   hasUnreadProactive: boolean;
+  timeZone?: string;
 }): ProactiveContextPacket {
-  const { store, bot, nowMs, todayReachOuts, dailyCap, lastUserMessageAt, hasUnreadProactive } = params;
+  const { store, bot, nowMs, todayReachOuts, dailyCap, lastUserMessageAt, hasUnreadProactive, timeZone } = params;
 
   // 1. Recent 48h primary chat excerpt
   const session = resolvePrimaryChatSession(store, bot.id);
@@ -457,6 +463,7 @@ export function buildProactiveContextPacket(params: {
     hour: '2-digit',
     minute: '2-digit',
     hour12: false,
+    ...(timeZone ? { timeZone } : {}),
   });
   const idleHours =
     typeof lastUserMessageAt === 'number'
