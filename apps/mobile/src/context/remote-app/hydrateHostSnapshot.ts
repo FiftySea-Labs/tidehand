@@ -30,7 +30,7 @@ import {
 import type { MobileBotGroup, MobileGroupChat, MobileSidebarPrefs } from '../../features/groups/groupChatStore';
 import { useRosterPrefsStore } from '../../features/groups/rosterPrefsStore';
 import type { createMultiHostPool } from '../../features/hosts/hostPool';
-import { createNativePushSealBridge, resolveNativePushToken } from '../../features/notifications/nativePushToken';
+import { type createNativePushSealBridge, resolveNativePushToken } from '../../features/notifications/nativePushToken';
 import { registerHostSealedPush, type PushRegistrationStatus } from '../../features/notifications/pushRegistration';
 import type { MobileLanguage } from '../../i18n';
 import {
@@ -293,7 +293,7 @@ export async function commitHostSnapshotAndOpenFirstBot(params: {
     if (opened.activeSessionId) {
       params.activeBotSessionRef.current.set(firstBotId, opened.activeSessionId);
     }
-    if (opened.activeRuns?.length) {
+    if (opened.activeRuns) {
       params.hydrateBotActiveRuns(firstBotId, opened.activeRuns, opened.activeSessionId, rpc);
     }
     if (opened.activeSessionId && opened.page) {
@@ -365,22 +365,4 @@ export function partitionHydratedBotRuns(
   return { seeded, pausedQueuedBySession, topicsToSubscribe, topicsToUnsubscribe };
 }
 
-export function mergeHydratedPausedQueuedRuns(
-  prev: Record<string, Array<{ runId: string; text: string; restorePaused?: boolean }>>,
-  incomingBySession: ReadonlyMap<string, Array<{ runId: string; text: string; restorePaused?: boolean }>>,
-): Record<string, Array<{ runId: string; text: string; restorePaused?: boolean }>> {
-  const next = { ...prev };
-  for (const [sid, incoming] of incomingBySession) {
-    const byId = new Map((next[sid] ?? []).map((entry) => [entry.runId, entry]));
-    for (const entry of incoming) {
-      const prevEntry = byId.get(entry.runId);
-      byId.set(entry.runId, {
-        runId: entry.runId,
-        text: entry.text || prevEntry?.text || '',
-        restorePaused: true,
-      });
-    }
-    next[sid] = [...byId.values()];
-  }
-  return next;
-}
+export { mergeHydratedPausedQueuedRuns } from './helpers';

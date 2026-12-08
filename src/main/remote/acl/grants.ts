@@ -6,7 +6,7 @@ import {
   isNonOwnerChannelOrigin,
   isNonOwnerRun,
 } from '../../policy/trusted-policy';
-import { isHighRiskAttentionDetails } from '../guardrails';
+import { isHighRiskAttentionDetails, isRemotePrivilegeElevationAllowed } from '../guardrails';
 import {
   buildFailClosedPolicy,
   OWNER_PRINCIPAL_ID,
@@ -417,6 +417,7 @@ export function projectEffectiveAcl(policy: PrincipalAclPolicy, store: Store): E
     preset: policy.preset,
     aclVersion: policy.version,
     isOwner: owner,
+    allowRemotePrivilegeElevation: isRemotePrivilegeElevationAllowed(store),
     botModes,
     groupModes,
     flowModes,

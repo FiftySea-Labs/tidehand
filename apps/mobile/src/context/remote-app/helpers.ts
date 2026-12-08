@@ -298,3 +298,64 @@ export function persistOpenedBotSnapshots(params: {
     );
   }
 }
+
+export function mergeHydratedPausedQueuedRuns(
+  prev: Record<string, Array<{ runId: string; text: string; restorePaused?: boolean }>>,
+  incomingBySession: ReadonlyMap<string, Array<{ runId: string; text: string; restorePaused?: boolean }>>,
+  reconciledSessionIds?: Iterable<string>,
+): Record<string, Array<{ runId: string; text: string; restorePaused?: boolean }>> {
+  const sessionsToReconcile = new Set<string>(incomingBySession.keys());
+  if (reconciledSessionIds) {
+    for (const sid of reconciledSessionIds) {
+      if (sid) sessionsToReconcile.add(sid);
+    }
+  }
+  if (sessionsToReconcile.size === 0) return prev;
+
+  let anyChanged = false;
+  const next = { ...prev };
+  for (const sid of sessionsToReconcile) {
+    const existing = prev[sid] ?? [];
+    const incoming = incomingBySession.get(sid) ?? [];
+    const incomingIds = new Set(incoming.map((entry) => entry.runId));
+    const prevById = new Map(existing.map((entry) => [entry.runId, entry]));
+
+    let sessionChanged = false;
+    const reconciled: Array<{ runId: string; text: string; restorePaused?: boolean }> = [];
+    const seenIds = new Set<string>();
+    for (const entry of existing) {
+      if (entry.restorePaused && !incomingIds.has(entry.runId)) {
+        sessionChanged = true;
+        continue;
+      }
+      reconciled.push(entry);
+      seenIds.add(entry.runId);
+    }
+
+    for (const entry of incoming) {
+      const prevEntry = prevById.get(entry.runId);
+      const mergedEntry = {
+        runId: entry.runId,
+        text: entry.text || prevEntry?.text || '',
+        restorePaused: true,
+      };
+      if (seenIds.has(entry.runId)) {
+        const idx = reconciled.findIndex((item) => item.runId === entry.runId);
+        if (idx >= 0 && (reconciled[idx]!.text !== mergedEntry.text || reconciled[idx]!.restorePaused !== true)) {
+          reconciled[idx] = mergedEntry;
+          sessionChanged = true;
+        }
+      } else {
+        reconciled.push(mergedEntry);
+        seenIds.add(entry.runId);
+        sessionChanged = true;
+      }
+    }
+
+    if (sessionChanged) {
+      next[sid] = reconciled;
+      anyChanged = true;
+    }
+  }
+  return anyChanged ? next : prev;
+}

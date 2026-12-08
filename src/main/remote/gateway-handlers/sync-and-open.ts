@@ -77,8 +77,12 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
         ? input.ifNoneMatchSessionId.trim()
         : undefined;
 
+    const origin = ctx.buildAuthoritativeOrigin(device, policy);
     const sessionsRes = await ctx
-      .invokeHostAction('conversations.list', includeArchived ? { botId, includeArchived: true } : { botId })
+      .invokeHostAction(
+        'conversations.list',
+        includeArchived ? { botId, includeArchived: true, origin } : { botId, origin },
+      )
       .catch(() => ({
         ok: false as const,
         error: { code: 'APPLICATION_ERROR' },
@@ -175,11 +179,7 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
     const projectedPageForEtag = rawPage ? projectRemoteResult('conversations.page', rawPage) : null;
     const etag = projectedPageForEtag ? ctx.computePayloadEtag(projectedPageForEtag) : undefined;
     const pageUnchanged = Boolean(
-      activeSessionId &&
-        etag &&
-        ifNoneMatch &&
-        ifNoneMatch === etag &&
-        (!ifNoneMatchSessionId || ifNoneMatchSessionId === activeSessionId),
+      activeSessionId && etag && ifNoneMatch && ifNoneMatch === etag && ifNoneMatchSessionId === activeSessionId,
     );
 
     // Auto-subscribe to this BOT's session stream and any currently active runs.

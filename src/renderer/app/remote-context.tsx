@@ -63,17 +63,26 @@ export function RemoteContextProvider(
     canElevatePrivilege: () => {
       const host = props.activeHost();
       if (!host) return true;
-      return props.canManage() && Boolean(host.capabilities?.includes(REMOTE_PRIVILEGE_ELEVATE_CAPABILITY));
+      return (
+        props.canManage() &&
+        host.effectiveAcl?.allowRemotePrivilegeElevation !== false &&
+        Boolean(host.capabilities?.includes(REMOTE_PRIVILEGE_ELEVATE_CAPABILITY))
+      );
     },
     canManageWorkspaceSkillTrust: () => {
       const host = props.activeHost();
       if (!host) return true;
-      return props.canManage() && Boolean(host.capabilities?.includes(WORKSPACE_SKILL_TRUST_CAPABILITY));
+      return (
+        props.canManage() &&
+        host.effectiveAcl?.allowRemotePrivilegeElevation !== false &&
+        Boolean(host.capabilities?.includes(WORKSPACE_SKILL_TRUST_CAPABILITY))
+      );
     },
     switchToLocal: props.onSwitchToLocal,
     notifyRemoteReadOnly,
     notifyPrivilegeElevationUnavailable: () => {
-      if (!props.canManage()) {
+      const host = props.activeHost();
+      if (!props.canManage() || host?.effectiveAcl?.allowRemotePrivilegeElevation === false) {
         notifyRemoteReadOnly(t('desktop.execution.elevatingPermissionPolicyCanOnly'));
         return;
       }

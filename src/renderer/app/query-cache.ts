@@ -1,4 +1,4 @@
-import type { WorkspaceFrameDocument } from '@tidehand/remote-protocol';
+import { normalizeMessageTriggerMeta, type WorkspaceFrameDocument } from '@tidehand/remote-protocol';
 import type { Data } from '../../shared/host';
 
 const MAX_ENTRIES_PER_HOST = 256;
@@ -250,13 +250,17 @@ export function hydrateQueryCacheFromOfflineDocument(
     }
     byBot.set(snap.botId, list);
 
-    const items = (snap.messages ?? []).map((m, idx) => ({
-      id: m.id,
-      seq: idx + 1,
-      role: m.role,
-      text: m.text,
-      createdAt: m.createdAt,
-    }));
+    const items = (snap.messages ?? []).map((m, idx) => {
+      const trigger = normalizeMessageTriggerMeta(m.trigger);
+      return {
+        id: m.id,
+        seq: idx + 1,
+        role: m.role,
+        text: m.text,
+        createdAt: m.createdAt,
+        ...(trigger ? { trigger } : {}),
+      };
+    });
     setQueryCacheEntry(
       'conversations.page',
       stableQueryKey({ botId: snap.botId, sessionId: snap.sessionId, limit: 50 }),

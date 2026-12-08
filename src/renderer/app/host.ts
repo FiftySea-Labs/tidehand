@@ -18,8 +18,13 @@ import {
   stabilizeQueryData,
 } from './query-stabilizer';
 
+type InvokeResultWithMeta<T = unknown> = {
+  value: T;
+  offlineFallback: boolean;
+};
+
 const invalidation = new EventTarget();
-const inflightInvokes = new Map<string, Promise<unknown>>();
+const inflightInvokes = new Map<string, Promise<InvokeResultWithMeta<unknown>>>();
 const CACHE_PURGE_ERROR_CODES = new Set([
   'ACL_FORBIDDEN',
   'DEVICE_REVOKED',
@@ -51,28 +56,36 @@ export class HostFailure extends Error {
   }
 }
 
+async function invokeWithMeta<T = unknown>(action: string, input?: Data): Promise<InvokeResultWithMeta<T>> {
+  const bridge = desktopBridge();
+  if (!bridge) throw new HostFailure('UNAVAILABLE');
+  const response = await bridge.invoke(action, input);
+  if (!response.ok) throw new HostFailure(response.error.code, response.error.details);
+  return {
+    value: response.value as T,
+    offlineFallback: response.offlineFallback === true,
+  };
+}
+
 export async function invoke<K extends CoreHostActionName>(
   action: K,
   input?: CoreHostActionSchemaMap[K]['input'],
 ): Promise<CoreHostActionSchemaMap[K]['output']>;
 export async function invoke<T = unknown>(action: string, input?: Data): Promise<T>;
 export async function invoke<T = unknown>(action: string, input?: Data): Promise<T> {
-  const bridge = desktopBridge();
-  if (!bridge) throw new HostFailure('UNAVAILABLE');
-  const response = await bridge.invoke(action, input);
-  if (!response.ok) throw new HostFailure(response.error.code, response.error.details);
-  return response.value as T;
+  const { value } = await invokeWithMeta<T>(action, input);
+  return value;
 }
 
 /**
  * Coalesces identical concurrent read queries (e.g., multiple subscribers invoking
  * `runs.list {}` or `attention.list {}` on the same change tick) into one IPC round-trip.
  */
-function invokeCoalesced<T>(action: string, input: Data, key: string): Promise<T> {
+function invokeCoalesced<T>(action: string, input: Data, key: string): Promise<InvokeResultWithMeta<T>> {
   const dedupeKey = `${action}\u0000${key}`;
   const existing = inflightInvokes.get(dedupeKey);
-  if (existing) return existing as Promise<T>;
-  const promise = invoke<T>(action, input).finally(() => {
+  if (existing) return existing as Promise<InvokeResultWithMeta<T>>;
+  const promise = invokeWithMeta<T>(action, input).finally(() => {
     if (inflightInvokes.get(dedupeKey) === promise) {
       inflightInvokes.delete(dedupeKey);
     }
@@ -94,6 +107,67 @@ export interface HostQueryOptions {
   cache?: 'swr' | 'none';
   /** Optional reactive gate that defers individual RPCs while a composite hydration is in flight. */
   deferFetch?: () => boolean;
+}
+
+export interface HostQueryState<T> {
+  key?: string;
+  data?: T;
+  error?: unknown;
+  loading: boolean;
+}
+
+/**
+ * Applies a resolved host query response to `query-cache.ts` and the current
+ * reactive query state, ensuring degraded `offlineFallback` responses never
+ * clobber live SWR entries or mounted live state.
+ */
+export function reconcileHostQueryResponse<T>(params: {
+  action: string;
+  paramsKey: string;
+  scope: string;
+  scopedKey: string;
+  swrEnabled: boolean;
+  raw: T;
+  offlineFallback: boolean;
+  prev: HostQueryState<T>;
+}): HostQueryState<T> {
+  const { action, paramsKey, scope, scopedKey, swrEnabled, raw, offlineFallback, prev } = params;
+  if (offlineFallback) {
+    const existingCached = swrEnabled ? getQueryCacheEntry<T>(action, paramsKey, scope) : undefined;
+    if (existingCached && !existingCached.fromOfflineDisk) {
+      if (prev.key === scopedKey && prev.data !== undefined && prev.error === undefined && !prev.loading) {
+        return prev;
+      }
+      const stabilized =
+        prev.key === scopedKey && prev.data !== undefined
+          ? stabilizeQueryData(prev.data, existingCached.data)
+          : existingCached.data;
+      return { key: scopedKey, data: stabilized, loading: false };
+    }
+    if (prev.key === scopedKey && prev.data !== undefined) {
+      return prev.loading || prev.error !== undefined ? { key: scopedKey, data: prev.data, loading: false } : prev;
+    }
+    if (swrEnabled) {
+      setQueryCacheEntry(action, paramsKey, raw, {
+        hostScope: scope,
+        freshUntil: 0,
+        fromOfflineDisk: true,
+        onlyIfEmpty: true,
+        notify: false,
+      });
+    }
+    return { key: scopedKey, data: raw, loading: false };
+  }
+
+  if (swrEnabled) {
+    setQueryCacheEntry(action, paramsKey, raw, { hostScope: scope, notify: false });
+  }
+  const hasPrevForKey = prev.key === scopedKey && prev.data !== undefined;
+  const stabilized = hasPrevForKey ? stabilizeQueryData(prev.data, raw) : raw;
+  if (prev.key === scopedKey && prev.data === stabilized && prev.error === undefined && !prev.loading) {
+    return prev;
+  }
+  return { key: scopedKey, data: stabilized, loading: false };
 }
 
 export function createHostQuery<T>(
@@ -231,20 +305,21 @@ export function createHostQuery<T>(
       }
 
       void invokeCoalesced<T>(action, input, scopedKey).then(
-        (raw) => {
+        ({ value: raw, offlineFallback }) => {
           if (version !== lastVersion) return;
           if (getQueryCacheHostScope() !== scope) return;
-          if (swrEnabled) {
-            setQueryCacheEntry(action, paramsKey, raw, { hostScope: scope, notify: false });
-          }
-          setState((prev) => {
-            const hasPrevForKey = prev.key === scopedKey && prev.data !== undefined;
-            const stabilized = hasPrevForKey ? stabilizeQueryData(prev.data, raw) : raw;
-            if (prev.key === scopedKey && prev.data === stabilized && prev.error === undefined && !prev.loading) {
-              return prev;
-            }
-            return { key: scopedKey, data: stabilized, loading: false };
-          });
+          setState((prev) =>
+            reconcileHostQueryResponse({
+              action,
+              paramsKey,
+              scope,
+              scopedKey,
+              swrEnabled,
+              raw,
+              offlineFallback,
+              prev,
+            }),
+          );
         },
         (error: unknown) => {
           if (version !== lastVersion) return;

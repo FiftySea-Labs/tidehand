@@ -962,7 +962,9 @@ export function createRemoteService(options: RemoteServiceOptions) {
 
     'remote.setAllowPrivilegeElevation': async (input) => {
       if (typeof input.enabled !== 'boolean') throw new HostError('INVALID_INPUT');
-      return commitSettings({ allowRemotePrivilegeElevation: input.enabled }, input);
+      const state = commitSettings({ allowRemotePrivilegeElevation: input.enabled }, input);
+      options.gateway.notifyAclChanged();
+      return state;
     },
 
     'remote.setHostName': async (input) => {

@@ -129,7 +129,11 @@ export function canElevateRemotePrivilege(
   acl: EffectiveAclView | null | undefined,
   hostCapabilities: ReadonlySet<string>,
 ): boolean {
-  return Boolean(acl?.isOwner) && hostCapabilities.has(REMOTE_PRIVILEGE_ELEVATE_CAPABILITY);
+  return (
+    Boolean(acl?.isOwner) &&
+    acl?.allowRemotePrivilegeElevation !== false &&
+    hostCapabilities.has(REMOTE_PRIVILEGE_ELEVATE_CAPABILITY)
+  );
 }
 
 export function canEditSchedulesOnHost(
@@ -187,7 +191,11 @@ export function canTrustWorkspaceSkillsOnHost(
   acl: EffectiveAclView | null | undefined,
   hostCapabilities: ReadonlySet<string>,
 ): boolean {
-  return hostCapabilities.has(WORKSPACE_SKILL_TRUST_CAPABILITY) && isOwnerAcl(acl);
+  return (
+    hostCapabilities.has(WORKSPACE_SKILL_TRUST_CAPABILITY) &&
+    isOwnerAcl(acl) &&
+    acl?.allowRemotePrivilegeElevation !== false
+  );
 }
 
 export function canBrowseWorkspaceTreeOnHost(

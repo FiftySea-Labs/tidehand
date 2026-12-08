@@ -159,7 +159,7 @@ export function App() {
       hostId: activeHostId(),
       hostSignatures: remoteHosts().map((h) => ({
         hostId: h.hostId,
-        aclSig: `${h.effectiveAcl?.aclVersion ?? -1}:${h.effectiveAcl?.preset ?? ''}:${h.effectiveAcl?.isOwner ? '1' : '0'}`,
+        aclSig: JSON.stringify(h.effectiveAcl ?? null),
       })),
       revokedHostId: remoteClientsState()?.lastRevokedHostId,
     }),
