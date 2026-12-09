@@ -355,6 +355,7 @@ export function FlowInspector(props: {
                     <InspectorCapabilitiesSummary
                       embedded
                       executor={executor()}
+                      permissionPolicy={policy()}
                       archived={props.flow.archived}
                       allowShell={props.flow.allowShell === true}
                       browserProfile={props.flow.browserProfile}
@@ -598,6 +599,7 @@ export function FlowInspector(props: {
               <ErrorNotice error={action.error()} />
               <InspectorCapabilitiesSubpage
                 executor={executor()}
+                permissionPolicy={policy()}
                 archived={props.flow.archived}
                 allowShell={props.flow.allowShell === true}
                 browserProfile={props.flow.browserProfile}

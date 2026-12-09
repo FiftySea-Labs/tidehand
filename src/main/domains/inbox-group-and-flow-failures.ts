@@ -21,6 +21,56 @@ type ScheduleBotSessionRow = Item & {
   archived?: boolean;
 };
 
+export type RunBrowserAuthPayload = {
+  profileKey?: string;
+  profileName?: string;
+  domain?: string;
+  url?: string;
+};
+
+export type RunUnattendedBlockedPayload = {
+  toolName?: string;
+  domain?: string;
+  reason?: string;
+};
+
+/**
+ * Extracts structured browser-auth / unattended-approval guardrail signals
+ * attached to a run's settlement result so BOT and Flow Inbox collectors
+ * surface them even when the run settled with `status: 'succeeded'`.
+ */
+export function extractRunGuardrailSignals(run: Run): {
+  hasUnattendedBlock: boolean;
+  hasBrowserAuth: boolean;
+  browserAuth: RunBrowserAuthPayload | undefined;
+  unattended: RunUnattendedBlockedPayload | undefined;
+  guardrailSummary: string | undefined;
+  fingerprintSuffix: 'auth' | 'block' | 'err';
+} {
+  const browserAuth = run.result?.browserAuthRequired as RunBrowserAuthPayload | undefined;
+  const unattended = run.result?.unattendedBlocked as RunUnattendedBlockedPayload | undefined;
+  const hasBrowserAuth = Boolean(browserAuth);
+  const hasUnattendedBlock = Boolean(unattended);
+  const guardrailSummary = hasBrowserAuth
+    ? clip(
+        browserAuth?.domain
+          ? `${browserAuth.domain} requires sign-in (${browserAuth.profileName ?? browserAuth.profileKey ?? 'Browser'})`
+          : `Browser sign-in required (${browserAuth?.profileName ?? browserAuth?.profileKey ?? 'Browser'})`,
+      )
+    : hasUnattendedBlock
+      ? clip(`Blocked unattended action (${unattended?.toolName ?? 'approval'})`)
+      : undefined;
+  const fingerprintSuffix = hasBrowserAuth ? 'auth' : hasUnattendedBlock ? 'block' : 'err';
+  return {
+    hasUnattendedBlock,
+    hasBrowserAuth,
+    browserAuth,
+    unattended,
+    guardrailSummary,
+    fingerprintSuffix,
+  };
+}
+
 function formatSwitchOfferLabel(switchOffer: NonNullable<Run['switchOffer']>): string {
   return (
     switchOffer.candidate?.modelName || switchOffer.candidate?.modelId || switchOffer.routeName || 'Fallback model'
@@ -202,9 +252,11 @@ export function collectGroupAndScheduleRunFailures(ctx: InboxSourceContext, runs
     const botName = ctx.botNames.get(botId) ?? botId;
     const at = typeof run.endedAt === 'number' ? run.endedAt : run.createdAt;
     const isFailure = run.status === 'failed' || run.status === 'interrupted' || run.status === 'partial';
-    if (!isFailure) continue;
+    const { hasUnattendedBlock, hasBrowserAuth, browserAuth, unattended, guardrailSummary, fingerprintSuffix } =
+      extractRunGuardrailSignals(run);
+    if (!isFailure && !hasUnattendedBlock && !hasBrowserAuth) continue;
 
-    if (run.switchOffer && !run.needsVerification) {
+    if (isFailure && run.switchOffer && !run.needsVerification) {
       const switchOffer = run.switchOffer;
       items.push({
         id: makeInboxItemId('switch_offer', run.id),
@@ -245,9 +297,13 @@ export function collectGroupAndScheduleRunFailures(ctx: InboxSourceContext, runs
       continue;
     }
 
-    const summary = clip(
-      run.errorDetail?.protocolMessage || run.errorDetail?.reason || run.error || `Scheduled run ${run.status}`,
-    );
+    const summary =
+      guardrailSummary ??
+      clip(run.errorDetail?.protocolMessage || run.errorDetail?.reason || run.error || `Scheduled run ${run.status}`);
+    const fingerprint =
+      hasBrowserAuth || hasUnattendedBlock
+        ? `run:${run.id}:${run.status}:${fingerprintSuffix}`
+        : `run:${run.id}:${run.status}`;
     items.push({
       id: makeInboxItemId('failed_bot_turn', sessionId),
       kind: 'failed_bot_turn',
@@ -255,7 +311,7 @@ export function collectGroupAndScheduleRunFailures(ctx: InboxSourceContext, runs
       ref: sessionId,
       createdAt: run.createdAt,
       updatedAt: at,
-      fingerprint: `run:${run.id}:${run.status}`,
+      fingerprint,
       availability: 'all',
       blocking: false,
       batchActions: ['dismiss'],
@@ -276,6 +332,8 @@ export function collectGroupAndScheduleRunFailures(ctx: InboxSourceContext, runs
         status: run.status,
         error: run.error,
         errorDetail: run.errorDetail,
+        ...(browserAuth ? { browserAuthRequired: browserAuth } : {}),
+        ...(unattended ? { unattendedBlocked: unattended } : {}),
       },
     });
   }

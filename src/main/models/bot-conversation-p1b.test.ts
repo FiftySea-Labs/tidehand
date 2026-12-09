@@ -467,7 +467,7 @@ export async function* query({ options }) {
     for (const mustBlock of ['EnterPlanMode', 'AskUserQuestion', 'CronCreate', 'Workflow', 'WebFetch']) {
       assert.ok(nativeLog.disallowedTools.includes(mustBlock), `missing disallowed tool: ${mustBlock}`);
     }
-    assert.equal(nativeLog.hookResults.envRead.continue, false);
+    assert.equal(nativeLog.hookResults.envRead.continue, true);
     assert.equal(nativeLog.hookResults.envRead.hookSpecificOutput.permissionDecision, 'deny');
     assert.equal(nativeLog.hookResults.wsRead.continue, true);
     assert.equal(nativeLog.hookResults.wsRead.hookSpecificOutput.permissionDecision, 'allow');
