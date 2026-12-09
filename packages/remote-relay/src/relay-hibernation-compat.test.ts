@@ -216,3 +216,174 @@ test('AC-CF-GOV-1: createRelayTransportLink enters standby on hostOnline=false a
     await relay.close();
   }
 });
+
+test('AC-RTR-1..3 (Node Relay): same-key Ed25519 host token recovery, anti-replay, squatting rejection, non-revoked rotation presence, and resilient 4410 close', async () => {
+  const relay = await startRelayServer({ host: '127.0.0.1', port: 0, requireRegisterSignature: false });
+  try {
+    const hostId = 'host-node-recover-01';
+    const seed = nodeCryptoProvider.randomBytes(32);
+    const hostPubKey = encodeBase64Url(nodeCryptoProvider.ed25519PublicKey(seed));
+    const baseTs = Date.now() - 5_000;
+
+    const proof1 = signHostRegistration(nodeCryptoProvider, seed, { hostId, hostPubKey, ts: baseTs });
+    const reg1 = await fetch(new URL('/v1/hosts/register', relay.httpUrl), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ hostId, ...proof1 }),
+    });
+    assert.equal(reg1.status, 201);
+    const { hostToken: token1 } = (await reg1.json()) as { hostToken: string };
+
+    // Replay of identical proof1, unsigned re-register, and different key must all be rejected with 403.
+    const replayRes = await fetch(new URL('/v1/hosts/register', relay.httpUrl), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ hostId, ...proof1 }),
+    });
+    assert.equal(replayRes.status, 403);
+
+    const unsignedRes = await fetch(new URL('/v1/hosts/register', relay.httpUrl), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ hostId }),
+    });
+    assert.equal(unsignedRes.status, 403);
+
+    const otherSeed = nodeCryptoProvider.randomBytes(32);
+    const otherPub = encodeBase64Url(nodeCryptoProvider.ed25519PublicKey(otherSeed));
+    const otherProof = signHostRegistration(nodeCryptoProvider, otherSeed, {
+      hostId,
+      hostPubKey: otherPub,
+      ts: baseTs + 500,
+    });
+    const squatRes = await fetch(new URL('/v1/hosts/register', relay.httpUrl), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ hostId, ...otherProof }),
+    });
+    assert.equal(squatRes.status, 403);
+
+    // Connect host and an online device to verify token rotation does NOT broadcast spurious `reason: 'revoked'`.
+    const wsHost = new WebSocket(relay.wsUrl, { headers: { authorization: `Bearer ${token1}` } });
+    await new Promise<void>((resolve, reject) => {
+      wsHost.once('message', () => resolve());
+      wsHost.once('error', reject);
+    });
+    const observerToken = formatSelfRoutingToken('device', hostId, 'observer_device_token_123456');
+    await fetch(new URL('/v1/peers/admit-batch', relay.httpUrl), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token1}` },
+      body: JSON.stringify({ peers: [{ deviceId: 'dev-observer', tokenHash: sha256Hex(observerToken) }] }),
+    });
+    const wsObserver = new WebSocket(`${relay.wsUrl}?token=${encodeURIComponent(observerToken)}`);
+    const observerMessages: Array<{ kind?: string; payload?: Record<string, unknown> }> = [];
+    await new Promise<void>((resolve, reject) => {
+      wsObserver.on('message', (raw) => {
+        const parsed = JSON.parse(raw.toString('utf8')) as { kind?: string; payload?: Record<string, unknown> };
+        observerMessages.push(parsed);
+        if (parsed.kind === 'registered') resolve();
+      });
+      wsObserver.once('error', reject);
+    });
+
+    // Same key with strictly newer ts recovers & rotates hostToken cleanly without broadcasting `revoked`.
+    const hostClosedCode = new Promise<number>((resolve) => wsHost.once('close', (code) => resolve(code)));
+    const proof2 = signHostRegistration(nodeCryptoProvider, seed, { hostId, hostPubKey, ts: baseTs + 1_000 });
+    const recoverRes = await fetch(new URL('/v1/hosts/register', relay.httpUrl), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ hostId, ...proof2 }),
+    });
+    assert.equal(recoverRes.status, 200);
+    const recovered = (await recoverRes.json()) as { hostToken: string; rotated?: boolean };
+    assert.equal(recovered.rotated, true);
+    assert.notEqual(recovered.hostToken, token1);
+    assert.equal(await hostClosedCode, 4409);
+    await new Promise((r) => setTimeout(r, 30));
+    const spuriousRevoked = observerMessages.filter(
+      (m) => m.kind === 'presence' && m.payload?.peerId === hostId && m.payload?.reason === 'revoked',
+    );
+    assert.equal(spuriousRevoked.length, 0, 'host token rotation must not broadcast revoked presence');
+    wsObserver.close();
+
+    // Legacy unsigned host (no pubKeyHash) cannot rotate via signed proof.
+    const legacyHostId = 'host-node-legacy-01';
+    const legacyReg = await fetch(new URL('/v1/hosts/register', relay.httpUrl), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ hostId: legacyHostId }),
+    });
+    assert.equal(legacyReg.status, 201);
+    const legacyProof = signHostRegistration(nodeCryptoProvider, seed, {
+      hostId: legacyHostId,
+      hostPubKey,
+      ts: baseTs + 2_000,
+    });
+    const legacyRotateRes = await fetch(new URL('/v1/hosts/register', relay.httpUrl), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ hostId: legacyHostId, ...legacyProof }),
+    });
+    assert.equal(legacyRotateRes.status, 403);
+
+    // Admit then revoke a device while offline; reconnecting with its revoked token receives WS close 4410.
+    const devToken = formatSelfRoutingToken('device', hostId, 'node_offline_revoke_token_1234');
+    const admitRes = await fetch(new URL('/v1/peers/admit-batch', relay.httpUrl), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${recovered.hostToken}` },
+      body: JSON.stringify({ peers: [{ deviceId: 'dev-revoked-node', tokenHash: sha256Hex(devToken) }] }),
+    });
+    assert.equal(admitRes.status, 200);
+
+    const revokeRes = await fetch(new URL('/v1/peers/revoke', relay.httpUrl), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${recovered.hostToken}` },
+      body: JSON.stringify({ deviceId: 'dev-revoked-node' }),
+    });
+    assert.equal(revokeRes.status, 200);
+
+    const revokedCloseCode = await new Promise<number>((resolve, reject) => {
+      const ws = new WebSocket(`${relay.wsUrl}?token=${encodeURIComponent(devToken)}`);
+      ws.once('close', (code) => resolve(code));
+      ws.once('error', reject);
+    });
+    assert.equal(revokedCloseCode, 4410);
+
+    // Raw upgrade followed immediately by an unmasked malformed WebSocket frame must not crash the relay.
+    const { connect } = await import('node:net');
+    const wsParsed = new URL(`${relay.wsUrl}?token=${encodeURIComponent(devToken)}`);
+    await new Promise<void>((resolve) => {
+      const rawSocket = connect(Number(wsParsed.port), wsParsed.hostname, () => {
+        const reqHead =
+          `GET ${wsParsed.pathname}${wsParsed.search} HTTP/1.1\r\n` +
+          `Host: ${wsParsed.host}\r\n` +
+          `Upgrade: websocket\r\n` +
+          `Connection: Upgrade\r\n` +
+          `Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n` +
+          `Sec-WebSocket-Version: 13\r\n\r\n`;
+        rawSocket.write(Buffer.concat([Buffer.from(reqHead, 'utf8'), Buffer.from([0x81, 0x02, 0x68, 0x69])]));
+      });
+      rawSocket.on('error', () => resolve());
+      rawSocket.on('close', () => resolve());
+      // real-wait: bounded fallback timeout if malformed-frame socket does not close immediately
+      setTimeout(() => {
+        rawSocket.destroy();
+        resolve();
+      }, 300);
+    });
+    const healthAfterMalformed = await fetch(new URL('/v1/health', relay.httpUrl));
+    assert.equal(healthAfterMalformed.status, 200);
+
+    // Revoked host cannot be revived with a strictly newer same-key Ed25519 proof.
+    relay.store.revokePeer(hostId, hostId);
+    const reviveProof = signHostRegistration(nodeCryptoProvider, seed, { hostId, hostPubKey, ts: baseTs + 3_000 });
+    const reviveRes = await fetch(new URL('/v1/hosts/register', relay.httpUrl), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ hostId, ...reviveProof }),
+    });
+    assert.equal(reviveRes.status, 403);
+  } finally {
+    await relay.close();
+  }
+});

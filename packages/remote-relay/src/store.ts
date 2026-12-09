@@ -10,6 +10,8 @@ export interface RelayPeerRecord {
   tokenHash: string;
   /** Optional SHA-256 hex digest of the host's Ed25519 public key (anti-squatting). */
   pubKeyHash?: string;
+  /** Monotonic timestamp of the last accepted Ed25519 host registration proof (anti-replay). */
+  lastRegisterTs?: number;
   revoked?: boolean;
   createdAt: number;
   lastSeenAt?: number;
@@ -94,6 +96,20 @@ export class RelayPeerStore {
     const hash = sha256Hex(rawToken);
     for (const peer of this.peers.values()) {
       if (!peer.revoked && safeEqualHex(peer.tokenHash, hash)) {
+        return peer;
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * Constant-time token lookup across both active and revoked peers so `/v1/ws`
+   * can close offline-revoked devices with `4410 DEVICE_REVOKED` instead of HTTP `401`.
+   */
+  findByTokenIncludingRevoked(rawToken: string): RelayPeerRecord | undefined {
+    const hash = sha256Hex(rawToken);
+    for (const peer of this.peers.values()) {
+      if (safeEqualHex(peer.tokenHash, hash)) {
         return peer;
       }
     }

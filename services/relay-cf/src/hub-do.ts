@@ -47,10 +47,10 @@ import {
   verifyEd25519WebhookSealKeyRegistration,
 } from './auth';
 import { deleteShortCodeShardOffer, parseShortCodeCreateInput, registerShortCodeShardOffer } from './short-code-client';
+import { jsonResponse, peerTag, readBoundedRequestBody, readJsonBody, rejectUpgradedSocket, roleTag } from './hub-http';
 import { RelayHostStorage, type PendingPairPublicView, type StoredPeer } from './storage';
 import {
   INTERNAL_HOST_ID_HEADER,
-  MAX_HTTP_BODY_BYTES,
   POLL_TOKEN_HEADER,
   RelayHttpError,
   type Env,
@@ -70,73 +70,6 @@ const MAX_HARD_FRAMES_PER_SEC = 200;
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
-
-function peerTag(peerId: string): string {
-  return `p:${peerId}`;
-}
-
-function roleTag(role: 'host' | 'device'): string {
-  return `r:${role}`;
-}
-
-function jsonResponse(status: number, body: unknown, extraHeaders?: Record<string, string>): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: {
-      'content-type': 'application/json; charset=utf-8',
-      'x-content-type-options': 'nosniff',
-      'cache-control': 'no-store',
-      ...extraHeaders,
-    },
-  });
-}
-
-async function readBoundedRequestBody(request: Request, maxBytes: number): Promise<Uint8Array | null> {
-  if (!request.body) return new Uint8Array(0);
-  const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value || value.byteLength === 0) continue;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        await reader.cancel().catch(() => {});
-        return null;
-      }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  const merged = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    merged.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return merged;
-}
-
-async function readJsonBody(request: Request): Promise<Record<string, unknown>> {
-  const text = await request.text();
-  if (encoder.encode(text).byteLength > MAX_HTTP_BODY_BYTES) {
-    throw new RelayHttpError(413, 'PAYLOAD_TOO_LARGE');
-  }
-  if (!text.trim()) return {};
-  try {
-    const parsed = JSON.parse(text);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      throw new RelayHttpError(400, 'INVALID_INPUT');
-    }
-    return parsed as Record<string, unknown>;
-  } catch (err) {
-    if (err instanceof RelayHttpError) throw err;
-    throw new RelayHttpError(400, 'INVALID_INPUT');
-  }
-}
 
 /**
  * Per-host sharded Durable Object implementing TideHand's zero-knowledge
@@ -334,22 +267,49 @@ export class RelayHostHub extends DurableObject<Env> {
         const hasProofFields = 'hostPubKey' in body || 'sig' in body || 'ts' in body;
         const requireSig = this.env.REQUIRE_REGISTER_SIGNATURE === 'true';
         let verifiedPubKeyHash: string | null = null;
+        let verifiedTs: number | null = null;
         if (hasProofFields || requireSig) {
           const verified = await verifyEd25519HostRegistration(hostId, body, Date.now());
           if (!verified) {
             throw new RelayHttpError(400, 'INVALID_SIGNATURE');
           }
           verifiedPubKeyHash = verified.pubKeyHash;
+          verifiedTs = verified.ts;
         }
 
         const existing = this.storage.getPeer(hostId);
         if (existing) {
-          const token = extractBearerToken(request);
-          const tokenHash = token ? await sha256Hex(token) : null;
-          if (!tokenHash || existing.revoked || !safeEqualHex(existing.tokenHash, tokenHash)) {
+          if (existing.revoked || existing.role !== 'host') {
             throw new RelayHttpError(403, 'FORBIDDEN');
           }
-          return jsonResponse(200, { hostId, registered: true });
+          const token = extractBearerToken(request);
+          const tokenHash = token ? await sha256Hex(token) : null;
+          if (tokenHash && safeEqualHex(existing.tokenHash, tokenHash)) {
+            return jsonResponse(200, { hostId, registered: true });
+          }
+          // Allow cryptographic recovery when a host lost its relay token (e.g. first-register timeout
+          // or local secret vault write failure) by proving ownership of the exact pinned Ed25519 key
+          // with a strictly newer proof timestamp (`verifiedTs > existing.lastRegisterTs`) to prevent replay.
+          if (
+            existing.pubKeyHash &&
+            verifiedPubKeyHash &&
+            verifiedTs !== null &&
+            safeEqualHex(existing.pubKeyHash, verifiedPubKeyHash) &&
+            (existing.lastRegisterTs === null || verifiedTs > existing.lastRegisterTs)
+          ) {
+            const minted = await mintHostToken(hostId);
+            this.storage.upsertPeerIfChanged({
+              peerId: hostId,
+              role: 'host',
+              tokenHash: minted.tokenHash,
+              pubKeyHash: verifiedPubKeyHash,
+              lastRegisterTs: verifiedTs,
+              now: Date.now(),
+            });
+            this.disconnectPeer(hostId, RELAY_CLOSE_REPLACED, 'host token rotated');
+            return jsonResponse(200, { hostId, hostToken: minted.token, rotated: true });
+          }
+          throw new RelayHttpError(403, 'FORBIDDEN');
         }
 
         const minted = await mintHostToken(hostId);
@@ -358,6 +318,7 @@ export class RelayHostHub extends DurableObject<Env> {
           role: 'host',
           tokenHash: minted.tokenHash,
           pubKeyHash: verifiedPubKeyHash,
+          lastRegisterTs: verifiedTs,
           now: Date.now(),
         });
         return jsonResponse(201, { hostId, hostToken: minted.token });
@@ -870,27 +831,33 @@ export class RelayHostHub extends DurableObject<Env> {
     if (!token) throw new RelayHttpError(401, 'UNAUTHORIZED');
 
     const tokenHash = await sha256Hex(token);
-    const peer = this.storage.findActivePeerByTokenHash(tokenHash);
-    if (!peer) throw new RelayHttpError(401, 'UNAUTHORIZED');
+    const matchedPeer = this.storage.findPeerByTokenHash(tokenHash);
+    if (!matchedPeer) throw new RelayHttpError(401, 'UNAUTHORIZED');
+    if (matchedPeer.revoked) {
+      if (matchedPeer.role === 'device') {
+        return rejectUpgradedSocket(this.ctx, {
+          peerId: matchedPeer.peerId,
+          hostId,
+          role: matchedPeer.role,
+          code: RELAY_CLOSE_DEVICE_REMOVED,
+          reason: 'DEVICE_REVOKED',
+        });
+      }
+      throw new RelayHttpError(401, 'UNAUTHORIZED');
+    }
+    const peer = matchedPeer;
 
     const existingSamePeer = this.ctx.getWebSockets(peerTag(peer.peerId));
     const allSockets = this.ctx.getWebSockets();
     const activeNonReplacedCount = allSockets.filter((s) => !this.getAttachment(s)?.replaced).length;
     if (activeNonReplacedCount >= this.maxConnections() && existingSamePeer.length === 0) {
-      const pair = new WebSocketPair();
-      const [client, server] = Object.values(pair) as [WebSocket, WebSocket];
-      this.ctx.acceptWebSocket(server, [peerTag(peer.peerId), roleTag(peer.role)]);
-      server.serializeAttachment({
-        v: 1,
+      return rejectUpgradedSocket(this.ctx, {
         peerId: peer.peerId,
         hostId,
         role: peer.role,
-        connId: crypto.randomUUID(),
-        connectedAt: Date.now(),
-        replaced: true,
-      } satisfies RelaySocketAttachment);
-      server.close(RELAY_CLOSE_TOO_MANY_CONNECTIONS, 'too many connections');
-      return new Response(null, { status: 101, webSocket: client });
+        code: RELAY_CLOSE_TOO_MANY_CONNECTIONS,
+        reason: 'too many connections',
+      });
     }
 
     const connId = crypto.randomUUID();

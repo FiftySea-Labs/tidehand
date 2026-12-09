@@ -12,6 +12,7 @@ export interface StoredPeer {
   role: 'host' | 'device';
   tokenHash: string;
   pubKeyHash: string | null;
+  lastRegisterTs: number | null;
   revoked: boolean;
   createdAt: number;
   updatedAt: number;
@@ -54,6 +55,7 @@ interface PeerRow extends Record<string, SqlStorageValue> {
   role: 'host' | 'device';
   token_hash: string;
   pub_key_hash: string | null;
+  last_register_ts: number | null;
   revoked: number;
   created_at: number;
   updated_at: number;
@@ -83,6 +85,7 @@ function mapPeer(row: PeerRow): StoredPeer {
     role: row.role,
     tokenHash: row.token_hash,
     pubKeyHash: row.pub_key_hash,
+    lastRegisterTs: typeof row.last_register_ts === 'number' ? row.last_register_ts : null,
     revoked: row.revoked === 1,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -192,13 +195,14 @@ export class RelayHostStorage {
   initSchema(): void {
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS peers (
-        peer_id      TEXT PRIMARY KEY,
-        role         TEXT NOT NULL CHECK (role IN ('host', 'device')),
-        token_hash   TEXT NOT NULL,
-        pub_key_hash TEXT,
-        revoked      INTEGER NOT NULL DEFAULT 0,
-        created_at   INTEGER NOT NULL,
-        updated_at   INTEGER NOT NULL
+        peer_id          TEXT PRIMARY KEY,
+        role             TEXT NOT NULL CHECK (role IN ('host', 'device')),
+        token_hash       TEXT NOT NULL,
+        pub_key_hash     TEXT,
+        last_register_ts INTEGER,
+        revoked          INTEGER NOT NULL DEFAULT 0,
+        created_at       INTEGER NOT NULL,
+        updated_at       INTEGER NOT NULL
       );
 
       CREATE TABLE IF NOT EXISTS join_codes (
@@ -269,6 +273,7 @@ export class RelayHostStorage {
         // Column already exists.
       }
     };
+    safeAlter('ALTER TABLE peers ADD COLUMN last_register_ts INTEGER');
     safeAlter('ALTER TABLE join_codes ADD COLUMN short_code_shard_key TEXT');
     safeAlter('ALTER TABLE join_codes ADD COLUMN short_code_lookup_hash TEXT');
     safeAlter("ALTER TABLE pair_requests ADD COLUMN mode TEXT NOT NULL DEFAULT 'qr'");
@@ -279,7 +284,7 @@ export class RelayHostStorage {
   getPeer(peerId: string): StoredPeer | null {
     const rows = this.sql
       .exec<PeerRow>(
-        'SELECT peer_id, role, token_hash, pub_key_hash, revoked, created_at, updated_at FROM peers WHERE peer_id = ?',
+        'SELECT peer_id, role, token_hash, pub_key_hash, last_register_ts, revoked, created_at, updated_at FROM peers WHERE peer_id = ?',
         peerId,
       )
       .toArray();
@@ -289,7 +294,25 @@ export class RelayHostStorage {
   findActivePeerByTokenHash(tokenHash: string): StoredPeer | null {
     const rows = this.sql
       .exec<PeerRow>(
-        'SELECT peer_id, role, token_hash, pub_key_hash, revoked, created_at, updated_at FROM peers WHERE revoked = 0',
+        'SELECT peer_id, role, token_hash, pub_key_hash, last_register_ts, revoked, created_at, updated_at FROM peers WHERE revoked = 0',
+      )
+      .toArray();
+    for (const row of rows) {
+      if (safeEqualHex(row.token_hash, tokenHash)) {
+        return mapPeer(row);
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Constant-time token-hash lookup across both active and revoked peers so `/v1/ws`
+   * can distinguish an offline-revoked device (`4410 DEVICE_REVOKED`) from an unknown token (`401`).
+   */
+  findPeerByTokenHash(tokenHash: string): StoredPeer | null {
+    const rows = this.sql
+      .exec<PeerRow>(
+        'SELECT peer_id, role, token_hash, pub_key_hash, last_register_ts, revoked, created_at, updated_at FROM peers',
       )
       .toArray();
     for (const row of rows) {
@@ -309,32 +332,38 @@ export class RelayHostStorage {
     role: 'host' | 'device';
     tokenHash: string;
     pubKeyHash?: string | null;
+    lastRegisterTs?: number | null;
     now: number;
   }): boolean {
     const existing = this.getPeer(params.peerId);
     const nextPubKeyHash = params.pubKeyHash !== undefined ? params.pubKeyHash : (existing?.pubKeyHash ?? null);
+    const nextLastRegisterTs =
+      params.lastRegisterTs !== undefined ? params.lastRegisterTs : (existing?.lastRegisterTs ?? null);
     if (
       existing &&
       existing.role === params.role &&
       !existing.revoked &&
       existing.tokenHash === params.tokenHash &&
-      existing.pubKeyHash === nextPubKeyHash
+      existing.pubKeyHash === nextPubKeyHash &&
+      existing.lastRegisterTs === nextLastRegisterTs
     ) {
       return false;
     }
     this.sql.exec(
-      `INSERT INTO peers (peer_id, role, token_hash, pub_key_hash, revoked, created_at, updated_at)
-       VALUES (?, ?, ?, ?, 0, ?, ?)
+      `INSERT INTO peers (peer_id, role, token_hash, pub_key_hash, last_register_ts, revoked, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 0, ?, ?)
        ON CONFLICT(peer_id) DO UPDATE SET
          role = excluded.role,
          token_hash = excluded.token_hash,
          pub_key_hash = excluded.pub_key_hash,
+         last_register_ts = excluded.last_register_ts,
          revoked = 0,
          updated_at = excluded.updated_at`,
       params.peerId,
       params.role,
       params.tokenHash,
       nextPubKeyHash,
+      nextLastRegisterTs,
       existing?.createdAt ?? params.now,
       params.now,
     );

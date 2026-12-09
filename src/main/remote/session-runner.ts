@@ -229,6 +229,7 @@ export function attachHostSessionRunner(options: HostSessionRunnerOptions) {
           'unexpected_handshake',
           reportedDeviceId,
         );
+        sendSessionReset(1008, 'unexpected_handshake');
         teardown(1008, 'unexpected_handshake');
       } catch (error) {
         if (closed) return;
@@ -236,6 +237,7 @@ export function attachHostSessionRunner(options: HostSessionRunnerOptions) {
         const closeCode = code === 'DEVICE_REVOKED' ? 4410 : 4401;
         const reportedDeviceId = deviceCtx?.deviceId ?? handshakeDeviceId ?? hintDeviceId;
         warnSessionFailure('Remote session handshake failed', closeCode, code, reportedDeviceId);
+        sendSessionReset(closeCode, code);
         teardown(closeCode, code);
       }
       return;

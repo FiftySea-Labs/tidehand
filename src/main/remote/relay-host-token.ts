@@ -1,0 +1,175 @@
+import { createHash } from 'node:crypto';
+import { parseRetryAfterMs, signHostRegistration } from '@tidehand/remote-protocol';
+import { nodeCryptoProvider } from '@tidehand/remote-protocol/node';
+import type { RelayServerHandle } from '@tidehand/remote-relay';
+import { createLogger } from '../diagnostics/logger';
+import type { HostIdentity, SecretVault } from './identity';
+
+const RELAY_REGISTER_TIMEOUT_MS = 12_000;
+const remoteServiceLog = createLogger('remote:service');
+
+function redactRelayOrigin(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    return `${parsed.protocol}//${parsed.host}`;
+  } catch {
+    return '<invalid-relay-url>';
+  }
+}
+
+function relayHostTokenVaultKey(httpUrl: string): string {
+  const hash = createHash('sha256').update(httpUrl, 'utf8').digest('hex').slice(0, 16);
+  return `remote-relay-host-token-${hash}`;
+}
+
+export interface RelayHostTokenResolverOptions {
+  relayConfig?: { httpUrl: string; hostToken: string };
+  getLocalRelay: () => RelayServerHandle | undefined;
+  getIdentity: () => Promise<HostIdentity>;
+  secrets?: SecretVault;
+  now: () => number;
+  onRateLimited: (retryAfterMs: number) => void;
+}
+
+/**
+ * Resolves, caches, and deduplicates per-origin Relay host tokens with
+ * Ed25519 registration proof signing and redacted secret-vault diagnostics.
+ */
+export function createRelayHostTokenResolver(options: RelayHostTokenResolverOptions) {
+  const cachedTokens = new Map<string, string>();
+  const inFlight = new Map<string, Promise<string | undefined>>();
+  let lastErrorCode: string | undefined;
+
+  async function resolve(httpUrl: string): Promise<string | undefined> {
+    if (options.relayConfig && options.relayConfig.httpUrl === httpUrl) {
+      return options.relayConfig.hostToken;
+    }
+    const cached = cachedTokens.get(httpUrl);
+    if (cached) return cached;
+
+    const existingFlight = inFlight.get(httpUrl);
+    if (existingFlight) return existingFlight;
+
+    const work = (async (): Promise<string | undefined> => {
+      const localRelay = options.getLocalRelay();
+      if (localRelay && localRelay.httpUrl === httpUrl) {
+        const cachedLocal = cachedTokens.get(httpUrl);
+        if (cachedLocal) return cachedLocal;
+        const identity = await options.getIdentity();
+        const registered = localRelay.registerHost(identity.hostId);
+        cachedTokens.set(httpUrl, registered.hostToken);
+        return registered.hostToken;
+      }
+
+      const vaultKey = relayHostTokenVaultKey(httpUrl);
+      const origin = redactRelayOrigin(httpUrl);
+      const persisted = await options.secrets?.get(vaultKey).catch((err) => {
+        remoteServiceLog.warn('Failed to read relay host token from secret vault', {
+          origin,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        return undefined;
+      });
+      if (persisted && persisted.trim()) {
+        lastErrorCode = undefined;
+        cachedTokens.set(httpUrl, persisted.trim());
+        return persisted.trim();
+      }
+
+      lastErrorCode = undefined;
+      const identity = await options.getIdentity();
+      const seed = await identity.getSeed();
+      let proof: ReturnType<typeof signHostRegistration>;
+      try {
+        proof = signHostRegistration(nodeCryptoProvider, seed, {
+          hostId: identity.hostId,
+          hostPubKey: identity.hostPubKeyB64u,
+          ts: options.now(),
+        });
+      } finally {
+        seed.fill(0);
+      }
+
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), RELAY_REGISTER_TIMEOUT_MS);
+      timer.unref?.();
+      try {
+        const res = await fetch(new URL('/v1/hosts/register', httpUrl), {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            hostId: identity.hostId,
+            hostPubKey: proof.hostPubKey,
+            ts: proof.ts,
+            sig: proof.sig,
+          }),
+          signal: ctrl.signal,
+        });
+        if (res.status === 429) {
+          const retryMs = parseRetryAfterMs(res.headers.get('retry-after'), options.now());
+          lastErrorCode = 'RATE_LIMITED';
+          remoteServiceLog.warn('Relay host registration rate limited', { origin, retryAfterMs: retryMs });
+          if (retryMs !== undefined) options.onRateLimited(retryMs);
+          return undefined;
+        }
+        if (!res.ok) {
+          lastErrorCode = res.status === 403 ? 'RELAY_REGISTRATION_REJECTED' : 'RELAY_UNREACHABLE';
+          remoteServiceLog.warn('Relay host registration rejected', { origin, status: res.status });
+          return undefined;
+        }
+        const body = (await res.json()) as { hostToken?: string; rotated?: boolean };
+        if (typeof body.hostToken === 'string' && body.hostToken) {
+          lastErrorCode = undefined;
+          cachedTokens.set(httpUrl, body.hostToken);
+          await options.secrets?.set(vaultKey, body.hostToken).catch((err) => {
+            remoteServiceLog.warn('Failed to persist relay host token in secret vault', {
+              origin,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          });
+          remoteServiceLog.info(
+            body.rotated ? 'Recovered relay host token via Ed25519 proof' : 'Registered host with relay',
+            {
+              origin,
+            },
+          );
+          return body.hostToken;
+        }
+        lastErrorCode = 'RELAY_UNREACHABLE';
+        remoteServiceLog.warn('Relay host registration returned empty hostToken', { origin });
+        return undefined;
+      } catch (err) {
+        lastErrorCode = 'RELAY_UNREACHABLE';
+        remoteServiceLog.warn('Relay host registration request failed', {
+          origin,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        throw err;
+      } finally {
+        clearTimeout(timer);
+      }
+    })();
+
+    inFlight.set(httpUrl, work);
+    try {
+      return await work;
+    } finally {
+      if (inFlight.get(httpUrl) === work) {
+        inFlight.delete(httpUrl);
+      }
+    }
+  }
+
+  return {
+    resolve,
+    get lastErrorCode(): string | undefined {
+      return lastErrorCode;
+    },
+    delete(httpUrl: string): void {
+      cachedTokens.delete(httpUrl);
+    },
+    clear(): void {
+      cachedTokens.clear();
+    },
+  };
+}
