@@ -1,8 +1,33 @@
-import type { ModelSelection, Store, SwitchOffer, SwitchOfferCandidate } from '../../shared/host';
+import type { ModelSelection, Run, Store, SwitchOffer, SwitchOfferCandidate } from '../../shared/host';
 import { destination, resolve, type Candidate, type RouteResult } from './routes';
 import type { Connection, OwnedSession } from './types';
 
+/**
+ * Returns true only when `run` has a concrete, executable one-time switch-retry path:
+ * - Flow runs (retried via `flows.start` or schedule trial)
+ * - Direct interactive BOT turns (`trigger === 'bot_message'` with a bound `sessionId`, retried via `conversations.retry`)
+ * - Scheduled / schedule-trial runs carrying `origin.scheduleId` (retried via `schedules.runNow` with `modelOverride`)
+ *
+ * Excludes triggers without a switch-retry entry (`proactive`, `object_call`, `group_message`,
+ * `memory_curation`, `memory_review`, `webhook`, `watcher`, `follow_up`, `flow_retrospective`).
+ */
+export function canRetryWithSwitchOffer(run: Run): boolean {
+  const req = run.request;
+  if (req.trigger === 'schedule' || req.trigger === 'schedule_trial') {
+    const scheduleId = typeof req.origin?.scheduleId === 'string' ? req.origin.scheduleId.trim() : '';
+    return scheduleId.length > 0;
+  }
+  if (req.executor.kind === 'flow') {
+    return req.trigger === 'flow_manual';
+  }
+  if (req.executor.kind === 'bot') {
+    return req.trigger === 'bot_message' && typeof req.target.sessionId === 'string' && req.target.sessionId.length > 0;
+  }
+  return false;
+}
+
 export type SwitchOfferInput = {
+  run?: Run;
   selection: ModelSelection;
   snapshot: RouteResult;
   failedCandidate: Candidate;
@@ -37,6 +62,7 @@ const ACCOUNT_LEVEL_ERRORS = new Set([
  */
 export function computeSwitchOffer(store: Store, input: SwitchOfferInput): SwitchOffer | undefined {
   const {
+    run,
     selection,
     snapshot,
     failedCandidate,
@@ -47,6 +73,9 @@ export function computeSwitchOffer(store: Store, input: SwitchOfferInput): Switc
     hasImages,
     allowWhenAutoFallback,
   } = input;
+  if (run && !canRetryWithSwitchOffer(run)) {
+    return undefined;
+  }
   if (
     selection.kind === 'direct' ||
     (snapshot.autoFallback && !allowWhenAutoFallback) ||
@@ -125,6 +154,7 @@ export function computeSwitchOffer(store: Store, input: SwitchOfferInput): Switc
     routeName: snapshot.route.name,
     fromLabel: fromLabel || undefined,
     reason: failureCode,
+    ...(snapshot.autoFallback ? { autoFallbackEnabled: true } : {}),
     candidate: candidates[0],
     alternatives: candidates.slice(1),
   };

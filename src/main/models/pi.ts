@@ -543,13 +543,26 @@ export function createPi(
                           /\b(timed?\s*out|timeout|headers\s*timeout)\b/iu.test(assistantErrorMessage)
                         ? 'MODEL_PROTOCOL_TIMEOUT'
                         : 'MODEL_PROVIDER_FAILED');
+              const enrichedErrorDetails =
+                code === 'MODEL_CONTENT_FILTERED' && !errorDetails?.reason
+                  ? { ...(errorDetails ?? {}), reason: 'CONTENT_FILTERED' }
+                  : errorDetails;
               if (directSdkMode && !directAccepted) {
-                complete.reject(new RunError(code, 'unexecuted', code !== 'MODEL_CONTEXT_OVERFLOW', errorDetails));
+                complete.reject(
+                  new RunError(code, 'unexecuted', code !== 'MODEL_CONTEXT_OVERFLOW', enrichedErrorDetails),
+                );
               } else {
-                complete.reject(new RunError(code, 'failed', false, errorDetails));
+                complete.reject(new RunError(code, 'failed', false, enrichedErrorDetails));
               }
             } else if (!proxy.started()) {
               complete.reject(new RunError('MODEL_PROMPT_NOT_STARTED', 'unexecuted', true));
+            } else if (lastAssistantStopReason === 'refusal' || lastAssistantStopReason === 'content_filter') {
+              complete.reject(
+                new RunError('MODEL_CONTENT_FILTERED', 'failed', false, {
+                  ...(errorDetails ?? {}),
+                  reason: 'CONTENT_FILTERED',
+                }),
+              );
             } else if (
               (lastAssistantStopReason === 'length' || lastAssistantStopReason === 'max_tokens') &&
               !finalTurnHasText
@@ -568,16 +581,15 @@ export function createPi(
                 }),
               );
             } else if (lastAssistantStopReason === 'aborted' && !input.signal.aborted) {
+              const isContentFiltered = isContentFilteredErrorMessage(assistantErrorMessage);
               complete.reject(
-                new RunError(
-                  'MODEL_PROVIDER_FAILED',
-                  'failed',
-                  false,
-                  mergePiErrorDetails(
+                new RunError(isContentFiltered ? 'MODEL_CONTENT_FILTERED' : 'MODEL_PROVIDER_FAILED', 'failed', false, {
+                  ...(mergePiErrorDetails(
                     proxy.errorDetail(),
                     assistantErrorMessage ?? 'Model response stream aborted unexpectedly',
-                  ),
-                ),
+                  ) ?? {}),
+                  ...(isContentFiltered ? { reason: 'CONTENT_FILTERED' } : {}),
+                }),
               );
             } else if (
               lastAssistantStopReason === undefined &&
@@ -791,7 +803,9 @@ export function createPi(
                   stopReason === 'error' ||
                   stopReason === 'aborted' ||
                   stopReason === 'length' ||
-                  stopReason === 'max_tokens'
+                  stopReason === 'max_tokens' ||
+                  stopReason === 'refusal' ||
+                  stopReason === 'content_filter'
                 ) {
                   const rawErr = str(message.errorMessage);
                   if (rawErr) {

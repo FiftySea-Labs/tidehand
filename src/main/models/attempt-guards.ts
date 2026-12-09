@@ -218,6 +218,8 @@ export function createAttemptGuards(options: AttemptGuardsOptions): AttemptGuard
 
   const sharedReviewBudget = { used: 0 };
   const scopes = new Map<string, ScopeLoopState>();
+  let rootTurnBoundaryDriven = false;
+  let rootModelTurnSeq = 0;
 
   const isPinnedScope = (id: string): boolean => id === ROOT_SCOPE_ID || id === NATIVE_ROOT_SCOPE_ID;
 
@@ -255,8 +257,8 @@ export function createAttemptGuards(options: AttemptGuardsOptions): AttemptGuard
       activeCallIds: new Set(),
       callBatchById: new Map(),
       waveBatchSeq: 0,
-      modelTurnSeq: 0,
-      turnBoundaryDriven: false,
+      modelTurnSeq: isPinnedScope(scopeId) ? rootModelTurnSeq : 0,
+      turnBoundaryDriven: isPinnedScope(scopeId) ? rootTurnBoundaryDriven : false,
     };
     if (!isPinnedScope(scopeId) && scopes.size >= MAX_LOOP_MONITOR_SCOPES) {
       // Evict only the least-recently-used *idle* child scope so active subagents are never orphaned.
@@ -443,13 +445,15 @@ export function createAttemptGuards(options: AttemptGuardsOptions): AttemptGuard
       }
       if (event.kind === 'assistant_turn_start') {
         watchdog.noteActivity('assistant_turn_start');
+        rootTurnBoundaryDriven = true;
+        rootModelTurnSeq += 1;
         const root = getScopeState(ROOT_SCOPE_ID);
         root.turnBoundaryDriven = true;
-        root.modelTurnSeq += 1;
+        root.modelTurnSeq = rootModelTurnSeq;
         const nativeRoot = scopes.get(NATIVE_ROOT_SCOPE_ID);
         if (nativeRoot) {
           nativeRoot.turnBoundaryDriven = true;
-          nativeRoot.modelTurnSeq += 1;
+          nativeRoot.modelTurnSeq = rootModelTurnSeq;
         }
         return;
       }

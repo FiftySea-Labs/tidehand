@@ -391,6 +391,8 @@ export type SwitchOffer = {
   routeName: string;
   fromLabel?: string;
   reason?: string;
+  /** True when the route has `autoFallback` enabled and the offer was produced for a mid-turn read-only failure. */
+  autoFallbackEnabled?: boolean;
   candidate: SwitchOfferCandidate;
   alternatives?: SwitchOfferCandidate[];
 };

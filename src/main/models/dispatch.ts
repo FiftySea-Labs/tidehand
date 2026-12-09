@@ -371,6 +371,24 @@ export async function dispatch(
   const attempted = new Set<string>();
   let terminalCode: string | undefined;
   let switchOffer: SwitchOffer | undefined;
+  const makeSwitchOffer = (
+    failedCandidate: Candidate,
+    failedConnection: Connection,
+    failureCode: string,
+    allowWhenAutoFallback = false,
+  ) =>
+    computeSwitchOffer(store, {
+      run,
+      selection,
+      snapshot,
+      failedCandidate,
+      failedConnection,
+      failureCode,
+      previous,
+      needsTools,
+      hasImages: prepared.metadata?.hasImages === true,
+      ...(allowWhenAutoFallback ? { allowWhenAutoFallback: true } : {}),
+    });
   let reservedDestination: string | undefined;
   let retry: typeof snapshot | undefined;
   const retried = new Set<string>();
@@ -1052,21 +1070,16 @@ export async function dispatch(
       if (!sent || (outcome === 'unexecuted' && !accepted && !output && !effect)) {
         execution.phase(attemptId, 'rejected_unexecuted', { code: effectiveCode, sent });
         lastFailedCandidate = candidate;
-        if (snapshot.autoFallback) {
+        if (
+          snapshot.autoFallback &&
+          effectiveCode !== 'MODEL_CONTENT_FILTERED' &&
+          effectiveCode !== 'MODEL_CONTEXT_OVERFLOW'
+        ) {
           recordCandidateFailure(store, candidate.key);
         }
         if (sent && error instanceof RunError && !error.retryable) {
           if (!snapshot.autoFallback && selection.kind !== 'direct') {
-            switchOffer = computeSwitchOffer(store, {
-              selection,
-              snapshot,
-              failedCandidate: candidate,
-              failedConnection: connection,
-              failureCode: effectiveCode,
-              previous,
-              needsTools,
-              hasImages: prepared.metadata?.hasImages === true,
-            });
+            switchOffer = makeSwitchOffer(candidate, connection, effectiveCode);
           }
           const combinedDetails = { ...(effectiveDiagDetails ?? {}), ...(switchOffer ? { switchOffer } : {}) };
           throw new HostError(effectiveCode, Object.keys(combinedDetails).length > 0 ? combinedDetails : undefined);
@@ -1108,19 +1121,7 @@ export async function dispatch(
         (resolveRuntimeHarnessKind(connection) === 'acp' && accepted && !effectSummary.anyToolCalled);
       const extraDetails = extractDispatchCutoffDetails(diagDetails, error);
       const offerSwitch = () =>
-        selection.kind === 'direct'
-          ? undefined
-          : computeSwitchOffer(store, {
-              selection,
-              snapshot,
-              failedCandidate: candidate,
-              failedConnection: connection,
-              failureCode: effectiveCode,
-              previous,
-              needsTools,
-              hasImages: prepared.metadata?.hasImages === true,
-              allowWhenAutoFallback: true,
-            });
+        selection.kind === 'direct' ? undefined : makeSwitchOffer(candidate, connection, effectiveCode, true);
       if (isDeterministicReadOnlySafeCutoffCode(effectiveCode)) {
         if (!requiresVerification) {
           switchOffer = offerSwitch();
@@ -1172,16 +1173,7 @@ export async function dispatch(
   if (!switchOffer && !snapshot.autoFallback && selection.kind !== 'direct') {
     const failedTarget = lastFailedCandidate ?? snapshot.candidates.find((candidate) => candidate.connection);
     if (failedTarget?.connection) {
-      switchOffer = computeSwitchOffer(store, {
-        selection,
-        snapshot,
-        failedCandidate: failedTarget,
-        failedConnection: failedTarget.connection,
-        failureCode: finalCode,
-        previous,
-        needsTools,
-        hasImages: prepared.metadata?.hasImages === true,
-      });
+      switchOffer = makeSwitchOffer(failedTarget, failedTarget.connection, finalCode);
     }
   }
   const primaryReason =

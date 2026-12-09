@@ -7,11 +7,16 @@ import test from 'node:test';
 import { formatHostError } from '@tidehand/i18n';
 import { HostError, type Data, type Run, type ToolDefinition } from '../../shared/host';
 import { BROWSER_READ_SPEC, browserReadSchema } from '../browser/browser-tools';
+import { createUnifiedInbox } from '../domains/inbox';
 import { advertisedJsonSchema, parseToolArguments, toolSearchSchema } from '../domains/tool-registry';
+import { createScheduler } from '../schedules';
 import { openWorkspace } from '../storage/sqlite';
 import { createAttemptGuards } from './attempt-guards';
+import { classifyCodexTurnFailure } from './codex-item-events';
 import { dispatch } from './dispatch';
 import { piProxy } from './pi-proxy';
+import { getRecentFailedCandidates } from './strategy';
+import { canRetryWithSwitchOffer } from './switch-offer';
 import { resolveToolEffectClass } from './tool-effect';
 import { isContentFilteredErrorMessage, RunError, type Connection } from './types';
 
@@ -189,6 +194,22 @@ test('resolveToolEffectClass classifies canonical read-only built-ins and annota
     annotations: { readOnlyHint: true, destructiveHint: false },
   };
   assert.equal(resolveToolEffectClass(namespaced, namespaced.name), 'external_mutation');
+
+  // Dynamic `cua_*` computer-use daemon tools stay fail-closed even when readOnlyHint is true
+  const cuaPage: ToolDefinition = {
+    name: 'cua_page',
+    description: 'Computer-use browser page tool',
+    inputSchema: { type: 'object', properties: {} },
+    annotations: { readOnlyHint: true, destructiveHint: false },
+  };
+  assert.equal(resolveToolEffectClass(cuaPage, 'cua_page', { action: 'click' }), 'external_mutation');
+  const cuaShell: ToolDefinition = {
+    name: 'cua_run_shell',
+    description: 'Dynamic cua shell',
+    inputSchema: { type: 'object', properties: {} },
+    annotations: { readOnlyHint: true, destructiveHint: false },
+  };
+  assert.equal(resolveToolEffectClass(cuaShell, 'cua_run_shell'), 'external_mutation');
 });
 
 test('dispatch preserves MODEL_TOOL_LOOP_DETECTED + switchOffer after session_history_search instead of masking as EXECUTION_UNKNOWN', async () => {
@@ -206,6 +227,7 @@ test('dispatch preserves MODEL_TOOL_LOOP_DETECTED + switchOffer after session_hi
         trigger: 'schedule_trial',
         executor: { kind: 'bot', id: 'bot-domain' },
         target: { sessionId: 'sess-domain' },
+        origin: { scheduleId: 'sch-domain' },
         input: { text: 'scan expiring domains' },
       },
     };
@@ -234,7 +256,7 @@ test('dispatch preserves MODEL_TOOL_LOOP_DETECTED + switchOffer after session_hi
               input.sent();
               input.accepted();
               input.onEvent?.({ kind: 'assistant_turn_start' });
-              await input.callTool('c-hist', 'session_history_search', { query: 'pastdawn' });
+              await input.callTool('c-hist', 'session_history_search', { query: 'example-domain' });
               for (let turn = 0; turn < 3; turn += 1) {
                 input.onEvent?.({ kind: 'assistant_turn_start' });
                 await input.callTool(`c-bad-${turn}`, 'browser_read', { maxChars: 10 }).catch(() => {});
@@ -360,11 +382,12 @@ test('isContentFilteredErrorMessage, i18n formatting, piProxy HTTP classificatio
         trigger: 'schedule_trial',
         executor: { kind: 'bot', id: 'bot-analyst' },
         target: { sessionId: `sess-${id}` },
+        origin: { scheduleId: 'sch-analyst' },
         input: { text: 'daily market analysis' },
       },
     });
 
-    // Zero external writes -> switchOffer attached
+    // Zero external writes -> switchOffer attached with autoFallbackEnabled: true
     await assert.rejects(
       dispatch(
         store,
@@ -400,7 +423,10 @@ test('isContentFilteredErrorMessage, i18n formatting, piProxy HTTP classificatio
         },
       ),
       (err: unknown) =>
-        err instanceof HostError && err.code === 'MODEL_CONTENT_FILTERED' && Boolean(err.details?.switchOffer),
+        err instanceof HostError &&
+        err.code === 'MODEL_CONTENT_FILTERED' &&
+        Boolean(err.details?.switchOffer) &&
+        (err.details?.switchOffer as { autoFallbackEnabled?: boolean } | undefined)?.autoFallbackEnabled === true,
     );
 
     // After external write -> switchOffer must NOT be attached
@@ -443,4 +469,269 @@ test('isContentFilteredErrorMessage, i18n formatting, piProxy HTTP classificatio
     store.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('CR regressions: switchOffer trigger gating, schedule_trial switch retry end-to-end, lazy native turn boundary, codexErrorInfo content_filter, and zero cooldown on content filter', async () => {
+  const baseRun = (overrides: Partial<Run['request']>): Run => ({
+    id: 'run-gate',
+    status: 'failed',
+    lastSeq: 0,
+    createdAt: 1,
+    text: '',
+    request: {
+      requestId: 'req-gate',
+      trigger: 'bot_message',
+      executor: { kind: 'bot', id: 'bot-1' },
+      target: { sessionId: 'sess-1' },
+      input: {},
+      ...overrides,
+    },
+  });
+
+  // 1. canRetryWithSwitchOffer accepts only executable retry paths
+  assert.equal(canRetryWithSwitchOffer(baseRun({ trigger: 'bot_message' })), true);
+  assert.equal(
+    canRetryWithSwitchOffer(
+      baseRun({ trigger: 'flow_manual', executor: { kind: 'flow', id: 'f-1' }, target: { flowId: 'f-1' } }),
+    ),
+    true,
+  );
+  assert.equal(canRetryWithSwitchOffer(baseRun({ trigger: 'schedule_trial', origin: { scheduleId: 'sch-1' } })), true);
+  assert.equal(canRetryWithSwitchOffer(baseRun({ trigger: 'schedule', origin: { scheduleId: 'sch-1' } })), true);
+  assert.equal(canRetryWithSwitchOffer(baseRun({ trigger: 'schedule_trial', origin: {} })), false);
+  assert.equal(canRetryWithSwitchOffer(baseRun({ trigger: 'proactive' })), false);
+  assert.equal(canRetryWithSwitchOffer(baseRun({ trigger: 'group_message' })), false);
+  assert.equal(canRetryWithSwitchOffer(baseRun({ trigger: 'object_call' })), false);
+  assert.equal(canRetryWithSwitchOffer(baseRun({ trigger: 'memory_curation' })), false);
+
+  // 2. End-to-end: schedule_trial failure with switchOffer -> runs.respondSwitchOffer -> schedules.runNow with modelOverride
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-sched-switch-'));
+  const store = makeRouteStore(dir);
+  try {
+    store.put('bots', { id: 'bot-1', version: 1, name: 'Analyst', role: 'Analyst', archived: false });
+    store.put('bot_sessions', { id: 'sess-1', botId: 'bot-1', title: 'Daily', archived: false, version: 1 });
+    store.put('schedules', {
+      id: 'sch-1',
+      version: 2,
+      name: 'Daily Analyst',
+      owner: { kind: 'bot', id: 'bot-1' },
+      mode: 'bot',
+      targetId: 'bot-1',
+      sessionId: 'sess-1',
+      instruction: 'Run daily analysis',
+      enabled: true,
+      frequency: 'daily',
+      timeZone: 'UTC',
+      hour: 9,
+      minute: 0,
+    });
+    const startedRequests: Array<Run['request']> = [];
+    const scheduler = createScheduler(
+      store,
+      {
+        runs: {
+          get: (id: string) => store.get<Run>('runs', id),
+          start: (req: Run['request']) => {
+            startedRequests.push(req);
+            const created: Run = {
+              id: `new-${startedRequests.length}`,
+              status: 'queued',
+              lastSeq: 0,
+              createdAt: 2,
+              text: '',
+              request: req,
+            };
+            store.put('runs', created);
+            return created;
+          },
+        },
+        invalidateSchedule: () => {},
+      } as unknown as Parameters<typeof createScheduler>[1],
+      {
+        hasObject: () => true,
+        ensureSession: () => 'sess-1',
+      } as unknown as Parameters<typeof createScheduler>[2],
+    );
+    store.put('runs', {
+      id: 'run-trial-cf',
+      status: 'failed',
+      lastSeq: 0,
+      createdAt: 1,
+      endedAt: 2,
+      text: '',
+      error: 'MODEL_CONTENT_FILTERED',
+      switchOffer: {
+        routeId: 'route-primary-backup',
+        routeName: 'Primary + Backup',
+        reason: 'MODEL_CONTENT_FILTERED',
+        autoFallbackEnabled: true,
+        candidate: {
+          connectionId: 'deepseek-1',
+          connectionName: 'deepseek-1',
+          modelId: 'deepseek-flash',
+          modelName: 'deepseek-flash',
+          harness: 'pi',
+          selection: { kind: 'direct', connectionId: 'deepseek-1', modelId: 'deepseek-flash' },
+          crossConnection: true,
+          requiresHandoff: true,
+        },
+        alternatives: [
+          {
+            connectionId: 'minimax-1',
+            connectionName: 'minimax-1',
+            modelId: 'MiniMax-M3.1-Flash',
+            modelName: 'MiniMax-M3.1-Flash',
+            harness: 'pi',
+            selection: { kind: 'direct', connectionId: 'minimax-1', modelId: 'MiniMax-M3.1-Flash' },
+            crossConnection: false,
+            requiresHandoff: false,
+          },
+        ],
+      },
+      request: {
+        requestId: 'req-trial-cf',
+        trigger: 'schedule_trial',
+        executor: { kind: 'bot', id: 'bot-1' },
+        target: { sessionId: 'sess-1' },
+        origin: { scheduleId: 'sch-1' },
+        input: { instruction: 'Run daily analysis' },
+      },
+    });
+    const inbox = createUnifiedInbox({
+      store,
+      adapters: {
+        invokeAction: (action, input) => {
+          if (action === 'schedules.runNow') {
+            return scheduler.handlers['schedules.runNow']!(input);
+          }
+          throw new Error(`Unexpected action ${action}`);
+        },
+      },
+    });
+    const switched = (await inbox.handlers['runs.respondSwitchOffer']!({
+      runId: 'run-trial-cf',
+      accept: true,
+      requestId: 'req-switch-1',
+    })) as Run;
+    assert.equal(switched.id, 'new-1');
+    assert.deepEqual(startedRequests[0]?.modelOverride, {
+      kind: 'direct',
+      connectionId: 'deepseek-1',
+      modelId: 'deepseek-flash',
+    });
+    assert.equal(startedRequests[0]?.origin?.switchOnce, true);
+
+    // Selecting alternative candidate (candidateIndex = 1)
+    await inbox.handlers['runs.respondSwitchOffer']!({
+      runId: 'run-trial-cf',
+      accept: true,
+      requestId: 'req-switch-2',
+      candidateIndex: 1,
+    });
+    assert.deepEqual(startedRequests[1]?.modelOverride, {
+      kind: 'direct',
+      connectionId: 'minimax-1',
+      modelId: 'MiniMax-M3.1-Flash',
+    });
+
+    // 3. Pre-execution MODEL_CONTENT_FILTERED does NOT put primary candidate in 15-min cooldown
+    const preExecRun: Run = {
+      id: 'run-preexec-cf',
+      status: 'running',
+      lastSeq: 0,
+      createdAt: 1,
+      text: '',
+      request: {
+        requestId: 'req-preexec-cf',
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: 'bot-1' },
+        target: { sessionId: 'sess-1' },
+        input: { text: 'prompt blocked on input' },
+      },
+    };
+    let attemptCount = 0;
+    const res = await dispatch(
+      store,
+      { get: async () => 'sk-test', set: async () => {}, remove: async () => {} },
+      {
+        pi: {
+          tools: true,
+          run: async (input: Parameters<Parameters<typeof dispatch>[2]['pi']['run']>[0]) => {
+            attemptCount += 1;
+            input.sent();
+            if (attemptCount === 1) {
+              throw new RunError('MODEL_CONTENT_FILTERED', 'unexecuted', true, {
+                reason: 'CONTENT_FILTERED',
+                protocolMessage: 'input new_sensitive (1026)',
+              });
+            }
+            input.accepted();
+            return { text: 'fallback succeeded' };
+          },
+        },
+      } as unknown as Parameters<typeof dispatch>[2],
+      {
+        run: preExecRun,
+        prepared: {
+          messages: [{ role: 'user', content: 'prompt blocked on input' }],
+          selection: { kind: 'modelRoute', routeId: 'route-primary-backup' },
+          sessionMode: 'new_ephemeral',
+          tools: [],
+        },
+        signal: new AbortController().signal,
+        attempt: () => `att-${attemptCount}`,
+        phase: () => {},
+        delta: () => {},
+        callTool: async () => ({ ok: true }),
+        ask: async () => ({ decision: 'allow' }),
+      },
+    );
+    assert.equal(res.text, 'fallback succeeded');
+    assert.equal(
+      getRecentFailedCandidates(store).has('minimax-1/MiniMax-M3.1-Flash'),
+      false,
+      'prompt-scoped MODEL_CONTENT_FILTERED must not put primary model in 15-minute cooldown',
+    );
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  // 4. Lazy NATIVE_ROOT_SCOPE_ID inherits assistant_turn_start on turn 1
+  const nativeGuards = createAttemptGuards({
+    baseSignal: new AbortController().signal,
+    sessionId: 'sess-native-turn',
+    modelId: 'claude-sonnet',
+    harnessKind: 'claude',
+    tools: [],
+  });
+  try {
+    nativeGuards.onRuntimeEvent({ kind: 'assistant_turn_start' });
+    for (let i = 0; i < 4; i += 1) {
+      nativeGuards.onRuntimeEvent({
+        kind: 'native_tool_start',
+        callId: `n-${i}`,
+        toolName: 'Read',
+        input: { path: `f-${i}` },
+        effectClass: 'readonly',
+      });
+      nativeGuards.onRuntimeEvent({
+        kind: 'native_tool_end',
+        callId: `n-${i}`,
+        toolName: 'Read',
+        output: 'INVALID_TOOL_ARGUMENTS: bad input',
+        isError: true,
+      });
+    }
+    assert.equal(nativeGuards.abortError(), undefined, 'lazy native root scope must inherit turn 1 batch');
+  } finally {
+    nativeGuards.dispose();
+  }
+
+  // 5. classifyCodexTurnFailure checks codexErrorInfo for content_filter
+  const codexCfErr = classifyCodexTurnFailure({
+    turn: { error: { codexErrorInfo: { type: 'content_filter' }, message: 'Request stopped' } },
+  });
+  assert.equal(codexCfErr.code, 'MODEL_CONTENT_FILTERED');
+  assert.equal(codexCfErr.details?.reason, 'CONTENT_FILTERED');
 });

@@ -199,6 +199,7 @@ export function createScheduler(
     readOnlyCatchUp = false,
     preRunGuardFingerprint?: string,
     callerOrigin?: Data,
+    overrideModel?: ModelSelection,
   ): RunRequest {
     const targetRef: ObjectRef = { kind: rule.mode, id: rule.targetId };
     requireObject(targetRef);
@@ -225,8 +226,9 @@ export function createScheduler(
         sourceLabel: rule.name,
         ...(rule.urgent ? { urgent: true } : {}),
         ...(preRunGuardFingerprint ? { preRunGuardFingerprint } : {}),
+        ...(overrideModel ? { switchOnce: true } : {}),
       },
-      modelOverride: rule.modelOverride,
+      modelOverride: overrideModel ?? rule.modelOverride,
     } satisfies Omit<RunRequest, 'target'>;
     if (rule.mode === 'flow') return { ...base, target: { flowId: rule.targetId }, input: rule.input };
     const trimmedName = rule.name.trim();
@@ -528,7 +530,8 @@ export function createScheduler(
           }
         }
         if (input.expectedVersion !== rule.version) throw new HostError('VERSION_CONFLICT');
-        return runtime.runs.start(request(rule, reqId, undefined, false, undefined, callerOrigin));
+        const overrideModel = object(input.modelOverride) as ModelSelection | undefined;
+        return runtime.runs.start(request(rule, reqId, undefined, false, undefined, callerOrigin, overrideModel));
       });
     },
   };
@@ -538,7 +541,7 @@ export function createScheduler(
     runNow(
       id: string,
       requestId: string,
-      options?: { expectedVersion?: number; origin?: Data },
+      options?: { expectedVersion?: number; origin?: Data; modelOverride?: ModelSelection },
     ): { id?: string; runId?: string } {
       return handlers['schedules.runNow']({ id, requestId, ...options }) as { id?: string; runId?: string };
     },

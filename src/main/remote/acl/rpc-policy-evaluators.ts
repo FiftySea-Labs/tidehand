@@ -285,6 +285,16 @@ export const evalSwitchOfferRespondPolicy: RpcAclEvaluator = (ctx, policy, input
     if (!policy.capabilities.canSelectBotModel) {
       return { allowed: false, code: 'ACL_FORBIDDEN', details: { capability: 'canSelectBotModel' } };
     }
+    if (run.request.trigger === 'schedule' || run.request.trigger === 'schedule_trial') {
+      const scheduleId = typeof run.request.origin?.scheduleId === 'string' ? run.request.origin.scheduleId.trim() : '';
+      const rule = scheduleId ? ctx.store.get<Item & Data>(STORE_TABLES.schedules, scheduleId) : undefined;
+      if (!rule || rule.deleted || !ctx.isScheduleReadable(policy, rule)) {
+        return { allowed: false, code: 'SCHEDULE_NOT_FOUND' };
+      }
+      if (!ctx.isScheduleWritable(policy, rule)) {
+        return { allowed: false, code: 'ACL_FORBIDDEN', details: { capability: 'canToggleSchedules' } };
+      }
+    }
     return ctx.checkQuota(policy);
   }
   return { allowed: true };

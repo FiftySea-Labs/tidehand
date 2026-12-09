@@ -14,7 +14,7 @@ Production failure forensics on desktop `v0.1.8` identified four interacting run
 ### 1. Preserve Numeric Bounds in Exported Tool Schemas & Relax `browser_read.maxChars`
 
 - `advertisedJsonSchema()` MUST retain `minimum`, `maximum`, `exclusiveMinimum`, and `exclusiveMaximum` so `spec.inputSchema` (returned by `tool_describe` for all deferred and built-in tools) and `tool_search` expose exact numeric bounds, while continuing to strip verbose validation bloat (`$schema`, `pattern`, `minLength`, `maxLength`, `minItems`, `maxItems`, `uniqueItems`, `multipleOf`, `minProperties`, `maxProperties`, `propertyNames`).
-- `compactEagerSchema()` trims numeric bound keys only on eager direct-tool definitions so total eager tool schema payloads remain strictly under the existing 12 KB budget.
+- `compactEagerSchema()` preserves tight numeric caps (`maximum <= 100`, such as `list_files.maxDepth` / `limit` and `search_files.limit`) while trimming wide bounds (`> 100`) on eager direct-tool definitions so total eager tool schema payloads remain strictly under the existing 12 KB budget.
 - `browserReadSchema.maxChars` lowers its minimum from `500` to `100` (range `100–32000`, default `16000`) and documents the range explicitly in `.describe(...)`.
 
 ### 2. Model-Turn-Scoped Contract Error Batching
@@ -22,7 +22,7 @@ Production failure forensics on desktop `v0.1.8` identified four interacting run
 - `RuntimeObservationEvent` adds `{ readonly kind: 'assistant_turn_start' }`.
 - `pi` emits `{ kind: 'assistant_turn_start' }` on each assistant `message_start` (and other harness adapters can emit it whenever a new assistant turn begins).
 - In `AttemptGuards`:
-  - Once a scope observes `assistant_turn_start`, contract error batch IDs use `turn:${modelTurnSeq}` instead of `wave:${waveBatchSeq}` so sequential or fast-failing tool calls emitted inside the same assistant response deduplicate to at most 1 contract strike per model turn.
+  - Once a pinned root scope observes `assistant_turn_start`, `createAttemptGuards` records `rootTurnBoundaryDriven` and `rootModelTurnSeq` (inherited by lazily created `NATIVE_ROOT_SCOPE_ID` as well) and uses `turn:${modelTurnSeq}` instead of `wave:${waveBatchSeq}` so sequential or fast-failing tool calls emitted inside the same assistant response deduplicate to at most 1 contract strike per model turn.
   - Across 3 consecutive distinct assistant turns repeating the same contract error without correction, `ToolLoopGuard` MUST still trip `MODEL_TOOL_LOOP_DETECTED` (`kind: 'contract', count: 3`).
   - Callers and harnesses that do not emit `assistant_turn_start` retain existing `wave:${waveBatchSeq}` fallback behavior for full backward compatibility.
 
@@ -30,22 +30,25 @@ Production failure forensics on desktop `v0.1.8` identified four interacting run
 
 - `resolveToolEffectClass()` in `src/main/models/tool-effect.ts` MUST preserve strict fail-closed semantics for:
   - All MCP tools (`mcp_*`): governed exclusively by `readOnlySafeMcpTools` / `isReadOnlySafeMcpTool`.
+  - All dynamic computer-use daemon tools (`cua_*`): excluded from `readOnlyHint` auto-trust so action-sensitive tools such as `cua_page` / `cua_browser_dialog` never bypass fail-closed verification.
   - Dynamic or special built-ins: `http_request` (read-only only for `GET`/`HEAD`/`OPTIONS`), `browser_evaluate` (`ephemeral_ui`), `tool_call` (unwrapped recursively), and explicit persistent-state overrides (`proactive_stay_silent`).
-- For host-registered built-in tools (non-MCP, non-`__`-namespaced):
+- For host-registered built-in tools (non-MCP, non-`cua_*`, non-`__`-namespaced):
   - Synchronize `BUILTIN_READONLY_TOOLS` with all canonical read-only built-in tool names (retaining legacy aliases for backward compatibility) so name-only lookups remain accurate even when `tool` definition metadata is absent.
   - Honor `tool?.annotations?.readOnlyHint === true && tool?.annotations?.destructiveHint !== true` automatically (outside explicit dynamic/non-read-only overrides) so newly added read-only built-in tools never drift out of sync.
 
 ### 4. Content-Filter Classification (`MODEL_CONTENT_FILTERED`) & Read-Only Switch Offer
 
 - Add `isContentFilteredErrorMessage(raw?: string): boolean` in `src/main/models/types.ts` recognizing compound provider content-safety error signatures (MiniMax `output new_sensitive` / `input new_sensitive` / codes `1026` & `1027` with sensitive context, OpenAI/Azure/Anthropic `content_filter` / `content_policy_violation` / `output blocked by content filtering policy`, Gemini `PROHIBITED_CONTENT` / `SAFETY` block phrases) without false positives on ordinary domain text or validation errors.
-- Map content-safety rejections to `MODEL_CONTENT_FILTERED` in:
-  - `pi-proxy.ts` (HTTP 400/422/451 upstream error bodies)
-  - `pi.ts` (mid-stream SSE error events and direct SDK errors)
+- Map content-safety rejections to `MODEL_CONTENT_FILTERED` (with `reason: 'CONTENT_FILTERED'`) in:
+  - `pi-proxy.ts` / `pi-proxy-helpers.ts` (HTTP 400/422/451 upstream error bodies)
+  - `pi.ts` (mid-stream SSE error events, `stopReason === 'refusal' | 'content_filter'`, content-filtered `aborted` streams, and direct SDK errors)
   - `claude.ts` (`stopReason === 'refusal'` or content-filter error message)
-  - `codex.ts` and `opencode.ts` (content-filter error message)
-- In `dispatch.ts` & `switch-offer.ts`:
-  - When `effectiveCode === 'MODEL_CONTENT_FILTERED'` and `!requiresVerification` (zero external writes), compute and attach `switchOffer` so Desktop and Mobile surface `SwitchOfferBanner` for one-click fallback to another route candidate (e.g., DeepSeek).
-  - Mid-turn read-only failure offers (`offerSwitch()`) pass `allowWhenAutoFallback: true` to `computeSwitchOffer()`, because silent auto-fallback cannot run once an attempt is already accepted, so routes with `autoFallback: true` still surface a manual one-click `SwitchOfferBanner` on zero-write mid-turn failures.
+  - `codex.ts` / `codex-item-events.ts` (`errDetail` or `codexErrorInfo` matching content-filter signatures) and `opencode.ts`
+- In `dispatch.ts`, `switch-offer.ts`, `inbox.ts`, `schedules/index.ts`, and `SwitchOfferBanner.tsx`:
+  - `canRetryWithSwitchOffer(run)` gates `computeSwitchOffer()` so `switchOffer` is only emitted for runs with an executable retry path (`bot_message` with `sessionId`, `flow_manual`, and `schedule`/`schedule_trial` carrying `origin.scheduleId`), preventing dead retry links on `proactive`, `group_message`, `object_call`, or `memory_curation`.
+  - `schedules.runNow` accepts an optional one-time `modelOverride` (stamping `origin.switchOnce: true` and gated by `canSelectBotModel` on remote ACL), and `runs.respondSwitchOffer` routes schedule/trial offers to `schedules.runNow` (also supporting `candidateIndex` for alternative buttons). Desktop `SwitchOfferBanner` invokes `runs.respondSwitchOffer` directly so Desktop and Mobile share one authoritative retry path.
+  - When `effectiveCode === 'MODEL_CONTENT_FILTERED'` and `!requiresVerification` (zero external writes), compute and attach `switchOffer` with `autoFallbackEnabled: true` when the route enables `autoFallback`, and display accurate mid-turn copy in `SwitchOfferBanner`.
+  - Pre-execution prompt-scoped rejections (`MODEL_CONTENT_FILTERED`, `MODEL_CONTEXT_OVERFLOW`) do NOT call `recordCandidateFailure()`, avoiding a 15-minute cooldown against unrelated BOTs on the same route.
   - When `requiresVerification === true`, preserve fail-closed behavior and do not attach `switchOffer`.
 - Add EN and `zh-CN` copy for `errors.host.MODEL_CONTENT_FILTERED` in `@tidehand/i18n`, and register `MODEL_CONTENT_FILTERED` in `src/main/channels/offline-error-helpers.ts` (`PROVIDER_FAILED_CODES`).
 

@@ -428,6 +428,14 @@ const evalScheduleWrite: RpcAclEvaluator = (ctx, policy, input, action) => {
   if (!ctx.isScheduleWritable(policy, rule)) {
     return { allowed: false, code: 'ACL_FORBIDDEN', details: { capability: 'canToggleSchedules' } };
   }
+  if (
+    action === 'schedules.runNow' &&
+    Object.hasOwn(input, 'modelOverride') &&
+    input.modelOverride !== undefined &&
+    !policy.capabilities.canSelectBotModel
+  ) {
+    return { allowed: false, code: 'ACL_FORBIDDEN', details: { capability: 'canSelectBotModel' } };
+  }
   return action === 'schedules.runNow' ? ctx.checkQuota(policy) : { allowed: true };
 };
 

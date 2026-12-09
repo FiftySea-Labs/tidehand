@@ -236,18 +236,27 @@ function compactAnnotations(annotations: ToolAnnotations): ToolAnnotations | und
 
 const EAGER_COMPACT_NUMERIC_BOUND_KEYS = new Set(['minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum']);
 
+// Preserve tight numeric caps (e.g. `maxDepth <= 4`, `limit <= 100`) on eager schemas so
+// models do not blind-guess out-of-range counts, while trimming wide limits (> 100) to keep
+// the total eager tool schema payload strictly under 12 KB.
+const EAGER_TIGHT_MAX_THRESHOLD = 100;
+
+function hasTightNumericRange(record: Data): boolean {
+  const max = typeof record.maximum === 'number' ? record.maximum : undefined;
+  return max !== undefined && max <= EAGER_TIGHT_MAX_THRESHOLD;
+}
+
 function compactEagerSchema(node: unknown, stripDescriptions: boolean): unknown {
   if (node === null || typeof node !== 'object') return node;
   if (Array.isArray(node)) {
     return node.map((item) => compactEagerSchema(item, stripDescriptions));
   }
   const record = node as Data;
+  const keepTightBounds = hasTightNumericRange(record);
   const out: Data = {};
   for (const [key, value] of Object.entries(record)) {
     if (key === 'additionalProperties' && value === false) continue;
-    // Strip numeric bounds from eager schemas to keep the eager tool payload under 12 KB,
-    // while `advertisedJsonSchema()` preserves them in `spec.inputSchema` (`tool_describe`) and `tool_search`.
-    if (EAGER_COMPACT_NUMERIC_BOUND_KEYS.has(key)) continue;
+    if (EAGER_COMPACT_NUMERIC_BOUND_KEYS.has(key) && !keepTightBounds) continue;
     if (key === 'description') {
       if (stripDescriptions) continue;
       if (typeof value === 'string' && value.length > 36) {

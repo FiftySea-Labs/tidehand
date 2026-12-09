@@ -196,10 +196,11 @@ export function classifyCodexTurnFailure(params: {
       ...(errDetail ? { protocolMessage: redactText(errDetail, { maxLength: 512 }) } : {}),
     });
   }
-  if (isContentFilteredErrorMessage(errDetail)) {
+  if (isContentFilteredErrorMessage(errDetail) || isContentFilteredErrorMessage(codexErrorInfo)) {
+    const detailText = errDetail ?? codexErrorInfo;
     return new RunError('MODEL_CONTENT_FILTERED', 'failed', false, {
       reason: 'CONTENT_FILTERED',
-      ...(errDetail ? { protocolMessage: redactText(errDetail, { maxLength: 512 }) } : {}),
+      ...(detailText ? { protocolMessage: redactText(detailText, { maxLength: 512 }) } : {}),
     });
   }
   if (isRefusedSessionMessage(errDetail)) {

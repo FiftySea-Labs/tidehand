@@ -175,10 +175,12 @@ export function resolveToolEffectClass(
     return 'readonly';
   }
 
-  // Trust explicit read-only annotations on host-registered built-in tools (never MCP or
-  // external `__`-namespaced tools) so newly added read-only built-ins never drift out of sync.
+  // Trust explicit read-only annotations on host-registered built-in tools (never MCP,
+  // dynamic `cua_*` computer-use daemon tools, or external `__`-namespaced tools) so newly
+  // added read-only built-ins never drift out of sync while external tools remain fail-closed.
   if (
     !trimmed.includes('__') &&
+    !trimmed.toLowerCase().startsWith('cua_') &&
     tool?.annotations?.readOnlyHint === true &&
     tool.annotations.destructiveHint !== true
   ) {

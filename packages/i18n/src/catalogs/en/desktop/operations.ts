@@ -7,6 +7,8 @@ export const enDesktopOperations = defineMessages('desktop.operations', {
   'desktop.operations.arguments': 'Arguments',
   'desktop.operations.attentionFilter': 'Attention',
   'desktop.operations.autoFallbackIsOffNext': 'Auto-fallback is off. Next available source in “{routeName}”: ',
+  'desktop.operations.midTurnAutoFallbackNext':
+    'This turn stopped mid-run before auto-fallback could take over. Next available source in “{routeName}”: ',
   'desktop.operations.automationBackground': 'Automation & background',
   'desktop.operations.automationShort': 'Auto',
   'desktop.operations.autoCreateConversation': 'New conversation (auto-created)',

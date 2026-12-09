@@ -1,15 +1,16 @@
 import { For, Show } from 'solid-js';
-import type { Run, SwitchOfferCandidate } from '../../../shared/host';
+import type { Run } from '../../../shared/host';
 import { createHostAction, invoke, requestId } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { Action } from '../../ui/components';
 import { ErrorNotice } from '../../ui/live';
 
 /**
- * Displays a readable one-time switch suggestion when a route has `autoFallback`
- * disabled and the primary source failed without executing. Preserves TideHand's
- * data authorization boundary (cross-connection handoff still prompts) and never
- * renders when `run.needsVerification` is true.
+ * Displays a readable one-time switch suggestion when a route candidate fails
+ * without unverified external writes (either because `autoFallback` is off or
+ * because a mid-turn read-only failure prevented automatic silent fallback).
+ * Preserves TideHand's data authorization boundary (cross-connection handoff
+ * still prompts) and never renders when `run.needsVerification` is true.
  */
 export function SwitchOfferBanner(props: { run: Run; onSwitched?: (runId: string) => void }) {
   const { t } = usePreferences();
@@ -17,30 +18,19 @@ export function SwitchOfferBanner(props: { run: Run; onSwitched?: (runId: string
 
   const offer = () => (!props.run.needsVerification ? props.run.switchOffer : undefined);
 
-  function switchOnce(candidate: SwitchOfferCandidate) {
-    const req = props.run.request;
-    if (req.executor.kind === 'bot') {
-      void action.execute(
-        () =>
-          invoke<{ runId: string }>('conversations.retry', {
-            botId: req.executor.id,
-            runId: props.run.id,
-            requestId: requestId(),
-            modelOverride: candidate.selection,
-          }),
-        (result) => props.onSwitched?.(result.runId),
-      );
-      return;
-    }
+  function switchOnce(candidateIndex: number) {
     void action.execute(
       () =>
-        invoke<{ runId: string }>('flows.start', {
-          flowId: req.executor.id,
+        invoke<{ runId?: string; id?: string }>('runs.respondSwitchOffer', {
+          runId: props.run.id,
+          accept: true,
           requestId: requestId(),
-          input: req.input ?? {},
-          modelOverride: candidate.selection,
+          candidateIndex,
         }),
-      (result) => props.onSwitched?.(result.runId),
+      (result) => {
+        const nextRunId = result?.runId ?? result?.id;
+        if (nextRunId) props.onSwitched?.(nextRunId);
+      },
     );
   }
 
@@ -50,7 +40,9 @@ export function SwitchOfferBanner(props: { run: Run; onSwitched?: (runId: string
         <div class="switch-offer-banner" role="region" aria-label={t('desktop.operations.oneTimeSwitchSuggestion')}>
           <div class="switch-offer-copy">
             <span class="switch-offer-lead">
-              {t('desktop.operations.autoFallbackIsOffNext', { routeName: current().routeName })}
+              {current().autoFallbackEnabled
+                ? t('desktop.operations.midTurnAutoFallbackNext', { routeName: current().routeName })
+                : t('desktop.operations.autoFallbackIsOffNext', { routeName: current().routeName })}
             </span>
             <strong class="switch-offer-target">
               {current().candidate.modelName} · {current().candidate.connectionName}
@@ -62,12 +54,12 @@ export function SwitchOfferBanner(props: { run: Run; onSwitched?: (runId: string
             </small>
           </div>
           <div class="actions">
-            <Action primary disabled={action.pending()} onClick={() => switchOnce(current().candidate)}>
+            <Action primary disabled={action.pending()} onClick={() => switchOnce(0)}>
               {action.pending() ? t('desktop.operations.switching') : t('desktop.operations.switchThisTimeOnly')}
             </Action>
             <For each={current().alternatives ?? []}>
-              {(alt) => (
-                <Action disabled={action.pending()} onClick={() => switchOnce(alt)}>
+              {(alt, index) => (
+                <Action disabled={action.pending()} onClick={() => switchOnce(index() + 1)}>
                   {alt.modelName} · {alt.connectionName}
                 </Action>
               )}
