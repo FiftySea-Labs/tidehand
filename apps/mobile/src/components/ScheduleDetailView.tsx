@@ -590,6 +590,7 @@ export const ScheduleDetailView = React.memo(function ScheduleDetailView(props: 
           ) : (
             occurrences.map((occ, idx) => {
               const canOpenFlowRun = Boolean(target.mode === 'flow' && target.targetId && occ.runId);
+              const canOpenBotRun = Boolean(target.mode === 'bot' && occ.runId);
               const resolvedBotOccHref =
                 target.mode === 'bot' && target.targetId && !target.missing
                   ? target.sessionId
@@ -599,7 +600,7 @@ export const ScheduleDetailView = React.memo(function ScheduleDetailView(props: 
                       : targetHref
                   : null;
               const canOpenBot = Boolean(resolvedBotOccHref);
-              const pressable = canOpenFlowRun || canOpenBot;
+              const pressable = canOpenFlowRun || canOpenBotRun || canOpenBot;
               return (
                 <Pressable
                   key={occ.id}
@@ -609,6 +610,8 @@ export const ScheduleDetailView = React.memo(function ScheduleDetailView(props: 
                       router.push(
                         `/flows/${encodeURIComponent(target.targetId)}/runs/${encodeURIComponent(occ.runId)}` as Href,
                       );
+                    } else if (canOpenBotRun && occ.runId) {
+                      router.push(`/runs/${encodeURIComponent(occ.runId)}` as Href);
                     } else if (resolvedBotOccHref) {
                       router.push(resolvedBotOccHref as Href);
                     }
@@ -652,7 +655,7 @@ export const ScheduleDetailView = React.memo(function ScheduleDetailView(props: 
                       {formatScheduleOccurrenceSubtitle(occ, language)}
                     </Text>
                   </View>
-                  {canOpenFlowRun ? (
+                  {canOpenFlowRun || canOpenBotRun ? (
                     <Text style={{ color: theme.colors.accent, fontSize: 12.5, fontWeight: '600' }}>
                       {tMobile(language, 'mobile.flows.scheduleViewRun')}
                     </Text>

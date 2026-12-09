@@ -76,7 +76,8 @@ export type ReiconName =
   | 'tag'
   | 'messageSquare'
   | 'mail'
-  | 'layers';
+  | 'layers'
+  | 'activity';
 
 interface ReiconProps {
   name: ReiconName;
@@ -864,6 +865,15 @@ export const Reicon = React.memo(function Reicon({
         {name === 'messageSquare' && (
           <Path
             d="M4.5 6.4A2.6 2.6 0 0 1 7.1 3.8h9.8a2.6 2.6 0 0 1 2.6 2.6v6.8a2.6 2.6 0 0 1-2.6 2.6h-6.1l-4.5 3.7v-3.7h-.2a2.6 2.6 0 0 1-1.6-2.6V6.4Z"
+            stroke={color}
+            strokeWidth={strokeWidth}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        )}
+        {name === 'activity' && (
+          <Path
+            d="M3 12h4l2.5-7 5 14 2.5-7H21"
             stroke={color}
             strokeWidth={strokeWidth}
             strokeLinecap="round"

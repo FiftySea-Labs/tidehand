@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
+import { type Href, useRouter } from 'expo-router';
 import type {
   BotEventWaitPublic,
   BotNotificationLevel,
@@ -22,6 +23,7 @@ import { MobileMemoryTab, type MobileMemoryFilter } from '../features/bots/memor
 import type { ResolvedMobileModelSelection } from '../features/bots/modelSelection';
 import type { MobileScheduleSummary } from '../features/flows/flowStore';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
+import { createModalTransitionController } from '../features/ui/modalTransition';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { BotInspectorActivityTab } from './bot-inspector/BotInspectorActivityTab';
@@ -147,6 +149,8 @@ export function BotInspectorModal(props: {
   onDismiss?: () => void;
 }) {
   const { theme } = useMobileTheme();
+  const router = useRouter();
+  const modalTransitionRef = useRef(createModalTransitionController());
   const [tab, setTab] = useState<'overview' | 'memory' | 'activity'>('overview');
   const [contextSnap, setContextSnap] = useState<MobileSessionContextSnapshot | null>(props.initialContext ?? null);
   const [memoryItems, setMemoryItems] = useState<MobileMemoryItem[]>([]);
@@ -460,7 +464,10 @@ export function BotInspectorModal(props: {
     <KeyboardAwareBottomSheet
       visible={props.visible && Boolean(bot)}
       onClose={props.onClose}
-      onDismiss={props.onDismiss}
+      onDismiss={() => {
+        props.onDismiss?.();
+        modalTransitionRef.current.notifyDismissed();
+      }}
       maxHeightRatio={0.88}
       testID="botInspector.sheet"
     >
@@ -751,6 +758,11 @@ export function BotInspectorModal(props: {
           onCancelReply={() => {
             setReplyTargetId(null);
             setReplyDraft('');
+          }}
+          onOpenRecentRuns={() => {
+            const target = `/runs?botId=${encodeURIComponent(bot.id)}` as Href;
+            modalTransitionRef.current.scheduleAfterDismiss(() => router.push(target));
+            props.onClose();
           }}
           onOpenProactiveDetail={() => {
             setProactiveSubpageOpen(true);

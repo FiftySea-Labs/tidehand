@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
+import { type Href, useRouter } from 'expo-router';
 import { useRemoteActions } from '../../context/RemoteAppContext';
 import type { MobileRunInspectDetail } from '../../features/bots/controlAndInsightsStore';
+import { createModalTransitionController } from '../../features/ui/modalTransition';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import { KeyboardAwareBottomSheet } from '../KeyboardAwareBottomSheet';
@@ -23,12 +25,14 @@ export function RunDetailInspectModal(props: {
   onDismiss?: () => void;
 }) {
   const { theme } = useMobileTheme();
+  const router = useRouter();
   const { listAllRunSteps } = useRemoteActions();
   const [earlierSteps, setEarlierSteps] = useState<NonNullable<MobileRunInspectDetail['steps']>>([]);
   const [earlierFrontOffset, setEarlierFrontOffset] = useState<number | undefined>(undefined);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const runId = props.detail?.id;
   const activeRunIdRef = useRef<string | undefined>(runId);
+  const modalTransitionRef = useRef(createModalTransitionController());
   activeRunIdRef.current = runId;
 
   useEffect(() => {
@@ -98,11 +102,35 @@ export function RunDetailInspectModal(props: {
   }, [currentFrontOffset, listAllRunSteps, loadingEarlier, runId]);
 
   return (
-    <KeyboardAwareBottomSheet visible={props.visible} onClose={props.onClose} onDismiss={props.onDismiss}>
+    <KeyboardAwareBottomSheet
+      visible={props.visible}
+      onClose={props.onClose}
+      onDismiss={() => {
+        props.onDismiss?.();
+        modalTransitionRef.current.notifyDismissed();
+      }}
+    >
       <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
         <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700', flex: 1 }}>
           {tMobile(props.language, 'mobile.bots.reasoningToolSteps')}
         </Text>
+        {runId ? (
+          <Pressable
+            testID="runInspectModal.openFullRun"
+            onPress={() => {
+              const target = `/runs/${encodeURIComponent(runId)}` as Href;
+              modalTransitionRef.current.scheduleAfterDismiss(() => router.push(target));
+              props.onClose();
+            }}
+            hitSlop={8}
+            style={{ flexDirection: 'row', alignItems: 'center', gap: 3, marginRight: 10 }}
+          >
+            <Text style={{ color: theme.colors.accent, fontSize: 13, fontWeight: '600' }}>
+              {tMobile(props.language, 'mobile.runs.openFullDetails')}
+            </Text>
+            <Reicon name="arrowUpRight" color={theme.colors.accent} size={13} boxSize={15} />
+          </Pressable>
+        ) : null}
         <Pressable onPress={props.onClose} hitSlop={8}>
           <Reicon name="x" color={theme.colors.muted} size={17} />
         </Pressable>

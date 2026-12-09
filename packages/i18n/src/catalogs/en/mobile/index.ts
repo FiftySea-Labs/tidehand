@@ -6,6 +6,7 @@ import { enMobileInbox } from './inbox';
 import { enMobileLibrary } from './library';
 import { enMobileOnboarding } from './onboarding';
 import { enMobilePair } from './pair';
+import { enMobileRuns } from './runs';
 import { enMobileSettings } from './settings';
 import { enMobileWorkspace } from './workspace';
 
@@ -91,4 +92,5 @@ export const enMobile = {
   ...enMobileBots,
   ...enMobileLibrary,
   ...enMobileOnboarding,
+  ...enMobileRuns,
 } as const;

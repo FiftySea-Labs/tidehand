@@ -171,5 +171,7 @@ export const enMobileBase = defineMessages('mobile.base', {
   'mobile.base.workspaceFileTooLarge': 'File exceeds 256 KiB preview limit. View on Mac desktop.',
   'mobile.base.workspaceFilesEmpty': 'No readable files found',
   'mobile.base.workspaceFilesSearch': 'Filter files…',
+  'mobile.base.tabRuns': 'Runs',
+  'mobile.base.tabletSelectRunPrompt': 'Select a run on the left to inspect its steps, result, and changes',
   'mobile.base.workspaceFilesTitle': 'Workspace files',
 });

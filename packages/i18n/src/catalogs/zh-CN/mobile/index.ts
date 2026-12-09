@@ -7,6 +7,7 @@ import { zhCNMobileInbox } from './inbox';
 import { zhCNMobileLibrary } from './library';
 import { zhCNMobileOnboarding } from './onboarding';
 import { zhCNMobilePair } from './pair';
+import { zhCNMobileRuns } from './runs';
 import { zhCNMobileSettings } from './settings';
 import { zhCNMobileWorkspace } from './workspace';
 
@@ -92,4 +93,5 @@ export const zhCNMobile = {
   ...zhCNMobileBots,
   ...zhCNMobileLibrary,
   ...zhCNMobileOnboarding,
+  ...zhCNMobileRuns,
 } as const;

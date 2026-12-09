@@ -19,6 +19,7 @@ import type { MobileFollowUpRecord } from '../../features/bots/controlAndInsight
 import type { MobileScheduleSummary } from '../../features/flows/flowStore';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { useMobileTheme } from '../../theme/ThemeProvider';
+import { Reicon } from '../Reicon';
 import { WebhookSummarySection } from '../WebhookSummarySection';
 import { botInspectorStyles as styles } from './botInspectorStyles';
 
@@ -58,6 +59,7 @@ export function BotInspectorActivityTab(props: {
   onCloseWait?: (waitId: string) => void;
   onCreateSchedule?: () => void;
   onViewAllSchedules?: () => void;
+  onOpenRecentRuns?: () => void;
   onOpenScheduleDetail?: (rule: MobileScheduleSummary) => void;
   onEditSchedule?: (rule: MobileScheduleSummary) => void;
   onToggleSchedule?: (rule: MobileScheduleSummary) => void;
@@ -68,6 +70,7 @@ export function BotInspectorActivityTab(props: {
 }) {
   const { theme } = useMobileTheme();
   const hasViewAllSchedules = Boolean(props.onViewAllSchedules);
+  const hasRecentRunsLink = Boolean(props.onOpenRecentRuns);
   const sections = useMemo(
     () =>
       buildBotInspectorActivitySections({
@@ -79,6 +82,7 @@ export function BotInspectorActivityTab(props: {
         botSchedules: props.botSchedules,
         canCreateSchedule: props.canCreateSchedule,
         hasViewAllSchedules,
+        hasRecentRunsLink,
       }),
     [
       props.language,
@@ -89,6 +93,7 @@ export function BotInspectorActivityTab(props: {
       props.botSchedules,
       props.canCreateSchedule,
       hasViewAllSchedules,
+      hasRecentRunsLink,
     ],
   );
 
@@ -109,13 +114,44 @@ export function BotInspectorActivityTab(props: {
             color: theme.colors.muted,
             fontSize: 12,
             fontWeight: '600',
-            marginTop: section.key === 'proactive' ? 0 : 8,
+            marginTop: section.key === 'runs' || section.key === 'proactive' ? 0 : 8,
           }}
         >
           {section.title}
         </Text>
       )}
       renderItem={({ item: entry }) => {
+        if (entry.kind === 'runs_link') {
+          return (
+            <Pressable
+              testID="botInspector.openRecentRuns"
+              onPress={() => {
+                props.onOpenRecentRuns?.();
+              }}
+              style={({ pressed }) => [
+                styles.panel,
+                styles.actionRow,
+                {
+                  borderColor: theme.colors.border,
+                  backgroundColor: pressed ? theme.colors.quiet : theme.colors.surface,
+                },
+              ]}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1, minWidth: 0 }}>
+                <Reicon name="activity" color={theme.colors.textSecondary} size={16} boxSize={20} />
+                <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                  <Text style={{ color: theme.colors.text, fontSize: 14, fontWeight: '600' }} numberOfLines={1}>
+                    {tMobile(props.language, 'mobile.runs.recentRuns')}
+                  </Text>
+                  <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
+                    {tMobile(props.language, 'mobile.runs.recentRunsSubtitle')}
+                  </Text>
+                </View>
+              </View>
+              <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
+            </Pressable>
+          );
+        }
         if (entry.kind === 'proactive') {
           const cfg = props.proactiveConfig;
           const enabled = Boolean(cfg?.enabled);

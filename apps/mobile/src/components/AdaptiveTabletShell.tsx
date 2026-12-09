@@ -34,6 +34,7 @@ import { PaneWidthProvider } from './ResponsiveLayout';
 import { TabletBotsMasterPane } from './TabletBotsMasterPane';
 import { TabletFlowsMasterPane } from './TabletFlowsMasterPane';
 import { TabletNavigationRail } from './TabletNavigationRail';
+import { TabletRunsMasterPane } from './TabletRunsMasterPane';
 import { TabletSchedulesMasterPane } from './TabletSchedulesMasterPane';
 import { INITIAL_TABLET_SHELL_MODAL_STATE, type TabletShellModalState, TabletShellModals } from './TabletShellModals';
 
@@ -499,6 +500,19 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
     [executeDomainNavigation, navigateEntity],
   );
 
+  const handleSelectRun = useCallback(
+    (runId?: string) => {
+      setOverlayDrawerOpen(false);
+      setUserCollapsed(false);
+      if (runId) {
+        navigateEntity(`/runs/${encodeURIComponent(runId)}` as Href);
+        return;
+      }
+      executeDomainNavigation('runs');
+    },
+    [executeDomainNavigation, navigateEntity],
+  );
+
   // Persistent shell modal trigger callbacks (passed down to Master panes).
   const handleOpenHostSwitcher = useCallback(() => {
     setModalState((prev) => ({ ...prev, showHostSwitcher: true }));
@@ -585,8 +599,14 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
     [closeOverlayDrawer, geometry, overlayDrawerOpen, routeContext, setAutoCollapseReason, toggleSidebar],
   );
 
-  const masterDomain: 'bots' | 'flows' | 'schedules' =
-    routeContext.domain === 'flows' ? 'flows' : routeContext.domain === 'schedules' ? 'schedules' : 'bots';
+  const masterDomain: 'bots' | 'flows' | 'schedules' | 'runs' =
+    routeContext.domain === 'flows'
+      ? 'flows'
+      : routeContext.domain === 'schedules'
+        ? 'schedules'
+        : routeContext.domain === 'runs'
+          ? 'runs'
+          : 'bots';
 
   return (
     <TabletShellContext.Provider value={contextValue}>
@@ -642,6 +662,12 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
                     onSelectSchedule={handleSelectSchedules}
                     onOpenSearch={handleOpenSearch}
                     onOpenCreateSchedule={(mode) => handleOpenScheduleEditor(null, mode)}
+                  />
+                ) : masterDomain === 'runs' ? (
+                  <TabletRunsMasterPane
+                    activeRunId={routeContext.activeEntityKind === 'run' ? routeContext.activeEntityId : null}
+                    onSelectRun={handleSelectRun}
+                    onOpenSearch={handleOpenSearch}
                   />
                 ) : (
                   <TabletBotsMasterPane
@@ -716,6 +742,13 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
                     onSelectSchedule={handleSelectSchedules}
                     onOpenSearch={handleOpenSearch}
                     onOpenCreateSchedule={(mode) => handleOpenScheduleEditor(null, mode)}
+                    onCloseDrawer={closeOverlayDrawer}
+                  />
+                ) : masterDomain === 'runs' ? (
+                  <TabletRunsMasterPane
+                    activeRunId={routeContext.activeEntityKind === 'run' ? routeContext.activeEntityId : null}
+                    onSelectRun={handleSelectRun}
+                    onOpenSearch={handleOpenSearch}
                     onCloseDrawer={closeOverlayDrawer}
                   />
                 ) : (
