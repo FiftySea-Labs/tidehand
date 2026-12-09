@@ -4,6 +4,7 @@ import { getCachedAttachmentThumbnailUri, isImageAttachment } from '../../compon
 import { KeyboardAwareBottomSheet } from '../../components/KeyboardAwareBottomSheet';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { useMobileTheme } from '../../theme/ThemeProvider';
+import { renderMobileMentionText } from '../groups/groupChatStore';
 import type { MobileChatMessage } from './botChatStore';
 import { botChatScreenStyles as styles } from './botChatScreenStyles';
 
@@ -48,7 +49,9 @@ export function BotMessageActionSheet(props: BotMessageActionSheetProps) {
         <Pressable
           onPress={async () => {
             if (menuMsg?.text) {
-              await Clipboard.setStringAsync(menuMsg.text).catch(() => {});
+              await Clipboard.setStringAsync(renderMobileMentionText(menuMsg.text)).catch(() => {
+                // Best-effort clipboard copy
+              });
               props.onCopied();
             }
             props.onClose();

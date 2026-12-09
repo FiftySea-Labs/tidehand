@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   FlatList,
@@ -29,7 +29,16 @@ import {
 import { MobileWorkspaceToolsButton, MobileWorkspaceToolsMenu } from '../../src/components/MobileWorkspaceToolsMenu';
 import { Reicon } from '../../src/components/Reicon';
 import { useAdaptiveLayout } from '../../src/components/ResponsiveLayout';
-import { FlowRowActionSheet } from '../../src/components/RosterManagementModals';
+import {
+  FlowImportResultModal,
+  pickAndParseFlowImportJson,
+  type MobileFlowImportResultState,
+} from '../../src/components/flow-detail/FlowImportResultModal';
+import {
+  FlowRowActionSheet,
+  FlowsCreateActionSheet,
+  ManageGroupsAndSortModal,
+} from '../../src/components/RosterManagementModals';
 import { TabletEmptyDetailStage } from '../../src/components/TabletEmptyDetailStage';
 import { useRemoteActions } from '../../src/context/RemoteAppContext';
 import type { MobileFlowSummary } from '../../src/features/flows/flowStore';
@@ -53,6 +62,7 @@ import {
   formatRemoteErrorMessage,
   isOwnerAcl,
 } from '../../src/features/security/aclPermissions';
+import { createModalTransitionController } from '../../src/features/ui/modalTransition';
 import { tMobile, translateMobile } from '../../src/i18n';
 import {
   useAttentionStore,
@@ -110,12 +120,18 @@ export default function FlowsTab() {
     startFlow,
     listFlowTemplates,
     saveFlow,
+    restoreFlow,
+    deleteFlow,
+    importFlowFile,
     searchGlobal,
     uploadAttachment,
     refreshWorkspace,
     toggleSidebarPin,
     assignFlowGroup,
     createFlowGroup,
+    renameFlowGroup,
+    reorderFlowGroups,
+    deleteFlowGroup,
     fetchModelReadiness,
     connectHostFreeOpenCode,
     openDesktopSettings,
@@ -127,6 +143,10 @@ export default function FlowsTab() {
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [runSheetFlow, setRunSheetFlow] = useState<MobileFlowSummary | null>(null);
   const [showCreateFlow, setShowCreateFlow] = useState(false);
+  const [showCreateMenu, setShowCreateMenu] = useState(false);
+  const [showManageFlowGroups, setShowManageFlowGroups] = useState(false);
+  const [importResult, setImportResult] = useState<MobileFlowImportResultState | null>(null);
+  const createMenuTransitionRef = useRef(createModalTransitionController());
   const [showGuidedCreate, setShowGuidedCreate] = useState(false);
   const [modelReadiness, setModelReadiness] = useState<MobileModelReadinessSummary | null>(null);
   const [showGlobalSearch, setShowGlobalSearch] = useState(false);
@@ -350,6 +370,24 @@ export default function FlowsTab() {
     visibleFlows,
   ]);
 
+  const handleImportFlowFile = useCallback(async () => {
+    setErrorBanner(null);
+    try {
+      const picked = await pickAndParseFlowImportJson(language);
+      if (!picked) return;
+      const res = await importFlowFile(picked.payload);
+      if (res?.flow) {
+        setImportResult({
+          flow: res.flow,
+          pausedByDefault: res.pausedByDefault,
+          warnings: res.warnings ?? [],
+        });
+      }
+    } catch (err) {
+      setErrorBanner(formatRemoteErrorMessage(err, language));
+    }
+  }, [importFlowFile, language]);
+
   const handleOpenFlow = useCallback(
     (flowId: string, runId?: string) => {
       if (runId) {
@@ -439,11 +477,11 @@ export default function FlowsTab() {
           theme={theme}
           onOpen={handleOpenFlow}
           onRun={(f, needs) => void handleRunFlow(f, needs)}
-          onLongPress={!item.flow.archived ? setActionFlow : undefined}
+          onLongPress={!item.flow.archived || ownerAccess ? setActionFlow : undefined}
         />
       );
     },
-    [handleOpenFlow, handleRunFlow, language, runningId, theme, toggleFlowGroupCollapsed],
+    [handleOpenFlow, handleRunFlow, language, ownerAccess, runningId, theme, toggleFlowGroupCollapsed],
   );
 
   const keyExtractor = useCallback((item: FlowsTabRow) => item.key, []);
@@ -667,9 +705,11 @@ export default function FlowsTab() {
                 <Pressable
                   onPress={() => {
                     if (Platform.OS === 'ios') {
-                      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {
+                        // Best-effort haptic feedback
+                      });
                     }
-                    setShowCreateFlow(true);
+                    setShowCreateMenu(true);
                   }}
                   hitSlop={6}
                   accessibilityLabel={tMobile(language, 'mobile.flows.newFlow')}
@@ -716,14 +756,58 @@ export default function FlowsTab() {
         flow={actionFlow}
         language={language}
         pinned={Boolean(actionFlow && pinnedFlowIds.has(actionFlow.id))}
-        ownerAccess={ownerAccess && hostCapabilities.has('flow-groups-v1')}
+        ownerAccess={ownerAccess}
+        supportsFlowGroups={hostCapabilities.has('flow-groups-v1')}
         flowGroups={safeFlowGroups}
         onTogglePin={(flowId) => toggleSidebarPin('flow', flowId)}
         onAssignGroup={assignFlowGroup}
         onCreateGroupWithFlow={async (name, flowId) => {
           await createFlowGroup(name, [flowId]);
         }}
+        onRestoreFlow={async (flowId, expectedVersion) => {
+          await restoreFlow(flowId, expectedVersion);
+        }}
+        onDeleteFlow={async (flowId, expectedVersion) => {
+          await deleteFlow(flowId, expectedVersion);
+        }}
         onClose={() => setActionFlow(null)}
+      />
+
+      <FlowsCreateActionSheet
+        visible={showCreateMenu}
+        language={language}
+        ownerAccess={ownerAccess}
+        supportsFlowGroups={hostCapabilities.has('flow-groups-v1')}
+        onCreateFlow={() => createMenuTransitionRef.current.scheduleAfterDismiss(() => setShowCreateFlow(true))}
+        onGuidedCreate={() => createMenuTransitionRef.current.scheduleAfterDismiss(() => setShowGuidedCreate(true))}
+        onImportFlow={() => createMenuTransitionRef.current.scheduleAfterDismiss(() => void handleImportFlowFile())}
+        onManageFlowGroups={() =>
+          createMenuTransitionRef.current.scheduleAfterDismiss(() => setShowManageFlowGroups(true))
+        }
+        onClose={() => setShowCreateMenu(false)}
+        onDismiss={() => createMenuTransitionRef.current.notifyDismissed()}
+      />
+
+      <ManageGroupsAndSortModal
+        visible={showManageFlowGroups}
+        language={language}
+        ownerAccess={ownerAccess}
+        scope="flows"
+        botGroups={safeFlowGroups}
+        onCreateGroup={async (name) => {
+          await createFlowGroup(name);
+        }}
+        onRenameGroup={renameFlowGroup}
+        onReorderGroups={reorderFlowGroups}
+        onDeleteGroup={deleteFlowGroup}
+        onClose={() => setShowManageFlowGroups(false)}
+      />
+
+      <FlowImportResultModal
+        result={importResult}
+        language={language}
+        onOpenFlow={(fid) => router.push(`/flows/${encodeURIComponent(fid)}`)}
+        onClose={() => setImportResult(null)}
       />
 
       <FlowRunInputSheet

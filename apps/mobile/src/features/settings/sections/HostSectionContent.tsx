@@ -46,7 +46,9 @@ export function HostSectionContent({ onOpenHostSwitcher, onOpenUsage, onOpenCapa
 
   const hostOverview = useSettingsRemoteDataStore((s) => s.hostOverview);
   const hostOverviewLoading = useSettingsRemoteDataStore((s) => s.hostOverviewLoading);
+  const channels = useSettingsRemoteDataStore((s) => s.channels);
   const weixinChannels = useSettingsRemoteDataStore((s) => s.weixinChannels);
+  const displayedChannels = channels.length > 0 ? channels : weixinChannels;
   const { refreshOverview } = useSyncHostSettingsRemoteData();
   const { clearLocalOfflineCache, getUserProfile, saveUserProfile } = useRemoteActions();
   const [cacheBytes, setCacheBytes] = useState<number | null>(null);
@@ -305,13 +307,13 @@ export function HostSectionContent({ onOpenHostSwitcher, onOpenUsage, onOpenCapa
         />
       ) : null}
 
-      {ownerAccess && weixinChannels.length > 0 ? (
+      {ownerAccess && displayedChannels.length > 0 ? (
         <SettingsSection
-          title={tMobile(language, 'mobile.settings.sectionWeixinChannels')}
-          footer={tMobile(language, 'mobile.settings.weixinDesktopManageHint')}
+          title={tMobile(language, 'mobile.settings.sectionExternalChannels')}
+          footer={tMobile(language, 'mobile.settings.channelsDesktopManageHint')}
         >
-          {weixinChannels.map((wx) => {
-            const statusInfo = resolveMobileWeixinStatus(wx);
+          {displayedChannels.map((ch) => {
+            const statusInfo = resolveMobileWeixinStatus(ch);
             const badgeColor =
               statusInfo.tone === 'success'
                 ? theme.colors.success
@@ -321,8 +323,24 @@ export function HostSectionContent({ onOpenHostSwitcher, onOpenUsage, onOpenCapa
                     ? theme.colors.warning
                     : theme.colors.muted;
             const showAlertIcon = statusInfo.tone === 'danger' || statusInfo.tone === 'warning';
+            const platformBadge =
+              ch.platform === 'weixin'
+                ? tMobile(language, 'mobile.settings.channelPlatformWeixin')
+                : ch.platform === 'feishu'
+                  ? tMobile(language, 'mobile.settings.channelPlatformFeishu')
+                  : ch.platform === 'telegram'
+                    ? 'Telegram'
+                    : ch.platform === 'slack'
+                      ? 'Slack'
+                      : ch.platform === 'discord'
+                        ? 'Discord'
+                        : ch.platform === 'dingtalk'
+                          ? tMobile(language, 'mobile.settings.channelPlatformDingtalk')
+                          : ch.platform === 'wecom'
+                            ? tMobile(language, 'mobile.settings.channelPlatformWecom')
+                            : ch.platform;
             return (
-              <View key={wx.id} style={styles.wxRow} testID={`settings.weixinChannel.${wx.id}`}>
+              <View key={ch.id} style={styles.wxRow} testID={`settings.weixinChannel.${ch.id}`}>
                 <Reicon
                   name={showAlertIcon ? 'alertCircle' : 'send'}
                   color={showAlertIcon ? badgeColor : theme.colors.textSecondary}
@@ -332,7 +350,7 @@ export function HostSectionContent({ onOpenHostSwitcher, onOpenUsage, onOpenCapa
                 <View style={styles.wxBody}>
                   <View style={styles.wxTopLine}>
                     <Text style={[styles.wxName, { color: theme.colors.text }]} numberOfLines={1}>
-                      {wx.name || tMobile(language, 'mobile.settings.weixinChannelTitle')}
+                      {ch.name || `${platformBadge}`}
                     </Text>
                     <View
                       style={[
@@ -340,6 +358,7 @@ export function HostSectionContent({ onOpenHostSwitcher, onOpenUsage, onOpenCapa
                         { backgroundColor: theme.colors.quiet, borderRadius: theme.radius.pill },
                       ]}
                     >
+                      <Text style={[styles.wxBadgeText, { color: theme.colors.muted }]}>{platformBadge}</Text>
                       <View style={[styles.wxDot, { backgroundColor: badgeColor }]} />
                       <Text style={[styles.wxBadgeText, { color: theme.colors.textSecondary }]}>
                         {tMobile(language, statusInfo.labelKey)}
@@ -353,7 +372,9 @@ export function HostSectionContent({ onOpenHostSwitcher, onOpenUsage, onOpenCapa
                         { color: statusInfo.tone === 'danger' ? theme.colors.dangerFg : theme.colors.warningFg },
                       ]}
                     >
-                      {tMobile(language, statusInfo.hintKey)}
+                      {ch.platform === 'weixin'
+                        ? tMobile(language, statusInfo.hintKey)
+                        : tMobile(language, 'mobile.settings.channelsDesktopManageHint')}
                     </Text>
                   ) : null}
                 </View>

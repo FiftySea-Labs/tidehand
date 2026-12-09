@@ -14,6 +14,7 @@ import type {
   MobileMemoryItem,
   MobileMemoryUndoPreview,
   MobileMemoryUndoResult,
+  MobileRewindCommitResult,
   MobileRewindPreview,
   MobileSessionContextSnapshot,
   MobileSideQuestionResult,
@@ -469,17 +470,25 @@ export function useBotMemoryAndFollowUpActions(deps: BotMemoryAndFollowUpDeps) {
   );
 
   const commitRewind = useCallback(
-    async (botId: string, sessionId: string, targetMessageId: string) => {
+    async (
+      botId: string,
+      sessionId: string,
+      targetMessageId: string,
+      options?: { restoreFiles?: boolean },
+    ): Promise<MobileRewindCommitResult | null> => {
       const rpc = getActiveRpc();
-      if (!rpc) return;
-      await rpc.invoke('conversations.rewindCommit', {
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      const result = await rpc.invoke<MobileRewindCommitResult>('conversations.rewindCommit', {
         botId,
         sessionId,
         targetMessageId,
-        restoreFiles: true,
+        restoreFiles: options?.restoreFiles !== false,
         confirmedHighRisk: true,
       });
-      await loadBotConversation(botId, sessionId).catch(() => {});
+      await loadBotConversation(botId, sessionId).catch(() => {
+        // Best-effort refresh after rewind commit
+      });
+      return result ?? null;
     },
     [getActiveRpc, loadBotConversation],
   );

@@ -1,10 +1,83 @@
 import type { AvatarLiveState } from '@tidehand/avatar-kit';
 import { formatCompactDuration } from '@tidehand/i18n';
 import type { FlowEdge, FlowGraphOp, FlowStepExecutionState, FlowStepKindShared } from '@tidehand/remote-protocol';
+import type { AnchoredHeaderMenuItem } from '../../components/AnchoredHeaderMenu';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import type { MobileFlowRunRecord, MobileFlowStepSummary, MobileFlowSummary } from './flowStore';
 
+export function buildFlowDetailMenuItems(params: {
+  language: MobileLanguage;
+  paused: boolean;
+  allowManageFlow: boolean;
+  allowEditSchedule: boolean;
+  hasFlowId: boolean;
+  retroSupported: boolean;
+  hasFailedRunOnCurrentVersion: boolean;
+  hasPendingSuggestion: boolean;
+  retroRunning: boolean;
+  onViewDefinition: () => void;
+  onTriggerRetrospective: () => void;
+  onEditFlow: () => void;
+  onTogglePaused: () => void;
+  onExportFlow: () => void;
+  onAddSchedule: () => void;
+}): AnchoredHeaderMenuItem[] {
+  const { language } = params;
+  const items: AnchoredHeaderMenuItem[] = [
+    {
+      key: 'definition',
+      icon: 'fileText',
+      label: tMobile(language, 'mobile.flows.viewDefinitionVersions'),
+      onPress: params.onViewDefinition,
+    },
+  ];
+  if (params.allowManageFlow) {
+    if (params.retroSupported && params.hasFailedRunOnCurrentVersion && !params.hasPendingSuggestion) {
+      items.push({
+        key: 'analyze-failures',
+        icon: 'sparkles',
+        label: params.retroRunning
+          ? tMobile(language, 'mobile.flows.analyzingFailures')
+          : tMobile(language, 'mobile.flows.analyzeFailures'),
+        onPress: params.onTriggerRetrospective,
+      });
+    }
+    items.push(
+      {
+        key: 'edit',
+        icon: 'sliders',
+        label: tMobile(language, 'mobile.flows.editOrArchiveFlow'),
+        onPress: params.onEditFlow,
+      },
+      {
+        key: 'pause',
+        icon: params.paused ? 'play' : 'stop',
+        label: params.paused
+          ? tMobile(language, 'mobile.flows.resumeFlow')
+          : tMobile(language, 'mobile.flows.pauseFlow'),
+        onPress: params.onTogglePaused,
+      },
+      {
+        key: 'export',
+        icon: 'copy',
+        label: tMobile(language, 'mobile.flows.exportFlowJson'),
+        onPress: params.onExportFlow,
+      },
+    );
+  }
+  if (params.allowEditSchedule && params.hasFlowId) {
+    items.push({
+      key: 'schedule',
+      icon: 'clock',
+      label: tMobile(language, 'mobile.flows.addScheduleForThisFlow'),
+      onPress: params.onAddSchedule,
+    });
+  }
+  return items;
+}
+
 export type RunFilter = 'all' | 'active' | 'attention';
+export type FlowTriggerFilter = 'all' | 'flow_manual' | 'schedule' | 'object_call';
 
 export const STEP_KIND_CHOICES: readonly FlowStepKindShared[] = [
   'instruction',
@@ -40,9 +113,31 @@ export function formatRunStatusLabel(status: string, language: MobileLanguage): 
 }
 
 export function formatTriggerLabel(trigger: string | undefined, language: MobileLanguage): string {
-  if (trigger === 'schedule' || trigger === 'schedule_trial') return tMobile(language, 'mobile.flows.triggerScheduled');
+  if (trigger === 'schedule_trial') return tMobile(language, 'mobile.flows.triggerTrial');
+  if (trigger === 'schedule') return tMobile(language, 'mobile.flows.triggerScheduled');
   if (trigger === 'object_call') return tMobile(language, 'mobile.flows.triggerBotCall');
   return tMobile(language, 'mobile.flows.triggerManual');
+}
+
+export function normalizeFlowRunTriggerCategory(trigger: string | undefined): Exclude<FlowTriggerFilter, 'all'> {
+  if (trigger === 'schedule' || trigger === 'schedule_trial') return 'schedule';
+  if (trigger === 'object_call') return 'object_call';
+  return 'flow_manual';
+}
+
+export function hasMultipleFlowRunTriggers(runs: readonly MobileFlowRunRecord[]): boolean {
+  const seen = new Set<string>();
+  for (const run of runs) {
+    seen.add(normalizeFlowRunTriggerCategory(run.request?.trigger));
+    if (seen.size > 1) return true;
+  }
+  return false;
+}
+
+export function extractQueuedFlowRuns(runs: readonly MobileFlowRunRecord[]): MobileFlowRunRecord[] {
+  return runs
+    .filter((run) => run.status === 'queued')
+    .sort((a, b) => Number(Boolean(b.restorePaused)) - Number(Boolean(a.restorePaused)) || a.createdAt - b.createdAt);
 }
 
 export function formatDuration(startedAt?: number, endedAt?: number, now = Date.now()): string {
@@ -79,8 +174,15 @@ export function stepKindLabel(kind: FlowStepKindShared, lang: MobileLanguage): s
   }
 }
 
-export function filterFlowRuns(runs: readonly MobileFlowRunRecord[], runFilter: RunFilter): MobileFlowRunRecord[] {
+export function filterFlowRuns(
+  runs: readonly MobileFlowRunRecord[],
+  runFilter: RunFilter,
+  triggerFilter: FlowTriggerFilter = 'all',
+): MobileFlowRunRecord[] {
   return runs.filter((run) => {
+    if (triggerFilter !== 'all' && normalizeFlowRunTriggerCategory(run.request?.trigger) !== triggerFilter) {
+      return false;
+    }
     if (runFilter === 'active') {
       return ['running', 'queued', 'preparing', 'waiting_approval', 'waiting_input'].includes(run.status);
     }

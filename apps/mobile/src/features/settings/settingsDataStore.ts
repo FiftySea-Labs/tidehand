@@ -7,7 +7,7 @@ import {
 } from '@tidehand/remote-protocol';
 import { useRemoteActions } from '../../context/RemoteAppContext';
 import { useHostSessionStore } from '../../stores/remoteStores';
-import type { MobileChannelSummary } from '../bots/controlAndInsightsStore';
+import { partitionImChannels, type MobileChannelSummary } from '../bots/controlAndInsightsStore';
 import { isOwnerAcl } from '../security/aclPermissions';
 
 export type MobilePushLevel = 'needs_me' | 'all' | 'off';
@@ -16,12 +16,14 @@ interface SettingsRemoteDataState {
   hostId: string | null;
   hostOverview: RemoteSettingsOverviewSnapshot | null;
   hostOverviewLoading: boolean;
+  channels: MobileChannelSummary[];
   weixinChannels: MobileChannelSummary[];
   pushLevel: MobilePushLevel;
   quietHours: QuietHoursConfig | null;
   setHostId: (hostId: string | null) => void;
   setHostOverview: (snap: RemoteSettingsOverviewSnapshot | null) => void;
   setHostOverviewLoading: (loading: boolean) => void;
+  setChannels: (rows: MobileChannelSummary[]) => void;
   setWeixinChannels: (rows: MobileChannelSummary[]) => void;
   setPushLevel: (level: MobilePushLevel) => void;
   setQuietHours: (qh: QuietHoursConfig | null) => void;
@@ -43,12 +45,20 @@ export const useSettingsRemoteDataStore = create<SettingsRemoteDataState>((set) 
   hostId: null,
   hostOverview: null,
   hostOverviewLoading: false,
+  channels: [],
   weixinChannels: [],
   pushLevel: 'needs_me',
   quietHours: null,
   setHostId: (hostId) => set({ hostId }),
   setHostOverview: (hostOverview) => set({ hostOverview }),
   setHostOverviewLoading: (hostOverviewLoading) => set({ hostOverviewLoading }),
+  setChannels: (channels) => {
+    const partitioned = partitionImChannels(channels);
+    set({
+      channels: partitioned.all,
+      weixinChannels: partitioned.weixin,
+    });
+  },
   setWeixinChannels: (weixinChannels) => set({ weixinChannels }),
   setPushLevel: (pushLevel) => set({ pushLevel }),
   setQuietHours: (quietHours) => set({ quietHours }),
@@ -60,6 +70,7 @@ export const useSettingsRemoteDataStore = create<SettingsRemoteDataState>((set) 
       hostId,
       hostOverview: null,
       hostOverviewLoading: false,
+      channels: [],
       weixinChannels: [],
       pushLevel: 'needs_me',
       quietHours: null,
@@ -110,7 +121,7 @@ export function useSyncHostSettingsRemoteData() {
     }
 
     if (!isOnline || !ownerAccess || !hasCapsManage) {
-      store.setWeixinChannels([]);
+      store.setChannels([]);
     }
     if (!ownerAccess || !hasOverview) {
       globalOverviewSeq += 1;
@@ -146,12 +157,12 @@ export function useSyncHostSettingsRemoteData() {
       void listChannels()
         .then((rows) => {
           if (globalSyncSeq === syncSeq) {
-            useSettingsRemoteDataStore.getState().setWeixinChannels(rows.filter((ch) => ch.platform === 'weixin'));
+            useSettingsRemoteDataStore.getState().setChannels(rows);
           }
         })
         .catch(() => {
           if (globalSyncSeq === syncSeq) {
-            useSettingsRemoteDataStore.getState().setWeixinChannels([]);
+            useSettingsRemoteDataStore.getState().setChannels([]);
           }
         });
     }
