@@ -273,6 +273,15 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
     }
   }
 
+  function cleanupRemovedSkillBindings(skillId: string) {
+    for (const opt of store.list<SkillOptOut>(optOutsTable)) {
+      if (opt.skillId === skillId) store.remove(optOutsTable, opt.id);
+    }
+    for (const ref of store.list<Binding>(bound)) {
+      if (ref.skillId === skillId) store.remove(bound, ref.id);
+    }
+  }
+
   function reconcileSharedHomeSkills() {
     if (!isSharedHomeSyncEnabled()) {
       stopSharedHomeWatch();
@@ -280,6 +289,7 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
         for (const row of store.list<Skill>(skills)) {
           if (row.origin === 'shared_home' && row.status !== 'removed') {
             unwatchSkill(row.id);
+            cleanupRemovedSkillBindings(row.id);
             store.put<Skill>(skills, {
               ...row,
               enabled: false,
@@ -382,9 +392,7 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
       for (const row of allRows) {
         if (row.origin === 'shared_home' && row.status !== 'removed' && !matchedSharedPaths.has(row.path)) {
           unwatchSkill(row.id);
-          for (const opt of store.list<SkillOptOut>(optOutsTable)) {
-            if (opt.skillId === row.id) store.remove(optOutsTable, opt.id);
-          }
+          cleanupRemovedSkillBindings(row.id);
           store.put<Skill>(skills, {
             ...row,
             enabled: false,
@@ -1330,9 +1338,7 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
       store.transaction(() => {
         const row = changeMutable(input);
         unwatchSkill(row.id);
-        for (const opt of store.list<SkillOptOut>(optOutsTable)) {
-          if (opt.skillId === row.id) store.remove(optOutsTable, opt.id);
-        }
+        cleanupRemovedSkillBindings(row.id);
         markSkillLearningSuggestionsStaleForSkill(store, row.id);
         return store.put<Skill>(skills, {
           ...row,

@@ -612,7 +612,8 @@ export function createBots(
   };
   const resetSessionRuntimeState = (botId: string, sessionId: string) => {
     turnContextSessions.reset(sessionId);
-    autoCompactor.resetSessionFailures(sessionId);
+    autoCompactor.resetSessionFailures(sessionId, { removeWorkspaceDocSnapshots: true });
+    removeSessionMemorySnapshots(store, sessionId);
     store.remove(STORE_TABLES.harness_sessions, computeHarnessSessionKey(botId, sessionId));
   };
   const conversationOpsDeps = {
@@ -635,7 +636,8 @@ export function createBots(
         resetSessionRuntimeState(resolvedBotId, sessionId);
       } else {
         turnContextSessions.reset(sessionId);
-        autoCompactor.resetSessionFailures(sessionId);
+        autoCompactor.resetSessionFailures(sessionId, { removeWorkspaceDocSnapshots: true });
+        removeSessionMemorySnapshots(store, sessionId);
       }
     },
     now: nowMs,

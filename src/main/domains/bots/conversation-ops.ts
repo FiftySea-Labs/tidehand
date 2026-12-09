@@ -59,12 +59,14 @@ export function resolveCallerOriginAndPolicy(
 }
 
 export function bumpSessionHistoryEpoch(store: Store, session: Session, nowMs = Date.now()): Session {
-  return store.put<Session>(STORE_TABLES.bot_sessions, {
+  const next: Session = {
     ...session,
     historyEpoch: (session.historyEpoch ?? 0) + 1,
     historyResetAt: nowMs,
     updatedAt: nowMs,
-  });
+  };
+  delete next.syncWatermark;
+  return store.put<Session>(STORE_TABLES.bot_sessions, next);
 }
 
 export function assertPreparedBotSessionValid(
@@ -395,14 +397,16 @@ export async function commitBotConversationRewind(deps: ConversationOpsDeps, inp
     const maxSeq = remaining.at(-1)?.seq ?? 0;
     const maxCompleted = remaining.reduce((max, msg) => Math.max(max, msg.completedSeq ?? 0), 0);
     const resetAt = deps.now?.() ?? Date.now();
-    store.put<Session>(STORE_TABLES.bot_sessions, {
+    const nextSession: Session = {
       ...session,
       nextSeq: maxSeq + 1,
       completedSeq: maxCompleted,
       historyEpoch: (session.historyEpoch ?? 0) + 1,
       historyResetAt: resetAt,
       updatedAt: resetAt,
-    });
+    };
+    delete nextSession.syncWatermark;
+    store.put<Session>(STORE_TABLES.bot_sessions, nextSession);
     deps.onSessionReset?.(sessionId, botId);
 
     return {

@@ -22,6 +22,8 @@ import {
   applyFallbackCompactionSummary,
   buildEmergencyOverflowMessages,
   estimatePromptPayloadTokens,
+  redactHandoffText,
+  resolveFallbackCompactionSummary,
 } from './dispatch-overflow';
 import { buildModelHandoffApprovalDetails, classifyModelHandoffReason } from './dispatch-handoff';
 import { buildHandoffWorkingStateLedger } from './handoff-ledger';
@@ -43,7 +45,6 @@ import {
 } from './routes';
 import { credentialsFor, defaultSelection, readCrossProviderHandoffPolicy } from './settings';
 import { computeSwitchOffer } from './switch-offer';
-import { redactInlineSecrets } from '../policy/redact';
 import { appendSystemBlocks, promptBlock, renderSystemSegments } from '../context/segments';
 import { computeHarnessSessionKey, computeSessionPromptCacheKey } from '../context/session-keys';
 import { estimateTokens } from '../context/tokens';
@@ -116,10 +117,6 @@ export function rememberSessionHandoffApproval(sessionId: string, destinationId:
 
 export function clearSessionHandoffApprovals(sessionId: string): void {
   sessionHandoffApprovals.delete(sessionId);
-}
-
-function redactHandoffText(raw: string): string {
-  return redactInlineSecrets(raw, '[REDACTED]');
 }
 
 function digest(value: unknown): string {
@@ -684,44 +681,39 @@ export async function dispatch(
       (changedDestination && !preserveBoundedHistory) || restrictedInitial
         ? sequenceOf(prepared.metadata?.userMessageId)
         : previous?.historyFloor;
-    const baseMessages = emergencyOverrideMessages
-      ? emergencyOverrideMessages
-      : preserveBoundedHistory
-        ? boundedHandoffMessages(model.contextWindow)
-        : changedDestination || restrictedInitial
-          ? handoffMessages()
-          : restrictHistory
-            ? historySince(historyFloor)
-            : prepared.messages;
-    const messagesWithUiFallback = emergencyOverrideMessages
-      ? baseMessages
-      : applyNoUiToolsFallback(baseMessages, prepared.tools, tools);
-    const syncedSegments = emergencyOverrideMessages
-      ? undefined
-      : resolveRuntimeSystemSegments(prepared, messagesWithUiFallback);
-    const fallbackCompactionSummary =
-      !wantOwned &&
-      !emergencyOverrideMessages &&
-      typeof prepared.metadata?.fallbackCompactionSummary === 'string' &&
-      prepared.metadata.fallbackCompactionSummary.trim()
-        ? prepared.metadata.fallbackCompactionSummary.trim()
-        : undefined;
-    const withFallbackSummary = applyFallbackCompactionSummary({
-      fallbackSummary: fallbackCompactionSummary,
-      messages: messagesWithUiFallback,
-      systemSegments: syncedSegments,
-    });
-    const deduped = emergencyOverrideMessages
-      ? { messages: withFallbackSummary.messages, systemSegments: undefined }
-      : applyCliWorkspaceInstructionDedupe({
-          runtimeKind: effectiveHarness,
-          executionProfile,
-          prepared,
-          messages: withFallbackSummary.messages,
-          systemSegments: withFallbackSummary.systemSegments,
-        });
-    const messages = deduped.messages;
-    const runtimeSystemSegments = deduped.systemSegments;
+    const { messages, systemSegments: runtimeSystemSegments } = emergencyOverrideMessages
+      ? { messages: emergencyOverrideMessages, systemSegments: undefined }
+      : (() => {
+          const baseMessages = preserveBoundedHistory
+            ? boundedHandoffMessages(model.contextWindow)
+            : changedDestination || restrictedInitial
+              ? handoffMessages()
+              : restrictHistory
+                ? historySince(historyFloor)
+                : prepared.messages;
+          const uiMessages = applyNoUiToolsFallback(baseMessages, prepared.tools, tools);
+          const withFallback = applyFallbackCompactionSummary({
+            fallbackSummary: resolveFallbackCompactionSummary({
+              wantOwned,
+              emergencyOverride: false,
+              changedDestination,
+              restrictHistory,
+              preserveBoundedHistory,
+              sameProviderFallback,
+              handoffPolicy,
+              rawSummary: prepared.metadata?.fallbackCompactionSummary,
+            }),
+            messages: uiMessages,
+            systemSegments: resolveRuntimeSystemSegments(prepared, uiMessages),
+          });
+          return applyCliWorkspaceInstructionDedupe({
+            runtimeKind: effectiveHarness,
+            executionProfile,
+            prepared,
+            messages: withFallback.messages,
+            systemSegments: withFallback.systemSegments,
+          });
+        })();
     const promptCacheKey = resolvePromptCacheKey(run, prepared, sessionId);
     const promptCachePrefs = readPromptCachePreferences(store);
     const cacheCompat = createCacheCompatPort(store);

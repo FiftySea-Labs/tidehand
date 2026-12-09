@@ -799,9 +799,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
               },
             }
           : {}),
-        ...(preserveNativeWarmPrefix && selectedHistory.summary
-          ? { fallbackCompactionSummary: selectedHistory.summary }
-          : {}),
+        ...(selectedHistory.summary ? { fallbackCompactionSummary: selectedHistory.summary } : {}),
         sessionId: session.id,
         handoffSystem,
         userMessageId: ownMessage?.id,
