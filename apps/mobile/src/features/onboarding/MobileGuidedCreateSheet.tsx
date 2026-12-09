@@ -8,7 +8,19 @@ import { useRemoteActions } from '../../context/RemoteAppContext';
 import { formatRemoteErrorMessage } from '../security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { useMobileTheme } from '../../theme/ThemeProvider';
-import { fallbackMobileBotTemplates, type MobileBotTemplate, type MobileOnboardingBlueprint } from './onboardingTypes';
+import {
+  buildMobileBotTemplateBlueprint,
+  buildMobileFlowTemplateBlueprint,
+  ensureMobileBlueprintBot,
+  ensureMobileBlueprintFlow,
+  fallbackMobileBotTemplates,
+  fallbackMobileFlowTemplates,
+  type MobileBotTemplate,
+  type MobileOnboardingBlueprint,
+  type MobileOnboardingEntityKind,
+  type MobileOnboardingFlowTemplate,
+  type MobileOnboardingPreferredKind,
+} from './onboardingTypes';
 
 /**
  * Mobile one-sentence guided creation sheet aligned with Desktop WorkspaceLaunchpad.
@@ -16,15 +28,21 @@ import { fallbackMobileBotTemplates, type MobileBotTemplate, type MobileOnboardi
 export function MobileGuidedCreateSheet(props: {
   visible: boolean;
   language: MobileLanguage;
-  preferredKind?: 'auto' | 'bot' | 'flow';
+  preferredKind?: MobileOnboardingPreferredKind;
   onClose: () => void;
 }) {
   const router = useRouter();
   const { theme } = useMobileTheme();
-  const { fetchOnboardingTemplates, planOnboardingBlueprint, commitOnboardingBlueprint } = useRemoteActions();
+  const { fetchOnboardingTemplateCatalog, planOnboardingBlueprint, commitOnboardingBlueprint } = useRemoteActions();
 
   const [prompt, setPrompt] = useState('');
-  const [templates, setTemplates] = useState<MobileBotTemplate[]>(() => fallbackMobileBotTemplates(props.language));
+  const [selectedKind, setSelectedKind] = useState<MobileOnboardingPreferredKind>(props.preferredKind ?? 'auto');
+  const [botTemplates, setBotTemplates] = useState<MobileBotTemplate[]>(() =>
+    fallbackMobileBotTemplates(props.language),
+  );
+  const [flowTemplates, setFlowTemplates] = useState<MobileOnboardingFlowTemplate[]>(() =>
+    fallbackMobileFlowTemplates(props.language),
+  );
   const [blueprint, setBlueprint] = useState<MobileOnboardingBlueprint | null>(null);
   const [planning, setPlanning] = useState(false);
   const [committing, setCommitting] = useState(false);
@@ -32,11 +50,22 @@ export function MobileGuidedCreateSheet(props: {
 
   useEffect(() => {
     if (!props.visible) return;
+    let active = true;
     setErrorText(null);
     setBlueprint(null);
     setPrompt('');
-    void fetchOnboardingTemplates().then(setTemplates);
-  }, [props.visible, props.language, fetchOnboardingTemplates]);
+    setSelectedKind(props.preferredKind ?? 'auto');
+    setBotTemplates(fallbackMobileBotTemplates(props.language));
+    setFlowTemplates(fallbackMobileFlowTemplates(props.language));
+    void fetchOnboardingTemplateCatalog().then((catalog) => {
+      if (!active) return;
+      setBotTemplates(catalog.bots);
+      setFlowTemplates(catalog.flows);
+    });
+    return () => {
+      active = false;
+    };
+  }, [props.visible, props.language, props.preferredKind, fetchOnboardingTemplateCatalog]);
 
   async function handleDraft() {
     const trimmed = prompt.trim();
@@ -46,10 +75,16 @@ export function MobileGuidedCreateSheet(props: {
     try {
       const res = await planOnboardingBlueprint({
         prompt: trimmed,
-        preferredKind: props.preferredKind ?? 'auto',
+        preferredKind: selectedKind,
       });
       if (res?.blueprint) {
-        setBlueprint(res.blueprint);
+        const nextBlueprint =
+          selectedKind === 'flow'
+            ? ensureMobileBlueprintFlow(res.blueprint, props.language)
+            : selectedKind === 'bot'
+              ? ensureMobileBlueprintBot(res.blueprint, props.language)
+              : res.blueprint;
+        setBlueprint(nextBlueprint);
       }
     } catch (err) {
       setErrorText(formatRemoteErrorMessage(err, props.language));
@@ -58,27 +93,34 @@ export function MobileGuidedCreateSheet(props: {
     }
   }
 
-  function handleSelectTemplate(tpl: MobileBotTemplate) {
+  function handleSelectBotTemplate(tpl: MobileBotTemplate) {
     setErrorText(null);
-    setBlueprint({
-      recommendedKind: 'bot',
-      kindReason: translateForShared(props.language)('onboarding.heuristic.botKindReason'),
-      confidence: 'high',
-      source: 'template',
-      bot: {
-        name: tpl.name,
-        summary: tpl.summary,
-        role: tpl.role,
-        avatar: tpl.avatar,
-        starterPrompts: [...tpl.starterPrompts],
-        permissionPolicy: 'workspace_auto',
-        allowWebSearch: tpl.allowWebSearch,
-      },
-    });
+    setBlueprint(buildMobileBotTemplateBlueprint(tpl, props.language));
   }
 
+  function handleSelectFlowTemplate(tpl: MobileOnboardingFlowTemplate) {
+    setErrorText(null);
+    setBlueprint(buildMobileFlowTemplateBlueprint(tpl, props.language));
+  }
+
+  function handleSwitchBlueprintKind(nextKind: MobileOnboardingEntityKind) {
+    if (!blueprint) return;
+    if (nextKind === 'flow') {
+      setBlueprint(ensureMobileBlueprintFlow(blueprint, props.language));
+      return;
+    }
+    setBlueprint(ensureMobileBlueprintBot(blueprint, props.language));
+  }
+
+  const canCommit =
+    Boolean(blueprint) &&
+    !committing &&
+    (blueprint?.recommendedKind === 'bot'
+      ? blueprint.bot.name.trim().length > 0 && blueprint.bot.role.trim().length > 0
+      : Boolean(blueprint?.flow?.name.trim() && blueprint?.flow?.goal.trim()));
+
   async function handleCommit() {
-    if (!blueprint || committing) return;
+    if (!blueprint || !canCommit) return;
     setCommitting(true);
     setErrorText(null);
     try {
@@ -96,11 +138,18 @@ export function MobileGuidedCreateSheet(props: {
     }
   }
 
+  const isFlowFocused = selectedKind === 'flow';
+  const showBotTemplates = selectedKind === 'auto' || selectedKind === 'bot';
+  const visibleFlowTemplates =
+    selectedKind === 'flow' ? flowTemplates : selectedKind === 'auto' ? flowTemplates.slice(0, 2) : [];
+
   return (
     <KeyboardAwareBottomSheet visible={props.visible} onClose={props.onClose} maxHeightRatio={0.88}>
       <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
         <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700', flex: 1 }}>
-          {tMobile(props.language, 'mobile.onboarding.sheetTitle')}
+          {isFlowFocused
+            ? tMobile(props.language, 'mobile.onboarding.sheetTitleFlow')
+            : tMobile(props.language, 'mobile.onboarding.sheetTitle')}
         </Text>
         <Pressable onPress={props.onClose} hitSlop={8}>
           <Reicon name="x" color={theme.colors.muted} size={17} />
@@ -111,12 +160,51 @@ export function MobileGuidedCreateSheet(props: {
 
         {!blueprint ? (
           <>
+            <View style={styles.kindRow}>
+              {(
+                [
+                  { id: 'auto', label: tMobile(props.language, 'mobile.onboarding.modeAuto') },
+                  { id: 'bot', label: tMobile(props.language, 'mobile.onboarding.kindBot') },
+                  { id: 'flow', label: tMobile(props.language, 'mobile.onboarding.kindFlow') },
+                ] as const
+              ).map((mode) => {
+                const active = selectedKind === mode.id;
+                return (
+                  <Pressable
+                    key={mode.id}
+                    onPress={() => setSelectedKind(mode.id)}
+                    style={[
+                      styles.kindPill,
+                      {
+                        backgroundColor: active ? theme.colors.surface : theme.colors.quiet,
+                        borderColor: active ? theme.colors.accent : theme.colors.border,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={{
+                        color: active ? theme.colors.accent : theme.colors.text,
+                        fontSize: 13,
+                        fontWeight: active ? '600' : '500',
+                      }}
+                    >
+                      {mode.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+
             <TextInput
               multiline
               numberOfLines={3}
               value={prompt}
               onChangeText={setPrompt}
-              placeholder={tMobile(props.language, 'mobile.onboarding.sheetPlaceholder')}
+              placeholder={
+                isFlowFocused
+                  ? tMobile(props.language, 'mobile.onboarding.sheetPlaceholderFlow')
+                  : tMobile(props.language, 'mobile.onboarding.sheetPlaceholder')
+              }
               placeholderTextColor={theme.colors.muted}
               style={[
                 styles.input,
@@ -147,16 +235,34 @@ export function MobileGuidedCreateSheet(props: {
             </Pressable>
 
             <Text style={[styles.sectionLabel, { color: theme.colors.muted }]}>
-              {tMobile(props.language, 'mobile.onboarding.quickTemplates')}
+              {isFlowFocused
+                ? tMobile(props.language, 'mobile.onboarding.quickFlowTemplates')
+                : tMobile(props.language, 'mobile.onboarding.quickTemplates')}
             </Text>
             <View style={styles.chipWrap}>
-              {templates.map((tpl) => (
+              {showBotTemplates
+                ? botTemplates.map((tpl) => (
+                    <Pressable
+                      key={`bot:${tpl.id}`}
+                      onPress={() => handleSelectBotTemplate(tpl)}
+                      style={[styles.chip, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
+                    >
+                      <Text style={{ color: theme.colors.text, fontSize: 13 }}>{tpl.name}</Text>
+                    </Pressable>
+                  ))
+                : null}
+              {visibleFlowTemplates.map((tpl) => (
                 <Pressable
-                  key={tpl.id}
-                  onPress={() => handleSelectTemplate(tpl)}
+                  key={`flow:${tpl.id}`}
+                  onPress={() => handleSelectFlowTemplate(tpl)}
                   style={[styles.chip, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
                 >
                   <Text style={{ color: theme.colors.text, fontSize: 13 }}>{tpl.name}</Text>
+                  {selectedKind === 'auto' ? (
+                    <Text style={{ color: theme.colors.muted, fontSize: 11, fontWeight: '600' }}>
+                      {tMobile(props.language, 'mobile.onboarding.kindFlow')}
+                    </Text>
+                  ) : null}
                 </Pressable>
               ))}
             </View>
@@ -166,12 +272,10 @@ export function MobileGuidedCreateSheet(props: {
             <View style={styles.kindRow}>
               {(['bot', 'flow'] as const).map((k) => {
                 const active = blueprint.recommendedKind === k;
-                const canPick = k === 'bot' || Boolean(blueprint.flow);
-                if (!canPick) return null;
                 return (
                   <Pressable
                     key={k}
-                    onPress={() => setBlueprint({ ...blueprint, recommendedKind: k })}
+                    onPress={() => handleSwitchBlueprintKind(k)}
                     style={[
                       styles.kindPill,
                       {
@@ -230,6 +334,35 @@ export function MobileGuidedCreateSheet(props: {
               ]}
             />
 
+            {blueprint.recommendedKind === 'flow' && blueprint.flow && blueprint.flow.steps.length > 0 ? (
+              <View style={styles.stepsSection}>
+                <Text style={[styles.sectionLabel, { color: theme.colors.muted, marginTop: 0 }]}>
+                  {tMobile(props.language, 'mobile.onboarding.stepsLabel', { count: blueprint.flow.steps.length })}
+                </Text>
+                <View style={[styles.stepsRail, { borderLeftColor: theme.colors.border }]}>
+                  {blueprint.flow.steps.map((step, idx) => {
+                    const genericStepLabel = translateForShared(props.language)('onboarding.heuristic.stepLabel', {
+                      index: idx + 1,
+                    });
+                    const trimmedTitle = step.title?.trim() ?? '';
+                    const trimmedInstruction = step.instruction?.trim() ?? '';
+                    const displayLabel =
+                      trimmedTitle && trimmedTitle !== genericStepLabel
+                        ? trimmedTitle
+                        : trimmedInstruction || trimmedTitle || genericStepLabel;
+                    return (
+                      <View key={step.id || `step-${idx}`} style={styles.stepRow}>
+                        <Text style={[styles.stepIndex, { color: theme.colors.muted }]}>{idx + 1}.</Text>
+                        <Text style={[styles.stepTitle, { color: theme.colors.text }]} numberOfLines={2}>
+                          {displayLabel}
+                        </Text>
+                      </View>
+                    );
+                  })}
+                </View>
+              </View>
+            ) : null}
+
             <View style={styles.footerRow}>
               <Pressable
                 disabled={committing}
@@ -241,11 +374,11 @@ export function MobileGuidedCreateSheet(props: {
                 </Text>
               </Pressable>
               <Pressable
-                disabled={committing}
+                disabled={!canCommit}
                 onPress={() => void handleCommit()}
                 style={[
                   styles.primaryBtn,
-                  { flex: 1, backgroundColor: theme.colors.action, opacity: committing ? 0.5 : 1 },
+                  { flex: 1, backgroundColor: theme.colors.action, opacity: canCommit ? 1 : 0.45 },
                 ]}
               >
                 <Text style={[styles.primaryBtnText, { color: theme.colors.onAction }]}>
@@ -327,6 +460,9 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   chip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
     paddingHorizontal: 12,
     paddingVertical: 7,
     borderRadius: 999,
@@ -344,6 +480,29 @@ const styles = StyleSheet.create({
   },
   reasonText: {
     fontSize: 12.5,
+    lineHeight: 18,
+  },
+  stepsSection: {
+    gap: 8,
+  },
+  stepsRail: {
+    borderLeftWidth: 1.5,
+    paddingLeft: 12,
+    gap: 8,
+  },
+  stepRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+  },
+  stepIndex: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+  },
+  stepTitle: {
+    flex: 1,
+    fontSize: 13,
     lineHeight: 18,
   },
   footerRow: {

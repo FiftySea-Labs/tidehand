@@ -98,6 +98,7 @@ import type {
   MobileModelReadinessSummary,
   MobileOnboardingBlueprint,
   MobileOnboardingCommitResult,
+  MobileOnboardingTemplateCatalog,
 } from '../../features/onboarding/onboardingTypes';
 import type { MobileRelayProbeResult } from '../../features/testing/testEnvironment';
 import type { MobileLanguage } from '../../i18n';
@@ -790,6 +791,7 @@ export interface RemoteAppContextValue {
   ) => Promise<{ roots: string[]; items: MobileWorkspaceTreeEntry[]; truncated: boolean }>;
   fetchModelReadiness: () => Promise<MobileModelReadinessSummary | null>;
   fetchOnboardingTemplates: () => Promise<MobileBotTemplate[]>;
+  fetchOnboardingTemplateCatalog: () => Promise<MobileOnboardingTemplateCatalog>;
   connectHostFreeOpenCode: () => Promise<void>;
   openDesktopSettings: (route?: string) => Promise<void>;
   planOnboardingBlueprint: (input: {

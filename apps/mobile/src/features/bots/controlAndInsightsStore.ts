@@ -137,14 +137,24 @@ export interface MobileMemoryCandidate {
 export interface MobileFlowTemplate {
   id: string;
   name: string;
+  nameKey?: string;
   description?: string;
+  descriptionKey?: string;
   category?: string;
   goal: string;
-  steps: Array<{ id?: string; instruction: string; kind?: 'instruction' | 'object_call' | 'tool'; required?: boolean }>;
+  steps: Array<{
+    id?: string;
+    title?: string;
+    instruction: string;
+    kind?: 'instruction' | 'object_call' | 'tool' | 'condition' | 'approval';
+    required?: boolean;
+  }>;
   inputFields?: Array<Record<string, unknown>>;
   output?: string;
   completion?: string;
   outputMode?: 'markdown' | 'json' | 'table';
+  silentWhenNoUpdate?: boolean;
+  suggestedCron?: string;
 }
 
 export interface MobileSideQuestionResult {

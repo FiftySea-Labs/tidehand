@@ -32,12 +32,46 @@ export interface OnboardingFlowStepDraft {
   required: boolean;
 }
 
+export type OnboardingFlowInputFieldType =
+  | 'text'
+  | 'textarea'
+  | 'select'
+  | 'number'
+  | 'boolean'
+  | 'json'
+  | 'file'
+  | 'image'
+  | 'directory';
+
 export interface OnboardingFlowInputFieldDraft {
   name: string;
-  type: 'text' | 'textarea' | 'select' | 'number' | 'boolean' | 'directory';
+  type: OnboardingFlowInputFieldType;
   required: boolean;
+  defaultValue?: unknown;
   placeholder?: string;
   options?: string[];
+  multiple?: boolean;
+}
+
+export interface LocalizedFlowTemplate {
+  id: string;
+  category: string;
+  name: string;
+  description: string;
+  goal: string;
+  steps: Array<{
+    id?: string;
+    title?: string;
+    instruction: string;
+    required?: boolean;
+    kind?: 'instruction' | 'condition' | 'approval';
+  }>;
+  inputFields?: OnboardingFlowInputFieldDraft[];
+  output: string;
+  outputMode: 'markdown' | 'json' | 'table';
+  completion: string;
+  silentWhenNoUpdate?: boolean;
+  suggestedCron?: string;
 }
 
 export interface OnboardingFlowDraft {
@@ -301,6 +335,63 @@ export function blueprintFromBotTemplate(
       permissionPolicy: template.permissionPolicy,
       allowShell: true,
       ...(template.allowWebSearch ? { allowWebSearch: true } : {}),
+    },
+  };
+}
+
+/**
+ * Converts a localized built-in Flow template into an editable OnboardingBlueprint (0 tokens),
+ * keeping a compatible fallback BOT draft so users can still toggle kinds in preview if needed.
+ */
+export function blueprintFromFlowTemplate(
+  template: LocalizedFlowTemplate,
+  language: SupportedLocale,
+): OnboardingBlueprint {
+  const t = translateForShared(language);
+  const steps = (
+    template.steps?.length ? template.steps : [{ id: 's1', instruction: template.goal, required: true }]
+  ).map((step, idx) => ({
+    id: step.id?.trim() || `s${idx + 1}`,
+    title: step.title?.trim() || t('onboarding.heuristic.stepLabel', { index: idx + 1 }),
+    instruction: step.instruction,
+    kind: step.kind ?? ('instruction' as const),
+    required: step.required !== false,
+  }));
+  const edges =
+    steps.length > 1 ? steps.slice(0, -1).map((step, idx) => ({ from: step.id, to: steps[idx + 1]!.id })) : undefined;
+
+  return {
+    recommendedKind: 'flow',
+    kindReason: t('onboarding.heuristic.flowKindReason'),
+    confidence: 'high',
+    source: 'template',
+    bot: {
+      name: template.name,
+      summary: template.description || template.goal.slice(0, 140),
+      role: template.goal,
+      starterPrompts: [],
+      permissionPolicy: 'workspace_auto',
+      allowShell: true,
+    },
+    flow: {
+      name: template.name,
+      goal: template.goal,
+      steps,
+      ...(edges ? { edges } : {}),
+      ...(template.inputFields?.length ? { inputFields: template.inputFields.map((field) => ({ ...field })) } : {}),
+      output: template.output,
+      outputMode: template.outputMode,
+      completion: template.completion,
+      silentWhenNoUpdate: template.silentWhenNoUpdate === true,
+      ...(template.suggestedCron
+        ? {
+            optionalSchedule: {
+              enabled: false,
+              label: template.suggestedCron,
+              cron: template.suggestedCron,
+            },
+          }
+        : {}),
     },
   };
 }

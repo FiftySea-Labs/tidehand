@@ -166,6 +166,7 @@ export function AppDialogs(props: AppDialogsProps) {
                   desktop={props.desktop}
                   remoteActive={props.remoteActive}
                   modalMode
+                  initialPreferredKind={props.page === 'flows' ? 'flow' : 'auto'}
                   onNewManualBot={() => props.onSetDialog('newBot')}
                   onNewManualFlow={() => props.onSetDialog('newFlow')}
                   onDone={props.onCloseDialog}

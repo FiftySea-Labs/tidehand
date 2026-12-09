@@ -71,10 +71,14 @@ const flowStepSchema = z.object({
 
 const flowInputFieldSchema = z.object({
   name: z.string().trim().min(1).max(60),
-  type: z.enum(['text', 'textarea', 'select', 'number', 'boolean', 'directory']).default('text'),
+  type: z
+    .enum(['text', 'textarea', 'select', 'number', 'boolean', 'json', 'file', 'image', 'directory'])
+    .default('text'),
   required: z.boolean().default(false),
+  defaultValue: z.unknown().optional(),
   placeholder: z.string().trim().max(160).optional(),
   options: z.array(z.string().trim().min(1).max(80)).max(12).optional(),
+  multiple: z.boolean().optional(),
 });
 
 const flowDraftSchema = z.object({
@@ -106,6 +110,100 @@ const llmBlueprintSchema = z.object({
   flow: flowDraftSchema.optional(),
   detectedInitialTask: z.string().trim().max(1_000).optional(),
 });
+
+const MULTIPLE_ALLOWED_FIELD_TYPES = new Set(['select', 'file', 'image']);
+const MAX_DEFAULT_TEXT_CHARS = 500;
+const MAX_DEFAULT_JSON_CHARS = 4_096;
+
+type ParsedFlowInputField = z.infer<typeof flowInputFieldSchema>;
+
+/**
+ * Sanitizes LLM-emitted Flow `inputFields` so incompatible or unsafe `defaultValue` entries
+ * (such as host `directory` paths, attachment IDs, or stringified numbers) are stripped
+ * before reaching preview/commit instead of failing `flows.save` with `INVALID_FLOW_INPUT`.
+ */
+function sanitizePlannedFlowInputFields(
+  fields: readonly ParsedFlowInputField[] | undefined,
+): ParsedFlowInputField[] | undefined {
+  if (!fields || fields.length === 0) return undefined;
+  return fields.map((field) => {
+    const multiple = field.multiple === true && MULTIPLE_ALLOWED_FIELD_TYPES.has(field.type) ? true : undefined;
+    const rawDefault = field.defaultValue;
+    let safeDefault: unknown;
+
+    if (rawDefault !== undefined && rawDefault !== null && rawDefault !== '') {
+      switch (field.type) {
+        case 'directory':
+        case 'file':
+        case 'image':
+          // Never allow LLM planner output to pre-bind host directories or attachment IDs.
+          safeDefault = undefined;
+          break;
+        case 'number':
+          if (typeof rawDefault === 'number' && Number.isFinite(rawDefault)) {
+            safeDefault = rawDefault;
+          }
+          break;
+        case 'boolean':
+          if (typeof rawDefault === 'boolean') {
+            safeDefault = rawDefault;
+          }
+          break;
+        case 'select': {
+          const allowedOptions = field.options ?? [];
+          if (multiple) {
+            if (
+              Array.isArray(rawDefault) &&
+              rawDefault.every((entry) => typeof entry === 'string' && allowedOptions.includes(entry))
+            ) {
+              safeDefault = rawDefault;
+            }
+          } else if (typeof rawDefault === 'string' && allowedOptions.includes(rawDefault)) {
+            safeDefault = rawDefault;
+          }
+          break;
+        }
+        case 'json':
+          if (typeof rawDefault === 'object') {
+            try {
+              const serialized = JSON.stringify(rawDefault);
+              if (serialized && serialized.length <= MAX_DEFAULT_JSON_CHARS) {
+                safeDefault = rawDefault;
+              }
+            } catch {
+              // Drop non-serializable values.
+            }
+          }
+          break;
+        case 'text':
+        case 'textarea':
+          if (typeof rawDefault === 'string' && rawDefault.length <= MAX_DEFAULT_TEXT_CHARS) {
+            safeDefault = rawDefault;
+          }
+          break;
+      }
+    }
+
+    return {
+      name: field.name,
+      type: field.type,
+      required: field.required,
+      ...(field.placeholder !== undefined ? { placeholder: field.placeholder } : {}),
+      ...(field.options !== undefined ? { options: field.options } : {}),
+      ...(multiple ? { multiple: true } : {}),
+      ...(safeDefault !== undefined ? { defaultValue: safeDefault } : {}),
+    };
+  });
+}
+
+function hasNonEmptyDirectoryDefault(fields: readonly ParsedFlowInputField[] | undefined): boolean {
+  if (!fields) return false;
+  return fields.some((field) => {
+    if (field.type !== 'directory') return false;
+    if (field.defaultValue === undefined || field.defaultValue === null) return false;
+    return typeof field.defaultValue !== 'string' || field.defaultValue.trim().length > 0;
+  });
+}
 
 const commitBlueprintSchema = z.object({
   recommendedKind: z.enum(['bot', 'flow']),
@@ -309,7 +407,13 @@ export function createOnboardingDomain(ports: OnboardingDomainPorts) {
     const refineFrom =
       input.refineFrom && typeof input.refineFrom === 'object' ? (input.refineFrom as OnboardingBlueprint) : undefined;
 
-    const effectivePrompt = rawPrompt || instruction || refineFrom?.bot.summary || refineFrom?.bot.name || '';
+    const effectivePrompt =
+      rawPrompt ||
+      instruction ||
+      (refineFrom?.recommendedKind === 'flow' ? refineFrom.flow?.goal || refineFrom.flow?.name : undefined) ||
+      refineFrom?.bot?.summary ||
+      refineFrom?.bot?.name ||
+      '';
     if (!effectivePrompt.trim()) {
       throw new HostError('INVALID_FIELD', { field: 'prompt' });
     }
@@ -391,10 +495,20 @@ export function createOnboardingDomain(ports: OnboardingDomainPorts) {
       const { suggestedWorkspaceHint: rawWorkspaceHint, ...safeBotRest } = validated.bot;
       const safeHint = rawWorkspaceHint && !ABS_PATH_RE.test(rawWorkspaceHint) ? rawWorkspaceHint : undefined;
 
-      const heuristic = buildHeuristicBlueprint(effectivePrompt, language, validated.recommendedKind);
+      const effectiveKind: OnboardingEntityKind = preferredKind !== 'auto' ? preferredKind : validated.recommendedKind;
+      const heuristic = buildHeuristicBlueprint(effectivePrompt, language, effectiveKind);
+      const kindReason = effectiveKind !== validated.recommendedKind ? heuristic.kindReason : validated.kindReason;
+      const sanitizedFlow = validated.flow
+        ? {
+            ...validated.flow,
+            ...(validated.flow.inputFields
+              ? { inputFields: sanitizePlannedFlowInputFields(validated.flow.inputFields) }
+              : {}),
+          }
+        : undefined;
       const blueprint: OnboardingBlueprint = {
-        recommendedKind: preferredKind !== 'auto' ? preferredKind : validated.recommendedKind,
-        kindReason: validated.kindReason,
+        recommendedKind: effectiveKind,
+        kindReason,
         confidence: 'high',
         source: 'llm',
         bot: {
@@ -406,7 +520,7 @@ export function createOnboardingDomain(ports: OnboardingDomainPorts) {
           permissionPolicy: validated.bot.permissionPolicy === 'ask' ? 'ask' : 'workspace_auto',
           allowShell: true,
         },
-        flow: validated.flow ?? heuristic.flow,
+        flow: sanitizedFlow ?? heuristic.flow,
         ...(validated.detectedInitialTask ? { detectedInitialTask: validated.detectedInitialTask } : {}),
       };
 
@@ -520,6 +634,9 @@ export function createOnboardingDomain(ports: OnboardingDomainPorts) {
     const flowDraft = blueprint.flow;
     if (!flowDraft) {
       throw new HostError('INVALID_FIELD', { field: 'blueprint.flow' });
+    }
+    if (rawOrigin && hasNonEmptyDirectoryDefault(flowDraft.inputFields)) {
+      throw new HostError('REMOTE_PRIVILEGE_REQUIRED', { field: 'workspacePath' });
     }
     const savedFlow = ports.saveFlow({
       name: text(flowDraft.name, 'name', 120),
