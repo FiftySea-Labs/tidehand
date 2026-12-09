@@ -229,7 +229,7 @@ test('Controlled Shell defaults ON (opt-out) for BOTs with workspace and default
       false,
     );
 
-    // Flow defaults to allowShell: false (opt-in) even when workspacePath is set.
+    // Flow also defaults to allowShell: true (opt-out) when workspacePath is set, and honors explicit opt-out.
     const flow = h.domains.handlers['flows.save']({
       definition: {
         name: 'Safe Flow',
@@ -238,8 +238,8 @@ test('Controlled Shell defaults ON (opt-out) for BOTs with workspace and default
         output: 'Markdown',
         workspacePath: wsDir,
       },
-    }) as { id: string; allowShell?: boolean };
-    assert.notEqual(flow.allowShell, true);
+    }) as { id: string; version: number; allowShell?: boolean };
+    assert.equal(flow.allowShell, true);
 
     const started = h.domains.handlers['flows.start']({
       flowId: flow.id,
@@ -248,6 +248,32 @@ test('Controlled Shell defaults ON (opt-out) for BOTs with workspace and default
     }) as { runId: string };
     const flowRun = (await h.runtime.runs.wait(started.runId)) as Run;
     assert.equal(flowRun.status, 'succeeded');
+    assert.equal(
+      h.getLastPrepared()?.tools?.some((t) => t.name === 'run_shell'),
+      true,
+    );
+
+    const optedOutFlow = h.domains.handlers['flows.save']({
+      id: flow.id,
+      expectedVersion: flow.version,
+      definition: {
+        name: 'Safe Flow',
+        goal: 'Inspect files',
+        steps: ['Summarize workspace'],
+        output: 'Markdown',
+        workspacePath: wsDir,
+        allowShell: false,
+      },
+    }) as { id: string; allowShell?: boolean };
+    assert.equal(optedOutFlow.allowShell, false);
+
+    const started2 = h.domains.handlers['flows.start']({
+      flowId: flow.id,
+      requestId: 'req-flow-sh-2',
+      input: {},
+    }) as { runId: string };
+    const flowRun2 = (await h.runtime.runs.wait(started2.runId)) as Run;
+    assert.equal(flowRun2.status, 'succeeded');
     assert.equal(
       h.getLastPrepared()?.tools?.some((t) => t.name === 'run_shell'),
       false,

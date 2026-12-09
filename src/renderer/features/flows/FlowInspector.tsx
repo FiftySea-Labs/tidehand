@@ -196,7 +196,7 @@ export function FlowInspector(props: {
   ) {
     const isElevating =
       (patch.permissionPolicy !== undefined && policyRank(patch.permissionPolicy) > policyRank(policy())) ||
-      (patch.allowShell === true && props.flow.allowShell !== true) ||
+      (patch.allowShell === true && props.flow.allowShell === false) ||
       (patch.allowWorkspaceWrite === true && props.flow.allowWorkspaceWrite !== true);
     void action.execute(
       () =>
@@ -245,7 +245,7 @@ export function FlowInspector(props: {
     if (historical.loading() || !snap || snap.version !== targetVersion) return;
     const widensPrivilege =
       policyRank(snap.permissionPolicy ?? 'ask') > policyRank(policy()) ||
-      (snap.allowShell === true && props.flow.allowShell !== true) ||
+      (snap.allowShell !== false && props.flow.allowShell === false) ||
       (snap.allowWorkspaceWrite === true && props.flow.allowWorkspaceWrite !== true);
     if (remote.isRemote() && widensPrivilege) {
       if (!remote.canElevatePrivilege()) {
@@ -357,7 +357,7 @@ export function FlowInspector(props: {
                       executor={executor()}
                       permissionPolicy={policy()}
                       archived={props.flow.archived}
-                      allowShell={props.flow.allowShell === true}
+                      allowShell={props.flow.allowShell !== false}
                       browserProfile={props.flow.browserProfile}
                       hasWorkspace={flowHasWorkspace()}
                       onToggleShell={(allowShell) => saveFlowPatch({ allowShell })}
@@ -601,7 +601,7 @@ export function FlowInspector(props: {
                 executor={executor()}
                 permissionPolicy={policy()}
                 archived={props.flow.archived}
-                allowShell={props.flow.allowShell === true}
+                allowShell={props.flow.allowShell !== false}
                 browserProfile={props.flow.browserProfile}
                 hasWorkspace={flowHasWorkspace()}
                 onToggleShell={(allowShell) => saveFlowPatch({ allowShell })}

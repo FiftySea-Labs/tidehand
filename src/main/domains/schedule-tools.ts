@@ -16,6 +16,7 @@ import {
   evaluateScheduleReadiness,
   inspectFlowStaticDelegationRisk,
 } from '../policy/schedule-readiness';
+import { isShellAllowed } from '../policy/shell-policy';
 import type { TrustedSafetyFloorCategory } from '../policy/trusted-policy';
 import {
   getBotGrantMode,
@@ -194,9 +195,11 @@ function evaluateHighRiskScheduleTarget(params: {
   const flow = params.targetFlow;
   if (!flow) return true;
   const flowDelegationRisk = inspectFlowStaticDelegationRisk(params.store, flow, params.callerBotRecord);
+  const callerHasShell = isShellAllowed('bot', params.callerBotRecord);
+  const flowHasShell = isShellAllowed('flow', flow);
   return (
     flow.allowWorkspaceWrite === true ||
-    flow.allowShell === true ||
+    (flowHasShell && !callerHasShell) ||
     flow.permissionPolicy === 'trusted' ||
     hasFlowExternalDirectoryBinding(flow, params.callerWorkspace, params.flowInput) ||
     flowDelegationRisk.hasCrossObjectBinding ||

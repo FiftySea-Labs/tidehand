@@ -81,6 +81,7 @@ export const PRESERVED_PARENT_ORIGIN_FIELDS = [
   'groupChatName',
   'unattended',
   'readOnlyOnly',
+  'maxPermissionPolicyRank',
 ] as const;
 
 /**

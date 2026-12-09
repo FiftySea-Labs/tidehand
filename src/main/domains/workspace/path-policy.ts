@@ -407,7 +407,7 @@ export async function resolveAuthorizedReadRoots(
   if (isNonOwnerChannelOrigin(run.request.origin)) {
     return [];
   }
-  if (ws.workspacePath && (run.request.executor.kind === 'bot' || ws.policy !== 'ask')) {
+  if (ws.workspacePath) {
     await pushRoot(ws.workspacePath, undefined, 'workspace');
   }
   if (ws.readWorkspacePath) {

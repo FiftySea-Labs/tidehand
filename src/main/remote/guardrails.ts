@@ -278,7 +278,7 @@ function inspectFlowVersionElevation(
     parts.push(`permissionPolicy ${currentPolicy} -> ${targetPolicy} (v${targetVersion})`);
     if (targetPolicy === 'trusted') requiresHostNotice = true;
   }
-  if (snapshot.allowShell === true && current.allowShell !== true) {
+  if (snapshot.allowShell !== false && current.allowShell === false) {
     fields.push('allowShell');
     parts.push(`allowShell false -> true (v${targetVersion})`);
     requiresHostNotice = true;
@@ -401,7 +401,7 @@ function inspectPrivilegeElevation(
         parts.push(`permissionPolicy ${currentPolicy} -> ${input.permissionPolicy}`);
         if (input.permissionPolicy === 'trusted') requiresHostNotice = true;
       }
-      if (input.allowShell === true && existing.allowShell !== true) {
+      if (input.allowShell === true && existing.allowShell === false) {
         fields.push('allowShell');
         parts.push('allowShell false -> true');
         requiresHostNotice = true;
@@ -572,7 +572,7 @@ export function evaluateRemoteGuardrail(
           }
         }
       }
-      if (botRec && Object.hasOwn(botRec, 'allowShell') && botRec.allowShell === true) {
+      if (!owner && botRec && Object.hasOwn(botRec, 'allowShell') && botRec.allowShell === true) {
         return {
           allowed: false,
           code: 'REMOTE_PRIVILEGE_REQUIRED',
@@ -599,7 +599,7 @@ export function evaluateRemoteGuardrail(
           };
         }
       }
-      if (flowRec && Object.hasOwn(flowRec, 'allowShell') && flowRec.allowShell === true) {
+      if (!owner && flowRec && Object.hasOwn(flowRec, 'allowShell') && flowRec.allowShell === true) {
         return {
           allowed: false,
           code: 'REMOTE_PRIVILEGE_REQUIRED',

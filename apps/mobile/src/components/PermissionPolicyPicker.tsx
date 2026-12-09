@@ -2,6 +2,10 @@ import { RemoteProtocolError } from '@tidehand/remote-protocol';
 import { useEffect, useState } from 'react';
 import { Alert, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 import { useRemoteActions } from '../context/RemoteAppContext';
+import {
+  normalizeMobileExecutorPolicy,
+  type MobileExecutorPermissionPolicy,
+} from '../features/flows/flowPrivilegeHelpers';
 import { canElevateRemotePrivilege, formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useHostSessionStore, useRosterStore } from '../stores/remoteStores';
@@ -9,7 +13,8 @@ import { useMobileTheme } from '../theme/ThemeProvider';
 import { KeyboardAwareBottomSheet } from './KeyboardAwareBottomSheet';
 import { Reicon } from './Reicon';
 
-export type MobilePermissionPolicy = 'ask' | 'workspace_auto' | 'trusted';
+export type MobilePermissionPolicy = MobileExecutorPermissionPolicy;
+export { normalizeMobileExecutorPolicy };
 
 export function mobilePolicyRank(policy?: string): number {
   return policy === 'trusted' ? 2 : policy === 'workspace_auto' ? 1 : 0;
@@ -235,13 +240,13 @@ export function EntityPermissionSheet(props: {
   language: MobileLanguage;
   entityKind: 'bot' | 'flow';
   policy: MobilePermissionPolicy;
-  allowShell: boolean;
+  allowShell?: boolean;
   allowWorkspaceWrite?: boolean;
   canElevate: boolean;
   canEdit: boolean;
   onSave: (patch: {
     permissionPolicy: MobilePermissionPolicy;
-    allowShell: boolean;
+    allowShell?: boolean;
     allowWorkspaceWrite?: boolean;
     confirmedHighRisk: boolean;
   }) => Promise<void>;
@@ -249,7 +254,6 @@ export function EntityPermissionSheet(props: {
 }) {
   const { theme } = useMobileTheme();
   const [draftPolicy, setDraftPolicy] = useState<MobilePermissionPolicy>(props.policy);
-  const [draftShell, setDraftShell] = useState<boolean>(props.allowShell);
   const [draftWorkspaceWrite, setDraftWorkspaceWrite] = useState<boolean>(props.allowWorkspaceWrite === true);
   const [busy, setBusy] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
@@ -257,28 +261,13 @@ export function EntityPermissionSheet(props: {
   useEffect(() => {
     if (!props.visible) return;
     setDraftPolicy(props.policy);
-    setDraftShell(props.allowShell);
     setDraftWorkspaceWrite(props.allowWorkspaceWrite === true);
     setErrorText(null);
-  }, [props.visible, props.policy, props.allowShell, props.allowWorkspaceWrite]);
+  }, [props.visible, props.policy, props.allowWorkspaceWrite]);
 
   const dirty =
     draftPolicy !== props.policy ||
-    draftShell !== props.allowShell ||
     (props.entityKind === 'flow' && draftWorkspaceWrite !== (props.allowWorkspaceWrite === true));
-
-  async function handleToggleShell(next: boolean) {
-    setErrorText(null);
-    if (next && !props.allowShell) {
-      if (!props.canElevate) {
-        setErrorText(tMobile(props.language, 'mobile.bots.upgradeHostToElevatePrivilege'));
-        return;
-      }
-      const ok = await confirmMobileCapabilityEnable('shell', props.language);
-      if (!ok) return;
-    }
-    setDraftShell(next);
-  }
 
   async function handleToggleWorkspaceWrite(next: boolean) {
     setErrorText(null);
@@ -300,14 +289,13 @@ export function EntityPermissionSheet(props: {
     }
     const isElevating =
       mobilePolicyRank(draftPolicy) > mobilePolicyRank(props.policy) ||
-      (draftShell && !props.allowShell) ||
       (props.entityKind === 'flow' && draftWorkspaceWrite && props.allowWorkspaceWrite !== true);
     setBusy(true);
     setErrorText(null);
     try {
       await props.onSave({
         permissionPolicy: draftPolicy,
-        allowShell: draftShell,
+        ...(props.allowShell !== undefined ? { allowShell: props.allowShell } : {}),
         ...(props.entityKind === 'flow' ? { allowWorkspaceWrite: draftWorkspaceWrite } : {}),
         confirmedHighRisk: isElevating,
       });
@@ -347,18 +335,6 @@ export function EntityPermissionSheet(props: {
           onChange={setDraftPolicy}
         />
 
-        <View style={styles.rowBetween}>
-          <Text style={{ color: theme.colors.text, fontSize: 14, flex: 1 }}>
-            {tMobile(props.language, 'mobile.bots.allowShell')}
-          </Text>
-          <Switch
-            value={draftShell}
-            disabled={!props.canEdit || busy || (!props.allowShell && !props.canElevate)}
-            onValueChange={(val) => void handleToggleShell(val)}
-            trackColor={{ false: theme.colors.quiet, true: theme.colors.action }}
-          />
-        </View>
-
         {props.entityKind === 'flow' ? (
           <View style={styles.rowBetween}>
             <Text style={{ color: theme.colors.text, fontSize: 14, flex: 1 }}>
@@ -375,9 +351,7 @@ export function EntityPermissionSheet(props: {
 
         {props.canEdit &&
         !props.canElevate &&
-        (props.policy !== 'trusted' ||
-          !props.allowShell ||
-          (props.entityKind === 'flow' && props.allowWorkspaceWrite !== true)) ? (
+        (props.policy !== 'trusted' || (props.entityKind === 'flow' && props.allowWorkspaceWrite !== true)) ? (
           <Text style={{ color: theme.colors.muted, fontSize: 12, lineHeight: 17 }}>
             {tMobile(props.language, 'mobile.bots.upgradeHostToElevatePrivilege')}
           </Text>

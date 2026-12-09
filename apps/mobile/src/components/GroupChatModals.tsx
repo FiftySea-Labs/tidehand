@@ -656,6 +656,10 @@ export function GroupInspectorModal(props: {
               ) : null}
             </View>
 
+            <Text style={{ color: theme.colors.muted, fontSize: 12, lineHeight: 17 }}>
+              {tMobile(props.language, 'mobile.bots.groupTrustedDowngradeNotice')}
+            </Text>
+
             {props.canManage ? (
               <Pressable
                 disabled={busy}

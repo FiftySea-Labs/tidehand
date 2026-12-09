@@ -143,6 +143,47 @@ export function FlowNodeInspector(props: {
       .filter((f) => !f.archived && f.id !== props.flow.id)
       .map((f) => ({ value: f.id, label: f.name }));
 
+  const policyRankOf = (p: string | undefined, k: 'bot' | 'flow'): 0 | 1 | 2 => {
+    if (p === 'trusted') return 2;
+    if (p === 'workspace_auto') return 1;
+    if (p === 'ask') return 0;
+    return k === 'flow' ? 0 : 1;
+  };
+
+  const policyLabelOf = (p: string | undefined, k: 'bot' | 'flow'): string => {
+    const rank = policyRankOf(p, k);
+    if (rank === 2) return t('desktop.bots.trusted');
+    if (rank === 1) return t('desktop.bots.workspaceAuto');
+    return t('desktop.bots.ask');
+  };
+
+  const delegationPolicyInfo = createMemo(() => {
+    const k = kind();
+    if (k !== 'object_call' && k !== 'flow_call') return undefined;
+    const flowRank = policyRankOf(props.flow.permissionPolicy, 'flow');
+    const targetKind = k === 'object_call' ? ('bot' as const) : ('flow' as const);
+    const target =
+      k === 'object_call'
+        ? (bots.data() ?? []).find((b) => b.id === props.step.targetBotId)
+        : (flows.data() ?? []).find((f) => f.id === props.step.targetFlowId);
+    if (!target) return undefined;
+    const targetRank = policyRankOf(target.permissionPolicy, targetKind);
+    const targetPolicyLabel = policyLabelOf(target.permissionPolicy, targetKind);
+    const capped = props.step.capChildPolicyToFlow === true;
+    const approvedRank = props.step.approvedTargetPolicyRank;
+    const drifted =
+      !capped && flowRank < 2 && typeof approvedRank === 'number' && targetRank > approvedRank && targetRank > flowRank;
+    const shortfall = flowRank === 2 && targetRank < 2;
+    return {
+      targetName: target.name,
+      targetRank,
+      targetPolicyLabel,
+      capped,
+      drifted,
+      shortfall,
+    };
+  });
+
   const kindOptions = () => [
     { value: 'instruction', label: t('desktop.flows.instructionLlm') },
     { value: 'object_call', label: t('desktop.flows.callBot') },
@@ -244,6 +285,61 @@ export function FlowNodeInspector(props: {
             }
           }}
         />
+      </Show>
+
+      <Show when={delegationPolicyInfo()}>
+        {(info) => (
+          <>
+            <Show when={info().drifted}>
+              <div class="flow-node-policy-notice is-warning" role="status">
+                <p>
+                  {t('desktop.flows.childPolicyDriftNotice', {
+                    name: info().targetName,
+                    policy: info().targetPolicyLabel,
+                  })}
+                </p>
+                <Show when={!props.readOnly}>
+                  <div class="flow-node-policy-actions">
+                    <Action
+                      onClick={() => {
+                        flushPendingPatch();
+                        props.onChange({
+                          approvedTargetPolicyRank: info().targetRank,
+                          capChildPolicyToFlow: undefined,
+                        });
+                      }}
+                    >
+                      {t('desktop.flows.approveChildPolicyDrift')}
+                    </Action>
+                    <Action
+                      onClick={() => {
+                        flushPendingPatch();
+                        props.onChange({ capChildPolicyToFlow: true });
+                      }}
+                    >
+                      {t('desktop.flows.capChildPolicyToFlow')}
+                    </Action>
+                  </div>
+                </Show>
+              </div>
+            </Show>
+            <Show when={!info().drifted && info().shortfall}>
+              <div class="flow-node-policy-notice" role="status">
+                <p>
+                  {t('desktop.flows.childPolicyShortfallNotice', {
+                    name: info().targetName,
+                    policy: info().targetPolicyLabel,
+                  })}
+                </p>
+              </div>
+            </Show>
+            <Show when={info().capped}>
+              <div class="flow-node-policy-notice" role="status">
+                <p>{t('desktop.flows.capChildPolicyToFlowActive')}</p>
+              </div>
+            </Show>
+          </>
+        )}
       </Show>
 
       <Show when={kind() === 'tool'}>

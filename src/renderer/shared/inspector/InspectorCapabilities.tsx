@@ -114,8 +114,7 @@ function useCapabilitiesModel(props: InspectorCapabilitiesProps) {
   const isBot = () => props.executor.kind === 'bot';
   const usesOptOutDefaults = () => isBot() || props.permissionPolicy === 'trusted';
   const shellSupported = () => Boolean(props.onToggleShell);
-  const shellActive = () =>
-    props.hasWorkspace !== false && (isBot() ? props.allowShell !== false : props.allowShell === true);
+  const shellActive = () => props.hasWorkspace !== false && props.allowShell !== false;
 
   function isComputerActive(): boolean {
     if (!computer.data()?.enabled) return false;
@@ -540,7 +539,7 @@ export function InspectorCapabilitiesSubpage(props: InspectorCapabilitiesProps) 
         }
       }
       await Promise.all(tasks);
-      if (!model.remote.isRemote() && model.isBot() && props.hasWorkspace !== false && props.allowShell === false) {
+      if (!model.remote.isRemote() && props.hasWorkspace !== false && props.allowShell === false) {
         props.onToggleShell?.(true);
       }
       refreshHostViews();

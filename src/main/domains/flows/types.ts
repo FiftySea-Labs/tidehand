@@ -83,6 +83,10 @@ export type FlowStep = {
   kind: FlowStepKind;
   targetBotId?: string;
   targetFlowId?: string;
+  /** Highest target permission rank (0=ask, 1=workspace_auto, 2=trusted) approved when pinning this step. */
+  approvedTargetPolicyRank?: 0 | 1 | 2;
+  /** When true, clamps the delegated child run's effective permission policy to the parent Flow's policy. */
+  capChildPolicyToFlow?: boolean;
   toolName?: string;
   conditionExpr?: string;
   onTrueStepId?: string;

@@ -10,6 +10,7 @@ import {
   classifyMcpDestructiveness,
   destructiveToolPattern,
   isDestructiveMcpTool,
+  isFlowTrustedReadOnlyMcpExempt,
   isReadOnlySafeMcpTool,
 } from '../../policy/tool-risk';
 import type { ApproveToolFn, ToolExecutionContext } from '../../tools/types';
@@ -95,9 +96,22 @@ export async function executeMcpTool(params: ExecuteMcpToolParams): Promise<Data
   if (isMcpServerOptedOut(execution.run.request.executor, found.server.id)) {
     throw new HostError('TOOL_PERMISSION_REQUIRED');
   }
+  const flowReadOnlyExempt =
+    execution.run.request.executor.kind === 'flow' &&
+    isFlowTrustedReadOnlyMcpExempt({
+      policy: ctx.permissionPolicy,
+      nonOwnerRun: ctx.nonOwnerRun,
+      isGroupChannel: ctx.isGroupChannel,
+      isNativeGroupChat: ctx.isNativeGroupChat,
+      serverTrustReadOnlyHint: found.server.trustReadOnlyHint === true,
+      toolName: found.tool.name,
+      annotations: found.tool.annotations,
+      riskEscalated: found.tool.riskEscalated === true,
+    });
   if (
     execution.run.request.executor.kind === 'flow' &&
     !ctx.trustedAutoApprove &&
+    !flowReadOnlyExempt &&
     !hasExplicitMcpGrant(execution.run, found)
   ) {
     throw new HostError('TOOL_PERMISSION_REQUIRED', {
@@ -212,9 +226,22 @@ export async function executeMcpTool(params: ExecuteMcpToolParams): Promise<Data
         }
         const latestFound = mcp.find(name);
         if (!latestFound) throw new HostError('TOOL_GRANT_CHANGED');
+        const latestFlowReadOnlyExempt =
+          execution.run.request.executor.kind === 'flow' &&
+          isFlowTrustedReadOnlyMcpExempt({
+            policy: ctx.permissionPolicy,
+            nonOwnerRun: ctx.nonOwnerRun,
+            isGroupChannel: ctx.isGroupChannel,
+            isNativeGroupChat: ctx.isNativeGroupChat,
+            serverTrustReadOnlyHint: latestFound.server.trustReadOnlyHint === true,
+            toolName: latestFound.tool.name,
+            annotations: latestFound.tool.annotations,
+            riskEscalated: latestFound.tool.riskEscalated === true,
+          });
         if (
           execution.run.request.executor.kind === 'flow' &&
           !ctx.trustedAutoApprove &&
+          !latestFlowReadOnlyExempt &&
           !hasExplicitMcpGrant(execution.run, latestFound)
         ) {
           throw new HostError('TOOL_GRANT_CHANGED');

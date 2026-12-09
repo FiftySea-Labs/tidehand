@@ -429,4 +429,6 @@ export const enMobileBots = defineMessages('mobile.bots', {
     'Allows this Flow to create and modify files inside its workspace on your Mac host.',
   'mobile.bots.enableConfirm': 'Enable',
   'mobile.bots.trustAndAllow': 'Always allow (Trusted)',
+  'mobile.bots.groupTrustedDowngradeNotice':
+    'Group safety: Members do not inherit Trusted auto-approval inside group chats; write and sensitive tools still require approval.',
 });

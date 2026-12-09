@@ -44,6 +44,8 @@ export type FlowStep = {
   kind?: FlowStepKindShared;
   targetBotId?: string;
   targetFlowId?: string;
+  approvedTargetPolicyRank?: 0 | 1 | 2;
+  capChildPolicyToFlow?: boolean;
   toolName?: string;
   repeatable?: boolean;
   conditionExpr?: string;

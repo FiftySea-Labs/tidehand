@@ -1,9 +1,43 @@
-import { HostError, type Data, type Runs, type Store } from '../../../shared/host';
+import {
+  HostError,
+  type Data,
+  type ExecutorPermissionPolicy,
+  type Item,
+  type Runs,
+  type Store,
+} from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
+import { permissionPolicyRank } from '../../policy/trusted-policy';
 import { revokeExecutorRulesOnTightening } from '../approval-rules';
 import { id, object, optionalText, read, version } from '../common';
 import { validateFlowDefinition } from './schema';
-import type { Flow, FlowVersion } from './types';
+import type { Flow, FlowStep, FlowVersion } from './types';
+
+function hydrateStepApprovedTargetRanks(
+  store: Store,
+  steps: readonly FlowStep[],
+  previousSteps?: readonly FlowStep[],
+): FlowStep[] {
+  const prevById = new Map((previousSteps ?? []).map((s) => [s.id, s]));
+  return steps.map((step) => {
+    if (step.kind !== 'object_call' && step.kind !== 'flow_call') return step;
+    const targetKind = step.kind === 'object_call' ? 'bot' : 'flow';
+    const targetId = step.kind === 'object_call' ? step.targetBotId : step.targetFlowId;
+    if (!targetId) return step;
+    if (step.approvedTargetPolicyRank !== undefined) return step;
+    const prev = prevById.get(step.id);
+    const prevTargetId = step.kind === 'object_call' ? prev?.targetBotId : prev?.targetFlowId;
+    if (prev && prev.kind === step.kind && prevTargetId === targetId && prev.approvedTargetPolicyRank !== undefined) {
+      return { ...step, approvedTargetPolicyRank: prev.approvedTargetPolicyRank };
+    }
+    const target = store.get<Item & { permissionPolicy?: ExecutorPermissionPolicy }>(
+      targetKind === 'bot' ? STORE_TABLES.bots : STORE_TABLES.flows,
+      targetId,
+    );
+    const rank = permissionPolicyRank(target?.permissionPolicy, targetKind) as 0 | 1 | 2;
+    return { ...step, approvedTargetPolicyRank: rank };
+  });
+}
 
 function revokeFlowRulesOnTightening(store: Store, previous: Flow, next: Flow) {
   revokeExecutorRulesOnTightening(
@@ -40,6 +74,7 @@ export function persistFlowSave(params: {
     if (previous) version(previous, input.expectedVersion);
     const now = Date.now();
     const validated = validateFlowDefinition(source, { previous, fallbackSource: input, dataRoot });
+    const hydratedSteps = hydrateStepApprovedTargetRanks(store, validated.steps, previous?.steps);
     const explicitGroupId = Object.hasOwn(input, 'groupId')
       ? optionalText(input.groupId, 'groupId', 200)
       : previous?.groupId;
@@ -47,6 +82,7 @@ export function persistFlowSave(params: {
       id: previous?.id ?? id(),
       version: (previous?.version ?? 0) + 1,
       ...validated,
+      steps: hydratedSteps,
       ...(explicitGroupId ? { groupId: explicitGroupId } : {}),
       archived: previous?.archived ?? false,
       createdAt: previous?.createdAt ?? now,
@@ -142,9 +178,7 @@ export function persistFlowAllowShell(params: {
   return store.transaction(() => {
     const flow = getActiveFlow(flowId);
     if (expectedVersion !== undefined) version(flow, expectedVersion);
-    const next: Flow = { ...flow, version: flow.version + 1, updatedAt: Date.now() };
-    if (allowShell) next.allowShell = true;
-    else delete next.allowShell;
+    const next: Flow = { ...flow, version: flow.version + 1, updatedAt: Date.now(), allowShell };
     store.put<FlowVersion>(STORE_TABLES.flow_definition_versions, {
       id: `${next.id}:${next.version}`,
       flowId: next.id,

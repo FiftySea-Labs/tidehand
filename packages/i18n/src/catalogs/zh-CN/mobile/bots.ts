@@ -419,4 +419,6 @@ export const zhCNMobileBots = defineTranslation(enMobileBots, {
   'mobile.bots.enableWorkspaceWriteMessage': '开启后该流程可在 Mac 主机工作区内新建和修改文件。',
   'mobile.bots.enableConfirm': '开启',
   'mobile.bots.trustAndAllow': '始终允许（切到高信任）',
+  'mobile.bots.groupTrustedDowngradeNotice':
+    '群聊安全保护：为防多助手上下文互相影响，群聊内成员不继承高信任免确认，写操作与敏感工具统一走审批。',
 });

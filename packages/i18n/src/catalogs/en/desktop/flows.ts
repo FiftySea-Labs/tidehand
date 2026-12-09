@@ -242,4 +242,10 @@ export const enDesktopFlows = defineMessages('desktop.flows', {
   'desktop.flows.hideSuggestion': 'Hide',
   'desktop.flows.restoreVersionAs': 'Restore as v{version}',
   'desktop.flows.restoredVersionToast': 'Restored v{from} as v{to}',
+  'desktop.flows.childPolicyShortfallNotice':
+    'Target "{name}" is set to {policy}; scheduled runs pause if it hits tools requiring approval.',
+  'desktop.flows.childPolicyDriftNotice': 'Target "{name}" was upgraded to {policy} after this step was pinned.',
+  'desktop.flows.approveChildPolicyDrift': 'Allow elevated target',
+  'desktop.flows.capChildPolicyToFlow': 'Cap to Flow permission',
+  'desktop.flows.capChildPolicyToFlowActive': 'Capped to this Flow’s permission level',
 });

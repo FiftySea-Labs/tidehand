@@ -10,13 +10,17 @@ import {
   type Store,
   type ToolDefinition,
 } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
 import { redactOutboundText } from '../diagnostics/redact';
 import {
+  recordRunBrowserAuthRequired,
   recordRunMcpAuthRequired,
   recordRunUnattendedBlock,
+  type RunBrowserAuthRequiredRecord,
   type RunMcpAuthRequiredRecord,
   type RunUnattendedBlockRecord,
 } from '../policy/run-guardrails';
+import { permissionPolicyRank } from '../policy/trusted-policy';
 import {
   getBotGrantMode,
   getFlowGrantMode,
@@ -884,9 +888,25 @@ export function createCalls(
       }
       const parentOrigin = execution.run.request.origin ?? {};
       const fromStepId = child.kind === 'flow' ? optionalText(input.fromStepId, 'fromStepId', 120) : undefined;
+      let stepCapRank: number | undefined;
+      if (execution.run.request.executor.kind === 'flow' && stepId) {
+        const parentFlowRecord = store.get<
+          Item & { permissionPolicy?: string; steps?: Array<{ id?: string; capChildPolicyToFlow?: boolean }> }
+        >(STORE_TABLES.flows, execution.run.request.executor.id);
+        const matchedStep = Array.isArray(parentFlowRecord?.steps)
+          ? parentFlowRecord.steps.find((s) => s?.id === stepId)
+          : undefined;
+        if (matchedStep?.capChildPolicyToFlow === true) {
+          const parentFlowRank = permissionPolicyRank(parentFlowRecord?.permissionPolicy, 'flow');
+          const inheritedCap =
+            typeof parentOrigin.maxPermissionPolicyRank === 'number' ? parentOrigin.maxPermissionPolicyRank : 2;
+          stepCapRank = Math.min(parentFlowRank, inheritedCap);
+        }
+      }
       const propagatedOrigin: Data = {
         ...extractPreservedParentOrigin(parentOrigin),
         ...(isUnattendedFailClosedRun(execution.run) ? { unattended: true } : {}),
+        ...(stepCapRank !== undefined ? { maxPermissionPolicyRank: stepCapRank } : {}),
         callId: key,
         caller: execution.run.request.executor,
         ...(fromStepId ? { fromStepId } : {}),
@@ -993,6 +1013,22 @@ export function createCalls(
         serverName: authRecord.serverName,
         code: authRecord.code,
         detectedAt: typeof authRecord.detectedAt === 'number' ? authRecord.detectedAt : Date.now(),
+      });
+    }
+    const childBrowserAuthRequired = childRun.result?.browserAuthRequired;
+    if (
+      childBrowserAuthRequired &&
+      typeof childBrowserAuthRequired === 'object' &&
+      !Array.isArray(childBrowserAuthRequired) &&
+      typeof (childBrowserAuthRequired as Partial<RunBrowserAuthRequiredRecord>).profileKey === 'string' &&
+      typeof (childBrowserAuthRequired as Partial<RunBrowserAuthRequiredRecord>).profileName === 'string'
+    ) {
+      const browserAuth = childBrowserAuthRequired as RunBrowserAuthRequiredRecord;
+      recordRunBrowserAuthRequired(store, execution.run.id, {
+        profileKey: browserAuth.profileKey,
+        profileName: browserAuth.profileName,
+        ...(browserAuth.domain ? { domain: browserAuth.domain } : {}),
+        detectedAt: typeof browserAuth.detectedAt === 'number' ? browserAuth.detectedAt : Date.now(),
       });
     }
     const row = store.get<Call>(table, key);

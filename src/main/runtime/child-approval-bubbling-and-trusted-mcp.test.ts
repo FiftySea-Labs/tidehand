@@ -524,3 +524,123 @@ test('AC-6: MCP 3-tier destructiveness allows annotation-only mutating tools und
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('P0-1 & P0-3: upgrading a delegated child BOT to trusted settles eligible object_call approval while never auto-settling OS_PERMISSION_PROMPT', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-child-bot-upgrade-'));
+  const dataDir = join(dir, 'data');
+  mkdirSync(dataDir, { recursive: true });
+  const store = openWorkspace(join(dataDir, 'state.sqlite'));
+  const runtime = createRuntime(store);
+  const attention = createAttention(
+    store,
+    (id) => store.get<Run>('runs', id),
+    () => Date.now(),
+  );
+  const runsWithAttention: Runs = {
+    ...runtime.runs,
+    settleBotApprovalsOnTrustedUpgrade: (botId) => attention.settleBotApprovalsOnTrustedUpgrade(botId),
+    settleFlowApprovalsOnTrustedUpgrade: (flowId) => attention.settleFlowApprovalsOnTrustedUpgrade(flowId),
+  };
+  const domains = createDomains(store, runsWithAttention, createMemorySecrets(), undefined, { root: dataDir });
+
+  try {
+    const childBot = domains.handlers['bots.save']!({
+      name: 'Worker Bot',
+      role: 'Executes delegated tasks',
+      permissionPolicy: 'workspace_auto',
+    }) as Item & { version: number };
+
+    const flow = domains.handlers['flows.save']!({
+      name: 'Parent Orchestrator Flow',
+      goal: 'Delegate to worker bot',
+      steps: [{ id: 's1', kind: 'object_call', targetBotId: childBot.id, instruction: 'Run task' }],
+      output: 'Done',
+      permissionPolicy: 'trusted',
+    }) as Item & { version: number };
+
+    const flowRun = runtime.runs.start({
+      requestId: 'req-parent-flow',
+      trigger: 'flow_manual',
+      executor: { kind: 'flow', id: flow.id },
+      target: { flowId: flow.id },
+      input: {},
+      origin: { kind: 'desktop', isOwner: true },
+    });
+
+    const childBotRun = runtime.runs.start({
+      requestId: 'req-child-bot-call',
+      trigger: 'object_call',
+      executor: { kind: 'bot', id: childBot.id },
+      target: { sessionId: 'call-session-child' },
+      input: { text: 'Run task' },
+      parentRunId: flowRun.id,
+      origin: { kind: 'desktop', isOwner: true, caller: { kind: 'flow', id: flow.id } },
+    });
+    store.put('runs', { ...runtime.runs.get(childBotRun.id)!, status: 'waiting_approval' });
+
+    const abortEligible = new AbortController();
+    const eligiblePromise = attention.ask(
+      runtime.runs.get(childBotRun.id)!,
+      'approval',
+      {
+        type: 'tool_approval',
+        toolName: 'run_shell',
+        botId: childBot.id,
+        executor: { kind: 'bot', id: childBot.id },
+        riskLevel: 'high',
+        reason: 'SHELL_NETWORK_ACCESS_REVIEW',
+      },
+      abortEligible.signal,
+    );
+
+    const abortTcc = new AbortController();
+    const tccPromise = attention.ask(
+      runtime.runs.get(childBotRun.id)!,
+      'approval',
+      {
+        type: 'tool_approval',
+        toolName: 'run_shell',
+        botId: childBot.id,
+        executor: { kind: 'bot', id: childBot.id },
+        riskLevel: 'medium',
+        reason: 'OS_PERMISSION_PROMPT',
+        nonBypassableOnTrustedUpgrade: true,
+        osPermission: { permissionId: 'automation', settingsArea: 'automation', status: 'not-determined' },
+      },
+      abortTcc.signal,
+    );
+    tccPromise.catch(() => {});
+
+    // Upgrade the child BOT to trusted: eligible object_call approval MUST auto-settle,
+    // while OS_PERMISSION_PROMPT MUST remain pending.
+    domains.handlers['bots.save']!({
+      id: childBot.id,
+      expectedVersion: childBot.version,
+      name: 'Worker Bot',
+      role: 'Executes delegated tasks',
+      permissionPolicy: 'trusted',
+    });
+
+    const settled = await eligiblePromise;
+    assert.equal(settled.decision, 'allow');
+
+    const all = attention.handlers['attention.list']!({}) as Array<{
+      id: string;
+      status: string;
+      details: Data;
+    }>;
+    assert.equal(all.find((a) => a.details.reason === 'SHELL_NETWORK_ACCESS_REVIEW')?.status, 'approved');
+    assert.equal(
+      all.find((a) => a.details.reason === 'OS_PERMISSION_PROMPT')?.status,
+      'pending',
+      'OS_PERMISSION_PROMPT must never auto-settle when upgrading executor to trusted',
+    );
+
+    abortTcc.abort();
+  } finally {
+    await domains.close?.();
+    await runtime.shutdown();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

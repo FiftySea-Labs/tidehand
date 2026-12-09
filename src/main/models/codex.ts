@@ -448,7 +448,7 @@ export function createCodex(
               });
           const thread = record(opened.thread);
           const rawThreadId = str(thread.id);
-          assertCodexThreadPermissions(opened, execProfile, cwd);
+          const offlineSandbox = assertCodexThreadPermissions(opened, execProfile, cwd);
           if (!rawThreadId || (requireEphemeral && thread.ephemeral !== true)) {
             throw new HostError('MODEL_SESSION_ISOLATION_UNVERIFIED');
           }
@@ -558,6 +558,7 @@ export function createCodex(
                 input: params,
                 command,
                 dataRoot: input.dataRoot,
+                osOfflineSandboxActive: offlineSandbox,
               });
               if (decision.action === 'allow') return { decision: 'accept' };
               if (decision.action === 'deny') return { decision: 'decline' };

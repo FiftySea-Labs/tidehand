@@ -28,6 +28,19 @@ export function PermissionPolicyPill(props: { bot: Bot; sessionId?: string; disa
     true,
   );
   const scopeList = () => sessionApprovals.data()?.scopes ?? [];
+  const schedules = createHostQuery<{
+    rules?: Array<{ enabled?: boolean; mode?: string; targetId?: string; owner?: { kind?: string; id?: string } }>;
+  }>('schedules.list', () => (pendingPolicy() === 'trusted' ? {} : undefined), true);
+  const activeScheduleCount = () => {
+    const rules = schedules.data()?.rules;
+    if (!Array.isArray(rules)) return 0;
+    return rules.filter(
+      (s) =>
+        s.enabled !== false &&
+        ((s.mode === 'bot' && s.targetId === props.bot.id) ||
+          (s.owner?.kind === 'bot' && s.owner?.id === props.bot.id)),
+    ).length;
+  };
 
   createEffect(open, (isOpen) => {
     if (!isOpen) return;
@@ -134,6 +147,7 @@ export function PermissionPolicyPill(props: { bot: Bot; sessionId?: string; disa
 
         <Show when={open()}>
           <div role="menu" class="action-popover composer-policy-menu">
+            <div class="composer-policy-scope-hint muted">{t('desktop.bots.policyMenuScopeHint')}</div>
             <For each={options}>
               {(opt) => (
                 <button
@@ -177,6 +191,11 @@ export function PermissionPolicyPill(props: { bot: Bot; sessionId?: string; disa
                   ? t('desktop.bots.trustedModeAllowsThisBot')
                   : t('desktop.execution.workspaceAutoElevationAllowsThisBot')}
               </p>
+              <Show when={targetPolicy() === 'trusted' && activeScheduleCount() > 0}>
+                <p class="muted">
+                  {t('desktop.bots.trustedElevationScheduleImpact', { count: activeScheduleCount() })}
+                </p>
+              </Show>
               <div class="dialog-footer-actions">
                 <Action onClick={() => setPendingPolicy(undefined)}>{t('desktop.base.cancel')}</Action>
                 <Action

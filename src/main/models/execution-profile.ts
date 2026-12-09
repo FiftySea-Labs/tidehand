@@ -6,7 +6,12 @@ import { detectDesktopInputShellBypass } from '../capabilities/desktop-input-gua
 import { shellReferencesDataRoot } from '../policy/data-root-shell-guard';
 import { isUnattendedFailClosedRun } from '../policy/run-origin';
 import { isSensitivePath, isWithinWorkspace, resolveRealOrParent, SENSITIVE_SHELL_RE } from '../policy/sensitive-paths';
-import { assessShellCommand } from '../policy/shell-guard';
+import {
+  assessShellCommand,
+  shellSegmentsReferenceOutsideWorkspace,
+  shellTouchesWorkspaceSkillPath,
+} from '../policy/shell-guard';
+import { canAutoAllowSandboxedWorkspaceShell } from '../policy/shell-policy';
 import { isWorkspaceSkillConfigPath } from '../policy/skill-paths';
 import { isNonOwnerChannelOrigin } from '../policy/trusted-policy';
 import { extractRawPathsFromInput } from './acp/protocol';
@@ -342,8 +347,11 @@ export function evaluateNativeToolDecision(params: {
   input: Data;
   command?: string;
   dataRoot?: string;
+  /** True only when the native runtime verified an active OS-enforced offline workspace sandbox. */
+  osOfflineSandboxActive?: boolean;
 }): NativeToolDecision {
-  const { profile, toolName, isWrite, isShell, isUnknownTool, input, command, dataRoot } = params;
+  const { profile, toolName, isWrite, isShell, isUnknownTool, input, command, dataRoot, osOfflineSandboxActive } =
+    params;
 
   if (profile.mode === 'host_controlled_strict' || !profile.allowNativeFileTools || !profile.workspacePath) {
     return { action: 'deny', reason: 'Native CLI tools are disabled in host_controlled_strict mode.' };
@@ -452,6 +460,29 @@ export function evaluateNativeToolDecision(params: {
 
     if (profile.permissionPolicy === 'workspace_auto') {
       if (assessment.risk === 'safe_readonly') {
+        return { action: 'allow' };
+      }
+      const touchesSensitiveOrSkill =
+        shellTouchesSensitiveTarget(cmd, effectiveDataRoot, cwd, cwd) || shellTouchesWorkspaceSkillPath(cmd);
+      const touchesOutside =
+        Boolean(outsidePath) ||
+        shellSegmentsReferenceOutsideWorkspace(assessment.segments, cwd, cwd, profile.writableDirs ?? []);
+      if (
+        canAutoAllowSandboxedWorkspaceShell({
+          permissionPolicy: profile.permissionPolicy,
+          nonOwnerRun: profile.nonOwner,
+          isGroupChannel: false,
+          isNativeGroupChat: false,
+          planMode: profile.planMode,
+          osOfflineSandboxActive: osOfflineSandboxActive === true,
+          allowNetwork: false,
+          hasVaultEnv: false,
+          assessmentRisk: assessment.risk,
+          touchesOutsideWorkspace: touchesOutside,
+          touchesSensitiveTarget: touchesSensitiveOrSkill,
+          hasNetworkIntent: assessment.hasNetworkIntent === true,
+        })
+      ) {
         return { action: 'allow' };
       }
       return {

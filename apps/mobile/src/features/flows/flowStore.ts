@@ -267,7 +267,7 @@ export function normalizeMobileFlow(raw: unknown): MobileFlowSummary | null {
     completion: typeof obj.completion === 'string' ? obj.completion : undefined,
     outputMode,
     ...(obj.allowWebSearch === true ? { allowWebSearch: true } : {}),
-    ...(obj.allowShell === true ? { allowShell: true } : {}),
+    ...(typeof obj.allowShell === 'boolean' ? { allowShell: obj.allowShell } : {}),
     ...(obj.allowWorkspaceWrite === true ? { allowWorkspaceWrite: true } : {}),
     ...(permissionPolicy ? { permissionPolicy } : {}),
     ...(obj.silentWhenNoUpdate === true ? { silentWhenNoUpdate: true } : {}),

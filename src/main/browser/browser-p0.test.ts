@@ -212,7 +212,7 @@ test('3-tier Browser Profile CRUD, binding, deletion cascade, ephemeral non-owne
   }
 });
 
-test('Flow capability alignment: default workspace_auto read access, signal-gated Flow prompt, and browser_handoff hidden/blocked in Flow', async () => {
+test('Flow capability alignment: default workspace_auto read access, signal-gated Flow prompt, manual Flow browser_handoff parity, and unattended Flow browser_handoff blocking', async () => {
   const root = mkdtempSync(join(tmpdir(), 'tidehand-flow-align-'));
   const dataRoot = join(root, 'data');
   const wsDir = join(root, 'workspace');
@@ -237,7 +237,8 @@ test('Flow capability alignment: default workspace_auto read access, signal-gate
     }) as Item;
 
     let flowDirectTools: string[] = [];
-    let flowDeferredTools: string[] = [];
+    let manualFlowDeferredTools: string[] = [];
+    let unattendedFlowDeferredTools: string[] = [];
     let flowSystemPrompt = '';
     let readText = '';
 
@@ -245,17 +246,22 @@ test('Flow capability alignment: default workspace_auto read access, signal-gate
       handlers: {},
       async execute(execution) {
         const attemptId = execution.attempt({ model: 'mock' });
+        const deferred = (execution.prepared.metadata?.deferredToolNames as string[]) ?? [];
+        if (execution.run.request.trigger === 'schedule') {
+          unattendedFlowDeferredTools = deferred;
+          await rejects(
+            () => execution.callTool(attemptId, 'h1', 'browser_handoff', { reason: 'login', note: 'Sign in' }),
+            (err) =>
+              err instanceof HostError &&
+              (err.code === 'TOOL_NOT_AVAILABLE' || err.code === 'BROWSER_HANDOFF_UNAVAILABLE_UNATTENDED'),
+          );
+          return { text: 'scheduled-ok' };
+        }
         flowDirectTools = (execution.prepared.tools ?? []).map((t) => t.name);
-        flowDeferredTools = (execution.prepared.metadata?.deferredToolNames as string[]) ?? [];
+        manualFlowDeferredTools = deferred;
         flowSystemPrompt = execution.prepared.messages.find((m) => m.role === 'system')?.content ?? '';
         const res = (await execution.callTool(attemptId, 'r1', 'read_file', { path: 'notes.txt' })) as Data;
         readText = String(res.text ?? '');
-        await rejects(
-          () => execution.callTool(attemptId, 'h1', 'browser_handoff', { reason: 'login', note: 'Sign in' }),
-          (err) =>
-            err instanceof HostError &&
-            (err.code === 'TOOL_NOT_AVAILABLE' || err.code === 'BROWSER_HANDOFF_UNAVAILABLE_UNATTENDED'),
-        );
         return { text: readText };
       },
     };
@@ -272,9 +278,27 @@ test('Flow capability alignment: default workspace_auto read access, signal-gate
     equal(readText, 'Flow read symmetry check');
     ok(flowDirectTools.includes('read_file'));
     ok(flowDirectTools.includes('browser_open'));
-    ok(flowDeferredTools.includes('browser_read'));
-    ok(!flowDeferredTools.includes('browser_handoff'), 'browser_handoff must be hidden in unattended Flow runs');
+    ok(manualFlowDeferredTools.includes('browser_read'));
+    ok(
+      manualFlowDeferredTools.includes('browser_handoff'),
+      'manual interactive Flow should align with BOT and expose browser_handoff',
+    );
     match(flowSystemPrompt, /Unattended Flow runs cannot pause for interactive browser_handoff/);
+
+    const scheduledRun = runtime.runs.start({
+      requestId: 'flow-align-scheduled-1',
+      trigger: 'schedule',
+      executor: { kind: 'flow', id: flow.id },
+      target: { flowId: flow.id },
+      input: {},
+      origin: { kind: 'schedule', unattended: true },
+    });
+    const scheduledSettled = await runtime.runs.wait(scheduledRun.id);
+    equal(scheduledSettled.status, 'succeeded');
+    ok(
+      !unattendedFlowDeferredTools.includes('browser_handoff'),
+      'browser_handoff must be hidden in unattended/scheduled Flow runs',
+    );
   } finally {
     await runtime.shutdown();
     await domains.close();

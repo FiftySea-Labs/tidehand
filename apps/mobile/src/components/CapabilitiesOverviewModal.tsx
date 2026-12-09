@@ -1,16 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  ActivityIndicator,
-  Alert,
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Switch,
-  Text,
-  View,
-} from 'react-native';
+import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 import { AdaptiveSheetModal } from './AdaptiveSheetFrame';
+import { capabilitiesOverviewStyles as styles } from './capabilitiesOverviewStyles';
 import { loadCapabilitiesCatalogs, type CapabilitiesCatalogScope } from '../features/bots/capabilitiesLoadHelpers';
 import type {
   MobileExecutorSkillsPayload,
@@ -42,6 +33,9 @@ export interface CapabilitiesOverviewContentProps {
   canManage: boolean;
   canTrustWorkspace?: boolean;
   canEnableWorkspaceTrust?: boolean;
+  allowShell?: boolean;
+  canToggleShell?: boolean;
+  onToggleShell?: (next: boolean) => Promise<void>;
   /** Stable active host identifier; switching hosts clears stale MCP/Skills lists and reloads. */
   hostKey?: string;
   /** Connection online flag; reconnecting triggers an automatic reload. */
@@ -471,6 +465,33 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
         </View>
       ) : tab === 'mcp' ? (
         <View style={{ gap: 12 }}>
+          {props.onToggleShell ? (
+            <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+              <View style={styles.itemRow}>
+                <View style={{ flex: 1, gap: 2 }}>
+                  <Text style={{ color: theme.colors.text, fontSize: 14.5, fontWeight: '600' }}>
+                    {tMobile(props.language, 'mobile.bots.allowShell')}
+                  </Text>
+                </View>
+                <Switch
+                  testID="capabilities.controlledShellSwitch"
+                  value={props.allowShell !== false}
+                  disabled={!props.canToggleShell || busyKey === 'shell'}
+                  onValueChange={(next) => {
+                    setBusyKey('shell');
+                    setNotice(null);
+                    void props
+                      .onToggleShell?.(next)
+                      .catch((err) => {
+                        setNotice({ kind: 'error', text: formatRemoteErrorMessage(err, props.language) });
+                      })
+                      .finally(() => setBusyKey(null));
+                  }}
+                  trackColor={{ false: theme.colors.quiet, true: theme.colors.action }}
+                />
+              </View>
+            </View>
+          ) : null}
           {mcpError ? (
             <View
               testID="capabilities.mcpErrorBanner"
@@ -1007,6 +1028,9 @@ export function CapabilitiesOverviewModal(props: {
   canManage: boolean;
   canTrustWorkspace?: boolean;
   canEnableWorkspaceTrust?: boolean;
+  allowShell?: boolean;
+  canToggleShell?: boolean;
+  onToggleShell?: (next: boolean) => Promise<void>;
   hostKey?: string;
   isOnline?: boolean;
   onListMcpServers: () => Promise<MobileMcpServerSummary[]>;
@@ -1072,6 +1096,9 @@ export function CapabilitiesOverviewModal(props: {
           canManage={props.canManage}
           canTrustWorkspace={props.canTrustWorkspace}
           canEnableWorkspaceTrust={props.canEnableWorkspaceTrust}
+          allowShell={props.allowShell}
+          canToggleShell={props.canToggleShell}
+          onToggleShell={props.onToggleShell}
           hostKey={props.hostKey}
           isOnline={props.isOnline}
           refreshSignal={refreshSignal}
@@ -1093,107 +1120,3 @@ export function CapabilitiesOverviewModal(props: {
     </AdaptiveSheetModal>
   );
 }
-
-const styles = StyleSheet.create({
-  screen: { flex: 1 },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingHorizontal: 18,
-    paddingTop: Platform.OS === 'ios' ? 18 : 20,
-    paddingBottom: 14,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  segTrack: {
-    flexDirection: 'row',
-    padding: 3,
-  },
-  segBtn: {
-    flex: 1,
-    alignItems: 'center',
-    paddingVertical: 7,
-  },
-  noticeInline: {
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    borderRadius: 12,
-  },
-  catalogErrorCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingHorizontal: 14,
-    paddingVertical: 11,
-    borderRadius: 14,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  retryPill: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-  },
-  contentWrap: {
-    gap: 14,
-  },
-  body: {
-    padding: 16,
-    gap: 14,
-    paddingBottom: 40,
-  },
-  centerBox: {
-    alignItems: 'center',
-    paddingVertical: 56,
-  },
-  card: {
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 18,
-    overflow: 'hidden',
-  },
-  itemRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingHorizontal: 16,
-    paddingVertical: 13,
-  },
-  titleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  actionRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  bindPill: {
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-  },
-  sectionHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 4,
-  },
-  detailPreview: {
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    borderTopWidth: StyleSheet.hairlineWidth,
-  },
-  companionWrap: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 6,
-  },
-  companionChip: {
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 8,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  foldRow: {
-    alignItems: 'center',
-    paddingVertical: 11,
-  },
-});

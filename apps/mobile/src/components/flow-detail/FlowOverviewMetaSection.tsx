@@ -3,7 +3,11 @@ import type { InboundWebhookSummary, WebhookRelayStatusSummary } from '@tidehand
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import { Reicon } from '../Reicon';
-import { getMobilePermissionPolicyLabel, type MobilePermissionPolicy } from '../PermissionPolicyPicker';
+import {
+  getMobilePermissionPolicyLabel,
+  normalizeMobileExecutorPolicy,
+  type MobilePermissionPolicy,
+} from '../PermissionPolicyPicker';
 import { WebhookSummarySection } from '../WebhookSummarySection';
 import { flowDetailStyles as styles } from './flowDetailStyles';
 
@@ -123,7 +127,7 @@ export function FlowOverviewMetaSection({
               fontWeight: '600',
             }}
           >
-            {getMobilePermissionPolicyLabel(permissionPolicy, language)}
+            {getMobilePermissionPolicyLabel(normalizeMobileExecutorPolicy('flow', permissionPolicy), language)}
           </Text>
         </Pressable>
 

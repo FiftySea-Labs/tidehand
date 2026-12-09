@@ -644,7 +644,7 @@ test('CR regression fixes: loop object_call multi-iter, secret-key/binding impor
     };
     assert.equal(importedCleaned.pausedByDefault, true);
     assert.equal(importedCleaned.flow.paused, true);
-    assert.equal(importedCleaned.flow.allowShell, undefined);
+    assert.equal(importedCleaned.flow.allowShell, false);
     assert.equal(importedCleaned.flow.allowWorkspaceWrite, false);
     assert.equal(importedCleaned.flow.permissionPolicy, 'workspace_auto');
     assert.equal(importedCleaned.flow.steps[0]?.targetBotId, undefined);

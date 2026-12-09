@@ -138,7 +138,10 @@ export const enDesktopOperations = defineMessages('desktop.operations', {
   'desktop.operations.scheduleReadinessMcpIrreversible':
     'MCP tool "{tool}" used by "{name}" is irreversible/destructive and always requires manual confirmation.',
   'desktop.operations.scheduleReadinessWorkspaceSkillsUntrusted':
-    'Workspace skills for "{name}" are not yet trusted and will require host approval before loading.',
+    'Workspace skills for "{name}" are not yet trusted. Trusted mode never auto-trusts repository skills — review and trust them in Apps & skills first.',
+  'desktop.operations.scheduleReadinessChildPrivilegeDrift':
+    'Target "{name}" in step "{step}" was upgraded after pinning and requires re-confirmation in Flow Inspector.',
+  'desktop.operations.openWorkspaceSkillTrust': 'Review workspace skills',
   'desktop.operations.scheduleReadinessNestingDepthExceeded':
     'Nested sub-flow chain at "{name}" exceeds the maximum inspection depth and cannot be verified for unattended execution.',
   'desktop.operations.scheduleReadinessUpgradeConfirmTitle': 'Enable Trusted mode for "{name}"?',

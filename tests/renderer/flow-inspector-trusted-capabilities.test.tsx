@@ -112,7 +112,7 @@ describe('FlowInspector Trusted Flow capabilities opt-out semantics (R9-P1-10)',
     expect(view.bridge.calls.some((c) => c.action === 'computer.bindExecutor')).toBe(false);
   });
 
-  it('shows active MCP & Computer Use counts in Overview summary for Trusted Flows and restores opt-outs without auto-enabling Shell', async () => {
+  it('shows active MCP & Computer Use counts in Overview summary for Trusted Flows and restores opt-outs including Shell', async () => {
     const flow = makeFlow({ permissionPolicy: 'trusted', allowShell: false });
     view = renderWithProviders(() => <FlowInspector flow={flow} />, {
       handlers: makeBaseHandlers(),
@@ -143,7 +143,9 @@ describe('FlowInspector Trusted Flow capabilities opt-out semantics (R9-P1-10)',
 
     expect(view.bridge.calls.some((c) => c.action === 'tools.clearOptOuts')).toBe(true);
     expect(view.bridge.calls.some((c) => c.action === 'computer.bindExecutor')).toBe(true);
-    expect(view.bridge.calls.some((c) => c.action === 'flows.save')).toBe(false);
+    const saveCall = view.bridge.calls.find((c) => c.action === 'flows.save');
+    expect(saveCall).toBeTruthy();
+    expect((saveCall?.input as { allowShell?: boolean } | undefined)?.allowShell).toBe(true);
   });
 
   it('preserves explicit-grant OFF defaults for non-trusted Flows', async () => {

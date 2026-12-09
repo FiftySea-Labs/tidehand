@@ -219,7 +219,7 @@ export function buildHeuristicBlueprint(
       t('onboarding.heuristic.starter3'),
     ],
     permissionPolicy: 'workspace_auto',
-    allowShell: false,
+    allowShell: true,
     ...(optionalSchedule ? { optionalSchedule } : {}),
   };
 
@@ -299,7 +299,7 @@ export function blueprintFromBotTemplate(
       avatar: template.avatar,
       starterPrompts: [...template.starterPrompts],
       permissionPolicy: template.permissionPolicy,
-      allowShell: false,
+      allowShell: true,
       ...(template.allowWebSearch ? { allowWebSearch: true } : {}),
     },
   };

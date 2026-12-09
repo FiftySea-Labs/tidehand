@@ -1,4 +1,4 @@
-import { EntityPermissionSheet } from '../PermissionPolicyPicker';
+import { EntityPermissionSheet, normalizeMobileExecutorPolicy } from '../PermissionPolicyPicker';
 import { buildFlowPrivilegeSaveInput } from '../../features/flows/flowPrivilegeHelpers';
 import type { MobileFlowSummary } from '../../features/flows/flowStore';
 import type { MobileLanguage } from '../../i18n';
@@ -24,8 +24,8 @@ export function FlowPermissionSheet(props: {
       visible={props.visible}
       language={props.language}
       entityKind="flow"
-      policy={flow.permissionPolicy ?? 'workspace_auto'}
-      allowShell={flow.allowShell === true}
+      policy={normalizeMobileExecutorPolicy('flow', flow.permissionPolicy)}
+      allowShell={flow.allowShell !== false}
       allowWorkspaceWrite={flow.allowWorkspaceWrite === true}
       canElevate={props.canElevate}
       canEdit={props.canEdit}

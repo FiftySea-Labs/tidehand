@@ -9,7 +9,7 @@ export interface BuiltinBotTemplate {
   avatar: EntityAvatarConfig;
   avatarColor: AvatarToneId;
   permissionPolicy: 'workspace_auto';
-  allowShell: false;
+  allowShell: boolean;
   allowWebSearch?: boolean;
   nameKey: SharedStaticKey;
   summaryKey: SharedStaticKey;
@@ -26,7 +26,7 @@ export interface LocalizedBotTemplate {
   avatar: EntityAvatarConfig;
   avatarColor: AvatarToneId;
   permissionPolicy: 'workspace_auto';
-  allowShell: false;
+  allowShell: boolean;
   allowWebSearch?: boolean;
   starterPrompts: string[];
 }
@@ -48,7 +48,7 @@ export const BUILTIN_BOT_TEMPLATES: readonly BuiltinBotTemplate[] = [
     avatar: { kind: 'tidekin', shape: 'tide', tone: 'coral', expression: 'calm' },
     avatarColor: 'coral',
     permissionPolicy: 'workspace_auto',
-    allowShell: false,
+    allowShell: true,
     nameKey: 'onboarding.tpl.generalPartner.name',
     summaryKey: 'onboarding.tpl.generalPartner.summary',
     roleKey: 'onboarding.tpl.generalPartner.role',
@@ -64,7 +64,7 @@ export const BUILTIN_BOT_TEMPLATES: readonly BuiltinBotTemplate[] = [
     avatar: { kind: 'tidekin', shape: 'pebble', tone: 'cobalt', expression: 'curious' },
     avatarColor: 'cobalt',
     permissionPolicy: 'workspace_auto',
-    allowShell: false,
+    allowShell: true,
     nameKey: 'onboarding.tpl.codeCraft.name',
     summaryKey: 'onboarding.tpl.codeCraft.summary',
     roleKey: 'onboarding.tpl.codeCraft.role',
@@ -80,7 +80,7 @@ export const BUILTIN_BOT_TEMPLATES: readonly BuiltinBotTemplate[] = [
     avatar: { kind: 'tidekin', shape: 'drop', tone: 'sage', expression: 'curious' },
     avatarColor: 'sage',
     permissionPolicy: 'workspace_auto',
-    allowShell: false,
+    allowShell: true,
     allowWebSearch: true,
     nameKey: 'onboarding.tpl.researchWriter.name',
     summaryKey: 'onboarding.tpl.researchWriter.summary',
@@ -97,7 +97,7 @@ export const BUILTIN_BOT_TEMPLATES: readonly BuiltinBotTemplate[] = [
     avatar: { kind: 'tidekin', shape: 'owl', tone: 'amber', expression: 'calm' },
     avatarColor: 'amber',
     permissionPolicy: 'workspace_auto',
-    allowShell: false,
+    allowShell: true,
     nameKey: 'onboarding.tpl.docsEditor.name',
     summaryKey: 'onboarding.tpl.docsEditor.summary',
     roleKey: 'onboarding.tpl.docsEditor.role',
@@ -113,7 +113,7 @@ export const BUILTIN_BOT_TEMPLATES: readonly BuiltinBotTemplate[] = [
     avatar: { kind: 'tidekin', shape: 'sprout', tone: 'teal', expression: 'happy' },
     avatarColor: 'teal',
     permissionPolicy: 'workspace_auto',
-    allowShell: false,
+    allowShell: true,
     nameKey: 'onboarding.tpl.personalOrganizer.name',
     summaryKey: 'onboarding.tpl.personalOrganizer.summary',
     roleKey: 'onboarding.tpl.personalOrganizer.role',
@@ -129,7 +129,7 @@ export const BUILTIN_BOT_TEMPLATES: readonly BuiltinBotTemplate[] = [
     avatar: { kind: 'tidekin', shape: 'star', tone: 'violet', expression: 'happy' },
     avatarColor: 'violet',
     permissionPolicy: 'workspace_auto',
-    allowShell: false,
+    allowShell: true,
     nameKey: 'onboarding.tpl.learningCoach.name',
     summaryKey: 'onboarding.tpl.learningCoach.summary',
     roleKey: 'onboarding.tpl.learningCoach.role',

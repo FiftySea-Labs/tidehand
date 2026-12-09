@@ -40,6 +40,8 @@ export const NON_TRUSTED_UPGRADEABLE_APPROVAL_REASONS: ReadonlySet<string> = new
   'BROWSER_HANDOFF_REQUEST',
   'UNTRUSTED_WORKSPACE_SKILL_READ',
   'SKILL_LEARNING_CONFIRMATION',
+  'OS_PERMISSION_PROMPT',
+  'FLOW_CHILD_PRIVILEGE_DRIFT',
 ]);
 
 /**
@@ -52,6 +54,7 @@ export function isTrustedUpgradeEligibleApprovalDetails(details: Record<string, 
     return false;
   }
   if (details.nonBypassableOnTrustedUpgrade === true) return false;
+  if (details.osPermission && typeof details.osPermission === 'object') return false;
   if (details.secretHandoff === true || details.ephemeralPrivacy === true) return false;
   if (details.workspaceSkillTrustEligible === true) return false;
   if (details.groupChatId || details.rootGroupChatId) return false;

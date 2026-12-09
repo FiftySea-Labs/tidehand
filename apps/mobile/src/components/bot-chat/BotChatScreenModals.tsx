@@ -752,6 +752,23 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
         canManage={canManageCapabilitiesOnHost(effectiveAcl, hostCapabilities)}
         canTrustWorkspace={canTrustWorkspaceSkillsOnHost(effectiveAcl, hostCapabilities)}
         canEnableWorkspaceTrust={canEnableWorkspaceSkillTrustOnHost(effectiveAcl, hostCapabilities)}
+        allowShell={bot ? bot.allowShell !== false : undefined}
+        canToggleShell={Boolean(
+          bot &&
+            ownerAccess &&
+            allowEditBot &&
+            (bot.allowShell !== false || canElevateRemotePrivilege(effectiveAcl, hostCapabilities)),
+        )}
+        onToggleShell={
+          bot && ownerAccess && allowEditBot
+            ? async (next) => {
+                await updateBot(bot.id, bot.version, {
+                  allowShell: next,
+                  ...(next && bot.allowShell === false ? { confirmedHighRisk: true } : {}),
+                });
+              }
+            : undefined
+        }
         hostKey={hostKey}
         isOnline={isOnline}
         onListMcpServers={listMcpServers}

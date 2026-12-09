@@ -148,6 +148,7 @@ export async function runTccPreflightGate(params: {
         toolName,
         riskLevel: 'medium',
         reason: 'OS_PERMISSION_PROMPT',
+        nonBypassableOnTrustedUpgrade: true,
         summary: `Allow macOS permission for ${targetLabel} on your Mac before continuing`,
         osPermission: buildOsPermissionContext(requirement, 'not-determined'),
       });

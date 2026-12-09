@@ -201,7 +201,7 @@ export function assertCodexThreadPermissions(response: Data, executionProfile?: 
     ) {
       throw new HostError('MODEL_SESSION_ISOLATION_UNVERIFIED');
     }
-    return;
+    return false;
   }
 
   const allowedRoot = cwd ?? executionProfile.workspacePath;
@@ -218,7 +218,7 @@ export function assertCodexThreadPermissions(response: Data, executionProfile?: 
     if (hasExternalInstructionSource(response.instructionSources, allowedRoot)) {
       throw new HostError('MODEL_SESSION_ISOLATION_UNVERIFIED');
     }
-    return;
+    return false;
   }
 
   const readOnly = executionProfile.planMode === true || executionProfile.allowNativeFileWrites === false;
@@ -236,4 +236,10 @@ export function assertCodexThreadPermissions(response: Data, executionProfile?: 
   if (hasExternalInstructionSource(response.instructionSources, allowedRoot)) {
     throw new HostError('MODEL_SESSION_ISOLATION_UNVERIFIED');
   }
+  return Boolean(
+    process.platform === 'darwin' &&
+      !readOnly &&
+      !executionProfile.nonOwner &&
+      executionProfile.permissionPolicy === 'workspace_auto',
+  );
 }

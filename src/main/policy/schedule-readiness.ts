@@ -5,7 +5,7 @@ import { STORE_TABLES } from '../../shared/store-tables';
 import { hasFlowExternalDirectoryBinding } from './flow-directory-scope';
 import { isWithinWorkspace, resolveRealOrParent } from './sensitive-paths';
 import { isShellAllowed } from './shell-policy';
-import { isIrreversibleMcpTool } from './tool-risk';
+import { isFlowTrustedReadOnlyMcpExempt, isIrreversibleMcpTool } from './tool-risk';
 import { normalizeExecutorPermissionPolicy, permissionPolicyRank } from './trusted-policy';
 
 export type ScheduleReadinessBlockerCode =
@@ -21,7 +21,8 @@ export type ScheduleReadinessBlockerCode =
   | 'FLOW_MCP_DRIFT_DETECTED'
   | 'FLOW_MCP_IRREVERSIBLE_TOOL'
   | 'WORKSPACE_SKILLS_UNTRUSTED'
-  | 'FLOW_NESTING_DEPTH_EXCEEDED';
+  | 'FLOW_NESTING_DEPTH_EXCEEDED'
+  | 'FLOW_CHILD_PRIVILEGE_DRIFT';
 
 export interface ScheduleReadinessBlocker {
   code: ScheduleReadinessBlockerCode;
@@ -70,7 +71,65 @@ interface StoredFlowStepLike {
   kind?: string;
   targetBotId?: string;
   targetFlowId?: string;
+  approvedTargetPolicyRank?: number;
+  capChildPolicyToFlow?: boolean;
   toolName?: string;
+}
+
+/**
+ * Detects whether a statically pinned `object_call` / `flow_call` step's target
+ * was elevated to a higher permission policy AFTER the step was approved/pinned,
+ * widening the effective blast radius beyond both the parent Flow and the
+ * step's recorded authorization snapshot.
+ */
+export function detectPinnedStepPrivilegeDrift(
+  store: Store,
+  flow: Pick<StoredFlowLike, 'permissionPolicy'>,
+  step: Pick<
+    StoredFlowStepLike,
+    'kind' | 'targetBotId' | 'targetFlowId' | 'approvedTargetPolicyRank' | 'capChildPolicyToFlow'
+  >,
+): {
+  drifted: boolean;
+  targetKind?: 'bot' | 'flow';
+  targetId?: string;
+  targetName?: string;
+  targetPolicy?: ExecutorPermissionPolicy;
+} {
+  if (step.capChildPolicyToFlow === true) return { drifted: false };
+  const flowPolicy = normalizeExecutorPermissionPolicy('flow', flow.permissionPolicy);
+  if (flowPolicy === 'trusted') return { drifted: false };
+  if (typeof step.approvedTargetPolicyRank !== 'number') return { drifted: false };
+  const targetKind = step.kind === 'object_call' ? 'bot' : step.kind === 'flow_call' ? 'flow' : undefined;
+  const targetId =
+    step.kind === 'object_call'
+      ? typeof step.targetBotId === 'string'
+        ? step.targetBotId.trim()
+        : ''
+      : step.kind === 'flow_call'
+        ? typeof step.targetFlowId === 'string'
+          ? step.targetFlowId.trim()
+          : ''
+        : '';
+  if (!targetKind || !targetId) return { drifted: false };
+  const target = store.get<Item & { name?: string; archived?: boolean; permissionPolicy?: ExecutorPermissionPolicy }>(
+    targetKind === 'bot' ? STORE_TABLES.bots : STORE_TABLES.flows,
+    targetId,
+  );
+  if (!target || target.archived) return { drifted: false };
+  const targetPolicy = normalizeExecutorPermissionPolicy(targetKind, target.permissionPolicy);
+  const targetRank = permissionPolicyRank(targetPolicy, targetKind);
+  const flowRank = permissionPolicyRank(flowPolicy, 'flow');
+  if (targetRank > step.approvedTargetPolicyRank && targetRank > flowRank) {
+    return {
+      drifted: true,
+      targetKind,
+      targetId,
+      targetName: readEntityName(target, targetId),
+      targetPolicy,
+    };
+  }
+  return { drifted: false };
 }
 
 interface StoredFlowLike extends Item {
@@ -105,6 +164,7 @@ interface StoredMcpServerLike extends Item {
   name?: string;
   enabled?: boolean;
   status?: string;
+  trustReadOnlyHint?: boolean;
   oauthStatus?: string;
   mcpAuthRequired?: unknown;
   disabledTools?: string[];
@@ -364,7 +424,8 @@ export function evaluateScheduleReadiness(store: Store, target: ObjectRef): Sche
       blocker.code === 'FLOW_MCP_SERVER_UNHEALTHY' ||
       blocker.code === 'FLOW_MCP_DRIFT_DETECTED' ||
       blocker.code === 'FLOW_MCP_IRREVERSIBLE_TOOL' ||
-      blocker.code === 'FLOW_NESTING_DEPTH_EXCEEDED'
+      blocker.code === 'FLOW_NESTING_DEPTH_EXCEEDED' ||
+      blocker.code === 'FLOW_CHILD_PRIVILEGE_DRIFT'
         ? `${blocker.executor.kind}:${blocker.executor.id}:${blocker.code}:${blocker.stepId ?? ''}:${blocker.toolName ?? ''}:${blocker.serverId ?? ''}`
         : `${blocker.executor.kind}:${blocker.executor.id}:${blocker.code}`;
     const existingIdx = blockerIndexByKey.get(key);
@@ -473,9 +534,10 @@ export function evaluateScheduleReadiness(store: Store, target: ObjectRef): Sche
       });
     } else if (policy === 'workspace_auto') {
       // Statically pinned object_call / flow_call steps are auto-allowed under workspace_auto;
-      // warn on the Flow itself only when it declares tool steps, shell access, or unpinned delegations.
-      const hasDirectToolOrShell = flow.allowShell === true || steps.some((step) => step && step.kind === 'tool');
-      if (hasDirectToolOrShell) {
+      // warn on the Flow itself only when it declares explicit tool steps (default opt-out allowShell
+      // alone does not imply unapproved shell invocations).
+      const hasDirectToolStep = steps.some((step) => step && step.kind === 'tool');
+      if (hasDirectToolStep) {
         pushBlocker({
           code: context.isChildOfFlow ? 'FLOW_CHILD_FLOW_NOT_TRUSTED' : 'FLOW_NOT_TRUSTED_FOR_SCHEDULE',
           severity: 'warning',
@@ -623,8 +685,22 @@ export function evaluateScheduleReadiness(store: Store, target: ObjectRef): Sche
         const toolName = typeof step.toolName === 'string' ? step.toolName.trim() : '';
         if (toolName.startsWith('mcp_')) {
           inspectedMcpTools.add(toolName);
+          const resolved = mcpToolLookup.get(toolName);
+          const exemptReadOnly = Boolean(
+            resolved &&
+              isFlowTrustedReadOnlyMcpExempt({
+                policy,
+                nonOwnerRun: false,
+                isGroupChannel: false,
+                isNativeGroupChat: false,
+                serverTrustReadOnlyHint: resolved.server.trustReadOnlyHint === true,
+                toolName: resolved.tool.name ?? toolName,
+                annotations: resolved.tool.annotations,
+                riskEscalated: resolved.tool.riskEscalated === true,
+              }),
+          );
           inspectMcpToolReference(toolName, {
-            requireGrant: policy !== 'trusted',
+            requireGrant: policy !== 'trusted' && !exemptReadOnly,
             checkIrreversible: policy !== 'trusted',
             stepId,
             stepTitle,
@@ -646,6 +722,19 @@ export function evaluateScheduleReadiness(store: Store, target: ObjectRef): Sche
             });
           }
         } else {
+          const drift = detectPinnedStepPrivilegeDrift(store, flow, step);
+          if (drift.drifted && drift.targetId && drift.targetPolicy) {
+            pushBlocker({
+              code: 'FLOW_CHILD_PRIVILEGE_DRIFT',
+              severity: 'blocking',
+              executor: { kind: 'bot', id: drift.targetId },
+              executorName: drift.targetName ?? drift.targetId,
+              currentPolicy: drift.targetPolicy,
+              canUpgradeToTrusted: false,
+              ...(stepId ? { stepId } : {}),
+              ...(stepTitle ? { stepTitle } : {}),
+            });
+          }
           inspectBot(targetBotId, { isChildOfFlow: true, stepId, stepTitle });
         }
       } else if (step.kind === 'flow_call') {
@@ -664,6 +753,19 @@ export function evaluateScheduleReadiness(store: Store, target: ObjectRef): Sche
             });
           }
         } else {
+          const drift = detectPinnedStepPrivilegeDrift(store, flow, step);
+          if (drift.drifted && drift.targetId && drift.targetPolicy) {
+            pushBlocker({
+              code: 'FLOW_CHILD_PRIVILEGE_DRIFT',
+              severity: 'blocking',
+              executor: { kind: 'flow', id: drift.targetId },
+              executorName: drift.targetName ?? drift.targetId,
+              currentPolicy: drift.targetPolicy,
+              canUpgradeToTrusted: false,
+              ...(stepId ? { stepId } : {}),
+              ...(stepTitle ? { stepTitle } : {}),
+            });
+          }
           inspectFlow(targetFlowId, depth + 1, { isChildOfFlow: true, stepId, stepTitle });
         }
       }

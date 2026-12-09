@@ -117,6 +117,15 @@ export function resolveExecutorWorkspace(
     policy = dedicatedDefaultSandbox && policy !== 'ask' ? 'workspace_auto' : 'ask';
   }
 
+  // Optional parent Flow cap (`capChildPolicyToFlow`): clamp child effective policy rank.
+  const rawMaxRank = run.request.origin?.maxPermissionPolicyRank;
+  if (typeof rawMaxRank === 'number' && Number.isInteger(rawMaxRank) && rawMaxRank >= 0 && rawMaxRank <= 2) {
+    const currentRank = policy === 'trusted' ? 2 : policy === 'workspace_auto' ? 1 : 0;
+    if (currentRank > rawMaxRank) {
+      policy = rawMaxRank === 0 ? 'ask' : 'workspace_auto';
+    }
+  }
+
   const trustedOwnerFlow =
     !isBot &&
     isTrustedOwnerBypass(policy, {
@@ -130,7 +139,7 @@ export function resolveExecutorWorkspace(
   if (!isBot && !allowWorkspaceWrite && runOutputDir && !isNonOwner) {
     return {
       workspacePath: runOutputDir,
-      ...(workspacePath && policy !== 'ask' ? { readWorkspacePath: workspacePath } : {}),
+      ...(workspacePath ? { readWorkspacePath: workspacePath } : {}),
       policy: policy === 'trusted' ? 'trusted' : 'workspace_auto',
       allowWorkspaceWrite: true,
       isEphemeralOutput: true,
@@ -174,5 +183,5 @@ export function hasWorkspaceReadAccess(
   }
   if (ws.isEphemeralOutput) return Boolean(ws.readWorkspacePath);
   if (!ws.workspacePath) return false;
-  return run.request.executor.kind === 'bot' || ws.policy !== 'ask';
+  return run.request.executor.kind === 'bot' || Boolean(ws.workspacePath);
 }

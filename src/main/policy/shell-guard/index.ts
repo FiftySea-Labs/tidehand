@@ -1012,6 +1012,7 @@ function assessShellCommandInternal(
 
   const allReadonly = segments.every((seg) => isSegmentSafeReadonly(seg, workspaceRoot));
   const prefix = derivePrefix(segments);
+  const hasNetworkIntent = detectShellNetworkIntent(segments);
 
   return {
     risk: allReadonly ? 'safe_readonly' : 'workspace_write',
@@ -1019,6 +1020,177 @@ function assessShellCommandInternal(
     catastrophicReasons: [],
     reasons: [],
     segments,
+    hasNetworkIntent,
     ...(prefix ? { prefixKey: prefix.key, prefixLabel: prefix.label } : {}),
   };
+}
+
+const EXTRA_NETWORK_BINS: ReadonlySet<string> = new Set([
+  'ssh',
+  'scp',
+  'sftp',
+  'rsync',
+  'nc',
+  'ncat',
+  'netcat',
+  'telnet',
+  'ftp',
+  'dig',
+  'nslookup',
+  'ping',
+  'traceroute',
+  'whois',
+  'gh',
+  'aws',
+  'gcloud',
+  'az',
+  'kubectl',
+  'docker',
+]);
+
+const GIT_NETWORK_SUBCOMMANDS: ReadonlySet<string> = new Set([
+  'push',
+  'pull',
+  'fetch',
+  'clone',
+  'ls-remote',
+  'remote',
+  'submodule',
+]);
+
+const JS_PKG_NETWORK_SUBCOMMANDS: ReadonlySet<string> = new Set([
+  'install',
+  'i',
+  'add',
+  'update',
+  'up',
+  'upgrade',
+  'publish',
+  'login',
+  'logout',
+  'whoami',
+  'audit',
+  'outdated',
+  'dlx',
+  'create',
+]);
+
+const OTHER_PKG_NETWORK_SUBCOMMANDS: ReadonlySet<string> = new Set([
+  'install',
+  'download',
+  'upgrade',
+  'publish',
+  'get',
+  'update',
+  'add',
+]);
+
+const WORKSPACE_SKILL_SHELL_RE = /(?:^|[\s"'`=/\\])\.(?:agents|claude)[/\\]skills(?:$|[\s"'`/\\])/i;
+
+function firstSubcommandArg(args: readonly string[]): string | undefined {
+  for (let i = 0; i < args.length; i += 1) {
+    const token = args[i]!;
+    if (!token || token === '--') continue;
+    if (token.startsWith('-')) {
+      // Skip value for common global flags like `git -C dir push` or `npm --prefix dir install`.
+      if (token === '-C' || token === '-c' || token === '--prefix' || token === '--dir' || token === '-w') {
+        i += 1;
+      }
+      continue;
+    }
+    return token.toLowerCase();
+  }
+  return undefined;
+}
+
+/**
+ * Detects whether any parsed shell segment primarily intends outbound network
+ * access so `workspace_auto` offline-sandbox auto-allow does not silently
+ * execute commands that require network approval.
+ */
+export function detectShellNetworkIntent(segments: readonly ShellSegment[]): boolean {
+  for (const seg of segments) {
+    const bin = seg.bin.toLowerCase();
+    if (NETWORK_FETCH_BINS.has(bin) || EXTRA_NETWORK_BINS.has(bin)) return true;
+    const sub = firstSubcommandArg(seg.args);
+    if (!sub) continue;
+    if (bin === 'git' && GIT_NETWORK_SUBCOMMANDS.has(sub)) return true;
+    if ((bin === 'npm' || bin === 'pnpm' || bin === 'yarn' || bin === 'bun') && JS_PKG_NETWORK_SUBCOMMANDS.has(sub)) {
+      return true;
+    }
+    if (
+      (bin === 'pip' ||
+        bin === 'pip3' ||
+        bin === 'uv' ||
+        bin === 'poetry' ||
+        bin === 'cargo' ||
+        bin === 'go' ||
+        bin === 'brew') &&
+      OTHER_PKG_NETWORK_SUBCOMMANDS.has(sub)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns true when a shell command references `.agents/skills` or `.claude/skills`,
+ * keeping workspace skill files protected from unapproved shell mutations under `workspace_auto`.
+ */
+export function shellTouchesWorkspaceSkillPath(command: string): boolean {
+  return WORKSPACE_SKILL_SHELL_RE.test(command);
+}
+
+/**
+ * Conservatively checks whether any parsed shell argument or redirection
+ * references a path outside the bound workspace (or allowed sandbox temp dir).
+ */
+export function shellSegmentsReferenceOutsideWorkspace(
+  segments: readonly ShellSegment[],
+  cwd: string,
+  workspaceRoot: string,
+  extraAllowedRoots: readonly string[] = [],
+): boolean {
+  const allowedRoots = [resolve(workspaceRoot), ...extraAllowedRoots.map((r) => resolve(r))];
+  const isInsideAllowed = (absPath: string): boolean =>
+    allowedRoots.some((root) => {
+      const normalizedRoot = root.replace(/\/+$/, '') || '/';
+      return absPath === normalizedRoot || absPath.startsWith(`${normalizedRoot}/`);
+    });
+
+  const inspectCandidate = (raw: string): boolean => {
+    const trimmed = raw.trim();
+    if (!trimmed) return false;
+    if (trimmed === '/dev/null' || trimmed === '/dev/stdout' || trimmed === '/dev/stderr' || trimmed === '/dev/stdin') {
+      return false;
+    }
+    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)) return false;
+    if (/^(?:~|\$\{?HOME\}?)(?:$|\/)/u.test(trimmed)) return true;
+    const expanded =
+      trimmed.includes('=') && trimmed.startsWith('-') ? trimmed.slice(trimmed.indexOf('=') + 1) : trimmed;
+    if (!expanded || expanded.startsWith('-')) return false;
+    if (expanded === '/dev/null' || expanded === '/dev/stdout' || expanded === '/dev/stderr') return false;
+    if (/^(?:~|\$\{?HOME\}?)(?:$|\/)/u.test(expanded)) return true;
+    if (isAbsolute(expanded)) {
+      return !isInsideAllowed(resolve(expanded));
+    }
+    if (expanded === '..' || expanded.startsWith('../') || expanded.includes('/../') || expanded.endsWith('/..')) {
+      return !isInsideAllowed(resolve(cwd, expanded));
+    }
+    return false;
+  };
+
+  for (const seg of segments) {
+    for (const redir of seg.outputRedirections) {
+      if (inspectCandidate(redir)) return true;
+    }
+    for (const redir of seg.inputRedirections) {
+      if (inspectCandidate(redir)) return true;
+    }
+    for (const arg of seg.args) {
+      if (inspectCandidate(arg)) return true;
+    }
+  }
+  return false;
 }

@@ -17,7 +17,13 @@ import {
   type createControlledBrowser,
 } from '../../integrations/browser';
 import { COMPUTER_USE_GRANT_NAME, type createComputerUse } from '../../integrations/computer-use';
-import { isDestructiveMcpTool, isIrreversibleMcpTool, isReadOnlySafeMcpTool } from '../../policy/tool-risk';
+import { isBrowserHandoffUnavailable } from '../../policy/run-origin';
+import {
+  isDestructiveMcpTool,
+  isFlowTrustedReadOnlyMcpExempt,
+  isIrreversibleMcpTool,
+  isReadOnlySafeMcpTool,
+} from '../../policy/tool-risk';
 import { isRunSessionHistoryAllowed, type PrincipalAclPolicy } from '../../remote/acl';
 import { hasExplicitMcpGrant } from './grant-handlers';
 import {
@@ -107,7 +113,6 @@ import {
   isNonOwnerChannelOrigin,
   isNonOwnerRun,
   isTrustedOwnerBypass,
-  isUnattendedFailClosedRun,
 } from '../trusted-policy';
 import { WEB_FETCH_SPEC } from '../web-fetch';
 import { WEB_SEARCH_SPEC } from '../web-search';
@@ -480,12 +485,11 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
     }
     if (allowBrowser && capSnapshot.byId.browser.ready) {
       const isNativeGroupChat = isNativeGroupChatRun(run);
-      const unattended =
-        run.request.executor.kind === 'flow' ||
-        isUnattendedFailClosedRun(run) ||
-        isGroupChannel ||
-        isNativeGroupChat ||
-        nonOwner;
+      const unattended = isBrowserHandoffUnavailable(run, {
+        nonOwnerRun: nonOwner,
+        isGroupChannel,
+        isNativeGroupChat,
+      });
       for (const spec of BUILTIN_BROWSER_SPECS) {
         if (unattended && spec.name === BROWSER_HANDOFF_SPEC.name) continue;
         if (isReadOnlyHeartbeat && spec.annotations.readOnlyHint !== true) continue;
@@ -509,14 +513,25 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
         }
       }
       const isFlowExecutor = run.request.executor.kind === 'flow';
-      const authorizedMcp = mcp
-        .listTools()
-        .filter(
-          (item) =>
-            !isMcpServerOptedOut(run.request.executor, item.server.id) &&
-            (!isFlowExecutor || trustedFlowOptOut || hasExplicitMcpGrant(store, run, item)) &&
-            (!isReadOnlyHeartbeat || isReadOnlySafeMcpTool(item.tool.name, item.tool.annotations)),
-        );
+      const isNativeGroupChat = isNativeGroupChatRun(run);
+      const authorizedMcp = mcp.listTools().filter(
+        (item) =>
+          !isMcpServerOptedOut(run.request.executor, item.server.id) &&
+          (!isFlowExecutor ||
+            trustedFlowOptOut ||
+            hasExplicitMcpGrant(store, run, item) ||
+            isFlowTrustedReadOnlyMcpExempt({
+              policy: ws.policy,
+              nonOwnerRun: nonOwner,
+              isGroupChannel,
+              isNativeGroupChat,
+              serverTrustReadOnlyHint: item.server.trustReadOnlyHint === true,
+              toolName: item.tool.name,
+              annotations: item.tool.annotations,
+              riskEscalated: item.tool.riskEscalated === true,
+            })) &&
+          (!isReadOnlyHeartbeat || isReadOnlySafeMcpTool(item.tool.name, item.tool.annotations)),
+      );
       const autoDeferMcp = authorizedMcp.length > MCP_PROGRESSIVE_DISCOVERY_THRESHOLD;
       const readOnlySafeMcpToolNames: string[] = [];
       for (const item of authorizedMcp) {
