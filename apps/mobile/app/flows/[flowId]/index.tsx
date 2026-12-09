@@ -14,6 +14,7 @@ import { useSplitDetailRoot, useTabletAutoCollapse, useTabletShell } from '../..
 import { AnchoredHeaderMenu } from '../../../src/components/AnchoredHeaderMenu';
 import { AttentionCard } from '../../../src/components/AttentionCard';
 import { FlowAddStepSheet } from '../../../src/components/flow-detail/FlowAddStepSheet';
+import { FlowArchivedBanner } from '../../../src/components/flow-detail/FlowArchivedBanner';
 import { FlowOverviewMetaSection } from '../../../src/components/flow-detail/FlowOverviewMetaSection';
 import { FlowRetroToast, type FlowRetroToastState } from '../../../src/components/flow-detail/FlowRetroToast';
 import { FlowRunsTab } from '../../../src/components/flow-detail/FlowRunsTab';
@@ -40,6 +41,7 @@ import type {
 import { matchesAttentionUpgradeTarget } from '../../../src/features/attention/trustUpgradeEligibility';
 import {
   buildAddStepGraphOps,
+  buildFlowDetailMenuItems,
   filterFlowRuns,
   formatRunStatusLabel,
   resolveLatestFlowStepResults,
@@ -59,6 +61,7 @@ import type {
   MobileFlowSummary,
   MobileScheduleSummary,
 } from '../../../src/features/flows/flowStore';
+import { canCancelMobileRun } from '../../../src/features/runs/runHistoryStore';
 import {
   canEditSchedulesOnHost,
   canElevateRemotePrivilege,
@@ -81,15 +84,7 @@ import {
 } from '../../../src/stores/remoteStores';
 import { useMobileTheme } from '../../../src/theme/ThemeProvider';
 
-/**
- * Redesigned Mobile Flow Detail screen:
- * - Clean Header (`←`, Title + `vN · N steps`, `▶ Run` / `■ Stop`, `···`)
- * - Truly mutually exclusive `Flow | Runs` tabs
- * - `Flow` tab: Goal, interactive Inputs & Flow Schedules chips, portrait-native Vertical Step Pipeline
- *   with a one-tap toggle to full-viewport pinch-zoomable Topology Graph, and 6-kind step creator
- * - `Runs` tab: Filterable history list drilling down into dedicated `/flows/[flowId]/runs/[runId]`
- * - Parameterized runs open an on-demand `FlowRunInputSheet` instead of clogging the overview screen
- */
+/** Mobile Flow Detail screen (`Flow | Runs` split tabs, pipeline/DAG toggle, and run history). */
 export default function FlowDetailScreen() {
   const { flowId, runId: linkedRunId } = useLocalSearchParams<{ flowId: string; runId?: string }>();
   const router = useRouter();
@@ -98,6 +93,7 @@ export default function FlowDetailScreen() {
   useSplitDetailRoot();
   const { theme } = useMobileTheme();
   const language = useHostSessionStore((s) => s.language);
+  const connectionState = useHostSessionStore((s) => s.connectionState);
   const effectiveAcl = useHostSessionStore((s) => s.effectiveAcl);
   const hostCapabilities = useHostSessionStore((s) => s.hostCapabilities);
   const bots = useRosterStore((s) => s.bots);
@@ -124,6 +120,7 @@ export default function FlowDetailScreen() {
     applyFlowOps,
     exportFlowFile,
     cancelRun,
+    resumePausedFlowRun,
     reconcileTerminalRun,
     respondAttention,
     getAttentionFullPayload,
@@ -710,6 +707,15 @@ export default function FlowDetailScreen() {
         </Pressable>
       </View>
 
+      {isArchived && flow ? (
+        <FlowArchivedBanner
+          flow={flow}
+          language={language}
+          canRestore={ownerAccess}
+          onRestored={() => void loadDetail()}
+          onError={setErrorBanner}
+        />
+      ) : null}
       {/* Mutually Exclusive Segmented Switcher: Flow | Runs */}
       <View
         style={[
@@ -903,6 +909,7 @@ export default function FlowDetailScreen() {
         <FlowRunsTab
           language={language}
           historyCount={history.length}
+          allRuns={history}
           filteredRuns={filteredRuns}
           runFilter={runFilter}
           onChangeRunFilter={setRunFilter}
@@ -911,6 +918,21 @@ export default function FlowDetailScreen() {
           lastRetroFailure={lastRetroFailure}
           onOpenSuggestionSheet={() => setShowSuggestionSheet(true)}
           onRetryRetrospective={() => void handleTriggerRetrospective()}
+          onResumePausedRun={resumePausedFlowRun}
+          onCancelQueuedRun={cancelRun}
+          canManageQueuedRun={(qRun) =>
+            canCancelMobileRun(
+              {
+                status: qRun.status,
+                request: {
+                  executor: { kind: 'flow', id: flowId ?? '' },
+                  origin: (qRun.request as { origin?: { principalId?: string } } | undefined)?.origin,
+                },
+              },
+              effectiveAcl,
+              connectionState.kind === 'online',
+            )
+          }
           historyError={historyError}
           refreshing={refreshing}
           onRefresh={() => void loadDetail()}
@@ -970,63 +992,26 @@ export default function FlowDetailScreen() {
       <AnchoredHeaderMenu
         visible={showMoreMenu}
         topOffset={insets.top + 52}
-        items={[
-          {
-            key: 'definition',
-            icon: 'fileText',
-            label: tMobile(language, 'mobile.flows.viewDefinitionVersions'),
-            onPress: () => setShowDefinitionModal(true),
+        items={buildFlowDetailMenuItems({
+          language,
+          paused: Boolean(flow?.paused),
+          allowManageFlow,
+          allowEditSchedule,
+          hasFlowId: Boolean(flowId),
+          retroSupported,
+          hasFailedRunOnCurrentVersion,
+          hasPendingSuggestion: Boolean(pendingSuggestion),
+          retroRunning,
+          onViewDefinition: () => setShowDefinitionModal(true),
+          onTriggerRetrospective: () => void handleTriggerRetrospective(),
+          onEditFlow: () => setShowEditFlow(true),
+          onTogglePaused: () => void handleTogglePaused(),
+          onExportFlow: () => void handleExportFlow(),
+          onAddSchedule: () => {
+            setEditingSchedule(null);
+            setShowScheduleEditor(true);
           },
-          ...(allowManageFlow
-            ? [
-                ...(retroSupported && hasFailedRunOnCurrentVersion && !pendingSuggestion
-                  ? [
-                      {
-                        key: 'analyze-failures',
-                        icon: 'sparkles' as const,
-                        label: retroRunning
-                          ? tMobile(language, 'mobile.flows.analyzingFailures')
-                          : tMobile(language, 'mobile.flows.analyzeFailures'),
-                        onPress: () => void handleTriggerRetrospective(),
-                      },
-                    ]
-                  : []),
-                {
-                  key: 'edit',
-                  icon: 'sliders' as const,
-                  label: tMobile(language, 'mobile.flows.editOrArchiveFlow'),
-                  onPress: () => setShowEditFlow(true),
-                },
-                {
-                  key: 'pause',
-                  icon: (flow?.paused ? 'play' : 'stop') as 'play' | 'stop',
-                  label: flow?.paused
-                    ? tMobile(language, 'mobile.flows.resumeFlow')
-                    : tMobile(language, 'mobile.flows.pauseFlow'),
-                  onPress: () => void handleTogglePaused(),
-                },
-                {
-                  key: 'export',
-                  icon: 'copy' as const,
-                  label: tMobile(language, 'mobile.flows.exportFlowJson'),
-                  onPress: () => void handleExportFlow(),
-                },
-              ]
-            : []),
-          ...(allowEditSchedule && flowId
-            ? [
-                {
-                  key: 'schedule',
-                  icon: 'clock' as const,
-                  label: tMobile(language, 'mobile.flows.addScheduleForThisFlow'),
-                  onPress: () => {
-                    setEditingSchedule(null);
-                    setShowScheduleEditor(true);
-                  },
-                },
-              ]
-            : []),
-        ]}
+        })}
         onClose={() => setShowMoreMenu(false)}
         testID="flow.headerMoreMenu"
       />

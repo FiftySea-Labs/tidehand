@@ -398,6 +398,28 @@ export interface MobileRewindPreview {
   affectedCandidateIds: string[];
 }
 
+export interface MobileRewindCommitResult {
+  sessionId: string;
+  targetMessageId: string;
+  targetMessageText?: string;
+  removedMessageCount: number;
+  revertedChangeSetCount: number;
+  revertedFileCount: number;
+  invalidatedMemoryCount: number;
+  preRollbackSnapshotId?: string;
+}
+
+/**
+ * Defaults workspace file revert to ON only when files exist and have zero conflicts;
+ * when external modifications are detected, defaults OFF so users never overwrite local edits accidentally.
+ */
+export function resolveDefaultRewindRestoreFiles(
+  preview: Pick<MobileRewindPreview, 'filesToRevert' | 'hasConflicts'> | null,
+): boolean {
+  if (!preview) return false;
+  return preview.filesToRevert.length > 0 && !preview.hasConflicts;
+}
+
 export interface MobileRunInspectDetail {
   id: string;
   status: string;
@@ -597,4 +619,14 @@ export function resolveMobileSettingsTarget(settingsPath: string | undefined): M
     return { kind: 'mobile_settings', route: '/settings/capabilities', initialTab: 'skills' };
   }
   return { kind: 'desktop_only', page };
+}
+
+export function partitionImChannels(channels: MobileChannelSummary[]): {
+  all: MobileChannelSummary[];
+  weixin: MobileChannelSummary[];
+} {
+  return {
+    all: channels,
+    weixin: channels.filter((ch) => ch.platform === 'weixin'),
+  };
 }

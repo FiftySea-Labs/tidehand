@@ -228,6 +228,14 @@ export function useFlowAndScheduleActions(deps: FlowAndScheduleActionDeps) {
     [flowCtrlRef],
   );
 
+  const resumePausedFlowRun = useCallback(
+    async (runId: string): Promise<void> => {
+      if (!flowCtrlRef.current) throw new RemoteProtocolError('HOST_OFFLINE');
+      await flowCtrlRef.current.resumePausedRun(runId);
+    },
+    [flowCtrlRef],
+  );
+
   const importFlowFile = useCallback(
     async (payload: Record<string, unknown>, name?: string) => {
       if (!flowCtrlRef.current) throw new RemoteProtocolError('HOST_OFFLINE');
@@ -408,6 +416,7 @@ export function useFlowAndScheduleActions(deps: FlowAndScheduleActionDeps) {
       applyFlowOps,
       exportFlowFile,
       importFlowFile,
+      resumePausedFlowRun,
       toggleSchedule,
       triggerScheduleNow,
       runScheduleNow,
@@ -432,6 +441,7 @@ export function useFlowAndScheduleActions(deps: FlowAndScheduleActionDeps) {
       applyFlowOps,
       exportFlowFile,
       importFlowFile,
+      resumePausedFlowRun,
       toggleSchedule,
       triggerScheduleNow,
       runScheduleNow,

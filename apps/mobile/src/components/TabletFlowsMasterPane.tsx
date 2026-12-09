@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   FlatList,
   Platform,
@@ -111,6 +111,7 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
   const { refreshWorkspace, startFlow } = useRemoteActions();
 
   const [refreshing, setRefreshing] = useState(false);
+  const [flowFilter, setFlowFilter] = useState<'active' | 'archived'>('active');
   const collapsedGroups = useRosterPrefsStore((s) => s.collapsedFlowGroupIds);
   const toggleFlowGroupCollapsed = useRosterPrefsStore((s) => s.toggleFlowGroupCollapsed);
 
@@ -120,6 +121,13 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
   const hostOnline = connectionState.kind === 'online';
 
   const activeFlows = useMemo(() => flows.filter((f) => !f.archived), [flows]);
+  const archivedFlows = useMemo(() => flows.filter((f) => f.archived), [flows]);
+
+  useEffect(() => {
+    if (flowFilter === 'archived' && archivedFlows.length === 0) {
+      setFlowFilter('active');
+    }
+  }, [archivedFlows.length, flowFilter]);
   const pinnedFlowIds = useMemo(() => {
     const set = new Set<string>();
     for (const pin of sidebarPrefs?.pins ?? []) {
@@ -193,6 +201,10 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
     });
 
     const list: FlowMasterRow[] = [];
+    if (flowFilter === 'archived') {
+      for (const flow of archivedFlows) list.push(toFlowRow(flow, 'archived', false));
+      return list;
+    }
     if (partition.pendingFlows.length > 0) {
       const hasDecide = partition.pendingFlows.some((f) => attentionMap.get(`flow:${f.id}`)?.tier === 'decide');
       list.push({
@@ -249,10 +261,12 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
     return list;
   }, [
     activeFlows,
+    archivedFlows,
     activeRunByFlow,
     activeRunsByKey,
     attentionMap,
     collapsedGroups,
+    flowFilter,
     effectiveAcl,
     flowGroups,
     hostOnline,
@@ -484,6 +498,43 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
           ) : null}
         </View>
       </View>
+
+      {archivedFlows.length > 0 ? (
+        <View style={{ flexDirection: 'row', gap: 6, paddingHorizontal: 14, paddingBottom: 8 }}>
+          {(
+            [
+              ['active', `${tMobile(language, 'mobile.flows.filterActive')} (${activeFlows.length})`],
+              ['archived', `${tMobile(language, 'mobile.flows.filterArchived')} (${archivedFlows.length})`],
+            ] as const
+          ).map(([key, label]) => {
+            const selected = flowFilter === key;
+            return (
+              <Pressable
+                key={key}
+                testID={`tabletFlows.filter.${key}`}
+                onPress={() => setFlowFilter(key)}
+                style={{
+                  paddingHorizontal: 10,
+                  paddingVertical: 4,
+                  borderRadius: 999,
+                  backgroundColor: selected ? theme.colors.ctaNeutral : theme.colors.quiet,
+                }}
+              >
+                <Text
+                  style={{
+                    color: selected ? theme.colors.onCtaNeutral : theme.colors.textSecondary,
+                    fontSize: 12,
+                    fontWeight: '600',
+                    fontVariant: ['tabular-nums'],
+                  }}
+                >
+                  {label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      ) : null}
 
       <FlatList
         data={rows}

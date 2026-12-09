@@ -422,4 +422,21 @@ export const zhCNMobileBots = defineTranslation(enMobileBots, {
   'mobile.bots.trustAndAllow': '始终允许（切到高信任）',
   'mobile.bots.groupTrustedDowngradeNotice':
     '群聊安全保护：为防多助手上下文互相影响，群聊内成员不继承高信任免确认，写操作与敏感工具统一走审批。',
+  'mobile.bots.rewindRestoreFilesToggle': '同时回滚工作区文件变更',
+  'mobile.bots.rewindRestoreFilesHint': '{count} 个文件将恢复到该消息之前的状态。',
+  'mobile.bots.rewindConflictDefaultOffHint': '检测到该节点后工作区文件已被修改，默认关闭文件回滚以防覆盖本地改动。',
+  'mobile.bots.rewindConflictOverwriteWarn':
+    '存在文件冲突：继续开启文件回滚将覆盖本地修改。建议先关闭上方开关，仅回溯对话。',
+  'mobile.bots.rewindNoFileChanges': '该时间段无工作区文件改动，仅回溯对话记录。',
+  'mobile.bots.rewindMoreFiles': '+ 还有 {count} 个文件（点击展开）',
+  'mobile.bots.rewindCollapseFiles': '收起文件列表',
+  'mobile.bots.rewindMemoryImpact': '记忆影响：将同步失效 {memories} 条已有记忆与 {candidates} 条待审候选记忆。',
+  'mobile.bots.rewindConfirmChatOnly': '仅回溯对话',
+  'mobile.bots.rewindConfirmChatAndFiles': '回溯对话与文件',
+  'mobile.bots.rewindConfirmOverwrite': '覆盖冲突并回溯',
+  'mobile.bots.rewoundChatOnlyToast': '已回溯 {messages} 条消息，未改动工作区文件。',
+  'mobile.bots.rewoundChatAndFilesToast': '已回溯 {messages} 条消息并还原 {files} 个文件。',
+  'mobile.bots.webhookDeliveries': '投递记录',
+  'mobile.bots.webhookDeliveriesEmpty': '暂无投递记录。',
+  'mobile.bots.webhookDeliveriesLoading': '正在加载投递记录…',
 });
