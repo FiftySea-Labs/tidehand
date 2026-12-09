@@ -16,6 +16,7 @@ import {
   MAX_WEBHOOK_EXTRA_HEADERS,
   parseSelfRoutingWebhookToken,
   RELAY_CLOSE_DEVICE_REMOVED,
+  RELAY_CLOSE_REPLACED,
   RELAY_PROTOCOL_CAPABILITIES,
   RELAY_TOKEN_HASH_PATTERN,
   REMOTE_PROTOCOL_VERSION,
@@ -323,13 +324,30 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
         }
         const existing = store.getPeer(hostId);
         if (existing) {
-          const auth = bearerToken(req);
-          const authed = auth ? store.findByToken(auth) : undefined;
-          if (!authed || authed.peerId !== hostId) {
+          if (existing.revoked || existing.role !== 'host') {
             throw new RelayHttpError(403, 'FORBIDDEN');
           }
-          writeJson(res, 200, { hostId, registered: true });
-          return;
+          const auth = bearerToken(req);
+          const authed = auth ? store.findByToken(auth) : undefined;
+          if (authed && authed.peerId === hostId) {
+            writeJson(res, 200, { hostId, registered: true });
+            return;
+          }
+          // Allow cryptographic recovery when a host lost its relay token (e.g. first-register timeout
+          // or local secret vault write failure) by proving ownership of the exact pinned Ed25519 key.
+          if (existing.pubKeyHash && pubKeyHash && safeEqualHex(existing.pubKeyHash, pubKeyHash)) {
+            const rotated = generateRelayToken('th_h_', hostId);
+            store.upsertPeer({
+              ...existing,
+              tokenHash: rotated.tokenHash,
+              pubKeyHash,
+              revoked: false,
+            });
+            hub.disconnectPeer(hostId, RELAY_CLOSE_REPLACED, 'host token rotated');
+            writeJson(res, 200, { hostId, hostToken: rotated.token, rotated: true });
+            return;
+          }
+          throw new RelayHttpError(403, 'FORBIDDEN');
         }
         const generated = generateRelayToken('th_h_', hostId);
         store.upsertPeer({
@@ -878,14 +896,25 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
       return;
     }
     const token = bearerToken(req) ?? url.searchParams.get('token');
-    const peer = token ? store.findByToken(token) : undefined;
-    if (!peer) {
+    const matchedPeer = token ? store.findByTokenIncludingRevoked(token) : undefined;
+    if (!matchedPeer) {
+      metricCounters.wsAuthFailures += 1;
+      socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+      return;
+    }
+    if (matchedPeer.revoked) {
+      if (matchedPeer.role === 'device') {
+        wss.handleUpgrade(req, socket, head, (ws) => {
+          ws.close(RELAY_CLOSE_DEVICE_REMOVED, 'DEVICE_REVOKED');
+        });
+        return;
+      }
       metricCounters.wsAuthFailures += 1;
       socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
       return;
     }
     metricCounters.wsUpgrades += 1;
-    wss.handleUpgrade(req, socket, head, (ws) => hub.attach(ws, peer));
+    wss.handleUpgrade(req, socket, head, (ws) => hub.attach(ws, matchedPeer));
   });
 
   const listenHost = options.host ?? '127.0.0.1';

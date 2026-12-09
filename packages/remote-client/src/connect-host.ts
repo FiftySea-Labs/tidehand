@@ -404,6 +404,17 @@ export async function connectPairedHost(options: ConnectPairedHostOptions): Prom
       const offFrame = selectedLink.onFrame((raw) => {
         try {
           const packet = JSON.parse(raw) as WirePacket;
+          if (packet.kind === 'session.reset') {
+            cleanup();
+            // Unauthenticated reset frames over Relay must never wipe credentials (`DEVICE_REVOKED`);
+            // fail fast instead of waiting for `HANDSHAKE_TIMEOUT`.
+            const resetCode =
+              packet.reason === 'CLOCK_SKEW' || packet.reason === 'DEVICE_DISABLED'
+                ? packet.reason
+                : 'E2EE_HANDSHAKE_FAILED';
+            reject(new RemoteProtocolError(resetCode, { code: packet.code, reason: packet.reason }));
+            return;
+          }
           if (packet.kind === 'handshake' && packet.message.kind === 'e2ee.host.accept') {
             const done = hs.complete(packet.message);
             scheduler.enqueue({

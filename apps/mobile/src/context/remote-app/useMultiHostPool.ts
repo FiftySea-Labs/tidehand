@@ -676,41 +676,65 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
           });
           let connRef: ConnectedHostSession | undefined;
           let closedBeforeBind = false;
-          const conn = await connectPairedHost({
-            cred: effectiveCred,
-            dynamicLanHint: profile.dynamicLanHint,
-            dynamicLanHints: knownLanHints,
-            dynamicOverlayHints: knownOverlayHints,
-            filterOverlayHint: Platform.OS === 'ios' ? isIosAtsSafeDirectEndpoint : undefined,
-            networkKind: networkKindRef.current,
-            appVersion: '0.1.0',
-            capabilities: MOBILE_REMOTE_CAPABILITIES,
-            onRetryAfter: (delayMs) => {
-              pool.reportHostRetryAfter(profile.hostId, delayMs);
-              appendSecurityEvent(profile.hostId, 'relay', `rate_limited:${Math.ceil(delayMs / 1000)}s`);
-            },
-            onHostOfflineStandby: (standby) => {
-              pool.attachHostStandby(profile.hostId, standby);
-            },
-            onRpcTimeout: () => {
-              if (connRef) {
-                probeHostResponsivenessAfterTimeout(profile.hostId, connRef);
-              }
-            },
-            onClosed: (code, reason) => {
-              if (!connRef) {
-                closedBeforeBind = true;
-                return;
-              }
-              if (connectionsByHostRef.current.get(profile.hostId) === connRef) {
-                hostAccessRevisions.bumpHost(profile.hostId);
-                modelCatalogCache.invalidateHost(profile.hostId);
-                connectionsByHostRef.current.delete(profile.hostId);
-                appendSecurityEvent(profile.hostId, connRef.route, `closed:${code}:${reason || 'eof'}`);
-                pool.reportHostClosed(profile.hostId, code, reason);
-              }
-            },
-          });
+          let conn: ConnectedHostSession;
+          try {
+            conn = await connectPairedHost({
+              cred: effectiveCred,
+              dynamicLanHint: profile.dynamicLanHint,
+              dynamicLanHints: knownLanHints,
+              dynamicOverlayHints: knownOverlayHints,
+              filterOverlayHint: Platform.OS === 'ios' ? isIosAtsSafeDirectEndpoint : undefined,
+              networkKind: networkKindRef.current,
+              appVersion: '0.1.0',
+              capabilities: MOBILE_REMOTE_CAPABILITIES,
+              onRetryAfter: (delayMs) => {
+                pool.reportHostRetryAfter(profile.hostId, delayMs);
+                appendSecurityEvent(profile.hostId, 'relay', `rate_limited:${Math.ceil(delayMs / 1000)}s`);
+              },
+              onHostOfflineStandby: (standby) => {
+                pool.attachHostStandby(profile.hostId, standby);
+              },
+              onRpcTimeout: () => {
+                if (connRef) {
+                  probeHostResponsivenessAfterTimeout(profile.hostId, connRef);
+                }
+              },
+              onClosed: (code, reason) => {
+                if (!connRef) {
+                  closedBeforeBind = true;
+                  return;
+                }
+                if (connectionsByHostRef.current.get(profile.hostId) === connRef) {
+                  hostAccessRevisions.bumpHost(profile.hostId);
+                  modelCatalogCache.invalidateHost(profile.hostId);
+                  connectionsByHostRef.current.delete(profile.hostId);
+                  appendSecurityEvent(profile.hostId, connRef.route, `closed:${code}:${reason || 'eof'}`);
+                  pool.reportHostClosed(profile.hostId, code, reason);
+                }
+              },
+            });
+          } catch (err) {
+            const rawCode =
+              err instanceof RemoteProtocolError
+                ? err.code
+                : err && typeof err === 'object' && typeof (err as { code?: unknown }).code === 'string'
+                  ? (err as { code: string }).code
+                  : 'CONNECT_FAILED';
+            const safeCode = /^[A-Za-z0-9_.:-]{1,64}$/.test(rawCode) ? rawCode : 'CONNECT_FAILED';
+            if (safeCode !== 'TRANSPORT_ABORTED') {
+              const errDetails =
+                err instanceof RemoteProtocolError && err.details && typeof err.details === 'object'
+                  ? err.details
+                  : undefined;
+              const detailReason =
+                typeof errDetails?.reason === 'string' && /^[A-Za-z0-9_.:-]{1,48}$/.test(errDetails.reason)
+                  ? `:${errDetails.reason}`
+                  : '';
+              const detailCode = typeof errDetails?.code === 'number' ? `:${errDetails.code}` : '';
+              appendSecurityEvent(profile.hostId, 'none', `connect_failed:${safeCode}${detailCode}${detailReason}`);
+            }
+            throw err;
+          }
           connRef = conn;
           if (closedBeforeBind) {
             conn.close(1000, 'closed_before_bind');

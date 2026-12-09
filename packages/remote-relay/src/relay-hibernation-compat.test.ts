@@ -216,3 +216,73 @@ test('AC-CF-GOV-1: createRelayTransportLink enters standby on hostOnline=false a
     await relay.close();
   }
 });
+
+test('AC-RTR-1..3 (Node Relay): same-key Ed25519 host token recovery, squatting rejection, and offline-revoked 4410 close', async () => {
+  const relay = await startRelayServer({ host: '127.0.0.1', port: 0, requireRegisterSignature: true });
+  try {
+    const hostId = 'host-node-recover-01';
+    const seed = nodeCryptoProvider.randomBytes(32);
+    const hostPubKey = encodeBase64Url(nodeCryptoProvider.ed25519PublicKey(seed));
+
+    const proof1 = signHostRegistration(nodeCryptoProvider, seed, { hostId, hostPubKey, ts: Date.now() });
+    const reg1 = await fetch(new URL('/v1/hosts/register', relay.httpUrl), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ hostId, ...proof1 }),
+    });
+    assert.equal(reg1.status, 201);
+    const { hostToken: token1 } = (await reg1.json()) as { hostToken: string };
+
+    // Different key cannot rotate hostToken.
+    const otherSeed = nodeCryptoProvider.randomBytes(32);
+    const otherPub = encodeBase64Url(nodeCryptoProvider.ed25519PublicKey(otherSeed));
+    const otherProof = signHostRegistration(nodeCryptoProvider, otherSeed, {
+      hostId,
+      hostPubKey: otherPub,
+      ts: Date.now(),
+    });
+    const squatRes = await fetch(new URL('/v1/hosts/register', relay.httpUrl), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ hostId, ...otherProof }),
+    });
+    assert.equal(squatRes.status, 403);
+
+    // Same key recovers & rotates hostToken cleanly.
+    const proof2 = signHostRegistration(nodeCryptoProvider, seed, { hostId, hostPubKey, ts: Date.now() });
+    const recoverRes = await fetch(new URL('/v1/hosts/register', relay.httpUrl), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ hostId, ...proof2 }),
+    });
+    assert.equal(recoverRes.status, 200);
+    const recovered = (await recoverRes.json()) as { hostToken: string; rotated?: boolean };
+    assert.equal(recovered.rotated, true);
+    assert.notEqual(recovered.hostToken, token1);
+
+    // Admit then revoke a device while offline; reconnecting with its revoked token receives WS close 4410.
+    const devToken = formatSelfRoutingToken('device', hostId, 'node_offline_revoke_token_1234');
+    const admitRes = await fetch(new URL('/v1/peers/admit-batch', relay.httpUrl), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${recovered.hostToken}` },
+      body: JSON.stringify({ peers: [{ deviceId: 'dev-revoked-node', tokenHash: sha256Hex(devToken) }] }),
+    });
+    assert.equal(admitRes.status, 200);
+
+    const revokeRes = await fetch(new URL('/v1/peers/revoke', relay.httpUrl), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${recovered.hostToken}` },
+      body: JSON.stringify({ deviceId: 'dev-revoked-node' }),
+    });
+    assert.equal(revokeRes.status, 200);
+
+    const revokedCloseCode = await new Promise<number>((resolve, reject) => {
+      const ws = new WebSocket(`${relay.wsUrl}?token=${encodeURIComponent(devToken)}`);
+      ws.once('close', (code) => resolve(code));
+      ws.once('error', reject);
+    });
+    assert.equal(revokedCloseCode, 4410);
+  } finally {
+    await relay.close();
+  }
+});

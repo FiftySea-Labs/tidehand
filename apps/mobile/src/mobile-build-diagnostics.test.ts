@@ -137,4 +137,54 @@ test('mobile update snapshot and redacted diagnostics distinguish client build/c
     'zh-CN',
   );
   assert.equal(healthLine, 'v0.1.0 (1697e1a) · 1 个运行中 · 2 台在线设备');
+
+  // Reconnecting diagnostics must retain reason/attempt/nextRetryAt, sanitize object runtimeVersion, and keep failure events.
+  const reconnectingRaw = buildRedactedMobileDiagnostics({
+    appVersion: '0.1.2',
+    buildNumber: '53',
+    gitCommit: '71d2fb9',
+    runtimeVersion: '[object Object]',
+    otaUpdateId: null,
+    platform: 'ios',
+    language: 'zh-CN',
+    relayEnv: 'production',
+    connectionState: {
+      kind: 'reconnecting',
+      attempt: 4,
+      nextRetryAt: 1_700_000_030_000,
+      reason: 'RELAY_CONNECT_ERROR',
+    },
+    activeHost: null,
+    hostCount: 1,
+    effectiveAcl: null,
+    pushStatus: null,
+    events: [{ at: 1_700_000_010_000, hostId: 'host-1', route: 'none', event: 'connect_failed:RELAY_CONNECT_ERROR' }],
+  });
+  const reconnectingParsed = JSON.parse(reconnectingRaw) as {
+    app: { runtimeVersion: string };
+    connection: { state: string; attempt: number; nextRetryAt: string; reason: string };
+    recentEvents: Array<{ event: string }>;
+  };
+  assert.equal(reconnectingParsed.app.runtimeVersion, 'unknown');
+  assert.equal(reconnectingParsed.connection.state, 'reconnecting');
+  assert.equal(reconnectingParsed.connection.attempt, 4);
+  assert.equal(reconnectingParsed.connection.reason, 'RELAY_CONNECT_ERROR');
+  assert.equal(reconnectingParsed.connection.nextRetryAt, new Date(1_700_000_030_000).toISOString());
+  assert.equal(reconnectingParsed.recentEvents[0]?.event, 'connect_failed:RELAY_CONNECT_ERROR');
+
+  const offlineRaw = buildRedactedMobileDiagnostics({
+    appVersion: '0.1.2',
+    platform: 'ios',
+    language: 'en',
+    relayEnv: 'production',
+    connectionState: { kind: 'host_offline', reason: 'sleeping' },
+    activeHost: null,
+    hostCount: 1,
+    effectiveAcl: null,
+    pushStatus: null,
+    events: [],
+  });
+  const offlineParsed = JSON.parse(offlineRaw) as { connection: { state: string; offlineReason: string } };
+  assert.equal(offlineParsed.connection.state, 'host_offline');
+  assert.equal(offlineParsed.connection.offlineReason, 'sleeping');
 });

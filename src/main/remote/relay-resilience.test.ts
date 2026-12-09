@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import test from 'node:test';
@@ -8,7 +9,13 @@ import {
   connectPairedHost,
   type WebSocketLike,
 } from '@tidehand/remote-client';
-import { encodeBase64Url, RELAY_PING_FRAME, RELAY_PONG_FRAME, signDeviceCert } from '@tidehand/remote-protocol';
+import {
+  encodeBase64Url,
+  RELAY_PING_FRAME,
+  RELAY_PONG_FRAME,
+  signDeviceCert,
+  signHostRegistration,
+} from '@tidehand/remote-protocol';
 import { nodeCryptoProvider } from '@tidehand/remote-protocol/node';
 import { startRelayServer } from '@tidehand/remote-relay';
 import WebSocket, { WebSocketServer } from 'ws';
@@ -19,6 +26,7 @@ import { createRemoteGateway } from './gateway';
 import { createHostIdentityService } from './identity';
 import { LAN_PING_FRAME, LAN_PONG_FRAME, startHostLanServer } from './lan-server';
 import { createHostRelayClient } from './relay-client';
+import { createRemoteService } from './service';
 
 function createMemoryStore(): Store {
   const tables = new Map<string, Map<string, Item>>();
@@ -681,5 +689,188 @@ test('AC-M15-10: host session runner emits redacted remote:session warnings on h
   } finally {
     setGlobalDiagnosticsLogger(prevLogger);
     await lanServer.close();
+  }
+});
+
+test('AC-RTR-5: Relay handshake failure emits session.reset so connectPairedHost fails fast without triggering DEVICE_REVOKED from unauthenticated reset', async () => {
+  const relay = await startRelayServer({ host: '127.0.0.1', port: 0, requireRegisterSignature: true });
+  const fixture = await setupPairedHostFixture();
+  try {
+    const identity = await fixture.identitySvc.ensure();
+    const seed = await identity.getSeed();
+    const proof = signHostRegistration(nodeCryptoProvider, seed, {
+      hostId: identity.hostId,
+      hostPubKey: identity.hostPubKeyB64u,
+      ts: Date.now(),
+    });
+    seed.fill(0);
+    const regRes = await fetch(new URL('/v1/hosts/register', relay.httpUrl), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ hostId: identity.hostId, ...proof }),
+    });
+    assert.equal(regRes.status, 201);
+    const { hostToken } = (await regRes.json()) as { hostToken: string };
+
+    const hostClient = createHostRelayClient({
+      relayHttpUrl: relay.httpUrl,
+      relayWsUrl: relay.wsUrl,
+      hostToken,
+      getIdentity: () => fixture.identitySvc.ensure(),
+      devices: fixture.devices,
+      gateway: fixture.gateway,
+    });
+    hostClient.start();
+    await hostClient.waitOnline(2_000);
+    await hostClient.admitPeer(
+      fixture.cred.deviceId,
+      createHash('sha256').update(fixture.cred.relayToken!, 'utf8').digest('hex'),
+    );
+
+    // Disable device on host: handshake over Relay must fail fast via session.reset (<< 8s handshake timeout).
+    fixture.devices.setDeviceEnabled(fixture.cred.deviceId, false);
+    const startedDisabled = Date.now();
+    await assert.rejects(
+      connectPairedHost({
+        crypto: nodeCryptoProvider,
+        cred: { ...fixture.cred, relayUrl: relay.httpUrl, lanHint: undefined },
+        networkKind: 'cellular',
+        handshakeTimeoutMs: 6_000,
+        createSocket: createNodeWsAdapter,
+      }),
+      (err: unknown) => (err as { code?: string })?.code === 'DEVICE_DISABLED',
+    );
+    assert.ok(Date.now() - startedDisabled < 3_000, 'disabled device must fail fast via session.reset');
+
+    // Revoke device on host only (without revoking on relay yet): unauthenticated session.reset must fail fast
+    // as E2EE_HANDSHAKE_FAILED and NEVER wipe credentials via DEVICE_REVOKED.
+    fixture.devices.revokeDevice(fixture.cred.deviceId);
+    const startedRevoked = Date.now();
+    await assert.rejects(
+      connectPairedHost({
+        crypto: nodeCryptoProvider,
+        cred: { ...fixture.cred, relayUrl: relay.httpUrl, lanHint: undefined },
+        networkKind: 'cellular',
+        handshakeTimeoutMs: 6_000,
+        createSocket: createNodeWsAdapter,
+      }),
+      (err: unknown) => (err as { code?: string })?.code === 'E2EE_HANDSHAKE_FAILED',
+    );
+    assert.ok(
+      Date.now() - startedRevoked < 3_000,
+      'revoked handshake over relay must fail fast without credential wipe',
+    );
+
+    hostClient.close();
+  } finally {
+    await relay.close();
+  }
+});
+
+test('AC-RTR-4: desktop remote service recovers automatically after losing local relay hostToken and surfaces RELAY_REGISTRATION_REJECTED on 403', async () => {
+  const relay = await startRelayServer({ host: '127.0.0.1', port: 0, requireRegisterSignature: true });
+  const store = createMemoryStore();
+  const vaultMap = new Map<string, string>();
+  const secrets = {
+    async get(id: string) {
+      return vaultMap.get(id);
+    },
+    async set(id: string, value: string) {
+      vaultMap.set(id, value);
+    },
+  };
+  const identitySvc = createHostIdentityService(store, secrets);
+  const gateway = createRemoteGateway({
+    store,
+    hostVersion: '0.1.9',
+    getHostIdentity: async () => {
+      const id = await identitySvc.ensure();
+      return { hostId: id.hostId, hostName: 'Recovery Mac' };
+    },
+    isEnabled: () => true,
+    invokeHostAction: async () => ({ ok: true, value: {} }),
+  });
+
+  // 1. Register host, persist token, then simulate losing the persisted hostToken (e.g. first-register timeout / vault loss).
+  const svc1 = createRemoteService({
+    store,
+    secrets,
+    getIdentity: () => identitySvc.ensure(),
+    gateway,
+    lanHost: '127.0.0.1',
+    lanPort: 0,
+    advertiseMdns: false,
+    defaultRelayUrl: relay.httpUrl,
+  });
+  try {
+    await svc1.handlers['remote.setEnabled']({ enabled: true });
+    await svc1.relayClient!.waitOnline(4_000);
+    const tokenKey = [...vaultMap.keys()].find((k) => k.startsWith('remote-relay-host-token-'));
+    assert.ok(tokenKey, 'expected persisted relay host token key');
+    const firstToken = vaultMap.get(tokenKey);
+    await svc1.close();
+
+    // Delete only the relay host token while preserving host identity seed & hostId.
+    vaultMap.delete(tokenKey);
+
+    const svc2 = createRemoteService({
+      store,
+      secrets,
+      getIdentity: () => identitySvc.ensure(),
+      gateway,
+      lanHost: '127.0.0.1',
+      lanPort: 0,
+      advertiseMdns: false,
+      defaultRelayUrl: relay.httpUrl,
+    });
+    try {
+      await svc2.startIfEnabled();
+      await svc2.relayClient!.waitOnline(4_000);
+      assert.equal(svc2.relayClient!.status, 'online');
+      const recoveredToken = vaultMap.get(tokenKey);
+      assert.ok(recoveredToken && recoveredToken !== firstToken, 'must persist rotated hostToken after recovery');
+    } finally {
+      await svc2.close();
+    }
+  } finally {
+    await relay.close();
+  }
+
+  // 2. When a relay rejects registration with HTTP 403, desktop reports RELAY_REGISTRATION_REJECTED.
+  const rejectServer = createServer((req, res) => {
+    if (req.url === '/v1/hosts/register') {
+      res.writeHead(403, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: { code: 'FORBIDDEN' } }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise<void>((resolve) => rejectServer.listen(0, '127.0.0.1', resolve));
+  const rejectPort = (rejectServer.address() as AddressInfo).port;
+  const svcReject = createRemoteService({
+    store: createMemoryStore(),
+    secrets: {
+      async get() {
+        return undefined;
+      },
+      async set() {},
+    },
+    getIdentity: () => identitySvc.ensure(),
+    gateway,
+    lanHost: '127.0.0.1',
+    lanPort: 0,
+    advertiseMdns: false,
+    defaultRelayUrl: `http://127.0.0.1:${rejectPort}`,
+  });
+  try {
+    await svcReject.handlers['remote.setEnabled']({ enabled: true });
+    const state = (await svcReject.handlers['remote.getState']({})) as { relay: { errorCode?: string } };
+    assert.equal(state.relay.errorCode, 'RELAY_REGISTRATION_REJECTED');
+  } finally {
+    await svcReject.close();
+    rejectServer.closeAllConnections?.();
+    await new Promise<void>((resolve) => rejectServer.close(() => resolve()));
+    gateway.close();
   }
 });

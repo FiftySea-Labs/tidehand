@@ -62,7 +62,7 @@ import type { RemotePushService } from './push';
 import { createHostRelayClient, type HostRelayClient } from './relay-client';
 
 export const DEFAULT_RELAY_HTTP_URL = 'https://relay.tidehand.app';
-const RELAY_REGISTER_TIMEOUT_MS = 4_000;
+const RELAY_REGISTER_TIMEOUT_MS = 12_000;
 const remoteServiceLog = createLogger('remote:service');
 
 function redactRelayOrigin(rawUrl: string): string {
@@ -232,6 +232,7 @@ export function createRemoteService(options: RemoteServiceOptions) {
   let relayClient: HostRelayClient | undefined;
   let localRelay: RelayServerHandle | undefined;
   let relayErrorCode: string | undefined;
+  let lastRegisterErrorCode: string | undefined;
   let relaySupportsWebhooks = false;
   let activeRelayOrigin: string | undefined;
   let webhookSyncPromise: Promise<void> | undefined;
@@ -392,12 +393,21 @@ export function createRemoteService(options: RemoteServiceOptions) {
     if (cached) return cached;
 
     const vaultKey = relayHostTokenVaultKey(httpUrl);
-    const persisted = await options.secrets?.get(vaultKey).catch(() => undefined);
+    const origin = redactRelayOrigin(httpUrl);
+    const persisted = await options.secrets?.get(vaultKey).catch((err) => {
+      remoteServiceLog.warn('Failed to read relay host token from secret vault', {
+        origin,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return undefined;
+    });
     if (persisted && persisted.trim()) {
+      lastRegisterErrorCode = undefined;
       customHostTokens.set(httpUrl, persisted.trim());
       return persisted.trim();
     }
 
+    lastRegisterErrorCode = undefined;
     const identity = await options.getIdentity();
     const seed = await identity.getSeed();
     let proof: ReturnType<typeof signHostRegistration>;
@@ -414,7 +424,6 @@ export function createRemoteService(options: RemoteServiceOptions) {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), RELAY_REGISTER_TIMEOUT_MS);
     timer.unref?.();
-    const origin = redactRelayOrigin(httpUrl);
     try {
       const res = await fetch(new URL('/v1/hosts/register', httpUrl), {
         method: 'POST',
@@ -429,24 +438,39 @@ export function createRemoteService(options: RemoteServiceOptions) {
       });
       if (res.status === 429) {
         const retryMs = parseRetryAfterMs(res.headers.get('retry-after'), now());
+        lastRegisterErrorCode = 'RATE_LIMITED';
         remoteServiceLog.warn('Relay host registration rate limited', { origin, retryAfterMs: retryMs });
         if (retryMs !== undefined) scheduleRegisterRetry(retryMs);
         return undefined;
       }
       if (!res.ok) {
+        lastRegisterErrorCode = res.status === 403 ? 'RELAY_REGISTRATION_REJECTED' : 'RELAY_UNREACHABLE';
         remoteServiceLog.warn('Relay host registration rejected', { origin, status: res.status });
         return undefined;
       }
-      const body = (await res.json()) as { hostToken?: string };
+      const body = (await res.json()) as { hostToken?: string; rotated?: boolean };
       if (typeof body.hostToken === 'string' && body.hostToken) {
+        lastRegisterErrorCode = undefined;
         customHostTokens.set(httpUrl, body.hostToken);
-        await options.secrets?.set(vaultKey, body.hostToken).catch(() => {});
-        remoteServiceLog.info('Registered host with relay', { origin });
+        await options.secrets?.set(vaultKey, body.hostToken).catch((err) => {
+          remoteServiceLog.warn('Failed to persist relay host token in secret vault', {
+            origin,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        });
+        remoteServiceLog.info(
+          body.rotated ? 'Recovered relay host token via Ed25519 proof' : 'Registered host with relay',
+          {
+            origin,
+          },
+        );
         return body.hostToken;
       }
+      lastRegisterErrorCode = 'RELAY_UNREACHABLE';
       remoteServiceLog.warn('Relay host registration returned empty hostToken', { origin });
       return undefined;
     } catch (err) {
+      lastRegisterErrorCode = 'RELAY_UNREACHABLE';
       remoteServiceLog.warn('Relay host registration request failed', {
         origin,
         error: err instanceof Error ? err.message : String(err),
@@ -793,10 +817,11 @@ export function createRemoteService(options: RemoteServiceOptions) {
         });
         relayClient.start();
       } else if (targetHttpUrl && !hostToken) {
-        relayErrorCode = 'RELAY_UNREACHABLE';
+        relayErrorCode = lastRegisterErrorCode ?? 'RELAY_UNREACHABLE';
         remoteServiceLog.warn('Relay host token unavailable; scheduling registration retry', {
           origin: redactRelayOrigin(targetHttpUrl),
           attempt: registerAttempt + 1,
+          ...(lastRegisterErrorCode ? { errorCode: lastRegisterErrorCode } : {}),
         });
         scheduleRegisterRetry();
       }

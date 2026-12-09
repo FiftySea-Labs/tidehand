@@ -52,6 +52,13 @@ function fingerprintPrefix(pubKey?: string): string {
   return `${pubKey.slice(0, 12)}…`;
 }
 
+function normalizeRuntimeVersion(raw: unknown): string {
+  if (typeof raw !== 'string') return 'unknown';
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === '[object Object]') return 'unknown';
+  return trimmed;
+}
+
 /**
  * Generates a strictly redacted mobile connection diagnostic report.
  *
@@ -61,6 +68,27 @@ function fingerprintPrefix(pubKey?: string): string {
  */
 export function buildRedactedMobileDiagnostics(input: MobileDiagnosticReportInput): string {
   const generatedAt = (input.now ?? new Date()).toISOString();
+  const conn = input.connectionState;
+  const connectionExtra =
+    conn.kind === 'reconnecting'
+      ? {
+          attempt: conn.attempt,
+          nextRetryAt: new Date(conn.nextRetryAt).toISOString(),
+          ...(conn.reason ? { reason: conn.reason } : {}),
+        }
+      : conn.kind === 'connecting'
+        ? { attempt: conn.attempt }
+        : conn.kind === 'host_offline'
+          ? { offlineReason: conn.reason }
+          : conn.kind === 'protocol_incompatible'
+            ? {
+                incompatible: {
+                  ...(conn.direction ? { direction: conn.direction } : {}),
+                  ...(conn.requiredVersion ? { requiredVersion: conn.requiredVersion } : {}),
+                  ...(conn.hostVersion ? { hostVersion: conn.hostVersion } : {}),
+                },
+              }
+            : {};
   const payload = {
     schema: 'tidehand.mobile.diagnostics.v1',
     generatedAt,
@@ -68,14 +96,15 @@ export function buildRedactedMobileDiagnostics(input: MobileDiagnosticReportInpu
       version: input.appVersion,
       buildNumber: input.buildNumber ?? null,
       gitCommit: normalizeMobileCommit(input.gitCommit) ?? UNKNOWN_MOBILE_COMMIT,
-      runtimeVersion: input.runtimeVersion ?? 'unknown',
+      runtimeVersion: normalizeRuntimeVersion(input.runtimeVersion),
       otaUpdateId: input.otaUpdateId ?? 'embedded',
       platform: input.platform,
       language: input.language,
     },
     connection: {
-      state: input.connectionState.kind,
-      route: input.connectionState.kind === 'online' ? input.connectionState.route : 'none',
+      state: conn.kind,
+      route: conn.kind === 'online' ? conn.route : 'none',
+      ...connectionExtra,
       relayEnv: input.relayEnv,
       pairedHostCount: input.hostCount,
       activeHost: input.activeHost

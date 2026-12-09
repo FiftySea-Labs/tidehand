@@ -301,6 +301,22 @@ export class RelayHostStorage {
   }
 
   /**
+   * Constant-time token-hash lookup across both active and revoked peers so `/v1/ws`
+   * can distinguish an offline-revoked device (`4410 DEVICE_REVOKED`) from an unknown token (`401`).
+   */
+  findPeerByTokenHash(tokenHash: string): StoredPeer | null {
+    const rows = this.sql
+      .exec<PeerRow>('SELECT peer_id, role, token_hash, pub_key_hash, revoked, created_at, updated_at FROM peers')
+      .toArray();
+    for (const row of rows) {
+      if (safeEqualHex(row.token_hash, tokenHash)) {
+        return mapPeer(row);
+      }
+    }
+    return null;
+  }
+
+  /**
    * Conditional write: skips SQLite UPDATE when an identical non-revoked record
    * already exists so reconnect syncs (`admit-batch`) consume zero row writes.
    */

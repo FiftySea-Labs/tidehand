@@ -100,6 +100,20 @@ export class RelayPeerStore {
     return undefined;
   }
 
+  /**
+   * Constant-time token lookup across both active and revoked peers so `/v1/ws`
+   * can close offline-revoked devices with `4410 DEVICE_REVOKED` instead of HTTP `401`.
+   */
+  findByTokenIncludingRevoked(rawToken: string): RelayPeerRecord | undefined {
+    const hash = sha256Hex(rawToken);
+    for (const peer of this.peers.values()) {
+      if (safeEqualHex(peer.tokenHash, hash)) {
+        return peer;
+      }
+    }
+    return undefined;
+  }
+
   revokePeer(hostId: string, peerId: string): RelayPeerRecord | undefined {
     const peer = this.peers.get(peerId);
     if (!peer || peer.hostId !== hostId) return undefined;

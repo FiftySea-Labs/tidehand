@@ -80,11 +80,14 @@ export function DiagnosticsSectionContent() {
     : null;
 
   function buildReport(): string {
+    const configRuntime = Constants.expoConfig?.runtimeVersion;
+    const runtimeVersion =
+      updateSnapshot.runtimeVersion ?? (typeof configRuntime === 'string' ? configRuntime : 'unknown');
     return buildRedactedMobileDiagnostics({
       appVersion: updateSnapshot.appVersion,
       buildNumber: updateSnapshot.buildNumber,
       gitCommit: updateSnapshot.gitCommit,
-      runtimeVersion: String(Constants.expoConfig?.runtimeVersion ?? 'unknown'),
+      runtimeVersion,
       otaUpdateId: updateSnapshot.currentUpdateId,
       platform: Platform.OS,
       language,
