@@ -19,6 +19,7 @@ interface FlowOverviewMetaSectionProps {
   outputMode?: string;
   permissionPolicy?: MobilePermissionPolicy;
   canChangePermission?: boolean;
+  onPressCapabilities?: () => void;
   stepCount: number;
   webhooks: readonly InboundWebhookSummary[];
   webhookRelayStatus: WebhookRelayStatusSummary | null;
@@ -39,6 +40,7 @@ export function FlowOverviewMetaSection({
   outputMode,
   permissionPolicy,
   canChangePermission,
+  onPressCapabilities,
   stepCount,
   webhooks,
   webhookRelayStatus,
@@ -130,6 +132,20 @@ export function FlowOverviewMetaSection({
             {getMobilePermissionPolicyLabel(normalizeMobileExecutorPolicy('flow', permissionPolicy), language)}
           </Text>
         </Pressable>
+
+        {onPressCapabilities ? (
+          <Pressable
+            disabled={!canChangePermission}
+            onPress={onPressCapabilities}
+            testID="flow.capabilitiesChip"
+            style={[styles.metaChip, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
+          >
+            <Reicon name="layers" color={theme.colors.muted} size={12} boxSize={15} />
+            <Text style={{ color: theme.colors.textSecondary, fontSize: 12, fontWeight: '600' }}>
+              {tMobile(language, 'mobile.bots.appsAndSkills')}
+            </Text>
+          </Pressable>
+        ) : null}
 
         {outputMode ? (
           <View style={[styles.metaChip, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}>

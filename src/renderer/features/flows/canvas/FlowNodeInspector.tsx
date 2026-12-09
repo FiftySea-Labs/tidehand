@@ -266,7 +266,11 @@ export function FlowNodeInspector(props: {
           onChange={(val) => {
             if (!props.readOnly) {
               flushPendingPatch();
-              props.onChange({ targetBotId: val || undefined });
+              props.onChange({
+                targetBotId: val || undefined,
+                approvedTargetPolicyRank: undefined,
+                capChildPolicyToFlow: undefined,
+              });
             }
           }}
         />
@@ -281,7 +285,11 @@ export function FlowNodeInspector(props: {
           onChange={(val) => {
             if (!props.readOnly) {
               flushPendingPatch();
-              props.onChange({ targetFlowId: val || undefined });
+              props.onChange({
+                targetFlowId: val || undefined,
+                approvedTargetPolicyRank: undefined,
+                capChildPolicyToFlow: undefined,
+              });
             }
           }}
         />
@@ -336,6 +344,18 @@ export function FlowNodeInspector(props: {
             <Show when={info().capped}>
               <div class="flow-node-policy-notice" role="status">
                 <p>{t('desktop.flows.capChildPolicyToFlowActive')}</p>
+                <Show when={!props.readOnly}>
+                  <div class="flow-node-policy-actions">
+                    <Action
+                      onClick={() => {
+                        flushPendingPatch();
+                        props.onChange({ capChildPolicyToFlow: undefined });
+                      }}
+                    >
+                      {t('desktop.flows.uncapChildPolicyToFlow')}
+                    </Action>
+                  </div>
+                </Show>
               </div>
             </Show>
           </>

@@ -28,7 +28,9 @@ import {
   isNonOwnerRun,
   isTrustedOwnerBypass,
   isUnattendedFailClosedRun,
+  normalizeExecutorPermissionPolicy,
   permissionPolicyRank,
+  resolveEffectiveExecutorPolicy,
 } from '../policy/trusted-policy';
 import type { PrincipalAclPolicy } from '../remote/acl';
 import { buildAttentionPresentation } from '../runtime/attention-presenter';
@@ -115,11 +117,6 @@ function readRunPlanMode(store: Store, run: Run): boolean {
   return store.get<SessionRecordLike>(STORE_TABLES.bot_sessions, sessionId)?.planMode === true;
 }
 
-function normalizedExecutorPolicy(kind: 'bot' | 'flow', policy: string | undefined): ExecutorPermissionPolicy {
-  if (policy === 'ask' || policy === 'workspace_auto' || policy === 'trusted') return policy;
-  return kind === 'bot' ? 'workspace_auto' : 'ask';
-}
-
 export function captureApprovalSecuritySnapshot(
   store: Store,
   run: Run,
@@ -128,7 +125,7 @@ export function captureApprovalSecuritySnapshot(
   const kind = run.request.executor.kind;
   if (kind !== 'bot' && kind !== 'flow') return undefined;
   const entity = readExecutorRecord(store, run.request.executor);
-  const effectivePolicy = normalizedExecutorPolicy(kind, entity?.permissionPolicy);
+  const effectivePolicy = resolveEffectiveExecutorPolicy(kind, entity?.permissionPolicy, run.request.origin);
   const trustedOwnerFlow =
     kind === 'flow' &&
     isTrustedOwnerBypass(effectivePolicy, {
@@ -141,7 +138,7 @@ export function captureApprovalSecuritySnapshot(
     executorId: run.request.executor.id,
     entityExisted: Boolean(entity),
     archived: entity?.archived === true,
-    policyRank: permissionPolicyRank(entity?.permissionPolicy, kind),
+    policyRank: permissionPolicyRank(effectivePolicy, kind),
     shellAllowed: isShellAllowed(kind, entity),
     allowWorkspaceWrite: kind === 'flow' ? entity?.allowWorkspaceWrite === true || trustedOwnerFlow : true,
     workspacePath: entity?.workspacePath ?? '',
@@ -413,7 +410,7 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
         : typeof blockedEntity?.name === 'string' && blockedEntity.name.trim()
           ? blockedEntity.name.trim()
           : blockedExecutor.id;
-    const blockedPolicy = normalizedExecutorPolicy(blockedExecutor.kind, blockedEntity?.permissionPolicy);
+    const blockedPolicy = normalizeExecutorPermissionPolicy(blockedExecutor.kind, blockedEntity?.permissionPolicy);
     const canUpgradeToTrusted =
       params.allowTrustedUpgrade !== false &&
       canResolveUnattendedBlockViaTrustedUpgrade({
@@ -653,7 +650,7 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
           toolName: name,
           workspacePath: postEntity?.workspacePath ?? '',
           ...(execKind === 'bot' || execKind === 'flow'
-            ? { policySnapshot: normalizedExecutorPolicy(execKind, postEntity?.permissionPolicy) }
+            ? { policySnapshot: normalizeExecutorPermissionPolicy(execKind, postEntity?.permissionPolicy) }
             : {}),
         });
       }
@@ -880,7 +877,7 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
           toolName: rawToolName,
           workspacePath: postEntity?.workspacePath ?? '',
           ...(execKind === 'bot' || execKind === 'flow'
-            ? { policySnapshot: normalizedExecutorPolicy(execKind, postEntity?.permissionPolicy) }
+            ? { policySnapshot: normalizeExecutorPermissionPolicy(execKind, postEntity?.permissionPolicy) }
             : {}),
         });
       }

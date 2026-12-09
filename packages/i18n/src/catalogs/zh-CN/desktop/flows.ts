@@ -244,4 +244,5 @@ export const zhCNDesktopFlows = defineTranslation(enDesktopFlows, {
   'desktop.flows.approveChildPolicyDrift': '确认允许高权限调用',
   'desktop.flows.capChildPolicyToFlow': '按当前流程权限上限运行',
   'desktop.flows.capChildPolicyToFlowActive': '已限制按此流程的权限上限运行',
+  'desktop.flows.uncapChildPolicyToFlow': '恢复按目标自身权限运行',
 });

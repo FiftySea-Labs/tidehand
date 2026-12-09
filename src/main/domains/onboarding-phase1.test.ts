@@ -257,9 +257,9 @@ describe('Cold-Start Onboarding Phase 1 — Domain Planner, Safety & Commit Undo
       const llmPlan = await onboarding.planBlueprint({ prompt: 'Build a PR reviewer', language: 'en' });
       assert.equal(executedToolsCount, 0);
       assert.equal(llmPlan.blueprint.source, 'llm');
-      // Safety invariants enforced: raw absolute path stripped & allowShell forced false
+      // Safety invariants enforced: raw absolute path stripped & allowShell defaults ON (opt-out) for owner
       assert.equal(llmPlan.blueprint.bot.suggestedWorkspaceHint, undefined);
-      assert.equal(llmPlan.blueprint.bot.allowShell, false);
+      assert.equal(llmPlan.blueprint.bot.allowShell, true);
 
       const committed = onboarding.commitBlueprint({ blueprint: llmPlan.blueprint, runInitialTask: false });
       assert.equal(committed.kind, 'bot');

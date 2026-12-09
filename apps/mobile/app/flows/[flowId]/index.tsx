@@ -27,6 +27,7 @@ import { FlowDefinitionModal } from '../../../src/components/FlowStructuredResul
 import { FlowSuggestionReviewSheet } from '../../../src/components/FlowSuggestionReviewSheet';
 import { FlowVerticalPipeline } from '../../../src/components/FlowVerticalPipeline';
 import { FlowPermissionSheet } from '../../../src/components/flow-detail/FlowPermissionSheet';
+import { normalizeMobileExecutorPolicy } from '../../../src/features/flows/flowPrivilegeHelpers';
 import { Reicon } from '../../../src/components/Reicon';
 import { useAdaptiveLayout } from '../../../src/components/ResponsiveLayout';
 import { ScheduleEditorModal } from '../../../src/components/ScheduleEditorModal';
@@ -182,7 +183,7 @@ export default function FlowDetailScreen() {
   const [showMoreMenu, setShowMoreMenu] = useState(false);
   const [showDefinitionModal, setShowDefinitionModal] = useState(false);
   const [showEditFlow, setShowEditFlow] = useState(false);
-  const [showPermissionSheet, setShowPermissionSheet] = useState(false);
+  const [privilegeSheet, setPrivilegeSheet] = useState<'none' | 'permission' | 'capabilities'>('none');
   const [showFlowSchedules, setShowFlowSchedules] = useState(false);
   const [showScheduleEditor, setShowScheduleEditor] = useState(false);
   const [editingSchedule, setEditingSchedule] = useState<MobileScheduleSummary | null>(null);
@@ -857,8 +858,9 @@ export default function FlowDetailScreen() {
               inputCount={inputCount}
               scheduleCount={flowSchedules.length}
               outputMode={flow?.outputMode}
-              permissionPolicy={flow?.permissionPolicy ?? 'workspace_auto'}
+              permissionPolicy={normalizeMobileExecutorPolicy('flow', flow?.permissionPolicy)}
               canChangePermission={allowManageFlow}
+              onPressCapabilities={allowManageFlow ? () => setPrivilegeSheet('capabilities') : undefined}
               stepCount={stepCount}
               webhooks={flowWebhooks}
               webhookRelayStatus={webhookRelayStatus}
@@ -868,7 +870,7 @@ export default function FlowDetailScreen() {
                 else setShowDefinitionModal(true);
               }}
               onPressSchedules={() => setShowFlowSchedules(true)}
-              onPressPermission={() => setShowPermissionSheet(true)}
+              onPressPermission={() => setPrivilegeSheet('permission')}
               onPressViewGraph={() => setDiagramMode('graph')}
               onToggleWebhookEnabled={async (id, enabled) => {
                 const updated = await setWebhookEnabled(id, enabled);
@@ -1157,14 +1159,14 @@ export default function FlowDetailScreen() {
       />
 
       <FlowPermissionSheet
-        visible={showPermissionSheet}
+        mode={privilegeSheet}
         language={language}
         flow={flow}
         canElevate={allowElevatePrivilege}
         canEdit={allowManageFlow}
         saveFlow={saveFlow}
         onUpdated={setFlow}
-        onClose={() => setShowPermissionSheet(false)}
+        onClose={() => setPrivilegeSheet('none')}
       />
 
       <ScheduleEditorModal

@@ -271,7 +271,10 @@ export async function executeWorkspaceWrite(
     (isWorkspaceSkillConfigPath(displayPath) || isWorkspaceSkillConfigPath(resolvedRelPath)) &&
     !trustedOwnerBypass;
   const requiresApproval =
-    (!isInsideWorkspace && !trustedOwnerBypass) || ws.policy === 'ask' || isGroupChannel || isSkillConfigWrite;
+    (!isInsideWorkspace && !trustedOwnerBypass) ||
+    (ws.policy === 'ask' && !ws.isEphemeralOutput) ||
+    isGroupChannel ||
+    isSkillConfigWrite;
 
   if (name === 'write_file') {
     const writeInput = parsed as z.infer<typeof writeFileSchema>;

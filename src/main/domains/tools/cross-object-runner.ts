@@ -16,6 +16,7 @@ import type { createSkills } from '../skills';
 import type { ReadGrantRow } from '../workspace/path-policy';
 import { hasFlowExternalDirectoryBinding } from '../../policy/flow-directory-scope';
 import { detectPinnedStepPrivilegeDrift, inspectFlowStaticDelegationRisk } from '../../policy/schedule-readiness';
+import { isShellAllowed } from '../../policy/shell-policy';
 import { evaluateToolApprovalPolicy } from '../../tools/approval-middleware';
 import type { ApproveToolFn, ToolExecutionContext } from '../../tools/types';
 import { isNonOwnerChannelOrigin } from '../trusted-policy';
@@ -107,10 +108,12 @@ export async function executeCrossObjectTool(params: {
     name === 'create_flow'
       ? inspectFlowStaticDelegationRisk(store, createFlowDef, callerBotRecord)
       : { hasCrossObjectBinding: false, escalatesPrivilege: false };
+  const callerHasShell = isShellAllowed('bot', callerBotRecord);
+  const createFlowHasShell = isShellAllowed('flow', createFlowDef);
   const createFlowHighRisk =
     name === 'create_flow' &&
     (createFlowDef?.permissionPolicy === 'trusted' ||
-      createFlowDef?.allowShell === true ||
+      (createFlowHasShell && !callerHasShell) ||
       createFlowDef?.allowWorkspaceWrite === true ||
       createFlowWorkspaceWidened ||
       staticDelegationRisk.escalatesPrivilege);

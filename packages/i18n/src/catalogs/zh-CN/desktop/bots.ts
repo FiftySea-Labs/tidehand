@@ -335,6 +335,7 @@ export const zhCNDesktopBots = defineTranslation(enDesktopBots, {
   'desktop.bots.memoryExpand': '展开全文',
   'desktop.bots.memoryCollapse': '收起',
   'desktop.bots.policyMenuScopeHint': '应用于此助手全部会话与定时任务',
+  'desktop.bots.policyMenuPlanModeHint': '当前会话已开启规划模式（强制只读）',
   'desktop.bots.trustedElevationScheduleImpact':
     '同时将对绑定此助手的 {count} 个活跃定时任务生效，后续定时运行将免确认执行常规与高危操作。',
 });

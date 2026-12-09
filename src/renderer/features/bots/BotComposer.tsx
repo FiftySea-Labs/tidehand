@@ -1220,7 +1220,7 @@ export function BotComposer(props: {
                 <Show when={selection()?.effort}>{(eff) => <small class="model-effort-pill">{eff()}</small>}</Show>
                 <Icon name="down" size="xs" />
               </button>
-              <PermissionPolicyPill bot={props.bot} sessionId={props.session?.id} disabled={disabled()} />
+              <PermissionPolicyPill bot={props.bot} session={props.session} disabled={disabled()} />
               <Show when={props.planMode}>
                 <button
                   type="button"

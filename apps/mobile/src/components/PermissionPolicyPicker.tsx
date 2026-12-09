@@ -295,7 +295,6 @@ export function EntityPermissionSheet(props: {
     try {
       await props.onSave({
         permissionPolicy: draftPolicy,
-        ...(props.allowShell !== undefined ? { allowShell: props.allowShell } : {}),
         ...(props.entityKind === 'flow' ? { allowWorkspaceWrite: draftWorkspaceWrite } : {}),
         confirmedHighRisk: isElevating,
       });

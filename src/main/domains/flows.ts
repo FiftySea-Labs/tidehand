@@ -35,6 +35,8 @@ import { evaluateRunCapabilities, type RunCapabilityProbes } from '../capabiliti
 import { assembleFlowSystemContext } from '../context/assemblers';
 import { renderSystemSegments } from '../context/segments';
 import { SECRET_CREDENTIAL_RE } from '../policy/redact';
+import { isShellAllowed } from '../policy/shell-policy';
+import { resolveEffectiveExecutorPolicy } from '../policy/trusted-policy';
 import { resolveFlowEffectiveWorkspaceWrite } from '../policy/workspace-scope';
 import { consumeRunDeliverableAttachments } from './attach-file-tool';
 import { consumeRunGuardrailNotices } from '../policy/run-guardrails';
@@ -64,7 +66,7 @@ import {
 } from './flows/schema';
 import { markFlowEarlyExit, recordFlowStep } from './flows/step-outcome';
 import { computeFlowInputDigest, isBareNoUpdateText, stripInternalRunResult } from './flows/dag-checkpoint';
-import { persistFlowAllowShell, persistFlowRollback, persistFlowSave } from './flows/persistence';
+import * as flowPersist from './flows/persistence';
 import {
   NO_UPDATE_MARKER,
   type FieldType,
@@ -120,13 +122,14 @@ export function createFlows(
   },
 ) {
   const get = (flowId: string) => read<Flow>(store, STORE_TABLES.flows, flowId, 'FLOW_NOT_FOUND');
+  flowPersist.backfillLegacyFlowApprovedTargetRanks(store);
   function active(flowId: string) {
     const flow = get(flowId);
     if (flow.archived) throw new HostError('FLOW_ARCHIVED', { id: flowId });
     return flow;
   }
   function save(input: Data, origin?: Data) {
-    return persistFlowSave({
+    return flowPersist.persistFlowSave({
       store,
       runs,
       getFlow: get,
@@ -142,7 +145,7 @@ export function createFlows(
     expectedVersion?: unknown;
     origin?: Data;
   }): Flow {
-    return persistFlowRollback({
+    return flowPersist.persistFlowRollback({
       store,
       getActiveFlow: active,
       onVersionChanged: extras?.onVersionChanged,
@@ -286,7 +289,7 @@ export function createFlows(
       return flow;
     },
     'flows.setAllowShell': (input) =>
-      persistFlowAllowShell({
+      flowPersist.persistFlowAllowShell({
         store,
         getActiveFlow: active,
         onVersionChanged: extras?.onVersionChanged,
@@ -666,6 +669,7 @@ export function createFlows(
       const cleanedSteps = rawSteps.map((rawStep) => {
         if (!rawStep || typeof rawStep !== 'object' || Array.isArray(rawStep)) return rawStep;
         const s = { ...(rawStep as Record<string, unknown>) };
+        delete s.approvedTargetPolicyRank;
         const stepLabel = typeof s.id === 'string' && s.id.trim() ? s.id.trim() : 'step';
         if (s.kind === 'object_call' && typeof s.targetBotId === 'string' && s.targetBotId.trim()) {
           const bot = store.get<Item & { archived?: boolean }>('bots', s.targetBotId.trim());
@@ -1202,7 +1206,7 @@ export function createFlows(
         flowId: flow.id,
         definitionVersion: flow.version,
         workspacePath: flow.workspacePath,
-        permissionPolicy: flow.permissionPolicy ?? 'ask',
+        permissionPolicy: resolveEffectiveExecutorPolicy('flow', flow.permissionPolicy, run.request.origin),
         browserProfile: flow.browserProfile ?? null,
         outputMode: flow.outputMode ?? 'markdown',
         silentWhenNoUpdate: flow.silentWhenNoUpdate === true,
@@ -1238,8 +1242,8 @@ export function createFlows(
               },
             }
           : {}),
-        permissionPolicy: flow.permissionPolicy ?? 'ask',
-        allowShell: flow.allowShell === true,
+        permissionPolicy: resolveEffectiveExecutorPolicy('flow', flow.permissionPolicy, run.request.origin),
+        allowShell: isShellAllowed('flow', flow),
         computerUseEnabled: flowCapabilitySnapshot.byId.computer_use?.ready === true,
         capabilityFingerprint: flowCapabilitySnapshot.fingerprint,
         ...(dataRoot ? { dataRoot } : {}),

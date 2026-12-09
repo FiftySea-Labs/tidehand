@@ -13,6 +13,7 @@ import type {
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
+import { confirmMobileCapabilityEnable } from './PermissionPolicyPicker';
 import { Reicon } from './Reicon';
 
 function formatCapabilityStatus(status: string | undefined, language: MobileLanguage): string {
@@ -478,14 +479,21 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
                   value={props.allowShell !== false}
                   disabled={!props.canToggleShell || busyKey === 'shell'}
                   onValueChange={(next) => {
-                    setBusyKey('shell');
-                    setNotice(null);
-                    void props
-                      .onToggleShell?.(next)
-                      .catch((err) => {
+                    void (async () => {
+                      if (next && props.allowShell === false) {
+                        const ok = await confirmMobileCapabilityEnable('shell', props.language);
+                        if (!ok) return;
+                      }
+                      setBusyKey('shell');
+                      setNotice(null);
+                      try {
+                        await props.onToggleShell?.(next);
+                      } catch (err) {
                         setNotice({ kind: 'error', text: formatRemoteErrorMessage(err, props.language) });
-                      })
-                      .finally(() => setBusyKey(null));
+                      } finally {
+                        setBusyKey(null);
+                      }
+                    })();
                   }}
                   trackColor={{ false: theme.colors.quiet, true: theme.colors.action }}
                 />

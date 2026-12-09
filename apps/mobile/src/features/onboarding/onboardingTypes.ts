@@ -43,7 +43,7 @@ export interface MobileOnboardingBlueprint {
     avatar?: EntityAvatarConfig;
     starterPrompts: string[];
     permissionPolicy: 'workspace_auto' | 'ask';
-    allowShell: boolean;
+    allowShell?: boolean;
     allowWebSearch?: boolean;
     optionalSchedule?: MobileOnboardingScheduleDraft;
   };

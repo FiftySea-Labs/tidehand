@@ -90,6 +90,12 @@ const NESTED_GIT_HOOKS_WRITE_DENY_RULE =
   '(deny file-write* (regex #"/\\.[gG][iI][tT]/(([mM][oO][dD][uU][lL][eE][sS]|[wW][oO][rR][kK][tT][rR][eE][eE][sS])/.+/)?[hH][oO][oO][kK][sS]($|/)"))';
 const NESTED_GIT_CONFIG_WRITE_DENY_RULE =
   '(deny file-write* (regex #"/\\.[gG][iI][tT]/(([mM][oO][dD][uU][lL][eE][sS]|[wW][oO][rR][kK][tT][rR][eE][eE][sS])/.+/)?[cC][oO][nN][fF][iI][gG]$"))';
+const NESTED_AGENTS_SKILLS_WRITE_DENY_RULE =
+  '(deny file-write* (regex #"/\\.[aA][gG][eE][nN][tT][sS]/[sS][kK][iI][lL][lL][sS]($|/)"))';
+const NESTED_CLAUDE_SKILLS_WRITE_DENY_RULE =
+  '(deny file-write* (regex #"/\\.[cC][lL][aA][uU][dD][eE]/[sS][kK][iI][lL][lL][sS]($|/)"))';
+const NESTED_SKILL_PARENT_RENAME_DENY_RULE =
+  '(deny file-write-unlink file-write-create (regex #"/\\.(?:[aA][gG][eE][nN][tT][sS]|[cC][lL][aA][uU][dD][eE])$"))';
 const NESTED_DOTENV_READ_DENY_RULE = '(deny file-read* (regex #"/\\.[eE][nN][vV]($|\\.)"))';
 const NESTED_NPMRC_READ_DENY_RULE = '(deny file-read* (regex #"/\\.[nN][pP][mM][rR][cC]$"))';
 const SAFE_DOTENV_TEMPLATE_REGEX =
@@ -432,6 +438,9 @@ export function buildMacosSeatbeltProfile(options: ProcessSandboxOptions): strin
     NESTED_NPMRC_WRITE_DENY_RULE,
     NESTED_GIT_HOOKS_WRITE_DENY_RULE,
     NESTED_GIT_CONFIG_WRITE_DENY_RULE,
+    NESTED_AGENTS_SKILLS_WRITE_DENY_RULE,
+    NESTED_CLAUDE_SKILLS_WRITE_DENY_RULE,
+    NESTED_SKILL_PARENT_RENAME_DENY_RULE,
     ...(deniedHolderFolderExprs ? [`(deny file-write-unlink file-write-create ${deniedHolderFolderExprs})`] : []),
     ...(deniedReadExprs ? [`(deny file-read* ${deniedReadExprs})`] : []),
     ...(carvedMetadataExprs ? [`(allow file-read-metadata ${carvedMetadataExprs})`] : []),

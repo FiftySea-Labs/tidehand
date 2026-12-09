@@ -23,13 +23,24 @@ function hydrateStepApprovedTargetRanks(
     if (step.kind !== 'object_call' && step.kind !== 'flow_call') return step;
     const targetKind = step.kind === 'object_call' ? 'bot' : 'flow';
     const targetId = step.kind === 'object_call' ? step.targetBotId : step.targetFlowId;
-    if (!targetId) return step;
-    if (step.approvedTargetPolicyRank !== undefined) return step;
+    if (!targetId) {
+      if (step.approvedTargetPolicyRank !== undefined) {
+        const { approvedTargetPolicyRank: _drop, ...rest } = step;
+        return rest;
+      }
+      return step;
+    }
     const prev = prevById.get(step.id);
     const prevTargetId = step.kind === 'object_call' ? prev?.targetBotId : prev?.targetFlowId;
-    if (prev && prev.kind === step.kind && prevTargetId === targetId && prev.approvedTargetPolicyRank !== undefined) {
-      return { ...step, approvedTargetPolicyRank: prev.approvedTargetPolicyRank };
+    const sameTarget = Boolean(prev && prev.kind === step.kind && prevTargetId === targetId);
+    if (sameTarget) {
+      if (step.approvedTargetPolicyRank !== undefined) return step;
+      if (prev?.approvedTargetPolicyRank !== undefined) {
+        return { ...step, approvedTargetPolicyRank: prev.approvedTargetPolicyRank };
+      }
     }
+    // New step or target changed: always compute fresh snapshot from the new target's live policy
+    // so stale or smuggled `approvedTargetPolicyRank` values never carry across target switches.
     const target = store.get<Item & { permissionPolicy?: ExecutorPermissionPolicy }>(
       targetKind === 'bot' ? STORE_TABLES.bots : STORE_TABLES.flows,
       targetId,
@@ -37,6 +48,36 @@ function hydrateStepApprovedTargetRanks(
     const rank = permissionPolicyRank(target?.permissionPolicy, targetKind) as 0 | 1 | 2;
     return { ...step, approvedTargetPolicyRank: rank };
   });
+}
+
+/**
+ * One-time idempotent startup migration: backfills `approvedTargetPolicyRank` on existing
+ * non-archived Flow steps that statically pin a BOT or child Flow without bumping Flow `version`.
+ */
+export function backfillLegacyFlowApprovedTargetRanks(store: Store): number {
+  let updatedCount = 0;
+  for (const flow of store.list<Flow>(STORE_TABLES.flows)) {
+    if (!flow || flow.archived || !Array.isArray(flow.steps) || flow.steps.length === 0) continue;
+    let changed = false;
+    const nextSteps = flow.steps.map((step) => {
+      if (!step || (step.kind !== 'object_call' && step.kind !== 'flow_call')) return step;
+      const targetKind = step.kind === 'object_call' ? 'bot' : 'flow';
+      const targetId = step.kind === 'object_call' ? step.targetBotId : step.targetFlowId;
+      if (!targetId || typeof step.approvedTargetPolicyRank === 'number') return step;
+      const target = store.get<Item & { permissionPolicy?: ExecutorPermissionPolicy }>(
+        targetKind === 'bot' ? STORE_TABLES.bots : STORE_TABLES.flows,
+        targetId,
+      );
+      const rank = permissionPolicyRank(target?.permissionPolicy, targetKind) as 0 | 1 | 2;
+      changed = true;
+      return { ...step, approvedTargetPolicyRank: rank };
+    });
+    if (changed) {
+      store.put<Flow>(STORE_TABLES.flows, { ...flow, steps: nextSteps });
+      updatedCount += 1;
+    }
+  }
+  return updatedCount;
 }
 
 function revokeFlowRulesOnTightening(store: Store, previous: Flow, next: Flow) {

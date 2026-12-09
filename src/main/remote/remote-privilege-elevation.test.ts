@@ -181,7 +181,7 @@ test('AC-RPE-1/5: owner remote elevation requires confirmedHighRisk, persists ch
       allowWorkspaceWrite?: boolean;
     };
     assert.equal(flow.permissionPolicy, 'workspace_auto');
-    assert.notEqual(flow.allowShell, true);
+    assert.equal(flow.allowShell, true);
     assert.notEqual(flow.allowWorkspaceWrite, true);
 
     const unconfirmedFlow = await ctx.gateway.dispatchInvoke(ctx.ownerMobile, 'remote.flowSave', {

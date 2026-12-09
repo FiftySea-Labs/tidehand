@@ -13,7 +13,7 @@ import {
 } from '../policy/shell-guard';
 import { canAutoAllowSandboxedWorkspaceShell } from '../policy/shell-policy';
 import { isWorkspaceSkillConfigPath } from '../policy/skill-paths';
-import { isNonOwnerChannelOrigin } from '../policy/trusted-policy';
+import { isNonOwnerChannelOrigin, resolveEffectiveExecutorPolicy } from '../policy/trusted-policy';
 import { extractRawPathsFromInput } from './acp/protocol';
 import { listNativeCliAlignedKinds } from './harness-descriptors';
 import type { Connection, Kind } from './types';
@@ -53,6 +53,8 @@ export type ToolExecutionMode = 'native_owner' | 'native_confined_workspace' | '
 export interface ToolExecutionProfile {
   mode: ToolExecutionMode;
   nonOwner: boolean;
+  isGroupChannel?: boolean;
+  isNativeGroupChat?: boolean;
   allowNativeFileTools: boolean;
   allowNativeFileWrites?: boolean;
   allowNativeShell: boolean;
@@ -163,8 +165,8 @@ function shellTouchesSensitiveTarget(
  * - Headless flows, unattended schedules, and async background delegations
  *   receive `native_confined_workspace` (workspace-only, fail-closed on approval).
  * - Owner 1:1 desktop/mobile conversations with a bound workspace receive
- *   `native_owner` (governed by `permissionPolicy`, explicit `allowShell`, and `planMode`).
- * - Native Shell is NEVER enabled unless the BOT/Flow explicitly opted into `allowShell: true`.
+ *   `native_owner` (governed by `permissionPolicy`, `allowShell` opt-out, and `planMode`).
+ * - Native Shell is enabled when `allowShell !== false` (opt-out) and `!planMode` (unless blocked by strict/ask rules).
  */
 export function resolveExecutionProfile(params: {
   run: Run;
@@ -177,9 +179,12 @@ export function resolveExecutionProfile(params: {
   const meta = prepared.metadata ?? {};
   const allowNativeWeb = meta.allowWebSearch === true;
   const planMode = meta.planMode === true;
-  const rawPolicy = meta.permissionPolicy;
-  const permissionPolicy: ExecutorPermissionPolicy =
-    rawPolicy === 'ask' || rawPolicy === 'trusted' || rawPolicy === 'workspace_auto' ? rawPolicy : 'workspace_auto';
+  const executorKind = run.request.executor.kind === 'flow' ? 'flow' : 'bot';
+  const permissionPolicy: ExecutorPermissionPolicy = resolveEffectiveExecutorPolicy(
+    executorKind,
+    meta.permissionPolicy,
+    run.request.origin,
+  );
   const botAllowShell = meta.allowShell === true;
   const computerUseEnabled = meta.computerUseEnabled === true;
   const workspacePath =
@@ -213,6 +218,8 @@ export function resolveExecutionProfile(params: {
     return {
       mode: 'host_controlled_strict',
       nonOwner: effectiveNonOwner,
+      isGroupChannel,
+      isNativeGroupChat,
       allowNativeFileTools: false,
       allowNativeFileWrites: false,
       allowNativeShell: false,
@@ -463,7 +470,7 @@ export function evaluateNativeToolDecision(params: {
         return { action: 'allow' };
       }
       const touchesSensitiveOrSkill =
-        shellTouchesSensitiveTarget(cmd, effectiveDataRoot, cwd, cwd) || shellTouchesWorkspaceSkillPath(cmd);
+        shellTouchesSensitiveTarget(cmd, effectiveDataRoot, cwd, cwd) || shellTouchesWorkspaceSkillPath(cmd, cwd);
       const touchesOutside =
         Boolean(outsidePath) ||
         shellSegmentsReferenceOutsideWorkspace(assessment.segments, cwd, cwd, profile.writableDirs ?? []);
@@ -471,8 +478,8 @@ export function evaluateNativeToolDecision(params: {
         canAutoAllowSandboxedWorkspaceShell({
           permissionPolicy: profile.permissionPolicy,
           nonOwnerRun: profile.nonOwner,
-          isGroupChannel: false,
-          isNativeGroupChat: false,
+          isGroupChannel: profile.isGroupChannel === true,
+          isNativeGroupChat: profile.isNativeGroupChat === true,
           planMode: profile.planMode,
           osOfflineSandboxActive: osOfflineSandboxActive === true,
           allowNetwork: false,

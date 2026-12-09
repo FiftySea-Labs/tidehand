@@ -6,7 +6,11 @@ import { hasFlowExternalDirectoryBinding } from './flow-directory-scope';
 import { isWithinWorkspace, resolveRealOrParent } from './sensitive-paths';
 import { isShellAllowed } from './shell-policy';
 import { isFlowTrustedReadOnlyMcpExempt, isIrreversibleMcpTool } from './tool-risk';
-import { normalizeExecutorPermissionPolicy, permissionPolicyRank } from './trusted-policy';
+import {
+  normalizeExecutorPermissionPolicy,
+  permissionPolicyRank,
+  resolveEffectiveExecutorPolicy,
+} from './trusted-policy';
 
 export type ScheduleReadinessBlockerCode =
   | 'EXECUTOR_ASK_POLICY'
@@ -457,11 +461,18 @@ export function evaluateScheduleReadiness(store: Store, target: ObjectRef): Sche
     });
   }
 
-  function inspectBot(botId: string, context: { isChildOfFlow: boolean; stepId?: string; stepTitle?: string }): string {
+  function inspectBot(
+    botId: string,
+    context: { isChildOfFlow: boolean; stepId?: string; stepTitle?: string; maxPolicyRank?: number },
+  ): string {
     const bot = store.get<StoredBotLike>(STORE_TABLES.bots, botId);
     const botName = readEntityName(bot, botId);
     if (!bot || bot.archived) return botName;
-    const policy = normalizeExecutorPermissionPolicy('bot', bot.permissionPolicy);
+    const rawPolicy = normalizeExecutorPermissionPolicy('bot', bot.permissionPolicy);
+    const policy =
+      typeof context.maxPolicyRank === 'number'
+        ? resolveEffectiveExecutorPolicy('bot', rawPolicy, { maxPermissionPolicyRank: context.maxPolicyRank })
+        : rawPolicy;
     inspectUntrustedWorkspaceSkills({ kind: 'bot', id: bot.id }, botName, policy, bot.workspacePath);
     if (policy === 'trusted') return botName;
 
@@ -493,7 +504,7 @@ export function evaluateScheduleReadiness(store: Store, target: ObjectRef): Sche
   function inspectFlow(
     flowId: string,
     depth: number,
-    context: { isChildOfFlow: boolean; stepId?: string; stepTitle?: string },
+    context: { isChildOfFlow: boolean; stepId?: string; stepTitle?: string; maxPolicyRank?: number },
   ): string {
     const rawFlow = store.get<StoredFlowLike>(STORE_TABLES.flows, flowId);
     const flowName = readEntityName(rawFlow, flowId);
@@ -516,7 +527,11 @@ export function evaluateScheduleReadiness(store: Store, target: ObjectRef): Sche
     }
     visitedFlows.add(flow.id);
 
-    const policy = normalizeExecutorPermissionPolicy('flow', flow.permissionPolicy);
+    const rawPolicy = normalizeExecutorPermissionPolicy('flow', flow.permissionPolicy);
+    const policy =
+      typeof context.maxPolicyRank === 'number'
+        ? resolveEffectiveExecutorPolicy('flow', rawPolicy, { maxPermissionPolicyRank: context.maxPolicyRank })
+        : rawPolicy;
     const steps = Array.isArray(flow.steps) ? flow.steps : [];
 
     inspectUntrustedWorkspaceSkills({ kind: 'flow', id: flow.id }, flowName, policy, flow.workspacePath);
@@ -735,7 +750,11 @@ export function evaluateScheduleReadiness(store: Store, target: ObjectRef): Sche
               ...(stepTitle ? { stepTitle } : {}),
             });
           }
-          inspectBot(targetBotId, { isChildOfFlow: true, stepId, stepTitle });
+          const childMaxRank =
+            step.capChildPolicyToFlow === true
+              ? Math.min(permissionPolicyRank(policy, 'flow'), context.maxPolicyRank ?? 2)
+              : context.maxPolicyRank;
+          inspectBot(targetBotId, { isChildOfFlow: true, stepId, stepTitle, maxPolicyRank: childMaxRank });
         }
       } else if (step.kind === 'flow_call') {
         const targetFlowId = typeof step.targetFlowId === 'string' ? step.targetFlowId.trim() : '';
@@ -766,7 +785,11 @@ export function evaluateScheduleReadiness(store: Store, target: ObjectRef): Sche
               ...(stepTitle ? { stepTitle } : {}),
             });
           }
-          inspectFlow(targetFlowId, depth + 1, { isChildOfFlow: true, stepId, stepTitle });
+          const childMaxRank =
+            step.capChildPolicyToFlow === true
+              ? Math.min(permissionPolicyRank(policy, 'flow'), context.maxPolicyRank ?? 2)
+              : context.maxPolicyRank;
+          inspectFlow(targetFlowId, depth + 1, { isChildOfFlow: true, stepId, stepTitle, maxPolicyRank: childMaxRank });
         }
       }
     }

@@ -13,7 +13,13 @@ type SessionScopeItem = { key: string; label: string };
  * Minimalist composer-bar permission policy pill for quick switching and session
  * approval inspection without opening the right-hand Inspector.
  */
-export function PermissionPolicyPill(props: { bot: Bot; sessionId?: string; disabled?: boolean }) {
+export function PermissionPolicyPill(props: {
+  bot: Bot;
+  sessionId?: string;
+  session?: { id?: string; planMode?: boolean };
+  disabled?: boolean;
+  planMode?: boolean;
+}) {
   const { t } = usePreferences();
   const remote = useRemoteContext();
   const [open, setOpen] = createSignal(false);
@@ -21,10 +27,12 @@ export function PermissionPolicyPill(props: { bot: Bot; sessionId?: string; disa
   const action = createHostAction();
   let wrapRef: HTMLDivElement | undefined;
 
+  const effectiveSessionId = () => props.sessionId ?? props.session?.id;
+  const effectivePlanMode = () => props.planMode ?? props.session?.planMode === true;
   const currentPolicy = (): ExecutorPermissionPolicy => props.bot.permissionPolicy ?? 'workspace_auto';
   const sessionApprovals = createHostQuery<{ scopes: SessionScopeItem[] }>(
     'attention.sessionApprovals',
-    () => (!remote.isRemote() && props.sessionId ? { sessionId: props.sessionId } : undefined),
+    () => (!remote.isRemote() && effectiveSessionId() ? { sessionId: effectiveSessionId() } : undefined),
     true,
   );
   const scopeList = () => sessionApprovals.data()?.scopes ?? [];
@@ -110,9 +118,10 @@ export function PermissionPolicyPill(props: { bot: Bot; sessionId?: string; disa
   }
 
   function clearSessionApprovals() {
-    if (!props.sessionId) return;
+    const sid = effectiveSessionId();
+    if (!sid) return;
     void action.execute(
-      () => invoke('attention.clearSessionApprovals', { sessionId: props.sessionId }),
+      () => invoke('attention.clearSessionApprovals', { sessionId: sid }),
       () => {
         sessionApprovals.refresh();
         refreshHostViews();
@@ -148,6 +157,9 @@ export function PermissionPolicyPill(props: { bot: Bot; sessionId?: string; disa
         <Show when={open()}>
           <div role="menu" class="action-popover composer-policy-menu">
             <div class="composer-policy-scope-hint muted">{t('desktop.bots.policyMenuScopeHint')}</div>
+            <Show when={effectivePlanMode()}>
+              <div class="composer-policy-scope-hint muted">{t('desktop.bots.policyMenuPlanModeHint')}</div>
+            </Show>
             <For each={options}>
               {(opt) => (
                 <button
@@ -162,7 +174,7 @@ export function PermissionPolicyPill(props: { bot: Bot; sessionId?: string; disa
                 </button>
               )}
             </For>
-            <Show when={scopeList().length > 0 && props.sessionId}>
+            <Show when={scopeList().length > 0 && effectiveSessionId()}>
               <div class="composer-policy-divider" />
               <div class="composer-policy-session-row">
                 <span class="muted">{t('desktop.bots.sessionGrants', { count: scopeList().length })}</span>

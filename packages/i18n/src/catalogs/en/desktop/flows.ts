@@ -248,4 +248,5 @@ export const enDesktopFlows = defineMessages('desktop.flows', {
   'desktop.flows.approveChildPolicyDrift': 'Allow elevated target',
   'desktop.flows.capChildPolicyToFlow': 'Cap to Flow permission',
   'desktop.flows.capChildPolicyToFlowActive': 'Capped to this Flow’s permission level',
+  'desktop.flows.uncapChildPolicyToFlow': 'Use target’s own permission',
 });

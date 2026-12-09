@@ -42,6 +42,7 @@ import {
   isNonOwnerChannelOrigin,
   isNonOwnerRun,
 } from '../trusted-policy';
+import { resolveEffectiveExecutorPolicy } from '../../policy/trusted-policy';
 import { consumeRunDeliverableAttachments } from '../attach-file-tool';
 import type { Attachments } from '../attachments';
 import { ensureDefaultBotWorkspace, isDefaultBotWorkspace } from '../bot-workspace';
@@ -828,7 +829,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
               },
             }
           : {}),
-        permissionPolicy: bot.permissionPolicy ?? 'workspace_auto',
+        permissionPolicy: resolveEffectiveExecutorPolicy('bot', bot.permissionPolicy, run.request.origin),
         allowShell: bot.allowShell !== false,
         computerUseEnabled: capabilitySnapshot.byId.computer_use?.ready === true,
         capabilityFingerprint: capabilitySnapshot.fingerprint,

@@ -72,7 +72,6 @@ export function MobileGuidedCreateSheet(props: {
         avatar: tpl.avatar,
         starterPrompts: [...tpl.starterPrompts],
         permissionPolicy: 'workspace_auto',
-        allowShell: true,
         allowWebSearch: tpl.allowWebSearch,
       },
     });

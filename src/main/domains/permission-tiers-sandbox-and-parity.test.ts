@@ -4,11 +4,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import type { Data, Item, Run } from '../../shared/host';
+import { evaluateRunCapabilities } from '../capabilities/evaluate-run';
+import { assertCodexThreadPermissions, codexApprovalRequestsSandboxEscalation } from '../models/codex-permissions';
 import { evaluateNativeToolDecision, type ToolExecutionProfile } from '../models/execution-profile';
 import {
   assessShellCommand,
   detectShellNetworkIntent,
   shellSegmentsReferenceOutsideWorkspace,
+  shellTouchesWorkspaceSkillPath,
 } from '../policy/shell-guard';
 import { canAutoAllowSandboxedWorkspaceShell, isShellAllowed } from '../policy/shell-policy';
 import { isFlowTrustedReadOnlyMcpExempt } from '../policy/tool-risk';
@@ -16,6 +19,7 @@ import { hasWorkspaceReadAccess, resolveExecutorWorkspace } from '../policy/work
 import { createRuntime } from '../runtime/runs';
 import { openWorkspace } from '../storage/sqlite';
 import { createDomains } from './index';
+import { buildMacosSeatbeltProfile } from './process-sandbox';
 
 function makeProfile(overrides: Partial<ToolExecutionProfile> = {}): ToolExecutionProfile {
   return {
@@ -237,16 +241,108 @@ test('P1-2 & P1-3: unified opt-out allowShell, ask Flow readWorkspacePath, and w
 
     const wsInfo = resolveExecutorWorkspace(store, flowRun, undefined, dataDir, runOut);
     assert.equal(wsInfo.isEphemeralOutput, true);
+    assert.equal(wsInfo.policy, 'ask', 'ephemeral output mode must preserve true ask policy');
     assert.equal(
       wsInfo.readWorkspacePath,
       realpathSync(flowWs),
       'ask Flow with bound workspace must mount readWorkspacePath',
     );
     assert.equal(hasWorkspaceReadAccess(flowRun, wsInfo, false, []), true);
+    assert.equal(
+      isFlowTrustedReadOnlyMcpExempt({
+        policy: wsInfo.policy,
+        nonOwnerRun: false,
+        isGroupChannel: false,
+        isNativeGroupChat: false,
+        serverTrustReadOnlyHint: true,
+        toolName: 'mcp_linear_list',
+        annotations: { readOnlyHint: true },
+        riskEscalated: false,
+      }),
+      false,
+      'ask Flow in ephemeral output mode must NEVER be exempt from explicit MCP grants',
+    );
+
+    // Workspace-less Flow must NOT expose run_shell even though allowShell defaults ON.
+    const noWsFlow = domains.handlers['flows.save']!({
+      name: 'No Workspace Flow',
+      goal: 'Summarize text only',
+      steps: [{ id: 's1', kind: 'instruction', instruction: 'Summarize', required: true }],
+      output: 'Summary',
+    }) as Item;
+    const noWsRun = runtime.runs.start({
+      requestId: 'req-no-ws-flow',
+      trigger: 'flow_manual',
+      executor: { kind: 'flow', id: noWsFlow.id },
+      target: { flowId: noWsFlow.id },
+      input: {} as Data,
+      origin: { kind: 'desktop', isOwner: true },
+    });
+    const noWsCaps = evaluateRunCapabilities({
+      store,
+      run: noWsRun,
+      runOutputDir: runOut,
+      probes: { dataRoot: dataDir },
+    });
+    assert.equal(noWsCaps.byId.shell?.ready, false, 'workspace-less Flow must not expose run_shell');
   } finally {
     await domains.close?.();
     await runtime.shutdown();
     store.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Offline sandbox shell hardens .agents/skills, inline script external paths, and Codex network/escalation checks', () => {
+  const ws = mkdtempSync(join(tmpdir(), 'th-sandbox-hardening-'));
+  try {
+    // 1. Seatbelt profile explicitly blocks .agents/skills and .claude/skills writes and parent renames.
+    const sbpl = buildMacosSeatbeltProfile({ workspacePath: ws, allowNetwork: false });
+    assert.match(sbpl, /\[aA\]\[gG\]\[eE\]\[nN\]\[tT\]\[sS\]\/\[sS\]\[kK\]\[iI\]\[lL\]\[lL\]\[sS\]/);
+    assert.match(sbpl, /\[cC\]\[lL\]\[aA\]\[uU\]\[dD\]\[eE\]\/\[sS\]\[kK\]\[iI\]\[lL\]\[lL\]\[sS\]/);
+
+    // 2. Shell skill guard catches parent dir traversal and cwd inside .agents/.claude.
+    assert.equal(
+      shellTouchesWorkspaceSkillPath('cd .agents && mkdir -p skills/evil && echo pwn > skills/evil/SKILL.md'),
+      true,
+    );
+    assert.equal(shellTouchesWorkspaceSkillPath('mkdir -p skills/evil', join(ws, '.agents')), true);
+    assert.equal(shellTouchesWorkspaceSkillPath('npm test', ws), false);
+
+    // 3. Inline scripting payloads referencing external absolute paths are flagged outside workspace.
+    const pyAssess = assessShellCommand('python3 -c \'print(open("/etc/hosts").read())\'', ws);
+    assert.equal(shellSegmentsReferenceOutsideWorkspace(pyAssess.segments, ws, ws), true);
+    const envAssess = assessShellCommand('TARGET=/etc/hosts cat "$TARGET"', ws);
+    assert.equal(shellSegmentsReferenceOutsideWorkspace(envAssess.segments, ws, ws), true);
+    const safePy = assessShellCommand('python3 -c \'print("hello world")\'', ws);
+    assert.equal(shellSegmentsReferenceOutsideWorkspace(safePy.segments, ws, ws), false);
+
+    // 4. Codex thread verification requires explicit networkAccess: false (or tidehand-workspace profile).
+    const profile = makeProfile({ workspacePath: ws, permissionPolicy: 'workspace_auto' });
+    assert.equal(
+      assertCodexThreadPermissions({ sandbox: { type: 'workspaceWrite', networkAccess: true } }, profile, ws),
+      false,
+      'workspaceWrite with networkAccess:true must NOT qualify for offline sandbox auto-allow',
+    );
+    assert.equal(
+      assertCodexThreadPermissions({ sandbox: { type: 'workspaceWrite', networkAccess: false } }, profile, ws),
+      process.platform === 'darwin',
+    );
+    assert.equal(
+      assertCodexThreadPermissions(
+        { activePermissionProfile: { id: 'tidehand-workspace' }, sandbox: 'workspace-write' },
+        profile,
+        ws,
+      ),
+      process.platform === 'darwin',
+    );
+
+    // 5. Codex sandbox-escalation approval requests are never auto-allowed as offline sandboxed commands.
+    assert.equal(codexApprovalRequestsSandboxEscalation({ additionalPermissions: { network: true } }), true);
+    assert.equal(codexApprovalRequestsSandboxEscalation({ networkApprovalContext: { host: 'example.com' } }), true);
+    assert.equal(codexApprovalRequestsSandboxEscalation({ sandboxPermissions: 'require_escalated' }), true);
+    assert.equal(codexApprovalRequestsSandboxEscalation({ command: 'npm test' }), false);
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
   }
 });

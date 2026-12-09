@@ -8,6 +8,7 @@ import {
   isNonOwnerRun,
   isTrustedOwnerBypass,
   normalizeExecutorPermissionPolicy,
+  resolveEffectiveExecutorPolicy,
 } from './trusted-policy';
 
 export interface WorkspacePrincipalPolicy {
@@ -118,13 +119,7 @@ export function resolveExecutorWorkspace(
   }
 
   // Optional parent Flow cap (`capChildPolicyToFlow`): clamp child effective policy rank.
-  const rawMaxRank = run.request.origin?.maxPermissionPolicyRank;
-  if (typeof rawMaxRank === 'number' && Number.isInteger(rawMaxRank) && rawMaxRank >= 0 && rawMaxRank <= 2) {
-    const currentRank = policy === 'trusted' ? 2 : policy === 'workspace_auto' ? 1 : 0;
-    if (currentRank > rawMaxRank) {
-      policy = rawMaxRank === 0 ? 'ask' : 'workspace_auto';
-    }
-  }
+  policy = resolveEffectiveExecutorPolicy(isBot ? 'bot' : 'flow', policy, run.request.origin);
 
   const trustedOwnerFlow =
     !isBot &&
@@ -140,7 +135,7 @@ export function resolveExecutorWorkspace(
     return {
       workspacePath: runOutputDir,
       ...(workspacePath ? { readWorkspacePath: workspacePath } : {}),
-      policy: policy === 'trusted' ? 'trusted' : 'workspace_auto',
+      policy,
       allowWorkspaceWrite: true,
       isEphemeralOutput: true,
     };
@@ -155,7 +150,8 @@ export function resolveFlowEffectiveWorkspaceWrite(
 ): boolean {
   if (!flow.workspacePath) return false;
   if (flow.allowWorkspaceWrite === true) return true;
-  return isTrustedOwnerBypass(flow.permissionPolicy ?? 'ask', {
+  const effectivePolicy = resolveEffectiveExecutorPolicy('flow', flow.permissionPolicy, run.request.origin);
+  return isTrustedOwnerBypass(effectivePolicy, {
     isGroupChannel: isExternalGroupChannel(run),
     nonOwnerRun: isNonOwnerRun(run, principalPolicy),
     isNativeGroupChat: isNativeGroupChatRun(run),

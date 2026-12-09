@@ -42,6 +42,7 @@ export const zhCNMobileBots = defineTranslation(enMobileBots, {
   'mobile.bots.candidateApproved': '已采纳记忆',
   'mobile.bots.candidateRejected': '已忽略候选',
   'mobile.bots.capabilities': '{botName} · 能力',
+  'mobile.bots.appsAndSkills': '应用与技能',
   'mobile.bots.channel': '渠道',
   'mobile.bots.collapseCode': '收起代码',
   'mobile.bots.compact': '压缩',

@@ -174,8 +174,8 @@ async function resolveShellCwd(
 
 /**
  * Single source of truth for controlled shell availability:
- * - Interactive BOTs default ON (opt-out: enabled unless explicitly `false`).
- * - Unattended Flows default OFF (opt-in: enabled only when explicitly `true`).
+ * - Both BOTs and Flows default ON (opt-out: enabled unless explicitly `false`).
+ * - Imported Flows and non-owner remote creations persist explicit `allowShell: false`.
  */
 import { isShellAllowed } from '../policy/shell-policy';
 export { isShellAllowed };
@@ -316,7 +316,8 @@ export async function executeRunShell(
   const touchesSensitiveTarget =
     SENSITIVE_SHELL_RE.test(parsed.command) ||
     shellReferencesDataRoot(parsed.command, dataRoot, realCwd, realWorkspace, runReadFilePaths) ||
-    shellTouchesWorkspaceSkillPath(parsed.command);
+    shellTouchesWorkspaceSkillPath(parsed.command, realCwd) ||
+    shellTouchesWorkspaceSkillPath(displayCwd);
   const touchesOutsideWorkspace = shellSegmentsReferenceOutsideWorkspace(assessment.segments, realCwd, realWorkspace, [
     sandboxTempDir,
   ]);

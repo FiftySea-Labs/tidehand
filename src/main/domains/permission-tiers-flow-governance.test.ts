@@ -3,12 +3,24 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { HostError, type Data, type Execution, type Item, type Run } from '../../shared/host';
+import {
+  HostError,
+  type Data,
+  type Execution,
+  type ExecutorPermissionPolicy,
+  type Item,
+  type Run,
+} from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
+import { codexThreadPermissions } from '../models/codex-permissions';
+import { isTrustedOwnerExecutionProfile, resolveExecutionProfile } from '../models/execution-profile';
 import { isBrowserHandoffUnavailable } from '../policy/run-origin';
 import { detectPinnedStepPrivilegeDrift, evaluateScheduleReadiness } from '../policy/schedule-readiness';
-import { resolveExecutorWorkspace } from '../policy/workspace-scope';
+import { resolveExecutorWorkspace, resolveFlowEffectiveWorkspaceWrite } from '../policy/workspace-scope';
+import { evaluateRemoteGuardrail } from '../remote/guardrails';
 import { createRuntime } from '../runtime/runs';
 import { openWorkspace } from '../storage/sqlite';
+import { backfillLegacyFlowApprovedTargetRanks } from './flows/persistence';
 import { createDomains } from './index';
 
 function makeExecution(
@@ -195,4 +207,164 @@ test('P1-4: isBrowserHandoffUnavailable aligns manual Flow and child BOT while b
   assert.equal(isBrowserHandoffUnavailable(baseRun({}), { ...ownerCtx, nonOwnerRun: true }), true);
   assert.equal(isBrowserHandoffUnavailable(baseRun({}), { ...ownerCtx, isGroupChannel: true }), true);
   assert.equal(isBrowserHandoffUnavailable(baseRun({}), { ...ownerCtx, isNativeGroupChat: true }), true);
+});
+
+test('capChildPolicyToFlow clamps Native CLI execution profiles, Flow writes, and schedule readiness; remote guardrails & legacy backfill protect approvedTargetPolicyRank', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'th-flow-gov-hardening-'));
+  const dataDir = join(dir, 'data');
+  const ws = join(dir, 'ws');
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(ws, { recursive: true });
+
+  const store = openWorkspace(join(dataDir, 'state.sqlite'));
+  const runtime = createRuntime(store);
+  const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dataDir });
+  try {
+    // 1. Trusted child BOT clamped by origin.maxPermissionPolicyRank=1 must NOT get trusted Native CLI / danger-full-access.
+    const trustedBot = domains.handlers['bots.save']!({
+      name: 'Elevated Bot',
+      role: 'Operator',
+      workspacePath: ws,
+      permissionPolicy: 'trusted',
+      allowShell: true,
+    }) as Item & { version: number };
+    const session = domains.handlers['conversations.create']!({ botId: trustedBot.id, title: 'Capped Child' }) as {
+      id: string;
+    };
+
+    const cappedRun = runtime.runs.start({
+      requestId: 'req-capped-native',
+      trigger: 'object_call',
+      executor: { kind: 'bot', id: trustedBot.id },
+      target: { sessionId: session.id },
+      input: { text: 'run' },
+      origin: { kind: 'desktop', isOwner: true, maxPermissionPolicyRank: 1 },
+    });
+    const prepared = await domains.prepare(cappedRun);
+    assert.equal(prepared.metadata?.permissionPolicy, 'workspace_auto');
+    const execProfile = resolveExecutionProfile({ run: cappedRun, prepared, nonOwner: false });
+    assert.equal(execProfile.permissionPolicy, 'workspace_auto');
+    assert.equal(isTrustedOwnerExecutionProfile(execProfile), false);
+    const codexPerms = codexThreadPermissions(ws, execProfile);
+    assert.notEqual((codexPerms as Data).sandbox, 'danger-full-access');
+
+    // 2. Trusted child Flow clamped by maxPermissionPolicyRank=1 must NOT auto-grant workspace write.
+    const childFlowRun = runtime.runs.start({
+      requestId: 'req-capped-flow-write',
+      trigger: 'object_call',
+      executor: { kind: 'flow', id: 'flow-child' },
+      target: { flowId: 'flow-child' },
+      input: {},
+      origin: { kind: 'desktop', isOwner: true, maxPermissionPolicyRank: 1 },
+    });
+    assert.equal(
+      resolveFlowEffectiveWorkspaceWrite({ workspacePath: ws, permissionPolicy: 'trusted' }, childFlowRun),
+      false,
+    );
+
+    // 3. Legacy Flow without approvedTargetPolicyRank gets idempotently backfilled without version bump.
+    const lowBot = domains.handlers['bots.save']!({
+      name: 'Standard Bot',
+      role: 'Helper',
+      permissionPolicy: 'workspace_auto',
+    }) as Item & { version: number };
+    const legacyFlow = {
+      id: 'flow-legacy-1',
+      version: 1,
+      name: 'Legacy Orchestrator',
+      goal: 'Call helper',
+      output: 'Done',
+      permissionPolicy: 'workspace_auto',
+      allowShell: true,
+      steps: [
+        {
+          id: 's1',
+          title: 'Call Standard',
+          kind: 'object_call',
+          targetBotId: lowBot.id,
+          instruction: 'Do work',
+          required: true,
+        },
+      ],
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    store.put(STORE_TABLES.flows, legacyFlow);
+    assert.equal(backfillLegacyFlowApprovedTargetRanks(store), 1);
+    assert.equal(backfillLegacyFlowApprovedTargetRanks(store), 0, 'backfill must be idempotent');
+    const backfilled = store.get<
+      Item & {
+        version: number;
+        permissionPolicy?: ExecutorPermissionPolicy;
+        steps: Array<{ approvedTargetPolicyRank?: number }>;
+      }
+    >(STORE_TABLES.flows, legacyFlow.id);
+    assert.equal(backfilled?.version, 1, 'backfill must not bump semantic version');
+    assert.equal(backfilled?.steps[0]?.approvedTargetPolicyRank, 1);
+
+    // Upgrade Standard Bot to trusted -> drift is now caught on the backfilled legacy Flow!
+    domains.handlers['bots.save']!({
+      id: lowBot.id,
+      expectedVersion: lowBot.version,
+      name: 'Standard Bot',
+      role: 'Helper',
+      permissionPolicy: 'trusted',
+    });
+    const drift = detectPinnedStepPrivilegeDrift(store, backfilled!, backfilled!.steps[0] as Data);
+    assert.equal(drift.drifted, true);
+
+    // 4. Remote non-owner ('family') is blocked from forging approvedTargetPolicyRank or clearing capChildPolicyToFlow.
+    const familyGuard = evaluateRemoteGuardrail(
+      store,
+      'remote.flowSave',
+      {
+        id: legacyFlow.id,
+        expectedVersion: 1,
+        steps: [
+          {
+            id: 's1',
+            title: 'Call Standard',
+            kind: 'object_call',
+            targetBotId: lowBot.id,
+            approvedTargetPolicyRank: 2,
+            instruction: 'Do work',
+            required: true,
+          },
+        ],
+      },
+      { deviceId: 'dev-family', deviceName: 'Family Phone', platform: 'ios' },
+      { id: 'family-1', preset: 'family' } as never,
+    );
+    assert.equal(familyGuard.allowed, false);
+    assert.equal(familyGuard.code, 'REMOTE_PRIVILEGE_REQUIRED');
+
+    // 5. Schedule readiness respects capChildPolicyToFlow on a trusted child BOT.
+    const cappedFlow = domains.handlers['flows.save']!({
+      name: 'Capped Flow',
+      goal: 'Call elevated bot under cap',
+      output: 'Done',
+      permissionPolicy: 'workspace_auto',
+      steps: [
+        {
+          id: 's1',
+          title: 'Call Elevated Under Cap',
+          kind: 'object_call',
+          targetBotId: trustedBot.id,
+          capChildPolicyToFlow: true,
+          instruction: 'Work',
+          required: true,
+        },
+      ],
+    }) as Item;
+    const readiness = evaluateScheduleReadiness(store, { kind: 'flow', id: cappedFlow.id });
+    assert.ok(
+      readiness.blockers.some((b) => b.code === 'FLOW_CHILD_BOT_NOT_TRUSTED' && b.executor.id === trustedBot.id),
+      'readiness must evaluate capped child BOT under parent Flow ceiling',
+    );
+  } finally {
+    await domains.close?.();
+    await runtime.shutdown();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

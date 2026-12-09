@@ -42,6 +42,7 @@ export const enMobileBots = defineMessages('mobile.bots', {
   'mobile.bots.candidateApproved': 'Candidate approved',
   'mobile.bots.candidateRejected': 'Candidate rejected',
   'mobile.bots.capabilities': '{botName} · Capabilities',
+  'mobile.bots.appsAndSkills': 'Apps & Skills',
   'mobile.bots.channel': 'Channel',
   'mobile.bots.collapseCode': 'Collapse code',
   'mobile.bots.compact': 'Compact',

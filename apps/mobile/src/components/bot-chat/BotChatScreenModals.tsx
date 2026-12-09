@@ -729,13 +729,11 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
           language={language}
           entityKind="bot"
           policy={bot.permissionPolicy ?? 'workspace_auto'}
-          allowShell={bot.allowShell !== false}
           canElevate={ownerAccess && canElevateRemotePrivilege(effectiveAcl, hostCapabilities)}
           canEdit={ownerAccess && allowEditBot}
           onSave={async (patch) => {
             await updateBot(bot.id, bot.version, {
               permissionPolicy: patch.permissionPolicy,
-              allowShell: patch.allowShell,
               ...(patch.confirmedHighRisk ? { confirmedHighRisk: true } : {}),
             });
           }}
