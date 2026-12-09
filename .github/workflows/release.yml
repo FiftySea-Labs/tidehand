@@ -94,7 +94,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: npm --prefix apps/mobile ci
-      - run: pnpm run typecheck && pnpm run check:theme && pnpm run check:assets && pnpm test
+      - run: node scripts/build-macos-permissions.mjs && pnpm run typecheck && pnpm run check:theme && pnpm run check:assets && pnpm test
       - name: Prepare Apple notarization API key (.p8)
         env:
           MAC_CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
