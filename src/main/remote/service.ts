@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import QRCode from 'qrcode';
 import {
   decodeStandardBase64,
