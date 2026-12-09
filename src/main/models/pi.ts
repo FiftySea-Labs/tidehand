@@ -808,7 +808,7 @@ export function createPi(
                       type: 'chat',
                       input: ['text'],
                       reasoning: false,
-                      contextWindow: input.contextWindow ?? 128_000,
+                      contextWindow: input.contextWindow ?? DEFAULT_MODEL_CONTEXT_WINDOW,
                       maxTokens: effectiveMaxTokens,
                       compat: {
                         maxTokensField: compat.maxTokensField,

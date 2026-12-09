@@ -19,7 +19,12 @@ import { toPromptMemories } from '../context/memory-helpers';
 import { computeSegmentTokenBreakdown } from '../context/segments';
 import { estimateTokens, MCP_PROGRESSIVE_DISCOVERY_THRESHOLD } from '../context/tokens';
 import { modelRoutes } from '../models/provider-pools';
-import { DEFAULT_MODEL_CONTEXT_WINDOW, resolveModelMetadata, resolveStoreDataRoot } from '../models/metadata-catalog';
+import {
+  DEFAULT_MODEL_CONTEXT_WINDOW,
+  MIN_VALID_CONTEXT_WINDOW,
+  resolveModelMetadata,
+  resolveStoreDataRoot,
+} from '../models/metadata-catalog';
 import { defaultSelection } from '../models/settings';
 import { readBoundedFile } from '../platform/safe-fs';
 import { redactInlineSecrets } from '../policy/redact';
@@ -219,8 +224,15 @@ export function resolveContextWindow(
     contextWindow?: number;
     overrides?: { contextWindow?: number };
   }) => {
-    const size = row?.overrides?.contextWindow ?? row?.contextWindow;
-    if (typeof size === 'number' && Number.isFinite(size) && size >= 4096) return size;
+    // L1: Explicit user override always wins without falling through to catalog layers.
+    const overrideSize = row?.overrides?.contextWindow;
+    if (typeof overrideSize === 'number' && Number.isFinite(overrideSize) && overrideSize >= 1) {
+      return Math.floor(overrideSize);
+    }
+    const storedSize = row?.contextWindow;
+    if (typeof storedSize === 'number' && Number.isFinite(storedSize) && storedSize >= MIN_VALID_CONTEXT_WINDOW) {
+      return Math.floor(storedSize);
+    }
     if (!row?.modelId) return undefined;
     const conn = row.connectionId ? connectionsById.get(row.connectionId) : undefined;
     const resolved = resolveModelMetadata({
@@ -230,7 +242,9 @@ export function resolveContextWindow(
       modelKey: row.modelKey,
       dataRoot: dataRoot ?? resolveStoreDataRoot(store),
     });
-    return resolved?.contextWindow && resolved.contextWindow >= 4096 ? resolved.contextWindow : undefined;
+    return resolved?.contextWindow && resolved.contextWindow >= MIN_VALID_CONTEXT_WINDOW
+      ? resolved.contextWindow
+      : undefined;
   };
 
   if (effectiveSelection.kind === 'direct') {

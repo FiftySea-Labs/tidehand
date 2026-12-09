@@ -12,6 +12,7 @@ import type {
   UsageRetentionDays,
 } from '../../shared/usage';
 import type { WorkspaceStore } from '../storage/sqlite';
+import { registerStoreDataRoot } from '../models/metadata-catalog';
 import { supportsConnectionQuota } from '../models/quota-providers';
 import type { Connection } from '../models/types';
 import { queryUsageDashboard, queryUsageQuotas, readUsagePreferences } from './analytics';
@@ -89,8 +90,11 @@ export interface UsageServiceOptions {
 export function createUsageService(store: WorkspaceStore, options: UsageServiceOptions = {}) {
   if (!store.db) throw new Error('UsageService requires a SQLite-backed WorkspaceStore');
   const db = store.db;
+  registerStoreDataRoot(store, options.root);
   let cachedCatalog = loadCachedPricingCatalog(options.root);
   const reportsQuotaFor = options.reportsQuotaFor ?? supportsConnectionQuota;
+  let closed = false;
+  const shutdownAbort = new AbortController();
 
   function getPricingStatus(): UsagePricingStatus {
     const meta = readPricingCatalogMeta(options.root);
@@ -180,7 +184,17 @@ export function createUsageService(store: WorkspaceStore, options: UsageServiceO
       const sync = await syncModelsDevPricingCatalog({
         root: options.root,
         fetchFn: options.fetchPricing,
+        signal: shutdownAbort.signal,
       });
+      if (closed) {
+        return {
+          updated: sync.updated,
+          notModified: sync.notModified,
+          repricedRuns: 0,
+          ...(sync.error ? { error: sync.error } : {}),
+          status: getPricingStatus(),
+        };
+      }
       cachedCatalog = loadCachedPricingCatalog(options.root);
       const repricedRuns = cachedCatalog.size > 0 ? repriceUnpricedLedgerRows(db, store, cachedCatalog) : 0;
       return {
@@ -298,25 +312,30 @@ export function createUsageService(store: WorkspaceStore, options: UsageServiceO
   }
 
   const CATALOG_AUTO_SYNC_TTL_MS = 24 * 60 * 60 * 1000;
+  const CATALOG_AUTO_SYNC_INTERVAL_MS = 12 * 60 * 60 * 1000;
   let backgroundSyncInFlight: Promise<void> | undefined;
+  let periodicSyncTimer: ReturnType<typeof setInterval> | undefined;
 
   function ensureFreshCatalog(): Promise<void> {
-    if (!options.root) return Promise.resolve();
+    if (closed || !options.root) return Promise.resolve();
     if (backgroundSyncInFlight) return backgroundSyncInFlight;
     const meta = readPricingCatalogMeta(options.root);
     const updatedMs = meta.updatedAt ? Date.parse(meta.updatedAt) : Number.NaN;
+    const elapsed = Number.isFinite(updatedMs) ? Date.now() - updatedMs : Number.NaN;
     const isFresh =
       meta.source === 'cached' &&
       meta.schemaVersion === MODELS_DEV_CATALOG_SCHEMA_VERSION &&
-      Number.isFinite(updatedMs) &&
-      Date.now() - updatedMs < CATALOG_AUTO_SYNC_TTL_MS;
+      Number.isFinite(elapsed) &&
+      elapsed >= 0 &&
+      elapsed < CATALOG_AUTO_SYNC_TTL_MS;
     if (isFresh) return Promise.resolve();
     backgroundSyncInFlight = syncModelsDevPricingCatalog({
       root: options.root,
       fetchFn: options.fetchPricing,
+      signal: shutdownAbort.signal,
     })
       .then((sync) => {
-        if (sync.updated) {
+        if (!closed && sync.updated) {
           cachedCatalog = loadCachedPricingCatalog(options.root);
           if (cachedCatalog.size > 0) repriceUnpricedLedgerRows(db, store, cachedCatalog);
         }
@@ -330,8 +349,12 @@ export function createUsageService(store: WorkspaceStore, options: UsageServiceO
     return backgroundSyncInFlight;
   }
 
-  if (options.autoSyncCatalog) {
+  if (options.autoSyncCatalog && options.root) {
     void ensureFreshCatalog();
+    periodicSyncTimer = setInterval(() => {
+      void ensureFreshCatalog();
+    }, CATALOG_AUTO_SYNC_INTERVAL_MS);
+    periodicSyncTimer.unref?.();
   }
 
   return {
@@ -343,6 +366,14 @@ export function createUsageService(store: WorkspaceStore, options: UsageServiceO
       return inserted;
     },
     ensureFreshCatalog,
+    close: () => {
+      closed = true;
+      if (periodicSyncTimer) {
+        clearInterval(periodicSyncTimer);
+        periodicSyncTimer = undefined;
+      }
+      shutdownAbort.abort(new Error('usage_service_closed'));
+    },
     getTraySummary,
     onRunSettled: (run: Run) => {
       try {

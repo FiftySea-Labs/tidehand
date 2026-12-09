@@ -202,6 +202,9 @@ jobs:
           SYSTEM_SKILLS_BASE_REF: ${{ github.event.pull_request.base.sha }}
         run: pnpm check:system-skills
 
+      - name: Pi-AI model specs drift guard
+        run: pnpm check:model-specs
+
       - name: E2E script anti-rot guard
         run: pnpm check:e2e
 

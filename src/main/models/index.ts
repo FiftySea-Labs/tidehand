@@ -111,7 +111,9 @@ export function createModels(
   const processes = new ChildProcesses(options.trackProcess);
   const root = options.runtimeRoot ?? join(homedir(), 'Library', 'Application Support', 'TideHand', 'model-runtimes');
   const dataRoot = options.dataRoot ?? dirname(root);
-  registerStoreDataRoot(store, dataRoot);
+  if (options.dataRoot || options.runtimeRoot) {
+    registerStoreDataRoot(store, dataRoot);
+  }
   let runtimeUpdates: RuntimeUpdateService | undefined;
   let activeExecutions = 0;
   const managed = createRuntimeManager({

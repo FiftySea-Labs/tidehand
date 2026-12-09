@@ -179,9 +179,13 @@ export function modelSettings(
     const endpoint = sameProtocol ? declared?.endpoint : undefined;
     const sameOrigin = endpoint && preset?.baseUrl && new URL(endpoint).origin === new URL(preset.baseUrl).origin;
     const base = {
-      ...entry,
       ...declared,
+      ...entry,
       name: entry.name,
+      contextWindow: entry.contextWindow ?? declared?.contextWindow,
+      maxOutput: entry.maxOutput ?? declared?.maxOutput,
+      images: entry.images ?? declared?.images,
+      efforts: entry.efforts?.length ? entry.efforts : declared?.efforts,
       endpoint: sameOrigin ? normalizeBase(endpoint) : undefined,
       protocol: sameProtocol ? declared?.protocol : undefined,
     };
@@ -366,6 +370,7 @@ export function modelSettings(
           ...publicConnection(
             connection,
             models.filter((item) => item.connectionId === connection.id && item.available),
+            extras?.dataRoot,
           ),
           providerKey: providerIdentity(connection),
           subscription: isSubscriptionConnection(connection),

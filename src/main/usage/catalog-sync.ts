@@ -7,12 +7,15 @@
  * preserve existing cached or bundled baseline metadata without ever blocking offline usage.
  */
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Data } from '../../shared/host';
+import { invalidateDiskMetadataCache, MIN_VALID_CONTEXT_WINDOW } from '../models/metadata-catalog';
 
 export const MODELS_DEV_CATALOG_URL = 'https://models.dev/api.json';
 export const MODELS_DEV_CATALOG_SCHEMA_VERSION = 2;
+export const MAX_CATALOG_RESPONSE_BYTES = 32 * 1024 * 1024;
 const FETCH_TIMEOUT_MS = 10_000;
 
 export interface CompactModelsDevEntry {
@@ -39,6 +42,8 @@ export interface SyncPricingCatalogResult {
   meta: PricingCatalogMeta;
   error?: string;
 }
+
+const inFlightSyncByRoot = new Map<string, Promise<SyncPricingCatalogResult>>();
 
 function cachePaths(root: string) {
   const dir = join(root, 'cache');
@@ -74,6 +79,10 @@ export function readPricingCatalogMeta(root?: string): PricingCatalogMeta {
   return { source: 'cached', updatedAt: null, modelCount: 0, etag: null };
 }
 
+function isNonNegativeFinite(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
 /**
  * Extracts compact provider -> model -> { cost, limit, images, reasoning } entries from a raw
  * `models.dev/api.json` response so the on-disk cache stays small and fast to parse while
@@ -98,21 +107,15 @@ export function compactModelsDevCatalog(raw: unknown): {
       const entry: CompactModelsDevEntry = {};
 
       const cost = modelRec.cost as Data | undefined;
-      if (
-        cost &&
-        typeof cost.input === 'number' &&
-        Number.isFinite(cost.input) &&
-        typeof cost.output === 'number' &&
-        Number.isFinite(cost.output)
-      ) {
+      if (cost && isNonNegativeFinite(cost.input) && isNonNegativeFinite(cost.output)) {
         const costEntry: Record<string, number> = {
           input: cost.input,
           output: cost.output,
         };
-        if (typeof cost.cache_read === 'number' && Number.isFinite(cost.cache_read)) {
+        if (isNonNegativeFinite(cost.cache_read)) {
           costEntry.cache_read = cost.cache_read;
         }
-        if (typeof cost.cache_write === 'number' && Number.isFinite(cost.cache_write)) {
+        if (isNonNegativeFinite(cost.cache_write)) {
           costEntry.cache_write = cost.cache_write;
         }
         entry.cost = costEntry;
@@ -121,7 +124,7 @@ export function compactModelsDevCatalog(raw: unknown): {
       const limit = modelRec.limit as Data | undefined;
       if (limit && typeof limit.context === 'number' && Number.isFinite(limit.context)) {
         const context = Math.floor(limit.context);
-        if (context >= 1024 && context <= 100_000_000) {
+        if (context >= MIN_VALID_CONTEXT_WINDOW && context <= 100_000_000) {
           const output =
             typeof limit.output === 'number' && Number.isFinite(limit.output) ? Math.floor(limit.output) : undefined;
           entry.limit = {
@@ -156,34 +159,85 @@ export function compactModelsDevCatalog(raw: unknown): {
 }
 
 function writeAtomicJson(targetPath: string, value: unknown): void {
-  const tmp = `${targetPath}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(value)}\n`, { encoding: 'utf8', mode: 0o600 });
-  renameSync(tmp, targetPath);
+  const tmp = `${targetPath}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(tmp, `${JSON.stringify(value)}\n`, { encoding: 'utf8', mode: 0o600 });
+    renameSync(tmp, targetPath);
+  } catch (error) {
+    try {
+      rmSync(tmp, { force: true });
+    } catch {
+      // Best-effort cleanup of temp file after atomic write failure.
+    }
+    throw error;
+  }
 }
 
-export async function syncModelsDevPricingCatalog(options: {
-  root?: string;
+async function readBoundedResponseJson(response: Response, maxBytes: number): Promise<unknown> {
+  const contentLength = response.headers.get('content-length');
+  if (contentLength) {
+    const declared = Number(contentLength);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      throw new Error('RESPONSE_TOO_LARGE');
+    }
+  }
+  if (!response.body) {
+    const text = await response.text();
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+      throw new Error('RESPONSE_TOO_LARGE');
+    }
+    return JSON.parse(text);
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel().catch(() => {
+          // Best-effort stream cancel on oversized response.
+        });
+        throw new Error('RESPONSE_TOO_LARGE');
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const text = Buffer.concat(chunks, totalBytes).toString('utf8');
+  return JSON.parse(text);
+}
+
+async function runModelsDevSync(options: {
+  root: string;
   url?: string;
   fetchFn?: typeof fetch;
   now?: () => number;
+  signal?: AbortSignal;
+  maxBytes?: number;
 }): Promise<SyncPricingCatalogResult> {
   const existing = readPricingCatalogMeta(options.root);
-  if (!options.root) {
-    return { updated: false, notModified: false, meta: existing, error: 'NO_CACHE_ROOT' };
-  }
   const fetchFn = options.fetchFn ?? fetch;
   const now = options.now ?? Date.now;
   const url = options.url ?? MODELS_DEV_CATALOG_URL;
+  const maxBytes = options.maxBytes ?? MAX_CATALOG_RESPONSE_BYTES;
   const headers: Record<string, string> = { accept: 'application/json' };
   if (existing.etag && existing.schemaVersion === MODELS_DEV_CATALOG_SCHEMA_VERSION) {
     headers['if-none-match'] = existing.etag;
   }
 
+  const timeoutSignal = AbortSignal.timeout(FETCH_TIMEOUT_MS);
+  const signal = options.signal ? AbortSignal.any([options.signal, timeoutSignal]) : timeoutSignal;
+
   try {
     const response = await fetchFn(url, {
       method: 'GET',
       headers,
-      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      signal,
     });
     if (response.status === 304) {
       const updatedAt = new Date(now()).toISOString();
@@ -196,7 +250,7 @@ export async function syncModelsDevPricingCatalog(options: {
     if (!response.ok) {
       return { updated: false, notModified: false, meta: existing, error: `HTTP_${response.status}` };
     }
-    const parsed = await response.json();
+    const parsed = await readBoundedResponseJson(response, maxBytes);
     const { catalog, modelCount } = compactModelsDevCatalog(parsed);
     if (modelCount === 0) {
       return { updated: false, notModified: false, meta: existing, error: 'EMPTY_CATALOG' };
@@ -213,6 +267,7 @@ export async function syncModelsDevPricingCatalog(options: {
     };
     writeAtomicJson(catalogPath, catalog);
     writeAtomicJson(metaPath, meta);
+    invalidateDiskMetadataCache(options.root);
     return { updated: true, notModified: false, meta };
   } catch (error) {
     return {
@@ -222,4 +277,29 @@ export async function syncModelsDevPricingCatalog(options: {
       error: error instanceof Error ? error.message : String(error),
     };
   }
+}
+
+export async function syncModelsDevPricingCatalog(options: {
+  root?: string;
+  url?: string;
+  fetchFn?: typeof fetch;
+  now?: () => number;
+  signal?: AbortSignal;
+  maxBytes?: number;
+}): Promise<SyncPricingCatalogResult> {
+  const existing = readPricingCatalogMeta(options.root);
+  if (!options.root) {
+    return { updated: false, notModified: false, meta: existing, error: 'NO_CACHE_ROOT' };
+  }
+  const root = options.root;
+  const inflight = inFlightSyncByRoot.get(root);
+  if (inflight) return inflight;
+
+  const task = runModelsDevSync({ ...options, root }).finally(() => {
+    if (inFlightSyncByRoot.get(root) === task) {
+      inFlightSyncByRoot.delete(root);
+    }
+  });
+  inFlightSyncByRoot.set(root, task);
+  return task;
 }

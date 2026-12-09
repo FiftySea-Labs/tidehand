@@ -44,7 +44,6 @@ import { createScheduler } from '../schedules';
 import { createActions } from '../desktop/actions';
 import { createProviderImport } from '../models/provider-import';
 import { bindHostModelAvailability, type DispatchConnectionAvailability } from '../models';
-import { registerStoreDataRoot } from '../models/metadata-catalog';
 import { createUsageService } from '../usage';
 import {
   createRemoteAclStore,
@@ -420,7 +419,6 @@ export function createCoreHost(
     },
   });
   usage.backfill();
-  registerStoreDataRoot(store, root);
 
   const channels = createChannels(
     store,
@@ -1196,6 +1194,7 @@ export function createCoreHost(
         await remoteService.close();
         remoteGateway.close();
         settings.close();
+        usage.close();
         const shutdown = runtime.shutdown();
         await Promise.allSettled([
           channels.close(),

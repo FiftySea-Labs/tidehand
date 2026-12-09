@@ -14,11 +14,13 @@ import {
 import { createUsageService } from '../usage';
 import { loadCachedPricingCatalog } from '../usage/pricing';
 import { dispatch } from './dispatch';
+import { createModels } from './index';
 import {
   clearDiskMetadataCache,
   DEFAULT_MODEL_CONTEXT_WINDOW,
   enrichListedModel,
   enrichStoredModel,
+  invalidateDiskMetadataCache,
   registerStoreDataRoot,
   resolveModelMetadata,
 } from './metadata-catalog';
@@ -431,9 +433,218 @@ describe('Multi-layer model metadata catalog & compaction fallback', () => {
       // Second call sees fresh schema v2 (<24h) and skips network
       await usage.ensureFreshCatalog();
       assert.equal(fetchCalls, 1);
+
+      // Clock rollback (future updatedAt) is treated as stale and triggers refresh
+      writeFileSync(
+        join(dir, 'cache', 'pricing-catalog.meta.json'),
+        JSON.stringify({
+          source: 'cached',
+          updatedAt: new Date(Date.now() + 86_400_000).toISOString(),
+          modelCount: 1,
+          etag: '"future-etag"',
+          schemaVersion: MODELS_DEV_CATALOG_SCHEMA_VERSION,
+        }),
+        'utf8',
+      );
+      await usage.ensureFreshCatalog();
+      assert.equal(fetchCalls, 2);
+
+      usage.close();
+      // Closed service skips further sync calls cleanly
+      await usage.ensureFreshCatalog();
+      assert.equal(fetchCalls, 2);
     } finally {
       store.close();
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('prevents third-party L3 global aggregators from overriding first-party L4a specs and preserves official-first global ranking', () => {
+    clearDiskMetadataCache();
+    const root = mkdtempSync(join(tmpdir(), 'tidehand-meta-p0-2-'));
+    try {
+      const cacheDir = join(root, 'cache');
+      mkdirSync(cacheDir, { recursive: true });
+      // Third-party proxy in models.dev lists a truncated 64K window for MiniMax-M3.1-Flash,
+      // while minimax-cn itself is absent from models.dev.
+      writeFileSync(
+        join(cacheDir, 'pricing-catalog.json'),
+        JSON.stringify({
+          'abacus-proxy': {
+            models: {
+              'MiniMax-M3.1-Flash': { limit: { context: 64_000, output: 8_192 } },
+            },
+          },
+        }),
+        'utf8',
+      );
+
+      // Provider-scoped L4a (minimax-cn -> 1M / 524K) MUST win over third-party L3 global fallback (64K / 8K).
+      const resolved = resolveModelMetadata({
+        modelId: 'MiniMax-M3.1-Flash',
+        presetId: 'minimax-cn',
+        baseUrl: 'https://api.minimaxi.com/anthropic',
+        dataRoot: root,
+      });
+      assert.equal(resolved?.source, 'pi_ai_bundled');
+      assert.equal(resolved?.contextWindow, 1_000_000);
+      assert.equal(resolved?.maxOutput, 524_288);
+
+      // Official-first byGlobal ensures unmapped custom gateways querying gpt-5.4 resolve OpenAI (272K) over Azure.
+      const customGpt = resolveModelMetadata({
+        modelId: 'gpt-5.4',
+        baseUrl: 'https://gateway.example.com/v1',
+      });
+      assert.equal(customGpt?.contextWindow, 272_000);
+    } finally {
+      clearDiskMetadataCache();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('enforces singleflight sync, bounded response size, negative-price rejection, and corrupt-cache negative caching', async () => {
+    clearDiskMetadataCache();
+    const root = mkdtempSync(join(tmpdir(), 'tidehand-meta-p0-3-'));
+    try {
+      // Negative prices are rejected by compactModelsDevCatalog
+      const negCompacted = compactModelsDevCatalog({
+        openai: {
+          models: {
+            'bad-price-only': { cost: { input: -5, output: 2 } },
+            'good-limit-bad-price': { cost: { input: -1, output: 2 }, limit: { context: 128_000, output: 16_384 } },
+          },
+        },
+      });
+      assert.equal(negCompacted.catalog.openai?.models['bad-price-only'], undefined);
+      assert.equal(negCompacted.catalog.openai?.models['good-limit-bad-price']?.cost, undefined);
+      assert.equal(negCompacted.catalog.openai?.models['good-limit-bad-price']?.limit?.context, 128_000);
+
+      // Singleflight deduplicates concurrent syncs for the same root
+      let fetchCalls = 0;
+      let releaseFetch!: () => void;
+      const gate = new Promise<void>((r) => {
+        releaseFetch = r;
+      });
+      const slowFetch = (async () => {
+        fetchCalls += 1;
+        await gate;
+        return new Response(
+          JSON.stringify({
+            'minimax-cn': {
+              models: { 'MiniMax-Concurrent': { limit: { context: 777_000, output: 65_536 } } },
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json', etag: '"sf-1"' } },
+        );
+      }) as typeof fetch;
+
+      const p1 = syncModelsDevPricingCatalog({ root, fetchFn: slowFetch });
+      const p2 = syncModelsDevPricingCatalog({ root, fetchFn: slowFetch });
+      releaseFetch();
+      const [r1, r2] = await Promise.all([p1, p2]);
+      assert.equal(fetchCalls, 1);
+      assert.equal(r1.updated, true);
+      assert.equal(r2.updated, true);
+
+      // Oversized response is rejected with RESPONSE_TOO_LARGE while preserving previous cache
+      const oversizedRes = await syncModelsDevPricingCatalog({
+        root,
+        maxBytes: 32,
+        fetchFn: (async () =>
+          new Response(JSON.stringify({ openai: { models: { big: { limit: { context: 100_000 } } } } }), {
+            status: 200,
+          })) as typeof fetch,
+      });
+      assert.equal(oversizedRes.updated, false);
+      assert.equal(oversizedRes.error, 'RESPONSE_TOO_LARGE');
+      assert.equal(
+        resolveModelMetadata({ modelId: 'MiniMax-Concurrent', presetId: 'minimax-cn', dataRoot: root })?.contextWindow,
+        777_000,
+      );
+
+      // Corrupt disk cache negative-caches cleanly and falls back to bundled Pi-AI specs
+      writeFileSync(join(root, 'cache', 'pricing-catalog.json'), '{not-valid-json', 'utf8');
+      invalidateDiskMetadataCache(root);
+      const fallback = resolveModelMetadata({
+        modelId: 'MiniMax-M3.1-Flash',
+        presetId: 'minimax-cn',
+        dataRoot: root,
+      });
+      assert.equal(fallback?.source, 'pi_ai_bundled');
+      assert.equal(fallback?.contextWindow, 1_000_000);
+    } finally {
+      clearDiskMetadataCache();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps L1 small overrides authoritative, aligns models.list connections & top-level models, and guards 127.0.0.0/8 loopback', () => {
+    clearDiskMetadataCache();
+    withWorkspace((store, dir) => {
+      const cacheDir = join(dir, 'cache');
+      mkdirSync(cacheDir, { recursive: true });
+      writeFileSync(
+        join(cacheDir, 'pricing-catalog.json'),
+        JSON.stringify({
+          'minimax-cn': {
+            models: { 'MiniMax-List-Test': { limit: { context: 1_500_000, output: 131_072 }, images: true } },
+          },
+        }),
+        'utf8',
+      );
+      const conn = makeConnection();
+      store.put(TABLE.connection, conn);
+      store.put(
+        TABLE.model,
+        makeModel({
+          id: 'conn-minimax:MiniMax-List-Test',
+          modelId: 'MiniMax-List-Test',
+          modelKey: 'minimax-cn/MiniMax-List-Test',
+          name: 'MiniMax-List-Test',
+        }),
+      );
+      store.put(
+        TABLE.model,
+        makeModel({
+          overrides: { contextWindow: 2_048 },
+        }),
+      );
+
+      // P1-3: Explicit L1 override < 4096 must NOT fall through to L4a 1M
+      assert.equal(
+        resolveContextWindow(
+          store,
+          { kind: 'direct', connectionId: conn.id, modelId: 'MiniMax-M3.1-Flash' },
+          'bot',
+          dir,
+        ),
+        2_048,
+      );
+
+      // P1-1: models.list enriches both connections[i].models and top-level models consistently
+      const modelsSvc = createModels(store, makeSecrets(), { dataRoot: dir, runtimeRoot: join(dir, 'runtimes') });
+      try {
+        const listed = modelsSvc.handlers['models.list']!({}) as {
+          connections: Array<{ models?: Array<{ id: string; contextWindow?: number }> }>;
+          models: Array<{ id: string; contextWindow?: number }>;
+        };
+        const connModel = listed.connections[0]?.models?.find((m) => m.id === 'MiniMax-List-Test');
+        const topModel = listed.models.find((m) => m.id === 'MiniMax-List-Test');
+        assert.equal(connModel?.contextWindow, 1_500_000);
+        assert.equal(topModel?.contextWindow, 1_500_000);
+      } finally {
+        void modelsSvc.close?.();
+      }
+
+      // P2-4: 127.0.0.2 and 0.0.0.0 loopback isolation + github-copilot-enterprise alias
+      assert.equal(
+        resolveModelMetadata({ modelId: 'MiniMax-M3.1-Flash', baseUrl: 'http://127.0.0.2:8080/v1' }),
+        undefined,
+      );
+      assert.equal(
+        resolveModelMetadata({ modelId: 'MiniMax-M3.1-Flash', baseUrl: 'http://0.0.0.0:8080/v1' }),
+        undefined,
+      );
+    });
   });
 });

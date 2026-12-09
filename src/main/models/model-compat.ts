@@ -1,5 +1,6 @@
 import type { Data } from '../../shared/host';
 import type { ModelProtocol } from '../../shared/provider-presets';
+import { resolveModelMetadata } from './metadata-catalog';
 import { record } from './types';
 
 export type ThinkingPatchMode = 'none' | 'qwen_enable_thinking' | 'zhipu_thinking' | 'minimax_reasoning_split';
@@ -87,10 +88,19 @@ export function resolveProviderCompat(input: {
   else if (isZhipu) thinkingPatchMode = 'zhipu_thinking';
   else if (isMiniMax) thinkingPatchMode = 'minimax_reasoning_split';
 
+  const metadataAdaptive =
+    input.protocol === 'anthropic-messages'
+      ? resolveModelMetadata({
+          modelId: input.modelId,
+          presetId: input.presetId,
+          baseUrl: input.baseUrl,
+        })?.forceAdaptiveThinking === true
+      : false;
   const forceAdaptiveThinking =
     input.protocol === 'anthropic-messages' &&
-    ((isOfficialAnthropic &&
-      (/claude-(?:opus|sonnet)-(?:4-[7-9]|5)/u.test(model) || /claude-(?:opus|sonnet)-4\.(?:[7-9])/u.test(model))) ||
+    (metadataAdaptive ||
+      (isOfficialAnthropic &&
+        (/claude-(?:opus|sonnet)-(?:4-[7-9]|5)/u.test(model) || /claude-(?:opus|sonnet)-4\.(?:[7-9])/u.test(model))) ||
       (isMiniMax && isMiniMaxAdaptive));
 
   const maxOutputTokensCap =

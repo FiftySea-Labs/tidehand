@@ -7,6 +7,11 @@ import type { Connection, ListedModel, Model } from './types';
 
 export const DEFAULT_MODEL_CONTEXT_WINDOW = 128_000;
 export const DEFAULT_MODEL_MAX_OUTPUT = 16_384;
+export const MIN_VALID_CONTEXT_WINDOW = 1_024;
+
+const DISK_CACHE_STAT_THROTTLE_MS = 1_500;
+const CONTEXT_TAG_SUFFIX_RE = /\[1m\]$/u;
+const IPV4_LOOPBACK_RE = /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/u;
 
 export interface ResolvedModelMetadata {
   contextWindow?: number;
@@ -48,6 +53,7 @@ const PRESET_PROVIDER_ALIASES: Readonly<Record<string, readonly string[]>> = {
   'google-gemini-api': ['google'],
   'xai-api': ['xai'],
   deepseek: ['deepseek'],
+  'github-copilot-enterprise': ['github-copilot'],
   'minimax-cn': ['minimax-cn', 'minimax-cn-coding-plan', 'minimax'],
   'minimax-global': ['minimax', 'minimax-coding-plan', 'minimax-cn'],
   'moonshot-kimi-cn': ['moonshotai-cn', 'moonshotai'],
@@ -81,13 +87,50 @@ const PRESET_PROVIDER_ALIASES: Readonly<Record<string, readonly string[]>> = {
   'azure-openai-responses': ['azure', 'openai'],
 };
 
+/**
+ * First-party direct providers indexed first into `byGlobal` so third-party proxies
+ * and multi-provider aggregators (which often ship truncated windows) cannot hijack
+ * global fallback lookups.
+ */
+const OFFICIAL_FIRST_PARTY_PROVIDERS: ReadonlySet<string> = new Set([
+  'openai',
+  'openai-api',
+  'anthropic',
+  'anthropic-api',
+  'google',
+  'google-gemini-api',
+  'deepseek',
+  'minimax-cn',
+  'minimax',
+  'minimax-global',
+  'moonshotai-cn',
+  'moonshotai',
+  'moonshot-kimi-cn',
+  'moonshot-kimi-global',
+  'kimi-coding',
+  'zai-coding-cn',
+  'zai',
+  'zhipuai',
+  'xai',
+  'xai-api',
+  'mistral',
+  'xiaomi',
+  'xiaomi-token-plan-cn',
+  'qwen-token-plan-cn',
+  'qwen-token-plan',
+  'alibaba-cn',
+  'alibaba',
+  'meta',
+]);
+
 const LOCAL_PRESET_IDS = new Set(['ollama', 'lmstudio', 'llamacpp', 'vllm']);
 
 function normalizeModelId(raw: string): string {
-  return raw
-    .trim()
-    .toLowerCase()
-    .replace(/\[1m\]$/u, '');
+  return raw.trim().toLowerCase();
+}
+
+function stripContextTag(normalized: string): string {
+  return normalized.replace(CONTEXT_TAG_SUFFIX_RE, '');
 }
 
 function stripVendorPrefix(normalized: string): string {
@@ -95,11 +138,26 @@ function stripVendorPrefix(normalized: string): string {
   return slash >= 0 ? normalized.slice(slash + 1) : normalized;
 }
 
+function buildLookupKeys(rawModelId: string): string[] {
+  const exact = normalizeModelId(rawModelId);
+  if (!exact) return [];
+  const short = stripVendorPrefix(exact);
+  const exactNoTag = stripContextTag(exact);
+  const shortNoTag = stripContextTag(short);
+  const keys: string[] = [];
+  for (const key of [exact, short, exactNoTag, shortNoTag]) {
+    if (key && !keys.includes(key)) keys.push(key);
+  }
+  return keys;
+}
+
 function isLoopbackHost(baseUrl?: string): boolean {
   if (!baseUrl) return false;
   try {
     const host = new URL(baseUrl).hostname.toLowerCase();
-    return host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
+    return (
+      host === 'localhost' || host === '::1' || host === '[::1]' || host === '0.0.0.0' || IPV4_LOOPBACK_RE.test(host)
+    );
   } catch {
     return false;
   }
@@ -179,12 +237,19 @@ type MetadataIndex = {
   byGlobal: Map<string, ResolvedModelMetadata>;
 };
 
+const EMPTY_INDEX: MetadataIndex = {
+  byProvider: new Map(),
+  byGlobal: new Map(),
+};
+
 let piSpecsIndex: MetadataIndex | undefined;
 let presetSpecsIndex: MetadataIndex | undefined;
 
 interface DiskCacheEntry {
   mtimeMs: number;
   size: number;
+  ino: number;
+  checkedAt: number;
   index: MetadataIndex;
 }
 
@@ -207,40 +272,51 @@ function validPositiveInt(value: unknown, min: number, max = 100_000_000): numbe
   return n >= min && n <= max ? n : undefined;
 }
 
-function insertIntoIndex(
+function insertProviderKeys(
   index: MetadataIndex,
   providerId: string,
   rawModelId: string,
   meta: ResolvedModelMetadata,
 ): void {
   const prov = providerId.toLowerCase();
-  const exact = normalizeModelId(rawModelId);
-  const short = stripVendorPrefix(exact);
-  const provExactKey = `${prov}:${exact}`;
-  if (!index.byProvider.has(provExactKey)) {
-    index.byProvider.set(provExactKey, meta);
-  }
-  if (short !== exact) {
-    const provShortKey = `${prov}:${short}`;
-    if (!index.byProvider.has(provShortKey)) {
-      index.byProvider.set(provShortKey, meta);
+  for (const key of buildLookupKeys(rawModelId)) {
+    const provKey = `${prov}:${key}`;
+    if (!index.byProvider.has(provKey)) {
+      index.byProvider.set(provKey, meta);
     }
   }
-  if (!index.byGlobal.has(exact)) {
-    index.byGlobal.set(exact, meta);
+}
+
+function insertGlobalKeys(index: MetadataIndex, rawModelId: string, meta: ResolvedModelMetadata): void {
+  for (const key of buildLookupKeys(rawModelId)) {
+    if (!index.byGlobal.has(key)) {
+      index.byGlobal.set(key, meta);
+    }
   }
-  if (short !== exact && !index.byGlobal.has(short)) {
-    index.byGlobal.set(short, meta);
+}
+
+function orderProviderIdsOfficialFirst(providerIds: Iterable<string>): string[] {
+  const official: string[] = [];
+  const other: string[] = [];
+  for (const id of providerIds) {
+    if (OFFICIAL_FIRST_PARTY_PROVIDERS.has(id.toLowerCase())) {
+      official.push(id);
+    } else {
+      other.push(id);
+    }
   }
+  return [...official, ...other];
 }
 
 function getPiSpecsIndex(): MetadataIndex {
   if (piSpecsIndex) return piSpecsIndex;
   const index: MetadataIndex = { byProvider: new Map(), byGlobal: new Map() };
   const snapshot = piModelSpecs as unknown as PiModelSpecsSnapshot;
-  for (const [providerId, models] of Object.entries(snapshot.providers ?? {})) {
+  const providers = snapshot.providers ?? {};
+  for (const providerId of orderProviderIdsOfficialFirst(Object.keys(providers))) {
+    const models = providers[providerId];
     for (const [modelId, spec] of Object.entries(models ?? {})) {
-      const contextWindow = validPositiveInt(spec.c, 1024);
+      const contextWindow = validPositiveInt(spec.c, MIN_VALID_CONTEXT_WINDOW);
       const maxOutput = validPositiveInt(spec.o, 256);
       if (contextWindow === undefined && maxOutput === undefined) continue;
       const meta: ResolvedModelMetadata = {
@@ -251,7 +327,8 @@ function getPiSpecsIndex(): MetadataIndex {
         ...(spec.a === 1 ? { forceAdaptiveThinking: true } : {}),
         source: 'pi_ai_bundled',
       };
-      insertIntoIndex(index, providerId, modelId, meta);
+      insertProviderKeys(index, providerId, modelId, meta);
+      insertGlobalKeys(index, modelId, meta);
     }
   }
   piSpecsIndex = index;
@@ -261,11 +338,12 @@ function getPiSpecsIndex(): MetadataIndex {
 function getPresetSpecsIndex(): MetadataIndex {
   if (presetSpecsIndex) return presetSpecsIndex;
   const index: MetadataIndex = { byProvider: new Map(), byGlobal: new Map() };
-  const presets = bundledPresets as unknown as BundledPreset[];
-  for (const preset of presets) {
-    if (preset.local) continue;
-    for (const model of preset.models ?? []) {
-      const contextWindow = validPositiveInt(model.contextWindow, 1024);
+  const presets = (bundledPresets as unknown as BundledPreset[]).filter((preset) => !preset.local);
+  const byId = new Map(presets.map((preset) => [preset.id, preset]));
+  for (const presetId of orderProviderIdsOfficialFirst(byId.keys())) {
+    const preset = byId.get(presetId);
+    for (const model of preset?.models ?? []) {
+      const contextWindow = validPositiveInt(model.contextWindow, MIN_VALID_CONTEXT_WINDOW);
       const maxOutput = validPositiveInt(model.maxOutput, 256);
       if (contextWindow === undefined && maxOutput === undefined && model.images === undefined) continue;
       const meta: ResolvedModelMetadata = {
@@ -275,7 +353,8 @@ function getPresetSpecsIndex(): MetadataIndex {
         ...(Array.isArray(model.efforts) && model.efforts.length > 0 ? { reasoning: true } : {}),
         source: 'preset_bundled',
       };
-      insertIntoIndex(index, preset.id, model.modelId, meta);
+      insertProviderKeys(index, presetId, model.modelId, meta);
+      insertGlobalKeys(index, model.modelId, meta);
     }
   }
   presetSpecsIndex = index;
@@ -285,26 +364,36 @@ function getPresetSpecsIndex(): MetadataIndex {
 function loadDiskModelsDevIndex(root?: string): MetadataIndex | undefined {
   if (!root) return undefined;
   const file = join(root, 'cache', 'pricing-catalog.json');
+  const now = Date.now();
+  const cached = diskModelsDevCache.get(file);
+  if (cached && now - cached.checkedAt < DISK_CACHE_STAT_THROTTLE_MS) {
+    return cached.index.byProvider.size > 0 ? cached.index : undefined;
+  }
   if (!existsSync(file)) {
     diskModelsDevCache.delete(file);
     return undefined;
   }
-  let stat: { mtimeMs: number; size: number };
+  let stat: { mtimeMs: number; size: number; ino: number };
   try {
     const st = statSync(file);
-    stat = { mtimeMs: st.mtimeMs, size: st.size };
+    stat = { mtimeMs: st.mtimeMs, size: st.size, ino: st.ino };
   } catch {
     return undefined;
   }
-  const cached = diskModelsDevCache.get(file);
-  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
-    return cached.index;
+  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size && cached.ino === stat.ino) {
+    cached.checkedAt = now;
+    return cached.index.byProvider.size > 0 ? cached.index : undefined;
   }
 
   const index: MetadataIndex = { byProvider: new Map(), byGlobal: new Map() };
   try {
     const parsed = JSON.parse(readFileSync(file, 'utf8')) as Data;
-    for (const [providerId, providerVal] of Object.entries(parsed)) {
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      diskModelsDevCache.set(file, { ...stat, checkedAt: now, index: EMPTY_INDEX });
+      return undefined;
+    }
+    for (const providerId of orderProviderIdsOfficialFirst(Object.keys(parsed))) {
+      const providerVal = parsed[providerId];
       if (!providerVal || typeof providerVal !== 'object' || Array.isArray(providerVal)) continue;
       const models = (providerVal as Data).models;
       if (!models || typeof models !== 'object' || Array.isArray(models)) continue;
@@ -312,7 +401,7 @@ function loadDiskModelsDevIndex(root?: string): MetadataIndex | undefined {
         if (!modelVal || typeof modelVal !== 'object' || Array.isArray(modelVal)) continue;
         const rec = modelVal as Data;
         const limit = rec.limit as Data | undefined;
-        const contextWindow = validPositiveInt(limit?.context, 1024);
+        const contextWindow = validPositiveInt(limit?.context, MIN_VALID_CONTEXT_WINDOW);
         const maxOutput = validPositiveInt(limit?.output, 256);
         const images = rec.images === true ? true : undefined;
         const reasoning = rec.reasoning === true ? true : undefined;
@@ -326,32 +415,45 @@ function loadDiskModelsDevIndex(root?: string): MetadataIndex | undefined {
           ...(reasoning !== undefined ? { reasoning } : {}),
           source: 'models_dev_cached',
         };
-        insertIntoIndex(index, providerId, modelId, meta);
+        insertProviderKeys(index, providerId, modelId, meta);
+        insertGlobalKeys(index, modelId, meta);
       }
     }
   } catch {
-    // Ignore malformed local cache; bundled Pi-AI and preset snapshots remain authoritative offline.
+    // Negative-cache malformed local snapshot for this (mtime, size, ino) so hot paths never re-parse it.
+    diskModelsDevCache.set(file, { ...stat, checkedAt: now, index: EMPTY_INDEX });
     return undefined;
   }
 
-  diskModelsDevCache.set(file, { ...stat, index });
-  return index;
+  diskModelsDevCache.set(file, { ...stat, checkedAt: now, index });
+  return index.byProvider.size > 0 ? index : undefined;
 }
 
-function lookupIndex(
+function lookupProviderIndex(
   index: MetadataIndex | undefined,
   providers: readonly string[],
-  exactModelId: string,
-  shortModelId: string,
-  allowGlobalFallback: boolean,
+  keys: readonly string[],
+): ResolvedModelMetadata | undefined {
+  if (!index || providers.length === 0) return undefined;
+  for (const prov of providers) {
+    for (const key of keys) {
+      const hit = index.byProvider.get(`${prov}:${key}`);
+      if (hit) return hit;
+    }
+  }
+  return undefined;
+}
+
+function lookupGlobalIndex(
+  index: MetadataIndex | undefined,
+  keys: readonly string[],
 ): ResolvedModelMetadata | undefined {
   if (!index) return undefined;
-  for (const prov of providers) {
-    const hit = index.byProvider.get(`${prov}:${exactModelId}`) ?? index.byProvider.get(`${prov}:${shortModelId}`);
+  for (const key of keys) {
+    const hit = index.byGlobal.get(key);
     if (hit) return hit;
   }
-  if (!allowGlobalFallback) return undefined;
-  return index.byGlobal.get(exactModelId) ?? index.byGlobal.get(shortModelId);
+  return undefined;
 }
 
 function mergeMetadataLayers(
@@ -389,7 +491,8 @@ function mergeMetadataLayers(
 
 /**
  * Resolves model metadata across the offline-first dynamic catalog stack:
- * L3 `models.dev` cached snapshot -> L4a bundled Pi-AI specs -> L4b bundled TideHand presets.
+ * 1. Provider-scoped exact matches across L3 (`models.dev`) -> L4a (`pi-ai`) -> L4b (`presets.json`).
+ * 2. Only when no provider-scoped match exists, falls back to official-first global matches across L3 -> L4a -> L4b.
  */
 export function resolveModelMetadata(params: {
   modelId: string;
@@ -398,9 +501,8 @@ export function resolveModelMetadata(params: {
   modelKey?: string;
   dataRoot?: string;
 }): ResolvedModelMetadata | undefined {
-  const exact = normalizeModelId(params.modelId);
-  if (!exact) return undefined;
-  const short = stripVendorPrefix(exact);
+  const keys = buildLookupKeys(params.modelId);
+  if (keys.length === 0) return undefined;
   const presetLower = params.presetId?.trim().toLowerCase();
   const isLocal = Boolean(
     (presetLower && LOCAL_PRESET_IDS.has(presetLower)) || (!presetLower && isLoopbackHost(params.baseUrl)),
@@ -408,11 +510,22 @@ export function resolveModelMetadata(params: {
   if (isLocal) return undefined;
 
   const providers = candidateProviders(params);
-  const l3 = lookupIndex(loadDiskModelsDevIndex(params.dataRoot), providers, exact, short, true);
-  const l4a = lookupIndex(getPiSpecsIndex(), providers, exact, short, true);
-  const l4b = lookupIndex(getPresetSpecsIndex(), providers, exact, short, true);
+  const l3Idx = loadDiskModelsDevIndex(params.dataRoot);
+  const l4aIdx = getPiSpecsIndex();
+  const l4bIdx = getPresetSpecsIndex();
 
-  return mergeMetadataLayers([l3, l4a, l4b]);
+  const providerScoped = mergeMetadataLayers([
+    lookupProviderIndex(l3Idx, providers, keys),
+    lookupProviderIndex(l4aIdx, providers, keys),
+    lookupProviderIndex(l4bIdx, providers, keys),
+  ]);
+  if (providerScoped) return providerScoped;
+
+  return mergeMetadataLayers([
+    lookupGlobalIndex(l3Idx, keys),
+    lookupGlobalIndex(l4aIdx, keys),
+    lookupGlobalIndex(l4bIdx, keys),
+  ]);
 }
 
 /**
@@ -486,14 +599,23 @@ export function resolveAutoCompactTargetTokens(
       : 0.8;
   const allowExtended = rawCompactPolicy.allowExtendedContextWindow === true;
   const modelWindow =
-    typeof rawModelWindow === 'number' && Number.isFinite(rawModelWindow) && rawModelWindow > 2048
+    typeof rawModelWindow === 'number' && Number.isFinite(rawModelWindow) && rawModelWindow >= MIN_VALID_CONTEXT_WINDOW
       ? rawModelWindow
       : DEFAULT_MODEL_CONTEXT_WINDOW;
   const effectiveWindow = modelWindow > 200_000 && !allowExtended ? 200_000 : modelWindow;
-  return Math.max(1024, Math.floor(effectiveWindow * threshold));
+  return Math.max(MIN_VALID_CONTEXT_WINDOW, Math.floor(effectiveWindow * threshold));
 }
 
-/** Test-only helper to clear the memoized disk metadata cache. */
+/** Invalidates the memoized on-disk metadata cache for a specific workspace root (or all roots). */
+export function invalidateDiskMetadataCache(root?: string): void {
+  if (root) {
+    diskModelsDevCache.delete(join(root, 'cache', 'pricing-catalog.json'));
+  } else {
+    diskModelsDevCache.clear();
+  }
+}
+
+/** Test-only alias to clear all memoized disk metadata cache entries. */
 export function clearDiskMetadataCache(): void {
   diskModelsDevCache.clear();
 }
