@@ -31,8 +31,11 @@ import { buildBotRuntimeSnapshots, type BotLiveRuntimeSummary } from './bot-obse
 import type { Attachments } from './attachments';
 import {
   appendRunReadFilePaths,
+  cleanupUnboundHandoffFiles,
+  finalizeStagedHandoffFiles,
   MAX_HANDOFF_FILES,
   mirrorChildDeliverablesToCaller,
+  recordSessionDelegationAttachments,
   stageOutboundHandoffFiles,
   type DelegationArtifactSummary,
   type ValidatedHandoffFile,
@@ -907,14 +910,18 @@ export function createCalls(
           ? bots.ensureSession(child.id, 'call', callPurposeRef, callSessionTitle, callOwnership)
           : undefined;
       const handoffFiles = options?.validatedHandoffFiles ?? [];
+      if (handoffFiles.length > 0 && child.kind === 'bot' && !activeAttachments) {
+        throw new HostError('TOOL_NOT_AVAILABLE', {
+          toolName: 'delegate_to_bot',
+          reason: 'Attachment storage is unavailable for cross-BOT file handoff.',
+        });
+      }
       const stagedHandoff =
         child.kind === 'bot' && callSessionId && handoffFiles.length > 0 && activeAttachments
           ? stageOutboundHandoffFiles({
               attachments: activeAttachments,
               files: handoffFiles,
               targetBotId: child.id,
-              targetSessionId: callSessionId,
-              parentRunId: execution.run.id,
               callerBotName: callerName,
               principalId: delegationScope.principalId,
             })
@@ -933,16 +940,19 @@ export function createCalls(
         });
       } catch (err) {
         if (stagedHandoff.length > 0 && activeAttachments && child.kind === 'bot') {
-          try {
-            activeAttachments.removeUnboundAttachments(
-              { kind: 'bot', id: child.id },
-              stagedHandoff.map((m) => m.id),
-            );
-          } catch {
-            /* ignore cleanup error */
-          }
+          cleanupUnboundHandoffFiles(activeAttachments, child.id, stagedHandoff);
         }
         throw err;
+      }
+      if (stagedHandoff.length > 0 && activeAttachments && child.kind === 'bot' && callSessionId) {
+        finalizeStagedHandoffFiles({
+          attachments: activeAttachments,
+          targetBotId: child.id,
+          staged: stagedHandoff,
+          acceptedInputRefs: run.request.inputRefs,
+          sessionId: callSessionId,
+          childRunId: run.id,
+        });
       }
       return store.put<Call>(table, {
         id: key,
@@ -1002,7 +1012,13 @@ export function createCalls(
       recordFlowStep(execution.prepared, row.stepId, row.required, childRun.status, childRun.error);
     }
     let artifacts: DelegationArtifactSummary[] = [];
-    if (child.kind === 'bot' && execution.run.request.executor.kind === 'bot' && activeAttachments) {
+    const canMirrorDeliverables = childRun.status === 'succeeded' || childRun.status === 'partial';
+    if (
+      canMirrorDeliverables &&
+      child.kind === 'bot' &&
+      execution.run.request.executor.kind === 'bot' &&
+      activeAttachments
+    ) {
       const delegationScope = resolveDelegationScope(execution.run);
       const callerSessionId =
         typeof execution.run.request.target.sessionId === 'string' && execution.run.request.target.sessionId.trim()
@@ -1021,6 +1037,14 @@ export function createCalls(
       artifacts = mirrored.artifacts;
       if (artifacts.length > 0) {
         appendRunReadFilePaths(execution, artifacts);
+      }
+      if (allowHostAttachmentPaths && mirrored.mirroredMetas.length > 0) {
+        recordSessionDelegationAttachments(
+          store,
+          execution.run.request.executor.id,
+          callerSessionId,
+          mirrored.mirroredMetas,
+        );
       }
     }
     return {

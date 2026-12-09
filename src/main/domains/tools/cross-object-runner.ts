@@ -67,6 +67,12 @@ export async function executeCrossObjectTool(params: {
     name === DELEGATE_TO_BOT_SPEC.name && Array.isArray(input.attachmentPaths)
       ? (input.attachmentPaths as string[])
       : [];
+  if (rawAttachmentPaths.length > 0 && !attachments) {
+    throw new HostError('TOOL_NOT_AVAILABLE', {
+      toolName: name,
+      reason: 'Attachment storage is unavailable for cross-BOT file handoff.',
+    });
+  }
   const validatedHandoffFiles: ValidatedHandoffFile[] =
     rawAttachmentPaths.length > 0
       ? await validateOutboundHandoffFiles({

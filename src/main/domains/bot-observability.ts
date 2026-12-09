@@ -98,7 +98,7 @@ export function isRunVisibleToPrincipal(store: Store, run: Run, principalPolicy?
   if (!isBotReadable(botMode)) return false;
 
   const runPrincipal = resolveRunPrincipalId(run);
-  if (runPrincipal === principalPolicy.principalId) return true;
+  if (runPrincipal === principalPolicy.id) return true;
 
   const sessionId = asString(run.request.target?.sessionId);
   if (!sessionId) return false;
@@ -149,6 +149,17 @@ export function resolveRunLastActivityAt(run?: Run, fallback?: number): number |
   return latest > 0 ? latest : undefined;
 }
 
+function extractFirstQuestionText(raw: unknown): string | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const item = entry as Data;
+    const text = cleanText(item.question ?? item.prompt ?? item.label, 240);
+    if (text) return text;
+  }
+  return undefined;
+}
+
 function projectAttentionRecord(store: Store, record: AttentionRecord): PendingAttentionSummary {
   const details: Data = record.details ?? {};
   const presentation = extractAttentionPresentation(details);
@@ -178,6 +189,7 @@ function projectAttentionRecord(store: Store, record: AttentionRecord): PendingA
     cleanText(presentation?.targetLabel, 240) ??
     cleanText(presentation?.risk?.reasons?.[0]?.fallback, 240) ??
     cleanText(details.question, 240) ??
+    extractFirstQuestionText(details.questions) ??
     cleanText(details.reason, 240) ??
     cleanText(details.destination, 240);
 

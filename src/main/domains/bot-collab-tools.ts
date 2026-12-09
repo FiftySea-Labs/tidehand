@@ -34,6 +34,8 @@ import {
 import type { Attachments } from './attachments';
 import {
   appendRunReadFilePaths,
+  cleanupUnboundHandoffFiles,
+  finalizeStagedHandoffFiles,
   MAX_HANDOFF_FILES,
   mirrorChildDeliverablesToCaller,
   stageOutboundHandoffFiles,
@@ -373,8 +375,9 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
         ? buildPendingAttentionSummary(store, task.childRunId, pendingAttentionRecords)
         : undefined;
       const isWaiting = status === 'waiting_approval' || status === 'waiting_input' || Boolean(pendingAttention);
+      const canMirrorDeliverables = status === 'succeeded' || status === 'partial';
       let artifacts = task.artifacts;
-      if (isTerminal && attachments && (!artifacts || artifacts.length === 0)) {
+      if (canMirrorDeliverables && attachments && (!artifacts || artifacts.length === 0)) {
         const mirrored = mirrorChildDeliverablesToCaller({
           store,
           attachments,
@@ -578,6 +581,12 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
     const childRef: ObjectRef = { kind: 'bot', id: targetBot.id };
     calls.lineage(execution, childRef);
 
+    if (parsed.attachmentPaths && parsed.attachmentPaths.length > 0 && !attachments) {
+      throw new HostError('TOOL_NOT_AVAILABLE', {
+        toolName: name,
+        reason: 'Attachment storage is unavailable for cross-BOT file handoff.',
+      });
+    }
     const validatedHandoffFiles =
       parsed.attachmentPaths && parsed.attachmentPaths.length > 0
         ? await validateOutboundHandoffFiles({
@@ -653,8 +662,6 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
             attachments,
             files: validatedHandoffFiles,
             targetBotId: targetBot.id,
-            targetSessionId: callSessionId,
-            parentRunId: run.id,
             callerBotName,
             principalId: callerScope.principalId,
           })
@@ -674,16 +681,19 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
       });
     } catch (err) {
       if (stagedHandoff.length > 0 && attachments) {
-        try {
-          attachments.removeUnboundAttachments(
-            { kind: 'bot', id: targetBot.id },
-            stagedHandoff.map((m) => m.id),
-          );
-        } catch {
-          /* ignore cleanup error */
-        }
+        cleanupUnboundHandoffFiles(attachments, targetBot.id, stagedHandoff);
       }
       throw err;
+    }
+    if (stagedHandoff.length > 0 && attachments) {
+      finalizeStagedHandoffFiles({
+        attachments,
+        targetBotId: targetBot.id,
+        staged: stagedHandoff,
+        acceptedInputRefs: childRun.request.inputRefs,
+        sessionId: callSessionId,
+        childRunId: childRun.id,
+      });
     }
     const existingTask = store
       .list<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE)

@@ -17,12 +17,14 @@ import { basename } from 'node:path';
 import { HostError, type AttachmentMeta, type Execution, type Item, type Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import type { PrincipalAclPolicy } from '../remote/acl';
+import { queryMirroredAttachmentsForRun } from '../storage/indexed-queries';
 import { resolveAuthorizedFileForExport } from './attach-file-tool';
 import { MAX_ATTACHMENT_BYTES, type Attachments } from './attachments';
 import type { ReadGrantRow } from './workspace/path-policy';
 
 export const MAX_HANDOFF_FILES = 10;
 export const MAX_HANDOFF_TOTAL_BYTES = 50 * 1024 * 1024; // 50 MiB
+const MAX_SESSION_DELEGATION_ATTACHMENTS = 12;
 
 export interface ValidatedHandoffFile {
   requestedPath: string;
@@ -94,19 +96,19 @@ export async function validateOutboundHandoffFiles(params: {
 
 /**
  * Reads validated files with `O_NOFOLLOW` TOCTOU verification and stages them
- * as target-BOT-owned attachments bound to `targetSessionId`. Cleans up any
- * partial staged blobs on failure.
+ * as **unbound** target-BOT-owned attachments (without `sessionId`/`runId`) so
+ * any mid-batch failure or downstream `runs.start` failure rolls back cleanly
+ * via `removeUnboundAttachments`. Call `finalizeStagedHandoffFiles` after
+ * `runs.start` succeeds to bind accepted attachments to the child run/session.
  */
 export function stageOutboundHandoffFiles(params: {
   attachments: Attachments;
   files: readonly ValidatedHandoffFile[];
   targetBotId: string;
-  targetSessionId: string;
-  parentRunId: string;
   callerBotName: string;
   principalId: string;
 }): AttachmentMeta[] {
-  const { attachments, files, targetBotId, targetSessionId, parentRunId, callerBotName, principalId } = params;
+  const { attachments, files, targetBotId, callerBotName, principalId } = params;
   if (files.length === 0) return [];
 
   const targetOwner = { kind: 'bot' as const, id: targetBotId };
@@ -144,8 +146,6 @@ export function stageOutboundHandoffFiles(params: {
       }
 
       const meta = attachments.stageBytes(targetOwner, file.name, bytes, undefined, {
-        sessionId: targetSessionId,
-        runId: parentRunId,
         uploadedByPrincipalId: principalId,
         origin: 'upload',
         caption: `Handed off by ${callerBotName}`.slice(0, 240),
@@ -154,17 +154,54 @@ export function stageOutboundHandoffFiles(params: {
     }
     return staged;
   } catch (err) {
-    if (staged.length > 0) {
-      try {
-        attachments.removeUnboundAttachments(
-          targetOwner,
-          staged.map((item) => item.id),
-        );
-      } catch {
-        /* ignore cleanup failure */
-      }
-    }
+    cleanupUnboundHandoffFiles(attachments, targetBotId, staged);
     throw err;
+  }
+}
+
+/** Removes unbound staged handoff attachments (records + blobs) on failure or replay. */
+export function cleanupUnboundHandoffFiles(
+  attachments: Attachments,
+  targetBotId: string,
+  staged: readonly AttachmentMeta[],
+): void {
+  if (staged.length === 0) return;
+  try {
+    attachments.removeUnboundAttachments(
+      { kind: 'bot', id: targetBotId },
+      staged.map((item) => item.id),
+    );
+  } catch {
+    /* ignore cleanup failure */
+  }
+}
+
+/**
+ * Second phase of outbound file handoff: binds staged attachments adopted by
+ * `childRunInputRefs` to `(sessionId, childRunId)` and immediately purges any
+ * un-adopted attachments (e.g., on idempotent `requestId` replays).
+ */
+export function finalizeStagedHandoffFiles(params: {
+  attachments: Attachments;
+  targetBotId: string;
+  staged: readonly AttachmentMeta[];
+  acceptedInputRefs?: readonly string[];
+  sessionId: string;
+  childRunId: string;
+}): void {
+  const { attachments, targetBotId, staged, acceptedInputRefs, sessionId, childRunId } = params;
+  if (staged.length === 0) return;
+  const accepted = new Set(acceptedInputRefs ?? []);
+  const unused: AttachmentMeta[] = [];
+  for (const meta of staged) {
+    if (accepted.has(meta.id)) {
+      attachments.updateMetadata(meta.id, { sessionId, runId: childRunId });
+    } else {
+      unused.push(meta);
+    }
+  }
+  if (unused.length > 0) {
+    cleanupUnboundHandoffFiles(attachments, targetBotId, unused);
   }
 }
 
@@ -191,11 +228,9 @@ export function mirrorChildDeliverablesToCaller(params: {
   if (deliverables.length === 0) return { artifacts: [], mirroredMetas: [] };
 
   const callerOwner = { kind: 'bot' as const, id: callerBotId };
-  const existingMirrors = store
-    .list<AttachmentMeta>(STORE_TABLES.attachments)
-    .filter(
-      (row) => row.botId === callerBotId && row.runId === childRunId && typeof row.originalAttachmentId === 'string',
-    );
+  const existingMirrors = queryMirroredAttachmentsForRun<AttachmentMeta>(store, callerBotId, childRunId).filter(
+    (row) => typeof row.originalAttachmentId === 'string',
+  );
   const existingBySourceId = new Map(existingMirrors.map((row) => [row.originalAttachmentId!, row]));
 
   const artifacts: DelegationArtifactSummary[] = [];
@@ -267,4 +302,66 @@ export function appendRunReadFilePaths(execution: Execution, artifacts: readonly
     ...execution.prepared.metadata,
     runReadFilePaths: merged,
   };
+}
+
+/**
+ * Records mirrored deliverable attachment IDs on the caller's session record
+ * (capped at 12 newest) so synchronous `delegate_to_bot` artifacts remain
+ * readable in subsequent turns of the same owner conversation.
+ */
+export function recordSessionDelegationAttachments(
+  store: Store,
+  callerBotId: string,
+  callerSessionId: string | undefined,
+  mirroredMetas: readonly AttachmentMeta[],
+): void {
+  if (!callerSessionId || mirroredMetas.length === 0) return;
+  const session = store.get<Item & { botId?: string; delegationAttachmentIds?: string[] }>(
+    STORE_TABLES.bot_sessions,
+    callerSessionId,
+  );
+  if (!session || session.botId !== callerBotId) return;
+  const existing = Array.isArray(session.delegationAttachmentIds)
+    ? session.delegationAttachmentIds.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    : [];
+  const nextIds = [...new Set([...mirroredMetas.map((m) => m.id), ...existing])].slice(
+    0,
+    MAX_SESSION_DELEGATION_ATTACHMENTS,
+  );
+  store.put(STORE_TABLES.bot_sessions, {
+    ...session,
+    delegationAttachmentIds: nextIds,
+  });
+}
+
+/**
+ * Appends prior session message attachments and mirrored synchronous delegation
+ * attachment IDs into `targetIds` without duplicates, capped at `maxCount`.
+ */
+export function collectSessionAttachmentIds(
+  messages: ReadonlyArray<{ attachments?: ReadonlyArray<{ id?: string }> }>,
+  delegationAttachmentIds: readonly string[] | undefined,
+  targetIds: string[],
+  maxCount = 24,
+): void {
+  const seen = new Set(targetIds);
+  for (let i = messages.length - 1; i >= 0 && targetIds.length < maxCount; i--) {
+    const msgAtts = messages[i]?.attachments;
+    if (!msgAtts?.length) continue;
+    for (const att of msgAtts) {
+      if (att?.id && !seen.has(att.id)) {
+        seen.add(att.id);
+        targetIds.push(att.id);
+        if (targetIds.length >= maxCount) return;
+      }
+    }
+  }
+  if (!Array.isArray(delegationAttachmentIds)) return;
+  for (const attId of delegationAttachmentIds) {
+    if (targetIds.length >= maxCount) return;
+    if (typeof attId === 'string' && attId.trim() && !seen.has(attId)) {
+      seen.add(attId);
+      targetIds.push(attId);
+    }
+  }
 }

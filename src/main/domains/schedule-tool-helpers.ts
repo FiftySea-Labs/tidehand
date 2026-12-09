@@ -201,6 +201,17 @@ export function ownsSchedule(run: Run, rule: ScheduleRuleRecord): boolean {
   );
 }
 
+/**
+ * Returns true when mutating `rule` affects another BOT or a Flow (even if the
+ * caller BOT originally created that rule via `schedule_create`). Cross-object
+ * mutations always require non-bypassable privilege-escalation confirmation.
+ */
+export function isCrossObjectScheduleRule(run: Run, rule: ScheduleRuleRecord): boolean {
+  const { kind, id } = run.request.executor;
+  if (kind !== 'bot') return !ownsSchedule(run, rule);
+  return !ownsSchedule(run, rule) || rule.mode === 'flow' || rule.targetId !== id;
+}
+
 export function isOwnerInteractiveBotTurn(run: Run, principalPolicy?: PrincipalAclPolicy): boolean {
   if (run.request.executor.kind !== 'bot') return false;
   if (run.request.trigger !== 'bot_message') return false;

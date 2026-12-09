@@ -400,12 +400,33 @@ const ACTIVE_RUN_STATUSES = [
   'cancelling',
 ] as const;
 
-/** Queries all currently non-terminal runs via `idx_records_runs_status_created`. */
+/**
+ * Queries all currently non-terminal runs via per-status equality seeks on
+ * `idx_records_runs_status_created` (avoiding SQLite `IN (...) ORDER BY` full-scope
+ * scans and `TEMP B-TREE` sorts on large `runs` tables).
+ */
 export function queryActiveRuns(store: Store): Run[] {
-  return executeIndexedQuery<Run>(store, {
-    scope: STORE_TABLES.runs,
-    where: [{ op: 'in', path: 'status', values: ACTIVE_RUN_STATUSES }],
-    orderBy: [{ path: 'createdAt', dir: 'DESC' }],
+  const results: Run[] = [];
+  for (const status of ACTIVE_RUN_STATUSES) {
+    const rows = executeIndexedQuery<Run>(store, {
+      scope: STORE_TABLES.runs,
+      where: [{ op: 'eq', path: 'status', value: status, sqlLiteral: true }],
+      orderBy: [{ path: 'createdAt', dir: 'DESC' }],
+    });
+    if (rows.length > 0) results.push(...rows);
+  }
+  results.sort((a, b) => b.createdAt - a.createdAt);
+  return results;
+}
+
+/** Queries mirrored attachments already staged for `(botId, runId)` with SQLite-side filtering. */
+export function queryMirroredAttachmentsForRun<T extends Item>(store: Store, botId: string, runId: string): T[] {
+  return executeIndexedQuery<T>(store, {
+    scope: STORE_TABLES.attachments,
+    where: [
+      { op: 'eq', path: 'botId', value: botId },
+      { op: 'eq', path: 'runId', value: runId },
+    ],
   });
 }
 

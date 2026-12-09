@@ -17,9 +17,12 @@ import type { AttentionRecord } from '../runtime/attention';
 import { createRuntime } from '../runtime/runs';
 import { openWorkspace } from '../storage/sqlite';
 import { recordRunDeliverableAttachment } from './attach-file-tool';
+import { createAttachments } from './attachments';
+import { buildPendingAttentionSummary, isRunVisibleToPrincipal } from './bot-observability';
+import { finalizeStagedHandoffFiles, stageOutboundHandoffFiles } from './delegation-artifacts';
 import { createDomains } from './index';
 import { formatWorkspaceRosterPrompt } from './object-calls';
-import type { ScheduleRuleRecord } from './schedule-tools';
+import { scheduleSpecsForRun, type ScheduleRuleRecord } from './schedule-tools';
 import { TOOL_CALL_NAME } from './tool-registry';
 
 function makeFakeExecution(
@@ -306,8 +309,8 @@ test('P0-2: schedule run outcome join, deleted/prefix disambiguation, object_cal
     }) as Item & { id: string; version: number };
     domains.handlers['flows.archive']!({ flowId: flowSaved.id, expectedVersion: flowSaved.version });
 
-    const activeSchedId = '7ddf7348-0290-406d-86fb-22ad374b6f3f';
-    const deletedFlowSchedId = '859d16ce-eac9-4111-9edf-7b35e1c46d99';
+    const activeSchedId = '10000001-0000-4000-8000-000000000001';
+    const deletedFlowSchedId = '20000002-0000-4000-8000-000000000002';
     const ambigA = 'abcdef12-1111-4000-8000-000000000001';
     const ambigB = 'abcdef12-2222-4000-8000-000000000002';
 
@@ -441,7 +444,7 @@ test('P0-2: schedule run outcome join, deleted/prefix disambiguation, object_cal
     // 2. schedule_get resolves unique 8-char prefix on deleted rule without throwing SCHEDULE_NOT_FOUND.
     const deletedByPrefix = (await domains.callTool(ownerExec, 'att-p02', 'tc-get-prefix', TOOL_CALL_NAME, {
       name: 'schedule_get',
-      arguments: { scheduleId: '859d16ce' },
+      arguments: { scheduleId: '20000002' },
     })) as { deleted?: boolean; matchedByPrefix?: boolean; schedule: { id: string; targetArchived?: boolean } };
     assert.equal(deletedByPrefix.deleted, true);
     assert.equal(deletedByPrefix.matchedByPrefix, true);
@@ -463,7 +466,7 @@ test('P0-2: schedule run outcome join, deleted/prefix disambiguation, object_cal
       () =>
         domains.callTool(ownerExec, 'att-p02', 'tc-mut-prefix', TOOL_CALL_NAME, {
           name: 'schedule_set_enabled',
-          arguments: { scheduleId: '7ddf7348', enabled: false },
+          arguments: { scheduleId: '10000001', enabled: false },
         }),
       (err: unknown) =>
         err instanceof HostError &&
@@ -586,7 +589,7 @@ test('P0-2: schedule run outcome join, deleted/prefix disambiguation, object_cal
       () =>
         domains.callTool(memberExec, 'att-m-p02', 'tc-m-prefix', TOOL_CALL_NAME, {
           name: 'schedule_get',
-          arguments: { scheduleId: '859d16ce' },
+          arguments: { scheduleId: '20000002' },
         }),
       (err: unknown) => err instanceof HostError && err.code === 'SCHEDULE_NOT_FOUND',
     );
@@ -618,7 +621,7 @@ test('P1-1: owner 1:1 cross-BOT schedule management enforces mandatory confirmat
     }) as Item & { id: string };
 
     // UI-created schedule on Target Bot (createdBy is undefined!).
-    const targetSchedId = '7ddf7348-0290-406d-86fb-22ad374b6f3f';
+    const targetSchedId = '10000001-0000-4000-8000-000000000001';
     store.put<ScheduleRuleRecord>('schedules', {
       id: targetSchedId,
       version: 1,
@@ -927,12 +930,383 @@ test('P1-2b: synchronous delegate_to_bot hands off outbound attachmentPaths and 
       botId: botCoord.id,
       requestId: 'req-p12b-parent',
       text: botAnalyst.id,
-    }) as { runId: string };
+    }) as { runId: string; sessionId: string };
 
     const settled = await runtime.runs.wait(sent.runId);
     assert.equal(settled.status, 'succeeded');
     assert.match(childReceivedBriefText, /CONFIDENTIAL_BRIEF_PAYLOAD_42/);
     assert.match(parentReadMirroredArtifact, /All clear from Analyst/);
+
+    // Multi-turn persistence (P1-6): mirrored sync deliverable stays readable on a follow-up turn.
+    const nextRun = runtime.runs.start({
+      requestId: 'req-p12b-turn2',
+      trigger: 'bot_message',
+      executor: { kind: 'bot', id: botCoord.id },
+      target: { sessionId: sent.sessionId },
+      input: { text: 'Quote line 1 of sync-findings.txt again' },
+    });
+    const nextPrepared = await domains.prepare(nextRun);
+    const nextReadPaths = (nextPrepared.metadata?.runReadFilePaths as string[] | undefined) ?? [];
+    assert.ok(
+      nextReadPaths.some((p) => p.includes('attachment-views') && p.endsWith('sync-findings.txt')),
+      'Follow-up turn must retain read-only access to mirrored sync delegation deliverables',
+    );
+  } finally {
+    await runtime.shutdown();
+    await domains.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('CR regressions: cross-object createdBy floor, unbound rollback, M18 principal id, non-owner object_call, update guards, and multi-question attention', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-cr-reg-'));
+  const store = openWorkspace(dir);
+  const aclStore = createRemoteAclStore(store);
+  const runtime = createRuntime(store);
+  const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dir, aclStore });
+
+  try {
+    const botA = domains.handlers['bots.save']!({
+      name: 'Bot A',
+      role: 'Trusted coordinator',
+      permissionPolicy: 'trusted',
+    }) as Item & { id: string; name: string; workspacePath: string };
+    const botB = domains.handlers['bots.save']!({
+      name: 'Bot B',
+      role: 'Target specialist',
+      permissionPolicy: 'ask',
+    }) as Item & { id: string; name: string; workspacePath: string };
+    const lowRiskFlow = domains.handlers['flows.save']!({
+      definition: {
+        name: 'Quiet Digest Flow',
+        goal: 'Summarize notes',
+        steps: [{ id: 's1', kind: 'instruction', instruction: 'Summarize' }],
+        output: 'summary',
+      },
+    }) as Item & { id: string };
+
+    const sessA = domains.handlers['conversations.create']!({ botId: botA.id, title: 'Owner 1:1' }) as Item & {
+      id: string;
+    };
+    const sessB = domains.handlers['conversations.create']!({ botId: botB.id, title: 'Bot B Daily' }) as Item & {
+      id: string;
+    };
+
+    // Seed a schedule targeting Bot B that was CREATED BY Bot A (createdBy === Bot A), plus a Flow schedule created by Bot A.
+    const createdByASchedForB = '30000001-0000-4000-8000-000000000001';
+    const createdByASchedForFlow = '30000002-0000-4000-8000-000000000002';
+    const deletedOtherBotSched = '30000003-0000-4000-8000-000000000003';
+    store.put<ScheduleRuleRecord>('schedules', {
+      id: createdByASchedForB,
+      version: 1,
+      owner: { kind: 'bot', id: botB.id },
+      createdBy: { kind: 'bot', id: botA.id },
+      name: 'Bot B Morning',
+      mode: 'bot',
+      targetId: botB.id,
+      sessionId: sessB.id,
+      instruction: 'Check metrics',
+      enabled: true,
+      silentByDefault: true,
+      urgent: true,
+      frequency: 'daily',
+      time: '08:00',
+      timeZone: 'UTC',
+      nextAt: Date.now() + 3600_000,
+    });
+    store.put<ScheduleRuleRecord>('schedules', {
+      id: createdByASchedForFlow,
+      version: 1,
+      owner: { kind: 'bot', id: botA.id },
+      createdBy: { kind: 'bot', id: botA.id },
+      name: 'Flow Daily',
+      mode: 'flow',
+      targetId: lowRiskFlow.id,
+      input: {},
+      enabled: true,
+      frequency: 'daily',
+      time: '09:00',
+      timeZone: 'UTC',
+      nextAt: Date.now() + 3600_000,
+    });
+    store.put<ScheduleRuleRecord>('schedules', {
+      id: deletedOtherBotSched,
+      version: 2,
+      owner: { kind: 'bot', id: botB.id },
+      name: 'Secret Deleted Job',
+      mode: 'bot',
+      targetId: botB.id,
+      instruction: 'Secret',
+      enabled: false,
+      deleted: true,
+      frequency: 'daily',
+      time: '10:00',
+      timeZone: 'UTC',
+    });
+
+    const ownerRunA = runtime.runs.start({
+      requestId: 'req-cr-owner-a',
+      trigger: 'bot_message',
+      executor: { kind: 'bot', id: botA.id },
+      target: { sessionId: sessA.id },
+      input: { text: 'Manage schedules' },
+    });
+    const ownerPrepA = await domains.prepare(ownerRunA);
+    const approvals: Data[] = [];
+    const ownerExecA = makeFakeExecution(ownerRunA, ownerPrepA, async (_kind, details) => {
+      approvals.push(details);
+      return { decision: 'allow' };
+    });
+
+    // 1. [P1-5] Cross-BOT schedule_update with bindToCurrentSession: false MUST throw INVALID_FIELD and keep sessionId intact.
+    await assert.rejects(
+      () =>
+        domains.callTool(ownerExecA, 'att-cr', 'tc-unbind-b', TOOL_CALL_NAME, {
+          name: 'schedule_update',
+          arguments: { scheduleId: createdByASchedForB, bindToCurrentSession: false },
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'INVALID_FIELD',
+    );
+    assert.equal(store.get<ScheduleRuleRecord>('schedules', createdByASchedForB)?.sessionId, sessB.id);
+
+    // 2. [P0-1 + P1-5] Even in trusted mode with createdBy === Bot A, schedule_update on Bot B MUST require
+    //    non-bypassable privilege_escalation approval AND preserve createdBy / silentByDefault / urgent.
+    approvals.length = 0;
+    await domains.callTool(ownerExecA, 'att-cr', 'tc-upd-b', TOOL_CALL_NAME, {
+      name: 'schedule_update',
+      arguments: { scheduleId: createdByASchedForB, time: '08:30' },
+    });
+    assert.equal(approvals.length, 1);
+    assert.equal(approvals[0]?.safetyFloorCategory, 'privilege_escalation');
+    assert.equal(approvals[0]?.nonBypassableOnTrustedUpgrade, true);
+    assert.match(String(approvals[0]?.argumentSummary ?? ''), /"crossObject":true/);
+    const updatedB = store.get<ScheduleRuleRecord>('schedules', createdByASchedForB)!;
+    assert.equal(updatedB.createdBy?.id, botA.id);
+    assert.equal(updatedB.silentByDefault, true);
+    assert.equal(updatedB.urgent, true);
+    assert.equal(updatedB.sessionId, sessB.id);
+
+    // 3. [P0-1] Even in trusted mode with createdBy === Bot A, pausing & deleting Bot B's or Flow's schedule
+    //    MUST require non-bypassable privilege_escalation approval (0 silent bypasses).
+    approvals.length = 0;
+    await domains.callTool(ownerExecA, 'att-cr', 'tc-pause-b', TOOL_CALL_NAME, {
+      name: 'schedule_set_enabled',
+      arguments: { scheduleId: createdByASchedForB, enabled: false },
+    });
+    assert.equal(approvals.length, 1);
+    assert.equal(approvals[0]?.safetyFloorCategory, 'privilege_escalation');
+    assert.equal(approvals[0]?.nonBypassableOnTrustedUpgrade, true);
+
+    approvals.length = 0;
+    await domains.callTool(ownerExecA, 'att-cr', 'tc-pause-flow', TOOL_CALL_NAME, {
+      name: 'schedule_set_enabled',
+      arguments: { scheduleId: createdByASchedForFlow, enabled: false },
+    });
+    assert.equal(approvals.length, 1);
+    assert.equal(approvals[0]?.safetyFloorCategory, 'privilege_escalation');
+    assert.equal(approvals[0]?.nonBypassableOnTrustedUpgrade, true);
+
+    approvals.length = 0;
+    await domains.callTool(ownerExecA, 'att-cr', 'tc-del-b', TOOL_CALL_NAME, {
+      name: 'schedule_delete',
+      arguments: { scheduleId: createdByASchedForB },
+    });
+    assert.equal(approvals.length, 1);
+    assert.equal(approvals[0]?.safetyFloorCategory, 'privilege_escalation');
+    assert.equal(approvals[0]?.nonBypassableOnTrustedUpgrade, true);
+
+    approvals.length = 0;
+    await domains.callTool(ownerExecA, 'att-cr', 'tc-del-flow', TOOL_CALL_NAME, {
+      name: 'schedule_delete',
+      arguments: { scheduleId: createdByASchedForFlow },
+    });
+    assert.equal(approvals.length, 1);
+    assert.equal(approvals[0]?.safetyFloorCategory, 'privilege_escalation');
+    assert.equal(approvals[0]?.nonBypassableOnTrustedUpgrade, true);
+
+    // 4. [P0-4] Non-owner with canToggleSchedules=true MUST NOT receive schedule_set_enabled during object_call,
+    //    and direct invocation of schedule_set_enabled on object_call MUST fail with TOOL_NOT_AVAILABLE.
+    const alicePolicy = aclStore.savePrincipal({
+      displayName: 'Alice',
+      preset: 'family',
+      bots: { grants: { [botA.id]: 'chat_shared', [botB.id]: 'chat_shared' } },
+      flows: { defaultMode: 'none', canToggleSchedules: true },
+    });
+    const nonOwnerObjectCallRun = runtime.runs.start({
+      requestId: 'req-cr-nonowner-objcall',
+      trigger: 'object_call',
+      executor: { kind: 'bot', id: botB.id },
+      target: { sessionId: sessB.id },
+      input: { text: 'Check schedule' },
+      origin: { principalId: alicePolicy.id },
+    });
+    const nonOwnerObjSpecs = scheduleSpecsForRun(nonOwnerObjectCallRun, alicePolicy).map((s) => s.name);
+    assert.deepEqual(nonOwnerObjSpecs, ['schedule_list', 'schedule_get']);
+    const nonOwnerObjPrep = await domains.prepare(nonOwnerObjectCallRun);
+    const nonOwnerObjExec = makeFakeExecution(nonOwnerObjectCallRun, nonOwnerObjPrep, async () => ({
+      decision: 'allow',
+    }));
+    await assert.rejects(
+      () =>
+        domains.callTool(nonOwnerObjExec, 'att-cr', 'tc-nonowner-obj-toggle', TOOL_CALL_NAME, {
+          name: 'schedule_set_enabled',
+          arguments: { scheduleId: deletedOtherBotSched, enabled: true },
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_NOT_AVAILABLE',
+    );
+
+    // 5. [P1-7] Unauthorized caller on a deleted schedule (has canToggleSchedules=true so tool is registered,
+    //    but botB is read_only) MUST receive ACL_FORBIDDEN, never SCHEDULE_DELETED.
+    const readonlyAlicePolicy = aclStore.savePrincipal({
+      displayName: 'Alice RO',
+      preset: 'family',
+      bots: { grants: { [botB.id]: 'read_only' } },
+      flows: { defaultMode: 'none', canToggleSchedules: true },
+    });
+    const roSess = domains.handlers['conversations.create']!({
+      botId: botB.id,
+      title: 'Alice RO',
+      ownerPrincipalId: readonlyAlicePolicy.id,
+      visibility: 'private',
+    }) as Item & { id: string };
+    const roRun = runtime.runs.start({
+      requestId: 'req-cr-ro-del',
+      trigger: 'bot_message',
+      executor: { kind: 'bot', id: botB.id },
+      target: { sessionId: roSess.id },
+      input: { text: 'Toggle deleted' },
+      origin: { principalId: readonlyAlicePolicy.id },
+    });
+    const roPrep = await domains.prepare(roRun);
+    const roExec = makeFakeExecution(roRun, roPrep, async () => ({ decision: 'allow' }));
+    await assert.rejects(
+      () =>
+        domains.callTool(roExec, 'att-cr', 'tc-ro-del-toggle', TOOL_CALL_NAME, {
+          name: 'schedule_set_enabled',
+          arguments: { scheduleId: deletedOtherBotSched, enabled: true },
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'ACL_FORBIDDEN',
+    );
+
+    // 6. [P0-3] isRunVisibleToPrincipal MUST match principalPolicy.id for non-owner group_message runs.
+    const aliceGroupRun: Run = {
+      id: 'run-alice-group-cr',
+      request: {
+        requestId: 'req-alice-group-cr',
+        trigger: 'group_message',
+        executor: { kind: 'bot', id: botA.id },
+        target: { groupChatId: 'gc-1', sessionId: 'gs-1' },
+        input: { text: 'Hi group' },
+        origin: { principalId: alicePolicy.id },
+      },
+      status: 'running',
+      lastSeq: 0,
+      text: '',
+      steps: [],
+      createdAt: Date.now(),
+    };
+    const ownerGroupRun: Run = {
+      ...aliceGroupRun,
+      id: 'run-owner-group-cr',
+      request: { ...aliceGroupRun.request, origin: { principalId: 'owner' } },
+    };
+    assert.equal(isRunVisibleToPrincipal(store, aliceGroupRun, alicePolicy), true);
+    assert.equal(isRunVisibleToPrincipal(store, ownerGroupRun, alicePolicy), false);
+
+    // 7. [P2-11] buildPendingAttentionSummary falls back to details.questions[0].question for multi-question ask_user.
+    const multiQRunId = 'run-multi-q-cr';
+    store.put<AttentionRecord>('attention_requests', {
+      id: 'att-multi-q-cr',
+      version: 1,
+      runId: multiQRunId,
+      kind: 'input',
+      status: 'pending',
+      details: {
+        type: 'ask_user',
+        questions: [{ id: 'q1', question: 'Which environment should we deploy to?' }],
+      },
+      createdAt: Date.now(),
+    });
+    const multiQSummary = buildPendingAttentionSummary(store, multiQRunId);
+    assert.equal(multiQSummary?.summary, 'Which environment should we deploy to?');
+
+    // 8. [P0-2 + P2-9] Two-phase unbound staging rolls back cleanly on mid-batch failure AND idempotent replay.
+    const attachments = createAttachments(store, dir);
+    mkdirSync(botA.workspacePath, { recursive: true });
+    const goodFile = join(botA.workspacePath, 'good.txt');
+    writeFileSync(goodFile, 'hello handoff\n', 'utf8');
+    const missingFile = join(botA.workspacePath, 'does-not-exist.txt');
+
+    await assert.rejects(
+      () =>
+        Promise.resolve().then(() =>
+          stageOutboundHandoffFiles({
+            attachments,
+            files: [
+              { requestedPath: 'good.txt', realPath: goodFile, name: 'good.txt', bytes: 14 },
+              { requestedPath: 'does-not-exist.txt', realPath: missingFile, name: 'does-not-exist.txt', bytes: 10 },
+            ],
+            targetBotId: botB.id,
+            callerBotName: botA.name,
+            principalId: 'owner',
+          }),
+        ),
+      (err: unknown) => err instanceof HostError && err.code === 'RESOURCE_UNREADABLE',
+    );
+    const remainingAfterPartialFail = store.list<AttachmentMeta>('attachments').filter((a) => a.botId === botB.id);
+    assert.equal(remainingAfterPartialFail.length, 0, 'Mid-batch staging failure must leave zero attachment rows');
+
+    // Stage one file, simulate idempotent replay where acceptedInputRefs does NOT contain the new staged ID.
+    const stagedReplay = stageOutboundHandoffFiles({
+      attachments,
+      files: [{ requestedPath: 'good.txt', realPath: goodFile, name: 'good.txt', bytes: 14 }],
+      targetBotId: botB.id,
+      callerBotName: botA.name,
+      principalId: 'owner',
+    });
+    assert.equal(stagedReplay.length, 1);
+    assert.equal(attachments.blobExists(stagedReplay[0]!.id), true);
+    finalizeStagedHandoffFiles({
+      attachments,
+      targetBotId: botB.id,
+      staged: stagedReplay,
+      acceptedInputRefs: ['some-earlier-run-att-id'],
+      sessionId: sessB.id,
+      childRunId: 'child-replay-run',
+    });
+    assert.equal(store.get('attachments', stagedReplay[0]!.id), undefined);
+    assert.equal(attachments.blobExists(stagedReplay[0]!.id), false);
+
+    // 9. [P1-6] Failed child run deliverables MUST NOT be mirrored by get_bot_task.
+    const failedTask = (await domains.callTool(ownerExecA, 'att-cr', 'tc-start-fail-child', TOOL_CALL_NAME, {
+      name: 'start_bot_task',
+      arguments: { botId: botB.id, request: 'Will fail after attaching' },
+    })) as { taskId: string; childRunId: string };
+    const failChildRun = runtime.runs.get(failedTask.childRunId)!;
+    const failChildPrep = await domains.prepare(failChildRun);
+    const leakedDraft = domains.stageRunAttachment!(failChildRun, {
+      name: 'half-baked.csv',
+      mimeType: 'text/csv',
+      bytes: Buffer.from('partial,data\n', 'utf8'),
+      origin: 'deliverable',
+    });
+    recordRunDeliverableAttachment(store, failChildRun.id, leakedDraft);
+    const settledFailed: Run = {
+      ...failChildRun,
+      status: 'failed',
+      error: 'MODEL_ERROR',
+      text: 'Partial text',
+      endedAt: Date.now(),
+    };
+    store.put<Run>('runs', settledFailed);
+    domains.settle(settledFailed, failChildPrep);
+    const pollFailed = (await domains.callTool(ownerExecA, 'att-cr', 'tc-poll-failed', TOOL_CALL_NAME, {
+      name: 'get_bot_task',
+      arguments: { taskId: failedTask.taskId },
+    })) as { task: { status: string; artifacts?: unknown[] } };
+    assert.equal(pollFailed.task.status, 'failed');
+    assert.equal(pollFailed.task.artifacts, undefined, 'Failed child run must not mirror deliverables');
   } finally {
     await runtime.shutdown();
     await domains.close();

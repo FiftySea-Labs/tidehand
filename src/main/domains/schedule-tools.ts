@@ -31,6 +31,7 @@ import {
   assertWritableRule,
   formatOccurrenceWithRun,
   getActiveRule,
+  isCrossObjectScheduleRule,
   isScheduleAccessibleToPrincipal,
   localTimeZone,
   optionalTimingFields,
@@ -131,6 +132,15 @@ export function scheduleSpecsForRun(run: Run, principalPolicy?: PrincipalAclPoli
   }
   // SEC-03: External IM non-owner guests and external IM group chats must not read or mutate schedules.
   if (isNonOwnerChannelOrigin(run.request.origin) || isExternalGroupChannel(run)) return [];
+  // Read-only triggers (flow runs, delegated object calls, read-only proactive check-ins)
+  // never receive mutating schedule tools, regardless of whether the caller is owner or shared member.
+  if (
+    run.request.executor.kind !== 'bot' ||
+    run.request.trigger === 'object_call' ||
+    (run.request.trigger === 'proactive' && run.request.origin?.readOnlyOnly === true)
+  ) {
+    return [SCHEDULE_LIST_SPEC, SCHEDULE_GET_SPEC];
+  }
   if (principalPolicy && !isOwnerPolicy(principalPolicy)) {
     // SEC-01: Non-owner runs never get schedule_create / schedule_update / schedule_delete.
     const specs: BuiltinToolSpec[] = [SCHEDULE_LIST_SPEC, SCHEDULE_GET_SPEC];
@@ -139,23 +149,13 @@ export function scheduleSpecsForRun(run: Run, principalPolicy?: PrincipalAclPoli
     }
     return specs;
   }
-  if (run.request.executor.kind === 'bot') {
-    if (isInteractiveBotMessage(run)) {
-      return [...ALL_SCHEDULE_SPECS];
-    }
-    if (run.request.trigger === 'schedule' || run.request.trigger === 'schedule_trial') {
-      return [SCHEDULE_LIST_SPEC, SCHEDULE_GET_SPEC, SCHEDULE_SET_ENABLED_SPEC, SCHEDULE_DELETE_SPEC];
-    }
-    if (
-      run.request.trigger === 'object_call' ||
-      (run.request.trigger === 'proactive' && run.request.origin?.readOnlyOnly === true)
-    ) {
-      return [SCHEDULE_LIST_SPEC, SCHEDULE_GET_SPEC];
-    }
-    return [];
+  if (isInteractiveBotMessage(run)) {
+    return [...ALL_SCHEDULE_SPECS];
   }
-  // Flow runs may only read their own attached schedules.
-  return [SCHEDULE_LIST_SPEC, SCHEDULE_GET_SPEC];
+  if (run.request.trigger === 'schedule' || run.request.trigger === 'schedule_trial') {
+    return [SCHEDULE_LIST_SPEC, SCHEDULE_GET_SPEC, SCHEDULE_SET_ENABLED_SPEC, SCHEDULE_DELETE_SPEC];
+  }
+  return [];
 }
 
 // ---------------------------------------------------------------------------
@@ -281,6 +281,18 @@ export async function executeScheduleTool(
 
   // SEC-03: External IM non-owner guests and external IM group chats must never inspect or mutate schedules.
   if (blockedExternalScheduleOrigin) {
+    throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
+  }
+
+  // Defense-in-depth: read-only triggers must never invoke schedule mutation tools.
+  const isReadOnlyScheduleTrigger =
+    run.request.executor.kind !== 'bot' ||
+    run.request.trigger === 'object_call' ||
+    run.request.trigger === 'proactive' ||
+    run.request.trigger === 'follow_up' ||
+    run.request.trigger === 'memory_review' ||
+    run.request.trigger === 'memory_curation';
+  if (isReadOnlyScheduleTrigger && name !== SCHEDULE_LIST_SPEC.name && name !== SCHEDULE_GET_SPEC.name) {
     throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
   }
 
@@ -574,15 +586,15 @@ export async function executeScheduleTool(
     }
     const input = parseToolArguments(name, scheduleUpdateSchema, rawInput, SCHEDULE_UPDATE_SPEC.inputSchema);
     const resolved = resolveScheduleRule(store, run, input.scheduleId, 'mutate', principalPolicy);
-    if (resolved.deleted) {
-      throw new HostError('SCHEDULE_DELETED', {
-        scheduleId: resolved.rule.id,
-        name: resolved.rule.name,
-        mode: resolved.rule.mode,
-      });
-    }
     const existing = resolved.rule;
     assertWritableRule(run, existing, name, principalPolicy);
+    if (resolved.deleted) {
+      throw new HostError('SCHEDULE_DELETED', {
+        scheduleId: existing.id,
+        name: existing.name,
+        mode: existing.mode,
+      });
+    }
 
     const nextFrequency = input.frequency ?? existing.frequency;
     const baseTiming = stripStaleTimingFields(existing, nextFrequency);
@@ -612,13 +624,13 @@ export async function executeScheduleTool(
     const callerBotId = run.request.executor.id;
     let nextSessionId = existing.sessionId;
     if (existing.mode === 'bot' && input.bindToCurrentSession !== undefined) {
+      if (existing.targetId !== callerBotId) {
+        throw new HostError('INVALID_FIELD', {
+          field: 'bindToCurrentSession',
+          reason: 'Cannot change session binding on another BOT schedule.',
+        });
+      }
       if (input.bindToCurrentSession) {
-        if (existing.targetId !== callerBotId) {
-          throw new HostError('INVALID_FIELD', {
-            field: 'bindToCurrentSession',
-            reason: 'Cannot bind another BOT schedule to the current conversation.',
-          });
-        }
         if (typeof run.request.target.sessionId === 'string') {
           nextSessionId = run.request.target.sessionId;
         }
@@ -643,7 +655,7 @@ export async function executeScheduleTool(
     }
 
     const { record: callerBotRecord, workspacePath: callerWorkspace } = resolveCallerBot(store, callerBotId);
-    const isCrossObjectMutation = !ownsSchedule(run, existing);
+    const isCrossObjectMutation = isCrossObjectScheduleRule(run, existing);
     const highRiskScheduleTarget =
       isCrossObjectMutation ||
       evaluateHighRiskScheduleTarget({
@@ -713,6 +725,7 @@ export async function executeScheduleTool(
       id: latest.id,
       version: latest.version + 1,
       owner: latest.owner,
+      ...(latest.createdBy ? { createdBy: latest.createdBy } : {}),
       name: nextName,
       mode: latest.mode,
       targetId: latest.targetId,
@@ -722,6 +735,8 @@ export async function executeScheduleTool(
       enabled: latest.enabled,
       catchUp: (input.catchUp ?? latest.catchUp) === true && mergedTiming.frequency === 'once',
       historyScope: input.historyScope ?? latest.historyScope ?? 'recent',
+      ...(latest.silentByDefault !== undefined ? { silentByDefault: latest.silentByDefault } : {}),
+      ...(latest.urgent !== undefined ? { urgent: latest.urgent } : {}),
       ...(latest.modelOverride ? { modelOverride: latest.modelOverride } : {}),
       ...mergedTiming,
       point,
@@ -769,13 +784,6 @@ export async function executeScheduleTool(
   if (name === SCHEDULE_SET_ENABLED_SPEC.name) {
     const input = parseToolArguments(name, scheduleSetEnabledSchema, rawInput, SCHEDULE_SET_ENABLED_SPEC.inputSchema);
     const resolved = resolveScheduleRule(store, run, input.scheduleId, 'mutate', principalPolicy);
-    if (resolved.deleted) {
-      throw new HostError('SCHEDULE_DELETED', {
-        scheduleId: resolved.rule.id,
-        name: resolved.rule.name,
-        mode: resolved.rule.mode,
-      });
-    }
     const existing = resolved.rule;
     if (principalPolicy && nonOwner) {
       if (
@@ -791,6 +799,13 @@ export async function executeScheduleTool(
       if (!targetWritable) throw new HostError('ACL_FORBIDDEN', { toolName: name });
     }
     assertWritableRule(run, existing, name, principalPolicy);
+    if (resolved.deleted) {
+      throw new HostError('SCHEDULE_DELETED', {
+        scheduleId: existing.id,
+        name: existing.name,
+        mode: existing.mode,
+      });
+    }
     if (existing.enabled === input.enabled) {
       intent();
       return {
@@ -812,7 +827,7 @@ export async function executeScheduleTool(
       run.request.origin?.scheduleId === existing.id &&
       input.enabled === false;
 
-    const isCrossObjectMutation = !ownsSchedule(run, existing);
+    const isCrossObjectMutation = isCrossObjectScheduleRule(run, existing);
     let highRiskToggleTarget = isCrossObjectMutation;
     if (input.enabled && !highRiskToggleTarget) {
       let targetFlow: ReturnType<Flows['active']> | undefined;
@@ -935,7 +950,7 @@ export async function executeScheduleTool(
       };
     }
 
-    const isCrossObjectMutation = !ownsSchedule(run, existing);
+    const isCrossObjectMutation = isCrossObjectScheduleRule(run, existing);
     const targetMeta = resolveTargetMeta(store, existing);
     const deleteDecision = evaluateToolApprovalPolicy({
       approvalTier: SCHEDULE_DELETE_SPEC.approvalTier,
@@ -998,15 +1013,15 @@ export async function executeScheduleTool(
   if (name === SCHEDULE_RUN_NOW_SPEC.name) {
     const input = parseToolArguments(name, scheduleRunNowSchema, rawInput, SCHEDULE_RUN_NOW_SPEC.inputSchema);
     const resolved = resolveScheduleRule(store, run, input.scheduleId, 'mutate', principalPolicy);
-    if (resolved.deleted) {
-      throw new HostError('SCHEDULE_DELETED', {
-        scheduleId: resolved.rule.id,
-        name: resolved.rule.name,
-        mode: resolved.rule.mode,
-      });
-    }
     const existing = resolved.rule;
     assertWritableRule(run, existing, name, principalPolicy);
+    if (resolved.deleted) {
+      throw new HostError('SCHEDULE_DELETED', {
+        scheduleId: existing.id,
+        name: existing.name,
+        mode: existing.mode,
+      });
+    }
     if (!hooks?.onRunNow) {
       throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
     }
@@ -1021,7 +1036,7 @@ export async function executeScheduleTool(
     }
     const callerBotId = run.request.executor.id;
     const { record: callerBotRecord, workspacePath: callerWorkspace } = resolveCallerBot(store, callerBotId);
-    const isCrossObjectMutation = !ownsSchedule(run, existing);
+    const isCrossObjectMutation = isCrossObjectScheduleRule(run, existing);
     const highRiskRunNowTarget =
       isCrossObjectMutation ||
       evaluateHighRiskScheduleTarget({
