@@ -25,3 +25,13 @@ export function isUnattendedFailClosedRun(run: Run): boolean {
 export function isInteractiveBotMessage(run: Run): boolean {
   return run.request.trigger === 'bot_message' && !isUnattendedFailClosedRun(run);
 }
+
+/**
+ * Returns true for non-unattended `object_call` delegation runs (excluding
+ * schedule, schedule_trial, proactive, webhook, watcher, wait_wake, or other
+ * unattended fail-closed ancestry). Callers must still enforce non-owner and
+ * external group channel boundaries independently.
+ */
+export function isInteractiveDelegationCall(run: Run): boolean {
+  return run.request.trigger === 'object_call' && !isUnattendedFailClosedRun(run);
+}

@@ -3,6 +3,7 @@ import {
   extractPreservedParentOrigin,
   isExternalGroupChannel,
   isInteractiveBotMessage,
+  isInteractiveDelegationCall,
   isNativeGroupChatRun,
   isNonOwnerChannelDm,
   isNonOwnerChannelOrigin,
@@ -21,6 +22,7 @@ export {
   extractPreservedParentOrigin,
   isExternalGroupChannel,
   isInteractiveBotMessage,
+  isInteractiveDelegationCall,
   isNativeGroupChatRun,
   isNonOwnerChannelDm,
   isNonOwnerChannelOrigin,
@@ -63,6 +65,31 @@ export function resolveDelegationScope(run: Run): DelegationScope {
     return { principalId, scopeKey: `p:${principalId}`, isIsolatedFromOwner: true };
   }
   return { principalId: OWNER_PRINCIPAL_ID, scopeKey: 'owner', isIsolatedFromOwner: false };
+}
+
+/**
+ * Builds the canonical `purposeRef` for a delegated `purpose: 'call'` session.
+ * Unattended parent runs (schedules, proactive runs, webhooks, watchers) get an
+ * isolated `:unattended` suffix so they never share or pollute interactive
+ * delegation sessions or their provider bindings.
+ */
+export function resolveDelegationSessionRef(callerId: string, scope: DelegationScope, unattended: boolean): string {
+  const baseRef = scope.isIsolatedFromOwner ? `${callerId}:${scope.scopeKey}` : callerId;
+  return unattended ? `${baseRef}:unattended` : baseRef;
+}
+
+/**
+ * Formats the display title for a delegated `purpose: 'call'` session so
+ * interactive and unattended delegation sessions remain clearly distinguishable
+ * in desktop and mobile session pickers.
+ */
+export function formatDelegationSessionTitle(
+  callerKind: 'bot' | 'flow',
+  callerName: string,
+  unattended: boolean,
+): string {
+  const baseTitle = callerKind === 'bot' ? `Delegation · ${callerName}` : `Flow · ${callerName}`;
+  return unattended ? `${baseTitle} (Auto)` : baseTitle;
 }
 
 /**

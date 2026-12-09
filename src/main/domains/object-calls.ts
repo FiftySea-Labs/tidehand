@@ -33,9 +33,11 @@ import { recordFlowStep, type Flow, type Flows } from './flows';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
 import {
   extractPreservedParentOrigin,
+  formatDelegationSessionTitle,
   isNonOwnerRun,
   isUnattendedFailClosedRun,
   resolveDelegationScope,
+  resolveDelegationSessionRef,
   resolveNonOwnerAclPolicy,
 } from './trusted-policy';
 
@@ -843,11 +845,10 @@ export function createCalls(store: Store, runs: Runs, bots: Bots, flows: Flows, 
       );
       const callerName =
         typeof callerRecord?.name === 'string' && callerRecord.name.trim() ? callerRecord.name.trim() : callerRef.id;
-      const callSessionTitle = callerRef.kind === 'bot' ? `Delegation · ${callerName}` : `Flow · ${callerName}`;
+      const isUnattendedParent = isUnattendedFailClosedRun(execution.run);
+      const callSessionTitle = formatDelegationSessionTitle(callerRef.kind, callerName, isUnattendedParent);
       const delegationScope = resolveDelegationScope(execution.run);
-      const callPurposeRef = delegationScope.isIsolatedFromOwner
-        ? `${callerRef.id}:${delegationScope.scopeKey}`
-        : callerRef.id;
+      const callPurposeRef = resolveDelegationSessionRef(callerRef.id, delegationScope, isUnattendedParent);
       const callOwnership = delegationScope.isIsolatedFromOwner
         ? { ownerPrincipalId: delegationScope.principalId, visibility: 'private' as const }
         : undefined;

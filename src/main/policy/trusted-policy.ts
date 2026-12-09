@@ -1,8 +1,8 @@
 import { NON_TRUSTED_UPGRADEABLE_APPROVAL_REASONS } from '@tidehand/remote-protocol';
 import type { Data, ExecutorPermissionPolicy, Run } from '../../shared/host';
-import { isInteractiveBotMessage, isUnattendedFailClosedRun } from './run-origin';
+import { isInteractiveBotMessage, isInteractiveDelegationCall, isUnattendedFailClosedRun } from './run-origin';
 
-export { isInteractiveBotMessage, isUnattendedFailClosedRun };
+export { isInteractiveBotMessage, isInteractiveDelegationCall, isUnattendedFailClosedRun };
 
 export interface PolicyPrincipalLike {
   readonly id?: string;
