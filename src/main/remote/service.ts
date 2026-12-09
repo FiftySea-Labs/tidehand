@@ -10,11 +10,9 @@ import {
   OFFICIAL_PUSH_PROXY_URLS,
   OFFICIAL_RELAY_URLS,
   openWebhookEnvelope,
-  parseRetryAfterMs,
   RELAY_CLOSE_DEVICE_REMOVED,
   REMOTE_PROTOCOL_VERSION,
   RemoteProtocolError,
-  signHostRegistration,
   validateRelayBaseUrl,
   type RelayEnvironment,
   type SealedWebhookEnvelope,
@@ -60,9 +58,9 @@ import {
 } from './proxy-diagnostics';
 import type { RemotePushService } from './push';
 import { createHostRelayClient, type HostRelayClient } from './relay-client';
+import { createRelayHostTokenResolver } from './relay-host-token';
 
 export const DEFAULT_RELAY_HTTP_URL = 'https://relay.tidehand.app';
-const RELAY_REGISTER_TIMEOUT_MS = 12_000;
 const remoteServiceLog = createLogger('remote:service');
 
 function redactRelayOrigin(rawUrl: string): string {
@@ -72,11 +70,6 @@ function redactRelayOrigin(rawUrl: string): string {
   } catch {
     return '<invalid-relay-url>';
   }
-}
-
-function relayHostTokenVaultKey(httpUrl: string): string {
-  const hash = createHash('sha256').update(httpUrl, 'utf8').digest('hex').slice(0, 16);
-  return `remote-relay-host-token-${hash}`;
 }
 
 export interface PowerBlocker {
@@ -232,7 +225,6 @@ export function createRemoteService(options: RemoteServiceOptions) {
   let relayClient: HostRelayClient | undefined;
   let localRelay: RelayServerHandle | undefined;
   let relayErrorCode: string | undefined;
-  let lastRegisterErrorCode: string | undefined;
   let relaySupportsWebhooks = false;
   let activeRelayOrigin: string | undefined;
   let webhookSyncPromise: Promise<void> | undefined;
@@ -249,7 +241,14 @@ export function createRemoteService(options: RemoteServiceOptions) {
   let registerAttempt = 0;
   let paused = false;
   let closed = false;
-  const customHostTokens = new Map<string, string>();
+  const hostTokenResolver = createRelayHostTokenResolver({
+    relayConfig: options.relayConfig,
+    getLocalRelay: () => localRelay,
+    getIdentity: options.getIdentity,
+    secrets: options.secrets,
+    now,
+    onRateLimited: (retryMs) => scheduleRegisterRetry(retryMs),
+  });
 
   function clearRegisterRetry(): void {
     if (registerRetryTimer) {
@@ -377,108 +376,8 @@ export function createRemoteService(options: RemoteServiceOptions) {
     return resolveOfficialRelayHttpUrl(resolveEffectiveRelayEnv(settings));
   }
 
-  async function resolveRelayHostToken(httpUrl: string): Promise<string | undefined> {
-    if (options.relayConfig && options.relayConfig.httpUrl === httpUrl) {
-      return options.relayConfig.hostToken;
-    }
-    if (localRelay && localRelay.httpUrl === httpUrl) {
-      const cachedLocal = customHostTokens.get(httpUrl);
-      if (cachedLocal) return cachedLocal;
-      const identity = await options.getIdentity();
-      const registered = localRelay.registerHost(identity.hostId);
-      customHostTokens.set(httpUrl, registered.hostToken);
-      return registered.hostToken;
-    }
-    const cached = customHostTokens.get(httpUrl);
-    if (cached) return cached;
-
-    const vaultKey = relayHostTokenVaultKey(httpUrl);
-    const origin = redactRelayOrigin(httpUrl);
-    const persisted = await options.secrets?.get(vaultKey).catch((err) => {
-      remoteServiceLog.warn('Failed to read relay host token from secret vault', {
-        origin,
-        error: err instanceof Error ? err.message : String(err),
-      });
-      return undefined;
-    });
-    if (persisted && persisted.trim()) {
-      lastRegisterErrorCode = undefined;
-      customHostTokens.set(httpUrl, persisted.trim());
-      return persisted.trim();
-    }
-
-    lastRegisterErrorCode = undefined;
-    const identity = await options.getIdentity();
-    const seed = await identity.getSeed();
-    let proof: ReturnType<typeof signHostRegistration>;
-    try {
-      proof = signHostRegistration(nodeCryptoProvider, seed, {
-        hostId: identity.hostId,
-        hostPubKey: identity.hostPubKeyB64u,
-        ts: now(),
-      });
-    } finally {
-      seed.fill(0);
-    }
-
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), RELAY_REGISTER_TIMEOUT_MS);
-    timer.unref?.();
-    try {
-      const res = await fetch(new URL('/v1/hosts/register', httpUrl), {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          hostId: identity.hostId,
-          hostPubKey: proof.hostPubKey,
-          ts: proof.ts,
-          sig: proof.sig,
-        }),
-        signal: ctrl.signal,
-      });
-      if (res.status === 429) {
-        const retryMs = parseRetryAfterMs(res.headers.get('retry-after'), now());
-        lastRegisterErrorCode = 'RATE_LIMITED';
-        remoteServiceLog.warn('Relay host registration rate limited', { origin, retryAfterMs: retryMs });
-        if (retryMs !== undefined) scheduleRegisterRetry(retryMs);
-        return undefined;
-      }
-      if (!res.ok) {
-        lastRegisterErrorCode = res.status === 403 ? 'RELAY_REGISTRATION_REJECTED' : 'RELAY_UNREACHABLE';
-        remoteServiceLog.warn('Relay host registration rejected', { origin, status: res.status });
-        return undefined;
-      }
-      const body = (await res.json()) as { hostToken?: string; rotated?: boolean };
-      if (typeof body.hostToken === 'string' && body.hostToken) {
-        lastRegisterErrorCode = undefined;
-        customHostTokens.set(httpUrl, body.hostToken);
-        await options.secrets?.set(vaultKey, body.hostToken).catch((err) => {
-          remoteServiceLog.warn('Failed to persist relay host token in secret vault', {
-            origin,
-            error: err instanceof Error ? err.message : String(err),
-          });
-        });
-        remoteServiceLog.info(
-          body.rotated ? 'Recovered relay host token via Ed25519 proof' : 'Registered host with relay',
-          {
-            origin,
-          },
-        );
-        return body.hostToken;
-      }
-      lastRegisterErrorCode = 'RELAY_UNREACHABLE';
-      remoteServiceLog.warn('Relay host registration returned empty hostToken', { origin });
-      return undefined;
-    } catch (err) {
-      lastRegisterErrorCode = 'RELAY_UNREACHABLE';
-      remoteServiceLog.warn('Relay host registration request failed', {
-        origin,
-        error: err instanceof Error ? err.message : String(err),
-      });
-      throw err;
-    } finally {
-      clearTimeout(timer);
-    }
+  function resolveRelayHostToken(httpUrl: string): Promise<string | undefined> {
+    return hostTokenResolver.resolve(httpUrl);
   }
 
   function getPublicWebhookRelayStatus(): WebhookPublicRelayStatus {
@@ -764,6 +663,10 @@ export function createRemoteService(options: RemoteServiceOptions) {
         }
       }
 
+      if (closed || paused || relayClient || !devices.getSettings().enabled) {
+        return;
+      }
+
       if (targetHttpUrl && targetWsUrl && hostToken) {
         clearRegisterRetry();
         registerAttempt = 0;
@@ -817,11 +720,12 @@ export function createRemoteService(options: RemoteServiceOptions) {
         });
         relayClient.start();
       } else if (targetHttpUrl && !hostToken) {
-        relayErrorCode = lastRegisterErrorCode ?? 'RELAY_UNREACHABLE';
+        const regErr = hostTokenResolver.lastErrorCode;
+        relayErrorCode = regErr ?? 'RELAY_UNREACHABLE';
         remoteServiceLog.warn('Relay host token unavailable; scheduling registration retry', {
           origin: redactRelayOrigin(targetHttpUrl),
           attempt: registerAttempt + 1,
-          ...(lastRegisterErrorCode ? { errorCode: lastRegisterErrorCode } : {}),
+          ...(regErr ? { errorCode: regErr } : {}),
         });
         scheduleRegisterRetry();
       }
@@ -1158,7 +1062,7 @@ export function createRemoteService(options: RemoteServiceOptions) {
       const stoppedUrl = localRelay?.httpUrl;
       await stopLocalRelayServer();
       if (stoppedUrl) {
-        customHostTokens.delete(stoppedUrl);
+        hostTokenResolver.delete(stoppedUrl);
       }
       if (relayClient && devices.getSettings().relayMode === 'default' && !options.relayConfig) {
         relayClient.close();

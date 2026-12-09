@@ -59,6 +59,21 @@ function normalizeRuntimeVersion(raw: unknown): string {
   return trimmed;
 }
 
+function sanitizeDiagnosticReason(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const cleaned = raw
+    .trim()
+    .replace(/[^A-Za-z0-9_.:-]/g, '_')
+    .slice(0, 64);
+  return cleaned || undefined;
+}
+
+function formatOptionalIsoTimestamp(ts: unknown): string | undefined {
+  if (typeof ts !== 'number' || !Number.isFinite(ts)) return undefined;
+  const date = new Date(ts);
+  return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
+}
+
 /**
  * Generates a strictly redacted mobile connection diagnostic report.
  *
@@ -69,12 +84,14 @@ function normalizeRuntimeVersion(raw: unknown): string {
 export function buildRedactedMobileDiagnostics(input: MobileDiagnosticReportInput): string {
   const generatedAt = (input.now ?? new Date()).toISOString();
   const conn = input.connectionState;
+  const nextRetryAtIso = conn.kind === 'reconnecting' ? formatOptionalIsoTimestamp(conn.nextRetryAt) : undefined;
+  const sanitizedReason = conn.kind === 'reconnecting' ? sanitizeDiagnosticReason(conn.reason) : undefined;
   const connectionExtra =
     conn.kind === 'reconnecting'
       ? {
           attempt: conn.attempt,
-          nextRetryAt: new Date(conn.nextRetryAt).toISOString(),
-          ...(conn.reason ? { reason: conn.reason } : {}),
+          ...(nextRetryAtIso ? { nextRetryAt: nextRetryAtIso } : {}),
+          ...(sanitizedReason ? { reason: sanitizedReason } : {}),
         }
       : conn.kind === 'connecting'
         ? { attempt: conn.attempt }

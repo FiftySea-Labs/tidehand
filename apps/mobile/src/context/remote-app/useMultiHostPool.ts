@@ -726,11 +726,19 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
                 err instanceof RemoteProtocolError && err.details && typeof err.details === 'object'
                   ? err.details
                   : undefined;
-              const detailReason =
+              const rawDetailReason =
                 typeof errDetails?.reason === 'string' && /^[A-Za-z0-9_.:-]{1,48}$/.test(errDetails.reason)
-                  ? `:${errDetails.reason}`
+                  ? errDetails.reason
                   : '';
-              const detailCode = typeof errDetails?.code === 'number' ? `:${errDetails.code}` : '';
+              const detailReason = rawDetailReason && rawDetailReason !== safeCode ? `:${rawDetailReason}` : '';
+              const rawDetailCode = errDetails?.code;
+              const detailCode =
+                typeof rawDetailCode === 'number' &&
+                Number.isInteger(rawDetailCode) &&
+                rawDetailCode >= 0 &&
+                rawDetailCode <= 9999
+                  ? `:${rawDetailCode}`
+                  : '';
               appendSecurityEvent(profile.hostId, 'none', `connect_failed:${safeCode}${detailCode}${detailReason}`);
             }
             throw err;

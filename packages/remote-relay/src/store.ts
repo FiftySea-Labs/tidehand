@@ -10,6 +10,8 @@ export interface RelayPeerRecord {
   tokenHash: string;
   /** Optional SHA-256 hex digest of the host's Ed25519 public key (anti-squatting). */
   pubKeyHash?: string;
+  /** Monotonic timestamp of the last accepted Ed25519 host registration proof (anti-replay). */
+  lastRegisterTs?: number;
   revoked?: boolean;
   createdAt: number;
   lastSeenAt?: number;

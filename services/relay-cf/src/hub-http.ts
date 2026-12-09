@@ -80,7 +80,8 @@ export function rejectUpgradedSocket(
 ): Response {
   const pair = new WebSocketPair();
   const [client, server] = Object.values(pair) as [WebSocket, WebSocket];
-  ctx.acceptWebSocket(server, [peerTag(params.peerId), roleTag(params.role)]);
+  // Accept without peer/role tags so immediately-closed sockets stay invisible to active tag queries.
+  ctx.acceptWebSocket(server);
   server.serializeAttachment({
     v: 1,
     peerId: params.peerId,

@@ -813,6 +813,7 @@ test('AC-RTR-4: desktop remote service recovers automatically after losing local
     // Delete only the relay host token while preserving host identity seed & hostId.
     vaultMap.delete(tokenKey);
 
+    let clockMs = Date.now() + 2_000;
     const svc2 = createRemoteService({
       store,
       secrets,
@@ -822,15 +823,68 @@ test('AC-RTR-4: desktop remote service recovers automatically after losing local
       lanPort: 0,
       advertiseMdns: false,
       defaultRelayUrl: relay.httpUrl,
+      now: () => clockMs,
     });
     try {
-      await svc2.startIfEnabled();
+      // Concurrently start listeners and resolve push delivery target: in-flight deduplication must
+      // prevent duplicate token rotations that would kick the newly started relayClient with 4409.
+      const [, pushTarget] = await Promise.all([svc2.startIfEnabled(), svc2.resolvePushDeliveryTarget()]);
       await svc2.relayClient!.waitOnline(4_000);
       assert.equal(svc2.relayClient!.status, 'online');
       const recoveredToken = vaultMap.get(tokenKey);
       assert.ok(recoveredToken && recoveredToken !== firstToken, 'must persist rotated hostToken after recovery');
+      assert.equal(pushTarget.mode, 'relay');
+      if (pushTarget.mode === 'relay') {
+        assert.equal(pushTarget.hostToken, recoveredToken);
+      }
     } finally {
       await svc2.close();
+    }
+
+    // 1b. Secret vault write failure logs redacted warning without leaking hostToken while still coming online.
+    const prevLogger = getGlobalDiagnosticsLogger();
+    const diagLogger = new DiagnosticsLogger({ level: 'debug', toConsole: false, toStdout: false });
+    setGlobalDiagnosticsLogger(diagLogger);
+    vaultMap.delete(tokenKey);
+    clockMs += 2_000;
+    const svcVaultFail = createRemoteService({
+      store,
+      secrets: {
+        async get(id: string) {
+          return id === tokenKey ? undefined : vaultMap.get(id);
+        },
+        async set(id: string, value: string) {
+          if (id === tokenKey) {
+            throw new Error('KEYCHAIN_UNAVAILABLE');
+          }
+          vaultMap.set(id, value);
+        },
+      },
+      getIdentity: () => identitySvc.ensure(),
+      gateway,
+      lanHost: '127.0.0.1',
+      lanPort: 0,
+      advertiseMdns: false,
+      defaultRelayUrl: relay.httpUrl,
+      now: () => clockMs,
+    });
+    try {
+      await svcVaultFail.startIfEnabled();
+      await svcVaultFail.relayClient!.waitOnline(4_000);
+      assert.equal(svcVaultFail.relayClient!.status, 'online');
+      const pushAuth = await svcVaultFail.resolvePushDeliveryTarget();
+      assert.equal(pushAuth.mode, 'relay');
+      const secretToken = pushAuth.mode === 'relay' ? pushAuth.hostToken : undefined;
+      assert.ok(secretToken, 'memory cache must still retain hostToken when vault persistence fails');
+      const warnRecords = diagLogger.tail({ scope: 'remote:service', limit: 20 }).records;
+      const persistWarn = warnRecords.find(
+        (r) => r.level === 'warn' && r.msg.includes('Failed to persist relay host token in secret vault'),
+      );
+      assert.ok(persistWarn, 'expected redacted warning when secret vault write fails');
+      assert.equal(JSON.stringify(warnRecords).includes(secretToken!), false, 'hostToken must never leak in logs');
+    } finally {
+      await svcVaultFail.close();
+      setGlobalDiagnosticsLogger(prevLogger);
     }
   } finally {
     await relay.close();

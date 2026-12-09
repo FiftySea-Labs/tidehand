@@ -315,12 +315,14 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
         }
         const hasProofFields = 'hostPubKey' in body || 'sig' in body || 'ts' in body;
         let pubKeyHash: string | undefined;
+        let verifiedTs: number | undefined;
         if (hasProofFields || options.requireRegisterSignature) {
           const verified = verifyHostRegistrationProof(nodeCryptoProvider, hostId, body, now());
           if (!verified) {
             throw new RelayHttpError(400, 'INVALID_SIGNATURE');
           }
           pubKeyHash = sha256Hex(verified.hostPubKey);
+          verifiedTs = verified.ts;
         }
         const existing = store.getPeer(hostId);
         if (existing) {
@@ -334,13 +336,21 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
             return;
           }
           // Allow cryptographic recovery when a host lost its relay token (e.g. first-register timeout
-          // or local secret vault write failure) by proving ownership of the exact pinned Ed25519 key.
-          if (existing.pubKeyHash && pubKeyHash && safeEqualHex(existing.pubKeyHash, pubKeyHash)) {
+          // or local secret vault write failure) by proving ownership of the exact pinned Ed25519 key
+          // with a strictly newer proof timestamp (`verifiedTs > existing.lastRegisterTs`) to prevent replay.
+          if (
+            existing.pubKeyHash &&
+            pubKeyHash &&
+            verifiedTs !== undefined &&
+            safeEqualHex(existing.pubKeyHash, pubKeyHash) &&
+            (existing.lastRegisterTs === undefined || verifiedTs > existing.lastRegisterTs)
+          ) {
             const rotated = generateRelayToken('th_h_', hostId);
             store.upsertPeer({
               ...existing,
               tokenHash: rotated.tokenHash,
               pubKeyHash,
+              lastRegisterTs: verifiedTs,
               revoked: false,
             });
             hub.disconnectPeer(hostId, RELAY_CLOSE_REPLACED, 'host token rotated');
@@ -356,6 +366,7 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
           role: 'host',
           tokenHash: generated.tokenHash,
           ...(pubKeyHash ? { pubKeyHash } : {}),
+          ...(verifiedTs !== undefined ? { lastRegisterTs: verifiedTs } : {}),
           revoked: false,
           createdAt: now(),
         });
@@ -527,7 +538,7 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
         const deviceId = typeof body.deviceId === 'string' ? body.deviceId.trim() : '';
         if (!deviceId) throw new RelayHttpError(400, 'INVALID_INPUT');
         store.revokePeer(host.hostId, deviceId);
-        hub.disconnectPeer(deviceId, RELAY_CLOSE_DEVICE_REMOVED, 'device revoked');
+        hub.disconnectPeer(deviceId, RELAY_CLOSE_DEVICE_REMOVED, 'device revoked', 'revoked');
         writeJson(res, 200, { revoked: true });
         return;
       }
@@ -905,7 +916,11 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
     if (matchedPeer.revoked) {
       if (matchedPeer.role === 'device') {
         wss.handleUpgrade(req, socket, head, (ws) => {
+          ws.on('error', () => undefined);
           ws.close(RELAY_CLOSE_DEVICE_REMOVED, 'DEVICE_REVOKED');
+          const closeGuard = setTimeout(() => ws.terminate(), 2_000);
+          closeGuard.unref?.();
+          ws.once('close', () => clearTimeout(closeGuard));
         });
         return;
       }

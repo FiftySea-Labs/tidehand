@@ -187,4 +187,29 @@ test('mobile update snapshot and redacted diagnostics distinguish client build/c
   const offlineParsed = JSON.parse(offlineRaw) as { connection: { state: string; offlineReason: string } };
   assert.equal(offlineParsed.connection.state, 'host_offline');
   assert.equal(offlineParsed.connection.offlineReason, 'sleeping');
+
+  // Non-finite nextRetryAt must not throw and unsafe reason characters must be sanitized & bounded.
+  const malformedReconnectRaw = buildRedactedMobileDiagnostics({
+    appVersion: '0.1.2',
+    platform: 'ios',
+    language: 'en',
+    relayEnv: 'production',
+    connectionState: {
+      kind: 'reconnecting',
+      attempt: 2,
+      nextRetryAt: Number.NaN,
+      reason: 'bad reason\nwith/chars?token=secret',
+    },
+    activeHost: null,
+    hostCount: 1,
+    effectiveAcl: null,
+    pushStatus: null,
+    events: [],
+  });
+  const malformedParsed = JSON.parse(malformedReconnectRaw) as {
+    connection: { state: string; nextRetryAt?: string; reason?: string };
+  };
+  assert.equal(malformedParsed.connection.state, 'reconnecting');
+  assert.equal(malformedParsed.connection.nextRetryAt, undefined);
+  assert.equal(malformedParsed.connection.reason, 'bad_reason_with_chars_token_secret');
 });

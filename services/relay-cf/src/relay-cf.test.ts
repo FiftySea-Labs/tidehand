@@ -767,13 +767,12 @@ describe('TideHand Cloudflare Workers + DO Hibernation Relay', () => {
     expect(resolveAfterCancel.status).toBe(400);
   });
 
-  it('recovers lost hostToken via same-key Ed25519 proof, blocks mismatched/unsigned squatting, and closes offline-revoked devices with 4410 (AC-RTR-1..3)', async () => {
+  it('recovers lost hostToken via same-key Ed25519 proof, blocks replay/mismatched/unsigned/revoked squatting, and closes offline-revoked devices with 4410 (AC-RTR-1..3)', async () => {
     const hostId = `host-recover-${crypto.randomUUID()}`;
     const pair = (await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify'])) as CryptoKeyPair;
     const rawPub = new Uint8Array((await crypto.subtle.exportKey('raw', pair.publicKey)) as ArrayBuffer);
     const hostPubKey = encodeBase64Url(rawPub);
-    const signProof = async (targetHostId: string) => {
-      const ts = Date.now();
+    const signProof = async (targetHostId: string, ts: number) => {
       const sigBuf = await crypto.subtle.sign(
         'Ed25519',
         pair.privateKey,
@@ -782,18 +781,35 @@ describe('TideHand Cloudflare Workers + DO Hibernation Relay', () => {
       return { hostId: targetHostId, hostPubKey, ts, sig: encodeBase64Url(new Uint8Array(sigBuf)) };
     };
 
+    const baseTs = Date.now() - 5_000;
+    const proof1 = await signProof(hostId, baseTs);
+
     // 1. Initial registration mints hostToken1.
     const reg1 = await SELF.fetch('https://relay-staging.tidehand.app/v1/hosts/register', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(await signProof(hostId)),
+      body: JSON.stringify(proof1),
     });
     expect(reg1.status).toBe(201);
     const { hostToken: token1 } = (await reg1.json()) as { hostToken: string };
     const wsOldHost = await openWorkerWs('/v1/ws', token1);
     await nextEnvelope(wsOldHost, (e) => e.kind === 'registered');
 
-    // 2. Different Ed25519 key must still be rejected with 403 FORBIDDEN.
+    // 2. Replaying the exact same proof, unsigned re-register, or different Ed25519 key must be rejected with 403.
+    const replayRes = await SELF.fetch('https://relay-staging.tidehand.app/v1/hosts/register', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(proof1),
+    });
+    expect(replayRes.status).toBe(403);
+
+    const unsignedRes = await SELF.fetch('https://relay-staging.tidehand.app/v1/hosts/register', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ hostId }),
+    });
+    expect(unsignedRes.status).toBe(403);
+
     const attackerProof = await createEd25519HostProof(hostId);
     const attackerRes = await SELF.fetch('https://relay-staging.tidehand.app/v1/hosts/register', {
       method: 'POST',
@@ -802,12 +818,13 @@ describe('TideHand Cloudflare Workers + DO Hibernation Relay', () => {
     });
     expect(attackerRes.status).toBe(403);
 
-    // 3. Same Ed25519 key without old Bearer token rotates hostToken, closes old socket with 4409, and invalidates token1.
+    // 3. Same Ed25519 key with strictly newer ts rotates hostToken, closes old socket with 4409, and invalidates token1.
     const oldHostClosed = waitClose(wsOldHost);
+    const proof2 = await signProof(hostId, baseTs + 1_000);
     const recoverRes = await SELF.fetch('https://relay-staging.tidehand.app/v1/hosts/register', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(await signProof(hostId)),
+      body: JSON.stringify(proof2),
     });
     expect(recoverRes.status).toBe(200);
     const recovered = (await recoverRes.json()) as { hostId: string; hostToken: string; rotated?: boolean };
@@ -815,6 +832,14 @@ describe('TideHand Cloudflare Workers + DO Hibernation Relay', () => {
     expect(recovered.rotated).toBe(true);
     expect(recovered.hostToken).not.toBe(token1);
     expect(await oldHostClosed).toBe(RELAY_CLOSE_REPLACED);
+
+    // Replaying proof2 again must also be rejected with 403.
+    const replay2Res = await SELF.fetch('https://relay-staging.tidehand.app/v1/hosts/register', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(proof2),
+    });
+    expect(replay2Res.status).toBe(403);
 
     // Old token is now unauthorized; new token opens /v1/ws cleanly.
     const oldWsAttempt = await SELF.fetch('https://relay-staging.tidehand.app/v1/ws', {
@@ -836,7 +861,7 @@ describe('TideHand Cloudflare Workers + DO Hibernation Relay', () => {
     const legacyRotateAttempt = await SELF.fetch('https://relay-staging.tidehand.app/v1/hosts/register', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(await signProof(legacyHostId)),
+      body: JSON.stringify(await signProof(legacyHostId, baseTs + 2_000)),
     });
     expect(legacyRotateAttempt.status).toBe(403);
 
@@ -865,6 +890,21 @@ describe('TideHand Cloudflare Workers + DO Hibernation Relay', () => {
       { headers: { Upgrade: 'websocket' } },
     );
     expect(unknownRes.status).toBe(401);
+
+    // 6. Revoked host cannot be revived even with a strictly newer same-key Ed25519 proof.
+    const revokeHostRes = await SELF.fetch('https://relay-staging.tidehand.app/v1/peers/revoke', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${recovered.hostToken}` },
+      body: JSON.stringify({ deviceId: hostId }),
+    });
+    expect(revokeHostRes.status).toBe(200);
+
+    const reviveRes = await SELF.fetch('https://relay-staging.tidehand.app/v1/hosts/register', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(await signProof(hostId, baseTs + 3_000)),
+    });
+    expect(reviveRes.status).toBe(403);
 
     wsNewHost.close(1000, 'done');
   });

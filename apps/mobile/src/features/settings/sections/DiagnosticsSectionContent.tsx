@@ -82,7 +82,7 @@ export function DiagnosticsSectionContent() {
   function buildReport(): string {
     const configRuntime = Constants.expoConfig?.runtimeVersion;
     const runtimeVersion =
-      updateSnapshot.runtimeVersion ?? (typeof configRuntime === 'string' ? configRuntime : 'unknown');
+      updateSnapshot.runtimeVersion?.trim() || (typeof configRuntime === 'string' ? configRuntime : 'unknown');
     return buildRedactedMobileDiagnostics({
       appVersion: updateSnapshot.appVersion,
       buildNumber: updateSnapshot.buildNumber,

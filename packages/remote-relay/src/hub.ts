@@ -76,6 +76,7 @@ export class RelayHub {
   }
 
   attach(ws: WebSocket, peer: RelayPeerRecord): void {
+    ws.on('error', () => undefined);
     if (this.activeByPeer.size >= this.limits.maxConnections && !this.activeByPeer.has(peer.peerId)) {
       ws.close(RELAY_CLOSE_TOO_MANY_CONNECTIONS, 'too many connections');
       return;
@@ -182,12 +183,20 @@ export class RelayHub {
     return this.sendEnvelope(hostConn, envelope);
   }
 
-  disconnectPeer(peerId: string, code = RELAY_CLOSE_DEVICE_REMOVED, reason = 'device removed'): void {
+  disconnectPeer(
+    peerId: string,
+    code = RELAY_CLOSE_DEVICE_REMOVED,
+    reason = 'device removed',
+    broadcastReason?: string,
+  ): void {
     const entry = this.activeByPeer.get(peerId);
     if (!entry) return;
     this.activeByPeer.delete(peerId);
+    this.burstBuckets.delete(peerId);
     entry.ws.close(code, reason);
-    this.broadcastPresence(entry.peer.hostId, peerId, false, 'revoked');
+    if (broadcastReason) {
+      this.broadcastPresence(entry.peer.hostId, peerId, false, broadcastReason);
+    }
   }
 
   closeAll(code = 1001, reason = 'relay shutting down'): void {

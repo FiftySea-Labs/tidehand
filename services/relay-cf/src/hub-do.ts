@@ -267,12 +267,14 @@ export class RelayHostHub extends DurableObject<Env> {
         const hasProofFields = 'hostPubKey' in body || 'sig' in body || 'ts' in body;
         const requireSig = this.env.REQUIRE_REGISTER_SIGNATURE === 'true';
         let verifiedPubKeyHash: string | null = null;
+        let verifiedTs: number | null = null;
         if (hasProofFields || requireSig) {
           const verified = await verifyEd25519HostRegistration(hostId, body, Date.now());
           if (!verified) {
             throw new RelayHttpError(400, 'INVALID_SIGNATURE');
           }
           verifiedPubKeyHash = verified.pubKeyHash;
+          verifiedTs = verified.ts;
         }
 
         const existing = this.storage.getPeer(hostId);
@@ -286,14 +288,22 @@ export class RelayHostHub extends DurableObject<Env> {
             return jsonResponse(200, { hostId, registered: true });
           }
           // Allow cryptographic recovery when a host lost its relay token (e.g. first-register timeout
-          // or local secret vault write failure) by proving ownership of the exact pinned Ed25519 key.
-          if (existing.pubKeyHash && verifiedPubKeyHash && safeEqualHex(existing.pubKeyHash, verifiedPubKeyHash)) {
+          // or local secret vault write failure) by proving ownership of the exact pinned Ed25519 key
+          // with a strictly newer proof timestamp (`verifiedTs > existing.lastRegisterTs`) to prevent replay.
+          if (
+            existing.pubKeyHash &&
+            verifiedPubKeyHash &&
+            verifiedTs !== null &&
+            safeEqualHex(existing.pubKeyHash, verifiedPubKeyHash) &&
+            (existing.lastRegisterTs === null || verifiedTs > existing.lastRegisterTs)
+          ) {
             const minted = await mintHostToken(hostId);
             this.storage.upsertPeerIfChanged({
               peerId: hostId,
               role: 'host',
               tokenHash: minted.tokenHash,
               pubKeyHash: verifiedPubKeyHash,
+              lastRegisterTs: verifiedTs,
               now: Date.now(),
             });
             this.disconnectPeer(hostId, RELAY_CLOSE_REPLACED, 'host token rotated');
@@ -308,6 +318,7 @@ export class RelayHostHub extends DurableObject<Env> {
           role: 'host',
           tokenHash: minted.tokenHash,
           pubKeyHash: verifiedPubKeyHash,
+          lastRegisterTs: verifiedTs,
           now: Date.now(),
         });
         return jsonResponse(201, { hostId, hostToken: minted.token });
