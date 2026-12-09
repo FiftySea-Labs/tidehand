@@ -17,6 +17,7 @@ import { isUnattendedFailClosedRun } from '../policy/run-origin';
 import { refreshRoutingQuota } from './account-quota';
 import { runWithExecutionHarnessBridge } from './bridges/harness-router';
 import { createCacheCompatPort, readPromptCachePreferences } from './cache-compat';
+import { resolveAutoCompactTargetTokens } from './metadata-catalog';
 import type { ChatGptSiwcService } from './chatgpt-siwc';
 import {
   applyFallbackCompactionSummary,
@@ -404,6 +405,10 @@ export async function dispatch(
       ...(live.revokedConnectionIds.size > 0 ? { revokedConnectionIds: live.revokedConnectionIds } : {}),
     };
   };
+  const dataRoot =
+    typeof prepared.metadata?.dataRoot === 'string' && prepared.metadata.dataRoot.trim()
+      ? prepared.metadata.dataRoot.trim()
+      : undefined;
   const baseOptions = {
     previous,
     preferPrevious: !!preferred,
@@ -415,6 +420,7 @@ export async function dispatch(
     reservations: true,
     images: prepared.metadata?.hasImages === true,
     draft: hostedRole,
+    ...(dataRoot ? { dataRoot } : {}),
   };
   const preflight = resolve(store, selection, { ...baseOptions, ...resolveAvailabilityOptions() });
   const now = Date.now();
@@ -569,10 +575,6 @@ export async function dispatch(
       ...(grantedReadOnlyDirs.length ? { readOnlyDirs: grantedReadOnlyDirs } : {}),
       ...(grantedWritableDirs.length ? { writableDirs: grantedWritableDirs } : {}),
     });
-    const dataRoot =
-      typeof prepared.metadata?.dataRoot === 'string' && prepared.metadata.dataRoot.trim()
-        ? prepared.metadata.dataRoot.trim()
-        : undefined;
     const webSearchConfig = store.get<Item & { provider?: string }>('web_search_settings', 'default');
     const customSearchProvider = typeof webSearchConfig?.provider === 'string' && webSearchConfig.provider !== 'auto';
     const effectiveHarness: Kind =
@@ -812,21 +814,7 @@ export async function dispatch(
       typeof prepared.metadata.autoCompactPolicy === 'object'
         ? (prepared.metadata.autoCompactPolicy as { threshold?: unknown; allowExtendedContextWindow?: unknown })
         : undefined;
-    const autoCompactTargetTokens = (() => {
-      if (!rawCompactPolicy) return undefined;
-      const threshold =
-        typeof rawCompactPolicy.threshold === 'number' &&
-        Number.isFinite(rawCompactPolicy.threshold) &&
-        rawCompactPolicy.threshold > 0 &&
-        rawCompactPolicy.threshold < 1
-          ? rawCompactPolicy.threshold
-          : 0.8;
-      const allowExtended = rawCompactPolicy.allowExtendedContextWindow === true;
-      const modelWindow = model.contextWindow;
-      if (typeof modelWindow !== 'number' || !Number.isFinite(modelWindow) || modelWindow <= 2048) return undefined;
-      const effectiveWindow = modelWindow > 200_000 && !allowExtended ? 200_000 : modelWindow;
-      return Math.max(1024, Math.floor(effectiveWindow * threshold));
-    })();
+    const autoCompactTargetTokens = resolveAutoCompactTargetTokens(rawCompactPolicy, model.contextWindow);
     try {
       const response = await runWithExecutionHarnessBridge(runtimes, {
         connection,

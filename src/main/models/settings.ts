@@ -1,21 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { CHATGPT_SIWC_PRESET_ID } from '../../shared/chatgpt-siwc';
-import {
-  HostError,
-  type CrossProviderHandoffPolicy,
-  type Data,
-  type Handlers,
-  type ModelSelection,
-  type Store,
-} from '../../shared/host';
+import { HostError, type CrossProviderHandoffPolicy, type Data, type Handlers, type Store } from '../../shared/host';
 import { isManagedRuntime, type ManagedRuntime, type RuntimeStatus } from '../../shared/model-runtimes';
-import {
-  computeDefaultConnectionRank,
-  findRecommendedModelId,
-  isModelRuntimeKind,
-  MODEL_RUNTIME_KINDS,
-} from '../../shared/runtime-descriptors';
+import { isModelRuntimeKind, MODEL_RUNTIME_KINDS } from '../../shared/runtime-descriptors';
+import { defaultSelection as selected } from './default-selection';
 import { refreshAccountQuota } from './account-quota';
 import { parseConfiguredEntries as configuredEntries, parseModelPrice as priceOf } from './catalog-entries';
 import { executionHarnessField } from './bridges/harness-router';
@@ -33,6 +22,7 @@ import type { ChatGptSiwcService } from './chatgpt-siwc';
 import type { LocalScanContext } from './local-import';
 import { discoverLocalModelServers, type LocalModelServerProbe } from './local-servers';
 import { isMagpiePreset } from './magpie';
+import { enrichListedModel, enrichStoredModel } from './metadata-catalog';
 import type { OAuthService } from './oauth';
 import { readPickerPrefs, recordRecentSelection, toggleFavoriteSelection } from './picker-prefs';
 import {
@@ -70,53 +60,19 @@ function key(connectionId: string, id: string): string {
     .update(JSON.stringify([connectionId, id]))
     .digest('hex');
 }
-function publicConnection(connection: Connection, models?: Model[]): Data {
+function publicConnection(connection: Connection, models?: Model[], dataRoot?: string): Data {
   const { secretId, profileId: _profileId, accountFingerprint: _accountFingerprint, ...view } = connection;
-  return { ...view, hasCredential: !!secretId, models: models?.map((item) => publicModel(item, connection)) };
+  return { ...view, hasCredential: !!secretId, models: models?.map((item) => publicModel(item, connection, dataRoot)) };
 }
-function publicModel(model: Model, connection?: Connection): Data {
-  const tools = connection ? modelSupportsTools(connection, model) : model.tools;
-  return { ...model, ...model.overrides, tools, id: model.modelId, fast: !!model.fastTier };
-}
-type DefaultScope = 'bot' | 'flow';
-function automaticDefault(store: Store): ModelSelection | undefined {
-  const connections = store
-    .list<Connection>(TABLE.connection)
-    .filter((item) => item.enabled && !item.removed && !item.disconnected && item.authStatus !== 'failed');
-  // Keep anonymous free-tier connections strictly as the lowest-priority fallback so
-  // any user-configured paid, subscription, or local model always takes precedence.
-  connections.sort(
-    (a, b) =>
-      computeDefaultConnectionRank(a) - computeDefaultConnectionRank(b) || (a.createdAt ?? 0) - (b.createdAt ?? 0),
-  );
-  const models = store.list<Model>(TABLE.model);
-  for (const item of connections) {
-    const options = models
-      .filter(
-        (model) =>
-          model.connectionId === item.id &&
-          model.identityEpoch === item.identityEpoch &&
-          model.available &&
-          !model.disabled &&
-          !model.hidden &&
-          (model.configured || model.verified),
-      )
-      // Model record IDs are SHA-256 hashes of [connectionId, modelId], so sort
-      // explicitly by modelId to keep fallback default selection deterministic.
-      .sort((a, b) => (a.modelId < b.modelId ? -1 : a.modelId > b.modelId ? 1 : 0));
-    const preferredModelId = findRecommendedModelId(item.kind);
-    const recommended = preferredModelId ? options.find((model) => model.modelId === preferredModelId) : undefined;
-    const model = recommended ?? options[0];
-    if (model) return { kind: 'direct', connectionId: item.id, modelId: model.modelId };
-  }
-  return undefined;
-}
-function selected(store: Store, scope: DefaultScope = 'flow'): ModelSelection | undefined {
-  const saved = store.get(TABLE.settings, 'default');
-  const flow = saved ? (saved.selection as ModelSelection | undefined) : automaticDefault(store);
-  if (scope === 'flow') return flow;
-  const bot = store.get(TABLE.settings, 'bot-default');
-  return bot ? (bot.selection as ModelSelection | undefined) : flow;
+function publicModel(model: Model, connection?: Connection, dataRoot?: string): Data {
+  const m = enrichStoredModel(model, connection, dataRoot);
+  return {
+    ...m,
+    ...m.overrides,
+    tools: connection ? modelSupportsTools(connection, m) : m.tools,
+    id: m.modelId,
+    fast: !!m.fastTier,
+  };
 }
 export { readCrossProviderHandoffPolicy, savedDefaultSelection, selected as defaultSelection };
 
@@ -222,13 +178,14 @@ export function modelSettings(
     const sameProtocol = preset?.protocol === connection.protocol;
     const endpoint = sameProtocol ? declared?.endpoint : undefined;
     const sameOrigin = endpoint && preset?.baseUrl && new URL(endpoint).origin === new URL(preset.baseUrl).origin;
-    return {
+    const base = {
       ...entry,
       ...declared,
       name: entry.name,
       endpoint: sameOrigin ? normalizeBase(endpoint) : undefined,
       protocol: sameProtocol ? declared?.protocol : undefined,
     };
+    return enrichListedModel(base, connection, extras?.dataRoot);
   }
   function storeCatalog(connection: Connection, models: ListedModel[], fingerprint?: string) {
     writeProbe(connection, {
@@ -301,7 +258,7 @@ export function modelSettings(
         (item) =>
           item.connectionId === connection.id && item.identityEpoch === connection.identityEpoch && item.available,
       )
-      .map((item) => publicModel(item, connection));
+      .map((item) => publicModel(item, connection, extras?.dataRoot));
   }
 
   let linking: Promise<Data> | undefined;
@@ -415,7 +372,7 @@ export function modelSettings(
           quota: readQuota(store, connection),
           reportsQuota: connectionReportsQuota(connection, !!runtime[connection.kind].quota),
         })),
-        models: models.map((model) => publicModel(model, byId.get(model.connectionId))),
+        models: models.map((model) => publicModel(model, byId.get(model.connectionId), extras?.dataRoot)),
         routes: modelRoutes(store),
         roleDefaults: store.get(TABLE.settings, 'role-defaults'),
         pickerPrefs: readPickerPrefs(store),
@@ -785,6 +742,7 @@ export function modelSettings(
           disabled: typeof input.disabled === 'boolean' ? input.disabled : stored.disabled,
         }),
         connection,
+        extras?.dataRoot,
       );
     },
     'models.setModelsVisibility': (input) => {
@@ -838,12 +796,17 @@ export function modelSettings(
           overrides: sameVersion ? existing.overrides : undefined,
         }),
         connection,
+        extras?.dataRoot,
       );
     },
     'models.setPrice': (input) => {
       const connection = connectionOf(input.connectionId);
       const model = modelOf(connection, input.modelId);
-      return publicModel(store.put(TABLE.model, { ...model, price: priceOf(input.price) }), connection);
+      return publicModel(
+        store.put(TABLE.model, { ...model, price: priceOf(input.price) }),
+        connection,
+        extras?.dataRoot,
+      );
     },
     'models.refreshQuota': async (input) => {
       const connection = connectionOf(input.connectionId);
@@ -1123,7 +1086,7 @@ export function modelSettings(
         writeProbe(connection, { authStatus: 'passed', error: undefined });
         return { ok: true };
       }
-      const stored = modelOf(connection, input.modelId);
+      const stored = enrichStoredModel(modelOf(connection, input.modelId), connection, extras?.dataRoot);
       if (stored.disabled) throw new HostError('MODEL_DISABLED');
       const model = { ...stored, ...stored.overrides };
       const effort = input.effort == null ? undefined : asText(input.effort, 64);
@@ -1201,7 +1164,7 @@ export function modelSettings(
           efforts: effort ? [...new Set([...current.efforts, effort])] : current.efforts,
         });
       });
-      return { ok: true, model: publicModel(updated, connection), toolInvoked };
+      return { ok: true, model: publicModel(updated, connection, extras?.dataRoot), toolInvoked };
     },
     'models.setDefault': (input) => {
       const selection = input.selection === null ? undefined : parseSelection(input.selection ?? input);

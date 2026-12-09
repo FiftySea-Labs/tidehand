@@ -15,7 +15,7 @@ import type { WorkspaceStore } from '../storage/sqlite';
 import { supportsConnectionQuota } from '../models/quota-providers';
 import type { Connection } from '../models/types';
 import { queryUsageDashboard, queryUsageQuotas, readUsagePreferences } from './analytics';
-import { readPricingCatalogMeta, syncModelsDevPricingCatalog } from './catalog-sync';
+import { MODELS_DEV_CATALOG_SCHEMA_VERSION, readPricingCatalogMeta, syncModelsDevPricingCatalog } from './catalog-sync';
 import { serializeUsageExportCsv, serializeUsageExportJson } from './export';
 import {
   backfillLegacyRuns,
@@ -83,6 +83,7 @@ export interface UsageServiceOptions {
     format: 'csv' | 'json',
   ) => Promise<{ saved: boolean; path?: string }>;
   fetchPricing?: typeof fetch;
+  autoSyncCatalog?: boolean;
 }
 
 export function createUsageService(store: WorkspaceStore, options: UsageServiceOptions = {}) {
@@ -296,6 +297,43 @@ export function createUsageService(store: WorkspaceStore, options: UsageServiceO
     return value;
   }
 
+  const CATALOG_AUTO_SYNC_TTL_MS = 24 * 60 * 60 * 1000;
+  let backgroundSyncInFlight: Promise<void> | undefined;
+
+  function ensureFreshCatalog(): Promise<void> {
+    if (!options.root) return Promise.resolve();
+    if (backgroundSyncInFlight) return backgroundSyncInFlight;
+    const meta = readPricingCatalogMeta(options.root);
+    const updatedMs = meta.updatedAt ? Date.parse(meta.updatedAt) : Number.NaN;
+    const isFresh =
+      meta.source === 'cached' &&
+      meta.schemaVersion === MODELS_DEV_CATALOG_SCHEMA_VERSION &&
+      Number.isFinite(updatedMs) &&
+      Date.now() - updatedMs < CATALOG_AUTO_SYNC_TTL_MS;
+    if (isFresh) return Promise.resolve();
+    backgroundSyncInFlight = syncModelsDevPricingCatalog({
+      root: options.root,
+      fetchFn: options.fetchPricing,
+    })
+      .then((sync) => {
+        if (sync.updated) {
+          cachedCatalog = loadCachedPricingCatalog(options.root);
+          if (cachedCatalog.size > 0) repriceUnpricedLedgerRows(db, store, cachedCatalog);
+        }
+      })
+      .catch(() => {
+        // Best-effort background catalog refresh; offline bundled specs remain active.
+      })
+      .finally(() => {
+        backgroundSyncInFlight = undefined;
+      });
+    return backgroundSyncInFlight;
+  }
+
+  if (options.autoSyncCatalog) {
+    void ensureFreshCatalog();
+  }
+
   return {
     handlers,
     backfill: () => {
@@ -304,6 +342,7 @@ export function createUsageService(store: WorkspaceStore, options: UsageServiceO
       cachedTraySummary = undefined;
       return inserted;
     },
+    ensureFreshCatalog,
     getTraySummary,
     onRunSettled: (run: Run) => {
       try {

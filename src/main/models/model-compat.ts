@@ -62,6 +62,7 @@ export function resolveProviderCompat(input: {
   const isMiniMax =
     isMiniMaxCn || preset.startsWith('minimax-') || host === 'api.minimax.io' || host.endsWith('.minimax.io');
   const isMiniMaxM4 = /(?:^|\/)minimax-m4(?:$|[.-])/u.test(model);
+  const isMiniMaxAdaptive = isMiniMaxM4 || /(?:^|\/)minimax-m3\.1(?:$|[.-])/u.test(model);
   const isXai = preset === 'xai-api' || host === 'api.x.ai';
   const isTogether = preset === 'together' || host === 'api.together.xyz';
   const isNvidia = preset === 'nvidia' || host === 'integrate.api.nvidia.com';
@@ -90,7 +91,7 @@ export function resolveProviderCompat(input: {
     input.protocol === 'anthropic-messages' &&
     ((isOfficialAnthropic &&
       (/claude-(?:opus|sonnet)-(?:4-[7-9]|5)/u.test(model) || /claude-(?:opus|sonnet)-4\.(?:[7-9])/u.test(model))) ||
-      (isMiniMax && isMiniMaxM4));
+      (isMiniMax && isMiniMaxAdaptive));
 
   const maxOutputTokensCap =
     isMiniMaxCn && isMiniMaxM4 && input.protocol === 'anthropic-messages' ? MINIMAX_M4_CN_MAX_TOKENS_CAP : undefined;

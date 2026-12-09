@@ -185,6 +185,7 @@ export function createDesktopHost(
     root,
     {
       ...coreAdapters,
+      autoSyncModelCatalog: true,
       platform: {
         ...electronPlatform,
         ...(adapters.platform ?? {}),

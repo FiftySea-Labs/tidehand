@@ -19,6 +19,7 @@ import { toPromptMemories } from '../context/memory-helpers';
 import { computeSegmentTokenBreakdown } from '../context/segments';
 import { estimateTokens, MCP_PROGRESSIVE_DISCOVERY_THRESHOLD } from '../context/tokens';
 import { modelRoutes } from '../models/provider-pools';
+import { DEFAULT_MODEL_CONTEXT_WINDOW, resolveModelMetadata, resolveStoreDataRoot } from '../models/metadata-catalog';
 import { defaultSelection } from '../models/settings';
 import { readBoundedFile } from '../platform/safe-fs';
 import { redactInlineSecrets } from '../policy/redact';
@@ -31,7 +32,7 @@ import { SYSTEM_SKILL_MANIFEST } from './system-skills';
 
 export { estimateTokens };
 
-const DEFAULT_CONTEXT_WINDOW = 128_000;
+const DEFAULT_CONTEXT_WINDOW = DEFAULT_MODEL_CONTEXT_WINDOW;
 export const EXTENDED_CONTEXT_SOFT_CAP = 200_000;
 const OUTPUT_HEADROOM_RATIO = 0.2;
 
@@ -193,9 +194,15 @@ export function resolveContextWindow(
   store: Store,
   selection?: ModelSelection,
   defaultScope: 'bot' | 'flow' = 'bot',
+  dataRoot?: string,
 ): number {
   const effectiveSelection = selection ?? defaultSelection(store, defaultScope);
   if (!effectiveSelection) return DEFAULT_CONTEXT_WINDOW;
+  const connectionsById = new Map(
+    store
+      .list<Item & { presetId?: string; baseUrl?: string }>(STORE_TABLES.model_connections)
+      .map((conn) => [conn.id, conn]),
+  );
   const models = store.list<
     Item & {
       connectionId?: string;
@@ -205,9 +212,25 @@ export function resolveContextWindow(
       overrides?: { contextWindow?: number };
     }
   >(STORE_TABLES.models);
-  const windowOf = (row?: { contextWindow?: number; overrides?: { contextWindow?: number } }) => {
+  const windowOf = (row?: {
+    connectionId?: string;
+    modelId?: string;
+    modelKey?: string;
+    contextWindow?: number;
+    overrides?: { contextWindow?: number };
+  }) => {
     const size = row?.overrides?.contextWindow ?? row?.contextWindow;
-    return typeof size === 'number' && Number.isFinite(size) && size >= 4096 ? size : undefined;
+    if (typeof size === 'number' && Number.isFinite(size) && size >= 4096) return size;
+    if (!row?.modelId) return undefined;
+    const conn = row.connectionId ? connectionsById.get(row.connectionId) : undefined;
+    const resolved = resolveModelMetadata({
+      modelId: row.modelId,
+      presetId: conn?.presetId,
+      baseUrl: conn?.baseUrl,
+      modelKey: row.modelKey,
+      dataRoot: dataRoot ?? resolveStoreDataRoot(store),
+    });
+    return resolved?.contextWindow && resolved.contextWindow >= 4096 ? resolved.contextWindow : undefined;
   };
 
   if (effectiveSelection.kind === 'direct') {

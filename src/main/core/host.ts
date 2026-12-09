@@ -44,6 +44,7 @@ import { createScheduler } from '../schedules';
 import { createActions } from '../desktop/actions';
 import { createProviderImport } from '../models/provider-import';
 import { bindHostModelAvailability, type DispatchConnectionAvailability } from '../models';
+import { registerStoreDataRoot } from '../models/metadata-catalog';
 import { createUsageService } from '../usage';
 import {
   createRemoteAclStore,
@@ -167,6 +168,7 @@ export type CoreHostAdapters = {
     fetchImpl?: typeof fetch;
     onSyncCrashReporter?: (payload: CrashReporterSyncPayload) => void;
   };
+  autoSyncModelCatalog?: boolean;
 };
 
 const UNSUPPORTED_PERMISSIONS: MacPermissionsSnapshot = {
@@ -401,6 +403,7 @@ export function createCoreHost(
 
   const usage = createUsageService(store, {
     root,
+    autoSyncCatalog: adapters.autoSyncModelCatalog,
     refreshConnectionQuota: async (connectionId, force = true) => {
       await models.handlers['models.refreshQuota']?.({ connectionId, force });
     },
@@ -417,6 +420,7 @@ export function createCoreHost(
     },
   });
   usage.backfill();
+  registerStoreDataRoot(store, root);
 
   const channels = createChannels(
     store,
