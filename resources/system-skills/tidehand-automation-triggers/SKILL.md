@@ -20,4 +20,5 @@ Use this Skill when setting up recurring checks, reminders, event-driven trigger
 
 - Always inspect existing schedules/watchers/webhooks first so you update in place instead of creating duplicates.
 - During scheduled or proactive background runs, call `schedule_report_no_update` or `proactive_stay_silent` whenever there are no actionable findings so the user is never spammed.
+- Both Desktop and Mobile surface unattended schedule readiness checks (highlighting ask-mode, untrusted child executors, or untrusted workspace skills), Flow input configuration (with host directories kept read-only remotely), one-shot `catchUp`, per-schedule `modelOverride`, trial run history, and global Run History inspection.
 - For automation inspection or manual toggles, guide the owner via `open_settings_link({ scope: "executor_inspector", section: "automation" })`.

@@ -1,17 +1,25 @@
 import { useState } from 'react';
-import { Pressable, StyleSheet, Switch, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useRemoteActions } from '../../context/RemoteAppContext';
 import { buildFlowPrivilegeSaveInput } from '../../features/flows/flowPrivilegeHelpers';
 import type { MobileFlowSummary } from '../../features/flows/flowStore';
-import { formatRemoteErrorMessage } from '../../features/security/aclPermissions';
+import {
+  canEnableWorkspaceSkillTrustOnHost,
+  canInspectCapabilitiesOnHost,
+  canTrustWorkspaceSkillsOnHost,
+  formatRemoteErrorMessage,
+} from '../../features/security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../../i18n';
+import { useHostSessionStore } from '../../stores/remoteStores';
 import { useMobileTheme } from '../../theme/ThemeProvider';
+import { CapabilitiesOverviewContent } from '../CapabilitiesOverviewModal';
 import { KeyboardAwareBottomSheet } from '../KeyboardAwareBottomSheet';
 import { confirmMobileCapabilityEnable } from '../PermissionPolicyPicker';
 import { Reicon } from '../Reicon';
 
 /**
- * Flow-scoped secondary capabilities sheet exposing opt-out Controlled Shell
- * management on Mobile with L1 confirmation when re-enabling from `false`.
+ * Flow-scoped capabilities sheet exposing Controlled Shell plus per-Flow MCP & Skills
+ * opt-out management and workspace skill trust via `CapabilitiesOverviewContent`.
  */
 export function FlowCapabilitiesSheet(props: {
   visible: boolean;
@@ -19,18 +27,27 @@ export function FlowCapabilitiesSheet(props: {
   flow: MobileFlowSummary | null | undefined;
   canElevate: boolean;
   canEdit: boolean;
+  initialTab?: 'mcp' | 'skills';
   saveFlow: (input: Record<string, unknown>) => Promise<MobileFlowSummary | undefined>;
   onUpdated: (flow: MobileFlowSummary) => void;
   onClose: () => void;
 }) {
   const { theme } = useMobileTheme();
+  const actions = useRemoteActions();
+  const activeHost = useHostSessionStore((s) => s.activeHost);
+  const connectionState = useHostSessionStore((s) => s.connectionState);
+  const effectiveAcl = useHostSessionStore((s) => s.effectiveAcl);
+  const hostCapabilities = useHostSessionStore((s) => s.hostCapabilities);
   const [busy, setBusy] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
   const { flow } = props;
   if (!flow) return null;
 
   const shellActive = flow.allowShell !== false;
-  const canToggleShell = props.canEdit && (shellActive || props.canElevate);
+  const canToggleShell = props.canEdit && (shellActive || props.canElevate) && !busy;
+  const canManageCaps = props.canEdit && canInspectCapabilitiesOnHost(effectiveAcl, hostCapabilities);
+  const canTrustWorkspace = canTrustWorkspaceSkillsOnHost(effectiveAcl, hostCapabilities);
+  const canEnableWorkspaceTrust = canEnableWorkspaceSkillTrustOnHost(effectiveAcl, hostCapabilities);
 
   async function handleToggleShell(next: boolean) {
     if (!flow || busy || !props.canEdit) return;
@@ -60,7 +77,7 @@ export function FlowCapabilitiesSheet(props: {
   }
 
   return (
-    <KeyboardAwareBottomSheet visible={props.visible} onClose={props.onClose} maxHeightRatio={0.55}>
+    <KeyboardAwareBottomSheet visible={props.visible} onClose={props.onClose} maxHeightRatio={0.86}>
       <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
         <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700', flex: 1 }}>
           {tMobile(props.language, 'mobile.bots.appsAndSkills')}
@@ -70,26 +87,39 @@ export function FlowCapabilitiesSheet(props: {
         </Pressable>
       </View>
 
-      <View style={styles.body}>
+      <ScrollView contentContainerStyle={styles.body}>
         {errorText ? (
           <Text style={{ color: theme.colors.dangerFg, fontSize: 12.5, lineHeight: 18 }}>{errorText}</Text>
         ) : null}
 
-        <View style={[styles.rowCard, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
-          <View style={styles.row}>
-            <Text style={{ color: theme.colors.text, fontSize: 14.5, fontWeight: '600', flex: 1 }}>
-              {tMobile(props.language, 'mobile.bots.allowShell')}
-            </Text>
-            <Switch
-              testID="flow.capabilities.controlledShellSwitch"
-              value={shellActive}
-              disabled={!canToggleShell || busy}
-              onValueChange={(next) => void handleToggleShell(next)}
-              trackColor={{ false: theme.colors.quiet, true: theme.colors.action }}
-            />
-          </View>
-        </View>
-      </View>
+        <CapabilitiesOverviewContent
+          active={props.visible}
+          language={props.language}
+          executor={{ kind: 'flow', id: flow.id }}
+          initialTab={props.initialTab}
+          canManage={canManageCaps}
+          canTrustWorkspace={canTrustWorkspace}
+          canEnableWorkspaceTrust={canEnableWorkspaceTrust}
+          allowShell={shellActive}
+          canToggleShell={canToggleShell}
+          onToggleShell={handleToggleShell}
+          hostKey={activeHost?.hostId}
+          isOnline={connectionState.kind === 'online'}
+          onListMcpServers={actions.listMcpServers}
+          onListMcpOptOuts={actions.listMcpOptOuts}
+          onSetMcpEnabled={actions.setMcpServerEnabled}
+          onBindMcpToBot={actions.bindMcpServerToBot}
+          onUnbindMcpFromBot={actions.unbindMcpServerFromBot}
+          onListSkills={actions.listSkills}
+          onListSystemSkills={actions.listSystemSkills}
+          onListExecutorSkills={actions.listSkillsForExecutor}
+          onInspectSkill={actions.inspectSkill}
+          onSetSkillEnabled={actions.setSkillEnabled}
+          onBindSkillToBot={actions.bindSkillToBot}
+          onUnbindSkillFromBot={actions.unbindSkillFromBot}
+          onTrustWorkspaceSkills={actions.trustWorkspaceSkills}
+        />
+      </ScrollView>
     </KeyboardAwareBottomSheet>
   );
 }
@@ -108,17 +138,5 @@ const styles = StyleSheet.create({
     padding: 16,
     gap: 12,
     paddingBottom: 32,
-  },
-  rowCard: {
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 16,
-    overflow: 'hidden',
-  },
-  row: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    paddingHorizontal: 16,
-    paddingVertical: 14,
   },
 });

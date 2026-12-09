@@ -85,6 +85,12 @@ export function canRunFlow(acl: EffectiveAclView | null | undefined, flowId?: st
   return getFlowAclMode(acl, flowId) === 'run';
 }
 
+export function canSelectFlowModel(acl: EffectiveAclView | null | undefined, flowId?: string): boolean {
+  if (!acl || acl.isOwner) return true;
+  if (!canRunFlow(acl, flowId)) return false;
+  return Boolean(acl.capabilities?.canSelectBotModel);
+}
+
 export function canManageSchedules(acl: EffectiveAclView | null | undefined): boolean {
   if (!acl || acl.isOwner) return true;
   return Boolean(acl.capabilities?.canToggleSchedules);

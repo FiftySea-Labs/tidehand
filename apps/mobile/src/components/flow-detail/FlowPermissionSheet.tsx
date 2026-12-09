@@ -1,20 +1,29 @@
-import { FlowCapabilitiesSheet } from './FlowCapabilitiesSheet';
-import { EntityPermissionSheet, normalizeMobileExecutorPolicy } from '../PermissionPolicyPicker';
+import { Alert } from 'react-native';
+import type { MobileModelCatalog } from '../../features/bots/botChatStore';
 import { buildFlowPrivilegeSaveInput } from '../../features/flows/flowPrivilegeHelpers';
 import type { MobileFlowSummary } from '../../features/flows/flowStore';
-import type { MobileLanguage } from '../../i18n';
+import { formatRemoteErrorMessage } from '../../features/security/aclPermissions';
+import { tMobile, type MobileLanguage } from '../../i18n';
+import { ModelPickerModal } from '../BotModals';
+import { EntityPermissionSheet, normalizeMobileExecutorPolicy } from '../PermissionPolicyPicker';
+import { FlowCapabilitiesSheet } from './FlowCapabilitiesSheet';
+import { FlowNotificationsGuardSheet } from './FlowNotificationsGuardSheet';
+
+export type FlowPrivilegeSheetMode = 'none' | 'permission' | 'capabilities' | 'notifyGuard' | 'model';
 
 /**
- * Flow-scoped wrapper around `EntityPermissionSheet` that builds the full
- * `remote.flowSave` payload and updates local Flow state on save.
+ * Flow-scoped unified settings sheet host covering permissions, Apps & Skills
+ * (Controlled Shell + MCP/Skills opt-outs), Notifications & Pre-Run Guard,
+ * and Flow default model selection.
  */
 export function FlowPermissionSheet(props: {
   visible?: boolean;
-  mode?: 'none' | 'permission' | 'capabilities';
+  mode?: FlowPrivilegeSheetMode;
   language: MobileLanguage;
   flow: MobileFlowSummary | null | undefined;
   canElevate: boolean;
   canEdit: boolean;
+  modelCatalog?: MobileModelCatalog | null;
   saveFlow: (input: Record<string, unknown>) => Promise<MobileFlowSummary | undefined>;
   onUpdated: (flow: MobileFlowSummary) => void;
   onClose: () => void;
@@ -23,6 +32,20 @@ export function FlowPermissionSheet(props: {
   if (!flow) return null;
   const showPermission = props.mode ? props.mode === 'permission' : props.visible === true;
   const showCapabilities = props.mode === 'capabilities';
+  const showNotifyGuard = props.mode === 'notifyGuard';
+  const showModel = props.mode === 'model';
+
+  async function saveModelSelection(selection: Record<string, unknown> | null) {
+    if (!flow || !props.canEdit) return;
+    try {
+      const updated = await props.saveFlow(buildFlowPrivilegeSaveInput(flow, { selection }));
+      if (updated) props.onUpdated(updated);
+      props.onClose();
+    } catch (err) {
+      Alert.alert(tMobile(props.language, 'mobile.flows.defaultModel'), formatRemoteErrorMessage(err, props.language));
+    }
+  }
+
   return (
     <>
       <EntityPermissionSheet
@@ -53,6 +76,26 @@ export function FlowPermissionSheet(props: {
         canEdit={props.canEdit}
         saveFlow={props.saveFlow}
         onUpdated={props.onUpdated}
+        onClose={props.onClose}
+      />
+      <FlowNotificationsGuardSheet
+        visible={showNotifyGuard}
+        language={props.language}
+        flow={flow}
+        canEdit={props.canEdit}
+        saveFlow={props.saveFlow}
+        onUpdated={props.onUpdated}
+        onClose={props.onClose}
+      />
+      <ModelPickerModal
+        visible={showModel}
+        language={props.language}
+        catalog={props.modelCatalog ?? null}
+        botSelection={flow.selection}
+        allowClear
+        clearLabel={tMobile(props.language, 'mobile.flows.followWorkspaceDefault')}
+        onClear={() => void saveModelSelection(null)}
+        onSelect={(selection) => void saveModelSelection(selection)}
         onClose={props.onClose}
       />
     </>

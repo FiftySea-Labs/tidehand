@@ -58,6 +58,7 @@ import {
   canGlobalSearchOnHost,
   canManageFlowsOnHost,
   canRunFlow,
+  canSelectFlowModel,
   canViewLibraryOnHost,
   formatRemoteErrorMessage,
   isOwnerAcl,
@@ -119,6 +120,7 @@ export default function FlowsTab() {
   const {
     startFlow,
     listFlowTemplates,
+    listModels,
     saveFlow,
     restoreFlow,
     deleteFlow,
@@ -814,6 +816,8 @@ export default function FlowsTab() {
         visible={Boolean(runSheetFlow)}
         language={language}
         flow={runSheetFlow}
+        canSelectModel={Boolean(runSheetFlow && canSelectFlowModel(effectiveAcl, runSheetFlow.id))}
+        onLoadModels={listModels}
         onUploadAttachment={uploadAttachment}
         onStartFlow={startFlow}
         onStarted={(runId, fid) => {

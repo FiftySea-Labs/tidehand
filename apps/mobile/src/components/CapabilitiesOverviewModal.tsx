@@ -2,7 +2,11 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 import { AdaptiveSheetModal } from './AdaptiveSheetFrame';
 import { capabilitiesOverviewStyles as styles } from './capabilitiesOverviewStyles';
-import { loadCapabilitiesCatalogs, type CapabilitiesCatalogScope } from '../features/bots/capabilitiesLoadHelpers';
+import {
+  loadCapabilitiesCatalogs,
+  type CapabilitiesCatalogScope,
+  type CapabilitiesExecutorRef,
+} from '../features/bots/capabilitiesLoadHelpers';
 import type {
   MobileExecutorSkillsPayload,
   MobileMcpOptOut,
@@ -30,6 +34,7 @@ export interface CapabilitiesOverviewContentProps {
   active: boolean;
   language: MobileLanguage;
   botId?: string;
+  executor?: CapabilitiesExecutorRef;
   initialTab?: 'mcp' | 'skills';
   canManage: boolean;
   canTrustWorkspace?: boolean;
@@ -43,30 +48,27 @@ export interface CapabilitiesOverviewContentProps {
   isOnline?: boolean;
   refreshSignal?: number;
   onListMcpServers: () => Promise<MobileMcpServerSummary[]>;
-  onListMcpOptOuts: (botId?: string) => Promise<MobileMcpOptOut[]>;
+  onListMcpOptOuts: (executorOrBotId?: string | CapabilitiesExecutorRef) => Promise<MobileMcpOptOut[]>;
   onSetMcpEnabled: (
     serverId: string,
     enabled: boolean,
     expectedVersion: number,
   ) => Promise<MobileMcpServerSummary | undefined>;
-  onBindMcpToBot?: (botId: string, serverId: string) => Promise<void>;
-  onUnbindMcpFromBot?: (botId: string, serverId: string) => Promise<void>;
+  onBindMcpToBot?: (executorOrBotId: string | CapabilitiesExecutorRef, serverId: string) => Promise<void>;
+  onUnbindMcpFromBot?: (executorOrBotId: string | CapabilitiesExecutorRef, serverId: string) => Promise<void>;
   onListSkills: () => Promise<MobileSkillSummary[]>;
   onListSystemSkills?: () => Promise<MobileSkillSummary[]>;
-  onListExecutorSkills?: (botId: string) => Promise<MobileExecutorSkillsPayload>;
-  onInspectSkill?: (
-    skillId: string,
-    executor?: { kind: 'bot' | 'flow'; id: string },
-  ) => Promise<MobileSkillDetail | null>;
+  onListExecutorSkills?: (executorOrBotId: string | CapabilitiesExecutorRef) => Promise<MobileExecutorSkillsPayload>;
+  onInspectSkill?: (skillId: string, executor?: CapabilitiesExecutorRef) => Promise<MobileSkillDetail | null>;
   onSetSkillEnabled: (
     skillId: string,
     enabled: boolean,
     expectedVersion: number,
   ) => Promise<MobileSkillSummary | undefined>;
-  onBindSkillToBot?: (botId: string, skillId: string) => Promise<void>;
-  onUnbindSkillFromBot?: (botId: string, skillId: string) => Promise<void>;
+  onBindSkillToBot?: (executorOrBotId: string | CapabilitiesExecutorRef, skillId: string) => Promise<void>;
+  onUnbindSkillFromBot?: (executorOrBotId: string | CapabilitiesExecutorRef, skillId: string) => Promise<void>;
   onTrustWorkspaceSkills?: (
-    executorOrBotId: string | { kind: 'bot' | 'flow'; id: string },
+    executorOrBotId: string | CapabilitiesExecutorRef,
     trusted: boolean,
   ) => Promise<{ trusted: boolean }>;
   onGetSkillLearningSettings?: () => Promise<{ enabled: boolean; version: number } | null>;
@@ -105,10 +107,16 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
   const [notice, setNotice] = useState<{ kind: 'error' | 'info'; text: string } | null>(null);
   const [mcpError, setMcpError] = useState<string | null>(null);
   const [skillsError, setSkillsError] = useState<string | null>(null);
+  const effectiveExecutor: CapabilitiesExecutorRef | undefined = props.executor
+    ? props.executor
+    : props.botId
+      ? { kind: 'bot', id: props.botId }
+      : undefined;
+  const executorKey = effectiveExecutor ? `${effectiveExecutor.kind}:${effectiveExecutor.id}` : undefined;
   const reqSeqRef = useRef(0);
   const inspectSeqRef = useRef(0);
   const lastHostKeyRef = useRef<string | undefined>(props.hostKey);
-  const lastBotIdRef = useRef<string | undefined>(props.botId);
+  const lastExecutorKeyRef = useRef<string | undefined>(executorKey);
 
   useEffect(() => {
     if (props.initialTab) {
@@ -126,6 +134,7 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
         const outcome = await loadCapabilitiesCatalogs(
           {
             botId: props.botId,
+            executor: effectiveExecutor,
             onListMcpServers: props.onListMcpServers,
             onListMcpOptOuts: props.onListMcpOptOuts,
             onListSkills: props.onListSkills,
@@ -164,6 +173,7 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
       }
     },
     [
+      effectiveExecutor,
       props.botId,
       props.language,
       props.onListExecutorSkills,
@@ -177,11 +187,11 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
 
   useEffect(() => {
     const hostChanged = lastHostKeyRef.current !== props.hostKey;
-    const botChanged = lastBotIdRef.current !== props.botId;
+    const executorChanged = lastExecutorKeyRef.current !== executorKey;
     lastHostKeyRef.current = props.hostKey;
-    lastBotIdRef.current = props.botId;
+    lastExecutorKeyRef.current = executorKey;
 
-    if (!props.active || hostChanged || botChanged) {
+    if (!props.active || hostChanged || executorChanged) {
       reqSeqRef.current += 1;
       inspectSeqRef.current += 1;
       setServers([]);
@@ -208,7 +218,7 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
       return;
     }
     void reload();
-  }, [props.active, props.botId, props.hostKey, props.isOnline, props.refreshSignal, reload]);
+  }, [executorKey, props.active, props.hostKey, props.isOnline, props.refreshSignal, reload]);
 
   const optedOutServerIds = new Set(optOuts.map((o) => o.serverId));
 
@@ -266,14 +276,14 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
   }
 
   async function executeToggleMcpBinding(server: MobileMcpServerSummary, currentlyBound: boolean) {
-    if (!props.botId) return;
+    if (!effectiveExecutor) return;
     setBusyKey(`mcp-bind:${server.id}`);
     setNotice(null);
     try {
       if (currentlyBound) {
-        await props.onUnbindMcpFromBot?.(props.botId, server.id);
+        await props.onUnbindMcpFromBot?.(effectiveExecutor, server.id);
       } else {
-        await props.onBindMcpToBot?.(props.botId, server.id);
+        await props.onBindMcpToBot?.(effectiveExecutor, server.id);
       }
       await reload();
     } catch (err) {
@@ -285,9 +295,12 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
 
   function handleToggleMcpBinding(server: MobileMcpServerSummary, currentlyBound: boolean) {
     if (!currentlyBound) {
+      const isFlow = effectiveExecutor?.kind === 'flow';
       confirmL1Action(
-        tMobile(props.language, 'mobile.bots.bindToThisBot', { name: server.name }),
-        tMobile(props.language, 'mobile.bots.thisBotWillBeAllowed'),
+        tMobile(props.language, isFlow ? 'mobile.flows.bindToThisFlow' : 'mobile.bots.bindToThisBot', {
+          name: server.name,
+        }),
+        tMobile(props.language, isFlow ? 'mobile.flows.thisFlowWillBeAllowed' : 'mobile.bots.thisBotWillBeAllowed'),
         () => executeToggleMcpBinding(server, false),
       );
       return;
@@ -309,11 +322,11 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
   }
 
   async function executeToggleWorkspaceTrust(nextTrusted: boolean) {
-    if (!props.botId || !props.onTrustWorkspaceSkills) return;
+    if (!effectiveExecutor || !props.onTrustWorkspaceSkills) return;
     setBusyKey('workspace-trust');
     setNotice(null);
     try {
-      const updated = await props.onTrustWorkspaceSkills(props.botId, nextTrusted);
+      const updated = await props.onTrustWorkspaceSkills(effectiveExecutor, nextTrusted);
       setWorkspaceTrusted(updated.trusted);
       await reload();
     } catch (err) {
@@ -337,14 +350,14 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
   }
 
   async function handleToggleSkillBinding(skill: MobileSkillSummary, currentlyBound: boolean) {
-    if (!props.botId) return;
+    if (!effectiveExecutor) return;
     setBusyKey(`skill-bind:${skill.id}`);
     setNotice(null);
     try {
       if (currentlyBound) {
-        await props.onUnbindSkillFromBot?.(props.botId, skill.id);
+        await props.onUnbindSkillFromBot?.(effectiveExecutor, skill.id);
       } else {
-        await props.onBindSkillToBot?.(props.botId, skill.id);
+        await props.onBindSkillToBot?.(effectiveExecutor, skill.id);
       }
       await reload();
     } catch (err) {
@@ -375,7 +388,7 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
       // can still read SKILL.md after toggling a system skill Off for a BOT.
       const detail = await props.onInspectSkill(
         skill.id,
-        skill.origin === 'workspace' && props.botId ? { kind: 'bot', id: props.botId } : undefined,
+        skill.origin === 'workspace' && effectiveExecutor ? effectiveExecutor : undefined,
       );
       if (inspectSeqRef.current !== inspectSeq || reqSeqRef.current !== activeReqSeq) return;
       if (detail) {
@@ -574,7 +587,7 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
 
                     {props.canManage ? (
                       <View style={styles.actionRow}>
-                        {props.botId && isReady ? (
+                        {effectiveExecutor && isReady ? (
                           <Pressable
                             disabled={rowBusy}
                             onPress={() => void handleToggleMcpBinding(srv, boundToBot)}
@@ -649,7 +662,7 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
               </Pressable>
             </View>
           ) : null}
-          {!props.botId && skillLearningSettings !== null ? (
+          {!effectiveExecutor && skillLearningSettings !== null ? (
             <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
               <View style={styles.itemRow}>
                 <View style={{ flex: 1, gap: 4 }}>
@@ -694,7 +707,7 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
                 typeof workspaceTrusted === 'boolean' &&
                 props.canManage &&
                 props.canTrustWorkspace !== false &&
-                props.botId &&
+                effectiveExecutor &&
                 props.onTrustWorkspaceSkills ? (
                   <View style={styles.itemRow} testID="capabilities.workspaceTrustRow">
                     <View style={{ flex: 1, gap: 4 }}>
@@ -726,7 +739,7 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
                       typeof workspaceTrusted === 'boolean' &&
                       props.canManage &&
                       props.canTrustWorkspace !== false &&
-                      Boolean(props.botId) &&
+                      Boolean(effectiveExecutor) &&
                       Boolean(props.onTrustWorkspaceSkills));
                   return (
                     <View
@@ -749,7 +762,7 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
                             tMobile(props.language, 'mobile.bots.workspaceSkillBadge')}
                         </Text>
                       </View>
-                      {props.canManage && props.botId ? (
+                      {props.canManage && effectiveExecutor ? (
                         <Pressable
                           disabled={rowBusy}
                           onPress={() => void handleToggleSkillBinding(skill, activeOnBot)}
@@ -784,8 +797,10 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
             <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
               {skills.map((skill, idx) => {
                 const isReady = skill.enabled && skill.status === 'ready';
-                const optedOut = props.botId
-                  ? (skill.optOuts ?? []).some((ref) => ref.kind === 'bot' && ref.id === props.botId)
+                const optedOut = effectiveExecutor
+                  ? (skill.optOuts ?? []).some(
+                      (ref) => ref.kind === effectiveExecutor.kind && ref.id === effectiveExecutor.id,
+                    )
                   : false;
                 const activeOnBot = isReady && !optedOut;
                 const rowBusy = busyKey === `skill:${skill.id}` || busyKey === `skill-bind:${skill.id}`;
@@ -813,7 +828,7 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
 
                     {props.canManage ? (
                       <View style={styles.actionRow}>
-                        {props.botId && isReady ? (
+                        {effectiveExecutor && isReady ? (
                           <Pressable
                             disabled={rowBusy}
                             onPress={() => void handleToggleSkillBinding(skill, activeOnBot)}
@@ -901,7 +916,7 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
                             {skill.description || tMobile(props.language, 'mobile.bots.systemSkillBadge')}
                           </Text>
                         </Pressable>
-                        {props.botId && props.canManage ? (
+                        {effectiveExecutor && props.canManage ? (
                           <Pressable
                             disabled={rowBusy}
                             onPress={() => void handleToggleSkillBinding(skill, activeOnBot)}
@@ -1031,6 +1046,7 @@ export function CapabilitiesOverviewModal(props: {
   visible: boolean;
   language: MobileLanguage;
   botId?: string;
+  executor?: CapabilitiesExecutorRef;
   botName?: string;
   initialTab?: 'mcp' | 'skills';
   canManage: boolean;
@@ -1042,30 +1058,27 @@ export function CapabilitiesOverviewModal(props: {
   hostKey?: string;
   isOnline?: boolean;
   onListMcpServers: () => Promise<MobileMcpServerSummary[]>;
-  onListMcpOptOuts: (botId?: string) => Promise<MobileMcpOptOut[]>;
+  onListMcpOptOuts: (executorOrBotId?: string | CapabilitiesExecutorRef) => Promise<MobileMcpOptOut[]>;
   onSetMcpEnabled: (
     serverId: string,
     enabled: boolean,
     expectedVersion: number,
   ) => Promise<MobileMcpServerSummary | undefined>;
-  onBindMcpToBot?: (botId: string, serverId: string) => Promise<void>;
-  onUnbindMcpFromBot?: (botId: string, serverId: string) => Promise<void>;
+  onBindMcpToBot?: (executorOrBotId: string | CapabilitiesExecutorRef, serverId: string) => Promise<void>;
+  onUnbindMcpFromBot?: (executorOrBotId: string | CapabilitiesExecutorRef, serverId: string) => Promise<void>;
   onListSkills: () => Promise<MobileSkillSummary[]>;
   onListSystemSkills?: () => Promise<MobileSkillSummary[]>;
-  onListExecutorSkills?: (botId: string) => Promise<MobileExecutorSkillsPayload>;
-  onInspectSkill?: (
-    skillId: string,
-    executor?: { kind: 'bot' | 'flow'; id: string },
-  ) => Promise<MobileSkillDetail | null>;
+  onListExecutorSkills?: (executorOrBotId: string | CapabilitiesExecutorRef) => Promise<MobileExecutorSkillsPayload>;
+  onInspectSkill?: (skillId: string, executor?: CapabilitiesExecutorRef) => Promise<MobileSkillDetail | null>;
   onSetSkillEnabled: (
     skillId: string,
     enabled: boolean,
     expectedVersion: number,
   ) => Promise<MobileSkillSummary | undefined>;
-  onBindSkillToBot?: (botId: string, skillId: string) => Promise<void>;
-  onUnbindSkillFromBot?: (botId: string, skillId: string) => Promise<void>;
+  onBindSkillToBot?: (executorOrBotId: string | CapabilitiesExecutorRef, skillId: string) => Promise<void>;
+  onUnbindSkillFromBot?: (executorOrBotId: string | CapabilitiesExecutorRef, skillId: string) => Promise<void>;
   onTrustWorkspaceSkills?: (
-    executorOrBotId: string | { kind: 'bot' | 'flow'; id: string },
+    executorOrBotId: string | CapabilitiesExecutorRef,
     trusted: boolean,
   ) => Promise<{ trusted: boolean }>;
   onClose: () => void;
@@ -1100,6 +1113,7 @@ export function CapabilitiesOverviewModal(props: {
           active={props.visible}
           language={props.language}
           botId={props.botId}
+          executor={props.executor}
           initialTab={props.initialTab}
           canManage={props.canManage}
           canTrustWorkspace={props.canTrustWorkspace}

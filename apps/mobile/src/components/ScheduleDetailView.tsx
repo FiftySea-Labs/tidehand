@@ -14,6 +14,7 @@ import {
 import * as Haptics from 'expo-haptics';
 import { type Href, useRouter } from 'expo-router';
 import { formatRemoteScheduleHuman } from '@tidehand/remote-protocol';
+import { useRemoteActions } from '../context/RemoteAppContext';
 import type { MobileScheduleOccurrence, MobileScheduleSummary } from '../features/flows/flowStore';
 import {
   buildScheduleTargetHref,
@@ -23,17 +24,22 @@ import {
   resolveScheduleOccurrenceTone,
   type ScheduleTargetResolution,
 } from '../features/schedules/schedulePresentation';
+import {
+  mergeScheduleHistoryWithTrials,
+  type MobileScheduleHistoryItem,
+} from '../features/schedules/scheduleReadiness';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, translateMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { MobileBotAvatar, MobileFlowAvatar } from './EntityAvatar';
 import { Reicon } from './Reicon';
+import { MobileScheduleReadinessBanner } from './schedules/MobileScheduleReadinessBanner';
 
 function occurrenceToneColor(
-  occ: MobileScheduleOccurrence,
+  occ: Pick<MobileScheduleHistoryItem, 'status' | 'runStatus'>,
   colors: { success: string; danger: string; warning: string; accent: string; muted: string },
 ): string {
-  const tone = resolveScheduleOccurrenceTone(occ);
+  const tone = resolveScheduleOccurrenceTone(occ as MobileScheduleOccurrence);
   return colors[tone];
 }
 
@@ -59,6 +65,7 @@ export const ScheduleDetailView = React.memo(function ScheduleDetailView(props: 
 }) {
   const router = useRouter();
   const { theme } = useMobileTheme();
+  const { listRuns } = useRemoteActions();
   const {
     rule,
     target,
@@ -76,7 +83,7 @@ export const ScheduleDetailView = React.memo(function ScheduleDetailView(props: 
     onRefreshWorkspace,
   } = props;
 
-  const [occurrences, setOccurrences] = useState<MobileScheduleOccurrence[]>([]);
+  const [historyItems, setHistoryItems] = useState<MobileScheduleHistoryItem[]>([]);
   const [loadingOccurrences, setLoadingOccurrences] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [busyTrial, setBusyTrial] = useState(false);
@@ -90,9 +97,16 @@ export const ScheduleDetailView = React.memo(function ScheduleDetailView(props: 
       const seq = ++loadSeqRef.current;
       if (!silent) setLoadingOccurrences(true);
       try {
-        const list = await onLoadOccurrences(rule.id, 20);
+        const [list, runs] = await Promise.all([
+          onLoadOccurrences(rule.id, 20),
+          target.targetId
+            ? listRuns(
+                target.mode === 'bot' ? { botId: target.targetId, limit: 60 } : { flowId: target.targetId, limit: 60 },
+              ).catch(() => [])
+            : Promise.resolve([]),
+        ]);
         if (seq !== loadSeqRef.current) return;
-        setOccurrences(Array.isArray(list) ? list : []);
+        setHistoryItems(mergeScheduleHistoryWithTrials(rule.id, Array.isArray(list) ? list : [], runs));
         setErrorText(null);
       } catch (err) {
         if (seq !== loadSeqRef.current) return;
@@ -101,7 +115,7 @@ export const ScheduleDetailView = React.memo(function ScheduleDetailView(props: 
         if (!silent && seq === loadSeqRef.current) setLoadingOccurrences(false);
       }
     },
-    [language, onLoadOccurrences, rule.id],
+    [language, listRuns, onLoadOccurrences, rule.id, target.mode, target.targetId],
   );
 
   useEffect(() => {
@@ -365,6 +379,15 @@ export const ScheduleDetailView = React.memo(function ScheduleDetailView(props: 
         </View>
       ) : null}
 
+      {!target.missing && target.targetId ? (
+        <MobileScheduleReadinessBanner
+          target={{ kind: target.mode, id: target.targetId }}
+          language={language}
+          showWhenReady
+          onUpgraded={() => void handleRefresh()}
+        />
+      ) : null}
+
       {/* Executor Section (Clickable direct jump to bound BOT or Flow) */}
       <View style={styles.section}>
         <Text style={[styles.sectionTitle, { color: theme.colors.muted }]}>
@@ -386,6 +409,36 @@ export const ScheduleDetailView = React.memo(function ScheduleDetailView(props: 
             },
           ]}
         >
+          {rule.frequency === 'once' && rule.catchUp ? (
+            <View
+              style={[styles.kvRow, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border }]}
+            >
+              <Text style={{ color: theme.colors.muted, fontSize: 13 }}>
+                {tMobile(language, 'mobile.flows.scheduleCatchUp')}
+              </Text>
+              <Text style={{ color: theme.colors.textSecondary, fontSize: 13 }}>
+                {tMobile(language, 'mobile.bots.enabled')}
+              </Text>
+            </View>
+          ) : null}
+
+          {rule.modelOverride ? (
+            <View
+              style={[styles.kvRow, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border }]}
+            >
+              <Text style={{ color: theme.colors.muted, fontSize: 13 }}>
+                {tMobile(language, 'mobile.flows.scheduleModelOverride')}
+              </Text>
+              <Text style={{ color: theme.colors.textSecondary, fontSize: 13 }} numberOfLines={1}>
+                {typeof rule.modelOverride.modelId === 'string'
+                  ? rule.modelOverride.modelId
+                  : typeof rule.modelOverride.routeId === 'string'
+                    ? rule.modelOverride.routeId
+                    : String(rule.modelOverride.kind ?? '')}
+              </Text>
+            </View>
+          ) : null}
+
           {target.mode === 'bot' ? (
             target.bot ? (
               <MobileBotAvatar bot={target.bot} size={40} state="idle" cutoutColor={theme.colors.surface} />
@@ -495,6 +548,36 @@ export const ScheduleDetailView = React.memo(function ScheduleDetailView(props: 
             </View>
           ) : null}
 
+          {rule.frequency === 'once' && rule.catchUp ? (
+            <View
+              style={[styles.kvRow, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border }]}
+            >
+              <Text style={{ color: theme.colors.muted, fontSize: 13 }}>
+                {tMobile(language, 'mobile.flows.scheduleCatchUp')}
+              </Text>
+              <Text style={{ color: theme.colors.textSecondary, fontSize: 13 }}>
+                {tMobile(language, 'mobile.bots.enabled')}
+              </Text>
+            </View>
+          ) : null}
+
+          {rule.modelOverride ? (
+            <View
+              style={[styles.kvRow, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border }]}
+            >
+              <Text style={{ color: theme.colors.muted, fontSize: 13 }}>
+                {tMobile(language, 'mobile.flows.scheduleModelOverride')}
+              </Text>
+              <Text style={{ color: theme.colors.textSecondary, fontSize: 13 }} numberOfLines={1}>
+                {typeof rule.modelOverride.modelId === 'string'
+                  ? rule.modelOverride.modelId
+                  : typeof rule.modelOverride.routeId === 'string'
+                    ? rule.modelOverride.routeId
+                    : String(rule.modelOverride.kind ?? '')}
+              </Text>
+            </View>
+          ) : null}
+
           {target.mode === 'bot' ? (
             <View
               testID="scheduleDetail.resultDeliveryRow"
@@ -581,14 +664,14 @@ export const ScheduleDetailView = React.memo(function ScheduleDetailView(props: 
             <View style={styles.centerPad}>
               <ActivityIndicator color={theme.colors.accent} />
             </View>
-          ) : occurrences.length === 0 ? (
+          ) : historyItems.length === 0 ? (
             <View style={styles.centerPad}>
               <Text style={{ color: theme.colors.muted, fontSize: 13 }}>
                 {tMobile(language, 'mobile.flows.noTriggerRecordsYet')}
               </Text>
             </View>
           ) : (
-            occurrences.map((occ, idx) => {
+            historyItems.map((occ, idx) => {
               const canOpenFlowRun = Boolean(target.mode === 'flow' && target.targetId && occ.runId);
               const canOpenBotRun = Boolean(target.mode === 'bot' && occ.runId);
               const resolvedBotOccHref =
@@ -601,6 +684,11 @@ export const ScheduleDetailView = React.memo(function ScheduleDetailView(props: 
                   : null;
               const canOpenBot = Boolean(resolvedBotOccHref);
               const pressable = canOpenFlowRun || canOpenBotRun || canOpenBot;
+              const timeText = occ.nominalLocal
+                ? occ.nominalLocal.replace('T', ' ')
+                : occ.timestampMs
+                  ? new Date(occ.timestampMs).toLocaleString()
+                  : '—';
               return (
                 <Pressable
                   key={occ.id}
@@ -640,17 +728,34 @@ export const ScheduleDetailView = React.memo(function ScheduleDetailView(props: 
                     ]}
                   />
                   <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                    <Text
-                      style={{
-                        color: theme.colors.text,
-                        fontSize: 13.5,
-                        fontWeight: '500',
-                        fontVariant: ['tabular-nums'],
-                      }}
-                      numberOfLines={1}
-                    >
-                      {occ.nominalLocal.replace('T', ' ')}
-                    </Text>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                      <Text
+                        style={{
+                          color: theme.colors.text,
+                          fontSize: 13.5,
+                          fontWeight: '500',
+                          fontVariant: ['tabular-nums'],
+                          flexShrink: 1,
+                        }}
+                        numberOfLines={1}
+                      >
+                        {timeText}
+                      </Text>
+                      {occ.isTrial ? (
+                        <View
+                          style={{
+                            paddingHorizontal: 6,
+                            paddingVertical: 1.5,
+                            borderRadius: 999,
+                            backgroundColor: theme.colors.quiet,
+                          }}
+                        >
+                          <Text style={{ color: theme.colors.textSecondary, fontSize: 10.5, fontWeight: '600' }}>
+                            {tMobile(language, 'mobile.flows.scheduleTrialPill')}
+                          </Text>
+                        </View>
+                      ) : null}
+                    </View>
                     <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={2}>
                       {formatScheduleOccurrenceSubtitle(occ, language)}
                     </Text>

@@ -5,17 +5,31 @@ import type { AnchoredHeaderMenuItem } from '../../components/AnchoredHeaderMenu
 import { tMobile, type MobileLanguage } from '../../i18n';
 import type { MobileFlowRunRecord, MobileFlowStepSummary, MobileFlowSummary } from './flowStore';
 
+export function resolveFlowNotifyGuardLabel(
+  flow: MobileFlowSummary | null | undefined,
+  language: MobileLanguage,
+): string | undefined {
+  if (flow?.preRunGuard && flow.preRunGuard.mode !== 'none') {
+    return tMobile(language, 'mobile.flows.preRunGuardTitle');
+  }
+  if (flow?.notifyPolicy === 'on_error_only') return tMobile(language, 'mobile.flows.notifyOnErrorOnly');
+  if (flow?.notifyPolicy === 'never') return tMobile(language, 'mobile.flows.notifyNever');
+  return undefined;
+}
+
 export function buildFlowDetailMenuItems(params: {
   language: MobileLanguage;
   paused: boolean;
   allowManageFlow: boolean;
   allowEditSchedule: boolean;
+  canRunWithModel?: boolean;
   hasFlowId: boolean;
   retroSupported: boolean;
   hasFailedRunOnCurrentVersion: boolean;
   hasPendingSuggestion: boolean;
   retroRunning: boolean;
   onViewDefinition: () => void;
+  onRunWithModel?: () => void;
   onTriggerRetrospective: () => void;
   onEditFlow: () => void;
   onTogglePaused: () => void;
@@ -24,6 +38,16 @@ export function buildFlowDetailMenuItems(params: {
 }): AnchoredHeaderMenuItem[] {
   const { language } = params;
   const items: AnchoredHeaderMenuItem[] = [
+    ...(params.canRunWithModel && params.onRunWithModel
+      ? [
+          {
+            key: 'run-with-model',
+            icon: 'sparkles' as const,
+            label: tMobile(language, 'mobile.flows.runWithModel'),
+            onPress: params.onRunWithModel,
+          },
+        ]
+      : []),
     {
       key: 'definition',
       icon: 'fileText',

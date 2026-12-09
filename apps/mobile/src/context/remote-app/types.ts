@@ -508,12 +508,12 @@ export interface RemoteAppContextValue {
     flowId: string,
     input?: Record<string, unknown>,
     fields?: readonly MobileFlowInputField[],
-    options?: { fromStepId?: string; onlyStepId?: string },
+    options?: { fromStepId?: string; onlyStepId?: string; modelOverride?: Record<string, unknown> },
   ) => Promise<string | undefined>;
   rerunFlow: (
     runId: string,
     flowId: string,
-    options?: { fromStepId?: string; onlyStepId?: string },
+    options?: { fromStepId?: string; onlyStepId?: string; modelOverride?: Record<string, unknown> },
   ) => Promise<string | undefined>;
   setFlowPaused: (flowId: string, expectedVersion: number, paused: boolean) => Promise<MobileFlowSummary | undefined>;
   applyFlowOps: (
@@ -710,6 +710,10 @@ export interface RemoteAppContextValue {
   previewSchedule: (timing: Record<string, unknown>) => Promise<{ nextAt?: number; next: number[] }>;
   saveSchedule: (input: Record<string, unknown>) => Promise<MobileScheduleSummary | undefined>;
   deleteSchedule: (id: string, expectedVersion: number) => Promise<void>;
+  checkScheduleReadiness: (target: {
+    kind: 'bot' | 'flow';
+    id: string;
+  }) => Promise<import('../../features/flows/flowStore').MobileScheduleReadinessReport | null>;
   saveBotMemory: (input: {
     botId: string;
     id?: string;
@@ -779,25 +783,36 @@ export interface RemoteAppContextValue {
   getUsageQuotas: (forceRefresh?: boolean) => Promise<MobileUsageQuotasResult | null>;
   listMcpServers: () => Promise<MobileMcpServerSummary[]>;
   listChannels: () => Promise<MobileChannelSummary[]>;
-  listMcpOptOuts: (botId?: string) => Promise<MobileMcpOptOut[]>;
+  listMcpOptOuts: (executorOrBotId?: string | { kind: 'bot' | 'flow'; id: string }) => Promise<MobileMcpOptOut[]>;
   setMcpServerEnabled: (
     serverId: string,
     enabled: boolean,
     expectedVersion: number,
   ) => Promise<MobileMcpServerSummary | undefined>;
-  bindMcpServerToBot: (botId: string, serverId: string) => Promise<void>;
-  unbindMcpServerFromBot: (botId: string, serverId: string) => Promise<void>;
+  bindMcpServerToBot: (
+    executorOrBotId: string | { kind: 'bot' | 'flow'; id: string },
+    serverId: string,
+  ) => Promise<void>;
+  unbindMcpServerFromBot: (
+    executorOrBotId: string | { kind: 'bot' | 'flow'; id: string },
+    serverId: string,
+  ) => Promise<void>;
   listSkills: () => Promise<MobileSkillSummary[]>;
   listSystemSkills: () => Promise<MobileSkillSummary[]>;
-  listSkillsForExecutor: (botId: string) => Promise<MobileExecutorSkillsPayload>;
+  listSkillsForExecutor: (
+    executorOrBotId: string | { kind: 'bot' | 'flow'; id: string },
+  ) => Promise<MobileExecutorSkillsPayload>;
   inspectSkill: (skillId: string, executor?: { kind: 'bot' | 'flow'; id: string }) => Promise<MobileSkillDetail | null>;
   setSkillEnabled: (
     skillId: string,
     enabled: boolean,
     expectedVersion: number,
   ) => Promise<MobileSkillSummary | undefined>;
-  bindSkillToBot: (botId: string, skillId: string) => Promise<void>;
-  unbindSkillFromBot: (botId: string, skillId: string) => Promise<void>;
+  bindSkillToBot: (executorOrBotId: string | { kind: 'bot' | 'flow'; id: string }, skillId: string) => Promise<void>;
+  unbindSkillFromBot: (
+    executorOrBotId: string | { kind: 'bot' | 'flow'; id: string },
+    skillId: string,
+  ) => Promise<void>;
   trustWorkspaceSkills: (
     executorOrBotId: string | { kind: 'bot' | 'flow'; id: string },
     trusted: boolean,

@@ -282,10 +282,12 @@ export function useCapabilitiesAndOnboardingActions(deps: CapabilitiesAndOnboard
   }, [getActiveRpc]);
 
   const listMcpOptOuts = useCallback(
-    async (botId?: string): Promise<MobileMcpOptOut[]> => {
+    async (executorOrBotId?: string | { kind: 'bot' | 'flow'; id: string }): Promise<MobileMcpOptOut[]> => {
       const rpc = getActiveRpc();
       if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
-      const res = await rpc.invoke<unknown>('tools.listOptOuts', botId ? { executor: { kind: 'bot', id: botId } } : {});
+      const executor =
+        typeof executorOrBotId === 'string' ? { kind: 'bot' as const, id: executorOrBotId } : executorOrBotId;
+      const res = await rpc.invoke<unknown>('tools.listOptOuts', executor ? { executor } : {});
       return Array.isArray(res) ? (res as MobileMcpOptOut[]) : [];
     },
     [getActiveRpc],
@@ -310,11 +312,13 @@ export function useCapabilitiesAndOnboardingActions(deps: CapabilitiesAndOnboard
   );
 
   const bindMcpServerToBot = useCallback(
-    async (botId: string, serverId: string) => {
+    async (executorOrBotId: string | { kind: 'bot' | 'flow'; id: string }, serverId: string) => {
       const rpc = getActiveRpc();
       if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      const executor =
+        typeof executorOrBotId === 'string' ? { kind: 'bot' as const, id: executorOrBotId } : executorOrBotId;
       await rpc.invoke('tools.bindServer', {
-        executor: { kind: 'bot', id: botId },
+        executor,
         serverId,
         confirmedHighRisk: true,
       });
@@ -323,11 +327,13 @@ export function useCapabilitiesAndOnboardingActions(deps: CapabilitiesAndOnboard
   );
 
   const unbindMcpServerFromBot = useCallback(
-    async (botId: string, serverId: string) => {
+    async (executorOrBotId: string | { kind: 'bot' | 'flow'; id: string }, serverId: string) => {
       const rpc = getActiveRpc();
       if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      const executor =
+        typeof executorOrBotId === 'string' ? { kind: 'bot' as const, id: executorOrBotId } : executorOrBotId;
       await rpc.invoke('tools.unbindServer', {
-        executor: { kind: 'bot', id: botId },
+        executor,
         serverId,
         confirmedHighRisk: true,
       });
@@ -355,12 +361,14 @@ export function useCapabilitiesAndOnboardingActions(deps: CapabilitiesAndOnboard
   }, [getActiveRpc]);
 
   const listSkillsForExecutor = useCallback(
-    async (botId: string): Promise<MobileExecutorSkillsPayload> => {
+    async (executorOrBotId: string | { kind: 'bot' | 'flow'; id: string }): Promise<MobileExecutorSkillsPayload> => {
       const rpc = getActiveRpc();
       if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      const executor =
+        typeof executorOrBotId === 'string' ? { kind: 'bot' as const, id: executorOrBotId } : executorOrBotId;
       try {
         const res = await rpc.invoke<unknown>('skills.listForExecutor', {
-          executor: { kind: 'bot', id: botId },
+          executor,
         });
         if (res && typeof res === 'object' && 'globalSkills' in res) {
           const payload = res as Partial<MobileExecutorSkillsPayload>;
@@ -418,12 +426,14 @@ export function useCapabilitiesAndOnboardingActions(deps: CapabilitiesAndOnboard
   );
 
   const bindSkillToBot = useCallback(
-    async (botId: string, skillId: string) => {
+    async (executorOrBotId: string | { kind: 'bot' | 'flow'; id: string }, skillId: string) => {
       const rpc = getActiveRpc();
       if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      const executor =
+        typeof executorOrBotId === 'string' ? { kind: 'bot' as const, id: executorOrBotId } : executorOrBotId;
       await rpc.invoke('skills.bind', {
         skillId,
-        executor: { kind: 'bot', id: botId },
+        executor,
         confirmedHighRisk: true,
       });
     },
@@ -431,12 +441,14 @@ export function useCapabilitiesAndOnboardingActions(deps: CapabilitiesAndOnboard
   );
 
   const unbindSkillFromBot = useCallback(
-    async (botId: string, skillId: string) => {
+    async (executorOrBotId: string | { kind: 'bot' | 'flow'; id: string }, skillId: string) => {
       const rpc = getActiveRpc();
       if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      const executor =
+        typeof executorOrBotId === 'string' ? { kind: 'bot' as const, id: executorOrBotId } : executorOrBotId;
       await rpc.invoke('skills.unbind', {
         skillId,
-        executor: { kind: 'bot', id: botId },
+        executor,
         confirmedHighRisk: true,
       });
     },
