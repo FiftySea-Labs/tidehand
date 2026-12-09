@@ -1,10 +1,20 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
+  computeShortPairCommit,
+  deriveShortPairLookupHash,
+  deriveShortPairOfferKey,
+  deriveShortPairProofKey,
+  deriveShortPairShardKey,
+  deriveShortPairVerifyCode,
   deriveVerifyCode,
   encodeBase64Url,
   formatPairUri,
   formatSelfRoutingToken,
+  generateShortPairCode,
+  normalizeShortPairCode,
+  sealShortPairOffer,
   verifyPairProof,
+  verifyShortPairProof,
   type DeviceCert,
   type RemoteCryptoProvider,
 } from '@tidehand/remote-protocol';
@@ -19,6 +29,9 @@ interface ActiveQrCode {
   codeId: string;
   joinCodeHash: string;
   pairSecret: Uint8Array;
+  shortCodeLookupHash: string;
+  shortProofKey: Uint8Array;
+  hostNonce: string;
   expiresAt: number;
   relayUrl?: string;
 }
@@ -26,6 +39,7 @@ interface ActiveQrCode {
 export interface HostPendingPairing {
   requestId: string;
   source: 'relay' | 'lan';
+  sourceMethod: 'qr' | 'short_code';
   deviceId: string;
   deviceName: string;
   platform: string;
@@ -36,9 +50,16 @@ export interface HostPendingPairing {
   expiresAt: number;
 }
 
+export interface ShortCodeRegistrationPayload {
+  shardKey: string;
+  lookupHash: string;
+  sealedOffer: string;
+}
+
 export interface PairingDecisionBackend {
-  registerJoinCode?(joinCodeHash: string, ttlMs: number): Promise<void>;
+  registerJoinCode?(joinCodeHash: string, ttlMs: number, shortCode?: ShortCodeRegistrationPayload): Promise<void>;
   cancelJoinCode?(joinCodeHash: string): void;
+  revealHostNonce?(source: 'relay' | 'lan', requestId: string, hostNonce: string): Promise<void>;
   sendDecision(
     source: 'relay' | 'lan',
     requestId: string,
@@ -81,6 +102,7 @@ export function createHostPairingCoordinator(params: {
     for (const [id, code] of activeCodes) {
       if (ts >= code.expiresAt) {
         code.pairSecret.fill(0);
+        code.shortProofKey.fill(0);
         activeCodes.delete(id);
       }
     }
@@ -94,22 +116,50 @@ export function createHostPairingCoordinator(params: {
     lanHint?: string;
     directUrl?: string;
     ttlMs?: number;
-  }): Promise<{ codeId: string; pairUri: string; joinCodeHash: string; expiresAt: number }> {
+  }): Promise<{ codeId: string; pairUri: string; shortCode: string; joinCodeHash: string; expiresAt: number }> {
     pruneExpired();
     const identity = await params.getIdentity();
     const ttlMs = Math.min(Math.max(options.ttlMs ?? PAIR_CODE_TTL_MS, 10_000), PAIR_CODE_TTL_MS);
     const joinCode = encodeBase64Url(crypto.randomBytes(32));
     const joinCodeHash = sha256Hex(joinCode);
     const pairSecret = crypto.randomBytes(32);
+    const shortCode = generateShortPairCode(crypto);
+    const normalizedShortCode = normalizeShortPairCode(shortCode)!;
+    const shortShardKey = deriveShortPairShardKey(normalizedShortCode);
+    const shortLookupHash = deriveShortPairLookupHash(crypto, normalizedShortCode);
+    const shortOfferKey = deriveShortPairOfferKey(crypto, normalizedShortCode, shortLookupHash);
+    const shortProofKey = deriveShortPairProofKey(crypto, normalizedShortCode, shortLookupHash);
+    const hostNonce = encodeBase64Url(crypto.randomBytes(32));
     const codeId = randomUUID();
     const expiresAt = now() + ttlMs;
 
-    await params.backend.registerJoinCode?.(joinCodeHash, ttlMs);
+    const commitH = computeShortPairCommit(crypto, identity.hostId, identity.hostPubKeyB64u, hostNonce);
+    const sealedOffer = sealShortPairOffer(crypto, shortOfferKey, {
+      v: 1,
+      hostId: identity.hostId,
+      hostPubKey: identity.hostPubKeyB64u,
+      relayUrl: options.relayUrl,
+      ...(options.lanHint ? { lanHint: options.lanHint } : {}),
+      ...(options.directUrl ? { directUrl: options.directUrl } : {}),
+      joinCode,
+      commitH,
+      expiresAt,
+    });
+    shortOfferKey.fill(0);
+
+    await params.backend.registerJoinCode?.(joinCodeHash, ttlMs, {
+      shardKey: shortShardKey,
+      lookupHash: shortLookupHash,
+      sealedOffer,
+    });
 
     activeCodes.set(codeId, {
       codeId,
       joinCodeHash,
       pairSecret,
+      shortCodeLookupHash: shortLookupHash,
+      shortProofKey,
+      hostNonce,
       expiresAt,
       relayUrl: options.relayUrl,
     });
@@ -127,21 +177,23 @@ export function createHostPairingCoordinator(params: {
     });
 
     params.onChange?.();
-    return { codeId, pairUri, joinCodeHash, expiresAt };
+    return { codeId, pairUri, shortCode, joinCodeHash, expiresAt };
   }
 
   function cancelPairing(codeId: string): void {
     const entry = activeCodes.get(codeId);
     if (!entry) return;
     entry.pairSecret.fill(0);
+    entry.shortProofKey.fill(0);
     activeCodes.delete(codeId);
     params.backend.cancelJoinCode?.(entry.joinCodeHash);
     params.onChange?.();
   }
 
   /**
-   * Validates an incoming pairing submission against active local `pairSecret`s.
-   * Rejects tampered/forged proofs silently without surfacing an approval prompt.
+   * Validates an incoming pairing submission against active local `pairSecret`s (QR)
+   * or `shortProofKey`s (short code). Rejects tampered/forged proofs silently without
+   * surfacing an approval prompt.
    */
   async function ingestSubmission(
     submission: {
@@ -151,6 +203,8 @@ export function createHostPairingCoordinator(params: {
       platform: string;
       devicePubKey: string;
       proof: string;
+      mode?: 'qr' | 'short_code';
+      deviceNonce?: string;
       createdAt: number;
       expiresAt: number;
     },
@@ -158,19 +212,33 @@ export function createHostPairingCoordinator(params: {
   ): Promise<{ accepted: true; pending: HostPendingPairing } | { accepted: false; reason: 'PAIR_PROOF_MISMATCH' }> {
     pruneExpired();
     const identity = await params.getIdentity();
+    const sourceMethod: 'qr' | 'short_code' = submission.mode === 'short_code' ? 'short_code' : 'qr';
 
     let matchedCode: ActiveQrCode | undefined;
     for (const code of activeCodes.values()) {
-      if (
-        verifyPairProof(
-          crypto,
-          code.pairSecret,
-          identity.hostId,
-          submission.deviceId,
-          submission.devicePubKey,
-          submission.proof,
-        )
-      ) {
+      const proofValid =
+        sourceMethod === 'short_code'
+          ? Boolean(
+              submission.deviceNonce &&
+                verifyShortPairProof(
+                  crypto,
+                  code.shortProofKey,
+                  identity.hostId,
+                  submission.deviceId,
+                  submission.devicePubKey,
+                  submission.deviceNonce,
+                  submission.proof,
+                ),
+            )
+          : verifyPairProof(
+              crypto,
+              code.pairSecret,
+              identity.hostId,
+              submission.deviceId,
+              submission.devicePubKey,
+              submission.proof,
+            );
+      if (proofValid) {
         matchedCode = code;
         break;
       }
@@ -181,21 +249,33 @@ export function createHostPairingCoordinator(params: {
       return { accepted: false, reason: 'PAIR_PROOF_MISMATCH' };
     }
 
-    const verifyCode = deriveVerifyCode(
-      crypto,
-      matchedCode.pairSecret,
-      identity.hostPubKeyB64u,
-      submission.devicePubKey,
-    );
+    const verifyCode =
+      sourceMethod === 'short_code'
+        ? deriveShortPairVerifyCode(
+            crypto,
+            identity.hostPubKeyB64u,
+            submission.devicePubKey,
+            matchedCode.hostNonce,
+            submission.deviceNonce!,
+          )
+        : deriveVerifyCode(crypto, matchedCode.pairSecret, identity.hostPubKeyB64u, submission.devicePubKey);
 
-    // Consume local pairSecret once matched so the QR code is strictly one-shot.
+    const hostNonceToReveal = matchedCode.hostNonce;
+
+    // Consume local secrets once matched so the pairing code is strictly one-shot.
     matchedCode.pairSecret.fill(0);
+    matchedCode.shortProofKey.fill(0);
     activeCodes.delete(matchedCode.codeId);
+
+    if (sourceMethod === 'short_code') {
+      await params.backend.revealHostNonce?.(source, submission.requestId, hostNonceToReveal);
+    }
 
     const existing = params.devices.getDevice(submission.deviceId);
     const item: HostPendingPairing = {
       requestId: submission.requestId,
       source,
+      sourceMethod,
       deviceId: submission.deviceId,
       deviceName: submission.deviceName,
       platform: submission.platform,
@@ -249,7 +329,10 @@ export function createHostPairingCoordinator(params: {
   }
 
   function close(): void {
-    for (const code of activeCodes.values()) code.pairSecret.fill(0);
+    for (const code of activeCodes.values()) {
+      code.pairSecret.fill(0);
+      code.shortProofKey.fill(0);
+    }
     activeCodes.clear();
     pending.clear();
   }

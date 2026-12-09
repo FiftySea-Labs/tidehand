@@ -10,8 +10,8 @@ import { peekPendingPairPayload } from '../src/transport/pairIntentStore';
  * phones land straight in the 4-tab workspace instead of flashing `/pair`.
  */
 export default function EntryIndex() {
-  const { bootReady, activeHost } = useHostSessionStore(
-    useShallow((s) => ({ bootReady: s.bootReady, activeHost: s.activeHost })),
+  const { bootReady, activeHost, demoMode } = useHostSessionStore(
+    useShallow((s) => ({ bootReady: s.bootReady, activeHost: s.activeHost, demoMode: s.demoMode })),
   );
   const { theme } = useMobileTheme();
   const hasPendingPair = Boolean(peekPendingPairPayload());
@@ -21,7 +21,7 @@ export default function EntryIndex() {
   if (!bootReady) {
     return <View style={{ flex: 1, backgroundColor: theme.colors.background }} />;
   }
-  if (!activeHost) {
+  if (!activeHost && !demoMode) {
     return <Redirect href="/pair" />;
   }
   return <Redirect href="/(tabs)/bots" />;

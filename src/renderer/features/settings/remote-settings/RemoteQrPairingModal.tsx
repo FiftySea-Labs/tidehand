@@ -12,6 +12,7 @@ export function RemoteQrPairingModal(props: {
   pendingPairing: PendingPairingView | undefined;
   remainingQrMs: number;
   copiedLink: boolean;
+  copiedShortCode: boolean;
   pending: boolean;
   availableBots: AclBotOption[];
   familyPrincipals: PrincipalAclPolicyView[];
@@ -20,6 +21,7 @@ export function RemoteQrPairingModal(props: {
   togglePairingBot: (requestId: string, botId: string) => void;
   onRefreshQr: () => Promise<void>;
   onCopyLink: () => Promise<void>;
+  onCopyShortCode: () => Promise<void>;
   onDecidePairing: (requestId: string, approve: boolean) => Promise<void>;
   onClose: (skipCancel?: boolean) => Promise<void>;
 }) {
@@ -40,6 +42,36 @@ export function RemoteQrPairingModal(props: {
             <div class="remote-qr-frame" aria-label={t('desktop.settingsRemote.pairingQrCode')}>
               <div class="remote-qr-svg" innerHTML={props.modal.qrSvg} />
             </div>
+
+            <Show when={props.modal.shortCode}>
+              {(code) => (
+                <div class="remote-short-code-panel" data-testid="remote-short-code-panel">
+                  <div class="remote-short-code-row">
+                    <span class="muted remote-short-code-label">{t('desktop.settingsRemote.pairingShortCode')}</span>
+                    <code class="remote-short-code-value" data-testid="remote-short-code-value">
+                      {code()}
+                    </code>
+                    <Action icon="copy" onClick={() => void props.onCopyShortCode()}>
+                      {props.copiedShortCode ? t('common.action.copied') : t('desktop.settingsRemote.copyShortCode')}
+                    </Action>
+                  </div>
+                  <Show when={props.modal.shortCodeScope === 'lan_only'}>
+                    <p class="muted remote-short-code-scope">
+                      {t('desktop.settingsRemote.shortCodeLanOnlyHint', {
+                        endpoint: props.modal.shortCodeEndpointHint ?? '',
+                      })}
+                    </p>
+                  </Show>
+                  <Show when={props.modal.shortCodeScope === 'custom' && props.modal.shortCodeEndpointHint}>
+                    <p class="muted remote-short-code-scope">
+                      {t('desktop.settingsRemote.shortCodeCustomRelayHint', {
+                        endpoint: props.modal.shortCodeEndpointHint ?? '',
+                      })}
+                    </p>
+                  </Show>
+                </div>
+              )}
+            </Show>
 
             <div class="remote-qr-meta">
               <span class="muted">
@@ -67,6 +99,9 @@ export function RemoteQrPairingModal(props: {
               <div class="remote-device-title">
                 <strong>{req().deviceName}</strong>
                 <span class="status-chip">{req().platform.toUpperCase()}</span>
+                <Show when={req().sourceMethod === 'short_code'}>
+                  <span class="status-chip info">{t('desktop.settingsRemote.shortCodeRequestBadge')}</span>
+                </Show>
                 <Show when={req().replacesExisting}>
                   <span class="status-chip warn">{t('desktop.settingsRemote.rePairing')}</span>
                 </Show>
@@ -76,6 +111,11 @@ export function RemoteQrPairingModal(props: {
                 <span class="muted">{t('desktop.settingsRemote.verifyCode')}</span>
                 <code class="remote-verify-code">{req().verifyCode}</code>
               </div>
+              <Show when={req().sourceMethod === 'short_code'}>
+                <p class="muted remote-short-code-verify-hint">
+                  {t('desktop.settingsRemote.shortCodeVerifyMatchHint')}
+                </p>
+              </Show>
 
               <div class="remote-pending-acl">
                 <ChoiceGroup

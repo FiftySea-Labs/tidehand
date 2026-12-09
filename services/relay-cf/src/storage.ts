@@ -25,6 +25,9 @@ export interface StoredPairRequest {
   platform: string;
   devicePubKey: string;
   proof: string;
+  mode: 'qr' | 'short_code';
+  deviceNonce: string | null;
+  hostNonce: string | null;
   status: 'pending' | 'approved' | 'rejected';
   certJson: string | null;
   oneTimeToken: string | null;
@@ -40,6 +43,8 @@ export interface PendingPairPublicView {
   platform: string;
   devicePubKey: string;
   proof: string;
+  mode?: 'qr' | 'short_code';
+  deviceNonce?: string;
   createdAt: number;
   expiresAt: number;
 }
@@ -62,6 +67,9 @@ interface PairRequestRow extends Record<string, SqlStorageValue> {
   platform: string;
   device_pub_key: string;
   proof: string;
+  mode: string | null;
+  device_nonce: string | null;
+  host_nonce: string | null;
   status: 'pending' | 'approved' | 'rejected';
   cert_json: string | null;
   one_time_token: string | null;
@@ -90,6 +98,9 @@ function mapPairRequest(row: PairRequestRow): StoredPairRequest {
     platform: row.platform,
     devicePubKey: row.device_pub_key,
     proof: row.proof,
+    mode: row.mode === 'short_code' ? 'short_code' : 'qr',
+    deviceNonce: row.device_nonce ?? null,
+    hostNonce: row.host_nonce ?? null,
     status: row.status,
     certJson: row.cert_json,
     oneTimeToken: row.one_time_token,
@@ -191,8 +202,10 @@ export class RelayHostStorage {
       );
 
       CREATE TABLE IF NOT EXISTS join_codes (
-        code_hash    TEXT PRIMARY KEY,
-        expires_at   INTEGER NOT NULL
+        code_hash               TEXT PRIMARY KEY,
+        expires_at              INTEGER NOT NULL,
+        short_code_shard_key    TEXT,
+        short_code_lookup_hash  TEXT
       );
 
       CREATE TABLE IF NOT EXISTS pair_requests (
@@ -203,6 +216,9 @@ export class RelayHostStorage {
         platform        TEXT NOT NULL,
         device_pub_key  TEXT NOT NULL,
         proof           TEXT NOT NULL,
+        mode            TEXT NOT NULL DEFAULT 'qr',
+        device_nonce    TEXT,
+        host_nonce      TEXT,
         status          TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected')),
         cert_json       TEXT,
         one_time_token  TEXT,
@@ -244,6 +260,20 @@ export class RelayHostStorage {
         val TEXT NOT NULL
       );
     `);
+
+    // Idempotent additive column migrations for existing host DO instances.
+    const safeAlter = (sqlStmt: string) => {
+      try {
+        this.sql.exec(sqlStmt);
+      } catch {
+        // Column already exists.
+      }
+    };
+    safeAlter('ALTER TABLE join_codes ADD COLUMN short_code_shard_key TEXT');
+    safeAlter('ALTER TABLE join_codes ADD COLUMN short_code_lookup_hash TEXT');
+    safeAlter("ALTER TABLE pair_requests ADD COLUMN mode TEXT NOT NULL DEFAULT 'qr'");
+    safeAlter('ALTER TABLE pair_requests ADD COLUMN device_nonce TEXT');
+    safeAlter('ALTER TABLE pair_requests ADD COLUMN host_nonce TEXT');
   }
 
   getPeer(peerId: string): StoredPeer | null {
@@ -325,21 +355,46 @@ export class RelayHostStorage {
     return rows[0]?.cnt ?? 0;
   }
 
-  insertJoinCode(codeHash: string, expiresAt: number): void {
-    this.sql.exec('INSERT OR REPLACE INTO join_codes (code_hash, expires_at) VALUES (?, ?)', codeHash, expiresAt);
+  insertJoinCode(codeHash: string, expiresAt: number, shortCode?: { shardKey: string; lookupHash: string }): void {
+    this.sql.exec(
+      `INSERT OR REPLACE INTO join_codes (code_hash, expires_at, short_code_shard_key, short_code_lookup_hash)
+       VALUES (?, ?, ?, ?)`,
+      codeHash,
+      expiresAt,
+      shortCode?.shardKey ?? null,
+      shortCode?.lookupHash ?? null,
+    );
   }
 
-  consumeJoinCode(codeHash: string, now: number): 'ok' | 'invalid' | 'expired' {
+  consumeJoinCode(
+    codeHash: string,
+    now: number,
+  ): {
+    status: 'ok' | 'invalid' | 'expired';
+    shortCode?: { shardKey: string; lookupHash: string };
+  } {
     const rows = this.sql
-      .exec<{ code_hash: string; expires_at: number }>(
-        'SELECT code_hash, expires_at FROM join_codes WHERE code_hash = ?',
+      .exec<{
+        code_hash: string;
+        expires_at: number;
+        short_code_shard_key: string | null;
+        short_code_lookup_hash: string | null;
+      }>(
+        'SELECT code_hash, expires_at, short_code_shard_key, short_code_lookup_hash FROM join_codes WHERE code_hash = ?',
         codeHash,
       )
       .toArray();
-    if (rows.length === 0) return 'invalid';
+    if (rows.length === 0) return { status: 'invalid' };
     const entry = rows[0]!;
     this.sql.exec('DELETE FROM join_codes WHERE code_hash = ?', codeHash);
-    return now >= entry.expires_at ? 'expired' : 'ok';
+    const shortCode =
+      entry.short_code_shard_key && entry.short_code_lookup_hash
+        ? { shardKey: entry.short_code_shard_key, lookupHash: entry.short_code_lookup_hash }
+        : undefined;
+    return {
+      status: now >= entry.expires_at ? 'expired' : 'ok',
+      ...(shortCode ? { shortCode } : {}),
+    };
   }
 
   countPendingPairRequests(now: number): number {
@@ -356,8 +411,9 @@ export class RelayHostStorage {
     this.sql.exec(
       `INSERT INTO pair_requests (
          request_id, poll_token_hash, device_id, device_name, platform,
-         device_pub_key, proof, status, cert_json, one_time_token, created_at, expires_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         device_pub_key, proof, mode, device_nonce, host_nonce,
+         status, cert_json, one_time_token, created_at, expires_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       req.requestId,
       req.pollTokenHash,
       req.deviceId,
@@ -365,6 +421,9 @@ export class RelayHostStorage {
       req.platform,
       req.devicePubKey,
       req.proof,
+      req.mode,
+      req.deviceNonce,
+      req.hostNonce,
       req.status,
       req.certJson,
       req.oneTimeToken,
@@ -373,11 +432,19 @@ export class RelayHostStorage {
     );
   }
 
+  setPairRequestHostNonce(requestId: string, hostNonce: string): boolean {
+    const existing = this.getPairRequest(requestId);
+    if (!existing || existing.status !== 'pending') return false;
+    this.sql.exec('UPDATE pair_requests SET host_nonce = ? WHERE request_id = ?', hostNonce, requestId);
+    return true;
+  }
+
   getPairRequest(requestId: string): StoredPairRequest | null {
     const rows = this.sql
       .exec<PairRequestRow>(
         `SELECT request_id, poll_token_hash, device_id, device_name, platform,
-                device_pub_key, proof, status, cert_json, one_time_token, created_at, expires_at
+                device_pub_key, proof, mode, device_nonce, host_nonce,
+                status, cert_json, one_time_token, created_at, expires_at
          FROM pair_requests WHERE request_id = ?`,
         requestId,
       )
@@ -389,7 +456,8 @@ export class RelayHostStorage {
     const rows = this.sql
       .exec<PairRequestRow>(
         `SELECT request_id, poll_token_hash, device_id, device_name, platform,
-                device_pub_key, proof, status, cert_json, one_time_token, created_at, expires_at
+                device_pub_key, proof, mode, device_nonce, host_nonce,
+                status, cert_json, one_time_token, created_at, expires_at
          FROM pair_requests WHERE status = 'pending' AND expires_at > ?`,
         now,
       )
@@ -402,6 +470,8 @@ export class RelayHostStorage {
       platform: row.platform,
       devicePubKey: row.device_pub_key,
       proof: row.proof,
+      mode: row.mode === 'short_code' ? 'short_code' : 'qr',
+      ...(row.device_nonce ? { deviceNonce: row.device_nonce } : {}),
       createdAt: row.created_at,
       expiresAt: row.expires_at,
     }));

@@ -9,6 +9,7 @@ import { HostSwitcherModal } from '../../src/components/HostSwitcherModal';
 import { useAdaptiveLayout } from '../../src/components/ResponsiveLayout';
 import { UsageOverviewContent } from '../../src/components/UsageOverviewModal';
 import { useRemoteActions } from '../../src/context/RemoteAppContext';
+import { DEMO_HOST_ID } from '../../src/features/demo/demoFixtures';
 import {
   canInspectCapabilitiesOnHost,
   canManageCapabilitiesOnHost,
@@ -87,6 +88,7 @@ export default function SettingsTab() {
 
   const language = useHostSessionStore((s) => s.language);
   const activeHost = useHostSessionStore((s) => s.activeHost);
+  const demoMode = useHostSessionStore((s) => s.demoMode);
   const effectiveAcl = useHostSessionStore((s) => s.effectiveAcl);
   const hostCapabilities = useHostSessionStore((s) => s.hostCapabilities);
   const hostPoolEntries = useHostSessionStore((s) => s.hostPoolEntries);
@@ -108,13 +110,14 @@ export default function SettingsTab() {
     setSkillEnabled,
     getSkillLearningSettings,
     saveSkillLearningSettings,
+    exitDemoMode,
     disconnectAndReset,
   } = useRemoteActions();
 
   useSyncHostSettingsRemoteData();
 
   const isOnline = connectionState.kind === 'online';
-  const activeHostKey = activeHost?.hostId ?? 'none';
+  const activeHostKey = activeHost?.hostId ?? (demoMode ? DEMO_HOST_ID : 'none');
   const isSplitExpanded = shell.geometry.sizeClass === 'expanded';
   const [selectedSection, setSelectedSection] = useState<MobileSettingsSectionId>(() =>
     resolveDefaultSettingsSection(Boolean(activeHost)),
@@ -127,7 +130,7 @@ export default function SettingsTab() {
 
   const allowViewUsage = canViewUsageOnHost(hostCapabilities);
   const allowInspectCaps = canInspectCapabilitiesOnHost(effectiveAcl, hostCapabilities);
-  const allowManageCaps = canManageCapabilitiesOnHost(effectiveAcl, hostCapabilities);
+  const allowManageCaps = !demoMode && canManageCapabilitiesOnHost(effectiveAcl, hostCapabilities);
 
   // Respect optional deep-link `?section=` parameter when navigating in expanded split mode.
   useEffect(() => {
@@ -139,10 +142,11 @@ export default function SettingsTab() {
 
   // Keep split detail selection valid if activeHost, permissions, or telemetry config change.
   useEffect(() => {
-    if (
-      !activeHost &&
-      (selectedSection === 'host' || selectedSection === 'usage' || selectedSection === 'capabilities')
-    ) {
+    if (!activeHost && selectedSection === 'host') {
+      setSelectedSection('appearance');
+      return;
+    }
+    if (!activeHost && !demoMode && (selectedSection === 'usage' || selectedSection === 'capabilities')) {
       setSelectedSection('appearance');
       return;
     }
@@ -157,7 +161,7 @@ export default function SettingsTab() {
     if (selectedSection === 'privacy' && !telemetryState.anyConfigured) {
       setSelectedSection(resolveDefaultSettingsSection(Boolean(activeHost)));
     }
-  }, [activeHost, allowInspectCaps, allowViewUsage, selectedSection, telemetryState.anyConfigured]);
+  }, [activeHost, allowInspectCaps, allowViewUsage, demoMode, selectedSection, telemetryState.anyConfigured]);
 
   const handleSelectSection = useCallback(
     (section: MobileSettingsSectionId) => {
@@ -169,6 +173,16 @@ export default function SettingsTab() {
     },
     [isSplitExpanded, router],
   );
+
+  const handleConnectMacFromDemo = useCallback(() => {
+    router.push('/pair?from=demo');
+  }, [router]);
+
+  const handleExitDemo = useCallback(() => {
+    useSettingsRemoteDataStore.getState().resetForHost(null);
+    exitDemoMode();
+    router.replace('/pair');
+  }, [exitDemoMode, router]);
 
   const handleDisconnectReset = useCallback(async () => {
     useSettingsRemoteDataStore.getState().resetForHost(null);
@@ -269,6 +283,8 @@ export default function SettingsTab() {
                 onOpenLibrary={() => router.push('/library')}
                 onOpenHostSwitcher={() => setShowHostSwitcher(true)}
                 onOpenLanguagePicker={() => setShowLanguagePicker(true)}
+                onConnectMac={handleConnectMacFromDemo}
+                onExitDemo={handleExitDemo}
                 onDisconnectReset={handleDisconnectReset}
               />
             </ScrollView>
@@ -331,6 +347,8 @@ export default function SettingsTab() {
             onOpenLibrary={() => router.push('/library')}
             onOpenHostSwitcher={() => setShowHostSwitcher(true)}
             onOpenLanguagePicker={() => setShowLanguagePicker(true)}
+            onConnectMac={handleConnectMacFromDemo}
+            onExitDemo={handleExitDemo}
             onDisconnectReset={handleDisconnectReset}
           />
         </ScrollView>

@@ -13,6 +13,7 @@ import {
   isValidRelayHostId,
   MAX_ADMIT_BATCH_PEERS,
   MAX_FRAME_BYTES,
+  MAX_SEALED_SHORT_OFFER_BYTES,
   MAX_WEBHOOK_EXTRA_HEADERS,
   OFFICIAL_WEBHOOK_DAILY_QUOTA,
   OFFICIAL_WEBHOOK_INBOX_MAX_BYTES,
@@ -372,13 +373,43 @@ export class RelayHostHub extends DurableObject<Env> {
         if (!RELAY_TOKEN_HASH_PATTERN.test(joinCodeHash)) {
           throw new RelayHttpError(400, 'INVALID_INPUT', 'joinCodeHash must be 64-char sha256 hex');
         }
+        const shortShard =
+          typeof body.shortCodeShardKey === 'string' ? body.shortCodeShardKey.trim().toUpperCase() : '';
+        const shortLookup =
+          typeof body.shortCodeLookupHash === 'string' ? body.shortCodeLookupHash.trim().toLowerCase() : '';
+        const sealedOffer = typeof body.sealedOffer === 'string' ? body.sealedOffer.trim() : '';
+        const hasShort = Boolean(shortShard || shortLookup || sealedOffer);
+        if (
+          hasShort &&
+          (!/^[0-9A-HJKMNP-TV-Z]$/.test(shortShard) ||
+            !RELAY_TOKEN_HASH_PATTERN.test(shortLookup) ||
+            !sealedOffer ||
+            sealedOffer.length > MAX_SEALED_SHORT_OFFER_BYTES)
+        ) {
+          throw new RelayHttpError(400, 'INVALID_INPUT', 'invalid short code offer');
+        }
         if (this.storage.countActiveJoinCodes(now) >= MAX_ACTIVE_JOIN_CODES) {
           throw new RelayHttpError(429, 'RATE_LIMITED', 'too many active join codes', 30);
         }
         const ttlRaw = typeof body.ttlMs === 'number' ? body.ttlMs : DEFAULT_PAIR_TTL_MS;
         const clampedTtl = Math.min(Math.max(ttlRaw, 10_000), DEFAULT_PAIR_TTL_MS);
         const expiresAt = now + clampedTtl;
-        this.storage.insertJoinCode(joinCodeHash, expiresAt);
+        this.storage.insertJoinCode(
+          joinCodeHash,
+          expiresAt,
+          hasShort ? { shardKey: shortShard, lookupHash: shortLookup } : undefined,
+        );
+        if (hasShort && this.env.PAIR_CODE_INDEX) {
+          const indexStub = this.env.PAIR_CODE_INDEX.get(this.env.PAIR_CODE_INDEX.idFromName(`shard-${shortShard}`));
+          const regRes = await indexStub.fetch('https://internal/internal/short-code/register', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ lookupHash: shortLookup, hostId, sealedOffer, expiresAt }),
+          });
+          if (!regRes.ok) {
+            throw new RelayHttpError(502, 'SHORT_CODE_REGISTER_FAILED');
+          }
+        }
         await this.scheduleExpiryAlarm();
         return jsonResponse(200, { expiresAt });
       }
@@ -395,15 +426,32 @@ export class RelayHostHub extends DurableObject<Env> {
         const platform = typeof body.platform === 'string' ? body.platform.trim().slice(0, 32) : 'unknown';
         const devicePubKey = typeof body.devicePubKey === 'string' ? body.devicePubKey.trim() : '';
         const proof = typeof body.proof === 'string' ? body.proof.trim() : '';
+        const mode: 'qr' | 'short_code' = body.mode === 'short_code' ? 'short_code' : 'qr';
+        const deviceNonce = typeof body.deviceNonce === 'string' ? body.deviceNonce.trim() : null;
 
         if (bodyHostId !== hostId || !joinCode || !deviceId || !deviceName || !devicePubKey || !proof) {
           throw new RelayHttpError(400, 'INVALID_INPUT');
         }
+        if (mode === 'short_code' && (!deviceNonce || !/^[A-Za-z0-9_-]{43}$/.test(deviceNonce))) {
+          throw new RelayHttpError(400, 'INVALID_INPUT', 'short_code submission requires a valid deviceNonce');
+        }
 
         const codeHash = await sha256Hex(joinCode);
         const consumed = this.storage.consumeJoinCode(codeHash, now);
-        if (consumed === 'invalid') throw new RelayHttpError(400, 'PAIR_CODE_INVALID');
-        if (consumed === 'expired') throw new RelayHttpError(410, 'PAIR_EXPIRED');
+        if (consumed.shortCode && this.env.PAIR_CODE_INDEX) {
+          const indexStub = this.env.PAIR_CODE_INDEX.get(
+            this.env.PAIR_CODE_INDEX.idFromName(`shard-${consumed.shortCode.shardKey}`),
+          );
+          await indexStub
+            .fetch('https://internal/internal/short-code/delete', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ lookupHash: consumed.shortCode.lookupHash }),
+            })
+            .catch(() => {});
+        }
+        if (consumed.status === 'invalid') throw new RelayHttpError(400, 'PAIR_CODE_INVALID');
+        if (consumed.status === 'expired') throw new RelayHttpError(410, 'PAIR_EXPIRED');
 
         if (this.storage.countPendingPairRequests(now) >= MAX_PENDING_REQUESTS) {
           throw new RelayHttpError(429, 'RATE_LIMITED', 'too many pending pairing requests', 30);
@@ -422,6 +470,9 @@ export class RelayHostHub extends DurableObject<Env> {
           platform,
           devicePubKey,
           proof,
+          mode,
+          deviceNonce,
+          hostNonce: null,
           status: 'pending',
           certJson: null,
           oneTimeToken: null,
@@ -438,6 +489,8 @@ export class RelayHostHub extends DurableObject<Env> {
           platform,
           devicePubKey,
           proof,
+          mode,
+          ...(deviceNonce ? { deviceNonce } : {}),
           createdAt: now,
           expiresAt,
         };
@@ -450,6 +503,23 @@ export class RelayHostHub extends DurableObject<Env> {
         const now = Date.now();
         for (const expiredId of this.storage.pruneExpired(now)) this.wakePollers(expiredId);
         return jsonResponse(200, { requests: this.storage.listPendingPairRequests(hostId, now) });
+      }
+
+      if (method === 'POST' && pathname === '/v1/pair/reveal') {
+        await this.requireHost(request, hostId);
+        const now = Date.now();
+        for (const expiredId of this.storage.pruneExpired(now)) this.wakePollers(expiredId);
+
+        const body = await readJsonBody(request);
+        const requestId = typeof body.requestId === 'string' ? body.requestId.trim() : '';
+        const hostNonce = typeof body.hostNonce === 'string' ? body.hostNonce.trim() : '';
+        if (!requestId || !/^[A-Za-z0-9_-]{43}$/.test(hostNonce)) {
+          throw new RelayHttpError(400, 'INVALID_INPUT');
+        }
+        const ok = this.storage.setPairRequestHostNonce(requestId, hostNonce);
+        if (!ok) throw new RelayHttpError(404, 'PAIR_REQUEST_NOT_FOUND');
+        this.wakePollers(requestId);
+        return jsonResponse(200, { ok: true });
       }
 
       if (method === 'POST' && pathname === '/v1/pair/decide') {
@@ -499,6 +569,7 @@ export class RelayHostHub extends DurableObject<Env> {
         const pollToken = request.headers.get(POLL_TOKEN_HEADER)?.trim() ?? '';
         const waitParam = Number(url.searchParams.get('waitMs') ?? '0');
         const waitMs = Number.isFinite(waitParam) && waitParam > 0 ? Math.min(waitParam, MAX_LONG_POLL_WAIT_MS) : 0;
+        const afterReveal = url.searchParams.get('afterReveal') === '1';
 
         const now = Date.now();
         for (const expiredId of this.storage.pruneExpired(now)) this.wakePollers(expiredId);
@@ -509,7 +580,8 @@ export class RelayHostHub extends DurableObject<Env> {
           throw new RelayHttpError(403, 'FORBIDDEN');
         }
 
-        if (entry.status === 'pending' && waitMs > 0) {
+        const shouldWait = entry.status === 'pending' && waitMs > 0 && (afterReveal || !entry.hostNonce);
+        if (shouldWait) {
           await new Promise<void>((resolve) => {
             const timer = setTimeout(done, waitMs);
             let set = this.pollWaiters.get(requestId);
@@ -530,7 +602,11 @@ export class RelayHostHub extends DurableObject<Env> {
         const current = this.storage.getPairRequest(requestId);
         if (!current) return jsonResponse(200, { status: 'expired' });
         if (current.status === 'pending') {
-          return jsonResponse(200, { status: 'pending', expiresAt: current.expiresAt });
+          return jsonResponse(200, {
+            status: 'pending',
+            expiresAt: current.expiresAt,
+            ...(current.hostNonce ? { hostNonce: current.hostNonce } : {}),
+          });
         }
 
         // One-time retrieval: remove pairing row immediately after delivering decision.

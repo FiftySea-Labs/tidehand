@@ -76,7 +76,10 @@ export type ReiconName =
   | 'tag'
   | 'messageSquare'
   | 'mail'
-  | 'layers';
+  | 'layers'
+  | 'laptop'
+  | 'qrCode'
+  | 'keyboard';
 
 interface ReiconProps {
   name: ReiconName;
@@ -869,6 +872,37 @@ export const Reicon = React.memo(function Reicon({
             strokeLinecap="round"
             strokeLinejoin="round"
           />
+        )}
+        {name === 'laptop' && (
+          <>
+            <Rect x={4.25} y={5} width={15.5} height={10.5} rx={2} stroke={color} strokeWidth={strokeWidth} />
+            <Path d="M2.5 18.25h19" stroke={color} strokeWidth={strokeWidth} strokeLinecap="round" />
+          </>
+        )}
+        {name === 'qrCode' && (
+          <>
+            <Rect x={3.75} y={3.75} width={6.25} height={6.25} rx={1.25} stroke={color} strokeWidth={strokeWidth} />
+            <Rect x={14} y={3.75} width={6.25} height={6.25} rx={1.25} stroke={color} strokeWidth={strokeWidth} />
+            <Rect x={3.75} y={14} width={6.25} height={6.25} rx={1.25} stroke={color} strokeWidth={strokeWidth} />
+            <Path
+              d="M14.25 14.25h2v2h-2zm3.75 0h2.25v2.25M14.25 18.25v2h2m2-1.75h2v1.75"
+              stroke={color}
+              strokeWidth={strokeWidth}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </>
+        )}
+        {name === 'keyboard' && (
+          <>
+            <Rect x={3} y={5.75} width={18} height={12.5} rx={2.5} stroke={color} strokeWidth={strokeWidth} />
+            <Path
+              d="M7 9.75h.01M10.33 9.75h.01M13.66 9.75h.01M17 9.75h.01M7 12.75h.01M10.33 12.75h.01M13.66 12.75h.01M17 12.75h.01M8.5 15.5h7"
+              stroke={color}
+              strokeWidth={strokeWidth}
+              strokeLinecap="round"
+            />
+          </>
         )}
       </Svg>
     </View>

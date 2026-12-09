@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { UsageOverviewContent } from '../../src/components/UsageOverviewModal';
 import { useRemoteActions } from '../../src/context/RemoteAppContext';
+import { DEMO_HOST_ID } from '../../src/features/demo/demoFixtures';
 import { canViewUsageOnHost } from '../../src/features/security/aclPermissions';
 import {
   SettingsSection,
@@ -16,14 +17,15 @@ export default function SettingsUsageScreen() {
   const { theme } = useMobileTheme();
   const language = useHostSessionStore((s) => s.language);
   const activeHost = useHostSessionStore((s) => s.activeHost);
+  const demoMode = useHostSessionStore((s) => s.demoMode);
   const hostCapabilities = useHostSessionStore((s) => s.hostCapabilities);
   const connectionState = useHostSessionStore((s) => s.connectionState);
   const { getUsageSummary, getUsageBreakdown, getUsageQuotas } = useRemoteActions();
   const [refreshSignal, setRefreshSignal] = useState(0);
 
-  const allowViewUsage = Boolean(activeHost) && canViewUsageOnHost(hostCapabilities);
+  const allowViewUsage = (Boolean(activeHost) || demoMode) && canViewUsageOnHost(hostCapabilities);
   const isOnline = connectionState.kind === 'online';
-  const hostKey = activeHost?.hostId ?? 'none';
+  const hostKey = activeHost?.hostId ?? (demoMode ? DEMO_HOST_ID : 'none');
 
   return (
     <SettingsSubScreenScaffold

@@ -370,6 +370,13 @@ export async function startHostLanServer(options: LanServerOptions) {
         writeJson(res, 200, { ok: true, mode: 'lan', hid: identity.fingerprint });
         return;
       }
+      if (method === 'POST' && url.pathname === '/v1/pair/short/resolve') {
+        const body = await readJsonBody(req);
+        const lookupHash = typeof body.lookupHash === 'string' ? body.lookupHash.trim().toLowerCase() : '';
+        const result = lanPairing.resolveShortCode(lookupHash, resolveEffectiveClientIp(req));
+        writeJson(res, 200, result);
+        return;
+      }
       if (method === 'POST' && url.pathname === '/v1/pair/submit') {
         const body = await readJsonBody(req);
         const result = lanPairing.submit(body, resolveEffectiveClientIp(req));
@@ -381,7 +388,13 @@ export async function startHostLanServer(options: LanServerOptions) {
         const pollToken =
           typeof req.headers[POLL_TOKEN_HEADER] === 'string' ? req.headers[POLL_TOKEN_HEADER].trim() : '';
         const waitMs = Number(url.searchParams.get('waitMs') ?? '0');
-        const result = await lanPairing.poll(pollMatch[1]!, pollToken, Number.isFinite(waitMs) ? waitMs : 0);
+        const afterReveal = url.searchParams.get('afterReveal') === '1';
+        const result = await lanPairing.poll(
+          pollMatch[1]!,
+          pollToken,
+          Number.isFinite(waitMs) ? waitMs : 0,
+          afterReveal,
+        );
         writeJson(res, 200, result);
         return;
       }
@@ -502,11 +515,14 @@ export async function startHostLanServer(options: LanServerOptions) {
       return computeLanHints()[0] ?? `127.0.0.1:${boundPort}`;
     },
     getLanHints: computeLanHints,
-    registerLanJoinCode(joinCodeHash: string, ttlMs: number) {
-      lanPairing.createJoinCode(identity.hostId, joinCodeHash, ttlMs);
+    registerLanJoinCode(joinCodeHash: string, ttlMs: number, shortCode?: { lookupHash: string; sealedOffer: string }) {
+      lanPairing.createJoinCode(identity.hostId, joinCodeHash, ttlMs, shortCode);
     },
     cancelLanJoinCode(joinCodeHash: string) {
       lanPairing.cancelJoinCode(identity.hostId, joinCodeHash);
+    },
+    revealLanHostNonce(requestId: string, hostNonce: string) {
+      lanPairing.revealHostNonce(identity.hostId, requestId, hostNonce);
     },
     decideLanPairing(requestId: string, approve: boolean, cert?: DeviceCert, relayToken?: string) {
       lanPairing.decide(identity.hostId, requestId, approve, cert, relayToken);

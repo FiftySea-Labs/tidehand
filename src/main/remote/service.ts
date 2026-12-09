@@ -16,7 +16,6 @@ import {
   RemoteProtocolError,
   signHostRegistration,
   validateRelayBaseUrl,
-  type DeviceCert,
   type RelayEnvironment,
   type SealedWebhookEnvelope,
   type WebhookEndpointSyncEntry,
@@ -53,6 +52,7 @@ import {
   type OverlayDirectDiscovery,
 } from './overlay-network';
 import { createHostPairingCoordinator, type HostPendingPairing } from './pairing';
+import { createRemotePairingBackend, resolveShortCodeScopeMeta } from './pairing-backend';
 import {
   createRelayProxyDiagnostics,
   type RelayDiagnosticsSummary,
@@ -283,55 +283,12 @@ export function createRemoteService(options: RemoteServiceOptions) {
     devices,
     now,
     onChange: () => notifyChange(),
-    backend: {
-      async registerJoinCode(joinCodeHash: string, ttlMs: number) {
-        lanServer?.registerLanJoinCode(joinCodeHash, ttlMs);
-        if (relayClient && relayClient.status === 'online') {
-          await relayClient.registerJoinCode(joinCodeHash, ttlMs).catch(() => {});
-        }
-      },
-      cancelJoinCode(joinCodeHash: string) {
-        lanServer?.cancelLanJoinCode(joinCodeHash);
-      },
-      async sendDecision(
-        source: 'relay' | 'lan',
-        requestId: string,
-        approve: boolean,
-        cert?: DeviceCert,
-        relayToken?: string,
-      ) {
-        if (source === 'lan') {
-          lanServer?.decideLanPairing(requestId, approve, cert, relayToken);
-          // Also register the device's relay token hash on the relay if online so
-          // a phone paired over local Wi-Fi can immediately roam onto cellular.
-          if (approve && cert && relayToken && relayClient && relayClient.status === 'online') {
-            const tokenHash = createHash('sha256').update(relayToken, 'utf8').digest('hex');
-            const activeRelay = relayClient;
-            await activeRelay.admitPeer(cert.deviceId, tokenHash).catch((err) => {
-              remoteServiceLog.warn('Initial relay peer admission failed after LAN pairing; scheduling retry', {
-                deviceId: cert.deviceId,
-                error: err instanceof Error ? err.message : String(err),
-              });
-              const retryTimer = setTimeout(() => {
-                if (!closed && !paused && relayClient === activeRelay && activeRelay.status === 'online') {
-                  void activeRelay.admitPeer(cert.deviceId, tokenHash).catch((retryErr) => {
-                    remoteServiceLog.warn('Retry relay peer admission failed', {
-                      deviceId: cert.deviceId,
-                      error: retryErr instanceof Error ? retryErr.message : String(retryErr),
-                    });
-                  });
-                }
-              }, 3_000);
-              retryTimer.unref?.();
-            });
-          }
-          return;
-        }
-        if (relayClient) {
-          await relayClient.decidePairing(requestId, approve, cert, relayToken);
-        }
-      },
-    },
+    backend: createRemotePairingBackend({
+      getLanServer: () => lanServer,
+      getRelayClient: () => relayClient,
+      isActive: () => !closed && !paused,
+      onWarn: (message, meta) => remoteServiceLog.warn(message, meta),
+    }),
   });
 
   function activeConnections(): RemoteActiveConnection[] {
@@ -1197,9 +1154,10 @@ export function createRemoteService(options: RemoteServiceOptions) {
         settings.allowOverlayDirect !== false
           ? (settings.customDirectEndpoints ?? []).find((ep) => isPairingSafeDirectUrl(ep))
           : undefined;
+      const relayHttpUrl = settings.relayMode === 'lan_only' ? '' : resolveRelayHttpUrl(settings);
       const started = await pairing.startPairing({
         // Never embed any official relay URL into LAN-only pairing QR codes (M17 §3.1).
-        relayUrl: settings.relayMode === 'lan_only' ? '' : resolveRelayHttpUrl(settings),
+        relayUrl: relayHttpUrl,
         lanHint: lanServer?.lanHint,
         ...(primaryDirectUrl ? { directUrl: primaryDirectUrl } : {}),
       });
@@ -1209,9 +1167,17 @@ export function createRemoteService(options: RemoteServiceOptions) {
         margin: 0,
         color: { dark: '#111111', light: '#ffffff' },
       });
+      const { shortCodeScope, shortCodeEndpointHint } = resolveShortCodeScopeMeta(
+        settings.relayMode,
+        relayHttpUrl,
+        lanServer?.lanHint,
+      );
       return {
         codeId: started.codeId,
         pairUri: started.pairUri,
+        shortCode: started.shortCode,
+        shortCodeScope,
+        ...(shortCodeEndpointHint ? { shortCodeEndpointHint } : {}),
         qrSvg,
         expiresAt: started.expiresAt,
       };

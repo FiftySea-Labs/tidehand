@@ -28,6 +28,10 @@
       {
         "name": "RELAY_HUB",
         "class_name": "RelayHostHub"
+      },
+      {
+        "name": "PAIR_CODE_INDEX",
+        "class_name": "ShortCodeIndexDO"
       }
     ]
   },
@@ -35,6 +39,10 @@
     {
       "tag": "v1",
       "new_sqlite_classes": ["RelayHostHub"]
+    },
+    {
+      "tag": "v2",
+      "new_sqlite_classes": ["ShortCodeIndexDO"]
     }
   ],
   "ratelimits": [
@@ -47,6 +55,11 @@
       "name": "RL_PAIR_SUBMIT",
       "namespace_id": "2026112802",
       "simple": { "limit": 10, "period": 60 }
+    },
+    {
+      "name": "RL_PAIR_SHORT_RESOLVE",
+      "namespace_id": "2026120901",
+      "simple": { "limit": 5, "period": 60 }
     },
     {
       "name": "RL_WS_CONNECT",
@@ -123,6 +136,10 @@
           {
             "name": "RELAY_HUB",
             "class_name": "RelayHostHub"
+          },
+          {
+            "name": "PAIR_CODE_INDEX",
+            "class_name": "ShortCodeIndexDO"
           }
         ]
       },
@@ -148,6 +165,11 @@
           "name": "RL_PAIR_SUBMIT",
           "namespace_id": "2026112812",
           "simple": { "limit": 30, "period": 60 }
+        },
+        {
+          "name": "RL_PAIR_SHORT_RESOLVE",
+          "namespace_id": "2026120911",
+          "simple": { "limit": 20, "period": 60 }
         },
         {
           "name": "RL_WS_CONNECT",

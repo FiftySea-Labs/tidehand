@@ -282,6 +282,8 @@ export function formatRemoteErrorMessage(error: unknown, lang: MobileLanguage): 
       return tMobile(lang, 'mobile.library.errorSensitivePath');
     case 'RESOURCE_UNREADABLE':
       return tMobile(lang, 'mobile.library.errorUnreadable');
+    case 'DEMO_REQUIRES_MAC':
+      return tMobile(lang, 'mobile.demo.requiresMacMessage');
     default:
       return code || tMobile(lang, 'mobile.settings.requestFailedPleaseTryAgain');
   }

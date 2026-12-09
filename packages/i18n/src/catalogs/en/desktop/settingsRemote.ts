@@ -167,6 +167,15 @@ export const enDesktopSettingsRemote = defineMessages('desktop.settingsRemote', 
   'desktop.settingsRemote.ownerUserIdOptional': 'Owner User ID (optional)',
   'desktop.settingsRemote.pairedDevices': 'Paired devices',
   'desktop.settingsRemote.pairingQrCode': 'Pairing QR code',
+  'desktop.settingsRemote.pairingShortCode': 'Short pairing code',
+  'desktop.settingsRemote.copyShortCode': 'Copy code',
+  'desktop.settingsRemote.shortCodeLanOnlyHint':
+    'LAN-only mode: enter this code on your phone and set Custom Server to {endpoint}.',
+  'desktop.settingsRemote.shortCodeCustomRelayHint':
+    'Custom relay mode: enter this code on your phone and set Custom Server to {endpoint}.',
+  'desktop.settingsRemote.shortCodeRequestBadge': 'Short code request',
+  'desktop.settingsRemote.shortCodeVerifyMatchHint':
+    'Confirm the 6-digit verification code above matches your phone screen before approving.',
   'desktop.settingsRemote.pendingPairingConfirmation': 'Pending pairing confirmation',
   'desktop.settingsRemote.permissions': 'Permissions · {deviceName}',
   'desktop.settingsRemote.permissions2': 'Permissions',
