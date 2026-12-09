@@ -6,6 +6,11 @@ import {
   resolveMobileInternalRouteHref,
   stripOuterInlineMarkdown,
 } from './features/bots/botChatStore';
+import {
+  formatMobileExternalLinkLogTarget,
+  normalizeSafeMobileExternalUrl,
+  openMobileExternalLink,
+} from './features/bots/mobileExternalLink';
 
 test('mobile parseInlineSpans extracts labeled, bare, file, and internal links cleanly', () => {
   const input =
@@ -85,4 +90,64 @@ test('mobile inline link classification covers local brand marks, 8 GitHub subty
 
   const sheet = classifyInlineLink('reports/metrics.xlsx', 'metrics.xlsx');
   assert.equal(sheet?.fileVisualKind, 'sheet');
+});
+
+test('openMobileExternalLink routes safe https/http/mailto URLs to OS Linking.openURL and rejects unsafe schemes', async () => {
+  const opened: string[] = [];
+  const opener = async (url: string) => {
+    opened.push(url);
+  };
+
+  assert.equal(await openMobileExternalLink('https://www.notion.so/my-workspace/Page-1234', opener), true);
+  assert.equal(await openMobileExternalLink('https://app.notion.com/p/42d6b3023c2381188dc0', opener), true);
+  assert.equal(await openMobileExternalLink('http://example.com/docs', opener), true);
+  assert.equal(await openMobileExternalLink('mailto:hello@tidehand.app', opener), true);
+  assert.deepEqual(opened, [
+    'https://www.notion.so/my-workspace/Page-1234',
+    'https://app.notion.com/p/42d6b3023c2381188dc0',
+    'http://example.com/docs',
+    'mailto:hello@tidehand.app',
+  ]);
+
+  for (const unsafe of [
+    '',
+    '   ',
+    'not-a-url',
+    'mailto:',
+    'mailto:/',
+    'mailto:///   ',
+    'javascript:alert(1)',
+    'data:text/html,<b>hi</b>',
+    'file:///etc/passwd',
+    'tel:12345',
+  ]) {
+    assert.equal(normalizeSafeMobileExternalUrl(unsafe), null);
+    assert.equal(await openMobileExternalLink(unsafe, opener), false);
+  }
+  assert.equal(opened.length, 4);
+});
+
+test('formatMobileExternalLinkLogTarget strips sensitive paths, queries, and recipient addresses', () => {
+  assert.equal(
+    formatMobileExternalLinkLogTarget('https://www.notion.so/private/Page-1234?token=secret#block-1'),
+    'https://www.notion.so',
+  );
+  assert.equal(formatMobileExternalLinkLogTarget('http://localhost:8080/internal?key=1'), 'http://localhost:8080');
+  assert.equal(formatMobileExternalLinkLogTarget('mailto:alice@example.com?subject=secret'), 'mailto:');
+  assert.equal(formatMobileExternalLinkLogTarget('not-a-url'), 'unknown');
+});
+
+test('openMobileExternalLink catches opener failures cleanly without throwing', async () => {
+  const errors: Array<{ message: string; url: string }> = [];
+  const ok = await openMobileExternalLink(
+    'https://www.notion.so/page',
+    async () => {
+      throw new Error('no handler');
+    },
+    (err, url) => {
+      errors.push({ message: err instanceof Error ? err.message : String(err), url });
+    },
+  );
+  assert.equal(ok, false);
+  assert.deepEqual(errors, [{ message: 'no handler', url: 'https://www.notion.so/page' }]);
 });
