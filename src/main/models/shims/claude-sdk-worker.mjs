@@ -30,6 +30,18 @@ function extractGuardToolOutput(content) {
     const joined = parts.join('\n');
     return joined.length > MAX_GUARD_TOOL_OUTPUT_CHARS ? joined.slice(0, MAX_GUARD_TOOL_OUTPUT_CHARS) : joined;
   }
+  if (content && typeof content === 'object') {
+    try {
+      const serialized = JSON.stringify(content);
+      if (typeof serialized === 'string') {
+        return serialized.length > MAX_GUARD_TOOL_OUTPUT_CHARS
+          ? serialized.slice(0, MAX_GUARD_TOOL_OUTPUT_CHARS)
+          : serialized;
+      }
+    } catch {
+      return undefined;
+    }
+  }
   return undefined;
 }
 
@@ -171,7 +183,9 @@ async function runCliSession(frame, opts) {
   ];
   if (!isCompact) args.push('--include-partial-messages');
   if (typeof frame.model === 'string' && frame.model.trim()) args.push('--model', frame.model.trim());
-  if (!isCompact && typeof frame.effort === 'string' && frame.effort.trim()) args.push('--effort', frame.effort.trim());
+  if (!isCompact && typeof frame.effort === 'string' && frame.effort.trim() && frame.effort.trim() !== 'none') {
+    args.push('--effort', frame.effort.trim());
+  }
   if (typeof frame.resume === 'string' && frame.resume.trim()) args.push('--resume', frame.resume.trim());
   if (!isCompact && frame.persist !== true) args.push('--no-session-persistence');
   if (!isCompact && typeof frame.systemPrompt === 'string' && frame.systemPrompt.length > 0) {
@@ -593,7 +607,7 @@ lines.on('line', async (line) => {
         includePartialMessages: true,
         persistSession: frame.persist === true,
         resume: frame.resume || undefined,
-        effort: frame.effort || undefined,
+        effort: frame.effort && frame.effort !== 'none' ? frame.effort : undefined,
         ...(typeof frame.systemPrompt === 'string' && frame.systemPrompt.length > 0
           ? { systemPrompt: { type: 'preset', preset: 'claude_code', append: frame.systemPrompt } }
           : {}),

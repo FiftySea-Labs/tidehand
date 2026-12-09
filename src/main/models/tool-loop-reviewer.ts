@@ -208,6 +208,7 @@ export function createAuxiliaryToolLoopReviewer(deps: AuxiliaryToolLoopReviewerD
       const response = await runWithExecutionHarnessBridge(deps.runtimes, {
         connection: pickedConnection,
         modelId: pickedModel.modelId,
+        effort: 'none',
         maxOutput: TOOL_LOOP_REVIEW_MAX_TOKENS,
         ...(deps.dataRoot ? { dataRoot: deps.dataRoot } : {}),
         contextWindow: pickedModel.contextWindow,

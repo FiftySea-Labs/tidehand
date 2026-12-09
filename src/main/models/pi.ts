@@ -807,18 +807,26 @@ export function createPi(
                     input.reportUsage?.(parsed, { mode: 'step', receiptId });
                   }
                   if (message.role === 'assistant') {
+                    const outTokens = parsed.outputTokens ?? proxyStepUsage?.outputTokens ?? 0;
+                    const reasonTokens = parsed.reasoningTokens ?? proxyStepUsage?.reasoningTokens ?? 0;
+                    const totalOut = outTokens + reasonTokens;
                     finalAssistantOutputLimit = parseOutputLimitDetails({
-                      outputTokens: parsed.outputTokens ?? proxyStepUsage?.outputTokens,
-                      reasoningTokens: parsed.reasoningTokens ?? proxyStepUsage?.reasoningTokens,
+                      outputTokens: totalOut > 0 ? totalOut : undefined,
+                      reasoningTokens: reasonTokens > 0 ? reasonTokens : undefined,
+                      ...(reasonTokens > 0 && outTokens === 0 ? { reasoningDominated: true } : {}),
                     });
                   }
                 }
               } else if (message.role === 'assistant' && !directSdkMode) {
                 const proxyStepUsage = proxy.lastStepUsage();
                 if (proxyStepUsage) {
+                  const outTokens = proxyStepUsage.outputTokens ?? 0;
+                  const reasonTokens = proxyStepUsage.reasoningTokens ?? 0;
+                  const totalOut = outTokens + reasonTokens;
                   finalAssistantOutputLimit = parseOutputLimitDetails({
-                    outputTokens: proxyStepUsage.outputTokens,
-                    reasoningTokens: proxyStepUsage.reasoningTokens,
+                    outputTokens: totalOut > 0 ? totalOut : undefined,
+                    reasoningTokens: reasonTokens > 0 ? reasonTokens : undefined,
+                    ...(reasonTokens > 0 && outTokens === 0 ? { reasoningDominated: true } : {}),
                   });
                 }
               }

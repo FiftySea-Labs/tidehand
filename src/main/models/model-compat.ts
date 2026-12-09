@@ -131,8 +131,15 @@ export function applyOpenAiChatCompat(payload: Data, compat: ProviderCompatProfi
     delete next.reasoning_effort;
   }
 
-  const activeEffort = effort && effort !== 'none' ? effort : undefined;
-  if (activeEffort) {
+  if (effort === 'none') {
+    if (compat.thinkingPatchMode === 'qwen_enable_thinking' && next.enable_thinking === undefined) {
+      next.enable_thinking = false;
+    } else if (compat.thinkingPatchMode === 'zhipu_thinking' && next.thinking === undefined) {
+      next.thinking = { type: 'disabled' };
+    } else if (compat.thinkingPatchMode === 'minimax_reasoning_split' && next.reasoning_split === undefined) {
+      next.reasoning_split = false;
+    }
+  } else if (effort) {
     if (compat.thinkingPatchMode === 'qwen_enable_thinking' && next.enable_thinking === undefined) {
       next.enable_thinking = true;
     } else if (compat.thinkingPatchMode === 'zhipu_thinking' && next.thinking === undefined) {

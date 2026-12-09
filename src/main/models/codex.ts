@@ -991,7 +991,7 @@ export function createCodex(
                 threadId,
                 cwd,
                 approvalPolicy: threadPerms.approvalPolicy,
-                effort: input.effort,
+                effort: input.effort && input.effort !== 'none' ? input.effort : undefined,
                 model: input.modelId,
                 summary: 'auto',
                 ...(input.fastTier !== undefined ? { serviceTier: input.fastTier } : {}),

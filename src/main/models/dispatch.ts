@@ -729,10 +729,10 @@ export async function dispatch(
       runId: run.id,
       reviewerDeps: { store, secrets, runtimes, oauth, chatGptSiwc, dataRoot },
       canWrapUpSteer: () => Boolean(activeSteerHandler && !attemptGuards.signal.aborted),
-      onWrapUpSteer: (content) => {
-        if (activeSteerHandler && !attemptGuards.signal.aborted)
-          void activeSteerHandler({ role: 'user', content }).catch(() => {});
-      },
+      onWrapUpSteer: (content) =>
+        activeSteerHandler && !attemptGuards.signal.aborted
+          ? activeSteerHandler({ role: 'user', content }).catch(() => false)
+          : false,
     });
     const rawCompactPolicy =
       connection.kind === 'pi' &&
@@ -1105,7 +1105,7 @@ export async function dispatch(
       const requiresVerification =
         effectSummary.completedExternalMutation ||
         effectSummary.inFlightNonReadOnlyCount > 0 ||
-        (connection.kind === 'acp-plugin' && accepted && !effectSummary.anyToolCalled);
+        (resolveRuntimeHarnessKind(connection) === 'acp' && accepted && !effectSummary.anyToolCalled);
       const extraDetails = extractDispatchCutoffDetails(diagDetails, error);
       const offerSwitch = () =>
         selection.kind === 'direct'

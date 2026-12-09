@@ -59,36 +59,63 @@ export class WrapUpNudgeController {
   }
 
   /**
+   * Unconditionally advances wave & call counters without consuming the delivery budget.
+   * Returns the highest pending wrap-up tier (`'final'` > `'soft'`) currently due, or `null`
+   * if no undelivered threshold has been reached yet.
+   */
+  recordWaveProgress(callCount: number): 'soft' | 'final' | null {
+    if (callCount <= 0) return null;
+    this.waveCount += 1;
+    this.totalCalls += callCount;
+    return this.pendingTier();
+  }
+
+  pendingTier(): 'soft' | 'final' | null {
+    const elapsedMs = Math.max(0, this.now() - this.startedAt);
+    if (
+      !this.finalEmitted &&
+      (this.waveCount >= this.finalWaves || this.totalCalls >= this.finalCalls || elapsedMs >= this.finalElapsedMs)
+    ) {
+      return 'final';
+    }
+    if (
+      !this.softEmitted &&
+      (this.waveCount >= this.softWaves || this.totalCalls >= this.softCalls || elapsedMs >= this.softElapsedMs)
+    ) {
+      return 'soft';
+    }
+    return null;
+  }
+
+  noteForTier(tier: 'soft' | 'final'): string {
+    return tier === 'final' ? FINAL_WRAP_UP_NOTE : SOFT_WRAP_UP_NOTE;
+  }
+
+  markTierDelivered(tier: 'soft' | 'final', lockCallId?: string): string {
+    const note = this.noteForTier(tier);
+    if (tier === 'final') {
+      this.finalEmitted = true;
+      this.softEmitted = true;
+    } else {
+      this.softEmitted = true;
+    }
+    if (lockCallId) {
+      this.lockedNoteByCallId.set(lockCallId, note);
+    }
+    return note;
+  }
+
+  /**
    * Records a newly completed wave of tool results (`newToolIds` in order) and returns
    * `'soft' | 'final' | null` when a wrap-up threshold was newly crossed on this wave.
    */
   observeWave(newToolIds: readonly string[]): 'soft' | 'final' | null {
     if (newToolIds.length === 0) return null;
-    this.waveCount += 1;
-    this.totalCalls += newToolIds.length;
-    const elapsedMs = Math.max(0, this.now() - this.startedAt);
+    const tier = this.recordWaveProgress(newToolIds.length);
+    if (!tier) return null;
     const targetCallId = newToolIds[newToolIds.length - 1]!;
-
-    if (
-      !this.finalEmitted &&
-      (this.waveCount >= this.finalWaves || this.totalCalls >= this.finalCalls || elapsedMs >= this.finalElapsedMs)
-    ) {
-      this.finalEmitted = true;
-      this.softEmitted = true;
-      this.lockedNoteByCallId.set(targetCallId, FINAL_WRAP_UP_NOTE);
-      return 'final';
-    }
-
-    if (
-      !this.softEmitted &&
-      (this.waveCount >= this.softWaves || this.totalCalls >= this.softCalls || elapsedMs >= this.softElapsedMs)
-    ) {
-      this.softEmitted = true;
-      this.lockedNoteByCallId.set(targetCallId, SOFT_WRAP_UP_NOTE);
-      return 'soft';
-    }
-
-    return null;
+    this.markTierDelivered(tier, targetCallId);
+    return tier;
   }
 
   getLockedNote(callId: string): string | undefined {
@@ -101,7 +128,20 @@ export class WrapUpNudgeController {
 }
 
 function appendTextToContent(content: unknown, suffix: string, blockType: 'text' | 'input_text' = 'text'): unknown {
-  if (typeof content === 'string') return `${content}${suffix}`;
+  if (typeof content === 'string') {
+    const trimmed = content.trim();
+    if (trimmed.startsWith('{') && trimmed.includes('"compactedInContinuation"')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && parsed.compactedInContinuation === true) {
+          return JSON.stringify({ ...parsed, runtimeNotice: suffix.trim() });
+        }
+      } catch {
+        // Fall through to plain text suffix if not valid JSON.
+      }
+    }
+    return `${content}${suffix}`;
+  }
   if (Array.isArray(content)) {
     return [...content, { type: blockType, text: suffix.trimStart() }];
   }

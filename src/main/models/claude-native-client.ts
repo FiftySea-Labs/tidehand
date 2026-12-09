@@ -45,6 +45,18 @@ function extractGuardToolOutput(content: unknown): string | undefined {
     const joined = parts.join('\n');
     return joined.length > MAX_GUARD_TOOL_OUTPUT_CHARS ? joined.slice(0, MAX_GUARD_TOOL_OUTPUT_CHARS) : joined;
   }
+  if (content && typeof content === 'object') {
+    try {
+      const serialized = JSON.stringify(content);
+      if (typeof serialized === 'string') {
+        return serialized.length > MAX_GUARD_TOOL_OUTPUT_CHARS
+          ? serialized.slice(0, MAX_GUARD_TOOL_OUTPUT_CHARS)
+          : serialized;
+      }
+    } catch {
+      return undefined;
+    }
+  }
   return undefined;
 }
 
@@ -587,7 +599,7 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
     const model = str(params.model);
     if (model) args.push('--model', model);
     const effort = str(params.effort);
-    if (effort) args.push('--effort', effort);
+    if (effort && effort !== 'none') args.push('--effort', effort);
     if (sessionId) args.push('--resume', sessionId);
     if (params.persist === false) args.push('--no-session-persistence');
     const systemPrompt = str(params.systemPrompt);

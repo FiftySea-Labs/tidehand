@@ -837,8 +837,11 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
               status: step.status,
               startedAt: step.startedAt,
               ...(step.endedAt !== undefined ? { endedAt: step.endedAt } : {}),
-              ...(step.error ? { error: step.error, summary: step.error } : {}),
+              ...(step.summary ? { summary: step.summary } : {}),
+              ...(step.error ? { error: step.error, ...(!step.summary ? { summary: step.error } : {}) } : {}),
               ...(step.errorDetail ? { errorDetail: step.errorDetail } : {}),
+              ...(step.outputBytes !== undefined ? { outputBytes: step.outputBytes } : {}),
+              ...(step.outputTruncated ? { outputTruncated: true } : {}),
             },
           );
           if (step.status === 'failed' || step.status === 'unknown') {

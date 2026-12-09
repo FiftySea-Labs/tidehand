@@ -528,7 +528,7 @@ export async function executeAcpTurn(
     }
 
     // Apply reasoning effort option if requested and advertised.
-    if (input.effort && effortConfigId && currentEffort !== input.effort) {
+    if (input.effort && input.effort !== 'none' && effortConfigId && currentEffort !== input.effort) {
       await client
         .call(
           'session/set_config_option',

@@ -25,8 +25,7 @@ export function RunDetailInspectModal(props: {
   const { theme } = useMobileTheme();
   const { listAllRunSteps } = useRemoteActions();
   const [earlierSteps, setEarlierSteps] = useState<NonNullable<MobileRunInspectDetail['steps']>>([]);
-  const [earlierOffset, setEarlierOffset] = useState(0);
-  const [allEarlierLoaded, setAllEarlierLoaded] = useState(false);
+  const [earlierFrontOffset, setEarlierFrontOffset] = useState<number | undefined>(undefined);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const runId = props.detail?.id;
   const activeRunIdRef = useRef<string | undefined>(runId);
@@ -34,8 +33,7 @@ export function RunDetailInspectModal(props: {
 
   useEffect(() => {
     setEarlierSteps([]);
-    setEarlierOffset(0);
-    setAllEarlierLoaded(false);
+    setEarlierFrontOffset(undefined);
     setLoadingEarlier(false);
   }, [runId]);
 
@@ -62,23 +60,29 @@ export function RunDetailInspectModal(props: {
     }));
   }, [earlierSteps, props.detail?.steps]);
 
-  const missingEarlierCount = allEarlierLoaded ? 0 : Math.max(0, (props.detail?.totalStepCount ?? 0) - steps.length);
+  const currentFrontOffset =
+    earlierFrontOffset !== undefined
+      ? Math.max(0, earlierFrontOffset)
+      : Math.max(0, (props.detail?.totalStepCount ?? 0) - (props.detail?.steps?.length ?? 0));
+  const missingEarlierCount = currentFrontOffset;
 
   const handleLoadEarlier = useCallback(async () => {
-    if (!runId || !listAllRunSteps || loadingEarlier || allEarlierLoaded) return;
+    if (!runId || !listAllRunSteps || loadingEarlier || currentFrontOffset <= 0) return;
     const targetRunId = runId;
-    const requestOffset = earlierOffset;
+    const pageSize = 150;
+    const nextOffset = Math.max(0, currentFrontOffset - pageSize);
+    const limit = currentFrontOffset - nextOffset;
     setLoadingEarlier(true);
     try {
-      const page = await listAllRunSteps(targetRunId, { offset: requestOffset, limit: 150 });
+      const page = await listAllRunSteps(targetRunId, { offset: nextOffset, limit });
       if (activeRunIdRef.current !== targetRunId) return;
       if (page && Array.isArray(page.steps)) {
         const incoming = page.steps;
         setEarlierSteps((prev) => {
           if (prev.length === 0) return incoming;
-          const seen = new Set(prev.map((s) => s.id));
-          const merged = [...prev];
-          for (const item of incoming) {
+          const seen = new Set(incoming.map((s) => s.id));
+          const merged = [...incoming];
+          for (const item of prev) {
             if (!seen.has(item.id)) {
               seen.add(item.id);
               merged.push(item);
@@ -86,15 +90,12 @@ export function RunDetailInspectModal(props: {
           }
           return merged;
         });
-        setEarlierOffset(requestOffset + incoming.length);
-        if (page.hasMore === false || incoming.length === 0) {
-          setAllEarlierLoaded(true);
-        }
+        setEarlierFrontOffset(incoming.length === 0 ? 0 : nextOffset);
       }
     } finally {
       if (activeRunIdRef.current === targetRunId) setLoadingEarlier(false);
     }
-  }, [allEarlierLoaded, earlierOffset, listAllRunSteps, loadingEarlier, runId]);
+  }, [currentFrontOffset, listAllRunSteps, loadingEarlier, runId]);
 
   return (
     <KeyboardAwareBottomSheet visible={props.visible} onClose={props.onClose} onDismiss={props.onDismiss}>
@@ -148,7 +149,7 @@ export function RunDetailInspectModal(props: {
                 reasoningText={props.detail.reasoning ?? ''}
                 steps={steps}
                 stepNotes={props.detail.stepNotes}
-                stepOffset={earlierSteps.length > 0 ? 0 : missingEarlierCount}
+                stepOffset={currentFrontOffset}
                 runId={runId}
               />
             ) : (

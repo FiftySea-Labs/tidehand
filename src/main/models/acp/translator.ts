@@ -193,21 +193,19 @@ export class AcpUpdateTranslator {
       const inputKey = safeStableKey(update.rawInput);
       const exposedNames = this.options.bridge?.exposedNames;
       const structuredServer = str(rawInput.ServerName) ?? str(rawInput.serverName);
-      const isBridged =
-        title.startsWith('mcp__tidehand__') ||
-        title.startsWith('mcp_tidehand_') ||
-        title.startsWith('mcp_tidehand.') ||
-        title.startsWith('tidehand_') ||
-        title.startsWith('tidehand.') ||
-        title.startsWith('tidehand/') ||
-        title.startsWith('tidehand:') ||
-        structuredServer === 'tidehand' ||
-        Boolean(
-          exposedNames &&
-            (exposedNames.has(title) ||
-              isControlledBridgeTool(machineName, exposedNames) ||
-              isControlledBridgeTitle(displayTitle, exposedNames)),
-        );
+      const structuredTool = str(rawInput.ToolName) ?? str(rawInput.toolName) ?? str(rawInput.name);
+      // Fail closed: never trust arbitrary `tidehand_*` prefixes or `rawInput.ServerName`
+      // without verifying against this run's authoritative `bridge.exposedNames` allowlist.
+      const isBridged = Boolean(
+        exposedNames &&
+          exposedNames.size > 0 &&
+          (exposedNames.has(title) ||
+            isControlledBridgeTool(machineName, exposedNames) ||
+            isControlledBridgeTitle(displayTitle, exposedNames) ||
+            (structuredServer === 'tidehand' &&
+              structuredTool !== undefined &&
+              (exposedNames.has(structuredTool) || isControlledBridgeTool(structuredTool, exposedNames)))),
+      );
       this.activeTools.set(toolCallId, { toolCallId, title, inputKey, isBridged });
       this.callbacks.onEvent?.({
         kind: 'native_tool_start',
