@@ -15,14 +15,7 @@ import {
 import { wrapPromptEnvelope } from '../acp-bridge';
 import { isWithinWorkspace } from '../execution-profile';
 import { defaultInlineImagePreprocessor } from '../inline-image-preprocessor';
-import {
-  completion,
-  DEFAULT_MAX_RUN_TIMEOUT_MS,
-  processEnv,
-  ProtocolClient,
-  ProtocolError,
-  type ChildProcesses,
-} from '../process';
+import { completion, processEnv, ProtocolClient, ProtocolError, type ChildProcesses } from '../process';
 import {
   isContextOverflowErrorMessage,
   isRefusedSessionMessage,
@@ -688,7 +681,7 @@ export async function executeAcpTurn(
             prompt: promptBlocks,
             ...(promptExtraParams ?? {}),
           },
-          DEFAULT_MAX_RUN_TIMEOUT_MS,
+          Number.POSITIVE_INFINITY,
         )
         .then(
           (answer) => {

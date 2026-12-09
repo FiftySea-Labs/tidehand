@@ -1,7 +1,13 @@
-import { HostError, type Data, type ToolDefinition } from '../../shared/host';
+import { HostError, type Data, type Run, type Store, type ToolDefinition } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
 import { resolveToolEffectClass } from './tool-effect';
 import { ToolLoopGuard } from './tool-loop-guard';
 import { ToolLoopMonitor, type HardToolLoopVerdict, type ToolLoopReviewer } from './tool-loop-monitor';
+import {
+  createAuxiliaryToolLoopReviewer,
+  hasAuxiliaryReviewerConfigured,
+  type AuxiliaryToolLoopReviewerDeps,
+} from './tool-loop-reviewer';
 import { TurnStallWatchdog, type TurnStallSnapshot } from './turn-stall-watchdog';
 
 export interface AttemptGuardsOptions {
@@ -12,7 +18,11 @@ export interface AttemptGuardsOptions {
   readonly tools: readonly ToolDefinition[];
   readonly readOnlySafeMcpTools?: ReadonlySet<string>;
   readonly reviewer?: ToolLoopReviewer;
+  readonly reviewerDeps?: AuxiliaryToolLoopReviewerDeps;
   readonly turnStallMs?: number;
+  readonly isWaitingOnInteraction?: () => boolean;
+  readonly store?: Store;
+  readonly runId?: string;
 }
 
 export interface AttemptGuards {
@@ -27,6 +37,33 @@ export interface AttemptGuards {
 }
 
 const MAX_TOOL_OUTPUT_GUARD_CHARS = 32_000;
+const LOOP_STOP_DRAIN_TIMEOUT_MS = 15_000;
+
+function unwrapDeferredToolCall(toolName: string, input: Data): { name: string; input: Data } {
+  if (toolName !== 'tool_call') return { name: toolName, input };
+  const nestedName =
+    typeof input.name === 'string' && input.name.trim()
+      ? input.name.trim()
+      : typeof input.tool === 'string' && input.tool.trim()
+        ? input.tool.trim()
+        : undefined;
+  if (!nestedName) return { name: toolName, input };
+  const rawArgs = input.arguments ?? input.args;
+  if (rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)) {
+    return { name: nestedName, input: rawArgs as Data };
+  }
+  if (typeof rawArgs === 'string') {
+    try {
+      const parsed = JSON.parse(rawArgs);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return { name: nestedName, input: parsed as Data };
+      }
+    } catch {
+      return { name: nestedName, input: { rawArguments: rawArgs } };
+    }
+  }
+  return { name: nestedName, input: {} };
+}
 
 function serializeToolOutputForGuard(output: unknown): string | null {
   if (output === undefined || output === null) return '';
@@ -51,15 +88,45 @@ function serializeToolOutputForGuard(output: unknown): string | null {
 export function createAttemptGuards(options: AttemptGuardsOptions): AttemptGuards {
   const controller = new AbortController();
   let triggeredError: HostError | undefined;
+  let drainTimer: ReturnType<typeof setTimeout> | undefined;
+  const activeCallIds = new Set<string>();
+  const callBatchById = new Map<string, string>();
+  let waveBatchSeq = 0;
 
-  const triggerAbort = (err: HostError) => {
-    if (triggeredError) return;
-    triggeredError = err;
-    controller.abort(err);
+  const clearDrainTimer = () => {
+    if (drainTimer) {
+      clearTimeout(drainTimer);
+      drainTimer = undefined;
+    }
+  };
+
+  const triggerAbortNow = (err: HostError) => {
+    clearDrainTimer();
+    if (!triggeredError) triggeredError = err;
+    if (!controller.signal.aborted) {
+      controller.abort(triggeredError);
+    }
+  };
+
+  const triggerLoopStop = (err: HostError) => {
+    if (!triggeredError) triggeredError = err;
+    if (activeCallIds.size === 0) {
+      triggerAbortNow(triggeredError);
+      return;
+    }
+    // Let sibling in-flight calls in the current tool batch settle before aborting so
+    // non-read-only siblings do not force a false `EXECUTION_UNKNOWN` classification.
+    if (!drainTimer) {
+      drainTimer = setTimeout(() => {
+        drainTimer = undefined;
+        if (triggeredError) triggerAbortNow(triggeredError);
+      }, LOOP_STOP_DRAIN_TIMEOUT_MS);
+      drainTimer.unref?.();
+    }
   };
 
   const onStall = (snapshot: TurnStallSnapshot) => {
-    triggerAbort(
+    triggerAbortNow(
       new HostError('MODEL_TURN_STALL_TIMEOUT', {
         timeoutKind: 'stall',
         timeoutMs: snapshot.turnStallMs,
@@ -71,7 +138,7 @@ export function createAttemptGuards(options: AttemptGuardsOptions): AttemptGuard
   };
 
   const onLoopStop = (verdict: HardToolLoopVerdict) => {
-    triggerAbort(
+    triggerLoopStop(
       new HostError('MODEL_TOOL_LOOP_DETECTED', {
         toolLoop: {
           kind: verdict.reason,
@@ -82,8 +149,18 @@ export function createAttemptGuards(options: AttemptGuardsOptions): AttemptGuard
     );
   };
 
+  const isPaused =
+    options.isWaitingOnInteraction ??
+    (options.store && options.runId
+      ? () => {
+          const status = options.store?.get<Run>(STORE_TABLES.runs, options.runId!)?.status;
+          return status === 'waiting_approval' || status === 'waiting_input';
+        }
+      : undefined);
+
   const watchdog = new TurnStallWatchdog({
     ...(options.turnStallMs !== undefined ? { turnStallMs: options.turnStallMs } : {}),
+    ...(isPaused ? { isPaused } : {}),
     onStall,
   });
 
@@ -97,8 +174,14 @@ export function createAttemptGuards(options: AttemptGuardsOptions): AttemptGuard
     },
   });
 
+  const resolvedReviewer =
+    options.reviewer ??
+    (options.reviewerDeps && hasAuxiliaryReviewerConfigured(options.reviewerDeps.store)
+      ? createAuxiliaryToolLoopReviewer(options.reviewerDeps)
+      : undefined);
+
   const monitor = new ToolLoopMonitor(guard, {
-    reviewer: options.reviewer,
+    reviewer: resolvedReviewer,
     context: () => ({
       sessionId: options.sessionId,
       modelId: options.modelId,
@@ -122,20 +205,35 @@ export function createAttemptGuards(options: AttemptGuardsOptions): AttemptGuard
       monitor.onAssistantText(text);
     },
     onToolStart(callId: string, toolName: string, input: Data) {
-      watchdog.trackActiveTool(callId, toolName);
-      monitor.onToolUse(callId, toolName, input);
+      if (activeCallIds.size === 0) {
+        waveBatchSeq += 1;
+      }
+      activeCallIds.add(callId);
+      callBatchById.set(callId, `wave:${waveBatchSeq}`);
+      const unwrapped = unwrapDeferredToolCall(toolName, input);
+      watchdog.trackActiveTool(callId, unwrapped.name);
+      monitor.onToolUse(callId, unwrapped.name, unwrapped.input);
     },
     onToolFinish(callId: string, output: unknown, isError: boolean) {
+      const batchId = callBatchById.get(callId);
+      callBatchById.delete(callId);
+      activeCallIds.delete(callId);
       watchdog.untrackActiveTool(callId);
-      const verdict = monitor.onToolResult(callId, serializeToolOutputForGuard(output), isError);
+      const verdict = monitor.onToolResult(callId, serializeToolOutputForGuard(output), isError, batchId);
       if (verdict.kind === 'hard') {
         onLoopStop(verdict);
+      }
+      if (triggeredError && activeCallIds.size === 0) {
+        triggerAbortNow(triggeredError);
       }
     },
     holdForInteraction() {
       return watchdog.hold();
     },
     dispose() {
+      clearDrainTimer();
+      activeCallIds.clear();
+      callBatchById.clear();
       watchdog.dispose();
       monitor.dispose();
     },

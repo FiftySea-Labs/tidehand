@@ -19,6 +19,7 @@ export interface TurnStallWatchdogOptions {
   readonly sliceMs?: number;
   readonly suspendGapMs?: number;
   readonly now?: () => number;
+  readonly isPaused?: () => boolean;
   readonly onStall: (snapshot: TurnStallSnapshot) => void;
 }
 
@@ -46,6 +47,7 @@ export class TurnStallWatchdog {
   private readonly sliceMs: number;
   private readonly suspendGapMs: number;
   private readonly now: () => number;
+  private readonly isPaused?: () => boolean;
   private readonly onStall: (snapshot: TurnStallSnapshot) => void;
 
   private timer: NodeJS.Timeout | undefined;
@@ -63,6 +65,7 @@ export class TurnStallWatchdog {
     this.sliceMs = Math.max(1, options.sliceMs ?? TURN_STALL_SLICE_MS);
     this.suspendGapMs = Math.max(1, options.suspendGapMs ?? TURN_STALL_SUSPEND_GAP_MS);
     this.now = options.now ?? Date.now;
+    this.isPaused = options.isPaused;
     this.onStall = options.onStall;
     this.remainingMs = this.turnStallMs;
     this.lastActivityAt = this.now();
@@ -136,6 +139,11 @@ export class TurnStallWatchdog {
     this.timer = setTimeout(() => {
       this.timer = undefined;
       if (this.disposed || this.tripped || this.holdCount > 0) return;
+      if (this.isPaused?.()) {
+        this.lastActivityAt = this.now();
+        this.arm();
+        return;
+      }
       const elapsed = Math.max(0, this.now() - this.sliceStartedAt);
       if (elapsed > slice + this.suspendGapMs) {
         watchdogLog.info('Turn stall watchdog skipped suspended slice', {
@@ -157,6 +165,11 @@ export class TurnStallWatchdog {
 
   private trip(): void {
     if (this.disposed || this.tripped || this.holdCount > 0) return;
+    if (this.isPaused?.()) {
+      this.lastActivityAt = this.now();
+      this.arm();
+      return;
+    }
     this.tripped = true;
     this.clearTimer();
     const nowMs = this.now();

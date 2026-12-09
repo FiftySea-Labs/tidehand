@@ -1,4 +1,4 @@
-import type { Run, RunStep } from '../../shared/host';
+import { HostError, type Data, type Run, type RunStep } from '../../shared/host';
 import type { WorkspaceStore } from '../storage/sqlite';
 
 export interface RunStepsPage {
@@ -10,6 +10,19 @@ export interface RunStepsPage {
 
 const DEFAULT_STEPS_PAGE_LIMIT = 120;
 const MAX_STEPS_PAGE_LIMIT = 500;
+
+export function parseListAllRunStepsArgs(input: Data): { offset: number; limit: number } {
+  const offset = input.offset ?? 0;
+  if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0) {
+    throw new HostError('INVALID_INPUT');
+  }
+  const rawLimit = input.limit;
+  if (rawLimit !== undefined && (typeof rawLimit !== 'number' || !Number.isSafeInteger(rawLimit) || rawLimit <= 0)) {
+    throw new HostError('INVALID_INPUT');
+  }
+  const limit = rawLimit !== undefined ? Math.min(rawLimit, MAX_STEPS_PAGE_LIMIT) : DEFAULT_STEPS_PAGE_LIMIT;
+  return { offset, limit };
+}
 
 function readStepKind(value: unknown): RunStep['kind'] {
   return value === 'child_run' || value === 'memory' ? value : 'tool';
@@ -37,11 +50,6 @@ export function listAllRunSteps(
     typeof options.limit === 'number' && Number.isFinite(options.limit) && options.limit > 0
       ? Math.min(MAX_STEPS_PAGE_LIMIT, Math.floor(options.limit))
       : DEFAULT_STEPS_PAGE_LIMIT;
-
-  const inlineById = new Map<string, RunStep>();
-  for (const step of run.steps ?? []) {
-    inlineById.set(step.id, step);
-  }
 
   const orderedIds: string[] = [];
   const reconstructed = new Map<string, RunStep>();

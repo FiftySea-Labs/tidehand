@@ -26,7 +26,7 @@ import { OWNER_PRINCIPAL_ID } from '../remote/acl';
 import { formatToolStepErrorDetail } from '../../shared/tool-errors';
 import { consumeRunMcpAuthRequired } from '../policy/run-guardrails';
 import { buildRunErrorDetail, finalizePendingUiBlocks } from './run-error-detail';
-import { listAllRunSteps } from './run-steps-history';
+import { listAllRunSteps, parseListAllRunStepsArgs } from './run-steps-history';
 import { aggregateRunUsageReceipts, markRunUsageReceiptsSettled, recordRunUsageReceipt } from '../usage/receipts';
 import { createAttention } from './attention';
 import { createLiveRunUsageTracker } from './live-run-usage';
@@ -1368,11 +1368,11 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       return runs.events(runId(input), after, limit);
     },
     'runs.listAllSteps': (input) => {
-      const run = get(runId(input));
+      const id = runId(input);
+      flushLiveRunToStore(id);
+      const run = get(id);
       if (!run) throw new HostError('NOT_FOUND');
-      const offset = typeof input.offset === 'number' ? input.offset : 0;
-      const limit = typeof input.limit === 'number' ? input.limit : 120;
-      return listAllRunSteps(store, run, { offset, limit });
+      return listAllRunSteps(store, run, parseListAllRunStepsArgs(input));
     },
     'runs.cancel': (input) => runs.cancel(runId(input)),
     ...createRunSteerAndQueueHandlers({

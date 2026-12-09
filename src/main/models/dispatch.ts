@@ -26,7 +26,6 @@ import {
 } from './dispatch-diagnostics';
 import { resolveToolEffectClass } from './tool-effect';
 import { createAttemptGuards } from './attempt-guards';
-import { createAuxiliaryToolLoopReviewer, hasAuxiliaryReviewerConfigured } from './tool-loop-reviewer';
 import { refreshRoutingQuota } from './account-quota';
 import { runWithExecutionHarnessBridge } from './bridges/harness-router';
 import { createCacheCompatPort, readPromptCachePreferences } from './cache-compat';
@@ -725,9 +724,9 @@ export async function dispatch(
       userGoal: typeof latestUserGoal === 'string' ? latestUserGoal : undefined,
       tools,
       readOnlySafeMcpTools,
-      reviewer: hasAuxiliaryReviewerConfigured(store)
-        ? createAuxiliaryToolLoopReviewer({ store, secrets, runtimes, oauth, chatGptSiwc, dataRoot })
-        : undefined,
+      store,
+      runId: run.id,
+      reviewerDeps: { store, secrets, runtimes, oauth, chatGptSiwc, dataRoot },
     });
     const rawCompactPolicy =
       connection.kind === 'pi' &&
@@ -811,6 +810,7 @@ export async function dispatch(
           attemptGuards.noteActivity('retry_progress');
           execution.reportRetryProgress?.(progress);
         },
+        onActivity: (eventType) => attemptGuards.noteActivity(eventType),
         archiveInterimText: (explicitText) => execution.archiveInterimText?.(explicitText),
         recordUiBlock(block) {
           accept();

@@ -534,6 +534,7 @@ export class ProtocolClient {
     if (this.failure) return;
     const now = Date.now();
     for (const entry of [...this.pending.values()]) {
+      if (!Number.isFinite(entry.remainingMs)) continue;
       const held = this.isMethodHeld(entry.method);
       if (held) {
         if (entry.timer) {
@@ -744,13 +745,14 @@ export class ProtocolClient {
         finishReject(new HostError('MODEL_PROTOCOL_TIMEOUT', { method }));
       };
       const held = this.isMethodHeld(method);
+      const boundedTimeout = Number.isFinite(timeout) && timeout > 0;
       const entry = {
         method,
         resolve: finishResolve,
         reject: finishReject,
-        timer: held ? undefined : setTimeout(onTimeout, timeout),
-        remainingMs: timeout,
-        armedAt: held ? undefined : Date.now(),
+        timer: !boundedTimeout || held ? undefined : setTimeout(onTimeout, timeout),
+        remainingMs: boundedTimeout ? timeout : Number.POSITIVE_INFINITY,
+        armedAt: !boundedTimeout || held ? undefined : Date.now(),
         onTimeout,
         logCtx,
       };

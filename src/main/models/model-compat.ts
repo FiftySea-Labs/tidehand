@@ -131,7 +131,8 @@ export function applyOpenAiChatCompat(payload: Data, compat: ProviderCompatProfi
     delete next.reasoning_effort;
   }
 
-  if (effort) {
+  const activeEffort = effort && effort !== 'none' ? effort : undefined;
+  if (activeEffort) {
     if (compat.thinkingPatchMode === 'qwen_enable_thinking' && next.enable_thinking === undefined) {
       next.enable_thinking = true;
     } else if (compat.thinkingPatchMode === 'zhipu_thinking' && next.thinking === undefined) {
@@ -166,21 +167,22 @@ export function applyAnthropicCompat(payload: Data, compat: ProviderCompatProfil
     }
   };
 
+  const activeEffort = effort && effort !== 'none' ? effort : undefined;
   if (compat.forceAdaptiveThinking) {
     const existingThinking = next.thinking && typeof next.thinking === 'object' ? record(next.thinking) : undefined;
     if (existingThinking && existingThinking.type !== 'adaptive') {
       ensureCopy();
       next.thinking = { type: 'adaptive' };
-    } else if (!existingThinking && effort) {
+    } else if (!existingThinking && activeEffort) {
       ensureCopy();
       next.thinking = { type: 'adaptive' };
     }
-    if (effort) {
+    if (activeEffort) {
       const existingOut =
         next.output_config && typeof next.output_config === 'object' ? record(next.output_config) : undefined;
       if (!existingOut?.effort) {
         ensureCopy();
-        next.output_config = { ...(existingOut ?? {}), effort };
+        next.output_config = { ...(existingOut ?? {}), effort: activeEffort };
       }
     }
   }

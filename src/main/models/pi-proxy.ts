@@ -13,6 +13,7 @@ import { ContinuationCompactor } from './continuation-compactor';
 import {
   applyWrapUpNudgeToAnthropicContinuation,
   applyWrapUpNudgeToChatContinuation,
+  applyWrapUpNudgeToGeminiContinuation,
   applyWrapUpNudgeToResponsesContinuation,
   WrapUpNudgeController,
 } from './wrap-up-nudge';
@@ -866,13 +867,17 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         return [{ type: 'function', function: { name, description, parameters: tool.inputSchema } }];
       });
       const geminiContinuation = isGeminiProtocol
-        ? buildVerifiedGeminiContinuation({
-            upstreamGeminiContents,
-            allowedToolCallIds,
-            completedTools,
-            sanitizedLocalErrorContent,
-            authorizedGeminiSteerByIndex,
-          })
+        ? applyWrapUpNudgeToGeminiContinuation(
+            buildVerifiedGeminiContinuation({
+              upstreamGeminiContents,
+              allowedToolCallIds,
+              completedTools,
+              sanitizedLocalErrorContent,
+              authorizedGeminiSteerByIndex,
+            }),
+            wrapUpNudge,
+            canonId,
+          )
         : [];
       const dispatched = await runWithPreHeaderTransientRetry({
         run: () =>

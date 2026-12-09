@@ -100,10 +100,10 @@ export class WrapUpNudgeController {
   }
 }
 
-function appendTextToContent(content: unknown, suffix: string): unknown {
+function appendTextToContent(content: unknown, suffix: string, blockType: 'text' | 'input_text' = 'text'): unknown {
   if (typeof content === 'string') return `${content}${suffix}`;
   if (Array.isArray(content)) {
-    return [...content, { type: 'text', text: suffix.trimStart() }];
+    return [...content, { type: blockType, text: suffix.trimStart() }];
   }
   return content;
 }
@@ -118,7 +118,7 @@ export function applyWrapUpNudgeToChatContinuation(
     if (item.role !== 'tool' || typeof item.tool_call_id !== 'string') return item;
     const note = controller.getLockedNote(canonId(item.tool_call_id)) ?? controller.getLockedNote(item.tool_call_id);
     if (!note) return item;
-    return { ...item, content: appendTextToContent(item.content, note) };
+    return { ...item, content: appendTextToContent(item.content, note, 'text') };
   });
 }
 
@@ -132,7 +132,7 @@ export function applyWrapUpNudgeToResponsesContinuation(
     if (item.type !== 'function_call_output' || typeof item.call_id !== 'string') return item;
     const note = controller.getLockedNote(canonId(item.call_id)) ?? controller.getLockedNote(item.call_id);
     if (!note) return item;
-    return { ...item, output: appendTextToContent(item.output, note) };
+    return { ...item, output: appendTextToContent(item.output, note, 'input_text') };
   });
 }
 
@@ -155,5 +155,43 @@ export function applyWrapUpNudgeToAnthropicContinuation(
       return { ...rec, content: appendTextToContent(rec.content, note) };
     });
     return changed ? { ...item, content: nextContent } : item;
+  });
+}
+
+export function applyWrapUpNudgeToGeminiContinuation(
+  items: readonly Data[],
+  controller: WrapUpNudgeController,
+  canonId: (id: string) => string = (id) => id,
+): Data[] {
+  if (!controller.hasAnyLockedNotes()) return [...items];
+  let geminiRespSeq = 0;
+  return items.map((item) => {
+    if (!Array.isArray(item.parts)) return item;
+    let changed = false;
+    const nextParts = item.parts.map((part) => {
+      if (!part || typeof part !== 'object' || Array.isArray(part)) return part;
+      const partRec = part as Data;
+      if (!partRec.functionResponse || typeof partRec.functionResponse !== 'object') return part;
+      const fnResp = partRec.functionResponse as Data;
+      const fnName = typeof fnResp.name === 'string' && fnResp.name ? fnResp.name : 'tool';
+      geminiRespSeq += 1;
+      const fnId = typeof fnResp.id === 'string' && fnResp.id ? fnResp.id : undefined;
+      const effectiveId = fnId ?? `gemini:${fnName}:${geminiRespSeq}`;
+      const note = controller.getLockedNote(canonId(effectiveId)) ?? controller.getLockedNote(effectiveId);
+      if (!note) return part;
+      changed = true;
+      const respObj =
+        fnResp.response && typeof fnResp.response === 'object' && !Array.isArray(fnResp.response)
+          ? (fnResp.response as Data)
+          : { result: fnResp.response };
+      return {
+        ...partRec,
+        functionResponse: {
+          ...fnResp,
+          response: { ...respObj, runtimeNotice: note.trim() },
+        },
+      };
+    });
+    return changed ? { ...item, parts: nextParts } : item;
   });
 }

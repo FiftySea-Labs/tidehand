@@ -542,6 +542,8 @@ export type RunErrorDetail = {
   retryAttempts?: number;
   timeoutKind?: 'idle' | 'total' | 'stall';
   timeoutMs?: number;
+  lastEventType?: string;
+  msSinceLastEvent?: number;
   outputLimit?: OutputLimitDetails;
   toolLoop?: RunToolLoopDetail;
   activeTools?: string[];

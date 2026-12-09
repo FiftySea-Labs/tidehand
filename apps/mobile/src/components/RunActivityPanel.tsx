@@ -36,6 +36,7 @@ type MobileStepTimelineEntry =
 function interleaveMobileStepsAndNotes(
   steps: readonly RunActivityStep[],
   notes: readonly RunActivityStepNote[],
+  stepOffset = 0,
 ): MobileStepTimelineEntry[] {
   if (notes.length === 0) {
     return steps.map((step) => ({ kind: 'step', id: `step:${step.id}`, step }));
@@ -44,7 +45,7 @@ function interleaveMobileStepsAndNotes(
   const out: MobileStepTimelineEntry[] = [];
   let noteIdx = 0;
   for (let i = 0; i < steps.length; i += 1) {
-    while (noteIdx < sorted.length && sorted[noteIdx]!.afterStepCount <= i) {
+    while (noteIdx < sorted.length && sorted[noteIdx]!.afterStepCount <= stepOffset + i) {
       const n = sorted[noteIdx++]!;
       const text = n.text.trim();
       if (text) out.push({ kind: 'note', id: `note:${n.id}`, text });
@@ -71,6 +72,8 @@ export const RunActivityPanel = React.memo(function RunActivityPanel(props: {
   reasoningText?: string;
   steps: readonly RunActivityStep[];
   stepNotes?: readonly RunActivityStepNote[];
+  /** Number of omitted earlier steps preceding `steps[0]` when a long run's inline window is truncated. */
+  stepOffset?: number;
   active?: boolean;
   hasFinalText?: boolean;
   runId?: string;
@@ -86,7 +89,7 @@ export const RunActivityPanel = React.memo(function RunActivityPanel(props: {
   const hasSteps = props.steps.length > 0;
   const stepNotes = props.stepNotes ?? [];
   const hasStepNotes = stepNotes.length > 0;
-  const timeline = interleaveMobileStepsAndNotes(props.steps, stepNotes);
+  const timeline = interleaveMobileStepsAndNotes(props.steps, stepNotes, Math.max(0, props.stepOffset ?? 0));
   const isLiveThinking = Boolean(props.active) && hasReasoning && !props.hasFinalText;
 
   const expanded = userOverride === 'expanded' ? true : userOverride === 'collapsed' ? false : isLiveThinking;

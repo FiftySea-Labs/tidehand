@@ -208,6 +208,7 @@ export type RuntimeInput = {
   reasoningDelta?(text: string): void;
   reportUsage?(usage: RunUsage, meta?: { mode?: 'step' | 'cumulative'; receiptId?: string }): void;
   onRetryProgress?(progress: ModelRetryProgress): void;
+  onActivity?(eventType: string): void;
   archiveInterimText?(explicitText?: string): void;
   recordUiBlock?(block: UiBlock): void;
   stageGeneratedImage?(params: { name: string; mimeType?: string; bytes: Buffer }): AttachmentMeta;

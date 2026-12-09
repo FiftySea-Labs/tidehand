@@ -119,6 +119,8 @@ export function RunExecutionTimeline(props: {
   const [reasoningOpen, setReasoningOpen] = createSignal(false);
   const [copiedKey, setCopiedKey] = createSignal<string>();
   const [earlierSteps, setEarlierSteps] = createSignal<RunStep[]>([]);
+  const [earlierOffset, setEarlierOffset] = createSignal(0);
+  const [allEarlierLoaded, setAllEarlierLoaded] = createSignal(false);
   const [loadingEarlierSteps, setLoadingEarlierSteps] = createSignal(false);
   let containerRef: HTMLElement | undefined;
 
@@ -171,24 +173,49 @@ export function RunExecutionTimeline(props: {
     return [...ordered, ...extras];
   });
 
+  const loadedDistinctStepCount = createMemo(() => {
+    const seen = new Set<string>();
+    for (const prev of earlierSteps()) seen.add(prev.id);
+    for (const step of runtimeSteps()) seen.add(step.id);
+    return seen.size;
+  });
+
   const missingEarlierCount = createMemo(() => {
+    if (allEarlierLoaded()) return 0;
     const total = props.run.totalStepCount ?? 0;
-    const loaded = unifiedToolSteps().length;
+    const loaded = loadedDistinctStepCount();
     return total > loaded ? total - loaded : 0;
   });
 
   const loadEarlierSteps = async () => {
-    if (loadingEarlierSteps()) return;
+    if (loadingEarlierSteps() || allEarlierLoaded()) return;
     const targetRunId = runId();
+    const requestOffset = earlierOffset();
     setLoadingEarlierSteps(true);
     try {
-      const page = await invoke<{ steps?: RunStep[] }>('runs.listAllSteps', {
+      const page = await invoke<{ steps?: RunStep[]; hasMore?: boolean }>('runs.listAllSteps', {
         runId: targetRunId,
-        offset: 0,
-        limit: 500,
+        offset: requestOffset,
+        limit: 200,
       });
       if (runId() === targetRunId && Array.isArray(page?.steps)) {
-        setEarlierSteps(page.steps);
+        const incoming = page.steps;
+        setEarlierSteps((prev) => {
+          if (prev.length === 0) return incoming;
+          const seen = new Set(prev.map((s) => s.id));
+          const merged = [...prev];
+          for (const item of incoming) {
+            if (!seen.has(item.id)) {
+              seen.add(item.id);
+              merged.push(item);
+            }
+          }
+          return merged;
+        });
+        setEarlierOffset(requestOffset + incoming.length);
+        if (page.hasMore === false || incoming.length === 0) {
+          setAllEarlierLoaded(true);
+        }
       }
     } catch {
       // Best-effort history expansion; keep inline steps visible.
@@ -207,6 +234,8 @@ export function RunExecutionTimeline(props: {
     setReasoningOpen(false);
     setExpandedKeys({});
     setEarlierSteps([]);
+    setEarlierOffset(0);
+    setAllEarlierLoaded(false);
     setLoadingEarlierSteps(false);
   });
 

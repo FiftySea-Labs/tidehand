@@ -208,7 +208,6 @@ export function createAuxiliaryToolLoopReviewer(deps: AuxiliaryToolLoopReviewerD
       const response = await runWithExecutionHarnessBridge(deps.runtimes, {
         connection: pickedConnection,
         modelId: pickedModel.modelId,
-        effort: 'none',
         maxOutput: TOOL_LOOP_REVIEW_MAX_TOKENS,
         ...(deps.dataRoot ? { dataRoot: deps.dataRoot } : {}),
         contextWindow: pickedModel.contextWindow,
@@ -220,6 +219,8 @@ export function createAuxiliaryToolLoopReviewer(deps: AuxiliaryToolLoopReviewerD
           { role: 'user', content: buildToolLoopReviewPrompt(request) },
         ],
         tools: [],
+        probe: true,
+        strictPermissionGate: true,
         sessionMode: 'new_ephemeral',
         signal: reviewSignal,
         sent() {},
@@ -229,6 +230,9 @@ export function createAuxiliaryToolLoopReviewer(deps: AuxiliaryToolLoopReviewerD
           throw new Error('Tools are disabled during loop review');
         },
         async ask() {
+          return { decision: 'deny' };
+        },
+        async askApproval() {
           return { decision: 'deny' };
         },
       });

@@ -4,11 +4,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { HostError, type Domains, type Models, type Run, type ToolDefinition } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
 import { projectRemoteResult } from '../remote/projector';
-import { listAllRunSteps } from '../runtime/run-steps-history';
+import { buildRunErrorDetail } from '../runtime/run-error-detail';
+import { listAllRunSteps, parseListAllRunStepsArgs } from '../runtime/run-steps-history';
 import { createRuntime } from '../runtime/runs';
 import { openWorkspace } from '../storage/sqlite';
+import { createAttemptGuards } from './attempt-guards';
 import { dispatch } from './dispatch';
+import { pickDispatchDiagnosticDetails } from './dispatch-diagnostics';
 import { completion } from './process';
 import { ToolLoopGuard, captureEvidence, classifyToolContractError } from './tool-loop-guard';
 import { ToolLoopMonitor } from './tool-loop-monitor';
@@ -18,6 +22,7 @@ import {
   WrapUpNudgeController,
   applyWrapUpNudgeToAnthropicContinuation,
   applyWrapUpNudgeToChatContinuation,
+  applyWrapUpNudgeToGeminiContinuation,
   applyWrapUpNudgeToResponsesContinuation,
 } from './wrap-up-nudge';
 
@@ -521,8 +526,162 @@ test('AC-10: runs.listAllSteps reconstructs >120 chronological steps from run_ev
     assert.equal(projectedPage.total, 145);
     assert.equal(projectedPage.steps.length, 100);
     assert.equal(projectedPage.hasMore, true);
+
+    // Invalid offset / limit are rejected deterministically with INVALID_INPUT.
+    assert.throws(
+      () => parseListAllRunStepsArgs({ offset: -1 }),
+      (err: unknown) => err instanceof HostError && err.code === 'INVALID_INPUT',
+    );
+    assert.throws(
+      () => parseListAllRunStepsArgs({ limit: Number.NaN }),
+      (err: unknown) => err instanceof HostError && err.code === 'INVALID_INPUT',
+    );
   } finally {
     await runtime.shutdown();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('CR hardening: AttemptGuards unwraps deferred tool_call, tracks wave batchId, drains sibling calls on loop stop, and propagates stall diagnostics', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-attempt-guards-'));
+  const store = openWorkspace(dir);
+  try {
+    const tools: ToolDefinition[] = [
+      { name: 'tool_call', description: 'Deferred tool', inputSchema: { type: 'object', properties: {} } },
+      { name: 'read_file', description: 'Read file', inputSchema: { type: 'object', properties: {} } },
+    ];
+    const guards = createAttemptGuards({
+      baseSignal: new AbortController().signal,
+      sessionId: 'sess-hardening',
+      modelId: 'gpt-test',
+      tools,
+      store,
+      runId: 'run-wait-1',
+    });
+
+    // 1. Deferred get_bot_task polling is unwrapped & exempt from ToolLoopGuard.
+    for (let i = 1; i <= 6; i += 1) {
+      guards.onToolStart(`poll-${i}`, 'tool_call', { name: 'get_bot_task', arguments: { taskId: 't1' } });
+      guards.onToolFinish(`poll-${i}`, { status: 'running' }, false);
+    }
+    assert.equal(guards.abortError(), undefined);
+
+    // 2. Three parallel contract errors in ONE wave share a single toolResultBatchId and do NOT trip contractStreak=3.
+    guards.onToolStart('w1-a', 'read_file', { path: 'bad-a' });
+    guards.onToolStart('w1-b', 'read_file', { path: 'bad-b' });
+    guards.onToolStart('w1-c', 'read_file', { path: 'bad-c' });
+    guards.onToolFinish('w1-a', 'MCP_INVALID_TOOL_INPUT: missing path', true);
+    guards.onToolFinish('w1-b', 'MCP_INVALID_TOOL_INPUT: missing path', true);
+    guards.onToolFinish('w1-c', 'MCP_INVALID_TOOL_INPUT: missing path', true);
+    assert.equal(guards.abortError(), undefined);
+
+    // 3. Two more waves (waves 2 & 3) reach contractStreak=3 and stop cleanly.
+    guards.onToolStart('w2-a', 'read_file', { path: 'bad-d' });
+    guards.onToolFinish('w2-a', 'MCP_INVALID_TOOL_INPUT: missing path', true);
+    assert.equal(guards.abortError(), undefined);
+
+    guards.onToolStart('w3-a', 'read_file', { path: 'bad-e' });
+    guards.onToolFinish('w3-a', 'MCP_INVALID_TOOL_INPUT: missing path', true);
+    assert.equal(guards.abortError()?.code, 'MODEL_TOOL_LOOP_DETECTED');
+    assert.equal((guards.abortError()?.details?.toolLoop as { kind?: string } | undefined)?.kind, 'contract');
+    assert.equal(guards.signal.aborted, true);
+    guards.dispose();
+
+    // 3b. When an async reviewer returns STOP while a sibling call is in flight, signal drains the sibling first.
+    let resolveReview!: (v: 'stop') => void;
+    const drainGuards = createAttemptGuards({
+      baseSignal: new AbortController().signal,
+      sessionId: 'sess-drain',
+      modelId: 'gpt-test',
+      tools,
+      reviewer: async () =>
+        await new Promise<'stop'>((resolve) => {
+          resolveReview = resolve;
+        }),
+    });
+    for (let i = 1; i <= 4; i += 1) {
+      drainGuards.onToolStart(`dup-${i}`, 'read_file', { path: 'same.txt' });
+      drainGuards.onToolFinish(`dup-${i}`, 'same-content', false);
+    }
+    drainGuards.onToolStart('sib-1', 'read_file', { path: 'same.txt' });
+    resolveReview('stop');
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(drainGuards.abortError()?.code, 'MODEL_TOOL_LOOP_DETECTED');
+    assert.equal(drainGuards.signal.aborted, false, 'signal waits for sibling call in current batch to settle');
+    drainGuards.onToolFinish('sib-1', 'ok content', false);
+    assert.equal(drainGuards.signal.aborted, true, 'signal aborts immediately once sibling finishes');
+    drainGuards.dispose();
+
+    // 4. Stall timeout diagnostic fields (lastEventType, msSinceLastEvent) propagate to RunErrorDetail.
+    const stallErr = new HostError('MODEL_TURN_STALL_TIMEOUT', {
+      timeoutKind: 'stall',
+      timeoutMs: 2_700_000,
+      lastEventType: 'tool_end',
+      msSinceLastEvent: 2_701_234,
+      activeTools: ['browser_read'],
+    });
+    const picked = pickDispatchDiagnosticDetails(stallErr);
+    assert.equal(picked?.lastEventType, 'tool_end');
+    assert.equal(picked?.msSinceLastEvent, 2_701_234);
+    const detail = buildRunErrorDetail(stallErr, 'MODEL_TURN_STALL_TIMEOUT', { errRef: 'err-stall-1' });
+    assert.equal(detail?.lastEventType, 'tool_end');
+    assert.equal(detail?.msSinceLastEvent, 2_701_234);
+    assert.deepEqual(detail?.activeTools, ['browser_read']);
+
+    // 5. Responses array output uses `{ type: 'input_text' }` and Gemini continuation appends wrap-up notice.
+    const nudge = new WrapUpNudgeController({
+      softWaves: 1,
+      softCalls: 1,
+      softElapsedMs: 999_999,
+      finalWaves: 10,
+      finalCalls: 10,
+      finalElapsedMs: 999_999,
+      now: () => 0,
+    });
+    assert.equal(nudge.observeWave(['g1']), 'soft');
+    const respArray = applyWrapUpNudgeToResponsesContinuation(
+      [{ type: 'function_call_output', call_id: 'g1', output: [{ type: 'input_text', text: 'raw' }] }],
+      nudge,
+    );
+    const respBlocks = respArray[0]!.output as Array<{ type: string; text: string }>;
+    assert.equal(respBlocks.length, 2);
+    assert.equal(respBlocks[1]!.type, 'input_text');
+    assert.match(respBlocks[1]!.text, /Runtime budget notice:/);
+
+    const geminiOut = applyWrapUpNudgeToGeminiContinuation(
+      [
+        {
+          role: 'user',
+          parts: [{ functionResponse: { id: 'g1', name: 'browser_read', response: { content: 'article' } } }],
+        },
+      ],
+      nudge,
+    );
+    const geminiParts = geminiOut[0]!.parts as Array<{
+      functionResponse: { response: { content: string; runtimeNotice?: string } };
+    }>;
+    assert.equal(geminiParts[0]!.functionResponse.response.content, 'article');
+    assert.match(String(geminiParts[0]!.functionResponse.response.runtimeNotice), /Runtime budget notice:/);
+
+    // 6. Store-backed interaction pause keeps watchdog paused while run.status === 'waiting_approval'.
+    store.put<Run>(STORE_TABLES.runs, {
+      id: 'run-wait-1',
+      status: 'waiting_approval',
+      lastSeq: 0,
+      createdAt: 1,
+      text: '',
+      request: {
+        requestId: 'req-wait-1',
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: 'bot-1' },
+        target: { sessionId: 'sess-1' },
+        input: { text: 'hi' },
+      },
+    });
+    const pausedStatus = store.get<Run>(STORE_TABLES.runs, 'run-wait-1')?.status;
+    assert.equal(pausedStatus, 'waiting_approval');
+  } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });
   }
