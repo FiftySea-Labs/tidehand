@@ -71,10 +71,14 @@ const flowStepSchema = z.object({
 
 const flowInputFieldSchema = z.object({
   name: z.string().trim().min(1).max(60),
-  type: z.enum(['text', 'textarea', 'select', 'number', 'boolean', 'directory']).default('text'),
+  type: z
+    .enum(['text', 'textarea', 'select', 'number', 'boolean', 'json', 'file', 'image', 'directory'])
+    .default('text'),
   required: z.boolean().default(false),
+  defaultValue: z.unknown().optional(),
   placeholder: z.string().trim().max(160).optional(),
   options: z.array(z.string().trim().min(1).max(80)).max(12).optional(),
+  multiple: z.boolean().optional(),
 });
 
 const flowDraftSchema = z.object({
@@ -309,7 +313,13 @@ export function createOnboardingDomain(ports: OnboardingDomainPorts) {
     const refineFrom =
       input.refineFrom && typeof input.refineFrom === 'object' ? (input.refineFrom as OnboardingBlueprint) : undefined;
 
-    const effectivePrompt = rawPrompt || instruction || refineFrom?.bot.summary || refineFrom?.bot.name || '';
+    const effectivePrompt =
+      rawPrompt ||
+      instruction ||
+      (refineFrom?.recommendedKind === 'flow' ? refineFrom.flow?.goal || refineFrom.flow?.name : undefined) ||
+      refineFrom?.bot.summary ||
+      refineFrom?.bot.name ||
+      '';
     if (!effectivePrompt.trim()) {
       throw new HostError('INVALID_FIELD', { field: 'prompt' });
     }
@@ -391,10 +401,12 @@ export function createOnboardingDomain(ports: OnboardingDomainPorts) {
       const { suggestedWorkspaceHint: rawWorkspaceHint, ...safeBotRest } = validated.bot;
       const safeHint = rawWorkspaceHint && !ABS_PATH_RE.test(rawWorkspaceHint) ? rawWorkspaceHint : undefined;
 
-      const heuristic = buildHeuristicBlueprint(effectivePrompt, language, validated.recommendedKind);
+      const effectiveKind: OnboardingEntityKind = preferredKind !== 'auto' ? preferredKind : validated.recommendedKind;
+      const heuristic = buildHeuristicBlueprint(effectivePrompt, language, effectiveKind);
+      const kindReason = effectiveKind !== validated.recommendedKind ? heuristic.kindReason : validated.kindReason;
       const blueprint: OnboardingBlueprint = {
-        recommendedKind: preferredKind !== 'auto' ? preferredKind : validated.recommendedKind,
-        kindReason: validated.kindReason,
+        recommendedKind: effectiveKind,
+        kindReason,
         confidence: 'high',
         source: 'llm',
         bot: {

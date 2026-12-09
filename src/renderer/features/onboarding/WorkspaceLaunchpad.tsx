@@ -1,9 +1,11 @@
-import { normalizeLocale, translateForShared, type SupportedLocale } from '@tidehand/i18n';
+import { normalizeLocale, type SupportedLocale } from '@tidehand/i18n';
 import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import { localizeBotTemplates, type LocalizedBotTemplate } from '../../../shared/bot-templates';
 import {
   blueprintFromBotTemplate,
+  blueprintFromFlowTemplate,
   buildHeuristicBlueprint,
+  type LocalizedFlowTemplate,
   type OnboardingBlueprint,
   type OnboardingCommitResult,
   type OnboardingEntityKind,
@@ -21,33 +23,13 @@ import { clearParkedOnboardingDraft, getParkedOnboardingDraft, parkOnboardingDra
 import { QuickModelConnectBar } from './QuickModelConnectBar';
 import './onboarding.css';
 
-interface LocalizedFlowTemplate {
-  id: string;
-  category: string;
-  name: string;
-  description: string;
-  goal: string;
-  steps: Array<{ id: string; instruction: string; required: boolean; kind: 'instruction' }>;
-  inputFields?: Array<{
-    name: string;
-    type: 'text' | 'textarea' | 'select' | 'number' | 'boolean' | 'directory';
-    required: boolean;
-    placeholder?: string;
-    options?: string[];
-  }>;
-  output: string;
-  outputMode: 'markdown' | 'json' | 'table';
-  completion: string;
-  silentWhenNoUpdate?: boolean;
-  suggestedCron?: string;
-}
-
 type Stage = 'loading' | 'choice' | 'connect_panel' | 'composer' | 'planning' | 'preview';
 
 export function WorkspaceLaunchpad(props: {
   desktop: boolean;
   remoteActive?: boolean;
   modalMode?: boolean;
+  initialPreferredKind?: 'auto' | OnboardingEntityKind;
   onNewManualBot: () => void;
   onNewManualFlow: () => void;
   onConnectRemoteHost?: () => void;
@@ -68,14 +50,23 @@ export function WorkspaceLaunchpad(props: {
   );
 
   const botTemplates = createMemo(() => flowTemplatesQuery.data()?.bots ?? localizeBotTemplates(lang()));
-  const featuredFlows = createMemo(() => (flowTemplatesQuery.data()?.flows ?? []).slice(0, 2));
+  const allFlowTemplates = createMemo(() => flowTemplatesQuery.data()?.flows ?? []);
 
   const readyCount = () => probe.data()?.modelReadiness.readyCount ?? 0;
   const hasModel = () => readyCount() > 0;
   const detectedLocalReadyCount = () => probe.data()?.modelReadiness.detectedLocalReadyCount ?? 0;
 
   const [prompt, setPrompt] = createSignal('');
-  const [preferredKind, setPreferredKind] = createSignal<'auto' | OnboardingEntityKind>('auto');
+  const [preferredKind, setPreferredKind] = createSignal<'auto' | OnboardingEntityKind>(
+    props.initialPreferredKind ?? 'auto',
+  );
+  const visibleBotTemplates = createMemo(() => (preferredKind() === 'flow' ? [] : botTemplates()));
+  const visibleFlowTemplates = createMemo(() => {
+    const flows = allFlowTemplates();
+    if (preferredKind() === 'flow') return flows;
+    if (preferredKind() === 'bot') return [];
+    return flows.slice(0, 2);
+  });
   const [expandedConnect, setExpandedConnect] = createSignal(false);
   const [confirmFreeOpen, setConfirmFreeOpen] = createSignal(false);
   const [activatingFree, setActivatingFree] = createSignal(false);
@@ -222,46 +213,7 @@ export function WorkspaceLaunchpad(props: {
   function handleSelectFlowTemplate(tpl: LocalizedFlowTemplate) {
     setError(null);
     setFallbackReason(undefined);
-    const tShared = translateForShared(lang());
-    setBlueprint({
-      recommendedKind: 'flow',
-      kindReason: tShared('onboarding.heuristic.flowKindReason'),
-      confidence: 'high',
-      source: 'template',
-      bot: {
-        name: tpl.name,
-        summary: tpl.description,
-        role: tpl.goal,
-        starterPrompts: [],
-        permissionPolicy: 'workspace_auto',
-        allowShell: true,
-      },
-      flow: {
-        name: tpl.name,
-        goal: tpl.goal,
-        steps: tpl.steps.map((s, idx) => ({
-          id: s.id || `s${idx + 1}`,
-          title: tShared('onboarding.heuristic.stepLabel', { index: idx + 1 }),
-          instruction: s.instruction,
-          kind: 'instruction',
-          required: s.required,
-        })),
-        inputFields: tpl.inputFields,
-        output: tpl.output,
-        outputMode: tpl.outputMode,
-        completion: tpl.completion,
-        silentWhenNoUpdate: tpl.silentWhenNoUpdate,
-        ...(tpl.suggestedCron
-          ? {
-              optionalSchedule: {
-                enabled: false,
-                label: tpl.suggestedCron,
-                cron: tpl.suggestedCron,
-              },
-            }
-          : {}),
-      },
-    });
+    setBlueprint(blueprintFromFlowTemplate(tpl, lang()));
   }
 
   async function handleRefine(instruction: string) {
@@ -271,8 +223,12 @@ export function WorkspaceLaunchpad(props: {
     setError(null);
     try {
       const res = await invoke<OnboardingPlanResult>('onboarding.planBlueprint', {
-        prompt: prompt().trim() || current.bot.summary || current.bot.name,
-        preferredKind: 'auto',
+        prompt:
+          prompt().trim() ||
+          (current.recommendedKind === 'flow' ? current.flow?.goal || current.flow?.name : undefined) ||
+          current.bot.summary ||
+          current.bot.name,
+        preferredKind: current.recommendedKind,
         refineFrom: current,
         instruction,
         language: lang(),
@@ -513,7 +469,7 @@ export function WorkspaceLaunchpad(props: {
           <div class="onboarding-templates">
             <div class="onboarding-section-label">{t('desktop.onboarding.quickStartTemplates')}</div>
             <div class="onboarding-template-chips">
-              <For each={botTemplates()}>
+              <For each={visibleBotTemplates()}>
                 {(tpl) => (
                   <button type="button" class="onboarding-template-chip" onClick={() => handleSelectBotTemplate(tpl)}>
                     <span class="onboarding-chip-dot" aria-hidden="true" />
@@ -521,7 +477,7 @@ export function WorkspaceLaunchpad(props: {
                   </button>
                 )}
               </For>
-              <For each={featuredFlows()}>
+              <For each={visibleFlowTemplates()}>
                 {(tpl) => (
                   <button
                     type="button"

@@ -1,4 +1,6 @@
 import type { EntityAvatarConfig } from '@tidehand/avatar-kit';
+import { translateForShared, type SupportedLocale } from '@tidehand/i18n';
+import { enSharedCatalog, type SharedStaticKey } from '@tidehand/i18n/shared';
 import {
   buildInitialFlowInputValues,
   detectLoopEdges,
@@ -22,6 +24,7 @@ import {
   type RemoteRpcClient,
   type RemoteScheduleSummaryInput,
 } from '@tidehand/remote-protocol';
+import type { MobileFlowTemplate } from '../bots/controlAndInsightsStore';
 
 export type MobileFlowInputField = NormalizedFlowInputField;
 export type MobileFlowInputPreset = FlowInputPresetItem;
@@ -293,6 +296,90 @@ export function normalizeMobileFlow(raw: unknown): MobileFlowSummary | null {
 export function normalizeMobileFlowList(raw: unknown): MobileFlowSummary[] {
   if (!Array.isArray(raw)) return [];
   return raw.map(normalizeMobileFlow).filter((item): item is MobileFlowSummary => Boolean(item));
+}
+
+function translateOptionalSharedKey(key: unknown, language: SupportedLocale): string | undefined {
+  if (typeof key !== 'string') return undefined;
+  const trimmed = key.trim();
+  if (!trimmed || !Object.hasOwn(enSharedCatalog, trimmed)) return undefined;
+  return translateForShared(language)(trimmed as SharedStaticKey);
+}
+
+/**
+ * Normalizes a host Flow template DTO (`flows.templates` returns `nameKey`/`descriptionKey`,
+ * while `onboarding.templates` returns localized `name`/`description`) into a safe, localized
+ * `MobileFlowTemplate` so template pills never render blank or pass `undefined` into form state.
+ */
+export function normalizeMobileFlowTemplate(raw: unknown, language: SupportedLocale): MobileFlowTemplate | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const id = typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim() : '';
+  if (!id) return null;
+
+  const rawName = typeof obj.name === 'string' && obj.name.trim() ? obj.name.trim() : undefined;
+  const nameKey = typeof obj.nameKey === 'string' && obj.nameKey.trim() ? obj.nameKey.trim() : undefined;
+  const name = rawName ?? translateOptionalSharedKey(nameKey, language) ?? id;
+
+  const rawDesc = typeof obj.description === 'string' && obj.description.trim() ? obj.description.trim() : undefined;
+  const descriptionKey =
+    typeof obj.descriptionKey === 'string' && obj.descriptionKey.trim() ? obj.descriptionKey.trim() : undefined;
+  const description = rawDesc ?? translateOptionalSharedKey(descriptionKey, language);
+
+  const outputMode: MobileFlowOutputMode | undefined =
+    obj.outputMode === 'json' || obj.outputMode === 'table' || obj.outputMode === 'markdown'
+      ? obj.outputMode
+      : undefined;
+
+  const VALID_TEMPLATE_STEP_KINDS = new Set(['instruction', 'object_call', 'tool', 'condition', 'approval']);
+  const steps = Array.isArray(obj.steps)
+    ? obj.steps
+        .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object'))
+        .map((s, idx) => {
+          const kind =
+            typeof s.kind === 'string' && VALID_TEMPLATE_STEP_KINDS.has(s.kind)
+              ? (s.kind as MobileFlowTemplate['steps'][number]['kind'])
+              : 'instruction';
+          return {
+            id: typeof s.id === 'string' && s.id.trim() ? s.id.trim() : `step_${idx + 1}`,
+            ...(typeof s.title === 'string' && s.title.trim() ? { title: s.title.trim() } : {}),
+            instruction: typeof s.instruction === 'string' ? s.instruction : '',
+            kind,
+            required: s.required !== false,
+          };
+        })
+    : [];
+
+  const inputFields = Array.isArray(obj.inputFields)
+    ? obj.inputFields.filter((f): f is Record<string, unknown> =>
+        Boolean(f && typeof f === 'object' && !Array.isArray(f)),
+      )
+    : undefined;
+
+  return {
+    id,
+    name,
+    ...(nameKey ? { nameKey } : {}),
+    ...(description ? { description } : {}),
+    ...(descriptionKey ? { descriptionKey } : {}),
+    ...(typeof obj.category === 'string' && obj.category.trim() ? { category: obj.category.trim() } : {}),
+    goal: typeof obj.goal === 'string' ? obj.goal : '',
+    steps,
+    ...(inputFields ? { inputFields } : {}),
+    ...(typeof obj.output === 'string' ? { output: obj.output } : {}),
+    ...(typeof obj.completion === 'string' ? { completion: obj.completion } : {}),
+    ...(outputMode ? { outputMode } : {}),
+    ...(obj.silentWhenNoUpdate === true ? { silentWhenNoUpdate: true } : {}),
+    ...(typeof obj.suggestedCron === 'string' && obj.suggestedCron.trim()
+      ? { suggestedCron: obj.suggestedCron.trim() }
+      : {}),
+  };
+}
+
+export function normalizeMobileFlowTemplates(raw: unknown, language: SupportedLocale): MobileFlowTemplate[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((entry) => normalizeMobileFlowTemplate(entry, language))
+    .filter((item): item is MobileFlowTemplate => Boolean(item));
 }
 
 /**

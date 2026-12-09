@@ -27,13 +27,16 @@ import {
   type MobileLibraryPreviewPayload,
   type MobileLibraryStageToTargetResult,
 } from '../../features/library/libraryClient';
+import { normalizeMobileFlowTemplates } from '../../features/flows/flowStore';
 import {
   fallbackMobileBotTemplates,
+  fallbackMobileFlowTemplates,
   type MobileBotTemplate,
   type MobileDeviceOAuthStatus,
   type MobileModelReadinessSummary,
   type MobileOnboardingBlueprint,
   type MobileOnboardingCommitResult,
+  type MobileOnboardingTemplateCatalog,
 } from '../../features/onboarding/onboardingTypes';
 import type { MobileLanguage } from '../../i18n';
 
@@ -428,17 +431,31 @@ export function useCapabilitiesAndOnboardingActions(deps: CapabilitiesAndOnboard
     }
   }, [getActiveRpc, languageRef]);
 
-  const fetchOnboardingTemplates = useCallback(async (): Promise<MobileBotTemplate[]> => {
+  const fetchOnboardingTemplateCatalog = useCallback(async (): Promise<MobileOnboardingTemplateCatalog> => {
     const rpc = getActiveRpc();
     const lang = languageRef.current;
-    if (!rpc) return fallbackMobileBotTemplates(lang);
+    const fallback: MobileOnboardingTemplateCatalog = {
+      bots: fallbackMobileBotTemplates(lang),
+      flows: fallbackMobileFlowTemplates(lang),
+    };
+    if (!rpc) return fallback;
     try {
-      const res = await rpc.invoke<{ bots?: MobileBotTemplate[] }>('onboarding.templates', { language: lang });
-      return Array.isArray(res?.bots) && res.bots.length > 0 ? res.bots : fallbackMobileBotTemplates(lang);
+      const res = await rpc.invoke<{ bots?: MobileBotTemplate[]; flows?: unknown[] }>('onboarding.templates', {
+        language: lang,
+      });
+      const bots = Array.isArray(res?.bots) && res.bots.length > 0 ? res.bots : fallback.bots;
+      const normalizedFlows = normalizeMobileFlowTemplates(res?.flows, lang);
+      const flows = normalizedFlows.length > 0 ? normalizedFlows : fallback.flows;
+      return { bots, flows };
     } catch {
-      return fallbackMobileBotTemplates(lang);
+      return fallback;
     }
   }, [getActiveRpc, languageRef]);
+
+  const fetchOnboardingTemplates = useCallback(async (): Promise<MobileBotTemplate[]> => {
+    const catalog = await fetchOnboardingTemplateCatalog();
+    return catalog.bots;
+  }, [fetchOnboardingTemplateCatalog]);
 
   const connectHostFreeOpenCode = useCallback(async (): Promise<void> => {
     const rpc = getActiveRpc();
@@ -557,6 +574,7 @@ export function useCapabilitiesAndOnboardingActions(deps: CapabilitiesAndOnboard
       listWorkspaceTree,
       fetchModelReadiness,
       fetchOnboardingTemplates,
+      fetchOnboardingTemplateCatalog,
       connectHostFreeOpenCode,
       openDesktopSettings,
       planOnboardingBlueprint,
@@ -596,6 +614,7 @@ export function useCapabilitiesAndOnboardingActions(deps: CapabilitiesAndOnboard
       listWorkspaceTree,
       fetchModelReadiness,
       fetchOnboardingTemplates,
+      fetchOnboardingTemplateCatalog,
       connectHostFreeOpenCode,
       openDesktopSettings,
       planOnboardingBlueprint,

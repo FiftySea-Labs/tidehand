@@ -8,6 +8,8 @@ import type { MobileFlowTemplate } from '../features/bots/controlAndInsightsStor
 import {
   changeEditableFlowFieldType,
   hydrateEditableFlowFields,
+  normalizeMobileFlowTemplate,
+  normalizeMobileFlowTemplates,
   serializeEditableFlowFields,
   type EditableFlowField,
   type MobileFlowOutputMode,
@@ -118,28 +120,31 @@ export function FlowEditorModal(props: {
       setFields([]);
       void props
         .onLoadTemplates()
-        .then(setTemplates)
+        .then((rows) => setTemplates(normalizeMobileFlowTemplates(rows, props.language)))
         .catch(() => setTemplates([]));
     }
-  }, [props.visible, isEdit, props.flow]);
+  }, [props.visible, isEdit, props.flow, props.language]);
 
   function applyTemplate(tpl: MobileFlowTemplate) {
-    setName(tpl.name);
-    setGoal(tpl.goal);
-    setOutputMode(tpl.outputMode ?? 'markdown');
-    setOutputSpec(tpl.output ?? '');
-    setCompletion(tpl.completion ?? '');
+    const resolved = normalizeMobileFlowTemplate(tpl, props.language) ?? tpl;
+    setName(typeof resolved.name === 'string' ? resolved.name : '');
+    setGoal(typeof resolved.goal === 'string' ? resolved.goal : '');
+    setOutputMode(resolved.outputMode ?? 'markdown');
+    setOutputSpec(typeof resolved.output === 'string' ? resolved.output : '');
+    setCompletion(typeof resolved.completion === 'string' ? resolved.completion : '');
+    setSilentWhenNoUpdate(resolved.silentWhenNoUpdate === true);
     setSeededSteps(
-      tpl.steps?.length
-        ? tpl.steps.map((s, idx) => ({
+      resolved.steps?.length
+        ? resolved.steps.map((s, idx) => ({
             id: s.id ?? `step_${idx + 1}`,
+            title: s.title?.trim() || tMobile(props.language, 'mobile.flows.step', { stepNum: idx + 1 }),
             instruction: s.instruction,
-            required: true,
-            kind: 'instruction',
+            required: s.required !== false,
+            kind: s.kind ?? 'instruction',
           }))
         : null,
     );
-    setFields(hydrateEditableFlowFields(tpl.inputFields));
+    setFields(hydrateEditableFlowFields(resolved.inputFields));
   }
 
   const canSubmit = name.trim().length > 0 && goal.trim().length > 0 && !busy;

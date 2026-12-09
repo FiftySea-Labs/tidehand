@@ -11,6 +11,7 @@ import type { MobileConversationItem } from '../../features/bots/botChatStore';
 import type { MobileFlowTemplate } from '../../features/bots/controlAndInsightsStore';
 import {
   normalizeMobileFlowList,
+  normalizeMobileFlowTemplates,
   type createFlowController,
   type MobileFlowInputField,
   type MobileFlowSummary,
@@ -293,8 +294,9 @@ export function useFlowAndScheduleActions(deps: FlowAndScheduleActionDeps) {
   const listFlowTemplates = useCallback(async (): Promise<MobileFlowTemplate[]> => {
     const rpc = getActiveRpc();
     if (!rpc) return [];
-    const rows = await rpc.invoke<MobileFlowTemplate[]>('flows.templates', {}).catch(() => []);
-    return Array.isArray(rows) ? rows : [];
+    const language = useHostSessionStore.getState().language;
+    const rows = await rpc.invoke<unknown[]>('flows.templates', {}).catch(() => []);
+    return normalizeMobileFlowTemplates(rows, language);
   }, [getActiveRpc]);
 
   const saveFlow = useCallback(

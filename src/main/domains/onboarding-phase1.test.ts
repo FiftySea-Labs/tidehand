@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { getRemoteActionKind, isRemoteActionAllowed } from '@tidehand/remote-protocol';
 import { BUILTIN_BOT_TEMPLATES, defaultBotFallbackRole, localizeBotTemplates } from '../../shared/bot-templates';
-import { buildHeuristicBlueprint, blueprintFromBotTemplate } from '../../shared/onboarding';
+import { blueprintFromBotTemplate, blueprintFromFlowTemplate, buildHeuristicBlueprint } from '../../shared/onboarding';
 import { openWorkspace } from '../storage/sqlite';
 import { createColdStartProbe, buildModelReadinessSummary } from '../models/cold-start-probe';
 import { discoverLocalModelServers } from '../models/local-servers';
@@ -565,6 +565,114 @@ describe('Cold-Start Onboarding Phase 1 — Remote Allowlist, ACL, Projection & 
       const res = await probe.run({ language: 'en' });
       assert.ok(res.candidates.some((item) => item.id === 'local-cli:codex' && item.tier === 'ready_local'));
       assert.equal(res.detectedLocalReadyCount, 1);
+
+      store.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('commits all built-in Flow templates including file/image/json input fields and aligns kindReason on preferredKind override', async () => {
+    const dir = makeTempDir('th-onb-flow-tpl-');
+    try {
+      const store = openWorkspace(join(dir, 'workspace.sqlite'));
+      const savedFlows: Data[] = [];
+      const fakeModels: Models = {
+        handlers: {},
+        execute: async () => ({
+          text: JSON.stringify({
+            recommendedKind: 'bot',
+            kindReason: 'Best suited for ongoing chat as a BOT.',
+            bot: {
+              name: 'Doc Watcher',
+              summary: 'Watch docs',
+              role: 'Review documentation updates.',
+              starterPrompts: ['Check docs'],
+              permissionPolicy: 'workspace_auto',
+              allowShell: false,
+            },
+            flow: {
+              name: 'Doc Audit Flow',
+              goal: 'Audit workspace docs',
+              steps: [{ id: 's1', title: 'Inspect', instruction: 'Inspect docs', kind: 'instruction', required: true }],
+              inputFields: [
+                { name: 'attachment', type: 'file', required: false },
+                { name: 'screenshot', type: 'image', required: false },
+                { name: 'meta', type: 'json', required: false },
+              ],
+              output: 'Audit report',
+              outputMode: 'markdown',
+              completion: 'Report generated',
+            },
+          }),
+        }),
+      };
+
+      store.put('model_connections', {
+        id: 'conn-1',
+        version: 1,
+        name: 'TestConn',
+        kind: 'pi',
+        enabled: true,
+        identityEpoch: 1,
+      } as never);
+      store.put('models', {
+        id: 'conn-1:gpt-test',
+        version: 1,
+        connectionId: 'conn-1',
+        modelId: 'gpt-test',
+        name: 'GPT Test',
+        identityEpoch: 1,
+        available: true,
+        disabled: false,
+      } as never);
+
+      const onboarding = createOnboardingDomain({
+        store,
+        models: fakeModels,
+        probeColdStart: async () => ({
+          candidates: [],
+          detectedLocalReadyCount: 0,
+          localImportCount: 0,
+          localImportSources: [],
+          probedAt: Date.now(),
+        }),
+        saveBot: (input) => ({ id: 'bot-1', version: 1, ...input }),
+        saveFlow: (input) => {
+          const flow = { id: `flow-${savedFlows.length + 1}`, version: 1, ...input };
+          savedFlows.push(flow);
+          return flow;
+        },
+      });
+
+      const tplCatalog = onboarding.templates({ language: 'zh-CN' });
+      assert.equal(tplCatalog.flows.length, 4);
+      for (const flowTpl of tplCatalog.flows) {
+        assert.ok(flowTpl.name.length > 0);
+        const bp = blueprintFromFlowTemplate(flowTpl, 'zh-CN');
+        assert.equal(bp.recommendedKind, 'flow');
+        const committed = onboarding.commitBlueprint({ blueprint: bp, runInitialTask: false });
+        assert.equal(committed.kind, 'flow');
+        assert.ok(committed.targetRoute.startsWith('flows/'));
+      }
+      assert.equal(savedFlows.length, 4);
+      const radarSaved = savedFlows[3]!;
+      const radarFields = radarSaved.inputFields as Array<{ name: string; type: string }>;
+      assert.ok(radarFields.some((f) => f.name === 'referenceFile' && f.type === 'file'));
+
+      // Explicit preferredKind='flow' overrides LLM recommendedKind='bot' and aligns kindReason to Flow.
+      const overridden = await onboarding.planBlueprint({
+        prompt: 'Inspect docs',
+        preferredKind: 'flow',
+        language: 'en',
+      });
+      assert.equal(overridden.blueprint.recommendedKind, 'flow');
+      assert.notEqual(overridden.blueprint.kindReason, 'Best suited for ongoing chat as a BOT.');
+      const committedOverridden = onboarding.commitBlueprint({
+        blueprint: overridden.blueprint,
+        runInitialTask: false,
+      });
+      assert.equal(committedOverridden.kind, 'flow');
 
       store.close();
     } finally {
