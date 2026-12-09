@@ -3,6 +3,7 @@ import type { DesktopTranslate } from '@tidehand/i18n/desktop';
 import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import type { FlowStepExecutionState, FlowStepKindShared } from '../../../../shared/flow-graph';
 import type { ChildRunSummary, Run, RunStep } from '../../../../shared/host';
+import { invoke } from '../../../app/host';
 import { href } from '../../../app/navigation';
 import { usePreferences } from '../../../i18n/preferences';
 import { ChoiceGroup } from '../../../ui/components';
@@ -117,6 +118,8 @@ export function RunExecutionTimeline(props: {
   const [fullOutputKeys, setFullOutputKeys] = createSignal<Record<string, boolean>>({});
   const [reasoningOpen, setReasoningOpen] = createSignal(false);
   const [copiedKey, setCopiedKey] = createSignal<string>();
+  const [earlierSteps, setEarlierSteps] = createSignal<RunStep[]>([]);
+  const [loadingEarlierSteps, setLoadingEarlierSteps] = createSignal(false);
   let containerRef: HTMLElement | undefined;
 
   const runId = createMemo(() => props.run.id);
@@ -127,10 +130,22 @@ export function RunExecutionTimeline(props: {
   let autoExpandedFailed = false;
   let hasManualToggle = false;
 
-  // Merge tool steps with any historical receipts not already covered by `run.steps`.
+  // Merge paginated earlier steps, inline `run.steps`, and any historical receipts not already covered.
   const unifiedToolSteps = createMemo(() => {
-    const steps = runtimeSteps().filter((s) => s.kind !== 'child_run');
-    const coveredIds = new Set(steps.map((s) => s.id));
+    const inlineSteps = runtimeSteps().filter((s) => s.kind !== 'child_run');
+    const inlineById = new Map(inlineSteps.map((s) => [s.id, s]));
+    const ordered: RunStep[] = [];
+    const coveredIds = new Set<string>();
+    for (const prev of earlierSteps()) {
+      if (prev.kind === 'child_run' || coveredIds.has(prev.id)) continue;
+      coveredIds.add(prev.id);
+      ordered.push(inlineById.get(prev.id) ?? prev);
+    }
+    for (const step of inlineSteps) {
+      if (coveredIds.has(step.id)) continue;
+      coveredIds.add(step.id);
+      ordered.push(step);
+    }
     const extras: RunStep[] = [];
     for (const receipt of props.receipts ?? []) {
       if (coveredIds.has(receipt.id)) continue;
@@ -153,8 +168,34 @@ export function RunExecutionTimeline(props: {
         ...(receipt.error ? { error: receipt.error } : {}),
       });
     }
-    return [...steps, ...extras];
+    return [...ordered, ...extras];
   });
+
+  const missingEarlierCount = createMemo(() => {
+    const total = props.run.totalStepCount ?? 0;
+    const loaded = unifiedToolSteps().length;
+    return total > loaded ? total - loaded : 0;
+  });
+
+  const loadEarlierSteps = async () => {
+    if (loadingEarlierSteps()) return;
+    const targetRunId = runId();
+    setLoadingEarlierSteps(true);
+    try {
+      const page = await invoke<{ steps?: RunStep[] }>('runs.listAllSteps', {
+        runId: targetRunId,
+        offset: 0,
+        limit: 500,
+      });
+      if (runId() === targetRunId && Array.isArray(page?.steps)) {
+        setEarlierSteps(page.steps);
+      }
+    } catch {
+      // Best-effort history expansion; keep inline steps visible.
+    } finally {
+      if (runId() === targetRunId) setLoadingEarlierSteps(false);
+    }
+  };
 
   // Reset local disclosure state only when switching runs, not on live same-run updates.
   createEffect(runId, (nextRunId, prevRunId) => {
@@ -165,6 +206,8 @@ export function RunExecutionTimeline(props: {
     setFullOutputKeys({});
     setReasoningOpen(false);
     setExpandedKeys({});
+    setEarlierSteps([]);
+    setLoadingEarlierSteps(false);
   });
 
   // Auto-expand the first failing step once per run when failure details become available
@@ -621,6 +664,18 @@ export function RunExecutionTimeline(props: {
                   {/* 3. Unified Tool & Memory Calls (deduplicated Run.steps + tools.receipts) */}
                   <Show when={unifiedToolSteps().length > 0}>
                     <div class="run-step-group">
+                      <Show when={missingEarlierCount() > 0}>
+                        <button
+                          type="button"
+                          class="text-link run-mini-link"
+                          disabled={loadingEarlierSteps()}
+                          onClick={() => void loadEarlierSteps()}
+                        >
+                          {loadingEarlierSteps()
+                            ? t('desktop.operations.loadingEarlierSteps')
+                            : t('desktop.operations.loadEarlierSteps', { count: missingEarlierCount() })}
+                        </button>
+                      </Show>
                       <For each={unifiedToolSteps()} keyed={(step) => step.id}>
                         {(step) => {
                           const anchorKey = () => `step:${step().id}`;

@@ -63,6 +63,26 @@ export function useCapabilitiesAndOnboardingActions(deps: CapabilitiesAndOnboard
     [getActiveRpc],
   );
 
+  const listAllRunSteps = useCallback(
+    async (runId: string, options?: { offset?: number; limit?: number }) => {
+      const rpc = getActiveRpc();
+      if (!rpc) return null;
+      return rpc
+        .invoke<{
+          steps: NonNullable<MobileRunInspectDetail['steps']>;
+          total: number;
+          offset: number;
+          hasMore: boolean;
+        }>('runs.listAllSteps', {
+          runId,
+          offset: options?.offset ?? 0,
+          limit: options?.limit ?? 500,
+        })
+        .catch(() => null);
+    },
+    [getActiveRpc],
+  );
+
   const searchGlobal = useCallback(
     async (query: string, limit = 30): Promise<MobileGlobalSearchHit[]> => {
       const rpc = getActiveRpc();
@@ -509,6 +529,7 @@ export function useCapabilitiesAndOnboardingActions(deps: CapabilitiesAndOnboard
   return useMemo(
     () => ({
       inspectRunDetail,
+      listAllRunSteps,
       searchGlobal,
       listLibrary,
       getLibraryItem,
@@ -547,6 +568,7 @@ export function useCapabilitiesAndOnboardingActions(deps: CapabilitiesAndOnboard
     }),
     [
       inspectRunDetail,
+      listAllRunSteps,
       searchGlobal,
       listLibrary,
       getLibraryItem,

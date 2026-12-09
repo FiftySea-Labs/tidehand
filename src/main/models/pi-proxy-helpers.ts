@@ -262,3 +262,42 @@ export function applyMidTurnCompactionToInput(effectiveInput: RuntimeInput, clea
     messages: latestUser ? [...systemMessages, latestUser] : systemMessages,
   };
 }
+
+export function resolveModelActionMatcher(
+  protocol: string,
+  modelId: string,
+): {
+  isResponsesProtocol: boolean;
+  isGeminiProtocol: boolean;
+  isMistralProtocol: boolean;
+  actionPath: 'v1/messages' | 'responses' | 'chat/completions' | `models/${string}`;
+  matchesModelAction: (action: string | undefined) => boolean;
+} {
+  const isResponsesProtocol = protocol === 'openai-responses' || protocol === 'azure-openai-responses';
+  const isGeminiProtocol = protocol === 'google-generative-ai';
+  const isMistralProtocol = protocol === 'mistral-conversations';
+  const actionPath =
+    protocol === 'anthropic-messages'
+      ? ('v1/messages' as const)
+      : isResponsesProtocol
+        ? ('responses' as const)
+        : isGeminiProtocol
+          ? (`models/${modelId}:streamGenerateContent` as `models/${string}`)
+          : ('chat/completions' as const);
+  const matchesModelAction = (action: string | undefined): boolean => {
+    if (!action) return false;
+    if (isGeminiProtocol) {
+      return (
+        action === `models/${modelId}:streamGenerateContent` ||
+        action === `models/${modelId}:generateContent` ||
+        action === `v1beta/models/${modelId}:streamGenerateContent` ||
+        action === `v1beta/models/${modelId}:generateContent`
+      );
+    }
+    if (isMistralProtocol) {
+      return action === 'v1/chat/completions' || action === 'chat/completions';
+    }
+    return action === actionPath;
+  };
+  return { isResponsesProtocol, isGeminiProtocol, isMistralProtocol, actionPath, matchesModelAction };
+}

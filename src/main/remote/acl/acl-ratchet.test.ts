@@ -184,6 +184,7 @@ const POLICY_GATED_SCOPED_READ_ACTIONS = new Set<string>([
   'schedules.preview',
   'runs.get',
   'runs.events',
+  'runs.listAllSteps',
   'runs.steerCapability',
   'artifacts.list',
   'attention.getFullPayload',

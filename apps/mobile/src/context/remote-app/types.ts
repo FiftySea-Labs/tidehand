@@ -369,6 +369,15 @@ export interface RemoteAppContextValue {
   previewRewind: (botId: string, sessionId: string, targetMessageId: string) => Promise<MobileRewindPreview | null>;
   commitRewind: (botId: string, sessionId: string, targetMessageId: string) => Promise<void>;
   inspectRunDetail: (runId: string, options?: { throwOnError?: boolean }) => Promise<MobileRunInspectDetail | null>;
+  listAllRunSteps?: (
+    runId: string,
+    options?: { offset?: number; limit?: number },
+  ) => Promise<{
+    steps: NonNullable<MobileRunInspectDetail['steps']>;
+    total: number;
+    offset: number;
+    hasMore: boolean;
+  } | null>;
   respondAttention: (
     attentionId: string,
     decision: 'allow' | 'deny',

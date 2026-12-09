@@ -500,6 +500,9 @@ export function projectRunSummary(raw: unknown, options: { includeFailedDetail?:
   if (run.needsVerification !== undefined) out.needsVerification = run.needsVerification;
   if (run.actualModel !== undefined) out.actualModel = sanitizeGenericValue(run.actualModel);
   if (run.switchOffer !== undefined) out.switchOffer = sanitizeGenericValue(run.switchOffer);
+  if (typeof run.totalStepCount === 'number' && Number.isFinite(run.totalStepCount)) {
+    out.totalStepCount = run.totalStepCount;
+  }
   if (Array.isArray(run.steeredInputs) && run.steeredInputs.length > 0) {
     out.steeredInputs = sanitizeGenericValue(run.steeredInputs);
   }
@@ -710,6 +713,16 @@ export function projectRemoteResult(action: string, value: unknown, options?: Pr
 
   if (action === 'runs.get' && value && typeof value === 'object' && !Array.isArray(value)) {
     return projectRunDetail(value);
+  }
+
+  if (action === 'runs.listAllSteps' && value && typeof value === 'object' && !Array.isArray(value)) {
+    const obj = value as Record<string, unknown>;
+    return {
+      steps: Array.isArray(obj.steps) ? obj.steps.map(projectRunStepCompact) : [],
+      total: typeof obj.total === 'number' ? obj.total : 0,
+      offset: typeof obj.offset === 'number' ? obj.offset : 0,
+      hasMore: obj.hasMore === true,
+    };
   }
 
   if (action === 'conversations.openBot' && value && typeof value === 'object' && !Array.isArray(value)) {

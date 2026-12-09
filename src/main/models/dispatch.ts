@@ -25,6 +25,8 @@ import {
   resolveRuntimeSystemSegments,
 } from './dispatch-diagnostics';
 import { resolveToolEffectClass } from './tool-effect';
+import { createAttemptGuards } from './attempt-guards';
+import { createAuxiliaryToolLoopReviewer, hasAuxiliaryReviewerConfigured } from './tool-loop-reviewer';
 import { refreshRoutingQuota } from './account-quota';
 import { runWithExecutionHarnessBridge } from './bridges/harness-router';
 import { createCacheCompatPort, readPromptCachePreferences } from './cache-compat';
@@ -715,6 +717,18 @@ export async function dispatch(
       run.request.trigger === 'flow_retrospective'
         ? AbortSignal.any([execution.signal, AbortSignal.timeout(45_000)])
         : execution.signal;
+    const latestUserGoal = messages.findLast((msg) => msg.role === 'user')?.content;
+    const attemptGuards = createAttemptGuards({
+      baseSignal: effectiveSignal,
+      sessionId: sessionId ?? run.id,
+      modelId: model.modelId,
+      userGoal: typeof latestUserGoal === 'string' ? latestUserGoal : undefined,
+      tools,
+      readOnlySafeMcpTools,
+      reviewer: hasAuxiliaryReviewerConfigured(store)
+        ? createAuxiliaryToolLoopReviewer({ store, secrets, runtimes, oauth, chatGptSiwc, dataRoot })
+        : undefined,
+    });
     const rawCompactPolicy =
       connection.kind === 'pi' &&
       isOwned &&
@@ -752,27 +766,35 @@ export async function dispatch(
         cacheCompat,
         ...(autoCompactTargetTokens !== undefined ? { autoCompactTargetTokens } : {}),
         sessionMode: wantOwned ? 'resume_owned' : isOwned ? 'new_owned' : 'new_ephemeral',
-        signal: effectiveSignal,
+        signal: attemptGuards.signal,
         sent() {
           if (execution.signal.aborted) throw new HostError('EXECUTION_CANCELLED');
+          if (attemptGuards.abortError()) throw attemptGuards.abortError()!;
           if (latest(candidate, next).status !== 'eligible') throw new HostError('MODEL_CANDIDATE_UNAVAILABLE');
           if (!sent) execution.phase(attemptId, 'send_intent');
           sent = true;
+          attemptGuards.noteActivity('send_intent');
         },
-        accepted: accept,
+        accepted(evidence) {
+          accept(evidence);
+          attemptGuards.noteActivity('accepted');
+        },
         delta(text) {
           if (!text) return;
           accept();
           output = true;
+          attemptGuards.onAssistantText(text);
           execution.delta(text);
         },
         reasoningDelta(text) {
           if (!text) return;
           accept();
+          attemptGuards.noteActivity('reasoning_delta');
           execution.reasoningDelta?.(text);
         },
         reportUsage(usage, meta) {
           if (!usage || execution.signal.aborted) return;
+          attemptGuards.noteActivity('usage');
           const mode = meta?.mode ?? 'cumulative';
           const scopedReceiptId = meta?.receiptId
             ? `${attemptId}:${meta.receiptId}`
@@ -786,18 +808,21 @@ export async function dispatch(
         },
         onRetryProgress(progress) {
           if (execution.signal.aborted) return;
+          attemptGuards.noteActivity('retry_progress');
           execution.reportRetryProgress?.(progress);
         },
         archiveInterimText: (explicitText) => execution.archiveInterimText?.(explicitText),
         recordUiBlock(block) {
           accept();
           output = true;
+          attemptGuards.noteActivity('ui_block');
           execution.recordUiBlock?.(block);
         },
         stageGeneratedImage: execution.stageGeneratedImage,
         spillToolOutput: execution.spillToolOutput,
         onSteerReady,
         async callTool(callId, name, input, callOptions) {
+          if (attemptGuards.abortError()) throw attemptGuards.abortError()!;
           const matchedTool = tools.find((tool) => tool.name === name);
           if (!sent || execution.signal.aborted || !matchedTool) {
             throw new HostError('MODEL_TOOL_DENIED');
@@ -817,40 +842,65 @@ export async function dispatch(
           if (effectClass !== 'readonly') {
             inFlightNonReadOnlyCalls.add(callId);
           }
+          attemptGuards.onToolStart(callId, name, input);
+          let toolResult: unknown;
+          let toolFailed = false;
           try {
-            return await execution.callTool(attemptId, callId, name, input, callOptions);
+            toolResult = await execution.callTool(attemptId, callId, name, input, callOptions);
+            return toolResult;
+          } catch (toolErr) {
+            toolFailed = true;
+            toolResult = toolErr instanceof Error ? toolErr.message : String(toolErr);
+            throw toolErr;
           } finally {
             inFlightNonReadOnlyCalls.delete(callId);
+            attemptGuards.onToolFinish(callId, toolResult, toolFailed);
           }
         },
-        ask(details: Data, askOptions?: { signal?: AbortSignal }) {
+        async ask(details: Data, askOptions?: { signal?: AbortSignal }) {
           // Unattended scheduled/trial/webhook/child runs auto-dismiss interactive model questions instead of hanging 24h.
           if (isUnattendedFailClosedRun(run)) {
-            return Promise.resolve({
+            return {
               decision: 'deny',
               unattended: true,
               answer:
                 'Unattended run cannot pause for interactive user input; proceed with safe defaults or report what needs human attention.',
-            });
+            };
           }
-          return execution.ask('input', details, askOptions);
+          const releaseGuard = attemptGuards.holdForInteraction();
+          try {
+            return await execution.ask('input', details, askOptions);
+          } finally {
+            releaseGuard();
+          }
         },
-        askApproval(details: Data, askOptions?: { signal?: AbortSignal }) {
+        async askApproval(details: Data, askOptions?: { signal?: AbortSignal }) {
           if (execution.approveNativeTool) {
-            return execution.approveNativeTool(
-              {
-                ...details,
-                ...(executionProfile.failClosedOnApproval ? { failClosedOnApproval: true } : {}),
-              },
-              askOptions,
-            );
+            const releaseGuard = attemptGuards.holdForInteraction();
+            try {
+              return await execution.approveNativeTool(
+                {
+                  ...details,
+                  ...(executionProfile.failClosedOnApproval ? { failClosedOnApproval: true } : {}),
+                },
+                askOptions,
+              );
+            } finally {
+              releaseGuard();
+            }
           }
           if (executionProfile.failClosedOnApproval) {
-            return Promise.resolve({ decision: 'deny', unattended: true });
+            return { decision: 'deny', unattended: true };
           }
-          return execution.ask('approval', details, askOptions);
+          const releaseGuard = attemptGuards.holdForInteraction();
+          try {
+            return await execution.ask('approval', details, askOptions);
+          } finally {
+            releaseGuard();
+          }
         },
       });
+      if (attemptGuards.abortError()) throw attemptGuards.abortError()!;
       if (!sent || !accepted) throw new HostError('MODEL_PROTOCOL_ERROR');
       execution.phase(attemptId, 'terminal', { accepted, output, effect });
       if (
@@ -914,7 +964,8 @@ export async function dispatch(
       if (response.usageMeta) data.usageMeta = response.usageMeta;
       if (response.nativeCompactions?.length) data.nativeCompactions = response.nativeCompactions;
       return { text: response.text, data: Object.keys(data).length ? data : undefined };
-    } catch (error) {
+    } catch (rawError) {
+      const error = attemptGuards.abortError() ?? rawError;
       const code = failureCode(error);
       const outcome = error instanceof RunError ? error.outcome : undefined;
       if (outcome === 'cancelled' || (!sent && execution.signal.aborted)) {
@@ -1106,6 +1157,7 @@ export async function dispatch(
       execution.phase(attemptId, 'unknown', { code, accepted, output, effect, ...extraDetails });
       throw new HostError('EXECUTION_UNKNOWN', { code, ...extraDetails });
     } finally {
+      attemptGuards.dispose();
       reservedDestination = undefined;
       release();
       outerPick?.release();

@@ -697,6 +697,7 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
     // Runs read / write
     'runs.get': { kind: 'run_read' },
     'runs.events': { kind: 'run_read' },
+    'runs.listAllSteps': { kind: 'run_read' },
     'runs.children': { kind: 'run_read' },
     'artifacts.list': { kind: 'run_read' },
     'flows.exportMarkdown': { kind: 'run_read' },

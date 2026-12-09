@@ -97,6 +97,8 @@ export const zhCNDesktopOperations = defineTranslation(enDesktopOperations, {
   'desktop.operations.noActiveConversationYet': '暂无可用对话',
   'desktop.operations.noErrorLogs': '本次运行没有错误或警告级别日志。',
   'desktop.operations.noStepDetail': '该步骤暂无更多入参或输出记录。',
+  'desktop.operations.loadEarlierSteps': '加载更早的 {count} 个步骤',
+  'desktop.operations.loadingEarlierSteps': '正在加载更早步骤…',
   'desktop.operations.noTriggersYet': '暂无触发记录',
   'desktop.operations.noWebhooks': '暂无 Webhook',
   'desktop.operations.oneTimeSwitchSuggestion': '单次切换建议',

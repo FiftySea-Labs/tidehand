@@ -205,6 +205,8 @@ export const zhCNMobileBots = defineTranslation(enMobileBots, {
   'mobile.bots.readOnlyAccessToThis': '主机管理员已将你对此助手的权限设为只读',
   'mobile.bots.reasoningEffort': '思考力度',
   'mobile.bots.reasoningToolSteps': '推理与工具执行明细',
+  'mobile.bots.loadEarlierSteps': '加载更早的 {count} 个步骤',
+  'mobile.bots.loadingEarlierSteps': '正在加载更早步骤…',
   'mobile.bots.recent': '最近活跃',
   'mobile.bots.regenerate': '重新生成',
   'mobile.bots.reject': '拒绝',

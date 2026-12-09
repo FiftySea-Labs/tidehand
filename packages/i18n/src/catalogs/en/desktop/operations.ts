@@ -97,6 +97,8 @@ export const enDesktopOperations = defineMessages('desktop.operations', {
   'desktop.operations.noActiveConversationYet': 'No active conversation yet',
   'desktop.operations.noErrorLogs': 'No error or warning logs recorded for this run.',
   'desktop.operations.noStepDetail': 'No additional input or output recorded for this step.',
+  'desktop.operations.loadEarlierSteps': 'Load earlier {count} steps',
+  'desktop.operations.loadingEarlierSteps': 'Loading earlier steps…',
   'desktop.operations.noTriggersYet': 'No triggers yet',
   'desktop.operations.noWebhooks': 'No webhooks',
   'desktop.operations.oneTimeSwitchSuggestion': 'One-time switch suggestion',

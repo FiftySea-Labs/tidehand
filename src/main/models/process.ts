@@ -774,14 +774,14 @@ export class ProtocolClient {
   }
 }
 
-export const DEFAULT_IDLE_TIMEOUT_MS = 120_000;
+export const DEFAULT_IDLE_TIMEOUT_MS = 180_000;
 export const DEFAULT_MAX_RUN_TIMEOUT_MS = 30 * 60_000;
 
 export function completion<T>(
   signal: AbortSignal,
   stop: () => void,
   timeout = DEFAULT_IDLE_TIMEOUT_MS,
-  maxTimeout = Math.max(timeout, DEFAULT_MAX_RUN_TIMEOUT_MS),
+  maxTimeout?: number,
 ) {
   let resolve!: (value: T) => void;
   let reject!: (error: unknown) => void;
@@ -849,7 +849,7 @@ export function completion<T>(
       totalTimer = undefined;
     }
     totalArmedAt = undefined;
-    if (settled || aborting || holdCount > 0) return;
+    if (settled || aborting || holdCount > 0 || maxTimeout === undefined || remainingTotalMs === undefined) return;
     if (remainingTotalMs <= 0) {
       triggerTimeout('total', maxTimeout);
       return;
@@ -863,7 +863,7 @@ export function completion<T>(
       clearTimeout(totalTimer);
       totalTimer = undefined;
     }
-    if (totalArmedAt !== undefined) {
+    if (totalArmedAt !== undefined && remainingTotalMs !== undefined) {
       const elapsed = Math.max(0, Date.now() - totalArmedAt);
       remainingTotalMs = Math.max(0, remainingTotalMs - elapsed);
       totalArmedAt = undefined;

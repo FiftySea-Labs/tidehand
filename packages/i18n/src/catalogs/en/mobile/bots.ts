@@ -208,6 +208,8 @@ export const enMobileBots = defineMessages('mobile.bots', {
   'mobile.bots.readOnlyAccessToThis': 'Read-only access to this BOT (set by host owner)',
   'mobile.bots.reasoningEffort': 'Reasoning effort',
   'mobile.bots.reasoningToolSteps': 'Reasoning & tool steps',
+  'mobile.bots.loadEarlierSteps': 'Load earlier {count} steps',
+  'mobile.bots.loadingEarlierSteps': 'Loading earlier steps…',
   'mobile.bots.recent': 'Recent',
   'mobile.bots.regenerate': 'Regenerate',
   'mobile.bots.reject': 'Reject',

@@ -107,6 +107,7 @@ const REMOTE_ACTION_SPECS = {
   'runs.list': read({ coalescable: true, timeoutMs: 12_000 }),
   'runs.get': read(),
   'runs.events': read(),
+  'runs.listAllSteps': read(),
   'runs.children': read(),
   'runs.steerCapability': read(),
   'attention.list': read({ coalescable: true, timeoutMs: 12_000 }),
