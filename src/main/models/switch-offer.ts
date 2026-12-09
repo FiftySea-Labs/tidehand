@@ -1,8 +1,33 @@
-import type { ModelSelection, Store, SwitchOffer, SwitchOfferCandidate } from '../../shared/host';
+import type { ModelSelection, Run, Store, SwitchOffer, SwitchOfferCandidate } from '../../shared/host';
 import { destination, resolve, type Candidate, type RouteResult } from './routes';
 import type { Connection, OwnedSession } from './types';
 
+/**
+ * Returns true only when `run` has a concrete, executable one-time switch-retry path:
+ * - Flow runs (retried via `flows.start` or schedule trial)
+ * - Direct interactive BOT turns (`trigger === 'bot_message'` with a bound `sessionId`, retried via `conversations.retry`)
+ * - Scheduled / schedule-trial runs carrying `origin.scheduleId` (retried via `schedules.runNow` with `modelOverride`)
+ *
+ * Excludes triggers without a switch-retry entry (`proactive`, `object_call`, `group_message`,
+ * `memory_curation`, `memory_review`, `webhook`, `watcher`, `follow_up`, `flow_retrospective`).
+ */
+export function canRetryWithSwitchOffer(run: Run): boolean {
+  const req = run.request;
+  if (req.trigger === 'schedule' || req.trigger === 'schedule_trial') {
+    const scheduleId = typeof req.origin?.scheduleId === 'string' ? req.origin.scheduleId.trim() : '';
+    return scheduleId.length > 0;
+  }
+  if (req.executor.kind === 'flow') {
+    return req.trigger === 'flow_manual';
+  }
+  if (req.executor.kind === 'bot') {
+    return req.trigger === 'bot_message' && typeof req.target.sessionId === 'string' && req.target.sessionId.length > 0;
+  }
+  return false;
+}
+
 export type SwitchOfferInput = {
+  run?: Run;
   selection: ModelSelection;
   snapshot: RouteResult;
   failedCandidate: Candidate;
@@ -11,6 +36,12 @@ export type SwitchOfferInput = {
   previous?: OwnedSession;
   needsTools: boolean;
   hasImages: boolean;
+  /**
+   * Allow offering a manual switch-once candidate even when the route enables `autoFallback`.
+   * Used for mid-turn read-only failures (`MODEL_OUTPUT_TRUNCATED`, `MODEL_CONTENT_FILTERED`,
+   * `MODEL_TOOL_LOOP_DETECTED`, etc.) where automatic silent fallback cannot run after `accepted`.
+   */
+  allowWhenAutoFallback?: boolean;
 };
 
 const ACCOUNT_LEVEL_ERRORS = new Set([
@@ -30,9 +61,27 @@ const ACCOUNT_LEVEL_ERRORS = new Set([
  * source fails without executing. Never mutates store or advances route cursors.
  */
 export function computeSwitchOffer(store: Store, input: SwitchOfferInput): SwitchOffer | undefined {
-  const { selection, snapshot, failedCandidate, failedConnection, failureCode, previous, needsTools, hasImages } =
-    input;
-  if (selection.kind === 'direct' || snapshot.autoFallback || !snapshot.route || !snapshot.effective) {
+  const {
+    run,
+    selection,
+    snapshot,
+    failedCandidate,
+    failedConnection,
+    failureCode,
+    previous,
+    needsTools,
+    hasImages,
+    allowWhenAutoFallback,
+  } = input;
+  if (run && !canRetryWithSwitchOffer(run)) {
+    return undefined;
+  }
+  if (
+    selection.kind === 'direct' ||
+    (snapshot.autoFallback && !allowWhenAutoFallback) ||
+    !snapshot.route ||
+    !snapshot.effective
+  ) {
     return undefined;
   }
 
@@ -105,6 +154,7 @@ export function computeSwitchOffer(store: Store, input: SwitchOfferInput): Switc
     routeName: snapshot.route.name,
     fromLabel: fromLabel || undefined,
     reason: failureCode,
+    ...(snapshot.autoFallback ? { autoFallbackEnabled: true } : {}),
     candidate: candidates[0],
     alternatives: candidates.slice(1),
   };

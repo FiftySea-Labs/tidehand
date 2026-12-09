@@ -8,7 +8,7 @@ import { HostError, type Data, type RunUsage } from '../../shared/host';
 import { formatToolErrorPayload } from '../../shared/tool-errors';
 import { createLogger, getLogContext } from '../diagnostics/logger';
 import { redactText } from '../diagnostics/redact';
-import { classifyChatGptUpstreamError, createChatGptSseUnwrapper } from './chatgpt-siwc-adapter';
+import { createChatGptSseUnwrapper } from './chatgpt-siwc-adapter';
 import { ContinuationCompactor } from './continuation-compactor';
 import {
   applyWrapUpNudgeToAnthropicContinuation,
@@ -18,7 +18,6 @@ import {
   WrapUpNudgeController,
 } from './wrap-up-nudge';
 import { safeJsonStringify } from '../../shared/json-surrogate-sanitizer';
-import { parseRetryAfterMs } from './model-compat';
 import {
   forwardPiCompactUpstream,
   MAX_COMPACT_BODY_BYTES,
@@ -38,6 +37,7 @@ import {
 } from './pi-proxy-gemini-helpers';
 import {
   applyMidTurnCompactionToInput,
+  classifyPiProxyHttpError,
   collectUnmatchedContinuationTools,
   extractProxyAction,
   extractToolMessageText,
@@ -61,7 +61,7 @@ import {
   MAX_TRANSIENT_STEP_RETRIES,
   runWithPreHeaderTransientRetry,
 } from './stream-resilience';
-import { failureCode, isContextOverflowErrorMessage, record, str, type RuntimeInput } from './types';
+import { failureCode, record, str, type RuntimeInput } from './types';
 
 export { mergeRunUsage };
 
@@ -932,61 +932,19 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       if (dispatched.providerError) providerError = dispatched.providerError;
       const { upstream, readBoundedErrorText } = dispatched;
       if (!upstream.ok || !upstream.body) {
-        let siwcErrorCode: string | undefined;
-        let overflowErrorText: string | undefined;
-        let rawErrorBody = '';
-        if (!upstream.ok) {
-          rawErrorBody = await readBoundedErrorText(upstream);
-          if (isChatGptSiwc) {
-            siwcErrorCode = isContextOverflowErrorMessage(rawErrorBody)
-              ? 'MODEL_CONTEXT_OVERFLOW'
-              : classifyChatGptUpstreamError(upstream.status, rawErrorBody);
-            if (siwcErrorCode === 'MODEL_CONTEXT_OVERFLOW') overflowErrorText = rawErrorBody;
-          } else if (
-            (upstream.status === 400 || upstream.status === 413 || upstream.status === 422) &&
-            isContextOverflowErrorMessage(rawErrorBody)
-          ) {
-            overflowErrorText = rawErrorBody;
-          }
-        } else {
-          safeCancelBody(upstream);
-        }
-        const retryAfterHeader = upstream.headers.get('retry-after');
-        const retryAfterMs = parseRetryAfterMs(retryAfterHeader);
-        providerError =
-          siwcErrorCode ??
-          (overflowErrorText
-            ? 'MODEL_CONTEXT_OVERFLOW'
-            : upstream.status >= 300 && upstream.status < 400
-              ? 'MODEL_REDIRECT_BLOCKED'
-              : upstream.status === 401 || upstream.status === 403
-                ? 'MODEL_AUTH_FAILED'
-                : upstream.status === 402
-                  ? 'MODEL_PAYMENT_REQUIRED'
-                  : upstream.status === 404
-                    ? 'MODEL_NOT_FOUND'
-                    : upstream.status === 429
-                      ? retryAfterHeader === '0'
-                        ? 'MODEL_UPSTREAM_TEMPORARY'
-                        : 'MODEL_RATE_LIMITED'
-                      : upstream.status === 502 || upstream.status === 503 || upstream.status === 529
-                        ? 'MODEL_UPSTREAM_TEMPORARY'
-                        : 'MODEL_ENDPOINT_FAILED');
-        rejectionProven =
-          !accepted &&
-          (providerError === 'MODEL_CONTEXT_OVERFLOW' ||
-            [400, 401, 402, 403, 404, 429, 500, 502, 503, 529].includes(upstream.status));
-        const sanitizedErrorText = (overflowErrorText ?? rawErrorBody).trim();
-        providerErrorDetail ??= {
-          protocolCode: upstream.status,
-          reason: overflowErrorText
-            ? 'CONTEXT_LENGTH_EXCEEDED'
-            : upstream.ok
-              ? 'EMPTY_UPSTREAM_BODY'
-              : `HTTP_${upstream.status}`,
-          ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
-          ...(sanitizedErrorText ? { protocolMessage: redactText(sanitizedErrorText, { maxLength: 512 }) } : {}),
-        };
+        const rawErrorBody = !upstream.ok ? await readBoundedErrorText(upstream) : '';
+        if (upstream.ok) safeCancelBody(upstream);
+        const classified = classifyPiProxyHttpError({
+          status: upstream.status,
+          ok: upstream.ok,
+          rawErrorBody,
+          retryAfterHeader: upstream.headers.get('retry-after'),
+          isChatGptSiwc,
+          accepted,
+        });
+        providerError = classified.providerError;
+        rejectionProven = classified.rejectionProven;
+        providerErrorDetail ??= classified.detail;
         piProxyLogger.warn(
           'Upstream model endpoint returned error status',
           {

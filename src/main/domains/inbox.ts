@@ -988,8 +988,37 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
         typeof input?.requestId === 'string' && input.requestId.trim()
           ? input.requestId.trim()
           : `switch-${randomUUID()}`;
-      const candidate = run.switchOffer.candidate;
+      const rawCandidateIndex = input?.candidateIndex;
+      let candidate = run.switchOffer.candidate;
+      if (rawCandidateIndex !== undefined) {
+        if (typeof rawCandidateIndex !== 'number' || !Number.isInteger(rawCandidateIndex) || rawCandidateIndex < 0) {
+          throw new HostError('INVALID_INPUT');
+        }
+        if (rawCandidateIndex > 0) {
+          const alt = run.switchOffer.alternatives?.[rawCandidateIndex - 1];
+          if (!alt) throw new HostError('INVALID_INPUT');
+          candidate = alt;
+        }
+      }
+      const trigger = run.request.trigger;
+      if (trigger === 'schedule' || trigger === 'schedule_trial') {
+        const scheduleId =
+          typeof run.request.origin?.scheduleId === 'string' ? run.request.origin.scheduleId.trim() : '';
+        if (!scheduleId) throw new HostError('RUN_NOT_RETRYABLE');
+        const rule = store.get<Item & { version?: number; deleted?: boolean }>(STORE_TABLES.schedules, scheduleId);
+        if (!rule || rule.deleted || typeof rule.version !== 'number') {
+          throw new HostError('SCHEDULE_NOT_FOUND');
+        }
+        return await adapters.invokeAction('schedules.runNow', {
+          id: scheduleId,
+          requestId: reqId,
+          expectedVersion: rule.version,
+          modelOverride: candidate.selection,
+          ...(origin ? { origin } : {}),
+        });
+      }
       if (run.request.executor.kind === 'bot') {
+        if (trigger !== 'bot_message') throw new HostError('RUN_NOT_RETRYABLE');
         return await adapters.invokeAction('conversations.retry', {
           botId: run.request.executor.id,
           runId: run.id,

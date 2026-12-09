@@ -35,6 +35,7 @@ import { CLAUDE_OAUTH_USAGE_URL, parseClaudeOAuthUsage } from './quota-providers
 import type { ResolveRuntime } from './runtimes/manager';
 import { loadModelShim } from './shims/loader';
 import {
+  isContentFilteredErrorMessage,
   isContextOverflowErrorMessage,
   isRefusedSessionMessage,
   record,
@@ -758,6 +759,18 @@ export function createClaude(
                       ...(errorDetail ? { protocolMessage: redactText(errorDetail, { maxLength: 512 }) } : {}),
                     }),
                   );
+                } else if (
+                  stopReason === 'refusal' ||
+                  isContentFilteredErrorMessage(errorDetail) ||
+                  isContentFilteredErrorMessage(textDetail)
+                ) {
+                  const detailMsg = errorDetail ?? textDetail;
+                  complete.reject(
+                    new RunError('MODEL_CONTENT_FILTERED', 'failed', false, {
+                      reason: 'CONTENT_FILTERED',
+                      ...(detailMsg ? { protocolMessage: redactText(detailMsg, { maxLength: 512 }) } : {}),
+                    }),
+                  );
                 } else if (isRefusedSessionMessage(errorDetail)) {
                   complete.reject(new RunError('MODEL_SESSION_REFUSED', 'unexecuted', true));
                 } else if (isContextOverflowErrorMessage(textDetail)) {
@@ -780,6 +793,13 @@ export function createClaude(
                 complete.reject(
                   new RunError('MODEL_CONTEXT_OVERFLOW', 'unexecuted', true, {
                     reason: 'CONTEXT_LENGTH_EXCEEDED',
+                    ...(detail ? { protocolMessage: redactText(detail, { maxLength: 512 }) } : {}),
+                  }),
+                );
+              } else if (event.type === 'failed' && isContentFilteredErrorMessage(detail)) {
+                complete.reject(
+                  new RunError('MODEL_CONTENT_FILTERED', 'failed', false, {
+                    reason: 'CONTENT_FILTERED',
                     ...(detail ? { protocolMessage: redactText(detail, { maxLength: 512 }) } : {}),
                   }),
                 );

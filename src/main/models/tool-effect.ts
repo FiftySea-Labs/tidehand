@@ -40,23 +40,57 @@ const BUILTIN_READONLY_TOOLS = new Set([
   'browser_read',
   'browser_snapshot',
   'browser_screenshot',
+  'browser_export_pdf',
   'browser_list_tabs',
   'browser_console_network',
   'tool_search',
   'tool_describe',
   'read_skill',
+  'read_skill_file',
+  'search_skill_registry',
   'read_tool_result',
   'memory_search',
+  'memory_list',
+  'session_history_search',
+  'session_history_read',
   'schedule_list',
+  'schedule_get',
   'flow_list',
+  'list_flows',
+  'get_flow',
+  'list_flow_runs',
+  'get_flow_run',
   'bot_list',
+  'list_bots',
+  'get_bot',
+  'get_bot_task',
+  'list_waits',
+  'watcher_list',
+  'webhook_list',
+  'app_capabilities',
+  'channel_list_targets',
+  'vault_list',
+  'code_outline',
+  'code_references',
+  'ssh_list_hosts',
+  'android_list_devices',
+  'android_device_state',
   'docs_inspect_pdf',
   'docs_read_sheet',
+  'proactive_recent_activity',
   'ask_user',
+  'request_user_location',
+  'open_settings_link',
+  'render_html_preview',
+  'offer_mobile_actions',
   // `attach_file` only stages run-scoped attachment metadata (discarded if the turn fails)
   // and produces no external persistent side effects.
   'attach_file',
 ]);
+
+// Built-in tools that may declare `readOnlyHint: true` for UX/approval ergonomics
+// yet persist durable store state and must remain fail-closed (`external_mutation`).
+const BUILTIN_NON_READONLY_OVERRIDES = new Set(['proactive_stay_silent']);
 
 const READONLY_HTTP_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 const OPAQUE_MCP_HASH_NAME_RE = /^mcp_[0-9a-f]{32}$/iu;
@@ -133,7 +167,23 @@ export function resolveToolEffectClass(
     return 'ephemeral_ui';
   }
 
+  if (BUILTIN_NON_READONLY_OVERRIDES.has(name)) {
+    return 'external_mutation';
+  }
+
   if (BUILTIN_READONLY_TOOLS.has(name)) {
+    return 'readonly';
+  }
+
+  // Trust explicit read-only annotations on host-registered built-in tools (never MCP,
+  // dynamic `cua_*` computer-use daemon tools, or external `__`-namespaced tools) so newly
+  // added read-only built-ins never drift out of sync while external tools remain fail-closed.
+  if (
+    !trimmed.includes('__') &&
+    !trimmed.toLowerCase().startsWith('cua_') &&
+    tool?.annotations?.readOnlyHint === true &&
+    tool.annotations.destructiveHint !== true
+  ) {
     return 'readonly';
   }
 

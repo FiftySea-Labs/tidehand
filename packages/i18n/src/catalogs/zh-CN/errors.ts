@@ -74,6 +74,8 @@ export const zhCNErrors = defineTranslation(enErrors, {
     '思考已消耗本次输出的大部分预算，未能生成正文回复。建议降低推理强度、先压缩对话上下文或切换其他模型后重试。',
   'errors.host.MODEL_OUTPUT_TRUNCATED_REASONING_TOKENS':
     '思考已消耗本次输出的大部分预算（输出 {outputTokens} tokens，其中思考 {reasoningTokens} tokens），未能生成正文回复。建议降低推理强度、先压缩对话上下文或切换其他模型后重试。',
+  'errors.host.MODEL_CONTENT_FILTERED':
+    '模型供应商的内容安全策略拦截了本次响应，可调整表述后重试，或切换其他模型继续。',
   'errors.host.MODEL_PROTOCOL_TIMEOUT': '等待模型响应超时，请稍后重试。',
   'errors.host.MODEL_PROTOCOL_TIMEOUT_TOTAL':
     '单次运行累计模型处理耗时已达上限，已自动中止。本轮未执行持久化写入，建议缩小任务范围或切换更高效模型后重试。',
