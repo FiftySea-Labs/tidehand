@@ -11,6 +11,7 @@ import type {
   ToolExposureTier,
 } from '../../../shared/host';
 import type { RemoteAclStore } from '../../remote/acl';
+import type { Attachments } from '../attachments';
 import type { ApprovalRules } from '../approval-rules';
 import type { createAvatars } from '../avatars';
 import type { createBotGroups } from '../bot-groups';
@@ -65,6 +66,7 @@ export type ToolsExtras = {
   controlActions?: ControlActions;
   skills?: ReturnType<typeof createSkills>;
   vault?: Vault;
+  attachments?: Attachments;
   stageRunAttachment?: (
     run: Run,
     params: {

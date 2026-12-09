@@ -40,6 +40,7 @@ import {
 import { getBotGrantMode, isBotReadable, type PrincipalAclPolicy } from '../remote/acl';
 import { isExternalGroupChannel, isNonOwnerChannelOrigin } from './trusted-policy';
 import { MAX_AVATAR_BYTES, sniffAvatarImage, type AvatarUploadResult, type createAvatars } from './avatars';
+import { buildGetBotObservabilityFields } from './bot-observability';
 import { BOT_GROUPS_TABLE, type BotGroup, type createBotGroups } from './bot-groups';
 import {
   isBotBusy,
@@ -693,11 +694,11 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
           name: bot.name,
           ...(bot.summary ? { summary: bot.summary } : {}),
           ...(group ? { groupId: group.id, groupName: group.name } : {}),
+          ...buildGetBotObservabilityFields(store, bot.id, principalPolicy),
         },
         redacted: true,
       };
     }
-
     const group = bot.groupId ? store.get<BotGroup>(BOT_GROUPS_TABLE, bot.groupId) : undefined;
     const agentsDoc = readWorkspaceAgentsMd(bot.workspacePath);
     const boundSkills = store
@@ -750,6 +751,7 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
         boundSkills,
         optedOutMcpServerIds,
         scheduleCount,
+        ...buildGetBotObservabilityFields(store, bot.id),
       },
     };
   }

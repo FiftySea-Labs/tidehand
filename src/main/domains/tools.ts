@@ -726,6 +726,9 @@ export function createTools(
         approve,
         skills: extras?.skills,
         controlActions: extras?.controlActions,
+        attachments: extras?.attachments,
+        activeGrants: effectiveReadGrants,
+        dataRoot: extras?.dataRoot,
       });
     }
 

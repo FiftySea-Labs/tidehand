@@ -8,9 +8,12 @@ import {
 } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
 import { digest } from '../common';
+import type { Attachments } from '../attachments';
 import type { ControlActions } from '../control-actions';
+import { validateOutboundHandoffFiles, type ValidatedHandoffFile } from '../delegation-artifacts';
 import { DELEGATE_TO_BOT_SPEC, type createCalls } from '../object-calls';
 import type { createSkills } from '../skills';
+import type { ReadGrantRow } from '../workspace/path-policy';
 import { hasFlowExternalDirectoryBinding } from '../../policy/flow-directory-scope';
 import { inspectFlowStaticDelegationRisk } from '../../policy/schedule-readiness';
 import { evaluateToolApprovalPolicy } from '../../tools/approval-middleware';
@@ -29,8 +32,26 @@ export async function executeCrossObjectTool(params: {
   approve: ApproveToolFn;
   skills?: ReturnType<typeof createSkills>;
   controlActions?: ControlActions;
+  attachments?: Attachments;
+  activeGrants?: readonly ReadGrantRow[];
+  dataRoot?: string;
 }): Promise<unknown> {
-  const { store, calls, execution, ctx, key, name, input, intent, approve, skills, controlActions } = params;
+  const {
+    store,
+    calls,
+    execution,
+    ctx,
+    key,
+    name,
+    input,
+    intent,
+    approve,
+    skills,
+    controlActions,
+    attachments,
+    activeGrants,
+    dataRoot,
+  } = params;
   if ((ctx.nonOwnerRun || ctx.isGroupChannel) && name === 'create_flow') {
     throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
   }
@@ -42,6 +63,21 @@ export async function executeCrossObjectTool(params: {
   }
   const child = calls.target(execution, name, input);
   if (child) calls.lineage(execution, child);
+  const rawAttachmentPaths =
+    name === DELEGATE_TO_BOT_SPEC.name && Array.isArray(input.attachmentPaths)
+      ? (input.attachmentPaths as string[])
+      : [];
+  const validatedHandoffFiles: ValidatedHandoffFile[] =
+    rawAttachmentPaths.length > 0
+      ? await validateOutboundHandoffFiles({
+          store,
+          execution,
+          activeGrants: activeGrants ?? [],
+          attachmentPaths: rawAttachmentPaths,
+          principalPolicy: ctx.principalPolicy,
+          dataRoot,
+        })
+      : [];
   const createFlowDef =
     name === 'create_flow' && input.definition && typeof input.definition === 'object'
       ? (input.definition as Data)
@@ -89,7 +125,15 @@ export async function executeCrossObjectTool(params: {
   if (crossDecision.requiresApproval) {
     const subject = child ? store.get(child.kind === 'bot' ? 'bots' : 'flows', child.id) : undefined;
     const subjectName = typeof subject?.name === 'string' ? subject.name : child?.id;
-    await approve(execution, name, input, child, {
+    const approvalPayload: Data =
+      validatedHandoffFiles.length > 0
+        ? {
+            ...input,
+            attachments: validatedHandoffFiles.map((f) => ({ name: f.name, bytes: f.bytes })),
+            attachmentCount: validatedHandoffFiles.length,
+          }
+        : input;
+    await approve(execution, name, approvalPayload, child, {
       riskLevel: createFlowHighRisk ? 'high' : 'medium',
       ...(createFlowHighRisk
         ? {
@@ -111,7 +155,10 @@ export async function executeCrossObjectTool(params: {
   if (digest(current) !== digest(child)) throw new HostError('TOOL_TARGET_CHANGED');
   intent();
   if (child) {
-    const invoked = await calls.invoke(execution, key, child, input);
+    const invoked = await calls.invoke(execution, key, child, input, {
+      ...(validatedHandoffFiles.length > 0 ? { validatedHandoffFiles } : {}),
+      ...(attachments ? { attachments } : {}),
+    });
     if (name === DELEGATE_TO_BOT_SPEC.name) {
       const botRow = store.get<Item & { name?: string }>('bots', child.id);
       return {

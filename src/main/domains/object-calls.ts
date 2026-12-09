@@ -5,6 +5,7 @@ import {
   type Execution,
   type Item,
   type ObjectRef,
+  type Run,
   type Runs,
   type Store,
   type ToolDefinition,
@@ -26,6 +27,16 @@ import {
   type PrincipalAclPolicy,
   type RemoteAclStore,
 } from '../remote/acl';
+import { buildBotRuntimeSnapshots, type BotLiveRuntimeSummary } from './bot-observability';
+import type { Attachments } from './attachments';
+import {
+  appendRunReadFilePaths,
+  MAX_HANDOFF_FILES,
+  mirrorChildDeliverablesToCaller,
+  stageOutboundHandoffFiles,
+  type DelegationArtifactSummary,
+  type ValidatedHandoffFile,
+} from './delegation-artifacts';
 import { BOT_GROUPS_TABLE, type BotGroup } from './bot-groups';
 import { digest, object, optionalText, text, terminal } from './common';
 import type { Bot, Bots } from './bots';
@@ -245,6 +256,14 @@ export const delegateToBotSchema = z.strictObject({
     .min(1)
     .max(24_000)
     .describe('Clear, self-contained task or question delegated to the target BOT.'),
+  attachmentPaths: z
+    .array(z.string().trim().min(1).max(1024))
+    .min(1)
+    .max(MAX_HANDOFF_FILES)
+    .optional()
+    .describe(
+      'Optional workspace-relative (or authorized) file paths from your own workspace to hand off read-only to the target BOT (max 10 files, <= 50 MiB total). Never pass credentials or sensitive files.',
+    ),
 });
 
 export const DELEGATE_TO_BOT_SPEC: BuiltinToolSpec = defineBuiltinTool({
@@ -395,6 +414,7 @@ export interface WorkspaceRosterBotView {
   groupName?: string;
   summary?: string;
   description?: string;
+  runtime?: BotLiveRuntimeSummary;
 }
 
 export function buildVisibleWorkspaceRoster(
@@ -575,10 +595,26 @@ export function executeListBots(
   });
 
   const slice = filtered.slice(0, limit);
+  const memberAcl = resolveNonOwnerAclPolicy(principalPolicy);
+  const isExternalGuest = isExternalChannelGuestPolicy(memberAcl);
+  const isSelfOnlyIsolation = Boolean(isExternalGuest || (nonOwnerRun && !memberAcl));
+  const runtimeByBotId = !isSelfOnlyIsolation
+    ? buildBotRuntimeSnapshots(
+        store,
+        slice.map((bot) => bot.id),
+        { principalPolicy: memberAcl },
+      )
+    : undefined;
+  const enrichedSlice = runtimeByBotId
+    ? slice.map((bot) => {
+        const runtime = runtimeByBotId.get(bot.id);
+        return runtime ? { ...bot, runtime } : bot;
+      })
+    : slice;
   return {
     ...(roster.selfGroup ? { currentGroup: roster.selfGroup } : {}),
     groups: roster.groups,
-    bots: slice,
+    bots: enrichedSlice,
     total: filtered.length,
     hasMore: filtered.length > slice.length,
   };
@@ -655,7 +691,14 @@ export function executeGetFlow(
   };
 }
 
-export function createCalls(store: Store, runs: Runs, bots: Bots, flows: Flows, aclStore?: RemoteAclStore) {
+export function createCalls(
+  store: Store,
+  runs: Runs,
+  bots: Bots,
+  flows: Flows,
+  aclStore?: RemoteAclStore,
+  attachments?: Attachments,
+) {
   function resolvePolicy(execution: Execution): PrincipalAclPolicy | undefined {
     return resolveEffectiveRunPolicy(aclStore, execution.run);
   }
@@ -811,7 +854,14 @@ export function createCalls(store: Store, runs: Runs, bots: Bots, flows: Flows, 
     });
   }
 
-  async function invoke(execution: Execution, key: string, child: ObjectRef, input: Data) {
+  async function invoke(
+    execution: Execution,
+    key: string,
+    child: ObjectRef,
+    input: Data,
+    options?: { validatedHandoffFiles?: readonly ValidatedHandoffFile[]; attachments?: Attachments },
+  ) {
+    const activeAttachments = options?.attachments ?? attachments;
     const { childRunId } = store.transaction(() => {
       const previous = store.get<Call>(table, key);
       if (previous) return previous;
@@ -852,18 +902,48 @@ export function createCalls(store: Store, runs: Runs, bots: Bots, flows: Flows, 
       const callOwnership = delegationScope.isIsolatedFromOwner
         ? { ownerPrincipalId: delegationScope.principalId, visibility: 'private' as const }
         : undefined;
-      const run = runs.start({
-        requestId: 'call:' + digest(key),
-        trigger: 'object_call',
-        executor: child,
-        target:
-          child.kind === 'flow'
-            ? { flowId: child.id }
-            : { sessionId: bots.ensureSession(child.id, 'call', callPurposeRef, callSessionTitle, callOwnership) },
-        input: child.kind === 'flow' ? object(input.input, 'input') : { text: text(input.request, 'request') },
-        parentRunId: execution.run.id,
-        origin: propagatedOrigin,
-      });
+      const callSessionId =
+        child.kind === 'bot'
+          ? bots.ensureSession(child.id, 'call', callPurposeRef, callSessionTitle, callOwnership)
+          : undefined;
+      const handoffFiles = options?.validatedHandoffFiles ?? [];
+      const stagedHandoff =
+        child.kind === 'bot' && callSessionId && handoffFiles.length > 0 && activeAttachments
+          ? stageOutboundHandoffFiles({
+              attachments: activeAttachments,
+              files: handoffFiles,
+              targetBotId: child.id,
+              targetSessionId: callSessionId,
+              parentRunId: execution.run.id,
+              callerBotName: callerName,
+              principalId: delegationScope.principalId,
+            })
+          : [];
+      let run: Run;
+      try {
+        run = runs.start({
+          requestId: 'call:' + digest(key),
+          trigger: 'object_call',
+          executor: child,
+          target: child.kind === 'flow' ? { flowId: child.id } : { sessionId: callSessionId! },
+          input: child.kind === 'flow' ? object(input.input, 'input') : { text: text(input.request, 'request') },
+          ...(stagedHandoff.length > 0 ? { inputRefs: stagedHandoff.map((m) => m.id) } : {}),
+          parentRunId: execution.run.id,
+          origin: propagatedOrigin,
+        });
+      } catch (err) {
+        if (stagedHandoff.length > 0 && activeAttachments && child.kind === 'bot') {
+          try {
+            activeAttachments.removeUnboundAttachments(
+              { kind: 'bot', id: child.id },
+              stagedHandoff.map((m) => m.id),
+            );
+          } catch {
+            /* ignore cleanup error */
+          }
+        }
+        throw err;
+      }
       return store.put<Call>(table, {
         id: key,
         rootRunId,
@@ -921,7 +1001,34 @@ export function createCalls(store: Store, runs: Runs, bots: Bots, flows: Flows, 
     ) {
       recordFlowStep(execution.prepared, row.stepId, row.required, childRun.status, childRun.error);
     }
-    return { status: childRun.status, result: childRun.text.slice(0, 24_000), error: childRun.error };
+    let artifacts: DelegationArtifactSummary[] = [];
+    if (child.kind === 'bot' && execution.run.request.executor.kind === 'bot' && activeAttachments) {
+      const delegationScope = resolveDelegationScope(execution.run);
+      const callerSessionId =
+        typeof execution.run.request.target.sessionId === 'string' && execution.run.request.target.sessionId.trim()
+          ? execution.run.request.target.sessionId.trim()
+          : undefined;
+      const allowHostAttachmentPaths = !delegationScope.isIsolatedFromOwner;
+      const mirrored = mirrorChildDeliverablesToCaller({
+        store,
+        attachments: activeAttachments,
+        childRunId,
+        callerBotId: execution.run.request.executor.id,
+        callerSessionId,
+        principalId: delegationScope.principalId,
+        allowHostAttachmentPaths,
+      });
+      artifacts = mirrored.artifacts;
+      if (artifacts.length > 0) {
+        appendRunReadFilePaths(execution, artifacts);
+      }
+    }
+    return {
+      status: childRun.status,
+      result: childRun.text.slice(0, 24_000),
+      error: childRun.error,
+      ...(artifacts.length > 0 ? { artifacts } : {}),
+    };
   }
   return {
     target,

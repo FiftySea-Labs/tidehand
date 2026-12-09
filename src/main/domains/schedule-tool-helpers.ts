@@ -1,0 +1,343 @@
+/**
+ * Cohesive read, projection, resolution, and authorization helpers for built-in
+ * schedule tools (`schedule-tools.ts`).
+ */
+
+import {
+  type Data,
+  HostError,
+  type Item,
+  type ModelSelection,
+  type ObjectRef,
+  type Run,
+  type Store,
+} from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
+import { redactOutboundText } from '../diagnostics/redact';
+import {
+  canAccessSession,
+  getBotGrantMode,
+  getFlowGrantMode,
+  isBotReadable,
+  isOwnerPolicy,
+  type PrincipalAclPolicy,
+} from '../remote/acl';
+import { nextPoint, type TimePoint, type Timing } from '../schedules/calendar';
+import { isRunVisibleToPrincipal } from './bot-observability';
+import {
+  isExternalGroupChannel,
+  isNonOwnerChannelOrigin,
+  isNonOwnerRun,
+  isUnattendedFailClosedRun,
+} from './trusted-policy';
+
+const INSTRUCTION_LIST_PREVIEW_CHARS = 1_000;
+const HEX_PREFIX_RE = /^[0-9a-f]{8}[0-9a-f-]*$/i;
+
+export type ScheduleRuleRecord = Item &
+  Timing & {
+    version: number;
+    owner: ObjectRef;
+    createdBy?: ObjectRef;
+    name: string;
+    mode: 'bot' | 'flow';
+    targetId: string;
+    sessionId?: string;
+    instruction?: string;
+    historyScope?: 'recent' | 'none';
+    input?: Data;
+    enabled: boolean;
+    deleted?: boolean;
+    catchUp?: boolean;
+    silentByDefault?: boolean;
+    urgent?: boolean;
+    modelOverride?: ModelSelection;
+    nextAt?: number;
+    point?: TimePoint;
+  };
+
+export type ScheduleOccurrenceRecord = Item & {
+  scheduleId: string;
+  scheduleVersion: number;
+  scheduledForUtc?: number;
+  nominalLocal: string;
+  status: 'claimed' | 'skipped' | 'missed' | 'blocked';
+  actualStartedAt?: number;
+  reason?: string;
+  runId?: string;
+};
+
+export function localTimeZone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  } catch {
+    return 'UTC';
+  }
+}
+
+export function previewNextRuns(
+  timing: Timing,
+  count = 3,
+  after = Date.now(),
+): Array<{ utcMs: number; local: string }> {
+  const results: Array<{ utcMs: number; local: string }> = [];
+  let point = nextPoint(timing, after);
+  for (let i = 0; i < 12 && point && results.length < count; i++) {
+    if (point.scheduledForUtc !== undefined) {
+      results.push({ utcMs: point.scheduledForUtc, local: point.nominalLocal });
+    }
+    point = nextPoint(timing, point.at);
+  }
+  return results;
+}
+
+export function optionalTimingFields(rule: Partial<ScheduleRuleRecord>): Data {
+  return {
+    ...(rule.date ? { date: rule.date } : {}),
+    ...(rule.weekday !== undefined ? { weekday: rule.weekday } : {}),
+    ...(rule.minute !== undefined ? { minute: rule.minute } : {}),
+    ...(rule.dayOfMonth !== undefined ? { dayOfMonth: rule.dayOfMonth } : {}),
+    ...(rule.intervalMinutes !== undefined ? { intervalMinutes: rule.intervalMinutes } : {}),
+    ...(rule.cronExpr ? { cronExpr: rule.cronExpr } : {}),
+    ...(rule.historyScope ? { historyScope: rule.historyScope } : {}),
+    ...(rule.catchUp ? { catchUp: true } : {}),
+  };
+}
+
+export function resolveTargetMeta(
+  store: Store,
+  rule: Pick<ScheduleRuleRecord, 'mode' | 'targetId'>,
+): { targetName?: string; targetArchived?: boolean } {
+  const table = rule.mode === 'flow' ? STORE_TABLES.flows : STORE_TABLES.bots;
+  const target = store.get<Item & { name?: string; archived?: boolean; deleted?: boolean }>(table, rule.targetId);
+  if (!target) return {};
+  const targetName = typeof target.name === 'string' && target.name.trim() ? target.name.trim() : undefined;
+  const targetArchived = target.archived === true || target.deleted === true;
+  return {
+    ...(targetName ? { targetName } : {}),
+    ...(targetArchived ? { targetArchived: true } : {}),
+  };
+}
+
+export function formatOccurrenceWithRun(
+  store: Store,
+  occ: ScheduleOccurrenceRecord,
+  principalPolicy?: PrincipalAclPolicy,
+): Data {
+  const linkedRun = occ.runId ? store.get<Run>(STORE_TABLES.runs, occ.runId) : undefined;
+  const visibleRun =
+    linkedRun &&
+    (linkedRun.request.executor.kind !== 'bot' || isRunVisibleToPrincipal(store, linkedRun, principalPolicy))
+      ? linkedRun
+      : undefined;
+  const durationMs =
+    visibleRun?.timing?.durationMs ??
+    (visibleRun && typeof visibleRun.endedAt === 'number'
+      ? Math.max(0, visibleRun.endedAt - (visibleRun.startedAt ?? visibleRun.createdAt))
+      : undefined);
+  const runError =
+    visibleRun && typeof visibleRun.error === 'string' && visibleRun.error.trim()
+      ? redactOutboundText(visibleRun.error.trim()).slice(0, 160)
+      : undefined;
+  return {
+    nominalLocal: occ.nominalLocal,
+    status: occ.status,
+    ...(occ.reason ? { reason: occ.reason } : {}),
+    ...(occ.runId ? { runId: occ.runId } : {}),
+    ...(visibleRun
+      ? {
+          runStatus: visibleRun.status,
+          ...(runError ? { runError } : {}),
+          ...(durationMs !== undefined ? { durationMs } : {}),
+          ...(visibleRun.result?.noUpdate === true ? { noUpdate: true } : {}),
+        }
+      : {}),
+  };
+}
+
+export function summarizeRule(
+  store: Store,
+  rule: ScheduleRuleRecord,
+  latestOccurrence?: ScheduleOccurrenceRecord,
+  principalPolicy?: PrincipalAclPolicy,
+): Data {
+  const instructionPreview =
+    rule.instruction && rule.instruction.length > INSTRUCTION_LIST_PREVIEW_CHARS
+      ? {
+          instruction: rule.instruction.slice(0, INSTRUCTION_LIST_PREVIEW_CHARS),
+          instructionTruncated: true,
+          instructionLength: rule.instruction.length,
+        }
+      : rule.instruction !== undefined
+        ? { instruction: rule.instruction }
+        : {};
+  const targetMeta = resolveTargetMeta(store, rule);
+  return {
+    id: rule.id,
+    version: rule.version,
+    name: rule.name,
+    mode: rule.mode,
+    targetId: rule.targetId,
+    ...targetMeta,
+    ...(rule.sessionId ? { sessionId: rule.sessionId } : {}),
+    enabled: rule.enabled,
+    ...(rule.deleted ? { deleted: true } : {}),
+    frequency: rule.frequency,
+    time: rule.time,
+    timeZone: rule.timeZone,
+    ...optionalTimingFields(rule),
+    ...(rule.nextAt !== undefined ? { nextAt: rule.nextAt, nextLocal: rule.point?.nominalLocal } : {}),
+    ...instructionPreview,
+    ...(latestOccurrence ? { lastOccurrence: formatOccurrenceWithRun(store, latestOccurrence, principalPolicy) } : {}),
+  };
+}
+
+export function ownsSchedule(run: Run, rule: ScheduleRuleRecord): boolean {
+  const { kind, id } = run.request.executor;
+  return (
+    (rule.owner.kind === kind && rule.owner.id === id) ||
+    (rule.mode === kind && rule.targetId === id) ||
+    (rule.createdBy?.kind === kind && rule.createdBy?.id === id)
+  );
+}
+
+export function isOwnerInteractiveBotTurn(run: Run, principalPolicy?: PrincipalAclPolicy): boolean {
+  if (run.request.executor.kind !== 'bot') return false;
+  if (run.request.trigger !== 'bot_message') return false;
+  if (isNonOwnerRun(run, principalPolicy)) return false;
+  if (isExternalGroupChannel(run) || isNonOwnerChannelOrigin(run.request.origin)) return false;
+  const isNativeGroupChat = run.request.origin?.isGroupChat === true || Boolean(run.request.target.groupChatId);
+  if (isNativeGroupChat) return false;
+  if (isUnattendedFailClosedRun(run)) return false;
+  return true;
+}
+
+export function isScheduleAccessibleToPrincipal(
+  store: Store,
+  rule: ScheduleRuleRecord,
+  policy?: PrincipalAclPolicy,
+): boolean {
+  if (!policy || isOwnerPolicy(policy)) return true;
+  if (rule.mode === 'flow') {
+    return getFlowGrantMode(policy, rule.targetId) !== 'none';
+  }
+  const botMode = getBotGrantMode(policy, rule.targetId);
+  if (!isBotReadable(botMode)) return false;
+  if (rule.sessionId) {
+    const sess = store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
+      STORE_TABLES.bot_sessions,
+      rule.sessionId,
+    );
+    if (sess && !canAccessSession(policy, botMode, sess)) return false;
+  }
+  return true;
+}
+
+export function resolveScheduleRule(
+  store: Store,
+  run: Run,
+  rawScheduleId: string,
+  mode: 'read' | 'mutate',
+  principalPolicy?: PrincipalAclPolicy,
+): { rule: ScheduleRuleRecord; matchedByPrefix: boolean; deleted: boolean } {
+  const isSelfOnlyScope = run.request.executor.kind === 'flow' || run.request.trigger === 'object_call';
+  const isVisible = (rule: ScheduleRuleRecord): boolean => {
+    if (!isScheduleAccessibleToPrincipal(store, rule, principalPolicy)) return false;
+    if (isSelfOnlyScope && !ownsSchedule(run, rule)) return false;
+    return true;
+  };
+
+  const exact = store.get<ScheduleRuleRecord>(STORE_TABLES.schedules, rawScheduleId);
+  if (exact) {
+    if (!isScheduleAccessibleToPrincipal(store, exact, principalPolicy)) {
+      throw new HostError('SCHEDULE_NOT_FOUND');
+    }
+    if (isSelfOnlyScope && !ownsSchedule(run, exact)) {
+      throw new HostError('TOOL_PERMISSION_REQUIRED', {
+        reason: 'This run may only inspect schedules owned by the current executor.',
+      });
+    }
+    return { rule: exact, matchedByPrefix: false, deleted: exact.deleted === true };
+  }
+
+  if (HEX_PREFIX_RE.test(rawScheduleId)) {
+    const needle = rawScheduleId.toLowerCase();
+    const matches = store
+      .list<ScheduleRuleRecord>(STORE_TABLES.schedules)
+      .filter((rule) => rule.id.toLowerCase().startsWith(needle))
+      .filter(isVisible);
+    if (matches.length === 1) {
+      const matched = matches[0]!;
+      if (mode === 'mutate') {
+        throw new HostError('SCHEDULE_PREFIX_NOT_ALLOWED_FOR_MUTATION', {
+          resolvedScheduleId: matched.id,
+          name: matched.name,
+          mode: matched.mode,
+          deleted: matched.deleted === true,
+          hint: 'Pass the full UUID from resolvedScheduleId to mutate this schedule.',
+        });
+      }
+      return { rule: matched, matchedByPrefix: true, deleted: matched.deleted === true };
+    }
+    if (matches.length > 1) {
+      throw new HostError('SCHEDULE_ID_AMBIGUOUS', {
+        prefix: rawScheduleId,
+        candidates: matches.slice(0, 5).map((r) => ({
+          id: r.id,
+          name: r.name,
+          mode: r.mode,
+          enabled: r.enabled,
+          ...(r.deleted ? { deleted: true } : {}),
+        })),
+      });
+    }
+  }
+
+  throw new HostError('SCHEDULE_NOT_FOUND');
+}
+
+export function getActiveRule(store: Store, scheduleId: string): ScheduleRuleRecord {
+  const rule = store.get<ScheduleRuleRecord>(STORE_TABLES.schedules, scheduleId);
+  if (!rule) throw new HostError('SCHEDULE_NOT_FOUND');
+  if (rule.deleted) {
+    throw new HostError('SCHEDULE_DELETED', {
+      scheduleId: rule.id,
+      name: rule.name,
+      mode: rule.mode,
+    });
+  }
+  return rule;
+}
+
+export function assertWritableRule(
+  run: Run,
+  rule: ScheduleRuleRecord,
+  toolName: string,
+  principalPolicy?: PrincipalAclPolicy,
+): void {
+  if (run.request.executor.kind !== 'bot') {
+    throw new HostError('TOOL_NOT_AVAILABLE', { toolName });
+  }
+  const isScheduledTrigger = run.request.trigger === 'schedule' || run.request.trigger === 'schedule_trial';
+  if (isScheduledTrigger) {
+    const ownScheduleId =
+      typeof run.request.origin?.scheduleId === 'string' ? run.request.origin.scheduleId : undefined;
+    if (!ownScheduleId || ownScheduleId !== rule.id) {
+      throw new HostError('TOOL_PERMISSION_REQUIRED', {
+        toolName,
+        reason: 'Scheduled runs may only pause or delete the schedule rule that triggered them',
+      });
+    }
+    return;
+  }
+  if (ownsSchedule(run, rule)) {
+    return;
+  }
+  if (isOwnerInteractiveBotTurn(run, principalPolicy)) {
+    return;
+  }
+  throw new HostError('TOOL_PERMISSION_REQUIRED', {
+    toolName,
+    reason: 'This schedule belongs to another BOT or Flow',
+  });
+}

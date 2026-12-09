@@ -5,6 +5,7 @@ import { normalizeBrowserProfileBinding } from '../../shared/browser';
 import { STORE_TABLES } from '../../shared/store-tables';
 import {
   HostError,
+  type AttachmentMeta,
   type Data,
   type Domains,
   type Handlers,
@@ -1259,7 +1260,12 @@ export function createBots(
    * Appends an idempotent system result card for a settled background BOT delegation
    * into the parent conversation so users see outcomes inline without hunting through Runs.
    */
-  function appendDelegationResult(botId: string, sessionId: string, payload: DelegationResultMeta) {
+  function appendDelegationResult(
+    botId: string,
+    sessionId: string,
+    payload: DelegationResultMeta,
+    resultAttachments?: AttachmentMeta[],
+  ) {
     return store.transaction(() => {
       const bot = store.get<Bot>('bots', botId);
       if (!bot) return undefined;
@@ -1275,6 +1281,7 @@ export function createBots(
         kind: 'delegation_result',
         delegation: payload,
         runId: payload.childRunId,
+        ...(resultAttachments?.length ? { attachments: resultAttachments } : {}),
       });
     });
   }

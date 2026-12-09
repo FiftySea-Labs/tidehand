@@ -44,13 +44,24 @@ export const scheduleListSchema = z.strictObject({
   scope: z
     .enum(['self', 'all'])
     .optional()
-    .describe('Filter to current executor schedules ("self", default) or all active schedules ("all", BOT only).'),
-  botId: scheduleIdString.optional().describe('Optional target BOT ID filter (BOT only).'),
+    .describe('Filter to current executor schedules ("self", default) or all accessible schedules ("all", BOT only).'),
+  mode: z
+    .enum(['bot', 'flow', 'all'])
+    .optional()
+    .describe('Filter by target mode: "bot", "flow", or "all" (default "all").'),
+  botId: scheduleIdString.optional().describe('Optional target BOT ID filter (mode="bot", BOT only).'),
+  flowId: scheduleIdString.optional().describe('Optional target Flow ID filter (mode="flow", BOT only).'),
   includeDisabled: z.boolean().optional().describe('Include paused/disabled schedules (default true).'),
+  includeDeleted: z
+    .boolean()
+    .optional()
+    .describe('Include soft-deleted schedules for audit/verification (default false; active rules appear first).'),
 });
 
 export const scheduleGetSchema = z.strictObject({
-  scheduleId: scheduleIdString.describe('Schedule rule ID from schedule_list.'),
+  scheduleId: scheduleIdString.describe(
+    'Schedule rule ID from schedule_list (a unique >=8-char hex prefix is also accepted for read-only lookup).',
+  ),
 });
 
 export const scheduleUpdateSchema = z.strictObject({
@@ -110,9 +121,9 @@ export const SCHEDULE_LIST_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'schedule_list',
   domain: 'schedule',
   description:
-    'List existing schedule rules with frequency, enabled state, next trigger time, and last occurrence status (read-only).',
+    'List schedule rules (both bot and flow modes) with frequency, enabled state, target info, next trigger time, and last occurrence including linked run status/error (read-only).',
   guidance:
-    'Call schedule_list before creating a duplicate schedule or before updating/pausing/deleting a rule. If instructionTruncated is true, call schedule_get before schedule_update.',
+    'Call schedule_list before creating a duplicate schedule or before updating/pausing/deleting a rule. Pass includeDeleted=true to verify whether a rule was already deleted. If instructionTruncated is true, call schedule_get before schedule_update.',
   schema: scheduleListSchema,
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   approvalTier: 'L0_auto',
@@ -123,7 +134,7 @@ export const SCHEDULE_GET_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'schedule_get',
   domain: 'schedule',
   description:
-    'Read a single schedule rule in full, including its complete instruction, next 3 scheduled fire times, and recent occurrences (read-only).',
+    'Read a single schedule rule in full (including soft-deleted rules for audit), its complete instruction, next 3 scheduled fire times, and recent occurrences with linked run outcomes (read-only).',
   schema: scheduleGetSchema,
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   approvalTier: 'L0_auto',

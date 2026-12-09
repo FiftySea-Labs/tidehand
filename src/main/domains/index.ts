@@ -414,7 +414,7 @@ export function createDomains(
     track,
     ...options?.computerOptions,
   });
-  const calls = createCalls(store, runs, bots, flows, aclStore);
+  const calls = createCalls(store, runs, bots, flows, aclStore, attachments);
   const webSearch = createWebSearch(store, secrets, {
     codexSearchDelegate: (query, signal) =>
       bridges.codexSearchDelegate ? bridges.codexSearchDelegate(query, signal) : Promise.resolve(null),
@@ -453,6 +453,7 @@ export function createDomains(
     controlActions,
     skills,
     vault,
+    attachments,
     getChannelBridge: () => bridges.channel,
     getEngineeringCapabilities: () => bridges.engineeringCapabilities,
     engineeringCommandRunner: options.engineeringCommandRunner,
@@ -498,7 +499,7 @@ export function createDomains(
     dataRoot: root,
     aclStore,
   });
-  const botTasks = createBotTasksDomain(store, runs, bots);
+  const botTasks = createBotTasksDomain(store, runs, bots, attachments);
   const globalSearch = createGlobalSearch(store, aclStore);
   const portability = createPortability(store, bots, flows);
   const mcpApps = createMcpApps(store, mcp);

@@ -376,6 +376,39 @@ export function queryRunsForBot(store: Store, botId: string): Run[] {
   });
 }
 
+/** Queries the most recent runs for a single BOT executor with a bounded limit. */
+export function queryRecentRunsForBot(store: Store, botId: string, limit = 6): Run[] {
+  const capped = Math.max(1, Math.min(50, limit));
+  return executeIndexedQuery<Run>(store, {
+    scope: STORE_TABLES.runs,
+    where: [
+      { op: 'eq', path: 'request.executor.kind', value: 'bot', sqlLiteral: true },
+      { op: 'eq', path: 'request.executor.id', value: botId },
+    ],
+    orderBy: [{ path: 'createdAt', dir: 'DESC' }],
+    limit: capped,
+  });
+}
+
+const ACTIVE_RUN_STATUSES = [
+  'queued',
+  'preparing',
+  'dispatching',
+  'running',
+  'waiting_approval',
+  'waiting_input',
+  'cancelling',
+] as const;
+
+/** Queries all currently non-terminal runs via `idx_records_runs_status_created`. */
+export function queryActiveRuns(store: Store): Run[] {
+  return executeIndexedQuery<Run>(store, {
+    scope: STORE_TABLES.runs,
+    where: [{ op: 'in', path: 'status', values: ACTIVE_RUN_STATUSES }],
+    orderBy: [{ path: 'createdAt', dir: 'DESC' }],
+  });
+}
+
 /** Queries runs triggered by group messages for one group chat ordered descending by `createdAt`. */
 export function queryRunsForGroupChat(store: Store, groupChatId: string): Run[] {
   return executeIndexedQuery<Run>(store, {
