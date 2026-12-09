@@ -3,6 +3,7 @@ import type { Data } from '../../shared/host';
 import { BotEditor, DeleteBotModal } from '../features/bots/BotEditor';
 import type { Bot } from '../features/bots/live-types';
 import { FlowEditor } from '../features/flows/FlowEditor';
+import { FLOW_AGENT_PROMPT } from '../features/flows/flow-agent-prompt';
 import type { Flow, FlowGroup } from '../features/flows/live-types';
 import { buildExportFlowFileName } from '../features/flows/page/flow-page-helpers';
 import { GroupCreateForm } from '../features/groups/GroupCreateModal';
@@ -144,6 +145,18 @@ export function EntityActionsProvider(
         }
         showToast(t('desktop.flows.exportedFlowJsonSecretsChecked'));
       },
+    );
+  }
+
+  function copyFlowAgentPrompt() {
+    const clipboard = navigator.clipboard;
+    if (!clipboard) {
+      showToast(t('desktop.flows.agentPromptCopyFailed'));
+      return;
+    }
+    clipboard.writeText(FLOW_AGENT_PROMPT).then(
+      () => showToast(t('desktop.flows.agentPromptCopied')),
+      () => showToast(t('desktop.flows.agentPromptCopyFailed')),
     );
   }
 
@@ -380,6 +393,11 @@ export function EntityActionsProvider(
               onInput={setImportText}
             />
             <div class="dialog-footer-actions">
+              <span class="dialog-footer-lead">
+                <Action icon="copy" onClick={copyFlowAgentPrompt}>
+                  {t('desktop.flows.copyAgentPrompt')}
+                </Action>
+              </span>
               <Action
                 onClick={() => {
                   importAction.clearError();
