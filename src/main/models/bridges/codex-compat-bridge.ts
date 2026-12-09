@@ -280,6 +280,8 @@ async function streamTranslatedToResponsesSse(
   let cachedInputTokens = 0;
   let cacheWriteInputTokens = 0;
   let outputTokens = 0;
+  let reasoningTokens = 0;
+  let incompleteReason: 'max_output_tokens' | 'content_filter' | undefined;
   let sawTerminalEvent = false;
   let upstreamStreamError: string | undefined;
 
@@ -378,6 +380,10 @@ async function streamTranslatedToResponsesSse(
         const usage = record(parsed.usage);
         if (typeof usage.prompt_tokens === 'number') inputTokens = Math.round(usage.prompt_tokens);
         if (typeof usage.completion_tokens === 'number') outputTokens = Math.round(usage.completion_tokens);
+        const completionDetails = record(usage.completion_tokens_details);
+        if (typeof completionDetails.reasoning_tokens === 'number') {
+          reasoningTokens = Math.round(completionDetails.reasoning_tokens);
+        }
         const promptDetails = record(usage.prompt_tokens_details);
         if (typeof promptDetails.cached_tokens === 'number') {
           cachedInputTokens = Math.round(promptDetails.cached_tokens);
@@ -403,8 +409,11 @@ async function streamTranslatedToResponsesSse(
             );
           }
         }
-        if (str(choice.finish_reason)) {
+        const finishReason = str(choice.finish_reason);
+        if (finishReason) {
           sawTerminalEvent = true;
+          if (finishReason === 'length') incompleteReason = 'max_output_tokens';
+          else if (finishReason === 'content_filter') incompleteReason = 'content_filter';
         }
       } else if (protocol === 'anthropic-messages') {
         const type = str(parsed.type);
@@ -445,6 +454,9 @@ async function streamTranslatedToResponsesSse(
             emitToolDelta(key, key, 'tool', delta.partial_json);
           }
         } else if (type === 'message_delta') {
+          const deltaStopReason = str(record(parsed.delta).stop_reason);
+          if (deltaStopReason === 'max_tokens') incompleteReason = 'max_output_tokens';
+          else if (deltaStopReason === 'refusal') incompleteReason = 'content_filter';
           const u = record(parsed.usage);
           if (typeof u.output_tokens === 'number') outputTokens = Math.round(u.output_tokens);
           let touchedInput = false;
@@ -550,18 +562,21 @@ async function streamTranslatedToResponsesSse(
       item: entry.item,
     });
   }
-  writeResponsesSse(res, 'response.completed', {
-    type: 'response.completed',
+  const terminalEventType = incompleteReason ? 'response.incomplete' : 'response.completed';
+  writeResponsesSse(res, terminalEventType, {
+    type: terminalEventType,
     response: {
       id: responseId,
       object: 'response',
-      status: 'completed',
+      status: incompleteReason ? 'incomplete' : 'completed',
+      ...(incompleteReason ? { incomplete_details: { reason: incompleteReason } } : {}),
       model: modelId,
       output: outputItems,
       usage: {
         input_tokens: inputTokens,
         ...(cachedInputTokens > 0 ? { input_tokens_details: { cached_tokens: cachedInputTokens } } : {}),
         output_tokens: outputTokens,
+        ...(reasoningTokens > 0 ? { output_tokens_details: { reasoning_tokens: reasoningTokens } } : {}),
         total_tokens: inputTokens + outputTokens,
       },
     },

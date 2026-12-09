@@ -15,6 +15,99 @@ import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 
 const emit = (value) => process.stdout.write(`${JSON.stringify(value)}\n`);
+const MAX_GUARD_TOOL_OUTPUT_CHARS = 32_000;
+
+function extractGuardToolOutput(content) {
+  if (typeof content === 'string') {
+    return content.length > MAX_GUARD_TOOL_OUTPUT_CHARS ? content.slice(0, MAX_GUARD_TOOL_OUTPUT_CHARS) : content;
+  }
+  if (Array.isArray(content)) {
+    const parts = [];
+    for (const block of content) {
+      if (typeof block === 'string') parts.push(block);
+      else if (block && typeof block === 'object' && typeof block.text === 'string') parts.push(block.text);
+    }
+    const joined = parts.join('\n');
+    return joined.length > MAX_GUARD_TOOL_OUTPUT_CHARS ? joined.slice(0, MAX_GUARD_TOOL_OUTPUT_CHARS) : joined;
+  }
+  return undefined;
+}
+
+function createMessageObserver() {
+  let lastToolStreamAt = 0;
+  let lastRootStopReason;
+  return {
+    observe(message) {
+      if (!message || typeof message !== 'object') return;
+      if (message.type === 'system' && message.subtype === 'compact_boundary') {
+        emit({ type: 'compaction', phase: 'end' });
+        return;
+      }
+      if (
+        message.type === 'stream_event' &&
+        message.event?.type === 'content_block_start' &&
+        message.event?.content_block?.type === 'tool_use'
+      ) {
+        const now = Date.now();
+        if (now - lastToolStreamAt >= 5_000) {
+          lastToolStreamAt = now;
+          emit({ type: 'activity', source: 'claude_tool_stream' });
+        }
+        return;
+      }
+      const parentToolUseId =
+        typeof message.parent_tool_use_id === 'string' && message.parent_tool_use_id
+          ? message.parent_tool_use_id
+          : undefined;
+      if (message.type === 'assistant' && message.message && typeof message.message === 'object') {
+        if (!parentToolUseId && typeof message.message.stop_reason === 'string') {
+          lastRootStopReason = message.message.stop_reason;
+        }
+        if (Array.isArray(message.message.content)) {
+          for (const block of message.message.content) {
+            if (
+              block &&
+              typeof block === 'object' &&
+              block.type === 'tool_use' &&
+              typeof block.id === 'string' &&
+              typeof block.name === 'string'
+            ) {
+              emit({
+                type: 'native_tool_use',
+                id: block.id,
+                name: block.name,
+                input: block.input && typeof block.input === 'object' ? block.input : {},
+                ...(parentToolUseId ? { parentToolUseId } : {}),
+              });
+            }
+          }
+        }
+        return;
+      }
+      if (message.type === 'user' && Array.isArray(message.message?.content)) {
+        for (const block of message.message.content) {
+          if (
+            block &&
+            typeof block === 'object' &&
+            block.type === 'tool_result' &&
+            typeof block.tool_use_id === 'string'
+          ) {
+            emit({
+              type: 'native_tool_result',
+              id: block.tool_use_id,
+              output: extractGuardToolOutput(block.content),
+              isError: block.is_error === true,
+              ...(parentToolUseId ? { parentToolUseId } : {}),
+            });
+          }
+        }
+      }
+    },
+    stopReason() {
+      return lastRootStopReason;
+    },
+  };
+}
 const cliMode = process.argv[2] === '--cli';
 const claudeBinaryPath = cliMode ? process.argv[3] : process.argv[3];
 const sdk = cliMode ? null : await import(pathToFileURL(process.argv[2]).href);
@@ -177,6 +270,7 @@ async function runCliSession(frame, opts) {
     });
   };
 
+  const observer = createMessageObserver();
   outLines.on('line', (raw) => {
     let message;
     try {
@@ -189,6 +283,7 @@ async function runCliSession(frame, opts) {
       void handleCanUse(message.request_id, message.request);
       return;
     }
+    observer.observe(message);
     if (message.type === 'system' && message.subtype === 'init' && typeof message.session_id === 'string') {
       emit({ type: 'session', id: message.session_id });
     } else if (message.type === 'system' && message.subtype === 'compact_boundary') {
@@ -211,6 +306,7 @@ async function runCliSession(frame, opts) {
         type: 'completed',
         success: message.subtype === 'success' && !message.is_error,
         ...(isCompact ? { compactBoundarySeen } : {}),
+        ...(observer.stopReason() ? { stopReason: observer.stopReason() } : {}),
         text: typeof message.result === 'string' ? message.result : undefined,
         error: Array.isArray(message.errors) ? message.errors.filter(Boolean).join('; ') : undefined,
         usage: message.usage,
@@ -523,7 +619,9 @@ lines.on('line', async (line) => {
       },
     });
 
+    const sdkObserver = createMessageObserver();
     for await (const message of query) {
+      sdkObserver.observe(message);
       if (message.type === 'system' && message.subtype === 'init') {
         emit({ type: 'session', id: message.session_id });
       } else if (message.type === 'stream_event' && message.event?.delta?.type === 'text_delta') {
@@ -542,6 +640,7 @@ lines.on('line', async (line) => {
         emit({
           type: 'completed',
           success: message.subtype === 'success' && !message.is_error,
+          ...(sdkObserver.stopReason() ? { stopReason: sdkObserver.stopReason() } : {}),
           text: message.result,
           error: Array.isArray(message.errors) ? message.errors.filter(Boolean).join('; ') : undefined,
           usage: message.usage,

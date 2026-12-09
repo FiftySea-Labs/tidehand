@@ -1,4 +1,5 @@
 import type { Data } from '../../../shared/host';
+import { classifyNativeToolEffect, type RuntimeObservationEvent } from '../runtime-events';
 import { record, RunError, str } from '../types';
 import type { AcpToolBridge } from './http-mcp-bridge';
 import { nonEmptyStr, normalizeAcpUsage } from './protocol';
@@ -88,6 +89,7 @@ export type AcpUpdateTranslatorCallbacks = {
   onToolCallStart?(): void;
   onUsage(usage: Data): void;
   onLoopDetected(error: RunError): void;
+  onEvent?(event: RuntimeObservationEvent): void;
   onCustomUpdate?(update: Data): void;
 };
 
@@ -95,6 +97,7 @@ type TrackedToolCall = {
   toolCallId: string;
   title: string;
   inputKey: string;
+  isBridged: boolean;
 };
 
 /**
@@ -184,7 +187,21 @@ export class AcpUpdateTranslator {
       const toolCallId = nonEmptyStr(update.toolCallId) ?? `call-${this.toolCallsCount}`;
       const title = nonEmptyStr(update.name) ?? nonEmptyStr(update.title) ?? 'tool';
       const inputKey = safeStableKey(update.rawInput);
-      this.activeTools.set(toolCallId, { toolCallId, title, inputKey });
+      const isBridged =
+        title.startsWith('mcp__tidehand__') ||
+        title.startsWith('tidehand_') ||
+        title.startsWith('tidehand.') ||
+        title.startsWith('tidehand/') ||
+        title.startsWith('tidehand:');
+      this.activeTools.set(toolCallId, { toolCallId, title, inputKey, isBridged });
+      this.callbacks.onEvent?.({
+        kind: 'native_tool_start',
+        callId: toolCallId,
+        toolName: title,
+        input: record(update.rawInput),
+        effectClass: classifyNativeToolEffect('acp', title, { acpKind: str(update.kind) }),
+        ...(isBridged ? { isBridged: true } : {}),
+      });
       return;
     }
 
@@ -192,12 +209,23 @@ export class AcpUpdateTranslator {
       const toolCallId = str(update.toolCallId);
       const status = str(update.status);
       const tracked = toolCallId ? this.activeTools.get(toolCallId) : undefined;
+      if (tracked && status !== 'completed' && status !== 'failed') {
+        this.callbacks.onEvent?.({ kind: 'activity', source: 'acp_tool_progress' });
+      }
       if (tracked && (status === 'completed' || status === 'failed')) {
         this.activeTools.delete(tracked.toolCallId);
         // Consume matching MCP bridge backfill if the agent omitted content on settlement.
         const hasContent = Array.isArray(update.content) && update.content.length > 0;
         const backfilled = !hasContent ? this.options.bridge?.consumeBackfillResult(tracked.title) : undefined;
         const failed = status === 'failed' || backfilled?.isError === true;
+        this.callbacks.onEvent?.({
+          kind: 'native_tool_end',
+          callId: tracked.toolCallId,
+          toolName: tracked.title,
+          output: backfilled?.text ?? update.content ?? update.rawOutput,
+          isError: failed,
+          ...(tracked.isBridged ? { isBridged: true } : {}),
+        });
         if (failed) {
           const errorSummary = backfilled?.text ?? safeStableKey(update.content ?? update.rawOutput);
           const signature = `${tracked.title}|${tracked.inputKey}|${errorSummary.slice(0, 240)}`;

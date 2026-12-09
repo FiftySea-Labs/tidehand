@@ -18,6 +18,7 @@ import type { ConnectionAuthMode, ModelRuntimeKind } from '../../shared/runtime-
 import type { AnthropicCacheTtl } from './anthropic-prompt-cache';
 import type { CacheCompatPort } from './cache-compat';
 import type { ToolExecutionProfile } from './execution-profile';
+import type { RuntimeObservationEvent } from './runtime-events';
 
 export type Kind = ModelRuntimeKind;
 export type ExecutionHarness = 'pi' | 'claude' | 'codex';
@@ -209,6 +210,8 @@ export type RuntimeInput = {
   reportUsage?(usage: RunUsage, meta?: { mode?: 'step' | 'cumulative'; receiptId?: string }): void;
   onRetryProgress?(progress: ModelRetryProgress): void;
   onActivity?(eventType: string): void;
+  /** Unified, read-only observation channel for native tools, compaction, activity, and output limits. */
+  onEvent?(event: RuntimeObservationEvent): void;
   archiveInterimText?(explicitText?: string): void;
   recordUiBlock?(block: UiBlock): void;
   stageGeneratedImage?(params: { name: string; mimeType?: string; bytes: Buffer }): AttachmentMeta;
