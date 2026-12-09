@@ -25,3 +25,13 @@ export function isUnattendedFailClosedRun(run: Run): boolean {
 export function isInteractiveBotMessage(run: Run): boolean {
   return run.request.trigger === 'bot_message' && !isUnattendedFailClosedRun(run);
 }
+
+/**
+ * Returns true for interactive owner-initiated `object_call` delegation runs
+ * (e.g., `delegate_to_bot`, `invoke_bot`, `start_bot_task`, or `start_side_task`
+ * triggered from interactive chats or manual Flow runs, excluding unattended
+ * schedule, proactive, webhook, watcher, or wait_wake ancestry).
+ */
+export function isInteractiveDelegationCall(run: Run): boolean {
+  return run.request.trigger === 'object_call' && !isUnattendedFailClosedRun(run);
+}

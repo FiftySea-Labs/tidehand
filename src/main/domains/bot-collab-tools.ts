@@ -37,6 +37,7 @@ import {
   isNonOwnerRun,
   isUnattendedFailClosedRun,
   resolveDelegationScope,
+  resolveDelegationSessionRef,
   resolveNonOwnerAclPolicy,
   type DelegationScope,
 } from './trusted-policy';
@@ -531,7 +532,7 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
       caller: run.request.executor,
       ...(parentSessionId ? { parentSessionId } : {}),
     };
-    const callPurposeRef = callerScope.isIsolatedFromOwner ? `${callerBotId}:${callerScope.scopeKey}` : callerBotId;
+    const callPurposeRef = resolveDelegationSessionRef(callerBotId, callerScope, isUnattendedFailClosedRun(run));
     const callOwnership = callerScope.isIsolatedFromOwner
       ? { ownerPrincipalId: callerScope.principalId, visibility: 'private' as const }
       : undefined;

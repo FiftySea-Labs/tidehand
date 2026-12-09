@@ -20,7 +20,11 @@ import { computeHarnessSessionKey } from '../../context/session-keys';
 import { HARNESS_DESCRIPTORS } from '../../models/harness-descriptors';
 import { savedDefaultSelection } from '../../models/settings';
 import type { Kind } from '../../models/types';
-import { isInteractiveBotMessage } from '../../policy/run-origin';
+import {
+  isInteractiveBotMessage,
+  isInteractiveDelegationCall,
+  isUnattendedFailClosedRun,
+} from '../../policy/run-origin';
 import {
   createTurnContextSessionStore,
   prependTurnContext,
@@ -174,7 +178,8 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     }
 
     const isSchedule = run.request.trigger === 'schedule' || run.request.trigger === 'schedule_trial';
-    const historyScope = input.historyScope;
+    const isUnattendedObjectCall = run.request.trigger === 'object_call' && isUnattendedFailClosedRun(run);
+    const historyScope = input.historyScope ?? (isUnattendedObjectCall ? 'none' : undefined);
 
     // Pre-turn budget guard: compact earlier turns before sending if current input would exceed the threshold.
     if (run.request.trigger === 'bot_message' && historyScope !== 'none') {
@@ -314,6 +319,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       nonOwnerRun ||
       isGroupChannel ||
       isSchedule ||
+      isUnattendedObjectCall ||
       run.request.trigger === 'follow_up' ||
       run.request.trigger === 'proactive'
         ? 'new_ephemeral'
@@ -833,7 +839,10 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         // Web search is a foundational default-on capability for normal BOT runs
         // and disabled only for non-interactive follow-up evaluations.
         ...(run.request.trigger !== 'follow_up' ? { allowWebSearch: true } : {}),
-        ...(isInteractiveBotMessage(run) && !nonOwnerRun && !isGroupChannel && explicitSelection?.kind === 'direct'
+        ...((isInteractiveBotMessage(run) || isInteractiveDelegationCall(run)) &&
+        !nonOwnerRun &&
+        !isGroupChannel &&
+        explicitSelection?.kind === 'direct'
           ? { explicitModelSwitch: true }
           : {}),
         ...(hasImages ? { hasImages: true } : {}),

@@ -36,6 +36,7 @@ import {
   isNonOwnerRun,
   isUnattendedFailClosedRun,
   resolveDelegationScope,
+  resolveDelegationSessionRef,
   resolveNonOwnerAclPolicy,
 } from './trusted-policy';
 
@@ -845,9 +846,11 @@ export function createCalls(store: Store, runs: Runs, bots: Bots, flows: Flows, 
         typeof callerRecord?.name === 'string' && callerRecord.name.trim() ? callerRecord.name.trim() : callerRef.id;
       const callSessionTitle = callerRef.kind === 'bot' ? `Delegation · ${callerName}` : `Flow · ${callerName}`;
       const delegationScope = resolveDelegationScope(execution.run);
-      const callPurposeRef = delegationScope.isIsolatedFromOwner
-        ? `${callerRef.id}:${delegationScope.scopeKey}`
-        : callerRef.id;
+      const callPurposeRef = resolveDelegationSessionRef(
+        callerRef.id,
+        delegationScope,
+        isUnattendedFailClosedRun(execution.run),
+      );
       const callOwnership = delegationScope.isIsolatedFromOwner
         ? { ownerPrincipalId: delegationScope.principalId, visibility: 'private' as const }
         : undefined;
