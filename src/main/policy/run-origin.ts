@@ -27,10 +27,10 @@ export function isInteractiveBotMessage(run: Run): boolean {
 }
 
 /**
- * Returns true for interactive owner-initiated `object_call` delegation runs
- * (e.g., `delegate_to_bot`, `invoke_bot`, `start_bot_task`, or `start_side_task`
- * triggered from interactive chats or manual Flow runs, excluding unattended
- * schedule, proactive, webhook, watcher, or wait_wake ancestry).
+ * Returns true for non-unattended `object_call` delegation runs (excluding
+ * schedule, schedule_trial, proactive, webhook, watcher, wait_wake, or other
+ * unattended fail-closed ancestry). Callers must still enforce non-owner and
+ * external group channel boundaries independently.
  */
 export function isInteractiveDelegationCall(run: Run): boolean {
   return run.request.trigger === 'object_call' && !isUnattendedFailClosedRun(run);

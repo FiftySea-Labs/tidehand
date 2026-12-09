@@ -16,8 +16,9 @@ export function classifyModelHandoffReason(params: {
   effectiveCandidates?: readonly CandidateConfig[];
   snapshotCandidates?: readonly Candidate[];
   targetConnectionId: string;
+  roleSlotFallback?: boolean;
 }): ModelHandoffReason {
-  if (params.attemptedCount > 1) return 'fallback';
+  if (params.attemptedCount > 1 || params.roleSlotFallback === true) return 'fallback';
   if (params.selectionKind !== 'direct') {
     const primaryConfig = params.effectiveCandidates?.find((item) => item.enabled);
     if (primaryConfig && params.targetConnectionId !== primaryConfig.connectionId) {

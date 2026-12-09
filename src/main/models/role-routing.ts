@@ -1,6 +1,45 @@
-import type { ModelSelection, Execution, Store } from '../../shared/host';
+import type { Execution, ModelSelection, Store } from '../../shared/host';
 import { parseSelection, resolve, TABLE } from './routes';
 import type { Route } from './types';
+
+export interface SubagentRoleSlot {
+  present: boolean;
+  selection?: ModelSelection;
+}
+
+/**
+ * Reads an explicitly persisted `role-defaults.subagent` slot selection.
+ * Distinguishes an absent slot (`present: false`) from a configured but
+ * unparseable or non-direct slot (`present: true`) so callers never mistake
+ * a passive fallback to the base selection for an explicit direct switch.
+ */
+export function readSubagentRoleSlot(store: Store): SubagentRoleSlot {
+  const raw = store.get(TABLE.settings, 'role-defaults')?.subagent;
+  if (!raw) return { present: false };
+  try {
+    return { present: true, selection: parseSelection(raw) };
+  } catch {
+    return { present: true, selection: undefined };
+  }
+}
+
+/**
+ * Checks whether a non-direct `role-defaults.subagent` route had to skip an
+ * ineligible primary candidate before landing on `targetConnectionId`.
+ */
+export function isSubagentRoutePrimaryIneligible(
+  store: Store,
+  selection: ModelSelection | undefined,
+  targetConnectionId: string,
+  tools?: boolean,
+): boolean {
+  if (!selection || selection.kind === 'direct') return false;
+  const preflight = resolve(store, selection, { allowFreshRoute: false, tools });
+  const primaryConfig = preflight.effective?.candidates.find((item) => item.enabled);
+  if (!primaryConfig || primaryConfig.connectionId === targetConnectionId) return false;
+  const primaryKey = JSON.stringify([primaryConfig.connectionId, primaryConfig.modelId ?? null]);
+  return preflight.candidates.some((candidate) => candidate.key === primaryKey && candidate.status === 'ineligible');
+}
 
 /**
  * Resolves role-based dispatch routes for auxiliary tasks (`memory_review`) and

@@ -79,6 +79,20 @@ export function resolveDelegationSessionRef(callerId: string, scope: DelegationS
 }
 
 /**
+ * Formats the display title for a delegated `purpose: 'call'` session so
+ * interactive and unattended delegation sessions remain clearly distinguishable
+ * in desktop and mobile session pickers.
+ */
+export function formatDelegationSessionTitle(
+  callerKind: 'bot' | 'flow',
+  callerName: string,
+  unattended: boolean,
+): string {
+  const baseTitle = callerKind === 'bot' ? `Delegation · ${callerName}` : `Flow · ${callerName}`;
+  return unattended ? `${baseTitle} (Auto)` : baseTitle;
+}
+
+/**
  * Returns true only for interactive 1:1 host-owner BOT conversations that may
  * manage schedules, proactive check-ins, watchers, webhooks, or event waits.
  */

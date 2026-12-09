@@ -30,7 +30,7 @@ import { buildModelHandoffApprovalDetails, classifyModelHandoffReason } from './
 import { buildHandoffWorkingStateLedger } from './handoff-ledger';
 import type { OAuthService } from './oauth';
 import { clearCandidateFailure, recordCandidateFailure, reserveRoutePick, reserve } from './strategy';
-import { roleRoute } from './role-routing';
+import { isSubagentRoutePrimaryIneligible, readSubagentRoleSlot, roleRoute } from './role-routing';
 import { modelRoutes, providerDataDomain } from './provider-pools';
 import {
   candidateIdentity,
@@ -270,6 +270,15 @@ export async function dispatch(
       ? previous
       : undefined;
   const handoffPolicy = readCrossProviderHandoffPolicy(store);
+  const subagentSlot =
+    run.request.trigger === 'object_call' && !run.request.modelOverride
+      ? readSubagentRoleSlot(store)
+      : { present: false };
+  const subagentFallbackToBase = Boolean(subagentSlot.present && !hostedRole);
+  const allowMetadataExplicitSwitch =
+    prepared.metadata?.explicitModelSwitch === true &&
+    !subagentFallbackToBase &&
+    (hostedRole ? subagentSlot.selection?.kind === 'direct' : selection.kind === 'direct');
   const explicitSwitch = Boolean(
     !isolatedPrincipalSession &&
       !isUnattendedFailClosedRun(run) &&
@@ -278,7 +287,7 @@ export async function dispatch(
       run.request.trigger !== 'flow_retrospective' &&
       (run.request.modelOverride !== undefined ||
         run.request.origin?.switchOnce === true ||
-        prepared.metadata?.explicitModelSwitch === true),
+        allowMetadataExplicitSwitch),
   );
   const approved = new Set<string>(sessionId ? [...(sessionHandoffApprovals.get(sessionId) ?? [])] : []);
   function handoffMessages(): PromptMessage[] {
@@ -635,12 +644,17 @@ export async function dispatch(
       }
       const messages = handoffMessages();
       const canRememberHandoff = Boolean(sessionId && !nonOwnerOrigin && !isGroupChannel);
+      const roleSlotFallback =
+        subagentFallbackToBase ||
+        (Boolean(hostedRole) &&
+          isSubagentRoutePrimaryIneligible(store, subagentSlot.selection, connection.id, needsTools));
       const handoffReason = classifyModelHandoffReason({
         attemptedCount: attempted.size,
         selectionKind: selection.kind,
         effectiveCandidates: snapshot.effective?.candidates,
         snapshotCandidates: snapshot.candidates,
         targetConnectionId: connection.id,
+        roleSlotFallback,
       });
       const handoff = await execution.ask(
         'approval',

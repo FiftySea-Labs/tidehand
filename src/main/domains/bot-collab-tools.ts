@@ -32,6 +32,7 @@ import { assertNoSecretFields, assertOwnerSettingsWrite } from './settings-tools
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
 import {
   extractPreservedParentOrigin,
+  formatDelegationSessionTitle,
   isExternalGroupChannel,
   isNonOwnerChannelOrigin,
   isNonOwnerRun,
@@ -532,7 +533,9 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
       caller: run.request.executor,
       ...(parentSessionId ? { parentSessionId } : {}),
     };
-    const callPurposeRef = resolveDelegationSessionRef(callerBotId, callerScope, isUnattendedFailClosedRun(run));
+    const isUnattendedParent = isUnattendedFailClosedRun(run);
+    const callPurposeRef = resolveDelegationSessionRef(callerBotId, callerScope, isUnattendedParent);
+    const callSessionTitle = formatDelegationSessionTitle('bot', callerBotName, isUnattendedParent);
     const callOwnership = callerScope.isIsolatedFromOwner
       ? { ownerPrincipalId: callerScope.principalId, visibility: 'private' as const }
       : undefined;
@@ -541,13 +544,7 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
       trigger: 'object_call',
       executor: childRef,
       target: {
-        sessionId: bots().ensureSession(
-          targetBot.id,
-          'call',
-          callPurposeRef,
-          `Delegation · ${callerBotName}`,
-          callOwnership,
-        ),
+        sessionId: bots().ensureSession(targetBot.id, 'call', callPurposeRef, callSessionTitle, callOwnership),
       },
       input: { text: parsed.request },
       parentRunId: run.id,

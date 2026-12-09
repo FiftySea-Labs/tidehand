@@ -18,6 +18,7 @@ import { toPromptMemories, type MemorySnapshot } from '../../context/memory-help
 import { appendSystemBlocks, promptBlock, renderSystemSegments } from '../../context/segments';
 import { computeHarnessSessionKey } from '../../context/session-keys';
 import { HARNESS_DESCRIPTORS } from '../../models/harness-descriptors';
+import { readSubagentRoleSlot } from '../../models/role-routing';
 import { savedDefaultSelection } from '../../models/settings';
 import type { Kind } from '../../models/types';
 import {
@@ -312,7 +313,11 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     const profileAllowed = isOwnerInteractive1on1 && run.request.trigger !== 'follow_up';
     const userProfile = profileAllowed ? getUserProfile?.() : undefined;
     const activeSelection = run.request.modelOverride ?? bot.selection;
-    const explicitSelection = activeSelection ?? savedDefaultSelection(store, 'bot');
+    const subagentSlot =
+      isInteractiveDelegationCall(run) && !run.request.modelOverride ? readSubagentRoleSlot(store) : { present: false };
+    const explicitSelection = subagentSlot.present
+      ? subagentSlot.selection
+      : (activeSelection ?? savedDefaultSelection(store, 'bot'));
     const windowTokens = resolveContextWindow(store, activeSelection);
     const compaction = historyScope === 'none' ? undefined : latestCompaction(store, bot.id, session.id);
     const sessionMode =
@@ -451,7 +456,10 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       run.request.trigger !== 'follow_up'
         ? formatWorkspaceRosterPrompt(store, bot.id, callerPolicy, undefined, nonOwnerRun || isGroupChannel)
         : { fingerprint: 'follow_up' };
-    const handoffNotes = messages.filter((message) => message.kind === 'handoff' && message.text.trim()).slice(-2);
+    const handoffNotes =
+      historyScope === 'none'
+        ? []
+        : messages.filter((message) => message.kind === 'handoff' && message.text.trim()).slice(-2);
     const watermark = session.syncWatermark;
     const watermarkAnchorKey = watermark?.snapshotAnchorKey ?? watermark?.compactionId ?? 'root';
     const sameCompactionSegmentForDoc = Boolean(
@@ -603,7 +611,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     const allowHostAttachmentPaths = !isGroupChannel && !nonOwnerRun;
     const attachmentIds = run.request.inputRefs ?? ownMessage?.attachments?.map((a) => a.id) ?? [];
     const sessionAttachmentIds: string[] = [...attachmentIds];
-    if (allowHostAttachmentPaths) {
+    if (allowHostAttachmentPaths && historyScope !== 'none') {
       const seenSessionAttIds = new Set(sessionAttachmentIds);
       for (let i = messages.length - 1; i >= 0 && sessionAttachmentIds.length < 24; i--) {
         const msgAtts = messages[i]?.attachments;

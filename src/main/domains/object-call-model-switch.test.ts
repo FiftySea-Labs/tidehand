@@ -12,7 +12,7 @@ import { createScheduler } from '../schedules';
 import { openWorkspace } from '../storage/sqlite';
 import { createDomains } from './index';
 import { TOOL_CALL_NAME } from './tool-registry';
-import { resolveDelegationSessionRef } from './trusted-policy';
+import { formatDelegationSessionTitle, resolveDelegationSessionRef } from './trusted-policy';
 
 function makeDomainHarness(dir: string, execute: Models['execute']) {
   const store = openWorkspace(dir);
@@ -170,6 +170,10 @@ test('object_call explicit direct model switches avoid false model_handoff while
       ),
       'caller-1:p:member-1:unattended',
     );
+    assert.equal(formatDelegationSessionTitle('bot', 'Coordinator', false), 'Delegation · Coordinator');
+    assert.equal(formatDelegationSessionTitle('bot', 'Coordinator', true), 'Delegation · Coordinator (Auto)');
+    assert.equal(formatDelegationSessionTitle('flow', 'Daily Pipeline', false), 'Flow · Daily Pipeline');
+    assert.equal(formatDelegationSessionTitle('flow', 'Daily Pipeline', true), 'Flow · Daily Pipeline (Auto)');
 
     const connA = await modelApi<{ id: string }>('saveConnection', {
       kind: 'pi',
@@ -633,11 +637,12 @@ test('unattended object_call isolates session ref, uses new_ephemeral without pr
       interactiveCallSessionId,
       'unattended delegate_to_bot must not share interactive delegation session',
     );
-    const delegatedSession = harness.store.get<Item & { purposeRef?: string }>(
+    const delegatedSession = harness.store.get<Item & { purposeRef?: string; title?: string }>(
       'bot_sessions',
       delegatedChild.request.target.sessionId!,
     );
     assert.equal(delegatedSession?.purposeRef, `${coordinator.id}:unattended`);
+    assert.equal(delegatedSession?.title, 'Delegation · Scheduled Inspector (Auto)');
     assert.equal(seenApprovals.length, 0, 'unattended delegate_to_bot after direct default change must not prompt');
     const delegatePrompt = receivedPrompts.find((p) =>
       p.messages.some((m) => m.content.includes('Summarize last 24h activity')),
@@ -677,8 +682,29 @@ test('unattended object_call isolates session ref, uses new_ephemeral without pr
     assert.equal(seenApprovals.length, 0, 'unattended start_bot_task must not prompt model_handoff');
 
     // 5. Defense-in-depth: even if a legacy unattended object_call targets the pre-existing interactive session
-    //    (whose harness_sessions record is still bound to DeepSeek), prepare() forces new_ephemeral + historyScope='none'
-    //    so it neither leaks interactive history nor hangs on model_handoff.
+    //    (whose harness_sessions record is still bound to DeepSeek and contains a handoff note + attachment),
+    //    prepare() forces new_ephemeral + historyScope='none' so it leaks 0 messages, 0 handoffNotes,
+    //    0 prior attachments, and never hangs on model_handoff.
+    harness.store.put('messages', {
+      id: 'msg-handoff-secret',
+      botId: specialist.id,
+      sessionId: interactiveCallSessionId,
+      seq: 90,
+      role: 'system',
+      kind: 'handoff',
+      text: 'SECRET_HANDOFF_NOTE_DO_NOT_LEAK',
+      createdAt: Date.now() - 1000,
+    });
+    harness.store.put('messages', {
+      id: 'msg-prior-att',
+      botId: specialist.id,
+      sessionId: interactiveCallSessionId,
+      seq: 91,
+      role: 'user',
+      text: 'Uploaded secret report',
+      attachments: [{ id: 'att-secret-1', name: 'secret-report.txt', mimeType: 'text/plain', bytes: 42, kind: 'file' }],
+      createdAt: Date.now() - 500,
+    });
     receivedPrompts.length = 0;
     const legacyTargetUnattended = harness.runtime.runs.start({
       requestId: 'req-unatt-legacy-session',
@@ -691,6 +717,15 @@ test('unattended object_call isolates session ref, uses new_ephemeral without pr
     const legacyPrepared = await harness.domains.prepare(legacyTargetUnattended);
     assert.equal(legacyPrepared.sessionMode, 'new_ephemeral');
     assert.equal(legacyPrepared.metadata?.explicitModelSwitch, undefined);
+    assert.equal(legacyPrepared.metadata?.runReadFilePaths, undefined);
+    assert.ok(
+      !legacyPrepared.messages.some((m) => m.content.includes('SECRET_HANDOFF_NOTE_DO_NOT_LEAK')),
+      'historyScope=none must not inject prior handoffNotes into system prompt',
+    );
+    assert.ok(
+      !legacyPrepared.messages.some((m) => m.content.includes('Earlier attachments in this session')),
+      'historyScope=none must not scan prior message attachments',
+    );
     assert.equal((await harness.runtime.runs.wait(legacyTargetUnattended.id)).status, 'succeeded');
     assert.equal(seenApprovals.length, 0);
     assert.equal(receivedPrompts[0]?.connectionId, connB.id);
@@ -699,6 +734,447 @@ test('unattended object_call isolates session ref, uses new_ephemeral without pr
       !receivedPrompts[0]?.messages.some((m) => m.content.includes('SECRET_INTERACTIVE_DELEGATION_CONTEXT')),
       'defense-in-depth: unattended object_call targeting a legacy shared session must not leak prior interactive history',
     );
+
+    // 6. AC-UX-7 regression in the same harness: an existing owner chat session bound to connA
+    //    MUST still prompt model_handoff and hide prior chat history when triggered by bot_message + webhook
+    //    after the global direct default switches to connB.
+    await modelApi('setDefault', { selection: { kind: 'direct', connectionId: connA.id, modelId: 'text-1' } });
+    const ownerChat = harness.domains.handlers['conversations.create']({
+      botId: coordinator.id,
+      title: 'Owner Main Chat',
+    }) as { id: string };
+    const chatTurn1 = harness.domains.handlers['conversations.send']({
+      botId: coordinator.id,
+      sessionId: ownerChat.id,
+      requestId: 'req-chat-acux7-1',
+      text: 'PRIVATE_OWNER_CHAT_FACT',
+    }) as { runId: string };
+    assert.equal((await harness.runtime.runs.wait(chatTurn1.runId)).status, 'succeeded');
+
+    await modelApi('setDefault', { selection: { kind: 'direct', connectionId: connB.id, modelId: 'text-1' } });
+    seenApprovals.length = 0;
+    receivedPrompts.length = 0;
+    const webhookOnExistingChat = harness.domains.handlers['conversations.send']({
+      botId: coordinator.id,
+      sessionId: ownerChat.id,
+      requestId: 'req-chat-acux7-webhook',
+      text: 'Incoming webhook ping',
+      origin: { kind: 'webhook', unattended: true },
+    }) as { runId: string };
+    assert.equal((await harness.runtime.runs.wait(webhookOnExistingChat.runId)).status, 'succeeded');
+    assert.equal(seenApprovals.length, 1, 'bot_message + webhook on existing chat must still prompt model_handoff');
+    assert.equal(seenApprovals[0]?.type, 'model_handoff');
+    assert.ok(
+      !receivedPrompts[0]?.messages.some((m) => m.content.includes('PRIVATE_OWNER_CHAT_FACT')),
+      'bot_message + webhook handoff must not leak prior owner chat history',
+    );
+  } finally {
+    await harness.cleanup();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('CR regressions: role-defaults.subagent passive fallback blocks handoff, direct subagent switch works, and Flow/group/non-owner object_call boundaries hold', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-object-call-cr-'));
+  const dataDir = join(dir, 'data');
+  const specWs = join(dir, 'spec-ws');
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(specWs, { recursive: true });
+
+  const protectedValues = new Map<string, string>();
+  const receivedPrompts: Array<{
+    connectionId: string;
+    sessionMode: string;
+    messages: Array<{ role: string; content: string }>;
+  }> = [];
+  const seenApprovals: Data[] = [];
+  let specialistIdRef = '';
+  let modelsRef: ReturnType<typeof createModels> | undefined;
+
+  const harness = makeDomainHarness(dataDir, async (execution) => {
+    assert.ok(modelsRef, 'models runtime must be initialized before run execution');
+    return await modelsRef.execute(execution);
+  });
+
+  modelsRef = createModels(
+    harness.store,
+    {
+      get: async (id) => protectedValues.get(id),
+      set: async (id, value) => {
+        protectedValues.set(id, value);
+      },
+      remove: async (id) => {
+        protectedValues.delete(id);
+      },
+    },
+    {
+      runtimes: {
+        pi: {
+          tools: true,
+          catalog: async () => [{ modelId: 'text-1', name: 'Text 1', tools: true }],
+          run: async (input) => {
+            if (input.messages[0]?.content === 'Reply with OK.') {
+              input.sent();
+              input.accepted();
+              return { text: 'OK' };
+            }
+            const lastUser = input.messages.findLast((m) => m.role === 'user')?.content ?? '';
+            receivedPrompts.push({
+              connectionId: input.connection.id,
+              sessionMode: input.sessionMode,
+              messages: input.messages.map((m) => ({ role: m.role, content: m.content })),
+            });
+            input.sent();
+            input.accepted();
+            if (lastUser.includes('FLOW_CALL_SPECIALIST')) {
+              await input.callTool('tc-flow-invoke', 'invoke_bot', {
+                botId: specialistIdRef,
+                stepId: 's1',
+                request: lastUser.includes('SCHEDULED') ? 'Scheduled flow request' : 'Manual flow request',
+              });
+              return { text: 'flow-done' };
+            }
+            return { text: `reply-from-${input.connection.name} :: ${lastUser}` };
+          },
+        },
+      },
+    },
+  );
+
+  harness.runtime.onAttention({
+    onCreated: (record) => {
+      if (record.kind !== 'approval') return;
+      seenApprovals.push(record.details as Data);
+      queueMicrotask(() => {
+        harness.runtime.handlers['attention.respond']?.({
+          requestId: `allow-${record.id}`,
+          attentionId: record.id,
+          expectedVersion: record.version,
+          decision: 'allow',
+        });
+      });
+    },
+  });
+
+  const modelApi = async <T = Data>(command: string, input: Data = {}): Promise<T> =>
+    (await modelsRef!.handlers[`models.${command}`](input)) as T;
+
+  try {
+    const connA = await modelApi<{ id: string }>('saveConnection', {
+      kind: 'pi',
+      name: 'DeepSeek',
+      baseUrl: 'http://127.0.0.1:6151/v1',
+      apiKey: 'k-ds',
+    });
+    const connB = await modelApi<{ id: string }>('saveConnection', {
+      kind: 'pi',
+      name: 'MiniMax (CN)',
+      baseUrl: 'http://127.0.0.1:6152/v1',
+      apiKey: 'k-mm',
+    });
+    for (const c of [connA, connB]) {
+      await modelApi('refreshCatalog', { connectionId: c.id });
+      await modelApi('test', { connectionId: c.id, modelId: 'text-1' });
+    }
+
+    const coordinator = harness.domains.handlers['bots.save']({
+      name: 'CR Coordinator',
+      role: 'Delegates tasks',
+      workspacePath: specWs,
+      permissionPolicy: 'trusted',
+    }) as { id: string };
+    const specialist = harness.domains.handlers['bots.save']({
+      name: 'CR Specialist',
+      role: 'Handles specialist checks',
+      workspacePath: specWs,
+      permissionPolicy: 'trusted',
+    }) as { id: string; version: number };
+    specialistIdRef = specialist.id;
+
+    // 1. P0-1a: Direct `role-defaults.subagent = DeepSeek` + workspace default direct `MiniMax (CN)`.
+    //    When DeepSeek loses auth and roleRoute passively falls back to base MiniMax,
+    //    dispatch MUST prompt model_handoff (handoffReason='fallback') and MUST NOT leak prior history.
+    await modelApi('setDefault', { selection: { kind: 'direct', connectionId: connB.id, modelId: 'text-1' } });
+    const roleV1 = await modelApi<{ version: number }>('setRoleDefault', {
+      role: 'subagent',
+      expectedVersion: 0,
+      selection: { kind: 'direct', connectionId: connA.id, modelId: 'text-1' },
+    });
+    const subDirectSess = harness.domains.ensureSession(
+      specialist.id,
+      'call',
+      `${coordinator.id}:sub-direct`,
+      'Delegation · Subagent Direct',
+    );
+    const subTurn1 = harness.runtime.runs.start({
+      requestId: 'req-sub-direct-1',
+      trigger: 'object_call',
+      executor: { kind: 'bot', id: specialist.id },
+      target: { sessionId: subDirectSess },
+      input: { text: 'SECRET_SUBAGENT_DIRECT_HISTORY' },
+      origin: { callId: 'c-sub-1', caller: { kind: 'bot', id: coordinator.id } },
+    });
+    assert.equal((await harness.runtime.runs.wait(subTurn1.id)).status, 'succeeded');
+    assert.equal(receivedPrompts.at(-1)?.connectionId, connA.id);
+
+    const connARecord = harness.store.get<Item>(TABLE.connection, connA.id)!;
+    harness.store.put(TABLE.connection, { ...connARecord, authStatus: 'failed' });
+    seenApprovals.length = 0;
+    receivedPrompts.length = 0;
+
+    const subTurn2 = harness.runtime.runs.start({
+      requestId: 'req-sub-direct-2',
+      trigger: 'object_call',
+      executor: { kind: 'bot', id: specialist.id },
+      target: { sessionId: subDirectSess },
+      input: { text: 'Run after subagent auth failure' },
+      origin: { callId: 'c-sub-2', caller: { kind: 'bot', id: coordinator.id } },
+    });
+    assert.equal((await harness.runtime.runs.wait(subTurn2.id)).status, 'succeeded');
+    assert.equal(seenApprovals.length, 1, 'passive fallback from failed subagent slot MUST prompt model_handoff');
+    assert.equal(seenApprovals[0]?.type, 'model_handoff');
+    assert.equal(seenApprovals[0]?.handoffReason, 'fallback');
+    assert.equal(seenApprovals[0]?.fromName, 'DeepSeek');
+    assert.equal(receivedPrompts[0]?.connectionId, connB.id);
+    assert.ok(
+      !receivedPrompts[0]?.messages.some((m) => m.content.includes('SECRET_SUBAGENT_DIRECT_HISTORY')),
+      'passive fallback from failed subagent slot MUST NOT leak prior delegation history',
+    );
+
+    // Restore connA auth.
+    harness.store.put(TABLE.connection, { ...connARecord, authStatus: 'passed' });
+
+    // 2. P0-1b: Multi-provider `modelRoute [DeepSeek, MiniMax]` as `role-defaults.subagent` + direct default MiniMax.
+    //    When DeepSeek loses auth and roleRoute skips to MiniMax, MUST prompt model_handoff (fallback) with 0 leak.
+    const abRoute = await modelApi<{ id: string }>('saveRoute', {
+      name: 'Subagent Route AB',
+      kind: 'modelRoute',
+      strategy: 'order',
+      autoFallback: true,
+      candidates: [
+        { connectionId: connA.id, modelId: 'text-1', enabled: true },
+        { connectionId: connB.id, modelId: 'text-1', enabled: true },
+      ],
+    });
+    const roleV2 = await modelApi<{ version: number }>('setRoleDefault', {
+      role: 'subagent',
+      expectedVersion: roleV1.version,
+      selection: { kind: 'modelRoute', routeId: abRoute.id },
+    });
+    const subRouteSess = harness.domains.ensureSession(
+      specialist.id,
+      'call',
+      `${coordinator.id}:sub-route`,
+      'Delegation · Subagent Route',
+    );
+    seenApprovals.length = 0;
+    receivedPrompts.length = 0;
+    const subRouteTurn1 = harness.runtime.runs.start({
+      requestId: 'req-sub-route-1',
+      trigger: 'object_call',
+      executor: { kind: 'bot', id: specialist.id },
+      target: { sessionId: subRouteSess },
+      input: { text: 'SECRET_SUBAGENT_ROUTE_HISTORY' },
+      origin: { callId: 'c-subr-1', caller: { kind: 'bot', id: coordinator.id } },
+    });
+    assert.equal((await harness.runtime.runs.wait(subRouteTurn1.id)).status, 'succeeded');
+    assert.equal(receivedPrompts.at(-1)?.connectionId, connA.id);
+
+    harness.store.put(TABLE.connection, { ...connARecord, authStatus: 'failed' });
+    seenApprovals.length = 0;
+    receivedPrompts.length = 0;
+    const subRouteTurn2 = harness.runtime.runs.start({
+      requestId: 'req-sub-route-2',
+      trigger: 'object_call',
+      executor: { kind: 'bot', id: specialist.id },
+      target: { sessionId: subRouteSess },
+      input: { text: 'Run after route primary fails' },
+      origin: { callId: 'c-subr-2', caller: { kind: 'bot', id: coordinator.id } },
+    });
+    assert.equal((await harness.runtime.runs.wait(subRouteTurn2.id)).status, 'succeeded');
+    assert.equal(seenApprovals.length, 1, 'subagent modelRoute primary failure MUST prompt model_handoff');
+    assert.equal(seenApprovals[0]?.handoffReason, 'fallback');
+    assert.equal(seenApprovals[0]?.fromName, 'DeepSeek');
+    assert.equal(receivedPrompts[0]?.connectionId, connB.id);
+    assert.ok(
+      !receivedPrompts[0]?.messages.some((m) => m.content.includes('SECRET_SUBAGENT_ROUTE_HISTORY')),
+      'subagent modelRoute fallback MUST NOT leak prior delegation history',
+    );
+
+    // Restore connA auth.
+    harness.store.put(TABLE.connection, { ...connARecord, authStatus: 'passed' });
+
+    // 3. P0-1c: Workspace default is `modelRoute`, owner explicitly switches direct `role-defaults.subagent`
+    //    from DeepSeek -> MiniMax (CN). Must switch with 0 prompts under ask_on_cross_provider and carry history.
+    await modelApi('setDefault', { selection: { kind: 'modelRoute', routeId: abRoute.id } });
+    const roleV3 = await modelApi<{ version: number }>('setRoleDefault', {
+      role: 'subagent',
+      expectedVersion: roleV2.version,
+      selection: { kind: 'direct', connectionId: connA.id, modelId: 'text-1' },
+    });
+    const subSwitchSess = harness.domains.ensureSession(
+      specialist.id,
+      'call',
+      `${coordinator.id}:sub-switch`,
+      'Delegation · Subagent Switch',
+    );
+    seenApprovals.length = 0;
+    const subSw1 = harness.runtime.runs.start({
+      requestId: 'req-sub-sw-1',
+      trigger: 'object_call',
+      executor: { kind: 'bot', id: specialist.id },
+      target: { sessionId: subSwitchSess },
+      input: { text: 'SUBAGENT_EXPLICIT_CONTEXT' },
+      origin: { callId: 'c-subsw-1', caller: { kind: 'bot', id: coordinator.id } },
+    });
+    assert.equal((await harness.runtime.runs.wait(subSw1.id)).status, 'succeeded');
+
+    const roleV4 = await modelApi<{ version: number }>('setRoleDefault', {
+      role: 'subagent',
+      expectedVersion: roleV3.version,
+      selection: { kind: 'direct', connectionId: connB.id, modelId: 'text-1' },
+    });
+    receivedPrompts.length = 0;
+    const subSw2 = harness.runtime.runs.start({
+      requestId: 'req-sub-sw-2',
+      trigger: 'object_call',
+      executor: { kind: 'bot', id: specialist.id },
+      target: { sessionId: subSwitchSess },
+      input: { text: 'Follow-up after direct subagent switch' },
+      origin: { callId: 'c-subsw-2', caller: { kind: 'bot', id: coordinator.id } },
+    });
+    assert.equal((await harness.runtime.runs.wait(subSw2.id)).status, 'succeeded');
+    assert.equal(seenApprovals.length, 0, 'explicit direct role-defaults.subagent switch must not prompt');
+    assert.equal(receivedPrompts[0]?.connectionId, connB.id);
+    assert.ok(receivedPrompts[0]?.messages.some((m) => m.content.includes('SUBAGENT_EXPLICIT_CONTEXT')));
+
+    // Clear subagent slot for Flow & group/non-owner tests.
+    await modelApi('setRoleDefault', { role: 'subagent', expectedVersion: roleV4.version, selection: null });
+    await modelApi('setDefault', { selection: { kind: 'direct', connectionId: connA.id, modelId: 'text-1' } });
+
+    // 4. P1-4a: Real `flow_manual` -> `invoke_bot` and `schedule` Flow -> `invoke_bot`.
+    const flow = harness.domains.handlers['flows.save']({
+      name: 'Inspect Flow',
+      goal: 'FLOW_CALL_SPECIALIST',
+      steps: [
+        { id: 's1', title: 'Call Specialist', kind: 'object_call', targetBotId: specialist.id, instruction: 'Go' },
+      ],
+      output: 'Done',
+      completion: 'Done',
+      permissionPolicy: 'trusted',
+    }) as { id: string };
+
+    // Seed manual Flow -> invoke_bot on connA.
+    seenApprovals.length = 0;
+    const manualFlow1 = harness.runtime.runs.start({
+      requestId: 'req-flow-manual-1',
+      trigger: 'flow_manual',
+      executor: { kind: 'flow', id: flow.id },
+      target: { flowId: flow.id },
+      input: { text: 'FLOW_CALL_SPECIALIST MANUAL' },
+    });
+    assert.equal((await harness.runtime.runs.wait(manualFlow1.id)).status, 'succeeded');
+    const flowChild1 = harness.store
+      .list<Run>('runs')
+      .find((r) => r.request.parentRunId === manualFlow1.id && r.request.trigger === 'object_call');
+    assert.ok(flowChild1, 'flow_manual invoke_bot must spawn object_call child');
+    const manualFlowCallSess = harness.store.get<Item & { title?: string; purposeRef?: string }>(
+      'bot_sessions',
+      flowChild1.request.target.sessionId!,
+    );
+    assert.equal(manualFlowCallSess?.title, 'Flow · Inspect Flow');
+    assert.equal(manualFlowCallSess?.purposeRef, flow.id);
+
+    // Switch default direct model to connB, run manual Flow again -> 0 prompts!
+    await modelApi('setDefault', { selection: { kind: 'direct', connectionId: connB.id, modelId: 'text-1' } });
+    seenApprovals.length = 0;
+    const manualFlow2 = harness.runtime.runs.start({
+      requestId: 'req-flow-manual-2',
+      trigger: 'flow_manual',
+      executor: { kind: 'flow', id: flow.id },
+      target: { flowId: flow.id },
+      input: { text: 'FLOW_CALL_SPECIALIST MANUAL' },
+    });
+    assert.equal((await harness.runtime.runs.wait(manualFlow2.id)).status, 'succeeded');
+    assert.equal(seenApprovals.length, 0, 'flow_manual -> invoke_bot after direct default switch must not prompt');
+
+    // Run scheduled Flow -> invoke_bot -> isolated `:unattended` session with `(Auto)` title and 0 prompts!
+    const schedFlow = harness.runtime.runs.start({
+      requestId: 'req-flow-sched-1',
+      trigger: 'schedule',
+      executor: { kind: 'flow', id: flow.id },
+      target: { flowId: flow.id },
+      input: { text: 'FLOW_CALL_SPECIALIST SCHEDULED' },
+    });
+    assert.equal((await harness.runtime.runs.wait(schedFlow.id)).status, 'succeeded');
+    const schedFlowChild = harness.store
+      .list<Run>('runs')
+      .find((r) => r.request.parentRunId === schedFlow.id && r.request.trigger === 'object_call');
+    assert.ok(schedFlowChild, 'schedule Flow invoke_bot must spawn object_call child');
+    assert.equal(schedFlowChild.request.origin?.unattended, true);
+    const schedFlowCallSess = harness.store.get<Item & { title?: string; purposeRef?: string }>(
+      'bot_sessions',
+      schedFlowChild.request.target.sessionId!,
+    );
+    assert.equal(schedFlowCallSess?.purposeRef, `${flow.id}:unattended`);
+    assert.equal(schedFlowCallSess?.title, 'Flow · Inspect Flow (Auto)');
+    assert.equal(seenApprovals.length, 0, 'schedule Flow -> invoke_bot must not prompt model_handoff');
+
+    // 5. P1-4b: Native group chat owner delegation (0 prompts after switch) & M18 non-owner principalId delegation (no explicitModelSwitch, new_ephemeral).
+    await modelApi('setDefault', { selection: { kind: 'direct', connectionId: connA.id, modelId: 'text-1' } });
+    const grpCallSess = harness.domains.ensureSession(
+      specialist.id,
+      'call',
+      `${coordinator.id}:grp-owner`,
+      'Delegation · Group Owner',
+    );
+    const grpTurn1 = harness.runtime.runs.start({
+      requestId: 'req-grp-del-1',
+      trigger: 'object_call',
+      executor: { kind: 'bot', id: specialist.id },
+      target: { sessionId: grpCallSess },
+      input: { text: 'NATIVE_GROUP_DELEGATION_CONTEXT' },
+      origin: {
+        isGroupChat: true,
+        groupChatId: 'gc-1',
+        callId: 'c-grp-1',
+        caller: { kind: 'bot', id: coordinator.id },
+      },
+    });
+    assert.equal((await harness.runtime.runs.wait(grpTurn1.id)).status, 'succeeded');
+
+    await modelApi('setDefault', { selection: { kind: 'direct', connectionId: connB.id, modelId: 'text-1' } });
+    seenApprovals.length = 0;
+    const grpTurn2 = harness.runtime.runs.start({
+      requestId: 'req-grp-del-2',
+      trigger: 'object_call',
+      executor: { kind: 'bot', id: specialist.id },
+      target: { sessionId: grpCallSess },
+      input: { text: 'Follow-up in native group' },
+      origin: {
+        isGroupChat: true,
+        groupChatId: 'gc-1',
+        callId: 'c-grp-2',
+        caller: { kind: 'bot', id: coordinator.id },
+      },
+    });
+    assert.equal((await harness.runtime.runs.wait(grpTurn2.id)).status, 'succeeded');
+    assert.equal(seenApprovals.length, 0, 'native group owner delegation after direct switch must not prompt');
+
+    const memberRun = harness.runtime.runs.start({
+      requestId: 'req-member-del-1',
+      trigger: 'object_call',
+      executor: { kind: 'bot', id: specialist.id },
+      target: { sessionId: grpCallSess },
+      input: { text: 'Remote member delegated request' },
+      origin: { principalId: 'member-1', callId: 'c-mem-1', caller: { kind: 'bot', id: coordinator.id } },
+    });
+    const memberPrepared = await harness.domains.prepare(memberRun);
+    assert.equal(memberPrepared.metadata?.explicitModelSwitch, undefined);
+    assert.equal(memberPrepared.sessionMode, 'new_ephemeral');
+    receivedPrompts.length = 0;
+    assert.equal((await harness.runtime.runs.wait(memberRun.id)).status, 'succeeded');
+    assert.equal(receivedPrompts[0]?.sessionMode, 'new_ephemeral');
   } finally {
     await harness.cleanup();
     rmSync(dir, { recursive: true, force: true });
