@@ -680,12 +680,12 @@ export function createPi(
               return;
             }
             if (event.type === 'compaction_start') {
-              input.onActivity?.('compaction_start');
+              input.onEvent?.({ kind: 'compaction', phase: 'start' });
               proxy.setMidTurnCompacting(true);
               return;
             }
             if (event.type === 'compaction_end') {
-              input.onActivity?.('compaction_end');
+              input.onEvent?.({ kind: 'compaction', phase: 'end' });
               if (event.aborted !== true && event.result && typeof event.result === 'object') {
                 const res = record(event.result);
                 const summary = str(res.summary)?.trim();

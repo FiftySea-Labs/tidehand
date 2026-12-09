@@ -26,6 +26,7 @@ import {
 } from './dispatch-diagnostics';
 import { resolveToolEffectClass } from './tool-effect';
 import { createAttemptGuards } from './attempt-guards';
+import { resolveRuntimeHarnessKind } from './runtime-events';
 import { refreshRoutingQuota } from './account-quota';
 import { runWithExecutionHarnessBridge } from './bridges/harness-router';
 import { createCacheCompatPort, readPromptCachePreferences } from './cache-compat';
@@ -701,9 +702,8 @@ export async function dispatch(
         )
       : undefined;
     let effect = false;
-    let completedExternalMutation = false;
-    const inFlightNonReadOnlyCalls = new Set<string>();
     let output = false;
+    let activeSteerHandler: ((message: PromptMessage) => Promise<boolean>) | undefined;
     const requestedMaxOutput =
       typeof prepared.metadata?.maxOutputTokens === 'number' && prepared.metadata.maxOutputTokens > 0
         ? Math.floor(prepared.metadata.maxOutputTokens)
@@ -721,12 +721,18 @@ export async function dispatch(
       baseSignal: effectiveSignal,
       sessionId: sessionId ?? run.id,
       modelId: model.modelId,
+      harnessKind: resolveRuntimeHarnessKind(connection),
       userGoal: typeof latestUserGoal === 'string' ? latestUserGoal : undefined,
       tools,
       readOnlySafeMcpTools,
       store,
       runId: run.id,
       reviewerDeps: { store, secrets, runtimes, oauth, chatGptSiwc, dataRoot },
+      canWrapUpSteer: () => Boolean(activeSteerHandler && !attemptGuards.signal.aborted),
+      onWrapUpSteer: (content) => {
+        if (activeSteerHandler && !attemptGuards.signal.aborted)
+          void activeSteerHandler({ role: 'user', content }).catch(() => {});
+      },
     });
     const rawCompactPolicy =
       connection.kind === 'pi' &&
@@ -810,7 +816,10 @@ export async function dispatch(
           attemptGuards.noteActivity('retry_progress');
           execution.reportRetryProgress?.(progress);
         },
-        onActivity: (eventType) => attemptGuards.noteActivity(eventType),
+        onEvent: (ev) => {
+          attemptGuards.onRuntimeEvent(ev);
+          if (ev.kind === 'native_tool_start') effect = true;
+        },
         archiveInterimText: (explicitText) => execution.archiveInterimText?.(explicitText),
         recordUiBlock(block) {
           accept();
@@ -820,7 +829,10 @@ export async function dispatch(
         },
         stageGeneratedImage: execution.stageGeneratedImage,
         spillToolOutput: execution.spillToolOutput,
-        onSteerReady,
+        onSteerReady: (handler) => {
+          activeSteerHandler = handler;
+          onSteerReady?.(handler);
+        },
         async callTool(callId, name, input, callOptions) {
           if (attemptGuards.abortError()) throw attemptGuards.abortError()!;
           const matchedTool = tools.find((tool) => tool.name === name);
@@ -836,25 +848,13 @@ export async function dispatch(
           }
           const effectClass = resolveToolEffectClass(matchedTool, name, input, tools, readOnlySafeMcpTools);
           effect = true;
-          if (effectClass === 'external_mutation') {
-            completedExternalMutation = true;
-          }
-          if (effectClass !== 'readonly') {
-            inFlightNonReadOnlyCalls.add(callId);
-          }
-          attemptGuards.onToolStart(callId, name, input);
-          let toolResult: unknown;
-          let toolFailed = false;
+          attemptGuards.onToolStart(callId, name, input, effectClass);
           try {
-            toolResult = await execution.callTool(attemptId, callId, name, input, callOptions);
-            return toolResult;
+            const toolResult = await execution.callTool(attemptId, callId, name, input, callOptions);
+            return attemptGuards.onToolFinish(callId, toolResult, false);
           } catch (toolErr) {
-            toolFailed = true;
-            toolResult = toolErr instanceof Error ? toolErr.message : String(toolErr);
+            attemptGuards.onToolFinish(callId, toolErr instanceof Error ? toolErr.message : String(toolErr), true);
             throw toolErr;
-          } finally {
-            inFlightNonReadOnlyCalls.delete(callId);
-            attemptGuards.onToolFinish(callId, toolResult, toolFailed);
           }
         },
         async ask(details: Data, askOptions?: { signal?: AbortSignal }) {
@@ -1101,18 +1101,16 @@ export async function dispatch(
         }
         continue;
       }
-      // Non-Pi CLI harnesses can invoke native mutating tools outside `callTool`; keep them fail-closed once accepted.
-      const hasUnobservedNativeExecution = connection.kind !== 'pi' && accepted;
+      const effectSummary = attemptGuards.effectSummary();
       const requiresVerification =
-        completedExternalMutation || inFlightNonReadOnlyCalls.size > 0 || hasUnobservedNativeExecution;
+        effectSummary.completedExternalMutation ||
+        effectSummary.inFlightNonReadOnlyCount > 0 ||
+        (connection.kind === 'acp-plugin' && accepted && !effectSummary.anyToolCalled);
       const extraDetails = extractDispatchCutoffDetails(diagDetails, error);
-      // Route deterministic cutoffs (timeouts / stall / loop detection) uniformly through the
-      // read-only vs fail-closed verification split regardless of whether the harness tagged
-      // them as `failed` or `unknown`.
-      if (isDeterministicReadOnlySafeCutoffCode(effectiveCode)) {
-        if (!requiresVerification) {
-          if (selection.kind !== 'direct') {
-            switchOffer = computeSwitchOffer(store, {
+      const offerSwitch = () =>
+        selection.kind === 'direct'
+          ? undefined
+          : computeSwitchOffer(store, {
               selection,
               snapshot,
               failedCandidate: candidate,
@@ -1122,7 +1120,9 @@ export async function dispatch(
               needsTools,
               hasImages: prepared.metadata?.hasImages === true,
             });
-          }
+      if (isDeterministicReadOnlySafeCutoffCode(effectiveCode)) {
+        if (!requiresVerification) {
+          switchOffer = offerSwitch();
           execution.phase(attemptId, 'terminal', { code: effectiveCode, accepted, output, effect, ...extraDetails });
           const combinedDetails = { ...extraDetails, ...(switchOffer ? { switchOffer } : {}) };
           throw new HostError(effectiveCode, Object.keys(combinedDetails).length > 0 ? combinedDetails : undefined);
@@ -1135,23 +1135,18 @@ export async function dispatch(
         effectiveCode === 'MODEL_CONTEXT_OVERFLOW' ||
         effectiveCode === 'MODEL_SESSION_REFUSED'
       ) {
-        if (!requiresVerification && effectiveCode === 'MODEL_OUTPUT_TRUNCATED' && selection.kind !== 'direct') {
-          switchOffer = computeSwitchOffer(store, {
-            selection,
-            snapshot,
-            failedCandidate: candidate,
-            failedConnection: connection,
-            failureCode: effectiveCode,
-            previous,
-            needsTools,
-            hasImages: prepared.metadata?.hasImages === true,
-          });
+        if (!requiresVerification && effectiveCode === 'MODEL_OUTPUT_TRUNCATED') {
+          switchOffer = offerSwitch();
         }
+        const observedLimit =
+          effectiveCode === 'MODEL_OUTPUT_TRUNCATED' ? attemptGuards.outputLimitDetails() : undefined;
+        const mergedDiag =
+          observedLimit && !effectiveDiagDetails?.outputLimit
+            ? { ...(effectiveDiagDetails ?? {}), outputLimit: observedLimit }
+            : effectiveDiagDetails;
         execution.phase(attemptId, 'terminal', { code: effectiveCode, accepted, output, effect });
         const failedDetails =
-          effectiveDiagDetails || switchOffer
-            ? { ...(effectiveDiagDetails ?? {}), ...(switchOffer ? { switchOffer } : {}) }
-            : undefined;
+          mergedDiag || switchOffer ? { ...(mergedDiag ?? {}), ...(switchOffer ? { switchOffer } : {}) } : undefined;
         throw new HostError(effectiveCode, failedDetails);
       }
       execution.phase(attemptId, 'unknown', { code, accepted, output, effect, ...extraDetails });

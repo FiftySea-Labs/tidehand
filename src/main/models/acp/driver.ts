@@ -602,6 +602,7 @@ export async function executeAcpTurn(
         onDelta: (chunk) => input.delta(chunk),
         onReasoningDelta: (chunk) => input.reasoningDelta?.(chunk),
         onToolCallStart: () => input.archiveInterimText?.(),
+        onEvent: input.onEvent ? (event) => input.onEvent!(event) : undefined,
         onUsage: (usage) => {
           promptUsage = { ...(promptUsage ?? {}), ...usage };
           input.reportUsage?.(promptUsage as Parameters<NonNullable<typeof input.reportUsage>>[0]);
@@ -724,6 +725,25 @@ export async function executeAcpTurn(
                   reason: 'ACP_PERMISSION_REJECTED',
                   protocolMessage: formatRejectedPermissionsMessage(rejectedPermissions),
                   rejectedTools: rejectedPermissions.slice(0, 5),
+                }),
+              );
+            } else if (answer.stopReason === 'max_tokens') {
+              const outTokens = typeof promptUsage?.outputTokens === 'number' ? promptUsage.outputTokens : 0;
+              const reasonTokens = typeof promptUsage?.reasoningTokens === 'number' ? promptUsage.reasoningTokens : 0;
+              const totalOut = outTokens + reasonTokens;
+              const outputLimit =
+                totalOut > 0
+                  ? {
+                      outputTokens: totalOut,
+                      ...(reasonTokens > 0 ? { reasoningTokens: reasonTokens } : {}),
+                      ...(reasonTokens > 0 && outTokens === 0 ? { reasoningDominated: true } : {}),
+                    }
+                  : undefined;
+              input.onEvent?.({ kind: 'output_limit', ...(outputLimit ? { details: outputLimit } : {}) });
+              complete.reject(
+                new RunError('MODEL_OUTPUT_TRUNCATED', 'failed', false, {
+                  reason: 'MAX_OUTPUT_TOKENS',
+                  ...(outputLimit ? { outputLimit } : {}),
                 }),
               );
             } else {

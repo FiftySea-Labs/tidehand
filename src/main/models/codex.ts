@@ -28,6 +28,7 @@ import {
   formatCodexTurnText,
   parseCodexHandle,
 } from './codex-prompt';
+import { extractCodexItemObservationEvent, isCodexOutputLimitError } from './codex-item-events';
 import { codexProfiles } from './codex-profile';
 import { assertCodexThreadPermissions, codexThreadPermissions } from './codex-permissions';
 import { evaluateNativeToolDecision, trustedSshAgentEnv } from './execution-profile';
@@ -632,6 +633,7 @@ export function createCodex(
               frame.method === 'turn/retrying'
             );
           };
+          let lastToolDeltaActivityAt = 0;
           function observe(frame: Data) {
             const params = record(frame.params);
             if (frame.method === 'account/rateLimits/updated') {
@@ -679,7 +681,20 @@ export function createCodex(
               input.accepted({ threadId, turnId });
               input.reasoningDelta?.(params.delta);
             }
+            if (
+              (frame.method === 'item/commandExecution/outputDelta' ||
+                frame.method === 'item/fileChange/outputDelta') &&
+              input.onEvent
+            ) {
+              const now = Date.now();
+              if (now - lastToolDeltaActivityAt >= 5_000) {
+                lastToolDeltaActivityAt = now;
+                input.onEvent({ kind: 'activity', source: 'codex_tool_delta' });
+              }
+            }
             if (frame.method === 'item/started' || frame.method === 'item/completed') {
+              const observedItemEvent = extractCodexItemObservationEvent(frame.method, params);
+              if (observedItemEvent) input.onEvent?.(observedItemEvent);
               const rawItem = record(params.item);
               const itemType = str(rawItem.type);
               if (
@@ -909,6 +924,26 @@ export function createCodex(
                     new RunError('MODEL_CONTEXT_OVERFLOW', 'unexecuted', true, {
                       reason: 'CONTEXT_LENGTH_EXCEEDED',
                       ...(codexErrorInfo ? { codexErrorInfo } : {}),
+                      ...(errDetail ? { protocolMessage: redactText(errDetail, { maxLength: 512 }) } : {}),
+                    }),
+                  );
+                } else if (isCodexOutputLimitError(errDetail, codexErrorInfo)) {
+                  const totalOut = codexLast ? codexLast.outputTokens + codexLast.reasoningTokens : 0;
+                  const outputLimit =
+                    totalOut > 0
+                      ? {
+                          outputTokens: totalOut,
+                          ...(codexLast!.reasoningTokens > 0 ? { reasoningTokens: codexLast!.reasoningTokens } : {}),
+                          ...(codexLast!.reasoningTokens > 0 && codexLast!.outputTokens === 0
+                            ? { reasoningDominated: true }
+                            : {}),
+                        }
+                      : undefined;
+                  input.onEvent?.({ kind: 'output_limit', ...(outputLimit ? { details: outputLimit } : {}) });
+                  complete.reject(
+                    new RunError('MODEL_OUTPUT_TRUNCATED', 'failed', false, {
+                      reason: 'MAX_OUTPUT_TOKENS',
+                      ...(outputLimit ? { outputLimit } : {}),
                       ...(errDetail ? { protocolMessage: redactText(errDetail, { maxLength: 512 }) } : {}),
                     }),
                   );

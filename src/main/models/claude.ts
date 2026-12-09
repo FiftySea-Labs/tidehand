@@ -29,6 +29,7 @@ import {
 import { defaultInlineImagePreprocessor } from './inline-image-preprocessor';
 import { encodeToolWireName } from './tool-wire-names';
 import { completion, executablePath, processEnv, ProtocolClient, workspace, type ChildProcesses } from './process';
+import { classifyNativeToolEffect } from './runtime-events';
 import { buildModelProxyEnv, getModelNetworkFetch } from './proxy-env';
 import { CLAUDE_OAUTH_USAGE_URL, parseClaudeOAuthUsage } from './quota-providers';
 import type { ResolveRuntime } from './runtimes/manager';
@@ -655,6 +656,44 @@ export function createClaude(
               archiveClaudeInterim();
               return;
             }
+            if (event.type === 'activity') {
+              input.onEvent?.({ kind: 'activity', source: str(event.source) ?? 'claude' });
+              return;
+            }
+            if (event.type === 'compaction') {
+              input.onEvent?.({ kind: 'compaction', phase: event.phase === 'start' ? 'start' : 'end' });
+              return;
+            }
+            if (event.type === 'native_tool_use') {
+              const callId = str(event.id);
+              const toolName = str(event.name);
+              if (callId && toolName) {
+                const isBridged = toolName.startsWith('mcp__tidehand__');
+                input.onEvent?.({
+                  kind: 'native_tool_start',
+                  callId,
+                  toolName,
+                  input: record(event.input),
+                  effectClass: classifyNativeToolEffect('claude', toolName),
+                  ...(str(event.parentToolUseId) ? { scopeId: str(event.parentToolUseId) } : {}),
+                  ...(isBridged ? { isBridged: true } : {}),
+                });
+              }
+              return;
+            }
+            if (event.type === 'native_tool_result') {
+              const callId = str(event.id);
+              if (callId) {
+                input.onEvent?.({
+                  kind: 'native_tool_end',
+                  callId,
+                  output: event.output,
+                  isError: event.isError === true,
+                  ...(str(event.parentToolUseId) ? { scopeId: str(event.parentToolUseId) } : {}),
+                });
+              }
+              return;
+            }
             if (event.type === 'session') handle = str(event.id);
             if (event.type === 'delta' && typeof event.text === 'string') {
               input.accepted();
@@ -697,11 +736,26 @@ export function createClaude(
               } else if (!stopRequested) {
                 const errorDetail = str(event.error);
                 const textDetail = str(event.text);
+                const stopReason = str(event.stopReason);
                 if (isContextOverflowErrorMessage(errorDetail)) {
                   complete.reject(
                     new RunError('MODEL_CONTEXT_OVERFLOW', 'unexecuted', true, {
                       reason: 'CONTEXT_LENGTH_EXCEEDED',
                       protocolMessage: redactText(errorDetail!, { maxLength: 512 }),
+                    }),
+                  );
+                } else if (stopReason === 'max_tokens') {
+                  const rawUsage = normalizeAnthropicUsage(event.usage);
+                  const outputLimit =
+                    typeof rawUsage?.outputTokens === 'number' && rawUsage.outputTokens > 0
+                      ? { outputTokens: rawUsage.outputTokens }
+                      : undefined;
+                  input.onEvent?.({ kind: 'output_limit', ...(outputLimit ? { details: outputLimit } : {}) });
+                  complete.reject(
+                    new RunError('MODEL_OUTPUT_TRUNCATED', 'failed', false, {
+                      reason: 'MAX_OUTPUT_TOKENS',
+                      ...(outputLimit ? { outputLimit } : {}),
+                      ...(errorDetail ? { protocolMessage: redactText(errorDetail, { maxLength: 512 }) } : {}),
                     }),
                   );
                 } else if (isRefusedSessionMessage(errorDetail)) {

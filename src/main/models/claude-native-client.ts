@@ -28,6 +28,25 @@ type NativeMcpHttpSpec = {
 };
 
 const PRE_TOOL_USE_CALLBACK_ID = 'tidehand-pre-tool-use';
+const MAX_GUARD_TOOL_OUTPUT_CHARS = 32_000;
+
+function extractGuardToolOutput(content: unknown): string | undefined {
+  if (typeof content === 'string') {
+    return content.length > MAX_GUARD_TOOL_OUTPUT_CHARS ? content.slice(0, MAX_GUARD_TOOL_OUTPUT_CHARS) : content;
+  }
+  if (Array.isArray(content)) {
+    const parts: string[] = [];
+    for (const block of content) {
+      if (typeof block === 'string') parts.push(block);
+      else if (block && typeof block === 'object' && typeof (block as Record<string, unknown>).text === 'string') {
+        parts.push((block as Record<string, unknown>).text as string);
+      }
+    }
+    const joined = parts.join('\n');
+    return joined.length > MAX_GUARD_TOOL_OUTPUT_CHARS ? joined.slice(0, MAX_GUARD_TOOL_OUTPUT_CHARS) : joined;
+  }
+  return undefined;
+}
 
 /**
  * Spawns the native Claude Code binary directly over its `stream-json` protocol
@@ -44,6 +63,8 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
   let needsTurnParagraphBreak = false;
   let completedEmitted = false;
   let compactBoundarySeen = false;
+  let lastToolStreamAt = 0;
+  let lastRootStopReason: string | undefined;
   let requestCounter = 0;
   let activePromptMode: 'run' | 'compact' = 'run';
   let modelStep: 'idle' | 'working' | 'reply' = 'idle';
@@ -299,6 +320,7 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
       }
       if (msg.type === 'system' && msg.subtype === 'compact_boundary') {
         compactBoundarySeen = true;
+        client.notify?.({ type: 'compaction', phase: 'end' });
         return;
       }
       if (msg.type === 'stream_event') {
@@ -339,6 +361,11 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
             stepHasToolUse = true;
             turnStreamed = false;
             needsTurnParagraphBreak = false;
+            const now = Date.now();
+            if (now - lastToolStreamAt >= 5_000) {
+              lastToolStreamAt = now;
+              client.notify?.({ type: 'activity', source: 'claude_tool_stream' });
+            }
             client.notify?.({ type: 'tool_boundary' });
             return;
           }
@@ -363,9 +390,50 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
         }
         return;
       }
+      if (msg.type === 'user') {
+        const userMessage = record(msg.message);
+        const parentToolUseId = str(msg.parent_tool_use_id);
+        if (!parentToolUseId) lastRootStopReason = undefined;
+        if (Array.isArray(userMessage.content)) {
+          for (const block of userMessage.content) {
+            const b = record(block);
+            if (b.type === 'tool_result' && str(b.tool_use_id)) {
+              client.notify?.({
+                type: 'native_tool_result',
+                id: str(b.tool_use_id),
+                output: extractGuardToolOutput(b.content),
+                isError: b.is_error === true,
+                ...(parentToolUseId ? { parentToolUseId } : {}),
+              });
+            }
+          }
+        }
+        return;
+      }
       if (msg.type === 'assistant') {
         const assistantMessage = record(msg.message);
-        if (msg.parent_tool_use_id || str(assistantMessage.model) === '<synthetic>') {
+        if (str(assistantMessage.model) === '<synthetic>') {
+          return;
+        }
+        const parentToolUseId = str(msg.parent_tool_use_id);
+        if (!parentToolUseId) {
+          lastRootStopReason = str(assistantMessage.stop_reason);
+        }
+        if (Array.isArray(assistantMessage.content)) {
+          for (const block of assistantMessage.content) {
+            const b = record(block);
+            if (b.type === 'tool_use' && str(b.id) && str(b.name)) {
+              client.notify?.({
+                type: 'native_tool_use',
+                id: str(b.id),
+                name: str(b.name),
+                input: record(b.input),
+                ...(parentToolUseId ? { parentToolUseId } : {}),
+              });
+            }
+          }
+        }
+        if (parentToolUseId) {
           return;
         }
         if (assistantMessage.usage && typeof assistantMessage.usage === 'object') {
@@ -431,6 +499,7 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
           error: isSuccess ? undefined : (errors ?? resultText ?? str(msg.subtype) ?? 'claude_cli_failed'),
           usage: msg.usage,
           totalCostUsd: typeof msg.total_cost_usd === 'number' ? msg.total_cost_usd : undefined,
+          ...(lastRootStopReason ? { stopReason: lastRootStopReason } : {}),
           ...(activePromptMode === 'compact' ? { compactBoundarySeen } : {}),
         });
         try {
@@ -479,6 +548,8 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
     needsTurnParagraphBreak = false;
     completedEmitted = false;
     compactBoundarySeen = false;
+    lastToolStreamAt = 0;
+    lastRootStopReason = undefined;
     modelStep = 'idle';
     stepHasToolUse = false;
     turnFinishing = false;
@@ -598,6 +669,8 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
     needsTurnParagraphBreak = false;
     completedEmitted = false;
     compactBoundarySeen = false;
+    lastToolStreamAt = 0;
+    lastRootStopReason = undefined;
     modelStep = 'idle';
     stepHasToolUse = false;
     turnFinishing = false;
