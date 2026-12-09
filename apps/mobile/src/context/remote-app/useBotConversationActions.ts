@@ -457,7 +457,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
   const registerSentRunAndRefresh = useCallback(
     (
       ctrl: ReturnType<typeof createBotChatController>,
-      hostId: string,
+      hostId: string | undefined,
       botId: string,
       sessionId: string,
       res: { runId?: string; resolvedAttentionId?: string },
@@ -486,7 +486,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
         void ctrl
           .loadPage(botId, sessionId)
           .then((page) => {
-            if (activeHostRef.current?.hostId !== hostId) return;
+            if (activeHostRef.current?.hostId !== hostId || chatCtrlRef.current !== ctrl) return;
             nextBeforeSeqRef.current[sessionId] = page.nextBeforeSeq;
             setHasMoreBySession((prev) => ({ ...prev, [sessionId]: page.hasMore }));
             const hydratedMessages =
@@ -510,7 +510,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
           });
       }, 350);
     },
-    [activeHostRef, nextBeforeSeqRef, registerRunTarget, setHasMoreBySession, setProjectedSessionMessages],
+    [activeHostRef, chatCtrlRef, nextBeforeSeqRef, registerRunTarget, setHasMoreBySession, setProjectedSessionMessages],
   );
 
   const flushHostOutbox = useCallback(
@@ -688,9 +688,7 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
         }));
         throw err;
       }
-      if (hostId) {
-        registerSentRunAndRefresh(ctrl, hostId, botId, sessionId, res, localUriById);
-      }
+      registerSentRunAndRefresh(ctrl, hostId, botId, sessionId, res, localUriById);
     },
     [
       activeHostRef,

@@ -690,4 +690,80 @@ describe('TideHand Cloudflare Workers + DO Hibernation Relay', () => {
     expect(polled.status).toBe('pending');
     expect(polled.hostNonce).toBe(hostNonce);
   });
+
+  it('prevents cross-host short-code overwrite, emits nosniff, and supports /v1/pair/cancel', async () => {
+    const hostA = `host-short-a-${crypto.randomUUID()}`;
+    const hostB = `host-short-b-${crypto.randomUUID()}`;
+    const regA = await SELF.fetch('https://relay-staging.tidehand.app/v1/hosts/register', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(await createEd25519HostProof(hostA)),
+    });
+    const { hostToken: tokenA } = (await regA.json()) as { hostToken: string };
+    const regB = await SELF.fetch('https://relay-staging.tidehand.app/v1/hosts/register', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(await createEd25519HostProof(hostB)),
+    });
+    const { hostToken: tokenB } = (await regB.json()) as { hostToken: string };
+
+    const joinHashA = await sha256Hex('join-code-a');
+    const joinHashB = await sha256Hex('join-code-b');
+    const lookupHash = await sha256Hex(`shared-short-lookup-${crypto.randomUUID()}`);
+    const shardKey = 'M';
+    const offerA = encodeBase64Url(new TextEncoder().encode('sealed-offer-host-a'));
+    const offerB = encodeBase64Url(new TextEncoder().encode('sealed-offer-host-b'));
+
+    const createA = await SELF.fetch('https://relay-staging.tidehand.app/v1/pair/create', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${tokenA}` },
+      body: JSON.stringify({
+        joinCodeHash: joinHashA,
+        ttlMs: 120_000,
+        shortCodeShardKey: shardKey,
+        shortCodeLookupHash: lookupHash,
+        sealedOffer: offerA,
+      }),
+    });
+    expect(createA.status).toBe(200);
+
+    // Host B must be rejected with 409 SHORT_CODE_CONFLICT and cannot overwrite Host A's offer.
+    const createB = await SELF.fetch('https://relay-staging.tidehand.app/v1/pair/create', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${tokenB}` },
+      body: JSON.stringify({
+        joinCodeHash: joinHashB,
+        ttlMs: 120_000,
+        shortCodeShardKey: shardKey,
+        shortCodeLookupHash: lookupHash,
+        sealedOffer: offerB,
+      }),
+    });
+    expect(createB.status).toBe(409);
+
+    const resolveRes = await SELF.fetch('https://relay-staging.tidehand.app/v1/pair/short/resolve', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ shardKey, lookupHash }),
+    });
+    expect(resolveRes.status).toBe(200);
+    expect(resolveRes.headers.get('x-content-type-options')).toBe('nosniff');
+    const resolvedBody = (await resolveRes.json()) as { sealedOffer: string };
+    expect(resolvedBody.sealedOffer).toBe(offerA);
+
+    // Host A cancels its pairing code, deleting the short code from the index shard.
+    const cancelA = await SELF.fetch('https://relay-staging.tidehand.app/v1/pair/cancel', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${tokenA}` },
+      body: JSON.stringify({ joinCodeHash: joinHashA }),
+    });
+    expect(cancelA.status).toBe(200);
+
+    const resolveAfterCancel = await SELF.fetch('https://relay-staging.tidehand.app/v1/pair/short/resolve', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ shardKey, lookupHash }),
+    });
+    expect(resolveAfterCancel.status).toBe(400);
+  });
 });

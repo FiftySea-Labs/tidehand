@@ -52,7 +52,10 @@ export interface DemoFixtureSet {
   inboxItems: UnifiedInboxItem[];
   resolvedInboxItems: ResolvedInboxItem[];
   usageSummary: MobileUsageSummary;
-  usageBreakdown: MobileUsageBreakdownRow[];
+  usageBreakdown: {
+    model: MobileUsageBreakdownRow[];
+    executor: MobileUsageBreakdownRow[];
+  };
   usageQuotas: MobileUsageQuotasResult;
   mcpServers: MobileMcpServerSummary[];
   skills: MobileSkillSummary[];
@@ -320,7 +323,7 @@ export function buildDemoFixtures(language: MobileLanguage, baseNow = Date.now()
       permissionPolicy: 'workspace_auto',
       allowWebSearch: true,
       allowShell: false,
-      latestRunStatus: 'completed',
+      latestRunStatus: 'succeeded',
       latestRunAt: baseNow - 3 * hour,
       latestRunId: 'demo-frun-prev-1',
       updatedAt: baseNow - 3 * hour,
@@ -401,7 +404,7 @@ export function buildDemoFixtures(language: MobileLanguage, baseNow = Date.now()
     'demo-flow-digest': [
       {
         id: 'demo-frun-prev-1',
-        status: 'completed',
+        status: 'succeeded',
         createdAt: baseNow - 3 * hour,
         startedAt: baseNow - 3 * hour,
         endedAt: baseNow - 3 * hour + 12_000,
@@ -411,7 +414,7 @@ export function buildDemoFixtures(language: MobileLanguage, baseNow = Date.now()
         steps: (flows[0]?.steps ?? []).map((s) => ({
           id: s.id,
           title: s.title,
-          status: 'completed',
+          status: 'succeeded',
           summary: tMobile(language, 'mobile.demo.flowRunStepDone'),
         })),
       },
@@ -575,32 +578,55 @@ export function buildDemoFixtures(language: MobileLanguage, baseNow = Date.now()
     },
   };
 
-  const usageBreakdown: MobileUsageBreakdownRow[] = [
-    {
-      key: 'demo-bot-brief',
-      label: tMobile(language, 'mobile.demo.usageBriefLabel'),
-      tokens: 82_300,
-      apiCostUsd: 0.19,
-      runs: 11,
-      sharePercent: 44.7,
-    },
-    {
-      key: 'demo-bot-review',
-      label: tMobile(language, 'mobile.demo.usageReviewLabel'),
-      tokens: 66_200,
-      apiCostUsd: 0.16,
-      runs: 8,
-      sharePercent: 35.9,
-    },
-    {
-      key: 'demo-flow-digest',
-      label: tMobile(language, 'mobile.demo.usageDigestLabel'),
-      tokens: 35_700,
-      apiCostUsd: 0.07,
-      runs: 5,
-      sharePercent: 19.4,
-    },
-  ];
+  const usageBreakdown: {
+    model: MobileUsageBreakdownRow[];
+    executor: MobileUsageBreakdownRow[];
+  } = {
+    model: [
+      {
+        key: 'claude-sonnet-4',
+        label: 'Claude Sonnet 4',
+        tokens: 138_400,
+        apiCostUsd: 0.34,
+        runs: 17,
+        sharePercent: 75.1,
+      },
+      {
+        key: 'gpt-4.1-mini',
+        label: 'GPT-4.1 mini',
+        tokens: 45_800,
+        apiCostUsd: 0.08,
+        runs: 7,
+        sharePercent: 24.9,
+      },
+    ],
+    executor: [
+      {
+        key: 'demo-bot-brief',
+        label: tMobile(language, 'mobile.demo.usageBriefLabel'),
+        tokens: 82_300,
+        apiCostUsd: 0.19,
+        runs: 11,
+        sharePercent: 44.7,
+      },
+      {
+        key: 'demo-bot-review',
+        label: tMobile(language, 'mobile.demo.usageReviewLabel'),
+        tokens: 66_200,
+        apiCostUsd: 0.16,
+        runs: 8,
+        sharePercent: 35.9,
+      },
+      {
+        key: 'demo-flow-digest',
+        label: tMobile(language, 'mobile.demo.usageDigestLabel'),
+        tokens: 35_700,
+        apiCostUsd: 0.07,
+        runs: 5,
+        sharePercent: 19.4,
+      },
+    ],
+  };
 
   const usageQuotas: MobileUsageQuotasResult = {
     scope: 'owner',

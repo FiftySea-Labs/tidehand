@@ -13,7 +13,6 @@ import {
   isValidRelayHostId,
   MAX_ADMIT_BATCH_PEERS,
   MAX_FRAME_BYTES,
-  MAX_SEALED_SHORT_OFFER_BYTES,
   MAX_WEBHOOK_EXTRA_HEADERS,
   OFFICIAL_WEBHOOK_DAILY_QUOTA,
   OFFICIAL_WEBHOOK_INBOX_MAX_BYTES,
@@ -47,6 +46,7 @@ import {
   verifyEd25519HostRegistration,
   verifyEd25519WebhookSealKeyRegistration,
 } from './auth';
+import { deleteShortCodeShardOffer, parseShortCodeCreateInput, registerShortCodeShardOffer } from './short-code-client';
 import { RelayHostStorage, type PendingPairPublicView, type StoredPeer } from './storage';
 import {
   INTERNAL_HOST_ID_HEADER,
@@ -373,21 +373,7 @@ export class RelayHostHub extends DurableObject<Env> {
         if (!RELAY_TOKEN_HASH_PATTERN.test(joinCodeHash)) {
           throw new RelayHttpError(400, 'INVALID_INPUT', 'joinCodeHash must be 64-char sha256 hex');
         }
-        const shortShard =
-          typeof body.shortCodeShardKey === 'string' ? body.shortCodeShardKey.trim().toUpperCase() : '';
-        const shortLookup =
-          typeof body.shortCodeLookupHash === 'string' ? body.shortCodeLookupHash.trim().toLowerCase() : '';
-        const sealedOffer = typeof body.sealedOffer === 'string' ? body.sealedOffer.trim() : '';
-        const hasShort = Boolean(shortShard || shortLookup || sealedOffer);
-        if (
-          hasShort &&
-          (!/^[0-9A-HJKMNP-TV-Z]$/.test(shortShard) ||
-            !RELAY_TOKEN_HASH_PATTERN.test(shortLookup) ||
-            !sealedOffer ||
-            sealedOffer.length > MAX_SEALED_SHORT_OFFER_BYTES)
-        ) {
-          throw new RelayHttpError(400, 'INVALID_INPUT', 'invalid short code offer');
-        }
+        const shortCode = parseShortCodeCreateInput(body);
         if (this.storage.countActiveJoinCodes(now) >= MAX_ACTIVE_JOIN_CODES) {
           throw new RelayHttpError(429, 'RATE_LIMITED', 'too many active join codes', 30);
         }
@@ -397,21 +383,33 @@ export class RelayHostHub extends DurableObject<Env> {
         this.storage.insertJoinCode(
           joinCodeHash,
           expiresAt,
-          hasShort ? { shardKey: shortShard, lookupHash: shortLookup } : undefined,
+          shortCode ? { shardKey: shortCode.shardKey, lookupHash: shortCode.lookupHash } : undefined,
         );
-        if (hasShort && this.env.PAIR_CODE_INDEX) {
-          const indexStub = this.env.PAIR_CODE_INDEX.get(this.env.PAIR_CODE_INDEX.idFromName(`shard-${shortShard}`));
-          const regRes = await indexStub.fetch('https://internal/internal/short-code/register', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ lookupHash: shortLookup, hostId, sealedOffer, expiresAt }),
-          });
-          if (!regRes.ok) {
-            throw new RelayHttpError(502, 'SHORT_CODE_REGISTER_FAILED');
+        if (shortCode) {
+          try {
+            await registerShortCodeShardOffer(this.env, hostId, shortCode, expiresAt);
+          } catch (err) {
+            this.storage.deleteJoinCode(joinCodeHash);
+            throw err;
           }
         }
         await this.scheduleExpiryAlarm();
         return jsonResponse(200, { expiresAt });
+      }
+
+      if (method === 'POST' && pathname === '/v1/pair/cancel') {
+        await this.requireHost(request, hostId);
+        const now = Date.now();
+        for (const expiredId of this.storage.pruneExpired(now)) this.wakePollers(expiredId);
+
+        const body = await readJsonBody(request);
+        const joinCodeHash = typeof body.joinCodeHash === 'string' ? body.joinCodeHash.trim().toLowerCase() : '';
+        if (!RELAY_TOKEN_HASH_PATTERN.test(joinCodeHash)) {
+          throw new RelayHttpError(400, 'INVALID_INPUT', 'joinCodeHash must be 64-char sha256 hex');
+        }
+        const removed = this.storage.deleteJoinCode(joinCodeHash);
+        await deleteShortCodeShardOffer(this.env, hostId, removed.shortCode);
+        return jsonResponse(200, { ok: true });
       }
 
       if (method === 'POST' && pathname === '/v1/pair/submit') {
@@ -438,18 +436,7 @@ export class RelayHostHub extends DurableObject<Env> {
 
         const codeHash = await sha256Hex(joinCode);
         const consumed = this.storage.consumeJoinCode(codeHash, now);
-        if (consumed.shortCode && this.env.PAIR_CODE_INDEX) {
-          const indexStub = this.env.PAIR_CODE_INDEX.get(
-            this.env.PAIR_CODE_INDEX.idFromName(`shard-${consumed.shortCode.shardKey}`),
-          );
-          await indexStub
-            .fetch('https://internal/internal/short-code/delete', {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({ lookupHash: consumed.shortCode.lookupHash }),
-            })
-            .catch(() => {});
-        }
+        await deleteShortCodeShardOffer(this.env, hostId, consumed.shortCode);
         if (consumed.status === 'invalid') throw new RelayHttpError(400, 'PAIR_CODE_INVALID');
         if (consumed.status === 'expired') throw new RelayHttpError(410, 'PAIR_EXPIRED');
 

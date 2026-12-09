@@ -1167,17 +1167,23 @@ export function createRemoteService(options: RemoteServiceOptions) {
         margin: 0,
         color: { dark: '#111111', light: '#ffffff' },
       });
+      const shortCodeAvailable = started.relayRegistered || Boolean(lanServer?.lanHint);
       const { shortCodeScope, shortCodeEndpointHint } = resolveShortCodeScopeMeta(
         settings.relayMode,
         relayHttpUrl,
         lanServer?.lanHint,
+        started.relayRegistered,
       );
       return {
         codeId: started.codeId,
         pairUri: started.pairUri,
-        shortCode: started.shortCode,
-        shortCodeScope,
-        ...(shortCodeEndpointHint ? { shortCodeEndpointHint } : {}),
+        ...(shortCodeAvailable
+          ? {
+              shortCode: started.shortCode,
+              shortCodeScope,
+              ...(shortCodeEndpointHint ? { shortCodeEndpointHint } : {}),
+            }
+          : {}),
         qrSvg,
         expiresAt: started.expiresAt,
       };

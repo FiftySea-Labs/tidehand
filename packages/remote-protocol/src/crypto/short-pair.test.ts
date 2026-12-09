@@ -129,4 +129,26 @@ describe('short-pair cryptography & Commit-Reveal SAS', () => {
     assert.equal(verifyShortPairCommit(nobleCryptoProvider, 'host-1234', attackerPubKey, hostNonce, commitH), false);
     assert.equal(verifyShortPairCommit(nobleCryptoProvider, 'host-1234', hostPubKey, fakeNonce, commitH), false);
   });
+
+  it('rejects sealed offers with malformed lanHint values', () => {
+    const normalized = normalizeShortPairCode('K7M9-P4X2')!;
+    const lookup = deriveShortPairLookupHash(nodeCryptoProvider, normalized);
+    const offerKey = deriveShortPairOfferKey(nodeCryptoProvider, normalized, lookup);
+    const hostPubKey = encodeBase64Url(nodeCryptoProvider.ed25519PublicKey(nodeCryptoProvider.randomBytes(32)));
+    const hostNonce = encodeBase64Url(nodeCryptoProvider.randomBytes(32));
+    const commitH = computeShortPairCommit(nodeCryptoProvider, 'host-lan-check', hostPubKey, hostNonce);
+
+    const badOffer: ShortPairOfferPayload = {
+      v: 1,
+      hostId: 'host-lan-check',
+      hostPubKey,
+      relayUrl: 'https://relay.tidehand.app',
+      lanHint: 'http://user:pass@192.168.1.5:49218',
+      joinCode: encodeBase64Url(nodeCryptoProvider.randomBytes(32)),
+      commitH,
+      expiresAt: Date.now() + 300_000,
+    };
+    const sealed = sealShortPairOffer(nodeCryptoProvider, offerKey, badOffer);
+    assert.equal(openShortPairOffer(nobleCryptoProvider, offerKey, sealed), null);
+  });
 });

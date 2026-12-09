@@ -46,6 +46,8 @@ export interface LanServerOptions {
     platform: string;
     devicePubKey: string;
     proof: string;
+    mode?: 'qr' | 'short_code';
+    deviceNonce?: string;
     createdAt: number;
     expiresAt: number;
   }) => Promise<unknown>;

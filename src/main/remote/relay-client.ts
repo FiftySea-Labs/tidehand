@@ -783,6 +783,9 @@ export function createHostRelayClient(options: HostRelayClientOptions) {
           : {}),
       });
     },
+    async cancelJoinCode(joinCodeHash: string) {
+      await relayPost('/v1/pair/cancel', { joinCodeHash });
+    },
     async revealHostNonce(requestId: string, hostNonce: string) {
       await relayPost('/v1/pair/reveal', { requestId, hostNonce });
     },

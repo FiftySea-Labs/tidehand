@@ -131,6 +131,12 @@ export class RelayPairingExchange {
     }
     const clampedTtl = Math.min(Math.max(ttlMs, 10_000), DEFAULT_PAIR_TTL_MS);
     const expiresAt = this.now() + clampedTtl;
+    if (shortCode) {
+      const existingShort = this.shortCodes.get(shortCode.lookupHash);
+      if (existingShort && existingShort.hostId !== hostId && this.now() < existingShort.expiresAt) {
+        throw new RelayHttpError(409, 'SHORT_CODE_CONFLICT', 'short code already registered by another host');
+      }
+    }
     this.joinCodes.set(joinCodeHash, {
       codeHash: joinCodeHash,
       hostId,
@@ -155,7 +161,10 @@ export class RelayPairingExchange {
     if (entry && entry.hostId === hostId) {
       this.joinCodes.delete(joinCodeHash);
       if (entry.shortCodeLookupHash) {
-        this.shortCodes.delete(entry.shortCodeLookupHash);
+        const shortEntry = this.shortCodes.get(entry.shortCodeLookupHash);
+        if (shortEntry && shortEntry.hostId === hostId) {
+          this.shortCodes.delete(entry.shortCodeLookupHash);
+        }
       }
     }
   }
@@ -211,14 +220,22 @@ export class RelayPairingExchange {
     }
     if (this.now() >= matchedCode.expiresAt) {
       this.joinCodes.delete(codeHash);
-      if (matchedCode.shortCodeLookupHash) this.shortCodes.delete(matchedCode.shortCodeLookupHash);
+      if (matchedCode.shortCodeLookupHash) {
+        const shortEntry = this.shortCodes.get(matchedCode.shortCodeLookupHash);
+        if (shortEntry && shortEntry.hostId === hostId) {
+          this.shortCodes.delete(matchedCode.shortCodeLookupHash);
+        }
+      }
       throw new RelayHttpError(410, 'PAIR_EXPIRED');
     }
 
     // Consume one-shot join code and any linked short code immediately so it cannot be replayed.
     this.joinCodes.delete(codeHash);
     if (matchedCode.shortCodeLookupHash) {
-      this.shortCodes.delete(matchedCode.shortCodeLookupHash);
+      const shortEntry = this.shortCodes.get(matchedCode.shortCodeLookupHash);
+      if (shortEntry && shortEntry.hostId === hostId) {
+        this.shortCodes.delete(matchedCode.shortCodeLookupHash);
+      }
     }
 
     let pendingForHost = 0;

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { RemoteProtocolError, type UnifiedInboxSnapshot } from '@tidehand/remote-protocol';
+import { isTerminalRunStatus, RemoteProtocolError, type UnifiedInboxSnapshot } from '@tidehand/remote-protocol';
+import { createBotChatController } from '../bots/botChatStore';
 import { createDemoRpcHandle } from './demoEngine';
 import { DEMO_HOST_ID } from './demoFixtures';
 
@@ -22,6 +23,12 @@ describe('Mobile Demo Mode offline RPC simulator', () => {
       const summary = await handle.rpc.invoke<{ totals?: { totalTokens?: number } }>('usage.summary', { range: '7d' });
       assert.ok(typeof summary.totals?.totalTokens === 'number' && summary.totals.totalTokens > 0);
 
+      const breakdown = await handle.rpc.invoke<{ model: unknown[]; executor: unknown[] }>('usage.breakdown', {
+        range: '7d',
+      });
+      assert.ok(Array.isArray(breakdown.model) && breakdown.model.length > 0);
+      assert.ok(Array.isArray(breakdown.executor) && breakdown.executor.length > 0);
+
       const skills = await handle.rpc.invoke<unknown[]>('skills.list', {});
       assert.ok(Array.isArray(skills) && skills.length > 0);
 
@@ -40,8 +47,9 @@ describe('Mobile Demo Mode offline RPC simulator', () => {
     }
   });
 
-  it('streams interactive BOT responses and appends user/assistant messages in memory', async () => {
+  it('streams interactive BOT responses through BotChatController with canonical reducer events', async () => {
     const handle = createDemoRpcHandle('en');
+    const chatCtrl = createBotChatController(handle.rpc);
     const seenEvents: string[] = [];
     let settledResolve!: () => void;
     const settledPromise = new Promise<void>((resolve) => {
@@ -60,27 +68,66 @@ describe('Mobile Demo Mode offline RPC simulator', () => {
       const sessionId = handle.getFixtures().conversationsByBot[botId]![0]!.id;
       const beforeCount = handle.getFixtures().messagesBySession[sessionId]!.length;
 
-      const sent = await handle.rpc.invoke<{ runId: string }>('conversations.send', {
+      const sent = await chatCtrl.sendMessage({
         botId,
         sessionId,
         text: 'Summarize today',
+        requestId: 'req-demo-1',
       });
-      assert.ok(sent.runId.startsWith('demo-run-'));
+      assert.ok(sent.runId?.startsWith('demo-run-'));
 
       await settledPromise;
-      assert.ok(seenEvents.includes('run.started'));
-      assert.ok(seenEvents.includes('reasoning.delta'));
-      assert.ok(seenEvents.includes('tool.start'));
-      assert.ok(seenEvents.includes('tool.end'));
-      assert.ok(seenEvents.includes('text.delta'));
+      assert.ok(seenEvents.includes('started'));
+      assert.ok(seenEvents.includes('reasoning_delta'));
+      assert.ok(seenEvents.includes('tool_start'));
+      assert.ok(seenEvents.includes('tool_end'));
+      assert.ok(seenEvents.includes('delta'));
       assert.ok(seenEvents.includes('settled'));
+
+      const stream = chatCtrl.getActiveRun(sent.runId!);
+      assert.ok(stream);
+      assert.equal(stream.status, 'succeeded');
+      assert.equal(isTerminalRunStatus(stream.status), true);
+      assert.ok(stream.reasoningText.length > 0);
+      assert.ok(stream.steps.length === 1 && stream.steps[0]?.status === 'confirmed');
+      assert.ok(stream.text.length > 0);
 
       const afterMessages = handle.getFixtures().messagesBySession[sessionId]!;
       assert.equal(afterMessages.length, beforeCount + 2);
       assert.equal(afterMessages.at(-2)?.role, 'user');
+      assert.equal(afterMessages.at(-2)?.requestId, 'req-demo-1');
       assert.equal(afterMessages.at(-1)?.role, 'assistant');
     } finally {
       off();
+      chatCtrl.dispose();
+      handle.close();
+    }
+  });
+
+  it('streams Flow dag_steps into BotChatController and settles with canonical succeeded status', async () => {
+    const handle = createDemoRpcHandle('en');
+    const chatCtrl = createBotChatController(handle.rpc);
+    let settledResolve!: () => void;
+    const settledPromise = new Promise<void>((resolve) => {
+      settledResolve = resolve;
+    });
+    const off = handle.rpc.onTopicEvent((ev) => {
+      if (ev.topic.startsWith('run:') && ev.type === 'settled') settledResolve();
+    });
+    try {
+      const flowId = handle.getFixtures().flows[1]!.id;
+      const started = await handle.rpc.invoke<{ runId: string }>('flows.run', { flowId });
+      assert.ok(started.runId.startsWith('demo-frun-'));
+      await settledPromise;
+      const stream = chatCtrl.getActiveRun(started.runId);
+      assert.ok(stream);
+      assert.equal(stream.status, 'succeeded');
+      assert.equal(isTerminalRunStatus(stream.status), true);
+      assert.ok(stream.stepResults && Object.keys(stream.stepResults).length >= 3);
+      assert.equal(handle.getFixtures().flows.find((f) => f.id === flowId)?.latestRunStatus, 'succeeded');
+    } finally {
+      off();
+      chatCtrl.dispose();
       handle.close();
     }
   });
@@ -117,9 +164,10 @@ describe('Mobile Demo Mode offline RPC simulator', () => {
       const dismissible = handle.getInboxSnapshot().items.find((i) => i.group === 'suggest');
       assert.ok(dismissible);
 
-      const dismissRes = await handle.rpc.invoke<{ undoToken?: string }>('inbox.dismiss', {
+      const dismissRes = await handle.rpc.invoke<{ dismissedIds: string[]; undoToken?: string }>('inbox.dismiss', {
         itemIds: [dismissible.id],
       });
+      assert.deepEqual(dismissRes.dismissedIds, [dismissible.id]);
       assert.ok(dismissRes.undoToken);
       assert.equal(
         handle.getInboxSnapshot().items.some((i) => i.id === dismissible.id),
@@ -127,6 +175,21 @@ describe('Mobile Demo Mode offline RPC simulator', () => {
       );
 
       await handle.rpc.invoke('inbox.undo', { undoToken: dismissRes.undoToken });
+      assert.equal(
+        handle.getInboxSnapshot().items.some((i) => i.id === dismissible.id),
+        true,
+      );
+
+      // Flow optimization suggestion dismiss & undo path used by Inbox UI.
+      const retroDismiss = await handle.rpc.invoke<{ undoToken?: string }>('flows.retrospective.dismiss', {
+        suggestionId: dismissible.ref,
+      });
+      assert.ok(retroDismiss.undoToken);
+      assert.equal(
+        handle.getInboxSnapshot().items.some((i) => i.id === dismissible.id),
+        false,
+      );
+      await handle.rpc.invoke('flows.retrospective.undo', { undoToken: retroDismiss.undoToken });
       assert.equal(
         handle.getInboxSnapshot().items.some((i) => i.id === dismissible.id),
         true,

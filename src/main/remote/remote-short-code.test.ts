@@ -12,7 +12,7 @@ import {
 } from '@tidehand/remote-protocol';
 import { nobleCryptoProvider } from '@tidehand/remote-protocol/noble';
 import { nodeCryptoProvider } from '@tidehand/remote-protocol/node';
-import { executeShortCodePairingSubmission } from '@tidehand/remote-client';
+import { executeShortCodePairingSubmission, normalizeShortResolveEndpoint } from '@tidehand/remote-client';
 import { startRelayServer } from '@tidehand/remote-relay';
 import type { Item, Store } from '../../shared/host';
 import { createRemoteDeviceStore } from './devices';
@@ -312,5 +312,154 @@ describe('short pairing code end-to-end Commit-Reveal SAS flow', () => {
     );
     assert.equal(displayedVerifyCode, false);
     assert.equal(deriveShortPairShardKey(normalized), 'K');
+  });
+
+  it('validates short-code resolve endpoints and rejects public cleartext or malformed URLs', () => {
+    assert.equal(normalizeShortResolveEndpoint('https://relay.example.com/'), 'https://relay.example.com');
+    assert.equal(normalizeShortResolveEndpoint('relay.example.com'), 'https://relay.example.com');
+    assert.equal(normalizeShortResolveEndpoint('192.168.1.10:49218'), 'http://192.168.1.10:49218');
+    assert.equal(normalizeShortResolveEndpoint('http://127.0.0.1:49218'), 'http://127.0.0.1:49218');
+    assert.equal(normalizeShortResolveEndpoint('http://100.64.0.1:49218'), 'http://100.64.0.1:49218');
+    assert.equal(normalizeShortResolveEndpoint('http://my-mac.ts.net:49218'), 'http://my-mac.ts.net:49218');
+    assert.equal(normalizeShortResolveEndpoint('http://my-mac.local:49218'), 'http://my-mac.local:49218');
+
+    for (const invalid of [
+      'http://evil.example.com',
+      'http://8.8.8.8:49218',
+      '8.8.8.8:49218',
+      'https://user:pass@relay.example.com',
+      'https://relay.example.com/custom-path',
+      'https://relay.example.com/?a=1',
+      'javascript:alert(1)',
+      'not a url',
+    ]) {
+      assert.throws(
+        () => normalizeShortResolveEndpoint(invalid),
+        (err: unknown) => err instanceof RemoteProtocolError && err.code === 'INVALID_RELAY_URL',
+        `Expected INVALID_RELAY_URL for ${invalid}`,
+      );
+    }
+  });
+
+  it('maps outer AbortSignal cancellation during long-poll to PAIR_CANCELLED', async () => {
+    const code = 'K7M9-P4X2';
+    const normalized = normalizeShortPairCode(code)!;
+    const lookupHash = deriveShortPairLookupHash(nodeCryptoProvider, normalized);
+    const offerKey = deriveShortPairOfferKey(nodeCryptoProvider, normalized, lookupHash);
+    const hostPubKey = encodeBase64Url(nodeCryptoProvider.ed25519PublicKey(nodeCryptoProvider.randomBytes(32)));
+    const hostNonce = encodeBase64Url(nodeCryptoProvider.randomBytes(32));
+    const commitH = computeShortPairCommit(nodeCryptoProvider, 'host-cancel-test', hostPubKey, hostNonce);
+    const sealedOffer = sealShortPairOffer(nodeCryptoProvider, offerKey, {
+      v: 1,
+      hostId: 'host-cancel-test',
+      hostPubKey,
+      relayUrl: 'https://relay.tidehand.app',
+      joinCode: encodeBase64Url(nodeCryptoProvider.randomBytes(32)),
+      commitH,
+      expiresAt: Date.now() + 300_000,
+    });
+
+    const abort = new AbortController();
+    const fakeFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/v1/pair/short/resolve')) {
+        return new Response(JSON.stringify({ sealedOffer, expiresAt: Date.now() + 300_000 }), { status: 200 });
+      }
+      if (url.endsWith('/v1/pair/submit')) {
+        return new Response(
+          JSON.stringify({ requestId: 'req-cancel', pollToken: 'tok-cancel', expiresAt: Date.now() + 300_000 }),
+          { status: 202 },
+        );
+      }
+      if (url.includes('/v1/pair/poll/req-cancel')) {
+        setTimeout(() => abort.abort(), 20);
+        return await new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            'abort',
+            () => reject(Object.assign(new Error('Aborted'), { name: 'AbortError' })),
+            { once: true },
+          );
+        });
+      }
+      return new Response('{}', { status: 404 });
+    };
+
+    await assert.rejects(
+      () =>
+        executeShortCodePairingSubmission({
+          crypto: nobleCryptoProvider,
+          shortCode: code,
+          resolveEndpoints: ['https://relay.tidehand.app'],
+          deviceName: 'Cancel iPhone',
+          platform: 'ios',
+          signal: abort.signal,
+          fetchImpl: fakeFetch,
+        }),
+      (err: unknown) => err instanceof RemoteProtocolError && err.code === 'PAIR_CANCELLED',
+    );
+  });
+
+  it('prevents cross-host short-code overwrite and supports /v1/pair/cancel on Node relay', async () => {
+    const relay = await startRelayServer({ port: 0, host: '127.0.0.1' });
+    try {
+      const regA = await fetch(`${relay.httpUrl}/v1/hosts/register`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ hostId: 'host-alpha-1' }),
+      });
+      const { hostToken: tokenA } = (await regA.json()) as { hostToken: string };
+      const regB = await fetch(`${relay.httpUrl}/v1/hosts/register`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ hostId: 'host-beta-2' }),
+      });
+      const { hostToken: tokenB } = (await regB.json()) as { hostToken: string };
+
+      const lookupHash = deriveShortPairLookupHash(nodeCryptoProvider, 'K7M9P4X2');
+      const joinHashA = 'a'.repeat(64);
+      const joinHashB = 'b'.repeat(64);
+
+      const createA = await fetch(`${relay.httpUrl}/v1/pair/create`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${tokenA}` },
+        body: JSON.stringify({
+          joinCodeHash: joinHashA,
+          ttlMs: 120_000,
+          shortCodeLookupHash: lookupHash,
+          sealedOffer: 'offer-host-a',
+        }),
+      });
+      assert.equal(createA.status, 200);
+
+      // Host B attempting to overwrite Host A's active short code must be rejected with 409.
+      const createB = await fetch(`${relay.httpUrl}/v1/pair/create`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${tokenB}` },
+        body: JSON.stringify({
+          joinCodeHash: joinHashB,
+          ttlMs: 120_000,
+          shortCodeLookupHash: lookupHash,
+          sealedOffer: 'offer-host-b',
+        }),
+      });
+      assert.equal(createB.status, 409);
+
+      // Host A cancelling its join code removes the short code cleanly.
+      const cancelA = await fetch(`${relay.httpUrl}/v1/pair/cancel`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${tokenA}` },
+        body: JSON.stringify({ joinCodeHash: joinHashA }),
+      });
+      assert.equal(cancelA.status, 200);
+
+      const afterCancel = await fetch(`${relay.httpUrl}/v1/pair/short/resolve`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ shardKey: 'K', lookupHash }),
+      });
+      assert.equal(afterCancel.status, 400);
+    } finally {
+      await relay.close();
+    }
   });
 });

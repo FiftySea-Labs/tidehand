@@ -224,11 +224,18 @@ export function openShortPairOffer(
   const hostId = typeof raw.hostId === 'string' ? raw.hostId.trim() : '';
   const hostPubKey = typeof raw.hostPubKey === 'string' ? raw.hostPubKey.trim() : '';
   const relayUrl = typeof raw.relayUrl === 'string' ? raw.relayUrl.trim() : '';
-  const lanHint = typeof raw.lanHint === 'string' && raw.lanHint.trim() ? raw.lanHint.trim() : undefined;
+  const rawLanHint = typeof raw.lanHint === 'string' && raw.lanHint.trim() ? raw.lanHint.trim() : undefined;
   const rawDirectUrl = typeof raw.directUrl === 'string' && raw.directUrl.trim() ? raw.directUrl.trim() : undefined;
   const joinCode = typeof raw.joinCode === 'string' ? raw.joinCode.trim() : '';
   const commitH = typeof raw.commitH === 'string' ? raw.commitH.trim().toLowerCase() : '';
   const expiresAt = typeof raw.expiresAt === 'number' && Number.isFinite(raw.expiresAt) ? raw.expiresAt : 0;
+
+  let lanHint: string | undefined;
+  if (rawLanHint) {
+    const normalizedLan = normalizeDirectEndpointHint(rawLanHint);
+    if (!normalizedLan) return null;
+    lanHint = normalizedLan;
+  }
 
   let directUrl: string | undefined;
   if (rawDirectUrl) {

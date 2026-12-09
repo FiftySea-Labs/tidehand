@@ -360,6 +360,18 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
         return;
       }
 
+      if (method === 'POST' && route.kind === 'pair_cancel') {
+        const host = requireHost(req);
+        const body = await readJsonBody(req);
+        const joinCodeHash = typeof body.joinCodeHash === 'string' ? body.joinCodeHash.trim().toLowerCase() : '';
+        if (!RELAY_TOKEN_HASH_PATTERN.test(joinCodeHash)) {
+          throw new RelayHttpError(400, 'INVALID_INPUT', 'joinCodeHash must be 64-char sha256 hex');
+        }
+        pairing.cancelJoinCode(host.hostId, joinCodeHash);
+        writeJson(res, 200, { ok: true });
+        return;
+      }
+
       if (method === 'POST' && route.kind === 'pair_short_resolve') {
         const body = await readJsonBody(req);
         const lookupHash = typeof body.lookupHash === 'string' ? body.lookupHash.trim().toLowerCase() : '';

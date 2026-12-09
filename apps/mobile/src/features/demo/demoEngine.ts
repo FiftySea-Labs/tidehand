@@ -1,5 +1,6 @@
 import {
   RemoteProtocolError,
+  type FlowStepExecutionState,
   type RemoteMessage,
   type RemoteRpcClient,
   type RemoteTopic,
@@ -93,7 +94,7 @@ export function createDemoRpcHandle(initialLanguage: MobileLanguage): DemoRpcHan
     return tMobile(language, 'mobile.demo.replyDefault', { preview });
   }
 
-  function startSimulatedBotRun(botId: string, sessionId: string, prompt: string): string {
+  function startSimulatedBotRun(botId: string, sessionId: string, prompt: string, requestId?: string): string {
     const runId = `demo-run-${++seqCounter}`;
     const userMsg: MobileChatMessage = {
       id: `demo-msg-u-${seqCounter}`,
@@ -101,6 +102,7 @@ export function createDemoRpcHandle(initialLanguage: MobileLanguage): DemoRpcHan
       role: 'user',
       text: prompt,
       createdAt: Date.now(),
+      ...(requestId ? { requestId } : {}),
     };
     const existing = fixtures.messagesBySession[sessionId] ?? [];
     fixtures.messagesBySession[sessionId] = [...existing, userMsg];
@@ -112,13 +114,13 @@ export function createDemoRpcHandle(initialLanguage: MobileLanguage): DemoRpcHan
 
     schedule(() => {
       if (cancelledRuns.has(runId)) return;
-      emitTopic(topic, 'run.started', { runId, botId, sessionId, status: 'running' }, ++runSeq);
+      emitTopic(topic, 'started', { runId, botId, sessionId, status: 'running' }, ++runSeq);
       emitTopic(
         topic,
-        'reasoning.delta',
+        'reasoning_delta',
         {
           runId,
-          delta: tMobile(language, 'mobile.demo.simThinking'),
+          text: tMobile(language, 'mobile.demo.simThinking'),
         },
         ++runSeq,
       );
@@ -128,11 +130,12 @@ export function createDemoRpcHandle(initialLanguage: MobileLanguage): DemoRpcHan
       if (cancelledRuns.has(runId)) return;
       emitTopic(
         topic,
-        'tool.start',
+        'tool_start',
         {
           runId,
-          toolCallId: `${runId}-tool-1`,
-          toolName: tMobile(language, 'mobile.demo.simToolName'),
+          stepId: `${runId}-tool-1`,
+          label: tMobile(language, 'mobile.demo.simToolName'),
+          status: 'running',
         },
         ++runSeq,
       );
@@ -142,11 +145,12 @@ export function createDemoRpcHandle(initialLanguage: MobileLanguage): DemoRpcHan
       if (cancelledRuns.has(runId)) return;
       emitTopic(
         topic,
-        'tool.end',
+        'tool_end',
         {
           runId,
-          toolCallId: `${runId}-tool-1`,
-          toolName: tMobile(language, 'mobile.demo.simToolName'),
+          stepId: `${runId}-tool-1`,
+          label: tMobile(language, 'mobile.demo.simToolName'),
+          status: 'confirmed',
           ok: true,
         },
         ++runSeq,
@@ -157,7 +161,7 @@ export function createDemoRpcHandle(initialLanguage: MobileLanguage): DemoRpcHan
     chunks.forEach((chunk) => {
       schedule(() => {
         if (cancelledRuns.has(runId)) return;
-        emitTopic(topic, 'text.delta', { runId, delta: chunk }, ++runSeq);
+        emitTopic(topic, 'delta', { runId, text: chunk }, ++runSeq);
       }, offsetMs);
       offsetMs += 55;
     });
@@ -179,7 +183,7 @@ export function createDemoRpcHandle(initialLanguage: MobileLanguage): DemoRpcHan
           : b,
       );
       refreshHostSummary();
-      emitTopic(topic, 'settled', { runId, status: 'completed', text: replyText }, ++runSeq);
+      emitTopic(topic, 'settled', { runId, status: 'succeeded', text: replyText }, ++runSeq);
     }, offsetMs + 90);
 
     return runId;
@@ -207,25 +211,31 @@ export function createDemoRpcHandle(initialLanguage: MobileLanguage): DemoRpcHan
     );
     emitTopic('flows:overview', 'flows.changed', { flowId, runId });
 
+    schedule(() => {
+      if (cancelledRuns.has(runId)) return;
+      emitTopic(topic, 'started', { runId, flowId, status: 'running' }, ++runSeq);
+    }, 60);
+
     steps.forEach((step, idx) => {
       schedule(
         () => {
           if (cancelledRuns.has(runId)) return;
-          const stepStates = steps.map((s, j) => ({
-            stepId: s.id,
-            id: s.id,
-            title: s.title,
-            status: j < idx ? 'completed' : j === idx ? 'running' : 'pending',
-          }));
+          const stepResults: Record<string, FlowStepExecutionState> = {};
+          for (let j = 0; j < steps.length; j += 1) {
+            const s = steps[j]!;
+            stepResults[s.id] = {
+              status: j < idx ? 'succeeded' : j === idx ? 'running' : 'pending',
+              required: true,
+            };
+          }
           emitTopic(
             topic,
-            'flow.step',
+            'dag_steps',
             {
               runId,
               flowId,
               stepId: step.id,
-              status: 'running',
-              stepStates,
+              stepResults,
             },
             ++runSeq,
           );
@@ -247,16 +257,24 @@ export function createDemoRpcHandle(initialLanguage: MobileLanguage): DemoRpcHan
           count: steps.length,
           seconds: ((endedAt - startedAt) / 1000).toFixed(1),
         });
+        const finalStepResults: Record<string, FlowStepExecutionState> = {};
+        for (const s of steps) {
+          finalStepResults[s.id] = {
+            status: 'succeeded',
+            required: true,
+            output: tMobile(language, 'mobile.demo.flowRunStepDone'),
+          };
+        }
         const completedRecord: MobileFlowRunRecord = {
           ...liveRecord,
-          status: 'completed',
+          status: 'succeeded',
           endedAt,
           updatedAt: endedAt,
           text: summaryText,
           steps: steps.map((s) => ({
             id: s.id,
             title: s.title,
-            status: 'completed',
+            status: 'succeeded',
             summary: tMobile(language, 'mobile.demo.flowRunStepDone'),
           })),
         };
@@ -268,7 +286,7 @@ export function createDemoRpcHandle(initialLanguage: MobileLanguage): DemoRpcHan
           f.id === flowId
             ? {
                 ...f,
-                latestRunStatus: 'completed',
+                latestRunStatus: 'succeeded',
                 latestRunAt: endedAt,
                 latestRunId: runId,
                 activeRunStatus: undefined,
@@ -277,7 +295,8 @@ export function createDemoRpcHandle(initialLanguage: MobileLanguage): DemoRpcHan
             : f,
         );
         refreshHostSummary();
-        emitTopic(topic, 'settled', { runId, status: 'completed', text: summaryText }, ++runSeq);
+        emitTopic(topic, 'dag_steps', { runId, flowId, stepResults: finalStepResults }, ++runSeq);
+        emitTopic(topic, 'settled', { runId, status: 'succeeded', text: summaryText }, ++runSeq);
         emitTopic('flows:overview', 'flows.changed', { flowId, runId });
       },
       360 + steps.length * 560,
@@ -399,8 +418,9 @@ export function createDemoRpcHandle(initialLanguage: MobileLanguage): DemoRpcHan
             ? rawInput.sessionId
             : (existingConvs[0]?.id ?? `demo-sess-${botId}`);
         const prompt = String(rawInput.text ?? '').trim();
-        const runId = startSimulatedBotRun(botId, sessionId, prompt);
-        return { runId, sessionId, status: 'running' } as T;
+        const requestId = typeof rawInput.requestId === 'string' && rawInput.requestId ? rawInput.requestId : undefined;
+        const runId = startSimulatedBotRun(botId, sessionId, prompt, requestId);
+        return { runId, sessionId, status: 'running', ...(requestId ? { requestId } : {}) } as T;
       }
 
       case 'runs.events':
@@ -620,9 +640,56 @@ export function createDemoRpcHandle(initialLanguage: MobileLanguage): DemoRpcHan
         const undoToken = dismissedIds.join(',');
         return {
           ok: true,
+          dismissedIds,
           dismissedCount: dismissedIds.length,
           undoToken: undoToken || undefined,
         } as T;
+      }
+
+      case 'flows.retrospective.dismiss': {
+        const suggestionId = String(rawInput.suggestionId ?? rawInput.id ?? '').trim();
+        const found = fixtures.inboxItems.find(
+          (item) =>
+            item.kind === 'flow_optimization' &&
+            (item.ref === suggestionId || item.payload.suggestionId === suggestionId),
+        );
+        if (found) {
+          dismissedCache.set(found.id, found);
+          fixtures.inboxItems = fixtures.inboxItems.filter((item) => item.id !== found.id);
+          fixtures.resolvedInboxItems = [
+            {
+              id: found.id,
+              kind: found.kind,
+              ref: found.ref,
+              status: 'dismissed',
+              title: found.title,
+              summary: found.summary,
+              entity: found.entity,
+              resolvedAt: Date.now(),
+              restorable: true,
+              hostId: DEMO_HOST_ID,
+              hostAlias,
+            },
+            ...fixtures.resolvedInboxItems,
+          ];
+          inboxRevision += 1;
+          emitTopic('attention:inbox', 'inbox.changed', { itemIds: [found.id] });
+          return { ok: true, undoToken: found.id } as T;
+        }
+        return { ok: true } as T;
+      }
+
+      case 'flows.retrospective.undo': {
+        const undoToken = String(rawInput.undoToken ?? '').trim();
+        const restored = undoToken ? dismissedCache.get(undoToken) : undefined;
+        if (restored) {
+          dismissedCache.delete(undoToken);
+          fixtures.inboxItems = [restored, ...fixtures.inboxItems];
+          fixtures.resolvedInboxItems = fixtures.resolvedInboxItems.filter((r) => r.id !== restored.id);
+          inboxRevision += 1;
+          emitTopic('attention:inbox', 'inbox.changed', { restoredCount: 1 });
+        }
+        return { kind: 'dismiss' } as T;
       }
 
       case 'inbox.undismiss':
@@ -794,6 +861,10 @@ export function createDemoRpcHandle(initialLanguage: MobileLanguage): DemoRpcHan
     getInboxSnapshot,
     setLanguage(next: MobileLanguage) {
       if (next === language) return;
+      for (const timer of activeTimers) clearTimeout(timer);
+      activeTimers.clear();
+      cancelledRuns.clear();
+      dismissedCache.clear();
       language = next;
       fixtures = buildDemoFixtures(next);
       inboxRevision += 1;

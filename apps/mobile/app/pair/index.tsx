@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
+  AppState,
   Image,
   Platform,
   Pressable,
@@ -33,7 +34,6 @@ import { PairOnboardingStepsCard } from '../../src/components/PairOnboardingStep
 import { PairQrScanner } from '../../src/components/PairQrScanner';
 import { Reicon } from '../../src/components/Reicon';
 import { useAdaptiveLayout } from '../../src/components/ResponsiveLayout';
-import { UpdateReadyBanner } from '../../src/components/UpdateReadyBanner';
 import { useRemoteActions } from '../../src/context/RemoteAppContext';
 import { resolveTabReturnAction } from '../../src/features/navigation/tabletShell';
 import { formatPairCountdown } from '../../src/features/pairing/pairCountdown';
@@ -70,6 +70,8 @@ function formatPairingError(language: MobileLanguage, errorCode?: string): strin
       return translateMobile(language, 'pairUnreachable');
     case 'PAIR_HOST_OFFLINE':
       return tMobile(language, 'mobile.pair.errorHostOffline');
+    case 'INVALID_RELAY_URL':
+      return tMobile(language, 'mobile.pair.errorInvalidCustomEndpoint');
     case 'RATE_LIMITED':
       return tMobile(language, 'mobile.pair.errorRateLimited');
     case 'SHORT_CODE_UNAVAILABLE':
@@ -99,6 +101,14 @@ export default function PairScreen() {
   const [codeSheetOpen, setCodeSheetOpen] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [appActive, setAppActive] = useState(() => AppState.currentState === 'active');
+
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (nextState) => {
+      setAppActive(nextState === 'active');
+    });
+    return () => sub.remove();
+  }, []);
 
   const compact = windowHeight < 700;
   const fromDemo = from === 'demo' && demoMode;
@@ -106,10 +116,10 @@ export default function PairScreen() {
   const showDemoEntry = !fromDemo && hostPoolEntries.length === 0;
   const useVectorHero = presetId === 'high-contrast';
 
-  // Gentle vertical floating motion for the sculptural hero medallion.
+  // Gentle vertical floating motion for the sculptural hero medallion; pauses in background or scanner view.
   const heroFloatY = useSharedValue(0);
   useEffect(() => {
-    if (theme.reduceMotion) {
+    if (theme.reduceMotion || !appActive || scanOpen) {
       cancelAnimation(heroFloatY);
       heroFloatY.value = 0;
       return;
@@ -125,7 +135,7 @@ export default function PairScreen() {
     return () => {
       cancelAnimation(heroFloatY);
     };
-  }, [heroFloatY, theme.reduceMotion]);
+  }, [appActive, heroFloatY, scanOpen, theme.reduceMotion]);
 
   const heroFloatStyle = useAnimatedStyle(() => ({
     transform: [{ translateY: heroFloatY.value }],
@@ -529,8 +539,6 @@ export default function PairScreen() {
             ) : null}
 
             <View style={{ marginTop: compact ? 14 : 18, gap: 10 }}>
-              <UpdateReadyBanner language={language} />
-
               <Pressable
                 testID="pair.scanButton"
                 onPress={() => {

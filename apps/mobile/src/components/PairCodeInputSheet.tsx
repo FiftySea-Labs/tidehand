@@ -55,14 +55,12 @@ export function PairCodeInputSheet({
     if (!visible) return;
     setLocalError(null);
     const savedEndpoint = prefsStorage.getItemSync(CUSTOM_PAIR_ENDPOINT_STORAGE_KEY);
-    if (savedEndpoint && !customEndpoint) {
-      setCustomEndpoint(savedEndpoint);
-    }
+    setCustomEndpoint(savedEndpoint ?? '');
     const timer = setTimeout(() => {
       inputRef.current?.focus();
     }, 180);
     return () => clearTimeout(timer);
-  }, [customEndpoint, visible]);
+  }, [visible]);
 
   const trimmed = rawInput.trim();
   const isLinkCandidate = /^tidehand:\/\//i.test(trimmed) || trimmed.length > 16;
@@ -123,6 +121,8 @@ export function PairCodeInputSheet({
       const endpoint = customEndpoint.trim();
       if (endpoint) {
         void Promise.resolve(prefsStorage.setItem(CUSTOM_PAIR_ENDPOINT_STORAGE_KEY, endpoint)).catch(() => {});
+      } else {
+        void Promise.resolve(prefsStorage.removeItem(CUSTOM_PAIR_ENDPOINT_STORAGE_KEY)).catch(() => {});
       }
       await onSubmitShortCode(normalizedShortCode, endpoint || undefined);
       return;

@@ -263,7 +263,10 @@ export function useDemoModeController(deps: DemoModeControllerDeps) {
                 .map((a) => ({ ...a, hostId: DEMO_HOST_ID, hostAlias: demoAlias })),
             );
             useAttentionStore.getState().syncUnifiedInbox(DEMO_HOST_ID, handle.getInboxSnapshot(), DEMO_HOST_ID);
-            setHostSummary(handle.getFixtures().hostSummary);
+            const latestFixtures = handle.getFixtures();
+            setMessagesBySession({ ...latestFixtures.messagesBySession });
+            setBots([...latestFixtures.bots]);
+            setHostSummary(latestFixtures.hostSummary);
           })
           .catch(() => {});
         return;
@@ -326,6 +329,7 @@ export function useDemoModeController(deps: DemoModeControllerDeps) {
     setFlows,
     setGroupMessagesBySession,
     setHostSummary,
+    setMessagesBySession,
     setProjectedSessionMessages,
     setSchedules,
     streamBatcherRef,

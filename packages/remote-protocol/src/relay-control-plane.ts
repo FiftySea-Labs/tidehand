@@ -8,6 +8,7 @@ export type RelayControlRoute =
   | { kind: 'health' }
   | { kind: 'ws' }
   | { kind: 'pair_create' }
+  | { kind: 'pair_cancel' }
   | { kind: 'pair_submit' }
   | { kind: 'pair_pending' }
   | { kind: 'pair_decide' }
@@ -40,6 +41,7 @@ export function matchRelayControlRoute(pathname: string): RelayControlRoute {
   if (pathname === '/health' || pathname === '/v1/health') return { kind: 'health' };
   if (pathname === '/ws' || pathname === '/v1/ws') return { kind: 'ws' };
   if (pathname === '/v1/pair/create') return { kind: 'pair_create' };
+  if (pathname === '/v1/pair/cancel') return { kind: 'pair_cancel' };
   if (pathname === '/v1/pair/submit') return { kind: 'pair_submit' };
   if (pathname === '/v1/pair/pending') return { kind: 'pair_pending' };
   if (pathname === '/v1/pair/decide') return { kind: 'pair_decide' };

@@ -499,6 +499,10 @@ export function createRemoteSettingsActions(deps: RemoteSettingsActionDeps) {
       });
       return;
     }
+    const previousModal = qrModal();
+    if (previousModal && !modalPendingPairing()) {
+      await invoke('remote.cancelPairing', { codeId: previousModal.codeId }).catch(() => {});
+    }
     await action.execute(
       () => invoke<Omit<ActiveQrModal, 'openedAt' | 'initialPendingIds'>>('remote.startPairing', {}),
       (res) =>

@@ -17,6 +17,8 @@ export const zhCNMobilePair = defineTranslation(enMobilePair, {
   'mobile.pair.enterCodeSubtitle': '输入 Mac 端显示的 8 位短配对码，或直接粘贴完整配对链接。',
   'mobile.pair.enterCodeTitle': '输入配对码',
   'mobile.pair.errorHostOffline': '无法连接你的 Mac，请确保 Mac 端搭把手保持运行并联网后重试。',
+  'mobile.pair.errorInvalidCustomEndpoint':
+    '自定义中继或局域网地址无效，请填写 https:// 中继地址或本地局域网 IP:端口。',
   'mobile.pair.errorRateLimited': '尝试次数过多，请等待 1 分钟后再试。',
   'mobile.pair.errorShortCodeUnavailable': '当前中继暂不支持短配对码，请改用扫码或粘贴完整配对链接。',
   'mobile.pair.establishingEncryptedSession': '正在建立加密通道…',

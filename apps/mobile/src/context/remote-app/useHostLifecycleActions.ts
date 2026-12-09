@@ -325,16 +325,14 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
 
       const { deviceName, platform } = resolveMobileDeviceIdentity();
       const officialRelayUrl = OFFICIAL_RELAY_URLS[testEntryEnabled ? relayEnvRef.current : 'production'];
-      const resolveEndpoints: string[] = [];
-      if (options?.customEndpoint?.trim()) {
-        resolveEndpoints.push(options.customEndpoint.trim());
-      }
-      resolveEndpoints.push(officialRelayUrl);
+      const customEndpoint = options?.customEndpoint?.trim();
+      // Never fall back to the official relay when the user specified a custom or LAN endpoint (M17 §3.1).
+      const resolveEndpoints = customEndpoint ? [customEndpoint] : [officialRelayUrl];
 
       setPairingState({
         phase: 'resolving',
         method: 'short_code',
-        hostHint: options?.customEndpoint?.trim() || officialRelayUrl,
+        hostHint: customEndpoint || officialRelayUrl,
       });
 
       try {

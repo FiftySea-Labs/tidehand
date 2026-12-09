@@ -16,6 +16,8 @@ export const enMobilePair = defineMessages('mobile.pair', {
   'mobile.pair.enterCodeSubtitle': 'Enter the 8-character code shown on your Mac, or paste a pairing link.',
   'mobile.pair.enterCodeTitle': 'Enter pairing code',
   'mobile.pair.errorHostOffline': 'Could not reach your Mac. Keep TideHand open on Mac and try again.',
+  'mobile.pair.errorInvalidCustomEndpoint':
+    'Invalid custom server or LAN address. Use an https:// relay URL or local IP:port.',
   'mobile.pair.errorRateLimited': 'Too many attempts. Please wait a minute and try again.',
   'mobile.pair.errorShortCodeUnavailable': 'Short pairing code is unavailable on this relay. Try scanning the QR code.',
   'mobile.pair.establishingEncryptedSession': 'Establishing encrypted session…',
@@ -36,7 +38,7 @@ export const enMobilePair = defineMessages('mobile.pair', {
   'mobile.pair.shortCodeReady': '8-character short pairing code detected',
   'mobile.pair.step1Desc': 'Open Settings › Remote & mobile on your Mac and enable remote access.',
   'mobile.pair.step1Title': 'Open Remote & mobile on Mac',
-  'mobile.pair.step2Desc': 'Tap Connect new phone to generate a QR code and 8-character short code.',
+  'mobile.pair.step2Desc': 'Click Connect new phone to generate a QR code and 8-character short code.',
   'mobile.pair.step2Title': 'Show QR code or pairing code',
   'mobile.pair.step3Desc': 'Scan or enter the code here, verify the 6-digit match, and allow on Mac.',
   'mobile.pair.step3Title': 'Scan or enter code, then approve',

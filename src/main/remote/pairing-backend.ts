@@ -27,9 +27,14 @@ export function resolveShortCodeScopeMeta(
   relayMode: RelayMode | undefined,
   relayHttpUrl: string,
   lanHint?: string,
+  relayRegistered = true,
 ): ShortCodeScopeMeta {
-  const shortCodeScope: ShortCodeScopeMeta['shortCodeScope'] =
-    relayMode === 'lan_only' ? 'lan_only' : relayMode === 'custom' ? 'custom' : 'official';
+  const effectiveLanOnly = relayMode === 'lan_only' || (!relayRegistered && Boolean(lanHint));
+  const shortCodeScope: ShortCodeScopeMeta['shortCodeScope'] = effectiveLanOnly
+    ? 'lan_only'
+    : relayMode === 'custom'
+      ? 'custom'
+      : 'official';
   const shortCodeEndpointHint =
     shortCodeScope === 'lan_only' ? lanHint : shortCodeScope === 'custom' ? relayHttpUrl : undefined;
   return {
@@ -55,11 +60,28 @@ export function createRemotePairingBackend(refs: PairingBackendHostRefs): HostPa
         );
       const relayClient = refs.getRelayClient();
       if (relayClient && relayClient.status === 'online') {
-        await relayClient.registerJoinCode(joinCodeHash, ttlMs, shortCode).catch(() => {});
+        try {
+          await relayClient.registerJoinCode(joinCodeHash, ttlMs, shortCode);
+          return { relayRegistered: true };
+        } catch (err) {
+          refs.onWarn('Relay pairing code registration failed; falling back to LAN-only short code scope', {
+            error: err instanceof Error ? err.message : String(err),
+          });
+          return { relayRegistered: false };
+        }
       }
+      return { relayRegistered: false };
     },
     cancelJoinCode(joinCodeHash: string) {
       refs.getLanServer()?.cancelLanJoinCode(joinCodeHash);
+      const relayClient = refs.getRelayClient();
+      if (relayClient && relayClient.status === 'online') {
+        void relayClient.cancelJoinCode(joinCodeHash).catch((err) => {
+          refs.onWarn('Relay pairing code cancellation failed', {
+            error: err instanceof Error ? err.message : String(err),
+          });
+        });
+      }
     },
     async revealHostNonce(source: 'relay' | 'lan', requestId: string, hostNonce: string) {
       if (source === 'lan') {

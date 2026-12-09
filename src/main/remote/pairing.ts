@@ -57,7 +57,11 @@ export interface ShortCodeRegistrationPayload {
 }
 
 export interface PairingDecisionBackend {
-  registerJoinCode?(joinCodeHash: string, ttlMs: number, shortCode?: ShortCodeRegistrationPayload): Promise<void>;
+  registerJoinCode?(
+    joinCodeHash: string,
+    ttlMs: number,
+    shortCode?: ShortCodeRegistrationPayload,
+  ): Promise<{ relayRegistered?: boolean } | void>;
   cancelJoinCode?(joinCodeHash: string): void;
   revealHostNonce?(source: 'relay' | 'lan', requestId: string, hostNonce: string): Promise<void>;
   sendDecision(
@@ -116,7 +120,14 @@ export function createHostPairingCoordinator(params: {
     lanHint?: string;
     directUrl?: string;
     ttlMs?: number;
-  }): Promise<{ codeId: string; pairUri: string; shortCode: string; joinCodeHash: string; expiresAt: number }> {
+  }): Promise<{
+    codeId: string;
+    pairUri: string;
+    shortCode: string;
+    joinCodeHash: string;
+    expiresAt: number;
+    relayRegistered: boolean;
+  }> {
     pruneExpired();
     const identity = await params.getIdentity();
     const ttlMs = Math.min(Math.max(options.ttlMs ?? PAIR_CODE_TTL_MS, 10_000), PAIR_CODE_TTL_MS);
@@ -147,11 +158,12 @@ export function createHostPairingCoordinator(params: {
     });
     shortOfferKey.fill(0);
 
-    await params.backend.registerJoinCode?.(joinCodeHash, ttlMs, {
+    const registration = await params.backend.registerJoinCode?.(joinCodeHash, ttlMs, {
       shardKey: shortShardKey,
       lookupHash: shortLookupHash,
       sealedOffer,
     });
+    const relayRegistered = registration?.relayRegistered === true;
 
     activeCodes.set(codeId, {
       codeId,
@@ -177,7 +189,7 @@ export function createHostPairingCoordinator(params: {
     });
 
     params.onChange?.();
-    return { codeId, pairUri, shortCode, joinCodeHash, expiresAt };
+    return { codeId, pairUri, shortCode, joinCodeHash, expiresAt, relayRegistered };
   }
 
   function cancelPairing(codeId: string): void {

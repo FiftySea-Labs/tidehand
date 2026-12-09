@@ -20,6 +20,7 @@ function jsonResponse(status: number, body: unknown, extraHeaders?: Record<strin
     headers: {
       'content-type': 'application/json; charset=utf-8',
       'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
       ...extraHeaders,
     },
   });
@@ -109,6 +110,16 @@ export class ShortCodeIndexDO extends DurableObject<Env> {
         ) {
           throw new RelayHttpError(400, 'INVALID_INPUT');
         }
+        const existingRows = this.sql
+          .exec<{ host_id: string; expires_at: number }>(
+            'SELECT host_id, expires_at FROM short_codes WHERE lookup_hash = ?',
+            lookupHash,
+          )
+          .toArray();
+        const existing = existingRows[0];
+        if (existing && existing.host_id !== hostId && now < existing.expires_at) {
+          throw new RelayHttpError(409, 'SHORT_CODE_CONFLICT', 'short code already registered by another host');
+        }
         this.sql.exec(
           `INSERT OR REPLACE INTO short_codes (lookup_hash, host_id, sealed_offer, resolve_count, expires_at)
            VALUES (?, ?, ?, 0, ?)`,
@@ -124,8 +135,9 @@ export class ShortCodeIndexDO extends DurableObject<Env> {
       if (method === 'POST' && url.pathname === '/internal/short-code/delete') {
         const body = await readJsonBody(request);
         const lookupHash = typeof body.lookupHash === 'string' ? body.lookupHash.trim().toLowerCase() : '';
-        if (SHA256_HEX_RE.test(lookupHash)) {
-          this.sql.exec('DELETE FROM short_codes WHERE lookup_hash = ?', lookupHash);
+        const hostId = typeof body.hostId === 'string' ? body.hostId.trim() : '';
+        if (SHA256_HEX_RE.test(lookupHash) && hostId) {
+          this.sql.exec('DELETE FROM short_codes WHERE lookup_hash = ? AND host_id = ?', lookupHash, hostId);
         }
         return jsonResponse(200, { ok: true });
       }

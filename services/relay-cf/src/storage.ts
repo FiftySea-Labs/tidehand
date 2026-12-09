@@ -366,6 +366,26 @@ export class RelayHostStorage {
     );
   }
 
+  deleteJoinCode(codeHash: string): {
+    deleted: boolean;
+    shortCode?: { shardKey: string; lookupHash: string };
+  } {
+    const rows = this.sql
+      .exec<{
+        short_code_shard_key: string | null;
+        short_code_lookup_hash: string | null;
+      }>('SELECT short_code_shard_key, short_code_lookup_hash FROM join_codes WHERE code_hash = ?', codeHash)
+      .toArray();
+    if (rows.length === 0) return { deleted: false };
+    const entry = rows[0]!;
+    this.sql.exec('DELETE FROM join_codes WHERE code_hash = ?', codeHash);
+    const shortCode =
+      entry.short_code_shard_key && entry.short_code_lookup_hash
+        ? { shardKey: entry.short_code_shard_key, lookupHash: entry.short_code_lookup_hash }
+        : undefined;
+    return { deleted: true, ...(shortCode ? { shortCode } : {}) };
+  }
+
   consumeJoinCode(
     codeHash: string,
     now: number,

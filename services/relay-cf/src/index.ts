@@ -261,6 +261,7 @@ async function handleRelayFetch(request: Request, env: Env, pathname: string): P
   // 6. Authenticated host control endpoints (edge rate-limited per IP and per hostId before DO lookup).
   const hostRoutes = new Set([
     '/v1/pair/create',
+    '/v1/pair/cancel',
     '/v1/pair/pending',
     '/v1/pair/reveal',
     '/v1/pair/decide',
