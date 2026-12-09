@@ -53,6 +53,7 @@ export function createUsageTap(
   onActivity?: () => void,
   onChunkBytes?: (bytes: number) => void,
   onToolCall?: () => void,
+  onVisibleText?: () => void,
 ): { stream: Transform; flushCapturedUsage: () => void } {
   const isSse = contentType.toLowerCase().includes('text/event-stream');
   let sseBuffer = '';
@@ -60,12 +61,21 @@ export function createUsageTap(
   let jsonBytes = 0;
   let captured: RunUsage | undefined;
   let usageFlushed = false;
+  let sawVisibleText = false;
   let anthropicInput: number | undefined;
   let anthropicCacheRead = 0;
   let anthropicCacheWrite = 0;
   let anthropicCacheWrite5m = 0;
   let anthropicCacheWrite1h = 0;
   let anthropicOutput: number | undefined;
+
+  const markVisibleText = onVisibleText
+    ? () => {
+        if (sawVisibleText) return;
+        sawVisibleText = true;
+        onVisibleText();
+      }
+    : undefined;
 
   const flushCapturedUsage = () => {
     if (usageFlushed) return;
@@ -81,9 +91,27 @@ export function createUsageTap(
           onTerminal?.();
         }
         if (parsed.type === 'content_block_start') {
-          const blockType = str(record(parsed.content_block).type);
+          const block = record(parsed.content_block);
+          const blockType = str(block.type);
           if (blockType === 'tool_use' || blockType === 'server_tool_use') {
             onToolCall?.();
+          } else if (blockType === 'text' && typeof block.text === 'string' && block.text.length > 0) {
+            markVisibleText?.();
+          }
+        }
+        if (parsed.type === 'content_block_delta') {
+          const delta = record(parsed.delta);
+          if (str(delta.type) === 'text_delta' && typeof delta.text === 'string' && delta.text.length > 0) {
+            markVisibleText?.();
+          }
+        }
+        if (markVisibleText && !sawVisibleText && Array.isArray(parsed.content)) {
+          for (const item of parsed.content) {
+            const block = record(item);
+            if (str(block.type) === 'text' && typeof block.text === 'string' && block.text.length > 0) {
+              markVisibleText();
+              break;
+            }
           }
         }
         if (parsed.type === 'message_start') {
@@ -139,12 +167,25 @@ export function createUsageTap(
         if (firstCandidate && str(firstCandidate.finishReason)) {
           onTerminal?.();
         }
-        if (firstCandidate && onToolCall) {
+        if (firstCandidate && (onToolCall || (markVisibleText && !sawVisibleText))) {
           const parts = Array.isArray(record(firstCandidate.content).parts)
             ? (record(firstCandidate.content).parts as unknown[])
             : [];
-          if (parts.some((part) => part && typeof part === 'object' && 'functionCall' in part)) {
-            onToolCall();
+          for (const part of parts) {
+            if (!part || typeof part !== 'object') continue;
+            const partObj = part as Record<string, unknown>;
+            if (onToolCall && 'functionCall' in partObj) {
+              onToolCall();
+            }
+            if (
+              markVisibleText &&
+              !sawVisibleText &&
+              partObj.thought !== true &&
+              typeof partObj.text === 'string' &&
+              partObj.text.length > 0
+            ) {
+              markVisibleText();
+            }
           }
         }
         const meta = record(parsed.usageMetadata);
@@ -186,14 +227,61 @@ export function createUsageTap(
         ) {
           onToolCall();
         }
+        if (markVisibleText && !sawVisibleText) {
+          if (
+            parsed.type === 'response.output_text.delta' &&
+            typeof parsed.delta === 'string' &&
+            parsed.delta.length > 0
+          ) {
+            markVisibleText();
+          } else if (parsed.type === 'response.content_part.added') {
+            const part = record(parsed.part);
+            if (str(part.type) === 'output_text' && typeof part.text === 'string' && part.text.length > 0) {
+              markVisibleText();
+            }
+          } else if (Array.isArray(parsed.output)) {
+            for (const outItem of parsed.output) {
+              const outRec = record(outItem);
+              if (str(outRec.type) !== 'message' || !Array.isArray(outRec.content)) continue;
+              if (
+                outRec.content.some((part) => {
+                  const partRec = record(part);
+                  return (
+                    str(partRec.type) === 'output_text' && typeof partRec.text === 'string' && partRec.text.length > 0
+                  );
+                })
+              ) {
+                markVisibleText();
+                break;
+              }
+            }
+          }
+        }
       }
       const responseObj = record(parsed.response);
       const firstChoice = Array.isArray(parsed.choices) ? record(parsed.choices[0]) : undefined;
       if (firstChoice && onToolCall) {
-        const deltaTools = record(firstChoice.delta).tool_calls;
-        const msgTools = record(firstChoice.message).tool_calls;
-        if ((Array.isArray(deltaTools) && deltaTools.length > 0) || (Array.isArray(msgTools) && msgTools.length > 0)) {
+        const deltaRec = record(firstChoice.delta);
+        const msgRec = record(firstChoice.message);
+        const deltaTools = deltaRec.tool_calls;
+        const msgTools = msgRec.tool_calls;
+        const hasLegacyFnCall = Boolean(deltaRec.function_call || msgRec.function_call);
+        if (
+          hasLegacyFnCall ||
+          (Array.isArray(deltaTools) && deltaTools.length > 0) ||
+          (Array.isArray(msgTools) && msgTools.length > 0)
+        ) {
           onToolCall();
+        }
+      }
+      if (firstChoice && markVisibleText && !sawVisibleText) {
+        const deltaContent = record(firstChoice.delta).content;
+        const msgContent = record(firstChoice.message).content;
+        if (
+          (typeof deltaContent === 'string' && deltaContent.length > 0) ||
+          (typeof msgContent === 'string' && msgContent.length > 0)
+        ) {
+          markVisibleText();
         }
       }
       const usageObj =
@@ -250,7 +338,13 @@ export function createUsageTap(
               (payload.includes('tool_use') ||
                 payload.includes('tool_calls') ||
                 payload.includes('function_call') ||
-                payload.includes('functionCall')))
+                payload.includes('functionCall'))) ||
+            (markVisibleText !== undefined &&
+              !sawVisibleText &&
+              (payload.includes('"content"') ||
+                payload.includes('"text"') ||
+                payload.includes('text_delta') ||
+                payload.includes('output_text')))
           ) {
             inspectJson(payload);
           }

@@ -12,16 +12,21 @@ import {
   findLoopbackRefusedEndpoint,
   parseChromiumProxyDirective,
   parseOutboundProxyUrl,
+  redactProxyUrl,
 } from './outbound-transport';
 import { createPi } from './pi';
 import { piProxy } from './pi-proxy';
+import { createUsageTap } from './pi-proxy-usage-tap';
 import { ChildProcesses } from './process';
 import { registerModelNetworkFetch } from './proxy-env';
+import { socks5Connect } from './socks5-connector';
 import {
+  classifyPiProxyStreamFailure,
   computeTransientRetryDelayMs,
   isLocalProxyUnreachableError,
   isTransientUpstreamStreamError,
 } from './stream-resilience';
+import { buildRunErrorDetail } from '../runtime/run-error-detail';
 import { RunError, type Connection } from './types';
 
 /**
@@ -157,6 +162,8 @@ test('outbound proxy directive and URL parsing handle PROXY, SOCKS5, DIRECT, and
   assert.equal(socksTarget?.password, 'pw');
 
   assert.equal(parseOutboundProxyUrl('ftp://127.0.0.1:21'), undefined);
+  assert.equal(redactProxyUrl('socks5://alice:secret@127.0.0.1:1080'), 'socks5://127.0.0.1:1080');
+  assert.equal(redactProxyUrl('http://alice:secret@127.0.0.1:7897/path'), 'http://127.0.0.1:7897');
 });
 
 test('createModelOutboundTransport supports manual redirects, HTTP proxy routing, SOCKS5 tunneling, and loopback proxy diagnostics', async (t) => {
@@ -275,6 +282,39 @@ test('transient stream error classification and backoff helper enforce strict bo
     false,
   );
   assert.equal(isTransientUpstreamStreamError(new HostError('MODEL_AUTH_FAILED')), false);
+  assert.equal(
+    isTransientUpstreamStreamError(
+      new TypeError('fetch failed', { cause: new Error('Proxy response (407) !== 200 when HTTP Tunneling') }),
+    ),
+    false,
+  );
+  assert.equal(
+    isTransientUpstreamStreamError(
+      new TypeError('fetch failed', { cause: new Error('SOCKS5 username/password authentication failed') }),
+    ),
+    false,
+  );
+  assert.equal(
+    isTransientUpstreamStreamError(
+      new TypeError('terminated', {
+        cause: Object.assign(new Error('wrong version'), { code: 'ERR_SSL_WRONG_VERSION_NUMBER' }),
+      }),
+    ),
+    false,
+  );
+  assert.equal(
+    isTransientUpstreamStreamError(
+      new TypeError('fetch failed', { cause: new Error('unexpected non-network failure') }),
+    ),
+    false,
+  );
+  assert.equal(
+    isTransientUpstreamStreamError(
+      new TypeError('fetch failed', { cause: Object.assign(new Error('reset'), { code: 'ECONNRESET' }) }),
+    ),
+    true,
+  );
+  assert.equal(isTransientUpstreamStreamError(new TypeError('terminated')), true);
 
   assert.equal(
     computeTransientRetryDelayMs(1, () => 0.5),
@@ -672,6 +712,7 @@ rl.on('line', async (line) => {
   t.after(() => processes.close());
   const pi = createPi(processes, dir, async () => fakePi);
 
+  const retryEvents: Array<{ attempt: number; active: boolean }> = [];
   const out = await pi.run({
     connection: {
       id: '33333333-3333-4333-8333-333333333333',
@@ -700,11 +741,18 @@ rl.on('line', async (line) => {
     sent() {},
     accepted() {},
     delta() {},
+    onRetryProgress(progress) {
+      retryEvents.push({ attempt: progress.attempt, active: progress.active });
+    },
     callTool: async () => {},
     ask: async () => ({}),
   });
   assert.equal(out.text, 'recovered-from-pi-retry');
   assert.equal(hits, 2);
+  assert.deepEqual(retryEvents, [
+    { attempt: 1, active: true },
+    { attempt: 1, active: false },
+  ]);
   const captured = JSON.parse(readFileSync(capturePath, 'utf8')) as {
     autoRetryEnabled: boolean;
     settingsJson: { retry?: { enabled?: boolean; maxRetries?: number } };
@@ -757,4 +805,386 @@ rl.on('line', async (line) => {
     },
   );
   assert.equal(hits, 1);
+});
+
+test('piProxy allows post-tool and localError continuation retry after mid-thinking drop without MODEL_DUPLICATE_DISPATCH', async (t) => {
+  // Part A: Post-tool continuation Turn 2 drops mid-thinking, then Pi retries Turn 2 and succeeds.
+  let turn2Calls = 0;
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { messages?: Array<{ role?: string }> };
+      const hasToolResult = (parsed.messages ?? []).some((m) => m.role === 'tool');
+      res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+      if (!hasToolResult) {
+        res.write(
+          'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"ping","arguments":"{}"}}]}}]}\n\ndata: [DONE]\n\n',
+        );
+        res.end();
+        return;
+      }
+      turn2Calls += 1;
+      if (turn2Calls === 1) {
+        res.write('data: {"choices":[{"delta":{"reasoning_content":"analyzing tool output"}}]}\n\n');
+        setTimeout(() => res.socket?.destroy(), 15);
+        return;
+      }
+      res.write('data: {"choices":[{"delta":{"content":"post-tool-recovered"}}]}\n\ndata: [DONE]\n\n');
+      res.end();
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    server.close();
+    server.closeAllConnections();
+  });
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== 'string');
+
+  const proxy = await piProxy({
+    connection: { baseUrl: `http://127.0.0.1:${addr.port}/v1`, protocol: 'openai-chat' } as Connection,
+    modelId: 'test-model',
+    credentials: { apiKey: 'test-key' },
+    messages: [{ role: 'user', content: 'run ping' }],
+    tools: [{ name: 'ping', description: 'ping', inputSchema: { type: 'object', properties: {} } }],
+    sessionMode: 'new_ephemeral',
+    signal: new AbortController().signal,
+    sent() {},
+    accepted() {},
+    delta() {},
+    callTool: async () => ({ ok: true }),
+    ask: async () => ({}),
+  });
+  t.after(() => proxy.close());
+
+  // Turn 1: model emits tool call.
+  const turn1 = await fetch(proxy.baseUrl + '/chat/completions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'test-model', stream: true, messages: [{ role: 'user', content: 'run ping' }] }),
+  });
+  assert.equal(turn1.status, 200);
+  await turn1.text();
+
+  // Host executes tool call_1 via /tool.
+  const toolRes = await fetch(proxy.baseUrl + '/tool', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: 'call_1', name: 'ping', input: {} }),
+  });
+  assert.equal(toolRes.status, 200);
+
+  const turn2Body = JSON.stringify({
+    model: 'test-model',
+    stream: true,
+    messages: [
+      { role: 'user', content: 'run ping' },
+      {
+        role: 'assistant',
+        tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'ping', arguments: '{}' } }],
+      },
+      { role: 'tool', tool_call_id: 'call_1', content: '{"ok":true}' },
+    ],
+  });
+
+  // Turn 2 attempt 1 drops mid-thinking.
+  await fetch(proxy.baseUrl + '/chat/completions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: turn2Body,
+  })
+    .then((r) => r.text())
+    .catch(() => {});
+  await proxy.waitInFlightSettled();
+
+  assert.equal(proxy.error(), 'MODEL_STREAM_INTERRUPTED');
+  assert.equal(proxy.canTransientRetry(), true);
+
+  // Turn 2 retry must succeed (not 502 MODEL_DUPLICATE_DISPATCH).
+  const turn2Retry = await fetch(proxy.baseUrl + '/chat/completions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: turn2Body,
+  });
+  assert.equal(turn2Retry.status, 200);
+  assert.match(await turn2Retry.text(), /post-tool-recovered/);
+  assert.equal(proxy.error(), undefined);
+  assert.equal(turn2Calls, 2);
+
+  // Part B: localError recovery turn drops mid-thinking, then retries cleanly.
+  turn2Calls = 0;
+  const localErrBody = JSON.stringify({
+    model: 'test-model',
+    stream: true,
+    messages: [
+      { role: 'user', content: 'run ping' },
+      {
+        role: 'assistant',
+        tool_calls: [{ id: 'call_bad', type: 'function', function: { name: 'ping', arguments: '{"bad":1}' } }],
+      },
+      { role: 'tool', tool_call_id: 'call_bad', content: 'Validation failed for tool "ping": invalid input' },
+    ],
+  });
+  await fetch(proxy.baseUrl + '/chat/completions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: localErrBody,
+  })
+    .then((r) => r.text())
+    .catch(() => {});
+  await proxy.waitInFlightSettled();
+  assert.equal(proxy.canTransientRetry(), true);
+
+  const localErrRetry = await fetch(proxy.baseUrl + '/chat/completions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: localErrBody,
+  });
+  assert.equal(localErrRetry.status, 200);
+  assert.match(await localErrRetry.text(), /post-tool-recovered/);
+});
+
+test('piProxy blocks retry when visible text was already emitted, while keeping MODEL_STREAM_INTERRUPTED', async (t) => {
+  const server = createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+    res.write(
+      'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Partial visible answer"}}\n\n',
+    );
+    setTimeout(() => res.socket?.destroy(), 15);
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    server.close();
+    server.closeAllConnections();
+  });
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== 'string');
+
+  const proxy = await piProxy({
+    connection: { baseUrl: `http://127.0.0.1:${addr.port}`, protocol: 'anthropic-messages' } as Connection,
+    modelId: 'MiniMax-M3.1-Flash',
+    credentials: { apiKey: 'test-key' },
+    messages: [{ role: 'user', content: 'hi' }],
+    tools: [],
+    sessionMode: 'new_ephemeral',
+    signal: new AbortController().signal,
+    sent() {},
+    accepted() {},
+    delta() {},
+    callTool: async () => {},
+    ask: async () => ({}),
+  });
+  t.after(() => proxy.close());
+
+  await fetch(proxy.baseUrl + '/v1/messages', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'MiniMax-M3.1-Flash', stream: true, messages: [{ role: 'user', content: 'hi' }] }),
+  })
+    .then((r) => r.text())
+    .catch(() => {});
+  await proxy.waitInFlightSettled();
+
+  assert.equal(proxy.error(), 'MODEL_STREAM_INTERRUPTED');
+  assert.equal(proxy.canTransientRetry(), false);
+
+  // Verify usage tap detects visible text across Responses & Gemini (excluding Gemini thought) and legacy OpenAI function_call.
+  let responsesText = false;
+  const respTap = createUsageTap(
+    'openai-responses',
+    'text/event-stream',
+    () => {},
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    () => {
+      responsesText = true;
+    },
+  );
+  respTap.stream.write('data: {"type":"response.output_text.delta","delta":"hello"}\n\n');
+  assert.equal(responsesText, true);
+
+  let geminiText = false;
+  const gemTap = createUsageTap(
+    'google-generative-ai',
+    'text/event-stream',
+    () => {},
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    () => {
+      geminiText = true;
+    },
+  );
+  gemTap.stream.write('data: {"candidates":[{"content":{"parts":[{"thought":true,"text":"internal"}]}}]}\n\n');
+  assert.equal(geminiText, false);
+  gemTap.stream.write('data: {"candidates":[{"content":{"parts":[{"text":"visible"}]}}]}\n\n');
+  assert.equal(geminiText, true);
+
+  let legacyToolCall = false;
+  const chatTap = createUsageTap(
+    'openai-chat',
+    'text/event-stream',
+    () => {},
+    undefined,
+    undefined,
+    undefined,
+    () => {
+      legacyToolCall = true;
+    },
+  );
+  chatTap.stream.write('data: {"choices":[{"delta":{"function_call":{"name":"legacy_fn","arguments":"{}"}}}]}\n\n');
+  assert.equal(legacyToolCall, true);
+});
+
+test('outbound transport respects DIRECT without scutil fallback, honors NO_PROXY, and skips cache when resolver is not ready', async (t) => {
+  const scutilWithProxy = `
+<dictionary> {
+  HTTPEnable : 1
+  HTTPPort : 7897
+  HTTPProxy : 127.0.0.1
+  HTTPSEnable : 1
+  HTTPSPort : 7897
+  HTTPSProxy : 127.0.0.1
+}
+`;
+
+  // 1. resolveProxy returning DIRECT must NOT fall back to scutil proxy.
+  let resolveCalls = 0;
+  const directTransport = createModelOutboundTransport({
+    resolveProxy: async () => {
+      resolveCalls += 1;
+      return 'DIRECT';
+    },
+    env: {},
+    scutilOutput: scutilWithProxy,
+  });
+  t.after(() => directTransport.close());
+  assert.equal(await directTransport.resolveProxyTarget('https://api.example.test/v1/messages'), undefined);
+  assert.equal(await directTransport.resolveProxyTarget('https://api.example.test/v1/messages'), undefined);
+  assert.equal(resolveCalls, 1);
+
+  // 2. NO_PROXY bypasses resolveProxy, HTTPS_PROXY, and scutil.
+  let noProxyResolverCalls = 0;
+  const noProxyTransport = createModelOutboundTransport({
+    resolveProxy: async () => {
+      noProxyResolverCalls += 1;
+      return 'PROXY 127.0.0.1:7897';
+    },
+    env: { HTTPS_PROXY: 'http://127.0.0.1:7897', NO_PROXY: '.example.test' },
+    scutilOutput: scutilWithProxy,
+  });
+  t.after(() => noProxyTransport.close());
+  assert.equal(await noProxyTransport.resolveProxyTarget('https://api.example.test/v1/messages'), undefined);
+  assert.equal(noProxyResolverCalls, 0);
+
+  // 3. isResolverReady() === false falls back to scutil without writing to 30s cache; once ready, calls resolver.
+  let ready = false;
+  let readyResolverCalls = 0;
+  const readinessTransport = createModelOutboundTransport({
+    isResolverReady: () => ready,
+    resolveProxy: async () => {
+      readyResolverCalls += 1;
+      return 'PROXY 127.0.0.1:9999';
+    },
+    env: {},
+    scutilOutput: scutilWithProxy,
+  });
+  t.after(() => readinessTransport.close());
+  const beforeReady = await readinessTransport.resolveProxyTarget('https://api.example.test/v1/messages');
+  assert.equal(beforeReady?.port, 7897);
+  assert.equal(readyResolverCalls, 0);
+
+  ready = true;
+  const afterReady = await readinessTransport.resolveProxyTarget('https://api.example.test/v1/messages');
+  assert.equal(afterReady?.port, 9999);
+  assert.equal(readyResolverCalls, 1);
+});
+
+test('pre-header continuation connect exhaustion classifies as MODEL_STREAM_INTERRUPTED with retryAttempts preserved', () => {
+  const classified = classifyPiProxyStreamFailure({
+    streamStage: 'upstream_connect',
+    caughtError: Object.assign(new Error('socket reset'), { code: 'ECONNRESET' }),
+    responseDestroyed: false,
+    accepted: true,
+    emittedToolCall: false,
+    emittedVisibleText: false,
+    inFlightToolCalls: 0,
+    transientStepRetries: 2,
+    transientRunRetries: 2,
+    bytesForwarded: 0,
+  });
+  assert.equal(classified.providerError, 'MODEL_STREAM_INTERRUPTED');
+  assert.equal(classified.grantTransientRetry, false);
+  assert.equal(classified.retryAttempts, 2);
+  assert.match(classified.reason, /UPSTREAM_CONNECT_FAILED \(ECONNRESET, after 2 retries\)/u);
+
+  const runErrDetail = buildRunErrorDetail(
+    new HostError('MODEL_STREAM_INTERRUPTED', {
+      reason: classified.reason,
+      protocolMessage: classified.protocolMessage,
+      retryAttempts: classified.retryAttempts,
+    }),
+    'MODEL_STREAM_INTERRUPTED',
+    { errRef: 'err/test' },
+  );
+  assert.equal(runErrDetail?.retryAttempts, 2);
+});
+
+test('socks5Connect rejects server-demanded userpass auth without credentials and handles IPv4-mapped IPv6 targets', async (t) => {
+  // Server 1: maliciously replies 0x02 (USERPASS) even when client only offered 0x00.
+  const demandingServer = net.createServer((client) => {
+    client.once('data', () => {
+      client.write(Buffer.from([0x05, 0x02]));
+    });
+  });
+  await new Promise<void>((resolve) => demandingServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => demandingServer.close());
+  const demandingAddr = demandingServer.address();
+  assert.ok(demandingAddr && typeof demandingAddr !== 'string');
+
+  await assert.rejects(
+    socks5Connect({
+      proxyHost: '127.0.0.1',
+      proxyPort: demandingAddr.port,
+      targetHost: 'example.com',
+      targetPort: 443,
+    }),
+    /without credentials/iu,
+  );
+
+  // Server 2: verifies IPv4-mapped IPv6 target (`::ffff:127.0.0.1`) encodes cleanly as 16-byte ATYP=0x04.
+  let capturedAtyp: number | undefined;
+  let capturedAddrBytes: Buffer | undefined;
+  const ipv6CheckServer = net.createServer((client) => {
+    let stage = 0;
+    client.on('data', (chunk) => {
+      if (stage === 0) {
+        stage = 1;
+        client.write(Buffer.from([0x05, 0x00]));
+      } else if (stage === 1) {
+        stage = 2;
+        capturedAtyp = chunk[3];
+        capturedAddrBytes = Buffer.from(chunk.subarray(4, 20));
+        client.write(Buffer.from([0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0]));
+      }
+    });
+  });
+  await new Promise<void>((resolve) => ipv6CheckServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => ipv6CheckServer.close());
+  const ipv6Addr = ipv6CheckServer.address();
+  assert.ok(ipv6Addr && typeof ipv6Addr !== 'string');
+
+  const sock = await socks5Connect({
+    proxyHost: '127.0.0.1',
+    proxyPort: ipv6Addr.port,
+    targetHost: '::ffff:127.0.0.1',
+    targetPort: 443,
+  });
+  sock.destroy();
+  assert.equal(capturedAtyp, 0x04);
+  assert.equal(capturedAddrBytes?.toString('hex'), '00000000000000000000ffff7f000001');
 });

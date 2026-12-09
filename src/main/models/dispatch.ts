@@ -495,6 +495,9 @@ export async function dispatch(
     if (typeof err.details.retryAfterMs === 'number' && Number.isFinite(err.details.retryAfterMs)) {
       out.retryAfterMs = err.details.retryAfterMs;
     }
+    if (typeof err.details.retryAttempts === 'number' && Number.isFinite(err.details.retryAttempts)) {
+      out.retryAttempts = err.details.retryAttempts;
+    }
     return Object.keys(out).length > 0 ? out : undefined;
   };
 
@@ -879,6 +882,10 @@ export async function dispatch(
         reportUsage(usage) {
           if (!usage || execution.signal.aborted) return;
           execution.reportUsage?.(usage);
+        },
+        onRetryProgress(progress) {
+          if (execution.signal.aborted) return;
+          execution.reportRetryProgress?.(progress);
         },
         archiveInterimText: (explicitText) => execution.archiveInterimText?.(explicitText),
         recordUiBlock(block) {

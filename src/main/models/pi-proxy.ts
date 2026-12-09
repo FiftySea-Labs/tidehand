@@ -46,6 +46,7 @@ import { dispatchPiProxyUpstream, safeCancelBody, type PiProxyExposedTool } from
 import { createUsageTap, mergeRunUsage } from './pi-proxy-usage-tap';
 import { defaultInlineMediaBudget } from './request-size-control';
 import {
+  buildPiProxyFailureLogData,
   classifyPiProxyStreamFailure,
   isTransientUpstreamStreamError,
   MAX_TRANSIENT_RUN_RETRIES,
@@ -645,7 +646,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         return;
       }
     }
-    const continuationSig = `${[...completedTools, ...recoveredToolCalls].sort().join(',')}|new:${newToolIds.length}`;
+    const incomingContinuationSig = [...completedTools, ...recoveredToolCalls].sort().join(',');
     const isAuthorizedTransientRetry =
       transientRetryPending &&
       !inFlight &&
@@ -653,7 +654,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       !canRecoverLocalToolError &&
       !hasAuthorizedSteer &&
       !midTurnCompactionResumePending &&
-      continuationSig === transientRetryExpectedContinuationSig;
+      incomingContinuationSig === transientRetryExpectedContinuationSig;
     if (isAuthorizedTransientRetry) {
       transientRetryPending = false;
       transientRetryExpectedContinuationSig = undefined;
@@ -727,6 +728,8 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
     let upstreamStatus: number | undefined;
     let upstreamTerminated = false;
     let emittedToolCall = false;
+    let emittedVisibleText = false;
+    let settledContinuationSig = incomingContinuationSig;
     let bytesForwarded = 0;
     let chunksForwarded = 0;
     let upstreamStreamError: unknown;
@@ -735,38 +738,21 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       for (const callId of newToolIds) includedTools.add(callId);
       if (canRecoverLocalToolError) {
         consecutiveLocalRecoveries = nextConsecutiveLocalRecoveries;
-        for (const callId of seenUnknownErrorIds) {
-          recoveredUnknownToolCalls.add(callId);
-        }
-        for (const message of localErrorTools) {
-          const callId = String(message.tool_call_id);
+        for (const callId of seenUnknownErrorIds) recoveredUnknownToolCalls.add(callId);
+        const recordLocalRecovery = (callId: string) => {
           recoveredToolCalls.add(callId);
           includedTools.add(callId);
           const sanitized = pendingSanitizedContent.get(callId);
           if (sanitized !== undefined) sanitizedLocalErrorContent.set(callId, sanitized);
-        }
-        for (const item of localErrorResponsesTools) {
-          const callId = canonId(String(item.call_id));
-          recoveredToolCalls.add(callId);
-          includedTools.add(callId);
-          const sanitized = pendingSanitizedContent.get(callId);
-          if (sanitized !== undefined) sanitizedLocalErrorContent.set(callId, sanitized);
-        }
-        for (const callId of localErrorAnthropicToolIds) {
-          recoveredToolCalls.add(callId);
-          includedTools.add(callId);
-          const sanitized = pendingSanitizedContent.get(callId);
-          if (sanitized !== undefined) sanitizedLocalErrorContent.set(callId, sanitized);
-        }
-        for (const callId of localErrorGeminiToolIds) {
-          recoveredToolCalls.add(callId);
-          includedTools.add(callId);
-          const sanitized = pendingSanitizedContent.get(callId);
-          if (sanitized !== undefined) sanitizedLocalErrorContent.set(callId, sanitized);
-        }
+        };
+        for (const message of localErrorTools) recordLocalRecovery(String(message.tool_call_id));
+        for (const item of localErrorResponsesTools) recordLocalRecovery(canonId(String(item.call_id)));
+        for (const callId of localErrorAnthropicToolIds) recordLocalRecovery(callId);
+        for (const callId of localErrorGeminiToolIds) recordLocalRecovery(callId);
       } else if (newToolIds.length > 0 || hasAuthorizedSteer) {
         consecutiveLocalRecoveries = 0;
       }
+      settledContinuationSig = [...completedTools, ...recoveredToolCalls].sort().join(',');
       const allowedToolCallIds = new Set<string>([...completedTools, ...recoveredToolCalls]);
       const retainedAssistantMessages = new Set<Data>();
       const retainedCallIds = new Set<string>();
@@ -1041,6 +1027,9 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         () => {
           emittedToolCall = true;
         },
+        () => {
+          emittedVisibleText = true;
+        },
       );
       const sourceStream = Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]);
       const onSourceError = (err: unknown) => {
@@ -1089,6 +1078,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
           responseDestroyed: response.destroyed,
           accepted,
           emittedToolCall,
+          emittedVisibleText,
           inFlightToolCalls,
           transientStepRetries,
           transientRunRetries,
@@ -1098,7 +1088,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         if (classified.rejectionProven) rejectionProven = true;
         if (classified.grantTransientRetry) {
           transientRetryPending = true;
-          transientRetryExpectedContinuationSig = continuationSig;
+          transientRetryExpectedContinuationSig = settledContinuationSig;
         }
         providerErrorDetail ??= {
           reason: classified.reason,
@@ -1109,9 +1099,8 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         markErrorLogged();
         piProxyLogger.warn(
           'Pi proxy upstream request/stream interrupted',
-          {
+          buildPiProxyFailureLogData(classified, {
             stage: streamStage,
-            faultSource: classified.faultSource,
             providerError,
             protocol,
             modelId: input.modelId,
@@ -1119,6 +1108,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
             upstreamStatus,
             upstreamTerminated,
             emittedToolCall,
+            emittedVisibleText,
             inFlightToolCalls,
             transientRetryPending,
             transientStepRetries,
@@ -1126,11 +1116,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
             bytesForwarded,
             chunksForwarded,
             responseDestroyed: response.destroyed,
-            errorName: classified.errorName,
-            errorCode: classified.errorCode,
-            causeCode: classified.causeCode,
-            errorMessage: classified.errorSummary,
-          },
+          }),
           activeLogContext,
         );
       }
@@ -1160,6 +1146,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
     error: () => providerError,
     errorDetail: () => providerErrorDetail,
     canTransientRetry: () => transientRetryPending,
+    waitInFlightSettled: () => inFlightDone ?? Promise.resolve(),
     hasUnconfirmedSideEffect: () => inFlightToolCalls > 0,
     transientRetryCount: () => transientRunRetries,
     started: () => started,

@@ -22,11 +22,13 @@ const TRANSIENT_ERROR_CODES = new Set([
   'ERR_STREAM_PREMATURE_CLOSE',
 ]);
 
-const TLS_CERT_ERROR_RE =
-  /\b(?:CERT_|ERR_TLS_|UNABLE_TO_VERIFY_LEAF_SIGNATURE|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT|UNABLE_TO_GET_ISSUER_CERT)\w*/iu;
+const NON_RETRYABLE_ERROR_RE =
+  /\b(?:CERT_|ERR_TLS_|ERR_SSL_|UNABLE_TO_VERIFY_LEAF_SIGNATURE|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT|UNABLE_TO_GET_ISSUER_CERT)\w*|Proxy response \((?:403|407)\)|Proxy Authentication Required|SOCKS5 (?:username\/password authentication failed|proxy rejected offered authentication|proxy requested username\/password authentication|CONNECT rejected: connection not allowed)/iu;
 
-const TRANSIENT_MESSAGE_RE =
-  /(?:net::)?ERR_NETWORK_CHANGED|ERR_CONNECTION_RESET|ERR_CONNECTION_CLOSED|ERR_INTERNET_DISCONNECTED|ERR_TIMED_OUT|\b(?:ECONNRESET|ECONNABORTED|EPIPE|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|UND_ERR_SOCKET|UND_ERR_CONNECT_TIMEOUT|UND_ERR_BODY_TIMEOUT|UND_ERR_CLOSED)\b|socket hang up|socket connection was closed|other side closed|premature close|fetch failed|network error|upstream stream (?:error|interrupted)|stream interrupted|\bterminated\b/iu;
+const SPECIFIC_TRANSIENT_MESSAGE_RE =
+  /(?:net::)?ERR_NETWORK_CHANGED|ERR_CONNECTION_RESET|ERR_CONNECTION_CLOSED|ERR_INTERNET_DISCONNECTED|ERR_TIMED_OUT|\b(?:ECONNRESET|ECONNABORTED|EPIPE|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|UND_ERR_SOCKET|UND_ERR_CONNECT_TIMEOUT|UND_ERR_BODY_TIMEOUT|UND_ERR_CLOSED)\b|socket hang up|socket connection was closed|other side closed|premature close|network error|upstream stream (?:error|interrupted)|stream interrupted/iu;
+
+const GENERIC_TRANSIENT_WRAPPER_RE = /^(?:fetch failed|terminated)\.?$/iu;
 
 function readStringField(obj: unknown, key: string): string | undefined {
   if (!obj || typeof obj !== 'object') return undefined;
@@ -66,8 +68,10 @@ export function isTransientUpstreamStreamError(error: unknown): boolean {
     seen.add(current);
 
     if (typeof current === 'string') {
-      if (TLS_CERT_ERROR_RE.test(current)) return false;
-      if (TRANSIENT_MESSAGE_RE.test(current)) matchedTransient = true;
+      if (NON_RETRYABLE_ERROR_RE.test(current)) return false;
+      if (SPECIFIC_TRANSIENT_MESSAGE_RE.test(current) || GENERIC_TRANSIENT_WRAPPER_RE.test(current.trim())) {
+        matchedTransient = true;
+      }
       continue;
     }
     if (typeof current !== 'object') continue;
@@ -78,19 +82,23 @@ export function isTransientUpstreamStreamError(error: unknown): boolean {
 
     if (name === 'AbortError' || code === 'ABORT_ERR') return false;
     if (code === 'ECONNREFUSED') return false;
-    if ((code && TLS_CERT_ERROR_RE.test(code)) || (message && TLS_CERT_ERROR_RE.test(message))) {
+    if ((code && NON_RETRYABLE_ERROR_RE.test(code)) || (message && NON_RETRYABLE_ERROR_RE.test(message))) {
       return false;
     }
 
+    const cause = (current as { cause?: unknown }).cause;
+    const errors = (current as { errors?: unknown }).errors;
+    const hasNested = cause !== undefined || (Array.isArray(errors) && errors.length > 0);
+
     if (code && TRANSIENT_ERROR_CODES.has(code)) {
       matchedTransient = true;
-    } else if (message && TRANSIENT_MESSAGE_RE.test(message)) {
+    } else if (message && SPECIFIC_TRANSIENT_MESSAGE_RE.test(message)) {
+      matchedTransient = true;
+    } else if (!hasNested && message && GENERIC_TRANSIENT_WRAPPER_RE.test(message.trim())) {
       matchedTransient = true;
     }
 
-    const cause = (current as { cause?: unknown }).cause;
     if (cause !== undefined) queue.push(cause);
-    const errors = (current as { errors?: unknown }).errors;
     if (Array.isArray(errors)) {
       for (const nested of errors) queue.push(nested);
     }
@@ -158,6 +166,7 @@ export function classifyPiProxyStreamFailure(params: {
   responseDestroyed: boolean;
   accepted: boolean;
   emittedToolCall: boolean;
+  emittedVisibleText?: boolean;
   inFlightToolCalls: number;
   transientStepRetries: number;
   transientRunRetries: number;
@@ -182,29 +191,38 @@ export function classifyPiProxyStreamFailure(params: {
     !localProxyUnreachable &&
     !hasUnconfirmedSideEffect &&
     isTransientUpstreamStreamError(primaryError);
+  const isTransientAcceptedConnectBreak =
+    faultSource === 'upstream_connect_error' &&
+    params.accepted &&
+    !localProxyUnreachable &&
+    !hasUnconfirmedSideEffect &&
+    isTransientUpstreamStreamError(primaryError);
 
   const providerError = localProxyUnreachable
     ? 'MODEL_ENDPOINT_FAILED'
-    : isPureTransientStreamBreak
+    : isPureTransientStreamBreak || isTransientAcceptedConnectBreak
       ? 'MODEL_STREAM_INTERRUPTED'
       : 'EXECUTION_UNKNOWN';
   const rejectionProven = localProxyUnreachable && !params.accepted;
   const grantTransientRetry =
     isPureTransientStreamBreak &&
+    !params.emittedVisibleText &&
     params.transientStepRetries < MAX_TRANSIENT_STEP_RETRIES &&
     params.transientRunRetries < MAX_TRANSIENT_RUN_RETRIES;
 
   const codeTag = summary.causeCode ?? summary.errorCode ?? summary.errorName;
   const retryTag =
-    isPureTransientStreamBreak && params.transientRunRetries > 0
+    (isPureTransientStreamBreak || isTransientAcceptedConnectBreak) && params.transientRunRetries > 0
       ? `, after ${params.transientRunRetries} ${params.transientRunRetries === 1 ? 'retry' : 'retries'}`
       : '';
   const rawReason = localProxyUnreachable
     ? 'LOCAL_PROXY_UNREACHABLE'
     : faultSource === 'upstream_connect_error'
       ? codeTag
-        ? `UPSTREAM_CONNECT_FAILED (${codeTag})`
-        : 'UPSTREAM_CONNECT_FAILED'
+        ? `UPSTREAM_CONNECT_FAILED (${codeTag}${retryTag})`
+        : retryTag
+          ? `UPSTREAM_CONNECT_FAILED (${retryTag.slice(2)})`
+          : 'UPSTREAM_CONNECT_FAILED'
       : faultSource === 'loopback_client_closed'
         ? codeTag
           ? `LOOPBACK_STREAM_CLOSED (${codeTag})`
@@ -238,6 +256,40 @@ export function classifyPiProxyStreamFailure(params: {
     ...(summary.causeCode ? { causeCode: summary.causeCode } : {}),
     errorSummary: summary.summary,
     ...(params.transientRunRetries > 0 ? { retryAttempts: params.transientRunRetries } : {}),
+  };
+}
+
+/**
+ * Formats structured diagnostic log fields for a classified `piProxy` interruption.
+ */
+export function buildPiProxyFailureLogData(
+  classified: PiProxyStreamFailureClassification,
+  ctx: {
+    stage: 'upstream_connect' | 'upstream_stream';
+    providerError?: string;
+    protocol: string;
+    modelId: string;
+    accepted: boolean;
+    upstreamStatus?: number;
+    upstreamTerminated: boolean;
+    emittedToolCall: boolean;
+    emittedVisibleText: boolean;
+    inFlightToolCalls: number;
+    transientRetryPending: boolean;
+    transientStepRetries: number;
+    transientRunRetries: number;
+    bytesForwarded: number;
+    chunksForwarded: number;
+    responseDestroyed: boolean;
+  },
+): Record<string, unknown> {
+  return {
+    ...ctx,
+    faultSource: classified.faultSource,
+    errorName: classified.errorName,
+    errorCode: classified.errorCode,
+    causeCode: classified.causeCode,
+    errorMessage: classified.errorSummary,
   };
 }
 

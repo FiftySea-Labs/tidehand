@@ -1230,7 +1230,7 @@ test('piProxy marks MODEL_STREAM_INTERRUPTED on pure mid-stream disconnect befor
     .catch(() => {});
   await new Promise((resolve) => setTimeout(resolve, 40));
   assert.equal(proxy.error(), 'MODEL_STREAM_INTERRUPTED');
-  assert.equal(proxy.canTransientRetry(), true);
+  assert.equal(proxy.canTransientRetry(), false);
   const detail = proxy.errorDetail();
   assert.ok(detail, 'Expected piProxy.errorDetail() to be populated on mid-stream disconnect');
   assert.match(detail.reason ?? '', /^UPSTREAM_STREAM_INTERRUPTED\b/u);

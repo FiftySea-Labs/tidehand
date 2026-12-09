@@ -6,8 +6,11 @@ import {
   onModelProxyCacheReset,
   registerModelNetworkFetch,
   registerModelProxyResolver,
+  resetModelProxyCache,
 } from './proxy-env';
 import { createSocks5UndiciConnector } from './socks5-connector';
+
+export { resetModelProxyCache };
 
 const transportLog = createLogger('models:transport', { stream: 'runtime' });
 
@@ -36,6 +39,7 @@ export interface LoopbackRefusedEndpoint {
 
 export interface ModelOutboundTransportOptions {
   resolveProxy?: (url: string) => Promise<string>;
+  isResolverReady?: () => boolean;
   env?: NodeJS.ProcessEnv;
   scutilOutput?: string;
   now?: () => number;
@@ -132,11 +136,10 @@ export function parseOutboundProxyUrl(raw: string): OutboundProxyTarget | undefi
 export function redactProxyUrl(raw: string): string {
   try {
     const parsed = new URL(raw);
-    if (parsed.username || parsed.password) {
-      parsed.username = '***';
-      parsed.password = '***';
+    if (parsed.protocol && parsed.host) {
+      return `${parsed.protocol}//${parsed.host}`;
     }
-    return parsed.origin;
+    return parsed.origin !== 'null' ? parsed.origin : raw.replace(/\/\/[^/@]+@/gu, '//***@');
   } catch {
     return raw.replace(/\/\/[^/@]+@/gu, '//***@');
   }
@@ -284,6 +287,10 @@ export function createModelOutboundTransport(options?: ModelOutboundTransportOpt
         if (evicted) closeDispatcherAfterGrace(evicted);
       }
     }
+    const proxyTlsConnectOpts = {
+      autoSelectFamily: true,
+      autoSelectFamilyAttemptTimeout: CONNECT_ATTEMPT_TIMEOUT_MS,
+    };
     const created: Dispatcher =
       target.kind === 'socks5'
         ? new Agent({
@@ -303,20 +310,25 @@ export function createModelOutboundTransport(options?: ModelOutboundTransportOpt
             allowH2: false,
             headersTimeout: 0,
             bodyTimeout: 0,
-            connect: {
-              autoSelectFamily: true,
-              autoSelectFamilyAttemptTimeout: CONNECT_ATTEMPT_TIMEOUT_MS,
-            },
+            proxyTls: proxyTlsConnectOpts as unknown as NonNullable<ProxyAgent.Options['proxyTls']>,
+            requestTls: proxyTlsConnectOpts as unknown as NonNullable<ProxyAgent.Options['requestTls']>,
           });
     dispatcherPool.set(key, created);
     return created;
   };
 
+  type ProxyResolverOutcome =
+    | { kind: 'proxy'; raw: string }
+    | { kind: 'direct' }
+    | { kind: 'not_ready' }
+    | { kind: 'timeout' }
+    | { kind: 'error' };
+
   const resolveProxyViaCallback = async (
     resolver: (url: string) => Promise<string>,
     url: string,
     signal?: AbortSignal,
-  ): Promise<{ raw: string | undefined; timedOut: boolean }> => {
+  ): Promise<ProxyResolverOutcome> => {
     if (signal?.aborted) {
       throw signal.reason ?? new DOMException('The operation was aborted.', 'AbortError');
     }
@@ -324,12 +336,12 @@ export function createModelOutboundTransport(options?: ModelOutboundTransportOpt
     let onAbort: (() => void) | undefined;
     try {
       return await Promise.race([
-        resolver(url).then((directive) => ({
-          raw: parseChromiumProxyDirective(directive),
-          timedOut: false,
-        })),
-        new Promise<{ raw: string | undefined; timedOut: boolean }>((resolve) => {
-          timer = setTimeout(() => resolve({ raw: undefined, timedOut: true }), proxyResolveTimeoutMs);
+        resolver(url).then((directive): ProxyResolverOutcome => {
+          const raw = parseChromiumProxyDirective(directive);
+          return raw ? { kind: 'proxy', raw } : { kind: 'direct' };
+        }),
+        new Promise<ProxyResolverOutcome>((resolve) => {
+          timer = setTimeout(() => resolve({ kind: 'timeout' }), proxyResolveTimeoutMs);
           timer.unref?.();
         }),
         new Promise<never>((_resolve, reject) => {
@@ -354,6 +366,8 @@ export function createModelOutboundTransport(options?: ModelOutboundTransportOpt
     if (isPrivateOrLoopbackHost(parsed.hostname)) return undefined;
 
     const env = options?.env ?? process.env;
+    if (isBypassedByNoProxy(parsed.hostname, env)) return undefined;
+
     const fromEnv = resolveEnvProxyUrl(parsed, env);
     if (fromEnv) {
       const target = parseOutboundProxyUrl(fromEnv);
@@ -372,24 +386,29 @@ export function createModelOutboundTransport(options?: ModelOutboundTransportOpt
     }
 
     const resolver = options?.resolveProxy ?? getRegisteredProxyResolver();
-    let rawProxy: string | undefined;
-    let timedOut = false;
+    let outcome: ProxyResolverOutcome | undefined;
 
     if (resolver) {
-      try {
-        const res = await resolveProxyViaCallback(resolver, cacheKey, signal);
-        rawProxy = res.raw;
-        timedOut = res.timedOut;
-      } catch (err) {
-        if (signal?.aborted) throw err;
-        transportLog.warn('System proxy resolution failed; falling back to direct/OS probe', {
-          upstream: parsed.origin,
-          error: err instanceof Error ? err.message : String(err),
-        });
+      if (options?.isResolverReady && !options.isResolverReady()) {
+        outcome = { kind: 'not_ready' };
+      } else {
+        try {
+          outcome = await resolveProxyViaCallback(resolver, cacheKey, signal);
+        } catch (err) {
+          if (signal?.aborted) throw err;
+          outcome = { kind: 'error' };
+          transportLog.warn('System proxy resolution failed; falling back to direct/OS probe', {
+            upstream: parsed.origin,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
       }
     }
 
-    if (!rawProxy && !timedOut) {
+    let rawProxy = outcome?.kind === 'proxy' ? outcome.raw : undefined;
+    const shouldFallbackToSystemProbe = !resolver || outcome?.kind === 'not_ready' || outcome?.kind === 'error';
+
+    if (shouldFallbackToSystemProbe) {
       try {
         rawProxy = await resolveSystemProxyForUrl(cacheKey, {
           env,
@@ -401,13 +420,15 @@ export function createModelOutboundTransport(options?: ModelOutboundTransportOpt
     }
 
     const target = rawProxy ? parseOutboundProxyUrl(rawProxy) : undefined;
-    if (proxyCache.size >= PROXY_CACHE_MAX_ENTRIES) {
-      proxyCache.clear();
+    if (outcome?.kind !== 'not_ready') {
+      if (proxyCache.size >= PROXY_CACHE_MAX_ENTRIES) {
+        proxyCache.clear();
+      }
+      proxyCache.set(cacheKey, {
+        target,
+        expiresAt: now() + (outcome?.kind === 'timeout' ? PROXY_TIMEOUT_CACHE_TTL_MS : PROXY_CACHE_TTL_MS),
+      });
     }
-    proxyCache.set(cacheKey, {
-      target,
-      expiresAt: now() + (timedOut ? PROXY_TIMEOUT_CACHE_TTL_MS : PROXY_CACHE_TTL_MS),
-    });
     return target;
   };
 
@@ -480,9 +501,15 @@ export function createModelOutboundTransport(options?: ModelOutboundTransportOpt
 export function registerDefaultModelTransport(
   fallbackFetch: typeof fetch,
   resolveProxy: (url: string) => Promise<string>,
+  options?: { isResolverReady?: () => boolean },
 ): ModelOutboundTransport {
-  registerModelProxyResolver(resolveProxy);
-  const transport = createModelOutboundTransport();
+  const safeResolver = (url: string): Promise<string> =>
+    options?.isResolverReady && !options.isResolverReady() ? Promise.resolve('DIRECT') : resolveProxy(url);
+  registerModelProxyResolver(safeResolver);
+  const transport = createModelOutboundTransport({
+    resolveProxy,
+    ...(options?.isResolverReady ? { isResolverReady: options.isResolverReady } : {}),
+  });
   onModelProxyCacheReset(() => transport.clearCache());
   registerModelNetworkFetch(process.env.TIDEHAND_MODEL_TRANSPORT === 'electron' ? fallbackFetch : transport.fetch);
   return transport;

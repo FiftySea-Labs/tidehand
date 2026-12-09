@@ -48,10 +48,19 @@ function encodeIpv4(host: string): Buffer {
 
 function encodeIpv6(host: string): Buffer {
   const clean = stripIpv6Brackets(host).split('%')[0] ?? '';
-  const halves = clean.split('::');
+  let normalized = clean;
+  // Convert IPv4-mapped / IPv4-compatible trailing dotted-quad (e.g. `::ffff:192.0.2.1`) into two 16-bit hex groups.
+  const lastColon = clean.lastIndexOf(':');
+  if (lastColon !== -1 && clean.slice(lastColon + 1).includes('.')) {
+    const ipv4Buf = encodeIpv4(clean.slice(lastColon + 1));
+    const hi = ipv4Buf.readUInt16BE(0).toString(16);
+    const lo = ipv4Buf.readUInt16BE(2).toString(16);
+    normalized = `${clean.slice(0, lastColon)}:${hi}:${lo}`;
+  }
+  const halves = normalized.split('::');
   if (halves.length > 2) throw new Error(`Invalid IPv6 address for SOCKS5 target: ${host}`);
-  const left = halves[0] ? halves[0].split(':').filter(Boolean) : [];
-  const right = halves[1] ? halves[1].split(':').filter(Boolean) : [];
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves[1] ? halves[1].split(':') : [];
   const missing = 8 - (left.length + right.length);
   if (missing < 0 || (halves.length === 1 && missing !== 0)) {
     throw new Error(`Invalid IPv6 address for SOCKS5 target: ${host}`);
@@ -59,11 +68,11 @@ function encodeIpv6(host: string): Buffer {
   const groups = [...left, ...Array<string>(missing).fill('0'), ...right];
   const out = Buffer.alloc(16);
   for (let i = 0; i < 8; i += 1) {
-    const val = Number.parseInt(groups[i]!, 16);
-    if (!Number.isInteger(val) || val < 0 || val > 0xffff) {
+    const group = groups[i]!;
+    if (!/^[0-9a-f]{1,4}$/iu.test(group)) {
       throw new Error(`Invalid IPv6 group for SOCKS5 target: ${host}`);
     }
-    out.writeUInt16BE(val, i * 2);
+    out.writeUInt16BE(Number.parseInt(group, 16), i * 2);
   }
   return out;
 }
@@ -205,6 +214,9 @@ export async function socks5Connect(options: Socks5ConnectOptions): Promise<net.
       throw new Error('SOCKS5 proxy rejected offered authentication methods');
     }
     if (chosenMethod === SOCKS5_AUTH_USERPASS) {
+      if (!hasCredentials) {
+        throw new Error('SOCKS5 proxy requested username/password authentication without credentials');
+      }
       const userBuf = Buffer.from(options.username ?? '', 'utf8');
       const passBuf = Buffer.from(options.password ?? '', 'utf8');
       if (userBuf.length > 255 || passBuf.length > 255) {
@@ -297,17 +309,39 @@ export function createSocks5UndiciConnector(proxy: Socks5ProxyConfig): buildConn
           ...(servername ? { servername } : {}),
           ALPNProtocols: ['http/1.1'],
         });
-        const onSecureConnect = () => {
-          tlsSocket.off('error', onTlsError);
-          callback(null, tlsSocket);
-        };
-        const onTlsError = (err: Error) => {
+        let settled = false;
+        let tlsTimer: ReturnType<typeof setTimeout> | undefined;
+        const finish = (err: Error | null) => {
+          if (settled) return;
+          settled = true;
+          if (tlsTimer) {
+            clearTimeout(tlsTimer);
+            tlsTimer = undefined;
+          }
           tlsSocket.off('secureConnect', onSecureConnect);
-          tlsSocket.destroy();
-          callback(err, null);
+          tlsSocket.off('error', onTlsError);
+          tlsSocket.off('close', onTlsClose);
+          if (err) {
+            tlsSocket.destroy();
+            callback(err, null);
+          } else {
+            callback(null, tlsSocket);
+          }
         };
+        const onSecureConnect = () => finish(null);
+        const onTlsError = (err: Error) => finish(err);
+        const onTlsClose = () => finish(new Error('SOCKS5 TLS socket closed during handshake'));
+        tlsTimer = setTimeout(() => {
+          finish(
+            Object.assign(new Error(`SOCKS5 TLS handshake timed out after ${DEFAULT_SOCKS5_TIMEOUT_MS}ms`), {
+              code: 'ETIMEDOUT',
+            }),
+          );
+        }, DEFAULT_SOCKS5_TIMEOUT_MS);
+        tlsTimer.unref?.();
         tlsSocket.once('secureConnect', onSecureConnect);
         tlsSocket.once('error', onTlsError);
+        tlsSocket.once('close', onTlsClose);
       })
       .catch((err) => {
         callback(err instanceof Error ? err : new Error(String(err)), null);

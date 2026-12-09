@@ -499,6 +499,7 @@ export function createPi(
           client.disconnect = complete.reject;
           let settled = false;
           let awaitingAutoRetry = false;
+          let pendingAutoRetryDecision = false;
           let text = '';
           let lastArchivedText = '';
           let needsParagraphBreak = false;
@@ -608,24 +609,52 @@ export function createPi(
             complete.touch();
             if (event.type === 'auto_retry_start') {
               if (settled) return;
+              const beginAutoRetry = () => {
+                if (settled) return;
+                if (!directSdkMode && !proxy.canTransientRetry()) {
+                  // Fail fast without waiting for Pi's backoff whenever the proxy did not authorize
+                  // a transient single-step retry (e.g. pre-execution 429/502 fallback or visible text already streamed).
+                  void client.call('abort').catch(() => {});
+                  settleTurn();
+                  return;
+                }
+                awaitingAutoRetry = true;
+                failed = false;
+                assistantErrorMessage = undefined;
+                lastAssistantStopReason = undefined;
+                finalTurnHasThinking = false;
+                finalTurnHasToolCall = false;
+                finalTurnHasText = false;
+                const attempt = positiveFiniteNumber(event.attempt) ?? proxy.transientRetryCount() + 1;
+                const maxAttempts = positiveFiniteNumber(event.maxAttempts) ?? MAX_TRANSIENT_STEP_RETRIES;
+                const delayMs = positiveFiniteNumber(event.delayMs);
+                input.onRetryProgress?.({
+                  attempt,
+                  maxAttempts,
+                  ...(delayMs !== undefined ? { delayMs } : {}),
+                  active: true,
+                });
+              };
               if (!directSdkMode && !proxy.canTransientRetry()) {
-                // Fail fast without waiting for Pi's backoff whenever the proxy did not authorize
-                // a transient single-step retry (e.g. pre-execution 429/502 fallback or unverified tools).
-                void client.call('abort').catch(() => {});
-                settleTurn();
+                pendingAutoRetryDecision = true;
+                void proxy.waitInFlightSettled().finally(() => {
+                  pendingAutoRetryDecision = false;
+                  beginAutoRetry();
+                });
                 return;
               }
-              awaitingAutoRetry = true;
-              failed = false;
-              assistantErrorMessage = undefined;
-              lastAssistantStopReason = undefined;
-              finalTurnHasThinking = false;
-              finalTurnHasToolCall = false;
-              finalTurnHasText = false;
+              beginAutoRetry();
               return;
             }
             if (event.type === 'auto_retry_end') {
+              pendingAutoRetryDecision = false;
               awaitingAutoRetry = false;
+              const attempt = positiveFiniteNumber(event.attempt) ?? proxy.transientRetryCount();
+              input.onRetryProgress?.({
+                attempt,
+                maxAttempts: MAX_TRANSIENT_STEP_RETRIES,
+                active: false,
+              });
               if (event.success === true) {
                 failed = false;
                 assistantErrorMessage = undefined;
@@ -760,7 +789,7 @@ export function createPi(
               }
             }
             if (event.type === 'agent_settled') {
-              if (settled || awaitingAutoRetry) return;
+              if (settled || awaitingAutoRetry || pendingAutoRetryDecision) return;
               settleTurn();
             }
           };
