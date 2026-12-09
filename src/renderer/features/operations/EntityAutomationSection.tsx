@@ -527,8 +527,11 @@ export function EntityAutomationSection(props: {
                             <For each={occurrences.data()}>
                               {(occ) => (
                                 <li class="entity-occ-row">
-                                  <Status value={occ.status} />
-                                  <span class="muted">{occ.nominalLocal.replace('T', ' ')}</span>
+                                  <Status value={occ.runStatus ?? occ.status} />
+                                  <span class="muted">
+                                    {occ.nominalLocal.replace('T', ' ')}
+                                    {occ.trigger === 'schedule_trial' ? ` · ${t('common.trigger.scheduleTrial')}` : ''}
+                                  </span>
                                   <Show when={occ.runId}>
                                     <a class="text-link" href={href(`runs/${occ.runId}`)}>
                                       {t('desktop.operations.run')}

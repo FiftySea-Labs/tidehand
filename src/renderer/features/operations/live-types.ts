@@ -33,6 +33,7 @@ export interface Occurrence {
   nominalLocal: string;
   actualStartedAt?: number;
   status: 'claimed' | 'skipped' | 'missed' | 'blocked';
+  trigger?: 'schedule' | 'schedule_trial';
   reason?: string;
   runId?: string;
   runStatus?: string;

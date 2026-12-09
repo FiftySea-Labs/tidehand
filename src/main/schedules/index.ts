@@ -19,6 +19,12 @@ import { evaluateScheduleReadiness } from '../policy/schedule-readiness';
 import { extractPreservedParentOrigin } from '../policy/trusted-policy';
 import { OWNER_PRINCIPAL_ID, resolveOriginPrincipalId, resolveRunPrincipalId } from '../remote/acl';
 import { nextPoint, readTiming, type TimePoint, type Timing } from './calendar';
+import {
+  buildManualScheduleOccurrence,
+  listUnifiedScheduleOccurrences,
+  type ScheduleOccurrence,
+  type ScheduleOccurrenceTrigger,
+} from './occurrence-history';
 
 type Rule = Item &
   Timing & {
@@ -43,16 +49,7 @@ type Rule = Item &
     point?: TimePoint;
   };
 
-type Occurrence = Item & {
-  scheduleId: string;
-  scheduleVersion: number;
-  scheduledForUtc?: number;
-  nominalLocal: string;
-  status: 'claimed' | 'skipped' | 'missed' | 'blocked';
-  actualStartedAt?: number;
-  reason?: string;
-  runId?: string;
-};
+type Occurrence = ScheduleOccurrence;
 
 const tolerance = 90_000;
 export const STARTUP_MISFIRE_GRACE_MS = 5 * 60_000;
@@ -200,10 +197,11 @@ export function createScheduler(
     preRunGuardFingerprint?: string,
     callerOrigin?: Data,
     overrideModel?: ModelSelection,
+    explicitTrigger?: ScheduleOccurrenceTrigger,
   ): RunRequest {
     const targetRef: ObjectRef = { kind: rule.mode, id: rule.targetId };
     requireObject(targetRef);
-    const trigger = occurrence ? 'schedule' : 'schedule_trial';
+    const trigger: ScheduleOccurrenceTrigger = explicitTrigger ?? (occurrence ? 'schedule' : 'schedule_trial');
     const preservedCallerOrigin = extractPreservedParentOrigin(callerOrigin);
     const callerPrincipalId =
       typeof preservedCallerOrigin.principalId === 'string' && preservedCallerOrigin.principalId.trim()
@@ -414,32 +412,12 @@ export function createScheduler(
         .list<Rule>('schedules')
         .filter((rule) => !rule.deleted)
         .sort((a, b) => (a.nextAt ?? Infinity) - (b.nextAt ?? Infinity)),
-      occurrences: store
-        .list<Occurrence>('schedule_occurrences')
-        .sort((a, b) => b.nominalLocal.localeCompare(a.nominalLocal))
-        .slice(0, 300)
-        .map((item) => {
-          const run = item.runId ? runtime.runs.get(item.runId) : undefined;
-          return {
-            ...item,
-            actualStartedAt: run?.startedAt,
-            runStatus: run?.status,
-          };
-        }),
+      occurrences: listUnifiedScheduleOccurrences(store, runtime, { limit: 300 }),
     }),
     'schedules.occurrences': (input) => {
       const scheduleId = identifier(input.scheduleId ?? input.id);
       const limit = typeof input.limit === 'number' ? Math.max(1, Math.min(50, Math.floor(input.limit))) : 10;
-      return store
-        .list<Occurrence>('schedule_occurrences')
-        .filter((item) => item.scheduleId === scheduleId)
-        .sort((a, b) => b.nominalLocal.localeCompare(a.nominalLocal))
-        .slice(0, limit)
-        .map((item) => ({
-          ...item,
-          actualStartedAt: item.runId ? runtime.runs.get(item.runId)?.startedAt : undefined,
-          runStatus: item.runId ? runtime.runs.get(item.runId)?.status : undefined,
-        }));
+      return listUnifiedScheduleOccurrences(store, runtime, { scheduleId, limit });
     },
     'schedules.preview': (input) => {
       const timing = readTiming(input);
@@ -531,7 +509,34 @@ export function createScheduler(
         }
         if (input.expectedVersion !== rule.version) throw new HostError('VERSION_CONFLICT');
         const overrideModel = object(input.modelOverride) as ModelSelection | undefined;
-        return runtime.runs.start(request(rule, reqId, undefined, false, undefined, callerOrigin, overrideModel));
+        const manualOccurrence = buildManualScheduleOccurrence({
+          scheduleId: rule.id,
+          scheduleVersion: rule.version,
+          requestId: reqId,
+          timestamp: now(),
+          timeZone: rule.timeZone,
+          principalId: callerPrincipalId,
+        });
+        const runRequest = request(
+          rule,
+          reqId,
+          manualOccurrence,
+          false,
+          undefined,
+          callerOrigin,
+          overrideModel,
+          'schedule_trial',
+        );
+        const run = runtime.runs.start(runRequest);
+        const effectiveVersion =
+          typeof runRequest.origin?.scheduleVersion === 'number' ? runRequest.origin.scheduleVersion : rule.version;
+        store.put<Occurrence>(STORE_TABLES.schedule_occurrences, {
+          ...manualOccurrence,
+          scheduleVersion: effectiveVersion,
+          status: 'claimed',
+          runId: run.id,
+        });
+        return run;
       });
     },
   };

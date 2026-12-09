@@ -53,6 +53,7 @@ function enrichScheduleRulesWithLatestOccurrence(projected: { rules: unknown[]; 
       ...(lastOutcome ? { lastOutcome } : {}),
       lastOccurrence: {
         status,
+        ...(latest.trigger === 'schedule_trial' ? { trigger: 'schedule_trial' } : {}),
         ...(runStatus ? { runStatus } : {}),
         ...(typeof latest.nominalLocal === 'string' ? { nominalLocal: latest.nominalLocal } : {}),
         ...(typeof latest.actualStartedAt === 'number' ? { actualStartedAt: latest.actualStartedAt } : {}),

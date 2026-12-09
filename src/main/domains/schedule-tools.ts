@@ -26,6 +26,7 @@ import {
   type PrincipalAclPolicy,
 } from '../remote/acl';
 import { type Frequency, nextPoint, readTiming, type Timing } from '../schedules/calendar';
+import { listUnifiedScheduleOccurrences } from '../schedules/occurrence-history';
 import { evaluateToolApprovalPolicy, fromApprovalDecision } from '../tools/approval-middleware';
 import type { Flows } from './flows';
 import {
@@ -318,11 +319,10 @@ export async function executeScheduleTool(
     const scope = isSelfOnlyRun ? 'self' : (input.scope ?? (filterBotId || filterFlowId ? 'all' : 'self'));
     const includeDisabled = input.includeDisabled !== false;
     const includeDeleted = input.includeDeleted === true;
-    const allOccurrences = store.list<ScheduleOccurrenceRecord>('schedule_occurrences');
+    const allOccurrences = listUnifiedScheduleOccurrences(store, undefined, { principalPolicy });
     const latestBySchedule = new Map<string, ScheduleOccurrenceRecord>();
     for (const occ of allOccurrences) {
-      const prev = latestBySchedule.get(occ.scheduleId);
-      if (!prev || occ.nominalLocal > prev.nominalLocal) {
+      if (!latestBySchedule.has(occ.scheduleId)) {
         latestBySchedule.set(occ.scheduleId, occ);
       }
     }
@@ -364,12 +364,11 @@ export async function executeScheduleTool(
       'read',
       principalPolicy,
     );
-    const recentOccurrences = store
-      .list<ScheduleOccurrenceRecord>('schedule_occurrences')
-      .filter((item) => item.scheduleId === rule.id)
-      .sort((a, b) => b.nominalLocal.localeCompare(a.nominalLocal))
-      .slice(0, 5)
-      .map((item) => formatOccurrenceWithRun(store, item, principalPolicy));
+    const recentOccurrences = listUnifiedScheduleOccurrences(store, undefined, {
+      scheduleId: rule.id,
+      limit: 5,
+      principalPolicy,
+    }).map((item) => formatOccurrenceWithRun(store, item, principalPolicy));
     const nextRuns = !deleted && rule.enabled ? previewNextRuns(rule, 3) : [];
     const targetMeta = resolveTargetMeta(store, rule);
     intent();

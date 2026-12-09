@@ -772,6 +772,18 @@ export function createCoreHost(
         status: run.status,
       });
     }
+    if (
+      (run.request.trigger === 'schedule' || run.request.trigger === 'schedule_trial') &&
+      typeof run.request.origin?.scheduleId === 'string' &&
+      run.request.origin.scheduleId &&
+      ['preparing', 'started', 'settled'].includes(event.type)
+    ) {
+      remoteEventBus.emitFlowsOverview('schedule.changed', {
+        scheduleId: run.request.origin.scheduleId,
+        runId: run.id,
+        status: run.status,
+      });
+    }
     if (event.type === 'preparing' || event.type === 'started' || event.type === 'settled') {
       remoteService.reconcilePowerBlocker();
       reconcileRunPowerBlocker();

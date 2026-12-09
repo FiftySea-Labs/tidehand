@@ -6,6 +6,7 @@ import {
 } from '@tidehand/remote-protocol';
 import type { Data, Item, Run, Store } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
+import { isOccurrenceVisibleToPrincipal } from '../../schedules/occurrence-history';
 import { projectRemoteControlActionRow } from '../control-action-projection';
 import {
   canAccessBotMemory,
@@ -504,8 +505,14 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
         const readableOccurrences = Array.isArray(obj.occurrences)
           ? obj.occurrences.filter((occ) => {
               if (!occ || typeof occ !== 'object') return false;
-              const sid = (occ as { scheduleId?: unknown }).scheduleId;
-              return typeof sid === 'string' && readableIds.has(sid);
+              const row = occ as { scheduleId?: unknown; runId?: unknown; principalId?: unknown };
+              const sid = row.scheduleId;
+              if (typeof sid !== 'string' || !readableIds.has(sid)) return false;
+              return isOccurrenceVisibleToPrincipal(
+                ctx.store,
+                policy,
+                row as Partial<{ runId?: string; principalId?: string }>,
+              );
             })
           : [];
         return {
@@ -515,6 +522,20 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
         };
       }
       return value;
+    },
+  },
+
+  'schedules.occurrences': {
+    filter: (ctx, policy, _input, value) => {
+      if (!Array.isArray(value)) return value;
+      return value.filter((occ) => {
+        if (!occ || typeof occ !== 'object') return false;
+        return isOccurrenceVisibleToPrincipal(
+          ctx.store,
+          policy,
+          occ as Partial<{ runId?: string; principalId?: string }>,
+        );
+      });
     },
   },
 

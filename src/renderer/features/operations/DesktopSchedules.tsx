@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
-import type { ObjectRef, Run } from '../../../shared/host';
+import type { ObjectRef } from '../../../shared/host';
 import { formatScheduleHuman } from '../../../shared/schedule-human';
 import { buildSchedulesIcs } from '../../../shared/schedule-ics';
 import { createHostQuery, invoke, refreshHostViews, requestId } from '../../app/host';
@@ -45,7 +45,7 @@ function latestOccurrenceMap(occurrences: readonly Occurrence[]): Map<string, Oc
     const existing = map.get(occ.scheduleId);
     const occTime = occ.actualStartedAt ?? occ.scheduledForUtc ?? 0;
     const prevTime = existing ? (existing.actualStartedAt ?? existing.scheduledForUtc ?? 0) : -1;
-    if (!existing || occTime >= prevTime) {
+    if (!existing || occTime > prevTime) {
       map.set(occ.scheduleId, occ);
     }
   }
@@ -394,15 +394,15 @@ export function DesktopSchedules(props: {
 function ScheduleDetail(props: { rule: Schedule; items: ScheduleListResult; bots: Bot[]; flows: Flow[] }) {
   const { t, language } = usePreferences();
   const [editing, setEditing] = createSignal(false);
-  const runs = createHostQuery<Run[]>('runs.list', () => ({}), true);
+  const occurrences = createHostQuery<Occurrence[]>(
+    'schedules.occurrences',
+    () => ({ scheduleId: props.rule.id, limit: 50 }),
+    true,
+  );
   const name = (kind: 'bot' | 'flow', id: string) =>
     (kind === 'bot' ? props.bots : props.flows).find((item) => item.id === id)?.name ?? id;
-  const history = () => props.items.occurrences.filter((item) => item.scheduleId === props.rule.id);
-  const trials = () =>
-    runs
-      .data()
-      ?.filter((run) => run.request.trigger === 'schedule_trial' && run.request.origin?.scheduleId === props.rule.id) ??
-    [];
+  const history = () =>
+    occurrences.data() ?? props.items.occurrences.filter((item) => item.scheduleId === props.rule.id);
   const input = () => ({ id: props.rule.id, expectedVersion: props.rule.version });
 
   return (
@@ -481,18 +481,27 @@ function ScheduleDetail(props: { rule: Schedule; items: ScheduleListResult; bots
         <section>
           <h2>{t('desktop.base.runHistory')}</h2>
           <Show
-            when={history().length || trials().length}
-            fallback={<Empty icon="clock" compact label={t('desktop.base.noRecentRun')} />}
+            when={history().length > 0}
+            fallback={
+              <Show when={!occurrences.loading()}>
+                <Empty icon="clock" compact label={t('desktop.base.noRecentRun')} />
+              </Show>
+            }
           >
             <ul class="live-rows">
               <For each={history()}>
                 {(item) => (
                   <li class="live-row">
                     <span>
-                      {item.nominalLocal || timestamp(item.scheduledForUtc, language(), props.rule.timeZone)} ·{' '}
-                      {props.rule.timeZone}
+                      {item.nominalLocal
+                        ? item.nominalLocal.replace('T', ' ')
+                        : timestamp(item.actualStartedAt ?? item.scheduledForUtc, language(), props.rule.timeZone)}{' '}
+                      · {props.rule.timeZone} ·{' '}
+                      {t(
+                        item.trigger === 'schedule_trial' ? 'common.trigger.scheduleTrial' : 'common.trigger.schedule',
+                      )}
                     </span>
-                    <Status value={item.status} />
+                    <Status value={item.runStatus ?? item.status} />
                     <Show when={item.actualStartedAt}>
                       <p class="muted">
                         {t('desktop.base.started')} {timestamp(item.actualStartedAt, language(), props.rule.timeZone)}
@@ -509,19 +518,9 @@ function ScheduleDetail(props: { rule: Schedule; items: ScheduleListResult; bots
                   </li>
                 )}
               </For>
-              <For each={trials()}>
-                {(run) => (
-                  <li class="live-row">
-                    <a class="text-link" href={href(`runs/${run.id}`)}>
-                      {t('desktop.flows.trial')} · {timestamp(run.createdAt, language())}
-                    </a>
-                    <Status value={run.status} />
-                  </li>
-                )}
-              </For>
             </ul>
           </Show>
-          <ErrorNotice error={runs.error()} onRetry={runs.refresh} />
+          <ErrorNotice error={occurrences.error()} onRetry={occurrences.refresh} />
         </section>
       </div>
       <Show when={editing()}>

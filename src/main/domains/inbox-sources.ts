@@ -126,6 +126,7 @@ type ChannelRow = Item & {
 type ScheduleOccurrenceRow = Item & {
   scheduleId: string;
   status: string;
+  trigger?: string;
   reason?: string;
   nominalLocal?: string;
   scheduledForUtc?: number;
@@ -675,6 +676,7 @@ export const healthAlertsSourceProvider: InboxSourceProvider = {
     const latestBadOcc = new Map<string, ScheduleOccurrenceRow>();
     const cutoff = ctx.nowMs - 24 * 60 * 60_000;
     for (const occ of ctx.store.list<ScheduleOccurrenceRow>('schedule_occurrences')) {
+      if (occ.trigger === 'schedule_trial') continue;
       if (occ.status !== 'missed' && occ.status !== 'blocked') continue;
       const ts = occ.scheduledForUtc ?? 0;
       if (ts < cutoff) continue;

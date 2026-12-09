@@ -591,6 +591,14 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
             val?.suggestion?.flowId ??
             (typeof sanitizedInput.flowId === 'string' ? sanitizedInput.flowId : undefined);
           eventBus.emitFlowsOverview('flow.run.changed', { ...(fid ? { flowId: fid } : {}) });
+        } else if (action === 'schedules.runNow') {
+          const sid =
+            typeof sanitizedInput.id === 'string'
+              ? sanitizedInput.id
+              : typeof sanitizedInput.scheduleId === 'string'
+                ? sanitizedInput.scheduleId
+                : undefined;
+          eventBus.emitFlowsOverview('schedule.changed', { ...(sid ? { scheduleId: sid } : {}) });
         }
         if (
           caps.has('delta-sync-v1') &&
