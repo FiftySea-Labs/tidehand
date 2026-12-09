@@ -230,3 +230,56 @@ test('AC-M15-8: transient first-bot hydration failure returns null sentinel and 
     fetch: false,
   });
 });
+
+test('AC-M15-9: createMultiHostPool recovers cleanly after background disconnect followed by iOS inactive -> active transition', async () => {
+  const wall = 1_760_000_000_000;
+  let mono = 30_000;
+  let connectCount = 0;
+  const connectReasons: string[] = [];
+
+  const pool = createMultiHostPool({
+    workspaceCache: createMemoryCache(),
+    now: () => wall,
+    monotonicNow: () => mono,
+    staggerMs: 50,
+    connectHost: async (_profile, mode, reason) => {
+      connectCount++;
+      connectReasons.push(reason);
+      return {
+        mode,
+        route: 'relay',
+        endpoint: 'https://relay.tidehand.app',
+        probeAlive: async () => true,
+        promoteToFull: async () => {},
+        demoteToPresence: async () => {},
+        close: () => {},
+      };
+    },
+  });
+
+  const profile: HostPoolProfile = {
+    hostId: 'host-ios-inactive-1',
+    alias: 'TideHome',
+    hostPubKey: 'pk-ios-inactive-1',
+    relayUrl: 'https://relay.tidehand.app',
+    order: 0,
+  };
+  pool.addHost(profile);
+  pool.start(profile.hostId);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(connectCount, 1);
+  assert.equal(pool.getSnapshot()[0]?.connectionState.kind, 'online');
+
+  await pool.onAppStateChange('background');
+  pool.reportHostClosed(profile.hostId, 1006, 'eof');
+  mono += 5_000;
+  await pool.onAppStateChange('inactive');
+  await pool.onAppStateChange('active');
+  await new Promise((r) => setTimeout(r, 15));
+
+  assert.equal(connectCount, 2);
+  assert.equal(connectReasons.at(-1), 'foreground');
+  assert.equal(pool.getSnapshot()[0]?.connectionState.kind, 'online');
+
+  pool.stopAll();
+});

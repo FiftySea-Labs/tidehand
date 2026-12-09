@@ -11,9 +11,12 @@ import {
   type WirePacket,
 } from '@tidehand/remote-protocol';
 import { nodeCompressionProvider, nodeCryptoProvider } from '@tidehand/remote-protocol/node';
+import { createLogger } from '../diagnostics/logger';
 import type { RemoteDeviceStore } from './devices';
 import type { RemoteDeviceContext, RemoteGateway } from './gateway';
 import type { HostIdentity } from './identity';
+
+const sessionLog = createLogger('remote:session');
 
 export interface HostSessionRunnerOptions {
   getIdentity: () => Promise<HostIdentity>;
@@ -44,6 +47,7 @@ export function attachHostSessionRunner(options: HostSessionRunnerOptions) {
     | undefined;
   let session: EncryptedSession | undefined;
   let deviceCtx: RemoteDeviceContext | undefined;
+  let handshakeDeviceId: string | undefined;
   let peerNoRedundantAck = false;
   let closed = false;
   let inboundChain: Promise<void> = Promise.resolve();
@@ -81,6 +85,7 @@ export function attachHostSessionRunner(options: HostSessionRunnerOptions) {
     session?.close();
     session = undefined;
     pendingVerifyConfirm = undefined;
+    handshakeDeviceId = undefined;
     scheduler.detachLink(false);
     if (code !== undefined) options.link.close(code, reason);
     if (prevDeviceId) options.gateway.disconnectDevice(prevDeviceId);
@@ -116,6 +121,9 @@ export function attachHostSessionRunner(options: HostSessionRunnerOptions) {
     if (packet.kind === 'handshake') {
       try {
         if (packet.message.kind === 'e2ee.client.init') {
+          if (typeof packet.message.deviceId === 'string' && packet.message.deviceId.trim()) {
+            handshakeDeviceId = packet.message.deviceId.trim();
+          }
           const identity = await options.getIdentity();
           const seed = await identity.getSeed();
           let acceptMessage: Extract<WirePacket, { kind: 'handshake' }>['message'];
@@ -167,10 +175,23 @@ export function attachHostSessionRunner(options: HostSessionRunnerOptions) {
           return;
         }
 
+        sessionLog.warn('Remote session rejected unexpected handshake packet', {
+          mode: options.link.mode,
+          closeCode: 1008,
+          code: 'unexpected_handshake',
+          ...(handshakeDeviceId ? { deviceId: handshakeDeviceId } : {}),
+        });
         teardown(1008, 'unexpected_handshake');
       } catch (error) {
         const code = error instanceof RemoteProtocolError ? error.code : 'E2EE_HANDSHAKE_FAILED';
         const closeCode = code === 'DEVICE_REVOKED' ? 4410 : 4401;
+        const reportedDeviceId = deviceCtx?.deviceId ?? handshakeDeviceId;
+        sessionLog.warn('Remote session handshake failed', {
+          mode: options.link.mode,
+          closeCode,
+          code,
+          ...(reportedDeviceId ? { deviceId: reportedDeviceId } : {}),
+        });
         teardown(closeCode, code);
       }
       return;
@@ -178,6 +199,12 @@ export function attachHostSessionRunner(options: HostSessionRunnerOptions) {
 
     if (packet.kind === 'frame') {
       if (!session || !deviceCtx) {
+        sessionLog.warn('Remote session rejected unauthenticated frame', {
+          mode: options.link.mode,
+          closeCode: 4401,
+          code: 'unauthenticated_frame',
+          ...(handshakeDeviceId ? { deviceId: handshakeDeviceId } : {}),
+        });
         sendSessionReset(4401, 'unauthenticated_frame', packet.frame?.sessionId);
         teardown(4401, 'unauthenticated_frame');
         return;
@@ -187,6 +214,12 @@ export function attachHostSessionRunner(options: HostSessionRunnerOptions) {
         decrypted = session.decrypt(packet.frame);
       } catch (error) {
         const code = error instanceof RemoteProtocolError ? error.code : 'E2EE_DECRYPT_FAILED';
+        sessionLog.warn('Remote session frame decryption failed', {
+          mode: options.link.mode,
+          closeCode: 1008,
+          code,
+          deviceId: deviceCtx.deviceId,
+        });
         sendSessionReset(1008, code, packet.frame?.sessionId);
         teardown(1008, code);
         return;

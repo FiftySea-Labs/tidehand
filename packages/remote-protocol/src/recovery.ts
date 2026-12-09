@@ -199,15 +199,19 @@ export class ConnectionRecoveryController {
 
   /** Handles AppState transitions (`active` / `inactive` / `background`). */
   async onAppStateChange(next: MobileAppState): Promise<void> {
+    // iOS `inactive` (notification shade, Face ID / App Lock, app switcher preview, iPad Split View)
+    // is a transient state: return before overwriting `this.appState` so `background -> inactive -> active`
+    // still triggers foreground recovery while `active -> inactive -> active` leaves healthy links alone.
+    if (next === 'inactive') return;
+
     const prev = this.appState;
     this.appState = next;
     if (this.stopped || this.isTerminalState()) return;
 
-    // iOS `inactive` (notification shade / app switcher preview) leaves healthy links alone.
-    if (next === 'inactive') return;
-
     if (next === 'background') {
-      this.backgroundedAt = this.mono();
+      if (this.backgroundedAt === null) {
+        this.backgroundedAt = this.mono();
+      }
       this.clearRetryTimer();
       if (this.inHostOfflineStandby) {
         this.inHostOfflineStandby = false;

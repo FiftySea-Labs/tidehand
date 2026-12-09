@@ -473,3 +473,95 @@ test('AC-M02-7: host relay client emits redacted structured logs and retries fai
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+test('AC-M15-10: host session runner emits redacted remote:session warnings on handshake and unauthenticated frame failures', async () => {
+  const prevLogger = getGlobalDiagnosticsLogger();
+  const diagLogger = new DiagnosticsLogger({ level: 'debug' });
+  setGlobalDiagnosticsLogger(diagLogger);
+
+  const fixture = await setupPairedHostFixture();
+  fixture.devices.revokeDevice(fixture.cred.deviceId);
+  const lanServer = await startHostLanServer({
+    host: '127.0.0.1',
+    port: 0,
+    advertiseMdns: false,
+    getIdentity: () => fixture.identitySvc.ensure(),
+    devices: fixture.devices,
+    gateway: fixture.gateway,
+    onLanPairSubmitted: async () => {},
+  });
+
+  try {
+    // 1. Revoked device attempting E2EE handshake logs DEVICE_REVOKED without leaking secrets.
+    await assert.rejects(
+      connectPairedHost({
+        crypto: nodeCryptoProvider,
+        cred: {
+          ...fixture.cred,
+          relayUrl: '',
+          lanHint: `127.0.0.1:${lanServer.port}`,
+          pairedAt: Date.now(),
+        },
+        networkKind: 'wifi',
+        forceLanOnly: true,
+        lanTimeoutMs: 2_000,
+        handshakeTimeoutMs: 2_000,
+        createSocket: createNodeWsAdapter,
+      }),
+    );
+
+    // 2. Unauthenticated frame logs unauthenticated_frame without leaking ciphertext.
+    const secretCiphertext = 'ciphertext_should_never_leak_12345';
+    const rawWs = new WebSocket(lanServer.wsUrl);
+    await new Promise<void>((resolve, reject) => {
+      rawWs.once('open', () => {
+        rawWs.send(
+          JSON.stringify({
+            kind: 'frame',
+            frame: {
+              v: 1,
+              sessionId: 'sess-unauth',
+              lane: 'control',
+              seq: 1,
+              nonce: 'abc',
+              ciphertext: secretCiphertext,
+            },
+          }),
+        );
+      });
+      rawWs.once('close', () => resolve());
+      rawWs.once('error', reject);
+    });
+
+    await new Promise((r) => setTimeout(r, 30));
+    const records = diagLogger.tail({ scope: 'remote:session', limit: 20 }).records;
+    const handshakeWarn = records.find(
+      (r) =>
+        r.level === 'warn' &&
+        r.msg.includes('Remote session handshake failed') &&
+        r.data?.code === 'DEVICE_REVOKED' &&
+        r.data?.closeCode === 4410 &&
+        r.data?.mode === 'lan' &&
+        r.data?.deviceId === fixture.cred.deviceId,
+    );
+    assert.ok(handshakeWarn, 'expected structured DEVICE_REVOKED warning from remote:session');
+
+    const unauthWarn = records.find(
+      (r) =>
+        r.level === 'warn' &&
+        r.msg.includes('Remote session rejected unauthenticated frame') &&
+        r.data?.code === 'unauthenticated_frame' &&
+        r.data?.closeCode === 4401 &&
+        r.data?.mode === 'lan',
+    );
+    assert.ok(unauthWarn, 'expected structured unauthenticated_frame warning from remote:session');
+
+    const serialized = JSON.stringify(records);
+    assert.equal(serialized.includes(fixture.cred.deviceSeedB64u), false, 'deviceSeed must never appear in logs');
+    assert.equal(serialized.includes(fixture.cred.cert.sig), false, 'cert signature must never appear in logs');
+    assert.equal(serialized.includes(secretCiphertext), false, 'ciphertext must never appear in logs');
+  } finally {
+    setGlobalDiagnosticsLogger(prevLogger);
+    await lanServer.close();
+  }
+});
