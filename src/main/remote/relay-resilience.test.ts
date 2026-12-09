@@ -843,7 +843,7 @@ test('AC-RTR-4: desktop remote service recovers automatically after losing local
 
     // 1b. Secret vault write failure logs redacted warning without leaking hostToken while still coming online.
     const prevLogger = getGlobalDiagnosticsLogger();
-    const diagLogger = new DiagnosticsLogger({ level: 'debug', toConsole: false, toStdout: false });
+    const diagLogger = new DiagnosticsLogger({ level: 'debug' });
     setGlobalDiagnosticsLogger(diagLogger);
     vaultMap.delete(tokenKey);
     clockMs += 2_000;
