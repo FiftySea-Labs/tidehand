@@ -7,6 +7,7 @@ import {
 } from '../../shared/host';
 import { routeStrategy, type RouteQuota } from '../../shared/model-routing';
 import { ANTIGRAVITY_QUOTA_CACHE_TTL_MS } from './antigravity-quota';
+import { enrichStoredModel, resolveStoreDataRoot } from './metadata-catalog';
 import { effectiveRoute } from './time-rules';
 import { catalogIdentity, modelRoutes, providerDataDomain } from './provider-pools';
 import { selectRouteMembers, type DispatchPick } from './route-allocation';
@@ -103,6 +104,7 @@ export type ResolveOptions = {
   explicitSwitch?: boolean;
   initialDestination?: string;
   allowFreshRoute?: boolean;
+  dataRoot?: string;
   excluded?: ReadonlySet<string>;
   permitted?: ReadonlySet<string>;
   rejectedConnections?: ReadonlySet<string>;
@@ -250,7 +252,10 @@ export function resolve(store: Store, selection: ModelSelection, options: Resolv
         : undefined;
     const stored = legacyFallback?.model ?? exactStored;
     const inferredEffort = config.effort ?? legacyFallback?.effort;
-    const model = stored ? { ...stored, ...stored.overrides } : undefined;
+    const enriched = stored
+      ? enrichStoredModel(stored, connection, options.dataRoot ?? resolveStoreDataRoot(store))
+      : undefined;
+    const model = enriched ? { ...enriched, ...enriched.overrides } : undefined;
     const quota = connection ? readQuota(store, connection, now) : undefined;
     const candidate: Candidate = {
       connectionId: config.connectionId,

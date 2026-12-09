@@ -1,6 +1,7 @@
 import type { Data } from '../../shared/host';
+import { DEFAULT_MODEL_CONTEXT_WINDOW } from './metadata-catalog';
 
-const DEFAULT_CONTEXT_WINDOW = 128_000;
+const DEFAULT_CONTEXT_WINDOW = DEFAULT_MODEL_CONTEXT_WINDOW;
 const MAX_TRIGGER_CHARS = 160_000;
 const MIN_TRIGGER_CHARS = 24_000;
 const CONTEXT_WINDOW_TOOL_SHARE = 0.35;

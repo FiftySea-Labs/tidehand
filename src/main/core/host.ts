@@ -167,6 +167,7 @@ export type CoreHostAdapters = {
     fetchImpl?: typeof fetch;
     onSyncCrashReporter?: (payload: CrashReporterSyncPayload) => void;
   };
+  autoSyncModelCatalog?: boolean;
 };
 
 const UNSUPPORTED_PERMISSIONS: MacPermissionsSnapshot = {
@@ -401,6 +402,7 @@ export function createCoreHost(
 
   const usage = createUsageService(store, {
     root,
+    autoSyncCatalog: adapters.autoSyncModelCatalog,
     refreshConnectionQuota: async (connectionId, force = true) => {
       await models.handlers['models.refreshQuota']?.({ connectionId, force });
     },
@@ -1192,6 +1194,7 @@ export function createCoreHost(
         await remoteService.close();
         remoteGateway.close();
         settings.close();
+        usage.close();
         const shutdown = runtime.shutdown();
         await Promise.allSettled([
           channels.close(),

@@ -7,6 +7,7 @@ import { redactText } from '../diagnostics/redact';
 import { normalizeGenericUsage } from '../../shared/usage-normalize';
 import { assertEndpointStatus, endpoint, isCopilotEndpoint, readLimited } from './network';
 import { isMagpiePreset, parseMagpieCatalogItems, probeMagpieHello } from './magpie';
+import { DEFAULT_MODEL_CONTEXT_WINDOW, DEFAULT_MODEL_MAX_OUTPUT } from './metadata-catalog';
 import { resolveProviderCompat } from './model-compat';
 import { getModelNetworkFetch } from './proxy-env';
 import { probeOllamaCapabilities, resolveOllamaRoot } from './ollama-capabilities';
@@ -337,7 +338,7 @@ export function createPi(
           const config = join(dir, 'pi');
           const extension = join(dir, 'tidehand.ts');
           await mkdir(config, { mode: 0o700 });
-          const modelWindow = input.contextWindow ?? 128_000;
+          const modelWindow = input.contextWindow ?? DEFAULT_MODEL_CONTEXT_WINDOW;
           const directSdkMode = DIRECT_SDK_PROTOCOLS.has(protocol);
           const effectiveBaseUrl = input.endpoint ?? input.connection.baseUrl;
           const isOwnedPersistent = input.sessionMode !== 'new_ephemeral' && !input.probe;
@@ -360,8 +361,8 @@ export function createPi(
             protocol,
           });
           const effectiveMaxTokens = compat.maxOutputTokensCap
-            ? Math.min(input.maxOutput ?? 16_384, compat.maxOutputTokensCap)
-            : (input.maxOutput ?? 16_384);
+            ? Math.min(input.maxOutput ?? DEFAULT_MODEL_MAX_OUTPUT, compat.maxOutputTokensCap)
+            : (input.maxOutput ?? DEFAULT_MODEL_MAX_OUTPUT);
           await writeFile(
             join(config, 'models.json'),
             JSON.stringify({
@@ -790,8 +791,8 @@ export function createPi(
             protocol,
           });
           const effectiveMaxTokens = compat.maxOutputTokensCap
-            ? Math.min(input.maxOutput ?? 16_384, compat.maxOutputTokensCap)
-            : (input.maxOutput ?? 16_384);
+            ? Math.min(input.maxOutput ?? DEFAULT_MODEL_MAX_OUTPUT, compat.maxOutputTokensCap)
+            : (input.maxOutput ?? DEFAULT_MODEL_MAX_OUTPUT);
           await writeFile(
             join(config, 'models.json'),
             JSON.stringify({
@@ -807,7 +808,7 @@ export function createPi(
                       type: 'chat',
                       input: ['text'],
                       reasoning: false,
-                      contextWindow: input.contextWindow ?? 128_000,
+                      contextWindow: input.contextWindow ?? DEFAULT_MODEL_CONTEXT_WINDOW,
                       maxTokens: effectiveMaxTokens,
                       compat: {
                         maxTokensField: compat.maxTokensField,

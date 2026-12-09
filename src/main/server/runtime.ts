@@ -153,6 +153,7 @@ export async function startHeadlessServer(options: HeadlessServerOptions = {}): 
   const coreHost = createCoreHost(
     workspaceDir,
     {
+      autoSyncModelCatalog: true,
       domains: createDomains,
       models: (store, secrets, trackProcess) =>
         createModels(store, secrets, {

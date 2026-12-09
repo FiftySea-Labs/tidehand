@@ -25,6 +25,7 @@ import { createPromptCacheSettingsHandlers } from './cache-compat';
 import { dispatch, type DispatchConnectionAvailability } from './dispatch';
 import { resolveEnvApiKeyForImport } from './env-api-keys';
 import { createLocalProviderImport, type LocalScanContext } from './local-import';
+import { enrichStoredModel, registerStoreDataRoot } from './metadata-catalog';
 import { createOAuthService, type OAuthServiceOptions } from './oauth';
 import { createOpenCode } from './opencode';
 import { createPi } from './pi';
@@ -110,6 +111,9 @@ export function createModels(
   const processes = new ChildProcesses(options.trackProcess);
   const root = options.runtimeRoot ?? join(homedir(), 'Library', 'Application Support', 'TideHand', 'model-runtimes');
   const dataRoot = options.dataRoot ?? dirname(root);
+  if (options.dataRoot || options.runtimeRoot) {
+    registerStoreDataRoot(store, dataRoot);
+  }
   let runtimeUpdates: RuntimeUpdateService | undefined;
   let activeExecutions = 0;
   const managed = createRuntimeManager({
@@ -500,7 +504,7 @@ export function createModels(
       const selected = selection ?? defaultSelection(store, scope);
       if (!selected) return 'queue-only';
       try {
-        const { candidates, picked } = resolve(store, selected, { tools: false });
+        const { candidates, picked } = resolve(store, selected, { tools: false, dataRoot });
         const chosen = candidates.find((item) => item.key === picked) ?? candidates[0];
         const connection = chosen?.connection;
         if (!connection) return 'queue-only';
@@ -518,7 +522,7 @@ export function createModels(
     supportsReadOnly(selection, scope) {
       const selected = selection ?? defaultSelection(store, scope);
       if (!selected || selected.kind !== 'direct') return false;
-      const { candidates } = resolve(store, selected, { tools: false });
+      const { candidates } = resolve(store, selected, { tools: false, dataRoot });
       const candidate = candidates[0];
       return (
         candidate?.status === 'eligible' && candidate.connection?.kind === 'pi' && candidate.model?.verified === true
@@ -629,9 +633,10 @@ export function createModels(
         return { status: 'unsupported', reason: `runtime_${effectiveKind}_no_native_compaction` };
       }
       const credentials = await credentialsFor(secrets, connection, oauth, { chatGptSiwc });
-      const catalogModel = store
+      const storedCatalogModel = store
         .list<Model>(TABLE.model)
         .find((m) => m.connectionId === owned.connectionId && m.modelId === owned.modelId);
+      const catalogModel = storedCatalogModel ? enrichStoredModel(storedCatalogModel, connection, dataRoot) : undefined;
       const contextWindow = catalogModel?.overrides?.contextWindow ?? catalogModel?.contextWindow;
       const maxOutput = catalogModel?.overrides?.maxOutput ?? catalogModel?.maxOutput;
       const protocol = catalogModel?.protocol ?? connection.protocol;
