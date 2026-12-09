@@ -11,6 +11,8 @@ type LiveUsageEntry = {
   trigger: Run['request']['trigger'];
   principalId?: string;
   usage: RunUsage;
+  byReceiptKey: Map<string, RunUsage>;
+  nextFallbackSeq: number;
   accumulatedUsage: RunUsage;
   updatedAt: number;
   lastEmittedContextTokens?: number;
@@ -50,12 +52,22 @@ export function createLiveRunUsageTracker(deps: {
   const entries = new Map<string, LiveUsageEntry>();
 
   return {
-    record(runId: string, usage: RunUsage, mode: 'step' | 'cumulative' = 'cumulative') {
+    record(runId: string, usage: RunUsage, mode: 'step' | 'cumulative' = 'cumulative', receiptId?: string) {
       const current = deps.getRun(runId);
       if (!current || deps.isTerminal(current.status)) return;
       const prev = entries.get(runId);
-      const accumulatedUsage =
-        mode === 'step' ? (mergeRunUsage(prev?.accumulatedUsage, usage) ?? { ...usage }) : { ...usage };
+      const byReceiptKey = prev ? new Map(prev.byReceiptKey) : new Map<string, RunUsage>();
+      let nextFallbackSeq = prev?.nextFallbackSeq ?? 0;
+      const key = mode === 'cumulative' ? receiptId || 'cumulative' : receiptId || `step:${++nextFallbackSeq}`;
+      if (mode === 'step' && receiptId && byReceiptKey.has(key)) {
+        return;
+      }
+      byReceiptKey.set(key, { ...usage });
+      let accumulatedUsage: RunUsage | undefined;
+      for (const entryUsage of byReceiptKey.values()) {
+        accumulatedUsage = mergeRunUsage(accumulatedUsage, entryUsage);
+      }
+      const resolvedAccumulated = accumulatedUsage ?? { ...usage };
       const nextContextTokens = readContextTokensFromUsage(usage);
       const effectiveContextTokens = nextContextTokens ?? prev?.usage.contextTokens;
       const at = deps.now();
@@ -74,7 +86,9 @@ export function createLiveRunUsageTracker(deps: {
           typeof current.request.origin?.principalId === 'string' ? current.request.origin.principalId : undefined,
         usage:
           effectiveContextTokens !== undefined ? { ...usage, contextTokens: effectiveContextTokens } : { ...usage },
-        accumulatedUsage,
+        byReceiptKey,
+        nextFallbackSeq,
+        accumulatedUsage: resolvedAccumulated,
         updatedAt: at,
         lastEmittedContextTokens: shouldEmit ? nextContextTokens : prev?.lastEmittedContextTokens,
         lastEmittedAt: shouldEmit ? at : (prev?.lastEmittedAt ?? 0),

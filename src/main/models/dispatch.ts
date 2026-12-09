@@ -10,11 +10,11 @@ import {
   type Run,
   type Store,
   type SwitchOffer,
-  type SystemSegments,
 } from '../../shared/host';
 import { routeStrategy } from '../../shared/model-routing';
 import { isUnattendedFailClosedRun } from '../policy/run-origin';
 import {
+  applyCliWorkspaceInstructionDedupe,
   clearSessionHandoffApprovals,
   computeHandoffCharBudget,
   extractDispatchCutoffDetails,
@@ -22,6 +22,7 @@ import {
   listSessionHandoffApprovals,
   pickDispatchDiagnosticDetails,
   rememberSessionHandoffApproval,
+  resolveRuntimeSystemSegments,
 } from './dispatch-diagnostics';
 import { resolveToolEffectClass } from './tool-effect';
 import { refreshRoutingQuota } from './account-quota';
@@ -56,11 +57,9 @@ import {
 } from './routes';
 import { credentialsFor, defaultSelection, readCrossProviderHandoffPolicy } from './settings';
 import { computeSwitchOffer } from './switch-offer';
-import { appendSystemBlocks, promptBlock, renderSystemSegments } from '../context/segments';
 import { computeHarnessSessionKey, computeSessionPromptCacheKey } from '../context/session-keys';
 import { estimateTokens } from '../context/tokens';
-import { isWorkspaceInstructionsReadByCli } from '../context/workspace-instructions-snapshot';
-import { applyNoUiToolsFallback, HARNESS_NO_UI_TOOLS_FALLBACK_NOTE } from '../policy/rich-output-prompt';
+import { applyNoUiToolsFallback } from '../policy/rich-output-prompt';
 import {
   collectConnectionAvailabilityState,
   collectVerifiedGrantedDirs,
@@ -68,7 +67,6 @@ import {
   isNonOwnerChannelOrigin,
   resolveExecutionProfile,
   type DispatchConnectionAvailability,
-  type ToolExecutionProfile,
 } from './execution-profile';
 
 export { collectConnectionAvailabilityState, type DispatchConnectionAvailability };
@@ -85,80 +83,16 @@ import {
   type Secrets,
 } from './types';
 
-export { clearSessionHandoffApprovals, computeHandoffCharBudget, rememberSessionHandoffApproval };
+export {
+  applyCliWorkspaceInstructionDedupe,
+  clearSessionHandoffApprovals,
+  computeHandoffCharBudget,
+  rememberSessionHandoffApproval,
+  resolveRuntimeSystemSegments,
+};
 
 function digest(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
-}
-
-/**
- * Ensures `RuntimeInput.systemSegments` stays strictly synchronized with the actual
- * system message sent in `messages` (returning `undefined` whenever handoff or another
- * rewrite replaced the primary system prompt, and appending any no-UI fallback note
- * to the volatile tier so cacheable prefixes remain intact).
- */
-/**
- * Removes duplicated Layer-2 workspace instructions (`AGENTS.md` / `CLAUDE.md`) when the
- * selected CLI runtime natively loads the same file under `nativeWorkspaceEnabled`, keeping
- * `messages[0]` and `systemSegments` strictly synchronized while preserving full instructions
- * on fallback to direct-API runtimes such as `pi`.
- */
-export function applyCliWorkspaceInstructionDedupe(params: {
-  runtimeKind: Kind;
-  executionProfile?: ToolExecutionProfile;
-  prepared: PreparedRun;
-  messages: PromptMessage[];
-  systemSegments?: SystemSegments;
-}): { messages: PromptMessage[]; systemSegments?: SystemSegments } {
-  const { runtimeKind, executionProfile, prepared, messages, systemSegments } = params;
-  if (!systemSegments) return { messages, systemSegments };
-  const docMeta =
-    prepared.metadata?.workspaceDocMeta && typeof prepared.metadata.workspaceDocMeta === 'object'
-      ? (prepared.metadata.workspaceDocMeta as { fileName?: unknown; realPath?: unknown })
-      : undefined;
-  const docFileName = typeof docMeta?.fileName === 'string' ? docMeta.fileName : undefined;
-  const docRealPath = typeof docMeta?.realPath === 'string' ? docMeta.realPath : undefined;
-  const nativeWorkspaceEnabled = Boolean(executionProfile?.allowNativeFileTools && executionProfile.workspacePath);
-  if (
-    !isWorkspaceInstructionsReadByCli({
-      runtimeKind,
-      nativeWorkspaceEnabled,
-      workspacePath: executionProfile?.workspacePath,
-      docFileName,
-      docRealPath,
-    })
-  ) {
-    return { messages, systemSegments };
-  }
-  const hasDocBlock = systemSegments.context.some((block) => block.source === 'workspace_instructions');
-  if (!hasDocBlock) return { messages, systemSegments };
-  const filteredSegments: SystemSegments = {
-    ...systemSegments,
-    context: systemSegments.context.filter((block) => block.source !== 'workspace_instructions'),
-  };
-  const nextRendered = renderSystemSegments(filteredSegments);
-  const firstSystemIndex = messages.findIndex((msg) => msg.role === 'system');
-  if (firstSystemIndex === -1) return { messages, systemSegments: filteredSegments };
-  const nextMessages = messages.map((msg, idx) => (idx === firstSystemIndex ? { ...msg, content: nextRendered } : msg));
-  return { messages: nextMessages, systemSegments: filteredSegments };
-}
-
-export function resolveRuntimeSystemSegments(
-  prepared: PreparedRun,
-  messages: readonly PromptMessage[],
-): SystemSegments | undefined {
-  if (!prepared.systemSegments) return undefined;
-  const systemMessages = messages.filter((item) => item.role === 'system');
-  if (systemMessages.length !== 1) return undefined;
-  const rendered = renderSystemSegments(prepared.systemSegments);
-  const actual = systemMessages[0]!.content;
-  if (actual === rendered) return prepared.systemSegments;
-  if (actual === `${rendered}\n\n${HARNESS_NO_UI_TOOLS_FALLBACK_NOTE}`) {
-    return appendSystemBlocks(prepared.systemSegments, 'volatile', [
-      promptBlock('dispatch:no_ui_tools', 'runtime_state', HARNESS_NO_UI_TOOLS_FALLBACK_NOTE),
-    ]);
-  }
-  return undefined;
 }
 
 /**
@@ -756,6 +690,15 @@ export async function dispatch(
       outerPick?.accept();
       innerPick?.accept();
     }
+    const readOnlySafeMcpTools: ReadonlySet<string> | undefined = Array.isArray(
+      prepared.metadata?.readOnlySafeMcpToolNames,
+    )
+      ? new Set(
+          (prepared.metadata.readOnlySafeMcpToolNames as unknown[]).filter(
+            (name): name is string => typeof name === 'string' && name.length > 0,
+          ),
+        )
+      : undefined;
     let effect = false;
     let completedExternalMutation = false;
     const inFlightNonReadOnlyCalls = new Set<string>();
@@ -830,7 +773,16 @@ export async function dispatch(
         },
         reportUsage(usage, meta) {
           if (!usage || execution.signal.aborted) return;
-          execution.reportUsage?.(usage, meta);
+          const mode = meta?.mode ?? 'cumulative';
+          const scopedReceiptId = meta?.receiptId
+            ? `${attemptId}:${meta.receiptId}`
+            : mode === 'cumulative'
+              ? `${attemptId}:cumulative`
+              : undefined;
+          execution.reportUsage?.(usage, {
+            mode,
+            ...(scopedReceiptId ? { receiptId: scopedReceiptId } : {}),
+          });
         },
         onRetryProgress(progress) {
           if (execution.signal.aborted) return;
@@ -857,7 +809,7 @@ export async function dispatch(
           if (!destinationNow?.enabled || destinationNow.identityEpoch !== connection.identityEpoch) {
             throw new HostError('MODEL_TOOL_DENIED');
           }
-          const effectClass = resolveToolEffectClass(matchedTool, name, input, tools);
+          const effectClass = resolveToolEffectClass(matchedTool, name, input, tools, readOnlySafeMcpTools);
           effect = true;
           if (effectClass === 'external_mutation') {
             completedExternalMutation = true;
@@ -1102,6 +1054,31 @@ export async function dispatch(
       const hasUnobservedNativeExecution = connection.kind !== 'pi' && accepted;
       const requiresVerification =
         completedExternalMutation || inFlightNonReadOnlyCalls.size > 0 || hasUnobservedNativeExecution;
+      const extraDetails = extractDispatchCutoffDetails(diagDetails, error);
+      // Route deterministic cutoffs (timeouts / stall / loop detection) uniformly through the
+      // read-only vs fail-closed verification split regardless of whether the harness tagged
+      // them as `failed` or `unknown`.
+      if (isDeterministicReadOnlySafeCutoffCode(effectiveCode)) {
+        if (!requiresVerification) {
+          if (selection.kind !== 'direct') {
+            switchOffer = computeSwitchOffer(store, {
+              selection,
+              snapshot,
+              failedCandidate: candidate,
+              failedConnection: connection,
+              failureCode: effectiveCode,
+              previous,
+              needsTools,
+              hasImages: prepared.metadata?.hasImages === true,
+            });
+          }
+          execution.phase(attemptId, 'terminal', { code: effectiveCode, accepted, output, effect, ...extraDetails });
+          const combinedDetails = { ...extraDetails, ...(switchOffer ? { switchOffer } : {}) };
+          throw new HostError(effectiveCode, Object.keys(combinedDetails).length > 0 ? combinedDetails : undefined);
+        }
+        execution.phase(attemptId, 'unknown', { code: effectiveCode, accepted, output, effect, ...extraDetails });
+        throw new HostError('EXECUTION_UNKNOWN', { code: effectiveCode, ...extraDetails });
+      }
       if (
         outcome === 'failed' ||
         effectiveCode === 'MODEL_CONTEXT_OVERFLOW' ||
@@ -1125,24 +1102,6 @@ export async function dispatch(
             ? { ...(effectiveDiagDetails ?? {}), ...(switchOffer ? { switchOffer } : {}) }
             : undefined;
         throw new HostError(effectiveCode, failedDetails);
-      }
-      const extraDetails = extractDispatchCutoffDetails(diagDetails, error);
-      if (isDeterministicReadOnlySafeCutoffCode(effectiveCode) && !requiresVerification) {
-        if (selection.kind !== 'direct') {
-          switchOffer = computeSwitchOffer(store, {
-            selection,
-            snapshot,
-            failedCandidate: candidate,
-            failedConnection: connection,
-            failureCode: effectiveCode,
-            previous,
-            needsTools,
-            hasImages: prepared.metadata?.hasImages === true,
-          });
-        }
-        execution.phase(attemptId, 'terminal', { code: effectiveCode, accepted, output, effect, ...extraDetails });
-        const combinedDetails = { ...extraDetails, ...(switchOffer ? { switchOffer } : {}) };
-        throw new HostError(effectiveCode, Object.keys(combinedDetails).length > 0 ? combinedDetails : undefined);
       }
       execution.phase(attemptId, 'unknown', { code, accepted, output, effect, ...extraDetails });
       throw new HostError('EXECUTION_UNKNOWN', { code, ...extraDetails });

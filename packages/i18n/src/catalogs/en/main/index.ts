@@ -94,6 +94,8 @@ export const enMain = defineMessages('main', {
     'The selected model is currently unavailable. Check the BOT model settings or switch models in TideHand.',
   'main.im.error.providerFailed':
     'The model service is temporarily unavailable. Please try again shortly, or switch to another model in TideHand.',
+  'main.im.error.outputTruncatedReasoning':
+    'The model used its entire output budget on internal reasoning before writing a reply. Try lowering the reasoning effort, compacting the conversation, or switching to a faster model in TideHand.',
   'main.im.error.startFailed':
     'Could not start this request right now. Check the bound BOT and its model settings in TideHand, then try again.',
   'main.im.error.generic':

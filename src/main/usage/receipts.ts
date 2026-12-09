@@ -53,7 +53,7 @@ export function recordRunUsageReceipt(db: DatabaseSync | undefined, input: RunUs
     return false;
   }
   const isCumulative = input.mode === 'cumulative';
-  const receiptId = isCumulative ? 'cumulative' : input.receiptId;
+  const receiptId = isCumulative ? input.receiptId || 'cumulative' : input.receiptId;
   const sql = isCumulative
     ? `INSERT INTO run_usage_receipts (
         run_id, settlement_id, receipt_id, connection_id, provider_key, harness, model_id,

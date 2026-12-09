@@ -1,5 +1,10 @@
-import { HostError, type Data } from '../../shared/host';
+import { HostError, type Data, type PreparedRun, type PromptMessage, type SystemSegments } from '../../shared/host';
 import { parseOutputLimitDetails } from '../../shared/models/output-limit';
+import { appendSystemBlocks, promptBlock, renderSystemSegments } from '../context/segments';
+import { isWorkspaceInstructionsReadByCli } from '../context/workspace-instructions-snapshot';
+import { HARNESS_NO_UI_TOOLS_FALLBACK_NOTE } from '../policy/rich-output-prompt';
+import type { ToolExecutionProfile } from './execution-profile';
+import type { Kind } from './types';
 
 const DEFAULT_BOUNDED_HANDOFF_CHARS = 32_000;
 const MIN_BOUNDED_HANDOFF_CHARS = 4_000;
@@ -110,4 +115,74 @@ export function isDeterministicReadOnlySafeCutoffCode(code: string): boolean {
   return (
     code === 'MODEL_PROTOCOL_TIMEOUT' || code === 'MODEL_TURN_STALL_TIMEOUT' || code === 'MODEL_TOOL_LOOP_DETECTED'
   );
+}
+
+/**
+ * Removes duplicated Layer-2 workspace instructions (`AGENTS.md` / `CLAUDE.md`) when the
+ * selected CLI runtime natively loads the same file under `nativeWorkspaceEnabled`, keeping
+ * `messages[0]` and `systemSegments` strictly synchronized while preserving full instructions
+ * on fallback to direct-API runtimes such as `pi`.
+ */
+export function applyCliWorkspaceInstructionDedupe(params: {
+  runtimeKind: Kind;
+  executionProfile?: ToolExecutionProfile;
+  prepared: PreparedRun;
+  messages: PromptMessage[];
+  systemSegments?: SystemSegments;
+}): { messages: PromptMessage[]; systemSegments?: SystemSegments } {
+  const { runtimeKind, executionProfile, prepared, messages, systemSegments } = params;
+  if (!systemSegments) return { messages, systemSegments };
+  const docMeta =
+    prepared.metadata?.workspaceDocMeta && typeof prepared.metadata.workspaceDocMeta === 'object'
+      ? (prepared.metadata.workspaceDocMeta as { fileName?: unknown; realPath?: unknown })
+      : undefined;
+  const docFileName = typeof docMeta?.fileName === 'string' ? docMeta.fileName : undefined;
+  const docRealPath = typeof docMeta?.realPath === 'string' ? docMeta.realPath : undefined;
+  const nativeWorkspaceEnabled = Boolean(executionProfile?.allowNativeFileTools && executionProfile.workspacePath);
+  if (
+    !isWorkspaceInstructionsReadByCli({
+      runtimeKind,
+      nativeWorkspaceEnabled,
+      workspacePath: executionProfile?.workspacePath,
+      docFileName,
+      docRealPath,
+    })
+  ) {
+    return { messages, systemSegments };
+  }
+  const hasDocBlock = systemSegments.context.some((block) => block.source === 'workspace_instructions');
+  if (!hasDocBlock) return { messages, systemSegments };
+  const filteredSegments: SystemSegments = {
+    ...systemSegments,
+    context: systemSegments.context.filter((block) => block.source !== 'workspace_instructions'),
+  };
+  const nextRendered = renderSystemSegments(filteredSegments);
+  const firstSystemIndex = messages.findIndex((msg) => msg.role === 'system');
+  if (firstSystemIndex === -1) return { messages, systemSegments: filteredSegments };
+  const nextMessages = messages.map((msg, idx) => (idx === firstSystemIndex ? { ...msg, content: nextRendered } : msg));
+  return { messages: nextMessages, systemSegments: filteredSegments };
+}
+
+/**
+ * Ensures `RuntimeInput.systemSegments` stays strictly synchronized with the actual
+ * system message sent in `messages` (returning `undefined` whenever handoff or another
+ * rewrite replaced the primary system prompt, and appending any no-UI fallback note
+ * to the volatile tier so cacheable prefixes remain intact).
+ */
+export function resolveRuntimeSystemSegments(
+  prepared: PreparedRun,
+  messages: readonly PromptMessage[],
+): SystemSegments | undefined {
+  if (!prepared.systemSegments) return undefined;
+  const systemMessages = messages.filter((item) => item.role === 'system');
+  if (systemMessages.length !== 1) return undefined;
+  const rendered = renderSystemSegments(prepared.systemSegments);
+  const actual = systemMessages[0]!.content;
+  if (actual === rendered) return prepared.systemSegments;
+  if (actual === `${rendered}\n\n${HARNESS_NO_UI_TOOLS_FALLBACK_NOTE}`) {
+    return appendSystemBlocks(prepared.systemSegments, 'volatile', [
+      promptBlock('dispatch:no_ui_tools', 'runtime_state', HARNESS_NO_UI_TOOLS_FALLBACK_NOTE),
+    ]);
+  }
+  return undefined;
 }

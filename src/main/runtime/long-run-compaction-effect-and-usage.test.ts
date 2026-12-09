@@ -7,15 +7,18 @@ import { formatHostError } from '@tidehand/i18n';
 import { HostError, type Domains, type Models, type Run, type ToolDefinition } from '../../shared/host';
 import { isReasoningDominatedOutputLimit, parseOutputLimitDetails } from '../../shared/models/output-limit';
 import { INBOX_WATCHED_SCOPES } from '../domains/inbox-types';
+import { formatImFailureNotice } from '../channels/offline-error-helpers';
 import { runsAndFailuresSourceProvider } from '../domains/inbox-sources';
 import { createToolResultCache } from '../domains/tool-result-cache';
 import { ContinuationCompactor } from '../models/continuation-compactor';
 import { dispatch } from '../models/dispatch';
 import { resolveToolEffectClass } from '../models/tool-effect';
+import { RunError } from '../models/types';
 import { queryInboxRunProjections } from '../storage/indexed-queries';
 import { openWorkspace } from '../storage/sqlite';
-import { recordRunToLedger } from '../usage/ledger';
+import { clearUsageLedger, pruneUsageLedger, recordRunToLedger } from '../usage/ledger';
 import { aggregateRunUsageReceipts, recordRunUsageReceipt } from '../usage/receipts';
+import { createLiveRunUsageTracker } from './live-run-usage';
 import { createRuntime } from './runs';
 
 test('AC-5: ContinuationCompactor defers when native compaction is enabled and spills losslessly to tool-result-cache when compacting', () => {
@@ -73,7 +76,7 @@ test('AC-5: ContinuationCompactor defers when native compaction is enabled and s
   assert.equal(stub.compactedInContinuation, true);
   assert.ok(stub.resultId.startsWith('res_'));
   assert.equal(stub.totalChars, longDoc.length);
-  assert.match(stub.hint, /read_tool_result/);
+  assert.match(stub.hint, /tool_call\(\{ name: "read_tool_result"/);
 
   // Re-reading via read_tool_result returns 100% lossless content.
   let rebuilt = '';
@@ -118,6 +121,45 @@ test('AC-6: resolveToolEffectClass enforces fail-closed 3-tier classification an
   );
   assert.equal(
     resolveToolEffectClass(undefined, 'tool_call', { name: 'write_file', arguments: {} }, allTools),
+    'external_mutation',
+  );
+
+  // CR P0-1 & P0-2 regressions:
+  // - Unknown domain prefixes and `mcp_evil.read_file` must NEVER bypass fail-closed via dot stripping.
+  assert.equal(resolveToolEffectClass(undefined, 'mcp_evil.read_file'), 'external_mutation');
+  assert.equal(resolveToolEffectClass(undefined, 'untrusted_plugin.browser_open'), 'external_mutation');
+  assert.equal(resolveToolEffectClass(undefined, 'web.web_fetch'), 'readonly');
+  assert.equal(resolveToolEffectClass(undefined, 'meta.read_tool_result'), 'readonly');
+  // - Opaque 32-hex MCP hash without precomputed allow-set must fail closed even if readOnlyHint is forged.
+  const hashedDeleteDef: ToolDefinition = {
+    name: 'mcp_0123456789abcdef0123456789abcdef',
+    inputSchema: { type: 'object' },
+    annotations: { readOnlyHint: true, destructiveHint: false },
+  };
+  assert.equal(resolveToolEffectClass(hashedDeleteDef, hashedDeleteDef.name), 'external_mutation');
+  // - Deferred read-only MCP tool invoked via `tool_call` classifies as `readonly` ONLY when present
+  //   in the precomputed `readOnlySafeMcpTools` allow-set from tool registration.
+  const deferredReadOnlyHash = 'mcp_abcdef0123456789abcdef0123456789';
+  const deferredWriteHash = 'mcp_fedcba9876543210fedcba9876543210';
+  const readOnlyAllowSet = new Set([deferredReadOnlyHash]);
+  assert.equal(
+    resolveToolEffectClass(
+      undefined,
+      'tool_call',
+      { name: deferredReadOnlyHash, arguments: { id: 'p1' } },
+      [],
+      readOnlyAllowSet,
+    ),
+    'readonly',
+  );
+  assert.equal(
+    resolveToolEffectClass(
+      undefined,
+      'tool_call',
+      { name: deferredWriteHash, arguments: { id: 'p1' } },
+      [],
+      readOnlyAllowSet,
+    ),
     'external_mutation',
   );
 
@@ -201,6 +243,7 @@ test('AC-6: resolveToolEffectClass enforces fail-closed 3-tier classification an
 
     const tools: ToolDefinition[] = [
       mcpReadOnly,
+      { name: 'tool_call', inputSchema: { type: 'object' } },
       { name: 'browser_evaluate', inputSchema: { type: 'object' } },
       { name: 'write_file', inputSchema: { type: 'object' } },
     ];
@@ -231,6 +274,7 @@ test('AC-6: resolveToolEffectClass enforces fail-closed 3-tier classification an
             selection: { kind: 'modelRoute' as const, routeId: 'route-1' },
             sessionMode: 'new_ephemeral' as const,
             tools,
+            metadata: { readOnlySafeMcpToolNames: ['mcp_notion_fetch', deferredReadOnlyHash] },
             requiresTools: true,
           },
           signal: controller.signal,
@@ -258,6 +302,7 @@ test('AC-6: resolveToolEffectClass enforces fail-closed 3-tier classification an
           input.sent();
           input.accepted();
           await input.callTool('c1', 'mcp_notion_fetch', { id: 'p1' });
+          await input.callTool('c1b', 'tool_call', { name: deferredReadOnlyHash, arguments: { id: 'p2' } });
           await input.callTool('c2', 'browser_evaluate', { expression: 'document.title' });
           throw new HostError('MODEL_PROTOCOL_TIMEOUT', { timeoutKind: 'total', timeoutMs: 1_800_000 });
         }),
@@ -317,6 +362,39 @@ test('AC-6: resolveToolEffectClass enforces fail-closed 3-tier classification an
       (err: unknown) => err instanceof HostError && err.code === 'EXECUTION_UNKNOWN',
     );
     releaseEval();
+
+    // Case 4 (CR P1-1): RunError('MODEL_PROTOCOL_TIMEOUT', 'failed') follows the same read-only / fail-closed split.
+    const failedReadOnlyCase = makeExec(async () => ({ ok: true }));
+    await assert.rejects(
+      dispatch(
+        store,
+        { get: async () => 'sk-test', set: async () => {}, remove: async () => {} },
+        makeRuntimes(async (input) => {
+          input.sent();
+          input.accepted();
+          await input.callTool('c1', 'tool_call', { name: deferredReadOnlyHash, arguments: {} });
+          throw new RunError('MODEL_PROTOCOL_TIMEOUT', 'failed', false, { timeoutKind: 'idle', timeoutMs: 120_000 });
+        }),
+        failedReadOnlyCase.execution,
+      ),
+      (err: unknown) =>
+        err instanceof HostError && err.code === 'MODEL_PROTOCOL_TIMEOUT' && Boolean(err.details?.switchOffer),
+    );
+    const failedMutatingCase = makeExec(async () => ({ ok: true }));
+    await assert.rejects(
+      dispatch(
+        store,
+        { get: async () => 'sk-test', set: async () => {}, remove: async () => {} },
+        makeRuntimes(async (input) => {
+          input.sent();
+          input.accepted();
+          await input.callTool('c1', 'write_file', { path: 'x.txt', content: 'x' });
+          throw new RunError('MODEL_PROTOCOL_TIMEOUT', 'failed', false, { timeoutKind: 'idle', timeoutMs: 120_000 });
+        }),
+        failedMutatingCase.execution,
+      ),
+      (err: unknown) => err instanceof HostError && err.code === 'EXECUTION_UNKNOWN',
+    );
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });
@@ -389,19 +467,23 @@ test('AC-8, AC-9 & AC-10: failed/recovered runs preserve usage receipts, streami
         execution.phase(att, 'accepted');
         observedScopes.length = 0;
 
-        // Emit 3 per-step usage reports + 135 tool steps + streaming reasoning deltas.
+        // Emit 3 distinct per-step usage reports + 1 duplicate receiptId (which must be ignored in BOTH DB and liveUsage).
         execution.reportUsage?.(
           { inputTokens: 1000, outputTokens: 500, cacheReadTokens: 2000, reasoningTokens: 400, contextTokens: 3000 },
-          { mode: 'step', receiptId: 'pi-proxy:1' },
+          { mode: 'step', receiptId: 'att-1:pi-step:1' },
         );
         execution.reportUsage?.(
           { inputTokens: 1200, outputTokens: 600, cacheReadTokens: 3000, reasoningTokens: 500, contextTokens: 4200 },
-          { mode: 'step', receiptId: 'pi-proxy:2' },
+          { mode: 'step', receiptId: 'att-1:pi-step:2' },
         );
-        // Duplicate receiptId must be ignored idempotently in run_usage_receipts.
+        // Exact duplicate receiptId must be ignored idempotently in BOTH run_usage_receipts and liveUsage.
+        execution.reportUsage?.(
+          { inputTokens: 1200, outputTokens: 600, cacheReadTokens: 3000, reasoningTokens: 500, contextTokens: 4200 },
+          { mode: 'step', receiptId: 'att-1:pi-step:2' },
+        );
         execution.reportUsage?.(
           { inputTokens: 800, outputTokens: 400, cacheReadTokens: 4000, reasoningTokens: 300, contextTokens: 4800 },
-          { mode: 'step', receiptId: 'pi-proxy:3' },
+          { mode: 'step', receiptId: 'att-1:pi-step:3' },
         );
 
         for (let i = 1; i <= 135; i += 1) {
@@ -543,8 +625,116 @@ test('AC-8, AC-9 & AC-10: failed/recovered runs preserve usage receipts, streami
       .get(crashedRunId) as { total_tokens: number; incomplete_usage: number };
     assert.equal(crashedLedger.total_tokens, 1750);
     assert.equal(crashedLedger.incomplete_usage, 1);
+
+    // CR P1-4: pruneUsageLedger & clearUsageLedger clean up settled / all run_usage_receipts.
+    const prunedNow = Date.now() + 31 * 86_400_000;
+    pruneUsageLedger(store.db!, 30, prunedNow);
+    const remainingAfterPrune = store
+      .db!.prepare('SELECT COUNT(*) AS cnt FROM run_usage_receipts WHERE settled = 1')
+      .get() as { cnt: number };
+    assert.equal(remainingAfterPrune.cnt, 0);
+    recordRunUsageReceipt(store.db, {
+      runId: 'run-clear-check',
+      settlementId: 's-clear',
+      receiptId: 'att-1:pi-step:1',
+      mode: 'step',
+      usage: { inputTokens: 100, outputTokens: 50 },
+      recordedAt: Date.now(),
+    });
+    clearUsageLedger(store.db!);
+    const remainingAfterClear = store.db!.prepare('SELECT COUNT(*) AS cnt FROM run_usage_receipts').get() as {
+      cnt: number;
+    };
+    assert.equal(remainingAfterClear.cnt, 0);
   } finally {
     await runtime.shutdown();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('CR regressions: liveUsage receiptId dedup, IM reasoning truncation notice, and single-pass queryInboxRunProjections scale', () => {
+  // 1. liveUsage deduplicates identical receiptIds and isolates step vs cumulative across attempts.
+  const activeRun: Run = {
+    id: 'run-live-dedup',
+    status: 'running',
+    lastSeq: 1,
+    createdAt: Date.now(),
+    text: '',
+    request: {
+      requestId: 'req-live',
+      trigger: 'bot_message',
+      executor: { kind: 'bot', id: 'bot-1' },
+      target: { sessionId: 'sess-1' },
+      input: { text: 'hi' },
+    },
+  };
+  const tracker = createLiveRunUsageTracker({
+    getRun: (id) => (id === activeRun.id ? activeRun : undefined),
+    isTerminal: () => false,
+    now: () => 1_700_000_000_000,
+    emitUsageChange: () => {},
+  });
+  tracker.record(activeRun.id, { inputTokens: 1000, outputTokens: 200 }, 'step', 'att-1:pi-step:1');
+  tracker.record(activeRun.id, { inputTokens: 1000, outputTokens: 200 }, 'step', 'att-1:pi-step:1');
+  tracker.record(activeRun.id, { inputTokens: 500, outputTokens: 100 }, 'cumulative', 'att-2:cumulative');
+  tracker.record(activeRun.id, { inputTokens: 900, outputTokens: 300 }, 'cumulative', 'att-2:cumulative');
+  const snap = tracker.snapshot(activeRun.id, { markIncomplete: true });
+  assert.equal(snap?.inputTokens, 1900);
+  assert.equal(snap?.outputTokens, 500);
+  assert.equal(snap?.incomplete, true);
+
+  // 2. IM failure notice surfaces dedicated reasoning-dominated truncation guidance in EN & zh-CN.
+  const imZh = formatImFailureNotice({
+    error: 'MODEL_OUTPUT_TRUNCATED',
+    errorDetail: { outputLimit: { outputTokens: 10_000, reasoningTokens: 9_800, reasoningDominated: true } },
+    locale: 'zh-CN',
+  });
+  assert.match(imZh, /内部思考/);
+  const imEn = formatImFailureNotice({
+    error: 'MODEL_OUTPUT_TRUNCATED',
+    errorDetail: { outputLimit: { outputTokens: 10_000, reasoningTokens: 9_800, reasoningDominated: true } },
+    locale: 'en',
+  });
+  assert.match(imEn, /internal reasoning/);
+
+  // 3. Single-pass multi-path queryInboxRunProjections handles 350 runs (20 with 512KB reasoning) accurately and quickly.
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-inbox-proj-perf-'));
+  const store = openWorkspace(dir);
+  try {
+    const hugeReasoning = 'R'.repeat(512 * 1024);
+    store.transaction(() => {
+      for (let i = 0; i < 350; i += 1) {
+        store.put('runs', {
+          id: `run-perf-${String(i).padStart(4, '0')}`,
+          status: i % 10 === 0 ? 'failed' : 'succeeded',
+          lastSeq: 5,
+          createdAt: 1_700_000_000_000 + i,
+          endedAt: 1_700_000_010_000 + i,
+          text: 'short answer',
+          ...(i < 20 ? { reasoning: hugeReasoning } : {}),
+          ...(i % 10 === 0
+            ? { error: 'MODEL_PROTOCOL_TIMEOUT', errorDetail: { timeoutKind: 'total', timeoutMs: 1_800_000 } }
+            : {}),
+          request: {
+            requestId: `req-${i}`,
+            trigger: 'bot_message',
+            executor: { kind: 'bot', id: 'bot-1' },
+            target: { sessionId: 'sess-1' },
+            input: { text: 'hello' },
+          },
+        });
+      }
+    });
+    const t0 = performance.now();
+    const rows = queryInboxRunProjections(store);
+    const elapsedMs = performance.now() - t0;
+    assert.equal(rows.length, 350);
+    assert.equal(rows.filter((r) => r.status === 'failed').length, 35);
+    assert.equal(rows[0]?.reasoning, undefined);
+    assert.equal(rows[0]?.errorDetail?.timeoutKind, 'total');
+    assert.ok(elapsedMs < 100, `Expected fast single-pass projection, got ${elapsedMs.toFixed(2)}ms`);
+  } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });
   }

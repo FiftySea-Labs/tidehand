@@ -79,7 +79,7 @@ function buildDeterministicToolStub(toolName: string, rawText: string, spillToCa
           compactedInContinuation: true,
           resultId: parsed.resultId,
           totalChars: typeof parsed.totalChars === 'number' ? parsed.totalChars : rawText.length,
-          hint: `Earlier tool output compacted; call read_tool_result({ resultId: "${parsed.resultId}" }) if needed.`,
+          hint: `Earlier tool output compacted; call tool_call({ name: "read_tool_result", arguments: { resultId: "${parsed.resultId}" } }) if needed.`,
         });
       }
     } catch {
@@ -104,7 +104,7 @@ function buildDeterministicToolStub(toolName: string, rawText: string, spillToCa
           resultId: spilled.resultId,
           totalChars: rawText.length,
           headPreview: rawText.slice(0, HEAD_PRESERVE_CHARS),
-          hint: `Full earlier tool output was archived to preserve context budget; call read_tool_result({ resultId: "${spilled.resultId}" }) to inspect exact sections without re-fetching.`,
+          hint: `Full earlier tool output was archived to preserve context budget; call tool_call({ name: "read_tool_result", arguments: { resultId: "${spilled.resultId}" } }) to inspect exact sections without re-fetching.`,
         });
       }
     } catch {

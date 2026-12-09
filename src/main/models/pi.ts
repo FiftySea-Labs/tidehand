@@ -738,7 +738,6 @@ export function createPi(
                 finalTurnHasThinking = false;
                 finalTurnHasToolCall = false;
                 finalTurnHasText = false;
-                finalAssistantOutputLimit = undefined;
               }
             }
             if (event.type === 'tool_execution_start') {
@@ -795,15 +794,28 @@ export function createPi(
                 const parsed = normalizeGenericUsage(message.usage);
                 if (parsed) {
                   fallbackUsage = mergeRunUsage(fallbackUsage, parsed);
-                  if (!proxy.usage()) {
-                    input.reportUsage?.(parsed, { mode: 'step', receiptId: `pi-msg:${++fallbackUsageSeq}` });
+                  const proxyStepUsage = !directSdkMode ? proxy.lastStepUsage() : undefined;
+                  if (directSdkMode) {
+                    input.reportUsage?.(parsed, { mode: 'step', receiptId: `pi-direct:${++fallbackUsageSeq}` });
+                  } else if (!proxyStepUsage) {
+                    const stepSeq = proxy.currentStepSeq();
+                    const receiptId = stepSeq > 0 ? `pi-step:${stepSeq}` : `pi-msg:${++fallbackUsageSeq}`;
+                    input.reportUsage?.(parsed, { mode: 'step', receiptId });
                   }
                   if (message.role === 'assistant') {
                     finalAssistantOutputLimit = parseOutputLimitDetails({
-                      outputTokens: parsed.outputTokens,
-                      reasoningTokens: parsed.reasoningTokens,
+                      outputTokens: parsed.outputTokens ?? proxyStepUsage?.outputTokens,
+                      reasoningTokens: parsed.reasoningTokens ?? proxyStepUsage?.reasoningTokens,
                     });
                   }
+                }
+              } else if (message.role === 'assistant' && !directSdkMode) {
+                const proxyStepUsage = proxy.lastStepUsage();
+                if (proxyStepUsage) {
+                  finalAssistantOutputLimit = parseOutputLimitDetails({
+                    outputTokens: proxyStepUsage.outputTokens,
+                    reasoningTokens: proxyStepUsage.reasoningTokens,
+                  });
                 }
               }
             }

@@ -162,6 +162,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
   let transientRetryPending = false;
   let transientRetryExpectedContinuationSig: string | undefined;
   let usageStepSeq = 0;
+  let lastStepUsage: RunUsage | undefined;
   let midTurnCompacting = false;
   let midTurnCompactCalls = 0;
   let midTurnCompactionResumePending = false;
@@ -1014,12 +1015,15 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       upstreamStatus = upstream.status;
       const contentType = upstream.headers.get('Content-Type') || 'application/json';
       response.writeHead(200, { 'Content-Type': contentType });
+      const requestStepSeq = ++usageStepSeq;
+      lastStepUsage = undefined;
       const tap = createUsageTap(
         protocol,
         contentType,
         (usage) => {
+          lastStepUsage = usage;
           capturedUsage = mergeRunUsage(capturedUsage, usage);
-          input.reportUsage?.(usage, { mode: 'step', receiptId: `pi-proxy:${++usageStepSeq}` });
+          input.reportUsage?.(usage, { mode: 'step', receiptId: `pi-step:${requestStepSeq}` });
         },
         () => {
           upstreamTerminated = true;
@@ -1161,6 +1165,8 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
     },
     rejectedBeforeExecution: () => rejectionProven,
     usage: () => capturedUsage,
+    lastStepUsage: () => lastStepUsage,
+    currentStepSeq: () => usageStepSeq,
     authorizeSteer: steerLedger.authorize,
     setMidTurnCompacting(active: boolean) {
       midTurnCompacting = active;

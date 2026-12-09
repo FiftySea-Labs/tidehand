@@ -518,8 +518,12 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
             (!isReadOnlyHeartbeat || isReadOnlySafeMcpTool(item.tool.name, item.tool.annotations)),
         );
       const autoDeferMcp = authorizedMcp.length > MCP_PROGRESSIVE_DISCOVERY_THRESHOLD;
+      const readOnlySafeMcpToolNames: string[] = [];
       for (const item of authorizedMcp) {
         mcpToolServerMap[item.tool.qualifiedName] = item.server.id;
+        if (isReadOnlySafeMcpTool(item.tool.name, item.tool.annotations)) {
+          readOnlySafeMcpToolNames.push(item.tool.qualifiedName);
+        }
         const tracked = trackedToolsByServer.get(item.server.id) ?? [];
         tracked.push(item.tool.qualifiedName);
         trackedToolsByServer.set(item.server.id, tracked);
@@ -559,6 +563,10 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
           });
         }
       }
+      prepared.metadata = {
+        ...prepared.metadata,
+        readOnlySafeMcpToolNames,
+      };
     }
   }
 

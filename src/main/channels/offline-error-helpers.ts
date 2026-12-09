@@ -1,6 +1,7 @@
 import { resolveLocale, type SupportedLocale } from '@tidehand/i18n';
 import { translateForMain, type MainStaticKey } from '@tidehand/i18n/main';
-import { HostError, type Item, type Store } from '../../shared/host';
+import { HostError, type Item, type RunErrorDetail, type Store } from '../../shared/host';
+import { isReasoningDominatedOutputLimit } from '../../shared/models/output-limit';
 import { STORE_TABLES } from '../../shared/store-tables';
 
 export type ImFailureCategory =
@@ -207,15 +208,19 @@ export function resolveHostLocale(store: Store): SupportedLocale {
  */
 export function formatImFailureNotice(params: {
   error: unknown;
+  errorDetail?: RunErrorDetail;
   locale?: SupportedLocale;
   store?: Store;
   phase?: 'start' | 'finish';
   targetLabel?: string;
 }): string {
   const locale = params.locale ?? (params.store ? resolveHostLocale(params.store) : 'en');
-  const category = classifyImFailure(params.error, params.phase ?? 'finish');
+  const code = extractImErrorCode(params.error);
   const t = translateForMain(locale);
-  const body = t(CATEGORY_TO_MESSAGE_KEY[category]);
+  const body =
+    code === 'MODEL_OUTPUT_TRUNCATED' && isReasoningDominatedOutputLimit(params.errorDetail?.outputLimit)
+      ? t('main.im.error.outputTruncatedReasoning')
+      : t(CATEGORY_TO_MESSAGE_KEY[classifyImFailure(params.error, params.phase ?? 'finish')]);
   const label = params.targetLabel?.trim();
   if (!label) return body;
   return `[${label}] ${body}`;

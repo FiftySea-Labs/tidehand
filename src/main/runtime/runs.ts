@@ -270,6 +270,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
     } catch {
       // Best-effort pre-flush; `update()` below will retry inside the settlement path.
     }
+    let settledOk = false;
     try {
       store.transaction(() => {
         const previous = get(id);
@@ -293,6 +294,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         );
         if (next.status === status) domains.settle(next, prepared);
       });
+      settledOk = true;
     } catch {
       update(
         id,
@@ -303,12 +305,15 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
           error: 'RESULT_PERSIST_FAILED',
           needsVerification: thisRunInDoubt(id),
           ...('text' in patch ? { text: patch.text } : {}),
+          ...(patch.usage ? { usage: patch.usage } : {}),
         },
         { status: 'interrupted', error: 'RESULT_PERSIST_FAILED' },
       );
     }
     liveUsage.finishRun(id, Boolean(patch.usage || patch.result?.usage));
-    markRunUsageReceiptsSettled(store.db, id);
+    if (settledOk) {
+      markRunUsageReceiptsSettled(store.db, id);
+    }
     attention.invalidateRun(id);
     exemptScheduleRuns.delete(id);
     const settled = get(id);
@@ -765,14 +770,15 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         reportUsage(usage, meta) {
           if (signal.aborted || !usage) return;
           const mode = meta?.mode ?? 'cumulative';
-          liveUsage.record(run.id, usage, mode);
+          const receiptId = meta?.receiptId ?? `usage:${++usageReceiptSeq}`;
+          liveUsage.record(run.id, usage, mode, receiptId);
           const current = get(run.id);
           const actual = current?.actualModel;
           try {
             recordRunUsageReceipt(store.db, {
               runId: run.id,
               settlementId: usageSettlementId,
-              receiptId: meta?.receiptId ?? `usage:${++usageReceiptSeq}`,
+              receiptId,
               mode,
               connectionId: typeof actual?.connectionId === 'string' ? actual.connectionId : undefined,
               harness: typeof actual?.harness === 'string' ? actual.harness : undefined,
@@ -1070,8 +1076,8 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       const currentRun = get(run.id);
       const endedAt = now();
       const partialUsage =
-        liveUsage.snapshot(run.id, { markIncomplete: true }) ??
-        aggregateRunUsageReceipts(store.db, run.id, { markIncomplete: true });
+        aggregateRunUsageReceipts(store.db, run.id, { markIncomplete: true }) ??
+        liveUsage.snapshot(run.id, { markIncomplete: true });
       finish(run.id, prepared, status, {
         error: code,
         ...(errorDetail ? { errorDetail } : {}),

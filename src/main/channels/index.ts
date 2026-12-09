@@ -567,7 +567,12 @@ export function createChannels(
           ? settledRun.text.trim()
           : settledRun.status === 'cancelled'
             ? 'Stopped.'
-            : formatImFailureNotice({ error: settledRun.error ?? settledRun.status, store, phase: 'finish' });
+            : formatImFailureNotice({
+                error: settledRun.error ?? settledRun.status,
+                errorDetail: settledRun.errorDetail,
+                store,
+                phase: 'finish',
+              });
 
         const textToSend = rawReplyText || (deliverables.length === 0 ? 'Done.' : '');
         const deliveryMeta = {

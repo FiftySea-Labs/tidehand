@@ -538,6 +538,7 @@ export function createClaude(
           let lastArchivedText = '';
           let handle: string | undefined;
           let lastStepContextTokens: number | undefined;
+          let claudeUsageSeq = 0;
           const archiveClaudeInterim = () => {
             if (text.trim().length === 0) return;
             lastArchivedText = text;
@@ -672,7 +673,7 @@ export function createClaude(
                 }
                 input.reportUsage?.(stepUsage, {
                   mode: 'step',
-                  receiptId: `claude:${Date.now()}:${stepUsage.outputTokens ?? 0}:${stepUsage.contextTokens ?? 0}`,
+                  receiptId: `claude:${++claudeUsageSeq}`,
                 });
               }
             }

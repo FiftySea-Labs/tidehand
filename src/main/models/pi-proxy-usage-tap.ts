@@ -48,12 +48,17 @@ export function createUsageTap(
     if (captured) onUsage(captured);
   };
 
+  const markTerminal = () => {
+    onTerminal?.();
+    if (captured) flushCapturedUsage();
+  };
+
   const inspectJson = (raw: string) => {
     try {
       const parsed = record(JSON.parse(raw));
       if (protocol === 'anthropic-messages') {
         if (parsed.type === 'message_stop') {
-          onTerminal?.();
+          markTerminal();
         }
         if (parsed.type === 'content_block_start') {
           const block = record(parsed.content_block);
@@ -175,14 +180,18 @@ export function createUsageTap(
             totalTokens,
           };
         }
+        if (firstCandidate && str(firstCandidate.finishReason) && captured) {
+          flushCapturedUsage();
+        }
         return;
       }
-      if (protocol === 'openai-responses' || protocol === 'azure-openai-responses') {
-        if (
-          parsed.type === 'response.completed' ||
+      const isResponsesTerminal =
+        (protocol === 'openai-responses' || protocol === 'azure-openai-responses') &&
+        (parsed.type === 'response.completed' ||
           parsed.type === 'response.incomplete' ||
-          parsed.type === 'response.failed'
-        ) {
+          parsed.type === 'response.failed');
+      if (protocol === 'openai-responses' || protocol === 'azure-openai-responses') {
+        if (isResponsesTerminal) {
           onTerminal?.();
         }
         if (
@@ -261,6 +270,9 @@ export function createUsageTap(
         const norm = normalizeOpenAiUsage(usageObj);
         if (norm) captured = norm;
       }
+      if (isResponsesTerminal && captured) {
+        flushCapturedUsage();
+      }
     } catch {
       // Ignore malformed chunks; never interrupt streaming.
     }
@@ -279,14 +291,14 @@ export function createUsageTap(
         for (const line of lines) {
           const trimmed = line.trim();
           if (trimmed === 'event: message_stop' && protocol === 'anthropic-messages') {
-            onTerminal?.();
+            markTerminal();
             continue;
           }
           if (!trimmed.startsWith('data:')) continue;
           const payload = trimmed.slice(5).trim();
           if (!payload) continue;
           if (payload === '[DONE]') {
-            onTerminal?.();
+            markTerminal();
             continue;
           }
           if (
