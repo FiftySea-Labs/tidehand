@@ -88,6 +88,8 @@ export const zhCNMain = defineTranslation(enMain, {
   'main.im.error.timeout': '模型响应超时。请稍后重试，或在搭把手中切换其他模型。',
   'main.im.error.modelUnavailable': '当前所选模型暂不可用。请在搭把手中检查 BOT 模型配置或切换其他模型。',
   'main.im.error.providerFailed': '模型服务暂时不可用。请稍后重试，或在搭把手中切换其他模型。',
+  'main.im.error.outputTruncatedReasoning':
+    '模型在内部思考阶段耗尽了单次输出上限，未能生成正文。建议在搭把手中降低推理强度、压缩对话上下文，或切换更轻快的模型后重试。',
   'main.im.error.startFailed': '暂时无法发起该请求。请在搭把手中检查绑定的 BOT 及模型配置后重试。',
   'main.im.error.generic': '暂时无法完成该请求。请稍后重试，或在搭把手中查看 BOT 状态。',
 });

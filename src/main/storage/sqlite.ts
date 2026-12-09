@@ -359,6 +359,27 @@ const migrations: Array<string | ((db: DatabaseSync) => void)> = [
   CREATE INDEX IF NOT EXISTS idx_records_flow_opt_suggestions_flow_created
     ON records(json_extract(body, '$.flowId'), json_extract(body, '$.createdAt') DESC)
     WHERE scope = 'flow_optimization_suggestions';`,
+  // Migration 14: Idempotent per-request usage receipts table for non-destructive failure & crash usage accounting.
+  `CREATE TABLE IF NOT EXISTS run_usage_receipts (
+    run_id TEXT NOT NULL,
+    settlement_id TEXT NOT NULL,
+    receipt_id TEXT NOT NULL,
+    connection_id TEXT,
+    provider_key TEXT,
+    harness TEXT,
+    model_id TEXT,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+    reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+    context_tokens INTEGER,
+    recorded_at INTEGER NOT NULL,
+    settled INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (run_id, settlement_id, receipt_id)
+  ) WITHOUT ROWID;
+  CREATE INDEX IF NOT EXISTS idx_run_usage_receipts_unsettled
+    ON run_usage_receipts(settled, run_id);`,
 ];
 
 export function openWorkspace(
@@ -471,6 +492,12 @@ export function openWorkspace(
       changed(scope === 'attention_requests', scope);
       return item;
     },
+    putWithScope<T extends Item>(scope: string, item: T, emitScope?: string): T {
+      put.run(scope, item.id, JSON.stringify(item));
+      const effectiveScope = emitScope ?? scope;
+      changed(effectiveScope === 'attention_requests', effectiveScope);
+      return item;
+    },
     remove(scope, id) {
       if (remove.run(scope, id).changes) changed(false, scope);
     },
@@ -544,10 +571,13 @@ export function openWorkspace(
     },
     append(event) {
       append.run(event.runId, event.seq, event.type, JSON.stringify(event.payload));
-      changed(
-        event.type === 'settled',
-        event.type === 'delta' || event.type === 'reasoning_delta' ? 'runs:delta' : 'runs',
-      );
+      const emitScope =
+        event.type === 'delta' || event.type === 'reasoning_delta'
+          ? 'runs:delta'
+          : event.type === 'tool_start' || event.type === 'tool_end' || event.type === 'step_note'
+            ? 'runs:step'
+            : 'runs';
+      changed(event.type === 'settled', emitScope);
     },
     events(runId, afterSeq, limit) {
       return events.all(runId, afterSeq, limit).map((row) => ({

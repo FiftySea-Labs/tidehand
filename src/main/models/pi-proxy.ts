@@ -64,6 +64,7 @@ export interface PiProxyOptions {
   onActivity?: () => void;
   holdIdle?: () => () => void;
   transientRetryDelayMs?: (attempt: number) => number;
+  nativeAutoCompactionEnabled?: boolean;
 }
 
 export interface PiProxyErrorDetail {
@@ -121,7 +122,11 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
   const isChatGptSiwc = input.connection.presetId === CHATGPT_SIWC_PRESET_ID && protocol === 'openai-responses';
   const maxBodyBytes = isChatGptSiwc ? CHATGPT_SIWC_MAX_BODY_BYTES : LIMIT;
   let activeCredentials = input.credentials;
-  const continuationCompactor = new ContinuationCompactor({ contextWindow: input.contextWindow });
+  const continuationCompactor = new ContinuationCompactor({
+    contextWindow: input.contextWindow,
+    nativeAutoCompactionEnabled: options.nativeAutoCompactionEnabled,
+    spillToCache: input.spillToolOutput,
+  });
   // Never pass the 2 MiB loopback IPC frame limit as the upstream image budget for non-SIWC models:
   // images are base64-encoded inside the proxy only when forwarding upstream (default 12 MiB trigger).
   let mediaBudget = defaultInlineMediaBudget(input.modelId, isChatGptSiwc ? CHATGPT_SIWC_MAX_BODY_BYTES : undefined);
@@ -156,6 +161,8 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
   let transientRunRetries = 0;
   let transientRetryPending = false;
   let transientRetryExpectedContinuationSig: string | undefined;
+  let usageStepSeq = 0;
+  let lastStepUsage: RunUsage | undefined;
   let midTurnCompacting = false;
   let midTurnCompactCalls = 0;
   let midTurnCompactionResumePending = false;
@@ -1008,12 +1015,15 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       upstreamStatus = upstream.status;
       const contentType = upstream.headers.get('Content-Type') || 'application/json';
       response.writeHead(200, { 'Content-Type': contentType });
+      const requestStepSeq = ++usageStepSeq;
+      lastStepUsage = undefined;
       const tap = createUsageTap(
         protocol,
         contentType,
         (usage) => {
+          lastStepUsage = usage;
           capturedUsage = mergeRunUsage(capturedUsage, usage);
-          input.reportUsage?.(usage);
+          input.reportUsage?.(usage, { mode: 'step', receiptId: `pi-step:${requestStepSeq}` });
         },
         () => {
           upstreamTerminated = true;
@@ -1155,6 +1165,8 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
     },
     rejectedBeforeExecution: () => rejectionProven,
     usage: () => capturedUsage,
+    lastStepUsage: () => lastStepUsage,
+    currentStepSeq: () => usageStepSeq,
     authorizeSteer: steerLedger.authorize,
     setMidTurnCompacting(active: boolean) {
       midTurnCompacting = active;

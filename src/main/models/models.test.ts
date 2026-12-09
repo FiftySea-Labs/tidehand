@@ -1318,23 +1318,57 @@ test('completion supports inactivity touch, host-wait hold, idle timeout, and to
   }
 });
 
-test('dispatch preserves underlying timeout metadata when wrapping EXECUTION_UNKNOWN', async () => {
-  const { connection, models } = harness(async (input) => {
-    input.sent();
-    input.accepted();
-    throw new HostError('MODEL_PROTOCOL_TIMEOUT', { timeoutKind: 'idle', timeoutMs: 120_000 });
-  });
-  const a = await connection('TimeoutHost', 5299);
-  const request = execution({ kind: 'direct', connectionId: a.id, modelId: 'text-1' });
-  await assert.rejects(
-    models.execute(request.value),
-    (err: unknown) =>
-      err instanceof HostError &&
-      err.code === 'EXECUTION_UNKNOWN' &&
-      err.details?.code === 'MODEL_PROTOCOL_TIMEOUT' &&
-      err.details?.timeoutKind === 'idle' &&
-      err.details?.timeoutMs === 120_000,
-  );
+test('dispatch preserves underlying timeout metadata when wrapping EXECUTION_UNKNOWN and surfaces read-only timeout directly', async () => {
+  // 1. Mutating tool executed -> fails closed as EXECUTION_UNKNOWN while preserving timeout metadata.
+  {
+    const { connection, models, store } = harness(async (input) => {
+      input.sent();
+      input.accepted();
+      await input.callTool('call-write', 'write_file', { path: 'note.md', content: 'hello' });
+      throw new HostError('MODEL_PROTOCOL_TIMEOUT', { timeoutKind: 'idle', timeoutMs: 120_000 });
+    });
+    const a = await connection('TimeoutHostMutating', 5299);
+    const modelRecord = store.list(TABLE.model).find((m) => m.connectionId === a.id && m.modelId === 'text-1');
+    assert.ok(modelRecord);
+    store.put(TABLE.model, { ...modelRecord, tools: true });
+    const request = execution(
+      { kind: 'direct', connectionId: a.id, modelId: 'text-1' },
+      { callTool: async () => ({ ok: true }) },
+    );
+    request.value.prepared.tools = [
+      { name: 'write_file', description: 'Write file', inputSchema: { type: 'object', properties: {} } },
+    ];
+    await assert.rejects(
+      models.execute(request.value),
+      (err: unknown) =>
+        err instanceof HostError &&
+        err.code === 'EXECUTION_UNKNOWN' &&
+        err.details?.code === 'MODEL_PROTOCOL_TIMEOUT' &&
+        err.details?.timeoutKind === 'idle' &&
+        err.details?.timeoutMs === 120_000,
+    );
+  }
+  // 2. Pure read-only turn with no mutating tools -> surfaces MODEL_PROTOCOL_TIMEOUT directly with timeout metadata.
+  {
+    const { connection, models } = harness(async (input) => {
+      input.sent();
+      input.accepted();
+      throw new HostError('MODEL_PROTOCOL_TIMEOUT', { timeoutKind: 'idle', timeoutMs: 120_000 });
+    });
+    const a = await connection('TimeoutHostReadOnly', 5300);
+    const request = execution(
+      { kind: 'direct', connectionId: a.id, modelId: 'text-1' },
+      { callTool: async () => ({ ok: true }) },
+    );
+    await assert.rejects(
+      models.execute(request.value),
+      (err: unknown) =>
+        err instanceof HostError &&
+        err.code === 'MODEL_PROTOCOL_TIMEOUT' &&
+        err.details?.timeoutKind === 'idle' &&
+        err.details?.timeoutMs === 120_000,
+    );
+  }
 });
 
 test('piProxy records structured connect-error and loopback-close diagnostics', async (t) => {

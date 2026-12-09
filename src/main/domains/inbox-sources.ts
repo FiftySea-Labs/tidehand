@@ -18,6 +18,7 @@ import {
 import {
   queryAttentionRecords,
   queryFlowOptimizationSuggestions,
+  queryInboxRunProjections,
   queryOpenFollowUps,
   queryPendingAttentionRecords,
   queryPendingMemoryCandidates,
@@ -310,7 +311,7 @@ export const runsAndFailuresSourceProvider: InboxSourceProvider = {
       activeSessionsById.set(sess.id, sess);
     }
 
-    const runs = ctx.store.list<Run>('runs');
+    const runs = queryInboxRunProjections(ctx.store);
     const latestBotRunBySession = new Map<string, Run>();
     const latestFlowRunByFlow = new Map<string, Run>();
 
@@ -682,7 +683,7 @@ export const healthAlertsSourceProvider: InboxSourceProvider = {
     }
     for (const [scheduleId, occ] of latestBadOcc) {
       const sched = scheduleMap.get(scheduleId);
-      if (!sched || !sched.enabled) continue;
+      if (!sched?.enabled) continue;
       const targetId = sched.targetId ?? scheduleId;
       const entity: InboxEntityRef =
         sched.mode === 'flow'
@@ -830,7 +831,7 @@ export const proactiveAndFollowUpsSourceProvider: InboxSourceProvider = {
       if (!ctx.activeBotIds.has(msg.botId)) continue;
       for (const rawBlock of msg.uiBlocks ?? []) {
         const block = rawBlock as Partial<ProactiveFeedbackUiBlock> | undefined;
-        if (!block || block.kind !== 'proactive_feedback' || block.feedbackState !== 'active' || !block.id) continue;
+        if (block?.kind !== 'proactive_feedback' || block.feedbackState !== 'active' || !block.id) continue;
         const botName = ctx.botNames.get(msg.botId) ?? msg.botId;
         const at = msg.createdAt ?? ctx.nowMs;
         items.push({

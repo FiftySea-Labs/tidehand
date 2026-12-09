@@ -90,7 +90,7 @@ export function stabilizeQueryData<T>(prev: T | undefined, next: T): T {
  */
 export function inferWatchedScopes(action: string): readonly string[] | null {
   if (action.startsWith('runs.')) {
-    return ['runs', 'runs:delta', 'run_events', 'run_attempts'];
+    return ['runs', 'runs:delta', 'runs:step', 'run_events', 'run_attempts'];
   }
   if (action.startsWith('attention.')) {
     return ['attention_requests', 'attention_responses', 'runs'];

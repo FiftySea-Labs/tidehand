@@ -10,10 +10,21 @@ import {
   type Run,
   type Store,
   type SwitchOffer,
-  type SystemSegments,
 } from '../../shared/host';
 import { routeStrategy } from '../../shared/model-routing';
 import { isUnattendedFailClosedRun } from '../policy/run-origin';
+import {
+  applyCliWorkspaceInstructionDedupe,
+  clearSessionHandoffApprovals,
+  computeHandoffCharBudget,
+  extractDispatchCutoffDetails,
+  isDeterministicReadOnlySafeCutoffCode,
+  listSessionHandoffApprovals,
+  pickDispatchDiagnosticDetails,
+  rememberSessionHandoffApproval,
+  resolveRuntimeSystemSegments,
+} from './dispatch-diagnostics';
+import { resolveToolEffectClass } from './tool-effect';
 import { refreshRoutingQuota } from './account-quota';
 import { runWithExecutionHarnessBridge } from './bridges/harness-router';
 import { createCacheCompatPort, readPromptCachePreferences } from './cache-compat';
@@ -46,11 +57,9 @@ import {
 } from './routes';
 import { credentialsFor, defaultSelection, readCrossProviderHandoffPolicy } from './settings';
 import { computeSwitchOffer } from './switch-offer';
-import { appendSystemBlocks, promptBlock, renderSystemSegments } from '../context/segments';
 import { computeHarnessSessionKey, computeSessionPromptCacheKey } from '../context/session-keys';
 import { estimateTokens } from '../context/tokens';
-import { isWorkspaceInstructionsReadByCli } from '../context/workspace-instructions-snapshot';
-import { applyNoUiToolsFallback, HARNESS_NO_UI_TOOLS_FALLBACK_NOTE } from '../policy/rich-output-prompt';
+import { applyNoUiToolsFallback } from '../policy/rich-output-prompt';
 import {
   collectConnectionAvailabilityState,
   collectVerifiedGrantedDirs,
@@ -58,7 +67,6 @@ import {
   isNonOwnerChannelOrigin,
   resolveExecutionProfile,
   type DispatchConnectionAvailability,
-  type ToolExecutionProfile,
 } from './execution-profile';
 
 export { collectConnectionAvailabilityState, type DispatchConnectionAvailability };
@@ -75,123 +83,16 @@ import {
   type Secrets,
 } from './types';
 
-const DEFAULT_BOUNDED_HANDOFF_CHARS = 32_000;
-const MIN_BOUNDED_HANDOFF_CHARS = 4_000;
-const MAX_DYNAMIC_HANDOFF_TOKENS = 100_000;
-const MAX_DYNAMIC_HANDOFF_CHARS = 250_000;
-const CHARS_PER_TOKEN_ESTIMATE = 4;
-const MAX_SESSION_HANDOFF_BUCKETS = 200;
-
-/**
- * Computes bounded history handoff character budget from the target model's
- * actual context window (30% share, capped at 100k estimated tokens / 250k chars,
- * reserving room for the incoming turn). Falls back to 32k chars when unknown.
- */
-export function computeHandoffCharBudget(contextWindow: number | undefined, nextInputChars = 0): number {
-  const safeInput = Math.max(0, Math.floor(nextInputChars));
-  if (typeof contextWindow !== 'number' || !Number.isFinite(contextWindow) || contextWindow <= 0) {
-    return Math.max(
-      MIN_BOUNDED_HANDOFF_CHARS,
-      DEFAULT_BOUNDED_HANDOFF_CHARS - Math.min(safeInput, DEFAULT_BOUNDED_HANDOFF_CHARS - MIN_BOUNDED_HANDOFF_CHARS),
-    );
-  }
-  const shareTokens = Math.min(MAX_DYNAMIC_HANDOFF_TOKENS, Math.floor(contextWindow * 0.3));
-  const rawBudget = Math.min(MAX_DYNAMIC_HANDOFF_CHARS, shareTokens * CHARS_PER_TOKEN_ESTIMATE);
-  return Math.max(MIN_BOUNDED_HANDOFF_CHARS, rawBudget - safeInput);
-}
-
-// Ephemeral in-memory session-scoped model handoff approvals (cleared on host restart).
-const sessionHandoffApprovals = new Map<string, Set<string>>();
-
-export function rememberSessionHandoffApproval(sessionId: string, destinationId: string): void {
-  let bucket = sessionHandoffApprovals.get(sessionId);
-  if (!bucket) {
-    if (sessionHandoffApprovals.size >= MAX_SESSION_HANDOFF_BUCKETS) {
-      const oldest = sessionHandoffApprovals.keys().next().value;
-      if (oldest) sessionHandoffApprovals.delete(oldest);
-    }
-    bucket = new Set<string>();
-    sessionHandoffApprovals.set(sessionId, bucket);
-  }
-  bucket.add(destinationId);
-}
-
-export function clearSessionHandoffApprovals(sessionId: string): void {
-  sessionHandoffApprovals.delete(sessionId);
-}
+export {
+  applyCliWorkspaceInstructionDedupe,
+  clearSessionHandoffApprovals,
+  computeHandoffCharBudget,
+  rememberSessionHandoffApproval,
+  resolveRuntimeSystemSegments,
+};
 
 function digest(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
-}
-
-/**
- * Ensures `RuntimeInput.systemSegments` stays strictly synchronized with the actual
- * system message sent in `messages` (returning `undefined` whenever handoff or another
- * rewrite replaced the primary system prompt, and appending any no-UI fallback note
- * to the volatile tier so cacheable prefixes remain intact).
- */
-/**
- * Removes duplicated Layer-2 workspace instructions (`AGENTS.md` / `CLAUDE.md`) when the
- * selected CLI runtime natively loads the same file under `nativeWorkspaceEnabled`, keeping
- * `messages[0]` and `systemSegments` strictly synchronized while preserving full instructions
- * on fallback to direct-API runtimes such as `pi`.
- */
-export function applyCliWorkspaceInstructionDedupe(params: {
-  runtimeKind: Kind;
-  executionProfile?: ToolExecutionProfile;
-  prepared: PreparedRun;
-  messages: PromptMessage[];
-  systemSegments?: SystemSegments;
-}): { messages: PromptMessage[]; systemSegments?: SystemSegments } {
-  const { runtimeKind, executionProfile, prepared, messages, systemSegments } = params;
-  if (!systemSegments) return { messages, systemSegments };
-  const docMeta =
-    prepared.metadata?.workspaceDocMeta && typeof prepared.metadata.workspaceDocMeta === 'object'
-      ? (prepared.metadata.workspaceDocMeta as { fileName?: unknown; realPath?: unknown })
-      : undefined;
-  const docFileName = typeof docMeta?.fileName === 'string' ? docMeta.fileName : undefined;
-  const docRealPath = typeof docMeta?.realPath === 'string' ? docMeta.realPath : undefined;
-  const nativeWorkspaceEnabled = Boolean(executionProfile?.allowNativeFileTools && executionProfile.workspacePath);
-  if (
-    !isWorkspaceInstructionsReadByCli({
-      runtimeKind,
-      nativeWorkspaceEnabled,
-      workspacePath: executionProfile?.workspacePath,
-      docFileName,
-      docRealPath,
-    })
-  ) {
-    return { messages, systemSegments };
-  }
-  const hasDocBlock = systemSegments.context.some((block) => block.source === 'workspace_instructions');
-  if (!hasDocBlock) return { messages, systemSegments };
-  const filteredSegments: SystemSegments = {
-    ...systemSegments,
-    context: systemSegments.context.filter((block) => block.source !== 'workspace_instructions'),
-  };
-  const nextRendered = renderSystemSegments(filteredSegments);
-  const firstSystemIndex = messages.findIndex((msg) => msg.role === 'system');
-  if (firstSystemIndex === -1) return { messages, systemSegments: filteredSegments };
-  const nextMessages = messages.map((msg, idx) => (idx === firstSystemIndex ? { ...msg, content: nextRendered } : msg));
-  return { messages: nextMessages, systemSegments: filteredSegments };
-}
-
-export function resolveRuntimeSystemSegments(
-  prepared: PreparedRun,
-  messages: readonly PromptMessage[],
-): SystemSegments | undefined {
-  if (!prepared.systemSegments) return undefined;
-  const systemMessages = messages.filter((item) => item.role === 'system');
-  if (systemMessages.length !== 1) return undefined;
-  const rendered = renderSystemSegments(prepared.systemSegments);
-  const actual = systemMessages[0]!.content;
-  if (actual === rendered) return prepared.systemSegments;
-  if (actual === `${rendered}\n\n${HARNESS_NO_UI_TOOLS_FALLBACK_NOTE}`) {
-    return appendSystemBlocks(prepared.systemSegments, 'volatile', [
-      promptBlock('dispatch:no_ui_tools', 'runtime_state', HARNESS_NO_UI_TOOLS_FALLBACK_NOTE),
-    ]);
-  }
-  return undefined;
 }
 
 /**
@@ -289,7 +190,7 @@ export async function dispatch(
         run.request.origin?.switchOnce === true ||
         allowMetadataExplicitSwitch),
   );
-  const approved = new Set<string>(sessionId ? [...(sessionHandoffApprovals.get(sessionId) ?? [])] : []);
+  const approved = new Set<string>(listSessionHandoffApprovals(sessionId));
   function handoffMessages(): PromptMessage[] {
     const latestInput = prepared.messages.findLast((item) => item.role === 'user');
     const system: PromptMessage[] =
@@ -479,27 +380,7 @@ export async function dispatch(
   let emergencyOverrideMessages: PromptMessage[] | undefined;
   let lastErrorDetails: Data | undefined;
 
-  const pickDiagnosticDetails = (err: unknown): Data | undefined => {
-    if (!(err instanceof HostError) || !err.details) return undefined;
-    const out: Data = {};
-    if (typeof err.details.reason === 'string' && err.details.reason) {
-      out.reason = err.details.reason;
-    }
-    if (typeof err.details.protocolCode === 'number') out.protocolCode = err.details.protocolCode;
-    if (typeof err.details.protocolMessage === 'string' && err.details.protocolMessage) {
-      out.protocolMessage = err.details.protocolMessage;
-    }
-    if (typeof err.details.errorName === 'string' && err.details.errorName) {
-      out.errorName = err.details.errorName;
-    }
-    if (typeof err.details.retryAfterMs === 'number' && Number.isFinite(err.details.retryAfterMs)) {
-      out.retryAfterMs = err.details.retryAfterMs;
-    }
-    if (typeof err.details.retryAttempts === 'number' && Number.isFinite(err.details.retryAttempts)) {
-      out.retryAttempts = err.details.retryAttempts;
-    }
-    return Object.keys(out).length > 0 ? out : undefined;
-  };
+  const pickDiagnosticDetails = pickDispatchDiagnosticDetails;
 
   function latest(candidate: NonNullable<typeof initial>, allocation: typeof snapshot) {
     if (hostedRole && store.get(TABLE.settings, 'role-defaults')?.version !== hostedRole.version) {
@@ -809,7 +690,18 @@ export async function dispatch(
       outerPick?.accept();
       innerPick?.accept();
     }
+    const readOnlySafeMcpTools: ReadonlySet<string> | undefined = Array.isArray(
+      prepared.metadata?.readOnlySafeMcpToolNames,
+    )
+      ? new Set(
+          (prepared.metadata.readOnlySafeMcpToolNames as unknown[]).filter(
+            (name): name is string => typeof name === 'string' && name.length > 0,
+          ),
+        )
+      : undefined;
     let effect = false;
+    let completedExternalMutation = false;
+    const inFlightNonReadOnlyCalls = new Set<string>();
     let output = false;
     const requestedMaxOutput =
       typeof prepared.metadata?.maxOutputTokens === 'number' && prepared.metadata.maxOutputTokens > 0
@@ -879,9 +771,18 @@ export async function dispatch(
           accept();
           execution.reasoningDelta?.(text);
         },
-        reportUsage(usage) {
+        reportUsage(usage, meta) {
           if (!usage || execution.signal.aborted) return;
-          execution.reportUsage?.(usage);
+          const mode = meta?.mode ?? 'cumulative';
+          const scopedReceiptId = meta?.receiptId
+            ? `${attemptId}:${meta.receiptId}`
+            : mode === 'cumulative'
+              ? `${attemptId}:cumulative`
+              : undefined;
+          execution.reportUsage?.(usage, {
+            mode,
+            ...(scopedReceiptId ? { receiptId: scopedReceiptId } : {}),
+          });
         },
         onRetryProgress(progress) {
           if (execution.signal.aborted) return;
@@ -894,9 +795,11 @@ export async function dispatch(
           execution.recordUiBlock?.(block);
         },
         stageGeneratedImage: execution.stageGeneratedImage,
+        spillToolOutput: execution.spillToolOutput,
         onSteerReady,
-        callTool(callId, name, input, callOptions) {
-          if (!sent || execution.signal.aborted || !tools.some((tool) => tool.name === name)) {
+        async callTool(callId, name, input, callOptions) {
+          const matchedTool = tools.find((tool) => tool.name === name);
+          if (!sent || execution.signal.aborted || !matchedTool) {
             throw new HostError('MODEL_TOOL_DENIED');
           }
           if (callOptions?.signal?.aborted) {
@@ -906,8 +809,19 @@ export async function dispatch(
           if (!destinationNow?.enabled || destinationNow.identityEpoch !== connection.identityEpoch) {
             throw new HostError('MODEL_TOOL_DENIED');
           }
+          const effectClass = resolveToolEffectClass(matchedTool, name, input, tools, readOnlySafeMcpTools);
           effect = true;
-          return execution.callTool(attemptId, callId, name, input, callOptions);
+          if (effectClass === 'external_mutation') {
+            completedExternalMutation = true;
+          }
+          if (effectClass !== 'readonly') {
+            inFlightNonReadOnlyCalls.add(callId);
+          }
+          try {
+            return await execution.callTool(attemptId, callId, name, input, callOptions);
+          } finally {
+            inFlightNonReadOnlyCalls.delete(callId);
+          }
         },
         ask(details: Data, askOptions?: { signal?: AbortSignal }) {
           // Unattended scheduled/trial/webhook/child runs auto-dismiss interactive model questions instead of hanging 24h.
@@ -1136,25 +1050,59 @@ export async function dispatch(
         }
         continue;
       }
+      // Non-Pi CLI harnesses can invoke native mutating tools outside `callTool`; keep them fail-closed once accepted.
+      const hasUnobservedNativeExecution = connection.kind !== 'pi' && accepted;
+      const requiresVerification =
+        completedExternalMutation || inFlightNonReadOnlyCalls.size > 0 || hasUnobservedNativeExecution;
+      const extraDetails = extractDispatchCutoffDetails(diagDetails, error);
+      // Route deterministic cutoffs (timeouts / stall / loop detection) uniformly through the
+      // read-only vs fail-closed verification split regardless of whether the harness tagged
+      // them as `failed` or `unknown`.
+      if (isDeterministicReadOnlySafeCutoffCode(effectiveCode)) {
+        if (!requiresVerification) {
+          if (selection.kind !== 'direct') {
+            switchOffer = computeSwitchOffer(store, {
+              selection,
+              snapshot,
+              failedCandidate: candidate,
+              failedConnection: connection,
+              failureCode: effectiveCode,
+              previous,
+              needsTools,
+              hasImages: prepared.metadata?.hasImages === true,
+            });
+          }
+          execution.phase(attemptId, 'terminal', { code: effectiveCode, accepted, output, effect, ...extraDetails });
+          const combinedDetails = { ...extraDetails, ...(switchOffer ? { switchOffer } : {}) };
+          throw new HostError(effectiveCode, Object.keys(combinedDetails).length > 0 ? combinedDetails : undefined);
+        }
+        execution.phase(attemptId, 'unknown', { code: effectiveCode, accepted, output, effect, ...extraDetails });
+        throw new HostError('EXECUTION_UNKNOWN', { code: effectiveCode, ...extraDetails });
+      }
       if (
         outcome === 'failed' ||
         effectiveCode === 'MODEL_CONTEXT_OVERFLOW' ||
         effectiveCode === 'MODEL_SESSION_REFUSED'
       ) {
+        if (!requiresVerification && effectiveCode === 'MODEL_OUTPUT_TRUNCATED' && selection.kind !== 'direct') {
+          switchOffer = computeSwitchOffer(store, {
+            selection,
+            snapshot,
+            failedCandidate: candidate,
+            failedConnection: connection,
+            failureCode: effectiveCode,
+            previous,
+            needsTools,
+            hasImages: prepared.metadata?.hasImages === true,
+          });
+        }
         execution.phase(attemptId, 'terminal', { code: effectiveCode, accepted, output, effect });
-        throw new HostError(effectiveCode, effectiveDiagDetails);
+        const failedDetails =
+          effectiveDiagDetails || switchOffer
+            ? { ...(effectiveDiagDetails ?? {}), ...(switchOffer ? { switchOffer } : {}) }
+            : undefined;
+        throw new HostError(effectiveCode, failedDetails);
       }
-      const extraDetails = {
-        ...(diagDetails ?? {}),
-        ...(error instanceof HostError && error.details
-          ? {
-              ...(typeof error.details.timeoutKind === 'string' ? { timeoutKind: error.details.timeoutKind } : {}),
-              ...(typeof error.details.timeoutMs === 'number' ? { timeoutMs: error.details.timeoutMs } : {}),
-              ...(typeof error.details.actualBytes === 'number' ? { actualBytes: error.details.actualBytes } : {}),
-              ...(typeof error.details.maxBytes === 'number' ? { maxBytes: error.details.maxBytes } : {}),
-            }
-          : {}),
-      };
       execution.phase(attemptId, 'unknown', { code, accepted, output, effect, ...extraDetails });
       throw new HostError('EXECUTION_UNKNOWN', { code, ...extraDetails });
     } finally {

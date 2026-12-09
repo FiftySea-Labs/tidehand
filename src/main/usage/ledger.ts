@@ -391,15 +391,17 @@ export function pruneUsageLedger(db: DatabaseSync, retentionDays: number, now = 
   if (!Number.isFinite(retentionDays) || retentionDays <= 0) return 0;
   const cutoffMs = now - Math.round(retentionDays) * 86_400_000;
   const result = db.prepare('DELETE FROM usage_ledger WHERE occurred_at < ?').run(cutoffMs);
+  db.prepare('DELETE FROM run_usage_receipts WHERE settled = 1 AND recorded_at < ?').run(cutoffMs);
   return Number(result.changes ?? 0);
 }
 
 /**
- * Clears all usage analytics tables (`usage_ledger` & `usage_checkpoints`) while preserving
- * all BOTs, Flows, conversations, runs, and settings intact.
+ * Clears all usage analytics tables (`usage_ledger`, `usage_checkpoints`, and `run_usage_receipts`)
+ * while preserving all BOTs, Flows, conversations, runs, and settings intact.
  */
 export function clearUsageLedger(db: DatabaseSync): { deletedRuns: number } {
   const result = db.prepare('DELETE FROM usage_ledger').run();
   db.prepare('DELETE FROM usage_checkpoints').run();
+  db.prepare('DELETE FROM run_usage_receipts').run();
   return { deletedRuns: Number(result.changes ?? 0) };
 }

@@ -1,44 +1,9 @@
 import { Transform } from 'node:stream';
 import type { RunUsage } from '../../shared/host';
-import { normalizeAnthropicUsage, normalizeOpenAiUsage } from '../../shared/usage-normalize';
+import { mergeRunUsage, normalizeAnthropicUsage, normalizeOpenAiUsage } from '../../shared/usage-normalize';
 import { record, str } from './types';
 
-export function mergeRunUsage(acc: RunUsage | undefined, next: RunUsage | undefined): RunUsage | undefined {
-  if (!next) return acc;
-  if (!acc) return { ...next };
-  const addOpt = (a?: number, b?: number) => (a === undefined && b === undefined ? undefined : (a ?? 0) + (b ?? 0));
-  const inputTokens = addOpt(acc.inputTokens, next.inputTokens);
-  const outputTokens = addOpt(acc.outputTokens, next.outputTokens);
-  const cacheReadTokens = addOpt(acc.cacheReadTokens, next.cacheReadTokens);
-  const cacheWriteTokens = addOpt(acc.cacheWriteTokens, next.cacheWriteTokens);
-  const cacheWrite5mTokens = addOpt(acc.cacheWrite5mTokens, next.cacheWrite5mTokens);
-  const cacheWrite1hTokens = addOpt(acc.cacheWrite1hTokens, next.cacheWrite1hTokens);
-  const reasoningTokens = addOpt(acc.reasoningTokens, next.reasoningTokens);
-  const reportedCostUsd = addOpt(acc.reportedCostUsd, next.reportedCostUsd);
-  const totalTokens =
-    (inputTokens ?? 0) +
-    (outputTokens ?? 0) +
-    (cacheReadTokens ?? 0) +
-    (cacheWriteTokens ?? 0) +
-    (reasoningTokens ?? 0);
-  return {
-    ...(inputTokens !== undefined ? { inputTokens } : {}),
-    ...(outputTokens !== undefined ? { outputTokens } : {}),
-    ...(cacheReadTokens !== undefined ? { cacheReadTokens, cachedTokens: cacheReadTokens } : {}),
-    ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
-    ...(cacheWrite5mTokens !== undefined && cacheWrite5mTokens > 0 ? { cacheWrite5mTokens } : {}),
-    ...(cacheWrite1hTokens !== undefined && cacheWrite1hTokens > 0 ? { cacheWrite1hTokens } : {}),
-    ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
-    ...(next.contextTokens !== undefined
-      ? { contextTokens: next.contextTokens }
-      : acc.contextTokens !== undefined
-        ? { contextTokens: acc.contextTokens }
-        : {}),
-    totalTokens: totalTokens > 0 ? totalTokens : (acc.totalTokens ?? 0) + (next.totalTokens ?? 0),
-    ...(reportedCostUsd !== undefined ? { reportedCostUsd } : {}),
-    ...(acc.incomplete || next.incomplete ? { incomplete: true } : {}),
-  };
-}
+export { mergeRunUsage };
 
 /**
  * Non-blocking stream tap that inspects SSE or JSON upstream responses to extract
@@ -83,12 +48,17 @@ export function createUsageTap(
     if (captured) onUsage(captured);
   };
 
+  const markTerminal = () => {
+    onTerminal?.();
+    if (captured) flushCapturedUsage();
+  };
+
   const inspectJson = (raw: string) => {
     try {
       const parsed = record(JSON.parse(raw));
       if (protocol === 'anthropic-messages') {
         if (parsed.type === 'message_stop') {
-          onTerminal?.();
+          markTerminal();
         }
         if (parsed.type === 'content_block_start') {
           const block = record(parsed.content_block);
@@ -210,14 +180,18 @@ export function createUsageTap(
             totalTokens,
           };
         }
+        if (firstCandidate && str(firstCandidate.finishReason) && captured) {
+          flushCapturedUsage();
+        }
         return;
       }
-      if (protocol === 'openai-responses' || protocol === 'azure-openai-responses') {
-        if (
-          parsed.type === 'response.completed' ||
+      const isResponsesTerminal =
+        (protocol === 'openai-responses' || protocol === 'azure-openai-responses') &&
+        (parsed.type === 'response.completed' ||
           parsed.type === 'response.incomplete' ||
-          parsed.type === 'response.failed'
-        ) {
+          parsed.type === 'response.failed');
+      if (protocol === 'openai-responses' || protocol === 'azure-openai-responses') {
+        if (isResponsesTerminal) {
           onTerminal?.();
         }
         if (
@@ -296,6 +270,9 @@ export function createUsageTap(
         const norm = normalizeOpenAiUsage(usageObj);
         if (norm) captured = norm;
       }
+      if (isResponsesTerminal && captured) {
+        flushCapturedUsage();
+      }
     } catch {
       // Ignore malformed chunks; never interrupt streaming.
     }
@@ -314,14 +291,14 @@ export function createUsageTap(
         for (const line of lines) {
           const trimmed = line.trim();
           if (trimmed === 'event: message_stop' && protocol === 'anthropic-messages') {
-            onTerminal?.();
+            markTerminal();
             continue;
           }
           if (!trimmed.startsWith('data:')) continue;
           const payload = trimmed.slice(5).trim();
           if (!payload) continue;
           if (payload === '[DONE]') {
-            onTerminal?.();
+            markTerminal();
             continue;
           }
           if (

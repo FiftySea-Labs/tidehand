@@ -206,11 +206,12 @@ export type RuntimeInput = {
   accepted(evidence?: Data): void;
   delta(text: string): void;
   reasoningDelta?(text: string): void;
-  reportUsage?(usage: RunUsage): void;
+  reportUsage?(usage: RunUsage, meta?: { mode?: 'step' | 'cumulative'; receiptId?: string }): void;
   onRetryProgress?(progress: ModelRetryProgress): void;
   archiveInterimText?(explicitText?: string): void;
   recordUiBlock?(block: UiBlock): void;
   stageGeneratedImage?(params: { name: string; mimeType?: string; bytes: Buffer }): AttachmentMeta;
+  spillToolOutput?(toolName: string, rawText: string): { resultId: string } | undefined;
   onSteerReady?(handler: ((message: PromptMessage) => Promise<boolean>) | undefined): void;
   callTool(callId: string, name: string, input: Data, options?: { signal?: AbortSignal }): Promise<unknown>;
   ask(details: Data, options?: { signal?: AbortSignal }): Promise<Data>;

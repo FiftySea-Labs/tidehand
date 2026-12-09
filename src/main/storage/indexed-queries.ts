@@ -566,3 +566,119 @@ export function queryRecentToolReceiptsByRunIds<
     limit: capped,
   });
 }
+
+/**
+ * Lightweight projection of `runs` rows for Unified Inbox failure & switch-offer evaluation.
+ * Uses a single multi-path `json_extract` pass per row so SQLite scans each JSON body once
+ * and avoids deserializing large `reasoning`, `text`, `steps`, and `request.input` payloads.
+ */
+export function queryInboxRunProjections(store: Store): Run[] {
+  const db = (store as { db?: DatabaseSync }).db;
+  if (!db) return store.list<Run>(STORE_TABLES.runs);
+  const rows = db
+    .prepare(
+      `SELECT
+        id,
+        json_extract(
+          body,
+          '$.status',
+          '$.createdAt',
+          '$.endedAt',
+          '$.error',
+          '$.needsVerification',
+          '$.errorDismissed',
+          '$.request.trigger',
+          '$.request.executor',
+          '$.request.target',
+          '$.request.origin',
+          '$.switchOffer',
+          '$.errorDetail',
+          '$.result.browserAuthRequired',
+          '$.result.unattendedBlocked'
+        ) AS fields
+      FROM records
+      WHERE scope = 'runs'
+      ORDER BY id`,
+    )
+    .all() as Array<{ id: unknown; fields: unknown }>;
+
+  const projected: Run[] = [];
+  for (const row of rows) {
+    const id = typeof row.id === 'string' ? row.id : '';
+    if (!id || typeof row.fields !== 'string') continue;
+    let fields: unknown[];
+    try {
+      const parsed = JSON.parse(row.fields);
+      if (!Array.isArray(parsed)) continue;
+      fields = parsed;
+    } catch {
+      continue;
+    }
+    const status = typeof fields[0] === 'string' ? (fields[0] as Run['status']) : undefined;
+    const createdAt = typeof fields[1] === 'number' ? fields[1] : 0;
+    const endedAt = typeof fields[2] === 'number' ? fields[2] : undefined;
+    const error = typeof fields[3] === 'string' ? fields[3] : undefined;
+    const needsVerification = fields[4] === 1 || fields[4] === true;
+    const errorDismissed = fields[5] === 1 || fields[5] === true;
+    const trigger = typeof fields[6] === 'string' ? (fields[6] as Run['request']['trigger']) : undefined;
+    const executor =
+      fields[7] && typeof fields[7] === 'object' && !Array.isArray(fields[7])
+        ? (fields[7] as Run['request']['executor'])
+        : undefined;
+    const target =
+      fields[8] && typeof fields[8] === 'object' && !Array.isArray(fields[8])
+        ? (fields[8] as Run['request']['target'])
+        : undefined;
+    if (!status || !trigger || !executor || !target) continue;
+    const origin =
+      fields[9] && typeof fields[9] === 'object' && !Array.isArray(fields[9])
+        ? (fields[9] as Run['request']['origin'])
+        : undefined;
+    const switchOffer =
+      fields[10] && typeof fields[10] === 'object' && !Array.isArray(fields[10])
+        ? (fields[10] as Run['switchOffer'])
+        : undefined;
+    const errorDetail =
+      fields[11] && typeof fields[11] === 'object' && !Array.isArray(fields[11])
+        ? (fields[11] as Run['errorDetail'])
+        : undefined;
+    const browserAuthRequired =
+      fields[12] && typeof fields[12] === 'object' && !Array.isArray(fields[12])
+        ? (fields[12] as Record<string, unknown>)
+        : undefined;
+    const unattendedBlocked =
+      fields[13] && typeof fields[13] === 'object' && !Array.isArray(fields[13])
+        ? (fields[13] as Record<string, unknown>)
+        : undefined;
+    const result =
+      browserAuthRequired || unattendedBlocked
+        ? {
+            ...(browserAuthRequired ? { browserAuthRequired } : {}),
+            ...(unattendedBlocked ? { unattendedBlocked } : {}),
+          }
+        : undefined;
+    projected.push({
+      id,
+      status,
+      lastSeq: 0,
+      createdAt,
+      ...(endedAt !== undefined ? { endedAt } : {}),
+      text: '',
+      ...(error ? { error } : {}),
+      ...(needsVerification ? { needsVerification: true } : {}),
+      ...(errorDismissed ? { errorDismissed: true } : {}),
+      ...(switchOffer ? { switchOffer } : {}),
+      ...(errorDetail ? { errorDetail } : {}),
+      ...(result ? { result } : {}),
+      request: {
+        requestId: id,
+        trigger,
+        executor,
+        target,
+        ...(origin ? { origin } : {}),
+        input: {},
+      },
+    });
+  }
+  return projected;
+}

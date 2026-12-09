@@ -3,6 +3,7 @@ import { mkdir, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { modelProtocol, providerPreset, type ModelProtocol } from '../../shared/provider-presets';
 import { HostError, type Data, type NativeCompactionResult, type RunUsage } from '../../shared/host';
+import { parseOutputLimitDetails, type OutputLimitDetails } from '../../shared/models/output-limit';
 import { redactText } from '../diagnostics/redact';
 import { normalizeGenericUsage } from '../../shared/usage-normalize';
 import { assertEndpointStatus, endpoint, isCopilotEndpoint, readLimited } from './network';
@@ -332,27 +333,28 @@ export function createPi(
       return workspace(async (dir) => {
         const executable = await resolveExecutable(input.connection.executable, 'pi', input.signal);
         input.signal.throwIfAborted();
+        const modelWindow = input.contextWindow ?? DEFAULT_MODEL_CONTEXT_WINDOW;
+        const directSdkMode = DIRECT_SDK_PROTOCOLS.has(protocol);
+        const effectiveBaseUrl = input.endpoint ?? input.connection.baseUrl;
+        const isOwnedPersistent = input.sessionMode !== 'new_ephemeral' && !input.probe;
+        const enableAutoCompaction =
+          !directSdkMode &&
+          isOwnedPersistent &&
+          typeof input.autoCompactTargetTokens === 'number' &&
+          Number.isFinite(input.autoCompactTargetTokens) &&
+          input.autoCompactTargetTokens > 0 &&
+          modelWindow > 1024;
         let activeComplete: ReturnType<typeof completion<RuntimeOutput>> | undefined;
         const proxy = await piProxy(input, {
           onActivity: () => activeComplete?.touch(),
           holdIdle: () => (activeComplete ? activeComplete.hold() : () => {}),
+          nativeAutoCompactionEnabled: enableAutoCompaction,
         });
         let rpc: ProtocolClient | undefined;
         try {
           const config = join(dir, 'pi');
           const extension = join(dir, 'tidehand.ts');
           await mkdir(config, { mode: 0o700 });
-          const modelWindow = input.contextWindow ?? DEFAULT_MODEL_CONTEXT_WINDOW;
-          const directSdkMode = DIRECT_SDK_PROTOCOLS.has(protocol);
-          const effectiveBaseUrl = input.endpoint ?? input.connection.baseUrl;
-          const isOwnedPersistent = input.sessionMode !== 'new_ephemeral' && !input.probe;
-          const enableAutoCompaction =
-            !directSdkMode &&
-            isOwnedPersistent &&
-            typeof input.autoCompactTargetTokens === 'number' &&
-            Number.isFinite(input.autoCompactTargetTokens) &&
-            input.autoCompactTargetTokens > 0 &&
-            modelWindow > 1024;
           const persistPiSession = isOwnedPersistent && (directSdkMode || enableAutoCompaction);
           const targetTrigger = enableAutoCompaction
             ? Math.min(modelWindow - 1, Math.max(1024, Math.floor(input.autoCompactTargetTokens!)))
@@ -509,7 +511,9 @@ export function createPi(
           let finalTurnHasThinking = false;
           let finalTurnHasToolCall = false;
           let finalTurnHasText = false;
+          let finalAssistantOutputLimit: OutputLimitDetails | undefined;
           let fallbackUsage: RunUsage | undefined;
+          let fallbackUsageSeq = 0;
           const nativeCompactions: NativeMidTurnCompaction[] = [];
           let directAccepted = false;
           const settleTurn = () => {
@@ -544,16 +548,18 @@ export function createPi(
               (lastAssistantStopReason === 'length' || lastAssistantStopReason === 'max_tokens') &&
               !finalTurnHasText
             ) {
+              const outputLimit = parseOutputLimitDetails({
+                ...(finalAssistantOutputLimit ?? {}),
+                ...(finalTurnHasThinking && !finalTurnHasText ? { reasoningDominated: true } : {}),
+              });
               complete.reject(
-                new RunError(
-                  'MODEL_OUTPUT_TRUNCATED',
-                  'failed',
-                  false,
-                  mergePiErrorDetails(
+                new RunError('MODEL_OUTPUT_TRUNCATED', 'failed', false, {
+                  ...(mergePiErrorDetails(
                     proxy.errorDetail(),
                     assistantErrorMessage ?? 'Model reached max output tokens before generating a visible reply',
-                  ),
-                ),
+                  ) ?? {}),
+                  ...(outputLimit ? { outputLimit } : {}),
+                }),
               );
             } else if (lastAssistantStopReason === 'aborted' && !input.signal.aborted) {
               complete.reject(
@@ -573,16 +579,18 @@ export function createPi(
               !finalTurnHasToolCall &&
               !finalTurnHasText
             ) {
+              const outputLimit = parseOutputLimitDetails({
+                ...(finalAssistantOutputLimit ?? {}),
+                reasoningDominated: true,
+              });
               complete.reject(
-                new RunError(
-                  'MODEL_OUTPUT_TRUNCATED',
-                  'failed',
-                  false,
-                  mergePiErrorDetails(
+                new RunError('MODEL_OUTPUT_TRUNCATED', 'failed', false, {
+                  ...(mergePiErrorDetails(
                     proxy.errorDetail(),
                     assistantErrorMessage ?? 'Model stream ended during reasoning without producing a reply',
-                  ),
-                ),
+                  ) ?? {}),
+                  ...(outputLimit ? { outputLimit } : {}),
+                }),
               );
             } else {
               const usage = proxy.usage() ?? fallbackUsage;
@@ -622,6 +630,7 @@ export function createPi(
                 failed = false;
                 assistantErrorMessage = undefined;
                 lastAssistantStopReason = undefined;
+                finalAssistantOutputLimit = undefined;
                 finalTurnHasThinking = false;
                 finalTurnHasToolCall = false;
                 finalTurnHasText = false;
@@ -725,6 +734,7 @@ export function createPi(
                   needsParagraphBreak = true;
                 }
                 lastAssistantStopReason = undefined;
+                finalAssistantOutputLimit = undefined;
                 finalTurnHasThinking = false;
                 finalTurnHasToolCall = false;
                 finalTurnHasText = false;
@@ -784,7 +794,28 @@ export function createPi(
                 const parsed = normalizeGenericUsage(message.usage);
                 if (parsed) {
                   fallbackUsage = mergeRunUsage(fallbackUsage, parsed);
-                  if (!proxy.usage()) input.reportUsage?.(parsed);
+                  const proxyStepUsage = !directSdkMode ? proxy.lastStepUsage() : undefined;
+                  if (directSdkMode) {
+                    input.reportUsage?.(parsed, { mode: 'step', receiptId: `pi-direct:${++fallbackUsageSeq}` });
+                  } else if (!proxyStepUsage) {
+                    const stepSeq = proxy.currentStepSeq();
+                    const receiptId = stepSeq > 0 ? `pi-step:${stepSeq}` : `pi-msg:${++fallbackUsageSeq}`;
+                    input.reportUsage?.(parsed, { mode: 'step', receiptId });
+                  }
+                  if (message.role === 'assistant') {
+                    finalAssistantOutputLimit = parseOutputLimitDetails({
+                      outputTokens: parsed.outputTokens ?? proxyStepUsage?.outputTokens,
+                      reasoningTokens: parsed.reasoningTokens ?? proxyStepUsage?.reasoningTokens,
+                    });
+                  }
+                }
+              } else if (message.role === 'assistant' && !directSdkMode) {
+                const proxyStepUsage = proxy.lastStepUsage();
+                if (proxyStepUsage) {
+                  finalAssistantOutputLimit = parseOutputLimitDetails({
+                    outputTokens: proxyStepUsage.outputTokens,
+                    reasoningTokens: proxyStepUsage.reasoningTokens,
+                  });
                 }
               }
             }

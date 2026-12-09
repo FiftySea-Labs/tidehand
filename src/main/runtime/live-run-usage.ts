@@ -1,4 +1,5 @@
 import type { Run, RunStatus, RunUsage } from '../../shared/host';
+import { mergeRunUsage } from '../../shared/usage-normalize';
 
 const LIVE_USAGE_EMIT_MIN_INTERVAL_MS = 1200;
 const LIVE_USAGE_EMIT_MIN_DELTA_TOKENS = 1024;
@@ -10,6 +11,9 @@ type LiveUsageEntry = {
   trigger: Run['request']['trigger'];
   principalId?: string;
   usage: RunUsage;
+  byReceiptKey: Map<string, RunUsage>;
+  nextFallbackSeq: number;
+  accumulatedUsage: RunUsage;
   updatedAt: number;
   lastEmittedContextTokens?: number;
   lastEmittedAt: number;
@@ -48,26 +52,43 @@ export function createLiveRunUsageTracker(deps: {
   const entries = new Map<string, LiveUsageEntry>();
 
   return {
-    record(runId: string, usage: RunUsage) {
+    record(runId: string, usage: RunUsage, mode: 'step' | 'cumulative' = 'cumulative', receiptId?: string) {
       const current = deps.getRun(runId);
-      if (!current || deps.isTerminal(current.status) || !isEligibleLiveUsageRun(current)) return;
-      const nextContextTokens = readContextTokensFromUsage(usage);
-      // Never overwrite a valid cached snapshot with a partial usage payload lacking context tokens.
-      if (nextContextTokens === undefined) return;
+      if (!current || deps.isTerminal(current.status)) return;
       const prev = entries.get(runId);
+      const byReceiptKey = prev ? new Map(prev.byReceiptKey) : new Map<string, RunUsage>();
+      let nextFallbackSeq = prev?.nextFallbackSeq ?? 0;
+      const key = mode === 'cumulative' ? receiptId || 'cumulative' : receiptId || `step:${++nextFallbackSeq}`;
+      if (mode === 'step' && receiptId && byReceiptKey.has(key)) {
+        return;
+      }
+      byReceiptKey.set(key, { ...usage });
+      let accumulatedUsage: RunUsage | undefined;
+      for (const entryUsage of byReceiptKey.values()) {
+        accumulatedUsage = mergeRunUsage(accumulatedUsage, entryUsage);
+      }
+      const resolvedAccumulated = accumulatedUsage ?? { ...usage };
+      const nextContextTokens = readContextTokensFromUsage(usage);
+      const effectiveContextTokens = nextContextTokens ?? prev?.usage.contextTokens;
       const at = deps.now();
+      const eligibleForLiveGauge = isEligibleLiveUsageRun(current) && nextContextTokens !== undefined;
       const shouldEmit =
-        prev?.lastEmittedContextTokens === undefined ||
-        (nextContextTokens !== prev.lastEmittedContextTokens &&
-          (Math.abs(nextContextTokens - prev.lastEmittedContextTokens) >= LIVE_USAGE_EMIT_MIN_DELTA_TOKENS ||
-            at - prev.lastEmittedAt >= LIVE_USAGE_EMIT_MIN_INTERVAL_MS));
+        eligibleForLiveGauge &&
+        (prev?.lastEmittedContextTokens === undefined ||
+          (nextContextTokens !== prev.lastEmittedContextTokens &&
+            (Math.abs(nextContextTokens - prev.lastEmittedContextTokens) >= LIVE_USAGE_EMIT_MIN_DELTA_TOKENS ||
+              at - prev.lastEmittedAt >= LIVE_USAGE_EMIT_MIN_INTERVAL_MS)));
       entries.set(runId, {
         botId: current.request.executor.kind === 'bot' ? current.request.executor.id : undefined,
         sessionId: current.request.target.sessionId,
         trigger: current.request.trigger,
         principalId:
           typeof current.request.origin?.principalId === 'string' ? current.request.origin.principalId : undefined,
-        usage: { ...usage, contextTokens: nextContextTokens },
+        usage:
+          effectiveContextTokens !== undefined ? { ...usage, contextTokens: effectiveContextTokens } : { ...usage },
+        byReceiptKey,
+        nextFallbackSeq,
+        accumulatedUsage: resolvedAccumulated,
         updatedAt: at,
         lastEmittedContextTokens: shouldEmit ? nextContextTokens : prev?.lastEmittedContextTokens,
         lastEmittedAt: shouldEmit ? at : (prev?.lastEmittedAt ?? 0),
@@ -75,6 +96,12 @@ export function createLiveRunUsageTracker(deps: {
       if (shouldEmit) {
         deps.emitUsageChange(runId);
       }
+    },
+
+    snapshot(runId: string, options: { markIncomplete?: boolean } = {}): RunUsage | undefined {
+      const entry = entries.get(runId);
+      if (!entry) return undefined;
+      return options.markIncomplete ? { ...entry.accumulatedUsage, incomplete: true } : { ...entry.accumulatedUsage };
     },
 
     findForBotSession(
@@ -88,6 +115,8 @@ export function createLiveRunUsageTracker(deps: {
           entries.delete(runId);
           continue;
         }
+        if (!isEligibleLiveUsageRun(current)) continue;
+        if (readContextTokensFromUsage(entry.usage) === undefined) continue;
         if (entry.botId !== botId || entry.sessionId !== sessionId) continue;
         if (!best) {
           best = { runId, entry };
