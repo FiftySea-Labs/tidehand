@@ -3,7 +3,6 @@ import { Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import { router } from 'expo-router';
-import * as WebBrowser from 'expo-web-browser';
 import {
   classifyInlineLink,
   COLLAPSED_CODE_LINES,
@@ -13,6 +12,7 @@ import {
 } from '@tidehand/composer-kit';
 import { resolveMobileInternalRouteHref, stripOuterInlineMarkdown } from '../features/bots/botChatStore';
 import { formatMathExpression, tableToCsv, type CodeTokenKind } from '../features/bots/codeHighlight';
+import { openMobileExternalLink } from '../features/bots/mobileExternalLink';
 import { computeMarkdownTableLayout } from '../features/bots/tableLayout';
 import {
   getRichContentCacheStats,
@@ -227,11 +227,16 @@ const InlineMarkdownText = React.memo(function InlineMarkdownText(props: {
             !isPathCopied && Boolean(classified.webBrand) && !classified.githubSubkind && !classified.fileVisualKind;
           const handleLinkPress = () => {
             if (classified.action === 'external' && classified.href) {
-              if (classified.href.startsWith('mailto:')) {
-                void Linking.openURL(classified.href).catch(() => {});
-              } else {
-                void WebBrowser.openBrowserAsync(classified.href).catch(() => {});
-              }
+              void openMobileExternalLink(
+                classified.href,
+                (url) => Linking.openURL(url),
+                (err) => {
+                  console.warn(
+                    '[mobile-links] failed to open external link:',
+                    err instanceof Error ? err.message : String(err),
+                  );
+                },
+              );
               return;
             }
             if (classified.action === 'internal_route' && classified.internalRoute) {
