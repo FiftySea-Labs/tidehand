@@ -383,7 +383,7 @@ export function createPi(
                       name: input.modelId,
                       type: 'chat',
                       input: ['text', 'image'],
-                      reasoning: !!input.effort,
+                      reasoning: Boolean(input.effort && input.effort !== 'none'),
                       contextWindow: modelWindow,
                       maxTokens: effectiveMaxTokens,
                       compat: {
@@ -392,7 +392,7 @@ export function createPi(
                         requiresReasoningContentOnAssistantMessages: compat.requiresReasoningContentOnAssistantMessages,
                         ...(compat.forceAdaptiveThinking ? { forceAdaptiveThinking: true } : {}),
                       },
-                      ...(input.effort
+                      ...(input.effort && input.effort !== 'none'
                         ? {
                             thinkingLevelMap: {
                               low: 'low',
@@ -492,7 +492,9 @@ export function createPi(
           } else {
             await client.call('set_auto_compaction', { enabled: false });
           }
-          if (input.effort) await client.call('set_thinking_level', { level: input.effort });
+          if (input.effort && input.effort !== 'none') {
+            await client.call('set_thinking_level', { level: input.effort });
+          }
 
           const complete = completion<RuntimeOutput>(input.signal, () => {
             void client.call('abort').catch(() => {});
@@ -678,10 +680,12 @@ export function createPi(
               return;
             }
             if (event.type === 'compaction_start') {
+              input.onActivity?.('compaction_start');
               proxy.setMidTurnCompacting(true);
               return;
             }
             if (event.type === 'compaction_end') {
+              input.onActivity?.('compaction_end');
               if (event.aborted !== true && event.result && typeof event.result === 'object') {
                 const res = record(event.result);
                 const summary = str(res.summary)?.trim();

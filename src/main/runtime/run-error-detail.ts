@@ -95,6 +95,16 @@ export function buildRunErrorDetail(
         .filter((item): item is string => typeof item === 'string' && item.length > 0)
         .slice(0, 8)
     : undefined;
+  const lastEventType =
+    typeof error.details.lastEventType === 'string' && error.details.lastEventType.trim()
+      ? error.details.lastEventType.trim().slice(0, 64)
+      : undefined;
+  const msSinceLastEvent =
+    typeof error.details.msSinceLastEvent === 'number' &&
+    Number.isFinite(error.details.msSinceLastEvent) &&
+    error.details.msSinceLastEvent >= 0
+      ? Math.round(error.details.msSinceLastEvent)
+      : undefined;
   return {
     errRef: diag.errRef,
     ...(reason ? { reason } : {}),
@@ -106,6 +116,8 @@ export function buildRunErrorDetail(
     ...(retryAttempts !== undefined ? { retryAttempts } : {}),
     ...(timeoutKind === 'idle' || timeoutKind === 'total' || timeoutKind === 'stall' ? { timeoutKind } : {}),
     ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+    ...(lastEventType ? { lastEventType } : {}),
+    ...(msSinceLastEvent !== undefined ? { msSinceLastEvent } : {}),
     ...(outputLimit ? { outputLimit } : {}),
     ...(toolLoop ? { toolLoop } : {}),
     ...(activeTools?.length ? { activeTools } : {}),

@@ -1,4 +1,6 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
+import { useRemoteActions } from '../../context/RemoteAppContext';
 import type { MobileRunInspectDetail } from '../../features/bots/controlAndInsightsStore';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { useMobileTheme } from '../../theme/ThemeProvider';
@@ -8,7 +10,9 @@ import { RunActivityPanel } from '../RunActivityPanel';
 import { botInspectorStyles as styles } from './botInspectorStyles';
 
 /**
- * Historical Run reasoning & tool-step inspector consuming `runs.get`.
+ * Historical Run reasoning & tool-step inspector consuming `runs.get` and
+ * lazily loading earlier steps via `runs.listAllSteps` when a long run exceeds
+ * the inline step window.
  */
 export function RunDetailInspectModal(props: {
   detail: MobileRunInspectDetail | null;
@@ -19,12 +23,78 @@ export function RunDetailInspectModal(props: {
   onDismiss?: () => void;
 }) {
   const { theme } = useMobileTheme();
-  const steps = (props.detail?.steps ?? []).map((s, idx) => ({
-    id: s.id || `step-${idx}`,
-    title: s.label ?? s.title ?? s.name ?? 'Step',
-    status: s.status,
-    summary: s.summary ?? s.error,
-  }));
+  const { listAllRunSteps } = useRemoteActions();
+  const [earlierSteps, setEarlierSteps] = useState<NonNullable<MobileRunInspectDetail['steps']>>([]);
+  const [earlierOffset, setEarlierOffset] = useState(0);
+  const [allEarlierLoaded, setAllEarlierLoaded] = useState(false);
+  const [loadingEarlier, setLoadingEarlier] = useState(false);
+  const runId = props.detail?.id;
+  const activeRunIdRef = useRef<string | undefined>(runId);
+  activeRunIdRef.current = runId;
+
+  useEffect(() => {
+    setEarlierSteps([]);
+    setEarlierOffset(0);
+    setAllEarlierLoaded(false);
+    setLoadingEarlier(false);
+  }, [runId]);
+
+  const steps = useMemo(() => {
+    const inline = props.detail?.steps ?? [];
+    const inlineById = new Map(inline.map((s) => [s.id, s]));
+    const ordered: NonNullable<MobileRunInspectDetail['steps']> = [];
+    const seen = new Set<string>();
+    for (const prev of earlierSteps) {
+      if (seen.has(prev.id)) continue;
+      seen.add(prev.id);
+      ordered.push(inlineById.get(prev.id) ?? prev);
+    }
+    for (const item of inline) {
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+      ordered.push(item);
+    }
+    return ordered.map((s, idx) => ({
+      id: s.id || `step-${idx}`,
+      title: s.label ?? s.title ?? s.name ?? 'Step',
+      status: s.status,
+      summary: s.summary ?? s.error,
+    }));
+  }, [earlierSteps, props.detail?.steps]);
+
+  const missingEarlierCount = allEarlierLoaded ? 0 : Math.max(0, (props.detail?.totalStepCount ?? 0) - steps.length);
+
+  const handleLoadEarlier = useCallback(async () => {
+    if (!runId || !listAllRunSteps || loadingEarlier || allEarlierLoaded) return;
+    const targetRunId = runId;
+    const requestOffset = earlierOffset;
+    setLoadingEarlier(true);
+    try {
+      const page = await listAllRunSteps(targetRunId, { offset: requestOffset, limit: 150 });
+      if (activeRunIdRef.current !== targetRunId) return;
+      if (page && Array.isArray(page.steps)) {
+        const incoming = page.steps;
+        setEarlierSteps((prev) => {
+          if (prev.length === 0) return incoming;
+          const seen = new Set(prev.map((s) => s.id));
+          const merged = [...prev];
+          for (const item of incoming) {
+            if (!seen.has(item.id)) {
+              seen.add(item.id);
+              merged.push(item);
+            }
+          }
+          return merged;
+        });
+        setEarlierOffset(requestOffset + incoming.length);
+        if (page.hasMore === false || incoming.length === 0) {
+          setAllEarlierLoaded(true);
+        }
+      }
+    } finally {
+      if (activeRunIdRef.current === targetRunId) setLoadingEarlier(false);
+    }
+  }, [allEarlierLoaded, earlierOffset, listAllRunSteps, loadingEarlier, runId]);
 
   return (
     <KeyboardAwareBottomSheet visible={props.visible} onClose={props.onClose} onDismiss={props.onDismiss}>
@@ -62,12 +132,24 @@ export function RunDetailInspectModal(props: {
               </Text>
             ) : null}
 
+            {missingEarlierCount > 0 && listAllRunSteps ? (
+              <Pressable onPress={() => void handleLoadEarlier()} disabled={loadingEarlier} hitSlop={6}>
+                <Text style={{ color: theme.colors.accent, fontSize: 13, fontWeight: '500' }}>
+                  {loadingEarlier
+                    ? tMobile(props.language, 'mobile.bots.loadingEarlierSteps')
+                    : tMobile(props.language, 'mobile.bots.loadEarlierSteps', { count: missingEarlierCount })}
+                </Text>
+              </Pressable>
+            ) : null}
+
             {props.detail.reasoning || steps.length > 0 || (props.detail.stepNotes?.length ?? 0) > 0 ? (
               <RunActivityPanel
                 language={props.language}
                 reasoningText={props.detail.reasoning ?? ''}
                 steps={steps}
                 stepNotes={props.detail.stepNotes}
+                stepOffset={earlierSteps.length > 0 ? 0 : missingEarlierCount}
+                runId={runId}
               />
             ) : (
               <Text style={{ color: theme.colors.muted, fontSize: 13.5 }}>

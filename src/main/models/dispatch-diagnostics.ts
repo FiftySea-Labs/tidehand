@@ -81,6 +81,12 @@ export function pickDispatchDiagnosticDetails(err: unknown): Data | undefined {
   if (typeof err.details.timeoutMs === 'number' && Number.isFinite(err.details.timeoutMs)) {
     out.timeoutMs = err.details.timeoutMs;
   }
+  if (typeof err.details.lastEventType === 'string' && err.details.lastEventType) {
+    out.lastEventType = err.details.lastEventType;
+  }
+  if (typeof err.details.msSinceLastEvent === 'number' && Number.isFinite(err.details.msSinceLastEvent)) {
+    out.msSinceLastEvent = err.details.msSinceLastEvent;
+  }
   const outputLimit = parseOutputLimitDetails(err.details.outputLimit);
   if (outputLimit) {
     out.outputLimit = outputLimit;
@@ -104,6 +110,10 @@ export function extractDispatchCutoffDetails(diagDetails: Data | undefined, erro
       ? {
           ...(typeof error.details.timeoutKind === 'string' ? { timeoutKind: error.details.timeoutKind } : {}),
           ...(typeof error.details.timeoutMs === 'number' ? { timeoutMs: error.details.timeoutMs } : {}),
+          ...(typeof error.details.lastEventType === 'string' ? { lastEventType: error.details.lastEventType } : {}),
+          ...(typeof error.details.msSinceLastEvent === 'number'
+            ? { msSinceLastEvent: error.details.msSinceLastEvent }
+            : {}),
           ...(typeof error.details.actualBytes === 'number' ? { actualBytes: error.details.actualBytes } : {}),
           ...(typeof error.details.maxBytes === 'number' ? { maxBytes: error.details.maxBytes } : {}),
         }

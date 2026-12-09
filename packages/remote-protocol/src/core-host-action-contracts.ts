@@ -672,6 +672,10 @@ export interface CoreHostActionSchemaMap {
   };
   'runs.get': { input: { id?: string; runId?: string }; output: RunSummaryDto };
   'runs.events': { input: { id?: string; runId?: string; afterSeq?: number; limit?: number }; output: RunEventDto[] };
+  'runs.listAllSteps': {
+    input: { id?: string; runId?: string; offset?: number; limit?: number };
+    output: { steps: Array<Record<string, unknown>>; total: number; offset: number; hasMore: boolean };
+  };
   'runs.children': {
     input: { runId: string };
     output: Array<{

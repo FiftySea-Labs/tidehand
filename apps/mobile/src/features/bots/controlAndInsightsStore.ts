@@ -413,6 +413,7 @@ export interface MobileRunInspectDetail {
     connectionName?: string;
     harness?: string;
   };
+  totalStepCount?: number;
   steps?: Array<{
     id: string;
     kind?: string;

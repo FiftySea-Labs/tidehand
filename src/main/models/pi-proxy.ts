@@ -10,6 +10,13 @@ import { createLogger, getLogContext } from '../diagnostics/logger';
 import { redactText } from '../diagnostics/redact';
 import { classifyChatGptUpstreamError, createChatGptSseUnwrapper } from './chatgpt-siwc-adapter';
 import { ContinuationCompactor } from './continuation-compactor';
+import {
+  applyWrapUpNudgeToAnthropicContinuation,
+  applyWrapUpNudgeToChatContinuation,
+  applyWrapUpNudgeToGeminiContinuation,
+  applyWrapUpNudgeToResponsesContinuation,
+  WrapUpNudgeController,
+} from './wrap-up-nudge';
 import { safeJsonStringify } from '../../shared/json-surrogate-sanitizer';
 import { parseRetryAfterMs } from './model-compat';
 import {
@@ -35,6 +42,7 @@ import {
   extractProxyAction,
   extractToolMessageText,
   readProxyJsonBody,
+  resolveModelActionMatcher,
   resolvePiToolBindings,
   SAFE_GEMINI_MODEL_ID,
   sanitizeLocalValidationError,
@@ -90,35 +98,13 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
   const token = randomBytes(32).toString('hex');
   const protocol = modelProtocol(input.protocol ?? input.connection.protocol);
   const destination = input.endpoint ?? input.connection.baseUrl;
-  const isResponsesProtocol = protocol === 'openai-responses' || protocol === 'azure-openai-responses';
-  const isGeminiProtocol = protocol === 'google-generative-ai';
-  const isMistralProtocol = protocol === 'mistral-conversations';
+  const { isResponsesProtocol, isGeminiProtocol, actionPath, matchesModelAction } = resolveModelActionMatcher(
+    protocol,
+    input.modelId,
+  );
   if (isGeminiProtocol && (!SAFE_GEMINI_MODEL_ID.test(input.modelId) || input.modelId.includes('..'))) {
     throw new HostError('INVALID_MODEL_DESTINATION');
   }
-  const actionPath =
-    protocol === 'anthropic-messages'
-      ? 'v1/messages'
-      : isResponsesProtocol
-        ? 'responses'
-        : isGeminiProtocol
-          ? (`models/${input.modelId}:streamGenerateContent` as `models/${string}`)
-          : 'chat/completions';
-  const matchesModelAction = (action: string | undefined): boolean => {
-    if (!action) return false;
-    if (isGeminiProtocol) {
-      return (
-        action === `models/${input.modelId}:streamGenerateContent` ||
-        action === `models/${input.modelId}:generateContent` ||
-        action === `v1beta/models/${input.modelId}:streamGenerateContent` ||
-        action === `v1beta/models/${input.modelId}:generateContent`
-      );
-    }
-    if (isMistralProtocol) {
-      return action === 'v1/chat/completions' || action === 'chat/completions';
-    }
-    return action === actionPath;
-  };
   const isChatGptSiwc = input.connection.presetId === CHATGPT_SIWC_PRESET_ID && protocol === 'openai-responses';
   const maxBodyBytes = isChatGptSiwc ? CHATGPT_SIWC_MAX_BODY_BYTES : LIMIT;
   let activeCredentials = input.credentials;
@@ -127,6 +113,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
     nativeAutoCompactionEnabled: options.nativeAutoCompactionEnabled,
     spillToCache: input.spillToolOutput,
   });
+  const wrapUpNudge = new WrapUpNudgeController();
   // Never pass the 2 MiB loopback IPC frame limit as the upstream image budget for non-SIWC models:
   // images are base64-encoded inside the proxy only when forwarding upstream (default 12 MiB trigger).
   let mediaBudget = defaultInlineMediaBudget(input.modelId, isChatGptSiwc ? CHATGPT_SIWC_MAX_BODY_BYTES : undefined);
@@ -743,6 +730,9 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
     let firstStreamFault: 'upstream_stream_error' | 'loopback_client_closed' | undefined;
     try {
       for (const callId of newToolIds) includedTools.add(callId);
+      if (newToolIds.length > 0) {
+        wrapUpNudge.observeWave(newToolIds);
+      }
       if (canRecoverLocalToolError) {
         consecutiveLocalRecoveries = nextConsecutiveLocalRecoveries;
         for (const callId of seenUnknownErrorIds) recoveredUnknownToolCalls.add(callId);
@@ -805,7 +795,11 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         }
         return [];
       });
-      const continuation = continuationCompactor.compactChatContinuation(rawContinuation, assistantCallNameById).items;
+      const continuation = applyWrapUpNudgeToChatContinuation(
+        continuationCompactor.compactChatContinuation(rawContinuation, assistantCallNameById).items,
+        wrapUpNudge,
+        canonId,
+      );
       const retainedResponsesCallIds = new Set<string>();
       for (const item of upstreamResponsesItems) {
         if (item.type === 'function_call') {
@@ -839,10 +833,11 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         }
         return [];
       });
-      const responsesContinuation = continuationCompactor.compactResponsesContinuation(
-        rawResponsesContinuation,
-        assistantCallNameById,
-      ).items;
+      const responsesContinuation = applyWrapUpNudgeToResponsesContinuation(
+        continuationCompactor.compactResponsesContinuation(rawResponsesContinuation, assistantCallNameById).items,
+        wrapUpNudge,
+        canonId,
+      );
       // Strictly keep verified Anthropic assistant/user tool continuation pairs and authorized steers
       // (never pass through pi's JSON-stringified placeholder initial user message).
       const rawAnthropicContinuation =
@@ -855,10 +850,11 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
               steerMatch?.anthropicToolResultSteersByIndex,
             )
           : [];
-      const anthropicContinuation = continuationCompactor.compactAnthropicContinuation(
-        rawAnthropicContinuation,
-        assistantCallNameById,
-      ).items;
+      const anthropicContinuation = applyWrapUpNudgeToAnthropicContinuation(
+        continuationCompactor.compactAnthropicContinuation(rawAnthropicContinuation, assistantCallNameById).items,
+        wrapUpNudge,
+        canonId,
+      );
       const exposedTools: PiProxyExposedTool[] = declared.flatMap((name) => {
         if (!name) return [];
         const tool = tools.get(name);
@@ -871,13 +867,17 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         return [{ type: 'function', function: { name, description, parameters: tool.inputSchema } }];
       });
       const geminiContinuation = isGeminiProtocol
-        ? buildVerifiedGeminiContinuation({
-            upstreamGeminiContents,
-            allowedToolCallIds,
-            completedTools,
-            sanitizedLocalErrorContent,
-            authorizedGeminiSteerByIndex,
-          })
+        ? applyWrapUpNudgeToGeminiContinuation(
+            buildVerifiedGeminiContinuation({
+              upstreamGeminiContents,
+              allowedToolCallIds,
+              completedTools,
+              sanitizedLocalErrorContent,
+              authorizedGeminiSteerByIndex,
+            }),
+            wrapUpNudge,
+            canonId,
+          )
         : [];
       const dispatched = await runWithPreHeaderTransientRetry({
         run: () =>
