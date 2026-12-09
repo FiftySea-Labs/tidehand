@@ -191,6 +191,7 @@ const POLICY_GATED_SCOPED_READ_ACTIONS = new Set<string>([
   'workspace.listFiles',
   'workspace.tree',
   'remote.workspaceReadFile',
+  'remote.workspaceReadImage',
 ]);
 
 /**
