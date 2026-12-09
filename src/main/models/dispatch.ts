@@ -702,6 +702,8 @@ export async function dispatch(
     const fallbackCompactionSummary =
       !wantOwned &&
       !emergencyOverrideMessages &&
+      ((!changedDestination && !restrictHistory) ||
+        (preserveBoundedHistory && handoffPolicy !== 'strict_always_ask')) &&
       typeof prepared.metadata?.fallbackCompactionSummary === 'string' &&
       prepared.metadata.fallbackCompactionSummary.trim()
         ? prepared.metadata.fallbackCompactionSummary.trim()

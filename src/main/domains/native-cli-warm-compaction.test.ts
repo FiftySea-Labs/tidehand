@@ -453,7 +453,7 @@ test('P1-A CR regressions: decorator stamps replay across compaction, Claude enf
         () =>
         async ({ nativeTarget, onNativeCompacted }) => {
           seenCwd = nativeTarget?.cwd;
-          onNativeCompacted?.({ usage: { inputTokens: 12_000, totalTokens: 12_500 } });
+          onNativeCompacted?.({ usage: { contextTokens: 12_000, inputTokens: 85_000, totalTokens: 85_500 } });
           return 'Compacted in-place with usage.';
         },
     });

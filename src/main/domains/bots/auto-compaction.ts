@@ -88,6 +88,11 @@ export interface BotAutoCompactionDeps {
   getCompactionSummarizer?: () => CompactionSummarizer | undefined;
 }
 
+export function extractAuthoritativeNativeAfterTokens(usage?: Data): number | undefined {
+  const value = usage?.contextTokens;
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.round(value) : undefined;
+}
+
 function resolveAutoCompactSelection(params: {
   uncompacted: ContextMessage[];
   preExpiry: boolean;
@@ -600,7 +605,7 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
               nativeTarget: plan.nativeTarget,
               onNativeCompacted: (info) => {
                 nativeCompacted = true;
-                nativeAfterTokens = extractReportedContextTokens(info?.usage);
+                nativeAfterTokens = extractAuthoritativeNativeAfterTokens(info?.usage);
               },
             });
           } catch {
@@ -1011,7 +1016,7 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
             nativeTarget: plan.nativeTarget,
             onNativeCompacted: (info) => {
               nativeCompacted = true;
-              nativeAfterTokens = extractReportedContextTokens(info?.usage);
+              nativeAfterTokens = extractAuthoritativeNativeAfterTokens(info?.usage);
             },
           });
         } catch {
