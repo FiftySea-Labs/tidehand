@@ -791,7 +791,9 @@ test('Approval safety-floor non-downgrade, 5 high-risk callers, external-write a
     assert.equal(askedDetails[1]!.riskLevel, 'high', 'HIGH_RISK_SENSITIVE_REASONS must never be downgraded to low');
     assert.equal(askedDetails[2]!.riskLevel, 'high', 'approveNativeTool high-risk reason must never be downgraded');
 
-    // 3. External write flags aligned across attention-presentation and attention trusted-upgrade settlement.
+    // 3. External write flags remain high-risk for ask/workspace_auto cards, and trusted upgrade
+    //    settles eligible externalFile cards while keeping hard safety-floor & untrusted workspace
+    //    skill cards pending.
     assert.equal(isHighRiskAttentionDetails({ riskLevel: 'medium', externalFile: true }), true);
     assert.equal(isHighRiskAttentionDetails({ riskLevel: 'medium', external: true }), true);
     assert.equal(isHighRiskAttentionDetails({ riskLevel: 'medium', outsideWorkspace: true }), true);
@@ -803,16 +805,34 @@ test('Approval safety-floor non-downgrade, 5 high-risk callers, external-write a
       (rid) => store.get<Run>('runs', rid),
       () => Date.now(),
     );
-    const pendingPromise = attention.ask(
+    const pendingExtPromise = attention.ask(
       waitingRun,
       'approval',
-      { type: 'object_action', toolName: 'write_file', riskLevel: 'medium', externalFile: true },
+      { type: 'object_action', toolName: 'write_file', riskLevel: 'high', externalFile: true },
+      new AbortController().signal,
+    );
+    const pendingSkillPromise = attention.ask(
+      waitingRun,
+      'approval',
+      {
+        type: 'tool_approval',
+        toolName: 'read_skill',
+        riskLevel: 'medium',
+        reason: 'UNTRUSTED_WORKSPACE_SKILL_READ',
+        nonBypassableOnTrustedUpgrade: true,
+      },
       new AbortController().signal,
     );
     const settledCount = attention.settleBotApprovalsOnTrustedUpgrade('bot-1');
-    assert.equal(settledCount, 0, 'Pending externalFile approval must survive trusted upgrade');
+    assert.equal(
+      settledCount,
+      1,
+      'Pending externalFile approval settles on trusted upgrade while untrusted workspace skill stays pending',
+    );
+    const extResult = (await pendingExtPromise) as { decision: string };
+    assert.equal(extResult.decision, 'allow');
     attention.invalidateRun(waitingRun.id);
-    await pendingPromise.catch(() => {});
+    await pendingSkillPromise.catch(() => {});
 
     // 4. executeDeleteFlow, install_skill, and catastrophic ssh_exec require high-risk approval under workspace_auto
     //    and auto-allow without prompting under owner trusted mode.

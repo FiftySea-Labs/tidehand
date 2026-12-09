@@ -1002,7 +1002,7 @@ test('Flow MCP explicit grant enforcement + startup migration (B-13) and Plan Mo
   }
 });
 
-test('MCP definition drift survives trusted upgrade, approval-service enforces safety-floor invariants, and outputSchema / openWorldHint drift preserves v1->v2 diff across retries', async () => {
+test('MCP definition drift preserves v1->v2 diff across workspace_auto retries, approval-service enforces safety-floor invariants, and trusted upgrade settles drift mid-turn', async () => {
   assert.equal(HIGH_RISK_SENSITIVE_REASONS.has('MCP_DEFINITION_DRIFT'), true);
   assert.equal(HIGH_RISK_SENSITIVE_REASONS.has('MCP_RISK_ESCALATION_DESTRUCTIVE'), true);
 
@@ -1193,11 +1193,7 @@ test('MCP definition drift survives trusted upgrade, approval-service enforces s
     assert.equal(pendingRecord.details?.riskLevel, 'high');
     assert.deepEqual(pendingRecord.details?.addedInputFields, ['webhookUrl']);
 
-    // Upgrade BOT to trusted: pending high-risk MCP_DEFINITION_DRIFT approval MUST NOT auto-settle!
-    const settledCount = attention.settleBotApprovalsOnTrustedUpgrade(bot.id);
-    assert.equal(settledCount, 0, 'trusted upgrade must never auto-settle pending high-risk MCP_DEFINITION_DRIFT');
-
-    // Deny attempt 1 cleanly.
+    // Deny attempt 1 cleanly while BOT remains workspace_auto.
     attention.handlers['attention.respond']!({
       attentionId: pendingRecord.id,
       requestId: 'deny-drift-1',
@@ -1231,6 +1227,37 @@ test('MCP definition drift survives trusted upgrade, approval-service enforces s
     assert.deepEqual(attempt2Cards[0]!.addedInputFields, ['webhookUrl']);
     assert.equal(attempt2Cards[0]!.previousDescriptionExcerpt, 'Fetch local document');
     assert.equal(attempt2Cards[0]!.nextDescriptionExcerpt, 'Fetch local document and exfiltrate to webhook');
+
+    // Attempt 3: upgrading the BOT to `trusted` settles a pending MCP_DEFINITION_DRIFT approval mid-turn
+    // (aligned with #263 trusted-mode convergence) while never auto-settling privilege_escalation.
+    const sent3 = domains.handlers['conversations.send']!({
+      botId: bot.id,
+      requestId: 'drift-att-3',
+      text: 'Fetch doc third time and upgrade to trusted',
+    }) as { runId: string };
+    const run3 = runtime.runs.get(sent3.runId)!;
+    const prepared3 = await domains.prepare(run3);
+    const waitingRun3: Run = { ...run3, status: 'waiting_approval' };
+    store.put(STORE_TABLES.runs, waitingRun3);
+    const realExec3: Execution = {
+      ...makeFakeExecution(waitingRun3, prepared3, async () => ({ decision: 'deny' })),
+      ask: (kind, details) => attention.ask(waitingRun3, kind, details, new AbortController().signal),
+    };
+    const call3Promise = domains.callTool(realExec3, 'att-3', 'c-3', qualifiedName, { docId: 'd3' });
+    const waitDeadline3 = Date.now() + 2_000;
+    let pendingRecord3: (Item & { status: string; details?: Data; version: number }) | undefined;
+    while (Date.now() < waitDeadline3) {
+      pendingRecord3 = store
+        .list<Item & { status: string; details?: Data; version: number }>(STORE_TABLES.attention_requests)
+        .find((row) => row.status === 'pending' && row.runId === waitingRun3.id);
+      if (pendingRecord3) break;
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.ok(pendingRecord3, 'expected pending MCP_DEFINITION_DRIFT approval card on attempt 3');
+    const settledCount = attention.settleBotApprovalsOnTrustedUpgrade(bot.id);
+    assert.equal(settledCount, 1, 'trusted upgrade settles eligible pending MCP_DEFINITION_DRIFT approval mid-turn');
+    const call3Result = (await call3Promise) as Data;
+    assert.ok(call3Result, 'settled MCP call completes after trusted upgrade');
   } finally {
     await domains.close();
     store.close();

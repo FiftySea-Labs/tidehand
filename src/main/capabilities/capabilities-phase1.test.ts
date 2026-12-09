@@ -559,7 +559,7 @@ test('End-to-end Phase 1: app_capabilities 4 scopes, dual-scope open_settings_li
   }
 });
 
-test('CR regressions: trusted upgrade preserves external writes/handoffs, CUA probe reads driver.status, and error text keeps structured guidance up to 1200 chars', async () => {
+test('CR regressions: trusted upgrade settles external writes while preserving handoffs, CUA probe reads driver.status, and error text keeps structured guidance up to 1200 chars', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-p1-cr-'));
   const dataDir = join(dir, 'data');
   const wsDir = join(dir, 'ws');
@@ -649,22 +649,24 @@ test('CR regressions: trusted upgrade preserves external writes/handoffs, CUA pr
     assert.equal(snap.byId.computer_use.status, 'missing_os_permission');
     assert.deepEqual(snap.byId.computer_use.missingOsPermissions, ['accessibility', 'screenRecording']);
 
-    // 2. Trusted upgrade MUST NOT auto-settle external write, browser_handoff, or model_handoff approvals.
-    const runsToHold: string[] = [];
+    // 2. Trusted upgrade settles eligible external write approvals mid-turn while preserving
+    //    explicit human handoffs (browser_handoff, model_handoff).
+    const runsByKind: Record<string, string> = {};
     for (const kind of ['ext-write', 'browser-handoff', 'model-handoff']) {
       const sent = domains.handlers['conversations.send']({
         botId: bot.id,
         requestId: `req-${kind}`,
         text: kind,
       }) as { runId: string };
-      runsToHold.push(sent.runId);
+      runsByKind[kind] = sent.runId;
     }
+    const allRunIds = Object.values(runsByKind);
     const deadline = Date.now() + 5000;
     while (Date.now() < deadline) {
-      if (runsToHold.every((id) => runtime.runs.get(id)?.status === 'waiting_approval')) break;
+      if (allRunIds.every((id) => runtime.runs.get(id)?.status === 'waiting_approval')) break;
       await new Promise((r) => setTimeout(r, 25));
     }
-    assert.ok(runsToHold.every((id) => runtime.runs.get(id)?.status === 'waiting_approval'));
+    assert.ok(allRunIds.every((id) => runtime.runs.get(id)?.status === 'waiting_approval'));
 
     const freshBot = domains.handlers['bots.get']({ botId: bot.id }) as {
       id: string;
@@ -680,13 +682,21 @@ test('CR regressions: trusted upgrade preserves external writes/handoffs, CUA pr
       permissionPolicy: 'trusted',
     });
 
-    // Give any rogue settlement a tick, then verify all 3 remain strictly waiting_approval.
+    const settledExt = await runtime.runs.wait(runsByKind['ext-write']!);
+    assert.equal(
+      settledExt.status,
+      'succeeded',
+      'Eligible external write approval settles mid-turn on trusted upgrade',
+    );
+
+    // Give any rogue settlement a tick, then verify handoffs remain strictly waiting_approval.
     await new Promise((r) => setTimeout(r, 60));
-    for (const id of runsToHold) {
+    for (const kind of ['browser-handoff', 'model-handoff']) {
+      const id = runsByKind[kind]!;
       assert.equal(
         runtime.runs.get(id)?.status,
         'waiting_approval',
-        `Run ${id} must NOT be auto-settled on trusted upgrade`,
+        `Run ${id} (${kind}) must NOT be auto-settled on trusted upgrade`,
       );
     }
 

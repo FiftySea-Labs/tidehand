@@ -492,7 +492,7 @@ test('CUA frontmost probe fails closed on read-only tools, forged input.app, and
   }
 });
 
-test('CUA frontmostUnverified enforces high-risk safety floor, redacts text, hides spoofed app, and resists trusted upgrade auto-settle', async () => {
+test('CUA frontmostUnverified enforces high-risk redaction, hides spoofed app, and settles on interactive trusted upgrade', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-cua-unverified-floor-'));
   const dataDir = join(dir, 'data');
   const fakeBin = join(dir, 'cua-driver');
@@ -522,15 +522,21 @@ test('CUA frontmostUnverified enforces high-risk safety floor, redacts text, hid
     },
   });
 
+  let runCount = 0;
   const models: Models = {
     handlers: {},
     async execute(execution) {
+      runCount += 1;
       const attemptId = execution.attempt({ model: 'mock' });
-      await rejects(
-        () => execution.callTool(attemptId, 'spoof-1', 'cua_type_text', { app: 'Safari', text: 'secret' }),
-        (err) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
-      );
-      return { text: 'denied' };
+      if (runCount === 1) {
+        await rejects(
+          () => execution.callTool(attemptId, 'spoof-1', 'cua_type_text', { app: 'Safari', text: 'secret' }),
+          (err) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
+        );
+        return { text: 'denied' };
+      }
+      await execution.callTool(attemptId, 'spoof-2', 'cua_type_text', { app: 'Safari', text: 'secret' });
+      return { text: 'allowed' };
     },
   };
   runtime.configure(domains, models);
@@ -568,7 +574,29 @@ test('CUA frontmostUnverified enforces high-risk safety floor, redacts text, hid
     match(String(d.argumentSummary ?? ''), /\[REDACTED\]/);
     ok(!JSON.stringify(d.presentation ?? {}).includes('secret'));
 
-    // 3. Upgrading the BOT to `trusted` and calling `settleBotApprovalsOnTrustedUpgrade` MUST NOT auto-approve it.
+    // 3. Explicit deny terminates cleanly while BOT remains in `ask` mode.
+    runtime.handlers['attention.respond']!({
+      attentionId: pendingRecord.id,
+      expectedVersion: pendingRecord.version,
+      requestId: `deny-${pendingRecord.id}`,
+      decision: 'deny',
+    });
+    const settledRun = await runtime.runs.wait(sent.runId);
+    equal(settledRun.status, 'succeeded');
+
+    // 4. Upgrading an interactive BOT to `trusted` settles a pending CUA approval mid-turn
+    //    (aligned with #263 trusted-mode convergence).
+    const waitingPromise2 = new Promise<{ id: string; version: number; details: Data }>((resolve) => {
+      createdResolve = resolve;
+    });
+    const sent2 = domains.handlers['conversations.send']!({
+      botId: askBot.id,
+      sessionId: conv.id,
+      requestId: 'cua-floor-2',
+      text: 'type secret into spoofed app and upgrade to trusted',
+    }) as { runId: string };
+    const pendingRecord2 = await waitingPromise2;
+    equal(pendingRecord2.details.reason, 'FRONTMOST_APP_UNVERIFIED');
     domains.handlers['bots.save']!({
       id: askBot.id,
       expectedVersion: askBot.version,
@@ -576,20 +604,10 @@ test('CUA frontmostUnverified enforces high-risk safety floor, redacts text, hid
       role: 'Desktop agent',
       permissionPolicy: 'trusted',
     });
-    const settledCount = runtime.runs.settleBotApprovalsOnTrustedUpgrade?.(askBot.id) ?? 0;
-    equal(settledCount, 0);
-    const stillPending = runtime.getAttention(pendingRecord.id);
-    equal(stillPending?.status, 'pending');
-
-    // 4. Explicit deny terminates cleanly.
-    runtime.handlers['attention.respond']!({
-      attentionId: stillPending!.id,
-      expectedVersion: stillPending!.version,
-      requestId: `deny-${stillPending!.id}`,
-      decision: 'deny',
-    });
-    const settledRun = await runtime.runs.wait(sent.runId);
-    equal(settledRun.status, 'succeeded');
+    const afterUpgrade = runtime.getAttention(pendingRecord2.id);
+    equal(afterUpgrade?.status, 'approved');
+    const settledRun2 = await runtime.runs.wait(sent2.runId);
+    equal(settledRun2.status, 'succeeded');
   } finally {
     await runtime.shutdown();
     await domains.close();

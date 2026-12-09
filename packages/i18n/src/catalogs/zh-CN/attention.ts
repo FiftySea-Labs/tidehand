@@ -157,7 +157,7 @@ export const zhCNAttention = {
   'attention.ui.allowSessionScoped': '本会话允许：{scope}',
   'attention.ui.rememberRuleForBot': '为此助手记住规则：{scope}',
   'attention.ui.rememberRuleForFlow': '为此流程记住规则：{scope}',
-  'attention.ui.highRiskFooterHint': '高风险操作仅支持单次确认，已禁用快捷键直通',
+  'attention.ui.highRiskFooterHint': '高风险操作需二次点击确认，已禁用快捷键直通',
   'attention.ui.highRiskStep1': '高风险 · 点击确认',
   'attention.ui.highRiskStep2': '再次点击确认执行',
   'attention.ui.highRiskMobileStep1': '高风险 · 轻触确认',
@@ -170,12 +170,12 @@ export const zhCNAttention = {
   'attention.ui.connectMcp': '连接 MCP',
   'attention.ui.sendAnswer': '提交回复',
   'attention.ui.switchWorkspaceAuto': '切到工作区自动',
-  'attention.ui.switchTrusted': '切到高信任模式',
+  'attention.ui.switchTrusted': '始终允许（切到高信任）',
   'attention.ui.switchTrustedConfirmTitle': '确认开启高信任模式？',
   'attention.ui.switchTrustedConfirmBody':
     '高信任模式在本机本人单聊与定时任务下自动免确认执行工具操作（含脱离沙箱的终端命令、已启用 MCP、内置浏览器、桌面控制与文件写入）。仅对权限提升保留强制确认，宿主数据目录仍受硬保护，外部群聊与非本人触发不会继承高信任。',
   'attention.ui.switchTrustedConfirmAction': '开启高信任并允许',
-  'attention.ui.switchFlowTrusted': '将此流程设为高信任',
+  'attention.ui.switchFlowTrusted': '始终允许（将流程设为高信任）',
   'attention.ui.switchFlowTrustedConfirmTitle': '确认将此流程设为高信任模式？',
   'attention.ui.switchFlowTrustedConfirmBody':
     '「{name}」将在本机本人触发时自动免确认执行工具操作（含已启用 MCP、内置浏览器、桌面控制与工作区写入），不再逐次弹窗确认；流程显式审批节点与权限提升仍需人工确认。',

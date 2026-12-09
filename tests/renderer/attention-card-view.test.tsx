@@ -500,4 +500,107 @@ describe('AttentionCardView', () => {
     expect(view.bridge.calls.some((c) => c.action === 'flows.save')).toBe(true);
     expect(view.container.querySelector('.error-notice')).toBeNull();
   });
+
+  it('shows Always allow (Switch to Trusted) on eligible high-risk shell/external approvals while hiding it on hard floors', async () => {
+    const onRespond = vi.fn();
+    const onUpgradeTrusted = vi.fn();
+    const bot = {
+      id: 'bot-ops',
+      version: 2,
+      name: 'Ops Bot',
+      role: 'DevOps',
+      archived: false,
+      permissionPolicy: 'workspace_auto' as const,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+
+    const highRiskShellItem: AttentionItem = {
+      id: 'att-shell-net',
+      version: 1,
+      runId: 'run-shell-1',
+      kind: 'approval',
+      status: 'pending',
+      createdAt: Date.now(),
+      details: {
+        type: 'controlled_shell',
+        toolName: 'run_shell',
+        botId: 'bot-ops',
+        executor: { kind: 'bot', id: 'bot-ops' },
+        riskLevel: 'high',
+        destructive: true,
+        reason: 'SHELL_NETWORK_ACCESS_REVIEW',
+      },
+    };
+
+    view = renderWithProviders(() => (
+      <AttentionCardView
+        item={highRiskShellItem}
+        surface="inline"
+        bot={bot}
+        pending={true}
+        onRespond={onRespond}
+        onUpgradeTrusted={onUpgradeTrusted}
+      />
+    ));
+    await flushUi();
+
+    const upgradeBtn = view.container.querySelector('button.inline-attention-upgrade') as HTMLButtonElement | null;
+    expect(upgradeBtn).not.toBeNull();
+    expect(upgradeBtn?.textContent).toContain('Always allow (Switch to Trusted)');
+    upgradeBtn?.click();
+    await flushUi();
+    const confirmBtns = Array.from(document.querySelectorAll('.dialog-footer-actions button')) as HTMLButtonElement[];
+    confirmBtns.at(-1)?.click();
+    await flushUi();
+    expect(onUpgradeTrusted).toHaveBeenCalledTimes(1);
+    expect(onUpgradeTrusted).toHaveBeenCalledWith(highRiskShellItem);
+    view.unmount();
+
+    // Privilege escalation & untrusted workspace skill approvals must never offer Trusted upgrade.
+    for (const blockedDetails of [
+      {
+        type: 'bot_lifecycle',
+        toolName: 'update_bot',
+        botId: 'bot-ops',
+        executor: { kind: 'bot', id: 'bot-ops' },
+        riskLevel: 'high',
+        safetyFloorCategory: 'privilege_escalation',
+        nonBypassableOnTrustedUpgrade: true,
+        reason: 'BOT_PERMISSION_WIDEN_CONFIRMATION',
+      },
+      {
+        type: 'tool_approval',
+        toolName: 'read_skill',
+        botId: 'bot-ops',
+        executor: { kind: 'bot', id: 'bot-ops' },
+        riskLevel: 'medium',
+        nonBypassableOnTrustedUpgrade: true,
+        reason: 'UNTRUSTED_WORKSPACE_SKILL_READ',
+      },
+    ]) {
+      const blockedItem: AttentionItem = {
+        id: `att-blocked-${String(blockedDetails.reason)}`,
+        version: 1,
+        runId: 'run-blocked',
+        kind: 'approval',
+        status: 'pending',
+        createdAt: Date.now(),
+        details: blockedDetails,
+      };
+      view = renderWithProviders(() => (
+        <AttentionCardView
+          item={blockedItem}
+          surface="inline"
+          bot={bot}
+          pending={true}
+          onRespond={onRespond}
+          onUpgradeTrusted={onUpgradeTrusted}
+        />
+      ));
+      await flushUi();
+      expect(view.container.querySelector('button.inline-attention-upgrade')).toBeNull();
+      view.unmount();
+    }
+  });
 });

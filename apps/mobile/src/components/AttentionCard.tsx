@@ -325,7 +325,6 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
   const canUpgradeTrusted = canUpgradeAttentionToTrusted({
     hasUpgradeHandler: Boolean(props.onUpgradeTrusted),
     kind: item.kind,
-    highRisk,
     isSwitchOffer,
     isLocationRequest,
     delegatedToOwner,

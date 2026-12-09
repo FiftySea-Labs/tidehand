@@ -2,6 +2,7 @@ import {
   buildFallbackAttentionPresentation,
   extractAttentionPresentation,
   formatBytesCompact,
+  isTrustedUpgradeEligibleApprovalDetails,
   resolveAttentionExecutor,
   resolveLocalizedText,
   sensitiveBadgeKey,
@@ -180,58 +181,15 @@ export function AttentionCardView(props: {
         (props.bot?.permissionPolicy ?? 'workspace_auto') === 'ask',
     );
 
-  const NON_UPGRADEABLE_TYPES = new Set([
-    'external_write',
-    'browser_handoff',
-    'secret_handoff',
-    'mcp_setup',
-    'model_handoff',
-    'settings_action',
-    'computer_use',
-    'bot_lifecycle',
-    'flow_lifecycle',
-    'flow_approval',
-    'schedule_lifecycle',
-  ]);
-  const NON_UPGRADEABLE_REASONS = new Set([
-    'EXTERNAL_FILE_WRITE_REVIEW',
-    'BROWSER_HANDOFF_REQUEST',
-    'SKILL_EXTERNAL_LOCAL_INSTALL',
-    'SKILL_PACKAGE_CONTAINS_SCRIPTS',
-    'BOT_CREATE_HIGH_PRIVILEGE',
-    'FLOW_CREATE_HIGH_PRIVILEGE',
-    'BOT_PERMISSION_WIDEN_CONFIRMATION',
-    'SENSITIVE_DESKTOP_APP',
-    'SHELL_DANGEROUS_COMMAND_REVIEW',
-    'GROUP_CHAT_MUTATION_APPROVAL',
-  ]);
-
   const canUpgradeTrusted = () => {
-    const d = props.item.details;
-    const approvalKind =
-      typeof d.type === 'string' ? d.type : typeof d.approvalType === 'string' ? d.approvalType : undefined;
-    const reasonCode =
-      typeof d.reason === 'string' ? d.reason : typeof d.sensitiveReason === 'string' ? d.sensitiveReason : undefined;
     const eligibleBotTarget = matchesProvidedBot() && (props.bot?.permissionPolicy ?? 'workspace_auto') !== 'trusted';
     const eligibleTarget = eligibleBotTarget || isFlowTrustedTarget();
     return Boolean(
       props.onUpgradeTrusted &&
         isApproval() &&
         !isBrowserHandoff() &&
-        !isHighRisk() &&
         presentation().category !== 'model_handoff' &&
-        !(typeof d.safetyFloorCategory === 'string' && d.safetyFloorCategory.length > 0) &&
-        d.nonBypassableOnTrustedUpgrade !== true &&
-        d.destructive !== true &&
-        d.shellCatastrophic !== true &&
-        d.external !== true &&
-        !d.groupChatId &&
-        !d.rootGroupChatId &&
-        d.approvalRoute !== 'owner_dm_only' &&
-        d.ownerDmOnly !== true &&
-        d.requesterOnly !== true &&
-        !(approvalKind && NON_UPGRADEABLE_TYPES.has(approvalKind)) &&
-        !(reasonCode && NON_UPGRADEABLE_REASONS.has(reasonCode)) &&
+        isTrustedUpgradeEligibleApprovalDetails(props.item.details) &&
         eligibleTarget,
     );
   };
@@ -785,13 +743,21 @@ export function AttentionCardView(props: {
       {/* Layer 4: Honest Decision Action Footer */}
       <Show when={props.pending}>
         <div class="inline-attention-footer sem-attention-footer">
+          <Show
+            when={
+              isApproval() && (isHighRisk() || (props.item.details.hasEnabledSchedule === true && canUpgradeTrusted()))
+            }
+          >
+            <div class="sem-attention-footer-hints">
+              <Show when={isHighRisk()}>
+                <span class="sem-highrisk-hint">{translateAny('attention.ui.highRiskFooterHint')}</span>
+              </Show>
+              <Show when={props.item.details.hasEnabledSchedule === true && canUpgradeTrusted()}>
+                <span class="sem-highrisk-hint">{translateAny('attention.ui.scheduledRunHint')}</span>
+              </Show>
+            </div>
+          </Show>
           <div class="inline-attention-secondary-links">
-            <Show when={isApproval() && isHighRisk()}>
-              <span class="sem-highrisk-hint">{translateAny('attention.ui.highRiskFooterHint')}</span>
-            </Show>
-            <Show when={isApproval() && props.item.details.hasEnabledSchedule === true && canUpgradeTrusted()}>
-              <span class="sem-highrisk-hint">{translateAny('attention.ui.scheduledRunHint')}</span>
-            </Show>
             <Show when={presentation().capabilities.permanentRule}>
               {(rule) => {
                 const scopeText = () => trLoc(rule().label);

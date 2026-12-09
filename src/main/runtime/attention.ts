@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { extractAttentionPresentation, isTerminalRunStatus } from '@tidehand/remote-protocol';
+import {
+  extractAttentionPresentation,
+  isTerminalRunStatus,
+  isTrustedUpgradeEligibleApprovalDetails,
+} from '@tidehand/remote-protocol';
 import { HostError, type Data, type Handlers, type Item, type Run, type Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
-import {
-  HIGH_RISK_SENSITIVE_REASONS,
-  isNonOwnerChannelOrigin,
-  isUnattendedFailClosedRun,
-} from '../policy/trusted-policy';
+import { isNonOwnerChannelOrigin, isUnattendedFailClosedRun } from '../policy/trusted-policy';
 import { resolveOriginPrincipalId, resolveRunPrincipalId } from '../remote/acl/grants';
 import { resolveAttentionRunLineage } from './attention-lineage';
 import { buildAttentionPresentation, truncateUtf8Safe } from './attention-presenter';
@@ -321,25 +321,6 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
   };
 
   function settleExecutorApprovalsOnTrustedUpgrade(kind: 'bot' | 'flow', executorId: string): number {
-    const NON_BYPASSABLE_APPROVAL_TYPES = new Set([
-      'external_write',
-      'browser_handoff',
-      'secret_handoff',
-      'mcp_setup',
-      'model_handoff',
-      'settings_action',
-      'computer_use',
-      'bot_lifecycle',
-      'flow_lifecycle',
-      'flow_approval',
-      'schedule_lifecycle',
-    ]);
-    const NON_BYPASSABLE_REASONS = new Set([
-      ...HIGH_RISK_SENSITIVE_REASONS,
-      'BROWSER_HANDOFF_REQUEST',
-      'BOT_UPDATE_CONFIRMATION',
-      'GROUP_CHAT_MUTATION_APPROVAL',
-    ]);
     let settled = 0;
     for (const record of queryPendingAttentionRecords<AttentionRecord>(store)) {
       if (record.status !== 'pending' || record.kind !== 'approval') continue;
@@ -362,19 +343,9 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
           ? run.request.origin.principalId.trim()
           : 'owner';
       if (isGroupChannel || isNativeGroupChat || isNonOwnerChannel || principalId !== 'owner') continue;
-      // Preserve all high-risk, destructive, catastrophic, safety-floor, external-write, handoff, and non-bypassable gates.
-      const d = record.details ?? {};
-      if (typeof d.safetyFloorCategory === 'string' && d.safetyFloorCategory.length > 0) continue;
-      if (d.nonBypassableOnTrustedUpgrade === true) continue;
-      if (d.riskLevel === 'high' || d.destructive === true || d.shellCatastrophic === true) continue;
-      if (d.external === true || d.externalFile === true || d.outsideWorkspace === true) continue;
-      if (d.approvalRoute === 'owner_dm_only' || d.ownerDmOnly === true || d.requesterOnly === true) continue;
-      const approvalKind =
-        typeof d.type === 'string' ? d.type : typeof d.approvalType === 'string' ? d.approvalType : undefined;
-      const reasonCode =
-        typeof d.reason === 'string' ? d.reason : typeof d.sensitiveReason === 'string' ? d.sensitiveReason : undefined;
-      if (approvalKind && NON_BYPASSABLE_APPROVAL_TYPES.has(approvalKind)) continue;
-      if (reasonCode && NON_BYPASSABLE_REASONS.has(reasonCode)) continue;
+      // Single source of truth: preserve privilege-escalation safety floors, explicit handoffs/approval
+      // steps, SEC-03 group/owner-DM gates, untrusted workspace skills, and unknown native tools.
+      if (!isTrustedUpgradeEligibleApprovalDetails(record.details)) continue;
       try {
         void handlers['attention.respond']({
           attentionId: record.id,
@@ -723,9 +694,11 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
       invalidate((record) => record.runId === runId, 'cancelled');
     },
     /**
-     * Auto-settles pending non-high-risk owner approvals for a BOT or Flow that was
-     * just upgraded to `trusted`, while strictly preserving high-risk, destructive,
-     * handoff, external-write, group, unattended, and non-owner gates.
+     * Auto-settles eligible pending owner approvals for a BOT or Flow that was
+     * just upgraded to `trusted` (per `isTrustedUpgradeEligibleApprovalDetails`),
+     * while strictly preserving privilege-escalation safety floors, explicit
+     * handoffs/approval steps, untrusted workspace skills, group, unattended,
+     * and non-owner gates.
      */
     settleBotApprovalsOnTrustedUpgrade(botId: string): number {
       return settleExecutorApprovalsOnTrustedUpgrade('bot', botId);

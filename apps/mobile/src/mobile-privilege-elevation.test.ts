@@ -248,22 +248,46 @@ test('resolveUnattendedBlockedUpgradeTarget honors canUpgradeToTrusted=false and
   );
 });
 
-test('canUpgradeAttentionToTrusted honors safety floors and allows eligible tool approvals', () => {
+test('canUpgradeAttentionToTrusted honors hard safety floors while allowing eligible high-risk tool approvals', () => {
   const base = {
     hasUpgradeHandler: true,
     kind: 'approval',
-    highRisk: false,
     isSwitchOffer: false,
     isLocationRequest: false,
     delegatedToOwner: false,
     category: 'tool_approval',
-    details: { toolName: 'write_file' },
+    details: { toolName: 'write_file' } as Record<string, unknown>,
   };
   assert.equal(canUpgradeAttentionToTrusted(base), true);
-  assert.equal(canUpgradeAttentionToTrusted({ ...base, highRisk: true }), false);
-  assert.equal(canUpgradeAttentionToTrusted({ ...base, details: { destructive: true } }), false);
-  assert.equal(canUpgradeAttentionToTrusted({ ...base, details: { type: 'computer_use' } }), false);
-  assert.equal(canUpgradeAttentionToTrusted({ ...base, details: { safetyFloorCategory: 'sensitive_app' } }), false);
+  // High-risk, destructive, external write, shell, MCP drift, and CUA approvals are eligible after #263 convergence.
+  assert.equal(canUpgradeAttentionToTrusted({ ...base, details: { destructive: true, riskLevel: 'high' } }), true);
+  assert.equal(canUpgradeAttentionToTrusted({ ...base, details: { type: 'computer_use', riskLevel: 'high' } }), true);
+  assert.equal(
+    canUpgradeAttentionToTrusted({
+      ...base,
+      details: { type: 'controlled_shell', reason: 'SHELL_NETWORK_ACCESS_REVIEW', riskLevel: 'high' },
+    }),
+    true,
+  );
+  assert.equal(
+    canUpgradeAttentionToTrusted({
+      ...base,
+      details: { externalFile: true, reason: 'EXTERNAL_FILE_WRITE_REVIEW', riskLevel: 'high' },
+    }),
+    true,
+  );
+  // Hard security floors, explicit handoffs/approval steps, SEC-03, and untrusted workspace skills stay blocked.
+  assert.equal(
+    canUpgradeAttentionToTrusted({ ...base, details: { safetyFloorCategory: 'privilege_escalation' } }),
+    false,
+  );
+  assert.equal(canUpgradeAttentionToTrusted({ ...base, details: { nonBypassableOnTrustedUpgrade: true } }), false);
+  assert.equal(canUpgradeAttentionToTrusted({ ...base, details: { type: 'flow_approval' } }), false);
+  assert.equal(canUpgradeAttentionToTrusted({ ...base, details: { type: 'browser_handoff' } }), false);
+  assert.equal(canUpgradeAttentionToTrusted({ ...base, details: { reason: 'UNTRUSTED_WORKSPACE_SKILL_READ' } }), false);
+  assert.equal(canUpgradeAttentionToTrusted({ ...base, details: { reason: 'SKILL_LEARNING_CONFIRMATION' } }), false);
+  assert.equal(canUpgradeAttentionToTrusted({ ...base, details: { groupChatId: 'grp-1' } }), false);
+  assert.equal(canUpgradeAttentionToTrusted({ ...base, details: { approvalRoute: 'owner_dm_only' } }), false);
   assert.equal(canUpgradeAttentionToTrusted({ ...base, delegatedToOwner: true }), false);
 });
 
