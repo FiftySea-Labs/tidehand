@@ -333,7 +333,7 @@ export function normalizeMobileFlowTemplate(raw: unknown, language: SupportedLoc
   const VALID_TEMPLATE_STEP_KINDS = new Set(['instruction', 'object_call', 'tool', 'condition', 'approval']);
   const steps = Array.isArray(obj.steps)
     ? obj.steps
-        .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object'))
+        .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object' && !Array.isArray(s)))
         .map((s, idx) => {
           const kind =
             typeof s.kind === 'string' && VALID_TEMPLATE_STEP_KINDS.has(s.kind)

@@ -515,3 +515,18 @@ export function ensureMobileBlueprintFlow(
     },
   };
 }
+
+/**
+ * Ensures `recommendedKind` and `kindReason` stay aligned when switching back to or enforcing BOT kind.
+ */
+export function ensureMobileBlueprintBot(
+  blueprint: MobileOnboardingBlueprint,
+  language: SupportedLocale,
+): MobileOnboardingBlueprint {
+  const t = translateForShared(language);
+  return {
+    ...blueprint,
+    recommendedKind: 'bot',
+    ...(blueprint.recommendedKind !== 'bot' ? { kindReason: t('onboarding.heuristic.botKindReason') } : {}),
+  };
+}

@@ -8,6 +8,7 @@ import {
 import {
   buildMobileBotTemplateBlueprint,
   buildMobileFlowTemplateBlueprint,
+  ensureMobileBlueprintBot,
   ensureMobileBlueprintFlow,
   fallbackMobileBotTemplates,
   fallbackMobileFlowTemplates,
@@ -95,4 +96,8 @@ test('ensureMobileBlueprintFlow upgrades BOT-only blueprints cleanly when switch
   assert.ok(upgraded.flow);
   assert.equal(upgraded.flow.name, botBp.bot.name);
   assert.equal(upgraded.flow.steps.length, 1);
+
+  const switchedBack = ensureMobileBlueprintBot(upgraded, 'en');
+  assert.equal(switchedBack.recommendedKind, 'bot');
+  assert.notEqual(switchedBack.kindReason, upgraded.kindReason);
 });

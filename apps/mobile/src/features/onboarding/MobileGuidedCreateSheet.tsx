@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { translateForShared } from '@tidehand/i18n';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { KeyboardAwareBottomSheet } from '../../components/KeyboardAwareBottomSheet';
@@ -10,6 +11,7 @@ import { useMobileTheme } from '../../theme/ThemeProvider';
 import {
   buildMobileBotTemplateBlueprint,
   buildMobileFlowTemplateBlueprint,
+  ensureMobileBlueprintBot,
   ensureMobileBlueprintFlow,
   fallbackMobileBotTemplates,
   fallbackMobileFlowTemplates,
@@ -80,7 +82,7 @@ export function MobileGuidedCreateSheet(props: {
           selectedKind === 'flow'
             ? ensureMobileBlueprintFlow(res.blueprint, props.language)
             : selectedKind === 'bot'
-              ? { ...res.blueprint, recommendedKind: 'bot' as const }
+              ? ensureMobileBlueprintBot(res.blueprint, props.language)
               : res.blueprint;
         setBlueprint(nextBlueprint);
       }
@@ -107,11 +109,18 @@ export function MobileGuidedCreateSheet(props: {
       setBlueprint(ensureMobileBlueprintFlow(blueprint, props.language));
       return;
     }
-    setBlueprint({ ...blueprint, recommendedKind: 'bot' });
+    setBlueprint(ensureMobileBlueprintBot(blueprint, props.language));
   }
 
+  const canCommit =
+    Boolean(blueprint) &&
+    !committing &&
+    (blueprint?.recommendedKind === 'bot'
+      ? blueprint.bot.name.trim().length > 0 && blueprint.bot.role.trim().length > 0
+      : Boolean(blueprint?.flow?.name.trim() && blueprint?.flow?.goal.trim()));
+
   async function handleCommit() {
-    if (!blueprint || committing) return;
+    if (!blueprint || !canCommit) return;
     setCommitting(true);
     setErrorText(null);
     try {
@@ -331,14 +340,25 @@ export function MobileGuidedCreateSheet(props: {
                   {tMobile(props.language, 'mobile.onboarding.stepsLabel', { count: blueprint.flow.steps.length })}
                 </Text>
                 <View style={[styles.stepsRail, { borderLeftColor: theme.colors.border }]}>
-                  {blueprint.flow.steps.map((step, idx) => (
-                    <View key={step.id || `step-${idx}`} style={styles.stepRow}>
-                      <Text style={[styles.stepIndex, { color: theme.colors.muted }]}>{idx + 1}.</Text>
-                      <Text style={[styles.stepTitle, { color: theme.colors.text }]} numberOfLines={2}>
-                        {step.title || step.instruction}
-                      </Text>
-                    </View>
-                  ))}
+                  {blueprint.flow.steps.map((step, idx) => {
+                    const genericStepLabel = translateForShared(props.language)('onboarding.heuristic.stepLabel', {
+                      index: idx + 1,
+                    });
+                    const trimmedTitle = step.title?.trim() ?? '';
+                    const trimmedInstruction = step.instruction?.trim() ?? '';
+                    const displayLabel =
+                      trimmedTitle && trimmedTitle !== genericStepLabel
+                        ? trimmedTitle
+                        : trimmedInstruction || trimmedTitle || genericStepLabel;
+                    return (
+                      <View key={step.id || `step-${idx}`} style={styles.stepRow}>
+                        <Text style={[styles.stepIndex, { color: theme.colors.muted }]}>{idx + 1}.</Text>
+                        <Text style={[styles.stepTitle, { color: theme.colors.text }]} numberOfLines={2}>
+                          {displayLabel}
+                        </Text>
+                      </View>
+                    );
+                  })}
                 </View>
               </View>
             ) : null}
@@ -354,11 +374,11 @@ export function MobileGuidedCreateSheet(props: {
                 </Text>
               </Pressable>
               <Pressable
-                disabled={committing}
+                disabled={!canCommit}
                 onPress={() => void handleCommit()}
                 style={[
                   styles.primaryBtn,
-                  { flex: 1, backgroundColor: theme.colors.action, opacity: committing ? 0.5 : 1 },
+                  { flex: 1, backgroundColor: theme.colors.action, opacity: canCommit ? 1 : 0.45 },
                 ]}
               >
                 <Text style={[styles.primaryBtnText, { color: theme.colors.onAction }]}>
@@ -442,7 +462,7 @@ const styles = StyleSheet.create({
   chip: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 8,
     paddingHorizontal: 12,
     paddingVertical: 7,
     borderRadius: 999,
@@ -468,12 +488,12 @@ const styles = StyleSheet.create({
   stepsRail: {
     borderLeftWidth: 1.5,
     paddingLeft: 12,
-    gap: 6,
+    gap: 8,
   },
   stepRow: {
     flexDirection: 'row',
     alignItems: 'flex-start',
-    gap: 6,
+    gap: 8,
   },
   stepIndex: {
     fontSize: 12.5,

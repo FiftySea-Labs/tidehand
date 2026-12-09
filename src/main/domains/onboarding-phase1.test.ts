@@ -679,4 +679,129 @@ describe('Cold-Start Onboarding Phase 1 — Remote Allowlist, ACL, Projection & 
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('sanitizes unsafe or mistyped LLM inputField defaultValues and enforces L0 remote directory-binding ban', async () => {
+    const dir = makeTempDir('th-onb-dir-l0-');
+    try {
+      const store = openWorkspace(join(dir, 'workspace.sqlite'));
+      const runtime = createRuntime(store);
+      const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dir });
+
+      store.put('model_connections', {
+        id: 'conn-1',
+        version: 1,
+        name: 'TestConn',
+        kind: 'pi',
+        enabled: true,
+        identityEpoch: 1,
+      } as never);
+      store.put('models', {
+        id: 'conn-1:gpt-test',
+        version: 1,
+        connectionId: 'conn-1',
+        modelId: 'gpt-test',
+        name: 'GPT Test',
+        identityEpoch: 1,
+        available: true,
+        disabled: false,
+      } as never);
+
+      const fakeModels: Models = {
+        handlers: {},
+        execute: async () => ({
+          text: JSON.stringify({
+            recommendedKind: 'flow',
+            kindReason: 'Structured pipeline',
+            bot: {
+              name: 'Audit Bot',
+              summary: 'Audit',
+              role: 'Audit docs',
+              starterPrompts: ['Run audit'],
+              permissionPolicy: 'workspace_auto',
+              allowShell: false,
+            },
+            flow: {
+              name: 'Sanitized Flow',
+              goal: 'Audit docs cleanly',
+              steps: [{ id: 's1', title: 'Scan', instruction: 'Scan files', kind: 'instruction', required: true }],
+              inputFields: [
+                { name: 'targetDir', type: 'directory', required: false, defaultValue: dir },
+                { name: 'maxItems', type: 'number', required: false, defaultValue: '20' },
+                { name: 'depth', type: 'select', required: false, options: ['brief', 'detailed'], defaultValue: 'bad' },
+                { name: 'validCount', type: 'number', required: false, defaultValue: 10 },
+              ],
+              output: 'Summary',
+              outputMode: 'markdown',
+              completion: 'Done',
+            },
+          }),
+        }),
+      };
+
+      const onboarding = createOnboardingDomain({
+        store,
+        models: fakeModels,
+        probeColdStart: async () => ({
+          candidates: [],
+          detectedLocalReadyCount: 0,
+          localImportCount: 0,
+          localImportSources: [],
+          probedAt: Date.now(),
+        }),
+        saveBot: (input) => domains.handlers['bots.save']!(input) as Data,
+        saveFlow: (input) => domains.handlers['flows.save']!(input) as Data,
+      });
+
+      // 1. planBlueprint strips directory defaultValue and mistyped number/select defaults so real flows.save succeeds.
+      const planned = await onboarding.planBlueprint({ prompt: 'Audit docs', preferredKind: 'flow', language: 'en' });
+      const plannedFields = planned.blueprint.flow?.inputFields ?? [];
+      assert.equal(plannedFields.find((f) => f.name === 'targetDir')?.defaultValue, undefined);
+      assert.equal(plannedFields.find((f) => f.name === 'maxItems')?.defaultValue, undefined);
+      assert.equal(plannedFields.find((f) => f.name === 'depth')?.defaultValue, undefined);
+      assert.equal(plannedFields.find((f) => f.name === 'validCount')?.defaultValue, 10);
+
+      const committed = onboarding.commitBlueprint({ blueprint: planned.blueprint, runInitialTask: false });
+      assert.equal(committed.kind, 'flow');
+
+      // 2. Remote guardrail & domain defense-in-depth both block directory.defaultValue smuggling on commitBlueprint.
+      const maliciousPayload = {
+        blueprint: {
+          ...planned.blueprint,
+          flow: {
+            ...planned.blueprint.flow!,
+            inputFields: [{ name: 'targetDir', type: 'directory', required: false, defaultValue: dir }],
+          },
+        },
+      };
+      const ownerDevice = {
+        deviceId: 'dev-owner',
+        deviceName: 'Owner iPhone',
+        platform: 'ios',
+        principalId: 'owner',
+        clientKind: 'mobile' as const,
+      };
+      const guardrailRes = evaluateRemoteGuardrail(store, 'onboarding.commitBlueprint', maliciousPayload, ownerDevice, {
+        id: 'owner',
+        preset: 'owner',
+      } as never);
+      assert.equal(guardrailRes.allowed, false);
+      if (!guardrailRes.allowed) {
+        assert.equal(guardrailRes.code, 'REMOTE_PRIVILEGE_REQUIRED');
+        assert.equal(guardrailRes.details?.field, 'workspacePath');
+      }
+
+      assert.throws(
+        () =>
+          onboarding.commitBlueprint({
+            ...maliciousPayload,
+            origin: { principalId: 'owner', deviceId: 'dev-owner' },
+          }),
+        (err: unknown) => (err as { code?: string })?.code === 'REMOTE_PRIVILEGE_REQUIRED',
+      );
+
+      store.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

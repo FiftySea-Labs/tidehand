@@ -668,6 +668,20 @@ export function evaluateRemoteGuardrail(
           details: { field: 'blueprint.flow.allowWorkspaceWrite', action },
         };
       }
+      if (flowRec) {
+        const dirBindings = extractFlowDirectoryBindings(flowRec);
+        if (
+          dirBindings.hasUnnamedDefault ||
+          dirBindings.fieldDefaults.size > 0 ||
+          dirBindings.presetDirValues.size > 0
+        ) {
+          return {
+            allowed: false,
+            code: 'REMOTE_PRIVILEGE_REQUIRED',
+            details: { field: 'workspacePath', action },
+          };
+        }
+      }
     }
   }
 

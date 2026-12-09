@@ -465,7 +465,7 @@ export function WorkspaceLaunchpad(props: {
         </Show>
 
         {/* Quick-Start Zero-Token Templates (visible when model is ready or in modal mode) */}
-        <Show when={stage() === 'composer'}>
+        <Show when={stage() === 'composer' && (visibleBotTemplates().length > 0 || visibleFlowTemplates().length > 0)}>
           <div class="onboarding-templates">
             <div class="onboarding-section-label">{t('desktop.onboarding.quickStartTemplates')}</div>
             <div class="onboarding-template-chips">

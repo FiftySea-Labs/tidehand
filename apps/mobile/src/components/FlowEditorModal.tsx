@@ -118,10 +118,18 @@ export function FlowEditorModal(props: {
       setAllowWorkspaceWrite(false);
       setSeededSteps(null);
       setFields([]);
+      let active = true;
       void props
         .onLoadTemplates()
-        .then((rows) => setTemplates(normalizeMobileFlowTemplates(rows, props.language)))
-        .catch(() => setTemplates([]));
+        .then((rows) => {
+          if (active) setTemplates(normalizeMobileFlowTemplates(rows, props.language));
+        })
+        .catch(() => {
+          if (active) setTemplates([]);
+        });
+      return () => {
+        active = false;
+      };
     }
   }, [props.visible, isEdit, props.flow, props.language]);
 

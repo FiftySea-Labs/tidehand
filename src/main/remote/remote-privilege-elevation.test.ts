@@ -546,6 +546,33 @@ test('CR regression: rejects conflicting id/flowId/botId aliases and guards flow
     });
     assert.equal(badOnboarding.ok, false);
     assert.equal(badOnboarding.error.code, 'REMOTE_PRIVILEGE_REQUIRED');
+
+    // 6. onboarding.commitBlueprint enforces L0 directory-binding ban on inputFields[type=directory].defaultValue
+    const dirBindingOnboarding = await ctx.gateway.dispatchInvoke(ctx.ownerMobile, 'onboarding.commitBlueprint', {
+      blueprint: {
+        recommendedKind: 'flow',
+        bot: {
+          name: 'Dir Bot',
+          summary: 'Summary',
+          role: 'Role',
+          starterPrompts: [],
+          permissionPolicy: 'workspace_auto',
+          allowShell: false,
+        },
+        flow: {
+          name: 'Dir Flow',
+          goal: 'Inspect host folder',
+          steps: [{ id: 's1', title: 'Read', instruction: 'Read files', kind: 'instruction', required: true }],
+          inputFields: [{ name: 'targetDir', type: 'directory', required: false, defaultValue: '/tmp/host-dir' }],
+          output: 'Summary',
+          outputMode: 'markdown',
+          completion: 'Done',
+        },
+      },
+    });
+    assert.equal(dirBindingOnboarding.ok, false);
+    assert.equal(dirBindingOnboarding.error.code, 'REMOTE_PRIVILEGE_REQUIRED');
+    assert.equal(dirBindingOnboarding.error.details?.field, 'workspacePath');
   } finally {
     ctx.cleanup();
   }
