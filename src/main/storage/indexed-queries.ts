@@ -682,3 +682,19 @@ export function queryInboxRunProjections(store: Store): Run[] {
   }
   return projected;
 }
+
+/**
+ * Lists `schedule_trial` runs via SQLite JSON filtering so schedule history
+ * backfills avoid scanning and deserializing unrelated chat/flow runs.
+ */
+export function listScheduleTrialRuns(store: Store, scheduleId?: string): Run[] {
+  const where: QueryPredicate[] = [{ op: 'eq', path: 'request.trigger', value: 'schedule_trial', sqlLiteral: true }];
+  if (scheduleId) {
+    where.push({ op: 'eq', path: 'request.origin.scheduleId', value: scheduleId });
+  }
+  return executeIndexedQuery<Run>(store, {
+    scope: STORE_TABLES.runs,
+    where,
+    orderBy: [{ path: 'createdAt', dir: 'DESC' }],
+  });
+}

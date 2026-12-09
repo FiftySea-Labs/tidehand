@@ -434,7 +434,9 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
           action === 'conversations.deletePreview' ||
           action === 'conversations.rewindPreview' ||
           action === 'conversations.exportMarkdown' ||
-          action === 'groupChats.sessions.list'
+          action === 'groupChats.sessions.list' ||
+          action === 'schedules.list' ||
+          action === 'schedules.occurrences'
             ? {
                 ...effectiveInput,
                 origin: buildAuthoritativeOrigin(device, policy),
@@ -598,7 +600,18 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
               : typeof sanitizedInput.scheduleId === 'string'
                 ? sanitizedInput.scheduleId
                 : undefined;
-          eventBus.emitFlowsOverview('schedule.changed', { ...(sid ? { scheduleId: sid } : {}) });
+          const val = response.value as { id?: string; runId?: string } | undefined;
+          const runId =
+            typeof val?.runId === 'string' && val.runId.trim()
+              ? val.runId.trim()
+              : typeof val?.id === 'string' && val.id.trim()
+                ? val.id.trim()
+                : undefined;
+          eventBus.emitFlowsOverview('schedule.changed', {
+            ...(sid ? { scheduleId: sid } : {}),
+            ...(runId ? { runId } : {}),
+            ...(!isOwnerPolicy(policy) ? { principalId: policy.id } : {}),
+          });
         }
         if (
           caps.has('delta-sync-v1') &&

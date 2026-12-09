@@ -3,10 +3,12 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import type { RemoteMessage } from '@tidehand/remote-protocol';
 import { HostError, type Data, type HostResponse, type Item, type Run } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { createDomains } from '../domains';
 import { createRemoteAclStore } from '../remote/acl';
+import { createRemoteEventBus } from '../remote/event-bus';
 import { createRemoteGateway } from '../remote/gateway';
 import { createRuntime } from '../runtime/runs';
 import { openWorkspace } from '../storage/sqlite';
@@ -24,7 +26,11 @@ function createHarness(initialNow = Date.UTC(2026, 11, 9, 1, 0, 0)) {
   const aclStore = createRemoteAclStore(store);
   const runtime = createRuntime(store, () => clock);
   const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dataDir, aclStore });
-  const scheduler = createScheduler(store, runtime, domains, () => clock);
+  const eventBus = createRemoteEventBus({ store, aclStore });
+  const scheduler = createScheduler(store, runtime, domains, () => clock, {
+    emitScheduleSelfHealed: eventBus.emitScheduleSelfHealed,
+    aclStore,
+  });
   const handlers: Record<string, (input: Data) => unknown> = {
     ...domains.handlers,
     ...scheduler.handlers,
@@ -32,6 +38,7 @@ function createHarness(initialNow = Date.UTC(2026, 11, 9, 1, 0, 0)) {
   const gateway = createRemoteGateway({
     store,
     aclStore,
+    eventBus,
     hostVersion: '0.1.3',
     isEnabled: () => true,
     getHostIdentity: async () => ({ hostId: 'host-manual-hist', hostName: 'Test Host' }),
@@ -51,6 +58,7 @@ function createHarness(initialNow = Date.UTC(2026, 11, 9, 1, 0, 0)) {
   return {
     store,
     aclStore,
+    eventBus,
     runtime,
     domains,
     scheduler,
@@ -60,6 +68,7 @@ function createHarness(initialNow = Date.UTC(2026, 11, 9, 1, 0, 0)) {
       clock = ts;
     },
     cleanup() {
+      eventBus.close();
       gateway.close();
       store.close();
       rmSync(dir, { recursive: true, force: true });
@@ -290,6 +299,199 @@ test('Remote ACL isolates non-owner manual schedule occurrences across schedules
     assert.equal(occOwner.ok, true);
     const rowsOwner = occOwner.ok ? (occOwner.value as ScheduleOccurrence[]) : [];
     assert.ok(rowsOwner.some((o) => o.runId === runA!.id));
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('CR regressions: event-bus blocks cross-principal schedule.changed leaks, pre-slice ACL prevents starvation, and pruned runs fail closed', async () => {
+  const h = createHarness(Date.UTC(2026, 11, 9, 7, 0, 0));
+  try {
+    const bot = h.domains.handlers['bots.save']!({
+      name: 'Shared Ops Bot',
+      role: 'assistant',
+      instructions: 'Assist members.',
+      workspacePath: h.ws,
+    }) as Item & { id: string };
+
+    const ownerPrivateSess = h.domains.handlers['conversations.create']!({
+      botId: bot.id,
+      title: 'Owner Private Chat',
+      visibility: 'private',
+    }) as Item & { id: string };
+
+    const sharedRule = h.scheduler.handlers['schedules.save']!({
+      name: 'Shared Bot Rule',
+      mode: 'bot',
+      targetId: bot.id,
+      owner: { kind: 'bot', id: bot.id },
+      instruction: 'Check updates.',
+      frequency: 'daily',
+      time: '09:00',
+      timeZone: 'Asia/Shanghai',
+      enabled: true,
+    }) as Item & { id: string; version: number };
+
+    const ownerPrivateRule = h.scheduler.handlers['schedules.save']!({
+      name: 'Owner Private Rule',
+      mode: 'bot',
+      targetId: bot.id,
+      owner: { kind: 'bot', id: bot.id },
+      sessionId: ownerPrivateSess.id,
+      instruction: 'Private summary.',
+      frequency: 'daily',
+      time: '10:00',
+      timeZone: 'Asia/Shanghai',
+      enabled: true,
+    }) as Item & { id: string; version: number };
+
+    const memberA = h.aclStore.savePrincipal({
+      displayName: 'Member A',
+      preset: 'family',
+      bots: { grants: { [bot.id]: 'chat_isolated' } },
+      flows: { canToggleSchedules: true },
+      capabilities: { memoryAccess: 'none', allowHostMcpAndCua: false },
+    });
+    const memberB = h.aclStore.savePrincipal({
+      displayName: 'Member B',
+      preset: 'family',
+      bots: { grants: { [bot.id]: 'chat_isolated' } },
+      flows: { canToggleSchedules: true },
+      capabilities: { memoryAccess: 'none', allowHostMcpAndCua: false },
+    });
+
+    const devA = { deviceId: 'dev-cr-a', deviceName: 'Phone A', platform: 'ios', principalId: memberA.id };
+    const devB = { deviceId: 'dev-cr-b', deviceName: 'Phone B', platform: 'ios', principalId: memberB.id };
+    const devOwner = { deviceId: 'dev-cr-owner', deviceName: 'Owner Phone', platform: 'ios', principalId: 'owner' };
+
+    const framesByDevice: Record<string, RemoteMessage[]> = {
+      [devA.deviceId]: [],
+      [devB.deviceId]: [],
+      [devOwner.deviceId]: [],
+    };
+    for (const dev of [devA, devB, devOwner]) {
+      h.store.put(STORE_TABLES.remote_devices, {
+        id: dev.deviceId,
+        deviceId: dev.deviceId,
+        deviceName: dev.deviceName,
+        platform: dev.platform,
+        principalId: dev.principalId,
+      });
+      h.eventBus.subscribe(
+        dev.deviceId,
+        (msg) => {
+          framesByDevice[dev.deviceId]!.push(msg);
+        },
+        ['flows:overview'],
+      );
+    }
+
+    // 1. Pre-slice ACL prevents pagination starvation: Member B runs once, then Member A runs 6 times.
+    h.setNow(Date.UTC(2026, 11, 9, 7, 1, 0));
+    const trigB = await h.gateway.dispatchInvoke(devB, 'schedules.runNow', {
+      id: sharedRule.id,
+      expectedVersion: sharedRule.version,
+      requestId: 'req-b-first',
+    });
+    assert.equal(trigB.ok, true);
+    const runB = (trigB as { ok: true; value: Run }).value;
+
+    let lastRunA: Run | undefined;
+    for (let i = 1; i <= 6; i += 1) {
+      h.setNow(Date.UTC(2026, 11, 9, 7, 2 + i, 0));
+      const trigA = await h.gateway.dispatchInvoke(devA, 'schedules.runNow', {
+        id: sharedRule.id,
+        expectedVersion: sharedRule.version,
+        requestId: `req-a-burst-${i}`,
+      });
+      assert.equal(trigA.ok, true);
+      lastRunA = (trigA as { ok: true; value: Run }).value;
+    }
+
+    const occB = await h.gateway.dispatchInvoke(devB, 'schedules.occurrences', {
+      scheduleId: sharedRule.id,
+      limit: 5,
+    });
+    assert.equal(occB.ok, true);
+    const rowsB = (occB as { ok: true; value: ScheduleOccurrence[] }).value;
+    assert.equal(rowsB.length, 1, 'Member B must still receive their own record even after 6 newer runs by Member A');
+    assert.equal(rowsB[0]?.runId, runB.id);
+    assert.equal(
+      Object.hasOwn(rowsB[0]!, 'principalId'),
+      false,
+      'Internal principalId must be stripped for non-owners',
+    );
+
+    // 2. Event-bus privacy: drain prior coalesce timers from Part 1, verify devB never saw Member A's runs,
+    // then emit explicit Member A run event and Owner private-session rule event.
+    // real-wait: waiting for 250ms flows:overview coalesce timer in remote event bus
+    await new Promise((resolve) => setTimeout(resolve, 320));
+    assert.equal(
+      framesByDevice[devB.deviceId]!.every(
+        (m) => m.kind === 'topic.event' && (m.payload as { runId?: string }).runId === runB.id,
+      ),
+      true,
+      'Member B must only ever receive their own runB frame during Member A burst',
+    );
+    framesByDevice[devA.deviceId]!.length = 0;
+    framesByDevice[devB.deviceId]!.length = 0;
+    framesByDevice[devOwner.deviceId]!.length = 0;
+
+    h.eventBus.emitFlowsOverview('schedule.changed', {
+      scheduleId: sharedRule.id,
+      runId: lastRunA!.id,
+      status: 'succeeded',
+      principalId: memberA.id,
+    });
+    // real-wait: waiting for 250ms flows:overview coalesce timer in remote event bus
+    await new Promise((resolve) => setTimeout(resolve, 320));
+
+    assert.equal(framesByDevice[devB.deviceId]!.length, 0, 'Member B must NOT receive Member A schedule.changed');
+    assert.equal(framesByDevice[devA.deviceId]!.length, 1, 'Member A must receive their own schedule.changed');
+    assert.equal(framesByDevice[devOwner.deviceId]!.length, 1, 'Owner must receive schedule.changed');
+    const frameA = framesByDevice[devA.deviceId]![0] as Extract<RemoteMessage, { kind: 'topic.event' }>;
+    assert.equal(Object.hasOwn(frameA.payload, 'principalId'), false, 'principalId must never leak over wire');
+
+    // Owner triggers rule bound to owner-private session -> Member B must receive nothing.
+    framesByDevice[devB.deviceId]!.length = 0;
+    framesByDevice[devOwner.deviceId]!.length = 0;
+    const ownerPrivRun = h.scheduler.handlers['schedules.runNow']!({
+      id: ownerPrivateRule.id,
+      expectedVersion: ownerPrivateRule.version,
+      requestId: 'req-owner-priv-1',
+    }) as Run;
+    h.eventBus.emitFlowsOverview('schedule.changed', {
+      scheduleId: ownerPrivateRule.id,
+      runId: ownerPrivRun.id,
+      status: 'running',
+    });
+    // real-wait: waiting for 250ms flows:overview coalesce timer in remote event bus
+    await new Promise((resolve) => setTimeout(resolve, 320));
+
+    assert.equal(framesByDevice[devB.deviceId]!.length, 0, 'Member B must NOT receive owner-private schedule.changed');
+    assert.equal(framesByDevice[devOwner.deviceId]!.length, 1, 'Owner must receive owner-private schedule.changed');
+
+    // 3. Pruned runs fail closed: owner manual run on shared chat_isolated BOT must stay hidden after runs row is pruned.
+    h.setNow(Date.UTC(2026, 11, 9, 8, 0, 0));
+    const ownerSharedRun = h.scheduler.handlers['schedules.runNow']!({
+      id: sharedRule.id,
+      expectedVersion: sharedRule.version,
+      requestId: 'req-owner-shared-1',
+    }) as Run;
+    // Simulate retention pruner deleting the old run record while schedule_occurrences still references it.
+    h.store.remove(STORE_TABLES.runs, ownerSharedRun.id);
+
+    const occBAfterPrune = await h.gateway.dispatchInvoke(devB, 'schedules.occurrences', {
+      scheduleId: sharedRule.id,
+      limit: 10,
+    });
+    assert.equal(occBAfterPrune.ok, true);
+    const rowsBAfterPrune = (occBAfterPrune as { ok: true; value: ScheduleOccurrence[] }).value;
+    assert.equal(
+      rowsBAfterPrune.some((o) => o.runId === ownerSharedRun.id),
+      false,
+      'Pruned owner BOT run must fail closed for chat_isolated member',
+    );
   } finally {
     h.cleanup();
   }

@@ -17,10 +17,17 @@ import { terminal, type Runtime } from '../runtime/runs';
 import { evaluatePreRunGuard, normalizePreRunGuard, type FlowPreRunGuard } from '../domains/flow-guard';
 import { evaluateScheduleReadiness } from '../policy/schedule-readiness';
 import { extractPreservedParentOrigin } from '../policy/trusted-policy';
-import { OWNER_PRINCIPAL_ID, resolveOriginPrincipalId, resolveRunPrincipalId } from '../remote/acl';
+import {
+  OWNER_PRINCIPAL_ID,
+  type PrincipalAclPolicy,
+  type RemoteAclStore,
+  resolveOriginPrincipalId,
+  resolveRunPrincipalId,
+} from '../remote/acl';
 import { nextPoint, readTiming, type TimePoint, type Timing } from './calendar';
 import {
   buildManualScheduleOccurrence,
+  isScheduleRuleVisibleToPrincipal,
   listUnifiedScheduleOccurrences,
   type ScheduleOccurrence,
   type ScheduleOccurrenceTrigger,
@@ -65,6 +72,7 @@ function identifier(value: unknown) {
 export interface SchedulerOptions {
   onSelfHealSession?: (info: { scheduleId: string; botId: string; sessionId: string; version: number }) => void;
   emitScheduleSelfHealed?: (info: { scheduleId: string; botId: string; sessionId: string; version: number }) => void;
+  aclStore?: Pick<RemoteAclStore, 'resolvePolicy'>;
 }
 
 export function createScheduler(
@@ -406,18 +414,28 @@ export function createScheduler(
     }, delay);
   }
 
+  function resolveCallerPolicy(input: Data | undefined): PrincipalAclPolicy | undefined {
+    const callerPrincipalId = resolveOriginPrincipalId(object(input?.origin));
+    if (callerPrincipalId === OWNER_PRINCIPAL_ID || !options?.aclStore) return undefined;
+    return options.aclStore.resolvePolicy(callerPrincipalId);
+  }
+
   const handlers: Handlers = {
-    'schedules.list': () => ({
-      rules: store
-        .list<Rule>('schedules')
-        .filter((rule) => !rule.deleted)
-        .sort((a, b) => (a.nextAt ?? Infinity) - (b.nextAt ?? Infinity)),
-      occurrences: listUnifiedScheduleOccurrences(store, runtime, { limit: 300 }),
-    }),
+    'schedules.list': (input) => {
+      const principalPolicy = resolveCallerPolicy(input);
+      return {
+        rules: store
+          .list<Rule>('schedules')
+          .filter((rule) => !rule.deleted && isScheduleRuleVisibleToPrincipal(store, principalPolicy, rule))
+          .sort((a, b) => (a.nextAt ?? Infinity) - (b.nextAt ?? Infinity)),
+        occurrences: listUnifiedScheduleOccurrences(store, runtime, { limit: 300, principalPolicy }),
+      };
+    },
     'schedules.occurrences': (input) => {
       const scheduleId = identifier(input.scheduleId ?? input.id);
       const limit = typeof input.limit === 'number' ? Math.max(1, Math.min(50, Math.floor(input.limit))) : 10;
-      return listUnifiedScheduleOccurrences(store, runtime, { scheduleId, limit });
+      const principalPolicy = resolveCallerPolicy(input);
+      return listUnifiedScheduleOccurrences(store, runtime, { scheduleId, limit, principalPolicy });
     },
     'schedules.preview': (input) => {
       const timing = readTiming(input);

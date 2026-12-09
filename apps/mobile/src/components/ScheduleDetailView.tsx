@@ -93,6 +93,7 @@ export const ScheduleDetailView = React.memo(function ScheduleDetailView(props: 
         const list = await onLoadOccurrences(rule.id, 20);
         if (seq !== loadSeqRef.current) return;
         setOccurrences(Array.isArray(list) ? list : []);
+        setErrorText(null);
       } catch (err) {
         if (seq !== loadSeqRef.current) return;
         setErrorText(formatRemoteErrorMessage(err, language));

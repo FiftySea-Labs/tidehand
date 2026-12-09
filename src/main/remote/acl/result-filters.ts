@@ -503,17 +503,23 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
             .filter((id): id is string => typeof id === 'string'),
         );
         const readableOccurrences = Array.isArray(obj.occurrences)
-          ? obj.occurrences.filter((occ) => {
-              if (!occ || typeof occ !== 'object') return false;
-              const row = occ as { scheduleId?: unknown; runId?: unknown; principalId?: unknown };
-              const sid = row.scheduleId;
-              if (typeof sid !== 'string' || !readableIds.has(sid)) return false;
-              return isOccurrenceVisibleToPrincipal(
-                ctx.store,
-                policy,
-                row as Partial<{ runId?: string; principalId?: string }>,
-              );
-            })
+          ? obj.occurrences
+              .filter((occ) => {
+                if (!occ || typeof occ !== 'object') return false;
+                const row = occ as { scheduleId?: unknown; runId?: unknown; principalId?: unknown };
+                const sid = row.scheduleId;
+                if (typeof sid !== 'string' || !readableIds.has(sid)) return false;
+                return isOccurrenceVisibleToPrincipal(
+                  ctx.store,
+                  policy,
+                  row as Partial<{ scheduleId?: string; runId?: string; principalId?: string }>,
+                );
+              })
+              .map((occ) => {
+                if (!occ || typeof occ !== 'object' || !Object.hasOwn(occ, 'principalId')) return occ;
+                const { principalId: _stripped, ...rest } = occ as Record<string, unknown>;
+                return rest;
+              })
           : [];
         return {
           ...obj,
@@ -528,14 +534,20 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
   'schedules.occurrences': {
     filter: (ctx, policy, _input, value) => {
       if (!Array.isArray(value)) return value;
-      return value.filter((occ) => {
-        if (!occ || typeof occ !== 'object') return false;
-        return isOccurrenceVisibleToPrincipal(
-          ctx.store,
-          policy,
-          occ as Partial<{ runId?: string; principalId?: string }>,
-        );
-      });
+      return value
+        .filter((occ) => {
+          if (!occ || typeof occ !== 'object') return false;
+          return isOccurrenceVisibleToPrincipal(
+            ctx.store,
+            policy,
+            occ as Partial<{ scheduleId?: string; runId?: string; principalId?: string }>,
+          );
+        })
+        .map((occ) => {
+          if (!occ || typeof occ !== 'object' || !Object.hasOwn(occ, 'principalId')) return occ;
+          const { principalId: _stripped, ...rest } = occ as Record<string, unknown>;
+          return rest;
+        });
     },
   },
 

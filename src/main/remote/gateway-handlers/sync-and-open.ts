@@ -258,7 +258,7 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
     ] = await Promise.all([
       safeInvoke('bots.list', { origin: authoritativeOrigin }),
       safeInvoke('flows.list'),
-      safeInvoke('schedules.list'),
+      safeInvoke('schedules.list', { origin: authoritativeOrigin }),
       safeInvoke('attention.list'),
       includeBotGroups ? safeInvoke('botGroups.list') : skipped(),
       includeBotGroups ? safeInvoke('sidebarPrefs.get', { origin: authoritativeOrigin }) : skipped(),
