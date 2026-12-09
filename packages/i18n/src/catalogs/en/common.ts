@@ -206,4 +206,5 @@ export const enCommon = defineMessages('common', {
   'common.media.pdfUnavailable': 'Could not open PDF preview.',
   'common.media.artifactHtmlOmitted':
     'HTML preview exceeded the compact sync limit. Open this run on Desktop to inspect the full artifact.',
+  'common.media.loadRemoteImage': 'Load image',
 });

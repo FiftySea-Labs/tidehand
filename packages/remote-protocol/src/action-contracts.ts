@@ -168,6 +168,7 @@ const REMOTE_ACTION_SPECS = {
   'conversations.rewindCommit': capWrite('diff-v1', { timeoutMs: 90_000 }),
   'workspace.listFiles': capRead('diff-v1'),
   'remote.workspaceReadFile': capRead('diff-v1'),
+  'remote.workspaceReadImage': capRead('diff-v1'),
   'dictation.transcribe': capWrite('voice-host-stt-v1', { timeoutMs: 60_000 }),
   'remote.pushRegister': capWrite('push-seal-v1'),
   'remote.pushUnregister': capWrite('push-seal-v1'),

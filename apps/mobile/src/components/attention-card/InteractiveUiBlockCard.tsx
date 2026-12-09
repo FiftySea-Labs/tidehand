@@ -14,7 +14,8 @@ import {
 import { formatRemoteErrorMessage } from '../../features/security/aclPermissions';
 import { tMobile, translateMobile, type MobileLanguage } from '../../i18n';
 import { useMobileTheme } from '../../theme/ThemeProvider';
-import { ArtifactPreviewModal, type MobileArtifactPreviewPayload } from '../ArtifactPreviewModal';
+import { MobileMarkdownImage } from '../rich-content/MobileMarkdownImage';
+import { SimpleMediaPreviewModal, type MobileArtifactPreviewPayload } from '../rich-content/SimpleMediaPreviewModal';
 import { MobileImageGenerationBlock, type MobileImageGenerationBlockData } from '../ImageGenerationBlock';
 import { MobileActionsBlockCard } from '../MobileActionsBlockCard';
 import { ProactiveFeedbackBlockCard } from '../ProactiveFeedbackBlockCard';
@@ -206,7 +207,7 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
             </View>
           )}
         </View>
-        <ArtifactPreviewModal
+        <SimpleMediaPreviewModal
           payload={fullscreenArtifact}
           language={language}
           onClose={() => setFullscreenArtifact(null)}
@@ -325,6 +326,20 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
           </Text>
         ) : null}
 
+        {a2uiSpec.images && a2uiSpec.images.length > 0 ? (
+          <View style={{ gap: 8 }}>
+            {a2uiSpec.images.map((img) => (
+              <MobileMarkdownImage
+                key={img.id}
+                alt={img.alt ?? ''}
+                url={img.url}
+                language={language}
+                remoteImagesEnabled={false}
+              />
+            ))}
+          </View>
+        ) : null}
+
         {submittedLabel ? null : (
           <>
             {a2uiSpec.fields.map((field) => {
@@ -374,6 +389,95 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
                           </Pressable>
                         );
                       })}
+                    </View>
+                  </View>
+                );
+              }
+              if (field.kind === 'slider') {
+                const min = field.min ?? 0;
+                const max = field.max ?? min + 100;
+                const step = field.step ?? 1;
+                const currentNum =
+                  typeof rawVal === 'number' && Number.isFinite(rawVal)
+                    ? rawVal
+                    : typeof rawVal === 'string' && rawVal.trim() && Number.isFinite(Number(rawVal))
+                      ? Number(rawVal)
+                      : min;
+                const clamped = Math.max(min, Math.min(max, currentNum));
+                const pct = max > min ? ((clamped - min) / (max - min)) * 100 : 0;
+                const adjust = (delta: number) => {
+                  const next = Math.max(min, Math.min(max, Number((clamped + delta).toFixed(6))));
+                  setFieldValue(field.id, next);
+                };
+                return (
+                  <View key={field.id} style={{ gap: 6 }}>
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <Text style={{ color: theme.colors.textSecondary, fontSize: 12.5, fontWeight: '600' }}>
+                        {field.label}
+                        {field.required ? ' *' : ''}
+                      </Text>
+                      <Text
+                        style={{
+                          color: theme.colors.text,
+                          fontSize: 12.5,
+                          fontWeight: '600',
+                          fontVariant: ['tabular-nums'],
+                        }}
+                      >
+                        {clamped}
+                      </Text>
+                    </View>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                      <Pressable
+                        disabled={locked || clamped <= min}
+                        onPress={() => adjust(-step)}
+                        style={[
+                          styles.optionChip,
+                          {
+                            minWidth: 34,
+                            alignItems: 'center',
+                            backgroundColor: theme.colors.quiet,
+                            borderColor: theme.colors.border,
+                            opacity: locked || clamped <= min ? 0.45 : 1,
+                          },
+                        ]}
+                      >
+                        <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600' }}>−</Text>
+                      </Pressable>
+                      <View
+                        style={{
+                          flex: 1,
+                          height: 6,
+                          borderRadius: 3,
+                          backgroundColor: theme.colors.quiet,
+                          overflow: 'hidden',
+                        }}
+                      >
+                        <View
+                          style={{
+                            width: `${pct}%`,
+                            height: '100%',
+                            backgroundColor: theme.colors.accent,
+                            borderRadius: 3,
+                          }}
+                        />
+                      </View>
+                      <Pressable
+                        disabled={locked || clamped >= max}
+                        onPress={() => adjust(step)}
+                        style={[
+                          styles.optionChip,
+                          {
+                            minWidth: 34,
+                            alignItems: 'center',
+                            backgroundColor: theme.colors.quiet,
+                            borderColor: theme.colors.border,
+                            opacity: locked || clamped >= max ? 0.45 : 1,
+                          },
+                        ]}
+                      >
+                        <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600' }}>+</Text>
+                      </Pressable>
                     </View>
                   </View>
                 );

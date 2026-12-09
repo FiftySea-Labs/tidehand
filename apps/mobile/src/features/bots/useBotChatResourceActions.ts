@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef } from 'react';
 import * as FileSystem from 'expo-file-system';
 import type { EffectiveAclView, MessageTriggerMeta } from '@tidehand/remote-protocol';
 import type { MobileArtifactPreviewPayload } from '../../components/ArtifactPreviewModal';
+import type { MobileResolvedLocalImage } from '../../components/rich-content/MobileMarkdownImage';
 import {
   cacheAttachmentThumbnailUri,
   getCachedAttachmentThumbnailUri,
@@ -56,6 +57,7 @@ export function useBotChatResourceActions(params: {
   listWorkspaceFiles: RemoteAppActionsValue['listWorkspaceFiles'];
   listWorkspaceTree: RemoteAppActionsValue['listWorkspaceTree'];
   readWorkspaceFile: RemoteAppActionsValue['readWorkspaceFile'];
+  readWorkspaceImage: RemoteAppActionsValue['readWorkspaceImage'];
   downloadAttachment: RemoteAppActionsValue['downloadAttachment'];
   listTurnChanges: RemoteAppActionsValue['listTurnChanges'];
   listControlActions: RemoteAppActionsValue['listControlActions'];
@@ -101,6 +103,7 @@ export function useBotChatResourceActions(params: {
     listWorkspaceFiles,
     listWorkspaceTree,
     readWorkspaceFile,
+    readWorkspaceImage,
     downloadAttachment,
     listTurnChanges,
     listControlActions,
@@ -139,6 +142,53 @@ export function useBotChatResourceActions(params: {
   const handleReadWorkspaceFile = useCallback(
     (relPath: string) => readWorkspaceFile(botId ?? '', relPath),
     [botId, readWorkspaceFile],
+  );
+
+  const localImageCacheRef = useRef<Map<string, MobileResolvedLocalImage>>(new Map());
+
+  const handleResolveLocalImage = useCallback(
+    async (relPath: string): Promise<MobileResolvedLocalImage | null> => {
+      if (!botId) return null;
+      const cacheKey = `${activeHostId ?? 'local'}:${botId}:${relPath}`;
+      const cached = localImageCacheRef.current.get(cacheKey);
+      if (cached) return cached;
+      try {
+        const res = await readWorkspaceImage(botId, relPath);
+        let uri = `data:${res.mimeType};base64,${res.base64}`;
+        const dir = getHostArtifactsDir(activeHostId);
+        if (dir) {
+          await FileSystem.makeDirectoryAsync(dir, { intermediates: true }).catch(() => {});
+          const safeHash = relPath.replace(/[^a-zA-Z0-9._-]/g, '_').slice(-60);
+          const safeName = (res.name || 'image').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 60);
+          const target = `${dir}wsimg-${botId.slice(0, 12)}-${safeHash}-${safeName}`;
+          await FileSystem.writeAsStringAsync(target, res.base64, {
+            encoding: FileSystem.EncodingType.Base64,
+          });
+          uri = target;
+        }
+        let text: string | undefined;
+        if (res.mimeType.toLowerCase() === 'image/svg+xml' && res.bytes <= 512 * 1024) {
+          try {
+            const binary = atob(res.base64);
+            const bytes = new Uint8Array(binary.length);
+            for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+            text = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+          } catch {
+            // Optional source view fallback.
+          }
+        }
+        const resolved: MobileResolvedLocalImage = { uri, mimeType: res.mimeType, name: res.name, text };
+        if (localImageCacheRef.current.size >= 48) {
+          const oldest = localImageCacheRef.current.keys().next().value;
+          if (oldest !== undefined) localImageCacheRef.current.delete(oldest);
+        }
+        localImageCacheRef.current.set(cacheKey, resolved);
+        return resolved;
+      } catch {
+        return null;
+      }
+    },
+    [activeHostId, botId, readWorkspaceImage],
   );
 
   const handleResolveAttachmentImageUri = useCallback(
@@ -442,6 +492,7 @@ export function useBotChatResourceActions(params: {
   return {
     handleListWorkspaceFiles,
     handleReadWorkspaceFile,
+    handleResolveLocalImage,
     handleResolveAttachmentImageUri,
     handleOpenMessageAttachment,
     actionsByRunId,

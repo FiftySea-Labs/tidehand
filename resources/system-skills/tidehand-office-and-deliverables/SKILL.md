@@ -12,14 +12,15 @@ Use this Skill when reading existing PDFs/spreadsheets or producing polished doc
 
 - **Inspect existing documents**: `docs_inspect_pdf` (text, pages, metadata) and `docs_read_sheet` (worksheets, formulas, cell tables).
 - **Generate native Office documents**: `docs_make_xlsx`, `docs_make_docx`, and `docs_make_pptx` (writes into the bound workspace or isolated Flow run output directory).
-- **Interactive / visual previews**: `render_html_preview` for self-contained offline HTML/SVG charts or diagrams, and `render_interactive_card` for structured confirmation/review cards.
+- **Interactive / visual previews**: `render_html_preview` for self-contained offline HTML/SVG charts or diagrams, `render_interactive_card` for structured confirmation/review cards, and Markdown fenced blocks (`svg`, `html-preview`, `mermaid`, `chart`, `$$` / `\[...\]` math) rendered natively across Desktop and Mobile.
 
 ## Delivery Quality Discipline
 
 1. **Always verify generated files before delivering**:
    - After creating a spreadsheet (`docs_make_xlsx`), spot-check structure and values with `docs_read_sheet`.
    - After creating or processing a PDF, verify page count and text with `docs_inspect_pdf`.
+   - When generating images without a native image generator, prefer clean vector SVG (inline `svg` fence or `.svg` file) or established image libraries (Pillow / Canvas) rather than hand-coding raw binary encoders; both `read_image` and `attach_file` perform pixel-decode integrity checks and reject corrupt raster payloads.
 2. **Deliver via `attach_file` — never dump only a raw local path**:
-   - Call `attach_file({ path, caption? })` so the user gets a one-click downloadable attachment card directly in chat or the Flow run result.
+   - Call `attach_file({ path, caption? })` so images render inline across Desktop and Mobile (including group chats) and documents (PDF, XLSX/CSV, DOCX, PPTX, Markdown, HTML, SVG, code) open in the unified in-app preview modal. Workspace-relative Markdown image links (`![alt](chart.png)`) are also supported inside bound BOT workspaces.
 3. **If no workspace is bound** (and not inside an isolated Flow run output dir):
    - Call `open_settings_link({ scope: "executor_inspector", section: "workspace", reason: "Bind a workspace folder to save and export documents" })`.

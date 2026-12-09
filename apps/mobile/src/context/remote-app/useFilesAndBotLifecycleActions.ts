@@ -13,6 +13,7 @@ import {
   listRemoteTurnChanges,
   listRemoteWorkspaceFiles,
   readRemoteWorkspaceFile,
+  readRemoteWorkspaceImage,
   type MobileWorkspaceFileEntry,
 } from '../../features/files/diffAndFilesStore';
 import type { MobileGroupChat } from '../../features/groups/groupChatStore';
@@ -88,6 +89,15 @@ export function useFilesAndBotLifecycleActions(deps: FilesAndBotLifecycleActionD
       const rpc = getActiveRpc();
       if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
       return readRemoteWorkspaceFile(rpc, botId, relativePath);
+    },
+    [getActiveRpc],
+  );
+
+  const readWorkspaceImage = useCallback(
+    async (botId: string, relativePath: string) => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      return readRemoteWorkspaceImage(rpc, botId, relativePath);
     },
     [getActiveRpc],
   );
@@ -321,6 +331,7 @@ export function useFilesAndBotLifecycleActions(deps: FilesAndBotLifecycleActionD
       uploadAttachment,
       listWorkspaceFiles,
       readWorkspaceFile,
+      readWorkspaceImage,
       listTurnChanges,
       getTurnChangeDetail,
       applyTurnChangeAction,
@@ -341,6 +352,7 @@ export function useFilesAndBotLifecycleActions(deps: FilesAndBotLifecycleActionD
       uploadAttachment,
       listWorkspaceFiles,
       readWorkspaceFile,
+      readWorkspaceImage,
       listTurnChanges,
       getTurnChangeDetail,
       applyTurnChangeAction,

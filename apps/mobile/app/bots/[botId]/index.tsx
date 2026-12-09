@@ -198,6 +198,7 @@ export default function BotChatScreen() {
     listWorkspaceFiles,
     listWorkspaceTree,
     readWorkspaceFile,
+    readWorkspaceImage,
     listSystemSkills,
     inspectSkill,
     listTurnChanges,
@@ -625,6 +626,7 @@ export default function BotChatScreen() {
   const {
     handleListWorkspaceFiles,
     handleReadWorkspaceFile,
+    handleResolveLocalImage,
     handleResolveAttachmentImageUri,
     handleOpenMessageAttachment,
     actionsByRunId,
@@ -671,6 +673,7 @@ export default function BotChatScreen() {
     listWorkspaceFiles,
     listWorkspaceTree,
     readWorkspaceFile,
+    readWorkspaceImage,
     downloadAttachment,
     listTurnChanges,
     listControlActions,
@@ -1045,6 +1048,7 @@ export default function BotChatScreen() {
             onPickStarterPrompt={handlePickStarterPrompt}
             onLongPressMessage={handleLongPressMessage}
             onResolveImageUri={handleResolveAttachmentImageUri}
+            onResolveLocalImage={handleResolveLocalImage}
             onOpenAttachment={handleOpenMessageAttachmentCb}
             onDownloadAttachment={downloadAttachment}
             onSubmitA2ui={submitA2uiAction}

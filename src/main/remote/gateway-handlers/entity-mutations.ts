@@ -2,7 +2,7 @@ import { HostError, type Data, type Item } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
 import { normalizeExecutorPermissionPolicy, permissionPolicyRank } from '../../policy/trusted-policy';
 import { isOwnerPolicy } from '../acl';
-import { readSafeWorkspaceFile } from '../workspace-read';
+import { readSafeWorkspaceFile, readSafeWorkspaceImage } from '../workspace-read';
 import type { GatewayNativeActionHandler } from './types';
 
 const handleBotLifecycle: GatewayNativeActionHandler = async (ctx, input, _device, _policy, action) => {
@@ -505,6 +505,17 @@ export const ENTITY_MUTATION_HANDLERS: Readonly<Record<string, GatewayNativeActi
     const relativePath = typeof input.relativePath === 'string' ? input.relativePath : '';
     try {
       return { ok: true, value: readSafeWorkspaceFile(ctx.store, botId, relativePath) };
+    } catch (error) {
+      if (error instanceof HostError) return { ok: false, error: { code: error.code, details: error.details } };
+      return { ok: false, error: { code: 'WORKSPACE_PATH_BLOCKED' } };
+    }
+  },
+
+  'remote.workspaceReadImage': async (ctx, input) => {
+    const botId = typeof input.botId === 'string' ? input.botId : '';
+    const relativePath = typeof input.relativePath === 'string' ? input.relativePath : '';
+    try {
+      return { ok: true, value: await readSafeWorkspaceImage(ctx.store, botId, relativePath) };
     } catch (error) {
       if (error instanceof HostError) return { ok: false, error: { code: error.code, details: error.details } };
       return { ok: false, error: { code: 'WORKSPACE_PATH_BLOCKED' } };

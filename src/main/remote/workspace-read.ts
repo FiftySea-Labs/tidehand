@@ -1,9 +1,24 @@
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
-import { basename, isAbsolute, relative, resolve, sep } from 'node:path';
+import { basename, extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { HostError, type Item, type Store } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
 import { redactOutboundText } from '../channels/redact';
+import { getActiveImageEncoder } from '../platform/image-encoder';
+import { validateImageBuffer } from '../platform/image-validation';
 
 export const MAX_REMOTE_WORKSPACE_READ_BYTES = 256 * 1024;
+export const MAX_REMOTE_WORKSPACE_IMAGE_SOURCE_BYTES = 8 * 1024 * 1024;
+export const MAX_REMOTE_WORKSPACE_IMAGE_INLINE_BYTES = 450 * 1024;
+
+const REMOTE_IMAGE_MIME_BY_EXT: Readonly<Record<string, string>> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.svg': 'image/svg+xml',
+  '.avif': 'image/avif',
+};
 
 const BLOCKED_BASENAME_PATTERNS: readonly RegExp[] = [
   /^\.env(?:\..+)?$/i,
@@ -103,5 +118,120 @@ export function readSafeWorkspaceFile(
     bytes: buf.byteLength,
     text,
     truncated: false,
+  };
+}
+
+/**
+ * Safe read-only workspace image reader for Mobile/Remote Markdown local image rendering.
+ * Enforces workspace containment, symlink resolution, sensitive-path denial, pixel decode
+ * validation, and stays safely under the 1 MiB remote protocol frame ceiling (<= 450 KiB
+ * inline payload; larger raster images up to 8 MiB are downsampled via the active encoder).
+ */
+export async function readSafeWorkspaceImage(
+  store: Store,
+  botId: string,
+  rawPath: string,
+): Promise<{ relativePath: string; name: string; mimeType: string; bytes: number; base64: string; preview?: boolean }> {
+  const cleanBotId = botId.trim();
+  const trimmed = rawPath.trim();
+  if (!cleanBotId || !trimmed || trimmed.includes('\0')) {
+    throw new HostError('WORKSPACE_PATH_BLOCKED');
+  }
+
+  const bot = store.get<Item & { workspacePath?: string }>(STORE_TABLES.bots, cleanBotId);
+  if (!bot) throw new HostError('BOT_NOT_FOUND');
+  if (!bot.workspacePath || !existsSync(bot.workspacePath)) {
+    throw new HostError('WORKSPACE_NOT_BOUND');
+  }
+
+  const rootReal = realpathSync(bot.workspacePath);
+  const candidate = isAbsolute(trimmed) ? resolve(trimmed) : resolve(rootReal, trimmed);
+  const relFromRoot = relative(rootReal, candidate);
+  if (!relFromRoot || relFromRoot.startsWith('..') || isAbsolute(relFromRoot)) {
+    throw new HostError('WORKSPACE_PATH_BLOCKED');
+  }
+
+  const relPosix = relFromRoot.split(sep).join('/');
+  if (isSensitiveRelativePath(relPosix)) {
+    throw new HostError('WORKSPACE_PATH_BLOCKED');
+  }
+  if (!existsSync(candidate)) {
+    throw new HostError('FILE_NOT_FOUND');
+  }
+
+  const realTarget = realpathSync(candidate);
+  const realRel = relative(rootReal, realTarget);
+  if (!realRel || realRel.startsWith('..') || isAbsolute(realRel)) {
+    throw new HostError('WORKSPACE_PATH_BLOCKED');
+  }
+  const realRelPosix = realRel.split(sep).join('/');
+  if (isSensitiveRelativePath(realRelPosix)) {
+    throw new HostError('WORKSPACE_PATH_BLOCKED');
+  }
+
+  const stat = lstatSync(realTarget);
+  if (!stat.isFile()) {
+    throw new HostError('WORKSPACE_PATH_BLOCKED');
+  }
+  const ext = extname(realTarget).toLowerCase();
+  const mimeType = REMOTE_IMAGE_MIME_BY_EXT[ext];
+  if (!mimeType) {
+    throw new HostError('BINARY_FILE_UNSUPPORTED');
+  }
+  if (stat.size > MAX_REMOTE_WORKSPACE_IMAGE_SOURCE_BYTES) {
+    throw new HostError('FILE_TOO_LARGE', {
+      maxBytes: MAX_REMOTE_WORKSPACE_IMAGE_SOURCE_BYTES,
+      actualBytes: stat.size,
+    });
+  }
+
+  const buf = readFileSync(realTarget);
+  if (mimeType === 'image/avif') {
+    if (buf.length < 12 || buf.subarray(4, 8).toString('ascii') !== 'ftyp') {
+      throw new HostError('CORRUPT_IMAGE_DATA', { reason: 'AVIF missing ISO BMFF ftyp header.' });
+    }
+  } else {
+    const check = validateImageBuffer(buf, mimeType);
+    if (!check.ok) {
+      throw new HostError('CORRUPT_IMAGE_DATA', { reason: check.reason });
+    }
+  }
+
+  let outBuf: Buffer = buf;
+  let outMime = mimeType;
+  let preview = false;
+
+  if (outBuf.byteLength > MAX_REMOTE_WORKSPACE_IMAGE_INLINE_BYTES) {
+    if (mimeType !== 'image/svg+xml' && mimeType !== 'image/avif') {
+      const encoder = getActiveImageEncoder();
+      const pass1 = await encoder.resizeAndEncode(outBuf, { maxLongEdgePx: 1440, quality: 82 });
+      if (pass1 && pass1.bytes.byteLength <= MAX_REMOTE_WORKSPACE_IMAGE_INLINE_BYTES) {
+        outBuf = pass1.bytes;
+        outMime = pass1.mimeType;
+        preview = true;
+      } else {
+        const pass2 = await encoder.resizeAndEncode(outBuf, { maxLongEdgePx: 1024, quality: 70 });
+        if (pass2 && pass2.bytes.byteLength <= MAX_REMOTE_WORKSPACE_IMAGE_INLINE_BYTES) {
+          outBuf = pass2.bytes;
+          outMime = pass2.mimeType;
+          preview = true;
+        }
+      }
+    }
+    if (outBuf.byteLength > MAX_REMOTE_WORKSPACE_IMAGE_INLINE_BYTES) {
+      throw new HostError('FILE_TOO_LARGE', {
+        maxBytes: MAX_REMOTE_WORKSPACE_IMAGE_INLINE_BYTES,
+        actualBytes: outBuf.byteLength,
+      });
+    }
+  }
+
+  return {
+    relativePath: realRelPosix,
+    name: basename(realTarget),
+    mimeType: outMime,
+    bytes: outBuf.byteLength,
+    base64: outBuf.toString('base64'),
+    ...(preview ? { preview: true } : {}),
   };
 }

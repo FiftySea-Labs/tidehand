@@ -584,6 +584,10 @@ export interface RemoteAppContextValue {
     botId: string,
     relativePath: string,
   ) => Promise<{ relativePath: string; bytes: number; text: string; truncated: boolean }>;
+  readWorkspaceImage: (
+    botId: string,
+    relativePath: string,
+  ) => Promise<{ relativePath: string; name: string; mimeType: string; bytes: number; base64: string }>;
   listTurnChanges: (
     params: { botId: string; sessionId: string } | { flowId: string; runId?: string },
   ) => Promise<MobileTurnChangeSetSummary[]>;

@@ -244,6 +244,14 @@ export async function readRemoteWorkspaceFile(
   return client.invoke('remote.workspaceReadFile', { botId, relativePath });
 }
 
+export async function readRemoteWorkspaceImage(
+  client: RemoteRpcClient,
+  botId: string,
+  relativePath: string,
+): Promise<{ relativePath: string; name: string; mimeType: string; bytes: number; base64: string }> {
+  return client.invoke('remote.workspaceReadImage', { botId, relativePath });
+}
+
 export interface MobileWorkspaceFileEntry {
   path: string;
   displayPath: string;
