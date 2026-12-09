@@ -474,13 +474,12 @@ test('AC-M02-7: host relay client emits redacted structured logs and retries fai
   }
 });
 
-test('AC-M15-10: host session runner emits redacted remote:session warnings on handshake and unauthenticated frame failures', async () => {
+test('AC-M15-10: host session runner emits redacted remote:session warnings on handshake, unexpected handshake, decrypt, and unauthenticated frame failures', async () => {
   const prevLogger = getGlobalDiagnosticsLogger();
   const diagLogger = new DiagnosticsLogger({ level: 'debug' });
   setGlobalDiagnosticsLogger(diagLogger);
 
   const fixture = await setupPairedHostFixture();
-  fixture.devices.revokeDevice(fixture.cred.deviceId);
   const lanServer = await startHostLanServer({
     host: '127.0.0.1',
     port: 0,
@@ -492,7 +491,44 @@ test('AC-M15-10: host session runner emits redacted remote:session warnings on h
   });
 
   try {
-    // 1. Revoked device attempting E2EE handshake logs DEVICE_REVOKED without leaking secrets.
+    // 1. Valid E2EE session followed by tampered ciphertext logs E2EE_DECRYPT_FAILED without leaking ciphertext.
+    const tamperedCiphertext = 'tampered_ciphertext_never_leak_99999';
+    const validSession = await connectPairedHost({
+      crypto: nodeCryptoProvider,
+      cred: {
+        ...fixture.cred,
+        relayUrl: '',
+        lanHint: `127.0.0.1:${lanServer.port}`,
+        pairedAt: Date.now(),
+      },
+      networkKind: 'wifi',
+      forceLanOnly: true,
+      lanTimeoutMs: 2_000,
+      handshakeTimeoutMs: 2_000,
+      createSocket: createNodeWsAdapter,
+    });
+    const decryptClosed = new Promise<void>((resolve) => {
+      validSession.link.onClose(() => resolve());
+    });
+    validSession.link.send(
+      'control',
+      JSON.stringify({
+        kind: 'frame',
+        frame: {
+          v: 1,
+          sessionId: 'sess-tampered',
+          lane: 'control',
+          seq: 99,
+          nonce: 'AAAAAAAAAAAAAAAA',
+          ct: tamperedCiphertext,
+        },
+      }),
+    );
+    await decryptClosed;
+    validSession.close();
+
+    // 2. Revoked device attempting E2EE handshake logs DEVICE_REVOKED without leaking secrets.
+    fixture.devices.revokeDevice(fixture.cred.deviceId);
     await assert.rejects(
       connectPairedHost({
         crypto: nodeCryptoProvider,
@@ -510,31 +546,90 @@ test('AC-M15-10: host session runner emits redacted remote:session warnings on h
       }),
     );
 
-    // 2. Unauthenticated frame logs unauthenticated_frame without leaking ciphertext.
-    const secretCiphertext = 'ciphertext_should_never_leak_12345';
-    const rawWs = new WebSocket(lanServer.wsUrl);
+    // 3. Unexpected handshake packet (e2ee.client.confirm without init) logs unexpected_handshake.
+    const unexpectedWs = new WebSocket(lanServer.wsUrl);
     await new Promise<void>((resolve, reject) => {
-      rawWs.once('open', () => {
-        rawWs.send(
+      unexpectedWs.once('open', () => {
+        unexpectedWs.send(
           JSON.stringify({
-            kind: 'frame',
-            frame: {
+            kind: 'handshake',
+            message: {
+              kind: 'e2ee.client.confirm',
               v: 1,
-              sessionId: 'sess-unauth',
-              lane: 'control',
-              seq: 1,
-              nonce: 'abc',
-              ciphertext: secretCiphertext,
+              sessionId: 'sess-unexpected',
+              sigC: 'dummy',
             },
           }),
         );
       });
-      rawWs.once('close', () => resolve());
-      rawWs.once('error', reject);
+      unexpectedWs.once('close', () => resolve());
+      unexpectedWs.once('error', reject);
     });
 
-    await new Promise((r) => setTimeout(r, 30));
-    const records = diagLogger.tail({ scope: 'remote:session', limit: 20 }).records;
+    // 4. Oversized / malformed deviceId in e2ee.client.init must be rejected from logs so structured fields stay intact.
+    const maliciousDeviceId = 'bad\n"device_id_injection_'.repeat(250);
+    const malformedWs = new WebSocket(lanServer.wsUrl);
+    await new Promise<void>((resolve, reject) => {
+      malformedWs.once('open', () => {
+        malformedWs.send(
+          JSON.stringify({
+            kind: 'handshake',
+            message: {
+              kind: 'e2ee.client.init',
+              v: 1,
+              sessionId: 'sess-malformed-id',
+              deviceId: maliciousDeviceId,
+              ts: Date.now(),
+              ephPubC: 'invalid',
+              nonceC: 'invalid',
+              cert: fixture.cred.cert,
+            },
+          }),
+        );
+      });
+      malformedWs.once('close', () => resolve());
+      malformedWs.once('error', reject);
+    });
+
+    // 5. Two rapid unauthenticated frames log once (cooldown suppresses duplicate flood) without leaking ciphertext.
+    const secretCiphertext = 'ciphertext_should_never_leak_12345';
+    for (let i = 0; i < 2; i++) {
+      const rawWs = new WebSocket(lanServer.wsUrl);
+      await new Promise<void>((resolve, reject) => {
+        rawWs.once('open', () => {
+          rawWs.send(
+            JSON.stringify({
+              kind: 'frame',
+              frame: {
+                v: 1,
+                sessionId: `sess-unauth-${i}`,
+                lane: 'control',
+                seq: 1,
+                nonce: 'abc',
+                ct: secretCiphertext,
+              },
+            }),
+          );
+        });
+        rawWs.once('close', () => resolve());
+        rawWs.once('error', reject);
+      });
+    }
+
+    await new Promise((r) => setTimeout(r, 40));
+    const records = diagLogger.tail({ scope: 'remote:session', limit: 30 }).records;
+
+    const decryptWarn = records.find(
+      (r) =>
+        r.level === 'warn' &&
+        r.msg.includes('Remote session frame decryption failed') &&
+        r.data?.code === 'E2EE_DECRYPT_FAILED' &&
+        r.data?.closeCode === 1008 &&
+        r.data?.mode === 'lan' &&
+        r.data?.deviceId === fixture.cred.deviceId,
+    );
+    assert.ok(decryptWarn, 'expected structured E2EE_DECRYPT_FAILED warning from remote:session');
+
     const handshakeWarn = records.find(
       (r) =>
         r.level === 'warn' &&
@@ -546,7 +641,28 @@ test('AC-M15-10: host session runner emits redacted remote:session warnings on h
     );
     assert.ok(handshakeWarn, 'expected structured DEVICE_REVOKED warning from remote:session');
 
-    const unauthWarn = records.find(
+    const unexpectedWarn = records.find(
+      (r) =>
+        r.level === 'warn' &&
+        r.msg.includes('Remote session rejected unexpected handshake packet') &&
+        r.data?.code === 'unexpected_handshake' &&
+        r.data?.closeCode === 1008 &&
+        r.data?.mode === 'lan',
+    );
+    assert.ok(unexpectedWarn, 'expected structured unexpected_handshake warning from remote:session');
+
+    const malformedIdWarn = records.find(
+      (r) =>
+        r.level === 'warn' &&
+        r.msg.includes('Remote session handshake failed') &&
+        r.data?.mode === 'lan' &&
+        r.data?.deviceId === undefined &&
+        typeof r.data?.code === 'string' &&
+        typeof r.data?.closeCode === 'number',
+    );
+    assert.ok(malformedIdWarn, 'oversized/malformed deviceId must not truncate structured mode/code/closeCode fields');
+
+    const unauthWarns = records.filter(
       (r) =>
         r.level === 'warn' &&
         r.msg.includes('Remote session rejected unauthenticated frame') &&
@@ -554,12 +670,14 @@ test('AC-M15-10: host session runner emits redacted remote:session warnings on h
         r.data?.closeCode === 4401 &&
         r.data?.mode === 'lan',
     );
-    assert.ok(unauthWarn, 'expected structured unauthenticated_frame warning from remote:session');
+    assert.equal(unauthWarns.length, 1, 'rapid duplicate unauthenticated_frame warnings must be coalesced by cooldown');
 
     const serialized = JSON.stringify(records);
     assert.equal(serialized.includes(fixture.cred.deviceSeedB64u), false, 'deviceSeed must never appear in logs');
     assert.equal(serialized.includes(fixture.cred.cert.sig), false, 'cert signature must never appear in logs');
-    assert.equal(serialized.includes(secretCiphertext), false, 'ciphertext must never appear in logs');
+    assert.equal(serialized.includes(secretCiphertext), false, 'unauth ciphertext must never appear in logs');
+    assert.equal(serialized.includes(tamperedCiphertext), false, 'tampered ciphertext must never appear in logs');
+    assert.equal(serialized.includes('device_id_injection_'), false, 'malformed deviceId must never appear in logs');
   } finally {
     setGlobalDiagnosticsLogger(prevLogger);
     await lanServer.close();

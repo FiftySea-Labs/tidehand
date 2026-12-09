@@ -162,6 +162,8 @@ export class ConnectionRecoveryController {
   stop(nextState: ConnectionState = { kind: 'unpaired' }): void {
     this.stopped = true;
     this.inHostOfflineStandby = false;
+    this.backgroundedAt = null;
+    this.backgroundDisconnectPending = false;
     this.clearRetryTimer();
     this.abortInFlightConnect();
     this.disconnectTransport('stopped');

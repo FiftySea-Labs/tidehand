@@ -634,5 +634,67 @@ test('AC-M15-9: iOS background -> inactive -> active resume still runs foregroun
   assert.equal(connectReasons.at(-1), 'foreground');
   assert.equal(controller.currentState.kind, 'online');
 
+  // 5. background -> network switch -> inactive -> active rebuilds immediately on resume.
+  await controller.onAppStateChange('background');
+  await controller.onNetworkChange('cellular');
+  await controller.onAppStateChange('inactive');
+  await controller.onAppStateChange('active');
+  assert.equal(connectCalls, 5);
+  assert.equal(connectReasons.at(-1), 'foreground');
+  assert.equal(controller.currentState.kind, 'online');
+
+  // 6. stop() in background clears backgroundedAt & backgroundDisconnectPending so next restart does not inherit stale background state.
+  await controller.onAppStateChange('background');
+  controller.onTransportClosed(1006, 'eof');
+  controller.stop();
+  await controller.onAppStateChange('active');
+  mono += APP_BACKGROUND_KEEP_MS + 60_000;
+  controller.start();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(connectCalls, 6);
+  assert.equal(controller.currentState.kind, 'online');
+
+  probeAliveResult = true;
+  const probesBeforeShortBg = probeCalls;
+  await controller.onAppStateChange('background');
+  mono += 5_000;
+  await controller.onAppStateChange('inactive');
+  await controller.onAppStateChange('active');
+  assert.equal(
+    probeCalls,
+    probesBeforeShortBg + 1,
+    'short background after stop/restart must probe instead of inheriting stale backgroundedAt',
+  );
+  assert.equal(connectCalls, 6, 'healthy connection must be reused after short background');
+  assert.equal(controller.currentState.kind, 'online');
+
+  // 7. inHostOfflineStandby torn down on background recovers across inactive -> active.
+  let failAsStandby = true;
+  let standbyConnectCalls = 0;
+  const standbyCtrl = new ConnectionRecoveryController({
+    connect: async () => {
+      standbyConnectCalls++;
+      if (failAsStandby) {
+        const err = new Error('HOST_OFFLINE') as Error & { code: string; details: Record<string, unknown> };
+        err.code = 'HOST_OFFLINE';
+        err.details = { standbyActive: true };
+        throw err;
+      }
+      return { route: 'relay' };
+    },
+    disconnect: () => {},
+    monotonicNow: () => mono,
+  });
+  standbyCtrl.start();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(standbyCtrl.currentState.kind, 'host_offline');
+  await standbyCtrl.onAppStateChange('background');
+  failAsStandby = false;
+  await standbyCtrl.onAppStateChange('inactive');
+  await standbyCtrl.onAppStateChange('active');
+  assert.equal(standbyConnectCalls, 2);
+  assert.equal(standbyCtrl.currentState.kind, 'online');
+  standbyCtrl.stop();
+
   controller.stop();
 });
