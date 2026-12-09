@@ -277,7 +277,8 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
           run.request.trigger === 'group_message' ||
           run.request.trigger === 'schedule' ||
           run.request.trigger === 'schedule_trial' ||
-          run.request.trigger === 'object_call')
+          run.request.trigger === 'object_call' ||
+          isReadOnlyHeartbeat)
       ) {
         if (!isGroupChannel && !isExternalNonOwner) {
           for (const spec of OBJECT_DISCOVERY_SPECS) registerSpec(spec);
@@ -362,9 +363,13 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
           }
         }
       }
-      if (extras?.bots && capSnapshot.byId.bot_collab.ready && !isReadOnlyHeartbeat && !isExternalNonOwner) {
-        registerSpec(GET_BOT_SPEC);
-        registerSpec(DELEGATE_TO_BOT_SPEC);
+      if (extras?.bots && !isExternalNonOwner) {
+        if (capSnapshot.byId.bot_collab.ready && !isReadOnlyHeartbeat) {
+          registerSpec(GET_BOT_SPEC);
+          registerSpec(DELEGATE_TO_BOT_SPEC);
+        } else if (isReadOnlyHeartbeat && !nonOwner && !isGroupChannel) {
+          registerSpec(GET_BOT_SPEC);
+        }
       }
       if (
         extras?.bots &&

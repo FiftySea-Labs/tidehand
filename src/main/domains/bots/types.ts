@@ -84,6 +84,8 @@ export type Session = Item & {
   readByPrincipal?: Record<string, number>;
   lastAssistantMessageAt?: number;
   syncWatermark?: SessionSyncWatermark;
+  /** Recent caller-owned mirrored attachment IDs produced by synchronous BOT delegations (capped at 12). */
+  delegationAttachmentIds?: string[];
   archived: boolean;
   historyEpoch?: number;
   historyResetAt?: number;

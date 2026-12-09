@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
 import { renderMentionDisplayText } from '@tidehand/composer-kit';
+import { collectSessionAttachmentIds } from '../delegation-artifacts';
 import { deriveMessageTriggerMeta, type ProactiveFeedbackUiBlock } from '@tidehand/remote-protocol';
 import type {
   Item,
@@ -612,18 +613,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     const attachmentIds = run.request.inputRefs ?? ownMessage?.attachments?.map((a) => a.id) ?? [];
     const sessionAttachmentIds: string[] = [...attachmentIds];
     if (allowHostAttachmentPaths && historyScope !== 'none') {
-      const seenSessionAttIds = new Set(sessionAttachmentIds);
-      for (let i = messages.length - 1; i >= 0 && sessionAttachmentIds.length < 24; i--) {
-        const msgAtts = messages[i]?.attachments;
-        if (!msgAtts?.length) continue;
-        for (const att of msgAtts) {
-          if (att?.id && !seenSessionAttIds.has(att.id)) {
-            seenSessionAttIds.add(att.id);
-            sessionAttachmentIds.push(att.id);
-            if (sessionAttachmentIds.length >= 24) break;
-          }
-        }
-      }
+      collectSessionAttachmentIds(messages, session.delegationAttachmentIds, sessionAttachmentIds, 24);
     }
     const resolvedAttachments = attachments
       ? attachments.resolveForPrompt(bot.id, attachmentIds)

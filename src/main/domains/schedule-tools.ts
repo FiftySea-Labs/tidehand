@@ -5,7 +5,6 @@ import {
   type Execution,
   HostError,
   type Item,
-  type ModelSelection,
   type ObjectRef,
   type Run,
   type Store,
@@ -19,17 +18,31 @@ import {
 } from '../policy/schedule-readiness';
 import type { TrustedSafetyFloorCategory } from '../policy/trusted-policy';
 import {
-  canAccessSession,
   getBotGrantMode,
   getFlowGrantMode,
-  isBotReadable,
   isBotWritable,
   isOwnerPolicy,
   type PrincipalAclPolicy,
 } from '../remote/acl';
-import { type Frequency, nextPoint, readTiming, type TimePoint, type Timing } from '../schedules/calendar';
+import { type Frequency, nextPoint, readTiming, type Timing } from '../schedules/calendar';
 import { evaluateToolApprovalPolicy, fromApprovalDecision } from '../tools/approval-middleware';
 import type { Flows } from './flows';
+import {
+  assertWritableRule,
+  formatOccurrenceWithRun,
+  getActiveRule,
+  isCrossObjectScheduleRule,
+  isScheduleAccessibleToPrincipal,
+  localTimeZone,
+  optionalTimingFields,
+  ownsSchedule,
+  previewNextRuns,
+  resolveScheduleRule,
+  resolveTargetMeta,
+  type ScheduleOccurrenceRecord,
+  type ScheduleRuleRecord,
+  summarizeRule,
+} from './schedule-tool-helpers';
 import {
   ALL_SCHEDULE_SPECS,
   SCHEDULE_CREATE_SPEC,
@@ -57,6 +70,8 @@ import {
   isNonOwnerRun,
 } from './trusted-policy';
 
+export type { ScheduleRuleRecord };
+
 export {
   ALL_SCHEDULE_SPECS,
   SCHEDULE_CREATE_SPEC,
@@ -74,41 +89,6 @@ export {
   scheduleRunNowSchema,
   scheduleSetEnabledSchema,
   scheduleUpdateSchema,
-};
-
-const INSTRUCTION_LIST_PREVIEW_CHARS = 1_000;
-
-export type ScheduleRuleRecord = Item &
-  Timing & {
-    version: number;
-    owner: ObjectRef;
-    createdBy?: ObjectRef;
-    name: string;
-    mode: 'bot' | 'flow';
-    targetId: string;
-    sessionId?: string;
-    instruction?: string;
-    historyScope?: 'recent' | 'none';
-    input?: Data;
-    enabled: boolean;
-    deleted?: boolean;
-    catchUp?: boolean;
-    silentByDefault?: boolean;
-    urgent?: boolean;
-    modelOverride?: ModelSelection;
-    nextAt?: number;
-    point?: TimePoint;
-  };
-
-type ScheduleOccurrenceRecord = Item & {
-  scheduleId: string;
-  scheduleVersion: number;
-  scheduledForUtc?: number;
-  nominalLocal: string;
-  status: 'claimed' | 'skipped' | 'missed' | 'blocked';
-  actualStartedAt?: number;
-  reason?: string;
-  runId?: string;
 };
 
 export interface ScheduleRunNowOptions {
@@ -133,76 +113,6 @@ export interface ScheduleToolHooks {
   }): { id: string };
 }
 
-function localTimeZone(): string {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-  } catch {
-    return 'UTC';
-  }
-}
-
-function previewNextRuns(timing: Timing, count = 3, after = Date.now()): Array<{ utcMs: number; local: string }> {
-  const results: Array<{ utcMs: number; local: string }> = [];
-  let point = nextPoint(timing, after);
-  for (let i = 0; i < 12 && point && results.length < count; i++) {
-    if (point.scheduledForUtc !== undefined) {
-      results.push({ utcMs: point.scheduledForUtc, local: point.nominalLocal });
-    }
-    point = nextPoint(timing, point.at);
-  }
-  return results;
-}
-
-function optionalTimingFields(rule: Partial<ScheduleRuleRecord>): Data {
-  return {
-    ...(rule.date ? { date: rule.date } : {}),
-    ...(rule.weekday !== undefined ? { weekday: rule.weekday } : {}),
-    ...(rule.minute !== undefined ? { minute: rule.minute } : {}),
-    ...(rule.dayOfMonth !== undefined ? { dayOfMonth: rule.dayOfMonth } : {}),
-    ...(rule.intervalMinutes !== undefined ? { intervalMinutes: rule.intervalMinutes } : {}),
-    ...(rule.cronExpr ? { cronExpr: rule.cronExpr } : {}),
-    ...(rule.historyScope ? { historyScope: rule.historyScope } : {}),
-    ...(rule.catchUp ? { catchUp: true } : {}),
-  };
-}
-
-function summarizeRule(rule: ScheduleRuleRecord, latestOccurrence?: ScheduleOccurrenceRecord): Data {
-  const instructionPreview =
-    rule.instruction && rule.instruction.length > INSTRUCTION_LIST_PREVIEW_CHARS
-      ? {
-          instruction: rule.instruction.slice(0, INSTRUCTION_LIST_PREVIEW_CHARS),
-          instructionTruncated: true,
-          instructionLength: rule.instruction.length,
-        }
-      : rule.instruction !== undefined
-        ? { instruction: rule.instruction }
-        : {};
-  return {
-    id: rule.id,
-    version: rule.version,
-    name: rule.name,
-    mode: rule.mode,
-    targetId: rule.targetId,
-    ...(rule.sessionId ? { sessionId: rule.sessionId } : {}),
-    enabled: rule.enabled,
-    frequency: rule.frequency,
-    time: rule.time,
-    timeZone: rule.timeZone,
-    ...optionalTimingFields(rule),
-    ...(rule.nextAt !== undefined ? { nextAt: rule.nextAt, nextLocal: rule.point?.nominalLocal } : {}),
-    ...instructionPreview,
-    ...(latestOccurrence
-      ? {
-          lastOccurrence: {
-            nominalLocal: latestOccurrence.nominalLocal,
-            status: latestOccurrence.status,
-            ...(latestOccurrence.reason ? { reason: latestOccurrence.reason } : {}),
-          },
-        }
-      : {}),
-  };
-}
-
 // ---------------------------------------------------------------------------
 // Schedule Tool Exposure
 // ---------------------------------------------------------------------------
@@ -222,6 +132,15 @@ export function scheduleSpecsForRun(run: Run, principalPolicy?: PrincipalAclPoli
   }
   // SEC-03: External IM non-owner guests and external IM group chats must not read or mutate schedules.
   if (isNonOwnerChannelOrigin(run.request.origin) || isExternalGroupChannel(run)) return [];
+  // Read-only triggers (flow runs, delegated object calls, read-only proactive check-ins)
+  // never receive mutating schedule tools, regardless of whether the caller is owner or shared member.
+  if (
+    run.request.executor.kind !== 'bot' ||
+    run.request.trigger === 'object_call' ||
+    (run.request.trigger === 'proactive' && run.request.origin?.readOnlyOnly === true)
+  ) {
+    return [SCHEDULE_LIST_SPEC, SCHEDULE_GET_SPEC];
+  }
   if (principalPolicy && !isOwnerPolicy(principalPolicy)) {
     // SEC-01: Non-owner runs never get schedule_create / schedule_update / schedule_delete.
     const specs: BuiltinToolSpec[] = [SCHEDULE_LIST_SPEC, SCHEDULE_GET_SPEC];
@@ -230,61 +149,18 @@ export function scheduleSpecsForRun(run: Run, principalPolicy?: PrincipalAclPoli
     }
     return specs;
   }
-  if (run.request.executor.kind === 'bot') {
-    if (isInteractiveBotMessage(run)) {
-      return [...ALL_SCHEDULE_SPECS];
-    }
-    if (run.request.trigger === 'schedule' || run.request.trigger === 'schedule_trial') {
-      return [SCHEDULE_LIST_SPEC, SCHEDULE_GET_SPEC, SCHEDULE_SET_ENABLED_SPEC, SCHEDULE_DELETE_SPEC];
-    }
-    return [];
+  if (isInteractiveBotMessage(run)) {
+    return [...ALL_SCHEDULE_SPECS];
   }
-  // Flow runs may only read their own attached schedules.
-  return [SCHEDULE_LIST_SPEC, SCHEDULE_GET_SPEC];
+  if (run.request.trigger === 'schedule' || run.request.trigger === 'schedule_trial') {
+    return [SCHEDULE_LIST_SPEC, SCHEDULE_GET_SPEC, SCHEDULE_SET_ENABLED_SPEC, SCHEDULE_DELETE_SPEC];
+  }
+  return [];
 }
 
 // ---------------------------------------------------------------------------
 // Schedule Tool Execution
 // ---------------------------------------------------------------------------
-
-function ownsSchedule(run: Run, rule: ScheduleRuleRecord): boolean {
-  const { kind, id } = run.request.executor;
-  return (
-    (rule.owner.kind === kind && rule.owner.id === id) ||
-    (rule.mode === kind && rule.targetId === id) ||
-    (rule.createdBy?.kind === kind && rule.createdBy?.id === id)
-  );
-}
-
-function getActiveRule(store: Store, scheduleId: string): ScheduleRuleRecord {
-  const rule = store.get<ScheduleRuleRecord>('schedules', scheduleId);
-  if (!rule || rule.deleted) throw new HostError('SCHEDULE_NOT_FOUND');
-  return rule;
-}
-
-function assertWritableRule(run: Run, rule: ScheduleRuleRecord, toolName: string): void {
-  if (run.request.executor.kind !== 'bot') {
-    throw new HostError('TOOL_NOT_AVAILABLE', { toolName });
-  }
-  const isScheduledTrigger = run.request.trigger === 'schedule' || run.request.trigger === 'schedule_trial';
-  if (isScheduledTrigger) {
-    const ownScheduleId =
-      typeof run.request.origin?.scheduleId === 'string' ? run.request.origin.scheduleId : undefined;
-    if (!ownScheduleId || ownScheduleId !== rule.id) {
-      throw new HostError('TOOL_PERMISSION_REQUIRED', {
-        toolName,
-        reason: 'Scheduled runs may only pause or delete the schedule rule that triggered them',
-      });
-    }
-    return;
-  }
-  if (!ownsSchedule(run, rule)) {
-    throw new HostError('TOOL_PERMISSION_REQUIRED', {
-      toolName,
-      reason: 'This schedule belongs to another BOT or Flow',
-    });
-  }
-}
 
 function resolveTimingWithDefaults(raw: Partial<Timing> & { frequency: Frequency }, fallbackZone: string): Timing {
   return readTiming({ ...raw, timeZone: raw.timeZone ?? fallbackZone });
@@ -302,23 +178,6 @@ function stripStaleTimingFields(existing: ScheduleRuleRecord, nextFrequency: Fre
   // When frequency changes, retain only clock time and timeZone so incompatible
   // fields (e.g. old weekday/cronExpr/date) do not leak across modes.
   return { frequency: nextFrequency, time: existing.time, timeZone: existing.timeZone };
-}
-
-function isScheduleAccessibleToPrincipal(store: Store, rule: ScheduleRuleRecord, policy?: PrincipalAclPolicy): boolean {
-  if (!policy || isOwnerPolicy(policy)) return true;
-  if (rule.mode === 'flow') {
-    return getFlowGrantMode(policy, rule.targetId) !== 'none';
-  }
-  const botMode = getBotGrantMode(policy, rule.targetId);
-  if (!isBotReadable(botMode)) return false;
-  if (rule.sessionId) {
-    const sess = store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
-      'bot_sessions',
-      rule.sessionId,
-    );
-    if (sess && !canAccessSession(policy, botMode, sess)) return false;
-  }
-  return true;
 }
 
 function evaluateHighRiskScheduleTarget(params: {
@@ -425,6 +284,18 @@ export async function executeScheduleTool(
     throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
   }
 
+  // Defense-in-depth: read-only triggers must never invoke schedule mutation tools.
+  const isReadOnlyScheduleTrigger =
+    run.request.executor.kind !== 'bot' ||
+    run.request.trigger === 'object_call' ||
+    run.request.trigger === 'proactive' ||
+    run.request.trigger === 'follow_up' ||
+    run.request.trigger === 'memory_review' ||
+    run.request.trigger === 'memory_curation';
+  if (isReadOnlyScheduleTrigger && name !== SCHEDULE_LIST_SPEC.name && name !== SCHEDULE_GET_SPEC.name) {
+    throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
+  }
+
   if (
     nonOwner &&
     (name === SCHEDULE_CREATE_SPEC.name ||
@@ -437,9 +308,13 @@ export async function executeScheduleTool(
 
   if (name === SCHEDULE_LIST_SPEC.name) {
     const input = parseToolArguments(name, scheduleListSchema, rawInput, SCHEDULE_LIST_SPEC.inputSchema);
-    const filterBotId = run.request.executor.kind === 'bot' ? input.botId : undefined;
-    const scope = run.request.executor.kind === 'bot' ? (input.scope ?? (filterBotId ? 'all' : 'self')) : 'self';
+    const isSelfOnlyRun = run.request.executor.kind !== 'bot' || run.request.trigger === 'object_call';
+    const filterBotId = !isSelfOnlyRun ? input.botId : undefined;
+    const filterFlowId = !isSelfOnlyRun ? input.flowId : undefined;
+    const modeFilter = input.mode ?? 'all';
+    const scope = isSelfOnlyRun ? 'self' : (input.scope ?? (filterBotId || filterFlowId ? 'all' : 'self'));
     const includeDisabled = input.includeDisabled !== false;
+    const includeDeleted = input.includeDeleted === true;
     const allOccurrences = store.list<ScheduleOccurrenceRecord>('schedule_occurrences');
     const latestBySchedule = new Map<string, ScheduleOccurrenceRecord>();
     for (const occ of allOccurrences) {
@@ -450,16 +325,23 @@ export async function executeScheduleTool(
     }
     const rules = store
       .list<ScheduleRuleRecord>('schedules')
-      .filter((rule) => !rule.deleted)
-      .filter((rule) => includeDisabled || rule.enabled)
+      .filter((rule) => includeDeleted || !rule.deleted)
+      .filter((rule) => includeDisabled || rule.enabled || (includeDeleted && rule.deleted))
       .filter((rule) => scope === 'all' || ownsSchedule(run, rule))
+      .filter((rule) => modeFilter === 'all' || rule.mode === modeFilter)
       .filter((rule) => !filterBotId || (rule.mode === 'bot' && rule.targetId === filterBotId))
+      .filter((rule) => !filterFlowId || (rule.mode === 'flow' && rule.targetId === filterFlowId))
       .filter((rule) => isScheduleAccessibleToPrincipal(store, rule, principalPolicy))
-      .sort((a, b) => (a.nextAt ?? Infinity) - (b.nextAt ?? Infinity))
+      .sort((a, b) => {
+        const aDel = a.deleted ? 1 : 0;
+        const bDel = b.deleted ? 1 : 0;
+        if (aDel !== bDel) return aDel - bDel;
+        return (a.nextAt ?? Infinity) - (b.nextAt ?? Infinity);
+      })
       .slice(0, 50);
 
     intent();
-    const items = rules.map((rule) => summarizeRule(rule, latestBySchedule.get(rule.id)));
+    const items = rules.map((rule) => summarizeRule(store, rule, latestBySchedule.get(rule.id), principalPolicy));
     const hasTruncated = items.some((item) => item.instructionTruncated === true);
     return {
       schedules: items,
@@ -472,25 +354,21 @@ export async function executeScheduleTool(
 
   if (name === SCHEDULE_GET_SPEC.name) {
     const input = parseToolArguments(name, scheduleGetSchema, rawInput, SCHEDULE_GET_SPEC.inputSchema);
-    const rule = getActiveRule(store, input.scheduleId);
-    if (!isScheduleAccessibleToPrincipal(store, rule, principalPolicy)) {
-      throw new HostError('SCHEDULE_NOT_FOUND');
-    }
-    if (run.request.executor.kind === 'flow' && !ownsSchedule(run, rule)) {
-      throw new HostError('TOOL_PERMISSION_REQUIRED', { toolName: name });
-    }
+    const { rule, matchedByPrefix, deleted } = resolveScheduleRule(
+      store,
+      run,
+      input.scheduleId,
+      'read',
+      principalPolicy,
+    );
     const recentOccurrences = store
       .list<ScheduleOccurrenceRecord>('schedule_occurrences')
       .filter((item) => item.scheduleId === rule.id)
       .sort((a, b) => b.nominalLocal.localeCompare(a.nominalLocal))
       .slice(0, 5)
-      .map((item) => ({
-        nominalLocal: item.nominalLocal,
-        status: item.status,
-        ...(item.reason ? { reason: item.reason } : {}),
-        ...(item.runId ? { runId: item.runId } : {}),
-      }));
-    const nextRuns = rule.enabled ? previewNextRuns(rule, 3) : [];
+      .map((item) => formatOccurrenceWithRun(store, item, principalPolicy));
+    const nextRuns = !deleted && rule.enabled ? previewNextRuns(rule, 3) : [];
+    const targetMeta = resolveTargetMeta(store, rule);
     intent();
     return {
       schedule: {
@@ -499,8 +377,10 @@ export async function executeScheduleTool(
         name: rule.name,
         mode: rule.mode,
         targetId: rule.targetId,
+        ...targetMeta,
         ...(rule.sessionId ? { sessionId: rule.sessionId } : {}),
         enabled: rule.enabled,
+        ...(deleted ? { deleted: true } : {}),
         frequency: rule.frequency,
         time: rule.time,
         timeZone: rule.timeZone,
@@ -509,6 +389,8 @@ export async function executeScheduleTool(
         ...(rule.input ? { input: rule.input } : {}),
         ...(rule.nextAt !== undefined ? { nextAt: rule.nextAt } : {}),
       },
+      ...(deleted ? { deleted: true } : {}),
+      ...(matchedByPrefix ? { matchedByPrefix: true } : {}),
       nextRuns,
       recentOccurrences,
     };
@@ -703,8 +585,16 @@ export async function executeScheduleTool(
       throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
     }
     const input = parseToolArguments(name, scheduleUpdateSchema, rawInput, SCHEDULE_UPDATE_SPEC.inputSchema);
-    const existing = getActiveRule(store, input.scheduleId);
-    assertWritableRule(run, existing, name);
+    const resolved = resolveScheduleRule(store, run, input.scheduleId, 'mutate', principalPolicy);
+    const existing = resolved.rule;
+    assertWritableRule(run, existing, name, principalPolicy);
+    if (resolved.deleted) {
+      throw new HostError('SCHEDULE_DELETED', {
+        scheduleId: existing.id,
+        name: existing.name,
+        mode: existing.mode,
+      });
+    }
 
     const nextFrequency = input.frequency ?? existing.frequency;
     const baseTiming = stripStaleTimingFields(existing, nextFrequency);
@@ -731,8 +621,15 @@ export async function executeScheduleTool(
       throw new HostError('MISSING_SCHEDULE_INSTRUCTION', { field: 'instruction' });
     }
 
+    const callerBotId = run.request.executor.id;
     let nextSessionId = existing.sessionId;
     if (existing.mode === 'bot' && input.bindToCurrentSession !== undefined) {
+      if (existing.targetId !== callerBotId) {
+        throw new HostError('INVALID_FIELD', {
+          field: 'bindToCurrentSession',
+          reason: 'Cannot change session binding on another BOT schedule.',
+        });
+      }
       if (input.bindToCurrentSession) {
         if (typeof run.request.target.sessionId === 'string') {
           nextSessionId = run.request.target.sessionId;
@@ -757,18 +654,20 @@ export async function executeScheduleTool(
       }
     }
 
-    const callerBotId = run.request.executor.id;
     const { record: callerBotRecord, workspacePath: callerWorkspace } = resolveCallerBot(store, callerBotId);
-    const highRiskScheduleTarget = evaluateHighRiskScheduleTarget({
-      store,
-      mode: existing.mode,
-      callerBotId,
-      callerBotRecord,
-      callerWorkspace,
-      targetId: existing.targetId,
-      targetFlow,
-      flowInput: nextFlowInput,
-    });
+    const isCrossObjectMutation = isCrossObjectScheduleRule(run, existing);
+    const highRiskScheduleTarget =
+      isCrossObjectMutation ||
+      evaluateHighRiskScheduleTarget({
+        store,
+        mode: existing.mode,
+        callerBotId,
+        callerBotRecord,
+        callerWorkspace,
+        targetId: existing.targetId,
+        targetFlow,
+        flowInput: nextFlowInput,
+      });
 
     const now = Date.now();
     const previewPoint = existing.enabled ? nextPoint(mergedTiming, now) : undefined;
@@ -776,6 +675,7 @@ export async function executeScheduleTool(
       throw new HostError('SCHEDULE_DATE_PASSED');
     }
     const nextRuns = existing.enabled ? previewNextRuns(mergedTiming, 3, now) : [];
+    const targetMeta = resolveTargetMeta(store, existing);
 
     const updateApproval = resolveScheduleMutationApproval({
       baseTier: SCHEDULE_UPDATE_SPEC.approvalTier,
@@ -794,6 +694,10 @@ export async function executeScheduleTool(
         {
           scheduleId: existing.id,
           name: nextName,
+          targetMode: existing.mode,
+          targetId: existing.targetId,
+          ...(targetMeta.targetName ? { targetName: targetMeta.targetName } : {}),
+          ...(isCrossObjectMutation ? { crossObject: true } : {}),
           frequency: mergedTiming.frequency,
           time: mergedTiming.time,
           timeZone: mergedTiming.timeZone,
@@ -821,6 +725,7 @@ export async function executeScheduleTool(
       id: latest.id,
       version: latest.version + 1,
       owner: latest.owner,
+      ...(latest.createdBy ? { createdBy: latest.createdBy } : {}),
       name: nextName,
       mode: latest.mode,
       targetId: latest.targetId,
@@ -830,6 +735,8 @@ export async function executeScheduleTool(
       enabled: latest.enabled,
       catchUp: (input.catchUp ?? latest.catchUp) === true && mergedTiming.frequency === 'once',
       historyScope: input.historyScope ?? latest.historyScope ?? 'recent',
+      ...(latest.silentByDefault !== undefined ? { silentByDefault: latest.silentByDefault } : {}),
+      ...(latest.urgent !== undefined ? { urgent: latest.urgent } : {}),
       ...(latest.modelOverride ? { modelOverride: latest.modelOverride } : {}),
       ...mergedTiming,
       point,
@@ -876,7 +783,8 @@ export async function executeScheduleTool(
 
   if (name === SCHEDULE_SET_ENABLED_SPEC.name) {
     const input = parseToolArguments(name, scheduleSetEnabledSchema, rawInput, SCHEDULE_SET_ENABLED_SPEC.inputSchema);
-    const existing = getActiveRule(store, input.scheduleId);
+    const resolved = resolveScheduleRule(store, run, input.scheduleId, 'mutate', principalPolicy);
+    const existing = resolved.rule;
     if (principalPolicy && nonOwner) {
       if (
         !principalPolicy.flows.canToggleSchedules ||
@@ -890,7 +798,14 @@ export async function executeScheduleTool(
           : isBotWritable(getBotGrantMode(principalPolicy, existing.targetId));
       if (!targetWritable) throw new HostError('ACL_FORBIDDEN', { toolName: name });
     }
-    assertWritableRule(run, existing, name);
+    assertWritableRule(run, existing, name, principalPolicy);
+    if (resolved.deleted) {
+      throw new HostError('SCHEDULE_DELETED', {
+        scheduleId: existing.id,
+        name: existing.name,
+        mode: existing.mode,
+      });
+    }
     if (existing.enabled === input.enabled) {
       intent();
       return {
@@ -912,8 +827,9 @@ export async function executeScheduleTool(
       run.request.origin?.scheduleId === existing.id &&
       input.enabled === false;
 
-    let highRiskEnableTarget = false;
-    if (input.enabled) {
+    const isCrossObjectMutation = isCrossObjectScheduleRule(run, existing);
+    let highRiskToggleTarget = isCrossObjectMutation;
+    if (input.enabled && !highRiskToggleTarget) {
       let targetFlow: ReturnType<Flows['active']> | undefined;
       if (existing.mode === 'flow') {
         try {
@@ -924,7 +840,7 @@ export async function executeScheduleTool(
       }
       const callerBotId = run.request.executor.id;
       const { record: callerBotRecord, workspacePath: callerWorkspace } = resolveCallerBot(store, callerBotId);
-      highRiskEnableTarget = evaluateHighRiskScheduleTarget({
+      highRiskToggleTarget = evaluateHighRiskScheduleTarget({
         store,
         mode: existing.mode,
         callerBotId,
@@ -936,15 +852,20 @@ export async function executeScheduleTool(
       });
     }
 
+    const targetMeta = resolveTargetMeta(store, existing);
     const toggleApproval = resolveScheduleMutationApproval({
       baseTier: SCHEDULE_SET_ENABLED_SPEC.approvalTier,
-      highRisk: highRiskEnableTarget,
+      highRisk: highRiskToggleTarget,
       trustedAutoApprove,
       directApply,
       nonOwner,
       isGroupChannel: isExternalGroupChannel(run),
       destinationOverride: `Schedule (${existing.name})`,
-      sensitiveReason: input.enabled ? 'SCHEDULE_RESUME_APPROVAL' : 'SCHEDULE_PAUSE_APPROVAL',
+      sensitiveReason: input.enabled
+        ? 'SCHEDULE_RESUME_APPROVAL'
+        : isCrossObjectMutation
+          ? 'CROSS_BOT_SCHEDULE_PAUSE_APPROVAL'
+          : 'SCHEDULE_PAUSE_APPROVAL',
     });
     const requiresToggleApproval = !isSelfPauseOwnSchedule && toggleApproval.requiresApproval;
     if (requiresToggleApproval) {
@@ -953,6 +874,10 @@ export async function executeScheduleTool(
         {
           scheduleId: existing.id,
           name: existing.name,
+          targetMode: existing.mode,
+          targetId: existing.targetId,
+          ...(targetMeta.targetName ? { targetName: targetMeta.targetName } : {}),
+          ...(isCrossObjectMutation ? { crossObject: true } : {}),
           enabled: input.enabled,
           ...(input.enabled ? { nextRuns: nextRuns.map((item) => item.local) } : {}),
         },
@@ -1011,9 +936,22 @@ export async function executeScheduleTool(
 
   if (name === SCHEDULE_DELETE_SPEC.name) {
     const input = parseToolArguments(name, scheduleDeleteSchema, rawInput, SCHEDULE_DELETE_SPEC.inputSchema);
-    const existing = getActiveRule(store, input.scheduleId);
-    assertWritableRule(run, existing, name);
+    const resolved = resolveScheduleRule(store, run, input.scheduleId, 'mutate', principalPolicy);
+    const existing = resolved.rule;
+    assertWritableRule(run, existing, name, principalPolicy);
+    if (resolved.deleted) {
+      intent();
+      return {
+        deleted: true,
+        alreadyDeleted: true,
+        scheduleId: existing.id,
+        version: existing.version,
+        name: existing.name,
+      };
+    }
 
+    const isCrossObjectMutation = isCrossObjectScheduleRule(run, existing);
+    const targetMeta = resolveTargetMeta(store, existing);
     const deleteDecision = evaluateToolApprovalPolicy({
       approvalTier: SCHEDULE_DELETE_SPEC.approvalTier,
       ctx: {
@@ -1023,6 +961,7 @@ export async function executeScheduleTool(
         isGroupChannel: isExternalGroupChannel(run),
       },
       destructive: true,
+      ...(isCrossObjectMutation ? { safetyFloorCategory: 'privilege_escalation' as const } : {}),
     });
     if (deleteDecision.requiresApproval) {
       await approveAction(
@@ -1031,6 +970,10 @@ export async function executeScheduleTool(
           scheduleId: existing.id,
           name: existing.name,
           mode: existing.mode,
+          targetMode: existing.mode,
+          targetId: existing.targetId,
+          ...(targetMeta.targetName ? { targetName: targetMeta.targetName } : {}),
+          ...(isCrossObjectMutation ? { crossObject: true } : {}),
           frequency: existing.frequency,
           destructive: true,
         },
@@ -1040,6 +983,7 @@ export async function executeScheduleTool(
           destructive: true,
           riskLevel: 'high',
           approvalType: 'schedule_lifecycle',
+          ...(isCrossObjectMutation ? fromApprovalDecision(deleteDecision) : {}),
         },
       );
     }
@@ -1068,8 +1012,16 @@ export async function executeScheduleTool(
 
   if (name === SCHEDULE_RUN_NOW_SPEC.name) {
     const input = parseToolArguments(name, scheduleRunNowSchema, rawInput, SCHEDULE_RUN_NOW_SPEC.inputSchema);
-    const existing = getActiveRule(store, input.scheduleId);
-    assertWritableRule(run, existing, name);
+    const resolved = resolveScheduleRule(store, run, input.scheduleId, 'mutate', principalPolicy);
+    const existing = resolved.rule;
+    assertWritableRule(run, existing, name, principalPolicy);
+    if (resolved.deleted) {
+      throw new HostError('SCHEDULE_DELETED', {
+        scheduleId: existing.id,
+        name: existing.name,
+        mode: existing.mode,
+      });
+    }
     if (!hooks?.onRunNow) {
       throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
     }
@@ -1084,16 +1036,20 @@ export async function executeScheduleTool(
     }
     const callerBotId = run.request.executor.id;
     const { record: callerBotRecord, workspacePath: callerWorkspace } = resolveCallerBot(store, callerBotId);
-    const highRiskRunNowTarget = evaluateHighRiskScheduleTarget({
-      store,
-      mode: existing.mode,
-      callerBotId,
-      callerBotRecord,
-      callerWorkspace,
-      targetId: existing.targetId,
-      targetFlow,
-      flowInput: existing.input,
-    });
+    const isCrossObjectMutation = isCrossObjectScheduleRule(run, existing);
+    const highRiskRunNowTarget =
+      isCrossObjectMutation ||
+      evaluateHighRiskScheduleTarget({
+        store,
+        mode: existing.mode,
+        callerBotId,
+        callerBotRecord,
+        callerWorkspace,
+        targetId: existing.targetId,
+        targetFlow,
+        flowInput: existing.input,
+      });
+    const targetMeta = resolveTargetMeta(store, existing);
     const runNowApproval = resolveScheduleMutationApproval({
       baseTier: SCHEDULE_RUN_NOW_SPEC.approvalTier,
       highRisk: highRiskRunNowTarget,
@@ -1112,6 +1068,10 @@ export async function executeScheduleTool(
           scheduleId: existing.id,
           name: existing.name,
           mode: existing.mode,
+          targetMode: existing.mode,
+          targetId: existing.targetId,
+          ...(targetMeta.targetName ? { targetName: targetMeta.targetName } : {}),
+          ...(isCrossObjectMutation ? { crossObject: true } : {}),
           frequency: existing.frequency,
         },
         runNowApproval.options,

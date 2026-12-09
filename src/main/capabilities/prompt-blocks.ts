@@ -35,10 +35,10 @@ const CAPABILITY_BLOCK_CODE_NAV =
   '- Code navigation: use deferred code_outline and code_references for fast symbol and usage lookup.';
 
 const CAPABILITY_BLOCK_SCHEDULE_FLOW =
-  '- Schedules vs Flows: use schedule_create (mode="bot", bindToCurrentSession=true by default) for reminders and recurring checks; use create_flow / update_flow ONLY for reusable parameterized multi-step DAG templates (parallel branches, loops, conditionExpr, answerSpec).';
+  '- Schedules vs Flows: use schedule_create (mode="bot", bindToCurrentSession=true by default) for reminders and recurring checks; use schedule_list(scope="all", includeDeleted=true) or schedule_get to verify active/deleted schedules and linked run outcomes instead of probing local files or ports; use create_flow / update_flow ONLY for reusable parameterized multi-step DAG templates (parallel branches, loops, conditionExpr, answerSpec).';
 
 const CAPABILITY_BLOCK_BOT_COLLAB =
-  '- BOT orchestration & Skills: use list_bots, get_bot, create_bot, update_bot, archive_bot, manage_bot_group, delegate_to_bot, start_bot_task/get_bot_task/cancel_bot_task, start_side_task, and manage_group_chat for workspace BOTs; use create_skill, update_skill, read_skill, read_skill_file, and bind_skill for local Skills.';
+  '- BOT orchestration & Skills: use list_bots, get_bot, create_bot, update_bot, archive_bot, manage_bot_group, delegate_to_bot, start_bot_task/get_bot_task/cancel_bot_task (pass attachmentPaths for read-only workspace file handoff; when get_bot_task reports pendingAttention, inform the user instead of sleep-polling or inspecting app UI), start_side_task, and manage_group_chat for workspace BOTs; use create_skill, update_skill, read_skill, read_skill_file, and bind_skill for local Skills.';
 
 const CAPABILITY_BLOCK_MEMORY =
   '- Memory & sessions: call memory_search / memory_list / session_history_search on demand; proactively call propose_memory for durable preferences, rules, corrections, or lasting project facts (never secrets or temporary chatter); use session_start_new / session_manage for thread lifecycle.';

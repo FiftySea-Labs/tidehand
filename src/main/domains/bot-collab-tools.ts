@@ -24,7 +24,26 @@ import {
 } from '../../shared/host';
 import { getBotGrantMode, isBotWritable, OWNER_PRINCIPAL_ID, type PrincipalAclPolicy } from '../remote/acl';
 import { shouldRequireToolApproval } from '../tools/approval-middleware';
+import type { AttentionRecord } from '../runtime/attention';
+import { queryPendingAttentionRecords } from '../storage/indexed-queries';
+import {
+  buildPendingAttentionSummary,
+  buildRunCurrentStepSummary,
+  resolveRunLastActivityAt,
+} from './bot-observability';
+import type { Attachments } from './attachments';
+import {
+  appendRunReadFilePaths,
+  cleanupUnboundHandoffFiles,
+  finalizeStagedHandoffFiles,
+  MAX_HANDOFF_FILES,
+  mirrorChildDeliverablesToCaller,
+  stageOutboundHandoffFiles,
+  validateOutboundHandoffFiles,
+  type DelegationArtifactSummary,
+} from './delegation-artifacts';
 import type { Bots } from './bots';
+import type { ReadGrantRow } from './workspace/path-policy';
 import { digest, id, optionalText, terminal, text } from './common';
 import type { createGroupChats } from './group-chats';
 import type { createCalls } from './object-calls';
@@ -62,6 +81,7 @@ export type AsyncBotTaskRecord = Item & {
   endedAt?: number;
   durationMs?: number;
   resultExcerpt?: string;
+  artifacts?: DelegationArtifactSummary[];
   error?: string;
   reportedToSession?: boolean;
   notifyOnComplete?: boolean;
@@ -120,6 +140,14 @@ export const MAX_ACTIVE_SIDE_THREADS = 4;
 export const startBotTaskSchema = z.strictObject({
   botId: z.string().trim().min(1).max(200).describe('Target active BOT ID from list_bots (cannot be your own BOT ID).'),
   request: z.string().trim().min(1).max(24_000).describe('Self-contained background task prompt for the target BOT.'),
+  attachmentPaths: z
+    .array(z.string().trim().min(1).max(1024))
+    .min(1)
+    .max(MAX_HANDOFF_FILES)
+    .optional()
+    .describe(
+      'Optional workspace-relative (or authorized) file paths from your own workspace to hand off read-only to the target BOT (max 10 files, <= 50 MiB total). Never pass credentials or sensitive files.',
+    ),
   notifyOnComplete: z
     .boolean()
     .optional()
@@ -264,6 +292,9 @@ export interface ExecuteBotCollabDeps {
   calls: ReturnType<typeof createCalls>;
   bots: () => Bots;
   groupChats?: ReturnType<typeof createGroupChats>;
+  attachments?: Attachments;
+  activeGrants?: readonly ReadGrantRow[];
+  dataRoot?: string;
   execution: Execution;
   key: string;
   name: string;
@@ -292,6 +323,9 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
     calls,
     bots,
     groupChats,
+    attachments,
+    activeGrants,
+    dataRoot,
     execution,
     key,
     name,
@@ -320,6 +354,8 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
   if (name === GET_BOT_TASK_SPEC.name) {
     const parsed = parseToolArguments(name, getBotTaskSchema, input, GET_BOT_TASK_SPEC.inputSchema);
     intent();
+    const now = Date.now();
+    const pendingAttentionRecords = queryPendingAttentionRecords<AttentionRecord>(store);
     if (parsed.taskId) {
       const task = store.get<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE, parsed.taskId);
       if (!task || !canCallerAccessAsyncTask(task, callerBotId, callerSessionId, callerScope, isGroupChannel, runs)) {
@@ -327,6 +363,42 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
       }
       const liveRun = runs.get(task.childRunId);
       const status = liveRun?.status ?? task.status;
+      const isTerminal = terminal.has(status);
+      const durationMs =
+        liveRun?.endedAt !== undefined ? Math.max(0, liveRun.endedAt - task.createdAt) : task.durationMs;
+      const elapsedMs = isTerminal
+        ? (durationMs ?? Math.max(0, (task.endedAt ?? now) - task.createdAt))
+        : Math.max(0, now - (liveRun?.startedAt ?? task.createdAt));
+      const lastActivityAt = resolveRunLastActivityAt(liveRun, task.updatedAt ?? task.createdAt);
+      const currentStep = !isTerminal ? buildRunCurrentStepSummary(liveRun) : undefined;
+      const pendingAttention = !isTerminal
+        ? buildPendingAttentionSummary(store, task.childRunId, pendingAttentionRecords)
+        : undefined;
+      const isWaiting = status === 'waiting_approval' || status === 'waiting_input' || Boolean(pendingAttention);
+      const canMirrorDeliverables = status === 'succeeded' || status === 'partial';
+      let artifacts = task.artifacts;
+      if (canMirrorDeliverables && attachments && (!artifacts || artifacts.length === 0)) {
+        const mirrored = mirrorChildDeliverablesToCaller({
+          store,
+          attachments,
+          childRunId: task.childRunId,
+          callerBotId,
+          callerSessionId,
+          principalId: callerScope.principalId,
+          allowHostAttachmentPaths: !callerScope.isIsolatedFromOwner && !isGroupChannel,
+        });
+        if (mirrored.artifacts.length > 0) {
+          artifacts = mirrored.artifacts;
+        }
+      }
+      if (artifacts && artifacts.length > 0) {
+        appendRunReadFilePaths(execution, artifacts);
+      }
+      const guidance = isWaiting
+        ? 'This background task is paused waiting for user confirmation/input (see pendingAttention). Inform the user concisely what needs their action and end your turn — do not sleep-poll or inspect the app UI.'
+        : !isTerminal && task.notifyOnComplete !== false
+          ? 'This background task is still running and will automatically wake this conversation when it finishes. End your turn unless you have independent work to do now.'
+          : undefined;
       return {
         task: {
           taskId: task.id,
@@ -335,11 +407,15 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
           botName: task.targetBotName,
           status,
           createdAt: task.createdAt,
-          ...(liveRun?.endedAt !== undefined
-            ? { endedAt: liveRun.endedAt, durationMs: Math.max(0, liveRun.endedAt - task.createdAt) }
-            : {}),
+          elapsedMs,
+          ...(lastActivityAt !== undefined ? { lastActivityAt } : {}),
+          ...(liveRun?.endedAt !== undefined ? { endedAt: liveRun.endedAt, durationMs } : {}),
+          ...(currentStep ? { currentStep } : {}),
+          ...(pendingAttention ? { pendingAttention } : {}),
           ...(liveRun?.error ? { error: liveRun.error } : {}),
           ...(liveRun && terminal.has(liveRun.status) ? { result: liveRun.text.slice(0, 24_000) } : {}),
+          ...(artifacts && artifacts.length > 0 ? { artifacts } : {}),
+          ...(guidance ? { guidance } : {}),
         },
       };
     }
@@ -353,6 +429,15 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
       .map((task) => {
         const liveRun = runs.get(task.childRunId);
         const status = liveRun?.status ?? task.status;
+        const isTerminal = terminal.has(status);
+        const elapsedMs = isTerminal
+          ? liveRun?.endedAt !== undefined
+            ? Math.max(0, liveRun.endedAt - task.createdAt)
+            : (task.durationMs ?? Math.max(0, (task.endedAt ?? now) - task.createdAt))
+          : Math.max(0, now - (liveRun?.startedAt ?? task.createdAt));
+        const pendingAttention = !isTerminal
+          ? buildPendingAttentionSummary(store, task.childRunId, pendingAttentionRecords)
+          : undefined;
         return {
           taskId: task.id,
           childRunId: task.childRunId,
@@ -361,6 +446,9 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
           status,
           requestSummary: task.requestSummary,
           createdAt: task.createdAt,
+          elapsedMs,
+          ...(pendingAttention ? { pendingAttention } : {}),
+          ...(task.artifacts && task.artifacts.length > 0 ? { artifactCount: task.artifacts.length } : {}),
           ...(liveRun?.error ? { error: liveRun.error } : {}),
           ...(liveRun && terminal.has(liveRun.status) && liveRun.text
             ? { resultExcerpt: liveRun.text.slice(0, 320) }
@@ -493,6 +581,24 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
     const childRef: ObjectRef = { kind: 'bot', id: targetBot.id };
     calls.lineage(execution, childRef);
 
+    if (parsed.attachmentPaths && parsed.attachmentPaths.length > 0 && !attachments) {
+      throw new HostError('TOOL_NOT_AVAILABLE', {
+        toolName: name,
+        reason: 'Attachment storage is unavailable for cross-BOT file handoff.',
+      });
+    }
+    const validatedHandoffFiles =
+      parsed.attachmentPaths && parsed.attachmentPaths.length > 0
+        ? await validateOutboundHandoffFiles({
+            store,
+            execution,
+            activeGrants: activeGrants ?? [],
+            attachmentPaths: parsed.attachmentPaths,
+            principalPolicy,
+            dataRoot,
+          })
+        : [];
+
     if (
       shouldRequireToolApproval({
         approvalTier: START_BOT_TASK_SPEC.approvalTier,
@@ -503,7 +609,17 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
     ) {
       await approve(
         name,
-        { botId: targetBot.id, botName: targetBot.name, requestPreview: parsed.request.slice(0, 360) },
+        {
+          botId: targetBot.id,
+          botName: targetBot.name,
+          requestPreview: parsed.request.slice(0, 360),
+          ...(validatedHandoffFiles.length > 0
+            ? {
+                attachments: validatedHandoffFiles.map((f) => ({ name: f.name, bytes: f.bytes })),
+                attachmentCount: validatedHandoffFiles.length,
+              }
+            : {}),
+        },
         {
           destinationOverride: `Background Delegation · ${targetBot.name}`,
           riskLevel: 'medium',
@@ -539,18 +655,46 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
     const callOwnership = callerScope.isIsolatedFromOwner
       ? { ownerPrincipalId: callerScope.principalId, visibility: 'private' as const }
       : undefined;
-    const childRun = runs.start({
-      requestId: `async-task:${digest(key)}`,
-      trigger: 'object_call',
-      executor: childRef,
-      target: {
-        sessionId: bots().ensureSession(targetBot.id, 'call', callPurposeRef, callSessionTitle, callOwnership),
-      },
-      input: { text: parsed.request },
-      parentRunId: run.id,
-      detachFromParent: true,
-      origin: propagatedOrigin,
-    });
+    const callSessionId = bots().ensureSession(targetBot.id, 'call', callPurposeRef, callSessionTitle, callOwnership);
+    const stagedHandoff =
+      validatedHandoffFiles.length > 0 && attachments
+        ? stageOutboundHandoffFiles({
+            attachments,
+            files: validatedHandoffFiles,
+            targetBotId: targetBot.id,
+            callerBotName,
+            principalId: callerScope.principalId,
+          })
+        : [];
+    let childRun: Run;
+    try {
+      childRun = runs.start({
+        requestId: `async-task:${digest(key)}`,
+        trigger: 'object_call',
+        executor: childRef,
+        target: { sessionId: callSessionId },
+        input: { text: parsed.request },
+        ...(stagedHandoff.length > 0 ? { inputRefs: stagedHandoff.map((m) => m.id) } : {}),
+        parentRunId: run.id,
+        detachFromParent: true,
+        origin: propagatedOrigin,
+      });
+    } catch (err) {
+      if (stagedHandoff.length > 0 && attachments) {
+        cleanupUnboundHandoffFiles(attachments, targetBot.id, stagedHandoff);
+      }
+      throw err;
+    }
+    if (stagedHandoff.length > 0 && attachments) {
+      finalizeStagedHandoffFiles({
+        attachments,
+        targetBotId: targetBot.id,
+        staged: stagedHandoff,
+        acceptedInputRefs: childRun.request.inputRefs,
+        sessionId: callSessionId,
+        childRunId: childRun.id,
+      });
+    }
     const existingTask = store
       .list<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE)
       .find((row) => row.childRunId === childRun.id && row.parentBotId === callerBotId);
@@ -773,7 +917,7 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
  * Automatically writes an idempotent inline result card back into the parent conversation when
  * a background delegation run settles.
  */
-export function createBotTasksDomain(store: Store, runs: Runs, bots: Bots) {
+export function createBotTasksDomain(store: Store, runs: Runs, bots: Bots, attachments?: Attachments) {
   function settleRun(run: Run): void {
     if (run.request.trigger !== 'object_call' || !terminal.has(run.status)) return;
     const matches = store.list<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE).filter((row) => row.childRunId === run.id);
@@ -786,19 +930,40 @@ export function createBotTasksDomain(store: Store, runs: Runs, bots: Bots) {
 
     for (const task of matches) {
       const durationMs = Math.max(0, endedAt - task.createdAt);
+      const taskScopeKey = task.callerScopeKey ?? deriveLegacyTaskScopeKey(task, runs);
+      const allowHostAttachmentPaths = taskScopeKey === 'owner';
+      const mirrored =
+        run.status === 'succeeded' || run.status === 'partial'
+          ? mirrorChildDeliverablesToCaller({
+              store,
+              attachments,
+              childRunId: task.childRunId,
+              callerBotId: task.parentBotId,
+              callerSessionId: task.parentSessionId,
+              principalId: task.ownerPrincipalId ?? OWNER_PRINCIPAL_ID,
+              allowHostAttachmentPaths,
+            })
+          : { artifacts: [] as DelegationArtifactSummary[], mirroredMetas: [] };
+      const artifacts = mirrored.artifacts.length > 0 ? mirrored.artifacts : task.artifacts;
+
       let reportedToSession = task.reportedToSession === true;
       if (task.parentSessionId && !reportedToSession) {
-        bots.appendDelegationResult(task.parentBotId, task.parentSessionId, {
-          taskId: task.id,
-          childRunId: task.childRunId,
-          targetBotId: task.targetBotId,
-          targetBotName: task.targetBotName,
-          status: run.status,
-          requestSummary: task.requestSummary,
-          ...(resultExcerpt ? { resultExcerpt } : {}),
-          durationMs,
-          ...(error ? { error } : {}),
-        });
+        bots.appendDelegationResult(
+          task.parentBotId,
+          task.parentSessionId,
+          {
+            taskId: task.id,
+            childRunId: task.childRunId,
+            targetBotId: task.targetBotId,
+            targetBotName: task.targetBotName,
+            status: run.status,
+            requestSummary: task.requestSummary,
+            ...(resultExcerpt ? { resultExcerpt } : {}),
+            durationMs,
+            ...(error ? { error } : {}),
+          },
+          mirrored.mirroredMetas.length > 0 ? mirrored.mirroredMetas : undefined,
+        );
         reportedToSession = true;
       }
       let wakeupRunId = task.wakeupRunId;
@@ -836,13 +1001,19 @@ export function createBotTasksDomain(store: Store, runs: Runs, bots: Bots) {
             run.status === 'succeeded'
               ? fullOutput || '(completed with no text output)'
               : error || fullOutput || `Task ended with status: ${run.status}`;
+          const artifactNote =
+            artifacts && artifacts.length > 0
+              ? `\nDeliverable artifacts produced (read-only):\n${artifacts
+                  .map((a) => `- ${a.name} (${a.bytes} B)${a.readablePath ? ` -> ${a.readablePath}` : ''}`)
+                  .join('\n')}`
+              : '';
           const siblingNote =
             remainingSiblings > 0
               ? `\nNote: ${remainingSiblings} other background task(s) are still running in this conversation; summarize what is ready now without inventing pending results.`
               : '';
           const wakeupInstruction =
             `Background task "${task.requestSummary}" delegated to ${task.targetBotName} has finished (status: ${run.status}).\n\n` +
-            `Result:\n${outcomeBody}${siblingNote}\n\n` +
+            `Result:\n${outcomeBody}${artifactNote}${siblingNote}\n\n` +
             'Synthesize this result concisely for the user in this conversation and note any relevant next steps.';
           try {
             const wakeupRun = runs.start({
@@ -876,6 +1047,7 @@ export function createBotTasksDomain(store: Store, runs: Runs, bots: Bots) {
         endedAt,
         durationMs,
         ...(resultExcerpt ? { resultExcerpt } : {}),
+        ...(artifacts && artifacts.length > 0 ? { artifacts } : {}),
         ...(error ? { error } : {}),
         ...(reportedToSession ? { reportedToSession: true } : {}),
         ...(wakeupRunId ? { wakeupRunId } : {}),

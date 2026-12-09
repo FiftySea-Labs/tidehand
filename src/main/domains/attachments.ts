@@ -372,7 +372,7 @@ export function createAttachments(store: Store, root?: string, assertOwner?: (ow
 
   function updateMetadata(
     attachmentId: string,
-    patch: Partial<Pick<AttachmentMeta, 'sessionId' | 'groupChatId' | 'messageId' | 'origin' | 'caption'>>,
+    patch: Partial<Pick<AttachmentMeta, 'sessionId' | 'groupChatId' | 'messageId' | 'runId' | 'origin' | 'caption'>>,
   ): AttachmentMeta | undefined {
     const existing = store.get<AttachmentMeta>('attachments', attachmentId);
     if (!existing) return undefined;
@@ -381,6 +381,7 @@ export function createAttachments(store: Store, root?: string, assertOwner?: (ow
       ...(patch.sessionId !== undefined ? { sessionId: patch.sessionId } : {}),
       ...(patch.groupChatId !== undefined ? { groupChatId: patch.groupChatId } : {}),
       ...(patch.messageId !== undefined ? { messageId: patch.messageId } : {}),
+      ...(patch.runId !== undefined ? { runId: patch.runId } : {}),
       ...(patch.origin !== undefined ? { origin: patch.origin } : {}),
       ...(patch.caption !== undefined ? { caption: patch.caption } : {}),
     };

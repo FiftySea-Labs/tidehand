@@ -376,6 +376,60 @@ export function queryRunsForBot(store: Store, botId: string): Run[] {
   });
 }
 
+/** Queries the most recent runs for a single BOT executor with a bounded limit. */
+export function queryRecentRunsForBot(store: Store, botId: string, limit = 6): Run[] {
+  const capped = Math.max(1, Math.min(50, limit));
+  return executeIndexedQuery<Run>(store, {
+    scope: STORE_TABLES.runs,
+    where: [
+      { op: 'eq', path: 'request.executor.kind', value: 'bot', sqlLiteral: true },
+      { op: 'eq', path: 'request.executor.id', value: botId },
+    ],
+    orderBy: [{ path: 'createdAt', dir: 'DESC' }],
+    limit: capped,
+  });
+}
+
+const ACTIVE_RUN_STATUSES = [
+  'queued',
+  'preparing',
+  'dispatching',
+  'running',
+  'waiting_approval',
+  'waiting_input',
+  'cancelling',
+] as const;
+
+/**
+ * Queries all currently non-terminal runs via per-status equality seeks on
+ * `idx_records_runs_status_created` (avoiding SQLite `IN (...) ORDER BY` full-scope
+ * scans and `TEMP B-TREE` sorts on large `runs` tables).
+ */
+export function queryActiveRuns(store: Store): Run[] {
+  const results: Run[] = [];
+  for (const status of ACTIVE_RUN_STATUSES) {
+    const rows = executeIndexedQuery<Run>(store, {
+      scope: STORE_TABLES.runs,
+      where: [{ op: 'eq', path: 'status', value: status, sqlLiteral: true }],
+      orderBy: [{ path: 'createdAt', dir: 'DESC' }],
+    });
+    if (rows.length > 0) results.push(...rows);
+  }
+  results.sort((a, b) => b.createdAt - a.createdAt);
+  return results;
+}
+
+/** Queries mirrored attachments already staged for `(botId, runId)` with SQLite-side filtering. */
+export function queryMirroredAttachmentsForRun<T extends Item>(store: Store, botId: string, runId: string): T[] {
+  return executeIndexedQuery<T>(store, {
+    scope: STORE_TABLES.attachments,
+    where: [
+      { op: 'eq', path: 'botId', value: botId },
+      { op: 'eq', path: 'runId', value: runId },
+    ],
+  });
+}
+
 /** Queries runs triggered by group messages for one group chat ordered descending by `createdAt`. */
 export function queryRunsForGroupChat(store: Store, groupChatId: string): Run[] {
   return executeIndexedQuery<Run>(store, {
