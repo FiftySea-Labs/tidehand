@@ -746,6 +746,8 @@ export function createCoreHost(
     remoteEventBus.emitRunEvent(event.runId, event.seq, event.type, event.payload);
     if (run.request.trigger === 'group_message' && run.request.target.groupChatId && event.type === 'settled') {
       remoteEventBus.emitGroupSessionsChanged(run.request.target.groupChatId, run.request.target.groupSessionId);
+    } else if (run.request.executor.kind === 'bot' && event.type === 'steer_injected') {
+      remoteEventBus.emitBotSessionsChanged(run.request.executor.id, run.request.target.sessionId);
     } else if (run.request.executor.kind === 'bot' && event.type === 'settled') {
       remoteEventBus.emitBotSessionsChanged(run.request.executor.id, run.request.target.sessionId);
       if (run.request.trigger === 'object_call' && run.request.origin?.asyncTask === true) {

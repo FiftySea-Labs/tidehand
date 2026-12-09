@@ -6,6 +6,7 @@ import { createLogger, getLogContext, withLogContext, withoutLogContext } from '
 import { redactText } from '../../diagnostics/redact';
 
 const log = createLogger('models:acp');
+const PROMPT_STEER_ACK_WINDOW_MS = 500;
 import {
   collectSuppressedExternalMcpPatterns,
   evaluateCapabilityRoutingPolicy,
@@ -745,17 +746,63 @@ export async function executeAcpTurn(
 
       if (capabilities.explicitSteer || capabilities.promptSteer) {
         input.onSteerReady?.(async (steered) => {
-          if (input.signal.aborted || !activeSessionId) return false;
+          if (
+            input.signal.aborted ||
+            !activeSessionId ||
+            !activeClient.isAlive() ||
+            permissionGate.hasPendingRequests()
+          ) {
+            return false;
+          }
           const payload = [{ type: 'text', text: wrapPromptEnvelope([steered]) }];
           if (capabilities.explicitSteer) {
             await activeClient.call('_session/steering', { sessionId: activeSessionId, prompt: payload }, 15_000);
             return true;
           }
           if (capabilities.promptSteer) {
-            void activeClient
-              .call('session/prompt', { sessionId: activeSessionId, prompt: payload }, 120_000)
-              .catch(() => {});
-            return true;
+            const steerCall = activeClient.call(
+              'session/prompt',
+              { sessionId: activeSessionId, prompt: payload },
+              120_000,
+            );
+            let ackTimer: ReturnType<typeof setTimeout> | undefined;
+            let onAbort: (() => void) | undefined;
+            let ackSettled = false;
+            try {
+              return await Promise.race([
+                steerCall.then(
+                  () => true,
+                  (error) => {
+                    log.warn(
+                      ackSettled
+                        ? 'ACP promptSteer RPC settled with error after ack window'
+                        : 'ACP promptSteer RPC rejected; falling back to queue',
+                      {
+                        sessionId: activeSessionId,
+                        error: error instanceof Error ? error.message : String(error),
+                      },
+                    );
+                    return false;
+                  },
+                ),
+                new Promise<boolean>((resolve) => {
+                  onAbort = () => resolve(false);
+                  if (input.signal.aborted) {
+                    resolve(false);
+                    return;
+                  }
+                  input.signal.addEventListener('abort', onAbort, { once: true });
+                  ackTimer = setTimeout(() => {
+                    const accepted = activeClient.isAlive() && !input.signal.aborted;
+                    if (accepted) ackSettled = true;
+                    resolve(accepted);
+                  }, PROMPT_STEER_ACK_WINDOW_MS);
+                }),
+              ]);
+            } finally {
+              if (ackTimer !== undefined) clearTimeout(ackTimer);
+              if (onAbort) input.signal.removeEventListener('abort', onAbort);
+            }
           }
           return false;
         });

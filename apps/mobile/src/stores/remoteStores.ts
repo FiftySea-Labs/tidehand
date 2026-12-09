@@ -136,6 +136,69 @@ export interface DerivedRunIndexes {
   activeBotIds: ReadonlySet<string>;
 }
 
+function runStreamPriority(status: string | undefined): number {
+  if (
+    status === 'running' ||
+    status === 'waiting_approval' ||
+    status === 'waiting_input' ||
+    status === 'dispatching' ||
+    status === 'preparing' ||
+    status === 'cancelling'
+  ) {
+    return 2;
+  }
+  if (status === 'queued') return 1;
+  return 0;
+}
+
+function shouldReplaceIndexedRun(
+  existing: MobileActiveRunStream | undefined,
+  candidate: MobileActiveRunStream,
+): boolean {
+  if (!existing) return true;
+  const existingRank = runStreamPriority(existing.status);
+  const candidateRank = runStreamPriority(candidate.status);
+  if (candidateRank !== existingRank) return candidateRank > existingRank;
+  const existingStart = existing.startedAt;
+  const candidateStart = candidate.startedAt;
+  if (typeof existingStart === 'number' && typeof candidateStart === 'number' && candidateStart !== existingStart) {
+    return candidateStart < existingStart;
+  }
+  if (typeof candidateStart === 'number' && typeof existingStart !== 'number') {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Appends a steered user message into the local session message list immediately after
+ * `runs.steerActive` confirms live delivery, deduplicating by message ID or `requestId`.
+ */
+export function appendOptimisticSteeredMessage(
+  existing: readonly MobileChatMessage[],
+  params: {
+    messageId?: string;
+    requestId: string;
+    text: string;
+    runId?: string;
+    createdAt?: number;
+  },
+): MobileChatMessage[] {
+  const id = params.messageId?.trim() || `local-steer-${params.requestId}`;
+  if (existing.some((m) => m.id === id || (m.requestId && m.requestId === params.requestId))) {
+    return existing as MobileChatMessage[];
+  }
+  const message: MobileChatMessage = {
+    id,
+    role: 'user',
+    text: params.text,
+    createdAt: params.createdAt ?? Date.now(),
+    requestId: params.requestId,
+    ...(params.runId ? { runId: params.runId } : {}),
+  };
+  return [...existing, message];
+}
+
 /**
  * Derives session/group/flow run lookup tables while preserving previous references
  * for untouched slices so unrelated screens do not re-render during active streaming.
@@ -154,7 +217,9 @@ export function deriveRunIndexes(
     const stream = activeRuns[runId];
     if (!stream) continue;
     if (target.kind === 'bot') {
-      bySession[target.sessionId] = stream;
+      if (shouldReplaceIndexedRun(bySession[target.sessionId], stream)) {
+        bySession[target.sessionId] = stream;
+      }
       if (isRunStatusActive(stream.status)) botIds.add(target.botId);
     } else if (target.kind === 'group') {
       if (isRunStatusActive(stream.status)) {
@@ -164,7 +229,9 @@ export function deriveRunIndexes(
         if (target.botId) botIds.add(target.botId);
       }
     } else {
-      byFlow[target.flowId] = stream;
+      if (shouldReplaceIndexedRun(byFlow[target.flowId], stream)) {
+        byFlow[target.flowId] = stream;
+      }
     }
   }
 

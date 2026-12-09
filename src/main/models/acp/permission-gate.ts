@@ -123,6 +123,7 @@ export type AcpPermissionGate = {
   handleRequest(method: string, params: Data, id?: string | number): Promise<Data>;
   observeToolCall(update: Data): void;
   getRejectedPermissions(): readonly RejectedAcpPermission[];
+  hasPendingRequests(): boolean;
   cancelRequest(requestId: string | number): void;
   dispose(): void;
 };
@@ -559,6 +560,7 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
       (options.executionProfile?.readOnlyDirs ? [...options.executionProfile.readOnlyDirs] : undefined),
   });
   const pendingRequests = new Map<string, AbortController>();
+  let pendingCount = 0;
   const observedToolCalls = new Map<string, ObservedAcpToolCall>();
   const rejectedPermissions: RejectedAcpPermission[] = [];
   const disallowedNativeSet = new Set((options.disallowedNativeTools ?? []).map((name) => name.trim().toLowerCase()));
@@ -654,10 +656,14 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
     getRejectedPermissions() {
       return rejectedPermissions;
     },
+    hasPendingRequests() {
+      return pendingCount > 0;
+    },
     async handleRequest(method: string, params: Data, id?: string | number): Promise<Data> {
       const reqKey = id !== undefined ? String(id) : undefined;
       const localAbort = new AbortController();
       if (reqKey) pendingRequests.set(reqKey, localAbort);
+      pendingCount += 1;
 
       try {
         if (method === 'session/request_permission') {
@@ -921,6 +927,7 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
 
         throw new HostError('MODEL_TOOL_DENIED');
       } finally {
+        pendingCount = Math.max(0, pendingCount - 1);
         if (reqKey) pendingRequests.delete(reqKey);
       }
     },
