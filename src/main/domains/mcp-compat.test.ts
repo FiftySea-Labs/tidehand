@@ -1,11 +1,17 @@
-import { deepEqual, equal, ok, rejects } from 'node:assert/strict';
+import { deepEqual, equal, match, ok, rejects } from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
 import { HostError, type Data, type Execution, type Item, type Run, type Runs, type Store } from '../../shared/host';
 import { createDomains } from './index';
 import type { DomainSecrets } from './mcp';
-import { normalizeToolDescription, normalizeToolInputSchema, validateToolArguments } from './mcp-schema';
+import {
+  coerceToolArguments,
+  normalizeAndValidateToolArguments,
+  normalizeToolDescription,
+  normalizeToolInputSchema,
+  validateToolArguments,
+} from './mcp-schema';
 
 function createTestWorkspace() {
   let records = new Map<string, Map<string, Item>>();
@@ -572,6 +578,345 @@ test('initialize falls back across protocol versions on HTTP 400 and accepts 202
         error.details?.toolName === 'broken_tool' &&
         error.details?.reason === 'non_object_root',
     );
+  } finally {
+    ctx.domains.close();
+    mockServer.closeAllConnections?.();
+    mockServer.close();
+  }
+});
+
+test('MCP anyOf/oneOf schema reports exact offending field and safely coerces unambiguous stringified scalars', async () => {
+  const notionQuerySchema = normalizeToolInputSchema(
+    {
+      type: 'object',
+      required: ['data'],
+      properties: {
+        data: {
+          anyOf: [
+            {
+              type: 'object',
+              additionalProperties: false,
+              required: ['data_source_urls', 'query'],
+              properties: {
+                mode: { type: 'string', enum: ['sql'] },
+                data_source_urls: { type: 'array', items: { type: 'string' } },
+                query: { type: 'string' },
+              },
+            },
+            {
+              type: 'object',
+              additionalProperties: false,
+              required: ['mode', 'view_url'],
+              properties: {
+                mode: { type: 'string', enum: ['view'] },
+                view_url: { type: 'string' },
+                page_size: { type: 'integer', minimum: 1, maximum: 100 },
+              },
+            },
+            {
+              type: 'object',
+              additionalProperties: false,
+              required: ['mode', 'data_source_url'],
+              properties: {
+                mode: { type: 'string', enum: ['rows'] },
+                data_source_url: { type: 'string' },
+                limit: { type: 'integer', minimum: 1, maximum: 100 },
+                include_archived: { type: 'boolean' },
+              },
+            },
+          ],
+        },
+        ratio: { type: 'number' },
+        flexible: { type: ['string', 'integer'] },
+        unionStringOrInt: { anyOf: [{ type: 'string' }, { type: 'integer' }] },
+      },
+    },
+    'notion-query-data-sources',
+  );
+
+  // 1. Safe coercion normalizes MiniMax-style stringified integers/numbers/booleans without mutating input.
+  const rawInput = {
+    data: {
+      mode: 'rows',
+      data_source_url: 'collection://00000000-0000-0000-0000-000000000001',
+      limit: '60',
+      include_archived: 'false',
+    },
+    ratio: '0.75',
+    flexible: '42',
+    unionStringOrInt: '99',
+  };
+  const normalized = normalizeAndValidateToolArguments(rawInput, notionQuerySchema);
+  equal((normalized.data as Record<string, unknown>).limit, 60);
+  equal((normalized.data as Record<string, unknown>).include_archived, false);
+  equal(normalized.ratio, 0.75);
+  // String-allowed fields MUST NOT be coerced.
+  equal(normalized.flexible, '42');
+  equal(normalized.unionStringOrInt, '99');
+  // Original caller object MUST remain unmutated.
+  equal(rawInput.data.limit, '60');
+
+  // 2. Leading-zero codes, unsafe integers, and non-numeric strings are NEVER coerced and report exact `data.limit`.
+  for (const badLimit of ['abc', '007', '9007199254740993']) {
+    let caught: HostError | undefined;
+    try {
+      normalizeAndValidateToolArguments(
+        { data: { mode: 'rows', data_source_url: 'collection://abc', limit: badLimit } },
+        notionQuerySchema,
+      );
+    } catch (err) {
+      if (err instanceof HostError) caught = err;
+    }
+    ok(caught, `limit=${badLimit} must fail validation`);
+    equal(caught.code, 'MCP_INVALID_TOOL_INPUT');
+    equal(caught.details?.field, 'data.limit');
+    match(String(caught.details?.reason), /Expected integer \(received string\)/);
+  }
+
+  // 3. Direct validateToolArguments (without coercion) also pinpoints `data.limit` inside `anyOf`.
+  let uncoercedErr: HostError | undefined;
+  try {
+    validateToolArguments(
+      { data: { mode: 'rows', data_source_url: 'collection://abc', limit: '60' } },
+      notionQuerySchema,
+    );
+  } catch (err) {
+    if (err instanceof HostError) uncoercedErr = err;
+  }
+  ok(uncoercedErr);
+  equal(uncoercedErr.details?.field, 'data.limit');
+  match(String(uncoercedErr.details?.reason), /Expected integer \(received string\)/);
+
+  // 4. Out-of-range coerced string still fails with exact field path (`data.limit`).
+  let outOfRangeErr: HostError | undefined;
+  try {
+    normalizeAndValidateToolArguments(
+      { data: { mode: 'rows', data_source_url: 'collection://abc', limit: '999' } },
+      notionQuerySchema,
+    );
+  } catch (err) {
+    if (err instanceof HostError) outOfRangeErr = err;
+  }
+  ok(outOfRangeErr);
+  equal(outOfRangeErr.details?.field, 'data.limit');
+
+  // 5. coerceToolArguments preserves non-object values cleanly and does not coerce string-enum fields.
+  const enumSchema = { type: 'object', properties: { code: { type: 'integer', enum: [1, 2] } } };
+  deepEqual(coerceToolArguments({ code: '2' }, enumSchema), { code: 2 });
+  deepEqual(coerceToolArguments({ code: '3' }, enumSchema), { code: '3' });
+
+  // 5b. Discriminator typo (`mode: "row"`) reports `data.mode` rather than blaming an unrelated branch's required field.
+  let typoErr: HostError | undefined;
+  try {
+    validateToolArguments(
+      { data: { mode: 'row', data_source_url: 'collection://00000000-0000-0000-0000-000000000001' } },
+      notionQuerySchema,
+    );
+  } catch (err) {
+    if (err instanceof HostError) typoErr = err;
+  }
+  ok(typoErr);
+  equal(typoErr.details?.field, 'data.mode');
+
+  // 5c. Completely unrelated object falls back cleanly to union-level error instead of blaming a negative-score branch.
+  let unrelatedErr: HostError | undefined;
+  try {
+    validateToolArguments({ data: { foo: 1 } }, notionQuerySchema);
+  } catch (err) {
+    if (err instanceof HostError) unrelatedErr = err;
+  }
+  ok(unrelatedErr);
+  equal(unrelatedErr.details?.field, 'data');
+  match(String(unrelatedErr.details?.reason), /Value did not match any allowed schema variant/);
+
+  // 5d. Ambiguous `oneOf` coercion MUST stay fail-closed instead of guessing branch order.
+  const ambiguousOneOfSchema = {
+    type: 'object',
+    oneOf: [
+      { type: 'object', required: ['a', 'b'], properties: { a: { type: 'integer' }, b: { type: 'string' } } },
+      { type: 'object', required: ['a', 'b'], properties: { a: { type: 'string' }, b: { type: 'integer' } } },
+    ],
+  };
+  let ambiguousErr: HostError | undefined;
+  try {
+    normalizeAndValidateToolArguments({ a: '1', b: '2' }, ambiguousOneOfSchema);
+  } catch (err) {
+    if (err instanceof HostError) ambiguousErr = err;
+  }
+  ok(ambiguousErr);
+  equal(ambiguousErr.code, 'MCP_INVALID_TOOL_INPUT');
+
+  // 5e. Parent/union schemas allowing `'string'` MUST NOT coerce a failing string into an integer.
+  const stringUnionSchema = {
+    type: 'object',
+    properties: {
+      code: {
+        type: ['string', 'integer'],
+        anyOf: [{ type: 'string', minLength: 4 }, { type: 'integer' }],
+      },
+    },
+  };
+  let stringUnionErr: HostError | undefined;
+  try {
+    normalizeAndValidateToolArguments({ code: '42' }, stringUnionSchema);
+  } catch (err) {
+    if (err instanceof HostError) stringUnionErr = err;
+  }
+  ok(stringUnionErr);
+  equal(stringUnionErr.code, 'MCP_INVALID_TOOL_INPUT');
+
+  // 5f. `allOf`-in-`anyOf` branch scoring traverses `allOf` + `$ref` cleanly.
+  const allOfInAnyOfSchema = {
+    type: 'object',
+    $defs: {
+      Base: { type: 'object', properties: { trace: { type: 'string' } } },
+    },
+    properties: {
+      data: {
+        anyOf: [
+          {
+            allOf: [
+              { $ref: '#/$defs/Base' },
+              {
+                type: 'object',
+                required: ['mode', 'query_sql'],
+                properties: { mode: { const: 'sql' }, query_sql: { type: 'string' } },
+              },
+            ],
+          },
+          {
+            allOf: [
+              { $ref: '#/$defs/Base' },
+              {
+                type: 'object',
+                required: ['mode', 'top'],
+                properties: { mode: { const: 'rows' }, top: { type: 'integer' } },
+              },
+            ],
+          },
+        ],
+      },
+    },
+  };
+  let allOfErr: HostError | undefined;
+  try {
+    validateToolArguments({ data: { mode: 'rows', top: 'abc' } }, allOfInAnyOfSchema);
+  } catch (err) {
+    if (err instanceof HostError) allOfErr = err;
+  }
+  ok(allOfErr);
+  equal(allOfErr.details?.field, 'data.top');
+  match(String(allOfErr.details?.reason), /Expected integer \(received string\)/);
+
+  // 6. End-to-end HTTP MCP `tools/call` forwards coerced numeric arguments to upstream server.
+  let receivedUpstreamArgs: unknown;
+  const mockServer = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    const body = chunks.length ? (JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>) : {};
+    const method = body.method;
+    if (method === 'initialize') {
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: body.id,
+          result: {
+            protocolVersion: '2025-11-25',
+            capabilities: { tools: {} },
+            serverInfo: { name: 'mock', version: '1.0' },
+          },
+        }),
+      );
+      return;
+    }
+    if (method === 'notifications/initialized') {
+      res.writeHead(202).end();
+      return;
+    }
+    if (method === 'tools/list') {
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: body.id,
+          result: {
+            tools: [
+              {
+                name: 'notion-query-data-sources',
+                description: 'Query rows',
+                inputSchema: notionQuerySchema,
+              },
+            ],
+          },
+        }),
+      );
+      return;
+    }
+    if (method === 'tools/call') {
+      const params = (body.params ?? {}) as Record<string, unknown>;
+      receivedUpstreamArgs = params.arguments;
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: body.id,
+          result: { content: [{ type: 'text', text: '{"ok":true}' }] },
+        }),
+      );
+      return;
+    }
+    res.writeHead(404).end();
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    mockServer.once('error', reject);
+    mockServer.listen(0, '127.0.0.1', () => resolve());
+  });
+  const addr = mockServer.address();
+  ok(addr && typeof addr !== 'string');
+  const ctx = createTestWorkspace();
+  try {
+    const bot = await ctx.invoke<Item>('bots.save', {
+      name: 'Notion Reader',
+      role: 'Reads Notion',
+      instructions: 'Query Notion',
+    });
+    const saved = await ctx.invoke<Item & { version: number }>('tools.save', {
+      transport: 'http',
+      name: 'Notion Coerce Mock',
+      url: `http://127.0.0.1:${addr.port}/mcp`,
+      authKind: 'none',
+    });
+    const ready = await ctx.invoke<Item & { tools: Array<{ name: string; qualifiedName: string }> }>(
+      'tools.testConnection',
+      { serverId: saved.id, expectedVersion: saved.version },
+    );
+    const queryTool = ready.tools.find((t) => t.name === 'notion-query-data-sources');
+    ok(queryTool);
+    await ctx.invoke('tools.bindServer', { serverId: ready.id, executor: { kind: 'bot', id: bot.id }, access: 'read' });
+    const sent = await ctx.invoke<{ runId: string }>('conversations.send', {
+      botId: bot.id,
+      requestId: 'notion-coerce-call',
+      text: 'Query rows',
+    });
+    const run = ctx.runs.get(sent.runId)!;
+    const prepared = await ctx.domains.prepare(run);
+    const execution: Execution = {
+      run,
+      prepared,
+      signal: new AbortController().signal,
+      attempt: () => 'attempt-coerce',
+      phase() {},
+      delta() {},
+      callTool: async () => undefined,
+      async ask() {
+        return { decision: 'allow' };
+      },
+    };
+    await ctx.domains.callTool(execution, 'attempt-coerce', 'call-coerce-1', queryTool.qualifiedName, {
+      data: { mode: 'rows', data_source_url: 'collection://00000000-0000-0000-0000-000000000002', limit: '60' },
+    });
+    deepEqual(receivedUpstreamArgs, {
+      data: { mode: 'rows', data_source_url: 'collection://00000000-0000-0000-0000-000000000002', limit: 60 },
+    });
   } finally {
     ctx.domains.close();
     mockServer.closeAllConnections?.();

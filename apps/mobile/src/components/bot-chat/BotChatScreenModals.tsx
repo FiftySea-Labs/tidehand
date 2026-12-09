@@ -529,10 +529,10 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
           setActionMenuMsg(null);
           queueModalAfterDismiss(() => inputRef.current?.focus());
         }}
-        onRegenerate={(mid) => {
+        onRegenerate={(mid, rid) => {
           setActionMenuMsg(null);
-          if (!botId || !resolvedSessionId) return;
-          void retryBotMessage(botId, resolvedSessionId, mid).catch((err) =>
+          if (!botId || !resolvedSessionId || !rid) return;
+          void retryBotMessage(botId, resolvedSessionId, mid, rid).catch((err) =>
             flashNotice(formatRemoteErrorMessage(err, language)),
           );
         }}

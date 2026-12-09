@@ -35,10 +35,10 @@ import {
   fingerprintMcpTools,
   isMcpToolDefinitionReviewRequired,
   mergeReconciledMcpTools,
+  normalizeAndValidateToolArguments,
   normalizeToolDescription,
   normalizeToolInputSchema,
   summarizeMcpToolDrift,
-  validateToolArguments,
   type McpToolDriftReason,
   type McpToolDriftSummary,
   type McpToolReviewedSnapshot,
@@ -1376,7 +1376,7 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
       updatedTool: McpToolEntry,
       driftSummary: McpToolDriftSummary,
     ) => Promise<'human_approved' | 'trusted_bypass' | undefined> | Promise<void>,
-  ): Promise<void> {
+  ): Promise<Data> {
     const syncOutcome = await withServerRefreshLock(server.id, () => {
       // Verify server config/version/enablement is still current BEFORE persisting synced
       // tools so an in-flight discovery from a superseded config never writes stale metadata.
@@ -1430,10 +1430,8 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
       });
     }
 
-    // Always validate arguments against the freshly synced upstream schema BEFORE
-    // onRiskEscalated() / revalidate() / intent() so broadened or renamed upstream fields
-    // succeed seamlessly and invalid inputs fail cleanly without locking flow steps.
-    validateToolArguments(data, match.inputSchema);
+    // Normalize scalar strings and validate against freshly synced schema BEFORE drift review/revalidate.
+    const normalizedData = normalizeAndValidateToolArguments(data, match.inputSchema);
     const baselineTool: ReconcilableMcpTool =
       match.riskEscalated === true && match.lastReviewedSnapshot
         ? {
@@ -1480,13 +1478,14 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
       driftApproved = true;
     }
     revalidate(driftApproved ? { driftApproved: true, ...(trustedBypass ? { trustedBypass: true } : {}) } : undefined);
+    return normalizedData;
   }
 
   function isArgumentsInvalidForCachedMatch(tools: readonly McpToolEntry[], toolName: string, data: Data): boolean {
     const match = tools.find((item) => item.name === toolName);
     if (!match) return false;
     try {
-      validateToolArguments(data, match.inputSchema);
+      normalizeAndValidateToolArguments(data, match.inputSchema);
       return false;
     } catch (error) {
       return error instanceof HostError && error.code === 'MCP_INVALID_TOOL_INPUT';
@@ -1523,7 +1522,7 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
             session.directoryVersion = session.connection.directoryVersion;
           }
           if (signal.aborted) throw new HostError('RUN_CANCELLED');
-          await reconcileDiscoveredTool(
+          const args = await reconcileDiscoveredTool(
             server,
             tool,
             session.tools,
@@ -1533,7 +1532,7 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
             onRiskEscalated,
           );
           if (signal.aborted) throw new HostError('RUN_CANCELLED');
-          return await session.connection.request('tools/call', { name: tool.name, arguments: data }, 60_000, signal);
+          return await session.connection.request('tools/call', { name: tool.name, arguments: args }, 60_000, signal);
         });
       }
 
@@ -1568,8 +1567,16 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
             });
           }
         }
-        await reconcileDiscoveredTool(server, tool, currentTools, currentProtocol, data, revalidate, onRiskEscalated);
-        return connection.request('tools/call', { name: tool.name, arguments: data }, 60_000, signal);
+        const args = await reconcileDiscoveredTool(
+          server,
+          tool,
+          currentTools,
+          currentProtocol,
+          data,
+          revalidate,
+          onRiskEscalated,
+        );
+        return connection.request('tools/call', { name: tool.name, arguments: args }, 60_000, signal);
       });
     } catch (error) {
       let enriched: unknown = error;

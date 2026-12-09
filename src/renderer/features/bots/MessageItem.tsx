@@ -27,6 +27,7 @@ import { MarkdownContent } from '../../shared/execution/MarkdownContent';
 import { McpAppFrame } from '../../shared/execution/McpAppFrame';
 import { MessageSteps } from '../../shared/execution/MessageSteps';
 import { TurnChangesCard } from '../../shared/execution/TurnChangesCard';
+import { isDesktopBotMessageRetryable } from '../../shared/execution/failedTurnRecovery';
 import { MessageTriggerAttribution } from './MessageTriggerAttribution';
 import {
   isSpeechTtsSupported,
@@ -641,7 +642,7 @@ export function MessageItem(props: {
           >
             <Icon name="reply" size="md" />
           </button>
-          <Show when={props.message.runId && !props.busy && !props.archived}>
+          <Show when={isDesktopBotMessageRetryable(props.message, props.run) && !props.busy && !props.archived}>
             <button
               type="button"
               class="msg-action-btn"

@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Run } from '../../../shared/host';
-import { resolveDesktopFailedTurnEditableUserMessage, resolveDesktopFailedTurnScheduleId } from './failedTurnRecovery';
+import {
+  isDesktopBotMessageRetryable,
+  resolveDesktopFailedTurnEditableUserMessage,
+  resolveDesktopFailedTurnScheduleId,
+} from './failedTurnRecovery';
 
 function makeRun(overrides: Omit<Partial<Run>, 'request'> & { request?: Partial<Run['request']> } = {}): Run {
   const { request: reqOverrides, ...rest } = overrides;
@@ -130,4 +134,32 @@ test('resolveDesktopFailedTurnScheduleId extracts scheduleId strictly for schedu
     resolveDesktopFailedTurnScheduleId(makeRun({ request: { trigger: 'schedule', origin: {} } })),
     undefined,
   );
+});
+
+test('isDesktopBotMessageRetryable allows only interactive bot_message assistant turns with runId', () => {
+  assert.equal(
+    isDesktopBotMessageRetryable({ runId: 'run-chat' }, makeRun({ request: { trigger: 'bot_message' } })),
+    true,
+  );
+  assert.equal(isDesktopBotMessageRetryable({ runId: 'run-chat' }), true);
+  assert.equal(isDesktopBotMessageRetryable({ runId: undefined }), false);
+  assert.equal(
+    isDesktopBotMessageRetryable({ runId: 'run-trial' }, makeRun({ request: { trigger: 'schedule_trial' } })),
+    false,
+  );
+  assert.equal(
+    isDesktopBotMessageRetryable({ runId: 'run-sched', trigger: { kind: 'schedule', sourceId: 'sched-1' } }),
+    false,
+  );
+  assert.equal(
+    isDesktopBotMessageRetryable({ runId: 'run-proactive', trigger: { kind: 'proactive_heartbeat' } }),
+    false,
+  );
+  // Delegation wakeup turns carry trigger='bot_message' + origin.delegationWakeup=true and must never be retryable.
+  const wakeupRun = makeRun({ request: { trigger: 'bot_message', origin: { delegationWakeup: true } } });
+  assert.equal(
+    isDesktopBotMessageRetryable({ runId: 'run-wakeup', trigger: { kind: 'delegation_wakeup' } }, wakeupRun),
+    false,
+  );
+  assert.equal(isDesktopBotMessageRetryable({ runId: 'run-wakeup' }, wakeupRun), false);
 });

@@ -122,6 +122,20 @@ test('formatHostError maps known codes and categorizes unknown codes cleanly', (
   const unknown = formatHostError(new Error('opaque failure'), 'zh-CN');
   assert.equal(unknown.code, 'UNKNOWN');
   assert.ok(unknown.message.length > 0);
+
+  // Run retry / schedule / interruption codes map to explicit localized messages (not generic fallback).
+  const notRetryableZh = formatHostError('RUN_NOT_RETRYABLE', 'zh-CN');
+  assert.ok(notRetryableZh.message.includes('不支持直接重试'));
+  const notRetryableEn = formatHostError('RUN_NOT_RETRYABLE', 'en');
+  assert.ok(notRetryableEn.message.toLowerCase().includes('cannot be retried'));
+
+  const schedNotFoundZh = formatHostError('SCHEDULE_NOT_FOUND', 'zh-CN');
+  assert.ok(schedNotFoundZh.message.includes('定时任务'));
+
+  const appInterruptedZh = formatHostError('APP_INTERRUPTED', 'zh-CN');
+  assert.ok(appInterruptedZh.message.includes('关闭或重启'));
+  const appInterruptedEn = formatHostError('APP_INTERRUPTED', 'en');
+  assert.ok(appInterruptedEn.message.toLowerCase().includes('closed or restarted'));
 });
 
 test('surface catalogs maintain exact en/zh-CN key parity and isolation', () => {

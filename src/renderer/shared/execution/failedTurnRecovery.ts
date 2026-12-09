@@ -1,3 +1,4 @@
+import { normalizeMessageTriggerMeta } from '@tidehand/remote-protocol';
 import type { Run } from '../../../shared/host';
 
 export interface TranscriptMessageLike {
@@ -5,6 +6,25 @@ export interface TranscriptMessageLike {
   role: string;
   text: string;
   runId?: string;
+  trigger?: unknown;
+}
+
+/**
+ * Returns true when an assistant transcript message originated from an interactive
+ * `bot_message` turn and can be safely retried via `conversations.retry`.
+ * Automated turns (schedules, schedule trials, proactive runs, follow-ups, delegations)
+ * return false so the hover Retry action never hits `RUN_NOT_RETRYABLE`.
+ */
+export function isDesktopBotMessageRetryable(
+  message: Pick<TranscriptMessageLike, 'runId' | 'trigger'>,
+  run?: Pick<Run, 'request'>,
+): boolean {
+  if (!message.runId?.trim()) return false;
+  if (normalizeMessageTriggerMeta(message.trigger) !== undefined) return false;
+  if (run) {
+    return run.request.trigger === 'bot_message' && run.request.origin?.delegationWakeup !== true;
+  }
+  return true;
 }
 
 /**

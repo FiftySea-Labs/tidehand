@@ -1148,6 +1148,7 @@ export function createBots(
       const original = runs.get(text(input.runId, 'runId', 200));
       if (
         original?.request.trigger !== 'bot_message' ||
+        original.request.origin?.delegationWakeup === true ||
         !terminal.has(original.status) ||
         !original.request.target.sessionId
       )

@@ -6,6 +6,7 @@ import { tMobile, type MobileLanguage } from '../../i18n';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import { renderMobileMentionText } from '../groups/groupChatStore';
 import type { MobileChatMessage } from './botChatStore';
+import { canRegenerateMobileAssistantMessage } from './failedTurnRecovery';
 import { botChatScreenStyles as styles } from './botChatScreenStyles';
 
 export interface BotMessageActionSheetProps {
@@ -23,7 +24,7 @@ export interface BotMessageActionSheetProps {
   onCopied: () => void;
   onQuoteReply: (payload: { id: string; text: string; imageUri?: string; imageName?: string }) => void;
   onEditResend: (msg: MobileChatMessage) => void;
-  onRegenerate: (messageId: string) => void;
+  onRegenerate: (messageId: string, runId: string) => void;
   onInspectRun: (runId: string) => void;
   onForkHere: (messageId: string) => void;
   onAskSideQuestion: (msg: MobileChatMessage) => void;
@@ -93,8 +94,15 @@ export function BotMessageActionSheet(props: BotMessageActionSheetProps) {
           </Pressable>
         ) : null}
 
-        {!isOutboxMessage && props.canChat && menuMsg?.role === 'assistant' && props.hasBotAndSession ? (
-          <Pressable onPress={() => props.onRegenerate(menuMsg.id)} style={[styles.sheetRow, rowBorderStyle]}>
+        {!isOutboxMessage &&
+        props.canChat &&
+        !props.isStreaming &&
+        canRegenerateMobileAssistantMessage(menuMsg) &&
+        props.hasBotAndSession ? (
+          <Pressable
+            onPress={() => props.onRegenerate(menuMsg!.id, menuMsg!.runId!)}
+            style={[styles.sheetRow, rowBorderStyle]}
+          >
             <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
               {tMobile(props.language, 'mobile.bots.regenerate')}
             </Text>

@@ -143,6 +143,9 @@ export const enErrors = defineMessages('errors', {
   'errors.host.MODEL_TOOLS_UNVERIFIED': 'Tool calling is not verified or declared for this model/engine.',
   'errors.host.RUN_NEEDS_VERIFICATION':
     'The previous run outcome is uncertain. Verify it before retrying with another source.',
+  'errors.host.RUN_NOT_RETRYABLE': 'This run type cannot be retried directly from here.',
+  'errors.host.SCHEDULE_NOT_FOUND': 'This schedule rule no longer exists.',
+  'errors.host.APP_INTERRUPTED': 'The run was interrupted because TideHand closed or restarted before it finished.',
   'errors.host.RUN_CANCELLED': 'This run was cancelled.',
   'errors.host.MODEL_HANDOFF_REQUIRED': 'Using this source requires approval for this run.',
   'errors.host.MODEL_CONFIRM_CREDENTIALS': 'Enter credentials for the new endpoint, or clear the stored credentials.',
