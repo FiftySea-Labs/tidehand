@@ -728,7 +728,7 @@ export function createAttachments(store: Store, root?: string, assertOwner?: (ow
           truncated: unified.truncated ?? truncated,
         };
       }
-      if ((meta.kind === 'image' || meta.kind === 'pdf') && bytes.length <= MAX_PREVIEW_BYTES) {
+      if (meta.kind === 'image' && bytes.length <= MAX_PREVIEW_BYTES) {
         return {
           ...unified,
           meta,

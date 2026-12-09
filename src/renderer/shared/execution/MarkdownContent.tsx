@@ -7,6 +7,7 @@ import type { ShjLanguage } from '@speed-highlight/core';
 import type { ObjectRef } from '../../../shared/host';
 import { invoke } from '../../app/host';
 import { go, normalizeDesktopNavigationTarget } from '../../app/navigation';
+import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
 import { useResolvedTheme } from '../../theme/context';
 import { IconButton, Modal } from '../../ui/components';
@@ -399,6 +400,7 @@ export function MarkdownContent(props: {
   onNotice?: (text: string) => void;
 }) {
   const { remoteChatContentEnabled, t } = usePreferences();
+  const remote = useRemoteContext();
   const [expandedLong, setExpandedLong] = createSignal(false);
   let rootRef: HTMLDivElement | undefined;
   const isVeryLong = () => !props.streaming && props.text.length > LONG_MESSAGE_COLLAPSE_CHARS && !expandedLong();
@@ -413,8 +415,9 @@ export function MarkdownContent(props: {
       owner: props.workspaceOwner,
       text: visibleText(),
       streaming: props.streaming,
+      isRemote: remote.isRemote(),
     }),
-    ({ owner, streaming }) => {
+    ({ owner, streaming, isRemote }) => {
       if (streaming || !owner || owner.kind !== 'bot' || !rootRef) return;
       const slots = Array.from(rootRef.querySelectorAll<HTMLElement>('.local-img-slot[data-local-img-path]'));
       if (slots.length === 0) return;
@@ -424,10 +427,24 @@ export function MarkdownContent(props: {
         const imgPath = slot.dataset.localImgPath;
         if (!imgPath) continue;
         slot.dataset.localImgHydrated = '1';
-        void invoke<{ url: string; name: string }>('previewProtocol.registerWorkspaceImage', {
-          owner,
-          path: imgPath,
-        })
+        const resolveUrl = async (): Promise<{ url: string; name: string }> => {
+          if (isRemote) {
+            const fetched = await invoke<{ name: string; mimeType: string; base64: string }>(
+              'remote.workspaceReadImage',
+              { botId: owner.id, relativePath: imgPath },
+            );
+            const registered = await invoke<{ url: string }>('previewProtocol.registerDataUrl', {
+              dataUrl: `data:${fetched.mimeType};base64,${fetched.base64}`,
+              name: fetched.name,
+            });
+            return { url: registered.url, name: fetched.name };
+          }
+          return invoke<{ url: string; name: string }>('previewProtocol.registerWorkspaceImage', {
+            owner,
+            path: imgPath,
+          });
+        };
+        void resolveUrl()
           .then((res) => {
             if (cancelled || !slot.isConnected) return;
             const img = document.createElement('img');

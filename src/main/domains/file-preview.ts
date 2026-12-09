@@ -13,6 +13,7 @@ export const MAX_THUMBNAIL_TEXT_PREVIEW_BYTES = 2 * 1024;
 export const MAX_THUMBNAIL_PDF_PREVIEW_BYTES = 4 * 1024 * 1024;
 export const MAX_REMOTE_INLINE_TEXT_PREVIEW_BYTES = 180 * 1024;
 export const MAX_INLINE_BINARY_PREVIEW_BYTES = 15 * 1024 * 1024;
+export const MAX_LOCAL_PDF_PREVIEW_BYTES = 30 * 1024 * 1024;
 export const MAX_REMOTE_INLINE_BINARY_PREVIEW_BYTES = 450 * 1024;
 export const MAX_OFFICE_PREVIEW_BYTES = 16 * 1024 * 1024;
 
@@ -127,6 +128,13 @@ export function buildUnifiedFilePreview(
   }
 
   if (category === 'pdf') {
+    // Local full-view PDFs stream via `tidehand-preview://` up to 30 MiB without serializing base64 over IPC.
+    if (!isRemote && !thumbnail) {
+      if (bytes.byteLength <= MAX_LOCAL_PDF_PREVIEW_BYTES) {
+        return { previewKind: 'pdf' };
+      }
+      return { previewKind: 'unsupported', reason: 'FILE_TOO_LARGE_FOR_PREVIEW' };
+    }
     const pdfLimit = thumbnail ? Math.min(maxBinaryBytes, MAX_THUMBNAIL_PDF_PREVIEW_BYTES) : maxBinaryBytes;
     if (bytes.byteLength <= pdfLimit) {
       return {

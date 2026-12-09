@@ -13,5 +13,7 @@ test('isStaticSvgMarkup allows pure vector markup and rejects scripts, handlers,
   assert.equal(isStaticSvgMarkup('<svg><foreignObject><div>hi</div></foreignObject></svg>'), false);
   assert.equal(isStaticSvgMarkup('<svg><image href="https://example.com/a.png"/></svg>'), false);
   assert.equal(isStaticSvgMarkup('<svg><a xlink:href="javascript:alert(1)">x</a></svg>'), false);
+  assert.equal(isStaticSvgMarkup('<svg viewBox="0 0 100 100"><rect width="10"'), false);
+  assert.equal(isStaticSvgMarkup('<svg viewBox="0 0 10 10" />'), true);
   assert.equal(isStaticSvgMarkup('<div>not svg</div>'), false);
 });

@@ -48,3 +48,19 @@ test('buildUnifiedFilePreview routes Markdown, HTML, JSON, and unsupported binar
   );
   assert.equal(bin.previewKind, 'unsupported');
 });
+
+test('buildUnifiedFilePreview keeps local PDFs up to 30 MiB previewable without base64 IPC overhead', () => {
+  const bigPdf = Buffer.alloc(16 * 1024 * 1024, 0x20);
+  bigPdf.write('%PDF-1.7\n', 0, 'ascii');
+  const local = buildUnifiedFilePreview({ name: 'report.pdf', mimeType: 'application/pdf' }, bigPdf, {
+    isRemote: false,
+  });
+  assert.equal(local.previewKind, 'pdf');
+  assert.equal(local.dataUrl, undefined);
+
+  const tooBig = Buffer.alloc(31 * 1024 * 1024, 0x20);
+  const rejected = buildUnifiedFilePreview({ name: 'huge.pdf', mimeType: 'application/pdf' }, tooBig, {
+    isRemote: false,
+  });
+  assert.equal(rejected.previewKind, 'unsupported');
+});

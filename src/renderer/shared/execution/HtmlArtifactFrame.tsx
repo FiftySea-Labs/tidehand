@@ -33,6 +33,7 @@ export function HtmlArtifactFrame(props: {
   const { t } = usePreferences();
   const { resolved: appearanceResolved, themeSignature } = useResolvedTheme();
   const [viewMode, setViewMode] = createSignal<'preview' | 'code'>(props.defaultView ?? 'preview');
+  const [userToggledView, setUserToggledView] = createSignal(false);
   const [height, setHeight] = createSignal(
     typeof props.initialHeight === 'number' && Number.isFinite(props.initialHeight)
       ? Math.max(MIN_HEIGHT, Math.min(MAX_HEIGHT, Math.round(props.initialHeight)))
@@ -73,6 +74,17 @@ export function HtmlArtifactFrame(props: {
       '*',
     );
   }
+
+  // Reset static SVG decode error on updated markup and promote completed static SVGs to preview unless user toggled.
+  createEffect(
+    () => ({ html: props.html, streaming: props.streaming, lang: props.lang }),
+    ({ html, streaming, lang }) => {
+      setStaticSvgError(false);
+      if (!streaming && lang === 'svg' && !userToggledView() && isStaticSvgMarkup(html)) {
+        setViewMode('preview');
+      }
+    },
+  );
 
   // Register HTML only when preview mode is active, streaming has finished, and static SVG image mode is not used.
   createEffect(
@@ -225,7 +237,10 @@ export function HtmlArtifactFrame(props: {
               class="md-code-copy"
               aria-pressed={viewMode() === 'preview' ? 'true' : 'false'}
               disabled={props.streaming}
-              onClick={() => setViewMode('preview')}
+              onClick={() => {
+                setUserToggledView(true);
+                setViewMode('preview');
+              }}
             >
               <span>{t('common.action.preview')}</span>
             </button>
@@ -233,7 +248,10 @@ export function HtmlArtifactFrame(props: {
               type="button"
               class="md-code-copy"
               aria-pressed={viewMode() === 'code' ? 'true' : 'false'}
-              onClick={() => setViewMode('code')}
+              onClick={() => {
+                setUserToggledView(true);
+                setViewMode('code');
+              }}
             >
               <span>{t('desktop.execution.code')}</span>
             </button>

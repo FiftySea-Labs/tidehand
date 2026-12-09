@@ -8,6 +8,7 @@ import {
   inlineChatMath,
   isStaticSvgMarkup,
   parseMentionTokens,
+  scanMarkdownFences,
   type MentionKind,
 } from '@tidehand/composer-kit';
 import { Marked, type Token, type Tokens } from 'marked';
@@ -457,19 +458,14 @@ export { isStaticSvgMarkup };
  */
 export function splitMarkdownSegments(raw: string): ContentSegment[] {
   const segments: ContentSegment[] = [];
-  const fenceRegex = /(^|\n)(`{3,}|~{3,})([^\n]*)\n([\s\S]*?)(?:\n\2[ \t]*(?=\n|$)|$)/g;
-  let lastIndex = 0;
   let a2uiCount = 0;
   let htmlCount = 0;
-  for (const match of raw.matchAll(fenceRegex)) {
-    const lead = match[1] ?? '';
-    const start = (match.index ?? 0) + lead.length;
-    if (start > lastIndex) {
-      pushProseOrTableSegments(segments, raw.slice(lastIndex, start));
+  for (const chunk of scanMarkdownFences(raw)) {
+    if (chunk.kind === 'prose') {
+      pushProseOrTableSegments(segments, chunk.text);
+      continue;
     }
-    const info = (match[3] ?? '').trim();
-    const lang = (info.split(/\s+/)[0] ?? '').toLowerCase();
-    const code = (match[4] ?? '').replace(/\n$/, '');
+    const { lang, code } = chunk;
     if (lang === 'mermaid' || lang === 'mmd') {
       segments.push({ key: `${segments.length}:mermaid`, kind: 'mermaid', code });
     } else if (lang === 'chart' || lang === 'chart-json') {
@@ -499,10 +495,6 @@ export function splitMarkdownSegments(raw: string): ContentSegment[] {
     } else {
       segments.push({ key: `${segments.length}:code`, kind: 'code', lang, code });
     }
-    lastIndex = (match.index ?? 0) + match[0].length;
-  }
-  if (lastIndex < raw.length) {
-    pushProseOrTableSegments(segments, raw.slice(lastIndex));
   }
   return segments;
 }

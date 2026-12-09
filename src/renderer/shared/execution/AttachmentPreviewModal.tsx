@@ -120,20 +120,29 @@ export function AttachmentPreviewModal(props: {
     displayMeta()?.mimeType?.toLowerCase() === 'image/svg+xml' || /\.svg$/i.test(displayMeta()?.name ?? '');
 
   // Register PDFs on the CSP-allowed `tidehand-preview://` protocol instead of blocked `data:` iframes.
+  // Local mode avoids watching `dataUrl` so PDFs up to 30 MiB stream directly without double registration.
   createEffect(
-    () => ({
-      kind: effectivePreviewKind(),
-      name: displayMeta()?.name ?? title(),
-      dataUrl: payload().data()?.dataUrl,
-      isRemote: remote.isRemote(),
-      attId: props.attachment?.id,
-      owner: resolvedOwner(),
-      artId: props.artifact?.id,
-      artRunId: props.artifact?.runId,
-    }),
-    ({ kind, name, dataUrl, isRemote, attId, owner, artId, artRunId }) => {
+    () => {
+      const isRemote = remote.isRemote();
+      return {
+        kind: effectivePreviewKind(),
+        name: displayMeta()?.name ?? title(),
+        dataUrl: isRemote ? payload().data()?.dataUrl : undefined,
+        loading: payload().loading(),
+        isRemote,
+        attId: props.attachment?.id,
+        owner: resolvedOwner(),
+        artId: props.artifact?.id,
+        artRunId: props.artifact?.runId,
+      };
+    },
+    ({ kind, name, dataUrl, loading, isRemote, attId, owner, artId, artRunId }) => {
       if (kind !== 'pdf') {
         setPdfPreviewUrl(undefined);
+        setPdfPreviewError(false);
+        return;
+      }
+      if (isRemote && loading && !dataUrl) {
         setPdfPreviewError(false);
         return;
       }
