@@ -22,6 +22,7 @@ import { claudeProfiles, inspectAndRepairClaudeSessionJsonl } from './claude-pro
 import {
   evaluateNativeToolDecision,
   isSensitivePath,
+  isTrustedOwnerExecutionProfile,
   trustedSshAgentEnv,
   type ToolExecutionProfile,
 } from './execution-profile';
@@ -101,7 +102,7 @@ export function buildClaudeSandboxSettings(
   ) {
     return undefined;
   }
-  if (profile.mode === 'native_owner' && profile.permissionPolicy === 'trusted') {
+  if (isTrustedOwnerExecutionProfile(profile) && !profile.planMode && profile.allowNativeFileWrites !== false) {
     return undefined;
   }
   const cwd = profile.workspacePath;

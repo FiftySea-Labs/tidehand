@@ -694,9 +694,11 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
       invalidate((record) => record.runId === runId, 'cancelled');
     },
     /**
-     * Auto-settles pending non-high-risk owner approvals for a BOT or Flow that was
-     * just upgraded to `trusted`, while strictly preserving high-risk, destructive,
-     * handoff, external-write, group, unattended, and non-owner gates.
+     * Auto-settles eligible pending owner approvals for a BOT or Flow that was
+     * just upgraded to `trusted` (per `isTrustedUpgradeEligibleApprovalDetails`),
+     * while strictly preserving privilege-escalation safety floors, explicit
+     * handoffs/approval steps, untrusted workspace skills, group, unattended,
+     * and non-owner gates.
      */
     settleBotApprovalsOnTrustedUpgrade(botId: string): number {
       return settleExecutorApprovalsOnTrustedUpgrade('bot', botId);

@@ -52,27 +52,25 @@ export function isTrustedUpgradeEligibleApprovalDetails(details: Record<string, 
     return false;
   }
   if (details.nonBypassableOnTrustedUpgrade === true) return false;
+  if (details.secretHandoff === true || details.ephemeralPrivacy === true) return false;
   if (details.workspaceSkillTrustEligible === true) return false;
   if (details.groupChatId || details.rootGroupChatId) return false;
   if (details.approvalRoute === 'owner_dm_only' || details.ownerDmOnly === true || details.requesterOnly === true) {
     return false;
   }
-  const approvalKind =
-    typeof details.type === 'string'
-      ? details.type
-      : typeof details.approvalType === 'string'
-        ? details.approvalType
-        : undefined;
-  if (approvalKind && NON_TRUSTED_UPGRADEABLE_APPROVAL_TYPES.has(approvalKind)) {
+  if (typeof details.type === 'string' && NON_TRUSTED_UPGRADEABLE_APPROVAL_TYPES.has(details.type)) {
     return false;
   }
-  const reasonCode =
-    typeof details.reason === 'string'
-      ? details.reason
-      : typeof details.sensitiveReason === 'string'
-        ? details.sensitiveReason
-        : undefined;
-  if (reasonCode && NON_TRUSTED_UPGRADEABLE_APPROVAL_REASONS.has(reasonCode)) {
+  if (typeof details.approvalType === 'string' && NON_TRUSTED_UPGRADEABLE_APPROVAL_TYPES.has(details.approvalType)) {
+    return false;
+  }
+  if (typeof details.reason === 'string' && NON_TRUSTED_UPGRADEABLE_APPROVAL_REASONS.has(details.reason)) {
+    return false;
+  }
+  if (
+    typeof details.sensitiveReason === 'string' &&
+    NON_TRUSTED_UPGRADEABLE_APPROVAL_REASONS.has(details.sensitiveReason)
+  ) {
     return false;
   }
   return true;

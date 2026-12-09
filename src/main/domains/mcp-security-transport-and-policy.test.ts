@@ -1002,7 +1002,7 @@ test('Flow MCP explicit grant enforcement + startup migration (B-13) and Plan Mo
   }
 });
 
-test('MCP definition drift survives trusted upgrade, approval-service enforces safety-floor invariants, and outputSchema / openWorldHint drift preserves v1->v2 diff across retries', async () => {
+test('MCP definition drift preserves v1->v2 diff across workspace_auto retries, approval-service enforces safety-floor invariants, and trusted upgrade settles drift mid-turn', async () => {
   assert.equal(HIGH_RISK_SENSITIVE_REASONS.has('MCP_DEFINITION_DRIFT'), true);
   assert.equal(HIGH_RISK_SENSITIVE_REASONS.has('MCP_RISK_ESCALATION_DESTRUCTIVE'), true);
 

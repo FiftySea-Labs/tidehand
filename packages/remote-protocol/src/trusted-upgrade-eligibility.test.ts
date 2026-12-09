@@ -102,12 +102,19 @@ test('isTrustedUpgradeEligibleApprovalDetails blocks hard security floors, hando
   const blockedCases: Array<[string, Record<string, unknown>]> = [
     ['privilege escalation safety floor', { safetyFloorCategory: 'privilege_escalation', riskLevel: 'high' }],
     ['explicit nonBypassableOnTrustedUpgrade flag', { nonBypassableOnTrustedUpgrade: true }],
+    ['secretHandoff defense-in-depth flag', { secretHandoff: true }],
+    ['ephemeralPrivacy defense-in-depth flag', { ephemeralPrivacy: true }],
     ['workspace skill trust eligible flag', { workspaceSkillTrustEligible: true }],
     ['native group chat id', { groupChatId: 'grp-1' }],
     ['root group chat id', { rootGroupChatId: 'grp-root' }],
     ['owner_dm_only approval route', { approvalRoute: 'owner_dm_only' }],
     ['ownerDmOnly flag', { ownerDmOnly: true }],
     ['requesterOnly flag', { requesterOnly: true }],
+    ['generic type must not shadow restricted approvalType', { type: 'tool_approval', approvalType: 'flow_approval' }],
+    [
+      'generic reason must not shadow restricted sensitiveReason',
+      { reason: 'TOOL_APPROVAL_REQUIRED', sensitiveReason: 'BOT_PERMISSION_WIDEN_CONFIRMATION' },
+    ],
   ];
 
   for (const [label, details] of blockedCases) {

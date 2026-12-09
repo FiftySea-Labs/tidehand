@@ -264,7 +264,7 @@ export function InlineAttentionCard(props: {
           permissionPolicy: 'trusted',
           confirmedHighRisk: true,
         });
-        // Host auto-settles eligible pending non-high-risk approvals on trusted upgrade;
+        // Host auto-settles eligible pending BOT approvals on trusted upgrade;
         // respond explicitly as a fallback in case the item remained pending.
         try {
           await invoke('attention.respond', {

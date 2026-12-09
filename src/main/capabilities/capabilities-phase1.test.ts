@@ -559,7 +559,7 @@ test('End-to-end Phase 1: app_capabilities 4 scopes, dual-scope open_settings_li
   }
 });
 
-test('CR regressions: trusted upgrade preserves external writes/handoffs, CUA probe reads driver.status, and error text keeps structured guidance up to 1200 chars', async () => {
+test('CR regressions: trusted upgrade settles external writes while preserving handoffs, CUA probe reads driver.status, and error text keeps structured guidance up to 1200 chars', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-p1-cr-'));
   const dataDir = join(dir, 'data');
   const wsDir = join(dir, 'ws');

@@ -106,8 +106,7 @@ export type TrustedSafetyFloorCategory = (typeof TRUSTED_SAFETY_FLOOR_CATEGORIES
 
 /**
  * Shared authoritative set of high-risk approval reason codes that must never
- * be auto-remembered in session/rule approvals or auto-settled when upgrading
- * a BOT to `trusted` mode.
+ * be auto-remembered in session/rule approvals under `ask` or `workspace_auto`.
  */
 export const HIGH_RISK_SENSITIVE_REASONS: ReadonlySet<string> = new Set([
   'SHELL_DANGEROUS_COMMAND_REVIEW',

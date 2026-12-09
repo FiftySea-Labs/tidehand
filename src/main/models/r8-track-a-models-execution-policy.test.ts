@@ -749,13 +749,35 @@ test('R8-P2-1: buildClaudeSandboxSettings enables sandbox for non-trusted shell 
   const linuxSandbox = buildClaudeSandboxSettings(baseProfile, { platform: 'linux' });
   assert.equal(linuxSandbox?.failIfUnavailable, false);
 
-  // Trusted native_owner omits OS sandbox; trusted native_confined_workspace still enables it.
+  // Writable Owner `trusted` profiles omit OS sandbox across both `native_owner` and
+  // `native_confined_workspace` (owner schedules, Flows, owner IM DMs), while read-only
+  // trusted Flows (`allowNativeFileWrites: false`) and Plan Mode retain the OS sandbox.
   assert.equal(
     buildClaudeSandboxSettings({ ...baseProfile, mode: 'native_owner', permissionPolicy: 'trusted' }),
     undefined,
   );
-  assert.ok(
+  assert.equal(
     buildClaudeSandboxSettings({ ...baseProfile, mode: 'native_confined_workspace', permissionPolicy: 'trusted' }),
+    undefined,
+  );
+  assert.deepEqual(
+    buildClaudeSandboxSettings(
+      { ...baseProfile, mode: 'native_confined_workspace', permissionPolicy: 'trusted', allowNativeFileWrites: false },
+      { platform: 'darwin' },
+    ),
+    {
+      enabled: true,
+      autoAllowBashIfSandboxed: false,
+      allowUnsandboxedCommands: false,
+      failIfUnavailable: true,
+      filesystem: { allowWrite: [] },
+    },
+  );
+  assert.ok(
+    buildClaudeSandboxSettings(
+      { ...baseProfile, mode: 'native_confined_workspace', permissionPolicy: 'trusted', planMode: true },
+      { platform: 'darwin' },
+    ),
   );
   // Disabled shell omits sandbox.
   assert.equal(buildClaudeSandboxSettings({ ...baseProfile, allowNativeShell: false }), undefined);
