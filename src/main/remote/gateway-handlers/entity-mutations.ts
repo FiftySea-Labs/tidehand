@@ -515,7 +515,7 @@ export const ENTITY_MUTATION_HANDLERS: Readonly<Record<string, GatewayNativeActi
     const botId = typeof input.botId === 'string' ? input.botId : '';
     const relativePath = typeof input.relativePath === 'string' ? input.relativePath : '';
     try {
-      return { ok: true, value: readSafeWorkspaceImage(ctx.store, botId, relativePath) };
+      return { ok: true, value: await readSafeWorkspaceImage(ctx.store, botId, relativePath) };
     } catch (error) {
       if (error instanceof HostError) return { ok: false, error: { code: error.code, details: error.details } };
       return { ok: false, error: { code: 'WORKSPACE_PATH_BLOCKED' } };

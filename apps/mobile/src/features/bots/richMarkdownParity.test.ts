@@ -89,6 +89,23 @@ test('parseMermaidLite lays out flowchart, sequenceDiagram, stateDiagram, and pi
 
   const unsupported = parseMermaidLite('gitGraph\ncommit');
   assert.equal(unsupported, null);
+
+  // Chained edges must preserve intermediate nodes, trailing semicolons, and quoted labels with parens.
+  const chained = parseMermaidLite('flowchart LR\nA[Start] --> B("说明 (v2)") --> C[End];');
+  assert.equal(chained?.kind, 'flowchart');
+  assert.equal(chained?.nodes.length, 3);
+  assert.equal(chained?.edges.length, 2);
+  assert.equal(chained?.nodes.find((n) => n.id === 'B')?.label, '说明 (v2)');
+
+  // stateDiagram-v2 start and end [*] must stay distinct nodes without creating a cycle.
+  const state = parseMermaidLite('stateDiagram-v2\n[*] --> Idle\nIdle --> Done : finish\nDone --> [*]');
+  assert.equal(state?.kind, 'flowchart');
+  if (state?.kind === 'flowchart') {
+    const start = state.nodes.find((n) => n.id === '__start__');
+    const end = state.nodes.find((n) => n.id === '__end__');
+    assert.ok(start && end, 'start and end pseudo-states must be distinct');
+    assert.ok(start.y < end.y, 'start must lay out above end');
+  }
 });
 
 test('extractMobileA2uiCardSpec parses Image and Slider components cleanly', () => {

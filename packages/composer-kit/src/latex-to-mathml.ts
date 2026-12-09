@@ -195,10 +195,15 @@ const ENV_FENCES: Readonly<Record<string, [string, string]>> = {
   matrix: ['', ''],
 };
 
+const MAX_PARSE_DEPTH = 48;
+
 class LatexParser {
   private pos = 0;
 
-  constructor(private readonly src: string) {}
+  constructor(
+    private readonly src: string,
+    private readonly depth = 0,
+  ) {}
 
   private skipSpaces(): void {
     while (this.pos < this.src.length && /\s/.test(this.src[this.pos]!)) {
@@ -274,26 +279,41 @@ class LatexParser {
 
   private readGroupOrAtom(): string {
     this.skipSpaces();
-    if (this.pos >= this.src.length) return '<mrow></mrow>';
+    if (this.pos >= this.src.length || this.depth >= MAX_PARSE_DEPTH) return '<mrow></mrow>';
     if (this.peek() === '{') {
       this.pos += 1;
-      const inner = this.parseSequence('}');
+      const inner = this.parseSequence('}', this.depth + 1);
       if (this.peek() === '}') this.pos += 1;
       return `<mrow>${inner}</mrow>`;
     }
-    return this.parseAtom(false);
+    // Single-character non-braced arguments such as `\frac12` or `x^2` consume one atom only.
+    const ch = this.peek()!;
+    if (/[0-9]/.test(ch)) {
+      this.pos += 1;
+      return `<mn>${escXml(ch)}</mn>`;
+    }
+    if (/[A-Za-z]/.test(ch)) {
+      this.pos += 1;
+      return `<mi>${escXml(ch)}</mi>`;
+    }
+    return this.parseAtom(false, this.depth + 1);
   }
 
-  private parseAtom(allowScripts: boolean): string {
+  private parseAtom(allowScripts: boolean, depth = this.depth): string {
     this.skipSpaces();
     if (this.pos >= this.src.length) return '';
+    if (depth >= MAX_PARSE_DEPTH) {
+      const rest = this.src.slice(this.pos, this.pos + 64);
+      this.pos = this.src.length;
+      return `<mtext>${escXml(rest)}</mtext>`;
+    }
     const ch = this.src[this.pos]!;
     let base = '';
     let isBigOp = false;
 
     if (ch === '{') {
       this.pos += 1;
-      const inner = this.parseSequence('}');
+      const inner = this.parseSequence('}', depth + 1);
       if (this.peek() === '}') this.pos += 1;
       base = `<mrow>${inner}</mrow>`;
     } else if (ch === '\\') {
@@ -310,7 +330,7 @@ class LatexParser {
         const rootIdx = this.readBracketRaw();
         const body = this.readGroupOrAtom();
         if (rootIdx !== null) {
-          const idxMml = new LatexParser(rootIdx).parseSequence();
+          const idxMml = new LatexParser(rootIdx, depth + 1).parseSequence();
           base = `<mroot>${body}<mrow>${idxMml}</mrow></mroot>`;
         } else {
           base = `<msqrt>${body}</msqrt>`;
@@ -458,6 +478,13 @@ class LatexParser {
 
   private parseEnvironment(): string {
     const envName = this.readBalancedBracesRaw().trim();
+    // Skip column alignment specification for `\begin{array}{cc}` / `\begin{tabular}{lr}`.
+    if (envName === 'array' || envName === 'tabular') {
+      this.skipSpaces();
+      if (this.peek() === '{') {
+        this.readBalancedBracesRaw();
+      }
+    }
     const endToken = `\\end{${envName}}`;
     const endIdx = this.src.indexOf(endToken, this.pos);
     const body = endIdx >= 0 ? this.src.slice(this.pos, endIdx) : this.src.slice(this.pos);
@@ -470,7 +497,7 @@ class LatexParser {
       .filter((r) => r.length > 0);
     const mtrList = rawRows.map((row) => {
       const cells = row.split('&').map((cell) => {
-        const mml = new LatexParser(cell.trim()).parseSequence();
+        const mml = new LatexParser(cell.trim(), this.depth + 1).parseSequence();
         return `<mtd>${mml}</mtd>`;
       });
       return `<mtr>${cells.join('')}</mtr>`;
@@ -485,7 +512,12 @@ class LatexParser {
     return table;
   }
 
-  parseSequence(stopChar?: string): string {
+  parseSequence(stopChar?: string, depth = this.depth): string {
+    if (depth >= MAX_PARSE_DEPTH) {
+      const rest = this.src.slice(this.pos, this.pos + 64);
+      this.pos = this.src.length;
+      return `<mtext>${escXml(rest)}</mtext>`;
+    }
     const parts: string[] = [];
     let guard = 0;
     while (this.pos < this.src.length && guard < 4096) {
@@ -494,7 +526,7 @@ class LatexParser {
       if (this.pos >= this.src.length) break;
       if (stopChar && this.peek() === stopChar) break;
       const prevPos = this.pos;
-      const chunk = this.parseAtom(true);
+      const chunk = this.parseAtom(true, depth);
       if (chunk) parts.push(chunk);
       if (this.pos === prevPos) {
         this.pos += 1;

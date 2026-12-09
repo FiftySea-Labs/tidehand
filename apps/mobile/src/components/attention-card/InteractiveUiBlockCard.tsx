@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, Text, TextInput, View } from 'react-native';
-import { Image as ExpoImage } from 'expo-image';
 import { WebView } from 'react-native-webview';
 import { normalizeMobileActionCard, normalizeProactiveFeedbackBlock } from '@tidehand/remote-protocol';
 import {
@@ -15,6 +14,7 @@ import {
 import { formatRemoteErrorMessage } from '../../features/security/aclPermissions';
 import { tMobile, translateMobile, type MobileLanguage } from '../../i18n';
 import { useMobileTheme } from '../../theme/ThemeProvider';
+import { MobileMarkdownImage } from '../rich-content/MobileMarkdownImage';
 import { SimpleMediaPreviewModal, type MobileArtifactPreviewPayload } from '../rich-content/SimpleMediaPreviewModal';
 import { MobileImageGenerationBlock, type MobileImageGenerationBlockData } from '../ImageGenerationBlock';
 import { MobileActionsBlockCard } from '../MobileActionsBlockCard';
@@ -329,36 +329,13 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
         {a2uiSpec.images && a2uiSpec.images.length > 0 ? (
           <View style={{ gap: 8 }}>
             {a2uiSpec.images.map((img) => (
-              <View
+              <MobileMarkdownImage
                 key={img.id}
-                style={{
-                  borderRadius: 12,
-                  overflow: 'hidden',
-                  borderWidth: 1,
-                  borderColor: theme.colors.border,
-                  backgroundColor: theme.colors.surfaceL2,
-                }}
-              >
-                <ExpoImage
-                  source={{ uri: img.url }}
-                  style={{ width: '100%', height: 180 }}
-                  contentFit="contain"
-                  cachePolicy="memory-disk"
-                />
-                {img.alt ? (
-                  <Text
-                    style={{
-                      color: theme.colors.muted,
-                      fontSize: 11.5,
-                      paddingHorizontal: 10,
-                      paddingVertical: 6,
-                    }}
-                    numberOfLines={2}
-                  >
-                    {img.alt}
-                  </Text>
-                ) : null}
-              </View>
+                alt={img.alt ?? ''}
+                url={img.url}
+                language={language}
+                remoteImagesEnabled={false}
+              />
             ))}
           </View>
         ) : null}

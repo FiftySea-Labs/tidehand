@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Image as ExpoImage } from 'expo-image';
 import { WebView } from 'react-native-webview';
@@ -34,11 +34,19 @@ export const MobileSvgArtifactCard = React.memo(function MobileSvgArtifactCard(p
   const [webViewHeight, setWebViewHeight] = useState(220);
   const [fullscreen, setFullscreen] = useState<MobileArtifactPreviewPayload | null>(null);
 
+  useEffect(() => {
+    setUseWebViewFallback(false);
+  }, [props.code]);
+
   const isStatic = useMemo(() => isStaticSvgMarkup(props.code), [props.code]);
   const svgDataUri = useMemo(() => {
     if (!isStatic || useWebViewFallback) return undefined;
     try {
-      const bytes = new TextEncoder().encode(props.code.trim());
+      let svg = props.code.trim();
+      if (!/\bxmlns\s*=/i.test(svg)) {
+        svg = svg.replace(/<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+      }
+      const bytes = new TextEncoder().encode(svg);
       return `data:image/svg+xml;base64,${uint8ArrayToBase64(bytes)}`;
     } catch {
       return undefined;

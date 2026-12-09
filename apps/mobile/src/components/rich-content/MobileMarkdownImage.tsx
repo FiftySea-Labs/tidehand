@@ -58,6 +58,13 @@ export const MobileMarkdownImage = React.memo(function MobileMarkdownImage(props
   const [lightbox, setLightbox] = useState<MobileArtifactPreviewPayload | null>(null);
 
   useEffect(() => {
+    setRemoteAllowed(Boolean(props.remoteImagesEnabled));
+    setLocalResolved(null);
+    setLocalFailed(false);
+    setDecodeFailed(false);
+  }, [props.url, props.remoteImagesEnabled]);
+
+  useEffect(() => {
     if (!localRef || !props.onResolveLocalImage) return;
     let cancelled = false;
     setLocalLoading(true);
@@ -146,7 +153,7 @@ export const MobileMarkdownImage = React.memo(function MobileMarkdownImage(props
               ? tMobile(props.language, 'common.media.loadingImage')
               : localFailed
                 ? tMobile(props.language, 'common.media.imageDecodeFailed')
-                : localRef.path}
+                : localRef.name}
           </Text>
         </View>
         {localFailed && props.onResolveLocalImage ? (

@@ -29,4 +29,15 @@ test('latexToMathMl compiles fractions, roots, limits, matrices, and escapes XML
   const xss = latexToMathMl('\\text{<script>alert(1)</script>}');
   assert.ok(!xss.includes('<script>'));
   assert.ok(xss.includes('&lt;script&gt;'));
+
+  // Regression guards: deep brace nesting never overflows call stack, single-char \frac12 parses cleanly, array skips column spec.
+  const deep = latexToMathMl(`${'{'.repeat(5000)}x${'}'.repeat(5000)}`);
+  assert.ok(deep.startsWith('<math'));
+
+  const compactFrac = latexToMathMl('\\frac12');
+  assert.ok(compactFrac.includes('<mfrac><mn>1</mn><mn>2</mn></mfrac>'));
+
+  const arr = latexToMathMl('\\begin{array}{cc} a & b \\\\ c & d \\end{array}');
+  assert.ok(!arr.includes('<mi>c</mi><mi>c</mi>'));
+  assert.ok(arr.includes('<mtr><mtd><mi>a</mi></mtd><mtd><mi>b</mi></mtd></mtr>'));
 });

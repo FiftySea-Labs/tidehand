@@ -25,17 +25,21 @@ export const MobileMathBlock = React.memo(function MobileMathBlock(props: { expr
 
   const mathHtml = useMemo(() => {
     if (!useRich || failed) return '';
-    const mml = latexToMathMl(props.expression, 'block');
-    const themeCss = buildMobileArtifactThemeCss(theme);
-    const body = `<style>
+    try {
+      const mml = latexToMathMl(props.expression, 'block');
+      const themeCss = buildMobileArtifactThemeCss(theme);
+      const body = `<style>
       html,body{margin:0;padding:0;background:transparent;overflow-x:auto;overflow-y:hidden;}
       .th-math-wrap{display:flex;justify-content:center;align-items:center;padding:12px 14px;min-width:100%;box-sizing:border-box;color:var(--th-fg);font-size:${theme.typography.base + 2}px;line-height:1.45;}
       math{color:var(--th-fg);font-size:1.08em;}
     </style><div class="th-math-wrap">${mml}</div>`;
-    return buildSandboxedArtifactHtml(body, { themeCss, enableResizeBridge: true });
+      return buildSandboxedArtifactHtml(body, { themeCss, enableResizeBridge: true });
+    } catch {
+      return '';
+    }
   }, [failed, props.expression, theme, useRich]);
 
-  if (!useRich || failed) {
+  if (!useRich || failed || !mathHtml) {
     return (
       <ScrollView
         horizontal

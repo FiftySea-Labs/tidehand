@@ -156,7 +156,7 @@ export function SimpleMediaPreviewModal(props: {
             </Text>
           </Pressable>
         ) : null}
-        {payload?.localUri ? (
+        {payload?.localUri?.startsWith('file://') ? (
           <Pressable
             disabled={sharing}
             onPress={() => void handleShare()}

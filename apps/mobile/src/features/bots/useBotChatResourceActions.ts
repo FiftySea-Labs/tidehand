@@ -144,12 +144,28 @@ export function useBotChatResourceActions(params: {
     [botId, readWorkspaceFile],
   );
 
+  const localImageCacheRef = useRef<Map<string, MobileResolvedLocalImage>>(new Map());
+
   const handleResolveLocalImage = useCallback(
     async (relPath: string): Promise<MobileResolvedLocalImage | null> => {
       if (!botId) return null;
+      const cacheKey = `${activeHostId ?? 'local'}:${botId}:${relPath}`;
+      const cached = localImageCacheRef.current.get(cacheKey);
+      if (cached) return cached;
       try {
         const res = await readWorkspaceImage(botId, relPath);
-        const uri = `data:${res.mimeType};base64,${res.base64}`;
+        let uri = `data:${res.mimeType};base64,${res.base64}`;
+        const dir = getHostArtifactsDir(activeHostId);
+        if (dir) {
+          await FileSystem.makeDirectoryAsync(dir, { intermediates: true }).catch(() => {});
+          const safeHash = relPath.replace(/[^a-zA-Z0-9._-]/g, '_').slice(-60);
+          const safeName = (res.name || 'image').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 60);
+          const target = `${dir}wsimg-${botId.slice(0, 12)}-${safeHash}-${safeName}`;
+          await FileSystem.writeAsStringAsync(target, res.base64, {
+            encoding: FileSystem.EncodingType.Base64,
+          });
+          uri = target;
+        }
         let text: string | undefined;
         if (res.mimeType.toLowerCase() === 'image/svg+xml' && res.bytes <= 512 * 1024) {
           try {
@@ -161,12 +177,18 @@ export function useBotChatResourceActions(params: {
             // Optional source view fallback.
           }
         }
-        return { uri, mimeType: res.mimeType, name: res.name, text };
+        const resolved: MobileResolvedLocalImage = { uri, mimeType: res.mimeType, name: res.name, text };
+        if (localImageCacheRef.current.size >= 48) {
+          const oldest = localImageCacheRef.current.keys().next().value;
+          if (oldest !== undefined) localImageCacheRef.current.delete(oldest);
+        }
+        localImageCacheRef.current.set(cacheKey, resolved);
+        return resolved;
       } catch {
         return null;
       }
     },
-    [botId, readWorkspaceImage],
+    [activeHostId, botId, readWorkspaceImage],
   );
 
   const handleResolveAttachmentImageUri = useCallback(

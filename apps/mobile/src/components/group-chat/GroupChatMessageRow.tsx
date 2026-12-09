@@ -313,6 +313,15 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
           <RichMessageContent
             text={msg.text}
             language={language}
+            onSubmitA2ui={(input) =>
+              props.onSubmitA2ui({
+                ...input,
+                groupChatId: props.groupChatId,
+                groupSessionId: props.groupSessionId,
+                messageId: msg.id,
+                runId: msg.runId,
+              })
+            }
             onRootLayout={props.trackOutline ? handleContentRootLayout : undefined}
             onHeadingLayout={props.trackOutline ? handleHeadingLayout : undefined}
           />
