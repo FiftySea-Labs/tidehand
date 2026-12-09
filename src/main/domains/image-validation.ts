@@ -210,6 +210,22 @@ function validatePng(buf: Buffer): ImageValidationResult {
     };
   }
 
+  // For non-interlaced PNGs, every scanline must start with a valid PNG filter byte (0..4).
+  if (interlace === 0) {
+    const spp = pngSamplesPerPixel(colorType)!;
+    const stride = 1 + Math.ceil((width * spp * bitDepth) / 8);
+    for (let row = 0; row < height; row++) {
+      const filterByte = raw[row * stride]!;
+      if (filterByte > 4) {
+        return {
+          ok: false,
+          code: 'CORRUPT_IMAGE_DATA',
+          reason: `PNG scanline ${row} has invalid filter byte (${filterByte}).`,
+        };
+      }
+    }
+  }
+
   return { ok: true, format: 'png', mimeType: 'image/png', width, height };
 }
 
@@ -416,8 +432,8 @@ export function validateImageBuffer(bytes: Buffer, hintedMime?: string): ImageVa
   }
   if (!structural.ok) return structural;
 
-  // Raster formats also go through the platform native decoder (Electron nativeImage) when registered.
-  if (format !== 'svg') {
+  // Electron's nativeImage.createFromBuffer only decodes PNG and JPEG; GIF and WebP rely on structural validation above.
+  if (format === 'png' || format === 'jpeg') {
     const decodeCheck = getActiveImageEncoder().decodeCheck;
     if (decodeCheck) {
       const decoded = decodeCheck(bytes);

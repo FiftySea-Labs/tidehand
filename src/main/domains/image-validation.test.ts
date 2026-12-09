@@ -103,21 +103,56 @@ test('validateImageBuffer and parseImageDimensions support SVG and reject malfor
   assert.equal(badBin.ok, false);
 });
 
-test('validateImageBuffer enforces native decodeCheck when registered', () => {
-  const valid = makePng(4, 4, 6);
+test('validateImageBuffer enforces native decodeCheck for PNG/JPEG without rejecting valid GIF or WebP', () => {
+  const validPng = makePng(4, 4, 6);
+  // Minimal valid 1x1 GIF89a with trailer 0x3B
+  const validGif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
+  // Minimal valid 1x1 lossless WebP (VP8L)
+  const validWebp = Buffer.from('UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=', 'base64');
+
+  // Simulate Electron nativeImage.createFromBuffer which only supports PNG/JPEG and fails on GIF/WebP.
   registerImageEncoder({
     async resizeAndEncode() {
       return null;
     },
-    decodeCheck() {
-      return { ok: false };
+    decodeCheck(raw) {
+      const isPng = raw[0] === 0x89 && raw[1] === 0x50;
+      return isPng ? { ok: false } : { ok: false };
     },
   });
   try {
-    const rejected = validateImageBuffer(valid, 'image/png');
-    assert.equal(rejected.ok, false);
-    if (!rejected.ok) assert.equal(rejected.code, 'CORRUPT_IMAGE_DATA');
+    const rejectedPng = validateImageBuffer(validPng, 'image/png');
+    assert.equal(rejectedPng.ok, false);
+    if (!rejectedPng.ok) assert.equal(rejectedPng.code, 'CORRUPT_IMAGE_DATA');
+
+    const acceptedGif = validateImageBuffer(validGif, 'image/gif');
+    assert.equal(acceptedGif.ok, true);
+    if (acceptedGif.ok) {
+      assert.equal(acceptedGif.format, 'gif');
+      assert.equal(acceptedGif.width, 1);
+      assert.equal(acceptedGif.height, 1);
+    }
+
+    const acceptedWebp = validateImageBuffer(validWebp, 'image/webp');
+    assert.equal(acceptedWebp.ok, true);
+    if (acceptedWebp.ok) {
+      assert.equal(acceptedWebp.format, 'webp');
+      assert.equal(acceptedWebp.width, 1);
+      assert.equal(acceptedWebp.height, 1);
+    }
   } finally {
     registerImageEncoder(null);
+  }
+});
+
+test('validateImageBuffer rejects PNG with invalid scanline filter byte', () => {
+  const badScanlines = Buffer.alloc(4 * (1 + 4 * 3));
+  badScanlines[0] = 9; // Valid PNG filter types are 0..4
+  const badPng = makePng(4, 4, 2, badScanlines);
+  const res = validateImageBuffer(badPng, 'image/png');
+  assert.equal(res.ok, false);
+  if (!res.ok) {
+    assert.equal(res.code, 'CORRUPT_IMAGE_DATA');
+    assert.match(res.reason, /invalid filter byte/i);
   }
 });

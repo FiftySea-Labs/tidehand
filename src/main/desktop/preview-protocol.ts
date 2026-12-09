@@ -133,11 +133,16 @@ export function registerPreviewFromDataUrl(params: { dataUrl: string; name: stri
   id: string;
   url: string;
 } {
+  const maxBytes = params.maxBytes ?? MAX_PREVIEW_PROTOCOL_BYTES;
+  const maxEncodedChars = Math.ceil((maxBytes * 4) / 3) + 256;
+  if (params.dataUrl.length > maxEncodedChars) {
+    throw new HostError('FILE_TOO_LARGE', { maxBytes });
+  }
   const match = /^data:([\w.+-]+\/[\w.+-]+);base64,([A-Za-z0-9+/=\s]+)$/i.exec(params.dataUrl);
   if (!match) throw new HostError('INVALID_INPUT');
   const mimeType = match[1]!;
   const bytes = Buffer.from(match[2]!, 'base64');
-  return registerPreviewBuffer({ bytes, name: params.name, mimeType, maxBytes: params.maxBytes });
+  return registerPreviewBuffer({ bytes, name: params.name, mimeType, maxBytes });
 }
 
 function buildResponseHeaders(mimeType: string): Record<string, string> {

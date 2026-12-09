@@ -284,9 +284,11 @@ export async function executeAttachFile(deps: {
     signal: execution.signal,
   });
   const displayName = input.name?.trim() || basename(realPath);
-  const classified = classifyAttachment(displayName);
-  if (classified.kind === 'image' && classified.mimeType !== 'image/avif') {
-    const validation = validateImageBuffer(bytes, classified.mimeType);
+  const displayClass = classifyAttachment(displayName);
+  const sourceClass = classifyAttachment(basename(realPath));
+  const imageClass = displayClass.kind === 'image' ? displayClass : sourceClass.kind === 'image' ? sourceClass : null;
+  if (imageClass && imageClass.mimeType !== 'image/avif') {
+    const validation = validateImageBuffer(bytes, imageClass.mimeType);
     if (!validation.ok) {
       throw new HostError(validation.code, {
         path: displayName,
