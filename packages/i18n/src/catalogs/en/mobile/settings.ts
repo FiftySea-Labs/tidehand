@@ -237,4 +237,10 @@ export const enMobileSettings = defineMessages('mobile.settings', {
   'mobile.settings.permTarget.accessibility': 'Accessibility',
   'mobile.settings.permTarget.microphone': 'Microphone',
   'mobile.settings.permTarget.automation': 'Automation',
+  'mobile.settings.sectionExternalChannels': 'Connected messaging channels',
+  'mobile.settings.channelsDesktopManageHint': 'Manage channel credentials and bindings on your Mac host.',
+  'mobile.settings.channelPlatformWeixin': 'WeChat',
+  'mobile.settings.channelPlatformFeishu': 'Feishu',
+  'mobile.settings.channelPlatformDingtalk': 'DingTalk',
+  'mobile.settings.channelPlatformWecom': 'WeCom',
 });

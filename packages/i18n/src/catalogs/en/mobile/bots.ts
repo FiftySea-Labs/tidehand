@@ -432,4 +432,24 @@ export const enMobileBots = defineMessages('mobile.bots', {
   'mobile.bots.trustAndAllow': 'Always allow (Trusted)',
   'mobile.bots.groupTrustedDowngradeNotice':
     'Group safety: Members do not inherit Trusted auto-approval inside group chats; write and sensitive tools still require approval.',
+  'mobile.bots.rewindRestoreFilesToggle': 'Also revert workspace file changes',
+  'mobile.bots.rewindRestoreFilesHint': '{count} file(s) will be restored to their state before this message.',
+  'mobile.bots.rewindConflictDefaultOffHint':
+    'Workspace changes detected after this point. File revert is off by default to avoid overwriting local edits.',
+  'mobile.bots.rewindConflictOverwriteWarn':
+    'File conflicts detected: continuing with file revert will overwrite local modifications.',
+  'mobile.bots.rewindNoFileChanges':
+    'No workspace file changes in this range. Only conversation messages will be rewound.',
+  'mobile.bots.rewindMoreFiles': '+ {count} more file(s)',
+  'mobile.bots.rewindCollapseFiles': 'Show fewer files',
+  'mobile.bots.rewindMemoryImpact':
+    'Memory impact: {memories} active memory item(s) and {candidates} pending candidate(s) from rewound turns will be invalidated.',
+  'mobile.bots.rewindConfirmChatOnly': 'Rewind chat only',
+  'mobile.bots.rewindConfirmChatAndFiles': 'Rewind chat & files',
+  'mobile.bots.rewindConfirmOverwrite': 'Overwrite & rewind',
+  'mobile.bots.rewoundChatOnlyToast': 'Rewound {messages} message(s); workspace files untouched.',
+  'mobile.bots.rewoundChatAndFilesToast': 'Rewound {messages} message(s) and reverted {files} file(s).',
+  'mobile.bots.webhookDeliveries': 'Deliveries',
+  'mobile.bots.webhookDeliveriesEmpty': 'No delivery attempts yet.',
+  'mobile.bots.webhookDeliveriesLoading': 'Loading deliveries…',
 });

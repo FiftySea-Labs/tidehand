@@ -1,11 +1,13 @@
 import { useState } from 'react';
-import { Alert, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import type {
   InboundWebhookSummary,
+  WebhookDeliveryLogPublic,
   WebhookProviderPreset,
   WebhookRelayStatusSummary,
 } from '@tidehand/remote-protocol';
+import { useRemoteActions } from '../context/RemoteAppContext';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
@@ -42,11 +44,35 @@ export function WebhookSummarySection(props: {
   busy?: boolean;
   onToggleEnabled?: (webhookId: string, enabled: boolean) => Promise<void>;
   onRotateUrl?: (webhookId: string) => Promise<void>;
+  onLoadDeliveries?: (webhookId: string, limit?: number) => Promise<WebhookDeliveryLogPublic[]>;
   onNotice?: (message: string) => void;
 }) {
   const { theme } = useMobileTheme();
+  const { listWebhookDeliveries } = useRemoteActions();
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [pendingId, setPendingId] = useState<string | null>(null);
+  const [expandedDeliveriesId, setExpandedDeliveriesId] = useState<string | null>(null);
+  const [deliveriesById, setDeliveriesById] = useState<Record<string, WebhookDeliveryLogPublic[]>>({});
+  const [loadingDeliveriesId, setLoadingDeliveriesId] = useState<string | null>(null);
+  const loadDeliveriesFn = props.onLoadDeliveries ?? listWebhookDeliveries;
+
+  async function handleToggleDeliveries(hook: InboundWebhookSummary) {
+    if (expandedDeliveriesId === hook.id) {
+      setExpandedDeliveriesId(null);
+      return;
+    }
+    setExpandedDeliveriesId(hook.id);
+    if (!loadDeliveriesFn) return;
+    setLoadingDeliveriesId(hook.id);
+    try {
+      const rows = await loadDeliveriesFn(hook.id, 12);
+      setDeliveriesById((prev) => ({ ...prev, [hook.id]: Array.isArray(rows) ? rows : [] }));
+    } catch (err) {
+      reportError(err);
+    } finally {
+      setLoadingDeliveriesId((cur) => (cur === hook.id ? null : cur));
+    }
+  }
 
   if (props.webhooks.length === 0) return null;
 
@@ -220,7 +246,72 @@ export function WebhookSummarySection(props: {
                   </Text>
                 </Pressable>
               ) : null}
+
+              <Pressable
+                testID={`webhook.deliveries.${hook.id}`}
+                disabled={rowBusy}
+                onPress={() => void handleToggleDeliveries(hook)}
+                style={[styles.pillBtn, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
+              >
+                <Reicon
+                  name={expandedDeliveriesId === hook.id ? 'chevronDown' : 'clock'}
+                  color={theme.colors.textSecondary}
+                  size={13}
+                  boxSize={16}
+                />
+                <Text style={{ color: theme.colors.textSecondary, fontSize: 12, fontWeight: '600' }}>
+                  {tMobile(props.language, 'mobile.bots.webhookDeliveries')}
+                </Text>
+              </Pressable>
             </View>
+
+            {expandedDeliveriesId === hook.id ? (
+              <View style={[styles.deliveriesBox, { borderLeftColor: theme.colors.border }]}>
+                {loadingDeliveriesId === hook.id ? (
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    <ActivityIndicator size="small" color={theme.colors.accent} />
+                    <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
+                      {tMobile(props.language, 'mobile.bots.webhookDeliveriesLoading')}
+                    </Text>
+                  </View>
+                ) : (deliveriesById[hook.id]?.length ?? 0) === 0 ? (
+                  <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
+                    {tMobile(props.language, 'mobile.bots.webhookDeliveriesEmpty')}
+                  </Text>
+                ) : (
+                  (deliveriesById[hook.id] ?? []).slice(0, 8).map((entry) => {
+                    const isOk =
+                      entry.outcome === 'accepted' || entry.outcome === 'ping' || entry.outcome === 'challenge';
+                    const isWarn =
+                      entry.outcome === 'deduplicated' || entry.outcome === 'filtered' || entry.outcome === 'throttled';
+                    const dotColor = isOk ? theme.colors.success : isWarn ? theme.colors.warning : theme.colors.danger;
+                    return (
+                      <View key={entry.id} style={styles.deliveryItem}>
+                        <View style={[styles.deliveryDot, { backgroundColor: dotColor }]} />
+                        <Text
+                          style={{
+                            color: theme.colors.textSecondary,
+                            fontSize: 11.5,
+                            flex: 1,
+                            fontVariant: ['tabular-nums'],
+                          }}
+                          numberOfLines={1}
+                        >
+                          {[
+                            entry.outcome,
+                            entry.httpStatus ? `HTTP ${entry.httpStatus}` : null,
+                            entry.summary,
+                            new Date(entry.receivedAt).toLocaleTimeString(),
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </Text>
+                      </View>
+                    );
+                  })
+                )}
+              </View>
+            ) : null}
           </View>
         );
       })}
@@ -290,5 +381,21 @@ const styles = StyleSheet.create({
   hint: {
     fontSize: 12,
     lineHeight: 16,
+  },
+  deliveriesBox: {
+    borderLeftWidth: 1.5,
+    paddingLeft: 10,
+    marginTop: 6,
+    gap: 5,
+  },
+  deliveryItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  deliveryDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
   },
 });

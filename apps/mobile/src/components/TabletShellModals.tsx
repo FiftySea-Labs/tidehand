@@ -1,20 +1,28 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Alert } from 'react-native';
 import { type Href, useRouter } from 'expo-router';
 import { useShallow } from 'zustand/react/shallow';
 import { useRemoteActions } from '../context/RemoteAppContext';
 import type { MobileFlowSummary, MobileScheduleSummary } from '../features/flows/flowStore';
 import { partitionMobileRoster, type MobileRosterEntry } from '../features/groups/rosterLayout';
-import { canCreateBotOnHost, isOwnerAcl } from '../features/security/aclPermissions';
+import { canCreateBotOnHost, formatRemoteErrorMessage, isOwnerAcl } from '../features/security/aclPermissions';
 import { createModalTransitionController } from '../features/ui/modalTransition';
+import { tMobile } from '../i18n';
 import { useChatStore, useFlowStore, useHostSessionStore, useRosterStore } from '../stores/remoteStores';
 import { BotEditorModal } from './BotEditorModal';
 import { FlowEditorModal } from './FlowEditorModal';
+import {
+  FlowImportResultModal,
+  pickAndParseFlowImportJson,
+  type MobileFlowImportResultState,
+} from './flow-detail/FlowImportResultModal';
 import { FlowRunInputSheet } from './FlowRunInputSheet';
 import { GlobalSearchModal } from './GlobalSearchModal';
 import { GroupCreateModal } from './GroupChatModals';
 import { HostSwitcherModal } from './HostSwitcherModal';
 import {
   FlowRowActionSheet,
+  FlowsCreateActionSheet,
   ManageGroupsAndSortModal,
   RosterCreateActionSheet,
   RosterRowActionSheet,
@@ -108,7 +116,13 @@ export const TabletShellModals = React.memo(function TabletShellModals(props: {
     deleteBotGroup,
     assignBotGroup,
     createFlowGroup,
+    renameFlowGroup,
+    reorderFlowGroups,
+    deleteFlowGroup,
     assignFlowGroup,
+    restoreFlow,
+    deleteFlow,
+    importFlowFile,
     toggleSidebarPin,
     setSidebarSortMode,
     reorderSidebarItems,
@@ -124,10 +138,35 @@ export const TabletShellModals = React.memo(function TabletShellModals(props: {
   } = useRemoteActions();
 
   const createMenuTransitionRef = useRef(createModalTransitionController());
+  const flowCreateTransitionRef = useRef(createModalTransitionController());
+  const [showFlowEditorModal, setShowFlowEditorModal] = useState(false);
+  const [showManageFlowGroups, setShowManageFlowGroups] = useState(false);
+  const [flowImportResult, setFlowImportResult] = useState<MobileFlowImportResultState | null>(null);
   useEffect(() => {
     const controller = createMenuTransitionRef.current;
-    return () => controller.cancel();
+    const flowCtrl = flowCreateTransitionRef.current;
+    return () => {
+      controller.cancel();
+      flowCtrl.cancel();
+    };
   }, []);
+
+  const handleImportFlowFile = useCallback(async () => {
+    try {
+      const picked = await pickAndParseFlowImportJson(language);
+      if (!picked) return;
+      const res = await importFlowFile(picked.payload);
+      if (res?.flow) {
+        setFlowImportResult({
+          flow: res.flow,
+          pausedByDefault: res.pausedByDefault,
+          warnings: res.warnings ?? [],
+        });
+      }
+    } catch (err) {
+      Alert.alert(tMobile(language, 'mobile.flows.importFlowFile'), formatRemoteErrorMessage(err, language));
+    }
+  }, [importFlowFile, language]);
 
   const ownerAccess = isOwnerAcl(effectiveAcl);
   const allowCreateBot = canCreateBotOnHost(effectiveAcl, hostCapabilities);
@@ -216,6 +255,12 @@ export const TabletShellModals = React.memo(function TabletShellModals(props: {
         onCreateGroupWithFlow={async (name, flowId) => {
           await createFlowGroup(name, [flowId]);
         }}
+        onRestoreFlow={async (flowId, expectedVersion) => {
+          await restoreFlow(flowId, expectedVersion);
+        }}
+        onDeleteFlow={async (flowId, expectedVersion) => {
+          await deleteFlow(flowId, expectedVersion);
+        }}
         onClose={() => setState((prev) => ({ ...prev, actionFlow: null }))}
       />
 
@@ -295,14 +340,50 @@ export const TabletShellModals = React.memo(function TabletShellModals(props: {
         onClose={() => setState((prev) => ({ ...prev, runSheetFlow: null }))}
       />
 
-      <FlowEditorModal
+      <FlowsCreateActionSheet
         visible={state.showCreateFlow}
+        language={language}
+        ownerAccess={ownerAccess}
+        supportsFlowGroups={hostCapabilities.has('flow-groups-v1')}
+        onCreateFlow={() => flowCreateTransitionRef.current.scheduleAfterDismiss(() => setShowFlowEditorModal(true))}
+        onImportFlow={() => flowCreateTransitionRef.current.scheduleAfterDismiss(() => void handleImportFlowFile())}
+        onManageFlowGroups={() =>
+          flowCreateTransitionRef.current.scheduleAfterDismiss(() => setShowManageFlowGroups(true))
+        }
+        onClose={() => setState((prev) => ({ ...prev, showCreateFlow: false }))}
+        onDismiss={() => flowCreateTransitionRef.current.notifyDismissed()}
+      />
+
+      <FlowEditorModal
+        visible={showFlowEditorModal}
         language={language}
         mode="create"
         onLoadTemplates={listFlowTemplates}
         onSaveFlow={saveFlow}
         onSaved={(created) => onSelectFlow(created.id)}
-        onClose={() => setState((prev) => ({ ...prev, showCreateFlow: false }))}
+        onClose={() => setShowFlowEditorModal(false)}
+      />
+
+      <ManageGroupsAndSortModal
+        visible={showManageFlowGroups}
+        language={language}
+        ownerAccess={ownerAccess}
+        scope="flows"
+        botGroups={flowGroups}
+        onCreateGroup={async (name) => {
+          await createFlowGroup(name);
+        }}
+        onRenameGroup={renameFlowGroup}
+        onReorderGroups={reorderFlowGroups}
+        onDeleteGroup={deleteFlowGroup}
+        onClose={() => setShowManageFlowGroups(false)}
+      />
+
+      <FlowImportResultModal
+        result={flowImportResult}
+        language={language}
+        onOpenFlow={(fid) => onSelectFlow(fid)}
+        onClose={() => setFlowImportResult(null)}
       />
 
       <ScheduleEditorModal

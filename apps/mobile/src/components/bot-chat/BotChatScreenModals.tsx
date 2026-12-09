@@ -191,6 +191,7 @@ export interface BotChatScreenModalsProps {
 
 export function BotChatScreenModals(props: BotChatScreenModalsProps) {
   const [showBotPermissionSheet, setShowBotPermissionSheet] = useState(false);
+  const [rewindCommitError, setRewindCommitError] = useState<string | null>(null);
   const {
     botId,
     bot,
@@ -852,20 +853,40 @@ export function BotChatScreenModals(props: BotChatScreenModalsProps) {
         preview={rewindPreview}
         language={language}
         committing={committingRewind}
-        onConfirm={async () => {
+        commitError={rewindCommitError}
+        onClearCommitError={() => setRewindCommitError(null)}
+        onConfirm={async ({ restoreFiles }) => {
           if (!rewindPreview) return;
           setCommittingRewind(true);
+          setRewindCommitError(null);
           try {
-            await commitRewind(rewindPreview.botId, rewindPreview.sessionId, rewindPreview.targetMessageId);
+            const result = await commitRewind(
+              rewindPreview.botId,
+              rewindPreview.sessionId,
+              rewindPreview.targetMessageId,
+              { restoreFiles },
+            );
+            if (!result) {
+              throw new Error('HOST_OFFLINE');
+            }
+            const removed = result.removedMessageCount ?? rewindPreview.removedMessageCount;
+            const reverted = result.revertedFileCount ?? (restoreFiles ? rewindPreview.filesToRevert.length : 0);
             setRewindPreview(null);
-            flashNotice(tMobile(language, 'mobile.bots.rewoundConversationWorkspaceChanges'));
+            flashNotice(
+              reverted > 0
+                ? tMobile(language, 'mobile.bots.rewoundChatAndFilesToast', { messages: removed, files: reverted })
+                : tMobile(language, 'mobile.bots.rewoundChatOnlyToast', { messages: removed }),
+            );
           } catch (err) {
-            flashNotice(formatRemoteErrorMessage(err, language));
+            setRewindCommitError(formatRemoteErrorMessage(err, language));
           } finally {
             setCommittingRewind(false);
           }
         }}
-        onClose={() => setRewindPreview(null)}
+        onClose={() => {
+          setRewindCommitError(null);
+          setRewindPreview(null);
+        }}
       />
 
       <RunDetailInspectModal

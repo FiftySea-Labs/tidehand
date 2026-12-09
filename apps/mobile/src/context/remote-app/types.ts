@@ -47,6 +47,7 @@ import type {
   MobileMemoryItem,
   MobileMemoryUndoPreview,
   MobileMemoryUndoResult,
+  MobileRewindCommitResult,
   MobileRewindPreview,
   MobileRunInspectDetail,
   MobileSessionContextSnapshot,
@@ -388,7 +389,12 @@ export interface RemoteAppContextValue {
   listArchivedConversations: (botId: string) => Promise<MobileConversationItem[]>;
   restoreConversation: (botId: string, sessionId: string, expectedVersion?: number) => Promise<void>;
   previewRewind: (botId: string, sessionId: string, targetMessageId: string) => Promise<MobileRewindPreview | null>;
-  commitRewind: (botId: string, sessionId: string, targetMessageId: string) => Promise<void>;
+  commitRewind: (
+    botId: string,
+    sessionId: string,
+    targetMessageId: string,
+    options?: { restoreFiles?: boolean },
+  ) => Promise<MobileRewindCommitResult | null>;
   listRuns: (params?: MobileRunListParams) => Promise<MobileRunSummary[]>;
   getRunDetail: (runId: string, options?: { throwOnError?: boolean }) => Promise<MobileRunDetail | null>;
   listRunChildren: (runId: string) => Promise<MobileRunChildRecord[]>;
@@ -534,7 +540,8 @@ export interface RemoteAppContextValue {
   importFlowFile: (
     payload: Record<string, unknown>,
     name?: string,
-  ) => Promise<{ flow: MobileFlowSummary | null; pausedByDefault: boolean } | undefined>;
+  ) => Promise<{ flow: MobileFlowSummary | null; pausedByDefault: boolean; warnings?: string[] } | undefined>;
+  resumePausedFlowRun: (runId: string) => Promise<void>;
   handoffFlowToBot: (
     runId: string,
     botId: string,

@@ -231,4 +231,10 @@ export const zhCNMobileSettings = defineTranslation(enMobileSettings, {
   'mobile.settings.permTarget.accessibility': '辅助功能',
   'mobile.settings.permTarget.microphone': '麦克风',
   'mobile.settings.permTarget.automation': '自动化',
+  'mobile.settings.sectionExternalChannels': '已连接消息渠道',
+  'mobile.settings.channelsDesktopManageHint': '渠道凭据、扫码登录与绑定设置请在 Mac 端管理。',
+  'mobile.settings.channelPlatformWeixin': '微信',
+  'mobile.settings.channelPlatformFeishu': '飞书',
+  'mobile.settings.channelPlatformDingtalk': '钉钉',
+  'mobile.settings.channelPlatformWecom': '企业微信',
 });

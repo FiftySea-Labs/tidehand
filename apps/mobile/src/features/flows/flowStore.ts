@@ -77,6 +77,8 @@ export interface MobileFlowRunRecord {
   };
   actualModel?: Record<string, unknown>;
   usage?: FlowStepUsageSummary;
+  restorePaused?: boolean;
+  restorePauseReason?: string;
   result?: Record<string, unknown>;
   uiBlocks?: Array<Record<string, unknown>>;
   steps?: Array<{
@@ -598,19 +600,29 @@ export function createFlowController(
     async importFile(
       payload: Record<string, unknown>,
       name?: string,
-    ): Promise<{ flow: MobileFlowSummary | null; pausedByDefault: boolean }> {
-      const res = await client.invoke<{ flow?: unknown; pausedByDefault?: boolean }>('flows.importFile', {
-        payload,
-        ...(name ? { name } : {}),
-      });
+    ): Promise<{ flow: MobileFlowSummary | null; pausedByDefault: boolean; warnings?: string[] }> {
+      const res = await client.invoke<{ flow?: unknown; pausedByDefault?: boolean; warnings?: string[] }>(
+        'flows.importFile',
+        {
+          payload,
+          ...(name ? { name } : {}),
+        },
+      );
       return {
         flow: normalizeMobileFlow(res?.flow),
         pausedByDefault: res?.pausedByDefault !== false,
+        ...(Array.isArray(res?.warnings)
+          ? { warnings: res.warnings.filter((w): w is string => typeof w === 'string') }
+          : {}),
       };
     },
 
     async cancelRun(runId: string) {
       return client.invoke('runs.cancel', { runId });
+    },
+
+    async resumePausedRun(runId: string) {
+      return client.invoke('runs.resumePausedQueue', { runId });
     },
 
     async handoffToBot(

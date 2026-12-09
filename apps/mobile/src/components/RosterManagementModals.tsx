@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import type { MobileFlowGroup, MobileFlowSummary } from '../features/flows/flowStore';
 import type { MobileBotGroup, MobileSidebarItemRef, MobileSidebarPrefs } from '../features/groups/groupChatStore';
 import { moveRosterItemInOrder, type MobileRosterEntry } from '../features/groups/rosterLayout';
@@ -238,10 +238,13 @@ export function FlowRowActionSheet(props: {
   language: MobileLanguage;
   pinned: boolean;
   ownerAccess: boolean;
+  supportsFlowGroups?: boolean;
   flowGroups: readonly MobileFlowGroup[];
   onTogglePin: (flowId: string) => Promise<void>;
   onAssignGroup: (flowId: string, groupId: string | null) => Promise<void>;
   onCreateGroupWithFlow: (name: string, flowId: string) => Promise<void>;
+  onRestoreFlow?: (flowId: string, expectedVersion: number) => Promise<void>;
+  onDeleteFlow?: (flowId: string, expectedVersion: number) => Promise<void>;
   onClose: () => void;
 }) {
   const { theme } = useMobileTheme();
@@ -291,7 +294,46 @@ export function FlowRowActionSheet(props: {
       ) : null}
 
       <ScrollView style={{ maxHeight: 400 }}>
-        {flow ? (
+        {flow && flow.archived ? (
+          <>
+            {props.ownerAccess && props.onRestoreFlow ? (
+              <Pressable
+                testID="flowAction.restore"
+                disabled={busy}
+                onPress={() => void runAction(() => props.onRestoreFlow!(flow.id, flow.version))}
+                style={styles.row}
+              >
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                  <Reicon name="restore" color={theme.colors.accent} size={16} boxSize={20} />
+                  <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600' }}>
+                    {tMobile(props.language, 'mobile.flows.restoreFlow')}
+                  </Text>
+                </View>
+              </Pressable>
+            ) : null}
+            {props.ownerAccess && props.onDeleteFlow ? (
+              <Pressable
+                testID="flowAction.delete"
+                disabled={busy}
+                onPress={() => {
+                  Alert.alert(tMobile(props.language, 'common.action.delete'), flow.name, [
+                    { text: tMobile(props.language, 'common.action.cancel'), style: 'cancel' },
+                    {
+                      text: tMobile(props.language, 'common.action.delete'),
+                      style: 'destructive',
+                      onPress: () => void runAction(() => props.onDeleteFlow!(flow.id, flow.version)),
+                    },
+                  ]);
+                }}
+                style={[styles.row, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border }]}
+              >
+                <Text style={{ color: theme.colors.dangerFg, fontSize: 15, fontWeight: '500' }}>
+                  {tMobile(props.language, 'common.action.delete')}
+                </Text>
+              </Pressable>
+            ) : null}
+          </>
+        ) : flow ? (
           <>
             <Pressable
               disabled={busy}
@@ -315,7 +357,7 @@ export function FlowRowActionSheet(props: {
               <Reicon name="chevronRight" color={theme.colors.muted} size={14} boxSize={16} />
             </Pressable>
 
-            {props.ownerAccess ? (
+            {props.ownerAccess && props.supportsFlowGroups !== false ? (
               <>
                 <View
                   style={[
@@ -443,18 +485,20 @@ export function ManageGroupsAndSortModal(props: {
   visible: boolean;
   language: MobileLanguage;
   ownerAccess: boolean;
-  botGroups: readonly MobileBotGroup[];
-  sidebarPrefs: MobileSidebarPrefs | null;
-  regularEntries: readonly MobileRosterEntry[];
+  scope?: 'bots' | 'flows';
+  botGroups: readonly { id: string; version: number; name: string; order: number }[];
+  sidebarPrefs?: MobileSidebarPrefs | null;
+  regularEntries?: readonly MobileRosterEntry[];
   onCreateGroup: (name: string) => Promise<void>;
   onRenameGroup: (id: string, name: string, expectedVersion: number) => Promise<void>;
   onReorderGroups: (orderedIds: string[]) => Promise<void>;
   onDeleteGroup: (id: string, expectedVersion: number) => Promise<void>;
-  onSetSortMode: (mode: 'recent' | 'manual') => Promise<void>;
-  onReorderItems: (itemOrder: MobileSidebarItemRef[]) => Promise<void>;
+  onSetSortMode?: (mode: 'recent' | 'manual') => Promise<void>;
+  onReorderItems?: (itemOrder: MobileSidebarItemRef[]) => Promise<void>;
   onClose: () => void;
 }) {
   const { theme } = useMobileTheme();
+  const isFlowScope = props.scope === 'flows';
   const [newName, setNewName] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
@@ -462,6 +506,7 @@ export function ManageGroupsAndSortModal(props: {
   const [errorText, setErrorText] = useState<string | null>(null);
 
   const sortMode = props.sidebarPrefs?.sortMode === 'manual' ? 'manual' : 'recent';
+  const regularEntries = props.regularEntries ?? [];
 
   async function run(task: () => Promise<void>) {
     if (busy) return;
@@ -486,20 +531,23 @@ export function ManageGroupsAndSortModal(props: {
   }
 
   function shiftItem(entry: MobileRosterEntry, direction: 'up' | 'down') {
+    if (!props.onReorderItems) return;
     const nextOrder = moveRosterItemInOrder(
-      props.regularEntries,
-      props.sidebarPrefs,
+      regularEntries,
+      props.sidebarPrefs ?? null,
       { kind: entry.kind, id: entry.id },
       direction,
     );
-    void run(() => props.onReorderItems(nextOrder));
+    void run(() => props.onReorderItems!(nextOrder));
   }
 
   return (
     <KeyboardAwareBottomSheet visible={props.visible} onClose={props.onClose} maxHeightRatio={0.9}>
       <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
         <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700', flex: 1 }}>
-          {tMobile(props.language, 'mobile.bots.groupsSorting')}
+          {isFlowScope
+            ? tMobile(props.language, 'mobile.flows.manageFlowGroups')
+            : tMobile(props.language, 'mobile.bots.groupsSorting')}
         </Text>
         <Pressable onPress={props.onClose} hitSlop={8}>
           <Reicon name="x" color={theme.colors.muted} size={17} />
@@ -513,43 +561,45 @@ export function ManageGroupsAndSortModal(props: {
       ) : null}
 
       <ScrollView contentContainerStyle={{ padding: 16, gap: 16 }} style={{ maxHeight: 520 }}>
-        {/* Sort mode switcher (synced per principal via sidebarPrefs.setSortMode) */}
-        <View style={{ gap: 8 }}>
-          <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-            {tMobile(props.language, 'mobile.bots.rosterSortOrderSynced')}
-          </Text>
-          <View style={[styles.segTrack, { backgroundColor: theme.colors.quiet }]}>
-            {(
-              [
-                ['recent', tMobile(props.language, 'mobile.bots.recent')],
-                ['manual', tMobile(props.language, 'mobile.bots.manual')],
-              ] as const
-            ).map(([mode, label]) => {
-              const active = sortMode === mode;
-              return (
-                <Pressable
-                  key={mode}
-                  disabled={busy}
-                  onPress={() => void run(() => props.onSetSortMode(mode))}
-                  style={[styles.segBtn, { backgroundColor: active ? theme.colors.surface : 'transparent' }]}
-                >
-                  <Text
-                    style={{
-                      color: active ? theme.colors.text : theme.colors.muted,
-                      fontSize: 13,
-                      fontWeight: active ? '600' : '500',
-                    }}
+        {/* Sort mode switcher (BOT scope only; synced per principal via sidebarPrefs.setSortMode) */}
+        {!isFlowScope && props.onSetSortMode ? (
+          <View style={{ gap: 8 }}>
+            <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+              {tMobile(props.language, 'mobile.bots.rosterSortOrderSynced')}
+            </Text>
+            <View style={[styles.segTrack, { backgroundColor: theme.colors.quiet }]}>
+              {(
+                [
+                  ['recent', tMobile(props.language, 'mobile.bots.recent')],
+                  ['manual', tMobile(props.language, 'mobile.bots.manual')],
+                ] as const
+              ).map(([mode, label]) => {
+                const active = sortMode === mode;
+                return (
+                  <Pressable
+                    key={mode}
+                    disabled={busy}
+                    onPress={() => void run(() => props.onSetSortMode!(mode))}
+                    style={[styles.segBtn, { backgroundColor: active ? theme.colors.surface : 'transparent' }]}
                   >
-                    {label}
-                  </Text>
-                </Pressable>
-              );
-            })}
+                    <Text
+                      style={{
+                        color: active ? theme.colors.text : theme.colors.muted,
+                        fontSize: 13,
+                        fontWeight: active ? '600' : '500',
+                      }}
+                    >
+                      {label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
           </View>
-        </View>
+        ) : null}
 
         {/* Manual item reorder list */}
-        {sortMode === 'manual' && props.regularEntries.length > 1 ? (
+        {!isFlowScope && sortMode === 'manual' && regularEntries.length > 1 ? (
           <View style={{ gap: 8 }}>
             <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
               {tMobile(props.language, 'mobile.bots.manualItemOrder')}
@@ -557,7 +607,7 @@ export function ManageGroupsAndSortModal(props: {
             <View
               style={[styles.subList, { borderColor: theme.colors.border, backgroundColor: theme.colors.background }]}
             >
-              {props.regularEntries.map((entry, idx) => (
+              {regularEntries.map((entry, idx) => (
                 <View
                   key={`${entry.kind}:${entry.id}`}
                   style={[
@@ -581,9 +631,9 @@ export function ManageGroupsAndSortModal(props: {
                       <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600' }}>↑</Text>
                     </Pressable>
                     <Pressable
-                      disabled={busy || idx === props.regularEntries.length - 1}
+                      disabled={busy || idx === regularEntries.length - 1}
                       onPress={() => shiftItem(entry, 'down')}
-                      style={[styles.tinyBtn, { opacity: idx === props.regularEntries.length - 1 ? 0.3 : 1 }]}
+                      style={[styles.tinyBtn, { opacity: idx === regularEntries.length - 1 ? 0.3 : 1 }]}
                       hitSlop={6}
                     >
                       <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600' }}>↓</Text>
@@ -599,7 +649,9 @@ export function ManageGroupsAndSortModal(props: {
         {props.ownerAccess ? (
           <View style={{ gap: 10 }}>
             <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-              {tMobile(props.language, 'mobile.bots.manageBotGroups')}
+              {isFlowScope
+                ? tMobile(props.language, 'mobile.flows.flowGroupsSection')
+                : tMobile(props.language, 'mobile.bots.manageBotGroups')}
             </Text>
 
             <View style={{ flexDirection: 'row', gap: 8 }}>
@@ -841,6 +893,109 @@ export function RosterCreateActionSheet(props: {
         </View>
         <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
       </Pressable>
+    </KeyboardAwareBottomSheet>
+  );
+}
+
+/**
+ * Top `+` action sheet on the Flows tab & Tablet Flows Master Pane mirroring `RosterCreateActionSheet`.
+ */
+export function FlowsCreateActionSheet(props: {
+  visible: boolean;
+  language: MobileLanguage;
+  ownerAccess: boolean;
+  supportsFlowGroups: boolean;
+  onCreateFlow: () => void;
+  onGuidedCreate?: () => void;
+  onImportFlow?: () => void;
+  onManageFlowGroups?: () => void;
+  onClose: () => void;
+  onDismiss?: () => void;
+}) {
+  const { theme } = useMobileTheme();
+  const dividerStyle = { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border };
+  return (
+    <KeyboardAwareBottomSheet
+      visible={props.visible}
+      onClose={props.onClose}
+      onDismiss={props.onDismiss}
+      maxHeightRatio={0.85}
+    >
+      <Pressable
+        testID="flows.createMenu.newFlow"
+        onPress={() => {
+          props.onClose();
+          props.onCreateFlow();
+        }}
+        style={styles.row}
+      >
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+          <Reicon name="plus" color={theme.colors.accent} size={17} boxSize={20} />
+          <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600' }}>
+            {tMobile(props.language, 'mobile.flows.newFlow')}
+          </Text>
+        </View>
+        <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
+      </Pressable>
+      {props.onGuidedCreate ? (
+        <Pressable
+          testID="flows.createMenu.guided"
+          onPress={() => {
+            props.onClose();
+            props.onGuidedCreate?.();
+          }}
+          style={[styles.row, dividerStyle]}
+        >
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+            <Reicon name="sparkles" color={theme.colors.accent} size={17} boxSize={20} />
+            <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
+              {tMobile(props.language, 'mobile.onboarding.describeCreateBtn')}
+            </Text>
+          </View>
+          <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
+        </Pressable>
+      ) : null}
+      {props.ownerAccess && props.onImportFlow ? (
+        <Pressable
+          testID="flows.createMenu.importFile"
+          onPress={() => {
+            props.onClose();
+            props.onImportFlow?.();
+          }}
+          style={[styles.row, dividerStyle]}
+        >
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+            <Reicon name="download" color={theme.colors.textSecondary} size={17} boxSize={20} />
+            <View style={{ gap: 2 }}>
+              <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
+                {tMobile(props.language, 'mobile.flows.importFlowFile')}
+              </Text>
+              <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
+                {tMobile(props.language, 'mobile.flows.importFlowSubtitle')}
+              </Text>
+            </View>
+          </View>
+          <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
+        </Pressable>
+      ) : null}
+      {props.ownerAccess && props.supportsFlowGroups && props.onManageFlowGroups ? (
+        <Pressable
+          testID="flows.createMenu.manageGroups"
+          onPress={() => {
+            props.onClose();
+            props.onManageFlowGroups?.();
+          }}
+          style={[styles.row, dividerStyle]}
+        >
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+            <Reicon name="sliders" color={theme.colors.textSecondary} size={17} boxSize={20} />
+            <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
+              {tMobile(props.language, 'mobile.flows.manageFlowGroups')}
+            </Text>
+          </View>
+          <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
+        </Pressable>
+      ) : null}
     </KeyboardAwareBottomSheet>
   );
 }
