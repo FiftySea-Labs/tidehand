@@ -483,6 +483,7 @@ export function MessageItem(props: {
                   <MarkdownContent
                     text={props.message.text}
                     scopeKey={props.message.id}
+                    workspaceOwner={{ kind: 'bot', id: props.bot.id }}
                     disabled={props.archived || props.busy}
                     onA2uiAction={(act, summary, blockId) =>
                       props.onA2uiAction?.(props.message.id, act, summary, blockId)

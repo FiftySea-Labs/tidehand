@@ -61,8 +61,16 @@ export function useGroupAttachmentPreview(params: {
     async (att: MobileChatAttachment, resolvedUri?: string) => {
       const mimeType = att.mimeType || 'application/octet-stream';
       const kind = classifyArtifactPreviewKind(att.name, mimeType);
+      const isSvg = mimeType.toLowerCase() === 'image/svg+xml' || /\.svg$/i.test(att.name ?? '');
       if (resolvedUri && kind === 'image') {
-        setArtifactPreview({ name: att.name, mimeType, kind, localUri: resolvedUri });
+        let svgText: string | undefined;
+        if (isSvg) {
+          svgText = await FileSystem.readAsStringAsync(resolvedUri, {
+            encoding: FileSystem.EncodingType.UTF8,
+          }).catch(() => undefined);
+          if (svgText && svgText.length > 512 * 1024) svgText = undefined;
+        }
+        setArtifactPreview({ name: att.name, mimeType, kind, text: svgText, localUri: resolvedUri });
         return;
       }
       if (!allowDownloadAttach) {
@@ -92,10 +100,13 @@ export function useGroupAttachmentPreview(params: {
         }
         const resolvedMime = downloaded.mimeType || mimeType;
         const resolvedKind = classifyArtifactPreviewKind(downloaded.name || att.name, resolvedMime);
-        const text =
-          resolvedKind === 'text' || resolvedKind === 'html'
-            ? new TextDecoder('utf-8', { fatal: false }).decode(downloaded.bytes)
-            : undefined;
+        const resolvedIsSvg =
+          resolvedMime.toLowerCase() === 'image/svg+xml' || /\.svg$/i.test(downloaded.name || att.name || '');
+        const shouldDecodeText =
+          resolvedKind === 'text' ||
+          resolvedKind === 'html' ||
+          (resolvedIsSvg && downloaded.bytes.byteLength <= 512 * 1024);
+        const text = shouldDecodeText ? new TextDecoder('utf-8', { fatal: false }).decode(downloaded.bytes) : undefined;
         setArtifactPreview({
           name: downloaded.name || att.name,
           mimeType: resolvedMime,

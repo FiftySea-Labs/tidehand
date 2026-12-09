@@ -4,6 +4,8 @@ import 'katex/dist/katex.min.css';
 import remend from 'remend';
 import { highlightHTML } from '@speed-highlight/core';
 import type { ShjLanguage } from '@speed-highlight/core';
+import type { ObjectRef } from '../../../shared/host';
+import { invoke } from '../../app/host';
 import { go, normalizeDesktopNavigationTarget } from '../../app/navigation';
 import { usePreferences } from '../../i18n/preferences';
 import { useResolvedTheme } from '../../theme/context';
@@ -390,6 +392,7 @@ export function MarkdownContent(props: {
   streaming?: boolean;
   disabled?: boolean;
   scopeKey?: string;
+  workspaceOwner?: ObjectRef;
   onA2uiAction?: (action: A2uiUserAction, summary: string, blockId: string) => void | Promise<void>;
   onArtifactMessage?: (text: string) => void;
   onArtifactDraft?: (text: string) => void;
@@ -397,10 +400,59 @@ export function MarkdownContent(props: {
 }) {
   const { remoteChatContentEnabled, t } = usePreferences();
   const [expandedLong, setExpandedLong] = createSignal(false);
+  let rootRef: HTMLDivElement | undefined;
   const isVeryLong = () => !props.streaming && props.text.length > LONG_MESSAGE_COLLAPSE_CHARS && !expandedLong();
   const visibleText = () => (isVeryLong() ? props.text.slice(0, LONG_MESSAGE_PREVIEW_CHARS) + '\n\n…' : props.text);
   const segments = createMemo<ContentSegment[]>((prev) =>
     reconcileSegments(prev, splitMarkdownSegments(visibleText())),
+  );
+
+  // Hydrate workspace-relative Markdown image slots (`![alt](local.png)`) via `tidehand-preview://`.
+  createEffect(
+    () => ({
+      owner: props.workspaceOwner,
+      text: visibleText(),
+      streaming: props.streaming,
+    }),
+    ({ owner, streaming }) => {
+      if (streaming || !owner || owner.kind !== 'bot' || !rootRef) return;
+      const slots = Array.from(rootRef.querySelectorAll<HTMLElement>('.local-img-slot[data-local-img-path]'));
+      if (slots.length === 0) return;
+      let cancelled = false;
+      for (const slot of slots) {
+        if (slot.dataset.localImgHydrated === '1') continue;
+        const imgPath = slot.dataset.localImgPath;
+        if (!imgPath) continue;
+        slot.dataset.localImgHydrated = '1';
+        void invoke<{ url: string; name: string }>('previewProtocol.registerWorkspaceImage', {
+          owner,
+          path: imgPath,
+        })
+          .then((res) => {
+            if (cancelled || !slot.isConnected) return;
+            const img = document.createElement('img');
+            img.src = res.url;
+            img.alt = slot.dataset.localImgAlt ?? res.name;
+            img.loading = 'lazy';
+            img.className = 'md-local-img';
+            img.onerror = () => {
+              const fallback = document.createElement('span');
+              fallback.className = 'local-img-slot is-missing';
+              fallback.textContent = slot.dataset.localImgAlt || res.name;
+              img.replaceWith(fallback);
+            };
+            slot.replaceWith(img);
+          })
+          .catch(() => {
+            if (!cancelled && slot.isConnected) {
+              slot.classList.add('is-missing');
+            }
+          });
+      }
+      return () => {
+        cancelled = true;
+      };
+    },
   );
 
   function copyLocalLinkPath(path: string) {
@@ -475,7 +527,7 @@ export function MarkdownContent(props: {
   }
 
   return (
-    <div class={['md-content', { 'is-streaming': props.streaming }]}>
+    <div ref={rootRef} class={['md-content', { 'is-streaming': props.streaming }]}>
       <For each={segments()} keyed={(seg) => seg.key}>
         {(segAccessor, segIndex) => (
           <Switch>

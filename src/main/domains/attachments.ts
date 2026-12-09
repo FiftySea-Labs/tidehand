@@ -39,6 +39,7 @@ import { parseImageDimensions } from './image-dimensions';
 import { safeRealpathSync } from './safe-realpath';
 
 import { MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS_PER_MESSAGE } from '../../shared/attachments';
+import { buildUnifiedFilePreview } from './file-preview';
 export { MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS_PER_MESSAGE };
 const MAX_INLINE_TEXT_PREVIEW = 32_000;
 const MAX_PREVIEW_BYTES = 15 * 1024 * 1024;
@@ -712,24 +713,30 @@ export function createAttachments(store: Store, root?: string, assertOwner?: (ow
     'attachments.read': (input) => {
       const owner = resolveOwnerInput(input);
       const attachmentId = text(input.attachmentId ?? input.id, 'attachmentId', 200);
+      const requestedSheet = optionalText(input.sheet, 'sheet', 120);
       const meta = getScoped(owner, attachmentId);
       const bytes = readBlob(meta);
+      const unified = buildUnifiedFilePreview({ name: meta.name, mimeType: meta.mimeType }, bytes, {
+        requestedSheet,
+      });
       if (meta.kind === 'text') {
         const truncated = bytes.length > MAX_INLINE_TEXT_PREVIEW * 4;
         return {
+          ...unified,
           meta,
-          text: bytes.subarray(0, MAX_INLINE_TEXT_PREVIEW * 4).toString('utf8'),
-          truncated,
+          text: unified.text ?? bytes.subarray(0, MAX_INLINE_TEXT_PREVIEW * 4).toString('utf8'),
+          truncated: unified.truncated ?? truncated,
         };
       }
       if ((meta.kind === 'image' || meta.kind === 'pdf') && bytes.length <= MAX_PREVIEW_BYTES) {
         return {
+          ...unified,
           meta,
           base64: bytes.toString('base64'),
-          dataUrl: `data:${meta.mimeType};base64,${bytes.toString('base64')}`,
+          dataUrl: unified.dataUrl ?? `data:${meta.mimeType};base64,${bytes.toString('base64')}`,
         };
       }
-      return { meta };
+      return { ...unified, meta };
     },
     'attachments.list': (input) => {
       const owner = resolveOwnerInput(input);

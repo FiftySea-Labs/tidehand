@@ -4,6 +4,7 @@ import { WebView } from 'react-native-webview';
 import { normalizeMobileActionCard, normalizeProactiveFeedbackBlock } from '@tidehand/remote-protocol';
 import {
   buildMobileA2uiSubmission,
+  buildMobileArtifactThemeCss,
   buildSandboxedArtifactHtml,
   extractMobileA2uiCardSpec,
   isArtifactNavigationAllowed,
@@ -12,7 +13,6 @@ import {
 } from '../../features/attention/attentionStore';
 import { formatRemoteErrorMessage } from '../../features/security/aclPermissions';
 import { tMobile, translateMobile, type MobileLanguage } from '../../i18n';
-import { MOBILE_OVERLAY_COLORS } from '../../theme/tokens';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import { ArtifactPreviewModal, type MobileArtifactPreviewPayload } from '../ArtifactPreviewModal';
 import { MobileImageGenerationBlock, type MobileImageGenerationBlockData } from '../ImageGenerationBlock';
@@ -72,6 +72,11 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [showHtmlSource, setShowHtmlSource] = useState(false);
   const [fullscreenArtifact, setFullscreenArtifact] = useState<MobileArtifactPreviewPayload | null>(null);
+  const initialArtifactHeight =
+    typeof props.block.height === 'number' && Number.isFinite(props.block.height)
+      ? Math.max(140, Math.min(560, Math.round(props.block.height)))
+      : 260;
+  const [artifactHeight, setArtifactHeight] = useState<number>(initialArtifactHeight);
   const prevBlockIdRef = useRef<string>(blockIdKey);
 
   useEffect(() => {
@@ -105,7 +110,9 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
 
   if (kind === 'artifact' || typeof block.html === 'string') {
     const rawHtml = typeof block.html === 'string' ? block.html : '';
-    const sandboxed = buildSandboxedArtifactHtml(rawHtml);
+    const htmlOmitted = block.htmlOmitted === true && !rawHtml;
+    const themeCss = buildMobileArtifactThemeCss(theme);
+    const sandboxed = htmlOmitted ? '' : buildSandboxedArtifactHtml(rawHtml, { themeCss, enableResizeBridge: true });
     return (
       <>
         <View
@@ -123,32 +130,40 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
             >
               {title}
             </Text>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-              <Pressable
-                onPress={() =>
-                  setFullscreenArtifact({
-                    name: `${title}.html`,
-                    mimeType: 'text/html',
-                    kind: 'html',
-                    text: rawHtml,
-                  })
-                }
-                hitSlop={8}
-              >
-                <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: '600' }}>
-                  {tMobile(language, 'mobile.inbox.expand')}
-                </Text>
-              </Pressable>
-              <Pressable onPress={() => setShowHtmlSource((v) => !v)} hitSlop={8}>
-                <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                  {showHtmlSource
-                    ? tMobile(language, 'mobile.inbox.preview')
-                    : tMobile(language, 'mobile.inbox.source')}
-                </Text>
-              </Pressable>
-            </View>
+            {!htmlOmitted ? (
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                <Pressable
+                  onPress={() =>
+                    setFullscreenArtifact({
+                      name: `${title}.html`,
+                      mimeType: 'text/html',
+                      kind: 'html',
+                      text: rawHtml,
+                    })
+                  }
+                  hitSlop={8}
+                >
+                  <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: '600' }}>
+                    {tMobile(language, 'mobile.inbox.expand')}
+                  </Text>
+                </Pressable>
+                <Pressable onPress={() => setShowHtmlSource((v) => !v)} hitSlop={8}>
+                  <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+                    {showHtmlSource
+                      ? tMobile(language, 'mobile.inbox.preview')
+                      : tMobile(language, 'mobile.inbox.source')}
+                  </Text>
+                </Pressable>
+              </View>
+            ) : null}
           </View>
-          {showHtmlSource ? (
+          {htmlOmitted ? (
+            <View style={styles.body}>
+              <Text style={{ color: theme.colors.textSecondary, fontSize: 13, lineHeight: 19 }}>
+                {tMobile(language, 'common.media.artifactHtmlOmitted')}
+              </Text>
+            </View>
+          ) : showHtmlSource ? (
             <View style={styles.body}>
               <View
                 style={[styles.commandBox, { backgroundColor: theme.colors.codeBg, borderColor: theme.colors.border }]}
@@ -158,12 +173,12 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
                   style={{ color: theme.colors.codeText, fontSize: 11.5, fontFamily: theme.typography.fontMono }}
                   numberOfLines={18}
                 >
-                  {sandboxed}
+                  {rawHtml}
                 </Text>
               </View>
             </View>
           ) : (
-            <View style={{ height: 220, backgroundColor: MOBILE_OVERLAY_COLORS.documentCanvas }}>
+            <View style={{ height: artifactHeight, backgroundColor: theme.colors.surface }}>
               <WebView
                 originWhitelist={['about:blank', 'data:*']}
                 source={{ html: sandboxed }}
@@ -172,7 +187,21 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
                 mixedContentMode="never"
                 allowFileAccess={false}
                 onShouldStartLoadWithRequest={(req) => isArtifactNavigationAllowed(req.url)}
-                style={{ flex: 1, backgroundColor: MOBILE_OVERLAY_COLORS.documentCanvas }}
+                onMessage={(ev) => {
+                  try {
+                    const parsed = JSON.parse(ev.nativeEvent.data) as { type?: string; height?: number };
+                    if (
+                      parsed.type === 'artifact/resize' &&
+                      typeof parsed.height === 'number' &&
+                      Number.isFinite(parsed.height)
+                    ) {
+                      setArtifactHeight(Math.max(140, Math.min(560, Math.round(parsed.height))));
+                    }
+                  } catch {
+                    // Ignore malformed guest messages.
+                  }
+                }}
+                style={{ flex: 1, backgroundColor: theme.colors.surface }}
               />
             </View>
           )}

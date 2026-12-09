@@ -586,6 +586,7 @@ export function GroupChatPage(props: {
                               <MarkdownContent
                                 text={msg.text}
                                 scopeKey={msg.id}
+                                workspaceOwner={{ kind: 'bot', id: senderBot.id }}
                                 disabled={readOnly()}
                                 onA2uiAction={(act, summary, blockId) =>
                                   handleA2uiAction(msg.id, msg.runId, act, summary, blockId)

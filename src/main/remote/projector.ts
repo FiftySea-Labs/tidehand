@@ -684,8 +684,8 @@ export function projectRunDetail(raw: unknown): unknown {
   if (Array.isArray(projected.uiBlocks)) {
     projected.uiBlocks = projected.uiBlocks.map((block) => {
       if (!block || typeof block !== 'object' || Array.isArray(block)) return block;
-      const { html: _html, ...rest } = block as Record<string, unknown>;
-      return rest;
+      const { html, ...rest } = block as Record<string, unknown>;
+      return typeof html === 'string' && html.length > 0 ? { ...rest, htmlOmitted: true } : rest;
     });
     projected.uiBlocksTruncated = true;
   }
