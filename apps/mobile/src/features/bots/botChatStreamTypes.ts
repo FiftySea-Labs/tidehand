@@ -3,6 +3,7 @@ import type { NativeScrollEvent, NativeSyntheticEvent } from 'react-native';
 import type { LegendListRef } from '@legendapp/list';
 import type { MessageTriggerMeta } from '@tidehand/remote-protocol';
 import type { MobileExecutorInspectorTarget } from '../../components/AppliedActionList';
+import type { MobileResolvedLocalImage } from '../../components/rich-content/MobileMarkdownImage';
 import type { MobileLanguage } from '../../i18n';
 import type { A2uiSurfaceActionInput, MobileAttentionItem } from '../attention/attentionStore';
 import type { MobileArtifactRecord, MobileTurnChangeSetSummary } from '../files/diffAndFilesStore';
@@ -40,6 +41,7 @@ export interface BotChatMessageListProps {
   onPickStarterPrompt: (prompt: string) => void;
   onLongPressMessage: (msg: MobileChatMessage) => void;
   onResolveImageUri: (att: MobileChatAttachment) => Promise<string | undefined>;
+  onResolveLocalImage?: (path: string) => Promise<MobileResolvedLocalImage | null>;
   onOpenAttachment: (att: MobileChatAttachment, resolvedUri?: string) => void;
   onDownloadAttachment: (
     attachmentId: string,

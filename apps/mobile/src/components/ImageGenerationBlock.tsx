@@ -4,7 +4,7 @@ import { Image as ExpoImage } from 'expo-image';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
-import { ArtifactPreviewModal, type MobileArtifactPreviewPayload } from './ArtifactPreviewModal';
+import { SimpleMediaPreviewModal, type MobileArtifactPreviewPayload } from './rich-content/SimpleMediaPreviewModal';
 import { Reicon } from './Reicon';
 
 export interface MobileImageGenerationBlockData {
@@ -274,7 +274,7 @@ export function MobileImageGenerationBlock(props: {
         <Text style={{ color: theme.colors.muted, fontSize: 11.5, fontVariant: ['tabular-nums'] }}>{metaLine}</Text>
       ) : null}
 
-      <ArtifactPreviewModal payload={lightbox} language={language} onClose={() => setLightbox(null)} />
+      <SimpleMediaPreviewModal payload={lightbox} language={language} onClose={() => setLightbox(null)} />
     </View>
   );
 }

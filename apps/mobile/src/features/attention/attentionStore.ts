@@ -58,11 +58,20 @@ export interface MobileA2uiField {
   id: string;
   /** Original A2UI JSON Pointer path when bound to the surface data model (e.g. `/form/email`). */
   bindingPath?: string;
-  kind: 'single_select' | 'multi_select' | 'text' | 'textarea' | 'number' | 'toggle' | 'date';
+  kind: 'single_select' | 'multi_select' | 'text' | 'textarea' | 'number' | 'toggle' | 'date' | 'slider';
   label: string;
   placeholder?: string;
   required?: boolean;
   options?: MobileA2uiOption[];
+  min?: number;
+  max?: number;
+  step?: number;
+}
+
+export interface MobileA2uiImage {
+  id: string;
+  url: string;
+  alt?: string;
 }
 
 export interface MobileA2uiAction {
@@ -79,6 +88,7 @@ export interface MobileA2uiCardSpec {
   surfaceId: string;
   title: string;
   description: string;
+  images?: MobileA2uiImage[];
   fields: MobileA2uiField[];
   actions: MobileA2uiAction[];
   initialValues: Record<string, unknown>;
@@ -161,6 +171,7 @@ export function extractMobileA2uiCardSpec(
       }
     }
     const descriptionParts: string[] = [];
+    const images: MobileA2uiImage[] = [];
     const fields: MobileA2uiField[] = [];
     const actions: MobileA2uiAction[] = [];
     const initialValues: Record<string, unknown> = {};
@@ -248,6 +259,33 @@ export function extractMobileA2uiCardSpec(
         const label = resolveA2uiString(p.label, surface.dataModel) || fieldId;
         recordInitialFieldValue(fieldId, bindingPath, p.value);
         fields.push({ id: fieldId, ...(bindingPath ? { bindingPath } : {}), kind: 'toggle', label });
+      } else if (node.type === 'Image') {
+        const url = resolveA2uiString(p.url ?? p.src ?? p.source, surface.dataModel).trim();
+        const alt = resolveA2uiString(p.alt ?? p.altText ?? p.label, surface.dataModel).trim() || undefined;
+        if (url && (url.startsWith('https://') || url.startsWith('data:image/'))) {
+          images.push({ id: node.id, url, ...(alt ? { alt } : {}) });
+        }
+      } else if (node.type === 'Slider') {
+        const bindingPath = extractBindingPath(p.value);
+        const fieldId = fieldIdFromBinding(bindingPath, node.id);
+        const label = resolveA2uiString(p.label, surface.dataModel) || fieldId;
+        const min = typeof p.min === 'number' && Number.isFinite(p.min) ? p.min : 0;
+        const max = typeof p.max === 'number' && Number.isFinite(p.max) && p.max > min ? p.max : min + 100;
+        const step = typeof p.step === 'number' && Number.isFinite(p.step) && p.step > 0 ? p.step : 1;
+        recordInitialFieldValue(fieldId, bindingPath, p.value);
+        if (initialValues[fieldId] === undefined) {
+          initialValues[fieldId] = min;
+        }
+        fields.push({
+          id: fieldId,
+          ...(bindingPath ? { bindingPath } : {}),
+          kind: 'slider',
+          label,
+          min,
+          max,
+          step,
+          required: p.required === true,
+        });
       } else if (node.type === 'DateTimeInput') {
         const bindingPath = extractBindingPath(p.value);
         const fieldId = fieldIdFromBinding(bindingPath, node.id);
@@ -293,7 +331,7 @@ export function extractMobileA2uiCardSpec(
       }
     }
 
-    if (descriptionParts.length > 0 || fields.length > 0 || actions.length > 0) {
+    if (descriptionParts.length > 0 || images.length > 0 || fields.length > 0 || actions.length > 0) {
       const submittedValues = (block.submittedAction as { values?: unknown } | undefined)?.values;
       if (submittedValues && typeof submittedValues === 'object' && !Array.isArray(submittedValues)) {
         Object.assign(initialValues, submittedValues as Record<string, unknown>);
@@ -302,6 +340,7 @@ export function extractMobileA2uiCardSpec(
         surfaceId: surface.surfaceId,
         title,
         description: descriptionParts.join('\n'),
+        ...(images.length > 0 ? { images } : {}),
         fields,
         actions:
           actions.length > 0

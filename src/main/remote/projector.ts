@@ -704,8 +704,15 @@ export function projectRunDetail(raw: unknown): unknown {
 export function projectRemoteResult(action: string, value: unknown, options?: ProjectRemoteResultOptions): unknown {
   if (value === null || value === undefined) return value;
 
-  // Binary chunk transfer and content-addressed avatar image payloads must not be modified by text redaction.
-  if (action === 'remote.transferPullChunk' || action === 'avatars.get' || action === 'avatars.upload') return value;
+  // Binary chunk transfer, workspace images, and content-addressed avatar payloads must not be modified by text redaction.
+  if (
+    action === 'remote.transferPullChunk' ||
+    action === 'remote.workspaceReadImage' ||
+    action === 'avatars.get' ||
+    action === 'avatars.upload'
+  ) {
+    return value;
+  }
 
   if ((action === 'runs.list' || action === 'flows.history') && Array.isArray(value)) {
     return value.map((item) => projectRunSummary(item));

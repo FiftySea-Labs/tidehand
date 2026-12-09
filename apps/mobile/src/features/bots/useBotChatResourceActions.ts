@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef } from 'react';
 import * as FileSystem from 'expo-file-system';
 import type { EffectiveAclView, MessageTriggerMeta } from '@tidehand/remote-protocol';
 import type { MobileArtifactPreviewPayload } from '../../components/ArtifactPreviewModal';
+import type { MobileResolvedLocalImage } from '../../components/rich-content/MobileMarkdownImage';
 import {
   cacheAttachmentThumbnailUri,
   getCachedAttachmentThumbnailUri,
@@ -56,6 +57,7 @@ export function useBotChatResourceActions(params: {
   listWorkspaceFiles: RemoteAppActionsValue['listWorkspaceFiles'];
   listWorkspaceTree: RemoteAppActionsValue['listWorkspaceTree'];
   readWorkspaceFile: RemoteAppActionsValue['readWorkspaceFile'];
+  readWorkspaceImage: RemoteAppActionsValue['readWorkspaceImage'];
   downloadAttachment: RemoteAppActionsValue['downloadAttachment'];
   listTurnChanges: RemoteAppActionsValue['listTurnChanges'];
   listControlActions: RemoteAppActionsValue['listControlActions'];
@@ -101,6 +103,7 @@ export function useBotChatResourceActions(params: {
     listWorkspaceFiles,
     listWorkspaceTree,
     readWorkspaceFile,
+    readWorkspaceImage,
     downloadAttachment,
     listTurnChanges,
     listControlActions,
@@ -139,6 +142,31 @@ export function useBotChatResourceActions(params: {
   const handleReadWorkspaceFile = useCallback(
     (relPath: string) => readWorkspaceFile(botId ?? '', relPath),
     [botId, readWorkspaceFile],
+  );
+
+  const handleResolveLocalImage = useCallback(
+    async (relPath: string): Promise<MobileResolvedLocalImage | null> => {
+      if (!botId) return null;
+      try {
+        const res = await readWorkspaceImage(botId, relPath);
+        const uri = `data:${res.mimeType};base64,${res.base64}`;
+        let text: string | undefined;
+        if (res.mimeType.toLowerCase() === 'image/svg+xml' && res.bytes <= 512 * 1024) {
+          try {
+            const binary = atob(res.base64);
+            const bytes = new Uint8Array(binary.length);
+            for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+            text = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+          } catch {
+            // Optional source view fallback.
+          }
+        }
+        return { uri, mimeType: res.mimeType, name: res.name, text };
+      } catch {
+        return null;
+      }
+    },
+    [botId, readWorkspaceImage],
   );
 
   const handleResolveAttachmentImageUri = useCallback(
@@ -442,6 +470,7 @@ export function useBotChatResourceActions(params: {
   return {
     handleListWorkspaceFiles,
     handleReadWorkspaceFile,
+    handleResolveLocalImage,
     handleResolveAttachmentImageUri,
     handleOpenMessageAttachment,
     actionsByRunId,

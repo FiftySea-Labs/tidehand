@@ -83,6 +83,14 @@ export const PRODUCT_CAPABILITIES: readonly ProductCapabilityEntry[] = [
     detail:
       'Safe preference changes (appearance, language, notifications, shortcuts, global user profile, current BOT profile/one-way tightening) apply directly with persistent SQLite Undo under Standard/Trusted mode. Higher-impact changes (desktop behavior, model switch, enabling/binding MCP or Skills) require confirmation under ask/workspace_auto and auto-apply under owner trusted mode (while privilege escalation still requires confirmation). Owner-only settings (API keys, Computer Use, Browser, remote pairing, permission widening) are surfaced via clickable open_settings_link rows.',
   },
+  {
+    key: 'rich-media-and-previews',
+    title: 'Rich Media, SVG & Unified File Previews',
+    oneLiner:
+      'Inline image attachments, pixel-validated image delivery, static SVG/HTML/Mermaid/Chart/Math previews, and unified Office/PDF/code inspection across Desktop and Mobile.',
+    detail:
+      'Attachments delivered via attach_file render inline for images across Desktop and Mobile (including group chats) with pixel-decode validation on read_image and attach_file to block corrupt raster outputs. Static SVG fences default to direct visual preview while interactive HTML/SVG artifacts run inside zero-egress sandboxes with host theme tokens and dynamic height. Desktop and Mobile share unified in-app previews for PDF, spreadsheets (XLSX/CSV/TSV), DOCX, PPTX, Markdown, HTML, SVG, code, workspace-relative Markdown images, inline charts, Mermaid diagrams, and tiered display math.',
+  },
 ];
 
 /**

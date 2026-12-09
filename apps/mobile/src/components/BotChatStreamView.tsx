@@ -33,6 +33,7 @@ import { ChatAttachmentGallery } from './ChatAttachmentGallery';
 import { ChatTurnErrorCard } from './ChatTurnErrorCard';
 import { Reicon } from './Reicon';
 import { RichMessageContent } from './RichMessageContent';
+import type { MobileResolvedLocalImage } from './rich-content/MobileMarkdownImage';
 import { RunActivityPanel } from './RunActivityPanel';
 import { StreamingIndicator } from './StreamingIndicator';
 import { TurnChangesCard } from './TurnChangesAndDiff';
@@ -71,6 +72,7 @@ const BotChatMessageRow = React.memo(function BotChatMessageRow(props: {
   userBubbleMaxWidth: number;
   onLongPress: (msg: MobileChatMessage) => void;
   onResolveImageUri: (att: MobileChatAttachment) => Promise<string | undefined>;
+  onResolveLocalImage?: (path: string) => Promise<MobileResolvedLocalImage | null>;
   onOpenAttachment: (att: MobileChatAttachment, resolvedUri?: string) => void;
   onDownloadAttachment: (
     attachmentId: string,
@@ -313,6 +315,8 @@ const BotChatMessageRow = React.memo(function BotChatMessageRow(props: {
           <RichMessageContent
             text={msg.text}
             language={language}
+            onResolveLocalImage={props.onResolveLocalImage}
+            onSubmitA2ui={props.onSubmitA2ui}
             onRootLayout={props.trackOutline ? handleContentRootLayout : undefined}
             onHeadingLayout={props.trackOutline ? handleHeadingLayout : undefined}
           />
@@ -876,6 +880,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
             userBubbleMaxWidth={adaptive.userBubbleMaxWidth}
             onLongPress={props.onLongPressMessage}
             onResolveImageUri={props.onResolveImageUri}
+            onResolveLocalImage={props.onResolveLocalImage}
             onOpenAttachment={props.onOpenAttachment}
             onDownloadAttachment={props.onDownloadAttachment}
             onSubmitA2ui={props.onSubmitA2ui}
@@ -919,6 +924,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
       props.onPreviewArtifact,
       props.onProactiveFeedbackAction,
       props.onResolveImageUri,
+      props.onResolveLocalImage,
       props.onSubmitA2ui,
       props.onUndoControlAction,
       props.onOpenExecutorInspector,

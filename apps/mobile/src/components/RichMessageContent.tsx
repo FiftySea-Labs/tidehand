@@ -10,8 +10,15 @@ import {
   type InlineLinkKind,
   LONG_CODE_LINES,
 } from '@tidehand/composer-kit';
-import { resolveMobileInternalRouteHref, stripOuterInlineMarkdown } from '../features/bots/botChatStore';
-import { formatMathExpression, tableToCsv, type CodeTokenKind } from '../features/bots/codeHighlight';
+import { parseA2uiText } from '@tidehand/remote-protocol';
+import type { A2uiSurfaceActionInput } from '../features/attention/attentionStore';
+import {
+  resolveMobileInternalRouteHref,
+  stripOuterInlineMarkdown,
+  type InlineMarkdownSpan,
+  type RichListItem,
+} from '../features/bots/botChatStore';
+import { formatMathExpression, tableToCsv } from '../features/bots/codeHighlight';
 import { formatMobileExternalLinkLogTarget, openMobileExternalLink } from '../features/bots/mobileExternalLink';
 import { computeMarkdownTableLayout } from '../features/bots/tableLayout';
 import {
@@ -24,7 +31,15 @@ import {
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import type { MobileTheme } from '../theme/tokens';
+import { InteractiveUiBlockCard } from './attention-card/InteractiveUiBlockCard';
 import { Reicon, type ReiconName } from './Reicon';
+import { HighlightedCodeText } from './rich-content/HighlightedCodeText';
+import { MobileHtmlArtifactCard } from './rich-content/MobileHtmlArtifactCard';
+import { MobileInlineChartBlock } from './rich-content/MobileInlineChartBlock';
+import { MobileMarkdownImage, type MobileResolvedLocalImage } from './rich-content/MobileMarkdownImage';
+import { MobileMathBlock } from './rich-content/MobileMathBlock';
+import { MobileMermaidBlock } from './rich-content/MobileMermaidBlock';
+import { MobileSvgArtifactCard } from './rich-content/MobileSvgArtifactCard';
 import {
   fileVisualMobileColor,
   fileVisualToMobileIcon,
@@ -81,63 +96,16 @@ const COLLAPSED_CODE_PREVIEW_LINES = COLLAPSED_CODE_LINES;
 
 export {
   getRichContentCacheStats,
+  HighlightedCodeText,
   parseInlineSpansCached,
   parseRichBlocksCached,
   resetRichContentCacheStats,
   tokenizeCodeLineCached,
 };
 
-function resolveCodeTokenColor(kind: CodeTokenKind, syntax: MobileTheme['syntax'], fallback: string): string {
-  if (kind === 'plain') return fallback;
-  return syntax[kind];
-}
-
-export const HighlightedCodeText = React.memo(function HighlightedCodeText(props: {
-  code: string;
-  language?: string;
-  fontSize?: number;
-}) {
-  const { theme } = useMobileTheme();
-  const size = props.fontSize ?? theme.typography.code - 0.5;
-  const tokenizedLines = useMemo(
-    () => props.code.split('\n').map((line) => tokenizeCodeLineCached(line, props.language)),
-    [props.code, props.language],
-  );
-
-  return (
-    <Text
-      selectable
-      style={{
-        color: theme.colors.codeText,
-        fontSize: size,
-        lineHeight: size + 6,
-        fontFamily: theme.typography.fontMono,
-        paddingHorizontal: 14,
-        paddingVertical: 12,
-      }}
-    >
-      {tokenizedLines.map((tokens, lIdx) => (
-        <React.Fragment key={lIdx}>
-          {tokens.map((tok, tIdx) => (
-            <Text
-              key={tIdx}
-              style={{
-                color: resolveCodeTokenColor(tok.kind, theme.syntax, theme.colors.codeText),
-                fontStyle: tok.kind === 'comment' ? 'italic' : 'normal',
-              }}
-            >
-              {tok.text}
-            </Text>
-          ))}
-          {lIdx < tokenizedLines.length - 1 ? '\n' : ''}
-        </React.Fragment>
-      ))}
-    </Text>
-  );
-});
-
 const InlineMarkdownText = React.memo(function InlineMarkdownText(props: {
   text: string;
+  spans?: readonly InlineMarkdownSpan[];
   fontSize: number;
   lineHeight: number;
   color: string;
@@ -149,7 +117,7 @@ const InlineMarkdownText = React.memo(function InlineMarkdownText(props: {
   onOpenInternalRoute?: (internalRoute: string) => void;
 }) {
   const { theme } = useMobileTheme();
-  const spans = useMemo(() => parseInlineSpansCached(props.text), [props.text]);
+  const spans = useMemo(() => props.spans ?? parseInlineSpansCached(props.text), [props.spans, props.text]);
 
   return (
     <Text
@@ -162,6 +130,13 @@ const InlineMarkdownText = React.memo(function InlineMarkdownText(props: {
       }}
     >
       {spans.map((span, idx) => {
+        if (span.kind === 'bold_italic') {
+          return (
+            <Text key={idx} style={{ fontWeight: '700', fontStyle: 'italic' }}>
+              {span.text}
+            </Text>
+          );
+        }
         if (span.kind === 'bold') {
           return (
             <Text key={idx} style={{ fontWeight: '700' }}>
@@ -175,6 +150,9 @@ const InlineMarkdownText = React.memo(function InlineMarkdownText(props: {
               {span.text}
             </Text>
           );
+        }
+        if (span.kind === 'image') {
+          return <React.Fragment key={idx}>{span.alt || span.url}</React.Fragment>;
         }
         if (span.kind === 'strike') {
           return (
@@ -508,7 +486,13 @@ const MarkdownTableBlock = React.memo(function MarkdownTableBlock(props: {
                   layout.columnWidths[hIdx] ? { width: layout.columnWidths[hIdx] } : { flex: 1 },
                 ]}
               >
-                <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '600' }}>{header}</Text>
+                <InlineMarkdownText
+                  text={header}
+                  fontSize={12.5}
+                  lineHeight={18}
+                  color={theme.colors.text}
+                  fontWeight="600"
+                />
               </View>
             ))}
           </View>
@@ -557,6 +541,9 @@ const MarkdownTableBlock = React.memo(function MarkdownTableBlock(props: {
 export const RichMessageContent = React.memo(function RichMessageContent(props: {
   text: string;
   language: MobileLanguage;
+  remoteImagesEnabled?: boolean;
+  onResolveLocalImage?: (path: string) => Promise<MobileResolvedLocalImage | null>;
+  onSubmitA2ui?: (input: A2uiSurfaceActionInput) => Promise<void>;
   onRootLayout?: (y: number) => void;
   onHeadingLayout?: (blockIndex: number, y: number) => void;
   onOpenInternalRoute?: (internalRoute: string) => void;
@@ -590,32 +577,149 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
         }
 
         if (block.kind === 'math') {
+          return <MobileMathBlock key={bIdx} expression={block.expression} />;
+        }
+
+        if (block.kind === 'image') {
           return (
-            <ScrollView
+            <MobileMarkdownImage
               key={bIdx}
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              style={[styles.mathBlock, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
-              contentContainerStyle={{
-                paddingHorizontal: 14,
-                paddingVertical: 12,
-                justifyContent: 'center',
-                minWidth: '100%',
-              }}
-            >
-              <Text
-                selectable
-                style={{
-                  color: theme.colors.text,
-                  fontFamily: theme.typography.fontMono,
-                  fontSize: theme.typography.base + 0.5,
-                  lineHeight: 22,
-                  textAlign: 'center',
+              alt={block.alt}
+              url={block.url}
+              linkHref={block.linkHref}
+              language={props.language}
+              remoteImagesEnabled={props.remoteImagesEnabled}
+              onResolveLocalImage={props.onResolveLocalImage}
+            />
+          );
+        }
+
+        if (block.kind === 'mermaid') {
+          const key = `mermaid-${bIdx}`;
+          return (
+            <MobileMermaidBlock
+              key={bIdx}
+              blockKey={key}
+              code={block.code}
+              language={props.language}
+              isCopied={copiedKey === key}
+              onCopy={handleCopyText}
+              renderCodeFallback={(code) => (
+                <CollapsibleCodeBlock
+                  blockKey={key}
+                  code={code}
+                  language="mermaid"
+                  uiLanguage={props.language}
+                  isCopied={copiedKey === key}
+                  onCopy={handleCopyText}
+                />
+              )}
+            />
+          );
+        }
+
+        if (block.kind === 'chart') {
+          const key = `chart-${bIdx}`;
+          return (
+            <MobileInlineChartBlock
+              key={bIdx}
+              blockKey={key}
+              raw={block.code}
+              language={props.language}
+              isCopied={copiedKey === key}
+              onCopy={handleCopyText}
+              renderCodeFallback={(code) => (
+                <CollapsibleCodeBlock
+                  blockKey={key}
+                  code={code}
+                  language="json"
+                  uiLanguage={props.language}
+                  isCopied={copiedKey === key}
+                  onCopy={handleCopyText}
+                />
+              )}
+            />
+          );
+        }
+
+        if (block.kind === 'svg') {
+          const key = `svg-${bIdx}`;
+          return (
+            <MobileSvgArtifactCard
+              key={bIdx}
+              blockKey={key}
+              code={block.code}
+              defaultView={block.defaultView}
+              language={props.language}
+              isCopied={copiedKey === key}
+              onCopy={handleCopyText}
+              renderCodeFallback={(code) => (
+                <CollapsibleCodeBlock
+                  blockKey={key}
+                  code={code}
+                  language="xml"
+                  uiLanguage={props.language}
+                  isCopied={copiedKey === key}
+                  onCopy={handleCopyText}
+                />
+              )}
+            />
+          );
+        }
+
+        if (block.kind === 'html') {
+          const key = `html-${bIdx}`;
+          return (
+            <MobileHtmlArtifactCard
+              key={bIdx}
+              blockKey={key}
+              code={block.code}
+              defaultView={block.defaultView}
+              language={props.language}
+              isCopied={copiedKey === key}
+              onCopy={handleCopyText}
+              renderCodeFallback={(code) => (
+                <CollapsibleCodeBlock
+                  blockKey={key}
+                  code={code}
+                  language="html"
+                  uiLanguage={props.language}
+                  isCopied={copiedKey === key}
+                  onCopy={handleCopyText}
+                />
+              )}
+            />
+          );
+        }
+
+        if (block.kind === 'a2ui') {
+          const key = `a2ui-${bIdx}`;
+          const parsedMessages = parseA2uiText(block.code);
+          if (parsedMessages.length > 0 && props.onSubmitA2ui) {
+            return (
+              <InteractiveUiBlockCard
+                key={bIdx}
+                block={{
+                  id: `md-a2ui-${block.index}`,
+                  kind: 'a2ui',
+                  surfaceId: `md-surface-${block.index}`,
+                  messages: parsedMessages,
                 }}
-              >
-                {formatMathExpression(block.expression)}
-              </Text>
-            </ScrollView>
+                language={props.language}
+                onSubmitA2ui={props.onSubmitA2ui}
+              />
+            );
+          }
+          return (
+            <CollapsibleCodeBlock
+              key={bIdx}
+              blockKey={key}
+              code={block.code}
+              language="json"
+              uiLanguage={props.language}
+              isCopied={copiedKey === key}
+              onCopy={handleCopyText}
+            />
           );
         }
 
@@ -627,14 +731,19 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
                 ? theme.typography.heading + 1
                 : block.level === 3
                   ? theme.typography.base + 2
-                  : theme.typography.base + 1;
-          const weight = block.level === 4 ? '600' : '700';
+                  : block.level === 4
+                    ? theme.typography.base + 1
+                    : block.level === 5
+                      ? theme.typography.base
+                      : theme.typography.base - 0.5;
+          const weight = block.level >= 4 ? '600' : '700';
+          const headingColor = block.level >= 5 ? theme.colors.textSecondary : theme.colors.text;
           const headingNode = (
             <InlineMarkdownText
               text={block.text}
               fontSize={size}
               lineHeight={size + 8}
-              color={theme.colors.text}
+              color={headingColor}
               fontWeight={weight}
               blockKey={`heading-${bIdx}`}
               copiedKey={copiedKey}
@@ -685,10 +794,18 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
         }
 
         if (block.kind === 'blockquote') {
+          const quoteDepth = block.depth ?? 1;
           return (
             <View
               key={bIdx}
-              style={[styles.quote, { borderLeftColor: theme.colors.border, backgroundColor: theme.colors.quiet }]}
+              style={[
+                styles.quote,
+                {
+                  borderLeftColor: quoteDepth > 1 ? theme.colors.fieldBorder : theme.colors.border,
+                  backgroundColor: theme.colors.quiet,
+                  marginLeft: quoteDepth > 1 ? (quoteDepth - 1) * 10 : 0,
+                },
+              ]}
             >
               <InlineMarkdownText
                 text={block.text}
@@ -705,19 +822,51 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
         }
 
         if (block.kind === 'list') {
+          const listItems: RichListItem[] =
+            block.richItems && block.richItems.length > 0
+              ? block.richItems
+              : block.items.map((text, idx) => ({
+                  text,
+                  depth: 0,
+                  ordered: block.ordered,
+                  index: block.ordered ? idx + 1 : undefined,
+                }));
           return (
             <View key={bIdx} style={styles.list}>
-              {block.items.map((item, idx) => (
-                <View key={idx} style={styles.listRow}>
-                  <Text style={{ color: theme.colors.muted, fontSize: theme.typography.base, width: 20 }}>
-                    {block.ordered ? `${idx + 1}.` : '•'}
-                  </Text>
+              {listItems.map((item, idx) => (
+                <View key={idx} style={[styles.listRow, item.depth > 0 ? { paddingLeft: item.depth * 16 } : undefined]}>
+                  {item.checked !== undefined ? (
+                    <View
+                      style={[
+                        styles.taskBox,
+                        {
+                          borderColor: item.checked ? theme.colors.accent : theme.colors.fieldBorder,
+                          backgroundColor: item.checked ? theme.colors.accent : 'transparent',
+                        },
+                      ]}
+                    >
+                      {item.checked ? (
+                        <Reicon name="check" color={theme.colors.onAction} size={10} boxSize={12} />
+                      ) : null}
+                    </View>
+                  ) : (
+                    <Text
+                      style={{
+                        color: theme.colors.muted,
+                        fontSize: theme.typography.base,
+                        width: item.ordered ? 24 : 18,
+                        fontVariant: ['tabular-nums'],
+                      }}
+                    >
+                      {item.ordered ? `${item.index ?? idx + 1}.` : item.depth % 2 === 1 ? '◦' : '•'}
+                    </Text>
+                  )}
                   <View style={{ flex: 1 }}>
                     <InlineMarkdownText
-                      text={item}
+                      text={item.text}
                       fontSize={theme.typography.base + 0.5}
                       lineHeight={23}
-                      color={theme.colors.text}
+                      color={item.checked ? theme.colors.muted : theme.colors.text}
                       blockKey={`list-${bIdx}-${idx}`}
                       copiedKey={copiedKey}
                       onCopyPath={(k, p) => void handleCopyText(k, p)}
@@ -730,10 +879,67 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
           );
         }
 
+        // Paragraph: split out inline image spans so images render as full visual frames.
+        const paraSpans = parseInlineSpansCached(block.text);
+        const hasInlineImage = paraSpans.some((s) => s.kind === 'image');
+        if (hasInlineImage) {
+          const chunks: Array<
+            | { kind: 'text'; spans: InlineMarkdownSpan[] }
+            | { kind: 'image'; alt: string; url: string; linkHref?: string }
+          > = [];
+          let buf: InlineMarkdownSpan[] = [];
+          const flushBuf = () => {
+            if (buf.length > 0 && buf.some((s) => s.kind !== 'text' || s.text.trim().length > 0)) {
+              chunks.push({ kind: 'text', spans: buf });
+            }
+            buf = [];
+          };
+          for (const sp of paraSpans) {
+            if (sp.kind === 'image') {
+              flushBuf();
+              chunks.push({ kind: 'image', alt: sp.alt, url: sp.url, linkHref: sp.linkHref });
+            } else {
+              buf.push(sp);
+            }
+          }
+          flushBuf();
+          return (
+            <View key={bIdx} style={{ gap: 8 }}>
+              {chunks.map((chunk, cIdx) =>
+                chunk.kind === 'image' ? (
+                  <MobileMarkdownImage
+                    key={cIdx}
+                    alt={chunk.alt}
+                    url={chunk.url}
+                    linkHref={chunk.linkHref}
+                    language={props.language}
+                    remoteImagesEnabled={props.remoteImagesEnabled}
+                    onResolveLocalImage={props.onResolveLocalImage}
+                  />
+                ) : (
+                  <InlineMarkdownText
+                    key={cIdx}
+                    text=""
+                    spans={chunk.spans}
+                    fontSize={theme.typography.base + 1}
+                    lineHeight={24}
+                    color={theme.colors.text}
+                    blockKey={`para-${bIdx}-${cIdx}`}
+                    copiedKey={copiedKey}
+                    onCopyPath={(k, p) => void handleCopyText(k, p)}
+                    onOpenInternalRoute={props.onOpenInternalRoute}
+                  />
+                ),
+              )}
+            </View>
+          );
+        }
+
         return (
           <InlineMarkdownText
             key={bIdx}
             text={block.text}
+            spans={paraSpans}
             fontSize={theme.typography.base + 1}
             lineHeight={24}
             color={theme.colors.text}
@@ -786,6 +992,16 @@ const styles = StyleSheet.create({
   },
   list: { gap: 6 },
   listRow: { flexDirection: 'row', alignItems: 'flex-start' },
+  taskBox: {
+    width: 15,
+    height: 15,
+    borderRadius: 4,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 4,
+    marginRight: 8,
+  },
   inlineLinkIconWrap: {
     width: 16,
     height: 13,

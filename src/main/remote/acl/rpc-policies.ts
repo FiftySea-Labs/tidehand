@@ -651,6 +651,7 @@ export const RPC_ACL_POLICIES: Readonly<Record<string, RpcAclRule>> = mergeUniqu
     'conversations.create': { kind: 'custom', evaluate: evalConversationCreatePolicy },
     'workspace.listFiles': { kind: 'workspace_bot_read' },
     'remote.workspaceReadFile': { kind: 'workspace_bot_read' },
+    'remote.workspaceReadImage': { kind: 'workspace_bot_read' },
     'workspace.tree': { kind: 'workspace_bot_read' },
 
     // BOT session read / write
