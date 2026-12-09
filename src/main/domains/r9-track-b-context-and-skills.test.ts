@@ -8,6 +8,7 @@ import { STORE_TABLES } from '../../shared/store-tables';
 import { computeHarnessSessionKey } from '../context/session-keys';
 import { WORKSPACE_DOC_SNAPSHOTS_TABLE } from '../context/workspace-instructions-snapshot';
 import { dispatch } from '../models/dispatch';
+import { resolveFallbackCompactionSummary } from '../models/dispatch-overflow';
 import { createModels } from '../models/index';
 import type { Connection, Kind, Model, OwnedSession, Runtime, Secrets } from '../models/types';
 import { createRuntime } from '../runtime/runs';
@@ -813,6 +814,252 @@ test('R9-P1-3: Host/Pi compaction summary survives explicit model switch, avoids
     );
   } finally {
     await models.close?.();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('R9-P1-3: cross-provider handoff redacts inline secrets in fallbackCompactionSummary while preserving normal summary text', async () => {
+  const apiSecret = 'sk-proj-secret1234567890abcdef';
+  const bearerSecret = 'Bearer eyJhbGciOiJIUzI1NiJ9.payload1234567890';
+  const safeBody = 'Agreed on v2 storage layout, schema migration order, and rollback checklist.';
+  const rawSummary = `Compacted conversation summary:\n${safeBody} Debug token ${apiSecret} and ${bearerSecret}.`;
+
+  // 1. Direct helper checks: cross-provider bounded handoff redacts secrets; same-provider & cold start keep prose; gated paths return undefined.
+  const crossProvider = resolveFallbackCompactionSummary({
+    wantOwned: false,
+    emergencyOverride: false,
+    changedDestination: true,
+    restrictHistory: false,
+    preserveBoundedHistory: true,
+    sameProviderFallback: false,
+    handoffPolicy: 'ask_on_cross_provider',
+    rawSummary,
+  });
+  assert.ok(crossProvider, 'Expected cross-provider compaction summary');
+  assert.equal(crossProvider.includes(apiSecret), false, 'Cross-provider summary must redact sk-... key');
+  assert.equal(crossProvider.includes(bearerSecret), false, 'Cross-provider summary must redact Bearer token');
+  assert.equal(crossProvider.split('[REDACTED]').length - 1, 2, 'Expected both inline secrets to be redacted');
+  assert.equal(crossProvider.includes(safeBody), true, 'Non-sensitive summary prose must be preserved intact');
+
+  const sameProvider = resolveFallbackCompactionSummary({
+    wantOwned: false,
+    emergencyOverride: false,
+    changedDestination: true,
+    restrictHistory: false,
+    preserveBoundedHistory: true,
+    sameProviderFallback: true,
+    handoffPolicy: 'ask_on_cross_provider',
+    rawSummary,
+  });
+  assert.equal(sameProvider, rawSummary, 'Same-provider bounded handoff should preserve summary verbatim');
+
+  assert.equal(
+    resolveFallbackCompactionSummary({
+      wantOwned: true,
+      emergencyOverride: false,
+      changedDestination: false,
+      restrictHistory: false,
+      preserveBoundedHistory: false,
+      sameProviderFallback: false,
+      handoffPolicy: 'ask_on_cross_provider',
+      rawSummary,
+    }),
+    undefined,
+  );
+  assert.equal(
+    resolveFallbackCompactionSummary({
+      wantOwned: false,
+      emergencyOverride: true,
+      changedDestination: false,
+      restrictHistory: false,
+      preserveBoundedHistory: false,
+      sameProviderFallback: false,
+      handoffPolicy: 'ask_on_cross_provider',
+      rawSummary,
+    }),
+    undefined,
+  );
+  assert.equal(
+    resolveFallbackCompactionSummary({
+      wantOwned: false,
+      emergencyOverride: false,
+      changedDestination: true,
+      restrictHistory: false,
+      preserveBoundedHistory: true,
+      sameProviderFallback: false,
+      handoffPolicy: 'strict_always_ask',
+      rawSummary,
+    }),
+    undefined,
+  );
+
+  // 2. End-to-end dispatch check across providers (OpenAI -> Anthropic, preserveBoundedHistory && !sameProviderFallback).
+  const dir = makeTempDir('tidehand-r9-p1-3-redact-');
+  const store = openWorkspace(join(dir, 'state.sqlite'));
+  const secrets = memorySecrets();
+  let capturedAnthropicSystem = '';
+
+  const capturingPiRuntime: Runtime = {
+    tools: true,
+    async run(input) {
+      capturedAnthropicSystem = input.messages.find((m) => m.role === 'system')?.content ?? '';
+      input.sent();
+      input.accepted();
+      return { text: 'OK' };
+    },
+  };
+  const unusedRuntime: Runtime = {
+    tools: true,
+    async run() {
+      throw new Error('unused runtime');
+    },
+  };
+  const runtimes: Record<Kind, Runtime> = {
+    pi: capturingPiRuntime,
+    claude: unusedRuntime,
+    codex: unusedRuntime,
+    opencode: unusedRuntime,
+    antigravity: unusedRuntime,
+    'acp-plugin': unusedRuntime,
+  };
+
+  try {
+    const connA: Connection = {
+      id: 'conn-openai-redact-a',
+      version: 1,
+      name: 'OpenAI A',
+      kind: 'pi',
+      provider: 'openai',
+      identityEpoch: 1,
+      enabled: true,
+      authMode: 'api-key',
+      configStatus: 'passed',
+      catalogStatus: 'passed',
+      authStatus: 'passed',
+    };
+    const modelA: Model = {
+      id: 'conn-openai-redact-a:gpt-5.4',
+      connectionId: connA.id,
+      identityEpoch: 1,
+      modelId: 'gpt-5.4',
+      modelKey: 'openai/gpt-5.4',
+      name: 'GPT-5.4',
+      source: 'catalog',
+      available: true,
+      verified: true,
+      contextWindow: 128_000,
+      tools: true,
+      efforts: ['medium'],
+    };
+    const connB: Connection = {
+      id: 'conn-anthropic-redact-b',
+      version: 1,
+      name: 'Anthropic B',
+      kind: 'pi',
+      provider: 'anthropic',
+      identityEpoch: 1,
+      enabled: true,
+      authMode: 'api-key',
+      configStatus: 'passed',
+      catalogStatus: 'passed',
+      authStatus: 'passed',
+    };
+    const modelB: Model = {
+      id: 'conn-anthropic-redact-b:claude-sonnet-4-6',
+      connectionId: connB.id,
+      identityEpoch: 1,
+      modelId: 'claude-sonnet-4-6',
+      modelKey: 'anthropic/claude-sonnet-4-6',
+      name: 'Claude Sonnet 4.6',
+      source: 'catalog',
+      available: true,
+      verified: true,
+      contextWindow: 200_000,
+      tools: true,
+      efforts: ['medium'],
+    };
+    store.put('model_connections', connA);
+    store.put('models', modelA);
+    store.put('model_connections', connB);
+    store.put('models', modelB);
+    await secrets.set(`model-conn:${connA.id}`, 'sk-test-a');
+    await secrets.set(`model-conn:${connB.id}`, 'sk-test-b');
+
+    const botId = 'bot-r9-p1-3-redact';
+    const sessionId = 'sess-r9-p1-3-redact';
+    const harnessKey = computeHarnessSessionKey(botId, sessionId);
+    store.put<OwnedSession>('harness_sessions', {
+      id: harnessKey,
+      connectionId: connA.id,
+      identityEpoch: connA.identityEpoch,
+      modelId: modelA.modelId,
+      handle: 'pi-session-redact-a',
+      fingerprint: 'fp-redact-a',
+      updatedAt: 100,
+    });
+
+    const run: Run = {
+      id: 'run-redact-switch',
+      request: {
+        requestId: 'req-redact-switch',
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: botId },
+        target: { sessionId },
+        modelOverride: { kind: 'direct', connectionId: connB.id, modelId: modelB.modelId },
+        input: { text: 'Summarize our rollback checklist.' },
+      },
+      status: 'running',
+      lastSeq: 0,
+      text: '',
+      createdAt: 110,
+      updatedAt: 110,
+    };
+    const exec: Execution = {
+      run,
+      prepared: {
+        sessionMode: 'resume_owned',
+        sessionRef: sessionId,
+        contextFingerprint: 'fp-redact-a',
+        messages: [
+          { role: 'system', content: 'You are an engineering assistant.' },
+          { role: 'user', content: 'Summarize our rollback checklist.' },
+        ],
+        metadata: {
+          handoffSystem: 'You are an engineering assistant continuing a switched session.',
+          fallbackCompactionSummary: rawSummary,
+        },
+      },
+      signal: new AbortController().signal,
+      attempt: () => 'att-redact-switch',
+      delta: () => {},
+      phase: () => {},
+      callTool: async () => ({}),
+      ask: async () => ({ decision: 'allow', approved: true }),
+    };
+
+    await dispatch(store, secrets, runtimes, exec);
+    assert.equal(
+      capturedAnthropicSystem.includes(apiSecret),
+      false,
+      'Cross-provider dispatch must never leak sk-... token from fallbackCompactionSummary',
+    );
+    assert.equal(
+      capturedAnthropicSystem.includes(bearerSecret),
+      false,
+      'Cross-provider dispatch must never leak Bearer token from fallbackCompactionSummary',
+    );
+    assert.equal(
+      capturedAnthropicSystem.split('[REDACTED]').length - 1,
+      2,
+      'Cross-provider dispatch must replace inline secrets with [REDACTED]',
+    );
+    assert.equal(
+      capturedAnthropicSystem.includes(safeBody),
+      true,
+      'Cross-provider dispatch must preserve non-sensitive compaction summary prose',
+    );
+  } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });
   }

@@ -1,9 +1,9 @@
-import type { PromptMessage, SystemSegments } from '../../shared/host';
+import type { CrossProviderHandoffPolicy, PromptMessage, SystemSegments } from '../../shared/host';
 import { appendSystemBlocks, promptBlock, renderSystemSegments } from '../context/segments';
 import { estimateTokens } from '../context/tokens';
 import { redactInlineSecrets } from '../policy/redact';
 
-function redactHandoffText(raw: string): string {
+export function redactHandoffText(raw: string): string {
   return redactInlineSecrets(raw, '[REDACTED]');
 }
 
@@ -166,6 +166,39 @@ export function buildEmergencyOverflowMessages(params: {
     return { level: 2, messages: compactHandoff };
   }
   return undefined;
+}
+
+/**
+ * Resolves whether a deferred compaction summary should be re-injected for the active
+ * attempt and redacts inline secrets before crossing provider boundaries.
+ */
+export function resolveFallbackCompactionSummary(params: {
+  wantOwned: boolean;
+  emergencyOverride: boolean;
+  changedDestination: boolean;
+  restrictHistory: boolean;
+  preserveBoundedHistory: boolean;
+  sameProviderFallback: boolean;
+  handoffPolicy: CrossProviderHandoffPolicy;
+  rawSummary: unknown;
+}): string | undefined {
+  const {
+    wantOwned,
+    emergencyOverride,
+    changedDestination,
+    restrictHistory,
+    preserveBoundedHistory,
+    sameProviderFallback,
+    handoffPolicy,
+    rawSummary,
+  } = params;
+  if (wantOwned || emergencyOverride) return undefined;
+  const allowSummary =
+    (!changedDestination && !restrictHistory) || (preserveBoundedHistory && handoffPolicy !== 'strict_always_ask');
+  if (!allowSummary) return undefined;
+  const trimmed = typeof rawSummary === 'string' ? rawSummary.trim() : '';
+  if (!trimmed) return undefined;
+  return preserveBoundedHistory && !sameProviderFallback ? redactHandoffText(trimmed) : trimmed;
 }
 
 /**
