@@ -98,6 +98,30 @@ export function listAllRunSteps(
       const errorDetail =
         typeof payload.errorDetail === 'string' && payload.errorDetail ? payload.errorDetail : prev?.errorDetail;
       const summary = typeof payload.summary === 'string' && payload.summary ? payload.summary : prev?.summary;
+      const outputBytes =
+        typeof payload.outputBytes === 'number' && Number.isFinite(payload.outputBytes)
+          ? payload.outputBytes
+          : prev?.outputBytes;
+      const outputTruncated = payload.outputTruncated === true ? true : prev?.outputTruncated;
+      const extraRecord = prev as (RunStep & Record<string, unknown>) | undefined;
+      const childRunId =
+        typeof payload.childRunId === 'string' && payload.childRunId
+          ? payload.childRunId
+          : typeof extraRecord?.childRunId === 'string'
+            ? extraRecord.childRunId
+            : undefined;
+      const targetBotId =
+        typeof payload.targetBotId === 'string' && payload.targetBotId
+          ? payload.targetBotId
+          : typeof extraRecord?.targetBotId === 'string'
+            ? extraRecord.targetBotId
+            : undefined;
+      const targetBotName =
+        typeof payload.targetBotName === 'string' && payload.targetBotName
+          ? payload.targetBotName
+          : typeof extraRecord?.targetBotName === 'string'
+            ? extraRecord.targetBotName
+            : undefined;
       reconstructed.set(id, {
         ...(prev ?? {}),
         id,
@@ -108,9 +132,14 @@ export function listAllRunSteps(
         startedAt,
         ...(endedAt !== undefined ? { endedAt } : {}),
         ...(summary ? { summary } : {}),
+        ...(outputBytes !== undefined ? { outputBytes } : {}),
+        ...(outputTruncated ? { outputTruncated: true } : {}),
         ...(error ? { error } : {}),
         ...(errorDetail ? { errorDetail } : {}),
-      });
+        ...(childRunId ? { childRunId } : {}),
+        ...(targetBotId ? { targetBotId } : {}),
+        ...(targetBotName ? { targetBotName } : {}),
+      } as RunStep);
     }
   }
 

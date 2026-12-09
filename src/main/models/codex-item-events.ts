@@ -54,7 +54,6 @@ export function extractCodexItemObservationEvent(
   params: Data,
   options?: {
     readonly tidehandMcpServerNames?: ReadonlySet<string>;
-    readonly readOnlySafeMcpTools?: ReadonlySet<string>;
   },
 ): RuntimeObservationEvent | undefined {
   const rawItem = record(params.item);
@@ -92,9 +91,7 @@ export function extractCodexItemObservationEvent(
         callId,
         toolName,
         input: record(rawItem.arguments ?? rawItem.input),
-        effectClass: classifyNativeToolEffect('codex', toolName, {
-          readOnlySafeMcpTools: options?.readOnlySafeMcpTools,
-        }),
+        effectClass: classifyNativeToolEffect('codex', toolName),
         ...(isBridged ? { isBridged: true } : {}),
       };
     }

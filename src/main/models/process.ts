@@ -791,6 +791,7 @@ export function completion<T>(
   let aborting = false;
   let holdCount = 0;
   let remainingTotalMs = maxTimeout;
+  let idleArmedAt: number | undefined;
   let totalArmedAt: number | undefined;
   let stopTimer: NodeJS.Timeout | undefined;
   let idleTimer: NodeJS.Timeout | undefined;
@@ -801,6 +802,7 @@ export function completion<T>(
       clearTimeout(idleTimer);
       idleTimer = undefined;
     }
+    idleArmedAt = undefined;
     if (totalTimer) {
       clearTimeout(totalTimer);
       totalTimer = undefined;
@@ -836,13 +838,29 @@ export function completion<T>(
     finishReject(new HostError('MODEL_PROTOCOL_TIMEOUT', { timeoutKind, timeoutMs }));
   };
 
+  const IDLE_SLEEP_DRIFT_GRACE_MS = 30_000;
+
   const armIdleTimer = () => {
     if (idleTimer) {
       clearTimeout(idleTimer);
       idleTimer = undefined;
     }
+    idleArmedAt = undefined;
     if (settled || aborting || holdCount > 0) return;
-    idleTimer = setTimeout(() => triggerTimeout('idle', timeout), timeout);
+    idleArmedAt = Date.now();
+    idleTimer = setTimeout(() => {
+      const armedAt = idleArmedAt;
+      idleTimer = undefined;
+      idleArmedAt = undefined;
+      if (settled || aborting || holdCount > 0) return;
+      // Skip system sleep/suspend drift so waking a laptop after >3m lid close does not
+      // immediately false-kill a live run with an idle timeout.
+      if (armedAt !== undefined && Date.now() - armedAt > timeout + IDLE_SLEEP_DRIFT_GRACE_MS) {
+        armIdleTimer();
+        return;
+      }
+      triggerTimeout('idle', timeout);
+    }, timeout);
   };
 
   const armTotalTimer = () => {

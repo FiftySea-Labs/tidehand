@@ -39,7 +39,7 @@ export interface AttemptGuardsOptions {
   /** Returns whether a live steer channel is currently ready for pure native-tool wrap-up. */
   readonly canWrapUpSteer?: () => boolean;
   /** Optional steer callback used when a pure native-tool marathon crosses Soft/Final budget. */
-  readonly onWrapUpSteer?: (prompt: string) => void;
+  readonly onWrapUpSteer?: (prompt: string) => Promise<boolean> | boolean | undefined;
   readonly now?: () => number;
 }
 
@@ -135,6 +135,7 @@ export function createAttemptGuards(options: AttemptGuardsOptions): AttemptGuard
   const wrapUpController = wrapUpEnabled ? new WrapUpNudgeController(options.wrapUpOptions) : undefined;
   let currentWaveBridgedIds: string[] = [];
   let currentWaveNativeIds: string[] = [];
+  let wrapUpSteerInFlight = false;
 
   const clearDrainTimer = () => {
     if (drainTimer) {
@@ -328,12 +329,30 @@ export function createAttemptGuards(options: AttemptGuardsOptions): AttemptGuard
     }
   };
 
-  const trySteerWrapUp = (note: string): void => {
-    if (!options.onWrapUpSteer) return;
+  const trySteerWrapUp = (tier: 'soft' | 'final', note: string): void => {
+    if (!options.onWrapUpSteer || !wrapUpController || wrapUpSteerInFlight) return;
+    wrapUpSteerInFlight = true;
     try {
-      options.onWrapUpSteer(note.trim());
+      const result = options.onWrapUpSteer(note.trim());
+      if (result && typeof (result as Promise<boolean>).then === 'function') {
+        void (result as Promise<boolean>)
+          .then(
+            (accepted) => {
+              if (accepted !== false) wrapUpController.markTierDelivered(tier);
+            },
+            () => {
+              // Best-effort steer failure leaves tier pending for a subsequent wave.
+            },
+          )
+          .finally(() => {
+            wrapUpSteerInFlight = false;
+          });
+      } else {
+        if (result !== false) wrapUpController.markTierDelivered(tier);
+        wrapUpSteerInFlight = false;
+      }
     } catch {
-      // Best-effort steer must never fail the active run.
+      wrapUpSteerInFlight = false;
     }
   };
 
@@ -344,30 +363,25 @@ export function createAttemptGuards(options: AttemptGuardsOptions): AttemptGuard
     currentWaveNativeIds = [];
     if (triggeredError || waveIds.length === 0) return tailOutput;
 
-    const canSteer = Boolean(options.onWrapUpSteer) && (options.canWrapUpSteer ? options.canWrapUpSteer() : true);
+    // Always advance wave/call progress unconditionally so waves without an immediate
+    // delivery channel (e.g. non-steer ACP or JSON/error waves) still count toward budget.
+    const pendingTier = wrapUpController.recordWaveProgress(waveIds.length);
+    if (!pendingTier) return tailOutput;
+
+    const note = wrapUpController.noteForTier(pendingTier);
+    const tailCallId = waveIds[waveIds.length - 1]!;
     if (tailCanDecorate) {
-      // Probe if the tail output can safely accept a notice before consuming a Soft/Final tier,
-      // falling back to live steer when output is a raw JSON string or binary payload.
-      const probe = appendWrapUpNoticeToToolOutput(tailOutput, ' ');
-      if (!probe.applied && !canSteer) {
-        return tailOutput;
+      const decorated = appendWrapUpNoticeToToolOutput(tailOutput, note);
+      if (decorated.applied) {
+        wrapUpController.markTierDelivered(pendingTier, tailCallId);
+        return decorated.value;
       }
-      const tier = wrapUpController.observeWave(waveIds);
-      if (!tier) return tailOutput;
-      const note = wrapUpController.getLockedNote(waveIds[waveIds.length - 1]!);
-      if (!note) return tailOutput;
-      if (probe.applied) {
-        return appendWrapUpNoticeToToolOutput(tailOutput, note).value;
-      }
-      if (canSteer) trySteerWrapUp(note);
-      return tailOutput;
     }
 
-    if (!canSteer) return tailOutput;
-    const tier = wrapUpController.observeWave(waveIds);
-    if (!tier) return tailOutput;
-    const note = wrapUpController.getLockedNote(waveIds[waveIds.length - 1]!);
-    if (note) trySteerWrapUp(note);
+    const canSteer = Boolean(options.onWrapUpSteer) && (options.canWrapUpSteer ? options.canWrapUpSteer() : true);
+    if (canSteer) {
+      trySteerWrapUp(pendingTier, note);
+    }
     return tailOutput;
   };
 

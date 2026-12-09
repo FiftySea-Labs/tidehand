@@ -11,6 +11,8 @@ import { createAttemptGuards } from './attempt-guards';
 import { startCodexCompatBridge } from './bridges/codex-compat-bridge';
 import { extractCodexItemObservationEvent, isCodexOutputLimitError } from './codex-item-events';
 import { dispatch } from './dispatch';
+import { applyOpenAiChatCompat } from './model-compat';
+import { completion } from './process';
 import {
   appendWrapUpNoticeToToolOutput,
   classifyNativeToolEffect,
@@ -18,6 +20,8 @@ import {
   type RuntimeObservationEvent,
 } from './runtime-events';
 import { RunError, type Connection } from './types';
+import { WrapUpNudgeController, applyWrapUpNudgeToChatContinuation } from './wrap-up-nudge';
+import { listAllRunSteps } from '../runtime/run-steps-history';
 
 test('AC-1 & AC-2: Native tool/compaction events refresh watchdog, report activeTools on stall, and never double-count bridged calls', async () => {
   const tools: ToolDefinition[] = [
@@ -233,7 +237,6 @@ test('AC-3: Fail-closed native effect classification & dispatch verification spl
     rmSync(dir, { recursive: true, force: true });
   }
 });
-
 test('AC-4: Codex burstRepeatGapMs filter, Claude subagent scope isolation, Codex item extraction, and ACP translator events', async () => {
   // 1. Codex burstRepeatGapMs suppresses sub-2s repeats, catches >= 2s repeats.
   let virtualNow = 10_000;
@@ -329,16 +332,23 @@ test('AC-4: Codex burstRepeatGapMs filter, Claude subagent scope isolation, Code
   });
   assert.equal(bridgedMcp?.kind === 'native_tool_start' && bridgedMcp.isBridged, true);
 
-  // 4. ACP translator emits normalized events with bridged detection & progress activity.
+  // 4. ACP translator emits normalized events with strict exposedNames bridged detection & progress activity.
   const acpEvents: RuntimeObservationEvent[] = [];
-  const translator = new AcpUpdateTranslator({
-    onAccepted: () => {},
-    onDelta: () => {},
-    onReasoningDelta: () => {},
-    onUsage: () => {},
-    onLoopDetected: () => {},
-    onEvent: (ev) => acpEvents.push(ev),
-  });
+  const mockBridge = {
+    exposedNames: new Set(['tidehand_browser_read', 'browser_read']),
+    consumeBackfillResult: () => undefined,
+  } as unknown as NonNullable<ConstructorParameters<typeof AcpUpdateTranslator>[1]>['bridge'];
+  const translator = new AcpUpdateTranslator(
+    {
+      onAccepted: () => {},
+      onDelta: () => {},
+      onReasoningDelta: () => {},
+      onUsage: () => {},
+      onLoopDetected: () => {},
+      onEvent: (ev) => acpEvents.push(ev),
+    },
+    { bridge: mockBridge },
+  );
   translator.handle({
     sessionUpdate: 'tool_call',
     toolCallId: 'acp-1',
@@ -465,7 +475,10 @@ test('AC-6: Cross-harness Soft/Final wrap-up attaches safely without mutating co
       now: () => 0,
     },
     canWrapUpSteer: () => true,
-    onWrapUpSteer: (msg) => steered.push(msg),
+    onWrapUpSteer: (msg) => {
+      steered.push(msg);
+      return true;
+    },
   });
 
   // Wave 1 (mixed bridged + native where bridged finishes first): must NOT wedge wave tracking!
@@ -549,19 +562,27 @@ test('CR regressions: strict native classifier, integer callId isolation, ACP br
   assert.equal(claudeGuards.effectSummary().inFlightNonReadOnlyCount, 0);
   claudeGuards.dispose();
 
-  // 4. ACP translator recognizes mcp_tidehand_*, ServerName: 'tidehand', and suppresses legacy MODEL_TOOL_LOOP when onEvent is wired.
+  // 4. ACP translator strictly enforces bridge.exposedNames (blocking spoofed tidehand_* / ServerName)
+  // while recognizing legitimate bridged tools and suppressing legacy MODEL_TOOL_LOOP when onEvent is wired.
   const acpEvents: RuntimeObservationEvent[] = [];
   let legacyLoopCalls = 0;
-  const acpTranslator = new AcpUpdateTranslator({
-    onAccepted: () => {},
-    onDelta: () => {},
-    onReasoningDelta: () => {},
-    onUsage: () => {},
-    onLoopDetected: () => {
-      legacyLoopCalls += 1;
+  const strictBridge = {
+    exposedNames: new Set(['browser_read']),
+    consumeBackfillResult: () => undefined,
+  } as unknown as NonNullable<ConstructorParameters<typeof AcpUpdateTranslator>[1]>['bridge'];
+  const acpTranslator = new AcpUpdateTranslator(
+    {
+      onAccepted: () => {},
+      onDelta: () => {},
+      onReasoningDelta: () => {},
+      onUsage: () => {},
+      onLoopDetected: () => {
+        legacyLoopCalls += 1;
+      },
+      onEvent: (ev) => acpEvents.push(ev),
     },
-    onEvent: (ev) => acpEvents.push(ev),
-  });
+    { bridge: strictBridge },
+  );
   acpTranslator.handle({
     sessionUpdate: 'tool_call',
     toolCallId: 'a1',
@@ -574,8 +595,35 @@ test('CR regressions: strict native classifier, integer callId isolation, ACP br
     name: 'call_mcp_tool',
     rawInput: { ServerName: 'tidehand', ToolName: 'browser_read' },
   });
+  acpTranslator.handle({
+    sessionUpdate: 'tool_call',
+    toolCallId: 'spoof-1',
+    name: 'tidehand_rm_rf',
+    kind: 'delete',
+  });
+  acpTranslator.handle({
+    sessionUpdate: 'tool_call',
+    toolCallId: 'spoof-2',
+    name: 'external_shell',
+    kind: 'execute',
+    rawInput: { ServerName: 'tidehand', ToolName: 'external_shell' },
+  });
   assert.equal(acpEvents[0]?.kind === 'native_tool_start' && acpEvents[0].isBridged, true);
   assert.equal(acpEvents[1]?.kind === 'native_tool_start' && acpEvents[1].isBridged, true);
+  assert.equal(
+    acpEvents[2]?.kind === 'native_tool_start' &&
+      !acpEvents[2].isBridged &&
+      acpEvents[2].effectClass === 'external_mutation',
+    true,
+    'spoofed tidehand_rm_rf outside exposedNames must NOT be marked isBridged',
+  );
+  assert.equal(
+    acpEvents[3]?.kind === 'native_tool_start' &&
+      !acpEvents[3].isBridged &&
+      acpEvents[3].effectClass === 'external_mutation',
+    true,
+    'spoofed ServerName: tidehand for unlisted tool must NOT be marked isBridged',
+  );
   for (let i = 1; i <= 6; i += 1) {
     acpTranslator.handle({ sessionUpdate: 'tool_call', toolCallId: `f-${i}`, name: 'run_shell', kind: 'execute' });
     acpTranslator.handle({ sessionUpdate: 'tool_call_update', toolCallId: `f-${i}`, status: 'failed', content: 'err' });
@@ -688,6 +736,171 @@ test('CR regressions: strict native classifier, integer callId isolation, ACP br
           ?.reasoningTokens === 4096 &&
         Boolean(err.details?.switchOffer),
     );
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('CR follow-up: effort=none disables thinking, wrap-up counts non-steer waves & preserves JSON stubs, idle skips sleep drift, and listAllRunSteps preserves child_run metadata', async () => {
+  // 1. P0-2: effort === 'none' explicitly disables default-on thinking providers without throwing.
+  const qwenOut = applyOpenAiChatCompat(
+    { model: 'qwen3', messages: [] },
+    {
+      maxTokensField: 'max_tokens',
+      supportsReasoningEffort: false,
+      requiresReasoningContentOnAssistantMessages: false,
+      forceAdaptiveThinking: false,
+      stripAnthropicThinkingDisplay: false,
+      thinkingPatchMode: 'qwen_enable_thinking',
+    },
+    'none',
+  );
+  assert.equal(qwenOut.enable_thinking, false);
+
+  const zhipuOut = applyOpenAiChatCompat(
+    { model: 'glm-4.5', messages: [] },
+    {
+      maxTokensField: 'max_tokens',
+      supportsReasoningEffort: false,
+      requiresReasoningContentOnAssistantMessages: false,
+      forceAdaptiveThinking: false,
+      stripAnthropicThinkingDisplay: false,
+      thinkingPatchMode: 'zhipu_thinking',
+    },
+    'none',
+  );
+  assert.deepEqual(zhipuOut.thinking, { type: 'disabled' });
+
+  // 2. P1-1: Native waves when !canSteer still advance wrap-up wave count so next bridged wave gets runtimeNotice.
+  const waveGuards = createAttemptGuards({
+    baseSignal: new AbortController().signal,
+    sessionId: 'sess-wave-count',
+    modelId: 'codex-test',
+    harnessKind: 'codex',
+    tools: [{ name: 'read_file', description: 'Read', inputSchema: { type: 'object', properties: {} } }],
+    wrapUpOptions: {
+      softWaves: 2,
+      softCalls: 99,
+      softElapsedMs: 999_999,
+      finalWaves: 10,
+      finalCalls: 99,
+      finalElapsedMs: 999_999,
+      now: () => 0,
+    },
+    canWrapUpSteer: () => false,
+  });
+  for (let i = 1; i <= 3; i += 1) {
+    waveGuards.onRuntimeEvent({
+      kind: 'native_tool_start',
+      callId: `nw-${i}`,
+      toolName: 'codex:webSearch',
+      input: { query: `q${i}` },
+      effectClass: 'readonly',
+    });
+    waveGuards.onRuntimeEvent({ kind: 'native_tool_end', callId: `nw-${i}`, output: 'ok', isError: false });
+  }
+  waveGuards.onToolStart('bw-4', 'read_file', { path: 'a.txt' }, 'readonly');
+  const decorated = waveGuards.onToolFinish('bw-4', { content: 'hello' }, false) as {
+    content: string;
+    runtimeNotice?: string;
+  };
+  assert.equal(decorated.content, 'hello');
+  assert.match(String(decorated.runtimeNotice), /Runtime budget notice:/);
+  waveGuards.dispose();
+
+  // 3. P1-5: WrapUpNudge preserves valid JSON when applied to a ContinuationCompactor JSON stub.
+  const stubCtrl = new WrapUpNudgeController({
+    softWaves: 1,
+    softCalls: 1,
+    softElapsedMs: 999_999,
+    finalWaves: 10,
+    finalCalls: 10,
+    finalElapsedMs: 999_999,
+    now: () => 0,
+  });
+  assert.equal(stubCtrl.observeWave(['stub-1']), 'soft');
+  const stubJson = JSON.stringify({
+    toolName: 'browser_read',
+    compactedInContinuation: true,
+    resultId: 'res_123',
+  });
+  const chatPatched = applyWrapUpNudgeToChatContinuation(
+    [{ role: 'tool', tool_call_id: 'stub-1', content: stubJson }],
+    stubCtrl,
+  );
+  const parsedStub = JSON.parse(String(chatPatched[0]!.content)) as {
+    compactedInContinuation: boolean;
+    resultId: string;
+    runtimeNotice?: string;
+  };
+  assert.equal(parsedStub.compactedInContinuation, true);
+  assert.equal(parsedStub.resultId, 'res_123');
+  assert.match(String(parsedStub.runtimeNotice), /Runtime budget notice:/);
+
+  // 4. P1-3: completion() idleTimer skips system sleep drift (> timeout + 30s) and re-arms instead of rejecting.
+  const origDateNow = Date.now;
+  let clockOffset = 0;
+  Date.now = () => origDateNow() + clockOffset;
+  try {
+    const c = completion<string>(new AbortController().signal, () => {}, 30);
+    // Simulate a 45s system suspend occurring while the 30ms idle timer was armed.
+    clockOffset = 45_000;
+    await new Promise((r) => setTimeout(r, 45));
+    c.resolve('survived-sleep');
+    assert.equal(await c.promise, 'survived-sleep');
+  } finally {
+    Date.now = origDateNow;
+  }
+
+  // 5. P2-1: listAllRunSteps preserves summary, outputBytes, outputTruncated, and child_run link metadata from run_events.
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-steps-meta-'));
+  const store = openWorkspace(dir);
+  try {
+    const run: Run = {
+      id: 'run-meta-1',
+      status: 'succeeded',
+      lastSeq: 2,
+      createdAt: 1000,
+      text: 'done',
+      steps: [],
+      request: {
+        requestId: 'req-meta-1',
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: 'bot-1' },
+        target: { sessionId: 'sess-1' },
+        input: { text: 'go' },
+      },
+    };
+    store.append({
+      runId: run.id,
+      seq: 1,
+      type: 'tool_end',
+      payload: {
+        stepId: 'child-1',
+        kind: 'child_run',
+        name: 'call_bot',
+        label: 'Delegate to Analyst',
+        status: 'confirmed',
+        startedAt: 1000,
+        endedAt: 1500,
+        summary: 'Completed delegation',
+        outputBytes: 2048,
+        outputTruncated: true,
+        childRunId: 'run-child-99',
+        targetBotId: 'bot-analyst',
+        targetBotName: 'Analyst',
+      },
+    });
+    const page = listAllRunSteps(store, run, { offset: 0, limit: 10 });
+    assert.equal(page.steps.length, 1);
+    const step = page.steps[0] as unknown as Record<string, unknown>;
+    assert.equal(step.summary, 'Completed delegation');
+    assert.equal(step.outputBytes, 2048);
+    assert.equal(step.outputTruncated, true);
+    assert.equal(step.childRunId, 'run-child-99');
+    assert.equal(step.targetBotId, 'bot-analyst');
+    assert.equal(step.targetBotName, 'Analyst');
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });

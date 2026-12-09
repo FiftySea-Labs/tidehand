@@ -861,7 +861,7 @@ export function createClaude(
               ...(contentBlocks ? { contentBlocks } : {}),
               systemPrompt,
               model: input.modelId,
-              effort: input.effort,
+              effort: input.effort && input.effort !== 'none' ? input.effort : undefined,
               persist,
               resume,
               allowWebSearch: effectiveAllowWebSearch,
