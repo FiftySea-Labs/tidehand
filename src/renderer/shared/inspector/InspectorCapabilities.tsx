@@ -1,6 +1,6 @@
 import { createMemo, createSignal, For, Show } from 'solid-js';
 import type { BrowserProfileBinding } from '../../../shared/browser';
-import type { ObjectRef } from '../../../shared/host';
+import type { ExecutorPermissionPolicy, ObjectRef } from '../../../shared/host';
 import { createHostQuery, invoke, refreshHostViews } from '../../app/host';
 import { href } from '../../app/navigation';
 import { RemoteLockBox, useRemoteContext } from '../../app/remote-context';
@@ -39,6 +39,7 @@ function decodeBindingValue(raw: string): BrowserProfileBinding {
 
 export interface InspectorCapabilitiesProps {
   executor: ObjectRef;
+  permissionPolicy?: ExecutorPermissionPolicy;
   archived?: boolean;
   allowShell?: boolean;
   browserProfile?: BrowserProfileBinding;
@@ -111,13 +112,14 @@ function useCapabilitiesModel(props: InspectorCapabilitiesProps) {
   const browserActiveForExecutor = () => browserEnabledGlobally() && currentBindingValue() !== 'disabled';
 
   const isBot = () => props.executor.kind === 'bot';
+  const usesOptOutDefaults = () => isBot() || props.permissionPolicy === 'trusted';
   const shellSupported = () => Boolean(props.onToggleShell);
   const shellActive = () =>
     props.hasWorkspace !== false && (isBot() ? props.allowShell !== false : props.allowShell === true);
 
   function isComputerActive(): boolean {
     if (!computer.data()?.enabled) return false;
-    if (isBot()) {
+    if (usesOptOutDefaults()) {
       return !(computerOptOuts.data() ?? []).some(
         (entry) => entry.executor.kind === props.executor.kind && entry.executor.id === props.executor.id,
       );
@@ -143,7 +145,7 @@ function useCapabilitiesModel(props: InspectorCapabilitiesProps) {
         entry.serverId === server.id,
     );
     if (optedOut) return false;
-    if (isBot()) return true;
+    if (usesOptOutDefaults()) return true;
     const disabledSet = new Set(server.disabledTools ?? []);
     const tools = (server.tools ?? []).filter(
       (tool) => !tool.disabled && !disabledSet.has(tool.name) && !disabledSet.has(tool.qualifiedName),
@@ -220,12 +222,12 @@ function useCapabilitiesModel(props: InspectorCapabilitiesProps) {
       activeSkillCount;
 
     // Count items explicitly turned off relative to executor defaults.
-    const optedOutMcpCount = isBot() ? readyServers().length - activeMcpCount : 0;
+    const optedOutMcpCount = usesOptOutDefaults() ? readyServers().length - activeMcpCount : 0;
     const optedOutSkillCount = totalSkillCount - activeSkillCount;
     let localOnlyOptedOutCount = 0;
     if (hasShellRow && isBot() && !shellActive()) localOnlyOptedOutCount++;
     if (hasBrowserRow && !browserActiveForExecutor()) localOnlyOptedOutCount++;
-    if (hasComputer && isBot() && !isComputerActive()) localOnlyOptedOutCount++;
+    if (hasComputer && usesOptOutDefaults() && !isComputerActive()) localOnlyOptedOutCount++;
     const optedOutCount = optedOutMcpCount + optedOutSkillCount + localOnlyOptedOutCount;
     // In remote mode, local-only host capabilities (Shell re-enable, Browser, Computer Use) are
     // locked by security guardrails and cannot be bulk-restored remotely.
@@ -298,6 +300,7 @@ function useCapabilitiesModel(props: InspectorCapabilitiesProps) {
     currentBindingValue,
     browserActiveForExecutor,
     isBot,
+    usesOptOutDefaults,
     shellSupported,
     shellActive,
     isComputerActive,
@@ -532,7 +535,7 @@ export function InspectorCapabilitiesSubpage(props: InspectorCapabilitiesProps) 
             }),
           );
         }
-        if (model.isBot() && model.computer.data()?.enabled && !model.isComputerActive()) {
+        if (model.usesOptOutDefaults() && model.computer.data()?.enabled && !model.isComputerActive()) {
           tasks.push(invoke('computer.bindExecutor', { executor: props.executor }));
         }
       }

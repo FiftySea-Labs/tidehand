@@ -31,7 +31,11 @@ import { mcpAuthRequiredSourceProvider } from './mcp-auth-inbox-source';
 import { digest } from './common';
 import { createInboxTranslator, summarizeAttention } from './inbox-attention-summary';
 import { resolveRunEntity } from './inbox-entity-resolver';
-import { buildFlowSwitchOfferItem, collectGroupAndScheduleRunFailures } from './inbox-group-and-flow-failures';
+import {
+  buildFlowSwitchOfferItem,
+  collectGroupAndScheduleRunFailures,
+  extractRunGuardrailSignals,
+} from './inbox-group-and-flow-failures';
 import {
   CHANNEL_ERROR_HYSTERESIS_MS,
   clipInboxText as clip,
@@ -393,11 +397,19 @@ export const runsAndFailuresSourceProvider: InboxSourceProvider = {
         continue;
       }
 
-      if (run.status === 'failed' || run.status === 'interrupted' || run.status === 'partial') {
-        const summary = clip(
-          run.errorDetail?.protocolMessage || run.errorDetail?.reason || run.error || `Run ${run.status}`,
-        );
-        const canRetryTurn = run.request.trigger === 'bot_message';
+      const isFailure = run.status === 'failed' || run.status === 'interrupted' || run.status === 'partial';
+      const { hasUnattendedBlock, hasBrowserAuth, browserAuth, unattended, guardrailSummary, fingerprintSuffix } =
+        extractRunGuardrailSignals(run);
+
+      if (isFailure || hasUnattendedBlock || hasBrowserAuth) {
+        const summary =
+          guardrailSummary ??
+          clip(run.errorDetail?.protocolMessage || run.errorDetail?.reason || run.error || `Run ${run.status}`);
+        const canRetryTurn = isFailure && run.request.trigger === 'bot_message';
+        const fingerprint =
+          hasBrowserAuth || hasUnattendedBlock
+            ? `run:${run.id}:${run.status}:${fingerprintSuffix}`
+            : `run:${run.id}:${run.status}`;
         items.push({
           id: makeInboxItemId('failed_bot_turn', sessionId),
           kind: 'failed_bot_turn',
@@ -405,7 +417,7 @@ export const runsAndFailuresSourceProvider: InboxSourceProvider = {
           ref: sessionId,
           createdAt: run.createdAt,
           updatedAt: at,
-          fingerprint: `run:${run.id}:${run.status}`,
+          fingerprint,
           availability: 'all',
           blocking: false,
           batchActions: canRetryTurn ? ['dismiss', 'retry_run'] : ['dismiss'],
@@ -426,6 +438,8 @@ export const runsAndFailuresSourceProvider: InboxSourceProvider = {
             status: run.status,
             error: run.error,
             errorDetail: run.errorDetail,
+            ...(browserAuth ? { browserAuthRequired: browserAuth } : {}),
+            ...(unattended ? { unattendedBlocked: unattended } : {}),
           },
         });
       }
@@ -450,28 +464,15 @@ export const runsAndFailuresSourceProvider: InboxSourceProvider = {
         items.push(flowSwitch);
         continue;
       }
-      const hasUnattendedBlock = Boolean(run.result?.unattendedBlocked);
-      const hasBrowserAuth = Boolean(run.result?.browserAuthRequired);
+      const { hasUnattendedBlock, hasBrowserAuth, browserAuth, unattended, guardrailSummary, fingerprintSuffix } =
+        extractRunGuardrailSignals(run);
       const isFailure = run.status === 'failed' || run.status === 'interrupted' || run.status === 'partial';
       if (!isFailure && !hasUnattendedBlock && !hasBrowserAuth) continue;
 
       const at: number = typeof run.endedAt === 'number' ? run.endedAt : run.createdAt;
-      const browserAuth = run.result?.browserAuthRequired as
-        | { profileKey?: string; profileName?: string; domain?: string; url?: string }
-        | undefined;
-      const unattended = run.result?.unattendedBlocked as
-        | { toolName?: string; domain?: string; reason?: string }
-        | undefined;
-
-      const summary = hasBrowserAuth
-        ? clip(
-            browserAuth?.domain
-              ? `${browserAuth.domain} requires sign-in (${browserAuth.profileName ?? browserAuth.profileKey ?? 'Browser'})`
-              : `Browser sign-in required (${browserAuth?.profileName ?? browserAuth?.profileKey ?? 'Browser'})`,
-          )
-        : hasUnattendedBlock
-          ? clip(`Blocked unattended action (${unattended?.toolName ?? 'approval'})`)
-          : clip(run.errorDetail?.protocolMessage || run.errorDetail?.reason || run.error || `Flow ${run.status}`);
+      const summary =
+        guardrailSummary ??
+        clip(run.errorDetail?.protocolMessage || run.errorDetail?.reason || run.error || `Flow ${run.status}`);
 
       const linkedOpt = pendingOptByFlow.get(flowId);
       items.push({
@@ -481,7 +482,7 @@ export const runsAndFailuresSourceProvider: InboxSourceProvider = {
         ref: flowId,
         createdAt: run.createdAt,
         updatedAt: at,
-        fingerprint: `flowrun:${run.id}:${run.status}:${hasBrowserAuth ? 'auth' : hasUnattendedBlock ? 'block' : 'err'}`,
+        fingerprint: `flowrun:${run.id}:${run.status}:${fingerprintSuffix}`,
         availability: 'all',
         blocking: false,
         batchActions: ['dismiss', 'retry_run'],

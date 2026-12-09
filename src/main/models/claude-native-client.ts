@@ -27,6 +27,8 @@ type NativeMcpHttpSpec = {
   headers: Record<string, string>;
 };
 
+const PRE_TOOL_USE_CALLBACK_ID = 'tidehand-pre-tool-use';
+
 /**
  * Spawns the native Claude Code binary directly over its `stream-json` protocol
  * from the host process — requiring zero external system `node` runtime.
@@ -48,6 +50,7 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
   let stepHasToolUse = false;
   let turnFinishing = false;
   const pendingToolInputs = new Map<string, Data>();
+  const pendingRequestKind = new Map<string, 'can_use_tool' | 'hook_callback'>();
 
   function canWriteSteer(): boolean {
     return Boolean(
@@ -107,15 +110,42 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
       if (method !== 'can_use_tool_result') return;
       const requestId = str(params.requestId);
       if (!requestId) return;
+      const requestKind = pendingRequestKind.get(requestId) ?? 'can_use_tool';
+      pendingRequestKind.delete(requestId);
       const originalInput = pendingToolInputs.get(requestId);
       pendingToolInputs.delete(requestId);
       const rawBehavior = str(params.behavior);
       const responsePayload: Data =
-        rawBehavior === 'allow'
-          ? { behavior: 'allow', updatedInput: params.updatedInput ?? originalInput ?? {} }
-          : rawBehavior === 'ask'
-            ? { behavior: 'ask', message: str(params.message) ?? 'User approval required.' }
-            : { behavior: 'deny', message: str(params.message) ?? 'Denied by TideHand.' };
+        requestKind === 'hook_callback'
+          ? rawBehavior === 'allow'
+            ? {
+                continue: true,
+                hookSpecificOutput: {
+                  hookEventName: 'PreToolUse',
+                  permissionDecision: 'allow',
+                },
+              }
+            : rawBehavior === 'ask'
+              ? {
+                  continue: true,
+                  hookSpecificOutput: {
+                    hookEventName: 'PreToolUse',
+                    permissionDecision: 'ask',
+                  },
+                }
+              : {
+                  continue: false,
+                  hookSpecificOutput: {
+                    hookEventName: 'PreToolUse',
+                    permissionDecision: 'deny',
+                    permissionDecisionReason: str(params.message) ?? 'Denied by TideHand.',
+                  },
+                }
+          : rawBehavior === 'allow'
+            ? { behavior: 'allow', updatedInput: params.updatedInput ?? originalInput ?? {} }
+            : rawBehavior === 'ask'
+              ? { behavior: 'ask', message: str(params.message) ?? 'User approval required.' }
+              : { behavior: 'deny', message: str(params.message) ?? 'Denied by TideHand.' };
       sendLine({
         type: 'control_response',
         response: {
@@ -133,6 +163,7 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
       stepHasToolUse = false;
       turnFinishing = true;
       pendingToolInputs.clear();
+      pendingRequestKind.clear();
       stopActiveChild();
     },
   };
@@ -197,6 +228,42 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
       if (msg.type === 'control_request') {
         const req = record(msg.request);
         const reqId = str(msg.request_id);
+        if (reqId && req.subtype === 'hook_callback') {
+          const hookInput = record(req.input);
+          const callbackId = str(req.callback_id) ?? str(req.callbackId);
+          const hookEventName = str(hookInput.hook_event_name) ?? str(hookInput.hookEventName);
+          if (callbackId === PRE_TOOL_USE_CALLBACK_ID || hookEventName === 'PreToolUse') {
+            if (activePromptMode === 'compact') {
+              sendLine({
+                type: 'control_response',
+                response: {
+                  subtype: 'success',
+                  request_id: reqId,
+                  response: {
+                    continue: false,
+                    hookSpecificOutput: {
+                      hookEventName: 'PreToolUse',
+                      permissionDecision: 'deny',
+                      permissionDecisionReason: 'Tools are disabled during compaction.',
+                    },
+                  },
+                },
+              });
+              return;
+            }
+            const toolName = str(hookInput.tool_name) ?? str(hookInput.toolName) ?? '';
+            const toolInput = record(hookInput.tool_input ?? hookInput.input);
+            pendingToolInputs.set(reqId, toolInput);
+            pendingRequestKind.set(reqId, 'hook_callback');
+            client.notify?.({
+              type: 'pre_tool_use',
+              requestId: reqId,
+              toolName,
+              input: toolInput,
+            });
+          }
+          return;
+        }
         if (reqId && (req.subtype === 'can_use_tool' || req.subtype === 'pre_tool_use')) {
           if (activePromptMode === 'compact') {
             sendLine({
@@ -211,6 +278,7 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
           }
           const toolInput = record(req.input);
           pendingToolInputs.set(reqId, toolInput);
+          pendingRequestKind.set(reqId, 'can_use_tool');
           client.notify?.({
             type: req.subtype,
             requestId: reqId,
@@ -486,10 +554,19 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
     const proc = options.processes.start(options.binary, args, cwd, options.env);
     wireChildProcess(proc);
 
+    const initRequest: Data =
+      params.nativeToolsEnabled === true
+        ? {
+            subtype: 'initialize',
+            hooks: {
+              PreToolUse: [{ hookCallbackIds: [PRE_TOOL_USE_CALLBACK_ID] }],
+            },
+          }
+        : { subtype: 'initialize' };
     sendLine({
       type: 'control_request',
       request_id: `req-${++requestCounter}`,
-      request: { subtype: 'initialize' },
+      request: initRequest,
     });
 
     const contentBlocks = Array.isArray(params.contentBlocks) ? params.contentBlocks : undefined;
