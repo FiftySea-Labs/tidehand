@@ -29,8 +29,52 @@ import type { MobileFlowTemplate } from '../bots/controlAndInsightsStore';
 export type MobileFlowInputField = NormalizedFlowInputField;
 export type MobileFlowInputPreset = FlowInputPresetItem;
 export type MobileFlowOutputMode = 'markdown' | 'json' | 'table';
+export type MobileFlowNotifyPolicy = 'always' | 'on_error_only' | 'never';
+export type MobileFlowPreRunGuardMode = 'none' | 'workspace_changed' | 'git_dirty' | 'file_exists';
+export interface MobileFlowPreRunGuard {
+  mode: MobileFlowPreRunGuardMode;
+  path?: string;
+  applyOnManual?: boolean;
+}
 export type MobileFlowStepKind = FlowStepKindShared;
 export type MobileFlowStepExecutionState = FlowStepExecutionState;
+
+export type MobileScheduleReadinessBlockerCode =
+  | 'EXECUTOR_ASK_POLICY'
+  | 'BOT_NOT_TRUSTED_FOR_SCHEDULE'
+  | 'FLOW_NOT_TRUSTED_FOR_SCHEDULE'
+  | 'FLOW_UNPINNED_DELEGATION_STEP'
+  | 'FLOW_CHILD_BOT_NOT_TRUSTED'
+  | 'FLOW_CHILD_FLOW_NOT_TRUSTED'
+  | 'FLOW_APPROVAL_STEP_BLOCKED'
+  | 'FLOW_MCP_GRANT_MISSING'
+  | 'FLOW_MCP_SERVER_UNHEALTHY'
+  | 'FLOW_MCP_DRIFT_DETECTED'
+  | 'FLOW_MCP_IRREVERSIBLE_TOOL'
+  | 'WORKSPACE_SKILLS_UNTRUSTED'
+  | 'FLOW_NESTING_DEPTH_EXCEEDED'
+  | 'FLOW_CHILD_PRIVILEGE_DRIFT';
+
+export interface MobileScheduleReadinessBlocker {
+  code: MobileScheduleReadinessBlockerCode;
+  severity: 'blocking' | 'warning';
+  executor: { kind: 'bot' | 'flow'; id: string };
+  executorName: string;
+  currentPolicy: 'ask' | 'workspace_auto' | 'trusted';
+  canUpgradeToTrusted: boolean;
+  stepId?: string;
+  stepTitle?: string;
+  toolName?: string;
+  serverId?: string;
+  serverName?: string;
+}
+
+export interface MobileScheduleReadinessReport {
+  ready: boolean;
+  target: { kind: 'bot' | 'flow'; id: string };
+  targetName: string;
+  blockers: MobileScheduleReadinessBlocker[];
+}
 
 export interface MobileFlowStepSummary {
   id: string;
@@ -112,6 +156,11 @@ export interface MobileFlowSummary {
   completion?: string;
   outputMode?: MobileFlowOutputMode;
   permissionPolicy?: 'ask' | 'workspace_auto' | 'trusted';
+  selection?: Record<string, unknown>;
+  notifyPolicy?: MobileFlowNotifyPolicy;
+  preRunGuard?: MobileFlowPreRunGuard;
+  hasWorkspace?: boolean;
+  workspaceLabel?: string;
   allowShell?: boolean;
   allowWorkspaceWrite?: boolean;
   allowWebSearch?: boolean;
@@ -160,6 +209,8 @@ export interface MobileScheduleSummary extends RemoteScheduleSummaryInput {
   input?: Record<string, unknown>;
   timeZone?: string;
   enabled: boolean;
+  catchUp?: boolean;
+  modelOverride?: Record<string, unknown>;
   nextAt?: number;
   lastOutcome?: string;
   lastOccurrence?: MobileScheduleLastOccurrence;
@@ -264,6 +315,30 @@ export function normalizeMobileFlow(raw: unknown): MobileFlowSummary | null {
     obj.permissionPolicy === 'ask' || obj.permissionPolicy === 'workspace_auto' || obj.permissionPolicy === 'trusted'
       ? obj.permissionPolicy
       : undefined;
+  const notifyPolicy: MobileFlowNotifyPolicy | undefined =
+    obj.notifyPolicy === 'always' || obj.notifyPolicy === 'on_error_only' || obj.notifyPolicy === 'never'
+      ? obj.notifyPolicy
+      : undefined;
+  const rawGuard =
+    obj.preRunGuard && typeof obj.preRunGuard === 'object' && !Array.isArray(obj.preRunGuard)
+      ? (obj.preRunGuard as Record<string, unknown>)
+      : null;
+  const preRunGuard: MobileFlowPreRunGuard | undefined =
+    rawGuard &&
+    (rawGuard.mode === 'none' ||
+      rawGuard.mode === 'workspace_changed' ||
+      rawGuard.mode === 'git_dirty' ||
+      rawGuard.mode === 'file_exists')
+      ? {
+          mode: rawGuard.mode,
+          ...(typeof rawGuard.path === 'string' && rawGuard.path.trim() ? { path: rawGuard.path.trim() } : {}),
+          ...(rawGuard.applyOnManual === true ? { applyOnManual: true } : {}),
+        }
+      : undefined;
+  const selection =
+    obj.selection && typeof obj.selection === 'object' && !Array.isArray(obj.selection)
+      ? (obj.selection as Record<string, unknown>)
+      : undefined;
 
   return {
     id,
@@ -279,6 +354,13 @@ export function normalizeMobileFlow(raw: unknown): MobileFlowSummary | null {
     ...(typeof obj.allowShell === 'boolean' ? { allowShell: obj.allowShell } : {}),
     ...(obj.allowWorkspaceWrite === true ? { allowWorkspaceWrite: true } : {}),
     ...(permissionPolicy ? { permissionPolicy } : {}),
+    ...(selection ? { selection } : {}),
+    ...(notifyPolicy ? { notifyPolicy } : {}),
+    ...(preRunGuard ? { preRunGuard } : {}),
+    ...(typeof obj.hasWorkspace === 'boolean' ? { hasWorkspace: obj.hasWorkspace } : {}),
+    ...(typeof obj.workspaceLabel === 'string' && obj.workspaceLabel.trim()
+      ? { workspaceLabel: obj.workspaceLabel.trim() }
+      : {}),
     ...(obj.silentWhenNoUpdate === true ? { silentWhenNoUpdate: true } : {}),
     ...(obj.archived === true ? { archived: true } : {}),
     steps,
@@ -528,6 +610,7 @@ export function createFlowController(
       fields?: readonly (MobileFlowInputField | Record<string, unknown>)[];
       fromStepId?: string;
       onlyStepId?: string;
+      modelOverride?: Record<string, unknown>;
     }): Promise<{ runId: string }> {
       let inputPayload = params.input;
       if (params.fields?.length) {
@@ -547,6 +630,7 @@ export function createFlowController(
         ...(params.attachmentIds?.length ? { attachmentIds: params.attachmentIds } : {}),
         ...(params.fromStepId ? { fromStepId: params.fromStepId } : {}),
         ...(params.onlyStepId ? { onlyStepId: params.onlyStepId } : {}),
+        ...(params.modelOverride ? { modelOverride: params.modelOverride } : {}),
       });
       if (res?.runId) {
         await client.subscribe([`run:${res.runId}`]);
@@ -554,13 +638,17 @@ export function createFlowController(
       return res;
     },
 
-    async rerun(runId: string, options?: { fromStepId?: string; onlyStepId?: string }) {
+    async rerun(
+      runId: string,
+      options?: { fromStepId?: string; onlyStepId?: string; modelOverride?: Record<string, unknown> },
+    ) {
       const res = await client.invoke<{ runId: string }>('flows.rerun', {
         runId,
         reuseInput: true,
         requestId: makeId(),
         ...(options?.fromStepId ? { fromStepId: options.fromStepId } : {}),
         ...(options?.onlyStepId ? { onlyStepId: options.onlyStepId } : {}),
+        ...(options?.modelOverride ? { modelOverride: options.modelOverride } : {}),
       });
       if (res?.runId) await client.subscribe([`run:${res.runId}`]);
       return res;

@@ -1,6 +1,14 @@
-import type { MobileFlowSummary } from './flowStore';
+import type { MobileFlowNotifyPolicy, MobileFlowPreRunGuard, MobileFlowSummary } from './flowStore';
 
 export type MobileExecutorPermissionPolicy = 'ask' | 'workspace_auto' | 'trusted';
+
+export function isValidPreRunGuardRelativePath(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('/') || trimmed.startsWith('\\') || /^[A-Za-z]:/.test(trimmed)) return false;
+  const segments = trimmed.split(/[\\/]+/);
+  return !segments.some((seg) => seg === '..');
+}
 
 /**
  * Mirrors host `normalizeExecutorPermissionPolicy`: legacy Flows without a
@@ -49,9 +57,26 @@ export function buildFlowPrivilegeSaveInput(
     permissionPolicy?: 'ask' | 'workspace_auto' | 'trusted';
     allowShell?: boolean;
     allowWorkspaceWrite?: boolean;
+    selection?: Record<string, unknown> | null;
+    notifyPolicy?: MobileFlowNotifyPolicy;
+    silentWhenNoUpdate?: boolean;
+    preRunGuard?: MobileFlowPreRunGuard | null;
     confirmedHighRisk?: boolean;
   },
 ): Record<string, unknown> {
+  const hasSelectionPatch = Object.hasOwn(patch, 'selection');
+  const nextSelection = hasSelectionPatch ? (patch.selection ?? null) : flow.selection;
+  const hasGuardPatch = Object.hasOwn(patch, 'preRunGuard');
+  const nextGuard = hasGuardPatch ? (patch.preRunGuard ?? { mode: 'none' as const }) : flow.preRunGuard;
+  const nextNotifyPolicy = patch.notifyPolicy !== undefined ? patch.notifyPolicy : flow.notifyPolicy;
+  const nextSilent = patch.silentWhenNoUpdate !== undefined ? patch.silentWhenNoUpdate : flow.silentWhenNoUpdate;
+  // Strip `defaultValue` from `directory` input fields so Mobile never echoes
+  // projector-sanitized paths back to `remote.flowSave`; the host preserves its local binding.
+  const sanitizedInputFields = (flow.inputFields ?? []).map((field) => {
+    if (field.type !== 'directory') return field;
+    const { defaultValue: _omitted, ...rest } = field;
+    return rest;
+  });
   return {
     id: flow.id,
     expectedVersion: flow.version,
@@ -63,11 +88,18 @@ export function buildFlowPrivilegeSaveInput(
     ...(flow.executionMode !== undefined ? { executionMode: flow.executionMode } : {}),
     ...(flow.paused !== undefined ? { paused: flow.paused } : {}),
     ...(flow.avatar !== undefined ? { avatar: flow.avatar } : {}),
-    inputFields: flow.inputFields ?? [],
+    inputFields: sanitizedInputFields,
     output: flow.output ?? '',
     completion: flow.completion ?? '',
     ...(flow.outputMode !== undefined ? { outputMode: flow.outputMode } : {}),
-    ...(flow.silentWhenNoUpdate !== undefined ? { silentWhenNoUpdate: flow.silentWhenNoUpdate } : {}),
+    ...(hasSelectionPatch
+      ? { selection: nextSelection }
+      : nextSelection !== undefined
+        ? { selection: nextSelection }
+        : {}),
+    ...(nextNotifyPolicy !== undefined ? { notifyPolicy: nextNotifyPolicy } : {}),
+    ...(nextSilent !== undefined ? { silentWhenNoUpdate: nextSilent } : {}),
+    ...(hasGuardPatch ? { preRunGuard: nextGuard } : nextGuard !== undefined ? { preRunGuard: nextGuard } : {}),
     ...(patch.permissionPolicy !== undefined ? { permissionPolicy: patch.permissionPolicy } : {}),
     ...(patch.allowShell !== undefined ? { allowShell: patch.allowShell } : {}),
     ...(patch.allowWorkspaceWrite !== undefined ? { allowWorkspaceWrite: patch.allowWorkspaceWrite } : {}),

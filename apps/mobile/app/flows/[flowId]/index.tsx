@@ -15,6 +15,7 @@ import { AnchoredHeaderMenu } from '../../../src/components/AnchoredHeaderMenu';
 import { AttentionCard } from '../../../src/components/AttentionCard';
 import { FlowAddStepSheet } from '../../../src/components/flow-detail/FlowAddStepSheet';
 import { FlowArchivedBanner } from '../../../src/components/flow-detail/FlowArchivedBanner';
+import { FlowDetailHeader } from '../../../src/components/flow-detail/FlowDetailHeader';
 import { FlowOverviewMetaSection } from '../../../src/components/flow-detail/FlowOverviewMetaSection';
 import { FlowRetroToast, type FlowRetroToastState } from '../../../src/components/flow-detail/FlowRetroToast';
 import { FlowRunsTab } from '../../../src/components/flow-detail/FlowRunsTab';
@@ -27,7 +28,12 @@ import { FlowRunInputSheet } from '../../../src/components/FlowRunInputSheet';
 import { FlowDefinitionModal } from '../../../src/components/FlowStructuredResult';
 import { FlowSuggestionReviewSheet } from '../../../src/components/FlowSuggestionReviewSheet';
 import { FlowVerticalPipeline } from '../../../src/components/FlowVerticalPipeline';
-import { FlowPermissionSheet } from '../../../src/components/flow-detail/FlowPermissionSheet';
+import {
+  FlowPermissionSheet,
+  type FlowPrivilegeSheetMode,
+} from '../../../src/components/flow-detail/FlowPermissionSheet';
+import { resolveEffectiveModelSelection } from '../../../src/features/bots/modelSelection';
+import type { MobileModelCatalog } from '../../../src/features/bots/botChatStore';
 import { normalizeMobileExecutorPolicy } from '../../../src/features/flows/flowPrivilegeHelpers';
 import { Reicon } from '../../../src/components/Reicon';
 import { useAdaptiveLayout } from '../../../src/components/ResponsiveLayout';
@@ -44,6 +50,7 @@ import {
   buildFlowDetailMenuItems,
   filterFlowRuns,
   formatRunStatusLabel,
+  resolveFlowNotifyGuardLabel,
   resolveLatestFlowStepResults,
   type RunFilter,
 } from '../../../src/features/flows/flow-detail-helpers';
@@ -68,6 +75,7 @@ import {
   canManageFlowsOnHost,
   canManageSchedules,
   canRunFlow,
+  canSelectFlowModel,
   formatRemoteErrorMessage,
   isOwnerAcl,
 } from '../../../src/features/security/aclPermissions';
@@ -107,6 +115,7 @@ export default function FlowDetailScreen() {
     getFlowDetail,
     getFlowVersion,
     listFlowTemplates,
+    listModels,
     listBotConversations,
     saveFlow,
     archiveFlow,
@@ -158,6 +167,7 @@ export default function FlowDetailScreen() {
   const [flowWebhooks, setFlowWebhooks] = useState<InboundWebhookSummary[]>([]);
   const [webhookRelayStatus, setWebhookRelayStatus] = useState<WebhookRelayStatusSummary | null>(null);
   const canExecuteFlow = canRunFlow(effectiveAcl, flowId) && !isArchived;
+  const allowSelectFlowModel = canSelectFlowModel(effectiveAcl, flowId) && !isArchived;
   const allowManageFlow = canManageFlowsOnHost(effectiveAcl, hostCapabilities) && !isArchived;
   const allowElevatePrivilege = canElevateRemotePrivilege(effectiveAcl, hostCapabilities) && !isArchived;
   const allowEditSchedule = canEditSchedulesOnHost(effectiveAcl, hostCapabilities) && !isArchived;
@@ -180,7 +190,8 @@ export default function FlowDetailScreen() {
   const [showMoreMenu, setShowMoreMenu] = useState(false);
   const [showDefinitionModal, setShowDefinitionModal] = useState(false);
   const [showEditFlow, setShowEditFlow] = useState(false);
-  const [privilegeSheet, setPrivilegeSheet] = useState<'none' | 'permission' | 'capabilities'>('none');
+  const [privilegeSheet, setPrivilegeSheet] = useState<FlowPrivilegeSheetMode>('none');
+  const [modelCatalog, setModelCatalog] = useState<MobileModelCatalog | null>(null);
   const [showFlowSchedules, setShowFlowSchedules] = useState(false);
   const [showScheduleEditor, setShowScheduleEditor] = useState(false);
   const [editingSchedule, setEditingSchedule] = useState<MobileScheduleSummary | null>(null);
@@ -637,75 +648,27 @@ export default function FlowDetailScreen() {
 
   return (
     <SafeAreaView style={[styles.screen, { backgroundColor: theme.colors.background }]} edges={['top']}>
-      {/* Unified Header with Primary Run/Stop CTA */}
-      <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
-        <Pressable
-          onPress={() => {
-            if (shell.geometry.showRail) {
-              shell.toggleSidebar();
-            } else {
-              router.back();
-            }
-          }}
-          hitSlop={10}
-          accessibilityRole="button"
-          accessibilityLabel={
-            shell.geometry.showRail ? tMobile(language, 'mobile.base.tabletToggleSidebar') : undefined
-          }
-          style={styles.iconBtn}
-        >
-          <Reicon name={shell.geometry.showRail ? 'sidebar' : 'back'} color={theme.colors.text} size={18} />
-        </Pressable>
-        <View style={{ flex: 1, gap: 1 }}>
-          <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700' }} numberOfLines={1}>
-            {flow?.name ?? flowId ?? translateMobile(language, 'tabFlows')}
-          </Text>
-          <Text style={{ color: flow?.paused ? theme.colors.warningFg : theme.colors.muted, fontSize: 11.5 }}>
-            {flow?.paused
-              ? `${tMobile(language, 'common.state.paused')} · v${flow.version}`
-              : `v${flow?.version ?? 1} · ${tMobile(language, 'mobile.flows.stepsShort', { count: stepCount })}`}
-          </Text>
-        </View>
-
-        {isLiveActive && liveRun ? (
-          <Pressable
-            onPress={() => void cancelRun(liveRun.runId)}
-            style={[styles.headerRunBtn, { backgroundColor: theme.colors.text }]}
-          >
-            <Reicon name="stop" color={theme.colors.background} size={12} boxSize={15} />
-            <Text style={{ color: theme.colors.background, fontSize: 12.5, fontWeight: '600' }}>
-              {translateMobile(language, 'chatStop')}
-            </Text>
-          </Pressable>
-        ) : canExecuteFlow ? (
-          <Pressable
-            disabled={submitting}
-            onPress={() => void launchRun()}
-            style={[styles.headerRunBtn, { backgroundColor: theme.colors.action, opacity: submitting ? 0.55 : 1 }]}
-          >
-            <Reicon name="play" color={theme.colors.onAction} size={12} boxSize={15} />
-            <Text style={{ color: theme.colors.onAction, fontSize: 12.5, fontWeight: '600' }}>
-              {tMobile(language, 'mobile.flows.run')}
-            </Text>
-          </Pressable>
-        ) : null}
-
-        <Pressable
-          onPress={() => {
-            if (allowManageFlow || allowEditSchedule) {
-              setShowMoreMenu(true);
-            } else {
-              setShowDefinitionModal(true);
-            }
-          }}
-          hitSlop={10}
-          style={styles.iconBtn}
-          accessibilityLabel={tMobile(language, 'mobile.flows.moreFlowActions')}
-          testID="flow.definitionButton"
-        >
-          <Reicon name="moreHorizontal" color={theme.colors.text} size={18} />
-        </Pressable>
-      </View>
+      <FlowDetailHeader
+        language={language}
+        flow={flow}
+        flowId={flowId}
+        stepCount={stepCount}
+        showRail={shell.geometry.showRail}
+        isLiveActive={isLiveActive}
+        liveRunId={liveRun?.runId}
+        canExecuteFlow={canExecuteFlow}
+        submitting={submitting}
+        onPressLeading={() => {
+          if (shell.geometry.showRail) shell.toggleSidebar();
+          else router.back();
+        }}
+        onPressStop={(rid) => void cancelRun(rid)}
+        onPressRun={() => void launchRun()}
+        onPressMore={() => {
+          if (allowManageFlow || allowEditSchedule) setShowMoreMenu(true);
+          else setShowDefinitionModal(true);
+        }}
+      />
 
       {isArchived && flow ? (
         <FlowArchivedBanner
@@ -865,6 +828,28 @@ export default function FlowDetailScreen() {
               scheduleCount={flowSchedules.length}
               outputMode={flow?.outputMode}
               permissionPolicy={normalizeMobileExecutorPolicy('flow', flow?.permissionPolicy)}
+              modelLabel={
+                flow?.selection
+                  ? resolveEffectiveModelSelection({ botSelection: flow.selection, catalog: modelCatalog, language })
+                      .label
+                  : tMobile(language, 'mobile.flows.followWorkspaceDefault')
+              }
+              canChangeModel={allowManageFlow}
+              onPressModel={
+                allowManageFlow
+                  ? () => {
+                      if (!modelCatalog)
+                        void listModels()
+                          .then(setModelCatalog)
+                          .catch(() => {});
+                      setPrivilegeSheet('model');
+                    }
+                  : undefined
+              }
+              hasActiveGuard={Boolean(flow?.preRunGuard && flow.preRunGuard.mode !== 'none')}
+              notifyGuardSummary={resolveFlowNotifyGuardLabel(flow, language)}
+              onPressNotifyGuard={allowManageFlow ? () => setPrivilegeSheet('notifyGuard') : undefined}
+              workspaceLabel={flow?.workspaceLabel}
               canChangePermission={allowManageFlow}
               onPressCapabilities={allowManageFlow ? () => setPrivilegeSheet('capabilities') : undefined}
               stepCount={stepCount}
@@ -980,6 +965,9 @@ export default function FlowDetailScreen() {
         language={language}
         flow={flow}
         stepOptions={runStepOptions}
+        canSelectModel={allowSelectFlowModel}
+        modelCatalog={modelCatalog}
+        onLoadModels={listModels}
         onUploadAttachment={uploadAttachment}
         onStartFlow={startFlow}
         onStarted={openRunDetail}
@@ -997,12 +985,17 @@ export default function FlowDetailScreen() {
           paused: Boolean(flow?.paused),
           allowManageFlow,
           allowEditSchedule,
+          canRunWithModel: canExecuteFlow && allowSelectFlowModel,
           hasFlowId: Boolean(flowId),
           retroSupported,
           hasFailedRunOnCurrentVersion,
           hasPendingSuggestion: Boolean(pendingSuggestion),
           retroRunning,
           onViewDefinition: () => setShowDefinitionModal(true),
+          onRunWithModel: () => {
+            setRunStepOptions(undefined);
+            setShowRunInputSheet(true);
+          },
           onTriggerRetrospective: () => void handleTriggerRetrospective(),
           onEditFlow: () => setShowEditFlow(true),
           onTogglePaused: () => void handleTogglePaused(),
@@ -1149,6 +1142,7 @@ export default function FlowDetailScreen() {
         flow={flow}
         canElevate={allowElevatePrivilege}
         canEdit={allowManageFlow}
+        modelCatalog={modelCatalog}
         saveFlow={saveFlow}
         onUpdated={setFlow}
         onClose={() => setPrivilegeSheet('none')}

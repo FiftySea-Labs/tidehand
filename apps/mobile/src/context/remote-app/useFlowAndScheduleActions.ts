@@ -16,6 +16,7 @@ import {
   type MobileFlowInputField,
   type MobileFlowSummary,
   type MobileScheduleOccurrence,
+  type MobileScheduleReadinessReport,
   type MobileScheduleSummary,
 } from '../../features/flows/flowStore';
 import { requireOnlineHandle } from '../../features/groups/groupSendHelper';
@@ -133,7 +134,7 @@ export function useFlowAndScheduleActions(deps: FlowAndScheduleActionDeps) {
       flowId: string,
       input: Record<string, unknown> = {},
       fields?: readonly MobileFlowInputField[],
-      options?: { fromStepId?: string; onlyStepId?: string },
+      options?: { fromStepId?: string; onlyStepId?: string; modelOverride?: Record<string, unknown> },
     ): Promise<string | undefined> => {
       const flowCtrl = requireOnlineHandle(flowCtrlRef.current);
       const res = await flowCtrl.startFlow({
@@ -142,6 +143,7 @@ export function useFlowAndScheduleActions(deps: FlowAndScheduleActionDeps) {
         fields,
         fromStepId: options?.fromStepId,
         onlyStepId: options?.onlyStepId,
+        modelOverride: options?.modelOverride,
       });
       if (res.runId) {
         registerRunTarget(res.runId, { kind: 'flow', flowId });
@@ -171,7 +173,7 @@ export function useFlowAndScheduleActions(deps: FlowAndScheduleActionDeps) {
     async (
       runId: string,
       flowId: string,
-      options?: { fromStepId?: string; onlyStepId?: string },
+      options?: { fromStepId?: string; onlyStepId?: string; modelOverride?: Record<string, unknown> },
     ): Promise<string | undefined> => {
       if (!flowCtrlRef.current) return undefined;
       const res = await flowCtrlRef.current.rerun(runId, options);
@@ -393,6 +395,21 @@ export function useFlowAndScheduleActions(deps: FlowAndScheduleActionDeps) {
     [createBotConversation, flowCtrlRef, getActiveRpc, getHostCapabilities, listBotConversations, setSchedules],
   );
 
+  const checkScheduleReadiness = useCallback(
+    async (target: { kind: 'bot' | 'flow'; id: string }): Promise<MobileScheduleReadinessReport | null> => {
+      const rpc = getActiveRpc();
+      if (!rpc || !target.id) return null;
+      try {
+        const res = await rpc.invoke<MobileScheduleReadinessReport>('schedules.readiness', { target });
+        return res && typeof res === 'object' && Array.isArray(res.blockers) ? res : null;
+      } catch {
+        // Older hosts or non-owner ACLs without `schedules.readiness` degrade gracefully.
+        return null;
+      }
+    },
+    [getActiveRpc],
+  );
+
   const deleteSchedule = useCallback(
     async (id: string, expectedVersion: number) => {
       const rpc = getActiveRpc();
@@ -429,6 +446,7 @@ export function useFlowAndScheduleActions(deps: FlowAndScheduleActionDeps) {
       previewSchedule,
       saveSchedule,
       deleteSchedule,
+      checkScheduleReadiness,
     }),
     [
       getFlow,
@@ -454,6 +472,7 @@ export function useFlowAndScheduleActions(deps: FlowAndScheduleActionDeps) {
       previewSchedule,
       saveSchedule,
       deleteSchedule,
+      checkScheduleReadiness,
     ],
   );
 }

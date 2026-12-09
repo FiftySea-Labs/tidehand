@@ -221,6 +221,54 @@ function hasRemoteFlowDirectoryBindingMutation(store: Store, input: Data): boole
   return false;
 }
 
+function hasRemoteScheduleDirectoryInputMutation(store: Store, input: Data): boolean {
+  const scheduleId = readTrimmedString(input.id);
+  const existingSchedule = scheduleId
+    ? store.get<Item & { mode?: string; targetId?: string; input?: Record<string, unknown> }>(
+        STORE_TABLES.schedules,
+        scheduleId,
+      )
+    : undefined;
+  const effectiveMode = readTrimmedString(input.mode) ?? existingSchedule?.mode;
+  if (effectiveMode !== 'flow') return false;
+  const targetId = readTrimmedString(input.targetId) ?? existingSchedule?.targetId;
+  if (!targetId) return false;
+  const flow = store.get<Item & FlowBindingShape>(STORE_TABLES.flows, targetId);
+  if (!flow || !Array.isArray(flow.inputFields)) return false;
+
+  const dirFieldNames = new Set<string>();
+  for (const rawField of flow.inputFields) {
+    if (!rawField || typeof rawField !== 'object' || Array.isArray(rawField)) continue;
+    const field = rawField as Record<string, unknown>;
+    if (field.type !== 'directory') continue;
+    const name = readTrimmedString(field.name);
+    if (name) dirFieldNames.add(name);
+  }
+  if (dirFieldNames.size === 0) return false;
+
+  const prevInput =
+    existingSchedule &&
+    existingSchedule.mode === 'flow' &&
+    existingSchedule.targetId === targetId &&
+    existingSchedule.input &&
+    typeof existingSchedule.input === 'object' &&
+    !Array.isArray(existingSchedule.input)
+      ? existingSchedule.input
+      : {};
+  const nextInput =
+    input.input && typeof input.input === 'object' && !Array.isArray(input.input)
+      ? (input.input as Record<string, unknown>)
+      : {};
+
+  for (const fieldName of dirFieldNames) {
+    if (!Object.hasOwn(nextInput, fieldName)) continue;
+    const nextVal = canonicalizeDirectoryBindingValue(nextInput[fieldName]);
+    const prevVal = canonicalizeDirectoryBindingValue(prevInput[fieldName]);
+    if (nextVal !== prevVal) return true;
+  }
+  return false;
+}
+
 function hasFlowVersionWorkspaceChange(store: Store, flowId: string, targetVersion: number): boolean {
   const current = store.get<Item & FlowBindingShape>(STORE_TABLES.flows, flowId);
   const snapshotRecord = store.get<Item & { definition?: FlowBindingShape }>(
@@ -528,6 +576,16 @@ export function evaluateRemoteGuardrail(
   // L0 Permanent Deny: remote callers may never inject or modify host directory bindings
   // via Flow `inputFields[type=directory].defaultValue` or `inputPresets` directory values.
   if (action === 'remote.flowSave' && hasRemoteFlowDirectoryBindingMutation(store, input)) {
+    return {
+      allowed: false,
+      code: 'REMOTE_PRIVILEGE_REQUIRED',
+      details: { field: 'workspacePath', action },
+    };
+  }
+
+  // L0 Permanent Deny: remote callers may never inject or modify Flow `directory` input
+  // values inside scheduled Flow payloads (`remote.scheduleSave`).
+  if (action === 'remote.scheduleSave' && hasRemoteScheduleDirectoryInputMutation(store, input)) {
     return {
       allowed: false,
       code: 'REMOTE_PRIVILEGE_REQUIRED',

@@ -633,18 +633,24 @@ const EFFORT_OPTIONS = [
   { id: 'high' as MobileEffortLevel, labelKey: 'mobile.effort.high' as const },
 ] as const;
 
-/** Lightweight model/route + reasoning effort selector modal for remote BOTs (M09 / P1-3). */
-export function ModelPickerModal(props: {
-  visible: boolean;
+export interface ModelPickerContentProps {
+  active?: boolean;
   language: MobileLanguage;
   catalog: MobileModelCatalog | null;
   botSelection?: Record<string, unknown>;
   resolvedSelection?: ResolvedMobileModelSelection;
   activeSelectionKey?: string;
+  allowClear?: boolean;
+  clearLabel?: string;
+  onClear?: () => void;
   onSelect: (selection: Record<string, unknown>) => void;
-  onClose: () => void;
-  onDismiss?: () => void;
-}) {
+}
+
+/**
+ * Reusable inline model/route + reasoning effort picker body (no nested Modal),
+ * shared by `ModelPickerModal`, `FlowRunInputSheet`, and `ScheduleEditorModal`.
+ */
+export function InlineModelPickerContent(props: ModelPickerContentProps) {
   const { theme } = useMobileTheme();
 
   const activeCatalog = useMemo(() => filterActiveModelCatalog(props.catalog), [props.catalog]);
@@ -663,11 +669,11 @@ export function ModelPickerModal(props: {
   const [fast, setFast] = useState(resolved.fast);
 
   useEffect(() => {
-    if (props.visible) {
+    if (props.active !== false) {
       setEffort(resolved.effort);
       setFast(resolved.fast);
     }
-  }, [props.visible, resolved.effort, resolved.fast]);
+  }, [props.active, resolved.effort, resolved.fast]);
 
   const effectiveSelectionKey = props.activeSelectionKey ?? resolved.selectionKey;
   const connById = useMemo(
@@ -716,21 +722,7 @@ export function ModelPickerModal(props: {
   }, [models, routes]);
 
   return (
-    <KeyboardAwareBottomSheet
-      visible={props.visible}
-      onClose={props.onClose}
-      onDismiss={props.onDismiss}
-      testID="chat.modelPicker"
-    >
-      <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
-        <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700' }}>
-          {translateMobile(props.language, 'chatModelPicker')}
-        </Text>
-        <Pressable onPress={props.onClose} hitSlop={8}>
-          <Reicon name="x" color={theme.colors.muted} size={17} />
-        </Pressable>
-      </View>
-
+    <>
       {/* Active model status strip */}
       <View
         style={[
@@ -829,6 +821,35 @@ export function ModelPickerModal(props: {
         initialNumToRender={12}
         maxToRenderPerBatch={10}
         windowSize={5}
+        ListHeaderComponent={
+          props.allowClear && props.onClear ? (
+            <Pressable
+              testID="chat.modelPicker.clearDefault"
+              onPress={props.onClear}
+              style={[
+                styles.row,
+                {
+                  backgroundColor: !props.botSelection ? theme.colors.selected : 'transparent',
+                  borderBottomWidth: StyleSheet.hairlineWidth,
+                  borderBottomColor: theme.colors.border,
+                },
+              ]}
+            >
+              <Text
+                style={{
+                  color: !props.botSelection ? theme.colors.accent : theme.colors.text,
+                  fontSize: 14.5,
+                  fontWeight: !props.botSelection ? '700' : '500',
+                  flex: 1,
+                }}
+                numberOfLines={1}
+              >
+                {props.clearLabel || tMobile(props.language, 'mobile.flows.followWorkspaceDefault')}
+              </Text>
+              {!props.botSelection ? <Reicon name="check" color={theme.colors.accent} size={15} boxSize={18} /> : null}
+            </Pressable>
+          ) : null
+        }
         ListEmptyComponent={
           <View style={styles.emptyBox}>
             <Text style={{ color: theme.colors.muted, fontSize: 13.5 }}>
@@ -926,6 +947,46 @@ export function ModelPickerModal(props: {
             </Pressable>
           );
         }}
+      />
+    </>
+  );
+}
+
+/** Lightweight model/route + reasoning effort selector modal for remote BOTs (M09 / P1-3). */
+export function ModelPickerModal(
+  props: ModelPickerContentProps & {
+    visible: boolean;
+    onClose: () => void;
+    onDismiss?: () => void;
+  },
+) {
+  const { theme } = useMobileTheme();
+  return (
+    <KeyboardAwareBottomSheet
+      visible={props.visible}
+      onClose={props.onClose}
+      onDismiss={props.onDismiss}
+      testID="chat.modelPicker"
+    >
+      <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
+        <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700' }}>
+          {translateMobile(props.language, 'chatModelPicker')}
+        </Text>
+        <Pressable onPress={props.onClose} hitSlop={8}>
+          <Reicon name="x" color={theme.colors.muted} size={17} />
+        </Pressable>
+      </View>
+      <InlineModelPickerContent
+        active={props.visible}
+        language={props.language}
+        catalog={props.catalog}
+        botSelection={props.botSelection}
+        resolvedSelection={props.resolvedSelection}
+        activeSelectionKey={props.activeSelectionKey}
+        allowClear={props.allowClear}
+        clearLabel={props.clearLabel}
+        onClear={props.onClear}
+        onSelect={props.onSelect}
       />
     </KeyboardAwareBottomSheet>
   );

@@ -7,13 +7,16 @@ import type {
 
 export type CapabilitiesCatalogScope = 'all' | 'mcp' | 'skills';
 
+export type CapabilitiesExecutorRef = { kind: 'bot' | 'flow'; id: string };
+
 export interface CapabilitiesCatalogLoaders {
   botId?: string;
+  executor?: CapabilitiesExecutorRef;
   onListMcpServers: () => Promise<MobileMcpServerSummary[]>;
-  onListMcpOptOuts: (botId?: string) => Promise<MobileMcpOptOut[]>;
+  onListMcpOptOuts: (executorOrBotId?: string | CapabilitiesExecutorRef) => Promise<MobileMcpOptOut[]>;
   onListSkills: () => Promise<MobileSkillSummary[]>;
   onListSystemSkills?: () => Promise<MobileSkillSummary[]>;
-  onListExecutorSkills?: (botId: string) => Promise<MobileExecutorSkillsPayload>;
+  onListExecutorSkills?: (executorOrBotId: string | CapabilitiesExecutorRef) => Promise<MobileExecutorSkillsPayload>;
   onGetSkillLearningSettings?: () => Promise<{ enabled: boolean; version: number } | null>;
 }
 
@@ -44,24 +47,26 @@ export async function loadCapabilitiesCatalogs(
 ): Promise<CapabilitiesCatalogLoadOutcome> {
   const loadMcp = scope === 'all' || scope === 'mcp';
   const loadSkills = scope === 'all' || scope === 'skills';
+  const targetExecutor: string | CapabilitiesExecutorRef | undefined =
+    loaders.executor ?? (loaders.botId ? loaders.botId : undefined);
 
   const [mcpOutcome, skillsOutcome] = await Promise.all([
     loadMcp
       ? Promise.allSettled([
           loaders.onListMcpServers(),
-          loaders.botId ? loaders.onListMcpOptOuts(loaders.botId) : Promise.resolve<MobileMcpOptOut[]>([]),
+          targetExecutor ? loaders.onListMcpOptOuts(targetExecutor) : Promise.resolve<MobileMcpOptOut[]>([]),
         ])
       : Promise.resolve(null),
     loadSkills
       ? Promise.allSettled([
           loaders.onListSkills(),
-          loaders.botId && loaders.onListExecutorSkills
-            ? loaders.onListExecutorSkills(loaders.botId)
+          targetExecutor && loaders.onListExecutorSkills
+            ? loaders.onListExecutorSkills(targetExecutor)
             : Promise.resolve<MobileExecutorSkillsPayload | null>(null),
-          !loaders.botId && loaders.onListSystemSkills
+          !targetExecutor && loaders.onListSystemSkills
             ? loaders.onListSystemSkills()
             : Promise.resolve<MobileSkillSummary[] | null>(null),
-          !loaders.botId && loaders.onGetSkillLearningSettings
+          !targetExecutor && loaders.onGetSkillLearningSettings
             ? loaders.onGetSkillLearningSettings()
             : Promise.resolve<{ enabled: boolean; version: number } | null>(null),
         ])
@@ -92,7 +97,7 @@ export async function loadCapabilitiesCatalogs(
       skillsResult.globalSkills = globalSkillsRes.value;
     }
 
-    if (loaders.botId) {
+    if (targetExecutor) {
       if (executorPayload) {
         skillsResult.workspaceSkills = executorPayload.workspaceSkills;
         skillsResult.workspaceTrusted =
@@ -118,7 +123,7 @@ export async function loadCapabilitiesCatalogs(
 
     if (globalSkillsRes.status === 'rejected') {
       skillsResult.error = globalSkillsRes.reason;
-    } else if (loaders.botId && executorSkillsRes.status === 'rejected') {
+    } else if (targetExecutor && executorSkillsRes.status === 'rejected') {
       skillsResult.error = executorSkillsRes.reason;
     }
 
