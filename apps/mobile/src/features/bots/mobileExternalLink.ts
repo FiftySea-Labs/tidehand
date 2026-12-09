@@ -18,12 +18,34 @@ export function normalizeSafeMobileExternalUrl(rawHref: string | null | undefine
     if (!ALLOWED_EXTERNAL_PROTOCOLS.has(protocol)) {
       return null;
     }
-    if (protocol === 'mailto:' && !parsed.pathname.trim()) {
+    if (protocol === 'mailto:') {
+      if (!parsed.pathname.replace(/^\/+/, '').trim()) {
+        return null;
+      }
+    } else if (!parsed.hostname) {
       return null;
     }
     return parsed.href;
   } catch {
     return null;
+  }
+}
+
+/**
+ * Formats a sanitized log target (`protocol//host` or `mailto:`) without paths,
+ * query strings, or hash fragments so device logs never leak sensitive tokens.
+ */
+export function formatMobileExternalLinkLogTarget(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    const protocol = parsed.protocol.toLowerCase();
+    if (protocol === 'mailto:') return 'mailto:';
+    if ((protocol === 'https:' || protocol === 'http:') && parsed.host) {
+      return `${protocol}//${parsed.host}`;
+    }
+    return 'unknown';
+  } catch {
+    return 'unknown';
   }
 }
 

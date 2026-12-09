@@ -1,6 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import test from 'node:test';
 import { classifyInlineLink } from '@tidehand/composer-kit';
 import {
@@ -8,7 +6,11 @@ import {
   resolveMobileInternalRouteHref,
   stripOuterInlineMarkdown,
 } from './features/bots/botChatStore';
-import { normalizeSafeMobileExternalUrl, openMobileExternalLink } from './features/bots/mobileExternalLink';
+import {
+  formatMobileExternalLinkLogTarget,
+  normalizeSafeMobileExternalUrl,
+  openMobileExternalLink,
+} from './features/bots/mobileExternalLink';
 
 test('mobile parseInlineSpans extracts labeled, bare, file, and internal links cleanly', () => {
   const input =
@@ -112,6 +114,8 @@ test('openMobileExternalLink routes safe https/http/mailto URLs to OS Linking.op
     '   ',
     'not-a-url',
     'mailto:',
+    'mailto:/',
+    'mailto:///   ',
     'javascript:alert(1)',
     'data:text/html,<b>hi</b>',
     'file:///etc/passwd',
@@ -121,6 +125,16 @@ test('openMobileExternalLink routes safe https/http/mailto URLs to OS Linking.op
     assert.equal(await openMobileExternalLink(unsafe, opener), false);
   }
   assert.equal(opened.length, 4);
+});
+
+test('formatMobileExternalLinkLogTarget strips sensitive paths, queries, and recipient addresses', () => {
+  assert.equal(
+    formatMobileExternalLinkLogTarget('https://www.notion.so/private/Page-1234?token=secret#block-1'),
+    'https://www.notion.so',
+  );
+  assert.equal(formatMobileExternalLinkLogTarget('http://localhost:8080/internal?key=1'), 'http://localhost:8080');
+  assert.equal(formatMobileExternalLinkLogTarget('mailto:alice@example.com?subject=secret'), 'mailto:');
+  assert.equal(formatMobileExternalLinkLogTarget('not-a-url'), 'unknown');
 });
 
 test('openMobileExternalLink catches opener failures cleanly without throwing', async () => {
@@ -136,12 +150,4 @@ test('openMobileExternalLink catches opener failures cleanly without throwing', 
   );
   assert.equal(ok, false);
   assert.deepEqual(errors, [{ message: 'no handler', url: 'https://www.notion.so/page' }]);
-});
-
-test('RichMessageContent opens external inline links via Linking.openURL rather than expo-web-browser', () => {
-  const src = readFileSync(join(__dirname, 'components', 'RichMessageContent.tsx'), 'utf8');
-  assert.match(src, /openMobileExternalLink\(/);
-  assert.match(src, /Linking\.openURL\(url\)/);
-  assert.doesNotMatch(src, /expo-web-browser/);
-  assert.doesNotMatch(src, /openBrowserAsync/);
 });

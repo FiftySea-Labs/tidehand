@@ -12,7 +12,7 @@ import {
 } from '@tidehand/composer-kit';
 import { resolveMobileInternalRouteHref, stripOuterInlineMarkdown } from '../features/bots/botChatStore';
 import { formatMathExpression, tableToCsv, type CodeTokenKind } from '../features/bots/codeHighlight';
-import { openMobileExternalLink } from '../features/bots/mobileExternalLink';
+import { formatMobileExternalLinkLogTarget, openMobileExternalLink } from '../features/bots/mobileExternalLink';
 import { computeMarkdownTableLayout } from '../features/bots/tableLayout';
 import {
   getRichContentCacheStats,
@@ -230,10 +230,11 @@ const InlineMarkdownText = React.memo(function InlineMarkdownText(props: {
               void openMobileExternalLink(
                 classified.href,
                 (url) => Linking.openURL(url),
-                (err) => {
+                (err, safeUrl) => {
                   console.warn(
                     '[mobile-links] failed to open external link:',
-                    err instanceof Error ? err.message : String(err),
+                    formatMobileExternalLinkLogTarget(safeUrl),
+                    err instanceof Error ? err.name : 'Error',
                   );
                 },
               );
