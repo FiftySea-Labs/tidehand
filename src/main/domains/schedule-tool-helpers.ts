@@ -23,6 +23,7 @@ import {
   type PrincipalAclPolicy,
 } from '../remote/acl';
 import { nextPoint, type TimePoint, type Timing } from '../schedules/calendar';
+import type { ScheduleOccurrence } from '../schedules/occurrence-history';
 import { isRunVisibleToPrincipal } from './bot-observability';
 import {
   isExternalGroupChannel,
@@ -56,16 +57,7 @@ export type ScheduleRuleRecord = Item &
     point?: TimePoint;
   };
 
-export type ScheduleOccurrenceRecord = Item & {
-  scheduleId: string;
-  scheduleVersion: number;
-  scheduledForUtc?: number;
-  nominalLocal: string;
-  status: 'claimed' | 'skipped' | 'missed' | 'blocked';
-  actualStartedAt?: number;
-  reason?: string;
-  runId?: string;
-};
+export type ScheduleOccurrenceRecord = ScheduleOccurrence;
 
 export function localTimeZone(): string {
   try {
@@ -142,6 +134,7 @@ export function formatOccurrenceWithRun(
   return {
     nominalLocal: occ.nominalLocal,
     status: occ.status,
+    ...(occ.trigger === 'schedule_trial' ? { trigger: 'schedule_trial' } : {}),
     ...(occ.reason ? { reason: occ.reason } : {}),
     ...(occ.runId ? { runId: occ.runId } : {}),
     ...(visibleRun

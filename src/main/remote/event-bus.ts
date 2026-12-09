@@ -16,15 +16,16 @@ import {
   createRemoteAclEnforcer,
   filterAuthorizedGroupMembers,
   getBotGrantMode,
-  getGroupGrantMode,
   getFlowGrantMode,
+  getGroupGrantMode,
   isBotReadable,
   isGroupReadable,
   isOwnerPolicy,
   OWNER_PRINCIPAL_ID,
-  resolveRunAccess,
   type PrincipalAclPolicy,
   type RemoteAclStore,
+  resolveRunAccess,
+  resolveRunPrincipalId,
 } from './acl';
 import { REMOTE_DEVICES_TABLE, type RemoteDeviceRecord } from './devices';
 import { projectRemoteResult } from './projector';
@@ -588,22 +589,61 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
   }
 
   function emitFlowsOverview(type: 'flow.run.changed' | 'schedule.changed', payload: Record<string, unknown>): void {
-    const sanitized = projectRemoteResult('flows.list', payload) as Record<string, unknown>;
-    const flowId = typeof payload.flowId === 'string' ? payload.flowId : undefined;
-    const scheduleId = typeof payload.scheduleId === 'string' ? payload.scheduleId : undefined;
+    const { principalId: rawTargetPrincipalId, ...publicPayload } = payload;
+    const targetPrincipalId =
+      typeof rawTargetPrincipalId === 'string' && rawTargetPrincipalId.trim() ? rawTargetPrincipalId.trim() : undefined;
+    const sanitized = projectRemoteResult('flows.list', publicPayload) as Record<string, unknown>;
+    const flowId = typeof publicPayload.flowId === 'string' ? publicPayload.flowId : undefined;
+    const scheduleId = typeof publicPayload.scheduleId === 'string' ? publicPayload.scheduleId : undefined;
+    const runId =
+      typeof publicPayload.runId === 'string' && publicPayload.runId.trim() ? publicPayload.runId.trim() : undefined;
     const scheduleRule =
       scheduleId && options?.store ? options.store.get<Item & Data>('schedules', scheduleId) : undefined;
+    const linkedRun = runId && options?.store ? options.store.get<Run>(STORE_TABLES.runs, runId) : undefined;
 
     for (const [deviceId, state] of devices.entries()) {
       if (!state.topics.has('flows:overview')) continue;
       const policy = resolvePolicyForDevice(deviceId);
       if (policy && !isOwnerPolicy(policy)) {
+        if (targetPrincipalId && targetPrincipalId !== OWNER_PRINCIPAL_ID && targetPrincipalId !== policy.id) {
+          continue;
+        }
         if (flowId && getFlowGrantMode(policy, flowId) === 'none') continue;
         if (scheduleRule) {
           const mode = scheduleRule.mode;
           const targetId = typeof scheduleRule.targetId === 'string' ? scheduleRule.targetId : '';
           if (mode === 'flow' && getFlowGrantMode(policy, targetId) === 'none') continue;
-          if (mode === 'bot' && !isBotReadable(getBotGrantMode(policy, targetId))) continue;
+          if (mode === 'bot') {
+            const botMode = getBotGrantMode(policy, targetId);
+            if (!isBotReadable(botMode)) continue;
+            if (typeof scheduleRule.sessionId === 'string' && scheduleRule.sessionId.trim()) {
+              const sess = options?.store?.get<
+                Item & { botId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
+              >(STORE_TABLES.bot_sessions, scheduleRule.sessionId.trim());
+              if (!sess || sess.botId !== targetId || !canAccessSession(policy, botMode, sess)) {
+                continue;
+              }
+            }
+          }
+        }
+        if (runId && options?.store) {
+          if (linkedRun) {
+            if (linkedRun.request?.trigger === 'schedule_trial') {
+              const runPrincipal = resolveRunPrincipalId(linkedRun);
+              if (runPrincipal !== OWNER_PRINCIPAL_ID && runPrincipal !== policy.id) {
+                continue;
+              }
+            }
+            if (!resolveRunAccess(options.store, policy, linkedRun).readable) {
+              continue;
+            }
+          } else if (scheduleRule?.mode === 'bot' && typeof scheduleRule.targetId === 'string') {
+            const botMode = getBotGrantMode(policy, scheduleRule.targetId);
+            if (!isBotReadable(botMode)) continue;
+            if (botMode === 'chat_isolated' && targetPrincipalId !== policy.id) {
+              continue;
+            }
+          }
         }
       }
       if (!state.flowsCoalesce) {
@@ -672,6 +712,24 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
     emitFlowsOverview('schedule.changed', { scheduleId: info.scheduleId });
   }
 
+  function emitScheduleRunChanged(run: Run, eventType: string): void {
+    if (
+      (run.request.trigger !== 'schedule' && run.request.trigger !== 'schedule_trial') ||
+      typeof run.request.origin?.scheduleId !== 'string' ||
+      !run.request.origin.scheduleId ||
+      (eventType !== 'preparing' && eventType !== 'started' && eventType !== 'settled')
+    ) {
+      return;
+    }
+    const runPrincipal = resolveRunPrincipalId(run);
+    emitFlowsOverview('schedule.changed', {
+      scheduleId: run.request.origin.scheduleId,
+      runId: run.id,
+      status: run.status,
+      ...(runPrincipal !== OWNER_PRINCIPAL_ID ? { principalId: runPrincipal } : {}),
+    });
+  }
+
   return {
     registerSink,
     setDeviceCapabilities,
@@ -692,6 +750,7 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
     emitSidebarChanged,
     emitFlowsOverview,
     emitScheduleSelfHealed,
+    emitScheduleRunChanged,
     emitHostStatus,
     subscriberCount,
     close,

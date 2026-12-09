@@ -411,12 +411,14 @@ export function buildProactiveContextPacket(params: {
         Item & {
           scheduleId?: string;
           status?: string;
+          trigger?: string;
           reason?: string;
           scheduledForUtc?: number;
         }
       >(STORE_TABLES.schedule_occurrences)
       .filter(
         (occ) =>
+          occ.trigger !== 'schedule_trial' &&
           typeof occ.scheduleId === 'string' &&
           botScheduleById.has(occ.scheduleId) &&
           (occ.status === 'missed' || occ.status === 'blocked' || occ.status === 'failed') &&

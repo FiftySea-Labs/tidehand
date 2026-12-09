@@ -36,8 +36,10 @@ import {
   buildScheduleTargetHref,
   countSchedulesByMode,
   filterMobileSchedules,
+  formatScheduleOccurrenceSubtitle,
   formatSchedulesEntrySummary,
   resolveScheduleIssueBadge,
+  resolveScheduleOccurrenceTone,
   resolveScheduleTargetMeta,
   sortMobileSchedules,
 } from './features/schedules/schedulePresentation';
@@ -750,4 +752,56 @@ test('Schedules result delivery (CR regression): listBotConversations uses read-
   resolveSwitched([{ id: 'host1-sess', botId: 'bot-2', title: 'Host 1' }]);
   await pSwitch;
   assert.equal(projectedCommits.length, 1, 'response after host switch must not commit');
+});
+
+test('Manual schedule triggers propagate trigger metadata, clear stale failure badges on success, and format localized subtitles', () => {
+  const normalized = normalizeScheduleList({
+    rules: [makeRule({ id: 'sch-manual', name: 'Daily Read' })],
+    occurrences: [
+      {
+        id: 'sch-manual:trial:run-2',
+        scheduleId: 'sch-manual',
+        status: 'claimed',
+        trigger: 'schedule_trial',
+        runStatus: 'succeeded',
+        scheduledForUtc: Date.UTC(2026, 11, 9, 7, 18, 20),
+        actualStartedAt: Date.UTC(2026, 11, 9, 7, 18, 21),
+        nominalLocal: '2026-12-09T15:18',
+        runId: 'run-2',
+      },
+      {
+        id: 'sch-manual:auto:run-1',
+        scheduleId: 'sch-manual',
+        status: 'claimed',
+        runStatus: 'failed',
+        scheduledForUtc: Date.UTC(2026, 11, 9, 1, 0, 0),
+        actualStartedAt: Date.UTC(2026, 11, 9, 1, 0, 1),
+        nominalLocal: '2026-12-09T09:00',
+        runId: 'run-1',
+      },
+    ],
+  });
+
+  assert.equal(normalized[0]?.lastOccurrence?.trigger, 'schedule_trial');
+  assert.equal(normalized[0]?.lastOccurrence?.runStatus, 'succeeded');
+  assert.equal(normalized[0]?.lastOutcome, 'succeeded');
+  assert.equal(resolveScheduleIssueBadge(normalized[0]!), null);
+
+  assert.equal(resolveScheduleOccurrenceTone({ status: 'claimed', runStatus: 'running' }), 'accent');
+  assert.equal(resolveScheduleOccurrenceTone({ status: 'claimed', runStatus: 'succeeded' }), 'success');
+  assert.equal(resolveScheduleOccurrenceTone({ status: 'claimed', runStatus: 'failed' }), 'danger');
+  assert.equal(resolveScheduleOccurrenceTone({ status: 'claimed', runStatus: 'interrupted' }), 'warning');
+
+  assert.equal(
+    formatScheduleOccurrenceSubtitle({ status: 'claimed', trigger: 'schedule_trial', runStatus: 'succeeded' }, 'zh-CN'),
+    '试运行 · 成功',
+  );
+  assert.equal(
+    formatScheduleOccurrenceSubtitle({ status: 'claimed', trigger: 'schedule_trial', runStatus: 'interrupted' }, 'en'),
+    'Test run · Interrupted',
+  );
+  assert.equal(
+    formatScheduleOccurrenceSubtitle({ status: 'missed', reason: 'APP_UNAVAILABLE' }, 'zh-CN'),
+    '定时任务 · 已错过 · APP_UNAVAILABLE',
+  );
 });

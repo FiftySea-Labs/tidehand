@@ -53,6 +53,7 @@ function enrichScheduleRulesWithLatestOccurrence(projected: { rules: unknown[]; 
       ...(lastOutcome ? { lastOutcome } : {}),
       lastOccurrence: {
         status,
+        ...(latest.trigger === 'schedule_trial' ? { trigger: 'schedule_trial' } : {}),
         ...(runStatus ? { runStatus } : {}),
         ...(typeof latest.nominalLocal === 'string' ? { nominalLocal: latest.nominalLocal } : {}),
         ...(typeof latest.actualStartedAt === 'number' ? { actualStartedAt: latest.actualStartedAt } : {}),
@@ -257,7 +258,7 @@ export const SYNC_AND_OPEN_HANDLERS: Readonly<Record<string, GatewayNativeAction
     ] = await Promise.all([
       safeInvoke('bots.list', { origin: authoritativeOrigin }),
       safeInvoke('flows.list'),
-      safeInvoke('schedules.list'),
+      safeInvoke('schedules.list', { origin: authoritativeOrigin }),
       safeInvoke('attention.list'),
       includeBotGroups ? safeInvoke('botGroups.list') : skipped(),
       includeBotGroups ? safeInvoke('sidebarPrefs.get', { origin: authoritativeOrigin }) : skipped(),

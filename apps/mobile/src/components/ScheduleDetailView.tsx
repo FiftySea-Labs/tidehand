@@ -18,7 +18,9 @@ import type { MobileScheduleOccurrence, MobileScheduleSummary } from '../feature
 import {
   buildScheduleTargetHref,
   formatScheduleNextTime,
+  formatScheduleOccurrenceSubtitle,
   resolveScheduleIssueBadge,
+  resolveScheduleOccurrenceTone,
   type ScheduleTargetResolution,
 } from '../features/schedules/schedulePresentation';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
@@ -29,22 +31,10 @@ import { Reicon } from './Reicon';
 
 function occurrenceToneColor(
   occ: MobileScheduleOccurrence,
-  colors: { success: string; danger: string; warning: string; muted: string },
+  colors: { success: string; danger: string; warning: string; accent: string; muted: string },
 ): string {
-  if (occ.runStatus === 'failed') return colors.danger;
-  if (occ.status === 'blocked' || occ.status === 'missed' || occ.status === 'skipped') return colors.warning;
-  if (occ.runStatus === 'completed' || occ.runStatus === 'succeeded' || occ.status === 'claimed') {
-    return colors.success;
-  }
-  return colors.muted;
-}
-
-function occurrenceStatusText(occ: MobileScheduleOccurrence, language: MobileLanguage): string {
-  if (occ.runStatus === 'failed') return tMobile(language, 'mobile.flows.scheduleLastFailed');
-  if (occ.status === 'blocked') return tMobile(language, 'mobile.flows.scheduleLastBlocked');
-  if (occ.status === 'missed') return tMobile(language, 'mobile.flows.scheduleLastMissed');
-  if (occ.status === 'skipped') return tMobile(language, 'mobile.flows.scheduleLastSkipped');
-  return occ.runStatus || occ.status;
+  const tone = resolveScheduleOccurrenceTone(occ);
+  return colors[tone];
 }
 
 /**
@@ -103,6 +93,7 @@ export const ScheduleDetailView = React.memo(function ScheduleDetailView(props: 
         const list = await onLoadOccurrences(rule.id, 20);
         if (seq !== loadSeqRef.current) return;
         setOccurrences(Array.isArray(list) ? list : []);
+        setErrorText(null);
       } catch (err) {
         if (seq !== loadSeqRef.current) return;
         setErrorText(formatRemoteErrorMessage(err, language));
@@ -122,6 +113,22 @@ export const ScheduleDetailView = React.memo(function ScheduleDetailView(props: 
       loadSeqRef.current += 1;
     };
   }, [loadHistory, rule.id]);
+
+  const lastOccFingerprint = `${rule.lastOccurrence?.runId ?? ''}:${rule.lastOccurrence?.runStatus ?? ''}:${rule.lastOccurrence?.status ?? ''}:${rule.lastOccurrence?.nominalLocal ?? ''}`;
+  const prevOccFingerprintRef = useRef<{ ruleId: string; key: string }>({
+    ruleId: rule.id,
+    key: lastOccFingerprint,
+  });
+
+  useEffect(() => {
+    const prev = prevOccFingerprintRef.current;
+    prevOccFingerprintRef.current = { ruleId: rule.id, key: lastOccFingerprint };
+    // Silently reload history when a `schedule.changed` overview update advances
+    // this rule's latest occurrence (e.g. manual trial starting or settling).
+    if (prev.ruleId === rule.id && prev.key !== lastOccFingerprint) {
+      void loadHistory(true);
+    }
+  }, [lastOccFingerprint, loadHistory, rule.id]);
 
   // Hydrate the bound BOT's sessions on demand once online so conversation titles and
   // dedicated background sessions resolve accurately even on cold launch before visiting chat.
@@ -623,6 +630,7 @@ export const ScheduleDetailView = React.memo(function ScheduleDetailView(props: 
                           success: theme.colors.success,
                           danger: theme.colors.danger,
                           warning: theme.colors.warning,
+                          accent: theme.colors.accent,
                           muted: theme.colors.muted,
                         }),
                       },
@@ -641,7 +649,7 @@ export const ScheduleDetailView = React.memo(function ScheduleDetailView(props: 
                       {occ.nominalLocal.replace('T', ' ')}
                     </Text>
                     <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={2}>
-                      {[occurrenceStatusText(occ, language), occ.reason].filter(Boolean).join(' · ')}
+                      {formatScheduleOccurrenceSubtitle(occ, language)}
                     </Text>
                   </View>
                   {canOpenFlowRun ? (

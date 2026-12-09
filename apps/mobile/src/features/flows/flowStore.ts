@@ -130,8 +130,11 @@ export interface MobileFlowSummary {
   cachedHasInputs?: boolean;
 }
 
+export type MobileScheduleOccurrenceTrigger = 'schedule' | 'schedule_trial';
+
 export interface MobileScheduleLastOccurrence {
   status: 'claimed' | 'skipped' | 'missed' | 'blocked';
+  trigger?: MobileScheduleOccurrenceTrigger;
   runStatus?: string;
   nominalLocal?: string;
   actualStartedAt?: number;
@@ -164,6 +167,7 @@ export interface MobileScheduleOccurrence {
   scheduledForUtc?: number;
   nominalLocal: string;
   status: 'claimed' | 'skipped' | 'missed' | 'blocked';
+  trigger?: MobileScheduleOccurrenceTrigger;
   actualStartedAt?: number;
   reason?: string;
   runId?: string;
@@ -342,6 +346,7 @@ export function normalizeScheduleList(raw: unknown): MobileScheduleSummary[] {
         occ.status === 'skipped' || occ.status === 'missed' || occ.status === 'blocked' ? occ.status : 'claimed';
       latestBySchedule.set(sid, {
         status,
+        ...(occ.trigger === 'schedule_trial' ? { trigger: 'schedule_trial' } : {}),
         ...(typeof occ.runStatus === 'string' ? { runStatus: occ.runStatus } : {}),
         ...(typeof occ.nominalLocal === 'string' ? { nominalLocal: occ.nominalLocal } : {}),
         ...(typeof occ.actualStartedAt === 'number' ? { actualStartedAt: occ.actualStartedAt } : {}),

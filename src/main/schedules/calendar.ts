@@ -64,6 +64,23 @@ function localTime(at: number, zone: string) {
   return Date.UTC(fields.year, fields.month - 1, fields.day, fields.hour, fields.minute, fields.second);
 }
 
+/**
+ * Formats a UTC epoch millisecond timestamp as a nominal wall-clock string
+ * (`YYYY-MM-DDTHH:mm`) in `zone`, falling back safely to UTC when `zone` is
+ * missing or invalid.
+ */
+export function formatNominalLocal(at: number, zone?: string): string {
+  const safeAt = Number.isFinite(at) ? at : Date.now();
+  if (typeof zone === 'string' && zone.trim()) {
+    try {
+      return new Date(localTime(safeAt, zone.trim())).toISOString().slice(0, 16);
+    } catch {
+      // Fall back to UTC below when a stored rule carries an unrecognized timezone.
+    }
+  }
+  return new Date(safeAt).toISOString().slice(0, 16);
+}
+
 function fromLocalDate(date: string) {
   const value = /^([2-9]\d{3})-(\d{2})-(\d{2})$/.exec(date);
   if (!value) throw new HostError('INVALID_DATE');

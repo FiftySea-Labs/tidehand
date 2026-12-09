@@ -226,19 +226,27 @@ test('recognizes each planned rule once and keeps manual trials independent', as
     expectedVersion: schedule.version,
     requestId: 'trial',
   });
-  assert.equal(store.list('schedule_occurrences').length, 0);
+  const afterTrial = store.list<Item & { trigger?: string; status?: string; runId?: string }>('schedule_occurrences');
+  assert.equal(afterTrial.length, 1);
+  assert.equal(afterTrial[0].trigger, 'schedule_trial');
+  assert.equal(afterTrial[0].status, 'claimed');
+  assert.equal(afterTrial[0].runId, (testRun as { id: string }).id);
   runtime.resume();
   time += 60_000;
   scheduler.reconcile();
   scheduler.reconcile();
-  const occurrences = store.list('schedule_occurrences');
-  assert.equal(occurrences.length, 1);
-  assert.equal(occurrences[0].status, 'skipped');
+  const scheduledOccurrences = store
+    .list<Item & { trigger?: string; status?: string; runId?: string }>('schedule_occurrences')
+    .filter((item) => item.trigger !== 'schedule_trial');
+  assert.equal(scheduledOccurrences.length, 1);
+  assert.equal(scheduledOccurrences[0].status, 'skipped');
   await runtime.runs.wait((testRun as { id: string }).id);
   time += 86_400_000;
   scheduler.reconcile();
   scheduler.reconcile();
-  const claims = store.list('schedule_occurrences').filter((item) => item.status === 'claimed');
+  const claims = store
+    .list<Item & { trigger?: string; status?: string; runId?: string }>('schedule_occurrences')
+    .filter((item) => item.trigger !== 'schedule_trial' && item.status === 'claimed');
   assert.equal(claims.length, 1);
   const result = await runtime.runs.wait(String(claims[0].runId));
   assert.equal(result.request.executor.kind, 'flow');

@@ -1,6 +1,6 @@
 import type { MobileBotSummary, MobileConversationItem } from '../bots/botChatStore';
-import type { MobileFlowSummary, MobileScheduleSummary } from '../flows/flowStore';
-import { tMobile, type MobileLanguage } from '../../i18n';
+import type { MobileFlowSummary, MobileScheduleOccurrence, MobileScheduleSummary } from '../flows/flowStore';
+import { formatMobileStatus, tMobile, type MobileLanguage } from '../../i18n';
 
 export type ScheduleModeFilter = 'all' | 'bot' | 'flow';
 
@@ -209,6 +209,66 @@ export function formatSchedulesEntrySummary(
     });
   }
   return tMobile(language, 'mobile.flows.scheduleSummaryActiveOnly', { count: enabledRules.length });
+}
+
+export type ScheduleOccurrenceVisualTone = 'success' | 'danger' | 'warning' | 'accent' | 'muted';
+
+const ACTIVE_OCCURRENCE_RUN_STATUSES = new Set([
+  'queued',
+  'preparing',
+  'dispatching',
+  'running',
+  'waiting_input',
+  'waiting_approval',
+  'cancelling',
+]);
+
+/**
+ * Resolves the semantic dot tone for a schedule occurrence row across both
+ * scheduled clock fires and manual (`schedule_trial`) runs.
+ */
+export function resolveScheduleOccurrenceTone(
+  occ: Pick<MobileScheduleOccurrence, 'status' | 'runStatus'>,
+): ScheduleOccurrenceVisualTone {
+  if (occ.runStatus === 'failed') return 'danger';
+  if (
+    occ.runStatus === 'interrupted' ||
+    occ.runStatus === 'cancelled' ||
+    occ.status === 'blocked' ||
+    occ.status === 'missed' ||
+    occ.status === 'skipped'
+  ) {
+    return 'warning';
+  }
+  if (occ.runStatus && ACTIVE_OCCURRENCE_RUN_STATUSES.has(occ.runStatus)) {
+    return 'accent';
+  }
+  if (
+    occ.runStatus === 'completed' ||
+    occ.runStatus === 'succeeded' ||
+    occ.runStatus === 'partial' ||
+    occ.status === 'claimed'
+  ) {
+    return 'success';
+  }
+  return 'muted';
+}
+
+/**
+ * Formats the localized secondary line for a schedule occurrence row, surfacing
+ * the trigger source (`Test run` vs `Scheduled`), localized status, and optional reason.
+ */
+export function formatScheduleOccurrenceSubtitle(
+  occ: Pick<MobileScheduleOccurrence, 'status' | 'runStatus' | 'trigger' | 'reason'>,
+  language: MobileLanguage,
+): string {
+  const triggerLabel = tMobile(
+    language,
+    occ.trigger === 'schedule_trial' ? 'common.trigger.scheduleTrial' : 'common.trigger.schedule',
+  );
+  const rawStatus = occ.runStatus || occ.status;
+  const statusLabel = rawStatus ? formatMobileStatus(language, rawStatus) : '';
+  return [triggerLabel, statusLabel, occ.reason].filter(Boolean).join(' · ');
 }
 
 /**

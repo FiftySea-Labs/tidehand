@@ -46,15 +46,15 @@ import { createProviderImport } from '../models/provider-import';
 import { bindHostModelAvailability, type DispatchConnectionAvailability } from '../models';
 import { createUsageService } from '../usage';
 import {
+  createHostIdentityService,
   createRemoteAclStore,
-  dispatchPrivilegeElevationNotification,
   createRemoteAuditStore,
   createRemoteEventBus,
   createRemoteGateway,
   createRemotePushService,
   createRemoteService,
-  createHostIdentityService,
   DEFAULT_RELAY_HTTP_URL,
+  dispatchPrivilegeElevationNotification,
   isDesktopTestBuild,
   isOwnerPolicy,
   type OutboundPushDispatch,
@@ -772,6 +772,7 @@ export function createCoreHost(
         status: run.status,
       });
     }
+    remoteEventBus.emitScheduleRunChanged(run, event.type);
     if (event.type === 'preparing' || event.type === 'started' || event.type === 'settled') {
       remoteService.reconcilePowerBlocker();
       reconcileRunPowerBlocker();
@@ -878,7 +879,10 @@ export function createCoreHost(
   }, models.handlers['models.saveConnection']);
 
   const shutdownAbort = new AbortController();
-  const scheduler = createScheduler(store, runtime, domains, Date.now, remoteEventBus);
+  const scheduler = createScheduler(store, runtime, domains, Date.now, {
+    emitScheduleSelfHealed: remoteEventBus.emitScheduleSelfHealed,
+    aclStore: remoteAcl,
+  });
   const shutdownSignal = shutdownAbort.signal;
   domains.bindRuntimePorts?.({
     compactionSummarizer: createHostCompactionSummarizer(models),

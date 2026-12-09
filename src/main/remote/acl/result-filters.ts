@@ -6,6 +6,7 @@ import {
 } from '@tidehand/remote-protocol';
 import type { Data, Item, Run, Store } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
+import { isOccurrenceVisibleToPrincipal } from '../../schedules/occurrence-history';
 import { projectRemoteControlActionRow } from '../control-action-projection';
 import {
   canAccessBotMemory,
@@ -502,11 +503,23 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
             .filter((id): id is string => typeof id === 'string'),
         );
         const readableOccurrences = Array.isArray(obj.occurrences)
-          ? obj.occurrences.filter((occ) => {
-              if (!occ || typeof occ !== 'object') return false;
-              const sid = (occ as { scheduleId?: unknown }).scheduleId;
-              return typeof sid === 'string' && readableIds.has(sid);
-            })
+          ? obj.occurrences
+              .filter((occ) => {
+                if (!occ || typeof occ !== 'object') return false;
+                const row = occ as { scheduleId?: unknown; runId?: unknown; principalId?: unknown };
+                const sid = row.scheduleId;
+                if (typeof sid !== 'string' || !readableIds.has(sid)) return false;
+                return isOccurrenceVisibleToPrincipal(
+                  ctx.store,
+                  policy,
+                  row as Partial<{ scheduleId?: string; runId?: string; principalId?: string }>,
+                );
+              })
+              .map((occ) => {
+                if (!occ || typeof occ !== 'object' || !Object.hasOwn(occ, 'principalId')) return occ;
+                const { principalId: _stripped, ...rest } = occ as Record<string, unknown>;
+                return rest;
+              })
           : [];
         return {
           ...obj,
@@ -515,6 +528,26 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
         };
       }
       return value;
+    },
+  },
+
+  'schedules.occurrences': {
+    filter: (ctx, policy, _input, value) => {
+      if (!Array.isArray(value)) return value;
+      return value
+        .filter((occ) => {
+          if (!occ || typeof occ !== 'object') return false;
+          return isOccurrenceVisibleToPrincipal(
+            ctx.store,
+            policy,
+            occ as Partial<{ scheduleId?: string; runId?: string; principalId?: string }>,
+          );
+        })
+        .map((occ) => {
+          if (!occ || typeof occ !== 'object' || !Object.hasOwn(occ, 'principalId')) return occ;
+          const { principalId: _stripped, ...rest } = occ as Record<string, unknown>;
+          return rest;
+        });
     },
   },
 
