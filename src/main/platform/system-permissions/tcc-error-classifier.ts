@@ -75,7 +75,8 @@ export const APPLE_APP_TARGETS: readonly AppleAppTargetSpec[] = [
 ];
 
 export interface DetectedTccRequirement {
-  permissionId: SystemPermissionId;
+  /** Known discrete permission ID; omitted for unknown/generic Apple Events targets so pre-flight never mis-checks Calendar. */
+  permissionId?: SystemPermissionId;
   settingsArea: SystemPermissionSettingsArea;
   targetBundleId?: string;
   targetApp?: string;
@@ -88,7 +89,7 @@ const EPERM_RE = /operation not permitted|eperm/gi;
 const AE_NOT_PERMITTED_RE =
   /(?:-1743|errAEEventNotPermitted|not authorized to send apple events(?:\s+to\s+([A-Za-z0-9 ._-]+))?)/i;
 const EVENTKIT_DENIED_RE =
-  /(?:calendar|eventkit|ekeventstore)[\s\S]{0,80}(?:denied|not authorized|permission)|(?:reminders?)[\s\S]{0,80}(?:denied|not authorized|permission)/i;
+  /(?:EKErrorDomain|EKEventStore|EventKit|icalBuddy|kTCCServiceCalendar|kTCCServiceReminders)[\s\S]{0,120}(?:denied|not authorized|permission|error\s*1\b)|(?:TCC|macOS)[\s\S]{0,80}(?:calendar|reminders?)[\s\S]{0,80}(?:denied|not authorized)/i;
 const PROTECTED_SHELL_PATH_RE =
   /(?:~|\/Users\/[^/\s"']+)\/(?:Desktop|Documents|Downloads|Library\/(?:Mail|Messages|Safari|Calendars|Cookies))\b/i;
 
@@ -136,7 +137,6 @@ export function inspectToolTccRequirement(params: {
         };
       }
       return {
-        permissionId: 'calendar',
         settingsArea: 'automation',
         targetApp: match?.[1]?.trim() || 'macOS app',
         highStallRisk: true,
@@ -197,7 +197,6 @@ export function inspectToolTccRequirement(params: {
       }
     }
     return {
-      permissionId: 'calendar',
       settingsArea: 'automation',
       targetApp: 'Apple Apps',
       highStallRisk: true,
@@ -238,14 +237,14 @@ export function classifyMacTccErrorText(
     if (target) {
       return {
         permissionId: target.permissionId,
-        settingsArea: target.settingsArea === 'automation' ? 'automation' : 'automation',
+        settingsArea: 'automation',
         status: 'denied',
         targetApp: target.appName,
         targetBundleId: target.bundleId,
       };
     }
     return {
-      permissionId: 'calendar',
+      permissionId: 'automation',
       settingsArea: 'automation',
       status: 'denied',
       ...(appToken ? { targetApp: appToken } : {}),

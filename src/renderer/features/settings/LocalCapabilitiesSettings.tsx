@@ -963,9 +963,18 @@ export function LocalCapabilitiesSettings() {
                 <span>{t('desktop.settingsCapabilities.macosAutomation')}</span>
                 <small class="muted">{t('desktop.settingsCapabilities.grantMailCalendarNotesAnd')}</small>
               </div>
-              <Action onClick={() => void invoke('apps.openMacPrivacy', { area: 'automation' })}>
-                {t('desktop.settingsCapabilities.openSystemSettings')}
-              </Action>
+              <div class="setting-inline-control">
+                <Action
+                  onClick={() => {
+                    location.hash = href('settings/permissions/system');
+                  }}
+                >
+                  {t('desktop.settingsGeneral.sysPerm.tabSystem')}
+                </Action>
+                <Action onClick={() => void invoke('apps.openMacPrivacy', { area: 'automation' })}>
+                  {t('desktop.settingsCapabilities.openSystemSettings')}
+                </Action>
+              </div>
             </div>
           </div>
         </section>

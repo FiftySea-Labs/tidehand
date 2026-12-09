@@ -182,7 +182,7 @@ export async function executeRunShell(
   principalPolicy?: PrincipalAclPolicy,
   dataRoot?: string,
   vault?: Vault,
-  options?: { computerUseEnabled?: boolean },
+  options?: { computerUseEnabled?: boolean; beforeExecute?: () => Promise<void> },
 ): Promise<Data> {
   // SEC-03: Non-owner principals and external IM group chats may never execute host shell commands.
   const nonOwner = isNonOwnerRun(execution.run, principalPolicy);
@@ -348,6 +348,10 @@ export async function executeRunShell(
       resolvedVaultSecrets.length = 0;
       throw error;
     }
+  }
+
+  if (options?.beforeExecute) {
+    await options.beforeExecute();
   }
 
   intent();

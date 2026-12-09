@@ -7,7 +7,7 @@ import type {
   SystemPermissionsSnapshot,
   SystemPermissionStatus,
 } from '../../../shared/system-permissions';
-import { createHostQuery, invoke } from '../../app/host';
+import { invoke } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { Icon, type IconName } from '../../ui/icons';
 import { ErrorNotice, Loading } from '../../ui/live';
@@ -107,25 +107,42 @@ export function SystemPermissionsPanel(props: {
   onLoadingChange?: (loading: boolean) => void;
 }) {
   const { t } = usePreferences();
-  const snapshot = createHostQuery<SystemPermissionsSnapshot>(
-    'systemPermissions.getSnapshot',
-    () => ({ fresh: false }),
-    true,
-  );
+  const [snapshotData, setSnapshotData] = createSignal<SystemPermissionsSnapshot>();
+  const [loading, setLoading] = createSignal(false);
+  const [loadError, setLoadError] = createSignal<unknown>();
   const [busyId, setBusyId] = createSignal<string | null>(null);
   const [actionError, setActionError] = createSignal<unknown>();
+  let loadSeq = 0;
+
+  async function loadSnapshot(fresh: boolean): Promise<void> {
+    const seq = ++loadSeq;
+    setLoading(true);
+    setLoadError(undefined);
+    try {
+      const next = await invoke<SystemPermissionsSnapshot>('systemPermissions.getSnapshot', { fresh });
+      if (seq === loadSeq) {
+        setSnapshotData(next);
+      }
+    } catch (err) {
+      if (seq === loadSeq) {
+        setLoadError(err);
+      }
+    } finally {
+      if (seq === loadSeq) {
+        setLoading(false);
+      }
+    }
+  }
 
   createEffect(
-    () => props.refreshTrigger,
+    () => props.refreshTrigger ?? 0,
     (tick) => {
-      if (typeof tick === 'number' && tick > 0) {
-        void invoke('systemPermissions.getSnapshot', { fresh: true }).then(() => snapshot.refresh());
-      }
+      void loadSnapshot(tick > 0);
     },
   );
 
   createEffect(
-    () => snapshot.loading(),
+    () => loading(),
     (isLoading) => {
       props.onLoadingChange?.(isLoading);
     },
@@ -135,7 +152,7 @@ export function SystemPermissionsPanel(props: {
     () => true,
     () => {
       const onFocus = () => {
-        void snapshot.refresh();
+        void loadSnapshot(true);
       };
       window.addEventListener('focus', onFocus);
       return () => window.removeEventListener('focus', onFocus);
@@ -143,7 +160,7 @@ export function SystemPermissionsPanel(props: {
   );
 
   const grouped = createMemo(() => {
-    const items = snapshot.data()?.items ?? [];
+    const items = snapshotData()?.items ?? [];
     return GROUP_ORDER.map((group) => ({
       group,
       title: t(GROUP_TITLE_KEYS[group]),
@@ -157,7 +174,7 @@ export function SystemPermissionsPanel(props: {
     setActionError(undefined);
     try {
       await invoke('systemPermissions.request', { id: item.id });
-      await snapshot.refresh();
+      await loadSnapshot(true);
     } catch (err) {
       setActionError(err);
     } finally {
@@ -181,6 +198,7 @@ export function SystemPermissionsPanel(props: {
   async function handleRevealApp(item: SystemPermissionItem) {
     if (busyId()) return;
     setBusyId(`reveal:${item.id}`);
+    setActionError(undefined);
     try {
       await invoke('systemPermissions.revealApp', {});
     } catch (err) {
@@ -192,10 +210,10 @@ export function SystemPermissionsPanel(props: {
 
   return (
     <div class="sysperm-panel" data-setting-target="permissions.systemPermissions">
-      <Loading active={snapshot.loading() && !snapshot.data()} />
-      <ErrorNotice error={snapshot.error() ?? actionError()} onRetry={snapshot.refresh} />
+      <Loading active={loading() && !snapshotData()} />
+      <ErrorNotice error={loadError() ?? actionError()} onRetry={() => void loadSnapshot(true)} />
 
-      <Show when={snapshot.data()}>
+      <Show when={snapshotData()}>
         <div class="sysperm-groups">
           <For each={grouped()}>
             {(section) => (

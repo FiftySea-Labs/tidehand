@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
  * Compiles the macOS Objective-C++ Node-API v8 permissions addon directly with
- * Apple clang++ (no node-gyp required). Non-macOS hosts skip cleanly.
+ * Apple clang++ as a Universal 2 (arm64 + x86_64) Mach-O binary (no node-gyp).
+ * Non-macOS hosts skip cleanly.
  */
 
 import { execFileSync } from 'node:child_process';
@@ -36,17 +37,16 @@ export function buildMacosPermissionsAddon(options = {}) {
   if (!existsSync(sourcePath)) {
     throw new Error(`Missing native source file: ${sourcePath}`);
   }
-  const arch = options.arch ?? process.arch;
-  const outputPath = resolve(outDir, `macos-permissions-darwin-${arch}.node`);
   const canonicalPath = resolve(outDir, 'macos-permissions.node');
+  const universalPath = resolve(outDir, 'macos-permissions-darwin-universal.node');
 
   const force = options.force === true || process.argv.includes('--force');
-  if (!force && existsSync(outputPath) && existsSync(canonicalPath)) {
+  if (!force && existsSync(canonicalPath) && existsSync(universalPath)) {
     const srcMtime = statSync(sourcePath).mtimeMs;
-    const outMtime = statSync(outputPath).mtimeMs;
     const canonMtime = statSync(canonicalPath).mtimeMs;
-    if (outMtime >= srcMtime && canonMtime >= srcMtime) {
-      return { built: false, cached: true, outputPath, canonicalPath };
+    const univMtime = statSync(universalPath).mtimeMs;
+    if (canonMtime >= srcMtime && univMtime >= srcMtime) {
+      return { built: false, cached: true, outputPath: canonicalPath, canonicalPath };
     }
   }
 
@@ -56,7 +56,6 @@ export function buildMacosPermissionsAddon(options = {}) {
   }
 
   mkdirSync(outDir, { recursive: true });
-  const targetArchFlag = arch === 'x64' ? 'x86_64' : 'arm64';
   const commonArgs = [
     '-std=c++17',
     '-ObjC++',
@@ -65,7 +64,9 @@ export function buildMacosPermissionsAddon(options = {}) {
     '-shared',
     '-fPIC',
     '-arch',
-    targetArchFlag,
+    'arm64',
+    '-arch',
+    'x86_64',
     '-mmacosx-version-min=13.0',
     '-undefined',
     'dynamic_lookup',
@@ -89,13 +90,12 @@ export function buildMacosPermissionsAddon(options = {}) {
     '-framework',
     'CoreGraphics',
     '-o',
-    outputPath,
+    universalPath,
   ];
 
   execFileSync('clang++', commonArgs, { stdio: 'inherit' });
-  // Keep a canonical filename alongside the arch-tagged artifact for electron-builder extraResources.
-  execFileSync('cp', ['-f', outputPath, canonicalPath]);
-  return { built: true, outputPath, canonicalPath };
+  execFileSync('cp', ['-f', universalPath, canonicalPath]);
+  return { built: true, outputPath: universalPath, canonicalPath };
 }
 
 const isDirectEntry = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
@@ -106,6 +106,6 @@ if (isDirectEntry) {
   } else if (result.cached) {
     console.info(`[tidehand:native] macOS permissions addon up-to-date: ${result.outputPath}`);
   } else {
-    console.info(`[tidehand:native] compiled macOS permissions addon: ${result.outputPath}`);
+    console.info(`[tidehand:native] compiled Universal 2 macOS permissions addon: ${result.outputPath}`);
   }
 }

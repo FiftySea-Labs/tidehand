@@ -18,7 +18,8 @@ export type RemoteOverviewAttentionCode =
   | 'app_update_ready'
   | 'login_item_approval'
   | 'usage_budget_alert'
-  | 'remote_pending_pairing';
+  | 'remote_pending_pairing'
+  | 'system_permission_missing';
 
 export interface RemoteOverviewAttentionItem {
   id: string;
@@ -97,6 +98,7 @@ const KNOWN_ATTENTION_CODES = new Set<RemoteOverviewAttentionCode>([
   'login_item_approval',
   'usage_budget_alert',
   'remote_pending_pairing',
+  'system_permission_missing',
 ]);
 
 const CNY_PER_USD = 7.2;

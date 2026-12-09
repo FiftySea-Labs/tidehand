@@ -1,5 +1,5 @@
 // Native macOS TCC & UserNotifications Node-API v8 bridge for TideHand.
-// Compiled directly via Apple clang++ without node-gyp; ABI-stable across Electron versions.
+// Compiled directly via Apple clang++ as a Universal 2 (arm64 + x86_64) addon without node-gyp.
 
 #define NAPI_VERSION 8
 #include <node_api.h>
@@ -10,6 +10,8 @@
 #include <sys/errno.h>
 #include <unistd.h>
 
+#include <atomic>
+#include <memory>
 #include <string>
 
 #import <ApplicationServices/ApplicationServices.h>
@@ -60,27 +62,40 @@ bool ReadStringArg(napi_env env, napi_callback_info info, size_t index, std::str
 }
 
 // Single-shot async string resolver bridging ObjC/GCD completion callbacks back onto the JS thread.
+// Ownership of AsyncStringContext lives exclusively with the TSFN finalizer so shutdown or
+// duplicate callbacks can never double-free or leak memory.
 struct AsyncStringContext {
   napi_deferred deferred = nullptr;
   napi_threadsafe_function tsfn = nullptr;
+  std::atomic_flag completed = ATOMIC_FLAG_INIT;
 };
+
+void FinalizeAsyncStringContext(napi_env /*env*/, void* /*finalizeData*/, void* rawCtx) {
+  auto* ctx = static_cast<AsyncStringContext*>(rawCtx);
+  delete ctx;
+}
 
 void ResolveStringOnJsThread(napi_env env, napi_value /*jsCb*/, void* rawCtx, void* rawData) {
   auto* ctx = static_cast<AsyncStringContext*>(rawCtx);
   auto* payload = static_cast<std::string*>(rawData);
   if (env != nullptr && ctx != nullptr && ctx->deferred != nullptr) {
     napi_resolve_deferred(env, ctx->deferred, MakeString(env, payload ? payload->c_str() : "unsupported"));
+    ctx->deferred = nullptr;
   }
   delete payload;
-  if (ctx != nullptr) {
-    if (ctx->tsfn != nullptr) {
-      napi_release_threadsafe_function(ctx->tsfn, napi_tsfn_release);
-    }
-    delete ctx;
+  if (ctx != nullptr && ctx->tsfn != nullptr) {
+    napi_threadsafe_function tsfn = ctx->tsfn;
+    ctx->tsfn = nullptr;
+    napi_release_threadsafe_function(tsfn, napi_tsfn_release);
   }
 }
 
-bool CreateAsyncStringPromise(napi_env env, const char* resourceName, napi_value* outPromise, AsyncStringContext** outCtx) {
+bool CreateAsyncStringPromise(
+    napi_env env,
+    const char* resourceName,
+    bool unrefForPrompt,
+    napi_value* outPromise,
+    AsyncStringContext** outCtx) {
   auto* ctx = new AsyncStringContext();
   if (napi_create_promise(env, &ctx->deferred, outPromise) != napi_ok) {
     delete ctx;
@@ -95,7 +110,7 @@ bool CreateAsyncStringPromise(napi_env env, const char* resourceName, napi_value
       1,
       1,
       nullptr,
-      nullptr,
+      FinalizeAsyncStringContext,
       ctx,
       ResolveStringOnJsThread,
       &ctx->tsfn);
@@ -104,29 +119,41 @@ bool CreateAsyncStringPromise(napi_env env, const char* resourceName, napi_value
     delete ctx;
     return false;
   }
+  if (unrefForPrompt) {
+    // Unref user-blocking TCC prompt handles so quitting TideHand while a sheet is open never hangs shutdown.
+    napi_unref_threadsafe_function(env, ctx->tsfn);
+  }
   *outCtx = ctx;
   return true;
 }
 
 void CompleteAsyncString(AsyncStringContext* ctx, const char* result) {
-  if (!ctx || !ctx->tsfn) return;
+  if (!ctx) return;
+  if (ctx->completed.test_and_set(std::memory_order_acq_rel)) return;
+  napi_threadsafe_function tsfn = ctx->tsfn;
+  if (!tsfn) return;
   auto* payload = new std::string(result ? result : "unsupported");
-  if (napi_call_threadsafe_function(ctx->tsfn, payload, napi_tsfn_blocking) != napi_ok) {
+  napi_status callStatus = napi_call_threadsafe_function(tsfn, payload, napi_tsfn_blocking);
+  if (callStatus != napi_ok) {
     delete payload;
-    napi_release_threadsafe_function(ctx->tsfn, napi_tsfn_abort);
-    delete ctx;
+    ctx->tsfn = nullptr;
+    napi_release_threadsafe_function(tsfn, napi_tsfn_abort);
   }
 }
 
 bool HasAppBundleContext() {
   @autoreleasepool {
-    NSBundle* bundle = [NSBundle mainBundle];
-    if (bundle == nil) return false;
-    NSString* bundleId = [bundle bundleIdentifier];
-    NSString* bundlePath = [bundle bundlePath];
-    if (bundleId == nil || [bundleId length] == 0) return false;
-    if (bundlePath == nil || ![bundlePath hasSuffix:@".app"]) return false;
-    return true;
+    @try {
+      NSBundle* bundle = [NSBundle mainBundle];
+      if (bundle == nil) return false;
+      NSString* bundleId = [bundle bundleIdentifier];
+      NSString* bundlePath = [bundle bundlePath];
+      if (bundleId == nil || [bundleId length] == 0) return false;
+      if (bundlePath == nil || ![bundlePath hasSuffix:@".app"]) return false;
+      return true;
+    } @catch (NSException* /*e*/) {
+      return false;
+    }
   }
 }
 
@@ -201,39 +228,48 @@ OSStatus ProbeAutomationBundle(const std::string& bundleId, bool askUserIfNeeded
 
 bool EnsureTargetAppRunningHidden(const std::string& bundleId) {
   @autoreleasepool {
-    NSString* nsBundleId = [NSString stringWithUTF8String:bundleId.c_str()];
-    if (nsBundleId == nil || [nsBundleId length] == 0) return false;
-    NSArray<NSRunningApplication*>* running =
-        [NSRunningApplication runningApplicationsWithBundleIdentifier:nsBundleId];
-    if (running.count > 0) return true;
+    @try {
+      NSString* nsBundleId = [NSString stringWithUTF8String:bundleId.c_str()];
+      if (nsBundleId == nil || [nsBundleId length] == 0) return false;
+      NSArray<NSRunningApplication*>* running =
+          [NSRunningApplication runningApplicationsWithBundleIdentifier:nsBundleId];
+      if (running.count > 0) return true;
 
-    NSURL* appUrl = [[NSWorkspace sharedWorkspace] URLForApplicationWithBundleIdentifier:nsBundleId];
-    if (appUrl == nil) return false;
+      NSURL* appUrl = [[NSWorkspace sharedWorkspace] URLForApplicationWithBundleIdentifier:nsBundleId];
+      if (appUrl == nil) return false;
 
-    NSWorkspaceOpenConfiguration* config = [NSWorkspaceOpenConfiguration configuration];
-    config.activates = NO;
-    config.hides = YES;
+      NSWorkspaceOpenConfiguration* config = [NSWorkspaceOpenConfiguration configuration];
+      config.activates = NO;
+      config.hides = YES;
 
-    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
-    __block BOOL launched = NO;
-    [[NSWorkspace sharedWorkspace] openApplicationAtURL:appUrl
-                                          configuration:config
-                                      completionHandler:^(NSRunningApplication* app, NSError* error) {
-                                        launched = (app != nil && error == nil);
-                                        dispatch_semaphore_signal(sem);
-                                      }];
-    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)));
-    if (!launched) return false;
-
-    // Wait briefly until AppleEvents registers the newly launched target process.
-    for (int i = 0; i < 15; ++i) {
-      if ([NSRunningApplication runningApplicationsWithBundleIdentifier:nsBundleId].count > 0) {
-        usleep(120 * 1000);
-        return true;
+      dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+      auto launched = std::make_shared<std::atomic<bool>>(false);
+      [[NSWorkspace sharedWorkspace] openApplicationAtURL:appUrl
+                                            configuration:config
+                                        completionHandler:^(NSRunningApplication* app, NSError* error) {
+                                          launched->store(app != nil && error == nil, std::memory_order_release);
+                                          dispatch_semaphore_signal(sem);
+                                        }];
+      dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5.0 * NSEC_PER_SEC)));
+      if (!launched->load(std::memory_order_acquire)) {
+        // Re-check process table in case the launch completed right around timeout.
+        if ([NSRunningApplication runningApplicationsWithBundleIdentifier:nsBundleId].count == 0) {
+          return false;
+        }
       }
-      usleep(100 * 1000);
+
+      // Wait briefly until AppleEvents registers the newly launched target process.
+      for (int i = 0; i < 20; ++i) {
+        if ([NSRunningApplication runningApplicationsWithBundleIdentifier:nsBundleId].count > 0) {
+          usleep(150 * 1000);
+          return true;
+        }
+        usleep(100 * 1000);
+      }
+      return true;
+    } @catch (NSException* /*e*/) {
+      return false;
     }
-    return true;
   }
 }
 
@@ -242,7 +278,7 @@ bool EnsureTargetAppRunningHidden(const std::string& bundleId) {
 napi_value GetNotificationStatus(napi_env env, napi_callback_info /*info*/) {
   napi_value promise = nullptr;
   AsyncStringContext* ctx = nullptr;
-  if (!CreateAsyncStringPromise(env, "getNotificationStatus", &promise, &ctx)) {
+  if (!CreateAsyncStringPromise(env, "getNotificationStatus", false, &promise, &ctx)) {
     return promise;
   }
   if (!HasAppBundleContext()) {
@@ -250,10 +286,14 @@ napi_value GetNotificationStatus(napi_env env, napi_callback_info /*info*/) {
     return promise;
   }
   @autoreleasepool {
-    UNUserNotificationCenter* center = [UNUserNotificationCenter currentNotificationCenter];
-    [center getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings* settings) {
-      CompleteAsyncString(ctx, MapNotificationStatus(settings.authorizationStatus));
-    }];
+    @try {
+      UNUserNotificationCenter* center = [UNUserNotificationCenter currentNotificationCenter];
+      [center getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings* settings) {
+        CompleteAsyncString(ctx, MapNotificationStatus(settings.authorizationStatus));
+      }];
+    } @catch (NSException* /*e*/) {
+      CompleteAsyncString(ctx, "unsupported");
+    }
   }
   return promise;
 }
@@ -261,7 +301,7 @@ napi_value GetNotificationStatus(napi_env env, napi_callback_info /*info*/) {
 napi_value RequestNotificationAccess(napi_env env, napi_callback_info /*info*/) {
   napi_value promise = nullptr;
   AsyncStringContext* ctx = nullptr;
-  if (!CreateAsyncStringPromise(env, "requestNotificationAccess", &promise, &ctx)) {
+  if (!CreateAsyncStringPromise(env, "requestNotificationAccess", true, &promise, &ctx)) {
     return promise;
   }
   if (!HasAppBundleContext()) {
@@ -269,12 +309,17 @@ napi_value RequestNotificationAccess(napi_env env, napi_callback_info /*info*/) 
     return promise;
   }
   @autoreleasepool {
-    UNUserNotificationCenter* center = [UNUserNotificationCenter currentNotificationCenter];
-    UNAuthorizationOptions opts = UNAuthorizationOptionAlert | UNAuthorizationOptionSound | UNAuthorizationOptionBadge;
-    [center requestAuthorizationWithOptions:opts
-                          completionHandler:^(BOOL granted, NSError* /*error*/) {
-                            CompleteAsyncString(ctx, granted ? "granted" : "denied");
-                          }];
+    @try {
+      UNUserNotificationCenter* center = [UNUserNotificationCenter currentNotificationCenter];
+      UNAuthorizationOptions opts =
+          UNAuthorizationOptionAlert | UNAuthorizationOptionSound | UNAuthorizationOptionBadge;
+      [center requestAuthorizationWithOptions:opts
+                            completionHandler:^(BOOL granted, NSError* /*error*/) {
+                              CompleteAsyncString(ctx, granted ? "granted" : "denied");
+                            }];
+    } @catch (NSException* /*e*/) {
+      CompleteAsyncString(ctx, "unsupported");
+    }
   }
   return promise;
 }
@@ -289,8 +334,12 @@ napi_value GetEventStoreStatus(napi_env env, napi_callback_info info) {
     return MakeString(env, "unsupported");
   }
   @autoreleasepool {
-    EKAuthorizationStatus status = [EKEventStore authorizationStatusForEntityType:entityType];
-    return MakeString(env, MapEventStoreStatus(status));
+    @try {
+      EKAuthorizationStatus status = [EKEventStore authorizationStatusForEntityType:entityType];
+      return MakeString(env, MapEventStoreStatus(status));
+    } @catch (NSException* /*e*/) {
+      return MakeString(env, "unsupported");
+    }
   }
 }
 
@@ -298,7 +347,7 @@ napi_value RequestEventStoreAccess(napi_env env, napi_callback_info info) {
   std::string kind;
   napi_value promise = nullptr;
   AsyncStringContext* ctx = nullptr;
-  if (!CreateAsyncStringPromise(env, "requestEventStoreAccess", &promise, &ctx)) {
+  if (!CreateAsyncStringPromise(env, "requestEventStoreAccess", true, &promise, &ctx)) {
     return promise;
   }
   if (!ReadStringArg(env, info, 0, kind) || (kind != "calendar" && kind != "reminders")) {
@@ -306,43 +355,47 @@ napi_value RequestEventStoreAccess(napi_env env, napi_callback_info info) {
     return promise;
   }
   @autoreleasepool {
-    EKEventStore* store = [[EKEventStore alloc] init];
-    if (kind == "calendar") {
+    @try {
+      EKEventStore* store = [[EKEventStore alloc] init];
+      if (kind == "calendar") {
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 140000
-      if (@available(macOS 14.0, *)) {
-        [store requestFullAccessToEventsWithCompletion:^(BOOL granted, NSError* /*error*/) {
-          (void)store;
-          CompleteAsyncString(ctx, granted ? "granted" : "denied");
-        }];
-        return promise;
-      }
+        if (@available(macOS 14.0, *)) {
+          [store requestFullAccessToEventsWithCompletion:^(BOOL granted, NSError* /*error*/) {
+            (void)store;
+            CompleteAsyncString(ctx, granted ? "granted" : "denied");
+          }];
+          return promise;
+        }
 #endif
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-      [store requestAccessToEntityType:EKEntityTypeEvent
-                            completion:^(BOOL granted, NSError* /*error*/) {
-                              (void)store;
-                              CompleteAsyncString(ctx, granted ? "granted" : "denied");
-                            }];
+        [store requestAccessToEntityType:EKEntityTypeEvent
+                              completion:^(BOOL granted, NSError* /*error*/) {
+                                (void)store;
+                                CompleteAsyncString(ctx, granted ? "granted" : "denied");
+                              }];
 #pragma clang diagnostic pop
-    } else {
+      } else {
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 140000
-      if (@available(macOS 14.0, *)) {
-        [store requestFullAccessToRemindersWithCompletion:^(BOOL granted, NSError* /*error*/) {
-          (void)store;
-          CompleteAsyncString(ctx, granted ? "granted" : "denied");
-        }];
-        return promise;
-      }
+        if (@available(macOS 14.0, *)) {
+          [store requestFullAccessToRemindersWithCompletion:^(BOOL granted, NSError* /*error*/) {
+            (void)store;
+            CompleteAsyncString(ctx, granted ? "granted" : "denied");
+          }];
+          return promise;
+        }
 #endif
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-      [store requestAccessToEntityType:EKEntityTypeReminder
-                            completion:^(BOOL granted, NSError* /*error*/) {
-                              (void)store;
-                              CompleteAsyncString(ctx, granted ? "granted" : "denied");
-                            }];
+        [store requestAccessToEntityType:EKEntityTypeReminder
+                              completion:^(BOOL granted, NSError* /*error*/) {
+                                (void)store;
+                                CompleteAsyncString(ctx, granted ? "granted" : "denied");
+                              }];
 #pragma clang diagnostic pop
+      }
+    } @catch (NSException* /*e*/) {
+      CompleteAsyncString(ctx, "unsupported");
     }
   }
   return promise;
@@ -350,24 +403,32 @@ napi_value RequestEventStoreAccess(napi_env env, napi_callback_info info) {
 
 napi_value GetContactsStatus(napi_env env, napi_callback_info /*info*/) {
   @autoreleasepool {
-    CNAuthorizationStatus status = [CNContactStore authorizationStatusForEntityType:CNEntityTypeContacts];
-    return MakeString(env, MapContactsStatus(status));
+    @try {
+      CNAuthorizationStatus status = [CNContactStore authorizationStatusForEntityType:CNEntityTypeContacts];
+      return MakeString(env, MapContactsStatus(status));
+    } @catch (NSException* /*e*/) {
+      return MakeString(env, "unsupported");
+    }
   }
 }
 
 napi_value RequestContactsAccess(napi_env env, napi_callback_info /*info*/) {
   napi_value promise = nullptr;
   AsyncStringContext* ctx = nullptr;
-  if (!CreateAsyncStringPromise(env, "requestContactsAccess", &promise, &ctx)) {
+  if (!CreateAsyncStringPromise(env, "requestContactsAccess", true, &promise, &ctx)) {
     return promise;
   }
   @autoreleasepool {
-    CNContactStore* store = [[CNContactStore alloc] init];
-    [store requestAccessForEntityType:CNEntityTypeContacts
-                    completionHandler:^(BOOL granted, NSError* /*error*/) {
-                      (void)store;
-                      CompleteAsyncString(ctx, granted ? "granted" : "denied");
-                    }];
+    @try {
+      CNContactStore* store = [[CNContactStore alloc] init];
+      [store requestAccessForEntityType:CNEntityTypeContacts
+                      completionHandler:^(BOOL granted, NSError* /*error*/) {
+                        (void)store;
+                        CompleteAsyncString(ctx, granted ? "granted" : "denied");
+                      }];
+    } @catch (NSException* /*e*/) {
+      CompleteAsyncString(ctx, "unsupported");
+    }
   }
   return promise;
 }
@@ -385,7 +446,7 @@ napi_value RequestAutomationAccess(napi_env env, napi_callback_info info) {
   std::string bundleId;
   napi_value promise = nullptr;
   AsyncStringContext* ctx = nullptr;
-  if (!CreateAsyncStringPromise(env, "requestAutomationAccess", &promise, &ctx)) {
+  if (!CreateAsyncStringPromise(env, "requestAutomationAccess", true, &promise, &ctx)) {
     return promise;
   }
   if (!ReadStringArg(env, info, 0, bundleId) || bundleId.empty()) {
@@ -397,7 +458,15 @@ napi_value RequestAutomationAccess(napi_env env, napi_callback_info info) {
     OSStatus status = ProbeAutomationBundle(capturedBundleId, false);
     if (status == procNotFound) {
       if (EnsureTargetAppRunningHidden(capturedBundleId)) {
-        status = ProbeAutomationBundle(capturedBundleId, true);
+        // Retry briefly while the target process finishes registering its AppleEvent port.
+        for (int attempt = 0; attempt < 5; ++attempt) {
+          status = ProbeAutomationBundle(capturedBundleId, false);
+          if (status != procNotFound) break;
+          usleep(250 * 1000);
+        }
+        if (status == errAEEventWouldRequireUserConsent || status == procNotFound) {
+          status = ProbeAutomationBundle(capturedBundleId, true);
+        }
       }
     } else if (status == errAEEventWouldRequireUserConsent) {
       status = ProbeAutomationBundle(capturedBundleId, true);
@@ -446,9 +515,13 @@ napi_value GetAccessibilityStatus(napi_env env, napi_callback_info /*info*/) {
 
 napi_value PromptAccessibilityAccess(napi_env env, napi_callback_info /*info*/) {
   @autoreleasepool {
-    NSDictionary* options = @{(__bridge id)kAXTrustedCheckOptionPrompt : @YES};
-    Boolean trusted = AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)options);
-    return MakeBool(env, trusted);
+    @try {
+      NSDictionary* options = @{(__bridge id)kAXTrustedCheckOptionPrompt : @YES};
+      Boolean trusted = AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)options);
+      return MakeBool(env, trusted);
+    } @catch (NSException* /*e*/) {
+      return MakeBool(env, false);
+    }
   }
 }
 

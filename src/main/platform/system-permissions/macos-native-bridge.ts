@@ -39,31 +39,39 @@ function getNativeRequire(): NodeJS.Require {
   return createRequire(join(process.cwd(), 'package.json'));
 }
 
+function isPackagedAppRuntime(): boolean {
+  const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
+  if (!resourcesPath) return false;
+  return resourcesPath.includes('.app/Contents/Resources') && process.env.NODE_ENV !== 'test';
+}
+
 function candidateAddonPaths(): string[] {
   const candidates: string[] = [];
-  const envOverride = process.env.TIDEHAND_MACOS_PERMISSIONS_ADDON?.trim();
-  if (envOverride) candidates.push(envOverride);
+  // Only allow explicit path overrides in unpackaged/dev/test runs (never in signed packaged apps).
+  if (!isPackagedAppRuntime()) {
+    const envOverride = process.env.TIDEHAND_MACOS_PERMISSIONS_ADDON?.trim();
+    if (envOverride) candidates.push(envOverride);
+  }
 
   const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
   if (resourcesPath) {
     candidates.push(join(resourcesPath, 'native', 'macos-permissions.node'));
-    candidates.push(join(resourcesPath, 'native', `macos-permissions-darwin-${process.arch}.node`));
   }
 
   const baseDir = resolveModuleBaseDir();
   if (baseDir) {
     // Packaged or built bundle (`out/main/index.cjs`) -> `out/native/...`
-    candidates.push(resolve(baseDir, '..', 'native', `macos-permissions-darwin-${process.arch}.node`));
     candidates.push(resolve(baseDir, '..', 'native', 'macos-permissions.node'));
+    candidates.push(resolve(baseDir, '..', 'native', 'macos-permissions-darwin-universal.node'));
     // Source checkout (`src/main/platform/system-permissions/...`) -> `out/native/...`
-    candidates.push(
-      resolve(baseDir, '..', '..', '..', '..', 'out', 'native', `macos-permissions-darwin-${process.arch}.node`),
-    );
     candidates.push(resolve(baseDir, '..', '..', '..', '..', 'out', 'native', 'macos-permissions.node'));
+    candidates.push(
+      resolve(baseDir, '..', '..', '..', '..', 'out', 'native', 'macos-permissions-darwin-universal.node'),
+    );
   }
 
-  candidates.push(resolve(process.cwd(), 'out', 'native', `macos-permissions-darwin-${process.arch}.node`));
   candidates.push(resolve(process.cwd(), 'out', 'native', 'macos-permissions.node'));
+  candidates.push(resolve(process.cwd(), 'out', 'native', 'macos-permissions-darwin-universal.node'));
   return [...new Set(candidates)];
 }
 
@@ -81,7 +89,9 @@ function isValidAddon(mod: unknown): mod is MacosNativePermissionsAddon {
     typeof candidate.requestAutomationAccess === 'function' &&
     typeof candidate.getFullDiskAccessStatus === 'function' &&
     typeof candidate.getScreenRecordingStatus === 'function' &&
-    typeof candidate.getAccessibilityStatus === 'function'
+    typeof candidate.requestScreenRecordingAccess === 'function' &&
+    typeof candidate.getAccessibilityStatus === 'function' &&
+    typeof candidate.promptAccessibilityAccess === 'function'
   );
 }
 

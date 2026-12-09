@@ -1,5 +1,6 @@
 import { HostError, type Data, type Execution, type Run, type RunStep } from '../../../shared/host';
 import type { OsPermissionErrorContext } from '../../../shared/system-permissions';
+import { isUnattendedFailClosedRun } from '../../policy/trusted-policy';
 import type { SystemPermissionsService } from '../../platform/system-permissions/service';
 import {
   classifyMacTccErrorText,
@@ -8,6 +9,9 @@ import {
 } from '../../platform/system-permissions/tcc-error-classifier';
 
 export const DEFAULT_TCC_STALL_THRESHOLD_MS = 8_000;
+const TCC_REQUEST_TIMEOUT_MS = 60_000;
+export const OS_PERMISSION_REMEDIATION_HINT =
+  'Open TideHand Settings -> Permissions -> System permissions (or macOS System Settings -> Privacy & Security) to grant access, then retry.';
 
 export interface TccStallAlertPayload {
   run: Run;
@@ -21,6 +25,7 @@ export interface TccGuardHooks {
   notifyMacAttention?: () => void;
   onTccStallAlert?: (payload: TccStallAlertPayload) => void;
   stallThresholdMs?: number;
+  requestTimeoutMs?: number;
   platform?: NodeJS.Platform;
 }
 
@@ -48,7 +53,7 @@ function buildOsPermissionContext(
   status: OsPermissionErrorContext['status'],
 ): OsPermissionErrorContext {
   return {
-    permissionId: req.permissionId,
+    permissionId: req.permissionId ?? 'automation',
     settingsArea: req.settingsArea,
     status,
     ...(req.targetApp ? { targetApp: req.targetApp } : {}),
@@ -66,25 +71,55 @@ function formatTccDeniedReason(req: DetectedTccRequirement): string {
   return `macOS system permission${target} is denied. Open macOS System Settings to grant access, then retry.`;
 }
 
+function raceWithTimeout<T>(promise: Promise<T>, timeoutMs: number, onTimeout: () => T): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      resolve(onTimeout());
+    }, timeoutMs);
+    timer.unref?.();
+    promise.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
 /**
- * Layer 1: Silent pre-flight TCC gate.
- * - Fails fast with `OS_PERMISSION_REQUIRED` when permission is already denied.
- * - On remote or unattended runs, pauses via an L3 approval prompt (synced to
- *   Desktop, Mobile, Inbox, and Push) instead of letting a blocking macOS dialog
- *   silently stall the subprocess.
+ * Layer 1: Silent pre-flight TCC gate (invoked AFTER business/ACL/Plan Mode/approval guards).
+ * - Skips unknown generic targets (when `requirement.permissionId` is absent) so they only use Layer 2/3.
+ * - Fails fast with `OS_PERMISSION_REQUIRED` when already denied.
+ * - Fails closed immediately on unattended runs (schedules, proactive, webhooks) when `not-determined`
+ *   so unattended jobs never hang 24h on `waiting_approval`.
+ * - On interactive remote/unfocused runs, pauses via an L3 approval prompt (synced to Desktop,
+ *   Mobile, Inbox, and Push), then runs the OS prompt under the stall watchdog + bounded timeout.
  */
 export async function runTccPreflightGate(params: {
   execution: Execution;
   toolName: string;
   requirement: DetectedTccRequirement;
+  baseStep?: Omit<RunStep, 'status'>;
   hooks?: TccGuardHooks;
 }): Promise<void> {
-  const { execution, toolName, requirement, hooks } = params;
+  const { execution, toolName, requirement, baseStep, hooks } = params;
   const service = hooks?.systemPermissions;
-  if (!service) return;
+  const permissionId = requirement.permissionId;
+  if (!service || !permissionId) return;
 
   const status = service.probeForPreflight({
-    permissionId: requirement.permissionId,
+    permissionId,
     targetBundleId: requirement.targetBundleId,
   });
 
@@ -92,42 +127,112 @@ export async function runTccPreflightGate(params: {
     throw new HostError('OS_PERMISSION_REQUIRED', {
       toolName,
       reason: formatTccDeniedReason(requirement),
+      hint: OS_PERMISSION_REMEDIATION_HINT,
       osPermission: buildOsPermissionContext(requirement, 'denied'),
     });
   }
 
-  if (status === 'not-determined' && isUnattendedOrRemoteRun(execution.run, hooks?.isDesktopWindowFocused)) {
-    const targetLabel = requirement.targetApp ?? requirement.permissionId;
-    const answer = await execution.ask('approval', {
-      toolName,
-      riskLevel: 'medium',
-      reason: 'OS_PERMISSION_PROMPT',
-      summary: `Allow macOS permission for ${targetLabel} on your Mac before continuing`,
-      osPermission: buildOsPermissionContext(requirement, 'not-determined'),
-    });
-    const decision = typeof answer?.decision === 'string' ? answer.decision : '';
-    const approved =
-      answer?.approved === true || decision === 'allow' || decision === 'allow_once' || decision === 'always_allow';
-    if (!approved) {
+  if (status === 'not-determined') {
+    const targetLabel = requirement.targetApp ?? permissionId;
+    if (isUnattendedFailClosedRun(execution.run)) {
       throw new HostError('OS_PERMISSION_REQUIRED', {
         toolName,
-        reason: `macOS system permission prompt for ${targetLabel} was declined.`,
+        reason: `Unattended run cannot prompt for macOS ${targetLabel} permission. Authorize it in Settings -> Permissions -> System permissions first.`,
+        hint: OS_PERMISSION_REMEDIATION_HINT,
         osPermission: buildOsPermissionContext(requirement, 'not-determined'),
       });
     }
-    hooks?.notifyMacAttention?.();
-    const granted = await service.requestPermission(requirement.permissionId).catch(() => ({
-      id: requirement.permissionId,
-      status: 'denied' as const,
-    }));
-    if (granted.status === 'denied') {
-      throw new HostError('OS_PERMISSION_REQUIRED', {
+
+    if (isUnattendedOrRemoteRun(execution.run, hooks?.isDesktopWindowFocused)) {
+      const answer = await execution.ask('approval', {
         toolName,
-        reason: formatTccDeniedReason(requirement),
-        osPermission: buildOsPermissionContext(requirement, 'denied'),
+        riskLevel: 'medium',
+        reason: 'OS_PERMISSION_PROMPT',
+        summary: `Allow macOS permission for ${targetLabel} on your Mac before continuing`,
+        osPermission: buildOsPermissionContext(requirement, 'not-determined'),
       });
+      const decision = typeof answer?.decision === 'string' ? answer.decision : '';
+      const approved =
+        answer?.approved === true || decision === 'allow' || decision === 'allow_once' || decision === 'always_allow';
+      if (!approved) {
+        throw new HostError('OS_PERMISSION_REQUIRED', {
+          toolName,
+          reason: `macOS system permission prompt for ${targetLabel} was declined.`,
+          hint: OS_PERMISSION_REMEDIATION_HINT,
+          osPermission: buildOsPermissionContext(requirement, 'not-determined'),
+        });
+      }
+      hooks?.notifyMacAttention?.();
+      const timeoutMs = hooks?.requestTimeoutMs ?? TCC_REQUEST_TIMEOUT_MS;
+      const runRequest = () =>
+        raceWithTimeout(
+          service.requestPermission(permissionId).catch(() => ({
+            id: permissionId,
+            status: 'denied' as const,
+          })),
+          timeoutMs,
+          () => ({ id: permissionId, status: 'not-determined' as const }),
+        );
+      const granted = baseStep
+        ? await withTccStallWatchdog({
+            execution,
+            toolName,
+            baseStep,
+            requirement,
+            hooks,
+            work: runRequest,
+          })
+        : await runRequest();
+      if (granted.status === 'denied' || granted.status === 'not-determined') {
+        throw new HostError('OS_PERMISSION_REQUIRED', {
+          toolName,
+          reason:
+            granted.status === 'denied'
+              ? formatTccDeniedReason(requirement)
+              : `Timed out waiting for macOS ${targetLabel} permission confirmation on your Mac.`,
+          hint: OS_PERMISSION_REMEDIATION_HINT,
+          osPermission: buildOsPermissionContext(
+            requirement,
+            granted.status === 'denied' ? 'denied' : 'not-determined',
+          ),
+        });
+      }
     }
   }
+}
+
+/**
+ * Arms a bounded Layer 2 stall timer on TCC-suspect tool invocations and returns
+ * a cleanup callback to disarm it once the underlying subprocess/MCP call settles.
+ */
+export function startTccStallWatchdog(params: {
+  execution: Execution;
+  toolName: string;
+  baseStep: Omit<RunStep, 'status'>;
+  requirement: DetectedTccRequirement | null;
+  hooks?: TccGuardHooks;
+}): () => void {
+  const { execution, toolName, baseStep, requirement, hooks } = params;
+  if (!requirement?.highStallRisk) {
+    return () => {};
+  }
+  const thresholdMs = hooks?.stallThresholdMs ?? DEFAULT_TCC_STALL_THRESHOLD_MS;
+  const timer = setTimeout(() => {
+    if (execution.signal.aborted) return;
+    execution.recordStep?.({
+      ...baseStep,
+      status: 'running',
+      summary: formatTccWaitSummary(requirement),
+    });
+    hooks?.notifyMacAttention?.();
+    hooks?.onTccStallAlert?.({
+      run: execution.run,
+      requirement,
+      toolName,
+    });
+  }, thresholdMs);
+  timer.unref?.();
+  return () => clearTimeout(timer);
 }
 
 /**
@@ -144,34 +249,11 @@ export async function withTccStallWatchdog<T>(params: {
   hooks?: TccGuardHooks;
   work: () => Promise<T>;
 }): Promise<T> {
-  const { execution, toolName, baseStep, requirement, hooks, work } = params;
-  if (!requirement?.highStallRisk) {
-    return work();
-  }
-  const thresholdMs = hooks?.stallThresholdMs ?? DEFAULT_TCC_STALL_THRESHOLD_MS;
-  let fired = false;
-  const timer = setTimeout(() => {
-    if (execution.signal.aborted) return;
-    fired = true;
-    execution.recordStep?.({
-      ...baseStep,
-      status: 'running',
-      summary: formatTccWaitSummary(requirement),
-    });
-    hooks?.notifyMacAttention?.();
-    hooks?.onTccStallAlert?.({
-      run: execution.run,
-      requirement,
-      toolName,
-    });
-  }, thresholdMs);
-  timer.unref?.();
-
+  const stop = startTccStallWatchdog(params);
   try {
-    return await work();
+    return await params.work();
   } finally {
-    clearTimeout(timer);
-    void fired;
+    stop();
   }
 }
 
@@ -195,7 +277,7 @@ function collectErrorStrings(error: HostError, extraText?: string): string {
 
 /**
  * Layer 3: Enriches runtime tool errors (stderr / MCP output) with structured
- * `osPermission` metadata when macOS TCC rejected the operation.
+ * `osPermission` metadata and actionable remediation hints when macOS TCC rejected the call.
  */
 export function enrichErrorWithMacTccContext(
   error: HostError,
@@ -212,6 +294,7 @@ export function enrichErrorWithMacTccContext(
   const nextCode = error.code === 'TOOL_EXECUTION_FAILED' ? 'OS_PERMISSION_REQUIRED' : error.code;
   return new HostError(nextCode, {
     ...(error.details ?? {}),
+    hint: OS_PERMISSION_REMEDIATION_HINT,
     osPermission: classified,
   });
 }

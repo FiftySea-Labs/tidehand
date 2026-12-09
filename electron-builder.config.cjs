@@ -47,7 +47,7 @@ module.exports = {
     enableEmbeddedAsarIntegrityValidation: true,
     onlyLoadAppFromAsar: true,
   },
-  files: ['out/**/*', 'package.json', 'LICENSE', 'NOTICE', '!**/*.map'],
+  files: ['out/**/*', '!out/native/**', 'package.json', 'LICENSE', 'NOTICE', '!**/*.map'],
   extraResources: [
     { from: 'LICENSE', to: 'LICENSE' },
     { from: 'NOTICE', to: 'NOTICE' },

@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
+import { parseRemoteSettingsOverview } from '@tidehand/remote-protocol';
 import { HostError, type Execution, type Run, type RunStep } from '../../../shared/host';
 import {
   enrichErrorWithMacTccContext,
@@ -100,8 +102,21 @@ test('AC-2: electron-builder config and stageMacPermissionLocales emit Calendar/
   const repoRoot = resolve(import.meta.dirname, '..', '..', '..', '..');
   const req = createRequire(import.meta.url);
   const builderConfig = req(resolve(repoRoot, 'electron-builder.config.cjs')) as {
+    files: string[];
     mac: { extendInfo: Record<string, unknown> };
   };
+  assert.ok(
+    Array.isArray(builderConfig.files) && builderConfig.files.includes('!out/native/**'),
+    'electron-builder files must exclude !out/native/** so .node binaries are not duplicated in app.asar',
+  );
+  if (process.platform === 'darwin') {
+    const universalBin = resolve(repoRoot, 'out/native/macos-permissions.node');
+    if (existsSync(universalBin)) {
+      const lipoOut = execFileSync('lipo', ['-info', universalBin], { encoding: 'utf8' });
+      assert.match(lipoOut, /\barm64\b/);
+      assert.match(lipoOut, /\bx86_64\b/);
+    }
+  }
   const info = builderConfig.mac.extendInfo;
   for (const key of [
     'NSCalendarsFullAccessUsageDescription',
@@ -359,4 +374,142 @@ test('AC-4 (Layer 3): runtime TCC error classifier identifies -1743 Automation, 
   );
   assert.equal(enriched.code, 'OS_PERMISSION_REQUIRED');
   assert.equal((enriched.details?.osPermission as { permissionId?: string })?.permissionId, 'calendar');
+  assert.ok(typeof enriched.details?.hint === 'string' && enriched.details.hint.length > 0);
+});
+
+test('CR regressions: unknown osascript target, unattended fail-closed, dual-path target-not-running, EventKit false-positive guard, and remote overview code', async () => {
+  // P0-2: Unknown osascript target must NOT misclassify as calendar or trigger Calendar preflight
+  const finderReq = inspectToolTccRequirement({
+    toolName: 'run_shell',
+    input: { command: `osascript -e 'tell application "Finder" to get name of startup disk'` },
+    platform: 'darwin',
+  });
+  assert.ok(finderReq);
+  assert.equal(finderReq.permissionId, undefined);
+  assert.equal(finderReq.settingsArea, 'automation');
+  assert.equal(finderReq.highStallRisk, true);
+
+  let probedCount = 0;
+  await runTccPreflightGate({
+    execution: makeExecution(),
+    toolName: 'run_shell',
+    requirement: finderReq,
+    hooks: {
+      platform: 'darwin',
+      systemPermissions: {
+        probeForPreflight: () => {
+          probedCount += 1;
+          return 'denied';
+        },
+        requestPermission: async () => ({ id: 'calendar', status: 'denied' }),
+      },
+    },
+  });
+  assert.equal(probedCount, 0, 'Unknown osascript target must skip Layer 1 permission probe');
+
+  const unknownAeErr = classifyMacTccErrorText(
+    'execution error: Not authorized to send Apple events to Finder. (-1743)',
+    { platform: 'darwin' },
+  );
+  assert.equal(unknownAeErr?.permissionId, 'automation');
+  assert.equal(unknownAeErr?.settingsArea, 'automation');
+
+  // P1-1: Third-party HTTP calendar API 403 must NOT false-positive as macOS EventKit denial
+  assert.equal(
+    classifyMacTccErrorText('curl: (22) Google Calendar API returned 403 permission denied', { platform: 'darwin' }),
+    null,
+  );
+  const realEventKit = classifyMacTccErrorText('Error Domain=EKErrorDomain Code=1 "Calendar access denied"', {
+    platform: 'darwin',
+  });
+  assert.equal(realEventKit?.permissionId, 'calendar');
+
+  // P0-1: Unattended schedule/proactive runs must fail closed without hanging on execution.ask('approval')
+  const calReq = inspectToolTccRequirement({
+    toolName: 'run_shell',
+    input: { command: `osascript -e 'tell application "Calendar" to get name of calendars'` },
+    platform: 'darwin',
+  });
+  assert.ok(calReq);
+  let askCalled = false;
+  const scheduleExec = makeExecution({
+    run: {
+      request: {
+        requestId: 'req-sched-1',
+        trigger: 'schedule',
+        executor: { kind: 'bot', id: 'bot-1' },
+        target: { sessionId: 'sess-1' },
+        origin: { scheduleId: 'sched-1' },
+      },
+    },
+    ask: async () => {
+      askCalled = true;
+      return { approved: true };
+    },
+  });
+  const notDeterminedService = createSystemPermissionsService({
+    platform: 'darwin',
+    nativeAddon: makeFakeNativeAddon({
+      getEventStoreStatus: () => 'not-determined',
+      getAutomationStatus: () => 'not-determined',
+    }),
+    localNetworkProbe: { probe: async () => 'granted' },
+  });
+  await assert.rejects(
+    () =>
+      runTccPreflightGate({
+        execution: scheduleExec,
+        toolName: 'run_shell',
+        requirement: calReq,
+        hooks: { systemPermissions: notDeterminedService, platform: 'darwin' },
+      }),
+    (err: unknown) => err instanceof HostError && err.code === 'OS_PERMISSION_REQUIRED',
+  );
+  assert.equal(askCalled, false, 'Unattended run must fail closed immediately instead of asking approval');
+
+  // P1-3: EventKit granted + Calendar.app not running must surface target-not-running (keeps Authorize visible)
+  const dualService = createSystemPermissionsService({
+    platform: 'darwin',
+    nativeAddon: makeFakeNativeAddon({
+      getEventStoreStatus: () => 'granted',
+      getAutomationStatus: (bundleId) => (bundleId === 'com.apple.iCal' ? 'target-not-running' : 'granted'),
+    }),
+    localNetworkProbe: { probe: async () => 'granted' },
+  });
+  const dualSnap = await dualService.getSnapshot({ fresh: true });
+  const calItem = dualSnap.items.find((i) => i.id === 'calendar');
+  assert.equal(calItem?.status, 'target-not-running');
+
+  // P1-2: Remote settings overview protocol preserves system_permission_missing attention item
+  const parsed = parseRemoteSettingsOverview({
+    generatedAt: Date.now(),
+    attention: [
+      { id: 'system_permission_missing', code: 'system_permission_missing', severity: 'warning', params: { count: 2 } },
+    ],
+    models: { activeConnectionsCount: 1, usableModelsCount: 1, routesCount: 0, missingCredentialConnectionIds: [] },
+    runtimes: { readyCount: 1, missingRequiredCount: 0, updatesAvailableCount: 0 },
+    channels: { totalEnabled: 0, connectedCount: 0, errorCount: 0, enabledWebhooksCount: 0 },
+    remote: {
+      enabled: true,
+      mode: 'lan',
+      connectedDevicesCount: 1,
+      lanDevicesCount: 1,
+      relayDevicesCount: 0,
+      pendingPairingsCount: 0,
+      lanListening: true,
+      relayConnected: false,
+    },
+    capabilities: {
+      connectedMcpCount: 0,
+      errorMcpCount: 0,
+      enabledSkillsCount: 0,
+      approvalRulesCount: 0,
+      browserEnabled: false,
+      computerUseEnabled: false,
+    },
+    updates: { currentVersion: '1.0.0', status: 'idle' },
+    workspace: { activeBotsCount: 1, groupChatsCount: 0, activeFlowsCount: 0, activeSchedulesCount: 0 },
+  });
+  assert.equal(parsed?.attention.length, 1);
+  assert.equal(parsed?.attention[0]?.code, 'system_permission_missing');
 });

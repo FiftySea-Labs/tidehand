@@ -48,13 +48,15 @@ import {
   formatToolStepSummary,
   unwrapDeferredToolInput,
 } from '../tools/redaction';
+import { redactOutboundText } from '../diagnostics/redact';
 import { createSecurityStampValidator } from './tools/security-stamps';
 import {
   enrichErrorWithMacTccContext,
   inspectShellResultForTccError,
   inspectToolTccRequirement,
+  OS_PERMISSION_REMEDIATION_HINT,
   runTccPreflightGate,
-  withTccStallWatchdog,
+  startTccStallWatchdog,
 } from './tools/tcc-guard';
 import { isPlanModeReadOnlyTool } from './tools/tool-allowlists';
 import { formatToolStepLabel } from '../tools/step-labels';
@@ -274,6 +276,7 @@ export function createTools(
     name: string,
     input: Data,
     intent: () => void,
+    beforeExecute?: () => Promise<void>,
   ): Promise<unknown> {
     enforceLive(execution);
 
@@ -315,7 +318,7 @@ export function createTools(
         });
       }
       const targetArgs = (parsed.arguments ?? {}) as Data;
-      return perform(execution, key, normalizedTarget, targetArgs, intent);
+      return perform(execution, key, normalizedTarget, targetArgs, intent, beforeExecute);
     }
 
     // Session-level Plan Mode hard read-only guard (consistent across eager and deferred MCP tools)
@@ -591,6 +594,7 @@ export function createTools(
                   ? !isComputerUseOptedOut(execution.run.request.executor)
                   : grants(execution.run).some((grant) => grant.toolName === COMPUTER_USE_GRANT_NAME)),
             ),
+          beforeExecute,
         },
       );
     }
@@ -753,6 +757,7 @@ export function createTools(
       isMcpServerOptedOut,
       hasExplicitMcpGrant,
       mcpToolSecurityStamp,
+      beforeExecute,
     });
   }
 
@@ -861,33 +866,49 @@ export function createTools(
       platform: tccGuard?.platform,
     });
     const work = (async (): Promise<Outcome> => {
+      let stopTccWatchdog: (() => void) | undefined;
+      // Run TCC pre-flight and arm the Layer 2 stall watchdog strictly AFTER
+      // Plan Mode, Proactive read-only, ACL, MCP opt-out, and TideHand's own
+      // approval gates have succeeded inside `executeRunShell` / `executeMcpTool`.
+      const tccBeforeExecute =
+        tccRequirement && tccGuard
+          ? async () => {
+              await runTccPreflightGate({
+                execution: scopedExecution,
+                toolName: effectiveName,
+                requirement: tccRequirement,
+                baseStep,
+                hooks: tccGuard,
+              });
+              stopTccWatchdog = startTccStallWatchdog({
+                execution: scopedExecution,
+                toolName: effectiveName,
+                baseStep,
+                requirement: tccRequirement,
+                hooks: tccGuard,
+              });
+            }
+          : undefined;
       try {
-        if (tccRequirement && tccGuard) {
-          await runTccPreflightGate({
-            execution: scopedExecution,
-            toolName: effectiveName,
-            requirement: tccRequirement,
-            hooks: tccGuard,
-          });
+        let rawResult: unknown;
+        try {
+          rawResult = await perform(scopedExecution, key, name, input, () => receipt.markIntent(), tccBeforeExecute);
+        } finally {
+          stopTccWatchdog?.();
+          stopTccWatchdog = undefined;
         }
-        const rawResult = await withTccStallWatchdog({
-          execution: scopedExecution,
-          toolName: effectiveName,
-          baseStep,
-          requirement: tccRequirement,
-          hooks: tccGuard,
-          work: () => perform(scopedExecution, key, name, input, () => receipt.markIntent()),
-        });
         if (effectiveName === RUN_SHELL_SPEC.name) {
           const shellTcc = inspectShellResultForTccError(rawResult, { platform: tccGuard?.platform });
           if (shellTcc) {
+            const rawStderr = typeof (rawResult as Data)?.stderr === 'string' ? String((rawResult as Data).stderr) : '';
+            const redactedReason = rawStderr
+              ? redactOutboundText(rawStderr).slice(0, 320)
+              : 'macOS denied system permission for this command.';
             throw new HostError('OS_PERMISSION_REQUIRED', {
               toolName: effectiveName,
               osPermission: shellTcc,
-              reason:
-                typeof (rawResult as Data)?.stderr === 'string' && (rawResult as Data).stderr
-                  ? String((rawResult as Data).stderr).slice(0, 320)
-                  : 'macOS denied system permission for this command.',
+              hint: OS_PERMISSION_REMEDIATION_HINT,
+              reason: redactedReason,
             });
           }
         }

@@ -4,12 +4,6 @@
   gap: 20px;
 }
 
-.sysperm-toolbar {
-  display: flex;
-  justify-content: flex-end;
-  align-items: center;
-}
-
 .sysperm-groups {
   display: flex;
   flex-direction: column;
@@ -38,7 +32,7 @@
 
 .sysperm-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 112px 212px;
+  grid-template-columns: minmax(0, 1fr) minmax(88px, auto) auto;
   align-items: center;
   gap: 16px;
   min-height: 48px;
@@ -105,6 +99,8 @@
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
+  flex: none;
+  white-space: nowrap;
 }
 
 .sysperm-btn,
@@ -117,6 +113,7 @@
   border-radius: 999px;
   font-size: 13px;
   font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
   border: 1px solid var(--border);
   background: transparent;

@@ -97,8 +97,12 @@ function combineDualPathStatus(
   automation?: SystemPermissionStatus,
 ): SystemPermissionStatus {
   if (primary === 'denied' || automation === 'denied') return 'denied';
-  if (primary === 'granted' && (automation === 'granted' || automation === 'target-not-running' || !automation)) {
+  if (primary === 'granted' && (automation === 'granted' || !automation)) {
     return 'granted';
+  }
+  if (primary === 'granted' && automation === 'target-not-running') {
+    // Keep Authorize actionable when the target app is closed so Automation consent can still be verified.
+    return 'target-not-running';
   }
   if (primary === 'granted' && automation === 'not-determined') return 'not-determined';
   if (primary === 'unsupported' && automation && automation !== 'unsupported') return automation;

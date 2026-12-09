@@ -13,6 +13,7 @@ import { CapabilityTarget, createExecutorDirectory, parseRef, refValue } from '.
 import type { DesktopSettingsData } from './DesktopPreferences';
 import { SystemPermissionsPanel } from './SystemPermissionsPanel';
 import type { Grant, McpServer } from './capability-types';
+import { useActiveSettingsTarget } from './search/anchor';
 
 interface VaultPublicEntry {
   id: string;
@@ -103,14 +104,35 @@ export function resolveGrantDisplay(
 export function PermissionSettings(props: { initialTab?: 'system' | 'grants' }) {
   const { t, language, setRemoteChatContentEnabled } = usePreferences();
   const remote = useRemoteContext();
-  const [activeTab, setActiveTab] = createSignal<'system' | 'grants'>(props.initialTab ?? 'system');
+  const activeSettingsTarget = useActiveSettingsTarget();
+  const [activeTab, setActiveTab] = createSignal<'system' | 'grants'>(
+    remote.isRemote() ? 'grants' : (props.initialTab ?? 'system'),
+  );
   const [sysRefreshTick, setSysRefreshTick] = createSignal(0);
   const [sysLoading, setSysLoading] = createSignal(false);
   createEffect(
-    () => props.initialTab,
-    (tab) => {
-      if (tab) {
-        setActiveTab(tab);
+    () => ({
+      initialTab: props.initialTab,
+      isRemote: remote.isRemote(),
+      target: activeSettingsTarget(),
+    }),
+    ({ initialTab, isRemote, target }) => {
+      if (isRemote) {
+        setActiveTab('grants');
+        return;
+      }
+      if (target?.target.placeId === 'permissions') {
+        if (target.target.subTab === 'grants' || target.target.subTab === 'system') {
+          setActiveTab(target.target.subTab);
+          return;
+        }
+        if (target.target.anchorId && target.target.anchorId !== 'permissions.systemPermissions') {
+          setActiveTab('grants');
+          return;
+        }
+      }
+      if (initialTab) {
+        setActiveTab(initialTab);
         return;
       }
       const hash = typeof window !== 'undefined' ? window.location.hash : '';
@@ -282,13 +304,15 @@ export function PermissionSettings(props: { initialTab?: 'system' | 'grants' }) 
         <div class="model-settings-top">
           <h2>{t('desktop.base.permissions')}</h2>
           <nav class="model-settings-tabs" aria-label={t('desktop.base.permissions')}>
-            <a
-              href={href('settings/permissions/system')}
-              aria-current={activeTab() === 'system' ? 'page' : undefined}
-              onClick={() => setActiveTab('system')}
-            >
-              {t('desktop.settingsGeneral.sysPerm.tabSystem')}
-            </a>
+            <Show when={!remote.isRemote()}>
+              <a
+                href={href('settings/permissions/system')}
+                aria-current={activeTab() === 'system' ? 'page' : undefined}
+                onClick={() => setActiveTab('system')}
+              >
+                {t('desktop.settingsGeneral.sysPerm.tabSystem')}
+              </a>
+            </Show>
             <a
               href={href('settings/permissions/grants')}
               aria-current={activeTab() === 'grants' ? 'page' : undefined}
@@ -299,7 +323,7 @@ export function PermissionSettings(props: { initialTab?: 'system' | 'grants' }) 
           </nav>
         </div>
         <Show
-          when={activeTab() === 'grants'}
+          when={activeTab() === 'grants' || remote.isRemote()}
           fallback={
             <div class="actions model-settings-actions">
               <Action icon="refresh" disabled={sysLoading()} onClick={() => setSysRefreshTick((cur) => cur + 1)}>
@@ -318,11 +342,11 @@ export function PermissionSettings(props: { initialTab?: 'system' | 'grants' }) 
         </Show>
       </header>
 
-      <Show when={activeTab() === 'system'}>
+      <Show when={activeTab() === 'system' && !remote.isRemote()}>
         <SystemPermissionsPanel refreshTrigger={sysRefreshTick()} onLoadingChange={setSysLoading} />
       </Show>
 
-      <Show when={activeTab() === 'grants'}>
+      <Show when={activeTab() === 'grants' || remote.isRemote()}>
         <Show when={desktopSettings.data()}>
           {(current) => (
             <div class="settings-rows">

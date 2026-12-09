@@ -1,4 +1,7 @@
+import { createSignal } from 'solid-js';
 import { afterEach, describe, expect, it } from 'vitest';
+import { PermissionSettings } from '../../src/renderer/features/settings/PermissionSettings';
+import { clearActiveSettingsTarget, navigateToSetting } from '../../src/renderer/features/settings/search/anchor';
 import { SystemPermissionsPanel } from '../../src/renderer/features/settings/SystemPermissionsPanel';
 import { ChatTurnErrorCard } from '../../src/renderer/shared/execution/ChatTurnErrorCard';
 import type { Run } from '../../src/shared/host';
@@ -53,6 +56,7 @@ describe('SystemPermissionsPanel and OS permission error recovery', () => {
   let view: RenderedView | undefined;
 
   afterEach(() => {
+    clearActiveSettingsTarget();
     view?.unmount();
     view = undefined;
   });
@@ -96,11 +100,56 @@ describe('SystemPermissionsPanel and OS permission error recovery', () => {
       ),
     ).toBe(true);
 
-    const beforeFocusCount = view.bridge.calls.filter((c) => c.action === 'systemPermissions.getSnapshot').length;
+    const beforeFocusCalls = view.bridge.calls.filter((c) => c.action === 'systemPermissions.getSnapshot');
     window.dispatchEvent(new Event('focus'));
     await flushUi();
-    const afterFocusCount = view.bridge.calls.filter((c) => c.action === 'systemPermissions.getSnapshot').length;
-    expect(afterFocusCount).toBeGreaterThan(beforeFocusCount);
+    const afterFocusCalls = view.bridge.calls.filter((c) => c.action === 'systemPermissions.getSnapshot');
+    expect(afterFocusCalls.length).toBe(beforeFocusCalls.length + 1);
+    expect(afterFocusCalls.at(-1)?.input).toEqual({ fresh: true });
+  });
+
+  it('fires exactly one fresh IPC call on refreshTrigger increment and routes anchor targets to grants tab', async () => {
+    const [tick, setTick] = createSignal(0);
+    view = renderWithProviders(() => <SystemPermissionsPanel refreshTrigger={tick()} />, {
+      handlers: {
+        'systemPermissions.getSnapshot': () => makeSnapshot(),
+      },
+    });
+    await flushUi();
+    const initialCalls = view.bridge.calls.filter((c) => c.action === 'systemPermissions.getSnapshot');
+    expect(initialCalls.length).toBe(1);
+    expect(initialCalls[0]?.input).toEqual({ fresh: false });
+
+    setTick(1);
+    await flushUi();
+    const refreshedCalls = view.bridge.calls.filter((c) => c.action === 'systemPermissions.getSnapshot');
+    expect(refreshedCalls.length).toBe(2);
+    expect(refreshedCalls[1]?.input).toEqual({ fresh: true });
+
+    view.unmount();
+    view = renderWithProviders(() => <PermissionSettings />, {
+      handlers: {
+        'systemPermissions.getSnapshot': () => makeSnapshot(),
+        'settings.get': () => ({ version: 1, behavior: {} }),
+        'grants.list': () => [],
+        'tools.list': () => [],
+        'approvalRules.list': () => [],
+        'vault.list': () => [],
+        'ssh.listHosts': () => ({ enabled: true, managedCount: 0, sshConfigCount: 0, hosts: [] }),
+        'bots.list': () => [],
+        'flows.list': () => [],
+        'schedules.list': () => ({ items: [] }),
+      },
+    });
+    await flushUi();
+    navigateToSetting({
+      placeId: 'permissions',
+      subTab: 'grants',
+      anchorId: 'permissions.encryptedVault',
+    });
+    await flushUi();
+    const grantsTab = view.container.querySelector('a[href="#/settings/permissions/grants"]');
+    expect(grantsTab?.getAttribute('aria-current')).toBe('page');
   });
 
   it('renders Open System Settings primary recovery action in ChatTurnErrorCard for OS_PERMISSION_REQUIRED', async () => {

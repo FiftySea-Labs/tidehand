@@ -142,18 +142,16 @@ export function createHostSystemPermissionsBridge(deps: HostSystemPermissionsBri
     isDesktopWindowFocused: isWindowFocused,
     notifyMacAttention: platform.notifyMacAttention,
     onTccStallAlert: ({ run, requirement }) => {
-      const target = requirement.targetApp ?? requirement.permissionId;
+      const targetLabel = requirement.targetApp ?? requirement.permissionId ?? 'macOS';
       const push = getRemotePush();
       if (!push) return;
       void push
-        .onRunSettled({
-          runId: `tcc-wait:${run.id}:${Date.now()}`,
+        .onTccWaitAlert({
+          runId: run.id,
           sessionId: run.request.target.sessionId,
           groupChatId: run.request.target.groupChatId,
-          entityName: 'TideHand Mac',
-          status: 'failed',
-          summary: `Waiting for macOS ${target} permission dialog on your Mac. Check your Mac screen to allow.`,
-          urgent: true,
+          groupSessionId: run.request.target.groupSessionId,
+          targetLabel,
         })
         .catch(() => {
           // Best-effort remote notification when a macOS TCC sheet blocks execution.

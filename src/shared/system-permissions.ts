@@ -79,7 +79,7 @@ export interface SystemPermissionsSnapshot {
 }
 
 export interface OsPermissionErrorContext {
-  permissionId: SystemPermissionId;
+  permissionId: SystemPermissionId | 'automation';
   settingsArea: SystemPermissionSettingsArea;
   status?: 'denied' | 'not-determined' | 'unknown';
   targetApp?: string;
