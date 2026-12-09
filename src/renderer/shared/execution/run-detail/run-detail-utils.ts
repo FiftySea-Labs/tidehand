@@ -16,6 +16,67 @@ export type FailedStepAnchor = {
   kind: 'declared' | 'step';
 };
 
+export type RunRetryStrategy =
+  | { kind: 'custom' }
+  | { kind: 'schedule'; scheduleId: string }
+  | { kind: 'flow' }
+  | { kind: 'conversation'; botId: string; sessionId: string };
+
+/**
+ * Resolves the authoritative retry strategy for a settled Run on the Run Detail canvas.
+ * Prevents non-chat triggers (such as `schedule`, `schedule_trial`, `proactive`, `follow_up`,
+ * `object_call`, or `group_message`) from being routed to `conversations.retry`.
+ */
+export function resolveRunRetryStrategy(params: {
+  run: Run;
+  isActive: boolean;
+  hasCustomRerun?: boolean;
+  botArchived?: boolean;
+  flowArchived?: boolean;
+}): RunRetryStrategy | undefined {
+  const { run, isActive, hasCustomRerun, botArchived, flowArchived } = params;
+  if (isActive) return undefined;
+
+  const isFlow = run.request.executor.kind === 'flow';
+  if (hasCustomRerun) {
+    if (isFlow && flowArchived) return undefined;
+    if (!isFlow && botArchived) return undefined;
+    return { kind: 'custom' };
+  }
+
+  const trigger = run.request.trigger;
+  const rawScheduleId = typeof run.request.origin?.scheduleId === 'string' ? run.request.origin.scheduleId.trim() : '';
+
+  if (trigger === 'schedule' || trigger === 'schedule_trial') {
+    if (rawScheduleId) {
+      if (isFlow ? !flowArchived : !botArchived) {
+        return { kind: 'schedule', scheduleId: rawScheduleId };
+      }
+      return undefined;
+    }
+    return isFlow && !flowArchived ? { kind: 'flow' } : undefined;
+  }
+
+  if (isFlow) {
+    return !flowArchived ? { kind: 'flow' } : undefined;
+  }
+
+  if (
+    trigger === 'bot_message' &&
+    run.request.origin?.delegationWakeup !== true &&
+    run.request.target.sessionId &&
+    !botArchived
+  ) {
+    return {
+      kind: 'conversation',
+      botId: run.request.executor.id,
+      sessionId: run.request.target.sessionId,
+    };
+  }
+
+  return undefined;
+}
+
 /**
  * Stages a prefilled composer draft for a target BOT before navigating to its workspace.
  * The user reviews and sends it explicitly so no unexpected model execution occurs.
@@ -176,17 +237,52 @@ export function findFailedStepAnchor(
       }
     }
   }
-  const failedRuntimeStep = (run.steps ?? []).find(
-    (step: RunStep) => step.status === 'failed' || step.status === 'unknown',
-  );
-  if (failedRuntimeStep) {
-    return {
-      key: `step:${failedRuntimeStep.id}`,
-      label: failedRuntimeStep.label || formatReadableToolName(failedRuntimeStep.name),
-      kind: 'step',
-    };
+  const steps = run.steps ?? [];
+  if (steps.length === 0) return undefined;
+
+  const isRunLevelInterruption =
+    run.status === 'cancelled' || run.error === 'APP_INTERRUPTED' || run.error === 'RUN_CANCELLED';
+  if (isRunLevelInterruption) {
+    // For app-exit/cancellation interruptions, only point to a step that was actively
+    // in-flight (`unknown`) when interrupted; never blame an earlier completed `failed` step.
+    for (let i = steps.length - 1; i >= 0; i -= 1) {
+      const step = steps[i]!;
+      if (step.status === 'unknown') {
+        return {
+          key: `step:${step.id}`,
+          label: step.label || formatReadableToolName(step.name),
+          kind: 'step',
+        };
+      }
+    }
+    return undefined;
   }
-  return undefined;
+
+  let lastFailIdx = -1;
+  for (let i = steps.length - 1; i >= 0; i -= 1) {
+    const step = steps[i]!;
+    if (step.status === 'failed' || step.status === 'unknown') {
+      lastFailIdx = i;
+      break;
+    }
+  }
+  if (lastFailIdx < 0) return undefined;
+
+  const failedRuntimeStep = steps[lastFailIdx]!;
+  if (failedRuntimeStep.status === 'failed') {
+    // If the same tool self-corrected and succeeded in a subsequent step, treat the
+    // earlier tool failure as recovered rather than blaming it for a later run error.
+    const recoveredLater = steps
+      .slice(lastFailIdx + 1)
+      .some((later: RunStep) => later.name === failedRuntimeStep.name && later.status === 'confirmed');
+    if (recoveredLater) return undefined;
+  }
+
+  return {
+    key: `step:${failedRuntimeStep.id}`,
+    label: failedRuntimeStep.label || formatReadableToolName(failedRuntimeStep.name),
+    kind: 'step',
+  };
 }
 
 /**

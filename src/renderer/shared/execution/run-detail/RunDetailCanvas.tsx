@@ -52,6 +52,7 @@ import {
   formatRunTriggerLabel,
   getRunTotalTokens,
   isFailedRunStatus,
+  resolveRunRetryStrategy,
 } from './run-detail-utils';
 import '../execution.css';
 import './run-detail.css';
@@ -129,6 +130,7 @@ export function RunDetailCanvas(props: {
   // Reset per-run UI disclosure state only when switching to a different run, not on streaming deltas.
   createEffect(runId, (nextRunId, prevRunId) => {
     if (nextRunId === prevRunId) return;
+    action.clearError();
     setCopied(false);
     setMoreOpen(false);
     setTimelineOverride(undefined);
@@ -283,41 +285,40 @@ export function RunDetailCanvas(props: {
     );
   }
 
+  async function runScheduleRetry(targetScheduleId: string): Promise<string | undefined> {
+    const list = await invoke<{ rules?: Array<{ id: string; version: number }> }>('schedules.list', {});
+    const rule = list?.rules?.find((r) => r.id === targetScheduleId);
+    if (!rule) throw new HostFailure('SCHEDULE_NOT_FOUND');
+    const retried = await invoke<{ runId?: string; id?: string }>('schedules.runNow', {
+      id: rule.id,
+      expectedVersion: rule.version,
+      requestId: requestId(),
+    });
+    return retried?.runId ?? retried?.id;
+  }
+
   function handleConfirmUpgradeBlockedExecutor() {
     const target = confirmUpgradeBlocked();
     if (!target || action.pending()) return;
     setConfirmUpgradeBlocked(undefined);
-    const activeScheduleId = scheduleId();
+    const strategy = target.canRetry ? retryStrategy() : undefined;
     void action.execute(
       async () => {
         await upgradeExecutorToTrusted(target.executor, { isRemote: remote.isRemote() });
-        if (activeScheduleId) {
-          const list = await invoke<{ rules?: Array<{ id: string; version: number }> }>('schedules.list', {});
-          const rule = list?.rules?.find((r) => r.id === activeScheduleId);
-          if (rule) {
-            const retried = await invoke<{ runId?: string; id?: string }>('schedules.runNow', {
-              id: rule.id,
-              expectedVersion: rule.version,
-              requestId: requestId(),
-            });
-            return retried?.runId ?? retried?.id;
-          }
+        if (!strategy || strategy.kind === 'custom') return undefined;
+        if (strategy.kind === 'schedule') {
+          return runScheduleRetry(strategy.scheduleId);
         }
-        if (!props.onRerun) {
-          if (isFlowRun()) {
-            const retried = await invoke<{ runId?: string }>('flows.rerun', { runId: props.run.id });
-            return retried?.runId;
-          }
-          if (props.run.request.target.sessionId) {
-            const retried = await invoke<{ runId?: string }>('conversations.retry', {
-              botId: executorId(),
-              runId: props.run.id,
-              requestId: requestId(),
-            });
-            return retried?.runId;
-          }
+        if (strategy.kind === 'flow') {
+          const retried = await invoke<{ runId?: string }>('flows.rerun', { runId: props.run.id });
+          return retried?.runId;
         }
-        return undefined;
+        const retried = await invoke<{ runId?: string }>('conversations.retry', {
+          botId: strategy.botId,
+          runId: props.run.id,
+          requestId: requestId(),
+        });
+        return retried?.runId;
       },
       (newRunId) => {
         refreshHostViews();
@@ -325,8 +326,8 @@ export function RunDetailCanvas(props: {
         if (newRunId) {
           if (props.onSelectRun) props.onSelectRun(newRunId);
           else go(`runs/${newRunId}`);
-        } else if (!activeScheduleId && props.onRerun) {
-          props.onRerun(props.run);
+        } else if (strategy?.kind === 'custom') {
+          props.onRerun?.(props.run);
         }
       },
     );
@@ -365,19 +366,26 @@ export function RunDetailCanvas(props: {
     return sessionUrl() ?? `bots/${executorId()}`;
   };
 
-  const scheduleId = () =>
-    typeof props.run.request.origin?.scheduleId === 'string'
-      ? (props.run.request.origin.scheduleId as string)
-      : undefined;
-
-  const canAutoRerunAfterTrust = () =>
-    Boolean(props.onRerun || isFlowRun() || scheduleId() || props.run.request.target.sessionId);
-
-  const canRetryDirectly = () => {
-    if (isActive()) return false;
-    if (isFlowRun()) return !props.flow?.archived;
-    return Boolean(props.run.request.target.sessionId && !props.bot?.archived);
+  const scheduleId = () => {
+    const trigger = props.run.request.trigger;
+    if (trigger !== 'schedule' && trigger !== 'schedule_trial') return undefined;
+    const raw = props.run.request.origin?.scheduleId;
+    return typeof raw === 'string' && raw.trim() ? raw.trim() : undefined;
   };
+
+  const retryStrategy = createMemo(() =>
+    resolveRunRetryStrategy({
+      run: props.run,
+      isActive: isActive(),
+      hasCustomRerun: Boolean(props.onRerun),
+      botArchived: props.bot?.archived,
+      flowArchived: props.flow?.archived,
+    }),
+  );
+
+  const canAutoRerunAfterTrust = () => Boolean(retryStrategy());
+
+  const canRetryDirectly = () => Boolean(retryStrategy());
 
   const canHandoffToBot = () =>
     !isActive() && isFlowRun() && !props.flow?.archived && (Boolean(props.onHandoff) || Boolean(props.flow));
@@ -437,31 +445,48 @@ export function RunDetailCanvas(props: {
   }
 
   function handleRetry() {
-    if (props.onRerun) {
-      props.onRerun(props.run);
+    const strategy = retryStrategy();
+    if (!strategy) return;
+
+    if (strategy.kind === 'custom') {
+      props.onRerun?.(props.run);
       return;
     }
-    if (isFlowRun()) {
+
+    if (strategy.kind === 'flow') {
       go(`flows/${executorId()}/reuse/${props.run.id}`);
       return;
     }
-    if (props.run.request.target.sessionId) {
+
+    if (strategy.kind === 'schedule') {
       void action.execute(
-        () =>
-          invoke<{ runId: string }>('conversations.retry', {
-            botId: executorId(),
-            runId: props.run.id,
-            requestId: requestId(),
-          }),
-        (res) => {
+        () => runScheduleRetry(strategy.scheduleId),
+        (newRunId) => {
           refreshHostViews();
-          if (res?.runId) {
-            if (props.onSelectRun) props.onSelectRun(res.runId);
-            else go(`runs/${res.runId}`);
+          if (newRunId) {
+            if (props.onSelectRun) props.onSelectRun(newRunId);
+            else go(`runs/${newRunId}`);
           }
         },
       );
+      return;
     }
+
+    void action.execute(
+      () =>
+        invoke<{ runId: string }>('conversations.retry', {
+          botId: strategy.botId,
+          runId: props.run.id,
+          requestId: requestId(),
+        }),
+      (res) => {
+        refreshHostViews();
+        if (res?.runId) {
+          if (props.onSelectRun) props.onSelectRun(res.runId);
+          else go(`runs/${res.runId}`);
+        }
+      },
+    );
   }
 
   function handleHandoffClick() {

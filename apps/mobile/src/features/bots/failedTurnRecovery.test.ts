@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { normalizeMobileFailedRunSummary, type MobileChatMessage } from './botChatStore';
 import {
+  canRegenerateMobileAssistantMessage,
   deriveLiveFailedRunTriggerFields,
   isScheduleFailedTurn,
   resolveMobileFailedTurnEditableUserMessage,
@@ -150,5 +151,27 @@ test('resolveMobileFailedTurnEditableUserMessage blocks non-bot_message triggers
   assert.equal(
     resolveMobileFailedTurnEditableUserMessage({ runId: 'run-wakeup', retryable: true }, mixedMessages),
     null,
+  );
+});
+
+test('canRegenerateMobileAssistantMessage requires an interactive assistant message with runId', () => {
+  assert.equal(canRegenerateMobileAssistantMessage(makeMsg({ role: 'assistant', runId: 'run-chat-1' })), true);
+  assert.equal(canRegenerateMobileAssistantMessage(makeMsg({ role: 'assistant', runId: undefined })), false);
+  assert.equal(canRegenerateMobileAssistantMessage(makeMsg({ role: 'user', runId: 'run-chat-1' })), false);
+  assert.equal(
+    canRegenerateMobileAssistantMessage(
+      makeMsg({
+        role: 'assistant',
+        runId: 'run-trial-1',
+        trigger: { kind: 'schedule_trial', sourceId: 'sched-1', label: 'Daily poem' },
+      }),
+    ),
+    false,
+  );
+  assert.equal(
+    canRegenerateMobileAssistantMessage(
+      makeMsg({ role: 'assistant', runId: 'run-proactive-1', trigger: { kind: 'proactive_heartbeat' } }),
+    ),
+    false,
   );
 });

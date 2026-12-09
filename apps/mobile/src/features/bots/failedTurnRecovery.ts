@@ -41,6 +41,20 @@ export function isScheduleFailedTurn(failedRun: Pick<MobileFailedRunSummary, 'tr
 }
 
 /**
+ * Returns true when a settled assistant message in a BOT chat can be regenerated
+ * via `conversations.retry`. Requires a concrete `runId` and excludes automated
+ * trigger messages (schedules, schedule trials, proactive check-ins, follow-ups,
+ * delegations) which the host rejects with `RUN_NOT_RETRYABLE`.
+ */
+export function canRegenerateMobileAssistantMessage(
+  message: Pick<MobileChatMessage, 'role' | 'runId' | 'trigger'> | null | undefined,
+): boolean {
+  if (message?.role !== 'assistant') return false;
+  if (!message.runId?.trim()) return false;
+  return !message.trigger;
+}
+
+/**
  * Resolves the exact editable user message belonging to a failed BOT turn.
  *
  * Non-`bot_message` triggers (schedules, proactive triggers, webhooks, etc.)

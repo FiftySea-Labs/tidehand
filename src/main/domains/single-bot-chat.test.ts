@@ -567,6 +567,36 @@ test('Steer lifecycle: fork preserves steered turns, failed retry preserves stee
     /Target eu-west-1 only/,
     'retried steered message must remain in prior history after retry settles',
   );
+
+  // Delegation wakeup runs carry trigger='bot_message' + origin.delegationWakeup=true and must be rejected as RUN_NOT_RETRYABLE.
+  const wakeupRunId = randomUUID();
+  store.put<Run>('runs', {
+    id: wakeupRunId,
+    request: {
+      requestId: 'wakeup-req-1',
+      trigger: 'bot_message',
+      executor: { kind: 'bot', id: bot.id },
+      target: { sessionId: failSend.sessionId },
+      origin: { delegationWakeup: true },
+      input: { instruction: 'Handle delegated result' },
+    },
+    status: 'failed',
+    error: 'MODEL_PROVIDER_FAILED',
+    text: '',
+    lastSeq: 1,
+    createdAt: Date.now(),
+  });
+  let wakeupRetryErr: unknown;
+  try {
+    await invoke('conversations.retry', {
+      botId: bot.id,
+      runId: wakeupRunId,
+      requestId: 'wakeup-retry-1',
+    });
+  } catch (err) {
+    wakeupRetryErr = err;
+  }
+  equal((wakeupRetryErr as { code?: string } | undefined)?.code, 'RUN_NOT_RETRYABLE');
 });
 
 test('Settle includes mid-run steered message in warmPrefix and bots.save model switch invalidates bot warm prefixes', async () => {
