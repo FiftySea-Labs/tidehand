@@ -158,11 +158,63 @@ function parseJpeg(buf: Uint8Array): ImageDimensions | undefined {
   return undefined;
 }
 
+function parseSvgLengthAttr(raw: string | undefined): number | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  // Accept plain numbers or px units; ignore relative percentage/em lengths.
+  const match = /^([0-9]+(?:\.[0-9]+)?)(?:px)?$/i.exec(trimmed);
+  if (!match) return undefined;
+  const val = Math.round(Number(match[1]));
+  return Number.isFinite(val) && val > 0 && val <= 16_384 ? val : undefined;
+}
+
 /**
- * Pure zero-dependency image header parser supporting PNG, GIF, WebP, and
- * EXIF-orientation-aware JPEG so clients can reserve exact aspect ratios
+ * Extracts intrinsic width/height from an SVG root tag (`width`/`height` attributes or `viewBox`).
+ */
+export function parseSvgDimensions(svgText: string): ImageDimensions | undefined {
+  const openTagMatch = /<svg\b([^>]*)>/i.exec(svgText);
+  if (!openTagMatch) return undefined;
+  const attrs = openTagMatch[1] ?? '';
+  const widthAttr = /\bwidth\s*=\s*(?:"([^"]+)"|'([^']+)')/i.exec(attrs);
+  const heightAttr = /\bheight\s*=\s*(?:"([^"]+)"|'([^']+)')/i.exec(attrs);
+  const w = parseSvgLengthAttr(widthAttr?.[1] ?? widthAttr?.[2]);
+  const h = parseSvgLengthAttr(heightAttr?.[1] ?? heightAttr?.[2]);
+  if (w && h) return { width: w, height: h };
+
+  const viewBoxMatch = /\bviewBox\s*=\s*(?:"([^"]+)"|'([^']+)')/i.exec(attrs);
+  const rawViewBox = viewBoxMatch?.[1] ?? viewBoxMatch?.[2];
+  if (rawViewBox) {
+    const parts = rawViewBox
+      .trim()
+      .split(/[\s,]+/)
+      .map(Number);
+    if (parts.length === 4 && parts.every((n) => Number.isFinite(n))) {
+      const vbW = Math.round(parts[2]!);
+      const vbH = Math.round(parts[3]!);
+      if (vbW > 0 && vbH > 0 && vbW <= 16_384 && vbH <= 16_384) {
+        return { width: w ?? vbW, height: h ?? vbH };
+      }
+    }
+  }
+  return undefined;
+}
+
+function parseSvg(buf: Uint8Array): ImageDimensions | undefined {
+  if (buf.byteLength === 0 || buf.byteLength > 5 * 1024 * 1024) return undefined;
+  const probeLen = Math.min(buf.byteLength, 4096);
+  for (let i = 0; i < probeLen; i++) {
+    if (buf[i] === 0x00) return undefined;
+  }
+  const head = new TextDecoder('utf-8', { fatal: false }).decode(buf.subarray(0, probeLen));
+  if (!/<svg[\s>]/i.test(head)) return undefined;
+  return parseSvgDimensions(head);
+}
+
+/**
+ * Pure zero-dependency image header parser supporting PNG, GIF, WebP,
+ * EXIF-orientation-aware JPEG, and SVG so clients can reserve exact aspect ratios
  * before downloading full images (eliminating chat layout shift).
  */
 export function parseImageDimensions(bytes: Uint8Array): ImageDimensions | undefined {
-  return parsePng(bytes) ?? parseGif(bytes) ?? parseWebp(bytes) ?? parseJpeg(bytes);
+  return parsePng(bytes) ?? parseGif(bytes) ?? parseWebp(bytes) ?? parseJpeg(bytes) ?? parseSvg(bytes);
 }

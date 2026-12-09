@@ -6,6 +6,17 @@ import { registerImageEncoder } from '../platform/image-encoder';
  */
 export function registerElectronImageEncoder(): void {
   registerImageEncoder({
+    decodeCheck(raw) {
+      try {
+        const image = nativeImage.createFromBuffer(raw);
+        if (image.isEmpty()) return { ok: false };
+        const { width, height } = image.getSize();
+        if (width <= 0 || height <= 0) return { ok: false };
+        return { ok: true, width, height };
+      } catch {
+        return { ok: false };
+      }
+    },
     async resizeAndEncode(raw, options) {
       try {
         const image = nativeImage.createFromBuffer(raw);

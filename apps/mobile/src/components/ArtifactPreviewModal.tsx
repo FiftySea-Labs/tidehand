@@ -1,5 +1,6 @@
-import { useState } from 'react';
-import { Image, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useEffect, useState } from 'react';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Image as ExpoImage } from 'expo-image';
 import * as Sharing from 'expo-sharing';
 import { WebView } from 'react-native-webview';
 import { buildSandboxedArtifactHtml, isArtifactNavigationAllowed } from '../features/attention/attentionStore';
@@ -36,7 +37,14 @@ export function ArtifactPreviewModal(props: {
   const { theme } = useMobileTheme();
   const [sharing, setSharing] = useState(false);
   const [shareNote, setShareNote] = useState<string | null>(null);
+  const [imageFailed, setImageFailed] = useState(false);
+  const [imageRetryNonce, setImageRetryNonce] = useState(0);
   const [payload, clearRetainedPayload] = useRetainedModalValue(props.payload);
+
+  useEffect(() => {
+    setImageFailed(false);
+    setImageRetryNonce(0);
+  }, [props.payload?.localUri, props.payload?.name]);
 
   async function handleShare() {
     if (!payload?.localUri || sharing) return;
@@ -94,14 +102,51 @@ export function ArtifactPreviewModal(props: {
       ) : null}
 
       {!payload ? null : payload.kind === 'image' && payload.localUri ? (
-        <ScrollView
-          style={{ flex: 1 }}
-          contentContainerStyle={styles.imageStage}
-          maximumZoomScale={4}
-          minimumZoomScale={1}
-        >
-          <Image source={{ uri: payload.localUri }} style={styles.previewImage} resizeMode="contain" />
-        </ScrollView>
+        imageFailed ? (
+          <View style={styles.binaryFallback}>
+            <Reicon name="alertCircle" color={theme.colors.danger} size={32} boxSize={44} />
+            <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600', marginTop: 12 }}>
+              {payload.name}
+            </Text>
+            <Text style={{ color: theme.colors.muted, fontSize: 13, marginTop: 4, textAlign: 'center' }}>
+              {tMobile(props.language, 'common.media.imageDecodeFailed')}
+            </Text>
+            <Pressable
+              onPress={() => {
+                setImageFailed(false);
+                setImageRetryNonce((n) => n + 1);
+              }}
+              style={[
+                styles.shareBtn,
+                {
+                  marginTop: 14,
+                  backgroundColor: theme.colors.quiet,
+                  borderRadius: theme.radius.pill,
+                },
+              ]}
+            >
+              <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '600' }}>
+                {tMobile(props.language, 'common.action.retry')}
+              </Text>
+            </Pressable>
+          </View>
+        ) : (
+          <ScrollView
+            style={{ flex: 1 }}
+            contentContainerStyle={styles.imageStage}
+            maximumZoomScale={4}
+            minimumZoomScale={1}
+          >
+            <ExpoImage
+              key={`${payload.localUri}:${imageRetryNonce}`}
+              source={{ uri: payload.localUri }}
+              style={styles.previewImage}
+              contentFit="contain"
+              cachePolicy="memory-disk"
+              onError={() => setImageFailed(true)}
+            />
+          </ScrollView>
+        )
       ) : payload.kind === 'html' && payload.text !== undefined ? (
         <View style={{ flex: 1 }}>
           <View

@@ -201,4 +201,7 @@ export const enCommon = defineMessages('common', {
   'common.list.chip.unattendedBlocked': 'Blocked',
   'common.list.chip.failed': 'Failed',
   'common.list.chip.schedulePaused': 'Paused',
+  'common.media.imageDecodeFailed': 'Could not display this image. The file may be corrupted or unsupported.',
+  'common.media.loadingImage': 'Loading image…',
+  'common.media.pdfUnavailable': 'Could not open PDF preview.',
 });

@@ -21,6 +21,7 @@ import { useShallow } from 'zustand/react/shallow';
 import type { SlashCommandSpec } from '@tidehand/composer-kit';
 import { resolveClientConnectionIndicator } from '@tidehand/remote-protocol';
 import { useSplitDetailRoot, useTabletShell } from '../../../src/components/AdaptiveTabletShell';
+import { ArtifactPreviewModal } from '../../../src/components/ArtifactPreviewModal';
 import { ChatNavigationSheet } from '../../../src/components/ChatNavigationSheet';
 import { ConnectionDot } from '../../../src/components/ConnectionDot';
 import { GroupInspectorModal } from '../../../src/components/GroupChatModals';
@@ -39,6 +40,7 @@ import { useRetainedModalValue } from '../../../src/components/SafeModal';
 import { useRemoteActions } from '../../../src/context/RemoteAppContext';
 import { createModalTransitionController } from '../../../src/features/ui/modalTransition';
 import type { MobileBotSummary } from '../../../src/features/bots/botChatStore';
+import { useGroupAttachmentPreview } from '../../../src/features/groups/useGroupAttachmentPreview';
 import {
   resolveComposerInputMetrics,
   resolveComposerMentionSegmentColors,
@@ -511,6 +513,19 @@ export default function GroupChatScreen() {
     [adaptive.isWide, adaptive.readingMaxWidth],
   );
 
+  const {
+    artifactPreview,
+    setArtifactPreview,
+    resolveImageUri: handleResolveGroupImageUri,
+    openAttachment: handleOpenGroupAttachment,
+  } = useGroupAttachmentPreview({
+    activeHostId,
+    allowDownloadAttach,
+    language,
+    downloadAttachment,
+    flashNotice,
+  });
+
   const renderMessage = useCallback(
     ({ item: msg }: { item: MobileGroupMessage }) => {
       const trackOutline = msg.sender.kind === 'bot' && chatNav.getOutlineForMessage(msg.id).length >= 2;
@@ -524,6 +539,8 @@ export default function GroupChatScreen() {
             allowDownloadAttach={allowDownloadAttach}
             onLongPress={handleLongPressMsg}
             onDownloadAttachment={downloadAttachment}
+            onResolveImageUri={handleResolveGroupImageUri}
+            onOpenAttachment={(att, uri) => void handleOpenGroupAttachment(att, uri)}
             onSubmitA2ui={submitA2uiAction}
             trackOutline={trackOutline}
             onContentTopLayout={chatNav.onContentTopLayout}
@@ -541,6 +558,8 @@ export default function GroupChatScreen() {
       decodedId,
       downloadAttachment,
       handleLongPressMsg,
+      handleOpenGroupAttachment,
+      handleResolveGroupImageUri,
       language,
       submitA2uiAction,
     ],
@@ -1145,6 +1164,7 @@ export default function GroupChatScreen() {
       />
 
       <ChatNavigationSheet controller={chatNav} language={language} />
+      <ArtifactPreviewModal payload={artifactPreview} language={language} onClose={() => setArtifactPreview(null)} />
     </View>
   );
 }

@@ -380,7 +380,10 @@ test('B4: renderer permission gate enforces default-deny and CSP locks down main
   ok(prodCsp.includes("script-src 'self'"));
   ok(!prodCsp.includes("script-src 'self' 'unsafe-inline'"));
   ok(prodCsp.includes("frame-ancestors 'none'"));
-  ok(prodCsp.includes('frame-src tidehand-mcp-app: tidehand-artifact:'));
+  ok(prodCsp.includes("img-src 'self' data: blob: https: tidehand-preview:"));
+  ok(!prodCsp.includes('img-src http:'));
+  ok(prodCsp.includes('frame-src tidehand-mcp-app: tidehand-artifact: tidehand-preview:'));
+  ok(!prodCsp.includes('frame-src data:'));
 });
 
 // ── B5: Exit watchdog, start-attempts crash loop, and backup restore ──

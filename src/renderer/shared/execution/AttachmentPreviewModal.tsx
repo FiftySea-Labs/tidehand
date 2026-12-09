@@ -1,5 +1,5 @@
 import { formatCompactBytes } from '@tidehand/i18n';
-import { createSignal, Show } from 'solid-js';
+import { createEffect, createSignal, Show } from 'solid-js';
 import { createKeyedEffect } from '../../ui/reactivity';
 import type { AttachmentMeta, ObjectRef } from '../../../shared/host';
 import { summarizeAnnotationRegions, type ImageAnnotationItem } from '../../../shared/image-annotation';
@@ -7,6 +7,7 @@ import { createHostQuery, invoke } from '../../app/host';
 import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
 import { Action, Modal } from '../../ui/components';
+import { Icon } from '../../ui/icons';
 import { ErrorNotice, Loading } from '../../ui/live';
 import { annotatedFileName, burnAnnotationsToPng } from './annotation-burn-in';
 import { ImageAnnotator } from './ImageAnnotator';
@@ -55,12 +56,18 @@ export function AttachmentPreviewModal(props: {
   const [annotating, setAnnotating] = createSignal(Boolean(props.initialAnnotate));
   const [burning, setBurning] = createSignal(false);
   const [annotateError, setAnnotateError] = createSignal<string>();
+  const [imageError, setImageError] = createSignal(false);
+  const [pdfPreviewUrl, setPdfPreviewUrl] = createSignal<string>();
+  const [pdfPreviewError, setPdfPreviewError] = createSignal(false);
 
   createKeyedEffect(
-    () => props.attachment?.id,
+    () => props.attachment?.id ?? props.artifact?.id,
     () => {
       setAnnotating(Boolean(props.initialAnnotate));
       setAnnotateError(undefined);
+      setImageError(false);
+      setPdfPreviewUrl(undefined);
+      setPdfPreviewError(false);
     },
   );
 
@@ -73,6 +80,65 @@ export function AttachmentPreviewModal(props: {
 
   const payload = () => (isArtifact() ? artifactPayload : attachmentPayload);
   const displayMeta = () => payload().data()?.meta ?? props.attachment;
+
+  // Register PDFs on the CSP-allowed `tidehand-preview://` protocol instead of blocked `data:` iframes.
+  createEffect(
+    () => ({
+      kind: displayMeta()?.kind,
+      name: displayMeta()?.name ?? title(),
+      dataUrl: payload().data()?.dataUrl,
+      isRemote: remote.isRemote(),
+      attId: props.attachment?.id,
+      owner: resolvedOwner(),
+      artId: props.artifact?.id,
+      artRunId: props.artifact?.runId,
+    }),
+    ({ kind, name, dataUrl, isRemote, attId, owner, artId, artRunId }) => {
+      if (kind !== 'pdf') {
+        setPdfPreviewUrl(undefined);
+        setPdfPreviewError(false);
+        return;
+      }
+      let cancelled = false;
+      setPdfPreviewError(false);
+      const register = async (): Promise<{ url: string }> => {
+        if (!isRemote) {
+          if (artId && artRunId) {
+            return invoke<{ id: string; url: string }>('previewProtocol.registerArtifact', {
+              runId: artRunId,
+              artifactId: artId,
+            });
+          }
+          if (attId && owner) {
+            return invoke<{ id: string; url: string }>('previewProtocol.registerAttachment', {
+              owner,
+              attachmentId: attId,
+            });
+          }
+        }
+        if (dataUrl) {
+          return invoke<{ id: string; url: string }>('previewProtocol.registerDataUrl', {
+            dataUrl,
+            name: name || 'document.pdf',
+          });
+        }
+        throw new Error('PDF_UNAVAILABLE');
+      };
+      void register()
+        .then((res) => {
+          if (!cancelled) setPdfPreviewUrl(res.url);
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setPdfPreviewUrl(undefined);
+            setPdfPreviewError(true);
+          }
+        });
+      return () => {
+        cancelled = true;
+      };
+    },
+  );
   const canAnnotate = () =>
     !isArtifact() &&
     displayMeta()?.kind === 'image' &&
@@ -176,11 +242,37 @@ export function AttachmentPreviewModal(props: {
             <>
               <Show when={data().meta.kind === 'image' && data().dataUrl}>
                 <Show
-                  when={annotating() && canAnnotate()}
+                  when={annotating() && canAnnotate() && !imageError()}
                   fallback={
-                    <div class="attachment-lightbox-stage">
-                      <img src={data().dataUrl} alt={data().meta.name} class="attachment-lightbox-img" />
-                    </div>
+                    <Show
+                      when={!imageError()}
+                      fallback={
+                        <div class="attachment-image-error-card" role="alert">
+                          <Icon name="alertCircle" size="md" />
+                          <div class="attachment-image-error-copy">
+                            <strong>{data().meta.name}</strong>
+                            <span class="muted">{t('common.media.imageDecodeFailed')}</span>
+                          </div>
+                          <Action
+                            onClick={() => {
+                              setImageError(false);
+                              payload().refresh();
+                            }}
+                          >
+                            {t('common.action.retry')}
+                          </Action>
+                        </div>
+                      }
+                    >
+                      <div class="attachment-lightbox-stage">
+                        <img
+                          src={data().dataUrl}
+                          alt={data().meta.name}
+                          class="attachment-lightbox-img"
+                          onError={() => setImageError(true)}
+                        />
+                      </div>
+                    </Show>
                   }
                 >
                   <ImageAnnotator
@@ -204,10 +296,24 @@ export function AttachmentPreviewModal(props: {
                   <p class="muted">{t('desktop.execution.previewTruncatedForDisplay')}</p>
                 </Show>
               </Show>
-              <Show when={data().meta.kind === 'pdf' && data().dataUrl}>
-                <iframe class="attachment-pdf-frame" src={data().dataUrl} title={data().meta.name} />
+              <Show when={data().meta.kind === 'pdf'}>
+                <Show
+                  when={pdfPreviewUrl()}
+                  fallback={
+                    <Show when={pdfPreviewError()} fallback={<Loading active />}>
+                      <p class="muted">{t('common.media.pdfUnavailable')}</p>
+                    </Show>
+                  }
+                >
+                  {(url) => <iframe class="attachment-pdf-frame" src={url()} title={data().meta.name} />}
+                </Show>
               </Show>
-              <Show when={data().meta.kind === 'file' || (!data().dataUrl && data().text === undefined)}>
+              <Show
+                when={
+                  data().meta.kind === 'file' ||
+                  (data().meta.kind !== 'pdf' && !data().dataUrl && data().text === undefined)
+                }
+              >
                 <p class="muted">
                   {isArtifact()
                     ? t('desktop.execution.inlinePreviewIsNotAvailable')

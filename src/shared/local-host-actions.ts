@@ -31,6 +31,7 @@ export const LOCAL_PREFIX_REMOTE_EXCLUSIONS: ReadonlySet<string> = new Set(['dia
 export const LOCAL_ALWAYS_ACTIONS: ReadonlySet<string> = new Set([
   'mcpApps.registerView',
   'mcpApps.openLink',
+  'previewProtocol.registerDataUrl',
   'links.open',
   'apps.openDocs',
   'apps.openMacAutomation',

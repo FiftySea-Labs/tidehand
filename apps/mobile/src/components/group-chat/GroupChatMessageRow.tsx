@@ -8,10 +8,12 @@ import {
   shouldAutoCollapseUserMessage,
 } from '@tidehand/composer-kit';
 import type { useRemoteActions } from '../../context/RemoteAppContext';
+import type { MobileChatAttachment } from '../../features/bots/botChatStore';
 import { renderMobileMentionText, type MobileGroupMessage } from '../../features/groups/groupChatStore';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import { InteractiveUiBlockCard } from '../AttentionCard';
+import { ChatAttachmentGallery } from '../ChatAttachmentGallery';
 import { MobileMentionText } from '../MobileMentionText';
 import { Reicon } from '../Reicon';
 import { useAdaptiveLayout } from '../ResponsiveLayout';
@@ -28,6 +30,8 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
   allowDownloadAttach: boolean;
   onLongPress: (msg: MobileGroupMessage) => void;
   onDownloadAttachment: GroupRowActions['downloadAttachment'];
+  onResolveImageUri?: (att: MobileChatAttachment) => Promise<string | undefined>;
+  onOpenAttachment?: (att: MobileChatAttachment, resolvedUri?: string) => void;
   onSubmitA2ui: GroupRowActions['submitA2uiAction'];
   trackOutline?: boolean;
   onContentTopLayout?: (messageId: string, y: number) => void;
@@ -180,6 +184,17 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
                 />
               </Pressable>
             ) : null}
+            {msg.attachments?.length && props.onResolveImageUri && props.onOpenAttachment ? (
+              <View style={{ marginTop: 6 }}>
+                <ChatAttachmentGallery
+                  attachments={msg.attachments}
+                  variant="user"
+                  canDownload={props.allowDownloadAttach}
+                  onResolveImageUri={props.onResolveImageUri}
+                  onOpenAttachment={props.onOpenAttachment}
+                />
+              </View>
+            ) : null}
           </View>
         </View>
       </Pressable>
@@ -303,6 +318,15 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
           />
         </>
       )}
+      {msg.attachments?.length && props.onResolveImageUri && props.onOpenAttachment ? (
+        <ChatAttachmentGallery
+          attachments={msg.attachments}
+          variant="assistant"
+          canDownload={props.allowDownloadAttach}
+          onResolveImageUri={props.onResolveImageUri}
+          onOpenAttachment={props.onOpenAttachment}
+        />
+      ) : null}
       {uiBlocks.map((block, idx) => (
         <InteractiveUiBlockCard
           key={`${msg.id}-ui-${idx}`}

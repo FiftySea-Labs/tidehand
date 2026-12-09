@@ -4,9 +4,11 @@ import { basename, resolve } from 'node:path';
 import { findAppCatalogEntry } from '../../../shared/app-catalog';
 import { HostError, type Data, type Handlers, type ObjectRef, type Runs, type Store } from '../../../shared/host';
 import { isSystemPermissionSettingsArea } from '../../../shared/system-permissions';
+import { STORE_TABLES } from '../../../shared/store-tables';
 import { providerPreset } from '../../../shared/provider-presets';
 import { registerArtifactView } from '../../desktop/artifact-sandbox';
 import { registerMcpAppView } from '../../desktop/mcp-sandbox';
+import { registerPreviewBuffer, registerPreviewFile, registerPreviewFromDataUrl } from '../../desktop/preview-protocol';
 import { classifyAttachment } from '../../domains/attachments';
 import { MAC_SETTINGS_URLS } from '../../platform/system-permissions/service';
 import type { createArtifacts } from '../../storage/artifacts';
@@ -146,6 +148,61 @@ export function createHostLocalHandlers(deps: HostLocalHandlersDeps): Handlers {
 
     'artifactSandbox.openLink': openSafeHttpLink,
     'mcpApps.openLink': openSafeHttpLink,
+
+    'previewProtocol.registerDataUrl': (input) => {
+      if (typeof input.dataUrl !== 'string' || !input.dataUrl.trim()) throw new HostError('INVALID_INPUT');
+      const name = typeof input.name === 'string' && input.name.trim() ? input.name.trim() : 'preview';
+      return registerPreviewFromDataUrl({ dataUrl: input.dataUrl, name });
+    },
+
+    'previewProtocol.registerAttachment': (input) => {
+      if (typeof input.attachmentId !== 'string' || !input.attachmentId.trim()) throw new HostError('INVALID_INPUT');
+      let owner: ObjectRef | string | undefined;
+      if (input.owner && typeof input.owner === 'object' && !Array.isArray(input.owner)) {
+        const raw = input.owner as Data;
+        if ((raw.kind === 'bot' || raw.kind === 'flow') && typeof raw.id === 'string') {
+          owner = { kind: raw.kind, id: raw.id };
+        }
+      } else if (typeof input.botId === 'string') {
+        owner = input.botId;
+      }
+      if (!owner) throw new HostError('INVALID_INPUT');
+      const attId = input.attachmentId.trim();
+      const resolved = domains.attachmentPath?.(owner, attId);
+      if (!resolved?.path) throw new HostError('ATTACHMENT_UNAVAILABLE');
+      const meta = store.get<{ id: string; name?: string; mimeType?: string }>(STORE_TABLES.attachments, attId);
+      const fileName = meta?.name || basename(resolved.path);
+      const classified = classifyAttachment(fileName, meta?.mimeType);
+      return registerPreviewFile({
+        filePath: resolved.path,
+        name: fileName,
+        mimeType: classified.mimeType,
+      });
+    },
+
+    'previewProtocol.registerArtifact': (input) => {
+      if (typeof input.artifactId !== 'string' || typeof input.runId !== 'string' || !runs.get(input.runId)) {
+        throw new HostError('INVALID_INPUT');
+      }
+      const { artifact, bytes } = artifacts.read(input.artifactId, input.runId);
+      const { mimeType } = classifyAttachment(artifact.name);
+      return registerPreviewBuffer({ bytes, name: artifact.name, mimeType });
+    },
+
+    'previewProtocol.registerLibraryItem': (input) => {
+      if (typeof input.itemId !== 'string' || !input.itemId.trim()) throw new HostError('INVALID_INPUT');
+      if (!domains.resolveLibraryItemForLocalAction) throw new HostError('ACTION_UNSUPPORTED');
+      const resolved = domains.resolveLibraryItemForLocalAction(input.itemId.trim());
+      const { mimeType } = classifyAttachment(resolved.item.name, resolved.item.mimeType);
+      if (resolved.localPath) {
+        return registerPreviewFile({
+          filePath: resolved.localPath,
+          name: resolved.item.name,
+          mimeType,
+        });
+      }
+      return registerPreviewBuffer({ bytes: resolved.bytes, name: resolved.item.name, mimeType });
+    },
 
     'attachments.reveal': async (input) => {
       if (!platform.showItemInFolder) throw new HostError('ACTION_UNSUPPORTED');

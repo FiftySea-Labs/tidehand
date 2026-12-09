@@ -13,6 +13,7 @@ import { HtmlArtifactFrame } from '../HtmlArtifactFrame';
 import { ImageGenerationBlock } from '../ImageGenerationBlock';
 import { MarkdownContent } from '../MarkdownContent';
 import { McpAppFrame } from '../McpAppFrame';
+import { MessageAttachmentGallery } from '../MessageAttachmentGallery';
 import { MobileActionsCard } from '../MobileActionsCard';
 import { ProactiveFeedbackCard } from '../ProactiveFeedbackCard';
 import { StructuredResultView } from '../StructuredResultView';
@@ -201,17 +202,15 @@ export function RunDetailResultStage(props: RunDetailResultStageProps) {
             </For>
           </Show>
 
-          <Show when={props.artifacts.length > 0 || props.resultAttachments.length > 0}>
+          <Show when={props.resultAttachments.length > 0}>
+            <MessageAttachmentGallery
+              attachments={props.resultAttachments}
+              owner={props.executorId ? { kind: props.isFlowRun ? 'flow' : 'bot', id: props.executorId } : undefined}
+              onPreviewAttachment={props.onPreviewAttachment}
+            />
+          </Show>
+          <Show when={props.artifacts.length > 0}>
             <div class="run-chips-bar">
-              <For each={props.resultAttachments}>
-                {(att) => (
-                  <button type="button" class="attachment-chip" onClick={() => props.onPreviewAttachment(att)}>
-                    <Icon name={att.kind === 'image' ? 'eye' : 'file'} />
-                    <span class="attachment-chip-name">{att.name}</span>
-                    <small class="muted">{formatBytes(att.bytes)}</small>
-                  </button>
-                )}
-              </For>
               <For each={props.artifacts}>
                 {(artifact) => {
                   const label = () => artifact.name ?? artifact.fileName ?? artifact.label ?? artifact.id;

@@ -1,3 +1,4 @@
+import type { MobileChatAttachment } from '../bots/botChatStore';
 import {
   formatMentionToken,
   renderMentionDisplayText,
@@ -72,6 +73,7 @@ export interface MobileGroupMessage {
     displayName: string;
   };
   text: string;
+  attachments?: MobileChatAttachment[];
   replyToMessageId?: string;
   replyPreview?: string;
   runId?: string;

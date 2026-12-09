@@ -4,7 +4,7 @@ import { defineBuiltinTool, type BuiltinToolSpec } from '../tool-registry';
 export const MAX_READ_BYTES = 64_000;
 export const MAX_CONTROLLED_WRITE_BYTES = 2 * 1024 * 1024;
 export const MAX_IMAGE_FILE_BYTES = 8 * 1024 * 1024;
-export const MAX_IMAGE_DATA_URL_BYTES = 2 * 1024 * 1024;
+export const MAX_IMAGE_DATA_URL_BYTES = 64 * 1024;
 export const MAX_SEARCH_FILE_BYTES = 1_024 * 1024;
 export const MAX_SEARCH_RESPONSE_BYTES = 131_072;
 export const MAX_LIST_RESPONSE_BYTES = 8_192;

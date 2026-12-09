@@ -24,6 +24,7 @@ import { createAppearanceService, type AppearanceService } from './appearance';
 import { computeLinuxLanguageEnv, sessionBrowserUserAgent } from './browser/identity';
 import { createElectronAppIconController, type DesktopAppIconController } from './desktop/app-icon';
 import { ARTIFACT_SCHEME, handleArtifactRequest } from './desktop/artifact-sandbox';
+import { handlePreviewRequest, PREVIEW_SCHEME } from './desktop/preview-protocol';
 import { parseTideHandDeepLink } from './desktop/deep-link';
 import { createElectronUpdaterBackend } from './desktop/electron-updater-adapter';
 import { registerElectronImageEncoder } from './desktop/electron-image-encoder';
@@ -99,6 +100,7 @@ const SHUTDOWN_TIMEOUT_MS = 8_000;
 protocol.registerSchemesAsPrivileged([
   { scheme: MCP_APP_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: false } },
   { scheme: ARTIFACT_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: false } },
+  { scheme: PREVIEW_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: false } },
 ]);
 
 const RENDERER_DEV_SERVER_URL = process.env.TIDEHAND_RENDERER_DEV_URL?.trim() || undefined;
@@ -742,6 +744,7 @@ async function startDesktopApp() {
 
   protocol.handle(MCP_APP_SCHEME, handleMcpAppRequest);
   protocol.handle(ARTIFACT_SCHEME, handleArtifactRequest);
+  protocol.handle(PREVIEW_SCHEME, handlePreviewRequest);
   setMenu('en');
 
   appIconController = createElectronAppIconController((error, iconId) => {

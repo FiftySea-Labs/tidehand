@@ -29,6 +29,7 @@ import { useMobileTheme } from '../theme/ThemeProvider';
 import { useAdaptiveLayout } from './ResponsiveLayout';
 import { AppliedActionList, type MobileExecutorInspectorTarget } from './AppliedActionList';
 import { AttentionCard, InteractiveUiBlockCard } from './AttentionCard';
+import { ChatAttachmentGallery } from './ChatAttachmentGallery';
 import { ChatTurnErrorCard } from './ChatTurnErrorCard';
 import { Reicon } from './Reicon';
 import { RichMessageContent } from './RichMessageContent';
@@ -317,6 +318,15 @@ const BotChatMessageRow = React.memo(function BotChatMessageRow(props: {
           />
         </>
       )}
+      {msg.attachments?.length ? (
+        <ChatAttachmentGallery
+          attachments={msg.attachments}
+          variant="assistant"
+          canDownload={props.allowDownloadAttach}
+          onResolveImageUri={props.onResolveImageUri}
+          onOpenAttachment={props.onOpenAttachment}
+        />
+      ) : null}
       {(msg.uiBlocks ?? []).map((block, idx) => (
         <InteractiveUiBlockCard
           key={`${msg.id}-ui-${idx}`}
